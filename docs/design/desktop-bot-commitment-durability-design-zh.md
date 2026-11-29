@@ -313,7 +313,7 @@ CREATE TABLE execution_steps (
 
 升级前已经写入的 `run_id:tool_call_id`（以及更早的裸 `tool_call_id`）是新主键的 compatibility alias：执行前必须先读别名；别名是 committed 就直接回放，别名是 prepared/unknown 就必须按 unknown 阻塞，不允许用新主键绕过。新行只写语义主键，不回写别名。
 
-边界：同一个 run 内参数完全相同的副作用被视为同一逻辑操作的 retry。用户明确要求的第二次相同操作必须用不同参数、不同 run/occurrence，或调用方提供的业务幂等键区分；recurring timer 的每次 occurrence 是独立 run，因此不会被这个规则合并。mailbox draft id、schedule delivery key、外部平台幂等键等业务键继续优先，不被语义键替换。覆盖范围包括既有 journal 效果（install、git push、compose up、cap_mcp、mailbox/delivery 等），并已在 2026-11-29 加入保守分类：click/type/press、script/task_run/skill_run/batch/rich_fill、navigate/upload/publish/deliver、app_open/app_run/computer/window、file_write/file_edit/clipboard_set 一律视为效果；bash 只有窄只读白名单（如 ls/cat/grep/git status/docker ps 等单命令观察）可不 journal，凡含管道、重定向、命令拼接/替换或未知可执行文件的一律按效果 journal。这个分类宁可把只读命令误标为效果，也不允许 mutation 伪装成只读。
+边界：同一个 run 内参数完全相同的副作用被视为同一逻辑操作的 retry。用户明确要求的第二次相同操作必须用不同参数、不同 run/occurrence，或调用方提供的业务幂等键区分；recurring timer 的每次 occurrence 是独立 run，因此不会被这个规则合并。mailbox draft id、schedule delivery key、外部平台幂等键等业务键继续优先，不被语义键替换。覆盖范围包括既有 journal 效果（install、git push、compose up、cap_mcp、mailbox/delivery 等），并已在 2026-11-29 加入保守分类：click/type/press、script/task_run/skill_run/batch/rich_fill、navigate/upload/publish/deliver、app_open/app_run/computer/window、file_write/file_edit/clipboard_set 一律视为效果；bash 只有窄只读白名单（如 ls/cat/grep/git status/docker ps 等单命令观察）可不 journal，凡含管道、重定向、命令拼接/替换或未知可执行文件的一律按效果 journal。这个分类宁可把只读命令误标为效果，也不允许 mutation 伪装成只读。（2026-11-29 review 加固：`git branch` 移出只读白名单——裸列与 `-l` 之外的形式会建/删/改 ref；find/fd 的 mutation 旗标补齐 `-fls`/`-fprintf` 与 fd 的 `-x`/`-X`/`--exec`/`--exec-batch`，此前 `fd . -x rm` 一类会被误判为只读。）
 
 ### 8.5 worker_leases
 

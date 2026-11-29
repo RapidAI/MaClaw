@@ -134,7 +134,8 @@ func bashReadOnly(command string) bool {
 	case "find", "fd":
 		for _, arg := range fields[1:] {
 			switch arg {
-			case "-delete", "-exec", "-execdir", "-ok", "-okdir":
+			case "-delete", "-exec", "-execdir", "-ok", "-okdir", "-fls", "-fprintf",
+				"-x", "-X", "--exec", "--exec-batch":
 				return false
 			}
 		}
@@ -144,7 +145,7 @@ func bashReadOnly(command string) bool {
 			return true
 		}
 		switch fields[1] {
-		case "status", "log", "diff", "show", "branch", "rev-parse", "ls-files", "blame", "describe", "rev-list":
+		case "status", "log", "diff", "show", "rev-parse", "ls-files", "blame", "describe", "rev-list":
 			return true
 		}
 		return false

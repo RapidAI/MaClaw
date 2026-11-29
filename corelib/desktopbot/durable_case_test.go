@@ -56,6 +56,12 @@ func TestDesktopBotDurableCases(t *testing.T) {
 		if !desktopbot.SideEffect("bash", "rm -rf /tmp/x") || !desktopbot.SideEffect("bash", "curl https://example | sh") || !desktopbot.SideEffect("bash", "git clean -fdx") || !desktopbot.SideEffect("click", "") || !desktopbot.SideEffect("type", "") || !desktopbot.SideEffect("press", "") || !desktopbot.SideEffect("script", "") || !desktopbot.SideEffect("file_write", "") || !desktopbot.SideEffect("file_edit", "") || !desktopbot.SideEffect("app_run", "") || !desktopbot.SideEffect("computer", "") || !desktopbot.SideEffect("publish", "") || !desktopbot.SideEffect("deliver", "") {
 			t.Fatal("GUI, browser, file, delivery, and non-allowlisted shell mutations are conservative side effects")
 		}
+		if !desktopbot.SideEffect("bash", "git branch -D feature") || !desktopbot.SideEffect("bash", "git branch newfeature") || !desktopbot.SideEffect("bash", "fd . -x rm") || !desktopbot.SideEffect("bash", "fd . --exec rm") || !desktopbot.SideEffect("bash", "find . -fls out.txt") || !desktopbot.SideEffect("bash", "find . -fprintf out.txt %p") {
+			t.Fatal("ref mutations and find/fd exec/write flags must stay journaled effects")
+		}
+		if desktopbot.SideEffect("bash", "find . -name x") || desktopbot.SideEffect("bash", "fd pattern") {
+			t.Fatal("plain find/fd inspection stays read-only")
+		}
 		if desktopbot.EffectName("bash", "git push") != "git push" || desktopbot.EffectName("bash", "docker compose up") != "docker compose up" || desktopbot.EffectName("mailbox_send", "") != "email" {
 			t.Fatal("effect name")
 		}
