@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,17 +20,56 @@ import (
 )
 
 const desktopKill9HelperEnv = "MACLAWSRV_DESKTOP_KILL9_HELPER"
+const desktopKill9DockerHelperEnv = "MACLAWSRV_DESKTOP_KILL9_DOCKERD"
+
+// desktopKill9DockerHelper is installed by the Linux docker integration test.
+// It runs the real desktopd Service in a separate helper process while this
+// test binary exercises the MaClawSrv crash/recovery side.
+var desktopKill9DockerHelper func() (bool, int)
 
 type desktopKill9Executor struct{}
 
 func (desktopKill9Executor) Execute(ctx context.Context, req agentservice.ExecuteRequest) (*agentservice.ExecuteResult, error) {
+	command := strings.TrimSpace(os.Getenv("MACLAWSRV_DESKTOP_KILL9_COMMAND"))
+	if command == "" {
+		command = "touch /tmp/maclaw-desktop-kill9"
+	}
 	text, err := operateDesktop(ctx, agentruntime.Scope{
 		TenantID: req.Principal.TenantID, UserID: req.Principal.UserID, InstanceID: req.Instance.ID, RunID: req.RunID,
-	}, map[string]any{"action": "bash", "command": "touch /tmp/maclaw-desktop-kill9"})
+	}, map[string]any{"action": "bash", "command": command})
 	if err != nil {
 		return nil, err
 	}
 	return &agentservice.ExecuteResult{Content: text, OutputType: "text/plain"}, nil
+}
+
+func desktopKill9HTTPBash(ctx context.Context, addr, tenantID, userID, command string) (string, error) {
+	body, err := json.Marshal(map[string]string{"tenant_id": tenantID, "user_id": userID, "command": command})
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+strings.TrimSpace(addr)+"/test/bash", bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := (&http.Client{Timeout: 10 * time.Minute}).Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	var out struct {
+		Output string `json:"output"`
+		Error  string `json:"error"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if strings.TrimSpace(out.Error) != "" {
+			return "", fmt.Errorf("%s", strings.TrimSpace(out.Error))
+		}
+		return "", fmt.Errorf("desktopd helper status %d", resp.StatusCode)
+	}
+	return out.Output, nil
 }
 
 func runDesktopKill9Helper() int {
@@ -48,21 +89,27 @@ func runDesktopKill9Helper() int {
 	if mode == "start" {
 		executor = desktopKill9Executor{}
 		bindDesktopSteps(store)
-		desktopRemoteBash = func(_ context.Context, _, _, command string) (string, error) {
-			if strings.Contains(command, "touch /tmp/maclaw-desktop-kill9") {
-				countFile := filepath.Join(root, "effect-count")
-				count := 0
-				if body, readErr := os.ReadFile(countFile); readErr == nil {
-					_, _ = fmt.Sscanf(string(body), "%d", &count)
-				}
-				count++
-				_ = os.WriteFile(countFile, []byte(fmt.Sprint(count)), 0o644)
-				_ = os.WriteFile(filepath.Join(root, "started"), []byte("started"), 0o644)
-				for {
-					time.Sleep(time.Hour)
-				}
+		if addr := strings.TrimSpace(os.Getenv("MACLAWSRV_DESKTOP_KILL9_DESKTOPD_ADDR")); addr != "" {
+			desktopRemoteBash = func(ctx context.Context, tenantID, userID, command string) (string, error) {
+				return desktopKill9HTTPBash(ctx, addr, tenantID, userID, command)
 			}
-			return "ok", nil
+		} else {
+			desktopRemoteBash = func(_ context.Context, _, _, command string) (string, error) {
+				if strings.Contains(command, "touch /tmp/maclaw-desktop-kill9") {
+					countFile := filepath.Join(root, "effect-count")
+					count := 0
+					if body, readErr := os.ReadFile(countFile); readErr == nil {
+						_, _ = fmt.Sscanf(string(body), "%d", &count)
+					}
+					count++
+					_ = os.WriteFile(countFile, []byte(fmt.Sprint(count)), 0o644)
+					_ = os.WriteFile(filepath.Join(root, "started"), []byte("started"), 0o644)
+					for {
+						time.Sleep(time.Hour)
+					}
+				}
+				return "ok", nil
+			}
 		}
 	}
 	svc, err := agentservice.NewService(agentservice.Config{DataRoot: root, TokenSecret: "01234567890123456789012345678901", TokenTTL: time.Hour}, store, executor)
@@ -78,6 +125,9 @@ func runDesktopKill9Helper() int {
 	if err != nil {
 		return 6
 	}
+	if body, marshalErr := json.Marshal(map[string]string{"tenant_id": tenant.ID, "user_id": user.ID}); marshalErr == nil {
+		_ = os.WriteFile(filepath.Join(root, "desktop-identity.json"), body, 0o644)
+	}
 	principal := agentservice.Principal{TenantID: tenant.ID, UserID: user.ID}
 	if _, err := svc.UpdateUserConfig(ctx, principal, corelib.AppConfig{MaclawLLMUrl: "https://llm.example/v1", MaclawLLMKey: "test-key", MaclawLLMModel: "test-model"}); err != nil {
 		return 7
@@ -90,6 +140,18 @@ func runDesktopKill9Helper() int {
 		return 9
 	}
 	if mode == "start" {
+		if os.Getenv("MACLAWSRV_DESKTOP_KILL9_WAIT_CONTAINER") == "1" {
+			deadline := time.Now().Add(30 * time.Second)
+			for {
+				if _, err := os.Stat(filepath.Join(root, "container-ready")); err == nil {
+					break
+				}
+				if time.Now().After(deadline) {
+					return 12
+				}
+				time.Sleep(25 * time.Millisecond)
+			}
+		}
 		_, _, _, _ = svc.SendMessage(ctx, principal, inst.ID, agentservice.SendMessageInput{ClientSessionKey: "desktop-kill9", ClientMessageID: "desktop-kill9-1", Content: "执行桌面写效果"})
 		return 0
 	}
@@ -106,6 +168,11 @@ func runDesktopKill9Helper() int {
 }
 
 func TestMain(m *testing.M) {
+	if desktopKill9DockerHelper != nil {
+		if handled, code := desktopKill9DockerHelper(); handled {
+			os.Exit(code)
+		}
+	}
 	if os.Getenv(desktopKill9HelperEnv) == "1" {
 		os.Exit(runDesktopKill9Helper())
 	}
