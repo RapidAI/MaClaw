@@ -51,16 +51,16 @@ describe('bot appearance', () => {
         expect(botNameTaken('Bot 5', five)).toBe(true);
         expect(botNameTaken('5号bot', five)).toBe(true);
         expect(botNameTaken('5号机器人', five)).toBe(true);
-        expect(botNameTaken('Ｂｏｔ　５', five)).toBe(true);
+        expect(botNameTaken('\uff22\uff4f\uff54　\uff15', five)).toBe(true);
         expect(botNameTaken('Bot#5', five)).toBe(true);
-        expect(botNameTaken('Bot 0５', five)).toBe(true);
+        expect(botNameTaken('Bot 0\uff15', five)).toBe(true);
         expect(botNameTaken('值班·助手', [{ id: 'b', title: '值班助手' }])).toBe(true);
         expect(botNameTaken('Bot 6', five)).toBe(false);
         // The exact TestNormalizeBotName vectors — the client key must stay in
         // lockstep with hub/internal/botmgmt/bot_names.go.
         for (const [raw, key] of [
-            ['Bot 5', 'bot5'], ['bot5', 'bot5'], ['5号bot', 'bot5'], ['５号ｂｏｔ', 'bot5'],
-            ['机器人5', 'bot5'], ['BOT 05', 'bot5'], ['Ａｌｉｃｅ', 'alice'], [' 小 助手 ', '小助手'],
+            ['Bot 5', 'bot5'], ['bot5', 'bot5'], ['5号bot', 'bot5'], ['\uff15号\uff42\uff4f\uff54', 'bot5'],
+            ['机器人5', 'bot5'], ['BOT 05', 'bot5'], ['\uff21\uff4c\uff49\uff43\uff45', 'alice'], [' 小 助手 ', '小助手'],
         ] as const) {
             expect(botNameTaken(raw, [{ id: 'z', title: key }])).toBe(true);
         }
