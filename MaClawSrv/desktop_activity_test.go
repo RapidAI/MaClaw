@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -86,5 +87,36 @@ func TestDesktopActivityPhrasesStayOffTheTypedText(t *testing.T) {
 	}
 	if strings.Contains(string(done), `"activity"`) {
 		t.Fatalf("finished body still names a step: %s", done)
+	}
+}
+
+func TestDesktopCommitmentCheckpointFactsAreClosedCategories(t *testing.T) {
+	const runID = "run-checkpoint-facts"
+	t.Cleanup(func() { clearDesktopActivity(runID) })
+	setDesktopActivity(runID, "正在输入")
+	desktopNoteActivityPage(runID, "https://passport.csdn.net/login?account=secret")
+	desktopLongJobMu.Lock()
+	desktopLongJobMem["job-checkpoint-facts"] = &desktopLongJob{ID: "job-checkpoint-facts", SourceRun: runID, Status: "running", KeepRunning: true}
+	desktopLongJobMu.Unlock()
+	t.Cleanup(func() {
+		desktopLongJobMu.Lock()
+		delete(desktopLongJobMem, "job-checkpoint-facts")
+		desktopLongJobMu.Unlock()
+	})
+	facts := desktopCommitmentCheckpointFacts(context.Background(), runID)
+	if facts["desktop_activity"] == "" || facts["browser_site"] == "" || facts["browser_login_page"] != "true" || facts["longjob_id"] != "job-checkpoint-facts" || facts["longjob_status"] != "running" {
+		t.Fatalf("facts=%#v", facts)
+	}
+	for key, value := range facts {
+		if strings.Contains(strings.ToLower(key+value), "secret") || strings.Contains(strings.ToLower(key+value), "account=") {
+			t.Fatalf("fact leaks page detail: %#v", facts)
+		}
+	}
+	clearDesktopActivity(runID)
+	desktopLongJobMu.Lock()
+	delete(desktopLongJobMem, "job-checkpoint-facts")
+	desktopLongJobMu.Unlock()
+	if got := desktopCommitmentCheckpointFacts(context.Background(), runID); len(got) != 0 {
+		t.Fatalf("cleared facts=%#v", got)
 	}
 }

@@ -236,13 +236,25 @@ func desktopComposeRunFinish(runID string, msg agentservice.Message, outcome, wh
 }
 
 func desktopRunMeasuredResults(runID string) []string {
+	lines, _ := desktopRunMeasuredResultsAndFacts(runID)
+	return lines
+}
+
+// desktopRunMeasuredResultsAndFacts separates host-measured facts from the
+// model's finish prose. The lines may be shown in the receipt; the facts are
+// the only part commitment verification may treat as evidence.
+func desktopRunMeasuredResultsAndFacts(runID string) ([]string, []agentservice.VerificationFact) {
 	var out []string
+	var facts []agentservice.VerificationFact
 	if browser.RunHasCheckoutCommit(runID) {
+		line := ""
 		if sum := desktopOrderSummaryFor(runID); sum != "" {
-			out = append(out, sum)
+			line = sum
 		} else {
-			out = append(out, "本次任务完成了一笔支付，但订单明细未能回读到；请在购物网站的「我的订单」里核对订单号、商品、地址与金额。")
+			line = "本次任务完成了一笔支付，但订单明细未能回读到；请在购物网站的「我的订单」里核对订单号、商品、地址与金额。"
 		}
+		out = append(out, line)
+		facts = append(facts, agentservice.VerificationFact{Kind: "payment_confirmed", Source: "desktop_host", Summary: line})
 	}
 	for _, r := range desktopPublishRunRecords(runID) {
 		if !r.posted() {
@@ -258,6 +270,7 @@ func desktopRunMeasuredResults(runID string) []string {
 			line += " " + r.PostID
 		}
 		out = append(out, line)
+		facts = append(facts, agentservice.VerificationFact{Kind: "publish_confirmed", Source: "desktop_host", Summary: line})
 	}
 	for _, j := range desktopLongJobAll() {
 		if j.SourceRun != runID && j.OutcomeRun != runID {
@@ -270,9 +283,27 @@ func desktopRunMeasuredResults(runID string) []string {
 		if name == "" {
 			name = "结果"
 		}
-		out = append(out, fmt.Sprintf("%s %.4g", name, *j.RoundMetric))
+		line := fmt.Sprintf("%s %.4g", name, *j.RoundMetric)
+		out = append(out, line)
+		facts = append(facts, agentservice.VerificationFact{Kind: "longjob_metric", Source: "desktop_host", Summary: line})
 	}
-	return out
+	return out, facts
+}
+
+// desktopRunVerificationFacts returns direct measurements when they exist.
+// Otherwise a successful desktop-tool chain is still host evidence, but only
+// inference-level evidence: it proves the runtime observed successful steps,
+// not that every acceptance criterion was directly measured.
+func desktopRunVerificationFacts(runID string) []agentservice.VerificationFact {
+	_, facts := desktopRunMeasuredResultsAndFacts(runID)
+	if len(facts) == 0 && desktopRunWorked(runID) {
+		facts = append(facts, agentservice.VerificationFact{
+			Kind:    "desktop_steps_succeeded",
+			Source:  "desktop_host",
+			Summary: "桌面执行器观察到工具步骤成功结束；这是间接证据，不等同于目标已被直接核验",
+		})
+	}
+	return facts
 }
 
 func (f desktopRunFinish) Sentence() string {

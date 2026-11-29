@@ -699,22 +699,54 @@ func (s *Service) dispatchQueuedItem(tenantID, userID, botID string, item *deskt
 	ctx := contextReplayDesktop(context.Background())
 	switch kind {
 	case "supplement", "change":
-		if s.runStillLive(tenantID, userID, botID, item.RunID) {
+		if item.RunID != "" && s.runStillLive(tenantID, userID, botID, item.RunID) {
 			text := firstNonEmptyString(item.Instruction, item.Content)
 			if _, err := s.SupplementDesktopRun(ctx, tenantID, userID, botID, item.RunID, text); err == nil {
+				s.finishQueued(tenantID, userID, botID, item, "done", item.RunID)
+				return nil
+			}
+			if item.CommitmentID != "" {
+				// Durable intake is the fact; live delivery is only the fast path.
+				s.finishQueued(tenantID, userID, botID, item, "done", item.RunID)
+				return nil
+			}
+		} else if item.CommitmentID != "" {
+			answered, answerErr := s.answerWaitingDesktopCommitment(ctx, tenantID, userID, botID, item.CommitmentID, item.Content)
+			if answerErr != nil {
+				return answerErr
+			}
+			if answered {
+				s.finishQueued(tenantID, userID, botID, item, "done", item.RunID)
+				return nil
+			}
+			if !answered {
+				// The intake boundary already appended this supplement durably. A
+				// waiting timer/external commitment has no live run queue to steer.
 				s.finishQueued(tenantID, userID, botID, item, "done", item.RunID)
 				return nil
 			}
 		}
 		kind = "new"
 	case "stop":
-		if item.RunID != "" && s.CancelDesktopRun(ctx, tenantID, userID, botID, item.RunID) == nil {
+		if item.CommitmentID != "" {
+			if err := s.CancelDesktopCommitment(ctx, tenantID, userID, botID, item.CommitmentID); err != nil {
+				return err
+			}
+			s.finishQueued(tenantID, userID, botID, item, "done", item.RunID)
+			return nil
+		} else if item.RunID != "" && s.CancelDesktopRun(ctx, tenantID, userID, botID, item.RunID) == nil {
 			s.finishQueued(tenantID, userID, botID, item, "done", item.RunID)
 			return nil
 		}
 		kind = "new"
 	case "pause":
-		if item.RunID != "" {
+		if item.CommitmentID != "" {
+			if err := s.PauseDesktopCommitment(ctx, tenantID, userID, botID, item.CommitmentID); err != nil {
+				return err
+			}
+			s.finishQueued(tenantID, userID, botID, item, "done", item.RunID)
+			return nil
+		} else if item.RunID != "" {
 			if _, err := s.PauseDesktopRun(ctx, tenantID, userID, botID, item.RunID, "", 0); err == nil || err == ErrPauseUnsupported {
 				s.finishQueued(tenantID, userID, botID, item, "done", item.RunID)
 				return nil
@@ -722,13 +754,35 @@ func (s *Service) dispatchQueuedItem(tenantID, userID, botID string, item *deskt
 		}
 		kind = "new"
 	case "continue":
-		if item.RunID != "" && s.runStillLive(tenantID, userID, botID, item.RunID) {
+		if item.CommitmentID != "" {
+			projection, err := s.desktopCommitmentProjection(ctx, tenantID, userID, botID, item.CommitmentID)
+			if err != nil {
+				return err
+			}
+			if projection.Status == "waiting" && (projection.WaitReason == "user_input" || projection.WaitReason == "manual_review") {
+				if err := s.AnswerDesktopCommitment(ctx, tenantID, userID, botID, item.CommitmentID, item.Content); err != nil {
+					return err
+				}
+			} else if projection.Status == "waiting" && projection.WaitReason == "user_pause" {
+				if err := s.ResumeDesktopCommitment(ctx, tenantID, userID, botID, item.CommitmentID); err != nil {
+					return err
+				}
+			}
+			// Timer/external waits are already continuing under their wakeups.
+			s.finishQueued(tenantID, userID, botID, item, "done", item.RunID)
+			return nil
+		} else if item.RunID != "" && s.runStillLive(tenantID, userID, botID, item.RunID) {
 			_, _ = s.ResumeDesktopRun(ctx, tenantID, userID, botID, item.RunID)
 			s.finishQueued(tenantID, userID, botID, item, "done", item.RunID)
 			return nil
 		}
 		kind = "new"
 	case "reply", "ask", "status", "schedule":
+		if kind == "reply" && item.CommitmentID != "" {
+			if _, answerErr := s.answerWaitingDesktopCommitment(ctx, tenantID, userID, botID, item.CommitmentID, item.Content); answerErr != nil {
+				return answerErr
+			}
+		}
 		s.finishQueued(tenantID, userID, botID, item, "done", "")
 		return nil
 	}

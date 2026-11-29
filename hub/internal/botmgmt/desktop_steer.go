@@ -165,32 +165,110 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 	switch decision.Kind {
 	case "supplement", "change":
 		text := firstNonEmptyString(decision.Instruction, content)
-		if _, err := s.SupplementDesktopRun(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID, text); err == nil {
-			base.Settled = true
-			base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told)
-			return content, base, true, nil
+		if decision.RunID != "" {
+			if _, err := s.SupplementDesktopRun(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID, text); err == nil {
+				base.Settled = true
+				base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told)
+				return content, base, true, nil
+			}
+			if decision.CommitmentID != "" {
+				// The requirement was already appended durably at intake. A race with
+				// the live run ending must not turn the user's supplement into a new task.
+				base.Settled = true
+				base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told)
+				return content, base, true, nil
+			}
+		} else if decision.CommitmentID != "" {
+			answered, err := s.answerWaitingDesktopCommitment(ctx, in.TenantID, in.UserID, in.BotID, decision.CommitmentID, content)
+			if err != nil {
+				return content, base, true, err
+			}
+			if answered {
+				base.Settled = true
+				base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told)
+				return content, base, true, nil
+			}
+			if !answered {
+				// Intake already appended the supplement to the commitment spec. A
+				// timer/external wait has no live run queue to receive the same words.
+				base.Settled = true
+				base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told)
+				return content, base, true, nil
+			}
 		}
 	case "stop":
-		if s.CancelDesktopRun(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID) == nil {
+		if decision.CommitmentID != "" {
+			if err := s.CancelDesktopCommitment(ctx, in.TenantID, in.UserID, in.BotID, decision.CommitmentID); err != nil {
+				return content, base, true, err
+			}
+			base.Settled = true
+			base.Reply.Text = decision.Ack
+			return content, base, true, nil
+		} else if s.CancelDesktopRun(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID) == nil {
 			base.Settled = true
 			base.Reply.Text = decision.Ack
 			return content, base, true, nil
 		}
 	case "pause":
-		_, err := s.PauseDesktopRun(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID, "", 0)
-		if err == nil || err == ErrPauseUnsupported {
+		if decision.CommitmentID != "" {
+			if err := s.PauseDesktopCommitment(ctx, in.TenantID, in.UserID, in.BotID, decision.CommitmentID); err != nil {
+				return content, base, true, err
+			}
 			base.Settled = true
 			base.Reply.Text = decision.Ack
 			return content, base, true, nil
+		} else {
+			_, err := s.PauseDesktopRun(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID, "", 0)
+			if err == nil || err == ErrPauseUnsupported {
+				base.Settled = true
+				base.Reply.Text = decision.Ack
+				return content, base, true, nil
+			}
 		}
 	case "continue":
-		if decision.RunID != "" {
+		if decision.CommitmentID != "" {
+			projection, err := s.desktopCommitmentProjection(ctx, in.TenantID, in.UserID, in.BotID, decision.CommitmentID)
+			if err != nil {
+				return content, base, true, err
+			}
+			if projection.Status == "waiting" && (projection.WaitReason == "user_input" || projection.WaitReason == "manual_review") {
+				if err := s.AnswerDesktopCommitment(ctx, in.TenantID, in.UserID, in.BotID, decision.CommitmentID, content); err != nil {
+					return content, base, true, err
+				}
+				base.Settled = true
+				base.Reply.Text = decision.Ack
+				return content, base, true, nil
+			}
+			if projection.Status == "waiting" && projection.WaitReason == "user_pause" {
+				if err := s.ResumeDesktopCommitment(ctx, in.TenantID, in.UserID, in.BotID, decision.CommitmentID); err != nil {
+					return content, base, true, err
+				}
+			}
+			// A timer/external/resource wait is already continuing under its durable
+			// wakeup. "继续" is then an acknowledgement, not a reason to start a new
+			// task or to fire a second execution beside that wait.
+			base.Settled = true
+			base.Reply.Text = decision.Ack
+			return content, base, true, nil
+		} else if decision.RunID != "" {
 			_, _ = s.ResumeDesktopRun(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID)
 			base.Settled = true
 			base.Reply.Text = decision.Ack
 			return content, base, true, nil
 		}
 	case "reply", "ask":
+		if decision.Kind == "reply" && decision.CommitmentID != "" {
+			answered, answerErr := s.answerWaitingDesktopCommitment(ctx, in.TenantID, in.UserID, in.BotID, decision.CommitmentID, content)
+			if answerErr != nil {
+				return content, base, true, answerErr
+			}
+			if answered {
+				base.Settled = true
+				base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told)
+				base.RunID = ""
+				return content, base, true, nil
+			}
+		}
 		text := firstNonEmptyString(decision.Told, decision.Ack)
 		if text != "" {
 			base.Settled = true
@@ -221,6 +299,24 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 	base.Kind = "new"
 	base.RunID = ""
 	return next, base, false, nil
+}
+
+// answerWaitingDesktopCommitment records the person's words as the answer when
+// the target commitment is explicitly waiting for user input. It returns
+// handled=false for timer/external waits so those commitments keep their own
+// wakeup responsibility.
+func (s *Service) answerWaitingDesktopCommitment(ctx context.Context, tenantID, userID, botID, commitmentID, answer string) (bool, error) {
+	projection, err := s.desktopCommitmentProjection(ctx, tenantID, userID, botID, commitmentID)
+	if err != nil {
+		return false, err
+	}
+	if projection.Status != "waiting" || (projection.WaitReason != "user_input" && projection.WaitReason != "manual_review") {
+		return false, nil
+	}
+	if err := s.AnswerDesktopCommitment(ctx, tenantID, userID, botID, commitmentID, answer); err != nil {
+		return true, err
+	}
+	return true, nil
 }
 
 func supplementOff() bool {

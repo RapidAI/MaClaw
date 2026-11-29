@@ -245,6 +245,13 @@ type App struct {
 	mainWindowHTMLReady atomic.Bool
 	mainWindowPending   atomic.Bool
 	domReadyFinished    atomic.Bool
+	// secondInstanceQueue holds launch handoffs that arrive before
+	// ServiceStartup finishes. The single-instance listener starts inside
+	// application.New — before the main window exists and before a.ctx is set —
+	// so acting on one immediately would drop it.
+	secondInstanceMu    sync.Mutex
+	secondInstanceReady bool
+	secondInstanceQueue []secondInstanceLaunch
 	// fileCompanionNotesReply caches whether the Hub records host replies. It
 	// stays false until a list request succeeds on a Hub that supports them,
 	// so an updated desktop talking to an older Hub keeps answering locally.
@@ -454,6 +461,8 @@ type App struct {
 	repoWikiMu                        sync.Mutex
 	repoWikiRuns                      map[string]*repoWikiRun
 	repoWikiErrors                    map[string]string
+	repoWikiRevisions                 map[string]uint64
+	repoWikiGate                      chan struct{}
 	compressorMu                      sync.Mutex // guards lazy creation of memoryCompressor
 	scheduledTaskManagerMu            sync.Mutex // guards lazy scheduler creation across concurrent IM gateways
 	scheduledTaskManager              *scheduler.Manager

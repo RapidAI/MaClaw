@@ -68,6 +68,11 @@ const listBotTasks = vi.hoisted(() => vi.fn(async (_botId?: string) => [] as Arr
 const listActiveRuns = vi.hoisted(() => vi.fn(async (_botId?: string): Promise<Array<Record<string, unknown>>> => []));
 const listTaskRuns = vi.hoisted(() => vi.fn(async (_botId?: string) => [] as Array<Record<string, unknown>>));
 const cancelRun = vi.hoisted(() => vi.fn(async (_botId?: string, _runId?: string) => undefined));
+const cancelCommitment = vi.hoisted(() => vi.fn(async (_botId?: string, _commitmentId?: string) => undefined));
+const pauseCommitment = vi.hoisted(() => vi.fn(async (_botId?: string, _commitmentId?: string) => undefined));
+const resumeCommitment = vi.hoisted(() => vi.fn(async (_botId?: string, _commitmentId?: string) => undefined));
+const answerCommitment = vi.hoisted(() => vi.fn(async (_botId?: string, _commitmentId?: string, _answer?: string) => undefined));
+const reprioritizeCommitment = vi.hoisted(() => vi.fn(async (_botId?: string, _commitmentId?: string, _priority?: number) => undefined));
 const armAdmitCancel = vi.hoisted(() => vi.fn(async (_botId?: string) => undefined));
 type DesktopBusyMock = { seq: number; marks: Array<{ owner_id?: string; bot_id: string; count: number }>; runs?: string[] };
 const getDesktopBusy = vi.hoisted(() => vi.fn(async (_owner?: string): Promise<DesktopBusyMock> => ({ seq: 0, marks: [] })));
@@ -172,6 +177,11 @@ vi.mock('../../../wailsjs/go/main/App', () => ({
     QueryDesktopBotTaskStatus: (botId: string, hint: string, lang: string) => queryTaskStatus(botId, hint, lang),
     ListDesktopBotTasks: (botId: string) => listBotTasks(botId),
     CancelDesktopBotRun: (botId: string, runId: string) => cancelRun(botId, runId),
+    CancelDesktopBotCommitment: (botId: string, commitmentId: string) => cancelCommitment(botId, commitmentId),
+    PauseDesktopBotCommitment: (botId: string, commitmentId: string) => pauseCommitment(botId, commitmentId),
+    ResumeDesktopBotCommitment: (botId: string, commitmentId: string) => resumeCommitment(botId, commitmentId),
+    AnswerDesktopBotCommitment: (botId: string, commitmentId: string, answer: string) => answerCommitment(botId, commitmentId, answer),
+    ReprioritizeDesktopBotCommitment: (botId: string, commitmentId: string, priority: number) => reprioritizeCommitment(botId, commitmentId, priority),
     ArmDesktopBotAdmitCancel: (botId: string) => armAdmitCancel(botId),
     GetActiveDesktopRuns: (botId: string) => listActiveRuns(botId),
     GetDesktopBotBusy: (owner: string) => getDesktopBusy(owner),
@@ -424,6 +434,16 @@ beforeEach(() => {
     listActiveRuns.mockResolvedValue([]);
     cancelRun.mockReset();
     cancelRun.mockResolvedValue(undefined);
+    cancelCommitment.mockReset();
+    cancelCommitment.mockResolvedValue(undefined);
+    pauseCommitment.mockReset();
+    pauseCommitment.mockResolvedValue(undefined);
+    resumeCommitment.mockReset();
+    resumeCommitment.mockResolvedValue(undefined);
+    answerCommitment.mockReset();
+    answerCommitment.mockResolvedValue(undefined);
+    reprioritizeCommitment.mockReset();
+    reprioritizeCommitment.mockResolvedValue(undefined);
     armAdmitCancel.mockReset();
     armAdmitCancel.mockResolvedValue(undefined);
     queryTaskStatus.mockReset();
@@ -3439,6 +3459,79 @@ describe('DesktopBotWorkspace', () => {
         fireEvent.click(screen.getByTestId('desktop-bot-task-stop-queued'));
         await waitFor(() => expect(armAdmitCancel).toHaveBeenCalledWith('bot_1'));
         expect(listTaskRuns).toHaveBeenCalledWith('bot_1');
+    });
+
+    it('shows the durable commitment projection for active and waiting tasks', async () => {
+        listBots.mockResolvedValue([{ id: 'bot_1', title: 'Bot 2', description: '共用桌面', instance_id: 'inst_1' }]);
+        listTaskRuns.mockResolvedValue([
+            {
+                run_id: 'run_a', bot_id: 'bot_1', source: 'desktop', status: 'running', task: '打开知乎发文章',
+                commitment_id: 'cmt_run', commitment_status: 'in_progress', commitment_wait_reason: 'none', commitment_priority: 10,
+                commitment_progress_summary: '已经打开知乎页面', commitment_next_action: '继续整理正文', started_at: '2026-10-22T07:05:00Z',
+            },
+            {
+                run_id: '', bot_id: 'bot_1', source: 'commitment', status: 'waiting', task: '发布知乎文章',
+                step: '现在发布，还是先保存草稿？', commitment_id: 'cmt_wait', commitment_status: 'waiting', commitment_wait_reason: 'user_input',
+                commitment_open_question: '现在发布，还是先保存草稿？', commitment_next_action: '等待用户选择发布时间', started_at: '2026-10-22T07:10:00Z',
+            },
+            {
+                run_id: '', bot_id: 'bot_1', source: 'commitment', status: 'waiting', task: '训练模型并汇报结果',
+                commitment_id: 'cmt_external', commitment_status: 'waiting', commitment_wait_reason: 'external_job',
+                commitment_next_action: '等待训练任务结束后核对指标', started_at: '2026-10-22T07:11:00Z',
+            },
+            {
+                run_id: 'run_paused', bot_id: 'bot_1', source: 'desktop', status: 'running', task: '整理调研材料', paused: true,
+                commitment_id: 'cmt_paused', commitment_status: 'waiting', commitment_wait_reason: 'user_pause', started_at: '2026-10-22T07:12:00Z',
+            },
+            {
+                run_id: '', bot_id: 'bot_1', source: 'commitment', status: 'waiting', task: '等待下载完成',
+                commitment_id: 'cmt_paused_external', commitment_status: 'waiting', commitment_wait_reason: 'user_pause', started_at: '2026-10-22T07:13:00Z',
+            },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('Bot 2'));
+        fireEvent.click(screen.getByTestId('desktop-bot-open-desktop'));
+        fireEvent.click(await screen.findByTestId('desktop-bot-tab-tasks'));
+
+        expect(await screen.findByText('打开知乎发文章')).toBeTruthy();
+        expect(screen.getByText(/进行中 · 优先级 10 · 开始 10-22 15:05/)).toBeTruthy();
+        expect(screen.getByText('继续整理正文')).toBeTruthy();
+        expect(screen.getByText('发布知乎文章')).toBeTruthy();
+        expect(screen.getByText(/等待回复 · 开始 10-22 15:10/)).toBeTruthy();
+        expect(screen.getAllByText('现在发布，还是先保存草稿？').length).toBeGreaterThan(0);
+
+        fireEvent.click(screen.getByTestId('desktop-bot-task-pause-cmt_run'));
+        await waitFor(() => expect(pauseCommitment).toHaveBeenCalledWith('bot_1', 'cmt_run'));
+        fireEvent.click(screen.getByTestId('desktop-bot-task-resume-cmt_paused'));
+        await waitFor(() => expect(resumeCommitment).toHaveBeenCalledWith('bot_1', 'cmt_paused'));
+
+        fireEvent.click(screen.getByTestId('desktop-bot-task-pause-cmt_external'));
+        await waitFor(() => expect(pauseCommitment).toHaveBeenCalledWith('bot_1', 'cmt_external'));
+        fireEvent.click(screen.getByTestId('desktop-bot-task-resume-cmt_paused_external'));
+        await waitFor(() => expect(resumeCommitment).toHaveBeenCalledWith('bot_1', 'cmt_paused_external'));
+
+        fireEvent.click(screen.getByTestId('desktop-bot-task-answer-cmt_wait'));
+        let promptInput = await waitFor(() => {
+            const input = document.querySelector('.custom-dialog__input');
+            expect(input).toBeTruthy();
+            return input as HTMLInputElement;
+        });
+        fireEvent.change(promptInput, { target: { value: '先保存草稿' } });
+        fireEvent.click(document.querySelector('.custom-dialog .btn-primary') as HTMLButtonElement);
+        await waitFor(() => expect(answerCommitment).toHaveBeenCalledWith('bot_1', 'cmt_wait', '先保存草稿'));
+
+        fireEvent.click(screen.getByTestId('desktop-bot-task-priority-cmt_wait'));
+        promptInput = await waitFor(() => {
+            const input = document.querySelector('.custom-dialog__input');
+            expect(input).toBeTruthy();
+            return input as HTMLInputElement;
+        });
+        fireEvent.change(promptInput, { target: { value: '20' } });
+        fireEvent.click(document.querySelector('.custom-dialog .btn-primary') as HTMLButtonElement);
+        await waitFor(() => expect(reprioritizeCommitment).toHaveBeenCalledWith('bot_1', 'cmt_wait', 20));
+
+        fireEvent.click(screen.getByTestId('desktop-bot-task-stop-cmt_wait'));
+        await waitFor(() => expect(cancelCommitment).toHaveBeenCalledWith('bot_1', 'cmt_wait'));
     });
 
 

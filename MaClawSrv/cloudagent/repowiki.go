@@ -47,11 +47,12 @@ func (rt *Runtime) browseRepoWikiSnapshot(inst *instance) (json.RawMessage, erro
 		return nil, err
 	}
 	result := repoWikiSnapshotResult{RootName: filepath.Base(root)}
+	var selected repoWikiSnapshotAccumulator
 	dirs := 0
 	truncated := false
 	var walk func(string, string, int)
 	walk = func(dir, rel string, depth int) {
-		if truncated || dirs >= repoWikiSnapshotMaxDirs || depth > repoWikiSnapshotMaxDepth {
+		if dirs >= repoWikiSnapshotMaxDirs || depth > repoWikiSnapshotMaxDepth {
 			truncated = true
 			return
 		}
@@ -60,11 +61,9 @@ func (rt *Runtime) browseRepoWikiSnapshot(inst *instance) (json.RawMessage, erro
 		if readErr != nil {
 			return
 		}
+		sortRepoWikiSnapshotEntries(entries)
+		subdirs := make([]os.DirEntry, 0)
 		for _, entry := range entries {
-			if len(result.Files) >= repoWikiSnapshotMaxFiles {
-				truncated = true
-				return
-			}
 			name := entry.Name()
 			if repoWikiSnapshotSkipName(name) {
 				continue
@@ -74,24 +73,31 @@ func (rt *Runtime) browseRepoWikiSnapshot(inst *instance) (json.RawMessage, erro
 				childRel = filepath.ToSlash(filepath.Join(rel, name))
 			}
 			if entry.IsDir() {
-				walk(filepath.Join(dir, name), childRel, depth+1)
+				if repoWikiSnapshotFollowsDirectory(entry) {
+					subdirs = append(subdirs, entry)
+				}
 				continue
 			}
 			info, infoErr := entry.Info()
-			if infoErr != nil || !info.Mode().IsRegular() || info.Size() > repoWikiSnapshotMaxFileBytes {
+			if infoErr != nil || !info.Mode().IsRegular() || info.Size() > repoWikiSnapshotMaxFileBytes || !repoWikiSnapshotTextFile(name) {
 				continue
 			}
-			if !repoWikiSnapshotTextFile(name) {
-				continue
+			selected.add(repoWikiSnapshotFile{Path: childRel, Size: info.Size(), ModifiedAt: info.ModTime().UnixNano()})
+		}
+		for _, entry := range subdirs {
+			childRel := entry.Name()
+			if rel != "" {
+				childRel = filepath.ToSlash(filepath.Join(rel, entry.Name()))
 			}
-			result.Files = append(result.Files, repoWikiSnapshotFile{
-				Path:       childRel,
-				Size:       info.Size(),
-				ModifiedAt: info.ModTime().UnixNano(),
-			})
+			walk(filepath.Join(dir, entry.Name()), childRel, depth+1)
 		}
 	}
 	walk(root, "", 0)
+	result.Files = selected.files
+	if result.Files == nil {
+		result.Files = []repoWikiSnapshotFile{}
+	}
+	truncated = truncated || selected.truncated
 	sort.SliceStable(result.Files, func(i, j int) bool {
 		left, right := repoWikiSnapshotScore(result.Files[i].Path), repoWikiSnapshotScore(result.Files[j].Path)
 		if left != right {
@@ -156,8 +162,11 @@ func (rt *Runtime) browseRepoWikiWrite(inst *instance, rel, dataBase64 string) (
 	if len(data) > repoWikiSnapshotMaxFileBytes {
 		return nil, errors.New("Repo Wiki 页面太大")
 	}
-	info, err := os.Stat(filepath.Join(root, ".repowiki"))
-	if err != nil || !info.IsDir() {
+	wikiDir := filepath.Join(root, ".repowiki")
+	resolvedWiki, resolveErr := resolveInJail(root, ".repowiki")
+	info, err := os.Lstat(wikiDir)
+	if resolveErr != nil || filepath.Clean(resolvedWiki) != filepath.Clean(wikiDir) || err != nil ||
+		info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.IsDir() {
 		return nil, errors.New("Repo Wiki 未开启")
 	}
 	target, err := resolveInJail(root, rel)
@@ -168,10 +177,39 @@ func (rt *Runtime) browseRepoWikiWrite(inst *instance, rel, dataBase64 string) (
 	if err != nil || filepath.ToSlash(relative) != rel {
 		return nil, errors.New("invalid Repo Wiki page path")
 	}
-	if err := os.WriteFile(target, data, 0o644); err != nil {
+	if err := writeRepoWikiFileAtomic(target, data); err != nil {
 		return nil, errors.New("Repo Wiki 页面写入失败")
 	}
 	return json.Marshal(map[string]any{"size": len(data)})
+}
+
+func writeRepoWikiFileAtomic(target string, data []byte) error {
+	handle, err := os.CreateTemp(filepath.Dir(target), ".repo-wiki-*")
+	if err != nil {
+		return err
+	}
+	tmp := handle.Name()
+	ok := false
+	defer func() {
+		_ = handle.Close()
+		if !ok {
+			_ = os.Remove(tmp)
+		}
+	}()
+	if err := handle.Chmod(0o644); err != nil {
+		return err
+	}
+	if _, err := handle.Write(data); err != nil {
+		return err
+	}
+	if err := handle.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, target); err != nil {
+		return err
+	}
+	ok = true
+	return nil
 }
 
 func repoWikiSnapshotSkipName(name string) bool {
@@ -184,11 +222,11 @@ func repoWikiSnapshotSkipName(name string) bool {
 
 func repoWikiSnapshotTextFile(name string) bool {
 	switch strings.ToLower(filepath.Ext(name)) {
-	case ".go", ".rs", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".java", ".kt", ".kts", ".cs", ".c", ".h", ".cc", ".cpp", ".hpp", ".m", ".mm", ".swift", ".rb", ".php", ".vue", ".svelte", ".scala", ".sh", ".bash", ".zsh", ".ps1", ".sql", ".proto", ".graphql", ".gql", ".html", ".css", ".scss", ".sass", ".less", ".yaml", ".yml", ".toml", ".json", ".xml", ".md", ".txt", ".mod", ".sum":
+	case ".go", ".rs", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".java", ".kt", ".kts", ".cs", ".c", ".h", ".cc", ".cpp", ".hpp", ".m", ".mm", ".swift", ".rb", ".php", ".vue", ".svelte", ".scala", ".dart", ".lua", ".gradle", ".ex", ".exs", ".sh", ".bash", ".zsh", ".ps1", ".sql", ".proto", ".graphql", ".gql", ".html", ".css", ".scss", ".sass", ".less", ".yaml", ".yml", ".toml", ".json", ".xml", ".md", ".txt", ".mod", ".sum":
 		return true
 	}
 	switch strings.ToLower(name) {
-	case "readme", "license", "makefile", "dockerfile", "go.mod", "go.sum", "cargo.toml", "package.json", "pyproject.toml", "cmakelists.txt":
+	case "readme", "license", "makefile", "dockerfile", "go.mod", "go.sum", "go.work", "cargo.toml", "package.json", "pyproject.toml", "cmakelists.txt", "gemfile", "composer.json":
 		return true
 	}
 	return false
@@ -213,4 +251,80 @@ func repoWikiSnapshotScore(rel string) int {
 		score -= 5
 	}
 	return score
+}
+
+func sortRepoWikiSnapshotEntries(entries []os.DirEntry) {
+	sort.SliceStable(entries, func(i, j int) bool {
+		leftDir, rightDir := entries[i].IsDir(), entries[j].IsDir()
+		if leftDir != rightDir {
+			return leftDir
+		}
+		if leftDir {
+			leftRank, rightRank := repoWikiSnapshotDirRank(entries[i].Name()), repoWikiSnapshotDirRank(entries[j].Name())
+			if leftRank != rightRank {
+				return leftRank > rightRank
+			}
+		}
+		return entries[i].Name() < entries[j].Name()
+	})
+}
+
+// repoWikiSnapshotFollowsDirectory rejects directory symlinks and Windows
+// junctions. os.DirEntry.IsDir is true for those reparse points, and walking
+// them leaves the jail.
+func repoWikiSnapshotFollowsDirectory(entry os.DirEntry) bool {
+	info, err := entry.Info()
+	if err != nil {
+		return false
+	}
+	return info.Mode()&os.ModeSymlink == 0 && info.IsDir()
+}
+
+func repoWikiSnapshotDirRank(name string) int {
+	switch strings.ToLower(name) {
+	case "cmd", "src", "app", "internal", "api", "lib", "core", "server", "pkg", "services", "service", "docs", "doc":
+		return 3
+	case "testdata", "tests", "test", "testing", "third_party", "thirdparty", "examples", "example", "fixtures", "fixture", "generated", "gen":
+		return 0
+	default:
+		return 1
+	}
+}
+
+type repoWikiSnapshotAccumulator struct {
+	files      []repoWikiSnapshotFile
+	worst      int
+	worstScore int
+	worstReady bool
+	truncated  bool
+}
+
+func (s *repoWikiSnapshotAccumulator) add(file repoWikiSnapshotFile) {
+	if s.files == nil {
+		s.files = make([]repoWikiSnapshotFile, 0, 64)
+	}
+	if len(s.files) < repoWikiSnapshotMaxFiles {
+		s.files = append(s.files, file)
+		s.worstReady = false
+		return
+	}
+	s.truncated = true
+	score := repoWikiSnapshotScore(file.Path)
+	if !s.worstReady {
+		s.worst = 0
+		s.worstScore = repoWikiSnapshotScore(s.files[0].Path)
+		for i := 1; i < len(s.files); i++ {
+			value := repoWikiSnapshotScore(s.files[i].Path)
+			if value < s.worstScore || (value == s.worstScore && s.files[i].Path > s.files[s.worst].Path) {
+				s.worst = i
+				s.worstScore = value
+			}
+		}
+		s.worstReady = true
+	}
+	if score < s.worstScore || (score == s.worstScore && file.Path >= s.files[s.worst].Path) {
+		return
+	}
+	s.files[s.worst] = file
+	s.worstReady = false
 }

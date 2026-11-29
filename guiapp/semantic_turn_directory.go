@@ -813,6 +813,7 @@ func (c *sharedAgentLoopCallbacks) semanticDirectoryExposure() semanticDirectory
 		}
 	}
 	c.noteVisibleDiscoveryCatalog(&exposure, visible)
+	c.noteGroupDiscoveryRetrieval(&exposure, visible)
 	exposure.ReadPetitionSpent = c.semanticPetitionConsumed
 	exposure.EffectfulPetitionSpent = c.semanticEffectfulPetitionConsumed
 	exposure.Wait = semanticDirectoryWaitNotes(c)
@@ -851,6 +852,26 @@ func (c *sharedAgentLoopCallbacks) noteVisibleDiscoveryCatalog(exposure *semanti
 			continue
 		}
 		exposure.Granted[name] = true
+	}
+}
+
+// noteGroupDiscoveryRetrieval marks recall memory and an authorised
+// knowledge_search as already on the function list. They are not semantic
+// grants. A memory_recall grant the group list removed stays off that claim.
+func (c *sharedAgentLoopCallbacks) noteGroupDiscoveryRetrieval(exposure *semanticDirectoryExposure, visible map[string]bool) {
+	if c == nil || exposure == nil || !semanticSurfaceIsModelDiscovery(c.semanticSurface) || c.loopCtx == nil || c.loopCtx.LansengerGroupPermissions == nil {
+		return
+	}
+	if exposure.Granted == nil {
+		exposure.Granted = map[string]bool{}
+	}
+	for _, name := range []string{"memory", "knowledge_search"} {
+		if visible[name] && c.groupDiscoveryRetrievalAllowed(name) {
+			exposure.Granted[name] = true
+		}
+	}
+	if !visible["memory_recall"] {
+		delete(exposure.Granted, "memory_recall")
 	}
 }
 

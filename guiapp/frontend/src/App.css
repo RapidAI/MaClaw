@@ -412,31 +412,31 @@
     display: flex;
     flex-direction: column;
     align-items: flex-end;
-    gap: 12px;
     flex-shrink: 0;
     z-index: 1;
 }
 
-/* Stacked version block: small-caps label, monospace value, build line
-   underneath. Reads as a specification panel rather than a floating pill. */
-.about-version-cluster {
-    display: grid;
-    grid-template-columns: auto 1fr;
-    grid-template-rows: auto auto;
-    column-gap: 10px;
-    row-gap: 1px;
-    min-width: 188px;
-    padding: 10px 16px;
+/* One cohesive version panel: the spec block and the action row share the
+   same card edges, so version and buttons can never drift apart. */
+.about-hero-panel {
+    min-width: 264px;
     border: 1px solid var(--theme-border-subtle);
-    border-radius: var(--radius-md);
-    background: color-mix(in srgb, var(--theme-surface) 88%, transparent);
+    border-radius: var(--radius-lg);
+    background: var(--theme-surface);
     box-shadow: var(--shadow-md);
+    overflow: hidden;
+}
+
+/* Stacked version block: small-caps label, large monospace value, build line
+   underneath — a specification read, not a floating pill. */
+.about-version-cluster {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding: 16px 18px 13px;
 }
 
 .about-version-cluster__label {
-    grid-column: 1;
-    grid-row: 1;
-    align-self: center;
     font-size: 0.66rem;
     font-weight: 700;
     letter-spacing: 0.08em;
@@ -445,39 +445,43 @@
 }
 
 .about-version-cluster__value {
-    grid-column: 2;
-    grid-row: 1;
-    text-align: right;
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    font-size: 0.98rem;
+    font-size: 1.3rem;
     font-weight: 700;
-    line-height: 1.2;
+    line-height: 1.15;
+    letter-spacing: -0.01em;
     color: var(--theme-text-primary);
     font-variant-numeric: tabular-nums;
 }
 
 .about-version-cluster__build {
-    grid-column: 2;
-    grid-row: 2;
-    text-align: right;
-    font-size: 0.72rem;
+    font-size: 0.74rem;
     color: var(--theme-text-muted);
 }
 
-.about-hero-card__actions {
+.about-hero-panel__actions {
     display: flex;
     gap: 8px;
+    padding: 12px 14px;
+    border-top: 1px solid var(--theme-border-subtle);
+    background: color-mix(in srgb, var(--theme-surface-muted) 55%, transparent);
+}
+
+.about-hero-panel__actions .about-hero-button {
+    flex: 1 1 0;
+    min-width: 0;
 }
 
 .about-hero-button {
-    border-radius: var(--radius-pill);
+    border-radius: var(--radius-md);
     font-size: 0.8rem;
     font-weight: 600;
-    padding: 7px 18px;
+    padding: 7px 14px;
     cursor: pointer;
     border: 1px solid transparent;
     font-family: inherit;
     transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+    white-space: nowrap;
 }
 
 .about-hero-button--primary {
@@ -610,7 +614,8 @@
     display: flex;
     align-items: center;
     gap: 12px;
-    padding: 20px 24px 14px;
+    padding: 18px 24px 14px;
+    border-bottom: 1px solid var(--theme-border-subtle);
 }
 
 .about-card-title {
@@ -670,7 +675,7 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 0 36px;
     margin: 0;
-    padding: 6px 24px 6px;
+    padding: 10px 24px 8px;
 }
 
 .about-identity-row {
@@ -1525,13 +1530,18 @@
 }
 
 .about-tile-grid {
-    display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+    display: flex;
+    flex-wrap: wrap;
     gap: 12px;
-    padding: 14px 24px 22px;
+    padding: 18px 24px 22px;
 }
 
+/* flex-basis rows fill edge to edge: 9 entries lay out 5+4 with no hole —
+   the second row's four tiles stretch to absorb the leftover width. */
 .about-tile {
+    flex: 1 1 180px;
+    min-width: 0;
+    box-sizing: border-box;
     position: relative;
     display: flex;
     flex-direction: row;
@@ -1612,7 +1622,7 @@
 }
 
 .about-thanks-content {
-    margin-top: 8px;
+    margin-top: 12px;
     padding: 0 24px;
     border: none;
     border-radius: 0;
@@ -1729,6 +1739,11 @@
 
     .about-hero-card__side {
         align-items: flex-start;
+        width: 100%;
+    }
+
+    .about-hero-panel {
+        width: 100%;
     }
 
     .about-card-heading {
@@ -1754,16 +1769,6 @@
         padding-left: 0;
         border-top: 1px solid var(--theme-border);
         padding-top: 14px;
-    }
-
-    .about-tile-grid {
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-    }
-}
-
-@media (max-width: 480px) {
-    .about-tile-grid {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 }
 

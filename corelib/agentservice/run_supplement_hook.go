@@ -63,6 +63,8 @@ type supplementHook struct {
 	take func() []*RunSupplement
 	// hold blocks while the run is paused; nil when pausing is unavailable.
 	hold func()
+	// record persists the control-plane delivery evidence after injection.
+	record func([]*RunSupplement, int)
 	// rounds counts TransformConversation calls, which is the loop iteration
 	// ordinal. It is reported with every applied supplement: without it a
 	// queued item that was never consumed is indistinguishable from one the
@@ -92,6 +94,9 @@ func newSupplementHook(svc *Service, botID, runID string) agent.LoopHooks {
 		runID: runID,
 		take:  func() []*RunSupplement { return svc.takePendingRunSupplements(runID) },
 		hold:  func() { svc.holdAtStepBoundary(runID) },
+		record: func(items []*RunSupplement, iteration int) {
+			svc.recordRunSupplementRequirementOutcome(runID, items, "requirement_applied", iteration)
+		},
 	}
 }
 
@@ -141,6 +146,9 @@ func (h *supplementHook) TransformConversation(conversation []interface{}) []int
 			"iteration", strconv.Itoa(h.rounds),
 			"total", strconv.Itoa(len(h.merged)),
 		)
+	}
+	if h.record != nil {
+		h.record(taken, h.rounds)
 	}
 	notifyRunSupplementApplied(h.botID, h.runID, taken)
 	return out

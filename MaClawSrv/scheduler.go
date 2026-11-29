@@ -112,8 +112,14 @@ func initScheduler(dataRoot string, svc *agentservice.Service, executor *agentse
 	// that reconcile removed. The ticker and the scheduler start after that,
 	// so a watch whose bot is gone cannot fire once on the way up.
 	bindDesktopLongJobService(svc)
+	desktopScheduleService = svc
+	if svc != nil {
+		svc.CommitmentControlHandler = desktopScheduleCommitmentControl(mgr)
+	}
 	adoptUntaggedBotSchedules(svc, mgr)
 	dropDesktopBotScheduleDelivery(mgr)
+	syncDesktopScheduleCommitments(svc, mgr)
+	mgr.SetOnChange(func() { syncDesktopScheduleCommitments(svc, mgr) })
 	mgr.RefreshCatchUps(time.Now())
 	startDesktopLongJobClock()
 	if !enabled {

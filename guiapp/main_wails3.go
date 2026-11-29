@@ -48,6 +48,7 @@ func (a *App) ServiceStartup(ctx context.Context, _ application.ServiceOptions) 
 		})
 		markMainWindowStarted()
 	}
+	a.markSecondInstanceReady()
 	return nil
 }
 
@@ -202,7 +203,7 @@ func Main(v string) {
 		SingleInstance: &application.SingleInstanceOptions{
 			UniqueID: singleInstanceUniqueID(),
 			OnSecondInstanceLaunch: func(data application.SecondInstanceData) {
-				onSecondInstanceLaunch3(app, data.Args[1:], data.WorkingDir)
+				app.dispatchSecondInstanceLaunch(data.Args[1:], data.WorkingDir)
 			},
 		},
 	})
@@ -303,6 +304,58 @@ func Main(v string) {
 	v3app.Run()
 
 	finishDesktopExit()
+}
+
+// secondInstanceLaunch is one queued handoff from a rejected second process.
+type secondInstanceLaunch struct {
+	args       []string
+	workingDir string
+}
+
+// dispatchSecondInstanceLaunch queues a handoff until ServiceStartup has set
+// a.ctx and the windows exist. Wails 3 starts the single-instance listener
+// inside application.New, so a callback can arrive before either is ready;
+// onSecondInstanceLaunch3 would then drop a main activation (nil ctx) or fail
+// to create the companion window. Quit is exempt: requestAppQuit handles a nil
+// context by terminating immediately, and an exit must not wait for startup.
+func (a *App) dispatchSecondInstanceLaunch(args []string, workingDir string) {
+	if a == nil {
+		return
+	}
+	if secondInstanceRequestsQuit(args) {
+		onSecondInstanceLaunch3(a, args, workingDir)
+		return
+	}
+	a.secondInstanceMu.Lock()
+	if !a.secondInstanceReady {
+		a.secondInstanceQueue = append(a.secondInstanceQueue, secondInstanceLaunch{args: args, workingDir: workingDir})
+		a.secondInstanceMu.Unlock()
+		return
+	}
+	a.secondInstanceMu.Unlock()
+	onSecondInstanceLaunch3(a, args, workingDir)
+}
+
+// markSecondInstanceReady replays queued launches in arrival order. The queue
+// stays closed until it drains, so a handoff arriving mid-drain is appended
+// rather than overtaking an older one.
+func (a *App) markSecondInstanceReady() {
+	if a == nil {
+		return
+	}
+	for {
+		a.secondInstanceMu.Lock()
+		if len(a.secondInstanceQueue) == 0 {
+			a.secondInstanceReady = true
+			a.secondInstanceMu.Unlock()
+			return
+		}
+		next := a.secondInstanceQueue[0]
+		a.secondInstanceQueue = a.secondInstanceQueue[1:]
+		a.secondInstanceMu.Unlock()
+		log.Printf("[single-instance] replaying queued launch: %v", next.args)
+		onSecondInstanceLaunch3(a, next.args, next.workingDir)
+	}
 }
 
 // onSecondInstanceLaunch3 ports the v2 OnSecondInstanceLaunch body; args must

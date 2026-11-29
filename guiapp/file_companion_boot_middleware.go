@@ -5,6 +5,8 @@ import (
 	"net/http"
 )
 
+const fileCompanionWindowName = "file-companion"
+
 // fileCompanionBootMiddleware injects the companion boot flag into the shell
 // HTML served to the companion window. Main-window shell requests pass through.
 func fileCompanionBootMiddleware(app *App, next http.Handler) http.Handler {
@@ -19,7 +21,7 @@ func fileCompanionBootMiddleware(app *App, next http.Handler) http.Handler {
 			_, _ = w.Write([]byte(`<!doctype html><html><head><meta charset="utf-8"><title>MaClaw</title><style>html,body{margin:0;background:#f3f5f7}</style></head><body></body></html>`))
 			return
 		}
-		if r.Header.Get("x-wails-window-name") != "file-companion" {
+		if r.Header.Get("x-wails-window-name") != fileCompanionWindowName {
 			next.ServeHTTP(w, r)
 			if r.Header.Get("x-wails-window-name") == "main" {
 				app.mainWindowHTMLReady.Store(true)

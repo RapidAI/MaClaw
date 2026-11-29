@@ -8,6 +8,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/intent"
+	"github.com/RapidAI/CodeClaw/corelib/tool"
 )
 
 func discoveryContentCallbacks(text string) *sharedAgentLoopCallbacks {
@@ -716,6 +717,30 @@ func TestGroupDiscoveryRetrievalSurvivesTheAuthorizer(t *testing.T) {
 	if !names["memory"] || names["memory_recall"] || names["knowledge_search"] || !names[semanticToolsSearchName] || !names["craft_tool"] {
 		t.Fatalf("closed authorizer=%v", names)
 	}
+	cb.tools = filtered
+	closedDir := discoveryDirectoryBody(cb)
+	assertDirectoryCallsListedTool(t, closedDir, "memory")
+	assertDirectoryStillPetitions(t, closedDir, "knowledge_search")
+	assertDirectoryStillPetitions(t, closedDir, "bash")
+	if row := discoveryDirectoryRow(closedDir, "memory_recall"); strings.Contains(row, "已在当前函数列表里") {
+		t.Fatalf("closed recall row = %q", row)
+	}
+	if status := semanticToolsSearchStatus(cb, "memory"); status != "[已在当前工具面]" {
+		t.Fatalf("memory status = %q", status)
+	}
+	if status := semanticToolsSearchStatus(cb, "knowledge_search"); status == "[已在当前工具面]" || !strings.Contains(status, "可请愿") {
+		t.Fatalf("closed knowledge status = %q", status)
+	}
+	if status := semanticToolsSearchStatus(cb, "craft_tool"); status == "[已在当前工具面]" {
+		t.Fatalf("craft_tool status = %q", status)
+	}
+	if !cb.discoverySearchNeedCallable("memory") || cb.discoverySearchNeedCallable("knowledge_search") || cb.discoverySearchNeedCallable("bash") || cb.discoverySearchNeedCallable("craft_tool") {
+		t.Fatal("closed callable set does not match the function list")
+	}
+	memoryNotes, memoryAdmitted, _, _ := cb.admitDiscoverySearchNeeds([]string{"memory"})
+	if !memoryAdmitted || strings.Contains(memoryNotes, "未装载") || semanticGrantNamedForTest(cb, "memory") {
+		t.Fatalf("memory search petitioned: admitted=%v notes=%q", memoryAdmitted, memoryNotes)
+	}
 	if allowed, reason := cb.IsToolCallAllowed("memory", `{"action":"recall","query":"邮件"}`); !allowed {
 		t.Fatalf("memory call rejected: %s", reason)
 	}
@@ -743,13 +768,175 @@ func TestGroupDiscoveryRetrievalSurvivesTheAuthorizer(t *testing.T) {
 	if !extractToolNames(open)["knowledge_search"] || extractToolNames(open)["memory_recall"] {
 		t.Fatalf("open authorizer=%v", extractToolNames(open))
 	}
+	cb.tools = open
+	openDir := discoveryDirectoryBody(cb)
+	assertDirectoryCallsListedTool(t, openDir, "memory")
+	assertDirectoryCallsListedTool(t, openDir, "knowledge_search")
+	assertDirectoryStillPetitions(t, openDir, "bash")
+	if row := discoveryDirectoryRow(openDir, "memory_recall"); strings.Contains(row, "已在当前函数列表里") {
+		t.Fatalf("open recall row = %q", row)
+	}
+	if status := semanticToolsSearchStatus(cb, "knowledge_search"); status != "[已在当前工具面]" {
+		t.Fatalf("open knowledge status = %q", status)
+	}
+	if !cb.discoverySearchNeedCallable("knowledge_search") {
+		t.Fatal("listed knowledge_search was still a petition")
+	}
+	unavailable := true
+	cb.knowledgeUnavailable = &unavailable
+	knowledgeNotes, knowledgeAdmitted, _, _ := cb.admitDiscoverySearchNeeds([]string{"knowledge_search"})
+	cb.knowledgeUnavailable = nil
+	if !knowledgeAdmitted || strings.Contains(knowledgeNotes, "未装载") || semanticGrantNamedForTest(cb, "knowledge_search") {
+		t.Fatalf("knowledge search petitioned: admitted=%v notes=%q", knowledgeAdmitted, knowledgeNotes)
+	}
+	if cb.semanticSurface.grants == nil {
+		cb.semanticSurface.grants = map[string]tool.InvocationGrant{}
+	}
+	cb.semanticSurface.grants["memory_recall"] = tool.InvocationGrant{Token: "recall-grant"}
+	if status := semanticToolsSearchStatus(cb, "memory_recall"); status == "[已在当前工具面]" || cb.discoverySearchNeedCallable("memory_recall") {
+		t.Fatalf("stripped recall stayed callable: status=%q", semanticToolsSearchStatus(cb, "memory_recall"))
+	}
+	if row := discoveryDirectoryRow(discoveryDirectoryBody(cb), "memory_recall"); strings.Contains(row, "已在当前函数列表里") {
+		t.Fatalf("grant still claims recall is listed: %q", row)
+	}
+	delete(cb.semanticSurface.grants, "memory_recall")
 
 	desktop := discoveryContentCallbacks("查询 api2服务器状态")
+	desktop.tools = []map[string]interface{}{
+		{"type": "function", "function": map[string]interface{}{"name": "memory_recall"}},
+		{"type": "function", "function": map[string]interface{}{"name": "knowledge_search"}},
+	}
+	desktopDir := discoveryDirectoryBody(desktop)
+	assertDirectoryStillPetitions(t, desktopDir, "memory")
+	assertDirectoryStillPetitions(t, desktopDir, "knowledge_search")
+	if semanticToolsSearchStatus(desktop, "knowledge_search") == "[已在当前工具面]" || desktop.discoverySearchNeedCallable("knowledge_search") || desktop.discoverySearchNeedCallable("memory") {
+		t.Fatal("desktop discovery treated the group list as its own")
+	}
 	if !desktop.IsToolAllowed("memory_recall") || !desktop.contentRetrievalOwned() || desktop.groupDiscoveryRetrievalAllowed("memory") {
 		t.Fatal("desktop ladder no longer owns memory_recall")
 	}
 	if _, _, _, ok := cb.RunContentRetrievalStep(); ok {
 		t.Fatal("group discovery ran the desktop host read")
+	}
+}
+
+func discoveryDirectoryBody(cb *sharedAgentLoopCallbacks) string {
+	var b strings.Builder
+	result := intent.ModelDiscoveryClassification()
+	if cb != nil && cb.semanticSurface != nil && cb.semanticSurface.replan != nil {
+		result = cb.semanticSurface.replan.Classification
+	}
+	writeSemanticTurnDirectory(&b, result, cb.semanticDirectoryExposure())
+	return b.String()
+}
+
+func discoveryDirectoryRow(body, name string) string {
+	prefix := "- " + name + " — "
+	for _, line := range strings.Split(body, "\n") {
+		if strings.Contains(line, prefix) {
+			return line
+		}
+	}
+	return ""
+}
+
+func assertDirectoryCallsListedTool(t *testing.T, body, name string) {
+	t.Helper()
+	row := discoveryDirectoryRow(body, name)
+	if row == "" || !strings.Contains(row, "已在当前函数列表里") || strings.Contains(row, "可请愿") {
+		t.Fatalf("%s directory row = %q", name, row)
+	}
+}
+
+func assertDirectoryStillPetitions(t *testing.T, body, name string) {
+	t.Helper()
+	row := discoveryDirectoryRow(body, name)
+	if row == "" || !strings.Contains(row, "可请愿，不在当前函数列表里") || strings.Contains(row, "已在当前函数列表里") {
+		t.Fatalf("%s directory row = %q", name, row)
+	}
+}
+
+func semanticGrantNamedForTest(cb *sharedAgentLoopCallbacks, name string) bool {
+	return cb != nil && cb.semanticGrantNamed(name)
+}
+
+func TestGroupDiscoveryFloorDoesNotCloseTheSearchPage(t *testing.T) {
+	discovery := intent.ModelDiscoveryClassification()
+	_, _, cb := turnDirectoryPlannedSurface(t, "查看服务器状态", discovery)
+	cb.loopCtx.LansengerGroupPermissions = &lansengerGroupPermissionPolicy{KnowledgeSourceIDs: []string{"approved"}}
+	cb.tools = []map[string]interface{}{
+		{"type": "function", "function": map[string]interface{}{"name": "memory"}},
+		{"type": "function", "function": map[string]interface{}{"name": "knowledge_search"}},
+		{"type": "function", "function": map[string]interface{}{"name": semanticToolsSearchName}},
+	}
+	floor := []semanticToolsSearchEntry{
+		{name: "memory", summary: "mem", capability: tool.CapabilityMemoryManageAgent},
+		{name: "knowledge_search", summary: "kb", capability: tool.CapabilityKnowledgeReadLocal},
+		{name: "web_search", summary: "web", capability: "information.search.web"},
+	}
+	floorStatus := func(name string) string {
+		switch name {
+		case "memory", "knowledge_search":
+			return "[已在当前工具面]"
+		default:
+			return "[可请愿]"
+		}
+	}
+	decision := semanticToolsSearchSurfaceDecision(cb, floor, floorStatus, false)
+	floorLine := semanticToolsSearchFloorCallLine([]string{"knowledge_search", "memory"})
+	if decision.listed || decision.closing != floorLine || !strings.Contains(decision.text, floorLine) || strings.Contains(decision.closing, "没有未列出的计划步骤") {
+		t.Fatalf("uncalled group floor decision: %+v", decision)
+	}
+	cb.checkpointHistory = []agent.ConversationEntry{
+		{Role: "user", Content: "查看服务器状态"},
+		{Role: "tool", ToolName: "memory", Content: "recalled"},
+		{Role: "tool", ToolName: "knowledge_search", Content: "none"},
+	}
+	done := semanticToolsSearchSurfaceDecision(cb, floor, floorStatus, false)
+	if done.listed || done.text != "" || semanticToolsSearchClosingLine(done) != "" {
+		t.Fatalf("a finished floor still decided the page: %+v", done)
+	}
+	cb.checkpointHistory = nil
+	withGrant := semanticToolsSearchSurfaceDecision(cb, floor, func(name string) string {
+		switch name {
+		case "memory", "knowledge_search", "web_search":
+			return "[已在当前工具面]"
+		default:
+			return "[可请愿]"
+		}
+	}, false)
+	if !withGrant.listed || !strings.Contains(withGrant.text, "web_search") || strings.Contains(withGrant.text, "memory") || strings.Contains(withGrant.text, "knowledge_search") {
+		t.Fatalf("a real grant was dropped with the floor: %+v", withGrant)
+	}
+
+	page := cb.runSemanticToolsSearch(`{"query":"查看服务器状态"}`)
+	if !strings.HasSuffix(strings.TrimSpace(page), floorLine) || strings.Contains(page, "没有未列出的计划步骤") {
+		t.Fatalf("directory page did not call the open floor:\n%s", page)
+	}
+	_, _, calledFloor := turnDirectoryPlannedSurface(t, "查看服务器状态", discovery)
+	calledFloor.loopCtx.LansengerGroupPermissions = cb.loopCtx.LansengerGroupPermissions
+	calledFloor.tools = cb.tools
+	calledFloor.checkpointHistory = []agent.ConversationEntry{
+		{Role: "user", Content: "查看服务器状态"},
+		{Role: "tool", ToolName: "memory", Content: "recalled"},
+		{Role: "tool", ToolName: "knowledge_search", Content: "none"},
+	}
+	after := calledFloor.runSemanticToolsSearch(`{"query":"查看服务器状态"}`)
+	if !strings.HasSuffix(strings.TrimSpace(after), semanticToolsSearchDiscoveryLoadLine) || strings.Contains(after, "没有未列出的计划步骤") || strings.Contains(semanticToolsSearchLastLine(after), semanticToolsSearchListedDirectivePrefix) {
+		t.Fatalf("finished floor still closed the directory:\n%s", after)
+	}
+	memoryRow := discoveryDirectoryRow(page, "memory")
+	bashRow := discoveryDirectoryRow(page, "bash")
+	if !strings.Contains(memoryRow, "[已在当前工具面]") || strings.Contains(memoryRow, "可请愿") {
+		t.Fatalf("memory search row = %q", memoryRow)
+	}
+	if !strings.Contains(bashRow, "[可请愿]") {
+		t.Fatalf("bash search row = %q", bashRow)
+	}
+	called := cb.runSemanticToolsSearch(`{"query":"查看服务器状态","needs":["memory"]}`)
+	last := semanticToolsSearchLastLine(called)
+	if !strings.HasPrefix(last, semanticToolsSearchListedDirectivePrefix) || !strings.Contains(last, "memory") || strings.Contains(called, "未装载") || cb.semanticGrantNamed("memory") {
+		t.Fatalf("memory search last=%q granted=%v\n%s", last, cb.semanticGrantNamed("memory"), called)
 	}
 }
 

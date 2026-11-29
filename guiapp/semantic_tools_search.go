@@ -956,6 +956,7 @@ func semanticToolsSearchSurfaceDecision(cb *sharedAgentLoopCallbacks, entries []
 	}
 	listed := make([]string, 0, 4)
 	planned := make([]semanticToolsSearchPlanned, 0, 4)
+	floor := make([]string, 0, 2)
 	seen := map[string]bool{}
 	for _, entry := range entries {
 		name := strings.TrimSpace(entry.name)
@@ -965,6 +966,21 @@ func semanticToolsSearchSurfaceDecision(cb *sharedAgentLoopCallbacks, entries []
 		status := statusOf(name)
 		switch {
 		case status == "[已在当前工具面]":
+			// Group recall and authorised knowledge_search are on every
+			// discovery request. Treating them as ordinary grants makes a
+			// directory read end on "没有未列出的计划步骤", so a later
+			// search never loads the name it asked for. Leaving them out
+			// of the action makes that same read end on the load line, so
+			// the model petitions instead of calling the tool already on
+			// the list. An uncalled floor name is the page action. A name
+			// this turn already ran is neither.
+			if cb.groupDiscoveryRetrievalListed(name) {
+				seen[name] = true
+				if !cb.groupDiscoveryRetrievalSatisfied(name) {
+					floor = append(floor, name)
+				}
+				continue
+			}
 			seen[name] = true
 			listed = append(listed, name)
 		case strings.Contains(status, "已列入本轮计划"):
@@ -977,6 +993,11 @@ func semanticToolsSearchSurfaceDecision(cb *sharedAgentLoopCallbacks, entries []
 		}
 	}
 	if len(listed) == 0 && len(planned) == 0 {
+		if !deferCallNow {
+			if line := semanticToolsSearchFloorCallLine(floor); line != "" {
+				return semanticToolsSearchDecision{text: line + "\n", closing: line}
+			}
+		}
 		return semanticToolsSearchDecision{}
 	}
 	if len(planned) == 0 {
@@ -1005,6 +1026,19 @@ func semanticToolsSearchSurfaceDecision(cb *sharedAgentLoopCallbacks, entries []
 		planned:    true,
 		deferred:   deferCallNow,
 	}
+}
+
+// semanticToolsSearchFloorCallLine is the one action when the only callable
+// names are the group recall floor and this turn has not run them. It uses
+// the same directive a needs hit uses, so the page does not grow a second
+// instruction and does not tell the model the catalog is finished.
+func semanticToolsSearchFloorCallLine(names []string) string {
+	if len(names) == 0 {
+		return ""
+	}
+	sorted := append([]string(nil), names...)
+	sort.Strings(sorted)
+	return semanticToolsSearchListedDirectivePrefix + strings.Join(sorted, ", ") + "。不要再查询这些名字。"
 }
 
 type semanticToolsSearchPlanned struct {
@@ -2462,6 +2496,15 @@ func semanticToolsSearchStatus(cb *sharedAgentLoopCallbacks, name string) string
 		// The clock stand-in stays on the plan so the turn can be published.
 		// It is not a function the model can call, so the row must not read
 		// like a petition target or the settled surface.
+		return "[本轮不可用：不要调用，用已列出的工具完成]"
+	}
+	// Group recall and authorised knowledge_search are already on the
+	// function list. A grant check would still miss them, and the petition
+	// mark would send tools_search after memory.manage.
+	if cb != nil && cb.groupDiscoveryRetrievalListed(name) {
+		return "[已在当前工具面]"
+	}
+	if cb != nil && cb.groupDiscoveryRecallStripped(name) {
 		return "[本轮不可用：不要调用，用已列出的工具完成]"
 	}
 	if surface != nil {

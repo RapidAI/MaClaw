@@ -48,6 +48,11 @@ import {
     CreateDesktopBotWithComputer,
     GetDesktopBotQuota,
     CancelDesktopBotRun,
+    CancelDesktopBotCommitment,
+    PauseDesktopBotCommitment,
+    ResumeDesktopBotCommitment,
+    AnswerDesktopBotCommitment,
+    ReprioritizeDesktopBotCommitment,
     AppendDesktopBotSupplement,
     UploadDesktopBotMaterialChunk,
     DeleteDesktopBot,
@@ -970,7 +975,36 @@ type DesktopBotActiveRunRow = {
     waiting_for_user: boolean;
     stale: boolean;
     started_at: string;
+    paused?: boolean;
+    pause_expires_at?: string;
+    commitment_id?: string;
+    commitment_status?: string;
+    commitment_wait_reason?: string;
+    commitment_execution_health?: string;
+    commitment_priority?: number;
+    commitment_progress_summary?: string;
+    commitment_next_action?: string;
+    commitment_open_question?: string;
+    commitment_blocker?: string;
 };
+
+function commitmentTaskState(row: DesktopBotActiveRunRow, fallback: string, lang: string): string {
+    const status = (row.commitment_status || '').trim();
+    const wait = (row.commitment_wait_reason || '').trim();
+    if (!status) return fallback;
+    if (status === 'waiting') {
+        if (wait === 'user_input' || wait === 'manual_review') return localizeText(lang, 'Waiting for your answer', '等待回复', '等待回覆');
+        if (wait === 'user_pause') return localizeText(lang, 'Paused by you', '已暂停', '已暫停');
+        if (wait === 'external_job') return localizeText(lang, 'Waiting for external job', '等待外部任务', '等待外部任務');
+        if (wait === 'timer') return localizeText(lang, 'Waiting for timer', '等待定时唤醒', '等待定時喚醒');
+        if (wait === 'resource') return localizeText(lang, 'Waiting for desktop', '等待桌面资源', '等待桌面資源');
+        return localizeText(lang, 'Waiting', '等待中', '等待中');
+    }
+    if (status === 'in_progress') return localizeText(lang, 'In progress', '进行中', '進行中');
+    if (status === 'verifying') return localizeText(lang, 'Verifying result', '核对结果', '核對結果');
+    if (status === 'open') return localizeText(lang, 'Accepted', '已接单', '已接單');
+    return fallback;
+}
 
 // Started time is always shown in Asia/Shanghai, the owner's zone.
 export function taskStartedStamp(iso: string): string {
@@ -1320,6 +1354,19 @@ function copy(lang: string) {
             taskStarted: 'Started',
             taskStop: 'Stop',
             taskCancel: 'Cancel',
+            taskPause: 'Pause',
+            taskResume: 'Resume',
+            taskAnswer: 'Answer',
+            taskAnswerTitle: 'Answer the bot',
+            taskPriority: 'Priority',
+            taskPriorityTitle: 'Set priority',
+            taskPriorityHint: (current: number) => `Current priority: ${current}. Enter -100 to 100; larger means sooner.`,
+            taskPriorityShown: (priority: number) => `Priority ${priority}`,
+            taskInvalidPriority: 'Enter a number from -100 to 100.',
+            taskPaused: 'Paused.',
+            taskResumed: 'Resumed.',
+            taskAnswered: 'Answer sent.',
+            taskPrioritySaved: 'Priority updated.',
             taskStopped: 'Stopped.',
             taskCancelled: 'Cancelled.',
             taskStaleHint: 'Not tracked by this app; its process may be gone. Cancel closes the record.',
@@ -1581,6 +1628,19 @@ function copy(lang: string) {
             taskStarted: '開始',
             taskStop: '停止',
             taskCancel: '取消',
+            taskPause: '暫停',
+            taskResume: '繼續',
+            taskAnswer: '回覆',
+            taskAnswerTitle: '回覆 Bot',
+            taskPriority: '優先級',
+            taskPriorityTitle: '設定優先級',
+            taskPriorityHint: (current: number) => `目前優先級：${current}。輸入 -100 到 100，數字越大越優先。`,
+            taskPriorityShown: (priority: number) => `優先級 ${priority}`,
+            taskInvalidPriority: '請輸入 -100 到 100 的數字。',
+            taskPaused: '已暫停。',
+            taskResumed: '已繼續。',
+            taskAnswered: '回覆已發出。',
+            taskPrioritySaved: '優先級已更新。',
             taskStopped: '已停止。',
             taskCancelled: '已取消。',
             taskStaleHint: '這條記錄仍標為進行中，但可能已沒有在跑。取消會關閉它。',
@@ -1840,6 +1900,19 @@ function copy(lang: string) {
         taskStarted: '开始',
         taskStop: '停止',
         taskCancel: '取消',
+        taskPause: '暂停',
+        taskResume: '继续',
+        taskAnswer: '回复',
+        taskAnswerTitle: '回复 Bot',
+        taskPriority: '优先级',
+        taskPriorityTitle: '设置优先级',
+        taskPriorityHint: (current: number) => `当前优先级：${current}。输入 -100 到 100，数字越大越优先。`,
+        taskPriorityShown: (priority: number) => `优先级 ${priority}`,
+        taskInvalidPriority: '请输入 -100 到 100 的数字。',
+        taskPaused: '已暂停。',
+        taskResumed: '已继续。',
+        taskAnswered: '回复已发出。',
+        taskPrioritySaved: '优先级已更新。',
         taskStopped: '已停止。',
         taskCancelled: '已取消。',
         taskStaleHint: '这条记录仍标为进行中，但可能已没有在跑。取消会关闭它。',
@@ -2673,7 +2746,7 @@ const NO_BOT_MESSAGES: DesktopBotMessage[] = [];
 
 export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: string }) {
     const text = copy(lang);
-    const { showConfirm, showAlert } = useDialog();
+    const { showConfirm, showAlert, showPrompt } = useDialog();
     const [bots, setBots] = useState<DesktopBot[]>([]);
     const [desktopNodes, setDesktopNodes] = useState<DesktopNodeConn[]>([]);
     const botsRef = useRef(bots);
@@ -5379,18 +5452,21 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
         };
     }, [botIds, userId, selectedId]);
 
+    const activeRowKey = (botId: string, row: DesktopBotActiveRunRow) => row.run_id || (row.commitment_id ? `commitment:${row.commitment_id}` : `queued:${botId}`);
+
     // Stop and cancel use the same Hub routes as the chat stop: a run with an
     // id goes through CancelDesktopBotRun, an admission still being posted
     // through ArmDesktopBotAdmitCancel. The row note is fixed UI text.
     const stopActiveRun = async (botId: string, row: DesktopBotActiveRunRow) => {
-        const key = row.run_id || `queued:${botId}`;
+        const key = activeRowKey(botId, row);
         if (taskBusy[key]) return;
         setTaskBusy(prev => ({ ...prev, [key]: true }));
         try {
             if (row.run_id) await CancelDesktopBotRun(botId, row.run_id);
+            else if (row.commitment_id) await CancelDesktopBotCommitment(botId, row.commitment_id);
             else await ArmDesktopBotAdmitCancel(botId);
             if (userIdRef.current !== userId) return;
-            setActiveRunsByBot(prev => ({ ...prev, [botId]: (prev[botId] || []).filter(item => (item.run_id || `queued:${botId}`) !== key) }));
+            setActiveRunsByBot(prev => ({ ...prev, [botId]: (prev[botId] || []).filter(item => (item.run_id || (item.commitment_id ? `commitment:${item.commitment_id}` : `queued:${botId}`)) !== key) }));
             setTaskNotice(row.status === 'running' && !row.stale ? text.taskStopped : text.taskCancelled);
         } catch (error) {
             setTaskNotice(friendlyFailure(failureMessage(error), lang) || text.unavailable);
@@ -5402,6 +5478,62 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
             });
             taskReload.current();
         }
+    };
+
+    const runCommitmentCommand = async (botId: string, row: DesktopBotActiveRunRow, action: () => Promise<void>, notice: string) => {
+        if (!row.commitment_id) return;
+        const key = activeRowKey(botId, row);
+        if (taskBusy[key]) return;
+        setTaskBusy(prev => ({ ...prev, [key]: true }));
+        try {
+            await action();
+            if (userIdRef.current === userId) setTaskNotice(notice);
+        } catch (error) {
+            if (userIdRef.current === userId) setTaskNotice(friendlyFailure(failureMessage(error), lang) || text.unavailable);
+        } finally {
+            setTaskBusy(prev => {
+                const next = { ...prev };
+                delete next[key];
+                return next;
+            });
+            taskReload.current();
+        }
+    };
+
+    const pauseActiveRun = async (botId: string, row: DesktopBotActiveRunRow) => {
+        await runCommitmentCommand(botId, row, () => PauseDesktopBotCommitment(botId, row.commitment_id || ''), text.taskPaused);
+    };
+
+    const resumeActiveRun = async (botId: string, row: DesktopBotActiveRunRow) => {
+        await runCommitmentCommand(botId, row, () => ResumeDesktopBotCommitment(botId, row.commitment_id || ''), text.taskResumed);
+    };
+
+    const answerCommitment = async (botId: string, row: DesktopBotActiveRunRow) => {
+        if (!row.commitment_id) return;
+        const answer = await showPrompt(row.commitment_open_question || row.task || '', text.taskAnswerTitle, {
+            confirmText: text.send,
+            cancelText: text.cancel,
+        });
+        if (answer === null || !answer.trim() || userIdRef.current !== userId) return;
+        await runCommitmentCommand(botId, row, () => AnswerDesktopBotCommitment(botId, row.commitment_id || '', answer.trim()), text.taskAnswered);
+    };
+
+    const reprioritizeCommitment = async (botId: string, row: DesktopBotActiveRunRow) => {
+        if (!row.commitment_id) return;
+        const current = row.commitment_priority || 0;
+        const raw = await showPrompt(text.taskPriorityHint(current), text.taskPriorityTitle, {
+            confirmText: text.save,
+            cancelText: text.cancel,
+            defaultValue: String(current),
+        });
+        if (raw === null || userIdRef.current !== userId) return;
+        const trimmed = raw.trim();
+        const priority = /^-?\d+$/.test(trimmed) ? Number.parseInt(trimmed, 10) : Number.NaN;
+        if (!Number.isFinite(priority) || priority < -100 || priority > 100) {
+            setTaskNotice(text.taskInvalidPriority);
+            return;
+        }
+        await runCommitmentCommand(botId, row, () => ReprioritizeDesktopBotCommitment(botId, row.commitment_id || '', priority), text.taskPrioritySaved);
     };
 
     const removeSchedule = async (botId: string, task: DesktopBotScheduleInfo) => {
@@ -8560,21 +8692,39 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                             ) : (
                                 <ul className="desktop-bot-schedule-list">
                                     {(activeRunsByBot[selected.id] || []).map(row => {
-                                        const key = row.run_id || `queued:${selected.id}`;
+                                        const key = activeRowKey(selected.id, row);
                                         const queued = row.status === 'queued';
-                                        const state = queued ? text.taskQueued : row.stale ? text.taskStale : row.waiting_for_user ? text.taskWaiting : text.taskRunning;
+                                        const fallbackState = queued ? text.taskQueued : row.stale ? text.taskStale : row.waiting_for_user ? text.taskWaiting : text.taskRunning;
+                                        const state = commitmentTaskState(row, fallbackState, lang);
                                         const started = taskStartedStamp(row.started_at);
                                         const title = taskExcerpt(row.task) || text.taskUntitled;
-                                        const step = taskExcerpt(row.step || row.next_step || '', 120);
+                                        const step = taskExcerpt(row.step || row.commitment_next_action || row.next_step || '', 120);
+                                        const question = taskExcerpt(row.commitment_open_question || '', 160);
+                                        const blocker = taskExcerpt(row.commitment_blocker || '', 160);
+                                        const priority = row.commitment_priority || 0;
+                                        const waitReason = row.commitment_wait_reason || '';
+                                        const userPaused = row.paused === true || waitReason === 'user_pause';
+                                        const needsAnswer = !!row.commitment_id && !!question && (waitReason === 'user_input' || waitReason === 'manual_review');
+                                        const controlPausable = row.commitment_status === 'open' || (row.commitment_status === 'waiting' && (waitReason === 'external_job' || waitReason === 'timer' || waitReason === 'user_input' || waitReason === 'manual_review'));
+                                        const canPause = !!row.commitment_id && !row.stale && !userPaused && ((!!row.run_id && row.status === 'running') || controlPausable);
+                                        const canResume = !!row.commitment_id && userPaused;
                                         return (
                                             <li key={key} className="desktop-bot-schedule" data-testid="desktop-bot-task-row">
                                                 <div className="desktop-bot-schedule__body">
                                                     <div className="desktop-bot-schedule__name" title={row.task || row.run_id}>{title}</div>
-                                                    <div className="desktop-bot-schedule__when">{state}{started ? ` · ${text.taskStarted} ${started}` : ''}{row.run_id ? <> · <span className="desktop-bot-task__run" title={row.run_id}>{shortRunId(row.run_id)}</span></> : null}</div>
+                                                    <div className="desktop-bot-schedule__when">{state}{priority !== 0 ? ` · ${text.taskPriorityShown(priority)}` : ''}{started ? ` · ${text.taskStarted} ${started}` : ''}{row.run_id ? <> · <span className="desktop-bot-task__run" title={row.run_id}>{shortRunId(row.run_id)}</span></> : null}</div>
                                                     {step ? <p className="desktop-bot-schedule__action">{step}</p> : null}
+                                                    {question ? <p className="desktop-bot-schedule__action" data-testid="desktop-bot-task-question">{question}</p> : null}
+                                                    {blocker ? <p className="desktop-bot-schedule__action" data-testid="desktop-bot-task-blocker">{blocker}</p> : null}
                                                     {row.stale ? <p className="desktop-bot-schedule__action">{text.taskStaleHint}</p> : null}
                                                 </div>
-                                                <button type="button" className="desktop-bot-schedule__delete" disabled={!!taskBusy[key]} data-testid={`desktop-bot-task-stop-${row.run_id || 'queued'}`} onClick={() => { void stopActiveRun(selected.id, row); }}>{queued || row.stale ? text.taskCancel : text.taskStop}</button>
+                                                <div className="desktop-bot-schedule__actions">
+                                                    {needsAnswer ? <button type="button" className="desktop-bot-schedule__command" disabled={!!taskBusy[key]} data-testid={`desktop-bot-task-answer-${row.commitment_id}`} onClick={() => { void answerCommitment(selected.id, row); }}>{text.taskAnswer}</button> : null}
+                                                    {canPause ? <button type="button" className="desktop-bot-schedule__command" disabled={!!taskBusy[key]} data-testid={`desktop-bot-task-pause-${row.commitment_id}`} onClick={() => { void pauseActiveRun(selected.id, row); }}>{text.taskPause}</button> : null}
+                                                    {canResume ? <button type="button" className="desktop-bot-schedule__command" disabled={!!taskBusy[key]} data-testid={`desktop-bot-task-resume-${row.commitment_id}`} onClick={() => { void resumeActiveRun(selected.id, row); }}>{text.taskResume}</button> : null}
+                                                    {row.commitment_id ? <button type="button" className="desktop-bot-schedule__command" disabled={!!taskBusy[key]} data-testid={`desktop-bot-task-priority-${row.commitment_id}`} onClick={() => { void reprioritizeCommitment(selected.id, row); }}>{text.taskPriority}</button> : null}
+                                                    <button type="button" className="desktop-bot-schedule__delete" disabled={!!taskBusy[key]} data-testid={`desktop-bot-task-stop-${row.run_id || row.commitment_id || 'queued'}`} onClick={() => { void stopActiveRun(selected.id, row); }}>{queued || row.stale ? text.taskCancel : text.taskStop}</button>
+                                                </div>
                                             </li>
                                         );
                                     })}

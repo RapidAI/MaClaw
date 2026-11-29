@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
@@ -58,6 +59,40 @@ const desktopScreenWaitPhrase = "正在等待屏幕"
 // It is not a timeout to lengthen.
 const desktopScreenQueueSentence = "正在等待屏幕，这个 bot 的另一个任务正在用"
 
+type desktopCommitmentControlHooks struct {
+	priorityForRun     func(runID string) int
+	reportResourceWait func(runID string, waiting bool, detail string)
+}
+
+var desktopCommitmentHooks atomic.Value // desktopCommitmentControlHooks
+
+func installDesktopCommitmentHooks(priorityForRun func(string) int, reportResourceWait func(string, bool, string)) {
+	desktopCommitmentHooks.Store(desktopCommitmentControlHooks{priorityForRun: priorityForRun, reportResourceWait: reportResourceWait})
+}
+
+func desktopCommitmentPriority(runID string) int {
+	v := desktopCommitmentHooks.Load()
+	if v == nil {
+		return 0
+	}
+	hooks := v.(desktopCommitmentControlHooks)
+	if hooks.priorityForRun == nil {
+		return 0
+	}
+	return hooks.priorityForRun(runID)
+}
+
+func reportDesktopCommitmentResourceWait(runID string, waiting bool, detail string) {
+	v := desktopCommitmentHooks.Load()
+	if v == nil {
+		return
+	}
+	hooks := v.(desktopCommitmentControlHooks)
+	if hooks.reportResourceWait != nil {
+		hooks.reportResourceWait(runID, waiting, detail)
+	}
+}
+
 var desktopScreenHalts sync.Map // run id -> *agentservice.RunHaltedError
 
 // desktopScreenLeaseOn is false in this package's tests (most tests start
@@ -95,11 +130,12 @@ func desktopScreenLeaseNeeded(action string, args map[string]any) bool {
 }
 
 type screenLeaseWaiter struct {
-	run     string
-	ch      chan struct{}
-	granted bool
-	aborted bool
-	since   time.Time
+	run      string
+	priority atomic.Int64
+	ch       chan struct{}
+	granted  bool
+	aborted  bool
+	since    time.Time
 }
 
 type screenLease struct {
@@ -171,6 +207,12 @@ func (m *screenLeases) promote(key string, l *screenLease, now time.Time) {
 		l.prev, l.holder, l.inflight = l.holder, "", 0
 	}
 	head := l.waiters[0]
+	headPriority := head.priority.Load()
+	for _, candidate := range l.waiters[1:] {
+		if priority := candidate.priority.Load(); priority > headPriority {
+			head, headPriority = candidate, priority
+		}
+	}
 	l.holder, l.since, l.lastUse = head.run, now, now
 	l.held[head.run] = true
 	kept := l.waiters[:0]
@@ -224,6 +266,7 @@ func (m *screenLeases) acquire(ctx context.Context, key, run string, onWait func
 		return m.releaser(key, run), 0, note, nil
 	}
 	w := &screenLeaseWaiter{run: run, ch: make(chan struct{}), since: start}
+	w.priority.Store(int64(desktopCommitmentPriority(run)))
 	l.waiters = append(l.waiters, w)
 	m.waiting[run] = key
 	m.promote(key, l, start)
@@ -262,6 +305,7 @@ func (m *screenLeases) acquire(ctx context.Context, key, run string, onWait func
 			return func() {}, waited, "", ctx.Err()
 		case <-tick.C:
 			now := screenLeaseNow()
+			w.priority.Store(int64(desktopCommitmentPriority(run)))
 			m.mu.Lock()
 			l := m.get(key)
 			m.promote(key, l, now)
@@ -561,6 +605,12 @@ func waitDesktopMemory(ctx context.Context, tenantID, userID, runID string) erro
 		return nil
 	}
 	deadline := time.Now().Add(desktopMemoryWaitMax)
+	reported := false
+	defer func() {
+		if reported {
+			reportDesktopCommitmentResourceWait(runID, false, "memory wait ended")
+		}
+	}()
 	for {
 		pressed, line, err := desktopMemoryPressured(ctx, tenantID, userID)
 		if err != nil {
@@ -575,6 +625,10 @@ func waitDesktopMemory(ctx context.Context, tenantID, userID, runID string) erro
 		_ = line
 		if !time.Now().Before(deadline) {
 			return &desktop.MemoryAdmission{Sentence: desktopMemoryGiveUpLine}
+		}
+		if !reported {
+			reported = true
+			reportDesktopCommitmentResourceWait(runID, true, "memory pressure")
 		}
 		// The working row only accepts a short phrase. The full sentence is
 		// the queue acknowledgement the person sees.
@@ -598,10 +652,18 @@ func desktopScreenLeaseStep(ctx context.Context, key, runID, action string, args
 	}
 	prevActivity := loadDesktopActivity(runID)
 	waitedOnce := false
+	waitReported := false
 	release, waited, note, err := desktopScreenLeases.acquire(ctx, key, runID, func(holder string, pos int) {
 		waitedOnce = true
+		if !waitReported {
+			waitReported = true
+			reportDesktopCommitmentResourceWait(runID, true, fmt.Sprintf("screen busy; queue position %d", pos))
+		}
 		setDesktopActivity(runID, desktopScreenWaitPhrase)
 	})
+	if waitReported {
+		reportDesktopCommitmentResourceWait(runID, false, "screen wait ended")
+	}
 	if waitedOnce && loadDesktopActivity(runID) == desktopScreenWaitPhrase {
 		if prevActivity == "" || prevActivity == desktopScreenWaitPhrase {
 			prevActivity = desktopActivityThinking

@@ -1,21 +1,22 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { eventsOnMultiple } = vi.hoisted(() => ({
+const { eventsOnMultiple, callWindow } = vi.hoisted(() => ({
     eventsOnMultiple: vi.fn(),
+    callWindow: vi.fn(async () => {}),
 }));
 
 vi.mock('./v3bridge.js', () => ({
     eventsOnMultiple,
     eventsOff: vi.fn(async () => {}),
     eventsEmit: vi.fn(async () => {}),
-    callWindow: vi.fn(async () => {}),
+    callWindow,
     browserOpenURL: vi.fn(async () => {}),
     clipboardText: vi.fn(async () => ''),
     clipboardSetText: vi.fn(async () => {}),
     getV3: vi.fn(async () => ({})),
 }));
 
-import { EventsOn } from './runtime.js';
+import { EventsOn, WindowGetPosition, WindowGetSize } from './runtime.js';
 
 describe('wails3 EventsOn', () => {
     let v2Runtime;
@@ -24,6 +25,7 @@ describe('wails3 EventsOn', () => {
         v2Runtime = window.runtime;
         delete window.runtime;
         eventsOnMultiple.mockReset();
+        callWindow.mockClear();
     });
 
     afterEach(() => {
@@ -88,5 +90,19 @@ describe('wails3 EventsOn', () => {
 
         expect(cancel).toBe(off);
         expect(eventsOnMultiple).not.toHaveBeenCalled();
+    });
+});
+
+describe('wails3 window geometry bridge', () => {
+    it('maps the v2 getters onto Size and Position with their v3 shapes', async () => {
+        callWindow.mockImplementation(async (method) => {
+            if (method === 'Size') return { width: 1280, height: 800 };
+            if (method === 'Position') return { x: 12, y: 34 };
+            return undefined;
+        });
+
+        await expect(WindowGetSize()).resolves.toEqual({ width: 1280, height: 800 });
+        await expect(WindowGetPosition()).resolves.toEqual({ x: 12, y: 34 });
+        expect(callWindow.mock.calls.map(([method]) => method)).toEqual(['Size', 'Position']);
     });
 });

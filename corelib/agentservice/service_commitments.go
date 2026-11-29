@@ -2,6 +2,7 @@ package agentservice
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,8 +32,17 @@ func (s *Service) shadowCreateCommitmentForRun(ctx context.Context, p Principal,
 		botID = strings.TrimSpace(instanceID)
 	}
 	title := strings.TrimSpace(run.Metadata[botTaskMetaKey])
+	messageID := strings.TrimSpace(userMsg.ID)
+	commitmentID := ""
+	if scheduleTaskID := strings.TrimSpace(meta["schedule_task"]); scheduleTaskID != "" {
+		// A recurring timer is one continuing responsibility. Every occurrence
+		// attaches to the schedule-series commitment instead of becoming a new task.
+		messageID = ScheduleCommitmentMessageID(scheduleTaskID)
+		commitmentID = ScheduleCommitmentID(scheduleTaskID)
+	}
 	c, created, err := db.CreateCommitmentIdempotent(ctx, CreateCommitmentInput{
-		MessageID: userMsg.ID,
+		ID:        commitmentID,
+		MessageID: messageID,
 		TenantID:  p.TenantID,
 		UserID:    p.UserID,
 		BotID:     botID,
@@ -44,6 +54,7 @@ func (s *Service) shadowCreateCommitmentForRun(ctx context.Context, p Principal,
 		log.Printf("[commitment] shadow create run=%s msg=%s failed: %v", run.ID, userMsg.ID, err)
 		return
 	}
+	_ = db.AttachCommitmentSessionIfEmpty(ctx, c.ID, sessionID)
 	workerID := commitmentWorkerID()
 	if _, err := db.BeginExecution(ctx, c.ID, run.ID, "maclawsrv", workerID, 10*time.Minute); err != nil {
 		log.Printf("[commitment] begin execution commitment=%s run=%s failed: %v", c.ID, run.ID, err)
@@ -122,11 +133,12 @@ func (s *Service) finishCommitmentForRun(run *Run) {
 	if err != nil {
 		return
 	}
-	verificationEvidence := ""
+	verification := CommitmentVerificationInput{}
 	if run.Status == RunStatusSucceeded {
-		verificationEvidence = commitmentRunEvidence(run)
+		c, commitmentErr := db.GetCommitment(context.Background(), lease.CommitmentID)
+		verification = commitmentVerificationInputForRun(run, c, commitmentErr == nil)
 	}
-	finishErr := db.FinishExecutionLeaseWithVerification(context.Background(), lease.LeaseID, lease.ExecutionEpoch, string(run.Status), strings.TrimSpace(run.Metadata[TaskOutcomeKey]), run.Error, verificationEvidence, "")
+	finishErr := db.FinishExecutionLeaseWithVerificationInput(context.Background(), lease.LeaseID, lease.ExecutionEpoch, string(run.Status), strings.TrimSpace(run.Metadata[TaskOutcomeKey]), run.Error, verification)
 	if errors.Is(finishErr, ErrStaleCommitmentEpoch) {
 		return
 	}
@@ -134,10 +146,23 @@ func (s *Service) finishCommitmentForRun(run *Run) {
 		log.Printf("[commitment] finish execution commitment=%s run=%s failed: %v", lease.CommitmentID, run.ID, finishErr)
 		return
 	}
+	if scheduleTaskID := strings.TrimSpace(run.Metadata["schedule_task"]); scheduleTaskID != "" && run.Status == RunStatusSucceeded {
+		if err := db.ReopenScheduleCommitmentAfterRun(context.Background(), lease.CommitmentID, lease.ExecutionEpoch); err != nil && err != ErrStaleCommitmentEpoch {
+			log.Printf("[commitment] reopen schedule commitment=%s task=%s failed: %v", lease.CommitmentID, scheduleTaskID, err)
+		}
+	}
 	if run.Status == RunStatusInterrupted || run.Status == RunStatusPaused || run.Status == RunStatusFailed {
 		s.saveCommitmentTerminalCheckpoint(db, lease, run)
 	}
 	s.queueCommitmentRunNotification(db, lease, run)
+	// A missed supplement may have reopened the commitment and installed a due
+	// recovery wakeup inside the finish transaction. Scan promptly instead of
+	// making the user wait for the once-a-minute reconciler. Keep this keyed to
+	// an actual open-recovery row so ordinary run completion does not create a
+	// scheduler scan for every turn.
+	if open, err := db.HasOpenWakeup(context.Background(), lease.CommitmentID, "open_recovery"); err == nil && open {
+		go s.processDueCommitmentWakeups(db)
+	}
 }
 
 // saveCommitmentTerminalCheckpoint preserves the recovery boundary at which a
@@ -269,6 +294,91 @@ func (s *Service) ensureCommitmentForResumedRun(ctx context.Context, p Principal
 	}
 }
 
+// ensureCommitmentForActiveRun backfills the control-plane row for a run that
+// was admitted before commitment shadow writing existed, or whose lease write
+// was lost during an upgrade. Supplement durability must not depend on that
+// accident: the original user message/run metadata becomes the idempotent
+// ingress key, then the active run receives its missing lease.
+func (s *Service) ensureCommitmentForActiveRun(ctx context.Context, p Principal, instanceID string, run Run) (Commitment, error) {
+	db, ok := s.store.(*SQLiteStore)
+	if !ok || db == nil {
+		return Commitment{}, fmt.Errorf("commitment store is unavailable")
+	}
+	if c, err := db.CommitmentForRun(ctx, run.ID); err == nil {
+		return c, nil
+	} else if !errors.Is(err, ErrCommitmentNotFound) {
+		return Commitment{}, err
+	}
+	botID := strings.TrimSpace(run.Metadata["bot_id"])
+	if botID == "" {
+		botID = strings.TrimSpace(instanceID)
+	}
+	request := strings.TrimSpace(run.Metadata[botTaskMetaKey])
+	messageID := strings.TrimSpace(run.UserMessageID)
+	if messageID != "" {
+		if original, err := s.store.GetMessage(run.SessionID, messageID); err == nil && strings.TrimSpace(original.Content) != "" {
+			request = strings.TrimSpace(original.Content)
+		}
+	}
+	if request == "" {
+		request = "run " + run.ID
+	}
+	if messageID == "" {
+		messageID = run.ID + ":original"
+	}
+	c, _, err := db.CreateCommitmentIdempotent(ctx, CreateCommitmentInput{
+		MessageID: messageID,
+		TenantID:  p.TenantID,
+		UserID:    p.UserID,
+		BotID:     botID,
+		SessionID: run.SessionID,
+		Title:     strings.TrimSpace(run.Metadata[botTaskMetaKey]),
+		Request:   request,
+	})
+	if err != nil {
+		return Commitment{}, err
+	}
+	if _, err := db.BeginExecution(ctx, c.ID, run.ID, "maclawsrv", commitmentWorkerID(), 10*time.Minute); err != nil {
+		return Commitment{}, err
+	}
+	return c, nil
+}
+
+// recordCommitmentSpecPresented is the durable proof that a continuation run
+// received the commitment's current spec as execution input. It intentionally
+// records version/hash rather than duplicating the spec text in the event log.
+func (s *Service) recordCommitmentSpecPresented(ctx context.Context, meta map[string]string, run Run) {
+	if s == nil || strings.TrimSpace(run.ID) == "" || meta == nil {
+		return
+	}
+	spec := strings.TrimSpace(meta["commitment_current_spec"])
+	if spec == "" {
+		return
+	}
+	db, ok := s.store.(*SQLiteStore)
+	if !ok || db == nil {
+		return
+	}
+	commitmentID := strings.TrimSpace(meta["commitment_id"])
+	if commitmentID == "" {
+		if c, err := db.CommitmentForRun(ctx, run.ID); err == nil {
+			commitmentID = c.ID
+		}
+	}
+	if commitmentID == "" {
+		return
+	}
+	c, err := db.GetCommitment(ctx, commitmentID)
+	if err != nil {
+		return
+	}
+	sum := sha256.Sum256([]byte(spec))
+	payload := `{"run_id":` + quoteJSON(run.ID) + `,"spec_version":` + fmt.Sprintf("%d", c.SpecVersion) + `,"spec_sha256":` + quoteJSON(fmt.Sprintf("%x", sum[:])) + `}`
+	if err := db.AppendCommitmentEvent(context.Background(), c.ID, "requirements_presented", "maclawsrv", payload); err != nil {
+		log.Printf("[commitment] requirements presented commitment=%s run=%s failed: %v", c.ID, run.ID, err)
+	}
+}
+
 // intakeOpenCommitments is the read-only routing projection for one bot. It
 // includes paused/waiting/interrupted commitments, not just live runs, so the
 // router can attach follow-ups to the responsibility the user can see rather
@@ -378,6 +488,8 @@ func (s *Service) RecordCommitmentExternalJob(ctx context.Context, runID, jobID 
 	}
 }
 
+var errCommitmentUserPauseDeferred = errors.New("commitment is paused by user")
+
 // processDueCommitmentWakeups is the durable scheduler edge. It claims rows
 // first so a crash cannot fire the same wakeup in two workers. The host handler
 // must make the actual external check idempotent; this layer only guarantees
@@ -403,6 +515,13 @@ func (s *Service) processDueCommitmentWakeups(db *SQLiteStore) {
 			err = s.handleCommitmentWakeup(ctx, db, c, wakeup)
 			cancel()
 			if err != nil {
+				if errors.Is(err, errCommitmentUserPauseDeferred) {
+					// A user pause is indefinite. Wakeups must not be consumed, but they
+					// also should not spin or execute the external continuation. A rare
+					// control-plane retry keeps the row alive; resume pulls it back to now.
+					_ = db.RetryWakeup(context.Background(), wakeup.ID, workerID, time.Now().UTC().Add(5*time.Minute))
+					return
+				}
 				log.Printf("[commitment] wakeup=%s commitment=%s failed: %v", wakeup.ID, wakeup.CommitmentID, err)
 				_ = db.RetryWakeup(context.Background(), wakeup.ID, workerID, time.Now().UTC().Add(time.Minute))
 				return
@@ -450,15 +569,140 @@ func commitmentRunEvidence(run *Run) string {
 	if run == nil || run.Metadata == nil {
 		return ""
 	}
-	for _, key := range []string{"task_outcome_evidence", "outcome_results", "outcome_record"} {
-		if v := strings.TrimSpace(run.Metadata[key]); v != "" {
-			if r := []rune(v); len(r) > 500 {
-				return string(r[:500])
+	if v := strings.TrimSpace(run.Metadata[CommitmentVerificationEvidenceKey]); v != "" {
+		return clipVerificationEvidence(v, 500)
+	}
+	if v := strings.TrimSpace(run.Metadata[TaskOutcomeEvidenceKey]); strongHostOutcomeEvidence(v) {
+		return clipVerificationEvidence(v, 500)
+	}
+	return summarizeVerificationFacts(metadataVerificationFacts(run))
+}
+
+func commitmentVerificationInputForRun(run *Run, c Commitment, commitmentKnown bool) CommitmentVerificationInput {
+	externalRequired := true
+	if commitmentKnown {
+		externalRequired = commitmentRequiresExternalEvidence(c)
+	}
+	return assessCommitmentVerification(run, c, externalRequired)
+}
+
+func prependCommitmentVerificationNotice(text, notice string) string {
+	text = strings.TrimSpace(text)
+	notice = strings.TrimSpace(notice)
+	if notice == "" {
+		return text
+	}
+	if strings.Contains(text, notice) {
+		return text
+	}
+	if text == "" {
+		return notice
+	}
+	return notice + "\n" + text
+}
+
+func appendCommitmentVerificationNote(text, note string) string {
+	text = strings.TrimSpace(text)
+	note = strings.TrimSpace(note)
+	if note == "" {
+		return text
+	}
+	if strings.Contains(text, note) {
+		return text
+	}
+	if text == "" {
+		return note
+	}
+	return text + "\n" + note
+}
+
+// annotateCommitmentVerificationReceipt makes the evidence boundary part of
+// the terminal receipt itself. A done claim for an external effect with no
+// host fact is downgraded before the receipt is committed; the model's prose
+// remains visible, but it is not allowed to become completion proof.
+func (s *Service) annotateCommitmentVerificationReceipt(run *Run, msg *Message) {
+	if s == nil || run == nil || msg == nil || msg.Metadata == nil {
+		return
+	}
+	if run.Metadata == nil {
+		run.Metadata = map[string]string{}
+	}
+	outcome := strings.TrimSpace(run.Metadata[TaskOutcomeKey])
+	if outcome != "" && outcome != TaskOutcomeDone {
+		return
+	}
+	db, ok := s.store.(*SQLiteStore)
+	if !ok || db == nil {
+		return
+	}
+	lease, err := db.ActiveLeaseForRun(context.Background(), run.ID)
+	if err != nil {
+		return
+	}
+	c, err := db.GetCommitment(context.Background(), lease.CommitmentID)
+	commitmentKnown := err == nil
+	if !commitmentKnown {
+		c = Commitment{ID: lease.CommitmentID}
+	}
+	externalRequired := true
+	if commitmentKnown {
+		externalRequired = commitmentRequiresExternalEvidence(c)
+	}
+	verification := assessCommitmentVerification(run, c, externalRequired)
+	if verification.Evidence != "" {
+		for _, metadata := range []map[string]string{run.Metadata, msg.Metadata} {
+			if metadata != nil {
+				metadata[CommitmentVerificationEvidenceKey] = verification.Evidence
+				metadata[VerificationEvidenceClassKey] = verification.EvidenceClass
+				delete(metadata, CommitmentUnverifiedReasonKey)
 			}
-			return v
+		}
+		if externalRequired && verification.EvidenceClass == VerificationEvidenceHostInferred {
+			note := "核验说明：系统确认执行步骤成功结束，但还没有逐项核验最终结果。"
+			msg.Content = appendCommitmentVerificationNote(msg.Content, note)
+			if send := strings.TrimSpace(msg.Metadata["send_to_user"]); send != "" {
+				msg.Metadata["send_to_user"] = appendCommitmentVerificationNote(send, note)
+			}
+		}
+		return
+	}
+	reason := strings.TrimSpace(verification.UnverifiedReason)
+	if reason == "" {
+		reason = "completion claim has no host verification facts"
+	}
+	for _, metadata := range []map[string]string{run.Metadata, msg.Metadata} {
+		if metadata != nil {
+			metadata[VerificationEvidenceClassKey] = VerificationEvidenceNone
+			metadata[CommitmentUnverifiedReasonKey] = reason
 		}
 	}
-	return ""
+	if !externalRequired {
+		return
+	}
+	// This is the hard boundary: an external-effect task cannot become done
+	// solely because the final reply says it is done. It becomes an explicit
+	// unverified outcome, which the existing task-outcome layer treats as
+	// waiting for a person rather than completed work.
+	if outcome == TaskOutcomeDone {
+		run.Metadata[CommitmentVerificationDowngradedKey] = TaskOutcomeDone
+		msg.Metadata[CommitmentVerificationDowngradedKey] = TaskOutcomeDone
+	} else {
+		run.Metadata[CommitmentVerificationDowngradedKey] = "missing_task_outcome"
+		msg.Metadata[CommitmentVerificationDowngradedKey] = "missing_task_outcome"
+	}
+	run.Metadata[TaskOutcomeKey] = TaskOutcomeUnverified
+	msg.Metadata[TaskOutcomeKey] = TaskOutcomeUnverified
+	run.WaitingForUser = true
+	notice := "这件还不能确认已经完成：系统没有拿到可核验的结果证据，不能只凭执行自述视为完成。"
+	msg.Content = prependCommitmentVerificationNotice(msg.Content, notice)
+	if send := strings.TrimSpace(msg.Metadata["send_to_user"]); send != "" {
+		msg.Metadata["send_to_user"] = prependCommitmentVerificationNotice(send, notice)
+	} else {
+		msg.Metadata["send_to_user"] = strings.TrimSpace(msg.Content)
+	}
+	if strings.TrimSpace(msg.Metadata["send_to_user_kind"]) == "" {
+		msg.Metadata["send_to_user_kind"] = "report"
+	}
 }
 
 // recordCommitmentVerificationForRun is the minimal verification loop: host
@@ -684,16 +928,34 @@ func (s *Service) deliverCommitmentNotification(db *SQLiteStore, n NotificationO
 // keep the previous retry behavior because consuming them would lose wakeups
 // for a host that was not fully initialized yet.
 func (s *Service) handleCommitmentWakeup(ctx context.Context, db *SQLiteStore, c Commitment, wakeup Wakeup) error {
+	if c.Status == CommitmentStatusWaiting && c.WaitReason == CommitmentWaitUserPause {
+		return errCommitmentUserPauseDeferred
+	}
 	switch strings.TrimSpace(wakeup.Reason) {
 	case "open_recovery":
 		return s.executeOpenCommitmentRecovery(ctx, db, c)
 	case "user_input_reminder":
 		return s.executeUserInputReminder(context.Background(), db, c, wakeup)
+	case "question_answered":
+		return s.executeQuestionAnsweredRecovery(context.Background(), db, c, wakeup)
 	}
 	if s.CommitmentWakeupHandler == nil {
 		return fmt.Errorf("no commitment wakeup handler for %q", wakeup.Reason)
 	}
 	return s.CommitmentWakeupHandler(ctx, c, wakeup)
+}
+
+func addCommitmentCheckpointBrief(ctx context.Context, db *SQLiteStore, commitmentID string, meta map[string]string) {
+	if db == nil || meta == nil || strings.TrimSpace(commitmentID) == "" {
+		return
+	}
+	cp, err := db.LatestCommitmentCheckpoint(ctx, commitmentID)
+	if err != nil {
+		return
+	}
+	if brief := commitmentRestartBrief(cp); brief != "" {
+		meta["commitment_checkpoint_brief"] = brief
+	}
 }
 
 // executeOpenCommitmentRecovery starts the first execution attempt for a
@@ -715,17 +977,63 @@ func (s *Service) executeOpenCommitmentRecovery(ctx context.Context, db *SQLiteS
 		"client_message_id":   recoveryMessageID,
 		"bot_id":              c.BotID,
 		"bot_origin":          "recovery",
-		"task_request":        clipTaskRequest(c.OriginalRequest),
+		"task_request":        clipTaskRequest(c.CurrentSpec),
 	}
 	if strings.TrimSpace(meta["task_request"]) == "" {
-		meta["task_request"] = clipTaskRequest(c.CurrentSpec)
+		meta["task_request"] = clipTaskRequest(c.OriginalRequest)
 	}
+	if spec := clipTaskRequest(c.CurrentSpec); spec != "" {
+		meta["commitment_current_spec"] = spec
+	}
+	addCommitmentCheckpointBrief(ctx, db, c.ID, meta)
 	in := PostMessageInput{Content: restartNoticeContinue, ClientMessageID: recoveryMessageID, Metadata: meta}
 	_, err = s.PostMessageAsync(context.WithoutCancel(ctx), Principal{TenantID: c.TenantID, UserID: c.UserID}, instanceID, c.SessionID, in)
 	if err != nil {
 		return err
 	}
 	_ = db.AppendCommitmentEvent(context.Background(), c.ID, "recovery_started", "maclawsrv", `{"kind":"open_recovery"}`)
+	return nil
+}
+
+func (s *Service) executeQuestionAnsweredRecovery(ctx context.Context, db *SQLiteStore, c Commitment, wakeup Wakeup) error {
+	if c.Status == CommitmentStatusCompleted || c.Status == CommitmentStatusClosed || c.WaitReason == CommitmentWaitUserPause {
+		return nil
+	}
+	var payload struct {
+		Answer    string `json:"answer"`
+		MessageID string `json:"message_id"`
+	}
+	_ = json.Unmarshal([]byte(wakeup.Payload), &payload)
+	answer := strings.TrimSpace(payload.Answer)
+	if answer == "" {
+		answer = restartNoticeContinue
+	}
+	instanceID, err := db.InstanceIDForSession(ctx, c.TenantID, c.UserID, c.SessionID)
+	if err != nil || strings.TrimSpace(instanceID) == "" {
+		return fmt.Errorf("answer recovery commitment %s: instance for session %s unavailable: %w", c.ID, c.SessionID, err)
+	}
+	messageID := strings.TrimSpace(payload.MessageID)
+	if messageID == "" {
+		messageID = wakeup.ID
+	}
+	recoveryMessageID := "commitment-answer:" + c.ID + ":" + messageID
+	meta := map[string]string{
+		"commitment_id":     c.ID,
+		"commitment_answer": "1",
+		"client_message_id": recoveryMessageID,
+		"bot_id":            c.BotID,
+		"bot_origin":        "answer",
+		"task_request":      clipTaskRequest(c.CurrentSpec),
+	}
+	if spec := clipTaskRequest(c.CurrentSpec); spec != "" {
+		meta["commitment_current_spec"] = spec
+	}
+	addCommitmentCheckpointBrief(ctx, db, c.ID, meta)
+	_, err = s.PostMessageAsync(context.WithoutCancel(ctx), Principal{TenantID: c.TenantID, UserID: c.UserID}, instanceID, c.SessionID, PostMessageInput{Content: answer, ClientMessageID: recoveryMessageID, Metadata: meta})
+	if err != nil {
+		return err
+	}
+	_ = db.AppendCommitmentEvent(context.Background(), c.ID, "recovery_started", "maclawsrv", `{"kind":"question_answered"}`)
 	return nil
 }
 
@@ -826,4 +1134,521 @@ func (s *Service) RecoverCommitmentsAtStartup(ctx context.Context) int {
 		go s.processDueCommitmentWakeups(db)
 	}
 	return actions
+}
+
+func (s *Service) commitmentOwnedByPrincipal(ctx context.Context, p Principal, commitmentID string) (Commitment, *SQLiteStore, error) {
+	db, ok := s.store.(*SQLiteStore)
+	if !ok || db == nil {
+		return Commitment{}, nil, ErrCommitmentNotFound
+	}
+	c, err := db.GetCommitment(ctx, commitmentID)
+	if err != nil {
+		return Commitment{}, db, err
+	}
+	if c.TenantID != p.TenantID || c.UserID != p.UserID {
+		return Commitment{}, db, ErrCommitmentNotFound
+	}
+	return c, db, nil
+}
+
+// ListCommitmentEvents returns the owner's durable audit trail in creation
+// order. The events are already user-facing control-plane facts; payload bodies
+// stay small and never carry tool arguments or secrets.
+func (s *Service) ListCommitmentEvents(ctx context.Context, p Principal, commitmentID string, limit int) ([]CommitmentEvent, error) {
+	c, db, err := s.commitmentOwnedByPrincipal(ctx, p, commitmentID)
+	if err != nil {
+		return nil, err
+	}
+	return db.ListCommitmentEvents(ctx, c.ID, limit)
+}
+
+func (s *Service) commitmentExecutionTarget(ctx context.Context, db *SQLiteStore, c Commitment) (instanceID, runID string, err error) {
+	runID = strings.TrimSpace(c.ActiveRunID)
+	if runID == "" {
+		return "", "", ErrRunNotRunning
+	}
+	instanceID, err = db.InstanceIDForSession(ctx, c.TenantID, c.UserID, c.SessionID)
+	if err != nil || strings.TrimSpace(instanceID) == "" {
+		return "", "", ErrRunNotFound
+	}
+	return instanceID, runID, nil
+}
+
+func commitmentControlPlanePausable(c Commitment) bool {
+	if c.Status == CommitmentStatusCompleted || c.Status == CommitmentStatusClosed {
+		return false
+	}
+	if c.Status == CommitmentStatusWaiting && c.WaitReason == CommitmentWaitUserPause {
+		return true
+	}
+	if c.Status == CommitmentStatusOpen {
+		return true
+	}
+	return c.Status == CommitmentStatusWaiting && (c.WaitReason == CommitmentWaitExternalJob || c.WaitReason == CommitmentWaitTimer || c.WaitReason == CommitmentWaitUserInput || c.WaitReason == CommitmentWaitManualReview)
+}
+
+// GetCommitment is the host-internal read model for executor reconciliation.
+// User-facing handlers continue through commitmentOwnedByPrincipal.
+func (s *Service) GetCommitment(ctx context.Context, commitmentID string) (Commitment, error) {
+	db, ok := s.store.(*SQLiteStore)
+	if !ok || db == nil {
+		return Commitment{}, fmt.Errorf("commitment store is unavailable")
+	}
+	return db.GetCommitment(ctx, strings.TrimSpace(commitmentID))
+}
+
+// GetCommitmentForRun is the host-internal lookup from one execution attempt
+// to its durable responsibility. Continuation builders use it to carry forward
+// requirements that arrived while no run was live.
+func (s *Service) GetCommitmentForRun(ctx context.Context, runID string) (Commitment, error) {
+	db, ok := s.store.(*SQLiteStore)
+	if !ok || db == nil {
+		return Commitment{}, fmt.Errorf("commitment store is unavailable")
+	}
+	return db.CommitmentForRun(ctx, strings.TrimSpace(runID))
+}
+
+// CloseScheduleCommitment closes a host-owned recurring timer projection when
+// the scheduler row itself is cancelled. It does not require a user principal
+// because the schedule tool has already authenticated the bot turn.
+func (s *Service) CloseScheduleCommitment(ctx context.Context, commitmentID, reason string) error {
+	db, ok := s.store.(*SQLiteStore)
+	if !ok || db == nil {
+		return fmt.Errorf("commitment store is unavailable")
+	}
+	return db.CancelCommitment(ctx, commitmentID, "scheduler", reason)
+}
+
+// EnsureScheduleCommitment is the host-facing write model for a recurring
+// scheduler row. The scheduler remains the clock; this projection makes the
+// series visible, pausable, resumable, and cancellable as one commitment.
+func (s *Service) EnsureScheduleCommitment(ctx context.Context, in ScheduleCommitmentProjectionInput) (Commitment, error) {
+	db, ok := s.store.(*SQLiteStore)
+	if !ok || db == nil {
+		return Commitment{}, fmt.Errorf("commitment store is unavailable")
+	}
+	return db.UpsertScheduleCommitment(ctx, in)
+}
+
+func (s *Service) notifyCommitmentControl(ctx context.Context, commitmentID, action string) {
+	if s == nil || s.CommitmentControlHandler == nil || strings.TrimSpace(commitmentID) == "" {
+		return
+	}
+	db, ok := s.store.(*SQLiteStore)
+	if !ok || db == nil {
+		return
+	}
+	c, err := db.GetCommitment(ctx, commitmentID)
+	if err != nil {
+		return
+	}
+	if err := s.CommitmentControlHandler(ctx, c, action); err != nil {
+		log.Printf("[commitment] control mirror commitment=%s action=%s failed: %v", commitmentID, action, err)
+	}
+}
+
+func (s *Service) pauseCommitmentControlPlane(ctx context.Context, db *SQLiteStore, c Commitment, reason string) (*RunPauseState, error) {
+	if err := db.SetCommitmentUserPauseControl(ctx, c.ID, c.ExecutionEpoch, true, reason); err != nil {
+		return nil, err
+	}
+	s.notifyCommitmentControl(context.Background(), c.ID, "pause")
+	now := s.now()
+	return &RunPauseState{RunID: strings.TrimSpace(c.ActiveRunID), Paused: true, Held: true, PausedAt: &now, HeldAt: &now, Reason: reason, OnTimeout: "hold"}, nil
+}
+
+func (s *Service) resumeCommitmentControlPlane(ctx context.Context, db *SQLiteStore, c Commitment, runID string) (*RunPauseState, error) {
+	if err := db.SetCommitmentUserPauseControl(ctx, c.ID, c.ExecutionEpoch, false, ""); err != nil {
+		return nil, err
+	}
+	s.notifyCommitmentControl(context.Background(), c.ID, "resume")
+	now := time.Now().UTC()
+	if n, err := db.WakePendingCommitmentWakeups(ctx, c.ID, now); err == nil && n > 0 {
+		go s.processDueCommitmentWakeups(db)
+	}
+	if restored, err := db.GetCommitment(ctx, c.ID); err == nil && restored.Status == CommitmentStatusOpen {
+		fireKey := restored.ID + ":user-resume-open-recovery"
+		if _, err := db.ScheduleWakeup(ctx, restored.ID, fireKey, "open_recovery", `{"kind":"user_resume"}`, now); err == nil {
+			go s.processDueCommitmentWakeups(db)
+		}
+	}
+	return &RunPauseState{RunID: strings.TrimSpace(runID), Outcome: "resumed"}, nil
+}
+
+// CommitmentUserPausedForRun is a host-facing read model for external-job
+// watchers. Fact collection may continue while paused, but user notification
+// and continuation turns must be held until the explicit user resume.
+func (s *Service) CommitmentUserPausedForRun(runID string) bool {
+	db, ok := s.store.(*SQLiteStore)
+	if !ok || db == nil || strings.TrimSpace(runID) == "" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	c, err := db.CommitmentForRun(ctx, strings.TrimSpace(runID))
+	return err == nil && c.Status == CommitmentStatusWaiting && c.WaitReason == CommitmentWaitUserPause
+}
+
+// PauseCommitment holds the commitment's active fenced run at its next safe
+// step boundary. PauseRun owns the actual execution gate and also projects the
+// user_pause wait onto this commitment through the lease.
+func (s *Service) PauseCommitment(ctx context.Context, p Principal, commitmentID, reason string, timeout time.Duration) (*RunPauseState, error) {
+	c, db, err := s.commitmentOwnedByPrincipal(ctx, p, commitmentID)
+	if err != nil {
+		return nil, err
+	}
+	instanceID, runID, targetErr := s.commitmentExecutionTarget(ctx, db, c)
+	if targetErr != nil {
+		if errors.Is(targetErr, ErrRunNotRunning) && commitmentControlPlanePausable(c) {
+			reason = strings.TrimSpace(reason)
+			if reason == "" {
+				reason = CommitmentWaitUserPause
+			}
+			return s.pauseCommitmentControlPlane(ctx, db, c, reason)
+		}
+		return nil, targetErr
+	}
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = CommitmentWaitUserPause
+	}
+	// A commitment pause is a durable user command, not a bounded execution
+	// convenience pause. The negative duration is the internal run-gate
+	// representation of an indefinite user_pause. Bounded pauses remain
+	// available only on the lower-level run pause API.
+	timeout = -1
+	lease, leaseErr := db.ActiveLeaseForRun(ctx, runID)
+	if leaseErr != nil {
+		// A terminal run id can remain attached when the finish projection raced
+		// the user's pause. In that case there is no execution gate left to hold;
+		// the durable external/timer wait itself is the thing being paused.
+		run, runErr := s.store.GetRun(p.TenantID, p.UserID, instanceID, runID)
+		if commitmentControlPlanePausable(c) && (runErr != nil || run.Status != RunStatusRunning) {
+			return s.pauseCommitmentControlPlane(ctx, db, c, reason)
+		}
+		return nil, ErrRunNotRunning
+	}
+	// The control-plane pause must be durable before the execution gate is
+	// entered. Otherwise a process crash in the small window after pausing
+	// could restart recovery as if the user had never asked for the hold.
+	if err := db.SetCommitmentUserPause(ctx, lease.LeaseID, lease.ExecutionEpoch, true, reason); err != nil {
+		return nil, err
+	}
+	st, err := s.PauseRun(ctx, p, instanceID, runID, reason, timeout)
+	if err != nil {
+		// PauseRun validates before it creates the gate, so no execution-side
+		// pause exists on this error path. Roll the projection back rather
+		// than leaving a durable pause with no executor behind it.
+		_ = db.SetCommitmentUserPause(context.Background(), lease.LeaseID, lease.ExecutionEpoch, false, "")
+		return nil, err
+	}
+	return st, nil
+}
+
+// ResumeCommitment releases an explicit user pause. While the original process
+// is alive this is the same fenced run continuing at its held boundary. If the
+// process restarted, the paused run is an interrupted checkpoint instead: the
+// command atomically claims the durable pause transition and then uses the
+// restart recovery path, so startup recovery cannot race the user's click.
+func (s *Service) ResumeCommitment(ctx context.Context, p Principal, commitmentID string) (*RunPauseState, error) {
+	c, db, err := s.commitmentOwnedByPrincipal(ctx, p, commitmentID)
+	if err != nil {
+		return nil, err
+	}
+	instanceID, runID, targetErr := s.commitmentExecutionTarget(ctx, db, c)
+	if targetErr != nil {
+		if errors.Is(targetErr, ErrRunNotRunning) && c.Status == CommitmentStatusWaiting && c.WaitReason == CommitmentWaitUserPause {
+			return s.resumeCommitmentControlPlane(ctx, db, c, "")
+		}
+		return nil, targetErr
+	}
+	if c.Status == CommitmentStatusWaiting && c.WaitReason == CommitmentWaitUserPause {
+		if run, runErr := s.store.GetRun(p.TenantID, p.UserID, instanceID, runID); runErr == nil && run.Status == RunStatusInterrupted {
+			transitioned, markErr := db.MarkCommitmentUserResumeRequested(ctx, c.ID, c.ExecutionEpoch)
+			if markErr != nil {
+				return nil, markErr
+			}
+			if transitioned {
+				if !s.resumeOneWithOptions(ctx, p, Instance{}, run, true) {
+					if _, busy := s.restartResumeClaims.Load(run.ID); busy {
+						return &RunPauseState{RunID: runID, Outcome: "resume_in_progress"}, nil
+					}
+					if current, curErr := s.store.GetRun(p.TenantID, p.UserID, instanceID, runID); curErr == nil && current.Status == RunStatusRunning {
+						return &RunPauseState{RunID: runID, Outcome: "resumed"}, nil
+					}
+					return &RunPauseState{RunID: runID, Outcome: "blocked"}, nil
+				}
+				return &RunPauseState{RunID: runID, Outcome: "resumed"}, nil
+			}
+			if current, curErr := s.store.GetRun(p.TenantID, p.UserID, instanceID, runID); curErr == nil && current.Status == RunStatusInterrupted {
+				return &RunPauseState{RunID: runID, Outcome: "resume_in_progress"}, nil
+			}
+		}
+	}
+	if c.Status == CommitmentStatusWaiting && c.WaitReason == CommitmentWaitUserPause {
+		if run, runErr := s.store.GetRun(p.TenantID, p.UserID, instanceID, runID); runErr == nil && run.Status != RunStatusRunning && run.Status != RunStatusInterrupted {
+			// The run attached to the pause already reached a terminal waiting
+			// projection (most often task_outcome=running for an external job).
+			// Resume reopens the durable wait; it must not try to release a dead
+			// in-process gate or restart a finished run.
+			return s.resumeCommitmentControlPlane(ctx, db, c, runID)
+		}
+	}
+	if c.Status == CommitmentStatusWaiting && c.WaitReason == CommitmentWaitUserPause {
+		if run, runErr := s.store.GetRun(p.TenantID, p.UserID, instanceID, runID); runErr == nil && run.Status == RunStatusRunning {
+			lease, leaseErr := db.ActiveLeaseForRun(ctx, runID)
+			if leaseErr != nil {
+				return nil, ErrRunNotRunning
+			}
+			// Clear the durable pause before releasing the in-process gate. If
+			// the release validation fails, restore the pause projection; if it
+			// succeeds, ResumeRun's own best-effort projection is idempotent.
+			if err := db.SetCommitmentUserPause(ctx, lease.LeaseID, lease.ExecutionEpoch, false, ""); err != nil {
+				return nil, err
+			}
+			st, err := s.ResumeRun(ctx, p, instanceID, runID)
+			if err != nil {
+				rollbackReason := strings.TrimSpace(c.Blocker)
+				if rollbackReason == "" {
+					rollbackReason = CommitmentWaitUserPause
+				}
+				_ = db.SetCommitmentUserPause(context.Background(), lease.LeaseID, lease.ExecutionEpoch, true, rollbackReason)
+				return nil, err
+			}
+			return st, nil
+		}
+	}
+	return s.ResumeRun(ctx, p, instanceID, runID)
+}
+
+// CancelCommitment cancels the live execution attempt when one exists, then
+// records cancellation in the commitment control plane. The order matters: the
+// user-visible stop request is best-effort immediately, while the durable close
+// is the final guard against a late executor reopening the duty.
+func (s *Service) CancelCommitment(ctx context.Context, p Principal, commitmentID, reason string) error {
+	c, db, err := s.commitmentOwnedByPrincipal(ctx, p, commitmentID)
+	if err != nil {
+		return err
+	}
+	if runID := strings.TrimSpace(c.ActiveRunID); runID != "" {
+		if instanceID, instErr := db.InstanceIDForSession(ctx, c.TenantID, c.UserID, c.SessionID); instErr == nil && strings.TrimSpace(instanceID) != "" {
+			_, cancelErr := s.CancelRun(ctx, p, instanceID, runID)
+			if cancelErr != nil && !errors.Is(cancelErr, ErrRunNotRunning) && !errors.Is(cancelErr, ErrRunNotFound) {
+				return cancelErr
+			}
+		}
+	}
+	if err := db.CancelCommitment(ctx, commitmentID, "user", reason); err != nil {
+		return err
+	}
+	s.notifyCommitmentControl(context.Background(), commitmentID, "cancel")
+	return nil
+}
+
+func (s *Service) ReprioritizeCommitment(ctx context.Context, p Principal, commitmentID string, priority int) error {
+	_, db, err := s.commitmentOwnedByPrincipal(ctx, p, commitmentID)
+	if err != nil {
+		return err
+	}
+	return db.ReprioritizeCommitment(ctx, commitmentID, priority, "user")
+}
+
+// CommitmentPriorityForRun is the scheduler-facing read model for local
+// executors. A missing commitment is priority zero; the lookup deliberately
+// stays non-fatal because resource admission must never fail just because the
+// projection is unavailable.
+func (s *Service) CommitmentPriorityForRun(runID string) int {
+	db, ok := s.store.(*SQLiteStore)
+	if !ok || db == nil || strings.TrimSpace(runID) == "" {
+		return 0
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	lease, err := db.ActiveLeaseForRun(ctx, strings.TrimSpace(runID))
+	if err != nil {
+		return 0
+	}
+	c, err := db.GetCommitment(ctx, lease.CommitmentID)
+	if err != nil {
+		return 0
+	}
+	return c.Priority
+}
+
+// ReportCommitmentResourceWait projects executor queueing onto the durable
+// commitment. It is best-effort: resource waiting is transient host state,
+// while the lease/event rows remain the authoritative recovery facts.
+func (s *Service) ReportCommitmentResourceWait(runID string, waiting bool, detail string) {
+	db, ok := s.store.(*SQLiteStore)
+	if !ok || db == nil || strings.TrimSpace(runID) == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	lease, err := db.ActiveLeaseForRun(ctx, strings.TrimSpace(runID))
+	if err != nil {
+		return
+	}
+	if err := db.SetCommitmentResourceWait(ctx, lease.LeaseID, lease.ExecutionEpoch, waiting, detail); err != nil && err != ErrStaleCommitmentEpoch {
+		log.Printf("[commitment] resource wait projection run=%s waiting=%v failed: %v", runID, waiting, err)
+	}
+}
+
+func (s *Service) AnswerCommitmentQuestion(ctx context.Context, p Principal, commitmentID, messageID, answer string) error {
+	before, db, err := s.commitmentOwnedByPrincipal(ctx, p, commitmentID)
+	if err != nil {
+		return err
+	}
+	if err := db.AnswerCommitmentQuestion(ctx, commitmentID, messageID, answer); err != nil {
+		return err
+	}
+	if before.Status == CommitmentStatusWaiting && (before.WaitReason == CommitmentWaitUserInput || before.WaitReason == CommitmentWaitManualReview) {
+		fireKey := commitmentID + ":answer:" + strings.TrimSpace(messageID)
+		if strings.TrimSpace(messageID) == "" {
+			fireKey = commitmentID + ":answer:" + fmt.Sprintf("%x", sha256.Sum256([]byte(answer)))
+		}
+		payload := `{"message_id":` + quoteJSON(messageID) + `,"answer":` + quoteJSON(answer) + `}`
+		if _, err := db.ScheduleWakeup(ctx, commitmentID, fireKey, "question_answered", payload, time.Now().UTC()); err != nil {
+			return err
+		}
+		go s.processDueCommitmentWakeups(db)
+	}
+	return nil
+}
+
+type CommitmentProjection struct {
+	ID                          string    `json:"id"`
+	TenantID                    string    `json:"tenant_id"`
+	UserID                      string    `json:"user_id"`
+	BotID                       string    `json:"bot_id"`
+	SessionID                   string    `json:"session_id"`
+	Title                       string    `json:"title"`
+	Status                      string    `json:"status"`
+	WaitReason                  string    `json:"wait_reason"`
+	ExecutionHealth             string    `json:"execution_health"`
+	CloseReason                 string    `json:"close_reason"`
+	Priority                    int       `json:"priority"`
+	ProgressSummary             string    `json:"progress_summary"`
+	NextAction                  string    `json:"next_action"`
+	OpenQuestion                string    `json:"open_question"`
+	Blocker                     string    `json:"blocker"`
+	ActiveRunID                 string    `json:"active_run_id"`
+	ExecutionEpoch              int       `json:"execution_epoch"`
+	CheckpointVersion           int       `json:"checkpoint_version"`
+	UnverifiedReason            string    `json:"unverified_reason"`
+	VerificationEvidenceClass   string    `json:"verification_evidence_class,omitempty"`
+	VerificationAcceptanceScope string    `json:"verification_acceptance_scope,omitempty"`
+	VerificationFacts           []string  `json:"verification_facts,omitempty"`
+	CreatedAt                   time.Time `json:"created_at"`
+	UpdatedAt                   time.Time `json:"updated_at"`
+	CompletedAt                 time.Time `json:"completed_at,omitempty"`
+	ClosedAt                    time.Time `json:"closed_at,omitempty"`
+}
+
+func commitmentProjection(c Commitment) CommitmentProjection {
+	out := CommitmentProjection{
+		ID: c.ID, TenantID: c.TenantID, UserID: c.UserID, BotID: c.BotID, SessionID: c.SessionID, Title: c.Title,
+		Status: c.Status, WaitReason: c.WaitReason, ExecutionHealth: c.ExecutionHealth, CloseReason: c.CloseReason,
+		Priority: c.Priority, ProgressSummary: c.ProgressSummary, NextAction: c.NextAction, OpenQuestion: c.OpenQuestion,
+		Blocker: c.Blocker, ActiveRunID: c.ActiveRunID, ExecutionEpoch: c.ExecutionEpoch, CheckpointVersion: c.CheckpointVersion,
+		UnverifiedReason: c.UnverifiedReason, CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt, CompletedAt: c.CompletedAt, ClosedAt: c.ClosedAt,
+	}
+	var verification struct {
+		EvidenceClass   string   `json:"evidence_class"`
+		AcceptanceScope string   `json:"acceptance_scope"`
+		Facts           []string `json:"facts"`
+	}
+	if err := json.Unmarshal([]byte(c.Verification), &verification); err == nil {
+		out.VerificationEvidenceClass = strings.TrimSpace(verification.EvidenceClass)
+		out.VerificationAcceptanceScope = strings.TrimSpace(verification.AcceptanceScope)
+		out.VerificationFacts = append([]string(nil), verification.Facts...)
+	}
+	return out
+}
+
+func (s *Service) CommitmentMetricsSnapshot(ctx context.Context) (CommitmentMetricsSnapshot, error) {
+	db, ok := s.store.(*SQLiteStore)
+	if !ok || db == nil {
+		return CommitmentMetricsSnapshot{GeneratedAt: time.Now().UTC()}, nil
+	}
+	return db.CommitmentMetricsSnapshot(ctx)
+}
+
+func (s *Service) ListCommitmentProjections(ctx context.Context, limit int) ([]CommitmentProjection, error) {
+	db, ok := s.store.(*SQLiteStore)
+	if !ok || db == nil {
+		return []CommitmentProjection{}, nil
+	}
+	items, err := db.ListCommitments(ctx, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]CommitmentProjection, 0, len(items))
+	for _, c := range items {
+		out = append(out, commitmentProjection(c))
+	}
+	return out, nil
+}
+
+func (s *Service) ControlPlaneCancelCommitment(ctx context.Context, commitmentID, actor, reason string) error {
+	db, ok := s.store.(*SQLiteStore)
+	if !ok || db == nil {
+		return ErrCommitmentNotFound
+	}
+	c, err := db.GetCommitment(ctx, commitmentID)
+	if err != nil {
+		return err
+	}
+	if err := s.CancelCommitment(ctx, Principal{TenantID: c.TenantID, UserID: c.UserID}, commitmentID, reason); err != nil {
+		return err
+	}
+	_ = db.AppendCommitmentEvent(ctx, commitmentID, "control_plane_cancel_observed", actor, `{}`)
+	return nil
+}
+
+func (s *Service) ControlPlaneReprioritizeCommitment(ctx context.Context, commitmentID string, priority int, actor string) error {
+	db, ok := s.store.(*SQLiteStore)
+	if !ok || db == nil {
+		return ErrCommitmentNotFound
+	}
+	c, err := db.GetCommitment(ctx, commitmentID)
+	if err != nil {
+		return err
+	}
+	if err := s.ReprioritizeCommitment(ctx, Principal{TenantID: c.TenantID, UserID: c.UserID}, commitmentID, priority); err != nil {
+		return err
+	}
+	_ = db.AppendCommitmentEvent(ctx, commitmentID, "control_plane_reprioritize_observed", actor, `{}`)
+	return nil
+}
+
+func (s *Service) ListCommitmentProjectionsForPrincipal(ctx context.Context, p Principal, limit int) ([]CommitmentProjection, error) {
+	db, ok := s.store.(*SQLiteStore)
+	if !ok || db == nil {
+		return []CommitmentProjection{}, nil
+	}
+	items, err := db.ListCommitmentsForUser(ctx, p.TenantID, p.UserID, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]CommitmentProjection, 0, len(items))
+	for _, c := range items {
+		out = append(out, commitmentProjection(c))
+	}
+	return out, nil
+}
+
+func (s *Service) GetCommitmentProjection(ctx context.Context, p Principal, commitmentID string) (CommitmentProjection, error) {
+	c, _, err := s.commitmentOwnedByPrincipal(ctx, p, commitmentID)
+	if err != nil {
+		return CommitmentProjection{}, err
+	}
+	return commitmentProjection(c), nil
+}
+
+func (s *Service) GetCommitmentCheckpoint(ctx context.Context, p Principal, commitmentID string) (CommitmentCheckpoint, error) {
+	_, db, err := s.commitmentOwnedByPrincipal(ctx, p, commitmentID)
+	if err != nil {
+		return CommitmentCheckpoint{}, err
+	}
+	return db.LatestCommitmentCheckpoint(ctx, commitmentID)
 }

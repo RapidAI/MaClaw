@@ -148,7 +148,9 @@ export function WindowIsFullscreen() {
 }
 
 export function WindowGetSize() {
-    return callWindow('GetSize');
+    // v3 has no GetSize; Size() answers {width, height}. parseWindowRestoreGeometry
+    // accepts both that shape and v2's {w, h}.
+    return callWindow('Size');
 }
 
 export function WindowSetSize(width, height) {
@@ -168,7 +170,8 @@ export function WindowSetPosition(x, y) {
 }
 
 export function WindowGetPosition() {
-    return callWindow('GetPosition');
+    // v3 has no GetPosition; Position() answers {x, y}.
+    return callWindow('Position');
 }
 
 export function WindowHide() {

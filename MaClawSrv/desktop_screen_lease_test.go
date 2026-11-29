@@ -313,6 +313,54 @@ func TestScreenLeaseWaitersAreFIFO(t *testing.T) {
 	c.release()
 }
 
+func TestScreenLeasePriorityChoosesHigherPriorityWaiter(t *testing.T) {
+	m, _ := leaseTestEnv(t)
+	priorities := map[string]int{"B": 1, "C": 9, "D": 9}
+	installDesktopCommitmentHooks(func(runID string) int { return priorities[runID] }, nil)
+	t.Cleanup(func() { installDesktopCommitmentHooks(nil, nil) })
+	relA, _, _, err := m.acquire(context.Background(), "k", "A", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bCh, bWait := leaseAsync(m, context.Background(), "k", "B")
+	<-bWait
+	cCh, cWait := leaseAsync(m, context.Background(), "k", "C")
+	<-cWait
+	dCh, dWait := leaseAsync(m, context.Background(), "k", "D")
+	<-dWait
+	relA()
+	m.endRun("A", "run_end")
+	c := leaseExpect(t, cCh)
+	if c.err != nil {
+		t.Fatal(c.err)
+	}
+	select {
+	case got := <-bCh:
+		t.Fatalf("lower-priority B passed C: %+v", got)
+	case got := <-dCh:
+		t.Fatalf("same-priority D passed earlier C: %+v", got)
+	default:
+	}
+	c.release()
+	m.endRun("C", "run_end")
+	d := leaseExpect(t, dCh)
+	if d.err != nil {
+		t.Fatal(d.err)
+	}
+	select {
+	case got := <-bCh:
+		t.Fatalf("same-priority B passed earlier D: %+v", got)
+	default:
+	}
+	d.release()
+	m.endRun("D", "run_end")
+	b := leaseExpect(t, bCh)
+	if b.err != nil {
+		t.Fatal(b.err)
+	}
+	b.release()
+}
+
 // Many runs hammering one screen: never two holders inside a step at once.
 func TestScreenLeaseConcurrentMutualExclusion(t *testing.T) {
 	m, _ := leaseTestEnv(t)

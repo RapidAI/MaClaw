@@ -14,12 +14,16 @@ import (
 // Pausing holds a running run at its next step boundary: the step under way
 // (a model call or a tool) finishes, then the loop waits before starting the
 // next one. Resume releases the same run with its conversation intact; it is
-// not a new run. A pause that is never resumed ends by policy instead of
-// holding a desktop and a session forever: after the timeout the run is
-// cancelled with a clear reason.
+// not a new run. A bounded pause that is never resumed ends by policy instead
+// of holding a desktop and a session forever: after the timeout the run is
+// cancelled with a clear reason. Explicit commitment user_pause is the
+// exception described below.
 //
-// Like supplements this is in-process only. A run lives only as long as this
-// process holds it, so a durable pause would outlive the thing it pauses.
+// The execution gate itself is in-process: a run lives only as long as this
+// process holds it. An explicit commitment user_pause is nevertheless durable
+// control-plane state. It uses an indefinite in-process hold while the process
+// lives; after a restart the commitment projection keeps the run paused until
+// the user explicitly resumes its recovery continuation.
 
 // DefaultRunPauseTimeout is how long a pause may last before the run is
 // cancelled. MACLAW_RUN_PAUSE_TIMEOUT_SEC overrides it.
@@ -81,8 +85,16 @@ func runPauseTimeoutFromEnv() time.Duration {
 
 func (g *runPauseGate) state(runID string) RunPauseState {
 	st := RunPauseState{RunID: runID, Paused: true, Reason: g.reason, TimeoutSec: int64(g.timeout / time.Second), OnTimeout: "cancel"}
-	p, e := g.pausedAt, g.expires
-	st.PausedAt, st.ExpiresAt = &p, &e
+	if g.expires.IsZero() {
+		st.TimeoutSec = 0
+		st.OnTimeout = "hold"
+	}
+	p := g.pausedAt
+	st.PausedAt = &p
+	if !g.expires.IsZero() {
+		e := g.expires
+		st.ExpiresAt = &e
+	}
 	if !g.heldAt.IsZero() {
 		h := g.heldAt
 		st.Held, st.HeldAt = true, &h
@@ -123,8 +135,9 @@ func (r *runPauses) release(runID string) bool {
 }
 
 // PauseRun asks a running run to hold at its next step boundary. timeout <= 0
-// uses the configured default. Pausing an already paused run returns its
-// current state unchanged.
+// uses the configured default, except that a negative timeout means an
+// explicit indefinite user pause. Pausing an already
+// paused run returns its current state unchanged.
 func (s *Service) PauseRun(ctx context.Context, p Principal, instanceID, runID, reason string, timeout time.Duration) (*RunPauseState, error) {
 	if err := s.beginRequest(); err != nil {
 		return nil, err
@@ -134,7 +147,8 @@ func (s *Service) PauseRun(ctx context.Context, p Principal, instanceID, runID, 
 	if err != nil {
 		return nil, err
 	}
-	if timeout <= 0 {
+	indefiniteUserPause := timeout < 0
+	if timeout <= 0 && !indefiniteUserPause {
 		timeout = runPauseTimeoutFromEnv()
 	}
 	if timeout > MaxRunPauseTimeout {
@@ -147,8 +161,22 @@ func (s *Service) PauseRun(ctx context.Context, p Principal, instanceID, runID, 
 	}
 	g, ok := s.pauses.gates[run.ID]
 	if !ok {
-		g = &runPauseGate{principal: p, instanceID: instanceID, reason: strings.TrimSpace(reason), pausedAt: now, expires: now.Add(timeout), timeout: timeout, wake: make(chan struct{})}
+		expires := now.Add(timeout)
+		if indefiniteUserPause {
+			expires = time.Time{}
+			timeout = 0
+		}
+		g = &runPauseGate{principal: p, instanceID: instanceID, reason: strings.TrimSpace(reason), pausedAt: now, expires: expires, timeout: timeout, wake: make(chan struct{})}
 		s.pauses.gates[run.ID] = g
+	} else if indefiniteUserPause && !g.expires.IsZero() {
+		// An explicit commitment pause upgrades a bounded convenience pause
+		// (for example a login wait) into the user's durable hold. The same
+		// gate and step boundary are preserved; only the timeout policy changes.
+		g.expires = time.Time{}
+		g.timeout = 0
+		if strings.TrimSpace(reason) != "" {
+			g.reason = strings.TrimSpace(reason)
+		}
 	}
 	st := g.state(run.ID)
 	s.pauses.mu.Unlock()
@@ -259,17 +287,23 @@ func (s *Service) holdAtStepBoundary(runID string) {
 		g.heldAt = s.now()
 	}
 	wake, wait := g.wake, time.Until(g.expires)
+	indefinite := g.expires.IsZero()
 	s.pauses.mu.Unlock()
 	botlog.Write(runID, "srv.run_held", nil, "run", runID)
-	if wait < 0 {
-		wait = 0
+	var timeout <-chan time.Time
+	var t *time.Timer
+	if !indefinite {
+		if wait < 0 {
+			wait = 0
+		}
+		t = time.NewTimer(wait)
+		timeout = t.C
+		defer t.Stop()
 	}
-	t := time.NewTimer(wait)
-	defer t.Stop()
 	select {
 	case <-wake:
 		return
-	case <-t.C:
+	case <-timeout:
 	}
 	// Timed out: end the pause and cancel the run under the pauser's own
 	// principal, so it is recorded exactly like a person pressing stop.

@@ -401,6 +401,29 @@ func (s *Service) ResumeInterruptedRuns(ctx context.Context) int {
 }
 
 func (s *Service) resumeOne(ctx context.Context, p Principal, inst Instance, run Run) bool {
+	return s.resumeOneWithOptions(ctx, p, inst, run, false)
+}
+
+// resumeOneWithOptions continues an interrupted run. Startup recovery passes
+// includeUserPaused=false: an explicit user pause is durable intent, so a
+// process restart must not silently turn it into execution. The user resume
+// command passes true after atomically claiming that pause transition.
+func (s *Service) resumeOneWithOptions(ctx context.Context, p Principal, inst Instance, run Run, includeUserPaused bool) bool {
+	if db, ok := s.store.(*SQLiteStore); ok && db != nil {
+		if c, err := db.CommitmentForRun(ctx, run.ID); err == nil && c.Status == CommitmentStatusWaiting && c.WaitReason == CommitmentWaitUserPause {
+			if !includeUserPaused {
+				_ = db.AppendCommitmentEvent(ctx, c.ID, "recovery_deferred", "maclawsrv", `{"run_id":`+quoteJSON(run.ID)+`,"reason":"user_pause"}`)
+				return false
+			}
+		}
+	}
+	// The pause check must happen before claiming: startup recovery never holds
+	// a claim for a run it merely defers. Once the user has atomically cleared
+	// that durable pause, either path may claim the one continuation admission.
+	if _, loaded := s.restartResumeClaims.LoadOrStore(run.ID, struct{}{}); loaded {
+		return false
+	}
+	defer s.restartResumeClaims.Delete(run.ID)
 	// A step whose prepared journal row survived the process may already have
 	// performed its side effect. Resuming from the next step would either
 	// repeat it or silently skip the verification that decides what happened,
@@ -493,6 +516,12 @@ func (s *Service) resumeOne(ctx context.Context, p Principal, inst Instance, run
 	}
 	if db, ok := s.store.(*SQLiteStore); ok && db != nil {
 		if lease, err := db.LatestLeaseForRun(ctx, run.ID); err == nil {
+			meta["commitment_id"] = lease.CommitmentID
+			if commitment, err := db.GetCommitment(ctx, lease.CommitmentID); err == nil {
+				if spec := clipTaskRequest(commitment.CurrentSpec); spec != "" {
+					meta["commitment_current_spec"] = spec
+				}
+			}
 			if cp, err := db.LatestCommitmentCheckpoint(ctx, lease.CommitmentID); err == nil {
 				if brief := commitmentRestartBrief(cp); brief != "" {
 					meta["commitment_checkpoint_brief"] = brief
@@ -750,8 +779,70 @@ func commitmentRestartBrief(cp CommitmentCheckpoint) string {
 	}
 	b.WriteString("已完成且不得盲目重复的副作用：" + list(cp.MustNotRepeat) + "\n")
 	b.WriteString("结果不确定、必须先核实的副作用：" + list(cp.UnknownEffects) + "\n")
+	if refs := commitmentCheckpointExternalRefsBrief(cp.ExternalRefs); refs != "" {
+		b.WriteString("外部环境事实：" + refs + "\n")
+	}
+	if recovery := commitmentEnvironmentRecoveryBrief(cp.ExternalRefs); recovery != "" {
+		b.WriteString("环境恢复判断：" + recovery + "\n")
+	}
 	b.WriteString("先核实当前真实状态，再继续；不要从头重做。")
 	return b.String()
+}
+
+func commitmentCheckpointExternalRefsBrief(raw string) string {
+	var refs map[string]string
+	if json.Unmarshal([]byte(raw), &refs) != nil || len(refs) == 0 {
+		return ""
+	}
+	keys := []string{"browser_site", "browser_login_page", "longjob_id", "longjob_status", "longjob_keep_running", "longjob_next_check"}
+	parts := make([]string, 0, len(keys))
+	for _, key := range keys {
+		value := strings.TrimSpace(refs[key])
+		if value == "" {
+			continue
+		}
+		if len(value) > 120 {
+			value = value[:120]
+		}
+		parts = append(parts, key+"="+value)
+	}
+	return strings.Join(parts, "；")
+}
+
+// commitmentEnvironmentRecoveryBrief turns the closed external facts into the
+// three recovery classes the model must not conflate: recoverable state,
+// rebuild-needed state, and user-login-needed state. The facts are hints for
+// reconciliation, never proof that a side effect did or did not happen.
+func commitmentEnvironmentRecoveryBrief(raw string) string {
+	var refs map[string]string
+	if json.Unmarshal([]byte(raw), &refs) != nil || len(refs) == 0 {
+		return "可能需要重建（rebuild_needed）：没有可用的外部环境事实；先核实产物、页面和副作用，再恢复执行环境"
+	}
+	parts := []string{}
+	if strings.EqualFold(strings.TrimSpace(refs["browser_login_page"]), "true") {
+		parts = append(parts, "需要用户登录（user_login_needed）：当前事实指向登录页；不要假设登录态或表单内容仍然存在，先请用户完成登录/验证码或核实页面")
+	}
+	if jobID := strings.TrimSpace(refs["longjob_id"]); jobID != "" {
+		status := strings.ToLower(strings.TrimSpace(refs["longjob_status"]))
+		switch status {
+		case "running", "pending", "queued", "started", "alive":
+			parts = append(parts, "外部长任务可接管核对（recoverable）：先读取该 longjob 的实时状态和日志，不要重新启动同一命令")
+		case "succeeded", "done", "exited", "failed", "stopped":
+			parts = append(parts, "外部长任务已有终态（recoverable）：先读取退出码/日志和产物，再决定下一步")
+		default:
+			parts = append(parts, "外部长任务状态不确定（rebuild_needed）：先按 longjob id 对账进程、退出文件和日志，不要重启命令")
+		}
+	}
+	if site := strings.TrimSpace(refs["browser_site"]); site != "" && !strings.EqualFold(strings.TrimSpace(refs["browser_login_page"]), "true") {
+		parts = append(parts, "浏览器状态可能可恢复（recoverable）：回到原站点后先重新 probe/观察当前页面，不要复用旧元素引用或坐标")
+	}
+	if len(parts) == 0 {
+		parts = append(parts, "环境状态未知（rebuild_needed）：先核实浏览器/桌面是否仍存在，再决定恢复或重建")
+	}
+	if len(parts) > 3 {
+		parts = parts[:3]
+	}
+	return strings.Join(parts, "；")
 }
 
 func (s *Service) sayRestart(p Principal, instanceID, sessionID, text string) {

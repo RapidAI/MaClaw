@@ -66,6 +66,14 @@
 
 ## Known test quirks
 
+- A full `go test ./MaClawSrv` on Windows is not a clean baseline: tests that
+  expect Linux desktop tooling fail when `docker`/`setsid` are absent, and
+  `TestDesktopPromptStopsBeforeOrderOrPayment`, `TestModelServiceLogPath`,
+  `TestScreenshotBeforeOpenScreenIsRefused`, `TestLongJobKillStopsTheChildProcess`,
+  `TestLongJobKillSkipsARecycledPid`, and `TestNotifyMainReadsSharedFilesFromTheBotsOwnDesktop`
+  were observed failing together in that environment. Re-run targeted tests or
+  compile-only (`-run TestNonExistentCompileOnly -count=0`) before treating a
+  MaClawSrv full-suite failure as a regression from local changes.
 - Frontend vitest must run from `guiapp/frontend/` (the `npm test` cwd), not
   `frontend/src/`: several suites read CSS with
   `join(process.cwd(), 'src/...')`, so a `src` cwd fails them with ENOENT on

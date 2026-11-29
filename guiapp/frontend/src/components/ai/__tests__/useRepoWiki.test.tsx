@@ -20,7 +20,7 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
 import { useRepoWiki } from '../useRepoWiki';
 
 function status(enabled: boolean) {
-    return { enabled, generating: false, ready: enabled, pages: enabled ? [{ path: '.repowiki/index.md', title: '项目介绍' }] : [] };
+    return { enabled, generating: false, ready: enabled, pages: enabled ? [{ path: '.repowiki/index.md', title: '项目介绍' }] : [], updated_at: 't0' };
 }
 
 describe('useRepoWiki', () => {
@@ -31,6 +31,56 @@ describe('useRepoWiki', () => {
         api.RefreshRepoWiki.mockResolvedValue(status(true));
         api.SetRepoWikiEnabled.mockResolvedValue(status(true));
         api.GetRepoWikiPage.mockResolvedValue({ path: '.repowiki/index.md', title: '项目介绍', content: '# Wiki\n' });
+    });
+
+    it('matches backend status events through normalized project paths', async () => {
+        api.GetRepoWiki.mockResolvedValue(status(true));
+        let handler: ((payload: unknown) => void) | undefined;
+        api.EventsOn.mockImplementation((_name: string, next: (payload: unknown) => void) => {
+            handler = next;
+            return () => {};
+        });
+        renderHook(() => useRepoWiki({
+            projectPath: '/repo/',
+            available: true,
+            activeFilePath: '',
+            adoptFile: vi.fn(),
+            onOpened: vi.fn(),
+        }));
+        await waitFor(() => expect(api.GetRepoWiki).toHaveBeenCalledTimes(1));
+        await waitFor(() => expect(handler).toBeTypeOf('function'));
+
+        act(() => { handler?.({ project_path: '/other' }); });
+        expect(api.GetRepoWiki).toHaveBeenCalledTimes(1);
+
+        act(() => { handler?.({ project_path: '/repo' }); });
+        await waitFor(() => expect(api.GetRepoWiki).toHaveBeenCalledTimes(2));
+    });
+
+    it('reloads an open wiki page only after the snapshot timestamp changes', async () => {
+        api.GetRepoWiki.mockResolvedValue({ ...status(true), updated_at: 't1' });
+        let handler: ((payload: unknown) => void) | undefined;
+        api.EventsOn.mockImplementation((_name: string, next: (payload: unknown) => void) => {
+            handler = next;
+            return () => {};
+        });
+        const { result } = renderHook(() => useRepoWiki({
+            projectPath: '/repo',
+            available: true,
+            activeFilePath: '.repowiki/index.md',
+            adoptFile: vi.fn(),
+            onOpened: vi.fn(),
+        }));
+        await waitFor(() => expect(handler).toBeTypeOf('function'));
+        await waitFor(() => expect(result.current.status.updated_at).toBe('t1'));
+
+        act(() => { handler?.({ project_path: '/repo' }); });
+        await waitFor(() => expect(api.GetRepoWiki).toHaveBeenCalledTimes(2));
+        expect(api.GetRepoWikiPage).not.toHaveBeenCalled();
+
+        api.GetRepoWiki.mockResolvedValue({ ...status(true), updated_at: 't2' });
+        act(() => { handler?.({ project_path: '/repo' }); });
+        await waitFor(() => expect(api.GetRepoWikiPage).toHaveBeenCalledWith('/repo', '.repowiki/index.md'));
     });
 
     it('opens settings instead of a page while disabled', async () => {
@@ -153,5 +203,401 @@ describe('useRepoWiki', () => {
         });
 
         expect(result.current.status.enabled).toBe(true);
+    });
+
+    it('keeps a newer generation status when enable returns an older snapshot', async () => {
+        api.GetRepoWiki.mockResolvedValue({ ...status(true), updated_at: 't0', generating: false });
+        let handler: ((payload: unknown) => void) | undefined;
+        api.EventsOn.mockImplementation((_name: string, next: (payload: unknown) => void) => {
+            handler = next;
+            return () => {};
+        });
+        let resolveEnable!: (value: ReturnType<typeof status>) => void;
+        api.SetRepoWikiEnabled.mockReturnValue(new Promise((resolve) => { resolveEnable = resolve; }));
+        const { result } = renderHook(() => useRepoWiki({
+            projectPath: '/repo',
+            available: true,
+            activeFilePath: '.repowiki/index.md',
+            adoptFile: vi.fn(),
+            onOpened: vi.fn(),
+        }));
+        await waitFor(() => expect(result.current.status.updated_at).toBe('t0'));
+
+        let resolveDuring!: (value: ReturnType<typeof status>) => void;
+        api.GetRepoWiki.mockReturnValue(new Promise((resolve) => { resolveDuring = resolve; }));
+        act(() => { result.current.setEnabled(true); });
+        await waitFor(() => expect(api.SetRepoWikiEnabled).toHaveBeenCalled());
+
+        act(() => { handler?.({ project_path: '/repo' }); });
+        await waitFor(() => expect(api.GetRepoWiki).toHaveBeenCalledTimes(2));
+        await act(async () => {
+            resolveDuring({ ...status(true), updated_at: 't2', generating: false });
+            await Promise.resolve();
+        });
+        await waitFor(() => expect(result.current.status.updated_at).toBe('t2'));
+
+        await act(async () => {
+            resolveEnable({ ...status(true), updated_at: 't0', generating: true });
+            await Promise.resolve();
+        });
+
+        expect(result.current.status.updated_at).toBe('t2');
+        expect(result.current.status.generating).toBe(false);
+        expect(api.RefreshRepoWiki).not.toHaveBeenCalled();
+    });
+
+    it('does not apply a refresh that started before disable', async () => {
+        api.GetRepoWiki.mockResolvedValue(status(true));
+        let interval: (() => void) | undefined;
+        const realSetInterval = window.setInterval.bind(window);
+        const spy = vi.spyOn(window, 'setInterval').mockImplementation(((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
+            if (timeout === 10 * 60 * 1000) {
+                interval = handler as () => void;
+                return 0;
+            }
+            return realSetInterval(handler, timeout, ...args);
+        }) as typeof window.setInterval);
+        let resolveRefresh!: (value: ReturnType<typeof status>) => void;
+        api.RefreshRepoWiki.mockReturnValue(new Promise((resolve) => { resolveRefresh = resolve; }));
+        api.SetRepoWikiEnabled.mockResolvedValue(status(false));
+        const { result } = renderHook(() => useRepoWiki({
+            projectPath: '/repo',
+            available: true,
+            activeFilePath: '',
+            adoptFile: vi.fn(),
+            onOpened: vi.fn(),
+        }));
+        await waitFor(() => expect(result.current.status.enabled).toBe(true));
+        expect(interval).toBeTypeOf('function');
+
+        act(() => { interval?.(); });
+        await waitFor(() => expect(api.RefreshRepoWiki).toHaveBeenCalledTimes(1));
+        await act(async () => { result.current.setEnabled(false); });
+        await waitFor(() => expect(result.current.status.enabled).toBe(false));
+
+        await act(async () => {
+            resolveRefresh({ ...status(true), generating: true });
+            await Promise.resolve();
+        });
+
+        expect(result.current.status.enabled).toBe(false);
+        spy.mockRestore();
+    });
+
+    it('does not let a status read that still saw the wiki undo disable', async () => {
+        api.GetRepoWiki.mockResolvedValue({ ...status(true), revision: 1 });
+        let handler: ((payload: unknown) => void) | undefined;
+        api.EventsOn.mockImplementation((_name: string, next: (payload: unknown) => void) => {
+            handler = next;
+            return () => {};
+        });
+        let resolveDisable!: (value: ReturnType<typeof status> & { revision: number }) => void;
+        api.SetRepoWikiEnabled.mockReturnValue(new Promise((resolve) => { resolveDisable = resolve; }));
+        const { result } = renderHook(() => useRepoWiki({
+            projectPath: '/repo',
+            available: true,
+            activeFilePath: '',
+            adoptFile: vi.fn(),
+            onOpened: vi.fn(),
+        }));
+        await waitFor(() => expect(result.current.status.revision).toBe(1));
+
+        let resolveRead!: (value: ReturnType<typeof status> & { revision: number }) => void;
+        api.GetRepoWiki.mockReturnValue(new Promise((resolve) => { resolveRead = resolve; }));
+        act(() => { result.current.setEnabled(false); });
+        await waitFor(() => expect(api.SetRepoWikiEnabled).toHaveBeenCalledWith('/repo', false));
+        act(() => { handler?.({ project_path: '/repo' }); });
+        await waitFor(() => expect(api.GetRepoWiki).toHaveBeenCalledTimes(2));
+
+        await act(async () => {
+            resolveDisable({ ...status(false), revision: 3 });
+            await Promise.resolve();
+        });
+        expect(result.current.status.enabled).toBe(false);
+
+        await act(async () => {
+            resolveRead({ ...status(true), generating: true, revision: 2 });
+            await Promise.resolve();
+        });
+        expect(result.current.status.enabled).toBe(false);
+        expect(result.current.status.generating).toBe(false);
+    });
+
+    it('lets a later disable replace a status read that arrived first', async () => {
+        api.GetRepoWiki.mockResolvedValue({ ...status(true), revision: 1 });
+        let handler: ((payload: unknown) => void) | undefined;
+        api.EventsOn.mockImplementation((_name: string, next: (payload: unknown) => void) => {
+            handler = next;
+            return () => {};
+        });
+        let resolveDisable!: (value: ReturnType<typeof status> & { revision: number }) => void;
+        api.SetRepoWikiEnabled.mockReturnValue(new Promise((resolve) => { resolveDisable = resolve; }));
+        const { result } = renderHook(() => useRepoWiki({
+            projectPath: '/repo',
+            available: true,
+            activeFilePath: '',
+            adoptFile: vi.fn(),
+            onOpened: vi.fn(),
+        }));
+        await waitFor(() => expect(result.current.status.revision).toBe(1));
+
+        let resolveRead!: (value: ReturnType<typeof status> & { revision: number }) => void;
+        api.GetRepoWiki.mockReturnValue(new Promise((resolve) => { resolveRead = resolve; }));
+        act(() => { result.current.setEnabled(false); });
+        await waitFor(() => expect(api.SetRepoWikiEnabled).toHaveBeenCalled());
+        act(() => { handler?.({ project_path: '/repo' }); });
+        await waitFor(() => expect(api.GetRepoWiki).toHaveBeenCalledTimes(2));
+
+        await act(async () => {
+            resolveRead({ ...status(true), generating: true, revision: 2 });
+            await Promise.resolve();
+        });
+        expect(result.current.status.enabled).toBe(true);
+        expect(result.current.status.generating).toBe(true);
+
+        await act(async () => {
+            resolveDisable({ ...status(false), revision: 3 });
+            await Promise.resolve();
+        });
+        expect(result.current.status.enabled).toBe(false);
+        expect(result.current.status.generating).toBe(false);
+    });
+
+    it('accepts a new project whose revision is lower than the previous project', async () => {
+        api.GetRepoWiki.mockImplementation(async (project: string) => (
+            project === '/other'
+                ? { ...status(true), revision: 1, updated_at: 'other' }
+                : { ...status(true), revision: 5, updated_at: 'repo' }
+        ));
+        const { result, rerender } = renderHook(
+            (path: string) => useRepoWiki({
+                projectPath: path,
+                available: true,
+                activeFilePath: '',
+                adoptFile: vi.fn(),
+                onOpened: vi.fn(),
+            }),
+            { initialProps: '/repo' },
+        );
+        await waitFor(() => expect(result.current.status.updated_at).toBe('repo'));
+
+        rerender('/other');
+        await waitFor(() => expect(result.current.status.updated_at).toBe('other'));
+        expect(result.current.status.revision).toBe(1);
+    });
+
+    it('opens the wiki when a newer status refresh finishes first', async () => {
+        api.GetRepoWiki.mockResolvedValue({ ...status(true), revision: 1 });
+        let handler: ((payload: unknown) => void) | undefined;
+        api.EventsOn.mockImplementation((_name: string, next: (payload: unknown) => void) => {
+            handler = next;
+            return () => {};
+        });
+        const { result } = renderHook(() => useRepoWiki({
+            projectPath: '/repo',
+            available: true,
+            activeFilePath: '',
+            adoptFile: vi.fn(),
+            onOpened: vi.fn(),
+        }));
+        await waitFor(() => expect(result.current.status.revision).toBe(1));
+
+        const pending: Array<(value: ReturnType<typeof status> & { revision: number }) => void> = [];
+        api.GetRepoWiki.mockImplementation(() => new Promise((resolve) => { pending.push(resolve); }));
+        act(() => { result.current.open(); });
+        await waitFor(() => expect(pending).toHaveLength(1));
+        act(() => { handler?.({ project_path: '/repo' }); });
+        await waitFor(() => expect(pending).toHaveLength(2));
+
+        await act(async () => {
+            pending[1]({ ...status(true), revision: 2 });
+            await Promise.resolve();
+        });
+        await act(async () => {
+            pending[0]({ ...status(true), revision: 1 });
+            await Promise.resolve();
+        });
+
+        expect(result.current.settingsOpen).toBe(false);
+        expect(api.GetRepoWikiPage).toHaveBeenCalledWith('/repo', '.repowiki/index.md');
+    });
+
+    it('reloads the open page when a refresh commits a newer snapshot before the status read', async () => {
+        api.GetRepoWiki.mockResolvedValue({ ...status(true), revision: 1, updated_at: 't1' });
+        let handler: ((payload: unknown) => void) | undefined;
+        api.EventsOn.mockImplementation((_name: string, next: (payload: unknown) => void) => {
+            handler = next;
+            return () => {};
+        });
+        let interval: (() => void) | undefined;
+        const realSetInterval = window.setInterval.bind(window);
+        const spy = vi.spyOn(window, 'setInterval').mockImplementation(((fn: TimerHandler, timeout?: number, ...args: unknown[]) => {
+            if (timeout === 10 * 60 * 1000) {
+                interval = fn as () => void;
+                return 0;
+            }
+            return realSetInterval(fn, timeout, ...args);
+        }) as typeof window.setInterval);
+        try {
+            const { result } = renderHook(() => useRepoWiki({
+                projectPath: '/repo',
+                available: true,
+                activeFilePath: '.repowiki/architecture.md',
+                adoptFile: vi.fn(),
+                onOpened: vi.fn(),
+            }));
+            await waitFor(() => expect(result.current.status.updated_at).toBe('t1'));
+            expect(interval).toBeTypeOf('function');
+
+            let resolveRefresh!: (value: ReturnType<typeof status> & { revision: number; updated_at: string }) => void;
+            api.RefreshRepoWiki.mockReturnValue(new Promise((resolve) => { resolveRefresh = resolve; }));
+            let resolveRead!: (value: ReturnType<typeof status> & { revision: number; updated_at: string }) => void;
+            api.GetRepoWiki.mockReturnValue(new Promise((resolve) => { resolveRead = resolve; }));
+
+            act(() => { interval?.(); });
+            await waitFor(() => expect(api.RefreshRepoWiki).toHaveBeenCalledTimes(1));
+            act(() => { handler?.({ project_path: '/repo' }); });
+            await waitFor(() => expect(api.GetRepoWiki).toHaveBeenCalledTimes(2));
+
+            await act(async () => {
+                resolveRefresh({ ...status(true), revision: 3, updated_at: 't2' });
+                await Promise.resolve();
+            });
+            await waitFor(() => expect(api.GetRepoWikiPage).toHaveBeenCalledWith('/repo', '.repowiki/architecture.md'));
+            const reloads = api.GetRepoWikiPage.mock.calls.length;
+
+            await act(async () => {
+                resolveRead({ ...status(true), revision: 2, updated_at: 't1' });
+                await Promise.resolve();
+            });
+            expect(api.GetRepoWikiPage.mock.calls.length).toBe(reloads);
+            expect(result.current.status.updated_at).toBe('t2');
+            expect(result.current.status.revision).toBe(3);
+        } finally {
+            spy.mockRestore();
+        }
+    });
+
+    it('reloads the placeholder once the first snapshot is written', async () => {
+        const disabled = { enabled: false, generating: false, ready: false, pages: [] };
+        api.GetRepoWiki.mockResolvedValue(disabled);
+        let handler: ((payload: unknown) => void) | undefined;
+        api.EventsOn.mockImplementation((_name: string, next: (payload: unknown) => void) => {
+            handler = next;
+            return () => {};
+        });
+        const { result } = renderHook(() => useRepoWiki({
+            projectPath: '/repo',
+            available: true,
+            activeFilePath: '.repowiki/index.md',
+            adoptFile: vi.fn(),
+            onOpened: vi.fn(),
+        }));
+        await waitFor(() => expect(api.GetRepoWiki).toHaveBeenCalledTimes(1));
+        expect(api.GetRepoWikiPage).not.toHaveBeenCalled();
+
+        api.SetRepoWikiEnabled.mockResolvedValue({
+            enabled: true,
+            generating: true,
+            ready: true,
+            pages: [{ path: '.repowiki/index.md', title: '项目介绍' }],
+            revision: 2,
+        });
+        await act(async () => { result.current.setEnabled(true); });
+        await waitFor(() => expect(api.GetRepoWikiPage).toHaveBeenCalledTimes(1));
+
+        api.GetRepoWiki.mockResolvedValue({
+            enabled: true,
+            generating: false,
+            ready: true,
+            pages: [{ path: '.repowiki/index.md', title: '项目介绍' }],
+            revision: 3,
+            updated_at: 't1',
+        });
+        act(() => { handler?.({ project_path: '/repo' }); });
+        await waitFor(() => expect(api.GetRepoWikiPage).toHaveBeenCalledTimes(2));
+        expect(api.GetRepoWikiPage).toHaveBeenLastCalledWith('/repo', '.repowiki/index.md');
+    });
+
+    it('reloads the page opened at enable before the preview path catches up', async () => {
+        api.GetRepoWiki.mockResolvedValue({ enabled: false, generating: false, ready: false, pages: [] });
+        let handler: ((payload: unknown) => void) | undefined;
+        api.EventsOn.mockImplementation((_name: string, next: (payload: unknown) => void) => {
+            handler = next;
+            return () => {};
+        });
+        const { result } = renderHook(() => useRepoWiki({
+            projectPath: '/repo',
+            available: true,
+            activeFilePath: 'main.go',
+            adoptFile: vi.fn(),
+            onOpened: vi.fn(),
+        }));
+        await waitFor(() => expect(handler).toBeTypeOf('function'));
+
+        api.SetRepoWikiEnabled.mockResolvedValue({
+            enabled: true,
+            generating: true,
+            ready: true,
+            pages: [{ path: '.repowiki/index.md', title: '项目介绍' }],
+            revision: 2,
+        });
+        await act(async () => { result.current.setEnabled(true); });
+        await waitFor(() => expect(api.GetRepoWikiPage).toHaveBeenCalledTimes(1));
+
+        api.GetRepoWiki.mockResolvedValue({
+            enabled: true,
+            generating: false,
+            ready: true,
+            pages: [{ path: '.repowiki/index.md', title: '项目介绍' }],
+            revision: 3,
+            updated_at: 't1',
+        });
+        act(() => { handler?.({ project_path: '/repo' }); });
+        await waitFor(() => expect(api.GetRepoWikiPage).toHaveBeenCalledTimes(2));
+        expect(api.GetRepoWikiPage).toHaveBeenLastCalledWith('/repo', '.repowiki/index.md');
+    });
+
+    it('does not pull the preview back after it leaves the wiki', async () => {
+        api.GetRepoWiki.mockResolvedValue({ enabled: false, generating: false, ready: false, pages: [] });
+        let handler: ((payload: unknown) => void) | undefined;
+        api.EventsOn.mockImplementation((_name: string, next: (payload: unknown) => void) => {
+            handler = next;
+            return () => {};
+        });
+        const { result, rerender } = renderHook(
+            ({ file }: { file: string }) => useRepoWiki({
+                projectPath: '/repo',
+                available: true,
+                activeFilePath: file,
+                adoptFile: vi.fn(),
+                onOpened: vi.fn(),
+            }),
+            { initialProps: { file: 'main.go' } },
+        );
+        await waitFor(() => expect(handler).toBeTypeOf('function'));
+
+        api.SetRepoWikiEnabled.mockResolvedValue({
+            enabled: true,
+            generating: true,
+            ready: true,
+            pages: [{ path: '.repowiki/index.md', title: '项目介绍' }],
+            revision: 2,
+        });
+        await act(async () => { result.current.setEnabled(true); });
+        await waitFor(() => expect(api.GetRepoWikiPage).toHaveBeenCalledTimes(1));
+
+        rerender({ file: 'other.go' });
+        api.GetRepoWiki.mockResolvedValue({
+            enabled: true,
+            generating: false,
+            ready: true,
+            pages: [{ path: '.repowiki/index.md', title: '项目介绍' }],
+            revision: 3,
+            updated_at: 't1',
+        });
+        act(() => { handler?.({ project_path: '/repo' }); });
+        await waitFor(() => expect(result.current.status.updated_at).toBe('t1'));
+        expect(api.GetRepoWikiPage).toHaveBeenCalledTimes(1);
     });
 });

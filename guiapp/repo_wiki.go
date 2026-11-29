@@ -17,9 +17,8 @@ import (
 )
 
 const (
-	repoWikiDir          = ".repowiki"
-	repoWikiStateFile    = ".repowiki/.state.json"
-	repoWikiPollInterval = 10 * time.Minute
+	repoWikiDir       = ".repowiki"
+	repoWikiStateFile = ".repowiki/.state.json"
 )
 
 type RepoWikiPage struct {
@@ -35,6 +34,10 @@ type RepoWikiStatus struct {
 	Pages      []RepoWikiPage `json:"pages"`
 	UpdatedAt  string         `json:"updated_at,omitempty"`
 	Error      string         `json:"error,omitempty"`
+	// Revision orders commits. A read taken before a later commit must lose
+	// even when its response arrives afterwards. Zero is omitted so an old
+	// payload stays unordered.
+	Revision uint64 `json:"revision,omitempty"`
 }
 
 type repoWikiRun struct {
@@ -43,9 +46,11 @@ type repoWikiRun struct {
 }
 
 type repoWikiDiskState struct {
-	Version     int    `json:"version"`
-	Fingerprint string `json:"fingerprint"`
-	UpdatedAt   string `json:"updated_at"`
+	Version         int    `json:"version"`
+	Fingerprint     string `json:"fingerprint"`
+	TreeFingerprint string `json:"tree_fingerprint,omitempty"`
+	Generator       string `json:"generator,omitempty"`
+	UpdatedAt       string `json:"updated_at"`
 }
 
 func (a *App) GetRepoWiki(projectPath string) RepoWikiStatus {
@@ -77,10 +82,19 @@ func (a *App) SetRepoWikiEnabled(projectPath string, enabled bool) (RepoWikiStat
 	}
 	if !enabled {
 		a.cancelRepoWikiRun(projectPath)
-		if err := ws.removeDir(); err != nil {
+		exists, err := ws.dirExists()
+		if err != nil {
 			return RepoWikiStatus{}, err
 		}
+		if exists {
+			if err := ws.removeDir(); err != nil {
+				return RepoWikiStatus{}, err
+			}
+		}
 		a.setRepoWikiError(projectPath, "")
+		// Bump only after the directory is gone. A status read taken while the
+		// run was still stopping observed the old tree and must lose.
+		a.bumpRepoWikiRevision(projectPath)
 		return a.repoWikiStatus(projectPath), nil
 	}
 	exists, err := ws.dirExists()
@@ -91,11 +105,19 @@ func (a *App) SetRepoWikiEnabled(projectPath string, enabled bool) (RepoWikiStat
 		if err := ws.mkdirDir(); err != nil {
 			return RepoWikiStatus{}, err
 		}
-		if err := ws.writeFile(".repowiki/index.md", []byte(repoWikiPlaceholderIndex())); err != nil {
-			return RepoWikiStatus{}, err
+	}
+	for _, page := range repoWikiPlaceholderPages() {
+		if _, err := ws.readFile(page.Path, 64); err != nil {
+			if !repoWikiMissingError(err) {
+				return RepoWikiStatus{}, err
+			}
+			if err := ws.writeFile(page.Path, []byte(page.Content)); err != nil {
+				return RepoWikiStatus{}, err
+			}
 		}
 	}
 	a.setRepoWikiError(projectPath, "")
+	a.bumpRepoWikiRevision(projectPath)
 	a.startRepoWikiRun(projectPath, true)
 	return a.repoWikiStatus(projectPath), nil
 }
@@ -128,6 +150,24 @@ func (a *App) GetRepoWikiPage(projectPath, pagePath string) (RepoWikiPage, error
 }
 
 func (a *App) repoWikiStatus(projectPath string) RepoWikiStatus {
+	// The directory read and the revision are not one atomic snapshot. If a
+	// commit lands in between, retry so a pre-delete body cannot wear the
+	// post-delete revision.
+	var status RepoWikiStatus
+	for attempt := 0; attempt < 4; attempt++ {
+		before := a.repoWikiRevision(projectPath)
+		status = a.repoWikiStatusBody(projectPath)
+		after := a.repoWikiRevision(projectPath)
+		if before == after {
+			status.Revision = after
+			return status
+		}
+	}
+	status.Revision = a.repoWikiRevision(projectPath)
+	return status
+}
+
+func (a *App) repoWikiStatusBody(projectPath string) RepoWikiStatus {
 	status := RepoWikiStatus{Pages: []RepoWikiPage{}}
 	projectPath = normalizeProjectSessionPath(projectPath)
 	if projectPath == "" {
@@ -190,14 +230,28 @@ func (a *App) startRepoWikiRun(projectPath string, force bool) {
 				delete(a.repoWikiRuns, projectPath)
 			}
 			a.repoWikiMu.Unlock()
+			// Disable owns the next status. Emitting here would publish the
+			// directory that disable is about to remove.
+			if ctx.Err() == nil {
+				a.bumpRepoWikiRevision(projectPath)
+				a.emitEvent("repo-wiki:status", map[string]string{"project_path": projectPath})
+			}
 			cancel()
-			a.emitEvent("repo-wiki:status", map[string]string{"project_path": projectPath})
 		}()
 		if err := a.runRepoWikiGeneration(ctx, projectPath, force); err != nil && ctx.Err() == nil {
 			a.setRepoWikiError(projectPath, err.Error())
 			log.Printf("[repo-wiki] generation failed project=%q err=%v", projectPath, err)
 		}
 	}()
+}
+
+func (a *App) repoWikiGenerationGate() chan struct{} {
+	a.repoWikiMu.Lock()
+	defer a.repoWikiMu.Unlock()
+	if a.repoWikiGate == nil {
+		a.repoWikiGate = make(chan struct{}, 1)
+	}
+	return a.repoWikiGate
 }
 
 func (a *App) cancelRepoWikiRun(projectPath string) {
@@ -208,6 +262,30 @@ func (a *App) cancelRepoWikiRun(projectPath string) {
 		run.cancel()
 		<-run.done
 	}
+}
+
+func (a *App) bumpRepoWikiRevision(projectPath string) uint64 {
+	projectPath = normalizeProjectSessionPath(projectPath)
+	if projectPath == "" || a == nil {
+		return 0
+	}
+	a.repoWikiMu.Lock()
+	defer a.repoWikiMu.Unlock()
+	if a.repoWikiRevisions == nil {
+		a.repoWikiRevisions = make(map[string]uint64)
+	}
+	a.repoWikiRevisions[projectPath]++
+	return a.repoWikiRevisions[projectPath]
+}
+
+func (a *App) repoWikiRevision(projectPath string) uint64 {
+	if a == nil {
+		return 0
+	}
+	projectPath = normalizeProjectSessionPath(projectPath)
+	a.repoWikiMu.Lock()
+	defer a.repoWikiMu.Unlock()
+	return a.repoWikiRevisions[projectPath]
 }
 
 func (a *App) repoWikiRunActive(projectPath string) bool {
@@ -237,13 +315,19 @@ func (a *App) repoWikiError(projectPath string) string {
 }
 
 func (a *App) runRepoWikiGeneration(ctx context.Context, projectPath string, force bool) error {
-	waitCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
-	defer cancel()
-	if !a.waitForForegroundAgentIdle(waitCtx, "repo-wiki", "") {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return fmt.Errorf("timed out waiting for foreground agent idle")
+	// Wait before taking the single generation slot. A coding turn can hold
+	// the foreground for well over the old 3-minute budget; occupying the
+	// slot (or recording that wait as a user-facing error) blocked every
+	// other wiki and left a stale failure after the tree had not changed.
+	if !a.waitForForegroundAgentIdle(ctx, "repo-wiki", "") {
+		return ctx.Err()
+	}
+	gate := a.repoWikiGenerationGate()
+	select {
+	case gate <- struct{}{}:
+		defer func() { <-gate }()
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 	ws, err := a.newRepoWikiWorkspace(projectPath)
 	if err != nil {
@@ -256,15 +340,34 @@ func (a *App) runRepoWikiGeneration(ctx context.Context, projectPath string, for
 	if !exists {
 		return nil
 	}
-	snapshot, err := a.scanRepoWikiSnapshot(ctx, projectPath, ws)
+	var snapshot repoWikiSnapshot
+	if ws.kind == "local" {
+		snapshot, err = scanLocalRepoWikiMetadata(ctx, ws.root)
+	} else {
+		snapshot, err = a.scanRepoWikiSnapshot(ctx, projectPath, ws)
+	}
 	if err != nil {
 		return err
 	}
-	fingerprint := repoWikiSnapshotFingerprint(snapshot)
-	if state, readErr := ws.readState(); readErr == nil && !force && state.Fingerprint == fingerprint {
+	treeFP := repoWikiTreeFingerprint(snapshot)
+	state, stateErr := ws.readState()
+	priorError := a.repoWikiError(projectPath)
+	modelReady := repoWikiModelConfigured(a.repoWikiLLMConfig(projectPath))
+	now := time.Now()
+	if repoWikiStateMatches(state, stateErr, treeFP, "", force, priorError, modelReady, now) {
 		return nil
 	}
-	pages, err := a.generateRepoWikiPages(ctx, projectPath, snapshot)
+	if ws.kind == "local" {
+		if err := readLocalRepoWikiBodies(ctx, ws.root, &snapshot); err != nil {
+			return err
+		}
+	}
+	fingerprint := repoWikiSnapshotFingerprint(snapshot)
+	if repoWikiStateMatches(state, stateErr, "", fingerprint, force, priorError, modelReady, now) {
+		a.backfillRepoWikiTreeFingerprint(projectPath, ws, state, stateErr, treeFP)
+		return nil
+	}
+	pages, kind, err := a.generateRepoWikiPages(ctx, projectPath, snapshot)
 	if err != nil {
 		return err
 	}
@@ -283,7 +386,7 @@ func (a *App) runRepoWikiGeneration(ctx context.Context, projectPath string, for
 			return err
 		}
 	}
-	state := repoWikiDiskState{Version: 1, Fingerprint: fingerprint, UpdatedAt: time.Now().UTC().Format(time.RFC3339)}
+	state = repoWikiDiskState{Version: 1, Fingerprint: fingerprint, TreeFingerprint: treeFP, Generator: kind, UpdatedAt: repoWikiStamp(time.Now())}
 	raw, _ := json.Marshal(state)
 	if err := ws.writeFile(repoWikiStateFile, raw); err != nil {
 		return err
@@ -292,15 +395,21 @@ func (a *App) runRepoWikiGeneration(ctx context.Context, projectPath string, for
 	return nil
 }
 
-func (a *App) generateRepoWikiPages(ctx context.Context, projectPath string, snapshot repoWikiSnapshot) ([]RepoWikiPage, error) {
+func (a *App) generateRepoWikiPages(ctx context.Context, projectPath string, snapshot repoWikiSnapshot) ([]RepoWikiPage, string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, "", err
+	}
 	fallback := fallbackRepoWikiPages(snapshot)
 	cfg := a.repoWikiLLMConfig(projectPath)
-	if strings.TrimSpace(cfg.URL) == "" || strings.TrimSpace(cfg.Model) == "" {
-		return fallback, nil
+	if !repoWikiModelConfigured(cfg) {
+		return fallback, repoWikiGeneratorStructural, nil
 	}
-	payload, err := json.Marshal(snapshot)
+	payload, err := repoWikiModelPayload(snapshot)
 	if err != nil {
-		return fallback, nil
+		if ctx.Err() != nil {
+			return nil, "", ctx.Err()
+		}
+		return fallback, repoWikiGeneratorFallback, nil
 	}
 	system := strings.TrimSpace(repoWikiGenerationSystemPrompt)
 	messages := []interface{}{
@@ -312,15 +421,24 @@ func (a *App) generateRepoWikiPages(ctx context.Context, projectPath string, sna
 	defer cancel()
 	resp, err := doSimpleLLMRequestWithOptions(callCtx, cfg, messages, nil, 120*time.Second, simpleLLMRequestOptions{AwaitResponse: true})
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, "", ctx.Err()
+		}
 		log.Printf("[repo-wiki] model generation unavailable, using structural fallback project=%q err=%v", projectPath, err)
-		return fallback, nil
+		return fallback, repoWikiGeneratorFallback, nil
 	}
 	pages, parseErr := parseRepoWikiPages(resp.Content)
 	if parseErr != nil || len(pages) == 0 {
+		if ctx.Err() != nil {
+			return nil, "", ctx.Err()
+		}
 		log.Printf("[repo-wiki] model output invalid, using structural fallback project=%q err=%v", projectPath, parseErr)
-		return fallback, nil
+		return fallback, repoWikiGeneratorFallback, nil
 	}
-	return mergeRepoWikiPages(fallback, pages), nil
+	if err := ctx.Err(); err != nil {
+		return nil, "", err
+	}
+	return mergeRepoWikiPages(fallback, pages), repoWikiGeneratorModel, nil
 }
 
 func (a *App) repoWikiLLMConfig(projectPath string) corelib.MaclawLLMConfig {
@@ -367,11 +485,70 @@ func repoWikiPageTitle(pagePath string) string {
 	}
 }
 
+const (
+	repoWikiGeneratorModel      = "model"
+	repoWikiGeneratorFallback   = "fallback"
+	repoWikiGeneratorStructural = "structural"
+	repoWikiFallbackRetryAfter  = 15 * time.Minute
+)
+
+func repoWikiModelConfigured(cfg corelib.MaclawLLMConfig) bool {
+	return strings.TrimSpace(cfg.URL) != "" && strings.TrimSpace(cfg.Model) != ""
+}
+
+func repoWikiStateMatches(state repoWikiDiskState, readErr error, treeFP, fullFP string, force bool, priorError string, modelReady bool, now time.Time) bool {
+	if force || strings.TrimSpace(priorError) != "" || readErr != nil || repoWikiFallbackRetryDue(state, modelReady, now) {
+		return false
+	}
+	if treeFP != "" && state.TreeFingerprint != "" && state.TreeFingerprint == treeFP {
+		return true
+	}
+	return fullFP != "" && state.Fingerprint == fullFP
+}
+
+// Snapshot stamps keep fractional seconds. Two completions in the same
+// second must not look unchanged to the open preview. time.Parse with the
+// RFC3339 layout still accepts these stamps, so the cooldown below does too.
+func repoWikiStamp(t time.Time) string {
+	return t.UTC().Format(time.RFC3339Nano)
+}
+
+// A transient model failure, or pages written when no model was configured,
+// used to stamp the tree fingerprint and then never try again. Retry only
+// after the cooldown, and only when a model is configured. Pages that never
+// recorded a generator stay as they are.
+func repoWikiFallbackRetryDue(state repoWikiDiskState, modelReady bool, now time.Time) bool {
+	if !modelReady || (state.Generator != repoWikiGeneratorFallback && state.Generator != repoWikiGeneratorStructural) {
+		return false
+	}
+	updated, err := time.Parse(time.RFC3339, strings.TrimSpace(state.UpdatedAt))
+	if err != nil {
+		return true
+	}
+	return now.Sub(updated) >= repoWikiFallbackRetryAfter
+}
+
+func (a *App) backfillRepoWikiTreeFingerprint(projectPath string, ws *repoWikiWorkspace, state repoWikiDiskState, stateErr error, treeFP string) {
+	if stateErr != nil || treeFP == "" || state.TreeFingerprint != "" {
+		return
+	}
+	state.TreeFingerprint = treeFP
+	raw, err := json.Marshal(state)
+	if err != nil {
+		return
+	}
+	if err := ws.writeFile(repoWikiStateFile, raw); err != nil {
+		log.Printf("[repo-wiki] tree fingerprint backfill failed project=%q err=%v", projectPath, err)
+	}
+}
+
 func repoWikiSnapshotFingerprint(snapshot repoWikiSnapshot) string {
 	files := append([]repoWikiSnapshotFile(nil), snapshot.Files...)
 	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
 	h := sha256.New()
-	_, _ = h.Write([]byte(snapshot.RootName))
+	// Coverage is part of the snapshot the pages describe. A sample that
+	// stops being truncated must not reuse pages that still say it is incomplete.
+	_, _ = fmt.Fprintf(h, "%s\x00%t", snapshot.RootName, snapshot.Truncated)
 	for _, file := range files {
 		_, _ = fmt.Fprintf(h, "\n%s\x00%d\x00%d\x00", file.Path, file.Size, file.ModifiedAt)
 		_, _ = h.Write([]byte(file.Content))
@@ -379,8 +556,36 @@ func repoWikiSnapshotFingerprint(snapshot repoWikiSnapshot) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+func repoWikiTreeFingerprint(snapshot repoWikiSnapshot) string {
+	files := append([]repoWikiSnapshotFile(nil), snapshot.Files...)
+	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
+	h := sha256.New()
+	_, _ = fmt.Fprintf(h, "%s\x00%t", snapshot.RootName, snapshot.Truncated)
+	for _, file := range files {
+		_, _ = fmt.Fprintf(h, "\n%s\x00%d\x00%d", file.Path, file.Size, file.ModifiedAt)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
 func repoWikiPlaceholderIndex() string {
 	return "# Repo Wiki\n\nRepo Wiki 已开启，正在后台生成项目文档。\n\n- [技术架构](architecture.md)\n- [模块介绍](modules.md)\n- [代码文件](files.md)\n- [功能与 API](api.md)\n"
+}
+
+func repoWikiPlaceholderPages() []RepoWikiPage {
+	stub := func(name, title string) RepoWikiPage {
+		return RepoWikiPage{
+			Path:    repoWikiDir + "/" + name,
+			Title:   title,
+			Content: "# " + title + "\n\n正在根据仓库生成这一页。\n\n- [项目介绍](index.md)\n",
+		}
+	}
+	return []RepoWikiPage{
+		{Path: repoWikiDir + "/index.md", Title: "项目介绍", Content: repoWikiPlaceholderIndex()},
+		stub("architecture.md", "技术架构"),
+		stub("modules.md", "模块介绍"),
+		stub("files.md", "代码文件"),
+		stub("api.md", "功能与 API"),
+	}
 }
 
 const repoWikiGenerationSystemPrompt = `你是仓库文档生成器。根据提供的有界仓库快照生成准确、可导航的 Markdown Repo Wiki。
@@ -393,5 +598,5 @@ const repoWikiGenerationSystemPrompt = `你是仓库文档生成器。根据提�
 4. files.md 列出各模块的代表性代码文件，并链接到相关模块说明。
 5. api.md 整理快照中能证实的内部/外部 API、命令、事件或接口；无法证实时明确说明，不要编造。
 6. 页面之间使用相对链接，例如 [模块介绍](modules.md)；页内目录使用标题锚点。
-7. 使用仓库主要语言，中文仓库优先中文。只陈述快照中有证据的内容，避免堆砌空话。
+7. 使用仓库主要语言，中文仓库优先中文。只陈述快照中有证据的内容，避免堆砌空话。files 已按重要性排序，正文只附在最相关的文件上。truncated 为 true 时不要把样本说成完整清单。
 8. 每页控制在 12KB 以内。`

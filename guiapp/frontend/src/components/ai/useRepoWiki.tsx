@@ -5,6 +5,7 @@ import type { CodeFile } from "./useCodePreviewState";
 import type { Theme } from "./aiAssistantPanelTheme";
 import { localizeText } from "./aiAssistantI18n";
 import { REPO_WIKI_INDEX_PATH } from "./repoWikiPaths";
+import { normalizeProjectSessionPath } from "./assistantSessionPath";
 import { Z } from "../ui/zIndex";
 
 const REPO_WIKI_POLL_MS = 10 * 60 * 1000;
@@ -40,25 +41,63 @@ export function useRepoWiki({
     const generationRef = useRef(0);
     const pageRequestRef = useRef(0);
     const projectEpochRef = useRef(0);
+    const waitOwnerRef = useRef(0);
+    const revisionRef = useRef(0);
+    const hasCommittedStatusRef = useRef(false);
+    const watchedWikiPageRef = useRef("");
+    const watchedDuringFileRef = useRef("");
+    const projectPathRef = useRef(projectPath);
+    projectPathRef.current = projectPath;
+    const activeFilePathRef = useRef(activeFilePath);
+    activeFilePathRef.current = activeFilePath;
     const statusRef = useRef(status);
     statusRef.current = status;
+    // A later commit has a higher revision and wins even when this call's
+    // generation is already stale. The same revision still follows the
+    // generation fence, so a missing revision (older payloads and tests)
+    // keeps the previous behavior. The ref is updated here, not from
+    // statusRef, because two accepts in one turn must see each other.
+    const commitStatusRef = useRef<(next: RepoWikiStatus, generation: number, epoch: number) => boolean>(() => false);
+    const reloadOpenWikiPageRef = useRef<(previousUpdatedAt: string, next: RepoWikiStatus, firstStatus: boolean) => void>(() => {});
+    commitStatusRef.current = (next, generation, epoch) => {
+        if (epoch !== projectEpochRef.current) return false;
+        const revision = next.revision ?? 0;
+        if (revision < revisionRef.current) return false;
+        if (revision === revisionRef.current && generation !== generationRef.current) return false;
+        const previousUpdatedAt = statusRef.current.updated_at || "";
+        const firstStatus = !hasCommittedStatusRef.current;
+        hasCommittedStatusRef.current = true;
+        revisionRef.current = revision;
+        statusRef.current = next;
+        setStatus(next);
+        reloadOpenWikiPageRef.current(previousUpdatedAt, next, firstStatus);
+        return true;
+    };
 
-    const refreshStatus = useCallback(async (): Promise<RepoWikiStatus | null> => {
+    const refreshStatus = useCallback(async (quiet = false): Promise<RepoWikiStatus | null> => {
         if (!available || !projectPath) return null;
+        const requested = projectPath;
+        const epoch = projectEpochRef.current;
         const generation = ++generationRef.current;
-        setLoading(true);
+        const waitOwner = quiet ? 0 : ++waitOwnerRef.current;
+        if (!quiet) setLoading(true);
         try {
-            const next = await GetRepoWiki(projectPath);
-            if (generation !== generationRef.current) return null;
-            setStatus(next);
+            const next = await GetRepoWiki(requested);
+            if (requested !== projectPathRef.current) return null;
+            if (!commitStatusRef.current(next, generation, epoch)) return null;
             return next;
         } catch (error) {
-            if (generation === generationRef.current) {
-                setStatus((current) => ({ ...current, error: error instanceof Error ? error.message : String(error) }));
+            if (epoch === projectEpochRef.current && generation === generationRef.current && requested === projectPathRef.current) {
+                const message = error instanceof Error ? error.message : String(error);
+                setStatus((current) => {
+                    const patched = { ...current, error: message };
+                    statusRef.current = patched;
+                    return patched;
+                });
             }
             return null;
         } finally {
-            if (generation === generationRef.current) setLoading(false);
+            if (!quiet && waitOwner === waitOwnerRef.current) setLoading(false);
         }
     }, [available, projectPath]);
 
@@ -66,6 +105,11 @@ export function useRepoWiki({
         projectEpochRef.current += 1;
         generationRef.current += 1;
         pageRequestRef.current += 1;
+        revisionRef.current = 0;
+        hasCommittedStatusRef.current = false;
+        watchedWikiPageRef.current = "";
+        watchedDuringFileRef.current = "";
+        statusRef.current = EMPTY_STATUS;
         setStatus(EMPTY_STATUS);
         setSettingsOpen(false);
         if (available && projectPath) void refreshStatus();
@@ -73,6 +117,10 @@ export function useRepoWiki({
 
     const openPage = useCallback((pagePath: string, anchor = "", focus = true) => {
         if (!projectPath) return;
+        if (pagePath.startsWith(".repowiki/")) {
+            watchedWikiPageRef.current = pagePath;
+            watchedDuringFileRef.current = activeFilePathRef.current;
+        }
         const requestedProject = projectPath;
         const projectEpoch = projectEpochRef.current;
         const request = ++pageRequestRef.current;
@@ -105,44 +153,101 @@ export function useRepoWiki({
             }
         })();
     }, [adoptFile, onOpened, projectPath]);
+    // The first status of a project only records the baseline. Later commits
+    // reload when the snapshot stamp appears or changes. Enable's own status
+    // has no stamp yet, so the completion after it must refresh the page the
+    // user just opened, even if the preview path is still the previous file.
+    reloadOpenWikiPageRef.current = (previousUpdatedAt, next, firstStatus) => {
+        if (firstStatus) return;
+        const stamp = next.updated_at || "";
+        if (!stamp || stamp === previousUpdatedAt || !next.enabled) return;
+        const active = activeFilePathRef.current;
+        const watched = watchedWikiPageRef.current;
+        const during = watchedDuringFileRef.current;
+        if (watched) {
+            // The preview prop can still be the file from before openPage, or
+            // the previous wiki page, while the request we just made is newer.
+            if (!active || active === during || active === watched) {
+                openPage(watched, "", false);
+                return;
+            }
+            if (active.startsWith(".repowiki/")) {
+                watchedWikiPageRef.current = active;
+                watchedDuringFileRef.current = active;
+                openPage(active, "", false);
+                return;
+            }
+            watchedWikiPageRef.current = "";
+            watchedDuringFileRef.current = "";
+            return;
+        }
+        if (active.startsWith(".repowiki/")) openPage(active, "", false);
+    };
+
+    useEffect(() => {
+        const watched = watchedWikiPageRef.current;
+        if (!watched) return;
+        if (!activeFilePath || activeFilePath === watchedDuringFileRef.current) return;
+        if (activeFilePath.startsWith(".repowiki/")) {
+            watchedWikiPageRef.current = activeFilePath;
+            watchedDuringFileRef.current = activeFilePath;
+            return;
+        }
+        watchedWikiPageRef.current = "";
+        watchedDuringFileRef.current = "";
+    }, [activeFilePath]);
 
     useEffect(() => {
         if (!available || !projectPath) return;
         const handleStatus = (payload: unknown) => {
             const eventPath = payload && typeof payload === "object" ? String((payload as { project_path?: string }).project_path || "") : "";
-            if (eventPath && eventPath !== projectPath) return;
-            void refreshStatus();
-            if (activeFilePath.startsWith(".repowiki/")) openPage(activeFilePath, "", false);
+            if (eventPath && normalizeProjectSessionPath(eventPath) !== normalizeProjectSessionPath(projectPath)) return;
+            const epoch = projectEpochRef.current;
+            void (async () => {
+                if (epoch !== projectEpochRef.current) return;
+                await refreshStatus(true);
+            })();
         };
         const off = EventsOn("repo-wiki:status", handleStatus);
         const timer = window.setInterval(() => {
             const projectEpoch = projectEpochRef.current;
+            const generation = generationRef.current;
             void (async () => {
-                const current = await refreshStatus();
-                if (current?.enabled) {
+                if (statusRef.current.enabled) {
                     const next = await RefreshRepoWiki(projectPath);
-                    if (statusRef.current.enabled && projectEpochRef.current === projectEpoch) setStatus(next);
+                    commitStatusRef.current(next, generation, projectEpoch);
+                    return;
                 }
+                const current = await refreshStatus(true);
+                if (!current?.enabled || projectEpochRef.current !== projectEpoch) return;
+                const after = generationRef.current;
+                const next = await RefreshRepoWiki(projectPath);
+                commitStatusRef.current(next, after, projectEpoch);
             })();
         }, REPO_WIKI_POLL_MS);
         return () => {
             if (typeof off === "function") off();
             window.clearInterval(timer);
         };
-    }, [activeFilePath, available, openPage, projectPath, refreshStatus]);
+    }, [available, projectPath, refreshStatus]);
 
     const open = useCallback(() => {
         const projectEpoch = projectEpochRef.current;
         void (async () => {
-            const current = await refreshStatus();
-            if (!current || projectEpoch !== projectEpochRef.current) return;
+            if (projectEpoch !== projectEpochRef.current) return;
+            const accepted = await refreshStatus();
+            if (projectEpoch !== projectEpochRef.current) return;
+            // A status refresh that finished first already holds the newer
+            // snapshot. This call returning nothing is not "wiki is off".
+            const current = accepted ?? statusRef.current;
             if (!current.enabled) {
                 setSettingsOpen(true);
                 return;
             }
             openPage(REPO_WIKI_INDEX_PATH);
+            const generation = generationRef.current;
             void RefreshRepoWiki(projectPath).then((next) => {
-                if (projectEpoch === projectEpochRef.current) setStatus(next);
+                commitStatusRef.current(next, generation, projectEpoch);
             }).catch(() => undefined);
         })();
     }, [openPage, projectPath, refreshStatus]);
@@ -150,26 +255,31 @@ export function useRepoWiki({
     const setEnabled = useCallback((enabled: boolean) => {
         if (!projectPath) return;
         const projectEpoch = projectEpochRef.current;
-        generationRef.current += 1;
+        const generation = ++generationRef.current;
+        const waitOwner = ++waitOwnerRef.current;
         setLoading(true);
         void (async () => {
             try {
                 const next = await SetRepoWikiEnabled(projectPath, enabled);
                 if (projectEpoch !== projectEpochRef.current) return;
-                setStatus(next);
+                // Enable's snapshot is taken when the run starts, so a later
+                // completion has a higher revision and must win. Disable's
+                // snapshot is taken after the directory is gone, so it must
+                // win over a read that still saw the wiki.
+                commitStatusRef.current(next, generation, projectEpoch);
                 setSettingsOpen(false);
-                if (enabled) {
-                    openPage(REPO_WIKI_INDEX_PATH);
-                    void RefreshRepoWiki(projectPath).then((next) => {
-                        if (projectEpoch === projectEpochRef.current) setStatus(next);
-                    }).catch(() => undefined);
-                }
+                if (enabled) openPage(REPO_WIKI_INDEX_PATH);
             } catch (error) {
-                if (projectEpoch === projectEpochRef.current) {
-                    setStatus((current) => ({ ...current, error: error instanceof Error ? error.message : String(error) }));
+                if (projectEpoch === projectEpochRef.current && generation === generationRef.current) {
+                    const message = error instanceof Error ? error.message : String(error);
+                    setStatus((current) => {
+                        const patched = { ...current, error: message };
+                        statusRef.current = patched;
+                        return patched;
+                    });
                 }
             } finally {
-                if (projectEpoch === projectEpochRef.current) setLoading(false);
+                if (waitOwner === waitOwnerRef.current) setLoading(false);
             }
         })();
     }, [openPage, projectPath]);

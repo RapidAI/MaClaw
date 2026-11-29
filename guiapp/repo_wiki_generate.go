@@ -8,9 +8,18 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 var repoWikiRequiredPages = []string{"index.md", "architecture.md", "modules.md", "files.md", "api.md"}
+
+const (
+	repoWikiPromptMaxFiles        = 160
+	repoWikiPromptContentFiles    = 10
+	repoWikiPromptContentBytes    = 8 * 1024
+	repoWikiPromptContentBudget   = 64 * 1024
+	repoWikiMaxGeneratedPageBytes = 48 * 1024
+)
 
 var repoWikiAPIPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+['"]?(/[^\s'"]+)['"]?`),
@@ -49,8 +58,8 @@ func parseRepoWikiPages(content string) ([]RepoWikiPage, error) {
 		if !repoWikiRequiredPage(name) || strings.TrimSpace(page.Content) == "" {
 			continue
 		}
-		if len(page.Content) > 128*1024 {
-			page.Content = page.Content[:128*1024]
+		if len(page.Content) > repoWikiMaxGeneratedPageBytes {
+			page.Content = repoWikiTruncateUTF8(page.Content, repoWikiMaxGeneratedPageBytes)
 		}
 		pages = append(pages, RepoWikiPage{Path: repoWikiDir + "/" + name, Title: page.Title, Content: page.Content})
 	}
@@ -267,7 +276,7 @@ func repoWikiReadmeExcerpt(snapshot repoWikiSnapshot) string {
 		if strings.EqualFold(path.Base(file.Path), "readme.md") && strings.TrimSpace(file.Content) != "" {
 			content := strings.TrimSpace(file.Content)
 			if len(content) > 3000 {
-				content = content[:3000] + "\n\n..."
+				content = repoWikiTruncateUTF8(content, 3000) + "\n\n..."
 			}
 			return content
 		}
@@ -311,6 +320,56 @@ func repoWikiStack(snapshot repoWikiSnapshot) []string {
 		}
 	}
 	return stack
+}
+
+func repoWikiModelPayload(snapshot repoWikiSnapshot) ([]byte, error) {
+	files := append([]repoWikiSnapshotFile(nil), snapshot.Files...)
+	sortRepoWikiSnapshotFiles(files)
+	truncated := snapshot.Truncated || len(files) > repoWikiPromptMaxFiles
+	if len(files) > repoWikiPromptMaxFiles {
+		files = files[:repoWikiPromptMaxFiles]
+	}
+	type promptFile struct {
+		Path      string `json:"path"`
+		Size      int64  `json:"size,omitempty"`
+		Content   string `json:"content,omitempty"`
+		Truncated bool   `json:"truncated,omitempty"`
+	}
+	out := make([]promptFile, 0, len(files))
+	used := 0
+	for i, file := range files {
+		item := promptFile{Path: file.Path, Size: file.Size}
+		if i < repoWikiPromptContentFiles && strings.TrimSpace(file.Content) != "" && used < repoWikiPromptContentBudget {
+			content := file.Content
+			limit := repoWikiPromptContentBytes
+			if remaining := repoWikiPromptContentBudget - used; limit > remaining {
+				limit = remaining
+			}
+			if len(content) > limit {
+				content = repoWikiTruncateUTF8(content, limit)
+				item.Truncated = true
+			}
+			item.Content = content
+			used += len(item.Content)
+		}
+		out = append(out, item)
+	}
+	return json.Marshal(struct {
+		RootName  string       `json:"root_name"`
+		Files     []promptFile `json:"files"`
+		Truncated bool         `json:"truncated"`
+	}{RootName: snapshot.RootName, Files: out, Truncated: truncated})
+}
+
+func repoWikiTruncateUTF8(value string, maxBytes int) string {
+	if maxBytes <= 0 || len(value) <= maxBytes {
+		return value
+	}
+	value = value[:maxBytes]
+	for len(value) > 0 && !utf8.ValidString(value) {
+		value = value[:len(value)-1]
+	}
+	return value
 }
 
 func repoWikiRequiredPage(name string) bool {

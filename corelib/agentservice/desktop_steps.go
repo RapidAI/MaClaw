@@ -2,11 +2,13 @@ package agentservice
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/desktopbot"
 )
@@ -32,6 +34,19 @@ func (s *Service) DesktopStepper() DesktopStepper {
 		return nil
 	}
 	return db
+}
+
+// SetCommitmentCheckpointFactProvider installs the host environment observer
+// used at committed desktop-step boundaries. It must be configured before
+// execution starts; facts are filtered for secret-looking keys and persisted
+// only as small recovery references.
+func (s *Service) SetCommitmentCheckpointFactProvider(provider func(ctx context.Context, runID string) map[string]string) {
+	if s == nil {
+		return
+	}
+	if db, ok := s.store.(*SQLiteStore); ok && db != nil {
+		db.checkpointFactProvider = provider
+	}
 }
 
 // The row is one future Temporal step result. This commit does not install
@@ -84,6 +99,7 @@ func (s *SQLiteStore) ensureDesktopStepTableLocked() error {
 		if _, err := s.db.Exec(`UPDATE desktop_step_journal SET done=3 WHERE idempotency_key=? AND done=0`, key); err != nil {
 			return err
 		}
+		_, _ = s.db.Exec(`UPDATE execution_steps SET status='unknown',finished_at=? WHERE idempotency_key=? AND status='started'`, time.Now().UTC().Unix(), key)
 	}
 	return nil
 }
@@ -244,6 +260,45 @@ func (s *SQLiteStore) ListDesktopSteps(runID string) ([]desktopbot.Step, error) 
 	return out, rows.Err()
 }
 
+func executionStepEffectClass(tool string) string {
+	switch strings.ToLower(strings.TrimSpace(tool)) {
+	case "email", "charge", "send_to_user":
+		return "non_idempotent"
+	case "install", "git push", "docker compose up", "delivery":
+		return "idempotent_mutation"
+	default:
+		return "external_unknown"
+	}
+}
+
+func executionStepArgsHash(command string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(command)))
+	return fmt.Sprintf("%x", sum[:])
+}
+
+// writeExecutionStepStart dual-writes the normalized execution_steps row while
+// the legacy desktop journal remains the compatibility/read path. It is a
+// best-effort projection: pre-commitment legacy runs simply have no row.
+func (s *SQLiteStore) writeExecutionStepStart(runID string, number int, tool, action, key, command string) {
+	var commitmentID string
+	var epoch int
+	if err := s.db.QueryRow(`SELECT commitment_id,execution_epoch FROM worker_leases WHERE run_id=? AND status='active' ORDER BY created_at DESC LIMIT 1`, runID).Scan(&commitmentID, &epoch); err != nil {
+		return
+	}
+	now := time.Now().UTC().Unix()
+	_, _ = s.db.Exec(`INSERT INTO execution_steps(commitment_id,run_id,execution_epoch,step_number,tool_name,action_name,effect_class,idempotency_key,args_hash,status,started_at) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(run_id,step_number) DO UPDATE SET execution_epoch=excluded.execution_epoch,tool_name=excluded.tool_name,action_name=excluded.action_name,effect_class=excluded.effect_class,idempotency_key=excluded.idempotency_key,args_hash=excluded.args_hash,status='started',started_at=excluded.started_at,finished_at=0,result_summary=''`, commitmentID, runID, epoch, number, tool, action, executionStepEffectClass(tool), key, executionStepArgsHash(command), "started", now)
+}
+
+func (s *SQLiteStore) finishExecutionStep(key, status, result string) {
+	if strings.TrimSpace(key) == "" {
+		return
+	}
+	if r := []rune(result); len(r) > 500 {
+		result = string(r[:500])
+	}
+	_, _ = s.db.Exec(`UPDATE execution_steps SET status=?,result_summary=?,finished_at=? WHERE idempotency_key=?`, status, result, time.Now().UTC().Unix(), key)
+}
+
 // RunDesktopStep runs a side effect once. The confirmation to run and the
 // effect claim are committed in the same critical section: a prepared row is
 // written before run() is allowed to dial, so a crash can never leave a real
@@ -328,6 +383,7 @@ func (s *SQLiteStore) RunDesktopStep(step desktopbot.Step, command string, run f
 		s.mu.Unlock()
 		return "", false, err
 	}
+	s.writeExecutionStepStart(runID, number, tool, strings.TrimSpace(step.Tool), key, command)
 	s.mu.Unlock()
 
 	text, runErr := run()
@@ -340,6 +396,11 @@ func (s *SQLiteStore) RunDesktopStep(step desktopbot.Step, command string, run f
 		// Failed is a clean, retryable miss: the side effect did not happen.
 		_, err = s.db.Exec(`UPDATE desktop_step_journal SET done=2 WHERE idempotency_key=?`, key)
 	}
+	if runErr == nil {
+		s.finishExecutionStep(key, "succeeded", text)
+	} else {
+		s.finishExecutionStep(key, "failed", "")
+	}
 	delete(s.liveSteps, key)
 	s.mu.Unlock()
 	if err != nil {
@@ -350,6 +411,50 @@ func (s *SQLiteStore) RunDesktopStep(step desktopbot.Step, command string, run f
 	}
 	s.saveDesktopStepCheckpoint(context.Background(), runID, number, tool, key)
 	return text, false, nil
+}
+
+func sanitizedCheckpointFacts(ctx context.Context, provider func(context.Context, string) map[string]string, runID string) map[string]string {
+	out := map[string]string{}
+	if provider == nil {
+		return out
+	}
+	defer func() {
+		// A host observer bug must never turn a committed step into a failed
+		// checkpoint edge.
+		if recover() != nil {
+			out = map[string]string{}
+		}
+	}()
+	facts := provider(ctx, runID)
+	for key, value := range facts {
+		key = strings.ToLower(strings.TrimSpace(key))
+		if key == "" || len(key) > 64 {
+			continue
+		}
+		secretish := strings.Contains(key, "secret") || strings.Contains(key, "token") || strings.Contains(key, "password") || strings.Contains(key, "cookie") || strings.Contains(key, "credential")
+		if secretish {
+			continue
+		}
+		valid := true
+		for _, r := range key {
+			if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '.' {
+				continue
+			}
+			valid = false
+			break
+		}
+		if !valid {
+			continue
+		}
+		value = strings.Join(strings.Fields(strings.TrimSpace(value)), " ")
+		if len(value) > 240 {
+			value = value[:240]
+		}
+		if value != "" {
+			out[key] = value
+		}
+	}
+	return out
 }
 
 // saveDesktopStepCheckpoint is the execution-time checkpoint edge. The journal
@@ -374,6 +479,11 @@ func (s *SQLiteStore) saveDesktopStepCheckpoint(ctx context.Context, runID strin
 	if string(unknownEffects) == "null" {
 		unknownEffects = []byte("[]")
 	}
+	externalRefs := map[string]string{"run_id": strings.TrimSpace(runID)}
+	for k, v := range sanitizedCheckpointFacts(ctx, s.checkpointFactProvider, runID) {
+		externalRefs[k] = v
+	}
+	externalRefsJSON, _ := json.Marshal(externalRefs)
 	cp := CommitmentCheckpoint{
 		CommitmentID:      c.ID,
 		ExecutionEpoch:    lease.ExecutionEpoch,
@@ -384,7 +494,7 @@ func (s *SQLiteStore) saveDesktopStepCheckpoint(ctx context.Context, runID strin
 		LastCompletedStep: summary.LastCompletedStep,
 		CurrentStep:       summary.CurrentStep,
 		ArtifactRefs:      "[]",
-		ExternalRefs:      `{"run_id":` + quoteJSON(runID) + `}`,
+		ExternalRefs:      string(externalRefsJSON),
 		MustNotRepeat:     string(mustNotRepeat),
 		UnknownEffects:    string(unknownEffects),
 		RecoveryHint:      "checkpoint written at a committed desktop step boundary",

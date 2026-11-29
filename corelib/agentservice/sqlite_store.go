@@ -26,9 +26,9 @@ import (
 // after a successful one-time import. If an old blob cannot be imported, the
 // store rolls the import back and continues through the legacy blob path.
 type SQLiteStore struct {
-	mu     sync.RWMutex
-	db     *sql.DB
-	path   string
+	mu   sync.RWMutex
+	db   *sql.DB
+	path string
 	// legacyJSONPath overrides the default {dir}/store.json pre-migration
 	// file consulted once when a fresh database initializes its rows.
 	legacyJSONPath string
@@ -38,6 +38,10 @@ type SQLiteStore struct {
 	// prepared and is still running. A prepared row owned by a dead process is
 	// reconciled to unknown; a prepared row in liveSteps is left alone.
 	liveSteps map[string]struct{}
+	// checkpointFactProvider is installed once by the host before execution
+	// starts. It supplies non-secret environment facts (site/login state,
+	// long-job ids, executor refs) that agentservice itself cannot observe.
+	checkpointFactProvider func(ctx context.Context, runID string) map[string]string
 }
 
 const sqliteRowsFormatVersion = 2

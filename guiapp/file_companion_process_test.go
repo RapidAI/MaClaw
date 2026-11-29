@@ -427,6 +427,28 @@ func TestInjectFileCompanionBootFlag(t *testing.T) {
 	}
 }
 
+func TestCompanionBootPingsDoNotMarkMainReadiness(t *testing.T) {
+	app := &App{}
+	handler := recordAudioAssetMiddleware(app, http.NotFoundHandler())
+	beforeInput := frontendLastInputAt.Load()
+	for _, query := range []string{"stage=html", "stage=react", "stage=input&ts=123"} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/maclaw-boot/ping?"+query, nil)
+		req.Header.Set("x-wails-window-name", fileCompanionWindowName)
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("%s status = %d", query, rec.Code)
+		}
+	}
+	if app.frontendHTMLReady.Load() || app.frontendReactReady.Load() {
+		t.Fatalf("companion pings marked main readiness: html=%v react=%v",
+			app.frontendHTMLReady.Load(), app.frontendReactReady.Load())
+	}
+	if got := frontendLastInputAt.Load(); got != beforeInput {
+		t.Fatalf("companion input ping recorded main input: %d -> %d", beforeInput, got)
+	}
+}
+
 func TestShowFileCompanionOpensWindowWithoutAPath(t *testing.T) {
 	app := &App{testHomeDir: t.TempDir()}
 	shown := 0

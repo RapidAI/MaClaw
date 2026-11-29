@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useCallback, useEffect, useRef } from 'react';
-import { EventsOn, EventsOff } from '../../wailsjs/runtime';
+import { EventsOn } from '../../wailsjs/runtime';
 
 // ── Types ──
 
@@ -118,8 +118,8 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
             const t = (data.type as ToastType) || 'info';
             showToast(data.message, t, data.duration ?? 3000);
         };
-        EventsOn('show-toast', handler);
-        return () => { EventsOff('show-toast'); };
+        const off = EventsOn('show-toast', handler);
+        return () => { off?.(); };
     }, [showToast]);
 
     // Cleanup timers on unmount

@@ -78,6 +78,10 @@ type Commitment struct {
 }
 
 type CreateCommitmentInput struct {
+	// ID is optional. Hosts that project an external durable duty (for example a
+	// recurring schedule) supply a deterministic id so later execution attempts
+	// attach to the same commitment instead of creating one per occurrence.
+	ID                 string
 	MessageID          string
 	TenantID           string
 	UserID             string
@@ -139,6 +143,16 @@ type NotificationOutbox struct {
 	SentAt       time.Time `json:"sent_at,omitempty"`
 }
 
+type CommitmentEvent struct {
+	ID             string    `json:"id"`
+	CommitmentID   string    `json:"commitment_id"`
+	ExecutionEpoch int       `json:"execution_epoch"`
+	Type           string    `json:"type"`
+	Actor          string    `json:"actor"`
+	Payload        string    `json:"payload_json"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
 const commitmentSchema = `
 CREATE TABLE IF NOT EXISTS commitments (
   id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, user_id TEXT NOT NULL, bot_id TEXT NOT NULL,
@@ -166,6 +180,16 @@ CREATE TABLE IF NOT EXISTS commitment_events (
   type TEXT NOT NULL, actor TEXT NOT NULL, payload_json TEXT NOT NULL DEFAULT '{}', created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS commitment_events_commitment ON commitment_events(commitment_id,created_at);
+CREATE TABLE IF NOT EXISTS execution_steps (
+  commitment_id TEXT NOT NULL, run_id TEXT NOT NULL, execution_epoch INTEGER NOT NULL,
+  step_number INTEGER NOT NULL, tool_name TEXT NOT NULL, action_name TEXT NOT NULL,
+  effect_class TEXT NOT NULL, idempotency_key TEXT NOT NULL, args_hash TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL, result_summary TEXT NOT NULL DEFAULT '', artifacts_json TEXT NOT NULL DEFAULT '[]',
+  started_at INTEGER NOT NULL, finished_at INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (run_id, step_number)
+);
+CREATE INDEX IF NOT EXISTS execution_steps_commitment ON execution_steps(commitment_id,execution_epoch,step_number);
+CREATE UNIQUE INDEX IF NOT EXISTS execution_steps_key ON execution_steps(idempotency_key);
 CREATE TABLE IF NOT EXISTS worker_leases (
   lease_id TEXT PRIMARY KEY, commitment_id TEXT NOT NULL, run_id TEXT NOT NULL, execution_epoch INTEGER NOT NULL,
   worker_type TEXT NOT NULL, worker_id TEXT NOT NULL, heartbeat_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
@@ -196,6 +220,9 @@ CREATE TABLE IF NOT EXISTS notification_outbox (
   created_at INTEGER NOT NULL, sent_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS notification_outbox_due ON notification_outbox(status,next_retry_at);
+CREATE TABLE IF NOT EXISTS commitment_metric_counters (
+  metric_key TEXT PRIMARY KEY, metric_value INTEGER NOT NULL DEFAULT 0
+);
 `
 
 func (s *SQLiteStore) ensureCommitmentSchema(ctx context.Context) error {
@@ -242,9 +269,137 @@ func insertCommitmentEvent(ctx context.Context, tx *sql.Tx, commitmentID string,
 	return err
 }
 
+func incrementCommitmentMetric(ctx context.Context, tx *sql.Tx, key string, delta int64) {
+	if strings.TrimSpace(key) == "" || delta == 0 {
+		return
+	}
+	_, _ = tx.ExecContext(ctx, `INSERT INTO commitment_metric_counters(metric_key,metric_value) VALUES(?,?) ON CONFLICT(metric_key) DO UPDATE SET metric_value=metric_value+excluded.metric_value`, key, delta)
+}
+
+func splitCommitmentRequirementClauses(request string) []string {
+	request = strings.TrimSpace(request)
+	if request == "" {
+		return nil
+	}
+	for _, sep := range []string{"\r\n", "\r", "；", ";", "。"} {
+		request = strings.ReplaceAll(request, sep, "\n")
+	}
+	parts := strings.Split(request, "\n")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		part = strings.TrimLeft(part, "-*•0123456789、.)） ")
+		if part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
+}
+
+func criterionLikeCommitmentClause(clause string) bool {
+	lower := strings.ToLower(clause)
+	for _, token := range []string{"生成", "写", "整理", "发布", "保存", "下载", "安装", "修复", "测试", "部署", "创建", "发送", "回复", "调查", "分析", "完成", "确保", "不要", "必须", "需要", "包含", "输出", "验收", "验证", "create", "write", "publish", "save", "download", "install", "fix", "test", "deploy", "send", "include", "must", "should", "verify"} {
+		if strings.Contains(lower, strings.ToLower(token)) {
+			return true
+		}
+	}
+	return false
+}
+
+func clipCommitmentCriterion(v string, maxRunes int) string {
+	v = strings.TrimSpace(v)
+	if maxRunes <= 0 {
+		maxRunes = 180
+	}
+	if r := []rune(v); len(r) > maxRunes {
+		return string(r[:maxRunes])
+	}
+	return v
+}
+
+func deriveCommitmentAcceptanceCriteria(request string) string {
+	clauses := splitCommitmentRequirementClauses(request)
+	criteria := []string{}
+	seen := map[string]bool{}
+	for _, clause := range clauses {
+		if !criterionLikeCommitmentClause(clause) {
+			continue
+		}
+		criterion := "用户要求：" + clipCommitmentCriterion(clause, 180)
+		if !seen[criterion] {
+			seen[criterion] = true
+			criteria = append(criteria, criterion)
+		}
+		if len(criteria) >= 8 {
+			break
+		}
+	}
+	if len(criteria) == 0 {
+		criteria = append(criteria, "完成并交付用户请求；完成声明必须附带可核验证据，或明确记录未验证原因")
+	}
+	criteria = append(criteria, "不得把未经核实的不确定副作用当作已完成")
+	raw, err := json.Marshal(criteria)
+	if err != nil {
+		return "[]"
+	}
+	return string(raw)
+}
+
+func appendCommitmentAcceptanceCriterion(existingJSON, content string) string {
+	content = clipCommitmentCriterion(content, 180)
+	if content == "" {
+		return jsonOr(existingJSON, "[]")
+	}
+	criteria := []string{}
+	if err := json.Unmarshal([]byte(jsonOr(existingJSON, "[]")), &criteria); err != nil {
+		criteria = []string{}
+	}
+	criterion := "用户补充要求：" + content
+	for _, item := range criteria {
+		if item == criterion {
+			raw, _ := json.Marshal(criteria)
+			return string(raw)
+		}
+	}
+	if len(criteria) < 24 {
+		criteria = append(criteria, criterion)
+	}
+	raw, err := json.Marshal(criteria)
+	if err != nil {
+		return jsonOr(existingJSON, "[]")
+	}
+	return string(raw)
+}
+
+func withSQLiteBusyRetry(ctx context.Context, op func() error) error {
+	for attempt := 0; ; attempt++ {
+		err := op()
+		if !isSQLiteBusy(err) || attempt >= 6 {
+			return err
+		}
+		delay := time.Duration(10*(1<<attempt)) * time.Millisecond
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
+	}
+}
+
 // CreateCommitmentIdempotent atomically records the ingress message and creates
 // its commitment. A retried message returns the original commitment with created=false.
 func (s *SQLiteStore) CreateCommitmentIdempotent(ctx context.Context, in CreateCommitmentInput) (Commitment, bool, error) {
+	var commitment Commitment
+	var created bool
+	err := withSQLiteBusyRetry(ctx, func() error {
+		var err error
+		commitment, created, err = s.createCommitmentIdempotentOnce(ctx, in)
+		return err
+	})
+	return commitment, created, err
+}
+
+func (s *SQLiteStore) createCommitmentIdempotentOnce(ctx context.Context, in CreateCommitmentInput) (Commitment, bool, error) {
 	if strings.TrimSpace(in.MessageID) == "" {
 		return Commitment{}, false, fmt.Errorf("message id is required")
 	}
@@ -269,6 +424,7 @@ func (s *SQLiteStore) CreateCommitmentIdempotent(ctx context.Context, in CreateC
 		return Commitment{}, false, err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
+		incrementCommitmentMetric(ctx, tx, "ingress_message_retries_total", 1)
 		var id string
 		if err := tx.QueryRowContext(ctx, `SELECT commitment_id FROM message_inbox WHERE message_id=?`, in.MessageID).Scan(&id); err != nil {
 			return Commitment{}, false, err
@@ -285,7 +441,15 @@ func (s *SQLiteStore) CreateCommitmentIdempotent(ctx context.Context, in CreateC
 		}
 		return c, false, nil
 	}
-	c := Commitment{ID: NewID("commitment"), TenantID: in.TenantID, UserID: in.UserID, BotID: in.BotID, SessionID: in.SessionID, Title: title, OriginalRequest: in.Request, CurrentSpec: in.Request, SpecVersion: 1, AcceptanceCriteria: jsonOr(in.AcceptanceCriteria, "[]"), Verification: "{}", Status: CommitmentStatusOpen, WaitReason: CommitmentWaitNone, ExecutionHealth: CommitmentHealthHealthy, Priority: in.Priority, NextAction: "awaiting execution", LastUserMessageID: in.MessageID, CreatedAt: now, UpdatedAt: now}
+	acceptanceCriteria := strings.TrimSpace(in.AcceptanceCriteria)
+	if acceptanceCriteria == "" || acceptanceCriteria == "[]" {
+		acceptanceCriteria = deriveCommitmentAcceptanceCriteria(in.Request)
+	}
+	commitmentID := strings.TrimSpace(in.ID)
+	if commitmentID == "" {
+		commitmentID = NewID("commitment")
+	}
+	c := Commitment{ID: commitmentID, TenantID: in.TenantID, UserID: in.UserID, BotID: in.BotID, SessionID: in.SessionID, Title: title, OriginalRequest: in.Request, CurrentSpec: in.Request, SpecVersion: 1, AcceptanceCriteria: acceptanceCriteria, Verification: "{}", Status: CommitmentStatusOpen, WaitReason: CommitmentWaitNone, ExecutionHealth: CommitmentHealthHealthy, Priority: in.Priority, NextAction: "awaiting execution", LastUserMessageID: in.MessageID, CreatedAt: now, UpdatedAt: now}
 	_, err = tx.ExecContext(ctx, `INSERT INTO commitments(id,tenant_id,user_id,bot_id,session_id,title,original_request,current_spec,spec_version,acceptance_criteria_json,verification_json,unverified_reason,status,wait_reason,execution_health,close_reason,priority,progress_summary,next_action,open_question,blocker,active_run_id,execution_epoch,checkpoint_version,next_wake_at,wake_reason,last_user_message_id,last_progress_at,created_at,updated_at,completed_at,closed_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, c.ID, c.TenantID, c.UserID, c.BotID, c.SessionID, c.Title, c.OriginalRequest, c.CurrentSpec, c.SpecVersion, c.AcceptanceCriteria, c.Verification, c.UnverifiedReason, c.Status, c.WaitReason, c.ExecutionHealth, c.CloseReason, c.Priority, c.ProgressSummary, c.NextAction, c.OpenQuestion, c.Blocker, c.ActiveRunID, c.ExecutionEpoch, c.CheckpointVersion, 0, c.WakeReason, c.LastUserMessageID, 0, now.Unix(), now.Unix(), 0, 0)
 	if err != nil {
 		return Commitment{}, false, err
@@ -323,9 +487,34 @@ func (s *SQLiteStore) ListOpenCommitments(ctx context.Context, tenantID, userID,
 	return out, rows.Err()
 }
 
+// AttachCommitmentSessionIfEmpty backfills the execution session for a host
+// projection that was created before its first occurrence existed, notably a
+// recurring timer series. It never moves an already attached commitment.
+func (s *SQLiteStore) AttachCommitmentSessionIfEmpty(ctx context.Context, commitmentID, sessionID string) error {
+	commitmentID = strings.TrimSpace(commitmentID)
+	sessionID = strings.TrimSpace(sessionID)
+	if commitmentID == "" || sessionID == "" {
+		return nil
+	}
+	return withSQLiteBusyRetry(ctx, func() error {
+		_, err := s.db.ExecContext(ctx, `UPDATE commitments SET session_id=? WHERE id=? AND session_id=''`, sessionID, commitmentID)
+		return err
+	})
+}
+
 // BeginExecution atomically increments the execution epoch and creates the only
 // active lease. An unexpired lease owned by another worker refuses the takeover.
 func (s *SQLiteStore) BeginExecution(ctx context.Context, commitmentID, runID, workerType, workerID string, ttl time.Duration) (int, error) {
+	var epoch int
+	err := withSQLiteBusyRetry(ctx, func() error {
+		var err error
+		epoch, err = s.beginExecutionOnce(ctx, commitmentID, runID, workerType, workerID, ttl)
+		return err
+	})
+	return epoch, err
+}
+
+func (s *SQLiteStore) beginExecutionOnce(ctx context.Context, commitmentID, runID, workerType, workerID string, ttl time.Duration) (int, error) {
 	if ttl <= 0 {
 		ttl = 2 * time.Minute
 	}
@@ -489,7 +678,7 @@ func (s *SQLiteStore) ListRecoverableCommitments(ctx context.Context, limit int)
 	if limit <= 0 {
 		limit = 200
 	}
-	rows, err := s.db.QueryContext(ctx, selectCommitmentSQL+` WHERE status IN ('open','in_progress','waiting','verifying') ORDER BY updated_at ASC LIMIT ?`, limit)
+	rows, err := s.db.QueryContext(ctx, selectCommitmentSQL+` WHERE status IN ('open','in_progress','waiting','verifying') ORDER BY priority DESC,updated_at ASC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -564,8 +753,26 @@ func (s *SQLiteStore) FinishExecutionLease(ctx context.Context, leaseID string, 
 
 // FinishExecutionLeaseWithVerification is FinishExecutionLease plus the
 // completion evidence decision in the same transaction. This closes the crash
-// window between "commitment completed" and "verification was recorded".
+// window between "commitment completed" and "verification was recorded". The
+// string form is kept for older callers; evidence passed through it is opaque
+// and therefore marked unscoped rather than host-observed.
 func (s *SQLiteStore) FinishExecutionLeaseWithVerification(ctx context.Context, leaseID string, epoch int, outcome, taskOutcome, detail, verificationEvidence, unverifiedReason string) error {
+	return s.FinishExecutionLeaseWithVerificationInput(ctx, leaseID, epoch, outcome, taskOutcome, detail, CommitmentVerificationInput{
+		Evidence:         verificationEvidence,
+		EvidenceClass:    VerificationEvidenceUnscoped,
+		UnverifiedReason: unverifiedReason,
+	})
+}
+
+// FinishExecutionLeaseWithVerificationInput commits the terminal projection
+// and a structured evidence assessment atomically.
+func (s *SQLiteStore) FinishExecutionLeaseWithVerificationInput(ctx context.Context, leaseID string, epoch int, outcome, taskOutcome, detail string, verification CommitmentVerificationInput) error {
+	return withSQLiteBusyRetry(ctx, func() error {
+		return s.finishExecutionLeaseWithVerificationOnce(ctx, leaseID, epoch, outcome, taskOutcome, detail, verification)
+	})
+}
+
+func (s *SQLiteStore) finishExecutionLeaseWithVerificationOnce(ctx context.Context, leaseID string, epoch int, outcome, taskOutcome, detail string, verification CommitmentVerificationInput) error {
 	now := time.Now().UTC()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -584,6 +791,41 @@ func (s *SQLiteStore) FinishExecutionLeaseWithVerification(ctx context.Context, 
 		return ErrStaleCommitmentEpoch
 	}
 	status, wait, health, closeReason := commitmentProjectionForRunOutcome(outcome, taskOutcome)
+	preserveUserPause := false
+	if strings.TrimSpace(outcome) == string(RunStatusInterrupted) || wait == CommitmentWaitExternalJob {
+		var currentStatus, currentWait string
+		if err := tx.QueryRowContext(ctx, `SELECT status,wait_reason FROM commitments WHERE id=?`, l.CommitmentID).Scan(&currentStatus, &currentWait); err != nil {
+			return err
+		}
+		// A graceful shutdown interrupts the executor, but it does not revoke
+		// the user's explicit pause. The same is true when the held turn manages
+		// to finish into an external-job wait: the job may keep running, but its
+		// continuation remains paused until the user resumes it. Keep the pause
+		// wait, its explanatory blocker, and the run id as the recovery target.
+		if currentStatus == CommitmentStatusWaiting && currentWait == CommitmentWaitUserPause {
+			preserveUserPause = true
+			status, wait = CommitmentStatusWaiting, CommitmentWaitUserPause
+		}
+	}
+	preservePausedInt := 0
+	if preserveUserPause {
+		preservePausedInt = 1
+	}
+	// A supplement that reached the durable spec but missed the run's last safe
+	// point must not be silently completed away. Reopen the commitment in the
+	// same epoch-fenced transaction and leave a durable recovery wakeup behind;
+	// the continuation then executes the current spec rather than the old run's
+	// frozen instructions.
+	missedRequirementCount := 0
+	if status == CommitmentStatusCompleted {
+		needle := `"run_id":` + quoteJSON(l.RunID)
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM commitment_events WHERE commitment_id=? AND execution_epoch=? AND type='requirement_missed' AND payload_json LIKE ?`, l.CommitmentID, epoch, "%"+needle+"%").Scan(&missedRequirementCount); err != nil {
+			return err
+		}
+		if missedRequirementCount > 0 {
+			status, wait, health, closeReason = CommitmentStatusOpen, CommitmentWaitNone, CommitmentHealthHealthy, ""
+		}
+	}
 	completedAt, closedAt := int64(0), int64(0)
 	if status == CommitmentStatusCompleted {
 		completedAt = now.Unix()
@@ -596,18 +838,24 @@ func (s *SQLiteStore) FinishExecutionLeaseWithVerification(ctx context.Context, 
 	}
 	var res sql.Result
 	if status == CommitmentStatusCompleted {
-		verificationEvidence = strings.TrimSpace(verificationEvidence)
-		if verificationEvidence == "" {
-			if strings.TrimSpace(unverifiedReason) == "" {
-				unverifiedReason = "run completed without host verification evidence"
+		verification.Evidence = strings.TrimSpace(verification.Evidence)
+		verification.UnverifiedReason = strings.TrimSpace(verification.UnverifiedReason)
+		evidenceAccepted := verification.Evidence != "" && verificationEvidenceAccepted(verification.EvidenceClass)
+		if !evidenceAccepted {
+			if verification.UnverifiedReason == "" {
+				if verification.Evidence != "" {
+					verification.UnverifiedReason = "completion evidence is unscoped or below host-evidence grade"
+				} else {
+					verification.UnverifiedReason = "run completed without host verification evidence"
+				}
 			}
 		} else {
-			unverifiedReason = ""
+			verification.UnverifiedReason = ""
 		}
-		verification := `{"source":"run_receipt","evidence":` + quoteJSON(verificationEvidence) + `,"checked_at":` + fmt.Sprintf("%d", now.Unix()) + `}`
-		res, err = tx.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=?,execution_health=?,close_reason=?,blocker=?,active_run_id='',verification_json=?,unverified_reason=?,completed_at=CASE WHEN ?=0 THEN completed_at ELSE ? END,closed_at=CASE WHEN ?=0 THEN closed_at ELSE ? END,updated_at=? WHERE id=? AND execution_epoch=?`, status, wait, health, closeReason, strings.TrimSpace(detail), verification, strings.TrimSpace(unverifiedReason), completedAt, completedAt, closedAt, closedAt, now.Unix(), l.CommitmentID, epoch)
+		verificationJSON := commitmentVerificationJSON("run_receipt", verification, now.Unix())
+		res, err = tx.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=?,execution_health=?,close_reason=?,blocker=CASE WHEN ?=1 THEN blocker ELSE ? END,active_run_id=CASE WHEN ?=1 THEN active_run_id ELSE '' END,verification_json=?,unverified_reason=?,completed_at=CASE WHEN ?=0 THEN completed_at ELSE ? END,closed_at=CASE WHEN ?=0 THEN closed_at ELSE ? END,updated_at=? WHERE id=? AND execution_epoch=?`, status, wait, health, closeReason, preservePausedInt, strings.TrimSpace(detail), preservePausedInt, verificationJSON, strings.TrimSpace(verification.UnverifiedReason), completedAt, completedAt, closedAt, closedAt, now.Unix(), l.CommitmentID, epoch)
 	} else {
-		res, err = tx.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=?,execution_health=?,close_reason=?,blocker=?,active_run_id='',completed_at=CASE WHEN ?=0 THEN completed_at ELSE ? END,closed_at=CASE WHEN ?=0 THEN closed_at ELSE ? END,updated_at=? WHERE id=? AND execution_epoch=?`, status, wait, health, closeReason, strings.TrimSpace(detail), completedAt, completedAt, closedAt, closedAt, now.Unix(), l.CommitmentID, epoch)
+		res, err = tx.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=?,execution_health=?,close_reason=?,blocker=CASE WHEN ?=1 THEN blocker ELSE ? END,active_run_id=CASE WHEN ?=1 THEN active_run_id ELSE '' END,completed_at=CASE WHEN ?=0 THEN completed_at ELSE ? END,closed_at=CASE WHEN ?=0 THEN closed_at ELSE ? END,updated_at=? WHERE id=? AND execution_epoch=?`, status, wait, health, closeReason, preservePausedInt, strings.TrimSpace(detail), preservePausedInt, completedAt, completedAt, closedAt, closedAt, now.Unix(), l.CommitmentID, epoch)
 	}
 	if err != nil {
 		return err
@@ -621,11 +869,22 @@ func (s *SQLiteStore) FinishExecutionLeaseWithVerification(ctx context.Context, 
 	}
 	if status == CommitmentStatusCompleted {
 		verificationType := "verification_passed"
-		if strings.TrimSpace(verificationEvidence) == "" {
+		if strings.TrimSpace(verification.Evidence) == "" || !verificationEvidenceAccepted(verification.EvidenceClass) {
 			verificationType = "verification_missing"
 		}
-		verificationPayload := `{"source":"run_receipt","evidence":` + quoteJSON(strings.TrimSpace(verificationEvidence)) + `,"unverified_reason":` + quoteJSON(strings.TrimSpace(unverifiedReason)) + `}`
+		verificationPayload := commitmentVerificationJSON("run_receipt", verification, now.Unix())
 		if err := insertCommitmentEvent(ctx, tx, l.CommitmentID, epoch, verificationType, "verifier", verificationPayload, now); err != nil {
+			return err
+		}
+	}
+	if missedRequirementCount > 0 {
+		payload := `{"run_id":` + quoteJSON(l.RunID) + `,"missed_count":` + fmt.Sprintf("%d", missedRequirementCount) + `}`
+		if err := insertCommitmentEvent(ctx, tx, l.CommitmentID, epoch, "requirement_followup_scheduled", "maclawsrv", payload, now); err != nil {
+			return err
+		}
+		fireKey := l.CommitmentID + ":missed-requirement:" + l.RunID
+		wakePayload := `{"kind":"missed_requirement","run_id":` + quoteJSON(l.RunID) + `,"missed_count":` + fmt.Sprintf("%d", missedRequirementCount) + `}`
+		if _, err := tx.ExecContext(ctx, `INSERT INTO wakeups(id,commitment_id,fire_key,wake_at,reason,payload_json,status,created_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(fire_key) DO UPDATE SET wake_at=excluded.wake_at,reason=excluded.reason,payload_json=excluded.payload_json,status='pending',claimed_by='',claimed_at=0,fired_at=0`, NewID("wake"), l.CommitmentID, fireKey, now.Unix(), "open_recovery", wakePayload, "pending", now.Unix()); err != nil {
 			return err
 		}
 	}
@@ -643,6 +902,13 @@ func commitmentProjectionForRunOutcome(outcome, taskOutcome string) (status, wai
 		}
 		return CommitmentStatusCompleted, CommitmentWaitNone, CommitmentHealthHealthy, ""
 	case string(RunStatusPaused):
+		// RunStatusPaused is the execution status for a turn that stopped to
+		// wait for the person (a question, missing input, or a blocked decision).
+		// It is not the same control-plane fact as an explicit user_pause command;
+		// that command is projected separately through SetCommitmentUserPause.
+		if strings.TrimSpace(taskOutcome) == TaskOutcomeRunning {
+			return CommitmentStatusWaiting, CommitmentWaitExternalJob, CommitmentHealthHealthy, ""
+		}
 		return CommitmentStatusWaiting, CommitmentWaitUserInput, CommitmentHealthHealthy, ""
 	case string(RunStatusCancelled):
 		return CommitmentStatusClosed, CommitmentWaitNone, CommitmentHealthHealthy, "cancelled"
@@ -669,12 +935,36 @@ func (s *SQLiteStore) CommitmentForRun(ctx context.Context, runID string) (Commi
 	return s.GetCommitment(ctx, commitmentID)
 }
 
+// commitmentRequirementIDForContent is the stable idempotency identity shared
+// by intake and live-run supplement delivery. The live supplement id remains
+// per-run evidence of delivery; this id is the requirement itself.
+func commitmentRequirementIDForContent(content string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(content)))
+	return "req-" + fmt.Sprintf("%x", sum[:8])
+}
+
+func commitmentRequirementExistsInTx(ctx context.Context, tx *sql.Tx, commitmentID, requirementID string) (bool, error) {
+	if strings.TrimSpace(requirementID) == "" {
+		return false, fmt.Errorf("requirement id is required")
+	}
+	var n int
+	needle := `"requirement_id":` + quoteJSON(requirementID)
+	err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM commitment_events WHERE commitment_id=? AND type='requirement_added' AND payload_json LIKE ?`, commitmentID, "%"+needle+"%").Scan(&n)
+	return n > 0, err
+}
+
 // AppendCommitmentRequirement durably attaches a user supplement to the
 // commitment's current requirement version. The in-memory run queue is only a
 // delivery mechanism for the live executor; this row is the control-plane fact
 // recovery uses after a crash. applyMode is immediate, safe_point, next_phase,
 // or manual_review.
 func (s *SQLiteStore) AppendCommitmentRequirement(ctx context.Context, commitmentID, requirementID, content, applyMode string) error {
+	return withSQLiteBusyRetry(ctx, func() error {
+		return s.appendCommitmentRequirementOnce(ctx, commitmentID, requirementID, content, applyMode)
+	})
+}
+
+func (s *SQLiteStore) appendCommitmentRequirementOnce(ctx context.Context, commitmentID, requirementID, content, applyMode string) error {
 	content = strings.TrimSpace(content)
 	if content == "" {
 		return fmt.Errorf("requirement content is required")
@@ -690,12 +980,22 @@ func (s *SQLiteStore) AppendCommitmentRequirement(ctx context.Context, commitmen
 	defer tx.Rollback()
 	var spec string
 	var version, epoch int
-	err = tx.QueryRowContext(ctx, `SELECT current_spec,spec_version,execution_epoch FROM commitments WHERE id=?`, commitmentID).Scan(&spec, &version, &epoch)
+	var acceptance string
+	err = tx.QueryRowContext(ctx, `SELECT current_spec,spec_version,execution_epoch,acceptance_criteria_json FROM commitments WHERE id=?`, commitmentID).Scan(&spec, &version, &epoch, &acceptance)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrCommitmentNotFound
 	}
 	if err != nil {
 		return err
+	}
+	exists, err := commitmentRequirementExistsInTx(ctx, tx, commitmentID, requirementID)
+	if err != nil {
+		return err
+	}
+	if exists {
+		// Requirement identity is idempotent even when the same words arrive once
+		// through intake and once through live-run delivery.
+		return nil
 	}
 	version++
 	addition := fmt.Sprintf("\n\n补充要求 v%d（%s）：%s", version, applyMode, content)
@@ -703,7 +1003,7 @@ func (s *SQLiteStore) AppendCommitmentRequirement(ctx context.Context, commitmen
 	if r := []rune(spec); len(r) > 8000 {
 		spec = string(r[len(r)-8000:])
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE commitments SET current_spec=?,spec_version=?,last_progress_at=?,updated_at=? WHERE id=?`, spec, version, now.Unix(), now.Unix(), commitmentID)
+	res, err := tx.ExecContext(ctx, `UPDATE commitments SET current_spec=?,spec_version=?,acceptance_criteria_json=?,last_progress_at=?,updated_at=? WHERE id=?`, spec, version, appendCommitmentAcceptanceCriterion(acceptance, content), now.Unix(), now.Unix(), commitmentID)
 	if err != nil {
 		return err
 	}
@@ -881,6 +1181,12 @@ func (s *SQLiteStore) RetryNotification(ctx context.Context, id string, next tim
 // same epoch-fenced control plane as the run projection. A completion without
 // host evidence is still explicit: unverified_reason says why it is unverified.
 func (s *SQLiteStore) RecordCommitmentVerification(ctx context.Context, commitmentID string, epoch int, evidence, source, unverifiedReason string) error {
+	return withSQLiteBusyRetry(ctx, func() error {
+		return s.recordCommitmentVerificationOnce(ctx, commitmentID, epoch, evidence, source, unverifiedReason)
+	})
+}
+
+func (s *SQLiteStore) recordCommitmentVerificationOnce(ctx context.Context, commitmentID string, epoch int, evidence, source, unverifiedReason string) error {
 	now := time.Now().UTC()
 	evidence = strings.TrimSpace(evidence)
 	source = strings.TrimSpace(source)
@@ -995,6 +1301,10 @@ func (s *SQLiteStore) CommitmentRequirementExists(ctx context.Context, commitmen
 // is merely held at a boundary and then continues. Terminal projection still
 // owns the final state.
 func (s *SQLiteStore) SetCommitmentUserPause(ctx context.Context, leaseID string, epoch int, paused bool, reason string) error {
+	return withSQLiteBusyRetry(ctx, func() error { return s.setCommitmentUserPauseOnce(ctx, leaseID, epoch, paused, reason) })
+}
+
+func (s *SQLiteStore) setCommitmentUserPauseOnce(ctx context.Context, leaseID string, epoch int, paused bool, reason string) error {
 	now := time.Now().UTC()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -1012,6 +1322,17 @@ func (s *SQLiteStore) SetCommitmentUserPause(ctx context.Context, leaseID string
 	if paused {
 		status, wait, eventType = CommitmentStatusWaiting, CommitmentWaitUserPause, "user_paused"
 	}
+	var currentStatus, currentWait, currentBlocker string
+	if err := tx.QueryRowContext(ctx, `SELECT status,wait_reason,blocker FROM commitments WHERE id=?`, l.CommitmentID).Scan(&currentStatus, &currentWait, &currentBlocker); err != nil {
+		return err
+	}
+	// Pause/resume commands are idempotent control operations. In particular
+	// PauseCommitment writes the durable projection before entering the
+	// in-process gate, and PauseRun then repeats the same projection as a
+	// best-effort fallback; the second write must not create a duplicate event.
+	if currentStatus == status && currentWait == wait && strings.TrimSpace(currentBlocker) == strings.TrimSpace(reason) {
+		return nil
+	}
 	res, err := tx.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=?,blocker=?,updated_at=? WHERE id=? AND execution_epoch=?`, status, wait, strings.TrimSpace(reason), now.Unix(), l.CommitmentID, epoch)
 	if err != nil {
 		return err
@@ -1021,6 +1342,516 @@ func (s *SQLiteStore) SetCommitmentUserPause(ctx context.Context, leaseID string
 	}
 	payload := `{"run_id":` + quoteJSON(l.RunID) + `,"reason":` + quoteJSON(reason) + `}`
 	if err := insertCommitmentEvent(ctx, tx, l.CommitmentID, epoch, eventType, "user", payload, now); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+type commitmentPauseRestore struct {
+	PreviousStatus  string `json:"previous_status"`
+	PreviousWait    string `json:"previous_wait_reason"`
+	PreviousBlocker string `json:"previous_blocker"`
+	RestoredStatus  string `json:"restored_status,omitempty"`
+	RestoredWait    string `json:"restored_wait_reason,omitempty"`
+	RestoredBlocker string `json:"restored_blocker,omitempty"`
+}
+
+// SetCommitmentUserPauseControl projects an explicit pause for a commitment
+// that has no live execution gate: it may be waiting only on a durable timer or
+// an external job. The previous wait is stored in the user_paused event so a
+// later resume can restore the same responsibility instead of turning it into
+// a generic in-progress task. The commitment epoch is still fenced: a racing
+// execution takeover invalidates the control write.
+func (s *SQLiteStore) SetCommitmentUserPauseControl(ctx context.Context, commitmentID string, epoch int, paused bool, reason string) error {
+	return withSQLiteBusyRetry(ctx, func() error {
+		return s.setCommitmentUserPauseControlOnce(ctx, commitmentID, epoch, paused, reason)
+	})
+}
+
+func (s *SQLiteStore) setCommitmentUserPauseControlOnce(ctx context.Context, commitmentID string, epoch int, paused bool, reason string) error {
+	now := time.Now().UTC()
+	reason = strings.TrimSpace(reason)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var status, wait, blocker string
+	var currentEpoch int
+	err = tx.QueryRowContext(ctx, `SELECT status,wait_reason,blocker,execution_epoch FROM commitments WHERE id=?`, commitmentID).Scan(&status, &wait, &blocker, &currentEpoch)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrCommitmentNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if currentEpoch != epoch {
+		return ErrStaleCommitmentEpoch
+	}
+	if status == CommitmentStatusCompleted || status == CommitmentStatusClosed {
+		return ErrCommitmentNotFound
+	}
+	if paused {
+		if status == CommitmentStatusWaiting && wait == CommitmentWaitUserPause {
+			return nil
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=?,blocker=?,updated_at=? WHERE id=? AND execution_epoch=?`, CommitmentStatusWaiting, CommitmentWaitUserPause, reason, now.Unix(), commitmentID, epoch)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return ErrStaleCommitmentEpoch
+		}
+		payload := `{"previous_status":` + quoteJSON(status) + `,"previous_wait_reason":` + quoteJSON(wait) + `,"previous_blocker":` + quoteJSON(blocker) + `,"control_plane":true}`
+		if err := insertCommitmentEvent(ctx, tx, commitmentID, epoch, "user_paused", "user", payload, now); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+
+	if status != CommitmentStatusWaiting || wait != CommitmentWaitUserPause {
+		return nil
+	}
+	restoreStatus, restoreWait, restoreBlocker := CommitmentStatusInProgress, CommitmentWaitNone, ""
+	var payloadText string
+	err = tx.QueryRowContext(ctx, `SELECT payload_json FROM commitment_events WHERE commitment_id=? AND type='user_paused' ORDER BY created_at DESC,rowid DESC LIMIT 1`, commitmentID).Scan(&payloadText)
+	if err == nil {
+		var restore commitmentPauseRestore
+		if json.Unmarshal([]byte(payloadText), &restore) == nil {
+			if restore.PreviousStatus != "" {
+				restoreStatus = restore.PreviousStatus
+			}
+			if restore.PreviousWait != "" {
+				restoreWait = restore.PreviousWait
+			}
+			restoreBlocker = strings.TrimSpace(restore.PreviousBlocker)
+		}
+	}
+	if restoreWait == CommitmentWaitUserPause {
+		restoreStatus, restoreWait = CommitmentStatusInProgress, CommitmentWaitNone
+	}
+	// The durable wakeup set is stronger evidence than the pause event when the
+	// pause raced a terminal run projection. If an external-job check survived,
+	// resume returns to waiting on that job rather than pretending a local run
+	// is active. Open-recovery wakeups similarly mean the first attempt never
+	// started and the commitment remains open.
+	var externalWakes, openWakes int
+	_ = tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM wakeups WHERE commitment_id=? AND reason='external_job' AND status IN ('pending','claimed')`, commitmentID).Scan(&externalWakes)
+	_ = tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM wakeups WHERE commitment_id=? AND reason='open_recovery' AND status IN ('pending','claimed')`, commitmentID).Scan(&openWakes)
+	switch {
+	case externalWakes > 0:
+		restoreStatus, restoreWait = CommitmentStatusWaiting, CommitmentWaitExternalJob
+	case openWakes > 0 && restoreStatus != CommitmentStatusWaiting:
+		restoreStatus, restoreWait = CommitmentStatusOpen, CommitmentWaitNone
+	}
+	if restoreStatus == CommitmentStatusCompleted || restoreStatus == CommitmentStatusClosed {
+		restoreStatus, restoreWait = CommitmentStatusInProgress, CommitmentWaitNone
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=?,blocker=?,updated_at=? WHERE id=? AND execution_epoch=? AND status=? AND wait_reason=?`, restoreStatus, restoreWait, restoreBlocker, now.Unix(), commitmentID, epoch, CommitmentStatusWaiting, CommitmentWaitUserPause)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return ErrStaleCommitmentEpoch
+	}
+	payload := `{"control_plane":true,"restored_status":` + quoteJSON(restoreStatus) + `,"restored_wait_reason":` + quoteJSON(restoreWait) + `}`
+	if err := insertCommitmentEvent(ctx, tx, commitmentID, epoch, "user_resumed", "user", payload, now); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// WakePendingCommitmentWakeups pulls a paused commitment's dormant durable
+// wakeups forward after resume. Claimed rows are deliberately untouched: the
+// worker currently holding one owns the decision to fire or retry it, and
+// duplicating that claim could repeat an external inspection side effect.
+func (s *SQLiteStore) WakePendingCommitmentWakeups(ctx context.Context, commitmentID string, wakeAt time.Time) (int64, error) {
+	if wakeAt.IsZero() {
+		wakeAt = time.Now().UTC()
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE wakeups SET wake_at=? WHERE commitment_id=? AND status='pending'`, wakeAt.Unix(), strings.TrimSpace(commitmentID))
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
+// MarkCommitmentUserResumeRequested atomically moves a durable user pause into
+// the resume-in-progress projection. The conditional update is the singleflight
+// boundary for concurrent resume clicks: only the caller that transitions the
+// waiting/user_pause row may start the restart continuation.
+func (s *SQLiteStore) MarkCommitmentUserResumeRequested(ctx context.Context, commitmentID string, epoch int) (bool, error) {
+	var transitioned bool
+	err := withSQLiteBusyRetry(ctx, func() error {
+		now := time.Now().UTC()
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		res, err := tx.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=?,blocker='',updated_at=? WHERE id=? AND execution_epoch=? AND status=? AND wait_reason=?`, CommitmentStatusInProgress, CommitmentWaitNone, now.Unix(), commitmentID, epoch, CommitmentStatusWaiting, CommitmentWaitUserPause)
+		if err != nil {
+			return err
+		}
+		n, _ := res.RowsAffected()
+		if n == 0 {
+			transitioned = false
+			return nil
+		}
+		if err := insertCommitmentEvent(ctx, tx, commitmentID, epoch, "user_resume_requested", "user", `{"source":"commitment_resume"}`, now); err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		transitioned = true
+		return nil
+	})
+	return transitioned, err
+}
+
+// SetCommitmentResourceWait projects a run's resource queue state without
+// changing its lifecycle status. The worker lease is still active; the run is
+// executing but temporarily behind a screen, memory, or comparable local
+// resource. The projection is epoch-fenced so a stale waiter cannot overwrite
+// a newer recovery attempt.
+func (s *SQLiteStore) SetCommitmentResourceWait(ctx context.Context, leaseID string, epoch int, waiting bool, detail string) error {
+	return withSQLiteBusyRetry(ctx, func() error { return s.setCommitmentResourceWaitOnce(ctx, leaseID, epoch, waiting, detail) })
+}
+
+func (s *SQLiteStore) setCommitmentResourceWaitOnce(ctx context.Context, leaseID string, epoch int, waiting bool, detail string) error {
+	now := time.Now().UTC()
+	detail = strings.TrimSpace(detail)
+	if len(detail) > 240 {
+		detail = detail[:240]
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	l, err := scanWorkerLease(tx.QueryRowContext(ctx, selectWorkerLeaseSQL+` WHERE lease_id=?`, leaseID))
+	if err != nil {
+		return err
+	}
+	if l.ExecutionEpoch != epoch || l.Status != "active" {
+		return ErrStaleCommitmentEpoch
+	}
+	var res sql.Result
+	eventType := ""
+	if waiting {
+		res, err = tx.ExecContext(ctx, `UPDATE commitments SET wait_reason=?,blocker=?,next_action=?,updated_at=? WHERE id=? AND execution_epoch=? AND status IN ('open','in_progress','waiting') AND wait_reason IN ('none','resource')`, CommitmentWaitResource, detail, "waiting for execution resource", now.Unix(), l.CommitmentID, epoch)
+		eventType = "resource_wait_started"
+	} else {
+		res, err = tx.ExecContext(ctx, `UPDATE commitments SET wait_reason=?,blocker='',next_action=?,updated_at=? WHERE id=? AND execution_epoch=? AND wait_reason=?`, CommitmentWaitNone, "continue execution", now.Unix(), l.CommitmentID, epoch, CommitmentWaitResource)
+		eventType = "resource_wait_cleared"
+	}
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 1 {
+		payload := `{"run_id":` + quoteJSON(l.RunID) + `,"detail":` + quoteJSON(detail) + `}`
+		if err := insertCommitmentEvent(ctx, tx, l.CommitmentID, epoch, eventType, "maclawsrv", payload, now); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+type CommitmentMetricsSnapshot struct {
+	CommitmentsCreatedTotal    int64     `json:"commitments_created_total"`
+	IngressMessageRetriesTotal int64     `json:"ingress_message_retries_total"`
+	OpenCommitments            int64     `json:"open_commitments"`
+	InProgressCommitments      int64     `json:"in_progress_commitments"`
+	WaitingCommitments         int64     `json:"waiting_commitments"`
+	VerifyingCommitments       int64     `json:"verifying_commitments"`
+	CompletedCommitments       int64     `json:"completed_commitments"`
+	ClosedCommitments          int64     `json:"closed_commitments"`
+	EvidencedCompletions       int64     `json:"evidenced_completions"`
+	UnverifiedCompletions      int64     `json:"unverified_completions"`
+	ForgottenOpenCommitments   int64     `json:"forgotten_open_commitments"`
+	PendingWakeups             int64     `json:"pending_wakeups"`
+	PendingNotifications       int64     `json:"pending_notifications"`
+	FailedNotifications        int64     `json:"failed_notifications"`
+	SentNotifications          int64     `json:"sent_notifications"`
+	UnknownExecutionSteps      int64     `json:"unknown_execution_steps"`
+	RequirementsAddedTotal     int64     `json:"requirements_added_total"`
+	RecoveryStartedTotal       int64     `json:"recovery_started_total"`
+	GeneratedAt                time.Time `json:"generated_at"`
+}
+
+func scanCommitmentCount(ctx context.Context, db *sql.DB, query string, args ...any) (int64, error) {
+	var n int64
+	err := db.QueryRowContext(ctx, query, args...).Scan(&n)
+	return n, err
+}
+
+func (s *SQLiteStore) ListCommitmentEvents(ctx context.Context, commitmentID string, limit int) ([]CommitmentEvent, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id,commitment_id,execution_epoch,type,actor,payload_json,created_at FROM commitment_events WHERE commitment_id=? ORDER BY created_at ASC,rowid ASC LIMIT ?`, strings.TrimSpace(commitmentID), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []CommitmentEvent{}
+	for rows.Next() {
+		var ev CommitmentEvent
+		var created int64
+		if err := rows.Scan(&ev.ID, &ev.CommitmentID, &ev.ExecutionEpoch, &ev.Type, &ev.Actor, &ev.Payload, &created); err != nil {
+			return nil, err
+		}
+		ev.CreatedAt = timeOrZero(created)
+		out = append(out, ev)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLiteStore) ListCommitmentsForUser(ctx context.Context, tenantID, userID string, limit int) ([]Commitment, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	rows, err := s.db.QueryContext(ctx, selectCommitmentSQL+` WHERE tenant_id=? AND user_id=? ORDER BY priority DESC,updated_at DESC LIMIT ?`, tenantID, userID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Commitment{}
+	for rows.Next() {
+		c, err := scanCommitment(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLiteStore) CommitmentMetricsSnapshot(ctx context.Context) (CommitmentMetricsSnapshot, error) {
+	now := time.Now().UTC()
+	out := CommitmentMetricsSnapshot{GeneratedAt: now}
+	var err error
+	if out.CommitmentsCreatedTotal, err = scanCommitmentCount(ctx, s.db, `SELECT COUNT(1) FROM commitments`); err != nil {
+		return out, err
+	}
+	_ = s.db.QueryRowContext(ctx, `SELECT metric_value FROM commitment_metric_counters WHERE metric_key='ingress_message_retries_total'`).Scan(&out.IngressMessageRetriesTotal)
+	if out.OpenCommitments, err = scanCommitmentCount(ctx, s.db, `SELECT COUNT(1) FROM commitments WHERE status=?`, CommitmentStatusOpen); err != nil {
+		return out, err
+	}
+	if out.InProgressCommitments, err = scanCommitmentCount(ctx, s.db, `SELECT COUNT(1) FROM commitments WHERE status=?`, CommitmentStatusInProgress); err != nil {
+		return out, err
+	}
+	if out.WaitingCommitments, err = scanCommitmentCount(ctx, s.db, `SELECT COUNT(1) FROM commitments WHERE status=?`, CommitmentStatusWaiting); err != nil {
+		return out, err
+	}
+	if out.VerifyingCommitments, err = scanCommitmentCount(ctx, s.db, `SELECT COUNT(1) FROM commitments WHERE status=?`, CommitmentStatusVerifying); err != nil {
+		return out, err
+	}
+	if out.CompletedCommitments, err = scanCommitmentCount(ctx, s.db, `SELECT COUNT(1) FROM commitments WHERE status=?`, CommitmentStatusCompleted); err != nil {
+		return out, err
+	}
+	if out.ClosedCommitments, err = scanCommitmentCount(ctx, s.db, `SELECT COUNT(1) FROM commitments WHERE status=?`, CommitmentStatusClosed); err != nil {
+		return out, err
+	}
+	if out.ForgottenOpenCommitments, err = scanCommitmentCount(ctx, s.db, `SELECT COUNT(1) FROM commitments c WHERE c.status IN ('open','in_progress','waiting','verifying') AND c.wait_reason NOT IN ('user_input','user_pause','manual_review') AND NOT EXISTS (SELECT 1 FROM worker_leases wl WHERE wl.commitment_id=c.id AND wl.status='active' AND wl.expires_at>?) AND NOT EXISTS (SELECT 1 FROM wakeups w WHERE w.commitment_id=c.id AND w.status IN ('pending','claimed'))`, now.Unix()); err != nil {
+		return out, err
+	}
+	if out.PendingWakeups, err = scanCommitmentCount(ctx, s.db, `SELECT COUNT(1) FROM wakeups WHERE status IN ('pending','claimed')`); err != nil {
+		return out, err
+	}
+	if out.PendingNotifications, err = scanCommitmentCount(ctx, s.db, `SELECT COUNT(1) FROM notification_outbox WHERE status='pending'`); err != nil {
+		return out, err
+	}
+	if out.FailedNotifications, err = scanCommitmentCount(ctx, s.db, `SELECT COUNT(1) FROM notification_outbox WHERE status='failed'`); err != nil {
+		return out, err
+	}
+	if out.SentNotifications, err = scanCommitmentCount(ctx, s.db, `SELECT COUNT(1) FROM notification_outbox WHERE status='sent'`); err != nil {
+		return out, err
+	}
+	if out.UnknownExecutionSteps, err = scanCommitmentCount(ctx, s.db, `SELECT COUNT(1) FROM execution_steps WHERE status='unknown'`); err != nil {
+		return out, err
+	}
+	if out.RequirementsAddedTotal, err = scanCommitmentCount(ctx, s.db, `SELECT COUNT(1) FROM commitment_events WHERE type='requirement_added'`); err != nil {
+		return out, err
+	}
+	if out.RecoveryStartedTotal, err = scanCommitmentCount(ctx, s.db, `SELECT COUNT(1) FROM commitment_events WHERE type='recovery_started'`); err != nil {
+		return out, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT verification_json,unverified_reason FROM commitments WHERE status='completed'`)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var verification, unverified string
+		if err := rows.Scan(&verification, &unverified); err != nil {
+			return out, err
+		}
+		var decoded struct {
+			Evidence string `json:"evidence"`
+		}
+		_ = json.Unmarshal([]byte(verification), &decoded)
+		if strings.TrimSpace(decoded.Evidence) != "" {
+			out.EvidencedCompletions++
+		} else if strings.TrimSpace(unverified) != "" {
+			out.UnverifiedCompletions++
+		}
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLiteStore) ListCommitments(ctx context.Context, limit int) ([]Commitment, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	rows, err := s.db.QueryContext(ctx, selectCommitmentSQL+` ORDER BY priority DESC,updated_at DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Commitment{}
+	for rows.Next() {
+		c, err := scanCommitment(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// CancelCommitment is the idempotent control-plane cancel command. Runtime
+// cancellation is performed by the service layer first; this transaction then
+// prevents any fenced executor that finishes later from reopening the duty.
+func (s *SQLiteStore) CancelCommitment(ctx context.Context, commitmentID, actor, reason string) error {
+	return withSQLiteBusyRetry(ctx, func() error { return s.cancelCommitmentOnce(ctx, commitmentID, actor, reason) })
+}
+
+func (s *SQLiteStore) cancelCommitmentOnce(ctx context.Context, commitmentID, actor, reason string) error {
+	now := time.Now().UTC()
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "cancelled by user"
+	}
+	actor = strings.TrimSpace(actor)
+	if actor == "" {
+		actor = "user"
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var status, closeReason string
+	var epoch int
+	err = tx.QueryRowContext(ctx, `SELECT status,close_reason,execution_epoch FROM commitments WHERE id=?`, commitmentID).Scan(&status, &closeReason, &epoch)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrCommitmentNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if status == CommitmentStatusClosed && closeReason == "cancelled" {
+		return nil
+	}
+	if status == CommitmentStatusCompleted || status == CommitmentStatusClosed {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE worker_leases SET status='cancelled',expires_at=? WHERE commitment_id=? AND status='active'`, now.Unix(), commitmentID); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=?,close_reason=?,blocker=?,active_run_id='',closed_at=?,updated_at=? WHERE id=?`, CommitmentStatusClosed, CommitmentWaitNone, "cancelled", reason, now.Unix(), now.Unix(), commitmentID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return ErrCommitmentNotFound
+	}
+	if err := insertCommitmentEvent(ctx, tx, commitmentID, epoch, "cancelled", actor, `{"reason":`+quoteJSON(reason)+`}`, now); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ReprioritizeCommitment changes scheduling preference without changing the
+// responsibility identity. Terminal commitments are left untouched so a stale
+// queue action cannot rewrite completed history.
+func (s *SQLiteStore) ReprioritizeCommitment(ctx context.Context, commitmentID string, priority int, actor string) error {
+	return withSQLiteBusyRetry(ctx, func() error { return s.reprioritizeCommitmentOnce(ctx, commitmentID, priority, actor) })
+}
+
+func (s *SQLiteStore) reprioritizeCommitmentOnce(ctx context.Context, commitmentID string, priority int, actor string) error {
+	now := time.Now().UTC()
+	actor = strings.TrimSpace(actor)
+	if actor == "" {
+		actor = "user"
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var status string
+	var epoch, oldPriority int
+	err = tx.QueryRowContext(ctx, `SELECT status,priority,execution_epoch FROM commitments WHERE id=?`, commitmentID).Scan(&status, &oldPriority, &epoch)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrCommitmentNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if status == CommitmentStatusCompleted || status == CommitmentStatusClosed {
+		return nil
+	}
+	if oldPriority == priority {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE commitments SET priority=?,updated_at=? WHERE id=?`, priority, now.Unix(), commitmentID); err != nil {
+		return err
+	}
+	payload := `{"old_priority":` + fmt.Sprintf("%d", oldPriority) + `,"priority":` + fmt.Sprintf("%d", priority) + `}`
+	if err := insertCommitmentEvent(ctx, tx, commitmentID, epoch, "reprioritized", actor, payload, now); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// AnswerCommitmentQuestion records that the user supplied the missing input.
+// It clears only question-driven waits; an explicit user pause stays paused
+// until the separate resume command/projects it back to execution.
+func (s *SQLiteStore) AnswerCommitmentQuestion(ctx context.Context, commitmentID, messageID, answer string) error {
+	return withSQLiteBusyRetry(ctx, func() error { return s.answerCommitmentQuestionOnce(ctx, commitmentID, messageID, answer) })
+}
+
+func (s *SQLiteStore) answerCommitmentQuestionOnce(ctx context.Context, commitmentID, messageID, answer string) error {
+	answer = strings.TrimSpace(answer)
+	if answer == "" {
+		return fmt.Errorf("answer is required")
+	}
+	now := time.Now().UTC()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var status, wait, question string
+	var epoch int
+	err = tx.QueryRowContext(ctx, `SELECT status,wait_reason,open_question,execution_epoch FROM commitments WHERE id=?`, commitmentID).Scan(&status, &wait, &question, &epoch)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrCommitmentNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if status == CommitmentStatusWaiting && (wait == CommitmentWaitUserInput || wait == CommitmentWaitManualReview) {
+		if _, err := tx.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=?,open_question='',blocker='',updated_at=? WHERE id=?`, CommitmentStatusInProgress, CommitmentWaitNone, now.Unix(), commitmentID); err != nil {
+			return err
+		}
+	}
+	payload := `{"message_id":` + quoteJSON(messageID) + `,"question":` + quoteJSON(question) + `,"answer":` + quoteJSON(clipCommitmentCriterion(answer, 500)) + `}`
+	if err := insertCommitmentEvent(ctx, tx, commitmentID, epoch, "question_answered", "user", payload, now); err != nil {
 		return err
 	}
 	return tx.Commit()

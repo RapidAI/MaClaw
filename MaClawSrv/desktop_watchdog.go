@@ -1672,6 +1672,9 @@ func desktopTaskOutcomeMetadata(runID string, msg agentservice.Message) map[stri
 		return nil
 	}
 	out := map[string]string{agentservice.TaskOutcomeKey: outcome}
+	if facts := desktopRunVerificationFacts(runID); len(facts) > 0 {
+		out[agentservice.VerificationFactsKey] = agentservice.MarshalVerificationFacts(facts)
+	}
 	n := desktopOutcomeNotice(outcome, why, msg.Content)
 	if outcome != agentservice.TaskOutcomeDone && outcome != "awaiting_user" {
 		// The cause and what the run left behind (a draft, a click on

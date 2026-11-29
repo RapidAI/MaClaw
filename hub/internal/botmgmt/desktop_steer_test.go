@@ -18,14 +18,20 @@ import (
 // message posts and supplements.
 type intakeSrv struct {
 	turnKeySrv
-	mu      sync.Mutex
-	intake  string
-	intakes []string
-	posts   []string
-	supps   []string
-	cancels int
-	pauses  int
-	resumes int
+	mu                sync.Mutex
+	intake            string
+	intakes           []string
+	posts             []string
+	supps             []string
+	cancels           int
+	pauses            int
+	resumes           int
+	commitmentCancels int
+	commitmentPauses  int
+	commitmentResumes int
+	commitmentAnswers []string
+	commitmentStatus  string
+	commitmentWait    string
 }
 
 func (s *intakeSrv) handle(w http.ResponseWriter, r *http.Request) {
@@ -47,6 +53,46 @@ func (s *intakeSrv) handle(w http.ResponseWriter, r *http.Request) {
 		s.supps = append(s.supps, string(raw))
 		s.mu.Unlock()
 		_, _ = w.Write([]byte(`{"accepted":true,"state":"queued"}`))
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/commitments/"):
+		id := strings.TrimPrefix(r.URL.Path, "/api/v1/commitments/")
+		if i := strings.Index(id, "/"); i >= 0 {
+			id = id[:i]
+		}
+		s.mu.Lock()
+		status, wait := s.commitmentStatus, s.commitmentWait
+		s.mu.Unlock()
+		if status == "" {
+			status = "waiting"
+		}
+		if wait == "" {
+			wait = "timer"
+		}
+		_, _ = w.Write([]byte(`{"id":"` + id + `","bot_id":"bot_alice","status":"` + status + `","wait_reason":"` + wait + `"}`))
+	case r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/api/v1/commitments/") && strings.HasSuffix(r.URL.Path, "/answers"):
+		raw, _ := io.ReadAll(r.Body)
+		s.mu.Lock()
+		s.commitmentAnswers = append(s.commitmentAnswers, string(raw))
+		s.mu.Unlock()
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	case r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/api/v1/commitments/") && strings.HasSuffix(r.URL.Path, "/cancel"):
+		s.mu.Lock()
+		s.commitmentCancels++
+		s.mu.Unlock()
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	case r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/api/v1/commitments/") && strings.HasSuffix(r.URL.Path, "/pause"):
+		s.mu.Lock()
+		s.commitmentPauses++
+		s.commitmentStatus = "waiting"
+		s.commitmentWait = "user_pause"
+		s.mu.Unlock()
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	case r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/api/v1/commitments/") && strings.HasSuffix(r.URL.Path, "/resume"):
+		s.mu.Lock()
+		s.commitmentResumes++
+		s.commitmentStatus = "waiting"
+		s.commitmentWait = "timer"
+		s.mu.Unlock()
+		_, _ = w.Write([]byte(`{"ok":true}`))
 	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/cancel"):
 		s.mu.Lock()
 		s.cancels++
@@ -177,6 +223,118 @@ func TestHubStopAndPause(t *testing.T) {
 		t.Fatalf("cancels=%d pauses=%d", fake.cancels, fake.pauses)
 	}
 	fake.mu.Unlock()
+}
+
+func TestHubCommitmentControlWorksWithoutActiveRun(t *testing.T) {
+	fake := &intakeSrv{intake: `{"kind":"pause","commitment_id":"cmt_timer","ack":"已暂停定时任务。","pace":"direct"}`}
+	srv := httptest.NewServer(http.HandlerFunc(fake.handle))
+	defer srv.Close()
+	svc := newTurnKeyService(t, srv)
+	paused, err := svc.AdmitDesktopMessage(context.Background(), "tenant-a", "alice", "bot_alice", "暂停那个定时任务", "execute", "turn-cp")
+	if err != nil || paused.Kind != "pause" || !paused.Settled {
+		t.Fatalf("pause=%+v err=%v", paused, err)
+	}
+	fake.mu.Lock()
+	if fake.commitmentPauses != 1 || fake.pauses != 0 || len(fake.posts) != 0 {
+		t.Fatalf("commitmentPauses=%d runPauses=%d posts=%d", fake.commitmentPauses, fake.pauses, len(fake.posts))
+	}
+	fake.intake = `{"kind":"continue","commitment_id":"cmt_timer","ack":"已恢复定时任务。","pace":"direct"}`
+	fake.mu.Unlock()
+	resumed, err := svc.AdmitDesktopMessage(context.Background(), "tenant-a", "alice", "bot_alice", "恢复那个定时任务", "execute", "turn-cr")
+	if err != nil || resumed.Kind != "continue" || !resumed.Settled {
+		t.Fatalf("resume=%+v err=%v", resumed, err)
+	}
+	fake.mu.Lock()
+	if fake.commitmentResumes != 1 || fake.resumes != 0 || len(fake.posts) != 0 {
+		t.Fatalf("commitmentResumes=%d runResumes=%d posts=%d", fake.commitmentResumes, fake.resumes, len(fake.posts))
+	}
+	fake.intake = `{"kind":"stop","commitment_id":"cmt_timer","ack":"已取消定时任务。","pace":"direct"}`
+	fake.mu.Unlock()
+	stopped, err := svc.AdmitDesktopMessage(context.Background(), "tenant-a", "alice", "bot_alice", "取消那个定时任务", "execute", "turn-cc")
+	if err != nil || stopped.Kind != "stop" || !stopped.Settled {
+		t.Fatalf("stop=%+v err=%v", stopped, err)
+	}
+	fake.mu.Lock()
+	if fake.commitmentCancels != 1 || fake.cancels != 0 || len(fake.posts) != 0 {
+		t.Fatalf("commitmentCancels=%d runCancels=%d posts=%d", fake.commitmentCancels, fake.cancels, len(fake.posts))
+	}
+	fake.mu.Unlock()
+}
+
+func TestHubCommitmentControlFailureDoesNotBecomeNewTask(t *testing.T) {
+	fake := &intakeSrv{intake: `{"kind":"pause","commitment_id":"cmt_timer","ack":"已暂停。","pace":"direct"}`}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/api/v1/commitments/") && strings.HasSuffix(r.URL.Path, "/pause") {
+			http.Error(w, "pause broken", http.StatusInternalServerError)
+			return
+		}
+		fake.handle(w, r)
+	}))
+	defer srv.Close()
+	svc := newTurnKeyService(t, srv)
+	adm, err := svc.AdmitDesktopMessage(context.Background(), "tenant-a", "alice", "bot_alice", "暂停那个定时任务", "execute", "turn-cf")
+	if err == nil {
+		t.Fatalf("failed commitment control unexpectedly succeeded: %+v", adm)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if len(fake.posts) != 0 {
+		t.Fatalf("failed control became a new task: posts=%v", fake.posts)
+	}
+}
+
+func TestHubCommitmentSupplementWithoutRunDoesNotStartNewTask(t *testing.T) {
+	fake := &intakeSrv{intake: `{"kind":"supplement","commitment_id":"cmt_timer","instruction":"改成只统计本月","ack":"已记下，只统计本月。","pace":"direct"}`}
+	srv := httptest.NewServer(http.HandlerFunc(fake.handle))
+	defer srv.Close()
+	svc := newTurnKeyService(t, srv)
+	adm, err := svc.AdmitDesktopMessage(context.Background(), "tenant-a", "alice", "bot_alice", "改成只统计本月", "execute", "turn-cs")
+	if err != nil || adm.Kind != "supplement" || !adm.Settled || adm.RunID != "" {
+		t.Fatalf("supplement=%+v err=%v", adm, err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if len(fake.posts) != 0 || len(fake.supps) != 0 || len(fake.commitmentAnswers) != 0 {
+		t.Fatalf("posts=%v supps=%v answers=%v", fake.posts, fake.supps, fake.commitmentAnswers)
+	}
+}
+
+func TestHubCommitmentUserInputAnswerWithoutRunDoesNotStartNewTask(t *testing.T) {
+	fake := &intakeSrv{
+		intake:         `{"kind":"reply","commitment_id":"cmt_question","ack":"收到，我继续。","told":"收到，我继续。","pace":"direct"}`,
+		commitmentWait: "user_input",
+	}
+	srv := httptest.NewServer(http.HandlerFunc(fake.handle))
+	defer srv.Close()
+	svc := newTurnKeyService(t, srv)
+	adm, err := svc.AdmitDesktopMessage(context.Background(), "tenant-a", "alice", "bot_alice", "发给老王", "execute", "turn-ca")
+	if err != nil || adm.Kind != "reply" || !adm.Settled || adm.RunID != "" {
+		t.Fatalf("answer=%+v err=%v", adm, err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if len(fake.posts) != 0 || len(fake.commitmentAnswers) != 1 || !strings.Contains(fake.commitmentAnswers[0], "发给老王") {
+		t.Fatalf("posts=%v answers=%v", fake.posts, fake.commitmentAnswers)
+	}
+}
+
+func TestHubCommitmentContinueAnswersUserInputWaitBeforeResume(t *testing.T) {
+	fake := &intakeSrv{
+		intake:         `{"kind":"continue","commitment_id":"cmt_question","ack":"继续处理。","pace":"direct"}`,
+		commitmentWait: "user_input",
+	}
+	srv := httptest.NewServer(http.HandlerFunc(fake.handle))
+	defer srv.Close()
+	svc := newTurnKeyService(t, srv)
+	adm, err := svc.AdmitDesktopMessage(context.Background(), "tenant-a", "alice", "bot_alice", "就选第一个方案", "execute", "turn-cc")
+	if err != nil || adm.Kind != "continue" || !adm.Settled || adm.RunID != "" {
+		t.Fatalf("continue=%+v err=%v", adm, err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if len(fake.commitmentAnswers) != 1 || !strings.Contains(fake.commitmentAnswers[0], "就选第一个方案") || fake.commitmentResumes != 0 || len(fake.posts) != 0 {
+		t.Fatalf("answers=%v resumes=%d posts=%v", fake.commitmentAnswers, fake.commitmentResumes, fake.posts)
+	}
 }
 
 func TestHubPauseUnsupportedDoesNotCancel(t *testing.T) {
@@ -357,8 +515,6 @@ func TestHubHeldMessageStartsAfterTheHoldAgesOut(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
-
-
 
 func TestHubQueueDrainsWhenASlotFrees(t *testing.T) {
 	fake := &intakeSrv{}

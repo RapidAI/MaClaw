@@ -30,6 +30,14 @@ func recordAudioAssetMiddleware(app *App, next http.Handler) http.Handler {
 	var assetLogN atomic.Int32
 	return http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
 		if req != nil && req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, "/maclaw-boot/ping") {
+			if req.Header.Get("x-wails-window-name") == fileCompanionWindowName {
+				// The companion shares this asset server but has no main-window
+				// readiness: its html/react pings must not flip App-global flags
+				// or start main-only env/update/cloud-sync work.
+				log.Printf("[boot-ping] err=none window=file-companion %s", req.URL.RawQuery)
+				rw.WriteHeader(http.StatusNoContent)
+				return
+			}
 			log.Printf("[boot-ping] err=none %s", req.URL.RawQuery)
 			stage := strings.ToLower(strings.TrimSpace(req.URL.Query().Get("stage")))
 			if stage == "dom" {

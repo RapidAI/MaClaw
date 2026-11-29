@@ -84,6 +84,56 @@ func (a *App) CancelDesktopBotRun(botID, runID string) error {
 	return a.desktopBotCall(context.Background(), http.MethodPost, path, map[string]string{}, nil, 20*time.Second)
 }
 
+// CancelDesktopBotCommitment cancels a durable commitment that is waiting
+// without an active run. Hub validates bot ownership and forwards the command
+// to MaClawSrv's commitment authority.
+func (a *App) CancelDesktopBotCommitment(botID, commitmentID string) error {
+	return a.postDesktopBotCommitmentCommand(botID, commitmentID, "cancel", map[string]string{})
+}
+
+func (a *App) postDesktopBotCommitmentCommand(botID, commitmentID, action string, body any) error {
+	botID = strings.TrimSpace(botID)
+	commitmentID = strings.TrimSpace(commitmentID)
+	action = strings.Trim(strings.TrimSpace(action), "/")
+	if botID == "" || commitmentID == "" || action == "" {
+		return fmt.Errorf("bot id, commitment id and action are required")
+	}
+	path := "/api/v1/bots/" + url.PathEscape(botID) + "/commitments/" + url.PathEscape(commitmentID) + "/" + action
+	return a.desktopBotCall(context.Background(), http.MethodPost, path, body, nil, 20*time.Second)
+}
+
+// PauseDesktopBotCommitment holds the live execution attempt at the next safe
+// step boundary. MaClawSrv owns the pause semantics; the GUI only forwards the
+// person's command through Hub.
+func (a *App) PauseDesktopBotCommitment(botID, commitmentID string) error {
+	return a.postDesktopBotCommitmentCommand(botID, commitmentID, "pause", map[string]string{})
+}
+
+// ResumeDesktopBotCommitment releases the same paused run. It does not create
+// a replacement execution attempt.
+func (a *App) ResumeDesktopBotCommitment(botID, commitmentID string) error {
+	return a.postDesktopBotCommitmentCommand(botID, commitmentID, "resume", map[string]string{})
+}
+
+// AnswerDesktopBotCommitment answers the durable open question shown on the
+// task row. The answer is committed before any wakeup is fired.
+func (a *App) AnswerDesktopBotCommitment(botID, commitmentID, answer string) error {
+	answer = strings.TrimSpace(answer)
+	if answer == "" {
+		return fmt.Errorf("answer is required")
+	}
+	return a.postDesktopBotCommitmentCommand(botID, commitmentID, "answers", map[string]string{"answer": answer})
+}
+
+// ReprioritizeDesktopBotCommitment records the person's manual priority for
+// queued or waiting work. Positive is more urgent, negative less urgent.
+func (a *App) ReprioritizeDesktopBotCommitment(botID, commitmentID string, priority int) error {
+	if priority < -100 || priority > 100 {
+		return fmt.Errorf("priority must be between -100 and 100")
+	}
+	return a.postDesktopBotCommitmentCommand(botID, commitmentID, "reprioritize", map[string]any{"priority": priority})
+}
+
 // PullDesktopBotDeliveries pushes finished runs the GUI missed while it was
 // offline. A run this process is still waiting on is left for that wait, which
 // acks it when the reply is shown. Each pushed run is acked so the next pull
@@ -215,7 +265,7 @@ type desktopBotDelivery struct {
 	// Continuation is Hub's mark that Task holds control text (a hand-back
 	// or resume instruction), not the person's request.
 	Continuation bool `json:"continuation"`
-	Reply  struct {
+	Reply        struct {
 		Text               string            `json:"text"`
 		SendToUser         string            `json:"send_to_user"`
 		NovncURL           string            `json:"novnc_url"`
@@ -336,6 +386,19 @@ type DesktopBotActiveRun struct {
 	// a step boundary; older Hubs never send it.
 	Paused         bool   `json:"paused,omitempty"`
 	PauseExpiresAt string `json:"pause_expires_at,omitempty"`
+
+	// Commitment fields are Hub's read-only projection of MaClawSrv's durable
+	// task state. The GUI may render them, but it does not become the owner of
+	// task state or recovery semantics.
+	CommitmentID              string `json:"commitment_id,omitempty"`
+	CommitmentStatus          string `json:"commitment_status,omitempty"`
+	CommitmentWaitReason      string `json:"commitment_wait_reason,omitempty"`
+	CommitmentExecutionHealth string `json:"commitment_execution_health,omitempty"`
+	CommitmentPriority        int    `json:"commitment_priority,omitempty"`
+	CommitmentProgressSummary string `json:"commitment_progress_summary,omitempty"`
+	CommitmentNextAction      string `json:"commitment_next_action,omitempty"`
+	CommitmentOpenQuestion    string `json:"commitment_open_question,omitempty"`
+	CommitmentBlocker         string `json:"commitment_blocker,omitempty"`
 }
 
 // ListDesktopBotActiveRuns reads this bot's ongoing runs from Hub.

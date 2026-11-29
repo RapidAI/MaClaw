@@ -7,6 +7,7 @@ import (
 	"log"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/agentservice"
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
@@ -16,6 +17,141 @@ import (
 // runDesktopBotSchedule starts the bot turn for one due desktop-bot row.
 // Tests replace it. Production calls SendMessage on that bot's instance.
 var runDesktopBotSchedule = runDesktopBotScheduledTask
+
+// desktopScheduleService is the commitment control plane used to project a
+// recurring timer as one durable responsibility. Tests that exercise only the
+// scheduler leave it nil; production binds it in initScheduler.
+var desktopScheduleService *agentservice.Service
+
+func scheduleCommitmentInputForTask(task scheduler.ScheduledTask) agentservice.ScheduleCommitmentProjectionInput {
+	tenant := strings.TrimSpace(task.OwnerTenantID)
+	if tenant == "" {
+		tenant = "system"
+	}
+	owner := strings.TrimSpace(task.OwnerUserID)
+	if owner == "" {
+		owner = strings.TrimSpace(task.DesktopBotOwner)
+	}
+	return agentservice.ScheduleCommitmentProjectionInput{
+		TaskID:     task.ID,
+		TenantID:   tenant,
+		UserID:     owner,
+		BotID:      strings.TrimSpace(task.DesktopBotID),
+		Title:      strings.TrimSpace(task.Name),
+		Request:    strings.TrimSpace(task.Action),
+		NextAction: "waiting for timer " + strings.TrimSpace(task.Name),
+		NextWakeAt: func() time.Time {
+			if task.NextRunAt != nil {
+				return task.NextRunAt.UTC()
+			}
+			return time.Time{}
+		}(),
+		Paused: task.Status == "paused",
+	}
+}
+
+func syncDesktopScheduleCommitmentTask(svc *agentservice.Service, task scheduler.ScheduledTask) {
+	if svc == nil || strings.TrimSpace(task.ID) == "" || strings.TrimSpace(task.DesktopBotID) == "" {
+		return
+	}
+	if strings.HasPrefix(strings.TrimSpace(task.Name), desktopLongJobTaskPrefix) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if _, err := svc.EnsureScheduleCommitment(ctx, scheduleCommitmentInputForTask(task)); err != nil {
+		log.Printf("[desktop-schedule] commitment projection task=%s failed: %v", task.ID, err)
+	}
+}
+
+func syncDesktopScheduleCommitments(svc *agentservice.Service, mgr *scheduler.Manager) {
+	if svc == nil || mgr == nil {
+		return
+	}
+	for _, task := range mgr.List() {
+		syncDesktopScheduleCommitmentTask(svc, task)
+		if strings.TrimSpace(task.DesktopBotID) == "" || strings.HasPrefix(strings.TrimSpace(task.Name), desktopLongJobTaskPrefix) {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		c, err := svc.GetCommitment(ctx, agentservice.ScheduleCommitmentID(task.ID))
+		cancel()
+		if err != nil {
+			continue
+		}
+		// Cancellation of the commitment is authoritative. If the best-effort
+		// control mirror failed, the next projection reconcile removes the clock row
+		// instead of resurrecting a duty the user explicitly closed.
+		if c.Status == agentservice.CommitmentStatusClosed {
+			if err := mgr.ForceDelete(task.ID); err != nil && !strings.Contains(err.Error(), "not found") {
+				log.Printf("[desktop-schedule] remove closed commitment timer task=%s failed: %v", task.ID, err)
+			}
+			continue
+		}
+		// A paused active occurrence is still owned by its scheduler running lease,
+		// so pausing the row there would cancel the very run the user asked to hold.
+		// Once no occurrence is running, the clock row itself must not fire.
+		if c.Status == agentservice.CommitmentStatusWaiting && c.WaitReason == agentservice.CommitmentWaitUserPause && task.Status == "active" && !mgr.Running(task.ID) {
+			if err := mgr.Pause(task.ID); err != nil && !strings.Contains(err.Error(), "not found") {
+				log.Printf("[desktop-schedule] pause timer task=%s failed: %v", task.ID, err)
+			}
+		}
+	}
+}
+
+func closeDesktopScheduleCommitments(taskIDs []string) {
+	svc := desktopScheduleService
+	if svc == nil {
+		return
+	}
+	for _, id := range taskIDs {
+		commitmentID := agentservice.ScheduleCommitmentID(id)
+		if commitmentID == "" {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		if err := svc.CloseScheduleCommitment(ctx, commitmentID, "schedule cancelled"); err != nil {
+			log.Printf("[desktop-schedule] close commitment=%s failed: %v", commitmentID, err)
+		}
+		cancel()
+	}
+}
+
+func desktopScheduleCommitmentControl(mgr *scheduler.Manager) func(context.Context, agentservice.Commitment, string) error {
+	return func(ctx context.Context, c agentservice.Commitment, action string) error {
+		if mgr == nil {
+			return nil
+		}
+		taskID := agentservice.ScheduleTaskIDFromCommitmentID(c.ID)
+		if taskID == "" {
+			return nil
+		}
+		notFound := func(err error) bool { return err != nil && strings.Contains(err.Error(), "not found") }
+		switch action {
+		case "pause":
+			// While an occurrence is running, its running-task lease already blocks
+			// the next firing. Pausing the manager row would cancel that held turn.
+			if mgr.Running(taskID) {
+				return nil
+			}
+			if err := mgr.Pause(taskID); err != nil && !notFound(err) {
+				return err
+			}
+		case "resume":
+			if err := mgr.Resume(taskID); err != nil && !notFound(err) {
+				return err
+			}
+			if task := mgr.Get(taskID); task != nil {
+				syncDesktopScheduleCommitmentTask(desktopScheduleService, *task)
+			}
+		case "cancel":
+			if err := mgr.ForceDelete(taskID); err != nil && !notFound(err) {
+				return err
+			}
+		}
+		return nil
+	}
+}
 
 // persistDesktopBotSchedule writes the Intake decision onto the host clock.
 // The desktop does not copy that row into its own scheduled-task list.
@@ -130,6 +266,9 @@ func armDesktopBotSchedule(mgr *scheduler.Manager, p agentservice.Principal, ins
 		if err := mgr.Update(matchedID, fields); err != nil {
 			return err
 		}
+		if task := mgr.Get(matchedID); task != nil {
+			syncDesktopScheduleCommitmentTask(desktopScheduleService, *task)
+		}
 		log.Printf("[desktop-schedule] update id=%s bot=%s interval=%d hour=%d minute=%d", matchedID, botID, interval, hour, minute)
 		return nil
 	}
@@ -164,6 +303,9 @@ func armDesktopBotSchedule(mgr *scheduler.Manager, p agentservice.Principal, ins
 	})
 	if err != nil {
 		return err
+	}
+	if task := mgr.Get(id); task != nil {
+		syncDesktopScheduleCommitmentTask(desktopScheduleService, *task)
 	}
 	log.Printf("[desktop-schedule] create id=%s bot=%s interval=%d hour=%d minute=%d", id, botID, interval, hour, minute)
 	return nil
@@ -264,6 +406,7 @@ func dropDesktopBotScheduleDelivery(mgr *scheduler.Manager) {
 func cancelDesktopBotSchedules(mgr *scheduler.Manager, instanceID, botID, name string) (removed, runningLeft int) {
 	name = strings.TrimSpace(name)
 	var idle []string
+	var removedIDs []string
 	for _, task := range mgr.List() {
 		if task.InstanceID != instanceID || task.DesktopBotID != botID {
 			continue
@@ -280,8 +423,10 @@ func cancelDesktopBotSchedules(mgr *scheduler.Manager, instanceID, botID, name s
 	for _, id := range idle {
 		if err := mgr.ForceDelete(id); err == nil {
 			removed++
+			removedIDs = append(removedIDs, id)
 		}
 	}
+	closeDesktopScheduleCommitments(removedIDs)
 	return removed, runningLeft
 }
 
@@ -619,9 +764,17 @@ func clipScheduleName(action string) string {
 	return string(r)
 }
 
+func desktopScheduleCommitmentEffectiveAction(action string, c agentservice.Commitment) string {
+	if spec := strings.TrimSpace(c.CurrentSpec); spec != "" {
+		return spec
+	}
+	return strings.TrimSpace(action)
+}
+
 // runDesktopBotScheduledTask is one due desktop-bot row: the same SendMessage
 // path a person uses, on that bot's instance, with the quiet schedule prompt.
 // It does not open the desktop. The first tool that needs a machine does.
+
 func runDesktopBotScheduledTask(ctx context.Context, svc *agentservice.Service, task *scheduler.ScheduledTask) (string, error) {
 	if svc == nil {
 		return "", fmt.Errorf("scheduler service is unavailable")
@@ -633,6 +786,26 @@ func runDesktopBotScheduledTask(ctx context.Context, svc *agentservice.Service, 
 	if instanceID == "" {
 		return "", fmt.Errorf("desktop bot schedule has no instance")
 	}
+	effectiveAction := strings.TrimSpace(task.Action)
+	if commitmentID := agentservice.ScheduleCommitmentID(task.ID); commitmentID != "" {
+		checkCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		c, commitmentErr := svc.GetCommitment(checkCtx, commitmentID)
+		cancel()
+		if commitmentErr == nil {
+			if c.Status == agentservice.CommitmentStatusClosed {
+				return "", fmt.Errorf("schedule commitment is closed")
+			}
+			if c.Status == agentservice.CommitmentStatusWaiting && c.WaitReason == agentservice.CommitmentWaitUserPause {
+				return "", fmt.Errorf("schedule commitment paused by user")
+			}
+			// Supplements targeted at a waiting timer are durable commitment
+			// requirements. The scheduler row remains the clock, not a frozen copy
+			// of the requirement, so each occurrence uses the current spec.
+			effectiveAction = desktopScheduleCommitmentEffectiveAction(effectiveAction, c)
+		}
+	}
+	effectiveTask := *task
+	effectiveTask.Action = effectiveAction
 	principal := agentservice.Principal{
 		TenantID: strings.TrimSpace(task.OwnerTenantID),
 		UserID:   strings.TrimSpace(task.OwnerUserID),
@@ -640,7 +813,7 @@ func runDesktopBotScheduledTask(ctx context.Context, svc *agentservice.Service, 
 	if principal.TenantID == "" {
 		principal.TenantID = "system"
 	}
-	in := desktopBotScheduleMessageMode(task, scheduleTurnHasNoDesktop(ctx, svc, principal, instanceID))
+	in := desktopBotScheduleMessageMode(&effectiveTask, scheduleTurnHasNoDesktop(ctx, svc, principal, instanceID))
 	_, _, msg, err := svc.SendMessage(ctx, principal, instanceID, in)
 	if err != nil {
 		return "", scheduler.AnnotateRunErrWithContext(ctx, fmt.Errorf("post scheduled bot message: %w", err))

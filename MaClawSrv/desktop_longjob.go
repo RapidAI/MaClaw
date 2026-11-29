@@ -56,6 +56,8 @@ var desktopLongJobNow = time.Now
 // desktopLongJobTalk starts a short bot turn that can send_to_user. Tests replace it.
 var desktopLongJobTalk = desktopLongJobTalkDefault
 
+var errDesktopLongJobCommitmentPaused = errors.New("commitment paused by user")
+
 // desktopLongJobExec, when set, runs a short bash command in the job's desktop.
 // Tests replace it. The default goes through operateDesktopBody with an
 // internal flag so the start/poll scripts are not themselves handed off.
@@ -1167,6 +1169,12 @@ func desktopLongJobWatchTick(ctx context.Context, jobID string) (string, error) 
 		return "", nil
 	}
 	if err := desktopLongJobTalk(ctx, j, dec); err != nil {
+		if errors.Is(err, errDesktopLongJobCommitmentPaused) {
+			// Polling may update the factual job state, but a user pause suppresses
+			// both notification and continuation. Leave ReportedStatus unchanged so
+			// the same decision is still pending when the user resumes.
+			return desktopLongJobView(j), nil
+		}
 		if errors.Is(err, ErrLongJobOwnerGone) {
 			// The bot or assignment is gone. The watch must not fire again.
 			desktopLongJobAbandon(j, "orphaned: owner gone")
@@ -1221,6 +1229,9 @@ func desktopLongJobTalkDefault(ctx context.Context, j *desktopLongJob, dec deskt
 	if j == nil || strings.TrimSpace(j.InstanceID) == "" {
 		return nil
 	}
+	if svc := desktopLongJobService; svc != nil && svc.CommitmentUserPausedForRun(j.SourceRun) {
+		return errDesktopLongJobCommitmentPaused
+	}
 	if dec == longJobCheck {
 		_, err := desktopLongJobResumeAs(ctx, j, longJobCheck)
 		return err
@@ -1273,6 +1284,9 @@ func desktopLongJobSay(ctx context.Context, j *desktopLongJob, text string) erro
 func desktopLongJobSayKind(ctx context.Context, j *desktopLongJob, text, kind string) error {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if svc := desktopLongJobService; svc != nil && svc.CommitmentUserPausedForRun(j.SourceRun) {
+		return errDesktopLongJobCommitmentPaused
 	}
 	body := map[string]any{
 		"tenant_id":   j.TenantID,
@@ -1383,9 +1397,21 @@ func desktopLongJobResume(ctx context.Context, j *desktopLongJob) error {
 	return err
 }
 
+func desktopLongJobPromptWithCommitmentSpec(prompt string, c agentservice.Commitment) string {
+	spec := strings.TrimSpace(c.CurrentSpec)
+	if spec == "" || spec == strings.TrimSpace(c.OriginalRequest) {
+		return prompt
+	}
+	return prompt + `
+
+这个责任当前的要求（包含用户后续补充，必须纳入本轮判断）：
+` + spec
+}
+
 // desktopLongJobResumeAs reports whether a follow-up turn was actually
 // scheduled. A run that is already going does not drop the follow-up: it
 // waits for that run to end. The bool is false when nothing was scheduled.
+
 func desktopLongJobResumeAs(ctx context.Context, j *desktopLongJob, dec desktopLongJobDecision) (bool, error) {
 	svc := desktopLongJobService
 	if j.PrincipalUser == "" {
@@ -1417,7 +1443,17 @@ func desktopLongJobResumeAs(ctx context.Context, j *desktopLongJob, dec desktopL
 			return true, nil
 		}
 	}
-	in := agentservice.SendMessageInput{Content: desktopLongJobWatchPrompt(j, dec), SessionID: j.SessionID, Metadata: map[string]string{"long_job_id": j.ID, "long_job_watch": string(dec), "source_run_id": j.SourceRun}}
+	if svc.CommitmentUserPausedForRun(j.SourceRun) {
+		return false, errDesktopLongJobCommitmentPaused
+	}
+	prompt := desktopLongJobWatchPrompt(j, dec)
+	if c, err := svc.GetCommitmentForRun(ctx, j.SourceRun); err == nil {
+		// A supplement can arrive while the only work in flight is the external
+		// job. There is no live run queue then, so the durable commitment spec is
+		// the only place those words exist; carry it into the continuation.
+		prompt = desktopLongJobPromptWithCommitmentSpec(prompt, c)
+	}
+	in := agentservice.SendMessageInput{Content: prompt, SessionID: j.SessionID, Metadata: map[string]string{"long_job_id": j.ID, "long_job_watch": string(dec), "source_run_id": j.SourceRun}}
 	// The turn gets its own file slot, so action=deliver works here too; the
 	// follower says the files with the turn's reply (desktop_longjob_files.go).
 	files := &desktopWatchFiles{}

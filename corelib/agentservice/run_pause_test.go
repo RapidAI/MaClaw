@@ -135,3 +135,29 @@ func TestSupplementHookCallsHold(t *testing.T) {
 		t.Fatal("hook did not hold at boundary")
 	}
 }
+
+func TestCommitmentUserPauseCanBeIndefinite(t *testing.T) {
+	svc, p, inst, run, done := livePausableRun(t)
+	defer done()
+	st, err := svc.PauseRun(context.Background(), p, inst.ID, run.ID, CommitmentWaitUserPause, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.Paused || st.TimeoutSec != 0 || st.ExpiresAt != nil || st.OnTimeout != "hold" {
+		t.Fatalf("indefinite pause state=%+v", st)
+	}
+	held := heldIn(svc, run.ID)
+	select {
+	case <-held:
+		t.Fatal("indefinite user pause timed out or passed the boundary")
+	case <-time.After(150 * time.Millisecond):
+	}
+	if _, err := svc.ResumeRun(context.Background(), p, inst.ID, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-held:
+	case <-time.After(time.Second):
+		t.Fatal("resume did not release indefinite user pause")
+	}
+}

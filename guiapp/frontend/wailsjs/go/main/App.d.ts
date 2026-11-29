@@ -933,6 +933,7 @@ export type RepoWikiStatus = {
     pages: RepoWikiPage[];
     updated_at?: string;
     error?: string;
+    revision?: number;
 };
 
 export function GetRepoWiki(arg1:string):Promise<RepoWikiStatus>;
@@ -2656,6 +2657,16 @@ export function QueryDesktopBotTaskStatus(arg1:string,arg2:string,arg3:string):P
 
 export function CancelDesktopBotRun(arg1:string,arg2:string):Promise<void>;
 
+export function CancelDesktopBotCommitment(arg1:string,arg2:string):Promise<void>;
+
+export function PauseDesktopBotCommitment(arg1:string,arg2:string):Promise<void>;
+
+export function ResumeDesktopBotCommitment(arg1:string,arg2:string):Promise<void>;
+
+export function AnswerDesktopBotCommitment(arg1:string,arg2:string,arg3:string):Promise<void>;
+
+export function ReprioritizeDesktopBotCommitment(arg1:string,arg2:string,arg3:number):Promise<void>;
+
 export function ArmDesktopBotAdmitCancel(arg1:string):Promise<void>;
 
 export function PullDesktopBotDeliveries():Promise<void>;
@@ -2670,7 +2681,7 @@ export function ListDesktopBotSchedules(arg1:string):Promise<Array<{id:string,na
 
 export function ListDesktopBotTasks(arg1:string):Promise<Array<{run_id:string,bot_id:string,status:string,task:string}>>;
 
-export function ListDesktopBotActiveRuns(arg1:string):Promise<Array<{run_id:string,bot_id:string,source:string,status:string,task:string,step:string,next_step:string,phase:string,waiting_for_user:boolean,stale:boolean,started_at:string}>>;
+export function ListDesktopBotActiveRuns(arg1:string):Promise<Array<{run_id:string,bot_id:string,source:string,status:string,task:string,step:string,next_step:string,phase:string,waiting_for_user:boolean,stale:boolean,started_at:string,paused?:boolean,pause_expires_at?:string,commitment_id?:string,commitment_status?:string,commitment_wait_reason?:string,commitment_execution_health?:string,commitment_priority?:number,commitment_progress_summary?:string,commitment_next_action?:string,commitment_open_question?:string,commitment_blocker?:string}>>;
 
 export function DeleteDesktopBotSchedule(arg1:string,arg2:string):Promise<void>;
 

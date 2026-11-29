@@ -1069,14 +1069,48 @@ func TestTimeoutAsksTheOpenGap(t *testing.T) {
 func TestBotIntakeNormalizeKeepsStableCommitmentTarget(t *testing.T) {
 	commitment := Commitment{ID: "commitment_target", ActiveRunID: "run_target", Status: CommitmentStatusInProgress}
 	in := BotIntake{Kind: "supplement", RunID: "0", CommitmentID: commitment.ID, Instruction: "更新后的完整要求", Ack: "我补进去"}
-	out := normalizeBotIntake(in, "只要前五条", nil, []Commitment{commitment}, map[string]string{})
+	running := []BotIntakeRun{{RunID: "run_target"}}
+	out := normalizeBotIntake(in, "只要前五条", running, []Commitment{commitment}, map[string]string{})
 	if out.Kind != "supplement" || out.RunID != "run_target" || out.CommitmentID != commitment.ID {
 		t.Fatalf("normalized=%#v", out)
 	}
 
 	in.CommitmentID = "commitment_invented"
-	out = normalizeBotIntake(in, "只要前五条", nil, []Commitment{commitment}, map[string]string{})
+	out = normalizeBotIntake(in, "只要前五条", running, []Commitment{commitment}, map[string]string{})
 	if out.CommitmentID != "" {
 		t.Fatalf("invented commitment survived: %#v", out)
+	}
+}
+
+func TestBotIntakeNormalizeDoesNotSteerTerminalOrUnrelatedRunForCommitment(t *testing.T) {
+	commitment := Commitment{ID: "commitment_timer", Status: CommitmentStatusWaiting, WaitReason: CommitmentWaitTimer}
+	running := []BotIntakeRun{{RunID: "run_other"}}
+	out := normalizeBotIntake(BotIntake{Kind: "supplement", CommitmentID: commitment.ID, Instruction: "补充"}, "补充", running, []Commitment{commitment}, map[string]string{commitment.ID: "run_terminal"})
+	if out.Kind != "supplement" || out.CommitmentID != commitment.ID || out.RunID != "" {
+		t.Fatalf("terminal commitment run must not become a live steering target: %#v", out)
+	}
+	out = normalizeBotIntake(BotIntake{Kind: "pause", RunID: "1", CommitmentID: commitment.ID}, "暂停定时", running, []Commitment{commitment}, map[string]string{})
+	if out.Kind != "pause" || out.RunID != "" {
+		t.Fatalf("explicit commitment target must not borrow the sole unrelated run: %#v", out)
+	}
+	active := Commitment{ID: "commitment_active", ActiveRunID: "run_target", Status: CommitmentStatusInProgress}
+	running = append(running, BotIntakeRun{RunID: "run_target"})
+	out = normalizeBotIntake(BotIntake{Kind: "supplement", RunID: "1", CommitmentID: active.ID, Instruction: "补充"}, "补充", running, []Commitment{active}, map[string]string{})
+	if out.RunID != "run_target" {
+		t.Fatalf("commitment active run must dominate the numeric hint: %#v", out)
+	}
+}
+
+func TestBotIntakeNormalizeKeepsCommitmentControlWithoutRun(t *testing.T) {
+	commitment := Commitment{ID: "commitment_timer", Status: CommitmentStatusWaiting, WaitReason: CommitmentWaitTimer}
+	for _, kind := range []string{"pause", "continue", "stop"} {
+		out := normalizeBotIntake(BotIntake{Kind: kind, CommitmentID: commitment.ID, Ack: "好"}, kind+" timer", nil, []Commitment{commitment}, map[string]string{})
+		if out.Kind != kind || out.CommitmentID != commitment.ID {
+			t.Fatalf("%s normalized=%#v", kind, out)
+		}
+	}
+	out := normalizeBotIntake(BotIntake{Kind: "supplement", CommitmentID: commitment.ID, Instruction: "补充"}, "补充", nil, []Commitment{commitment}, map[string]string{})
+	if out.Kind != "supplement" || out.CommitmentID != commitment.ID {
+		t.Fatalf("supplement without a live run must remain attached to its commitment: %#v", out)
 	}
 }

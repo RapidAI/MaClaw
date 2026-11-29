@@ -2,6 +2,8 @@ package agentservice
 
 import (
 	"context"
+	"fmt"
+	"log"
 	"strconv"
 	"strings"
 	"time"
@@ -37,12 +39,13 @@ const (
 // It is deliberately NOT a new task: it has no tools, no history of its own,
 // and no identity of its own. It exists only to steer the run it names.
 type RunSupplement struct {
-	ID        string     `json:"id"`
-	RunID     string     `json:"run_id"`
-	Content   string     `json:"content"`
-	State     string     `json:"state"`
-	CreatedAt time.Time  `json:"created_at"`
-	AppliedAt *time.Time `json:"applied_at,omitempty"`
+	ID            string     `json:"id"`
+	RunID         string     `json:"run_id"`
+	Content       string     `json:"content"`
+	State         string     `json:"state"`
+	CreatedAt     time.Time  `json:"created_at"`
+	AppliedAt     *time.Time `json:"applied_at,omitempty"`
+	RequirementID string     `json:"-"`
 }
 
 // RunSupplementReceipt is what the caller shows the person. State is one of
@@ -255,6 +258,22 @@ func (s *Service) AppendRunSupplement(ctx context.Context, p Principal, instance
 	if run.Status != RunStatusRunning {
 		return nil, ErrRunNotRunning
 	}
+	// The live queue is process-local delivery. Write the requirement to the
+	// owning commitment before acknowledging the supplement, so a crash cannot
+	// make the user's addition vanish merely because this executor died first.
+	// The requirement id is derived from the user's words: the same supplement
+	// mirrored through intake and live delivery is one requirement, not two.
+	commitmentMirrored := false
+	if db, ok := s.store.(*SQLiteStore); ok && db != nil {
+		commitment, err := s.ensureCommitmentForActiveRun(ctx, p, instanceID, run)
+		if err != nil {
+			return nil, fmt.Errorf("locate supplement commitment: %w", err)
+		}
+		if err := db.AppendCommitmentRequirement(ctx, commitment.ID, commitmentRequirementIDForContent(content), content, "safe_point"); err != nil {
+			return nil, fmt.Errorf("persist supplement requirement: %w", err)
+		}
+		commitmentMirrored = true
+	}
 	now := s.now()
 	s.runMu.Lock()
 	var item *RunSupplement
@@ -263,19 +282,16 @@ func (s *Service) AppendRunSupplement(ctx context.Context, p Principal, instance
 		s.supplements = newRunSupplements()
 	}
 	item, ok = s.supplements.append(run.ID, content, now)
+	if item != nil {
+		item.RequirementID = commitmentRequirementIDForContent(content)
+	}
 	s.runMu.Unlock()
 	if !ok {
-		return &RunSupplementReceipt{Accepted: false, State: runSupplementStateQueued, Detail: "too many pending supplements", RunID: run.ID}, nil
-	}
-	// The live queue is process-local delivery. Mirror the accepted requirement
-	// onto the owning commitment before acknowledging it, so a crash cannot make
-	// the user's addition vanish merely because this executor died first.
-	if db, ok := s.store.(*SQLiteStore); ok && db != nil {
-		if commitment, err := db.CommitmentForRun(ctx, run.ID); err == nil {
-			if err := db.AppendCommitmentRequirement(ctx, commitment.ID, item.ID, item.Content, "safe_point"); err != nil {
-				botlog.Write(runID, "srv.supplement_commitment_write_failed", nil, "run", run.ID, "supplement", item.ID, "error", err.Error())
-			}
+		detail := "too many pending supplements"
+		if commitmentMirrored {
+			detail = "requirement recorded for the commitment, but the live supplement queue is full"
 		}
+		return &RunSupplementReceipt{Accepted: false, State: runSupplementStateQueued, Detail: detail, RunID: run.ID}, nil
 	}
 	_ = s.recordAudit(auditRecord{TenantID: p.TenantID, UserID: p.UserID, Action: "run.supplement_queued", ResourceType: "run", ResourceID: run.ID, ActorType: "user", ActorTenantID: p.TenantID, ActorUserID: p.UserID, Metadata: map[string]string{"instance_id": instanceID, "session_id": run.SessionID, "supplement_id": item.ID}})
 	botlog.Write(runID, "srv.supplement_queued", nil,
@@ -345,6 +361,43 @@ func (s *Service) takePendingRunSupplements(runID string) []*RunSupplement {
 	return s.supplements.takeQueued(runID, s.now())
 }
 
+// recordRunSupplementRequirementOutcome writes the durable control-plane
+// evidence for supplement delivery. "applied" means the words were injected
+// into the model conversation at a loop safe point; it is not overstated as
+// proof that every side effect the user imagined has already happened.
+// "missed" means the executor ended before such a safe point. Payloads carry
+// ids only; the requirement text already lives once in the commitment spec.
+func (s *Service) recordRunSupplementRequirementOutcome(runID string, items []*RunSupplement, typ string, iteration int) {
+	if s == nil || len(items) == 0 || strings.TrimSpace(runID) == "" {
+		return
+	}
+	db, ok := s.store.(*SQLiteStore)
+	if !ok || db == nil {
+		return
+	}
+	c, err := db.CommitmentForRun(context.Background(), runID)
+	if err != nil {
+		return
+	}
+	for _, item := range items {
+		if item == nil {
+			continue
+		}
+		requirementID := strings.TrimSpace(item.RequirementID)
+		if requirementID == "" {
+			requirementID = commitmentRequirementIDForContent(item.Content)
+		}
+		payload := `{"requirement_id":` + quoteJSON(requirementID) + `,"supplement_id":` + quoteJSON(item.ID) + `,"run_id":` + quoteJSON(runID)
+		if iteration > 0 {
+			payload += `,"iteration":` + strconv.Itoa(iteration)
+		}
+		payload += `}`
+		if err := db.AppendCommitmentEvent(context.Background(), c.ID, typ, "maclawsrv", payload); err != nil {
+			log.Printf("[commitment] supplement %s commitment=%s run=%s supplement=%s failed: %v", typ, c.ID, runID, item.ID, err)
+		}
+	}
+}
+
 // reapRunSupplements retires one run's queue. It runs on every terminal path,
 // not just success: a cancelled or panicked run must not leave the person's
 // input unreported either.
@@ -365,4 +418,5 @@ func (s *Service) reapRunSupplements(runID string) {
 			"supplement", item.ID,
 		)
 	}
+	s.recordRunSupplementRequirementOutcome(runID, missed, "requirement_missed", 0)
 }

@@ -673,6 +673,113 @@ func PostBotRunCancelHandler(svc *botmgmt.Service, identity botAuthenticator) ht
 	}
 }
 
+// PostBotCommitmentCancelHandler POST /api/v1/bots/{id}/commitments/{commitmentID}/cancel
+// Cancels a durable commitment that may no longer have an active run. Hub only
+// validates and forwards the command; MaClawSrv remains the commitment writer.
+func PostBotCommitmentCancelHandler(svc *botmgmt.Service, identity botAuthenticator) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		principal, ok := botMachine(w, r, identity)
+		if !ok || svc == nil {
+			if ok {
+				writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "bot settings store is unavailable")
+			}
+			return
+		}
+		botID := strings.TrimSpace(r.PathValue("id"))
+		commitmentID := strings.TrimSpace(r.PathValue("commitmentID"))
+		if err := svc.CancelDesktopCommitment(r.Context(), principal.TenantID, principal.UserID, botID, commitmentID); err != nil {
+			writeBotUserError(w, r, principal, err, "")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"status": "cancelled", "commitment_id": commitmentID})
+	}
+}
+
+func commitmentCommandPrincipal(w http.ResponseWriter, r *http.Request, svc *botmgmt.Service, identity botAuthenticator) (*auth.MachinePrincipal, string, string, bool) {
+	principal, ok := botMachine(w, r, identity)
+	if !ok || svc == nil {
+		if ok {
+			writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "bot settings store is unavailable")
+		}
+		return nil, "", "", false
+	}
+	return principal, strings.TrimSpace(r.PathValue("id")), strings.TrimSpace(r.PathValue("commitmentID")), true
+}
+
+// PostBotCommitmentPauseHandler POST /api/v1/bots/{id}/commitments/{commitmentID}/pause
+func PostBotCommitmentPauseHandler(svc *botmgmt.Service, identity botAuthenticator) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		principal, botID, commitmentID, ok := commitmentCommandPrincipal(w, r, svc, identity)
+		if !ok {
+			return
+		}
+		if err := svc.PauseDesktopCommitment(r.Context(), principal.TenantID, principal.UserID, botID, commitmentID); err != nil {
+			writeBotUserError(w, r, principal, err, "")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"status": "paused", "commitment_id": commitmentID})
+	}
+}
+
+// PostBotCommitmentResumeHandler POST /api/v1/bots/{id}/commitments/{commitmentID}/resume
+func PostBotCommitmentResumeHandler(svc *botmgmt.Service, identity botAuthenticator) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		principal, botID, commitmentID, ok := commitmentCommandPrincipal(w, r, svc, identity)
+		if !ok {
+			return
+		}
+		if err := svc.ResumeDesktopCommitment(r.Context(), principal.TenantID, principal.UserID, botID, commitmentID); err != nil {
+			writeBotUserError(w, r, principal, err, "")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"status": "resumed", "commitment_id": commitmentID})
+	}
+}
+
+// PostBotCommitmentReprioritizeHandler POST /api/v1/bots/{id}/commitments/{commitmentID}/reprioritize
+func PostBotCommitmentReprioritizeHandler(svc *botmgmt.Service, identity botAuthenticator) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		principal, botID, commitmentID, ok := commitmentCommandPrincipal(w, r, svc, identity)
+		if !ok {
+			return
+		}
+		var in struct {
+			Priority int `json:"priority"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, botSupplementBodyLimit)).Decode(&in); err != nil {
+			writeError(w, http.StatusBadRequest, "INVALID_COMMITMENT_COMMAND", "invalid commitment command")
+			return
+		}
+		if err := svc.ReprioritizeDesktopCommitment(r.Context(), principal.TenantID, principal.UserID, botID, commitmentID, in.Priority); err != nil {
+			writeBotUserError(w, r, principal, err, "")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"status": "reprioritized", "commitment_id": commitmentID, "priority": in.Priority})
+	}
+}
+
+// PostBotCommitmentAnswerHandler POST /api/v1/bots/{id}/commitments/{commitmentID}/answers
+func PostBotCommitmentAnswerHandler(svc *botmgmt.Service, identity botAuthenticator) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		principal, botID, commitmentID, ok := commitmentCommandPrincipal(w, r, svc, identity)
+		if !ok {
+			return
+		}
+		var in struct {
+			Answer string `json:"answer"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, botSupplementBodyLimit)).Decode(&in); err != nil {
+			writeError(w, http.StatusBadRequest, "INVALID_COMMITMENT_COMMAND", "invalid commitment command")
+			return
+		}
+		if err := svc.AnswerDesktopCommitment(r.Context(), principal.TenantID, principal.UserID, botID, commitmentID, in.Answer); err != nil {
+			writeBotUserError(w, r, principal, err, "")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"status": "answered", "commitment_id": commitmentID})
+	}
+}
+
 // GetBotDesktopHandler GET /api/v1/bots/{id}/desktop
 // Returns the Hub noVNC path while this user's desktop is running.
 func GetBotDesktopHandler(svc *botmgmt.Service, identity botAuthenticator) http.HandlerFunc {

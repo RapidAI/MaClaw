@@ -42,6 +42,19 @@ func (a *App) ConnectTaskGit(projectPath string, body CloudGitConnect) (CloudGit
 
 	remoteCodingTaskMu.Lock()
 	defer remoteCodingTaskMu.Unlock()
+	// DeleteTask publishes its tombstone under the same per-task lifecycle lock
+	// before dropping the record. Holding it through the artifact write ensures
+	// a completed delete can never be followed by an artifact resurrection,
+	// without blocking unrelated tasks' directory operations.
+	lifecycle := taskLifecycleLock(projectPath)
+	if lifecycle == nil {
+		return CloudGitPublic{}, fmt.Errorf("project path is required")
+	}
+	lifecycle.Lock()
+	defer lifecycle.Unlock()
+	if a.projectTaskDeleting(projectPath) {
+		return CloudGitPublic{}, fmt.Errorf("task is deleting")
+	}
 
 	runtimeState, release := a.acquireSharedMemoryRuntime()
 	defer release()
@@ -52,14 +65,6 @@ func (a *App) ConnectTaskGit(projectPath string, body CloudGitConnect) (CloudGit
 	pi := store.ProjectIndex()
 	if pi == nil {
 		return CloudGitPublic{}, fmt.Errorf("project index unavailable")
-	}
-	// DeleteTask publishes its tombstone under this lock before dropping the
-	// record. Keep binding writes in the same critical section so a completed
-	// delete can never be followed by an artifact resurrection.
-	a.tabWorkingDirMu.Lock()
-	defer a.tabWorkingDirMu.Unlock()
-	if a.projectTaskDeleting(projectPath) {
-		return CloudGitPublic{}, fmt.Errorf("task is deleting")
 	}
 	rec := taskGitProjectRecord(pi, projectPath)
 	if rec == nil {

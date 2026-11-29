@@ -2,10 +2,8 @@ package agentservice
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"log"
 	"strings"
 	"time"
 
@@ -235,7 +233,13 @@ func (s *Service) IntakeBotMessage(ctx context.Context, p Principal, instanceID 
 	parsed = completeIntakeSchedule(parsed, in.Timers)
 	out := normalizeBotIntake(parsed, content, running, commitments, commitmentRuns)
 	out = preferOpenSpecCard(p.TenantID, p.UserID, bot, content, out)
-	s.persistIntakeCommitmentRequirement(ctx, p, bot, content, out)
+	if err := s.persistIntakeCommitmentRequirement(ctx, p, bot, content, out); err != nil {
+		// A supplement must never be acknowledged merely because a live run might
+		// hear it once. If the durable requirement write failed, settle as a retryable
+		// reply instead of letting Hub execute the sentence as a new task.
+		text := "这条补充没有保存成功，请重试。"
+		return BotIntake{Kind: "reply", Instruction: content, Ack: text, Told: text, Pace: "reply", Phase: "execute", Reason: "commitment requirement not durable"}, nil
+	}
 	syncOpenSpec(p.TenantID, p.UserID, bot, content, out)
 	return out, nil
 }
@@ -244,30 +248,35 @@ func (s *Service) IntakeBotMessage(ctx context.Context, p Principal, instanceID 
 // the routing boundary, before Hub tries to steer whatever run happens to be
 // live. The live run queue is only delivery; the commitment spec is the fact
 // recovery uses after a restart.
-func (s *Service) persistIntakeCommitmentRequirement(ctx context.Context, p Principal, bot, content string, out BotIntake) {
+func (s *Service) persistIntakeCommitmentRequirement(ctx context.Context, p Principal, bot, content string, out BotIntake) error {
 	if s == nil || (out.Kind != "supplement" && out.Kind != "change") || strings.TrimSpace(out.CommitmentID) == "" || strings.TrimSpace(content) == "" {
-		return
+		return nil
 	}
 	db, ok := s.store.(*SQLiteStore)
 	if !ok || db == nil {
-		return
+		return fmt.Errorf("commitment store is unavailable")
 	}
 	c, err := db.GetCommitment(ctx, out.CommitmentID)
-	if err != nil || c.TenantID != p.TenantID || c.UserID != p.UserID || c.BotID != bot {
-		return
+	if err != nil {
+		return err
 	}
-	sum := sha256.Sum256([]byte(strings.TrimSpace(content)))
-	requirementID := "req-" + fmt.Sprintf("%x", sum[:8])
-	if exists, err := db.CommitmentRequirementExists(ctx, c.ID, requirementID); err != nil || exists {
-		return
+	if c.TenantID != p.TenantID || c.UserID != p.UserID || c.BotID != bot {
+		return fmt.Errorf("commitment scope mismatch")
+	}
+	requirementText := strings.TrimSpace(out.Instruction)
+	if requirementText == "" {
+		requirementText = strings.TrimSpace(content)
+	}
+	requirementID := commitmentRequirementIDForContent(requirementText)
+	exists, err := db.CommitmentRequirementExists(ctx, c.ID, requirementID)
+	if err != nil {
+		return err
+	}
+	if exists {
+		return nil
 	}
 	applyMode := "safe_point"
-	if out.Kind == "change" {
-		applyMode = "safe_point"
-	}
-	if err := db.AppendCommitmentRequirement(ctx, c.ID, requirementID, strings.TrimSpace(content), applyMode); err != nil {
-		log.Printf("[commitment] requirement append commitment=%s failed: %v", c.ID, err)
-	}
+	return db.AppendCommitmentRequirement(ctx, c.ID, requirementID, requirementText, applyMode)
 }
 
 // retireOpenSpec keeps the open spec and moves its generation. The sentence
@@ -1177,13 +1186,18 @@ func normalizeBotIntake(in BotIntake, content string, running []BotIntakeRun, co
 		runID = running[idx-1].RunID
 	}
 	commitmentID := strings.TrimSpace(in.CommitmentID)
+	runIDFromActiveCommitment := false
 	if commitmentID != "" {
 		matched := false
 		for _, c := range commitments {
 			if c.ID == commitmentID {
 				matched = true
+				// A valid commitment id is the durable target. It wins over the model's
+				// numeric run hint, which can point at an unrelated row in a multi-task list.
+				runID = strings.TrimSpace(c.ActiveRunID)
+				runIDFromActiveCommitment = runID != ""
 				if runID == "" {
-					runID = firstNonEmpty(c.ActiveRunID, commitmentRuns[c.ID])
+					runID = commitmentRuns[c.ID]
 				}
 				break
 			}
@@ -1193,10 +1207,27 @@ func normalizeBotIntake(in BotIntake, content string, running []BotIntakeRun, co
 		}
 	}
 	needsRun := kind == "supplement" || kind == "change" || kind == "stop" || kind == "pause" || kind == "continue"
-	if needsRun && runID == "" && len(running) == 1 {
+	if commitmentID != "" && runID != "" && !runIDFromActiveCommitment {
+		live := false
+		for _, run := range running {
+			if run.RunID == runID {
+				live = true
+				break
+			}
+		}
+		if !live {
+			// commitmentRuns also remembers the latest terminal run for recovery. That
+			// id is not a live steering target; the commitment is the durable target.
+			// active_run_id itself is control-plane state and may be fresher than the
+			// caller's running-run snapshot, so it is exempt from this snapshot check.
+			runID = ""
+		}
+	}
+	if needsRun && runID == "" && len(running) == 1 && commitmentID == "" {
 		runID = running[0].RunID
 	}
-	if needsRun && runID == "" {
+	commitmentControl := commitmentID != "" && (kind == "stop" || kind == "pause" || kind == "continue" || kind == "supplement" || kind == "change")
+	if needsRun && runID == "" && !commitmentControl {
 		return BotIntake{Kind: "new", Instruction: content, Pace: "direct", Phase: "execute", Ack: in.Ack, Reason: "no run"}
 	}
 	if kind == "continue" && len(running) == 0 && commitmentID == "" {

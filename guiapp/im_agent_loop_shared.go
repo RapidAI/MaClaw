@@ -7060,6 +7060,13 @@ func (c *sharedAgentLoopCallbacks) admitDiscoverySearchNeeds(names []string) (st
 			log.Printf("[semantic-routing] discovery tools_search skipped fail-closed %q because the needs list names more than that family", name)
 			continue
 		}
+		// A group retrieval name is already on this request. An empty
+		// knowledge base makes knowledge_search unloadable, and that mark
+		// would say 未装载 for the tool the model can call now.
+		if c.groupDiscoveryRetrievalListed(name) {
+			admitted = true
+			continue
+		}
 		if !c.discoverySearchNeedLoadable(name) {
 			notLoaded = append(notLoaded, name)
 			continue
@@ -7236,6 +7243,14 @@ func (c *sharedAgentLoopCallbacks) discoverySearchNeedCallable(name string) bool
 		return false
 	}
 	name = strings.TrimSpace(name)
+	// Already on the group function list. Petitioning it asks for
+	// memory.manage or a knowledge grant the legacy handler will not use.
+	if c.groupDiscoveryRetrievalListed(name) {
+		return true
+	}
+	if c.groupDiscoveryRecallStripped(name) {
+		return false
+	}
 	if c.semanticGrantNamed(name) || c.liveInstalledMCPSidecarGrant(name) {
 		return true
 	}

@@ -294,6 +294,44 @@ func (c *sharedAgentLoopCallbacks) groupDiscoveryRetrievalAllowed(name string) b
 	}
 }
 
+// groupDiscoveryRetrievalListed is a group retrieval name this request
+// actually sends. The directory and tools_search otherwise describe it as a
+// petition, and a search then asks for memory.manage, which the group denies.
+func (c *sharedAgentLoopCallbacks) groupDiscoveryRetrievalListed(name string) bool {
+	if !c.groupDiscoveryRetrievalAllowed(name) {
+		return false
+	}
+	return semanticVisibleToolNames(c.tools)[strings.TrimSpace(name)]
+}
+
+// groupDiscoveryRetrievalSatisfied is a listed group retrieval this turn
+// already executed. A later directory read must not keep ordering that call:
+// the page action is then whatever else the search can still load.
+func (c *sharedAgentLoopCallbacks) groupDiscoveryRetrievalSatisfied(name string) bool {
+	if !c.groupDiscoveryRetrievalListed(name) {
+		return false
+	}
+	name = strings.TrimSpace(name)
+	for _, entry := range c.contentRetrievalTurnTools() {
+		if strings.TrimSpace(entry.ToolName) == name {
+			return true
+		}
+	}
+	return false
+}
+
+// groupDiscoveryRecallStripped is memory_recall after the group list removed
+// it. A semantic grant of that name is not on this request.
+func (c *sharedAgentLoopCallbacks) groupDiscoveryRecallStripped(name string) bool {
+	if c == nil || c.loopCtx == nil || c.loopCtx.LansengerGroupPermissions == nil || !semanticSurfaceIsModelDiscovery(c.semanticSurface) {
+		return false
+	}
+	if strings.TrimSpace(name) != "memory_recall" {
+		return false
+	}
+	return !semanticVisibleToolNames(c.tools)["memory_recall"]
+}
+
 // executeGroupDiscoveryRetrieval runs the group retrieval tool through the
 // legacy handler. That handler applies the group allow list, the recall-only
 // memory contract, and the knowledge source scope. The desktop host read

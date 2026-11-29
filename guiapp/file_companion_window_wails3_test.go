@@ -2,6 +2,8 @@ package guiapp
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"reflect"
 	"sync"
 	"testing"
@@ -68,6 +70,40 @@ func TestServiceStartupDarwinLatchDefersWithoutCompanionBackend(t *testing.T) {
 	}
 	if app.companionRuntime().started {
 		t.Fatal("ordinary Darwin launch started the companion backend")
+	}
+}
+
+func TestSecondInstanceLaunchesQueueUntilStartupCompletes(t *testing.T) {
+	doc := filepath.Join(t.TempDir(), "queued.md")
+	if err := os.WriteFile(doc, []byte("notes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app := &App{}
+	shown := 0
+	app.processHooks.showWindow = func() { shown++ }
+
+	// application.New starts the single-instance listener before Run invokes
+	// ServiceStartup; a launch in that window must not be dropped.
+	app.dispatchSecondInstanceLaunch([]string{"open-file", doc}, "")
+	if shown != 0 {
+		t.Fatalf("early launch acted before startup completed: shown=%d", shown)
+	}
+	if got := app.companionRuntime().pending; len(got) != 0 {
+		t.Fatalf("early launch leaked into companion state: %#v", got)
+	}
+
+	app.markSecondInstanceReady()
+	if shown != 1 {
+		t.Fatalf("queued launch did not replay: shown=%d", shown)
+	}
+	if got := app.companionRuntime().pending; len(got) != 1 || got[0] != doc {
+		t.Fatalf("pending = %#v, want the queued document", got)
+	}
+
+	// Readiness is one-way: later launches are handled immediately.
+	app.dispatchSecondInstanceLaunch([]string{"open-file", doc}, "")
+	if shown != 2 {
+		t.Fatalf("post-startup launch was queued again: shown=%d", shown)
 	}
 }
 

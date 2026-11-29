@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"strings"
@@ -123,9 +124,36 @@ func TestRunFinishSuccessStatesTheResult(t *testing.T) {
 	if md["outcome_status"] != "success" || md["outcome_next"] != "none" {
 		t.Fatalf("fields %v", md)
 	}
+	var facts []agentservice.VerificationFact
+	if err := json.Unmarshal([]byte(md[agentservice.VerificationFactsKey]), &facts); err != nil || len(facts) != 1 {
+		t.Fatalf("verification facts=%q err=%v", md[agentservice.VerificationFactsKey], err)
+	}
+	if facts[0].Kind != "longjob_metric" || !strings.Contains(facts[0].Summary, "f1 0.91") || strings.Contains(facts[0].Summary, "分类可用") {
+		t.Fatalf("verification facts mixed in model prose: %#v", facts)
+	}
 	body, err := os.ReadFile(md["outcome_record"])
 	if err != nil || !strings.Contains(string(body), "BEST_VAL_METRICS") {
 		t.Fatalf("record %s %v", body, err)
+	}
+}
+
+func TestRunFinishVerificationFactsMarkSuccessfulStepsAsInference(t *testing.T) {
+	d100Env(t)
+	run := "run-finish-inferred"
+	finishRunSteps(t, run)
+	if _, err := desktopFinishTurn(agentruntime.Scope{RunID: run}, map[string]any{"outcome": "done", "text": "做好了。"}); err != nil {
+		t.Fatal(err)
+	}
+	md := desktopTaskOutcomeMetadata(run, agentservice.Message{Content: "做好了。"})
+	if md[agentservice.TaskOutcomeKey] != agentservice.TaskOutcomeDone {
+		t.Fatalf("outcome metadata=%v", md)
+	}
+	var facts []agentservice.VerificationFact
+	if err := json.Unmarshal([]byte(md[agentservice.VerificationFactsKey]), &facts); err != nil || len(facts) != 1 {
+		t.Fatalf("verification facts=%q err=%v", md[agentservice.VerificationFactsKey], err)
+	}
+	if facts[0].Kind != "desktop_steps_succeeded" || !strings.Contains(facts[0].Summary, "间接证据") {
+		t.Fatalf("inferred verification facts=%#v", facts)
 	}
 }
 

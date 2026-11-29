@@ -111,3 +111,142 @@ func TestActiveDesktopRunsShowsALiveServerTurn(t *testing.T) {
 		t.Fatalf("weather row = %#v", weather)
 	}
 }
+
+func TestActiveDesktopRunsMergesCommitmentProjection(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/auth/token":
+			_, _ = w.Write([]byte(`{"access_token":"bearer-alice","principal":{"user_id":"user_alice"}}`))
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/runs"):
+			_, _ = w.Write([]byte(`{"items":[{"id":"run_gui","status":"running","waiting_for_user":false,"started_at":"2026-11-14T13:36:00Z","metadata":{"bot_id":"bot_4","bot_task":"打开论文"}}]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/commitments":
+			_, _ = w.Write([]byte(`{"items":[
+				{"id":"cmt_run","bot_id":"bot_4","title":"打开论文","status":"in_progress","wait_reason":"none","execution_health":"healthy","priority":10,"progress_summary":"已经打开论文页面","next_action":"继续提取摘要","active_run_id":"run_gui","created_at":"2026-11-14T13:36:00Z","updated_at":"2026-11-14T13:40:00Z"},
+				{"id":"cmt_wait","bot_id":"bot_4","title":"发布知乎文章","status":"waiting","wait_reason":"user_input","execution_health":"healthy","priority":50,"progress_summary":"正文已经写好","next_action":"等待用户选择发布时间","open_question":"现在发布，还是先保存草稿？","created_at":"2026-11-14T13:30:00Z","updated_at":"2026-11-14T13:41:00Z"},
+				{"id":"cmt_other","bot_id":"bot_other","title":"别人的任务","status":"waiting","wait_reason":"user_input","created_at":"2026-11-14T13:30:00Z","updated_at":"2026-11-14T13:41:00Z"},
+				{"id":"cmt_done","bot_id":"bot_4","title":"已经完成","status":"completed","created_at":"2026-11-14T13:30:00Z","updated_at":"2026-11-14T13:41:00Z"}
+			]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	settings := &memSettings{}
+	raw, err := json.Marshal(record{
+		BaseURL:     srv.URL,
+		AccessToken: "secret-token",
+		AdminSecret: "admin-secret",
+		Principals: []ownerPrincipal{{
+			HubUserID: "alice", TenantID: "maclaw-tenant", UserID: "user_alice", APIKey: "key-alice", APISecret: "sec-alice",
+		}},
+		Grants: []Grant{{ID: "g1", Scope: ScopeUser, TargetID: "alice"}},
+		Bots: []Bot{{
+			ID: "bot_4", Name: "Bot 4", OwnerUserID: "alice", InstanceID: "inst_4", CreatedAt: "2026-11-14T00:00:00Z",
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := settings.Set(context.Background(), storageKey("tenant-a"), string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(settings)
+	svc.HTTP = srv.Client()
+
+	items, err := svc.ActiveDesktopRuns(context.Background(), "tenant-a", "alice", "bot_4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("items = %#v", items)
+	}
+	byCommitment := map[string]ActiveDesktopRun{}
+	for _, item := range items {
+		byCommitment[item.CommitmentID] = item
+	}
+	run := byCommitment["cmt_run"]
+	if run.RunID != "run_gui" || run.CommitmentStatus != "in_progress" || run.CommitmentPriority != 10 || run.CommitmentProgressSummary != "已经打开论文页面" || run.NextStep != "继续提取摘要" {
+		t.Fatalf("run projection row = %#v", run)
+	}
+	waiting := byCommitment["cmt_wait"]
+	if waiting.Source != "commitment" || waiting.Status != "waiting" || !waiting.WaitingForUser || waiting.Step != "现在发布，还是先保存草稿？" || waiting.NextStep != "等待用户选择发布时间" {
+		t.Fatalf("waiting projection row = %#v", waiting)
+	}
+	if waiting.StartedAt == nil || waiting.StartedAt.Format(time.RFC3339) != "2026-11-14T13:30:00Z" {
+		t.Fatalf("waiting started = %#v", waiting.StartedAt)
+	}
+	if _, ok := byCommitment["cmt_other"]; ok {
+		t.Fatalf("other bot commitment leaked: %#v", items)
+	}
+	if _, ok := byCommitment["cmt_done"]; ok {
+		t.Fatalf("terminal commitment leaked: %#v", items)
+	}
+}
+
+func TestCancelDesktopCommitmentValidatesBotAndForwards(t *testing.T) {
+	posts := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/auth/token":
+			_, _ = w.Write([]byte(`{"access_token":"bearer-alice","principal":{"user_id":"user_alice"}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/commitments/cmt_wait":
+			_, _ = w.Write([]byte(`{"id":"cmt_wait","bot_id":"bot_4","title":"发布知乎文章","status":"waiting","wait_reason":"user_input"}`))
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1/commitments/cmt_wait/"):
+			posts[strings.TrimPrefix(r.URL.Path, "/api/v1/commitments/cmt_wait/")]++
+			_, _ = w.Write([]byte(`{"ok":true,"commitment_id":"cmt_wait"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	settings := &memSettings{}
+	raw, err := json.Marshal(record{
+		BaseURL:     srv.URL,
+		AccessToken: "secret-token",
+		AdminSecret: "admin-secret",
+		Principals: []ownerPrincipal{{
+			HubUserID: "alice", TenantID: "maclaw-tenant", UserID: "user_alice", APIKey: "key-alice", APISecret: "sec-alice",
+		}},
+		Grants: []Grant{{ID: "g1", Scope: ScopeUser, TargetID: "alice"}},
+		Bots: []Bot{
+			{ID: "bot_4", Name: "Bot 4", OwnerUserID: "alice", InstanceID: "inst_4", CreatedAt: "2026-11-14T00:00:00Z"},
+			{ID: "bot_5", Name: "Bot 5", OwnerUserID: "alice", InstanceID: "inst_5", CreatedAt: "2026-11-14T00:00:00Z"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := settings.Set(context.Background(), storageKey("tenant-a"), string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(settings)
+	svc.HTTP = srv.Client()
+
+	ctx := context.Background()
+	if err := svc.CancelDesktopCommitment(ctx, "tenant-a", "alice", "bot_4", "cmt_wait"); err != nil {
+		t.Fatalf("CancelDesktopCommitment: %v", err)
+	}
+	if err := svc.PauseDesktopCommitment(ctx, "tenant-a", "alice", "bot_4", "cmt_wait"); err != nil {
+		t.Fatalf("PauseDesktopCommitment: %v", err)
+	}
+	if err := svc.ResumeDesktopCommitment(ctx, "tenant-a", "alice", "bot_4", "cmt_wait"); err != nil {
+		t.Fatalf("ResumeDesktopCommitment: %v", err)
+	}
+	if err := svc.ReprioritizeDesktopCommitment(ctx, "tenant-a", "alice", "bot_4", "cmt_wait", 10); err != nil {
+		t.Fatalf("ReprioritizeDesktopCommitment: %v", err)
+	}
+	if err := svc.AnswerDesktopCommitment(ctx, "tenant-a", "alice", "bot_4", "cmt_wait", "用第二个标题"); err != nil {
+		t.Fatalf("AnswerDesktopCommitment: %v", err)
+	}
+	for _, action := range []string{"cancel", "pause", "resume", "reprioritize", "answers"} {
+		if posts[action] != 1 {
+			t.Fatalf("%s posts = %d, all posts=%v", action, posts[action], posts)
+		}
+	}
+	if err := svc.CancelDesktopCommitment(ctx, "tenant-a", "alice", "bot_5", "cmt_wait"); err == nil {
+		t.Fatal("a commitment owned by another bot must not cancel through this bot route")
+	}
+	if posts["cancel"] != 1 {
+		t.Fatalf("wrong-bot cancel forwarded %d times", posts["cancel"])
+	}
+}

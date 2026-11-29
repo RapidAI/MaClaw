@@ -35,6 +35,10 @@ var (
 	// can drain them before stopping the memory store and removing temporary
 	// config directories (Windows TempDir cleanup fails on in-flight writes).
 	taskAsyncFlushWG sync.WaitGroup
+	// taskLifecycleLocks serializes task deletion against durable task-state
+	// writers per normalized project path. A global directory lock would make
+	// one task's binding I/O block every other task's directory operations.
+	taskLifecycleLocks sync.Map
 )
 
 const (
@@ -7399,6 +7403,15 @@ func (a *App) HideTask(projectPath string) {
 // stuck behind that cleanup.
 var deleteTaskDurableStarted func()
 
+func taskLifecycleLock(projectPath string) *sync.Mutex {
+	key := normalizeRecentTaskPathKey(projectPath)
+	if key == "" {
+		return nil
+	}
+	lock, _ := taskLifecycleLocks.LoadOrStore(key, &sync.Mutex{})
+	return lock.(*sync.Mutex)
+}
+
 func (a *App) noteProjectTaskDeleting(projectPath string) {
 	if a == nil {
 		return
@@ -7490,20 +7503,28 @@ func (a *App) DeleteTask(projectPath string) error {
 	assistantTabType := a.assistantTabTypeForTaskPath(projectPath)
 	ownerID := projectSessionOwnerID(projectPath)
 
-	// The tombstone is the only directory-lock work that has to precede the
-	// waits. CancelSessionForUser blocks until the turn unwinds, and the
-	// memory rescan plus the task-directory removal are the multi-minute
-	// part. Neither may sit on tabWorkingDirMu: every other task's open,
-	// save, and directory read queues behind that lock.
-	a.tabWorkingDirMu.Lock()
-	a.noteProjectTaskDeleting(projectPath)
-	// The expert tab file carries no project path. Note its id before the
-	// cancel wait, or a flush during that wait writes the deleted transcript
-	// back after DeleteSession.
-	if liveExpertTask && expertID != "" {
-		a.noteDeletingProjectTab(expertTabSessionID(expertID))
-	}
-	a.tabWorkingDirMu.Unlock()
+	// The tombstone is the only lifecycle work that has to precede the waits.
+	// CancelSessionForUser blocks until the turn unwinds, and the memory rescan
+	// plus the task-directory removal are the multi-minute part. Neither may
+	// sit on tabWorkingDirMu: every other task's open, save, and directory read
+	// queues behind that lock. The per-task lock serializes this tombstone with
+	// durable task-state writers for the same path without blocking other tasks.
+	func() {
+		lifecycle := taskLifecycleLock(projectPath)
+		if lifecycle != nil {
+			lifecycle.Lock()
+			defer lifecycle.Unlock()
+		}
+		a.tabWorkingDirMu.Lock()
+		defer a.tabWorkingDirMu.Unlock()
+		a.noteProjectTaskDeleting(projectPath)
+		// The expert tab file carries no project path. Note its id before the
+		// cancel wait, or a flush during that wait writes the deleted transcript
+		// back after DeleteSession.
+		if liveExpertTask && expertID != "" {
+			a.noteDeletingProjectTab(expertTabSessionID(expertID))
+		}
+	}()
 
 	// Dismiss before dropping the record so a concurrent EnsureAssistantTabTask
 	// cannot mint a replacement VS Code / ACP row in the gap.

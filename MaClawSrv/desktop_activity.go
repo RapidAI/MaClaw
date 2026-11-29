@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	neturl "net/url"
 	"os"
 	"strings"
@@ -138,6 +139,45 @@ func loadDesktopActivity(runID string) string {
 		return ""
 	}
 	return text
+}
+
+// desktopCommitmentCheckpointFacts is the host environment observer persisted
+// into commitment checkpoints. It deliberately exposes only closed categories:
+// the exact URL, typed text, page content, and window title remain outside the
+// durable control-plane record.
+func desktopCommitmentCheckpointFacts(ctx context.Context, runID string) map[string]string {
+	_ = ctx
+	runID = strings.TrimSpace(runID)
+	if runID == "" {
+		return nil
+	}
+	facts := map[string]string{}
+	if activity := loadDesktopActivity(runID); activity != "" {
+		facts["desktop_activity"] = activity
+	}
+	if v, ok := desktopActivitySites.Load(runID); ok {
+		if site, _ := v.(string); strings.TrimSpace(site) != "" {
+			facts["browser_site"] = strings.TrimSpace(site)
+		}
+	}
+	if v, ok := desktopActivityLogin.Load(runID); ok {
+		if login, _ := v.(bool); login {
+			facts["browser_login_page"] = "true"
+		} else {
+			facts["browser_login_page"] = "false"
+		}
+	}
+	if job := desktopLongJobForRun(runID); job != nil {
+		facts["longjob_id"] = strings.TrimSpace(job.ID)
+		facts["longjob_status"] = strings.TrimSpace(job.Status)
+		if job.KeepRunning {
+			facts["longjob_keep_running"] = "true"
+		}
+		if !job.NextCheck.IsZero() {
+			facts["longjob_next_check"] = job.NextCheck.UTC().Format("2006-01-02T15:04:05Z")
+		}
+	}
+	return facts
 }
 
 func clearDesktopActivity(runID string) {

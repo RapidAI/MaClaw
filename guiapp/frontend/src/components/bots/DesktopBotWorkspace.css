@@ -2986,10 +2986,17 @@
     -webkit-line-clamp: 3;
 }
 
+.desktop-bot-schedule__actions {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    align-items: flex-end;
+}
+
+.desktop-bot-schedule__command,
 .desktop-bot-schedule__delete {
     border: 0;
     background: transparent;
-    color: var(--theme-danger, #b42318);
     padding: 2px 0;
     font: inherit;
     font-size: 12px;
@@ -2997,6 +3004,21 @@
     cursor: pointer;
 }
 
+.desktop-bot-schedule__command {
+    color: var(--mc-accent, #2f6fbc);
+}
+
+.desktop-bot-schedule__command:disabled,
+.desktop-bot-schedule__delete:disabled {
+    cursor: default;
+    opacity: 0.55;
+}
+
+.desktop-bot-schedule__delete {
+    color: var(--theme-danger, #b42318);
+}
+
+.desktop-bot-schedule__command:focus-visible,
 .desktop-bot-schedule__delete:focus-visible {
     outline: 2px solid var(--mc-accent, #2f6fbc);
     outline-offset: 2px;

@@ -127,6 +127,13 @@ type Service struct {
 	// this hook; the service only owns claiming, retry, and audit state.
 	CommitmentWakeupHandler func(ctx context.Context, commitment Commitment, wakeup Wakeup) error
 
+	// CommitmentControlHandler mirrors a successful user control command into
+	// host-owned executors. MaClawSrv uses it to pause/resume/delete the durable
+	// scheduler row behind a timer commitment. It is best-effort after the
+	// authoritative commitment write; the executor must also read the projection
+	// before firing.
+	CommitmentControlHandler func(ctx context.Context, commitment Commitment, action string) error
+
 	runMu       sync.Mutex
 	runningRuns map[string]context.CancelFunc
 	draining    atomic.Bool
@@ -151,6 +158,11 @@ type Service struct {
 	inflightMu     sync.Mutex
 	inflightLoaded bool
 	inflight       map[string]RestartInFlight
+	// restartResumeClaims singleflights admission of an interrupted run while
+	// restart recovery or an explicit user resume is preparing its continuation.
+	// The durable checkpoint is still the crash boundary; this map closes the
+	// same-process race before that checkpoint write can be observed.
+	restartResumeClaims sync.Map
 	// commitmentWatchdogStop stops the durable lease reconciler. It is separate
 	// from request cancellation because lease expiry is control-plane work even
 	// when no user request is active.
@@ -317,6 +329,28 @@ func openServiceResources(resources []serviceResourceOpen) ([]interface{}, error
 	return opened, nil
 }
 
+// monotonicServiceClock gives persisted records a strictly increasing local
+// timestamp even on platforms whose wall clock resolution is coarser than one
+// admission turn. Parent/thread recovery and audit ordering depend on that
+// ordering; the adjustment is at most one nanosecond per same-tick write.
+func monotonicServiceClock(base func() time.Time) func() time.Time {
+	if base == nil {
+		base = time.Now
+	}
+	var mu sync.Mutex
+	var last time.Time
+	return func() time.Time {
+		now := base()
+		mu.Lock()
+		if !now.After(last) {
+			now = last.Add(time.Nanosecond)
+		}
+		last = now
+		mu.Unlock()
+		return now
+	}
+}
+
 func NewService(cfg Config, store Store, executor Executor) (*Service, error) {
 	if strings.TrimSpace(cfg.DataRoot) == "" {
 		return nil, fmt.Errorf("data root is required")
@@ -467,7 +501,7 @@ func NewService(cfg Config, store Store, executor Executor) (*Service, error) {
 		cleanupInitialized()
 		return nil, fmt.Errorf("reconcile dynamic operation ledger: %w", err)
 	}
-	service := &Service{store: store, records: records, dynamicOperations: dynamicOperations, dynamicCapabilities: dynamicCapabilities, runEvents: runEvents, executor: executor, runtime: NewRuntimeExecutorWithModules(executor, runtimeModules), runtimeModules: runtimeModules, runtimeHost: agentruntime.HeadlessHostCapabilities{}, metrics: agentruntime.NewRuntimeMetrics(cfg.RuntimeMetricsTenantLimit), rateLimiter: agentruntime.NewTenantTokenBucket(cfg.RuntimeRateLimitRate, cfg.RuntimeRateLimitBurst, cfg.RuntimeRateLimitTenantLimit), distributedLimiter: cfg.DistributedRateLimiter, tokens: NewTokenManager(cfg.TokenSecret, cfg.TokenTTL), dataRoot: cfg.DataRoot, credentialPepper: cfg.CredentialPepper, now: time.Now}
+	service := &Service{store: store, records: records, dynamicOperations: dynamicOperations, dynamicCapabilities: dynamicCapabilities, runEvents: runEvents, executor: executor, runtime: NewRuntimeExecutorWithModules(executor, runtimeModules), runtimeModules: runtimeModules, runtimeHost: agentruntime.HeadlessHostCapabilities{}, metrics: agentruntime.NewRuntimeMetrics(cfg.RuntimeMetricsTenantLimit), rateLimiter: agentruntime.NewTenantTokenBucket(cfg.RuntimeRateLimitRate, cfg.RuntimeRateLimitBurst, cfg.RuntimeRateLimitTenantLimit), distributedLimiter: cfg.DistributedRateLimiter, tokens: NewTokenManager(cfg.TokenSecret, cfg.TokenTTL), dataRoot: cfg.DataRoot, credentialPepper: cfg.CredentialPepper, now: monotonicServiceClock(time.Now)}
 	service.drainCond = sync.NewCond(&service.runMu)
 	// Recover AgentService-owned directory transactions during startup, not
 	// only immediately before a later import.  A pending/unreadable record is

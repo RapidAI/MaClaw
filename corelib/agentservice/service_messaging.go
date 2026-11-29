@@ -347,6 +347,13 @@ func (s *Service) PostMessage(ctx context.Context, p Principal, instanceID, sess
 		return nil, nil, fmt.Errorf("task refinement requires continuation handle")
 	}
 	effectiveContent, pendingAskReq := buildEffectiveUserContent(sess, content)
+	if spec := strings.TrimSpace(in.Metadata["commitment_current_spec"]); spec != "" {
+		// Recovery/continuation user text is often only an engine sentence such as
+		// "continue after restart". The durable spec is the instruction boundary:
+		// it carries supplements accepted while no run was live into the model
+		// input without rewriting the user-visible message stored in the session.
+		effectiveContent = "[durable commitment current specification]\n" + spec + "\nTreat this specification, including its accepted supplements/changes, as the authoritative task boundary. In the final report, briefly account for those additions or state why one could not be applied.\n\n" + effectiveContent
+	}
 	if brief := strings.TrimSpace(in.Metadata["commitment_checkpoint_brief"]); brief != "" {
 		effectiveContent = brief + "\n\n" + effectiveContent
 	}
@@ -430,6 +437,7 @@ func (s *Service) PostMessage(ctx context.Context, p Principal, instanceID, sess
 	} else {
 		s.ensureCommitmentForResumedRun(ctx, p, instanceID, sess.ID, content, in.Metadata, run)
 	}
+	s.recordCommitmentSpecPresented(ctx, in.Metadata, run)
 	// Every return after durable admission owes the commitment projection a
 	// terminal update. The write is fenced by the run's active lease epoch, so a
 	// stale worker cannot overwrite a later recovery/takeover.
@@ -681,6 +689,10 @@ func (s *Service) PostMessage(ctx context.Context, p Principal, instanceID, sess
 	run.ResponseSource = strings.TrimSpace(assistant.Metadata[metaResponseSource])
 	run.WaitingForUser = normalizeResponseSourceKind(run.ResponseSource).IsWaitingForUser()
 	outcome := applyTaskOutcome(&run, &assistant)
+	s.annotateCommitmentVerificationReceipt(&run, &assistant)
+	if updated := strings.TrimSpace(run.Metadata[TaskOutcomeKey]); ValidTaskOutcome(updated) {
+		outcome = updated
+	}
 	// A run that stopped to wait for the person is not finished work. The
 	// outcome hook just decided that above; leaving StatusSucceeded here made
 	// every consumer that reads run status alone count a 待决策 run as done

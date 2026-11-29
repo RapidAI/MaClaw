@@ -68,14 +68,7 @@ func (w *repoWikiWorkspace) dirExists() (bool, error) {
 		}
 		return payload.Exists, nil
 	default:
-		info, err := os.Stat(filepath.Join(w.root, repoWikiDir))
-		if err == nil {
-			return info.IsDir(), nil
-		}
-		if os.IsNotExist(err) {
-			return false, nil
-		}
-		return false, err
+		return repoWikiLocalDirExists(w.root)
 	}
 }
 
@@ -95,7 +88,11 @@ func (w *repoWikiWorkspace) listPages() ([]RepoWikiPage, error) {
 		}
 		entries = listing.Entries
 	default:
-		dir, err := os.Open(filepath.Join(w.root, repoWikiDir))
+		dirPath, err := repoWikiRequireLocalDir(w.root)
+		if err != nil {
+			return nil, err
+		}
+		dir, err := os.Open(dirPath)
 		if err != nil {
 			return nil, err
 		}
@@ -157,6 +154,9 @@ func (w *repoWikiWorkspace) readFile(relativePath string, maxBytes int) ([]byte,
 		}
 		return base64.StdEncoding.DecodeString(payload.Data)
 	default:
+		if _, err := repoWikiRequireLocalDir(w.root); err != nil {
+			return nil, err
+		}
 		target, err := codingWorkbenchBrowserLocalPath(w.root, cleaned)
 		if err != nil {
 			return nil, err
@@ -187,9 +187,12 @@ func (w *repoWikiWorkspace) writeFile(relativePath string, data []byte) error {
 		})
 		return err
 	case "remote":
-		_, err := w.app.codingWorkbenchRemoteExec(w.sessionID, remotePythonCommand(repoWikiRemoteWriteScript)+" "+remoteShellQuote(w.root)+" "+remoteShellQuote(rel)+" "+remoteShellQuote(string(data)), 20*time.Second)
+		_, err := w.app.codingWorkbenchRemoteExec(w.sessionID, remotePythonCommand(repoWikiRemoteWriteScript)+" "+remoteShellQuote(w.root)+" "+remoteShellQuote(rel)+" "+remoteShellQuote(base64.StdEncoding.EncodeToString(data)), 20*time.Second)
 		return err
 	default:
+		if _, err := repoWikiRequireLocalDir(w.root); err != nil {
+			return err
+		}
 		target, err := codingWorkbenchBrowserLocalPath(w.root, cleaned)
 		if err != nil {
 			return err
@@ -206,7 +209,18 @@ func (w *repoWikiWorkspace) mkdirDir() error {
 		_, err := w.app.codingWorkbenchRemoteExec(w.sessionID, remotePythonCommand(repoWikiRemoteMkdirScript)+" "+remoteShellQuote(w.root), 10*time.Second)
 		return err
 	default:
-		return os.MkdirAll(filepath.Join(w.root, repoWikiDir), 0o755)
+		target := filepath.Join(w.root, repoWikiDir)
+		info, err := os.Lstat(target)
+		if err == nil {
+			if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+				return fmt.Errorf("Repo Wiki 目录不是普通目录")
+			}
+			return nil
+		}
+		if !os.IsNotExist(err) {
+			return err
+		}
+		return os.Mkdir(target, 0o755)
 	}
 }
 
@@ -218,9 +232,16 @@ func (w *repoWikiWorkspace) removeDir() error {
 		_, err := w.app.codingWorkbenchRemoteExec(w.sessionID, remotePythonCommand(repoWikiRemoteRemoveScript)+" "+remoteShellQuote(w.root), 15*time.Second)
 		return err
 	default:
-		target, err := codingWorkbenchBrowserLocalPath(w.root, repoWikiDir)
+		target := filepath.Join(w.root, repoWikiDir)
+		info, err := os.Lstat(target)
 		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
 			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return fmt.Errorf("Repo Wiki 目录不是普通目录")
 		}
 		return os.RemoveAll(target)
 	}
@@ -241,6 +262,9 @@ func (w *repoWikiWorkspace) readState() (repoWikiDiskState, error) {
 func repoWikiMissingError(err error) bool {
 	if err == nil {
 		return false
+	}
+	if os.IsNotExist(err) {
+		return true
 	}
 	message := strings.ToLower(err.Error())
 	for _, marker := range []string{"no such file", "not found", "没有找到", "已经不在了", "不存在"} {
@@ -276,16 +300,63 @@ func readRepoWikiLimited(reader interface{ Read([]byte) (int, error) }, maxBytes
 	return data, nil
 }
 
+func repoWikiLocalDirInfo(root string) (string, bool, error) {
+	target := filepath.Join(root, repoWikiDir)
+	info, err := os.Lstat(target)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return target, false, nil
+		}
+		return target, false, err
+	}
+	if info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.IsDir() {
+		return target, false, nil
+	}
+	return target, true, nil
+}
+
+func repoWikiLocalDirExists(root string) (bool, error) {
+	_, exists, err := repoWikiLocalDirInfo(root)
+	return exists, err
+}
+
+func repoWikiRequireLocalDir(root string) (string, error) {
+	target, exists, err := repoWikiLocalDirInfo(root)
+	if err != nil {
+		return "", err
+	}
+	if !exists {
+		return "", fmt.Errorf("Repo Wiki is not enabled")
+	}
+	return target, nil
+}
+
 func writeRepoWikiLocalFile(target string, data []byte) error {
-	tmp := target + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+	handle, err := os.CreateTemp(filepath.Dir(target), ".repo-wiki-*")
+	if err != nil {
 		return err
 	}
-	_ = os.Remove(target)
+	tmp := handle.Name()
+	ok := false
+	defer func() {
+		_ = handle.Close()
+		if !ok {
+			_ = os.Remove(tmp)
+		}
+	}()
+	if err := handle.Chmod(0o644); err != nil {
+		return err
+	}
+	if _, err := handle.Write(data); err != nil {
+		return err
+	}
+	if err := handle.Close(); err != nil {
+		return err
+	}
 	if err := os.Rename(tmp, target); err != nil {
-		_ = os.Remove(tmp)
 		return err
 	}
+	ok = true
 	return nil
 }
 
@@ -316,10 +387,13 @@ if os.path.isdir(target):
 print('OK')
 `
 
-const repoWikiRemoteWriteScript = `import os, sys, tempfile
+const repoWikiRemoteWriteScript = `import os, sys, tempfile, base64
 root = os.path.realpath(sys.argv[1])
 relative = sys.argv[2]
-data = sys.argv[3].encode('utf-8')
+try:
+    data = base64.b64decode(sys.argv[3])
+except Exception:
+    raise SystemExit('invalid wiki payload')
 expected = os.path.join(root, '.repowiki')
 base = os.path.realpath(expected)
 if base != expected or not os.path.isdir(base):

@@ -33,6 +33,18 @@ type ActiveDesktopRun struct {
 	Paused         bool       `json:"paused,omitempty"`
 	PausedAt       *time.Time `json:"paused_at,omitempty"`
 	PauseExpiresAt *time.Time `json:"pause_expires_at,omitempty"`
+
+	// Commitment fields are MaClawSrv's read-only durable-task projection.
+	// Hub carries them for display; it does not mutate commitment state.
+	CommitmentID              string `json:"commitment_id,omitempty"`
+	CommitmentStatus          string `json:"commitment_status,omitempty"`
+	CommitmentWaitReason      string `json:"commitment_wait_reason,omitempty"`
+	CommitmentExecutionHealth string `json:"commitment_execution_health,omitempty"`
+	CommitmentPriority        int    `json:"commitment_priority,omitempty"`
+	CommitmentProgressSummary string `json:"commitment_progress_summary,omitempty"`
+	CommitmentNextAction      string `json:"commitment_next_action,omitempty"`
+	CommitmentOpenQuestion    string `json:"commitment_open_question,omitempty"`
+	CommitmentBlocker         string `json:"commitment_blocker,omitempty"`
 }
 
 type srvRunRow struct {
@@ -41,6 +53,28 @@ type srvRunRow struct {
 	WaitingForUser bool              `json:"waiting_for_user"`
 	StartedAt      time.Time         `json:"started_at"`
 	Metadata       map[string]string `json:"metadata"`
+}
+
+// srvCommitmentRow is the subset of MaClawSrv's commitment projection the
+// task list needs. It stays a projection: Hub may display it, but commitment
+// commands and state transitions remain MaClawSrv's control-plane authority.
+type srvCommitmentRow struct {
+	ID                string    `json:"id"`
+	BotID             string    `json:"bot_id"`
+	Title             string    `json:"title"`
+	Status            string    `json:"status"`
+	WaitReason        string    `json:"wait_reason"`
+	ExecutionHealth   string    `json:"execution_health"`
+	Priority          int       `json:"priority"`
+	ProgressSummary   string    `json:"progress_summary"`
+	NextAction        string    `json:"next_action"`
+	OpenQuestion      string    `json:"open_question"`
+	Blocker           string    `json:"blocker"`
+	ActiveRunID       string    `json:"active_run_id"`
+	ExecutionEpoch    int       `json:"execution_epoch"`
+	CheckpointVersion int       `json:"checkpoint_version"`
+	CreatedAt         time.Time `json:"created_at"`
+	UpdatedAt         time.Time `json:"updated_at"`
 }
 
 // ActiveDesktopRuns lists the bot's ongoing runs: Hub-followed desktop runs,
@@ -150,10 +184,18 @@ func (s *Service) ActiveDesktopRuns(ctx context.Context, tenantID, userID, botID
 			}
 		}
 	}
+	if instanceID != "" {
+		if commitments, err := s.srvOpenCommitments(ctx, tenantID, userID, rec.Bots[index].NodeID); err == nil {
+			items = mergeCommitmentProjections(items, commitments, botID, instanceID)
+		}
+	}
 	s.markPausedRuns(tenantID, userID, botID, items)
 	sort.SliceStable(items, func(i, j int) bool {
-		if (items[i].Status == "running") != (items[j].Status == "running") {
-			return items[i].Status == "running"
+		if activeDesktopRunOngoing(items[i].Status) != activeDesktopRunOngoing(items[j].Status) {
+			return activeDesktopRunOngoing(items[i].Status)
+		}
+		if items[i].CommitmentPriority != items[j].CommitmentPriority {
+			return items[i].CommitmentPriority > items[j].CommitmentPriority
 		}
 		var a, b time.Time
 		if items[i].StartedAt != nil {
@@ -165,6 +207,116 @@ func (s *Service) ActiveDesktopRuns(ctx context.Context, tenantID, userID, botID
 		return a.After(b)
 	})
 	return items, nil
+}
+
+func activeDesktopRunOngoing(status string) bool {
+	switch strings.TrimSpace(status) {
+	case "running", "in_progress", "verifying":
+		return true
+	default:
+		return false
+	}
+}
+
+func commitmentOwnedByBot(c srvCommitmentRow, botID, instanceID string) bool {
+	owner := strings.TrimSpace(c.BotID)
+	return owner != "" && (owner == strings.TrimSpace(botID) || owner == strings.TrimSpace(instanceID))
+}
+
+func commitmentProjectionTerminal(status string) bool {
+	switch strings.TrimSpace(status) {
+	case "completed", "closed":
+		return true
+	default:
+		return false
+	}
+}
+
+func applyCommitmentProjection(row *ActiveDesktopRun, c srvCommitmentRow) {
+	if row == nil {
+		return
+	}
+	row.CommitmentID = strings.TrimSpace(c.ID)
+	row.CommitmentStatus = strings.TrimSpace(c.Status)
+	row.CommitmentWaitReason = strings.TrimSpace(c.WaitReason)
+	row.CommitmentExecutionHealth = strings.TrimSpace(c.ExecutionHealth)
+	row.CommitmentPriority = c.Priority
+	row.CommitmentProgressSummary = strings.TrimSpace(c.ProgressSummary)
+	row.CommitmentNextAction = strings.TrimSpace(c.NextAction)
+	row.CommitmentOpenQuestion = strings.TrimSpace(c.OpenQuestion)
+	row.CommitmentBlocker = strings.TrimSpace(c.Blocker)
+	if row.Task == "" {
+		row.Task = strings.TrimSpace(c.Title)
+	}
+	if row.Step == "" {
+		switch {
+		case row.CommitmentOpenQuestion != "":
+			row.Step = row.CommitmentOpenQuestion
+		case row.CommitmentBlocker != "":
+			row.Step = row.CommitmentBlocker
+		default:
+			row.Step = row.CommitmentProgressSummary
+		}
+	}
+	if row.NextStep == "" {
+		row.NextStep = row.CommitmentNextAction
+	}
+	switch row.CommitmentWaitReason {
+	case "user_input", "manual_review":
+		row.WaitingForUser = true
+	}
+	if row.StartedAt == nil && !c.CreatedAt.IsZero() {
+		t := c.CreatedAt
+		row.StartedAt = &t
+	}
+}
+
+// mergeCommitmentProjections overlays MaClawSrv's durable commitments onto
+// the run-shaped rows the GUI already understands. Rows without a live run
+// still appear while their commitment is waiting, because the task tab is a
+// responsibility list rather than a process list.
+func mergeCommitmentProjections(items []ActiveDesktopRun, commitments []srvCommitmentRow, botID, instanceID string) []ActiveDesktopRun {
+	if len(commitments) == 0 {
+		return items
+	}
+	byRun := make(map[string]srvCommitmentRow, len(commitments))
+	for _, c := range commitments {
+		if !commitmentOwnedByBot(c, botID, instanceID) || commitmentProjectionTerminal(c.Status) {
+			continue
+		}
+		if runID := strings.TrimSpace(c.ActiveRunID); runID != "" {
+			byRun[runID] = c
+		}
+	}
+	applied := map[string]bool{}
+	for i := range items {
+		c, ok := byRun[strings.TrimSpace(items[i].RunID)]
+		if !ok {
+			continue
+		}
+		applyCommitmentProjection(&items[i], c)
+		applied[strings.TrimSpace(items[i].RunID)] = true
+	}
+	for _, c := range commitments {
+		if !commitmentOwnedByBot(c, botID, instanceID) || commitmentProjectionTerminal(c.Status) {
+			continue
+		}
+		runID := strings.TrimSpace(c.ActiveRunID)
+		if runID != "" && applied[runID] {
+			continue
+		}
+		row := ActiveDesktopRun{
+			RunID:    runID,
+			BotID:    botID,
+			Source:   "commitment",
+			Status:   strings.TrimSpace(c.Status),
+			Task:     strings.TrimSpace(c.Title),
+			NextStep: strings.TrimSpace(c.NextAction),
+		}
+		applyCommitmentProjection(&row, c)
+		items = append(items, row)
+	}
+	return items
 }
 
 func (s *Service) srvRunningRuns(ctx context.Context, tenantID, userID, instanceID, nodeID string) ([]srvRunRow, error) {
@@ -188,4 +340,118 @@ func (s *Service) srvRunningRuns(ctx context.Context, tenantID, userID, instance
 		}
 	}
 	return kept, nil
+}
+
+func (s *Service) srvOpenCommitments(ctx context.Context, tenantID, userID, nodeID string) ([]srvCommitmentRow, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	fresh, token, err := s.ownerTokenOn(ctx, tenantID, userID, nodeID)
+	if err != nil {
+		return nil, err
+	}
+	var out struct {
+		Items []srvCommitmentRow `json:"items"`
+	}
+	if err := s.authAsOwner(ctx, tenantID, userID, &fresh, &token, http.MethodGet, "/api/v1/commitments?open=1&limit=200", nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Items, nil
+}
+
+// loadDesktopCommitmentForCommand validates that a projection belongs to the
+// bot in the user-facing route and returns the authenticated owner token for
+// the follow-up command. Hub never writes commitment state itself.
+func (s *Service) loadDesktopCommitmentForCommand(ctx context.Context, tenantID, userID, botID, commitmentID string) (srvCommitmentRow, record, string, error) {
+	var zero srvCommitmentRow
+	if s == nil {
+		return zero, record{}, "", ErrSettingsUnavailable
+	}
+	commitmentID = strings.TrimSpace(commitmentID)
+	if commitmentID == "" {
+		return zero, record{}, "", ErrNotFound
+	}
+	rec, err := s.loadForUser(ctx, tenantID, userID)
+	if err != nil {
+		return zero, record{}, "", err
+	}
+	index := indexOf(rec.Bots, botID)
+	if index < 0 || rec.Bots[index].OwnerUserID != userID {
+		return zero, record{}, "", ErrNotFound
+	}
+	botID = rec.Bots[index].ID
+	if strings.TrimSpace(rec.Bots[index].InstanceID) == "" {
+		return zero, record{}, "", ErrNotFound
+	}
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	fresh, token, err := s.ownerTokenOn(ctx, tenantID, userID, rec.Bots[index].NodeID)
+	if err != nil {
+		return zero, record{}, "", err
+	}
+	path := "/api/v1/commitments/" + url.PathEscape(commitmentID)
+	var projection srvCommitmentRow
+	if err := s.authAsOwner(ctx, tenantID, userID, &fresh, &token, http.MethodGet, path, nil, &projection); err != nil {
+		return zero, record{}, "", err
+	}
+	if !commitmentOwnedByBot(projection, botID, strings.TrimSpace(rec.Bots[index].InstanceID)) {
+		return zero, record{}, "", ErrNotFound
+	}
+	return projection, fresh, token, nil
+}
+
+// desktopCommitmentProjection is Hub's validated read-only view of one
+// commitment, used to distinguish a user-input wait from a timer/external wait.
+func (s *Service) desktopCommitmentProjection(ctx context.Context, tenantID, userID, botID, commitmentID string) (srvCommitmentRow, error) {
+	projection, _, _, err := s.loadDesktopCommitmentForCommand(ctx, tenantID, userID, botID, commitmentID)
+	return projection, err
+}
+
+// commandDesktopCommitment forwards one command to MaClawSrv's commitment
+// authority after validating the projection belongs to the bot.
+func (s *Service) commandDesktopCommitment(ctx context.Context, tenantID, userID, botID, commitmentID, action string, body any) error {
+	if s == nil {
+		return ErrSettingsUnavailable
+	}
+	action = strings.Trim(strings.TrimSpace(action), "/")
+	if action == "" {
+		return ErrNotFound
+	}
+	_, fresh, token, err := s.loadDesktopCommitmentForCommand(ctx, tenantID, userID, botID, commitmentID)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	var out map[string]any
+	path := "/api/v1/commitments/" + url.PathEscape(strings.TrimSpace(commitmentID)) + "/" + action
+	return s.authAsOwner(ctx, tenantID, userID, &fresh, &token, http.MethodPost, path, body, &out)
+}
+
+// CancelDesktopCommitment forwards one user's cancel command to MaClawSrv's
+// commitment authority.
+func (s *Service) CancelDesktopCommitment(ctx context.Context, tenantID, userID, botID, commitmentID string) error {
+	return s.commandDesktopCommitment(ctx, tenantID, userID, botID, commitmentID, "cancel", map[string]string{"reason": "user_cancelled"})
+}
+
+func (s *Service) PauseDesktopCommitment(ctx context.Context, tenantID, userID, botID, commitmentID string) error {
+	return s.commandDesktopCommitment(ctx, tenantID, userID, botID, commitmentID, "pause", map[string]any{"reason": "user_pause", "timeout_sec": 0})
+}
+
+func (s *Service) ResumeDesktopCommitment(ctx context.Context, tenantID, userID, botID, commitmentID string) error {
+	return s.commandDesktopCommitment(ctx, tenantID, userID, botID, commitmentID, "resume", map[string]string{})
+}
+
+func (s *Service) ReprioritizeDesktopCommitment(ctx context.Context, tenantID, userID, botID, commitmentID string, priority int) error {
+	if priority < -100 || priority > 100 {
+		return ErrInvalidInput
+	}
+	return s.commandDesktopCommitment(ctx, tenantID, userID, botID, commitmentID, "reprioritize", map[string]any{"priority": priority})
+}
+
+func (s *Service) AnswerDesktopCommitment(ctx context.Context, tenantID, userID, botID, commitmentID, answer string) error {
+	answer = strings.TrimSpace(answer)
+	if answer == "" {
+		return ErrInvalidInput
+	}
+	return s.commandDesktopCommitment(ctx, tenantID, userID, botID, commitmentID, "answers", map[string]string{"answer": answer})
 }

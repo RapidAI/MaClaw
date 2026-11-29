@@ -596,16 +596,18 @@ export function AboutPanel({
                         </div>
                     </div>
                     <div className="about-hero-card__side">
-                        <div className="about-version-cluster">
-                            <span className="about-version-cluster__label">{t("version")}</span>
-                            <span className="about-version-cluster__value">{appVersion}</span>
-                            <span className="about-version-cluster__build">{t("buildLabel")} {buildNumber}</span>
-                        </div>
-                        <div className="about-hero-card__actions">
-                            {onOpenProblemReport && (
-                                <button type="button" className="about-hero-button about-hero-button--ghost" onClick={onOpenProblemReport}>{t("problemReport")}</button>
-                            )}
-                            <button type="button" className="about-hero-button about-hero-button--primary" onClick={onCheckUpdate}>{t("onlineUpdate")}</button>
+                        <div className="about-hero-panel">
+                            <div className="about-version-cluster">
+                                <span className="about-version-cluster__label">{t("version")}</span>
+                                <span className="about-version-cluster__value">{appVersion}</span>
+                                <span className="about-version-cluster__build">{t("buildLabel")} {buildNumber}</span>
+                            </div>
+                            <div className="about-hero-panel__actions">
+                                {onOpenProblemReport && (
+                                    <button type="button" className="about-hero-button about-hero-button--ghost" onClick={onOpenProblemReport}>{t("problemReport")}</button>
+                                )}
+                                <button type="button" className="about-hero-button about-hero-button--primary" onClick={onCheckUpdate}>{t("onlineUpdate")}</button>
+                            </div>
                         </div>
                     </div>
                 </section>

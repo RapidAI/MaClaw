@@ -24,7 +24,7 @@ var (
 
 func (a *App) authorizeFileCompanionBindingCall(ctx context.Context, paths ...string) error {
 	win, _ := ctx.Value(application.WindowKey).(application.Window)
-	if win == nil || win.Name() != "file-companion" {
+	if win == nil || win.Name() != fileCompanionWindowName {
 		return nil
 	}
 	for _, path := range paths {
@@ -51,7 +51,7 @@ func (a *App) ensureFileCompanionWindow() error {
 		return errors.New("wails3 application is not initialized")
 	}
 	win := runningWails3App.Window.NewWithOptions(application.WebviewWindowOptions{
-		Name:             "file-companion",
+		Name:             fileCompanionWindowName,
 		Title:            brand.Current().DisplayName + " 伴读",
 		Width:            1280,
 		Height:           800,

@@ -68,7 +68,7 @@ func applyTaskOutcome(run *Run, msg *Message) string {
 		run.Metadata = map[string]string{}
 	}
 	run.Metadata[TaskOutcomeKey] = outcome
-	for _, key := range []string{"outcome_status", "outcome_results", "outcome_blocker", "outcome_unblock", "outcome_next", "outcome_plan", "outcome_remediated", "outcome_record"} {
+	for _, key := range []string{"outcome_status", "outcome_results", "outcome_blocker", "outcome_unblock", "outcome_next", "outcome_plan", "outcome_remediated", "outcome_record", TaskOutcomeEvidenceKey, VerificationFactsKey, VerificationEvidenceClassKey} {
 		if v := strings.TrimSpace(msg.Metadata[key]); v != "" {
 			run.Metadata[key] = v
 		}

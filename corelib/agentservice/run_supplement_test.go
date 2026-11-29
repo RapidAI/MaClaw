@@ -18,7 +18,8 @@ import (
 // I3  the conversation cost stays constant regardless of how many arrive
 // I4  a supplement ends in exactly one of applied or missed, never limbo
 // I5  no run identity means no delivery, never a session-wide guess
-// I6  supplement text never lands in logs or durable storage
+// I6  supplement text is stored once in the durable commitment spec, never
+//     duplicated into logs or proof-event payloads
 
 // testServiceForSupplements builds a service reduced to the fields the queue
 // touches. Nothing here dials a store or an executor: these invariants are

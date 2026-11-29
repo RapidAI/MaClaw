@@ -530,6 +530,27 @@ type RouteDecision struct {
 
 执行器需要在工具步骤边界检查 pending requirements。只有 immediate 可以打断当前副作用前路径；已经进入不可逆步骤时仍按 unknown side effect 规则处理。
 
+#### Requirement 应用证据
+
+应用过程必须区分三类事实，不得混写成“已成功”：
+
+1. `requirement_added`：用户补充/变更已经被 durable 写进 `current_spec`，并产生新的 `spec_version`。intake 与 live-run supplement 使用由补充内容推导出的稳定 requirement id 幂等去重；同一句话先经 intake 持久化、再经 live run 镜像时只是同一个 requirement。
+2. `requirement_applied` / `requirements_presented`：前者表示 live run 在某个 loop safe point 把补充注入模型会话；后者表示恢复/continuation run 的输入中携带了当前 `spec_version` 和 spec hash。它们证明“执行输入已经看到要求”，不夸大证明用户想象中的每个副作用都已经完成。
+3. `requirement_missed`：run 在下一个 safe point 前结束，补充没有进入该 run 的模型会话。若这个 run 本来会把 commitment 投影为 completed，完成投影必须在同一 epoch-fenced 事务中改回 `open`，并 durable 创建 `open_recovery` wakeup；continuation 使用最新 `current_spec` 继续，而不是把旧 run 的完成当成最终完成。
+
+continuation/recovery 的用户可见消息可以保持一句引擎提示（例如“服务刚重启，这项任务接着做。”），但执行输入必须额外携带 durable current spec，并要求最终报告逐条说明新增要求如何被应用、或为什么无法应用。应用/错过/presented 证据事件的 payload 只记录 requirement id、run id、spec version/hash 等证据，不重复复制整段补充文本。`requirement_added` 是 requirement 的审计源；在还没有独立 requirements 表之前，它仍保留原文，防止 current_spec 因长度裁剪后丢失历史补充正文。
+
+#### Host verification evidence 分层
+
+completion evidence 必须分级，不允许把模型叙述伪装成宿主事实：
+
+1. `host_observed`：宿主直接测量或平台确认的事实，例如已发布 URL、支付/订单事实、longjob 指标、明确 `verified by measurement` 的 outcome evidence。
+2. `host_inferred`：宿主观察到执行步骤成功结束，但没有直接测量目标状态；它可以作为弱宿主证据，receipt 必须明确“尚未逐项直接核验”。
+3. `response_delivery`：纯回答/解释类 commitment 的 durable assistant response。它只证明答复已交付，不证明任何外部副作用。
+4. `unscoped_host_evidence` / model narrative：不透明 receipt 字符串、`outcome_record` 路径、模型 finish 文本或最终回复自述。它们可以保存在报告中帮助人理解，但不能使 `verification_passed` 成立。
+
+外部效果 completion 在 receipt 原子提交前执行该边界：若没有前三类宿主证据，`done`/缺失 outcome 必须降级为 `unverified` 并进入 waiting/user decision，而不是让 commitment completed。若只有 `host_inferred`，completion 可以继续，但 verification 必须保留 `evidence_class=host_inferred` 并在用户 receipt 中说明这是间接证据。`acceptance_scope=not_criterion_specific` 表示当前证据尚不是逐条 acceptance-criterion 验收；后续结构化 criterion verifier 不得把这一层误读为完整验收。
+
 ## 11. 执行协议
 
 ### 11.1 TaskBrief
@@ -861,6 +882,28 @@ intake/router 开始读取 open commitments，但仍保留现有 fallback。记�
 - 坐标操作仍作为 fallback，DOM/AX 优先。
 
 完成标准：浏览器/桌面状态丢失后能区分可恢复、需重建、需用户登录。
+
+
+### 19.1 当前实现状态与剩余边界（2026-11-29）
+
+已落地的核心闭环：
+
+- Phase 1–4 的服务端底座已经实现：幂等入口、commitment ledger、关键事件、lease/epoch、wakeups、execution steps、startup recovery、checkpoint/ResumeBrief、验收标准、verification/unverified reason、notification outbox。
+- 用户/Admin 控制 API 已实现：查询、事件、取消、重排优先级、回答问题；用户接口按 tenant/user 隔离，Admin 变更限 owner。
+- Phase 5 的服务端调度切片已经实现：waiting_user 定时提醒、priority/reprioritize、屏幕资源队列按 commitment priority 选择等待者、屏幕/内存等待投影为 `wait_reason=resource`。这里调度的是执行层的稀缺资源；当前服务本身没有对 run 总数设置固定全局并发上限，因此不存在另一个需要排入 durable queue 的全局 worker pool。
+- Phase 6 的结构化恢复切片已经实现：checkpoint external refs 记录封闭类别事实（desktop activity、browser site、login-page bool、longjob id/status/next-check），ResumeBrief 明确区分 `recoverable`、`rebuild_needed`、`user_login_needed`。未知环境必须保守归入 rebuild/对账，不得视为可恢复。
+
+- 自然语言 intake/control 已接入无 active run 的 commitment：路由层不再因为 `run_id` 为空而把明确指向 commitment 的 `pause/stop/continue/supplement/change` 改写成新任务；commitment 的最新 terminal run 只作为恢复提示，不会被误认为仍可 steering 的 live run，也不会借用唯一活跃但无关的 run。Hub 对 `pause/stop` 直接转发 commitment 控制；`continue` 先读取 projection，用户暂停时恢复 commitment，等待用户输入时把原话作为 answer 触发 continuation，已经在 timer/external/resource 等待时只确认而不另起任务。`supplement/change` 在 intake 边界先持久写入 commitment spec；写入失败时返回可重试的失败 reply，不确认、不 live-steer、不新建。timer occurrence 和 external-job continuation 使用该 current spec，因此无运行期间到达的补充不会只停留在账本里；schedule projection 的被动 reconcile 也不得擦掉这些补充，只有 scheduler row 的基础任务文本被明确编辑时才重置 base spec。显式 commitment 控制失败会返回错误，不会降级成“把控制命令当新任务执行”。
+- requirement 应用证据闭环已接入第一层：intake 与 live-run supplement 使用同一个内容推导 requirement id 幂等去重；pre-upgrade 或 lease 写入缺失的 active run 会先补建/接回 commitment，再确认 supplement；live safe-point 注入写 `requirement_applied`，continuation/recovery 输入携带 current spec 时写 `requirements_presented`（含 spec version/hash，不复制正文），run 结束前未消费的补充写 `requirement_missed`。若 missed supplement 与完成投影竞争，完成事务会把 commitment 重新打开并创建 durable `open_recovery` wakeup，后续 continuation 执行最新 spec。恢复/continuation 的用户可见消息仍是简短引擎句，但模型输入明确包含 current spec，并要求最终报告说明新增要求的应用情况。剩余语义边界是：这些事件证明“要求进入执行输入/错过输入”，不是逐项外部效果验收证明。
+- host verification evidence 已接入第一层硬边界：桌面宿主把平台确认的发布、支付/订单事实、longjob 指标写成结构化 `verification_facts`；没有直接测量但确有成功桌面步骤时，只标记为 `host_inferred` 间接证据。`outcome_record` 路径、`outcome_results` 中混入的模型 finish 文本、以及最终回复自述不再单独构成验收证据。对声明了外部效果（发布/发送/下载/安装/部署/支付/提交等）的 completion，如果没有任何宿主事实，服务会在 receipt 原子写入前把 `done` 降级为 `unverified` 并等待用户/后续核验；纯回答类任务可以用 durable assistant response 作为 `response_delivery` 范围的证据。`verification_json` 和 commitment projection 现在保留 `evidence_class`、`acceptance_scope`、`facts`，其中 `not_criterion_specific` 明确表示证据尚未逐条映射到 acceptance criteria。剩余边界是：验收标准仍是文本列表，宿主事实还没有逐条绑定到 criterion/requirement id；`host_inferred` 只能证明宿主观察到成功步骤，不能证明每个验收点都已直接达成。
+
+剩余明确边界：
+
+1. **GUI projection 已接入第一层，但 GUI 仍不是权威**：Hub 的 active-runs 投影会读取 MaClawSrv `GET /api/v1/commitments?open=1`，把 commitment 状态、等待原因、下一步、阻塞和优先级叠加到运行中任务，并把没有 active run 的 waiting commitment 也放入任务列表；GUI 任务页只渲染该只读投影。GUI chat task/progress 仍保留为本地交互句柄，不定义任务生命周期。
+2. **GUI 控制命令已覆盖第一层，pause 已具备 durable 语义**：任务页可以取消 run 或无 active run 的 commitment，也可以通过 Hub 转发 pause/resume、回答 open question、手动调整 priority。Commitment pause 现在默认是显式用户暂停：进程存活时在同一个 run 的安全步骤边界无限期持有；`user_pause` 投影持久化。MaClawSrv 重启后 startup recovery 不再自动恢复这类 interrupted run，而是保持 paused；用户点击恢复时通过条件更新原子认领 resume transition，再从 restart checkpoint/ResumeBrief 继续。对已经没有 active run、只在等 external job 的 commitment，pause/resume 也已是控制面 durable 操作：pause 会保留原等待原因、推迟 wakeup 消费，longjob watcher 可以继续只读核对事实但不能发用户通知或启动 continuation；resume 会恢复原先的 `external_job` 等待并把 pending wakeup 拉回立即执行。纯 timer 也已接入第一层生命周期：desktop bot 的 recurring schedule 会投影成一个稳定的 schedule-series commitment，平时呈现 `waiting+timer`；每次到点执行复用同一个 commitment，成功 occurrence 完成后重新回到 `waiting+timer`，而不是把整个周期任务误标为 completed。对无 active run 的 timer commitment 执行 pause 会同时 pause scheduler row，resume 会恢复 scheduler row 并重新计算下一次触发，cancel 会关闭 commitment 并删除 scheduler row；若控制镜像失败，启动/触发后的 reconcile 以 commitment close/pause 为权威继续修正 scheduler。剩余边界是：timer 的业务时钟仍由现有 scheduler 系统拥有，commitment wakeup 只是控制/恢复投影，尚未把 scheduler 本身完全迁移进 commitment wakeups 表；底层低层 run pause API 的有界超时语义仍保留给登录/验证码等执行便利暂停。
+3. **资源调度范围有限**：priority 当前影响屏幕资源等待队列和 commitment 展示排序；它不会抢占正在执行的 run，也不会跨机器迁移任务。
+4. **browser/computer facts 是封闭恢复事实，不是完整环境快照**：它们故意不保存 URL 细节、页面内容、窗口标题、cookie/token 或用户输入。没有足够事实时恢复必须标记为 unknown/rebuild-needed，而不是假装环境可恢复。
+5. **DOM/AX 优先策略属于 executor 内部实现**：commitment 层只消费其 facts/evidence/external refs，不把具体 DOM 结构纳入控制面。
 
 ## 20. API 草案
 

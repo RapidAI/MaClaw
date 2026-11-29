@@ -868,6 +868,97 @@ func TestManageScheduleDoesNotCancelOrForkARunningBotTimer(t *testing.T) {
 	}
 }
 
+func TestDesktopScheduleUsesCommitmentCurrentSpecForOccurrence(t *testing.T) {
+	base := "每小时巡检"
+	c := agentservice.Commitment{OriginalRequest: base, CurrentSpec: base + "；补充要求：只统计本月"}
+	if got := desktopScheduleCommitmentEffectiveAction(base, c); !strings.Contains(got, "只统计本月") {
+		t.Fatalf("effective action did not use commitment spec: %q", got)
+	}
+	c.CurrentSpec = base
+	if got := desktopScheduleCommitmentEffectiveAction(base, c); got != base {
+		t.Fatalf("unchanged spec must keep the scheduler action: %q", got)
+	}
+}
+
+func TestDesktopLongJobPromptCarriesCommitmentSupplement(t *testing.T) {
+	base := "训练模型并报告结果"
+	prompt := "巡查"
+	c := agentservice.Commitment{OriginalRequest: base, CurrentSpec: base}
+	if got := desktopLongJobPromptWithCommitmentSpec(prompt, c); got != prompt {
+		t.Fatalf("unchanged spec polluted prompt: %q", got)
+	}
+	c.CurrentSpec = base + "；补充要求：同时检查验证集"
+	got := desktopLongJobPromptWithCommitmentSpec(prompt, c)
+	if !strings.Contains(got, "同时检查验证集") || !strings.Contains(got, "用户后续补充") {
+		t.Fatalf("supplement missing from prompt: %q", got)
+	}
+}
+
+func TestDesktopScheduleCommitmentControlPausesResumesAndCancelsTimer(t *testing.T) {
+	store, err := agentservice.NewSQLiteStore(filepath.Join(t.TempDir(), "service.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := agentservice.NewService(agentservice.Config{DataRoot: t.TempDir(), TokenSecret: "test-token-secret-0123456789012345"}, store, agentservice.EchoExecutor{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = svc.Close() })
+	mgr := newDesktopScheduleManager(t)
+	prevSvc := desktopScheduleService
+	desktopScheduleService = svc
+	t.Cleanup(func() { desktopScheduleService = prevSvc })
+	svc.CommitmentControlHandler = desktopScheduleCommitmentControl(mgr)
+
+	taskID, err := mgr.Add(scheduler.ScheduledTask{
+		Name: "timer", Action: "每小时巡检", DesktopBotID: "bot_1", DesktopBotOwner: "alice", InstanceID: "inst_1",
+		OwnerTenantID: "tenant-a", OwnerUserID: "alice", Hour: 8, Minute: 0, DayOfWeek: -1, DayOfMonth: -1,
+		IntervalMinutes: 60, TaskType: scheduler.TaskTypeReminder, Status: "active",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := mgr.Get(taskID)
+	if task == nil {
+		t.Fatal("missing task")
+	}
+	syncDesktopScheduleCommitmentTask(svc, *task)
+	p := agentservice.Principal{TenantID: "tenant-a", UserID: "alice"}
+	commitmentID := agentservice.ScheduleCommitmentID(taskID)
+	c, err := svc.GetCommitment(context.Background(), commitmentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Status != agentservice.CommitmentStatusWaiting || c.WaitReason != agentservice.CommitmentWaitTimer {
+		t.Fatalf("commitment=%#v", c)
+	}
+	if _, err := svc.PauseCommitment(context.Background(), p, commitmentID, "user_pause", 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := mgr.Get(taskID); got == nil || got.Status != "paused" {
+		t.Fatalf("paused task=%+v", got)
+	}
+	if _, err := svc.ResumeCommitment(context.Background(), p, commitmentID); err != nil {
+		t.Fatal(err)
+	}
+	if got := mgr.Get(taskID); got == nil || got.Status != "active" || got.NextRunAt == nil {
+		t.Fatalf("resumed task=%+v", got)
+	}
+	if err := svc.CancelCommitment(context.Background(), p, commitmentID, "test cancel"); err != nil {
+		t.Fatal(err)
+	}
+	if got := mgr.Get(taskID); got != nil {
+		t.Fatalf("cancelled task still exists=%+v", got)
+	}
+	closed, err := svc.GetCommitment(context.Background(), commitmentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if closed.Status != agentservice.CommitmentStatusClosed {
+		t.Fatalf("closed=%#v", closed)
+	}
+}
+
 func newDesktopScheduleManager(t *testing.T) *scheduler.Manager {
 	t.Helper()
 	mgr, err := scheduler.NewManager(filepath.Join(t.TempDir(), "scheduled_tasks.json"))
