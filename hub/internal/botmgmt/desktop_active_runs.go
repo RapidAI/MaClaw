@@ -36,15 +36,17 @@ type ActiveDesktopRun struct {
 
 	// Commitment fields are MaClawSrv's read-only durable-task projection.
 	// Hub carries them for display; it does not mutate commitment state.
-	CommitmentID              string `json:"commitment_id,omitempty"`
-	CommitmentStatus          string `json:"commitment_status,omitempty"`
-	CommitmentWaitReason      string `json:"commitment_wait_reason,omitempty"`
-	CommitmentExecutionHealth string `json:"commitment_execution_health,omitempty"`
-	CommitmentPriority        int    `json:"commitment_priority,omitempty"`
-	CommitmentProgressSummary string `json:"commitment_progress_summary,omitempty"`
-	CommitmentNextAction      string `json:"commitment_next_action,omitempty"`
-	CommitmentOpenQuestion    string `json:"commitment_open_question,omitempty"`
-	CommitmentBlocker         string `json:"commitment_blocker,omitempty"`
+	CommitmentID              string     `json:"commitment_id,omitempty"`
+	CommitmentStatus          string     `json:"commitment_status,omitempty"`
+	CommitmentWaitReason      string     `json:"commitment_wait_reason,omitempty"`
+	CommitmentExecutionHealth string     `json:"commitment_execution_health,omitempty"`
+	CommitmentPriority        int        `json:"commitment_priority,omitempty"`
+	CommitmentProgressSummary string     `json:"commitment_progress_summary,omitempty"`
+	CommitmentNextAction      string     `json:"commitment_next_action,omitempty"`
+	CommitmentOpenQuestion    string     `json:"commitment_open_question,omitempty"`
+	CommitmentBlocker         string     `json:"commitment_blocker,omitempty"`
+	CommitmentNextWakeAt      *time.Time `json:"commitment_next_wake_at,omitempty"`
+	CommitmentWakeReason      string     `json:"commitment_wake_reason,omitempty"`
 }
 
 type srvRunRow struct {
@@ -73,6 +75,8 @@ type srvCommitmentRow struct {
 	ActiveRunID       string    `json:"active_run_id"`
 	ExecutionEpoch    int       `json:"execution_epoch"`
 	CheckpointVersion int       `json:"checkpoint_version"`
+	NextWakeAt        time.Time `json:"next_wake_at"`
+	WakeReason        string    `json:"wake_reason"`
 	CreatedAt         time.Time `json:"created_at"`
 	UpdatedAt         time.Time `json:"updated_at"`
 }
@@ -245,6 +249,11 @@ func applyCommitmentProjection(row *ActiveDesktopRun, c srvCommitmentRow) {
 	row.CommitmentNextAction = strings.TrimSpace(c.NextAction)
 	row.CommitmentOpenQuestion = strings.TrimSpace(c.OpenQuestion)
 	row.CommitmentBlocker = strings.TrimSpace(c.Blocker)
+	row.CommitmentWakeReason = strings.TrimSpace(c.WakeReason)
+	if !c.NextWakeAt.IsZero() {
+		t := c.NextWakeAt
+		row.CommitmentNextWakeAt = &t
+	}
 	if row.Task == "" {
 		row.Task = strings.TrimSpace(c.Title)
 	}

@@ -123,6 +123,7 @@ func TestActiveDesktopRunsMergesCommitmentProjection(t *testing.T) {
 			_, _ = w.Write([]byte(`{"items":[
 				{"id":"cmt_run","bot_id":"bot_4","title":"打开论文","status":"in_progress","wait_reason":"none","execution_health":"healthy","priority":10,"progress_summary":"已经打开论文页面","next_action":"继续提取摘要","active_run_id":"run_gui","created_at":"2026-11-14T13:36:00Z","updated_at":"2026-11-14T13:40:00Z"},
 				{"id":"cmt_wait","bot_id":"bot_4","title":"发布知乎文章","status":"waiting","wait_reason":"user_input","execution_health":"healthy","priority":50,"progress_summary":"正文已经写好","next_action":"等待用户选择发布时间","open_question":"现在发布，还是先保存草稿？","created_at":"2026-11-14T13:30:00Z","updated_at":"2026-11-14T13:41:00Z"},
+				{"id":"cmt_timer","bot_id":"bot_4","title":"明早生成早报","status":"waiting","wait_reason":"timer","execution_health":"healthy","next_action":"等待定时唤醒后继续","next_wake_at":"2026-11-15T01:00:00Z","wake_reason":"schedule_timer","created_at":"2026-11-14T13:32:00Z","updated_at":"2026-11-14T13:42:00Z"},
 				{"id":"cmt_other","bot_id":"bot_other","title":"别人的任务","status":"waiting","wait_reason":"user_input","created_at":"2026-11-14T13:30:00Z","updated_at":"2026-11-14T13:41:00Z"},
 				{"id":"cmt_done","bot_id":"bot_4","title":"已经完成","status":"completed","created_at":"2026-11-14T13:30:00Z","updated_at":"2026-11-14T13:41:00Z"}
 			]}`))
@@ -157,7 +158,7 @@ func TestActiveDesktopRunsMergesCommitmentProjection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(items) != 2 {
+	if len(items) != 3 {
 		t.Fatalf("items = %#v", items)
 	}
 	byCommitment := map[string]ActiveDesktopRun{}
@@ -174,6 +175,10 @@ func TestActiveDesktopRunsMergesCommitmentProjection(t *testing.T) {
 	}
 	if waiting.StartedAt == nil || waiting.StartedAt.Format(time.RFC3339) != "2026-11-14T13:30:00Z" {
 		t.Fatalf("waiting started = %#v", waiting.StartedAt)
+	}
+	timer := byCommitment["cmt_timer"]
+	if timer.CommitmentNextWakeAt == nil || timer.CommitmentNextWakeAt.Format(time.RFC3339) != "2026-11-15T01:00:00Z" || timer.CommitmentWakeReason != "schedule_timer" {
+		t.Fatalf("timer wake projection row = %#v", timer)
 	}
 	if _, ok := byCommitment["cmt_other"]; ok {
 		t.Fatalf("other bot commitment leaked: %#v", items)

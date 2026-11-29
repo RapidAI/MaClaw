@@ -986,6 +986,8 @@ type DesktopBotActiveRunRow = {
     commitment_next_action?: string;
     commitment_open_question?: string;
     commitment_blocker?: string;
+    commitment_next_wake_at?: string;
+    commitment_wake_reason?: string;
 };
 
 function commitmentTaskState(row: DesktopBotActiveRunRow, fallback: string, lang: string): string {
@@ -1352,6 +1354,7 @@ function copy(lang: string) {
             taskWaiting: 'Waiting for you',
             taskStale: 'Possibly interrupted',
             taskStarted: 'Started',
+            taskNextWake: 'Next wake',
             taskStop: 'Stop',
             taskCancel: 'Cancel',
             taskPause: 'Pause',
@@ -1626,6 +1629,7 @@ function copy(lang: string) {
             taskWaiting: '等你回覆',
             taskStale: '可能已中斷',
             taskStarted: '開始',
+            taskNextWake: '下次喚醒',
             taskStop: '停止',
             taskCancel: '取消',
             taskPause: '暫停',
@@ -1898,6 +1902,7 @@ function copy(lang: string) {
         taskWaiting: '等你回复',
         taskStale: '可能已中断',
         taskStarted: '开始',
+        taskNextWake: '下次唤醒',
         taskStop: '停止',
         taskCancel: '取消',
         taskPause: '暂停',
@@ -8697,6 +8702,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                                         const fallbackState = queued ? text.taskQueued : row.stale ? text.taskStale : row.waiting_for_user ? text.taskWaiting : text.taskRunning;
                                         const state = commitmentTaskState(row, fallbackState, lang);
                                         const started = taskStartedStamp(row.started_at);
+                                        const nextWake = taskStartedStamp(row.commitment_next_wake_at || '');
                                         const title = taskExcerpt(row.task) || text.taskUntitled;
                                         const step = taskExcerpt(row.step || row.commitment_next_action || row.next_step || '', 120);
                                         const question = taskExcerpt(row.commitment_open_question || '', 160);
@@ -8712,7 +8718,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                                             <li key={key} className="desktop-bot-schedule" data-testid="desktop-bot-task-row">
                                                 <div className="desktop-bot-schedule__body">
                                                     <div className="desktop-bot-schedule__name" title={row.task || row.run_id}>{title}</div>
-                                                    <div className="desktop-bot-schedule__when">{state}{priority !== 0 ? ` · ${text.taskPriorityShown(priority)}` : ''}{started ? ` · ${text.taskStarted} ${started}` : ''}{row.run_id ? <> · <span className="desktop-bot-task__run" title={row.run_id}>{shortRunId(row.run_id)}</span></> : null}</div>
+                                                    <div className="desktop-bot-schedule__when">{state}{priority !== 0 ? ` · ${text.taskPriorityShown(priority)}` : ''}{started ? ` · ${text.taskStarted} ${started}` : ''}{nextWake ? ` · ${text.taskNextWake} ${nextWake}` : ''}{row.run_id ? <> · <span className="desktop-bot-task__run" title={row.run_id}>{shortRunId(row.run_id)}</span></> : null}</div>
                                                     {step ? <p className="desktop-bot-schedule__action">{step}</p> : null}
                                                     {question ? <p className="desktop-bot-schedule__action" data-testid="desktop-bot-task-question">{question}</p> : null}
                                                     {blocker ? <p className="desktop-bot-schedule__action" data-testid="desktop-bot-task-blocker">{blocker}</p> : null}

@@ -3487,6 +3487,12 @@ describe('DesktopBotWorkspace', () => {
                 run_id: '', bot_id: 'bot_1', source: 'commitment', status: 'waiting', task: '等待下载完成',
                 commitment_id: 'cmt_paused_external', commitment_status: 'waiting', commitment_wait_reason: 'user_pause', started_at: '2026-10-22T07:13:00Z',
             },
+            {
+                run_id: '', bot_id: 'bot_1', source: 'commitment', status: 'waiting', task: '明早生成早报',
+                commitment_id: 'cmt_timer', commitment_status: 'waiting', commitment_wait_reason: 'timer',
+                commitment_next_action: '等待定时唤醒后继续', commitment_next_wake_at: '2026-11-15T01:00:00Z', commitment_wake_reason: 'schedule_timer',
+                started_at: '2026-11-14T13:32:00Z',
+            },
         ]);
         renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
         fireEvent.click(await screen.findByText('Bot 2'));
@@ -3499,6 +3505,7 @@ describe('DesktopBotWorkspace', () => {
         expect(screen.getByText('发布知乎文章')).toBeTruthy();
         expect(screen.getByText(/等待回复 · 开始 10-22 15:10/)).toBeTruthy();
         expect(screen.getAllByText('现在发布，还是先保存草稿？').length).toBeGreaterThan(0);
+        expect(screen.getByText(/等待定时唤醒 · 开始 11-14 21:32 · 下次唤醒 11-15 09:00/)).toBeTruthy();
 
         fireEvent.click(screen.getByTestId('desktop-bot-task-pause-cmt_run'));
         await waitFor(() => expect(pauseCommitment).toHaveBeenCalledWith('bot_1', 'cmt_run'));
