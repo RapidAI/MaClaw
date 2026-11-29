@@ -182,6 +182,96 @@ func TestScheduleTimerWakeupDisabledClockConsumesEdges(t *testing.T) {
 	}
 }
 
+func newDesktopScheduleWakeupTestService(t *testing.T) (*agentservice.Service, *agentservice.SQLiteStore) {
+	t.Helper()
+	store, err := agentservice.NewSQLiteStore(filepath.Join(t.TempDir(), "service.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := agentservice.NewService(agentservice.Config{DataRoot: t.TempDir(), TokenSecret: "test-token-secret-0123456789012345"}, store, agentservice.EchoExecutor{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = svc.Close() })
+	return svc, store
+}
+
+func pendingScheduleWakeupsForTest(t *testing.T, store *agentservice.SQLiteStore, commitmentID string) []agentservice.Wakeup {
+	t.Helper()
+	items, err := store.ClaimDueWakeups(context.Background(), "probe", time.Now().UTC().Add(72*time.Hour), 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []agentservice.Wakeup
+	for _, item := range items {
+		if item.CommitmentID == commitmentID && item.Reason == desktopScheduleTimerWakeupReason {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+// A skipped occurrence must never end the series: both the overlap skip and
+// the missed-slot skip consume the durable edge, so they also have to plan
+// the next future slot themselves. Otherwise the timetable silently stops
+// until a restart or an edit happens to re-arm it.
+func TestScheduleTimerWakeupSkipsChainTheNextOccurrence(t *testing.T) {
+	t.Setenv("MACLAW_SCHED_WAKEUP_CLOCK", "true")
+
+	t.Run("series still running", func(t *testing.T) {
+		svc, store := newDesktopScheduleWakeupTestService(t)
+		mgr := newDesktopScheduleWakeupTestManager(t)
+		hour, minute, due := recentSlotSpec(30 * time.Second)
+		taskID := addDesktopWakeupTestRow(t, mgr, hour, minute)
+		admitted := stubDesktopScheduleAdmission(t)
+		commitmentID := agentservice.ScheduleCommitmentID(taskID)
+
+		running := agentservice.Commitment{ID: commitmentID, Status: agentservice.CommitmentStatusInProgress, ActiveRunID: "run-x"}
+		if err := handleDesktopScheduleTimerWakeup(context.Background(), svc, mgr, running, desktopScheduleWakeupForTest(t, taskID, due)); err != nil {
+			t.Fatal(err)
+		}
+		if len(*admitted) != 0 {
+			t.Fatalf("overlap skip admitted: %v", *admitted)
+		}
+		if got := mgr.Get(taskID); got.RunCount != 0 {
+			t.Fatalf("overlap skip counted a fire: %+v", got)
+		}
+		planned := pendingScheduleWakeupsForTest(t, store, commitmentID)
+		if len(planned) != 1 {
+			t.Fatalf("overlap skip planned %d wakeups, want exactly 1 chained", len(planned))
+		}
+		if !planned[0].WakeAt.After(time.Now()) {
+			t.Fatalf("chained wakeup is not a future slot: %+v", planned[0])
+		}
+	})
+
+	t.Run("missed slot beyond lateness", func(t *testing.T) {
+		svc, store := newDesktopScheduleWakeupTestService(t)
+		mgr := newDesktopScheduleWakeupTestManager(t)
+		hour, minute, due := recentSlotSpec(10 * time.Minute)
+		taskID := addDesktopWakeupTestRow(t, mgr, hour, minute)
+		admitted := stubDesktopScheduleAdmission(t)
+		commitmentID := agentservice.ScheduleCommitmentID(taskID)
+
+		if err := handleDesktopScheduleTimerWakeup(context.Background(), svc, mgr, waitingTimerCommitment(taskID), desktopScheduleWakeupForTest(t, taskID, due)); err != nil {
+			t.Fatal(err)
+		}
+		if len(*admitted) != 0 {
+			t.Fatalf("missed slot admitted: %v", *admitted)
+		}
+		if got := mgr.Get(taskID); got.RunCount != 0 {
+			t.Fatalf("missed slot counted a fire: %+v", got)
+		}
+		planned := pendingScheduleWakeupsForTest(t, store, commitmentID)
+		if len(planned) != 1 {
+			t.Fatalf("missed slot planned %d wakeups, want exactly 1 chained", len(planned))
+		}
+		if !planned[0].WakeAt.After(due) {
+			t.Fatalf("chained wakeup does not advance past the missed slot: %+v", planned[0])
+		}
+	})
+}
+
 func TestDesktopScheduleWakeupEligibleNeverFiresBotTimers(t *testing.T) {
 	botRow := &scheduler.ScheduledTask{DesktopBotID: "bot-1", Name: "早报", Action: "生成早报"}
 	longjobRow := &scheduler.ScheduledTask{DesktopBotID: "bot-1", Name: desktopLongJobTaskPrefix + "job-1", Action: "watch"}

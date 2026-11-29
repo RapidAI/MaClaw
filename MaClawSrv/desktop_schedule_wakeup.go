@@ -167,9 +167,13 @@ func handleDesktopScheduleTimerWakeup(ctx context.Context, svc *agentservice.Ser
 	}
 	due := time.Unix(payload.DueUnix, 0).UTC()
 	// An older occurrence still running means this slot is skipped: reminder
-	// series never overlap their own turns.
+	// series never overlap their own turns. The edge is still chained forward:
+	// this consumed row was the only planned occurrence, so skipping without
+	// planning the next future slot would silently stop the series until a
+	// process restart or an edit happened to re-arm it.
 	if strings.TrimSpace(c.ActiveRunID) != "" {
 		log.Printf("[desktop-schedule] skip occurrence task=%s due=%s: series still running %s", task.ID, due.Format(time.RFC3339), c.ActiveRunID)
+		ensureDesktopScheduleWakeup(svc, *task)
 		return nil
 	}
 	// The wakeup must still be a slot of the current spec. An edit that moved
@@ -185,9 +189,12 @@ func handleDesktopScheduleTimerWakeup(ctx context.Context, svc *agentservice.Ser
 		return nil
 	}
 	// Missed reminder slots are skipped, not caught up. The lateness window
-	// covers scanner jitter and the first admission retry.
+	// covers scanner jitter and the first admission retry. Like the overlap
+	// skip above, the series' next future slot is still planned here: skipping
+	// is a per-occurrence decision, never the end of the timetable.
 	if time.Since(due) > desktopScheduleWakeupLateness {
 		log.Printf("[desktop-schedule] skip missed occurrence task=%s due=%s", task.ID, due.Format(time.RFC3339))
+		ensureDesktopScheduleWakeup(svc, *task)
 		return nil
 	}
 	if err := admitDesktopScheduleOccurrence(ctx, svc, task, c, due); err != nil {
