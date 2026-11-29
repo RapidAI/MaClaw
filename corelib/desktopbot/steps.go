@@ -87,12 +87,72 @@ func SemanticStepKey(runID, effect, canonicalArgs string) string {
 }
 
 // SideEffect reports whether a retry of this tool must return the recorded
-// result instead of running again. Screenshot, file_list, probe, click, type,
-// and an ordinary shell command may run again. Send, payment, and deploy may not.
+// result instead of running again. GUI input is conservatively treated as an
+// effect: a click or keypress may already have submitted, even when the model
+// meant it as navigation. Shell commands are inverted: only a narrow,
+// single-command read-only allowlist may run again; every other shell command
+// is journaled because rm, curl | sh, package managers, and application CLIs
+// are indistinguishable from inspection at this layer.
 func SideEffect(tool, command string) bool {
 	switch EffectName(tool, command) {
-	case "send_to_user", "email", "delivery", "install", "charge", "git push", "docker compose up":
+	case "send_to_user", "email", "delivery", "install", "charge", "git push", "docker compose up", "click", "type":
 		return true
+	case "bash":
+		return !bashReadOnly(command)
+	default:
+		return false
+	}
+}
+
+// bashReadOnly is deliberately narrow. It is not a shell parser; any operator,
+// redirection, substitution, pipe, or unknown executable makes the command a
+// journaled effect. That bias costs an occasional blocked resume after a crash
+// during inspection, and prevents a blind duplicate mutation.
+func bashReadOnly(command string) bool {
+	command = strings.TrimSpace(command)
+	if command == "" {
+		return true
+	}
+	if strings.ContainsAny(command, "|;&<>`\n") || strings.Contains(command, "$(") {
+		return false
+	}
+	fields := strings.Fields(command)
+	if len(fields) == 0 {
+		return true
+	}
+	exe := fields[0]
+	if slash := strings.LastIndex(exe, "/"); slash >= 0 {
+		exe = exe[slash+1:]
+	}
+	switch exe {
+	case "pwd", "ls", "cat", "head", "tail", "grep", "rg", "stat", "file", "wc", "echo", "printf", "which", "whoami", "hostname", "date", "uname", "df", "du", "free", "ps", "env", "printenv":
+		return true
+	case "find", "fd":
+		for _, arg := range fields[1:] {
+			switch arg {
+			case "-delete", "-exec", "-execdir", "-ok", "-okdir":
+				return false
+			}
+		}
+		return true
+	case "git":
+		if len(fields) < 2 {
+			return true
+		}
+		switch fields[1] {
+		case "status", "log", "diff", "show", "branch", "rev-parse", "ls-files", "blame", "describe", "rev-list":
+			return true
+		}
+		return false
+	case "docker":
+		if len(fields) < 2 {
+			return true
+		}
+		switch fields[1] {
+		case "ps", "images", "inspect", "logs", "stats", "version", "info":
+			return true
+		}
+		return false
 	default:
 		return false
 	}

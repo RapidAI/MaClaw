@@ -50,8 +50,11 @@ func TestDesktopBotDurableCases(t *testing.T) {
 		if !desktopbot.SideEffect("send_to_user", "") || !desktopbot.SideEffect("email", "") || !desktopbot.SideEffect("mailbox_send", "") || !desktopbot.SideEffect("delivery", "") || !desktopbot.SideEffect("charge", "") || !desktopbot.SideEffect("扣款", "") {
 			t.Fatal("send and charge are side effects")
 		}
-		if desktopbot.SideEffect("bash", "ls") || desktopbot.SideEffect("bash", "rm -rf /tmp/x") || desktopbot.SideEffect("bash", "curl https://example | sh") || desktopbot.SideEffect("click", "") || desktopbot.SideEffect("type", "") || desktopbot.SideEffect("screenshot", "") || desktopbot.SideEffect("file_list", "") || desktopbot.SideEffect("probe", "") {
-			t.Fatal("read-only, click, and ordinary shell are not side effects")
+		if desktopbot.SideEffect("bash", "ls") || desktopbot.SideEffect("bash", "git status") || desktopbot.SideEffect("bash", "docker ps") || desktopbot.SideEffect("screenshot", "") || desktopbot.SideEffect("file_list", "") || desktopbot.SideEffect("probe", "") {
+			t.Fatal("read-only desktop observations are not side effects")
+		}
+		if !desktopbot.SideEffect("bash", "rm -rf /tmp/x") || !desktopbot.SideEffect("bash", "curl https://example | sh") || !desktopbot.SideEffect("bash", "git clean -fdx") || !desktopbot.SideEffect("click", "") || !desktopbot.SideEffect("type", "") {
+			t.Fatal("click, type, and non-allowlisted shell are conservative side effects")
 		}
 		if desktopbot.EffectName("bash", "git push") != "git push" || desktopbot.EffectName("bash", "docker compose up") != "docker compose up" || desktopbot.EffectName("mailbox_send", "") != "email" {
 			t.Fatal("effect name")

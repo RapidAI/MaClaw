@@ -313,7 +313,7 @@ CREATE TABLE execution_steps (
 
 升级前已经写入的 `run_id:tool_call_id`（以及更早的裸 `tool_call_id`）是新主键的 compatibility alias：执行前必须先读别名；别名是 committed 就直接回放，别名是 prepared/unknown 就必须按 unknown 阻塞，不允许用新主键绕过。新行只写语义主键，不回写别名。
 
-边界：同一个 run 内参数完全相同的副作用被视为同一逻辑操作的 retry。用户明确要求的第二次相同操作必须用不同参数、不同 run/occurrence，或调用方提供的业务幂等键区分；recurring timer 的每次 occurrence 是独立 run，因此不会被这个规则合并。mailbox draft id、schedule delivery key、外部平台幂等键等业务键继续优先，不被语义键替换。第一阶段覆盖现有已 journal 的效果（install、git push、compose up、cap_mcp、mailbox/delivery 等）；click/type/普通 shell 的更细 effect 分类是后续硬化项，不能借本项假装所有外部副作用都已被分类。
+边界：同一个 run 内参数完全相同的副作用被视为同一逻辑操作的 retry。用户明确要求的第二次相同操作必须用不同参数、不同 run/occurrence，或调用方提供的业务幂等键区分；recurring timer 的每次 occurrence 是独立 run，因此不会被这个规则合并。mailbox draft id、schedule delivery key、外部平台幂等键等业务键继续优先，不被语义键替换。覆盖范围包括既有 journal 效果（install、git push、compose up、cap_mcp、mailbox/delivery 等），并已在 2026-11-29 加入保守分类：click/type 一律视为效果；bash 只有窄只读白名单（如 ls/cat/grep/git status/docker ps 等单命令观察）可不 journal，凡含管道、重定向、命令拼接/替换或未知可执行文件的一律按效果 journal。这个分类宁可把只读命令误标为效果，也不允许 mutation 伪装成只读。
 
 ### 8.5 worker_leases
 
@@ -984,13 +984,13 @@ execution_epoch（执行路径）
 | 1 | ✅ 已覆盖 | `TestCommitmentCreateIsIdempotentAndDurable`（store 幂等）+ `TestPostMessageIdempotentReplayDoesNotConsumeRateLimitToken`（intake 幂等边界）+ `TestCommitmentRequirementSameContentIsIdempotentAcrossIntakeAndLiveMirror` | — |
 | 2 | ✅ 已覆盖（2026-11-29 补） | `TestRouteBotMessageParallelTasksSupplementLandsInCorrectCommitmentLineage`：三并行任务下补充路由到第一个任务且 commitment 落入正确 session lineage、exactly-1 不多建；另有 `TestRouteBotMessageByContent`/`UnsureAndTimeoutGoToMain`、`TestDesktopLongJobPromptCarriesCommitmentSupplement` | — |
 | 3 | ✅ 已覆盖（2026-11-29 澄清流） | `TestRouteBotMessageAmbiguousReturnsClarificationCandidates`、`TestRouteBotMessageBareContinueFallsBackToClarification`（歧义/裸继续 → main+clarify+候选，不选任务）+ `TestRouteClarificationCandidatesEnterExecutionInputOnly`、`TestRouteClarificationCandidatesSurviveIntoPendingAnswer`（候选进入执行输入且随 pending-ask 保留）+ `TestHubRouteClarifyPostsToMainWithCandidatesMetadata`（hub 透传不改路由） | 第一阶段的既定边界是不做跨 session/commitment 机械迁移；见 §21.6 |
-| 4 | ⚠️ 机制性覆盖（step-key 已升级） | `TestResumeInterruptedRunOnce`（恢复恰好一次 + 用户通告）+ `TestResumeInterruptedRunBlocksOnUnknownDesktopSideEffect` + trajectory checkpoint 回灌 + `TestDesktopBotDurableCases/semantic_primary_reads_legacy_committed_key`、`unknown_compat_key_blocks_new_attempt`（store 兼容别名）+ MaClawSrv `semantic_key_replays_despite_new_call_id`（恢复轮 call id 改变仍回放） | 真 kill -9 端到端注入未做（需容器级编排）；click/type/普通 shell 的保守 effect 分类仍未全覆盖，跨 run/question-continuation 的相同参数操作默认不合并（其防重复依赖 checkpoint 的 must_not_repeat） |
+| 4 | ⚠️ 机制性覆盖（step-key 已升级） | `TestResumeInterruptedRunOnce`（恢复恰好一次 + 用户通告）+ `TestResumeInterruptedRunBlocksOnUnknownDesktopSideEffect` + trajectory checkpoint 回灌 + `TestDesktopBotDurableCases/semantic_primary_reads_legacy_committed_key`、`unknown_compat_key_blocks_new_attempt`（store 兼容别名）+ MaClawSrv `semantic_key_replays_despite_new_call_id`（恢复轮 call id 改变仍回放） | 真 kill -9 端到端注入未做（需容器级编排）；click/type 已一律按效果 journal，普通 shell 已按窄只读白名单反向分类（其余全部 journal），但跨 run/question-continuation 的相同参数操作默认不合并（其防重复依赖 checkpoint 的 must_not_repeat） |
 | 5 | ✅ 已覆盖 | `TestResumeInterruptedRunBlocksOnUnknownDesktopSideEffect`（unknown 副作用阻塞恢复）+ `TestReviewedHostRepoMutatePushIsUnknownWhenTheRemoteCannotBeRead` 等 unknown 语义测试 | — |
 | 6 | ✅ 直接注入覆盖（2026-11-29 补） | `TestSQLiteDesktopdReconnectResumeKeepsOneCommitment`：desktopd 断线导致的 interrupted run 在 lease 过期/重连恢复后仍映射原 commitment，重复恢复不多建、不丢失；Hub 侧 `TestEdgeLinkRestoresAMissingDesktopRecord` 验证重连可恢复同一 node 的 desktop pool 记录；另有 `TestCallerDisconnectLeavesTheLoggedInDesktopUp`、`TestDisconnectDuringContinuationKeepsTheHandoff` | 真实云桌面网络抖动的跨进程 end-to-end 仍未做；当前是直接注入 service commitment 映射与 hub pool 恢复两个关键控制面 |
 | 7 | ✅ 已覆盖（store 层） | `TestCommitmentNotificationSurvivesStoreReopen`、`TestFileStoreRunLifecycleTransactionPersistsOutboxAcrossRestart`、`TestCommitmentNotificationOutboxCreatesMissingReceiptOnce` | Hub 侧重启补发属 hub 投递管线，outbox 持久化本身已验证 |
 | 8 | ✅ 已覆盖 | `TestCommitmentExecutionLeaseEpochAndTakeover`（lease/epoch/takeover）+ `TestCommitmentRecoveredFailureProjectionIsEpochFenced`、`TestDesktopStepWritesEpochFencedCheckpoint`（旧 epoch 写入失败）+ `TestMissedRequirementFromOldEpochDoesNotReopenRecoveredCompletion` | — |
 
-结论：7 项全覆盖或直接注入覆盖（1/2/3/5/6/7/8），1 项机制性/部分覆盖（4）。剩余优先项是 4 的真 kill -9 端到端编排与更宽 effect 分类；6 如需进一步增强，再做真实云桌面网络抖动的跨进程 end-to-end。
+结论：7 项全覆盖或直接注入覆盖（1/2/3/5/6/7/8），1 项机制性/部分覆盖（4）。剩余优先项是 4 的真 kill -9 端到端编排；6 如需进一步增强，再做真实云桌面网络抖动的跨进程 end-to-end。
 
 ### 22.2 产品指标
 
