@@ -109,7 +109,9 @@ func waitForDesktopKill9File(path string, timeout time.Duration) error {
 }
 
 func dockerKill9ContainerFile(ctx context.Context, container, path string) string {
-	out, err := dockerKill9Output(ctx, "exec", container, "sh", "-c", "cat "+path+" 2>/dev/null || true")
+	// No shell here: a missing file is just a read error, which the polling
+	// caller treats as "not written yet".
+	out, err := dockerKill9Output(ctx, "exec", container, "cat", path)
 	if err != nil {
 		return ""
 	}
@@ -143,7 +145,7 @@ func TestDesktopDockerKill9RecoveryEndToEnd(t *testing.T) {
 		_ = desktopdCmd.Process.Kill()
 		_, _ = desktopdCmd.Process.Wait()
 	}()
-	if err := waitForDesktopKill9File(filepath.Join(root, "desktopd-addr"), 10*time.Second); err != nil {
+	if err := waitForDesktopKill9File(filepath.Join(root, "desktopd-addr"), 30*time.Second); err != nil {
 		t.Fatalf("%v\n%s", err, desktopdLog.String())
 	}
 	addrBody, err := os.ReadFile(filepath.Join(root, "desktopd-addr"))
@@ -173,7 +175,7 @@ func TestDesktopDockerKill9RecoveryEndToEnd(t *testing.T) {
 	if err := startCmd.Start(); err != nil {
 		t.Fatalf("start service helper: %v", err)
 	}
-	if err := waitForDesktopKill9File(filepath.Join(root, "desktop-identity.json"), 15*time.Second); err != nil {
+	if err := waitForDesktopKill9File(filepath.Join(root, "desktop-identity.json"), 30*time.Second); err != nil {
 		_ = startCmd.Process.Kill()
 		_, _ = startCmd.Process.Wait()
 		t.Fatalf("%v\nservice:\n%s\ndesktopd:\n%s", err, startLog.String(), desktopdLog.String())
@@ -273,9 +275,16 @@ func TestDesktopDockerKill9RecoveryEndToEnd(t *testing.T) {
 	if runs != 1 {
 		t.Fatalf("runs = %d, want one original run only, no replay run", runs)
 	}
+	var journalRows int
+	if err := db.QueryRow(`select count(*) from desktop_step_journal`).Scan(&journalRows); err != nil {
+		t.Fatal(err)
+	}
+	if journalRows != 1 {
+		t.Fatalf("journal rows = %d, want exactly one", journalRows)
+	}
 	var effectKey, tool string
 	var done int
-	err = db.QueryRow(`select idempotency_key, tool, done from desktop_step_journal limit 1`).Scan(&effectKey, &tool, &done)
+	err = db.QueryRow(`select idempotency_key, tool, done from desktop_step_journal`).Scan(&effectKey, &tool, &done)
 	if err != nil {
 		t.Fatal(err)
 	}

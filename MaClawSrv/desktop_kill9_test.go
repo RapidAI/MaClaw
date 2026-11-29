@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -65,7 +66,7 @@ func desktopKill9HTTPBash(ctx context.Context, addr, tenantID, userID, command s
 	_ = json.NewDecoder(resp.Body).Decode(&out)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		if strings.TrimSpace(out.Error) != "" {
-			return "", fmt.Errorf("%s", strings.TrimSpace(out.Error))
+			return "", errors.New(strings.TrimSpace(out.Error))
 		}
 		return "", fmt.Errorf("desktopd helper status %d", resp.StatusCode)
 	}
