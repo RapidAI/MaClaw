@@ -70,6 +70,48 @@ func TestDesktopBotDurableCases(t *testing.T) {
 		}
 	})
 
+	t.Run("mutating_bash_uses_journal_readonly_bash_does_not", func(t *testing.T) {
+		t.Setenv(desktopHubURLEnv, "")
+		t.Setenv(desktopHubTokenEnv, "")
+		db := openSrvDurableDB(t)
+		bindDesktopSteps(db)
+		t.Cleanup(func() { bindDesktopSteps(nil) })
+		prevBash := desktopRemoteBash
+		mutatingCalls, readCalls := 0, 0
+		desktopRemoteBash = func(_ context.Context, _, _, command string) (string, error) {
+			if strings.HasSuffix(command, " touch /tmp/maclaw-effect") {
+				mutatingCalls++
+			}
+			if command == "ls" || strings.HasSuffix(command, "&& ls") {
+				readCalls++
+			}
+			return "ran:" + command, nil
+		}
+		t.Cleanup(func() { desktopRemoteBash = prevBash })
+		scope := agentruntime.Scope{TenantID: "tenant", UserID: "alice", InstanceID: "bash-bot", RunID: "run-bash-effect"}
+		turn := agentruntime.TurnRequest{Scope: scope, Input: agentservice.ExecuteRequest{Message: agentservice.Message{Metadata: map[string]string{"bot_phase": "execute"}}}}
+		newMutatingArgs := func() map[string]any { return map[string]any{"action": "bash", "command": "touch /tmp/maclaw-effect"} }
+		first, err := (desktopRuntimeModule{}).InvokeTool(agentruntime.WithToolCallID(context.Background(), "call-original"), turn, "desktop", newMutatingArgs())
+		if err != nil {
+			t.Fatal(err)
+		}
+		second, err := (desktopRuntimeModule{}).InvokeTool(agentruntime.WithToolCallID(context.Background(), "call-after-recovery"), turn, "desktop", newMutatingArgs())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if first == "" || second != first || mutatingCalls != 1 {
+			t.Fatalf("mutating first=%q second=%q calls=%d", first, second, mutatingCalls)
+		}
+		for _, callID := range []string{"call-read-1", "call-read-2"} {
+			if _, err := (desktopRuntimeModule{}).InvokeTool(agentruntime.WithToolCallID(context.Background(), callID), turn, "desktop", map[string]any{"action": "bash", "command": "ls"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if readCalls != 2 {
+			t.Fatalf("read-only ls calls=%d, want 2", readCalls)
+		}
+	})
+
 	t.Run("first_attempt_writes_semantic_key_and_second_call_id_replays", func(t *testing.T) {
 		t.Setenv(desktopHubURLEnv, "")
 		t.Setenv(desktopHubTokenEnv, "")
