@@ -548,7 +548,18 @@ func (s *Service) PostMessage(ctx context.Context, p Principal, instanceID, sess
 			first = true
 		}
 		firstTokenMu.Unlock()
-		s.RuntimeMetrics().RecordToken(p.TenantID, time.Since(run.StartedAt), first)
+		// Measure with the same clock that stamped StartedAt. run.StartedAt
+		// comes from the monotonic service clock, which advances at least 1ns
+		// per tick even when the wall clock has not moved (Windows timer
+		// granularity ~15ms); time.Since mixes in the wall clock and can go
+		// negative, silently dropping the first-token sample at RecordToken's
+		// latency >= 0 guard. Clamp defensively for resumed runs whose
+		// StartedAt predates this process.
+		latency := s.now().Sub(run.StartedAt)
+		if latency < 0 {
+			latency = 0
+		}
+		s.RuntimeMetrics().RecordToken(p.TenantID, latency, first)
 		if in.OnToken != nil {
 			in.OnToken(delta)
 		}

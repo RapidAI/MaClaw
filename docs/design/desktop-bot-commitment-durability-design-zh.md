@@ -549,7 +549,11 @@ completion evidence 必须分级，不允许把模型叙述伪装成宿主事实
 3. `response_delivery`：纯回答/解释类 commitment 的 durable assistant response。它只证明答复已交付，不证明任何外部副作用。
 4. `unscoped_host_evidence` / model narrative：不透明 receipt 字符串、`outcome_record` 路径、模型 finish 文本或最终回复自述。它们可以保存在报告中帮助人理解，但不能使 `verification_passed` 成立。
 
-外部效果 completion 在 receipt 原子提交前执行该边界：若没有前三类宿主证据，`done`/缺失 outcome 必须降级为 `unverified` 并进入 waiting/user decision，而不是让 commitment completed。若只有 `host_inferred`，completion 可以继续，但 verification 必须保留 `evidence_class=host_inferred` 并在用户 receipt 中说明这是间接证据。`acceptance_scope=not_criterion_specific` 表示当前证据尚不是逐条 acceptance-criterion 验收；后续结构化 criterion verifier 不得把这一层误读为完整验收。
+外部效果 completion 在 receipt 原子提交前执行该边界：若没有前三类宿主证据，显式 `done` 必须降级为 `unverified` 并进入 waiting/user decision，而不是让 commitment completed。边界只改写显式 done 声明：没有 outcome 测量设施的宿主（当前交互式 coding 面）从不会产生 outcome，把它们的缺失 outcome 当作虚假声明会把每个普通 run 都误降级；这些 run 仍走 legacy completion，但 finish 路径会把诚实的 unverified reason 记入 verification。若只有 `host_inferred`，completion 可以继续，但 verification 必须保留 `evidence_class=host_inferred` 并在用户 receipt 中说明这是间接证据。acceptance scope 现在按逐项覆盖判定：`criterion_direct`（每条外部验收点都有直接测量）、`criterion_inferred`（外部点只有间接步骤证据）、`criterion_uncovered`（无证据）、`not_criterion_specific`（无法生成逐条映射时）。strict 验收点——发布/支付类不可逆效果——只接受同 kind 直接测量（publish_confirmed/payment_confirmed），inference 级步骤证据不能替代；strict 缺口会把整个评估降回 none，走与零证据相同的降级路径。非 strict 的外部验收点（下载/安装/部署等）因关键词无法做 kind 级匹配，inference 覆盖即可通过但 scope 诚实标为 criterion_inferred。非外部验收点（写作/回答类）由 response delivery 满足。强测量 outcome 文本（如 verified post）会投影为对应 kind 的合成事实参与覆盖判定。
+
+inference 证据有两个生产者：桌面宿主的 `desktop_steps_succeeded`（能区分步骤失败）和通用的 `tool_steps_executed`（agentservice 在 run event 落地路径统计本进程内完成的效果类 tool.result；legacy OnToolResult 回调面不带错误标志，因此它诚实表述为“步骤执行完成，不代表每步都成功”）。后者让没有测量 hook 的 runtime 也能把“真的动了手”与“纯叙述声称完成”区分开；`error=true` 的结果不计入，只读工具（read_file、web_search、knowledge 查询等）也不计入——只做调研然后谎称已发布不能洗成 inference 证据；未知工具按效果类计入，因为多数执行面（bash、desktop、write_file）都能改变状态，而 inference 本来就诚实标注为间接。inference 只证明宿主观察到工作发生，不证明目标达成——这是它有意的语义，criterion 级验收仍待后续结构化 verifier。
+
+外部效果分类是保守的启发式：`发给我`类普通答复交付不算外部发送；否定约束（“不要发布”）不产生发布证据要求；ASCII token 要求词边界（`payload` 里的 `pay`、`reorder` 里的 `order` 不算）；文档主题后缀（“写一篇安装指南”）不算安装行为。误分类方向有意偏向少误报：漏掉的 External 任务至多回到 unverified 诚实标注，不会错误中断正常任务。
 
 ## 11. 执行协议
 
@@ -895,7 +899,11 @@ intake/router 开始读取 open commitments，但仍保留现有 fallback。记�
 
 - 自然语言 intake/control 已接入无 active run 的 commitment：路由层不再因为 `run_id` 为空而把明确指向 commitment 的 `pause/stop/continue/supplement/change` 改写成新任务；commitment 的最新 terminal run 只作为恢复提示，不会被误认为仍可 steering 的 live run，也不会借用唯一活跃但无关的 run。Hub 对 `pause/stop` 直接转发 commitment 控制；`continue` 先读取 projection，用户暂停时恢复 commitment，等待用户输入时把原话作为 answer 触发 continuation，已经在 timer/external/resource 等待时只确认而不另起任务。`supplement/change` 在 intake 边界先持久写入 commitment spec；写入失败时返回可重试的失败 reply，不确认、不 live-steer、不新建。timer occurrence 和 external-job continuation 使用该 current spec，因此无运行期间到达的补充不会只停留在账本里；schedule projection 的被动 reconcile 也不得擦掉这些补充，只有 scheduler row 的基础任务文本被明确编辑时才重置 base spec。显式 commitment 控制失败会返回错误，不会降级成“把控制命令当新任务执行”。
 - requirement 应用证据闭环已接入第一层：intake 与 live-run supplement 使用同一个内容推导 requirement id 幂等去重；pre-upgrade 或 lease 写入缺失的 active run 会先补建/接回 commitment，再确认 supplement；live safe-point 注入写 `requirement_applied`，continuation/recovery 输入携带 current spec 时写 `requirements_presented`（含 spec version/hash，不复制正文），run 结束前未消费的补充写 `requirement_missed`。若 missed supplement 与完成投影竞争，完成事务会把 commitment 重新打开并创建 durable `open_recovery` wakeup，后续 continuation 执行最新 spec。恢复/continuation 的用户可见消息仍是简短引擎句，但模型输入明确包含 current spec，并要求最终报告说明新增要求的应用情况。剩余语义边界是：这些事件证明“要求进入执行输入/错过输入”，不是逐项外部效果验收证明。
-- host verification evidence 已接入第一层硬边界：桌面宿主把平台确认的发布、支付/订单事实、longjob 指标写成结构化 `verification_facts`；没有直接测量但确有成功桌面步骤时，只标记为 `host_inferred` 间接证据。`outcome_record` 路径、`outcome_results` 中混入的模型 finish 文本、以及最终回复自述不再单独构成验收证据。对声明了外部效果（发布/发送/下载/安装/部署/支付/提交等）的 completion，如果没有任何宿主事实，服务会在 receipt 原子写入前把 `done` 降级为 `unverified` 并等待用户/后续核验；纯回答类任务可以用 durable assistant response 作为 `response_delivery` 范围的证据。`verification_json` 和 commitment projection 现在保留 `evidence_class`、`acceptance_scope`、`facts`，其中 `not_criterion_specific` 明确表示证据尚未逐条映射到 acceptance criteria。剩余边界是：验收标准仍是文本列表，宿主事实还没有逐条绑定到 criterion/requirement id；`host_inferred` 只能证明宿主观察到成功步骤，不能证明每个验收点都已直接达成。
+- host verification evidence 已接入第一层硬边界：桌面宿主把平台确认的发布、支付/订单事实、longjob 指标写成结构化 `verification_facts`；没有直接测量但确有成功桌面步骤时，只标记为 `host_inferred` 间接证据。`outcome_record` 路径、`outcome_results` 中混入的模型 finish 文本、以及最终回复自述不再单独构成验收证据。对声明了外部效果（发布/发送/下载/安装/部署/支付/提交等）的 completion，如果没有任何宿主事实，服务会在 receipt 原子写入前把 `done` 降级为 `unverified` 并等待用户/后续核验；纯回答类任务可以用 durable assistant response 作为 `response_delivery` 范围的证据。`verification_json` 和 commitment projection 现在保留 `evidence_class`、`acceptance_scope`、`facts`，其中 `not_criterion_specific` 明确表示证据尚未逐条映射到 acceptance criteria。跨 run 事实聚合已实现：同一 commitment 的 lease 链上，早先 run 测得的直接事实（含 strong outcome 投影的 verified post/measurement 合成事实）会并入后续收尾 run 的覆盖判定——收尾 run 即使没有自行执行工具，直接测量也使评估升级为 host_observed；事实严格按 lease 链归属，绝不跨 commitment 借用。聚合对 spec 变更觉醒：验收要求被补充/修改（requirement_added 事件）后，只有 lease 起步时间晚于最后变更的 run 才贡献事实——变更前测得的测量不能验证当时还不存在的验收点（例如在平台 A 的旧发布会错误满足"再发布到平台 B"的新 strict 验收）；这是对"起步早但 live 应用了补充"的 run 的保守取舍，此类 run 正常finish时事实在自己的 metadata 里，代价只落在 crash-before-finish 的窄窗口，而诚实方向就是重验。criterion 覆盖已升级为效果级 kind 对账：验收点先被解析为效果清单（发布/支付为 strict，下载/安装/部署/删除/提交/上传/发送为非 strict 但可按 kind 对账）。strict 效果只接受同 kind 直接测量；非 strict 效果接受同 kind 直接事实或通用 outcome 测量（measurement/artifact_verified/command_verified/host_observed/longjob_metric），但异 kind 的具体直接事实不再覆盖——publish_confirmed 不能把"下载报告"洗成 direct。一条验收点含多个 strict 效果（"发布并付款"）时，每个 kind 都必须有同 kind 测量，缺失 kind 逐条记录在 verification_json.criteria[].missing_kinds。下载类外部效果有真实测量来源：下载工具把文件落盘并测得字节数后产出宿主文本，event sink 识别为 download_verified 直接事实，并在 finish 前持久化进 run metadata，使跨 run 聚合对下载同样有效。强 outcome 文本投影也按内容细化 kind（verified post/payment/download/install/deploy/upload）。剩余边界：effect 识别仍是 token 级启发式；安装/部署/删除等 kind 尚待宿主产出真实测量，目前仅经投影或对账表生效。negative evidence 维度已建立：fact kind 以 _failed 结尾的探测测量（probe 测得效果未发生）比 missing evidence 更强——它在覆盖判定中把对应效果的验收点标为 contradicted，无论 strict 与否、即使有 inference 或通用测量都主动阻止 completion，completion 降回 none 级走 unverified 降级路径。kind 映射同时认 _confirmed/_verified 两种 positive 后缀。这是 verify-probe 模式的下游地基：probe 命令由模型提议、宿主执行阅卷（exit code 不可伪造），失败时产出 *_failed 事实即接入此路径。
+
+写入产物测量已实现：write_file 工具落盘自测后产出宿主文本（已写入 path（N 字节）），event sink 识别为 artifact_verified 直接事实并在 finish 前持久化。artifact_verified/command_verified 不是通用 outcome 覆盖——写入产物按路径只覆盖点名的写作/交付类验收点（"把报告写入 summary.md" 由同路径写入测量覆盖），不覆盖下载/安装等无关效果；命令 exit 0 仅为 inference 级证据，不产生 direct 事实。
+
+投影严格只认显式 verified-X 措辞——bare 主题子串不投影具体 kind，避免 longjob 指标行（"已测得 订单处理准确率"）把 strict 验收洗假；下载事实的进程内收集经互斥锁保护，finish 前持久化进 run metadata；`host_inferred` 只能证明宿主观察到工作发生；没有 outcome 测量设施的宿主不走硬降级，只靠 unverified 诚实标注。
 
 剩余明确边界：
 
@@ -996,3 +1004,49 @@ execution_epoch（执行路径）
 ```
 
 做到这些之后，“像优秀员工”才不是 prompt 风格，而是系统行为：接单清楚、过程可追、变化能接、故障能恢复、困难会说、结果有证据、每件事情有始有终。
+
+## 21. verify-probe 施工方案（2026-11-29 定稿）
+
+### 21.1 根本设计难题：probe 不是普通验证
+
+verify-probe 模式（模型出题、宿主阅卷）有三个在实现前必须回答的问题：
+
+1. **只读约束无法对任意 shell 强制执行**。模型提议的 probe 是 bash 命令，没有任何静态分析能可靠地区分 `test -f x` 和 `./deploy.sh && echo ok`——后者**probe 本身执行了效果**，测量变成循环论证（probe 通过因为它自己制造了效果）。这是该模式最大的诚实性威胁。
+2. **probe 与效果的关联是语义问题**。`command -v nginx` 只有在对"安装 nginx"验收点时才有意义；host 无法通用推断模型想验证什么。
+3. **循环论证的变体**：模型可能提议一个永远通过的 probe（`echo ok`），必须有结构性约束防止。
+
+### 21.2 定稿设计：声明式 probe + 执行侧约束
+
+**probe 规格由模型以结构化形式声明**（不是裸 bash）：
+
+```
+verify:
+  - effect: install          # 对应 criterionEffectGroups 的 kind 族
+    target: nginx            # 效果对象
+    probe: "command -v nginx" # 只读验证命令
+```
+
+执行侧三层约束：
+
+1. **probe 命令白名单形态**：只允许单命令无 shell 元字符（无 `&&`/`;`/`|`/`>`/重定向/反引号/`$()`）——这一约束消灭"probe 即效果"的绝大部分攻击面，因为真正的观察型 probe（command -v/test -f/ls/cat/curl -I/pip show）都不需要 shell 组合。含元字符的 probe 拒绝执行并记 invalid，不记 negative。
+2. **effect/target 与验收点对账**：probe 的 effect 必须命中验收点的效果 kind，target 必须出现在验收点文本中——防止"验证了一个无关的东西"。对账失败的 probe 不产出任何事实。
+3. **exit code 阅卷**：0 → `<effect>_verified` direct fact；非 0 → `<effect>_failed` negative fact（接入已有 contradicted 路径）；超时/执行错误 → 无事实（不确定不是证伪）。
+
+### 21.3 注入点与分层
+
+- **验证轮触发**：run finish 前，若 commitment `externalRequired` 且 strict/非 strict 效果缺少 direct 覆盖，loop 追加一轮验证请求（带当前验收点清单与 probe 格式说明）。模型最多一轮响应机会——probe 是为了确认而非无限重试。
+- **loop 集成**：`corelib/agent/loop.go` 增加 opt-in 选项（guiapp/tui 默认关闭不受影响）；server 侧由 agentservice 在 ExecuteRequest 中开启。probe 执行复用 bash 工具但加白名单预检，结果以 `verification_probe` 命名的 tool.result 事件落地——**自动接入已有 measured-pool 管线**（sink 按事件名识别，不走文本解析）。
+- **反滥用**：同一 run 最多 3 个 probe；probe 输出截断进 fact summary 前剥离路径外内容；probe 不计入 tool_steps inference（它不是工作，是测量）。
+
+### 21.4 delete 升级 strict 的决策
+
+delete 不可逆但可恢复性因场景而异（回收站/git/备份）。定稿：**delete 保持非 strict**，因为大多数用户语境下的删除目标是可再生文件；真正不可逆的删除场景由用户在验收点中强调时，probe 失败或 missing 仍会降级 unverified——保守方向已被现有机制覆盖。
+
+### 21.5 实施顺序
+
+1. probe 白名单预检 + 结构化声明解析（纯逻辑，先行测试）
+2. loop 验证轮注入（opt-in）
+3. measured-pool 接入 `verification_probe` 事件名
+4. MaClawSrv 开启 + 端到端测试
+5. 生产灰度观察首轮真实 probe 的拒绝率（白名单是否过紧）
+

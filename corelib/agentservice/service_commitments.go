@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -129,6 +130,51 @@ func (s *Service) finishCommitmentForRun(run *Run) {
 	if !ok || db == nil {
 		return
 	}
+	defer s.runToolSuccess.Delete(run.ID)
+	defer s.runDownloadedFacts.Delete(run.ID)
+	defer s.runArtifactFacts.Delete(run.ID)
+	// Persist host-measured download facts into the run metadata before the
+	// terminal projection: cross-run fact aggregation reads prior runs from the
+	// store, so an in-memory-only fact would vanish for the reporting run of a
+	// multi-run task.
+	for _, measured := range []struct {
+		kind string
+		pool *sync.Map
+	}{{"download_verified", &s.runDownloadedFacts}, {"artifact_verified", &s.runArtifactFacts}} {
+		if lines, ok := measured.pool.Load(run.ID); ok {
+			if entries, ok := lines.(*[]string); ok {
+				s.runDownloadedFactsMu.Lock()
+				snapshot := append([]string(nil), (*entries)...)
+				s.runDownloadedFactsMu.Unlock()
+				if len(snapshot) > 0 {
+					facts := metadataVerificationFacts(run)
+					changed := false
+					for _, line := range snapshot {
+						duplicate := false
+						for _, existing := range facts {
+							if existing.Kind == measured.kind && existing.Summary == line {
+								duplicate = true
+								break
+							}
+						}
+						if !duplicate {
+							facts = append(facts, VerificationFact{Kind: measured.kind, Source: "agent_runtime", Summary: line})
+							changed = true
+						}
+					}
+					if changed {
+						if run.Metadata == nil {
+							run.Metadata = map[string]string{}
+						}
+						run.Metadata[VerificationFactsKey] = MarshalVerificationFacts(facts)
+						if err := db.SaveRun(*run); err != nil {
+							log.Printf("[commitment] persist %s facts run=%s failed: %v", measured.kind, run.ID, err)
+						}
+					}
+				}
+			}
+		}
+	}
 	lease, err := db.ActiveLeaseForRun(context.Background(), run.ID)
 	if err != nil {
 		return
@@ -136,7 +182,11 @@ func (s *Service) finishCommitmentForRun(run *Run) {
 	verification := CommitmentVerificationInput{}
 	if run.Status == RunStatusSucceeded {
 		c, commitmentErr := db.GetCommitment(context.Background(), lease.CommitmentID)
-		verification = commitmentVerificationInputForRun(run, c, commitmentErr == nil)
+		externalRequired := true
+		if commitmentErr == nil {
+			externalRequired = commitmentRequiresExternalEvidence(c)
+		}
+		verification = s.assessRunVerificationEvidence(run, c, externalRequired)
 	}
 	finishErr := db.FinishExecutionLeaseWithVerificationInput(context.Background(), lease.LeaseID, lease.ExecutionEpoch, string(run.Status), strings.TrimSpace(run.Metadata[TaskOutcomeKey]), run.Error, verification)
 	if errors.Is(finishErr, ErrStaleCommitmentEpoch) {
@@ -578,12 +628,276 @@ func commitmentRunEvidence(run *Run) string {
 	return summarizeVerificationFacts(metadataVerificationFacts(run))
 }
 
-func commitmentVerificationInputForRun(run *Run, c Commitment, commitmentKnown bool) CommitmentVerificationInput {
-	externalRequired := true
-	if commitmentKnown {
-		externalRequired = commitmentRequiresExternalEvidence(c)
+// runSuccessfulToolSteps is the runtime-observed count of tool results that
+// completed without an error flag in this process. It is evidence the host
+// really did work; it is not evidence that the work achieved the goal.
+func (s *Service) runSuccessfulToolSteps(runID string) int64 {
+	if s == nil || strings.TrimSpace(runID) == "" {
+		return 0
 	}
-	return assessCommitmentVerification(run, c, externalRequired)
+	current, ok := s.runToolSuccess.Load(runID)
+	if !ok {
+		return 0
+	}
+	counter, ok := current.(*int64)
+	if !ok || counter == nil {
+		return 0
+	}
+	return atomic.LoadInt64(counter)
+}
+
+// measurementProjectionKind projects a strong host-measured outcome line
+// into the most specific direct fact kind the line supports. Specific kinds
+// let criterion coverage reconcile kind-to-effect; a line that names no
+// effect stays a generic measurement, which covers non-strict effects only.
+func measurementProjectionKind(evidence string) string {
+	lower := strings.ToLower(evidence)
+	// Only explicit verified-X phrasing projects a specific kind. Bare topic
+	// substrings must not: a longjob metric line like “已测得 订单处理准确率
+	// 0.9” merely mentions orders and projecting payment_confirmed from it
+	// would launder a strict payment criterion the host never measured.
+	switch {
+	case strings.Contains(lower, "verified post") || strings.Contains(lower, "verified publish"):
+		return "publish_confirmed"
+	case strings.Contains(lower, "verified payment") || strings.Contains(lower, "verified order"):
+		return "payment_confirmed"
+	case strings.Contains(lower, "verified download"):
+		return "download_verified"
+	case strings.Contains(lower, "verified install"):
+		return "install_verified"
+	case strings.Contains(lower, "verified deploy"):
+		return "deploy_verified"
+	case strings.Contains(lower, "verified upload"):
+		return "upload_verified"
+	default:
+		return "measurement"
+	}
+}
+
+// structuredVerificationFactsForRun projects one run's metadata into the fact
+// shape coverage consumes: runtime-emitted facts plus the synthetic direct
+// fact for a strong host-measured outcome line.
+func structuredVerificationFactsForRun(run *Run) []VerificationFact {
+	if run == nil || run.Metadata == nil {
+		return nil
+	}
+	facts := metadataVerificationFacts(run)
+	evidence := strings.TrimSpace(run.Metadata[TaskOutcomeEvidenceKey])
+	hasDirect := false
+	for _, fact := range facts {
+		if directVerificationFactKind(fact.Kind) {
+			hasDirect = true
+			break
+		}
+	}
+	if !hasDirect && strongHostOutcomeEvidence(evidence) {
+		facts = append(facts, VerificationFact{Kind: measurementProjectionKind(evidence), Source: "desktop_host", Summary: clipVerificationEvidence(evidence, 180)})
+	}
+	return facts
+}
+
+// commitmentPriorRunVerificationFacts aggregates host facts measured by
+// earlier runs of the same commitment. A multi-run task often measures the
+// irreversible effect in one run and only reports in a later one; the direct
+// measurement does not stop being true because the reporting run did not
+// repeat it. Facts are scoped through the lease chain, so a run can only
+// contribute to the commitment it actually executed.
+func (s *Service) commitmentPriorRunVerificationFacts(db *SQLiteStore, c Commitment, currentRunID string) []VerificationFact {
+	if db == nil || strings.TrimSpace(c.ID) == "" {
+		return nil
+	}
+	// Spec-change awareness: a fact measured before the user supplemented or
+	// changed the requirements must not validate criteria that did not exist
+	// when it was measured — otherwise publishing to platform A last epoch
+	// would "satisfy" a brand-new strict criterion to publish on platform B.
+	// The lease start is the lower bound of when the run could have measured
+	// anything, so only runs that started after the last requirement addition
+	// contribute facts. This is conservative for a run that started earlier
+	// but applied the supplement live; such a run normally carries the fact in
+	// its own metadata when it finishes, so the cost only hits the narrow
+	// crash-before-finish case, and the honest direction there is re-verify.
+	var specChangedAt int64
+	_ = db.db.QueryRowContext(context.Background(), `SELECT COALESCE(MAX(created_at),0) FROM commitment_events WHERE commitment_id=? AND type='requirement_added'`, c.ID).Scan(&specChangedAt)
+	rows, err := db.db.QueryContext(context.Background(), `SELECT run_id, MIN(created_at) FROM worker_leases WHERE commitment_id=? AND run_id<>? GROUP BY run_id`, c.ID, currentRunID)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var runIDs []string
+	for rows.Next() {
+		var id string
+		var leaseStart int64
+		if err := rows.Scan(&id, &leaseStart); err == nil && strings.TrimSpace(id) != "" {
+			if specChangedAt > 0 && leaseStart < specChangedAt {
+				continue
+			}
+			runIDs = append(runIDs, id)
+		}
+	}
+	seen := map[string]bool{}
+	var out []VerificationFact
+	for _, runID := range runIDs {
+		var payload []byte
+		if err := db.db.QueryRowContext(context.Background(), `SELECT v FROM as_runs WHERE k=?`, runID).Scan(&payload); err != nil {
+			continue
+		}
+		var prior Run
+		if err := json.Unmarshal(payload, &prior); err != nil {
+			continue
+		}
+		for _, fact := range structuredVerificationFactsForRun(&prior) {
+			key := fact.Kind + "|" + fact.Summary
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, fact)
+		}
+		if len(out) >= 12 {
+			break
+		}
+	}
+	return out
+}
+
+// assessRunVerificationEvidence layers the generic runtime observation under
+// the host-specific evidence. A host measurement hook (desktop publish/order
+// facts, measured outcome lines) always outranks it; the generic count only
+// rescues runtimes that have no richer producer, such as the interactive
+// coding surface. Like the desktop step inference it is inference-grade: it
+// proves steps ran, not that the goal was directly measured.
+func (s *Service) assessRunVerificationEvidence(run *Run, c Commitment, externalRequired bool) CommitmentVerificationInput {
+	input := assessCommitmentVerification(run, c, externalRequired)
+	structuredFacts := structuredVerificationFactsForRun(run)
+	if run != nil {
+		for _, measured := range []struct {
+			kind string
+			pool *sync.Map
+		}{{"download_verified", &s.runDownloadedFacts}, {"artifact_verified", &s.runArtifactFacts}} {
+			if lines, ok := measured.pool.Load(run.ID); ok {
+				if entries, ok := lines.(*[]string); ok {
+					s.runDownloadedFactsMu.Lock()
+					snapshot := append([]string(nil), (*entries)...)
+					s.runDownloadedFactsMu.Unlock()
+					for _, line := range snapshot {
+						duplicate := false
+						for _, existing := range structuredFacts {
+							if existing.Kind == measured.kind && existing.Summary == line {
+								duplicate = true
+								break
+							}
+						}
+						if !duplicate {
+							structuredFacts = append(structuredFacts, VerificationFact{Kind: measured.kind, Source: "agent_runtime", Summary: line})
+						}
+					}
+				}
+			}
+		}
+	}
+	if input.EvidenceClass == VerificationEvidenceNone && externalRequired && run != nil {
+		if n := s.runSuccessfulToolSteps(run.ID); n > 0 {
+			// The legacy OnToolResult callback surface carries no error flag, so
+			// this count honestly means "tool executions completed", not "every
+			// step succeeded". It still separates real host-side work from a pure
+			// narrative completion claim, which is what inference-grade evidence
+			// is for. Runtimes that do emit payload error=true are excluded at
+			// the counting point.
+			fact := VerificationFact{
+				Kind:    "tool_steps_executed",
+				Source:  "agent_runtime",
+				Summary: fmt.Sprintf("运行时观察到 %d 个效果类工具步骤执行完成；这是间接证据，不代表每步都成功，也不等同于目标已被直接核验", n),
+			}
+			structuredFacts = append(structuredFacts, fact)
+			input = CommitmentVerificationInput{
+				Evidence:      summarizeVerificationFacts([]VerificationFact{fact}),
+				EvidenceClass: VerificationEvidenceHostInferred,
+				Facts:         verificationFactLines([]VerificationFact{fact}),
+			}
+		}
+	}
+	// Facts measured by earlier runs of the same commitment still count: a
+	// multi-run task often publishes in one run and only reports in the next.
+	// The lease chain scopes the lookup, so unrelated runs never contribute.
+	if db, ok := s.store.(*SQLiteStore); ok && run != nil {
+		for _, fact := range s.commitmentPriorRunVerificationFacts(db, c, run.ID) {
+			duplicate := false
+			for _, existing := range structuredFacts {
+				if existing.Kind == fact.Kind && existing.Summary == fact.Summary {
+					duplicate = true
+					break
+				}
+			}
+			if !duplicate {
+				structuredFacts = append(structuredFacts, fact)
+			}
+		}
+	}
+	// A direct measurement anywhere in the commitment outranks inference-grade
+	// step evidence, and it rescues a pure-text reporting run that executed no
+	// tools of its own: the measurement did happen, just in an earlier run.
+	directFacts := make([]VerificationFact, 0, len(structuredFacts))
+	for _, fact := range structuredFacts {
+		if directVerificationFactKind(fact.Kind) {
+			directFacts = append(directFacts, fact)
+		}
+	}
+	if len(directFacts) > 0 {
+		switch input.EvidenceClass {
+		case VerificationEvidenceNone:
+			input = CommitmentVerificationInput{
+				Evidence:      summarizeVerificationFacts(directFacts),
+				EvidenceClass: VerificationEvidenceHostObserved,
+				Facts:         verificationFactLines(directFacts),
+			}
+		case VerificationEvidenceHostInferred:
+			input.EvidenceClass = VerificationEvidenceHostObserved
+		}
+	}
+	if !verificationEvidenceAccepted(input.EvidenceClass) {
+		return input
+	}
+	// Criterion-level acceptance: every user requirement must be covered by
+	// evidence of the right grade. A strict publish/payment criterion is only
+	// satisfied by the same-kind direct measurement — inference-grade steps
+	// cannot prove an irreversible effect happened. A strict gap demotes the
+	// whole assessment back to none, so the receipt boundary treats it exactly
+	// like a no-evidence completion claim.
+	coverage := assessAcceptanceCriteriaCoverage(c.AcceptanceCriteria, structuredFacts)
+	if len(coverage) == 0 {
+		return input
+	}
+	input.Criteria = coverage
+	input.AcceptanceScope = acceptanceScopeFromCoverage(coverage, input.EvidenceClass)
+	if gap := strictCriterionGap(coverage); gap != nil {
+		// Keep the original evidence and facts on the demoted assessment. The
+		// evidence class is none so it cannot verify completion, but the
+		// verification_missing event should still show what the host did
+		// observe — that is the difference between "nothing happened" and
+		// "steps ran, yet the irreversible effect was never measured".
+		return CommitmentVerificationInput{
+			Evidence:         input.Evidence,
+			EvidenceClass:    VerificationEvidenceNone,
+			Facts:            input.Facts,
+			AcceptanceScope:  "criterion_uncovered",
+			Criteria:         coverage,
+			UnverifiedReason: "验收标准「" + clipVerificationEvidence(gap.Criterion, 120) + "」缺少直接测量证据；执行步骤证据不能替代不可逆效果的核验",
+		}
+	}
+	if gap := contradictedCriterionGap(coverage); gap != nil {
+		// A probe measured the absence of the required effect. This is the
+		// strongest failure signal the host can produce: the completion claim
+		// is not merely unproven, it is contradicted.
+		return CommitmentVerificationInput{
+			Evidence:         input.Evidence,
+			EvidenceClass:    VerificationEvidenceNone,
+			Facts:            input.Facts,
+			AcceptanceScope:  "criterion_uncovered",
+			Criteria:         coverage,
+			UnverifiedReason: "验收标准「" + clipVerificationEvidence(gap.Criterion, 120) + "」被探测测量证伪：宿主确认该效果未发生，完成声明与测量矛盾",
+		}
+	}
+	return input
 }
 
 func prependCommitmentVerificationNotice(text, notice string) string {
@@ -621,11 +935,14 @@ func appendCommitmentVerificationNote(text, note string) string {
 // host fact is downgraded before the receipt is committed; the model's prose
 // remains visible, but it is not allowed to become completion proof.
 func (s *Service) annotateCommitmentVerificationReceipt(run *Run, msg *Message) {
-	if s == nil || run == nil || msg == nil || msg.Metadata == nil {
+	if s == nil || run == nil || msg == nil {
 		return
 	}
 	if run.Metadata == nil {
 		run.Metadata = map[string]string{}
+	}
+	if msg.Metadata == nil {
+		msg.Metadata = map[string]string{}
 	}
 	outcome := strings.TrimSpace(run.Metadata[TaskOutcomeKey])
 	if outcome != "" && outcome != TaskOutcomeDone {
@@ -648,8 +965,12 @@ func (s *Service) annotateCommitmentVerificationReceipt(run *Run, msg *Message) 
 	if commitmentKnown {
 		externalRequired = commitmentRequiresExternalEvidence(c)
 	}
-	verification := assessCommitmentVerification(run, c, externalRequired)
-	if verification.Evidence != "" {
+	verification := s.assessRunVerificationEvidence(run, c, externalRequired)
+	// The evidence branch is only for grades that may verify completion. A
+	// none-grade assessment may still carry evidence (inference facts kept for
+	// diagnosis after a strict-criterion demotion); that evidence explains
+	// what happened but must fall through to the boundary below.
+	if verification.Evidence != "" && verificationEvidenceAccepted(verification.EvidenceClass) {
 		for _, metadata := range []map[string]string{run.Metadata, msg.Metadata} {
 			if metadata != nil {
 				metadata[CommitmentVerificationEvidenceKey] = verification.Evidence
@@ -682,14 +1003,16 @@ func (s *Service) annotateCommitmentVerificationReceipt(run *Run, msg *Message) 
 	// This is the hard boundary: an external-effect task cannot become done
 	// solely because the final reply says it is done. It becomes an explicit
 	// unverified outcome, which the existing task-outcome layer treats as
-	// waiting for a person rather than completed work.
-	if outcome == TaskOutcomeDone {
-		run.Metadata[CommitmentVerificationDowngradedKey] = TaskOutcomeDone
-		msg.Metadata[CommitmentVerificationDowngradedKey] = TaskOutcomeDone
-	} else {
-		run.Metadata[CommitmentVerificationDowngradedKey] = "missing_task_outcome"
-		msg.Metadata[CommitmentVerificationDowngradedKey] = "missing_task_outcome"
+	// waiting for a person rather than completed work. The boundary only
+	// rewrites an explicit done claim: hosts without outcome measurement (the
+	// interactive coding surface today) never emit one, and treating their
+	// missing outcome as a false claim would downgrade every ordinary run.
+	// Their honest unverified reason is still recorded by the finish path.
+	if outcome != TaskOutcomeDone {
+		return
 	}
+	run.Metadata[CommitmentVerificationDowngradedKey] = TaskOutcomeDone
+	msg.Metadata[CommitmentVerificationDowngradedKey] = TaskOutcomeDone
 	run.Metadata[TaskOutcomeKey] = TaskOutcomeUnverified
 	msg.Metadata[TaskOutcomeKey] = TaskOutcomeUnverified
 	run.WaitingForUser = true

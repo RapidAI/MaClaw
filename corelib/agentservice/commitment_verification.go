@@ -42,6 +42,25 @@ type CommitmentVerificationInput struct {
 	EvidenceClass    string
 	Facts            []string
 	UnverifiedReason string
+	AcceptanceScope  string
+	Criteria         []CriterionCoverage
+}
+
+// CriterionCoverage is the per-criterion acceptance decision. Coverage is one
+// of direct (a same-kind host-measured fact exists), inferred (only indirect
+// step evidence exists), none (no evidence at all) or not_external (the
+// criterion is satisfied by delivering the response itself).
+type CriterionCoverage struct {
+	Criterion string `json:"criterion"`
+	// ExpectedKind is the first strict measurement kind, kept for older
+	// diagnostic consumers. ExpectedKinds is the complete list of effect kinds
+	// the criterion requires; MissingKinds names the ones no direct fact
+	// covered. A criterion may carry several strict effects at once, for
+	// example “发布并付款” needs both publish_confirmed and payment_confirmed.
+	ExpectedKind  string   `json:"expected_kind,omitempty"`
+	ExpectedKinds []string `json:"expected_kinds,omitempty"`
+	MissingKinds  []string `json:"missing_kinds,omitempty"`
+	Coverage      string   `json:"coverage"`
 }
 
 func MarshalVerificationFacts(facts []VerificationFact) string {
@@ -103,9 +122,27 @@ func parseVerificationFacts(raw string) []VerificationFact {
 	return nil
 }
 
+// negativeVerificationFactKind marks a host measurement that contradicts
+// completion: a probe ran and the effect was NOT there. Negative evidence is
+// stronger than missing evidence — it is positive knowledge the claimed
+// effect did not happen, so it must actively block completion rather than
+// merely withhold verification.
+func negativeVerificationFactKind(kind string) bool {
+	return strings.HasSuffix(strings.TrimSpace(kind), "_failed")
+}
+
+// negativeFactPositiveKinds maps publish_failed to publish_confirmed and
+// install_failed to install_verified, so a contradiction can be matched
+// against the effect it refutes regardless of the positive kind's suffix.
+func negativeFactPositiveKinds(kind string) []string {
+	base := strings.TrimSuffix(strings.TrimSpace(kind), "_failed")
+	return []string{base + "_confirmed", base + "_verified"}
+}
+
 func directVerificationFactKind(kind string) bool {
 	switch strings.TrimSpace(kind) {
-	case "publish_confirmed", "payment_confirmed", "measurement", "longjob_metric", "artifact_verified", "command_verified", "host_observed":
+	case "publish_confirmed", "payment_confirmed", "measurement", "longjob_metric", "artifact_verified", "command_verified", "host_observed",
+		"download_verified", "install_verified", "deploy_verified", "delete_verified", "submit_verified", "upload_verified", "message_sent_confirmed":
 		return true
 	default:
 		return false
@@ -168,9 +205,56 @@ func strongHostOutcomeEvidence(evidence string) bool {
 }
 
 var commitmentExternalActionTokens = []string{
-	"发布", "发表", "发到", "发给", "发送给", "发邮件", "邮件", "短信",
+	"发布", "发表", "发到", "发给", "发送给", "发送到", "发邮件", "发信", "发短信", "寄出", "寄给",
 	"下载", "安装", "部署", "支付", "付款", "下单", "购买", "删除", "提交", "上传",
-	"publish", "post ", "email", "download", "install", "deploy", "pay", "payment", "order", "purchase", "delete", "submit", "upload",
+	"publish", "post", "email", "download", "install", "deploy", "pay", "payment", "order", "purchase", "delete", "submit", "upload",
+}
+
+// commitmentDocumentTopicSuffixes marks the token occurrence as the topic of a
+// document being authored rather than the act itself: “写一篇安装指南” needs no
+// install evidence, because the deliverable is the text. Action verbs are not
+// suppressed this way — “发布指南” still publishes something.
+var commitmentDocumentTopicSuffixes = []string{"指南", "教程", "文档", "文章", "报告", "分析", "攻略", "说明", "简介", "论文", "模板", "稿", "draft", "guide", "tutorial"}
+
+func asciiTokenText(token string) bool {
+	for i := 0; i < len(token); i++ {
+		if token[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
+func asciiWordByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+// tokenOccurrenceIsolated keeps ASCII tokens from matching inside unrelated
+// words: “pay” inside “payload” or “order” inside “reorder” is not a payment
+// or an order. CJK tokens need no boundaries because each character carries
+// its own meaning.
+func tokenOccurrenceIsolated(lower, token string, pos int) bool {
+	if !asciiTokenText(token) {
+		return true
+	}
+	if pos > 0 && asciiWordByte(lower[pos-1]) {
+		return false
+	}
+	end := pos + len(token)
+	if end < len(lower) && asciiWordByte(lower[end]) {
+		return false
+	}
+	return true
+}
+
+func tokenOccurrenceIsDocumentTopic(lower, token string, pos int) bool {
+	rest := lower[pos+len(token):]
+	for _, suffix := range commitmentDocumentTopicSuffixes {
+		if strings.HasPrefix(rest, suffix) {
+			return true
+		}
+	}
+	return false
 }
 
 var commitmentNegationTokens = []string{"不要", "别", "不得", "禁止", "无需", "不准", "不能", "do not", "don't", "never"}
@@ -206,6 +290,10 @@ func commitmentClauseRequiresExternalAction(clause string) bool {
 			// “发给我/发送给我” is ordinary response delivery, not an external
 			// send. The same words with another recipient remain external.
 			if (token == "发给" || token == "发送给") && strings.HasPrefix(lower[pos+len(token):], "我") {
+				start = pos + len(token)
+				continue
+			}
+			if !tokenOccurrenceIsolated(lower, token, pos) || tokenOccurrenceIsDocumentTopic(lower, token, pos) {
 				start = pos + len(token)
 				continue
 			}
@@ -307,6 +395,305 @@ func cleanVerificationFactLines(facts []string) []string {
 	return out
 }
 
+// strictTokenPresent reports whether the token occurs as a real action
+// requirement: isolated, not negated, and not the topic of a document being
+// authored.
+func strictTokenPresent(lower, token string) bool {
+	start := 0
+	for {
+		idx := strings.Index(lower[start:], token)
+		if idx < 0 {
+			return false
+		}
+		pos := start + idx
+		if tokenOccurrenceIsolated(lower, token, pos) && !tokenOccurrenceIsDocumentTopic(lower, token, pos) && !tokenOccurrenceNegated(lower, token, pos) {
+			return true
+		}
+		start = pos + len(token)
+	}
+}
+
+// criterionEffect is one external effect a criterion requires. Kind is the
+// direct measurement fact that alone satisfies a strict effect; non-strict
+// effects accept inference-grade coverage but are still kind-reconciled when
+// a direct fact exists, so an unrelated measurement no longer launderers an
+// effect it never observed.
+type criterionEffect struct {
+	Kind   string
+	Strict bool
+}
+
+// criterionEffectGroups maps action tokens to the effect they perform. Every
+// token here is also in commitmentExternalActionTokens; the send tokens keep
+// the “发给我” response-delivery exclusion through effectTokenPresent.
+var criterionEffectGroups = []struct {
+	kind   string
+	strict bool
+	tokens []string
+}{
+	{"publish_confirmed", true, []string{"发布", "发表", "publish", "post"}},
+	{"payment_confirmed", true, []string{"支付", "付款", "下单", "购买", "pay", "payment", "order", "purchase"}},
+	{"download_verified", false, []string{"下载", "download"}},
+	{"install_verified", false, []string{"安装", "install"}},
+	{"deploy_verified", false, []string{"部署", "deploy"}},
+	{"delete_verified", false, []string{"删除", "delete"}},
+	{"submit_verified", false, []string{"提交", "submit"}},
+	{"upload_verified", false, []string{"上传", "upload"}},
+	{"message_sent_confirmed", false, []string{"发到", "发给", "发送给", "发送到", "发邮件", "发信", "发短信", "寄出", "寄给", "email"}},
+}
+
+// effectTokenPresent is strictTokenPresent plus the response-delivery
+// exclusion: “发给我/发送给我” is the assistant answering, not an external
+// send, exactly as commitmentClauseRequiresExternalAction treats it.
+func effectTokenPresent(lower, token string) bool {
+	start := 0
+	for {
+		idx := strings.Index(lower[start:], token)
+		if idx < 0 {
+			return false
+		}
+		pos := start + idx
+		if (token == "发给" || token == "发送给") && strings.HasPrefix(lower[pos+len(token):], "我") {
+			start = pos + len(token)
+			continue
+		}
+		if tokenOccurrenceIsolated(lower, token, pos) && !tokenOccurrenceIsDocumentTopic(lower, token, pos) && !tokenOccurrenceNegated(lower, token, pos) {
+			return true
+		}
+		start = pos + len(token)
+	}
+}
+
+// criterionExternalEffects lists every external effect a criterion requires,
+// in deterministic order. A single criterion may require several effects —
+// including several strict ones — and coverage must satisfy all of them.
+func criterionExternalEffects(criterion string) []criterionEffect {
+	lower := strings.ToLower(criterion)
+	var out []criterionEffect
+	for _, group := range criterionEffectGroups {
+		for _, token := range group.tokens {
+			if effectTokenPresent(lower, token) {
+				out = append(out, criterionEffect{Kind: group.kind, Strict: group.strict})
+				break
+			}
+		}
+	}
+	return out
+}
+
+// genericMeasurementFactKinds are direct measurements of the run outcome that
+// are not attributed to one effect kind. They honestly cover non-strict
+// effects because the host did measure the outcome; they never satisfy a
+// strict publish/payment effect, which requires its own kind.
+var genericMeasurementFactKinds = map[string]bool{
+	"measurement": true, "host_observed": true, "longjob_metric": true,
+	// artifact_verified and command_verified are deliberately absent: an
+	// artifact proves only the file it wrote, and a command's exit code proves
+	// only that the command ran. Both are scoped evidence, never generic
+	// outcome coverage — see the writing-criterion path match below.
+}
+
+func criterionIsUserRequirement(criterion string) bool {
+	return strings.HasPrefix(criterion, "用户要求：") || strings.HasPrefix(criterion, "用户补充要求：")
+}
+
+// assessAcceptanceCriteriaCoverage decides, for every user acceptance
+// criterion, which grade of evidence covers it. The function never invents
+// coverage: a criterion whose effect cannot be kind-matched is at best
+// inferred, and a strict publish/payment criterion is only ever satisfied by
+// the same-kind direct measurement.
+func assessAcceptanceCriteriaCoverage(criteriaJSON string, facts []VerificationFact) []CriterionCoverage {
+	criteria := []string{}
+	if err := json.Unmarshal([]byte(jsonOr(criteriaJSON, "[]")), &criteria); err != nil || len(criteria) == 0 {
+		return nil
+	}
+	hasDirect := false
+	hasInferred := false
+	directKinds := map[string]bool{}
+	for _, fact := range facts {
+		if directVerificationFactKind(fact.Kind) {
+			hasDirect = true
+			directKinds[fact.Kind] = true
+		} else {
+			hasInferred = true
+		}
+	}
+	out := make([]CriterionCoverage, 0, len(criteria))
+	for _, criterion := range criteria {
+		criterion = strings.TrimSpace(criterion)
+		if criterion == "" || !criterionIsUserRequirement(criterion) {
+			continue
+		}
+		cov := CriterionCoverage{Criterion: clipVerificationEvidence(criterion, 180)}
+		body := strings.TrimPrefix(strings.TrimPrefix(criterion, "用户补充要求："), "用户要求：")
+		effects := criterionExternalEffects(body)
+		for _, effect := range effects {
+			cov.ExpectedKinds = append(cov.ExpectedKinds, effect.Kind)
+			if effect.Strict && cov.ExpectedKind == "" {
+				cov.ExpectedKind = effect.Kind
+			}
+		}
+		if len(effects) == 0 && !commitmentClauseRequiresExternalAction(body) {
+			// A writing/deliverable criterion that names the artifact path is
+			// directly covered when the host measured exactly that file being
+			// written. The match is deliberately path-based: writing any file
+			// must not cover a criterion about a different deliverable.
+			cov.Coverage = "not_external"
+			for _, fact := range facts {
+				if fact.Kind != "artifact_verified" {
+					continue
+				}
+				if artifactFactMatchesCriterion(fact.Summary, body) {
+					cov.Coverage = "direct"
+					cov.ExpectedKinds = []string{"artifact_verified"}
+					break
+				}
+			}
+			out = append(out, cov)
+			continue
+		}
+		// Kind-level reconciliation: a strict effect is only covered by its
+		// same-kind direct measurement; a non-strict effect is directly covered
+		// by its own kind or by a generic host measurement of the outcome, but
+		// never by a specific measurement of a different effect.
+		hasGenericMeasurement := false
+		for kind := range directKinds {
+			if genericMeasurementFactKinds[kind] {
+				hasGenericMeasurement = true
+				break
+			}
+		}
+		uncovered := false
+		for _, effect := range effects {
+			if directKinds[effect.Kind] {
+				continue
+			}
+			if !effect.Strict && hasGenericMeasurement {
+				continue
+			}
+			uncovered = true
+			cov.MissingKinds = append(cov.MissingKinds, effect.Kind)
+		}
+		// A probe that measured the absence of the effect contradicts
+		// completion outright: even a non-strict criterion must not pass when
+		// the host knows the effect did not happen.
+		contradicted := false
+		for _, fact := range facts {
+			if !negativeVerificationFactKind(fact.Kind) {
+				continue
+			}
+			positives := negativeFactPositiveKinds(fact.Kind)
+			for _, effect := range effects {
+				for _, positive := range positives {
+					if effect.Kind == positive {
+						contradicted = true
+						break
+					}
+				}
+				if contradicted {
+					break
+				}
+			}
+			if contradicted {
+				break
+			}
+		}
+		switch {
+		case contradicted:
+			cov.Coverage = "contradicted"
+		case !uncovered && len(effects) > 0:
+			cov.Coverage = "direct"
+		case !uncovered && hasDirect:
+			cov.Coverage = "direct"
+		case hasInferred || hasDirect:
+			cov.Coverage = "inferred"
+		default:
+			cov.Coverage = "none"
+		}
+		out = append(out, cov)
+	}
+	return out
+}
+
+// artifactFactMatchesCriterion reports whether the write_file measurement
+// line names the same artifact the criterion asks for. The match key is the
+// file basename with or without directory noise: “把报告写入 summary.md” is
+// covered by the host line 已写入 /tmp/work/summary.md（120 字节）, while an
+// unrelated file write does not cover it.
+func artifactFactMatchesCriterion(factSummary, criterion string) bool {
+	path := strings.TrimSpace(strings.TrimPrefix(factSummary, "已写入 "))
+	if idx := strings.Index(path, "（"); idx >= 0 {
+		path = strings.TrimSpace(path[:idx])
+	}
+	if path == "" {
+		return false
+	}
+	base := path
+	if idx := strings.LastIndexAny(base, `/\`); idx >= 0 {
+		base = base[idx+1:]
+	}
+	if len(base) < 3 {
+		return false
+	}
+	return strings.Contains(criterion, base) || strings.Contains(criterion, path)
+}
+
+func acceptanceScopeFromCoverage(coverage []CriterionCoverage, class string) string {
+	if class == VerificationEvidenceResponseDelivery {
+		return "response_delivery_only"
+	}
+	if class == VerificationEvidenceNone {
+		return "unverified"
+	}
+	if len(coverage) == 0 {
+		return "not_criterion_specific"
+	}
+	scope := "criterion_direct"
+	for _, cov := range coverage {
+		switch cov.Coverage {
+		case "none", "contradicted":
+			return "criterion_uncovered"
+		case "inferred":
+			scope = "criterion_inferred"
+		}
+	}
+	return scope
+}
+
+// contradictedCriterionGap names the first criterion contradicted by a
+// negative probe measurement. It blocks completion for any effect class:
+// positive knowledge of absence must not be overruled even by inference or
+// generic measurements.
+func contradictedCriterionGap(coverage []CriterionCoverage) *CriterionCoverage {
+	for i := range coverage {
+		if coverage[i].Coverage == "contradicted" {
+			return &coverage[i]
+		}
+	}
+	return nil
+}
+
+// strictCriterionGap names the first strict criterion that lacks its direct
+// measurement. Inference-grade evidence is deliberately not accepted for
+// publish/payment: those effects are exactly the irreversible ones the user
+// cannot afford to take on the model's word.
+func strictCriterionGap(coverage []CriterionCoverage) *CriterionCoverage {
+	strictKinds := map[string]bool{}
+	for _, group := range criterionEffectGroups {
+		if group.strict {
+			strictKinds[group.kind] = true
+		}
+	}
+	for i := range coverage {
+		for _, missing := range coverage[i].MissingKinds {
+			if strictKinds[missing] {
+				return &coverage[i]
+			}
+		}
+	}
+	return nil
+}
+
 func commitmentVerificationJSON(source string, input CommitmentVerificationInput, checkedAt int64) string {
 	source = strings.TrimSpace(source)
 	if source == "" {
@@ -319,11 +706,14 @@ func commitmentVerificationJSON(source string, input CommitmentVerificationInput
 			class = VerificationEvidenceUnscoped
 		}
 	}
-	acceptanceScope := "not_criterion_specific"
-	if class == VerificationEvidenceResponseDelivery {
-		acceptanceScope = "response_delivery_only"
-	} else if class == VerificationEvidenceNone {
-		acceptanceScope = "unverified"
+	acceptanceScope := strings.TrimSpace(input.AcceptanceScope)
+	if acceptanceScope == "" {
+		acceptanceScope = "not_criterion_specific"
+		if class == VerificationEvidenceResponseDelivery {
+			acceptanceScope = "response_delivery_only"
+		} else if class == VerificationEvidenceNone {
+			acceptanceScope = "unverified"
+		}
 	}
 	payload := map[string]any{
 		"source":            source,
@@ -333,6 +723,9 @@ func commitmentVerificationJSON(source string, input CommitmentVerificationInput
 		"facts":             cleanVerificationFactLines(input.Facts),
 		"unverified_reason": strings.TrimSpace(input.UnverifiedReason),
 		"checked_at":        checkedAt,
+	}
+	if len(input.Criteria) > 0 {
+		payload["criteria"] = input.Criteria
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {

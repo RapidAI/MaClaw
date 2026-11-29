@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
 	"strings"
+	"sync/atomic"
 )
 
 // AppendRunEvent persists one Runtime event. Event delivery is best-effort for
@@ -38,6 +39,39 @@ func (s *Service) AppendRunEvent(event RunEvent) (RunEvent, error) {
 			case agentruntime.EventToolResult:
 				if value, ok := canonical.Payload["error"].(bool); ok && value {
 					metrics.RecordToolError(event.TenantID)
+				} else if canonical.RunID != "" && toolResultCountsTowardVerification(canonical.Payload) {
+					if line := hostMeasuredDownloadLine(canonical.Payload); line != "" {
+						current, _ := s.runDownloadedFacts.LoadOrStore(canonical.RunID, &[]string{})
+						if lines, ok := current.(*[]string); ok {
+							s.runDownloadedFactsMu.Lock()
+							if len(*lines) < 8 {
+								*lines = append(*lines, line)
+							}
+							s.runDownloadedFactsMu.Unlock()
+						}
+					}
+					if line := hostMeasuredWriteLine(canonical.Payload); line != "" {
+						current, _ := s.runArtifactFacts.LoadOrStore(canonical.RunID, &[]string{})
+						if lines, ok := current.(*[]string); ok {
+							s.runDownloadedFactsMu.Lock()
+							if len(*lines) < 8 {
+								*lines = append(*lines, line)
+							}
+							s.runDownloadedFactsMu.Unlock()
+						}
+					}
+					// A tool result without an error flag is host-observed
+					// work. Keeping the count in memory is enough: the evidence
+					// is consumed by this process's terminal receipt path, and a
+					// restarted process re-executes the work instead of
+					// inheriting half a turn's steps. Read-only lookups are
+					// excluded at toolResultCountsTowardVerification: research
+					// alone must not launder a pure narrative completion claim
+					// into inference evidence.
+					current, _ := s.runToolSuccess.LoadOrStore(canonical.RunID, new(int64))
+					if counter, ok := current.(*int64); ok {
+						atomic.AddInt64(counter, 1)
+					}
 				}
 			}
 		}
@@ -455,4 +489,71 @@ func runTerminalEventFor(run Run, eventType string, payload map[string]any) RunE
 	event := runEventFor(run, eventType, payload)
 	event.ID = "run:" + run.ID + ":" + eventType
 	return event
+}
+
+// verificationReadOnlyToolNames are tools that only observe the world. Their
+// execution proves the run looked at things, not that it changed anything, so
+// they never count toward inference-grade completion evidence. The list is
+// deliberately conservative: an unknown tool counts as effect-capable, because
+// most execution surfaces (bash, desktop, write_file, browser actions) can
+// mutate state, and inference evidence already admits it is indirect.
+var verificationReadOnlyToolNames = map[string]bool{
+	"read_file": true, "fileread": true, "read_document": true, "read_tool_result": true,
+	"glob": true, "list_directory": true, "ripgrep": true, "grep": true,
+	"web_search": true, "web_fetch": true, "memory": true, "ask_user": true,
+	"knowledge_search": true, "knowledge_stats": true, "knowledge_list_sources": true,
+	"knowledge_list_source_labels": true, "knowledge_source_detail": true,
+	"knowledge_context_pack": true, "knowledge_image_search": true,
+}
+
+// hostMeasuredDownloadLine recognizes the download tool's own success line.
+// The tool writes the file to disk and measures the byte count itself, so the
+// line is a host measurement; the model cannot produce it because tool result
+// text never passes through the model. Anything else returns "".
+func hostMeasuredDownloadLine(payload map[string]any) string {
+	if payload == nil {
+		return ""
+	}
+	if value, ok := payload["error"].(bool); ok && value {
+		return ""
+	}
+	result, _ := payload["result"].(string)
+	result = strings.TrimSpace(result)
+	if !strings.HasPrefix(result, "已下载到: ") || !strings.Contains(result, "bytes)") {
+		return ""
+	}
+	return clipVerificationEvidence(result, 180)
+}
+
+// hostMeasuredWriteLine recognizes the write_file tool's own success line.
+// Like the download line it is emitted by the tool implementation after the
+// bytes hit disk, so it is a host measurement of the artifact — the model
+// cannot forge it because tool result text never passes through the model.
+func hostMeasuredWriteLine(payload map[string]any) string {
+	if payload == nil {
+		return ""
+	}
+	if value, ok := payload["error"].(bool); ok && value {
+		return ""
+	}
+	result, _ := payload["result"].(string)
+	result = strings.TrimSpace(result)
+	if !strings.HasPrefix(result, "已写入 ") || !strings.Contains(result, "字节）") {
+		return ""
+	}
+	return clipVerificationEvidence(result, 180)
+}
+func toolResultCountsTowardVerification(payload map[string]any) bool {
+	if payload == nil {
+		// No tool identity: count it. Runtime module tools may omit the name on
+		// legacy paths, and most execution surfaces are effect-capable.
+		return true
+	}
+	name, _ := payload["name"].(string)
+	name = strings.ToLower(strings.TrimSpace(name))
+	if name == "" {
+		return true
+	}
+	name = strings.TrimPrefix(name, "core:")
+	return !verificationReadOnlyToolNames[name]
 }

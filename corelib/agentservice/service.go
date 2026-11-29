@@ -138,6 +138,23 @@ type Service struct {
 	runningRuns map[string]context.CancelFunc
 	draining    atomic.Bool
 	drainCond   *sync.Cond
+	// runToolSuccess counts successful tool.result events per in-memory run.
+	// The count is runtime-observed fact: it powers the generic inference-level
+	// verification evidence for hosts that have no richer measurement hook.
+	// Entries are deleted when the run's terminal commitment projection happens.
+	runToolSuccess sync.Map
+	// runDownloadedFacts holds host-measured download lines per in-memory run.
+	// The text comes from the download tool implementation itself after the
+	// file hit disk with a measured byte count — it is host-observed fact, not
+	// model narrative, so it qualifies as a download_verified direct fact.
+	runDownloadedFacts sync.Map
+	// runArtifactFacts holds host-measured write_file success lines per run,
+	// sharing runDownloadedFactsMu for the same slice-append serialization.
+	runArtifactFacts sync.Map
+	// runDownloadedFactsMu serializes append/read of the per-run fact slices:
+	// concurrent tool.result events and the terminal reader would otherwise
+	// race on the shared slice header.
+	runDownloadedFactsMu sync.Mutex
 	// supplements carries mid-run supplementary instructions per run, keyed by
 	// run id. It shares runMu with runningRuns: the loop drains a run's queue
 	// while an HTTP handler may be appending to the very same run.

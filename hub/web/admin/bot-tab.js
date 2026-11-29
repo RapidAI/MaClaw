@@ -453,12 +453,12 @@
       + '#tab-bots .badge:empty,#tab-bots .bot-status:empty{display:none}'
       /* Form layout: full-width row, then a two-up row. */
       + '#tab-bots .bot-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}'
-      + '#tab-bots .bot-field{min-width:0}'
-      + '#tab-bots .bot-field-wide{grid-column:1 / -1}'
-      + '#tab-bots .bot-field-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:5px}'
-      + '#tab-bots .bot-field-head label{margin-bottom:0}'
-      + '#tab-bots label{display:block;margin:0 0 5px;font-size:11px;font-weight:650;letter-spacing:.04em;text-transform:uppercase;color:#64748b}'
-      + '#tab-bots input:not([type=checkbox]):not([type=radio]),#tab-bots select{display:block;width:100%;height:36px;margin:0}'
+      + '#tab-bots .bot-field,.bot-modal .bot-field{min-width:0}'
+      + '#tab-bots .bot-field-wide,.bot-modal .bot-field-wide{grid-column:1 / -1}'
+      + '#tab-bots .bot-field-head,.bot-modal .bot-field-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:5px}'
+      + '#tab-bots .bot-field-head label,.bot-modal .bot-field-head label{margin-bottom:0}'
+      + '#tab-bots label,.bot-modal label{display:block;margin:0 0 5px;font-size:11px;font-weight:650;letter-spacing:.04em;text-transform:uppercase;color:#64748b}'
+      + '#tab-bots input:not([type=checkbox]):not([type=radio]),#tab-bots select,.bot-modal input:not([type=checkbox]):not([type=radio]),.bot-modal select{display:block;width:100%;height:36px;margin:0}'
       + '#tab-bots input[type=radio]{width:16px;height:16px;min-height:16px;margin:2px 0 0;flex:0 0 auto;accent-color:#2563eb}'
       + '#tab-bots .bot-llm-list{display:grid;gap:8px}'
       /* Provider cards: identity block, state pills, then the row actions. */
@@ -507,19 +507,24 @@
       + '#tab-bots .bot-llm-vision-no{background:#fff7e6;color:#9a6700}'
       + '#tab-bots .bot-llm-vision-detect{height:30px;min-height:30px;padding:0 10px;font-size:12px;box-shadow:none;flex:0 0 auto}'
       + '#tab-bots .bot-llm-default-note{margin:0;padding:9px 12px;border:1px dashed #d7e3f8;border-radius:10px;background:#f8fbff;color:#475569;font-size:11px;line-height:1.5}'
-      + '#tab-bots .bot-llm-fetch{height:26px;min-height:26px;padding:0 10px;font-size:11px;border-radius:8px;background:#fff;color:#3b414d;border:1px solid #d9e1ec;box-shadow:none;white-space:nowrap}'
-      + '#tab-bots .bot-llm-fetch:disabled,#tab-bots .bot-llm-fetch:disabled:hover{opacity:.55;cursor:default;transform:none}'
-      + '#tab-bots .bot-modal-overlay{position:fixed;inset:0;z-index:60;display:flex;align-items:flex-start;justify-content:center;padding:8vh 16px 16px;background:rgba(15,23,42,.42)}'
-      + '#tab-bots .bot-modal-overlay[hidden]{display:none}'
-      + '#tab-bots .bot-modal{display:grid;gap:12px;width:min(680px,100%);max-height:82vh;overflow:auto;padding:16px 18px;border-radius:14px;background:#fff;box-shadow:0 24px 60px rgba(15,23,42,.25)}'
-      + '#tab-bots .bot-modal-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding-bottom:10px;border-bottom:1px solid #eef2f7}'
-      + '#tab-bots .bot-modal-head h4{margin:0;font-size:14px;font-weight:700;color:#172033}'
-      + '#tab-bots .bot-modal-close{width:30px;height:30px;min-height:30px;padding:0;border:0;border-radius:8px;background:transparent;color:#64748b;font-size:16px;cursor:pointer}'
-      + '#tab-bots .bot-modal-close:hover{background:#eef2f7;color:#172033}'
-      + '#tab-bots .bot-modal-body{display:grid;gap:10px}'
-      + '#tab-bots .bot-modal-foot{display:flex;justify-content:flex-end;gap:8px;padding-top:10px;border-top:1px solid #eef2f7}'
-      + '#tab-bots .bot-llm-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 12px;align-items:end}'
-      + '#tab-bots .bot-field-note{margin:6px 0 0;font-size:11px;line-height:1.5;color:#64748b}'
+      + '#tab-bots .bot-llm-fetch,.bot-modal .bot-llm-fetch{height:26px;min-height:26px;padding:0 10px;font-size:11px;border-radius:8px;background:#fff;color:#3b414d;border:1px solid #d9e1ec;box-shadow:none;white-space:nowrap}'
+      + '#tab-bots .bot-llm-fetch:disabled,#tab-bots .bot-llm-fetch:disabled:hover,.bot-modal .bot-llm-fetch:disabled,.bot-modal .bot-llm-fetch:disabled:hover{opacity:.55;cursor:default;transform:none}'
+      /* Modal chrome is unscoped: the overlay is reparented to <body> at mount
+         (it must escape #tab-bots' stacking context, see mount()). */
+      + '.bot-modal-overlay{position:fixed;inset:0;z-index:60;display:flex;align-items:flex-start;justify-content:center;padding:8vh 16px 16px;background:rgba(15,23,42,.42)}'
+      + '.bot-modal-overlay[hidden]{display:none}'
+      /* Safety net: the overlay lives on <body> now, so #appView hiding it on
+         logout no longer applies. :has() is already a dependency (bot-toggle). */
+      + 'body:has(#appView.hidden) .bot-modal-overlay{display:none !important}'
+      + '.bot-modal{display:grid;gap:12px;width:min(680px,100%);max-height:82vh;overflow:auto;padding:16px 18px;border-radius:14px;background:#fff;box-shadow:0 24px 60px rgba(15,23,42,.25)}'
+      + '.bot-modal-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding-bottom:10px;border-bottom:1px solid #eef2f7}'
+      + '.bot-modal-head h4{margin:0;font-size:14px;font-weight:700;color:#172033}'
+      + '.bot-modal-close{width:30px;height:30px;min-height:30px;padding:0;border:0;border-radius:8px;background:transparent;color:#64748b;font-size:16px;cursor:pointer}'
+      + '.bot-modal-close:hover{background:#eef2f7;color:#172033}'
+      + '.bot-modal-body{display:grid;gap:10px}'
+      + '.bot-modal-foot{display:flex;justify-content:flex-end;gap:8px;padding-top:10px;border-top:1px solid #eef2f7}'
+      + '.bot-modal .bot-llm-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 12px;align-items:end}'
+      + '.bot-modal .bot-field-note{margin:6px 0 0;font-size:11px;line-height:1.5;color:#64748b}'
       + '#tab-bots .bot-status{margin:0;font-size:12px;line-height:1.45;color:#64748b}'
       + '#tab-bots .bot-foot{display:flex;align-items:center;gap:12px;flex-wrap:wrap}'
       + '#tab-bots .bot-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}'
@@ -627,7 +632,7 @@
       + '#tab-bots .bot-section > .item-head > div{min-width:0;flex:1}'
       + '#tab-bots .bot-form-3{grid-template-columns:repeat(3,minmax(0,1fr))}'
       + '@media (max-width:1080px){#tab-bots .bot-llm-roles-head,#tab-bots .bot-llm-role{grid-template-columns:minmax(6em,.7fr) minmax(0,1fr) minmax(0,1.3fr)}#tab-bots .bot-llm-roles-head span:last-child{display:none}#tab-bots .bot-llm-role .bot-llm-role-blank{display:none}#tab-bots .bot-llm-role .bot-llm-role-vision{grid-column:1/-1;grid-row:2;justify-content:flex-start}}'
-      + '@media (max-width:860px){#tab-bots .bot-stats{grid-template-columns:repeat(2,minmax(0,1fr))}#tab-bots .bot-form-3{grid-template-columns:1fr}#tab-bots .bot-form,#tab-bots .bot-split,#tab-bots .bot-llm-grid,#tab-bots .bot-llm-role{grid-template-columns:1fr}#tab-bots .bot-fields{grid-template-columns:1fr 1fr}#tab-bots .bot-llm-roles-head{display:none}#tab-bots .bot-llm-role .bot-llm-role-name{grid-column:1/-1}#tab-bots .bot-llm-role .bot-llm-role-vision{grid-column:1/-1;grid-row:auto;justify-content:flex-start}#tab-bots .bot-llm-row{grid-template-columns:auto minmax(0,1fr) auto}#tab-bots .bot-llm-tags{grid-column:2;grid-row:2;margin-left:0;flex-wrap:wrap}}'
+      + '@media (max-width:860px){#tab-bots .bot-stats{grid-template-columns:repeat(2,minmax(0,1fr))}#tab-bots .bot-form-3{grid-template-columns:1fr}#tab-bots .bot-form,#tab-bots .bot-split,#tab-bots .bot-llm-grid,.bot-modal .bot-llm-grid,#tab-bots .bot-llm-role{grid-template-columns:1fr}#tab-bots .bot-fields{grid-template-columns:1fr 1fr}#tab-bots .bot-llm-roles-head{display:none}#tab-bots .bot-llm-role .bot-llm-role-name{grid-column:1/-1}#tab-bots .bot-llm-role .bot-llm-role-vision{grid-column:1/-1;grid-row:auto;justify-content:flex-start}#tab-bots .bot-llm-row{grid-template-columns:auto minmax(0,1fr) auto}#tab-bots .bot-llm-tags{grid-column:2;grid-row:2;margin-left:0;flex-wrap:wrap}}'
       + '@media (max-width:760px){#tab-bots .bot-tr{grid-template-columns:1fr;gap:6px}#tab-bots .bot-th{display:none}#tab-bots .bot-td{white-space:normal;overflow:visible}#tab-bots .bot-td-main{padding-bottom:6px;border-bottom:1px solid #eef2f7}#tab-bots .bot-td-labelled{display:grid;grid-template-columns:92px minmax(0,1fr);gap:10px;align-items:baseline}#tab-bots .bot-td-labelled::before{content:attr(data-label);font-size:10px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:#64748b;overflow:visible;text-overflow:clip}#tab-bots .bot-fields{grid-template-columns:1fr}#tab-bots .bot-node-row{grid-template-columns:auto minmax(0,1fr)}#tab-bots .bot-node-row>.bot-actions{grid-column:2;justify-content:flex-start}#tab-bots .bot-node-enroll{grid-template-columns:1fr}#tab-bots .bot-node-enroll button{justify-self:start}}'
       + '</style>'
       + '<div class="bot-page">'
@@ -702,6 +707,18 @@
       + '<p class="item-meta" id="botListHint"></p></div><span class="badge" id="botListBadge"></span></div>'
       + '<div id="botList" class="bot-table"></div></section>'
       + '</div>';
+    // Fixed overlays must live outside #tab-bots. The panel is a z-index:1
+    // stacking context, so this z-60 overlay is trapped under the sticky
+    // .top header (z-index:40) and the header paints over the dialog,
+    // hiding its title row. Reparenting to <body> lets the overlay compete
+    // at document level; the listeners below keep working (same node).
+    var llmModal = byID('botLLMPModal');
+    if (llmModal && document.body && llmModal.parentElement !== document.body) {
+      // Drop any stale body-level copy from a previous mount before moving
+      // the fresh one, so IDs can never duplicate.
+      document.querySelectorAll('body > #botLLMPModal').forEach(function (stale) { stale.remove(); });
+      document.body.appendChild(llmModal);
+    }
     byID('botLLMAdd').addEventListener('click', addLLMProvider);
     byID('botLLMSave').addEventListener('click', saveLLM);
     byID('botLLMList').addEventListener('click', onLLMListClick);
