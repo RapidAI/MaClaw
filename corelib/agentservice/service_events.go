@@ -39,38 +39,50 @@ func (s *Service) AppendRunEvent(event RunEvent) (RunEvent, error) {
 			case agentruntime.EventToolResult:
 				if value, ok := canonical.Payload["error"].(bool); ok && value {
 					metrics.RecordToolError(event.TenantID)
-				} else if canonical.RunID != "" && toolResultCountsTowardVerification(canonical.Payload) {
-					if line := hostMeasuredDownloadLine(canonical.Payload); line != "" {
-						current, _ := s.runDownloadedFacts.LoadOrStore(canonical.RunID, &[]string{})
-						if lines, ok := current.(*[]string); ok {
+				} else if canonical.RunID != "" {
+					if fact := verificationProbeFactFromEventPayload(canonical.Payload); fact != nil {
+						current, _ := s.runProbeFacts.LoadOrStore(canonical.RunID, &[]VerificationFact{})
+						if facts, ok := current.(*[]VerificationFact); ok {
 							s.runDownloadedFactsMu.Lock()
-							if len(*lines) < 8 {
-								*lines = append(*lines, line)
+							if len(*facts) < 3 {
+								*facts = append(*facts, *fact)
 							}
 							s.runDownloadedFactsMu.Unlock()
 						}
 					}
-					if line := hostMeasuredWriteLine(canonical.Payload); line != "" {
-						current, _ := s.runArtifactFacts.LoadOrStore(canonical.RunID, &[]string{})
-						if lines, ok := current.(*[]string); ok {
-							s.runDownloadedFactsMu.Lock()
-							if len(*lines) < 8 {
-								*lines = append(*lines, line)
+					if toolResultCountsTowardVerification(canonical.Payload) {
+						if line := hostMeasuredDownloadLine(canonical.Payload); line != "" {
+							current, _ := s.runDownloadedFacts.LoadOrStore(canonical.RunID, &[]string{})
+							if lines, ok := current.(*[]string); ok {
+								s.runDownloadedFactsMu.Lock()
+								if len(*lines) < 8 {
+									*lines = append(*lines, line)
+								}
+								s.runDownloadedFactsMu.Unlock()
 							}
-							s.runDownloadedFactsMu.Unlock()
 						}
-					}
-					// A tool result without an error flag is host-observed
-					// work. Keeping the count in memory is enough: the evidence
-					// is consumed by this process's terminal receipt path, and a
-					// restarted process re-executes the work instead of
-					// inheriting half a turn's steps. Read-only lookups are
-					// excluded at toolResultCountsTowardVerification: research
-					// alone must not launder a pure narrative completion claim
-					// into inference evidence.
-					current, _ := s.runToolSuccess.LoadOrStore(canonical.RunID, new(int64))
-					if counter, ok := current.(*int64); ok {
-						atomic.AddInt64(counter, 1)
+						if line := hostMeasuredWriteLine(canonical.Payload); line != "" {
+							current, _ := s.runArtifactFacts.LoadOrStore(canonical.RunID, &[]string{})
+							if lines, ok := current.(*[]string); ok {
+								s.runDownloadedFactsMu.Lock()
+								if len(*lines) < 8 {
+									*lines = append(*lines, line)
+								}
+								s.runDownloadedFactsMu.Unlock()
+							}
+						}
+						// A tool result without an error flag is host-observed
+						// work. Keeping the count in memory is enough: the evidence
+						// is consumed by this process's terminal receipt path, and a
+						// restarted process re-executes the work instead of
+						// inheriting half a turn's steps. Read-only lookups are
+						// excluded at toolResultCountsTowardVerification: research
+						// alone must not launder a pure narrative completion claim
+						// into inference evidence.
+						current, _ := s.runToolSuccess.LoadOrStore(canonical.RunID, new(int64))
+						if counter, ok := current.(*int64); ok {
+							atomic.AddInt64(counter, 1)
+						}
 					}
 				}
 			}
@@ -555,5 +567,8 @@ func toolResultCountsTowardVerification(payload map[string]any) bool {
 		return true
 	}
 	name = strings.TrimPrefix(name, "core:")
+	if name == VerificationProbeToolName {
+		return false
+	}
 	return !verificationReadOnlyToolNames[name]
 }

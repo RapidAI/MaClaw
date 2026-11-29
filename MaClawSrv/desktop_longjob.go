@@ -1986,7 +1986,17 @@ func desktopLongJobTicker() {
 	t := time.NewTicker(desktopLongJobTickEvery)
 	defer t.Stop()
 	for range t.C {
-		desktopLongJobTickDue()
+		// The ticker is the watch's in-process driver: a panic inside one tick
+		// must not kill it for the lifetime of the process, because every job
+		// would silently stop being watched.
+		func() {
+			defer func() {
+				if rec := recover(); rec != nil {
+					log.Printf("[desktop-longjob] tick recovered from panic: %v", rec)
+				}
+			}()
+			desktopLongJobTickDue()
+		}()
 	}
 }
 

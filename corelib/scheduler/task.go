@@ -743,6 +743,51 @@ func (m *Manager) getLocked(id string) *ScheduledTask {
 	return nil
 }
 
+// RecordFired writes the bookkeeping for an occurrence the manager did not
+// start itself. The commitment wakeup clock fires desktop-bot rows through
+// durable wakeups; the row still needs LastRunAt/RunCount/NextRunAt to stay
+// the read model the UI and the projection sync rely on. The write is
+// retry-safe: a row already stamped with this firedAt (a reclaimed wakeup
+// retrying after a crash) is left unchanged, so RunCount is never double
+// counted for one occurrence.
+func (m *Manager) RecordFired(id string, firedAt time.Time) error {
+	m.mu.Lock()
+	changed := false
+	found := false
+	for i := range m.tasks {
+		if m.tasks[i].ID != id {
+			continue
+		}
+		found = true
+		t := &m.tasks[i]
+		if t.LastRunAt != nil && t.LastRunAt.Equal(firedAt) {
+			break
+		}
+		stamp := firedAt
+		prev := append([]ScheduledTask(nil), m.tasks...)
+		t.LastRunAt = &stamp
+		t.RunCount++
+		if t.Status == "active" {
+			t.NextRunAt = m.calcNext(t, firedAt)
+		}
+		if err := m.save(); err != nil {
+			m.tasks = prev
+		} else {
+			changed = true
+		}
+		break
+	}
+	cb := m.onChange
+	m.mu.Unlock()
+	if !found {
+		return fmt.Errorf("scheduler: task %q not found", id)
+	}
+	if changed && cb != nil {
+		cb()
+	}
+	return nil
+}
+
 // Get returns a task by ID, or nil if not found.
 func (m *Manager) Get(id string) *ScheduledTask {
 	m.mu.RLock()
@@ -1262,11 +1307,38 @@ func (m *Manager) lastScheduledBefore(t *ScheduledTask, before time.Time) *time.
 // Schedule calculation
 // ---------------------------------------------------------------------------
 
+// NextRunAfter computes the next execution time after `after` for the given
+// schedule spec. It is the exported pure form of the manager calendar so a
+// non-manager clock (the commitment wakeup scheduler) can share the exact
+// same calendar semantics without owning task rows.
+func NextRunAfter(t *ScheduledTask, after time.Time) *time.Time {
+	return calcNextForSpec(t, after)
+}
+
+// TaskSpecMatchesDue reports whether due is a valid slot of the schedule
+// spec: the next slot computed right before due is due itself. A wakeup whose
+// due time fails this check belongs to an older edited spec and must be
+// discarded rather than fired.
+func TaskSpecMatchesDue(t *ScheduledTask, due time.Time) bool {
+	if t == nil {
+		return false
+	}
+	next := calcNextForSpec(t, due.Add(-time.Second))
+	if next == nil {
+		return false
+	}
+	return next.Equal(due)
+}
+
 // calcNext computes the next execution time after `after`.
 func (m *Manager) calcNext(t *ScheduledTask, after time.Time) *time.Time {
+	return calcNextForSpec(t, after)
+}
+
+func calcNextForSpec(t *ScheduledTask, after time.Time) *time.Time {
 	// Interval mode: repeat every N minutes.
 	if t.IntervalMinutes > 0 {
-		return m.calcNextInterval(t, after)
+		return calcNextIntervalForSpec(t, after)
 	}
 
 	// Fixed-time mode: run once per matching day at Hour:Minute.
@@ -1279,7 +1351,7 @@ func (m *Manager) calcNext(t *ScheduledTask, after time.Time) *time.Time {
 
 	// Scan up to 400 days to find a matching day.
 	for i := 0; i < 400; i++ {
-		if m.matchesDay(t, candidate) && m.inDateRange(t, candidate) {
+		if taskSpecMatchesDay(t, candidate) && taskSpecInDateRange(t, candidate) {
 			return &candidate
 		}
 		candidate = candidate.AddDate(0, 0, 1)
@@ -1291,7 +1363,7 @@ func (m *Manager) calcNext(t *ScheduledTask, after time.Time) *time.Time {
 // The anchor is LastRunAt (if available) or today's Hour:Minute. The next run
 // is the earliest anchor + k*interval that is strictly after `after` and falls
 // on a matching day within the date range.
-func (m *Manager) calcNextInterval(t *ScheduledTask, after time.Time) *time.Time {
+func calcNextIntervalForSpec(t *ScheduledTask, after time.Time) *time.Time {
 	if t.IntervalMinutes <= 0 {
 		return nil // defensive: should not reach here
 	}
@@ -1315,7 +1387,7 @@ func (m *Manager) calcNextInterval(t *ScheduledTask, after time.Time) *time.Time
 	// Scan up to 400 days worth of candidates.
 	limit := after.AddDate(0, 0, 400)
 	for candidate.Before(limit) {
-		if m.matchesDay(t, candidate) && m.inDateRange(t, candidate) {
+		if taskSpecMatchesDay(t, candidate) && taskSpecInDateRange(t, candidate) {
 			return &candidate
 		}
 		candidate = candidate.Add(interval)
@@ -1324,6 +1396,10 @@ func (m *Manager) calcNextInterval(t *ScheduledTask, after time.Time) *time.Time
 }
 
 func (m *Manager) matchesDay(t *ScheduledTask, d time.Time) bool {
+	return taskSpecMatchesDay(t, d)
+}
+
+func taskSpecMatchesDay(t *ScheduledTask, d time.Time) bool {
 	if t.DayOfMonth > 0 && d.Day() != t.DayOfMonth {
 		return false
 	}
@@ -1334,6 +1410,10 @@ func (m *Manager) matchesDay(t *ScheduledTask, d time.Time) bool {
 }
 
 func (m *Manager) inDateRange(t *ScheduledTask, d time.Time) bool {
+	return taskSpecInDateRange(t, d)
+}
+
+func taskSpecInDateRange(t *ScheduledTask, d time.Time) bool {
 	day := d.Format("2006-01-02")
 	if t.StartDate != "" && day < t.StartDate {
 		return false

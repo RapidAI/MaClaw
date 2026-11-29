@@ -1,6 +1,11 @@
 package agentservice
 
-import "strings"
+import (
+	"encoding/json"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
 
 // VerificationProbeSpec is the model-declared, host-executed verification
 // probe. The model proposes; the host grades. Effect must reconcile against
@@ -87,4 +92,111 @@ func GradeProbeResult(kind, probeOutput string, exitCode int, timedOut, execErro
 	base := strings.TrimSuffix(kind, "_verified")
 	base = strings.TrimSuffix(base, "_confirmed")
 	return &VerificationFact{Kind: base + "_failed", Source: "verification_probe", Summary: summary}
+}
+
+// VerificationProbeToolName is the synthetic tool.result event name for
+// host-executed probes. The measured-pool sink keys on this exact name; the
+// name is intentionally absent from model-facing tool inventory.
+const VerificationProbeToolName = "verification_probe"
+
+type verificationProbeResponseDoc struct {
+	Verify []VerificationProbeSpec `yaml:"verify"`
+}
+
+// ParseVerificationProbeSpecs extracts the model's verify declaration. The
+// declaration is YAML because the model already writes it reliably in plans;
+// parsing stays deliberately narrow. Leading prose and a markdown fence are
+// tolerated, but once a non-indented line follows the verify block the probe
+// section ends, so trailing explanation cannot become a probe.
+func ParseVerificationProbeSpecs(text string) []VerificationProbeSpec {
+	t := strings.TrimSpace(text)
+	if t == "" {
+		return nil
+	}
+	lines := strings.Split(t, "\n")
+	if len(lines) > 0 && strings.HasPrefix(strings.TrimSpace(lines[0]), "```") {
+		lines = lines[1:]
+		if n := len(lines); n > 0 && strings.HasPrefix(strings.TrimSpace(lines[n-1]), "```") {
+			lines = lines[:n-1]
+		}
+	}
+	start := -1
+	for i, line := range lines {
+		if strings.HasPrefix(strings.TrimSpace(line), "verify:") {
+			start = i
+			break
+		}
+	}
+	if start < 0 {
+		return nil
+	}
+	end := len(lines)
+	for i := start + 1; i < len(lines); i++ {
+		trimmed := strings.TrimSpace(lines[i])
+		if trimmed == "" {
+			continue
+		}
+		if !strings.HasPrefix(lines[i], " ") && !strings.HasPrefix(lines[i], "\t") {
+			end = i
+			break
+		}
+	}
+	var doc verificationProbeResponseDoc
+	if err := yaml.Unmarshal([]byte(strings.Join(lines[start:end], "\n")), &doc); err != nil {
+		return nil
+	}
+	out := make([]VerificationProbeSpec, 0, len(doc.Verify))
+	for _, spec := range doc.Verify {
+		spec.Effect = strings.TrimSpace(spec.Effect)
+		spec.Target = strings.TrimSpace(spec.Target)
+		spec.Probe = strings.TrimSpace(spec.Probe)
+		if spec.Effect != "" || spec.Target != "" || spec.Probe != "" {
+			out = append(out, spec)
+		}
+	}
+	return out
+}
+
+// verificationProbeExecutionEvent is the machine-readable payload embedded in
+// a verification_probe tool result. Output is evidence text, not a model
+// claim; Kind is the reconciled direct fact kind, empty when the declaration
+// was rejected before execution.
+type verificationProbeExecutionEvent struct {
+	Effect        string `json:"effect"`
+	Target        string `json:"target"`
+	Probe         string `json:"probe"`
+	Kind          string `json:"kind"`
+	Output        string `json:"output"`
+	ExitCode      int    `json:"exit_code"`
+	TimedOut      bool   `json:"timed_out"`
+	ExecError     bool   `json:"exec_error"`
+	InvalidReason string `json:"invalid_reason,omitempty"`
+}
+
+func marshalVerificationProbeExecutionEvent(event verificationProbeExecutionEvent) string {
+	data, err := json.Marshal(event)
+	if err != nil {
+		return "{}"
+	}
+	return string(data)
+}
+
+func verificationProbeFactFromEventPayload(payload map[string]any) *VerificationFact {
+	if payload == nil {
+		return nil
+	}
+	name, _ := payload["name"].(string)
+	name = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(name)), "core:")
+	if name != VerificationProbeToolName {
+		return nil
+	}
+	result, _ := payload["result"].(string)
+	var event verificationProbeExecutionEvent
+	if err := json.Unmarshal([]byte(result), &event); err != nil {
+		return nil
+	}
+	if strings.TrimSpace(event.Kind) == "" {
+		return nil
+	}
+	return GradeProbeResult(event.Kind, event.Output, event.ExitCode, event.TimedOut, event.ExecError)
 }

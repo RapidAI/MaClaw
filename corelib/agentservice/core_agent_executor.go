@@ -65,6 +65,10 @@ type CoreAgentExecutor struct {
 	LocalBashUserID            string
 	AllowDirectSSH             bool
 	AllowSSHFileTransfer       bool
+	// EnableVerificationProbes opts this executor into the single host-owned
+	// verification round near final completion. It is off by default so GUI/TUI
+	// and existing service embeddings are unchanged.
+	EnableVerificationProbes bool
 
 	// ScheduleHandler hosts manage_schedule (create/list/update/delete/list_targets).
 	// Nil keeps the tool visible but returns "not initialized".
@@ -541,14 +545,15 @@ type coreAgentCallbacks struct {
 	// currently leased coding-runtime parent attempt.  They are deliberately
 	// ephemeral: recovery always creates a fresh callback/attempt instead of
 	// keeping a resumable model conversation in the service process.
-	runtimeStore          codingruntime.Store
-	runtimeAttempt        *codingruntime.Attempt
-	runtimeReadOnlyChild  bool
-	runtimeRemoteBinding  *remoteCodingRuntimeBinding
-	runtimeParentExecutor *CoreAgentExecutor
-	runtimeRequest        ExecuteRequest
-	runID                 string // req.RunID, set for every run (EarlyStop)
-	finishOnly            bool   // the next model step may call only finish
+	runtimeStore             codingruntime.Store
+	runtimeAttempt           *codingruntime.Attempt
+	runtimeReadOnlyChild     bool
+	runtimeRemoteBinding     *remoteCodingRuntimeBinding
+	runtimeParentExecutor    *CoreAgentExecutor
+	runtimeRequest           ExecuteRequest
+	runID                    string // req.RunID, set for every run (EarlyStop)
+	finishOnly               bool   // the next model step may call only finish
+	enableVerificationProbes bool
 
 	// Host-injected scheduled-task tool (MaClawSrv scheduler).
 	scheduleHandler func(args map[string]interface{}) string
@@ -843,6 +848,7 @@ func (e *CoreAgentExecutor) executeDirectWithRuntimeBinding(ctx context.Context,
 		localBashTenantID:        strings.TrimSpace(e.LocalBashTenantID),
 		localBashUserID:          strings.TrimSpace(e.LocalBashUserID),
 		allowDirectSSH:           e.AllowDirectSSH,
+		enableVerificationProbes: e.EnableVerificationProbes,
 		allowSSHFileTransfer:     e.AllowSSHFileTransfer,
 		memory:                   resources,
 		tasks:                    taskStore,

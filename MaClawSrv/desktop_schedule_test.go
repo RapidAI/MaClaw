@@ -300,6 +300,10 @@ func TestNoneDesktopScheduleIsNotAComputerHelper(t *testing.T) {
 
 func TestDesktopBotClockFiresOneRunWithoutTheGUI(t *testing.T) {
 	t.Setenv("MACLAW_ENABLE_SCHEDULER", "")
+	// This test exercises the legacy manager-firing loop. Desktop-bot timers
+	// now fire through durable commitment wakeups by default; the wakeup
+	// clock has its own tests in desktop_schedule_wakeup_test.go.
+	t.Setenv("MACLAW_SCHED_WAKEUP_CLOCK", "false")
 	sessionCalls := 0
 	prevSession := desktopRemoteSession
 	desktopRemoteSession = func(context.Context, string, string) (desktopEndpoint, error) {

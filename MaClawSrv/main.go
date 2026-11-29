@@ -435,6 +435,10 @@ func buildCoreAgentExecutorFromEnv() (*agentservice.CoreAgentExecutor, error) {
 	if err != nil {
 		return nil, err
 	}
+	enableVerificationProbes, err := getenvBoolStrict("MACLAW_ENABLE_VERIFICATION_PROBES", true)
+	if err != nil {
+		return nil, err
+	}
 	return &agentservice.CoreAgentExecutor{
 		AllowLocalBash:             allowLocalBash,
 		LocalBashTrustedSingleUser: trustedSingleUser,
@@ -442,6 +446,7 @@ func buildCoreAgentExecutorFromEnv() (*agentservice.CoreAgentExecutor, error) {
 		LocalBashUserID:            strings.TrimSpace(os.Getenv("MACLAW_LOCAL_BASH_USER_ID")),
 		AllowDirectSSH:             allowDirectSSH,
 		AllowSSHFileTransfer:       allowSSHFileTransfer,
+		EnableVerificationProbes:   enableVerificationProbes,
 	}, nil
 }
 

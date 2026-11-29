@@ -124,6 +124,7 @@ func TestBuildCoreAgentExecutorFromEnv(t *testing.T) {
 		"MACLAW_LOCAL_BASH_USER_ID",
 		"MACLAW_ENABLE_DIRECT_SSH",
 		"MACLAW_ENABLE_SSH_FILE_TRANSFER",
+		"MACLAW_ENABLE_VERIFICATION_PROBES",
 	}
 	original := map[string]string{}
 	for _, key := range keys {
@@ -161,6 +162,9 @@ func TestBuildCoreAgentExecutorFromEnv(t *testing.T) {
 	}
 	if !executor.AllowDirectSSH || !executor.AllowSSHFileTransfer {
 		t.Fatalf("unexpected ssh flags: %#v", executor)
+	}
+	if !executor.EnableVerificationProbes {
+		t.Fatalf("verification probes should be enabled by default on MaClawSrv: %#v", executor)
 	}
 }
 

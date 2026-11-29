@@ -116,6 +116,18 @@ type TurnIterationCeilingSource interface {
 	TurnIterationCeiling(iteration int) (ceiling int, ok bool)
 }
 
+// VerificationProbeRoundHost is an opt-in host interface for commitment
+// verification probes. Before accepting the first final answer, the loop asks
+// the host whether direct measurement is still missing. A non-empty prompt is
+// injected as one host-authored user message; the model's next no-tool reply
+// is handed back to the host for constrained probe execution, while the
+// original final answer remains the user-visible result. Hosts that do not
+// implement this interface see no behavioral change.
+type VerificationProbeRoundHost interface {
+	VerificationProbePrompt() string
+	ExecuteVerificationProbeResponse(responseText string, responseHasToolCalls bool)
+}
+
 // applyTurnIterationCeiling installs an explicit host ceiling. stop is true
 // when this iteration must not start. A ceiling of 0 means that for the
 // iteration being asked. A positive ceiling is the first iteration that
@@ -1791,6 +1803,10 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 
 	totalToolCalls := 0
 	var lastNonEmptyContent string
+	verificationProbeRoundUsed := false
+	verificationProbePending := false
+	verificationProbeFinalText := ""
+	verificationProbeHistoryIndex := -1
 	checkEarlyStop := func(iteration int) *LoopResult {
 		es, ok := cb.(EarlyStopper)
 		if !ok {
@@ -3863,6 +3879,18 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 			conversation, historyDelta = projectLoopToolCallArguments(cb, conversation, historyDelta, choice.Message.ToolCalls)
 		}
 
+		if verificationProbePending {
+			verificationProbePending = false
+			disposeSurface(ToolSurfaceResponseSettled)
+			if host, ok := cb.(VerificationProbeRoundHost); ok && host != nil {
+				host.ExecuteVerificationProbeResponse(content, hasToolCalls)
+			}
+			if verificationProbeHistoryIndex >= 0 && verificationProbeHistoryIndex <= len(historyDelta) {
+				historyDelta = historyDelta[:verificationProbeHistoryIndex]
+			}
+			return finish(LoopResult{Text: verificationProbeFinalText, Iterations: iteration + 1, ToolCalls: totalToolCalls})
+		}
+
 		// No tool calls → final answer.
 		if !hasToolCalls {
 			// A required external effect with no execution record is not a
@@ -4153,6 +4181,23 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 			// Keep the last assistant entry's content as the cleaned final text.
 			if n := len(historyDelta); n > 0 && historyDelta[n-1].Role == "assistant" {
 				historyDelta[n-1].Content = finalText
+			}
+			if !verificationProbeRoundUsed && iteration+1 < maxIter {
+				if host, ok := cb.(VerificationProbeRoundHost); ok && host != nil {
+					if prompt := strings.TrimSpace(host.VerificationProbePrompt()); prompt != "" {
+						verificationProbeRoundUsed = true
+						verificationProbePending = true
+						verificationProbeFinalText = finalText
+						verificationProbeHistoryIndex = len(historyDelta)
+						disposeSurface(ToolSurfaceResponseSettled)
+						conversation = append(conversation, map[string]interface{}{
+							"role":    "user",
+							"content": prompt,
+						})
+						historyDelta = append(historyDelta, HostUserEntry(prompt))
+						continue
+					}
+				}
 			}
 			disposeSurface(ToolSurfaceResponseSettled)
 			return finish(LoopResult{Text: finalText, Iterations: iteration + 1, ToolCalls: totalToolCalls})

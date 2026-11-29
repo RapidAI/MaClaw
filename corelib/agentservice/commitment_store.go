@@ -568,6 +568,33 @@ func (s *SQLiteStore) ScheduleWakeup(ctx context.Context, commitmentID, fireKey,
 	return w, err
 }
 
+// EnsureWakeup inserts the row only when no row with the fire key exists.
+// Unlike ScheduleWakeup it never revives a fired row and never moves an
+// existing pending row: recurring calendar occurrences are one-shot edges,
+// and re-planning after a crash must not reopen an occurrence that already
+// fired. Rescheduling is expressed with a new fire key, not a mutation.
+func (s *SQLiteStore) EnsureWakeup(ctx context.Context, commitmentID, fireKey, reason, payload string, wakeAt time.Time) (Wakeup, bool, error) {
+	now := time.Now().UTC()
+	w := Wakeup{ID: NewID("wake"), CommitmentID: commitmentID, FireKey: fireKey, WakeAt: wakeAt.UTC(), Reason: reason, Payload: jsonOr(payload, "{}"), Status: "pending", CreatedAt: now}
+	res, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO wakeups(id,commitment_id,fire_key,wake_at,reason,payload_json,status,created_at) VALUES(?,?,?,?,?,?,?,?)`, w.ID, w.CommitmentID, w.FireKey, w.WakeAt.Unix(), w.Reason, w.Payload, w.Status, w.CreatedAt.Unix())
+	if err != nil {
+		return w, false, err
+	}
+	n, _ := res.RowsAffected()
+	return w, n > 0, nil
+}
+
+// HasPendingWakeupForCommitment reports whether the commitment has any
+// pending wakeup with the given reason. The schedule clock uses it at
+// startup to heal a series whose next occurrence row was never written.
+func (s *SQLiteStore) HasPendingWakeupForCommitment(ctx context.Context, commitmentID, reason string) bool {
+	var n int
+	if err := s.db.QueryRowContext(ctx, `SELECT count(1) FROM wakeups WHERE commitment_id=? AND reason=? AND status='pending'`, commitmentID, reason).Scan(&n); err != nil {
+		return false
+	}
+	return n > 0
+}
+
 func (s *SQLiteStore) SaveCheckpoint(ctx context.Context, cp CommitmentCheckpoint) error {
 	now := time.Now().UTC()
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -1469,7 +1496,11 @@ func (s *SQLiteStore) WakePendingCommitmentWakeups(ctx context.Context, commitme
 	if wakeAt.IsZero() {
 		wakeAt = time.Now().UTC()
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE wakeups SET wake_at=? WHERE commitment_id=? AND status='pending'`, wakeAt.Unix(), strings.TrimSpace(commitmentID))
+	// schedule_timer rows are excluded: pulling a calendar occurrence to now
+	// would fire it ahead of its wall-clock slot. A resumed timer keeps its
+	// original due time, and the resume path re-plans the next future slot
+	// when the missed ones were already consumed while paused.
+	res, err := s.db.ExecContext(ctx, `UPDATE wakeups SET wake_at=? WHERE commitment_id=? AND status='pending' AND reason<>'schedule_timer'`, wakeAt.Unix(), strings.TrimSpace(commitmentID))
 	if err != nil {
 		return 0, err
 	}

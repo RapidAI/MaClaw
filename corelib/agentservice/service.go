@@ -151,6 +151,10 @@ type Service struct {
 	// runArtifactFacts holds host-measured write_file success lines per run,
 	// sharing runDownloadedFactsMu for the same slice-append serialization.
 	runArtifactFacts sync.Map
+	// runProbeFacts holds graded verification-probe facts per run. Unlike the
+	// download/artifact string pools these entries are already structured
+	// VerificationFact values because GradeProbeResult owns their polarity.
+	runProbeFacts sync.Map
 	// runDownloadedFactsMu serializes append/read of the per-run fact slices:
 	// concurrent tool.result events and the terminal reader would otherwise
 	// race on the shared slice header.

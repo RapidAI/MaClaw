@@ -116,13 +116,30 @@ func initScheduler(dataRoot string, svc *agentservice.Service, executor *agentse
 	if svc != nil {
 		svc.CommitmentControlHandler = desktopScheduleCommitmentControl(mgr)
 	}
+	wakeupClock := desktopScheduleWakeupClockEnabled()
+	if wakeupClock {
+		// Chain after bindDesktopLongJobService so external_job wakeups keep
+		// their handler and schedule_timer rows route to the timer clock.
+		installDesktopScheduleWakeupClock(svc, mgr)
+	}
 	adoptUntaggedBotSchedules(svc, mgr)
 	dropDesktopBotScheduleDelivery(mgr)
 	syncDesktopScheduleCommitments(svc, mgr)
 	mgr.SetOnChange(func() { syncDesktopScheduleCommitments(svc, mgr) })
 	mgr.RefreshCatchUps(time.Now())
 	startDesktopLongJobClock()
-	if !enabled {
+	if wakeupClock {
+		// Desktop-bot timer rows are fired by durable commitment wakeups; the
+		// manager loop must never start them, in either scheduler mode. Their
+		// rows stay stored as the definition/read model and still receive
+		// bookkeeping through RecordFired.
+		mgr.SetEligible(desktopScheduleWakeupEligible(enabled))
+		if enabled {
+			log.Printf("[MaClawSrv] desktop-bot timers fire through commitment wakeups; general scheduler enabled (data: %s)", schPath)
+		} else {
+			log.Printf("[MaClawSrv] desktop-bot timers fire through commitment wakeups; other scheduled tasks stay idle until MACLAW_ENABLE_SCHEDULER=true (data: %s)", schPath)
+		}
+	} else if !enabled {
 		// Other rows stay stored and keep their next-run time. Turning the
 		// flag on later still fires the occurrence this clock did not take.
 		mgr.SetEligible(desktopBotScheduleEligible)

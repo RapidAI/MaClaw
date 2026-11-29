@@ -908,7 +908,7 @@ intake/router 开始读取 open commitments，但仍保留现有 fallback。记�
 剩余明确边界：
 
 1. **GUI projection 已接入第一层，但 GUI 仍不是权威**：Hub 的 active-runs 投影会读取 MaClawSrv `GET /api/v1/commitments?open=1`，把 commitment 状态、等待原因、下一步、阻塞和优先级叠加到运行中任务，并把没有 active run 的 waiting commitment 也放入任务列表；GUI 任务页只渲染该只读投影。GUI chat task/progress 仍保留为本地交互句柄，不定义任务生命周期。
-2. **GUI 控制命令已覆盖第一层，pause 已具备 durable 语义**：任务页可以取消 run 或无 active run 的 commitment，也可以通过 Hub 转发 pause/resume、回答 open question、手动调整 priority。Commitment pause 现在默认是显式用户暂停：进程存活时在同一个 run 的安全步骤边界无限期持有；`user_pause` 投影持久化。MaClawSrv 重启后 startup recovery 不再自动恢复这类 interrupted run，而是保持 paused；用户点击恢复时通过条件更新原子认领 resume transition，再从 restart checkpoint/ResumeBrief 继续。对已经没有 active run、只在等 external job 的 commitment，pause/resume 也已是控制面 durable 操作：pause 会保留原等待原因、推迟 wakeup 消费，longjob watcher 可以继续只读核对事实但不能发用户通知或启动 continuation；resume 会恢复原先的 `external_job` 等待并把 pending wakeup 拉回立即执行。纯 timer 也已接入第一层生命周期：desktop bot 的 recurring schedule 会投影成一个稳定的 schedule-series commitment，平时呈现 `waiting+timer`；每次到点执行复用同一个 commitment，成功 occurrence 完成后重新回到 `waiting+timer`，而不是把整个周期任务误标为 completed。对无 active run 的 timer commitment 执行 pause 会同时 pause scheduler row，resume 会恢复 scheduler row 并重新计算下一次触发，cancel 会关闭 commitment 并删除 scheduler row；若控制镜像失败，启动/触发后的 reconcile 以 commitment close/pause 为权威继续修正 scheduler。剩余边界是：timer 的业务时钟仍由现有 scheduler 系统拥有，commitment wakeup 只是控制/恢复投影，尚未把 scheduler 本身完全迁移进 commitment wakeups 表；底层低层 run pause API 的有界超时语义仍保留给登录/验证码等执行便利暂停。
+2. **GUI 控制命令已覆盖第一层，pause 已具备 durable 语义**：任务页可以取消 run 或无 active run 的 commitment，也可以通过 Hub 转发 pause/resume、回答 open question、手动调整 priority。Commitment pause 现在默认是显式用户暂停：进程存活时在同一个 run 的安全步骤边界无限期持有；`user_pause` 投影持久化。MaClawSrv 重启后 startup recovery 不再自动恢复这类 interrupted run，而是保持 paused；用户点击恢复时通过条件更新原子认领 resume transition，再从 restart checkpoint/ResumeBrief 继续。对已经没有 active run、只在等 external job 的 commitment，pause/resume 也已是控制面 durable 操作：pause 会保留原等待原因、推迟 wakeup 消费，longjob watcher 可以继续只读核对事实但不能发用户通知或启动 continuation；resume 会恢复原先的 `external_job` 等待并把 pending wakeup 拉回立即执行。纯 timer 也已接入第一层生命周期：desktop bot 的 recurring schedule 会投影成一个稳定的 schedule-series commitment，平时呈现 `waiting+timer`；每次到点执行复用同一个 commitment，成功 occurrence 完成后重新回到 `waiting+timer`，而不是把整个周期任务误标为 completed。对无 active run 的 timer commitment 执行 pause 会同时 pause scheduler row，resume 会恢复 scheduler row 并重新计算下一次触发，cancel 会关闭 commitment 并删除 scheduler row；若控制镜像失败，启动/触发后的 reconcile 以 commitment close/pause 为权威继续修正 scheduler。**timer 业务时钟已迁入 commitment wakeups（2026-11-29）**：desktop bot 的 recurring timer 不再由 scheduler Manager 的内存 firing loop 触发，而是每个 occurrence 一条 durable `schedule_timer` wakeup（fire_key 含 due 时间戳，`INSERT OR IGNORE` 绝不复活已 fired 行）；wakeup handler 校验 commitment 未关闭/未暂停、series 无重叠 run、due 仍是当前 spec 的合法槽位（编辑后的旧槽位自动作废）、不落后于 LastRunAt、未超过 5 分钟 lateness（reminder 语义：错过不补），然后用确定性 ClientMessageID（`sched-{taskID}-{dueUnix}`）异步准入 occurrence——崩溃后 reclaim 重放到同一个 run 而非双开。簿记（LastRunAt/RunCount/NextRunAt）经 `Manager.RecordFired` 写回 scheduler row，row 保留为 definition/read model；下一槽位在 fire 时续链，且 arm/edit/resume/startup/fire 全部经 `syncDesktopScheduleCommitmentTask` 幂等重规划，系列不会停摆。扫描精度从 1 分钟提升到 15 秒；`WakePendingCommitmentWakeups` 不再把 calendar timer 拉到现在（避免提前触发）；pause 期间的 timer wakeup 由 host 直接消费不 retry（resume 重规划未来槽位）。回退开关 `MACLAW_SCHED_WAKEUP_CLOCK=false`：wakeup 自消费、Manager 恢复 firing，双向兼容。一致性修补（2026-11-29 同轮）：schedule 列表/API 删除 timer 现在先关闭 series commitment 再删 row（关闭失败则删除失败可重试，不会有 orphan waiting+timer 投影）；`CommitmentProjection` 暴露 `next_wake_at`/`wake_reason`，hub/GUI 展示侧透传待后续轮次。剩余边界：occurrence 异步准入后 scheduler row 的 LastResult 不再逐轮更新（结果在 run/commitment 账本）；longjob watch rows 仍在 Manager 时钟（其 commitment 侧已有 external_job wakeup 镜像）；底层低层 run pause API 的有界超时语义仍保留给登录/验证码等执行便利暂停。
 3. **资源调度范围有限**：priority 当前影响屏幕资源等待队列和 commitment 展示排序；它不会抢占正在执行的 run，也不会跨机器迁移任务。
 4. **browser/computer facts 是封闭恢复事实，不是完整环境快照**：它们故意不保存 URL 细节、页面内容、窗口标题、cookie/token 或用户输入。没有足够事实时恢复必须标记为 unknown/rebuild-needed，而不是假装环境可恢复。
 5. **DOM/AX 优先策略属于 executor 内部实现**：commitment 层只消费其 facts/evidence/external refs，不把具体 DOM 结构纳入控制面。
@@ -967,6 +967,21 @@ execution_epoch（执行路径）
 6. desktopd 断线重连，任务不新建、不丢失。
 7. Hub 重启后 pending notifications 能补发。
 8. lease 未过期时第二个 worker 不能接管；过期接管后旧 worker 写入失败。
+
+#### 覆盖状态审计（2026-11-29）
+
+| # | 状态 | 现有覆盖 | 缺口 |
+| --- | --- | --- | --- |
+| 1 | ✅ 已覆盖 | `TestCommitmentCreateIsIdempotentAndDurable`（store 幂等）+ `TestPostMessageIdempotentReplayDoesNotConsumeRateLimitToken`（intake 幂等边界）+ `TestCommitmentRequirementSameContentIsIdempotentAcrossIntakeAndLiveMirror` | — |
+| 2 | ✅ 已覆盖（2026-11-29 补） | `TestRouteBotMessageParallelTasksSupplementLandsInCorrectCommitmentLineage`：三并行任务下补充路由到第一个任务且 commitment 落入正确 session lineage、exactly-1 不多建；另有 `TestRouteBotMessageByContent`/`UnsureAndTimeoutGoToMain`、`TestDesktopLongJobPromptCarriesCommitmentSupplement` | — |
+| 3 | ⚠️ 部分覆盖 | `TestRouteBotMessageUnsureAndTimeoutGoToMain`（unsure 落 main 而非静默新任务，语义相邻） | 缺"歧义'继续' → 澄清或不路由，而非静默开新 commitment"的直接注入测试 |
+| 4 | ⚠️ 机制性覆盖 | `TestResumeInterruptedRunOnce`（恢复恰好一次 + 用户通告）+ `TestResumeInterruptedRunBlocksOnUnknownDesktopSideEffect` + trajectory checkpoint 回灌 | 恢复语义是 trajectory 续跑而非 step-journal 重放——"已完成步骤不重复"依赖模型读 trajectory + uncertain_action 门，无 step 级幂等键。真 kill -9 端到端注入未做（需容器级编排） |
+| 5 | ✅ 已覆盖 | `TestResumeInterruptedRunBlocksOnUnknownDesktopSideEffect`（unknown 副作用阻塞恢复）+ `TestReviewedHostRepoMutatePushIsUnknownWhenTheRemoteCannotBeRead` 等 unknown 语义测试 | — |
+| 6 | ⚠️ 部分覆盖 | `TestCallerDisconnectLeavesTheLoggedInDesktopUp`、`TestDisconnectDuringContinuationKeepsTheHandoff` | desktopd 重连后 commitment 映射"不新建、不丢失"的直接注入未做；依赖 startup recovery（`RecoverCommitmentsAtStartup`）兜底 |
+| 7 | ✅ 已覆盖（store 层） | `TestCommitmentNotificationSurvivesStoreReopen`、`TestFileStoreRunLifecycleTransactionPersistsOutboxAcrossRestart`、`TestCommitmentNotificationOutboxCreatesMissingReceiptOnce` | Hub 侧重启补发属 hub 投递管线，outbox 持久化本身已验证 |
+| 8 | ✅ 已覆盖 | `TestCommitmentExecutionLeaseEpochAndTakeover`（lease/epoch/takeover）+ `TestCommitmentRecoveredFailureProjectionIsEpochFenced`、`TestDesktopStepWritesEpochFencedCheckpoint`（旧 epoch 写入失败）+ `TestMissedRequirementFromOldEpochDoesNotReopenRecoveredCompletion` | — |
+
+结论：5 项全覆盖（1/2/5/7/8），2 项机制性/部分覆盖（3/4），1 项（6）依赖间接兜底。优先补缺顺序：3（歧义继续的路由语义是产品决策，非测试补丁）→ 4（step 级幂等键是设计升级）→ 6。
 
 ### 22.2 产品指标
 
@@ -1049,4 +1064,6 @@ delete 不可逆但可恢复性因场景而异（回收站/git/备份）。定�
 3. measured-pool 接入 `verification_probe` 事件名
 4. MaClawSrv 开启 + 端到端测试
 5. 生产灰度观察首轮真实 probe 的拒绝率（白名单是否过紧）
+
+实施状态（2026-11-29）：1–4 已完成并部署（`20261129-verify-probe`）。loop 注入为 host opt-in（guiapp/tui 不实现接口不受影响）；probe 执行绕过模型侧 bot-container 策略直接走宿主 bash（白名单形态 + 对账 + exit code 阅卷三重约束不变），与模型侧 local-bash 开关解耦；`MACLAW_ENABLE_VERIFICATION_PROBES` 默认开。第 5 步待真实流量：截至部署时生产 commitments 表仍为零，需真实 desktop bot 使用后复查 service.db 的 probe 事件与 *_verified/_failed 事实落库。
 

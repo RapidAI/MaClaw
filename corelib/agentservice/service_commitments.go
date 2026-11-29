@@ -133,6 +133,7 @@ func (s *Service) finishCommitmentForRun(run *Run) {
 	defer s.runToolSuccess.Delete(run.ID)
 	defer s.runDownloadedFacts.Delete(run.ID)
 	defer s.runArtifactFacts.Delete(run.ID)
+	defer s.runProbeFacts.Delete(run.ID)
 	// Persist host-measured download facts into the run metadata before the
 	// terminal projection: cross-run fact aggregation reads prior runs from the
 	// store, so an in-memory-only fact would vanish for the reporting run of a
@@ -170,6 +171,39 @@ func (s *Service) finishCommitmentForRun(run *Run) {
 						if err := db.SaveRun(*run); err != nil {
 							log.Printf("[commitment] persist %s facts run=%s failed: %v", measured.kind, run.ID, err)
 						}
+					}
+				}
+			}
+		}
+	}
+	if value, ok := s.runProbeFacts.Load(run.ID); ok {
+		if entries, ok := value.(*[]VerificationFact); ok {
+			s.runDownloadedFactsMu.Lock()
+			snapshot := append([]VerificationFact(nil), (*entries)...)
+			s.runDownloadedFactsMu.Unlock()
+			if len(snapshot) > 0 {
+				facts := metadataVerificationFacts(run)
+				changed := false
+				for _, fact := range snapshot {
+					duplicate := false
+					for _, existing := range facts {
+						if existing.Kind == fact.Kind && existing.Summary == fact.Summary {
+							duplicate = true
+							break
+						}
+					}
+					if !duplicate {
+						facts = append(facts, fact)
+						changed = true
+					}
+				}
+				if changed {
+					if run.Metadata == nil {
+						run.Metadata = map[string]string{}
+					}
+					run.Metadata[VerificationFactsKey] = MarshalVerificationFacts(facts)
+					if err := db.SaveRun(*run); err != nil {
+						log.Printf("[commitment] persist verification probe facts run=%s failed: %v", run.ID, err)
 					}
 				}
 			}
@@ -271,7 +305,11 @@ func (s *Service) saveCommitmentTerminalCheckpoint(db *SQLiteStore, lease Worker
 // intentionally does not resume execution: expiring a lease only makes the
 // commitment recoverable. The recovery path must first reconcile side effects.
 func (s *Service) commitmentLeaseReconciler(db *SQLiteStore, stop <-chan struct{}) {
-	ticker := time.NewTicker(time.Minute)
+	// The wakeup scan doubles as the schedule_timer clock edge, so the tick
+	// must be well under the one-minute granularity of calendar specs. Lease
+	// expiry and notification scans are cheap SQL and benefit from the same
+	// responsiveness.
+	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	for {
 		select {
@@ -615,6 +653,39 @@ func (s *Service) ScheduleCommitmentExternalJobWakeup(ctx context.Context, runID
 	_, _ = db.ScheduleWakeup(ctx, c.ID, fireKey, "external_job", payload, wakeAt)
 }
 
+// EnsureCommitmentWakeup inserts a one-shot wakeup row unless a row with the
+// same fire key already exists. Calendar timer occurrences use this rather
+// than ScheduleWakeup: a crashed-and-healed replan must never reopen an
+// occurrence that already fired, and rescheduling is expressed with a new
+// fire key instead of a mutation.
+func (s *Service) EnsureCommitmentWakeup(ctx context.Context, commitmentID, fireKey, reason, payload string, wakeAt time.Time) bool {
+	db, ok := s.store.(*SQLiteStore)
+	if !ok || db == nil || strings.TrimSpace(commitmentID) == "" || strings.TrimSpace(fireKey) == "" {
+		return false
+	}
+	if wakeAt.IsZero() {
+		return false
+	}
+	_, inserted, err := db.EnsureWakeup(ctx, commitmentID, fireKey, reason, payload, wakeAt)
+	if err != nil {
+		log.Printf("[commitment] ensure wakeup commitment=%s reason=%s failed: %v", commitmentID, reason, err)
+		return false
+	}
+	return inserted
+}
+
+// HasPendingCommitmentWakeup reports whether the commitment already holds a
+// pending wakeup with the given reason. The schedule clock uses it during
+// startup reconciliation to heal a series whose next occurrence was never
+// planned.
+func (s *Service) HasPendingCommitmentWakeup(ctx context.Context, commitmentID, reason string) bool {
+	db, ok := s.store.(*SQLiteStore)
+	if !ok || db == nil {
+		return false
+	}
+	return db.HasPendingWakeupForCommitment(ctx, commitmentID, reason)
+}
+
 func commitmentRunEvidence(run *Run) string {
 	if run == nil || run.Metadata == nil {
 		return ""
@@ -644,6 +715,40 @@ func (s *Service) runSuccessfulToolSteps(runID string) int64 {
 		return 0
 	}
 	return atomic.LoadInt64(counter)
+}
+
+// inMemoryMeasuredVerificationFacts snapshots this process's host-measured
+// fact pools for one run. Download/artifact pools carry trusted success lines
+// and are projected here; probe entries were already graded into structured
+// positive/negative facts before entering their pool.
+func (s *Service) inMemoryMeasuredVerificationFacts(runID string) []VerificationFact {
+	if s == nil || strings.TrimSpace(runID) == "" {
+		return nil
+	}
+	out := make([]VerificationFact, 0, 4)
+	for _, measured := range []struct {
+		kind string
+		pool *sync.Map
+	}{{"download_verified", &s.runDownloadedFacts}, {"artifact_verified", &s.runArtifactFacts}} {
+		if lines, ok := measured.pool.Load(runID); ok {
+			if entries, ok := lines.(*[]string); ok {
+				s.runDownloadedFactsMu.Lock()
+				snapshot := append([]string(nil), (*entries)...)
+				s.runDownloadedFactsMu.Unlock()
+				for _, line := range snapshot {
+					out = append(out, VerificationFact{Kind: measured.kind, Source: "agent_runtime", Summary: line})
+				}
+			}
+		}
+	}
+	if value, ok := s.runProbeFacts.Load(runID); ok {
+		if entries, ok := value.(*[]VerificationFact); ok {
+			s.runDownloadedFactsMu.Lock()
+			out = append(out, (*entries)...)
+			s.runDownloadedFactsMu.Unlock()
+		}
+	}
+	return out
 }
 
 // measurementProjectionKind projects a strong host-measured outcome line
@@ -770,28 +875,16 @@ func (s *Service) assessRunVerificationEvidence(run *Run, c Commitment, external
 	input := assessCommitmentVerification(run, c, externalRequired)
 	structuredFacts := structuredVerificationFactsForRun(run)
 	if run != nil {
-		for _, measured := range []struct {
-			kind string
-			pool *sync.Map
-		}{{"download_verified", &s.runDownloadedFacts}, {"artifact_verified", &s.runArtifactFacts}} {
-			if lines, ok := measured.pool.Load(run.ID); ok {
-				if entries, ok := lines.(*[]string); ok {
-					s.runDownloadedFactsMu.Lock()
-					snapshot := append([]string(nil), (*entries)...)
-					s.runDownloadedFactsMu.Unlock()
-					for _, line := range snapshot {
-						duplicate := false
-						for _, existing := range structuredFacts {
-							if existing.Kind == measured.kind && existing.Summary == line {
-								duplicate = true
-								break
-							}
-						}
-						if !duplicate {
-							structuredFacts = append(structuredFacts, VerificationFact{Kind: measured.kind, Source: "agent_runtime", Summary: line})
-						}
-					}
+		for _, fact := range s.inMemoryMeasuredVerificationFacts(run.ID) {
+			duplicate := false
+			for _, existing := range structuredFacts {
+				if existing.Kind == fact.Kind && existing.Summary == fact.Summary {
+					duplicate = true
+					break
 				}
+			}
+			if !duplicate {
+				structuredFacts = append(structuredFacts, fact)
 			}
 		}
 	}
@@ -1251,7 +1344,11 @@ func (s *Service) deliverCommitmentNotification(db *SQLiteStore, n NotificationO
 // keep the previous retry behavior because consuming them would lose wakeups
 // for a host that was not fully initialized yet.
 func (s *Service) handleCommitmentWakeup(ctx context.Context, db *SQLiteStore, c Commitment, wakeup Wakeup) error {
-	if c.Status == CommitmentStatusWaiting && c.WaitReason == CommitmentWaitUserPause {
+	if c.Status == CommitmentStatusWaiting && c.WaitReason == CommitmentWaitUserPause && strings.TrimSpace(wakeup.Reason) != "schedule_timer" {
+		// Calendar timer wakeups are exempt from the indefinite user-pause
+		// deferral: a paused series must not retry-fire a missed slot every few
+		// minutes, and resume re-plans the next future slot instead. The host
+		// handler discards paused timer wakeups as consumed no-ops.
 		return errCommitmentUserPauseDeferred
 	}
 	switch strings.TrimSpace(wakeup.Reason) {
@@ -1858,6 +1955,8 @@ type CommitmentProjection struct {
 	ExecutionEpoch              int       `json:"execution_epoch"`
 	CheckpointVersion           int       `json:"checkpoint_version"`
 	UnverifiedReason            string    `json:"unverified_reason"`
+	NextWakeAt                  time.Time `json:"next_wake_at,omitempty"`
+	WakeReason                  string    `json:"wake_reason,omitempty"`
 	VerificationEvidenceClass   string    `json:"verification_evidence_class,omitempty"`
 	VerificationAcceptanceScope string    `json:"verification_acceptance_scope,omitempty"`
 	VerificationFacts           []string  `json:"verification_facts,omitempty"`
@@ -1874,6 +1973,7 @@ func commitmentProjection(c Commitment) CommitmentProjection {
 		Priority: c.Priority, ProgressSummary: c.ProgressSummary, NextAction: c.NextAction, OpenQuestion: c.OpenQuestion,
 		Blocker: c.Blocker, ActiveRunID: c.ActiveRunID, ExecutionEpoch: c.ExecutionEpoch, CheckpointVersion: c.CheckpointVersion,
 		UnverifiedReason: c.UnverifiedReason, CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt, CompletedAt: c.CompletedAt, ClosedAt: c.ClosedAt,
+		NextWakeAt: c.NextWakeAt, WakeReason: c.WakeReason,
 	}
 	var verification struct {
 		EvidenceClass   string   `json:"evidence_class"`

@@ -62,6 +62,10 @@ func syncDesktopScheduleCommitmentTask(svc *agentservice.Service, task scheduler
 	if _, err := svc.EnsureScheduleCommitment(ctx, scheduleCommitmentInputForTask(task)); err != nil {
 		log.Printf("[desktop-schedule] commitment projection task=%s failed: %v", task.ID, err)
 	}
+	// Every projection sync doubles as the wakeup clock's planning point:
+	// arm, edit, resume, startup reconcile and fire bookkeeping all reach
+	// this function, and the insert itself is idempotent per occurrence.
+	ensureDesktopScheduleWakeup(svc, task)
 }
 
 func syncDesktopScheduleCommitments(svc *agentservice.Service, mgr *scheduler.Manager) {

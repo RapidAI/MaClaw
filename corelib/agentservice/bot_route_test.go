@@ -146,3 +146,77 @@ func TestBotThreadsSurviveRestartAndStayWithOwner(t *testing.T) {
 		t.Fatalf("rows older than retention returned: %+v", got)
 	}
 }
+
+// Fault-injection §22.1 item 2: with three parallel task threads, a supplement
+// referring to the FIRST one must route to that thread — and the supplement's
+// commitment must land in that thread's session lineage, not in main or in a
+// sibling task.
+func TestRouteBotMessageParallelTasksSupplementLandsInCorrectCommitmentLineage(t *testing.T) {
+	svc, p, inst := setupCaptureAgentService(t, &captureExecutor{})
+	defer svc.Close()
+	ctx := context.Background()
+	var sessA *Session
+	for _, m := range []struct{ key, cmid, content string }{
+		{"bot_p#t-a", "pa1", "整理上周订单报表"},
+		{"bot_p#t-b", "pb1", "给供应商写催货邮件"},
+		{"bot_p#t-c", "pc1", "把桌面截图归档"},
+	} {
+		sess, _, _, err := svc.SendMessage(ctx, p, inst.ID, SendMessageInput{ClientSessionKey: m.key, ClientMessageID: m.cmid, Content: m.content})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m.key == "bot_p#t-a" {
+			sessA = sess
+		}
+	}
+	route, err := svc.RouteBotMessage(ctx, p, inst.ID, BotRouteInput{BotID: "bot_p", Content: "把报表金额改成两位小数"},
+		func(_ context.Context, _ string, user string) (string, error) {
+			for _, line := range strings.Split(user, "\n") {
+				if strings.Contains(line, "整理上周订单报表") {
+					return `{"task":` + line[:1] + `,"confidence":0.95,"reason":"supplement report"}`, nil
+				}
+			}
+			return `{"task":0,"confidence":0.9}`, nil
+		})
+	if err != nil || route.Session != "bot_p#t-a" || route.Via != "content" {
+		t.Fatalf("route = %+v %v", route, err)
+	}
+	// The supplement is posted to the routed session; its commitment must carry
+	// that session id, provably not the main lineage or a sibling task's.
+	if _, _, _, err := svc.SendMessage(ctx, p, inst.ID, SendMessageInput{ClientSessionKey: route.Session, ClientMessageID: "sup1", Content: "把报表金额改成两位小数"}); err != nil {
+		t.Fatal(err)
+	}
+	db, ok := svc.store.(*SQLiteStore)
+	if !ok {
+		t.Skip("commitments require sqlite store")
+	}
+	items, err := db.ListCommitments(ctx, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sup int
+	for _, c := range items {
+		if c.OriginalRequest == "把报表金额改成两位小数" {
+			sup++
+		}
+	}
+	if sup != 1 {
+		t.Fatalf("supplement commitments = %d, want exactly 1", sup)
+	}
+	if sessA == nil {
+		t.Fatal("task-a session missing")
+	}
+	matched := false
+	for _, c := range items {
+		if c.OriginalRequest == "把报表金额改成两位小数" {
+			if c.SessionID == sessA.ID {
+				matched = true
+			} else {
+				t.Fatalf("supplement landed in wrong lineage session=%s want %s: %+v", c.SessionID, sessA.ID, c)
+			}
+		}
+	}
+	if !matched {
+		t.Fatal("no supplement commitment in the correct lineage")
+	}
+}

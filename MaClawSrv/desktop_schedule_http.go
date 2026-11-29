@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -86,6 +88,22 @@ func deleteDesktopBotSchedule(mgr *scheduler.Manager, instanceID, botID, userID,
 	}
 	if !owned {
 		return errDesktopScheduleNotFound
+	}
+	// Close the series commitment before removing the clock row: the closed
+	// commitment is the terminal authority, so a row that survives a failed
+	// delete is removed by the next reconcile, while deleting first could
+	// strand a waiting+timer projection with no row left to reconcile it.
+	// Rows without a series commitment (long-job watches) hit not-found,
+	// which is the success case here.
+	if svc := desktopScheduleService; svc != nil {
+		if commitmentID := agentservice.ScheduleCommitmentID(taskID); commitmentID != "" {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			closeErr := svc.CloseScheduleCommitment(ctx, commitmentID, "schedule deleted")
+			cancel()
+			if closeErr != nil && !errors.Is(closeErr, agentservice.ErrCommitmentNotFound) {
+				return fmt.Errorf("close schedule commitment: %w", closeErr)
+			}
+		}
 	}
 	err := mgr.Delete(taskID)
 	if err != nil && strings.Contains(err.Error(), "cancellation requested") {
