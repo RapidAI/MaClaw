@@ -128,6 +128,13 @@ type windowsWebviewWindow struct {
 
 	// Modal window tracking
 	parentHWND w32.HWND // Parent window HWND when this window is a modal
+
+	// cornerReconcileStop stops the frameless-corner reconciler goroutine.
+	// cornerRegionSignature is the shape/state signature of the last applied
+	// corner clip; both reconciler and event-driven updates are main-thread
+	// only, so neither field needs locking beyond the stop channel close.
+	cornerReconcileStop   chan struct{}
+	cornerRegionSignature string
 }
 
 func (w *windowsWebviewWindow) setMenu(menu *Menu) {
@@ -662,7 +669,12 @@ func (w *windowsWebviewWindow) run() {
 			int(rcClient.Right-rcClient.Left),
 			int(rcClient.Bottom-rcClient.Top),
 			w32.SWP_FRAMECHANGED)
+		// Initial corner clip for the host window; the WebView2 descendant
+		// chain does not exist yet and is clipped on the first
+		// navigationCompleted / WM_SIZE instead.
+		w.updateFramelessCornerRegion()
 	}
+	w.startCornerRegionReconciler()
 
 	// Icon
 	if !options.Windows.DisableIcon {
@@ -979,6 +991,7 @@ func (w *windowsWebviewWindow) setRelativePosition(x int, y int) {
 }
 
 func (w *windowsWebviewWindow) destroy() {
+	w.stopCornerRegionReconciler()
 	w.requestCancellation.close()
 	// Re-enable parent window if this was a modal window
 	if w.parentHWND != 0 {
@@ -1523,6 +1536,16 @@ func (w *windowsWebviewWindow) setFrameless(b bool) {
 		0,
 		w32.SWP_NOMOVE|w32.SWP_NOSIZE|w32.SWP_NOZORDER|w32.SWP_FRAMECHANGED,
 	)
+	// Corner clipping follows the frameless state: a window that only becomes
+	// frameless now needs the reconciler started, while one regaining its
+	// native frame must drop the clip or the frame itself would be cut off.
+	if b {
+		w.startCornerRegionReconciler()
+		w.updateFramelessCornerRegion()
+	} else {
+		w.stopCornerRegionReconciler()
+		w.clearFramelessCornerRegion()
+	}
 }
 
 func newWindowImpl(parent *WebviewWindow) *windowsWebviewWindow {
@@ -2057,9 +2080,19 @@ func (w *windowsWebviewWindow) WndProc(msg uint32, wparam, lparam uintptr) uintp
 					_ = w.chromium.Hide()
 					_ = w.chromium.Show()
 				}
+				// Re-clip after the WebView2 widget chain has been resized, so
+				// descendant regions are computed against their new rectangles
+				// rather than the pre-resize ones. Signature-gated: when the
+				// chain has not actually settled to new rectangles yet, the
+				// synchronous application in this same WM_SIZE already covers
+				// it and the reconciler converges the rest.
+				w.reconcileFramelessCornerRegion()
 				w.parent.emit(events.Windows.WindowDidResize)
 			})
 		}
+		// Clip the host window itself immediately; the descendant chain is
+		// refreshed again after the WebView2 resize above.
+		w.updateFramelessCornerRegion()
 		return 0
 
 	case w32.WM_GETMINMAXINFO:
@@ -2927,6 +2960,13 @@ func (w *windowsWebviewWindow) navigationCompleted(
 
 	// EmitEvent DomReady ApplicationEvent
 	windowEvents <- &windowEvent{EventID: uint(events.Windows.WebViewNavigationCompleted), WindowID: w.parent.id}
+
+	// The WebView2 widget chain exists by the first navigation — and is
+	// recreated by process-failure recovery — so (re-)apply the frameless
+	// corner clip now that the descendant windows are present. The reconciled
+	// form no-ops when the signature is unchanged, so plain page reloads do
+	// not churn regions.
+	w.reconcileFramelessCornerRegion()
 
 	if w.webviewNavigationCompleted {
 		// NavigationCompleted is triggered for every Load. If an application uses reloads the Hide/Show will trigger

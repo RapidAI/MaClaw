@@ -99,6 +99,8 @@ function createHarness(options) {
   const modelsGate = opts.modelsGate ? new Promise(function (resolve) { releaseModels = resolve; }) : Promise.resolve();
   let releaseVision = function () {};
   const visionGate = opts.visionGate ? new Promise(function (resolve) { releaseVision = resolve; }) : Promise.resolve();
+  let releaseForceDelete = function () {};
+  const forceDeleteGate = opts.delayForceDelete ? new Promise(function (resolve) { releaseForceDelete = resolve; }) : Promise.resolve();
 
   function registerIds(html, parent) {
     const re = /id="([^"]+)"/g;
@@ -234,6 +236,14 @@ function createHarness(options) {
       if (opts.visionGate) return visionGate.then(function () { return opts.visionResult || settings; });
       return Promise.resolve(opts.visionResult || settings);
     }
+    const forceDelete = String(url || '').match(/^\/api\/admin\/bots\/([^/]+)\/force-delete$/);
+    if (forceDelete && request && request.method === 'POST') {
+      const id = decodeURIComponent(forceDelete[1]);
+      return forceDeleteGate.then(function () {
+        settings.bots = (settings.bots || []).filter(function (bot) { return bot && bot.id !== id; });
+        return { status: 'deleted', instance_removed: opts.forceInstanceRemoved === true };
+      });
+    }
     return Promise.reject(new Error('unexpected ' + url));
   }
 
@@ -276,6 +286,7 @@ function createHarness(options) {
     releaseSettings: function () { releaseSettings(); },
     releaseModels: function () { releaseModels(); },
     releaseVision: function () { releaseVision(); },
+    releaseForceDelete: function () { releaseForceDelete(); },
     open: function () { return context.AdminTabRegistry.getTab('bots').onOpen(); }
   };
 }
@@ -859,6 +870,89 @@ async function testBotOwnerUsesDirectoryName() {
   assertNotIncludes(harness.elements.botList._html, 'u_alice', 'does not keep the raw user id once the email is known');
   assertIncludes(harness.elements.botList._html, 'inst-1', 'keeps the instance id');
   assertNotIncludes(harness.elements['tab-bots']._html, 'botName', 'does not offer a create form');
+  assertNotIncludes(harness.elements.botList._html, 'data-bot-force-delete=', 'a bot without an id has no force-delete button');
+}
+
+async function testForceDeleteBotConfirmsThenRemovesTheRow() {
+  console.log('  Test: force delete asks, then removes that bot and its row');
+  const harness = createHarness({ delayForceDelete: true });
+  harness.settings.bots = [
+    { id: 'bot_busy', name: 'Busy', owner_user_id: 'u_alice', instance_id: 'inst_busy' },
+    { id: 'bot_keep', name: 'Keep', owner_user_id: 'u_alice', instance_id: 'inst_keep' },
+    { name: 'No id', owner_user_id: 'u_alice' }
+  ];
+  await harness.open();
+  await flush();
+  const badge = harness.elements.botListBadge;
+  assert(badge && badge.hidden === true, 'the read-only badge stays hidden');
+  assertIncludes(harness.elements.botListHint.textContent, '\u5f3a\u5236\u5220\u9664', 'the hint names force delete');
+  assertNotIncludes(harness.elements.botListHint.textContent, '\u8fd9\u91cc\u53ea\u67e5\u770b', 'the hint no longer says the list is view-only');
+  const html = harness.elements.botList._html;
+  assertIncludes(html, 'data-bot-force-delete="bot_busy"', 'the busy bot has a force-delete button');
+  assertIncludes(html, 'data-bot-force-delete="bot_keep"', 'the kept bot has a force-delete button');
+  assertNotIncludes(html, 'data-bot-force-delete=""', 'a bot without an id has no empty button');
+  assert(attrValues(html, 'data-bot-force-delete').length === 2, 'only bots with an id get a button');
+  assertIncludes(html, '\u64cd\u4f5c', 'the table header names the action column');
+
+  let confirms = 0;
+  let confirmMessage = '';
+  let confirmOptions = null;
+  let answer = false;
+  let releaseConfirm = function () {};
+  harness.context.AdminUI = {
+    confirmDialog: function (message, options) {
+      confirms += 1;
+      confirmMessage = message;
+      confirmOptions = options;
+      return new Promise(function (resolve) {
+        releaseConfirm = function () { resolve(answer); };
+      });
+    }
+  };
+  function clickForce(id) {
+    harness.elements.botList.listeners.click[0]({
+      target: {
+        getAttribute: function (name) { return name === 'data-bot-force-delete' ? id : null; },
+        parentElement: null
+      }
+    });
+  }
+
+  clickForce('bot_busy');
+  await flush();
+  assert(confirms === 1, 'the first click asks once');
+  assertIncludes(confirmMessage, 'Busy', 'the question names the bot');
+  assert(confirmOptions && confirmOptions.danger === true, 'the question is marked dangerous');
+  assert(confirmOptions && confirmOptions.title === '\u5f3a\u5236\u5220\u9664', 'the question title is force delete');
+  assertIncludes(harness.elements.botList._html, 'data-bot-force-delete="bot_busy" disabled', 'the asked row is disabled while the question is open');
+  assertIncludes(harness.elements.botList._html, 'data-bot-force-delete="bot_keep" disabled', 'every other force-delete button is disabled too');
+  clickForce('bot_busy');
+  clickForce('bot_keep');
+  await flush();
+  assert(confirms === 1, 'a second click while the question is open does not ask again');
+  releaseConfirm();
+  await flush();
+  assert(!harness.calls.some(function (call) { return String(call.path).indexOf('/force-delete') !== -1; }), 'cancel does not post');
+  assertIncludes(harness.elements.botList._html, 'data-bot-force-delete="bot_busy"', 'cancel leaves the button');
+  assertNotIncludes(harness.elements.botList._html, 'disabled', 'cancel enables every force-delete button');
+
+  clickForce('bot_busy');
+  await flush();
+  answer = true;
+  releaseConfirm();
+  await flush();
+  const posted = harness.calls.filter(function (call) { return call.path === '/api/admin/bots/bot_busy/force-delete'; });
+  assert(posted.length === 1 && posted[0].method === 'POST' && posted[0].body === '{}', 'confirm posts one force-delete');
+  assertIncludes(harness.elements.botList._html, 'data-bot-force-delete="bot_busy" disabled', 'the button stays disabled until the delete finishes');
+  assertIncludes(harness.elements.botList._html, 'data-bot-force-delete="bot_keep" disabled', 'the other row stays disabled until the delete finishes');
+  harness.releaseForceDelete();
+  await flush();
+  assert(!harness.settings.bots.some(function (bot) { return bot && bot.id === 'bot_busy'; }), 'the deleted bot leaves the stored list');
+  assertIncludes(harness.elements.botList._html, 'Keep', 'the other bot stays');
+  assertNotIncludes(harness.elements.botList._html, 'data-bot-force-delete="bot_busy"', 'the deleted button is gone');
+  assert(harness.toasts.some(function (toast) {
+    return toast.kind === 'info' && String(toast.msg).indexOf('\u8fdc\u7aef\u5b9e\u4f8b') !== -1;
+  }), 'a leftover instance is an info toast');
 }
 
 async function testLLMSettingsProvidersAreManagedAndRolesPickTheModel() {
@@ -1282,6 +1376,7 @@ Promise.resolve()
   .then(testDesktopQuotaColumnAndGrantLimit)
   .then(testDesktopCapSaveFailureRestoresTheOldNumber)
   .then(testBotOwnerUsesDirectoryName)
+  .then(testForceDeleteBotConfirmsThenRemovesTheRow)
   .then(testLLMSettingsProvidersAreManagedAndRolesPickTheModel)
   .then(testLLMRoleSettingsFollowForegroundAndPinSeparately)
   .then(testLLMModelFetchPopulatesThePicker)

@@ -6909,7 +6909,9 @@ func (c *sharedAgentLoopCallbacks) runSemanticToolsSearch(argsJSON string) strin
 	// The same rows with a new tail are not a duplicate only when the page is
 	// a catalog miss: the miss step after an unfiltered directory shares every
 	// row but ends with the skill-search step. Any other new tail (a changed
-	// "现在调用" line) is still the same lookup and closes.
+	// "现在调用" line) is still the same lookup and closes. A group floor
+	// name stays on the surface after it runs, so its row records the call;
+	// that status change is a new page and the load line is delivered.
 	missPage := strings.Contains(result, semanticToolsSearchNeedsMissNote)
 	allSeen := semanticToolsSearchLinesSeen(c.semanticToolsSearchShown, lines)
 	// A needs list is a petition, not a directory re-read. Row identity

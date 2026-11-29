@@ -24,6 +24,9 @@ func (s *Service) noteDesktopAttention(tenantID, userID, botID, reason string) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.botRuntimeClosedLocked(tenantID, userID, botID) {
+		return
+	}
 	if s.desktopAttention == nil {
 		s.desktopAttention = map[string]string{}
 	}

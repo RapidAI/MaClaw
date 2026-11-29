@@ -341,6 +341,10 @@ func (s *Service) claimDesktopTurnPref(tenantID, userID, botID, clientMessageID,
 	primaryID := s.primaryBotOf(tenantID, userID)
 	s.mu.Lock()
 	s.ensureDesktopHydrated(tenantID)
+	if s.botRuntimeClosedLocked(tenantID, userID, botID) {
+		s.mu.Unlock()
+		return noop, desktopClaim{}, ErrNotFound
+	}
 	if s.desktopAdmits == nil {
 		s.desktopAdmits = map[string]*desktopAdmitState{}
 	}
@@ -639,6 +643,10 @@ func (s *Service) followAdmittedDesktopRun(job admittedDesktopFollow) {
 	key := desktopAdmitKey(job.TenantID, job.UserID, job.BotID, job.RunID)
 	s.mu.Lock()
 	s.ensureDesktopHydrated(job.TenantID)
+	if s.botRuntimeClosedLocked(job.TenantID, job.UserID, job.BotID) {
+		s.mu.Unlock()
+		return
+	}
 	if s.desktopAdmits == nil {
 		s.desktopAdmits = map[string]*desktopAdmitState{}
 	}
@@ -708,6 +716,11 @@ func (s *Service) settleAdmittedDesktopRun(tenantID, userID, botID, runID string
 	}
 	key := desktopAdmitKey(tenantID, userID, botID, runID)
 	s.mu.Lock()
+	if s.botRuntimeClosedLocked(tenantID, userID, botID) {
+		s.mu.Unlock()
+		reply, err := settle()
+		return reply, true, err
+	}
 	if s.desktopAdmits == nil {
 		s.desktopAdmits = map[string]*desktopAdmitState{}
 	}
@@ -778,6 +791,12 @@ func (s *Service) watchAdmittedDesktopRun(job admittedDesktopFollow, state *desk
 		traceBotOnce(job.BotID, "run_poll", err, kv...)
 	}
 	for {
+		// Removal already dropped this bot's admits, ask, and run media.
+		// A watcher started before that must not open the desktop or write
+		// them back when the run later ends.
+		if s.botRuntimeClosed(job.TenantID, job.UserID, job.BotID) {
+			return
+		}
 		polls++
 		view, err := s.readAdmittedDesktopRun(job, path)
 		if err != nil || !desktopRunTerminal(view.Status) {
@@ -805,6 +824,9 @@ func (s *Service) watchAdmittedDesktopRun(job admittedDesktopFollow, state *desk
 			}
 			time.Sleep(admitPollBackoff(s.admitPollWait(), time.Since(started)))
 			continue
+		}
+		if s.botRuntimeClosed(job.TenantID, job.UserID, job.BotID) {
+			return
 		}
 		if !view.DesktopReady {
 			if firstTerminal.IsZero() {
@@ -1562,6 +1584,9 @@ func (s *Service) noteDesktopAskOwner(tenantID, userID, botID, session string, r
 	key := desktopAdmitKey(tenantID, userID, botID, "")
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.botRuntimeClosedLocked(tenantID, userID, botID) {
+		return
+	}
 	if s.desktopAskSession == nil {
 		s.desktopAskSession = map[string]desktopAskOwner{}
 	}

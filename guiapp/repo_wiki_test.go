@@ -400,6 +400,87 @@ func TestRepoWikiRevisionIncreasesOnEachCommit(t *testing.T) {
 	}
 }
 
+func TestRepoWikiEnableRollsBackADirectoryItCreated(t *testing.T) {
+	root := t.TempDir()
+	app := &App{}
+	ws := &repoWikiWorkspace{kind: "local", root: root}
+	previous := repoWikiWritePlaceholder
+	repoWikiWritePlaceholder = func(ws *repoWikiWorkspace, page RepoWikiPage) error {
+		return fmt.Errorf("disk full")
+	}
+	t.Cleanup(func() { repoWikiWritePlaceholder = previous })
+
+	status, startGeneration, err := app.prepareRepoWikiEnable(root, ws)
+	if err == nil || !strings.Contains(err.Error(), "disk full") || startGeneration || status.Enabled {
+		t.Fatalf("status=%+v start=%v err=%v", status, startGeneration, err)
+	}
+	if _, statErr := os.Stat(filepath.Join(root, repoWikiDir)); !os.IsNotExist(statErr) {
+		t.Fatalf("created directory remained: %v", statErr)
+	}
+	if got := app.repoWikiRevision(root); got != 0 {
+		t.Fatalf("revision=%d", got)
+	}
+}
+
+func TestRepoWikiEnableKeepsAnExistingDirectoryWhenAPlaceholderCannotBeWritten(t *testing.T) {
+	root := t.TempDir()
+	wiki := filepath.Join(root, repoWikiDir)
+	if err := os.Mkdir(wiki, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	kept := filepath.Join(wiki, "modules.md")
+	if err := os.WriteFile(kept, []byte("# kept\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	app := &App{}
+	ws := &repoWikiWorkspace{kind: "local", root: root}
+	previous := repoWikiWritePlaceholder
+	repoWikiWritePlaceholder = func(ws *repoWikiWorkspace, page RepoWikiPage) error {
+		return fmt.Errorf("disk full")
+	}
+	t.Cleanup(func() { repoWikiWritePlaceholder = previous })
+
+	status, startGeneration, err := app.prepareRepoWikiEnable(root, ws)
+	if err != nil || startGeneration {
+		t.Fatalf("status=%+v start=%v err=%v", status, startGeneration, err)
+	}
+	if !status.Enabled || status.Error != "disk full" || status.Revision == 0 {
+		t.Fatalf("status=%+v", status)
+	}
+	data, err := os.ReadFile(kept)
+	if err != nil || string(data) != "# kept\n" {
+		t.Fatalf("existing page=%q err=%v", data, err)
+	}
+	if _, statErr := os.Stat(wiki); statErr != nil {
+		t.Fatal(statErr)
+	}
+}
+
+func TestRepoWikiEnableWritesMissingPlaceholdersWithoutStartingGeneration(t *testing.T) {
+	root := t.TempDir()
+	app := &App{}
+	ws := &repoWikiWorkspace{kind: "local", root: root}
+	status, startGeneration, err := app.prepareRepoWikiEnable(root, ws)
+	if err != nil || !startGeneration || !status.Enabled || status.Error != "" || status.Revision != 1 || len(status.Pages) != len(repoWikiRequiredPages) {
+		t.Fatalf("status=%+v start=%v err=%v", status, startGeneration, err)
+	}
+	if app.repoWikiRunActive(normalizeProjectSessionPath(root)) {
+		t.Fatal("preparing the directory started generation")
+	}
+	index := filepath.Join(root, repoWikiDir, "index.md")
+	if err := os.WriteFile(index, []byte("# custom\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	again, startGeneration, err := app.prepareRepoWikiEnable(root, ws)
+	if err != nil || !startGeneration || again.Revision != 2 {
+		t.Fatalf("again=%+v start=%v err=%v", again, startGeneration, err)
+	}
+	data, err := os.ReadFile(index)
+	if err != nil || string(data) != "# custom\n" {
+		t.Fatalf("existing page=%q err=%v", data, err)
+	}
+}
+
 func TestRepoWikiPlaceholderPagesAreNavigable(t *testing.T) {
 	pages := repoWikiPlaceholderPages()
 	if len(pages) != len(repoWikiRequiredPages) {

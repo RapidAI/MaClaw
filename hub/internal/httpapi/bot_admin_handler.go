@@ -519,6 +519,39 @@ func optionalLimitPatch(raw []byte, field string) (*int, error) {
 	return &n, nil
 }
 
+// ForceDeleteBotAdminHandler POST /api/admin/bots/{id}/force-delete
+// removes the bot and its hub-side data even when MaClawSrv cannot delete
+// the instance. instance_removed is false in that case.
+func ForceDeleteBotAdminHandler(svc *botmgmt.Service, audit store.AdminAuditRepository) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if svc == nil {
+			writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "bot settings store is unavailable")
+			return
+		}
+		id := strings.TrimSpace(r.PathValue("id"))
+		if id == "" {
+			writeError(w, http.StatusBadRequest, "INVALID_BOT_SETTINGS", "bot id is required")
+			return
+		}
+		result, err := svc.ForceDeleteBot(r.Context(), botTenantID(r), id)
+		if err != nil {
+			writeBotError(w, err)
+			return
+		}
+		writeAdminAuditLog(r.Context(), audit, adminAuditUserID(r), "bot.force_delete", map[string]any{
+			"bot_id":           id,
+			"instance_removed": result.InstanceRemoved,
+		})
+		if botFiles != nil {
+			botFiles.DeleteByBot(botTenantID(r), id)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":           "deleted",
+			"instance_removed": result.InstanceRemoved,
+		})
+	}
+}
+
 // DeleteBotGrantAdminHandler DELETE /api/admin/bots/grants/{id}
 func DeleteBotGrantAdminHandler(svc *botmgmt.Service, audit store.AdminAuditRepository) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {

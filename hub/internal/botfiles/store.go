@@ -452,6 +452,27 @@ func (s *Store) usedLocked() int64 {
 	return n
 }
 
+// DeleteByBot removes finished and abandoned files for one bot. An upload
+// that is still receiving bytes is left for Sweep once it goes stale.
+func (s *Store) DeleteByBot(tenant, botID string) {
+	if s == nil {
+		return
+	}
+	tenant = strings.TrimSpace(tenant)
+	botID = strings.TrimSpace(botID)
+	if tenant == "" || botID == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, m := range s.list() {
+		if m.Tenant != tenant || m.BotID != botID || s.writing[m.ID] {
+			continue
+		}
+		_ = os.RemoveAll(s.dirOf(m.ID))
+	}
+}
+
 // Sweep removes expired files and stale unfinished uploads.
 func (s *Store) Sweep() int {
 	s.mu.Lock()

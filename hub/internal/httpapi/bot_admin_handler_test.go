@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/RapidAI/CodeClaw/hub/internal/auth"
+	"github.com/RapidAI/CodeClaw/hub/internal/botfiles"
 	"github.com/RapidAI/CodeClaw/hub/internal/botmgmt"
 	"github.com/RapidAI/CodeClaw/hub/internal/store"
 	"github.com/RapidAI/CodeClaw/hub/internal/upstream"
@@ -412,5 +413,62 @@ func TestBotSrvLinkHandlersNeverEchoTheSecret(t *testing.T) {
 	}
 	if links := svc.SrvLinks(context.Background(), "tenant-a"); len(links) != 0 {
 		t.Fatalf("links after delete=%v", links)
+	}
+}
+
+func TestForceDeleteBotAdminRemovesTheRowAndAudits(t *testing.T) {
+	mem := &botSettingsMem{}
+	mem.value = `{"bots":[{"id":"bot_busy","name":"Busy","owner_user_id":"alice","instance_id":"inst_busy"},{"id":"bot_keep","name":"Keep","owner_user_id":"alice","instance_id":"inst_keep"}]}`
+	svc := botmgmt.NewService(mem)
+	audit := &botAuditMem{}
+	files := &botfiles.Store{Dir: t.TempDir()}
+	gone, _, err := files.Create("tenant-a", "alice", "bot_busy", "Busy", "note.txt", "text/plain", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keep, _, err := files.Create("tenant-a", "alice", "bot_keep", "Keep", "stay.txt", "text/plain", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev := botFiles
+	botFiles = files
+	t.Cleanup(func() { botFiles = prev })
+
+	admin := func(id string) *http.Request {
+		req := httptest.NewRequest(http.MethodPost, "/api/admin/bots/force-delete", strings.NewReader(`{}`))
+		req.SetPathValue("id", id)
+		return req.WithContext(context.WithValue(req.Context(), adminUserContextKey, &store.AdminUser{ID: "admin-1", Scope: "tenant", TenantID: "tenant-a"}))
+	}
+	handler := ForceDeleteBotAdminHandler(svc, audit)
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, admin(" "))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "INVALID_BOT_SETTINGS") {
+		t.Fatalf("empty id status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, admin("missing"))
+	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "BOT_NOT_FOUND") {
+		t.Fatalf("missing status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, admin("bot_busy"))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"deleted"`) || !strings.Contains(rec.Body.String(), `"instance_removed":false`) {
+		t.Fatalf("delete status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(mem.value, "bot_busy") || !strings.Contains(mem.value, "bot_keep") {
+		t.Fatalf("stored record = %s", mem.value)
+	}
+	if len(audit.logs) != 1 || audit.logs[0].Action != "bot.force_delete" || audit.logs[0].AdminUserID != "admin-1" {
+		t.Fatalf("audit = %+v", audit.logs)
+	}
+	if !strings.Contains(audit.logs[0].PayloadJSON, `"bot_id":"bot_busy"`) || !strings.Contains(audit.logs[0].PayloadJSON, `"instance_removed":false`) {
+		t.Fatalf("audit payload = %s", audit.logs[0].PayloadJSON)
+	}
+	if _, err := files.Get("tenant-a", "alice", gone.ID); err == nil {
+		t.Fatal("the deleted bot's file is still stored")
+	}
+	if _, err := files.Get("tenant-a", "alice", keep.ID); err != nil {
+		t.Fatalf("the other bot's file: %v", err)
 	}
 }

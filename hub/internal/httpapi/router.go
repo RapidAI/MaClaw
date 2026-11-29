@@ -430,6 +430,7 @@ func NewRouter(
 	mux.HandleFunc("POST /api/admin/bots/grants", requireTenantAdmin(PostBotGrantAdminHandler(botSvc, adminAudit)))
 	mux.HandleFunc("PATCH /api/admin/bots/grants/{id}", requireTenantAdmin(PatchBotGrantAdminHandler(botSvc, adminAudit)))
 	mux.HandleFunc("PUT /api/admin/bots/{id}/desktop-mode", requireTenantAdmin(PutBotDesktopModeAdminHandler(botSvc)))
+	mux.HandleFunc("POST /api/admin/bots/{id}/force-delete", requireTenantAdmin(ForceDeleteBotAdminHandler(botSvc, adminAudit)))
 	mux.HandleFunc("DELETE /api/admin/bots/grants/{id}", requireTenantAdmin(DeleteBotGrantAdminHandler(botSvc, adminAudit)))
 	var desktopDirectory desktoppool.Directory
 	if platformUsers != nil && securitySvc != nil {

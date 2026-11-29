@@ -183,6 +183,47 @@ describe('useRepoWiki', () => {
         expect(adoptFile.mock.calls[0][0].filePath).toBe('.repowiki/architecture.md');
     });
 
+    it('reads the directory again when enabling is rejected', async () => {
+        api.GetRepoWiki
+            .mockResolvedValueOnce(status(false))
+            .mockResolvedValueOnce(status(false))
+            .mockResolvedValueOnce({ ...status(true), revision: 4, error: 'placeholder failed' });
+        api.SetRepoWikiEnabled.mockRejectedValue(new Error('write failed'));
+        const { result } = renderHook(() => useRepoWiki({
+            projectPath: '/repo',
+            available: true,
+            activeFilePath: '',
+            adoptFile: vi.fn(),
+            onOpened: vi.fn(),
+        }));
+        await waitFor(() => expect(api.GetRepoWiki).toHaveBeenCalledTimes(1));
+        await act(async () => { result.current.open(); });
+        await waitFor(() => expect(result.current.settingsOpen).toBe(true));
+
+        await act(async () => { result.current.setEnabled(true); });
+        await waitFor(() => expect(result.current.status.error).toBe('placeholder failed'));
+        expect(result.current.status.enabled).toBe(true);
+        expect(result.current.settingsOpen).toBe(true);
+        expect(api.GetRepoWikiPage).not.toHaveBeenCalled();
+    });
+
+    it('keeps Repo Wiki off when enabling is rejected and the directory is absent', async () => {
+        api.GetRepoWiki.mockResolvedValue(status(false));
+        api.SetRepoWikiEnabled.mockRejectedValue(new Error('disk full'));
+        const { result } = renderHook(() => useRepoWiki({
+            projectPath: '/repo',
+            available: true,
+            activeFilePath: '',
+            adoptFile: vi.fn(),
+            onOpened: vi.fn(),
+        }));
+        await waitFor(() => expect(result.current.status.enabled).toBe(false));
+        await act(async () => { result.current.setEnabled(true); });
+        await waitFor(() => expect(result.current.status.error).toBe('disk full'));
+        expect(result.current.status.enabled).toBe(false);
+        expect(api.GetRepoWikiPage).not.toHaveBeenCalled();
+    });
+
     it('does not let an older status response overwrite an enable result', async () => {
         let resolveStatus!: (value: ReturnType<typeof status>) => void;
         api.GetRepoWiki.mockReturnValue(new Promise((resolve) => { resolveStatus = resolve; }));

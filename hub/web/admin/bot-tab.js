@@ -25,7 +25,7 @@
       srvTokenForbidden: '凭证无权执行该操作（HTTP 403），请检查管理密钥是否正确',
       srvNotFound: '\u627e\u4e0d\u5230\u5b9e\u4f8b\u6216\u63a5\u53e3\uff08HTTP 404\uff09\uff0c\u8bf7\u68c0\u67e5\u5730\u5740\u662f\u5426\u6b63\u786e\u8f6c\u53d1 /api',
       bots: '\u7528\u6237\u521b\u5efa\u7684 Bot',
-      botsHint: '\u5728 MaClaw \u5ba2\u6237\u7aef\u7684 Bot \u7ba1\u7406\u91cc\u521b\u5efa\uff0c\u8fd9\u91cc\u53ea\u67e5\u770b\u3002',
+      botsHint: '\u5728 MaClaw \u5ba2\u6237\u7aef\u7684 Bot \u7ba1\u7406\u91cc\u521b\u5efa\u3002\u5f3a\u5236\u5220\u9664\u4f1a\u540c\u65f6\u6e05\u6389\u8fd9\u4e2a Bot \u7684\u5b9e\u4f8b\u548c\u5173\u8054\u6570\u636e\u3002',
       empty: '\u8fd8\u6ca1\u6709 Bot\u3002\u7528\u6237\u5728 MaClaw \u5ba2\u6237\u7aef\u7684 Bot \u7ba1\u7406\u91cc\u521b\u5efa\u3002',
       needUrl: '\u8bf7\u586b\u5199 MaClawSrv \u5730\u5740',
       badUrl: 'MaClawSrv \u5730\u5740\u9700\u8981\u4ee5 http:// \u6216 https:// \u5f00\u5934',
@@ -92,6 +92,11 @@
       desktopDefaultHint: '\u5f00\u901a\u8303\u56f4\u5404\u5c42\u90fd\u6ca1\u586b\u9650\u989d\u65f6\u7528\u5b83\u515c\u5e95\uff1b\u7559\u7a7a\u8868\u793a\u4e0d\u9650',
       desktopDefaultOf: '\u9ed8\u8ba4 {n}',
       readOnly: '\u53ea\u8bfb',
+      actions: '\u64cd\u4f5c',
+      forceDelete: '\u5f3a\u5236\u5220\u9664',
+      forceDeleteConfirm: '\u5c06\u5f3a\u5236\u5220\u9664\u300c{name}\u300d\u53ca\u5176\u5173\u8054\u6570\u636e\uff0c\u5305\u62ec MaClawSrv \u5b9e\u4f8b\u3001\u5bf9\u8bdd\u8bb0\u5f55\u3001\u89d2\u8272\u8bbe\u5b9a\u3001\u7fa4\u804a\u6210\u5458\u3001\u5b9a\u65f6\u4efb\u52a1\u548c\u684c\u9762\u6570\u636e\u3002\u6b64\u64cd\u4f5c\u4e0d\u80fd\u6062\u590d\u3002',
+      forceDeleteDone: '\u5df2\u5f3a\u5236\u5220\u9664\u8fd9\u4e2a Bot \u53ca\u5176\u5173\u8054\u6570\u636e\u3002',
+      forceDeleteInstanceLeft: 'Bot \u5df2\u4ece Hub \u5220\u9664\u3002\u8fdc\u7aef\u5b9e\u4f8b\u6ca1\u80fd\u5220\u6389\uff0c\u8bf7\u5230 MaClawSrv \u6838\u5bf9\u662f\u5426\u8fd8\u5728\u3002',
       remove: '\u5220\u9664',
       failed: '\u64cd\u4f5c\u5931\u8d25',
       llmTitle: 'LLM \u8bbe\u7f6e',
@@ -179,7 +184,7 @@
       srvTokenForbidden: 'The credential lacks permission (HTTP 403); check the admin secret',
       srvNotFound: 'Instance or endpoint not found (HTTP 404); check that the URL forwards /api',
       bots: 'Bots created by users',
-      botsHint: 'Created in the MaClaw app. This page only lists them.',
+      botsHint: 'Created in the MaClaw app. Force delete also removes this bot\'s instance and associated data.',
       empty: 'No bots yet. Users create them in the MaClaw app.',
       needUrl: 'Enter the MaClawSrv URL',
       badUrl: 'The MaClawSrv URL must start with http:// or https://',
@@ -246,6 +251,11 @@
       desktopDefaultHint: 'The fallback when every grant level is blank; leave empty for no limit',
       desktopDefaultOf: 'Default {n}',
       readOnly: 'Read-only',
+      actions: 'Actions',
+      forceDelete: 'Force delete',
+      forceDeleteConfirm: 'Force delete "{name}" and its associated data, including the MaClawSrv instance, chat history, style, room membership, schedules, and desktop data. This cannot be undone.',
+      forceDeleteDone: 'This bot and its associated data were force-deleted.',
+      forceDeleteInstanceLeft: 'The bot was removed from Hub. The remote instance could not be deleted. Check MaClawSrv to see whether it is still there.',
       remove: 'Delete',
       failed: 'Request failed',
       llmTitle: 'LLM settings',
@@ -427,7 +437,8 @@
     }
     setLabel('botListTitle', t.bots);
     setLabel('botListHint', t.botsHint);
-    setLabel('botListBadge', t.readOnly);
+    var listBadge = byID('botListBadge');
+    if (listBadge) listBadge.hidden = true;
     if (panel._botView) render(panel._botView);
   }
 
@@ -572,7 +583,9 @@
       + '#tab-bots .bot-org-add{height:28px;min-height:28px;padding:0 10px;font-size:12px;box-shadow:none}'
       /* Bot list table. */
       + '#tab-bots .bot-table{display:grid;gap:6px}'
-      + '#tab-bots .bot-tr{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(0,1.2fr) minmax(0,.8fr) minmax(0,1.1fr) minmax(0,1fr);gap:10px;align-items:center;padding:9px 11px;border:1px solid #e4e9f2;border-radius:9px;background:#fff}'
+      + '#tab-bots .bot-tr{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(0,1.2fr) minmax(0,.8fr) minmax(0,1.1fr) minmax(0,1fr) auto;gap:10px;align-items:center;padding:9px 11px;border:1px solid #e4e9f2;border-radius:9px;background:#fff}'
+      + '#tab-bots .bot-td-action{display:flex;justify-content:flex-end;overflow:visible}'
+      + '#tab-bots .bot-td-action .btn-danger{height:28px;min-height:28px;padding:0 10px;font-size:12px;white-space:nowrap}'
       + '#tab-bots .bot-th{padding:0 11px;border:0;background:transparent;box-shadow:none;color:#64748b;font-size:10px;font-weight:800;letter-spacing:.06em;text-transform:uppercase}'
       + '#tab-bots .bot-td{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:#475569}'
       + '#tab-bots .bot-td strong{display:block;font-size:13px;font-weight:650;color:#172033;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
@@ -633,7 +646,7 @@
       + '#tab-bots .bot-form-3{grid-template-columns:repeat(3,minmax(0,1fr))}'
       + '@media (max-width:1080px){#tab-bots .bot-llm-roles-head,#tab-bots .bot-llm-role{grid-template-columns:minmax(6em,.7fr) minmax(0,1fr) minmax(0,1.3fr)}#tab-bots .bot-llm-roles-head span:last-child{display:none}#tab-bots .bot-llm-role .bot-llm-role-blank{display:none}#tab-bots .bot-llm-role .bot-llm-role-vision{grid-column:1/-1;grid-row:2;justify-content:flex-start}}'
       + '@media (max-width:860px){#tab-bots .bot-stats{grid-template-columns:repeat(2,minmax(0,1fr))}#tab-bots .bot-form-3{grid-template-columns:1fr}#tab-bots .bot-form,#tab-bots .bot-split,#tab-bots .bot-llm-grid,.bot-modal .bot-llm-grid,#tab-bots .bot-llm-role{grid-template-columns:1fr}#tab-bots .bot-fields{grid-template-columns:1fr 1fr}#tab-bots .bot-llm-roles-head{display:none}#tab-bots .bot-llm-role .bot-llm-role-name{grid-column:1/-1}#tab-bots .bot-llm-role .bot-llm-role-vision{grid-column:1/-1;grid-row:auto;justify-content:flex-start}#tab-bots .bot-llm-row{grid-template-columns:auto minmax(0,1fr) auto}#tab-bots .bot-llm-tags{grid-column:2;grid-row:2;margin-left:0;flex-wrap:wrap}}'
-      + '@media (max-width:760px){#tab-bots .bot-tr{grid-template-columns:1fr;gap:6px}#tab-bots .bot-th{display:none}#tab-bots .bot-td{white-space:normal;overflow:visible}#tab-bots .bot-td-main{padding-bottom:6px;border-bottom:1px solid #eef2f7}#tab-bots .bot-td-labelled{display:grid;grid-template-columns:92px minmax(0,1fr);gap:10px;align-items:baseline}#tab-bots .bot-td-labelled::before{content:attr(data-label);font-size:10px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:#64748b;overflow:visible;text-overflow:clip}#tab-bots .bot-fields{grid-template-columns:1fr}#tab-bots .bot-node-row{grid-template-columns:auto minmax(0,1fr)}#tab-bots .bot-node-row>.bot-actions{grid-column:2;justify-content:flex-start}#tab-bots .bot-node-enroll{grid-template-columns:1fr}#tab-bots .bot-node-enroll button{justify-self:start}}'
+      + '@media (max-width:760px){#tab-bots .bot-tr{grid-template-columns:1fr;gap:6px}#tab-bots .bot-th{display:none}#tab-bots .bot-td{white-space:normal;overflow:visible}#tab-bots .bot-td-main{padding-bottom:6px;border-bottom:1px solid #eef2f7}#tab-bots .bot-td-labelled{display:grid;grid-template-columns:92px minmax(0,1fr);gap:10px;align-items:baseline}#tab-bots .bot-td-labelled::before{content:attr(data-label);font-size:10px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:#64748b;overflow:visible;text-overflow:clip}#tab-bots .bot-td-action{justify-content:flex-start}#tab-bots .bot-fields{grid-template-columns:1fr}#tab-bots .bot-node-row{grid-template-columns:auto minmax(0,1fr)}#tab-bots .bot-node-row>.bot-actions{grid-column:2;justify-content:flex-start}#tab-bots .bot-node-enroll{grid-template-columns:1fr}#tab-bots .bot-node-enroll button{justify-self:start}}'
       + '</style>'
       + '<div class="bot-page">'
       + '<div class="bot-stats">'
@@ -747,6 +760,7 @@
       onOrgFilter();
     });
     byID('botOrgTree').addEventListener('click', onOrgClick);
+    byID('botList').addEventListener('click', onBotListClick);
     byID('botOrgTree').addEventListener('change', function (event) { saveGrantLimit(event && event.target); });
     if (typeof global.mountBotDesktop === 'function') global.mountBotDesktop();
     applyBotI18n();
@@ -1734,7 +1748,8 @@
       + '<span>' + escapeHtml(t.owner) + '</span>'
       + '<span>' + escapeHtml(t.desktopColumn) + '</span>'
       + '<span>' + escapeHtml(t.instance) + '</span>'
-      + '<span>' + escapeHtml(t.created) + '</span></div>'
+      + '<span>' + escapeHtml(t.created) + '</span>'
+      + '<span>' + escapeHtml(t.actions) + '</span></div>'
       + bots.map(function (bot) {
         return '<div class="bot-tr">'
           + '<div class="bot-td bot-td-main"><strong>' + escapeHtml(bot.name) + '</strong>'
@@ -1743,8 +1758,74 @@
           + labelled(t.desktopColumn, desktopModeLabel(bot))
           + labelled(t.instance, bot.instance_id || '')
           + labelled(t.created, shortTime(bot.created_at))
+          + botForceDeleteCell(bot)
           + '</div>';
       }).join('');
+  }
+
+  function botForceDeleteCell(bot) {
+    var id = String(bot && bot.id || '').trim();
+    if (!id) return '<div class="bot-td bot-td-action"></div>';
+    var panel = byID('tab-bots');
+    // One delete at a time. Every button shows that, so a click on another
+    // row is not a silent no-op while the first confirm or request is open.
+    var busy = !!(panel && panel._botForceDelete);
+    return '<div class="bot-td bot-td-action"><button type="button" class="btn-danger" data-bot-force-delete="'
+      + escapeHtml(id) + '"' + (busy ? ' disabled' : '') + '>' + escapeHtml(text().forceDelete) + '</button></div>';
+  }
+
+  function onBotListClick(event) {
+    var node = event && event.target;
+    var id = '';
+    while (node && node.getAttribute) {
+      id = node.getAttribute('data-bot-force-delete') || '';
+      if (id) break;
+      node = node.parentElement;
+    }
+    if (id) forceDeleteBot(id);
+  }
+
+  function forceDeleteBot(id) {
+    id = String(id || '').trim();
+    var panel = byID('tab-bots');
+    if (!id || (panel && panel._botForceDelete)) return Promise.resolve();
+    var view = panel && panel._botView;
+    var bots = view && Array.isArray(view.bots) ? view.bots : [];
+    var name = id;
+    for (var i = 0; i < bots.length; i += 1) {
+      if (bots[i] && bots[i].id === id && bots[i].name) {
+        name = bots[i].name;
+        break;
+      }
+    }
+    var t = text();
+    var ui = global.AdminUI;
+    var ask = ui && typeof ui.confirmDialog === 'function'
+      ? ui.confirmDialog
+      : function () { return Promise.resolve(false); };
+    if (panel) panel._botForceDelete = id;
+    renderBots(view);
+    return Promise.resolve(ask(String(t.forceDeleteConfirm || '').replace('{name}', name), {
+      title: t.forceDelete,
+      confirmText: t.forceDelete,
+      cancelText: t.llmCancel,
+      danger: true
+    })).then(function (ok) {
+      if (!ok) return;
+      return api('/api/admin/bots/' + encodeURIComponent(id) + '/force-delete', { method: 'POST', body: '{}' }).then(function (res) {
+        var left = res && res.instance_removed === false;
+        return load().then(function () {
+          showToast(left ? t.forceDeleteInstanceLeft : t.forceDeleteDone, left ? 'info' : 'success');
+        });
+      }).catch(function (err) {
+        showToast(messageOf(err), 'error');
+      });
+    }).catch(function (err) {
+      showToast(messageOf(err), 'error');
+    }).then(function () {
+      if (panel && panel._botForceDelete === id) panel._botForceDelete = '';
+      if (panel && panel._botView) renderBots(panel._botView);
+    });
   }
 
   function desktopModeLabel(bot) {

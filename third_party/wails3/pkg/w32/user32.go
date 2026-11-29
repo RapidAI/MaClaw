@@ -1609,3 +1609,31 @@ func KeybdEvent(bVk byte, bScan byte, dwFlags uint32, dwExtraInfo uintptr) {
 		dwExtraInfo,
 	)
 }
+
+// SetWindowRgn / EnumChildWindows support window-shape clipping. After a
+// successful SetWindowRgn the system owns the region handle; callers must not
+// delete it.
+
+var procSetWindowRgn = moduser32.NewProc("SetWindowRgn")
+
+func SetWindowRgn(hwnd HWND, hrgn HRGN, redraw bool) int {
+	redrawInt := uintptr(0)
+	if redraw {
+		redrawInt = 1
+	}
+	ret, _, _ := procSetWindowRgn.Call(hwnd, uintptr(hrgn), redrawInt)
+	return int(ret)
+}
+
+// EnumChildWindowsRaw enumerates child windows with a pre-created callback
+// thunk (syscall.NewCallback result). Unlike the convenience wrapper in
+// window.go it does not allocate a new thunk per call, so callers that
+// enumerate repeatedly (e.g. on a timer) must use this with one persistent
+// callback.
+func EnumChildWindowsRaw(hwndParent HWND, enumFunc uintptr) bool {
+	ret, _, _ := procEnumChildWindows.Call(
+		uintptr(hwndParent),
+		enumFunc,
+		0)
+	return ret != 0
+}

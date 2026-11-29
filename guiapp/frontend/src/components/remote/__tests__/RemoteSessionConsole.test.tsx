@@ -254,7 +254,8 @@ describe('RemoteSessionConsole browser sessions', () => {
         expect(screen.getByText(/browser \(browser-agent\)/)).toBeTruthy();
         expect(screen.getByText('assistant: waiting for answer')).toBeTruthy();
         expect(screen.getByPlaceholderText('Type a command...')).toBeTruthy();
-        expect(screen.getByRole('button', { name: 'Raw' })).toBeTruthy();
+        // The TUI send is an icon button; its accessible name comes from the localized title.
+        expect(screen.getByRole('button', { name: 'Send character by character (TUI)' })).toBeTruthy();
     });
 
     it('sends browser session input through raw terminal input', async () => {
@@ -281,7 +282,7 @@ describe('RemoteSessionConsole browser sessions', () => {
         );
 
         fireEvent.change(screen.getByPlaceholderText('Type a command...'), { target: { value: 'go' } });
-        fireEvent.click(screen.getByRole('button', { name: 'Raw' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Send character by character (TUI)' }));
 
         await waitFor(() => {
             expect(SendRemoteSessionRawInputMock).toHaveBeenCalledWith('browser-1', 'g');

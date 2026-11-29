@@ -323,6 +323,14 @@ type Service struct {
 	// or for the person to return the keyboard. desktop queue keys are
 	// tenant, user, bot.
 	desktopQueues map[string][]*desktopQueueItem
+	// desktopQueueEpoch advances when that bot is removed and is never
+	// rewound. An item popped before the removal keeps the old epoch.
+	// Creating the same id again leaves the counter where it is, so the
+	// new queue's pops carry the new value and the old item stays stale.
+	desktopQueueEpoch map[string]uint64
+	// desktopQueueClosed is set when that bot's queue is removed. Enqueue
+	// refuses a closed key. Creating the same id clears the mark.
+	desktopQueueClosed map[string]struct{}
 	// desktopStarting is the item a drain popped and is admitting now. Until
 	// finishQueued records it again, a status poll for its turn key would
 	// read "missing" even though the message is starting — not gone.
@@ -649,98 +657,189 @@ func (s *Service) UpdateBot(ctx context.Context, tenantID, botID, name, descript
 	return bot, nil
 }
 
+// ForceDeleteResult is the outcome of an admin force-delete. The Hub row is
+// gone either way. InstanceRemoved is false when the bot still named a
+// MaClawSrv instance and Hub could not delete it.
+type ForceDeleteResult struct {
+	InstanceRemoved bool
+}
+
 func (s *Service) DeleteBot(ctx context.Context, tenantID, botID string) error {
+	_, err := s.removeBot(ctx, tenantID, botID, false)
+	return err
+}
+
+// ForceDeleteBot removes the Hub row even when MaClawSrv cannot stop the
+// instance, then drops this bot's hub-side notes, journal, and desktop state.
+func (s *Service) ForceDeleteBot(ctx context.Context, tenantID, botID string) (ForceDeleteResult, error) {
+	return s.removeBot(ctx, tenantID, botID, true)
+}
+
+func (s *Service) removeBot(ctx context.Context, tenantID, botID string, force bool) (ForceDeleteResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rec, err := s.load(ctx, tenantID)
 	if err != nil {
-		return err
+		return ForceDeleteResult{}, err
 	}
 	index := indexOf(rec.Bots, botID)
 	if index < 0 {
-		return ErrNotFound
+		return ForceDeleteResult{}, ErrNotFound
 	}
 	bot := rec.Bots[index]
-	callRec, err := callTarget(rec, bot.NodeID)
+	instanceRemoved := strings.TrimSpace(bot.InstanceID) == ""
+	callRec, token, skipSrv, err := s.botDeleteTarget(ctx, tenantID, &rec, &bot, &index, force)
 	if err != nil {
-		return err
+		return ForceDeleteResult{}, err
 	}
-	var token string
-	if strings.TrimSpace(bot.NodeID) != "" {
-		token, err = s.ensureNodeOwnerToken(ctx, tenantID, &rec, bot.OwnerUserID, bot.NodeID)
-	} else {
-		// Empty NodeID is the cloud computer, even when this owner is pinned
-		// to a local node. ensureOwnerToken would follow that pin and send
-		// the node's bearer to the public srv.
-		token, err = s.ensurePublicOwnerToken(ctx, tenantID, &rec, bot.OwnerUserID)
-	}
-	if err != nil {
-		return err
-	}
-	if strings.TrimSpace(bot.NodeID) != "" {
-		view, ok := nodeView(rec, bot.NodeID)
-		if !ok {
-			return fmt.Errorf("%w: 这个节点还没有 srv", ErrSrv)
+	if !skipSrv {
+		// The clock is the host's. Drop this id's timers before the instance so
+		// a recreated bot that reuses the display name does not keep firing them.
+		if err := s.cancelBotSchedules(ctx, callRec, token, bot); err != nil {
+			log.Printf("[botmgmt] cancel schedules bot=%s: %v", bot.ID, err)
 		}
-		callRec = view
-		index = indexOf(rec.Bots, botID)
-		if index < 0 {
-			return ErrNotFound
+		err := s.deleteInstanceAfterStoppingRuns(ctx, callRec, token, bot.InstanceID)
+		switch {
+		case err == nil || errors.Is(err, ErrSrvNotFound):
+			instanceRemoved = true
+		case force:
+			log.Printf("[botmgmt] force delete instance bot=%s instance=%s: %v", bot.ID, bot.InstanceID, err)
+		default:
+			return ForceDeleteResult{}, err
 		}
-		bot = rec.Bots[index]
 	}
-	// The clock is the host's. Drop this id's timers before the instance so
-	// a recreated bot that reuses the display name does not keep firing them.
-	if err := s.cancelBotSchedules(ctx, callRec, token, bot); err != nil {
-		log.Printf("[botmgmt] cancel schedules bot=%s: %v", bot.ID, err)
-	}
-	if err := s.deleteInstanceAfterStoppingRuns(ctx, callRec, token, bot.InstanceID); err != nil && !errors.Is(err, ErrSrvNotFound) {
-		return err
-	}
+	owner := bot.OwnerUserID
 	rec.Bots = append(rec.Bots[:index], rec.Bots[index+1:]...)
-	rec.CrossNotes = dropOrphanSays(rec.CrossNotes, rec, bot.OwnerUserID)
-	dropBotFromRooms(&rec, bot.OwnerUserID, bot.ID)
+	delete(rec.Styles, bot.ID)
+	// A normal delete leaves a delegate the surviving bot may still answer.
+	// Force-delete drops every note this bot sent or received, including
+	// reports and room lines, and remembers file hashes to unlink afterwards.
+	var mailSHAs []string
+	if force {
+		rec.CrossNotes, mailSHAs = dropNotesOfBot(rec.CrossNotes, owner, bot.ID)
+	}
+	rec.CrossNotes = dropOrphanSays(rec.CrossNotes, rec, owner)
+	dropBotFromRooms(&rec, owner, bot.ID)
 	// The slot is cleared in this same save. The next earliest remaining bot
 	// becomes primary by the read rule. The next id is not written here.
-	if rec.PrimaryBot != nil && strings.TrimSpace(rec.PrimaryBot[bot.OwnerUserID]) == bot.ID {
-		delete(rec.PrimaryBot, bot.OwnerUserID)
+	if rec.PrimaryBot != nil && strings.TrimSpace(rec.PrimaryBot[owner]) == bot.ID {
+		delete(rec.PrimaryBot, owner)
 	}
-	key := desktopViewKey(tenantID, bot.OwnerUserID)
-	stopHeld := false
+	// The desktop user is the owner for a shared bot and owner+bot for an
+	// isolated one. The hold, the pin, and Stop all name that user. A
+	// sibling on the same computer shares the owner's desktop only.
 	s.ensureDesktopHydrated(tenantID)
-	if holder, ok := s.desktopHeld[key]; ok && holder == bot.ID {
-		delete(s.desktopHeld, key)
-		delete(s.desktopAwaiting, key)
-		delete(s.desktopAwaitingSince, key)
-		delete(s.desktopKeyboardTaken, key)
-		delete(s.desktopView, key)
+	holdKey := desktopViewKey(tenantID, desktopUserForBot(owner, bot))
+	stopHeld := false
+	if holder, ok := s.desktopHeld[holdKey]; ok && holder == bot.ID {
 		stopHeld = true
 	}
-	s.persistDesktopState(tenantID)
+	// One save carries the bot removal and the desktop snapshot. Memory is
+	// dropped only after that save lands. Forgetting the queue first would
+	// leave it gone when the bot save fails, and a separate persist would
+	// write a record that still contains the bot.
+	if s.desktopHydrated != nil && s.desktopHydrated[tenantID] {
+		rec.Desktop = s.desktopStateSnapshot(tenantID)
+	}
+	dropPersistedBotDesktop(&rec, tenantID, owner, bot.ID)
+	if stopHeld {
+		dropPersistedDesktopHold(&rec, holdKey)
+	} else {
+		clearPersistedKeyboardBy(&rec, holdKey, bot.ID)
+	}
 	// The container belongs to the user on that computer. Another bot of the
-	// same user on the same computer may still be logged in there.
+	// same user on the same computer may still be logged in there. An
+	// isolated display is this bot's own screen.
 	sameComputer := false
 	for _, item := range rec.Bots {
-		if item.OwnerUserID == bot.OwnerUserID && strings.TrimSpace(item.NodeID) == strings.TrimSpace(bot.NodeID) {
+		if item.OwnerUserID == owner && strings.TrimSpace(item.NodeID) == strings.TrimSpace(bot.NodeID) {
 			sameComputer = true
 			break
 		}
 	}
 	if err := s.save(ctx, tenantID, rec); err != nil {
-		return err
+		return ForceDeleteResult{}, err
 	}
-	if stopHeld && !sameComputer && s.Desktop != nil {
-		_ = s.Desktop.Stop(desktoppool.WithComputer(ctx, bot.NodeID), tenantID, bot.OwnerUserID)
+	if stopHeld {
+		delete(s.desktopHeld, holdKey)
+		delete(s.desktopAwaiting, holdKey)
+		delete(s.desktopAwaitingSince, holdKey)
+		delete(s.desktopView, holdKey)
+		delete(s.desktopHoldTurn, holdKey)
+		delete(s.desktopControl, holdKey)
+	}
+	// The bot that took the keyboard may not be the one holding the screen.
+	// Dropping that name leaves the other bot's hold in place.
+	if stopHeld || strings.TrimSpace(s.desktopKeyboardTaken[holdKey]) == strings.TrimSpace(bot.ID) {
+		delete(s.desktopKeyboardTaken, holdKey)
+		delete(s.desktopKeyboardTurn, holdKey)
+	}
+	s.forgetBotRuntimeLocked(tenantID, owner, bot)
+	if stopHeld && s.Desktop != nil && (botIsolated(bot) || !sameComputer) {
+		_ = s.Desktop.Stop(desktoppool.WithComputer(ctx, bot.NodeID), tenantID, desktopUserForBot(owner, bot))
 	}
 	var keep []string
 	for _, item := range rec.Bots {
-		if item.OwnerUserID == bot.OwnerUserID && strings.TrimSpace(item.ID) != "" {
+		if item.OwnerUserID == owner && strings.TrimSpace(item.ID) != "" {
 			keep = append(keep, item.ID)
 		}
 	}
-	s.releaseBotDesktopLater(tenantID, bot.OwnerUserID, bot.ID, bot.NodeID, keep)
-	s.forgetDesktopRunMedia(tenantID, bot.OwnerUserID, bot.ID)
-	return nil
+	s.releaseBotDesktopLater(tenantID, owner, bot.ID, bot.NodeID, keep)
+	s.forgetDesktopRunMedia(tenantID, owner, bot.ID)
+	if force {
+		s.forgetUnreferencedMailFiles(tenantID, mailSHAs, rec.CrossNotes)
+		if err := s.purgeBotConversation(ctx, tenantID, owner, bot.ID); err != nil {
+			log.Printf("[botmgmt] force delete conversation bot=%s: %v", bot.ID, err)
+		}
+	}
+	return ForceDeleteResult{InstanceRemoved: instanceRemoved}, nil
+}
+
+// botDeleteTarget resolves the MaClawSrv call for a delete. Force-delete logs
+// a dial or token failure and continues; a normal delete returns it. Callers
+// hold s.mu. skipSrv means the instance was not asked to go away.
+func (s *Service) botDeleteTarget(ctx context.Context, tenantID string, rec *record, bot *Bot, index *int, force bool) (record, string, bool, error) {
+	fail := func(err error) (record, string, bool, error) {
+		if !force {
+			return record{}, "", false, err
+		}
+		log.Printf("[botmgmt] force delete skip srv bot=%s: %v", bot.ID, err)
+		*index = indexOf(rec.Bots, bot.ID)
+		if *index < 0 {
+			return record{}, "", false, ErrNotFound
+		}
+		*bot = rec.Bots[*index]
+		return record{}, "", true, nil
+	}
+	callRec, err := callTarget(*rec, bot.NodeID)
+	if err != nil {
+		return fail(err)
+	}
+	var token string
+	if strings.TrimSpace(bot.NodeID) != "" {
+		token, err = s.ensureNodeOwnerToken(ctx, tenantID, rec, bot.OwnerUserID, bot.NodeID)
+	} else {
+		// Empty NodeID is the cloud computer, even when this owner is pinned
+		// to a local node. ensureOwnerToken would follow that pin and send
+		// the node's bearer to the public srv.
+		token, err = s.ensurePublicOwnerToken(ctx, tenantID, rec, bot.OwnerUserID)
+	}
+	if err != nil {
+		return fail(err)
+	}
+	if strings.TrimSpace(bot.NodeID) != "" {
+		view, ok := nodeView(*rec, bot.NodeID)
+		if !ok {
+			return fail(fmt.Errorf("%w: 这个节点还没有 srv", ErrSrv))
+		}
+		callRec = view
+		*index = indexOf(rec.Bots, bot.ID)
+		if *index < 0 {
+			return record{}, "", false, ErrNotFound
+		}
+		*bot = rec.Bots[*index]
+	}
+	return callRec, token, false, nil
 }
 
 // DesktopBotReleaser gives a deleted bot's display number back on the

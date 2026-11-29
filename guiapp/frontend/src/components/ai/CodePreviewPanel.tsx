@@ -44,7 +44,7 @@ import { cloudWorkspaceIdFromPath, lookupCloudWorkspaceDisplayName, rememberClou
 import { relativeLuminance, type Theme } from './aiAssistantPanelTheme';
 import { markdownPreviewIsDark } from './markdownPreviewInk';
 import { MarkdownPreview } from './CodePreviewMarkdown';
-import { repoWikiResolveLink } from './repoWikiPaths';
+import { repoWikiResolveLink, scrollRepoWikiHeading } from './repoWikiPaths';
 import {
     CODE_PREVIEW_FONT_DEFAULT,
     CODE_PREVIEW_FONT_MAX,
@@ -1021,19 +1021,22 @@ export function CodePreviewPanel({
     }, [wordWrap, fontSize, minimap, diffMode, diffOnlyChanges]);
 
     const activeFile = files.get(activeFilePath);
+    const pendingRepoWikiAnchorRef = useRef<{ path: string; anchor: string } | null>(null);
     const scrollRepoWikiAnchor = useCallback((anchor: string) => {
-        if (!anchor || !scrollRef.current || typeof CSS === "undefined" || !CSS.escape) return;
-        const target = scrollRef.current.querySelector(`[id="${CSS.escape(anchor)}"]`);
-        target?.scrollIntoView({ block: "start", behavior: "smooth" });
+        const scroller = scrollRef.current;
+        if (!anchor || !scroller) return;
+        scrollRepoWikiHeading(scroller, anchor);
     }, []);
     const openRepoWikiRelativeLink = useCallback((href: string) => {
         if (!activeFile?.repoWiki) return;
         const link = repoWikiResolveLink(activeFile.filePath, href);
         if (!link) return;
         if (link.path === activeFile.filePath) {
+            pendingRepoWikiAnchorRef.current = null;
             scrollRepoWikiAnchor(link.anchor);
             return;
         }
+        pendingRepoWikiAnchorRef.current = link.anchor ? { path: link.path, anchor: link.anchor } : null;
         onOpenRepoWikiPage?.(link.path, link.anchor);
     }, [activeFile, onOpenRepoWikiPage, scrollRepoWikiAnchor]);
     const [webPreviewOn, setWebPreviewOn] = useState(true);
@@ -1584,6 +1587,13 @@ export function CodePreviewPanel({
             prevContentRef.current = currentContent;
             savedScrollTop.current = 0;
             el.scrollTop = 0;
+            // The new page is in the DOM now. An earlier scroll, including one
+            // scheduled when the page was requested, lands before this reset.
+            const pending = pendingRepoWikiAnchorRef.current;
+            if (pending && pending.path === activeFilePath && pending.anchor) {
+                scrollRepoWikiHeading(el, pending.anchor);
+            }
+            if (pending) pendingRepoWikiAnchorRef.current = null;
         } else if (currentContent !== prevContentRef.current) {
             // Same file content changed — restore the pre-update position.
             el.scrollTop = savedScrollTop.current;

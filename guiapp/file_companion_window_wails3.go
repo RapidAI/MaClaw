@@ -62,6 +62,7 @@ func (a *App) ensureFileCompanionWindow() error {
 		Windows: application.WindowsWindow{
 			DisableFramelessWindowDecorations: !a.IsNativeRoundedCorners(),
 			WebView2CompositionHosting:        useVisualHostingWails3(),
+			FramelessCornerRadius:             framelessCornerRadiusForPlatform(),
 		},
 	})
 	if win == nil {

@@ -191,6 +191,53 @@ func stampConvCreatedSeq(lg *convLog) bool {
 	return changed
 }
 
+// purgeBotConversation drops every journal row for one bot, including live
+// activity rows that are not stored. The head is left where it is: a client
+// whose cursor is past Head treats the journal as lost and starts over.
+// Callers may hold s.mu. This takes the journal lock after that, which
+// SaveConversation does not invert (it loads the record before this lock).
+func (s *Service) purgeBotConversation(ctx context.Context, tenantID, userID, botID string) error {
+	if s == nil {
+		return nil
+	}
+	userID = strings.TrimSpace(userID)
+	botID = strings.TrimSpace(botID)
+	if userID == "" || botID == "" {
+		return nil
+	}
+	h := s.conv()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	lg, err := s.convLogLocked(ctx, h, tenantID, userID)
+	if err != nil {
+		return err
+	}
+	kept := make([]ConversationEntry, 0, len(lg.entries))
+	dropped := false
+	for _, e := range lg.entries {
+		if e.BotID == botID {
+			dropped = true
+			continue
+		}
+		kept = append(kept, e)
+	}
+	if !dropped {
+		return nil
+	}
+	// Keep the previous rows until the settings write lands. On failure the
+	// in-memory journal stays the stored one, so a later save cannot drop
+	// lines the failed purge did not commit.
+	previous := lg.entries
+	lg.entries = kept
+	if err := s.convPersistLocked(ctx, tenantID, userID, lg); err != nil {
+		lg.entries = previous
+		return err
+	}
+	close(lg.wake)
+	lg.wake = make(chan struct{})
+	return nil
+}
+
 func (s *Service) convPersistLocked(ctx context.Context, tenantID, userID string, lg *convLog) error {
 	if s.System == nil {
 		return ErrSettingsUnavailable
