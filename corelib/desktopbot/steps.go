@@ -133,9 +133,7 @@ func bashReadOnly(command string) bool {
 		return true
 	case "find", "fd":
 		for _, arg := range fields[1:] {
-			switch arg {
-			case "-delete", "-exec", "-execdir", "-ok", "-okdir", "-fls", "-fprintf",
-				"-x", "-X", "--exec", "--exec-batch":
+			if findMutationFlag(arg) {
 				return false
 			}
 		}
@@ -146,6 +144,13 @@ func bashReadOnly(command string) bool {
 		}
 		switch fields[1] {
 		case "status", "log", "diff", "show", "rev-parse", "ls-files", "blame", "describe", "rev-list":
+			for _, arg := range fields[2:] {
+				// git diff --output=<path> writes the diff to a file; a
+				// read-only inspection must not mutate the filesystem.
+				if strings.HasPrefix(arg, "--output") {
+					return false
+				}
+			}
 			return true
 		}
 		return false
@@ -161,6 +166,23 @@ func bashReadOnly(command string) bool {
 	default:
 		return false
 	}
+}
+
+// findMutationFlag reports one find/fd argument that writes or executes.
+// Prefix matching matters: clap-style short flags attach their value
+// (fd . -xrm is -x rm) and long flags take an equals sign (--exec=rm), so an
+// exact-token scan would miss both forms. -xdev is the exception: it is GNU
+// find's read-only mount-boundary flag, not fd's exec switch.
+func findMutationFlag(arg string) bool {
+	if arg == "-xdev" {
+		return false
+	}
+	for _, prefix := range []string{"-delete", "-exec", "-ok", "-fls", "-fprintf", "-x", "-X", "--exec"} {
+		if strings.HasPrefix(arg, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // EffectName is the tool stored on the step row.

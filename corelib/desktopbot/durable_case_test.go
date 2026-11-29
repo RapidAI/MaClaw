@@ -59,7 +59,10 @@ func TestDesktopBotDurableCases(t *testing.T) {
 		if !desktopbot.SideEffect("bash", "git branch -D feature") || !desktopbot.SideEffect("bash", "git branch newfeature") || !desktopbot.SideEffect("bash", "fd . -x rm") || !desktopbot.SideEffect("bash", "fd . --exec rm") || !desktopbot.SideEffect("bash", "find . -fls out.txt") || !desktopbot.SideEffect("bash", "find . -fprintf out.txt %p") {
 			t.Fatal("ref mutations and find/fd exec/write flags must stay journaled effects")
 		}
-		if desktopbot.SideEffect("bash", "find . -name x") || desktopbot.SideEffect("bash", "fd pattern") {
+		if !desktopbot.SideEffect("bash", "fd . -xrm") || !desktopbot.SideEffect("bash", "fd . --exec=rm") || !desktopbot.SideEffect("bash", "fd . -Xrm") || !desktopbot.SideEffect("bash", "fd . --exec-batch=rm") || !desktopbot.SideEffect("bash", "git diff --output=/tmp/x") {
+			t.Fatal("attached-value exec flags and git diff --output must journal")
+		}
+		if desktopbot.SideEffect("bash", "find . -name x") || desktopbot.SideEffect("bash", "fd pattern") || desktopbot.SideEffect("bash", "find . -xdev -name foo") || desktopbot.SideEffect("bash", "fd --extension go") {
 			t.Fatal("plain find/fd inspection stays read-only")
 		}
 		if desktopbot.EffectName("bash", "git push") != "git push" || desktopbot.EffectName("bash", "docker compose up") != "docker compose up" || desktopbot.EffectName("mailbox_send", "") != "email" {
