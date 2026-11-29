@@ -11,6 +11,9 @@ import (
 // (slow untracked-file scans over the whole home tree, racing deletions)
 // instead of failing closed or using their own fresh baseline.
 func TestMain(m *testing.M) {
+	if os.Getenv("AGENTSERVICE_KILL9_HELPER") == "1" {
+		os.Exit(runKill9Helper())
+	}
 	ceiling := os.TempDir()
 	if current := os.Getenv("GIT_CEILING_DIRECTORIES"); current != "" {
 		ceiling = current + string(os.PathListSeparator) + ceiling
