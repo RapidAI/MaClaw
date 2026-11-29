@@ -2,6 +2,7 @@ package botmgmt
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"strings"
@@ -15,7 +16,9 @@ import (
 //     that just finished: 30 min);
 //  3. otherwise MaClawSrv's content routing over the bot's persisted recent
 //     threads (POST …/bot-threads/route), within desktopRouteBudget;
-//  4. otherwise main (or a new thread when main is busy).
+//  4. an ambiguous route stays in main but carries its candidate tasks forward
+//     as message metadata, so execution asks which one before acting;
+//  5. otherwise main (or a new thread when main is busy).
 // The decision travels back to the client as session, routed_title and
 // routed_via, which the client only displays.
 
@@ -24,11 +27,19 @@ import (
 // there were no match.
 var desktopRouteBudget = 2 * time.Second
 
+type desktopRouteCandidate struct {
+	Session string `json:"session"`
+	Title   string `json:"title"`
+	Goal    string `json:"goal"`
+}
+
 type desktopRoute struct {
-	Session    string  `json:"session"`
-	Title      string  `json:"title"`
-	Via        string  `json:"via"`
-	Confidence float64 `json:"confidence"`
+	Session    string                  `json:"session"`
+	Title      string                  `json:"title"`
+	Via        string                  `json:"via"`
+	Confidence float64                 `json:"confidence"`
+	Ambiguous  bool                    `json:"ambiguous"`
+	Candidates []desktopRouteCandidate `json:"candidates"`
 }
 
 // peekDesktopRouteState reports the sticky conversation (without claiming
@@ -116,4 +127,37 @@ func routedFor(route desktopRoute, botID, session string) (string, string) {
 		return "", ""
 	}
 	return route.Via, clipDesktopRunes(strings.TrimSpace(route.Title), 80)
+}
+
+// desktopRouteClarificationPayload bounds and validates the service route's
+// clarification candidates before they are forwarded as message metadata. Hub
+// does not choose among them; it only carries the short, same-bot summaries.
+func desktopRouteClarificationPayload(botID string, candidates []desktopRouteCandidate) string {
+	if len(candidates) == 0 {
+		return ""
+	}
+	if len(candidates) > 3 {
+		candidates = candidates[:3]
+	}
+	out := make([]desktopRouteCandidate, 0, len(candidates))
+	for _, c := range candidates {
+		session := strings.TrimSpace(c.Session)
+		if session == "" || !desktopSessionBelongsToBot(botID, session) {
+			continue
+		}
+		title := clipDesktopRunes(c.Title, 120)
+		goal := clipDesktopRunes(c.Goal, 200)
+		if title == "" && goal == "" {
+			continue
+		}
+		out = append(out, desktopRouteCandidate{Session: session, Title: title, Goal: goal})
+	}
+	if len(out) == 0 {
+		return ""
+	}
+	data, err := json.Marshal(out)
+	if err != nil {
+		return ""
+	}
+	return string(data)
 }

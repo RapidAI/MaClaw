@@ -28,13 +28,23 @@ type BotRouteInput struct {
 	NoDesktop bool `json:"no_desktop,omitempty"`
 }
 
+// BotRouteCandidate is one recent task the router may mean. It carries only
+// short display/task text; never results, attachments, secrets, or page data.
+type BotRouteCandidate struct {
+	Session string `json:"session"`
+	Title   string `json:"title,omitempty"`
+	Goal    string `json:"goal,omitempty"`
+}
+
 // BotRoute is the decision. Session "" or the bot id means main.
 type BotRoute struct {
-	Session    string  `json:"session"`
-	Title      string  `json:"title,omitempty"`
-	Via        string  `json:"via"` // sticky, content, main
-	Confidence float64 `json:"confidence,omitempty"`
-	Reason     string  `json:"reason,omitempty"`
+	Session    string              `json:"session"`
+	Title      string              `json:"title,omitempty"`
+	Via        string              `json:"via"` // sticky, content, main, clarify
+	Confidence float64             `json:"confidence,omitempty"`
+	Reason     string              `json:"reason,omitempty"`
+	Ambiguous  bool                `json:"ambiguous,omitempty"`
+	Candidates []BotRouteCandidate `json:"candidates,omitempty"`
 }
 
 // BotRouteClassifier answers the routing prompt with the model's raw text.
@@ -51,8 +61,8 @@ const (
 var BotRouteBudget = 1500 * time.Millisecond
 
 const botRouteSystem = `You route a user's new message for a desktop AI assistant. The assistant recently worked on the numbered tasks below. Decide whether the new message continues one of them (asks to change, extend, fix, redo, send or otherwise act on that task's work or result) or is a new, independent matter.
-Choose a task only when the message clearly refers to that task's subject or result. Greetings, general questions and new jobs are "new". If two tasks fit or you are unsure, answer "new".
-Return JSON only: {"task": <task number, or 0 for new>, "confidence": <0..1>, "reason": "<short>"}`
+Choose a task only when the message clearly refers to that task's subject or result. Greetings, general questions and clearly new jobs are "new". If two or more tasks could fit, or a bare continuation such as "continue" does not identify one task, answer "ambiguous" and list the plausible task numbers. Never guess when the referent is ambiguous.
+Return JSON only: {"status":"continue|new|ambiguous","task": <task number, or 0 for new/ambiguous>, "confidence": <0..1>, "candidates": [<plausible task numbers for ambiguous>], "reason": "<short>"}`
 
 // botRouteNoDesktopClause names the real surface where the shared prompt
 // says "a desktop AI assistant".
@@ -121,34 +131,136 @@ func (s *Service) RouteBotMessage(ctx context.Context, p Principal, instanceID s
 	select {
 	case got = <-done:
 	case <-cctx.Done():
+		if botRouteBareContinuation(content) && len(candidates) > 1 {
+			return clarifyBotRoute(main, candidates, nil, 0, "timeout"), nil
+		}
 		main.Reason = "timeout"
 		return main, nil
 	}
 	if got.err != nil {
+		if botRouteBareContinuation(content) && len(candidates) > 1 {
+			return clarifyBotRoute(main, candidates, nil, 0, "classifier unavailable"), nil
+		}
 		main.Reason = "classifier unavailable"
 		return main, nil
 	}
-	task, confidence, reason, ok := parseBotRouteVerdict(got.raw)
-	if !ok || task < 1 || task > len(candidates) || confidence < botRouteMinConfidence {
-		main.Confidence, main.Reason = confidence, reason
-		return main, nil
+	verdict, ok := parseBotRouteVerdict(got.raw)
+	if ok && verdict.Status == "ambiguous" {
+		return clarifyBotRoute(main, candidates, verdict.Candidates, verdict.Confidence, verdict.Reason), nil
 	}
-	pick := candidates[task-1]
-	return BotRoute{Session: pick.Session, Title: pick.Title, Via: "content", Confidence: confidence, Reason: reason}, nil
+	if ok && verdict.Task >= 1 && verdict.Task <= len(candidates) && verdict.Confidence >= botRouteMinConfidence && verdict.Status != "new" {
+		pick := candidates[verdict.Task-1]
+		return BotRoute{Session: pick.Session, Title: pick.Title, Via: "content", Confidence: verdict.Confidence, Reason: verdict.Reason}, nil
+	}
+	// A bare "continue" is not a new independent task when several recent tasks
+	// could be meant. If the classifier did not confidently select exactly one,
+	// the only honest route is clarification in main.
+	if botRouteBareContinuation(content) && len(candidates) > 1 {
+		var indexes []int
+		if ok {
+			indexes = verdict.Candidates
+		}
+		return clarifyBotRoute(main, candidates, indexes, verdict.Confidence, verdict.Reason), nil
+	}
+	if ok {
+		main.Confidence, main.Reason = verdict.Confidence, verdict.Reason
+	} else {
+		main.Reason = "unparseable classifier answer"
+	}
+	return main, nil
 }
 
-func parseBotRouteVerdict(raw string) (int, float64, string, bool) {
+type botRouteVerdict struct {
+	Task       int
+	Confidence float64
+	Reason     string
+	Status     string
+	Candidates []int
+}
+
+func parseBotRouteVerdict(raw string) (botRouteVerdict, bool) {
 	start, end := strings.Index(raw, "{"), strings.LastIndex(raw, "}")
 	if start < 0 || end <= start {
-		return 0, 0, "", false
+		return botRouteVerdict{}, false
 	}
 	var v struct {
 		Task       *int     `json:"task"`
 		Confidence *float64 `json:"confidence"`
 		Reason     string   `json:"reason"`
+		Status     string   `json:"status"`
+		Candidates []int    `json:"candidates"`
 	}
 	if json.Unmarshal([]byte(raw[start:end+1]), &v) != nil || v.Task == nil || v.Confidence == nil {
-		return 0, 0, "", false
+		return botRouteVerdict{}, false
 	}
-	return *v.Task, *v.Confidence, oneLineRunes(v.Reason, 120), true
+	return botRouteVerdict{
+		Task:       *v.Task,
+		Confidence: *v.Confidence,
+		Reason:     oneLineRunes(v.Reason, 120),
+		Status:     strings.ToLower(strings.TrimSpace(v.Status)),
+		Candidates: append([]int(nil), v.Candidates...),
+	}, true
+}
+
+// clarifyBotRoute keeps the turn in main but carries the few tasks the bot may
+// mean. Execution uses these to ask a concrete question instead of silently
+// opening or continuing the wrong task.
+func clarifyBotRoute(main BotRoute, threads []BotThread, indexes []int, confidence float64, reason string) BotRoute {
+	main.Via = "clarify"
+	main.Ambiguous = true
+	main.Confidence = confidence
+	main.Reason = oneLineRunes(reason, 120)
+	main.Candidates = botRouteClarificationCandidates(threads, indexes)
+	return main
+}
+
+func botRouteClarificationCandidates(threads []BotThread, indexes []int) []BotRouteCandidate {
+	const maxClarificationCandidates = 3
+	seen := map[int]bool{}
+	var ordered []int
+	for _, idx := range indexes {
+		if idx >= 1 && idx <= len(threads) && !seen[idx] {
+			seen[idx] = true
+			ordered = append(ordered, idx)
+		}
+	}
+	if len(ordered) == 0 {
+		for idx := 1; idx <= len(threads) && len(ordered) < maxClarificationCandidates; idx++ {
+			ordered = append(ordered, idx)
+		}
+	}
+	if len(ordered) > maxClarificationCandidates {
+		ordered = ordered[:maxClarificationCandidates]
+	}
+	out := make([]BotRouteCandidate, 0, len(ordered))
+	for _, idx := range ordered {
+		t := threads[idx-1]
+		out = append(out, BotRouteCandidate{
+			Session: strings.TrimSpace(t.Session),
+			Title:   oneLineRunes(t.Title, 120),
+			Goal:    oneLineRunes(t.Goal, 200),
+		})
+	}
+	return out
+}
+
+// botRouteBareContinuation recognizes only object-less continuation speech.
+// A phrase that names its object ("继续发布知乎") is not bare and stays on the
+// normal classifier path.
+func botRouteBareContinuation(content string) bool {
+	s := strings.ToLower(strings.TrimSpace(content))
+	s = strings.Map(func(r rune) rune {
+		switch r {
+		case ' ', '\t', '\n', '\r', ',', '.', '!', '?', '~', '，', '。', '！', '？', '…', '、':
+			return -1
+		default:
+			return r
+		}
+	}, s)
+	switch s {
+	case "继续", "请继续", "继续吧", "继续做", "继续完成", "继续往下做", "接着", "接着做", "接着做吧", "接着继续", "接着往下做", "continue", "goon", "goahead", "carryon", "keepgoing":
+		return true
+	default:
+		return false
+	}
 }

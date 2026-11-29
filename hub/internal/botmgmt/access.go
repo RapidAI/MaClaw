@@ -1014,6 +1014,12 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 	if intakeCommitmentID != "" {
 		messageMeta["commitment_id"] = intakeCommitmentID
 	}
+	if route.Via == "clarify" && route.Ambiguous {
+		if payload := desktopRouteClarificationPayload(rec.Bots[index].ID, route.Candidates); payload != "" {
+			messageMeta["bot_route_clarification"] = "1"
+			messageMeta["bot_route_candidates_json"] = payload
+		}
+	}
 	// The client's phase is ignored except an explicit execute, which is the
 	// arrange/run button. Otherwise the intake phase is posted, and a missing
 	// intake answer is execute. There is no keyword list.

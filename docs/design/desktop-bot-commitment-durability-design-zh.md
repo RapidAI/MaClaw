@@ -974,14 +974,14 @@ execution_epoch（执行路径）
 | --- | --- | --- | --- |
 | 1 | ✅ 已覆盖 | `TestCommitmentCreateIsIdempotentAndDurable`（store 幂等）+ `TestPostMessageIdempotentReplayDoesNotConsumeRateLimitToken`（intake 幂等边界）+ `TestCommitmentRequirementSameContentIsIdempotentAcrossIntakeAndLiveMirror` | — |
 | 2 | ✅ 已覆盖（2026-11-29 补） | `TestRouteBotMessageParallelTasksSupplementLandsInCorrectCommitmentLineage`：三并行任务下补充路由到第一个任务且 commitment 落入正确 session lineage、exactly-1 不多建；另有 `TestRouteBotMessageByContent`/`UnsureAndTimeoutGoToMain`、`TestDesktopLongJobPromptCarriesCommitmentSupplement` | — |
-| 3 | ⚠️ 部分覆盖 | `TestRouteBotMessageUnsureAndTimeoutGoToMain`（unsure 落 main 而非静默新任务，语义相邻） | 缺"歧义'继续' → 澄清或不路由，而非静默开新 commitment"的直接注入测试 |
+| 3 | ✅ 已覆盖（2026-11-29 澄清流） | `TestRouteBotMessageAmbiguousReturnsClarificationCandidates`、`TestRouteBotMessageBareContinueFallsBackToClarification`（歧义/裸继续 → main+clarify+候选，不选任务）+ `TestRouteClarificationCandidatesEnterExecutionInputOnly`、`TestRouteClarificationCandidatesSurviveIntoPendingAnswer`（候选进入执行输入且随 pending-ask 保留）+ `TestHubRouteClarifyPostsToMainWithCandidatesMetadata`（hub 透传不改路由） | 第一阶段的既定边界是不做跨 session/commitment 机械迁移；见 §21.6 |
 | 4 | ⚠️ 机制性覆盖 | `TestResumeInterruptedRunOnce`（恢复恰好一次 + 用户通告）+ `TestResumeInterruptedRunBlocksOnUnknownDesktopSideEffect` + trajectory checkpoint 回灌 | 恢复语义是 trajectory 续跑而非 step-journal 重放——"已完成步骤不重复"依赖模型读 trajectory + uncertain_action 门，无 step 级幂等键。真 kill -9 端到端注入未做（需容器级编排） |
 | 5 | ✅ 已覆盖 | `TestResumeInterruptedRunBlocksOnUnknownDesktopSideEffect`（unknown 副作用阻塞恢复）+ `TestReviewedHostRepoMutatePushIsUnknownWhenTheRemoteCannotBeRead` 等 unknown 语义测试 | — |
 | 6 | ⚠️ 部分覆盖 | `TestCallerDisconnectLeavesTheLoggedInDesktopUp`、`TestDisconnectDuringContinuationKeepsTheHandoff` | desktopd 重连后 commitment 映射"不新建、不丢失"的直接注入未做；依赖 startup recovery（`RecoverCommitmentsAtStartup`）兜底 |
 | 7 | ✅ 已覆盖（store 层） | `TestCommitmentNotificationSurvivesStoreReopen`、`TestFileStoreRunLifecycleTransactionPersistsOutboxAcrossRestart`、`TestCommitmentNotificationOutboxCreatesMissingReceiptOnce` | Hub 侧重启补发属 hub 投递管线，outbox 持久化本身已验证 |
 | 8 | ✅ 已覆盖 | `TestCommitmentExecutionLeaseEpochAndTakeover`（lease/epoch/takeover）+ `TestCommitmentRecoveredFailureProjectionIsEpochFenced`、`TestDesktopStepWritesEpochFencedCheckpoint`（旧 epoch 写入失败）+ `TestMissedRequirementFromOldEpochDoesNotReopenRecoveredCompletion` | — |
 
-结论：5 项全覆盖（1/2/5/7/8），2 项机制性/部分覆盖（3/4），1 项（6）依赖间接兜底。优先补缺顺序：3（歧义继续的路由语义是产品决策，非测试补丁）→ 4（step 级幂等键是设计升级）→ 6。
+结论：6 项全覆盖（1/2/3/5/7/8），1 项机制性/部分覆盖（4），1 项（6）依赖间接兜底。优先补缺顺序：4（step 级幂等键是设计升级）→ 6。
 
 ### 22.2 产品指标
 
@@ -1067,3 +1067,25 @@ delete 不可逆但可恢复性因场景而异（回收站/git/备份）。定�
 
 实施状态（2026-11-29）：1–4 已完成并部署（`20261129-verify-probe`）。loop 注入为 host opt-in（guiapp/tui 不实现接口不受影响）；probe 执行绕过模型侧 bot-container 策略直接走宿主 bash（白名单形态 + 对账 + exit code 阅卷三重约束不变），与模型侧 local-bash 开关解耦；`MACLAW_ENABLE_VERIFICATION_PROBES` 默认开。第 5 步待真实流量：截至部署时生产 commitments 表仍为零，需真实 desktop bot 使用后复查 service.db 的 probe 事件与 *_verified/_failed 事实落库。
 
+
+### 21.6 歧义“继续”的澄清流设计（2026-11-29）
+
+§22.1 第 3 项的产品语义不是“路由失败时开一个更聪明的新任务”，而是：**当一条 continuation 类消息可能指向多个近期任务时，系统必须先让用户消除歧义；在用户回答之前不得执行任何外部效果，也不得静默选定一个任务。**
+
+分层定稿：
+
+1. **MaClawSrv 负责判定歧义与候选集**。`RouteBotMessage` 的分类协议升级为向后兼容 JSON：模型可返回 `status:"continue" | "new" | "ambiguous"` 与 `candidates:[任务编号...]`；旧格式 `{"task":N}` 仍按原语义解析。`ambiguous` 不路由到任何候选，而是返回 main 路由、`via="clarify"`、最多 3 个候选（session/title/goal）。裸 continuation 话术（如“继续”“接着做”）在分类器未能高置信选择且存在多个候选时， deterministic fallback 也按歧义处理，避免模型输出波动绕过澄清。
+2. **Hub 只做透传，不做产品判断**。Hub 收到 `via="clarify"` 后仍把消息放入 main（或 main busy 时的派生 thread，按现有 claim 规则），但把候选集写入 message metadata。Hub 不改写用户文本、不替用户选择、不把候选 session 当成 continue_session。显式 continue_session、sticky ask 与 replay 的优先级不变。
+3. **MaClawSrv 执行入口把候选注入模型输入**。`PostMessage` 看到受控 metadata 后，只在 `effectiveContent` 前注入一段机器指令：列出候选任务，要求模型在任何其他工具/最终答复前使用 `ask_user`  exactly once，具体追问“你是指『XX』还是『YY』？”并提供候选标题及“都不是，是新的事情”选项。用户可见 transcript 仍保存原始消息，不保存控制面注入文本。
+4. **回答后的第一轮语义**。现有 pending-ask 机制会把用户回答格式化回同一会话上下文；模型依据回答继续。若用户选择某一候选，后续工作必须围绕该候选任务；若选择“都不是”，才按新任务处理。第一阶段不做跨 session/commitment 的机械迁移：这是候选上下文注入，不是事后重写路由；其验收目标是“未静默执行错误任务”。机械迁移/合并 commitment 是后续设计，不在本切片内。
+5. **安全与隐私边界**。候选只含 title/goal/session 的短摘要，不含 result 正文、附件、secret、cookie 或页面内容；最多 3 个候选且每项截断。metadata 只能由服务端路由结果生成，客户端直接提交的同名 metadata 不构成授权来源（当前内部边界内仍按普通 metadata 传输，后续如需防客户端伪造应改由 srv 在 admission 内重新计算）。
+6. **幂等与故障语义**。澄清 turn 使用同一个 client_message_id/turn key，replay 不多建 run/commitment。澄清本身可以形成 shadow commitment，因为它代表用户尚未消解的原始意图；但在用户回答前不得产生外部效果。若 ask_user 未被模型正确使用，最终回复也必须只是澄清问题；不得边问边做。
+
+验收测试：
+
+- 分类器返回 `status:"ambiguous"` 时，route 不选择候选，返回 main+`clarify`+候选。
+- “继续”在多个近期任务下，即使分类器低置信/无效，也走 `clarify` 而不是静默 content/main 新任务。
+- Hub 透传后 `/messages` body 的 session 仍是 main 派生结果，metadata 带候选 JSON，不设置 continue_session 到任一候选。
+- service 执行输入含候选标题与“先问、不得执行”的机器指令，而持久化 user message 仍是原文。
+
+实施状态（2026-11-29）：上述第一切片已实现。`RouteBotMessage` 支持 `status=ambiguous` 与候选编号并保留旧 `task` JSON 兼容；裸 continuation 在多候选下有 deterministic clarify fallback。Hub 透传 `via=clarify` 候选到 message metadata；MaClawSrv 将候选作为 execution-only 指令注入，且当澄清以 `ask_user` 暂停时把候选随 pending-ask session metadata 保留到用户回答后的下一轮。当前仍不做回答后的跨 session/commitment 机械迁移。

@@ -220,3 +220,122 @@ func TestRouteBotMessageParallelTasksSupplementLandsInCorrectCommitmentLineage(t
 		t.Fatal("no supplement commitment in the correct lineage")
 	}
 }
+
+func TestRouteBotMessageAmbiguousReturnsClarificationCandidates(t *testing.T) {
+	svc, p, inst := setupCaptureAgentService(t, &captureExecutor{})
+	defer svc.Close()
+	seedBotThreads(t, svc, p, inst.ID)
+	route, err := svc.RouteBotMessage(context.Background(), p, inst.ID, BotRouteInput{BotID: "bot_p", Content: "继续"},
+		func(context.Context, string, string) (string, error) {
+			return `{"status":"ambiguous","task":0,"confidence":0.62,"candidates":[2,1,99],"reason":"two tasks fit"}`, nil
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if route.Session != "bot_p" || route.Via != "clarify" || !route.Ambiguous {
+		t.Fatalf("route = %+v", route)
+	}
+	if len(route.Candidates) != 2 {
+		t.Fatalf("candidates = %+v", route.Candidates)
+	}
+	seen := map[string]string{}
+	for _, c := range route.Candidates {
+		seen[c.Session] = c.Title
+	}
+	if seen["bot_p#t-b"] != "给供应商写催货邮件" || seen["bot_p#t-a"] != "整理上周订单报表" {
+		t.Fatalf("candidates = %+v", route.Candidates)
+	}
+}
+
+func TestRouteBotMessageBareContinueFallsBackToClarification(t *testing.T) {
+	svc, p, inst := setupCaptureAgentService(t, &captureExecutor{})
+	defer svc.Close()
+	seedBotThreads(t, svc, p, inst.ID)
+	// Even a confident "new" answer is not a resolution for an object-less
+	// continuation. With multiple recent tasks the route must clarify instead
+	// of silently opening a new main task.
+	route, err := svc.RouteBotMessage(context.Background(), p, inst.ID, BotRouteInput{BotID: "bot_p", Content: "请继续"},
+		func(context.Context, string, string) (string, error) {
+			return `{"status":"new","task":0,"confidence":0.99,"reason":"no object"}`, nil
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if route.Session != "bot_p" || route.Via != "clarify" || len(route.Candidates) == 0 {
+		t.Fatalf("route = %+v", route)
+	}
+}
+
+func TestRouteClarificationCandidatesEnterExecutionInputOnly(t *testing.T) {
+	exec := &captureExecutor{}
+	svc, p, inst := setupCaptureAgentService(t, exec)
+	defer svc.Close()
+	metadata := map[string]string{
+		"bot_route_clarification":   "1",
+		"bot_route_candidates_json": `[{"session":"bot_p#t-a","title":"整理上周订单报表","goal":"整理上周订单报表"},{"session":"bot_p#t-b","title":"给供应商写催货邮件"}]`,
+	}
+	sess, run, _, err := svc.SendMessage(context.Background(), p, inst.ID, SendMessageInput{
+		ClientSessionKey: "bot_p", ClientMessageID: "clarify-1", Content: "继续", Metadata: metadata,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := svc.store.GetMessage(sess.ID, run.UserMessageID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Content != "继续" {
+		t.Fatalf("stored user message rewritten: %q", stored.Content)
+	}
+	got := exec.req.Message.Content
+	for _, want := range []string{"[routing clarification required]", "整理上周订单报表", "给供应商写催货邮件", "ask_user", "都不是，是新的事情", "Do not start"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("execution input missing %q:\n%s", want, got)
+		}
+	}
+}
+
+type pendingAskClarificationExecutor struct {
+	req ExecuteRequest
+}
+
+func (e *pendingAskClarificationExecutor) Execute(ctx context.Context, req ExecuteRequest) (*ExecuteResult, error) {
+	_ = ctx
+	e.req = req
+	return &ExecuteResult{Content: "你是指哪一个？", OutputType: "text/plain", Metadata: map[string]string{
+		metaResponseSource:     string(responseSourceAskUser),
+		metaAskUserQuestion:    "你是指哪一个？",
+		metaAskUserInputType:   "choice",
+		metaAskUserOptionsJSON: `["整理上周订单报表","给供应商写催货邮件","都不是，是新的事情"]`,
+	}}, nil
+}
+
+func TestRouteClarificationCandidatesSurviveIntoPendingAnswer(t *testing.T) {
+	exec := &pendingAskClarificationExecutor{}
+	svc, p, inst := setupCaptureAgentService(t, exec)
+	defer svc.Close()
+	metadata := map[string]string{
+		"bot_route_clarification":   "1",
+		"bot_route_candidates_json": `[{"session":"bot_p#t-a","title":"整理上周订单报表","goal":"整理上周订单报表"},{"session":"bot_p#t-b","title":"给供应商写催货邮件"}]`,
+	}
+	sess, _, _, err := svc.SendMessage(context.Background(), p, inst.ID, SendMessageInput{
+		ClientSessionKey: "bot_p", ClientMessageID: "clarify-q", Content: "继续", Metadata: metadata,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sess.Metadata[sessionMetaPendingRouteClarification] != "1" || !strings.Contains(sess.Metadata[sessionMetaPendingRouteClarificationJSON], "整理上周订单报表") {
+		t.Fatalf("pending clarification metadata missing: %+v", sess.Metadata)
+	}
+	if _, _, _, err := svc.SendMessage(context.Background(), p, inst.ID, SendMessageInput{
+		ClientSessionKey: "bot_p", ClientMessageID: "clarify-a", Content: "1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got := exec.req.Message.Content
+	for _, want := range []string{"[routing clarification answer]", "整理上周订单报表", "给供应商写催货邮件", "都不是，是新的事情"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("answer execution input missing %q:\n%s", want, got)
+		}
+	}
+}

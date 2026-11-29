@@ -126,3 +126,44 @@ func TestHubRouteTimeoutAndUnsureGoToMain(t *testing.T) {
 		}
 	}
 }
+
+func TestHubRouteClarifyPostsToMainWithCandidatesMetadata(t *testing.T) {
+	fake := &routeSrv{answer: `{"session":"bot_alice","via":"clarify","ambiguous":true,"confidence":0.5,"candidates":[{"session":"bot_alice#t-a","title":"整理上周订单报表","goal":"整理上周订单报表"},{"session":"bot_alice#t-b","title":"给供应商写催货邮件"}]}`}
+	srv := httptest.NewServer(http.HandlerFunc(fake.handle))
+	defer srv.Close()
+	svc := newTurnKeyService(t, srv)
+
+	admission, err := svc.AdmitDesktopMessageIn(context.Background(), "tenant-a", "alice", "bot_alice", "继续", "execute", "k-clarify", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if admission.Session != "bot_alice" {
+		t.Fatalf("clarification did not stay in main: %+v", admission)
+	}
+	fake.mu.Lock()
+	posts := append([]string(nil), fake.messages...)
+	fake.mu.Unlock()
+	if len(posts) != 1 {
+		t.Fatalf("posts = %d", len(posts))
+	}
+	var body struct {
+		SessionKey string            `json:"client_session_key"`
+		Metadata   map[string]string `json:"metadata"`
+	}
+	if err := json.Unmarshal([]byte(posts[0]), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.SessionKey != "bot_alice" {
+		t.Fatalf("posted session = %q", body.SessionKey)
+	}
+	if body.Metadata["bot_route_clarification"] != "1" {
+		t.Fatalf("clarification metadata missing: %+v", body.Metadata)
+	}
+	payload := body.Metadata["bot_route_candidates_json"]
+	if !strings.Contains(payload, "整理上周订单报表") || !strings.Contains(payload, "bot_alice#t-a") || !strings.Contains(payload, "给供应商写催货邮件") {
+		t.Fatalf("candidates payload = %s", payload)
+	}
+	if strings.Contains(payload, "bot_other") {
+		t.Fatalf("foreign candidate leaked: %s", payload)
+	}
+}

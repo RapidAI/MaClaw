@@ -9,10 +9,12 @@ import (
 )
 
 const (
-	sessionMetaPendingAskUser          = "pending_ask_user"
-	sessionMetaPendingAskUserQuestion  = "pending_ask_user_question"
-	sessionMetaPendingAskUserInputType = "pending_ask_user_input_type"
-	sessionMetaPendingAskUserOptions   = "pending_ask_user_options_json"
+	sessionMetaPendingAskUser                = "pending_ask_user"
+	sessionMetaPendingAskUserQuestion        = "pending_ask_user_question"
+	sessionMetaPendingAskUserInputType       = "pending_ask_user_input_type"
+	sessionMetaPendingAskUserOptions         = "pending_ask_user_options_json"
+	sessionMetaPendingRouteClarification     = "pending_route_clarification"
+	sessionMetaPendingRouteClarificationJSON = "pending_route_candidates_json"
 )
 
 func buildEffectiveUserContent(sess Session, raw string) (string, *agent.AskUserRequest) {
@@ -25,6 +27,11 @@ func buildEffectiveUserContent(sess Session, raw string) (string, *agent.AskUser
 	answer := resolveAskUserAnswer(raw, options)
 	req := &agent.AskUserRequest{Question: question, InputType: inputType, Options: options}
 	text := agent.FormatPendingAskUserAnswerHint(question, answer, "")
+	if strings.TrimSpace(sess.Metadata[sessionMetaPendingRouteClarification]) == "1" {
+		if clarification := routeClarificationAnswerInstruction(sess.Metadata[sessionMetaPendingRouteClarificationJSON]); clarification != "" {
+			text += "\n\n" + clarification
+		}
+	}
 	if strings.Contains(question, "登录状态会留在这个浏览器里") {
 		text += "\nContinue the original task in that same browser. If this site opens a window, continue there; the website login stays in this browser. Do not open another site, profile, or browser."
 	}
@@ -118,6 +125,8 @@ func clearPendingAskUserMetadata(metadata map[string]string) map[string]string {
 	delete(next, sessionMetaPendingAskUserQuestion)
 	delete(next, sessionMetaPendingAskUserInputType)
 	delete(next, sessionMetaPendingAskUserOptions)
+	delete(next, sessionMetaPendingRouteClarification)
+	delete(next, sessionMetaPendingRouteClarificationJSON)
 	return next
 }
 
