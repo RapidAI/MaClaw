@@ -526,6 +526,60 @@ export function IconBolt(props: IconProps) {
     });
 }
 
+/** Two solid pause bars — pause a running task. */
+export function IconPause(props: IconProps) {
+    return baseSvg({
+        ...props,
+        children: (
+            <>
+                <rect x="7.2" y="5" width="3.6" height="14" rx="1.2" fill="currentColor" stroke="none" />
+                <rect x="13.2" y="5" width="3.6" height="14" rx="1.2" fill="currentColor" stroke="none" />
+            </>
+        ),
+    });
+}
+
+/** Box with an upward arrow — hand the task to someone else. */
+export function IconShare(props: IconProps) {
+    return baseSvg({
+        ...props,
+        children: (
+            <>
+                <path d="M12 3.5V14" />
+                <path d="m8.2 7 3.8-3.5L15.8 7" />
+                <path d="M7.5 10.5H6A1.8 1.8 0 0 0 4.2 12.3v6.4A1.8 1.8 0 0 0 6 20.5h12a1.8 1.8 0 0 0 1.8-1.8v-6.4a1.8 1.8 0 0 0-1.8-1.8h-1.5" />
+            </>
+        ),
+    });
+}
+
+/** Overlapping cards — switch between open tasks. */
+export function IconTasks(props: IconProps) {
+    return baseSvg({
+        ...props,
+        children: (
+            <>
+                <rect x="3.5" y="9.5" width="13.5" height="10.5" rx="1.6" />
+                <path d="M8 6.5h10.5A2 2 0 0 1 20.5 8.5v9" />
+            </>
+        ),
+    });
+}
+
+/** Horizontal ellipsis — more task actions live in this menu. */
+export function IconMore(props: IconProps) {
+    return baseSvg({
+        ...props,
+        children: (
+            <>
+                <circle cx="5" cy="12" r="1.7" fill="currentColor" stroke="none" />
+                <circle cx="12" cy="12" r="1.7" fill="currentColor" stroke="none" />
+                <circle cx="19" cy="12" r="1.7" fill="currentColor" stroke="none" />
+            </>
+        ),
+    });
+}
+
 export type StatusGlyphKind = "ok" | "error" | "pending" | "warn" | "tool" | "info" | "offline";
 
 /** Inline status mark used next to short labels. Prefer this over emoji or text badges. */

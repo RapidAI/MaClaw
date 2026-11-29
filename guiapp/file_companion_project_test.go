@@ -16,8 +16,8 @@ import (
 func TestFileCompanionProjectRoundTripKeepsThePDFHighlightsAndChat(t *testing.T) {
 	app := &App{testHomeDir: t.TempDir()}
 	t.Cleanup(func() {
-		if app.imHandler != nil && app.imHandler.memory != nil {
-			app.imHandler.memory.Stop()
+		if app.fileCompanionHandler() != nil && app.fileCompanionHandler().memory != nil {
+			app.fileCompanionHandler().memory.Stop()
 		}
 	})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -153,8 +153,8 @@ func TestFileCompanionCleanAnnotationsKeepsANameWithinBudget(t *testing.T) {
 func TestFileCompanionProjectRestoresDiscussionAndTranslations(t *testing.T) {
 	app := &App{testHomeDir: t.TempDir()}
 	t.Cleanup(func() {
-		if app.imHandler != nil && app.imHandler.memory != nil {
-			app.imHandler.memory.Stop()
+		if app.fileCompanionHandler() != nil && app.fileCompanionHandler().memory != nil {
+			app.fileCompanionHandler().memory.Stop()
 		}
 	})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -249,8 +249,8 @@ func TestFileCompanionProjectRestoresDiscussionAndTranslations(t *testing.T) {
 func TestFileCompanionProjectPaperCardComesBack(t *testing.T) {
 	app := &App{testHomeDir: t.TempDir()}
 	t.Cleanup(func() {
-		if app.imHandler != nil && app.imHandler.memory != nil {
-			app.imHandler.memory.Stop()
+		if app.fileCompanionHandler() != nil && app.fileCompanionHandler().memory != nil {
+			app.fileCompanionHandler().memory.Stop()
 		}
 	})
 	ctx, cancel := context.WithCancel(context.Background())

@@ -12,6 +12,7 @@ import 'katex/dist/katex.min.css';
 import { documentMarkdownImageSrc, MarkdownExternalLink, MarkdownImagePreview, MarkdownLinkedImage, safeHttpURL } from './markdownMedia';
 import type { CodePreviewTheme } from './FileTabBar';
 import { markdownPreviewInkFromBg, type MarkdownPreviewInk } from './markdownPreviewInk';
+import { repoWikiHeadingAnchor } from './repoWikiPaths';
 
 /**
  * `==mark==` is not GFM, but the previous preview painter highlighted it and
@@ -126,6 +127,7 @@ interface MdPreviewBlockCtx {
     ink: MarkdownPreviewInk;
     matchSet: Set<number>;
     activeMatchLine: number;
+    onOpenRelativeLink?: (href: string) => void;
 }
 
 /** Wrap a markdown block with line-range attrs for find / go-to-line. */
@@ -187,17 +189,26 @@ function fencedCodeLanguage(node: any): string {
     return first.replace(/^language-/, '');
 }
 
+function headingText(node: any): string {
+    if (!node) return "";
+    if (typeof node.value === "string") return node.value;
+    return (node.children || []).map(headingText).join("");
+}
+
 function buildMarkdownComponents(ctx: MdPreviewBlockCtx): Components {
     const { ink } = ctx;
     const wrap = (node: any, child: React.ReactNode, className?: string) => wrapMdFindBlock(ctx, node?.position, child, className);
 
     const headingSizes: Record<number, number> = { 1: 22, 2: 18, 3: 15, 4: 14, 5: 13, 6: 12 };
     const headingMargins: Record<number, string> = { 1: '16px 0 8px', 2: '14px 0 6px', 3: '12px 0 4px', 4: '10px 0 4px', 5: '8px 0 3px', 6: '8px 0 3px' };
-    const heading = ({ level, node, children }: any) => wrap(node, (
-        <div style={{ fontSize: headingSizes[level] || 14, fontWeight: level <= 2 ? 700 : 600, margin: headingMargins[level] || '8px 0 3px', color: ink.emphasis, borderBottom: level <= 2 ? `1px solid ${ink.rule}` : undefined, paddingBottom: level <= 2 ? 4 : undefined }}>
-            {children}
-        </div>
-    ));
+    const heading = ({ level, node, children }: any) => {
+        const id = ctx.onOpenRelativeLink ? repoWikiHeadingAnchor(headingText(node)) : "";
+        return wrap(node, (
+            <div id={id || undefined} style={{ fontSize: headingSizes[level] || 14, fontWeight: level <= 2 ? 700 : 600, margin: headingMargins[level] || '8px 0 3px', color: ink.emphasis, borderBottom: level <= 2 ? `1px solid ${ink.rule}` : undefined, paddingBottom: level <= 2 ? 4 : undefined, scrollMarginTop: 12 }}>
+                {children}
+            </div>
+        ));
+    };
 
     const cellStyle: React.CSSProperties = {
         border: `1px solid ${ink.rule}`,
@@ -286,6 +297,9 @@ function buildMarkdownComponents(ctx: MdPreviewBlockCtx): Components {
         a: ({ href, children }: any) => {
             const safe = safeHttpURL(String(href || ''));
             if (safe) return <MarkdownExternalLink href={safe} color={ink.link}>{children}</MarkdownExternalLink>;
+            if (ctx.onOpenRelativeLink) {
+                return <a href={String(href || '')} onClick={(event) => { event.preventDefault(); ctx.onOpenRelativeLink?.(String(href || '')); }} style={{ color: ink.link, textDecoration: 'underline', cursor: 'pointer' }}>{children}</a>;
+            }
             // In-page anchors and relative document paths are not navigable here.
             return <span style={{ color: ink.link, textDecoration: 'underline' }}>{children}</span>;
         },
@@ -314,18 +328,20 @@ export const MarkdownPreview = React.memo(function MarkdownPreview({
     theme,
     matchLineIndexes = EMPTY_MD_MATCH_LINE_INDEXES,
     activeMatchLine = -1,
+    onOpenRelativeLink,
 }: {
     content: string;
     theme: CodePreviewTheme;
     matchLineIndexes?: number[];
     activeMatchLine?: number;
+    onOpenRelativeLink?: (href: string) => void;
 }) {
     const matchSet = useMemo(() => new Set(matchLineIndexes), [matchLineIndexes]);
     const ink = useMemo(() => markdownPreviewInkFromBg(theme.bg), [theme.bg]);
 
     const components = useMemo(
-        () => buildMarkdownComponents({ ink, matchSet, activeMatchLine }),
-        [activeMatchLine, ink, matchSet],
+        () => buildMarkdownComponents({ ink, matchSet, activeMatchLine, onOpenRelativeLink }),
+        [activeMatchLine, ink, matchSet, onOpenRelativeLink],
     );
 
     const rendered = useMemo(() => (

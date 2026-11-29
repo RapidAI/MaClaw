@@ -2052,7 +2052,7 @@ func (a *App) FetchFileCompanionShareChat(path string) (FileCompanionShareChatRe
 		// turn's own save would then race this copy back. The window retries
 		// after the turn.
 		sessionID := fileCompanionSessionID(canonical)
-		if a.imHandler == nil || a.imHandler.inFlightTurnForUser("file-companion:"+sessionID) == nil {
+		if a.fileCompanionHandler() == nil || a.fileCompanionHandler().inFlightTurnForUser("file-companion:"+sessionID) == nil {
 			_ = a.writeFileCompanionProjectSession(sessionID, messages)
 		}
 	}

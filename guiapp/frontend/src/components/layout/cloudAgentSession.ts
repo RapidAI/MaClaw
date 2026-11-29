@@ -132,12 +132,37 @@ export function cloudAgentTrail(key: string): CodingAgentTimelineItem[] | null {
     return trail.builder.snapshot();
 }
 
+/** The book seals thinking at MAX(seq)+1 so the 40-row replay tail still
+ * holds it. That position is retention, not the order the thought was read.
+ * The phone and the watch snapshot both show the sealed thought before the
+ * tools. A thought that already sits between tools keeps that order. */
+function sealedThoughtTrailsLast(events: Array<{ kind?: string; text?: string }>): boolean {
+    let seenThinking = false;
+    let seenProgress = false;
+    let progressAfterThinking = false;
+    for (const event of events) {
+        if (!String(event?.text || '').trim()) continue;
+        const kind = String(event?.kind || '');
+        if (kind === 'thinking') seenThinking = true;
+        else if (kind === 'progress') {
+            seenProgress = true;
+            if (seenThinking) progressAfterThinking = true;
+        }
+    }
+    return seenThinking && seenProgress && !progressAfterThinking;
+}
+
 /**
- * Persisted cloud_get_task events, in seq order. Thinking rows are already
- * sealed. An empty list stays undefined so a caller can fall back.
+ * Persisted cloud_get_task events. Thinking rows are already sealed. An
+ * empty list stays undefined so a caller can fall back.
  */
 export function codingTimelineFromTurnEvents(events: Array<{ kind?: string; text?: string; seq?: number }> | null | undefined): CodingAgentTimelineItem[] | undefined {
     if (!events?.length) return undefined;
+    // Fold in seq order so a progress cursor is claimed before the seal
+    // takes the next sequence. Moving the seal ahead of that fold drops the
+    // tool: the thought is allocated sequence 1 and the tool's own cursor
+    // then looks like a replay.
+    const hoist = sealedThoughtTrailsLast(events);
     const builder = new CodingAgentTrailBuilder();
     for (const event of events) {
         const text = String(event?.text || '');
@@ -148,7 +173,12 @@ export function codingTimelineFromTurnEvents(events: Array<{ kind?: string; text
         else if (kind === 'progress') builder.progress(text, seq);
     }
     const snapshot = builder.snapshot();
-    return snapshot.length ? snapshot : undefined;
+    if (!snapshot.length) return undefined;
+    if (!hoist) return snapshot;
+    const thoughts = snapshot.filter(item => item.kind === 'thinking');
+    const rest = snapshot.filter(item => item.kind !== 'thinking');
+    if (!thoughts.length || !rest.length) return snapshot;
+    return [...thoughts, ...rest];
 }
 
 /** Request id the stored trail belongs to ('' before the first round frame). */

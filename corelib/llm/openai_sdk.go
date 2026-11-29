@@ -441,14 +441,16 @@ func openAISDKChunkLegacyFunctionCall(raw string) *sseFunctionCallDelta {
 // the whole completion inside the block returns an empty body.
 func finishOpenAISDKStreamMessage(rawContent, reasoning string) Message {
 	visibleContent, taggedReasoning := splitOpenAIThinkingTags(rawContent)
-	if strings.Contains(strings.ToLower(rawContent), "<think>") {
+	if rawContentHasLiteralThinkTag(rawContent) {
 		visibleContent = strings.TrimPrefix(visibleContent, "\\")
 	}
-	return Message{
+	msg := Message{
 		Role:             "assistant",
 		Content:          StripAllExtra(visibleContent),
 		ReasoningContent: StripLeakedReasoningProtocol(mergeOpenAIReasoningText(reasoning, taggedReasoning)),
 	}
+	noteInlineThinkPark(&msg, reasoning, taggedReasoning)
+	return msg
 }
 
 // openAISDKChunkDeltaText reads content and reasoning from one SSE chunk.

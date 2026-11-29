@@ -159,6 +159,14 @@ export function GlyphDropInbox({ size = 22 }: { size?: number }) {
   </>);
 }
 
+export function GlyphDownload({ size = 15 }: { size?: number }) {
+  return glyphSvg(size, 1.7, <>
+    <path d="M12 3.5v11" />
+    <path d="m7.5 10 4.5 4.5 4.5-4.5" />
+    <path d="M4.5 15.5v3A2 2 0 0 0 6.5 20.5h11a2 2 0 0 0 2-2v-3" />
+  </>);
+}
+
 export function GlyphRefresh({ size = 15 }: { size?: number }) {
   return glyphSvg(size, 1.7, <>
     <path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3" />

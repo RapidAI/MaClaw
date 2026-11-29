@@ -588,8 +588,81 @@ type NewRoundCallback func()
 // agent loop completes (tool execution may still be in progress).
 type StreamDoneCallback func()
 
+// stripThinkTags drops inline think blocks from a finished reply. The inside
+// is the scratchpad and must not become the answer. llm.StripThinkTags only
+// matches a literal backslash after the close tag, so a normal block would
+// be stored as the reply. Details blocks stay stripped. This is not the
+// stream filter: flushableThinkFilter still trims and joins on its own.
 func stripThinkTags(s string) string {
-	return llm.StripDetailsBlocks(llm.StripThinkTags(s))
+	visible, _ := sealStreamedVisible(s)
+	return visible
+}
+
+// sealStreamedVisible is the batch form of the stream divert. The literal
+// think filter misses escaped and case-folded tags, and a non-empty filter
+// buffer used to replace the stripped body, putting the scratchpad back.
+func sealStreamedVisible(s string) (visible, peeled string) {
+	visible, peeled = llm.SplitInlineThinkTags(s)
+	return llm.StripDetailsBlocks(visible), peeled
+}
+
+// promoteParkedAnswer copies a reasoning-channel answer into an empty reply.
+// A think block parked on the reasoning lane is not that answer: when parked
+// is set, only channel (the provider reasoning before the peel was joined)
+// may be copied. Tool-call turns keep the thought out of the bubble.
+func promoteParkedAnswer(content, mergedReasoning, channel string, calls []llm.ToolCall, parked bool) string {
+	if strings.TrimSpace(content) != "" || len(calls) > 0 {
+		return content
+	}
+	source := mergedReasoning
+	if parked {
+		source = channel
+	}
+	answer := stripXMLToolCalls(stripFunctionCalls(stripThinkTags(source)))
+	if strings.TrimSpace(answer) == "" {
+		return content
+	}
+	return answer
+}
+
+func thinkPeelParked(peels ...string) bool {
+	for _, peel := range peels {
+		if strings.TrimSpace(peel) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func mergeSealedReasoning(existing, peeled string) string {
+	existing = strings.TrimSpace(existing)
+	peeled = strings.TrimSpace(peeled)
+	switch {
+	case peeled == "":
+		return existing
+	case existing == "":
+		return peeled
+	case existing == peeled || strings.Contains(existing, peeled):
+		return existing
+	case strings.Contains(peeled, existing):
+		return peeled
+	default:
+		return existing + "\n" + peeled
+	}
+}
+
+// adoptSealedStreamContent stores the visible stream the caller already
+// showed when that buffer is no longer than the parsed body. Either string
+// can still carry a think block. The inside is parked on the reasoning lane.
+func adoptSealedStreamContent(parsed, filtered, reasoning string) (string, string, bool) {
+	parsedVisible, parsedPeeled := sealStreamedVisible(parsed)
+	filteredVisible, filteredPeeled := sealStreamedVisible(filtered)
+	content := parsedVisible
+	if filtered != "" && (parsed == "" || len(filtered) <= len(parsed)) {
+		content = filteredVisible
+	}
+	parked := thinkPeelParked(parsedPeeled, filteredPeeled)
+	return content, mergeSealedReasoning(mergeSealedReasoning(reasoning, parsedPeeled), filteredPeeled), parked
 }
 
 func stripFunctionCalls(s string) string {
@@ -1067,7 +1140,10 @@ func (h *IMMessageHandler) doOpenAILLMRequestStreamSDK(
 	streamCtx, cancelStream := context.WithCancel(reqCtx)
 	defer cancelStream()
 	reasoningDisplay := newReasoningDisplayStream(onToken, cancelStream)
-	tf := newThinkFilterWithReasoning(fcf.Callback(), reasoningDisplay.ThinkCallback())
+	// The literal filter keeps its own trim and block join. Escaped tags pass
+	// through it; this divert is what keeps them off the visible writer.
+	inlineVisible, flushInlineThink := llm.DivertInlineThinkTags(fcf.Callback(), reasoningDisplay.ThinkCallback())
+	tf := newThinkFilterWithReasoning(inlineVisible, reasoningDisplay.ThinkCallback())
 
 	httpDoStartedAt := time.Now()
 	resp, err := llm.DoOpenAIRequestStreamWithReasoning(streamCtx, cfg, messages, tools, httpClient, func(delta string) {
@@ -1080,6 +1156,7 @@ func (h *IMMessageHandler) doOpenAILLMRequestStreamSDK(
 	}
 
 	tf.Flush()
+	flushInlineThink()
 	reasoningDisplay.Flush()
 	fcf.Flush()
 	tcf.Flush()
@@ -1105,12 +1182,14 @@ func (h *IMMessageHandler) doOpenAILLMRequestStreamSDK(
 	choice := resp.Choices[0]
 	msg := choice.Message
 	rawContent := msg.Content
-	content := stripXMLToolCalls(stripFunctionCalls(stripThinkTags(rawContent)))
+	visibleRaw, peeledRaw := sealStreamedVisible(rawContent)
+	content := stripXMLToolCalls(stripFunctionCalls(visibleRaw))
 	filteredStr := filteredBuf.String()
+	visibleFiltered, peeledFiltered := sealStreamedVisible(filteredStr)
 	// A Hy3 call recovered from reasoning clears the premature forecast.
 	// A call that the content stream itself suppressed keeps its preface.
 	if filteredStr != "" && (strings.TrimSpace(rawContent) != "" || len(msg.ToolCalls) == 0 || tcf.Suppressed()) {
-		content = stripXMLToolCalls(filteredStr)
+		content = stripXMLToolCalls(visibleFiltered)
 	}
 	BrowserDiagCP5_StreamFilter(
 		rpf.Halted(), rpf.SuppressedRunes(),
@@ -1120,15 +1199,16 @@ func (h *IMMessageHandler) doOpenAILLMRequestStreamSDK(
 		filteredStr,
 	)
 	reasoning := stripXMLToolCalls(stripRolePrefixReasoningForDisplay(msg.ReasoningContent))
-	if content == "" && reasoning != "" && len(msg.ToolCalls) == 0 {
-		// Untagged reasoning is the answer some models put on that channel.
-		// A <think> block stays in the reasoning lane. Lifting it would print
-		// the chain of thought in the chat bubble. Document parsers read the
-		// reasoning channel themselves.
-		content = stripXMLToolCalls(stripFunctionCalls(stripThinkTags(reasoning)))
-	}
+	channel := stripXMLToolCalls(stripRolePrefixReasoningForDisplay(msg.ReasoningChannel))
+	// Untagged reasoning is the answer some models put on that channel.
+	// A <think> block is already parked on the reasoning lane by the parser.
+	// Copying the merged lane would print that scratchpad in the chat bubble.
+	// The provider channel, before the peel was joined, is the only answer.
+	content = promoteParkedAnswer(content, reasoning, channel, msg.ToolCalls, msg.ThinkParked)
+	reasoning = mergeSealedReasoning(mergeSealedReasoning(reasoning, peeledRaw), peeledFiltered)
 	msg.Content = content
 	msg.ReasoningContent = reasoning
+	msg.ThinkParked = msg.ThinkParked || thinkPeelParked(peeledRaw, peeledFiltered)
 	finishReason := choice.FinishReason
 	truncatedTools := append([]string(nil), choice.TruncatedToolNames...)
 	if len(msg.ToolCalls) == 0 {
@@ -1219,15 +1299,17 @@ func (h *IMMessageHandler) doGoogleLLMRequestStream(
 	streamCtx, cancelStream := context.WithCancel(reqCtx)
 	defer cancelStream()
 	reasoningDisplay := newReasoningDisplayStream(onToken, cancelStream)
+	inlineVisible, flushInlineThink := llm.DivertInlineThinkTags(repf.Write, reasoningDisplay.ThinkCallback())
 
 	httpDoStartedAt := time.Now()
-	resp, err := llm.DoGoogleRequestStreamWithReasoning(streamCtx, cfg, messages, tools, httpClient, repf.Write, reasoningDisplay.Write)
+	resp, err := llm.DoGoogleRequestStreamWithReasoning(streamCtx, cfg, messages, tools, httpClient, inlineVisible, reasoningDisplay.Write)
 	if metrics != nil {
 		metrics.HTTPDoNanos += time.Since(httpDoStartedAt).Nanoseconds()
 		if metrics.FirstSSEWaitNanos == 0 {
 			metrics.FirstSSEWaitNanos = metrics.HTTPDoNanos
 		}
 	}
+	flushInlineThink()
 	reasoningDisplay.Flush()
 	repf.Flush()
 	rpf.Flush()
@@ -1243,10 +1325,12 @@ func (h *IMMessageHandler) doGoogleLLMRequestStream(
 	}
 	if resp != nil && len(resp.Choices) > 0 {
 		msg := resp.Choices[0].Message
-		if filtered := filteredBuf.String(); filtered != "" && (msg.Content == "" || len(filtered) <= len(msg.Content)) {
-			msg.Content = filtered
-		}
-		msg.ReasoningContent = stripRolePrefixReasoningForDisplay(msg.ReasoningContent)
+		channel := stripRolePrefixReasoningForDisplay(msg.ReasoningContent)
+		content, reasoning, parked := adoptSealedStreamContent(msg.Content, filteredBuf.String(), channel)
+		msg.Content = promoteParkedAnswer(content, channel, channel, msg.ToolCalls, parked)
+		msg.ReasoningContent = reasoning
+		msg.ThinkParked = parked
+		msg.ReasoningChannel = channel
 		resp.Choices[0].Message = msg
 	}
 	return resp, err
@@ -1284,9 +1368,10 @@ func (h *IMMessageHandler) doAnthropicLLMRequestStream(
 	streamCtx, cancelStream := context.WithCancel(reqCtx)
 	defer cancelStream()
 	reasoningDisplay := newReasoningDisplayStream(onToken, cancelStream)
+	inlineVisible, flushInlineThink := llm.DivertInlineThinkTags(repf.Write, reasoningDisplay.ThinkCallback())
 
 	httpDoStartedAt := time.Now()
-	resp, err := llm.DoAnthropicRequestStreamWithReasoning(streamCtx, cfg, messages, tools, httpClient, repf.Write, reasoningDisplay.Write)
+	resp, err := llm.DoAnthropicRequestStreamWithReasoning(streamCtx, cfg, messages, tools, httpClient, inlineVisible, reasoningDisplay.Write)
 	if metrics != nil {
 		metrics.HTTPDoNanos += time.Since(httpDoStartedAt).Nanoseconds()
 		if metrics.FirstSSEWaitNanos == 0 {
@@ -1294,6 +1379,7 @@ func (h *IMMessageHandler) doAnthropicLLMRequestStream(
 		}
 	}
 
+	flushInlineThink()
 	reasoningDisplay.Flush()
 	repf.Flush()
 	rpf.Flush()
@@ -1312,10 +1398,12 @@ func (h *IMMessageHandler) doAnthropicLLMRequestStream(
 	// a disconnect does not wipe a thinking panel that already had tokens.
 	if resp != nil && len(resp.Choices) > 0 {
 		msg := resp.Choices[0].Message
-		if filtered := filteredBuf.String(); filtered != "" && (msg.Content == "" || len(filtered) <= len(msg.Content)) {
-			msg.Content = filtered
-		}
-		msg.ReasoningContent = stripRolePrefixReasoningForDisplay(msg.ReasoningContent)
+		channel := stripRolePrefixReasoningForDisplay(msg.ReasoningContent)
+		content, reasoning, parked := adoptSealedStreamContent(msg.Content, filteredBuf.String(), channel)
+		msg.Content = promoteParkedAnswer(content, channel, channel, msg.ToolCalls, parked)
+		msg.ReasoningContent = reasoning
+		msg.ThinkParked = parked
+		msg.ReasoningChannel = channel
 		resp.Choices[0].Message = msg
 	}
 

@@ -2,7 +2,9 @@ package httpapi
 
 import (
 	"context"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -20,10 +22,13 @@ func localProbe(r *http.Request) bool {
 	return r != nil && strings.TrimSpace(r.Header.Get(localProbeHeader)) == "1"
 }
 
-// issueLocalDataURL is the same-machine address for a screenshot or a file.
-// Hub has already been asked, so it wakes the desktop and signs a short
-// ticket. An empty URL means the bytes still travel the existing Hub path:
-// a public desktop, a different node, or a node with no direct address.
+// issueLocalDataURL is the direct intranet address for a screenshot or a
+// file. Hub has already been asked, so it wakes the desktop and signs a
+// short ticket. The caller probes that address and comes back with
+// X-Maclaw-Skip-Local when the network cannot reach it, so an empty URL is
+// reserved for desktops that cannot possibly be direct: a public desktop, a
+// caller that is not a node, or a node with no direct address. A loopback
+// direct address is useful only to a caller on the same node.
 func issueLocalDataURL(ctx context.Context, pool *desktoppool.Pool, tenantID, userID, action string) (string, error) {
 	if pool == nil || edgeRegistry == nil || !edgenode.Enabled() {
 		return "", nil
@@ -43,11 +48,14 @@ func issueLocalDataURL(ctx context.Context, pool *desktoppool.Pool, tenantID, us
 	if err != nil {
 		return "", err
 	}
-	if strings.TrimSpace(server.NodeID) == "" || server.NodeID != caller {
+	if strings.TrimSpace(server.NodeID) == "" {
 		return "", nil
 	}
 	node, err := edgeRegistry.Lookup(ctx, server.NodeID)
 	if err != nil || strings.TrimSpace(node.DirectBase) == "" || strings.TrimSpace(node.DesktopdKey) == "" {
+		return "", nil
+	}
+	if server.NodeID != caller && directBaseLoopback(node.DirectBase) {
 		return "", nil
 	}
 	ticket, err := edgelink.SignLocal(node.DesktopdKey, edgelink.LocalClaims{
@@ -61,4 +69,16 @@ func issueLocalDataURL(ctx context.Context, pool *desktoppool.Pool, tenantID, us
 		return "", err
 	}
 	return strings.TrimRight(node.DirectBase, "/") + "/v1/desktops/local/" + ticket, nil
+}
+
+func directBaseLoopback(raw string) bool {
+	host := ""
+	if parsed, err := url.Parse(strings.TrimSpace(raw)); err == nil {
+		host = parsed.Hostname()
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }

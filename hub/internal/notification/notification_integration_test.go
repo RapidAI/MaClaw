@@ -272,6 +272,44 @@ func TestIntegration_HubAdminEndToEnd(t *testing.T) {
 // Validates: FR-2, FR-3
 // ---------------------------------------------------------------------------
 
+func TestCreateFromCascadeDoesNotPersistInvalidAudience(t *testing.T) {
+	svc, store, broadcaster := setupTestService(t)
+	ctx := context.Background()
+	incoming := &Notification{
+		ID:           "hc-invalid-audience",
+		Title:        "Retry me",
+		Content:      "Body",
+		Category:     CategorySystemAnnouncement,
+		Priority:     PriorityNormal,
+		AudienceType: AudienceType("invalid"),
+	}
+	if err := svc.CreateFromCascade(ctx, CascadeRequest{Notification: incoming}); err == nil {
+		t.Fatal("expected invalid cascade audience to fail")
+	}
+	found, err := store.FindBySource(ctx, "hubcenter", incoming.ID)
+	if err != nil {
+		t.Fatalf("FindBySource: %v", err)
+	}
+	if found != nil {
+		t.Fatal("failed cascade must not leave an idempotent row")
+	}
+	if got := len(broadcaster.getEnvelopes()); got != 0 {
+		t.Fatalf("failed cascade broadcast %d envelopes", got)
+	}
+
+	incoming.AudienceType = AudienceAll
+	if err := svc.CreateFromCascade(ctx, CascadeRequest{Notification: incoming}); err != nil {
+		t.Fatalf("retry cascade: %v", err)
+	}
+	found, err = store.FindBySource(ctx, "hubcenter", incoming.ID)
+	if err != nil {
+		t.Fatalf("FindBySource after retry: %v", err)
+	}
+	if found == nil {
+		t.Fatal("expected retry to persist the notification")
+	}
+}
+
 func TestIntegration_HubCenterCascade(t *testing.T) {
 	svc, store, broadcaster := setupTestService(t)
 	ctx := context.Background()

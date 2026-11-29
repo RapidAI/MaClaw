@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib/guinav"
 	"github.com/google/uuid"
 )
 
@@ -125,24 +126,26 @@ var (
 	ErrCannotRevoke        = errors.New("only published notifications can be revoked")
 	ErrCannotDelete        = errors.New("published notifications must be revoked before delete")
 	// Pinned-card validation errors.
-	ErrLinkURLInvalid    = errors.New("link_url must start with http:// or https://")
+	ErrLinkURLInvalid    = errors.New("link_url must be an http(s) URL or a maclaw://nav feature link")
 	ErrLinkURLTooLong    = errors.New("link_url exceeds 500 characters")
 	ErrButtonTextTooLong = errors.New("button_text exceeds 20 characters")
 )
 
 // validatePinnedFields validates the pinned-card extras and applies defaults:
 // an empty button label falls back to the source language's "View details",
-// the link must be http(s) so clients can open it, and both stay within caps.
+// the link must be http(s) or a maclaw://nav feature link, and both stay
+// within caps. A feature link is stored in canonical form.
 func validatePinnedFields(req *CreateRequest) error {
 	req.LinkURL = strings.TrimSpace(req.LinkURL)
 	if req.LinkURL != "" {
-		lower := strings.ToLower(req.LinkURL)
-		if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
+		canonical, ok := guinav.Canonical(req.LinkURL)
+		if !ok {
 			return ErrLinkURLInvalid
 		}
-		if len([]rune(req.LinkURL)) > 500 {
+		if len([]rune(canonical)) > 500 {
 			return ErrLinkURLTooLong
 		}
+		req.LinkURL = canonical
 	}
 	req.ButtonText = strings.TrimSpace(req.ButtonText)
 	if req.ButtonText == "" && (req.Pinned || req.PinnedForever) {

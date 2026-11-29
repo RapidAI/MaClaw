@@ -1543,7 +1543,7 @@ func fileCompanionTruncateRunes(s string, n int) string {
 }
 
 func (a *App) fileCompanionRememberNote(userID, userText, canonical string) {
-	if a == nil || a.imHandler == nil || a.imHandler.memory == nil {
+	if a == nil || a.fileCompanionHandler() == nil || a.fileCompanionHandler().memory == nil {
 		return
 	}
 	turn := fileCompanionVideoNoteLabel
@@ -1553,17 +1553,17 @@ func (a *App) fileCompanionRememberNote(userID, userText, canonical string) {
 	body := turn + "\n\n" + fileCompanionVideoNoteMarker + "\n\n" + agent.FilePathPromptPrefix + "\n" + canonical + "\n"
 	// Save replaces the session. The note pair has to carry the earlier
 	// transcript, or generating a note deletes the questions before it.
-	history := append([]agent.ConversationEntry(nil), a.imHandler.memory.Load(userID)...)
+	history := append([]agent.ConversationEntry(nil), a.fileCompanionHandler().memory.Load(userID)...)
 	history = append(history,
 		agent.ConversationEntry{Role: "user", Content: body},
 		agent.ConversationEntry{Role: "assistant", Content: fileCompanionVideoNoteStored},
 	)
-	a.imHandler.saveConversationHistoryTimed(userID, history, nil)
+	a.fileCompanionHandler().saveConversationHistoryTimed(userID, history, nil)
 	// The note file is replaced on regenerate. The turn index is the saved
 	// placeholder that owns that file, counted after save so a rejected save
 	// cannot point at a row that was not written.
 	sessionID := strings.TrimPrefix(strings.TrimSpace(userID), "file-companion:")
-	a.fileCompanionRecordVideoNoteTurn(sessionID, fileCompanionCountStoredNotes(a.imHandler.memory.Load(userID)))
+	a.fileCompanionRecordVideoNoteTurn(sessionID, fileCompanionCountStoredNotes(a.fileCompanionHandler().memory.Load(userID)))
 }
 
 func fileCompanionCountStoredNotes(entries []agent.ConversationEntry) int {

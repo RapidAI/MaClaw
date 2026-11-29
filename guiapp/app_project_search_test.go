@@ -430,7 +430,7 @@ func TestRecoveredTaskMetadataHelpers(t *testing.T) {
 	}
 
 	merged := mergeRecoveredTaskTags(
-		[]string{taskForkedTag, "remote_host:10.0.0.1", taskRemoteCodingDevTag},
+		[]string{taskForkedTag, "remote_host:10.0.0.1", taskRemoteCodingDevTag, taskGitServiceTagPrefix + "github", taskGitRepoTagPrefix + "acme/app"},
 		[]string{taskLegacyManualTag, taskLegacyRecentTag, "C:/tasks/keep", taskManagementTag},
 	)
 	if projectRecordHasTag(memory.ProjectRecord{Tags: merged}, taskForkedTag) {
@@ -438,6 +438,10 @@ func TestRecoveredTaskMetadataHelpers(t *testing.T) {
 	}
 	if !projectRecordHasTag(memory.ProjectRecord{Tags: merged}, taskRemoteCodingDevTag) {
 		t.Fatalf("merged tags = %#v, want preserved remote coding tag", merged)
+	}
+	if !projectRecordHasTag(memory.ProjectRecord{Tags: merged}, taskGitServiceTagPrefix+"github") ||
+		!projectRecordHasTag(memory.ProjectRecord{Tags: merged}, taskGitRepoTagPrefix+"acme/app") {
+		t.Fatalf("merged tags = %#v, want preserved repository association", merged)
 	}
 }
 
@@ -1331,6 +1335,9 @@ func TestSanitizeTaskMetadataTagValue(t *testing.T) {
 	}
 	if shouldKeepTaskTagOnRemoteMetaUpdate("task_sediment") || !shouldKeepTaskTagOnRemoteMetaUpdate(taskRemoteCodingDevTag) {
 		t.Fatal("shouldKeepTaskTagOnRemoteMetaUpdate")
+	}
+	if !shouldKeepTaskTagOnRemoteMetaUpdate(taskGitRepoTagPrefix + "acme/app") {
+		t.Fatal("repository association must survive SSH metadata edits")
 	}
 }
 

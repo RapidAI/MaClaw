@@ -55,9 +55,9 @@ export function enqueueUIAppearancePublish(set: AppearancePublisher, payload: St
     ));
 }
 
-// Write the stored shell theme before the main window's bundle finishes
-// loading. The companion is another process and can open during that gap;
-// waiting for the app chunk left it on the previous file.
+// Write the stored shell theme before either window's bundle finishes
+// loading. The companion can open during that gap; waiting for the app chunk
+// left it on the previous file.
 export function publishStoredUIAppearance(): void {
     const set = appearancePublisher();
     const payload = readStoredAppearance();

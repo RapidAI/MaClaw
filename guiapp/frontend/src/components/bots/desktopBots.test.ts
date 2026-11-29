@@ -44,6 +44,21 @@ describe('desktop bots', () => {
         expect(botsForUser('bob')).toEqual([]);
     });
 
+    it('names a new bot with the first free number, not the list count', () => {
+        addDesktopBot('alice', 1);
+        addDesktopBot('alice', 2);
+        // After renaming "Bot 1" away the numbering has a gap and the list
+        // still holds 2 bots; a count-based guess would repeat "Bot 3"… but
+        // the rule is simply the first FREE number, so the new bot is Bot 1.
+        renameDesktopBot('alice', botsForUser('alice')[0].id, '值班');
+        expect(addDesktopBot('alice', 3).title).toBe('Bot 1');
+
+        deleteDesktopBot('alice', botsForUser('alice')[2].id);
+        expect(botsForUser('alice').map(bot => bot.title)).toEqual(['值班', 'Bot 2']);
+        // The first free number again — not 3, even though 2 bots exist.
+        expect(addDesktopBot('alice', 4).title).toBe('Bot 1');
+    });
+
     it('writes a result onto the request that produced it', () => {
         saveBotMessages('alice', 'bot_1', [
             { id: 'a', role: 'assistant', content: '', pending: true, requestId: 'desktop-bot-1' },

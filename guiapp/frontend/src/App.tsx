@@ -183,7 +183,9 @@ import { ToolConfiguration } from './components/tools/ToolConfiguration';
 import { PROJECT_PAGE_SIZE, knownProviderEndpoints, recommendedModels, subscriptionUrls, getModelDisplayName, localizeModelNote, type ProviderEndpoint } from './config/providerCatalog';
 import { TOOL_NAMES, getToolLabel, isToolTab, normalizeToolTab } from './config/toolCatalog';
 import { getSettingsTabOptions, resolveSettingsTabId, type SettingsTabId, type SettingsTabVisibility } from './config/settingsTabs';
-import { OPEN_SETTINGS_EVENT, openLLMProviderManagement, type OpenSettingsDetail } from './utils/settingsNavigation';
+import { OPEN_SETTINGS_EVENT, openLLMProviderManagement, openSettingsTab, type OpenSettingsDetail } from './utils/settingsNavigation';
+import { OPEN_GUI_NAV_EVENT, guiNavAction } from './utils/guiNavLink';
+import { requestRailMiddleFocus } from './components/layout/railMiddleFocus';
 import { grantSolo, settingsNavIsSolo, type SoloSettingsTab } from './utils/settingsSolo';
 import { OPEN_FILE_LIBRARY_EVENT } from './utils/fileLibraryNavigation';
 import { OPEN_EXPERT_CONVERSATION_EVENT } from './utils/expertConversationNavigation';
@@ -2981,6 +2983,36 @@ function App() {
         setToolDropdownOpen(false);
         if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('maclaw:focus-background-tasks'));
     }, [setNavTabNow]);
+
+    // A pinned banner whose link is maclaw://nav/<id> opens that rail page.
+    // http(s) stays in the banner and goes to the system browser.
+    const openPinnedGuiNav = (event: Event) => {
+        const id = String((event as CustomEvent<{ id?: string }>).detail?.id || "");
+        const action = guiNavAction(id);
+        if (!action) return;
+        if (action.kind === "tasks") {
+            openBackgroundTaskMonitor();
+            return;
+        }
+        if (action.kind === "assistant") {
+            switchTool("ai");
+            requestRailMiddleFocus(action.focus);
+            openTaskPane();
+            return;
+        }
+        if (action.kind === "settings") {
+            openSettingsTab(action.tab, action.solo ? { hideSettingsNav: true } : undefined);
+            return;
+        }
+        switchTool(action.tool);
+    };
+    const openPinnedGuiNavRef = useRef(openPinnedGuiNav);
+    openPinnedGuiNavRef.current = openPinnedGuiNav;
+    useEffect(() => {
+        const onOpen = (event: Event) => openPinnedGuiNavRef.current(event);
+        window.addEventListener(OPEN_GUI_NAV_EVENT, onOpen);
+        return () => window.removeEventListener(OPEN_GUI_NAV_EVENT, onOpen);
+    }, []);
 
     useEffect(() => {
         const revealSystemNotifications = () => {

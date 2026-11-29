@@ -50,7 +50,9 @@ type responsesStreamItem struct {
 // and display-safe reasoning summaries are delivered separately so callers
 // can render reasoning while the turn is still active.  Providers must never
 // expose private chain-of-thought through this API; only the summaries they
-// explicitly emit are forwarded.
+// explicitly emit are forwarded. Inline <think> blocks inside output text are
+// the same leak: they are peeled into the reasoning callback, matching the
+// chat-completions stream, so the answer bubble never shows the raw thought.
 func DoResponsesAPIRequestStream(
 	ctx context.Context,
 	cfg corelib.MaclawLLMConfig,
@@ -122,7 +124,9 @@ func DoResponsesAPIRequestStreamWithOptions(
 	defer idleBody.Close()
 
 	var textBuf strings.Builder
+	var visibleBuf strings.Builder
 	var reasoningBuf strings.Builder
+	var taggedReasoningBuf strings.Builder
 	items := make(map[int]*responsesStreamItem)
 	var usage *Usage
 	finishReason := ""
@@ -149,10 +153,47 @@ func DoResponsesAPIRequestStreamWithOptions(
 			onReasoning(delta)
 		}
 	}
+	// textBuf keeps the raw snapshot so a later done/completed frame can
+	// dedupe against what already streamed. visibleBuf is what callers see:
+	// <think> blocks are reasoning, not answer text. Leading whitespace is
+	// dropped only on the answer that follows a think block, so a normal
+	// first delta keeps the spaces the model sent. Official reasoning
+	// summaries call emitReasoningDelta directly and do not set this flag.
+	trimLeadingVisible := false
+	thinkSplit := newOpenAIThinkTagStreamFilter(func(delta string) {
+		if delta == "" {
+			return
+		}
+		if trimLeadingVisible && visibleBuf.Len() == 0 {
+			delta = strings.TrimLeft(delta, " \t\r\n")
+			if delta == "" {
+				return
+			}
+		}
+		visibleBuf.WriteString(delta)
+		if onText != nil {
+			onText(delta)
+		}
+	}, func(delta string) {
+		trimLeadingVisible = true
+		if delta == "" {
+			return
+		}
+		// Official summaries stay in reasoningBuf. A think peel is a separate
+		// lane so an empty answer can promote the channel without the scratchpad.
+		taggedReasoningBuf.WriteString(delta)
+		if onReasoning != nil {
+			onReasoning(delta)
+		}
+	})
+	finishResponsesStream := func() *Response {
+		thinkSplit.Flush()
+		return responsesStreamPartialResponse(responseID, visibleBuf.String(), reasoningBuf.String(), taggedReasoningBuf.String(), items, usage, finishReason)
+	}
 	emitTextSummary := func(text string) {
 		delta := appendResponsesStreamText(&textBuf, text)
-		if delta != "" && onText != nil {
-			onText(delta)
+		if delta != "" {
+			thinkSplit.Write(delta)
 		}
 	}
 
@@ -211,7 +252,7 @@ func DoResponsesAPIRequestStreamWithOptions(
 			item.name, _ = added.Item["name"].(string)
 			if args, _ := added.Item["arguments"].(string); args != "" {
 				if len(args) > MaxToolArgumentsBytes {
-					return responsesStreamPartialResponse(responseID, textBuf.String(), reasoningBuf.String(), items, usage, finishReason), responsesStreamToolArgumentsTooLarge(item.name, len(args))
+					return finishResponsesStream(), responsesStreamToolArgumentsTooLarge(item.name, len(args))
 				}
 				item.args.WriteString(args)
 			}
@@ -227,9 +268,7 @@ func DoResponsesAPIRequestStreamWithOptions(
 			}
 			if json.Unmarshal([]byte(payload), &delta) == nil && delta.Delta != "" {
 				textBuf.WriteString(delta.Delta)
-				if onText != nil {
-					onText(delta.Delta)
-				}
+				thinkSplit.Write(delta.Delta)
 			}
 		case "response.output_text.done":
 			var done struct {
@@ -284,7 +323,7 @@ func DoResponsesAPIRequestStreamWithOptions(
 			item.itemID = firstResponsesStreamText(item.itemID, delta.ItemID)
 			item.args.WriteString(delta.Delta)
 			if item.args.Len() > MaxToolArgumentsBytes {
-				return responsesStreamPartialResponse(responseID, textBuf.String(), reasoningBuf.String(), items, usage, finishReason), fmt.Errorf("tool arguments too large for %s: %d bytes exceeds limit %d", item.name, item.args.Len(), MaxToolArgumentsBytes)
+				return finishResponsesStream(), fmt.Errorf("tool arguments too large for %s: %d bytes exceeds limit %d", item.name, item.args.Len(), MaxToolArgumentsBytes)
 			}
 
 		case "response.function_call_arguments.done":
@@ -300,7 +339,7 @@ func DoResponsesAPIRequestStreamWithOptions(
 				item.itemType = firstResponsesStreamText(item.itemType, "function_call")
 				item.itemID = firstResponsesStreamText(item.itemID, done.ItemID)
 				if len(done.Arguments) > MaxToolArgumentsBytes {
-					return responsesStreamPartialResponse(responseID, textBuf.String(), reasoningBuf.String(), items, usage, finishReason), responsesStreamToolArgumentsTooLarge(item.name, len(done.Arguments))
+					return finishResponsesStream(), responsesStreamToolArgumentsTooLarge(item.name, len(done.Arguments))
 				}
 				mergeResponsesStreamToolArguments(item, done.Arguments)
 			}
@@ -327,7 +366,7 @@ func DoResponsesAPIRequestStreamWithOptions(
 					item.name = firstResponsesStreamText(item.name, done.Item.Name)
 					if done.Item.Arguments != "" {
 						if len(done.Item.Arguments) > MaxToolArgumentsBytes {
-							return responsesStreamPartialResponse(responseID, textBuf.String(), reasoningBuf.String(), items, usage, finishReason), responsesStreamToolArgumentsTooLarge(item.name, len(done.Item.Arguments))
+							return finishResponsesStream(), responsesStreamToolArgumentsTooLarge(item.name, len(done.Item.Arguments))
 						}
 						mergeResponsesStreamToolArguments(item, done.Item.Arguments)
 					}
@@ -341,7 +380,7 @@ func DoResponsesAPIRequestStreamWithOptions(
 			// only inside the failure object has not been shown, and copying
 			// it would block the retry.
 			if strings.TrimSpace(eventType) == "response.completed" && responsesStatusFailed(payload) {
-				return responsesStreamPartialResponse(responseID, textBuf.String(), reasoningBuf.String(), items, usage, finishReason), responsesStreamEventError(payload)
+				return finishResponsesStream(), responsesStreamEventError(payload)
 			}
 			// Incomplete is the same final snapshot as completed, cut by the
 			// output cap. Read its text before marking length; a body that
@@ -361,7 +400,7 @@ func DoResponsesAPIRequestStreamWithOptions(
 			snapshot := responsesCompletedStreamToolCalls(payload)
 			for outputIndex, item := range snapshot {
 				if item.args.Len() > MaxToolArgumentsBytes {
-					return responsesStreamPartialResponse(responseID, textBuf.String(), reasoningBuf.String(), items, usage, finishReason), responsesStreamToolArgumentsTooLarge(item.name, item.args.Len())
+					return finishResponsesStream(), responsesStreamToolArgumentsTooLarge(item.name, item.args.Len())
 				}
 				outputIndex = responsesStreamSnapshotSlot(items, outputIndex, item, len(snapshot))
 				items[outputIndex] = mergeResponsesStreamToolItem(items[outputIndex], item)
@@ -377,14 +416,14 @@ func DoResponsesAPIRequestStreamWithOptions(
 			// Keep whatever text/reasoning/tool calls were accumulated before
 			// the failure, mirroring the scanner read-error path below, so an
 			// interrupted turn does not silently lose its reasoning trace.
-			return responsesStreamPartialResponse(responseID, textBuf.String(), reasoningBuf.String(), items, usage, finishReason), responsesStreamEventError(payload)
+			return finishResponsesStream(), responsesStreamEventError(payload)
 		}
 	}
 
 completed:
 	if err := scanner.Err(); err != nil {
 		if textBuf.Len() > 0 || reasoningBuf.Len() > 0 || len(items) > 0 {
-			return responsesStreamPartialResponse(responseID, textBuf.String(), reasoningBuf.String(), items, usage, finishReason), fmt.Errorf("Responses API SSE stream read error: %w", err)
+			return finishResponsesStream(), fmt.Errorf("Responses API SSE stream read error: %w", err)
 		}
 		return nil, fmt.Errorf("Responses API SSE stream read error: %w", err)
 	}
@@ -403,7 +442,7 @@ completed:
 		return nil, fmt.Errorf("Responses API stream contained no SSE events from %s", endpoint)
 	}
 
-	return responsesStreamPartialResponse(responseID, textBuf.String(), reasoningBuf.String(), items, usage, finishReason), nil
+	return finishResponsesStream(), nil
 }
 
 func responsesStreamResponseID(payload string) string {
@@ -418,8 +457,13 @@ func responsesStreamResponseID(payload string) string {
 	return strings.TrimSpace(event.Response.ID)
 }
 
-func responsesStreamPartialResponse(responseID, text, reasoning string, items map[int]*responsesStreamItem, usage *Usage, finishReason string) *Response {
-	msg := Message{Role: "assistant", Content: StripAllExtra(text), ReasoningContent: StripLeakedReasoningProtocol(reasoning)}
+func responsesStreamPartialResponse(responseID, text, channel, tagged string, items map[int]*responsesStreamItem, usage *Usage, finishReason string) *Response {
+	msg := Message{
+		Role:             "assistant",
+		Content:          StripAllExtra(text),
+		ReasoningContent: StripLeakedReasoningProtocol(mergeOpenAIReasoningText(channel, tagged)),
+	}
+	noteInlineThinkPark(&msg, channel, tagged)
 	indices := make([]int, 0, len(items))
 	for index := range items {
 		indices = append(indices, index)

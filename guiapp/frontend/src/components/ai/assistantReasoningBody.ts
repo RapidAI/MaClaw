@@ -1,8 +1,8 @@
 /**
- * Thinking-model replies often put the deliverable in reasoning_content and
- * leave content empty or as a short follow-up. After the stream ends, lift
- * that trail into the visible body so a collapsed 思考过程 panel is not the
- * only copy. Internal CoT next to a real answer stays in the thinking panel.
+ * A provider reasoning channel that is the reply is copied into content once,
+ * at the producer. Display lifts a long non-monologue trail only when the
+ * body already holds a short follow-up. An empty body stays empty. A think
+ * block peeled out of the content lane stays on the reasoning lane.
  */
 
 import {
@@ -57,6 +57,120 @@ const CJK_PREFIX_MAX = 0.35;
 const CJK_SUFFIX_MIN = 0.45;
 
 const LIST_MARK = "(?:[-*+\u2022]|\\d+\\.)[ \\t]+";
+
+/** Inline reasoning wrappers. A gateway may HTML-escape the brackets; markdown then shows the tag as text. */
+const THINK_OPEN_MARKERS = ["<think>", "&lt;think&gt;"];
+const THINK_CLOSE_MARKERS = ["</think>", "&lt;/think&gt;"];
+
+function asciiLowerCode(code: number): number {
+    return code >= 65 && code <= 90 ? code + 32 : code;
+}
+
+function matchASCIIFoldAt(source: string, at: number, tag: string): boolean {
+    if (at < 0 || at + tag.length > source.length) return false;
+    for (let j = 0; j < tag.length; j++) {
+        if (asciiLowerCode(source.charCodeAt(at + j)) !== tag.charCodeAt(j)) return false;
+    }
+    return true;
+}
+
+/** True when text begins with a literal or escaped think open, ASCII case folded. */
+export function startsWithInlineThinkOpen(text: string): boolean {
+    for (const tag of THINK_OPEN_MARKERS) {
+        if (matchASCIIFoldAt(text, 0, tag)) return true;
+    }
+    return false;
+}
+
+function thinkMarkerAt(source: string, from: number, markers: string[]): { at: number; len: number } | null {
+    let best: { at: number; len: number } | null = null;
+    for (const tag of markers) {
+        // Markers start with "<" or "&", which do not fold. Skip to that byte
+        // instead of comparing the tag at every character of a code reply.
+        const first = tag[0];
+        let at = from;
+        const last = source.length - tag.length;
+        while (at <= last) {
+            const found = source.indexOf(first, at);
+            if (found < 0 || found > last) break;
+            if (matchASCIIFoldAt(source, found, tag)) {
+                if (!best || found < best.at || (found === best.at && tag.length > best.len)) {
+                    best = { at: found, len: tag.length };
+                }
+                break;
+            }
+            at = found + 1;
+        }
+    }
+    return best;
+}
+
+function partialThinkSuffixLen(source: string, markers: string[]): number {
+    let best = 0;
+    for (const tag of markers) {
+        const max = Math.min(tag.length - 1, source.length);
+        for (let n = max; n > best; n--) {
+            if (matchASCIIFoldAt(source, source.length - n, tag.slice(0, n))) {
+                best = n;
+                break;
+            }
+        }
+    }
+    // The whole reply is already here. A lone "&" is not yet an escaped tag,
+    // and hiding it drops a trailing ampersand for the rest of the live turn.
+    if (best === 1 && source.endsWith("&")) return 0;
+    return best;
+}
+
+/**
+ * Move inline think blocks out of a visible reply. The inside is reasoning.
+ * While live, a trailing fragment of a tag stays out of the bubble until the
+ * next chunk shows whether it is a tag. Matching folds ASCII only, so a
+ * character whose lowercase form grows cannot shift the cut.
+ */
+export function splitInlineThinkTags(text: string, holdPartial = false): { content: string; reasoning: string } {
+    const source = text || "";
+    if (!source) return { content: "", reasoning: "" };
+    if (!source.includes("<") && !source.includes("&")) return { content: source, reasoning: "" };
+    let content = "";
+    let reasoning = "";
+    let i = 0;
+    let inside = false;
+    while (i < source.length) {
+        if (!inside) {
+            const open = thinkMarkerAt(source, i, THINK_OPEN_MARKERS);
+            if (!open) {
+                let rest = source.slice(i);
+                if (holdPartial) {
+                    const n = partialThinkSuffixLen(rest, THINK_OPEN_MARKERS);
+                    if (n > 0) rest = rest.slice(0, -n);
+                }
+                content += rest;
+                break;
+            }
+            content += source.slice(i, open.at);
+            i = open.at + open.len;
+            inside = true;
+            continue;
+        }
+        const close = thinkMarkerAt(source, i, THINK_CLOSE_MARKERS);
+        if (!close) {
+            let rest = source.slice(i);
+            if (holdPartial) {
+                const n = partialThinkSuffixLen(rest, THINK_CLOSE_MARKERS);
+                if (n > 0) rest = rest.slice(0, -n);
+            }
+            const thought = rest.trim();
+            if (thought) reasoning = reasoning ? `${reasoning}\n${thought}` : thought;
+            break;
+        }
+        const thought = source.slice(i, close.at).trim();
+        if (thought) reasoning = reasoning ? `${reasoning}\n${thought}` : thought;
+        i = close.at + close.len;
+        inside = false;
+    }
+    return { content, reasoning };
+}
 
 const INTERNAL_MONOLOGUE_RE = new RegExp(
     `(?:^|\\n)\\s*(?:${LIST_MARK})?(?:The user is asking\\b|The user wants\\b|The user asked\\b|The user said\\b|User asks\\b|Let me think\\b|The system prompt\\b|System Prompt Instructions\\b|No tools needed\\b|Keep it reasonably concise\\b|Attached file:|Specific constraint:|\\u7528\\u6237(?:\\u5728\\u95ee|\\u95ee\\u7684\\u662f|\\u8981\\u7684\\u662f)|\\u8ba9\\u6211\\u60f3\\u60f3|\\u6211\\u6765\\u601d\\u8003|\\u4e0d\\u9700\\u8981\\u5de5\\u5177)`,
@@ -141,7 +255,10 @@ export function shouldPromoteReasoningToBody(content: string, reasoning: string)
     const think = (reasoning || "").trim();
     if (!think) return false;
     if (think.length < REASONING_BODY_MIN_CHARS) return false;
-    if (!body) return true;
+    // The reasoning lane is not a fallback answer. A provider channel that
+    // really is the reply is copied into content once, at the producer.
+    // Display must not guess it back from an empty body.
+    if (!body) return false;
     // Verbose CoT beside a real answer stays in 思考过程. Do not glue it in
     // front of the official reply just because the trail is longer.
     if (looksLikeInternalMonologue(think)) return false;
@@ -182,15 +299,18 @@ export function liftReasoningIntoBody(content: string, reasoning: string): strin
 }
 
 /**
- * Drop host status bullets and peel a CoT prefix off a mixed body. Does not
- * lift a hidden deliverable into content — coding workbench uses this path.
+ * Drop host status bullets and peel a CoT prefix off a mixed body. An empty
+ * body still splits a monologue that already contains its answer; ordinary
+ * chat uses that. A coding turn passes only a non-empty body here, because
+ * an empty coding answer must stay empty.
  */
 export function separateReasoningFromBody(
     content: string,
     reasoning: string,
 ): { content: string; reasoning: string } {
-    const think = stripCodingWorkbenchStatusReasoning(reasoning || "").trim();
-    const body = stripLeadingCodingWorkbenchStatus(content || "");
+    const tagged = splitInlineThinkTags(content || "");
+    const think = stripCodingWorkbenchStatusReasoning(mergeParkedThought(reasoning || "", tagged.reasoning)).trim();
+    const body = stripLeadingCodingWorkbenchStatus(tagged.content || "");
     if (!think) {
         return splitMonologueFromDeliverable(body) || { content: body, reasoning: "" };
     }
@@ -221,7 +341,27 @@ export function visibleAssistantReplyForMessage(
     // the monologue check, or "The user wants" never matches and the squares paint.
     content = omitGoalContinuationHeader(sanitizeVisibleChatText(content || ""));
     reasoning = omitGoalContinuationHeader(sanitizeVisibleChatText(reasoning || ""));
-    if (opts?.coding) return separateReasoningFromBody(content, reasoning);
+    // A think block that arrived on the content lane is still reasoning. A
+    // coding timeline hides the thinking panel, so leaving the block in the
+    // body is what painted the scratchpad as the assistant answer.
+    const tagged = splitInlineThinkTags(content, !!opts?.live);
+    content = tagged.content;
+    if (tagged.reasoning) reasoning = mergeParkedThought(reasoning, tagged.reasoning);
+    if (!content.trim() && tagged.reasoning) {
+        // The content lane was a think block, so it is not an answer. The
+        // prior lane stays reasoning. Splitting a deliverable out of that
+        // lane painted the next scratch paragraph as the reply.
+        return { content: "", reasoning: reasoning.trim() };
+    }
+    if (opts?.coding) {
+        // Host status lines are not an answer. After they drop, an empty
+        // body must not be filled from the reasoning lane, or a Chinese
+        // plan inside that lane becomes the bubble.
+        if (!stripLeadingCodingWorkbenchStatus(content || "").trim()) {
+            return { content: "", reasoning: stripCodingWorkbenchStatusReasoning(reasoning || "").trim() };
+        }
+        return separateReasoningFromBody(content, reasoning);
+    }
     if (opts?.toolCalls) return { content: content || "", reasoning: (reasoning || "").trim() };
     return resolveVisibleAssistantReply(content, reasoning, { live: opts?.live });
 }

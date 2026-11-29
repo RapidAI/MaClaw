@@ -661,6 +661,10 @@ func desktopLongJobStart(ctx context.Context, scope, principal agentruntime.Scop
 	if err := desktopLongJobSave(j); err != nil {
 		return "", err
 	}
+	if desktopLongJobService != nil {
+		payload := `{"job_id":` + strconv.Quote(j.ID) + `,"run_id":` + strconv.Quote(j.SourceRun) + `,"command_kind":"longjob"}`
+		desktopLongJobService.RecordCommitmentExternalJob(ctx, j.SourceRun, j.ID, j.NextCheck, payload)
+	}
 	desktopLongJobEnsureTicker()
 	return "后台任务已启动，这次对话不用等它结束。\n" +
 		"任务 ID: " + j.ID + "\n" +
@@ -1413,7 +1417,7 @@ func desktopLongJobResumeAs(ctx context.Context, j *desktopLongJob, dec desktopL
 			return true, nil
 		}
 	}
-	in := agentservice.SendMessageInput{Content: desktopLongJobWatchPrompt(j, dec), SessionID: j.SessionID, Metadata: map[string]string{"long_job_id": j.ID, "long_job_watch": string(dec)}}
+	in := agentservice.SendMessageInput{Content: desktopLongJobWatchPrompt(j, dec), SessionID: j.SessionID, Metadata: map[string]string{"long_job_id": j.ID, "long_job_watch": string(dec), "source_run_id": j.SourceRun}}
 	// The turn gets its own file slot, so action=deliver works here too; the
 	// follower says the files with the turn's reply (desktop_longjob_files.go).
 	files := &desktopWatchFiles{}
@@ -1883,6 +1887,40 @@ var (
 
 func bindDesktopLongJobService(svc *agentservice.Service) {
 	desktopLongJobService = svc
+	if svc != nil {
+		svc.CommitmentWakeupHandler = func(ctx context.Context, _ agentservice.Commitment, wakeup agentservice.Wakeup) error {
+			if strings.TrimSpace(wakeup.Reason) != "external_job" {
+				return nil
+			}
+			var payload struct {
+				JobID        string `json:"job_id"`
+				RunID        string `json:"run_id"`
+				RecoveryScan bool   `json:"recovery_scan"`
+			}
+			if err := json.Unmarshal([]byte(wakeup.Payload), &payload); err != nil || strings.TrimSpace(payload.JobID) == "" {
+				if payload.RecoveryScan {
+					desktopLongJobReconcileOwners()
+				}
+				// Malformed or foreign wakeups are consumed rather than retried
+				// forever; the commitment event log remains the audit trail.
+				return nil
+			}
+			if desktopLongJobGet(payload.JobID) == nil {
+				return nil
+			}
+			_, err := desktopLongJobWatchTick(ctx, payload.JobID)
+			if err == nil {
+				if j := desktopLongJobGet(payload.JobID); j != nil && (j.Status == "running" || j.Status == "stalled") {
+					next := j.NextCheck
+					if next.IsZero() {
+						next = j.NextPoll
+					}
+					svc.ScheduleCommitmentExternalJobWakeup(context.Background(), payload.RunID, payload.JobID, next, wakeup.Payload, wakeup.ID)
+				}
+			}
+			return err
+		}
+	}
 	desktopLongJobReconcileOwners()
 }
 

@@ -15,12 +15,11 @@ import (
 	"github.com/fsnotify/fsnotify"
 )
 
-// uiAppearanceFileName sits beside config.json. The companion process has its
-// own WebView profile, so it cannot see the main window's localStorage. Both
-// processes read this file. Only the main window writes it.
+// uiAppearanceFileName sits beside config.json so both windows share the shell
+// theme even before the companion frontend has loaded its own preferences.
 const uiAppearanceFileName = "ui-appearance.json"
 
-// uiAppearanceEvent is emitted in the companion process when that file changes.
+// uiAppearanceEvent notifies the companion window when the shared file changes.
 const uiAppearanceEvent = "ui-appearance:changed"
 
 // UIAppearance is the shell theme the main window and the companion window share.
@@ -105,7 +104,7 @@ func (a *App) GetUIAppearance() UIAppearance {
 // not both observe the old file and then let the older save land last.
 var uiAppearanceMu sync.Mutex
 
-// SetUIAppearance stores the shell theme where the companion process can read it.
+// SetUIAppearance stores the shell theme where the companion window can read it.
 // An unrecognized mode is refused so a bad call cannot replace a saved dark theme.
 func (a *App) SetUIAppearance(next UIAppearance) error {
 	if a == nil {

@@ -245,6 +245,7 @@ type ProjectSearchResult struct {
 	Archived        bool                    `json:"archived"`      // Whether the task is archived
 	SourceURLs      []string                `json:"source_urls,omitempty"`
 	RecentArtifacts []ProjectSearchArtifact `json:"recent_artifacts,omitempty"`
+	Git             *CloudGitPublic         `json:"git,omitempty"`
 	// CopyNotice is set when a copy succeeded but part of it did not. Empty
 	// on every other task result. "files_unavailable" means a read-only share
 	// became a local task and the conversation was copied, but the files were not.
@@ -964,6 +965,11 @@ func (a *App) projectRecordToSearchResult(pi *memory.ProjectIndex, rec memory.Pr
 		r.Name = deriveTaskName(rec)
 	}
 	r.ExecutionDir = a.managedTaskExecutionDirForDisplay(rec.ProjectPath)
+	if codingModeForProjectRecord(rec) != "" {
+		if git := taskGitViewFromTags(rec.Tags); git.Connected {
+			r.Git = &git
+		}
+	}
 	return r
 }
 
@@ -2311,7 +2317,7 @@ func shouldKeepTaskTagOnRemoteMetaUpdate(tag string) bool {
 		return true
 	}
 	if strings.HasPrefix(tag, recentTaskWorkingDirTagPrefix) ||
-		strings.HasPrefix(tag, taskSourceTagPrefix) {
+		strings.HasPrefix(tag, taskSourceTagPrefix) || taskGitTag(tag) {
 		return true
 	}
 	return looksLikeAbsoluteProjectPathTag(tag)
@@ -5031,7 +5037,7 @@ func mergeRecoveredTaskTags(existing, desired []string) []string {
 		if tag == "" || seen[tag] || tag == taskForkedTag {
 			continue
 		}
-		if isRemoteCodingMetaTag(tag) || shouldKeepTaskTagOnRemoteMetaUpdate(tag) {
+		if isRemoteCodingMetaTag(tag) || shouldKeepTaskTagOnRemoteMetaUpdate(tag) || taskGitTag(tag) {
 			out = append(out, tag)
 			seen[tag] = true
 		}

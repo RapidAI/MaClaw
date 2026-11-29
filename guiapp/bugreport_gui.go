@@ -103,7 +103,7 @@ func diagnosticsDayStampText(day string) string {
 // later the same day cannot undo today's collection. A closed session's
 // restore point is left as it is.
 func (a *App) maybeClearDiagnosticsForNewDay(now time.Time) bool {
-	if a == nil || a.isFileCompanionProcess() {
+	if a == nil {
 		return false
 	}
 	today := now.In(time.Local).Format("2006-01-02")

@@ -199,7 +199,7 @@ func writeDesktopError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, "DOCKER_SERVICE_NOT_ASSIGNED", "no docker service is assigned to this user")
 	case errors.Is(err, desktoppool.ErrInvalidInput):
 		writeError(w, http.StatusBadRequest, "INVALID_DESKTOP_SERVICE", err.Error())
-	case errors.Is(err, desktoppool.ErrService) && strings.Contains(err.Error(), "node is offline"):
+	case errors.Is(err, desktoppool.ErrNodeOffline) || (errors.Is(err, desktoppool.ErrService) && strings.Contains(err.Error(), "node is offline")):
 		writeError(w, http.StatusBadGateway, "NODE_OFFLINE", botmgmt.ErrNodeOffline.Error())
 	case errors.Is(err, desktoppool.ErrService):
 		writeError(w, http.StatusBadGateway, "DOCKER_SERVICE_REQUEST_FAILED", desktoppool.ServiceFailureMessage(err))

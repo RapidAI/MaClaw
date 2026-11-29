@@ -153,14 +153,89 @@ func adoptOpenCodeFreeHostReplay(content string) (call ToolCall, adopted, parsed
 // The stream filter calls this on the way to flush, so it does not build
 // the execute envelope until a caller actually adopts the call.
 func classifyOpenCodeFreeHostReplay(content string) (adopted, parsed bool) {
+	adopted, parsed, _ = classifyOpenCodeFreeHostReplayCalls(content)
+	return adopted, parsed
+}
+
+func classifyOpenCodeFreeHostReplayCalls(content string) (adopted, parsed bool, found []openCodeFreeHostCall) {
 	found, residue, ok := splitOpenCodeFreeHostReplay(content)
 	if !ok {
-		return false, false
+		return false, false, nil
 	}
 	if !openCodeFreeHostCallsDeliver(found, "") || !openCodeFreeReplayResidue(residue) {
-		return false, true
+		return false, true, nil
 	}
-	return true, true
+	return true, true, found
+}
+
+// openCodeFreeHostReplayCandidate reports that content can contain a host
+// replay. Ordinary answers fail this and skip the call scanner. The bare
+// word "tools" is ordinary English. A tools call counts only when
+// matchToolsHostCall accepts it, so a sentence period after tools does not
+// scan.
+func openCodeFreeHostReplayCandidate(content string) bool {
+	if strings.Contains(content, openCodeFreeHostCallToken) {
+		return true
+	}
+	return openCodeFreeToolsCallHead(content)
+}
+
+// openCodeFreeToolsCallHead reports a tools.name(, tools["name"](, or
+// tools?.name( head, including a cutoff whose argument list is still open.
+// Spaces around the punctuator count. A glued identifier does not. The
+// predicate matches matchToolsHostCall, which already requires the name and
+// the opening parenthesis.
+func openCodeFreeToolsCallHead(content string) bool {
+	const token = "tools"
+	from := 0
+	for from < len(content) {
+		rel := strings.Index(content[from:], token)
+		if rel < 0 {
+			return false
+		}
+		i := from + rel
+		end := i + len(token)
+		// matchToolsHostCall looks forward only. A glued prefix is not a call.
+		if i > 0 && isJSIdentCont(content[i-1]) {
+			from = end
+			continue
+		}
+		if _, _, ok := matchToolsHostCall(content, i); ok {
+			return true
+		}
+		from = end
+	}
+	return false
+}
+
+// recoverOpenCodeFreeHostReplayCalls turns a pure host-channel replay into
+// the inner named calls. Official and shared streams render those names as
+// real tools, so memory_recall has to run instead of the sentence becoming
+// the answer. The free client still wraps the same sentence as execute
+// before this parser runs. A mention, a preface, or a placeholder example
+// stays text. An unclosed pure replay is malformed.
+func recoverOpenCodeFreeHostReplayCalls(content string) (calls []ToolCall, malformed, ok bool) {
+	if !openCodeFreeHostReplayCandidate(content) {
+		return nil, false, false
+	}
+	adopted, parsed, found := classifyOpenCodeFreeHostReplayCalls(content)
+	if !parsed && openCodeFreeBrokenHostSyntax(content) {
+		return nil, true, true
+	}
+	if !parsed || !adopted {
+		return nil, false, false
+	}
+	out := make([]ToolCall, 0, len(found))
+	for _, item := range found {
+		if !openCodeFreeHostCallAllowed(item, "") {
+			continue
+		}
+		out = append(out, makeContentToolCall(item.Name, item.Args))
+	}
+	if len(out) == 0 {
+		return nil, false, false
+	}
+	return out, false, true
 }
 
 // openCodeFreeBrokenHostSyntax is a replay whose host call never closed.
@@ -409,7 +484,8 @@ const (
 // this buffer is part of that answer and is released as it arrives. A finished
 // mention is released before flush: more tokens cannot turn it into a replay.
 // Suppress waits for flush so a later sentence is not dropped while the
-// buffer still holds it. The free stream is the only caller.
+// buffer still holds it. The free stream and the shared content filter both
+// call it.
 func openCodeFreeHostReplayStreamHold(s string, force, answerStarted bool) (visible, hold string, suppress, ok bool) {
 	// Prose already reached the chat, so this buffer cannot be a pure replay.
 	// Holding it would delay the rest of the answer until the stream ends.
@@ -437,6 +513,10 @@ func openCodeFreeHostReplayStreamHold(s string, force, answerStarted bool) (visi
 	return "", "", false, false
 }
 
+// openCodeFreeReplayHint reports that the buffer already looks like a host
+// replay. The hold uses it only for a one- or two-letter tail ("M", "MA").
+// An ordinary answer is decided from that tail, not by scanning the chunk
+// for the words return and execute.
 func openCodeFreeReplayHint(s string) bool {
 	if strings.Contains(s, "MAC") || strings.Contains(s, "tools") {
 		return true
@@ -478,8 +558,17 @@ func openCodeFreeHostReplayHoldSpan(s string) (int, int) {
 	if s != "" && openCodeFreeReplayResidue(s) {
 		return openCodeFreeReplayPending, 0
 	}
-	if !openCodeFreeReplayHint(s) {
-		return openCodeFreeReplayNone, 0
+	// A real call still needs the byte scan, so a copy inside a string is
+	// skipped. Everything else is decided from the tail: an unfinished tools
+	// head, a MACLAW prefix, or an "execute return" ending.
+	hasTools := strings.Contains(s, "tools")
+	if !strings.Contains(s, openCodeFreeHostCallToken) && !(hasTools && openCodeFreeToolsCallHead(s)) {
+		if hasTools {
+			if start, ok := openCodeFreeUnfinishedToolsHold(s); ok {
+				return openCodeFreeReplayPending, start
+			}
+		}
+		return openCodeFreeReplaySuffixHold(s)
 	}
 	token := openCodeFreeHostCallToken
 	for i := 0; i < len(s); {
@@ -524,11 +613,46 @@ func openCodeFreeHostReplayHoldSpan(s string) (int, int) {
 		}
 		i++
 	}
+	return openCodeFreeReplaySuffixHold(s)
+}
+
+// openCodeFreeUnfinishedToolsHold holds tools / tools.name while the next
+// chunk can still add the parenthesis. The head has to sit on the replay
+// wrapper. A later "tools" after ordinary prose is the sentence.
+func openCodeFreeUnfinishedToolsHold(s string) (int, bool) {
+	const token = "tools"
+	from := 0
+	for from < len(s) {
+		rel := strings.Index(s[from:], token)
+		if rel < 0 {
+			return 0, false
+		}
+		i := from + rel
+		end := i + len(token)
+		if i > 0 && isJSIdentCont(s[i-1]) {
+			from = end
+			continue
+		}
+		// Residue is a prefix. Once ordinary prose starts, a later tools
+		// cannot sit on the wrapper.
+		if !openCodeFreeReplayResidue(s[:i]) {
+			return 0, false
+		}
+		if openCodeFreeOpenToolsHead(s[i:]) {
+			return openCodeFreeReplayHoldStart(s, i), true
+		}
+		from = end
+	}
+	return 0, false
+}
+
+// openCodeFreeReplaySuffixHold holds a trailing MACLAW prefix or an
+// "execute return" tail. "The server MAC" and "please return" stay visible.
+// A bare "M" or "MA" stays visible too.
+func openCodeFreeReplaySuffixHold(s string) (int, int) {
 	if n, at, ok := openCodeFreeHostTokenPrefix(s); ok {
 		start := openCodeFreeHostCallPreambleStart(s, at)
-		// Hold MACLAW, an execute/return preamble, or a prefix that is itself
-		// only replay noise. "The server MAC" is ordinary text.
-		if n >= 6 || start < at || openCodeFreeReplayResidue(s[:at]) {
+		if openCodeFreeHostPrefixShouldHold(s, n, at, start) && openCodeFreeAtCode(s, at) {
 			return openCodeFreeReplayPending, openCodeFreeReplayHoldStart(s, start)
 		}
 	}
@@ -536,6 +660,24 @@ func openCodeFreeHostReplayHoldSpan(s string) (int, int) {
 		return openCodeFreeReplayPending, openCodeFreeReplayHoldStart(s, start)
 	}
 	return openCodeFreeReplayNone, 0
+}
+
+// openCodeFreeHostPrefixShouldHold reports that the trailing MACLAW prefix
+// is the start of a call. Six or more letters are specific enough to hold
+// after prose. Fewer letters hold when return sits in front of them, or
+// when the bytes in front are still the replay wrapper. One or two letters
+// after only a tag are ordinary text, so "M" is not delayed.
+func openCodeFreeHostPrefixShouldHold(s string, n, at, start int) bool {
+	if n >= 6 || start < at {
+		return true
+	}
+	if at < 0 || at > len(s) || !openCodeFreeReplayResidue(s[:at]) {
+		return false
+	}
+	if n >= 3 {
+		return true
+	}
+	return openCodeFreeReplayHint(s)
 }
 
 func openCodeFreeHostTokenPrefix(s string) (int, int, bool) {
@@ -550,9 +692,6 @@ func openCodeFreeHostTokenPrefix(s string) (int, int, bool) {
 			continue
 		}
 		if at > 0 && isJSIdentCont(s[at-1]) {
-			continue
-		}
-		if !openCodeFreeAtCode(s, at) {
 			continue
 		}
 		return n, at, true
@@ -589,14 +728,16 @@ func openCodeFreeHostCallPreambleStart(s string, tokenAt int) int {
 // openCodeFreeExecuteReturnTail holds a finished "execute return" that
 // follows other text, including its trailing space. The word has to be its
 // own identifier, so "please return" stays visible. A leading "return" is
-// replay residue and is held before this check.
+// replay residue and is held before this check. The string walk runs only
+// after both words match, so a sentence that merely ends in "return" is
+// not scanned.
 func openCodeFreeExecuteReturnTail(s string) (int, bool) {
 	end := len(s)
 	for end > 0 && isASCIISpaceByte(s[end-1]) {
 		end--
 	}
 	start := trimBackWord(s, end, "return")
-	if start < 0 || !openCodeFreeAtCode(s, start) {
+	if start < 0 {
 		return 0, false
 	}
 	before := skipASCIISpaceBack(s, start)
@@ -604,7 +745,7 @@ func openCodeFreeExecuteReturnTail(s string) (int, bool) {
 		return 0, false
 	}
 	execStart := trimBackWord(s, before, "execute")
-	if execStart < 0 {
+	if execStart < 0 || !openCodeFreeAtCode(s, start) {
 		return 0, false
 	}
 	return execStart, true

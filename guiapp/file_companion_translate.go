@@ -27,9 +27,6 @@ func (a *App) TranslateFileCompanionSelection(path, text string) (string, error)
 	if a == nil {
 		return "", errors.New("app unavailable")
 	}
-	if !a.isFileCompanionProcess() {
-		return "", errors.New("file companion is not running")
-	}
 	path = strings.TrimSpace(path)
 	text = strings.TrimSpace(text)
 	if text == "" {

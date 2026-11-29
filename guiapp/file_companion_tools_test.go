@@ -904,7 +904,7 @@ func TestFileCompanionHistoryRestoresToolFigures(t *testing.T) {
 	defer mem.Stop()
 	mem.Append(userID, agent.ConversationEntry{Role: "user", Content: "展示 主要架构图"})
 	mem.Append(userID, agent.ConversationEntry{Role: "assistant", Content: "整体架构图见图1。"})
-	app.imHandler = &IMMessageHandler{app: app, memory: mem}
+	setFileCompanionTestHandler(app, &IMMessageHandler{app: app, memory: mem})
 	app.seedFileCompanionTurnFigures(userID, []companionFigure{{path: rendered, caption: "第 7 页整页渲染", size: 1024}})
 	got := app.fileCompanionHistory(sessionID)
 	if len(got) != 2 {

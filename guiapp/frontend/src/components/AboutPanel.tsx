@@ -2,7 +2,7 @@ import ReactMarkdown from 'react-markdown';
 import { BrowserOpenURL, EventsOn } from '../../wailsjs/runtime';
 import { CreateMobileAuthDesktopQRSession, GetEmbedAccelInfo, GetHubUserRanking, GetRemoteRegistrationProfile, PatchConfigFields, ProbeRemoteHub, ReadErrorLog, SendRemoteRegistrationContactCode, VerifyRemoteRegistrationContactCode } from '../../wailsjs/go/main/App';
 import { QRCodeSVG } from 'qrcode.react';
-import { MouseEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { MouseEvent, memo, useCallback, useEffect, useRef, useState } from 'react';
 import remarkGfm from 'remark-gfm';
 import { corelib, main } from '../../wailsjs/go/models';
 import { useSafeBackdropDismiss } from '../hooks/useSafeBackdropDismiss';
@@ -159,6 +159,24 @@ const MarkdownLink = ({ node, ...props }: any) => (
     />
 );
 
+// Memoized so the panel's frequent re-renders (hub ranking refresh, status
+// probes) do not re-parse/re-render the whole thanks markdown document.
+const ThanksMarkdown = memo(function ThanksMarkdown({ content }: { content: string }) {
+    return (
+        <ReactMarkdown
+            remarkPlugins={[remarkGfm]}
+            // @ts-ignore
+            components={{ a: MarkdownLink }}
+        >
+            {content}
+        </ReactMarkdown>
+    );
+});
+
+function isFatalLogLine(line: string): boolean {
+    return /fatal|panic/i.test(line);
+}
+
 export function AboutPanel({
     currentIcon,
     brandInfo,
@@ -195,14 +213,14 @@ export function AboutPanel({
             id: String(config?.remote_tenant_id || ''),
             name: String(config?.remote_tenant_name || ''),
         });
-    }, [config?.remote_hub_url, config?.remote_email, (config as any)?.remote_mobile, config?.remote_tenant_id, config?.remote_tenant_name]);
+    }, [config?.remote_hub_url, config?.remote_email, config?.remote_mobile, config?.remote_tenant_id, config?.remote_tenant_name]);
 
     useEffect(() => {
         setProbedMobile('');
-    }, [config?.remote_hub_url, config?.remote_email, (config as any)?.remote_mobile]);
+    }, [config?.remote_hub_url, config?.remote_email, config?.remote_mobile]);
 
-    const probeIdentity = registrationProbeIdentityFromConfig(config?.remote_email, (config as any)?.remote_mobile);
-    const configuredMobile = registrationPhoneFromConfig((config as any)?.remote_mobile, config?.remote_email);
+    const probeIdentity = registrationProbeIdentityFromConfig(config?.remote_email, config?.remote_mobile);
+    const configuredMobile = registrationPhoneFromConfig(config?.remote_mobile, config?.remote_email);
     const hasRegisteredMachine = String(config?.remote_machine_id || '').trim() !== '' && String(config?.remote_machine_token || '').trim() !== '';
     const machineProfileLookupKey = hasRegisteredMachine
         ? [
@@ -573,16 +591,16 @@ export function AboutPanel({
                         </h2>
                         <p className="about-hero-card__slogan">{slogan}</p>
                         <div className="about-meta-inline">
-                            <span>{t("author")}: {author}</span>
-                            <span className="about-meta-dot">•</span>
-                            <span>{businessContact}</span>
+                            <span className="about-meta-chip">{t("author")}: {author}</span>
+                            <span className="about-meta-chip">{businessContact}</span>
                         </div>
                     </div>
                     <div className="about-hero-card__side">
-                        <span className="about-version-pill">
-                            {t("version")} {appVersion}
-                            <span className="about-version-pill__build">· {t("buildLabel")} {buildNumber}</span>
-                        </span>
+                        <div className="about-version-cluster">
+                            <span className="about-version-cluster__label">{t("version")}</span>
+                            <span className="about-version-cluster__value">{appVersion}</span>
+                            <span className="about-version-cluster__build">{t("buildLabel")} {buildNumber}</span>
+                        </div>
                         <div className="about-hero-card__actions">
                             {onOpenProblemReport && (
                                 <button type="button" className="about-hero-button about-hero-button--ghost" onClick={onOpenProblemReport}>{t("problemReport")}</button>
@@ -725,6 +743,7 @@ export function AboutPanel({
                     <div className="about-card-heading">
                         <div>
                             <div className="about-card-title">{t("quickActionsTitle")}</div>
+                            <p className="about-card-desc">{t("quickActionsDesc")}</p>
                         </div>
                     </div>
                     <div className="about-tile-grid">
@@ -788,13 +807,7 @@ export function AboutPanel({
                             </div>
                         </div>
                         <div className="about-thanks-content markdown-content">
-                            <ReactMarkdown
-                                remarkPlugins={[remarkGfm]}
-                                // @ts-ignore
-                                components={{ a: MarkdownLink }}
-                            >
-                                {thanksContent}
-                            </ReactMarkdown>
+                            <ThanksMarkdown content={thanksContent} />
                         </div>
                     </section>
                 )}
@@ -816,10 +829,14 @@ export function AboutPanel({
             />
             {contactDialog && (
                 <div className="modal-overlay">
-                    <div className="modal-content about-contact-dialog">
+                    <div
+                        className="modal-content about-contact-dialog"
+                        role="dialog"
+                        aria-modal="true"
+                    >
                         <div className="about-contact-dialog__header">
                             <h3>{contactDialogTitle}</h3>
-                            <button className="modal-close" onClick={() => setContactDialog(null)}>&times;</button>
+                            <button className="modal-close" aria-label={t("close")} onClick={() => setContactDialog(null)}>&times;</button>
                         </div>
                         <p className="about-contact-dialog__desc">{t("aboutContactDialogDesc")}</p>
                         <label className="about-contact-dialog__field-row">
@@ -861,11 +878,13 @@ export function AboutPanel({
                 <div className="modal-overlay" {...mobileAuthQRBackdropProps}>
                     <div
                         className="modal-content about-mobile-auth-qr-dialog"
+                        role="dialog"
+                        aria-modal="true"
                         {...mobileAuthQRDialogProps}
                     >
                         <div className="about-contact-dialog__header">
                             <h3>{t("aboutMobileAuthQRTitle")}</h3>
-                            <button className="modal-close" onClick={() => setShowMobileAuthQR(false)}>&times;</button>
+                            <button className="modal-close" aria-label={t("close")} onClick={() => setShowMobileAuthQR(false)}>&times;</button>
                         </div>
                         <p className="about-contact-dialog__desc">{t("aboutMobileAuthQRDesc")}</p>
                         <div className="about-mobile-auth-qr-dialog__frame">
@@ -899,66 +918,34 @@ export function AboutPanel({
             {showErrorLog && (
                 <div className="modal-overlay" {...errorLogBackdropProps}>
                     <div
-                        className="modal-content"
-                        style={{ width: '700px', maxWidth: '90vw' }}
+                        className="modal-content about-error-log-dialog"
+                        role="dialog"
+                        aria-modal="true"
                         {...errorLogDialogProps}
                     >
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '15px' }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                                <h3 style={{ margin: 0, color: 'var(--theme-primary)' }}>{t("errorLogTitle")}</h3>
+                        <div className="about-error-log-dialog__header">
+                            <div className="about-error-log-dialog__titles">
+                                <h3>{t("errorLogTitle")}</h3>
                                 {!errorLogLoading && errorLogLines.length > 0 && (
-                                    <span style={{
-                                        fontSize: '0.75rem',
-                                        color: 'var(--theme-danger)',
-                                        backgroundColor: 'var(--theme-surface-muted)',
-                                        padding: '2px 8px',
-                                        borderRadius: '10px',
-                                        fontWeight: 600
-                                    }}>
-                                        {errorLogLines.length}
-                                    </span>
+                                    <span className="about-error-log-dialog__count">{errorLogLines.length}</span>
                                 )}
                             </div>
-                            <button className="modal-close" onClick={() => setShowErrorLog(false)}>&times;</button>
+                            <button className="modal-close" aria-label={t("close")} onClick={() => setShowErrorLog(false)}>&times;</button>
                         </div>
-                        <div
-                            className="elegant-scrollbar"
-                            style={{
-                                backgroundColor: 'var(--theme-surface-muted)',
-                                color: 'var(--theme-text-primary)',
-                                padding: '15px',
-                                borderRadius: '8px',
-                                height: '400px',
-                                overflowY: 'auto',
-                                fontFamily: 'monospace',
-                                fontSize: '0.8rem',
-                                whiteSpace: 'pre-wrap',
-                                textAlign: 'left',
-                                marginBottom: '15px'
-                            }}>
+                        <div className="elegant-scrollbar about-error-log-dialog__body">
                             {errorLogLoading ? (
-                                <div style={{ color: 'var(--theme-text-muted)', fontStyle: 'italic' }}>
-                                    {t("loading")}...
-                                </div>
+                                <div className="about-error-log-dialog__placeholder">{t("loading")}...</div>
                             ) : errorLogLines.length === 0 ? (
-                                <div style={{ color: 'var(--theme-text-muted)', fontStyle: 'italic' }}>
-                                    {t("errorLogEmpty")}
-                                </div>
+                                <div className="about-error-log-dialog__placeholder">{t("errorLogEmpty")}</div>
                             ) : (
-                                errorLogLines.map((line, index) => {
-                                    const isFatal = /fatal|panic/i.test(line);
-                                    return (
-                                        <div key={index} style={{
-                                            color: 'var(--theme-danger)',
-                                            fontWeight: isFatal ? 600 : 'normal',
-                                            marginBottom: '2px',
-                                            borderBottom: '1px solid var(--theme-border)',
-                                            paddingBottom: '2px'
-                                        }}>
-                                            {line}
-                                        </div>
-                                    );
-                                })
+                                errorLogLines.map((line, index) => (
+                                    <div
+                                        key={index}
+                                        className={isFatalLogLine(line) ? 'about-error-log-line is-fatal' : 'about-error-log-line'}
+                                    >
+                                        {line}
+                                    </div>
+                                ))
                             )}
                         </div>
                     </div>

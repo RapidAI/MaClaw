@@ -23,13 +23,14 @@ type Props = {
     workingDirPath?: string;
     remoteWorkspace?: { host?: string; workDir?: string; port?: number } | null;
     remoteWorkspaceLabel?: string;
-    /** Connected cloud git repository (owner/repo). Empty = nothing shown. */
-    cloudGitRepo?: string;
-    /** Provider of the bound repository ("github" | "gitlab"). With cloudGitOrigin
+    /** Bound repository (owner/repo). Empty = nothing shown. */
+    gitRepo?: string;
+    /** Provider of the bound repository ("github" | "gitlab"). With gitOrigin
      *  it turns the repo chip into a link to the provider's web page. */
-    cloudGitService?: string;
+    gitService?: string;
     /** Site root of the provider (e.g. https://gitlab.com). Self-hosted bases. */
-    cloudGitOrigin?: string;
+    gitOrigin?: string;
+    onManageRepository?: () => void;
     /** Already resolved against the sidebar task list by the panel. */
     title?: string;
     /** Cloud agent instance kind ("coding" | "session"). Empty for local and remote desktops. */
@@ -74,12 +75,26 @@ function cloudTaskKindOf(kind: string | undefined): "coding" | "session" | "" {
 export function cloudGitWebURL(service: string | undefined, origin: string | undefined, repo: string): string {
     const path = String(repo || "").trim().replace(/^\/+/, "");
     if (!path) return "";
+    const encodedPath = encodeURIPath(path);
+    if (!encodedPath) return "";
     const provider = String(service || "").trim().toLowerCase();
-    const base = String(origin || "").trim().replace(/\/+$/, "");
-    if (provider === "github") return `https://github.com/${path}`;
-    if (/^https:\/\//i.test(base)) return `${base}/${path}`;
-    if (provider === "gitlab") return `https://gitlab.com/${path}`;
-    return "";
+    if (provider !== "github" && provider !== "gitlab") return "";
+    const base = provider === "github" ? "https://github.com" : String(origin || "").trim().replace(/\/+$/, "");
+    if (!base && provider === "gitlab") return `https://gitlab.com/${encodedPath}`;
+    let parsed: URL;
+    try {
+        parsed = new URL(base);
+    } catch {
+        return "";
+    }
+    if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.search || parsed.hash || (parsed.pathname && parsed.pathname !== "/")) return "";
+    return `${parsed.origin}/${encodedPath}`;
+}
+
+function encodeURIPath(path: string): string {
+    const parts = path.split("/");
+    if (parts.some((part) => !part || part === "." || part === ".." || part.includes("\\"))) return "";
+    return parts.map(encodeURIComponent).join("/");
 }
 
 function openExternalURL(url: string): void {
@@ -104,7 +119,7 @@ function cloudTaskStatusLabel(statusLabel: string, taskKind: "coding" | "session
     return `${kindLabel} · ${restriction}`;
 }
 
-export function TaskExecutionHeading({ activeTab, lang, status, taskCreatedLabel, workingDirPath, remoteWorkspace, remoteWorkspaceLabel, cloudGitRepo, cloudGitService, cloudGitOrigin, title, cloudTaskKind }: Props) {
+export function TaskExecutionHeading({ activeTab, lang, status, taskCreatedLabel, workingDirPath, remoteWorkspace, remoteWorkspaceLabel, gitRepo, gitService, gitOrigin, onManageRepository, title, cloudTaskKind }: Props) {
     const workingDir = workingDirPath || "";
     const cloudId = isCloudWorkspacePath(workingDir) ? cloudWorkspaceIdFromPath(workingDir) : "";
     const cloudName = useCloudWorkspaceDisplayName(cloudId);
@@ -141,7 +156,7 @@ export function TaskExecutionHeading({ activeTab, lang, status, taskCreatedLabel
     const metaText = [createdBy, taskCreatedLabel, locationLabel].filter(Boolean).join(" · ");
     const metaTitle = [createdBy, taskCreatedLabel, fullLocation].filter(Boolean).join(" · ");
     const taskKind = cloudTaskKindOf(cloudTaskKind);
-    const repoURL = cloudGitWebURL(cloudGitService, cloudGitOrigin, cloudGitRepo || "");
+    const repoURL = cloudGitWebURL(gitService, gitOrigin, gitRepo || "");
     // A cloud agent passes its service name as the location label. That string
     // must not flip the place icon to 远程; the place is still 云端.
     const workspaceKind = taskKind ? "cloud" : executionWorkspaceKind(workingDir, remoteLabel);
@@ -156,23 +171,41 @@ export function TaskExecutionHeading({ activeTab, lang, status, taskCreatedLabel
             <div className="mc-task-execution-subline">
                 {shownStatus ? <span className={`mc-task-execution-status mc-task-execution-status--${status.tone}`} data-status={status.tone} data-task-kind={taskKind || undefined} data-testid={taskKind ? "task-execution-task-kind" : undefined} role="status"><i aria-hidden="true" />{shownStatus}</span> : null}
                 {metaText ? <div className="mc-task-execution-meta" data-testid="task-execution-meta" title={metaTitle}>{metaText}</div> : null}
-                {cloudGitRepo ? (repoURL ? (
+                {gitRepo ? (repoURL ? (
                     <button
                         type="button"
                         className="mc-task-execution-cloud-git"
                         data-testid="task-execution-cloud-git"
                         title={repoURL}
+                        onMouseDown={(event) => event.stopPropagation()}
+                        onDoubleClick={(event) => event.stopPropagation()}
                         onClick={() => openExternalURL(repoURL)}
                     >
                         <TaskConfigIcon name="git" size={13} />
-                        <span>{cloudGitRepo}</span>
+                        <span>{gitRepo}</span>
                     </button>
                 ) : (
-                    <div className="mc-task-execution-cloud-git" data-testid="task-execution-cloud-git" title={cloudGitRepo}>
+                    <div className="mc-task-execution-cloud-git" data-testid="task-execution-cloud-git" title={gitRepo}>
                         <TaskConfigIcon name="git" size={13} />
-                        <span>{cloudGitRepo}</span>
+                        <span>{gitRepo}</span>
                     </div>
                 )) : null}
+                {onManageRepository ? (
+                    <button
+                        type="button"
+                        className="mc-task-execution-cloud-git"
+                        data-testid={gitRepo ? "task-execution-git-manage" : "task-execution-git-connect"}
+                        title={localizeText(lang, "Connect or change repository", "关联或更改代码库", "關聯或更改代碼庫")}
+                        onMouseDown={(event) => event.stopPropagation()}
+                        onDoubleClick={(event) => event.stopPropagation()}
+                        onClick={onManageRepository}
+                    >
+                        <TaskConfigIcon name="git" size={13} />
+                        <span>{gitRepo
+                            ? localizeText(lang, "Manage", "管理", "管理")
+                            : localizeText(lang, "Connect repository", "关联代码库", "關聯代碼庫")}</span>
+                    </button>
+                ) : null}
             </div>
         </div>
     );

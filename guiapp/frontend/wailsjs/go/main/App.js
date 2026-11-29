@@ -1858,6 +1858,22 @@ export function GetCodingWorkbenchEntryProperties(arg1, arg2) {
   return window['go']['main']['App']['GetCodingWorkbenchEntryProperties'](arg1, arg2);
 }
 
+export function GetRepoWiki(arg1) {
+  return window['go']['main']['App']['GetRepoWiki'](arg1);
+}
+
+export function RefreshRepoWiki(arg1) {
+  return window['go']['main']['App']['RefreshRepoWiki'](arg1);
+}
+
+export function SetRepoWikiEnabled(arg1, arg2) {
+  return window['go']['main']['App']['SetRepoWikiEnabled'](arg1, arg2);
+}
+
+export function GetRepoWikiPage(arg1, arg2) {
+  return window['go']['main']['App']['GetRepoWikiPage'](arg1, arg2);
+}
+
 export function GetCodingWorkbenchFilePreview(arg1, arg2) {
   return window['go']['main']['App']['GetCodingWorkbenchFilePreview'](arg1, arg2);
 }

@@ -74,7 +74,7 @@ func TestClassifyCompanionPaperNotice(t *testing.T) {
 		t.Fatalf("unknown notice = %#v", unknown)
 	}
 	app := &App{}
-	onFileCompanionSecondInstance3(app, optionsSecond("companion-paper-notice", "no-pdf").Args, "")
+	onSecondInstanceLaunch3(app, optionsSecond("companion-paper-notice", "no-pdf").Args, "")
 	if app.fileCompanion == nil || len(app.fileCompanion.notices) != 1 || app.fileCompanion.notices[0] != "no-pdf" {
 		t.Fatalf("notices = %#v", app.fileCompanion)
 	}
@@ -86,7 +86,7 @@ func TestClassifyCompanionPaperNotice(t *testing.T) {
 		t.Fatalf("boot = %#v", boot)
 	}
 	app.fileCompanion.uiReady = true
-	onFileCompanionSecondInstance3(app, optionsSecond("companion-paper-notice", "timeout").Args, "")
+	onSecondInstanceLaunch3(app, optionsSecond("companion-paper-notice", "timeout").Args, "")
 	if app.fileCompanion.shows != 0 {
 		t.Fatal("ready notice still opened the panel")
 	}

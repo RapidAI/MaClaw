@@ -332,10 +332,10 @@ func TestFileCompanionPaperPDFLeavesTheSourceAlone(t *testing.T) {
 	}
 	mem := agent.NewConversationMemory()
 	t.Cleanup(mem.Stop)
-	if app.imHandler == nil {
-		app.imHandler = &IMMessageHandler{app: app}
+	if app.fileCompanionHandler() == nil {
+		setFileCompanionTestHandler(app, &IMMessageHandler{app: app})
 	}
-	app.imHandler.memory = mem
+	app.fileCompanionHandler().memory = mem
 	mem.Append(userID, agent.ConversationEntry{Role: "user", Content: fileCompanionPaperUserTurn(canonical)})
 	resp := &IMAgentResponse{Text: paperSample}
 	if err := app.fileCompanionDeliverPaper(canonical, doc.SessionID, userID, "paper-1", resp); err != nil {
@@ -405,8 +405,8 @@ func TestFileCompanionCancelSkipsThePaperPDF(t *testing.T) {
 
 	app := &App{testHomeDir: t.TempDir()}
 	t.Cleanup(func() {
-		if app.imHandler != nil && app.imHandler.memory != nil {
-			app.imHandler.memory.Stop()
+		if app.fileCompanionHandler() != nil && app.fileCompanionHandler().memory != nil {
+			app.fileCompanionHandler().memory.Stop()
 		}
 	})
 	app.seedFileCompanionPaths(nil)
@@ -662,7 +662,7 @@ func TestFileCompanionHistoryShowsPaperCardOnThePaperTurn(t *testing.T) {
 	mem.Append(userID, agent.ConversationEntry{Role: "assistant", Content: "很长的解读"})
 	mem.Append(userID, agent.ConversationEntry{Role: "user", Content: "再问一句"})
 	mem.Append(userID, agent.ConversationEntry{Role: "assistant", Content: "后续回答"})
-	app.imHandler = &IMMessageHandler{app: app, memory: mem}
+	setFileCompanionTestHandler(app, &IMMessageHandler{app: app, memory: mem})
 	got := app.fileCompanionHistory(sessionID)
 	if len(got) != 8 {
 		t.Fatalf("messages = %#v", got)

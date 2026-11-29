@@ -1,15 +1,7 @@
 package guiapp
 
-// guiapp.Main under the wails3 build tag: the v3 bootstrap mirroring
-// main.go's v2 Main. The launch preamble is intentionally duplicated from
-// main.go (keep in sync until the v2 path is retired in Phase 5) so this
-// file stays an isolated, reversible migration unit.
-//
-// Not yet wired under wails3 (tracked for later Phase 1 commits):
-//   - WebView2 user-data-path / GPU-disable (v3 app-level Windows options
-//     need source verification before wiring)
-//   - tray construction (tray_*.go still target the v2 menu path)
-//   - guarded CSSDragProperty (v3 drag verified in the Phase 0 spike)
+// Main is the sole desktop entry point. The companion is a secondary window
+// in the same process and shares this bootstrap with the main window.
 
 import (
 	"context"
@@ -34,12 +26,6 @@ import (
 // emitEvent guard (a.ctx.Value("events")) keeps working unchanged.
 const eventsCtxKey = "events"
 
-// launchCompanionMode records that this process booted as the file-companion
-// (its own single-instance lock, its own WebView2 profile and its own
-// startup/dom-ready hooks). Set in Main before application.New, read by the
-// service lifecycle wrappers.
-var launchCompanionMode bool
-
 // withEventsCtx reproduces the v2 startup context: the emitEvent funnel
 // checks ctx.Value("events") for non-nil before emitting.
 func withEventsCtx(ctx context.Context) context.Context {
@@ -49,11 +35,19 @@ func withEventsCtx(ctx context.Context) context.Context {
 // ServiceStartup makes *App a wails3 service, routing into the existing v2
 // startup hook unchanged.
 func (a *App) ServiceStartup(ctx context.Context, _ application.ServiceOptions) error {
-	if launchCompanionMode {
-		a.fileCompanionStartup(withEventsCtx(ctx))
-		return nil
+	if a.mainWindowHidden.Load() {
+		ctx = withEventsCtx(ctx)
+		if a.darwinDocumentLatchOpen() {
+			a.darwinLatchedStartup(ctx)
+		} else {
+			a.fileCompanionStartup(ctx)
+		}
+	} else {
+		mainWindowStartOnce.Do(func() {
+			a.startup(withEventsCtx(ctx))
+		})
+		markMainWindowStarted()
 	}
-	a.startup(withEventsCtx(ctx))
 	return nil
 }
 
@@ -145,10 +139,7 @@ func Main(v string) {
 	envCheckWidth, envCheckHeight := envCheckWindowSize()
 	startMaximised := shouldMaximiseMainWindowForPrimaryScreen()
 
-	// Launch classification mirrors main.go: file-companion launches seed the
-	// companion variant and override the window geometry (v2
-	// applyDesktopLaunchOptions; HideWindowOnClose has no direct v3 field yet
-	// — tracked gap).
+	// A cold companion launch keeps the main window hidden until requested.
 	// GPU self-heal parity with v2 (main.go WebviewGpuIsDisabled): the paint
 	// watchdog records a marker after a blank window; the next launch disables
 	// WebView2 hardware acceleration. v3.1.0 exposes no Windows GPU toggle in
@@ -156,13 +147,8 @@ func Main(v string) {
 	// which create_core_webview2_environment reads at environment creation.
 	// v2 parity (main.go): clear WebView2 caches when the embedded frontend
 	// fingerprint changes — stale caches on upgraded installs white-screen.
-	// WebView2 profile selection: the companion keeps its own profile
-	// (v2 fileCompanionWebviewUserDataPath parity), the main window uses the
-	// brand-scoped one.
+	// Both windows share the brand-scoped WebView2 profile.
 	webviewUserDataPath := defaultWebviewUserDataPath()
-	if launchCompanionMode {
-		webviewUserDataPath = fileCompanionWebviewUserDataPath()
-	}
 	clearWebviewAssetCacheIfNeeded(webviewUserDataPath)
 	gpuDisabled := webviewGPUDisabled(webviewUserDataPath)
 	if gpuDisabled {
@@ -171,17 +157,17 @@ func Main(v string) {
 	visualHosting := useVisualHostingWails3()
 	bootLog("wails3 gpuDisabled=%v visualHosting=%v remote=%v", gpuDisabled, visualHosting, perfSessionIsRemote())
 	launch := classifyDesktopLaunch(args)
-	launchCompanionMode = launch.Mode == desktopLaunchFileCompanion
+	companionLaunch := launch.Mode == desktopLaunchFileCompanion
+	mainPending := companionLaunch || launch.StartHidden
+	if launch.StartHidden {
+		app.armDarwinDocumentLatch()
+	}
+	app.mainWindowHidden.Store(mainPending)
+	app.mainWindowPending.Store(mainPending)
 	winWidth, winHeight := envCheckWidth, envCheckHeight
-	hideOnClose := false
-	if launch.Mode == desktopLaunchFileCompanion {
-		// v2 HideWindowOnClose parity (main.go companion comment): Alt+F4
-		// must hide the companion so later open-file launches can re-show
-		// it — a destroyed window would strand the reopen relay.
-		hideOnClose = true
+	if companionLaunch {
 		switch {
 		case launch.Quit:
-			app.seedFileCompanionQuit()
 		case launch.Notice != "":
 			app.seedFileCompanionNotice(launch.Notice)
 		case launch.Library:
@@ -191,7 +177,6 @@ func Main(v string) {
 		default:
 			app.seedFileCompanionPaths(launch.Paths)
 		}
-		winWidth, winHeight = 1280, 800
 		startMaximised = false
 	}
 
@@ -214,26 +199,12 @@ func Main(v string) {
 			// the user's existing profile instead of a fresh default.
 			WebviewUserDataPath: webviewUserDataPath,
 		},
-		SingleInstance: func() *application.SingleInstanceOptions {
-			opts := &application.SingleInstanceOptions{
-				// Brand-scoped: TigerClaw/MetaStaff must not share MaClaw's
-				// single-instance lock (see main.go v2 comment).
-				UniqueID: singleInstanceUniqueID(),
-				OnSecondInstanceLaunch: func(data application.SecondInstanceData) {
-					onSecondInstanceLaunch3(app, data.Args[1:])
-				},
-			}
-			if launchCompanionMode {
-				// The companion has its own lock and its own relay: a second
-				// open-file launch routes into the running companion (v2
-				// applyDesktopLaunchOptions parity).
-				opts.UniqueID = launch.LockID
-				opts.OnSecondInstanceLaunch = func(data application.SecondInstanceData) {
-					onFileCompanionSecondInstance3(app, data.Args[1:], data.WorkingDir)
-				}
-			}
-			return opts
-		}(),
+		SingleInstance: &application.SingleInstanceOptions{
+			UniqueID: singleInstanceUniqueID(),
+			OnSecondInstanceLaunch: func(data application.SecondInstanceData) {
+				onSecondInstanceLaunch3(app, data.Args[1:], data.WorkingDir)
+			},
+		},
 	})
 	wruntime.SetApplication(v3app)
 	runningWails3App = v3app
@@ -252,7 +223,8 @@ func Main(v string) {
 		Width:            winWidth,
 		Height:           winHeight,
 		Frameless:        true,
-		HideOnClose:      hideOnClose,
+		Hidden:           mainPending,
+		EnableFileDrop:   true,
 		BackgroundColour: application.RGBA{Red: 243, Green: 245, Blue: 247, Alpha: 255}, // #f3f5f7
 		Windows: application.WindowsWindow{
 			// Windows 11 keeps native DWM rounding (see main.go v2 comment);
@@ -267,6 +239,10 @@ func Main(v string) {
 		},
 	})
 	wruntime.SetMainWindow(win)
+	setWails3MainWindow(win)
+	if mainPending {
+		win.SetURL("/?maclaw-window=main-pending")
+	}
 
 	// Tray: start after the single-instance lock is accepted (wails3 tag
 	// dispatches to the reused systray fork loop on Windows).
@@ -291,34 +267,49 @@ func Main(v string) {
 	// v2 OnDomReady equivalent.
 	win.OnWindowEvent(events.Common.WindowRuntimeReady, func(event *application.WindowEvent) {
 		go func() {
-			if launchCompanionMode {
-				app.fileCompanionDomReady(app.ctx)
+			if app.mainWindowHidden.Load() {
 				return
 			}
 			app.domReady(app.ctx)
 		}()
 	})
 
-	if app.IsAutoStart {
-		win.Hide()
-	} else if startMaximised {
-		win.Maximise()
+	// A Finder launch stays hidden until its file batch commits: an empty
+	// batch shows the main window, while a document batch opens the companion.
+	if companionLaunch {
+		if !launch.Quit {
+			go func() { _ = app.ShowFileCompanion() }()
+		}
+	} else if !launch.StartHidden {
+		if app.IsAutoStart {
+			win.Hide()
+		} else if startMaximised {
+			win.Maximise()
+		}
+	}
+
+	if goruntime.GOOS == "darwin" {
+		v3app.Event.OnApplicationEvent(events.Common.ApplicationOpenedWithFile, func(event *application.ApplicationEvent) {
+			if event != nil && event.Context() != nil {
+				app.darwinOnFileOpen(event.Context().Filename())
+			}
+		})
+		v3app.Event.OnApplicationEvent(events.Mac.ApplicationDidFinishLaunching, func(*application.ApplicationEvent) {
+			app.darwinOnLaunchFileBatch(nil)
+		})
 	}
 
 	log.Printf("[boot] wails3 event loop starting")
 	v3app.Run()
 
-	// v2 Main 同款收尾：companion 退役 + 确定性退出（注入钩子下
-	// ExitProcess 挂死防护，见 finishDesktopExit 注释）。
-	app.signalFileCompanionQuit()
 	finishDesktopExit()
 }
 
 // onSecondInstanceLaunch3 ports the v2 OnSecondInstanceLaunch body; args must
 // already exclude the executable path (v3 SecondInstanceData.Args[0] is the
 // second instance's own exe path).
-func onSecondInstanceLaunch3(app *App, args []string) {
-	if app.ctx == nil {
+func onSecondInstanceLaunch3(app *App, args []string, workingDir string) {
+	if app == nil {
 		return
 	}
 	// `MaClaw.exe --quit` (or `quit`) is a tray-independent way to end the
@@ -326,6 +317,34 @@ func onSecondInstanceLaunch3(app *App, args []string) {
 	if secondInstanceRequestsQuit(args) {
 		log.Printf("[exit-lifecycle] quit requested by command line")
 		requestAppQuit(app.ctx)
+		return
+	}
+	launch := classifyDesktopLaunchForOSInDir(append([]string{"maclaw"}, args...), goruntime.GOOS, workingDir)
+	if launch.Mode == desktopLaunchFileCompanion {
+		if launch.Notice != "" {
+			app.presentCompanionPaperNotice(launch.Notice)
+			return
+		}
+		if launch.Library {
+			app.requestFileCompanionLibraryView()
+			app.revealFileCompanionWindow()
+			return
+		}
+		launchDir := workingDir
+		if goruntime.GOOS == "darwin" {
+			launchDir = ""
+		}
+		paths := make([]string, 0, len(launch.Paths))
+		for _, path := range launch.Paths {
+			if doc, ok := fileCompanionDocumentArg(path, launchDir); ok {
+				paths = append(paths, doc)
+			}
+		}
+		app.enqueueFileCompanionOpen(paths, launch.Place)
+		app.revealFileCompanionWindow()
+		if len(paths) == 0 {
+			app.notifyFileCompanionShow()
+		}
 		return
 	}
 	shouldShowWindow := true
@@ -349,61 +368,8 @@ func onSecondInstanceLaunch3(app *App, args []string) {
 	if companionPaperFromArgs(args) {
 		shouldShowWindow = false
 	}
-	if !shouldShowWindow {
+	if !shouldShowWindow || app.ctx == nil {
 		return
 	}
-	go func() {
-		wruntime.WindowUnminimise(app.ctx)
-		wruntime.WindowShow(app.ctx)
-		wruntime.WindowSetAlwaysOnTop(app.ctx, true)
-		wruntime.WindowSetAlwaysOnTop(app.ctx, false)
-	}()
-}
-
-// onFileCompanionSecondInstance3 is the v3 relay for second launches while
-// the file-companion is the running instance: routes quit/notice/library/
-// open-file into the live companion (v2 onFileCompanionSecondInstance
-// parity). args must exclude the executable path.
-func onFileCompanionSecondInstance3(app *App, args []string, workingDir string) {
-	launch := classifyDesktopLaunch(append([]string{"maclaw"}, args...))
-	if launch.Mode != desktopLaunchFileCompanion {
-		return
-	}
-	if launch.Quit {
-		logFileCompanion("second instance quit request")
-		app.requestCompanionQuit()
-		return
-	}
-	if launch.Notice != "" {
-		logFileCompanion("second instance notice=%s", launch.Notice)
-		app.presentCompanionPaperNotice(launch.Notice)
-		return
-	}
-	if launch.Library {
-		logFileCompanion("second instance library view")
-		app.requestFileCompanionLibraryView()
-		app.revealFileCompanionWindow()
-		return
-	}
-	// This process cwd is the install directory. On Windows and Linux the
-	// new process sends its own cwd. Darwin's payload is the executable
-	// directory, so a relative document stays relative there.
-	launchDir := workingDir
-	if goruntime.GOOS == "darwin" {
-		launchDir = ""
-	}
-	paths := make([]string, 0, len(launch.Paths))
-	for _, path := range launch.Paths {
-		doc, ok := fileCompanionDocumentArg(path, launchDir)
-		if !ok {
-			continue
-		}
-		paths = append(paths, doc)
-	}
-	logFileCompanion("second instance paths=%d", len(paths))
-	app.enqueueFileCompanionOpen(paths, launch.Place)
-	app.revealFileCompanionWindow()
-	if len(paths) == 0 {
-		app.notifyFileCompanionShow()
-	}
+	go app.revealMainWindow()
 }

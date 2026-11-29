@@ -464,11 +464,11 @@ func (a *App) openArxivPaper(input string, openOpts arxivOpenOptions) (string, e
 		result, err = paperFetch(ctx, pdfURL, opts)
 	} else {
 		var strategy corelib.WebSearchStrategy
-		if a != nil && a.imHandler != nil {
+		if a != nil && a.fileCompanionHandler() != nil {
 			if arxivStrategyProbe != nil {
 				arxivStrategyProbe()
 			}
-			strategy = a.imHandler.getWebSearchStrategy()
+			strategy = a.fileCompanionHandler().getWebSearchStrategy()
 		}
 		result, err = websearch.FetchWithStrategyCtx(ctx, pdfURL, opts, strategy)
 	}

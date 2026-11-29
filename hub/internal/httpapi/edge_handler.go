@@ -60,6 +60,8 @@ func DeleteEdgeNodeAdminHandler(reg *edgenode.Registry, broker *edgenode.Broker,
 			writeError(w, http.StatusNotFound, "EDGE_DISABLED", "edge nodes are disabled")
 			return
 		}
+		edgeNodeSettingsMu.Lock()
+		defer edgeNodeSettingsMu.Unlock()
 		nodeID := strings.TrimSpace(r.PathValue("id"))
 		node, err := reg.Lookup(r.Context(), nodeID)
 		if err != nil || node.TenantID != botTenantID(r) {
@@ -152,6 +154,12 @@ func PostEdgeCodeAdminHandler(reg *edgenode.Registry) http.HandlerFunc {
 	}
 }
 
+// edgeNodeSettingsMu serializes node ownership/configuration transactions.
+// It spans registry, desktop-pool, and srv-pin writes in admin settings,
+// enrollment, rotation, and reconnect repair so their rollback steps cannot
+// interleave.
+var edgeNodeSettingsMu sync.Mutex
+
 // PostEdgeNodeSettingsAdminHandler POST /api/admin/bots/nodes/{id}/settings
 // patches a registered node's options: name renames it and owner_user_id is
 // the account that has the desktops to itself ("" turns the node shared).
@@ -165,9 +173,12 @@ func PostEdgeNodeSettingsAdminHandler(reg *edgenode.Registry, pool *desktoppool.
 			writeError(w, http.StatusNotFound, "EDGE_DISABLED", "edge nodes are disabled")
 			return
 		}
+		edgeNodeSettingsMu.Lock()
+		defer edgeNodeSettingsMu.Unlock()
 		var in struct {
-			Name        string `json:"name"`
-			OwnerUserID string `json:"owner_user_id"`
+			Name        string  `json:"name"`
+			OwnerUserID string  `json:"owner_user_id"`
+			DirectBase  *string `json:"direct_base"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&in); err != nil {
 			writeError(w, http.StatusBadRequest, "INVALID_BOT_SETTINGS", "invalid bot settings")
@@ -189,13 +200,43 @@ func PostEdgeNodeSettingsAdminHandler(reg *edgenode.Registry, pool *desktoppool.
 			writeError(w, http.StatusBadRequest, "INVALID_BOT_SETTINGS", "owner_user_id is invalid")
 			return
 		}
+		var direct *string
+		if in.DirectBase != nil {
+			parsed, err := edgenode.ParseDirectBase(*in.DirectBase)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, "INVALID_BOT_SETTINGS", err.Error())
+				return
+			}
+			direct = &parsed
+		}
 		prevOwner := strings.TrimSpace(node.OwnerUserID)
 		prevName := node.Name
+		prevDirect := node.DirectBase
+		prevDirectAdmin := node.DirectBaseAdmin
+		restoreDirect := func() error {
+			if prevDirectAdmin {
+				return reg.SetDirectBaseAdmin(r.Context(), node.ID, prevDirect)
+			}
+			return reg.SetDirectBase(r.Context(), node.ID, prevDirect)
+		}
+		revertDirect := func() {
+			if direct != nil {
+				_ = restoreDirect()
+			}
+		}
+		if direct != nil {
+			if err := reg.SetDirectBaseAdmin(r.Context(), node.ID, *direct); err != nil {
+				writeError(w, http.StatusBadGateway, "EDGE_NODES", err.Error())
+				return
+			}
+		}
 		if err := reg.UpdateNode(r.Context(), node.ID, in.Name, &in.OwnerUserID); err != nil {
+			revertDirect()
 			writeError(w, http.StatusBadGateway, "EDGE_NODES", err.Error())
 			return
 		}
 		revertOwner := func() {
+			revertDirect()
 			_ = reg.UpdateNode(r.Context(), node.ID, prevName, &prevOwner)
 			if pool != nil {
 				_ = pool.SetNodeServersOwner(r.Context(), node.TenantID, node.ID, prevOwner)
@@ -203,7 +244,7 @@ func PostEdgeNodeSettingsAdminHandler(reg *edgenode.Registry, pool *desktoppool.
 		}
 		if pool != nil {
 			if err := pool.SetNodeServersOwner(r.Context(), node.TenantID, node.ID, in.OwnerUserID); err != nil {
-				_ = reg.UpdateNode(r.Context(), node.ID, prevName, &prevOwner)
+				revertOwner()
 				writeDesktopError(w, err)
 				return
 			}
@@ -390,6 +431,8 @@ func PostEdgeEnrollHandler(reg *edgenode.Registry, pool *desktoppool.Pool, bots 
 			writeError(w, http.StatusNotFound, "EDGE_DISABLED", "edge nodes are disabled")
 			return
 		}
+		edgeNodeSettingsMu.Lock()
+		defer edgeNodeSettingsMu.Unlock()
 		var in struct {
 			Code         string `json:"code"`
 			DesktopdKey  string `json:"desktopd_key"`
@@ -465,7 +508,7 @@ func PostEdgeEnrollHandler(reg *edgenode.Registry, pool *desktoppool.Pool, bots 
 			}
 		}
 		if strings.TrimSpace(in.DirectBase) != "" {
-			_ = reg.SetDirectBase(r.Context(), out.NodeID, in.DirectBase)
+			_ = reg.SetDirectBaseReport(r.Context(), out.NodeID, in.DirectBase)
 		}
 		if in.HasSrv {
 			// The node said it has a srv. Leaving it registered without that
@@ -511,7 +554,16 @@ func GetEdgeLinkHandler(reg *edgenode.Registry, broker *edgenode.Broker, bots *b
 			writeError(w, http.StatusUnauthorized, "EDGE_AUTH", "node secret is required")
 			return
 		}
-		if err := ensureEdgeDesktopRecorded(r.Context(), pool, node); err != nil {
+		func() {
+			edgeNodeSettingsMu.Lock()
+			defer edgeNodeSettingsMu.Unlock()
+			repairNode := node
+			if current, lookupErr := reg.Lookup(r.Context(), node.ID); lookupErr == nil {
+				repairNode = current
+			}
+			err = ensureEdgeDesktopRecorded(r.Context(), pool, repairNode)
+		}()
+		if err != nil {
 			log.Printf("[edge] restore desktop record node=%s: %v", node.ID, err)
 		}
 		ws, err := edgeUpgrader.Upgrade(w, r, nil)
@@ -635,8 +687,9 @@ func PostEdgeResourcesHandler(pool *desktoppool.Pool, reg *edgenode.Registry) ht
 }
 
 // PostEdgeDirectBaseHandler POST /api/v1/edge/direct-base
-// The node replaces the intranet address a GUI probes. An empty address
-// clears it. This does not issue a new node secret.
+// The node reports the intranet address a GUI probes. Once a Hub admin has
+// edited that address, Hub is authoritative and a reconnect report is accepted
+// but ignored, so desktopd does not need an upgrade for the new authority.
 func PostEdgeDirectBaseHandler(reg *edgenode.Registry) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if reg == nil || !edgenode.Enabled() {
@@ -657,7 +710,7 @@ func PostEdgeDirectBaseHandler(reg *edgenode.Registry) http.HandlerFunc {
 			writeError(w, http.StatusBadRequest, "EDGE_DIRECT", "direct base must be an http url")
 			return
 		}
-		if err := reg.SetDirectBase(r.Context(), node.ID, in.DirectBase); err != nil {
+		if err := reg.SetDirectBaseReport(r.Context(), node.ID, in.DirectBase); err != nil {
 			writeError(w, http.StatusBadRequest, "EDGE_DIRECT", "direct base must be an http url")
 			return
 		}

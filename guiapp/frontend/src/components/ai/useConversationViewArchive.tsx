@@ -8,7 +8,7 @@ import { messageIsLocalSession } from "./aiAssistantPanelSessionUtils";
 import { splitConversationView } from "./conversationViewWindow";
 import { MessageContentRenderer } from "./MessageContentRenderer";
 import { reasoningTrailMarkdownOptions } from "./aiAssistantMarkdown";
-import { capReasoningForDisplay, cleanReasoningTrailForBody, resolveVisibleAssistantReply, separateReasoningFromBody } from "./assistantReasoningBody";
+import { REASONING_FOLLOWUP_MAX_CHARS, capReasoningForDisplay, cleanReasoningTrailForBody, visibleAssistantReplyForMessage } from "./assistantReasoningBody";
 import { completedAssistantSummary, stripAssistantToolCallMarkers } from "./assistantToolCall";
 import { stripCodingAgentAuditSections } from "./codingAgentUserFinish";
 import { isBrowserEchoFieldLabel } from "./rolePrefixDisplay";
@@ -242,18 +242,18 @@ export function archiveMessageView(message: ChatMessage): { body: string; reason
     const cleanedReasoning = rawReasoning ? cleanReasoningTrailForBody(capReasoningForDisplay(rawReasoning)) : "";
     const coding = !!message.codingTimeline?.length;
     const toolCalls = !!message.toolCalls?.length;
-    const visible = coding
-        ? separateReasoningFromBody(rawContent, cleanedReasoning)
-        : toolCalls
-            ? { content: rawContent, reasoning: cleanedReasoning.trim() }
-            : resolveVisibleAssistantReply(rawContent, cleanedReasoning);
+    // Same lane split as the live bubble. A short trail with no answer is the
+    // message. A longer trail stays behind 思考过程; copying it painted a
+    // scratchpad as the archived reply.
+    const visible = visibleAssistantReplyForMessage(rawContent, cleanedReasoning, { coding, toolCalls });
     const settled = toolCalls || message.resultStatus === "incomplete" || message.resultStatus === "completed" || rawContent.includes("maclaw-tool:");
     const summary = settled ? completedAssistantSummary(visible.content, message.resultText) : visible.content;
     let body = stripCodingAgentAuditSections(stripAssistantToolCallMarkers(summary)).trim();
     let reasoning = stripAssistantToolCallMarkers(visible.reasoning).trim();
-    // A short trail with no answer is the message. A tool turn's empty content
-    // stays empty; the trail remains behind the thinking control.
-    if (!body && reasoning && !toolCalls) {
+    // Only an empty ordinary-chat lane can be a short reasoning-only reply.
+    // A coding timeline owns that thought, and a think block peeled out of
+    // content stays behind 思考过程 even when it is short.
+    if (!body && reasoning && !toolCalls && !coding && !rawContent.trim() && reasoning.length <= REASONING_FOLLOWUP_MAX_CHARS) {
         body = reasoning;
         reasoning = "";
     }
@@ -292,7 +292,7 @@ const ArchiveMessageRow = memo(function ArchiveMessageRow({ message, lang, theme
                 <div style={{ fontSize: "13px", lineHeight: 1.55, minWidth: 0, overflowWrap: "break-word", whiteSpace: isUser ? "pre-wrap" : "normal" }}>
                     <MessageContentRenderer content={view.body} theme={t} isUser={isUser} messageId={message.id} />
                 </div>
-            ) : view.attachments.length === 0 && !hasPicture && savedNames.length === 0 && fields.length === 0 ? (
+            ) : view.attachments.length === 0 && !hasPicture && savedNames.length === 0 && fields.length === 0 && !view.reasoning ? (
                 <div style={{ fontSize: "13px", lineHeight: 1.55, color: t.textMuted }}>
                     {localizeText(lang, "(no text)", "（无文本）", "（無文本）")}
                 </div>

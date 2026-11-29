@@ -1,6 +1,8 @@
 package guiapp
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -21,6 +23,65 @@ func TestCloudAgentPreviewCacheNameFollowsContent(t *testing.T) {
 	}
 	if strings.ContainsAny(first, `/\`) {
 		t.Fatalf("name has a separator: %s", first)
+	}
+}
+
+func TestReplaceCloudAgentDownloadFile(t *testing.T) {
+	dir := t.TempDir()
+	temp := filepath.Join(dir, "download.tmp")
+	dest := filepath.Join(dir, "archive.tar.gz")
+	if err := os.WriteFile(temp, []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dest, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := replaceCloudAgentDownloadFile(temp, dest); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(dest)
+	if err != nil || string(raw) != "new" {
+		t.Fatalf("replaced=%q err=%v", raw, err)
+	}
+}
+
+func TestReplaceCloudAgentDownloadFilePreservesDirectory(t *testing.T) {
+	dir := t.TempDir()
+	temp := filepath.Join(dir, "download.tmp")
+	dest := filepath.Join(dir, "target")
+	if err := os.WriteFile(temp, []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dest, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := replaceCloudAgentDownloadFile(temp, dest); err == nil {
+		t.Fatal("replacing a directory unexpectedly succeeded")
+	}
+	info, err := os.Stat(dest)
+	if err != nil || !info.IsDir() {
+		t.Fatalf("destination directory was removed: info=%v err=%v", info, err)
+	}
+	if _, err := os.Stat(temp); err != nil {
+		t.Fatalf("temporary download was removed: %v", err)
+	}
+}
+
+func TestWriteCloudAgentDownloadFileCleansTempOnFailure(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "target")
+	if err := os.Mkdir(dest, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeCloudAgentDownloadFile(dest, []byte("new")); err == nil {
+		t.Fatal("writing over a directory unexpectedly succeeded")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "target" || !entries[0].IsDir() {
+		t.Fatalf("temporary download was not cleaned: %v", entries)
 	}
 }
 

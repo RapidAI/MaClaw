@@ -114,4 +114,79 @@ describe('CodingAgentTrailBuilder (frame-arrival interleave)', () => {
         builder.reset();
         expect(builder.snapshot()).toHaveLength(0);
     });
+
+    it('keeps a block-separator newline inside a thought and off the next row', () => {
+        const builder = new CodingAgentTrailBuilder();
+        builder.thinkingDelta('先看目录。');
+        builder.thinkingDelta('\n再看文件。');
+        expect(builder.snapshot()[0].content).toBe('先看目录。\n再看文件。');
+        builder.progress(started('ls'), 3);
+        builder.thinkingDelta('\n开始写。');
+        const items = builder.snapshot();
+        expect(items.map(item => item.kind)).toEqual(['thinking', 'progress', 'thinking']);
+        expect(items[2].content).toBe('开始写。');
+    });
+
+    it('does not replay the sealed scratchpad when the round closes', () => {
+        const builder = new CodingAgentTrailBuilder();
+        builder.thinkingDelta('The user wants a C++ game.');
+        builder.thinkingDelta('\nLet me check the workspace.');
+        builder.progress(started('ls'), 4);
+        builder.progress(finished('ls'), 5);
+        builder.thinkingDone('The user wants a C++ game.\nLet me check the workspace.\n');
+        const items = builder.snapshot();
+        expect(items.map(item => item.kind)).toEqual(['thinking', 'progress']);
+        expect(items[0].content).toBe('The user wants a C++ game.\nLet me check the workspace.');
+        expect(builder.hasOpenThought).toBe(false);
+    });
+
+    it('keeps a later block that shares an earlier prefix', () => {
+        const builder = new CodingAgentTrailBuilder();
+        builder.thinkingDelta('检查');
+        builder.sealThinking();
+        builder.thinkingDelta('检查文件');
+        builder.thinkingDone('检查文件');
+        expect(builder.snapshot().filter(item => item.kind === 'thinking').map(item => item.content))
+            .toEqual(['检查', '检查文件']);
+
+        const sealed = new CodingAgentTrailBuilder();
+        sealed.thinkingDelta('检查');
+        sealed.sealThinking();
+        sealed.thinkingDelta('写实现。');
+        sealed.sealThinking();
+        sealed.thinkingDone('写实现。');
+        expect(sealed.snapshot().filter(item => item.kind === 'thinking').map(item => item.content))
+            .toEqual(['检查', '写实现。']);
+    });
+
+    it('extends the last sealed row when a glued close is only a little longer', () => {
+        const builder = new CodingAgentTrailBuilder();
+        builder.thinkingDelta('先看目录。');
+        builder.sealThinking();
+        builder.thinkingDelta('再编');
+        builder.sealThinking();
+        builder.thinkingDone('先看目录。再编译。');
+        expect(builder.snapshot().filter(item => item.kind === 'thinking').map(item => item.content))
+            .toEqual(['先看目录。', '再编译。']);
+    });
+
+    it('adds the next block when the close snapshot continues after a newline', () => {
+        const builder = new CodingAgentTrailBuilder();
+        builder.thinkingDelta('先看目录。');
+        builder.sealThinking();
+        builder.thinkingDone('先看目录。\n再编译。');
+        expect(builder.snapshot().filter(item => item.kind === 'thinking').map(item => item.content))
+            .toEqual(['先看目录。', '再编译。']);
+    });
+
+    it('extends the open block from a close snapshot that also repeats earlier rows', () => {
+        const builder = new CodingAgentTrailBuilder();
+        builder.thinkingDelta('先看目录。');
+        builder.sealThinking();
+        builder.thinkingDelta('\n再编');
+        builder.thinkingDone('先看目录。\n再编译。');
+        const thoughts = builder.snapshot().filter(item => item.kind === 'thinking');
+        expect(thoughts.map(item => item.content)).toEqual(['先看目录。', '再编译。']);
+        expect(builder.hasOpenThought).toBe(false);
+    });
 });

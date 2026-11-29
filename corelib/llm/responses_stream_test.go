@@ -1288,6 +1288,184 @@ func TestDoResponsesAPIRequestStreamKeepsEventAfterSkippedOversizedFrame(t *test
 	}
 }
 
+// Official cloud turns speak this stream. Compatible models put the
+// chain of thought in output_text as <think> blocks. Those blocks are
+// reasoning, and the answer callback must not carry the tags.
+func TestDoResponsesAPIRequestStreamPeelsInlineThinkTags(t *testing.T) {
+	events, response := doResponsesThinkStream(t, ""+
+		"event: response.output_text.delta\n"+
+		"data: {\"delta\":\"<think>secret</think>Answer\"}\n\n"+
+		"event: response.completed\n"+
+		"data: {\"response\":{\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"<think>secret</think>Answer\"}]}]}}\n\n")
+	if got, want := strings.Join(events, "|"), "reasoning:secret|text:Answer"; got != want {
+		t.Fatalf("events = %q, want %q", got, want)
+	}
+	assertResponsesThinkSplit(t, response, "Answer", "secret")
+}
+
+func TestDoResponsesAPIRequestStreamPeelsThinkTagsSplitAcrossDeltas(t *testing.T) {
+	events, response := doResponsesThinkStream(t, ""+
+		"event: response.output_text.delta\n"+
+		"data: {\"delta\":\"<thi\"}\n\n"+
+		"event: response.output_text.delta\n"+
+		"data: {\"delta\":\"nk>secret</thi\"}\n\n"+
+		"event: response.output_text.delta\n"+
+		"data: {\"delta\":\"nk>visible\"}\n\n"+
+		"event: response.completed\n"+
+		"data: {\"response\":{}}\n\n")
+	if got, want := strings.Join(events, "|"), "reasoning:secret|text:visible"; got != want {
+		t.Fatalf("events = %q, want %q", got, want)
+	}
+	assertResponsesThinkSplit(t, response, "visible", "secret")
+}
+
+func TestDoResponsesAPIRequestStreamFlushesUnclosedThinkTag(t *testing.T) {
+	events, response := doResponsesThinkStream(t, ""+
+		"event: response.output_text.delta\n"+
+		"data: {\"delta\":\"<think>partial\"}\n\n"+
+		"event: response.completed\n"+
+		"data: {\"response\":{\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"<think>partial\"}]}]}}\n\n")
+	if got, want := strings.Join(events, "|"), "reasoning:partial"; got != want {
+		t.Fatalf("events = %q, want %q", got, want)
+	}
+	assertResponsesThinkSplit(t, response, "", "partial")
+}
+
+func TestDoResponsesAPIRequestStreamPeelsThinkTagsFromCompletedSnapshot(t *testing.T) {
+	events, response := doResponsesThinkStream(t, ""+
+		"event: response.completed\n"+
+		"data: {\"response\":{\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"<think>hidden</think>Final answer.\"}]}]}}\n\n")
+	if got, want := strings.Join(events, "|"), "reasoning:hidden|text:Final answer."; got != want {
+		t.Fatalf("events = %q, want %q", got, want)
+	}
+	assertResponsesThinkSplit(t, response, "Final answer.", "hidden")
+}
+
+func TestDoResponsesAPIRequestStreamPeelsSeveralThinkBlocks(t *testing.T) {
+	events, response := doResponsesThinkStream(t, ""+
+		"event: response.output_text.delta\n"+
+		"data: {\"delta\":\"<think>a</think>X<think>b</think>Y\"}\n\n"+
+		"event: response.completed\n"+
+		"data: {\"response\":{}}\n\n")
+	if got, want := strings.Join(events, "|"), "reasoning:a|text:X|reasoning:\nb|text:Y"; got != want {
+		t.Fatalf("events = %q, want %q", got, want)
+	}
+	assertResponsesThinkSplit(t, response, "XY", "a\nb")
+}
+
+func TestDoResponsesAPIRequestStreamKeepsLeadingSpaceWithoutThink(t *testing.T) {
+	events, response := doResponsesThinkStream(t, ""+
+		"event: response.output_text.delta\n"+
+		"data: {\"delta\":\" hello\"}\n\n"+
+		"event: response.completed\n"+
+		"data: {\"response\":{}}\n\n")
+	if got, want := strings.Join(events, "|"), "text: hello"; got != want {
+		t.Fatalf("events = %q, want %q", got, want)
+	}
+	// The live callback keeps the leading space. StripAllExtra still trims the
+	// settled message, which is the pre-existing final-text contract.
+	assertResponsesThinkSplit(t, response, "hello", "")
+}
+
+func TestDoResponsesAPIRequestStreamTrimsTheGapAfterAThinkBlock(t *testing.T) {
+	events, response := doResponsesThinkStream(t, ""+
+		"event: response.output_text.delta\n"+
+		"data: {\"delta\":\"<think>secret</think>\\n\\nAnswer\"}\n\n"+
+		"event: response.completed\n"+
+		"data: {\"response\":{}}\n\n")
+	if got, want := strings.Join(events, "|"), "reasoning:secret|text:Answer"; got != want {
+		t.Fatalf("events = %q, want %q", got, want)
+	}
+	assertResponsesThinkSplit(t, response, "Answer", "secret")
+}
+
+func TestDoResponsesAPIRequestStreamSeparatesAdjacentThinkBlocks(t *testing.T) {
+	_, response := doResponsesThinkStream(t, ""+
+		"event: response.output_text.delta\n"+
+		"data: {\"delta\":\"<think>The user wants a C++ game.\\n\\nLet me check the workspace.</think><think>Let me check the workspace contents first.</think>\"}\n\n"+
+		"event: response.completed\n"+
+		"data: {\"response\":{}}\n\n")
+	assertResponsesThinkSplit(t, response, "", "The user wants a C++ game.\n\nLet me check the workspace.\nLet me check the workspace contents first.")
+	message := response.Choices[0].Message
+	if !message.ThinkParked || strings.TrimSpace(message.ReasoningChannel) != "" {
+		t.Fatalf("parked=%v channel=%q", message.ThinkParked, message.ReasoningChannel)
+	}
+}
+
+func TestDoResponsesAPIRequestStreamParksThinkBesideTheChannel(t *testing.T) {
+	_, response := doResponsesThinkStream(t, ""+
+		"event: response.reasoning_summary_text.delta\n"+
+		"data: {\"delta\":\"已完成。\"}\n\n"+
+		"event: response.output_text.delta\n"+
+		"data: {\"delta\":\"<think>The user wants a C++ game.</think>\"}\n\n"+
+		"event: response.completed\n"+
+		"data: {\"response\":{}}\n\n")
+	assertResponsesThinkSplit(t, response, "", "已完成。\nThe user wants a C++ game.")
+	message := response.Choices[0].Message
+	if !message.ThinkParked || message.ReasoningChannel != "已完成。" {
+		t.Fatalf("parked=%v channel=%q", message.ThinkParked, message.ReasoningChannel)
+	}
+}
+
+func TestDoResponsesAPIRequestStreamPeelsThinkTagsFromJSONBody(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"output":[`+
+			`{"type":"reasoning","summary":[{"type":"summary_text","text":"Check inputs."}]},`+
+			`{"type":"message","content":[{"type":"output_text","text":"<think>x</think>shown"}]}]}`)
+	}))
+	defer srv.Close()
+
+	var events []string
+	response, err := DoResponsesAPIRequestStream(context.Background(), corelib.MaclawLLMConfig{URL: srv.URL, Model: "test", WireAPI: "responses"}, nil, nil, srv.Client(),
+		func(delta string) { events = append(events, "text:"+delta) },
+		func(delta string) { events = append(events, "reasoning:"+delta) },
+	)
+	if err != nil {
+		t.Fatalf("DoResponsesAPIRequestStream: %v", err)
+	}
+	if got, want := strings.Join(events, "|"), "reasoning:Check inputs.\nx|text:shown"; got != want {
+		t.Fatalf("events = %q, want %q", got, want)
+	}
+	assertResponsesThinkSplit(t, response, "shown", "Check inputs.\nx")
+}
+
+func doResponsesThinkStream(t *testing.T, body string) ([]string, *Response) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, body)
+	}))
+	defer srv.Close()
+
+	var events []string
+	response, err := DoResponsesAPIRequestStream(context.Background(), corelib.MaclawLLMConfig{URL: srv.URL, Model: "test", WireAPI: "responses"}, nil, nil, srv.Client(),
+		func(delta string) { events = append(events, "text:"+delta) },
+		func(delta string) { events = append(events, "reasoning:"+delta) },
+	)
+	if err != nil {
+		t.Fatalf("DoResponsesAPIRequestStream: %v", err)
+	}
+	return events, response
+}
+
+func assertResponsesThinkSplit(t *testing.T, response *Response, content, reasoning string) {
+	t.Helper()
+	if response == nil || len(response.Choices) != 1 {
+		t.Fatalf("unexpected response: %#v", response)
+	}
+	message := response.Choices[0].Message
+	if message.Content != content {
+		t.Fatalf("content = %q, want %q", message.Content, content)
+	}
+	if message.ReasoningContent != reasoning {
+		t.Fatalf("reasoning = %q, want %q", message.ReasoningContent, reasoning)
+	}
+	if strings.Contains(strings.ToLower(message.Content), "<think>") {
+		t.Fatalf("content still contains a think tag: %q", message.Content)
+	}
+}
+
 func doResponsesStreamChunk(body []byte, chunk int) (*Response, error) {
 	return DoResponsesAPIRequestStream(
 		context.Background(),

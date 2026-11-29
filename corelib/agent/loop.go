@@ -907,14 +907,97 @@ type SkillObligationNudger interface {
 	SkillObligationPrompt() string
 }
 
-// ContentRetrievalStopGuard is an optional host callback. A tool-less stop is
-// not completion while this turn still owes a memory read and then a
-// knowledge read. The prompt names the missing step. Empty means this turn
-// is not that ladder, the open step was already reminded twice, or both
+// ContentRetrievalStopGuard is an optional host callback. The host runs the
+// two reads itself before the model is asked. This nudge remains only while
+// a step is still open, such as a knowledge store error. Empty means this
+// turn is not that ladder, the open step was already reminded twice, or both
 // reads have finished. The loop allows four injections so two reminders for
 // memory cannot spend the knowledge reminder.
 type ContentRetrievalStopGuard interface {
 	ContentRetrievalStopNudge() string
+}
+
+// ContentRetrievalHostRunner is an optional host callback. A content lookup
+// reads memory and then the knowledge store before the model is asked. The
+// model sees those tool results. ok false means this turn is not that ladder,
+// the step was already attempted, or both reads are done.
+type ContentRetrievalHostRunner interface {
+	RunContentRetrievalStep() (name, argsJSON, result string, ok bool)
+}
+
+// contentRetrievalHostStepCap is one memory read and one knowledge read.
+// A host that keeps returning a step cannot postpone the model request.
+const contentRetrievalHostStepCap = 2
+
+// runContentRetrievalHostSteps records the lookup reads as ordinary tool
+// messages. It does not call ExecuteTool: the host runner already performed
+// the read. It also does not open a tool-batch checkpoint. Those reads do
+// not spend an iteration.
+func runContentRetrievalHostSteps(cb LoopCallbacks, h LoopHooks, conversation []interface{}, historyDelta []ConversationEntry, iteration int, totalToolCalls *int) ([]interface{}, []ConversationEntry) {
+	runner, ok := cb.(ContentRetrievalHostRunner)
+	if !ok || runner == nil {
+		return conversation, historyDelta
+	}
+	for n := 0; n < contentRetrievalHostStepCap; n++ {
+		name, argsJSON, result, ran := runner.RunContentRetrievalStep()
+		name = strings.TrimSpace(name)
+		if !ran || name == "" {
+			break
+		}
+		id := fmt.Sprintf("call_host_retrieval_%d_%d", iteration, n)
+		call := llm.ToolCall{
+			ID:   id,
+			Type: "function",
+			Function: llm.ToolCallFunction{
+				Name:      name,
+				Arguments: argsJSON,
+			},
+		}
+		conversation = append(conversation, map[string]interface{}{
+			"role":              "assistant",
+			"content":           "",
+			"reasoning_content": "",
+			"tool_calls":        []llm.ToolCall{call},
+		})
+		historyDelta = append(historyDelta, ConversationEntry{
+			Role:             "assistant",
+			Content:          "",
+			ReasoningContent: "",
+			ToolCalls:        []llm.ToolCall{call},
+			FinishReason:     "tool_calls",
+		})
+		conversation = append(conversation, map[string]interface{}{
+			"role":         "tool",
+			"tool_call_id": id,
+			"content":      result,
+		})
+		outcome := ToolExecutionOutcomeOK
+		success := contentRetrievalHostResultOK(result)
+		if !success {
+			outcome = ToolExecutionOutcomeError
+		}
+		historyDelta = append(historyDelta, ConversationEntry{
+			Role:        "tool",
+			Content:     result,
+			ToolCallID:  id,
+			ToolName:    name,
+			ToolOutcome: string(outcome),
+		})
+		log.Printf("[agent-loop] content retrieval host step %s (iteration=%d)", name, iteration)
+		cb.OnToolCall(name)
+		cb.OnToolResult(name)
+		if h != nil {
+			h.OnToolExecuted(name, argsJSON, result, success)
+		}
+		if totalToolCalls != nil {
+			*totalToolCalls++
+		}
+	}
+	return conversation, historyDelta
+}
+
+func contentRetrievalHostResultOK(result string) bool {
+	return !strings.HasPrefix(strings.TrimSpace(result), "[system rejected]")
 }
 
 // routedWorkStopNudgeCap is two reminders for web_search, two for web_fetch,
@@ -2041,6 +2124,9 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 		if notifier, ok := cb.(LLMRoundNotifier); ok {
 			notifier.OnLLMNewRound()
 		}
+		// The lookup reads are host work. They stay inside this iteration so a
+		// one-iteration turn still reaches the model with both results present.
+		conversation, historyDelta = runContentRetrievalHostSteps(cb, h, conversation, historyDelta, iteration, &totalToolCalls)
 		llmRequestAttempts++
 		ctx, finishLLMRequest, ctxErr := llmRequestContextForLoop(cb, iteration)
 		if ctxErr != nil {
@@ -3170,10 +3256,10 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 		visibleContent := choice.Message.Content
 		content := visibleContent
 		// A tool-call turn keeps its thought in reasoning_content. Copying that
-		// trace into content is what showed up as the chat reply.
-		if strings.TrimSpace(content) == "" && reasoningContent != "" && len(choice.Message.ToolCalls) == 0 {
-			content = reasoningContent
-		}
+		// trace into content is what showed up as the chat reply. A parked
+		// <think> block is the same kind of trace: only the provider channel
+		// recorded before the peel was joined is an answer.
+		content = promoteEmptyContentAnswer(content, reasoningContent, StripRolePrefixHallucinationLeading(llm.StripLeakedReasoningProtocol(choice.Message.ReasoningChannel)), len(choice.Message.ToolCalls), choice.Message.ThinkParked)
 		content = StripRolePrefixHallucination(content)
 		// A compatible provider can finish with tool_calls while the function
 		// object is empty. Executing that name burns the no-progress breaker
@@ -3942,10 +4028,10 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 					}
 				}
 			}
-			// The content ladder hides craft_tool and ssh until both reads
-			// finish. That also removes the side-effecting tool the nudge
-			// below requires, so a prose stop would skip the stores. The
-			// host asks twice per missing step. Four is two steps.
+			// The host already ran the two reads before this request. A prose
+			// stop still is not completion while one of those steps is open,
+			// such as a knowledge store error. The reminder names that step
+			// twice. Four is two steps.
 			if iteration+1 < maxIter && contentRetrievalStopNudges < 4 {
 				if guard, ok := cb.(ContentRetrievalStopGuard); ok {
 					if prompt := strings.TrimSpace(guard.ContentRetrievalStopNudge()); prompt != "" {
@@ -7122,6 +7208,28 @@ func splitNumberedResultLine(line string) (int, string, bool) {
 	return n, rest, true
 }
 
+// promoteEmptyContentAnswer copies a reasoning-channel answer into an empty
+// reply. A parked think block is not that answer: only channel, the provider
+// reasoning recorded before the peel was joined, may be copied. Tool-call
+// turns keep the thought out of the reply. Untagged reasoning with an empty
+// content lane stays the answer some models put on that channel.
+func promoteEmptyContentAnswer(content, reasoning, channel string, toolCalls int, parked bool) string {
+	if strings.TrimSpace(content) != "" || toolCalls > 0 {
+		return content
+	}
+	if parked {
+		channel = strings.TrimSpace(channel)
+		if channel == "" {
+			return content
+		}
+		return channel
+	}
+	if reasoning == "" {
+		return content
+	}
+	return reasoning
+}
+
 // visibleAnswerBesideReasoning keeps model content that is not a copy of the
 // thinking trace. Tool turns often repeat reasoning_content in content; using
 // that text as the fallback answer replaces the reply the user was waiting for.
@@ -7857,11 +7965,20 @@ var errToolSurfaceFallbackSuppressed = errors.New("tool surface fallback suppres
 func doLLMRequestWithToolsStreamWithBeforeFallback(ctx context.Context, cfg corelib.MaclawLLMConfig, conversation []interface{}, tools []map[string]interface{}, policy ToolSurfaceInvocationPolicy, httpClient *http.Client, onToken llm.TokenCallback, beforeFallback func() (toolSurfaceFallbackPreparation, error)) (*llm.Response, error) {
 	rawOnToken := onToken
 	var rolePrefixFilter *rolePrefixStreamFilter
+	var flushThink func()
 	if onToken != nil {
 		rolePrefixFilter = newRolePrefixStreamFilter(onToken)
-		onToken = rolePrefixFilter.Write
+		// Inline <think> blocks are reasoning even when the provider left them
+		// in the content channel. Divert them before the visible writer so a
+		// host cannot publish the scratchpad as the answer.
+		write, flush := llm.DivertInlineThinkTags(rolePrefixFilter.Write, reasoningSentinelCallback(rawOnToken))
+		flushThink = flush
+		onToken = write
 	}
 	flushRolePrefixFilter := func() {
+		if flushThink != nil {
+			flushThink()
+		}
 		if rolePrefixFilter != nil {
 			rolePrefixFilter.Flush()
 		}

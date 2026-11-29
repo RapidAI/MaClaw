@@ -17,8 +17,8 @@ const (
 	// companionPaperOpenArg opens the downloaded PDF and asks which 文档管理
 	// folder it belongs in. open-file does not ask.
 	companionPaperOpenArg = "companion-paper-open"
-	// fileCompanionQuitArg relays a quit to the companion process through its
-	// own single-instance channel (`MaClaw open-file --quit`). It is dashed so
+	// fileCompanionQuitArg asks the unified process to quit through the main
+	// single-instance channel (`MaClaw open-file --quit`). It is dashed so
 	// an "Open with" document — always an absolute path — can never be
 	// mistaken for the relay token.
 	fileCompanionQuitArg = "--quit"
@@ -43,9 +43,9 @@ type desktopLaunch struct {
 	Notice string
 	// Place is set only for a browser add. The companion asks for a folder.
 	Place bool
-	// Quit is the open-file --quit relay: a companion launch whose only
-	// arguments are quit tokens. Paths stays empty; the running companion
-	// quits instead of opening a document.
+	// Quit is the open-file --quit request: a companion launch whose only
+	// arguments are quit tokens. Paths stays empty; the unified app quits
+	// instead of opening a document.
 	Quit bool
 	// Library is the open-file --library request: a companion launch whose
 	// only arguments are library tokens. Paths stays empty; the window
@@ -53,8 +53,8 @@ type desktopLaunch struct {
 	Library bool
 }
 
-// fileCompanionLockID is the companion single-instance id. It appends a suffix
-// to the historical main-app id and does not change singleInstanceUniqueID.
+// fileCompanionLockID is the retired companion lock, retained only so stale
+// locks from the former process can be cleaned up during upgrades.
 func fileCompanionLockID() string {
 	return singleInstanceUniqueID() + "-file-companion"
 }
@@ -67,6 +67,10 @@ func classifyDesktopLaunch(args []string) desktopLaunch {
 // Darwin latch only; file existence checks use the host filesystem so a
 // Windows test can still assert StartHidden for darwin.
 func classifyDesktopLaunchForOS(args []string, goos string) desktopLaunch {
+	return classifyDesktopLaunchForOSInDir(args, goos, "")
+}
+
+func classifyDesktopLaunchForOSInDir(args []string, goos, workingDir string) desktopLaunch {
 	user := desktopUserArgs(args)
 	filtered := filterDesktopLaunchNoise(user)
 	main := desktopLaunch{Mode: desktopLaunchMain, LockID: singleInstanceUniqueID()}
@@ -78,10 +82,10 @@ func classifyDesktopLaunchForOS(args []string, goos string) desktopLaunch {
 		main.StartHidden = goos == "darwin"
 		return main
 	}
-	// The mode slot is the exact token the installer writes. It selects this
-	// process. It is not a path, and it is not resolved against the working
-	// directory. CommandLineToArgvW has already removed quotes, so a
-	// relative path is a document, not another way to spell the mode.
+	// The mode slot is the exact token the installer writes. It selects the
+	// companion launch intent. It is not a path, and it is not resolved against
+	// the working directory. CommandLineToArgvW has already removed quotes, so
+	// a relative path is a document, not another way to spell the mode.
 	if filtered[0] == fileCompanionOpenArg || filtered[0] == companionPaperOpenArg {
 		paths := pathsAfterLaunchMode(user, filtered[0])
 		if companionPathsRequestQuit(paths) {
@@ -127,11 +131,11 @@ func classifyDesktopLaunchForOS(args []string, goos string) desktopLaunch {
 	if desktopArgsAreKnownSubcommand(filtered) {
 		return main
 	}
-	if allExistingNonDirectoryFiles(filtered) {
+	if paths, ok := existingNonDirectoryFilesInDir(filtered, workingDir); ok {
 		return desktopLaunch{
 			Mode:   desktopLaunchFileCompanion,
 			LockID: fileCompanionLockID(),
-			Paths:  append([]string(nil), filtered...),
+			Paths:  paths,
 		}
 	}
 	return main
@@ -243,20 +247,26 @@ func desktopArgsAreKnownSubcommand(args []string) bool {
 	return false
 }
 
-func allExistingNonDirectoryFiles(paths []string) bool {
+func existingNonDirectoryFilesInDir(paths []string, workingDir string) ([]string, bool) {
 	if len(paths) == 0 {
-		return false
+		return nil, false
 	}
+	resolved := make([]string, 0, len(paths))
 	for _, path := range paths {
 		if strings.ContainsRune(path, 0) {
-			return false
+			return nil, false
 		}
-		info, err := os.Stat(path)
+		candidate := path
+		if workingDir != "" && !filepath.IsAbs(candidate) {
+			candidate = filepath.Join(workingDir, candidate)
+		}
+		info, err := os.Stat(candidate)
 		if err != nil || info.IsDir() {
-			return false
+			return nil, false
 		}
+		resolved = append(resolved, candidate)
 	}
-	return true
+	return resolved, true
 }
 
 var errFileCompanionNULPath = errors.New("file companion path contains NUL")

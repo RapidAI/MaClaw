@@ -695,10 +695,10 @@ func fileCompanionNoteVision(a *App) bool {
 	if fileCompanionNoteVisionHook != nil {
 		return fileCompanionNoteVisionHook()
 	}
-	if a == nil || a.imHandler == nil {
+	if a == nil || a.fileCompanionHandler() == nil {
 		return false
 	}
-	return a.imHandler.getMaclawLLMConfig().SupportsVision
+	return a.fileCompanionHandler().getMaclawLLMConfig().SupportsVision
 }
 
 func (a *App) fileCompanionAskNoteModel(ctx context.Context, msg IMUserMessage, frames []videoNoteFrame) (string, error) {

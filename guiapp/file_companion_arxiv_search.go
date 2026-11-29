@@ -360,8 +360,8 @@ func (a *App) arxivSearchIDs(ids []string, page, start int) (FileCompanionArxivS
 
 func (a *App) arxivFetchFeed(ctx context.Context, searchURL string) ([]FileCompanionArxivHit, int, bool, error) {
 	var strategy corelib.WebSearchStrategy
-	if a != nil && a.imHandler != nil {
-		strategy = a.imHandler.getWebSearchStrategy()
+	if a != nil && a.fileCompanionHandler() != nil {
+		strategy = a.fileCompanionHandler().getWebSearchStrategy()
 	}
 	result, err := websearch.FetchWithStrategyCtx(ctx, searchURL, &websearch.FetchOptions{
 		TimeoutS:                   arxivSearchTimeoutS,
@@ -893,7 +893,7 @@ func (a *App) arxivPlan(ctx context.Context, raw string) (arxivQueryPlan, error)
 			return plan, nil
 		}
 	}
-	tried := a != nil && (a.arxivExpand != nil || a.imHandler != nil)
+	tried := a != nil && (a.arxivExpand != nil || a.fileCompanionHandler() != nil)
 	if tried {
 		logFileCompanion("arxiv expand failed, using typed words")
 	}
@@ -1076,10 +1076,10 @@ func (a *App) arxivExpandGoal(ctx context.Context, goal string) (arxivExpansion,
 	if a != nil && a.arxivExpand != nil {
 		return a.arxivExpand(ctx, goal)
 	}
-	if a == nil || a.imHandler == nil {
+	if a == nil || a.fileCompanionHandler() == nil {
 		return arxivExpansion{}, errArxivExpandUnavailable
 	}
-	res, err := a.imHandler.LLMClassify(ctx, LLMClassifyRequest{
+	res, err := a.fileCompanionHandler().LLMClassify(ctx, LLMClassifyRequest{
 		SystemPrompt:      arxivExpandSystemPrompt,
 		UserMessage:       goal,
 		TimeoutSec:        arxivExpandTimeoutS,

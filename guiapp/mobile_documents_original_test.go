@@ -263,13 +263,8 @@ func TestOpenMobileDocumentInFileCompanionOriginal(t *testing.T) {
 			RemoteViewerToken: "viewer-token",
 		},
 	}
-	var launched string
-	app.processHooks.startProcess = func(argv []string) error {
-		if len(argv) >= 3 {
-			launched = argv[len(argv)-1]
-		}
-		return nil
-	}
+	app.FileCompanionUIReady()
+	app.processHooks.showWindow = func() {}
 	path, err := app.OpenMobileDocumentInFileCompanion("pdf1")
 	if err != nil {
 		t.Fatal(err)
@@ -280,8 +275,9 @@ func TestOpenMobileDocumentInFileCompanionOriginal(t *testing.T) {
 	if strings.Contains(path, filepath.Join("companion", "paper.pdf")) {
 		t.Fatalf("read-only original stored as an editable companion copy: %s", path)
 	}
-	if launched != path {
-		t.Fatalf("launched=%q path=%q", launched, path)
+	emitted := app.fileCompanion.emitted
+	if len(emitted) != 1 || len(emitted[0]) != 1 || emitted[0][0] != path {
+		t.Fatalf("emitted=%#v path=%q", emitted, path)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -310,13 +306,8 @@ func TestOpenMobileDocumentInFileCompanionNote(t *testing.T) {
 			RemoteViewerToken: "viewer-token",
 		},
 	}
-	var launched string
-	app.processHooks.startProcess = func(argv []string) error {
-		if len(argv) >= 3 {
-			launched = argv[len(argv)-1]
-		}
-		return nil
-	}
+	app.FileCompanionUIReady()
+	app.processHooks.showWindow = func() {}
 	path, err := app.OpenMobileDocumentInFileCompanion("note1")
 	if err != nil {
 		t.Fatal(err)
@@ -324,8 +315,9 @@ func TestOpenMobileDocumentInFileCompanionNote(t *testing.T) {
 	if !strings.HasSuffix(path, "会议纪要.md") {
 		t.Fatalf("path=%q", path)
 	}
-	if launched != path {
-		t.Fatalf("launched=%q", launched)
+	emitted := app.fileCompanion.emitted
+	if len(emitted) != 1 || len(emitted[0]) != 1 || emitted[0][0] != path {
+		t.Fatalf("emitted=%#v path=%q", emitted, path)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -374,7 +366,7 @@ func TestOpenMobileDocumentInFileCompanionKeepsEditableOriginal(t *testing.T) {
 			RemoteViewerToken: "viewer-token",
 		},
 	}
-	app.processHooks.startProcess = func([]string) error { return nil }
+	app.processHooks.showWindow = func() {}
 	path, err := app.OpenMobileDocumentInFileCompanion("md1")
 	if err != nil {
 		t.Fatal(err)
@@ -431,7 +423,7 @@ func TestOpenMobileDocumentInFileCompanionRefreshesUneditedOriginal(t *testing.T
 			RemoteViewerToken: "viewer-token",
 		},
 	}
-	app.processHooks.startProcess = func([]string) error { return nil }
+	app.processHooks.showWindow = func() {}
 	path, err := app.OpenMobileDocumentInFileCompanion("md1")
 	if err != nil {
 		t.Fatal(err)
@@ -468,16 +460,8 @@ func TestOpenMobileDocumentInFileCompanionRejectsCode(t *testing.T) {
 			RemoteViewerToken: "viewer-token",
 		},
 	}
-	started := false
-	app.processHooks.startProcess = func([]string) error {
-		started = true
-		return nil
-	}
 	if _, err := app.OpenMobileDocumentInFileCompanion("go1"); err == nil {
 		t.Fatal("expected unsupported file")
-	}
-	if started {
-		t.Fatal("launched companion for an unsupported file")
 	}
 }
 

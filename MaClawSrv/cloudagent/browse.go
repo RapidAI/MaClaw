@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 )
 
 // browseListLimit matches the desktop coding-workbench listing cap so a
@@ -32,8 +33,15 @@ const browseReadMaxBytes = 4 << 20
 // is capped at the same 4MB — counted on the compressed stream, not the
 // summed file sizes.
 const (
-	browsePackMaxBytes = 4 << 20
-	browsePackMaxFiles = 20000
+	browsePackMaxBytes       = 4 << 20
+	browsePackChunkMaxBytes  = 1 << 30
+	browsePackMaxFiles       = 20000
+	browseArchiveReadMax     = browseReadMaxBytes
+	browseArchiveDir         = ".cloud-archives"
+	browseArchivePrefix      = "archive-"
+	browseArchiveSuffix      = ".tar.gz"
+	browseArchiveMaxAge      = 60 * 60 // seconds
+	browseArchiveMaxRetained = 4
 )
 
 // browseWriteChunkMaxBytes bounds one cloud_write_file payload. The op body
@@ -43,10 +51,13 @@ const (
 const browseWriteChunkMaxBytes = 640 << 10
 
 var (
-	errBrowsePackLimit   = errors.New("目录太大，暂不支持打包下载")
-	errBrowsePackEmpty   = errors.New("没有可导出的文件")
-	errBrowseWriteOffset = errors.New("写入位置与文件大小不一致，请重新上传")
-	errBrowseWriteTooBig = errors.New("单次写入的数据太大")
+	errBrowsePackLimit    = errors.New("目录太大，暂不支持打包下载")
+	errBrowsePackEmpty    = errors.New("没有可导出的文件")
+	errBrowseWriteOffset  = errors.New("写入位置与文件大小不一致，请重新上传")
+	errBrowseWriteTooBig  = errors.New("单次写入的数据太大")
+	errBrowseArchiveGone  = errors.New("归档已过期，请重新打包下载")
+	errBrowseArchiveRange = errors.New("归档读取位置无效")
+	errBrowseArchiveBusy  = errors.New("下载任务较多，请稍后重试")
 )
 
 // browseJail resolves the instance jail root for file-browser ops. A coding
@@ -280,6 +291,14 @@ func (rt *Runtime) browseDelete(inst *instance, rel string) (json.RawMessage, er
 }
 
 func (rt *Runtime) browsePackDir(inst *instance, rel string) (json.RawMessage, error) {
+	return rt.browsePackDirMode(inst, rel, false)
+}
+
+func (rt *Runtime) browsePackDirChunked(inst *instance, rel string) (json.RawMessage, error) {
+	return rt.browsePackDirMode(inst, rel, true)
+}
+
+func (rt *Runtime) browsePackDirMode(inst *instance, rel string, chunked bool) (json.RawMessage, error) {
 	var root string
 	var err error
 	// Packing walks the tree outside the lock. Counting it in flight keeps
@@ -299,9 +318,79 @@ func (rt *Runtime) browsePackDir(inst *instance, rel string) (json.RawMessage, e
 	if err != nil || !info.IsDir() {
 		return nil, errors.New("没有找到这个目录")
 	}
+
+	var dest io.Writer
 	var buf bytes.Buffer
-	gz := gzip.NewWriter(&buf)
+	var file *os.File
+	maxBytes := int64(browsePackMaxBytes)
+	if chunked {
+		file, err = rt.createBrowseArchive(inst)
+		if err != nil {
+			return nil, err
+		}
+		dest = file
+		maxBytes = browsePackChunkMaxBytes
+	} else {
+		dest = &buf
+	}
+
+	size, packErr := rt.writeBrowsePack(inst, root, target, dest, maxBytes)
+	if chunked {
+		closeErr := file.Close()
+		if packErr != nil {
+			_ = os.Remove(file.Name())
+			return nil, packErr
+		}
+		if closeErr != nil {
+			_ = os.Remove(file.Name())
+			return nil, errors.New("临时归档写入失败")
+		}
+		return json.Marshal(map[string]any{
+			"archive_id": filepath.Base(file.Name()),
+			"name":       info.Name() + ".tar.gz",
+			"format":     "tar.gz",
+			"size":       size,
+		})
+	}
+	if packErr != nil {
+		return nil, packErr
+	}
+	return json.Marshal(map[string]any{
+		"name":        info.Name() + ".tar.gz",
+		"format":      "tar.gz",
+		"size":        size,
+		"data_base64": base64.StdEncoding.EncodeToString(buf.Bytes()),
+	})
+}
+
+type browsePackLimitWriter struct {
+	w         io.Writer
+	remaining int64
+}
+
+func (w *browsePackLimitWriter) Write(p []byte) (int, error) {
+	if int64(len(p)) > w.remaining {
+		return 0, errBrowsePackLimit
+	}
+	n, err := w.w.Write(p)
+	w.remaining -= int64(n)
+	return n, err
+}
+
+func (rt *Runtime) writeBrowsePack(inst *instance, root, target string, dest io.Writer, maxBytes int64) (int64, error) {
+	limited := &browsePackLimitWriter{w: dest, remaining: maxBytes}
+	gz := gzip.NewWriter(limited)
 	tw := tar.NewWriter(gz)
+	twClosed, gzClosed := false, false
+	defer func() {
+		if !twClosed {
+			_ = tw.Close()
+		}
+		if !gzClosed {
+			_ = gz.Close()
+		}
+	}()
+
 	files := 0
 	seen := map[string]bool{}
 	packTree := func(nameRoot, walkRoot string, skipDir string) error {
@@ -355,19 +444,18 @@ func (rt *Runtime) browsePackDir(inst *instance, rel string) (json.RawMessage, e
 			_, copyErr := io.Copy(tw, file)
 			file.Close()
 			if copyErr != nil {
-				// Mid-pack size changes surface raw archive/tar errors — translate.
-				return errors.New("打包时文件发生变化，请重试")
+				if errors.Is(copyErr, errBrowsePackLimit) {
+					return copyErr
+				}
+				return errors.New("打包时文件读取或写入失败，请重试")
 			}
-			// Flush both writers so buf.Len() reflects the real compressed size —
-			// the cap must trip on what actually travels, not the uncompressed sum.
+			// Flush both writers so the limit reflects bytes actually produced,
+			// not gzip data still buffered in memory.
 			if err := tw.Flush(); err != nil {
 				return err
 			}
 			if err := gz.Flush(); err != nil {
 				return err
-			}
-			if int64(buf.Len()) > browsePackMaxBytes {
-				return errBrowsePackLimit
 			}
 			return nil
 		})
@@ -382,29 +470,207 @@ func (rt *Runtime) browsePackDir(inst *instance, rel string) (json.RawMessage, e
 		}
 	}
 	if walkErr != nil {
-		_ = tw.Close()
-		_ = gz.Close()
-		return nil, walkErr
+		return 0, walkErr
 	}
 	if err := tw.Close(); err != nil {
-		_ = gz.Close()
-		return nil, err
+		return 0, err
 	}
+	twClosed = true
 	if err := gz.Close(); err != nil {
+		return 0, err
+	}
+	gzClosed = true
+	if files == 0 {
+		return 0, errBrowsePackEmpty
+	}
+	return maxBytes - limited.remaining, nil
+}
+
+func (rt *Runtime) createBrowseArchive(inst *instance) (*os.File, error) {
+	dir := filepath.Join(inst.dir, browseArchiveDir)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, errors.New("临时归档目录创建失败")
+	}
+	rt.archiveMu.Lock()
+	defer rt.archiveMu.Unlock()
+	if err := browsePruneArchives(dir); err != nil {
 		return nil, err
 	}
-	if files == 0 {
-		return nil, errBrowsePackEmpty
+	file, err := os.CreateTemp(dir, browseArchivePrefix+"*"+browseArchiveSuffix)
+	if err != nil {
+		return nil, errors.New("临时归档创建失败")
 	}
-	if int64(buf.Len()) > browsePackMaxBytes {
-		return nil, errBrowsePackLimit
+	return file, nil
+}
+
+func browsePruneArchives(dir string) error {
+	return browsePruneArchivesAt(dir, time.Now())
+}
+
+func browsePruneArchivesAt(dir string, now time.Time) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return errors.New("临时归档目录读取失败")
+	}
+	remaining := 0
+	nowUnix := now.Unix()
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasPrefix(entry.Name(), browseArchivePrefix) || !strings.HasSuffix(entry.Name(), browseArchiveSuffix) {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		path := filepath.Join(dir, entry.Name())
+		if nowUnix-info.ModTime().Unix() > browseArchiveMaxAge {
+			if err := os.Remove(path); err != nil {
+				remaining++
+			}
+			continue
+		}
+		remaining++
+	}
+	if remaining >= browseArchiveMaxRetained {
+		return errBrowseArchiveBusy
+	}
+	return nil
+}
+
+func (rt *Runtime) pruneBrowseArchives(now time.Time) {
+	if rt == nil {
+		return
+	}
+	rt.mu.Lock()
+	dirs := make([]string, 0, len(rt.instances))
+	for _, inst := range rt.instances {
+		dirs = append(dirs, filepath.Join(inst.dir, browseArchiveDir))
+	}
+	rt.mu.Unlock()
+
+	rt.archiveMu.Lock()
+	defer rt.archiveMu.Unlock()
+	for _, dir := range dirs {
+		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+			continue
+		}
+		_ = browsePruneArchivesAt(dir, now)
+	}
+}
+
+func browseArchiveIDValid(archiveID string) bool {
+	if len(archiveID) < len(browseArchivePrefix)+len(browseArchiveSuffix) || len(archiveID) > 128 ||
+		!strings.HasPrefix(archiveID, browseArchivePrefix) || !strings.HasSuffix(archiveID, browseArchiveSuffix) {
+		return false
+	}
+	for _, r := range archiveID {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' || r == '.' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func browseArchivePath(inst *instance, archiveID string) (string, error) {
+	archiveID = strings.TrimSpace(archiveID)
+	if !browseArchiveIDValid(archiveID) {
+		return "", errBrowseArchiveGone
+	}
+	path := filepath.Join(inst.dir, browseArchiveDir, archiveID)
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return "", errBrowseArchiveGone
+	}
+	return path, nil
+}
+
+func (rt *Runtime) openBrowseArchive(inst *instance, archiveID string) (*os.File, error) {
+	rt.archiveMu.Lock()
+	defer rt.archiveMu.Unlock()
+	path, err := browseArchivePath(inst, archiveID)
+	if err != nil {
+		return nil, err
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, errBrowseArchiveGone
+	}
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		file.Close()
+		return nil, errBrowseArchiveGone
+	}
+	current, err := os.Lstat(path)
+	if err != nil || !current.Mode().IsRegular() || !os.SameFile(current, info) {
+		file.Close()
+		return nil, errBrowseArchiveGone
+	}
+	// A chunk read is the liveness signal for retention pruning, so a slow
+	// multi-gigabyte download is not expired between two chunks.
+	now := time.Now()
+	_ = os.Chtimes(path, now, now)
+	return file, nil
+}
+
+func (rt *Runtime) browseReadArchive(inst *instance, archiveID string, offset, maxBytes int64) (json.RawMessage, error) {
+	archiveID = strings.TrimSpace(archiveID)
+	file, err := rt.openBrowseArchive(inst, archiveID)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, errBrowseArchiveGone
+	}
+	if offset < 0 || offset > info.Size() {
+		return nil, errBrowseArchiveRange
+	}
+	limit := maxBytes
+	if limit <= 0 || limit > browseArchiveReadMax {
+		limit = browseArchiveReadMax
+	}
+	if _, err := file.Seek(offset, io.SeekStart); err != nil {
+		return nil, errBrowseArchiveRange
+	}
+	raw, err := io.ReadAll(io.LimitReader(file, limit))
+	if err != nil {
+		return nil, errors.New("归档暂时读取失败")
 	}
 	return json.Marshal(map[string]any{
-		"name":        info.Name() + ".tar.gz",
-		"format":      "tar.gz",
-		"size":        int64(buf.Len()),
-		"data_base64": base64.StdEncoding.EncodeToString(buf.Bytes()),
+		"archive_id":  archiveID,
+		"offset":      offset,
+		"size":        info.Size(),
+		"data_base64": base64.StdEncoding.EncodeToString(raw),
 	})
+}
+
+func (rt *Runtime) removeBrowseArchive(inst *instance, archiveID string) error {
+	rt.archiveMu.Lock()
+	defer rt.archiveMu.Unlock()
+	archiveID = strings.TrimSpace(archiveID)
+	if !browseArchiveIDValid(archiveID) {
+		return errBrowseArchiveGone
+	}
+	path, err := browseArchivePath(inst, archiveID)
+	if err != nil {
+		if errors.Is(err, errBrowseArchiveGone) {
+			return nil
+		}
+		return err
+	}
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return errors.New("临时归档清理失败")
+	}
+	return nil
+}
+
+func (rt *Runtime) browseDeleteArchive(inst *instance, archiveID string) (json.RawMessage, error) {
+	if err := rt.removeBrowseArchive(inst, archiveID); err != nil {
+		return nil, err
+	}
+	return json.Marshal(map[string]any{"ok": true})
 }
 
 // browseWriteFile appends one chunk to a file inside the jail. offset == 0

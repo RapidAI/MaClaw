@@ -14,7 +14,6 @@ import (
 	"github.com/RapidAI/CodeClaw/buddy/protocol"
 	"github.com/RapidAI/CodeClaw/buddy/serialport"
 	"github.com/RapidAI/CodeClaw/buddy/service"
-	"github.com/RapidAI/CodeClaw/guiapp/wruntime"
 )
 
 // buddyConfig is persisted as data/buddy.json.
@@ -156,8 +155,7 @@ func (a *App) focusFromBuddyInput(in protocol.Input) {
 	if !a.hasWailsEventsContext() {
 		return
 	}
-	runtime.WindowUnminimise(a.ctx)
-	runtime.WindowShow(a.ctx)
+	a.revealMainWindow()
 }
 
 // logBuddyf mirrors a buddy message to the console and the diagnostic file.

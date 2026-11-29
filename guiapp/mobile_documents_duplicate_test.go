@@ -1,6 +1,7 @@
 package guiapp
 
 import (
+	"context"
 	"encoding/base64"
 	"io"
 	"net/http"
@@ -118,7 +119,7 @@ func TestImportMobileDocumentFromPathSkipsRenamedCloudOriginal(t *testing.T) {
 	}))
 	defer server.Close()
 
-	got, err := newMobileDocumentsTestApp(server.URL).ImportMobileDocumentFromPath(path)
+	got, err := newMobileDocumentsTestApp(server.URL).ImportMobileDocumentFromPath(context.Background(), path)
 	if err != nil {
 		t.Fatalf("import: %v", err)
 	}

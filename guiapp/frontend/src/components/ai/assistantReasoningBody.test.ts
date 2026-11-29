@@ -16,6 +16,7 @@ import {
     visibleReplyForAssistantMessage,
     separateReasoningFromBody,
     shouldPromoteReasoningToBody,
+    splitInlineThinkTags,
 } from "./assistantReasoningBody";
 import { stripCodingAgentAuditSections } from "./codingAgentUserFinish";
 import { stripRolePrefixForDisplay } from "./rolePrefixDisplay";
@@ -44,6 +45,125 @@ const cuisineCot = [
     "",
 ].join("\n").padEnd(REASONING_BODY_MIN_CHARS + 40, " ");
 
+describe("splitInlineThinkTags", () => {
+    const scratchpad = [
+        '<think>The user wants a C++ "偷金子游戏" (steal gold game). I need to start with T1.',
+        "",
+        "Let me check the workspace.</think>",
+        "<think>Let me check the workspace contents first.</think>",
+    ].join("\n");
+
+    it("moves a literal think block out of the coding answer", () => {
+        const split = visibleAssistantReplyForMessage(scratchpad, "", { coding: true });
+        expect(split.content).toBe("");
+        expect(split.reasoning).toContain("The user wants a C++");
+        expect(split.reasoning).toContain("Let me check the workspace contents first.");
+        expect(split.reasoning).not.toContain("<think>");
+    });
+
+    it("moves an HTML-escaped think block and keeps the answer", () => {
+        const split = splitInlineThinkTags("&lt;think&gt;The user wants a plan.&lt;/think&gt;\nReady.");
+        expect(split.content).toBe("\nReady.");
+        expect(split.reasoning).toBe("The user wants a plan.");
+    });
+
+    it("holds a live tag fragment out of the bubble", () => {
+        const split = splitInlineThinkTags("Ready <thi", true);
+        expect(split.content).toBe("Ready ");
+        expect(split.reasoning).toBe("");
+    });
+
+    it("keeps a trailing ampersand while the reply is live", () => {
+        const split = splitInlineThinkTags("Ready &", true);
+        expect(split.content).toBe("Ready &");
+        expect(split.reasoning).toBe("");
+    });
+
+    it("does not let an escaped close swallow the answer", () => {
+        const split = splitInlineThinkTags("<think>plan &lt;/think&gt; Ready");
+        expect(split.content).toBe(" Ready");
+        expect(split.reasoning).toBe("plan");
+    });
+
+    it("keeps a reasoning-lane review with the peeled scratchpad", () => {
+        const split = visibleAssistantReplyForMessage("<think>The user wants a plan.</think>", longReview);
+        expect(split.content).toBe("");
+        expect(split.reasoning).toContain("Major comment");
+        expect(split.reasoning).toContain("The user wants a plan.");
+    });
+
+    it("does not paint a different scratch fragment as the answer", () => {
+        const lane = 'The user wants a C++ "偷金子游戏" (steal gold game). I need to start with T1.';
+        const peel = "Let me check the workspace contents first.";
+        const split = visibleAssistantReplyForMessage(`<think>${peel}</think>`, lane);
+        expect(split.content).toBe("");
+        expect(split.reasoning).toContain(lane);
+        expect(split.reasoning).toContain(peel);
+        expect(split.reasoning).not.toContain("<think>");
+    });
+
+    it("keeps a reasoning-lane deliverable beside the peeled scratchpad", () => {
+        const split = visibleAssistantReplyForMessage(
+            "<think>The user wants a plan.</think>",
+            `${cuisineCot}\n${cuisineAnswer}`,
+        );
+        expect(split.content).toBe("");
+        expect(split.reasoning).toContain("The user wants a plan.");
+        expect(split.reasoning).toContain("泸州菜和成都菜同属川菜");
+        expect(split.reasoning).toContain("Let me think");
+    });
+
+    it("does not paint a Chinese plan from the reasoning lane after a think peel", () => {
+        const lane = [
+            'The user wants a C++ "偷金子游戏" (steal gold game). I need to start with T1 and set up the window, the player, and the coins before touching files.',
+            "",
+            "我先看工作区里已有的源文件，确认窗口和玩家该写在哪，然后再动手。",
+        ].join("\n");
+        const split = visibleAssistantReplyForMessage("<think>Let me check the workspace.</think>", lane);
+        expect(split.content).toBe("");
+        expect(split.reasoning).toContain("我先看工作区");
+        expect(split.reasoning).toContain("The user wants a C++");
+        expect(split.reasoning).toContain("Let me check the workspace");
+    });
+
+    it("does not paint a Chinese plan as a coding answer when the body is empty", () => {
+        const lane = [
+            'The user wants a C++ "偷金子游戏" (steal gold game). I need to start with T1 and set up the window, the player, and the coins before touching files.',
+            "",
+            "我先看工作区里已有的源文件，确认窗口和玩家该写在哪，然后再动手。",
+        ].join("\n");
+        const split = visibleAssistantReplyForMessage("", lane, { coding: true });
+        expect(split.content).toBe("");
+        expect(split.reasoning).toContain("我先看工作区");
+        expect(split.reasoning).toContain("The user wants a C++");
+    });
+
+    it("does not paint a Chinese plan when coding content is only host status", () => {
+        const lane = [
+            'The user wants a C++ "偷金子游戏" (steal gold game). I need to start with T1 and set up the window, the player, and the coins before touching files.',
+            "",
+            "我先看工作区里已有的源文件，确认窗口和玩家该写在哪，然后再动手。",
+        ].join("\n");
+        const split = visibleAssistantReplyForMessage("• 执行环境已就绪\n• 正在分析任务并开始处理", lane, { coding: true });
+        expect(split.content).toBe("");
+        expect(split.reasoning).toContain("我先看工作区");
+        expect(split.reasoning).not.toContain("执行环境已就绪");
+    });
+
+    it("keeps a coding answer that follows host status", () => {
+        const split = visibleAssistantReplyForMessage("• 执行环境已就绪\n已完成。", "The user wants a plan.", { coding: true });
+        expect(split.content).toBe("已完成。");
+        expect(split.reasoning).toContain("The user wants a plan.");
+    });
+
+    it("keeps that reasoning-lane answer out of a coding bubble", () => {
+        const split = visibleAssistantReplyForMessage("<think>The user wants a plan.</think>", longReview, { coding: true });
+        expect(split.content).toBe("");
+        expect(split.reasoning).toContain("The user wants a plan.");
+        expect(split.reasoning).toContain("Major comment");
+    });
+});
+
 describe("cleanReasoningTrailForBody", () => {
     it("drops chat status bullets before lift", () => {
         const cleaned = cleanReasoningTrailForBody(`• 已接收任务\n${longReview}`);
@@ -62,9 +182,27 @@ describe("cleanReasoningTrailForBody", () => {
 });
 
 describe("shouldPromoteReasoningToBody", () => {
-    it("promotes empty content with a long reasoning trail", () => {
+    it("does not copy the reasoning lane into an empty answer", () => {
         expect(longReview.length).toBeGreaterThanOrEqual(REASONING_BODY_MIN_CHARS);
-        expect(shouldPromoteReasoningToBody("", longReview)).toBe(true);
+        expect(shouldPromoteReasoningToBody("", longReview)).toBe(false);
+        const review = visibleAssistantReplyForMessage("", longReview);
+        expect(review.content).toBe("");
+        expect(review.reasoning).toContain("Major comment");
+        const scratch = [
+            'The user wants a C++ "偷金子游戏" (steal gold game). I need to start with T1.',
+            "",
+            "Let me check the workspace contents first.",
+        ].join("\n");
+        const split = visibleAssistantReplyForMessage("", scratch);
+        expect(split.content).toBe("");
+        expect(split.reasoning).toContain("The user wants a C++");
+    });
+
+    it("does not copy a peel that is already the reasoning lane", () => {
+        const scratch = "The user wants a plan.";
+        const split = visibleAssistantReplyForMessage(`<think>${scratch}</think>`, scratch);
+        expect(split.content).toBe("");
+        expect(split.reasoning).toBe(scratch);
     });
 
     it("promotes a short follow-up when reasoning is the real deliverable", () => {

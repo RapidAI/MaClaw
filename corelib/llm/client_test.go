@@ -3550,6 +3550,9 @@ func TestParseSSEToResponseExtractsInlineThinkTags(t *testing.T) {
 	if got, want := msg.ReasoningContent, "Plan first."; got != want {
 		t.Fatalf("reasoning_content = %q, want %q", got, want)
 	}
+	if !msg.ThinkParked {
+		t.Fatal("think block was not marked parked")
+	}
 }
 
 func TestDoOpenAIRequestStreamWithReasoningPreservesNormalLeadingBackslash(t *testing.T) {

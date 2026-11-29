@@ -2,7 +2,10 @@ package notification
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -433,6 +436,30 @@ func TestCreateNotificationPinnedDefaultsAndValidation(t *testing.T) {
 	}); err != ErrLinkURLInvalid {
 		t.Fatalf("javascript link error = %v, want %v", err, ErrLinkURLInvalid)
 	}
+	feature, err := svc.CreateNotification(ctx, CreateRequest{
+		Title:        "open knowledge",
+		Content:      "c",
+		Category:     CategorySystemAnnouncement,
+		AudienceType: AudienceAll,
+		Pinned:       true,
+		LinkURL:      "MACLAW://NAV/Knowledge/",
+	})
+	if err != nil {
+		t.Fatalf("feature link create: %v", err)
+	}
+	if feature.LinkURL != "maclaw://nav/knowledge" {
+		t.Fatalf("feature link = %q", feature.LinkURL)
+	}
+	if _, err := svc.CreateNotification(ctx, CreateRequest{
+		Title:        "unknown page",
+		Content:      "c",
+		Category:     CategorySystemAnnouncement,
+		AudienceType: AudienceAll,
+		Pinned:       true,
+		LinkURL:      "maclaw://nav/not-a-page",
+	}); err != ErrLinkURLInvalid {
+		t.Fatalf("unknown feature error = %v, want %v", err, ErrLinkURLInvalid)
+	}
 
 	// An English source keeps the English default, including the stored locale.
 	en, err := svc.CreateNotification(ctx, CreateRequest{
@@ -795,6 +822,75 @@ func TestPublishDueSkipsWhilePeerLeaseIsCurrent(t *testing.T) {
 	}
 	if primaryCascade.count() != 0 {
 		t.Fatalf("recovered owner cascaded after the standby finished: %d", primaryCascade.count())
+	}
+}
+
+func TestCascadeNotificationForHubMapsAudience(t *testing.T) {
+	original := &Notification{
+		ID:           "n-audience",
+		AudienceType: AudienceHubTenant,
+		AudienceIDs:  []string{"hub-a:tenant-1", "hub-b:tenant-2", " hub-a : tenant-1 ", "hub-a:tenant-3", "hub-a:"},
+	}
+	got, err := cascadeNotificationForHub(original, "hub-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.AudienceType != AudienceType("tenant") {
+		t.Fatalf("audience_type = %q, want tenant", got.AudienceType)
+	}
+	if strings.Join(got.AudienceIDs, ",") != "tenant-1,tenant-3" {
+		t.Fatalf("audience_ids = %#v, want only hub-a tenants", got.AudienceIDs)
+	}
+	if original.AudienceType != AudienceHubTenant || strings.Join(original.AudienceIDs, ",") != "hub-a:tenant-1,hub-b:tenant-2, hub-a : tenant-1 ,hub-a:tenant-3,hub-a:" {
+		t.Fatalf("original notification was mutated: %#v", original)
+	}
+
+	hubTarget, err := cascadeNotificationForHub(&Notification{AudienceType: AudienceHub, AudienceIDs: []string{"hub-a"}}, "hub-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hubTarget.AudienceType != AudienceAll || len(hubTarget.AudienceIDs) != 0 {
+		t.Fatalf("hub audience = %#v, want all with no local ids", hubTarget)
+	}
+
+	if _, err := cascadeNotificationForHub(&Notification{AudienceType: AudienceHubTenant, AudienceIDs: []string{"hub-b:tenant-2"}}, "hub-a"); err == nil {
+		t.Fatal("tenant audience without a matching hub must fail closed")
+	}
+	if _, err := cascadeNotificationForHub(&Notification{AudienceType: AudienceType("department")}, "hub-a"); err == nil {
+		t.Fatal("unsupported cascade audience must fail closed")
+	}
+}
+
+func TestCascadePushToHubSendsLocalTenantAudience(t *testing.T) {
+	received := make(chan *Notification, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload CascadeRequest
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Errorf("decode cascade payload: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		received <- payload.Notification
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+
+	original := &Notification{
+		ID:           "n-push",
+		AudienceType: AudienceHubTenant,
+		AudienceIDs:  []string{"hub-a:tenant-1", "hub-b:tenant-2"},
+	}
+	cascade := NewCascadeService(nil)
+	cascade.httpClient = server.Client()
+	if err := cascade.pushToHub(context.Background(), HubEndpoint{ID: "hub-a", URL: server.URL}, original); err != nil {
+		t.Fatal(err)
+	}
+	got := <-received
+	if got.AudienceType != AudienceType("tenant") || strings.Join(got.AudienceIDs, ",") != "tenant-1" {
+		t.Fatalf("wire audience = %q %#v, want tenant [tenant-1]", got.AudienceType, got.AudienceIDs)
+	}
+	if original.AudienceType != AudienceHubTenant || strings.Join(original.AudienceIDs, ",") != "hub-a:tenant-1,hub-b:tenant-2" {
+		t.Fatalf("push mutated the shared notification: %#v", original)
 	}
 }
 

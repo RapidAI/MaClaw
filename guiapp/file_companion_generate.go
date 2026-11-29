@@ -378,11 +378,11 @@ func (a *App) fileCompanionTurnFiles(userID string) []FileCompanionFile {
 // file belongs to. It counts the answer bubbles the way the restored history
 // counts them, so the same file lands on the same bubble after a restart.
 func (a *App) fileCompanionAnswerOrdinal(userID string) int {
-	if a == nil || a.imHandler == nil || a.imHandler.memory == nil {
+	if a == nil || a.fileCompanionHandler() == nil || a.fileCompanionHandler().memory == nil {
 		return 1
 	}
 	n := 0
-	for _, entry := range a.imHandler.memory.Load(userID) {
+	for _, entry := range a.fileCompanionHandler().memory.Load(userID) {
 		if !strings.EqualFold(strings.TrimSpace(entry.Role), "assistant") {
 			continue
 		}

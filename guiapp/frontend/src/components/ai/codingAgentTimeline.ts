@@ -188,6 +188,64 @@ export function appendCodingProgressEvent(
 
 let trailIdCounter = 0;
 
+/** The stream puts one newline between successive think blocks. On a new row
+ * that newline is the boundary, not a blank first line. Inside an open row
+ * it stays, so two blocks with no tool between them keep the paragraph break. */
+function stripThoughtBoundary(text: string): string {
+    return text.startsWith('\n') ? text.slice(1) : text;
+}
+
+/** Walk `full` past thoughts already on the trail. The terminal close carries
+ * either the whole round or only the block being closed. One boundary
+ * newline between rows is not extra text. Null means `full` does not start
+ * with those rows. `loose` means a row ended in the middle of the next
+ * word, so the leftover is not a later block. */
+function remainderAfterShownThoughts(full: string, parts: string[]): { rest: string; loose: boolean } | null {
+    let rest = full;
+    let loose = false;
+    for (const part of parts) {
+        if (!part) continue;
+        rest = stripThoughtBoundary(rest);
+        const shown = stripThoughtBoundary(part);
+        if (!shown) continue;
+        if (!rest.startsWith(shown)) return null;
+        rest = rest.slice(shown.length);
+        if (rest && !rest.startsWith('\n')) loose = true;
+    }
+    return { rest, loose };
+}
+
+/** A round snapshot's leftover belongs to the open row only when it still
+ * starts with that row. A later block that merely shares an earlier prefix
+ * stays intact. */
+function acceptOpenTail(rest: string, live: string): string | null {
+    const tail = stripThoughtBoundary(rest);
+    const shown = stripThoughtBoundary(live);
+    if (!tail.trim()) return '';
+    if (!shown || tail.startsWith(shown)) return tail;
+    return null;
+}
+
+/** Done text for the current block. A longer copy replaces the live row.
+ * A different document does not. */
+function adoptCurrentBlock(incoming: string, live: string): string {
+    const block = stripThoughtBoundary(incoming);
+    const shown = stripThoughtBoundary(live);
+    if (!block.trim()) return live;
+    if (!shown || block.startsWith(shown)) return block;
+    return live;
+}
+
+function shownThoughtContents(items: CodingAgentTimelineItem[], skipIndex = -1): string[] {
+    const out: string[] = [];
+    for (let i = 0; i < items.length; i++) {
+        if (i === skipIndex) continue;
+        const item = items[i];
+        if (item.kind === 'thinking' && item.content) out.push(item.content);
+    }
+    return out;
+}
+
 /**
  * Ordered thinking+tool trail for one mirrored round. The frame stream is
  * the only place the true interleave order survives — the reduced viewer
@@ -234,6 +292,8 @@ export class CodingAgentTrailBuilder {
     thinkingDelta(text: string, now = Date.now()): void {
         if (!text) return;
         if (!this.openThoughtId) {
+            // A lone boundary newline would open a blank row.
+            if (!stripThoughtBoundary(text)) return;
             this.thinkingStarted(now);
         }
         const index = this.items.findIndex((item) => item.id === this.openThoughtId);
@@ -244,25 +304,51 @@ export class CodingAgentTrailBuilder {
         }
         const next = this.items.slice();
         const item = next[index];
-        next[index] = { ...item, content: `${item.content}${text}`, timestamp: now, startedAt: codingRowStartedAt(item, now) };
+        const piece = item.content ? text : stripThoughtBoundary(text);
+        if (!piece) return;
+        next[index] = { ...item, content: `${item.content}${piece}`, timestamp: now, startedAt: codingRowStartedAt(item, now) };
         this.items = next;
     }
 
-    /** thinking state=done — seal the open block, adopting the full text when carried. */
+    /** thinking state=done — seal the open block. The carried text is the
+     * round's whole thought, so a row that already has its block keeps that
+     * block; only a longer tail replaces it. A close after the block was
+     * sealed by a tool does not open a second copy. */
     thinkingDone(fullText?: string, now = Date.now()): void {
+        const incoming = fullText ?? '';
         const index = this.items.findIndex((item) => item.id === this.openThoughtId);
         if (index < 0) {
             // A done event without a started/delta trail (snapshot edge): keep
-            // a non-empty block so the thought is not lost.
-            const text = (fullText || '').trim();
-            if (!text) return;
+            // a non-empty block so the thought is not lost. The same close
+            // after a tool sealed the live rows is the round's full text
+            // again, and that copy stays off the trail.
+            if (!incoming.trim()) return;
+            // Match the raw close text. Trimming first would miss a row that
+            // still has the block's trailing newline and insert that row again.
+            const parts = shownThoughtContents(this.items);
+            const split = remainderAfterShownThoughts(incoming, parts);
+            if (split && !stripThoughtBoundary(split.rest).trim()) return;
+            // Every row matched and the close continues the last word. The
+            // extra belongs on that row. Inserting the whole close would
+            // paint the earlier thoughts a second time.
+            if (split && parts.length > 0 && split.loose && split.rest && !split.rest.startsWith('\n')) {
+                this.appendToLastThought(split.rest, now);
+                return;
+            }
+            // A newline after the last row is the next block.
+            const content = split && parts.length > 0 && !split.loose
+                ? stripThoughtBoundary(split.rest).trim()
+                : incoming.trim();
+            if (!content) return;
+            const last = parts.length > 0 ? parts[parts.length - 1] : '';
+            if (last && (last === content || last.trim() === content)) return;
             trailIdCounter += 1;
             const sequence = nextCodingTimelineSequence(this.items);
             this.items = insertCodingTimelineItem(this.items, {
                 id: `cat-thought-${trailIdCounter}`,
                 sequence,
                 kind: 'thinking',
-                content: text,
+                content,
                 timestamp: now,
                 startedAt: now,
             });
@@ -270,10 +356,33 @@ export class CodingAgentTrailBuilder {
         }
         const next = this.items.slice();
         const item = next[index];
-        const content = (fullText ?? '') !== '' ? fullText! : item.content;
+        let content = item.content;
+        if (incoming !== '') {
+            const split = remainderAfterShownThoughts(incoming, shownThoughtContents(next, index));
+            const fromRound = split ? acceptOpenTail(split.rest, item.content) : null;
+            content = fromRound === null ? adoptCurrentBlock(incoming, item.content) : (fromRound || item.content);
+        }
         next[index] = { ...item, content, timestamp: now, startedAt: codingRowStartedAt(item, now) };
         this.items = next;
         this.openThoughtId = null;
+    }
+
+    /** The close had a few more characters for the last thought. */
+    private appendToLastThought(extra: string, now: number): void {
+        if (!extra) return;
+        for (let i = this.items.length - 1; i >= 0; i--) {
+            const item = this.items[i];
+            if (item.kind !== 'thinking' || !item.content) continue;
+            const next = this.items.slice();
+            next[i] = {
+                ...item,
+                content: item.content + extra,
+                timestamp: now,
+                startedAt: codingRowStartedAt(item, now),
+            };
+            this.items = next;
+            return;
+        }
     }
 
     /** Close an open thinking block. Timeline items carry no done flag — the

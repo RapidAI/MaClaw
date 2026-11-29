@@ -2,6 +2,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { StrictMode } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import FileCompanionWindow, {
@@ -33,6 +34,7 @@ import { hydratePdfBookmarks, loadPdfBookmarks } from "./pdfBookmarks";
 import { chatTextSpans } from "./chatMarkAnchors";
 import { fileCompanionInputHistory, hydrateFileCompanionInputHistory } from "./fileCompanionInputHistory";
 import { setCompanionUiLang } from "../../i18n/mnCompanion";
+import { EventsOn } from "../../../wailsjs/runtime";
 
 const boot = vi.fn();
 const resume = vi.fn();
@@ -226,8 +228,9 @@ vi.mock("../../../wailsjs/runtime", () => ({
     WindowGetSize: () => windowGetSize(),
     WindowGetPosition: () => windowGetPosition(),
     WindowSetSize: (width: number, height: number) => windowSetSize(width, height),
-    EventsOn: () => {},
-    EventsOff: () => {},
+    WindowSetPosition: (...args: unknown[]) => setScreenPosition(...args),
+    EventsOn: vi.fn(),
+    EventsOff: vi.fn(),
 }));
 
 // askOnOpen defaults off here. The window itself defaults it on. These cases
@@ -306,21 +309,31 @@ vi.mock("../ai/AssistantMermaidDiagram", async (importOriginal) => {
     };
 });
 
-type DropCb = (x: number, y: number, paths: string[]) => void;
 type EventCb = (payload: unknown) => void;
+type EventListener = { cb: EventCb; active: boolean };
 
 function installRuntime() {
-    let drop: DropCb | null = null;
-    const events = new Map<string, EventCb>();
-    (window as unknown as { runtime: unknown }).runtime = {
-        EventsOn: (name: string, cb: EventCb) => { events.set(name, cb); },
-        EventsOff: (name: string) => { events.delete(name); },
-        OnFileDrop: (cb: DropCb) => { drop = cb; },
-        OnFileDropOff: () => { drop = null; },
+    const events = new Map<string, Set<EventListener>>();
+    vi.mocked(EventsOn).mockImplementation((name, cb) => {
+        const listener: EventListener = { cb: cb as EventCb, active: true };
+        const listeners = events.get(name) ?? new Set<EventListener>();
+        listeners.add(listener);
+        events.set(name, listeners);
+        const off = vi.fn(() => {
+            listener.active = false;
+            listeners.delete(listener);
+        });
+        return off;
+    });
+    const emit = (name: string, payload: unknown) => {
+        for (const listener of events.get(name) ?? []) {
+            if (listener.active) listener.cb(payload);
+        }
     };
     return {
-        fire: (paths: string[]) => drop?.(10, 10, paths),
-        emit: (name: string, payload: unknown) => events.get(name)?.(payload),
+        fire: (paths: string[]) => emit("file-companion:drop", paths),
+        emit,
+        listenerCount: (name: string) => events.get(name)?.size ?? 0,
     };
 }
 
@@ -334,6 +347,7 @@ afterEach(() => {
 });
 
 beforeEach(() => {
+    vi.mocked(EventsOn).mockClear();
     setCompanionUiLang("zh-Hans");
     resetCompanionLibraryList();
     localStorage.removeItem("ai_assistant_theme_mode");
@@ -10238,26 +10252,42 @@ describe("companion titlebar keeps its controls out of the window drag region", 
         expect(line?.[1] ?? "").toMatch(/min-width:\s*0/);
     });
 
-    // jsdom never runs Wails' drop filter. OnFileDrop is registered with
-    // useDropTarget, and that filter keeps the file only when the element
-    // under the pointer has this property. The empty hint is inside the
-    // window, and the property inherits, so a drop there has to open.
+    // jsdom never runs Wails' drop filter. The native window event is bridged
+    // to this frontend event, and the whole companion surface is the target.
     it("marks the companion window as the Wails file-drop target", () => {
-        expect(css()).toMatch(/\.file-companion-window\s*\{[^}]*--wails-drop-target:\s*drop/);
-    });
-
-    it("registers the drop on that target", async () => {
-        let useDropTarget: boolean | undefined;
-        (window as unknown as { runtime: unknown }).runtime = {
-            EventsOn: () => {},
-            EventsOff: () => {},
-            OnFileDrop: (_cb: DropCb, flag?: boolean) => { useDropTarget = flag; },
-            OnFileDropOff: () => {},
-        };
+        installRuntime();
         boot.mockResolvedValue({ paths: [] });
         renderWindow();
+        expect(screen.getByTestId("file-companion-window").hasAttribute("data-file-drop-target")).toBe(true);
+    });
+
+    it("keeps one native drop listener through StrictMode and cancels it on unmount", async () => {
+        const runtime = installRuntime();
+        boot.mockResolvedValue({ paths: [] });
+        const view = render(
+            <StrictMode>
+                <ToastProvider>
+                    <FileCompanionWindow askOnOpen={false} />
+                </ToastProvider>
+            </StrictMode>,
+        );
         await screen.findByTestId("file-companion-empty");
-        expect(useDropTarget).toBe(true);
+        expect(runtime.listenerCount("file-companion:drop")).toBe(1);
+        view.unmount();
+        expect(runtime.listenerCount("file-companion:drop")).toBe(0);
+        for (const [name] of vi.mocked(EventsOn).mock.calls) {
+            expect(runtime.listenerCount(name), `listener leaked for ${name}`).toBe(0);
+        }
+    });
+
+    it("opens files delivered by the native drop bridge", async () => {
+        const runtime = installRuntime();
+        boot.mockResolvedValue({ paths: [] });
+        open.mockResolvedValue({ path: "C:/notes/dropped.pdf", name: "dropped.pdf" });
+        renderWindow();
+        await screen.findByTestId("file-companion-empty");
+        await act(async () => { runtime.fire(["C:/notes/dropped.pdf"]); });
+        await waitFor(() => expect(open).toHaveBeenCalledWith("C:/notes/dropped.pdf"));
     });
 
     // The open panel hangs over the document. The PDF preview is an iframe in

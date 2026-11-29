@@ -3,6 +3,7 @@ import { BrowserOpenURL } from "../../../wailsjs/runtime";
 import { windowNoDragRegionProps } from "../../utils/windowDrag";
 import { localizeText } from "../../i18n";
 import { pickNotificationText } from "../../i18n/notificationLocale";
+import { isExternalBannerLink, openGuiNav, parseGuiNavLink } from "../../utils/guiNavLink";
 import type { PinnedMessage } from "../ai/usePinnedNotifications";
 
 /** How long one pinned slide stays up before the next one to its right. */
@@ -190,11 +191,20 @@ export function PinnedMessageBanner({
     }, [messages.length, scheduleReposition, anchorRef]);
 
     const openLink = useCallback(() => {
-        if (!current?.link_url) return;
+        const url = String(current?.link_url || "").trim();
+        if (!url) return;
+        const feature = parseGuiNavLink(url);
+        if (feature) {
+            openGuiNav(feature);
+            return;
+        }
+        // Only an http(s) URL with a host leaves the app. A stored
+        // javascript: link, or a bare "https://", must not reach the browser.
+        if (!isExternalBannerLink(url)) return;
         try {
-            BrowserOpenURL(current.link_url);
+            BrowserOpenURL(url);
         } catch {
-            window.open(current.link_url, '_blank', 'noopener,noreferrer');
+            window.open(url, '_blank', 'noopener,noreferrer');
         }
     }, [current]);
 
@@ -216,6 +226,7 @@ export function PinnedMessageBanner({
     const text = pickNotificationText(lang, current);
     const closeLabel = localizeText(lang, 'Close pinned messages (shown again next launch)', '关闭置顶消息（下次启动仍会显示）', '關閉置頂消息（下次啟動仍會顯示）');
     const buttonLabel = text.button_text || localizeText(lang, 'View details', '查看详情', '查看詳情');
+    const linkOpenable = !!parseGuiNavLink(current.link_url) || isExternalBannerLink(current.link_url);
 
     return (
         <div
@@ -278,7 +289,7 @@ export function PinnedMessageBanner({
                     ))}
                 </div>
                 <div className="mc-pinned-banner__nav">
-                    {current.link_url ? (
+                    {linkOpenable ? (
                         <button type="button" className="mc-pinned-banner__cta" onClick={openLink}>
                             {buttonLabel}
                         </button>

@@ -181,6 +181,21 @@ describe('AboutPanel', () => {
         expect(screen.getByText('Problem Feedback')).toBeTruthy();
     });
 
+    it('renders version and build in the hero specification panel', () => {
+        render(<AboutPanel {...baseProps} />);
+
+        const value = screen.getByText('1.2.3');
+        expect(value.className).toBe('about-version-cluster__value');
+        expect(screen.getByText('Build 10001').className).toBe('about-version-cluster__build');
+    });
+
+    it('shows the quick actions description under the card title', () => {
+        render(<AboutPanel {...baseProps} />);
+
+        const desc = screen.getByText('Open official resources, check updates, or report issues.');
+        expect(desc.className).toBe('about-card-desc');
+    });
+
     it('opens markdown links through BrowserOpenURL', () => {
         render(
             <AboutPanel

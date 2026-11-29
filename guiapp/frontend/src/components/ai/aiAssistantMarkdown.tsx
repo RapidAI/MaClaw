@@ -77,7 +77,7 @@ import { partitionUserAttachments, UserAttachmentChip } from "./UserAttachmentCh
 import { AssistantReasoningPanel } from "./AssistantReasoningPanel";
 import { isSafeKBImageDataURL, KB_IMAGE_MARKER_RE } from "./kbImageValidation";
 
-import { assistantLiveActivityLabel, codingThoughtTextIsBlank } from "./assistantLiveActivity";
+import { assistantLiveActivityLabel, codingThoughtTextIsBlank, codingTimelineLastThoughtIndex } from "./assistantLiveActivity";
 import { isTraditionalLang } from "../../i18n";
 
 
@@ -1741,9 +1741,9 @@ export function assistantMessageHasVisibleBody(msg: ChatMessage): boolean {
         ? msg.localFilePaths
         : (msg.localFilePath ? [msg.localFilePath] : []);
     const visibleFields = visibleChatFields(msg.fields);
-    // In the coding workbench reasoning is rendered as ordered timeline nodes.
-    // Do not leave an empty assistant bubble at the original placeholder.
-    const reasoningVisibleHere = !msg.codingTimeline?.length
+    // A non-blank thinking row already owns the scratchpad. A tools-only trail
+    // does not, so peeled reasoning still has to keep the bubble.
+    const reasoningVisibleHere = codingTimelineLastThoughtIndex(msg.codingTimeline) < 0
         && reasoningCleanedForMessage(msg.id, msg.reasoning || "").trim();
     const visibleContent = omitGoalContinuationHeader((msg.content || "").trim());
     const hasRenderableScreenshot = hasRenderableAssistantScreenshot(msg, visibleFields.length > 0);
@@ -1925,6 +1925,26 @@ export function renderMessage(
                 coding: !!(msg.codingTimeline?.length || collapseReasoningByDefault),
                 toolCalls: !!msg.toolCalls?.length,
             });
+            // A non-blank thinking row already shows the scratchpad. A tools-only
+            // trail does not, so the peeled plan stays in this bubble.
+            const timelineOwnsThought = codingTimelineLastThoughtIndex(msg.codingTimeline) >= 0;
+            const showPeeledReasoning = !!visibleReply.reasoning.trim() && !timelineOwnsThought;
+            if (
+                !visibleReply.content.trim()
+                && !!msg.codingTimeline?.length
+                && !showPeeledReasoning
+                && !msg.toolCalls?.length
+                && savedPaths.length === 0
+                && !screenshotBase64
+                && visibleChatFields(msg.fields).length === 0
+                && !msg.actions?.length
+                && !msg.confirmation
+                && !msg.unfinishedSlot
+                && !msg.recoverableSession
+                && !msg.recordingSession
+            ) {
+                return null;
+            }
             // A restored turn keeps resultStatus after the tool list is gone.
             // That stored outcome is still the settled check.
             const taskSettled = !taskRunning && (!!msg.toolCalls?.length || msg.resultStatus === "incomplete" || msg.resultStatus === "completed");
@@ -1995,15 +2015,21 @@ export function renderMessage(
                             this header and stay folded when no tokens are arriving.
                             Programming agents use the same rule until the coding
                             timeline owns the thought. */}
-                        {!msg.codingTimeline?.length && (visibleReply.reasoning || (isLastAssistant && liveReasoningLabel)) && (() => {
-                            const live = liveForReasoning;
+                        {(showPeeledReasoning || (!msg.codingTimeline?.length && isLastAssistant && !!liveReasoningLabel)) && (() => {
+                            // A tools-only trail has its own live row. This panel is the
+                            // peeled plan, not a second "正在思考" header.
+                            const live = liveForReasoning && !msg.codingTimeline?.length;
                             const reasoningLabel = live
                                 ? (liveReasoningLabel || assistantLiveActivityLabel("thinking", lang))
                                 : ((localizeText(lang, "Thinking process...", "思考过程...")));
                             // Open while reasoning tokens are still arriving. Fold when that
                             // stream ends, or when a coding answer has already started.
-                            // A live tool label with no stream stays folded.
-                            const shouldOpen = isStreaming && isLastAssistant && !codingAnswerStarted;
+                            // A think block is not that answer: the raw tags made
+                            // codingAnswerStarted true while the visible reply was empty.
+                            const shouldOpen = isStreaming && isLastAssistant && (
+                                !codingAnswerStarted
+                                || (showPeeledReasoning && !visibleReply.content.trim())
+                            );
                             const displayReasoning = stripAssistantToolCallMarkers(visibleReply.reasoning);
                             if (!displayReasoning.trim() && !live) return null;
                             return (

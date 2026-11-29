@@ -934,6 +934,9 @@ func TestShouldCopyTaskConfigTagDropsChatLineage(t *testing.T) {
 	if !shouldCopyTaskConfigTag(cloudWorkspaceShareReadTagPrefix) || !shouldCopyTaskConfigTag(cloudWorkspaceSharedFromPrefix+"owner@example.com") {
 		t.Fatal("cloud share permission is configuration")
 	}
+	if !shouldCopyTaskConfigTag(taskGitServiceTagPrefix+"github") || !shouldCopyTaskConfigTag(taskGitRepoTagPrefix+"acme/app") {
+		t.Fatal("repository association is configuration")
+	}
 	if shouldCopyTaskConfigTag(cloudWorkspaceSharedFromPrefix) {
 		t.Fatal("empty share owner must not be copied")
 	}

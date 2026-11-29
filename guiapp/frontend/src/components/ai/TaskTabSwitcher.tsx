@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { localizeText } from "../../i18n";
 import type { AITab } from "./AITabTypes";
+import { IconTasks } from "./WorkbenchIcons";
 import { getAITabDisplayTitle } from "./AITabItem";
 import { listedTaskTitle } from "./describeTaskTitle";
 import { projectPathsMatch } from "./taskListTitle";
@@ -174,7 +175,10 @@ export function TaskTabSwitcher({ tabs, activeTabId, lang, onActivate, onClose, 
                 title={label(lang, "Switch task", "切换任务", "切換任務")}
                 onClick={event => { event.preventDefault(); setOpen(current => !current); }}
             >
-                {label(lang, "Tasks", "任务", "任務")} ({rows.length})
+                <IconTasks size={14} />
+                {/* Count stays visible text (screen readers already have the
+                    aria-label) so the header shows how many tasks are open. */}
+                <span className="task-tab-switcher__count" aria-hidden="true">({rows.length})</span>
             </summary>
             {open && (
                 <div className="mc-task-tab-switcher__popover" role="menu" aria-label={label(lang, "Open tasks", "打开的任务", "開啟的任務")}>

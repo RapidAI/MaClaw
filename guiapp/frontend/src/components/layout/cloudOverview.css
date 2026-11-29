@@ -890,8 +890,10 @@
     color: var(--theme-primary);
 }
 
-.mc-cloud-files__refresh[aria-busy='true'] {
+.mc-cloud-files__refresh[aria-busy='true'],
+.mc-cloud-files__refresh:disabled {
     opacity: 0.6;
+    cursor: default;
 }
 
 .mc-cloud-files__refresh-error {
@@ -904,6 +906,19 @@
     color: var(--theme-danger);
     font-size: 0.76rem;
     line-height: 1.45;
+}
+
+.mc-cloud-files__download-notice {
+    flex: 0 0 auto;
+    margin: 0 20px 8px;
+    padding: 8px 12px;
+    border: 1px solid var(--theme-border);
+    border-radius: var(--radius-md);
+    background: var(--mc-cloud-well);
+    color: var(--theme-text-secondary);
+    font-size: 0.76rem;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
 }
 
 .mc-cloud-files__body {
@@ -997,7 +1012,8 @@
         margin: 12px 14px 14px;
     }
 
-    .mc-cloud-files__refresh-error {
+    .mc-cloud-files__refresh-error,
+    .mc-cloud-files__download-notice {
         margin-inline: 14px;
     }
 

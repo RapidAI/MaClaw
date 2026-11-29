@@ -254,6 +254,7 @@ type Runtime struct {
 	inFlight     int
 	lastUsed     time.Time
 	streamMu     sync.Mutex
+	archiveMu    sync.Mutex
 	grants       map[string]map[string]struct{}
 	stream       map[string]*streamLane
 	streamLogAt  time.Time
@@ -282,6 +283,7 @@ func Open(dataRoot, adminSecret string) (*Runtime, error) {
 		_ = rt.Close()
 		return nil, err
 	}
+	rt.pruneBrowseArchives(time.Now())
 	return rt, nil
 }
 
@@ -342,6 +344,7 @@ func (rt *Runtime) loop(ctx context.Context) {
 			rt.pulse(ctx, now)
 			rt.idleUnload(15 * time.Minute)
 		case now := <-sweep.C:
+			rt.pruneBrowseArchives(now)
 			_ = rt.Sweep(now)
 		}
 	}

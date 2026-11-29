@@ -235,14 +235,16 @@ type App struct {
 	skillInstallConfirm                sync.Map
 	IsInitMode                         bool
 	IsAutoStart                        bool
-	// fileCompanion is the open-file process and the Darwin document latch.
-	// processHooks replaces exec, exit, and main startup at the process boundary.
-	fileCompanion *fileCompanionRuntime
-	processHooks  desktopProcessHooks
-	// companionQuitSignaled fires the open-file --quit relay at most once.
-	// Both the requestQuit prepare hook and OnShutdown signal it — whichever
-	// runs first — so a Wails-initiated shutdown also retires the companion.
-	companionQuitSignaled atomic.Bool
+	// fileCompanion owns the companion window's session state and Darwin latch.
+	fileCompanion       *fileCompanionRuntime
+	fileCompanionInitMu sync.Mutex
+	processHooks        desktopProcessHooks
+	// mainWindowHidden suppresses startup recovery from revealing the main
+	// window during a companion-only launch.
+	mainWindowHidden    atomic.Bool
+	mainWindowHTMLReady atomic.Bool
+	mainWindowPending   atomic.Bool
+	domReadyFinished    atomic.Bool
 	// fileCompanionNotesReply caches whether the Hub records host replies. It
 	// stays false until a list request succeeds on a Hub that supports them,
 	// so an updated desktop talking to an older Hub keeps answering locally.
@@ -449,6 +451,9 @@ type App struct {
 	memoryPipelineRunSeq              uint64
 	memoryPipelineRunActive           bool
 	foregroundAgentLoops              atomic.Int64
+	repoWikiMu                        sync.Mutex
+	repoWikiRuns                      map[string]*repoWikiRun
+	repoWikiErrors                    map[string]string
 	compressorMu                      sync.Mutex // guards lazy creation of memoryCompressor
 	scheduledTaskManagerMu            sync.Mutex // guards lazy scheduler creation across concurrent IM gateways
 	scheduledTaskManager              *scheduler.Manager
@@ -2661,7 +2666,7 @@ func (a *App) prepareHubClientSync() {
 	a.hubClientEnsureMu.Lock()
 	defer a.hubClientEnsureMu.Unlock()
 	if a.remoteSessions != nil {
-		if existing := a.remoteSessions.GetHubClient(); existing != nil {
+		if existing := a.remoteSessions.GetHubClient(); existing != nil && existing.configureIMHandler != nil {
 			log.Printf("[prepareHubClientSync] hubClient already prepared; skipping")
 			return
 		}
@@ -2670,8 +2675,11 @@ func (a *App) prepareHubClientSync() {
 	a.logMemorySnapshot("prepareHubClientSync:start")
 	a.ensureInteractionInfra()
 	log.Printf("[prepareHubClientSync] ensureInteractionInfra done in %v", time.Since(cwStart))
-	hubClient := NewRemoteHubClient(a, a.remoteSessions)
-	a.remoteSessions.SetHubClient(hubClient)
+	hubClient := a.remoteSessions.GetHubClient()
+	if hubClient == nil {
+		hubClient = NewRemoteHubClient(a, a.remoteSessions)
+		a.remoteSessions.SetHubClient(hubClient)
+	}
 	hubClient.configureIMHandler = a.buildHubClientIMHandlerConfigurator(hubClient)
 	if a.ioRelay != nil {
 		hubClient.SetIORelay(a.ioRelay)
@@ -3293,6 +3301,9 @@ func (a *App) finishDomReady(ctx context.Context) {
 		// about:blank completes navigation before index.html is requested.
 		return
 	}
+	if !a.domReadyFinished.CompareAndSwap(false, true) {
+		return
+	}
 	hideNativeEnvCheckSplash()
 	// Trigger environment check on startup
 	// IsInitMode and PauseEnvCheck logic is handled inside CheckEnvironment
@@ -3558,11 +3569,7 @@ func (a *App) SetChatBubblesEnabled(enabled bool) error {
 	return err
 }
 
-// prepareProcessExit runs before the quit deadline. The companion quit
-// relay goes first so that process exits in parallel with the session
-// flush: TerminateProcess does not take children with it, and the companion
-// owns no tray icon — without the relay a tray quit left a window-less
-// companion process behind.
+// prepareProcessExit runs before the quit deadline.
 func (a *App) prepareProcessExit() {
 	// Before the flush budget. Tray, --quit, and restart never call the pet
 	// menu, and the patrol origin lives only on the native window until
@@ -3571,7 +3578,6 @@ func (a *App) prepareProcessExit() {
 	a.persistLivePetOriginForExit()
 	a.sealDesktopPetClick()
 	a.flushPetRearingForExit()
-	a.signalFileCompanionQuit()
 	a.persistSessionsForShutdown()
 }
 
@@ -3618,11 +3624,13 @@ func (a *App) shutdown(ctx context.Context) {
 	// wrote this in prepareProcessExit; a second call writes only if she
 	// moved again while shutdown was starting.
 	a.persistLivePetOriginForExit()
+	a.stopFileCompanionConfigWatcher()
+	if handler := a.fileCompanionHandler(); handler != nil && handler.memory != nil {
+		_ = handler.memory.FlushNow()
+		handler.memory.Stop()
+	}
 	a.stopLocalRelay()
 	a.stopMCPHost()
-	// Retire the companion on every shutdown path, including Wails-initiated
-	// quits that bypass requestAppQuit. The relay fires once per process.
-	a.signalFileCompanionQuit()
 	// Persist resume state before the slower teardown. Tray quit force-kills
 	// the process a few seconds after shutdown starts, and the serial-port
 	// and network steps below can use that whole window.
@@ -4452,15 +4460,11 @@ func (a *App) startConfigWatcher() {
 	a.ensureConfigWatchedStoragePath()
 }
 func (a *App) SetLanguage(lang string) {
-	// The companion process must not publish. Its startup read of config can
-	// be older than the file the main window just wrote, and writing it back
-	// would restore the previous language.
-	a.setLanguage(lang, uiLanguagePublishedBy(classifyDesktopLaunch(os.Args).Mode))
+	a.setLanguage(lang, true)
 }
 
-// setLanguage stores the interface language. publish writes the file the
-// companion process watches. Adopting a watched change passes false so the
-// two processes cannot echo the file back and forth.
+// setLanguage stores the interface language and shares it with the companion
+// window. Adopting a watched change passes false to avoid an echo.
 func (a *App) setLanguage(lang string, publish bool) {
 	a.commitLanguage(lang, publish, 0, false)
 }
@@ -4472,7 +4476,7 @@ func (a *App) applyConfigLanguageIfUnchanged(lang string, seen uint64) {
 	if strings.TrimSpace(lang) == "" {
 		return
 	}
-	a.commitLanguage(lang, uiLanguagePublishedBy(classifyDesktopLaunch(os.Args).Mode), seen, true)
+	a.commitLanguage(lang, true, seen, true)
 }
 
 func (a *App) currentUILanguageSeq() uint64 {
@@ -4517,6 +4521,7 @@ func (a *App) commitLanguage(lang string, publish bool, seen uint64, mustMatch b
 		return
 	}
 	logUILanguageWrite(a.publishUILanguageIfCurrent(normalized))
+	a.deliverCompanionLanguage(normalized)
 }
 
 // Greet returns a greeting for the given name
@@ -4558,6 +4563,7 @@ func (a *App) MaximiseAndSaveGeometry() bool {
 }
 
 func (a *App) WindowHide() {
+	a.mainWindowHidden.Store(true)
 	runtime.WindowHide(a.ctx)
 	// The taskbar button goes away with the window. The in-progress count
 	// usually does not change while the window is hidden, so the overlay

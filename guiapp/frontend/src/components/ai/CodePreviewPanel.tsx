@@ -43,6 +43,8 @@ import { CloudWorkspaceEntitlement } from '../../../wailsjs/go/main/App';
 import { cloudWorkspaceIdFromPath, lookupCloudWorkspaceDisplayName, rememberCloudWorkspaceDisplayNames, FOCUS_CLOUD_WORKSPACE_TREE_EVENT } from './codingTaskMode';
 import { relativeLuminance, type Theme } from './aiAssistantPanelTheme';
 import { markdownPreviewIsDark } from './markdownPreviewInk';
+import { MarkdownPreview } from './CodePreviewMarkdown';
+import { repoWikiResolveLink } from './repoWikiPaths';
 import {
     CODE_PREVIEW_FONT_DEFAULT,
     CODE_PREVIEW_FONT_MAX,
@@ -252,6 +254,8 @@ export interface CodePreviewPanelProps {
     previewExpanded?: boolean;
     /** Toggle the hosting preview pane between split width and full width. */
     onTogglePreviewExpand?: () => void;
+    /** Repo Wiki pages are read-only Markdown documents with relative links. */
+    onOpenRepoWikiPage?: (pagePath: string, anchor: string) => void;
 }
 
 /** Skip maximize when double-clicking interactive header controls / tab bar. */
@@ -902,6 +906,7 @@ export function CodePreviewPanel({
     onTogglePreviewExpand,
     fileFocusNonce = 0,
     treeFocusNonce = 0,
+    onOpenRepoWikiPage,
 }: CodePreviewPanelProps) {
     const cloudWorkspaceId = cloudMode ? cloudWorkspaceIdFromPath(projectPath) : '';
     const [resolvedCloudName, setResolvedCloudName] = useState(() => (
@@ -1016,6 +1021,21 @@ export function CodePreviewPanel({
     }, [wordWrap, fontSize, minimap, diffMode, diffOnlyChanges]);
 
     const activeFile = files.get(activeFilePath);
+    const scrollRepoWikiAnchor = useCallback((anchor: string) => {
+        if (!anchor || !scrollRef.current || typeof CSS === "undefined" || !CSS.escape) return;
+        const target = scrollRef.current.querySelector(`[id="${CSS.escape(anchor)}"]`);
+        target?.scrollIntoView({ block: "start", behavior: "smooth" });
+    }, []);
+    const openRepoWikiRelativeLink = useCallback((href: string) => {
+        if (!activeFile?.repoWiki) return;
+        const link = repoWikiResolveLink(activeFile.filePath, href);
+        if (!link) return;
+        if (link.path === activeFile.filePath) {
+            scrollRepoWikiAnchor(link.anchor);
+            return;
+        }
+        onOpenRepoWikiPage?.(link.path, link.anchor);
+    }, [activeFile, onOpenRepoWikiPage, scrollRepoWikiAnchor]);
     const [webPreviewOn, setWebPreviewOn] = useState(true);
     const webTarget = webPreviewTargetFromFile(activeFile);
     const hasWebPreview = webTarget != null;
@@ -2138,7 +2158,15 @@ export function CodePreviewPanel({
                             matchLineIndexes={matchLineIndexes}
                             activeMatchLine={activeMatchLine}
                         >
-                    {activeFile && diffLines && !isVisualDocumentPreview(activeFile) ? (
+                    {activeFile?.repoWiki ? (
+                            <MarkdownPreview
+                                content={activeFile.content}
+                                theme={theme}
+                                matchLineIndexes={matchLineIndexes}
+                                activeMatchLine={activeMatchLine}
+                                onOpenRelativeLink={openRepoWikiRelativeLink}
+                            />
+                    ) : activeFile && diffLines && !isVisualDocumentPreview(activeFile) ? (
                             <CodePreviewDiffView
                                 rows={diffRows}
                                 theme={theme}

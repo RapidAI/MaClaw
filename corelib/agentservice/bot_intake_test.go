@@ -1065,3 +1065,18 @@ func TestTimeoutAsksTheOpenGap(t *testing.T) {
 		t.Fatal("timeout replaced the spec")
 	}
 }
+
+func TestBotIntakeNormalizeKeepsStableCommitmentTarget(t *testing.T) {
+	commitment := Commitment{ID: "commitment_target", ActiveRunID: "run_target", Status: CommitmentStatusInProgress}
+	in := BotIntake{Kind: "supplement", RunID: "0", CommitmentID: commitment.ID, Instruction: "更新后的完整要求", Ack: "我补进去"}
+	out := normalizeBotIntake(in, "只要前五条", nil, []Commitment{commitment}, map[string]string{})
+	if out.Kind != "supplement" || out.RunID != "run_target" || out.CommitmentID != commitment.ID {
+		t.Fatalf("normalized=%#v", out)
+	}
+
+	in.CommitmentID = "commitment_invented"
+	out = normalizeBotIntake(in, "只要前五条", nil, []Commitment{commitment}, map[string]string{})
+	if out.CommitmentID != "" {
+		t.Fatalf("invented commitment survived: %#v", out)
+	}
+}

@@ -1,7 +1,9 @@
 package agentservice
 
 import (
+	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -346,7 +348,48 @@ func (s *SQLiteStore) RunDesktopStep(step desktopbot.Step, command string, run f
 	if runErr != nil {
 		return text, false, runErr
 	}
+	s.saveDesktopStepCheckpoint(context.Background(), runID, number, tool, key)
 	return text, false, nil
+}
+
+// saveDesktopStepCheckpoint is the execution-time checkpoint edge. The journal
+// row is the authoritative side-effect fact; this checkpoint is its recovery
+// projection, written only while the same run still owns the commitment epoch.
+func (s *SQLiteStore) saveDesktopStepCheckpoint(ctx context.Context, runID string, stepNo int, tool, key string) {
+	if s == nil || strings.TrimSpace(runID) == "" {
+		return
+	}
+	lease, err := s.ActiveLeaseForRun(ctx, runID)
+	if err != nil {
+		return
+	}
+	c, err := s.GetCommitment(ctx, lease.CommitmentID)
+	if err != nil {
+		return
+	}
+	summary, _ := s.DesktopStepRecoverySummary(runID)
+	effect := strings.TrimSpace(tool + ":" + key)
+	mustNotRepeat, _ := json.Marshal(summary.CompletedEffects)
+	unknownEffects, _ := json.Marshal(summary.UnknownEffects)
+	if string(unknownEffects) == "null" {
+		unknownEffects = []byte("[]")
+	}
+	cp := CommitmentCheckpoint{
+		CommitmentID:      c.ID,
+		ExecutionEpoch:    lease.ExecutionEpoch,
+		SpecVersion:       c.SpecVersion,
+		GoalSummary:       firstNonEmpty(c.CurrentSpec, c.OriginalRequest),
+		WhereWeAre:        fmt.Sprintf("committed desktop step %d (%s)", stepNo, effect),
+		NextSafeAction:    "continue after the committed step; do not repeat steps listed in must_not_repeat",
+		LastCompletedStep: summary.LastCompletedStep,
+		CurrentStep:       summary.CurrentStep,
+		ArtifactRefs:      "[]",
+		ExternalRefs:      `{"run_id":` + quoteJSON(runID) + `}`,
+		MustNotRepeat:     string(mustNotRepeat),
+		UnknownEffects:    string(unknownEffects),
+		RecoveryHint:      "checkpoint written at a committed desktop step boundary",
+	}
+	_ = s.SaveCheckpoint(ctx, cp)
 }
 
 // ResumeDesktopRound starts at the step after the last completed one.
@@ -359,4 +402,54 @@ func (s *SQLiteStore) ResumeDesktopRound(runID, progressNext string) (desktopbot
 	plan := desktopbot.ResumeExecution("", desktopbot.Sections{NextStep: progressNext}, steps)
 	plan.Sentence = ""
 	return plan, nil
+}
+
+// DesktopStepRecoverySummary is the side-effect boundary a commitment
+// checkpoint needs. Unknown rows are the steps a dead attempt may already have
+// performed; they are names/keys for reconciliation, never a retry order.
+type DesktopStepRecoverySummary struct {
+	LastCompletedStep int      `json:"last_completed_step"`
+	CurrentStep       int      `json:"current_step"`
+	CompletedEffects  []string `json:"completed_effects"`
+	UnknownEffects    []string `json:"unknown_effects"`
+}
+
+func (s *SQLiteStore) DesktopStepRecoverySummary(runID string) (DesktopStepRecoverySummary, error) {
+	out := DesktopStepRecoverySummary{}
+	if s == nil || strings.TrimSpace(runID) == "" {
+		return out, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.guardDesktopStepsLocked(); err != nil {
+		return out, err
+	}
+	if err := s.ensureDesktopStepTableLocked(); err != nil {
+		return out, err
+	}
+	rows, err := s.db.Query(`SELECT step_no,tool,idempotency_key,done FROM desktop_step_journal WHERE run_id=? ORDER BY step_no,idempotency_key`, strings.TrimSpace(runID))
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var stepNo, done int
+		var tool, key string
+		if err := rows.Scan(&stepNo, &tool, &key, &done); err != nil {
+			return out, err
+		}
+		if stepNo > out.CurrentStep {
+			out.CurrentStep = stepNo
+		}
+		if done == 1 {
+			if stepNo > out.LastCompletedStep {
+				out.LastCompletedStep = stepNo
+			}
+			out.CompletedEffects = append(out.CompletedEffects, strings.TrimSpace(tool+":"+key))
+		}
+		if done == 3 {
+			out.UnknownEffects = append(out.UnknownEffects, strings.TrimSpace(tool+":"+key))
+		}
+	}
+	return out, rows.Err()
 }

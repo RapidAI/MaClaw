@@ -2504,7 +2504,7 @@ func (a *App) toolKnowledgeImportFiles(args map[string]interface{}) string {
 			job, err := a.KnowledgeStartImportFiles(req, filePaths)
 			return knowledgeToolJSON(map[string]interface{}{"job": job}, err)
 		}
-		result, err := a.KnowledgeImportFiles(req, filePaths)
+		result, err := a.KnowledgeImportFiles(context.Background(), req, filePaths)
 		return knowledgeToolJSON(map[string]interface{}{"import": result}, err)
 	}
 }

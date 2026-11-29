@@ -59,7 +59,7 @@ func (a *App) SendFileCompanionMessage(req FileCompanionTurnRequest) error {
 	if a == nil {
 		return errors.New("app unavailable")
 	}
-	if !a.isFileCompanionProcess() {
+	if !a.fileCompanionAvailable() {
 		return errors.New("file companion is not running")
 	}
 	path := strings.TrimSpace(req.Path)
@@ -188,7 +188,7 @@ func (a *App) SendFileCompanionMessage(req FileCompanionTurnRequest) error {
 	if fileCompanionTurnModelHook != nil {
 		resp = fileCompanionTurnModelHook(msg)
 	} else {
-		resp = a.imHandler.HandleIMMessageWithProgressAndStream(msg, onProgress, onToken, onNewRound, onStreamDone)
+		resp = a.fileCompanionHandler().HandleIMMessageWithProgressAndStream(msg, onProgress, onToken, onNewRound, onStreamDone)
 	}
 	// The turn result is a separate event. Flush first so a token still inside
 	// the coalesce window cannot land after the finished reply.
@@ -315,7 +315,7 @@ func (a *App) CancelFileCompanionGeneration(path, requestID string) error {
 	if a == nil {
 		return errors.New("app unavailable")
 	}
-	if !a.isFileCompanionProcess() {
+	if !a.fileCompanionAvailable() {
 		return errors.New("file companion is not running")
 	}
 	path = strings.TrimSpace(path)
@@ -330,8 +330,8 @@ func (a *App) CancelFileCompanionGeneration(path, requestID string) error {
 	userID := "file-companion:" + sessionID
 	a.fileCompanionMarkChatStopped(requestID)
 	a.fileCompanionMarkNoteStopped(sessionID, requestID)
-	if a.imHandler != nil {
-		_, _ = a.imHandler.RequestCancelSessionForUser(userID)
+	if a.fileCompanionHandler() != nil {
+		_, _ = a.fileCompanionHandler().RequestCancelSessionForUser(userID)
 	}
 	return nil
 }
@@ -498,10 +498,10 @@ func fileCompanionUserTurn(path, text, selection string) string {
 }
 
 func (a *App) attachFileCompanionImage(msg IMUserMessage, path string) IMUserMessage {
-	if a == nil || a.imHandler == nil {
+	if a == nil || a.fileCompanionHandler() == nil {
 		return msg
 	}
-	cfg := a.imHandler.getMaclawLLMConfig()
+	cfg := a.fileCompanionHandler().getMaclawLLMConfig()
 	if !cfg.SupportsVision {
 		msg.Text += "\n\n当前模型不能看图，只保留文件名：" + filepath.Base(path)
 		return msg
@@ -565,7 +565,7 @@ func (a *App) ClearFileCompanionChat(path string) error {
 	if a == nil {
 		return errors.New("app unavailable")
 	}
-	if !a.isFileCompanionProcess() {
+	if !a.fileCompanionAvailable() {
 		return errors.New("file companion is not running")
 	}
 	path = strings.TrimSpace(path)
@@ -582,8 +582,8 @@ func (a *App) ClearFileCompanionChat(path string) error {
 		return err
 	}
 	a.fileCompanionCancelNote(sessionID)
-	if a.imHandler != nil {
-		_, _ = a.imHandler.RequestCancelSessionForUser(userID)
+	if a.fileCompanionHandler() != nil {
+		_, _ = a.fileCompanionHandler().RequestCancelSessionForUser(userID)
 	}
 	side := filepath.Join(a.GetDataDir(), "file-companion", "sessions", sessionID+".json")
 	if err := a.fileCompanionDropChat(userID, side); err != nil {
@@ -616,8 +616,8 @@ func (a *App) fileCompanionSnapshotChat(userID string) ([]agent.ConversationEntr
 		gen = st.chatGen[userID]
 	}
 	var entries []agent.ConversationEntry
-	if a.imHandler != nil && a.imHandler.memory != nil {
-		entries = append([]agent.ConversationEntry(nil), a.imHandler.memory.Load(userID)...)
+	if a.fileCompanionHandler() != nil && a.fileCompanionHandler().memory != nil {
+		entries = append([]agent.ConversationEntry(nil), a.fileCompanionHandler().memory.Load(userID)...)
 	}
 	return entries, gen, true
 }
@@ -627,7 +627,7 @@ func (a *App) fileCompanionSnapshotChat(userID string) ([]agent.ConversationEntr
 // fileCompanionSnapshotChat. A turn cannot observe the new generation while
 // the old messages are still what Load returns.
 func (a *App) fileCompanionReplaceChat(userID string, entries []agent.ConversationEntry) bool {
-	if a == nil || a.imHandler == nil || a.imHandler.memory == nil {
+	if a == nil || a.fileCompanionHandler() == nil || a.fileCompanionHandler().memory == nil {
 		return false
 	}
 	userID = strings.TrimSpace(userID)
@@ -645,7 +645,7 @@ func (a *App) fileCompanionReplaceChat(userID string, entries []agent.Conversati
 		st.chatDiscard = map[string]bool{}
 	}
 	st.chatDiscard[userID] = true
-	a.imHandler.memory.Save(userID, entries)
+	a.fileCompanionHandler().memory.Save(userID, entries)
 	return true
 }
 
@@ -730,9 +730,9 @@ func (a *App) fileCompanionDropChat(userID, side string) error {
 			_ = os.Remove(path)
 		}
 	}
-	if a.imHandler != nil && a.imHandler.memory != nil {
-		a.imHandler.memory.Clear(userID)
-		_ = a.imHandler.memory.FlushNow()
+	if a.fileCompanionHandler() != nil && a.fileCompanionHandler().memory != nil {
+		a.fileCompanionHandler().memory.Clear(userID)
+		_ = a.fileCompanionHandler().memory.FlushNow()
 	}
 	if strings.TrimSpace(side) == "" {
 		return nil
@@ -741,6 +741,20 @@ func (a *App) fileCompanionDropChat(userID, side string) error {
 		return err
 	}
 	return nil
+}
+
+func (a *App) fileCompanionAvailable() bool {
+	return a != nil
+}
+
+func (a *App) fileCompanionHandler() *IMMessageHandler {
+	if a == nil {
+		return nil
+	}
+	st := a.companionRuntime()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.handler
 }
 
 // ensureFileCompanionHandler builds the companion IM handler on a private
@@ -754,19 +768,21 @@ func (a *App) ensureFileCompanionHandler(userID, sessionID string) error {
 	if err := os.MkdirAll(filepath.Join(dir, "sessions"), 0o755); err != nil {
 		return err
 	}
-	if a.imHandler == nil {
+	st := a.companionRuntime()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.handler == nil {
 		mem := agent.NewPersistentConversationMemory(filepath.Join(dir, "conversations.json"))
 		if err := mem.EnsureStoreFile(); err != nil {
 			return err
 		}
-		manager := a.remoteSessions
-		a.imHandler = newIMMessageHandler(a, manager, mem, nil)
+		st.handler = newIMMessageHandler(a, a.remoteSessions, mem, nil)
 	}
-	if a.imHandler == nil || a.imHandler.memory == nil {
+	if st.handler == nil || st.handler.memory == nil {
 		return errors.New("file companion transcript is unavailable")
 	}
 	side := filepath.Join(dir, "sessions", sessionID+".json")
-	return a.imHandler.memory.UseSeparateSessionFile(userID, side)
+	return st.handler.memory.UseSeparateSessionFile(userID, side)
 }
 
 // fileCompanionReplaceOffice wholly replaces the current .xlsx or .pptx.
@@ -969,8 +985,8 @@ func (a *App) fileCompanionHistory(sessionID string) []FileCompanionMessage {
 		messages := a.fileCompanionAttachVideoNoteBody(sessionID, a.fileCompanionAttachPaperResult(sessionID, fileCompanionDisplayMessages(entries, inventory)))
 		return a.fileCompanionAttachGeneratedFiles(sessionID, messages)
 	}
-	if a.imHandler != nil && a.imHandler.memory != nil {
-		if entries := a.imHandler.memory.Load(userID); len(entries) > 0 {
+	if a.fileCompanionHandler() != nil && a.fileCompanionHandler().memory != nil {
+		if entries := a.fileCompanionHandler().memory.Load(userID); len(entries) > 0 {
 			return restore(entries)
 		}
 	}
@@ -1163,41 +1179,13 @@ func fileCompanionEntryText(content interface{}) string {
 	}
 }
 
-func (a *App) fileCompanionRejectUngranted(path string) error {
-	if !a.isFileCompanionProcess() {
-		return nil
-	}
-	path = strings.TrimSpace(path)
-	_, _, err := a.fileCompanionGrant(path)
-	if err != nil {
-		logFileCompanion("export refused")
-		return err
-	}
-	return nil
-}
-
-func (a *App) fileCompanionRejectUngrantedPaths(paths []string) error {
-	if !a.isFileCompanionProcess() {
-		return nil
-	}
-	if len(paths) == 0 {
-		return errFileCompanionNotGranted
-	}
-	for _, path := range paths {
-		if err := a.fileCompanionRejectUngranted(path); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // FileCompanionImportKnowledge imports the open file into the desktop
 // knowledge base as the personal desktop user. The local original stays.
 func (a *App) FileCompanionImportKnowledge(path string) (knowledge.DirectoryImportResult, error) {
 	if _, _, err := a.fileCompanionGrant(path); err != nil {
 		return knowledge.DirectoryImportResult{}, err
 	}
-	return a.KnowledgeImportFiles(knowledge.DirectoryImportRequest{
+	return a.KnowledgeImportFiles(context.Background(), knowledge.DirectoryImportRequest{
 		OwnerID:   desktopUserID,
 		SaveScope: knowledge.SaveScopePersonal,
 	}, []string{path})
@@ -1209,12 +1197,12 @@ func (a *App) FileCompanionUploadCloud(path string) (*MobileDocumentDraftSummary
 	if _, _, err := a.fileCompanionGrant(path); err != nil {
 		return nil, err
 	}
-	return a.ImportMobileDocumentFromPath(path)
+	return a.ImportMobileDocumentFromPath(context.Background(), path)
 }
 
-// ChooseFileCompanionFiles opens the system file dialog. The main process
-// starts the companion with those paths. The companion process returns them
-// so the window can open tabs. Neither path is inserted into the assistant.
+// ChooseFileCompanionFiles opens the system file dialog and returns the
+// selected paths. The caller decides whether to open them in an existing
+// companion window or reveal a new one.
 // Only files that exist are returned. A missing path or a directory is not a document.
 func (a *App) ChooseFileCompanionFiles() ([]string, error) {
 	if a == nil {
@@ -1238,12 +1226,6 @@ func (a *App) ChooseFileCompanionFiles() ([]string, error) {
 	cleaned := fileCompanionExistingFiles(files)
 	if len(cleaned) == 0 {
 		return nil, nil
-	}
-	if a.isFileCompanionProcess() {
-		return cleaned, nil
-	}
-	if err := a.LaunchFileCompanion(cleaned); err != nil {
-		return nil, err
 	}
 	return cleaned, nil
 }

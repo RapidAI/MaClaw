@@ -64,6 +64,9 @@ interface AssistantPreviewPaneProps {
     fileFocusNonce?: number;
     /** Bumped when the user asks for the directory tree. A newer value wins. */
     treeFocusNonce?: number;
+    /** Explicit Repo Wiki navigation wins over agent/browser preview modes. */
+    repoWikiFocusNonce?: number;
+    onOpenRepoWikiPage?: (pagePath: string, anchor: string) => void;
     cloudWorkspaceName?: string;
     /** Welcome/cover is up. The overlay sits above the body, so hide it without unmounting. */
     concealed?: boolean;
@@ -356,6 +359,8 @@ export function AssistantPreviewPane({
     cloudMode = false,
     fileFocusNonce = 0,
     treeFocusNonce = 0,
+    repoWikiFocusNonce = 0,
+    onOpenRepoWikiPage,
     cloudWorkspaceName,
     concealed = false,
 }: AssistantPreviewPaneProps) {
@@ -366,6 +371,7 @@ export function AssistantPreviewPane({
     const previousShowConflictRef = useRef(showConflict);
     const previousShowBrowserRef = useRef(showBrowserPreview);
     const previousFileFocusRef = useRef(0);
+    const previousRepoWikiFocusRef = useRef(0);
 
     useEffect(() => {
         const codeOpened = showCodePreview && !previousShowCodeRef.current;
@@ -427,6 +433,13 @@ export function AssistantPreviewPane({
             return;
         }
     }, [showAgentView, showCodePreview, showWorkflowPreview, showConflict, showBrowserPreview]);
+
+    useEffect(() => {
+        if (repoWikiFocusNonce > previousRepoWikiFocusRef.current) {
+            previousRepoWikiFocusRef.current = repoWikiFocusNonce;
+            if (showCodePreview) setActiveMode("code");
+        }
+    }, [repoWikiFocusNonce, showCodePreview]);
 
     // A file the agent just created or modified must land on the file body,
     // even when the workflow progress tab was already in front.
@@ -701,6 +714,7 @@ export function AssistantPreviewPane({
                         cloudWorkspaceName={cloudWorkspaceName}
                         fileFocusNonce={fileFocusNonce}
                         treeFocusNonce={treeFocusNonce}
+                        onOpenRepoWikiPage={onOpenRepoWikiPage}
                         hideHeaderClose
                         previewExpanded={previewExpanded}
                         onTogglePreviewExpand={() => setPreviewExpanded(v => !v)}

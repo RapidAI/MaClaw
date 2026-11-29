@@ -160,6 +160,27 @@ func TestPrepareHubClientSyncIsIdempotent(t *testing.T) {
 	}
 }
 
+func TestPrepareHubClientSyncPromotesCompanionClient(t *testing.T) {
+	app := &App{testHomeDir: t.TempDir(), disableBackgroundEmbeddingForTest: true}
+	defer func() {
+		if app.memoryStore != nil {
+			app.memoryStore.Stop()
+		}
+	}()
+	app.remoteSessions = NewRemoteSessionManager(app)
+	bare := NewRemoteHubClient(app, app.remoteSessions)
+	app.remoteSessions.SetHubClient(bare)
+
+	app.prepareHubClientSync()
+
+	if got := app.remoteSessions.GetHubClient(); got != bare {
+		t.Fatal("main promotion replaced the companion hub client")
+	}
+	if bare.configureIMHandler == nil || bare.imHandler == nil {
+		t.Fatal("main promotion left the companion hub client unwired")
+	}
+}
+
 func TestMarkAIAssistantReadyResetsFirstChatTelemetry(t *testing.T) {
 	app, _ := newTestAIAssistantApp()
 	app.aiAssistantFirstChatLogged.Store(true)

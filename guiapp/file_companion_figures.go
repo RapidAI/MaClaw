@@ -504,7 +504,7 @@ func (a *App) fileCompanionAttachFigures(msg IMUserMessage, figures []companionF
 	if len(picked) == 0 {
 		return msg, nil
 	}
-	vision := a != nil && a.imHandler != nil && a.imHandler.getMaclawLLMConfig().SupportsVision
+	vision := a != nil && a.fileCompanionHandler() != nil && a.fileCompanionHandler().getMaclawLLMConfig().SupportsVision
 	sent := picked
 	if vision {
 		sent = nil
@@ -744,9 +744,6 @@ func companionFigureImage(path string, maxEdge int, inlineLimit int64) ([]byte, 
 func (a *App) FileCompanionFigureDataURL(path string) (string, error) {
 	if a == nil {
 		return "", errors.New("app unavailable")
-	}
-	if !a.isFileCompanionProcess() {
-		return "", errors.New("file companion is not running")
 	}
 	if strings.ContainsRune(path, 0) {
 		return "", errFileCompanionNULPath

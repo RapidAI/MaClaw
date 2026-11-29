@@ -8,6 +8,18 @@ import (
 	"testing"
 )
 
+func TestClassifyDesktopLaunchResolvesBareFilesAgainstForwardedWorkingDir(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "notes.md")
+	if err := os.WriteFile(path, []byte("alpha"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := classifyDesktopLaunchForOSInDir([]string{"MaClaw", "notes.md"}, goruntime.GOOS, dir)
+	if got.Mode != desktopLaunchFileCompanion || len(got.Paths) != 1 || got.Paths[0] != path {
+		t.Fatalf("relative launch = %#v, want companion path %q", got, path)
+	}
+}
+
 func TestClassifyDesktopLaunchEmptyArgvAndPSNStayOnMainLock(t *testing.T) {
 	if singleInstanceUniqueID() != "maclaw-lock" {
 		t.Fatalf("historical main lock changed: %q", singleInstanceUniqueID())

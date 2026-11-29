@@ -511,10 +511,10 @@ func (a *App) fileCompanionVisionOn() bool {
 	if fileCompanionModelSeesImages != nil {
 		return fileCompanionModelSeesImages()
 	}
-	if a == nil || a.imHandler == nil {
+	if a == nil || a.fileCompanionHandler() == nil {
 		return false
 	}
-	return a.imHandler.getMaclawLLMConfig().SupportsVision
+	return a.fileCompanionHandler().getMaclawLLMConfig().SupportsVision
 }
 
 func (a *App) fileCompanionScanCachePath(sessionID string) string {

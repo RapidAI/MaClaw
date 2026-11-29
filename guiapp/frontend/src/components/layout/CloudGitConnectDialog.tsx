@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { localizeText } from '../../i18n';
 import { noteCloudGitConnected, refreshCloudGit } from './cloudAgentAssistant';
 import { GitRepoCreatePanel, GitPlatformCredentialView, GitRepoCreated } from './GitRepoCreatePanel';
@@ -35,6 +35,15 @@ type RepoView = {
 
 type AccountState = 'loading' | 'ready' | 'missing' | 'error';
 
+export type GitConnectView = {
+    connected?: boolean;
+    service?: string;
+    origin?: string;
+    repo?: string;
+    ref?: string;
+    token?: string;
+};
+
 const defaultOrigin = (service: string) => service === 'gitlab' ? 'https://gitlab.com' : 'https://github.com';
 
 function repoViews(raw: unknown): RepoView[] {
@@ -63,11 +72,12 @@ function repoViews(raw: unknown): RepoView[] {
  * source="account" to maclawsrv. Manual token/origin remains available as the
  * escape hatch, but it is no longer the primary interface.
  */
-export function CloudGitConnectDialog({ lang, instanceId, onClose, onConnected }: { lang: string; instanceId: string; onClose: () => void; onConnected?: (repo: string) => void }) {
+export function CloudGitConnectDialog({ lang, instanceId = '', projectPath = '', onClose, onConnected }: { lang: string; instanceId?: string; projectPath?: string; onClose: () => void; onConnected?: (repo: string, view?: GitConnectView) => void }) {
     const [git, setGit] = useState({
         service: 'github',
         origin: 'https://github.com',
         repo: '',
+        ref: '',
         authorName: '',
         authorEmail: '',
         token: '',
@@ -85,6 +95,10 @@ export function CloudGitConnectDialog({ lang, instanceId, onClose, onConnected }
     const [repoLoadError, setRepoLoadError] = useState('');
     const [error, setError] = useState('');
     const [busy, setBusy] = useState(false);
+    const [creating, setCreating] = useState(false);
+    const busyRef = useRef(false);
+    const creatingRef = useRef(false);
+    const operationBusy = busy || creating;
     const [advancedOpen, setAdvancedOpen] = useState(false);
     const [bound, setBound] = useState<{ service: string; repo: string } | null>(null);
     // Create-new mode: the repository is created on the provider with a
@@ -100,21 +114,51 @@ export function CloudGitConnectDialog({ lang, instanceId, onClose, onConnected }
     // the bind failed, so the pick list prefills it and the connect keeps
     // the credential reference (source=credential) it was created with.
     // Cleared as soon as the user edits the repo path or switches service.
-    const [retryCredential, setRetryCredential] = useState<{ repo: string; credentialId: string; origin: string } | null>(null);
+    const [retryCredential, setRetryCredential] = useState<{ service: string; repo: string; credentialId: string; origin: string } | null>(null);
     const dialogRef = useRef<HTMLDivElement | null>(null);
     const loadGeneration = useRef(0);
+    const operationGeneration = useRef(0);
+    const gitEditGeneration = useRef(0);
     const repoCache = useRef<Partial<Record<string, RepoView[]>>>({});
     const autoAuthor = useRef({ name: '', email: '' });
 
     const text = (en: string, zh: string, hant?: string) => localizeText(lang, en, zh, hant);
     const isGitLab = git.service === 'gitlab';
     const provider = isGitLab ? 'GitLab' : 'GitHub';
+    const isTask = !!projectPath.trim();
+    const targetID = isTask ? projectPath.trim() : instanceId.trim();
+    const targetIDRef = useRef(targetID);
+    targetIDRef.current = targetID;
 
     // Esc closes like the other panel dialogs; opening focuses the repository
     // field. onClose is an inline lambda, so it goes through a ref and the
     // effect runs once — otherwise every parent re-render would steal focus.
     const onCloseRef = useRef(onClose);
     onCloseRef.current = onClose;
+    const dismissDialog = () => {
+        operationGeneration.current += 1;
+        onCloseRef.current();
+    };
+    const closeDialog = () => {
+        if (busyRef.current || creatingRef.current) return;
+        dismissDialog();
+    };
+    const handleCreatingChange = useCallback((value: boolean) => {
+        creatingRef.current = value;
+        setCreating(value);
+    }, []);
+    const previousRepoMode = useRef(repoMode);
+    const restoreRepoFocus = useRef(false);
+    useEffect(() => {
+        if (previousRepoMode.current === 'create' && repoMode === 'pick') {
+            restoreRepoFocus.current = true;
+        }
+        previousRepoMode.current = repoMode;
+        if (restoreRepoFocus.current && !operationBusy) {
+            dialogRef.current?.querySelector<HTMLInputElement>('.cgc-repo-input')?.focus();
+            restoreRepoFocus.current = false;
+        }
+    }, [repoMode, operationBusy]);
     // Live service mirror for one-shot async paths (the mount probe) whose
     // first-render closure would otherwise see a stale git.service.
     const serviceRef = useRef(git.service);
@@ -124,7 +168,25 @@ export function CloudGitConnectDialog({ lang, instanceId, onClose, onConnected }
     useEffect(() => {
         const invoker = document.activeElement as HTMLElement | null;
         const onKey = (event: KeyboardEvent) => {
-            if (event.key === 'Escape') onCloseRef.current();
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                closeDialog();
+                return;
+            }
+            if (event.key !== 'Tab') return;
+            const focusable = Array.from(dialogRef.current?.querySelectorAll<HTMLElement>(
+                'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+            ) || []).filter((element) => element.getClientRects().length > 0);
+            if (focusable.length === 0) return;
+            const first = focusable[0];
+            const last = focusable[focusable.length - 1];
+            if (event.shiftKey && document.activeElement === first) {
+                event.preventDefault();
+                last.focus();
+            } else if (!event.shiftKey && document.activeElement === last) {
+                event.preventDefault();
+                first.focus();
+            }
         };
         const onPointerDown = (event: MouseEvent) => {
             if (!(event.target as HTMLElement | null)?.closest('.cgc-repo-section')) setRepoListOpen(false);
@@ -138,6 +200,22 @@ export function CloudGitConnectDialog({ lang, instanceId, onClose, onConnected }
             invoker?.focus?.();
         };
     }, []);
+    useEffect(() => {
+        operationGeneration.current += 1;
+        setBound(null);
+        busyRef.current = false;
+        creatingRef.current = false;
+        setBusy(false);
+        setCreating(false);
+        setError('');
+        setRepoMode('pick');
+        setRepoQuery('');
+        setRepoListOpen(true);
+        setRepoSelectionLocked(false);
+        setRetryCredential(null);
+        setGit((prev) => ({ ...prev, repo: '', ref: '', token: '' }));
+        return () => { operationGeneration.current += 1; };
+    }, [targetID]);
 
     // Load the already-connected settings account and its repositories. The
     // local account read never blocks the dialog; only repository discovery is
@@ -146,8 +224,9 @@ export function CloudGitConnectDialog({ lang, instanceId, onClose, onConnected }
         const service = git.service;
         const gitlab = service === 'gitlab';
         const generation = ++loadGeneration.current;
+        const operation = operationGeneration.current;
         let cancelled = false;
-        const current = () => !cancelled && generation === loadGeneration.current;
+        const current = () => !cancelled && generation === loadGeneration.current && operation === operationGeneration.current;
         const accountBinding = appBinding(gitlab ? 'CloudAgentGitLabAccount' : 'CloudAgentGitHubAccount');
         const reposBinding = appBinding('CloudAgentGitRepositories');
 
@@ -273,6 +352,7 @@ export function CloudGitConnectDialog({ lang, instanceId, onClose, onConnected }
 
     const switchService = (service: string) => {
         if (service === git.service) return;
+        gitEditGeneration.current += 1;
         setError('');
         setRetryCredential(null);
         setRepoQuery('');
@@ -283,6 +363,7 @@ export function CloudGitConnectDialog({ lang, instanceId, onClose, onConnected }
             service,
             origin: defaultOrigin(service),
             repo: '',
+            ref: '',
             token: '',
             source: 'account',
         }));
@@ -292,7 +373,7 @@ export function CloudGitConnectDialog({ lang, instanceId, onClose, onConnected }
     // there; the dialog closes so reopening starts a fresh account read.
     const goToSettings = () => {
         openSettingsTab('github');
-        onCloseRef.current();
+        closeDialog();
     };
 
     const updatedLabel = (at: string): string => {
@@ -321,6 +402,8 @@ export function CloudGitConnectDialog({ lang, instanceId, onClose, onConnected }
     useEffect(() => {
         if (initialServiceProbed.current) return;
         initialServiceProbed.current = true;
+        const operation = operationGeneration.current;
+        const edits = gitEditGeneration.current;
         const usable = (view: AccountView | null) => !!view?.connected && view.repo_scope !== false;
         void (async () => {
             const readAccount = async (gitlab: boolean): Promise<AccountView | null> => {
@@ -336,6 +419,7 @@ export function CloudGitConnectDialog({ lang, instanceId, onClose, onConnected }
             // Only switch while the user is still on the untouched default —
             // a manual service switch wins, and so does any typed repository
             // path: switching would wipe their input along with the service.
+            if (operation !== operationGeneration.current || edits !== gitEditGeneration.current) return;
             if (serviceRef.current === 'github' && !repoRef.current.trim() && usable(gitlab) && !usable(github)) switchService('gitlab');
         })();
     }, []);
@@ -347,63 +431,81 @@ export function CloudGitConnectDialog({ lang, instanceId, onClose, onConnected }
     // not just informative. A binding on the OTHER service is shown as a note
     // only — repository namespaces do not transfer across GitHub/GitLab.
     useEffect(() => {
-        if (!instanceId) return;
+        if (!targetID) return;
         let cancelled = false;
+        const operation = operationGeneration.current;
+        const edits = gitEditGeneration.current;
         void (async () => {
-            const get = appBinding('GetCloudAgentGit');
+            const get = appBinding(isTask ? 'GetTaskGit' : 'GetCloudAgentGit');
             if (!get) return;
             try {
-                const view = await get(instanceId) as { connected?: boolean; service?: string; repo?: string };
-                if (cancelled || !view?.connected) return;
+                const view = await get(targetID) as GitConnectView;
+                if (cancelled || operation !== operationGeneration.current || targetIDRef.current !== targetID || edits !== gitEditGeneration.current || !view?.connected) return;
                 const repo = String(view.repo || '').trim();
                 const service = String(view.service || '').trim().toLowerCase();
                 if (!repo) return;
                 setBound({ service, repo });
+                if (isTask) {
+                    if (service !== 'github' && service !== 'gitlab') return;
+                    setGit((prev) => (prev.repo.trim() || prev.service !== service ? prev : {
+                        ...prev,
+                        service,
+                        origin: String(view.origin || defaultOrigin(service)),
+                        repo,
+                        ref: String(view.ref || '').trim(),
+                    }));
+                    setRepoQuery(repo);
+                    setRepoSelectionLocked(true);
+                    return;
+                }
                 if (serviceRef.current !== service || repoRef.current.trim()) return;
                 setRepoQuery(repo);
                 setRepoSelectionLocked(true);
                 setGit((prev) => (prev.repo.trim() ? prev : { ...prev, repo }));
             } catch {
-                // An unreachable srv keeps the plain connect flow unchanged.
+                // A failed prefill keeps the plain connect flow unchanged.
             }
         })();
         return () => {
             cancelled = true;
         };
-    }, [instanceId]);
+    }, [isTask, targetID]);
 
     const updateRepo = (value: string) => {
         // A connect failure refers to the previous input; editing starts fresh.
+        gitEditGeneration.current += 1;
         setError('');
         setRetryCredential(null);
         setRepoQuery(value);
         setRepoListOpen(true);
         setRepoSelectionLocked(false);
-        setGit((prev) => ({ ...prev, repo: value }));
+        setGit((prev) => ({ ...prev, repo: value, ref: '' }));
     };
 
     const selectRepo = (repo: RepoView) => {
+        gitEditGeneration.current += 1;
         setError('');
         setRetryCredential(null);
         setRepoQuery(repo.name);
         setRepoListOpen(false);
         setRepoSelectionLocked(true);
-        setGit((prev) => ({ ...prev, repo: repo.name }));
+        setGit((prev) => ({ ...prev, repo: repo.name, ref: '' }));
     };
 
     const accountReady = git.source === 'account' && accountState === 'ready';
     const authorReady = !!git.authorName.trim() && !!git.authorEmail.trim();
     const manualReady = !!git.token.trim() && authorReady;
-    const retryReady = !!retryCredential && retryCredential.repo === git.repo.trim() && retryCredential.credentialId !== '';
-    // instanceId gates here (not inside submit) so a missing id disables the
-    // button instead of clicking through to a silent no-op. Pick mode only —
-    // the create panel has its own submit affordances.
-    const canSubmit = repoMode === 'pick' && !busy && !!instanceId && !!git.repo.trim() && ((accountReady && authorReady) || manualReady || retryReady);
+    const retryReady = !!retryCredential && retryCredential.service === git.service && retryCredential.repo === git.repo.trim() && retryCredential.credentialId !== '';
+    // The target id gates here (not inside submit) so a missing task/instance
+    // disables the button instead of clicking through to a silent no-op.
+    const canSubmit = repoMode === 'pick' && !operationBusy && !!targetID && !!git.repo.trim() && (isTask
+        ? (accountReady || !git.source || manualReady || retryReady)
+        : ((accountReady && authorReady) || manualReady || retryReady));
     const selectedRepo = repos.find((repo) => repo.name === git.repo.trim());
 
     const submit = async () => {
-        const connect = appBinding('ConnectCloudAgentGit');
-        if (!connect || !instanceId || !canSubmit) return;
+        const connect = appBinding(isTask ? 'ConnectTaskGit' : 'ConnectCloudAgentGit');
+        if (!connect || !targetID || !canSubmit) return;
         // canSubmit is pick-mode-only, so a form submit while the create panel
         // is up — e.g. Enter with the panel's name not yet ready — can never
         // connect the repo prefilled by an earlier failed create.
@@ -412,41 +514,48 @@ export function CloudGitConnectDialog({ lang, instanceId, onClose, onConnected }
         // may not have access (or may not be connected at all). A retry on
         // the settings-account path (empty credential id) falls through to
         // the normal account connect.
-        const retry = retryCredential && retryCredential.repo === git.repo.trim() && retryCredential.credentialId !== '' ? retryCredential : null;
+        const retry = retryCredential && retryCredential.service === git.service && retryCredential.repo === git.repo.trim() && retryCredential.credentialId !== '' ? retryCredential : null;
+        const operation = operationGeneration.current;
+        const requestTargetID = targetID;
+        busyRef.current = true;
         setBusy(true);
         setError('');
         try {
-            const view = await connect(instanceId, {
+            const view = await connect(requestTargetID, {
                 service: git.service,
                 origin: (retry?.origin || git.origin).trim(),
                 repo: git.repo.trim(),
+                ref: git.ref.trim() || undefined,
                 author_name: git.authorName.trim(),
                 author_email: git.authorEmail.trim(),
                 token: git.token,
                 source: retry ? 'credential' : (git.source || undefined),
                 credential_id: retry?.credentialId || undefined,
-            }) as { repo?: string; service?: string; origin?: string; token?: string };
+            }) as GitConnectView;
+            if (operation !== operationGeneration.current || targetIDRef.current !== requestTargetID) return;
             if (view && view.token) {
                 setError(text('The token came back', '令牌被返回了', '權杖被返回了'));
                 return;
             }
-            onConnected?.(String(view?.repo || git.repo.trim()).trim());
-            // Flip the open task's repo banner immediately — the connect
-            // response already names the accepted binding — then let the
-            // re-read reconcile service/origin and reload the history.
-            noteCloudGitConnected(instanceId, {
-                repo: String(view?.repo || git.repo.trim()).trim(),
-                service: String(view?.service || git.service || '').trim(),
-                origin: String(view?.origin || (retry?.origin || git.origin) || '').trim(),
-            });
-            // refreshCloudGit is internally try/catch'd and generation-guarded;
-            // don't hold the dialog open on a slow Hub round-trip.
-            void refreshCloudGit(instanceId);
-            onClose();
+            onConnected?.(String(view?.repo || git.repo.trim()).trim(), view);
+            if (!isTask) {
+                // Flip the open cloud task's repo banner immediately, then let
+                // the re-read reconcile service/origin and reload the history.
+                noteCloudGitConnected(instanceId, {
+                    repo: String(view?.repo || git.repo.trim()).trim(),
+                    service: String(view?.service || git.service || '').trim(),
+                    origin: String(view?.origin || (retry?.origin || git.origin) || '').trim(),
+                });
+                void refreshCloudGit(instanceId);
+            }
+            busyRef.current = false;
+            dismissDialog();
         } catch (err) {
+            if (operation !== operationGeneration.current || targetIDRef.current !== requestTargetID) return;
             fail(err);
         } finally {
-            setBusy(false);
+            busyRef.current = false;
+            if (operation === operationGeneration.current && targetIDRef.current === requestTargetID) setBusy(false);
         }
     };
 
@@ -458,12 +567,15 @@ export function CloudGitConnectDialog({ lang, instanceId, onClose, onConnected }
     // list with the repository prefilled and the credential reference kept
     // (retryCredential) so 连接 retries the bind without recreating anything.
     const submitCreate = async (created: GitRepoCreated) => {
-        const connect = appBinding('ConnectCloudAgentGit');
-        if (!connect || !instanceId) return;
+        const connect = appBinding(isTask ? 'ConnectTaskGit' : 'ConnectCloudAgentGit');
+        if (!connect || !targetID || serviceRef.current !== created.service) return;
+        const operation = operationGeneration.current;
+        const requestTargetID = targetID;
+        busyRef.current = true;
         setBusy(true);
         setError('');
         try {
-            const view = await connect(instanceId, {
+            const view = await connect(requestTargetID, {
                 service: created.service,
                 origin: created.origin || git.origin.trim(),
                 repo: created.fullName,
@@ -472,28 +584,34 @@ export function CloudGitConnectDialog({ lang, instanceId, onClose, onConnected }
                 token: git.token,
                 source: created.credentialId ? 'credential' : (git.source || undefined),
                 credential_id: created.credentialId || undefined,
-            }) as { repo?: string; service?: string; origin?: string; token?: string };
+            }) as GitConnectView;
+            if (operation !== operationGeneration.current || targetIDRef.current !== requestTargetID) return;
             if (view && view.token) {
                 setError(text('The token came back', '令牌被返回了', '權杖被返回了'));
                 return;
             }
-            onConnected?.(String(view?.repo || created.fullName).trim());
-            noteCloudGitConnected(instanceId, {
-                repo: String(view?.repo || created.fullName).trim(),
-                service: String(view?.service || created.service || '').trim(),
-                origin: String(view?.origin || created.origin || '').trim(),
-            });
-            void refreshCloudGit(instanceId);
-            onClose();
+            onConnected?.(String(view?.repo || created.fullName).trim(), view);
+            if (!isTask) {
+                noteCloudGitConnected(instanceId, {
+                    repo: String(view?.repo || created.fullName).trim(),
+                    service: String(view?.service || created.service || '').trim(),
+                    origin: String(view?.origin || created.origin || '').trim(),
+                });
+                void refreshCloudGit(instanceId);
+            }
+            busyRef.current = false;
+            dismissDialog();
         } catch (err) {
+            if (operation !== operationGeneration.current || targetIDRef.current !== requestTargetID) return;
             fail(err);
             setRepoMode('pick');
-            setRetryCredential({ repo: created.fullName, credentialId: created.credentialId, origin: created.origin });
-            setGit((prev) => ({ ...prev, repo: created.fullName }));
+            setRetryCredential({ service: created.service, repo: created.fullName, credentialId: created.credentialId, origin: created.origin });
+            setGit((prev) => ({ ...prev, service: created.service, origin: created.origin || prev.origin, repo: created.fullName, ref: '' }));
             setRepoQuery(created.fullName);
             setRepoSelectionLocked(true);
         } finally {
-            setBusy(false);
+            busyRef.current = false;
+            if (operation === operationGeneration.current && targetIDRef.current === requestTargetID) setBusy(false);
         }
     };
 
@@ -505,13 +623,19 @@ export function CloudGitConnectDialog({ lang, instanceId, onClose, onConnected }
                 type={type}
                 value={git[key]}
                 placeholder={placeholder}
-                disabled={busy}
-                onChange={(event) => setGit((prev) => ({
-                    ...prev,
-                    [key]: event.target.value,
-                    ...(key === 'origin' ? { source: '' } : {}),
-                    ...(key === 'token' ? { source: event.target.value ? '' : (accountState === 'ready' ? 'account' : '') } : {}),
-                }))}
+                disabled={operationBusy}
+                onChange={(event) => {
+                    if (key === 'origin' || key === 'token') {
+                        gitEditGeneration.current += 1;
+                        setRetryCredential(null);
+                    }
+                    setGit((prev) => ({
+                        ...prev,
+                        [key]: event.target.value,
+                        ...(key === 'origin' ? { source: '' } : {}),
+                        ...(key === 'token' ? { source: event.target.value ? '' : (accountState === 'ready' ? 'account' : '') } : {}),
+                    }));
+                }}
             />
         </label>
     );
@@ -520,17 +644,20 @@ export function CloudGitConnectDialog({ lang, instanceId, onClose, onConnected }
         <div
             role="dialog"
             aria-modal="true"
+            aria-labelledby="cloud-git-connect-title"
             data-testid="cloud-git-connect"
             className="cgc-overlay"
-            onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}
+            onMouseDown={(event) => { if (event.target === event.currentTarget) closeDialog(); }}
         >
             <div ref={dialogRef} className="cgc-dialog">
                 <header className="cgc-header">
                     <div className="cgc-title-block">
-                        <h2>{text('Connect repository', '连接代码库', '連接代碼庫')}</h2>
-                        <p>{text('Choose a repository. The connected account is used automatically.', '选择仓库即可连接，系统将自动使用已登录账号。', '選擇倉庫即可連接，系統將自動使用已登入帳號。')}</p>
+                        <h2 id="cloud-git-connect-title">{text('Connect repository', '连接代码库', '連接代碼庫')}</h2>
+                        <p>{isTask
+                            ? text('Choose a GitHub/GitLab repository to show in this task header.', '选择 GitHub/GitLab 仓库，绑定后会显示在任务顶部。', '選擇 GitHub/GitLab 倉庫，綁定後會顯示在任務頂部。')
+                            : text('Choose a repository. The connected account is used automatically.', '选择仓库即可连接，系统将自动使用已登录账号。', '選擇倉庫即可連接，系統將自動使用已登入帳號。')}</p>
                     </div>
-                    <button type="button" className="cgc-close" aria-label={text('Close', '关闭', '關閉')} onClick={onClose}>×</button>
+                    <button type="button" className="cgc-close" aria-label={text('Close', '关闭', '關閉')} disabled={operationBusy} onClick={closeDialog}>×</button>
                 </header>
 
                 <form
@@ -543,8 +670,8 @@ export function CloudGitConnectDialog({ lang, instanceId, onClose, onConnected }
                     <section className="cgc-section cgc-provider-section" aria-label={text('Git service', '代码平台', '程式碼平台')}>
                         <span className="cgc-label">{text('Service', '代码平台', '程式碼平台')}</span>
                         <div className="cgc-segmented" role="group" aria-label={text('Git service', '代码平台', '程式碼平台')}>
-                            <button type="button" aria-pressed={!isGitLab} disabled={busy} onClick={() => switchService('github')}>GitHub</button>
-                            <button type="button" aria-pressed={isGitLab} disabled={busy} onClick={() => switchService('gitlab')}>GitLab</button>
+                            <button type="button" aria-pressed={!isGitLab} disabled={operationBusy} onClick={() => switchService('github')}>GitHub</button>
+                            <button type="button" aria-pressed={isGitLab} disabled={operationBusy} onClick={() => switchService('gitlab')}>GitLab</button>
                         </div>
                     </section>
 
@@ -554,7 +681,9 @@ export function CloudGitConnectDialog({ lang, instanceId, onClose, onConnected }
                                 <span className="cgc-account-avatar cgc-account-avatar--loading" aria-hidden="true" />
                                 <span className="cgc-account-copy">
                                     <strong>{text('Checking account…', '正在读取账号…', '正在讀取帳號…')}</strong>
-                                    <span>{text('Using the connection from Settings', '正在使用设置中的连接', '正在使用設定中的連接')}</span>
+                                    <span>{isTask
+                                        ? text('Used to load the repository list', '用于读取可用仓库列表', '用於讀取可用倉庫列表')
+                                        : text('Using the connection from Settings', '正在使用设置中的连接', '正在使用設定中的連接')}</span>
                                 </span>
                             </>
                         ) : accountState === 'ready' ? (
@@ -562,7 +691,9 @@ export function CloudGitConnectDialog({ lang, instanceId, onClose, onConnected }
                                 <span className="cgc-account-avatar" aria-hidden="true">{(account?.login || provider).slice(0, 1).toUpperCase()}</span>
                                 <span className="cgc-account-copy">
                                     <strong>{account?.login ? `@${account.login}` : provider}</strong>
-                                    <span>{text('Connected in Settings · authorization will be reused', '已在设置中连接 · 将复用该账号授权', '已在設定中連接 · 將復用該帳號授權')}</span>
+                                    <span>{isTask
+                                    ? text('Connected in Settings · used to load repositories', '已在设置中连接 · 用于读取仓库列表', '已在設定中連接 · 用於讀取倉庫列表')
+                                    : text('Connected in Settings · authorization will be reused', '已在设置中连接 · 将复用该账号授权', '已在設定中連接 · 將復用該帳號授權')}</span>
                                 </span>
                                 <span className="cgc-account-badge">{text('Connected', '已连接', '已連接')}</span>
                             </>
@@ -590,10 +721,10 @@ export function CloudGitConnectDialog({ lang, instanceId, onClose, onConnected }
                             {reposBusy && repoMode === 'pick' ? <span className="cgc-inline-status">{text('Loading repositories…', '正在加载仓库…', '正在載入倉庫…')}</span> : null}
                             {!createCredsBusy && createCreds.length > 0 ? (
                                 <div className="cgc-mode-toggle" role="group" aria-label={text('Pick or create', '选择或新建', '選擇或新建')}>
-                                    <button type="button" aria-pressed={repoMode === 'pick'} disabled={busy} onClick={() => setRepoMode('pick')}>
+                                    <button type="button" aria-pressed={repoMode === 'pick'} disabled={operationBusy} onClick={() => setRepoMode('pick')}>
                                         {text('Pick existing', '选择仓库', '選擇倉庫')}
                                     </button>
-                                    <button type="button" aria-pressed={repoMode === 'create'} disabled={busy} onClick={() => setRepoMode('create')} data-testid="cloud-git-create-toggle">
+                                    <button type="button" aria-pressed={repoMode === 'create'} disabled={operationBusy} onClick={() => setRepoMode('create')} data-testid="cloud-git-create-toggle">
                                         {text('Create new', '新建仓库', '新建倉庫')}
                                     </button>
                                 </div>
@@ -610,7 +741,8 @@ export function CloudGitConnectDialog({ lang, instanceId, onClose, onConnected }
                                 lang={lang}
                                 service={git.service}
                                 submitLabel={text('Create and connect', '创建并连接', '建立並連接')}
-                                busy={busy}
+                                busy={operationBusy}
+                                onCreatingChange={handleCreatingChange}
                                 onCreated={(created) => void submitCreate(created)}
                                 testIdPrefix="cloud-git-create"
                             />
@@ -621,7 +753,7 @@ export function CloudGitConnectDialog({ lang, instanceId, onClose, onConnected }
                                     className="cgc-repo-input"
                                     aria-label={text('Repository', '仓库', '倉庫')}
                                     value={repoQuery}
-                                    disabled={busy}
+                                    disabled={operationBusy}
                                     placeholder={isGitLab ? 'group/project' : 'owner/repo'}
                                     autoComplete="off"
                                     spellCheck={false}
@@ -689,10 +821,15 @@ export function CloudGitConnectDialog({ lang, instanceId, onClose, onConnected }
                             </>
                         )}
                         {bound ? (
-                            <p className="cgc-bound-note" data-testid="cloud-git-bound-note">{text(
-                                `This instance is already bound to ${bound.repo}. Reconnecting the same repository refreshes its authorization.`,
-                                `该实例已绑定 ${bound.repo}；重新连接同一仓库将刷新授权。`,
-                                `該實例已綁定 ${bound.repo}；重新連接同一倉庫將刷新授權。`)}</p>
+                            <p className="cgc-bound-note" data-testid="cloud-git-bound-note">{isTask
+                                ? text(
+                                    `This task is linked to ${bound.repo}. You can replace it with another repository.`,
+                                    `该任务已关联 ${bound.repo}；可以更改为其他仓库。`,
+                                    `該任務已關聯 ${bound.repo}；可以更改為其他倉庫。`)
+                                : text(
+                                    `This instance is already bound to ${bound.repo}. Reconnecting the same repository refreshes its authorization.`,
+                                    `该实例已绑定 ${bound.repo}；重新连接同一仓库将刷新授权。`,
+                                    `該實例已綁定 ${bound.repo}；重新連接同一倉庫將刷新授權。`)}</p>
                         ) : null}
                     </section>
 
@@ -701,24 +838,30 @@ export function CloudGitConnectDialog({ lang, instanceId, onClose, onConnected }
                             <button type="button" className="cgc-advanced-toggle" aria-expanded={advancedOpen} onClick={() => setAdvancedOpen((open) => !open)}>
                                 {advancedOpen
                                     ? text('Hide manual connection options', '收起手动连接选项', '收起手動連接選項')
-                                    : text('Manual token or server settings', '手动令牌或服务器设置', '手動權杖或伺服器設定')}
+                                    : isTask
+                                        ? text('Server settings', '服务器设置', '伺服器設定')
+                                        : text('Manual token or server settings', '手动令牌或服务器设置', '手動權杖或伺服器設定')}
                             </button>
                             {advancedOpen ? (
                                 <div className="cgc-advanced-panel">
-                                    {manualField(text('Author name', '提交作者', '提交作者'), 'authorName')}
-                                    {manualField(text('Author email', '提交邮箱', '提交郵箱'), 'authorEmail')}
+                                    {!isTask ? manualField(text('Author name', '提交作者', '提交作者'), 'authorName') : null}
+                                    {!isTask ? manualField(text('Author email', '提交邮箱', '提交郵箱'), 'authorEmail') : null}
                                     {manualField(text('Origin', '服务地址', '服務位址'), 'origin', 'text', defaultOrigin(git.service))}
-                                    {manualField(text('Token', '访问令牌', '存取權杖'), 'token', 'password', accountReady ? text('Leave empty to use the connected account', '留空则使用已连接账号', '留空則使用已連接帳號') : '')}
-                                    <p>{text('Manual tokens are used only for this connection and are not shown again.', '手动令牌仅用于本次连接，不会再次显示。', '手動權杖僅用於本次連接，不會再次顯示。')}</p>
+                                    {!isTask ? manualField(text('Token', '访问令牌', '存取權杖'), 'token', 'password', accountReady ? text('Leave empty to use the connected account', '留空则使用已连接账号', '留空則使用已連接帳號') : '') : null}
+                                    <p>{isTask
+                                        ? text('Only the repository address is saved. This does not configure Git credentials in the working directory.', '这里只保存仓库地址，不会为工作目录配置 Git 凭据。', '這裡只儲存倉庫位址，不會為工作目錄設定 Git 憑證。')
+                                        : text('Manual tokens are used only for this connection and are not shown again.', '手动令牌仅用于本次连接，不会再次显示。', '手動權杖僅用於本次連接，不會再次顯示。')}</p>
                                 </div>
                             ) : null}
                         </section>
                     ) : null}
 
                     <footer className="cgc-footer">
-                        <span>{text('After connecting, the agent can commit and push with git_commit / git_push.', '连接后，agent 可使用 git_commit / git_push 提交和推送。', '連接後，agent 可使用 git_commit / git_push 提交和推送。')}</span>
+                        <span>{isTask
+                            ? text('The repository link appears in the task header. Credentials are not stored in task metadata.', '仓库链接会显示在任务顶部；凭据不会保存到任务元数据中。', '倉庫連結會顯示在任務頂部；憑據不會保存到任務中繼資料中。')
+                            : text('After connecting, the agent can commit and push with git_commit / git_push.', '连接后，agent 可使用 git_commit / git_push 提交和推送。', '連接後，agent 可使用 git_commit / git_push 提交和推送。')}</span>
                         <div className="cgc-actions">
-                            <button type="button" className="cgc-secondary" disabled={busy} onClick={onClose}>{text('Cancel', '取消', '取消')}</button>
+                            <button type="button" className="cgc-secondary" disabled={operationBusy} onClick={closeDialog}>{text('Cancel', '取消', '取消')}</button>
                             {repoMode === 'pick' ? (
                                 <button type="submit" className="cgc-primary" disabled={!canSubmit}>
                                     {busy ? text('Connecting…', '连接中…', '連接中…') : text('Connect', '连接', '連接')}

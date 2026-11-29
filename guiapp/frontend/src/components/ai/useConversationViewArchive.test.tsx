@@ -430,6 +430,50 @@ describe("useConversationViewArchive", () => {
         expect(view.body).not.toContain("[系统续接]");
     });
 
+    it("keeps a think scratchpad out of an archived assistant reply", () => {
+        const view = archiveMessageView({
+            id: "archived-think",
+            role: "assistant",
+            content: "<think>The user wants a C++ game.\n\n我先看工作区里已有的源文件，确认窗口和玩家该写在哪，然后再动手。</think>",
+            timestamp: 1,
+        });
+        expect(view.body).toBe("");
+        expect(view.reasoning).toContain("The user wants");
+        expect(view.reasoning).toContain("我先看工作区");
+        expect(view.reasoning).not.toContain("<think>");
+    });
+
+    it("does not paint a reasoning-lane plan as an archived coding answer", () => {
+        const view = archiveMessageView({
+            id: "archived-coding",
+            role: "assistant",
+            content: "",
+            reasoning: [
+                'The user wants a C++ "偷金子游戏" (steal gold game). I need to start with T1 and set up the window, the player, and the coins before touching files.',
+                "",
+                "我先看工作区里已有的源文件，确认窗口和玩家该写在哪，然后再动手。",
+            ].join("\n"),
+            codingTimeline: [{ kind: "thinking", content: "plan" }],
+            timestamp: 1,
+        } as ChatMessage);
+        expect(view.body).toBe("");
+        expect(view.reasoning).toContain("我先看工作区");
+        expect(view.reasoning).toContain("The user wants a C++");
+    });
+
+    it("keeps a short coding thought out of the archived answer", () => {
+        const view = archiveMessageView({
+            id: "archived-short-thought",
+            role: "assistant",
+            content: "",
+            reasoning: "Let me check the workspace contents first.",
+            codingTimeline: [{ kind: "thinking", content: "plan" }],
+            timestamp: 1,
+        } as ChatMessage);
+        expect(view.body).toBe("");
+        expect(view.reasoning).toBe("Let me check the workspace contents first.");
+    });
+
     it("loads earlier rows for the locator without opening the viewer", async () => {
         vi.mocked(ConversationViewArchiveCount).mockResolvedValue(1);
         vi.mocked(LoadAIAssistantUIArchive).mockResolvedValue([

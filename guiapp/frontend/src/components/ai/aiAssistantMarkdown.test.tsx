@@ -2405,6 +2405,58 @@ describe("renderMessage assistant display guard", () => {
         expect(screen.getByText("Inspect the timeline renderer")).toBeTruthy();
     });
 
+    it("does not paint a cloud think block as the assistant answer", () => {
+        const scratchpad = [
+            '<think>The user wants a C++ "偷金子游戏" (steal gold game). I need to start with T1.',
+            "",
+            "Let me check the workspace.</think>",
+            "<think>Let me check the workspace contents first.</think>",
+        ].join("\n");
+        const toolsOnly = [{ id: "tool", sequence: 1, kind: "progress" as const, content: "ls -la", timestamp: 1 }];
+        const { container, unmount } = render(<div>{renderMessage({
+            id: "cloud-think-only",
+            role: "assistant",
+            content: scratchpad,
+            codingTimeline: toolsOnly,
+            timestamp: 1,
+        }, vi.fn(), lightTheme, true, "", "zh", true, undefined, undefined, true)}</div>);
+        const thought = container.textContent || "";
+        expect(thought).not.toContain("<think>");
+        expect(thought).toContain("偷金子游戏");
+        expect(thought).toContain("Let me check the workspace contents first.");
+        expect(screen.getByTestId("assistant-reasoning-label").textContent).toContain("思考过程");
+        expect(screen.getByTestId("assistant-reasoning-body").textContent).toContain("偷金子游戏");
+        unmount();
+
+        expect(assistantMessageHasVisibleBody({
+            id: "cloud-think-owned",
+            role: "assistant",
+            content: "",
+            reasoning: "The user wants a C++ game.",
+            codingTimeline: [{ id: "thought", sequence: 1, kind: "thinking", content: "The user wants a C++ game.", timestamp: 1 }],
+            timestamp: 1,
+        })).toBe(false);
+        expect(renderMessage({
+            id: "cloud-think-owned-bubble",
+            role: "assistant",
+            content: scratchpad,
+            codingTimeline: [{ id: "thought", sequence: 1, kind: "thinking", content: "The user wants a C++ game.", timestamp: 1 }],
+            timestamp: 3,
+        }, vi.fn(), lightTheme, false, "", "zh", false)).toBeNull();
+
+        const answered = render(<div>{renderMessage({
+            id: "cloud-think-then-answer",
+            role: "assistant",
+            content: "<think>The user wants a plan.</think>\n已完成。",
+            codingTimeline: toolsOnly,
+            timestamp: 2,
+        }, vi.fn(), lightTheme, false, "", "zh", false)}</div>);
+        expect(screen.getByText("已完成。")).toBeTruthy();
+        expect(answered.container.textContent || "").not.toContain("<think>");
+        expect(answered.container.textContent || "").toContain("The user wants a plan.");
+        expect(screen.getByTestId("assistant-reasoning-body").textContent).toContain("The user wants a plan.");
+    });
+
     it("strips leaked reasoning-lane sentinels from thinking timeline text", () => {
         const item = {
             id: "thought-tofu",

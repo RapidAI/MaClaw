@@ -776,9 +776,10 @@ func parseDesktopBotUnderstanding(raw string) (*DesktopBotUnderstanding, error) 
 	if parsed, ok := lastDesktopBotUnderstanding(raw); ok {
 		return parsed, nil
 	}
-	// An unclosed quote inside a think block hides a later object from the
-	// brace scan. The block is not the answer when the object sits after it.
-	// stripThinkTags leaves this block in place, so drop it locally.
+	// An unclosed quote inside a closed think block hides a later object from
+	// the brace scan. Drop that block and parse again. A missing literal
+	// close keeps the tail: the object may sit inside it, and stripThinkTags
+	// would treat that unclosed tail as reasoning.
 	stripped := desktopBotWithoutThink(raw)
 	if stripped != strings.TrimSpace(raw) {
 		if parsed, ok := lastDesktopBotUnderstanding(stripped); ok {

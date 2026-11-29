@@ -187,7 +187,7 @@ import { BOT_SYNCED_EVENT, noteDesktopBotCleared } from './desktopBotSync';
 import { DesktopBotComposer } from './DesktopBotComposer';
 import { BotEditDialog } from './BotEditDialog';
 import { BotAvatar } from './BotAvatar';
-import { appearancesForUser, botNameTaken, captureBotLookRevisions, defaultAppearance, hubAppearance, hydrateBotLooks, looksToMigrate, markLookMigrated, mergeLooks, nextAppearance, saveBotAppearance, storeHubLooks, type BotAppearance } from './botAppearance';
+import { appearancesForUser, botNameTaken, captureBotLookRevisions, defaultAppearance, hubAppearance, hydrateBotLooks, looksToMigrate, markLookMigrated, mergeLooks, nextAppearance, nextBotTitle, saveBotAppearance, storeHubLooks, type BotAppearance } from './botAppearance';
 import { BotLLMSettingsDialog, type BotLLMProviderOption, type BotLLMRolesSetting, type BotLLMRoleSetting, type BotLLMSettingsSubmit } from './BotLLMSettingsDialog';
 import { BotComputerSettingsDialog, type DesktopComputerAction, type DesktopComputerState } from './BotComputerSettingsDialog';
 import { BotDesktopNodesDialog } from './BotDesktopNodesDialog';
@@ -8858,7 +8858,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                 <BotEditDialog
                     key="create"
                     testId="bot-create-dialog"
-                    initialTitle={`Bot ${bots.length + 1}`}
+                    initialTitle={nextBotTitle(bots)}
                     initialDescription=""
                     initialAppearance={nextAppearance(bots.map(lookOf))}
                     isNameTaken={name => botNameTaken(name, bots)}

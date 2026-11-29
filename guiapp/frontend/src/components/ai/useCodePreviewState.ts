@@ -19,6 +19,8 @@ export interface CodeFile {
     forceOpen?: boolean;
     autoOpenPreview?: boolean;
     previewTruncated?: boolean;
+    /** Read-only Repo Wiki document rendered with navigable relative links. */
+    repoWiki?: boolean;
     /** Cloud workspace LaTeX source: edit and compile without a cache path. */
     latexWorkbench?: boolean;
     /** Set when the source could not be read. The editor stays locked. */

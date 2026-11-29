@@ -4,9 +4,11 @@
 | --- | --- |
 | 作者 | 待填 |
 | 日期 | 2026-10-09 |
-| 状态 | Draft |
+| 状态 | Implemented（Wails 3 同进程多窗口；下文旧进程方案为历史设计） |
 | 范围 | MaClaw / TigerClaw / MetaStaff 桌面端 v1 |
 | 相关模块 | `guiapp`、`build/windows/installer/multiarch.nsi`、`build/darwin/Info.plist`、`build_maclinux.sh` |
+
+> **实现更新（2026-11-29）**：伴读已从独立进程迁移为 MaClaw GUI 进程内的单例 Wails 3 次级窗口，与主窗口共享 App、后端和 WebView2 配置目录。外部 `open-file` 启动只通过主单实例通道转发参数；冷启动时主窗口保持隐藏并延迟初始化，用户打开主窗口后再提升为完整主应用。旧的伴读 lock 仅保留用于升级清理。本文第 5.1–5.3 及后文中“独立进程 / 第二 lock / 关闭伴读即退出”等描述属于旧方案，当前行为以 `AGENTS.md` 的 “File-companion window” 和 `guiapp/file_companion_window_wails3.go` 为准。
 
 ## 1. 概述
 

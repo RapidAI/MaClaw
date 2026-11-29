@@ -339,7 +339,7 @@ func shouldCopyTaskConfigTag(tag string) bool {
 		taskCodingDevTag, taskRemoteCodingDevTag:
 		return true
 	}
-	if isRemoteCodingMetaTag(tag) {
+	if isRemoteCodingMetaTag(tag) || taskGitTag(tag) {
 		return true
 	}
 	if strings.HasPrefix(tag, recentTaskWorkingDirTagPrefix) {

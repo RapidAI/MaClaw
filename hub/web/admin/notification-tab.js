@@ -39,6 +39,10 @@
       notifDeleteSuccess: 'Notification deleted.',
       notifDeleteFailed: 'Delete failed: {error}',
       notifCreateTitle: 'Create Notification',
+      notifSectionContent: 'Notification content',
+      notifSectionLanguage: 'Language variants',
+      notifSectionDelivery: 'Delivery settings',
+      notifSectionDisplay: 'Display & push',
       notifFormTitle: 'Title',
       notifFormTitlePlaceholder: 'Notification title (max 100 chars)',
       notifFormContent: 'Content (Markdown)',
@@ -59,6 +63,31 @@
       notifFormPinnedForever: 'Permanent pin (always leftmost)',
       notifFormLink: 'Link (optional)',
       notifFormLinkPlaceholder: 'https://... opened by the banner button',
+      notifFormGuiNav: 'Feature',
+      notifFormGuiNavCustom: 'Custom link',
+      notifNavGroupFeatures: 'Features',
+      notifNavGroupExtensions: 'Extensions',
+      notifNavGroupLibrary: 'Library',
+      notifNavGroupConnect: 'Connect',
+      notifNavWorkbench: 'Workbench',
+      notifNavTasks: 'Tasks',
+      notifNavApps: 'Mini apps',
+      notifNavExperts: 'AI Experts',
+      notifNavWorkflows: 'Workflows',
+      notifNavTools: 'Tools',
+      notifNavEmployees: 'Digital employees',
+      notifNavSkills: 'Skills',
+      notifNavMcp: 'Connectors',
+      notifNavFiles: 'Cloud drive',
+      notifNavKnowledge: 'Knowledge base',
+      notifNavLatex: 'LaTeX templates',
+      notifNavIm: 'IM',
+      notifNavEmail: 'Email',
+      notifNavGithub: 'GitHub',
+      notifNavHardware: 'Hardware',
+      notifNavSettings: 'Settings',
+      notifNavBots: 'Bot',
+      notifNavAbout: 'About',
       notifFormButtonText: 'Button label',
       notifFormButtonTextPlaceholder: 'View details',
       notifFormSourceLang: 'Written in',
@@ -93,7 +122,8 @@
       notifErrTitleTooLong: 'Title exceeds 100 characters',
       notifErrContentRequired: 'Content is required',
       notifErrContentTooLong: 'Content exceeds 2000 characters',
-      notifErrLink: 'Link must start with http:// or https://',
+      notifErrAudienceIds: 'Enter at least one target ID',
+      notifErrLink: 'Link must be an http(s) URL or a MaClaw feature from the list',
       notifErrPublishAt: 'Choose a publish time',
       notifErrPublishFuture: 'Publish time must be in the future',
       notifErrExpireAt: 'Expire time is not a valid date',
@@ -134,6 +164,10 @@
       notifDeleteSuccess: '\u901a\u77e5\u5df2\u5220\u9664\u3002',
       notifDeleteFailed: '\u5220\u9664\u5931\u8d25\uff1a{error}',
       notifCreateTitle: '\u521b\u5efa\u901a\u77e5',
+      notifSectionContent: '\u901a\u77e5\u5185\u5bb9',
+      notifSectionLanguage: '\u591a\u8bed\u8a00\u7248\u672c',
+      notifSectionDelivery: '\u6295\u653e\u8bbe\u7f6e',
+      notifSectionDisplay: '\u5c55\u793a\u4e0e\u63a8\u9001',
       notifFormTitle: '\u6807\u9898',
       notifFormTitlePlaceholder: '\u901a\u77e5\u6807\u9898\uff08\u6700\u591a100\u5b57\u7b26\uff09',
       notifFormContent: '\u5185\u5bb9\uff08Markdown\uff09',
@@ -154,6 +188,31 @@
       notifFormPinnedForever: '\u6c38\u4e45\u7f6e\u9876\uff08\u59cb\u7ec8\u5728\u6700\u5de6\uff09',
       notifFormLink: '\u94fe\u63a5\uff08\u53ef\u9009\uff09',
       notifFormLinkPlaceholder: 'https://... \u7531\u6a2a\u5e45\u6309\u94ae\u6253\u5f00',
+      notifFormGuiNav: '\u529f\u80fd',
+      notifFormGuiNavCustom: '\u81ea\u5b9a\u4e49\u94fe\u63a5',
+      notifNavGroupFeatures: '\u4e13\u4e1a\u529f\u80fd',
+      notifNavGroupExtensions: '\u6269\u5c55',
+      notifNavGroupLibrary: '\u8d44\u6599\u5e93',
+      notifNavGroupConnect: '\u8fde\u63a5',
+      notifNavWorkbench: '\u5de5\u4f5c\u53f0',
+      notifNavTasks: '\u4efb\u52a1',
+      notifNavApps: '\u5c0f\u7a0b\u5e8f',
+      notifNavExperts: 'AI \u4e13\u5bb6',
+      notifNavWorkflows: '\u5de5\u4f5c\u6d41',
+      notifNavTools: '\u5de5\u5177',
+      notifNavEmployees: '\u6570\u5b57\u5458\u5de5',
+      notifNavSkills: '\u6280\u80fd',
+      notifNavMcp: '\u8fde\u63a5\u5668',
+      notifNavFiles: '\u4e91\u76d8',
+      notifNavKnowledge: '\u77e5\u8bc6\u5e93',
+      notifNavLatex: 'Latex\u6a21\u677f',
+      notifNavIm: 'IM',
+      notifNavEmail: '\u90ae\u7bb1',
+      notifNavGithub: 'GitHub',
+      notifNavHardware: '\u786c\u4ef6',
+      notifNavSettings: '\u8bbe\u7f6e',
+      notifNavBots: 'Bot',
+      notifNavAbout: '\u5173\u4e8e',
       notifFormButtonText: '\u6309\u94ae\u6587\u5b57',
       notifFormButtonTextPlaceholder: '\u67e5\u770b\u8be6\u60c5',
       notifFormSourceLang: '\u539f\u6587\u8bed\u8a00',
@@ -188,7 +247,8 @@
       notifErrTitleTooLong: '\u6807\u9898\u4e0d\u80fd\u8d85\u8fc7 100 \u4e2a\u5b57\u7b26',
       notifErrContentRequired: '\u8bf7\u586b\u5199\u5185\u5bb9',
       notifErrContentTooLong: '\u5185\u5bb9\u4e0d\u80fd\u8d85\u8fc7 2000 \u4e2a\u5b57\u7b26',
-      notifErrLink: '\u94fe\u63a5\u5fc5\u987b\u4ee5 http:// \u6216 https:// \u5f00\u5934',
+      notifErrAudienceIds: '\u8bf7\u81f3\u5c11\u586b\u5199\u4e00\u4e2a\u76ee\u6807 ID',
+      notifErrLink: '\u94fe\u63a5\u987b\u662f http(s) \u7f51\u5740\uff0c\u6216\u4ece\u529f\u80fd\u5217\u8868\u9009\u62e9',
       notifErrPublishAt: '\u8bf7\u9009\u62e9\u53d1\u5e03\u65f6\u95f4',
       notifErrPublishFuture: '\u53d1\u5e03\u65f6\u95f4\u987b\u665a\u4e8e\u73b0\u5728',
       notifErrExpireAt: '\u8fc7\u671f\u65f6\u95f4\u4e0d\u662f\u6709\u6548\u65e5\u671f',
@@ -205,8 +265,13 @@
     statusFilter: '',
     categoryFilter: '',
     currentView: 'list', // 'list' | 'create' | 'detail'
+    paintLang: '',
+    listEpoch: 0,
+    detailEpoch: 0,
+    createEpoch: 0,
     submitting: false
   };
+  const notifMutations = new Set();
   let notifDetailData = null;
 
   // --- Helpers ---
@@ -274,11 +339,11 @@
   }
 
   function deliveryRateText(stats) {
-    if (!stats || !stats.total_pushed) return '-';
-    const rate = stats.total_pushed > 0
-      ? Math.round((stats.read_count / stats.total_pushed) * 100)
+    if (!stats || !stats.total_push) return '-';
+    const rate = stats.total_push > 0
+      ? Math.round((stats.read_count / stats.total_push) * 100)
       : 0;
-    return rate + '% (' + stats.read_count + '/' + stats.total_pushed + ')';
+    return rate + '% (' + stats.read_count + '/' + stats.total_push + ')';
   }
 
   function notificationItemsFromResponse(data) {
@@ -314,15 +379,16 @@
   function renderListView() {
     const panel = getPanel();
     if (!panel) return;
-    const html = '<div class="head"><div><h3>' + escapeHtml(tr('notifTabTitle')) + '</h3>'
-      + '<div class="desc">' + escapeHtml(tr('notifTabSubtitle')) + '</div></div>'
-      + '<button class="btn-primary" type="button" onclick="notifShowCreate()">' + escapeHtml(tr('notifCreateNew')) + '</button></div>'
-      + '<div class="notif-filters" style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap">'
-      + buildStatusFilter()
-      + buildCategoryFilter()
-      + '</div>'
-      + '<div id="notifList" role="status" aria-live="polite">'
-      + '<div class="hint">' + escapeHtml(tr('notifEmpty')) + '</div></div>';
+    notifState.paintLang = typeof currentLang === 'string' ? currentLang : 'en';
+    notifState.detailEpoch += 1;
+    notifState.createEpoch += 1;
+    const html = '<div class="notif-page-head"><div><h3>' + escapeHtml(tr('notifTabTitle')) + '</h3>'
+      + '<div class="desc">' + escapeHtml(tr('notifTabSubtitle')) + '</div></div></div>'
+      + '<div class="notif-toolbar">'
+      + '<div class="notif-filters">' + buildStatusFilter() + buildCategoryFilter() + '</div>'
+      + '<button class="btn-primary notif-create-button" type="button" onclick="notifShowCreate()">' + escapeHtml(tr('notifCreateNew')) + '</button></div>'
+      + '<div id="notifList" class="notif-list" role="region" aria-live="polite" aria-atomic="false" aria-label="' + escapeHtml(tr('notifTabTitle')) + '">'
+      + '<div class="notif-empty">' + escapeHtml(tr('notifEmpty')) + '</div></div>';
     panel.innerHTML = html;
     loadNotifications();
   }
@@ -335,7 +401,7 @@
       { value: 'revoked', label: tr('notifFilterRevoked') },
       { value: 'draft', label: tr('notifFilterDraft') }
     ];
-    let html = '<select id="notifStatusFilter" onchange="notifApplyFilters()" style="width:auto;min-width:120px">';
+    let html = '<select id="notifStatusFilter" class="notif-filter-select" aria-label="' + escapeHtml(tr('notifStatus')) + '" onchange="notifApplyFilters()">';
     options.forEach(function(opt) {
       const sel = opt.value === notifState.statusFilter ? ' selected' : '';
       html += '<option value="' + opt.value + '"' + sel + '>' + escapeHtml(opt.label) + '</option>';
@@ -353,7 +419,7 @@
       { value: 'maintenance', label: tr('notifCategoryMaintenance') },
       { value: 'custom', label: tr('notifCategoryCustom') }
     ];
-    let html = '<select id="notifCategoryFilter" onchange="notifApplyFilters()" style="width:auto;min-width:140px">';
+    let html = '<select id="notifCategoryFilter" class="notif-filter-select" aria-label="' + escapeHtml(tr('notifCategory')) + '" onchange="notifApplyFilters()">';
     options.forEach(function(opt) {
       const sel = opt.value === notifState.categoryFilter ? ' selected' : '';
       html += '<option value="' + opt.value + '"' + sel + '>' + escapeHtml(opt.label) + '</option>';
@@ -362,22 +428,34 @@
     return html;
   }
 
+  let notifListRefresh = Promise.resolve();
+
   async function loadNotifications() {
-    try {
-      const params = new URLSearchParams();
-      if (notifState.statusFilter) params.set('status', notifState.statusFilter);
-      if (notifState.categoryFilter) params.set('category', notifState.categoryFilter);
-      const qs = params.toString();
-      const url = '/api/v1/admin/notifications' + (qs ? '?' + qs : '');
-      const data = await api(url);
-      notifState.items = notificationItemsFromResponse(data);
-      notifState.total = Number(data && data.total || notifState.items.length);
-      renderNotificationList();
-    } catch (err) {
-      const msg = tr('notifLoadFailed', { error: err.message });
-      showToast(msg, 'error');
-      const root = document.getElementById('notifList');
-      if (root) root.innerHTML = '<div class="hint" style="color:var(--danger)">' + escapeHtml(msg) + '</div>';
+    const epoch = ++notifState.listEpoch;
+    const request = (async function() {
+      try {
+        const params = new URLSearchParams();
+        if (notifState.statusFilter) params.set('status', notifState.statusFilter);
+        if (notifState.categoryFilter) params.set('category', notifState.categoryFilter);
+        const qs = params.toString();
+        const url = '/api/v1/admin/notifications' + (qs ? '?' + qs : '');
+        const data = await api(url);
+        if (epoch !== notifState.listEpoch || notifState.currentView !== 'list') return;
+        notifState.items = notificationItemsFromResponse(data);
+        notifState.total = Number(data && data.total || notifState.items.length);
+        renderNotificationList();
+      } catch (err) {
+        if (epoch !== notifState.listEpoch || notifState.currentView !== 'list') return;
+        const msg = tr('notifLoadFailed', { error: err.message });
+        showToast(msg, 'error');
+        const root = document.getElementById('notifList');
+        if (root) root.innerHTML = '<div class="hint" style="color:var(--danger)">' + escapeHtml(msg) + '</div>';
+      }
+    })();
+    notifListRefresh = request;
+    await request;
+    if (epoch !== notifState.listEpoch && notifState.currentView === 'list') {
+      await notifListRefresh;
     }
   }
 
@@ -385,7 +463,7 @@
     const root = document.getElementById('notifList');
     if (!root) return;
     if (!notifState.items.length) {
-      root.innerHTML = '<div class="hint">' + escapeHtml(tr('notifEmpty')) + '</div>';
+      root.innerHTML = '<div class="notif-empty">' + escapeHtml(tr('notifEmpty')) + '</div>';
       return;
     }
     const cards = notifState.items.map(function(item) {
@@ -395,31 +473,30 @@
       const canDelete = canDeleteNotification(item);
       const idArg = notifJsArg(item.id);
       const revokeBtn = canRevoke
-        ? '<button class="btn-danger" style="height:30px;padding:0 10px;font-size:11px" onclick="notifRevokeItem(' + idArg + ')">' + escapeHtml(tr('notifRevoke')) + '</button>'
+        ? '<button class="notif-action danger" type="button" onclick="notifRevokeItem(' + idArg + ')">' + escapeHtml(tr('notifRevoke')) + '</button>'
         : '';
       const deleteBtn = canDelete
-        ? '<button class="btn-danger" style="height:30px;padding:0 10px;font-size:11px" onclick="notifDeleteItem(' + idArg + ')">' + escapeHtml(tr('notifDelete')) + '</button>'
+        ? '<button class="notif-action danger" type="button" onclick="notifDeleteItem(' + idArg + ')">' + escapeHtml(tr('notifDelete')) + '</button>'
         : '';
-      return '<div class="item" style="padding:12px 14px">'
-        + '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px">'
-        + '<div style="min-width:0;flex:1">'
-        + '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px">'
+      return '<article class="notif-row" data-status="' + escapeHtml(item.status) + '">'
+        + '<div class="notif-row-main">'
+        + '<div class="notif-row-badges">'
         + '<span class="badge ' + statusBadgeClass(item.status) + '">' + escapeHtml(statusLabel(item.status)) + '</span>'
         + '<span class="badge info">' + escapeHtml(categoryLabel(item.category)) + '</span>'
         + (item.pinned ? '<span class="badge warn">' + escapeHtml(tr('notifBadgePinned')) + '</span>' : '')
         + (item.priority === 'urgent' ? '<span class="badge danger">' + escapeHtml(tr('notifBadgeUrgent')) + '</span>' : '')
         + (item.priority === 'important' ? '<span class="badge warn">' + escapeHtml(tr('notifBadgeImportant')) + '</span>' : '')
         + '</div>'
-        + '<div class="item-title" style="font-size:14px;margin-bottom:3px">' + escapeHtml(item.title || '-') + '</div>'
-        + '<div class="item-meta">' + escapeHtml(tr('notifCreatedAt')) + ': ' + escapeHtml(formatTime(item.created_at))
-        + (item.publish_at ? ' | ' + escapeHtml(tr('notifFormPublishAt')) + ': ' + escapeHtml(formatTime(item.publish_at)) : '')
-        + ' &nbsp;|&nbsp; ' + escapeHtml(tr('notifDeliveryRate')) + ': ' + escapeHtml(rate) + '</div>'
-        + '</div>'
-        + '<div style="display:flex;gap:6px;flex-shrink:0">'
-        + '<button class="btn-ghost" style="height:30px;padding:0 10px;font-size:11px" onclick="notifShowDetail(' + idArg + ')">' + escapeHtml(tr('notifView')) + '</button>'
-        + revokeBtn
-        + deleteBtn
-        + '</div></div></div>';
+        + '<h4 class="notif-row-title">' + escapeHtml(item.title || '-') + '</h4>'
+        + '<div class="notif-row-meta">'
+        + '<span>' + escapeHtml(tr('notifCreatedAt')) + ': ' + escapeHtml(formatTime(item.created_at)) + '</span>'
+        + (item.publish_at ? '<span>' + escapeHtml(tr('notifFormPublishAt')) + ': ' + escapeHtml(formatTime(item.publish_at)) + '</span>' : '')
+        + '<span>' + escapeHtml(tr('notifDeliveryRate')) + ': ' + escapeHtml(rate) + '</span>'
+        + '</div></div>'
+        + '<div class="notif-row-actions">'
+        + '<button class="notif-action" type="button" onclick="notifShowDetail(' + idArg + ')">' + escapeHtml(tr('notifView')) + '</button>'
+        + revokeBtn + deleteBtn
+        + '</div></article>';
     }).join('');
     root.innerHTML = cards;
   }
@@ -473,7 +550,7 @@
 
   function notifTargetLangChecks() {
     return notifLangChoices.map(function(opt) {
-      return '<label style="display:flex;align-items:center;gap:5px;cursor:pointer;margin-bottom:0;text-transform:none;font-weight:normal;font-size:13px"><input type="checkbox" class="notif-target-lang" value="' + opt[0] + '" checked> ' + escapeHtml(tr(opt[1])) + '</label>';
+      return '<label class="notif-language-option"><input type="checkbox" class="notif-target-lang" value="' + opt[0] + '" checked> <span>' + escapeHtml(tr(opt[1])) + '</span></label>';
     }).join('');
   }
 
@@ -514,10 +591,142 @@
       pinned: on('notifInputPinned'),
       pinnedForever: on('notifInputPinnedForever'),
       link: val('notifInputLinkUrl'),
+      customLink: notifRememberedCustomLink(document.getElementById('notifInputLinkUrl')),
       button: val('notifInputButtonText'),
       langs: langs
     };
   }
+
+  // Ids match corelib/guinav. Picking one stores maclaw://nav/<id>.
+  var GUI_NAV_FEATURES = [
+    { id: 'workbench', key: 'notifNavWorkbench' },
+    { id: 'tasks', key: 'notifNavTasks' },
+    { id: 'apps', key: 'notifNavApps' },
+    { id: 'experts', key: 'notifNavExperts', group: 'notifNavGroupFeatures' },
+    { id: 'workflows', key: 'notifNavWorkflows', group: 'notifNavGroupFeatures' },
+    { id: 'tools', key: 'notifNavTools', group: 'notifNavGroupFeatures' },
+    { id: 'employees', key: 'notifNavEmployees' },
+    { id: 'skills', key: 'notifNavSkills', group: 'notifNavGroupExtensions' },
+    { id: 'mcp', key: 'notifNavMcp', group: 'notifNavGroupExtensions' },
+    { id: 'files', key: 'notifNavFiles', group: 'notifNavGroupLibrary' },
+    { id: 'knowledge', key: 'notifNavKnowledge', group: 'notifNavGroupLibrary' },
+    { id: 'latex-templates', key: 'notifNavLatex', group: 'notifNavGroupLibrary' },
+    { id: 'im', key: 'notifNavIm', group: 'notifNavGroupConnect' },
+    { id: 'email', key: 'notifNavEmail', group: 'notifNavGroupConnect' },
+    { id: 'github', key: 'notifNavGithub', group: 'notifNavGroupConnect' },
+    { id: 'hardware', key: 'notifNavHardware', group: 'notifNavGroupConnect' },
+    { id: 'settings', key: 'notifNavSettings' },
+    { id: 'bots', key: 'notifNavBots' },
+    { id: 'about', key: 'notifNavAbout' }
+  ];
+
+  function notifGuiNavURL(id) {
+    return id ? 'maclaw://nav/' + id : '';
+  }
+
+  function notifGuiNavID(url) {
+    var raw = String(url || '').trim().toLowerCase();
+    var prefix = 'maclaw://nav/';
+    if (raw.indexOf(prefix) !== 0) return '';
+    var id = raw.slice(prefix.length).replace(/\/+$/, '');
+    if (!id || id.indexOf('/') >= 0 || id.indexOf('?') >= 0 || id.indexOf('#') >= 0) return '';
+    for (var i = 0; i < GUI_NAV_FEATURES.length; i++) {
+      if (GUI_NAV_FEATURES[i].id === id) return id;
+    }
+    return '';
+  }
+
+  function notifGuiNavLabel(id) {
+    for (var i = 0; i < GUI_NAV_FEATURES.length; i++) {
+      if (GUI_NAV_FEATURES[i].id === id) return tr(GUI_NAV_FEATURES[i].key);
+    }
+    return id;
+  }
+
+  function notifGuiNavOptions() {
+    var html = '<option value="">' + escapeHtml(tr('notifFormGuiNavCustom')) + '</option>';
+    var open = '';
+    GUI_NAV_FEATURES.forEach(function(item) {
+      var group = item.group || '';
+      if (group !== open) {
+        if (open) html += '</optgroup>';
+        if (group) html += '<optgroup label="' + escapeHtml(tr(group)) + '">';
+        open = group;
+      }
+      html += '<option value="' + item.id + '">' + escapeHtml(tr(item.key)) + '</option>';
+    });
+    if (open) html += '</optgroup>';
+    return html;
+  }
+
+  function notifHttpURL(url) {
+    if (!/^https?:\/\//i.test(url) || /[\s\\\u0000-\u001f]/.test(url)) return false;
+    try {
+      var parsed = new URL(url);
+      return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && !!parsed.hostname;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function notifLinkValueHTML(url) {
+    var id = notifGuiNavID(url);
+    if (id) return escapeHtml(notifGuiNavLabel(id));
+    if (!notifHttpURL(url)) return escapeHtml(url);
+    return '<a href="' + escapeHtml(url) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(url) + '</a>';
+  }
+
+  function notifLinkAllowed(url) {
+    return notifHttpURL(url) || !!notifGuiNavID(url);
+  }
+
+  // The custom https URL lives on the input while a feature is selected.
+  // Language changes rebuild the form, so the draft has to carry it too.
+  function notifRememberedCustomLink(input) {
+    if (!input) return '';
+    var visible = String(input.value || '');
+    if (!notifGuiNavID(visible)) return visible;
+    var saved = input.dataset && input.dataset.customLink ? String(input.dataset.customLink) : '';
+    return notifGuiNavID(saved) ? '' : saved;
+  }
+
+  // Link and button belong to the pin card. A hidden leftover must not be
+  // validated or stored after the pin box is closed.
+  function notifBannerFields(pinned, linkUrl, buttonText) {
+    if (!pinned) return { link_url: '', button_text: '' };
+    return { link_url: linkUrl || '', button_text: buttonText || '' };
+  }
+
+  global.notifGuiNavChanged = function() {
+    var sel = document.getElementById('notifInputGuiNav');
+    var input = document.getElementById('notifInputLinkUrl');
+    if (!sel || !input) return;
+    var id = sel.value;
+    if (id) {
+      if (!notifGuiNavID(input.value)) input.dataset.customLink = input.value;
+      input.value = notifGuiNavURL(id);
+      input.readOnly = true;
+      return;
+    }
+    input.readOnly = false;
+    if (notifGuiNavID(input.value)) {
+      var saved = input.dataset.customLink || '';
+      input.value = notifGuiNavID(saved) ? '' : saved;
+    }
+  };
+
+  global.notifGuiNavSyncFromLink = function() {
+    var sel = document.getElementById('notifInputGuiNav');
+    var input = document.getElementById('notifInputLinkUrl');
+    if (!sel || !input) return;
+    var id = notifGuiNavID(input.value);
+    if (sel.value !== id) sel.value = id;
+    var lock = !!id;
+    if (input.readOnly !== lock) input.readOnly = lock;
+    if (!id) return;
+    var canonical = notifGuiNavURL(id);
+    if (input.value !== canonical) input.value = canonical;
+  };
 
   function applyNotifCreateDraft(draft) {
     if (!draft) return;
@@ -560,6 +769,9 @@
     global.notifPublishModeChanged();
     global.notifSyncButtonPlaceholder();
     global.notifUpdatePreview();
+    global.notifGuiNavSyncFromLink();
+    var linkEl = document.getElementById('notifInputLinkUrl');
+    if (linkEl) linkEl.dataset.customLink = draft.customLink || '';
   }
 
   function notifSelectedTargetLangs() {
@@ -574,94 +786,84 @@
   function renderCreateView(draft) {
     const panel = getPanel();
     if (!panel) return;
-    const html = '<div class="head"><div><h3>' + escapeHtml(tr('notifCreateTitle')) + '</h3></div>'
-      + '<button class="btn-ghost" type="button" onclick="notifShowList()">' + escapeHtml(tr('notifDetailBack')) + '</button></div>'
-      + '<div style="display:grid;gap:12px;max-width:720px">'
-      // Title
-      + '<div><label for="notifInputTitle">' + escapeHtml(tr('notifFormTitle')) + '</label>'
+    notifState.paintLang = typeof currentLang === 'string' ? currentLang : 'en';
+    notifState.listEpoch += 1;
+    notifState.detailEpoch += 1;
+    const html = '<div class="notif-editor">'
+      + '<div class="notif-editor-header"><div><span class="notif-eyebrow">' + escapeHtml(tr('notifTabTitle')) + '</span>'
+      + '<h3>' + escapeHtml(tr('notifCreateTitle')) + '</h3></div>'
+      + '<button class="notif-back-button" type="button" onclick="notifShowList()">' + escapeHtml(tr('notifDetailBack')) + '</button></div>'
+      + '<div class="notif-editor-layout">'
+      + '<div class="notif-editor-primary">'
+      + '<section class="notif-section"><div class="notif-section-heading"><span class="notif-section-number">01</span><h4>' + escapeHtml(tr('notifSectionContent')) + '</h4></div>'
+      + '<div class="notif-field"><label for="notifInputTitle">' + escapeHtml(tr('notifFormTitle')) + '</label>'
       + '<input id="notifInputTitle" maxlength="100" placeholder="' + escapeHtml(tr('notifFormTitlePlaceholder')) + '"></div>'
-      // Content with preview
-      + '<div><label for="notifInputContent">' + escapeHtml(tr('notifFormContent')) + '</label>'
-      + '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">'
-      + '<div><textarea id="notifInputContent" maxlength="2000" rows="8" placeholder="' + escapeHtml(tr('notifFormContentPlaceholder')) + '" oninput="notifUpdatePreview()"></textarea>'
-      + '<div id="notifContentCharCount" class="item-meta" style="text-align:right;margin-top:4px">' + tr('notifFormContentChars', { count: '0' }) + '</div></div>'
-      + '<div id="notifPreviewPane" style="border:1px solid var(--line);border-radius:12px;padding:10px 12px;min-height:180px;background:#fff;overflow:auto;font-size:13px;line-height:1.6">'
-      + '<div class="item-meta">' + escapeHtml(tr('notifPreview')) + '</div></div></div></div>'
-      + '<div><label for="notifInputSourceLang">' + escapeHtml(tr('notifFormSourceLang')) + '</label>'
-      + '<select id="notifInputSourceLang" onchange="notifSyncButtonPlaceholder()">' + notifSourceLangOptions() + '</select>'
-      + '<div class="item-meta" style="margin-top:6px">' + escapeHtml(tr('notifFormTranslateTargets')) + '</div>'
-      + '<div style="display:flex;flex-wrap:wrap;gap:12px">' + notifTargetLangChecks() + '</div>'
-      + '<div class="item-meta">' + escapeHtml(tr('notifFormTranslateHint')) + '</div></div>'
-      // Category
-      + '<div><label for="notifInputCategory">' + escapeHtml(tr('notifFormCategory')) + '</label>'
-      + '<select id="notifInputCategory">'
-      + '<option value="system_announcement">' + escapeHtml(tr('notifCategorySystem')) + '</option>'
-      + '<option value="feature_update">' + escapeHtml(tr('notifCategoryFeature')) + '</option>'
-      + '<option value="security_alert">' + escapeHtml(tr('notifCategorySecurity')) + '</option>'
-      + '<option value="maintenance">' + escapeHtml(tr('notifCategoryMaintenance')) + '</option>'
-      + '<option value="custom">' + escapeHtml(tr('notifCategoryCustom')) + '</option>'
-      + '</select></div>'
-      // Audience
-      + '<div><label for="notifInputAudience">' + escapeHtml(tr('notifFormAudience')) + '</label>'
-      + '<select id="notifInputAudience" onchange="notifAudienceChanged()">'
-      + '<option value="all">' + escapeHtml(tr('notifAudienceAll')) + '</option>'
-      + '<option value="tenant">' + escapeHtml(tr('notifAudienceTenant')) + '</option>'
-      + '<option value="department">' + escapeHtml(tr('notifAudienceDepartment')) + '</option>'
-      + '<option value="user">' + escapeHtml(tr('notifAudienceUser')) + '</option>'
-      + '</select></div>'
-      + '<div id="notifAudienceIdsWrap" class="hidden"><label for="notifInputAudienceIds">' + escapeHtml(tr('notifFormAudienceIds')) + '</label>'
-      + '<input id="notifInputAudienceIds" placeholder="id1, id2, ..."></div>'
-      // Priority
-      + '<div><label>' + escapeHtml(tr('notifFormPriority')) + '</label>'
-      + '<div style="display:flex;gap:14px">'
-      + '<label style="display:flex;align-items:center;gap:5px;cursor:pointer;margin-bottom:0;text-transform:none;font-weight:normal;font-size:13px"><input type="radio" name="notifPriority" value="normal" checked> ' + escapeHtml(tr('notifPriorityNormal')) + '</label>'
-      + '<label style="display:flex;align-items:center;gap:5px;cursor:pointer;margin-bottom:0;text-transform:none;font-weight:normal;font-size:13px"><input type="radio" name="notifPriority" value="important"> ' + escapeHtml(tr('notifPriorityImportant')) + '</label>'
-      + '<label style="display:flex;align-items:center;gap:5px;cursor:pointer;margin-bottom:0;text-transform:none;font-weight:normal;font-size:13px"><input type="radio" name="notifPriority" value="urgent"> ' + escapeHtml(tr('notifPriorityUrgent')) + '</label>'
-      + '</div></div>'
-      // IM Push (only visible for urgent)
-      + '<div id="notifImPushWrap" class="hidden"><label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin-bottom:0;text-transform:none;font-weight:normal;font-size:13px">'
-      + '<input type="checkbox" id="notifInputImPush"> ' + escapeHtml(tr('notifFormImPush')) + '</label></div>'
-      // Pinned message (floating banner)
-      + '<div><label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin-bottom:0;text-transform:none;font-weight:normal;font-size:13px">'
-      + '<input type="checkbox" id="notifInputPinned" onchange="notifPinnedChanged()"> ' + escapeHtml(tr('notifFormPinned')) + '</label></div>'
-      + '<div id="notifPinnedExtras" class="hidden" style="display:grid;gap:12px">'
-      + '<div><label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin-bottom:0;text-transform:none;font-weight:normal;font-size:13px">'
-      + '<input type="checkbox" id="notifInputPinnedForever"> ' + escapeHtml(tr('notifFormPinnedForever')) + '</label></div>'
-      + '<div><label for="notifInputLinkUrl">' + escapeHtml(tr('notifFormLink')) + '</label>'
-      + '<input id="notifInputLinkUrl" maxlength="500" placeholder="' + escapeHtml(tr('notifFormLinkPlaceholder')) + '"></div>'
-      + '<div><label for="notifInputButtonText">' + escapeHtml(tr('notifFormButtonText')) + '</label>'
-      + '<input id="notifInputButtonText" maxlength="20" placeholder="' + escapeHtml(notifDefaultButtonText(notifDefaultSourceLang())) + '"></div>'
+      + '<div class="notif-field"><label for="notifInputContent">' + escapeHtml(tr('notifFormContent')) + '</label>'
+      + '<div class="notif-compose-grid"><div><textarea id="notifInputContent" class="notif-content-input" maxlength="2000" rows="8" aria-describedby="notifContentCharCount" placeholder="' + escapeHtml(tr('notifFormContentPlaceholder')) + '" oninput="notifUpdatePreview()"></textarea>'
+      + '<div id="notifContentCharCount" class="notif-field-meta notif-char-count">' + tr('notifFormContentChars', { count: '0' }) + '</div></div>'
+      + '<div id="notifPreviewPane" class="notif-content-preview"><div class="notif-preview-label">' + escapeHtml(tr('notifPreview')) + '</div></div></div></div>'
+      + '</section>'
+      + '<section class="notif-section"><div class="notif-section-heading"><span class="notif-section-number">02</span><h4>' + escapeHtml(tr('notifSectionLanguage')) + '</h4></div>'
+      + '<div class="notif-localization-grid"><div class="notif-field"><label for="notifInputSourceLang">' + escapeHtml(tr('notifFormSourceLang')) + '</label>'
+      + '<select id="notifInputSourceLang" onchange="notifSyncButtonPlaceholder()">' + notifSourceLangOptions() + '</select></div>'
+      + '<div class="notif-field"><span class="notif-field-label">' + escapeHtml(tr('notifFormTranslateTargets')) + '</span>'
+      + '<div class="notif-language-options" role="group" aria-label="' + escapeHtml(tr('notifFormTranslateTargets')) + '">' + notifTargetLangChecks() + '</div></div></div>'
+      + '<div class="notif-field-meta">' + escapeHtml(tr('notifFormTranslateHint')) + '</div></section>'
       + '</div>'
-      // Publish time
-      + '<div><label>' + escapeHtml(tr('notifFormPublishAt')) + '</label>'
-      + '<div style="display:flex;gap:14px;align-items:center">'
-      + '<label style="display:flex;align-items:center;gap:5px;cursor:pointer;margin-bottom:0;text-transform:none;font-weight:normal;font-size:13px"><input type="radio" name="notifPublishMode" value="now" checked onchange="notifPublishModeChanged()"> ' + escapeHtml(tr('notifFormPublishNow')) + '</label>'
-      + '<label style="display:flex;align-items:center;gap:5px;cursor:pointer;margin-bottom:0;text-transform:none;font-weight:normal;font-size:13px"><input type="radio" name="notifPublishMode" value="scheduled" onchange="notifPublishModeChanged()"> ' + escapeHtml(tr('notifFormPublishScheduled')) + '</label>'
-      + '</div>'
-      + '<div id="notifPublishAtWrap" class="hidden" style="margin-top:8px"><input type="datetime-local" id="notifInputPublishAt"></div></div>'
-      // Expire time
-      + '<div><label for="notifInputExpireAt">' + escapeHtml(tr('notifFormExpireAt')) + '</label>'
-      + '<input type="datetime-local" id="notifInputExpireAt"></div>'
-      // Actions
-      + '<div class="actions" style="margin-top:8px">'
-      + '<button id="notifSubmitDraft" class="btn-secondary" type="button" onclick="notifSubmitCreate(\'draft\')">' + escapeHtml(tr('notifFormSaveDraft')) + '</button>'
-      + '<button id="notifSubmitPublish" class="btn-primary" type="button" onclick="notifSubmitCreate(\'publish\')">' + escapeHtml(tr('notifFormPublish')) + '</button>'
-      + '</div></div>';
+      + '<aside class="notif-editor-secondary">'
+      + '<section class="notif-section"><div class="notif-section-heading"><span class="notif-section-number">03</span><h4>' + escapeHtml(tr('notifSectionDelivery')) + '</h4></div>'
+      + '<div class="notif-field-grid"><div class="notif-field"><label for="notifInputCategory">' + escapeHtml(tr('notifFormCategory')) + '</label>'
+      + '<select id="notifInputCategory"><option value="system_announcement">' + escapeHtml(tr('notifCategorySystem')) + '</option>'
+      + '<option value="feature_update">' + escapeHtml(tr('notifCategoryFeature')) + '</option><option value="security_alert">' + escapeHtml(tr('notifCategorySecurity')) + '</option>'
+      + '<option value="maintenance">' + escapeHtml(tr('notifCategoryMaintenance')) + '</option><option value="custom">' + escapeHtml(tr('notifCategoryCustom')) + '</option></select></div>'
+      + '<div class="notif-field"><label for="notifInputAudience">' + escapeHtml(tr('notifFormAudience')) + '</label>'
+      + '<select id="notifInputAudience" onchange="notifAudienceChanged()"><option value="all">' + escapeHtml(tr('notifAudienceAll')) + '</option>'
+      + '<option value="tenant">' + escapeHtml(tr('notifAudienceTenant')) + '</option><option value="department">' + escapeHtml(tr('notifAudienceDepartment')) + '</option>'
+      + '<option value="user">' + escapeHtml(tr('notifAudienceUser')) + '</option></select></div></div>'
+      + '<div id="notifAudienceIdsWrap" class="notif-field hidden"><label for="notifInputAudienceIds">' + escapeHtml(tr('notifFormAudienceIds')) + '</label>'
+      + '<input id="notifInputAudienceIds" placeholder="id1, id2, ..." oninput="notifAudienceIdsChanged()"></div>'
+      + '<div class="notif-field"><span class="notif-field-label">' + escapeHtml(tr('notifFormPriority')) + '</span><div class="notif-segmented" role="group" aria-label="' + escapeHtml(tr('notifFormPriority')) + '">'
+      + '<label><input type="radio" name="notifPriority" value="normal" checked><span>' + escapeHtml(tr('notifPriorityNormal')) + '</span></label>'
+      + '<label><input type="radio" name="notifPriority" value="important"><span>' + escapeHtml(tr('notifPriorityImportant')) + '</span></label>'
+      + '<label><input type="radio" name="notifPriority" value="urgent"><span>' + escapeHtml(tr('notifPriorityUrgent')) + '</span></label></div></div>'
+      + '<div id="notifImPushWrap" class="hidden"><label class="notif-switch-row"><input type="checkbox" id="notifInputImPush"><span>' + escapeHtml(tr('notifFormImPush')) + '</span></label></div>'
+      + '<div class="notif-field"><span class="notif-field-label">' + escapeHtml(tr('notifFormPublishAt')) + '</span><div class="notif-segmented" role="group" aria-label="' + escapeHtml(tr('notifFormPublishAt')) + '">'
+      + '<label><input type="radio" name="notifPublishMode" value="now" checked onchange="notifPublishModeChanged()"><span>' + escapeHtml(tr('notifFormPublishNow')) + '</span></label>'
+      + '<label><input type="radio" name="notifPublishMode" value="scheduled" onchange="notifPublishModeChanged()"><span>' + escapeHtml(tr('notifFormPublishScheduled')) + '</span></label></div></div>'
+      + '<div id="notifPublishAtWrap" class="notif-field hidden"><label for="notifInputPublishAt">' + escapeHtml(tr('notifFormPublishAt')) + '</label><input type="datetime-local" id="notifInputPublishAt"></div>'
+      + '<div class="notif-field"><label for="notifInputExpireAt">' + escapeHtml(tr('notifFormExpireAt')) + '</label><input type="datetime-local" id="notifInputExpireAt"></div>'
+      + '</section>'
+      + '<section class="notif-section"><div class="notif-section-heading"><span class="notif-section-number">04</span><h4>' + escapeHtml(tr('notifSectionDisplay')) + '</h4></div>'
+      + '<label class="notif-switch-row"><input type="checkbox" id="notifInputPinned" onchange="notifPinnedChanged()"><span>' + escapeHtml(tr('notifFormPinned')) + '</span></label>'
+      + '<div id="notifPinnedExtras" class="notif-pinned-extras hidden">'
+      + '<label class="notif-switch-row"><input type="checkbox" id="notifInputPinnedForever"><span>' + escapeHtml(tr('notifFormPinnedForever')) + '</span></label>'
+      + '<div class="notif-field"><label for="notifInputGuiNav">' + escapeHtml(tr('notifFormGuiNav')) + '</label><select id="notifInputGuiNav" onchange="notifGuiNavChanged()">' + notifGuiNavOptions() + '</select></div>'
+      + '<div class="notif-field"><label for="notifInputLinkUrl">' + escapeHtml(tr('notifFormLink')) + '</label><input id="notifInputLinkUrl" maxlength="500" placeholder="' + escapeHtml(tr('notifFormLinkPlaceholder')) + '" oninput="notifGuiNavSyncFromLink()"></div>'
+      + '<div class="notif-field"><label for="notifInputButtonText">' + escapeHtml(tr('notifFormButtonText')) + '</label><input id="notifInputButtonText" maxlength="20" placeholder="' + escapeHtml(notifDefaultButtonText(notifDefaultSourceLang())) + '"></div></div></section>'
+      + '</aside></div>'
+      + '<div class="notif-form-actions"><span class="notif-form-note">' + escapeHtml(tr('notifTabSubtitle')) + '</span><div>'
+      + '<button id="notifSubmitDraft" class="notif-action" type="button" onclick="notifSubmitCreate(\'draft\')">' + escapeHtml(tr('notifFormSaveDraft')) + '</button>'
+      + '<button id="notifSubmitPublish" class="notif-action primary" type="button" onclick="notifSubmitCreate(\'publish\')">' + escapeHtml(tr('notifFormPublish')) + '</button>'
+      + '</div></div></div>';
     panel.innerHTML = html;
     // Attach priority change listener
     document.querySelectorAll('input[name="notifPriority"]').forEach(function(radio) {
       radio.addEventListener('change', global.notifPriorityChanged);
     });
     applyNotifCreateDraft(draft);
+    notifSetSubmitLocked(notifState.submitting);
   }
 
   // --- Detail View ---
   function renderDetailView(data) {
     const panel = getPanel();
     if (!panel || !data) return;
+    notifState.paintLang = typeof currentLang === 'string' ? currentLang : 'en';
+    notifState.listEpoch += 1;
+    notifState.createEpoch += 1;
     notifDetailData = data;
     const stats = data.stats || {};
-    const totalPushed = stats.total_pushed || 0;
+    const totalPushed = stats.total_push || 0;
     const readCount = stats.read_count || 0;
     const readRate = totalPushed > 0 ? Math.round((readCount / totalPushed) * 100) + '%' : '-';
     const canRevoke = data.status === 'published' && !isExpired(data.expire_at);
@@ -670,43 +872,32 @@
     const contentHtml = simpleMarkdownRender(data.content || '');
     const scheduleMeta = notifTimeMeta(data);
 
-    const html = '<div class="head"><div><h3>' + escapeHtml(tr('notifDetailTitle')) + '</h3></div>'
-      + '<button class="btn-ghost" type="button" onclick="notifShowList()">' + escapeHtml(tr('notifDetailBack')) + '</button></div>'
-      + '<div style="display:grid;gap:14px">'
-      // Header info
-      + '<div class="item" style="padding:12px 14px">'
-      + '<div style="display:flex;gap:8px;align-items:center;margin-bottom:6px">'
+    const html = '<div class="notif-detail">'
+      + '<div class="notif-editor-header"><div><span class="notif-eyebrow">' + escapeHtml(tr('notifTabTitle')) + '</span>'
+      + '<h3>' + escapeHtml(tr('notifDetailTitle')) + '</h3></div>'
+      + '<button class="notif-back-button" type="button" onclick="notifShowList()">' + escapeHtml(tr('notifDetailBack')) + '</button></div>'
+      + '<section class="notif-section notif-detail-summary"><div class="notif-row-badges">'
       + '<span class="badge ' + statusBadgeClass(data.status) + '">' + escapeHtml(statusLabel(data.status)) + '</span>'
       + '<span class="badge info">' + escapeHtml(categoryLabel(data.category)) + '</span>'
       + (data.pinned ? '<span class="badge warn">' + escapeHtml(tr('notifBadgePinned')) + '</span>' : '')
       + (data.priority === 'urgent' ? '<span class="badge danger">' + escapeHtml(tr('notifBadgeUrgent')) + '</span>' : '')
       + (data.priority === 'important' ? '<span class="badge warn">' + escapeHtml(tr('notifBadgeImportant')) + '</span>' : '')
-      + '</div>'
-      + '<div class="item-title" style="font-size:16px">' + escapeHtml(data.title || '') + '</div>'
-      + '<div class="item-meta">' + escapeHtml(tr('notifCreatedAt')) + ': ' + escapeHtml(formatTime(data.created_at)) + '</div>'
-      + (scheduleMeta ? '<div class="item-meta">' + escapeHtml(scheduleMeta) + '</div>' : '')
-      + '</div>'
-      // Content
-      + '<div class="item" style="padding:14px 16px">'
-      + '<div class="item-title" style="font-size:13px;margin-bottom:8px">' + escapeHtml(tr('notifDetailContent')) + '</div>'
-      + '<div style="font-size:13px;line-height:1.7">' + contentHtml + '</div>'
-      + (data.link_url ? '<div class="item-meta" style="margin-top:10px">' + escapeHtml(tr('notifFormLink')) + ': <a href="' + escapeHtml(data.link_url) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(data.link_url) + '</a>'
-        + (data.button_text ? ' &nbsp;|&nbsp; ' + escapeHtml(tr('notifFormButtonText')) + ': ' + escapeHtml(data.button_text) : '') + '</div>' : '')
-      + '</div>'
-      // Statistics
-      + '<div class="item" style="padding:14px 16px">'
-      + '<div class="item-title" style="font-size:13px;margin-bottom:10px">' + escapeHtml(tr('notifDetailStats')) + '</div>'
-      + '<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px">'
-      + '<div class="metric"><label>' + escapeHtml(tr('notifStatTotal')) + '</label><strong>' + totalPushed + '</strong></div>'
-      + '<div class="metric"><label>' + escapeHtml(tr('notifStatRead')) + '</label><strong>' + readCount + '</strong></div>'
-      + '<div class="metric"><label>' + escapeHtml(tr('notifStatRate')) + '</label><strong>' + readRate + '</strong></div>'
-      + '</div></div>'
-      // Lifecycle actions
-      + (canRevoke || canDelete ? '<div class="actions">'
-        + (canRevoke ? '<button class="btn-danger" type="button" onclick="notifRevokeItem(' + notifJsArg(data.id) + ')">' + escapeHtml(tr('notifRevoke')) + '</button>' : '')
-        + (canDelete ? '<button class="btn-danger" type="button" onclick="notifDeleteItem(' + notifJsArg(data.id) + ')">' + escapeHtml(tr('notifDelete')) + '</button>' : '')
-        + '</div>' : '')
-      + '</div>';
+      + '</div><h2 class="notif-detail-title">' + escapeHtml(data.title || '') + '</h2>'
+      + '<div class="notif-detail-meta"><span><b>' + escapeHtml(tr('notifCreatedAt')) + '</b>' + escapeHtml(formatTime(data.created_at)) + '</span>'
+      + (scheduleMeta ? '<span><b>' + escapeHtml(tr('notifFormPublishAt')) + '</b>' + escapeHtml(scheduleMeta) + '</span>' : '')
+      + '</div></section>'
+      + '<div class="notif-detail-layout"><section class="notif-section"><div class="notif-section-heading"><h4>' + escapeHtml(tr('notifDetailContent')) + '</h4></div>'
+      + '<div class="notif-detail-content">' + contentHtml + '</div>'
+      + (data.link_url ? '<div class="notif-detail-link"><span>' + escapeHtml(tr('notifFormButtonText')) + ': ' + escapeHtml(data.button_text || '') + '</span>'
+      + notifLinkValueHTML(data.link_url) + '</div>' : '')
+      + '</section><section class="notif-section"><div class="notif-section-heading"><h4>' + escapeHtml(tr('notifDetailStats')) + '</h4></div>'
+      + '<div class="notif-stat-grid"><div class="notif-stat"><span>' + escapeHtml(tr('notifStatTotal')) + '</span><strong>' + totalPushed + '</strong></div>'
+      + '<div class="notif-stat"><span>' + escapeHtml(tr('notifStatRead')) + '</span><strong>' + readCount + '</strong></div>'
+      + '<div class="notif-stat accent"><span>' + escapeHtml(tr('notifStatRate')) + '</span><strong>' + readRate + '</strong></div></div></section></div>'
+      + (canRevoke || canDelete ? '<div class="notif-detail-actions">'
+        + (canRevoke ? '<button class="notif-action danger" type="button" onclick="notifRevokeItem(' + notifJsArg(data.id) + ')">' + escapeHtml(tr('notifRevoke')) + '</button>' : '')
+        + (canDelete ? '<button class="notif-action danger" type="button" onclick="notifDeleteItem(' + notifJsArg(data.id) + ')">' + escapeHtml(tr('notifDelete')) + '</button>' : '')
+        + '</div>' : '') + '</div>';
     panel.innerHTML = html;
   }
 
@@ -717,7 +908,16 @@
 
   function simpleMarkdownRender(md) {
     if (!md) return '';
-    let html = escapeHtml(md);
+    const codeSpans = [];
+    let tokenPrefix = '\uE000MACLAW_CODE_';
+    let source = String(md);
+    while (source.indexOf(tokenPrefix) >= 0) tokenPrefix += '_';
+    source = source.replace(/`([^`]+)`/g, function(_match, code) {
+      const index = codeSpans.length;
+      codeSpans.push(escapeHtml(code));
+      return tokenPrefix + index + '\uE001';
+    });
+    let html = escapeHtml(source);
     // Headings
     html = html.replace(/^### (.+)$/gm, '<h4 style="margin:8px 0 4px;font-size:14px">$1</h4>');
     html = html.replace(/^## (.+)$/gm, '<h3 style="margin:10px 0 4px;font-size:15px">$1</h3>');
@@ -726,10 +926,11 @@
     html = html.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
     // Italic
     html = html.replace(/\*(.+?)\*/g, '<em>$1</em>');
-    // Inline code
-    html = html.replace(/`([^`]+)`/g, '<code style="background:#f4f0ef;padding:1px 5px;border-radius:4px;font-size:12px">$1</code>');
     // Line breaks
     html = html.replace(/\n/g, '<br>');
+    codeSpans.forEach(function(code, index) {
+      html = html.split(tokenPrefix + index + '\uE001').join('<code style="background:#f4f0ef;padding:1px 5px;border-radius:4px;font-size:12px">' + code + '</code>');
+    });
     return html;
   }
 
@@ -741,22 +942,26 @@
 
   global.notifShowCreate = function() {
     notifState.currentView = 'create';
+    notifState.createEpoch += 1;
     renderCreateView();
   };
 
   global.notifShowDetail = async function(id) {
+    const epoch = ++notifState.detailEpoch;
     try {
       const data = await api('/api/v1/admin/notifications/' + encodeURIComponent(id));
+      if (epoch !== notifState.detailEpoch) return;
       const detail = notificationDetailFromResponse(data);
       if (!detail || !detail.id) throw new Error('Notification not found');
       notifState.currentView = 'detail';
       renderDetailView(detail);
     } catch (err) {
-      showToast(err.message, 'error');
+      if (epoch === notifState.detailEpoch) showToast(err.message, 'error');
     }
   };
 
   global.notifApplyFilters = function() {
+    notifState.detailEpoch += 1;
     const statusEl = document.getElementById('notifStatusFilter');
     const categoryEl = document.getElementById('notifCategoryFilter');
     if (statusEl) notifState.statusFilter = statusEl.value;
@@ -765,37 +970,51 @@
   };
 
   global.notifRevokeItem = async function(id) {
-    if (!confirm(tr('notifRevokeConfirm'))) return;
+    const mutationKey = 'revoke:' + id;
+    if (notifMutations.has(mutationKey) || !confirm(tr('notifRevokeConfirm'))) return;
+    notifMutations.add(mutationKey);
     try {
       await api('/api/v1/admin/notifications/' + encodeURIComponent(id) + '/revoke', { method: 'POST' });
       showToast(tr('notifRevokeSuccess'), 'info');
-      if (notifState.currentView === 'detail') {
-        global.notifShowDetail(id);
-      } else {
-        loadNotifications();
+      if (notifState.currentView === 'detail' && notifDetailData && String(notifDetailData.id) === String(id)) {
+        await global.notifShowDetail(id);
+      } else if (notifState.currentView === 'list') {
+        await loadNotifications();
       }
     } catch (err) {
       showToast(tr('notifRevokeFailed', { error: err.message }), 'error');
+    } finally {
+      notifMutations.delete(mutationKey);
     }
   };
 
   global.notifDeleteItem = async function(id) {
-    if (!confirm(tr('notifDeleteConfirm'))) return;
+    const mutationKey = 'delete:' + id;
+    if (notifMutations.has(mutationKey) || !confirm(tr('notifDeleteConfirm'))) return;
+    notifMutations.add(mutationKey);
     try {
       await api('/api/v1/admin/notifications/' + encodeURIComponent(id), { method: 'DELETE' });
       showToast(tr('notifDeleteSuccess'), 'info');
-      if (notifState.currentView === 'detail') {
+      if (notifState.currentView === 'detail' && notifDetailData && String(notifDetailData.id) === String(id)) {
         notifState.currentView = 'list';
         renderListView();
-      } else {
-        loadNotifications();
+      } else if (notifState.currentView === 'list') {
+        await loadNotifications();
       }
     } catch (err) {
       showToast(tr('notifDeleteFailed', { error: err.message }), 'error');
+    } finally {
+      notifMutations.delete(mutationKey);
     }
   };
 
+  global.notifAudienceIdsChanged = function() {
+    const idsEl = document.getElementById('notifInputAudienceIds');
+    if (idsEl) idsEl.removeAttribute('aria-invalid');
+  };
+
   global.notifAudienceChanged = function() {
+    global.notifAudienceIdsChanged();
     const audienceEl = document.getElementById('notifInputAudience');
     const idsWrap = document.getElementById('notifAudienceIdsWrap');
     if (!audienceEl || !idsWrap) return;
@@ -844,7 +1063,7 @@
     if (!textarea) return;
     const content = textarea.value || '';
     if (preview) {
-      preview.innerHTML = '<div class="item-meta" style="margin-bottom:6px">' + escapeHtml(tr('notifPreview')) + '</div>' + simpleMarkdownRender(content);
+      preview.innerHTML = '<div class="notif-preview-label">' + escapeHtml(tr('notifPreview')) + '</div>' + simpleMarkdownRender(content);
     }
     if (charCount) {
       charCount.textContent = tr('notifFormContentChars', { count: String(content.length) });
@@ -852,6 +1071,7 @@
   };
 
   global.notifSubmitCreate = async function(mode) {
+    const createEpoch = notifState.createEpoch;
     const title = ((document.getElementById('notifInputTitle') || {}).value || '').trim();
     const content = ((document.getElementById('notifInputContent') || {}).value || '').trim();
     const category = (document.getElementById('notifInputCategory') || {}).value || 'system_announcement';
@@ -871,19 +1091,16 @@
     if (title.length > 100) { showToast(tr('notifErrTitleTooLong'), 'error'); return; }
     if (!content.trim()) { showToast(tr('notifErrContentRequired'), 'error'); return; }
     if (content.length > 2000) { showToast(tr('notifErrContentTooLong'), 'error'); return; }
-    if (linkUrl && !/^https?:\/\//i.test(linkUrl)) { showToast(tr('notifErrLink'), 'error'); return; }
+    if (pinned && linkUrl && !notifLinkAllowed(linkUrl)) { showToast(tr('notifErrLink'), 'error'); return; }
+    var banner = notifBannerFields(pinned, linkUrl, buttonText);
     var publishDate = null;
-    if (publishMode === 'scheduled' && publishAtRaw) {
+    if (publishMode === 'scheduled') {
       publishDate = notifParseLocalDate(publishAtRaw);
       if (!publishDate) { showToast(tr('notifErrPublishAt'), 'error'); return; }
-    }
-    if (mode === 'publish' && publishMode === 'scheduled' && !publishDate) {
-      showToast(tr('notifErrPublishAt'), 'error');
-      return;
-    }
-    if (mode === 'publish' && publishDate && publishDate.getTime() <= Date.now()) {
-      showToast(tr('notifErrPublishFuture'), 'error');
-      return;
+      if (publishDate.getTime() <= Date.now()) {
+        showToast(tr('notifErrPublishFuture'), 'error');
+        return;
+      }
     }
     var expireDate = null;
     if (String(expireAtRaw || '').trim()) {
@@ -892,12 +1109,21 @@
       var earliest = publishDate ? publishDate.getTime() : Date.now();
       if (expireDate.getTime() <= earliest) { showToast(tr('notifErrExpireOrder'), 'error'); return; }
     }
+    const audienceIds = audienceType === 'all' ? [] :
+      audienceIdsRaw.split(',').map(function(s) { return s.trim(); }).filter(Boolean);
+    if (audienceType !== 'all' && !audienceIds.length) {
+      const audienceIdsEl = document.getElementById('notifInputAudienceIds');
+      if (audienceIdsEl) {
+        audienceIdsEl.setAttribute('aria-invalid', 'true');
+        audienceIdsEl.focus();
+      }
+      showToast(tr('notifErrAudienceIds'), 'error');
+      return;
+    }
     if (notifState.submitting) return;
     notifState.submitting = true;
     notifSetSubmitLocked(true);
 
-    const audienceIds = audienceType === 'all' ? [] :
-      audienceIdsRaw.split(',').map(function(s) { return s.trim(); }).filter(Boolean);
     const sourceLang = (document.getElementById('notifInputSourceLang') || {}).value || '';
 
     const body = {
@@ -910,14 +1136,14 @@
       im_push: imPush && priority === 'urgent',
       pinned: pinned,
       pinned_forever: pinned && pinnedForever,
-      link_url: linkUrl,
-      button_text: buttonText,
+      link_url: banner.link_url,
+      button_text: banner.button_text,
       source_lang: sourceLang,
       target_langs: notifSelectedTargetLangs(),
       status: mode === 'publish' ? 'published' : 'draft'
     };
 
-    if (mode === 'publish' && publishDate) body.publish_at = publishDate.toISOString();
+    if (publishDate) body.publish_at = publishDate.toISOString();
     if (expireDate) body.expire_at = expireDate.toISOString();
 
     try {
@@ -925,6 +1151,7 @@
         method: 'POST',
         body: JSON.stringify(body)
       });
+      if (createEpoch !== notifState.createEpoch || notifState.currentView !== 'create') return;
       const saved = data && data.notification;
       const scheduled = !!(saved && saved.status === 'draft' && saved.publish_at);
       showToast(tr(scheduled ? 'notifScheduledSaved' : 'notifCreateSuccess'), 'info');
@@ -933,7 +1160,9 @@
       notifState.categoryFilter = '';
       renderListView();
     } catch (err) {
-      showToast(tr('notifCreateFailed', { error: err.message }), 'error');
+      if (createEpoch === notifState.createEpoch && notifState.currentView === 'create') {
+        showToast(tr('notifCreateFailed', { error: err.message }), 'error');
+      }
     } finally {
       notifState.submitting = false;
       notifSetSubmitLocked(false);
@@ -941,23 +1170,27 @@
   };
 
   // --- Tab Registration ---
+  function refreshNotifView() {
+    if (notifState.currentView === 'create') {
+      renderCreateView(readNotifCreateDraft());
+    } else if (notifState.currentView === 'detail' && notifDetailData) {
+      renderDetailView(notifDetailData);
+    } else {
+      notifState.currentView = 'list';
+      renderListView();
+    }
+  }
+
   if (global.AdminTabRegistry && typeof global.AdminTabRegistry.registerTab === 'function') {
     global.AdminTabRegistry.registerTab({
       id: 'notifications',
       title: function() { return tr('notifTabTitle'); },
       subtitle: function() { return tr('notifTabSubtitle'); },
-      onOpen: function() {
-        notifState.currentView = 'list';
-        renderListView();
-      }
+      onOpen: refreshNotifView
     });
   }
 
   if (global.AdminTabRegistry && typeof global.AdminTabRegistry.onLanguageChange === 'function') {
-    global.AdminTabRegistry.onLanguageChange(function() {
-      if (notifState.currentView === 'list') renderListView();
-      else if (notifState.currentView === 'create') renderCreateView(readNotifCreateDraft());
-      else if (notifState.currentView === 'detail' && notifDetailData) renderDetailView(notifDetailData);
-    });
+    global.AdminTabRegistry.onLanguageChange(refreshNotifView);
   }
 })(window);

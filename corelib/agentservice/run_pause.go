@@ -153,6 +153,7 @@ func (s *Service) PauseRun(ctx context.Context, p Principal, instanceID, runID, 
 	st := g.state(run.ID)
 	s.pauses.mu.Unlock()
 	if !ok {
+		s.setCommitmentPauseProjection(run.ID, true, reason)
 		_ = s.recordAudit(auditRecord{TenantID: p.TenantID, UserID: p.UserID, Action: "run.pause_requested", ResourceType: "run", ResourceID: run.ID, ActorType: "user", ActorTenantID: p.TenantID, ActorUserID: p.UserID, Metadata: map[string]string{"instance_id": instanceID, "session_id": run.SessionID, "timeout_sec": strconv.FormatInt(st.TimeoutSec, 10)}})
 		s.emitRunEvent(*run, "run.pause_requested", map[string]any{"timeout_sec": st.TimeoutSec})
 		botlog.Write(run.ID, "srv.run_pause", nil, "run", run.ID, "timeout_sec", strconv.FormatInt(st.TimeoutSec, 10))
@@ -194,6 +195,7 @@ func (s *Service) ResumeRun(ctx context.Context, p Principal, instanceID, runID 
 		st.Outcome = "not_paused"
 		return &st, nil
 	}
+	s.setCommitmentPauseProjection(run.ID, false, "")
 	_ = s.recordAudit(auditRecord{TenantID: p.TenantID, UserID: p.UserID, Action: "run.resumed", ResourceType: "run", ResourceID: run.ID, ActorType: "user", ActorTenantID: p.TenantID, ActorUserID: p.UserID, Metadata: map[string]string{"instance_id": instanceID, "session_id": run.SessionID}})
 	s.emitRunEvent(run, "run.resumed", map[string]any{})
 	botlog.Write(run.ID, "srv.run_resume", nil, "run", run.ID)
@@ -288,4 +290,21 @@ func (s *Service) holdAtStepBoundary(runID string) {
 	s.pauses.mu.Lock()
 	s.pauses.finish(runID, "timed_out")
 	s.pauses.mu.Unlock()
+}
+
+// setCommitmentPauseProjection is best-effort because pause/resume already has
+// a durable run control path in memory. When the commitment store exists, the
+// user-visible responsibility must still show the same pause across restart.
+func (s *Service) setCommitmentPauseProjection(runID string, paused bool, reason string) {
+	db, ok := s.store.(*SQLiteStore)
+	if !ok || db == nil {
+		return
+	}
+	lease, err := db.ActiveLeaseForRun(context.Background(), runID)
+	if err != nil {
+		return
+	}
+	if err := db.SetCommitmentUserPause(context.Background(), lease.LeaseID, lease.ExecutionEpoch, paused, reason); err != nil && err != ErrStaleCommitmentEpoch {
+		botlog.Write(runID, "commitment.pause_projection_failed", nil, "error", err.Error())
+	}
 }

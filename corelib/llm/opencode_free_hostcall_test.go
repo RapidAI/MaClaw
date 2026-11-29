@@ -1265,6 +1265,188 @@ func TestOpenCodeFreeHostReplayBecomesMemoryRecall(t *testing.T) {
 	}
 }
 
+// The Hub fast route renders memory_recall as a real tool. The same replay
+// the free channel wraps as execute has to become that call here, and the
+// sentence must not reach the chat.
+func TestSharedHostReplayBecomesMemoryRecall(t *testing.T) {
+	const leaked = "execute return MACLAW_CALL(\"memory_recall\", {\"query\":\"查看 dgx spark服务器状态\"})\n</rfl:parameter>"
+	calls, malformed := ParseContentToolCallsDetailed(leaked)
+	if malformed || len(calls) != 1 || calls[0].Function.Name != "memory_recall" {
+		t.Fatalf("parse calls=%+v malformed=%v", calls, malformed)
+	}
+	if got := openCodeFreeArgs(t, calls[0].Function.Arguments)["query"]; got != "查看 dgx spark服务器状态" {
+		t.Fatalf("query = %#v", got)
+	}
+
+	msg := &Message{Role: "assistant", Content: leaked}
+	finish, changed := adoptLeakedToolCalls(msg, msg.Content)
+	if !changed || finish != "tool_calls" || msg.Content != "" || len(msg.ToolCalls) != 1 || msg.ToolCalls[0].Function.Name != "memory_recall" {
+		t.Fatalf("adopt finish=%q changed=%v content=%q calls=%+v", finish, changed, msg.Content, msg.ToolCalls)
+	}
+
+	withoutTag := "execute return MACLAW_CALL(\"memory_recall\", {\"query\":\"查看 dgx spark服务器状态\"})"
+	calls, malformed = ParseContentToolCallsDetailed(withoutTag)
+	if malformed || len(calls) != 1 || calls[0].Function.Name != "memory_recall" {
+		t.Fatalf("untagged calls=%+v malformed=%v", calls, malformed)
+	}
+
+	toolsForm := "tools.memory_recall({\"query\":\"查看 dgx spark服务器状态\"})"
+	calls, malformed = ParseContentToolCallsDetailed(toolsForm)
+	if malformed || len(calls) != 1 || calls[0].Function.Name != "memory_recall" {
+		t.Fatalf("tools form calls=%+v malformed=%v", calls, malformed)
+	}
+	if got := openCodeFreeArgs(t, calls[0].Function.Arguments)["query"]; got != "查看 dgx spark服务器状态" {
+		t.Fatalf("tools query = %#v", got)
+	}
+	bracket := "tools[\"memory_recall\"]({\"query\":\"查看 dgx spark服务器状态\"})"
+	calls, malformed = ParseContentToolCallsDetailed(bracket)
+	if malformed || len(calls) != 1 || calls[0].Function.Name != "memory_recall" {
+		t.Fatalf("bracket form calls=%+v malformed=%v", calls, malformed)
+	}
+	spaced := "tools .memory_recall({\"query\":\"查看 dgx spark服务器状态\"})"
+	calls, malformed = ParseContentToolCallsDetailed(spaced)
+	if malformed || len(calls) != 1 || calls[0].Function.Name != "memory_recall" {
+		t.Fatalf("spaced tools form calls=%+v malformed=%v", calls, malformed)
+	}
+	optional := "tools?.memory_recall({\"query\":\"查看 dgx spark服务器状态\"})"
+	calls, malformed = ParseContentToolCallsDetailed(optional)
+	if malformed || len(calls) != 1 || calls[0].Function.Name != "memory_recall" {
+		t.Fatalf("optional tools form calls=%+v malformed=%v", calls, malformed)
+	}
+	spacedOptional := "tools ?.memory_recall({\"query\":\"查看 dgx spark服务器状态\"})"
+	calls, malformed = ParseContentToolCallsDetailed(spacedOptional)
+	if malformed || len(calls) != 1 || calls[0].Function.Name != "memory_recall" {
+		t.Fatalf("spaced optional tools form calls=%+v malformed=%v", calls, malformed)
+	}
+	newlineTools := "tools\n.memory_recall({\"query\":\"查看 dgx spark服务器状态\"})"
+	calls, malformed = ParseContentToolCallsDetailed(newlineTools)
+	if malformed || len(calls) != 1 || calls[0].Function.Name != "memory_recall" {
+		t.Fatalf("newline tools form calls=%+v malformed=%v", calls, malformed)
+	}
+	bare := "MACLAW_CALL(\"memory_recall\", {\"query\":\"查看 dgx spark服务器状态\"})"
+	calls, malformed = ParseContentToolCallsDetailed(bare)
+	if malformed || len(calls) != 1 || calls[0].Function.Name != "memory_recall" {
+		t.Fatalf("bare call calls=%+v malformed=%v", calls, malformed)
+	}
+	returned := "return MACLAW_CALL(\"memory_recall\", {\"query\":\"查看 dgx spark服务器状态\"})"
+	calls, malformed = ParseContentToolCallsDetailed(returned)
+	if malformed || len(calls) != 1 || calls[0].Function.Name != "memory_recall" {
+		t.Fatalf("return call calls=%+v malformed=%v", calls, malformed)
+	}
+	toolsSentence := "The tools return a list of files."
+	calls, malformed = ParseContentToolCallsDetailed(toolsSentence)
+	if malformed || len(calls) != 0 {
+		t.Fatalf("ordinary tools sentence calls=%+v malformed=%v", calls, malformed)
+	}
+	toolsVisible, toolsHold, toolsSuppress := HoldContentToolCallStream(toolsSentence, false)
+	if toolsSuppress || toolsHold != "" || toolsVisible != toolsSentence {
+		t.Fatalf("ordinary tools sentence visible=%q hold=%q suppress=%v", toolsVisible, toolsHold, toolsSuppress)
+	}
+	toolsPeriod := "The tools. They return a list of files."
+	calls, malformed = ParseContentToolCallsDetailed(toolsPeriod)
+	if malformed || len(calls) != 0 {
+		t.Fatalf("tools period sentence calls=%+v malformed=%v", calls, malformed)
+	}
+	gluedTools := "toolbox.memory_recall({\"query\":\"天气\"})"
+	calls, malformed = ParseContentToolCallsDetailed(gluedTools)
+	if malformed || len(calls) != 0 {
+		t.Fatalf("glued tools calls=%+v malformed=%v", calls, malformed)
+	}
+	toolsCutoff := "tools.memory_recall({\"query\":\"x\""
+	calls, malformed = ParseContentToolCallsDetailed(toolsCutoff)
+	if len(calls) != 0 || !malformed {
+		t.Fatalf("tools cutoff calls=%#v malformed=%v", calls, malformed)
+	}
+
+	joined := "execute return MACLAW_CALL(\"memory_recall\", {\"query\":\"查看 dgx spark服务器状态\"})\nexecute return MACLAW_CALL(\"knowledge_search\", {\"query\":\"dgx\"})"
+	calls, malformed = ParseContentToolCallsDetailed(joined)
+	if malformed || len(calls) != 2 || calls[0].Function.Name != "memory_recall" || calls[1].Function.Name != "knowledge_search" {
+		t.Fatalf("joined calls=%+v malformed=%v", calls, malformed)
+	}
+
+	prose := "请使用 return MACLAW_CALL(\"memory_recall\", {\"query\":\"天气\"}) 这种形式。"
+	calls, malformed = ParseContentToolCallsDetailed(prose)
+	if malformed || len(calls) != 0 {
+		t.Fatalf("prose calls=%+v malformed=%v", calls, malformed)
+	}
+	preface := "我先看一下。\nexecute return MACLAW_CALL(\"memory_recall\", {\"query\":\"查看 dgx spark服务器状态\"})"
+	calls, malformed = ParseContentToolCallsDetailed(preface)
+	if malformed || len(calls) != 0 {
+		t.Fatalf("preface calls=%+v malformed=%v", calls, malformed)
+	}
+	dots := "return MACLAW_CALL(\"goal\", {\"understanding\":\"...\"})"
+	calls, malformed = ParseContentToolCallsDetailed(dots)
+	if malformed || len(calls) != 0 {
+		t.Fatalf("dotted example calls=%+v malformed=%v", calls, malformed)
+	}
+
+	cutoff := "execute return MACLAW_CALL(\"memory_recall\", {\"query\":\"x\""
+	calls, malformed = ParseContentToolCallsDetailed(cutoff)
+	if len(calls) != 0 || !malformed {
+		t.Fatalf("cutoff calls=%#v malformed=%v", calls, malformed)
+	}
+
+	streamed, streamMsg, streamFinish := sharedStreamedReplay(t, leaked)
+	if streamed != "" || streamFinish != "tool_calls" || streamMsg.Content != "" || len(streamMsg.ToolCalls) != 1 || streamMsg.ToolCalls[0].Function.Name != "memory_recall" {
+		t.Fatalf("sse stream=%q finish=%q content=%q calls=%+v", streamed, streamFinish, streamMsg.Content, streamMsg.ToolCalls)
+	}
+	if got := openCodeFreeArgs(t, streamMsg.ToolCalls[0].Function.Arguments)["query"]; got != "查看 dgx spark服务器状态" {
+		t.Fatalf("sse query = %#v", got)
+	}
+
+	chunked, chunkMsg, chunkFinish := sharedStreamedReplay(t, "execute return ", "MACLAW_CALL(\"memory_recall\", {\"query\":\"查看 dgx spark服务器状态\"})\n</rfl:parameter>")
+	if chunked != "" || chunkFinish != "tool_calls" || chunkMsg.Content != "" || len(chunkMsg.ToolCalls) != 1 || chunkMsg.ToolCalls[0].Function.Name != "memory_recall" {
+		t.Fatalf("chunked stream=%q finish=%q content=%q calls=%+v", chunked, chunkFinish, chunkMsg.Content, chunkMsg.ToolCalls)
+	}
+
+	shown, prefaceMsg, prefaceFinish := sharedStreamedReplay(t, "我先看一下。\n", "execute return MACLAW_CALL(\"memory_recall\", {\"query\":\"天气\"})")
+	if prefaceFinish != "stop" || len(prefaceMsg.ToolCalls) != 0 || !strings.Contains(shown, "我先看一下") || !strings.Contains(shown, "MACLAW_CALL") {
+		t.Fatalf("preface stream=%q finish=%q content=%q calls=%+v", shown, prefaceFinish, prefaceMsg.Content, prefaceMsg.ToolCalls)
+	}
+
+	plan, planMsg, planFinish := sharedStreamedReplay(t, "execute", " the plan")
+	if planFinish != "stop" || plan != "execute the plan" || planMsg.Content != "execute the plan" || len(planMsg.ToolCalls) != 0 {
+		t.Fatalf("execute sentence stream=%q finish=%q content=%q calls=%+v", plan, planFinish, planMsg.Content, planMsg.ToolCalls)
+	}
+	ordinary := "please return the file"
+	visible, hold, suppress := HoldContentToolCallStream(ordinary, false)
+	if suppress || hold != "" || visible != ordinary {
+		t.Fatalf("ordinary return visible=%q hold=%q suppress=%v", visible, hold, suppress)
+	}
+	marked := "note <tool_call>\nexecute return MACLAW_CALL(\"memory_recall\", {\"query\":\"天气\"})"
+	visible, hold, suppress = HoldContentToolCallStream(marked, false)
+	if strings.Contains(visible, "tool_call") || strings.Contains(visible, "MACLAW_CALL") || hold != "" || !suppress {
+		t.Fatalf("marker before replay visible=%q hold=%q suppress=%v", visible, hold, suppress)
+	}
+	if visible != "note " {
+		t.Fatalf("marker prefix visible=%q", visible)
+	}
+}
+
+func sharedStreamedReplay(t *testing.T, chunks ...string) (string, Message, string) {
+	t.Helper()
+	events := make([]map[string]any, 0, len(chunks))
+	for i, chunk := range chunks {
+		event := map[string]any{"delta": map[string]any{"content": chunk}}
+		if i == len(chunks)-1 {
+			event["finish_reason"] = "stop"
+		}
+		events = append(events, event)
+	}
+	var streamed strings.Builder
+	resp, err := parseSSEStream(strings.NewReader(openCodeFreeSSEBody(t, events...)), func(delta string) {
+		streamed.WriteString(delta)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp == nil || len(resp.Choices) == 0 {
+		t.Fatal("empty sse response")
+	}
+	choice := resp.Choices[0]
+	return streamed.String(), choice.Message, choice.FinishReason
+}
+
 func mustAdoptOpenCodeFreeReplay(t *testing.T, content string) Message {
 	t.Helper()
 	msg := &Message{Role: "assistant", Content: content}
@@ -1393,6 +1575,25 @@ func TestOpenCodeFreeHostReplayDoesNotStream(t *testing.T) {
 	if suppress || hold != "" || visible != ordinary {
 		t.Fatalf("ordinary return visible=%q hold=%q suppress=%v", visible, hold, suppress)
 	}
+	pleaseReturn := "please return"
+	visible, hold, suppress = holdContentToolCallStreamMatching(pleaseReturn, false, openCodeFreeCompactToolName, false)
+	if suppress || hold != "" || visible != pleaseReturn {
+		t.Fatalf("please return visible=%q hold=%q suppress=%v", visible, hold, suppress)
+	}
+	noteTail := "note execute return"
+	visible, hold, suppress = holdContentToolCallStreamMatching(noteTail, false, openCodeFreeCompactToolName, false)
+	if suppress || visible != "note " || hold != "execute return" {
+		t.Fatalf("execute return tail visible=%q hold=%q suppress=%v", visible, hold, suppress)
+	}
+	visible, hold, suppress = holdContentToolCallStreamMatching(noteTail, true, openCodeFreeCompactToolName, false)
+	if suppress || hold != "" || visible != noteTail {
+		t.Fatalf("execute return tail flush visible=%q hold=%q suppress=%v", visible, hold, suppress)
+	}
+	openQuote := "say \"execute return"
+	visible, hold, suppress = holdContentToolCallStreamMatching(openQuote, false, openCodeFreeCompactToolName, false)
+	if suppress || hold != "" || visible != openQuote {
+		t.Fatalf("quoted execute return visible=%q hold=%q suppress=%v", visible, hold, suppress)
+	}
 	bare := "execute"
 	visible, hold, suppress = holdContentToolCallStreamMatching(bare, true, openCodeFreeCompactToolName, false)
 	if suppress || hold != "" || visible != bare {
@@ -1408,6 +1609,48 @@ func TestOpenCodeFreeHostReplayDoesNotStream(t *testing.T) {
 	if suppress || hold != "" || visible != serverMAC {
 		t.Fatalf("server MAC visible=%q hold=%q suppress=%v", visible, hold, suppress)
 	}
+	letter := "M"
+	visible, hold, suppress = holdContentToolCallStreamMatching(letter, false, openCodeFreeCompactToolName, false)
+	if suppress || hold != "" || visible != letter {
+		t.Fatalf("letter M visible=%q hold=%q suppress=%v", visible, hold, suppress)
+	}
+	two := "MA"
+	visible, hold, suppress = holdContentToolCallStreamMatching(two, false, openCodeFreeCompactToolName, false)
+	if suppress || hold != "" || visible != two {
+		t.Fatalf("letter MA visible=%q hold=%q suppress=%v", visible, hold, suppress)
+	}
+	planM := "Plan M"
+	visible, hold, suppress = holdContentToolCallStreamMatching(planM, false, openCodeFreeCompactToolName, false)
+	if suppress || hold != "" || visible != planM {
+		t.Fatalf("plan M visible=%q hold=%q suppress=%v", visible, hold, suppress)
+	}
+	quotedMACLAW := "note \"MACLAW\""
+	visible, hold, suppress = holdContentToolCallStreamMatching(quotedMACLAW, false, openCodeFreeCompactToolName, false)
+	if suppress || hold != "" || visible != quotedMACLAW {
+		t.Fatalf("quoted MACLAW visible=%q hold=%q suppress=%v", visible, hold, suppress)
+	}
+	execMVis, execMHold, execMSuppress, execMOK := openCodeFreeHostReplayStreamHold("execute M", false, false)
+	if !execMOK || execMSuppress || execMVis != "" || execMHold != "execute M" {
+		t.Fatalf("execute M visible=%q hold=%q suppress=%v ok=%v", execMVis, execMHold, execMSuppress, execMOK)
+	}
+	tagMVis, tagMHold, tagMSuppress, tagMOK := openCodeFreeHostReplayStreamHold("</tools> M", false, false)
+	if !tagMOK || tagMSuppress || tagMVis != "" || tagMHold != "</tools> M" {
+		t.Fatalf("tag M visible=%q hold=%q suppress=%v ok=%v", tagMVis, tagMHold, tagMSuppress, tagMOK)
+	}
+	serverMACLAW := "The server MACLAW"
+	visible, hold, suppress = holdContentToolCallStreamMatching(serverMACLAW, false, openCodeFreeCompactToolName, false)
+	if suppress || visible != "The server " || hold != "MACLAW" {
+		t.Fatalf("server MACLAW visible=%q hold=%q suppress=%v", visible, hold, suppress)
+	}
+	visible, hold, suppress = holdContentToolCallStreamMatching(serverMACLAW, true, openCodeFreeCompactToolName, false)
+	if suppress || hold != "" || visible != serverMACLAW {
+		t.Fatalf("server MACLAW flush visible=%q hold=%q suppress=%v", visible, hold, suppress)
+	}
+	shortTail := "execute return MACLA"
+	shortVis, shortHold, shortSuppress, shortOK := openCodeFreeHostReplayStreamHold(shortTail, false, false)
+	if !shortOK || shortSuppress || shortVis != "" || shortHold != shortTail {
+		t.Fatalf("short MAC tail visible=%q hold=%q suppress=%v ok=%v", shortVis, shortHold, shortSuppress, shortOK)
+	}
 	tokenHeadVis, tokenHead, tokenHeadSuppress, tokenHeadOK := openCodeFreeHostReplayStreamHold("MAC", false, false)
 	if !tokenHeadOK || tokenHeadSuppress || tokenHeadVis != "" || tokenHead != "MAC" {
 		t.Fatalf("token head visible=%q hold=%q suppress=%v ok=%v", tokenHeadVis, tokenHead, tokenHeadSuppress, tokenHeadOK)
@@ -1422,8 +1665,8 @@ func TestOpenCodeFreeHostReplayDoesNotStream(t *testing.T) {
 		t.Fatalf("please execute visible=%q hold=%q suppress=%v", visible, hold, suppress)
 	}
 	genericVisible, genericHold, genericSuppress := HoldContentToolCallStream(leaked, true)
-	if genericSuppress || genericHold != "" || genericVisible != leaked {
-		t.Fatalf("generic stream hid the replay: visible=%q hold=%q suppress=%v", genericVisible, genericHold, genericSuppress)
+	if !genericSuppress || genericHold != "" || genericVisible != "" {
+		t.Fatalf("generic stream showed the replay: visible=%q hold=%q suppress=%v", genericVisible, genericHold, genericSuppress)
 	}
 
 	proseMention := "请使用 return MACLAW_CALL(\"memory_recall\", {\"query\":\"天气\"}) 这种形式。"
@@ -1500,6 +1743,16 @@ func TestOpenCodeFreeHostReplayDoesNotStream(t *testing.T) {
 	leadTag, leadTagMsg, leadTagFinish := openCodeFreeStreamedReplay(t, "<", "/rfl:parameter>\nexecute return MACLAW_CALL(\"memory_recall\", {\"query\":\"天气\"})")
 	if leadTag != "" || leadTagFinish != "tool_calls" || leadTagMsg.Content != "" || len(leadTagMsg.ToolCalls) != 1 {
 		t.Fatalf("leading tag stream=%q finish=%q content=%q calls=%+v", leadTag, leadTagFinish, leadTagMsg.Content, leadTagMsg.ToolCalls)
+	}
+	unfinishedTools := "execute return tools.memory_recall"
+	unfinishedVis, unfinishedHold, unfinishedSuppress, unfinishedOK := openCodeFreeHostReplayStreamHold(unfinishedTools, false, false)
+	if !unfinishedOK || unfinishedSuppress || unfinishedVis != "" || unfinishedHold != unfinishedTools {
+		t.Fatalf("unfinished tools head visible=%q hold=%q suppress=%v ok=%v", unfinishedVis, unfinishedHold, unfinishedSuppress, unfinishedOK)
+	}
+	taggedTools := "<tools> execute return tools.memory_recall"
+	taggedVis, taggedHold, taggedSuppress, taggedOK := openCodeFreeHostReplayStreamHold(taggedTools, false, false)
+	if !taggedOK || taggedSuppress || taggedVis != "" || taggedHold != taggedTools {
+		t.Fatalf("tagged unfinished tools visible=%q hold=%q suppress=%v ok=%v", taggedVis, taggedHold, taggedSuppress, taggedOK)
 	}
 	word, wordMsg, wordFinish := openCodeFreeStreamedReplay(t, "ex", "ample")
 	if wordFinish != "stop" || word != "example" || wordMsg.Content != "example" || len(wordMsg.ToolCalls) != 0 {

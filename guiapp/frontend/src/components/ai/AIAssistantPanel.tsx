@@ -7,6 +7,7 @@ import { useVoiceTextSubmit } from "./useVoiceTextSubmit";
 import { cloneWorkflowUIState, useWorkflowState, type WorkflowUIState } from "./useWorkflowState";
 import { changedPreviewFilePath, cloneCodePreviewState, initialState as initialCodePreviewState, previewFocusAfterTabChange, useCodePreviewState, willDismissPreviewAfterClosingAll, willDismissPreviewAfterClosingFile, type CodePreviewUIState } from "./useCodePreviewState";
 import { CloudAgentFilesButton, useCloudAgentPreview } from "./useCloudAgentPreview";
+import { RepoWikiButton, RepoWikiSettingsDialog, useRepoWiki } from "./useRepoWiki";
 import { useBufferQueue } from "./useBufferQueue";
 import type { AttachmentInfo } from "./useBufferQueue";
 import { assistantMessageHasVisibleBody, reasoningTrailMarkdownOptions, renderMessage } from "./aiAssistantMarkdown";
@@ -28,7 +29,7 @@ import "./ensureAIAssistantPanelStyles";
 import { localizeText } from "./aiAssistantI18n";
 import { remoteAssistantActive, remoteAssistantCanSend, remoteAssistantClose, remoteAssistantSend, remoteAssistantSending, remoteAssistantStop, useRemoteAssistantSession } from "../layout/remoteAssistantSession";
 import { cloudAssistantInstanceId } from "../layout/cloudAgentAssistant";
-import { CloudGitConnectDialog } from "../layout/CloudGitConnectDialog";
+import { CloudGitConnectDialog, type GitConnectView } from "../layout/CloudGitConnectDialog";
 import { SidebarToggleCluster, type SidebarTogglesState } from "../layout/SidebarToggleCluster";
 import { CodingConflictLogStrip, CodingExecutionPlanCard } from "./aiCodingWorkbenchMiniPanels";
 import { ProjectSearchPanel, useProjectSearch } from "./ProjectSearchPanel";
@@ -88,7 +89,7 @@ import { useAssistantThemeMode } from "./useAssistantThemeMode";
 import { activeCodingAgentProgress, codingAgentComposerStatusText, codingAgentMessagesHavePlainTrail, codingAgentToolOperandText, codingAgentTurnFileChanges, latestCodingAgentTurnSnapshot, renderCodingAgentWorkingTrail } from "./CodingAgentProgressStatus";
 import { isToolProgressMessage } from "./aiAssistantProgressUtils";
 import { assistantLiveActivityLabel, assistantLiveActivityObject, assistantMessageOwnsLiveActivityAt, codingBubbleHostsLiveTitle, codingLiveAnswerStarted, codingLiveReasoningCue, codingShownLiveLabel, codingTimelineLastThoughtIndex, codingTimelineLiveThoughtIndex, codingTimelineThoughtIsCurrent, extractInFlightToolName, latchLiveModel, resolveAssistantLiveActivity, resolveLiveModelTarget, resolveStandaloneLiveActivityLabel } from "./assistantLiveActivity";
-import { IconBranch, IconRocket } from "./WorkbenchIcons";
+import { IconBranch, IconHourglass, IconPause, IconRocket, IconShare } from "./WorkbenchIcons";
 import { AITabBar } from "./AITabBar";
 import { localAssistantTabTitle } from "./aiAssistantI18n";
 import { getAITabDisplayTitle } from "./AITabItem";
@@ -224,6 +225,11 @@ function replyCardFingerprint(msg: ChatMessage): string {
 const emptyAssistantMessages: ChatMessage[] = [];
 const noopAssistantMessagesSubscribe = () => () => {};
 const getEmptyAssistantMessages = () => emptyAssistantMessages;
+
+function taskGitBindingKey(view: GitConnectView | undefined): string {
+    if (!view) return "";
+    return JSON.stringify([view.connected || false, view.service || "", view.origin || "", view.repo || "", view.ref || ""]);
+}
 
 export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
     const { onClose, lang, startOnWorkbenchHome = false, activeAssistantTask: activeAssistantTaskProp = null, chatFontSize = 14, chatFontFamily = "system", codingFontFamily = "system", chatBubblesEnabled = true, themeMode: controlledThemeMode, darkSchemeId, lightSchemeId = DEFAULT_ASSISTANT_LIGHT_SCHEME_ID, onThemeModeChange, audioInputDeviceId, audioOutputDeviceId, petVoiceStartSeq = 0, petFocusInputSeq = 0, pendingVEOpen, onPendingVEOpenHandled, pendingHistoryDiscussionOpen, onPendingHistoryDiscussionOpenHandled, appUpdateAvailable, onOpenAppReleaseNotes, onOpenAppUpdate, onDismissAppUpdate, availableProviders, currentModel, contactProviderName, contactModelId, contactIsHubService, modelOptions, modelMultipliers, modelsLoading, onSwitchProvider, onSwitchModel, onOpenModelMenu, onDismissModelMenu, activeExecutionProfile, codingInheritsAssistant, providerSelectionPending, profileSavePending, onOpenLLMSettings, onAddCustomModel, onLanguageChange, onActiveExecutionProfileChange, statusSlot, tasks: taskListProp, tasksLoaded: tasksLoadedProp, onOpenTask: onOpenTaskProp, brandId, brandDisplayName, brandDisplayNameCN, taskModelProviders, taskModelCurrent, taskModelOptions, taskModelLoading, onSwitchTaskProvider, onSwitchTaskModel, onOpenTaskModelMenu, onDismissTaskModelMenu, taskModelLabel, taskModelTitle, onFollowTaskModel, taskModelFollows, taskModelProviderName, taskModelIsHubService, taskModelSettled, taskModelSavePending, taskModelWhenSaved } = props;
@@ -4894,6 +4900,7 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
     }, [activeTab.expertId, activeTab.projectPath, latexSourcePath, codingPreviewAllowed, isCloudWorkspaceEnvironment, isPureCodingEnvironment, showCodePreview, sourcePreviewAllowed, workflowState.splitMode, codingConflictOpen, openDocPreview, activateCodePreviewPassive, reopenCodePreview]);
     const [fileFocusNonce, setFileFocusNonce] = useState(0);
     const [treeFocusNonce, setTreeFocusNonce] = useState(0);
+    const [repoWikiFocusNonce, setRepoWikiFocusNonce] = useState(0);
     const fileFocusNonceRef = useRef(0);
     const treeFocusNonceRef = useRef(0);
     fileFocusNonceRef.current = fileFocusNonce;
@@ -4907,6 +4914,29 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
         fileFocusNonceRef.current = next;
         setFileFocusNonce(next);
     };
+    const repoWikiAdoptFile = useCallback((file: Parameters<typeof adoptPreviewFile>[0]) => {
+        if (cloudAgentCover) {
+            cloudAgentPreview.openRepoWikiFile(file);
+            return;
+        }
+        adoptPreviewFile(file);
+        focusCodeFile(file.filePath);
+    }, [adoptPreviewFile, cloudAgentCover, cloudAgentPreview.openRepoWikiFile, focusCodeFile]);
+    const handleRepoWikiOpened = useCallback(() => {
+        focusAgentFileWriteRef.current?.();
+        setRepoWikiFocusNonce((value) => value + 1);
+    }, []);
+    const repoWikiProjectPath = cloudAgentCover
+        ? String(remoteChat?.projectPath || "")
+        : (isPureCodingEnvironment ? String(activeTab.projectPath || "") : "");
+    const repoWikiAvailable = isPureCodingEnvironment || !!(cloudAgentCover && String(remoteChat?.cloudKind || "").trim() === "coding");
+    const repoWiki = useRepoWiki({
+        projectPath: repoWikiProjectPath,
+        available: repoWikiAvailable,
+        activeFilePath: cloudAgentCover ? cloudAgentPreview.state.activeFilePath : codePreviewState.activeFilePath,
+        adoptFile: repoWikiAdoptFile,
+        onOpened: handleRepoWikiOpened,
+    });
     const taskResultPreviewTabIdRef = useRef(activeTab.id);
     if (taskResultPreviewTabIdRef.current !== activeTab.id) {
         taskResultPreviewTabIdRef.current = activeTab.id;
@@ -5120,6 +5150,19 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
     // changed-files chip in its right half; the plan checklist drops its copy.
     const [goalQuickBarVisible, setGoalQuickBarVisible] = useState(false);
     const [cloudGitConnectOpen, setCloudGitConnectOpen] = useState(false);
+    const [taskGitConnectOpen, setTaskGitConnectOpen] = useState(false);
+    const [taskGitOverride, setTaskGitOverride] = useState<{ path: string; baseKey: string; view: GitConnectView } | null>(null);
+    const durableTaskGit = activeTaskExecutionSnapshot.task?.git;
+    const durableTaskGitKey = taskGitBindingKey(durableTaskGit);
+    const durableTaskPath = activeTaskExecutionSnapshot.task
+        ? String(activeTaskExecutionSnapshot.task.project_path || activeTaskExecutionSnapshot.task.active_workflow?.project_path || "")
+        : "";
+    const taskGitProjectPath = durableTaskPath && isPureCodingEnvironment && !isCloudWorkspaceEnvironment && !remoteChat ? durableTaskPath : "";
+    const taskGitBinding = taskGitProjectPath
+        ? (taskGitOverride?.path === taskGitProjectPath && taskGitOverride.baseKey === durableTaskGitKey ? taskGitOverride.view : durableTaskGit)
+        : undefined;
+    const taskGit = taskGitBinding?.connected ? taskGitBinding : undefined;
+    useEffect(() => { setTaskGitConnectOpen(false); }, [taskGitProjectPath]);
     const { workspace: remoteWorkspace, label: remoteWorkspaceLabel } = resolveRemoteWorkspaceDisplay({ isRemoteCodingDev: isRemoteCodingDevEnvironment, isLive: remoteReconnectStatusPath === activeRemoteProjectPath, liveHost: remoteReconnect.host, liveWorkDir: remoteReconnect.workDir, livePort: remoteReconnect.port, tabHost: activeTab.remoteHost, tags: activeTaskExecutionSnapshot.task?.tags });
     const activeTaskSnapshotRunning = useMemo(() => executionSnapshotRawIsRunning(activeTaskExecutionSnapshot.raw), [activeTaskExecutionSnapshot]);
     const hasExplicitStreamingSessionList = Array.isArray(rawStreamingSessionKeys);
@@ -7930,7 +7973,7 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                             <SidebarToggleCluster {...sidebarToggles} lang={lang} />
                         </div>
                     )}
-                    <TaskExecutionHeading activeTab={activeTab} lang={lang} status={remoteChat ? { tone: remoteChat.canSend ? "running" : "pending", label: remoteChat.canSend ? remoteChat.machineName : localizeText(lang, remoteChat.offline ? "Offline" : "Read-only", remoteChat.offline ? "离线" : "只读", remoteChat.offline ? "離線" : "唯讀") } : (warmupChrome ? { tone: "pending", label: startupWarmup ? "" : initLabel } : taskExecutionStatus)} taskCreatedLabel={remoteChat ? "" : taskCreatedLabel} workingDirPath={remoteChat ? "" : activeTabWorkingDirPath} remoteWorkspace={remoteChat ? null : remoteWorkspace} remoteWorkspaceLabel={remoteChat ? (remoteChat.serverLabel || remoteChat.machineName) : remoteWorkspaceLabel} cloudGitRepo={remoteChat?.cloudGit?.connected ? (remoteChat.cloudGit.repo || "") : ""} cloudGitService={remoteChat?.cloudGit?.connected ? (remoteChat.cloudGit.service || "") : ""} cloudGitOrigin={remoteChat?.cloudGit?.connected ? (remoteChat.cloudGit.origin || "") : ""} cloudTaskKind={remoteChat?.cloud ? (remoteChat.cloudKind || "") : ""} title={title} />
+                    <TaskExecutionHeading activeTab={activeTab} lang={lang} status={remoteChat ? { tone: remoteChat.canSend ? "running" : "pending", label: remoteChat.canSend ? remoteChat.machineName : localizeText(lang, remoteChat.offline ? "Offline" : "Read-only", remoteChat.offline ? "离线" : "只读", remoteChat.offline ? "離線" : "唯讀") } : (warmupChrome ? { tone: "pending", label: startupWarmup ? "" : initLabel } : taskExecutionStatus)} taskCreatedLabel={remoteChat ? "" : taskCreatedLabel} workingDirPath={remoteChat ? "" : activeTabWorkingDirPath} remoteWorkspace={remoteChat ? null : remoteWorkspace} remoteWorkspaceLabel={remoteChat ? (remoteChat.serverLabel || remoteChat.machineName) : remoteWorkspaceLabel} gitRepo={remoteChat?.cloudGit?.connected ? (remoteChat.cloudGit.repo || "") : (taskGit?.repo || "")} gitService={remoteChat?.cloudGit?.connected ? (remoteChat.cloudGit.service || "") : (taskGit?.service || "")} gitOrigin={remoteChat?.cloudGit?.connected ? (remoteChat.cloudGit.origin || "") : (taskGit?.origin || "")} onManageRepository={taskGitProjectPath ? () => setTaskGitConnectOpen(true) : undefined} cloudTaskKind={remoteChat?.cloud ? (remoteChat.cloudKind || "") : ""} title={title} />
                     <div className="mc-task-execution-actions" data-testid="task-execution-actions" {...windowNoDragRegionProps()}>
                         <div className="mc-task-notification-slot" data-notification-tree="true" data-testid="task-notification-slot" {...windowNoDragRegionProps()}>
                             {/* The visible bell lives on the sidebar status row; this
@@ -7939,17 +7982,18 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                                 working from there. */}
                             <AssistantTitleBarNotifications active={panelActive && !wizardScreen} inline={false} bellHidden lang={lang} theme={t} />
                         </div>
+                        {repoWiki.available ? <RepoWikiButton lang={lang} generating={repoWiki.status.generating || repoWiki.loading} onClick={repoWiki.open} /> : null}
                         {remoteChat ? <>
                         {cloudAgentCover ? <CloudAgentFilesButton lang={lang} onOpen={() => { setPreviewPaneEverOpened(true); cloudAgentPreview.openFiles(); window.dispatchEvent(new CustomEvent(FOCUS_CLOUD_WORKSPACE_TREE_EVENT)); }} /> : null}
-                        <button className="task-pause-btn" data-action="cancel" type="button" onClick={() => { void handleCancel(); }} disabled={!remoteChat.canSend || !!remoteChat.activity?.stopping} aria-busy={!!remoteChat.activity?.stopping} aria-label={localizeText(lang, "Pause task", "暂停任务", "暫停任務")} title={localizeText(lang, "Pause task", "暂停任务", "暫停任務")}>{remoteChat.activity?.stopping ? localizeText(lang, "Stopping…", "正在停止…", "正在停止…") : localizeText(lang, "Pause task", "暂停任务", "暫停任務")}</button>
+                        <button className="task-pause-btn task-icon-btn" data-action="cancel" type="button" onClick={() => { void handleCancel(); }} disabled={!remoteChat.canSend || !!remoteChat.activity?.stopping} aria-busy={!!remoteChat.activity?.stopping} aria-label={localizeText(lang, remoteChat.activity?.stopping ? "Stopping…" : "Pause task", remoteChat.activity?.stopping ? "正在停止…" : "暂停任务", remoteChat.activity?.stopping ? "正在停止…" : "暫停任務")} title={localizeText(lang, remoteChat.activity?.stopping ? "Stopping…" : "Pause task", remoteChat.activity?.stopping ? "正在停止…" : "暂停任务", remoteChat.activity?.stopping ? "正在停止…" : "暫停任務")}>{remoteChat.activity?.stopping ? <IconHourglass size={16} /> : <IconPause size={16} />}</button>
                         {/* Leaving the covered view lives in the switcher (tab activation retires it). */}
                         <TaskTabSwitcher tabs={tabState.tabs} activeTabId={tabState.activeTabId} lang={lang} onActivate={activateSwitchingTab} onClose={closeTabWithProjectCleanup} tasks={taskListProp} onOpenTask={onOpenTaskProp} />
                         <BugReportButton lang={lang} />
                         </> : startupWarmup ? null : <>
-                        {skillRecordingHere ? <button className="task-skill-pause-btn" data-testid="skill-recording-pause-btn" type="button" onClick={handleToggleSkillRecording} disabled={skillRecordingBusy} aria-busy={skillRecordingBusy} aria-label={localizeText(lang, "Pause skill recording", "暂停 Skill 录制", "暫停 Skill 錄製")} title={localizeText(lang, `Pause skill recording (${skillRecordingCount} steps)`, `暂停 Skill 录制（已记录 ${skillRecordingCount} 步）`, `暫停 Skill 錄製（已記錄 ${skillRecordingCount} 步）`)}><span className="aiti-recording-dot" aria-hidden="true" /><span className="task-skill-pause-label">{localizeText(lang, "Pause", "暂停", "暫停")}</span></button> : null}
+                        {skillRecordingHere ? <button className="task-skill-pause-btn" data-testid="skill-recording-pause-btn" type="button" onClick={handleToggleSkillRecording} disabled={skillRecordingBusy} aria-busy={skillRecordingBusy} aria-label={localizeText(lang, "Pause skill recording", "暂停 Skill 录制", "暫停 Skill 錄製")} title={localizeText(lang, `Pause skill recording (${skillRecordingCount} steps)`, `暂停 Skill 录制（已记录 ${skillRecordingCount} 步）`, `暫停 Skill 錄製（已記錄 ${skillRecordingCount} 步）`)}><span className="aiti-recording-dot" aria-hidden="true" /><IconPause size={14} /></button> : null}
                         <TaskTabSwitcher tabs={tabState.tabs} activeTabId={tabState.activeTabId} lang={lang} onActivate={activateSwitchingTab} onClose={closeTabWithProjectCleanup} tasks={taskListProp} onOpenTask={onOpenTaskProp} />
                         <BugReportButton lang={lang} />
-                        <button className="task-share-btn" data-testid="task-share-btn" type="button" onClick={() => { void shareCurrentTask(); }} aria-label={localizeText(lang, "Share task", "分享任务", "分享任務")}>{localizeText(lang, "Share", "分享", "分享")}</button>
+                        <button className="task-share-btn task-icon-btn" data-testid="task-share-btn" type="button" onClick={() => { void shareCurrentTask(); }} aria-label={localizeText(lang, "Share task", "分享任务", "分享任務")} title={localizeText(lang, "Share task", "分享任务", "分享任務")}><IconShare size={16} /></button>
                         <TaskMoreActions lang={lang} onSave={openSaveTaskDialog} onClear={clearActiveHistory} onCopyTitle={() => { const titleText = String(assistantTaskTitle(activeTab, lang, taskListProp) || deriveTaskNameFromMessages()).trim(); if (titleText && typeof navigator !== "undefined" && navigator.clipboard?.writeText) return navigator.clipboard.writeText(titleText); }} onPreview={codingPreviewAllowed ? handleOpenPreviewPanel : undefined} onRecordSkill={skillRecordingHere ? undefined : handleToggleSkillRecording} recordSkillDisabled={skillRecordingElsewhere} recordSkillPending={!skillRecordingHere && (skillRecordingBusy || skillRecordingAwaitingDecision)} />
                         </>}
                         {inline && (onHideWindow || onToggleMaximize) ? (
@@ -8153,6 +8197,17 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
             {cloudGitConnectOpen && remoteChat?.cloudGit ? (
                 <CloudGitConnectDialog lang={lang} instanceId={cloudAssistantInstanceId()} onClose={() => setCloudGitConnectOpen(false)} />
             ) : null}
+            {taskGitConnectOpen && taskGitProjectPath ? (
+                <CloudGitConnectDialog
+                    key={taskGitProjectPath}
+                    lang={lang}
+                    projectPath={taskGitProjectPath}
+                    onClose={() => setTaskGitConnectOpen(false)}
+                    onConnected={(_repo, view) => {
+                        if (view) setTaskGitOverride({ path: taskGitProjectPath, baseKey: durableTaskGitKey, view });
+                    }}
+                />
+            ) : null}
             {panelActive && renameGroupTargetTab && (
                 <AIAssistantRenameGroupDialog
                     error={renameGroupError}
@@ -8167,6 +8222,7 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
             )}
             {panelActive && participantInviteTargetTab && <TabParticipantInviteDialog key={participantInviteTargetTab.id} tab={participantInviteTargetTab} lang={lang} theme={t} onClose={() => setParticipantInviteTargetTabId(null)} onAddParticipantToTab={addParticipantToTab} />}
             {panelActive && <ExpertOptimizeEditorDialog lang={lang} draft={expertOptimizeDraft} onClose={clearExpertOptimizeDraft} />}
+            {panelActive && repoWiki.settingsOpen ? <RepoWikiSettingsDialog lang={lang} theme={t} enabled={repoWiki.status.enabled} loading={repoWiki.loading} error={repoWiki.status.error} onToggle={repoWiki.setEnabled} onClose={repoWiki.closeSettings} /> : null}
             </div>
             {(!showWelcomeView && !projectSearch.open && previewPaneEverOpened) ? (
                 <Suspense fallback={null}>
@@ -8191,6 +8247,8 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                         cloudMode={paneCloudMode}
                         fileFocusNonce={fileFocusNonce}
                         treeFocusNonce={treeFocusNonce}
+                        repoWikiFocusNonce={repoWikiFocusNonce}
+                        onOpenRepoWikiPage={repoWiki.openPage}
                         openWorkspaceFile={paneOpenWorkspaceFile}
                         replaceWorkspaceFileContent={paneReplaceWorkspaceFileContent}
                         submitAgentView={panelSubmitAgentView}

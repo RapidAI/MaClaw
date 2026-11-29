@@ -13,13 +13,11 @@ import (
 	"github.com/fsnotify/fsnotify"
 )
 
-// uiLanguageFileName sits beside config.json. The companion process has its
-// own WebView and its own in-memory language, taken once at startup. The main
-// window writes this file from SetLanguage so an already-open companion can
-// follow a later switch, including Mongolian back to Chinese.
+// uiLanguageFileName sits beside config.json so both windows share language
+// changes, including Mongolian back to Chinese.
 const uiLanguageFileName = "ui-language.json"
 
-// uiLanguageEvent is emitted in the companion process when that file changes.
+// uiLanguageEvent notifies the companion window when the shared file changes.
 const uiLanguageEvent = "ui-language:changed"
 
 const uiLanguageReadAttempts = 4
@@ -29,21 +27,13 @@ type uiLanguageNote struct {
 	Language string `json:"language"`
 }
 
-// uiLanguageMu keeps one process's compare-and-write atomic. The companion
-// is another process, so it can still see the remove-then-rename gap; the
-// watcher retries that read.
+// uiLanguageMu keeps compare-and-write atomic. The watcher retries reads
+// across the remove-then-rename gap.
 var uiLanguageMu sync.Mutex
 
 func uiLanguageWatchRelevant(name string) bool {
 	base := filepath.Base(name)
 	return base == uiLanguageFileName || base == uiLanguageFileName+".tmp"
-}
-
-// uiLanguagePublishedBy reports whether this launch mode may write the shared
-// language file. The companion process reads it. A write from that process
-// would put its startup language back over a switch the main window just saved.
-func uiLanguagePublishedBy(mode string) bool {
-	return mode != desktopLaunchFileCompanion
 }
 
 // uiLanguageSkipRealProfile is true while go test is executing this package.
@@ -126,7 +116,7 @@ func (a *App) publishUILanguageIfCurrent(lang string) error {
 }
 
 // writeUILanguageFile stores the interface language where the companion
-// process can read it. The same tag is left untouched. Callers that publish
+// window can read it. The same tag is left untouched. Callers that publish
 // a live switch use publishUILanguageIfCurrent so an older call cannot
 // restore the previous tag.
 func (a *App) writeUILanguageFile(lang string) error {
@@ -159,8 +149,8 @@ func (a *App) writeUILanguageBody(lang string) error {
 	return fileCompanionWriteAtomicFile(path, body, 0o600)
 }
 
-// languageFanout receives a language the companion is about to publish.
-// Tests use it because a headless App has no Wails event context.
+// languageFanout receives a language before the companion notification is
+// emitted. Tests use it because a headless App has no Wails event context.
 var (
 	languageFanoutMu sync.Mutex
 	languageFanout   func(*App, string)

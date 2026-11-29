@@ -11,6 +11,7 @@ import {
     cloudAgentWritesOpenPreview,
 } from "./cloudAgentPreview";
 import { dismissCloudAgentPreviewOpens } from "./cloudAgentVisualPreview";
+import { IconFolder } from "./WorkbenchIcons";
 import type { RemoteAssistantSession } from "../layout/remoteAssistantSession";
 import { useCodePreviewState, type CodePreviewUIState } from "./useCodePreviewState";
 
@@ -39,6 +40,7 @@ export type CloudAgentPreviewController = {
     /** Focus one changed file. An adopted path is selected; a new path is fetched first. */
     focusPath: (path: string) => void;
     openWorkspaceFile: (file: Parameters<ReturnType<typeof useCodePreviewState>["openWorkspaceFile"]>[0]) => boolean;
+    openRepoWikiFile: (file: Parameters<ReturnType<typeof useCodePreviewState>["adoptPreviewFile"]>[0]) => void;
     replaceWorkspaceFileContent: (filePath: string, content: string) => void;
 };
 
@@ -215,6 +217,12 @@ export function useCloudAgentPreview(
         })();
     }, [focusFileRef, preview.adoptPreviewFile, preview.focusFile, preview.state.files]);
 
+    const openRepoWikiFile = useCallback((file: Parameters<typeof preview.adoptPreviewFile>[0]) => {
+        preview.adoptPreviewFile(file);
+        preview.focusFile(file.filePath);
+        focusFileRef.current?.();
+    }, [focusFileRef, preview.adoptPreviewFile, preview.focusFile]);
+
     return {
         active: preview.state.active,
         state: preview.state,
@@ -231,6 +239,7 @@ export function useCloudAgentPreview(
         selectFile: preview.selectFile,
         focusPath,
         openWorkspaceFile: preview.openWorkspaceFile,
+        openRepoWikiFile,
         replaceWorkspaceFileContent: preview.replaceWorkspaceFileContent,
     };
 }
@@ -241,13 +250,13 @@ export function CloudAgentFilesButton({ lang, onOpen }: { lang: string; onOpen: 
     return (
         <button
             type="button"
-            className="task-pause-btn"
+            className="task-icon-btn"
             data-testid="cloud-agent-files-btn"
             onClick={onOpen}
             aria-label={label}
             title={localizeText(lang, "Browse workspace files", "浏览工作区文件", "瀏覽工作區檔案")}
         >
-            {label}
+            <IconFolder size={16} />
         </button>
     );
 }

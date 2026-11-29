@@ -45,8 +45,8 @@ func TestSyncFileCompanionShareChatUploadsTheTranscript(t *testing.T) {
 		},
 	}
 	t.Cleanup(func() {
-		if app.imHandler != nil && app.imHandler.memory != nil {
-			app.imHandler.memory.Stop()
+		if app.fileCompanionHandler() != nil && app.fileCompanionHandler().memory != nil {
+			app.fileCompanionHandler().memory.Stop()
 		}
 	})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -128,8 +128,8 @@ func TestFetchFileCompanionShareChatReadsAndStoresTheTranscript(t *testing.T) {
 		},
 	}
 	t.Cleanup(func() {
-		if app.imHandler != nil && app.imHandler.memory != nil {
-			app.imHandler.memory.Stop()
+		if app.fileCompanionHandler() != nil && app.fileCompanionHandler().memory != nil {
+			app.fileCompanionHandler().memory.Stop()
 		}
 	})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -284,8 +284,8 @@ func TestFetchFileCompanionShareChatLeavesAnInFlightTurnAlone(t *testing.T) {
 		},
 	}
 	t.Cleanup(func() {
-		if app.imHandler != nil && app.imHandler.memory != nil {
-			app.imHandler.memory.Stop()
+		if app.fileCompanionHandler() != nil && app.fileCompanionHandler().memory != nil {
+			app.fileCompanionHandler().memory.Stop()
 		}
 	})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -310,7 +310,10 @@ func TestFetchFileCompanionShareChatLeavesAnInFlightTurnAlone(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	app.imHandler.beginInFlightTurn("file-companion:"+sessionID, "本地正在问的问题", &LoopContext{})
+	if err := app.ensureFileCompanionHandler("file-companion:"+sessionID, sessionID); err != nil {
+		t.Fatal(err)
+	}
+	app.fileCompanionHandler().beginInFlightTurn("file-companion:"+sessionID, "本地正在问的问题", &LoopContext{})
 	got, err := app.FetchFileCompanionShareChat(opened.Path)
 	if err != nil {
 		t.Fatal(err)
@@ -349,8 +352,8 @@ func TestPublishFileCompanionShareQuestionBeforeTheAnswer(t *testing.T) {
 		configCache:      corelib.AppConfig{RemoteHubURL: server.URL, RemoteViewerToken: "viewer-token"},
 	}
 	t.Cleanup(func() {
-		if app.imHandler != nil && app.imHandler.memory != nil {
-			app.imHandler.memory.Stop()
+		if app.fileCompanionHandler() != nil && app.fileCompanionHandler().memory != nil {
+			app.fileCompanionHandler().memory.Stop()
 		}
 	})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -434,8 +437,8 @@ func TestSyncFileCompanionShareChatKeepsANewerQuestion(t *testing.T) {
 		configCache:      corelib.AppConfig{RemoteHubURL: server.URL, RemoteViewerToken: "viewer-token"},
 	}
 	t.Cleanup(func() {
-		if app.imHandler != nil && app.imHandler.memory != nil {
-			app.imHandler.memory.Stop()
+		if app.fileCompanionHandler() != nil && app.fileCompanionHandler().memory != nil {
+			app.fileCompanionHandler().memory.Stop()
 		}
 	})
 	ctx, cancel := context.WithCancel(context.Background())

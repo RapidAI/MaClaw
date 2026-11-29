@@ -22,9 +22,9 @@ import (
 // jail-relative — the srv enforces containment and secret-file exclusion, and
 // no absolute server path ever reaches the frontend (abs_path stays empty).
 
-// cloudAgentDownloadMaxFileBytes matches the srv read/pack cap: the bytes
-// cross the Hub base64'd inside an exec result capped at 8MB, and a bigger
-// download would arrive truncated rather than complete.
+// cloudAgentDownloadMaxFileBytes bounds one read/pack response chunk: the
+// bytes cross the Hub base64'd inside an exec result capped at 8MB. Directory
+// archives are streamed in multiple chunks rather than capped at this size.
 const cloudAgentDownloadMaxFileBytes int64 = 4 << 20
 
 // Upload goes the other way: every op body crosses two 1MB request readers
@@ -58,6 +58,17 @@ func (a *App) cloudAgentOp(instanceID, op string, body map[string]any) (string, 
 		return raw, nil
 	}
 	return a.cloudAgentOpGrant(instanceID, op, body, true)
+}
+
+// cloudAgentOpOnce is for non-idempotent ops where a retry can duplicate work.
+func (a *App) cloudAgentOpOnce(instanceID, op string, body map[string]any) (string, error) {
+	raw, err := a.cloudAgentOpGrant(instanceID, op, body, false)
+	if err != nil {
+		cloudAgentGrantCache.Lock()
+		delete(cloudAgentGrantCache.byID, instanceID)
+		cloudAgentGrantCache.Unlock()
+	}
+	return raw, err
 }
 
 func (a *App) cloudAgentOpGrant(instanceID, op string, body map[string]any, freshGrant bool) (string, error) {
@@ -351,17 +362,52 @@ func (a *App) downloadCloudAgentWorkbenchEntry(instanceID, relativePath string, 
 	if dest = strings.TrimSpace(dest); dest == "" {
 		return "", nil
 	}
-	var op string
-	var maxBytes int64
 	if props.IsDir {
-		op = "cloud_pack_dir"
-	} else {
-		op = "cloud_read_file"
-		maxBytes = cloudAgentDownloadMaxFileBytes
+		raw, err := a.cloudAgentOpOnce(instanceID, "cloud_pack_dir", map[string]any{
+			"path":    relativePath,
+			"chunked": true,
+		})
+		if err != nil {
+			return "", err
+		}
+		var archive struct {
+			ArchiveID string `json:"archive_id"`
+			Name      string `json:"name"`
+			Format    string `json:"format"`
+			Size      int64  `json:"size"`
+			Data      string `json:"data_base64"`
+		}
+		if err := json.Unmarshal([]byte(raw), &archive); err != nil {
+			return "", fmt.Errorf("云端归档结果无法读取")
+		}
+		archive.ArchiveID = strings.TrimSpace(archive.ArchiveID)
+		if archive.ArchiveID == "" {
+			data, err := base64.StdEncoding.DecodeString(archive.Data)
+			if err != nil || archive.Size <= 0 || int64(len(data)) != archive.Size {
+				return "", fmt.Errorf("云端归档结果无法读取")
+			}
+			if err := writeCloudAgentDownloadFile(dest, data); err != nil {
+				return "", err
+			}
+			return dest, nil
+		}
+		if archive.Size <= 0 {
+			return "", fmt.Errorf("云端归档结果无法读取")
+		}
+		defer func() {
+			go func() {
+				_, _ = a.cloudAgentOpOnce(instanceID, "cloud_delete_archive", map[string]any{"archive_id": archive.ArchiveID})
+			}()
+		}()
+		if err := a.saveCloudAgentArchive(instanceID, archive.ArchiveID, archive.Size, dest); err != nil {
+			return "", err
+		}
+		return dest, nil
 	}
-	raw, err := a.cloudAgentOp(instanceID, op, map[string]any{
+
+	raw, err := a.cloudAgentOp(instanceID, "cloud_read_file", map[string]any{
 		"path":      relativePath,
-		"max_bytes": maxBytes,
+		"max_bytes": cloudAgentDownloadMaxFileBytes,
 	})
 	if err != nil {
 		return "", err
@@ -381,11 +427,91 @@ func (a *App) downloadCloudAgentWorkbenchEntry(instanceID, relativePath string, 
 	if err != nil {
 		return "", fmt.Errorf("云端文件结果无法读取")
 	}
-	if err := os.WriteFile(dest, data, 0o600); err != nil {
-		_ = os.Remove(dest)
+	if err := writeCloudAgentDownloadFile(dest, data); err != nil {
 		return "", err
 	}
 	return dest, nil
+}
+
+func writeCloudAgentDownloadFile(dest string, data []byte) (retErr error) {
+	file, err := os.CreateTemp(filepath.Dir(dest), ".maclaw-cloud-download-*")
+	if err != nil {
+		return err
+	}
+	tempPath := file.Name()
+	defer func() {
+		_ = file.Close()
+		if retErr != nil {
+			_ = os.Remove(tempPath)
+		}
+	}()
+	if _, err := file.Write(data); err != nil {
+		return err
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	return replaceCloudAgentDownloadFile(tempPath, dest)
+}
+
+func (a *App) saveCloudAgentArchive(instanceID, archiveID string, size int64, dest string) (retErr error) {
+	file, err := os.CreateTemp(filepath.Dir(dest), ".maclaw-cloud-download-*")
+	if err != nil {
+		return err
+	}
+	tempPath := file.Name()
+	defer func() {
+		_ = file.Close()
+		if retErr != nil {
+			_ = os.Remove(tempPath)
+		}
+	}()
+
+	var offset int64
+	for offset < size {
+		raw, err := a.cloudAgentOp(instanceID, "cloud_read_archive", map[string]any{
+			"archive_id": archiveID,
+			"offset":     offset,
+			"max_bytes":  cloudAgentDownloadMaxFileBytes,
+		})
+		if err != nil {
+			return err
+		}
+		var chunk struct {
+			ArchiveID string `json:"archive_id"`
+			Offset    int64  `json:"offset"`
+			Size      int64  `json:"size"`
+			Data      string `json:"data_base64"`
+		}
+		if err := json.Unmarshal([]byte(raw), &chunk); err != nil {
+			return fmt.Errorf("云端归档分块无法读取")
+		}
+		if chunk.ArchiveID != archiveID || chunk.Offset != offset || chunk.Size != size {
+			return fmt.Errorf("云端归档分块不连续")
+		}
+		data, err := base64.StdEncoding.DecodeString(chunk.Data)
+		if err != nil || len(data) == 0 || int64(len(data)) > cloudAgentDownloadMaxFileBytes || offset+int64(len(data)) > size {
+			return fmt.Errorf("云端归档分块无法读取")
+		}
+		if _, err := file.Write(data); err != nil {
+			return err
+		}
+		offset += int64(len(data))
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	if err := replaceCloudAgentDownloadFile(tempPath, dest); err != nil {
+		return err
+	}
+	return nil
+}
+
+func replaceCloudAgentDownloadFile(tempPath, dest string) error {
+	if err := os.Rename(tempPath, dest); err != nil {
+		return fmt.Errorf("保存下载文件失败: %w", err)
+	}
+	return nil
 }
 
 // openCloudAgentWorkbenchFileInVSCode mirrors the remote flow: download to a

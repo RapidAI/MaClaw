@@ -2,6 +2,7 @@ package guiapp
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -738,11 +739,11 @@ func (a *App) DeleteMobileDocumentDraft(draftID string) error {
 // ImportMobileDocumentFromPath reads a local filesystem path and publishes the
 // ORIGINAL file to Hub (multipart upload). Hub keeps the original for Mobile
 // preview/share and extracts text when possible for AI convenience.
-func (a *App) ImportMobileDocumentFromPath(path string) (*MobileDocumentDraftSummary, error) {
+func (a *App) ImportMobileDocumentFromPath(ctx context.Context, path string) (*MobileDocumentDraftSummary, error) {
 	if a == nil {
 		return nil, fmt.Errorf("app is not initialized")
 	}
-	if err := a.fileCompanionRejectUngranted(path); err != nil {
+	if err := a.authorizeFileCompanionBindingCall(ctx, path); err != nil {
 		return nil, err
 	}
 	path = strings.TrimSpace(path)

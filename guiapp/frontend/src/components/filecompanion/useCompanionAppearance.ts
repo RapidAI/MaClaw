@@ -1,3 +1,4 @@
+import { EventsOn } from "../../../wailsjs/runtime";
 import { createContext, createElement, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createCodePreviewTheme, type CodePreviewTheme } from "../ai/CodePreviewPanel";
 import type { Theme } from "../ai/aiAssistantPanelTheme";
@@ -31,15 +32,6 @@ function appearanceValue(choice: UIAppearanceChoice): CompanionAppearance {
 }
 
 const CompanionAppearanceContext = createContext<CompanionAppearance>(appearanceValue(readLocalUIAppearance()));
-
-type RuntimeAPI = {
-    EventsOn?: (name: string, cb: (payload: unknown) => void) => void;
-    EventsOff?: (name: string) => void;
-};
-
-function runtimeAPI(): RuntimeAPI | undefined {
-    return (window as unknown as { runtime?: RuntimeAPI }).runtime;
-}
 
 function paintDocumentAppearance(choice: UIAppearanceChoice): void {
     const root = document.documentElement;
@@ -124,15 +116,14 @@ export function useCompanionAppearanceState(): CompanionAppearance {
             eventApplied = true;
             apply(next);
         };
-        const runtime = runtimeAPI();
-        runtime?.EventsOn?.(UI_APPEARANCE_EVENT, onChange);
+        const offAppearance = EventsOn(UI_APPEARANCE_EVENT, onChange);
         void fetchUIAppearance().then((next) => {
             if (cancelled || eventApplied || !next) return;
             apply(next);
         });
         return () => {
             cancelled = true;
-            runtime?.EventsOff?.(UI_APPEARANCE_EVENT);
+            offAppearance?.();
         };
     }, []);
 

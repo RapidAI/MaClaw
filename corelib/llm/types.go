@@ -70,6 +70,12 @@ type Message struct {
 	// thinking text. Tool-call signatures stay on ToolCall.
 	ThoughtSignature string      `json:"thought_signature,omitempty"`
 	RawContent       interface{} `json:"-"`
+	// ThinkParked is set when ReasoningContent includes a scratchpad peeled out
+	// of a think block. An empty Content must not copy that merged lane back
+	// into the answer. ReasoningChannel is the provider reasoning channel
+	// before that peel was joined, and is the only text that promotion may copy.
+	ThinkParked      bool   `json:"think_parked,omitempty"`
+	ReasoningChannel string `json:"-"`
 }
 
 type ToolCallFunction struct {
@@ -217,11 +223,6 @@ func openAIReasoningText(reasoningContent, reasoning, thinking string) string {
 	return thinking
 }
 
-// openAIThinkTagPattern accepts the common provider convention of placing
-// reasoning in <think> blocks within the normal OpenAI-compatible content
-// field. The unclosed form matters when an upstream response is truncated.
-var openAIThinkTagPattern = regexp.MustCompile(`(?si)<think>.*?</think>|<think>.*$`)
-
 // AnswerFromReasoningOnly returns the document a parser should read from a
 // reasoning channel. Visible text outside <think> wins. A channel that is
 // only a think block returns the inside, because that is where the document
@@ -278,27 +279,22 @@ func openAIFlexibleParts(raw json.RawMessage) (visible, think string) {
 }
 
 func splitOpenAIThinkingTags(content string) (visible string, reasoning string) {
-	if !strings.Contains(strings.ToLower(content), "<think>") {
-		return strings.TrimSpace(content), ""
-	}
+	visible, reasoning = SplitInlineThinkTags(content)
+	return strings.TrimSpace(visible), reasoning
+}
 
-	var parts []string
-	visible = openAIThinkTagPattern.ReplaceAllStringFunc(content, func(match string) string {
-		body := match
-		lower := strings.ToLower(body)
-		if strings.HasPrefix(lower, "<think>") {
-			body = body[len("<think>"):]
-			lower = lower[len("<think>"):]
-		}
-		if end := strings.LastIndex(lower, "</think>"); end >= 0 {
-			body = body[:end]
-		}
-		if text := strings.TrimSpace(body); text != "" {
-			parts = append(parts, text)
-		}
-		return ""
-	})
-	return strings.TrimSpace(visible), strings.Join(parts, "\n")
+// noteInlineThinkPark marks a message whose reasoning lane contains a scratchpad
+// peeled out of a think block. channel is the provider reasoning channel
+// before that peel is joined, so a later empty-content promotion can copy the
+// answer without also copying the scratchpad.
+func noteInlineThinkPark(msg *Message, channel, tagged string) {
+	if msg == nil || strings.TrimSpace(tagged) == "" {
+		return
+	}
+	msg.ThinkParked = true
+	if strings.TrimSpace(msg.ReasoningChannel) == "" {
+		msg.ReasoningChannel = channel
+	}
 }
 
 func mergeOpenAIReasoningText(explicit, tagged string) string {
@@ -452,6 +448,7 @@ func projectOpenAIWireResponseWithToolParser(wire openAIWireResponse, contentToo
 			ThoughtSignature: signature,
 			RawContent:       rawContent,
 		}
+		noteInlineThinkPark(&msg, explicitReasoning, taggedReasoning)
 		finishReason := choice.FinishReason
 		if finishReason == "function_call" {
 			finishReason = "tool_calls"

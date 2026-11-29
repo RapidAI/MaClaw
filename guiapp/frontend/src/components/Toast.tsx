@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useCallback, useEffect, useRef } from 'react';
-import { EventsOn, EventsOff } from '../../wailsjs/runtime';
+import { EventsOn } from '../../wailsjs/runtime';
 
 // ── Types ──
 

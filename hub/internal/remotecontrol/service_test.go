@@ -525,6 +525,17 @@ func TestFetchFileOpPermissions(t *testing.T) {
 	}
 }
 
+func TestCloudArchiveOpsAllowViewGrants(t *testing.T) {
+	for _, op := range []string{OpCloudPackDir, OpCloudReadArchive, OpCloudDeleteArchive} {
+		if !allowedOp(op) {
+			t.Fatalf("%s must be a known op", op)
+		}
+		if !permissionAllows(PermView, op) || !permissionAllows(PermOperate, op) {
+			t.Fatalf("%s must be allowed for view and operate grants", op)
+		}
+	}
+}
+
 func TestListDirsOpRequiresOperate(t *testing.T) {
 	// list_dirs enumerates the controlled filesystem for the new-task
 	// directory picker. It reads only, but it stays an operate op — a view
@@ -537,6 +548,21 @@ func TestListDirsOpRequiresOperate(t *testing.T) {
 	}
 	if !permissionAllows(PermOperate, OpListDirs) {
 		t.Fatal("list_dirs must be allowed for operate grants")
+	}
+}
+
+func TestRepoWikiOpsUseReadAndWritePermissions(t *testing.T) {
+	if !allowedOp(OpCloudRepoWikiSnapshot) || !permissionAllows(PermView, OpCloudRepoWikiSnapshot) || !permissionAllows(PermOperate, OpCloudRepoWikiSnapshot) {
+		t.Fatal("Repo Wiki snapshot must remain a read-only op")
+	}
+	if !allowedOp(OpCloudRepoWikiWrite) {
+		t.Fatal("Repo Wiki write must be a known op")
+	}
+	if permissionAllows(PermView, OpCloudRepoWikiWrite) {
+		t.Fatal("Repo Wiki write must reject view grants")
+	}
+	if !permissionAllows(PermOperate, OpCloudRepoWikiWrite) {
+		t.Fatal("Repo Wiki write must be allowed for operate grants")
 	}
 }
 

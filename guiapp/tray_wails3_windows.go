@@ -15,10 +15,5 @@ func setupTray3(app *App, args []string) {
 	if secondInstanceRequestsQuit(args) {
 		return
 	}
-	launch := classifyDesktopLaunch(args)
-	if launch.Mode != desktopLaunchFileCompanion {
-		startSystray(app)
-	} else {
-		bootLog("file-companion skip tray")
-	}
+	startSystray(app)
 }

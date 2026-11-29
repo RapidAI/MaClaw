@@ -2824,7 +2824,7 @@ func postFileCompanionShareTo(endpoint, viewer, name, visibility, password, targ
 }
 
 // fileCompanionNotificationLaunch is replaced in tests so opening a share does
-// not start a real companion process.
+// not create a real companion window.
 var fileCompanionNotificationLaunch = func(a *App, paths []string) error {
 	return a.LaunchFileCompanion(paths)
 }
@@ -4129,8 +4129,8 @@ func (a *App) purgeFileCompanionProjectData(path string) {
 	}
 	userID := "file-companion:" + sessionID
 	a.fileCompanionCancelNote(sessionID)
-	if a.isFileCompanionProcess() && a.imHandler != nil {
-		_, _ = a.imHandler.RequestCancelSessionForUser(userID)
+	if a.fileCompanionHandler() != nil {
+		_, _ = a.fileCompanionHandler().RequestCancelSessionForUser(userID)
 		side := filepath.Join(a.GetDataDir(), "file-companion", "sessions", sessionID+".json")
 		_ = a.fileCompanionDropChat(userID, side)
 	} else {

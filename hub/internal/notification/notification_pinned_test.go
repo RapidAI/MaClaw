@@ -144,10 +144,21 @@ func TestValidatePinnedFields(t *testing.T) {
 	if !req.Pinned {
 		t.Errorf("pinned_forever must imply pinned")
 	}
-	// Non-http links are rejected.
+	// Non-http links are rejected. A feature link is kept in canonical form.
 	req = CreateRequest{Pinned: true, LinkURL: "javascript:alert(1)"}
 	if err := validatePinnedFields(&req); err == nil || !strings.Contains(err.Error(), "http") {
 		t.Errorf("javascript: link must be rejected, got %v", err)
+	}
+	req = CreateRequest{Pinned: true, LinkURL: "MACLAW://NAV/Knowledge/"}
+	if err := validatePinnedFields(&req); err != nil {
+		t.Fatalf("feature link: %v", err)
+	}
+	if req.LinkURL != "maclaw://nav/knowledge" {
+		t.Errorf("feature link = %q", req.LinkURL)
+	}
+	req = CreateRequest{Pinned: true, LinkURL: "maclaw://nav/not-a-page"}
+	if err := validatePinnedFields(&req); err == nil {
+		t.Errorf("unknown feature link must be rejected")
 	}
 	// Button text over the cap is rejected.
 	req = CreateRequest{Pinned: true, ButtonText: strings.Repeat("长", 21)}

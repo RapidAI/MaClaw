@@ -146,29 +146,39 @@ func (h *IMMessageHandler) commitAgentLoopAssistantTurn(opts agentLoopAssistantT
 	return result
 }
 
-func (h *IMMessageHandler) buildAgentLoopAssistantTurn(ctx *LoopContext, choice llm.Choice) agentLoopAssistantTurn {
-	msgContent := choice.Message.Content
-	// Reasoning uses the reasoning-specific stripper: it only removes a role
-	// prefix at the very start and never truncates mid-text, because reasoning
-	// routinely narrates Browser/Tool usage mid-thought.
-	msgReasoning := stripRolePrefixReasoningForDisplay(choice.Message.ReasoningContent)
-	if visible, tagReasoning := splitThinkingTagsForDisplay(msgContent); tagReasoning != "" {
-		msgContent = visible
-		if msgReasoning != "" {
-			msgReasoning = strings.TrimSpace(msgReasoning + "\n" + tagReasoning)
-		} else {
-			msgReasoning = tagReasoning
-		}
+// finishAssistantAnswer parks a think block on the reasoning lane and copies
+// a reasoning-channel answer into an empty reply. The scratchpad peeled out
+// of the block is not that answer, even after a parser has already removed
+// the tags and left the inside in reasoning.
+func finishAssistantAnswer(content, reasoning, channel string, calls []llm.ToolCall, parked bool) (string, string) {
+	reasoning = stripRolePrefixReasoningForDisplay(reasoning)
+	channel = stripRolePrefixReasoningForDisplay(channel)
+	if !parked && strings.TrimSpace(channel) == "" {
+		channel = reasoning
+	}
+	if visible, tagReasoning := splitThinkingTagsForDisplay(content); tagReasoning != "" {
+		parked = true
+		content = visible
+		reasoning = mergeSealedReasoning(reasoning, tagReasoning)
 	}
 	// A tool call owns this turn. The thought stays in 思考过程. Copying it
 	// into content puts it in the chat bubble and in the next model request.
 	// OpenCode free models also echo that thought in the content field.
-	if len(choice.Message.ToolCalls) > 0 && strings.TrimSpace(msgContent) == strings.TrimSpace(msgReasoning) {
-		msgContent = ""
+	if len(calls) > 0 && strings.TrimSpace(content) == strings.TrimSpace(reasoning) {
+		content = ""
 	}
-	if msgContent == "" && msgReasoning != "" && len(choice.Message.ToolCalls) == 0 {
-		msgContent = msgReasoning
-	}
+	content = promoteParkedAnswer(content, reasoning, channel, calls, parked)
+	return content, reasoning
+}
+
+func (h *IMMessageHandler) buildAgentLoopAssistantTurn(ctx *LoopContext, choice llm.Choice) agentLoopAssistantTurn {
+	msgContent, msgReasoning := finishAssistantAnswer(
+		choice.Message.Content,
+		choice.Message.ReasoningContent,
+		choice.Message.ReasoningChannel,
+		choice.Message.ToolCalls,
+		choice.Message.ThinkParked,
+	)
 
 	beforeStripRP := msgContent
 	msgContent = stripRolePrefixHallucination(msgContent)

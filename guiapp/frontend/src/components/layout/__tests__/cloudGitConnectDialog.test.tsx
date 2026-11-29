@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CloudGitConnectDialog } from '../CloudGitConnectDialog';
 import { OPEN_SETTINGS_EVENT } from '../../../utils/settingsNavigation';
@@ -54,6 +54,172 @@ describe('CloudGitConnectDialog', () => {
         });
         expect(connect.mock.calls[0][1].token).toBe('');
         expect(listRepos).toHaveBeenCalledWith('github');
+    });
+
+    it('keeps the dialog open while a bind is in flight', async () => {
+        let finishBind!: (value: unknown) => void;
+        const connect = vi.fn(() => new Promise((resolve) => { finishBind = resolve; }));
+        const onClose = vi.fn();
+        setBindings({
+            CloudAgentGitHubAccount: vi.fn(async () => ({
+                connected: true, login: 'ada', name: 'Ada', email: 'ada@example.com', repo_scope: true,
+            })),
+            CloudAgentGitRepositories: vi.fn(async () => [{ name: 'acme/app' }]),
+            ConnectCloudAgentGit: connect,
+        });
+
+        render(<CloudGitConnectDialog lang="zh" instanceId="cag_1" onClose={onClose} />);
+        fireEvent.click(await screen.findByText('acme/app'));
+        fireEvent.click(screen.getByText('连接'));
+        await waitFor(() => expect(connect).toHaveBeenCalledTimes(1));
+
+        fireEvent.keyDown(window, { key: 'Escape' });
+        fireEvent.click(screen.getByRole('button', { name: '关闭' }));
+        expect(onClose).not.toHaveBeenCalled();
+        expect(screen.getByRole('dialog')).toBeTruthy();
+
+        await act(async () => { finishBind({ connected: true, repo: 'acme/app' }); });
+        await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    });
+
+    it('connects a task through the task-specific bindings without touching cloud state', async () => {
+        const getTaskGit = vi.fn(async () => ({ connected: false }));
+        const connectTaskGit = vi.fn(async (_path?: string, _opts?: any) => ({
+            connected: true,
+            service: 'github',
+            origin: 'https://github.com',
+            repo: 'acme/task-app',
+        }));
+        const connectCloudGit = vi.fn(async () => ({ connected: true }));
+        const onConnected = vi.fn();
+        const onClose = vi.fn();
+        setBindings({
+            CloudAgentGitHubAccount: vi.fn(async () => ({
+                connected: true,
+                login: 'ada',
+                name: 'Ada',
+                email: 'ada@example.com',
+                repo_scope: true,
+            })),
+            CloudAgentGitRepositories: vi.fn(async () => [{ name: 'acme/task-app', description: 'Task app' }]),
+            GetTaskGit: getTaskGit,
+            ConnectTaskGit: connectTaskGit,
+            ConnectCloudAgentGit: connectCloudGit,
+        });
+
+        render(<CloudGitConnectDialog lang="zh" projectPath="D:/work/task" onClose={onClose} onConnected={onConnected} />);
+
+        const repoRow = await screen.findByText('acme/task-app');
+        fireEvent.click(repoRow);
+        fireEvent.click(screen.getByText('连接'));
+
+        await waitFor(() => expect(connectTaskGit).toHaveBeenCalledTimes(1));
+        expect(getTaskGit).toHaveBeenCalledWith('D:/work/task');
+        expect(connectTaskGit.mock.calls[0][0]).toBe('D:/work/task');
+        expect(connectTaskGit.mock.calls[0][1]).toMatchObject({ service: 'github', repo: 'acme/task-app', source: 'account' });
+        expect(connectCloudGit).not.toHaveBeenCalled();
+        expect(onConnected).toHaveBeenCalledWith('acme/task-app', expect.objectContaining({ connected: true, repo: 'acme/task-app' }));
+        expect(onClose).toHaveBeenCalledTimes(1);
+        expect(screen.getByText(/凭据不会保存到任务元数据中/)).toBeTruthy();
+        expect(screen.getByText(/用于读取仓库列表/)).toBeTruthy();
+        expect(screen.queryByText(/复用该账号授权/)).toBeNull();
+    });
+
+    it('round-trips the branch of an existing task repository binding', async () => {
+        const connectTaskGit = vi.fn(async (_path?: string, _opts?: any) => ({
+            connected: true, service: 'github', origin: 'https://github.com', repo: 'acme/task-app', ref: 'feature/task-repo',
+        }));
+        setBindings({
+            CloudAgentGitHubAccount: vi.fn(async () => ({ connected: true, login: 'ada', repo_scope: true })),
+            CloudAgentGitRepositories: vi.fn(async () => [{ name: 'acme/task-app' }]),
+            GetTaskGit: vi.fn(async () => ({ connected: true, service: 'github', origin: 'https://github.com', repo: 'acme/task-app', ref: 'feature/task-repo' })),
+            ConnectTaskGit: connectTaskGit,
+        });
+
+        render(<CloudGitConnectDialog lang="zh" projectPath="D:/work/task" onClose={() => {}} />);
+        expect((await screen.findByLabelText('仓库') as HTMLInputElement).value).toBe('acme/task-app');
+        fireEvent.click(screen.getByText('连接'));
+        await waitFor(() => expect(connectTaskGit).toHaveBeenCalledTimes(1));
+        expect(connectTaskGit.mock.calls[0][1]).toMatchObject({ repo: 'acme/task-app', ref: 'feature/task-repo' });
+    });
+
+    it('does not let a delayed task prefill undo a manual provider and repository edit', async () => {
+        let resolveTask: (value: Record<string, unknown>) => void = () => undefined;
+        const taskPromise = new Promise<Record<string, unknown>>((resolve) => { resolveTask = resolve; });
+        setBindings({
+            CloudAgentGitHubAccount: vi.fn(async () => ({ connected: true, login: 'ada', repo_scope: true })),
+            CloudAgentGitLabAccount: vi.fn(async () => ({ connected: true, login: 'tux', repo_scope: true })),
+            CloudAgentGitRepositories: vi.fn(async () => []),
+            GetTaskGit: vi.fn(() => taskPromise),
+            ConnectTaskGit: vi.fn(async () => ({ connected: true })),
+        });
+
+        render(<CloudGitConnectDialog lang="zh" projectPath="D:/work/task" onClose={() => {}} />);
+        fireEvent.click(screen.getByText('GitLab'));
+        fireEvent.change(screen.getByLabelText('仓库'), { target: { value: 'group/new-app' } });
+        await act(async () => {
+            resolveTask({ connected: true, service: 'github', origin: 'https://github.com', repo: 'acme/old-app', ref: 'main' });
+            await taskPromise;
+        });
+
+        expect((screen.getByLabelText('仓库') as HTMLInputElement).value).toBe('group/new-app');
+        expect(screen.getByRole('button', { name: 'GitLab' }).getAttribute('aria-pressed')).toBe('true');
+    });
+
+    it('ignores an in-flight connection after the dialog switches tasks', async () => {
+        let resolveConnect: (value: Record<string, unknown>) => void = () => undefined;
+        const connectPromise = new Promise<Record<string, unknown>>((resolve) => { resolveConnect = resolve; });
+        const connectTaskGit = vi.fn(() => connectPromise);
+        const onConnected = vi.fn();
+        const onClose = vi.fn();
+        setBindings({
+            CloudAgentGitHubAccount: vi.fn(async () => ({ connected: true, login: 'ada', repo_scope: true })),
+            CloudAgentGitRepositories: vi.fn(async () => [{ name: 'acme/app' }]),
+            GetTaskGit: vi.fn(async () => ({ connected: false })),
+            ConnectTaskGit: connectTaskGit,
+        });
+
+        const { rerender } = render(<CloudGitConnectDialog lang="zh" projectPath="D:/work/task-a" onClose={onClose} onConnected={onConnected} />);
+        fireEvent.click(await screen.findByText('acme/app'));
+        fireEvent.click(screen.getByText('连接'));
+        await waitFor(() => expect(connectTaskGit).toHaveBeenCalledWith('D:/work/task-a', expect.anything()));
+
+        rerender(<CloudGitConnectDialog lang="zh" projectPath="D:/work/task-b" onClose={onClose} onConnected={onConnected} />);
+        expect((screen.getByLabelText('仓库') as HTMLInputElement).value).toBe('');
+        await act(async () => {
+            resolveConnect({ connected: true, service: 'github', repo: 'acme/app' });
+            await connectPromise;
+        });
+
+        expect(onConnected).not.toHaveBeenCalled();
+        expect(onClose).not.toHaveBeenCalled();
+        expect(screen.getByTestId('cloud-git-connect')).toBeTruthy();
+    });
+
+    it('associates a task repository manually without asking for Git credentials', async () => {
+        const connectTaskGit = vi.fn(async (_path?: string, _opts?: any) => ({
+            connected: true,
+            service: 'github',
+            origin: 'https://github.com',
+            repo: 'acme/manual-app',
+        }));
+        setBindings({
+            CloudAgentGitHubAccount: vi.fn(async () => ({ connected: false })),
+            CloudAgentGitRepositories: vi.fn(async () => []),
+            GetTaskGit: vi.fn(async () => ({ connected: false })),
+            ConnectTaskGit: connectTaskGit,
+        });
+
+        render(<CloudGitConnectDialog lang="zh" projectPath="D:/work/task" onClose={() => {}} />);
+        fireEvent.click(await screen.findByText('服务器设置'));
+        fireEvent.change(screen.getByLabelText('仓库'), { target: { value: 'acme/manual-app' } });
+        expect(screen.queryByLabelText('访问令牌')).toBeNull();
+        expect(screen.queryByLabelText('提交作者')).toBeNull();
+        expect(screen.queryByLabelText('提交邮箱')).toBeNull();
+        fireEvent.click(screen.getByText('连接'));
+
+        await waitFor(() => expect(connectTaskGit).toHaveBeenCalledTimes(1));
+        expect(connectTaskGit.mock.calls[0][1]).toMatchObject({ repo: 'acme/manual-app', token: '' });
     });
 
     it('filters the repository list as the user types', async () => {
@@ -488,6 +654,37 @@ describe('CloudGitConnectDialog create-new mode', () => {
         });
     });
 
+    it('locks platform and close controls while repository creation is in flight', async () => {
+        let finishCreate!: (value: unknown) => void;
+        const bindings = createBindings({
+            GitPlatformCreateRepo: vi.fn(() => new Promise((resolve) => { finishCreate = resolve; })),
+        });
+        const onClose = vi.fn();
+        setBindings(bindings);
+
+        render(<CloudGitConnectDialog lang="zh" instanceId="cag_1" onClose={onClose} />);
+        fireEvent.click(await screen.findByTestId('cloud-git-create-toggle'));
+        fireEvent.change(await screen.findByTestId('cloud-git-create-name'), { target: { value: 'fresh' } });
+        await waitFor(() => {
+            expect(screen.getByTestId('cloud-git-create-status').className).toContain('grc-availability--ok');
+        }, { timeout: 3000 });
+        fireEvent.click(screen.getByTestId('cloud-git-create-submit'));
+        await waitFor(() => expect(bindings.GitPlatformCreateRepo).toHaveBeenCalledTimes(1));
+
+        for (const button of screen.getAllByRole('button', { name: 'GitLab' })) {
+            expect((button as HTMLButtonElement).disabled).toBe(true);
+        }
+        expect((screen.getByRole('button', { name: '关闭' }) as HTMLButtonElement).disabled).toBe(true);
+        fireEvent.keyDown(window, { key: 'Escape' });
+        expect(onClose).not.toHaveBeenCalled();
+
+        await act(async () => {
+            finishCreate({ full_name: 'ada/fresh', clone_url: 'https://github.com/ada/fresh.git', default_branch: 'main', private: true });
+        });
+        await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+        expect(bindings.ConnectCloudAgentGit).toHaveBeenCalledWith('cag_1', expect.objectContaining({ service: 'github', repo: 'ada/fresh' }));
+    });
+
     it('binds with the picked credential (source=credential) when a stored credential is selected', async () => {
         const bindings = createBindings();
         setBindings(bindings);
@@ -586,6 +783,7 @@ describe('CloudGitConnectDialog create-new mode', () => {
         // with the created repository prefilled.
         await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('hub unreachable'));
         expect((screen.getByLabelText('仓库') as HTMLInputElement).value).toBe('ada/fresh');
+        await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('仓库')));
 
         // 连接 retries the BIND (not the creation) with the same credential
         // reference; the provider is never asked to create it again.
@@ -596,6 +794,105 @@ describe('CloudGitConnectDialog create-new mode', () => {
             repo: 'ada/fresh', source: 'credential', credential_id: 'vcred_1',
         });
         expect(bindings.GitPlatformCreateRepo).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not reuse a failed create credential after the token is edited', async () => {
+        const bindings = createBindings();
+        bindings.ConnectCloudAgentGit = vi.fn(async (_id?: string, _opts?: any) => ({ connected: true, repo: 'ada/fresh' }))
+            .mockRejectedValueOnce(new Error('hub unreachable'));
+        setBindings(bindings);
+
+        render(<CloudGitConnectDialog lang="zh" instanceId="cag_1" onClose={() => {}} />);
+        fireEvent.click(await screen.findByTestId('cloud-git-create-toggle'));
+        fireEvent.change(await screen.findByTestId('cloud-git-create-credential'), { target: { value: 'vcred_1' } });
+        await waitFor(() => expect((screen.getByTestId('cloud-git-create-namespace') as HTMLSelectElement).disabled).toBe(false));
+        fireEvent.change(screen.getByTestId('cloud-git-create-name'), { target: { value: 'fresh' } });
+        await waitFor(() => {
+            expect(screen.getByTestId('cloud-git-create-status').className).toContain('grc-availability--ok');
+        }, { timeout: 3000 });
+        fireEvent.click(screen.getByTestId('cloud-git-create-submit'));
+        await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('hub unreachable'));
+
+        fireEvent.click(screen.getByText('手动令牌或服务器设置'));
+        fireEvent.change(screen.getByLabelText('访问令牌'), { target: { value: 'replacement-token' } });
+        fireEvent.click(screen.getByText('连接'));
+
+        await waitFor(() => expect(bindings.ConnectCloudAgentGit).toHaveBeenCalledTimes(2));
+        expect(bindings.ConnectCloudAgentGit.mock.calls[1][1]).toMatchObject({
+            repo: 'ada/fresh',
+            token: 'replacement-token',
+            source: undefined,
+        });
+        expect(bindings.ConnectCloudAgentGit.mock.calls[1][1].credential_id).toBeUndefined();
+        expect(bindings.GitPlatformCreateRepo).toHaveBeenCalledTimes(1);
+    });
+
+    it('creates and binds a task repository, retrying only the bind after a failure', async () => {
+        const connectTaskGit = vi.fn(async (_path?: string, _opts?: any) => ({ connected: true, repo: 'ada/fresh' }))
+            .mockRejectedValueOnce(new Error('task store unavailable'));
+        const bindings = createBindings({
+            GetTaskGit: vi.fn(async () => ({ connected: false })),
+            ConnectTaskGit: connectTaskGit,
+        });
+        setBindings(bindings);
+
+        render(<CloudGitConnectDialog lang="zh" projectPath="D:/work/task" onClose={() => {}} />);
+        fireEvent.click(await screen.findByTestId('cloud-git-create-toggle'));
+        fireEvent.change(await screen.findByTestId('cloud-git-create-credential'), { target: { value: 'vcred_1' } });
+        await waitFor(() => expect((screen.getByTestId('cloud-git-create-namespace') as HTMLSelectElement).disabled).toBe(false));
+        fireEvent.change(screen.getByTestId('cloud-git-create-name'), { target: { value: 'fresh' } });
+        await waitFor(() => {
+            expect(screen.getByTestId('cloud-git-create-status').className).toContain('grc-availability--ok');
+        }, { timeout: 3000 });
+        fireEvent.click(screen.getByTestId('cloud-git-create-submit'));
+
+        await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('task store unavailable'));
+        expect((screen.getByLabelText('仓库') as HTMLInputElement).value).toBe('ada/fresh');
+        fireEvent.click(screen.getByText('连接'));
+
+        await waitFor(() => expect(connectTaskGit).toHaveBeenCalledTimes(2));
+        expect(connectTaskGit.mock.calls[0][0]).toBe('D:/work/task');
+        expect(connectTaskGit.mock.calls[1][1]).toMatchObject({
+            repo: 'ada/fresh', source: 'credential', credential_id: 'vcred_1',
+        });
+        expect(bindings.GitPlatformCreateRepo).toHaveBeenCalledTimes(1);
+        expect(bindings.ConnectCloudAgentGit).not.toHaveBeenCalled();
+    });
+
+    it('does not bind an in-flight creation after switching tasks', async () => {
+        let finishCreate!: (value: unknown) => void;
+        const connectTaskGit = vi.fn(async (_path?: string, _opts?: any) => ({ connected: true, repo: 'ada/fresh' }));
+        const bindings = createBindings({
+            GitPlatformCreateRepo: vi.fn(() => new Promise((resolve) => { finishCreate = resolve; })),
+            GetTaskGit: vi.fn(async () => ({ connected: false })),
+            ConnectTaskGit: connectTaskGit,
+        });
+        setBindings(bindings);
+        const onConnected = vi.fn();
+        const onClose = vi.fn();
+        const { rerender } = render(
+            <CloudGitConnectDialog key="task-a" lang="zh" projectPath="D:/work/task-a" onClose={onClose} onConnected={onConnected} />,
+        );
+        fireEvent.click(await screen.findByTestId('cloud-git-create-toggle'));
+        fireEvent.change(await screen.findByTestId('cloud-git-create-name'), { target: { value: 'fresh' } });
+        await waitFor(() => {
+            expect(screen.getByTestId('cloud-git-create-status').className).toContain('grc-availability--ok');
+        }, { timeout: 3000 });
+        fireEvent.click(screen.getByTestId('cloud-git-create-submit'));
+        await waitFor(() => expect(bindings.GitPlatformCreateRepo).toHaveBeenCalledTimes(1));
+
+        rerender(
+            <CloudGitConnectDialog key="task-b" lang="zh" projectPath="D:/work/task-b" onClose={onClose} onConnected={onConnected} />,
+        );
+        await act(async () => {
+            finishCreate({ full_name: 'ada/fresh', clone_url: 'https://github.com/ada/fresh.git', default_branch: 'main', private: true });
+        });
+
+        expect(connectTaskGit).not.toHaveBeenCalled();
+        expect(bindings.ConnectCloudAgentGit).not.toHaveBeenCalled();
+        expect(onConnected).not.toHaveBeenCalled();
+        expect(onClose).not.toHaveBeenCalled();
+        expect((screen.getByLabelText('仓库') as HTMLInputElement).value).toBe('');
     });
 
     it('keeps creation usable and explains a partial list when the org enumeration fails', async () => {

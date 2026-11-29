@@ -1659,8 +1659,8 @@ func (a *App) writeFileCompanionProjectSession(sessionID string, messages []File
 	if !a.fileCompanionReplaceChat(userID, entries) {
 		return errors.New("无法打开项目")
 	}
-	if a.imHandler != nil {
-		_, _ = a.imHandler.RequestCancelSessionForUser(userID)
+	if a.fileCompanionHandler() != nil {
+		_, _ = a.fileCompanionHandler().RequestCancelSessionForUser(userID)
 	}
 	return nil
 }

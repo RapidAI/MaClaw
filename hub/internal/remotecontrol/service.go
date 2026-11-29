@@ -50,17 +50,21 @@ const (
 	OpCloudRenameTask         = "cloud_rename_task"
 	// OpCloudDeleteTask removes one cloud task and its whole transcript;
 	// the runtime cancels a running turn first.
-	OpCloudDeleteTask  = "cloud_delete_task"
-	OpCloudWatchTask   = "cloud_watch_task"
-	OpCloudUnwatchTask = "cloud_unwatch_task"
-	OpCloudFetchFile   = "cloud_fetch_file"
-	OpCloudListDir     = "cloud_list_dir"
-	OpCloudReadFile    = "cloud_read_file"
-	OpCloudStat        = "cloud_stat"
-	OpCloudDeleteFile  = "cloud_delete_file"
-	OpCloudPackDir     = "cloud_pack_dir"
-	OpCloudWriteFile   = "cloud_write_file"
-	OpCloudMkdir       = "cloud_mkdir"
+	OpCloudDeleteTask       = "cloud_delete_task"
+	OpCloudWatchTask        = "cloud_watch_task"
+	OpCloudUnwatchTask      = "cloud_unwatch_task"
+	OpCloudFetchFile        = "cloud_fetch_file"
+	OpCloudListDir          = "cloud_list_dir"
+	OpCloudRepoWikiSnapshot = "cloud_repo_wiki_snapshot"
+	OpCloudReadFile         = "cloud_read_file"
+	OpCloudStat             = "cloud_stat"
+	OpCloudDeleteFile       = "cloud_delete_file"
+	OpCloudPackDir          = "cloud_pack_dir"
+	OpCloudReadArchive      = "cloud_read_archive"
+	OpCloudDeleteArchive    = "cloud_delete_archive"
+	OpCloudWriteFile        = "cloud_write_file"
+	OpCloudRepoWikiWrite    = "cloud_repo_wiki_write"
+	OpCloudMkdir            = "cloud_mkdir"
 
 	TargetKindDesktop    = "desktop"
 	TargetKindCloudAgent = "cloud_agent"
@@ -1313,11 +1317,11 @@ func permissionAllows(permission, op string) bool {
 	switch op {
 	case OpListTasks, OpGetTask, OpFetchFile, OpWatchTask, OpUnwatchTask,
 		OpCloudListTasks, OpCloudGetTask, OpCloudWatchTask, OpCloudUnwatchTask, OpCloudFetchFile,
-		OpCloudListDir, OpCloudReadFile, OpCloudStat, OpCloudPackDir:
+		OpCloudListDir, OpCloudReadFile, OpCloudStat, OpCloudPackDir, OpCloudReadArchive, OpCloudDeleteArchive, OpCloudRepoWikiSnapshot:
 		return permission == PermView || permission == PermOperate
 	case OpCreateTask, OpSendMessage, OpStopTask, OpRenameTask, OpPinTask, OpListDirs, OpAttachBegin,
 		OpCloudCreateTask, OpCloudSendMessage, OpCloudStopTask, OpCloudRenameTask, OpCloudDeleteTask, OpCloudDeleteFile,
-		OpCloudWriteFile, OpCloudMkdir, OpCloudSubmitWorkflowForm:
+		OpCloudWriteFile, OpCloudRepoWikiWrite, OpCloudMkdir, OpCloudSubmitWorkflowForm:
 		return permission == PermOperate
 	default:
 		return false
@@ -1328,8 +1332,8 @@ func allowedOp(op string) bool {
 	switch op {
 	case OpListTasks, OpGetTask, OpCreateTask, OpSendMessage, OpStopTask, OpRenameTask, OpPinTask, OpFetchFile, OpWatchTask, OpUnwatchTask, OpListDirs, OpAttachBegin,
 		OpCloudListTasks, OpCloudGetTask, OpCloudCreateTask, OpCloudSendMessage, OpCloudStopTask, OpCloudRenameTask, OpCloudDeleteTask, OpCloudWatchTask, OpCloudUnwatchTask, OpCloudFetchFile,
-		OpCloudListDir, OpCloudReadFile, OpCloudStat, OpCloudDeleteFile, OpCloudPackDir,
-		OpCloudWriteFile, OpCloudMkdir, OpCloudSubmitWorkflowForm:
+		OpCloudListDir, OpCloudReadFile, OpCloudStat, OpCloudDeleteFile, OpCloudPackDir, OpCloudReadArchive, OpCloudDeleteArchive, OpCloudRepoWikiSnapshot,
+		OpCloudWriteFile, OpCloudRepoWikiWrite, OpCloudMkdir, OpCloudSubmitWorkflowForm:
 		return true
 	default:
 		return false

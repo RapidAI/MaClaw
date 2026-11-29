@@ -7,7 +7,7 @@ package maclawplayer
 // playback document as its own top-level page. This replaces the wails/v2
 // fork's in-window second-WebView2 composition surface (player_host.go,
 // raw-vtable implementation) — the cookie semantics are identical because
-// the popup shares the companion process profile and the video site is the
+// the popup shares the application WebView2 profile and the video site is the
 // top-level document. Over RDP the popup enables WebView2 composition
 // hosting (windowed hosting does not present in a disconnected/reattached
 // session).

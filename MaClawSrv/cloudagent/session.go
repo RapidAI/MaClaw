@@ -43,6 +43,8 @@ type turnBody struct {
 	MaxBytes        int64  `json:"max_bytes"`
 	DataBase64      string `json:"data_base64"`
 	Offset          int64  `json:"offset"`
+	Chunked         bool   `json:"chunked"`
+	ArchiveID       string `json:"archive_id"`
 	// HistoryLimit windows cloud_get_task: the phone page size for the
 	// transcript tail. 0 keeps the historical full-history behavior.
 	HistoryLimit int `json:"history_limit"`
@@ -257,6 +259,8 @@ func (rt *Runtime) Control(ctx context.Context, id, owner, op string, body json.
 		return rt.serveFile(inst, payload.Path)
 	case "cloud_list_dir":
 		return rt.browseListDir(inst, payload.Path)
+	case "cloud_repo_wiki_snapshot":
+		return rt.browseRepoWikiSnapshot(inst)
 	case "cloud_read_file":
 		return rt.browseReadFile(inst, payload.Path, payload.MaxBytes)
 	case "cloud_stat":
@@ -264,9 +268,18 @@ func (rt *Runtime) Control(ctx context.Context, id, owner, op string, body json.
 	case "cloud_delete_file":
 		return rt.browseDelete(inst, payload.Path)
 	case "cloud_pack_dir":
+		if payload.Chunked {
+			return rt.browsePackDirChunked(inst, payload.Path)
+		}
 		return rt.browsePackDir(inst, payload.Path)
+	case "cloud_read_archive":
+		return rt.browseReadArchive(inst, payload.ArchiveID, payload.Offset, payload.MaxBytes)
+	case "cloud_delete_archive":
+		return rt.browseDeleteArchive(inst, payload.ArchiveID)
 	case "cloud_write_file":
 		return rt.browseWriteFile(inst, payload.Path, payload.DataBase64, payload.Offset)
+	case "cloud_repo_wiki_write":
+		return rt.browseRepoWikiWrite(inst, payload.Path, payload.DataBase64)
 	case "cloud_mkdir":
 		return rt.browseMkdir(inst, payload.Path)
 	default:

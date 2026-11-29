@@ -40,6 +40,10 @@ var (
 	ErrNotFound            = errors.New("docker service not found")
 	ErrNotAssigned         = errors.New("no docker service is assigned")
 	ErrService             = errors.New("docker service request failed")
+	// ErrNodeOffline is a desktop service behind a Bot node tunnel whose
+	// host node has no live tunnel. It is wrapped with ErrService on dockerd
+	// calls, and returned directly by assignment validation.
+	ErrNodeOffline = errors.New("node is offline")
 )
 
 // WarmStartBudget is how long Hub waits for a stopped desktop to accept
@@ -209,15 +213,18 @@ type Server struct {
 
 // ServerView hides the access token.
 type ServerView struct {
-	ID              string `json:"id"`
-	Name            string `json:"name"`
-	BaseURL         string `json:"base_url"`
-	TokenSet        bool   `json:"token_set"`
-	Image           string `json:"image"`
-	Memory          string `json:"memory"`
-	CPUs            string `json:"cpus"`
-	ShmSize         string `json:"shm_size"`
-	NodeID          string `json:"node_id,omitempty"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	BaseURL  string `json:"base_url"`
+	TokenSet bool   `json:"token_set"`
+	Image    string `json:"image"`
+	Memory   string `json:"memory"`
+	CPUs     string `json:"cpus"`
+	ShmSize  string `json:"shm_size"`
+	NodeID   string `json:"node_id,omitempty"`
+	// NodeOnline is the live tunnel state for a node-backed service. It is
+	// meaningless on a direct service; those rows have no node_id.
+	NodeOnline      bool   `json:"node_online"`
 	OwnerID         string `json:"owner_user_id,omitempty"`
 	Intranet        bool   `json:"intranet,omitempty"`
 	ResourcesAuto   bool   `json:"resources_auto,omitempty"`
@@ -252,9 +259,11 @@ type Desktop struct {
 // admin payload; the bot-scope filter uses it so a department grant does not
 // read that user a second time.
 type AuthorizedUser struct {
-	ID    string `json:"id"`
-	Label string `json:"label"`
-	Email string `json:"-"`
+	ID         string `json:"id"`
+	Label      string `json:"label"`
+	Email      string `json:"-"`
+	NodeID     string `json:"node_id,omitempty"`
+	NodeOnline bool   `json:"node_online,omitempty"`
 }
 
 // View is the admin payload.
@@ -289,6 +298,9 @@ type Pool struct {
 	// Nodes dials a Bot node. Nil, or a server with an empty NodeID, keeps
 	// the client() path.
 	Nodes func(ctx context.Context, tenantID, nodeID, target string) *http.Client
+	// NodeOnline reports whether that Bot node's tunnel is live now. Nil means
+	// the pool cannot prove liveness from the registry and relies on the dial.
+	NodeOnline func(ctx context.Context, tenantID, nodeID string) bool
 	// Home is the computer one bot uses. An empty nodeID with ok true is the
 	// cloud computer. ok false leaves the user's current assignment. Desktop
 	// users that do not name a bot never call Home.
@@ -312,7 +324,7 @@ func (p *Pool) View(ctx context.Context, tenantID string) (View, error) {
 	if err != nil {
 		return View{}, err
 	}
-	return viewOf(rec), nil
+	return p.viewWithNodeStates(ctx, tenantID, viewOf(rec)), nil
 }
 
 // AuthorizedUsers filters candidates down to the users an assignment covers:
@@ -330,7 +342,7 @@ func (p *Pool) AuthorizedUsers(ctx context.Context, tenantID string, candidates 
 	if err != nil {
 		return nil
 	}
-	return p.filterAuthorizedUsers(directoryContext(ctx, tenantID), candidates, rec.Assignments)
+	return p.filterAuthorizedUsers(directoryContext(ctx, tenantID), tenantID, candidates, rec)
 }
 
 // ViewAuthorized is the admin view with Users filled in, from one settings
@@ -345,54 +357,70 @@ func (p *Pool) ViewAuthorized(ctx context.Context, tenantID string, candidates [
 	if err != nil {
 		return View{}, err
 	}
-	view := viewOf(rec)
-	view.Users = p.filterAuthorizedUsers(directoryContext(ctx, tenantID), candidates, rec.Assignments)
+	view := p.viewWithNodeStates(ctx, tenantID, viewOf(rec))
+	view.Users = p.filterAuthorizedUsers(directoryContext(ctx, tenantID), tenantID, candidates, rec)
 	return view, nil
 }
 
-// filterAuthorizedUsers applies resolve()'s matching in reverse. A global
-// assignment short-circuits everything: nobody needs a department chain, so
-// the directory is left alone for large tenants. With department assignments
-// and no global, each candidate's chain resolves at most to a first match.
-func (p *Pool) filterAuthorizedUsers(ctx context.Context, candidates []AuthorizedUser, assignments []Assignment) []AuthorizedUser {
-	var (
-		global bool
-		users  = map[string]bool{}
-		depts  = map[string]bool{}
-	)
-	for _, item := range assignments {
-		switch item.Scope {
-		case ScopeGlobal:
-			global = true
-		case ScopeUser:
-			users[item.TargetID] = true
-		case ScopeDepartment:
-			depts[item.TargetID] = true
+// viewWithNodeStates stamps the live tunnel state onto node-backed services.
+// The callback is deliberately outside the settings lock: a registry lookup
+// may itself read storage.
+func (p *Pool) viewWithNodeStates(ctx context.Context, tenantID string, view View) View {
+	for i := range view.Servers {
+		nodeID := strings.TrimSpace(view.Servers[i].NodeID)
+		if nodeID != "" {
+			view.Servers[i].NodeOnline = p.nodeAvailable(ctx, tenantID, nodeID)
 		}
 	}
-	if !global && len(users) == 0 && len(depts) == 0 {
+	return view
+}
+
+// filterAuthorizedUsers applies resolve()'s assignment precedence in reverse.
+// The resolved server travels with node-backed entries so the check-desktop
+// list can warn before the admin presses create. A direct dockerd leaves the
+// node fields empty, preserving the payload those users already had.
+func (p *Pool) filterAuthorizedUsers(ctx context.Context, tenantID string, candidates []AuthorizedUser, rec record) []AuthorizedUser {
+	if len(rec.Assignments) == 0 {
 		return nil
 	}
-	out := []AuthorizedUser{}
-	add := func(id, label string) {
-		out = append(out, AuthorizedUser{ID: id, Label: label})
+	hasDepartmentAssignment := false
+	for _, item := range rec.Assignments {
+		if item.Scope == ScopeDepartment {
+			hasDepartmentAssignment = true
+			break
+		}
 	}
+	out := []AuthorizedUser{}
 	for _, candidate := range candidates {
 		id := strings.TrimSpace(candidate.ID)
 		if id == "" {
 			continue
 		}
-		switch {
-		case global || users[id]:
-			add(id, candidate.Label)
-		case len(depts) > 0:
+		serverID := matchAssignment(rec.Assignments, ScopeUser, id)
+		if serverID == "" && hasDepartmentAssignment {
 			for _, groupID := range p.departmentChain(ctx, id) {
-				if depts[groupID] {
-					add(id, candidate.Label)
+				if matched := matchAssignment(rec.Assignments, ScopeDepartment, groupID); matched != "" {
+					serverID = matched
 					break
 				}
 			}
 		}
+		if serverID == "" {
+			serverID = matchAssignment(rec.Assignments, ScopeGlobal, "")
+		}
+		if serverID == "" {
+			continue
+		}
+		server, err := serverByID(rec.Servers, serverID)
+		if err != nil {
+			continue
+		}
+		user := AuthorizedUser{ID: id, Label: candidate.Label}
+		if nodeID := strings.TrimSpace(server.NodeID); nodeID != "" {
+			user.NodeID = nodeID
+			user.NodeOnline = p.nodeAvailable(ctx, tenantID, nodeID)
+		}
+		out = append(out, user)
 	}
 	return out
 }
@@ -1351,7 +1379,7 @@ func (p *Pool) ScreenshotWith(ctx context.Context, tenantID, userID, display, na
 	req.Header.Set("Content-Type", "application/json")
 	client := p.clientFor(ctx, server)
 	if client == nil {
-		return desktop.Shot{}, "", fmt.Errorf("%w: node is offline", ErrService)
+		return desktop.Shot{}, "", errServiceNodeOffline()
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -1529,10 +1557,10 @@ func (p *Pool) resolveAssigned(ctx context.Context, tenantID, userID string) (Se
 }
 
 // resolveComputer is one bot's computer. An empty nodeID is the cloud
-// computer: a user assignment that points at a local node is not used
-// (its previous cloud server is, when that is what the user had), then
-// department and global, skipping node servers. A set nodeID is that
-// node's desktop and does not fall back to the cloud.
+// computer: a direct dockerd or a shared node-tunneled desktopd can serve it,
+// while a personally owned node still yields the cloud server the user had
+// before it. A set nodeID is that node's desktop and does not fall back to
+// the cloud.
 func (p *Pool) resolveComputer(ctx context.Context, tenantID, userID, nodeID string) (Server, error) {
 	ctx = directoryContext(ctx, tenantID)
 	userID = strings.TrimSpace(userID)
@@ -1597,10 +1625,12 @@ func (p *Pool) resolveComputer(ctx context.Context, tenantID, userID, nodeID str
 }
 
 // CloudServerFor is the cloud computer this user's bots would land on: a
-// user, department, or global assignment naming a non-node server. A nil
-// departments slice resolves the chain through the directory; callers that
-// already walked it pass it in so the lookup does not repeat a directory
-// round trip under another service's lock.
+// user, department, or global assignment naming a direct dockerd or a shared
+// node-tunneled desktopd. A personally owned node stays a LAN computer and
+// yields the cloud server the user had before it. A nil departments slice
+// resolves the chain through the directory; callers that already walked it
+// pass it in so the lookup does not repeat a directory round trip under
+// another service's lock.
 func (p *Pool) CloudServerFor(ctx context.Context, tenantID, userID string, departments []string) (Server, error) {
 	userID = strings.TrimSpace(userID)
 	if userID == "" {
@@ -1617,7 +1647,14 @@ func (p *Pool) CloudServerFor(ctx context.Context, tenantID, userID string, depa
 		departments = p.departmentChain(ctx, userID)
 	}
 	if server, ok := cloudServerForAssigned(rec, userID, departments); ok {
-		return p.stamp(tenantID, server, nil)
+		server, err := p.stamp(tenantID, server, nil)
+		if err != nil {
+			return Server{}, err
+		}
+		if nodeID := strings.TrimSpace(server.NodeID); nodeID != "" && !p.nodeAvailable(ctx, server.TenantID, nodeID) {
+			return Server{}, ErrNodeOffline
+		}
+		return server, nil
 	}
 	return Server{}, ErrNotAssigned
 }
@@ -1639,9 +1676,11 @@ func cloudServerForAssigned(rec record, userID string, departments []string) (Se
 	return Server{}, false
 }
 
-// cloudServer is the assignment's server when that server is a cloud desktop.
-// A local-node assignment yields the cloud server the user had before the
-// node was attached.
+// cloudServer is the assignment's server when that server can host a cloud
+// bot's desktop. A direct dockerd can, and a shared node-tunneled desktopd
+// can through the edge tunnel. A personally owned node stays a LAN computer:
+// the cloud resolution yields the cloud server the user had before the node
+// was attached, so an explicit cloud bot does not cross onto that machine.
 func cloudServer(rec record, serverID string) (Server, bool) {
 	serverID = strings.TrimSpace(serverID)
 	if serverID == "" {
@@ -1653,6 +1692,15 @@ func cloudServer(rec record, serverID string) (Server, bool) {
 	}
 	if strings.TrimSpace(server.NodeID) == "" {
 		return server, true
+	}
+	if !serverIntranet(server) {
+		if parsed, err := url.Parse(server.BaseURL); err == nil {
+			host := strings.Trim(strings.ToLower(parsed.Hostname()), ".")
+			want := "desktopd." + strings.ToLower(strings.TrimSpace(server.NodeID)) + NodeHostSuffix
+			if host == want {
+				return server, true
+			}
+		}
 	}
 	prev := strings.TrimSpace(server.PrevServerID)
 	if prev == "" {
@@ -1749,9 +1797,28 @@ func (p *Pool) departmentChain(ctx context.Context, userID string) []string {
 func (p *Pool) call(ctx context.Context, server Server, method, path string, body any, dest any) error {
 	client := p.clientFor(ctx, server)
 	if client == nil {
-		return fmt.Errorf("%w: node is offline", ErrService)
+		return errServiceNodeOffline()
 	}
 	return p.callClient(ctx, client, server, method, path, body, dest)
+}
+
+func errServiceNodeOffline() error {
+	return fmt.Errorf("%w: %w", ErrService, ErrNodeOffline)
+}
+
+// nodeAvailable is the pre-dial liveness gate for a node-backed service. A
+// missing Nodes dialer is offline even when no liveness hook is installed;
+// with a custom dialer but no hook the dial itself remains the authority
+// (tests and embedding applications may supply a live in-memory transport).
+func (p *Pool) nodeAvailable(ctx context.Context, tenantID, nodeID string) bool {
+	nodeID = strings.TrimSpace(nodeID)
+	if nodeID == "" || p == nil || p.Nodes == nil {
+		return false
+	}
+	if p.NodeOnline != nil && !p.NodeOnline(ctx, tenantID, nodeID) {
+		return false
+	}
+	return true
 }
 
 // clientFor returns the process-wide client when the server is dialed
@@ -1759,11 +1826,11 @@ func (p *Pool) call(ctx context.Context, server Server, method, path string, bod
 // not there. The two are never mixed: an empty NodeID does not call Nodes,
 // and a node server does not fall back to the public dialer.
 func (p *Pool) clientFor(ctx context.Context, server Server) *http.Client {
-	if strings.TrimSpace(server.NodeID) != "" {
-		if p == nil || p.Nodes == nil {
+	if nodeID := strings.TrimSpace(server.NodeID); nodeID != "" {
+		if !p.nodeAvailable(ctx, server.TenantID, nodeID) {
 			return nil
 		}
-		return p.Nodes(ctx, server.TenantID, server.NodeID, "desktopd")
+		return p.Nodes(ctx, server.TenantID, nodeID, "desktopd")
 	}
 	return p.client()
 }
@@ -1777,7 +1844,7 @@ func (p *Pool) withNodeTransport(ctx context.Context, server Server, client *htt
 	}
 	nodeClient := p.clientFor(ctx, server)
 	if nodeClient == nil || nodeClient.Transport == nil {
-		return nil, fmt.Errorf("%w: node is offline", ErrService)
+		return nil, errServiceNodeOffline()
 	}
 	if client == nil {
 		client = nodeClient

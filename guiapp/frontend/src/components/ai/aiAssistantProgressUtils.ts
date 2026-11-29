@@ -1,4 +1,5 @@
 import type { ChatMessage } from "./useAIAssistant";
+import { splitInlineThinkTags, startsWithInlineThinkOpen } from "./assistantReasoningBody";
 import { omitGoalContinuationHeader, sanitizeVisibleChatText } from "./visibleChatText";
 import { legacyMarkVisual } from "../remote/remoteStreamMarks";
 import { displayMathAfterLine, markdownFenceAfterLine } from "./aiAssistantMarkdownNormalize";
@@ -245,12 +246,28 @@ function mayContainPictograph(text: string): boolean {
  * (check / warn / cross / …) and stars are kept so the renderer can swap them
  * for SVG glyphs. Display-only — does not mutate storage.
  */
+// stripInlineThinkTags hides a model's raw <think> block from the chat
+// bubble. Official cloud turns speak the Responses API; an older server
+// still forwards those tags as answer text. This is a drop, not a lane move:
+// the inside is discarded here. visibleAssistantReplyForMessage is what parks
+// it in reasoning. Either close ends either open, and matching folds ASCII
+// only — a whole-string toLowerCase shifts the cut when İ grows, and a
+// `<think>.*$` fallback drops the answer after an escaped close.
+// Leading whitespace left by a prefix block is dropped. Other text is kept.
+function stripInlineThinkTags(text: string): string {
+    if (!text || (!text.includes("<") && !text.includes("&"))) return text;
+    const split = splitInlineThinkTags(text);
+    if (split.content === text) return text;
+    if (startsWithInlineThinkOpen(text)) return split.content.replace(/^\s+/, "");
+    return split.content;
+}
+
 export function prepareChatBodyForDisplay(text: string): string {
     // Display only. Stored text keeps the phase line so a reopened task can
     // still hand the model the continuation contract. Strip lane sentinels
     // before the header check: a leading U+0001 is not whitespace, so the
     // line would no longer start with "[系统续接]" and the header would show.
-    const source = sanitizeVisibleChatText(text);
+    const source = stripInlineThinkTags(sanitizeVisibleChatText(text));
     const withoutHeader = source.includes("[系统续接]") ? omitGoalContinuationHeader(source) : source;
     if (!withoutHeader || !mayContainPictograph(withoutHeader)) return withoutHeader;
     const lines = withoutHeader.split("\n");

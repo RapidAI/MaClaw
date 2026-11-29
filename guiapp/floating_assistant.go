@@ -8,7 +8,6 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/guiapp/petpack"
-	"github.com/RapidAI/CodeClaw/guiapp/wruntime"
 )
 
 const (
@@ -405,9 +404,7 @@ func (m *FloatingAssistantManager) OnFloatingButtonClicked() {
 	}
 
 	// Show main window and bring to front. The desktop pet remains visible.
-	runtime.WindowShow(m.app.ctx)
-	runtime.WindowSetAlwaysOnTop(m.app.ctx, true)
-	runtime.WindowSetAlwaysOnTop(m.app.ctx, false)
+	m.app.revealMainWindow()
 
 	// Tell frontend to switch to AI assistant panel. When the pet is configured
 	// for voice conversation, also request the panel to open voice input.

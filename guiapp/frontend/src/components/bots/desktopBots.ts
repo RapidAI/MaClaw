@@ -1,6 +1,7 @@
 import type { BotFeedMeta } from './botFeedLine';
 import { normalizeLang } from '../../i18n/langSelect';
 import { visibleActivityPhrase } from './visibleDesktopTurn';
+import { nextBotTitle } from './botAppearance';
 
 export interface DesktopBot {
     id: string;
@@ -1171,8 +1172,10 @@ export function addDesktopBot(userId: string, now = Date.now(), description = ''
     const all = readAll();
     const current = Array.isArray(all[key]) ? all[key] : [];
     const bot: DesktopBot = {
+        // The timestamp disambiguates ids; only the title needs a free number
+        // (a count-based guess collides once the numbering has a gap).
         id: `bot-${now.toString(36)}-${current.length + 1}`,
-        title: `Bot ${current.length + 1}`,
+        title: nextBotTitle(current),
         description: description.trim().slice(0, 80),
         createdAt: now,
     };

@@ -40,6 +40,40 @@ func TestUILanguageSkipsRealProfileUnderTest(t *testing.T) {
 	}
 }
 
+func TestSetLanguageNotifiesCompanionInSameProcess(t *testing.T) {
+	app := &App{testHomeDir: t.TempDir()}
+	prev, _ := agentViewCurrentLang.Load().(string)
+	t.Cleanup(func() { agentViewCurrentLang.Store(prev) })
+
+	got := make(chan string, 1)
+	languageFanoutMu.Lock()
+	previous := languageFanout
+	languageFanout = func(target *App, lang string) {
+		if target == app {
+			select {
+			case got <- lang:
+			default:
+			}
+		}
+	}
+	languageFanoutMu.Unlock()
+	t.Cleanup(func() {
+		languageFanoutMu.Lock()
+		languageFanout = previous
+		languageFanoutMu.Unlock()
+	})
+
+	app.SetLanguage("mn")
+	select {
+	case lang := <-got:
+		if lang != "mn" {
+			t.Fatalf("delivered = %q", lang)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("same-process language change was not delivered")
+	}
+}
+
 func TestUILanguageWatchFollowsMainWindow(t *testing.T) {
 	app := &App{testHomeDir: t.TempDir()}
 	prev, _ := agentViewCurrentLang.Load().(string)
@@ -192,15 +226,6 @@ func TestApplyWatchedLanguagePrefersTheFile(t *testing.T) {
 	}
 	if stored, ok := app.readUILanguage(); !ok || stored != "mn" {
 		t.Fatalf("file = %q ok=%v", stored, ok)
-	}
-}
-
-func TestUILanguagePublishIsMainWindowOnly(t *testing.T) {
-	if uiLanguagePublishedBy(desktopLaunchFileCompanion) {
-		t.Fatal("companion process must not publish the language file")
-	}
-	if !uiLanguagePublishedBy(desktopLaunchMain) {
-		t.Fatal("main window must publish the language file")
 	}
 }
 

@@ -122,6 +122,11 @@ type Service struct {
 	// executor, so without this hold the next interval starts a second turn.
 	ResumeHold func(run Run) (release func())
 
+	// CommitmentWakeupHandler executes one claimed durable wakeup. Hosts that
+	// own external executors (for example MaClawSrv's long-job watcher) install
+	// this hook; the service only owns claiming, retry, and audit state.
+	CommitmentWakeupHandler func(ctx context.Context, commitment Commitment, wakeup Wakeup) error
+
 	runMu       sync.Mutex
 	runningRuns map[string]context.CancelFunc
 	draining    atomic.Bool
@@ -146,8 +151,12 @@ type Service struct {
 	inflightMu     sync.Mutex
 	inflightLoaded bool
 	inflight       map[string]RestartInFlight
-	closeOnce      sync.Once
-	closeErr       error
+	// commitmentWatchdogStop stops the durable lease reconciler. It is separate
+	// from request cancellation because lease expiry is control-plane work even
+	// when no user request is active.
+	commitmentWatchdogStop chan struct{}
+	closeOnce              sync.Once
+	closeErr               error
 	// skillInstallTxnMu serializes local Skill directory transactions and
 	// protects the service-owned cross-restart compensation journal.
 	skillInstallTxnMu sync.Mutex
@@ -477,6 +486,17 @@ func NewService(cfg Config, store Store, executor Executor) (*Service, error) {
 		if setter, ok := executor.(interface{ SetDesktopSteps(DesktopStepper) }); ok {
 			setter.SetDesktopSteps(db)
 		}
+		if n, err := db.ReconcileCommitmentLeasesAtStartup(context.Background(), time.Now().UTC()); err != nil {
+			log.Printf("[commitment] startup lease reconciliation failed: %v", err)
+		} else if n > 0 {
+			log.Printf("[commitment] marked %d in-progress commitment(s) unknown at startup", n)
+		}
+		service.commitmentWatchdogStop = make(chan struct{})
+		go service.commitmentLeaseReconciler(db, service.commitmentWatchdogStop)
+		// Notification rows are durable precisely for the crash-before-delivery
+		// case, so drain them once at startup instead of waiting for the first
+		// periodic tick.
+		go service.processDueCommitmentNotifications(db)
 	}
 	return service, nil
 }
@@ -493,6 +513,10 @@ func (s *Service) Close() error {
 			if err != nil {
 				closeErrs = append(closeErrs, err)
 			}
+		}
+		if s.commitmentWatchdogStop != nil {
+			close(s.commitmentWatchdogStop)
+			s.commitmentWatchdogStop = nil
 		}
 		// Cancel live requests before closing durable stores so no executor
 		// callback can race a store close during host shutdown.

@@ -416,6 +416,64 @@ func TestClassifyOpenAIHTTPErrorReportsHubQueuedGrant(t *testing.T) {
 	}
 }
 
+func TestStripThinkTagsDropsTheScratchpad(t *testing.T) {
+	if got := stripThinkTags("<think>plan &lt;/think&gt; Ready"); got != "Ready" {
+		t.Fatalf("mixed close: got %q", got)
+	}
+	scratch := "<think>The user wants a C++ game.</think>\n\n<think>Let me check the workspace.</think>"
+	if got := stripThinkTags(scratch); got != "" {
+		t.Fatalf("think-only: got %q", got)
+	}
+	if got := stripThinkTags("&lt;think&gt;The user wants a C++ game.&lt;/think&gt;"); got != "" {
+		t.Fatalf("escaped think-only: got %q", got)
+	}
+	if got := stripThinkTags(scratch + "\n\n已完成。"); got != "已完成。" {
+		t.Fatalf("answer after scratchpad: got %q", got)
+	}
+	if got := stripThinkTags("İ<THINK>secret</think>Ready"); got != "İReady" {
+		t.Fatalf("fold: got %q", got)
+	}
+	// The SSE backslash trim stays in the provider parser. This seal must
+	// not eat a backslash that belongs to the answer.
+	if got := stripThinkTags("<think>plan</think>\\Ready"); got != `\Ready` {
+		t.Fatalf("literal backslash: got %q", got)
+	}
+	if got := stripThinkTags("&lt;think&gt;plan&lt;/think&gt;\\Ready"); got != `\Ready` {
+		t.Fatalf("escaped backslash: got %q", got)
+	}
+	if got := stripThinkTags("<details>hidden</details>Ready"); got != "Ready" {
+		t.Fatalf("details: got %q", got)
+	}
+	if got := stripThinkTags("use <third> in the answer"); got != "use <third> in the answer" {
+		t.Fatalf("third: got %q", got)
+	}
+	if got := stripThinkTags("Answer <think>secret"); got != "Answer" {
+		t.Fatalf("unclosed: got %q", got)
+	}
+}
+
+func TestAdoptSealedStreamContentParksEscapedThink(t *testing.T) {
+	tagged := "&lt;think&gt;The user wants a C++ game.&lt;/think&gt;已完成。"
+	content, reasoning, parked := adoptSealedStreamContent(tagged, tagged, "")
+	if content != "已完成。" || !parked {
+		t.Fatalf("content = %q parked = %v", content, parked)
+	}
+	if !strings.Contains(reasoning, "The user wants a C++ game.") || strings.Contains(content, "think") {
+		t.Fatalf("content = %q reasoning = %q", content, reasoning)
+	}
+	content, reasoning, parked = adoptSealedStreamContent("已完成。", tagged, "official")
+	if content != "已完成。" || !parked {
+		t.Fatalf("parsed answer replaced: %q parked = %v", content, parked)
+	}
+	if !strings.Contains(reasoning, "official") || !strings.Contains(reasoning, "The user wants a C++ game.") {
+		t.Fatalf("reasoning = %q", reasoning)
+	}
+	content, reasoning, parked = adoptSealedStreamContent("&lt;think&gt;The user wants a C++ game.&lt;/think&gt;", "", "")
+	if content != "" || !parked || !strings.Contains(reasoning, "The user wants a C++ game.") {
+		t.Fatalf("think-only content = %q reasoning = %q parked = %v", content, reasoning, parked)
+	}
+}
+
 func TestThinkFilter_BasicBlock(t *testing.T) {
 	var out strings.Builder
 	tf := newThinkFilter(func(s string) { out.WriteString(s) })
@@ -939,6 +997,45 @@ func TestDoAnthropicLLMRequestStreamKeepsThinkingAndSanitizesReasoning(t *testin
 	}
 }
 
+func TestDoAnthropicLLMRequestStreamParksInlineThink(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("event: message_start\n"))
+		_, _ = w.Write([]byte("data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_test\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"glm-5.3\",\"content\":[],\"stop_reason\":null,\"usage\":{\"input_tokens\":3,\"output_tokens\":0}}}\n\n"))
+		_, _ = w.Write([]byte("event: content_block_delta\n"))
+		_, _ = w.Write([]byte("data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"&lt;think&gt;The user wants a C++ game.&lt;/think&gt;已完成。\"}}\n\n"))
+		_, _ = w.Write([]byte("event: message_delta\n"))
+		_, _ = w.Write([]byte("data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}\n\n"))
+		_, _ = w.Write([]byte("event: message_stop\n"))
+		_, _ = w.Write([]byte("data: {\"type\":\"message_stop\"}\n\n"))
+	}))
+	defer srv.Close()
+
+	var streamed strings.Builder
+	resp, err := (&IMMessageHandler{}).doAnthropicLLMRequestStream(
+		context.Background(),
+		corelib.MaclawLLMConfig{URL: srv.URL, Model: "glm-5.3", Protocol: "anthropic", Key: "test-key"},
+		[]interface{}{map[string]interface{}{"role": "user", "content": "hi"}},
+		nil,
+		srv.Client(),
+		func(delta string) { streamed.WriteString(delta) },
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("doAnthropicLLMRequestStream: %v", err)
+	}
+	if resp == nil || resp.Choices[0].Message.Content != "已完成。" {
+		t.Fatalf("content = %#v", resp)
+	}
+	if !strings.Contains(resp.Choices[0].Message.ReasoningContent, "The user wants a C++ game.") {
+		t.Fatalf("reasoning = %q", resp.Choices[0].Message.ReasoningContent)
+	}
+	got := streamed.String()
+	if strings.Contains(got, "&lt;think&gt;") || strings.Contains(got, "The user wants") && !strings.Contains(got, "\x01The user wants") {
+		t.Fatalf("stream published the scratchpad as the answer: %q", got)
+	}
+}
+
 func TestDoOpenAILLMRequestStreamKeepsThinkingAndSanitizesReasoning(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -975,6 +1072,54 @@ func TestDoOpenAILLMRequestStreamKeepsThinkingAndSanitizesReasoning(t *testing.T
 	}
 	if !strings.Contains(streamed.String(), "\x01thinking kept") {
 		t.Fatalf("streamed = %q, want reasoning sentinel", streamed.String())
+	}
+}
+
+func TestDoOpenAILLMRequestStreamParksThinkOnlyOffTheAnswer(t *testing.T) {
+	scratch := "The user wants a C++ game."
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(strings.Join([]string{
+			`data: {"choices":[{"delta":{"content":"<think>` + scratch + `</think>"},"finish_reason":"stop"}]}`,
+			`data: [DONE]`,
+			"",
+		}, "\n\n")))
+	}))
+	defer srv.Close()
+
+	var streamed strings.Builder
+	h := &IMMessageHandler{}
+	resp, err := h.doOpenAILLMRequestStream(
+		context.Background(),
+		corelib.MaclawLLMConfig{URL: srv.URL, Model: "deepseek-v4-flash", Protocol: "openai"},
+		[]interface{}{map[string]interface{}{"role": "user", "content": "hi"}},
+		nil,
+		srv.Client(),
+		func(delta string) { streamed.WriteString(delta) },
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("doOpenAILLMRequestStream: %v", err)
+	}
+	if resp == nil || len(resp.Choices) == 0 {
+		t.Fatal("expected a choice")
+	}
+	msg := resp.Choices[0].Message
+	if msg.Content != "" || !msg.ThinkParked {
+		t.Fatalf("content = %q parked = %v", msg.Content, msg.ThinkParked)
+	}
+	if !strings.Contains(msg.ReasoningContent, scratch) {
+		t.Fatalf("reasoning = %q", msg.ReasoningContent)
+	}
+	if strings.Contains(streamed.String(), scratch) && !strings.Contains(streamed.String(), "\x01"+scratch) {
+		t.Fatalf("scratchpad streamed as the answer: %q", streamed.String())
+	}
+	turn := h.buildAgentLoopAssistantTurn(&LoopContext{}, resp.Choices[0])
+	if turn.Content != "" || turn.HistoryEntry.Content != "" {
+		t.Fatalf("turn copied the scratchpad into content %q history %q", turn.Content, turn.HistoryEntry.Content)
+	}
+	if !strings.Contains(turn.Reasoning, scratch) {
+		t.Fatalf("turn reasoning = %q", turn.Reasoning)
 	}
 }
 

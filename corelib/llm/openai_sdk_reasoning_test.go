@@ -68,4 +68,7 @@ func TestFinishOpenAISDKStreamMessageKeepsThinkBody(t *testing.T) {
 	if !strings.Contains(msg.ReasoningContent, "审稿") {
 		t.Fatalf("reasoning dropped the think body: %q", msg.ReasoningContent)
 	}
+	if !msg.ThinkParked {
+		t.Fatal("think block was not marked parked")
+	}
 }

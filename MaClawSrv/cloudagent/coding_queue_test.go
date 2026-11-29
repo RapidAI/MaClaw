@@ -589,6 +589,75 @@ func TestAgentHostStreamShapes(t *testing.T) {
 	}
 }
 
+// A provider that leaves the scratchpad in the content channel must not publish
+// it as the answer. The tags, including the HTML-escaped form, are thinking.
+func TestAgentHostDivertsThinkTagsFromTheAnswer(t *testing.T) {
+	previous := streamCoalesce
+	streamCoalesce = 0
+	t.Cleanup(func() { streamCoalesce = previous })
+
+	var mu sync.Mutex
+	var frames []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var frame map[string]any
+		if err := json.Unmarshal(raw, &frame); err == nil {
+			mu.Lock()
+			frames = append(frames, frame)
+			mu.Unlock()
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+
+	rt := openRuntime(t)
+	spec := putCoding(t, rt, srv.URL)
+	inst, err := rt.instance(spec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt.noteGrant(spec.ID, "grant-cloud")
+	host := &agentHost{rt: rt, inst: inst, task: "task-1", request: "req-1", coding: true}
+	host.OnToken("<thi")
+	host.OnToken("nk>The user wants a C++ game.</think>")
+	host.OnToken("&lt;think&gt;Let me check the workspace.&lt;/think&gt;")
+	host.OnToken("Ready.")
+	host.flushVisibleTokens()
+
+	mu.Lock()
+	defer mu.Unlock()
+	var thinking, tokens []string
+	for _, frame := range frames {
+		switch frame["event"] {
+		case "thinking":
+			thinking = append(thinking, fmtString(frame["text"]))
+		case "token":
+			tokens = append(tokens, fmtString(frame["text"]))
+		}
+	}
+	joinedThink := strings.Join(thinking, "")
+	joinedTokens := strings.Join(tokens, "")
+	if !strings.Contains(joinedThink, "The user wants a C++ game.") || !strings.Contains(joinedThink, "Let me check the workspace.") {
+		t.Fatalf("thinking=%q frames=%v", joinedThink, frames)
+	}
+	if !strings.Contains(joinedThink, "game.\nLet me check") {
+		t.Fatalf("thinking blocks glued: %q", joinedThink)
+	}
+	if joinedTokens != "Ready." || strings.Contains(joinedTokens, "think") {
+		t.Fatalf("tokens=%q frames=%v", joinedTokens, frames)
+	}
+}
+
+func TestCloudFinalAnswerTextDropsThinkScratchpad(t *testing.T) {
+	got := cloudFinalAnswerText("<think>The user wants a plan.</think>\n已完成。", nil, nil, nil, nil)
+	if strings.Contains(got, "think") || strings.Contains(got, "The user wants") {
+		t.Fatalf("final answer kept the scratchpad: %q", got)
+	}
+	if !strings.Contains(got, "已完成") {
+		t.Fatalf("final answer = %q", got)
+	}
+}
+
 // A watch snapshot rebuilds the thinking block so a mid-turn join keeps the
 // same collapse the stream showed.
 func TestWatchSnapshotCarriesThinking(t *testing.T) {

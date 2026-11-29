@@ -2,7 +2,10 @@ package agentservice
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
+	"log"
 	"strings"
 	"time"
 
@@ -66,15 +69,16 @@ type BotIntakeSchedule struct {
 // one applies. Instruction is the work order. Ack is the first sentence
 // the person sees; empty means the caller shows its own neutral line.
 type BotIntake struct {
-	Kind        string             `json:"kind"`
-	RunID       string             `json:"run_id,omitempty"`
-	Instruction string             `json:"instruction,omitempty"`
-	Ack         string             `json:"ack,omitempty"`
-	Pace        string             `json:"pace,omitempty"`
-	Told        string             `json:"told,omitempty"`
-	Persona     string             `json:"persona,omitempty"`
-	Schedule    *BotIntakeSchedule `json:"schedule,omitempty"`
-	Reason      string             `json:"reason,omitempty"`
+	Kind         string             `json:"kind"`
+	RunID        string             `json:"run_id,omitempty"`
+	CommitmentID string             `json:"commitment_id,omitempty"`
+	Instruction  string             `json:"instruction,omitempty"`
+	Ack          string             `json:"ack,omitempty"`
+	Pace         string             `json:"pace,omitempty"`
+	Told         string             `json:"told,omitempty"`
+	Persona      string             `json:"persona,omitempty"`
+	Schedule     *BotIntakeSchedule `json:"schedule,omitempty"`
+	Reason       string             `json:"reason,omitempty"`
 	// Phase is execute or plan. execute is the default. plan is a destructive
 	// order, or a task still being specified with the person. A specifying
 	// plan is not shown as a mode: kind stays ask until the spec is settled.
@@ -106,6 +110,7 @@ const botIntakeSystem = `You decide what one new message does for a desktop assi
 The object has these fields:
 - kind: one of new, supplement, change, stop, pause, continue, reply, ask, schedule, status.
 - run: the number of a running task this message acts on, or 0 when it acts on none.
+- commitment: the exact commitment id of an open commitment this message acts on, or an empty string when it acts on none. Copy it exactly from "open commitments"; never invent one.
 - instruction: the work order for the desktop helper when there is desktop work, otherwise an empty string. For supplement or change it is the whole updated order, not only the new sentence.
 - ack: one short sentence the person sees at once, in the language named below, in your own words. It must not claim the work is already done. Empty only when kind is status.
 - pace: direct, reply, ask, schedule, or status.
@@ -114,11 +119,11 @@ The object has these fields:
 - spec: true or false. Leave it false for a clear one-step command: opening a named page, a screenshot, a lookup, a small change already spelled out, small talk, a status question, or a timer. Set spec true when the message is a class of work that still has to be specified with this person before it can be done faithfully — a post, a report, a program, a publication, or another multi-step delivery — and a detail that would change the result is missing and cannot be defaulted: who it is for, where it goes, the form, the source, the length, or what done looks like. Many details CAN be defaulted and must not open a spec: the length of a piece settles to a reasonable length, the audience of a post or publication settles to the public readers of that platform, draft versus direct publish settles to whatever the person's verb already said (发/发布/ publish means publish), and an unspecified pick among candidates settles to the first or hottest one. When every missing detail has such a default, spec stays false and the work starts at once. A spec already open is listed under "spec already open". A later message that fills that spec in keeps spec true.
 
 kind:
-- supplement: the message adds a constraint, detail, or material to a running task and does not change that task's goal.
-- change: the message redirects a running task, so work already under way must take a new direction.
-- stop: the message asks to stop or abandon a running task.
-- pause: the message asks to hold a running task and resume it later, not to abandon it.
-- continue: the message only asks to keep going on a running task and adds no new instruction.
+- supplement: the message adds a constraint, detail, or material to a running task or another open commitment and does not change that commitment's goal.
+- change: the message redirects a running task or another open commitment, so work already under way must take a new direction.
+- stop: the message asks to stop or abandon a running task or open commitment.
+- pause: the message asks to hold a running task or open commitment and resume it later, not to abandon it.
+- continue: the message only asks to keep going on a running task or open commitment and adds no new instruction.
 - reply: small talk, thanks, or an identity, with no desktop work.
 - ask: a fact only this person knows is missing, so the work cannot start.
 - schedule: they want work at a later time or on a repeat, the work should keep happening, or they want that timer stopped. When it should keep happening and names no period, still use schedule and set interval_minutes to a period that fits that work. A job that is finished in one run is not schedule.
@@ -129,7 +134,7 @@ A line under "timers already armed" is a timer that already runs. When the new m
 
 When no task is running, do not use supplement, change, stop, pause, or continue.
 A clear request is direct work. Do not ask only for permission to proceed. Prefer a reasonable default over a question whenever the missing detail can be inferred or checked during execution: an account default such as the default shipping address means use it, an unspecified article/product means choose the most relevant first result, and login state is checked on the desktop instead of asking in advance. kind is ask only for a fact that cannot be inferred or observed there and without which the work cannot start, such as a required recipient, a credential choice, or a genuinely ambiguous target. Payment approval is never such a question: it is confirmed at the checkout gate when the paying click arrives, long after the work starts. While spec is true and the spec is not settled, this sentence does not apply: kind stays ask.
-If you are unsure which running task a message belongs to, kind is new and run is 0.
+If you are unsure which running task or open commitment a message belongs to, kind is new, run is 0, and commitment is empty.
 Do not match the message against a list of phrases.
 
 While spec is true and the person has not settled it: kind is ask, phase is plan, and instruction is the whole spec so far (the goal, the constraints already named, and the open point). The person does not see instruction. ack is one short question, or the one detail you still need, in ordinary words. Do not say 规划模式, 規劃模式, plan mode, or that any mode started.
@@ -178,6 +183,7 @@ func (s *Service) IntakeBotMessage(ctx context.Context, p Principal, instanceID 
 		return fallback, nil
 	}
 	running := liveIntakeRuns(in.Running)
+	commitments, commitmentRuns := s.intakeOpenCommitments(ctx, p, bot)
 	draft := desktopbot.SpecOf(p.TenantID, p.UserID, bot)
 	if classify == nil {
 		if draft != "" {
@@ -186,7 +192,7 @@ func (s *Service) IntakeBotMessage(ctx context.Context, p Principal, instanceID 
 		fallback.Reason = "no classifier"
 		return fallback, nil
 	}
-	user := intakeUserPromptClean(content, in, running)
+	user := intakeUserPromptClean(content, in, running, commitments)
 	if draft != "" {
 		user += "\nspec already open:\n" + clipSpecRunes(draft, 800)
 	}
@@ -227,10 +233,41 @@ func (s *Service) IntakeBotMessage(ctx context.Context, p Principal, instanceID 
 		return fallback, nil
 	}
 	parsed = completeIntakeSchedule(parsed, in.Timers)
-	out := normalizeBotIntake(parsed, content, running)
+	out := normalizeBotIntake(parsed, content, running, commitments, commitmentRuns)
 	out = preferOpenSpecCard(p.TenantID, p.UserID, bot, content, out)
+	s.persistIntakeCommitmentRequirement(ctx, p, bot, content, out)
 	syncOpenSpec(p.TenantID, p.UserID, bot, content, out)
 	return out, nil
+}
+
+// persistIntakeCommitmentRequirement makes an accepted supplement durable at
+// the routing boundary, before Hub tries to steer whatever run happens to be
+// live. The live run queue is only delivery; the commitment spec is the fact
+// recovery uses after a restart.
+func (s *Service) persistIntakeCommitmentRequirement(ctx context.Context, p Principal, bot, content string, out BotIntake) {
+	if s == nil || (out.Kind != "supplement" && out.Kind != "change") || strings.TrimSpace(out.CommitmentID) == "" || strings.TrimSpace(content) == "" {
+		return
+	}
+	db, ok := s.store.(*SQLiteStore)
+	if !ok || db == nil {
+		return
+	}
+	c, err := db.GetCommitment(ctx, out.CommitmentID)
+	if err != nil || c.TenantID != p.TenantID || c.UserID != p.UserID || c.BotID != bot {
+		return
+	}
+	sum := sha256.Sum256([]byte(strings.TrimSpace(content)))
+	requirementID := "req-" + fmt.Sprintf("%x", sum[:8])
+	if exists, err := db.CommitmentRequirementExists(ctx, c.ID, requirementID); err != nil || exists {
+		return
+	}
+	applyMode := "safe_point"
+	if out.Kind == "change" {
+		applyMode = "safe_point"
+	}
+	if err := db.AppendCommitmentRequirement(ctx, c.ID, requirementID, strings.TrimSpace(content), applyMode); err != nil {
+		log.Printf("[commitment] requirement append commitment=%s failed: %v", c.ID, err)
+	}
 }
 
 // retireOpenSpec keeps the open spec and moves its generation. The sentence
@@ -947,7 +984,7 @@ func liveIntakeRuns(in []BotIntakeRun) []BotIntakeRun {
 	return out
 }
 
-func intakeUserPromptClean(content string, in BotIntakeInput, running []BotIntakeRun) string {
+func intakeUserPromptClean(content string, in BotIntakeInput, running []BotIntakeRun, commitments []Commitment) string {
 	var b strings.Builder
 	lang := strings.TrimSpace(in.Lang)
 	if lang == "" {
@@ -1031,6 +1068,38 @@ func intakeUserPromptClean(content string, in BotIntakeInput, running []BotIntak
 			b.WriteString(oneLineRunes(task, 300))
 		}
 	}
+	if len(commitments) > 0 {
+		b.WriteString("\nopen commitments:")
+		for i, c := range commitments {
+			if i >= 8 {
+				break
+			}
+			b.WriteString("\n- id ")
+			b.WriteString(c.ID)
+			b.WriteString(" status ")
+			b.WriteString(c.Status)
+			if c.WaitReason != "" && c.WaitReason != CommitmentWaitNone {
+				b.WriteString(" wait ")
+				b.WriteString(c.WaitReason)
+			}
+			if c.ActiveRunID != "" {
+				b.WriteString(" active_run ")
+				b.WriteString(c.ActiveRunID)
+			}
+			b.WriteString(" spec_v")
+			b.WriteString(itoa(c.SpecVersion))
+			b.WriteString(": ")
+			title := firstNonEmpty(c.Title, c.CurrentSpec, c.OriginalRequest)
+			b.WriteString(oneLineRunes(title, 180))
+			if c.OpenQuestion != "" {
+				b.WriteString(" | waiting_for: ")
+				b.WriteString(oneLineRunes(c.OpenQuestion, 120))
+			} else if c.NextAction != "" {
+				b.WriteString(" | next: ")
+				b.WriteString(oneLineRunes(c.NextAction, 120))
+			}
+		}
+	}
 	b.WriteString("\nnew message:\n")
 	b.WriteString(oneLineRunes(content, 800))
 	return b.String()
@@ -1058,6 +1127,7 @@ func parseBotIntake(raw string) (BotIntake, bool) {
 	var v struct {
 		Kind        string             `json:"kind"`
 		Run         *int               `json:"run"`
+		Commitment  string             `json:"commitment"`
 		Instruction string             `json:"instruction"`
 		Ack         string             `json:"ack"`
 		Pace        string             `json:"pace"`
@@ -1072,16 +1142,17 @@ func parseBotIntake(raw string) (BotIntake, bool) {
 		return BotIntake{}, false
 	}
 	out := BotIntake{
-		Kind:        strings.ToLower(strings.TrimSpace(v.Kind)),
-		Instruction: strings.TrimSpace(v.Instruction),
-		Ack:         oneLineRunes(v.Ack, 200),
-		Pace:        strings.ToLower(strings.TrimSpace(v.Pace)),
-		Told:        oneLineRunes(v.Told, 400),
-		Persona:     strings.TrimSpace(v.Persona),
-		Schedule:    v.Schedule,
-		Reason:      oneLineRunes(v.Reason, 120),
-		Phase:       strings.ToLower(strings.TrimSpace(v.Phase)),
-		Spec:        v.Spec,
+		Kind:         strings.ToLower(strings.TrimSpace(v.Kind)),
+		CommitmentID: strings.TrimSpace(v.Commitment),
+		Instruction:  strings.TrimSpace(v.Instruction),
+		Ack:          oneLineRunes(v.Ack, 200),
+		Pace:         strings.ToLower(strings.TrimSpace(v.Pace)),
+		Told:         oneLineRunes(v.Told, 400),
+		Persona:      strings.TrimSpace(v.Persona),
+		Schedule:     v.Schedule,
+		Reason:       oneLineRunes(v.Reason, 120),
+		Phase:        strings.ToLower(strings.TrimSpace(v.Phase)),
+		Spec:         v.Spec,
 	}
 	out.RunID = itoa(*v.Run) // temporary: the index, rewritten by normalize
 	if *v.Run < 0 {
@@ -1092,7 +1163,7 @@ func parseBotIntake(raw string) (BotIntake, bool) {
 	return out, true
 }
 
-func normalizeBotIntake(in BotIntake, content string, running []BotIntakeRun) BotIntake {
+func normalizeBotIntake(in BotIntake, content string, running []BotIntakeRun, commitments []Commitment, commitmentRuns map[string]string) BotIntake {
 	kind := canonicalIntakeKind(in.Kind, in.Pace)
 	if spec, ok := normalizeSpecIntake(in, kind, content); ok {
 		return spec
@@ -1105,6 +1176,22 @@ func normalizeBotIntake(in BotIntake, content string, running []BotIntakeRun) Bo
 	if idx >= 1 && idx <= len(running) {
 		runID = running[idx-1].RunID
 	}
+	commitmentID := strings.TrimSpace(in.CommitmentID)
+	if commitmentID != "" {
+		matched := false
+		for _, c := range commitments {
+			if c.ID == commitmentID {
+				matched = true
+				if runID == "" {
+					runID = firstNonEmpty(c.ActiveRunID, commitmentRuns[c.ID])
+				}
+				break
+			}
+		}
+		if !matched {
+			commitmentID = ""
+		}
+	}
 	needsRun := kind == "supplement" || kind == "change" || kind == "stop" || kind == "pause" || kind == "continue"
 	if needsRun && runID == "" && len(running) == 1 {
 		runID = running[0].RunID
@@ -1112,7 +1199,7 @@ func normalizeBotIntake(in BotIntake, content string, running []BotIntakeRun) Bo
 	if needsRun && runID == "" {
 		return BotIntake{Kind: "new", Instruction: content, Pace: "direct", Phase: "execute", Ack: in.Ack, Reason: "no run"}
 	}
-	if kind == "continue" && len(running) == 0 {
+	if kind == "continue" && len(running) == 0 && commitmentID == "" {
 		return BotIntake{Kind: "new", Instruction: content, Pace: "direct", Phase: "execute", Ack: in.Ack, Reason: "nothing to continue"}
 	}
 	instruction := strings.TrimSpace(in.Instruction)
@@ -1126,14 +1213,15 @@ func normalizeBotIntake(in BotIntake, content string, running []BotIntakeRun) Bo
 		instruction = string(r[:4000])
 	}
 	out := BotIntake{
-		Kind:        kind,
-		RunID:       runID,
-		Instruction: instruction,
-		Ack:         in.Ack,
-		Pace:        in.Pace,
-		Told:        in.Told,
-		Persona:     clipPersona(in.Persona),
-		Reason:      in.Reason,
+		Kind:         kind,
+		RunID:        runID,
+		CommitmentID: commitmentID,
+		Instruction:  instruction,
+		Ack:          in.Ack,
+		Pace:         in.Pace,
+		Told:         in.Told,
+		Persona:      clipPersona(in.Persona),
+		Reason:       in.Reason,
 	}
 	if kind == "schedule" {
 		sched, ok := validIntakeSchedule(in.Schedule)

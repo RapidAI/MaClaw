@@ -34,7 +34,7 @@ func TestFileCompanionTurnExecutorReachesThePDFWriter(t *testing.T) {
 	if err := app.ensureFileCompanionHandler(userID, doc.SessionID); err != nil {
 		t.Fatal(err)
 	}
-	callbacks := &sharedAgentLoopCallbacks{userID: userID, handler: app.imHandler}
+	callbacks := &sharedAgentLoopCallbacks{userID: userID, handler: app.fileCompanionHandler()}
 	text := callbacks.ExecuteTool(fileCompanionToolGenerate, `{"markdown":"# 复习笔记\n\n第一章的定理。"}`)
 	if !strings.Contains(text, "已生成 PDF") {
 		t.Fatalf("companion executor = %q", text)
@@ -393,7 +393,7 @@ func TestFileCompanionTurnCarriesTheProducedFileToTheWindow(t *testing.T) {
 	userID := "file-companion:" + doc.SessionID
 	prev := fileCompanionTurnModelHook
 	fileCompanionTurnModelHook = func(msg IMUserMessage) *IMAgentResponse {
-		if _, ok := app.imHandler.executeFileCompanionHostTool(userID, fileCompanionToolGenerate, `{"markdown":"# 复习笔记\n\n第一章的定理。"}`); !ok {
+		if _, ok := app.fileCompanionHandler().executeFileCompanionHostTool(userID, fileCompanionToolGenerate, `{"markdown":"# 复习笔记\n\n第一章的定理。"}`); !ok {
 			t.Error("the writer refused the model's body")
 		}
 		return &IMAgentResponse{Text: "笔记 PDF 已经生成。"}
@@ -646,8 +646,8 @@ func TestFileCompanionGeneratedFilesRideOnTheReply(t *testing.T) {
 	userID := "file-companion:" + doc.SessionID
 	mem := agent.NewConversationMemory()
 	t.Cleanup(mem.Stop)
-	app.imHandler = &IMMessageHandler{app: app}
-	app.imHandler.memory = mem
+	setFileCompanionTestHandler(app, &IMMessageHandler{app: app})
+	app.fileCompanionHandler().memory = mem
 	// One answer already answered, so the file belongs to the second one.
 	mem.Append(userID, agent.ConversationEntry{Role: "user", Content: "第一个问题"})
 	mem.Append(userID, agent.ConversationEntry{Role: "assistant", Content: "第一个回答"})

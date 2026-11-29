@@ -158,13 +158,10 @@ func TestFileCompanionResumePathsMigratesSessionsOnce(t *testing.T) {
 	}
 }
 
-func TestShowFileCompanionStartsWhenNothingIsRemembered(t *testing.T) {
+func TestShowFileCompanionStartsInProcessWhenNothingIsRemembered(t *testing.T) {
 	app := &App{testHomeDir: t.TempDir()}
-	var argv []string
-	app.processHooks.startProcess = func(got []string) error {
-		argv = append([]string(nil), got...)
-		return nil
-	}
+	shown := 0
+	app.processHooks.showWindow = func() { shown++ }
 	asked := false
 	app.processHooks.chooseFiles = func() ([]string, error) {
 		asked = true
@@ -176,12 +173,12 @@ func TestShowFileCompanionStartsWhenNothingIsRemembered(t *testing.T) {
 	if asked {
 		t.Fatal("empty history opened the system file dialog")
 	}
-	if len(argv) != 2 || argv[1] != "open-file" {
-		t.Fatalf("argv = %#v", argv)
+	if shown != 1 {
+		t.Fatalf("shown = %d", shown)
 	}
 }
 
-func TestShowFileCompanionLeavesResumeToTheFreshProcess(t *testing.T) {
+func TestShowFileCompanionLeavesResumeToTheWindow(t *testing.T) {
 	app := &App{testHomeDir: t.TempDir()}
 	file := filepath.Join(t.TempDir(), "notes.md")
 	if err := os.WriteFile(file, []byte("hi"), 0o644); err != nil {
@@ -190,11 +187,8 @@ func TestShowFileCompanionLeavesResumeToTheFreshProcess(t *testing.T) {
 	if err := app.SetFileCompanionOpenSet([]string{file, "open-file"}); err != nil {
 		t.Fatal(err)
 	}
-	var argv []string
-	app.processHooks.startProcess = func(got []string) error {
-		argv = append([]string(nil), got...)
-		return nil
-	}
+	shown := 0
+	app.processHooks.showWindow = func() { shown++ }
 	asked := false
 	app.processHooks.chooseFiles = func() ([]string, error) {
 		asked = true
@@ -206,8 +200,8 @@ func TestShowFileCompanionLeavesResumeToTheFreshProcess(t *testing.T) {
 	if asked {
 		t.Fatal("history still opened the file dialog")
 	}
-	if len(argv) != 2 || argv[1] != "open-file" {
-		t.Fatalf("argv = %#v", argv)
+	if shown != 1 {
+		t.Fatalf("shown = %d", shown)
 	}
 	if got := app.FileCompanionResumePaths(); len(got) != 1 || got[0] != file {
 		t.Fatalf("resume = %#v", got)

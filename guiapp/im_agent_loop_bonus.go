@@ -110,11 +110,13 @@ func (h *IMMessageHandler) runActiveSessionBonusRound(opts agentLoopBonusRoundOp
 }
 
 func (h *IMMessageHandler) applyBonusRoundChoice(conversation []interface{}, history []agent.ConversationEntry, choice llm.Choice, opts agentLoopBonusRoundOptions) ([]interface{}, []agent.ConversationEntry, time.Duration) {
-	content := choice.Message.Content
-	reasoning := choice.Message.ReasoningContent
-	if content == "" && reasoning != "" && len(choice.Message.ToolCalls) == 0 {
-		content = reasoning
-	}
+	content, reasoning := finishAssistantAnswer(
+		choice.Message.Content,
+		choice.Message.ReasoningContent,
+		choice.Message.ReasoningChannel,
+		choice.Message.ToolCalls,
+		choice.Message.ThinkParked,
+	)
 	assistantMsg := map[string]interface{}{"role": "assistant", "content": content}
 	if reasoning != "" {
 		assistantMsg["reasoning_content"] = reasoning

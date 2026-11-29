@@ -3399,15 +3399,17 @@ func parseSSEToResponseWithToolParser(body []byte, contentToolParser contentTool
 	visibleContent, taggedReasoning := splitOpenAIThinkingTags(rawSSEContent)
 	// Match the legacy think-tag sanitizer without altering a normal answer
 	// whose first character happens to be a backslash.
-	if strings.Contains(strings.ToLower(rawSSEContent), "<think>") {
+	if rawContentHasLiteralThinkTag(rawSSEContent) {
 		visibleContent = strings.TrimPrefix(visibleContent, "\\")
 	}
+	channelReasoning := reasoningBuf.String()
 	msg := Message{
 		Role:             "assistant",
 		Content:          StripAllExtra(visibleContent),
-		ReasoningContent: StripLeakedReasoningProtocol(mergeOpenAIReasoningText(reasoningBuf.String(), taggedReasoning)),
+		ReasoningContent: StripLeakedReasoningProtocol(mergeOpenAIReasoningText(channelReasoning, taggedReasoning)),
 		ThoughtSignature: thoughtSignature,
 	}
+	noteInlineThinkPark(&msg, channelReasoning, taggedReasoning)
 
 	// Assemble tool calls in index order
 	if len(toolCalls) > 0 {

@@ -2143,7 +2143,7 @@ func TestKnowledgeSearchToolUsesLocalStore(t *testing.T) {
 		t.Fatalf("unexpected import items tool output: %s", itemsOut)
 	}
 	retryPath := filepath.Join(root, "retry-tool.md")
-	retrySeed, err := app.KnowledgeImportFiles(knowledge.DirectoryImportRequest{SaveScope: knowledge.SaveScopePersonal, IncludeExts: []string{".md"}, MaxFileBytes: 1024}, []string{retryPath})
+	retrySeed, err := app.KnowledgeImportFiles(context.Background(), knowledge.DirectoryImportRequest{SaveScope: knowledge.SaveScopePersonal, IncludeExts: []string{".md"}, MaxFileBytes: 1024}, []string{retryPath})
 	if err != nil || retrySeed.BatchID == "" || retrySeed.FailedFiles != 1 {
 		t.Fatalf("seed retry batch: %v %#v", err, retrySeed)
 	}

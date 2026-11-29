@@ -191,6 +191,9 @@ func (s *SQLiteStore) open() error {
 	if err := s.ensureRowColumns(ctx); err != nil {
 		return err
 	}
+	if err := s.ensureCommitmentSchema(ctx); err != nil {
+		return err
+	}
 	if _, err := s.db.ExecContext(ctx, sqliteRowsIndexes); err != nil {
 		return err
 	}

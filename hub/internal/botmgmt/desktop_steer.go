@@ -34,16 +34,17 @@ type DesktopSchedule struct {
 }
 
 type desktopIntake struct {
-	Kind        string           `json:"kind"`
-	RunID       string           `json:"run_id"`
-	Instruction string           `json:"instruction"`
-	Ack         string           `json:"ack"`
-	Pace        string           `json:"pace"`
-	Told        string           `json:"told"`
-	Persona     string           `json:"persona"`
-	Schedule    *DesktopSchedule `json:"schedule"`
-	Reason      string           `json:"reason"`
-	Phase       string           `json:"phase"`
+	Kind         string           `json:"kind"`
+	RunID        string           `json:"run_id"`
+	CommitmentID string           `json:"commitment_id"`
+	Instruction  string           `json:"instruction"`
+	Ack          string           `json:"ack"`
+	Pace         string           `json:"pace"`
+	Told         string           `json:"told"`
+	Persona      string           `json:"persona"`
+	Schedule     *DesktopSchedule `json:"schedule"`
+	Reason       string           `json:"reason"`
+	Phase        string           `json:"phase"`
 }
 
 type desktopRunBrief struct {
@@ -105,7 +106,7 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 		}
 		decision.RunID = ""
 	}
-	if decision.RunID != "" && !briefHas(running, decision.RunID) {
+	if decision.RunID != "" && decision.CommitmentID == "" && !briefHas(running, decision.RunID) {
 		decision.Kind = "new"
 		decision.RunID = ""
 		if strings.TrimSpace(decision.Instruction) == "" {
@@ -120,6 +121,7 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 		Ack:             decision.Ack,
 		Phase:           decision.Phase,
 		RunID:           decision.RunID,
+		CommitmentID:    decision.CommitmentID,
 		ClientMessageID: in.ClientMessageID,
 		Instruction:     strings.TrimSpace(decision.Instruction),
 		Schedule:        decision.Schedule,
@@ -143,6 +145,7 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 			Phase:           phase,
 			ContinueSession: in.ContinueSession,
 			Kind:            "new",
+			CommitmentID:    decision.CommitmentID,
 			Instruction:     order,
 			Ack:             heldAck,
 			Held:            true,
@@ -329,6 +332,7 @@ func (s *Service) fetchDesktopIntake(ctx context.Context, in desktopSteerRequest
 	}
 	out.Kind = strings.ToLower(strings.TrimSpace(out.Kind))
 	out.RunID = strings.TrimSpace(out.RunID)
+	out.CommitmentID = strings.TrimSpace(out.CommitmentID)
 	if strings.TrimSpace(out.Phase) != "plan" {
 		out.Phase = "execute"
 	}

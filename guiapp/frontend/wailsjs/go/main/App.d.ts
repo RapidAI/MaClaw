@@ -920,6 +920,29 @@ export function GetCodingWorkbenchConflictDiffs(arg1:string,arg2:string):Promise
 
 export function GetCodingWorkbenchConflictFilePreview(arg1:string,arg2:string,arg3:string,arg4:string):Promise<main.codingConflictFilePreview>;
 
+export type RepoWikiPage = {
+    path: string;
+    title: string;
+    content?: string;
+};
+
+export type RepoWikiStatus = {
+    enabled: boolean;
+    generating: boolean;
+    ready: boolean;
+    pages: RepoWikiPage[];
+    updated_at?: string;
+    error?: string;
+};
+
+export function GetRepoWiki(arg1:string):Promise<RepoWikiStatus>;
+
+export function RefreshRepoWiki(arg1:string):Promise<RepoWikiStatus>;
+
+export function SetRepoWikiEnabled(arg1:string,arg2:boolean):Promise<RepoWikiStatus>;
+
+export function GetRepoWikiPage(arg1:string,arg2:string):Promise<RepoWikiPage>;
+
 export function GetCodingWorkbenchConflictFileTriple(arg1:string,arg2:string,arg3:string):Promise<main.codingConflictFileTriple>;
 
 export function GetCodingWorkbenchDirectory(arg1:string,arg2:string):Promise<main.CodingWorkbenchDirectoryResponse>;

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/hub/internal/remotecontrol"
 )
@@ -35,6 +36,26 @@ func (nopNote) Revoke(context.Context, string)                               {}
 type nopAccounts struct{}
 
 func (nopAccounts) Lookup(context.Context, string, string) (string, bool) { return "", false }
+
+func TestCloudAgentCallClientTimeout(t *testing.T) {
+	base := &http.Client{Timeout: time.Second}
+	pack := cloudAgentCallClient(base, map[string]any{"op": remotecontrol.OpCloudPackDir})
+	if pack == base || pack.Timeout != srvCloudPackTimeout {
+		t.Fatalf("pack client = %p timeout=%v", pack, pack.Timeout)
+	}
+	if base.Timeout != time.Second {
+		t.Fatalf("base client mutated: %v", base.Timeout)
+	}
+	for _, payload := range []any{nil, map[string]any{"op": remotecontrol.OpCloudReadArchive}} {
+		if got := cloudAgentCallClient(base, payload); got != base {
+			t.Fatalf("non-pack payload %v replaced client", payload)
+		}
+	}
+	long := &http.Client{Timeout: srvCloudPackTimeout + time.Minute}
+	if got := cloudAgentCallClient(long, map[string]any{"op": remotecontrol.OpCloudPackDir}); got != long {
+		t.Fatal("pack shortened an existing longer timeout")
+	}
+}
 
 func TestDispatchReportsRuntimeClientError(t *testing.T) {
 	runtime := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

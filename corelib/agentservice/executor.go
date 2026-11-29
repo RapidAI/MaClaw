@@ -231,18 +231,7 @@ func truncateForDisplay(text string) string {
 }
 
 func stripThinkingTags(s string) string {
-	for {
-		lower := strings.ToLower(s)
-		start := strings.Index(lower, "<think>")
-		if start == -1 {
-			break
-		}
-		end := strings.Index(lower[start:], "</think>")
-		if end == -1 {
-			s = s[:start]
-			break
-		}
-		s = s[:start] + s[start+end+len("</think>"):]
-	}
-	return strings.TrimSpace(s)
+	// Same cut as the stream. A local ToLower index drops the answer when a
+	// literal open is closed by an escaped tag, and it shifts on İ.
+	return agent.StripThinkingTags(s)
 }

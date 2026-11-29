@@ -287,6 +287,10 @@ func (s *Service) PostMessage(ctx context.Context, p Principal, instanceID, sess
 			}
 		}()
 		if run, msg, ok := s.findExistingClientMessage(sess.ID, p, instanceID, clientMessageID); ok {
+			// A host-authored recovery replay can occur after a crash in the
+			// narrow admission→lease window. Reattach ownership here; the run
+			// itself is still the idempotent replay and must not be duplicated.
+			s.shadowAttachCommitmentForContinuationRun(ctx, in.Metadata, run)
 			if in.onRunCreated != nil {
 				in.onRunCreated(run)
 				if in.asyncAdmission {
@@ -343,6 +347,9 @@ func (s *Service) PostMessage(ctx context.Context, p Principal, instanceID, sess
 		return nil, nil, fmt.Errorf("task refinement requires continuation handle")
 	}
 	effectiveContent, pendingAskReq := buildEffectiveUserContent(sess, content)
+	if brief := strings.TrimSpace(in.Metadata["commitment_checkpoint_brief"]); brief != "" {
+		effectiveContent = brief + "\n\n" + effectiveContent
+	}
 	now := s.now()
 	var userMsg Message
 	var run Run
@@ -416,6 +423,19 @@ func (s *Service) PostMessage(ctx context.Context, p Principal, instanceID, sess
 		}
 	}
 	admitted = true
+	if in.resumeRun == nil {
+		if !s.shadowAttachCommitmentForContinuationRun(ctx, in.Metadata, run) {
+			s.shadowCreateCommitmentForRun(ctx, p, instanceID, sess.ID, content, in.Metadata, userMsg, run)
+		}
+	} else {
+		s.ensureCommitmentForResumedRun(ctx, p, instanceID, sess.ID, content, in.Metadata, run)
+	}
+	// Every return after durable admission owes the commitment projection a
+	// terminal update. The write is fenced by the run's active lease epoch, so a
+	// stale worker cannot overwrite a later recovery/takeover.
+	defer func() {
+		s.finishCommitmentForRun(&run)
+	}()
 	roundRunID = run.ID
 	// Replay returns above this line. The pointer stays false for that
 	// call, so its finish hook can release a repeated occupy without
@@ -476,6 +496,8 @@ func (s *Service) PostMessage(ctx context.Context, p Principal, instanceID, sess
 	execMsg := userMsg
 	execMsg.Content = effectiveContent
 	execCtx, cancelExec := context.WithCancel(ctx)
+	stopCommitmentHeartbeat := s.startCommitmentLeaseHeartbeat(execCtx, run.ID)
+	defer stopCommitmentHeartbeat()
 	execReq := ExecuteRequest{
 		Principal: p,
 		Tenant:    tenant,

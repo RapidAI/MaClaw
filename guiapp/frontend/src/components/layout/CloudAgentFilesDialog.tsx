@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { DownloadCloudAgentWorkspace } from '../../../wailsjs/go/main/App';
 import { EventsOn } from '../../../wailsjs/runtime';
 import { useSafeBackdropDismiss } from '../../hooks/useSafeBackdropDismiss';
 import { localizeText } from '../../i18n';
+import { extractErrorMessage } from '../ai/participantAddError';
 import { CodePreviewWorkspace } from '../ai/CodePreviewWorkspace';
-import { GlyphClose, GlyphCloudDrive, GlyphRefresh } from './cloudDriveGlyphs';
+import { GlyphClose, GlyphCloudDrive, GlyphDownload, GlyphRefresh } from './cloudDriveGlyphs';
 import { cloudFilesDarkTheme, cloudFilesLightTheme, portalThemeMode } from './CloudWorkspaceFilesDialog';
 import type { CloudAgentListItem } from './taskPlace';
 import './cloudOverview.css';
@@ -35,7 +37,11 @@ export function CloudAgentFilesDialog({
 }) {
     const dialogRef = useRef<HTMLDivElement | null>(null);
     const refreshRef = useRef<(() => void) | null>(null);
+    const downloadInFlightRef = useRef(false);
     const [treeRefreshing, setTreeRefreshing] = useState(false);
+    const [downloading, setDownloading] = useState(false);
+    const [downloadNotice, setDownloadNotice] = useState('');
+    const [downloadError, setDownloadError] = useState('');
     const handleRefreshReady = useCallback((refresh: () => void, busy: boolean) => {
         refreshRef.current = refresh;
         setTreeRefreshing(prev => (prev === busy ? prev : busy));
@@ -44,6 +50,22 @@ export function CloudAgentFilesDialog({
     const title = (item.name || item.id).trim() || item.id;
     const projectPath = `cloud-agent:${item.id}`;
     const previewTheme = portalThemeMode(themeMode) === 'dark' ? cloudFilesDarkTheme : cloudFilesLightTheme;
+    const downloadWorkspace = useCallback(async () => {
+        if (downloadInFlightRef.current) return;
+        downloadInFlightRef.current = true;
+        setDownloading(true);
+        setDownloadNotice('');
+        setDownloadError('');
+        try {
+            const dest = await DownloadCloudAgentWorkspace(item.id, title);
+            if (dest) setDownloadNotice(textForLang(lang, `Saved to ${dest}`, `已保存到 ${dest}`, `已儲存到 ${dest}`));
+        } catch (error) {
+            setDownloadError(extractErrorMessage(error) || textForLang(lang, 'Cloud operation failed', '云端操作失败', '雲端操作失敗'));
+        } finally {
+            downloadInFlightRef.current = false;
+            setDownloading(false);
+        }
+    }, [item.id, lang, title]);
 
     useEffect(() => {
         const focusTimer = window.setTimeout(() => dialogRef.current?.focus(), 0);
@@ -99,6 +121,21 @@ export function CloudAgentFilesDialog({
                     <div className="mc-cloud-files__head-actions">
                         <button
                             type="button"
+                            data-testid="cloud-agent-files-download"
+                            className="mc-cloud-files__refresh"
+                            aria-label={textForLang(lang, 'Download all cloud files (.tar.gz)', '下载全部云端文件（.tar.gz）', '下載全部雲端檔案（.tar.gz）')}
+                            title={textForLang(lang, 'Pack the whole cloud directory as .tar.gz and download it', '将整个云端目录打包为 .tar.gz 下载', '將整個雲端目錄打包為 .tar.gz 下載')}
+                            aria-busy={downloading}
+                            disabled={downloading}
+                            onClick={() => void downloadWorkspace()}
+                        >
+                            <GlyphDownload size={14} />
+                            {downloading
+                                ? textForLang(lang, 'Downloading…', '下载中…', '下載中…')
+                                : textForLang(lang, 'Download', '下载', '下載')}
+                        </button>
+                        <button
+                            type="button"
                             className="mc-cloud-files__refresh"
                             aria-label={textForLang(lang, 'Refresh cloud files', '刷新云端文件', '重新整理雲端檔案')}
                             title={textForLang(lang, 'Refresh', '刷新', '重新整理')}
@@ -119,6 +156,11 @@ export function CloudAgentFilesDialog({
                         </button>
                     </div>
                 </div>
+                {downloadError ? (
+                    <p className="mc-cloud-files__refresh-error" role="alert" data-testid="cloud-agent-files-download-error">{downloadError}</p>
+                ) : downloadNotice ? (
+                    <p className="mc-cloud-files__download-notice" role="status" data-testid="cloud-agent-files-download-notice">{downloadNotice}</p>
+                ) : null}
                 <div className="mc-cloud-files__body">
                     <CodePreviewWorkspace
                         projectPath={projectPath}

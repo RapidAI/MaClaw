@@ -39,16 +39,21 @@
   (short ifs join their condition line), which buries real changes under
   cosmetic churn in the vendored diff — do not restore the caret range.
 
-## File-companion process
+## File-companion window
 
-- `MaClaw.exe open-file <paths...>` runs the file-companion host. It uses its own
-  single-instance lock (`maclaw-lock-file-companion`), `HideWindowOnClose`, and no tray.
-- `MaClaw.exe open-file --quit` is a quit relay: it asks the running companion to exit
-  through its normal exit controller; if no companion is running it self-terminates
-  hidden. Main-process shutdown calls `app.signalFileCompanionQuit` to retire the
-  companion (see `guiapp/file_companion_process.go`, `prepareProcessExit` in
-  `guiapp/app.go`). Verified end-to-end on Windows via the Wails second-instance
-  channel (WM_COPYDATA on the `wails-app-*-sic` message window).
+- The companion is a singleton secondary Wails 3 window inside the main MaClaw
+  process (`guiapp/file_companion_window_wails3.go`), with its own transcript
+  handler but the shared App/backend. `HideOnClose` hides it instead of destroying
+  it; it has no tray of its own.
+- `MaClaw.exe open-file <paths...>` remains the external launch protocol. A second
+  instance only forwards arguments through the main single-instance channel and
+  exits; it never starts a persistent companion process. If MaClaw is not running,
+  the launch starts MaClaw with the main window hidden, boots the companion-only
+  backend, and shows the companion. Opening the main window later promotes that
+  same App through deferred full startup.
+- Main-window shutdown retires the companion automatically because both windows
+  share one process. The retired `maclaw-lock-file-companion` lock is still cleaned
+  up on upgrade so a stale file cannot block an old launch.
 - `maclaw-data-srv.exe` is an independent long-running service, unrelated to the
   desktop lifecycle.
 - Web tabs (kind "web", e.g. articles, YouTube) have no file grant and no tools.
@@ -154,6 +159,21 @@
   execution re-fetches release metadata before launching. Ignored versions
   are persisted in `<base>/update/ignored-versions.json` and filtered from
   both prompts and silent downloads.
+- Hub `httpapi` tests (verified 2026-11-29): `TestAdoptKnowledgeSyncEmailCase*`
+  and `TestKnowledgeSyncStatusAndDownloadReportEmailCaseConflict`
+  (`knowledge_sync_handler_test.go`, commits babf3995/ed615029) assert POSIX
+  case-sensitive directory semantics (`_email/Case.Legacy@x` vs
+  `case.legacy@x` are ONE dir on NTFS), need symlink privilege ("A required
+  privilege is not held by the client"), and `os.Lstat` keeps resolving a
+  renamed case-variant. They are correct for the Linux production hub and now
+  `t.Skip` under `runtime.GOOS == "windows"` via
+  `skipKnowledgeSyncEmailCaseOnWindows`; the adoption-logic tests
+  (`UsesOnePackagePerEmailCaseInsensitive`, `MigratesLegacyEmailCaseDirectory`)
+  still run everywhere on purpose. The suite also needs >10m here (binary
+  peaks ~5.7GB; default `-timeout` cuts it — the panic shows a fresh test at
+  0s, a budget cutoff like the guiapp one; e.g.
+  `TestMobileDocumentUploadDuplicateProbe` passes in isolation in 0.9s).
+  Budget `-timeout 15m`+ or run `-run` slices.
 
 ## Owner turn-window serialization (guiapp)
 
@@ -1586,9 +1606,9 @@
   the Wails3Enabled/Main3 dispatch scaffolding are deleted). The v2 Main
   preamble's 10 init steps (log file, program logger, companion-paper host
   argv, bm25.PrewarmDict, skill.MigrateSkillsDir, TUI dispatch) and the
-  Run tail (signalFileCompanionQuit + finishDesktopExit) were PORTED into
-  Main — dropping them silently regressed file logging and companion
-  retirement.
+  Run tail (finishDesktopExit) were PORTED into Main — dropping them silently
+  regressed file logging. The companion no longer needs shutdown retirement:
+  it is a secondary window in the same process.
 - Frontend shim: `frontend/wailsjs/runtime/runtime.js` keeps the 52-export
   surface (803 call sites / 174 vitest mocks untouched) and routes through
   `v3bridge.js`; the `hasV2Runtime()` fast-path guards were deleted with

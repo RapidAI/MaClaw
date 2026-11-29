@@ -53,7 +53,7 @@
 #tab-tokenbank .llm-subtabs [role="tab"][aria-selected="false"]{background:transparent!important;color:#586579!important;border-color:transparent!important;box-shadow:none!important}
 #tab-tokenbank button[aria-pressed="true"]:not([role="tab"]){background:#2563eb!important;color:#fff!important;border-color:#1d4ed8!important;box-shadow:none!important}
 
-@media (max-width:900px){.app{grid-template-columns:1fr}.side{position:static;height:auto;overflow:visible;border-right:0}.nav{overflow:visible;max-height:none}}
+@media (max-width:900px){.app{grid-template-columns:minmax(0,1fr)}.side,.main{min-width:0}.side{position:static;height:auto;overflow:visible;border-right:0}.nav{overflow:visible;max-height:none}}
 
 /* Named glyphs for admin function titles. ASCII-only. */
 :root{

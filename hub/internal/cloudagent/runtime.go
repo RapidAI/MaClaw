@@ -40,10 +40,12 @@ type Dispatcher struct {
 const srvCallResultLimit int64 = 1 << 20
 
 // srvCloudFileResultLimit covers the file-carrying ops (cloud_read_file,
-// cloud_pack_dir): srv caps the raw bytes at 4MB so base64 plus the result
-// envelope stay under the desktop's 8MB remote-control reader; the 1MB
-// default would silently truncate a valid download into unparseable JSON.
+// cloud_pack_dir, cloud_read_archive): srv caps raw chunks at 4MB so base64
+// plus the result envelope stay under the desktop's 8MB remote-control reader.
 const srvCloudFileResultLimit int64 = 8 << 20
+
+// Workspace packing can legitimately outlive the normal runtime-call deadline.
+const srvCloudPackTimeout = 10 * time.Minute
 
 // DispatchCloud implements remotecontrol.CloudDispatcher.
 func (d *Dispatcher) DispatchCloud(ctx context.Context, grant remotecontrol.Grant, op string, body json.RawMessage) (json.RawMessage, error) {
@@ -188,7 +190,7 @@ func (d *Dispatcher) control(ctx context.Context, inst *Instance, payload map[st
 		return nil, err
 	}
 	resultLimit := srvCallResultLimit
-	if op, _ := payload["op"].(string); op == remotecontrol.OpCloudReadFile || op == remotecontrol.OpCloudPackDir {
+	if op, _ := payload["op"].(string); op == remotecontrol.OpCloudReadFile || op == remotecontrol.OpCloudPackDir || op == remotecontrol.OpCloudReadArchive {
 		resultLimit = srvCloudFileResultLimit
 	}
 	return d.callLimit(ctx, http.MethodPost, conn, "/api/v1/cloud-agents/"+url.PathEscape(inst.ID)+"/control", payload, resultLimit)
@@ -300,6 +302,17 @@ func (d *Dispatcher) call(ctx context.Context, method string, conn srvConn, path
 	return d.callLimit(ctx, method, conn, path, payload, srvCallResultLimit)
 }
 
+func cloudAgentCallClient(client *http.Client, payload any) *http.Client {
+	fields, _ := payload.(map[string]any)
+	op, _ := fields["op"].(string)
+	if op != remotecontrol.OpCloudPackDir || client.Timeout >= srvCloudPackTimeout {
+		return client
+	}
+	clone := *client
+	clone.Timeout = srvCloudPackTimeout
+	return &clone
+}
+
 func (d *Dispatcher) callLimit(ctx context.Context, method string, conn srvConn, path string, payload any, resultLimit int64) (json.RawMessage, error) {
 	var buf io.Reader
 	if payload != nil {
@@ -327,6 +340,7 @@ func (d *Dispatcher) callLimit(ctx context.Context, method string, conn srvConn,
 			return nil, failOfflineDetail("no edge tunnel client for node " + conn.NodeID)
 		}
 	}
+	client = cloudAgentCallClient(client, payload)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, failOfflineDetail("runtime call failed: " + err.Error())

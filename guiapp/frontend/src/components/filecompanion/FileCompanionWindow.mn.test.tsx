@@ -5,6 +5,7 @@ import { setCompanionUiLang } from "../../i18n/mnCompanion";
 import { DialogProvider } from "../CustomDialog";
 import { ToastProvider } from "../Toast";
 import { GetCurrentLanguage } from "../../../wailsjs/go/main/App";
+import { EventsOff, EventsOn } from "../../../wailsjs/runtime";
 import FileCompanionWindow, { COMPANION_UI_LANGUAGE_EVENT } from "./FileCompanionWindow";
 
 vi.mock("../../../wailsjs/go/main/App", () => ({
@@ -43,6 +44,7 @@ vi.mock("../../../wailsjs/runtime", () => ({
     WindowGetSize: vi.fn(async () => ({ w: 1280, h: 800 })),
     WindowGetPosition: vi.fn(async () => ({ x: 0, y: 0 })),
     WindowSetSize: vi.fn(),
+    WindowSetPosition: vi.fn(),
     EventsOn: vi.fn(),
     EventsOff: vi.fn(),
 }));
@@ -64,10 +66,11 @@ type EventCb = (payload: unknown) => void;
 
 function installRuntime() {
     const events = new Map<string, EventCb>();
-    (window as unknown as { runtime?: unknown }).runtime = {
-        EventsOn: (name: string, cb: EventCb) => { events.set(name, cb); },
-        EventsOff: (name: string) => { events.delete(name); },
-    };
+    vi.mocked(EventsOn).mockImplementation((name, cb) => {
+        events.set(name, cb as EventCb);
+        return () => events.delete(name);
+    });
+    vi.mocked(EventsOff).mockImplementation((name) => { events.delete(name); });
     return {
         emit: (name: string, payload: unknown) => events.get(name)?.(payload),
     };

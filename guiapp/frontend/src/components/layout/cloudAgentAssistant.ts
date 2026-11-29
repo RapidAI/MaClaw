@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { EventsOn } from '../../../wailsjs/runtime';
 import { localizeText } from '../../i18n';
+import { codingThoughtTextIsBlank } from '../ai/assistantLiveActivity';
 import type { CodingAgentTimelineItem } from '../ai/codingAgentTimeline';
 import {
     applyCloudAgentStream,
@@ -196,6 +197,18 @@ function producedFilesAt(files: string[][], index: number): string[] {
     return (files[index] || []).map(path => String(path || '').trim()).filter(Boolean);
 }
 
+function progressRowCount(items: Array<{ kind?: string }> | undefined): number {
+    if (!items?.length) return 0;
+    let count = 0;
+    for (const item of items) if (item?.kind === 'progress') count += 1;
+    return count;
+}
+
+function trailHasThought(items: Array<{ kind?: string; content?: string }> | undefined): boolean {
+    if (!items?.length) return false;
+    return items.some(item => item?.kind === 'thinking' && !codingThoughtTextIsBlank(item.content));
+}
+
 /** A book row is on screen when it has text, a produced file, or turn events. */
 function shownTranscriptRow(content: string, files: string[], events?: CloudHistoryEvent[]): boolean {
     if (content.trim() || files.length > 0) return true;
@@ -212,12 +225,10 @@ export function historyMessages(
     retiredRequestIDs: ReadonlySet<string>,
 ): RemoteAssistantTranscriptMessage[] {
     const lastIndex = new Map<string, number>();
-    const bookedEvents = new Set<string>();
     for (let index = 0; index < lines.length; index += 1) {
         const requestId = requestIDs[index] || '';
         if (!requestId) continue;
         lastIndex.set(requestId, index);
-        if ((events[index]?.length || 0) > 0) bookedEvents.add(requestId);
     }
     const messages: RemoteAssistantTranscriptMessage[] = [];
     for (const [index, line] of lines.entries()) {
@@ -226,20 +237,23 @@ export function historyMessages(
         if (!shownTranscriptRow(content, produced, events[index])) continue;
         const requestId = requestIDs[index] || '';
         let codingTimeline = codingTimelineFromTurnEvents(events[index]);
-        // Events sit on the last row of the request. The cache covers only the
-        // gap after the live trail resets and before that page arrives, and
-        // only on that same last row. A retired stand-in and the open live
-        // row carry the trail themselves.
+        // The book seals one thought after the tools, then the fold moves
+        // that seal in front. A frame trail watched in this session still
+        // has the real interleave. Keep it when it already covers the book's
+        // tool rows and, if the book has a thought, the trail has one too.
+        // A tools-only trail must not hide the sealed thought. A mid-turn
+        // join has fewer tools, and the book wins. The open live row and a
+        // retired stand-in carry their own trail.
         if (
-            !codingTimeline
-            && requestId
+            requestId
             && lastIndex.get(requestId) === index
-            && !bookedEvents.has(requestId)
             && requestId !== liveTrailRequest
             && !retiredRequestIDs.has(requestId)
         ) {
             const cached = settledTrails[requestId];
-            if (cached?.length) codingTimeline = cached;
+            const coversTools = !!cached?.length && progressRowCount(cached) >= progressRowCount(codingTimeline);
+            const keepsThought = !trailHasThought(codingTimeline) || trailHasThought(cached);
+            if (coversTools && keepsThought) codingTimeline = cached;
         }
         messages.push({
             role,

@@ -762,7 +762,7 @@ func TestMaybeClearDiagnosticsForNewDayKeepsOpenSessionRestoreOn(t *testing.T) {
 func TestMaybeClearDiagnosticsForNewDaySkipsFileCompanion(t *testing.T) {
 	app := NewApp()
 	app.testHomeDir = t.TempDir()
-	app.fileCompanion = &fileCompanionRuntime{process: true}
+	app.fileCompanion = &fileCompanionRuntime{started: true}
 	base := app.getMaclawBaseDir()
 	writeDiagnosticFile(t, base, "logs", "stay.txt")
 	app.maybeClearDiagnosticsForNewDay(time.Date(2026, 11, 19, 8, 0, 0, 0, time.Local))

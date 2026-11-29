@@ -380,7 +380,8 @@ func (h *IMMessageHandler) streamResponsesWSRequestChannelVerified(
 	// Close the socket when reasoning collapses. Cancelling streamCtx is the
 	// caller's stop, and the post-loop would then discard the turn.
 	reasoningDisplayWS := newReasoningDisplayStream(onToken, func() { _ = conn.Close() })
-	tf := newThinkFilterWithReasoning(fcf.Callback(), reasoningDisplayWS.ThinkCallback())
+	inlineVisible, flushInlineThink := llm.DivertInlineThinkTags(fcf.Callback(), reasoningDisplayWS.ThinkCallback())
+	tf := newThinkFilterWithReasoning(inlineVisible, reasoningDisplayWS.ThinkCallback())
 
 	// -------------------------------------------------------------------
 	// 7. Accumulators
@@ -750,6 +751,7 @@ postLoop:
 	// Flush filters and build final response
 	// -------------------------------------------------------------------
 	tf.Flush()
+	flushInlineThink()
 	reasoningDisplayWS.Flush()
 	fcf.Flush()
 	tcf.Flush()
@@ -762,14 +764,22 @@ postLoop:
 		log.Printf("[LLM Stream WS] role prefix filter halted: suppressed %d runes", rpfWS.SuppressedRunes())
 	}
 
-	content := stripXMLToolCalls(stripFunctionCalls(stripThinkTags(contentBuf.String())))
-	if filtered := filteredBufWS.String(); filtered != "" {
-		content = stripXMLToolCalls(filtered)
+	visibleRaw, peeledRaw := sealStreamedVisible(contentBuf.String())
+	content := stripXMLToolCalls(stripFunctionCalls(visibleRaw))
+	filtered := filteredBufWS.String()
+	visibleFiltered, peeledFiltered := sealStreamedVisible(filtered)
+	if filtered != "" {
+		content = stripXMLToolCalls(visibleFiltered)
 	}
+	reasoningChannel := stripRolePrefixReasoningForDisplay(reasoningBuf.String())
+	reasoning := mergeSealedReasoning(reasoningChannel, peeledRaw)
+	reasoning = mergeSealedReasoning(reasoning, peeledFiltered)
 	msg := llm.Message{
 		Role:             "assistant",
 		Content:          content,
-		ReasoningContent: stripRolePrefixReasoningForDisplay(reasoningBuf.String()),
+		ReasoningContent: reasoning,
+		ReasoningChannel: reasoningChannel,
+		ThinkParked:      thinkPeelParked(peeledRaw, peeledFiltered),
 	}
 
 	// Build tool calls from function_call accumulators (ordered by index).
@@ -821,6 +831,7 @@ postLoop:
 
 	// Detect and filter truncated tool calls caused by output token limit.
 	finishReason, truncatedTools, truncatedToolArgs := filterTruncatedToolCalls(&msg, finishReason)
+	msg.Content = promoteParkedAnswer(msg.Content, reasoningChannel, reasoningChannel, msg.ToolCalls, msg.ThinkParked)
 
 	out := &llm.Response{
 		ResponseID: responseID,

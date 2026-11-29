@@ -74,7 +74,9 @@ func (a *App) promotePastEnvCheckSplash(reason string) {
 		}
 	}()
 	runtime.WindowExecJS(a.ctx, promotePastEnvCheckSplashJS)
-	runtime.WindowShow(a.ctx)
+	if !a.mainWindowHidden.Load() {
+		runtime.WindowShow(a.ctx)
+	}
 	go func() {
 		time.Sleep(800 * time.Millisecond)
 		size := a.GetAdaptiveWindowSize()
@@ -122,7 +124,7 @@ func (a *App) watchEnvCheckPromote() {
 // watchFrontendPaint recovers a blank about:blank WebView (no asset requests,
 // no OnDomReady) by injecting the env-check splash and retrying navigation.
 func (a *App) watchFrontendPaint() {
-	if a == nil {
+	if a == nil || a.mainWindowHidden.Load() {
 		return
 	}
 	// Independent of the recovery ladder below, which returns as soon as the
@@ -142,6 +144,9 @@ func (a *App) watchFrontendPaint() {
 		recoverBlankWebView("1.5s")
 		w, h := envCheckWindowSize()
 		bootLog("WindowShow/SetSize %dx%d", w, h)
+		if a.mainWindowHidden.Load() {
+			return
+		}
 		runtime.WindowShow(a.ctx)
 		runtime.WindowSetSize(a.ctx, w+2, h+2)
 		runtime.WindowSetSize(a.ctx, w, h)

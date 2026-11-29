@@ -8,10 +8,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"math/rand"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func control(t *testing.T, rt *Runtime, id, op, body string) json.RawMessage {
@@ -271,6 +273,234 @@ func TestBrowsePackDir(t *testing.T) {
 	if len(names) != 1 || names[0] != "b.go" {
 		t.Fatalf("tar=%v", names)
 	}
+}
+
+func TestBrowsePackDirChunked(t *testing.T) {
+	rt := openRuntime(t)
+	spec := putSession(t, rt, "http://127.0.0.1:9")
+	seedWorkspace(t, rt, spec.ID)
+	inst, err := rt.instance(spec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	raw := control(t, rt, spec.ID, "cloud_pack_dir", `{"path":"/","chunked":true}`)
+	var pack struct {
+		ArchiveID string `json:"archive_id"`
+		Name      string `json:"name"`
+		Format    string `json:"format"`
+		Size      int64  `json:"size"`
+		Data      string `json:"data_base64"`
+	}
+	if err := json.Unmarshal(raw, &pack); err != nil {
+		t.Fatal(err)
+	}
+	if pack.ArchiveID == "" || pack.Name != "workspace.tar.gz" || pack.Format != "tar.gz" || pack.Size <= 0 || pack.Data != "" {
+		t.Fatalf("chunked pack=%s", raw)
+	}
+	info, err := os.Stat(filepath.Join(inst.dir, browseArchiveDir, pack.ArchiveID))
+	if err != nil || info.Size() != pack.Size {
+		t.Fatalf("archive stat info=%v err=%v", info, err)
+	}
+
+	var archive []byte
+	for offset := int64(0); offset < pack.Size; {
+		body, _ := json.Marshal(map[string]any{"archive_id": pack.ArchiveID, "offset": offset, "max_bytes": 7})
+		raw = control(t, rt, spec.ID, "cloud_read_archive", string(body))
+		var chunk struct {
+			ArchiveID string `json:"archive_id"`
+			Offset    int64  `json:"offset"`
+			Size      int64  `json:"size"`
+			Data      string `json:"data_base64"`
+		}
+		if err := json.Unmarshal(raw, &chunk); err != nil {
+			t.Fatal(err)
+		}
+		data, err := base64.StdEncoding.DecodeString(chunk.Data)
+		if err != nil || len(data) == 0 || len(data) > 7 {
+			t.Fatalf("chunk data len=%d err=%v", len(data), err)
+		}
+		if chunk.ArchiveID != pack.ArchiveID || chunk.Offset != offset || chunk.Size != pack.Size {
+			t.Fatalf("chunk metadata=%s", raw)
+		}
+		archive = append(archive, data...)
+		offset += int64(len(data))
+	}
+	if int64(len(archive)) != pack.Size {
+		t.Fatalf("archive size=%d want=%d", len(archive), pack.Size)
+	}
+
+	gzr, err := gzip.NewReader(bytes.NewReader(archive))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gzr.Close()
+	tr := tar.NewReader(gzr)
+	names := map[string]bool{}
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		names[hdr.Name] = true
+	}
+	for _, want := range []string{"a.txt", "sub/", "sub/b.go"} {
+		if !names[want] {
+			t.Fatalf("archive missing %s: %v", want, names)
+		}
+	}
+	for _, hidden := range []string{".hidden", "llm.json"} {
+		if names[hidden] {
+			t.Fatalf("archive leaked %s", hidden)
+		}
+	}
+
+	control(t, rt, spec.ID, "cloud_delete_archive", `{"archive_id":"`+pack.ArchiveID+`"}`)
+	controlErr(t, rt, spec.ID, "cloud_read_archive", `{"archive_id":"`+pack.ArchiveID+`","offset":0}`)
+	controlErr(t, rt, spec.ID, "cloud_read_archive", `{"archive_id":"`+pack.ArchiveID+`","offset":-1}`)
+}
+
+func TestBrowsePackDirChunkedExceedsLegacyLimit(t *testing.T) {
+	rt := openRuntime(t)
+	spec := putSession(t, rt, "http://127.0.0.1:9")
+	root := seedWorkspace(t, rt, spec.ID)
+	payload := make([]byte, (5<<20)+128)
+	if _, err := rand.New(rand.NewSource(1)).Read(payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "large.bin"), payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	raw := control(t, rt, spec.ID, "cloud_pack_dir", `{"path":"/","chunked":true}`)
+	var pack struct {
+		ArchiveID string `json:"archive_id"`
+		Size      int64  `json:"size"`
+	}
+	if err := json.Unmarshal(raw, &pack); err != nil {
+		t.Fatal(err)
+	}
+	if pack.Size <= browsePackMaxBytes {
+		t.Fatalf("archive size=%d, want > %d", pack.Size, browsePackMaxBytes)
+	}
+	body, _ := json.Marshal(map[string]any{"archive_id": pack.ArchiveID, "offset": 0, "max_bytes": browseReadMaxBytes})
+	raw = control(t, rt, spec.ID, "cloud_read_archive", string(body))
+	var chunk struct {
+		Data string `json:"data_base64"`
+	}
+	if err := json.Unmarshal(raw, &chunk); err != nil {
+		t.Fatal(err)
+	}
+	data, err := base64.StdEncoding.DecodeString(chunk.Data)
+	if err != nil || len(data) != browseReadMaxBytes {
+		t.Fatalf("first chunk len=%d err=%v", len(data), err)
+	}
+	control(t, rt, spec.ID, "cloud_delete_archive", `{"archive_id":"`+pack.ArchiveID+`"}`)
+}
+
+func TestBrowseArchiveRetentionDoesNotDeleteExisting(t *testing.T) {
+	rt := openRuntime(t)
+	spec := putSession(t, rt, "http://127.0.0.1:9")
+	seedWorkspace(t, rt, spec.ID)
+	inst, err := rt.instance(spec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pack := func() string {
+		t.Helper()
+		raw := control(t, rt, spec.ID, "cloud_pack_dir", `{"path":"/","chunked":true}`)
+		var out struct {
+			ArchiveID string `json:"archive_id"`
+		}
+		if err := json.Unmarshal(raw, &out); err != nil || out.ArchiveID == "" {
+			t.Fatalf("pack=%s err=%v", raw, err)
+		}
+		return out.ArchiveID
+	}
+	ids := make([]string, 0, browseArchiveMaxRetained)
+	for i := 0; i < browseArchiveMaxRetained; i++ {
+		ids = append(ids, pack())
+	}
+	controlErr(t, rt, spec.ID, "cloud_pack_dir", `{"path":"/","chunked":true}`)
+	control(t, rt, spec.ID, "cloud_read_archive", `{"archive_id":"`+ids[0]+`","offset":0}`)
+	control(t, rt, spec.ID, "cloud_delete_archive", `{"archive_id":"`+ids[0]+`"}`)
+	pack()
+
+	old := time.Now().Add(-2 * browseArchiveMaxAge * time.Second)
+	path := filepath.Join(inst.dir, browseArchiveDir, ids[1])
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	control(t, rt, spec.ID, "cloud_read_archive", `{"archive_id":"`+ids[1]+`","offset":0}`)
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.ModTime().After(old) {
+		t.Fatalf("archive read did not refresh retention: %v", info.ModTime())
+	}
+}
+
+func TestPruneBrowseArchivesRemovesExpiredOnly(t *testing.T) {
+	rt := openRuntime(t)
+	spec := putSession(t, rt, "http://127.0.0.1:9")
+	seedWorkspace(t, rt, spec.ID)
+	inst, err := rt.instance(spec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(inst.dir, browseArchiveDir)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	expired := filepath.Join(dir, browseArchivePrefix+"expired"+browseArchiveSuffix)
+	fresh := filepath.Join(dir, browseArchivePrefix+"fresh"+browseArchiveSuffix)
+	other := filepath.Join(dir, "keep.txt")
+	for _, path := range []string{expired, fresh, other} {
+		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now()
+	old := now.Add(-time.Duration(browseArchiveMaxAge+10) * time.Second)
+	if err := os.Chtimes(expired, old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	rt.pruneBrowseArchives(now)
+	if _, err := os.Stat(expired); !os.IsNotExist(err) {
+		t.Fatalf("expired archive still exists: %v", err)
+	}
+	for _, path := range []string{fresh, other} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("live file %s was removed: %v", filepath.Base(path), err)
+		}
+	}
+}
+
+func TestBrowseArchiveRejectsInvalidIDsAndRanges(t *testing.T) {
+	rt := openRuntime(t)
+	spec := putSession(t, rt, "http://127.0.0.1:9")
+	seedWorkspace(t, rt, spec.ID)
+	raw := control(t, rt, spec.ID, "cloud_pack_dir", `{"path":"/","chunked":true}`)
+	var pack struct {
+		ArchiveID string `json:"archive_id"`
+		Size      int64  `json:"size"`
+	}
+	if err := json.Unmarshal(raw, &pack); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"", "../archive-x.tar.gz", `..\archive-x.tar.gz`, "archive-x.tar.gz/../../x", "archive-C:foo.tar.gz", "archive-" + strings.Repeat("a", 200) + ".tar.gz", "not-an-archive"} {
+		body, _ := json.Marshal(map[string]any{"archive_id": id, "offset": 0})
+		controlErr(t, rt, spec.ID, "cloud_read_archive", string(body))
+		controlErr(t, rt, spec.ID, "cloud_delete_archive", string(body))
+	}
+	body, _ := json.Marshal(map[string]any{"archive_id": pack.ArchiveID, "offset": pack.Size + 1})
+	controlErr(t, rt, spec.ID, "cloud_read_archive", string(body))
+	control(t, rt, spec.ID, "cloud_delete_archive", `{"archive_id":"`+pack.ArchiveID+`"}`)
 }
 
 func TestBrowseJailEscapeRefused(t *testing.T) {

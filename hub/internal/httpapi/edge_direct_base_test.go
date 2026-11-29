@@ -53,4 +53,24 @@ func TestNodeReplacesItsIntranetAddress(t *testing.T) {
 	if node.DirectBase != "" {
 		t.Fatalf("clear left %q", node.DirectBase)
 	}
+	if err := reg.SetDirectBaseAdmin(context.Background(), enrolled.NodeID, "http://192.168.1.30:18081"); err != nil {
+		t.Fatal(err)
+	}
+	if rec := post(`{"direct_base":"http://10.2.0.9:18081"}`, enrolled.NodeSecret, enrolled.NodeID); rec.Code != http.StatusNoContent {
+		t.Fatalf("ignored reconnect report %d", rec.Code)
+	}
+	node, _ = reg.Lookup(context.Background(), enrolled.NodeID)
+	if node.DirectBase != "http://192.168.1.30:18081" || !node.DirectBaseAdmin {
+		t.Fatalf("reconnect replaced the admin decision: %+v", node)
+	}
+	if err := reg.SetDirectBaseAdmin(context.Background(), enrolled.NodeID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if rec := post(`{"direct_base":"http://10.2.0.9:18081"}`, enrolled.NodeSecret, enrolled.NodeID); rec.Code != http.StatusNoContent {
+		t.Fatalf("ignored report after admin clear %d", rec.Code)
+	}
+	node, _ = reg.Lookup(context.Background(), enrolled.NodeID)
+	if node.DirectBase != "" || !node.DirectBaseAdmin {
+		t.Fatalf("report undid the admin clear: %+v", node)
+	}
 }

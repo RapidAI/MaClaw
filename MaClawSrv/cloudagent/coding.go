@@ -19,6 +19,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
 	"github.com/RapidAI/CodeClaw/corelib/codingagent"
 	"github.com/RapidAI/CodeClaw/corelib/config"
+	"github.com/RapidAI/CodeClaw/corelib/llm"
 )
 
 // sendCoding starts a programming turn inside the workspace jail — the
@@ -541,6 +542,10 @@ type agentHost struct {
 	// streamedThinking is the reasoning text already published for this turn.
 	// The terminal frame only sends a suffix the live deltas did not carry.
 	streamedThinking strings.Builder
+	// thinkWrite diverts inline <think> blocks out of the token lane. It is
+	// created on the first visible delta and lives for this turn.
+	thinkWrite func(string)
+	thinkFlush func()
 	// routeDecided is set once this turn has asked the semantic resolver.
 	// Empty user text does not decide: the loop may build the prompt first.
 	routeDecided bool
@@ -614,6 +619,9 @@ func (h *agentHost) ExtendIterationBudget(used, toolCalls int) int {
 // fallback the desktop coding surfaces use; cloud must not drift into a
 // separate user-visible report shape.
 func cloudFinalAnswerText(text string, filesCreated, filesModified []string, fileChanges []codingagent.FinalAnswerFileChangeFact, verification []codingagent.FinalAnswerVerificationFact) string {
+	// A think block is the model's scratchpad. Sealing it as the reply is what
+	// painted the raw plan into the assistant bubble.
+	text = agent.StripThinkingTags(text)
 	return codingagent.AppendFinalAnswerHostFactsWithFileChanges(
 		codingagent.StripFinalAnswerAuditSections(text),
 		filesCreated,
@@ -760,6 +768,9 @@ func (h *agentHost) workspaceTools() []map[string]interface{} {
 	return tools
 }
 func (h *agentHost) ExecuteTool(name, argsJSON string) string {
+	// The model call that emitted the tool is over. Release a held tag suffix
+	// before the progress line, so the next call does not stay inside it.
+	h.flushVisibleTokens()
 	name = strings.TrimSpace(name)
 	if !h.coding {
 		// Session instances keep the styled activity line the desktop tray
@@ -1001,10 +1012,15 @@ func (h *agentHost) runTool(name, argsJSON string) (string, bool) {
 	}
 }
 func (h *agentHost) OnToken(delta string) {
+	if h == nil || delta == "" {
+		return
+	}
 	if strings.HasPrefix(delta, "\x01") {
 		// Reasoning deltas ride OnToken behind the sentinel. Forward them as
 		// thinking events so viewers fold them into the thinking block like
-		// the local transcript does, not into the answer body.
+		// the local transcript does, not into the answer body. Flush first so
+		// a held "<" from the content lane is not glued onto the thought.
+		h.flushVisibleTokens()
 		body := delta[1:]
 		if body != "" {
 			h.streamedThinking.WriteString(body)
@@ -1012,7 +1028,39 @@ func (h *agentHost) OnToken(delta string) {
 		}
 		return
 	}
-	h.rt.publish(h.inst, h.task, h.request, "token", delta, nil)
+	h.ensureThinkSplit()
+	h.thinkWrite(delta)
+}
+
+// ensureThinkSplit publishes visible deltas as tokens and inline think blocks
+// as thinking. The split is the last gate before the viewer: a provider that
+// left <think> in the content channel must not paint that scratchpad as the
+// assistant answer.
+func (h *agentHost) ensureThinkSplit() {
+	if h == nil || h.thinkWrite != nil {
+		return
+	}
+	h.thinkWrite, h.thinkFlush = llm.DivertInlineThinkTags(
+		func(delta string) {
+			if delta == "" || h.rt == nil {
+				return
+			}
+			h.rt.publish(h.inst, h.task, h.request, "token", delta, nil)
+		},
+		func(delta string) {
+			if delta == "" || h.rt == nil {
+				return
+			}
+			h.streamedThinking.WriteString(delta)
+			h.rt.publish(h.inst, h.task, h.request, "thinking", delta, map[string]any{"state": "delta"})
+		},
+	)
+}
+
+func (h *agentHost) flushVisibleTokens() {
+	if h != nil && h.thinkFlush != nil {
+		h.thinkFlush()
+	}
 }
 
 // publishTurnReasoning fills thinking that the live deltas never carried.
@@ -1022,6 +1070,7 @@ func (rt *Runtime) publishTurnReasoning(host *agentHost, result agent.LoopResult
 	if rt == nil || host == nil {
 		return
 	}
+	host.flushVisibleTokens()
 	text := reasoningSnapshotDelta(host.streamedThinking.String(), agentruntime.DisplayReasoning(result))
 	if text == "" {
 		return

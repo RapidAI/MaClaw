@@ -454,6 +454,9 @@ func NewRouter(
 		if errors.Is(err, desktoppool.ErrNotAssigned) {
 			return botmgmt.ErrCloudDesktopUnassigned
 		}
+		if errors.Is(err, desktoppool.ErrNodeOffline) {
+			return botmgmt.ErrNodeOffline
+		}
 		return err
 	}
 	botSvc.LanDesktopAvailable = func(ctx context.Context, tenantID, nodeID string) bool {
@@ -486,6 +489,13 @@ func NewRouter(
 				return nil
 			}
 			return edgeBroker.Client(tenantID, nodeID, target)
+		}
+		desktopPool.NodeOnline = func(ctx context.Context, tenantID, nodeID string) bool {
+			if edgeBroker == nil || edgeRegistry == nil || !edgeBroker.Online(nodeID) {
+				return false
+			}
+			node, err := edgeRegistry.Lookup(ctx, nodeID)
+			return err == nil && node.HasDesktopd && !edgeTenantMismatch(node.TenantID, tenantID)
 		}
 		mux.HandleFunc("GET /api/admin/bots/nodes", requireTenantAdmin(GetEdgeNodesAdminHandler(edgeRegistry, edgeBroker)))
 		mux.HandleFunc("GET /api/admin/platform/edge-nodes", requireGlobalAdmin(GetEdgeNodesPlatformHandler(edgeRegistry, edgeBroker)))

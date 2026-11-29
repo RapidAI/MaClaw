@@ -36,6 +36,7 @@ type desktopQueueItem struct {
 	ContinueSession string `json:"continue_session,omitempty"`
 	Kind            string `json:"kind,omitempty"`
 	RunID           string `json:"run_id,omitempty"`
+	CommitmentID    string `json:"commitment_id,omitempty"`
 	Instruction     string `json:"instruction,omitempty"`
 	Ack             string `json:"ack,omitempty"`
 	// Secrets ride with the queued message in memory only. They are not
@@ -617,6 +618,7 @@ func (s *Service) parkOfflineNodeMessage(ctx context.Context, admit bool, tenant
 		Phase:           phase,
 		ContinueSession: continueSession,
 		Kind:            "new",
+		CommitmentID:    desktopCommitmentIDFrom(ctx),
 		Instruction:     content,
 		Ack:             nodeOfflineAck,
 		WaitKind:        desktopQueueWaitNode,
@@ -738,6 +740,7 @@ func (s *Service) dispatchQueuedItem(tenantID, userID, botID string, item *deskt
 	if item.Continuation {
 		ctx = WithDesktopContinuation(ctx)
 	}
+	ctx = withDesktopCommitmentID(ctx, item.CommitmentID)
 	admission, err := s.AdmitDesktopMessageAct(ctx, tenantID, userID, botID, text, item.Phase, item.ClientMessageID, item.ContinueSession, "")
 	if err != nil {
 		return err

@@ -687,7 +687,7 @@ func (a *App) CancelFileCompanionWebGeneration(sessionID, requestID string) erro
 	if a == nil {
 		return errors.New("app unavailable")
 	}
-	if !a.isFileCompanionProcess() {
+	if !a.fileCompanionAvailable() {
 		return errors.New("file companion is not running")
 	}
 	sessionID = strings.TrimSpace(sessionID)
@@ -720,8 +720,8 @@ func (a *App) CancelFileCompanionWebGeneration(sessionID, requestID string) erro
 		// remembered or that wave still records and writes.
 		a.fileCompanionMarkNoteStopped(sessionID, requestID)
 	}
-	if a.imHandler != nil {
-		_, _ = a.imHandler.RequestCancelSessionForUser("file-companion:" + sessionID)
+	if a.fileCompanionHandler() != nil {
+		_, _ = a.fileCompanionHandler().RequestCancelSessionForUser("file-companion:" + sessionID)
 	}
 	return nil
 }
@@ -787,7 +787,7 @@ func (a *App) SendFileCompanionWebMessage(req FileCompanionWebTurnRequest) error
 	if a == nil {
 		return errors.New("app unavailable")
 	}
-	if !a.isFileCompanionProcess() {
+	if !a.fileCompanionAvailable() {
 		return errors.New("file companion is not running")
 	}
 	sessionID := strings.TrimSpace(req.SessionID)
@@ -856,8 +856,8 @@ func (a *App) SendFileCompanionWebMessage(req FileCompanionWebTurnRequest) error
 	var resp *IMAgentResponse
 	if fileCompanionTurnModelHook != nil {
 		resp = fileCompanionTurnModelHook(msg)
-	} else if a.imHandler != nil {
-		resp = a.imHandler.HandleIMMessageWithProgressAndStream(msg, func(string) {}, func(string) {}, func() {}, func() {})
+	} else if a.fileCompanionHandler() != nil {
+		resp = a.fileCompanionHandler().HandleIMMessageWithProgressAndStream(msg, func(string) {}, func(string) {}, func() {}, func() {})
 	}
 	if resp == nil {
 		return errors.New("empty response")
@@ -871,7 +871,7 @@ func (a *App) ClearFileCompanionWebChat(sessionID string) error {
 	if a == nil {
 		return errors.New("app unavailable")
 	}
-	if !a.isFileCompanionProcess() {
+	if !a.fileCompanionAvailable() {
 		return errors.New("file companion is not running")
 	}
 	sessionID = strings.TrimSpace(sessionID)
@@ -883,8 +883,8 @@ func (a *App) ClearFileCompanionWebChat(sessionID string) error {
 		return err
 	}
 	a.fileCompanionCancelNote(sessionID)
-	if a.imHandler != nil {
-		_, _ = a.imHandler.RequestCancelSessionForUser(userID)
+	if a.fileCompanionHandler() != nil {
+		_, _ = a.fileCompanionHandler().RequestCancelSessionForUser(userID)
 	}
 	side := filepath.Join(a.GetDataDir(), "file-companion", "sessions", sessionID+".json")
 	if err := a.fileCompanionDropChat(userID, side); err != nil {

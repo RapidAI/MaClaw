@@ -42,6 +42,18 @@ func (m *edgeMemSettings) Set(_ context.Context, key, value string) error {
 	return nil
 }
 
+type gatedDesktopPoolSettings struct {
+	edgeMemSettings
+	failPool bool
+}
+
+func (m *gatedDesktopPoolSettings) Set(ctx context.Context, key, value string) error {
+	if m.failPool && key == desktoppool.SettingsKey {
+		return errors.New("desktop store down")
+	}
+	return m.edgeMemSettings.Set(ctx, key, value)
+}
+
 func TestEdgeNodeListHidesSecretsAndDeleteRemovesIt(t *testing.T) {
 	t.Setenv("HUB_EDGE_NODES", "on")
 	reg := edgenode.NewRegistry(&edgeMemSettings{})
@@ -108,6 +120,9 @@ func TestRotateEnrollmentKeepsTheSameDesktopServer(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &first); err != nil {
 		t.Fatal(err)
 	}
+	if err := reg.SetDirectBaseAdmin(ctx, first.NodeID, "http://192.168.1.30:18081"); err != nil {
+		t.Fatal(err)
+	}
 	rec = httptest.NewRecorder()
 	rotateReq := httptest.NewRequest(http.MethodPost, "/api/admin/bots/nodes/"+first.NodeID+"/code", strings.NewReader(`{}`))
 	rotateReq.SetPathValue("id", first.NodeID)
@@ -126,7 +141,7 @@ func TestRotateEnrollmentKeepsTheSameDesktopServer(t *testing.T) {
 		t.Fatalf("issued = %+v", issued)
 	}
 	rec = httptest.NewRecorder()
-	again := httptest.NewRequest(http.MethodPost, "/api/v1/edge/enroll", strings.NewReader(`{"code":"`+issued.Code+`","desktopd_key":"key-2","version":"v2","has_desktopd":true}`))
+	again := httptest.NewRequest(http.MethodPost, "/api/v1/edge/enroll", strings.NewReader(`{"code":"`+issued.Code+`","desktopd_key":"key-2","version":"v2","has_desktopd":true,"direct_base":"http://10.2.0.9:18081"}`))
 	PostEdgeEnrollHandler(reg, pool, nil).ServeHTTP(rec, again)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("second enroll %d %s", rec.Code, rec.Body.String())
@@ -137,6 +152,10 @@ func TestRotateEnrollmentKeepsTheSameDesktopServer(t *testing.T) {
 	}
 	if len(view.Servers) != 1 || view.Servers[0].NodeID != first.NodeID {
 		t.Fatalf("servers = %+v", view.Servers)
+	}
+	node, err := reg.Lookup(ctx, first.NodeID)
+	if err != nil || node.DirectBase != "http://192.168.1.30:18081" || !node.DirectBaseAdmin {
+		t.Fatalf("rotation replaced the admin direct decision: %+v err=%v", node, err)
 	}
 	if _, err := reg.Authenticate(ctx, first.NodeID, first.NodeSecret); err == nil {
 		t.Fatal("the old secret still opens the tunnel")
@@ -452,11 +471,11 @@ func TestNodeSettingsRenamesAndReassigns(t *testing.T) {
 		PostEdgeNodeSettingsAdminHandler(reg, pool, nil).ServeHTTP(out, req)
 		return out
 	}
-	if rec := post(`{"name":"lab-west","owner_user_id":"phone:bob"}`); rec.Code != http.StatusOK {
+	if rec := post(`{"name":"lab-west","owner_user_id":"phone:bob","direct_base":"http://192.168.1.30:18081"}`); rec.Code != http.StatusOK {
 		t.Fatalf("settings %d %s", rec.Code, rec.Body.String())
 	}
 	node, err := reg.Lookup(ctx, first.NodeID)
-	if err != nil || node.Name != "lab-west" || node.OwnerUserID != "phone:bob" {
+	if err != nil || node.Name != "lab-west" || node.OwnerUserID != "phone:bob" || node.DirectBase != "http://192.168.1.30:18081" {
 		t.Fatalf("node = %+v err=%v", node, err)
 	}
 	view, err := pool.View(ctx, store.DefaultTenantID)
@@ -467,8 +486,18 @@ func TestNodeSettingsRenamesAndReassigns(t *testing.T) {
 		t.Fatalf("share %d %s", rec.Code, rec.Body.String())
 	}
 	node, err = reg.Lookup(ctx, first.NodeID)
-	if err != nil || node.OwnerUserID != "" {
-		t.Fatalf("node owner after share %q err=%v", node.OwnerUserID, err)
+	if err != nil || node.OwnerUserID != "" || node.DirectBase != "http://192.168.1.30:18081" {
+		t.Fatalf("node after share %+v err=%v", node, err)
+	}
+	if rec := post(`{"name":"lab-west","owner_user_id":"","direct_base":""}`); rec.Code != http.StatusOK {
+		t.Fatalf("clear direct %d %s", rec.Code, rec.Body.String())
+	}
+	node, err = reg.Lookup(ctx, first.NodeID)
+	if err != nil || node.DirectBase != "" {
+		t.Fatalf("direct after clear %q err=%v", node.DirectBase, err)
+	}
+	if rec := post(`{"name":"lab-west","owner_user_id":"","direct_base":"http://desktopd.abc.node.invalid"}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid direct status %d", rec.Code)
 	}
 	view, err = pool.View(ctx, store.DefaultTenantID)
 	if err != nil || len(view.Servers) != 1 || view.Servers[0].OwnerID != "" {
@@ -774,5 +803,43 @@ func TestNodeOwnerChangeRollsBackWhenTheNewPinIsNotStored(t *testing.T) {
 		if server.NodeID == enrolled.NodeID && server.OwnerID != "alice" {
 			t.Fatalf("desktop owner = %s", server.OwnerID)
 		}
+	}
+}
+
+func TestNodeSettingsFailureRollsBackDirectBase(t *testing.T) {
+	t.Setenv("HUB_EDGE_NODES", "on")
+	settings := &gatedDesktopPoolSettings{}
+	reg := edgenode.NewRegistry(settings)
+	pool := desktoppool.New(settings, nil)
+	bots := botmgmt.NewService(&edgeMemSettings{})
+	ctx := context.Background()
+	code, err := reg.IssueOwnedCode(ctx, store.DefaultTenantID, "alice", "desk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	body := `{"code":"` + code.Code + `","desktopd_key":"key-1","srv_admin_secret":"srv-admin","version":"v1","has_desktopd":true,"has_srv":true}`
+	PostEdgeEnrollHandler(reg, pool, bots).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/edge/enroll", strings.NewReader(body)))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("enroll %d %s", rec.Code, rec.Body.String())
+	}
+	var enrolled edgenode.EnrollResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &enrolled); err != nil {
+		t.Fatal(err)
+	}
+	settings.failPool = true
+	out := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/admin/bots/nodes/"+enrolled.NodeID+"/settings", strings.NewReader(`{"name":"desk","owner_user_id":"bob","direct_base":"http://192.168.1.20:18081"}`))
+	req.SetPathValue("id", enrolled.NodeID)
+	PostEdgeNodeSettingsAdminHandler(reg, pool, bots).ServeHTTP(out, req)
+	if out.Code != http.StatusBadGateway {
+		t.Fatalf("settings %d %s", out.Code, out.Body.String())
+	}
+	node, err := reg.Lookup(ctx, enrolled.NodeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if node.OwnerUserID != "alice" || node.DirectBase != "" || node.DirectBaseAdmin {
+		t.Fatalf("partial settings survived rollback: %+v", node)
 	}
 }

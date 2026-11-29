@@ -16,6 +16,7 @@ import { DialogProvider } from '../../CustomDialog';
 import { requestCloudAgentListRefresh, resetCloudAssistantForTests } from '../cloudAgentAssistant';
 import { resetCloudAgentsEnabledForTests } from '../cloudAgentAvailability';
 import { cloudTaskPlaceSnapshot, resetCloudTaskPlaceForTests } from '../taskPlace';
+import { CloudAgentFilesDialog } from '../CloudAgentFilesDialog';
 import { remoteAssistantSessionSnapshot } from '../remoteAssistantSession';
 import { __resetCloudWorkspaceDisplayNamesForTests, __resetCloudWorkspaceLeaseEnsureForTests, markCloudWorkspaceLeaseEnsured, rememberCloudWorkspaceDisplayName } from '../../ai/codingTaskMode';
 import { __resetCloudWorkspaceTaskRestoreForTests } from '../../../utils/cloudWorkspaceTaskRestore';
@@ -42,6 +43,7 @@ const {
     syncCloudWorkspaceFilesMock,
     getCodingWorkbenchDirectoryMock,
     deleteCodingWorkbenchEntryMock,
+    downloadCloudAgentWorkspaceMock,
     cloudWorkspaceCacheDirMock,
     listExpertsMock,
     listLatexTemplatesMock,
@@ -79,6 +81,7 @@ const {
         syncCloudWorkspaceFilesMock: vi.fn().mockResolvedValue({ local_path: 'C:/Users/me/.maclaw/data/cloud-workspaces/tenant_default/cws_a' }),
         getCodingWorkbenchDirectoryMock: vi.fn().mockResolvedValue({ root: '', entries: [] }),
         deleteCodingWorkbenchEntryMock: vi.fn().mockResolvedValue(undefined),
+        downloadCloudAgentWorkspaceMock: vi.fn().mockResolvedValue(''),
         cloudWorkspaceCacheDirMock: vi.fn().mockResolvedValue({ local_path: '' }),
         listExpertsMock: vi.fn().mockResolvedValue('[]'),
         listLatexTemplatesMock: vi.fn().mockResolvedValue('{"templates":[]}'),
@@ -130,6 +133,7 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     SyncCloudWorkspaceFiles: syncCloudWorkspaceFilesMock,
     GetCodingWorkbenchDirectory: (...args: unknown[]) => getCodingWorkbenchDirectoryMock(...args),
     DeleteCodingWorkbenchEntry: (...args: unknown[]) => deleteCodingWorkbenchEntryMock(...args),
+    DownloadCloudAgentWorkspace: (...args: unknown[]) => downloadCloudAgentWorkspaceMock(...args),
     GetCodingWorkbenchFilePreview: vi.fn(),
     GetCodingWorkbenchEntryProperties: vi.fn(),
     IsCodingWorkbenchVSCodeAvailable: vi.fn().mockResolvedValue(false),
@@ -300,6 +304,8 @@ afterEach(async () => {
     getCodingWorkbenchDirectoryMock.mockResolvedValue({ root: '', entries: [] });
     deleteCodingWorkbenchEntryMock.mockReset();
     deleteCodingWorkbenchEntryMock.mockResolvedValue(undefined);
+    downloadCloudAgentWorkspaceMock.mockReset();
+    downloadCloudAgentWorkspaceMock.mockResolvedValue('');
     cloudWorkspaceCacheDirMock.mockReset();
     cloudWorkspaceCacheDirMock.mockResolvedValue({ local_path: '' });
     listExpertsMock.mockReset();
@@ -5474,6 +5480,47 @@ describe('SidebarTaskManagement', () => {
         fireEvent.click(screen.getByTestId('task-cloud-overview'));
         expect(await screen.findByTestId('task-cloud-overview-dialog')).toBeTruthy();
         expect(screen.queryByRole('dialog', { name: '创建任务' })).toBeNull();
+    });
+
+    it('downloads the whole cloud directory from the file manager header', async () => {
+        __resetWorkspaceDirectoryCacheForTests();
+        let resolveDownload: (value: string) => void = () => {};
+        downloadCloudAgentWorkspaceMock.mockImplementationOnce(() => new Promise(resolve => {
+            resolveDownload = resolve;
+        }));
+        render(
+            <DialogProvider>
+                <CloudAgentFilesDialog
+                    lang="zh"
+                    themeMode="light"
+                    item={{ id: 'cloud_agent_1', name: '标书项目', kind: 'coding', status: 'running', updatedAt: '2026-11-29T00:00:00Z' }}
+                    onClose={vi.fn()}
+                />
+            </DialogProvider>,
+        );
+
+        const download = screen.getByTestId('cloud-agent-files-download') as HTMLButtonElement;
+        const refresh = screen.getByRole('button', { name: '刷新云端文件' });
+        expect(download.textContent).toContain('下载');
+        expect(download.compareDocumentPosition(refresh) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        fireEvent.click(download);
+        expect(download.getAttribute('aria-busy')).toBe('true');
+        expect(download.textContent).toContain('下载中');
+        expect(download.disabled).toBe(true);
+        fireEvent.click(download);
+        expect(downloadCloudAgentWorkspaceMock).toHaveBeenCalledTimes(1);
+        expect(downloadCloudAgentWorkspaceMock).toHaveBeenCalledWith('cloud_agent_1', '标书项目');
+
+        await act(async () => {
+            resolveDownload('C:/Users/me/Downloads/标书项目.tar.gz');
+        });
+        await waitFor(() => expect(download.disabled).toBe(false));
+        expect(screen.getByTestId('cloud-agent-files-download-notice').textContent).toContain('已保存到 C:/Users/me/Downloads/标书项目.tar.gz');
+
+        downloadCloudAgentWorkspaceMock.mockRejectedValueOnce(new Error('云端打包失败'));
+        fireEvent.click(download);
+        expect((await screen.findByTestId('cloud-agent-files-download-error')).textContent).toContain('云端打包失败');
+        expect(screen.queryByTestId('cloud-agent-files-download-notice')).toBeNull();
     });
 
     it('opens a cloud workspace file manager and deletes a file from the context menu', async () => {

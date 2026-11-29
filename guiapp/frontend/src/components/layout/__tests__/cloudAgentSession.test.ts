@@ -40,16 +40,27 @@ const finishedJson = (command: string, outcome = 'success') => JSON.stringify({
 });
 
 describe('codingTimelineFromTurnEvents', () => {
-    it('folds persisted progress and sealed thinking, and skips empty text', () => {
+    it('folds a trailing sealed thought ahead of the tools and skips empty text', () => {
         const items = codingTimelineFromTurnEvents([
             { kind: 'progress', text: `Coding Agent Event: ${startedJson('ls')}`, seq: 1 },
             { kind: 'thinking', text: '先看目录。', seq: 2 },
             { kind: 'progress', text: '', seq: 3 },
         ]);
-        expect(items?.map(item => item.kind)).toEqual(['progress', 'thinking']);
-        expect(items?.[1].content).toBe('先看目录。');
+        expect(items?.map(item => item.kind)).toEqual(['thinking', 'progress']);
+        expect(items?.[0].content).toBe('先看目录。');
         expect(codingTimelineFromTurnEvents([])).toBeUndefined();
         expect(codingTimelineFromTurnEvents(null)).toBeUndefined();
+    });
+
+    it('keeps a thought that was stored between tools', () => {
+        const items = codingTimelineFromTurnEvents([
+            { kind: 'thinking', text: '先看目录。', seq: 1 },
+            { kind: 'progress', text: `Coding Agent Event: ${startedJson('ls')}`, seq: 2 },
+            { kind: 'thinking', text: '再编译。', seq: 3 },
+        ]);
+        expect(items?.map(item => item.kind)).toEqual(['thinking', 'progress', 'thinking']);
+        expect(items?.filter(item => item.kind === 'thinking').map(item => item.content))
+            .toEqual(['先看目录。', '再编译。']);
     });
 });
 

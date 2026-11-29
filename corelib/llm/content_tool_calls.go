@@ -78,6 +78,15 @@ func parseContentToolCallsDetailed(content string, allowCompactName func(string)
 	if allowCompactName == nil {
 		allowCompactName = looksLikeLineOrientedToolName
 	}
+	// A pure "execute return MACLAW_CALL(...)" sentence is the call. The
+	// free client adopts it as execute first; every other channel needs the
+	// inner name, or the retrieval ladder treats the grammar as an answer.
+	if calls, malformed, ok := recoverOpenCodeFreeHostReplayCalls(content); ok {
+		if malformed && len(calls) == 0 {
+			logMalformedContentToolCall(content)
+		}
+		return calls, malformed
+	}
 	if looksLikeDSMLContent(content) {
 		if calls, malformed := parseDSMLContentToolCalls(content); len(calls) > 0 || malformed {
 			return calls, malformed
@@ -917,6 +926,8 @@ func logMalformedContentToolCall(content string) {
 		kind = "codex"
 	case strings.Contains(lower, "<tool_call"):
 		kind = "tool_call"
+	case strings.Contains(content, "MACLAW_CALL") || openCodeFreeToolsCallHead(content):
+		kind = "host_replay"
 	case strings.Contains(lower, "tool_call"):
 		kind = "plain"
 	case looksLikeUnparsedLeakedToolCall(content):
@@ -1037,9 +1048,9 @@ type contentToolCallDeltaFilter struct {
 	allowCompactName func(string) bool
 	pending          strings.Builder
 	suppressed       bool
-	// hostReplayAnswer is set once a free-channel chunk showed prose. A later
-	// host-replay suffix then stays visible, because the full message is an
-	// answer that only mentions the call.
+	// hostReplayAnswer is set once a chunk showed prose. A later host-replay
+	// suffix then stays visible, because the full message is an answer that
+	// only mentions the call.
 	hostReplayAnswer bool
 }
 
@@ -1097,7 +1108,7 @@ func (f *contentToolCallDeltaFilter) drain(force bool) {
 	visible, hold, suppress := holdContentToolCallStreamMatching(s, force, f.allowCompactName, f.hostReplayAnswer)
 	if visible != "" {
 		f.downstream(visible)
-		if f.allowCompactName != nil && !f.hostReplayAnswer && !openCodeFreeReplayResidue(visible) {
+		if !f.hostReplayAnswer && !openCodeFreeReplayResidue(visible) {
 			f.hostReplayAnswer = true
 		}
 	}
@@ -1149,17 +1160,22 @@ func HoldContentToolCallStream(s string, force bool) (visible, hold string, supp
 }
 
 func holdContentToolCallStreamMatching(s string, force bool, allowCompactName func(string) bool, hostReplayAnswer bool) (visible, hold string, suppress bool) {
-	// The free channel replays host extras as "execute return MACLAW_CALL(...)".
-	// Hold that sentence until flush on the same path that already holds
-	// official compact names. A marker that starts earlier is that other call.
-	if allowCompactName != nil {
-		if visible, hold, suppress, ok := openCodeFreeHostReplayStreamHold(s, force, hostReplayAnswer); ok {
-			marker := firstContentToolCallMarkerIndexMatching(s, allowCompactName)
-			ourStart := len(visible)
-			if marker < 0 || markerIsOpenBareToolName(s, marker) || marker >= ourStart {
-				return visible, hold, suppress
-			}
+	// Every channel replays a missed host extra as "execute return
+	// MACLAW_CALL(...)" or "tools.name(...)". Hold that sentence until flush,
+	// then drop it so the assembler can run the inner tool. A content-tool
+	// marker that starts earlier is that other call, and its tag stays hidden.
+	if visible, hold, suppress, ok := openCodeFreeHostReplayStreamHold(s, force, hostReplayAnswer); ok {
+		marker := firstContentToolCallMarkerIndexMatching(s, allowCompactName)
+		ourStart := len(visible)
+		if marker < 0 || markerIsOpenBareToolName(s, marker) || marker >= ourStart {
+			return visible, hold, suppress
 		}
+		// The marker is already known and starts before the replay.
+		// Hide that tag here; scanning it again would repeat the same cut.
+		if marker > 0 {
+			return s[:marker], "", true
+		}
+		return "", "", true
 	}
 	if idx := firstContentToolCallMarkerIndexMatching(s, allowCompactName); idx >= 0 && !markerIsOpenBareToolName(s, idx) {
 		if idx > 0 {

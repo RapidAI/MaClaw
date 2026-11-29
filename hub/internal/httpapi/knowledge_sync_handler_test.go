@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -548,7 +549,19 @@ func writeKnowledgeSyncCaseDir(t *testing.T, dir, packageID, body string) {
 	}
 }
 
+// skipKnowledgeSyncEmailCaseOnWindows hides the POSIX case-semantics tests on
+// a case-insensitive filesystem: the two case variants collapse into one
+// directory, symlink setup needs extra privileges, and os.Lstat keeps
+// resolving a variant after its case-only rename. The Linux production hub is
+// the platform these tests verify.
+func skipKnowledgeSyncEmailCaseOnWindows(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("email-case dir tests need a case-sensitive filesystem (linux)")
+	}
+}
+
 func TestAdoptKnowledgeSyncEmailCaseDirDoesNotClobberOrCrossUsers(t *testing.T) {
+	skipKnowledgeSyncEmailCaseOnWindows(t)
 	const want = "case.legacy@example.com"
 	principal := &auth.ViewerPrincipal{TenantID: "tenant_case", UserID: "user-case", Email: want}
 
@@ -718,6 +731,7 @@ func TestAdoptKnowledgeSyncEmailCaseDirDoesNotClobberOrCrossUsers(t *testing.T) 
 }
 
 func TestKnowledgeSyncStatusAndDownloadReportEmailCaseConflict(t *testing.T) {
+	skipKnowledgeSyncEmailCaseOnWindows(t)
 	_, identity, syncDir := newKnowledgeShareHandlerTestDeps(t)
 	token := issueViewerTokenForTenant(t, identity, "tenant_case", "Case.Legacy@example.com")
 	writeKnowledgeSyncCaseDir(t, filepath.Join(syncDir, "_email", "Case.Legacy@example.com"), "first-id", "first-body")
@@ -751,6 +765,7 @@ func TestKnowledgeSyncStatusAndDownloadReportEmailCaseConflict(t *testing.T) {
 }
 
 func TestAdoptKnowledgeSyncEmailCaseDirRace(t *testing.T) {
+	skipKnowledgeSyncEmailCaseOnWindows(t)
 	principal := &auth.ViewerPrincipal{TenantID: "tenant_case", UserID: "user-case", Email: "case.legacy@example.com"}
 
 	t.Run("ambiguous candidates never promote a canonical directory", func(t *testing.T) {

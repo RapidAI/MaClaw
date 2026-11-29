@@ -390,7 +390,7 @@
 
 /* --- Notification Management Tab --- */
 #tab-notifications{--head-icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 2a7 7 0 0 0-7 7c0 3.53-.8 5.74-1.64 7.13A1 1 0 0 0 4.2 18h15.6a1 1 0 0 0 .84-1.87C19.8 14.74 19 12.53 19 9a7 7 0 0 0-7-7Z'/%3E%3Cpath d='M9.1 19a3 3 0 0 0 5.8 0'/%3E%3C/svg%3E")}
-#notifList.list{grid-template-columns:repeat(3,minmax(0,1fr))}
+#notifList.list{grid-template-columns:minmax(0,1fr)}
 .notif-filters{display:flex;gap:6px;margin-bottom:14px;flex-wrap:wrap}.notif-filters button.active{background:linear-gradient(135deg,var(--primary),var(--primary-strong));color:#fff;border-color:transparent}
 .notif-form{display:grid;gap:14px}.notif-form .grid3{align-items:end}
 .notif-hub-checkboxes{display:flex;flex-wrap:wrap;gap:8px 14px;padding:10px 12px;border-radius:14px;border:1px solid rgba(31,34,48,.08);background:rgba(255,255,255,.82);max-height:200px;overflow-y:auto}
@@ -588,3 +588,141 @@
     #llmAdminAPIKeyList .llm-admin-key-row{align-items:flex-start}
     #llmAdminAPIKeyList .llm-admin-key-secret{width:100%;height:32px;margin-top:8px;padding:0 10px;border:1px solid #dfe3eb;border-radius:8px;background:#f7f8fb;font-size:12px;color:#303541}
     #llmAdminAPIKeyList .llm-admin-key-mask{display:flex;align-items:center;user-select:none;letter-spacing:.08em}#tab-home .grid3>.item{min-height:100%}
+
+/* Notification management: dense records and a two-column editor. */
+#tab-notifications{--notif-accent:#2563eb;--notif-accent-soft:#eff6ff;--notif-border:#e2e8f0;--notif-muted:#64748b;--notif-text:#172033;--notif-surface:#fff;--notif-canvas:#f8fafc}
+#tab-notifications .notif-page-head{margin-bottom:14px}
+#tab-notifications .notif-page-head h3,#tab-notifications .notif-editor-header h3{margin:2px 0 0;color:var(--notif-text);font-size:20px;line-height:1.25;letter-spacing:-.025em}
+#tab-notifications .notif-page-head .desc{margin-top:5px;color:var(--notif-muted);font-size:12px;line-height:1.5}
+#tab-notifications .notif-eyebrow{color:var(--notif-accent);font-size:10px;font-weight:750;letter-spacing:.09em;text-transform:uppercase}
+#tab-notifications .notif-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;margin-bottom:10px;border:1px solid var(--notif-border);border-radius:10px;background:var(--notif-canvas)}
+#tab-notifications .notif-filters{display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin:0}
+#tab-notifications .notif-filter-button{height:30px;min-height:30px;padding:0 10px;border:1px solid transparent;border-radius:6px;background:transparent;color:#64748b;font-size:11px;font-weight:650;box-shadow:none}
+#tab-notifications .notif-filter-button:hover{border-color:#dbe3ee;background:#fff;color:#334155}
+#tab-notifications .notif-filter-button.active{border-color:var(--notif-accent);background:var(--notif-accent);color:#fff}
+#tab-notifications .notif-toolbar-actions{display:flex;align-items:center;gap:6px;flex:0 0 auto}
+#tab-notifications .notif-action{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:32px;height:32px;padding:0 11px;border:1px solid #dbe3ee;border-radius:7px;background:#fff;color:#475569;font-size:11px;font-weight:650;box-shadow:none}
+#tab-notifications .notif-action:hover{border-color:#b8c6d9;background:#f8fafc;color:#243244}
+#tab-notifications .notif-action.danger{border-color:#fecaca;background:#fff;color:#b91c1c}
+#tab-notifications .notif-action.danger:hover{border-color:#fca5a5;background:#fef2f2}
+#tab-notifications .notif-action.primary{min-height:32px;height:32px;padding:0 13px;border-color:var(--notif-accent);background:var(--notif-accent);color:#fff;font-size:11px;box-shadow:0 2px 6px rgba(37,99,235,.16)}
+#tab-notifications .notif-action.primary:hover{border-color:#1d4ed8;background:#1d4ed8;color:#fff}
+#tab-notifications .notif-list{display:grid;gap:7px}
+#tab-notifications .notif-empty{padding:34px 18px;border:1px dashed #cbd5e1;border-radius:10px;background:var(--notif-canvas);color:var(--notif-muted);text-align:center;font-size:13px;line-height:1.6}
+#tab-notifications .notif-row{position:relative;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:16px;overflow:hidden;padding:12px 14px 12px 17px;border:1px solid var(--notif-border);border-radius:10px;background:var(--notif-surface);box-shadow:0 1px 2px rgba(15,23,42,.03);cursor:pointer;transition:border-color .16s ease,box-shadow .16s ease,transform .16s ease}
+#tab-notifications .notif-row::before{content:"";position:absolute;inset:0 auto 0 0;width:3px;background:#94a3b8}
+#tab-notifications .notif-row[data-status="published"]::before{background:#22c55e}
+#tab-notifications .notif-row[data-status="revoked"]::before{background:#ef4444}
+#tab-notifications .notif-row[data-status="expired"]::before{background:#f59e0b}
+#tab-notifications .notif-row:hover,#tab-notifications .notif-row:focus-within{border-color:#cbd5e1;box-shadow:0 4px 12px rgba(15,23,42,.06);outline:none;transform:translateY(-1px)}
+#tab-notifications .notif-row-main{min-width:0}
+#tab-notifications .notif-row-badges{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:5px}
+#tab-notifications .notif-row-badges .badge{min-height:20px;padding:2px 7px;border-radius:5px;font-size:10px;font-weight:700;line-height:1.4;text-transform:none;letter-spacing:0}
+#tab-notifications .notif-row-title{overflow:hidden;margin:0;color:var(--notif-text);font-size:14px;font-weight:680;line-height:1.4;text-overflow:ellipsis;white-space:nowrap}
+#tab-notifications .notif-row-open{display:block;width:100%;padding:0;border:0;background:transparent;color:inherit;font:inherit;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
+#tab-notifications .notif-row-meta{display:flex;gap:8px 18px;flex-wrap:wrap;margin-top:5px;color:var(--notif-muted);font-size:11px;line-height:1.4}
+#tab-notifications .notif-row-meta span+span{position:relative}
+#tab-notifications .notif-row-meta span+span::before{content:"";position:absolute;left:-10px;top:4px;width:2px;height:2px;border-radius:50%;background:#cbd5e1}
+#tab-notifications .notif-cascade-hint{padding:1px 6px;border-radius:4px;background:#f1f5f9;color:#64748b;font-size:10px}
+#tab-notifications .notif-row-actions{display:flex;align-items:center;gap:8px}
+#tab-notifications .notif-row-arrow{color:#94a3b8;font-size:20px;line-height:1}
+#tab-notifications #notifPager{margin-top:8px;padding:8px 10px;border:1px solid var(--notif-border);border-radius:8px;background:#fff;box-shadow:none}
+#tab-notifications #notifPager .pager-actions button{height:28px;min-height:28px;min-width:34px;padding:0 9px;border:1px solid #dbe3ee;border-radius:6px;background:#fff;font-size:11px}
+#tab-notifications .notif-editor,#tab-notifications .notif-detail{display:grid;grid-template-columns:minmax(0,1fr);gap:14px}
+#tab-notifications .notif-editor-header{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:2px}
+#tab-notifications .notif-back-button{min-height:32px;height:32px;padding:0 11px;border:1px solid var(--notif-border);border-radius:7px;background:#fff;color:#475569;font-size:11px;font-weight:650;box-shadow:none}
+#tab-notifications .notif-back-button:hover{border-color:#b8c6d9;background:#f8fafc;color:#243244}
+#tab-notifications .notif-editor-layout{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(310px,.9fr);align-items:start;gap:12px}
+#tab-notifications .notif-editor-primary,#tab-notifications .notif-editor-secondary{display:grid;gap:12px;min-width:0}
+#tab-notifications .notif-section{padding:15px 16px;border:1px solid var(--notif-border);border-radius:10px;background:var(--notif-surface);box-shadow:0 1px 2px rgba(15,23,42,.025)}
+#tab-notifications .notif-section-heading{display:flex;align-items:center;gap:8px;margin-bottom:13px}
+#tab-notifications .notif-section-heading h4{margin:0;color:var(--notif-text);font-size:13px;font-weight:720;letter-spacing:-.01em}
+#tab-notifications .notif-section-number{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border:1px solid #dbeafe;border-radius:6px;background:var(--notif-accent-soft);color:var(--notif-accent);font-size:10px;font-weight:750;font-variant-numeric:tabular-nums}
+#tab-notifications .notif-field{display:grid;gap:6px;min-width:0}
+#tab-notifications .notif-field+.notif-field,#tab-notifications .notif-localization-grid,#tab-notifications .notif-switch-row,#tab-notifications .notif-pinned-extras{margin-top:12px}
+#tab-notifications .notif-field label,#tab-notifications .notif-field-label,#tab-notifications .notif-switch-row label{display:block;margin:0;color:#475569;font-size:11px;font-weight:680;line-height:1.4;text-transform:none;letter-spacing:0}
+#tab-notifications .notif-field input:not([type="checkbox"]):not([type="radio"]),#tab-notifications .notif-field select,#tab-notifications .notif-content-input{width:100%;height:35px;min-height:35px;padding:0 10px;border-color:#dbe3ee;border-radius:7px;background:#fff;color:var(--notif-text);font-size:12px;box-shadow:none}
+#tab-notifications .notif-field input:not([type="checkbox"]):not([type="radio"])[readonly]{background:#f1f5f9;color:#334155;cursor:default}
+#tab-notifications .notif-field input::placeholder,#tab-notifications .notif-content-input::placeholder{color:#94a3b8}
+#tab-notifications .notif-field input:focus,#tab-notifications .notif-field select:focus,#tab-notifications .notif-content-input:focus{border-color:#93b4ee;outline:3px solid rgba(37,99,235,.1);box-shadow:none}
+#tab-notifications .notif-content-input{height:auto;min-height:190px;padding:10px 11px;resize:vertical;line-height:1.65}
+#tab-notifications .notif-field-meta{margin:0;color:var(--notif-muted);font-size:10.5px;line-height:1.5}
+#tab-notifications .notif-translate-hint,#tab-notifications .notif-targets-label{margin-top:9px}
+#tab-notifications .notif-localization-grid{display:grid;grid-template-columns:190px minmax(0,1fr);align-items:start;gap:14px}
+#tab-notifications .notif-language-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+#tab-notifications .notif-language-option{display:flex;align-items:center;gap:7px;min-height:35px;margin:0;padding:7px 9px;border:1px solid #e2e8f0;border-radius:7px;background:#fff;color:#475569;font-size:11px;font-weight:550;cursor:pointer;text-transform:none;letter-spacing:0}
+#tab-notifications .notif-language-option:hover{border-color:#bfdbfe;background:#f8fbff}
+#tab-notifications .notif-language-option:has(input:checked){border-color:#bfdbfe;background:var(--notif-accent-soft);color:#1d4ed8}
+#tab-notifications .notif-language-option input{width:14px!important;height:14px!important;margin:0;accent-color:var(--notif-accent)}
+#tab-notifications .notif-switch-row{display:flex;align-items:center;gap:9px;min-height:34px;padding:7px 9px;border:1px solid #e2e8f0;border-radius:7px;color:#334155;font-size:11px;font-weight:600;line-height:1.4;cursor:pointer;text-transform:none;letter-spacing:0}
+#tab-notifications .notif-switch-row input{position:relative;flex:0 0 auto;width:30px!important;height:17px!important;margin:0;appearance:none;border-radius:999px;background:#cbd5e1;cursor:pointer;transition:background-color .16s ease}
+#tab-notifications .notif-switch-row input::after{content:"";position:absolute;top:2px;left:2px;width:13px;height:13px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(15,23,42,.2);transition:transform .16s ease}
+#tab-notifications .notif-switch-row input:checked{background:var(--notif-accent)}
+#tab-notifications .notif-switch-row input:checked::after{transform:translateX(13px)}
+#tab-notifications .notif-pinned-extras{display:grid;gap:0;padding:0 9px 9px;border:1px solid #e2e8f0;border-top:0;border-radius:0 0 7px 7px;background:#f8fafc}
+#tab-notifications .notif-pinned-extras .notif-switch-row{border:0;background:transparent}
+#tab-notifications .notif-hub-checkboxes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;max-height:144px;padding:7px;border:1px solid #e2e8f0;border-radius:7px;background:#f8fafc;overflow-y:auto}
+#tab-notifications .notif-hub-check{min-width:0;padding:5px 6px;border-radius:5px;color:#475569;font-size:11px;white-space:normal;overflow-wrap:anywhere}
+#tab-notifications .notif-hub-check:has(input:checked){background:var(--notif-accent-soft);color:#1d4ed8}
+#tab-notifications .notif-hub-check input{width:14px;height:14px;margin:0;accent-color:var(--notif-accent)}
+#tab-notifications .notif-tenant-picker{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+#tab-notifications .notif-tenant-picker label{margin-bottom:5px}
+#tab-notifications .notif-tenant-add{grid-column:1 / -1}
+#tab-notifications .notif-tenant-add button{width:100%}
+#tab-notifications .notif-tenant-targets{display:grid;gap:5px;margin-top:3px}
+#tab-notifications .notif-tenant-chip{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 8px;max-width:100%;padding:7px 8px;border:1px solid #e2e8f0;border-radius:7px;background:#f8fafc;box-shadow:none}
+#tab-notifications .notif-tenant-chip span{color:#334155;font-size:11px;font-weight:650;white-space:normal}
+#tab-notifications .notif-tenant-chip small{grid-column:1;color:#94a3b8;font-size:10px}
+#tab-notifications .notif-tenant-chip button{grid-column:2;grid-row:1 / span 2;align-self:center;height:26px;min-height:26px;padding:0 8px;border:1px solid #dbe3ee;border-radius:5px;background:#fff;font-size:10px}
+#tab-notifications .notif-form-actions{position:sticky;z-index:2;bottom:0;display:flex;align-items:center;justify-content:space-between;gap:16px;margin:14px 0 0;padding:12px 20px;border:1px solid var(--notif-border);border-top:0;border-radius:0 0 10px 10px;background:rgba(255,255,255,.96);backdrop-filter:blur(10px)}
+#tab-notifications .notif-form-actions>div{display:flex;gap:8px;flex:0 0 auto}
+#tab-notifications .notif-form-actions .notif-action{height:34px;min-height:34px;padding:0 14px;font-size:11px}
+#tab-notifications .notif-form-actions .notif-action.primary{padding:0 18px}
+#tab-notifications .notif-form-note{overflow:hidden;color:var(--notif-muted);font-size:10.5px;line-height:1.5;text-overflow:ellipsis;white-space:nowrap}
+#tab-notifications .notif-detail-summary{padding:17px 18px}
+#tab-notifications .notif-detail-title{margin:8px 0 10px;color:var(--notif-text);font-size:20px;line-height:1.35;letter-spacing:-.025em}
+#tab-notifications .notif-detail-meta{color:var(--notif-muted);font-size:11px;line-height:1.6}
+#tab-notifications .notif-detail-layout{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(250px,.75fr);align-items:start;gap:12px}
+#tab-notifications .notif-content-preview{max-height:360px;padding:13px 14px;border:1px solid #e8edf4;border-radius:8px;background:#f8fafc;color:#334155;font-size:12px;line-height:1.75;white-space:pre-wrap;overflow-wrap:anywhere}
+#tab-notifications .notif-detail-link{display:grid;gap:5px;margin-top:14px;padding-top:12px;border-top:1px solid #eef2f7;color:var(--notif-muted);font-size:11px}
+#tab-notifications .notif-detail-link a{color:var(--notif-accent);overflow-wrap:anywhere}
+#tab-notifications .notif-stat-grid{display:grid;gap:8px}
+#tab-notifications .notif-stat{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px;border:1px solid #e8edf4;border-radius:8px;background:#f8fafc}
+#tab-notifications .notif-stat span{color:var(--notif-muted);font-size:11px}
+#tab-notifications .notif-stat strong{color:var(--notif-text);font-size:19px;line-height:1;font-variant-numeric:tabular-nums}
+#tab-notifications .notif-stat.danger{border-color:#fee2e2;background:#fef2f2}
+#tab-notifications .notif-stat.danger strong{color:#dc2626}
+#tab-notifications .notif-pending-note{margin-top:9px}
+#tab-notifications .notif-cascade-section{margin-top:0}
+#tab-notifications .notif-table-wrap{overflow:auto;border:1px solid #e8edf4;border-radius:8px}
+#tab-notifications .notif-cascade-table{min-width:560px;margin:0;font-size:11px}
+#tab-notifications .notif-cascade-table th,#tab-notifications .notif-cascade-table td{padding:9px 11px;text-align:left;border-bottom:1px solid #eef2f7}
+#tab-notifications .notif-cascade-table th{background:#f8fafc;color:#64748b;font-size:10px;font-weight:750;text-transform:uppercase;letter-spacing:.04em}
+#tab-notifications .notif-cascade-table td{color:#334155}
+#tab-notifications .notif-cascade-table tr:last-child td{border-bottom:0}
+#tab-notifications .notif-cascade-table tbody tr:hover{background:#fafbfc}
+#tab-notifications .notif-cascade-table .badge{min-height:20px;padding:2px 7px;border-radius:5px;font-size:10px;text-transform:none;letter-spacing:0}
+#tab-notifications .notif-detail-actions{display:flex;justify-content:flex-end;gap:8px;padding-top:2px}
+@media (max-width:1050px){
+  #tab-notifications .notif-editor-layout{grid-template-columns:minmax(0,1fr)}
+  #tab-notifications .notif-editor-secondary{grid-template-columns:repeat(2,minmax(0,1fr))}
+  #tab-notifications .notif-form-actions{position:static;margin:14px 0 0;border:1px solid var(--notif-border);border-radius:9px}
+}
+@media (max-width:720px){
+  #tab-notifications .notif-toolbar{align-items:stretch;flex-direction:column}
+  #tab-notifications .notif-filters{overflow-x:auto;flex-wrap:nowrap;padding-bottom:2px}
+  #tab-notifications .notif-filter-button{flex:0 0 auto}
+  #tab-notifications .notif-toolbar-actions{justify-content:flex-end}
+  #tab-notifications .notif-row{grid-template-columns:minmax(0,1fr);gap:10px}
+  #tab-notifications .notif-row-actions{justify-content:flex-end}
+  #tab-notifications .notif-editor-secondary,#tab-notifications .notif-detail-layout{grid-template-columns:minmax(0,1fr)}
+  #tab-notifications .notif-localization-grid{grid-template-columns:minmax(0,1fr)}
+  #tab-notifications .notif-form-actions{align-items:stretch;flex-direction:column}
+  #tab-notifications .notif-form-actions>div{justify-content:flex-end}
+  #tab-notifications .notif-form-note{white-space:normal}
+}
+@media (max-width:460px){
+  #tab-notifications .notif-language-options,#tab-notifications .notif-hub-checkboxes{grid-template-columns:minmax(0,1fr)}
+  #tab-notifications .notif-row-meta{gap:5px 12px}
+  #tab-notifications .notif-editor-header{align-items:flex-start;flex-direction:column}
+}

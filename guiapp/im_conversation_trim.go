@@ -2211,12 +2211,6 @@ func fileDeliveryMessageForPhaseKind(phase workflowPhaseKind, fileName string) s
 	}
 }
 
-// thinkTagPattern matches <think>...</think> blocks (including multiline)
-// produced by reasoning models (DeepSeek, Kimi, QwQ, etc.) that should not
-// be shown to end users. Also handles unclosed <think> tags (e.g. when
-// output is truncated by max_tokens).
-var thinkTagPattern = regexp.MustCompile(`(?si)<think>.*?</think>|<think>.*$`)
-
 // buildCompactionSummarizerInput constructs a structured 4-section input for
 // the LLM summarizer from dropped conversation entries. This is the single
 // implementation used by trimHistoryWithSummary's separator construction.
@@ -2289,37 +2283,15 @@ func buildCompactionSummarizerInput(entries []agent.ConversationEntry) string {
 	return result
 }
 
-// stripThinkingTags removes <think>...</think> blocks from LLM output and
-// trims any leading whitespace left behind.
+// stripThinkingTags removes think blocks from LLM output. The inside is not
+// the answer. Literal and HTML-escaped tags use the same cut as the stream.
 func stripThinkingTags(s string) string {
-	if !strings.Contains(s, "<think>") {
-		return strings.TrimSpace(s)
-	}
-	cleaned := thinkTagPattern.ReplaceAllString(s, "")
-	return strings.TrimSpace(cleaned)
+	return agent.StripThinkingTags(s)
 }
 
 func splitThinkingTagsForDisplay(s string) (visible string, reasoning string) {
-	if !strings.Contains(strings.ToLower(s), "<think>") {
-		return strings.TrimSpace(s), ""
-	}
-	var parts []string
-	cleaned := thinkTagPattern.ReplaceAllStringFunc(s, func(match string) string {
-		body := match
-		lower := strings.ToLower(body)
-		if strings.HasPrefix(lower, "<think>") {
-			body = body[len("<think>"):]
-			lower = lower[len("<think>"):]
-		}
-		if end := strings.LastIndex(lower, "</think>"); end >= 0 {
-			body = body[:end]
-		}
-		if trimmed := strings.TrimSpace(body); trimmed != "" {
-			parts = append(parts, trimmed)
-		}
-		return ""
-	})
-	return strings.TrimSpace(cleaned), strings.Join(parts, "\n")
+	visible, reasoning = llm.SplitInlineThinkTags(s)
+	return strings.TrimSpace(visible), reasoning
 }
 
 func stripRolePrefixHallucination(s string) string {

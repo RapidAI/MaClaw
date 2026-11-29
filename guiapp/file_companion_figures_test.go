@@ -636,7 +636,7 @@ func TestFileCompanionTurnAttachsFiguresOnlyForVisionModels(t *testing.T) {
 		t.Fatalf("figure list missing from the turn: %s", msg.Text)
 	}
 
-	app.imHandler.standaloneConfig = &StandaloneConfig{
+	app.fileCompanionHandler().standaloneConfig = &StandaloneConfig{
 		LLMConfigFunc: func() corelib.MaclawLLMConfig { return corelib.MaclawLLMConfig{SupportsVision: true} },
 	}
 	msg, sent = app.fileCompanionAttachFigures(IMUserMessage{Text: "总结"}, figures)
@@ -681,7 +681,7 @@ func TestFileCompanionFigureDataURLServesOnlyListedImages(t *testing.T) {
 	app.seedFileCompanionPaths(nil)
 	st := app.companionRuntime()
 	st.mu.Lock()
-	st.process = true
+	st.started = true
 	st.mu.Unlock()
 	dir := t.TempDir()
 	pictured := filepath.Join(dir, "assets", "chart.png")

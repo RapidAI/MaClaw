@@ -70,6 +70,7 @@
       needServer: '\u8bf7\u5148\u6dfb\u52a0 Docker \u670d\u52a1',
       needFields: '\u8bf7\u586b\u5199\u540d\u79f0\u548c\u670d\u52a1\u5730\u5740',
       badUrl: '\u670d\u52a1\u5730\u5740\u9700\u8981\u4ee5 http:// \u6216 https:// \u5f00\u5934',
+      badDirectUrl: '\u76f4\u8fde\u5730\u5740\u9700\u8981\u4ee5 http:// \u6216 https:// \u5f00\u5934',
       badResources: '\u8bf7\u68c0\u67e5\u955c\u50cf\u3001\u5185\u5b58\u3001CPU \u548c\u5171\u4eab\u5185\u5b58',
       assignedDelete: '\u5148\u53d6\u6d88\u5206\u914d\uff0c\u518d\u5220\u9664\u8fd9\u4e2a\u670d\u52a1',
       alreadyAssigned: '\u8fd9\u4e2a\u8303\u56f4\u5df2\u7ecf\u5206\u914d\u8fc7\u4e86',
@@ -94,6 +95,7 @@
       nodeRegisteredAt: '\u6ce8\u518c\u65f6\u95f4',
       nodeLastSeen: '\u6700\u8fd1\u5728\u7ebf',
       nodeDirect: '\u76f4\u8fde',
+      nodeDirectBase: '\u5185\u7f51\u76f4\u8fde\u5730\u5740',
       confirmDeleteNode: '\u5220\u9664\u8fd9\u4e2a Bot \u8282\u70b9\uff1f',
       nodeSettings: '\u8bbe\u7f6e',
       nodeOwnerScope: '\u4f7f\u7528\u8303\u56f4',
@@ -159,6 +161,7 @@
       needServer: 'Add a Docker service first',
       needFields: 'Enter a name and service URL',
       badUrl: 'The service URL must start with http:// or https://',
+      badDirectUrl: 'The direct URL must start with http:// or https://',
       badResources: 'Check the image, memory, CPU, and shared memory',
       assignedDelete: 'Remove its assignments before deleting this service',
       alreadyAssigned: 'This scope already has an assignment',
@@ -183,6 +186,7 @@
       nodeRegisteredAt: 'Registered',
       nodeLastSeen: 'Last seen',
       nodeDirect: 'Direct',
+      nodeDirectBase: 'Intranet direct URL',
       confirmDeleteNode: 'Delete this Bot node? Cancel its assignment first.',
       nodeSettings: 'Settings',
       nodeOwnerScope: 'Who can use it',
@@ -222,6 +226,7 @@
     if (raw.indexOf('exclusive to') !== -1) return text().exclusiveAssign;
     if (raw.indexOf('memory is invalid') !== -1 || raw.indexOf('image is invalid') !== -1 || raw.indexOf('cpus is invalid') !== -1 || raw.indexOf('shm_size is invalid') !== -1) return text().badResources;
     if (raw.indexOf('base_url is invalid') !== -1) return text().badUrl;
+    if (raw.indexOf('direct base must be an http url') !== -1) return text().badDirectUrl;
     if (raw.indexOf('vnc') !== -1) return text().viewMissing;
     return raw || text().failed;
   }
@@ -242,10 +247,7 @@
     setLabel('desktopNodeDocLabel', t.nodeDoc);
     setLabel('desktopNodeNameLabel', t.nodeName);
     setLabel('desktopNodeCode', t.nodeCode);
-    setLabel('desktopNodeEditNameLabel', t.nodeName);
-    setLabel('desktopNodeEditOwnerLabel', t.nodeOwnerScope);
-    setLabel('desktopNodeEditSave', t.saveEdit);
-    setLabel('desktopNodeEditCancel', t.cancel);
+    applyNodeSettingsI18n();
     var nodeDoc = byID('desktopNodeDoc');
     if (nodeDoc && global.location) {
       nodeDoc.href = global.location.origin + '/docs/botnode';
@@ -297,11 +299,6 @@
       + '<div class="bot-node-enroll"><input id="desktopNodeName" maxlength="80" autocomplete="off">'
       + '<button type="button" class="btn-secondary" id="desktopNodeCode"></button></div></div>'
       + '<p class="bot-hint" id="desktopNodeCodeOut" hidden></p>'
-      + '<div id="desktopNodeSettings" class="bot-form" hidden>'
-      + '<div class="bot-field"><label id="desktopNodeEditNameLabel" for="desktopNodeEditName"></label><input id="desktopNodeEditName" maxlength="80" autocomplete="off"></div>'
-      + '<div class="bot-field"><label id="desktopNodeEditOwnerLabel" for="desktopNodeEditOwner"></label><select id="desktopNodeEditOwner"></select></div>'
-      + '<div class="bot-actions"><button type="button" class="btn-primary" id="desktopNodeEditSave"></button>'
-      + '<button type="button" class="btn-secondary" id="desktopNodeEditCancel"></button></div></div>'
       + '<div id="desktopNodeList"></div></section>'
       + '<section class="item bot-section">'
       + '<div class="item-head">' + (global.botSecIcon ? global.botSecIcon('services') : '') + '<div><h3 class="item-title" id="desktopServersTitle"></h3><p class="item-meta" id="desktopHint"></p></div></div>'
@@ -340,8 +337,6 @@
     byID('desktopAdd').addEventListener('click', saveServer);
     byID('desktopNodeCode').addEventListener('click', issueNodeCode);
     byID('desktopNodeList').addEventListener('click', onNodeListClick);
-    byID('desktopNodeEditSave').addEventListener('click', saveNodeSettings);
-    byID('desktopNodeEditCancel').addEventListener('click', closeNodeSettings);
     byID('desktopCancel').addEventListener('click', function () { clearForm(); });
     byID('desktopAssign').addEventListener('click', addAssignment);
     byID('desktopServer').addEventListener('change', relayHint);
@@ -356,12 +351,14 @@
     applyDesktopI18n();
   }
 
-  // The frame is appended to body, so it would float over the next tab.
+  // The frame and the node-settings dialog are appended to body, so either
+  // would float over the next tab.
   function closeVncOnTabSwitch() {
     var original = global.openTab;
     if (typeof original !== 'function' || original._desktopVncWrapped) return;
     var wrapped = function () {
       closeVncModal();
+      closeNodeSettings();
       return original.apply(global, arguments);
     };
     wrapped._desktopVncWrapped = true;
@@ -418,6 +415,21 @@
     return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && !!parsed.host && !parsed.username && !parsed.password;
   }
 
+  // Mirrors edgenode.ParseDirectBase: an empty value clears the override,
+  // anything else must be a plain http(s) URL on a real (non-virtual) host.
+  // The server stays the authority; this only catches typos before the trip.
+  function validDirectUrl(value) {
+    var raw = String(value || '').trim();
+    if (!raw) return true;
+    var parsed;
+    try { parsed = new URL(raw); } catch (err) { return false; }
+    var host = String(parsed.hostname || '').toLowerCase().replace(/\.+$/, '');
+    if (host === 'node.invalid' || host.endsWith('.node.invalid')) return false;
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && !!parsed.host
+      && !parsed.username && !parsed.password
+      && String(parsed.pathname || '').indexOf('..') === -1;
+  }
+
   // The check-desktop list is the intersection the backend already computed:
   // a user enabled scope covers, and a Docker assignment (user, department chain,
   // or everyone) that a desktop call can resolve. Anyone else is omitted.
@@ -429,7 +441,9 @@
     var users = (panel && panel._view && panel._view.users) || [];
     var placeholder = users.length ? text().targetPick : text().userEmpty;
     select.innerHTML = '<option value="">' + escapeHtml(placeholder) + '</option>' + users.map(function (item) {
-      return '<option value="' + escapeHtml(item.id) + '">' + escapeHtml(item.label || item.id) + '</option>';
+      var label = item.label || item.id;
+      if (item.node_id) label += ' · ' + text().nodeDesktop + ' ' + (item.node_online ? text().nodeOnline : text().nodeOffline);
+      return '<option value="' + escapeHtml(item.id) + '">' + escapeHtml(label) + '</option>';
     }).join('');
     if (previous) select.value = previous;
   }
@@ -563,6 +577,113 @@
   }
 
   var editingNodeID = null;
+  // Body overflow saved while the dialog is open, so wheel/touch over the
+  // panel cannot scroll the page behind (null = not locked).
+  var nodeSettingsScrollPrev = null;
+  // Element to hand focus back to on close, mirroring the AdminUI dialogs.
+  var nodeSettingsFocusReturn = null;
+
+  // The node settings form lives in a small modal appended to body, mirroring
+  // the VNC frame modal below: the node list can re-render underneath while
+  // the dialog stays open.
+  function nodeSettingsPanelStyle() {
+    return 'width:min(420px,100%);max-height:min(90vh,720px);overflow:auto;border:1px solid var(--border,#d8dee9);border-radius:12px;padding:16px;box-shadow:0 18px 60px rgba(15,23,42,.22);background:var(--panel-strong,var(--panel,#fff));box-sizing:border-box';
+  }
+
+  function ensureNodeSettingsModal() {
+    var overlay = byID('desktopNodeSettingsOverlay');
+    if (overlay) return overlay;
+    overlay = document.createElement('div');
+    overlay.id = 'desktopNodeSettingsOverlay';
+    overlay.className = 'session-modal-overlay';
+    overlay.innerHTML = '<div class="session-modal" role="dialog" aria-modal="true" aria-labelledby="desktopNodeSettingsTitle" style="' + nodeSettingsPanelStyle() + '">'
+      + '<div class="item-title" id="desktopNodeSettingsTitle" style="margin-bottom:12px"></div>'
+      // The .bot-form/.bot-actions spacing rules live under #tab-bots, which a
+      // body-level dialog never matches, so the field grid and button row carry
+      // their layout inline.
+      + '<div style="display:grid;gap:12px">'
+      + '<div class="bot-field"><label id="desktopNodeEditNameLabel" for="desktopNodeEditName"></label><input id="desktopNodeEditName" maxlength="80" autocomplete="off"></div>'
+      + '<div class="bot-field"><label id="desktopNodeEditOwnerLabel" for="desktopNodeEditOwner"></label><select id="desktopNodeEditOwner"></select></div>'
+      + '<div class="bot-field"><label id="desktopNodeEditDirectLabel" for="desktopNodeEditDirect"></label><input id="desktopNodeEditDirect" maxlength="300" autocomplete="off" placeholder="http://192.168.1.20:18081"></div>'
+      + '</div>'
+      + '<div class="bot-actions" style="display:flex;gap:8px;align-items:center;justify-content:flex-end;flex-wrap:wrap;margin-top:14px">'
+      + '<button type="button" class="btn-primary" id="desktopNodeEditSave"></button>'
+      + '<button type="button" class="btn-secondary" id="desktopNodeEditCancel"></button></div>'
+      + '</div>';
+    document.body.appendChild(overlay);
+    overlay.addEventListener('click', function (event) { if (event.target === overlay) closeNodeSettings(); });
+    var blockBackdropScroll = function (event) {
+      if (event.target === overlay) event.preventDefault();
+    };
+    overlay.addEventListener('wheel', blockBackdropScroll, { passive: false });
+    overlay.addEventListener('touchmove', blockBackdropScroll, { passive: false });
+    byID('desktopNodeEditSave').addEventListener('click', saveNodeSettings);
+    byID('desktopNodeEditCancel').addEventListener('click', closeNodeSettings);
+    [byID('desktopNodeEditName'), byID('desktopNodeEditDirect')].forEach(function (input) {
+      if (!input) return;
+      input.addEventListener('keydown', function (event) {
+        // An Enter that confirms a CJK composition must not save the form.
+        if (!event || event.key !== 'Enter' || nodeSettingsImeComposing(event)) return;
+        if (event.preventDefault) event.preventDefault();
+        saveNodeSettings();
+      });
+    });
+    applyNodeSettingsI18n();
+    return overlay;
+  }
+
+  function applyNodeSettingsI18n() {
+    var overlay = byID('desktopNodeSettingsOverlay');
+    if (!overlay) return;
+    var t = text();
+    setLabel('desktopNodeSettingsTitle', overlay.dataset.title || t.nodeSettings);
+    setLabel('desktopNodeEditNameLabel', t.nodeName);
+    setLabel('desktopNodeEditOwnerLabel', t.nodeOwnerScope);
+    setLabel('desktopNodeEditDirectLabel', t.nodeDirectBase);
+    setLabel('desktopNodeEditSave', t.saveEdit);
+    setLabel('desktopNodeEditCancel', t.cancel);
+  }
+
+  function nodeSettingsImeComposing(event) {
+    // Same guard as the AdminUI dialogs: while a CJK composition is in
+    // flight the keydown is part of typing, not a command.
+    return !!(event && (event.isComposing || event.keyCode === 229 || event.which === 229));
+  }
+
+  function nodeSettingsFocusables() {
+    var overlay = byID('desktopNodeSettingsOverlay');
+    if (!overlay || !overlay.querySelectorAll) return [];
+    return Array.prototype.slice.call(overlay.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled])'));
+  }
+
+  function nodeSettingsKeyHandler(event) {
+    if (!event || event.defaultPrevented || nodeSettingsImeComposing(event)) return;
+    if (event.key === 'Escape' || event.key === 'Esc') {
+      // The dialog is on top: keep the key from also reaching the VNC frame.
+      if (event.stopImmediatePropagation) event.stopImmediatePropagation();
+      else if (event.stopPropagation) event.stopPropagation();
+      if (event.preventDefault) event.preventDefault();
+      closeNodeSettings();
+      return;
+    }
+    if (event.key === 'Tab') {
+      // Keep focus cycling inside the dialog while it is open.
+      var list = nodeSettingsFocusables();
+      if (!list.length) return;
+      var overlay = byID('desktopNodeSettingsOverlay');
+      var active = document.activeElement;
+      var first = list[0];
+      var last = list[list.length - 1];
+      var outside = !active || !overlay.contains(active);
+      if (event.shiftKey && (active === first || outside)) {
+        if (event.preventDefault) event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && (active === last || outside)) {
+        if (event.preventDefault) event.preventDefault();
+        first.focus();
+      }
+    }
+  }
 
   function openNodeSettings(id) {
     var nodes = (host() && host()._nodes && host()._nodes.nodes) || [];
@@ -570,14 +691,15 @@
     for (var i = 0; i < nodes.length; i += 1) {
       if (nodes[i] && nodes[i].id === id) node = nodes[i];
     }
-    var box = byID('desktopNodeSettings');
+    if (!node) return;
+    var overlay = ensureNodeSettingsModal();
     var name = byID('desktopNodeEditName');
     var owner = byID('desktopNodeEditOwner');
-    if (!node || !box || !name || !owner) return;
+    if (!name || !owner) return;
     editingNodeID = id;
-    box.hidden = false;
-    name.value = node.name || '';
+    nodeSettingsFocusReturn = document.activeElement || null;
     var t = text();
+    overlay.dataset.title = t.nodeSettings + ' \u00b7 ' + String(node.name || node.id || '');
     var users = orgChoices().users || [];
     owner.innerHTML = '<option value="">' + escapeHtml(t.nodeOwnerShared) + '</option>'
       + users.map(function (u) {
@@ -588,30 +710,73 @@
       owner.innerHTML += '<option value="' + escapeHtml(node.owner_user_id) + '">' + escapeHtml(t.nodeOwnerExclusive + ' ' + node.owner_user_id) + '</option>';
       owner.value = node.owner_user_id;
     }
+    name.value = node.name || '';
+    var direct = byID('desktopNodeEditDirect');
+    if (direct) direct.value = node.direct_base || '';
+    applyNodeSettingsI18n();
+    overlay.classList.add('show');
+    if (document.body && document.body.style && nodeSettingsScrollPrev === null) {
+      nodeSettingsScrollPrev = document.body.style.overflow || '';
+      document.body.style.overflow = 'hidden';
+    }
+    if (name.focus) {
+      name.focus();
+      if (name.select && name.value) name.select();
+    }
+    document.removeEventListener('keydown', nodeSettingsKeyHandler);
+    document.addEventListener('keydown', nodeSettingsKeyHandler);
   }
 
   function closeNodeSettings() {
     editingNodeID = null;
-    var box = byID('desktopNodeSettings');
-    if (box) box.hidden = true;
+    document.removeEventListener('keydown', nodeSettingsKeyHandler);
+    if (nodeSettingsScrollPrev !== null) {
+      if (document.body && document.body.style) document.body.style.overflow = nodeSettingsScrollPrev;
+      nodeSettingsScrollPrev = null;
+    }
+    var overlay = byID('desktopNodeSettingsOverlay');
+    if (overlay) overlay.classList.remove('show');
+    // Hand focus back to the trigger so keyboard admins keep their place. The
+    // save path re-renders the list afterwards, which may detach the trigger;
+    // a browser then moves focus to body on its own.
+    var returnTo = nodeSettingsFocusReturn;
+    nodeSettingsFocusReturn = null;
+    if (returnTo && returnTo.focus && returnTo.isConnected !== false) {
+      try { returnTo.focus(); } catch (err) { /* focus is best effort */ }
+    }
   }
 
   function saveNodeSettings() {
     var id = editingNodeID;
     if (!id) return;
+    var panel = host();
+    if (panel && panel._savingNodeSettings) return;
     var name = String(byID('desktopNodeEditName').value || '').trim();
     if (!name) {
       showToast(text().needNodeName, 'error');
       return;
     }
     var owner = byID('desktopNodeEditOwner').value;
+    var directInput = byID('desktopNodeEditDirect');
+    var direct = directInput ? String(directInput.value || '').trim() : '';
+    if (!validDirectUrl(direct)) {
+      showToast(text().badDirectUrl, 'error');
+      if (directInput && directInput.focus) directInput.focus();
+      return;
+    }
+    var button = byID('desktopNodeEditSave');
+    if (panel) panel._savingNodeSettings = true;
+    if (button) button.disabled = true;
     api('/api/admin/bots/nodes/' + encodeURIComponent(id) + '/settings', {
       method: 'POST',
-      body: JSON.stringify({ name: name, owner_user_id: owner })
+      body: JSON.stringify({ name: name, owner_user_id: owner, direct_base: direct })
     }).then(function () {
       closeNodeSettings();
       return load();
-    }).catch(function (err) { showToast(messageOf(err), 'error'); });
+    }).catch(function (err) { showToast(messageOf(err), 'error'); }).then(function () {
+      if (panel) panel._savingNodeSettings = false;
+      if (button) button.disabled = false;
+    });
   }
 
   function onNodeListClick(event) {
@@ -671,8 +836,12 @@
         var ownTag = server.owner_user_id
           ? text().serverPersonal + ' ' + nodeOwnerLabel(server, orgUsers)
           : text().serverShared;
+        var nodeState = server.node_id
+          ? ' <span class="bot-node-tag' + (server.node_online ? '' : ' bot-node-tag-own') + '">' + escapeHtml(text().nodeDesktop + ' ' + (server.node_online ? text().nodeOnline : text().nodeOffline)) + '</span>'
+          : '';
         return '<div class="bot-row"><div><strong>' + escapeHtml(server.name) + '</strong>'
           + ' <span class="bot-node-tag' + (server.owner_user_id ? ' bot-node-tag-own' : '') + '">' + escapeHtml(ownTag) + '</span>'
+          + nodeState
           + '<div>' + escapeHtml(server.base_url) + '</div>'
           + '<small>' + escapeHtml(server.image) + ' / ' + escapeHtml(server.memory) + ' / ' + escapeHtml(server.cpus) + ' CPU / shm ' + escapeHtml(server.shm_size) + ' / ' + escapeHtml(token) + '</small></div>'
           + '<div class="bot-actions"><button type="button" class="btn-secondary" data-desktop-edit="' + escapeHtml(server.id) + '">' + escapeHtml(text().edit) + '</button>'

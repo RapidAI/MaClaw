@@ -1,6 +1,7 @@
 package guiapp
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/RapidAI/CodeClaw/corelib/llm"
@@ -90,6 +91,66 @@ func TestBuildAgentLoopAssistantTurn_EmptyContentUsesReasoningWhenNoToolCall(t *
 	})
 	if turn.Content != "答案在思考里。" {
 		t.Fatalf("content = %q", turn.Content)
+	}
+}
+
+func TestBuildAgentLoopAssistantTurn_ThinkOnlyStaysOutOfContent(t *testing.T) {
+	h := &IMMessageHandler{}
+	scratch := "The user wants a C++ game."
+	turn := h.buildAgentLoopAssistantTurn(&LoopContext{}, llm.Choice{
+		Message: llm.Message{
+			Role:    "assistant",
+			Content: "<think>" + scratch + "</think>",
+		},
+		FinishReason: "stop",
+	})
+	if turn.Content != "" || turn.HistoryEntry.Content != "" {
+		t.Fatalf("scratchpad leaked into content %q history %q", turn.Content, turn.HistoryEntry.Content)
+	}
+	if turn.Reasoning != scratch || turn.HistoryEntry.ReasoningContent != scratch {
+		t.Fatalf("reasoning = %q", turn.Reasoning)
+	}
+	if got := turn.Message["content"]; got != "" {
+		t.Fatalf("message content = %q", got)
+	}
+}
+
+func TestBuildAgentLoopAssistantTurn_ParkedScratchStaysOutOfContent(t *testing.T) {
+	h := &IMMessageHandler{}
+	scratch := "The user wants a C++ game."
+	turn := h.buildAgentLoopAssistantTurn(&LoopContext{}, llm.Choice{
+		Message: llm.Message{
+			Role:             "assistant",
+			Content:          "",
+			ReasoningContent: scratch,
+			ThinkParked:      true,
+		},
+		FinishReason: "stop",
+	})
+	if turn.Content != "" || turn.HistoryEntry.Content != "" {
+		t.Fatalf("parked scratchpad leaked into content %q history %q", turn.Content, turn.HistoryEntry.Content)
+	}
+	if turn.Reasoning != scratch {
+		t.Fatalf("reasoning = %q", turn.Reasoning)
+	}
+}
+
+func TestBuildAgentLoopAssistantTurn_ThinkOnlyKeepsChannelAnswer(t *testing.T) {
+	h := &IMMessageHandler{}
+	scratch := "The user wants a C++ game."
+	turn := h.buildAgentLoopAssistantTurn(&LoopContext{}, llm.Choice{
+		Message: llm.Message{
+			Role:             "assistant",
+			Content:          "<think>" + scratch + "</think>",
+			ReasoningContent: "已完成。",
+		},
+		FinishReason: "stop",
+	})
+	if turn.Content != "已完成。" {
+		t.Fatalf("content = %q", turn.Content)
+	}
+	if !strings.Contains(turn.Reasoning, "已完成。") || !strings.Contains(turn.Reasoning, scratch) {
+		t.Fatalf("reasoning = %q", turn.Reasoning)
 	}
 }
 

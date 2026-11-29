@@ -49,7 +49,6 @@ import {
     FileCompanionTakePlaces,
     ListFileCompanionLibrary,
     SetFileCompanionOpenSet,
-    SetMainWindowScreenPosition,
     AddFileCompanionShareNote,
     ReviewFileCompanionShareNote,
     SendFileCompanionMessage,
@@ -60,7 +59,7 @@ import {
     FetchFileCompanionShareMarks,
     FetchFileCompanionShareChat,
 } from "../../../wailsjs/go/main/App";
-import { WindowFullscreen, WindowGetPosition, WindowGetSize, WindowHide, WindowSetSize, WindowUnfullscreen } from "../../../wailsjs/runtime";
+import { EventsOn, WindowFullscreen, WindowGetPosition, WindowGetSize, WindowHide, WindowSetPosition, WindowSetSize, WindowUnfullscreen } from "../../../wailsjs/runtime";
 import { createWindowMaximizeRestoreSession } from "../../utils/windowRestoreGeometry";
 import { useToast } from "../Toast";
 import { companionDiscussionCounts, companionHostShares, companionLibrarySnapshotKey, companionLibrarySync, companionMineShares, companionNoteDecision, companionNoteKey, companionNotePost, companionNotesFrom, companionNotesRevisionWins, companionShareHosts, companionShareNotes, companionSharePathKey, companionInstalledSharePath, companionShouldPullShareMarks, companionShouldPullShareChat, companionShareChatBehind, companionZipKeepsAppliedMarks, companionShareMarksBehind, companionShareDocumentCatchUp, companionWithdrawnNotice, sameCompanionMineShare, takeCompanionLibraryList, CompanionGroupsDialog, CompanionImportDialog, CompanionLibraryView, CompanionPlaceDialog, CompanionShareDialog, type CompanionShareHost, type CompanionShareNote, type CompanionShareRow, type CompanionShareUpdate } from "./FileCompanionLibrary";
@@ -409,18 +408,7 @@ function tabNoteKind(tab: { kind?: "web"; name: string }): NoteMedia {
     return tab.kind === "web" ? "web" : noteMediaFromKind(filePreviewKindFromName(tab.name), tab.name);
 }
 
-type RuntimeAPI = {
-    EventsOn?: (name: string, cb: (payload: unknown) => void) => void;
-    EventsOff?: (name: string) => void;
-    OnFileDrop?: (cb: (x: number, y: number, paths: string[]) => void, useDropTarget?: boolean) => void;
-    OnFileDropOff?: () => void;
-};
-
-function runtimeAPI(): RuntimeAPI | undefined {
-    return (window as unknown as { runtime?: RuntimeAPI }).runtime;
-}
-
-// The companion process emits this when the main window writes a new language.
+// The backend emits this when the main window writes a new language.
 // The string matches guiapp/ui_language.go.
 export const COMPANION_UI_LANGUAGE_EVENT = "ui-language:changed";
 
@@ -2177,8 +2165,7 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
             eventApplied = true;
             apply(value);
         };
-        const runtime = runtimeAPI();
-        runtime?.EventsOn?.(COMPANION_UI_LANGUAGE_EVENT, onChange);
+        const offLanguage = EventsOn(COMPANION_UI_LANGUAGE_EVENT, onChange);
         void GetCurrentLanguage().then((value) => {
             if (!live || eventApplied) return;
             apply(String(value || ""));
@@ -2187,7 +2174,7 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
         });
         return () => {
             live = false;
-            runtime?.EventsOff?.(COMPANION_UI_LANGUAGE_EVENT);
+            offLanguage?.();
         };
     }, [languageBinding]);
     const [openMenu, setOpenMenu] = useState(false);
@@ -2283,7 +2270,7 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
         getSize: WindowGetSize,
         getPosition: WindowGetPosition,
         setSize: WindowSetSize,
-        setPosition: (x, y) => { void SetMainWindowScreenPosition(x, y); },
+        setPosition: (x, y) => { WindowSetPosition(x, y); },
     }));
     const readingFullRef = useRef(false);
     const readingToggleRef = useRef(false);
@@ -3283,15 +3270,14 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
             if (stopped) return;
             applyLibraryListRef.current(listed);
         };
-        const runtime = runtimeAPI();
-        runtime?.EventsOn?.("file-companion:library", onLibrary);
+        const offLibrary = EventsOn("file-companion:library", onLibrary);
         refresh();
         schedule();
         window.addEventListener("focus", refresh);
         return () => {
             stopped = true;
             window.clearTimeout(timer);
-            runtime?.EventsOff?.("file-companion:library");
+            offLibrary?.();
             window.removeEventListener("focus", refresh);
         };
     }, []);
@@ -3755,7 +3741,6 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
 
     useEffect(() => {
         let cancelled = false;
-        const runtime = runtimeAPI();
         const onOpen = (payload: unknown) => {
             const list = Array.isArray(payload) ? payload.filter((item): item is string => typeof item === "string") : [];
             list.forEach((path) => { void openPath(path, false, false, 0, true); });
@@ -3948,14 +3933,16 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
             setView("library");
             setOpenMenu(false);
         };
-        runtime?.EventsOn?.("file-companion:view", onView);
-        runtime?.EventsOn?.("file-companion:open", onOpen);
-        runtime?.EventsOn?.("file-companion:place", onPlace);
-        runtime?.EventsOn?.("file-companion:show", onShow);
-        runtime?.EventsOn?.("file-companion:notice", onNotice);
-        runtime?.EventsOn?.("file-companion:preview-reload", onReload);
-        runtime?.EventsOn?.("ai-assistant-progress", onProgress);
-        runtime?.EventsOn?.("ai-assistant-token", onToken);
+        const offEvents = [
+            EventsOn("file-companion:view", onView),
+            EventsOn("file-companion:open", onOpen),
+            EventsOn("file-companion:place", onPlace),
+            EventsOn("file-companion:show", onShow),
+            EventsOn("file-companion:notice", onNotice),
+            EventsOn("file-companion:preview-reload", onReload),
+            EventsOn("ai-assistant-progress", onProgress),
+            EventsOn("ai-assistant-token", onToken),
+        ];
         const syncWebFull = (windowOnScreen = false, hideExit = false) => {
             const frame = webFrameRef.current;
             if (frame == null) {
@@ -4069,19 +4056,18 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
         document.addEventListener("fullscreenchange", onDomFull);
         document.addEventListener("webkitfullscreenchange", onDomFull);
         document.addEventListener("visibilitychange", onCompanionVisibility);
-        runtime?.EventsOn?.("file-companion:webview-fullscreen", onWinFull);
-        runtime?.EventsOn?.("file-companion:window-shown", onHostWindow);
-        runtime?.EventsOn?.("ai-assistant-response", onResponse);
-        runtime?.OnFileDrop?.((_x, _y, paths) => {
-            if (paths.length === 0) return;
-            paths.forEach((path) => { void openPath(path, true); });
-            // 文档管理 and 阅读群组 cover the reader. A drop still means
-            // "open", so the document view comes back for the dropped file.
-            // A drop is not a pointer event, so the 打开 menu would not close
-            // itself; a download in flight still pins it open.
-            setView("read");
-            if (!arxivBusyRef.current && !sharePasswordRef.current && !arxivSearchRef.current) setOpenMenu(false);
-        }, true);
+        offEvents.push(
+            EventsOn("file-companion:webview-fullscreen", onWinFull),
+            EventsOn("file-companion:window-shown", onHostWindow),
+            EventsOn("ai-assistant-response", onResponse),
+            EventsOn("file-companion:drop", (payload: unknown) => {
+                const paths = Array.isArray(payload) ? payload.filter((item): item is string => typeof item === "string") : [];
+                if (paths.length === 0) return;
+                paths.forEach((path) => { void openPath(path, true); });
+                setView("read");
+                if (!arxivBusyRef.current && !sharePasswordRef.current && !arxivSearchRef.current) setOpenMenu(false);
+            }),
+        );
         // One read per window. A development remount shares it, so the first
         // call cannot drain the list and leave the second call empty.
         if (!bootPromiseRef.current) {
@@ -4152,21 +4138,10 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
         })();
         return () => {
             cancelled = true;
-            runtime?.EventsOff?.("file-companion:view");
-            runtime?.EventsOff?.("file-companion:open");
-            runtime?.EventsOff?.("file-companion:place");
-            runtime?.EventsOff?.("file-companion:show");
-            runtime?.EventsOff?.("file-companion:notice");
-            runtime?.EventsOff?.("file-companion:preview-reload");
-            runtime?.EventsOff?.("ai-assistant-progress");
-            runtime?.EventsOff?.("ai-assistant-token");
-            runtime?.EventsOff?.("ai-assistant-response");
-            runtime?.EventsOff?.("file-companion:webview-fullscreen");
-            runtime?.EventsOff?.("file-companion:window-shown");
+            for (const off of offEvents) off?.();
             document.removeEventListener("fullscreenchange", onDomFull);
             document.removeEventListener("webkitfullscreenchange", onDomFull);
             document.removeEventListener("visibilitychange", onCompanionVisibility);
-            runtime?.OnFileDropOff?.();
         };
     }, []);
 
@@ -4928,7 +4903,6 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
         return () => { cancelled = true; };
     }, [activeTab?.path, activeTab?.error, isWebTab, kind]);
     useEffect(() => {
-        const runtime = runtimeAPI();
         const onConvert = (payload: unknown) => {
             const body = payload && typeof payload === "object" ? payload as { path?: string; Path?: string; done?: number; Done?: number; total?: number; Total?: number } : null;
             if (!body) return;
@@ -4938,18 +4912,17 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
             if (!path || !Number.isFinite(done) || !Number.isFinite(total) || total < 1) return;
             setConvertProgress((current) => ({ ...current, [path]: { done, total } }));
         };
-        runtime?.EventsOn?.("file-companion:convert-progress", onConvert);
-        return () => { runtime?.EventsOff?.("file-companion:convert-progress"); };
+        const offProgress = EventsOn("file-companion:convert-progress", onConvert);
+        return () => { offProgress?.(); };
     }, []);
     useEffect(() => {
-        const runtime = runtimeAPI();
         const onDone = (payload: unknown) => {
             const body = readConvertDone(payload);
             if (!body) return;
             settleConvertRef.current(body);
         };
-        runtime?.EventsOn?.("file-companion:convert-done", onDone);
-        return () => { runtime?.EventsOff?.("file-companion:convert-done"); };
+        const offDone = EventsOn("file-companion:convert-done", onDone);
+        return () => { offDone?.(); };
     }, []);
     // Markdown reads rendered-only in the companion — it is a preview kind, not
     // an editable kind. The content check keeps a file that failed the text
@@ -6457,7 +6430,7 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
     const paperNoticeText = companionPaperNotice(uiLang, paperNoticeCode);
 
     return (
-        <div data-testid="file-companion-window" className="file-companion-window" data-view={view} data-reader-player={playerTab ? "true" : undefined} data-ai-theme={appearance.themeMode} data-ai-dark-scheme={appearance.themeMode === "dark" ? appearance.darkSchemeId : undefined} data-ai-light-scheme={appearance.themeMode === "light" ? appearance.lightSchemeId : undefined} style={{ display: "flex", flexDirection: "column", height: "100%" }}>
+        <div data-testid="file-companion-window" data-file-drop-target className="file-companion-window" data-view={view} data-reader-player={playerTab ? "true" : undefined} data-ai-theme={appearance.themeMode} data-ai-dark-scheme={appearance.themeMode === "dark" ? appearance.darkSchemeId : undefined} data-ai-light-scheme={appearance.themeMode === "light" ? appearance.lightSchemeId : undefined} style={{ display: "flex", flexDirection: "column", height: "100%" }}>
             {placePath ? <CompanionPlaceDialog path={placePath} name={(tabs.find((item) => item.path === placePath) ?? tabs.find((item) => companionSharePathKey(item.path) === companionSharePathKey(placePath)))?.name ?? ""} onClose={finishPlace} /> : null}
             {paperNoticeText ? (
                 <div data-testid="file-companion-paper-notice" role="status" style={{ margin: "8px 12px 0", padding: "8px 12px", borderRadius: 8, background: "var(--theme-warning-bg, #fff7ed)", color: "var(--theme-text, #1f2937)", fontSize: 13, lineHeight: 1.45 }}>

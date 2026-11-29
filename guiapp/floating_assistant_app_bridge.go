@@ -4,7 +4,6 @@ import (
 	"sync"
 
 	"github.com/RapidAI/CodeClaw/corelib"
-	"github.com/RapidAI/CodeClaw/guiapp/wruntime"
 )
 
 // petPositionLockMu serializes the config writes for the pin. The menu thread
@@ -157,9 +156,7 @@ func (a *App) showMainWindowFromPet() {
 	if a == nil || a.ctx == nil {
 		return
 	}
-	runtime.WindowShow(a.ctx)
-	runtime.WindowSetAlwaysOnTop(a.ctx, true)
-	runtime.WindowSetAlwaysOnTop(a.ctx, false)
+	a.revealMainWindow()
 	a.emitEvent("switch-to-ai-panel", map[string]any{
 		"source": "pet-menu",
 		"voice":  false,
@@ -170,9 +167,7 @@ func (a *App) openPetConversationFromMenu() {
 	if a == nil || a.ctx == nil {
 		return
 	}
-	runtime.WindowShow(a.ctx)
-	runtime.WindowSetAlwaysOnTop(a.ctx, true)
-	runtime.WindowSetAlwaysOnTop(a.ctx, false)
+	a.revealMainWindow()
 	a.emitEvent("open-pet-conversation", map[string]any{"source": "pet"})
 }
 
@@ -183,9 +178,7 @@ func (a *App) openPetSettingsFromMenu() {
 	if a == nil || a.ctx == nil {
 		return
 	}
-	runtime.WindowShow(a.ctx)
-	runtime.WindowSetAlwaysOnTop(a.ctx, true)
-	runtime.WindowSetAlwaysOnTop(a.ctx, false)
+	a.revealMainWindow()
 	a.emitEvent("open-pet-settings", map[string]any{"source": "pet"})
 }
 

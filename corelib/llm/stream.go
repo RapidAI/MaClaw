@@ -523,15 +523,161 @@ func parseSSEStream(body io.Reader, onToken TokenCallback) (*Response, error) {
 	return parseSSEStreamWithReasoning(body, onToken, nil)
 }
 
+// thinkOpenMarkers and thinkCloseMarkers are the inline reasoning wrappers
+// that must not become the answer. Some gateways HTML-escape the brackets, and
+// markdown then paints "&lt;think&gt;" as the literal tag the user circled.
+var thinkOpenMarkers = []string{"<think>", "&lt;think&gt;"}
+var thinkCloseMarkers = []string{"</think>", "&lt;/think&gt;"}
+
+// DivertInlineThinkTags moves those blocks out of a visible token stream.
+// write is stateful across deltas. flush releases a held tag suffix when the
+// model call ends; an unclosed block is reasoning, not the answer.
+func DivertInlineThinkTags(onVisible, onReasoning TokenCallback) (write func(string), flush func()) {
+	filter := newOpenAIThinkTagStreamFilter(onVisible, onReasoning)
+	return filter.Write, filter.Flush
+}
+
+// SplitInlineThinkTags is the whole-string form of DivertInlineThinkTags.
+// Either close marker ends either open marker, so an escaped close cannot
+// leave the answer inside an unclosed literal block. The inside of each
+// block is reasoning. Visible text is otherwise unchanged.
+func SplitInlineThinkTags(content string) (visible, reasoning string) {
+	if content == "" || !strings.ContainsAny(content, "<&") {
+		return content, ""
+	}
+	return splitInlineThinkTagsWalk(content)
+}
+
+func splitInlineThinkTagsWalk(content string) (visible, reasoning string) {
+	var vis strings.Builder
+	var parts []string
+	rest := content
+	inside := false
+	var cur strings.Builder
+	for rest != "" {
+		markers := thinkOpenMarkers
+		if inside {
+			markers = thinkCloseMarkers
+		}
+		idx, n := thinkMarkerAt(rest, markers)
+		if idx < 0 {
+			if inside {
+				cur.WriteString(rest)
+			} else {
+				vis.WriteString(rest)
+			}
+			break
+		}
+		if inside {
+			cur.WriteString(rest[:idx])
+			if text := strings.TrimSpace(cur.String()); text != "" {
+				parts = append(parts, text)
+			}
+			cur.Reset()
+			inside = false
+		} else {
+			vis.WriteString(rest[:idx])
+			inside = true
+		}
+		rest = rest[idx+n:]
+	}
+	if text := strings.TrimSpace(cur.String()); text != "" {
+		parts = append(parts, text)
+	}
+	return vis.String(), strings.Join(parts, "\n")
+}
+
+func thinkMarkerAt(s string, markers []string) (idx, n int) {
+	idx = -1
+	for _, tag := range markers {
+		at := indexInlineThinkASCIIFold(s, tag)
+		if at < 0 {
+			continue
+		}
+		if idx < 0 || at < idx || (at == idx && len(tag) > n) {
+			idx = at
+			n = len(tag)
+		}
+	}
+	return idx, n
+}
+
+// indexInlineThinkASCIIFold finds tag in s. Only ASCII letters fold, so a rune
+// whose lowercase form is longer (İ) cannot shift the cut into the middle of a
+// character or past the answer. Markers start with '<' or '&', which do not
+// fold, so the scan jumps to that byte.
+func indexInlineThinkASCIIFold(s, tag string) int {
+	if tag == "" || len(s) < len(tag) {
+		return -1
+	}
+	first := tag[0]
+	for i := 0; i+len(tag) <= len(s); {
+		rel := strings.IndexByte(s[i:], first)
+		if rel < 0 {
+			return -1
+		}
+		i += rel
+		if i+len(tag) > len(s) {
+			return -1
+		}
+		if matchInlineThinkASCIIFold(s[i:i+len(tag)], tag) {
+			return i
+		}
+		i++
+	}
+	return -1
+}
+
+// rawContentHasLiteralThinkTag reports a literal <think> open. The historical
+// backslash trim is tied to that form. An escaped tag must not trim a leading
+// backslash off the answer, and the check must not copy the whole buffer.
+func rawContentHasLiteralThinkTag(s string) bool {
+	return indexInlineThinkASCIIFold(s, "<think>") >= 0
+}
+
+func matchInlineThinkASCIIFold(s, tag string) bool {
+	if len(s) != len(tag) {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		a := s[i]
+		if a >= 'A' && a <= 'Z' {
+			a += 'a' - 'A'
+		}
+		if a != tag[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func partialThinkMarkerSuffixLen(s string, markers []string) int {
+	best := 0
+	for _, tag := range markers {
+		if n := partialThinkTagSuffixLen(s, tag); n > best {
+			best = n
+		}
+	}
+	return best
+}
+
 // openAIThinkTagStreamFilter separates a provider's inline <think>...</think>
 // content while it is still streaming. Compatible providers may split either
 // tag across deltas, so this keeps the possible tag suffix buffered until the
 // following delta confirms whether it is visible text or reasoning.
+//
+// Successive blocks are separate thoughts. A newline is inserted once, at the
+// first chunk of the next block, so "<think>a</think><think>b</think>" becomes
+// "a\nb". Chunks of the same block stay glued, including a close tag that
+// arrives in the following delta.
 type openAIThinkTagStreamFilter struct {
-	onVisible   TokenCallback
-	onReasoning TokenCallback
-	inside      bool
-	pending     strings.Builder
+	onVisible         TokenCallback
+	onReasoning       TokenCallback
+	inside            bool
+	separateNext      bool
+	blockHadReasoning bool
+	reasoningEndedNL  bool
+	pending           strings.Builder
 }
 
 func newOpenAIThinkTagStreamFilter(onVisible, onReasoning TokenCallback) *openAIThinkTagStreamFilter {
@@ -540,6 +686,14 @@ func newOpenAIThinkTagStreamFilter(onVisible, onReasoning TokenCallback) *openAI
 
 func (f *openAIThinkTagStreamFilter) Write(delta string) {
 	if f == nil || delta == "" {
+		return
+	}
+	// Ordinary answer tokens have neither bracket. Skip the scan; the cloud
+	// turn already runs this filter more than once.
+	if !f.inside && f.pending.Len() == 0 && !strings.ContainsAny(delta, "<&") {
+		if f.onVisible != nil {
+			f.onVisible(delta)
+		}
 		return
 	}
 	f.pending.WriteString(delta)
@@ -553,25 +707,22 @@ func (f *openAIThinkTagStreamFilter) Flush() {
 }
 
 func (f *openAIThinkTagStreamFilter) drain(force bool) {
-	const openTag = "<think>"
-	const closeTag = "</think>"
 	for {
 		s := f.pending.String()
 		if s == "" {
 			return
 		}
-		lower := strings.ToLower(s)
 		if !f.inside {
-			if idx := strings.Index(lower, openTag); idx >= 0 {
+			if idx, n := thinkMarkerAt(s, thinkOpenMarkers); idx >= 0 {
 				if idx > 0 && f.onVisible != nil {
 					f.onVisible(s[:idx])
 				}
 				f.inside = true
 				f.pending.Reset()
-				f.pending.WriteString(s[idx+len(openTag):])
+				f.pending.WriteString(s[idx+n:])
 				continue
 			}
-			if suffixLen := partialThinkTagSuffixLen(lower, openTag); suffixLen > 0 && !force {
+			if suffixLen := partialThinkMarkerSuffixLen(s, thinkOpenMarkers); suffixLen > 0 && !force {
 				if len(s) > suffixLen && f.onVisible != nil {
 					f.onVisible(s[:len(s)-suffixLen])
 				}
@@ -586,29 +737,49 @@ func (f *openAIThinkTagStreamFilter) drain(force bool) {
 			return
 		}
 
-		if idx := strings.Index(lower, closeTag); idx >= 0 {
-			if idx > 0 && f.onReasoning != nil {
-				f.onReasoning(s[:idx])
+		if idx, n := thinkMarkerAt(s, thinkCloseMarkers); idx >= 0 {
+			if idx > 0 {
+				f.emitReasoning(s[:idx])
 			}
 			f.inside = false
+			if f.blockHadReasoning {
+				f.separateNext = true
+			}
+			f.blockHadReasoning = false
 			f.pending.Reset()
-			f.pending.WriteString(s[idx+len(closeTag):])
+			f.pending.WriteString(s[idx+n:])
 			continue
 		}
-		if suffixLen := partialThinkTagSuffixLen(lower, closeTag); suffixLen > 0 && !force {
-			if len(s) > suffixLen && f.onReasoning != nil {
-				f.onReasoning(s[:len(s)-suffixLen])
+		if suffixLen := partialThinkMarkerSuffixLen(s, thinkCloseMarkers); suffixLen > 0 && !force {
+			if len(s) > suffixLen {
+				f.emitReasoning(s[:len(s)-suffixLen])
 			}
 			f.pending.Reset()
 			f.pending.WriteString(s[len(s)-suffixLen:])
 			return
 		}
-		if f.onReasoning != nil {
-			f.onReasoning(s)
-		}
+		f.emitReasoning(s)
 		f.pending.Reset()
 		return
 	}
+}
+
+// emitReasoning forwards one reasoning chunk. The first chunk of a block that
+// follows another block gets a single leading newline, unless one side already
+// has that break. Same-block chunks do not.
+func (f *openAIThinkTagStreamFilter) emitReasoning(delta string) {
+	if f == nil || delta == "" || f.onReasoning == nil {
+		return
+	}
+	if f.separateNext {
+		f.separateNext = false
+		if !f.reasoningEndedNL && !strings.HasPrefix(delta, "\n") {
+			delta = "\n" + delta
+		}
+	}
+	f.blockHadReasoning = true
+	f.reasoningEndedNL = strings.HasSuffix(delta, "\n")
+	f.onReasoning(delta)
 }
 
 func partialThinkTagSuffixLen(s, tag string) int {
@@ -617,7 +788,7 @@ func partialThinkTagSuffixLen(s, tag string) int {
 		max = len(s)
 	}
 	for i := max; i > 0; i-- {
-		if strings.HasSuffix(s, tag[:i]) {
+		if matchInlineThinkASCIIFold(s[len(s)-i:], tag[:i]) {
 			return i
 		}
 	}
@@ -872,16 +1043,19 @@ func parseSSEStreamWithReasoningToolParserCompactNames(body io.Reader, onToken T
 	// payload that emitted one literal backslash after </think>. Limit this to
 	// an actual think-tag response so normal answers beginning with '\\' remain
 	// untouched.
-	if strings.Contains(strings.ToLower(rawStreamContent), "<think>") {
+	if rawContentHasLiteralThinkTag(rawStreamContent) {
 		visibleContent = strings.TrimPrefix(visibleContent, "\\")
 	}
 
+	channelReasoning := reasoningBuf.String()
+	taggedReasoning := mergeOpenAIReasoningText(taggedReasoningBuf.String(), trailingTaggedReasoning)
 	msg := Message{
 		Role:             "assistant",
 		Content:          StripAllExtra(visibleContent),
-		ReasoningContent: StripLeakedReasoningProtocol(mergeOpenAIReasoningText(reasoningBuf.String(), mergeOpenAIReasoningText(taggedReasoningBuf.String(), trailingTaggedReasoning))),
+		ReasoningContent: StripLeakedReasoningProtocol(mergeOpenAIReasoningText(channelReasoning, taggedReasoning)),
 		ThoughtSignature: thoughtSignature,
 	}
+	noteInlineThinkPark(&msg, channelReasoning, taggedReasoning)
 
 	// Assemble tool calls in index order.
 	if len(toolCalls) > 0 {

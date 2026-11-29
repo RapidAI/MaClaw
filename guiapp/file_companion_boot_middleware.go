@@ -6,11 +6,24 @@ import (
 )
 
 // fileCompanionBootMiddleware injects the companion boot flag into the shell
-// HTML. Other responses, and every response in the main process, pass through.
+// HTML served to the companion window. Main-window shell requests pass through.
 func fileCompanionBootMiddleware(app *App, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if app == nil || !app.isFileCompanionProcess() || !fileCompanionBootPath(r.URL.Path) {
+		if app == nil || !fileCompanionBootPath(r.URL.Path) {
 			next.ServeHTTP(w, r)
+			return
+		}
+		if r.URL.Query().Get("maclaw-window") == "main-pending" {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-store")
+			_, _ = w.Write([]byte(`<!doctype html><html><head><meta charset="utf-8"><title>MaClaw</title><style>html,body{margin:0;background:#f3f5f7}</style></head><body></body></html>`))
+			return
+		}
+		if r.Header.Get("x-wails-window-name") != "file-companion" {
+			next.ServeHTTP(w, r)
+			if r.Header.Get("x-wails-window-name") == "main" {
+				app.mainWindowHTMLReady.Store(true)
+			}
 			return
 		}
 		cap := &fileCompanionHTMLCapture{ResponseWriter: w, code: http.StatusOK}

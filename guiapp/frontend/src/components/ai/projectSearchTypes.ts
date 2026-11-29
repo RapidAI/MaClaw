@@ -1,5 +1,13 @@
 import type { ProjectSearchArtifact } from "./ProjectSceneDetailPanel";
 
+export interface TaskGitBinding {
+    connected: boolean;
+    service?: string;
+    origin?: string;
+    repo?: string;
+    ref?: string;
+}
+
 export interface ProjectSearchItem {
     id: string;
     name: string;
@@ -14,4 +22,5 @@ export interface ProjectSearchItem {
     has_output?: boolean;
     source_urls?: string[];
     recent_artifacts?: ProjectSearchArtifact[];
+    git?: TaskGitBinding;
 }

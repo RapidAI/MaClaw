@@ -754,7 +754,7 @@ func TestFileCompanionShareDiscussionHandlerUsesTheMainProcessHandler(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	if handler == nil || handler.memory == nil || app.imHandler != handler {
+	if handler == nil || handler.memory == nil || app.fileCompanionHandler() != handler {
 		t.Fatalf("discussion handler did not reuse the main handler: %#v", handler)
 	}
 	dir := filepath.Join(app.GetDataDir(), "file-companion", fileCompanionShareDiscussionDirName, "sessions")

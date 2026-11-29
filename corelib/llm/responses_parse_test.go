@@ -143,3 +143,34 @@ func TestParseNonStreamResponsesAPIBody_SeparatesMultipleReasoningItems(t *testi
 		t.Fatalf("reasoning_content = %q, want %q", got, want)
 	}
 }
+
+func TestParseNonStreamResponsesAPIBody_PeelsInlineThinkTags(t *testing.T) {
+	response, err := ParseNonStreamResponsesAPIBody([]byte(`{
+        "output":[{"type":"message","content":[{"type":"output_text","text":"<think>x</think>shown"}]}]
+    }`))
+	if err != nil {
+		t.Fatalf("ParseNonStreamResponsesAPIBody: %v", err)
+	}
+	if got, want := response.Choices[0].Message.Content, "shown"; got != want {
+		t.Fatalf("content = %q, want %q", got, want)
+	}
+	if got, want := response.Choices[0].Message.ReasoningContent, "x"; got != want {
+		t.Fatalf("reasoning_content = %q, want %q", got, want)
+	}
+
+	withSummary, err := ParseNonStreamResponsesAPIBody([]byte(`{
+        "output":[
+            {"type":"reasoning","summary":[{"type":"summary_text","text":"Check inputs."}]},
+            {"type":"message","content":[{"type":"output_text","text":"<think>x</think>shown"}]}
+        ]
+    }`))
+	if err != nil {
+		t.Fatalf("body with summary: %v", err)
+	}
+	if got, want := withSummary.Choices[0].Message.Content, "shown"; got != want {
+		t.Fatalf("content = %q, want %q", got, want)
+	}
+	if got, want := withSummary.Choices[0].Message.ReasoningContent, "Check inputs.\nx"; got != want {
+		t.Fatalf("reasoning_content = %q, want %q", got, want)
+	}
+}

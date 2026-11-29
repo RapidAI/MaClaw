@@ -1,5 +1,6 @@
 import type { MouseEvent } from "react";
 import { localizeText } from "../../i18n";
+import { IconMore } from "./WorkbenchIcons";
 
 type TaskMoreActionsProps = {
     lang: string;
@@ -24,7 +25,7 @@ export function TaskMoreActions({ lang, onSave, onClear, onCopyTitle, onPreview,
     };
     return (
         <details className="mc-task-more-menu">
-            <summary className="task-more-btn" data-testid="task-more-btn" aria-label={label(lang, "More task actions", "更多任务操作", "更多任務操作")} title={label(lang, "More task actions", "更多任务操作", "更多任務操作")}>•••</summary>
+            <summary className="task-more-btn" data-testid="task-more-btn" aria-label={label(lang, "More task actions", "更多任务操作", "更多任務操作")} title={label(lang, "More task actions", "更多任务操作", "更多任務操作")}><IconMore size={16} /></summary>
             <div className="mc-task-more-menu__popover" role="menu">
                 {onPreview ? (
                     <button type="button" role="menuitem" data-testid="task-more-preview-btn" onClick={(event) => { close(event); onPreview(); }}>{label(lang, "Preview", "预览", "預覽")}</button>

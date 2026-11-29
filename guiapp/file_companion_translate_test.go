@@ -200,8 +200,8 @@ func TestFileCompanionTranslateSelectionRejectsEmptyAndUngranted(t *testing.T) {
 	}
 
 	idle := &App{testHomeDir: t.TempDir()}
-	if _, err := idle.TranslateFileCompanionSelection(path, "Hello"); err == nil || !strings.Contains(err.Error(), "file companion is not running") {
-		t.Fatalf("idle: %v", err)
+	if _, err := idle.TranslateFileCompanionSelection(path, "Hello"); err == nil || !strings.Contains(err.Error(), "path is outside the open file") {
+		t.Fatalf("ungranted app: %v", err)
 	}
 }
 

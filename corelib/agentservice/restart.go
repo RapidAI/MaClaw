@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -400,6 +401,19 @@ func (s *Service) ResumeInterruptedRuns(ctx context.Context) int {
 }
 
 func (s *Service) resumeOne(ctx context.Context, p Principal, inst Instance, run Run) bool {
+	// A step whose prepared journal row survived the process may already have
+	// performed its side effect. Resuming from the next step would either
+	// repeat it or silently skip the verification that decides what happened,
+	// so this run is escalated for manual review instead of replayed blindly.
+	if db, ok := s.store.(*SQLiteStore); ok && db != nil {
+		if summary, err := db.DesktopStepRecoverySummary(run.ID); err == nil && len(summary.UnknownEffects) > 0 {
+			s.endInterrupted(p, run, "服务重启后发现上一个操作的结果不确定。为避免重复执行，我先停在这里；请确认后让我继续。")
+			if lease, leaseErr := db.LatestLeaseForRun(context.Background(), run.ID); leaseErr == nil {
+				_ = db.AppendCommitmentEvent(context.Background(), lease.CommitmentID, "unknown_side_effect_blocked", "maclawsrv", `{"run_id":`+quoteJSON(run.ID)+`,"unknown_count":`+fmt.Sprintf("%d", len(summary.UnknownEffects))+`}`)
+			}
+			return false
+		}
+	}
 	var cp restartCheckpoint
 	if run.Metadata != nil {
 		_ = json.Unmarshal([]byte(run.Metadata[metaRestartCheckpoint]), &cp)
@@ -476,6 +490,15 @@ func (s *Service) resumeOne(ctx context.Context, p Principal, inst Instance, run
 	}
 	if text := clipTaskRequest(restartPersonAsk(s, run)); text != "" {
 		meta["task_request"] = text
+	}
+	if db, ok := s.store.(*SQLiteStore); ok && db != nil {
+		if lease, err := db.LatestLeaseForRun(ctx, run.ID); err == nil {
+			if cp, err := db.LatestCommitmentCheckpoint(ctx, lease.CommitmentID); err == nil {
+				if brief := commitmentRestartBrief(cp); brief != "" {
+					meta["commitment_checkpoint_brief"] = brief
+				}
+			}
+		}
 	}
 	continuing := run
 	in := PostMessageInput{
@@ -700,6 +723,37 @@ func (s *Service) listInFlight(runID string) []RestartInFlight {
 	return out
 }
 
+func commitmentRestartBrief(cp CommitmentCheckpoint) string {
+	if strings.TrimSpace(cp.CommitmentID) == "" {
+		return ""
+	}
+	list := func(raw string) string {
+		var items []string
+		if json.Unmarshal([]byte(raw), &items) != nil || len(items) == 0 {
+			return "无"
+		}
+		if len(items) > 8 {
+			items = items[len(items)-8:]
+		}
+		return strings.Join(items, "；")
+	}
+	var b strings.Builder
+	b.WriteString("[任务恢复检查点]\n")
+	if strings.TrimSpace(cp.GoalSummary) != "" {
+		b.WriteString("目标：" + strings.TrimSpace(cp.GoalSummary) + "\n")
+	}
+	if strings.TrimSpace(cp.WhereWeAre) != "" {
+		b.WriteString("当前位置：" + strings.TrimSpace(cp.WhereWeAre) + "\n")
+	}
+	if strings.TrimSpace(cp.NextSafeAction) != "" {
+		b.WriteString("安全下一步：" + strings.TrimSpace(cp.NextSafeAction) + "\n")
+	}
+	b.WriteString("已完成且不得盲目重复的副作用：" + list(cp.MustNotRepeat) + "\n")
+	b.WriteString("结果不确定、必须先核实的副作用：" + list(cp.UnknownEffects) + "\n")
+	b.WriteString("先核实当前真实状态，再继续；不要从头重做。")
+	return b.String()
+}
+
 func (s *Service) sayRestart(p Principal, instanceID, sessionID, text string) {
 	msg := Message{
 		ID: NewID("msg"), SessionID: sessionID, TenantID: p.TenantID, UserID: p.UserID, InstanceID: instanceID,
@@ -730,6 +784,17 @@ func (s *Service) endInterrupted(p Principal, run Run, text string) {
 	run.Metadata["task_outcome_evidence"] = "interrupted by restart"
 	run.Metadata["send_to_user"] = text
 	_ = s.store.SaveRun(run)
+	// A restart resume can itself fail before another execution attempt is
+	// admitted. The original lease has usually been expired by startup
+	// reconciliation, so project the terminal outcome through the recovery
+	// path instead of pretending the commitment is still merely offline.
+	if db, ok := s.store.(*SQLiteStore); ok && db != nil {
+		if lease, err := db.LatestLeaseForRun(context.Background(), run.ID); err == nil {
+			if err := db.ProjectRecoveredRunOutcome(context.Background(), lease.CommitmentID, lease.ExecutionEpoch, string(run.Status), strings.TrimSpace(run.Metadata[TaskOutcomeKey]), run.Error); err == nil {
+				s.queueCommitmentRunNotification(db, lease, &run)
+			}
+		}
+	}
 }
 
 // shutdownGrace is how long a stop waits for a step boundary. The unit's

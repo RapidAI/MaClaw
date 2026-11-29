@@ -4283,6 +4283,24 @@ describe('DesktopBotWorkspace', () => {
         expect(setAppearance).not.toHaveBeenCalled();
     });
 
+    it('prefills the create dialog with a free name even when the numbering has a gap', async () => {
+        // Four bots, but "Bot 5" is taken: the old count-based default kept
+        // suggesting the same colliding name on every open of the dialog.
+        listBots.mockResolvedValue([
+            { id: 'bot_2', title: 'Bot 2', description: '', instance_id: 'inst_2' },
+            { id: 'bot_3', title: 'Bot 3', description: '', instance_id: 'inst_3' },
+            { id: 'bot_4', title: 'Bot 4', description: '', instance_id: 'inst_4' },
+            { id: 'bot_5', title: 'Bot 5', description: '', instance_id: 'inst_5' },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByTestId('desktop-bot-create'));
+        const dialog = await screen.findByTestId('bot-create-dialog');
+        expect(screen.getByDisplayValue('Bot 1')).toBeTruthy();
+        expect(screen.queryByTestId('bot-edit-name-taken')).toBeNull();
+        fireEvent.click(within(dialog).getByTestId('bot-edit-save'));
+        await waitFor(() => expect(createBot.mock.calls.at(-1)?.[0]).toBe('Bot 1'));
+    });
+
     it('sends a new bot look once more when the first copy fails, then stops', async () => {
         listBots.mockResolvedValue([]);
         let calls = 0;

@@ -11,7 +11,6 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/brand"
-	"github.com/RapidAI/CodeClaw/guiapp/wruntime"
 	"github.com/energye/systray"
 )
 
@@ -46,7 +45,7 @@ func startSystray(app *App) {
 				systray.SetTooltip(brand.Current().TrayTooltip)
 
 				var isVisible atomic.Bool
-				isVisible.Store(!app.IsAutoStart)
+				isVisible.Store(!app.IsAutoStart && !app.mainWindowHidden.Load())
 
 				// Log every menu open: when a "Quit does nothing" report arrives,
 				// this distinguishes "the click never reached this process"
@@ -61,12 +60,7 @@ func startSystray(app *App) {
 				systray.SetOnDClick(func(menu systray.IMenu) {
 					_ = menu
 					go func() {
-						if app.ctx == nil {
-							return
-						}
-						runtime.WindowShow(app.ctx)
-						runtime.WindowSetAlwaysOnTop(app.ctx, true)
-						runtime.WindowSetAlwaysOnTop(app.ctx, false)
+						app.revealMainWindow()
 						isVisible.Store(true)
 						UpdateTrayMenu(app.CurrentLanguage)
 					}()
@@ -170,9 +164,7 @@ func startSystray(app *App) {
 							app.WindowHide()
 							isVisible.Store(false)
 						} else {
-							runtime.WindowShow(app.ctx)
-							runtime.WindowSetAlwaysOnTop(app.ctx, true)
-							runtime.WindowSetAlwaysOnTop(app.ctx, false)
+							app.revealMainWindow()
 							isVisible.Store(true)
 						}
 						UpdateTrayMenu(app.CurrentLanguage)

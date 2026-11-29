@@ -7,10 +7,13 @@
  * duplicated at each call site.
  */
 
+import type { TaskGitBinding } from "./projectSearchTypes";
+
 export type TaskExecutionSnapshotLike = {
     project_path?: string;
     has_output?: boolean;
     tags?: string[];
+    git?: TaskGitBinding;
     active_workflow?: {
         project_path?: string;
         status?: string;

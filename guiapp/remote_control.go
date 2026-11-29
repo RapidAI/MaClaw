@@ -84,6 +84,10 @@ func (a *App) remoteControlLogin() (hub, viewer, machineID string, err error) {
 }
 
 func (a *App) remoteControlJSON(method, path string, payload any, dest any) error {
+	return a.remoteControlJSONTimeout(method, path, payload, dest, remoteControlDefaultTimeout)
+}
+
+func (a *App) remoteControlJSONTimeout(method, path string, payload any, dest any, timeout time.Duration) error {
 	hub, viewer, machineID, err := a.remoteControlLogin()
 	if err != nil {
 		return err
@@ -105,7 +109,7 @@ func (a *App) remoteControlJSON(method, path string, payload any, dest any) erro
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	client := fileCompanionDirectClient(25 * time.Second)
+	client := fileCompanionDirectClient(timeout)
 	resp, err := client.Do(req)
 	if err != nil {
 		return errors.New("暂时无法连接云端")
@@ -238,7 +242,11 @@ func (a *App) RemoteControlOp(grantID, op, body string) (string, error) {
 	var decoded struct {
 		Result json.RawMessage `json:"result"`
 	}
-	if err := a.remoteControlJSON(http.MethodPost, "/api/remote-control/grants/"+strings.TrimSpace(grantID)+"/op", payload, &decoded); err != nil {
+	timeout := remoteControlDefaultTimeout
+	if op == "cloud_pack_dir" {
+		timeout = remoteControlPackTimeout
+	}
+	if err := a.remoteControlJSONTimeout(http.MethodPost, "/api/remote-control/grants/"+strings.TrimSpace(grantID)+"/op", payload, &decoded, timeout); err != nil {
 		return "", err
 	}
 	if len(decoded.Result) == 0 {
@@ -720,8 +728,13 @@ func (a *App) listRemoteControlTasks() []ProjectSearchResult {
 	return tasks
 }
 
-// remoteControlBodyLimit is the largest Hub response this desktop will read.
-const remoteControlBodyLimit = 8 << 20
+const (
+	remoteControlBodyLimit = 8 << 20
+
+	remoteControlDefaultTimeout = 25 * time.Second
+	// Workspace packing can legitimately outlive a normal remote-control call.
+	remoteControlPackTimeout = 12 * time.Minute
+)
 
 // remoteControlFetchFileMaxBytes caps one attachment returned to the
 // controller. The bytes cross the Hub as base64 inside a JSON result and the

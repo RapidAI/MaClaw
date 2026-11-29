@@ -503,6 +503,27 @@ func (s *Service) PostMessage(ctx context.Context, tenantID, userID, botID, cont
 	return s.PostMessagePhase(ctx, tenantID, userID, botID, content, "", "")
 }
 
+type desktopCommitmentIDKey struct{}
+
+func withDesktopCommitmentID(ctx context.Context, commitmentID string) context.Context {
+	commitmentID = strings.TrimSpace(commitmentID)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if commitmentID == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, desktopCommitmentIDKey{}, commitmentID)
+}
+
+func desktopCommitmentIDFrom(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(desktopCommitmentIDKey{}).(string)
+	return strings.TrimSpace(v)
+}
+
 // BotAdmission is one desktop command MaClawSrv has accepted.
 // Settled means the reply is already in Reply. Otherwise RunID keeps
 // running after this call returns, and DesktopRunResult reports it later.
@@ -512,6 +533,7 @@ type BotAdmission struct {
 	Accepted        bool
 	Settled         bool
 	RunID           string
+	CommitmentID    string
 	Reply           Reply
 	ClientMessageID string
 	// Session is the srv conversation this post was admitted into (the bot
@@ -778,6 +800,7 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 		defer s.drainDesktopQueue(tenantID, userID, botID)
 	}
 	var intakeAck, intakeKind, intakePhase string
+	intakeCommitmentID := desktopCommitmentIDFrom(ctx)
 	button := strings.TrimSpace(phase) == "execute"
 	if !desktopReplay(ctx) {
 		next, steered, handled, steerErr := s.steerDesktopMessage(ctx, desktopSteerRequest{
@@ -799,7 +822,11 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 		content = next
 		intakeAck, intakeKind = steered.Ack, steered.Kind
 		intakePhase = steered.Phase
+		if strings.TrimSpace(steered.CommitmentID) != "" {
+			intakeCommitmentID = strings.TrimSpace(steered.CommitmentID)
+		}
 	}
+	ctx = withDesktopCommitmentID(ctx, intakeCommitmentID)
 	if !button {
 		if intakePhase == "plan" {
 			phase = "plan"
@@ -838,6 +865,7 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 				Phase:           phase,
 				ContinueSession: continueSession,
 				Kind:            "new",
+				CommitmentID:    intakeCommitmentID,
 				Instruction:     content,
 				Ack:             desktopMemoryLine,
 				WaitKind:        desktopQueueWaitMemory,
@@ -869,6 +897,7 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 				Phase:           phase,
 				ContinueSession: continueSession,
 				Kind:            "new",
+				CommitmentID:    intakeCommitmentID,
 				Instruction:     content,
 				Ack:             queuedAck,
 				Secrets:         desktopSecretBag(ctx),
@@ -982,6 +1011,9 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 	traceBot(botID, "capabilities", capErr, "dur_ms", traceMS(time.Since(step)))
 	path := instancePath + "/messages"
 	messageMeta := map[string]string{"bot_id": rec.Bots[index].ID}
+	if intakeCommitmentID != "" {
+		messageMeta["commitment_id"] = intakeCommitmentID
+	}
 	// The client's phase is ignored except an explicit execute, which is the
 	// arrange/run button. Otherwise the intake phase is posted, and a missing
 	// intake answer is execute. There is no keyword list.

@@ -15,6 +15,42 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/llm"
 )
 
+func TestResponsesAPIStreamParksEscapedThink(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = fmt.Fprint(w, "event: response.output_text.delta\n")
+		_, _ = fmt.Fprint(w, `data: {"delta":"&lt;think&gt;The user wants a C++ game.&lt;/think&gt;已完成。"}`+"\n")
+		_, _ = fmt.Fprint(w, "event: response.completed\n")
+		_, _ = fmt.Fprint(w, `data: {"response":{"status":"completed"}}`+"\n")
+	}))
+	defer srv.Close()
+
+	var streamed strings.Builder
+	resp, err := (&IMMessageHandler{}).doResponsesAPILLMRequestStream(
+		context.Background(),
+		corelib.MaclawLLMConfig{URL: srv.URL, Key: "test-key", Model: "test-model", Protocol: "openai", WireAPI: "responses"},
+		[]interface{}{map[string]interface{}{"role": "user", "content": "hi"}},
+		nil,
+		srv.Client(),
+		func(delta string) { streamed.WriteString(delta) },
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("doResponsesAPILLMRequestStream: %v", err)
+	}
+	if resp == nil || len(resp.Choices) != 1 || resp.Choices[0].Message.Content != "已完成。" {
+		t.Fatalf("response = %#v", resp)
+	}
+	if !strings.Contains(resp.Choices[0].Message.ReasoningContent, "The user wants a C++ game.") {
+		t.Fatalf("reasoning = %q", resp.Choices[0].Message.ReasoningContent)
+	}
+	got := streamed.String()
+	if strings.Contains(got, "&lt;think&gt;") || strings.Contains(got, "The user wants") && !strings.Contains(got, "\x01The user wants") {
+		t.Fatalf("stream published the scratchpad as the answer: %q", got)
+	}
+}
+
 func TestResponsesAPIStreamConvertsPlainToolCallAndSuppressesTokens(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/responses" {

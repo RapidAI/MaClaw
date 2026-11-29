@@ -81,27 +81,28 @@ func (s *Store) upsertEntryByID(entry Entry, mergeExistingTags func(existing, de
 // UpsertByTagsOptions controls upsert matching for generated memory records
 // that are identified by a stable prefix of tags rather than by a fixed ID.
 type UpsertByTagsOptions struct {
-	Content            string
-	Category           Category
-	Tags               []string
-	IdentityTagCount   int
-	Title              string
-	SourceType         string
-	SourceURL          string
-	Scope              Scope
-	OwnerID            string
-	Level              TemporalLevel
-	Interval           *TimeInterval
-	EvidenceIDs        []string
-	RelatedIDs         []string
-	RelatedEdges       []RelatedEdge
-	DerivedKind        string
-	Boundary           *MemoryBoundary
-	DefaultDerivedKind string
-	DefaultBoundary    *MemoryBoundary
-	CreatedAt          time.Time
-	UpdatedAt          time.Time
-	MergeExistingTags  func(existing, desired []string) []string
+	Content             string
+	Category            Category
+	Tags                []string
+	IdentityTagCount    int
+	Title               string
+	SourceType          string
+	SourceURL           string
+	Scope               Scope
+	OwnerID             string
+	Level               TemporalLevel
+	Interval            *TimeInterval
+	EvidenceIDs         []string
+	RelatedIDs          []string
+	RelatedEdges        []RelatedEdge
+	DerivedKind         string
+	Boundary            *MemoryBoundary
+	DefaultDerivedKind  string
+	DefaultBoundary     *MemoryBoundary
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
+	MergeExistingTags   func(existing, desired []string) []string
+	DisableContentDedup bool
 }
 
 // UpsertEntryByTags creates or updates a generated memory entry matched by the
@@ -194,22 +195,24 @@ func (s *Store) UpsertEntryByTags(opts UpsertByTagsOptions) (UpsertResult, error
 		CreatedAt:    opts.CreatedAt,
 		UpdatedAt:    opts.UpdatedAt,
 	}
-	if duplicate := s.findUpsertDuplicateByContent(entry); duplicate != nil {
-		entry = upsertDesiredForDuplicate(*duplicate, entry, opts.MergeExistingTags)
-		if opts.DerivedKind == "" && strings.TrimSpace(duplicate.DerivedKind) != "" {
-			entry.DerivedKind = ""
+	if !opts.DisableContentDedup {
+		if duplicate := s.findUpsertDuplicateByContent(entry); duplicate != nil {
+			entry = upsertDesiredForDuplicate(*duplicate, entry, opts.MergeExistingTags)
+			if opts.DerivedKind == "" && strings.TrimSpace(duplicate.DerivedKind) != "" {
+				entry.DerivedKind = ""
+			}
+			if opts.Boundary == nil && duplicate.Boundary != nil {
+				entry.Boundary = nil
+			}
+			if upsertEntryEquivalent(*duplicate, entry) {
+				s.TouchAccess([]string{duplicate.ID})
+				return UpsertResult{Touched: true, EntryID: duplicate.ID}, nil
+			}
+			if err := s.updateEntryFromUpsert(duplicate.ID, entry); err != nil {
+				return UpsertResult{}, err
+			}
+			return UpsertResult{Updated: true, EntryID: duplicate.ID}, nil
 		}
-		if opts.Boundary == nil && duplicate.Boundary != nil {
-			entry.Boundary = nil
-		}
-		if upsertEntryEquivalent(*duplicate, entry) {
-			s.TouchAccess([]string{duplicate.ID})
-			return UpsertResult{Touched: true, EntryID: duplicate.ID}, nil
-		}
-		if err := s.updateEntryFromUpsert(duplicate.ID, entry); err != nil {
-			return UpsertResult{}, err
-		}
-		return UpsertResult{Updated: true, EntryID: duplicate.ID}, nil
 	}
 	if err := s.insertEntryFromUpsert(entry); err != nil {
 		return UpsertResult{}, err

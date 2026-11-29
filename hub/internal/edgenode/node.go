@@ -74,6 +74,9 @@ type Node struct {
 	// DirectBase is the intranet address a GUI on that network can probe.
 	// It is not a public name and is never used as the CDP origin.
 	DirectBase string `json:"direct_base,omitempty"`
+	// DirectBaseAdmin means a Hub admin owns DirectBase. A desktopd reconnect
+	// may report its local address, but it must not replace the admin value.
+	DirectBaseAdmin bool `json:"direct_base_admin,omitempty"`
 	// OwnerUserID is set on a node one user registered from the GUI for
 	// their own desktop. Such a node serves only that user.
 	OwnerUserID string `json:"owner_user_id,omitempty"`
@@ -400,15 +403,19 @@ func (r *Registry) Enroll(ctx context.Context, code, desktopdKey, srvAdmin, vers
 		node.IssuedBy = previous.IssuedBy
 		node.CreatedAt = previous.CreatedAt
 		node.DirectBase = previous.DirectBase
+		node.DirectBaseAdmin = previous.DirectBaseAdmin
 	} else if err := r.admitNewNode(ctx, node.TenantID); err != nil {
 		r.restoreCode(item)
 		return EnrollResult{}, err
 	}
-	if err := r.commit(ctx, node); err != nil {
+	commit := r.commit
+	if item.Rotate {
+		commit = r.commitRotation
+	}
+	if err := commit(ctx, node); err != nil {
 		r.restoreCode(item)
 		return EnrollResult{}, err
 	}
-	r.remember(node)
 	return EnrollResult{NodeID: node.ID, NodeSecret: secret, HubToken: token, TenantID: node.TenantID, Rotated: item.Rotate, Previous: previous}, nil
 }
 
@@ -418,11 +425,7 @@ func (r *Registry) Restore(ctx context.Context, node Node) error {
 	if strings.TrimSpace(node.ID) == "" {
 		return ErrNotFound
 	}
-	if err := r.commit(ctx, node); err != nil {
-		return err
-	}
-	r.remember(node)
-	return nil
+	return r.commit(ctx, node)
 }
 
 // ParseDirectBase checks an intranet address a GUI can probe. Empty is
@@ -444,9 +447,17 @@ func ParseDirectBase(raw string) (string, error) {
 	return parsed.String(), nil
 }
 
-// SetDirectBase records the intranet address a GUI can probe for this node.
-// An empty base clears it.
+// SetDirectBase records an intranet address unconditionally. Enrollment and
+// reconnect reports use SetDirectBaseReport so an admin decision is honored
+// atomically even when the report races the admin save.
 func (r *Registry) SetDirectBase(ctx context.Context, nodeID, base string) error {
+	return r.setDirectBase(ctx, nodeID, base, false)
+}
+
+// SetDirectBaseReport records a node-reported address only while Hub admin
+// has not taken ownership of the field. A report that loses the race is a
+// successful no-op: desktopd does not need to retry or upgrade.
+func (r *Registry) SetDirectBaseReport(ctx context.Context, nodeID, base string) error {
 	parsed, err := ParseDirectBase(base)
 	if err != nil {
 		return err
@@ -456,6 +467,27 @@ func (r *Registry) SetDirectBase(ctx context.Context, nodeID, base string) error
 		return err
 	}
 	node.DirectBase = parsed
+	node.DirectBaseAdmin = false
+	return r.commitReportDirectBase(ctx, node)
+}
+
+// SetDirectBaseAdmin records the Hub administrator's direct-address decision.
+// The admin flag is kept even when the decision is an empty address.
+func (r *Registry) SetDirectBaseAdmin(ctx context.Context, nodeID, base string) error {
+	return r.setDirectBase(ctx, nodeID, base, true)
+}
+
+func (r *Registry) setDirectBase(ctx context.Context, nodeID, base string, admin bool) error {
+	parsed, err := ParseDirectBase(base)
+	if err != nil {
+		return err
+	}
+	node, err := r.find(ctx, nodeID)
+	if err != nil {
+		return err
+	}
+	node.DirectBase = parsed
+	node.DirectBaseAdmin = admin
 	return r.commit(ctx, node)
 }
 
@@ -491,13 +523,48 @@ func (r *Registry) UpdateNode(ctx context.Context, nodeID, name string, owner *s
 // commit writes the tenant file and the global index together. The caller
 // restores the enrollment code when this returns an error.
 func (r *Registry) commit(ctx context.Context, node Node) error {
+	return r.commitDirectBase(ctx, node, false, false)
+}
+
+// commitRotation re-reads the current admin-owned fields under the write
+// lock. Rotation replaces secrets, not ownership or network configuration;
+// the node record loaded at the start of enrollment may already be stale by
+// commit time.
+func (r *Registry) commitRotation(ctx context.Context, node Node) error {
+	return r.commitDirectBase(ctx, node, false, true)
+}
+
+// commitReportDirectBase is a direct-base report racing an admin edit. The
+// admin flag is checked while the registry write lock is held; checking it
+// before Authenticate or before the handler validates the body is not enough.
+func (r *Registry) commitReportDirectBase(ctx context.Context, node Node) error {
+	return r.commitDirectBase(ctx, node, true, false)
+}
+
+func (r *Registry) commitDirectBase(ctx context.Context, node Node, report, rotation bool) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.epoch++
 	f, err := r.load(ctx, node.TenantID)
 	if err != nil {
 		return err
 	}
+	for _, existing := range f.Nodes {
+		if existing.ID != node.ID {
+			continue
+		}
+		if report && existing.DirectBaseAdmin {
+			return nil
+		}
+		if rotation {
+			node.Name = existing.Name
+			node.OwnerUserID = existing.OwnerUserID
+			node.IssuedBy = existing.IssuedBy
+			node.CreatedAt = existing.CreatedAt
+			node.DirectBase = existing.DirectBase
+			node.DirectBaseAdmin = existing.DirectBaseAdmin
+		}
+	}
+	r.epoch++
 	nodes, prev, replaced := putNode(f.Nodes, node)
 	f.Nodes = nodes
 	if err := r.save(ctx, node.TenantID, f); err != nil {
@@ -1288,6 +1355,12 @@ func (r *Registry) remember(node Node) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if _, exists := r.byID[node.ID]; exists {
+		// A live tunnel authenticates a snapshot taken before the yamux session
+		// was established. Registry commits are newer than that snapshot; never
+		// let attach put the old mutable fields or an old rotated secret back.
+		return
+	}
 	r.rememberLocked(node)
 }
 

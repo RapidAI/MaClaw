@@ -14,6 +14,7 @@ import { bindRemoteAssistantActions, publishRemoteAssistantSession } from '../..
 import { EVENT_OPEN_NEW_TASK_WIZARD, EVENT_OPEN_TASK_LAUNCH, EVENT_PROJECT_TASK_ACTIVATE } from '../../../constants/events';
 import { __resetCloudWorkspaceLeaseEnsureForTests } from '../codingTaskMode';
 import { ExportTaskResultFile, GetCodingWorkbenchDirectory, PreviewTaskResultFile } from '../../../../wailsjs/go/main/App';
+import { BrowserOpenURL } from '../../../../wailsjs/runtime';
 import { PREVIEW_TASK_RESULT_EVENT } from '../taskResultPreview';
 import { projectSessionKey } from '../aiAssistantPanelSessionUtils';
 import { expertTaskPreviewKey } from '../assistantPreviewState';
@@ -286,6 +287,10 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     GetCodingWorkbenchPermission: vi.fn().mockResolvedValue("workspace"),
     SetCodingWorkbenchPermission: vi.fn().mockResolvedValue(undefined),
     GetCodingWorkbenchStatus: getCodingWorkbenchStatusMock,
+    GetRepoWiki: vi.fn().mockResolvedValue({ enabled: false, generating: false, ready: false, pages: [] }),
+    RefreshRepoWiki: vi.fn().mockResolvedValue({ enabled: false, generating: false, ready: false, pages: [] }),
+    SetRepoWikiEnabled: vi.fn().mockResolvedValue({ enabled: false, generating: false, ready: false, pages: [] }),
+    GetRepoWikiPage: vi.fn().mockResolvedValue({ path: '.repowiki/index.md', title: '项目介绍', content: '# Wiki\n' }),
     GetCodingWorkbenchCheckpointSidecarStats: vi.fn().mockResolvedValue({ total_bytes: 0, max_bytes: 0, usage_ratio: 0, dir_count: 0, user_bytes: 0 }),
     GetCodingWorkbenchConflictDiffs: vi.fn().mockResolvedValue([]),
     GetCodingWorkbenchConflictFilePreview: vi.fn().mockResolvedValue(null),
@@ -4414,6 +4419,130 @@ describe('AIAssistantPanel property tests', () => {
         fireEvent.click(readyChip);
         await waitFor(() => expect(getByTestId('coding-control-popover')).toBeTruthy());
         expect(getByTestId('coding-session-plan')).toBeTruthy();
+    });
+
+    it('shows a bound repository link on a local coding task', async () => {
+        vi.mocked(BrowserOpenURL).mockClear();
+        const projectPath = 'D:/tasks/coding-with-repo';
+        const { getByTestId } = renderPanel({
+            pendingProjectTabOpen: {
+                projectPath,
+                taskTitle: 'Coding with repository',
+                autoSend: false,
+                prepareMode: 'new-agent',
+                agentMode: 'coding_dev',
+            },
+            onPendingProjectTabOpenHandled: vi.fn(),
+            tasks: [{
+                id: projectPath,
+                name: 'Coding with repository',
+                project_path: projectPath,
+                git: { connected: true, service: 'github', origin: 'https://github.com', repo: 'acme/app' },
+            }],
+            state: { messages: [], sending: false, streaming: false, ready: true },
+        });
+
+        const repo = await waitFor(() => getByTestId('task-execution-cloud-git'));
+        expect(repo.textContent).toContain('acme/app');
+        expect(repo.getAttribute('title')).toBe('https://github.com/acme/app');
+        fireEvent.click(repo);
+        expect(BrowserOpenURL).toHaveBeenCalledWith('https://github.com/acme/app');
+    });
+
+    it('opens the self-hosted GitLab page for a bound SSH remote coding task', async () => {
+        vi.mocked(BrowserOpenURL).mockClear();
+        const projectPath = 'D:/tasks/remote-with-repo';
+        const { getByTestId } = renderPanel({
+            pendingProjectTabOpen: {
+                projectPath,
+                taskTitle: 'Remote coding with repository',
+                autoSend: false,
+                prepareMode: 'new-agent',
+                agentMode: 'remote_coding_dev',
+                remoteHost: 'ssh.example.test',
+            },
+            onPendingProjectTabOpenHandled: vi.fn(),
+            tasks: [{
+                id: projectPath,
+                name: 'Remote coding with repository',
+                project_path: projectPath,
+                git: { connected: true, service: 'gitlab', origin: 'https://git.example.corp', repo: 'group/sub/app' },
+            }],
+            state: { messages: [], sending: false, streaming: false, ready: true },
+        });
+
+        const repo = await waitFor(() => getByTestId('task-execution-cloud-git'));
+        expect(repo.getAttribute('title')).toBe('https://git.example.corp/group/sub/app');
+        fireEvent.click(repo);
+        expect(BrowserOpenURL).toHaveBeenCalledWith('https://git.example.corp/group/sub/app');
+    });
+
+    it('does not offer task repository binding inside a cloud workspace', async () => {
+        getTabWorkingDirMock.mockResolvedValue({
+            path: 'C:/Users/me/.maclaw/data/cloud-workspaces/tenant/cws_repo_excluded',
+            is_default: false,
+        });
+        const projectPath = 'D:/tasks/cloud-workspace-repo-excluded';
+        const { queryByTestId, findByTestId } = renderPanel({
+            pendingProjectTabOpen: {
+                projectPath,
+                taskTitle: 'Cloud workspace coding',
+                autoSend: false,
+                prepareMode: 'new-agent',
+                agentMode: 'coding_dev',
+                cloudWorkspaceId: 'cws_repo_excluded',
+            },
+            onPendingProjectTabOpenHandled: vi.fn(),
+            tasks: [{ id: projectPath, name: 'Cloud workspace coding', project_path: projectPath }],
+            state: { messages: [], sending: false, streaming: false, ready: true },
+        });
+
+        await findByTestId('code-preview-workspace', {}, { timeout: 8000 });
+        expect(queryByTestId('task-execution-git-connect')).toBeNull();
+        expect(queryByTestId('task-execution-git-manage')).toBeNull();
+    });
+
+    it('does not offer task repository binding without a durable task row', async () => {
+        const projectPath = 'D:/tasks/acp-without-task-row';
+        const { queryByTestId, findByTestId } = renderPanel({
+            pendingProjectTabOpen: {
+                projectPath,
+                taskTitle: 'VS Code / ACP',
+                autoSend: false,
+                prepareMode: 'restore-context',
+                agentMode: 'coding_dev',
+            },
+            onPendingProjectTabOpenHandled: vi.fn(),
+            tasks: [],
+            state: { messages: [], sending: false, streaming: false, ready: true },
+        });
+
+        await findByTestId('task-execution-kind', {}, { timeout: 8000 });
+        expect(queryByTestId('task-execution-git-connect')).toBeNull();
+        expect(queryByTestId('task-execution-git-manage')).toBeNull();
+        expect(queryByTestId('task-execution-cloud-git')).toBeNull();
+    });
+
+    it('opens repository connection from an unbound remote coding task', async () => {
+        const projectPath = 'D:/tasks/remote-without-repo';
+        const { getByTestId, queryByTestId } = renderPanel({
+            pendingProjectTabOpen: {
+                projectPath,
+                taskTitle: 'Remote coding',
+                autoSend: false,
+                prepareMode: 'new-agent',
+                agentMode: 'remote_coding_dev',
+                remoteHost: 'ssh.example.test',
+            },
+            onPendingProjectTabOpenHandled: vi.fn(),
+            tasks: [{ id: projectPath, name: 'Remote coding', project_path: projectPath }],
+            state: { messages: [], sending: false, streaming: false, ready: true },
+        });
+
+        const connect = await waitFor(() => getByTestId('task-execution-git-connect'));
+        expect(queryByTestId('task-execution-cloud-git')).toBeNull();
+        fireEvent.click(connect);
+        expect(getByTestId('cloud-git-connect')).toBeTruthy();
     });
 
     it('puts live sheen on the current coding thought, then on tool/edit status', async () => {
@@ -10627,7 +10756,8 @@ describe('AIAssistantPanel property tests', () => {
             fireEvent.click(getByTestId('task-more-record-skill-btn'));
             await waitFor(() => expect(start).toHaveBeenCalled());
             const pause = await waitFor(() => getByTestId('skill-recording-pause-btn'));
-            expect(pause.textContent).toContain('暂停');
+            // Icon-only control: 暂停 lives in the accessible name now.
+            expect(pause.getAttribute('aria-label')).toBe('暂停 Skill 录制');
             const switcher = getByTestId('task-tab-switcher-btn').closest('details');
             expect(switcher?.previousElementSibling).toBe(pause);
             expect(queryByTestId('task-more-record-skill-btn')).toBeNull();
@@ -11816,7 +11946,10 @@ describe('cloud task view in the main panel (local-task parity)', () => {
         expect(screen.getByTestId('task-execution-task-kind').getAttribute('data-task-kind')).toBe('coding');
         expect(screen.getByRole('button', { name: '暂停任务' })).toBeTruthy();
         const filesBtn = screen.getByTestId('cloud-agent-files-btn');
-        expect(filesBtn.textContent).toBe('文件');
+        // Icon-only button: the label rides the accessible name, not visible text.
+        expect(filesBtn.getAttribute('aria-label')).toBe('文件');
+        const wikiBtn = screen.getByTestId('repo-wiki-btn');
+        expect(wikiBtn.compareDocumentPosition(filesBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
         expect(filesBtn.compareDocumentPosition(screen.getByRole('button', { name: '暂停任务' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
         expect(screen.getByTestId('task-tab-switcher-btn')).toBeTruthy();
         expect(screen.getByTestId('task-bug-report-btn')).toBeTruthy();
@@ -11829,7 +11962,8 @@ describe('cloud task view in the main panel (local-task parity)', () => {
         renderPanel({ lang: 'zh-Hans', state: { messages: [], sending: false, streaming: false, ready: true } });
         openCloudView(async () => true, { cloudKind: 'session' });
         expect(screen.getByTestId('task-execution-task-kind').textContent).toBe('会话');
-        expect(screen.getByTestId('cloud-agent-files-btn').textContent).toBe('文件');
+        expect(screen.getByTestId('cloud-agent-files-btn').getAttribute('aria-label')).toBe('文件');
+        expect(screen.queryByTestId('repo-wiki-btn')).toBeNull();
         expect(screen.queryByTestId('remote-task-chat-close')).toBeNull();
 
         act(() => {

@@ -1930,6 +1930,81 @@ describe('cloud history timelines', () => {
         expect(messages[1].codingTimeline?.some(item => item.kind === 'progress')).toBe(true);
     });
 
+    it('keeps a watched trail when it already covers the booked tools', () => {
+        const progress = `Coding Agent Event: ${JSON.stringify({
+            version: 1, agent: 'coding', event: 'tool_finished', detail: 'bash', command: 'ls', outcome: 'success',
+        })}`;
+        const watched = [
+            { id: 't1', sequence: 1, kind: 'thinking' as const, content: '先看目录。', timestamp: 1 },
+            { id: 'p1', sequence: 2, kind: 'progress' as const, content: progress, timestamp: 2 },
+            { id: 't2', sequence: 3, kind: 'thinking' as const, content: '再编译。', timestamp: 3 },
+        ];
+        const messages = historyMessages(
+            ['user\n做游戏', 'assistant\n完成。'],
+            [[], []],
+            [[], [
+                { kind: 'progress', text: progress, seq: 1 },
+                { kind: 'thinking', text: '先看目录。\n再编译。', seq: 2 },
+            ]],
+            ['r1', 'r1'],
+            { r1: watched },
+            '',
+            new Set(),
+        );
+        expect(messages[1].codingTimeline).toBe(watched);
+    });
+
+    it('keeps the booked thought when the watched trail only has the tools', () => {
+        const progress = `Coding Agent Event: ${JSON.stringify({
+            version: 1, agent: 'coding', event: 'tool_finished', detail: 'bash', command: 'ls', outcome: 'success',
+        })}`;
+        const toolsOnly = [
+            { id: 'p1', sequence: 1, kind: 'progress' as const, content: progress, timestamp: 1 },
+        ];
+        const messages = historyMessages(
+            ['user\n做游戏', 'assistant\n完成。'],
+            [[], []],
+            [[], [
+                { kind: 'progress', text: progress, seq: 1 },
+                { kind: 'thinking', text: '先看目录。', seq: 2 },
+            ]],
+            ['r1', 'r1'],
+            { r1: toolsOnly },
+            '',
+            new Set(),
+        );
+        expect(messages[1].codingTimeline?.map(item => item.kind)).toEqual(['thinking', 'progress']);
+        expect(messages[1].codingTimeline?.[0].content).toBe('先看目录。');
+    });
+
+    it('uses the book when a mid-turn join watched fewer tools', () => {
+        const first = `Coding Agent Event: ${JSON.stringify({
+            version: 1, agent: 'coding', event: 'tool_finished', detail: 'bash', command: 'ls', outcome: 'success',
+        })}`;
+        const second = `Coding Agent Event: ${JSON.stringify({
+            version: 1, agent: 'coding', event: 'tool_finished', detail: 'bash', command: 'g++', outcome: 'success',
+        })}`;
+        const partial = [
+            { id: 't2', sequence: 3, kind: 'thinking' as const, content: '再编译。', timestamp: 3 },
+            { id: 'p2', sequence: 4, kind: 'progress' as const, content: second, timestamp: 4 },
+        ];
+        const messages = historyMessages(
+            ['user\n做游戏', 'assistant\n完成。'],
+            [[], []],
+            [[], [
+                { kind: 'progress', text: first, seq: 1 },
+                { kind: 'progress', text: second, seq: 2 },
+                { kind: 'thinking', text: '先看目录。\n再编译。', seq: 3 },
+            ]],
+            ['r1', 'r1'],
+            { r1: partial },
+            '',
+            new Set(),
+        );
+        expect(messages[1].codingTimeline?.map(item => item.kind)).toEqual(['thinking', 'progress', 'progress']);
+        expect(messages[1].codingTimeline?.[0].content).toBe('先看目录。\n再编译。');
+    });
+
     it('still hides a blank assistant row that has no event text', () => {
         const messages = historyMessages(
             ['user\n改蛇', 'assistant\n'],

@@ -253,7 +253,7 @@ describe("TaskExecutionHeading", () => {
                 lang="zh-CN"
                 status={status}
                 remoteWorkspaceLabel="官方云端服务"
-                cloudGitRepo="rapidai-research-group/rapidai-research-project"
+                gitRepo="rapidai-research-group/rapidai-research-project"
                 title="开发贪吃蛇"
             />,
         );
@@ -271,7 +271,7 @@ describe("TaskExecutionHeading", () => {
                 lang="zh-CN"
                 status={status}
                 remoteWorkspaceLabel="官方云端服务"
-                cloudGitRepo=""
+                gitRepo=""
                 title="开发贪吃蛇"
             />,
         );
@@ -288,9 +288,9 @@ describe("TaskExecutionHeading", () => {
                 lang="zh-CN"
                 status={status}
                 remoteWorkspaceLabel="官方云端服务"
-                cloudGitRepo="znsoft2/test-snake"
-                cloudGitService="gitlab"
-                cloudGitOrigin="https://gitlab.com"
+                gitRepo="znsoft2/test-snake"
+                gitService="gitlab"
+                gitOrigin="https://gitlab.com"
                 title="开发c++版贪吃蛇游戏"
             />,
         );
@@ -310,9 +310,9 @@ describe("TaskExecutionHeading", () => {
                 lang="zh-CN"
                 status={status}
                 remoteWorkspaceLabel="官方云端服务"
-                cloudGitRepo="znsoft2/test-snake"
-                cloudGitService="github"
-                cloudGitOrigin="https://git.example.corp"
+                gitRepo="znsoft2/test-snake"
+                gitService="github"
+                gitOrigin="https://git.example.corp"
                 title="开发c++版贪吃蛇游戏"
             />,
         );
@@ -327,12 +327,52 @@ describe("TaskExecutionHeading", () => {
                 lang="zh-CN"
                 status={status}
                 remoteWorkspaceLabel="官方云端服务"
-                cloudGitRepo="znsoft2/test-snake"
+                gitRepo="znsoft2/test-snake"
                 title="开发c++版贪吃蛇游戏"
             />,
         );
         expect(screen.getByTestId("task-execution-cloud-git").tagName).toBe("DIV");
         expect(browserOpenURL).toHaveBeenCalledTimes(2);
+    });
+
+    it("offers repository connect and manage actions without dragging the header", () => {
+        const onManageRepository = vi.fn();
+        const { rerender } = render(
+            <TaskExecutionHeading
+                activeTab={{ ...tab, type: "project" }}
+                lang="zh-CN"
+                status={{ tone: "running", label: "进行中" }}
+                workingDirPath="D:/work/app"
+                onManageRepository={onManageRepository}
+                title="本地编程"
+            />,
+        );
+        const connect = screen.getByTestId("task-execution-git-connect");
+        expect(connect.textContent).toContain("关联代码库");
+        const mouseDown = new MouseEvent("mousedown", { bubbles: true });
+        const doubleClick = new MouseEvent("dblclick", { bubbles: true });
+        fireEvent(connect, mouseDown);
+        fireEvent(connect, doubleClick);
+        expect(mouseDown.defaultPrevented).toBe(false);
+        fireEvent.click(connect);
+        expect(onManageRepository).toHaveBeenCalledTimes(1);
+
+        rerender(
+            <TaskExecutionHeading
+                activeTab={{ ...tab, type: "project" }}
+                lang="zh-CN"
+                status={{ tone: "running", label: "进行中" }}
+                workingDirPath="D:/work/app"
+                gitRepo="group/app"
+                gitService="github"
+                onManageRepository={onManageRepository}
+                title="本地编程"
+            />,
+        );
+        expect(screen.queryByTestId("task-execution-git-connect")).toBeNull();
+        expect(screen.getByTestId("task-execution-git-manage").textContent).toContain("管理");
+        fireEvent.click(screen.getByTestId("task-execution-git-manage"));
+        expect(onManageRepository).toHaveBeenCalledTimes(2);
     });
 
     it("derives the repository web URL from service and origin", () => {
@@ -343,7 +383,15 @@ describe("TaskExecutionHeading", () => {
         expect(cloudGitWebURL("", "http://intranet.example", "a/b")).toBe("");
         expect(cloudGitWebURL("", "not-a-url", "a/b")).toBe("");
         expect(cloudGitWebURL("", "", "a/b")).toBe("");
+        expect(cloudGitWebURL("bitbucket", "https://bitbucket.org", "a/b")).toBe("");
         expect(cloudGitWebURL("gitlab", "https://gitlab.com", "")).toBe("");
+        expect(cloudGitWebURL("gitlab", "https://gitlab.com", "group/my project")).toBe("https://gitlab.com/group/my%20project");
+        expect(cloudGitWebURL("gitlab", "https://user:pass@gitlab.com", "a/b")).toBe("");
+        expect(cloudGitWebURL("gitlab", "https://gitlab.com?token=x", "a/b")).toBe("");
+        expect(cloudGitWebURL("gitlab", "https://gitlab.com/#repo", "a/b")).toBe("");
+        expect(cloudGitWebURL("gitlab", "https://gitlab.com/subpath", "a/b")).toBe("");
+        expect(cloudGitWebURL("gitlab", "https://gitlab.com", "group/../app")).toBe("");
+        expect(cloudGitWebURL("gitlab", "https://gitlab.com", "group\\app")).toBe("");
     });
 
     it("marks a cloud agent as a coding or session task", () => {

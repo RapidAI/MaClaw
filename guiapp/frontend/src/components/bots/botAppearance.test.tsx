@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { BotEditDialog } from './BotEditDialog';
-import { BOT_COLORS, appearancesForUser, botNameTaken, captureBotLookRevisions, defaultAppearance, hubAppearance, hydrateBotLooks, looksToMigrate, markLookMigrated, mergeLooks, nextAppearance, resetBotLookCacheForTest, saveBotAppearance, setBotLookLoaderForTest, storeHubLooks } from './botAppearance';
+import { BOT_COLORS, appearancesForUser, botNameTaken, captureBotLookRevisions, defaultAppearance, hubAppearance, hydrateBotLooks, looksToMigrate, markLookMigrated, mergeLooks, nextAppearance, nextBotTitle, resetBotLookCacheForTest, saveBotAppearance, setBotLookLoaderForTest, storeHubLooks } from './botAppearance';
 
 const labels = { title: 'New', name: 'Name', description: 'Desc', save: 'Save', cancel: 'Cancel', close: 'Close', nameTaken: 'taken' };
 
@@ -41,6 +41,42 @@ describe('bot appearance', () => {
         expect(botNameTaken('writer bot', bots)).toBe(true);
         expect(botNameTaken('writer bot', bots, 'a')).toBe(false);
         expect(botNameTaken('other', bots)).toBe(false);
+    });
+
+    it('folds names the way Hub does, so the dialog never passes what the server rejects', () => {
+        // Hub normalizeBotName: numbered spellings all read as bot5, width
+        // and punctuation folded. Before this, the dialog accepted "Bot 5"
+        // while a "bot5" existed and the submit died on the server.
+        const five = [{ id: 'a', title: 'bot5' }];
+        expect(botNameTaken('Bot 5', five)).toBe(true);
+        expect(botNameTaken('5号bot', five)).toBe(true);
+        expect(botNameTaken('5号机器人', five)).toBe(true);
+        expect(botNameTaken('Ｂｏｔ　５', five)).toBe(true);
+        expect(botNameTaken('Bot#5', five)).toBe(true);
+        expect(botNameTaken('Bot 0５', five)).toBe(true);
+        expect(botNameTaken('值班·助手', [{ id: 'b', title: '值班助手' }])).toBe(true);
+        expect(botNameTaken('Bot 6', five)).toBe(false);
+        // The exact TestNormalizeBotName vectors — the client key must stay in
+        // lockstep with hub/internal/botmgmt/bot_names.go.
+        for (const [raw, key] of [
+            ['Bot 5', 'bot5'], ['bot5', 'bot5'], ['5号bot', 'bot5'], ['５号ｂｏｔ', 'bot5'],
+            ['机器人5', 'bot5'], ['BOT 05', 'bot5'], ['Ａｌｉｃｅ', 'alice'], [' 小 助手 ', '小助手'],
+        ] as const) {
+            expect(botNameTaken(raw, [{ id: 'z', title: key }])).toBe(true);
+        }
+    });
+
+    it('suggests the first free Bot N, not the bot count plus one', () => {
+        // The screenshot bug: four bots but the numbering reached 5, so the
+        // count-based guess kept suggesting the same taken "Bot 5".
+        const gap = [{ id: 'a', title: 'Bot 2' }, { id: 'b', title: 'Bot 3' }, { id: 'c', title: 'Bot 4' }, { id: 'd', title: 'Bot 5' }];
+        expect(nextBotTitle(gap)).toBe('Bot 1');
+        expect(nextBotTitle([{ id: 'a', title: 'Bot 1' }, ...gap])).toBe('Bot 6');
+        expect(nextBotTitle([])).toBe('Bot 1');
+        // Same normalization as the dialog's taken check — including Hub's
+        // numbered-spelling folding: "bot5" holds the name "Bot 5".
+        expect(nextBotTitle([{ id: 'a', title: 'bot  1' }])).toBe('Bot 2');
+        expect(nextBotTitle([{ id: 'a', title: 'Bot 1' }, { id: 'b', title: 'Bot 2' }, { id: 'c', title: 'Bot 3' }, { id: 'd', title: 'Bot 4' }, { id: 'e', title: 'bot5' }])).toBe('Bot 6');
     });
 
     it('dialog submits name, color and shape and blocks empty or taken names', () => {

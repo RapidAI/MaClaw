@@ -1291,7 +1291,7 @@ func (a *App) savePetDocumentToLibrary(path, title, body string) (string, error)
 	}
 	path = strings.TrimSpace(path)
 	if path != "" {
-		if _, err := a.ImportMobileDocumentFromPath(path); err != nil {
+		if _, err := a.ImportMobileDocumentFromPath(context.Background(), path); err != nil {
 			return "", err
 		}
 		return "已经放进移动文稿库了。", nil

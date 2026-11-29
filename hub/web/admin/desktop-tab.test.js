@@ -127,7 +127,7 @@ function createHarness(options) {
         this._queries[selector] = out;
         return out;
       },
-      focus: function () {}
+      focus: function () { document.activeElement = el; }
     };
     Object.defineProperty(el, 'innerHTML', {
       configurable: true,
@@ -161,6 +161,7 @@ function createHarness(options) {
       if (at >= 0) keyHandlers.splice(at, 1);
     }
   };
+  elements.body = document.body;
 
   let releaseView = null;
   const viewGate = opts.holdView
@@ -222,8 +223,9 @@ function createHarness(options) {
     (el.listeners[type] || []).forEach(function (fn) { fn(event || {}); });
   }
 
-  function pressKey(key) {
-    keyHandlers.slice().forEach(function (fn) { fn({ key: key }); });
+  function pressKey(key, extra) {
+    const event = Object.assign({ key: key }, extra || {});
+    keyHandlers.slice().forEach(function (fn) { fn(event); });
   }
 
   function frames() {
@@ -370,6 +372,27 @@ async function testIntranetNodeNamesTheRegistrant() {
   assertIncludes(html, '个人', 'an owned node carries the personal tag');
   const legacyRow = html.slice(html.indexOf('legacy'));
   assert(legacyRow.indexOf('注册账号') === -1, 'a node without a registrant shows no account line');
+}
+
+async function testNodeBackedServiceAndUserShowHostOnlineState() {
+  console.log('  Test: a node-backed service and check-desktop user show host-node state');
+  const harness = createHarness({
+    servers: [{ id: 's-node', name: 'rapidai', base_url: 'http://desktopd.n1.node.invalid', node_id: 'n1', node_online: false, token_set: true, image: 'maclaw-gui:1', memory: '3g', cpus: '1.5', shm_size: '1g' }],
+    viewUsers: [{ id: 'u_alice', label: 'alice@example.com', node_id: 'n1', node_online: false }]
+  });
+  harness.mount();
+  await harness.load();
+  assertIncludes(harness.elements.desktopServerList.innerHTML, 'desktopd \u79bb\u7ebf', 'the service row says its host node is offline');
+  assertIncludes(harness.elements.desktopUser.innerHTML, 'alice@example.com \u00b7 desktopd \u79bb\u7ebf', 'the check-desktop user says the host node is offline');
+
+  const online = createHarness({
+    servers: [{ id: 's-node', name: 'rapidai', base_url: 'http://desktopd.n1.node.invalid', node_id: 'n1', node_online: true, token_set: true, image: 'maclaw-gui:1', memory: '3g', cpus: '1.5', shm_size: '1g' }],
+    viewUsers: [{ id: 'u_alice', label: 'alice@example.com', node_id: 'n1', node_online: true }]
+  });
+  online.mount();
+  await online.load();
+  assertIncludes(online.elements.desktopServerList.innerHTML, 'desktopd \u5728\u7ebf', 'the service row says its host node is online');
+  assertIncludes(online.elements.desktopUser.innerHTML, 'alice@example.com \u00b7 desktopd \u5728\u7ebf', 'the check-desktop user says the host node is online');
 }
 
 async function testUserListCarriesOnlyAuthorizedUsers() {
@@ -555,7 +578,7 @@ async function testNodeSettingsEditsNameAndOwnership() {
       { id: 's1', name: 'lab', base_url: 'http://desktopd.n1.node.invalid', node_id: 'n1', owner_user_id: 'u_alice', token_set: true, image: 'maclaw-gui:1', memory: '3g', cpus: '1.5', shm_size: '1g' },
       { id: 's2', name: 'cloud', base_url: 'http://cloud.example', token_set: true, image: 'maclaw-gui:1', memory: '3g', cpus: '1.5', shm_size: '1g' }
     ],
-    nodes: [{ id: 'n1', name: 'lab', online: true, has_desktopd: true, owner_user_id: 'u_alice' }]
+    nodes: [{ id: 'n1', name: 'lab', online: true, has_desktopd: true, owner_user_id: 'u_alice', direct_base: 'http://192.168.1.20:18081' }]
   });
   harness.mount();
   await harness.load();
@@ -567,21 +590,100 @@ async function testNodeSettingsEditsNameAndOwnership() {
   assertIncludes(serverHtml, '共用', 'a shared service is marked');
   const settings = harness.elements.desktopNodeList.querySelectorAll('[data-node-settings]')[0];
   harness.fire(harness.elements.desktopNodeList, 'click', { target: settings });
-  assertEqual(harness.elements.desktopNodeSettings.hidden, false, 'the settings form opens');
+  const overlay = harness.elements.desktopNodeSettingsOverlay;
+  assert(!!overlay, 'the settings dialog is created');
+  assertEqual(overlay.classList.contains('show'), true, 'the settings dialog opens');
+  assertIncludes(overlay.innerHTML, 'desktopNodeSettingsTitle', 'the dialog is a real modal panel');
+  assertIncludes(overlay.innerHTML, 'display:grid;gap:12px', 'the field grid carries its own spacing');
+  assertIncludes(overlay.innerHTML, 'justify-content:flex-end', 'the action row carries its own layout');
+  assertIncludes(overlay.innerHTML, 'aria-modal="true"', 'the panel is announced as a modal');
+  assertIncludes(overlay.dataset.title, 'lab', 'the dialog names the node');
   assertEqual(harness.elements.desktopNodeEditName.value, 'lab', 'the name is prefilled');
   const ownerHtml = harness.elements.desktopNodeEditOwner.innerHTML;
   assertIncludes(ownerHtml, 'u_alice', 'the owner select offers the org user');
   assertIncludes(ownerHtml, 'value=""', 'the owner select offers shared');
   assertEqual(harness.elements.desktopNodeEditOwner.value, 'u_alice', 'the current owner is selected');
+  assertEqual(harness.elements.desktopNodeEditDirect.value, 'http://192.168.1.20:18081', 'the direct address is prefilled');
   harness.elements.desktopNodeEditName.value = 'lab-west';
   harness.elements.desktopNodeEditOwner.value = '';
+  harness.elements.desktopNodeEditDirect.value = 'http://192.168.1.30:18081';
   harness.fire(harness.elements.desktopNodeEditSave, 'click');
   await flush();
   const call = harness.calls.filter(function (c) { return c.path === '/api/admin/bots/nodes/n1/settings'; })[0];
   assert(!!call, 'the settings request is sent');
   assertEqual(call && call.method, 'POST', 'the settings save is a POST');
-  assertEqual(call && call.body, JSON.stringify({ name: 'lab-west', owner_user_id: '' }), 'name and shared owner are posted');
-  assertEqual(harness.elements.desktopNodeSettings.hidden, true, 'the form closes after saving');
+  assertEqual(call && call.body, JSON.stringify({ name: 'lab-west', owner_user_id: '', direct_base: 'http://192.168.1.30:18081' }), 'name, shared owner, and direct address are posted');
+  assertEqual(overlay.classList.contains('show'), false, 'the dialog closes after saving');
+
+  // An emptied direct URL is the documented way to clear the override: the
+  // dialog must keep posting the field, not skip it.
+  const reopen = harness.elements.desktopNodeList.querySelectorAll('[data-node-settings]')[0];
+  harness.fire(harness.elements.desktopNodeList, 'click', { target: reopen });
+  assertEqual(harness.elements.desktopNodeEditDirect.value, 'http://192.168.1.20:18081', 'the direct address is prefilled again');
+  harness.elements.desktopNodeEditDirect.value = '';
+  harness.fire(harness.elements.desktopNodeEditSave, 'click');
+  await flush();
+  const clearCall = harness.calls.filter(function (c) { return c.path === '/api/admin/bots/nodes/n1/settings'; })[1];
+  assert(!!clearCall, 'the clear request is sent');
+  assertEqual(clearCall && JSON.parse(clearCall.body).direct_base, '', 'an emptied direct URL posts the clear');
+  assertEqual(harness.elements.desktopNodeSettingsOverlay.classList.contains('show'), false, 'the dialog closes after clearing');
+}
+
+async function testNodeSettingsDialogClosesWithoutSaving() {
+  console.log('  Test: node settings dialog closes on Esc, backdrop, and cancel without a request');
+  const harness = createHarness({
+    nodes: [{ id: 'n1', name: 'lab', online: true, has_desktopd: true }]
+  });
+  harness.mount();
+  await harness.load();
+  const settings = harness.elements.desktopNodeList.querySelectorAll('[data-node-settings]')[0];
+  const open = function () {
+    harness.fire(harness.elements.desktopNodeList, 'click', { target: settings });
+    return harness.elements.desktopNodeSettingsOverlay;
+  };
+
+  // A keyboard admin has tabbed to the settings button before pressing it.
+  harness.context.document.activeElement = settings;
+  const esc = open();
+  assertEqual(harness.elements.body.style.overflow, 'hidden', 'the dialog locks page scroll');
+  assertEqual(harness.context.document.activeElement, harness.elements.desktopNodeEditName, 'opening moves focus into the dialog');
+  harness.pressKey('Escape', { isComposing: true });
+  assertEqual(esc.classList.contains('show'), true, 'Escape during an IME composition does not close');
+  harness.pressKey('Escape', { keyCode: 229 });
+  assertEqual(esc.classList.contains('show'), true, 'a keyCode-229 Escape does not close either');
+  harness.pressKey('Escape');
+  assertEqual(esc.classList.contains('show'), false, 'Escape closes the dialog');
+  assertEqual(harness.context.document.activeElement, settings, 'closing hands focus back to the settings button');
+  assertEqual(harness.elements.body.style.overflow, '', 'closing restores page scroll');
+  assertEqual(harness.calls.filter(function (c) { return c.path === '/api/admin/bots/nodes/n1/settings'; }).length, 0, 'Escape saves nothing');
+
+  const backdrop = open();
+  harness.fire(backdrop, 'click', { target: backdrop });
+  assertEqual(backdrop.classList.contains('show'), false, 'a backdrop click closes the dialog');
+
+  const cancel = open();
+  harness.elements.desktopNodeEditName.value = 'renamed';
+  harness.fire(harness.elements.desktopNodeEditCancel, 'click');
+  assertEqual(cancel.classList.contains('show'), false, 'cancel closes the dialog');
+  await flush();
+  assertEqual(harness.calls.filter(function (c) { return c.path === '/api/admin/bots/nodes/n1/settings'; }).length, 0, 'cancel saves nothing');
+  const again = open();
+  assertEqual(again.classList.contains('show'), true, 'the dialog reopens after closing');
+  assertEqual(harness.elements.desktopNodeEditName.value, 'lab', 'a reopened dialog is prefilled fresh');
+  const beforeBadDirect = harness.calls.length;
+  harness.elements.desktopNodeEditDirect.value = 'http://desktopd.n1.node.invalid';
+  harness.fire(harness.elements.desktopNodeEditSave, 'click');
+  assertEqual(harness.calls.length, beforeBadDirect, 'a virtual-host direct URL is not saved');
+  assertIncludes(harness.toasts[harness.toasts.length - 1].msg, '\u76f4\u8fde', 'the admin is told the direct URL is wrong');
+  harness.elements.desktopNodeEditDirect.value = 'http://192.168.1.30:18081';
+  harness.fire(harness.elements.desktopNodeEditName, 'keydown', { key: 'Enter', isComposing: true });
+  await flush();
+  assertEqual(harness.calls.filter(function (c) { return c.path === '/api/admin/bots/nodes/n1/settings'; }).length, 0, 'an IME-composition Enter does not save');
+  harness.fire(harness.elements.desktopNodeEditName, 'keydown', { key: 'Enter' });
+  await flush();
+  const settingsCalls = harness.calls.filter(function (c) { return c.path === '/api/admin/bots/nodes/n1/settings'; });
+  assertEqual(settingsCalls.length, 1, 'Enter in the name field saves');
+  assertEqual(JSON.parse(settingsCalls[0].body).direct_base, 'http://192.168.1.30:18081', 'a valid direct URL rides the save');
 }
 
 Promise.resolve()
@@ -591,6 +693,8 @@ Promise.resolve()
   .then(testIntranetNodeListShowsStatusCapabilityAndVersion)
   .then(testIntranetNodeNamesTheRegistrant)
   .then(testNodeSettingsEditsNameAndOwnership)
+  .then(testNodeSettingsDialogClosesWithoutSaving)
+  .then(testNodeBackedServiceAndUserShowHostOnlineState)
   .then(testUserListCarriesOnlyAuthorizedUsers)
   .then(testUserListEmptyShowsTheAssignmentHint)
   .then(testViewButtonFollowsStopButton)

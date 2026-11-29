@@ -39,18 +39,11 @@ func TestDarwinLaunchBatchEmptyStillRunsEnvironmentCheck(t *testing.T) {
 	app.processHooks.runMainStartup = func(*App) {}
 	var shown int
 	app.processHooks.showWindow = func() { shown++ }
-	var started [][]string
-	app.processHooks.startProcess = func(argv []string) error {
-		started = append(started, append([]string(nil), argv...))
-		return nil
-	}
-	var exited []int
-	app.processHooks.exitProcess = func(code int) { exited = append(exited, code) }
 
 	app.armDarwinDocumentLatch()
 	// An empty host queue is not a commit. didFinishLaunching only releases
 	// the wait; the batch hook is what decides.
-	if app.fileCompanion.startupRequested || shown != 0 || len(started) != 0 {
+	if app.fileCompanion.startupRequested || shown != 0 {
 		t.Fatal("empty host queue committed the main window")
 	}
 	app.frontendHTMLReady.Store(true)
@@ -64,9 +57,6 @@ func TestDarwinLaunchBatchEmptyStillRunsEnvironmentCheck(t *testing.T) {
 	}
 	if got := environmentCheckEntries.Load() - before; got != 1 {
 		t.Fatalf("CheckEnvironment entries = %d, want 1", got)
-	}
-	if len(started) != 0 || len(exited) != 0 {
-		t.Fatalf("empty batch forwarded=%v exited=%v", started, exited)
 	}
 	// Replaying the hook after the latch closes must not check again.
 	app.darwinOnLaunchFileBatch(nil)
@@ -84,17 +74,11 @@ func TestDarwinLaunchBatchEmptyStillRunsEnvironmentCheck(t *testing.T) {
 	}
 }
 
-func TestDarwinLaunchBatchForwardsBufferedPathsTogether(t *testing.T) {
+func TestDarwinLaunchBatchOpensBufferedPathsInProcess(t *testing.T) {
 	app := &App{testHomeDir: t.TempDir()}
 	app.processHooks.runMainStartup = func(*App) { t.Fatal("document batch started the main app") }
-	app.processHooks.showWindow = func() { t.Fatal("document batch showed the main window") }
-	var started [][]string
-	app.processHooks.startProcess = func(argv []string) error {
-		started = append(started, append([]string(nil), argv...))
-		return nil
-	}
-	var exited []int
-	app.processHooks.exitProcess = func(code int) { exited = append(exited, code) }
+	var shown int
+	app.processHooks.showWindow = func() { shown++ }
 
 	dir := t.TempDir()
 	first := filepath.Join(dir, "a.md")
@@ -104,27 +88,23 @@ func TestDarwinLaunchBatchForwardsBufferedPathsTogether(t *testing.T) {
 	// the first path, or the sibling would be dropped.
 	app.darwinOnFileOpen(first)
 	app.darwinOnFileOpen(second)
-	if len(exited) != 0 || len(started) != 0 {
-		t.Fatalf("OnFileOpen during latch exited=%v started=%v", exited, started)
-	}
 	notes := append([]string(nil), app.fileCompanion.latchNotes...)
 	if len(notes) != 2 || notes[0] != first || notes[1] != second {
 		t.Fatalf("latch notes = %#v", notes)
 	}
 	before := environmentCheckEntries.Load()
-	app.darwinOnLaunchFileBatch([]string{first, second})
-	if len(started) != 1 {
-		t.Fatalf("exec count = %d, want 1: %#v", len(started), started)
-	}
-	argv := started[0]
-	if len(argv) != 4 || argv[1] != "open-file" || argv[2] != first || argv[3] != second {
-		t.Fatalf("forward argv = %#v", argv)
-	}
-	if len(exited) != 1 || exited[0] != 0 {
-		t.Fatalf("exit = %#v", exited)
+	app.darwinOnLaunchFileBatch(nil)
+	if shown != 1 {
+		t.Fatalf("shown=%d", shown)
 	}
 	if app.fileCompanion.windowShown {
 		t.Fatal("main window was shown for a document batch")
+	}
+	if got := app.fileCompanion.pending; len(got) != 2 || got[0] != first || got[1] != second {
+		t.Fatalf("pending paths = %#v, want latched open-file events", got)
+	}
+	if len(app.fileCompanion.latchNotes) != 0 {
+		t.Fatalf("latch notes were not drained: %#v", app.fileCompanion.latchNotes)
 	}
 	if environmentCheckEntries.Load() != before {
 		t.Fatal("document batch ran CheckEnvironment")
@@ -139,8 +119,8 @@ func TestFileCompanionBootQueuesOverlappingOpensBeforeUIReady(t *testing.T) {
 	second := filepath.Join(dir, "two.txt")
 	third := filepath.Join(dir, "three.txt")
 	app.ctx = nil
-	onFileCompanionSecondInstance3(app, []string{"open-file", first}, "")
-	onFileCompanionSecondInstance3(app, []string{"open-file", second}, "")
+	onSecondInstanceLaunch3(app, []string{"open-file", first}, "")
+	onSecondInstanceLaunch3(app, []string{"open-file", second}, "")
 	boot := app.GetFileCompanionBoot()
 	if boot.Mode != desktopLaunchFileCompanion {
 		t.Fatalf("mode = %q", boot.Mode)
@@ -152,7 +132,7 @@ func TestFileCompanionBootQueuesOverlappingOpensBeforeUIReady(t *testing.T) {
 	if len(app.fileCompanion.emitted) != 0 {
 		t.Fatalf("boot paths were emitted again: %#v", app.fileCompanion.emitted)
 	}
-	onFileCompanionSecondInstance3(app, []string{"open-file", third}, "")
+	onSecondInstanceLaunch3(app, []string{"open-file", third}, "")
 	if len(app.fileCompanion.emitted) != 1 || len(app.fileCompanion.emitted[0]) != 1 || app.fileCompanion.emitted[0][0] != third {
 		t.Fatalf("post-ready emit = %#v", app.fileCompanion.emitted)
 	}
@@ -169,12 +149,12 @@ func TestFileCompanionUIReadyEmitsPathsQueuedAfterBoot(t *testing.T) {
 	first := filepath.Join(dir, "one.txt")
 	second := filepath.Join(dir, "two.txt")
 	app.ctx = nil
-	onFileCompanionSecondInstance3(app, []string{"open-file", first}, "")
+	onSecondInstanceLaunch3(app, []string{"open-file", first}, "")
 	boot := app.GetFileCompanionBoot()
 	if len(boot.Paths) != 1 || boot.Paths[0] != first {
 		t.Fatalf("boot paths = %#v", boot.Paths)
 	}
-	onFileCompanionSecondInstance3(app, []string{"open-file", second}, "")
+	onSecondInstanceLaunch3(app, []string{"open-file", second}, "")
 	if len(app.fileCompanion.emitted) != 0 {
 		t.Fatalf("path queued before ready was emitted early: %#v", app.fileCompanion.emitted)
 	}
@@ -201,14 +181,14 @@ func TestFileCompanionSecondInstanceRevealsAndReopens(t *testing.T) {
 	first := filepath.Join(dir, "one.txt")
 	app.seedFileCompanionPaths([]string{first})
 	app.FileCompanionUIReady()
-	onFileCompanionSecondInstance3(app, []string{"open-file", first}, "")
+	onSecondInstanceLaunch3(app, []string{"open-file", first}, "")
 	if shown != 1 {
 		t.Fatalf("shown = %d", shown)
 	}
 	if len(app.fileCompanion.emitted) != 1 || len(app.fileCompanion.emitted[0]) != 1 || app.fileCompanion.emitted[0][0] != first {
 		t.Fatalf("reopen emit = %#v", app.fileCompanion.emitted)
 	}
-	onFileCompanionSecondInstance3(app, []string{"open-file"}, "")
+	onSecondInstanceLaunch3(app, []string{"open-file"}, "")
 	if shown != 2 {
 		t.Fatalf("empty reveal shown = %d", shown)
 	}
@@ -232,7 +212,7 @@ func TestFileCompanionSecondInstanceOpensDocumentsOnly(t *testing.T) {
 	}
 	app.FileCompanionUIReady()
 	pdf := filepath.Join(dir, "next.pdf")
-	onFileCompanionSecondInstance3(app, []string{"open-file", pdf, named}, "")
+	onSecondInstanceLaunch3(app, []string{"open-file", pdf, named}, "")
 	got := app.fileCompanion.emitted
 	if len(got) != 1 || len(got[0]) != 2 || got[0][0] != pdf || got[0][1] != named {
 		t.Fatalf("emit = %#v", got)
@@ -244,7 +224,7 @@ func TestFileCompanionSecondInstanceResolvesRelativeDocumentsInTheLaunchDirector
 	app.FileCompanionUIReady()
 	dir := t.TempDir()
 	named := filepath.Join(dir, "open-file")
-	onFileCompanionSecondInstance3(app, []string{"open-file", "notes.md", named}, dir)
+	onSecondInstanceLaunch3(app, []string{"open-file", "notes.md", named}, dir)
 	want, err := filepath.Abs(filepath.Join(dir, "notes.md"))
 	if err != nil {
 		t.Fatal(err)
@@ -317,13 +297,10 @@ func TestFileCompanionDocumentArgFreezesPlainRelativesOnly(t *testing.T) {
 	}
 }
 
-func TestForwardFilesToCompanionResolvesDocumentsBeforeInstallCwd(t *testing.T) {
+func TestLaunchFileCompanionResolvesDocumentsBeforeInstallCwd(t *testing.T) {
 	app := &App{}
-	var argv []string
-	app.processHooks.startProcess = func(got []string) error {
-		argv = append([]string(nil), got...)
-		return nil
-	}
+	app.FileCompanionUIReady()
+	app.processHooks.showWindow = func() {}
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "notes.md"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
@@ -347,12 +324,9 @@ func TestForwardFilesToCompanionResolvesDocumentsBeforeInstallCwd(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(argv) != 4 || argv[1] != fileCompanionOpenArg || argv[2] != absNotes || argv[3] != named {
-		t.Fatalf("argv = %#v, notes %q", argv, absNotes)
-	}
-	launch := classifyDesktopLaunchForOS(argv, "windows")
-	if launch.Mode != desktopLaunchFileCompanion || len(launch.Paths) != 2 || launch.Paths[0] != absNotes || launch.Paths[1] != named {
-		t.Fatalf("child launch = %#v", launch)
+	emitted := app.fileCompanion.emitted
+	if len(emitted) != 1 || len(emitted[0]) != 2 || emitted[0][0] != absNotes || emitted[0][1] != named {
+		t.Fatalf("emitted = %#v, notes %q", emitted, absNotes)
 	}
 }
 
@@ -428,45 +402,35 @@ func TestInjectFileCompanionBootFlag(t *testing.T) {
 		_, _ = w.Write([]byte("<head><title>x</title>"))
 	}))
 	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Set("x-wails-window-name", "file-companion")
+	handler.ServeHTTP(rec, req)
 	if !strings.Contains(rec.Body.String(), "__MACLAW_FILE_COMPANION__") {
 		t.Fatalf("middleware body = %s", rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/?maclaw-window=main-pending", nil))
+	if strings.Contains(rec.Body.String(), "__MACLAW_FILE_COMPANION__") || strings.Contains(rec.Body.String(), "<div id=\"root\"") {
+		t.Fatalf("pending main mounted an app: %s", rec.Body.String())
 	}
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/app.js", nil))
 	if strings.Contains(rec.Body.String(), "__MACLAW_FILE_COMPANION__") {
 		t.Fatal("middleware rewrote a non-shell response")
 	}
-}
-
-func TestCompanionRevealKeepsAMaximisedWindow(t *testing.T) {
-	if companionShowCommand(false) != 5 {
-		t.Fatalf("hidden show command = %d, want SW_SHOW", companionShowCommand(false))
-	}
-	if companionShowCommand(true) != 9 {
-		t.Fatalf("minimised show command = %d, want SW_RESTORE", companionShowCommand(true))
-	}
-	if companionRaiseFlags()&0x4000 == 0 || companionRaiseFlags()&0x0040 == 0 {
-		t.Fatalf("raise flags = %#x, want posted show", companionRaiseFlags())
-	}
-	if goruntime.GOOS == "windows" {
-		if companionRevealDeminiaturizes() {
-			t.Fatal("windows reveal must show a hidden window without SC_RESTORE")
-		}
-		return
-	}
-	if !companionRevealDeminiaturizes() {
-		t.Fatal("reveal must deminiaturize before show")
+	rec = httptest.NewRecorder()
+	mainReq := httptest.NewRequest(http.MethodGet, "/", nil)
+	mainReq.Header.Set("x-wails-window-name", "main")
+	handler.ServeHTTP(rec, mainReq)
+	if strings.Contains(rec.Body.String(), "__MACLAW_FILE_COMPANION__") || !app.mainWindowHTMLReady.Load() {
+		t.Fatalf("main window boot was not isolated: %s", rec.Body.String())
 	}
 }
 
-func TestShowFileCompanionLaunchesWithoutAPath(t *testing.T) {
+func TestShowFileCompanionOpensWindowWithoutAPath(t *testing.T) {
 	app := &App{testHomeDir: t.TempDir()}
-	var argv []string
-	app.processHooks.startProcess = func(got []string) error {
-		argv = append([]string(nil), got...)
-		return nil
-	}
+	shown := 0
+	app.processHooks.showWindow = func() { shown++ }
 	// Nothing is remembered. The companion still starts, and the window shows
 	// its own open panel. open-file stays the mode token, not a document.
 	asked := false
@@ -480,28 +444,20 @@ func TestShowFileCompanionLaunchesWithoutAPath(t *testing.T) {
 	if asked {
 		t.Fatal("empty history opened the system file dialog")
 	}
-	if len(argv) != 2 || argv[1] != "open-file" {
-		t.Fatalf("argv = %#v", argv)
+	if shown != 1 {
+		t.Fatalf("shown = %d", shown)
 	}
 }
 
-func TestLaunchFileCompanionFromCompanionProcessDoesNotSpawn(t *testing.T) {
+func TestLaunchFileCompanionFromCompanionWindowDoesNotSpawn(t *testing.T) {
 	app := &App{}
 	app.seedFileCompanionPaths(nil)
 	app.FileCompanionUIReady()
-	spawned := false
-	app.processHooks.startProcess = func(got []string) error {
-		spawned = true
-		return nil
-	}
 	shown := 0
 	app.processHooks.showWindow = func() { shown++ }
 	file := filepath.Join(t.TempDir(), "shared.pdf")
 	if err := app.LaunchFileCompanion([]string{file}); err != nil {
 		t.Fatal(err)
-	}
-	if spawned {
-		t.Fatal("companion process started another companion")
 	}
 	if shown != 1 {
 		t.Fatalf("shown = %d", shown)
@@ -509,6 +465,25 @@ func TestLaunchFileCompanionFromCompanionProcessDoesNotSpawn(t *testing.T) {
 	emitted := app.fileCompanion.emitted
 	if len(emitted) != 1 || len(emitted[0]) != 1 || emitted[0][0] != file {
 		t.Fatalf("emitted = %#v", emitted)
+	}
+}
+
+func TestChooseFileCompanionFilesOnlyReturnsPaths(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "notes.md")
+	if err := os.WriteFile(file, []byte("hi"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	app := &App{}
+	app.processHooks.chooseFiles = func() ([]string, error) { return []string{file}, nil }
+	paths, err := app.ChooseFileCompanionFiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(paths) != 1 || paths[0] != file {
+		t.Fatalf("paths = %#v", paths)
+	}
+	if app.fileCompanion != nil {
+		t.Fatal("file picker opened the companion before the caller asked")
 	}
 }
 
@@ -521,7 +496,7 @@ func TestFileCompanionSecondInstanceQuitRequestsQuit(t *testing.T) {
 	var shown int
 	app.processHooks.showWindow = func() { shown++ }
 
-	onFileCompanionSecondInstance3(app, []string{"open-file", "--quit"}, "")
+	onSecondInstanceLaunch3(app, []string{"open-file", "--quit"}, "")
 
 	if quits != 1 {
 		t.Fatalf("quit requests = %d, want 1", quits)
@@ -534,42 +509,11 @@ func TestFileCompanionSecondInstanceQuitRequestsQuit(t *testing.T) {
 	}
 }
 
-func TestSignalFileCompanionQuitSpawnsOpenFileQuitOnce(t *testing.T) {
-	app := &App{}
-	var argv []string
-	app.processHooks.startProcess = func(got []string) error {
-		argv = append([]string(nil), got...)
-		return nil
-	}
-	app.signalFileCompanionQuit()
-	if len(argv) != 3 || argv[1] != "open-file" || argv[2] != "--quit" {
-		t.Fatalf("relay argv = %#v", argv)
-	}
-	// The relay fires once per process even when OnShutdown repeats it.
-	argv = nil
-	app.signalFileCompanionQuit()
-	if argv != nil {
-		t.Fatal("quit relay spawned a second process")
-	}
-}
-
-func TestSignalFileCompanionQuitSkipsTheCompanionItself(t *testing.T) {
-	app := &App{}
-	app.seedFileCompanionPaths(nil)
-	spawned := false
-	app.processHooks.startProcess = func([]string) error {
-		spawned = true
-		return nil
-	}
-	app.signalFileCompanionQuit()
-	if spawned {
-		t.Fatal("companion relayed a quit to itself")
-	}
-}
-
-func TestFileCompanionStartupQuitRelayExitsWithoutWindow(t *testing.T) {
+func TestFileCompanionStartupQuitExitsWithoutWindow(t *testing.T) {
 	app := &App{testHomeDir: t.TempDir()}
-	app.seedFileCompanionQuit()
+	oldArgs := os.Args
+	os.Args = []string{"maclaw", "open-file", "--quit"}
+	t.Cleanup(func() { os.Args = oldArgs })
 	var quits int
 	app.processHooks.requestQuit = func(context.Context) { quits++ }
 	app.fileCompanionStartup(context.Background())
@@ -580,17 +524,10 @@ func TestFileCompanionStartupQuitRelayExitsWithoutWindow(t *testing.T) {
 
 func TestLaunchFileCompanionDoesNotTouchAssistantSession(t *testing.T) {
 	app := &App{testHomeDir: t.TempDir()}
-	var argv []string
-	app.processHooks.startProcess = func(got []string) error {
-		argv = append([]string(nil), got...)
-		return nil
-	}
+	app.processHooks.showWindow = func() {}
 	file := filepath.Join(t.TempDir(), "doc.md")
 	if err := app.LaunchFileCompanion([]string{file}); err != nil {
 		t.Fatal(err)
-	}
-	if len(argv) != 3 || argv[1] != "open-file" || argv[2] != file {
-		t.Fatalf("argv = %#v", argv)
 	}
 	if app.imHandler != nil {
 		t.Fatal("launch constructed an assistant handler")
@@ -624,7 +561,7 @@ func TestFileCompanionSecondInstanceLibraryEmitsViewEvent(t *testing.T) {
 	var shown int
 	app.processHooks.showWindow = func() { shown++ }
 
-	onFileCompanionSecondInstance3(app, []string{"open-file", "--library"}, "")
+	onSecondInstanceLaunch3(app, []string{"open-file", "--library"}, "")
 
 	found := false
 	for _, name := range events {
@@ -652,7 +589,7 @@ func TestFileCompanionTakeLibraryViewDrainsPostBootRequest(t *testing.T) {
 	}
 	// A --library that lands after the boot read but before the window is
 	// ready must not emit an event the window has not subscribed to.
-	onFileCompanionSecondInstance3(app, []string{"open-file", "--library"}, "")
+	onSecondInstanceLaunch3(app, []string{"open-file", "--library"}, "")
 	if !app.FileCompanionTakeLibraryView() {
 		t.Fatal("take did not see the post-boot library request")
 	}
@@ -661,18 +598,18 @@ func TestFileCompanionTakeLibraryViewDrainsPostBootRequest(t *testing.T) {
 	}
 }
 
-func TestShowFileCompanionLibrarySpawnsOpenFileLibrary(t *testing.T) {
+func TestShowFileCompanionLibraryOpensInProcess(t *testing.T) {
 	app := &App{}
-	var argv []string
-	app.processHooks.startProcess = func(got []string) error {
-		argv = append([]string(nil), got...)
-		return nil
-	}
+	shown := 0
+	app.processHooks.showWindow = func() { shown++ }
 	if err := app.ShowFileCompanionLibrary(); err != nil {
 		t.Fatal(err)
 	}
-	if len(argv) != 3 || argv[1] != "open-file" || argv[2] != "--library" {
-		t.Fatalf("library argv = %#v", argv)
+	if shown != 1 {
+		t.Fatalf("shown = %d", shown)
+	}
+	if !app.FileCompanionTakeLibraryView() {
+		t.Fatal("library view was not queued")
 	}
 }
 
@@ -680,11 +617,6 @@ func TestShowFileCompanionLibraryInsideCompanionEmitsView(t *testing.T) {
 	app := &App{}
 	app.seedFileCompanionPaths(nil)
 	app.FileCompanionUIReady()
-	spawned := false
-	app.processHooks.startProcess = func([]string) error {
-		spawned = true
-		return nil
-	}
 	var events []string
 	app.testEmit = func(name string, data ...interface{}) { events = append(events, name) }
 	var shown int
@@ -692,9 +624,6 @@ func TestShowFileCompanionLibraryInsideCompanionEmitsView(t *testing.T) {
 
 	if err := app.ShowFileCompanionLibrary(); err != nil {
 		t.Fatal(err)
-	}
-	if spawned {
-		t.Fatal("companion process started another companion")
 	}
 	found := false
 	for _, name := range events {

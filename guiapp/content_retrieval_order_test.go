@@ -2,6 +2,7 @@ package guiapp
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -159,6 +160,20 @@ func TestContentRetrievalGateUsesHistoryAndSkipsOtherTurns(t *testing.T) {
 	}
 }
 
+func TestContentRetrievalLegacyMemoryFooterStillCounts(t *testing.T) {
+	cb := discoveryContentCallbacks("查询另一台服务器状态")
+	cb.checkpointHistory = []agent.ConversationEntry{
+		{Role: "user", Content: "查询另一台服务器状态"},
+		{Role: "tool", ToolName: "memory_recall", Content: "old memory" + contentRetrievalMemoryFooterLegacy},
+	}
+	if handled, allowed, _ := cb.contentRetrievalGate("knowledge_search"); !handled || !allowed {
+		t.Fatal("an older memory footer did not open knowledge_search")
+	}
+	if handled, allowed, _ := cb.contentRetrievalGate("ssh"); !handled || allowed {
+		t.Fatal("an older memory footer opened ssh")
+	}
+}
+
 func TestContentRetrievalCallAllowanceBlocksDispatchUntilKnowledge(t *testing.T) {
 	cb := discoveryContentCallbacks("查询 api2服务器状态")
 	allowed, reason := cb.IsToolCallAllowed(chatTaskToolDispatch, `{"request":"check the server"}`)
@@ -216,8 +231,11 @@ func TestContentRetrievalExecuteUsesHooks(t *testing.T) {
 	}
 
 	text, handled = cb.executeContentRetrievalCall("memory_recall", `{"query":"查询 api2服务器状态"}`)
-	if !handled || !cb.contentRetrievalMemoryDone || !strings.Contains(text, "old host") || !strings.Contains(text, "knowledge_search") || !strings.Contains(text, "以知识库为准") {
+	if !handled || !cb.contentRetrievalMemoryDone || !strings.Contains(text, "old host") || !strings.Contains(text, "记忆这一步已经完成") || !strings.Contains(text, "以知识库为准") {
 		t.Fatalf("memory result=%q done=%v", text, cb.contentRetrievalMemoryDone)
+	}
+	if strings.Contains(text, "下一步调用") || strings.Contains(text, "knowledge_search") || strings.Contains(text, "ssh") {
+		t.Fatalf("memory result still orders the next tool: %q", text)
 	}
 	text, handled = cb.executeContentRetrievalCall("knowledge_search", `{"query":" "}`)
 	if !handled || cb.contentRetrievalKnowledgeDone {
@@ -243,7 +261,7 @@ func TestContentRetrievalKnowledgeErrorDoesNotOpenSSH(t *testing.T) {
 	cb := discoveryContentCallbacks("查询 api2服务器状态")
 	cb.handler = h
 	text, handled := cb.executeContentRetrievalCall("memory_recall", `{"query":"查询 api2服务器状态"}`)
-	if !handled || !cb.contentRetrievalMemoryDone || !strings.Contains(text, "knowledge_search") {
+	if !handled || !cb.contentRetrievalMemoryDone || !strings.Contains(text, "记忆这一步已经完成") || strings.Contains(text, "下一步调用") {
 		t.Fatalf("memory error: handled=%v done=%v text=%q", handled, cb.contentRetrievalMemoryDone, text)
 	}
 	if handled, allowed, _ := cb.contentRetrievalGate("knowledge_search"); !handled || !allowed {
@@ -531,20 +549,35 @@ func TestContentRetrievalConsultQueryUsesTheSubject(t *testing.T) {
 }
 
 func TestContentRetrievalOrderPromptAndTools(t *testing.T) {
-	got := ensureContentRetrievalOrderPrompt("base", "查询 api2服务器状态", true)
-	if !strings.Contains(got, contentRetrievalOrderMark) || !strings.Contains(got, "以知识库为准") || !strings.Contains(got, "memory_recall") {
+	got := ensureContentRetrievalOrderPrompt("base", "查询 api2服务器状态", true, false)
+	if !strings.Contains(got, contentRetrievalOrderMark) || !strings.Contains(got, "以知识库为准") || !strings.Contains(got, "memory_recall") || !strings.Contains(got, "宿主已经先查记忆") || !strings.Contains(got, "不要把检索写成正文") {
 		t.Fatalf("prompt=%q", got)
 	}
-	if again := ensureContentRetrievalOrderPrompt(got, "查询 api2服务器状态", true); again != got {
+	if strings.Contains(got, "先调用 memory_recall") {
+		t.Fatalf("lookup prompt still tells the model to emit the read: %q", got)
+	}
+	group := ensureContentRetrievalOrderPrompt("base", "查询 api2服务器状态", true, true)
+	if group != "base" {
+		t.Fatalf("group prompt=%q", group)
+	}
+	save := ensureContentRetrievalOrderPrompt("base", "把 api2服务器信息保存到知识库", true, false)
+	if !strings.Contains(save, "不要先做记忆") || strings.Contains(save, "宿主已经先查记忆") {
+		t.Fatalf("save prompt=%q", save)
+	}
+	groupSave := ensureContentRetrievalOrderPrompt("base", "把 api2服务器信息保存到知识库", true, true)
+	if groupSave != "base" {
+		t.Fatalf("group save prompt=%q", groupSave)
+	}
+	if again := ensureContentRetrievalOrderPrompt(got, "查询 api2服务器状态", true, false); again != got {
 		t.Fatal("content retrieval prompt was appended twice")
 	}
-	if ensureContentRetrievalOrderPrompt("base", "查询 api2服务器状态", false) != "base" {
+	if ensureContentRetrievalOrderPrompt("base", "查询 api2服务器状态", false, false) != "base" {
 		t.Fatal("classified turns do not get the discovery sentence")
 	}
-	if ensureContentRetrievalOrderPrompt("base", "生成一张图片", true) != "base" {
+	if ensureContentRetrievalOrderPrompt("base", "生成一张图片", true, false) != "base" {
 		t.Fatal("picture turns do not get the discovery sentence")
 	}
-	if ensureContentRetrievalOrderPrompt("base", "查一下 https://example.com/a", true) != "base" {
+	if ensureContentRetrievalOrderPrompt("base", "查一下 https://example.com/a", true, true) != "base" {
 		t.Fatal("a supplied URL does not get the discovery sentence")
 	}
 
@@ -556,6 +589,13 @@ func TestContentRetrievalOrderPromptAndTools(t *testing.T) {
 	if !have["memory_recall"] || !have["knowledge_search"] {
 		t.Fatalf("tools=%v", have)
 	}
+	for _, def := range tools {
+		fn, _ := def["function"].(map[string]interface{})
+		desc, _ := fn["description"].(string)
+		if strings.Contains(desc, "宿主已经") || strings.Contains(desc, "宿主在记忆之后") {
+			t.Fatalf("tool description claims a host read: %s", desc)
+		}
+	}
 	if again := appendContentRetrievalTools("查询 api2服务器状态", tools); len(again) != len(tools) {
 		t.Fatalf("tools duplicated: %d", len(again))
 	}
@@ -564,5 +604,227 @@ func TestContentRetrievalOrderPromptAndTools(t *testing.T) {
 	}
 	if !strings.Contains(got, "保存新内容") || !strings.Contains(got, semanticToolsSearchName) {
 		t.Fatal("the retrieval prompt does not offer the tool-driven write path")
+	}
+}
+
+func TestGroupContentRetrievalListsRecallNotMemoryRecall(t *testing.T) {
+	registry := NewToolRegistry()
+	for _, name := range []string{"memory", "knowledge_search"} {
+		if err := registry.Register(RegisteredTool{Name: name, Category: ToolCategoryBuiltin, Status: RegToolAvailable, Handler: func(map[string]interface{}) string { return "ok" }}); err != nil {
+			t.Fatalf("register %s: %v", name, err)
+		}
+	}
+	h := &IMMessageHandler{registry: registry}
+	wideMemory := map[string]interface{}{
+		"type": "function",
+		"function": map[string]interface{}{
+			"name":        "memory",
+			"description": "full memory",
+			"parameters": map[string]interface{}{
+				"type": "object",
+				"properties": map[string]interface{}{
+					"action":       map[string]interface{}{"type": "string"},
+					"query":        map[string]interface{}{"type": "string"},
+					"content":      map[string]interface{}{"type": "string"},
+					"project_path": map[string]interface{}{"type": "string"},
+				},
+				"required": []string{"action"},
+			},
+		},
+	}
+	base := []map[string]interface{}{
+		{"type": "function", "function": map[string]interface{}{"name": semanticToolsSearchName, "parameters": map[string]interface{}{"type": "object"}}},
+		{"type": "function", "function": map[string]interface{}{"name": "memory_recall", "parameters": map[string]interface{}{"type": "object"}}},
+		{"type": "function", "function": map[string]interface{}{"name": "craft_tool", "parameters": map[string]interface{}{"type": "object"}}},
+		wideMemory,
+		{"type": "function", "function": map[string]interface{}{"name": "knowledge_search", "parameters": map[string]interface{}{"type": "object"}}},
+	}
+	closed := applyContentRetrievalDiscoveryTools(h, "lansenger:group:tools", "查询 api2服务器状态", base, &lansengerGroupPermissionPolicy{})
+	closedNames := extractToolNames(closed)
+	if closedNames["memory_recall"] || closedNames["knowledge_search"] || !closedNames["memory"] || !closedNames[semanticToolsSearchName] || !closedNames["craft_tool"] {
+		t.Fatalf("closed group tools=%v", closedNames)
+	}
+	assertLansengerGroupMemoryRecallSchema(t, closed)
+
+	open := applyContentRetrievalDiscoveryTools(h, "lansenger:group:tools", "查询 api2服务器状态", base, &lansengerGroupPermissionPolicy{KnowledgeSourceIDs: []string{"approved"}})
+	openNames := extractToolNames(open)
+	if openNames["memory_recall"] || !openNames["knowledge_search"] || !openNames["memory"] || !openNames[semanticToolsSearchName] || !openNames["craft_tool"] {
+		t.Fatalf("knowledge group tools=%v", openNames)
+	}
+	assertLansengerGroupMemoryRecallSchema(t, open)
+
+	restored := applyContentRetrievalDiscoveryTools(h, "lansenger:group:tools", "查询 api2服务器状态", []map[string]interface{}{
+		{"type": "function", "function": map[string]interface{}{"name": semanticToolsSearchName}},
+	}, &lansengerGroupPermissionPolicy{KnowledgeSourceIDs: []string{"approved"}})
+	restoredNames := extractToolNames(restored)
+	if restoredNames["memory_recall"] || !restoredNames["memory"] || !restoredNames["knowledge_search"] || !restoredNames[semanticToolsSearchName] {
+		t.Fatalf("restored group tools=%v", restoredNames)
+	}
+	assertLansengerGroupMemoryRecallSchema(t, restored)
+
+	mail := applyContentRetrievalDiscoveryTools(h, "lansenger:group:tools", "给张三发一封邮件", base, &lansengerGroupPermissionPolicy{})
+	mailNames := extractToolNames(mail)
+	if mailNames["memory_recall"] || mailNames["knowledge_search"] || !mailNames["memory"] || !mailNames[semanticToolsSearchName] || !mailNames["craft_tool"] {
+		t.Fatalf("non-lookup group tools=%v", mailNames)
+	}
+	assertLansengerGroupMemoryRecallSchema(t, mail)
+	desktop := applyContentRetrievalDiscoveryTools(nil, "desktop-user", "查询 api2服务器状态", nil, nil)
+	desktopNames := extractToolNames(desktop)
+	if !desktopNames["memory_recall"] || !desktopNames["knowledge_search"] || desktopNames["memory"] {
+		t.Fatalf("desktop tools=%v", desktopNames)
+	}
+}
+
+func TestGroupDiscoveryRetrievalSurvivesTheAuthorizer(t *testing.T) {
+	var recalled []string
+	registry := NewToolRegistry()
+	if err := registry.Register(RegisteredTool{
+		Name: "memory", Category: ToolCategoryBuiltin, Status: RegToolAvailable,
+		Handler: func(args map[string]interface{}) string {
+			recalled = append(recalled, fmt.Sprint(args["action"]))
+			return "group memory recalled"
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.Register(RegisteredTool{
+		Name: "knowledge_search", Category: ToolCategoryBuiltin, Status: RegToolAvailable,
+		Handler: func(map[string]interface{}) string { return "knowledge ran" },
+	}); err != nil {
+		t.Fatal(err)
+	}
+	owner := "lansenger:group:retrieval"
+	h := &IMMessageHandler{registry: registry}
+	ctx := NewLoopContext("lansenger-group", 1, nil)
+	ctx.LansengerGroupPermissions = &lansengerGroupPermissionPolicy{}
+	h.setSessionLoopCtx(owner, ctx)
+	t.Cleanup(func() { h.setSessionLoopCtx(owner, nil) })
+
+	cb := discoveryContentCallbacks("给张三发一封邮件")
+	cb.userID = owner
+	cb.handler = h
+	cb.loopCtx = ctx
+	defs := []map[string]interface{}{
+		{"type": "function", "function": map[string]interface{}{"name": "memory"}},
+		{"type": "function", "function": map[string]interface{}{"name": "memory_recall"}},
+		{"type": "function", "function": map[string]interface{}{"name": "knowledge_search"}},
+		{"type": "function", "function": map[string]interface{}{"name": semanticToolsSearchName}},
+		{"type": "function", "function": map[string]interface{}{"name": "craft_tool"}},
+	}
+	filtered := agent.FilterToolDefinitionsByAuthorizer(cb, defs)
+	names := extractToolNames(filtered)
+	if !names["memory"] || names["memory_recall"] || names["knowledge_search"] || !names[semanticToolsSearchName] || !names["craft_tool"] {
+		t.Fatalf("closed authorizer=%v", names)
+	}
+	if allowed, reason := cb.IsToolCallAllowed("memory", `{"action":"recall","query":"邮件"}`); !allowed {
+		t.Fatalf("memory call rejected: %s", reason)
+	}
+	if allowed, _ := cb.IsToolCallAllowed("memory_recall", `{"query":"邮件"}`); allowed {
+		t.Fatal("memory_recall was admitted on a group discovery turn")
+	}
+	if got := cb.ExecuteTool("memory", `{"action":"save","query":"邮件"}`); !strings.Contains(got, "action=recall") || len(recalled) != 0 {
+		t.Fatalf("save ran or missed the recall gate: %q recalled=%v", got, recalled)
+	}
+	if got := cb.ExecuteTool("memory", `{"action":"recall","query":"邮件"}`); got != "group memory recalled" || len(recalled) != 1 {
+		t.Fatalf("recall=%q calls=%v", got, recalled)
+	}
+	if got := cb.executeSemanticToolCallWithEpoch("memory", `{"action":"recall","query":"邮件"}`, "call-1", "epoch"); got != "group memory recalled" {
+		t.Fatalf("epoch recall=%q", got)
+	}
+	if got := cb.ExecuteTool("knowledge_search", `{"query":"邮件"}`); got == "knowledge ran" || cb.IsToolAllowed("knowledge_search") {
+		t.Fatalf("closed knowledge=%q", got)
+	}
+
+	ctx.LansengerGroupPermissions = &lansengerGroupPermissionPolicy{KnowledgeSourceIDs: []string{"approved"}}
+	if !cb.IsToolAllowed("knowledge_search") {
+		t.Fatal("authorised knowledge_search was dropped")
+	}
+	open := agent.FilterToolDefinitionsByAuthorizer(cb, defs)
+	if !extractToolNames(open)["knowledge_search"] || extractToolNames(open)["memory_recall"] {
+		t.Fatalf("open authorizer=%v", extractToolNames(open))
+	}
+
+	desktop := discoveryContentCallbacks("查询 api2服务器状态")
+	if !desktop.IsToolAllowed("memory_recall") || !desktop.contentRetrievalOwned() || desktop.groupDiscoveryRetrievalAllowed("memory") {
+		t.Fatal("desktop ladder no longer owns memory_recall")
+	}
+	if _, _, _, ok := cb.RunContentRetrievalStep(); ok {
+		t.Fatal("group discovery ran the desktop host read")
+	}
+}
+
+func TestContentRetrievalHostRunsTheReadsBeforeTheModel(t *testing.T) {
+	var memoryQueries, knowledgeQueries []string
+	h := &IMMessageHandler{}
+	h.semanticTrustedMemoryRecall = func(_, query string) (string, error) {
+		memoryQueries = append(memoryQueries, query)
+		return "memory says old host", nil
+	}
+	h.semanticTrustedKnowledgeRead = func(_, query string) (string, error) {
+		knowledgeQueries = append(knowledgeQueries, query)
+		return "knowledge says api2.example.test", nil
+	}
+	cb := discoveryContentCallbacks("查询 api2服务器状态")
+	cb.handler = h
+
+	name, args, result, ok := cb.RunContentRetrievalStep()
+	if !ok || name != "memory_recall" || !strings.Contains(args, "查询 api2服务器状态") || !strings.Contains(result, "old host") || !strings.Contains(result, "记忆这一步已经完成") || strings.Contains(result, "下一步调用") || strings.Contains(result, "knowledge_search") || !cb.contentRetrievalMemoryDone || !cb.contentRetrievalHostMemoryRan {
+		t.Fatalf("memory step name=%s ok=%v done=%v args=%s result=%q", name, ok, cb.contentRetrievalMemoryDone, args, result)
+	}
+	if strings.Join(memoryQueries, ",") != "api2" {
+		t.Fatalf("memory searched %v", memoryQueries)
+	}
+	name, _, result, ok = cb.RunContentRetrievalStep()
+	if !ok || name != "knowledge_search" || !strings.Contains(result, "api2.example.test") || !cb.contentRetrievalKnowledgeDone || !cb.contentRetrievalHostKnowledgeRan {
+		t.Fatalf("knowledge step name=%s ok=%v done=%v result=%q", name, ok, cb.contentRetrievalKnowledgeDone, result)
+	}
+	if strings.Join(knowledgeQueries, ",") != "api2" {
+		t.Fatalf("knowledge searched %v", knowledgeQueries)
+	}
+	if _, _, _, ok = cb.RunContentRetrievalStep(); ok {
+		t.Fatal("a finished ladder ran another host read")
+	}
+	if handled, _, _ := cb.contentRetrievalGate("ssh"); handled {
+		t.Fatal("ssh stayed behind the ladder after both host reads")
+	}
+
+	if _, _, _, ok = discoveryContentCallbacks("生成一张图片").RunContentRetrievalStep(); ok {
+		t.Fatal("picture creation ran a host read")
+	}
+	group := discoveryContentCallbacks("查询 api2服务器状态")
+	group.loopCtx.LansengerGroupPermissions = &lansengerGroupPermissionPolicy{}
+	group.handler = h
+	if _, _, _, ok = group.RunContentRetrievalStep(); ok {
+		t.Fatal("a group turn ran a host read")
+	}
+	saveTurn := discoveryContentCallbacks("把 api2服务器信息保存到知识库")
+	saveTurn.handler = h
+	if _, _, _, ok = saveTurn.RunContentRetrievalStep(); ok || len(memoryQueries) != 1 {
+		t.Fatal("a save request ran a host read")
+	}
+
+	failed := discoveryContentCallbacks("查询 api2服务器状态")
+	knowledgeCalls := 0
+	failed.handler = &IMMessageHandler{
+		semanticTrustedMemoryRecall: func(string, string) (string, error) {
+			return "memory card", nil
+		},
+		semanticTrustedKnowledgeRead: func(string, string) (string, error) {
+			knowledgeCalls++
+			return "", errors.New("database is locked")
+		},
+	}
+	if _, _, _, ok = failed.RunContentRetrievalStep(); !ok || !failed.contentRetrievalMemoryDone {
+		t.Fatal("memory did not complete before the knowledge error")
+	}
+	_, _, knowledgeResult, ok := failed.RunContentRetrievalStep()
+	if !ok || failed.contentRetrievalKnowledgeDone || !strings.Contains(knowledgeResult, "database is locked") || !strings.HasPrefix(strings.TrimSpace(knowledgeResult), "[system rejected]") {
+		t.Fatalf("knowledge error ok=%v done=%v result=%q", ok, failed.contentRetrievalKnowledgeDone, knowledgeResult)
+	}
+	if _, _, _, ok = failed.RunContentRetrievalStep(); ok || knowledgeCalls != 1 {
+		t.Fatalf("failed knowledge was retried by the host: ok=%v calls=%d", ok, knowledgeCalls)
+	}
+	if handled, allowed, _ := failed.contentRetrievalGate("ssh"); !handled || allowed {
+		t.Fatal("a failed host knowledge read opened ssh")
 	}
 }

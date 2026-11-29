@@ -5,15 +5,9 @@ import (
 	"time"
 )
 
-// The companion process does not open a Hub websocket. BindDesktop keeps one
-// connection per machine id, and a second Connect would replace the main
-// window's connection: sessions, IM, mobile tasks, and the push that raises
-// the system balloon. This process still has its own notification cache, which
-// the title-bar bell reads. The unread list is pulled over the same HTTP call
-// the main window uses after reconnect, then published as notification:sync.
-// The pull does not raise an OS balloon. The main process already does that
-// from the websocket push. When only this process is running, the bell still
-// updates and no balloon is raised.
+// A cold companion-only launch has no main-window Hub websocket. BindDesktop
+// keeps one connection per machine id, so the companion pulls its unread cache
+// over HTTP until full main startup takes over websocket notifications.
 
 const fileCompanionNotificationWatchInterval = 10 * time.Second
 

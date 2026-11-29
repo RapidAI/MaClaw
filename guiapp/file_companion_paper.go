@@ -193,10 +193,10 @@ func (a *App) fileCompanionPaperLookupCtx(ctx context.Context, query string) (st
 	if fileCompanionPaperLookupHook != nil {
 		return fileCompanionPaperLookupHook(query)
 	}
-	if a == nil || a.imHandler == nil || ctx == nil {
+	if a == nil || a.fileCompanionHandler() == nil || ctx == nil {
 		return "", ""
 	}
-	response, err := websearch.SearchWithStrategyCtx(ctx, query, 5, webSearchStrategyNoBrowser(a.imHandler.getWebSearchStrategy()))
+	response, err := websearch.SearchWithStrategyCtx(ctx, query, 5, webSearchStrategyNoBrowser(a.fileCompanionHandler().getWebSearchStrategy()))
 	if err != nil {
 		return "", ""
 	}
@@ -903,7 +903,7 @@ func fileCompanionPaperInside(dir, raw string) string {
 }
 
 func (a *App) fileCompanionRecordPaperTurn(sessionID string) {
-	if a == nil || a.imHandler == nil || a.imHandler.memory == nil {
+	if a == nil || a.fileCompanionHandler() == nil || a.fileCompanionHandler().memory == nil {
 		return
 	}
 	sessionID = strings.TrimSpace(sessionID)
@@ -911,7 +911,7 @@ func (a *App) fileCompanionRecordPaperTurn(sessionID string) {
 		return
 	}
 	n := 0
-	for _, message := range fileCompanionDisplayMessages(a.imHandler.memory.Load("file-companion:"+sessionID), nil) {
+	for _, message := range fileCompanionDisplayMessages(a.fileCompanionHandler().memory.Load("file-companion:"+sessionID), nil) {
 		if message.Paper {
 			n++
 		}

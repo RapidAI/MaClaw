@@ -219,7 +219,11 @@ func (h *IMMessageHandler) prepareAgentLoopStartState(opts agentLoopStartOptions
 			}
 			if semanticSurfaceIsModelDiscovery(surface) {
 				tools = modelDiscoveryVisibleTools(h, nil)
-				tools = appendContentRetrievalTools(opts.UserText, tools)
+				var group *lansengerGroupPermissionPolicy
+				if ctx != nil {
+					group = ctx.LansengerGroupPermissions
+				}
+				tools = applyContentRetrievalDiscoveryTools(h, opts.UserID, opts.UserText, tools, group)
 			} else {
 				tools = closedManagedSemanticDefinitionsKeeping(semanticTools, surface, lightPrompt, keepCarried)
 			}
@@ -338,7 +342,7 @@ func (h *IMMessageHandler) prepareAgentLoopStartState(opts agentLoopStartOptions
 	}
 	if semanticSurface != nil {
 		systemPrompt = ensureTurnGrantPromptFence(systemPrompt, turnGrantClassification(semanticSurface))
-		systemPrompt = ensureContentRetrievalOrderPrompt(systemPrompt, opts.UserText, semanticSurfaceIsModelDiscovery(semanticSurface))
+		systemPrompt = ensureContentRetrievalOrderPrompt(systemPrompt, opts.UserText, semanticSurfaceIsModelDiscovery(semanticSurface), ctx != nil && ctx.LansengerGroupPermissions != nil)
 	}
 	if ctx != nil && ctx.semanticSessionCeilingSpent && !fileCompanionShareDiscussionUserID(opts.UserID) {
 		systemPrompt += "\n\n" + sessionCeilingTurnPrompt()

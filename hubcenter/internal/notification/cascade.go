@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -120,7 +121,11 @@ func (c *CascadeService) DispatchRevoke(ctx context.Context, notifID string, tar
 
 // pushToHub sends a single notification to one Hub via HTTP POST.
 func (c *CascadeService) pushToHub(ctx context.Context, hub HubEndpoint, notif *Notification) error {
-	payload := CascadeRequest{Notification: notif}
+	payloadNotification, err := cascadeNotificationForHub(notif, hub.ID)
+	if err != nil {
+		return err
+	}
+	payload := CascadeRequest{Notification: payloadNotification}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return fmt.Errorf("marshal cascade request: %w", err)
@@ -149,6 +154,46 @@ func (c *CascadeService) pushToHub(ctx context.Context, hub HubEndpoint, notif *
 	}
 
 	return classifyHTTPError(resp.StatusCode)
+}
+
+// HubCenter selects destination Hubs before dispatch; each Hub accepts only its local audience enum.
+func cascadeNotificationForHub(notif *Notification, hubID string) (*Notification, error) {
+	if notif == nil {
+		return nil, fmt.Errorf("cascade notification is required")
+	}
+	payload := *notif
+	switch notif.AudienceType {
+	case AudienceAll:
+	case AudienceHub:
+		payload.AudienceType = AudienceType("all")
+		payload.AudienceIDs = []string{}
+	case AudienceHubTenant:
+		seen := make(map[string]struct{})
+		tenantIDs := make([]string, 0, len(notif.AudienceIDs))
+		for _, pair := range notif.AudienceIDs {
+			parts := strings.SplitN(pair, ":", 2)
+			if len(parts) != 2 || strings.TrimSpace(parts[0]) != strings.TrimSpace(hubID) {
+				continue
+			}
+			tenantID := strings.TrimSpace(parts[1])
+			if tenantID == "" {
+				continue
+			}
+			if _, ok := seen[tenantID]; ok {
+				continue
+			}
+			seen[tenantID] = struct{}{}
+			tenantIDs = append(tenantIDs, tenantID)
+		}
+		if len(tenantIDs) == 0 {
+			return nil, fmt.Errorf("no tenant audience for hub %s", hubID)
+		}
+		payload.AudienceType = AudienceType("tenant")
+		payload.AudienceIDs = tenantIDs
+	default:
+		return nil, fmt.Errorf("unsupported cascade audience_type %q", notif.AudienceType)
+	}
+	return &payload, nil
 }
 
 // pushRevokeToHub sends a revoke request to one Hub via HTTP POST.

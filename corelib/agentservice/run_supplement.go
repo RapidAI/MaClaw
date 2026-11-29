@@ -267,6 +267,16 @@ func (s *Service) AppendRunSupplement(ctx context.Context, p Principal, instance
 	if !ok {
 		return &RunSupplementReceipt{Accepted: false, State: runSupplementStateQueued, Detail: "too many pending supplements", RunID: run.ID}, nil
 	}
+	// The live queue is process-local delivery. Mirror the accepted requirement
+	// onto the owning commitment before acknowledging it, so a crash cannot make
+	// the user's addition vanish merely because this executor died first.
+	if db, ok := s.store.(*SQLiteStore); ok && db != nil {
+		if commitment, err := db.CommitmentForRun(ctx, run.ID); err == nil {
+			if err := db.AppendCommitmentRequirement(ctx, commitment.ID, item.ID, item.Content, "safe_point"); err != nil {
+				botlog.Write(runID, "srv.supplement_commitment_write_failed", nil, "run", run.ID, "supplement", item.ID, "error", err.Error())
+			}
+		}
+	}
 	_ = s.recordAudit(auditRecord{TenantID: p.TenantID, UserID: p.UserID, Action: "run.supplement_queued", ResourceType: "run", ResourceID: run.ID, ActorType: "user", ActorTenantID: p.TenantID, ActorUserID: p.UserID, Metadata: map[string]string{"instance_id": instanceID, "session_id": run.SessionID, "supplement_id": item.ID}})
 	botlog.Write(runID, "srv.supplement_queued", nil,
 		"run", run.ID,

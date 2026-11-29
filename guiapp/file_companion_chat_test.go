@@ -16,13 +16,14 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/excel"
 	"github.com/RapidAI/CodeClaw/corelib/knowledge"
 	"github.com/RapidAI/CodeClaw/corelib/llm"
+	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
 func TestFileCompanionTurnLeavesMainTranscriptAndUsesEmptyTools(t *testing.T) {
 	app := &App{testHomeDir: t.TempDir()}
 	t.Cleanup(func() {
-		if app.imHandler != nil && app.imHandler.memory != nil {
-			app.imHandler.memory.Stop()
+		if app.fileCompanionHandler() != nil && app.fileCompanionHandler().memory != nil {
+			app.fileCompanionHandler().memory.Stop()
 		}
 	})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -104,7 +105,7 @@ func TestFileCompanionTurnLeavesMainTranscriptAndUsesEmptyTools(t *testing.T) {
 	}
 
 	target := filepath.Join(dir, "forged.txt")
-	result := app.imHandler.executeAgentLoopToolCall(agentLoopToolExecutionOptions{
+	result := app.fileCompanionHandler().executeAgentLoopToolCall(agentLoopToolExecutionOptions{
 		UserID: userID,
 		ToolCall: llm.ToolCall{ID: "forged", Type: "function", Function: llm.ToolCallFunction{
 			Name:      "write_file",
@@ -265,7 +266,14 @@ func TestFileCompanionConversationKeepsAFileThatFitsTheTokenBudget(t *testing.T)
 	}
 }
 
-func TestFileCompanionExportGrantRejectsOnlyInCompanionMode(t *testing.T) {
+type companionCallerWindow struct {
+	application.Window
+	name string
+}
+
+func (w *companionCallerWindow) Name() string { return w.name }
+
+func TestFileCompanionExportGrantDoesNotRestrictMainAPIs(t *testing.T) {
 	dir := t.TempDir()
 	granted := filepath.Join(dir, "notes.md")
 	other := filepath.Join(dir, "other.md")
@@ -276,38 +284,48 @@ func TestFileCompanionExportGrantRejectsOnlyInCompanionMode(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	companion := &App{testHomeDir: t.TempDir()}
-	companion.seedFileCompanionPaths(nil)
-	if _, err := companion.FileCompanionOpen(granted); err != nil {
+	app := &App{testHomeDir: t.TempDir()}
+	app.seedFileCompanionPaths(nil)
+	if _, err := app.FileCompanionOpen(granted); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := companion.KnowledgeImportFiles(knowledge.DirectoryImportRequest{
-		OwnerID:   desktopUserID,
-		SaveScope: knowledge.SaveScopePersonal,
-	}, []string{other}); !errors.Is(err, errFileCompanionNotGranted) {
+	if _, err := app.FileCompanionImportKnowledge(other); !errors.Is(err, errFileCompanionNotGranted) {
 		t.Fatalf("companion knowledge import err = %v", err)
 	}
-	if _, err := companion.ImportMobileDocumentFromPath(other); !errors.Is(err, errFileCompanionNotGranted) {
+	if _, err := app.FileCompanionUploadCloud(other); !errors.Is(err, errFileCompanionNotGranted) {
 		t.Fatalf("companion cloud upload err = %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(companion.GetDataDir(), "knowledge.db")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(app.GetDataDir(), "knowledge.db")); !os.IsNotExist(err) {
 		t.Fatalf("ungranted import opened the knowledge store: %v", err)
 	}
 
-	mainApp := &App{testHomeDir: t.TempDir()}
-	_, err := mainApp.KnowledgeImportFiles(knowledge.DirectoryImportRequest{
+	companionCtx := context.WithValue(context.Background(), application.WindowKey, &companionCallerWindow{name: "file-companion"})
+	if _, err := app.KnowledgeImportFiles(companionCtx, knowledge.DirectoryImportRequest{
 		OwnerID:   desktopUserID,
 		SaveScope: knowledge.SaveScopePersonal,
-	}, []string{granted})
-	if errors.Is(err, errFileCompanionNotGranted) {
-		t.Fatal("main process knowledge import was rejected by the companion grant")
+	}, []string{other}); !errors.Is(err, errFileCompanionNotGranted) {
+		t.Fatalf("companion caller bypassed knowledge grant: %v", err)
 	}
-	_, err = mainApp.ImportMobileDocumentFromPath(granted)
+	if _, err := app.ImportMobileDocumentFromPath(companionCtx, other); !errors.Is(err, errFileCompanionNotGranted) {
+		t.Fatalf("companion caller bypassed cloud grant: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(app.GetDataDir(), "knowledge.db")); !os.IsNotExist(err) {
+		t.Fatalf("rejected companion caller opened the knowledge store: %v", err)
+	}
+
+	mainCtx := context.WithValue(context.Background(), application.WindowKey, &companionCallerWindow{name: "main"})
+	if _, err := app.KnowledgeImportFiles(mainCtx, knowledge.DirectoryImportRequest{
+		OwnerID:   desktopUserID,
+		SaveScope: knowledge.SaveScopePersonal,
+	}, []string{other}); err != nil {
+		t.Fatalf("main knowledge import was rejected by the companion grant: %v", err)
+	}
+	_, err := app.ImportMobileDocumentFromPath(context.Background(), granted)
 	if errors.Is(err, errFileCompanionNotGranted) {
-		t.Fatal("main process cloud upload was rejected by the companion grant")
+		t.Fatal("main cloud upload was rejected by the companion grant")
 	}
 	if err == nil || !strings.Contains(err.Error(), "MaClaw Hub login is required") {
-		t.Fatalf("main process upload err = %v", err)
+		t.Fatalf("main upload err = %v", err)
 	}
 }
 
@@ -351,7 +369,7 @@ func TestFileCompanionOpenRestoresSideFileAndMemoryTranscript(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if app.imHandler != nil {
+	if app.fileCompanionHandler() != nil {
 		t.Fatal("opening a file built the IM handler")
 	}
 	if len(doc.Messages) != 2 || doc.Messages[0].Role != "user" || doc.Messages[0].Text != "总结这一段" {
@@ -365,7 +383,7 @@ func TestFileCompanionOpenRestoresSideFileAndMemoryTranscript(t *testing.T) {
 	defer mem.Stop()
 	mem.Append(userID, agent.ConversationEntry{Role: "user", Content: "内存原文\n\n选中的原文：\n选区\n\n" + agent.FilePathPromptPrefix + "\n" + path + "\n"})
 	mem.Append(userID, agent.ConversationEntry{Role: "assistant", Content: "内存回答", ReasoningContent: "内存里的思考"})
-	app.imHandler = &IMMessageHandler{app: app, memory: mem}
+	setFileCompanionTestHandler(app, &IMMessageHandler{app: app, memory: mem})
 	again, err := app.FileCompanionOpen(path)
 	if err != nil {
 		t.Fatal(err)
@@ -433,7 +451,7 @@ func TestFileCompanionDeliverTurnReplacesOfficeOutsideTheLoop(t *testing.T) {
 	if resp.LocalFilePath != canonical {
 		t.Fatalf("local_file_path = %q", resp.LocalFilePath)
 	}
-	if app.imHandler != nil {
+	if app.fileCompanionHandler() != nil {
 		t.Fatal("office replace started an IM handler")
 	}
 	st.mu.Lock()
@@ -536,8 +554,8 @@ func TestFileCompanionDeliverTurnAppendsSelectionAndReportsRefusal(t *testing.T)
 func TestFileCompanionCancelKeepsTheFileAndTheNextTurn(t *testing.T) {
 	app := &App{testHomeDir: t.TempDir()}
 	t.Cleanup(func() {
-		if app.imHandler != nil && app.imHandler.memory != nil {
-			app.imHandler.memory.Stop()
+		if app.fileCompanionHandler() != nil && app.fileCompanionHandler().memory != nil {
+			app.fileCompanionHandler().memory.Stop()
 		}
 	})
 	app.seedFileCompanionPaths(nil)
@@ -725,6 +743,13 @@ func TestFileCompanionCancelDuringPublishWritesNothing(t *testing.T) {
 	}
 }
 
+func setFileCompanionTestHandler(app *App, handler *IMMessageHandler) {
+	st := app.companionRuntime()
+	st.mu.Lock()
+	st.handler = handler
+	st.mu.Unlock()
+}
+
 func assertBytes(t *testing.T, path, want string) {
 	t.Helper()
 	got, err := os.ReadFile(path)
@@ -746,8 +771,8 @@ func trimForTest(text string) string {
 func TestFileCompanionProjectSessionKeepsTheSyncedChatWhenATurnSaves(t *testing.T) {
 	app := &App{testHomeDir: t.TempDir()}
 	t.Cleanup(func() {
-		if app.imHandler != nil && app.imHandler.memory != nil {
-			app.imHandler.memory.Stop()
+		if app.fileCompanionHandler() != nil && app.fileCompanionHandler().memory != nil {
+			app.fileCompanionHandler().memory.Stop()
 		}
 	})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -756,16 +781,19 @@ func TestFileCompanionProjectSessionKeepsTheSyncedChatWhenATurnSaves(t *testing.
 	app.seedFileCompanionPaths(nil)
 	sessionID := "fc_syncedchat"
 	userID := "file-companion:" + sessionID
+	if err := app.ensureFileCompanionHandler(userID, sessionID); err != nil {
+		t.Fatal(err)
+	}
 	oldChat := []FileCompanionMessage{{Role: "user", Text: "旧问题"}, {Role: "assistant", Text: "旧回答"}}
 	if err := app.writeFileCompanionProjectSession(sessionID, oldChat); err != nil {
 		t.Fatal(err)
 	}
-	app.imHandler.beginInFlightTurn(userID, "旧问题", &LoopContext{})
+	app.fileCompanionHandler().beginInFlightTurn(userID, "旧问题", &LoopContext{})
 	synced := []FileCompanionMessage{{Role: "user", Text: "分享者的新问题"}, {Role: "assistant", Text: "分享者的新回答", Reasoning: "先看更新"}}
 	if err := app.writeFileCompanionProjectSession(sessionID, synced); err != nil {
 		t.Fatal(err)
 	}
-	app.imHandler.saveConversationHistoryTimed(userID, []agent.ConversationEntry{
+	app.fileCompanionHandler().saveConversationHistoryTimed(userID, []agent.ConversationEntry{
 		{Role: "user", Content: "旧问题"},
 		{Role: "assistant", Content: "旧回答"},
 	}, nil)
@@ -781,8 +809,8 @@ func TestFileCompanionProjectSessionKeepsTheSyncedChatWhenATurnSaves(t *testing.
 	if len(entries) != 2 || entries[1].Content != "分享者的新回答" {
 		t.Fatalf("persisted synced chat = %#v", entries)
 	}
-	app.imHandler.beginInFlightTurn(userID, "下一问", &LoopContext{})
-	app.imHandler.saveConversationHistoryTimed(userID, []agent.ConversationEntry{
+	app.fileCompanionHandler().beginInFlightTurn(userID, "下一问", &LoopContext{})
+	app.fileCompanionHandler().saveConversationHistoryTimed(userID, []agent.ConversationEntry{
 		{Role: "user", Content: "分享者的新问题"},
 		{Role: "assistant", Content: "分享者的新回答"},
 		{Role: "user", Content: "下一问"},
@@ -797,8 +825,8 @@ func TestFileCompanionProjectSessionKeepsTheSyncedChatWhenATurnSaves(t *testing.
 func TestFileCompanionProjectSessionKeepsTheSyncedChatWhenHistoryWasLoadedFirst(t *testing.T) {
 	app := &App{testHomeDir: t.TempDir()}
 	t.Cleanup(func() {
-		if app.imHandler != nil && app.imHandler.memory != nil {
-			app.imHandler.memory.Stop()
+		if app.fileCompanionHandler() != nil && app.fileCompanionHandler().memory != nil {
+			app.fileCompanionHandler().memory.Stop()
 		}
 	})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -819,8 +847,11 @@ func TestFileCompanionProjectSessionKeepsTheSyncedChatWhenHistoryWasLoadedFirst(
 	if err := app.writeFileCompanionProjectSession(sessionID, synced); err != nil {
 		t.Fatal(err)
 	}
-	app.imHandler.beginInFlightTurnAtGen(userID, "旧问题", &LoopContext{}, gen)
-	app.imHandler.saveConversationHistoryTimed(userID, loaded, nil)
+	if err := app.ensureFileCompanionHandler(userID, sessionID); err != nil {
+		t.Fatal(err)
+	}
+	app.fileCompanionHandler().beginInFlightTurnAtGen(userID, "旧问题", &LoopContext{}, gen)
+	app.fileCompanionHandler().saveConversationHistoryTimed(userID, loaded, nil)
 	history := app.fileCompanionHistory(sessionID)
 	if len(history) != 2 || history[0].Text != "分享者的新问题" || history[1].Text != "分享者的新回答" || history[1].Reasoning != "先看更新" {
 		t.Fatalf("synced chat = %#v", history)
@@ -842,12 +873,12 @@ func TestFileCompanionProjectSessionKeepsTheSyncedChatWhenHistoryWasLoadedFirst(
 	if !ok || gen2 == gen || len(loaded) != 2 || loaded[1].Content != "更新后的回答" {
 		t.Fatalf("second snapshot ok=%v gen=%d then %d entries=%#v", ok, gen, gen2, loaded)
 	}
-	app.imHandler.beginInFlightTurnAtGen(userID, "下一问", &LoopContext{}, gen2)
+	app.fileCompanionHandler().beginInFlightTurnAtGen(userID, "下一问", &LoopContext{}, gen2)
 	extended := append(append([]agent.ConversationEntry{}, loaded...),
 		agent.ConversationEntry{Role: "user", Content: "下一问"},
 		agent.ConversationEntry{Role: "assistant", Content: "新的回答"},
 	)
-	app.imHandler.saveConversationHistoryTimed(userID, extended, nil)
+	app.fileCompanionHandler().saveConversationHistoryTimed(userID, extended, nil)
 	history = app.fileCompanionHistory(sessionID)
 	if len(history) != 4 || history[0].Text != "又一次更新" || history[3].Text != "新的回答" {
 		t.Fatalf("chat after a matching snapshot = %#v", history)
@@ -916,7 +947,7 @@ func TestFileCompanionClearDropsChatAndLeavesTheFile(t *testing.T) {
 	if err := app.ensureFileCompanionHandler(userID, fileCompanionSessionID(canonical)); err != nil {
 		t.Fatal(err)
 	}
-	app.imHandler.beginInFlightTurn(userID, "总结一下", &LoopContext{})
+	app.fileCompanionHandler().beginInFlightTurn(userID, "总结一下", &LoopContext{})
 	st := app.companionRuntime()
 	st.mu.Lock()
 	st.recordEvents = true
@@ -939,18 +970,18 @@ func TestFileCompanionClearDropsChatAndLeavesTheFile(t *testing.T) {
 		}
 	}
 	st.mu.Unlock()
-	if loaded := app.imHandler.memory.Load(userID); len(loaded) != 0 {
+	if loaded := app.fileCompanionHandler().memory.Load(userID); len(loaded) != 0 {
 		t.Fatalf("memory after /clear = %#v", loaded)
 	}
 	side := filepath.Join(app.GetDataDir(), "file-companion", "sessions", fileCompanionSessionID(canonical)+".json")
 	if _, statErr := os.Stat(side); !os.IsNotExist(statErr) {
 		t.Fatalf("side file after /clear: %v", statErr)
 	}
-	app.imHandler.saveConversationHistoryTimed(userID, []agent.ConversationEntry{
+	app.fileCompanionHandler().saveConversationHistoryTimed(userID, []agent.ConversationEntry{
 		{Role: "user", Content: "总结一下"},
 		{Role: "assistant", Content: "这是摘要"},
 	}, nil)
-	if loaded := app.imHandler.memory.Load(userID); len(loaded) != 0 {
+	if loaded := app.fileCompanionHandler().memory.Load(userID); len(loaded) != 0 {
 		t.Fatalf("stale turn restored the chat: %#v", loaded)
 	}
 	again, err := app.FileCompanionOpen(path)
@@ -968,12 +999,12 @@ func TestFileCompanionClearDropsChatAndLeavesTheFile(t *testing.T) {
 		t.Fatalf("other file chat = %#v", kept.Messages)
 	}
 
-	app.imHandler.beginInFlightTurn(userID, "下一问", &LoopContext{})
-	app.imHandler.saveConversationHistoryTimed(userID, []agent.ConversationEntry{
+	app.fileCompanionHandler().beginInFlightTurn(userID, "下一问", &LoopContext{})
+	app.fileCompanionHandler().saveConversationHistoryTimed(userID, []agent.ConversationEntry{
 		{Role: "user", Content: "下一问"},
 		{Role: "assistant", Content: "新的回答"},
 	}, nil)
-	if loaded := app.imHandler.memory.Load(userID); len(loaded) != 2 {
+	if loaded := app.fileCompanionHandler().memory.Load(userID); len(loaded) != 2 {
 		t.Fatalf("chat after a new turn = %#v", loaded)
 	}
 
@@ -981,8 +1012,8 @@ func TestFileCompanionClearDropsChatAndLeavesTheFile(t *testing.T) {
 		t.Fatalf("ungranted clear err = %v", err)
 	}
 	mainApp := &App{testHomeDir: t.TempDir()}
-	if err := mainApp.ClearFileCompanionChat(path); err == nil || !strings.Contains(err.Error(), "file companion is not running") {
-		t.Fatalf("main process clear err = %v", err)
+	if err := mainApp.ClearFileCompanionChat(path); !errors.Is(err, errFileCompanionNotGranted) {
+		t.Fatalf("ungranted clear err = %v", err)
 	}
 }
 

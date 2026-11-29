@@ -62,7 +62,7 @@ export type GitRepoCreated = {
  * availability probe, and the create call. Binding stays with the host:
  * `onCreated` receives the created repository and the chosen credential.
  */
-export function GitRepoCreatePanel({ lang, service, onServiceChange, submitLabel, busy, onCreated, testIdPrefix = 'git-repo-create' }: {
+export function GitRepoCreatePanel({ lang, service, onServiceChange, submitLabel, busy, onCreatingChange, onCreated, testIdPrefix = 'git-repo-create' }: {
     lang: string;
     service: string;
     // onServiceChange renders the GitHub/GitLab segmented toggle inside the
@@ -73,6 +73,7 @@ export function GitRepoCreatePanel({ lang, service, onServiceChange, submitLabel
     // The host triggers the follow-up binding inside onCreated.
     submitLabel?: string;
     busy?: boolean;
+    onCreatingChange?: (creating: boolean) => void;
     onCreated: (created: GitRepoCreated) => void;
     testIdPrefix?: string;
 }) {
@@ -92,8 +93,13 @@ export function GitRepoCreatePanel({ lang, service, onServiceChange, submitLabel
     const [creating, setCreating] = useState(false);
     const [createError, setCreateError] = useState('');
     const [nsReloadNonce, setNsReloadNonce] = useState(0);
+    useEffect(() => {
+        onCreatingChange?.(creating);
+    }, [creating, onCreatingChange]);
     const credsGeneration = useRef(0);
     const nsGeneration = useRef(0);
+    const createGeneration = useRef(0);
+    useEffect(() => () => { createGeneration.current += 1; }, []);
 
     // Credential list per service. The first usable credential (normally the
     // settings account) is the default pick; the list also decides whether
@@ -209,6 +215,7 @@ export function GitRepoCreatePanel({ lang, service, onServiceChange, submitLabel
 
     const create = async () => {
         if (!canCreate || !namespace) return;
+        const generation = ++createGeneration.current;
         setCreating(true);
         setCreateError('');
         try {
@@ -224,6 +231,7 @@ export function GitRepoCreatePanel({ lang, service, onServiceChange, submitLabel
                 private: isPrivate,
                 init_readme: readme,
             }) as { full_name?: string; web_url?: string; clone_url?: string; default_branch?: string; private?: boolean };
+            if (generation !== createGeneration.current) return;
             onCreated({
                 fullName: String(view?.full_name || `${namespace.key}/${name.trim()}`),
                 cloneUrl: String(view?.clone_url || ''),
@@ -235,12 +243,13 @@ export function GitRepoCreatePanel({ lang, service, onServiceChange, submitLabel
                 service,
             });
         } catch (err) {
+            if (generation !== createGeneration.current) return;
             setCreateError(err instanceof Error ? err.message : String(err));
             // The authoritative answer is the provider's create failure; refresh
             // the probe so a "taken" verdict from it replaces the stale OK.
             recheck();
         } finally {
-            setCreating(false);
+            if (generation === createGeneration.current) setCreating(false);
         }
     };
 

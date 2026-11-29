@@ -8,7 +8,6 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"regexp"
 	"strings"
 	"time"
 
@@ -25,16 +24,14 @@ const (
 	simpleLLMInitialBackoff = 200 * time.Millisecond
 )
 
-// thinkTagPattern matches <think>...</think> blocks produced by reasoning
-// models (DeepSeek, Kimi, QwQ, etc.).
-var thinkTagPattern = regexp.MustCompile(`(?si)<think>.*?</think>|<think>.*$`)
-
 // StripThinkingTags removes <think>...</think> blocks from LLM output.
+// The inside is reasoning, not the answer, so it is dropped here. Callers
+// that still need the thought read it from the reasoning lane. Literal and
+// HTML-escaped tags share the stream splitter, including an escaped close
+// after a literal open.
 func StripThinkingTags(s string) string {
-	if !strings.Contains(s, "<think>") {
-		return strings.TrimSpace(s)
-	}
-	return strings.TrimSpace(thinkTagPattern.ReplaceAllString(s, ""))
+	visible, _ := llm.SplitInlineThinkTags(s)
+	return strings.TrimSpace(visible)
 }
 
 // LLMSimpleResponse is a minimal response from a simple LLM request.

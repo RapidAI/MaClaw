@@ -133,6 +133,88 @@ func TestToolFileOnTheSameNodeDoesNotCrossTheTunnel(t *testing.T) {
 	}
 }
 
+func TestScreenshotOffersDirectURLAcrossReachableIntranetNodes(t *testing.T) {
+	t.Setenv("HUB_EDGE_NODES", "on")
+	reg := edgenode.NewRegistry(&edgeMemSettings{})
+	enroll := func(name string) edgenode.EnrollResult {
+		t.Helper()
+		code, err := reg.IssueCode(context.Background(), "tenant-a", name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		enrolled, err := reg.Enroll(context.Background(), code.Code, "desk-"+name, "", "v1", true, true, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return enrolled
+	}
+	home := enroll("home")
+	caller := enroll("caller")
+	if err := reg.SetDirectBase(context.Background(), home.NodeID, "http://192.168.10.20:18081"); err != nil {
+		t.Fatal(err)
+	}
+	prev := edgeRegistry
+	edgeRegistry = reg
+	t.Cleanup(func() { edgeRegistry = prev })
+
+	var hits []string
+	docker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits = append(hits, r.URL.Path)
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": "running"})
+	}))
+	t.Cleanup(docker.Close)
+	pool := desktoppool.New(newDesktopSettingsMem(), nil)
+	pool.Nodes = func(context.Context, string, string, string) *http.Client {
+		return &http.Client{Transport: rewriteHost{base: docker.URL}}
+	}
+	server, err := pool.CreateServer(context.Background(), "tenant-a", desktoppool.Server{
+		Name: "home", BaseURL: desktoppool.NodeBaseURL(home.NodeID), AccessToken: "desk-home",
+		NodeID: home.NodeID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.CreateAssignment(context.Background(), "tenant-a", desktoppool.Assignment{Scope: desktoppool.ScopeGlobal, ServerID: server.ID}); err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/desktop-services/screenshot", strings.NewReader(`{"tenant_id":"tenant-a","user_id":"alice"}`))
+	req.Header.Set("Authorization", "Bearer "+caller.HubToken)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	PostDesktopScreenshotHandler(pool).ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d %s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		DirectURL string `json:"direct_url"`
+		Image     string `json:"image_base64"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(out.DirectURL, "http://192.168.10.20:18081/v1/desktops/local/") || out.Image != "" {
+		t.Fatalf("cross-node direct answer %+v", out)
+	}
+	for _, hit := range hits {
+		if hit == "/v1/desktops/screenshot" {
+			t.Fatalf("screenshot bytes crossed the tunnel before the direct probe: %v", hits)
+		}
+	}
+
+	if err := reg.SetDirectBase(context.Background(), home.NodeID, "http://127.0.0.1:18081"); err != nil {
+		t.Fatal(err)
+	}
+	ctx := withEdgeCaller(context.Background(), req)
+	direct, err := issueLocalDataURL(ctx, pool, "tenant-a", "alice", "screenshot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if direct != "" {
+		t.Fatalf("loopback direct base offered to another node: %q", direct)
+	}
+}
+
 func TestLocalProbeStopsWhenTheFileCannotStayLocal(t *testing.T) {
 	t.Setenv("MACLAW_DESKTOP_API_TOKEN", "desktop-api-token")
 	t.Setenv("HUB_EDGE_NODES", "off")

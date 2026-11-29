@@ -2151,6 +2151,12 @@ type sharedAgentLoopCallbacks struct {
 	contentRetrievalKnowledgeDone   bool
 	contentRetrievalMemoryNudges    int
 	contentRetrievalKnowledgeNudges int
+	// contentRetrievalHostMemoryRan and contentRetrievalHostKnowledgeRan
+	// record that this turn already attempted the host-owned read. A knowledge
+	// store error does not set contentRetrievalKnowledgeDone. Without the
+	// latch the next iteration would run that failed read again.
+	contentRetrievalHostMemoryRan    bool
+	contentRetrievalHostKnowledgeRan bool
 	// visualPreview holds the page or deck written by the current tool call.
 	// The next tool return reads it; the loop closes the browser when the turn ends.
 	visualPreview *visualPreviewState
@@ -2858,6 +2864,9 @@ func (c *sharedAgentLoopCallbacks) IsToolAllowedForPromptProfile(name string, pr
 			// grant by design, so the grant lookup below can never admit it.
 			return true
 		}
+		if c.groupDiscoveryRetrievalAllowed(resolved) {
+			return true
+		}
 		if c.legacyPetitionAllows(resolved) {
 			// Host-owned overlays (SQL inspect, truncated auto_extract continuation)
 			// are not semantic grants but are admitted on this turn.
@@ -2972,6 +2981,12 @@ func (c *sharedAgentLoopCallbacks) IsToolAllowed(name string) bool {
 		return true
 	}
 	if semanticSurfaceIsModelDiscovery(c.semanticSurface) && modelDiscoveryExtensionName(name) {
+		return true
+	}
+	// Group retrieval is listed and executed without a semantic grant. Leaving
+	// it to the grant check drops memory and knowledge_search from the request
+	// after the discovery list just added them.
+	if c.groupDiscoveryRetrievalAllowed(name) {
 		return true
 	}
 	// Admitted skill tools are part of this request, including a file tool
@@ -3233,6 +3248,9 @@ func (c *sharedAgentLoopCallbacks) IsToolCallAllowed(name, argsJSON string) (boo
 	// search_and_install_skill, then refuse the call with an empty policy
 	// reason, so the model never searched or ran the fallback program.
 	if semanticSurfaceIsModelDiscovery(c.semanticSurface) && modelDiscoveryExtensionName(resolved) {
+		return true, ""
+	}
+	if c.groupDiscoveryRetrievalAllowed(resolved) {
 		return true, ""
 	}
 	// The planner never grants an admitted skill. Leaving the name to the
@@ -4031,7 +4049,11 @@ func (c *sharedAgentLoopCallbacks) BuildToolsForModelRequest(userText string, it
 		// admission already refuses every other name.
 		if semanticSurfaceIsModelDiscovery(c.semanticSurface) {
 			definitions = modelDiscoveryVisibleTools(c.handler, definitions)
-			definitions = appendContentRetrievalTools(c.userText, definitions)
+			var group *lansengerGroupPermissionPolicy
+			if c.loopCtx != nil {
+				group = c.loopCtx.LansengerGroupPermissions
+			}
+			definitions = applyContentRetrievalDiscoveryTools(c.handler, c.userID, c.userText, definitions, group)
 		}
 		definitions = c.withRequestControlTools(definitions)
 		c.setVisibleToolDefinitions(definitions)
@@ -4454,7 +4476,7 @@ func (c *sharedAgentLoopCallbacks) leaveLightProfileForUnsafePetition(parent too
 	}
 	intentText := semanticUserIntentText(c.userText)
 	c.systemPrompt = ensureTurnGrantPromptFence(c.systemPromptWithTaskAnchor(c.refreshedSystemPrompt(agent.CompactQueryForEmbedding(intentText))), turnGrantClassification(c.semanticSurface))
-	c.systemPrompt = ensureContentRetrievalOrderPrompt(c.systemPrompt, c.userText, semanticSurfaceIsModelDiscovery(c.semanticSurface))
+	c.systemPrompt = ensureContentRetrievalOrderPrompt(c.systemPrompt, c.userText, semanticSurfaceIsModelDiscovery(c.semanticSurface), c.loopCtx != nil && c.loopCtx.LansengerGroupPermissions != nil)
 	c.petitionPromptReady = true
 	log.Printf("[semantic-routing] petition left the light prompt: plan has a selection the light authorizer would drop")
 }
@@ -7343,6 +7365,9 @@ func (c *sharedAgentLoopCallbacks) executeSemanticTool(functionName, argsJSON st
 	if handled, allowed, reason := c.contentRetrievalGateCall(functionName, argsJSON); handled && !allowed {
 		return "[system rejected] " + reason
 	}
+	if text, handled := c.executeGroupDiscoveryRetrieval(functionName, argsJSON); handled {
+		return text
+	}
 	if rejected := c.discoveryDispatchRejection(functionName); rejected != "" {
 		return rejected
 	}
@@ -7484,6 +7509,9 @@ func (c *sharedAgentLoopCallbacks) executeSemanticToolCallWithEpoch(functionName
 	}
 	if handled, allowed, reason := c.contentRetrievalGateCall(functionName, argsJSON); handled && !allowed {
 		return "[system rejected] " + reason
+	}
+	if text, handled := c.executeGroupDiscoveryRetrieval(functionName, argsJSON); handled {
+		return text
 	}
 	if rejected := c.discoveryDispatchRejection(functionName); rejected != "" {
 		return rejected
@@ -11786,7 +11814,7 @@ func (c *sharedAgentLoopCallbacks) RefreshAfterToolExecution(name string) bool {
 		if pending && c.handler != nil && !c.semanticLightLookup() {
 			intentText := semanticUserIntentText(c.userText)
 			c.systemPrompt = ensureTurnGrantPromptFence(c.systemPromptWithTaskAnchor(c.refreshedSystemPrompt(agent.CompactQueryForEmbedding(intentText))), turnGrantClassification(c.semanticSurface))
-			c.systemPrompt = ensureContentRetrievalOrderPrompt(c.systemPrompt, c.userText, semanticSurfaceIsModelDiscovery(c.semanticSurface))
+			c.systemPrompt = ensureContentRetrievalOrderPrompt(c.systemPrompt, c.userText, semanticSurfaceIsModelDiscovery(c.semanticSurface), c.loopCtx != nil && c.loopCtx.LansengerGroupPermissions != nil)
 			c.projectSemanticDirectoryPrompt()
 		}
 		return true

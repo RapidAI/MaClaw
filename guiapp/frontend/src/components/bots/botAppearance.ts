@@ -305,12 +305,41 @@ export function nextAppearance(used: BotAppearance[]): BotAppearance {
     return { color, shape: BOT_SHAPES[used.length % (BOT_SHAPES.length - 1)] };
 }
 
-/** True when another bot (not exceptId) already has this name, ignoring case and spaces. */
+/**
+ * Bot-name identity as HUB defines it (normalizeBotName in
+ * hub/internal/botmgmt/bot_names.go): case, full-width forms and spacing
+ * folded, punctuation/symbols dropped ('#' kept), and the numbered forms
+ * "Bot 5", "bot5", "5号bot", "5号机器人", "机器人5" all read as "bot5". The
+ * dialog's taken-check and the default-name suggestion must agree with the
+ * server, or a suggested name can pass the client check and still die on
+ * submit with 已经有一个叫「…」.
+ */
+function botNameKey(name: string): string {
+    let n = name.trim().normalize('NFKC').toLowerCase();
+    n = n.replace(/[^\p{L}\p{M}\p{N}#]/gu, '');
+    const numbered = /^(?:bot|机器人)(?:no\.?|#|第)?(\d+)(?:号)?$/.exec(n)
+        || /^(?:第)?(\d+)号?(?:bot|机器人)$/.exec(n);
+    return numbered ? 'bot' + numbered[1].replace(/^0+/, '') : n;
+}
+
+/** True when another bot (not exceptId) already has this name, under Hub's name identity (botNameKey). */
 export function botNameTaken(name: string, bots: { id: string; title: string }[], exceptId = ''): boolean {
-    const norm = (s: string) => s.trim().replace(/\s+/g, ' ').toLowerCase();
-    const want = norm(name);
+    const want = botNameKey(name);
     if (!want) return false;
-    return bots.some(bot => bot.id !== exceptId && norm(bot.title) === want);
+    return bots.some(bot => bot.id !== exceptId && botNameKey(bot.title) === want);
+}
+
+/**
+ * Default name for a new bot: the first free "Bot N" (N ≥ 1). A count-based
+ * guess (`Bot ${bots.length + 1}`) collides as soon as the numbering has a
+ * gap — a deleted bot or one renamed past the count — and then every open of
+ * the create dialog suggests the same taken name again.
+ */
+export function nextBotTitle(bots: { id: string; title: string }[]): string {
+    const used = new Set(bots.map(bot => botNameKey(bot.title)));
+    let n = 1;
+    while (used.has(botNameKey(`Bot ${n}`))) n += 1;
+    return `Bot ${n}`;
 }
 
 /** The look Hub echoed for a bot, or null when Hub sent none (or an unknown shape). */

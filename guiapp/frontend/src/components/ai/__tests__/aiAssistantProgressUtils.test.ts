@@ -38,6 +38,18 @@ describe('aiAssistantProgressUtils', () => {
         // following prose keeps its pictograph and the real code body loses it.
         expect(prepareChatBodyForDisplay('$$\nx + y```\n$$\n\u{1F680} gone\n```\n\u{1F680} keep\n```')).toBe('$$\nx + y```\n$$\ngone\n```\n\u{1F680} keep\n```');
         expect(prepareChatBodyForDisplay('$$ x```\n\u{1F680} gone\n$$\n```\n\u{1F680} keep\n```')).toBe('$$ x```\ngone\n$$\n```\n\u{1F680} keep\n```');
+        // Cloud Responses turns leak chain-of-thought as <think> in the answer.
+        expect(prepareChatBodyForDisplay('<think>The user wants a game.</think>\n\nNext I look.')).toBe('Next I look.');
+        expect(prepareChatBodyForDisplay('&lt;think&gt;The user wants a plan.&lt;/think&gt;\nReady.')).toBe('Ready.');
+        expect(prepareChatBodyForDisplay('&lt;think&gt;still working')).toBe('');
+        expect(prepareChatBodyForDisplay('<think>still working')).toBe('');
+        expect(prepareChatBodyForDisplay('Answer <think>hidden</think> stays')).toBe('Answer  stays');
+        // An escaped close still ends a literal open. The old `<think>.*$` cut
+        // dropped the answer. ASCII fold must not move the cut on İ.
+        expect(prepareChatBodyForDisplay('<think>plan &lt;/think&gt; Ready')).toBe('Ready');
+        expect(prepareChatBodyForDisplay('İ<THINK>secret</think>Ready')).toBe('İReady');
+        expect(prepareChatBodyForDisplay('use <third> in the answer')).toBe('use <third> in the answer');
+        expect(prepareChatBodyForDisplay('no tags')).toBe('no tags');
         expect(prepareChatBodyForDisplay('\\[\nx + y```\n\\]\n\u{1F680} gone\n```\n\u{1F680} keep\n```')).toBe('\\[\nx + y```\n\\]\ngone\n```\n\u{1F680} keep\n```');
         expect(prepareChatBodyForDisplay('')).toBe('');
         expect(prepareChatBodyForDisplay('The\x01 user\x01 wants desktop\x01d')).toBe('The user wants desktopd');

@@ -1,5 +1,5 @@
 import { type MouseEvent } from "react";
-import { ChooseFileCompanionFiles, LoadConfig } from "../../../wailsjs/go/main/App";
+import { ChooseFileCompanionFiles, LaunchFileCompanion, LoadConfig } from "../../../wailsjs/go/main/App";
 import { BrowserOpenURL } from "../../../wailsjs/runtime";
 import { buildHubCardStoreURL } from "../../utils/hubCredits";
 import { windowDragHandleProps, type WindowDragStyle } from "../../utils/windowDrag";
@@ -90,6 +90,16 @@ const stopMouse = (handler: () => void) => (e: MouseEvent) => {
     e.stopPropagation();
     handler();
 };
+
+async function chooseAndOpenFileCompanion() {
+    try {
+        const paths = await ChooseFileCompanionFiles();
+        if (paths?.length) await LaunchFileCompanion(paths);
+    } catch (error) {
+        console.warn("[AIAssistantPanel] Failed to open file companion", error);
+    }
+}
+
 export function AssistantTitleBar({ active = true, clearHistory, clearHistoryDisabled, hideNotifications, bellHidden, inline, lang, maximized, onClose, onDismissAppUpdate, onHideWindow, onOpenAppReleaseNotes, onOpenAppUpdate, onOpenKnowledge, onOpenTutorial, onOptimizeExpert, onReturnToCoveredConversation, onSaveCurrentTask, onToggleMaximize, onTogglePreviewPanel, optimizeExpertBusy, previewPanelOpen, previewAvailable, refreshNews, showMaximizeToggle, sidebarToggles, theme: t, themeMode, title, trialReflectEnabled, updateAvailable, workflowActive }: AssistantTitleBarProps) {
     // Keep title-bar state controls on the active shell palette in both schemes.
     const themeSuccess = "var(--theme-success, #11813a)";
@@ -149,7 +159,7 @@ export function AssistantTitleBar({ active = true, clearHistory, clearHistoryDis
                     {onOpenKnowledge && <button className="ai-titlebar-tool" {...(inline ? { onMouseDown: stopMouse(onOpenKnowledge) } : { onClick: onOpenKnowledge })} style={getTitleBarToolButtonStyle(t)} title={(chromeText(lang, "Knowledge Base", "\u77e5\u8bc6\u5e93"))}><TitleBarToolIcon name="book" /></button>}
                     {onReturnToCoveredConversation ? <NewTaskWizardRunningBanner inline={inline} lang={lang} theme={t} onBack={onReturnToCoveredConversation} /> : null}
                     <button className="ai-titlebar-tool" data-testid="open-problem-report" aria-label={chromeText(lang, "Feature request or bug report", "新功能请求或Bug报告", "新功能請求或Bug報告")} {...(inline ? { onMouseDown: stopMouse(() => { window.dispatchEvent(new Event(EVENT_OPEN_PROBLEM_REPORT)); }) } : { onClick: () => { window.dispatchEvent(new Event(EVENT_OPEN_PROBLEM_REPORT)); } })} style={getTitleBarToolButtonStyle(t)} title={chromeText(lang, "Feature request or bug report", "新功能请求或Bug报告", "新功能請求或Bug報告")}><TitleBarToolIcon name="bug" /></button>
-                    <button className="ai-titlebar-tool" data-testid="open-file-companion" aria-label={(chromeText(lang, "Open with companion", "用伴读打开"))} {...(inline ? { onMouseDown: stopMouse(() => { void ChooseFileCompanionFiles(); }) } : { onClick: () => { void ChooseFileCompanionFiles(); } })} style={{ ...getTitleBarToolButtonStyle(t), width: "auto", padding: "0 10px", gap: 6 }} title={(chromeText(lang, "Open with companion", "用伴读打开"))}><TitleBarToolIcon name="guide" /><span>{(chromeText(lang, "Open with companion", "用伴读打开"))}</span></button>
+                    <button className="ai-titlebar-tool" data-testid="open-file-companion" aria-label={(chromeText(lang, "Open with companion", "用伴读打开"))} {...(inline ? { onMouseDown: stopMouse(() => { void chooseAndOpenFileCompanion(); }) } : { onClick: () => { void chooseAndOpenFileCompanion(); } })} style={{ ...getTitleBarToolButtonStyle(t), width: "auto", padding: "0 10px", gap: 6 }} title={(chromeText(lang, "Open with companion", "用伴读打开"))}><TitleBarToolIcon name="guide" /><span>{(chromeText(lang, "Open with companion", "用伴读打开"))}</span></button>
                     {onOpenTutorial && <button className="ai-titlebar-tool" {...(inline ? { onMouseDown: onOpenTutorial } : { onClick: onOpenTutorial })} style={getTitleBarToolButtonStyle(t)} title={(chromeText(lang, "Tutorial", "\u6559\u7a0b"))}><TitleBarToolIcon name="guide" /></button>}
                     <button className="ai-titlebar-tool" {...(inline ? { onMouseDown: refreshNews } : { onClick: refreshNews })} style={getTitleBarToolButtonStyle(t)} title={(chromeText(lang, "Refresh news", "\u5237\u65b0\u6d88\u606f"))}><TitleBarToolIcon name="refresh" /></button>
                     <button className="ai-titlebar-tool" disabled={!!clearHistoryDisabled} {...(inline ? { onMouseDown: clearHistoryDisabled ? undefined : clearHistory } : { onClick: clearHistoryDisabled ? undefined : clearHistory })} style={{ ...getTitleBarToolButtonStyle(t), ...(clearHistoryDisabled ? { opacity: 0.4, cursor: "not-allowed" } : {}) }} title={clearHistoryDisabled ? ((chromeText(lang, "Please wait for the current task to finish", "\u8bf7\u7b49\u5f85\u5f53\u524d\u4efb\u52a1\u5b8c\u6210"))) : ((chromeText(lang, "New conversation", "\u5f00\u59cb\u65b0\u5bf9\u8bdd")))}><TitleBarToolIcon name="eraser" /></button>

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRef } from "react";
 import { PINNED_BANNER_SLIDE_MS, PinnedMessageBanner } from "./PinnedMessageBanner";
 import type { PinnedMessage } from "../ai/usePinnedNotifications";
+import { OPEN_GUI_NAV_EVENT } from "../../utils/guiNavLink";
 
 const { browserOpenURL } = vi.hoisted(() => ({
   browserOpenURL: vi.fn(),
@@ -60,6 +61,37 @@ describe("PinnedMessageBanner", () => {
     );
     fireEvent.click(screen.getByText("立即使用"));
     expect(browserOpenURL).toHaveBeenCalledWith("https://example.com/launch");
+  });
+
+  it("opens a MaClaw feature inside the app and ignores other schemes", () => {
+    const seen: string[] = [];
+    const onOpen = (event: Event) => {
+      seen.push(String((event as CustomEvent<{ id?: string }>).detail?.id || ""));
+    };
+    window.addEventListener(OPEN_GUI_NAV_EVENT, onOpen);
+    const { rerender } = render(
+      <PinnedMessageBanner
+        messages={[pin({ link_url: "MACLAW://nav/knowledge/" })]}
+        lang="zh-Hans"
+        anchorRef={anchor()}
+        onDismiss={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByText("查看详情"));
+    expect(seen).toEqual(["knowledge"]);
+    expect(browserOpenURL).not.toHaveBeenCalled();
+
+    rerender(
+      <PinnedMessageBanner
+        messages={[pin({ link_url: "javascript:alert(1)", button_text: "打开" })]}
+        lang="zh-Hans"
+        anchorRef={anchor()}
+        onDismiss={() => {}}
+      />,
+    );
+    expect(screen.queryByText("打开")).toBeNull();
+    expect(browserOpenURL).not.toHaveBeenCalled();
+    window.removeEventListener(OPEN_GUI_NAV_EVENT, onOpen);
   });
 
   it("hides the CTA when the message carries no link", () => {

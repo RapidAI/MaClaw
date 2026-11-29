@@ -1,7 +1,8 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AssistantTitleBar } from '../AssistantTitleBar';
 import { overlayTheme } from '../aiAssistantPanelTheme';
+import { ChooseFileCompanionFiles, LaunchFileCompanion } from '../../../../wailsjs/go/main/App';
 
 const notificationState = vi.hoisted(() => ({
     current: {
@@ -31,6 +32,8 @@ const notificationState = vi.hoisted(() => ({
 }));
 
 vi.mock('../../../../wailsjs/go/main/App', () => ({
+    ChooseFileCompanionFiles: vi.fn(),
+    LaunchFileCompanion: vi.fn(),
     LoadConfig: vi.fn(),
 }));
 
@@ -70,6 +73,24 @@ describe('AssistantTitleBar', () => {
         notificationState.current.markRead.mockClear();
         notificationState.current.togglePanel.mockClear();
         notificationState.current.dismissUrgentToast.mockClear();
+        vi.mocked(ChooseFileCompanionFiles).mockReset();
+        vi.mocked(LaunchFileCompanion).mockReset();
+    });
+
+    it('opens the picked paths in the companion window', async () => {
+        vi.mocked(ChooseFileCompanionFiles).mockResolvedValue(['C:\\Notes\\a.md']);
+        vi.mocked(LaunchFileCompanion).mockResolvedValue(undefined);
+        renderTitleBar(true, true);
+        fireEvent.mouseDown(screen.getByTestId('open-file-companion'));
+        await waitFor(() => expect(LaunchFileCompanion).toHaveBeenCalledWith(['C:\\Notes\\a.md']));
+    });
+
+    it('does not open an empty companion selection', async () => {
+        vi.mocked(ChooseFileCompanionFiles).mockResolvedValue([]);
+        renderTitleBar(true, true);
+        fireEvent.mouseDown(screen.getByTestId('open-file-companion'));
+        await waitFor(() => expect(ChooseFileCompanionFiles).toHaveBeenCalledTimes(1));
+        expect(LaunchFileCompanion).not.toHaveBeenCalled();
     });
 
     it('opens the problem report from the icon left of companion', () => {

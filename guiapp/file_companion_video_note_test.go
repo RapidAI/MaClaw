@@ -142,7 +142,7 @@ func TestFileCompanionVideoNoteSidecarWithoutFFmpeg(t *testing.T) {
 	if !strings.Contains(assistant, "字幕内容") {
 		t.Fatalf("history = %q", assistant)
 	}
-	entries := app.imHandler.memory.Load("file-companion:" + sessionID)
+	entries := app.fileCompanionHandler().memory.Load("file-companion:" + sessionID)
 	stored := ""
 	for _, entry := range entries {
 		if strings.EqualFold(entry.Role, "assistant") {
@@ -156,7 +156,7 @@ func TestFileCompanionVideoNoteSidecarWithoutFFmpeg(t *testing.T) {
 
 func TestFileCompanionMediaUsesTheSharedToolSet(t *testing.T) {
 	app := newVideoNoteTestApp(t)
-	app.imHandler = &IMMessageHandler{app: app}
+	setFileCompanionTestHandler(app, &IMMessageHandler{app: app})
 	for _, name := range []string{"clip.mp4", "clip.wav", "clip.mp3", "clip.m4a", "clip.flac"} {
 		path := writeMedia(t, app, name, []byte("x"))
 		doc, err := app.FileCompanionOpen(path)
@@ -167,7 +167,7 @@ func TestFileCompanionMediaUsesTheSharedToolSet(t *testing.T) {
 		if petCompanionToolsDisabled(userID) {
 			t.Fatal("pet tool mode turned on")
 		}
-		got := agentLoopToolNamesForLog(app.imHandler.fileCompanionClosedSurfaceTools(userID))
+		got := agentLoopToolNamesForLog(app.fileCompanionHandler().fileCompanionClosedSurfaceTools(userID))
 		want := []string{
 			fileCompanionToolReadPages, fileCompanionToolRenderPage, fileCompanionToolExtractImgs,
 			fileCompanionToolRestore, fileCompanionToolGenerate, fileCompanionToolReadDocument, fileCompanionToolCraft, fileCompanionToolWebSearch, fileCompanionToolWebFetch,
@@ -183,7 +183,7 @@ func TestFileCompanionMediaUsesTheSharedToolSet(t *testing.T) {
 			continue
 		}
 		target := filepath.Join(t.TempDir(), "forged.txt")
-		result := app.imHandler.executeAgentLoopToolCall(agentLoopToolExecutionOptions{
+		result := app.fileCompanionHandler().executeAgentLoopToolCall(agentLoopToolExecutionOptions{
 			UserID: userID,
 			ToolCall: llm.ToolCall{ID: "forged", Type: "function", Function: llm.ToolCallFunction{
 				Name:      "write_file",
@@ -244,13 +244,13 @@ func TestFileCompanionRememberNoteKeepsEarlierTurns(t *testing.T) {
 		t.Fatal(err)
 	}
 	prior := fileCompanionAppendNoteExcerpt("这个页面在讲什么", "OLD_NOTE")
-	app.imHandler.memory.Save(userID, []agent.ConversationEntry{
+	app.fileCompanionHandler().memory.Save(userID, []agent.ConversationEntry{
 		{Role: "user", Content: prior},
 		{Role: "assistant", Content: "还没有笔记"},
 	})
 	app.fileCompanionRememberNote(userID, "记笔记", "https://www.youtube.com/watch?v=keep-chat")
 	app.fileCompanionRememberNote(userID, "记笔记", "https://www.youtube.com/watch?v=keep-chat")
-	loaded := app.imHandler.memory.Load(userID)
+	loaded := app.fileCompanionHandler().memory.Load(userID)
 	if len(loaded) != 6 {
 		t.Fatalf("turns = %d %#v", len(loaded), loaded)
 	}
@@ -393,7 +393,7 @@ func TestFileCompanionNoteExcerptStaysOutOfTheTranscript(t *testing.T) {
 	if err := app.ensureFileCompanionHandler(userID, opened.SessionID); err != nil {
 		t.Fatal(err)
 	}
-	app.imHandler.memory.Save(userID, []agent.ConversationEntry{
+	app.fileCompanionHandler().memory.Save(userID, []agent.ConversationEntry{
 		{Role: "user", Content: stored},
 		{Role: "assistant", Content: "只回答问题"},
 	})
@@ -404,11 +404,11 @@ func TestFileCompanionNoteExcerptStaysOutOfTheTranscript(t *testing.T) {
 	if len(history) != 2 || history[0].Text != question || strings.Contains(history[0].Text, excerpt) {
 		t.Fatalf("restored web chat = %#v", history)
 	}
-	app.imHandler.saveConversationHistoryTimed(userID, []agent.ConversationEntry{
+	app.fileCompanionHandler().saveConversationHistoryTimed(userID, []agent.ConversationEntry{
 		{Role: "user", Content: stored},
 		{Role: "assistant", Content: "只回答问题"},
 	}, nil)
-	loaded := app.imHandler.memory.Load(userID)
+	loaded := app.fileCompanionHandler().memory.Load(userID)
 	if len(loaded) != 2 {
 		t.Fatalf("saved turns = %#v", loaded)
 	}
@@ -731,7 +731,7 @@ func TestFileCompanionVideoNoteCancelKeepsChatGen(t *testing.T) {
 	if err := app.ensureFileCompanionHandler(userID, fileCompanionSessionID(canonical)); err != nil {
 		t.Fatal(err)
 	}
-	app.imHandler.memory.Append(userID, agent.ConversationEntry{Role: "user", Content: "刚才那句"})
+	app.fileCompanionHandler().memory.Append(userID, agent.ConversationEntry{Role: "user", Content: "刚才那句"})
 	gen := app.fileCompanionChatGen(userID)
 	if err := app.FileCompanionCancelNote(video); err != nil {
 		t.Fatal(err)
@@ -739,7 +739,7 @@ func TestFileCompanionVideoNoteCancelKeepsChatGen(t *testing.T) {
 	if app.fileCompanionChatGen(userID) != gen {
 		t.Fatal("cancelling a note bumped chatGen")
 	}
-	entries := app.imHandler.memory.Load(userID)
+	entries := app.fileCompanionHandler().memory.Load(userID)
 	found := false
 	for _, entry := range entries {
 		if text, _ := entry.Content.(string); strings.Contains(text, "刚才那句") {
@@ -1208,7 +1208,7 @@ func TestFileCompanionVideoNoteFrames(t *testing.T) {
 		t.Fatalf("vision note dropped the keyframe: %s", body)
 	}
 	sessionID := fileCompanionSessionID(mustCanonical(t, video))
-	if err := app.imHandler.memory.FlushUser("file-companion:" + sessionID); err != nil {
+	if err := app.fileCompanionHandler().memory.FlushUser("file-companion:" + sessionID); err != nil {
 		t.Fatal(err)
 	}
 	side := filepath.Join(app.GetDataDir(), "file-companion", "sessions", sessionID+".json")
@@ -1500,8 +1500,8 @@ func newVideoNoteTestApp(t *testing.T) *App {
 		// Close the companion conversation store: on Windows the sqlite
 		// handle would otherwise keep conversations.db locked and fail the
 		// TempDir cleanup.
-		if app.imHandler != nil && app.imHandler.memory != nil {
-			app.imHandler.memory.Stop()
+		if app.fileCompanionHandler() != nil && app.fileCompanionHandler().memory != nil {
+			app.fileCompanionHandler().memory.Stop()
 		}
 	})
 	return app

@@ -160,7 +160,19 @@ func ParseNonStreamResponsesAPIBody(body []byte) (*Response, error) {
 		}
 	}
 
-	msg.Content = StripAllExtra(strings.Join(textParts, ""))
+	// Compatible models put chain-of-thought in the answer as <think> blocks.
+	// The chat-completions parser peels those into reasoning; a JSON Responses
+	// body has to do the same or the bubble shows the raw thought.
+	channelReasoning := msg.ReasoningContent
+	visible, tagged := splitOpenAIThinkingTags(strings.Join(textParts, ""))
+	msg.Content = StripAllExtra(visible)
+	if tagged = strings.TrimSpace(tagged); tagged != "" {
+		if msg.ReasoningContent != "" {
+			msg.ReasoningContent += "\n"
+		}
+		msg.ReasoningContent += tagged
+		noteInlineThinkPark(&msg, channelReasoning, tagged)
+	}
 
 	finishReason := "stop"
 	if len(msg.ToolCalls) > 0 {

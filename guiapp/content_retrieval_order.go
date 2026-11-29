@@ -13,20 +13,34 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/intent"
 )
 
-// Content retrieval on a model-discovery turn is a fixed ladder: memory,
-// then the knowledge base, then the network. A contradiction between the
-// first two uses the knowledge base. The host lists those two reads and
-// refuses the network, local scripts, and remote commands until both have run.
+// Content retrieval on a desktop model-discovery turn is a fixed ladder:
+// memory, then the knowledge base, then the network. A contradiction
+// between the first two uses the knowledge base. The host runs those two
+// reads before it asks the model, and refuses the network, local scripts,
+// and remote commands until both have a real result. A prose copy of the
+// call is not how the step runs. A Lansenger group is outside this ladder:
+// its allow list rejects memory_recall, so the turn lists the recall-only
+// memory tool instead.
 
 const contentRetrievalOrderMark = "【内容检索】"
 
-const contentRetrievalOrderPrompt = "\n【内容检索】仅当请求需要已有事实时，先调用 memory_recall，再调用 knowledge_search。两边都没有所需事实时才用网络。记忆与知识库不一致时，以知识库为准，不要问用户选哪一份。不要用 craft_tool、本机文件或 ssh 代替这两次检索。如果目标是保存新内容，不要先做这两次检索：调用 tools_search，在 needs 中只写要使用的知识库写入工具名，加载后直接保存。用户给出的 URL 直接抓取该地址。\n"
+const contentRetrievalOrderPrompt = "\n【内容检索】查找已有事实时，宿主已经先查记忆，再查知识库，结果在前面的工具返回里。用这些结果作答。不要把检索写成正文。记忆与知识库不一致时，以知识库为准，不要问用户选哪一份。两边都没有所需事实时才用网络。不要用 craft_tool、本机文件或 ssh 代替这两次检索。若某次返回写明这一步没有完成，再用 memory_recall 或 knowledge_search 重试那一步。如果目标是保存新内容，不要先做这两次检索：调用 tools_search，在 needs 中只写要使用的知识库写入工具名，加载后直接保存。用户给出的 URL 直接抓取该地址。\n"
+
+const contentRetrievalSavePrompt = "\n【内容检索】目标是保存新内容，不要先做记忆和知识库检索。调用 tools_search，在 needs 中只写要使用的知识库写入工具名，加载后直接保存。用户给出的 URL 直接抓取该地址。\n"
 
 const contentRetrievalNeedMemory = "内容检索先调用 memory_recall，query 用用户的原话。顺序是先记忆，再知识库，后网络。记忆与知识库不一致时，以知识库为准。不要用 craft_tool、本机文件、ssh 或网络代替。"
 
 const contentRetrievalNeedKnowledge = "记忆已经查过。先调用 knowledge_search，query 用用户的原话。与记忆不一致时以知识库为准，不要问用户选哪一份。两边都没有所需事实时再用网络。"
 
-const contentRetrievalMemoryFooter = "\n下一步调用 knowledge_search，query 用用户的原话。与记忆不一致时以知识库为准，不要问用户选哪一份。这次知识库检索完成前，不要用网络、craft_tool、本机文件或 ssh。"
+// contentRetrievalMemoryFooter marks a finished memory read. The host runs
+// the knowledge read in the same request, so this result does not order
+// another call and does not keep ssh or the network closed.
+const contentRetrievalMemoryFooter = "\n记忆这一步已经完成。与记忆不一致时以知识库为准，不要问用户选哪一份。"
+
+// contentRetrievalMemoryFooterLegacy is the order stored on a finished
+// memory read before the host owned that next step. Those checkpoint rows
+// still count. New results do not repeat the order.
+const contentRetrievalMemoryFooterLegacy = "\n下一步调用 knowledge_search，query 用用户的原话。与记忆不一致时以知识库为准，不要问用户选哪一份。这次知识库检索完成前，不要用网络、craft_tool、本机文件或 ssh。"
 
 const contentRetrievalKnowledgeFooter = "\n若与记忆不一致，以本条知识库结果为准，不要问用户选哪一份。两边都没有所需事实时，再用网络。"
 
@@ -198,7 +212,7 @@ func (c *sharedAgentLoopCallbacks) contentRetrievalProgress() (memory bool, know
 		text := conversationEntryText(entry.Content)
 		switch strings.TrimSpace(entry.ToolName) {
 		case "memory", "memory_recall":
-			if strings.Contains(text, contentRetrievalMemoryFooter) {
+			if contentRetrievalMemoryMarked(text) {
 				memory = true
 			}
 		case "knowledge_search":
@@ -208,6 +222,10 @@ func (c *sharedAgentLoopCallbacks) contentRetrievalProgress() (memory bool, know
 		}
 	}
 	return memory, knowledge
+}
+
+func contentRetrievalMemoryMarked(text string) bool {
+	return strings.Contains(text, contentRetrievalMemoryFooter) || strings.Contains(text, contentRetrievalMemoryFooterLegacy)
 }
 
 // contentRetrievalTurnTools is this turn's tool rows. Checkpoint history also
@@ -241,6 +259,73 @@ func appendContentRetrievalTools(userText string, tools []map[string]interface{}
 	return appendUniqueToolDefs(tools, contentRetrievalToolDefs())
 }
 
+// applyContentRetrievalDiscoveryTools is the lookup list for one discovery
+// request. A desktop lookup adds memory_recall and knowledge_search. A group
+// discovery request lists memory, narrowed to recall, and knowledge_search
+// when sources are configured. The group allow list rejects memory_recall.
+// The rest of the discovery list stays. Filtering that whole list here would
+// hide tools_search and craft_tool before a petition. Listing the group
+// names is not enough: they are not semantic grants, so the authorizer and
+// the executor admit them through groupDiscoveryRetrievalAllowed.
+func applyContentRetrievalDiscoveryTools(h *IMMessageHandler, userID, userText string, tools []map[string]interface{}, group *lansengerGroupPermissionPolicy) []map[string]interface{} {
+	if group == nil {
+		return appendContentRetrievalTools(userText, tools)
+	}
+	tools = h.ensureLansengerGroupMemoryRecallTool(userID, tools)
+	if group.allowsKnowledge() {
+		tools = h.ensureLansengerGroupKnowledgeSearchTool(userID, tools)
+	}
+	return restrictGroupContentRetrievalTools(tools, group.allowsKnowledge())
+}
+
+// groupDiscoveryRetrievalAllowed is a retrieval name a group discovery turn
+// may call. The desktop ladder does not own the turn, and these names are
+// not semantic grants. memory_recall stays closed. Execution still checks
+// action=recall and the configured knowledge sources.
+func (c *sharedAgentLoopCallbacks) groupDiscoveryRetrievalAllowed(name string) bool {
+	if c == nil || c.loopCtx == nil || c.loopCtx.LansengerGroupPermissions == nil || !semanticSurfaceIsModelDiscovery(c.semanticSurface) {
+		return false
+	}
+	switch strings.TrimSpace(name) {
+	case "memory", "knowledge_search":
+		return c.loopCtx.LansengerGroupPermissions.allowsTool(name)
+	default:
+		return false
+	}
+}
+
+// executeGroupDiscoveryRetrieval runs the group retrieval tool through the
+// legacy handler. That handler applies the group allow list, the recall-only
+// memory contract, and the knowledge source scope. The desktop host read
+// does not.
+func (c *sharedAgentLoopCallbacks) executeGroupDiscoveryRetrieval(name, argsJSON string) (string, bool) {
+	if !c.groupDiscoveryRetrievalAllowed(name) {
+		return "", false
+	}
+	return c.executeToolWithoutSemanticSurface(name, argsJSON), true
+}
+
+// restrictGroupContentRetrievalTools drops names the group allow list rejects
+// and narrows memory to recall. Other discovery names are left in place.
+func restrictGroupContentRetrievalTools(tools []map[string]interface{}, knowledge bool) []map[string]interface{} {
+	out := make([]map[string]interface{}, 0, len(tools))
+	for _, def := range tools {
+		switch extractToolName(def) {
+		case "memory_recall":
+			continue
+		case "memory":
+			out = append(out, lansengerGroupMemoryRecallToolDefinition(def))
+		case "knowledge_search":
+			if knowledge {
+				out = append(out, def)
+			}
+		default:
+			out = append(out, def)
+		}
+	}
+	return out
+}
+
 func contentRetrievalToolDefs() []map[string]interface{} {
 	query := map[string]interface{}{
 		"type":        "string",
@@ -261,7 +346,7 @@ func contentRetrievalToolDefs() []map[string]interface{} {
 			"type": "function",
 			"function": map[string]interface{}{
 				"name":        "memory_recall",
-				"description": "先查记忆。只读。内容检索的第一步，完成后再查知识库。",
+				"description": "只读。查询已保存的记忆。本轮已经有这条工具返回时直接使用；没有返回，或返回写明没有完成时再调用。query 用用户的原话。",
 				"parameters":  schema(),
 			},
 		},
@@ -269,18 +354,64 @@ func contentRetrievalToolDefs() []map[string]interface{} {
 			"type": "function",
 			"function": map[string]interface{}{
 				"name":        "knowledge_search",
-				"description": "再查知识库。只读。与记忆不一致时以这里的结果为准。两边都没有再用网络。",
+				"description": "只读。在记忆之后查询知识库。与记忆不一致时以这里为准。本轮已经有这条工具返回时直接使用；没有返回，或返回写明没有完成时再调用。两边都没有所需事实时再用网络。",
 				"parameters":  schema(),
 			},
 		},
 	}
 }
 
-func ensureContentRetrievalOrderPrompt(prompt, userText string, discovery bool) string {
-	if !discovery || !contentRetrievalUtterance(userText) || strings.Contains(prompt, contentRetrievalOrderMark) {
+// ensureContentRetrievalOrderPrompt appends the desktop lookup contract.
+// A group turn is left unchanged: telling it to call memory_recall or
+// tools_search names tools the group allow list rejects. The group priority
+// prompt and the recall-only memory tool are that turn's lookup surface.
+func ensureContentRetrievalOrderPrompt(prompt, userText string, discovery, group bool) string {
+	if group || !discovery || !contentRetrievalUtterance(userText) || strings.Contains(prompt, contentRetrievalOrderMark) {
 		return prompt
 	}
+	if intent.ExplicitCapabilityRequestTrigger(userText) {
+		return prompt + contentRetrievalSavePrompt
+	}
 	return prompt + contentRetrievalOrderPrompt
+}
+
+// contentRetrievalHostArgs is the user's own words. The read narrows that
+// text to the subject. The recorded call keeps the original sentence.
+func contentRetrievalHostArgs(userText string) string {
+	raw, err := json.Marshal(map[string]string{"query": strings.TrimSpace(userText)})
+	if err != nil {
+		return `{"query":""}`
+	}
+	return string(raw)
+}
+
+// RunContentRetrievalStep implements agent.ContentRetrievalHostRunner.
+// One call is one read. Memory is attempted once, then knowledge once.
+// A knowledge store error does not finish that step, and the latch stops
+// the next iteration from running the same failed read again. A save
+// request, a group turn, and any turn this ladder does not own return ok
+// false so the model can write or follow the ordinary grant rules.
+func (c *sharedAgentLoopCallbacks) RunContentRetrievalStep() (name, argsJSON, result string, ok bool) {
+	if c == nil || !c.contentRetrievalOwned() || intent.ExplicitCapabilityRequestTrigger(c.userText) {
+		return "", "", "", false
+	}
+	memory, knowledge := c.contentRetrievalProgress()
+	if memory && knowledge {
+		return "", "", "", false
+	}
+	argsJSON = contentRetrievalHostArgs(c.userText)
+	if !memory {
+		if c.contentRetrievalHostMemoryRan {
+			return "", "", "", false
+		}
+		c.contentRetrievalHostMemoryRan = true
+		return "memory_recall", argsJSON, c.runContentMemoryRecall(argsJSON), true
+	}
+	if c.contentRetrievalHostKnowledgeRan {
+		return "", "", "", false
+	}
+	c.contentRetrievalHostKnowledgeRan = true
+	return "knowledge_search", argsJSON, c.runContentKnowledgeSearch(argsJSON), true
 }
 
 func (c *sharedAgentLoopCallbacks) executeContentRetrievalCall(name, argsJSON string) (string, bool) {

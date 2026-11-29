@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/RapidAI/CodeClaw/corelib/guinav"
 	"github.com/google/uuid"
 )
 
@@ -62,18 +63,19 @@ func (s *Service) localesForCreate(ctx context.Context, req CreateRequest) (stri
 
 // validatePinnedFields validates the pinned-card extras and applies defaults:
 // an empty button label falls back to the source language's "View details",
-// the link must be http(s) so BrowserOpenURL has a real target, and both stay
-// within caps.
+// the link must be http(s) or a maclaw://nav feature link, and both stay
+// within caps. A feature link is stored in canonical form.
 func validatePinnedFields(req *CreateRequest) error {
 	req.LinkURL = strings.TrimSpace(req.LinkURL)
 	if req.LinkURL != "" {
-		lower := strings.ToLower(req.LinkURL)
-		if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
-			return fmt.Errorf("link_url must start with http:// or https://")
+		canonical, ok := guinav.Canonical(req.LinkURL)
+		if !ok {
+			return fmt.Errorf("link_url must be an http(s) URL or a maclaw://nav feature link")
 		}
-		if utf8.RuneCountInString(req.LinkURL) > 500 {
+		if utf8.RuneCountInString(canonical) > 500 {
 			return fmt.Errorf("link_url exceeds 500 characters")
 		}
+		req.LinkURL = canonical
 	}
 	req.ButtonText = strings.TrimSpace(req.ButtonText)
 	if req.ButtonText == "" && (req.Pinned || req.PinnedForever) {
@@ -87,6 +89,16 @@ func validatePinnedFields(req *CreateRequest) error {
 		req.Pinned = true
 	}
 	return nil
+}
+
+// acceptedBannerLink keeps an http(s) URL or a canonical feature link.
+// A scheme the desktop must not open becomes an empty link.
+func acceptedBannerLink(raw string) string {
+	canonical, ok := guinav.Canonical(raw)
+	if !ok || utf8.RuneCountInString(canonical) > 500 {
+		return ""
+	}
+	return canonical
 }
 
 // ---------------------------------------------------------------------------
@@ -534,6 +546,9 @@ func (s *Service) CreateFromCascade(ctx context.Context, req CascadeRequest) err
 	}
 
 	now := time.Now().UTC()
+	// A cascade payload skips the admin form. Drop a link the desktop must
+	// not open, and rewrite a feature link to its canonical form.
+	incoming.LinkURL = acceptedBannerLink(incoming.LinkURL)
 
 	if existing != nil {
 		// Same normalization as the insert path. A repeat push must not keep a
@@ -576,16 +591,11 @@ func (s *Service) CreateFromCascade(ctx context.Context, req CascadeRequest) err
 		n.AudienceIDs = []string{}
 	}
 
-	if err := s.store.Create(ctx, n); err != nil {
-		return fmt.Errorf("create from cascade: %w", err)
-	}
-
-	// Immediately push to clients since cascade notifications are published directly
+	// Resolve before persisting so failed attempts remain retryable.
 	machineIDs, err := s.resolveAudienceMachines(ctx, n)
 	if err != nil {
 		return fmt.Errorf("resolve audience for cascade: %w", err)
 	}
-
 	payload := NotificationPushPayload{
 		Action:       "new",
 		Notification: n,
@@ -595,6 +605,11 @@ func (s *Service) CreateFromCascade(ctx context.Context, req CascadeRequest) err
 		return fmt.Errorf("build envelope: %w", err)
 	}
 
+	if err := s.store.Create(ctx, n); err != nil {
+		return fmt.Errorf("create from cascade: %w", err)
+	}
+
+	// Immediately push to clients since cascade notifications are published directly
 	if s.wsHub != nil {
 		if n.AudienceType == AudienceAll {
 			if err := s.wsHub.BroadcastToAll(envelope); err != nil {

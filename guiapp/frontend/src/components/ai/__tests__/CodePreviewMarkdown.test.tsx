@@ -1,5 +1,5 @@
 import React from "react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import { MarkdownPreview } from "../CodePreviewMarkdown";
 import { createCodePreviewTheme } from "../CodePreviewPanel";
@@ -141,6 +141,19 @@ describe("MarkdownPreview ink", () => {
         const theme = createCodePreviewTheme(fluentLightScheme.assistantTheme);
         const { container } = render(<MarkdownPreview content={"some ==key phrase== text"} theme={theme} />);
         expect(container.querySelector("mark")?.textContent).toBe("key phrase");
+    });
+
+    it("makes relative Repo Wiki links navigable and exposes heading anchors", () => {
+        const theme = createCodePreviewTheme(fluentLightScheme.assistantTheme);
+        const onOpenRelativeLink = vi.fn();
+        render(<MarkdownPreview content={"# 项目介绍\n\n[模块介绍](modules.md#核心模块) and [local](#项目介绍)"} theme={theme} onOpenRelativeLink={onOpenRelativeLink} />);
+
+        expect(document.getElementById("项目介绍")).toBeTruthy();
+        const links = screen.getAllByRole("link");
+        expect(links.map((link) => link.getAttribute("href"))).toEqual(["modules.md#%E6%A0%B8%E5%BF%83%E6%A8%A1%E5%9D%97", "#%E9%A1%B9%E7%9B%AE%E4%BB%8B%E7%BB%8D"]);
+        links[0].click();
+        links[1].click();
+        expect(onOpenRelativeLink.mock.calls).toEqual([["modules.md#%E6%A0%B8%E5%BF%83%E6%A8%A1%E5%9D%97"], ["#%E9%A1%B9%E7%9B%AE%E4%BB%8B%E7%BB%8D"]]);
     });
 
     it("drops raw html instead of showing or executing it", () => {

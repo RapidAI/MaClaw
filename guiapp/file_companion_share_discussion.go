@@ -947,31 +947,16 @@ func (a *App) runFileCompanionShareDiscussionTurn(canonical, token string, note 
 	return reply, nil
 }
 
-// fileCompanionShareDiscussionHandler builds the private session for one share
-// thread. The main process reuses its assistant handler with a detached
-// transcript; the companion process reuses its own private handler. Neither
-// process writes the host's normal companion transcript.
+// fileCompanionShareDiscussionHandler builds a private share transcript.
 func (a *App) fileCompanionShareDiscussionHandler(sessionID string) (*IMMessageHandler, error) {
 	if a == nil {
 		return nil, errors.New("app unavailable")
 	}
 	userID := "file-companion:" + sessionID
-	var handler *IMMessageHandler
-	if a.isFileCompanionProcess() {
-		if err := a.ensureFileCompanionHandler(userID, sessionID); err != nil {
-			return nil, err
-		}
-		handler = a.imHandler
-	} else {
-		var client *RemoteHubClient
-		if a.remoteSessions != nil {
-			client = a.remoteSessions.GetHubClient()
-		}
-		if client == nil {
-			return nil, errors.New("Hub client is unavailable")
-		}
-		handler = client.ensureIMHandler()
+	if err := a.ensureFileCompanionHandler(userID, sessionID); err != nil {
+		return nil, err
 	}
+	handler := a.fileCompanionHandler()
 	if handler == nil || handler.memory == nil {
 		return nil, errors.New("share discussion transcript is unavailable")
 	}
