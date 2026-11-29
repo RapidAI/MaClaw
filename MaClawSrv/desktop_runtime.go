@@ -803,16 +803,43 @@ func operateDesktop(ctx context.Context, scope agentruntime.Scope, args map[stri
 	}
 	// The first attempt still enters the body, so an install, git push, or
 	// compose up still asks. A key that already succeeded returns here.
+	legacyKey := desktopStepKey(scope.RunID, agentruntime.ToolCallID(ctx))
+	semanticKey := desktopSemanticStepKey(scope.RunID, desktopbot.EffectName(action, command), args)
+	key := semanticKey
+	if key == "" {
+		key = legacyKey
+	}
+	var compatKeys []string
+	if legacyKey != "" && legacyKey != key {
+		compatKeys = []string{legacyKey}
+	}
 	step := desktopbot.Step{
-		RunID:     scope.RunID,
-		Tool:      action,
-		Key:       desktopStepKey(scope.RunID, agentruntime.ToolCallID(ctx)),
-		Journaled: action == "cap_mcp",
+		RunID:      scope.RunID,
+		Tool:       action,
+		Key:        key,
+		CompatKeys: compatKeys,
+		Journaled:  action == "cap_mcp",
 	}
 	text, _, err := steps.RunDesktopStep(step, command, func() (string, error) {
 		return operateDesktopBody(ctx, scope, args)
 	})
 	return text, err
+}
+
+// desktopSemanticStepKey fingerprints the logical desktop effect rather than
+// the model call id. json.Marshal orders map keys, and args come from the
+// canonical tool payload, so the same operation repeated by a recovery turn
+// with a fresh tool_call_id lands on the same journal row. The hash never
+// exposes argument secrets in the key itself.
+func desktopSemanticStepKey(runID, effect string, args map[string]any) string {
+	if len(args) == 0 {
+		return ""
+	}
+	canonical, err := json.Marshal(args)
+	if err != nil || len(canonical) == 0 {
+		return ""
+	}
+	return desktopbot.SemanticStepKey(runID, effect, string(canonical))
 }
 
 // desktopStepKey is the journal key of one side effect. The journal table is

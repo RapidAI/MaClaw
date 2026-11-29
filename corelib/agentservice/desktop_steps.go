@@ -171,6 +171,26 @@ func (s *SQLiteStore) desktopStepStateLocked(key string) (int, error) {
 	return done, nil
 }
 
+// desktopStepCandidateKeys returns the primary key followed by compatibility
+// aliases. The primary key is the only write key; aliases are read so a
+// semantic-key deployment still honors rows written by call-id-key binaries.
+func desktopStepCandidateKeys(step desktopbot.Step) []string {
+	out := []string{}
+	seen := map[string]struct{}{}
+	for _, key := range append([]string{step.Key}, step.CompatKeys...) {
+		key = strings.TrimSpace(key)
+		if key == "" {
+			continue
+		}
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, key)
+	}
+	return out
+}
+
 // SaveDesktopStep inserts one completed step. The first result for a key
 // sticks. A failed step is not stored. schema_version is not changed.
 func (s *SQLiteStore) SaveDesktopStep(step desktopbot.Step) (desktopbot.Step, error) {
@@ -303,8 +323,9 @@ func (s *SQLiteStore) finishExecutionStep(key, status, result string) {
 // effect claim are committed in the same critical section: a prepared row is
 // written before run() is allowed to dial, so a crash can never leave a real
 // side effect with no journal row. The same committed key returns the recorded
-// result and does not call run. A read-only step always runs and is not
-// stored. An empty key is not stored.
+// result and does not call run. Compatibility aliases are consulted before
+// any new attempt, but only the primary key is written for new rows. A
+// read-only step always runs and is not stored. An empty key is not stored.
 //
 // A prepared or unknown row is never replayed: prepared means this process is
 // still running it, and unknown means a dead attempt may already have run the
@@ -321,44 +342,58 @@ func (s *SQLiteStore) RunDesktopStep(step desktopbot.Step, command string, run f
 		text, err := run()
 		return text, false, err
 	}
-	key := strings.TrimSpace(step.Key)
+	keys := desktopStepCandidateKeys(step)
 	s.mu.Lock()
 	if err := s.guardDesktopStepsLocked(); err != nil {
 		s.mu.Unlock()
 		return "", false, err
 	}
-	if key == "" {
+	if len(keys) == 0 {
 		s.mu.Unlock()
 		text, err := run()
 		return text, false, err
 	}
+	key := keys[0]
 	if err := s.ensureDesktopStepTableLocked(); err != nil {
 		s.mu.Unlock()
 		return "", false, err
 	}
-	state, err := s.desktopStepStateLocked(key)
-	if err != nil {
-		s.mu.Unlock()
-		return "", false, err
+	states := make(map[string]int, len(keys))
+	for _, candidate := range keys {
+		state, stateErr := s.desktopStepStateLocked(candidate)
+		if stateErr != nil {
+			s.mu.Unlock()
+			return "", false, stateErr
+		}
+		states[candidate] = state
 	}
-	switch state {
-	case 1: // committed: replay the recorded result, never re-dial.
-		text, done, ferr := s.finishedDesktopStepLocked(key)
+	// A prepared/unknown alias wins over every other state. It means some
+	// attempt may already have performed the effect; even if another alias was
+	// later committed, this is a reconciliation fact rather than permission to
+	// dial again.
+	for _, candidate := range keys {
+		if states[candidate] == 0 || states[candidate] == 3 {
+			s.mu.Unlock()
+			return "", false, desktopbot.ErrStepOutcomeUnknown
+		}
+	}
+	for _, candidate := range keys {
+		if states[candidate] != 1 {
+			continue
+		}
+		// Committed: replay the recorded result, never re-dial. Compatibility
+		// rows are read here but not rewritten; new attempts use the primary key.
+		text, done, ferr := s.finishedDesktopStepLocked(candidate)
 		s.mu.Unlock()
 		if ferr != nil {
 			return "", false, ferr
 		}
 		if !done {
-			return "", false, fmt.Errorf("desktop step %s state changed under the journal lock", key)
+			return "", false, fmt.Errorf("desktop step %s state changed under the journal lock", candidate)
 		}
 		return text, true, nil
-	case 0: // a live prepared row; this process still owns it via liveSteps.
-		s.mu.Unlock()
-		return "", false, desktopbot.ErrStepOutcomeUnknown
-	case 3: // unknown: a dead attempt may already have run the side effect.
-		s.mu.Unlock()
-		return "", false, desktopbot.ErrStepOutcomeUnknown
 	}
+	var err error
 	// state -1 (no row) or 2 (failed): claim the step by writing a prepared
 	// row in the same critical section that decides run() may dial.
 	runID := strings.TrimSpace(step.RunID)

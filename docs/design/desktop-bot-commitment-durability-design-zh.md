@@ -306,6 +306,15 @@ CREATE TABLE execution_steps (
 
 如果外部平台自身支持幂等键（例如创建订单/上传对象），`idempotency_key` 必须原样传给外部平台；否则它只是内部对账键，不能假装外部副作用天然幂等。
 
+#### 2026-11-29 step-key 升级：语义指纹优先，tool_call_id 只做兼容别名
+
+桌面机副作用的主幂等键不再依赖模型当次生成的 `tool_call_id`。主机侧把 canonical tool args 做哈希，生成
+`desktop-step:v1:<run_id>:<effect_name>:<sha256(canonical_args)>`；恢复轮即使给出新的 `call_0/call_1`，只要效果名与参数语义相同，仍会命中同一条 journal 并回放已提交结果。参数只进入哈希，不把 secret 明文写入 key。
+
+升级前已经写入的 `run_id:tool_call_id`（以及更早的裸 `tool_call_id`）是新主键的 compatibility alias：执行前必须先读别名；别名是 committed 就直接回放，别名是 prepared/unknown 就必须按 unknown 阻塞，不允许用新主键绕过。新行只写语义主键，不回写别名。
+
+边界：同一个 run 内参数完全相同的副作用被视为同一逻辑操作的 retry。用户明确要求的第二次相同操作必须用不同参数、不同 run/occurrence，或调用方提供的业务幂等键区分；recurring timer 的每次 occurrence 是独立 run，因此不会被这个规则合并。mailbox draft id、schedule delivery key、外部平台幂等键等业务键继续优先，不被语义键替换。第一阶段覆盖现有已 journal 的效果（install、git push、compose up、cap_mcp、mailbox/delivery 等）；click/type/普通 shell 的更细 effect 分类是后续硬化项，不能借本项假装所有外部副作用都已被分类。
+
 ### 8.5 worker_leases
 
 ```sql
@@ -975,13 +984,13 @@ execution_epoch（执行路径）
 | 1 | ✅ 已覆盖 | `TestCommitmentCreateIsIdempotentAndDurable`（store 幂等）+ `TestPostMessageIdempotentReplayDoesNotConsumeRateLimitToken`（intake 幂等边界）+ `TestCommitmentRequirementSameContentIsIdempotentAcrossIntakeAndLiveMirror` | — |
 | 2 | ✅ 已覆盖（2026-11-29 补） | `TestRouteBotMessageParallelTasksSupplementLandsInCorrectCommitmentLineage`：三并行任务下补充路由到第一个任务且 commitment 落入正确 session lineage、exactly-1 不多建；另有 `TestRouteBotMessageByContent`/`UnsureAndTimeoutGoToMain`、`TestDesktopLongJobPromptCarriesCommitmentSupplement` | — |
 | 3 | ✅ 已覆盖（2026-11-29 澄清流） | `TestRouteBotMessageAmbiguousReturnsClarificationCandidates`、`TestRouteBotMessageBareContinueFallsBackToClarification`（歧义/裸继续 → main+clarify+候选，不选任务）+ `TestRouteClarificationCandidatesEnterExecutionInputOnly`、`TestRouteClarificationCandidatesSurviveIntoPendingAnswer`（候选进入执行输入且随 pending-ask 保留）+ `TestHubRouteClarifyPostsToMainWithCandidatesMetadata`（hub 透传不改路由） | 第一阶段的既定边界是不做跨 session/commitment 机械迁移；见 §21.6 |
-| 4 | ⚠️ 机制性覆盖 | `TestResumeInterruptedRunOnce`（恢复恰好一次 + 用户通告）+ `TestResumeInterruptedRunBlocksOnUnknownDesktopSideEffect` + trajectory checkpoint 回灌 | 恢复语义是 trajectory 续跑而非 step-journal 重放——"已完成步骤不重复"依赖模型读 trajectory + uncertain_action 门，无 step 级幂等键。真 kill -9 端到端注入未做（需容器级编排） |
+| 4 | ⚠️ 机制性覆盖（step-key 已升级） | `TestResumeInterruptedRunOnce`（恢复恰好一次 + 用户通告）+ `TestResumeInterruptedRunBlocksOnUnknownDesktopSideEffect` + trajectory checkpoint 回灌 + `TestDesktopBotDurableCases/semantic_primary_reads_legacy_committed_key`、`unknown_compat_key_blocks_new_attempt`（store 兼容别名）+ MaClawSrv `semantic_key_replays_despite_new_call_id`（恢复轮 call id 改变仍回放） | 真 kill -9 端到端注入未做（需容器级编排）；click/type/普通 shell 的保守 effect 分类仍未全覆盖，跨 run/question-continuation 的相同参数操作默认不合并（其防重复依赖 checkpoint 的 must_not_repeat） |
 | 5 | ✅ 已覆盖 | `TestResumeInterruptedRunBlocksOnUnknownDesktopSideEffect`（unknown 副作用阻塞恢复）+ `TestReviewedHostRepoMutatePushIsUnknownWhenTheRemoteCannotBeRead` 等 unknown 语义测试 | — |
 | 6 | ⚠️ 部分覆盖 | `TestCallerDisconnectLeavesTheLoggedInDesktopUp`、`TestDisconnectDuringContinuationKeepsTheHandoff` | desktopd 重连后 commitment 映射"不新建、不丢失"的直接注入未做；依赖 startup recovery（`RecoverCommitmentsAtStartup`）兜底 |
 | 7 | ✅ 已覆盖（store 层） | `TestCommitmentNotificationSurvivesStoreReopen`、`TestFileStoreRunLifecycleTransactionPersistsOutboxAcrossRestart`、`TestCommitmentNotificationOutboxCreatesMissingReceiptOnce` | Hub 侧重启补发属 hub 投递管线，outbox 持久化本身已验证 |
 | 8 | ✅ 已覆盖 | `TestCommitmentExecutionLeaseEpochAndTakeover`（lease/epoch/takeover）+ `TestCommitmentRecoveredFailureProjectionIsEpochFenced`、`TestDesktopStepWritesEpochFencedCheckpoint`（旧 epoch 写入失败）+ `TestMissedRequirementFromOldEpochDoesNotReopenRecoveredCompletion` | — |
 
-结论：6 项全覆盖（1/2/3/5/7/8），1 项机制性/部分覆盖（4），1 项（6）依赖间接兜底。优先补缺顺序：4（step 级幂等键是设计升级）→ 6。
+结论：6 项全覆盖（1/2/3/5/7/8），1 项机制性/部分覆盖（4），1 项（6）依赖间接兜底。优先补缺顺序：4 的剩余项是真 kill -9 端到端编排与更宽 effect 分类；产品路由链路下一步转向 6。
 
 ### 22.2 产品指标
 

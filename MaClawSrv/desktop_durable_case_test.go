@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
@@ -37,6 +38,82 @@ func TestDesktopBotDurableCases(t *testing.T) {
 		})
 		if err != nil || text != "已安装" || opened != 0 {
 			t.Fatalf("text=%q err=%v opened=%d", text, err, opened)
+		}
+	})
+
+	t.Run("semantic_key_replays_despite_new_call_id", func(t *testing.T) {
+		t.Setenv(desktopHubURLEnv, "")
+		t.Setenv(desktopHubTokenEnv, "")
+		db := openSrvDurableDB(t)
+		args := map[string]any{"action": "install", "packages": []any{"curl"}}
+		semantic := desktopSemanticStepKey("run-semantic", "install", args)
+		if semantic == "" {
+			t.Fatal("empty semantic key")
+		}
+		if _, err := db.SaveDesktopStep(desktopbot.Step{RunID: "run-semantic", Number: 1, Tool: "install", Key: semantic, Result: "已安装", Done: true}); err != nil {
+			t.Fatal(err)
+		}
+		bindDesktopSteps(db)
+		t.Cleanup(func() { bindDesktopSteps(nil) })
+		opened := 0
+		prev := desktopRemoteSession
+		desktopRemoteSession = func(context.Context, string, string) (desktopEndpoint, error) {
+			opened++
+			return desktopEndpoint{}, context.Canceled
+		}
+		t.Cleanup(func() { desktopRemoteSession = prev })
+
+		ctx := agentruntime.WithToolCallID(context.Background(), "call-new-after-recovery")
+		text, err := operateDesktop(ctx, agentruntime.Scope{TenantID: "tenant", UserID: "alice", RunID: "run-semantic"}, args)
+		if err != nil || text != "已安装" || opened != 0 {
+			t.Fatalf("text=%q err=%v opened=%d", text, err, opened)
+		}
+	})
+
+	t.Run("first_attempt_writes_semantic_key_and_second_call_id_replays", func(t *testing.T) {
+		t.Setenv(desktopHubURLEnv, "")
+		t.Setenv(desktopHubTokenEnv, "")
+		db := openSrvDurableDB(t)
+		bindDesktopSteps(db)
+		t.Cleanup(func() { bindDesktopSteps(nil) })
+		prevSession := desktopRemoteSession
+		prevInstall := desktopRemoteInstall
+		installCalls := 0
+		desktopRemoteSession = func(context.Context, string, string) (desktopEndpoint, error) {
+			return desktopEndpoint{CDP: "http://10.0.0.8:19020", Display: ":20"}, nil
+		}
+		desktopRemoteInstall = func(context.Context, string, string, []string) (string, error) {
+			installCalls++
+			return "installed: curl", nil
+		}
+		t.Cleanup(func() {
+			desktopRemoteSession = prevSession
+			desktopRemoteInstall = prevInstall
+			desktopbot.ResetDangerState()
+		})
+		scope := agentruntime.Scope{TenantID: "tenant", UserID: "alice", InstanceID: "install-bot", RunID: "run-write"}
+		turn := agentruntime.TurnRequest{
+			Scope: scope,
+			Input: agentservice.ExecuteRequest{Message: agentservice.Message{Metadata: map[string]string{"bot_phase": "execute"}}},
+		}
+		args := map[string]any{"action": "install", "packages": []any{"curl"}}
+		first, err := (desktopRuntimeModule{}).InvokeTool(agentruntime.WithToolCallID(context.Background(), "call-original"), turn, "desktop", args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		second, err := (desktopRuntimeModule{}).InvokeTool(agentruntime.WithToolCallID(context.Background(), "call-after-recovery"), turn, "desktop", args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if first == "" || second != first || installCalls != 1 {
+			t.Fatalf("first=%q second=%q installCalls=%d", first, second, installCalls)
+		}
+		steps, err := db.ListDesktopSteps("run-write")
+		if err != nil || len(steps) != 1 {
+			t.Fatalf("steps=%+v err=%v", steps, err)
+		}
+		if !strings.HasPrefix(steps[0].Key, "desktop-step:v1:run-write:install:") || strings.Contains(steps[0].Key, "call-original") {
+			t.Fatalf("journal key is not semantic: %q", steps[0].Key)
 		}
 	})
 

@@ -205,6 +205,60 @@ func TestDesktopBotDurableCases(t *testing.T) {
 		}
 	})
 
+	t.Run("semantic_primary_reads_legacy_committed_key", func(t *testing.T) {
+		db, _ := openDurableDB(t)
+		const legacyKey = "run-legacy:call-install"
+		if _, err := db.SaveDesktopStep(desktopbot.Step{RunID: "run-legacy", Number: 1, Tool: "install", Key: legacyKey, Result: "已安装", Done: true}); err != nil {
+			t.Fatal(err)
+		}
+		ran := 0
+		text, replayed, err := db.RunDesktopStep(desktopbot.Step{
+			RunID:      "run-legacy",
+			Number:     1,
+			Tool:       "install",
+			Key:        desktopbot.SemanticStepKey("run-legacy", "install", `{"action":"install","packages":["curl"]}`),
+			CompatKeys: []string{legacyKey},
+		}, "", func() (string, error) {
+			ran++
+			return "再次安装", nil
+		})
+		if err != nil || !replayed || ran != 0 || text != "已安装" {
+			t.Fatalf("text=%q replayed=%v ran=%d err=%v", text, replayed, ran, err)
+		}
+	})
+
+	t.Run("unknown_compat_key_blocks_new_attempt", func(t *testing.T) {
+		db, path := openDurableDB(t)
+		if _, _, err := db.RunDesktopStep(desktopbot.Step{RunID: "run-unknown-compat", Number: 1, Tool: "install", Key: "run-unknown-compat:done"}, "", func() (string, error) {
+			return "done", nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = raw.Exec(`INSERT INTO desktop_step_journal(idempotency_key, run_id, step_no, tool, result, done) VALUES(?,?,?,?,?,3)`, "run-unknown-compat:call-install", "run-unknown-compat", 2, "install", "")
+		raw.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		ran := 0
+		_, _, err = db.RunDesktopStep(desktopbot.Step{
+			RunID:      "run-unknown-compat",
+			Number:     2,
+			Tool:       "install",
+			Key:        desktopbot.SemanticStepKey("run-unknown-compat", "install", `{"action":"install","packages":["curl"]}`),
+			CompatKeys: []string{"run-unknown-compat:call-install"},
+		}, "", func() (string, error) {
+			ran++
+			return "再次安装", nil
+		})
+		if !errors.Is(err, desktopbot.ErrStepOutcomeUnknown) || ran != 0 {
+			t.Fatalf("ran=%d err=%v", ran, err)
+		}
+	})
+
 	t.Run("unknown_not_replayed_after_crash", func(t *testing.T) {
 		db, path := openDurableDB(t)
 		// One committed step both creates the journal table and proves a good

@@ -2831,11 +2831,13 @@ func (c *coreAgentCallbacks) replayDoneDesktopStep(name, argsJSON, callID string
 	}
 	tool := strings.TrimSpace(name)
 	command := ""
+	var args map[string]any
 	if strings.TrimSpace(argsJSON) != "" {
-		args, err := agentruntime.ParseToolArgumentsObject(argsJSON)
+		parsed, err := agentruntime.ParseToolArgumentsObject(argsJSON)
 		if err != nil {
 			return "", false
 		}
+		args = parsed
 		command = desktopReplayArg(args, "command")
 		if tool == "desktop" || tool == "computer" {
 			if action := desktopReplayArg(args, "action"); action != "" {
@@ -2848,15 +2850,35 @@ func (c *coreAgentCallbacks) replayDoneDesktopStep(name, argsJSON, callID string
 	if !desktopbot.SideEffect(tool, command) && tool != "cap_mcp" {
 		return "", false
 	}
-	key := desktopbot.StepKey(c.runtimeRequest.RunID, callID, 0)
-	if key == "" {
-		return "", false
+	keys := []string{}
+	seen := map[string]struct{}{}
+	addKey := func(key string) {
+		key = strings.TrimSpace(key)
+		if key == "" {
+			return
+		}
+		if _, ok := seen[key]; ok {
+			return
+		}
+		seen[key] = struct{}{}
+		keys = append(keys, key)
 	}
-	text, done, err := steps.FinishedDesktopStep(key)
-	if err != nil || !done {
-		return "", false
+	if len(args) > 0 {
+		if canonical, err := json.Marshal(args); err == nil {
+			addKey(desktopbot.SemanticStepKey(c.runtimeRequest.RunID, desktopbot.EffectName(tool, command), string(canonical)))
+		}
 	}
-	return text, true
+	if runID := strings.TrimSpace(c.runtimeRequest.RunID); runID != "" && strings.TrimSpace(callID) != "" {
+		addKey(runID + ":" + strings.TrimSpace(callID))
+	}
+	addKey(desktopbot.StepKey(c.runtimeRequest.RunID, callID, 0))
+	for _, key := range keys {
+		text, done, err := steps.FinishedDesktopStep(key)
+		if err == nil && done {
+			return text, true
+		}
+	}
+	return "", false
 }
 
 func desktopReplayArg(args map[string]any, key string) string {

@@ -1,6 +1,8 @@
 package desktopbot
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"path/filepath"
 	"strconv"
@@ -33,6 +35,11 @@ type Step struct {
 	// SideEffect(tool, command) is false. A generic bridge such as cap_mcp can
 	// dial a side effect the classifier cannot see, so the caller marks it.
 	Journaled bool
+	// CompatKeys are older keys for the same logical operation. They are read
+	// before a new attempt is allowed, but new rows are written only under Key.
+	// This lets a deployment move from call-id keys to semantic keys without
+	// losing the side effects journaled by interrupted pre-upgrade runs.
+	CompatKeys []string
 }
 
 // ResumePlan is where a crashed round continues.
@@ -46,8 +53,10 @@ type ResumePlan struct {
 	Blocked  []string
 }
 
-// StepKey is the idempotency key. An existing tool call id is the key.
-// Otherwise the key is run_id plus a step number. An empty key is not stored.
+// StepKey is the legacy caller-supplied idempotency key. An existing tool
+// call id is the key; otherwise the key is run_id plus a step number. New
+// desktop machine side effects use SemanticStepKey as their primary key and
+// keep this value only as a compatibility alias.
 func StepKey(runID, toolCallID string, number int) string {
 	if id := strings.TrimSpace(toolCallID); id != "" {
 		return id
@@ -57,6 +66,24 @@ func StepKey(runID, toolCallID string, number int) string {
 		return runID + ":" + strconv.Itoa(number)
 	}
 	return ""
+}
+
+// SemanticStepKey is the stable intra-run idempotency key for a desktop
+// machine side effect. Unlike a model tool_call_id, it depends on the effect
+// and canonical argument payload, so a recovery turn that emits the same
+// logical operation with a fresh call id still replays the journaled result.
+// The payload is hashed: secrets in arguments never become the key. Keys are
+// scoped to one run because a repeated calendar occurrence or a fresh user
+// instruction is a distinct logical effect even when its arguments are equal.
+func SemanticStepKey(runID, effect, canonicalArgs string) string {
+	runID = strings.TrimSpace(runID)
+	effect = strings.TrimSpace(effect)
+	canonicalArgs = strings.TrimSpace(canonicalArgs)
+	if runID == "" || effect == "" || canonicalArgs == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(canonicalArgs))
+	return "desktop-step:v1:" + runID + ":" + effect + ":" + hex.EncodeToString(sum[:])
 }
 
 // SideEffect reports whether a retry of this tool must return the recorded

@@ -18,3 +18,22 @@ func TestDesktopStepKeyIsRunScoped(t *testing.T) {
 		t.Fatal("no run id keeps the call id")
 	}
 }
+
+func TestDesktopSemanticStepKeyIgnoresCallIDAndMapOrder(t *testing.T) {
+	argsA := map[string]any{"action": "install", "packages": []any{"curl"}}
+	argsB := map[string]any{"packages": []any{"curl"}, "action": "install"}
+	a := desktopSemanticStepKey("run-a", "install", argsA)
+	b := desktopSemanticStepKey("run-a", "install", argsB)
+	if a == "" || a != b {
+		t.Fatalf("canonical args must produce one key: %q %q", a, b)
+	}
+	if got := desktopSemanticStepKey("run-b", "install", argsA); got == a {
+		t.Fatal("semantic key is not run scoped")
+	}
+	if got := desktopSemanticStepKey("run-a", "install", map[string]any{"action": "install", "packages": []any{"git"}}); got == a {
+		t.Fatal("semantic key does not include arguments")
+	}
+	if desktopSemanticStepKey("", "install", argsA) != "" || desktopSemanticStepKey("run-a", "", argsA) != "" || desktopSemanticStepKey("run-a", "install", nil) != "" {
+		t.Fatal("incomplete semantic identity must not journal")
+	}
+}
