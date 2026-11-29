@@ -101,8 +101,21 @@ func (a *App) SetRepoWikiEnabled(projectPath string, enabled bool) (RepoWikiStat
 	if err != nil || !startGeneration {
 		return status, err
 	}
+	// The run publishes its own result. Reading the live status here can
+	// already contain that result's error, and the client treats any error
+	// on this response as an enable failure.
+	return a.admitRepoWikiEnable(projectPath, status), nil
+}
+
+// admitRepoWikiEnable starts generation and returns the snapshot taken at
+// admission. Generating follows the run that is now in the map. Error stays
+// empty: a failure the run records is a later revision, not this response.
+func (a *App) admitRepoWikiEnable(projectPath string, status RepoWikiStatus) RepoWikiStatus {
+	projectPath = normalizeProjectSessionPath(projectPath)
 	a.startRepoWikiRun(projectPath, true)
-	return a.repoWikiStatus(projectPath), nil
+	status.Generating = a.repoWikiRunActive(projectPath)
+	status.Error = ""
+	return status
 }
 
 // repoWikiWritePlaceholder writes one page that is not already on disk.
@@ -407,7 +420,7 @@ func (a *App) runRepoWikiGeneration(ctx context.Context, projectPath string, for
 	priorError := a.repoWikiError(projectPath)
 	modelReady := repoWikiModelConfigured(a.repoWikiLLMConfig(projectPath))
 	now := time.Now()
-	if repoWikiStateMatches(state, stateErr, treeFP, "", force, priorError, modelReady, now) {
+	if repoWikiSnapshotIsCurrent(ws, state, stateErr, treeFP, "", force, priorError, modelReady, now) {
 		return nil
 	}
 	if ws.kind == "local" {
@@ -416,7 +429,7 @@ func (a *App) runRepoWikiGeneration(ctx context.Context, projectPath string, for
 		}
 	}
 	fingerprint := repoWikiSnapshotFingerprint(snapshot)
-	if repoWikiStateMatches(state, stateErr, "", fingerprint, force, priorError, modelReady, now) {
+	if repoWikiSnapshotIsCurrent(ws, state, stateErr, "", fingerprint, force, priorError, modelReady, now) {
 		a.backfillRepoWikiTreeFingerprint(projectPath, ws, state, stateErr, treeFP)
 		return nil
 	}
@@ -557,6 +570,36 @@ func repoWikiStateMatches(state repoWikiDiskState, readErr error, treeFP, fullFP
 		return true
 	}
 	return fullFP != "" && state.Fingerprint == fullFP
+}
+
+// The source fingerprint does not cover .repowiki itself. A matching tree
+// still needs every required page on disk, or a deleted page would never
+// be written again.
+func repoWikiSnapshotIsCurrent(ws *repoWikiWorkspace, state repoWikiDiskState, stateErr error, treeFP, fullFP string, force bool, priorError string, modelReady bool, now time.Time) bool {
+	if !repoWikiStateMatches(state, stateErr, treeFP, fullFP, force, priorError, modelReady, now) {
+		return false
+	}
+	return repoWikiPagesReady(ws)
+}
+
+func repoWikiPagesReady(ws *repoWikiWorkspace) bool {
+	if ws == nil {
+		return false
+	}
+	pages, err := ws.listPages()
+	if err != nil {
+		return false
+	}
+	have := make(map[string]bool, len(pages))
+	for _, page := range pages {
+		have[path.Base(page.Path)] = true
+	}
+	for _, name := range repoWikiRequiredPages {
+		if !have[name] {
+			return false
+		}
+	}
+	return true
 }
 
 // Snapshot stamps keep fractional seconds. Two completions in the same

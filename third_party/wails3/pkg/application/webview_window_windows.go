@@ -1823,6 +1823,14 @@ func (w *windowsWebviewWindow) WndProc(msg uint32, wparam, lparam uintptr) uintp
 				globalApplication.handleFatalError(err)
 			}
 		}
+	case w32.WM_DESTROY:
+		// The HWND is being torn down regardless of which path initiated it
+		// (Close(), the X button, or process shutdown). The Go-level destroy()
+		// hook only runs for the explicit WebviewWindow.Destroy() path, so the
+		// corner reconciler must be stopped here or its goroutine leaks for
+		// the life of the process - and a recycled HWND could even be clipped
+		// by mistake. stopCornerRegionReconciler is idempotent.
+		w.stopCornerRegionReconciler()
 	case w32.WM_CLOSE:
 
 		if atomic.LoadUint32(&w.parent.unconditionallyClose) == 0 {

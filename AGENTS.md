@@ -254,6 +254,10 @@
   cannot be disabled there).
   Runtime `SetFrameless` toggles are wired: enabling frameless starts the
   reconciler, disabling clears the clip (or the native frame would be cut).
+  The reconciler is stopped in the WM_DESTROY handler, not just the Go-level
+  destroy() - destroy() only runs for explicit WebviewWindow.Destroy() calls,
+  while the X-button WM_CLOSE path never reaches it, which would leak the
+  goroutine for the process lifetime (and a recycled HWND could get clipped).
 - Verification on an RDP session: GDI screen captures (BitBlt/CopyFromScreen)
   return black for GPU-composed content, so pixel-level verification is
   impossible there — use GetWindowRgn/GetRgnBox on the hwnd chain for

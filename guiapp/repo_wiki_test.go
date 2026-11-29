@@ -481,6 +481,71 @@ func TestRepoWikiEnableWritesMissingPlaceholdersWithoutStartingGeneration(t *tes
 	}
 }
 
+func TestRepoWikiMissingPageDoesNotCountAsCurrent(t *testing.T) {
+	root := t.TempDir()
+	wiki := filepath.Join(root, repoWikiDir)
+	if err := os.Mkdir(wiki, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range repoWikiRequiredPages {
+		if name == "modules.md" {
+			continue
+		}
+		if err := os.WriteFile(filepath.Join(wiki, name), []byte("# "+name+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ws := &repoWikiWorkspace{kind: "local", root: root}
+	state := repoWikiDiskState{TreeFingerprint: "tree", Fingerprint: "full"}
+	now := time.Now()
+	if repoWikiSnapshotIsCurrent(ws, state, nil, "tree", "", false, "", false, now) {
+		t.Fatal("missing modules.md counted as current")
+	}
+	if err := os.WriteFile(filepath.Join(wiki, "modules.md"), []byte("# modules\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !repoWikiSnapshotIsCurrent(ws, state, nil, "tree", "", false, "", false, now) {
+		t.Fatal("complete wiki was not current")
+	}
+	if repoWikiSnapshotIsCurrent(ws, state, nil, "tree", "", true, "", false, now) {
+		t.Fatal("forced refresh counted as current")
+	}
+}
+
+func TestRepoWikiEnableAdmissionDoesNotPublishTheRunError(t *testing.T) {
+	root := t.TempDir()
+	app := &App{}
+	ws := &repoWikiWorkspace{kind: "local", root: root}
+	projectPath := normalizeProjectSessionPath(root)
+	status, startGeneration, err := app.prepareRepoWikiEnable(projectPath, ws)
+	if err != nil || !startGeneration || status.Error != "" || status.Revision == 0 {
+		t.Fatalf("status=%+v start=%v err=%v", status, startGeneration, err)
+	}
+	// Hold the only generation slot so the admitted run cannot finish, clear
+	// the seeded error, or replace this snapshot before the assertion.
+	gate := app.repoWikiGenerationGate()
+	gate <- struct{}{}
+	t.Cleanup(func() {
+		app.cancelRepoWikiRun(projectPath)
+		<-gate
+	})
+	const runError = "scan failed"
+	app.setRepoWikiError(projectPath, runError)
+	status.Error = runError
+
+	admitted := app.admitRepoWikiEnable(projectPath, status)
+	if admitted.Error != "" || !admitted.Enabled || !admitted.Generating || admitted.Revision != status.Revision {
+		t.Fatalf("admitted=%+v", admitted)
+	}
+	live := app.repoWikiStatusFromWorkspace(projectPath, ws)
+	if live.Error != runError || !live.Generating {
+		t.Fatalf("live=%+v", live)
+	}
+	if got := app.repoWikiRevision(projectPath); got != status.Revision {
+		t.Fatalf("revision=%d want %d", got, status.Revision)
+	}
+}
+
 func TestRepoWikiPlaceholderPagesAreNavigable(t *testing.T) {
 	pages := repoWikiPlaceholderPages()
 	if len(pages) != len(repoWikiRequiredPages) {
