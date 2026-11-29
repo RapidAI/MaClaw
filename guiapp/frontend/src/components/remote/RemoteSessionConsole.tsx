@@ -2,7 +2,20 @@ import { useState, useRef, useCallback, useEffect, useMemo, type Dispatch, type 
 import { Z } from "../ui/zIndex";
 import type { RemoteSessionView } from "./types";
 import { SendRemoteSessionInput, SendRemoteSessionRawInput, SendRemoteSessionImage, CaptureRemoteScreenshot, CaptureRemoteWindowScreenshot, GetRemoteSession, InterruptRemoteSession, SetFullscreen } from "../../../wailsjs/go/main/App";
-import { IconBolt, IconCheck, IconChevronRight, IconCross, IconFolder, StatusGlyph } from "../ai/WorkbenchIcons";
+import { IconBolt, IconCheck, IconChevronRight, IconCross, IconFolder, IconKeyboard, IconMonitor, StatusGlyph } from "../ai/WorkbenchIcons";
+import {
+    CameraIcon,
+    ClearScreenIcon,
+    CompressIcon,
+    ExpandIcon,
+    ImageIcon,
+    PowerIcon,
+    PromptIcon,
+    RawInputIcon,
+    SendIcon,
+    StopIcon,
+} from "./consoleIcons";
+import "./RemoteSessionConsole.css";
 import {
     leadingIndentColumns,
     leadingIndentText,
@@ -40,168 +53,26 @@ const TERMINAL_STATUSES = new Set([
     "closed", "done", "completed", "terminated", "error",
 ]);
 
-/* ── Static styles extracted to avoid re-creation per render ── */
+/* ── Inline styles that CSS cannot express ──
+   All chrome/layout styling lives in RemoteSessionConsole.css with --theme-*
+   tokens so the console follows the app light/dark scheme. Inline here: the
+   overlay stacking contract (Z ladder) and the Wails drag-region attributes. */
 
 const overlayStyle: React.CSSProperties = {
     position: "fixed",
     inset: 0,
     zIndex: Z.stickyToast,
-    display: "flex",
-    flexDirection: "column",
-    background: "#0c0c0c",
-    textAlign: "left",
 };
 
-const titleBarStyle: React.CSSProperties = {
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "space-between",
-    padding: "0 10px",
-    height: "36px",
-    background: "#1e1e1e",
-    borderBottom: "1px solid #263447",
-    flexShrink: 0,
-    gap: "6px",
+const titleBarDragProps = {
     // @ts-ignore — Wails custom CSS property for native window dragging
     "--wails-draggable": "drag",
-    cursor: "grab",
 } as React.CSSProperties;
 
-const titleLeftStyle: React.CSSProperties = {
-    display: "flex",
-    alignItems: "center",
-    gap: "8px",
-    minWidth: 0,
-    flex: 1,
-    // Allow dragging from the left side of the title bar too
-    cursor: "grab",
-};
-
-const trafficLightsStyle: React.CSSProperties = {
-    display: "flex",
-    gap: "5px",
-    flexShrink: 0,
-};
-
-const dotBase: React.CSSProperties = {
-    width: 10,
-    height: 10,
-    borderRadius: "50%",
-    display: "inline-block",
-};
-
-const titleTextStyle: React.CSSProperties = {
-    color: "#b0b0b0",
-    fontSize: "11px",
-    fontFamily: "Consolas, 'SF Mono', monospace",
-    overflow: "hidden",
-    textOverflow: "ellipsis",
-    whiteSpace: "nowrap",
-};
-
-const titleRightStyle: React.CSSProperties = {
-    display: "flex",
-    gap: "4px",
-    flexShrink: 0,
-    // Exclude buttons from drag region so they remain clickable
-    // @ts-ignore — Wails custom CSS property
+const actionsNoDragProps = {
+    // @ts-ignore — Wails custom CSS property; keeps the icon buttons clickable
     "--wails-draggable": "no-drag",
-    cursor: "default",
 } as React.CSSProperties;
-
-const outputAreaStyle: React.CSSProperties = {
-    flex: 1,
-    minHeight: 0,
-    maxHeight: "none",
-    padding: "8px 10px",
-    fontSize: "12px",
-    lineHeight: 1.45,
-    overflowY: "auto",
-    overflowX: "hidden",
-    whiteSpace: "normal",
-    wordBreak: "normal",
-    overflowWrap: "break-word",
-    textAlign: "left",
-    color: "#d4d4d4",
-    background: "#0c0c0c",
-};
-
-// Style for raw terminal output (PTY mode) — preserve exact line breaks,
-// use monospace font, no word-breaking, horizontal scroll for overflow.
-const rawTerminalStyle: React.CSSProperties = {
-    flex: 1,
-    minHeight: 0,
-    padding: "8px 10px",
-    whiteSpace: "pre",
-    overflowY: "auto",
-    overflowX: "auto",
-    fontFamily: "'Cascadia Code', 'Cascadia Mono', 'SF Mono', 'Consolas', 'Courier New', monospace",
-    fontSize: "12px",
-    lineHeight: 1.45,
-    color: "#d4d4d4",
-    background: "#0c0c0c",
-};
-
-const inputBarStyle: React.CSSProperties = {
-    display: "flex",
-    alignItems: "center",
-    gap: "6px",
-    padding: "6px 10px",
-    paddingBottom: "max(6px, env(safe-area-inset-bottom))",
-    background: "#1a1a1a",
-    borderTop: "1px solid #263447",
-    flexShrink: 0,
-};
-
-const promptStyle: React.CSSProperties = {
-    color: "var(--theme-success, #11813a)",
-    fontFamily: "Consolas, monospace",
-    fontSize: "13px",
-    flexShrink: 0,
-    userSelect: "none",
-};
-
-const inputStyle: React.CSSProperties = {
-    flex: 1,
-    minWidth: 0,
-    background: "transparent",
-    border: "none",
-    outline: "none",
-    color: "#d4d4d4",
-    fontFamily: "Consolas, 'Courier New', monospace",
-    fontSize: "14px",
-    padding: "8px 0",
-};
-
-const actionBtnStyle: React.CSSProperties = {
-    background: "transparent",
-    border: "none",
-    color: "#b0bec5",
-    fontSize: "11px",
-    fontFamily: "Consolas, monospace",
-    cursor: "pointer",
-    padding: "4px 8px",
-    borderRadius: "4px",
-    lineHeight: 1,
-    minHeight: "28px",
-    minWidth: "28px",
-    display: "inline-flex",
-    alignItems: "center",
-    justifyContent: "center",
-};
-
-const inputBtnStyle: React.CSSProperties = {
-    background: "transparent",
-    border: "1px solid",
-    borderRadius: "4px",
-    padding: "6px 12px",
-    fontSize: "13px",
-    fontFamily: "Consolas, monospace",
-    cursor: "pointer",
-    lineHeight: 1,
-    minHeight: "34px",
-    flexShrink: 0,
-};
 
 /** Duration (ms) before the send-status feedback auto-clears. */
 const SEND_INFO_TIMEOUT = 3000;
@@ -244,7 +115,7 @@ function streamStatusRow(
 type StreamRowStyleKey = StreamStatusKind | "bolt" | "path";
 const STREAM_STATUS_ROW_STYLE: Record<StreamRowStyleKey, React.CSSProperties> = {
     tool: { color: "var(--theme-primary, #2f5f98)", fontWeight: 700, marginTop: "0.3em" },
-    pending: { color: "#94a3b8" },
+    pending: { color: "var(--theme-text-muted, #94a3b8)" },
     bolt: { color: "var(--theme-success, #11813a)", fontWeight: 700, marginTop: "0.4em" },
     ok: { color: "var(--theme-success, #11813a)" },
     warn: { color: "var(--theme-warning, #aa5d05)" },
@@ -252,25 +123,29 @@ const STREAM_STATUS_ROW_STYLE: Record<StreamRowStyleKey, React.CSSProperties> = 
     path: { color: "var(--theme-primary, #2f5f98)" },
 };
 
-const SEND_FEEDBACK_BAR_BASE: React.CSSProperties = {
-    display: "flex",
-    alignItems: "center",
-    gap: 6,
-    padding: "2px 10px",
-    fontSize: "11px",
-    fontFamily: "Consolas, monospace",
-    flexShrink: 0,
+// ── Localized status labels for the title-bar pill (raw statuses are English
+// words from the backend; the pill is user-facing chrome, so translate the
+// known ones and pass unknowns through unchanged) ──
+const STATUS_LABELS: Record<string, [string, string, string]> = {
+    running: ["Running", "运行中", "執行中"],
+    busy: ["Busy", "执行中", "執行中"],
+    waiting_input: ["Waiting for input", "等待输入", "等待輸入"],
+    stopped: ["Stopped", "已停止", "已停止"],
+    finished: ["Finished", "已完成", "已完成"],
+    done: ["Done", "已完成", "已完成"],
+    completed: ["Completed", "已完成", "已完成"],
+    failed: ["Failed", "失败", "失敗"],
+    error: ["Error", "错误", "錯誤"],
+    killed: ["Killed", "已终止", "已終止"],
+    terminated: ["Terminated", "已终止", "已終止"],
+    exited: ["Exited", "已退出", "已退出"],
+    closed: ["Closed", "已关闭", "已關閉"],
 };
-const SEND_FEEDBACK_BAR_OK: React.CSSProperties = {
-    ...SEND_FEEDBACK_BAR_BASE,
-    background: "rgba(79, 127, 111, 0.12)",
-    color: "var(--theme-success, #11813a)",
-};
-const SEND_FEEDBACK_BAR_ERR: React.CSSProperties = {
-    ...SEND_FEEDBACK_BAR_BASE,
-    background: "rgba(196, 61, 52, 0.12)",
-    color: "var(--theme-danger, #e07a72)",
-};
+
+function statusLabel(status: string, lang: string): string {
+    const labels = STATUS_LABELS[status];
+    return labels ? localizeText(lang, labels[0], labels[1], labels[2]) : status;
+}
 
 function renderLegacyStreamLine(key: string | number, mark: string, body: string): React.ReactNode | null {
     const visual = legacyMarkVisual(mark);
@@ -317,7 +192,7 @@ function renderMarkdownLine(text: string, key: string | number): React.ReactNode
     // Blockquote: > text
     if (/^>\s/.test(trimmed)) {
         return (
-            <div key={key} style={{ borderLeft: "1px solid #475569", paddingLeft: "8px", color: "#94a3b8", fontStyle: "italic", minHeight: "1.4em" }}>
+            <div key={key} style={{ borderLeft: "1px solid var(--theme-border, #475569)", paddingLeft: "8px", color: "var(--theme-text-muted, #94a3b8)", fontStyle: "italic", minHeight: "1.4em" }}>
                 {renderInlineMarkdown(trimmed.slice(2))}
             </div>
         );
@@ -348,7 +223,7 @@ function renderMarkdownLine(text: string, key: string | number): React.ReactNode
                 textIndent: "-0.7em",
                 minHeight: "1.4em",
             }}>
-                <span style={{ color: "#94a3b8" }}>-</span>{" "}
+                <span style={{ color: "var(--theme-text-muted, #94a3b8)" }}>-</span>{" "}
                 {renderInlineMarkdown(trimmed.slice(2))}
             </div>
         );
@@ -360,7 +235,7 @@ function renderMarkdownLine(text: string, key: string | number): React.ReactNode
         const indentPad = orderedListIndentPadding(ordered.indentCols);
         return (
             <div key={key} style={{ display: "flex", minHeight: "1.4em", minWidth: 0, paddingLeft: indentPad }}>
-                <span style={{ color: "#94a3b8", ...orderedListMarkerLayoutStyle }}>{ordered.marker}</span>
+                <span style={{ color: "var(--theme-text-muted, #94a3b8)", ...orderedListMarkerLayoutStyle }}>{ordered.marker}</span>
                 <span style={{ flex: 1, overflowWrap: "break-word", minWidth: 0 }}>{renderInlineMarkdown(ordered.body)}</span>
             </div>
         );
@@ -390,13 +265,13 @@ function renderInlineMarkdown(text: string): React.ReactNode[] {
         const m = match[0];
         if (match[1]) {
             // `code`
-            parts.push(<code key={idx++} style={{ background: "#1f2937", color: "#9fb7d6", padding: "1px 4px", borderRadius: "3px", fontSize: "0.92em" }}>{m.slice(1, -1)}</code>);
+            parts.push(<code key={idx++} style={{ background: "var(--theme-control-well, #1f2937)", color: "var(--theme-primary-strong, #9fb7d6)", padding: "1px 4px", borderRadius: "3px", fontSize: "0.92em" }}>{m.slice(1, -1)}</code>);
         } else if (match[2]) {
             // **bold**
-            parts.push(<strong key={idx++} style={{ color: "#e5edf6", fontWeight: 700 }}>{m.slice(2, -2)}</strong>);
+            parts.push(<strong key={idx++} style={{ color: "var(--theme-text-primary, #e5edf6)", fontWeight: 700 }}>{m.slice(2, -2)}</strong>);
         } else if (match[3]) {
             // *italic*
-            parts.push(<em key={idx++} style={{ color: "#c7d2df" }}>{m.slice(1, -1)}</em>);
+            parts.push(<em key={idx++} style={{ color: "var(--theme-text-secondary, #c7d2df)" }}>{m.slice(1, -1)}</em>);
         } else if (match[4]) {
             // [text](url)
             const lm = m.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
@@ -422,7 +297,7 @@ function renderInlineMarkdown(text: string): React.ReactNode[] {
 
 // ── Static Q&A styles ──
 const userDividerStyle: React.CSSProperties = {
-    borderTop: "1px solid #263447",
+    borderTop: "1px solid var(--theme-border-subtle, #263447)",
     margin: "8px 0 4px 0",
 };
 const promptStyleQA: React.CSSProperties = {
@@ -431,9 +306,9 @@ const promptStyleQA: React.CSSProperties = {
 };
 const responseBlockStyle: React.CSSProperties = {
     padding: "4px 0 4px 8px",
-    borderLeft: "1px solid #263447",
+    borderLeft: "1px solid var(--theme-border-subtle, #263447)",
     margin: "2px 0",
-    color: "#d4d4d4",
+    color: "var(--theme-text-primary, #d4d4d4)",
 };
 
 export function RemoteSessionConsole(props: Props) {
@@ -677,7 +552,7 @@ export function RemoteSessionConsole(props: Props) {
         } catch (e) {
             showSendInfo(false, `Esc: ${String(e)}`);
         }
-    }, [session.id, refreshSessionsOnly, showSendInfo, showPrompt]);
+    }, [session.id, refreshSessionsOnly, showSendInfo]);
 
     const handleKill = useCallback(async () => {
         try { await killRemoteSession(session.id); onClose(); } catch { /* already stopped */ }
@@ -700,9 +575,15 @@ export function RemoteSessionConsole(props: Props) {
         }
     }, [isFullscreen, onClose]);
 
-    // Close on Escape key — respects fullscreen state (restore first, then close)
+    // Close on Escape key — respects fullscreen state (restore first, then close).
+    // IME composition cancel also fires a keydown with key "Escape"; closing the
+    // console then would kill the turn view mid-sentence, so composing events
+    // (keyCode 229 legacy path included) are ignored.
     useEffect(() => {
-        const handler = (e: KeyboardEvent) => { if (e.key === "Escape") handleCloseOrRestore(); };
+        const handler = (e: KeyboardEvent) => {
+            if (e.isComposing || e.keyCode === 229) return;
+            if (e.key === "Escape") handleCloseOrRestore();
+        };
         window.addEventListener("keydown", handler);
         return () => window.removeEventListener("keydown", handler);
     }, [handleCloseOrRestore]);
@@ -796,7 +677,8 @@ export function RemoteSessionConsole(props: Props) {
     }, [session.id, refreshSessionsOnly, showSendInfo]);
 
     const statusColor = status === "running" || status === "busy" ? "var(--theme-success, #11813a)"
-        : status === "waiting_input" ? "var(--theme-primary, #2f5f98)" : "#a8b8c8";
+        : status === "waiting_input" ? "var(--theme-primary, #2f5f98)" : "var(--theme-text-muted, #a8b8c8)";
+    const statusLive = status === "running" || status === "busy";
 
     // ── Build output elements ──
     const outputElements = useMemo((): React.ReactNode[] => {
@@ -860,19 +742,13 @@ export function RemoteSessionConsole(props: Props) {
             for (const img of imgs) {
                 responseLines.push(
                     <div key={`img-${img.image_id}`} style={{ margin: "8px 0", textAlign: "left" }}>
-                        <div style={{ color: "#94a3b8", fontSize: "10px", marginBottom: "4px" }}>
+                        <div className="rsc-image-caption">
                             {img.media_type}
                         </div>
                         <img
                             src={`data:${img.media_type};base64,${img.data}`}
                             alt="session output"
-                            style={{
-                                maxWidth: "100%",
-                                maxHeight: "400px",
-                                borderRadius: "4px",
-                                border: "1px solid #263447",
-                                display: "block",
-                            }}
+                            className="rsc-image-frame"
                         />
                     </div>
                 );
@@ -899,18 +775,18 @@ export function RemoteSessionConsole(props: Props) {
             if (codeBlockLines.length > 0) {
                 responseLines.push(
                     <pre key={`code-${responseLines.length}`} style={{
-                        background: "#1a1a1a",
-                        border: "1px solid #263447",
-                        borderRadius: "4px",
+                        background: "var(--theme-control-well, #1a1a1a)",
+                        border: "1px solid var(--theme-border-subtle, #263447)",
+                        borderRadius: "var(--radius-sm)",
                         padding: "8px 10px",
                         margin: "4px 0",
                         fontSize: "0.9em",
                         overflowX: "auto",
-                        color: "#9fb7d6",
+                        color: "var(--theme-text-primary, #9fb7d6)",
                         lineHeight: 1.5,
                         wordBreak: "normal",
                     }}>
-                        {codeBlockLang && <div style={{ color: "#94a3b8", fontSize: "0.85em", marginBottom: "4px" }}>{codeBlockLang}</div>}
+                        {codeBlockLang && <div style={{ color: "var(--theme-text-muted, #94a3b8)", fontSize: "0.85em", marginBottom: "4px" }}>{codeBlockLang}</div>}
                         <code>{codeBlockLines.join("\n")}</code>
                     </pre>
                 );
@@ -1041,58 +917,63 @@ export function RemoteSessionConsole(props: Props) {
     }, [rawLines, session.output_images, clearOffset]);
 
     return (
-        <div style={overlayStyle}>
+        <div className="rsc-overlay" style={overlayStyle}>
             {/* ── Title bar ── */}
-            <div style={titleBarStyle}>
-                <div style={titleLeftStyle}>
-                    <div style={trafficLightsStyle}>
-                        <span style={{ ...dotBase, background: "var(--theme-text-muted)" }} />
-                        <span style={{ ...dotBase, background: "var(--theme-border)" }} />
-                        <span style={{ ...dotBase, background: "var(--theme-primary)" }} />
-                    </div>
-                    <span aria-hidden="true" style={{ width: 7, height: 7, borderRadius: "50%", background: statusColor, flexShrink: 0 }} />
-                    <span style={titleTextStyle}>
-                        {session.tool || "session"}{session.execution_mode && session.execution_mode !== "pty" ? ` (${session.execution_mode})` : ""} · {status}
-                    </span>
-                </div>
+            <div className="rsc-titlebar" style={titleBarDragProps}>
+                <span className="rsc-badge" aria-hidden="true">
+                    <PromptIcon size={14} />
+                </span>
+                <span className="rsc-title">
+                    {session.tool || "session"}{session.execution_mode && session.execution_mode !== "pty" ? ` (${session.execution_mode})` : ""}
+                </span>
+                <span className="rsc-status-pill" style={{ color: statusColor }}>
+                    <span className={statusLive ? "rsc-status-dot rsc-status-dot--live" : "rsc-status-dot"} aria-hidden="true" />
+                    {statusLabel(status, currentLang)}
+                </span>
 
-                <div style={titleRightStyle}>
-                    <button onClick={handleClear}
-                        style={{ ...actionBtnStyle, color: "var(--theme-primary, #2f5f98)" }}
+                <div className="rsc-actions" style={actionsNoDragProps}>
+                    <button onClick={handleClear} className="rsc-iconbtn"
+                        aria-label={localizeText(currentLang, "Clear screen", "清屏", "清屏")}
                         title={localizeText(currentLang, "Clear screen", "清屏", "清屏")}>
-                        CLEAR
+                        <ClearScreenIcon />
                     </button>
                     <button onClick={handleToggleFullscreen}
-                        style={{ ...actionBtnStyle, color: isFullscreen ? "var(--theme-success)" : "#b0bec5" }}
+                        className={isFullscreen ? "rsc-iconbtn rsc-iconbtn--active" : "rsc-iconbtn"}
+                        aria-label={localizeText(currentLang, "Toggle fullscreen", "切换全屏", "切換全螢幕")}
+                        aria-pressed={isFullscreen}
                         title={localizeText(currentLang, "Toggle fullscreen", "切换全屏", "切換全螢幕")}>
-                        {isFullscreen ? "WIN" : "FULL"}
+                        {isFullscreen ? <CompressIcon /> : <ExpandIcon />}
                     </button>
+                    {!readOnly && <span className="rsc-actions__divider" aria-hidden="true" />}
                     {!readOnly && !isStructured && (
-                        <button onClick={handleEsc} disabled={sessionClosed}
-                            style={actionBtnStyle} title="Escape">
-                            Esc
+                        <button onClick={handleEsc} disabled={sessionClosed} className="rsc-iconbtn"
+                            aria-label="Escape" title="Escape">
+                            <IconKeyboard size={15} />
                         </button>
                     )}
                     {!readOnly && (
-                        <button onClick={handleCtrlC} disabled={sessionClosed}
-                            style={{ ...actionBtnStyle, color: "var(--theme-primary, #4a8cff)" }}
+                        <button onClick={handleCtrlC} disabled={sessionClosed} className="rsc-iconbtn"
+                            aria-label={isStructured ? localizeText(currentLang, "Interrupt", "中断", "中斷") : "Ctrl+C"}
                             title={isStructured ? localizeText(currentLang, "Interrupt", "中断", "中斷") : "Ctrl+C"}>
-                            {isStructured ? "INT" : "CTRL-C"}
+                            <StopIcon />
                         </button>
                     )}
                     {!readOnly && (
-                        <button onClick={handleKill} disabled={sessionClosed}
-                            style={{ ...actionBtnStyle, color: "var(--theme-danger, #e07a72)" }}
+                        <button onClick={handleKill} disabled={sessionClosed} className="rsc-iconbtn rsc-iconbtn--danger"
+                            aria-label={localizeText(currentLang, "Terminate", "终止", "終止")}
                             title={localizeText(currentLang, "Terminate", "终止", "終止")}>
-                            Kill
+                            <PowerIcon />
                         </button>
                     )}
-                    <button onClick={handleCloseOrRestore}
-                        style={{ ...actionBtnStyle, color: "#cbd5e1", padding: "0 8px" }}
+                    <span className="rsc-actions__divider" aria-hidden="true" />
+                    <button onClick={handleCloseOrRestore} className="rsc-iconbtn"
+                        aria-label={isFullscreen
+                            ? localizeText(currentLang, "Restore window", "还原窗口", "還原視窗")
+                            : localizeText(currentLang, "Close", "关闭", "關閉")}
                         title={isFullscreen
                             ? localizeText(currentLang, "Restore window", "还原窗口", "還原視窗")
                             : localizeText(currentLang, "Close", "关闭", "關閉")}>
-                        {isFullscreen ? "RESTORE" : "CLOSE"}
+                        <IconCross size={15} />
                     </button>
                 </div>
             </div>
@@ -1100,11 +981,11 @@ export function RemoteSessionConsole(props: Props) {
             {/* ── Output area ── */}
             <div
                 ref={outputContainerRef}
-                className={isStructured ? "terminal-output" : undefined}
-                style={isStructured ? outputAreaStyle : rawTerminalStyle}
+                className={isStructured ? "rsc-output terminal-output" : "rsc-output rsc-output--raw"}
+                style={isStructured ? { maxHeight: "none" } : undefined}
             >
                 {rawLines.length === 0 ? (
-                    <span style={{ color: "#94a3b8" }}>$ _</span>
+                    <span className="rsc-empty">$ _</span>
                 ) : isStructured ? (
                     outputElements
                 ) : (
@@ -1115,23 +996,12 @@ export function RemoteSessionConsole(props: Props) {
 
             {/* ── Status feedback ── */}
             {pendingQuestion && (
-                <div style={{
-                    flexShrink: 0,
-                    padding: "8px 10px",
-                    background: "color-mix(in srgb, var(--theme-primary) 10%, transparent)",
-                    borderTop: "1px solid rgba(91, 120, 152, 0.26)",
-                    borderBottom: "1px solid rgba(91, 120, 152, 0.26)",
-                    color: "#9fb7d6",
-                    fontFamily: "Consolas, monospace",
-                    fontSize: "12px",
-                    display: "grid",
-                    gap: 6,
-                }}>
-                    {pendingQuestion.header && <div style={{ fontWeight: 700 }}>{pendingQuestion.header}</div>}
+                <div className="rsc-question">
+                    {pendingQuestion.header && <div className="rsc-question__header">{pendingQuestion.header}</div>}
                     {pendingQuestion.question && <div>{pendingQuestion.question}</div>}
-                    {pendingQuestion.hint && <div style={{ color: "#94a3b8" }}>Hint: {pendingQuestion.hint}</div>}
+                    {pendingQuestion.hint && <div className="rsc-question__hint">Hint: {pendingQuestion.hint}</div>}
                     {pendingQuestion.options && pendingQuestion.options.length > 0 && (
-                        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                        <div className="rsc-question__options">
                             {pendingQuestion.options.map((option) => {
                                 const label = option.label || option.description || "Option";
                                 return (
@@ -1139,7 +1009,7 @@ export function RemoteSessionConsole(props: Props) {
                                         key={label}
                                         type="button"
                                         onClick={() => handleQuestionOption(label)}
-                                        style={{ ...inputBtnStyle, color: "#9fb7d6", borderColor: "#475569", minHeight: 28, padding: "4px 10px" }}
+                                        className="rsc-chip"
                                         title={option.description || label}
                                     >
                                         {label}
@@ -1152,7 +1022,7 @@ export function RemoteSessionConsole(props: Props) {
             )}
 
             {sendFeedback && (
-                <div style={sendFeedback.ok ? SEND_FEEDBACK_BAR_OK : SEND_FEEDBACK_BAR_ERR} role="status">
+                <div className={sendFeedback.ok ? "rsc-feedback rsc-feedback--ok" : "rsc-feedback rsc-feedback--err"} role="status">
                     {sendFeedback.ok
                         ? <IconCheck size={12} color="currentColor" />
                         : <IconCross size={12} color="currentColor" />}
@@ -1162,35 +1032,35 @@ export function RemoteSessionConsole(props: Props) {
 
             {/* ── Input bar ── */}
             {!readOnly && (
-            <div style={inputBarStyle}>
-                <span style={{ ...promptStyle, display: "inline-flex", alignItems: "center" }}>
+            <div className="rsc-composer">
+                <div className="rsc-composer__field">
                     <IconChevronRight size={14} color="currentColor" />
-                </span>
-                <input
-                    ref={inputRef}
-                    type="text"
-                    style={inputStyle}
-                    value={remoteInputDrafts[session.id] || ""}
-                    onChange={(e) => handleInputChange(e.target.value)}
-                    onCompositionStart={() => setComposing(true)}
-                    onCompositionEnd={() => setComposing(false)}
-                    onKeyDown={(e) => {
-                        if (e.key === "Enter" && !composing) {
-                            e.preventDefault();
-                            handleSend();
-                        }
-                    }}
-                    placeholder={disabled ? (sessionClosed ? localizeText(currentLang, "Session ended", "会话已结束", "會話已結束") : localizeText(currentLang, "Sending...", "发送中...", "發送中...")) : (isStructured ? localizeText(currentLang, "Type a message...", "输入消息...", "輸入訊息..." ) : localizeText(currentLang, "Type a command...", "输入命令...", "輸入命令..."))}
-                    disabled={disabled}
-                    autoCapitalize="off"
-                    autoCorrect="off"
-                    spellCheck={false}
-                />
+                    <input
+                        ref={inputRef}
+                        type="text"
+                        className="rsc-input"
+                        value={remoteInputDrafts[session.id] || ""}
+                        onChange={(e) => handleInputChange(e.target.value)}
+                        onCompositionStart={() => setComposing(true)}
+                        onCompositionEnd={() => setComposing(false)}
+                        onKeyDown={(e) => {
+                            if (e.key === "Enter" && !composing) {
+                                e.preventDefault();
+                                handleSend();
+                            }
+                        }}
+                        placeholder={disabled ? (sessionClosed ? localizeText(currentLang, "Session ended", "会话已结束", "會話已結束") : localizeText(currentLang, "Sending...", "发送中...", "發送中...")) : (isStructured ? localizeText(currentLang, "Type a message...", "输入消息...", "輸入訊息..." ) : localizeText(currentLang, "Type a command...", "输入命令...", "輸入命令..."))}
+                        disabled={disabled}
+                        autoCapitalize="off"
+                        autoCorrect="off"
+                        spellCheck={false}
+                    />
+                </div>
                 {!isStructured && (
-                    <button onClick={handleSendRaw} disabled={disabled}
-                        style={{ ...inputBtnStyle, color: "var(--theme-primary, #2f5f98)", borderColor: "var(--theme-primary, #2f5f98)" }}
+                    <button onClick={handleSendRaw} disabled={disabled} className="rsc-iconbtn"
+                        aria-label={localizeText(currentLang, "Send character by character (TUI)", "逐字符发送 (TUI)", "逐字元發送 (TUI)")}
                         title={localizeText(currentLang, "Send character by character (TUI)", "逐字符发送 (TUI)", "逐字元發送 (TUI)")}>
-                        Raw
+                        <RawInputIcon />
                     </button>
                 )}
                 {isSDK && (
@@ -1205,33 +1075,34 @@ export function RemoteSessionConsole(props: Props) {
                         <button
                             onClick={() => fileInputRef.current?.click()}
                             disabled={disabled || imageUploading}
-                            style={{ ...inputBtnStyle, color: "var(--theme-primary, #4a8cff)", borderColor: "var(--theme-primary, #4a8cff)" }}
+                            className="rsc-iconbtn"
+                            aria-label={localizeText(currentLang, "Upload image (or paste)", "上传图片 (也可粘贴)", "上傳圖片 (也可貼上)")}
                             title={localizeText(currentLang, "Upload image (or paste)", "上传图片 (也可粘贴)", "上傳圖片 (也可貼上)")}
                         >
-                            {imageUploading ? "..." : "IMG"}
+                            <ImageIcon />
                         </button>
                         <button
                             onClick={handleScreenshot}
                             disabled={disabled || imageUploading}
-                            style={{ ...inputBtnStyle, color: "var(--theme-success, #11813a)", borderColor: "var(--theme-success, #11813a)" }}
+                            className="rsc-iconbtn"
+                            aria-label={localizeText(currentLang, "Capture screenshot (fullscreen or window)", "截图 (全屏或指定窗口)", "截圖 (全螢幕或指定視窗)")}
                             title={localizeText(currentLang, "Capture screenshot (fullscreen or window)", "截图 (全屏或指定窗口)", "截圖 (全螢幕或指定視窗)")}
                         >
-                            SHOT
+                            <CameraIcon />
                         </button>
                     </>
                 )}
-                <button onClick={handleSend} disabled={disabled}
-                    style={{ ...inputBtnStyle, color: "var(--theme-primary, #2f5f98)", borderColor: "var(--theme-primary, #2f5f98)" }}
+                <button onClick={handleSend} disabled={disabled} className="rsc-iconbtn rsc-iconbtn--primary"
+                    aria-label={localizeText(currentLang, "Send", "发送", "發送")}
                     title={localizeText(currentLang, "Send", "发送", "發送")}>
-                    {sending ? "..." : "SEND"}
+                    <SendIcon />
                 </button>
             </div>
             )}
             {readOnly && (
-                <div style={{ ...inputBarStyle, justifyContent: "center" }}>
-                    <span style={{ color: "#b0bec5", fontSize: "11px", fontFamily: "Consolas, monospace" }}>
-                        {localizeText(currentLang, "AI process monitor mode - view only", "AI 进程监控模式 - 仅查看", "AI 進程監控模式 - 僅查看")}
-                    </span>
+                <div className="rsc-statusbar">
+                    <IconMonitor size={13} />
+                    <span>{localizeText(currentLang, "AI process monitor mode - view only", "AI 进程监控模式 - 仅查看", "AI 進程監控模式 - 僅查看")}</span>
                 </div>
             )}
         </div>

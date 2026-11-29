@@ -231,6 +231,10 @@ func Main(v string) {
 			// Windows 11 keeps native DWM rounding (see main.go v2 comment);
 			// Windows 10 disables the decorations it cannot render.
 			DisableFramelessWindowDecorations: !app.IsNativeRoundedCorners(),
+			// Windows 10 has no DWM rounding at all, so the frameless window
+			// clips itself (and the WebView2 widget chain) to a rounded-rect
+			// region instead. Windows 11 stays on the native DWM corners.
+			FramelessCornerRadius: framelessCornerRadiusForPlatform(),
 			// THE fix for the RDP white screen: v3.1.0's app-level
 			// UseVisualHosting option is a no-op (its env var has no consumer
 			// in this version — verified against the vendored source). The

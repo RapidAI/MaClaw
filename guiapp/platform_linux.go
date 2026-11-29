@@ -686,3 +686,9 @@ func (a *App) syncToSystemEnv(config corelib.AppConfig) {
 func (a *App) findSh() (string, error) {
 	return "/bin/sh", nil
 }
+
+// framelessCornerRadiusForPlatform returns zero on Linux: the option is
+// Windows-only and rounding is the compositor's job.
+func framelessCornerRadiusForPlatform() int {
+	return 0
+}

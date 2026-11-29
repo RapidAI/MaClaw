@@ -576,7 +576,10 @@ func semanticToolsSearchRun(cb *sharedAgentLoopCallbacks, argsJSON string) strin
 		decision = semanticToolsSearchDecision{text: exclusiveAlone + "\n", closing: exclusiveAlone}
 	} else {
 		deferCallNow := len(semanticToolsSearchListedNeeds(catalog, requestedNames, statusOf)) > 0
-		decision = semanticToolsSearchSurfaceDecision(cb, catalog, statusOf, deferCallNow)
+		// The floor call is a directory browse's action. A search that
+		// named tools keeps the tail this result already chose: a listed
+		// name, a failed petition, or the load line.
+		decision = semanticToolsSearchSurfaceDecision(cb, catalog, statusOf, deferCallNow, len(requestedNames) == 0)
 	}
 	// A guided skill has no function to call. Its body is this result.
 	// It stays in the head. The preview keeps the head of an over-budget
@@ -648,7 +651,15 @@ func semanticToolsSearchRun(cb *sharedAgentLoopCallbacks, argsJSON string) strin
 	// (production 2026-08-27).
 	softenPetition := decision.planned
 	for i, entry := range entries {
-		rows[i] = semanticToolsSearchRenderRow(entry, semanticToolsSearchRowStatusForAction(statusOf(entry.name), decision), softenPetition)
+		status := semanticToolsSearchRowStatusForAction(statusOf(entry.name), decision)
+		// The repeat identity is the row's name and status. A group floor
+		// name is already on the function list before it runs, so the
+		// status text does not change when the call finishes. Recording
+		// the call here is what makes the later browse a new page: the
+		// load line can replace the call directive. statusOf stays the
+		// exact on-surface mark, so a needs hit on that name still says
+		// to call it.
+		rows[i] = semanticToolsSearchRenderRow(entry, semanticToolsSearchRanStatus(cb, entry.name, status), softenPetition)
 	}
 	// The continuation token and the action line are known only after the
 	// page is chosen. FitEnd is an estimate; the assembled page is what the
@@ -777,6 +788,17 @@ func semanticToolsSearchBuiltinFirst(entries []semanticToolsSearchEntry) []seman
 		}
 	}
 	return append(head, tail...)
+}
+
+// semanticToolsSearchRanStatus marks a group retrieval the turn has already
+// executed. The decision and the needs directive keep the unannotated
+// on-surface status; only the directory row, which is the repeat key,
+// records the call.
+func semanticToolsSearchRanStatus(cb *sharedAgentLoopCallbacks, name, status string) string {
+	if status == "[已在当前工具面]" && cb != nil && cb.groupDiscoveryRetrievalSatisfied(name) {
+		return "[已在当前工具面，本轮已调用]"
+	}
+	return status
 }
 
 func semanticToolsSearchRenderRow(entry semanticToolsSearchEntry, status string, softenPetition bool) string {
@@ -950,7 +972,11 @@ type semanticToolsSearchDecision struct {
 // The planned clause then states the successor as a fact and does not say
 // "先调用", which would be a second imperative. A partial page still has a
 // continuation token, so the decision does not forbid another directory read.
-func semanticToolsSearchSurfaceDecision(cb *sharedAgentLoopCallbacks, entries []semanticToolsSearchEntry, statusOf func(string) string, deferCallNow bool) semanticToolsSearchDecision {
+// directoryBrowse is a search that named no tools. An uncalled group floor
+// is that browse's one action. A search that named tools does not take it:
+// the petition's own note stays the header, and this function returns no
+// closing so the listed-needs directive or the load line stays last.
+func semanticToolsSearchSurfaceDecision(cb *sharedAgentLoopCallbacks, entries []semanticToolsSearchEntry, statusOf func(string) string, deferCallNow bool, directoryBrowse bool) semanticToolsSearchDecision {
 	if cb == nil || cb.semanticSurface == nil || statusOf == nil {
 		return semanticToolsSearchDecision{}
 	}
@@ -972,8 +998,9 @@ func semanticToolsSearchSurfaceDecision(cb *sharedAgentLoopCallbacks, entries []
 			// search never loads the name it asked for. Leaving them out
 			// of the action makes that same read end on the load line, so
 			// the model petitions instead of calling the tool already on
-			// the list. An uncalled floor name is the page action. A name
-			// this turn already ran is neither.
+			// the list. An uncalled floor name is collected here and
+			// emitted only for a directory browse. A name this turn
+			// already ran is neither.
 			if cb.groupDiscoveryRetrievalListed(name) {
 				seen[name] = true
 				if !cb.groupDiscoveryRetrievalSatisfied(name) {
@@ -993,7 +1020,11 @@ func semanticToolsSearchSurfaceDecision(cb *sharedAgentLoopCallbacks, entries []
 		}
 	}
 	if len(listed) == 0 && len(planned) == 0 {
-		if !deferCallNow {
+		// A named search keeps its own tail. The floor line in that
+		// header would be a second imperative, and as the closing line
+		// it is the one the model follows, so a refused or unloaded
+		// name never gets acted on.
+		if directoryBrowse && !deferCallNow {
 			if line := semanticToolsSearchFloorCallLine(floor); line != "" {
 				return semanticToolsSearchDecision{text: line + "\n", closing: line}
 			}
@@ -1028,10 +1059,11 @@ func semanticToolsSearchSurfaceDecision(cb *sharedAgentLoopCallbacks, entries []
 	}
 }
 
-// semanticToolsSearchFloorCallLine is the one action when the only callable
-// names are the group recall floor and this turn has not run them. It uses
-// the same directive a needs hit uses, so the page does not grow a second
-// instruction and does not tell the model the catalog is finished.
+// semanticToolsSearchFloorCallLine is the one action of a directory browse
+// whose only callable names are the group recall floor and this turn has not
+// run them. It uses the same directive a needs hit uses, so the page does
+// not grow a second instruction and does not tell the model the catalog is
+// finished. A search that named other tools does not use this line.
 func semanticToolsSearchFloorCallLine(names []string) string {
 	if len(names) == 0 {
 		return ""

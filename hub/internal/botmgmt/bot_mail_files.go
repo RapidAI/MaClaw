@@ -100,6 +100,51 @@ func (s *Service) StoreBotMailFile(tenantID, name, mime string, data []byte) (Bo
 	return BotMailFile{Name: name, MIME: strings.TrimSpace(mime), Size: len(data), SHA: sha}, nil
 }
 
+// mailFileSHA accepts only a 64-character hex digest. Anything else is
+// refused so a stored name cannot be used as a path.
+func mailFileSHA(raw string) string {
+	raw = strings.ToLower(strings.TrimSpace(raw))
+	if len(raw) != 64 {
+		return ""
+	}
+	if _, err := hex.DecodeString(raw); err != nil {
+		return ""
+	}
+	return raw
+}
+
+func mailSHAReferenced(notes []BotCrossNote, sha string) bool {
+	for _, n := range notes {
+		for _, f := range n.Files {
+			if mailFileSHA(f.SHA) == sha {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// forgetUnreferencedMailFiles removes content-addressed bytes that belonged
+// to a deleted bot and that no remaining note still names.
+func (s *Service) forgetUnreferencedMailFiles(tenantID string, shas []string, notes []BotCrossNote) {
+	if s == nil || len(shas) == 0 {
+		return
+	}
+	dir := s.mailFileDir(tenantID)
+	seen := map[string]bool{}
+	for _, sha := range shas {
+		sha = mailFileSHA(sha)
+		if sha == "" || seen[sha] {
+			continue
+		}
+		seen[sha] = true
+		if mailSHAReferenced(notes, sha) {
+			continue
+		}
+		_ = os.Remove(filepath.Join(dir, sha))
+	}
+}
+
 func (s *Service) pruneMailFiles(dir string) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {

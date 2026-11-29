@@ -383,6 +383,15 @@ type WindowsWindow struct {
 	// Default: false
 	DisableFramelessWindowDecorations bool
 
+	// FramelessCornerRadius clips a frameless window (and its WebView2 child
+	// window chain) to a rounded-rectangle window region, in DIP at 96 DPI and
+	// scaled by the window's actual DPI. Windows 11 already rounds frameless
+	// windows through DWM, so this is intended for Windows 10, where no native
+	// rounding exists. The region is removed while the window is maximised or
+	// fullscreen and re-applied on restore/resize.
+	// Default: 0 (no window-region clipping).
+	FramelessCornerRadius int
+
 	// WindowMask is used to set the window shape. Use a PNG with an alpha channel to create a custom shape.
 	// Default: nil
 	WindowMask []byte

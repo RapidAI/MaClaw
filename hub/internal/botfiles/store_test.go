@@ -93,6 +93,57 @@ func TestSignedPathAndExpiry(t *testing.T) {
 	}
 }
 
+func TestDeleteByBotRemovesOnlyThatBotsFiles(t *testing.T) {
+	s := &Store{Dir: t.TempDir()}
+	gone, _, err := s.Create("t1", "u1", "b-gone", "Gone", "gone.txt", "text/plain", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keep, _, err := s.Create("t1", "u1", "b-keep", "Keep", "keep.txt", "text/plain", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, _, err := s.Create("t2", "u1", "b-gone", "Other", "other.txt", "text/plain", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	busy, _, err := s.Create("t1", "u1", "b-gone", "Gone", "busy.txt", "text/plain", 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	if s.writing == nil {
+		s.writing = map[string]bool{}
+	}
+	s.writing[busy.ID] = true
+	s.mu.Unlock()
+
+	s.DeleteByBot("t1", "b-gone")
+	if _, err := s.Get("t1", "u1", gone.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("finished file of the deleted bot: %v", err)
+	}
+	if _, err := s.Get("t1", "u1", keep.ID); err != nil {
+		t.Fatalf("other bot: %v", err)
+	}
+	if _, err := s.Get("t2", "u1", other.ID); err != nil {
+		t.Fatalf("same bot id in another tenant: %v", err)
+	}
+	if _, err := os.Stat(s.dirOf(busy.ID)); err != nil {
+		t.Fatalf("in-progress upload should stay: %v", err)
+	}
+
+	s.mu.Lock()
+	delete(s.writing, busy.ID)
+	s.mu.Unlock()
+	s.DeleteByBot("t1", "b-gone")
+	if _, err := os.Stat(s.dirOf(busy.ID)); !os.IsNotExist(err) {
+		t.Fatalf("abandoned upload after the write finished: %v", err)
+	}
+	if _, err := s.Get("t1", "u1", keep.ID); err != nil {
+		t.Fatalf("other bot after the second delete: %v", err)
+	}
+}
+
 func TestTotalCapEvictsOldestFinished(t *testing.T) {
 	now := time.Now()
 	s := &Store{Dir: t.TempDir(), MaxTotalBytes: 25, Now: func() time.Time { return now }}

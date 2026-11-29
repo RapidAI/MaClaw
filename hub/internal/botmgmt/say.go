@@ -216,6 +216,38 @@ func noteLeftByGoneBot(rec record, userID string, n BotCrossNote) bool {
 	}
 }
 
+// dropNotesOfBot removes this owner's notes sent by or addressed to botID.
+// Reports and room lines stay behind dropOrphanSays, which only drops says
+// and delegates whose bot is already gone. The returned hashes are mail
+// files that may be unlinked once no remaining note names them. The same
+// slice is returned when nothing changes.
+func dropNotesOfBot(notes []BotCrossNote, userID, botID string) ([]BotCrossNote, []string) {
+	userID = strings.TrimSpace(userID)
+	botID = strings.TrimSpace(botID)
+	if userID == "" || botID == "" || len(notes) == 0 {
+		return notes, nil
+	}
+	out := make([]BotCrossNote, 0, len(notes))
+	var shas []string
+	dropped := false
+	for _, n := range notes {
+		if n.Owner == userID && (strings.TrimSpace(n.From) == botID || strings.TrimSpace(n.Target) == botID) {
+			dropped = true
+			for _, f := range n.Files {
+				if sha := mailFileSHA(f.SHA); sha != "" {
+					shas = append(shas, sha)
+				}
+			}
+			continue
+		}
+		out = append(out, n)
+	}
+	if !dropped {
+		return notes, nil
+	}
+	return out, shas
+}
+
 // dropOrphanSays removes notes left by a bot id that is gone. "Bot 1" is a
 // display name; identity is the id. The same slice is returned when nothing changes.
 func dropOrphanSays(notes []BotCrossNote, rec record, userID string) []BotCrossNote {

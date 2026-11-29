@@ -97,29 +97,78 @@ func (a *App) SetRepoWikiEnabled(projectPath string, enabled bool) (RepoWikiStat
 		a.bumpRepoWikiRevision(projectPath)
 		return a.repoWikiStatus(projectPath), nil
 	}
-	exists, err := ws.dirExists()
-	if err != nil {
-		return RepoWikiStatus{}, err
+	status, startGeneration, err := a.prepareRepoWikiEnable(projectPath, ws)
+	if err != nil || !startGeneration {
+		return status, err
 	}
-	if !exists {
-		if err := ws.mkdirDir(); err != nil {
-			return RepoWikiStatus{}, err
-		}
-	}
+	a.startRepoWikiRun(projectPath, true)
+	return a.repoWikiStatus(projectPath), nil
+}
+
+// repoWikiWritePlaceholder writes one page that is not already on disk.
+// Tests replace it to fail after the directory exists.
+var repoWikiWritePlaceholder = func(ws *repoWikiWorkspace, page RepoWikiPage) error {
+	return ws.writeFile(page.Path, []byte(page.Content))
+}
+
+func installRepoWikiPlaceholders(ws *repoWikiWorkspace) error {
 	for _, page := range repoWikiPlaceholderPages() {
 		if _, err := ws.readFile(page.Path, 64); err != nil {
 			if !repoWikiMissingError(err) {
-				return RepoWikiStatus{}, err
+				return err
 			}
-			if err := ws.writeFile(page.Path, []byte(page.Content)); err != nil {
-				return RepoWikiStatus{}, err
+			if err := repoWikiWritePlaceholder(ws, page); err != nil {
+				return err
 			}
 		}
 	}
+	return nil
+}
+
+// prepareRepoWikiEnable creates .repowiki when it is missing and fills pages
+// that are not there yet. A directory this call created is removed when a
+// later step fails. A directory that was already present stays, and the
+// returned status is the live wiki with a nil error so the caller can publish it.
+func (a *App) prepareRepoWikiEnable(projectPath string, ws *repoWikiWorkspace) (RepoWikiStatus, bool, error) {
+	projectPath = normalizeProjectSessionPath(projectPath)
+	if a == nil || projectPath == "" || ws == nil {
+		return RepoWikiStatus{}, false, fmt.Errorf("project path is required")
+	}
+	exists, err := ws.dirExists()
+	if err != nil {
+		return RepoWikiStatus{}, false, err
+	}
+	created := false
+	if !exists {
+		if err := ws.mkdirDir(); err != nil {
+			return RepoWikiStatus{}, false, err
+		}
+		created = true
+	}
+	if err := installRepoWikiPlaceholders(ws); err != nil {
+		status, undoErr := a.undoRepoWikiEnable(projectPath, ws, created, err)
+		return status, false, undoErr
+	}
 	a.setRepoWikiError(projectPath, "")
 	a.bumpRepoWikiRevision(projectPath)
-	a.startRepoWikiRun(projectPath, true)
-	return a.repoWikiStatus(projectPath), nil
+	return a.repoWikiStatusFromWorkspace(projectPath, ws), true, nil
+}
+
+func (a *App) undoRepoWikiEnable(projectPath string, ws *repoWikiWorkspace, created bool, cause error) (RepoWikiStatus, error) {
+	if created {
+		if err := ws.removeDir(); err != nil {
+			log.Printf("[repo-wiki] rollback failed project=%q err=%v", projectPath, err)
+		} else {
+			return RepoWikiStatus{}, cause
+		}
+	}
+	a.setRepoWikiError(projectPath, cause.Error())
+	a.bumpRepoWikiRevision(projectPath)
+	status := a.repoWikiStatusFromWorkspace(projectPath, ws)
+	if status.Error == "" {
+		status.Error = cause.Error()
+	}
+	return status, nil
 }
 
 func (a *App) GetRepoWikiPage(projectPath, pagePath string) (RepoWikiPage, error) {
@@ -150,13 +199,26 @@ func (a *App) GetRepoWikiPage(projectPath, pagePath string) (RepoWikiPage, error
 }
 
 func (a *App) repoWikiStatus(projectPath string) RepoWikiStatus {
+	projectPath = normalizeProjectSessionPath(projectPath)
+	if projectPath == "" {
+		return RepoWikiStatus{Pages: []RepoWikiPage{}, Error: "project path is required"}
+	}
+	ws, err := a.newRepoWikiWorkspace(projectPath)
+	if err != nil {
+		return RepoWikiStatus{Pages: []RepoWikiPage{}, Error: err.Error(), Revision: a.repoWikiRevision(projectPath)}
+	}
+	return a.repoWikiStatusFromWorkspace(projectPath, ws)
+}
+
+func (a *App) repoWikiStatusFromWorkspace(projectPath string, ws *repoWikiWorkspace) RepoWikiStatus {
 	// The directory read and the revision are not one atomic snapshot. If a
 	// commit lands in between, retry so a pre-delete body cannot wear the
 	// post-delete revision.
+	projectPath = normalizeProjectSessionPath(projectPath)
 	var status RepoWikiStatus
 	for attempt := 0; attempt < 4; attempt++ {
 		before := a.repoWikiRevision(projectPath)
-		status = a.repoWikiStatusBody(projectPath)
+		status = a.repoWikiWorkspaceStatus(projectPath, ws)
 		after := a.repoWikiRevision(projectPath)
 		if before == after {
 			status.Revision = after
@@ -167,18 +229,9 @@ func (a *App) repoWikiStatus(projectPath string) RepoWikiStatus {
 	return status
 }
 
-func (a *App) repoWikiStatusBody(projectPath string) RepoWikiStatus {
+func (a *App) repoWikiWorkspaceStatus(projectPath string, ws *repoWikiWorkspace) RepoWikiStatus {
 	status := RepoWikiStatus{Pages: []RepoWikiPage{}}
 	projectPath = normalizeProjectSessionPath(projectPath)
-	if projectPath == "" {
-		status.Error = "project path is required"
-		return status
-	}
-	ws, err := a.newRepoWikiWorkspace(projectPath)
-	if err != nil {
-		status.Error = err.Error()
-		return status
-	}
 	exists, err := ws.dirExists()
 	if err != nil {
 		status.Error = err.Error()

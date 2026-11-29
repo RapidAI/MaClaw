@@ -66,6 +66,10 @@ type desktopQueueItem struct {
 	NoteIDs []string `json:"note_ids,omitempty"`
 	// Delivered means the give-up was shown. A second listing skips it.
 	Delivered bool `json:"delivered,omitempty"`
+	// queueEpoch is the desktopQueueEpoch of this bot when the item was
+	// popped. It is not stored. A write-back after the bot is removed
+	// carries the old value and is dropped.
+	queueEpoch uint64 `json:"-"`
 }
 
 const desktopQueueSurfaceNeedsUser = "needs_user"
@@ -187,6 +191,11 @@ func (s *Service) enqueueDesktopMessage(tenantID, userID, botID string, item des
 	key := desktopQueueKey(tenantID, userID, botID)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Removal closes the queue. Creating the same id opens it again.
+	// The epoch stays put, so this check is not the epoch.
+	if _, closed := s.desktopQueueClosed[key]; closed {
+		return 0, ErrNotFound
+	}
 	s.ensureDesktopHydrated(tenantID)
 	s.dropExpiredQueueLocked(key)
 	items := s.desktopQueues[key]
@@ -585,6 +594,7 @@ func (s *Service) popDesktopQueue(tenantID, userID, botID string) *desktopQueueI
 		if s.desktopStarting == nil {
 			s.desktopStarting = map[string]*desktopQueueItem{}
 		}
+		item.queueEpoch = s.desktopQueueEpoch[desktopQueueKey(tenantID, userID, botID)]
 		s.desktopStarting[desktopStartingKey(tenantID, userID, botID, item.ClientMessageID)] = item
 		s.persistDesktopState(tenantID)
 	}
@@ -598,11 +608,24 @@ func (s *Service) pushFrontDesktopQueue(tenantID, userID, botID string, item *de
 	key := desktopQueueKey(tenantID, userID, botID)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !s.queueItemCurrent(key, item) {
+		return
+	}
 	if s.desktopQueues == nil {
 		s.desktopQueues = map[string][]*desktopQueueItem{}
 	}
 	s.desktopQueues[key] = append([]*desktopQueueItem{item}, s.desktopQueues[key]...)
 	s.persistDesktopState(tenantID)
+}
+
+// queueItemCurrent reports whether this popped item still belongs to the
+// bot. Callers hold s.mu. A removal advances the epoch; the item keeps
+// the value it had when it was popped.
+func (s *Service) queueItemCurrent(key string, item *desktopQueueItem) bool {
+	if s == nil || item == nil {
+		return false
+	}
+	return item.queueEpoch == s.desktopQueueEpoch[key]
 }
 
 func (s *Service) parkOfflineNodeMessage(ctx context.Context, admit bool, tenantID, userID, botID, nodeID, clientMessageID, content, phase, continueSession string, continuation bool) (BotAdmission, bool) {
@@ -676,22 +699,36 @@ func (s *Service) failAdmit(ctx context.Context, admit bool, tenantID, userID, b
 	return BotAdmission{}, cause, true
 }
 
+// releaseDesktopStarting drops the in-flight marker for this popped item.
+// A removal clears the marker and a later pop of the same id stores a
+// different item there. Deleting by key alone would drop that new item.
+func (s *Service) releaseDesktopStarting(startKey string, item *desktopQueueItem) {
+	if s == nil || item == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.desktopStarting[startKey] == item {
+		delete(s.desktopStarting, startKey)
+	}
+	s.mu.Unlock()
+}
+
 func (s *Service) dispatchQueuedItem(tenantID, userID, botID string, item *desktopQueueItem) error {
 	if item == nil {
 		return nil
 	}
 	startKey := desktopStartingKey(tenantID, userID, botID, item.ClientMessageID)
 	s.mu.Lock()
+	if !s.queueItemCurrent(desktopQueueKey(tenantID, userID, botID), item) {
+		s.mu.Unlock()
+		return nil
+	}
 	if s.desktopStarting == nil {
 		s.desktopStarting = map[string]*desktopQueueItem{}
 	}
 	s.desktopStarting[startKey] = item
 	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		delete(s.desktopStarting, startKey)
-		s.mu.Unlock()
-	}()
+	defer s.releaseDesktopStarting(startKey, item)
 	kind := strings.TrimSpace(item.Kind)
 	if kind == "" {
 		kind = "new"
@@ -891,6 +928,9 @@ func (s *Service) finishQueued(tenantID, userID, botID string, item *desktopQueu
 	key := desktopQueueKey(tenantID, userID, botID)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !s.queueItemCurrent(key, item) {
+		return
+	}
 	if s.desktopQueues == nil {
 		s.desktopQueues = map[string][]*desktopQueueItem{}
 	}

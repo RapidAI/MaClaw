@@ -115,7 +115,7 @@ export function useRepoWiki({
         if (available && projectPath) void refreshStatus();
     }, [available, projectPath, refreshStatus]);
 
-    const openPage = useCallback((pagePath: string, anchor = "", focus = true) => {
+    const openPage = useCallback((pagePath: string, _anchor = "", focus = true) => {
         if (!projectPath) return;
         if (pagePath.startsWith(".repowiki/")) {
             watchedWikiPageRef.current = pagePath;
@@ -140,14 +140,6 @@ export function useRepoWiki({
                 };
                 adoptFile(file);
                 if (focus) onOpened();
-                if (anchor) {
-                    requestAnimationFrame(() => requestAnimationFrame(() => {
-                        if (projectEpoch !== projectEpochRef.current || request !== pageRequestRef.current) return;
-                        if (typeof CSS !== "undefined" && CSS.escape) {
-                            document.querySelector(`[id="${CSS.escape(anchor)}"]`)?.scrollIntoView({ block: "start" });
-                        }
-                    }));
-                }
             } catch {
                 // A removed directory or page retires the view on the next status poll.
             }
@@ -267,16 +259,38 @@ export function useRepoWiki({
                 // snapshot is taken after the directory is gone, so it must
                 // win over a read that still saw the wiki.
                 commitStatusRef.current(next, generation, projectEpoch);
+                // A published error means the directory and the switch now
+                // agree, and the dialog has to stay up so the alert is visible.
+                if (next.error) return;
                 setSettingsOpen(false);
                 if (enabled) openPage(REPO_WIKI_INDEX_PATH);
             } catch (error) {
-                if (projectEpoch === projectEpochRef.current && generation === generationRef.current) {
-                    const message = error instanceof Error ? error.message : String(error);
+                if (projectEpoch !== projectEpochRef.current || generation !== generationRef.current) return;
+                const message = error instanceof Error ? error.message : String(error);
+                // The call can fail after it has already created or removed
+                // .repowiki. The directory is the switch, so read it again
+                // instead of painting the error onto the previous snapshot.
+                let fresh: RepoWikiStatus | null = null;
+                try {
+                    fresh = await GetRepoWiki(projectPath);
+                } catch {
+                    fresh = null;
+                }
+                if (projectEpoch !== projectEpochRef.current || generation !== generationRef.current) return;
+                if (!fresh) {
                     setStatus((current) => {
                         const patched = { ...current, error: message };
                         statusRef.current = patched;
                         return patched;
                     });
+                    return;
+                }
+                const merged = { ...fresh, error: fresh.error || message };
+                commitStatusRef.current(merged, generation, projectEpoch);
+                if (merged.error) return;
+                if (merged.enabled && enabled) {
+                    setSettingsOpen(false);
+                    openPage(REPO_WIKI_INDEX_PATH);
                 }
             } finally {
                 if (waitOwner === waitOwnerRef.current) setLoading(false);

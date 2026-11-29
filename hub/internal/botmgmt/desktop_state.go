@@ -5,6 +5,8 @@ import (
 	"log"
 	"strings"
 	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib/desktop"
 )
 
 // desktopPin is the persisted "who owns this desktop right now" state for one
@@ -243,6 +245,21 @@ func (s *Service) persistDesktopState(tenantID string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
+	rec, err := s.load(ctx, tenantID)
+	if err != nil {
+		log.Printf("[botmgmt] desktop state persist skipped: %v", err)
+		return
+	}
+	rec.Desktop = s.desktopStateSnapshot(tenantID)
+	if err := s.save(ctx, tenantID, rec); err != nil {
+		log.Printf("[botmgmt] desktop state persist failed: %v", err)
+	}
+}
+
+// desktopStateSnapshot copies the in-memory desktop of one tenant. Callers
+// hold s.mu and have already hydrated that tenant. The returned record is
+// what persistDesktopState stores.
+func (s *Service) desktopStateSnapshot(tenantID string) *desktopStateRecord {
 	prefix := desktopTenantPrefix(tenantID)
 	now := s.now()
 	st := &desktopStateRecord{Pins: map[string]*desktopPin{}, Views: map[string]*desktopViewPin{}}
@@ -320,15 +337,7 @@ func (s *Service) persistDesktopState(tenantID string) {
 	if ask := s.desktopAskPins(tenantID); len(ask) > 0 {
 		st.Ask = ask
 	}
-	rec, err := s.load(ctx, tenantID)
-	if err != nil {
-		log.Printf("[botmgmt] desktop state persist skipped: %v", err)
-		return
-	}
-	rec.Desktop = st
-	if err := s.save(ctx, tenantID, rec); err != nil {
-		log.Printf("[botmgmt] desktop state persist failed: %v", err)
-	}
+	return st
 }
 
 // handoffTokenForGated finds the handoff entry a gated URL was built from by
@@ -363,6 +372,145 @@ func tokenOfGatedPath(gated string) string {
 
 func desktopTenantPrefix(tenantID string) string {
 	return tenantID + "\x00"
+}
+
+// forgetBotRuntimeLocked drops the in-memory desktop queue, attention, admit,
+// sticky thread, continuation, and handoff counter for one bot. Callers hold
+// s.mu, and must run this after ensureDesktopHydrated so a restore cannot
+// put the queue back.
+func (s *Service) forgetBotRuntimeLocked(tenantID, owner string, bot Bot) {
+	if s == nil {
+		return
+	}
+	id := strings.TrimSpace(bot.ID)
+	owner = strings.TrimSpace(owner)
+	if id == "" {
+		return
+	}
+	delete(s.desktopQueues, desktopQueueKey(tenantID, owner, id))
+	s.forgetDesktopAttentionLocked(tenantID, owner, id)
+	prefix := desktopAdmitKey(tenantID, owner, id, "")
+	for key := range s.desktopAskSession {
+		if strings.HasPrefix(key, prefix) {
+			delete(s.desktopAskSession, key)
+		}
+	}
+	for key := range s.desktopAdmits {
+		if strings.HasPrefix(key, prefix) {
+			delete(s.desktopAdmits, key)
+		}
+	}
+	delete(s.desktopContinues, desktopContinueBotKey(tenantID, owner, id))
+	// A drain that already popped this bot's item is outside the lock.
+	// Drop the starting slot, and move the epoch so that drain cannot
+	// write the item back onto the queue.
+	queueKey := desktopQueueKey(tenantID, owner, id)
+	if s.desktopQueueEpoch == nil {
+		s.desktopQueueEpoch = map[string]uint64{}
+	}
+	s.desktopQueueEpoch[queueKey]++
+	if s.desktopQueueClosed == nil {
+		s.desktopQueueClosed = map[string]struct{}{}
+	}
+	s.desktopQueueClosed[queueKey] = struct{}{}
+	startPrefix := queueKey + "\x01"
+	for key := range s.desktopStarting {
+		if strings.HasPrefix(key, startPrefix) {
+			delete(s.desktopStarting, key)
+		}
+	}
+	if s.desktopHandoffSeq != nil {
+		dUser := desktopUserForBot(owner, bot)
+		delete(s.desktopHandoffSeq, desktopHandoffSeqKey(tenantID, dUser, id))
+		if dUser != owner {
+			delete(s.desktopHandoffSeq, desktopHandoffSeqKey(tenantID, owner, id))
+		}
+	}
+}
+
+// botRuntimeClosed is botRuntimeClosedLocked for callers that do not hold s.mu.
+func (s *Service) botRuntimeClosed(tenantID, userID, botID string) bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.botRuntimeClosedLocked(tenantID, userID, botID)
+}
+
+// botRuntimeClosedLocked reports that this bot was removed and its queue
+// has not been opened for a new bot with the same id. Callers hold s.mu.
+// userID may be the owner or an isolated desktop user; the close is stored
+// on the owner. A later admit, hold, or keyboard write must see this and
+// leave the desktop alone, or the deleted bot's turn puts itself back.
+func (s *Service) botRuntimeClosedLocked(tenantID, userID, botID string) bool {
+	if s == nil || len(s.desktopQueueClosed) == 0 {
+		return false
+	}
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
+		return false
+	}
+	userID = strings.TrimSpace(userID)
+	if _, ok := s.desktopQueueClosed[desktopQueueKey(tenantID, userID, botID)]; ok {
+		return true
+	}
+	owner, _ := desktop.SplitDesktopUser(userID)
+	if owner == "" || owner == userID {
+		return false
+	}
+	_, ok := s.desktopQueueClosed[desktopQueueKey(tenantID, owner, botID)]
+	return ok
+}
+
+// dropPersistedBotDesktop removes this bot's queue, sticky thread, and
+// admitted-run pins from the record that is about to be saved. The desktop
+// hold is a different key (the desktop user, not always the owner) and is
+// removed by dropPersistedDesktopHold.
+func dropPersistedBotDesktop(rec *record, tenantID, owner, botID string) {
+	if rec == nil || rec.Desktop == nil {
+		return
+	}
+	botID = strings.TrimSpace(botID)
+	owner = strings.TrimSpace(owner)
+	delete(rec.Desktop.Queues, desktopQueueKey(tenantID, owner, botID))
+	prefix := desktopAdmitKey(tenantID, owner, botID, "")
+	for key := range rec.Desktop.Ask {
+		if strings.HasPrefix(key, prefix) {
+			delete(rec.Desktop.Ask, key)
+		}
+	}
+	for key := range rec.Desktop.Tasks {
+		if strings.HasPrefix(key, prefix) {
+			delete(rec.Desktop.Tasks, key)
+		}
+	}
+}
+
+// dropPersistedDesktopHold removes the pin and the picture for one desktop
+// user. Call it only when the bot being removed is the one holding that
+// desktop, so an isolated bot does not clear the owner's shared screen.
+func dropPersistedDesktopHold(rec *record, viewKey string) {
+	if rec == nil || rec.Desktop == nil || viewKey == "" {
+		return
+	}
+	delete(rec.Desktop.Pins, viewKey)
+	delete(rec.Desktop.Views, viewKey)
+}
+
+// clearPersistedKeyboardBy drops a deleted bot's name from a desktop pin it
+// does not own. The other bot's hold stays. A restart then does not hand
+// the keyboard back to an id that is already gone.
+func clearPersistedKeyboardBy(rec *record, viewKey, botID string) {
+	if rec == nil || rec.Desktop == nil {
+		return
+	}
+	pin := rec.Desktop.Pins[viewKey]
+	botID = strings.TrimSpace(botID)
+	if pin == nil || strings.TrimSpace(pin.KeyboardBy) != botID || botID == "" {
+		return
+	}
+	pin.KeyboardBy = ""
 }
 
 func (s *Service) desktopQueuePins(tenantID string) map[string][]*desktopQueueItem {

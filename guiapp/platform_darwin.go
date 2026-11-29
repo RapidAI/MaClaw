@@ -695,3 +695,9 @@ func createHiddenCmd(name string, args ...string) *exec.Cmd {
 func (a *App) findSh() (string, error) {
 	return "/bin/sh", nil
 }
+
+// framelessCornerRadiusForPlatform returns zero on macOS: AppKit rounds the
+// window natively and the option is Windows-only.
+func framelessCornerRadiusForPlatform() int {
+	return 0
+}

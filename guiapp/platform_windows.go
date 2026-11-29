@@ -2531,3 +2531,25 @@ func createHiddenCmd(name string, args ...string) *exec.Cmd {
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: _CREATE_NO_WINDOW}
 	return cmd
 }
+
+// framelessCornerRadiusForPlatform returns the DIP corner radius applied
+// through window-region clipping. Windows 11 rounds frameless windows
+// natively through DWM, so the manual clip only applies to Windows 10.
+func framelessCornerRadiusForPlatform() int {
+	// Escape hatch: region clipping is hard-edged and depends on the WebView2
+	// widget chain accepting window regions; a driver/GPU combination that
+	// corrupts it can be opted out without a rebuild. "force" opts in even on
+	// Windows 11 — the region path is the only way to exercise the Windows 10
+	// behavior on a Windows 11 machine, since DWM native rounding cannot be
+	// disabled there.
+	switch v := strings.TrimSpace(os.Getenv("MACLAW_WIN10_ROUNDED_CORNERS")); v {
+	case "off", "0", "false":
+		return 0
+	case "force", "on", "1", "true":
+		return 8
+	}
+	if isWindows11() {
+		return 0
+	}
+	return 8
+}

@@ -2,12 +2,16 @@ package botmgmt
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -2644,5 +2648,646 @@ func TestDeleteBotReportsWhenRunningTaskCannotBeStopped(t *testing.T) {
 	after, viewErr := svc.View(context.Background(), "tenant-a")
 	if viewErr != nil || len(after.Bots) != 1 || after.Bots[0].ID != "bot_alice" {
 		t.Fatalf("bot should remain when the running task cannot be stopped: %#v err=%v", after, viewErr)
+	}
+}
+
+func TestForceDeleteBotRemovesTheRowWhenTheInstanceStaysBusy(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/auth/token":
+			_, _ = w.Write([]byte(`{"access_token":"bearer-alice","principal":{"user_id":"user_alice"}}`))
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/instances/inst_busy":
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"code":"instance_busy","error":"instance has running runs"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/instances/inst_busy/runs":
+			_, _ = w.Write([]byte(`{"items":[{"id":"run_busy","status":"running"}]}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/cancel"):
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"code":"instance_busy","error":"instance has running runs"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	onlySum := sha256.Sum256([]byte("only-busy"))
+	sharedSum := sha256.Sum256([]byte("shared"))
+	onlyHex := hex.EncodeToString(onlySum[:])
+	sharedHex := hex.EncodeToString(sharedSum[:])
+	now := time.Now()
+	busyKey := desktopQueueKey("tenant-a", "alice", "bot_busy")
+	keepKey := desktopQueueKey("tenant-a", "alice", "bot_keep")
+	settings := &memSettings{}
+	raw, err := json.Marshal(record{
+		BaseURL:     srv.URL,
+		AccessToken: "secret-token",
+		AdminSecret: "admin-secret",
+		Principals: []ownerPrincipal{{
+			HubUserID: "alice", TenantID: "maclaw-tenant", UserID: "user_alice", APIKey: "key-alice", APISecret: "sec-alice",
+		}},
+		Bots: []Bot{
+			{ID: "bot_busy", Name: "Busy", InstanceID: "inst_busy", OwnerUserID: "alice"},
+			{ID: "bot_keep", Name: "Keep", InstanceID: "inst_keep", OwnerUserID: "alice"},
+		},
+		Styles: map[string]*botStyleRecord{
+			"bot_busy": {Current: BotStyleVersion{Soul: "doomed"}},
+			"bot_keep": {Current: BotStyleVersion{Soul: "stay"}},
+		},
+		Rooms: map[string]*BotRoom{
+			"r1": {ID: "r1", Owner: "alice", Name: "group", Members: []string{"bot_busy", "bot_keep"}},
+		},
+		CrossNotes: []BotCrossNote{
+			{ID: "n-report", Owner: "alice", From: "bot_busy", Target: "human", Kind: "report", Text: "done", Files: []BotMailFile{{Name: "a.txt", SHA: onlyHex}, {Name: "b.txt", SHA: sharedHex}}},
+			{ID: "n-human", Owner: "alice", From: "human", Target: "bot_busy", Kind: "say", Text: "go"},
+			{ID: "n-keep", Owner: "alice", From: "bot_keep", Target: "human", Kind: "say", Text: "stay", Files: []BotMailFile{{Name: "b.txt", SHA: sharedHex}}},
+			{ID: "n-bob", Owner: "bob", From: "bot_busy", Target: "human", Kind: "report", Text: "other owner"},
+		},
+		Desktop: &desktopStateRecord{Queues: map[string][]*desktopQueueItem{
+			busyKey: {{ClientMessageID: "q-busy", Content: "wait", EnqueuedAt: now}},
+			keepKey: {{ClientMessageID: "q-keep", Content: "stay", EnqueuedAt: now}},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := settings.Set(context.Background(), storageKey("tenant-a"), string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(settings)
+	svc.HTTP = srv.Client()
+	svc.MailFileDir = t.TempDir()
+	mailDir := svc.mailFileDir("tenant-a")
+	if err := os.MkdirAll(mailDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mailDir, onlyHex), []byte("only-busy"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mailDir, sharedHex), []byte("shared"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := svc.SaveConversation(ctx, "tenant-a", "alice", "gui", []ConversationWrite{
+		{BotID: "bot_busy", ID: "m-busy", Kind: convKindMessage, Data: json.RawMessage(`{"text":"gone"}`)},
+		{BotID: "bot_keep", ID: "m-keep", Kind: convKindMessage, Data: json.RawMessage(`{"text":"stay"}`)},
+		{BotID: "bot_busy", ID: "a-busy", Kind: convKindActivity, Data: json.RawMessage(`{"text":"working"}`)},
+	}); err != nil {
+		t.Fatalf("save conversation: %v", err)
+	}
+	flight := &desktopQueueItem{ClientMessageID: "q-flight", Content: "fly", EnqueuedAt: now}
+	svc.mu.Lock()
+	svc.desktopHydrated = map[string]bool{"tenant-a": true}
+	svc.desktopQueues = map[string][]*desktopQueueItem{
+		busyKey: {{ClientMessageID: "q-busy", Content: "wait", EnqueuedAt: now}},
+		keepKey: {{ClientMessageID: "q-keep", Content: "stay", EnqueuedAt: now}},
+	}
+	svc.desktopStarting = map[string]*desktopQueueItem{
+		desktopStartingKey("tenant-a", "alice", "bot_busy", "q-flight"): flight,
+	}
+	svc.desktopAskSession = map[string]desktopAskOwner{
+		desktopAdmitKey("tenant-a", "alice", "bot_busy", ""): {session: "thread-1", at: now},
+	}
+	svc.desktopAttention = map[string]string{
+		desktopAttentionKey("tenant-a", "alice", "bot_busy"): "login",
+	}
+	svc.mu.Unlock()
+
+	if _, err := svc.ForceDeleteBot(ctx, "tenant-a", "missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing bot err=%v", err)
+	}
+	if err := svc.DeleteBot(ctx, "tenant-a", "bot_busy"); !errors.Is(err, ErrBotBusy) {
+		t.Fatalf("normal delete err=%v, want ErrBotBusy", err)
+	}
+	still, viewErr := svc.View(ctx, "tenant-a")
+	if viewErr != nil || len(still.Bots) != 2 {
+		t.Fatalf("normal delete should keep both bots: %#v err=%v", still.Bots, viewErr)
+	}
+	result, err := svc.ForceDeleteBot(ctx, "tenant-a", "bot_busy")
+	if err != nil {
+		t.Fatalf("ForceDeleteBot: %v", err)
+	}
+	if result.InstanceRemoved {
+		t.Fatal("instance_removed should be false while the instance stays busy")
+	}
+	after, viewErr := svc.View(ctx, "tenant-a")
+	if viewErr != nil || len(after.Bots) != 1 || after.Bots[0].ID != "bot_keep" {
+		t.Fatalf("bots after force delete: %#v err=%v", after.Bots, viewErr)
+	}
+	svc.mu.Lock()
+	rec, err := svc.load(ctx, "tenant-a")
+	queues := append([]*desktopQueueItem{}, svc.desktopQueues[keepKey]...)
+	_, busyQueued := svc.desktopQueues[busyKey]
+	_, startingLeft := svc.desktopStarting[desktopStartingKey("tenant-a", "alice", "bot_busy", "q-flight")]
+	_, askLeft := svc.desktopAskSession[desktopAdmitKey("tenant-a", "alice", "bot_busy", "")]
+	attention := svc.desktopAttention[desktopAttentionKey("tenant-a", "alice", "bot_busy")]
+	lg := svc.conv().logs[convKey("tenant-a", "alice")]
+	var memoryBots []string
+	if lg != nil {
+		for _, e := range lg.entries {
+			if e.BotID == "bot_busy" {
+				memoryBots = append(memoryBots, e.ID)
+			}
+		}
+	}
+	svc.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Styles["bot_busy"] != nil || rec.Styles["bot_keep"] == nil || rec.Styles["bot_keep"].Current.Soul != "stay" {
+		t.Fatalf("styles = %#v", rec.Styles)
+	}
+	for _, n := range rec.CrossNotes {
+		if n.Owner == "alice" && (n.From == "bot_busy" || n.Target == "bot_busy") {
+			t.Fatalf("alice note for the deleted bot still stored: %+v", n)
+		}
+	}
+	var bob, keepNote bool
+	for _, n := range rec.CrossNotes {
+		if n.ID == "n-bob" {
+			bob = true
+		}
+		if n.ID == "n-keep" {
+			keepNote = true
+		}
+	}
+	if !bob || !keepNote {
+		t.Fatalf("notes = %+v", rec.CrossNotes)
+	}
+	if rec.Rooms["r1"] == nil || len(rec.Rooms["r1"].Members) != 1 || rec.Rooms["r1"].Members[0] != "bot_keep" {
+		t.Fatalf("room = %+v", rec.Rooms["r1"])
+	}
+	if _, ok := rec.Desktop.Queues[busyKey]; ok || len(rec.Desktop.Queues[keepKey]) != 1 {
+		t.Fatalf("stored queues = %#v", rec.Desktop.Queues)
+	}
+	if busyQueued || startingLeft || len(queues) != 1 || askLeft || attention != "" {
+		t.Fatalf("memory queue busy=%v starting=%v keep=%d ask=%v attention=%q", busyQueued, startingLeft, len(queues), askLeft, attention)
+	}
+	svc.finishQueued("tenant-a", "alice", "bot_busy", flight, "running", "run-x")
+	svc.pushFrontDesktopQueue("tenant-a", "alice", "bot_busy", flight)
+	if _, err := svc.enqueueDesktopMessage("tenant-a", "alice", "bot_busy", desktopQueueItem{ClientMessageID: "q-new", Content: "again"}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("enqueue after delete err=%v", err)
+	}
+	svc.mu.Lock()
+	_, busyQueued = svc.desktopQueues[busyKey]
+	svc.mu.Unlock()
+	if busyQueued {
+		t.Fatal("a drain that already held the item wrote the queue back")
+	}
+	rec, err = svc.load(ctx, "tenant-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := rec.Desktop.Queues[busyKey]; ok {
+		t.Fatalf("stored queue came back: %#v", rec.Desktop.Queues)
+	}
+	if len(memoryBots) != 0 {
+		t.Fatalf("journal still has bot_busy entries %v", memoryBots)
+	}
+	journal, err := settings.Get(ctx, convKey("tenant-a", "alice"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(journal, "bot_busy") || !strings.Contains(journal, "bot_keep") {
+		t.Fatalf("stored journal = %s", journal)
+	}
+	if _, err := os.Stat(filepath.Join(mailDir, onlyHex)); !os.IsNotExist(err) {
+		t.Fatalf("unreferenced mail file err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(mailDir, sharedHex)); err != nil {
+		t.Fatalf("shared mail file: %v", err)
+	}
+}
+
+// settingsGate fails selected writes. The inner store keeps every other key.
+type settingsGate struct {
+	inner     *memSettings
+	blockBot  bool
+	blockConv bool
+}
+
+func (g *settingsGate) Get(ctx context.Context, key string) (string, error) {
+	return g.inner.Get(ctx, key)
+}
+
+func (g *settingsGate) Set(ctx context.Context, key, value string) error {
+	if g.blockConv && strings.Contains(key, convSettingsTag) {
+		return errors.New("disk full")
+	}
+	if g.blockBot && strings.Contains(key, "bot_management") && !strings.Contains(key, convSettingsTag) {
+		return errors.New("disk full")
+	}
+	return g.inner.Set(ctx, key, value)
+}
+
+func TestForceDeleteKeepsTheQueueWhenTheSaveFails(t *testing.T) {
+	now := time.Now()
+	key := desktopQueueKey("tenant-a", "alice", "bot_a")
+	settings := &memSettings{}
+	raw, err := json.Marshal(record{
+		Bots: []Bot{{ID: "bot_a", Name: "A", OwnerUserID: "alice"}},
+		Desktop: &desktopStateRecord{Queues: map[string][]*desktopQueueItem{
+			key: {{ClientMessageID: "q", Content: "stay", EnqueuedAt: now}},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := settings.Set(context.Background(), storageKey("tenant-a"), string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(&settingsGate{inner: settings, blockBot: true})
+	svc.mu.Lock()
+	svc.desktopHydrated = map[string]bool{"tenant-a": true}
+	svc.desktopQueues = map[string][]*desktopQueueItem{
+		key: {{ClientMessageID: "q", Content: "stay", EnqueuedAt: now}},
+	}
+	svc.mu.Unlock()
+
+	if _, err := svc.ForceDeleteBot(context.Background(), "tenant-a", "bot_a"); err == nil {
+		t.Fatal("a failed save should fail the delete")
+	}
+	view, err := svc.View(context.Background(), "tenant-a")
+	if err != nil || len(view.Bots) != 1 || view.Bots[0].ID != "bot_a" {
+		t.Fatalf("bot after failed save: %#v err=%v", view.Bots, err)
+	}
+	svc.mu.Lock()
+	left := len(svc.desktopQueues[key])
+	svc.mu.Unlock()
+	if left != 1 {
+		t.Fatalf("memory queue len=%d", left)
+	}
+	rec, err := svc.load(context.Background(), "tenant-a")
+	if err != nil || len(rec.Desktop.Queues[key]) != 1 {
+		t.Fatalf("stored queue = %#v err=%v", rec.Desktop, err)
+	}
+}
+
+func TestForceDeleteKeepsTheJournalWhenThePersistFails(t *testing.T) {
+	settings := &memSettings{}
+	raw, err := json.Marshal(record{Bots: []Bot{
+		{ID: "bot_busy", Name: "Busy", OwnerUserID: "alice"},
+		{ID: "bot_keep", Name: "Keep", OwnerUserID: "alice"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := settings.Set(context.Background(), storageKey("tenant-a"), string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(settings)
+	ctx := context.Background()
+	if _, err := svc.SaveConversation(ctx, "tenant-a", "alice", "gui", []ConversationWrite{
+		{BotID: "bot_busy", ID: "m-busy", Kind: convKindMessage, Data: json.RawMessage(`{"text":"gone"}`)},
+		{BotID: "bot_keep", ID: "m-keep", Kind: convKindMessage, Data: json.RawMessage(`{"text":"stay"}`)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	svc.System = &settingsGate{inner: settings, blockConv: true}
+	if _, err := svc.ForceDeleteBot(ctx, "tenant-a", "bot_busy"); err != nil {
+		t.Fatalf("ForceDeleteBot: %v", err)
+	}
+	view, err := svc.View(ctx, "tenant-a")
+	if err != nil || len(view.Bots) != 1 || view.Bots[0].ID != "bot_keep" {
+		t.Fatalf("bots = %#v err=%v", view.Bots, err)
+	}
+	lg := svc.conv().logs[convKey("tenant-a", "alice")]
+	if lg == nil {
+		t.Fatal("journal missing")
+	}
+	var ids []string
+	for _, e := range lg.entries {
+		ids = append(ids, e.BotID+":"+e.ID)
+	}
+	if strings.Join(ids, ",") != "bot_busy:m-busy,bot_keep:m-keep" {
+		t.Fatalf("memory journal = %v", ids)
+	}
+	journal, err := settings.Get(ctx, convKey("tenant-a", "alice"))
+	if err != nil || !strings.Contains(journal, "bot_busy") || !strings.Contains(journal, "bot_keep") {
+		t.Fatalf("stored journal = %s err=%v", journal, err)
+	}
+}
+
+type desktopStopLog struct {
+	users []string
+	opens []string
+}
+
+func (d *desktopStopLog) Open(_ context.Context, _, userID string) (string, error) {
+	d.opens = append(d.opens, userID)
+	return "", nil
+}
+
+func (d *desktopStopLog) Stop(_ context.Context, _, userID string) error {
+	d.users = append(d.users, userID)
+	return nil
+}
+
+func TestForceDeleteStopsTheIsolatedDesktopAndLeavesTheOwnerPin(t *testing.T) {
+	isoUser := desktop.BotDesktopUser("alice", "bot_iso")
+	ownerKey := desktopViewKey("tenant-a", "alice")
+	isoKey := desktopViewKey("tenant-a", isoUser)
+	settings := &memSettings{}
+	raw, err := json.Marshal(record{Bots: []Bot{
+		{ID: "bot_iso", Name: "Iso", OwnerUserID: "alice", DesktopMode: desktop.BotDesktopModeIsolated},
+		{ID: "bot_shared", Name: "Shared", OwnerUserID: "alice"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := settings.Set(context.Background(), storageKey("tenant-a"), string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	stops := &desktopStopLog{}
+	svc := NewService(settings)
+	svc.Desktop = stops
+	svc.mu.Lock()
+	svc.desktopHydrated = map[string]bool{"tenant-a": true}
+	svc.desktopHeld = map[string]string{ownerKey: "bot_shared", isoKey: "bot_iso"}
+	svc.desktopHoldTurn = map[string]string{ownerKey: "turn-shared", isoKey: "turn-iso"}
+	svc.desktopControl = map[string]desktopControlHold{isoKey: {BotID: "bot_iso", MachineID: "m1"}}
+	svc.mu.Unlock()
+
+	if _, err := svc.ForceDeleteBot(context.Background(), "tenant-a", "bot_iso"); err != nil {
+		t.Fatalf("ForceDeleteBot: %v", err)
+	}
+	if len(stops.users) != 1 || stops.users[0] != isoUser {
+		t.Fatalf("stopped %#v, want %s", stops.users, isoUser)
+	}
+	svc.mu.Lock()
+	ownerHeld := svc.desktopHeld[ownerKey]
+	_, isoHeld := svc.desktopHeld[isoKey]
+	ownerTurn := svc.desktopHoldTurn[ownerKey]
+	_, isoTurn := svc.desktopHoldTurn[isoKey]
+	_, controlLeft := svc.desktopControl[isoKey]
+	svc.mu.Unlock()
+	if ownerHeld != "bot_shared" || isoHeld || ownerTurn != "turn-shared" || isoTurn || controlLeft {
+		t.Fatalf("held owner=%q iso=%v turn owner=%q iso=%v control=%v", ownerHeld, isoHeld, ownerTurn, isoTurn, controlLeft)
+	}
+	rec, err := svc.load(context.Background(), "tenant-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Desktop == nil || rec.Desktop.Pins[ownerKey] == nil || rec.Desktop.Pins[ownerKey].HeldByBot != "bot_shared" {
+		t.Fatalf("owner pin = %#v", rec.Desktop)
+	}
+	if _, ok := rec.Desktop.Pins[isoKey]; ok {
+		t.Fatalf("isolated pin still stored: %#v", rec.Desktop.Pins[isoKey])
+	}
+}
+
+func TestForceDeleteKeepsASharedHoldWhenTheKeyboardBotIsRemoved(t *testing.T) {
+	ownerKey := desktopViewKey("tenant-a", "alice")
+	settings := &memSettings{}
+	raw, err := json.Marshal(record{Bots: []Bot{
+		{ID: "bot_hold", Name: "Hold", OwnerUserID: "alice"},
+		{ID: "bot_key", Name: "Key", OwnerUserID: "alice"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := settings.Set(context.Background(), storageKey("tenant-a"), string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	stops := &desktopStopLog{}
+	svc := NewService(settings)
+	svc.Desktop = stops
+	svc.mu.Lock()
+	svc.desktopHydrated = map[string]bool{"tenant-a": true}
+	svc.desktopHeld = map[string]string{ownerKey: "bot_hold"}
+	svc.desktopKeyboardTaken = map[string]string{ownerKey: "bot_key"}
+	svc.desktopKeyboardTurn = map[string]string{ownerKey: "turn-key"}
+	svc.desktopHoldTurn = map[string]string{ownerKey: "turn-hold"}
+	svc.mu.Unlock()
+
+	if _, err := svc.ForceDeleteBot(context.Background(), "tenant-a", "bot_key"); err != nil {
+		t.Fatalf("ForceDeleteBot: %v", err)
+	}
+	if len(stops.users) != 0 {
+		t.Fatalf("stopped the shared desktop: %#v", stops.users)
+	}
+	svc.mu.Lock()
+	held := svc.desktopHeld[ownerKey]
+	_, keyboard := svc.desktopKeyboardTaken[ownerKey]
+	_, keyTurn := svc.desktopKeyboardTurn[ownerKey]
+	holdTurn := svc.desktopHoldTurn[ownerKey]
+	svc.mu.Unlock()
+	if held != "bot_hold" || keyboard || keyTurn || holdTurn != "turn-hold" {
+		t.Fatalf("held=%q keyboard=%v keyTurn=%v holdTurn=%q", held, keyboard, keyTurn, holdTurn)
+	}
+	rec, err := svc.load(context.Background(), "tenant-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin := rec.Desktop.Pins[ownerKey]
+	if pin == nil || pin.HeldByBot != "bot_hold" || pin.KeyboardBy != "" {
+		t.Fatalf("pin = %#v", pin)
+	}
+}
+
+func TestForceDeleteEpochStaysAheadOfAnItemPoppedBeforeTheIdReturns(t *testing.T) {
+	now := time.Now()
+	key := desktopQueueKey("tenant-a", "alice", "bot_a")
+	settings := &memSettings{}
+	raw, err := json.Marshal(record{Bots: []Bot{{ID: "bot_a", Name: "A", OwnerUserID: "alice"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := settings.Set(context.Background(), storageKey("tenant-a"), string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(settings)
+	svc.queueDrainOff = true
+	old := &desktopQueueItem{ClientMessageID: "q-old", Content: "old", EnqueuedAt: now}
+	if _, err := svc.ForceDeleteBot(context.Background(), "tenant-a", "bot_a"); err != nil {
+		t.Fatalf("ForceDeleteBot: %v", err)
+	}
+	// Creating the same id opens the queue and leaves the epoch advanced.
+	svc.mu.Lock()
+	delete(svc.desktopQueueClosed, key)
+	epoch := svc.desktopQueueEpoch[key]
+	svc.mu.Unlock()
+	if epoch == 0 {
+		t.Fatal("removal rewound the queue epoch")
+	}
+	svc.finishQueued("tenant-a", "alice", "bot_a", old, "running", "run-old")
+	svc.pushFrontDesktopQueue("tenant-a", "alice", "bot_a", old)
+	if err := svc.dispatchQueuedItem("tenant-a", "alice", "bot_a", old); err != nil {
+		t.Fatalf("stale dispatch: %v", err)
+	}
+	fresh := &desktopQueueItem{ClientMessageID: "q-new", Content: "new", EnqueuedAt: now, queueEpoch: epoch}
+	svc.finishQueued("tenant-a", "alice", "bot_a", fresh, "running", "run-new")
+	svc.mu.Lock()
+	items := append([]*desktopQueueItem{}, svc.desktopQueues[key]...)
+	_, closed := svc.desktopQueueClosed[key]
+	svc.mu.Unlock()
+	if closed {
+		t.Fatal("the returned id left the queue closed")
+	}
+	if len(items) != 1 || items[0].ClientMessageID != "q-new" {
+		t.Fatalf("queue = %#v", items)
+	}
+	if _, err := svc.enqueueDesktopMessage("tenant-a", "alice", "bot_a", desktopQueueItem{ClientMessageID: "q-park", Content: "park"}); err != nil {
+		t.Fatalf("enqueue after the id returns: %v", err)
+	}
+}
+
+func TestForceDeleteRefusesRuntimeWritesAfterRemoval(t *testing.T) {
+	ownerKey := desktopViewKey("tenant-a", "alice")
+	settings := &memSettings{}
+	raw, err := json.Marshal(record{Bots: []Bot{
+		{ID: "bot_a", Name: "A", OwnerUserID: "alice"},
+		{ID: "bot_keep", Name: "Keep", OwnerUserID: "alice"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := settings.Set(context.Background(), storageKey("tenant-a"), string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(settings)
+	svc.queueDrainOff = true
+	svc.mu.Lock()
+	svc.desktopHydrated = map[string]bool{"tenant-a": true}
+	svc.desktopHeld = map[string]string{ownerKey: "bot_a"}
+	svc.mu.Unlock()
+
+	if _, err := svc.ForceDeleteBot(context.Background(), "tenant-a", "bot_a"); err != nil {
+		t.Fatalf("ForceDeleteBot: %v", err)
+	}
+	if _, err := svc.enqueueDesktopMessage("tenant-a", "alice", "bot_a", desktopQueueItem{ClientMessageID: "q-late", Content: "late"}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("enqueue after removal: %v", err)
+	}
+	if _, _, err := svc.claimDesktopTurnPref("tenant-a", "alice", "bot_a", "turn-late", "task", "execute", ""); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("claim after removal: %v", err)
+	}
+	svc.followAdmittedDesktopRun(admittedDesktopFollow{
+		TenantID: "tenant-a", UserID: "alice", BotID: "bot_a", RunID: "run-late", InstanceID: "inst-late",
+	})
+	reply, settled, err := svc.settleAdmittedDesktopRun("tenant-a", "alice", "bot_a", "run-late", func() (Reply, error) {
+		svc.noteDesktopHeld("tenant-a", "alice", "bot_a", "turn-settle")
+		return Reply{Text: "still answered"}, nil
+	})
+	if err != nil || !settled || reply.Text != "still answered" {
+		t.Fatalf("settle reply = %#v settled=%v err=%v", reply, settled, err)
+	}
+	svc.noteDesktopHeld("tenant-a", "alice", "bot_a", "turn-late")
+	svc.keepDesktopWithoutKeyboard("tenant-a", "alice", "bot_a", "turn-late")
+	isoUser := desktop.BotDesktopUser("alice", "bot_a")
+	svc.noteDesktopHeld("tenant-a", isoUser, "bot_a", "turn-iso")
+	svc.noteDesktopAttention("tenant-a", "alice", "bot_a", "login")
+	svc.mu.Lock()
+	if svc.desktopKeyboardTaken == nil {
+		svc.desktopKeyboardTaken = map[string]string{}
+	}
+	svc.desktopKeyboardTaken[ownerKey] = "bot_keep"
+	svc.mu.Unlock()
+	svc.restoreDesktopKeyboard("tenant-a", "alice", "bot_a")
+	svc.releaseDesktopKeyboard("tenant-a", "alice", "bot_a", "turn-late")
+
+	startKey := desktopStartingKey("tenant-a", "alice", "bot_a", "q-new")
+	stale := &desktopQueueItem{ClientMessageID: "q-old", Content: "old"}
+	fresh := &desktopQueueItem{ClientMessageID: "q-new", Content: "new"}
+	svc.mu.Lock()
+	if svc.desktopStarting == nil {
+		svc.desktopStarting = map[string]*desktopQueueItem{}
+	}
+	svc.desktopStarting[startKey] = fresh
+	svc.mu.Unlock()
+	svc.releaseDesktopStarting(startKey, stale)
+	svc.mu.Lock()
+	kept := svc.desktopStarting[startKey] == fresh
+	held := svc.desktopHeld[ownerKey]
+	_, isoHeld := svc.desktopHeld[desktopViewKey("tenant-a", isoUser)]
+	keyboard := svc.desktopKeyboardTaken[ownerKey]
+	admits := len(svc.desktopAdmits)
+	attention := svc.desktopAttention[desktopAttentionKey("tenant-a", "alice", "bot_a")]
+	svc.mu.Unlock()
+	if !kept {
+		t.Fatal("a stale dispatch cleared the new starting item")
+	}
+	svc.releaseDesktopStarting(startKey, fresh)
+	svc.mu.Lock()
+	_, startingLeft := svc.desktopStarting[startKey]
+	svc.persistDesktopState("tenant-a")
+	svc.mu.Unlock()
+	if startingLeft || held != "" || isoHeld || keyboard != "bot_keep" || admits != 0 || attention != "" {
+		t.Fatalf("held=%q iso=%v keyboard=%q admits=%d attention=%q starting=%v", held, isoHeld, keyboard, admits, attention, startingLeft)
+	}
+	rec, err := svc.load(context.Background(), "tenant-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Desktop != nil {
+		if len(rec.Desktop.Tasks) != 0 || len(rec.Desktop.Queues) != 0 {
+			t.Fatalf("desktop came back: tasks=%d queues=%d", len(rec.Desktop.Tasks), len(rec.Desktop.Queues))
+		}
+		if pin := rec.Desktop.Pins[ownerKey]; pin != nil && (pin.HeldByBot != "" || pin.KeyboardBy != "") {
+			t.Fatalf("pin came back: %#v", pin)
+		}
+	}
+}
+
+func TestForceDeleteStopsTheWatcherFromWritingTheBotBack(t *testing.T) {
+	settings := &memSettings{}
+	raw, err := json.Marshal(record{Bots: []Bot{
+		{ID: "bot_a", Name: "A", OwnerUserID: "alice"},
+		{ID: "bot_keep", Name: "Keep", OwnerUserID: "alice"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := settings.Set(context.Background(), storageKey("tenant-a"), string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	stops := &desktopStopLog{}
+	svc := NewService(settings)
+	svc.Desktop = stops
+	svc.MailFileDir = t.TempDir()
+	svc.queueDrainOff = true
+	svc.mu.Lock()
+	svc.desktopHydrated = map[string]bool{"tenant-a": true}
+	svc.mu.Unlock()
+	if _, err := svc.ForceDeleteBot(context.Background(), "tenant-a", "bot_a"); err != nil {
+		t.Fatalf("ForceDeleteBot: %v", err)
+	}
+
+	finished := make(chan struct{})
+	go func() {
+		svc.watchAdmittedDesktopRun(admittedDesktopFollow{
+			TenantID: "tenant-a", UserID: "alice", BotID: "bot_a", InstanceID: "inst", RunID: "run-watch",
+		}, &desktopAdmitState{})
+		close(finished)
+	}()
+	select {
+	case <-finished:
+	case <-time.After(2 * time.Second):
+		t.Fatal("watcher kept polling after the bot was removed")
+	}
+
+	if _, opened, err := svc.openDesktop(context.Background(), "tenant-a", "alice", "inst", "bot_a"); err != nil || opened || len(stops.opens) != 0 {
+		t.Fatalf("open after removal: opened=%v err=%v opens=%v", opened, err, stops.opens)
+	}
+	svc.noteDesktopAskOwner("tenant-a", "alice", "bot_a", "thread-a", Reply{AskUserQuestion: "继续？"})
+	if err := svc.keepDesktopRunMedia("tenant-a", "alice", "bot_a", "run-watch", []ReplyImage{{Data: "png"}}, nil); err != nil {
+		t.Fatalf("keep media: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(svc.desktopRunMediaDir("tenant-a", "alice", "bot_a"), "run-watch.json")); !os.IsNotExist(err) {
+		t.Fatalf("run media came back: %v", err)
+	}
+	svc.mu.Lock()
+	_, ask := svc.desktopAskSession[desktopAdmitKey("tenant-a", "alice", "bot_a", "")]
+	svc.mu.Unlock()
+	if ask {
+		t.Fatal("ask session came back")
+	}
+	// The same id, once created again, can keep a result.
+	svc.mu.Lock()
+	delete(svc.desktopQueueClosed, desktopQueueKey("tenant-a", "alice", "bot_a"))
+	svc.mu.Unlock()
+	if err := svc.keepDesktopRunMedia("tenant-a", "alice", "bot_a", "run-new", []ReplyImage{{Data: "png"}}, nil); err != nil {
+		t.Fatalf("keep media after the id returns: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(svc.desktopRunMediaDir("tenant-a", "alice", "bot_a"), "run-new.json")); err != nil {
+		t.Fatalf("media after the id returns: %v", err)
 	}
 }

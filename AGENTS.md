@@ -223,6 +223,45 @@
   loop still owns the session; an orphan-lock denial leaves it false so the
   parked goal turn is restored.
 
+## Windows 10 rounded corners (vendored wails3 + guiapp)
+
+- Win10 has no DWM rounding for frameless windows (Win11 does it natively).
+  The vendored wails3 implements opt-in region clipping:
+  `WindowsWindow.FramelessCornerRadius` (DIP, scaled by window DPI) in
+  `pkg/application/webview_window_windows_corners.go`. guiapp passes 8 on
+  Win10 / 0 on Win11 via `framelessCornerRadiusForPlatform` (platform_*.go);
+  the main window and the file companion are both wired.
+- The clip is applied to the host hwnd AND every descendant — WebView2's
+  rendering lives in a child chain (`Chrome_WidgetWin_0/1`,
+  `Chrome_RenderWidgetHostHWND`, `Intermediate D3D Window`), and each window
+  gets the exact intersection of the rounded shape with its own rectangle
+  rather than relying on parent-region clipping cascading to children.
+- `Intermediate D3D Window` is created lazily after the first frames and
+  recreated on GPU device loss with NO windowing event on the host — a 750ms
+  reconciler goroutine per window converges the clip. It re-applies only when
+  the signature (size/state/radius/descendant-set) changed; window-relative
+  coords mean mere moves never invalidate. Never use the
+  `w32.EnumChildWindows` convenience wrapper in a repeating context: it
+  allocates an immutable `syscall.NewCallback` thunk per call and leaks;
+  `EnumChildWindowsRaw` with one persistent callback exists for that reason.
+- Maximised/fullscreen windows drop the region (square corners fill the work
+  area), restore re-applies. Minimise keeps the clip untouched.
+- Region corners are hard-edged (no anti-aliasing) — inherent to
+  SetWindowRgn; acceptable at radius 8. Escape hatch for broken driver/GPU
+  combinations: `MACLAW_WIN10_ROUNDED_CORNERS=off` disables the clip,
+  `=force` enables it even on Windows 11 (the only way to exercise the
+  Windows 10 region path on a Windows 11 machine, since DWM native rounding
+  cannot be disabled there).
+  Runtime `SetFrameless` toggles are wired: enabling frameless starts the
+  reconciler, disabling clears the clip (or the native frame would be cut).
+- Verification on an RDP session: GDI screen captures (BitBlt/CopyFromScreen)
+  return black for GPU-composed content, so pixel-level verification is
+  impossible there — use GetWindowRgn/GetRgnBox on the hwnd chain for
+  programmatic verification and ask the user for visual confirmation.
+  DPI-aware capture code must set `SetProcessDpiAwarenessContext(-4)` AND
+  declare ctypes restype c_void_p for gdi32/user32 handles or every handle
+  truncates to 32 bits (BitBlt fails with ERROR_INVALID_HANDLE).
+
 ## Semantic route authority (guiapp)
 
 - Route revisions fence per lineage (root+session+principal): a newer

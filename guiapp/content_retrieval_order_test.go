@@ -882,17 +882,30 @@ func TestGroupDiscoveryFloorDoesNotCloseTheSearchPage(t *testing.T) {
 			return "[可请愿]"
 		}
 	}
-	decision := semanticToolsSearchSurfaceDecision(cb, floor, floorStatus, false)
+	decision := semanticToolsSearchSurfaceDecision(cb, floor, floorStatus, false, true)
 	floorLine := semanticToolsSearchFloorCallLine([]string{"knowledge_search", "memory"})
 	if decision.listed || decision.closing != floorLine || !strings.Contains(decision.text, floorLine) || strings.Contains(decision.closing, "没有未列出的计划步骤") {
 		t.Fatalf("uncalled group floor decision: %+v", decision)
+	}
+	named := semanticToolsSearchSurfaceDecision(cb, floor, floorStatus, false, false)
+	if named.listed || named.text != "" || semanticToolsSearchClosingLine(named) != "" {
+		t.Fatalf("a named search took the floor action: %+v", named)
+	}
+	cb.checkpointHistory = []agent.ConversationEntry{
+		{Role: "user", Content: "查看服务器状态"},
+		{Role: "tool", ToolName: "memory", Content: "recalled"},
+	}
+	partial := semanticToolsSearchSurfaceDecision(cb, floor, floorStatus, false, true)
+	partialLine := semanticToolsSearchFloorCallLine([]string{"knowledge_search"})
+	if partial.closing != partialLine || strings.Contains(partial.closing, "memory") {
+		t.Fatalf("a half-run floor named the finished tool: %+v", partial)
 	}
 	cb.checkpointHistory = []agent.ConversationEntry{
 		{Role: "user", Content: "查看服务器状态"},
 		{Role: "tool", ToolName: "memory", Content: "recalled"},
 		{Role: "tool", ToolName: "knowledge_search", Content: "none"},
 	}
-	done := semanticToolsSearchSurfaceDecision(cb, floor, floorStatus, false)
+	done := semanticToolsSearchSurfaceDecision(cb, floor, floorStatus, false, true)
 	if done.listed || done.text != "" || semanticToolsSearchClosingLine(done) != "" {
 		t.Fatalf("a finished floor still decided the page: %+v", done)
 	}
@@ -904,7 +917,7 @@ func TestGroupDiscoveryFloorDoesNotCloseTheSearchPage(t *testing.T) {
 		default:
 			return "[可请愿]"
 		}
-	}, false)
+	}, false, true)
 	if !withGrant.listed || !strings.Contains(withGrant.text, "web_search") || strings.Contains(withGrant.text, "memory") || strings.Contains(withGrant.text, "knowledge_search") {
 		t.Fatalf("a real grant was dropped with the floor: %+v", withGrant)
 	}
@@ -912,6 +925,31 @@ func TestGroupDiscoveryFloorDoesNotCloseTheSearchPage(t *testing.T) {
 	page := cb.runSemanticToolsSearch(`{"query":"查看服务器状态"}`)
 	if !strings.HasSuffix(strings.TrimSpace(page), floorLine) || strings.Contains(page, "没有未列出的计划步骤") {
 		t.Fatalf("directory page did not call the open floor:\n%s", page)
+	}
+	_, _, follow := turnDirectoryPlannedSurface(t, "查看服务器状态", discovery)
+	follow.loopCtx.LansengerGroupPermissions = cb.loopCtx.LansengerGroupPermissions
+	follow.tools = cb.tools
+	if first := follow.runSemanticToolsSearch(`{"query":"查看服务器状态"}`); !strings.HasSuffix(strings.TrimSpace(first), floorLine) {
+		t.Fatalf("follow browse did not call the open floor:\n%s", first)
+	}
+	follow.checkpointHistory = []agent.ConversationEntry{
+		{Role: "user", Content: "查看服务器状态"},
+		{Role: "tool", ToolName: "memory", Content: "recalled"},
+	}
+	half := follow.runSemanticToolsSearch(`{"query":"查看服务器状态"}`)
+	halfLast := semanticToolsSearchLastLine(half)
+	halfMemory := discoveryDirectoryRow(half, "memory")
+	if half == semanticToolsSearchDirectedExhausted || halfLast != semanticToolsSearchFloorCallLine([]string{"knowledge_search"}) || !strings.Contains(halfMemory, "本轮已调用") {
+		t.Fatalf("half-run browse last=%q row=%q\n%s", halfLast, halfMemory, half)
+	}
+	follow.checkpointHistory = append(follow.checkpointHistory, agent.ConversationEntry{Role: "tool", ToolName: "knowledge_search", Content: "none"})
+	again := follow.runSemanticToolsSearch(`{"query":"查看服务器状态"}`)
+	if again == semanticToolsSearchDirectedExhausted || !strings.HasSuffix(strings.TrimSpace(again), semanticToolsSearchDiscoveryLoadLine) || strings.Contains(semanticToolsSearchLastLine(again), semanticToolsSearchListedDirectivePrefix) {
+		t.Fatalf("satisfied browse was closed as the old directive:\n%s", again)
+	}
+	repeated := follow.runSemanticToolsSearch(`{"query":"查看服务器状态"}`)
+	if repeated != semanticToolsSearchDirectedExhausted {
+		t.Fatalf("a repeated satisfied browse stayed open: %q", repeated)
 	}
 	_, _, calledFloor := turnDirectoryPlannedSurface(t, "查看服务器状态", discovery)
 	calledFloor.loopCtx.LansengerGroupPermissions = cb.loopCtx.LansengerGroupPermissions
@@ -937,6 +975,24 @@ func TestGroupDiscoveryFloorDoesNotCloseTheSearchPage(t *testing.T) {
 	last := semanticToolsSearchLastLine(called)
 	if !strings.HasPrefix(last, semanticToolsSearchListedDirectivePrefix) || !strings.Contains(last, "memory") || strings.Contains(called, "未装载") || cb.semanticGrantNamed("memory") {
 		t.Fatalf("memory search last=%q granted=%v\n%s", last, cb.semanticGrantNamed("memory"), called)
+	}
+
+	_, _, recallCB := turnDirectoryPlannedSurface(t, "查看服务器状态", discovery)
+	recallCB.loopCtx.LansengerGroupPermissions = cb.loopCtx.LansengerGroupPermissions
+	recallCB.tools = cb.tools
+	recallPage := recallCB.runSemanticToolsSearch(`{"query":"查看服务器状态","needs":["memory_recall"]}`)
+	recallLast := semanticToolsSearchLastLine(recallPage)
+	if strings.HasPrefix(recallLast, semanticToolsSearchListedDirectivePrefix) || !strings.Contains(recallPage, "未装载") || !strings.Contains(recallPage, "memory_recall") || !strings.HasSuffix(strings.TrimSpace(recallPage), semanticToolsSearchDiscoveryLoadLine) {
+		t.Fatalf("stripped recall search last=%q\n%s", recallLast, recallPage)
+	}
+
+	_, _, bashCB := turnDirectoryPlannedSurface(t, "查看服务器状态", discovery)
+	bashCB.loopCtx.LansengerGroupPermissions = cb.loopCtx.LansengerGroupPermissions
+	bashCB.tools = cb.tools
+	bashPage := bashCB.runSemanticToolsSearch(`{"query":"查看服务器状态","needs":["bash"]}`)
+	bashLast := semanticToolsSearchLastLine(bashPage)
+	if strings.HasPrefix(bashLast, semanticToolsSearchListedDirectivePrefix) || !strings.Contains(bashPage, "未装载") || !strings.Contains(bashPage, "bash") || bashLast != semanticToolsSearchDiscoveryNextStep {
+		t.Fatalf("bash petition last=%q\n%s", bashLast, bashPage)
 	}
 }
 

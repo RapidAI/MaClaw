@@ -39,6 +39,9 @@ func (s *Service) keepDesktopRunMedia(tenantID, userID, botID, runID string, ima
 	if s == nil || (len(images) == 0 && len(files) == 0) {
 		return nil
 	}
+	if s.botRuntimeClosed(tenantID, userID, botID) {
+		return nil
+	}
 	for i := range images {
 		if strings.TrimSpace(images[i].ID) == "" {
 			images[i].ID = replyMediaID(images[i].Data)
@@ -59,6 +62,12 @@ func (s *Service) keepDesktopRunMedia(tenantID, userID, botID, runID string, ima
 	if err := os.WriteFile(dest, raw, 0o600); err != nil {
 		log.Printf("[desktop-run-media] save bot=%s run=%s: %v", botID, runID, err)
 		return err
+	}
+	// Removal can land between the check above and this write. The file
+	// would otherwise replace the directory forget just removed.
+	if s.botRuntimeClosed(tenantID, userID, botID) {
+		_ = os.Remove(dest)
+		return nil
 	}
 	s.pruneDesktopRunMedia(dir)
 	return nil

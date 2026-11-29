@@ -1711,6 +1711,9 @@ func (s *Service) keepDesktopWithoutKeyboard(tenantID, userID, botID string, tur
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.ensureDesktopHydrated(tenantID)
+	if s.botRuntimeClosedLocked(tenantID, userID, botID) {
+		return
+	}
 	key := desktopViewKey(tenantID, userID)
 	if holder, ok := s.desktopHeld[key]; ok && holder != "" && holder != botID {
 		return // another bot owns this pin
@@ -1851,6 +1854,9 @@ func (s *Service) noteDesktopHeld(tenantID, userID, botID string, turn ...string
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.ensureDesktopHydrated(tenantID)
+	if s.botRuntimeClosedLocked(tenantID, userID, botID) {
+		return
+	}
 	if s.desktopHeld == nil {
 		s.desktopHeld = map[string]string{}
 	}
@@ -1888,6 +1894,10 @@ func (s *Service) releaseDesktopKeyboard(tenantID, userID, botID string, turn ..
 	}
 	s.mu.Lock()
 	s.ensureDesktopHydrated(tenantID)
+	if s.botRuntimeClosedLocked(tenantID, userID, botID) {
+		s.mu.Unlock()
+		return
+	}
 	key := desktopViewKey(tenantID, userID)
 	holder, ok := s.desktopHeld[key]
 	botID = strings.TrimSpace(botID)
@@ -1916,6 +1926,10 @@ func (s *Service) restoreDesktopKeyboard(tenantID, userID, botID string, turn ..
 	}
 	s.mu.Lock()
 	s.ensureDesktopHydrated(tenantID)
+	if s.botRuntimeClosedLocked(tenantID, userID, botID) {
+		s.mu.Unlock()
+		return
+	}
 	key := desktopViewKey(tenantID, userID)
 	botID = strings.TrimSpace(botID)
 	if !s.desktopTurnOwnsLocked(s.desktopKeyboardTurn, key, turn) {
@@ -2165,11 +2179,18 @@ func (s *Service) createBot(ctx context.Context, tenantID, ownerUserID, name, de
 	if err := s.save(ctx, tenantID, rec); err != nil {
 		return Bot{}, err
 	}
+	// Removal closed this id's queue and advanced its epoch. Open the queue
+	// for the new bot and leave the epoch where it is, so a drain that
+	// still holds the previous item cannot write that item back.
+	delete(s.desktopQueueClosed, desktopQueueKey(tenantID, ownerUserID, bot.ID))
 	return bot, nil
 }
 
 func (s *Service) openDesktop(ctx context.Context, tenantID, userID, instanceID, botID string) (string, bool, error) {
 	if s == nil || s.Desktop == nil || s.botSkipsDesktop(tenantID, botID) {
+		return "", false, nil
+	}
+	if s.botRuntimeClosed(tenantID, userID, botID) {
 		return "", false, nil
 	}
 	// Count this open before Open returns, and hold the user gate across the
@@ -2193,6 +2214,16 @@ func (s *Service) openDesktop(ctx context.Context, tenantID, userID, instanceID,
 		s.restoreDesktopKeyboard(tenantID, userID, botID)
 		gate.Unlock()
 		return "", false, explainDesktopErr(err)
+	}
+	if s.botRuntimeClosed(tenantID, userID, botID) {
+		s.endDesktopUse(tenantID, userID, instanceID)
+		// An isolated display belongs to this bot. A shared screen may still
+		// be the sibling's, so only the isolated one is stopped again.
+		if _, isoBot := desktop.SplitDesktopUser(userID); isoBot != "" {
+			_ = s.stopDesktop(ctx, tenantID, userID)
+		}
+		gate.Unlock()
+		return "", false, nil
 	}
 	novnc = strings.TrimSpace(novnc)
 	if novnc != "" {

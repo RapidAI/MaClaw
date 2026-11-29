@@ -622,3 +622,45 @@ func ExtTextOut(hdc HDC, x, y int32, fuOptions uint32, lprc *RECT, lpString *uin
 		dxPtr)
 	return ret != 0
 }
+
+// Rounded-corner region support for frameless window shapes (Windows 10 has
+// no DWM-provided rounding, so frameless windows clip themselves).
+
+var (
+	procCreateRoundRectRgn = modgdi32.NewProc("CreateRoundRectRgn")
+	procCreateRectRgn      = modgdi32.NewProc("CreateRectRgn")
+	procCombineRgn         = modgdi32.NewProc("CombineRgn")
+	procOffsetRgn          = modgdi32.NewProc("OffsetRgn")
+)
+
+const (
+	RGN_AND  = 1
+	RGN_COPY = 5
+)
+
+func CreateRoundRectRgn(x1, y1, x2, y2, w, h int) HRGN {
+	ret, _, _ := procCreateRoundRectRgn.Call(
+		uintptr(int32(x1)), uintptr(int32(y1)),
+		uintptr(int32(x2)), uintptr(int32(y2)),
+		uintptr(int32(w)), uintptr(int32(h)))
+	return HRGN(ret)
+}
+
+func CreateRectRgn(x1, y1, x2, y2 int) HRGN {
+	ret, _, _ := procCreateRectRgn.Call(
+		uintptr(int32(x1)), uintptr(int32(y1)),
+		uintptr(int32(x2)), uintptr(int32(y2)))
+	return HRGN(ret)
+}
+
+func CombineRgn(dest, src1, src2 HRGN, mode int) int {
+	ret, _, _ := procCombineRgn.Call(
+		uintptr(dest), uintptr(src1), uintptr(src2), uintptr(mode))
+	return int(ret)
+}
+
+func OffsetRgn(hrgn HRGN, x, y int) int {
+	ret, _, _ := procOffsetRgn.Call(
+		uintptr(hrgn), uintptr(int32(x)), uintptr(int32(y)))
+	return int(ret)
+}
