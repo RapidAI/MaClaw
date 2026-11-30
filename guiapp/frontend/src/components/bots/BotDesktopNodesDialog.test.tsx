@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { BotDesktopNodesDialog } from './BotDesktopNodesDialog';
 
-const { listNodes, upgradeNode, deployNode, configureToken, redeployNode, clearResult, activateNode, useCloud } = vi.hoisted(() => ({
+const { listNodes, upgradeNode, deployNode, configureToken, redeployNode, clearResult, activateNode, useCloud, deleteNode } = vi.hoisted(() => ({
     listNodes: vi.fn(),
     upgradeNode: vi.fn(),
     deployNode: vi.fn(),
@@ -11,6 +11,7 @@ const { listNodes, upgradeNode, deployNode, configureToken, redeployNode, clearR
     clearResult: vi.fn(),
     activateNode: vi.fn(),
     useCloud: vi.fn(),
+    deleteNode: vi.fn(),
 }));
 
 vi.mock('../../../wailsjs/go/main/App', () => ({
@@ -20,6 +21,7 @@ vi.mock('../../../wailsjs/go/main/App', () => ({
     ConfigureDesktopNodeToken: (id: string, password: string) => configureToken(id, password),
     RedeployDesktopNode: (id: string, password: string, withSrv: boolean) => redeployNode(id, password, withSrv),
     ClearDesktopNodeResult: (id: string) => clearResult(id),
+    DeleteDesktopNode: (id: string) => deleteNode(id),
     ActivateDesktopNode: (id: string) => activateNode(id),
     UseCloudDesktop: () => useCloud(),
 }));
@@ -51,8 +53,10 @@ describe('intranet desktop update', () => {
         clearResult.mockReset();
         activateNode.mockReset();
         useCloud.mockReset();
+        deleteNode.mockReset();
         activateNode.mockResolvedValue(undefined);
         useCloud.mockResolvedValue(undefined);
+        deleteNode.mockResolvedValue(undefined);
         listNodes.mockResolvedValue({ enabled: true, nodes: [sshNode] });
         upgradeNode.mockResolvedValue({ ...sshNode, status: 'upgrading' });
     });
@@ -145,7 +149,7 @@ describe('intranet desktop update', () => {
     });
 
     it('configures the srv token from the desktop row', async () => {
-        listNodes.mockResolvedValue({ enabled: true, nodes: [{ ...sshNode, with_srv: true, srv_token_set: false }] });
+        listNodes.mockResolvedValue({ enabled: true, nodes: [{ ...sshNode, node_id: 'node_1', with_srv: true, srv_token_set: false }] });
         configureToken.mockResolvedValue({ ...sshNode, with_srv: true, srv_token_set: true });
         render(<BotDesktopNodesDialog heading="设置" lang="zh" onClose={() => {}} />);
         expect(await screen.findByText(/令牌未配置/)).toBeTruthy();
@@ -153,6 +157,17 @@ describe('intranet desktop update', () => {
         fireEvent.change(screen.getByTestId('bot-desktop-update-password-dn_1'), { target: { value: 's3cret' } });
         fireEvent.click(screen.getByTestId('bot-desktop-update-go-dn_1'));
         await waitFor(() => expect(configureToken).toHaveBeenCalledWith('dn_1', 's3cret'));
+    });
+
+    it('hides token configuration until the desktop has a node id', async () => {
+        listNodes.mockResolvedValue({
+            enabled: true,
+            nodes: [{ ...sshNode, id: 'dn_fail', status: 'failed', node_id: '', registered: false, online: false, active: false, with_srv: true, srv_token_set: false }],
+        });
+        render(<BotDesktopNodesDialog heading="设置" lang="zh" onClose={() => {}} />);
+        expect(await screen.findByTestId('bot-desktop-update-dn_fail')).toBeTruthy();
+        expect(screen.queryByTestId('bot-desktop-token-dn_fail')).toBeNull();
+        expect(screen.getByText(/令牌未配置/)).toBeTruthy();
     });
 
     it('shows the finished-run local time next to the last-result label', async () => {
@@ -216,5 +231,88 @@ describe('intranet desktop update', () => {
         render(<BotDesktopNodesDialog heading="设置" lang="zh" onClose={() => {}} />);
         // 名称缺省时目标充当名称；再渲染一个目标 span 就会重复同一行文字。
         expect(await screen.findAllByText(/deploy@10\.0\.0\.8/)).toHaveLength(1);
+    });
+
+    it('clears a failed row that never registered', async () => {
+        listNodes.mockResolvedValue({
+            enabled: true,
+            nodes: [{ ...sshNode, status: 'failed', node_id: '', registered: false, online: false, active: false }],
+        });
+        render(<BotDesktopNodesDialog heading="设置" lang="zh" onClose={() => {}} />);
+        expect(await screen.findByTestId('bot-desktop-nodes-sync')).toBeTruthy();
+        expect(screen.getByTestId('bot-desktop-status-dn_1').textContent).toBe('失败');
+        expect(screen.getByTestId('bot-desktop-node-dn_1').className).toContain('is-failed');
+        fireEvent.click(screen.getByTestId('bot-desktop-delete-dn_1'));
+        expect(screen.getByTestId('bot-desktop-delete-note-dn_1').textContent).toContain('没有登记成功');
+        fireEvent.click(screen.getByTestId('bot-desktop-delete-go-dn_1'));
+        await waitFor(() => expect(deleteNode).toHaveBeenCalledWith('dn_1'));
+    });
+
+    it('offers use-this only after the server lists the desktop', async () => {
+        listNodes.mockResolvedValue({
+            enabled: true,
+            nodes: [{ ...sshNode, id: 'dn_fail', status: 'failed', node_id: 'node_1', registered: false, online: false, active: false }],
+        });
+        render(<BotDesktopNodesDialog heading="设置" lang="zh" onClose={() => {}} />);
+        expect(await screen.findByTestId('bot-desktop-update-dn_fail')).toBeTruthy();
+        expect(screen.queryByTestId('bot-desktop-use-dn_fail')).toBeNull();
+    });
+
+    it('says a stored node id is checked with the server before it is cleared', async () => {
+        listNodes.mockResolvedValue({
+            enabled: true,
+            nodes: [{ ...sshNode, status: 'failed', node_id: 'node_1', registered: false, online: false, active: false }],
+        });
+        render(<BotDesktopNodesDialog heading="设置" lang="zh" onClose={() => {}} />);
+        fireEvent.click(await screen.findByTestId('bot-desktop-delete-dn_1'));
+        expect(screen.getByTestId('bot-desktop-delete-note-dn_1').textContent).toContain('可能仍在服务器上');
+    });
+
+    it('says a stored server id is checked with the server before it is cleared', async () => {
+        listNodes.mockResolvedValue({
+            enabled: true,
+            nodes: [{ ...sshNode, status: 'failed', node_id: '', server_id: 'srv_1', registered: false, online: false, active: false }],
+        });
+        render(<BotDesktopNodesDialog heading="设置" lang="zh" onClose={() => {}} />);
+        fireEvent.click(await screen.findByTestId('bot-desktop-delete-dn_1'));
+        expect(screen.getByTestId('bot-desktop-delete-note-dn_1').textContent).toContain('可能仍在服务器上');
+        expect(screen.getByTestId('bot-desktop-delete-note-dn_1').textContent).not.toContain('没有登记成功');
+    });
+
+    it('shows the server online state and removes a live registration', async () => {
+        listNodes.mockResolvedValue({
+            enabled: true,
+            nodes: [{ ...sshNode, status: 'failed', registered: true, online: true, active: false }],
+        });
+        render(<BotDesktopNodesDialog heading="设置" lang="zh" onClose={() => {}} />);
+        const row = await screen.findByTestId('bot-desktop-node-dn_1');
+        expect(screen.getByTestId('bot-desktop-status-dn_1').textContent).toBe('在线');
+        expect(row.className).not.toContain('is-failed');
+        fireEvent.click(screen.getByTestId('bot-desktop-delete-dn_1'));
+        expect(screen.getByTestId('bot-desktop-delete-note-dn_1').textContent).toContain('去掉登记');
+        fireEvent.click(screen.getByTestId('bot-desktop-delete-go-dn_1'));
+        await waitFor(() => expect(deleteNode).toHaveBeenCalledWith('dn_1'));
+    });
+
+    it('shows offline from the server instead of the local failed job', async () => {
+        listNodes.mockResolvedValue({
+            enabled: true,
+            nodes: [{ ...sshNode, status: 'failed', registered: true, online: false, active: false }],
+        });
+        render(<BotDesktopNodesDialog heading="设置" lang="zh" onClose={() => {}} />);
+        expect((await screen.findByTestId('bot-desktop-status-dn_1')).textContent).toBe('离线');
+        expect(screen.getByTestId('bot-desktop-node-dn_1').className).not.toContain('is-failed');
+    });
+
+    it('keeps delete disabled while the row is busy', async () => {
+        listNodes.mockResolvedValue({
+            enabled: true,
+            nodes: [{ ...sshNode, status: 'upgrading', registered: true, online: true }],
+        });
+        render(<BotDesktopNodesDialog heading="设置" lang="zh" onClose={() => {}} />);
+        const button = await screen.findByTestId('bot-desktop-delete-dn_1') as HTMLButtonElement;
+        expect(button.disabled).toBe(true);
+        expect(screen.getByTestId('bot-desktop-status-dn_1').textContent).toBe('更新中');
+        expect(screen.getByText('在线')).toBeTruthy();
     });
 });

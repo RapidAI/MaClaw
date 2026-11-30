@@ -260,6 +260,31 @@ func RunPublish(d PublishDriver, spec PublishSpec) (*PublishReport, error) {
 	}
 	p.net = startNetTracker(d)
 	defer p.net.stop()
+	p.done = make(chan struct{})
+	defer close(p.done)
+	if src, ok := d.(PublishEventSource); ok {
+		// Settle JavaScript dialogs when they open, not after an evaluate has
+		// frozen behind them for seconds. The direction is the run's phase:
+		// unsubmitted writing stays, the success redirect and the run's own
+		// navigations go through.
+		ch, cancel := src.Subscribe()
+		go func() {
+			defer cancel()
+			for {
+				select {
+				case <-p.done:
+					return
+				case ev, ok := <-ch:
+					if !ok {
+						return
+					}
+					if ev.Method == "Page.javascriptDialogOpening" {
+						go p.settleDialog()
+					}
+				}
+			}
+		}()
+	}
 	defer p.recordMethod()
 	defer func() {
 		if cur, err := p.eval("location.href"); err == nil {
@@ -437,6 +462,8 @@ type publishRun struct {
 	lastEdit time.Time
 	// noEditor: the run found no editor to write in.
 	noEditor bool
+	// obsFiles: file inputs the last observe counted on the page.
+	obsFiles int
 	// lastMissing: anchor indexes the last structure check found missing.
 	lastMissing []int
 	d           PublishDriver
@@ -476,6 +503,11 @@ type publishRun struct {
 	pageLinksAt  string
 	pageLinksOK  bool
 	pageLinkList []string
+	// navIntent counts the run's own deliberate navigations: a beforeunload
+	// against one of them is accepted even before the submit click, because
+	// leaving is what the run itself decided. done closes when the run ends.
+	navIntent atomic.Int32
+	done      chan struct{}
 }
 
 func (p *publishRun) send(method string, params interface{}) (json.RawMessage, error) {
@@ -600,6 +632,13 @@ func (p *publishRun) observe() (string, error) {
 	}
 	if err != nil {
 		p.noEditor = true
+		if uploadGatedEditor(p.spec, err, p.obsFiles) {
+			// XHS-style editors render no title field until the first image
+			// lands: the observe waits twenty seconds for a field that can
+			// never appear, and the old "may need a sign-in" sent the run
+			// asking for a takeover instead of passing the pictures.
+			return detail, fmt.Errorf("no text editor yet, but the page has %d file upload input(s): on this site the editor appears only after images are uploaded — call publish again with the picture files so the upload step runs first (%v)", p.obsFiles, err)
+		}
 		if n := p.blockingNotices(); n != "" {
 			p.rep.Notice = n
 			return detail, fmt.Errorf("no editor on this page (%v); the page shows a blocking notice: %s", err, n)
@@ -611,6 +650,14 @@ func (p *publishRun) observe() (string, error) {
 		detail += "; the page shows a notice: " + n
 	}
 	return detail, nil
+}
+
+// uploadGatedEditor: the page offers file inputs but no title field, and
+// the run carries no pictures — on image-first sites (xiaohongshu notes)
+// the text editor does not exist until the first upload lands, so the
+// missing field is a dependency, not a sign-in wall.
+func uploadGatedEditor(spec PublishSpec, err error, obsFiles int) bool {
+	return len(spec.Files) == 0 && obsFiles > 0 && err != nil && strings.Contains(err.Error(), "no title field")
 }
 
 // foreignDraft: cur is the editor page with a draft of its own (a query or
@@ -654,6 +701,7 @@ func (p *publishRun) observeOnce() (string, error) {
 	_ = json.Unmarshal([]byte(out), &o)
 	p.editURL = o.URL
 	p.see(o.URL)
+	p.obsFiles = o.Files
 	detail := fmt.Sprintf("%s file_inputs=%d title_field=%v editor=%v", o.URL, o.Files, o.Title, o.Body)
 	if len(p.spec.Files) == 0 {
 		if p.spec.Title != "" && !o.Title {
@@ -1836,6 +1884,22 @@ func (p *publishRun) submit() (string, error) {
 	return "", fmt.Errorf("clicked submit but the page neither left the editor nor said it was published; %s", state)
 }
 
+// dialogAccept decides what a JavaScript dialog freezing the page means for
+// this publish run. Before the submit click the editor holds the run's
+// unsubmitted writing: a beforeunload is a navigation the run did not ask
+// for, and cancelling it keeps the content. After the click the opposite
+// holds — the navigation out of the editor is the success redirect itself,
+// so it is accepted (CSDN 2026-11-30: the dirty editor's Leave-site dialog
+// blocked that redirect after the click; the panel stayed open, no submit
+// button answered, and the run ended unconfirmed over a written post).
+func (p *publishRun) dialogAccept() bool {
+	return p.submitClicked.Load() || p.navIntent.Load() > 0
+}
+
+func (p *publishRun) settleDialog() {
+	_, _ = p.send("Page.handleJavaScriptDialog", map[string]interface{}{"accept": p.dialogAccept()})
+}
+
 // evalWithin is eval bounded by d: a page that navigates away or freezes
 // right after a submit may never answer Runtime.evaluate.
 func (p *publishRun) evalWithin(expr string, d time.Duration) (string, error) {
@@ -1850,7 +1914,7 @@ func (p *publishRun) evalWithin(expr string, d time.Duration) (string, error) {
 		return r.s, r.err
 	case <-time.After(d):
 		// A JS dialog (beforeunload, alert) blocks every evaluate.
-		go func() { _, _ = p.send("Page.handleJavaScriptDialog", map[string]interface{}{"accept": true}) }()
+		go p.settleDialog()
 		return "", fmt.Errorf("page did not answer in %s", d)
 	}
 }
@@ -1887,13 +1951,22 @@ func (p *publishRun) pageURL() string {
 }
 
 func (p *publishRun) navigate(url string) error {
+	// This navigation is the run's own decision: a beforeunload against it is
+	// always in the way, so the intent is marked before the dialog can open
+	// and every settling (the watcher, the loop below) accepts it.
+	p.navIntent.Add(1)
+	defer p.navIntent.Add(-1)
 	if _, err := p.send("Page.navigate", map[string]interface{}{"url": url}); err != nil {
 		return err
 	}
 	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
 		time.Sleep(400 * time.Millisecond)
-		st, _ := p.eval("document.readyState + ' ' + location.href")
+		st, err := p.eval("document.readyState + ' ' + location.href")
+		if err != nil {
+			go p.settleDialog()
+			continue
+		}
 		if strings.HasPrefix(st, "complete ") && !strings.Contains(st, " about:blank") {
 			return nil
 		}

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { EventsOn } from "../../../wailsjs/runtime";
-import { GetRepoWiki, GetRepoWikiPage, RefreshRepoWiki, SetRepoWikiEnabled, type RepoWikiStatus } from "../../../wailsjs/go/main/App";
+import { GetRepoWiki, GetRepoWikiPage, RefreshRepoWiki, ScheduleRepoWikiMaintenance, SetRepoWikiEnabled, type RepoWikiStatus } from "../../../wailsjs/go/main/App";
 import type { CodeFile } from "./useCodePreviewState";
 import type { Theme } from "./aiAssistantPanelTheme";
 import { localizeText } from "./aiAssistantI18n";
@@ -28,12 +28,14 @@ export function useRepoWiki({
     activeFilePath,
     adoptFile,
     onOpened,
+    executionSettled = false,
 }: {
     projectPath: string;
     available: boolean;
     activeFilePath: string;
     adoptFile: (file: CodeFile) => void;
     onOpened: () => void;
+    executionSettled?: boolean;
 }): RepoWikiController {
     const [status, setStatus] = useState<RepoWikiStatus>(EMPTY_STATUS);
     const [loading, setLoading] = useState(false);
@@ -46,6 +48,7 @@ export function useRepoWiki({
     const hasCommittedStatusRef = useRef(false);
     const watchedWikiPageRef = useRef("");
     const watchedDuringFileRef = useRef("");
+    const maintenanceProjectRef = useRef("");
     const projectPathRef = useRef(projectPath);
     projectPathRef.current = projectPath;
     const activeFilePathRef = useRef(activeFilePath);
@@ -109,11 +112,24 @@ export function useRepoWiki({
         hasCommittedStatusRef.current = false;
         watchedWikiPageRef.current = "";
         watchedDuringFileRef.current = "";
+        maintenanceProjectRef.current = "";
         statusRef.current = EMPTY_STATUS;
         setStatus(EMPTY_STATUS);
         setSettingsOpen(false);
         if (available && projectPath) void refreshStatus();
     }, [available, projectPath, refreshStatus]);
+
+    useEffect(() => {
+        if (!executionSettled) {
+            maintenanceProjectRef.current = "";
+            return;
+        }
+        if (!available || !projectPath || !status.enabled) return;
+        const project = normalizeProjectSessionPath(projectPath);
+        if (!project || maintenanceProjectRef.current === project) return;
+        maintenanceProjectRef.current = project;
+        void ScheduleRepoWikiMaintenance(projectPath).catch(() => undefined);
+    }, [available, executionSettled, projectPath, status.enabled]);
 
     const openPage = useCallback((pagePath: string, _anchor = "", focus = true) => {
         if (!projectPath) return;
@@ -123,11 +139,13 @@ export function useRepoWiki({
         }
         const requestedProject = projectPath;
         const projectEpoch = projectEpochRef.current;
+        const activeAtRequest = activeFilePathRef.current;
         const request = ++pageRequestRef.current;
         void (async () => {
             try {
                 const page = await GetRepoWikiPage(requestedProject, pagePath);
                 if (projectEpoch !== projectEpochRef.current || request !== pageRequestRef.current) return;
+                if (activeFilePathRef.current !== activeAtRequest) return;
                 const file: CodeFile = {
                     filePath: page.path,
                     fileName: page.title || page.path.split("/").pop() || "Repo Wiki",
@@ -137,6 +155,7 @@ export function useRepoWiki({
                     updatedAt: Date.now(),
                     projectPath,
                     repoWiki: true,
+                    previewTruncated: page.truncated === true,
                 };
                 adoptFile(file);
                 if (focus) onOpened();
@@ -329,7 +348,6 @@ export function RepoWikiButton({ lang, generating, onClick }: { lang: string; ge
                 <path d="M4 18.5A2.5 2.5 0 0 1 6.5 16H20" />
                 <path d="M8 7h8M8 10h6" />
             </svg>
-            {generating ? <span className="repo-wiki-busy-dot" aria-hidden="true" /> : null}
         </button>
     );
 }

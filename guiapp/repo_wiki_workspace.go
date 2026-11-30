@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -97,12 +98,12 @@ func (w *repoWikiWorkspace) listPages() ([]RepoWikiPage, error) {
 			return nil, err
 		}
 		defer dir.Close()
-		children, err := dir.Readdir(-1)
+		children, _, err := readRepoWikiDirEntries(dir, repoWikiMaxEntriesPerDir)
 		if err != nil {
 			return nil, err
 		}
 		for _, child := range children {
-			if child.IsDir() || strings.HasPrefix(child.Name(), ".") {
+			if !child.Type().IsRegular() || strings.HasPrefix(child.Name(), ".") {
 				continue
 			}
 			entries = append(entries, CodingWorkbenchDirectoryEntry{Name: child.Name(), Path: repoWikiDir + "/" + child.Name()})
@@ -154,19 +155,7 @@ func (w *repoWikiWorkspace) readFile(relativePath string, maxBytes int) ([]byte,
 		}
 		return base64.StdEncoding.DecodeString(payload.Data)
 	default:
-		if _, err := repoWikiRequireLocalDir(w.root); err != nil {
-			return nil, err
-		}
-		target, err := codingWorkbenchBrowserLocalPath(w.root, cleaned)
-		if err != nil {
-			return nil, err
-		}
-		handle, err := os.Open(target)
-		if err != nil {
-			return nil, err
-		}
-		defer handle.Close()
-		return readRepoWikiLimited(handle, maxBytes)
+		return readRepoWikiLocalFile(w.root, cleaned, maxBytes)
 	}
 }
 
@@ -190,14 +179,7 @@ func (w *repoWikiWorkspace) writeFile(relativePath string, data []byte) error {
 		_, err := w.app.codingWorkbenchRemoteExec(w.sessionID, remotePythonCommand(repoWikiRemoteWriteScript)+" "+remoteShellQuote(w.root)+" "+remoteShellQuote(rel)+" "+remoteShellQuote(base64.StdEncoding.EncodeToString(data)), 20*time.Second)
 		return err
 	default:
-		if _, err := repoWikiRequireLocalDir(w.root); err != nil {
-			return err
-		}
-		target, err := codingWorkbenchBrowserLocalPath(w.root, cleaned)
-		if err != nil {
-			return err
-		}
-		return writeRepoWikiLocalFile(target, data)
+		return writeRepoWikiLocalFile(w.root, cleaned, data)
 	}
 }
 
@@ -331,29 +313,90 @@ func repoWikiRequireLocalDir(root string) (string, error) {
 	return target, nil
 }
 
-func writeRepoWikiLocalFile(target string, data []byte) error {
-	handle, err := os.CreateTemp(filepath.Dir(target), ".repo-wiki-*")
+func openRepoWikiLocalRoot(root string) (*os.Root, error) {
+	projectRoot, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	info, err := projectRoot.Lstat(repoWikiDir)
+	if err != nil {
+		_ = projectRoot.Close()
+		return nil, err
+	}
+	if !info.IsDir() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+		_ = projectRoot.Close()
+		return nil, fmt.Errorf("Repo Wiki is not enabled")
+	}
+	wikiRoot, err := projectRoot.OpenRoot(repoWikiDir)
+	_ = projectRoot.Close()
+	if err != nil {
+		return nil, err
+	}
+	opened, err := wikiRoot.Stat(".")
+	if err != nil || !os.SameFile(info, opened) {
+		_ = wikiRoot.Close()
+		return nil, fmt.Errorf("Repo Wiki directory changed while opening")
+	}
+	return wikiRoot, nil
+}
+
+func readRepoWikiLocalFile(root, relativePath string, maxBytes int) ([]byte, error) {
+	wikiRoot, err := openRepoWikiLocalRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	defer wikiRoot.Close()
+	name := strings.TrimPrefix(relativePath, repoWikiDir+"/")
+	info, err := wikiRoot.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+		return nil, fmt.Errorf("Repo Wiki page is not a regular file")
+	}
+	handle, err := wikiRoot.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer handle.Close()
+	opened, err := handle.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+		return nil, fmt.Errorf("Repo Wiki page changed while opening")
+	}
+	return readRepoWikiLimited(handle, maxBytes)
+}
+
+var repoWikiLocalWriteSequence uint64
+
+func writeRepoWikiLocalFile(root, relativePath string, data []byte) error {
+	wikiRoot, err := openRepoWikiLocalRoot(root)
 	if err != nil {
 		return err
 	}
-	tmp := handle.Name()
+	defer wikiRoot.Close()
+	name := strings.TrimPrefix(relativePath, repoWikiDir+"/")
+	temporary := fmt.Sprintf(".repo-wiki-%d-%d", os.Getpid(), atomic.AddUint64(&repoWikiLocalWriteSequence, 1))
+	handle, err := wikiRoot.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
+	}
 	ok := false
 	defer func() {
 		_ = handle.Close()
 		if !ok {
-			_ = os.Remove(tmp)
+			_ = wikiRoot.Remove(temporary)
 		}
 	}()
-	if err := handle.Chmod(0o644); err != nil {
-		return err
-	}
 	if _, err := handle.Write(data); err != nil {
 		return err
 	}
 	if err := handle.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, target); err != nil {
+	if err := wikiRoot.Rename(temporary, name); err != nil {
 		return err
 	}
 	ok = true
@@ -387,43 +430,111 @@ if os.path.isdir(target):
 print('OK')
 `
 
-const repoWikiRemoteWriteScript = `import os, sys, tempfile, base64
+const repoWikiRemoteWriteScript = `import os, sys, tempfile, base64, secrets, stat
 root = os.path.realpath(sys.argv[1])
 relative = sys.argv[2]
+if relative in {'', '.', '..'} or os.path.basename(relative) != relative:
+    raise SystemExit('invalid wiki page name')
 try:
-    data = base64.b64decode(sys.argv[3])
+    data = base64.b64decode(sys.argv[3], validate=True)
 except Exception:
     raise SystemExit('invalid wiki payload')
-expected = os.path.join(root, '.repowiki')
-base = os.path.realpath(expected)
-if base != expected or not os.path.isdir(base):
-    raise SystemExit('Repo Wiki is disabled')
-target = os.path.realpath(os.path.join(base, relative))
-if not target.startswith(base + os.sep):
-    raise SystemExit('path outside .repowiki')
-handle, temporary = tempfile.mkstemp(prefix='.repo-wiki-', dir=os.path.dirname(target))
+supports_dir_fd = os.open in os.supports_dir_fd and os.replace in os.supports_dir_fd
+dir_flags = os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0) | getattr(os, 'O_NOFOLLOW', 0)
+def wiki_directory():
+    expected = os.path.join(root, '.repowiki')
+    if supports_dir_fd:
+        root_fd = os.open(root, dir_flags)
+        try:
+            directory = os.open('.repowiki', dir_flags, dir_fd=root_fd)
+        finally:
+            os.close(root_fd)
+        if not stat.S_ISDIR(os.fstat(directory).st_mode):
+            os.close(directory)
+            raise OSError('Repo Wiki is disabled')
+        return directory
+    base = os.path.realpath(expected)
+    if base != expected or not os.path.isdir(base):
+        raise SystemExit('Repo Wiki is disabled')
+    return base
+directory = wiki_directory()
+temporary = None
 try:
-    with os.fdopen(handle, 'wb') as stream:
-        stream.write(data)
-    os.replace(temporary, target)
+    if supports_dir_fd:
+        temporary = '.repo-wiki-' + secrets.token_hex(8)
+        handle = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644, dir_fd=directory)
+        try:
+            with os.fdopen(handle, 'wb') as stream:
+                stream.write(data)
+            os.replace(temporary, relative, src_dir_fd=directory, dst_dir_fd=directory)
+        finally:
+            try:
+                os.unlink(temporary, dir_fd=directory)
+            except FileNotFoundError:
+                pass
+    else:
+        target = os.path.realpath(os.path.join(directory, relative))
+        if not target.startswith(directory + os.sep):
+            raise SystemExit('path outside .repowiki')
+        handle, temporary = tempfile.mkstemp(prefix='.repo-wiki-', dir=directory)
+        try:
+            with os.fdopen(handle, 'wb') as stream:
+                stream.write(data)
+            os.replace(temporary, target)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
 finally:
-    if os.path.exists(temporary):
-        os.unlink(temporary)
+    if supports_dir_fd:
+        os.close(directory)
 print('OK')
 `
 
-const repoWikiRemoteReadScript = `import os, sys, json, base64
+const repoWikiRemoteReadScript = `import os, sys, json, base64, stat
 root = os.path.realpath(sys.argv[1])
 relative = sys.argv[2]
 limit = int(sys.argv[3])
-expected = os.path.join(root, '.repowiki')
-base = os.path.realpath(expected)
-if base != expected:
-    raise SystemExit('.repowiki must be a real directory inside remote work_dir')
-target = os.path.realpath(os.path.join(base, relative))
-if not target.startswith(base + os.sep):
-    raise SystemExit('path outside .repowiki')
-with open(target, 'rb') as handle:
-    data = handle.read(limit)
+if relative in {'', '.', '..'} or os.path.basename(relative) != relative or limit < 0:
+    raise SystemExit('invalid wiki page request')
+supports_dir_fd = os.open in os.supports_dir_fd
+dir_flags = os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0) | getattr(os, 'O_NOFOLLOW', 0)
+def wiki_directory():
+    expected = os.path.join(root, '.repowiki')
+    if supports_dir_fd:
+        root_fd = os.open(root, dir_flags)
+        try:
+            directory = os.open('.repowiki', dir_flags, dir_fd=root_fd)
+        finally:
+            os.close(root_fd)
+        if not stat.S_ISDIR(os.fstat(directory).st_mode):
+            os.close(directory)
+            raise OSError('Repo Wiki is disabled')
+        return directory
+    base = os.path.realpath(expected)
+    if base != expected:
+        raise SystemExit('.repowiki must be a real directory inside remote work_dir')
+    return base
+directory = wiki_directory()
+try:
+    if supports_dir_fd:
+        flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)
+        descriptor = os.open(relative, flags, dir_fd=directory)
+    else:
+        target = os.path.realpath(os.path.join(directory, relative))
+        if not target.startswith(directory + os.sep):
+            raise SystemExit('path outside .repowiki')
+        descriptor = os.open(target, os.O_RDONLY)
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise OSError('Repo Wiki page is not a regular file')
+        with os.fdopen(descriptor, 'rb') as handle:
+            descriptor = None
+            data = handle.read(limit)
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
+finally:
+    if supports_dir_fd:
+        os.close(directory)
 print(json.dumps({'data_base64': base64.b64encode(data).decode('ascii')}))
 `

@@ -5,6 +5,7 @@ const api = vi.hoisted(() => ({
     GetRepoWiki: vi.fn(),
     GetRepoWikiPage: vi.fn(),
     RefreshRepoWiki: vi.fn(),
+    ScheduleRepoWikiMaintenance: vi.fn(),
     SetRepoWikiEnabled: vi.fn(),
     EventsOn: vi.fn(),
 }));
@@ -14,6 +15,7 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     GetRepoWiki: api.GetRepoWiki,
     GetRepoWikiPage: api.GetRepoWikiPage,
     RefreshRepoWiki: api.RefreshRepoWiki,
+    ScheduleRepoWikiMaintenance: api.ScheduleRepoWikiMaintenance,
     SetRepoWikiEnabled: api.SetRepoWikiEnabled,
 }));
 
@@ -29,6 +31,7 @@ describe('useRepoWiki', () => {
         api.EventsOn.mockReturnValue(() => {});
         api.GetRepoWiki.mockResolvedValue(status(false));
         api.RefreshRepoWiki.mockResolvedValue(status(true));
+        api.ScheduleRepoWikiMaintenance.mockResolvedValue(undefined);
         api.SetRepoWikiEnabled.mockResolvedValue(status(true));
         api.GetRepoWikiPage.mockResolvedValue({ path: '.repowiki/index.md', title: '项目介绍', content: '# Wiki\n' });
     });
@@ -55,6 +58,32 @@ describe('useRepoWiki', () => {
 
         act(() => { handler?.({ project_path: '/repo' }); });
         await waitFor(() => expect(api.GetRepoWiki).toHaveBeenCalledTimes(2));
+    });
+
+    it('requests one merged maintenance pass after each completed execution', async () => {
+        api.GetRepoWiki.mockResolvedValue(status(true));
+        const { rerender } = renderHook(
+            ({ completed }) => useRepoWiki({
+                projectPath: '/repo/',
+                available: true,
+                activeFilePath: '',
+                adoptFile: vi.fn(),
+                onOpened: vi.fn(),
+                executionSettled: completed,
+            }),
+            { initialProps: { completed: false } },
+        );
+        await waitFor(() => expect(api.GetRepoWiki).toHaveBeenCalledTimes(1));
+        expect(api.ScheduleRepoWikiMaintenance).not.toHaveBeenCalled();
+
+        rerender({ completed: true });
+        await waitFor(() => expect(api.ScheduleRepoWikiMaintenance).toHaveBeenCalledWith('/repo/'));
+        rerender({ completed: true });
+        expect(api.ScheduleRepoWikiMaintenance).toHaveBeenCalledTimes(1);
+
+        rerender({ completed: false });
+        rerender({ completed: true });
+        await waitFor(() => expect(api.ScheduleRepoWikiMaintenance).toHaveBeenCalledTimes(2));
     });
 
     it('reloads an open wiki page only after the snapshot timestamp changes', async () => {
@@ -146,6 +175,48 @@ describe('useRepoWiki', () => {
         });
 
         expect(adoptFile).not.toHaveBeenCalled();
+    });
+
+    it('ignores a page response after the user selects a source file', async () => {
+        api.GetRepoWiki.mockResolvedValue(status(true));
+        let resolvePage!: (page: { path: string; title: string; content: string }) => void;
+        api.GetRepoWikiPage.mockReturnValue(new Promise((resolve) => { resolvePage = resolve; }));
+        const adoptFile = vi.fn();
+        const onOpened = vi.fn();
+        const { result, rerender } = renderHook(
+            ({ activeFilePath }) => useRepoWiki({ projectPath: '/repo', available: true, activeFilePath, adoptFile, onOpened }),
+            { initialProps: { activeFilePath: 'main.go' } },
+        );
+        await waitFor(() => expect(result.current.status.enabled).toBe(true));
+        act(() => { result.current.openPage('.repowiki/index.md'); });
+        await waitFor(() => expect(api.GetRepoWikiPage).toHaveBeenCalledTimes(1));
+
+        rerender({ activeFilePath: 'other.go' });
+        await act(async () => {
+            resolvePage({ path: '.repowiki/index.md', title: '项目介绍', content: '# Index\n' });
+            await Promise.resolve();
+        });
+
+        expect(adoptFile).not.toHaveBeenCalled();
+        expect(onOpened).not.toHaveBeenCalled();
+    });
+
+    it('marks oversized pages as truncated in the preview', async () => {
+        api.GetRepoWiki.mockResolvedValue(status(true));
+        api.GetRepoWikiPage.mockResolvedValue({ path: '.repowiki/index.md', title: '项目介绍', content: '# Index\n', truncated: true });
+        const adoptFile = vi.fn();
+        const { result } = renderHook(() => useRepoWiki({
+            projectPath: '/repo',
+            available: true,
+            activeFilePath: '',
+            adoptFile,
+            onOpened: vi.fn(),
+        }));
+        await waitFor(() => expect(result.current.status.enabled).toBe(true));
+
+        await act(async () => { result.current.openPage('.repowiki/index.md'); });
+
+        await waitFor(() => expect(adoptFile).toHaveBeenCalledWith(expect.objectContaining({ previewTruncated: true })));
     });
 
     it('keeps the newest page when responses finish out of order', async () => {

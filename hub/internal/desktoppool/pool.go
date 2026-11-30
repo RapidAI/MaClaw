@@ -206,6 +206,17 @@ type Server struct {
 	// PrevServerID is the server that user was assigned to before
 	// registering; unregistering puts that assignment back.
 	PrevServerID string `json:"prev_server_id,omitempty"`
+	// Reach is how the owner's computer connects to update this desktop.
+	// It syncs across the account. The SSH password is never stored.
+	ReachMode    string `json:"reach_mode,omitempty"`
+	ReachHost    string `json:"reach_host,omitempty"`
+	ReachPort    int    `json:"reach_port,omitempty"`
+	ReachUser    string `json:"reach_user,omitempty"`
+	ReachHostKey string `json:"reach_host_key,omitempty"`
+	DeployDir    string `json:"deploy_dir,omitempty"`
+	DesktopdAddr string `json:"desktopd_addr,omitempty"`
+	DesktopdPort int    `json:"desktopd_port,omitempty"`
+	DesktopdURL  string `json:"desktopd_url,omitempty"`
 	// TenantID is filled by resolve and is not stored. The tunnel dial
 	// refuses a node that belongs to a different tenant.
 	TenantID string `json:"-"`
@@ -470,6 +481,16 @@ func (p *Pool) UpdateServer(ctx context.Context, tenantID, serverID string, in S
 	in.OwnerUserID = current.OwnerUserID
 	in.PrevServerID = current.PrevServerID
 	in.Intranet = current.Intranet || strings.TrimSpace(current.OwnerUserID) != ""
+	// An admin edit does not carry the owner's reach record. Keep it.
+	in.ReachMode = current.ReachMode
+	in.ReachHost = current.ReachHost
+	in.ReachPort = current.ReachPort
+	in.ReachUser = current.ReachUser
+	in.ReachHostKey = current.ReachHostKey
+	in.DeployDir = current.DeployDir
+	in.DesktopdAddr = current.DesktopdAddr
+	in.DesktopdPort = current.DesktopdPort
+	in.DesktopdURL = current.DesktopdURL
 	server, err := normalizeServer(in, current.AccessToken)
 	if err != nil {
 		return ServerView{}, err

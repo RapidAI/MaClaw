@@ -3,11 +3,13 @@ package desktoppool
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/url"
 	"strings"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
+	"github.com/RapidAI/CodeClaw/corelib/remote"
 )
 
 // NodeHostSuffix is the virtual host of a desktop service reached through a
@@ -277,6 +279,116 @@ func (p *Pool) DetachOwnedServer(ctx context.Context, tenantID, userID, serverID
 		return "", err
 	}
 	return removed.NodeID, nil
+}
+
+// DesktopReach is how the owner connects to update one of their desktops.
+// The SSH password is not part of it.
+type DesktopReach struct {
+	Mode         string `json:"mode"`
+	Host         string `json:"host"`
+	Port         int    `json:"port"`
+	User         string `json:"user"`
+	HostKey      string `json:"host_key"`
+	DeployDir    string `json:"deploy_dir"`
+	DesktopdAddr string `json:"desktopd_addr"`
+	DesktopdPort int    `json:"desktopd_port"`
+	DesktopdURL  string `json:"desktopd_url"`
+}
+
+// SetOwnedReach stores the reach record on one desktop this user registered.
+// Another computer signed in to the same account reads it back from the list.
+func (p *Pool) SetOwnedReach(ctx context.Context, tenantID, userID, serverID string, reach DesktopReach) error {
+	userID = strings.TrimSpace(userID)
+	serverID = strings.TrimSpace(serverID)
+	if userID == "" || serverID == "" {
+		return fmt.Errorf("%w: desktop is required", ErrInvalidInput)
+	}
+	reach, err := normalizeDesktopReach(reach)
+	if err != nil {
+		return err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	rec, err := p.load(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	index := serverIndex(rec.Servers, serverID)
+	if index < 0 || rec.Servers[index].OwnerUserID == "" || rec.Servers[index].OwnerUserID != userID {
+		return ErrNotFound
+	}
+	rec.Servers[index].ReachMode = reach.Mode
+	rec.Servers[index].ReachHost = reach.Host
+	rec.Servers[index].ReachPort = reach.Port
+	rec.Servers[index].ReachUser = reach.User
+	rec.Servers[index].ReachHostKey = reach.HostKey
+	rec.Servers[index].DeployDir = reach.DeployDir
+	rec.Servers[index].DesktopdAddr = reach.DesktopdAddr
+	rec.Servers[index].DesktopdPort = reach.DesktopdPort
+	rec.Servers[index].DesktopdURL = reach.DesktopdURL
+	return p.save(ctx, tenantID, rec)
+}
+
+func normalizeDesktopReach(in DesktopReach) (DesktopReach, error) {
+	in.Mode = strings.ToLower(strings.TrimSpace(in.Mode))
+	in.Host = canonicalDesktopReachHost(strings.TrimSpace(in.Host))
+	in.User = strings.TrimSpace(in.User)
+	in.HostKey = strings.TrimSpace(in.HostKey)
+	in.DeployDir = strings.TrimSpace(in.DeployDir)
+	in.DesktopdAddr = strings.TrimSpace(in.DesktopdAddr)
+	in.DesktopdURL = strings.TrimRight(strings.TrimSpace(in.DesktopdURL), "/")
+	if in.Host != "" && in.Mode == "" {
+		in.Mode = "ssh"
+	}
+	if in.DesktopdURL != "" && in.Mode == "" {
+		in.Mode = "direct"
+	}
+	if in.Mode != "" && in.Mode != "ssh" && in.Mode != "direct" {
+		return DesktopReach{}, fmt.Errorf("%w: mode is invalid", ErrInvalidInput)
+	}
+	if in.Host != "" && !desktopReachHostOK(in.Host) {
+		return DesktopReach{}, fmt.Errorf("%w: host is invalid", ErrInvalidInput)
+	}
+	if in.Port < 0 || in.Port > 65535 || in.DesktopdPort < 0 || in.DesktopdPort > 65535 {
+		return DesktopReach{}, fmt.Errorf("%w: port is invalid", ErrInvalidInput)
+	}
+	if in.User != "" && (len(in.User) > 64 || strings.ContainsAny(in.User, " \t:@/")) {
+		return DesktopReach{}, fmt.Errorf("%w: user is invalid", ErrInvalidInput)
+	}
+	if len(in.HostKey) > 2048 || strings.Contains(strings.ToUpper(in.HostKey), "PRIVATE KEY") {
+		return DesktopReach{}, fmt.Errorf("%w: host key is invalid", ErrInvalidInput)
+	}
+	if in.DeployDir != "" && (len(in.DeployDir) > 240 || !strings.HasPrefix(in.DeployDir, "/") || strings.Contains(in.DeployDir, "..")) {
+		return DesktopReach{}, fmt.Errorf("%w: deploy dir is invalid", ErrInvalidInput)
+	}
+	if len(in.DesktopdAddr) > 80 || strings.ContainsAny(in.DesktopdAddr, " \t") {
+		return DesktopReach{}, fmt.Errorf("%w: bind address is invalid", ErrInvalidInput)
+	}
+	if in.DesktopdURL != "" {
+		parsed, err := url.Parse(in.DesktopdURL)
+		if err != nil || parsed.Host == "" || parsed.User != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+			return DesktopReach{}, fmt.Errorf("%w: desktop url is invalid", ErrInvalidInput)
+		}
+	}
+	return in, nil
+}
+
+func canonicalDesktopReachHost(host string) string {
+	return remote.CanonicalSSHHost(host)
+}
+
+func desktopReachHostOK(host string) bool {
+	if host == "" || len(host) > 253 || strings.ContainsAny(host, " \t/@\\") {
+		return false
+	}
+	ip := host
+	if strings.HasPrefix(ip, "[") && strings.HasSuffix(ip, "]") {
+		ip = ip[1 : len(ip)-1]
+	}
+	if strings.Contains(host, ":") {
+		return net.ParseIP(ip) != nil
+	}
+	return true
 }
 
 // pointUserAt replaces the user's user-scope assignment with one to serverID.

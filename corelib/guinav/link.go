@@ -14,8 +14,10 @@ import (
 const LinkPrefix = "maclaw://nav/"
 
 // features is the left-rail pages a pinned banner can open, in picker order.
-// The admin forms and the desktop client repeat these ids. A drift test
-// checks those copies.
+// settings-<tab> opens that settings tab with the category rail visible.
+// settings-llm-providers opens LLM Config and the provider-management dialog.
+// checkin runs the sidebar daily check-in. The admin forms and the desktop
+// client repeat these ids. A drift test checks those copies.
 var features = []string{
 	"workbench",
 	"tasks",
@@ -34,6 +36,38 @@ var features = []string{
 	"github",
 	"hardware",
 	"settings",
+	"settings-general",
+	"settings-proxy",
+	"settings-ui",
+	"settings-pet",
+	"settings-programming",
+	"settings-latex",
+	"settings-ppt-styles",
+	"settings-pdf-styles",
+	"settings-search",
+	"settings-llm",
+	"settings-llm-providers",
+	"settings-llm-cache",
+	"settings-embedding",
+	"settings-memory",
+	"settings-bot-catalog",
+	"settings-agent-group",
+	"settings-shared-pages",
+	"settings-knowledge",
+	"settings-mis",
+	"settings-migration",
+	"settings-employees",
+	"settings-im",
+	"settings-email",
+	"settings-github",
+	"settings-cloud-agent",
+	"settings-hardware",
+	"settings-redeem",
+	"settings-token-bank",
+	"settings-security",
+	"settings-system",
+	"settings-assets",
+	"checkin",
 	"bots",
 	"about",
 }

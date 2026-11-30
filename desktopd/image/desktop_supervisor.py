@@ -1538,6 +1538,8 @@ def start_desktop(key, display):
     # No usable session: whatever is left of the old one belongs to a display
     # that is about to be replaced, and it would hold the VNC ports.
     for name in ("proxy", "vgate", "vnc", "x11vnc", "panel", "panelbus", "fluxbox", "dbus", "xvfb"):
+        if display == DISPLAY_MIN and name in ("proxy", "vgate") and pid_alive(pids.get(name)):
+            continue
         kill_pid(pids.pop(name, None))
     clear_stale_display(display)
     # -s 0 disables the server's own ten-minute blank before any client connects.
@@ -1547,9 +1549,12 @@ def start_desktop(key, display):
     wait_for(lambda: Path("/tmp/.X11-unix/X%d" % display).exists(), "display :%d" % display)
     keep_screen_awake(display)
     token = desktop_token_for(key)
-    vnc = start_vnc(env, log, display, token) if token else None
+    kept_vgate = pids.get("vgate") if display == DISPLAY_MIN and pid_alive(pids.get("vgate")) else 0
+    vnc = start_vnc(env, log, display, token, with_gate=not kept_vgate) if token else None
     if vnc is not None:
         record_vnc(pids, vnc)
+        if kept_vgate:
+            pids["vgate"] = kept_vgate
         write_pids(key, pids)
     session = session_argv()
     bus_pid = 0
@@ -1576,7 +1581,7 @@ def start_desktop(key, display):
     start_browser(key, profile, env, log, chrome_port)
     restore_page_login_background(key)
     proxy = None
-    if token:
+    if token and not (display == DISPLAY_MIN and pid_alive(pids.get("proxy"))):
         proxy = spawn([sys.executable, __file__, "gate", str(proxy_port(display)), str(chrome_port), token], env, log)
     pids["chromium"] = browser_pid(profile)
     if proxy is not None:
@@ -4002,18 +4007,22 @@ def ensure_vnc(key, display):
     token = desktop_token_for(key)
     if not token:
         return
+    kept_vgate = pids.get("vgate") if display == DISPLAY_MIN and pid_alive(pids.get("vgate")) else 0
     kill_pid(pids.get("vnc"))
-    kill_pid(pids.get("vgate"))
+    if not kept_vgate:
+        kill_pid(pids.get("vgate"))
     kill_pid(pids.get("x11vnc"))
     home = ROOT / key
     home.mkdir(mode=0o700, exist_ok=True)
     log = open(home / "desktop.log", "ab")
     env = os.environ.copy()
     env["DISPLAY"] = ":%d" % display
-    pair = start_vnc(env, log, display, token)
+    pair = start_vnc(env, log, display, token, with_gate=not kept_vgate)
     if pair is None:
         return
     record_vnc(pids, pair)
+    if kept_vgate:
+        pids["vgate"] = kept_vgate
     write_pids(key, pids)
 
 
@@ -4117,7 +4126,7 @@ def watch_vnc(key, display):
     return 0
 
 
-def start_vnc(env, log, display, token):
+def start_vnc(env, log, display, token, with_gate=True):
     """Start noVNC when the image has it. A missing binary does not stop the desktop."""
     if shutil.which("x11vnc") is None:
         return None
@@ -4126,7 +4135,8 @@ def start_vnc(env, log, display, token):
     gate = None
     if shutil.which("websockify") is not None:
         web = spawn(["websockify", "--web", "/usr/share/novnc", "127.0.0.1:%d" % VNC_WEBSOCKIFY_PORT, "localhost:5900"], env, log)
-        gate = spawn([sys.executable, __file__, "gate", str(VNC_GATE_PORT), str(VNC_WEBSOCKIFY_PORT), token], env, log)
+        if with_gate:
+            gate = spawn([sys.executable, __file__, "gate", str(VNC_GATE_PORT), str(VNC_WEBSOCKIFY_PORT), token], env, log)
         for _ in range(20):
             if port_open(VNC_GATE_PORT) and port_open(5900):
                 break
@@ -4220,13 +4230,26 @@ def stop_desktop(key):
         # closing its display first, aborts the cookie write.
         if name in ("chromium", "xvfb", "fluxbox", "dbus") and not browser_gone:
             continue
-        if name == "chromium":
+        if name in ("chromium", "proxy", "vgate"):
+            continue
+        if name == "watch" and pid == os.getpid():
             continue
         try:
             os.kill(int(pid), 15)
         except (OSError, TypeError, ValueError):
             pass
     if not browser_gone:
+        return
+    gates = {}
+    if key == owner_key():
+        for name in ("proxy", "vgate"):
+            pid = pids.get(name)
+            if isinstance(pid, int) and pid_alive(pid) and desktop_part(pid, key, DISPLAY_MIN) == name:
+                gates[name] = pid
+                if pids.get(name + "_code"):
+                    gates[name + "_code"] = pids[name + "_code"]
+    if gates:
+        write_pids(key, gates)
         return
     try:
         pid_file.unlink()
@@ -4511,6 +4534,7 @@ H264_DEFAULT_FPS = 15
 H264_INTERACTIVE_FPS = 20
 H264_MAX_FPS = 30
 H264_GOP_SECONDS = 2
+H264_KEEPALIVE_SECONDS = 1
 H264_MAX_QUEUED = 3
 H264_MAX_INFLIGHT = 8
 H264_IDR_WAIT_SECONDS = 1.0
@@ -4664,8 +4688,8 @@ def h264_input_allowed(key, owner):
 
 
 def h264_ffmpeg_argv(display, size, fps=H264_DEFAULT_FPS, mse=False, interactive=False, out_size=None):
-    # mpdecimate max: at most 2 s of dropped frames in a row, so an idle
-    # screen still emits a tiny frame now and then and a lost viewer resyncs.
+    # mpdecimate max: at most about a second of dropped frames in a row, so
+    # an idle screen still emits a tiny frame soon after each keyframe interval.
     # FLV for the Annex B stream (no muxer delay, see FlvToAnnexB); the MSE
     # fallback needs fragmented MP4, which arrives one frame late.
     # out_size: mobile viewers ask for a narrower stream (the ?w= query);
@@ -4675,7 +4699,8 @@ def h264_ffmpeg_argv(display, size, fps=H264_DEFAULT_FPS, mse=False, interactive
         container = ["-movflags", "empty_moov+default_base_moof+frag_every_frame", "-f", "mp4"]
     else:
         container = ["-f", "flv"]
-    decimate = ("mpdecimate=hi=64:lo=32:frac=0.1:max=%d" % fps) if interactive else ("mpdecimate=hi=768:lo=320:frac=0.33:max=%d" % (fps * 2))
+    keepalive = fps * H264_KEEPALIVE_SECONDS
+    decimate = ("mpdecimate=hi=64:lo=32:frac=0.1:max=%d" % keepalive) if interactive else ("mpdecimate=hi=768:lo=320:frac=0.33:max=%d" % keepalive)
     filters = decimate + ",format=yuv420p"
     if out_size and out_size != size:
         filters = "scale=%s,%s" % (out_size.replace("x", ":"), filters)
@@ -4689,6 +4714,12 @@ def h264_ffmpeg_argv(display, size, fps=H264_DEFAULT_FPS, mse=False, interactive
         "-fps_mode", "vfr",
         "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
         "-profile:v", "baseline", "-level", "4.1", "-g", str(fps * H264_GOP_SECONDS), "-bf", "0",
+        # x264 counts -g in encoded frames. mpdecimate removes most of them on
+        # a still screen, so -g alone stretches the wall-clock IDR interval to
+        # tens of seconds and a viewer that lost its reference chain sits on a
+        # black canvas. Force keyframes by presentation time instead; the first
+        # frame mpdecimate lets through after each interval becomes the IDR.
+        "-force_key_frames", "expr:gte(t,n_forced*%d)" % H264_GOP_SECONDS,
         "-crf", "28", "-maxrate", "6M", "-bufsize", "3M",
         "-flush_packets", "1",
     ] + container + ["pipe:1"]
@@ -4736,12 +4767,13 @@ def avcc_config(avcc):
     codec = "avc1.%02X%02X%02X" % (avcc[1], avcc[2], avcc[3])
     length_size = (avcc[4] & 3) + 1
     offset = 5
-    sps = []
-    for _ in range(avcc[offset] & 0x1F):
-        size = struct.unpack_from(">H", avcc, offset + 1)[0]
-        sps.append(bytes(avcc[offset + 3:offset + 3 + size]))
-        offset += 2 + size
+    count = avcc[offset] & 0x1F
     offset += 1
+    sps = []
+    for _ in range(count):
+        size = struct.unpack_from(">H", avcc, offset)[0]
+        sps.append(bytes(avcc[offset + 2:offset + 2 + size]))
+        offset += 2 + size
     pps = []
     count = avcc[offset]
     offset += 1
@@ -5198,8 +5230,9 @@ function requestKey(reason){const n=performance.now();if(n-lastKeyReq<500)return
 function parseVideo(buf){const dv=new DataView(buf),hl=dv.getUint32(0),pl=dv.getUint32(4);const h=JSON.parse(new TextDecoder().decode(new Uint8Array(buf,8,hl)));return{h,data:new Uint8Array(buf,8+hl,pl)}}
 function resetDecoder(){try{decoder&&decoder.state!=="closed"&&decoder.close()}catch(_){}decoder=null;needKey=true}
 function onVideo(buf){const{h,data}=parseVideo(buf);
+ if(h.key&&decoder&&decoder.state!=="closed"&&decoder.decodeQueueSize>4)resetDecoder();
  if(!decoder||decoder.state==="closed"){if(!h.key){requestKey("missing_key");return}
-  decoder=new VideoDecoder({output:f=>{try{if(surface.width!==f.displayWidth)surface.width=f.displayWidth;if(surface.height!==f.displayHeight)surface.height=f.displayHeight;ctx.drawImage(f,0,0);markRender()}finally{f.close()}},error:()=>{resetDecoder();requestKey("decoder_error")}});
+  decoder=new VideoDecoder({output:f=>{try{if(surface.width!==f.displayWidth)surface.width=f.displayWidth;if(surface.height!==f.displayHeight)surface.height=f.displayHeight;ctx.drawImage(f,0,0);markRender()}finally{setTimeout(()=>f.close(),30)}},error:()=>{resetDecoder();requestKey("decoder_error")}});
   decoder.configure({codec:h.codec||"avc1.42C029",optimizeForLatency:true});needKey=true}
  if(needKey&&!h.key){requestKey("missing_key");return}
  if(decoder.decodeQueueSize>4&&!h.key){needKey=true;requestKey("decoder_busy");return}
@@ -5656,6 +5689,8 @@ class H264Viewer:
                 if self.closed.is_set() or not self.queue:
                     return
                 sequence, frame, key = self.queue.pop(0)
+                if key:
+                    self.need_idr = False
             if self.mse:
                 self.send_raw(frame)
                 self.frames_sent = getattr(self, "frames_sent", 0) + 1

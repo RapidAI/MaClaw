@@ -599,12 +599,16 @@ function Build-LocalBinaries {
         param(
             [string]$OutputPath,
             [string]$PackagePath,
-            [string]$Label
+            [string]$Label,
+            [string]$LdFlags = ''
         )
 
         $buildArgs = @('build', '-p', $goBuildParallelism)
         if (-not [string]::IsNullOrWhiteSpace($tags)) {
             $buildArgs += @('-tags', (Quote-CmdArg $tags))
+        }
+        if (-not [string]::IsNullOrWhiteSpace($LdFlags)) {
+            $buildArgs += @('-ldflags', (Quote-CmdArg $LdFlags))
         }
         $buildArgs += @('-o', (Quote-CmdArg $OutputPath), $PackagePath)
         $commandParts = @(
@@ -639,7 +643,17 @@ function Build-LocalBinaries {
 
     if ($BuildHub) {
         Write-Host '  - building hub locally...'
-        Invoke-GoBuildCmd -OutputPath (Join-Path $binDirForGo $HubBinaryName) -PackagePath './hub/cmd/hub' -Label 'hub'
+        $hubVersion = 'dev'
+        $buildNumberPath = Join-Path $SourceRoot 'build_number'
+        if (Test-Path $buildNumberPath) {
+            $hubVersion = (Get-Content $buildNumberPath -Raw).Trim() -replace '[^0-9]', ''
+            if ([string]::IsNullOrWhiteSpace($hubVersion)) { $hubVersion = 'dev' }
+        }
+        $hubCommit = ''
+        try { $hubCommit = (& git -C $SourceRoot rev-parse --short HEAD 2>$null) } catch {}
+        $hubBuilt = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+        $hubLdFlags = "-s -w -X main.serviceVersion=$hubVersion -X main.serviceCommit=$hubCommit -X main.serviceBuiltAt=$hubBuilt"
+        Invoke-GoBuildCmd -OutputPath (Join-Path $binDirForGo $HubBinaryName) -PackagePath './hub/cmd/hub' -Label 'hub' -LdFlags $hubLdFlags
         Write-Host '  - building mobile meeting ASR worker locally...'
         Invoke-GoBuildCmd -OutputPath (Join-Path $binDirForGo $MeetingASRWorkerBinaryName) -PackagePath './hub/cmd/meeting_asr_worker' -Label 'mobile meeting ASR worker'
     }

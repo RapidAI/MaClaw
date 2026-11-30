@@ -352,6 +352,7 @@ type App struct {
 	frontendDOMReady         atomic.Bool                     // set when Wails OnDomReady fires (may be about:blank)
 	frontendHTMLReady        atomic.Bool                     // set when index.html boot-ping arrives
 	frontendReactReady       atomic.Bool                     // set when main.tsx boot-ping arrives
+	hubVersionToastPending   atomic.Value                    // map[string]interface{}; replayed in markFrontendReactReady (events before React loads are lost)
 	frontendEnvCheckDone     atomic.Bool                     // set when env-check-done has been emitted
 	frontendEnvCheckPromoted atomic.Bool                     // set when compact splash has been dismissed from Go
 	embeddingMu              sync.Mutex
@@ -463,6 +464,8 @@ type App struct {
 	repoWikiErrors                    map[string]string
 	repoWikiRevisions                 map[string]uint64
 	repoWikiGate                      chan struct{}
+	repoWikiMaintenanceSleeping       map[string]*repoWikiMaintenanceWaiter
+	repoWikiPending                   map[string]repoWikiPendingRun
 	compressorMu                      sync.Mutex // guards lazy creation of memoryCompressor
 	scheduledTaskManagerMu            sync.Mutex // guards lazy scheduler creation across concurrent IM gateways
 	scheduledTaskManager              *scheduler.Manager
@@ -3374,6 +3377,7 @@ func (a *App) markFrontendReactReady() {
 		bootLog("replaying env-check-done after late React load")
 		a.emitEvent("env-check-done")
 	}
+	a.flushHubVersionToast()
 	go a.applyPendingCloudWorkspaceShare()
 }
 

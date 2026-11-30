@@ -36,6 +36,10 @@ type CDPClient struct {
 	stopPing        chan struct{} // signals the keepalive goroutine to stop
 	closeOnce       sync.Once     // ensures closed channel is closed exactly once
 	closeEventsOnce sync.Once     // ensures events channel is closed exactly once
+	// lastDriveAt is when this client last put a navigation command on the
+	// wire. A beforeunload opening right after one answers itself: the
+	// automation itself chose to leave the page.
+	lastDriveAt atomic.Int64
 }
 
 // CDPEvent is a CDP event pushed by the browser.
@@ -399,6 +403,35 @@ func outcomeUnobserved(err error) error {
 	return &unobservedOutcomeError{err: err}
 }
 
+// driveCommand reports whether the method is itself a navigation command.
+// Input events are deliberately NOT driving evidence, however much they look
+// like intent: editing a page means constant clicking (focus) and typing,
+// and any site-initiated redirect within the window would then auto-accept
+// the beforeunload and lose the content that dialog protects — the exact
+// disaster direction. A click or Enter whose handler navigates is rare and
+// ambiguous; the right answer there is the grace-then-cancel fallback plus
+// the surfaced dialog, which lets the model accept deliberately through the
+// dialog action. Only an explicit navigation command is the automation
+// saying "leave this page" — that beforeunload is accepted at once, or every
+// navigation away from a dirty page would freeze six seconds and then be
+// blocked anyway.
+func driveCommand(method string, params interface{}) bool {
+	switch method {
+	case "Page.navigate", "Page.reload":
+		return true
+	}
+	return false
+}
+
+// DrivenWithin reports whether this client put a navigation command on the
+// wire within d. It is the attribution a JavaScript dialog decision needs: a
+// beforeunload following the automation's own navigation is the automation
+// leaving on purpose.
+func (c *CDPClient) DrivenWithin(d time.Duration) bool {
+	at := c.lastDriveAt.Load()
+	return at != 0 && time.Since(time.UnixMilli(at)) < d
+}
+
 // IsOutcomeUnobserved reports whether a command was written to the browser
 // without a readable answer, leaving any effect it carried neither confirmed
 // nor ruled out.
@@ -462,6 +495,9 @@ func (c *CDPClient) SendOn(sessionID, method string, params interface{}, timeout
 	c.mu.Unlock()
 	if err != nil {
 		return nil, fmt.Errorf("write cdp: %w", err)
+	}
+	if driveCommand(method, msg["params"]) {
+		c.lastDriveAt.Store(time.Now().UnixMilli())
 	}
 
 	// Past this point the command is on the wire. Losing the answer is no

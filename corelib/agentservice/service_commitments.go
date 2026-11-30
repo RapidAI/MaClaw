@@ -875,7 +875,7 @@ func (s *Service) assessRunVerificationEvidence(run *Run, c Commitment, external
 	input := assessCommitmentVerification(run, c, externalRequired)
 	structuredFacts := structuredVerificationFactsForRun(run)
 	if run != nil {
-		for _, fact := range s.inMemoryMeasuredVerificationFacts(run.ID) {
+		mergeFact := func(fact VerificationFact) {
 			duplicate := false
 			for _, existing := range structuredFacts {
 				if existing.Kind == fact.Kind && existing.Summary == fact.Summary {
@@ -886,6 +886,16 @@ func (s *Service) assessRunVerificationEvidence(run *Run, c Commitment, external
 			if !duplicate {
 				structuredFacts = append(structuredFacts, fact)
 			}
+		}
+		for _, fact := range s.inMemoryMeasuredVerificationFacts(run.ID) {
+			mergeFact(fact)
+		}
+		// The terminal receipt normally runs in the process that observed the
+		// tools, but restart recovery deliberately completes or refuses a run in
+		// a new process. Durable outbox events are the only evidence that survives
+		// that boundary.
+		for _, fact := range s.durableRunVerificationFacts(*run) {
+			mergeFact(fact)
 		}
 	}
 	if input.EvidenceClass == VerificationEvidenceNone && externalRequired && run != nil {

@@ -1,10 +1,10 @@
-// HubCenter Admin — Notification Management Module
+// HubCenter Admin \u2014 Notification Management Module
 // Provides cross-Hub notification creation, listing, cascade status monitoring, and revocation.
 // API endpoints:
-//   POST   /api/v1/admin/notifications         — create cross-Hub notification
-//   GET    /api/v1/admin/notifications         — list with cascade status
-//   GET    /api/v1/admin/notifications/{id}    — detail with per-Hub delivery status
-//   POST   /api/v1/admin/notifications/{id}/revoke — revoke (cascade)
+//   POST   /api/v1/admin/notifications         \u2014 create cross-Hub notification
+//   GET    /api/v1/admin/notifications         \u2014 list with cascade status
+//   GET    /api/v1/admin/notifications/{id}    \u2014 detail with per-Hub delivery status
+//   POST   /api/v1/admin/notifications/{id}/revoke \u2014 revoke (cascade)
 
 // --- i18n ---
 Object.assign(I18N_EN, {
@@ -78,6 +78,43 @@ Object.assign(I18N_EN, {
   notifNavGithub: 'GitHub',
   notifNavHardware: 'Hardware',
   notifNavSettings: 'Settings',
+  notifNavGroupSettingsEssentials: 'Essentials',
+  notifNavGroupSettingsAi: 'AI & Models',
+  notifNavGroupSettingsData: 'Data & Memory',
+  notifNavGroupSettingsIntegration: 'Integrations',
+  notifNavGroupSettingsSystem: 'System',
+  notifNavSettingsGeneral: 'General',
+  notifNavSettingsProxy: 'Proxy',
+  notifNavSettingsUi: 'UI Config',
+  notifNavSettingsPet: 'Pet',
+  notifNavSettingsProgramming: 'Coding Settings',
+  notifNavSettingsLatex: 'LaTeX',
+  notifNavSettingsPpt: 'PPT Styles',
+  notifNavSettingsPdf: 'PDF Styles',
+  notifNavSettingsSearch: 'Search Engine',
+  notifNavSettingsLlm: 'LLM Config',
+  notifNavSettingsLlmProviders: 'LLM Config \u00b7 Provider management',
+  notifNavSettingsLlmCache: 'Cache Service',
+  notifNavSettingsEmbedding: 'AI Model',
+  notifNavSettingsMemory: 'Memory',
+  notifNavSettingsBotCatalog: 'Bot Catalog',
+  notifNavSettingsAgentGroup: 'Agent Groups',
+  notifNavSettingsSharedPages: 'Shared Pages',
+  notifNavSettingsKnowledge: 'Knowledge',
+  notifNavSettingsMis: 'MIS data',
+  notifNavSettingsMigration: 'Move Out & In',
+  notifNavSettingsEmployees: 'Employees',
+  notifNavSettingsIm: 'IM',
+  notifNavSettingsEmail: 'Email',
+  notifNavSettingsGithub: 'GitHub & GitLab',
+  notifNavSettingsCloudAgent: 'Cloud Agent',
+  notifNavSettingsHardware: 'Hardware Access',
+  notifNavSettingsRedeem: 'Service Redeem',
+  notifNavSettingsTokenBank: 'Token Bank',
+  notifNavSettingsSecurity: 'Security',
+  notifNavSettingsSystem: 'System',
+  notifNavSettingsAssets: 'Asset Management',
+  notifNavCheckin: 'Check-in',
   notifNavBots: 'Bot',
   notifNavAbout: 'About',
   notifFormButtonText: 'Button label',
@@ -217,6 +254,43 @@ Object.assign(I18N_ZH, {
   notifNavGithub: 'GitHub',
   notifNavHardware: '\u786c\u4ef6',
   notifNavSettings: '\u8bbe\u7f6e',
+  notifNavGroupSettingsEssentials: '\u57fa\u7840\u8bbe\u7f6e',
+  notifNavGroupSettingsAi: 'AI \u4e0e\u6a21\u578b',
+  notifNavGroupSettingsData: '\u6570\u636e\u4e0e\u8bb0\u5fc6',
+  notifNavGroupSettingsIntegration: '\u96c6\u6210\u4e0e\u63a5\u5165',
+  notifNavGroupSettingsSystem: '\u7cfb\u7edf',
+  notifNavSettingsGeneral: '\u901a\u7528\u8bbe\u7f6e',
+  notifNavSettingsProxy: '\u4ee3\u7406\u8bbe\u7f6e',
+  notifNavSettingsUi: 'UI \u914d\u7f6e',
+  notifNavSettingsPet: '\u5ba0\u7269',
+  notifNavSettingsProgramming: '\u7f16\u7a0b\u8bbe\u7f6e',
+  notifNavSettingsLatex: 'LaTeX',
+  notifNavSettingsPpt: 'PPT \u98ce\u683c',
+  notifNavSettingsPdf: 'PDF \u98ce\u683c',
+  notifNavSettingsSearch: '\u641c\u7d22\u5f15\u64ce',
+  notifNavSettingsLlm: '\u5927\u6a21\u578b\u914d\u7f6e',
+  notifNavSettingsLlmProviders: '\u5927\u6a21\u578b\u914d\u7f6e \u00b7 \u670d\u52a1\u5546\u7ba1\u7406',
+  notifNavSettingsLlmCache: '\u7f13\u5b58\u670d\u52a1',
+  notifNavSettingsEmbedding: 'AI \u6a21\u578b',
+  notifNavSettingsMemory: '\u8bb0\u5fc6\u7ba1\u7406',
+  notifNavSettingsBotCatalog: '\u673a\u5668\u4eba\u6280\u80fd\u76ee\u5f55',
+  notifNavSettingsAgentGroup: '\u667a\u80fd\u4f53\u7f16\u7ec4',
+  notifNavSettingsSharedPages: '\u5171\u4eab\u4ea7\u51fa\u9875',
+  notifNavSettingsKnowledge: '\u77e5\u8bc6\u5e93',
+  notifNavSettingsMis: 'MIS\u6570\u636e',
+  notifNavSettingsMigration: '\u8fc1\u51fa\u4e0e\u8fc1\u5165',
+  notifNavSettingsEmployees: '\u6570\u5b57\u5458\u5de5',
+  notifNavSettingsIm: 'IM',
+  notifNavSettingsEmail: '\u90ae\u7bb1',
+  notifNavSettingsGithub: 'GitHub & GitLab',
+  notifNavSettingsCloudAgent: '\u4e91\u7aef Agent',
+  notifNavSettingsHardware: '\u786c\u4ef6\u63a5\u5165',
+  notifNavSettingsRedeem: '\u670d\u52a1\u5151\u6362',
+  notifNavSettingsTokenBank: 'Token \u94f6\u884c',
+  notifNavSettingsSecurity: '\u5b89\u5168\u7b56\u7565',
+  notifNavSettingsSystem: '\u7cfb\u7edf',
+  notifNavSettingsAssets: '\u8d44\u4ea7\u7ba1\u7406',
+  notifNavCheckin: '\u7b7e\u5230',
   notifNavBots: 'Bot',
   notifNavAbout: '\u5173\u4e8e',
   notifFormButtonText: '\u6309\u94ae\u6587\u5b57',
@@ -319,6 +393,43 @@ Object.assign(I18N_MN, {
   notifNavGithub: 'GitHub',
   notifNavHardware: '\u0422\u0435\u0445\u043d\u0438\u043a',
   notifNavSettings: '\u0422\u043e\u0445\u0438\u0440\u0433\u043e\u043e',
+  notifNavGroupSettingsEssentials: '\u04ae\u043d\u0434\u0441\u044d\u043d',
+  notifNavGroupSettingsAi: 'AI \u0431\u0430 \u0437\u0430\u0433\u0432\u0430\u0440',
+  notifNavGroupSettingsData: '\u04e8\u0433\u04e9\u0433\u0434\u04e9\u043b \u0431\u0430 \u0441\u0430\u043d\u0430\u0445 \u043e\u0439',
+  notifNavGroupSettingsIntegration: '\u0425\u043e\u043b\u0431\u043e\u043b\u0442',
+  notifNavGroupSettingsSystem: '\u0421\u0438\u0441\u0442\u0435\u043c',
+  notifNavSettingsGeneral: '\u0415\u0440\u04e9\u043d\u0445\u0438\u0439',
+  notifNavSettingsProxy: '\u041f\u0440\u043e\u043a\u0441\u0438',
+  notifNavSettingsUi: '\u0418\u043d\u0442\u0435\u0440\u0444\u044d\u0439\u0441',
+  notifNavSettingsPet: '\u0410\u043c\u044c\u0442\u0430\u043d',
+  notifNavSettingsProgramming: '\u041f\u0440\u043e\u0433\u0440\u0430\u043c\u0447\u043b\u0430\u043b',
+  notifNavSettingsLatex: 'LaTeX',
+  notifNavSettingsPpt: 'PPT \u0445\u044d\u0432 \u043c\u0430\u044f\u0433',
+  notifNavSettingsPdf: 'PDF \u0445\u044d\u0432 \u043c\u0430\u044f\u0433',
+  notifNavSettingsSearch: '\u0425\u0430\u0439\u043b\u0442\u044b\u043d \u0441\u0438\u0441\u0442\u0435\u043c',
+  notifNavSettingsLlm: 'LLM \u0442\u043e\u0445\u0438\u0440\u0433\u043e\u043e',
+  notifNavSettingsLlmProviders: 'LLM \u0442\u043e\u0445\u0438\u0440\u0433\u043e\u043e \u00b7 \u04ae\u0439\u043b\u0447\u0438\u043b\u0433\u044d\u044d \u04af\u0437\u04af\u04af\u043b\u044d\u0433\u0447',
+  notifNavSettingsLlmCache: '\u041a\u044d\u0448 \u04af\u0439\u043b\u0447\u0438\u043b\u0433\u044d\u044d',
+  notifNavSettingsEmbedding: 'AI \u0437\u0430\u0433\u0432\u0430\u0440',
+  notifNavSettingsMemory: '\u0421\u0430\u043d\u0430\u0445 \u043e\u0439',
+  notifNavSettingsBotCatalog: 'Bot \u043a\u0430\u0442\u0430\u043b\u043e\u0433',
+  notifNavSettingsAgentGroup: '\u0410\u0433\u0435\u043d\u0442\u044b\u043d \u0431\u04af\u043b\u044d\u0433',
+  notifNavSettingsSharedPages: '\u0425\u0443\u0432\u0430\u0430\u043b\u0446\u0441\u0430\u043d \u0445\u0443\u0443\u0434\u0430\u0441',
+  notifNavSettingsKnowledge: '\u041c\u044d\u0434\u043b\u044d\u0433',
+  notifNavSettingsMis: 'MIS \u04e9\u0433\u04e9\u0433\u0434\u04e9\u043b',
+  notifNavSettingsMigration: '\u0413\u0430\u0440\u0433\u0430\u0445 \u0431\u0430 \u043e\u0440\u0443\u0443\u043b\u0430\u0445',
+  notifNavSettingsEmployees: '\u0422\u043e\u043e\u043d \u0430\u0436\u0438\u043b\u0442\u043d\u0443\u0443\u0434',
+  notifNavSettingsIm: 'IM',
+  notifNavSettingsEmail: '\u0418\u043c\u044d\u0439\u043b',
+  notifNavSettingsGithub: 'GitHub & GitLab',
+  notifNavSettingsCloudAgent: '\u04ae\u04af\u043b\u044d\u043d \u0430\u0433\u0435\u043d\u0442',
+  notifNavSettingsHardware: '\u0422\u0435\u0445\u043d\u0438\u043a \u0445\u0430\u043d\u0434\u0430\u043b\u0442',
+  notifNavSettingsRedeem: '\u04ae\u0439\u043b\u0447\u0438\u043b\u0433\u044d\u044d \u0438\u0434\u044d\u0432\u0445\u0436\u04af\u04af\u043b\u044d\u0445',
+  notifNavSettingsTokenBank: 'Token \u0431\u0430\u043d\u043a',
+  notifNavSettingsSecurity: '\u0410\u044e\u0443\u043b\u0433\u04af\u0439 \u0431\u0430\u0439\u0434\u0430\u043b',
+  notifNavSettingsSystem: '\u0421\u0438\u0441\u0442\u0435\u043c',
+  notifNavSettingsAssets: '\u0425\u04e9\u0440\u04e9\u043d\u0433\u0438\u0439\u043d \u0443\u0434\u0438\u0440\u0434\u043b\u0430\u0433\u0430',
+  notifNavCheckin: '\u0411\u04af\u0440\u0442\u0433\u044d\u043b',
   notifNavBots: 'Bot',
   notifNavAbout: '\u0422\u0443\u0445\u0430\u0439',
   notifFormButtonText: '\u0422\u043e\u0432\u0447\u043d\u044b \u043d\u044d\u0440',
@@ -636,7 +747,7 @@ function notifScheduleMeta(n) {
   if (n && n.expire_at) parts.push(tr('notifFormExpireAt') + ': ' + notifFormatTime(n.expire_at));
   var audience = notifAudienceText(n);
   if (audience) parts.push(audience);
-  return parts.join(' · ');
+  return parts.join(' \u00b7 ');
 }
 
 function notifCardHtml(n) {
@@ -646,7 +757,7 @@ function notifCardHtml(n) {
     n.priority === 'important' ? '<span class="badge warn">' + tr('notifPriorityImportant') + '</span>' : '';
   var pinnedLabel = n.pinned ? '<span class="badge warn">' + tr('notifBadgePinned') + '</span>' : '';
   var time = n.created_at ? notifFormatTime(n.created_at) : '';
-  if (n.publish_at) time += (time ? ' · ' : '') + tr('notifFormPublishAt') + ' ' + notifFormatTime(n.publish_at);
+  if (n.publish_at) time += (time ? ' \u00b7 ' : '') + tr('notifFormPublishAt') + ' ' + notifFormatTime(n.publish_at);
   var cascadeCount = (n.cascade_results || []).length;
   var cascadeHint = cascadeCount > 0 ? '<span class="notif-cascade-hint">' + notifHubCountText(cascadeCount) + '</span>' : '';
   var deleteBtn = notifCanDelete(n)
@@ -820,10 +931,10 @@ function notifDefaultSourceLang() {
 // The placeholder has to show that label, not the console language.
 function notifDefaultButtonText(lang) {
   switch (lang) {
-    case 'zh-Hant': return '查看詳情';
+    case 'zh-Hant': return '\u67e5\u770b\u8a73\u60c5';
     case 'en': return 'View details';
-    case 'mn': return 'Дэлгэрэнгүй харах';
-    default: return '查看详情';
+    case 'mn': return '\u0414\u044d\u043b\u0433\u044d\u0440\u044d\u043d\u0433\u04af\u0439 \u0445\u0430\u0440\u0430\u0445';
+    default: return '\u67e5\u770b\u8be6\u60c5';
   }
 }
 
@@ -938,6 +1049,38 @@ var GUI_NAV_FEATURES = [
   { id: 'github', key: 'notifNavGithub', group: 'notifNavGroupConnect' },
   { id: 'hardware', key: 'notifNavHardware', group: 'notifNavGroupConnect' },
   { id: 'settings', key: 'notifNavSettings' },
+  { id: 'settings-general', key: 'notifNavSettingsGeneral', group: 'notifNavGroupSettingsEssentials' },
+  { id: 'settings-proxy', key: 'notifNavSettingsProxy', group: 'notifNavGroupSettingsEssentials' },
+  { id: 'settings-ui', key: 'notifNavSettingsUi', group: 'notifNavGroupSettingsEssentials' },
+  { id: 'settings-pet', key: 'notifNavSettingsPet', group: 'notifNavGroupSettingsEssentials' },
+  { id: 'settings-programming', key: 'notifNavSettingsProgramming', group: 'notifNavGroupSettingsEssentials' },
+  { id: 'settings-latex', key: 'notifNavSettingsLatex', group: 'notifNavGroupSettingsEssentials' },
+  { id: 'settings-ppt-styles', key: 'notifNavSettingsPpt', group: 'notifNavGroupSettingsEssentials' },
+  { id: 'settings-pdf-styles', key: 'notifNavSettingsPdf', group: 'notifNavGroupSettingsEssentials' },
+  { id: 'settings-search', key: 'notifNavSettingsSearch', group: 'notifNavGroupSettingsAi' },
+  { id: 'settings-llm', key: 'notifNavSettingsLlm', group: 'notifNavGroupSettingsAi' },
+  { id: 'settings-llm-providers', key: 'notifNavSettingsLlmProviders', group: 'notifNavGroupSettingsAi' },
+  { id: 'settings-llm-cache', key: 'notifNavSettingsLlmCache', group: 'notifNavGroupSettingsAi' },
+  { id: 'settings-embedding', key: 'notifNavSettingsEmbedding', group: 'notifNavGroupSettingsAi' },
+  { id: 'settings-memory', key: 'notifNavSettingsMemory', group: 'notifNavGroupSettingsData' },
+  { id: 'settings-bot-catalog', key: 'notifNavSettingsBotCatalog', group: 'notifNavGroupSettingsData' },
+  { id: 'settings-agent-group', key: 'notifNavSettingsAgentGroup', group: 'notifNavGroupSettingsData' },
+  { id: 'settings-shared-pages', key: 'notifNavSettingsSharedPages', group: 'notifNavGroupSettingsData' },
+  { id: 'settings-knowledge', key: 'notifNavSettingsKnowledge', group: 'notifNavGroupSettingsData' },
+  { id: 'settings-mis', key: 'notifNavSettingsMis', group: 'notifNavGroupSettingsData' },
+  { id: 'settings-migration', key: 'notifNavSettingsMigration', group: 'notifNavGroupSettingsData' },
+  { id: 'settings-employees', key: 'notifNavSettingsEmployees', group: 'notifNavGroupSettingsIntegration' },
+  { id: 'settings-im', key: 'notifNavSettingsIm', group: 'notifNavGroupSettingsIntegration' },
+  { id: 'settings-email', key: 'notifNavSettingsEmail', group: 'notifNavGroupSettingsIntegration' },
+  { id: 'settings-github', key: 'notifNavSettingsGithub', group: 'notifNavGroupSettingsIntegration' },
+  { id: 'settings-cloud-agent', key: 'notifNavSettingsCloudAgent', group: 'notifNavGroupSettingsIntegration' },
+  { id: 'settings-hardware', key: 'notifNavSettingsHardware', group: 'notifNavGroupSettingsIntegration' },
+  { id: 'settings-redeem', key: 'notifNavSettingsRedeem', group: 'notifNavGroupSettingsSystem' },
+  { id: 'settings-token-bank', key: 'notifNavSettingsTokenBank', group: 'notifNavGroupSettingsSystem' },
+  { id: 'settings-security', key: 'notifNavSettingsSecurity', group: 'notifNavGroupSettingsSystem' },
+  { id: 'settings-system', key: 'notifNavSettingsSystem', group: 'notifNavGroupSettingsSystem' },
+  { id: 'settings-assets', key: 'notifNavSettingsAssets', group: 'notifNavGroupSettingsSystem' },
+  { id: 'checkin', key: 'notifNavCheckin' },
   { id: 'bots', key: 'notifNavBots' },
   { id: 'about', key: 'notifNavAbout' }
 ];

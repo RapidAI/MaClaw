@@ -168,7 +168,7 @@ func TestVersionAndHealthExposeMemoryGate(t *testing.T) {
 	if version.Code != http.StatusOK {
 		t.Fatalf("version status %d", version.Code)
 	}
-	var body map[string]string
+	var body map[string]any
 	if err := json.Unmarshal(version.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}

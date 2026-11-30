@@ -113,7 +113,7 @@ step_build() {
   cd "$ROOT"
   if wants desktopd; then
     mkdir -p "$stage/desktopd/bin" "$stage/desktopd/image"
-    GOOS=linux GOARCH=amd64 CGO_ENABLED=0 "$GO" build -ldflags "-s -w" -o "$stage/desktopd/bin/desktopd" ./desktopd/cmd/desktopd
+    GOOS=linux GOARCH=amd64 CGO_ENABLED=0 "$GO" build -ldflags "-s -w -X main.serviceVersion=$build_number -X main.serviceCommit=$commit -X main.serviceBuiltAt=$built" -o "$stage/desktopd/bin/desktopd" ./desktopd/cmd/desktopd
     # The build context is the whole desktopd/image dir (see Dockerfile.v2's
     # header). A hand-kept file list drifts when the image gains files —
     # theme/ was once left out this way and the host build failed at COPY.
@@ -123,7 +123,7 @@ step_build() {
   fi
   if wants hub; then
     mkdir -p "$stage/hub/bin" "$stage/hub/hub/configs"
-    GOOS=linux GOARCH=amd64 CGO_ENABLED=0 "$GO" build -p 1 -o "$stage/hub/bin/maclaw-hub" ./hub/cmd/hub
+    GOOS=linux GOARCH=amd64 CGO_ENABLED=0 "$GO" build -p 1 -ldflags "-s -w -X main.serviceVersion=$build_number -X main.serviceCommit=$commit -X main.serviceBuiltAt=$built" -o "$stage/hub/bin/maclaw-hub" ./hub/cmd/hub
     GOOS=linux GOARCH=amd64 CGO_ENABLED=0 "$GO" build -p 1 -o "$stage/hub/bin/meeting_asr_worker" ./hub/cmd/meeting_asr_worker
     cp hub/start.sh "$stage/hub/hub/start.sh"
     cp hub/run-systemd.sh "$stage/hub/hub/run-systemd.sh"

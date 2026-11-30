@@ -12,9 +12,14 @@ import (
 func TestCheckoutGateStopsEveryActionUntilThePersonConfirms(t *testing.T) {
 	prevPage := desktopReadCheckoutPage
 	prevAt := desktopCheckoutElementAt
+	oldLedger := desktopLedgerDir
+	ledgerDir := t.TempDir()
+	desktopLedgerDir = func() string { return ledgerDir }
 	t.Cleanup(func() {
 		desktopReadCheckoutPage = prevPage
 		desktopCheckoutElementAt = prevAt
+		desktopLedgerDir = oldLedger
+		desktopLedgerRunKeys.Delete("run-pay")
 		browser.ClearCheckoutConfirmation("tenant-a:alice")
 		browser.ClearRunCart("run-pay")
 	})
@@ -86,9 +91,14 @@ func TestCheckoutGateLeavesOrdinaryClicksAlone(t *testing.T) {
 func TestCheckoutCommitScopesTheOrderSuccessEvidence(t *testing.T) {
 	prevPage := desktopReadCheckoutPage
 	prevAt := desktopCheckoutElementAt
+	oldLedger := desktopLedgerDir
+	ledgerDir := t.TempDir()
+	desktopLedgerDir = func() string { return ledgerDir }
 	t.Cleanup(func() {
 		desktopReadCheckoutPage = prevPage
 		desktopCheckoutElementAt = prevAt
+		desktopLedgerDir = oldLedger
+		desktopLedgerRunKeys.Delete("run-evidence")
 		browser.ClearCheckoutConfirmation("tenant-a:alice")
 		browser.ClearRunCheckoutCommit("run-evidence")
 	})
@@ -122,6 +132,10 @@ func TestCheckoutCommitScopesTheOrderSuccessEvidence(t *testing.T) {
 	}
 	if !browser.RunHasCheckoutCommit("run-evidence") {
 		t.Fatal("the confirmed commit did not mark the run")
+	}
+	episode, ok := desktopPaymentEpisodeFor(scope)
+	if !ok || episode.State != desktopPaymentVerifying || episode.ContinuationRun != scope.RunID || episode.Confirmation == "" {
+		t.Fatalf("typed confirmation did not open verification: %#v", episode)
 	}
 	// After its own commit the same page is this run's evidence: untouched.
 	own := desktopAnnotateOrderEvidence(scope, "page; page flags: order_success")

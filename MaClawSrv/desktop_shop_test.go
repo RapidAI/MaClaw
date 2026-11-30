@@ -3,6 +3,8 @@ package main
 import (
 	"strings"
 	"testing"
+
+	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
 )
 
 func TestDesktopShopActionsAreReadOnlyVocabulary(t *testing.T) {
@@ -27,7 +29,7 @@ func TestDesktopShopCompareOffers(t *testing.T) {
 }
 
 func TestDesktopShopReadbackNilSession(t *testing.T) {
-	if _, err := desktopShopReadback(nil); err == nil {
+	if _, err := desktopShopReadback(agentruntime.Scope{}, nil); err == nil {
 		t.Fatal("nil session must fail")
 	}
 }

@@ -382,7 +382,7 @@ func TestCaptchaPausesTheDesktopTurn(t *testing.T) {
 	if asked, ok = agent.ParseAskUserResult(longLogin); !ok || asked.Question != desktopLoginQuestion || !takeDesktopHandoff(scope.TenantID, scope.UserID, scope.InstanceID) {
 		t.Fatal("long login page did not hand the desktop to the person")
 	}
-	navigated, err := desktopActionText(&browser.BrowserActionResult{
+	navigated, err := desktopActionText(scope, &browser.BrowserActionResult{
 		Display: "navigated to https://ex/login",
 		Data:    map[string]interface{}{"page_flags": browser.BrowserPageFlags{LoginWall: true}},
 	}, nil)

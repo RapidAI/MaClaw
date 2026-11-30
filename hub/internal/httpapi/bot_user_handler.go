@@ -992,6 +992,26 @@ func GetBotQueueHandler(svc *botmgmt.Service, identity botAuthenticator) http.Ha
 	}
 }
 
+// DeleteBotQueueHandler DELETE /api/v1/bots/{id}/queue/{cmid}
+// Cancels one parked message before it starts. A message already being
+// admitted conflicts; its run cancel path takes over once the id exists.
+func DeleteBotQueueHandler(svc *botmgmt.Service, identity botAuthenticator) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		principal, ok := botMachine(w, r, identity)
+		if !ok || svc == nil {
+			if ok {
+				writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "bot settings store is unavailable")
+			}
+			return
+		}
+		if err := svc.CancelDesktopQueueItem(principal.TenantID, principal.UserID, r.PathValue("id"), r.PathValue("cmid")); err != nil {
+			writeBotUserError(w, r, principal, err, "")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"cancelled": true})
+	}
+}
+
 // PostBotFollowUpHandler POST /api/v1/bots/{id}/followup
 // Subscription passthrough: a person's message to bot {id} goes straight to
 // the teammate run that owns the task it refines (routed=true), or comes

@@ -9,8 +9,10 @@ import (
 	"testing"
 
 	"github.com/RapidAI/CodeClaw/corelib"
+	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
 	"github.com/RapidAI/CodeClaw/corelib/agentservice"
+	"github.com/RapidAI/CodeClaw/corelib/browser"
 )
 
 func finishRunSteps(t *testing.T, run string) {
@@ -28,6 +30,168 @@ func finishRunSteps(t *testing.T, run string) {
 		desktopRunFactMu.Unlock()
 		desktopContinueTried.Delete(run)
 	})
+}
+
+func paymentFinishEpisode(t *testing.T, run, evidence string) agentruntime.Scope {
+	t.Helper()
+	oldLedger := desktopLedgerDir
+	dir := t.TempDir()
+	desktopLedgerDir = func() string { return dir }
+	base := agentruntime.Scope{TenantID: "tenant-payfinish", UserID: "alice", InstanceID: "payfinish-bot"}
+	originRun := run + "-origin"
+	origin := base
+	origin.RunID = originRun
+	continuation := base
+	continuation.RunID = run
+	t.Cleanup(func() {
+		desktopLedgerDir = oldLedger
+		for _, id := range []string{originRun, run} {
+			desktopLedgerRunKeys.Delete(id)
+			browser.ClearRunCheckoutCommit(id)
+			desktopOrderSnapshotClear(id)
+		}
+	})
+	desktopBeginPaymentEpisode(origin)
+	desktopMarkPaymentHandBack(continuation)
+	if evidence != "" {
+		var flags browser.BrowserPageFlags
+		switch evidence {
+		case "order_success":
+			flags.OrderSuccess = true
+		case "payment_failed":
+			flags.PaymentFailed = true
+		default:
+			t.Fatalf("unknown payment evidence %q", evidence)
+		}
+		text, err := desktopActionText(continuation, &browser.BrowserActionResult{
+			Display: "order page",
+			Data:    map[string]interface{}{"page_flags": flags},
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := finishDesktopActionPhase(continuation, text, nil, "execute"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return continuation
+}
+
+func TestRunFinishPaymentSuccessReportsMechanicalOrderSummary(t *testing.T) {
+	run := "run-finish-payment-success"
+	finishRunSteps(t, run)
+	paymentFinishEpisode(t, run, "order_success")
+	desktopOrderSnapshots.Store(run, browser.ShopReadback{
+		OrderIDs:      []string{"ORDER-123"},
+		PaymentStatus: "支付成功",
+		Address:       "北京市海淀区 1 号 张三 13800000000",
+		Lines:         []browser.ShopLine{{Title: "机械键盘", Qty: 1, Price: "¥199.00"}},
+		Total:         "¥199.00",
+	})
+	if _, err := desktopFinishTurn(agentruntime.Scope{RunID: run}, map[string]any{"outcome": "done", "text": "买好了。"}); err != nil {
+		t.Fatal(err)
+	}
+	md := desktopTaskOutcomeMetadata(run, agentservice.Message{Content: "买好了。"})
+	if md[agentservice.TaskOutcomeKey] != agentservice.TaskOutcomeDone || md["outcome_status"] != "success" {
+		t.Fatalf("successful payment was not a successful receipt: %v", md)
+	}
+	got := md["send_to_user"]
+	for _, want := range []string{"购物成功", "支付结果：成功", "ORDER-123", "机械键盘 ×1 ¥199.00", "北京市海淀区", "总额", "¥199.00"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("receipt missing %q: %q", want, got)
+		}
+	}
+}
+
+func TestRunFinishPaymentFailureOverridesModelDone(t *testing.T) {
+	run := "run-finish-payment-failed"
+	finishRunSteps(t, run)
+	paymentFinishEpisode(t, run, "payment_failed")
+	if _, err := desktopFinishTurn(agentruntime.Scope{RunID: run}, map[string]any{"outcome": "done", "text": "买好了。"}); err != nil {
+		t.Fatal(err)
+	}
+	md := desktopTaskOutcomeMetadata(run, agentservice.Message{Content: "买好了。"})
+	if md[agentservice.TaskOutcomeKey] != agentservice.TaskOutcomeBlocked {
+		t.Fatalf("failed payment stayed done: %v", md)
+	}
+	if md["outcome_status"] != "failure" || md["outcome_blocker"] != "payment_failed" {
+		t.Fatalf("failed payment fields: %v", md)
+	}
+	if got := md["send_to_user"]; !strings.Contains(got, "购物失败") || !strings.Contains(got, "支付失败") {
+		t.Fatalf("failed payment sentence: %q", got)
+	}
+	var facts []agentservice.VerificationFact
+	if err := json.Unmarshal([]byte(md[agentservice.VerificationFactsKey]), &facts); err != nil {
+		t.Fatal(err)
+	}
+	for _, fact := range facts {
+		if fact.Kind == "payment_confirmed" {
+			t.Fatalf("failed payment was reported as confirmed: %#v", facts)
+		}
+	}
+}
+
+func TestRunFinishPaymentVerificationWithoutEvidenceIsUnverified(t *testing.T) {
+	run := "run-finish-payment-unverified"
+	finishRunSteps(t, run)
+	scope := paymentFinishEpisode(t, run, "")
+	if episode, ok := desktopPaymentEpisodeFor(scope); !ok || episode.State != desktopPaymentVerifying {
+		t.Fatalf("episode did not start verifying: %#v", episode)
+	}
+	if _, err := desktopFinishTurn(agentruntime.Scope{RunID: run}, map[string]any{"outcome": "done", "text": "买好了。"}); err != nil {
+		t.Fatal(err)
+	}
+	md := desktopTaskOutcomeMetadata(run, agentservice.Message{Content: "买好了。"})
+	if md[agentservice.TaskOutcomeKey] != agentservice.TaskOutcomeUnverified {
+		t.Fatalf("unverified payment outcome: %v", md)
+	}
+	if md["outcome_status"] != "failure" || md["outcome_blocker"] != "payment_unverified" {
+		t.Fatalf("unverified payment fields: %v", md)
+	}
+	if got := md["send_to_user"]; !strings.Contains(got, "没能从页面机械核验") || !strings.Contains(got, "我的订单") || !strings.Contains(got, "核验支付结果") {
+		t.Fatalf("unverified payment sentence: %q", got)
+	}
+	if episode, ok := desktopPaymentEpisodeFor(scope); !ok || episode.State != desktopPaymentUnverified {
+		t.Fatalf("verification episode was not closed as unverified: %#v", episode)
+	}
+	var facts []agentservice.VerificationFact
+	if err := json.Unmarshal([]byte(md[agentservice.VerificationFactsKey]), &facts); err != nil {
+		t.Fatal(err)
+	}
+	for _, fact := range facts {
+		if fact.Kind == "payment_confirmed" {
+			t.Fatalf("unverified payment was reported as confirmed: %#v", facts)
+		}
+	}
+}
+
+func TestRunFinishPaymentSuccessStaysVisibleWhenLaterStepFails(t *testing.T) {
+	got := desktopRunFinishSentence(desktopRunFinish{
+		Status:  "failure",
+		Blocker: "resource",
+		Results: []string{"支付结果：成功", "订单核对：ORDER-123"},
+	})
+	for _, want := range []string{"购物成功", "支付结果：成功", "ORDER-123", "整个任务最后没能完成"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("failure receipt missing %q: %q", want, got)
+		}
+	}
+}
+
+func TestRunFinishPaymentAwaitingUserDoesNotSettleVerification(t *testing.T) {
+	run := "run-finish-payment-awaiting"
+	finishRunSteps(t, run)
+	scope := paymentFinishEpisode(t, run, "")
+	md := desktopTaskOutcomeMetadata(run, agentservice.Message{
+		Content:  "需要先登录。",
+		Metadata: map[string]string{"response_source": "ask_user"},
+	})
+	if md[agentservice.TaskOutcomeKey] != agentservice.TaskOutcomeAwaitingUser {
+		t.Fatalf("ask-user pause outcome: %v", md)
+	}
+	if episode, ok := desktopPaymentEpisodeFor(scope); !ok || episode.State != desktopPaymentVerifying {
+		t.Fatalf("ask-user pause settled the verification episode: %#v", episode)
+	}
 }
 
 func TestDesktopRunContinuePromptNamesSuccessImprovement(t *testing.T) {
@@ -157,6 +321,62 @@ func TestRunFinishVerificationFactsMarkSuccessfulStepsAsInference(t *testing.T) 
 	}
 }
 
+func TestRunFinishCountsDeliveredFileAsHostDeliveryEvidence(t *testing.T) {
+	run := "run-finish-delivered-file"
+	finishRunSteps(t, run)
+	if _, err := desktopFinishTurn(agentruntime.Scope{RunID: run}, map[string]any{"outcome": "done", "text": "成都天气PDF已发送。"}); err != nil {
+		t.Fatal(err)
+	}
+	md := desktopTaskOutcomeMetadata(run, agentservice.Message{
+		Content: "成都天气PDF已发送。",
+		Attachments: []agent.MessageAttachment{{
+			Type: "file", FileName: "成都天气.pdf", MimeType: "application/pdf",
+			Data: "JVBERi0xLjQ=", Size: 8, Delivery: agent.AttachmentDeliveryFile,
+		}},
+	})
+	var facts []agentservice.VerificationFact
+	if err := json.Unmarshal([]byte(md[agentservice.VerificationFactsKey]), &facts); err != nil {
+		t.Fatalf("verification facts=%q err=%v", md[agentservice.VerificationFactsKey], err)
+	}
+	found := false
+	for _, fact := range facts {
+		if fact.Kind == "message_sent_confirmed" && fact.Source == "desktop_deliver" && strings.Contains(fact.Summary, "成都天气.pdf") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("delivered attachment was not host delivery evidence: %#v", facts)
+	}
+}
+
+func TestRunFinishCountsSeparateFileMessageAsHostDeliveryEvidence(t *testing.T) {
+	run := "run-finish-separate-file"
+	finishRunSteps(t, run)
+	desktopNoteFileClaim(run, "", []byte("%PDF-1.4"), "成都天气.pdf")
+	t.Cleanup(func() {
+		desktopFileClaimMu.Lock()
+		delete(desktopFileClaimsByRun, run)
+		desktopFileClaimMu.Unlock()
+	})
+	if _, err := desktopFinishTurn(agentruntime.Scope{RunID: run}, map[string]any{"outcome": "done", "text": "成都天气PDF已发送。"}); err != nil {
+		t.Fatal(err)
+	}
+	md := desktopTaskOutcomeMetadata(run, agentservice.Message{Content: "成都天气PDF已发送。"})
+	var facts []agentservice.VerificationFact
+	if err := json.Unmarshal([]byte(md[agentservice.VerificationFactsKey]), &facts); err != nil {
+		t.Fatalf("verification facts=%q err=%v", md[agentservice.VerificationFactsKey], err)
+	}
+	found := false
+	for _, fact := range facts {
+		if fact.Kind == "message_sent_confirmed" && fact.Source == "desktop_deliver" && strings.Contains(fact.Summary, "独立聊天消息") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("separate file message was not host delivery evidence: %#v", facts)
+	}
+}
+
 func TestRunFinishDropsClassifierStateAfterTheRecordIsStored(t *testing.T) {
 	run := "run-finish-cleanup"
 	finishRunSteps(t, run)
@@ -205,6 +425,26 @@ func TestRunFinishFailureNamesTheUnblockCondition(t *testing.T) {
 	}
 	if strings.Contains(got, "我已经自己试过处理") {
 		t.Fatalf("claimed a remedy that did not happen: %q", got)
+	}
+}
+
+func TestRunFinishPaymentNamesThePaymentStep(t *testing.T) {
+	run := "run-finish-payment"
+	finishRunSteps(t, run)
+	desktopNoteRunBlocker(run, "payment_confirm")
+	if _, err := desktopFinishTurn(agentruntime.Scope{RunID: run}, map[string]any{"outcome": "failed", "text": "等待支付"}); err != nil {
+		t.Fatal(err)
+	}
+	md := desktopTaskOutcomeMetadata(run, agentservice.Message{Content: "payment page"})
+	got := md["send_to_user"]
+	if md["outcome_blocker"] != "payment" || md["outcome_next"] != "ask_user" {
+		t.Fatalf("fields %v", md)
+	}
+	if !strings.Contains(got, "支付这一步还没有完成") || !strings.Contains(got, "完成支付") || !strings.Contains(got, "核对订单和支付结果") {
+		t.Fatalf("sentence %q", got)
+	}
+	if strings.Contains(got, "就差你确认一下") {
+		t.Fatalf("payment fell back to the generic permission sentence: %q", got)
 	}
 }
 

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { SETTINGS_CONTENT_TAB_IDS } from "../config/settingsTabs";
 import { GUI_NAV_IDS, guiNavAction, isExternalBannerLink, parseGuiNavLink } from "./guiNavLink";
 
 describe("parseGuiNavLink", () => {
@@ -31,7 +32,7 @@ describe("isExternalBannerLink", () => {
 
 describe("guiNavAction", () => {
     it("maps every rail page onto the same navigation the rail uses", () => {
-        expect(GUI_NAV_IDS).toHaveLength(19);
+        expect(GUI_NAV_IDS).toHaveLength(51);
         expect(guiNavAction("workbench")).toEqual({ kind: "assistant", focus: "tasks" });
         expect(guiNavAction("employees")).toEqual({ kind: "assistant", focus: "employees" });
         expect(guiNavAction("tasks")).toEqual({ kind: "tasks" });
@@ -41,9 +42,21 @@ describe("guiNavAction", () => {
         expect(guiNavAction("knowledge")).toEqual({ kind: "settings", tab: "knowledge", solo: false });
         expect(guiNavAction("email")).toEqual({ kind: "settings", tab: "email", solo: true });
         expect(guiNavAction("bots")).toEqual({ kind: "tool", tool: "bots" });
+        expect(guiNavAction("checkin")).toEqual({ kind: "checkin" });
+        expect(guiNavAction("settings-llm")).toEqual({ kind: "settings", tab: "llm", solo: false });
+        expect(guiNavAction("settings-llm-providers")).toEqual({ kind: "settings", tab: "llm", solo: false, providers: true });
+        expect(guiNavAction("settings-im")).toEqual({ kind: "settings", tab: "im", solo: false });
+        expect(parseGuiNavLink("maclaw://nav/checkin")).toBe("checkin");
+        expect(parseGuiNavLink("maclaw://nav/settings-llm-providers")).toBe("settings-llm-providers");
         expect(guiNavAction("nope")).toBeNull();
+        const settingsTabs = new Set<string>();
         for (const id of GUI_NAV_IDS) {
             expect(guiNavAction(id), id).not.toBeNull();
+            const action = guiNavAction(id);
+            if (action?.kind === "settings" && id.startsWith("settings-")) settingsTabs.add(action.tab);
+        }
+        for (const tab of SETTINGS_CONTENT_TAB_IDS) {
+            expect(settingsTabs.has(tab), tab).toBe(true);
         }
     });
 });

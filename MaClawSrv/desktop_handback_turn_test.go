@@ -6,6 +6,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
 	"github.com/RapidAI/CodeClaw/corelib/agentservice"
+	"github.com/RapidAI/CodeClaw/corelib/browser"
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
 )
 
@@ -32,18 +33,62 @@ func TestDoneMessageEndsTakeoverOncePerRun(t *testing.T) {
 	if len(ops) != 1 || ops[0] != desktop.CtlTakeoverEnd {
 		t.Fatalf("ops=%v", ops)
 	}
-	// An ordinary task does not end a takeover.
+	// An ordinary task does not end a takeover. A label embedded in a larger
+	// instruction is still instruction text, not the button event itself.
 	scope.RunID = "run_hb2"
 	if desktopHandBackOnDoneTurn(context.Background(), turn("去小红书发一篇帖子"), scope) {
 		t.Fatal("ordinary message ended the takeover")
+	}
+	if desktopHandBackOnDoneTurn(context.Background(), turn("完成，继续把标题改短一点"), scope) {
+		t.Fatal("embedded return label ended the takeover")
 	}
 	// Hub's hand-back text counts too.
 	if !desktopHandBackOnDoneTurn(context.Background(), turn("我已经在桌面上完成了需要我做的操作（登录/验证），桌面交还给你，请继续刚才的任务。"), scope) {
 		t.Fatal("hub hand-back text did not hand back")
 	}
+	// The payment/captcha return control sends its exact label. Those are
+	// explicit hand-back events too, not ordinary chat text.
+	for _, label := range []string{"验证完成，继续", "完成，继续"} {
+		scope.RunID = "run_hb_" + label
+		if !desktopHandBackOnDoneTurn(context.Background(), turn(label), scope) {
+			t.Fatalf("%s did not hand back", label)
+		}
+	}
 	// The owner's own (shared) desktop has no takeover to end.
 	shared := agentruntime.Scope{TenantID: "t", UserID: "u_1", RunID: "run_hb3"}
 	if desktopHandBackOnDoneTurn(context.Background(), done, shared) {
 		t.Fatal("shared desktop handed back")
+	}
+}
+
+func TestDoneMessageMovesPaymentEpisodeToVerification(t *testing.T) {
+	prev := desktopRemoteCtl
+	oldLedger := desktopLedgerDir
+	ledgerDir := t.TempDir()
+	desktopLedgerDir = func() string { return ledgerDir }
+	defer func() { desktopRemoteCtl, desktopLedgerDir = prev, oldLedger }()
+	desktopRemoteCtl = func(_ context.Context, _, _, _ string, req map[string]any) (map[string]any, error) {
+		return map[string]any{"ok": true}, nil
+	}
+	user := desktop.BotDesktopUser("u_pay", "bot_pay")
+	origin := agentruntime.Scope{TenantID: "t", UserID: user, InstanceID: "bot_pay", RunID: "run_hb_pay_origin"}
+	continuation := origin
+	continuation.RunID = "run_hb_pay_cont"
+	t.Cleanup(func() {
+		desktopLedgerRunKeys.Delete(origin.RunID)
+		desktopLedgerRunKeys.Delete(continuation.RunID)
+		browser.ClearRunCheckoutCommit(continuation.RunID)
+	})
+	desktopBeginPaymentEpisode(origin)
+	turn := agentruntime.TurnRequest{Input: agentservice.ExecuteRequest{Message: agentservice.Message{Content: "完成，继续"}}}
+	if !desktopHandBackOnDoneTurn(context.Background(), turn, continuation) {
+		t.Fatal("payment return label did not hand back")
+	}
+	episode, ok := desktopPaymentEpisodeFor(continuation)
+	if !ok || episode.State != desktopPaymentVerifying || episode.ContinuationRun != continuation.RunID {
+		t.Fatalf("payment return did not move the episode to verification: %#v", episode)
+	}
+	if !browser.RunHasCheckoutCommit(continuation.RunID) {
+		t.Fatal("verification run did not inherit the checkout commitment")
 	}
 }

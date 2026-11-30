@@ -26,9 +26,9 @@ export function visibleDesktopText(content: string, lang: string): string {
         return '请直接在这个画面里完成验证（拖动滑块或拼图）。完成后点「验证完成，继续」。';
     }
     if (reason === 'payment_confirm') {
-        if (script === 'en') return 'Finish the payment in this browser. The bot continues after that.';
-        if (script === 'hant') return '請在這個桌面的瀏覽器裡完成支付。完成後這個 bot 會接著操作。';
-        return '请在这个桌面的浏览器里完成支付。完成后这个 bot 会接着操作。';
+        if (script === 'en') return 'This step is payment. Press Take control first, check the order and amount in this desktop browser, pay there, then press Done, continue. The bot verifies the result after that.';
+        if (script === 'hant') return '這一步是支付。請先點「接管電腦」，在這個桌面的瀏覽器裡核對訂單和金額並完成支付；支付後再點「完成，繼續」，bot 會接著核驗結果。';
+        return '这一步是支付。请先点「接管电脑」，在这个桌面的浏览器里核对订单和金额并完成支付；支付后再点「完成，继续」，bot 会接着核验结果。';
     }
     if (script === 'en') return 'Finish the login or verification in this browser. The login stays here for the bot.';
     if (script === 'hant') return '請在這個桌面的瀏覽器裡完成登入或驗證。登入會留在這個瀏覽器裡，完成後交還。';

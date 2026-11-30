@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
 	"github.com/RapidAI/CodeClaw/corelib/browser"
 )
 
@@ -17,11 +18,13 @@ func desktopShopOffersSchema() map[string]any {
 	}
 }
 
-func desktopShopReadback(session *browser.BrowserAgentSession) (string, error) {
+func desktopShopReadback(scope agentruntime.Scope, session *browser.BrowserAgentSession) (string, error) {
 	rb, err := session.ShopReadback()
 	if err != nil {
 		return "", err
 	}
+	desktopObservePaymentReadback(scope, rb)
+	desktopNoteOrderReadback(scope, rb)
 	body, _ := json.Marshal(rb)
 	return string(body), nil
 }

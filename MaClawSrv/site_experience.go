@@ -346,7 +346,42 @@ func sameMethod(a, b map[string]string) bool {
 	return true
 }
 
+// siteExpNoiseQuery: tracking parameters that never change which editor a
+// URL opens. creator.xiaohongshu.com/publish/publish?from=menu and
+// ?source=official are the same editor; treating them as different profiles
+// made every verified publish REPLACE the record instead of strengthening
+// it, verified_runs never grew, and two failures retired the knowledge back
+// to the seed — the learn-retire loop could never converge.
+var siteExpNoiseQuery = map[string]bool{
+	"from": true, "source": true, "ref": true, "spm": true,
+	"utm_source": true, "utm_medium": true, "utm_campaign": true, "utm_term": true, "utm_content": true,
+}
+
+func siteExpNormURL(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return strings.TrimSpace(raw)
+	}
+	q := u.Query()
+	var noise []string
+	for k := range q {
+		if siteExpNoiseQuery[strings.ToLower(k)] {
+			noise = append(noise, k)
+		}
+	}
+	for _, k := range noise {
+		q.Del(k)
+	}
+	u.RawQuery = q.Encode()
+	u.Fragment = ""
+	return u.String()
+}
+
 func sameProfile(a, b browser.SiteProfile) bool {
+	a.EditorURL = siteExpNormURL(a.EditorURL)
+	b.EditorURL = siteExpNormURL(b.EditorURL)
+	a.VerifyURL = siteExpNormURL(a.VerifyURL)
+	b.VerifyURL = siteExpNormURL(b.VerifyURL)
 	ra, _ := json.Marshal(a)
 	rb, _ := json.Marshal(b)
 	return string(ra) == string(rb)

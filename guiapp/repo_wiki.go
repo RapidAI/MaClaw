@@ -17,14 +17,23 @@ import (
 )
 
 const (
-	repoWikiDir       = ".repowiki"
-	repoWikiStateFile = ".repowiki/.state.json"
+	repoWikiDir              = ".repowiki"
+	repoWikiStateFile        = ".repowiki/.state.json"
+	repoWikiMaintenanceDelay = 45 * time.Second
 )
 
+var repoWikiMaintenanceAfterWait = func(delay time.Duration, callback func()) {
+	time.Sleep(delay)
+	callback()
+}
+
+var repoWikiWaitForForegroundIdle = (*App).waitForForegroundAgentIdle
+
 type RepoWikiPage struct {
-	Path    string `json:"path"`
-	Title   string `json:"title"`
-	Content string `json:"content,omitempty"`
+	Path      string `json:"path"`
+	Title     string `json:"title"`
+	Content   string `json:"content,omitempty"`
+	Truncated bool   `json:"truncated,omitempty"`
 }
 
 type RepoWikiStatus struct {
@@ -43,6 +52,14 @@ type RepoWikiStatus struct {
 type repoWikiRun struct {
 	cancel context.CancelFunc
 	done   chan struct{}
+}
+
+type repoWikiPendingRun struct {
+	force bool
+}
+
+type repoWikiMaintenanceWaiter struct {
+	_ byte
 }
 
 type repoWikiDiskState struct {
@@ -66,6 +83,48 @@ func (a *App) RefreshRepoWiki(projectPath string) RepoWikiStatus {
 	}
 	a.startRepoWikiRun(projectPath, false)
 	return a.repoWikiStatus(projectPath)
+}
+
+func repoWikiGeneratedFilePath(filePath string) bool {
+	value := strings.TrimSpace(strings.ReplaceAll(filePath, "\\", "/"))
+	for strings.HasPrefix(value, "./") {
+		value = strings.TrimPrefix(value, "./")
+	}
+	value = strings.TrimPrefix(value, "/")
+	return strings.HasPrefix(strings.ToLower(value), repoWikiDir+"/")
+}
+
+// ScheduleRepoWikiMaintenance coalesces code-change notifications per project.
+func (a *App) ScheduleRepoWikiMaintenance(projectPath string) {
+	if a == nil {
+		return
+	}
+	projectPath = normalizeProjectSessionPath(projectPath)
+	if projectPath == "" {
+		return
+	}
+	a.repoWikiMu.Lock()
+	if a.repoWikiMaintenanceSleeping == nil {
+		a.repoWikiMaintenanceSleeping = make(map[string]*repoWikiMaintenanceWaiter)
+	}
+	if _, sleeping := a.repoWikiMaintenanceSleeping[projectPath]; sleeping {
+		a.repoWikiMu.Unlock()
+		return
+	}
+	waiter := &repoWikiMaintenanceWaiter{}
+	a.repoWikiMaintenanceSleeping[projectPath] = waiter
+	a.repoWikiMu.Unlock()
+	go func() {
+		repoWikiMaintenanceAfterWait(repoWikiMaintenanceDelay, func() {
+			a.repoWikiMu.Lock()
+			defer a.repoWikiMu.Unlock()
+			if a.repoWikiMaintenanceSleeping[projectPath] != waiter {
+				return
+			}
+			delete(a.repoWikiMaintenanceSleeping, projectPath)
+			startRepoWikiRunLocked(a, projectPath, false)
+		})
+	}()
 }
 
 func (a *App) SetRepoWikiEnabled(projectPath string, enabled bool) (RepoWikiStatus, error) {
@@ -204,11 +263,15 @@ func (a *App) GetRepoWikiPage(projectPath, pagePath string) (RepoWikiPage, error
 	if !exists {
 		return RepoWikiPage{}, fmt.Errorf("Repo Wiki is not enabled")
 	}
-	data, err := ws.readFile(pagePath, repoWikiMaxPageBytes)
+	data, err := ws.readFile(pagePath, repoWikiMaxPageBytes+1)
 	if err != nil {
 		return RepoWikiPage{}, err
 	}
-	return RepoWikiPage{Path: pagePath, Title: repoWikiPageTitle(pagePath), Content: string(data)}, nil
+	truncated := len(data) > repoWikiMaxPageBytes
+	if truncated {
+		data = data[:repoWikiMaxPageBytes]
+	}
+	return RepoWikiPage{Path: pagePath, Title: repoWikiPageTitle(pagePath), Content: string(data), Truncated: truncated}, nil
 }
 
 func (a *App) repoWikiStatus(projectPath string) RepoWikiStatus {
@@ -277,17 +340,30 @@ func (a *App) startRepoWikiRun(projectPath string, force bool) {
 		return
 	}
 	a.repoWikiMu.Lock()
+	startRepoWikiRunLocked(a, projectPath, force)
+	a.repoWikiMu.Unlock()
+}
+
+func startRepoWikiRunLocked(a *App, projectPath string, force bool) {
+	projectPath = normalizeProjectSessionPath(projectPath)
+	if projectPath == "" || a == nil {
+		return
+	}
 	if a.repoWikiRuns == nil {
 		a.repoWikiRuns = make(map[string]*repoWikiRun)
 	}
 	if _, ok := a.repoWikiRuns[projectPath]; ok {
-		a.repoWikiMu.Unlock()
+		if a.repoWikiPending == nil {
+			a.repoWikiPending = make(map[string]repoWikiPendingRun)
+		}
+		pending := a.repoWikiPending[projectPath]
+		pending.force = pending.force || force
+		a.repoWikiPending[projectPath] = pending
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	run := &repoWikiRun{cancel: cancel, done: make(chan struct{})}
 	a.repoWikiRuns[projectPath] = run
-	a.repoWikiMu.Unlock()
 	go func() {
 		defer close(run.done)
 		defer func() {
@@ -295,14 +371,29 @@ func (a *App) startRepoWikiRun(projectPath string, force bool) {
 			if a.repoWikiRuns[projectPath] == run {
 				delete(a.repoWikiRuns, projectPath)
 			}
+			pending, rerun := a.repoWikiPending[projectPath]
+			delete(a.repoWikiPending, projectPath)
+			revision := uint64(0)
+			cancelled := ctx.Err() != nil
+			if !cancelled {
+				if a.repoWikiRevisions == nil {
+					a.repoWikiRevisions = make(map[string]uint64)
+				}
+				a.repoWikiRevisions[projectPath]++
+				revision = a.repoWikiRevisions[projectPath]
+			}
 			a.repoWikiMu.Unlock()
 			// Disable owns the next status. Emitting here would publish the
 			// directory that disable is about to remove.
-			if ctx.Err() == nil {
-				a.bumpRepoWikiRevision(projectPath)
+			if !cancelled {
 				a.emitEvent("repo-wiki:status", map[string]string{"project_path": projectPath})
 			}
 			cancel()
+			a.repoWikiMu.Lock()
+			if !cancelled && rerun && a.repoWikiRevisions[projectPath] == revision {
+				startRepoWikiRunLocked(a, projectPath, pending.force)
+			}
+			a.repoWikiMu.Unlock()
 		}()
 		if err := a.runRepoWikiGeneration(ctx, projectPath, force); err != nil && ctx.Err() == nil {
 			a.setRepoWikiError(projectPath, err.Error())
@@ -323,9 +414,17 @@ func (a *App) repoWikiGenerationGate() chan struct{} {
 func (a *App) cancelRepoWikiRun(projectPath string) {
 	a.repoWikiMu.Lock()
 	run := a.repoWikiRuns[projectPath]
-	a.repoWikiMu.Unlock()
+	delete(a.repoWikiPending, projectPath)
+	delete(a.repoWikiMaintenanceSleeping, projectPath)
+	if a.repoWikiRevisions == nil {
+		a.repoWikiRevisions = make(map[string]uint64)
+	}
+	a.repoWikiRevisions[projectPath]++
 	if run != nil {
 		run.cancel()
+	}
+	a.repoWikiMu.Unlock()
+	if run != nil {
 		<-run.done
 	}
 }
@@ -381,11 +480,22 @@ func (a *App) repoWikiError(projectPath string) string {
 }
 
 func (a *App) runRepoWikiGeneration(ctx context.Context, projectPath string, force bool) error {
+	ws, err := a.newRepoWikiWorkspace(projectPath)
+	if err != nil {
+		return err
+	}
+	exists, err := ws.dirExists()
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return nil
+	}
 	// Wait before taking the single generation slot. A coding turn can hold
 	// the foreground for well over the old 3-minute budget; occupying the
 	// slot (or recording that wait as a user-facing error) blocked every
 	// other wiki and left a stale failure after the tree had not changed.
-	if !a.waitForForegroundAgentIdle(ctx, "repo-wiki", "") {
+	if !repoWikiWaitForForegroundIdle(a, ctx, "repo-wiki", "") {
 		return ctx.Err()
 	}
 	gate := a.repoWikiGenerationGate()
@@ -395,11 +505,11 @@ func (a *App) runRepoWikiGeneration(ctx context.Context, projectPath string, for
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	ws, err := a.newRepoWikiWorkspace(projectPath)
-	if err != nil {
-		return err
+	// The foreground may have started while this run waited for the gate.
+	if !repoWikiWaitForForegroundIdle(a, ctx, "repo-wiki", "") {
+		return ctx.Err()
 	}
-	exists, err := ws.dirExists()
+	exists, err = ws.dirExists()
 	if err != nil {
 		return err
 	}

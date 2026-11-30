@@ -436,7 +436,7 @@ func TestDesktopContinuationOnlyMatchesHandoffSentences(t *testing.T) {
 			t.Fatalf("%q is not a handoff continuation", text)
 		}
 	}
-	for _, text := range []string{"登录或验证已在当前桌面浏览器完成，请沿用这个登录状态继续。", "验证完成，继续", " 登入完成，繼續 ", "Login done, continue."} {
+	for _, text := range []string{"登录或验证已在当前桌面浏览器完成，请沿用这个登录状态继续。", "我已经在桌面上完成了需要我做的操作（登录/验证），桌面交还给你，请继续刚才的任务。", "验证完成，继续", "完成，继续", "已发布，继续", " 登入完成，繼續 ", "Login done, continue.", "done, continue"} {
 		if !desktopContinueText(text) {
 			t.Fatalf("%q is a handoff continuation", text)
 		}

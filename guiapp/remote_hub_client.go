@@ -138,8 +138,15 @@ type RemoteHubClient struct {
 	// requestWaiters turns selected WebSocket writes into Hub-confirmed
 	// operations. Physical hardware playback has a separate waiter because the
 	// Hub acceptance ACK arrives before the ESP32 playback receipt.
-	requestWaiters    sync.Map // request ID -> chan error
-	playbackWaiters   sync.Map // request ID -> chan error
+	requestWaiters  sync.Map // request ID -> chan error
+	playbackWaiters sync.Map // request ID -> chan error
+
+	// lastHelloRequestID correlates the machine.hello ack: it is the one ack
+	// a pre-versioning hub cannot fake, because hubs that old never include
+	// hub_version in any ack. Written under c.mu before the read loop starts,
+	// read from the read loop goroutine — hence atomic.
+	lastHelloRequestID atomic.Value // string
+
 	deviceListWaiters sync.Map // request ID -> chan device list result
 
 	// IO relay for multi-device session roaming cleanup on disconnect.
@@ -1078,8 +1085,10 @@ func (c *RemoteHubClient) sendMachineHelloLocked() error {
 		toolNames = []string{"claude"}
 	}
 
+	helloRequestID := fmt.Sprintf("hello-%d", time.Now().UnixNano())
 	msg := HubEnvelope{
 		Type:      "machine.hello",
+		RequestID: helloRequestID,
 		TS:        time.Now().Unix(),
 		MachineID: c.machineID,
 		Payload: map[string]interface{}{
@@ -1098,6 +1107,7 @@ func (c *RemoteHubClient) sendMachineHelloLocked() error {
 			},
 		},
 	}
+	c.lastHelloRequestID.Store(helloRequestID)
 	err := c.writeHubJSON(msg)
 
 	// After sending hello, asynchronously refresh version cache for all tools.
@@ -1994,6 +2004,16 @@ func (c *RemoteHubClient) handleAck(msg inboundHubEnvelope) {
 		return
 	}
 	c.app.updateHubSecurityPolicy(msg.Payload)
+	if helloID, ok := c.lastHelloRequestID.Load().(string); ok && helloID != "" && msg.RequestID == helloID {
+		// The hello ack is the deterministic version-reporting signal: a hub
+		// new enough to understand the version protocol always embeds
+		// hub_version here, so its absence means the server predates version
+		// reporting entirely — the exact population the upgrade prompt is for.
+		// (Acks for unrelated requests never carry hub_version even on new
+		// hubs, so they cannot be used for this inference.)
+		c.app.checkLegacyHubVersion(msg.Payload)
+	}
+	c.app.checkHubVersionMismatch(msg.Payload)
 	configChanged := c.app.updateHubHeartbeatConfig(msg.Payload)
 	if hubAckHasConfig(msg.Payload) {
 		reason := "hub-heartbeat"

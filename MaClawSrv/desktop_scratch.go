@@ -47,6 +47,21 @@ func desktopScratchRunPart(runID string) string {
 	return "run-" + run
 }
 
+// desktopScratchRoot: scratch must be visible to every container the run
+// touches. Hub desktops split bash and the browser across two containers —
+// bash falls to the headless workspace while the desktop sleeps, the browser
+// always runs in the desktop container — and /tmp is private to each, so a
+// picture prepared in the workspace was a path the browser's upload could
+// not read (net::ERR_FILE_NOT_FOUND inside the site's upload POST, run
+// cba66a1f). Both containers mount the per-user desktops volume, so the
+// scratch root lives there; a local desktop has no split and keeps /tmp.
+func desktopScratchRoot() string {
+	if desktopHubConfigured() {
+		return "/desktops/.scratch"
+	}
+	return "/tmp"
+}
+
 // desktopBotScratchDir is this run's own scratch folder. Without a run id it
 // is the isolated bot's folder ("" for the owner's shared desktop), as before.
 func desktopBotScratchDir(scope agentruntime.Scope) string {
@@ -58,7 +73,7 @@ func desktopBotScratchDir(scope agentruntime.Scope) string {
 		}
 		bot = "main"
 	}
-	root := "/tmp/maclaw-" + desktopScratchSafe.ReplaceAllString(bot, "_")
+	root := desktopScratchRoot() + "/maclaw-" + desktopScratchSafe.ReplaceAllString(bot, "_")
 	if run == "" {
 		return root
 	}
@@ -85,7 +100,7 @@ func desktopBotScratch(scope agentruntime.Scope, args map[string]any) string {
 		return ""
 	}
 	log.Printf("[desktop-scratch] run=%s TMPDIR=%s", run, dir)
-	return fmt.Sprintf("(this run's own scratch folder is %s — $TMPDIR in bash. /tmp is shared with other bots, and other tasks of this bot may run at the same time with their own folders, so put this run's text, pictures, scripts and downloads in %s (not in /tmp directly) and pass those paths to file/publish/deliver)\n", dir, dir)
+	return fmt.Sprintf("(this run's own scratch folder is %s — $TMPDIR in bash. Other bots and this bot's other tasks have their own folders, so put this run's text, pictures, scripts and downloads in %s (not in the shared root directly) and pass those paths to file/publish/deliver; the shell and the browser both see this folder)\n", dir, dir)
 }
 
 // forgetDesktopScratch drops the run's once-per-run note marker.

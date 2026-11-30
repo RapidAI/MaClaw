@@ -14,7 +14,14 @@ import (
 	"github.com/RapidAI/CodeClaw/desktopd"
 )
 
+var (
+	serviceVersion = "dev"
+	serviceCommit  = ""
+	serviceBuiltAt = ""
+)
+
 func main() {
+	desktopd.SetBuildInfo(serviceVersion, serviceCommit, serviceBuiltAt)
 	// Open the rotating log before anything else so a bad env value is recorded
 	// in the file as well as on stderr. systemd 237 cannot do this for us.
 	if err := desktopd.ConfigureProcessLog(); err != nil {

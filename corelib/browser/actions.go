@@ -1149,6 +1149,22 @@ func (s *BrowserAgentSession) completeAction(action, display, detail string, obs
 			}
 		}
 	}
+	// A JavaScript dialog the host does not answer (confirm/prompt) freezes
+	// the whole page: every following evaluate waits behind it. The result
+	// must name it and the action that answers it, or the model only sees
+	// mystery timeouts and retries the very click that opened it.
+	s.mu.RLock()
+	dlgSess := s.session
+	s.mu.RUnlock()
+	if dlgSess != nil {
+		if d := dlgSess.pendingDialogCopy(); d != nil {
+			notice := fmt.Sprintf("page_dialog: a JavaScript %s dialog is open: %q — the page is frozen until it is answered; answer it with action=dialog (accept or dismiss)", d.Type, truncateRunes(d.Message, 200))
+			if !strings.Contains(display, "page_dialog:") {
+				display += "\n" + notice
+			}
+			data["page_dialog"] = map[string]interface{}{"type": d.Type, "message": d.Message}
+		}
+	}
 	result := &BrowserActionResult{
 		SessionID:  s.ID,
 		SnapshotID: snapshotID,

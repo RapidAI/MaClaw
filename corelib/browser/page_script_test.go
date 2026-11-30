@@ -1,6 +1,7 @@
 package browser
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -254,5 +255,99 @@ Promise.resolve(window.__done).then(result => {
 	}
 	if err := json.Unmarshal(login, &report); err != nil || !report.OK || !report.Flags.LoginWall {
 		t.Fatalf("login frame report=%s err=%v", login, err)
+	}
+}
+
+func runPageExpressionInJSDOM(t *testing.T, expr, body, url string) string {
+	t.Helper()
+	jsdom, err := filepath.Abs(filepath.Join("..", "..", "guiapp", "frontend", "node_modules", "jsdom"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(jsdom); err != nil {
+		t.Skipf("jsdom is not installed: %v", err)
+	}
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skipf("node is not installed: %v", err)
+	}
+	dir := t.TempDir()
+	exprPath := filepath.Join(dir, "expr.js")
+	if err := os.WriteFile(exprPath, []byte(expr), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	program := filepath.Join(dir, "run.js")
+	if err := os.WriteFile(program, []byte(`
+const fs = require('fs');
+const {JSDOM} = require(process.argv[2]);
+const expr = fs.readFileSync(process.argv[3], 'utf8');
+const body = Buffer.from(process.argv[4], 'base64').toString('utf8');
+const url = process.argv[5];
+const dom = new JSDOM('<!doctype html><html><body>' + body + '</body></html>', {url: url, pretendToBeVisual: true, runScripts: 'dangerously'});
+const window = dom.window;
+window.Element.prototype.getBoundingClientRect = function() {
+  const st = window.getComputedStyle(this);
+  if (st && (st.display === 'none' || st.visibility === 'hidden')) return {x:0,y:0,width:0,height:0,top:0,left:0,right:0,bottom:0};
+  return {x:1,y:1,width:40,height:16,top:1,left:1,right:41,bottom:17};
+};
+window.Element.prototype.getClientRects = function() {
+  const r = this.getBoundingClientRect();
+  return r.width > 0 && r.height > 0 ? [{}] : [];
+};
+Promise.resolve(window.eval(expr)).then(result => {
+  process.stdout.write(String(result));
+}).catch(err => {
+  console.error(err && err.stack || err);
+  process.exit(1);
+});
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	encoded := base64EncodeTestString(body)
+	out, err := exec.Command(node, program, jsdom, exprPath, encoded, url).CombinedOutput()
+	if err != nil {
+		t.Fatalf("page expression: %v\n%s", err, out)
+	}
+	return string(out)
+}
+
+func base64EncodeTestString(s string) string {
+	return base64.StdEncoding.EncodeToString([]byte(s))
+}
+
+func TestVisibleOrderCommitControlRaisesPaymentConfirm(t *testing.T) {
+	checkoutBody := `<div>收货地址 张三 北京市海淀区</div><div>应付 ¥26.46</div><button>提交订单</button>`
+	hiddenBody := `<div>收货地址 张三 北京市海淀区</div><div>应付 ¥26.46</div><button style="display:none">提交订单</button>`
+	listBody := `<div>全部订单 待付款 待发货 待收货 待评价</div><div>小锅 ¥45.80 待付款 订单号: 2222222222222</div><button>去支付</button>`
+	for _, tc := range []struct {
+		name string
+		body string
+		want bool
+	}{
+		{"checkout", checkoutBody, true},
+		{"hidden control", hiddenBody, false},
+		{"order-list row", listBody, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := runPageExpressionInJSDOM(t, browserPageFlagsScript, tc.body, "https://trade.jd.com/shopping/order/getOrderInfo.action")
+			var direct struct {
+				PageFlags BrowserPageFlags `json:"page_flags"`
+			}
+			if err := json.Unmarshal([]byte(raw), &direct); err != nil {
+				t.Fatalf("flags output %q: %v", raw, err)
+			}
+			if direct.PageFlags.PaymentConfirm != tc.want {
+				t.Fatalf("peek payment_confirm=%v want %v (%s)", direct.PageFlags.PaymentConfirm, tc.want, raw)
+			}
+
+			raw = runPageExpressionInJSDOM(t, wrapPageScript(`return "ok"`, ""), tc.body, "https://trade.jd.com/shopping/order/getOrderInfo.action")
+			var report pageScriptReport
+			if err := json.Unmarshal([]byte(raw), &report); err != nil {
+				t.Fatalf("script output %q: %v", raw, err)
+			}
+			if report.Flags.PaymentConfirm != tc.want {
+				t.Fatalf("script payment_confirm=%v want %v (%s)", report.Flags.PaymentConfirm, tc.want, raw)
+			}
+		})
 	}
 }

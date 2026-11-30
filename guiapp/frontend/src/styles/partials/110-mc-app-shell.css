@@ -200,17 +200,18 @@
 }
 .mc-task-execution-actions .task-icon-btn svg { display: block; }
 .mc-task-execution-actions .task-icon-btn:disabled { cursor: progress; opacity: 0.72; }
-.mc-task-execution-actions .repo-wiki-busy-dot {
+/* Icon-only header buttons busy (Repo Wiki generating, 暂停任务 stopping):
+   the shared aria-busy spinner sits beside the icon and overflows the 36px
+   square (Repo Wiki used to render icon + arc + dot all at once). Center it
+   over the icon and dim the icon under it — same treatment as the
+   file-companion icon tools; RepoWikiButton carries no extra dot. */
+.mc-task-execution-actions .task-icon-btn { position: relative; }
+.mc-task-execution-actions .task-icon-btn[aria-busy="true"]::after {
   position: absolute;
-  right: 5px;
-  bottom: 4px;
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--theme-primary, #4f8cff);
-  box-shadow: 0 0 0 2px var(--theme-bg, #fff);
+  inset: 0;
+  margin: auto;
 }
-.mc-task-execution-actions [data-testid="repo-wiki-btn"] { position: relative; }
+.mc-task-execution-actions .task-icon-btn[aria-busy="true"] svg { opacity: 0.3; }
 /* Companion title bar: same control, sized and skinned to the
    .file-companion-tool row (the cluster-scoped task-header skin does not
    reach this bar, so the palette repeats here). */

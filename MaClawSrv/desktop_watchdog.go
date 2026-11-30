@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"log"
 	"os"
 	"regexp"
@@ -1414,6 +1415,46 @@ func desktopFileClaims(runID string) []desktopFileClaim {
 	return append([]desktopFileClaim(nil), desktopFileClaimsByRun[strings.TrimSpace(runID)]...)
 }
 
+// desktopDeliveryVerificationFacts turns the host's own delivery records
+// into verification evidence. These are not model claims: an attachment is
+// already on the assistant reply, and desktopFileClaims are written only
+// after the separate-message transport accepted the file. Counting them as
+// message delivery is what prevents a missing inspection tool (for example
+// pdftotext) from contradicting a file the server had already handed over.
+func desktopDeliveryVerificationFacts(runID string, msg *agentservice.Message) []agentservice.VerificationFact {
+	seen := map[string]bool{}
+	var facts []agentservice.VerificationFact
+	add := func(key, summary string) {
+		key = strings.TrimSpace(key)
+		if key == "" || seen[key] || strings.TrimSpace(summary) == "" {
+			return
+		}
+		seen[key] = true
+		facts = append(facts, agentservice.VerificationFact{Kind: "message_sent_confirmed", Source: "desktop_deliver", Summary: summary})
+	}
+	if msg != nil {
+		for _, att := range msg.Attachments {
+			if (att.Delivery != agent.AttachmentDeliveryFile && att.Delivery != agent.AttachmentDeliveryShot) || strings.TrimSpace(att.Data) == "" {
+				continue
+			}
+			name := strings.TrimSpace(att.FileName)
+			if name == "" {
+				name = "附件"
+			}
+			add("attachment:"+desktopFileClaimKey(fileFingerprint(att.Data), ""), fmt.Sprintf("文件 %s 已随回复发送（%d 字节）", name, att.Size))
+		}
+	}
+	for _, claim := range desktopFileClaims(runID) {
+		name := strings.TrimSpace(claim.Name)
+		if name == "" {
+			name = "文件"
+		}
+		key := desktopFileClaimKey(claim.Fingerprint, claim.Ref)
+		add("claim:"+key, fmt.Sprintf("文件 %s 已作为独立聊天消息发送（%s）", name, desktopRuneHead(key, 80)))
+	}
+	return facts
+}
+
 func desktopNoteTextClaims(runID string, ids []string) {
 	runID = strings.TrimSpace(runID)
 	if runID == "" || len(ids) == 0 {
@@ -1671,8 +1712,29 @@ func desktopTaskOutcomeMetadata(runID string, msg agentservice.Message) map[stri
 		desktopSideTake(runID)
 		return nil
 	}
+	// The payment lifecycle is mechanical evidence, not model prose. A
+	// verification run that produced no evidence closes as unverified here,
+	// before the outcome is committed; a failed payment likewise cannot be a
+	// done task merely because the model declared finish(done).
+	desktopSettlePaymentEpisodeForOutcome(runID, outcome)
+	if episode, _, ok := desktopPaymentEpisodeForRun(runID); ok && episode.ContinuationRun == strings.TrimSpace(runID) {
+		switch episode.State {
+		case desktopPaymentFailed:
+			outcome = agentservice.TaskOutcomeBlocked
+			if strings.TrimSpace(why) == "" {
+				why = "payment failed"
+			}
+		case desktopPaymentUnverified:
+			outcome = agentservice.TaskOutcomeUnverified
+			if strings.TrimSpace(why) == "" {
+				why = "payment result was not mechanically verified"
+			}
+		}
+	}
 	out := map[string]string{agentservice.TaskOutcomeKey: outcome}
-	if facts := desktopRunVerificationFacts(runID); len(facts) > 0 {
+	facts := desktopRunVerificationFacts(runID)
+	facts = append(facts, desktopDeliveryVerificationFacts(runID, &msg)...)
+	if len(facts) > 0 {
 		out[agentservice.VerificationFactsKey] = agentservice.MarshalVerificationFacts(facts)
 	}
 	n := desktopOutcomeNotice(outcome, why, msg.Content)

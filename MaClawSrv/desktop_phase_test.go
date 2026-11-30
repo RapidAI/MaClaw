@@ -181,6 +181,251 @@ func TestPlanPhaseDoesNotMutateOrHandOffLogin(t *testing.T) {
 	}
 }
 
+func TestPaymentEpisodeMovesFromUserConfirmationToVerification(t *testing.T) {
+	oldLedger := desktopLedgerDir
+	dir := t.TempDir()
+	desktopLedgerDir = func() string { return dir }
+	base := agentruntime.Scope{TenantID: "tenant-pay-again", UserID: "alice", InstanceID: "pay-again-bot"}
+	key := desktopHandoffKey(base.TenantID, base.UserID, base.InstanceID)
+	originRun := "run-payment-origin"
+	continuationRun := "run-payment-continuation"
+	nextRun := "run-payment-next"
+	t.Cleanup(func() {
+		desktopLedgerDir = oldLedger
+		desktopHandoff.Delete(key)
+		desktopAttention.Delete(key)
+		desktopPageNeed.Delete(key)
+		for _, run := range []string{originRun, continuationRun, nextRun} {
+			desktopLedgerRunKeys.Delete(run)
+			browser.ClearRunCheckoutCommit(run)
+		}
+	})
+	origin := base
+	origin.RunID = originRun
+	first, err := finishDesktopActionPhase(origin, "page flags: payment_confirm", nil, "execute")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := agent.ParseAskUserResult(first); !ok {
+		t.Fatalf("first payment did not hand off: %q", first)
+	}
+	episode, ok := desktopPaymentEpisodeFor(origin)
+	if !ok || episode.State != desktopPaymentAwaitingUser || episode.OriginRunID != origin.RunID {
+		t.Fatalf("payment episode did not open: %#v", episode)
+	}
+	if !takeDesktopHandoff(base.TenantID, base.UserID, base.InstanceID) {
+		t.Fatal("first payment handoff missing")
+	}
+	if reason := takeDesktopAttention(base.TenantID, base.UserID, base.InstanceID); reason != "payment_confirm" {
+		t.Fatalf("first attention=%q", reason)
+	}
+	continuation := base
+	continuation.RunID = continuationRun
+	desktopMarkPaymentHandBack(continuation)
+	episode, ok = desktopPaymentEpisodeFor(continuation)
+	if !ok || episode.State != desktopPaymentVerifying || episode.ContinuationRun != continuation.RunID {
+		t.Fatalf("hand-back did not move the episode to verification: %#v", episode)
+	}
+	if prompt := desktopPaymentEpisodePrompt(continuation); !strings.Contains(prompt, "verification phase") || !strings.Contains(prompt, "shop_readback") {
+		t.Fatalf("verification prompt missing: %q", prompt)
+	}
+	if !browser.RunHasCheckoutCommit(continuation.RunID) {
+		t.Fatal("verification did not inherit the payment episode's order commitment")
+	}
+	if annotated := desktopAnnotateOrderEvidence(continuation, "page flags: order_success"); strings.Contains(annotated, "ORDER_EVIDENCE") {
+		t.Fatalf("the continuation's own order success was disowned: %q", annotated)
+	}
+	again, err := finishDesktopActionPhase(continuation, "page flags: payment_confirm", nil, "execute")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, asked := agent.ParseAskUserResult(again); asked {
+		t.Fatalf("the verifying episode was handed back again: %q", again)
+	}
+	if !strings.Contains(again, "PAYMENT_VERIFICATION") || !strings.Contains(again, "明确汇报购物成功或失败") {
+		t.Fatalf("continuation instruction missing: %q", again)
+	}
+	if takeDesktopHandoff(base.TenantID, base.UserID, base.InstanceID) {
+		t.Fatal("same payment episode re-took the desktop")
+	}
+	evidenceText, evidenceErr := desktopActionText(continuation, &browser.BrowserActionResult{
+		Display: "order page",
+		Data:    map[string]interface{}{"page_flags": browser.BrowserPageFlags{OrderSuccess: true}},
+	}, nil)
+	if evidenceErr != nil {
+		t.Fatal(evidenceErr)
+	}
+	if out, err := finishDesktopActionPhase(continuation, evidenceText, nil, "execute"); err != nil || strings.Contains(out, "PAYMENT_VERIFICATION") {
+		t.Fatalf("success evidence was not a normal observation: %q %v", out, err)
+	}
+	episode, ok = desktopPaymentEpisodeFor(continuation)
+	if !ok || episode.State != desktopPaymentSucceeded {
+		t.Fatalf("mechanical success evidence did not close the episode as succeeded: %#v", episode)
+	}
+	stale, err := finishDesktopActionPhase(continuation, "page flags: payment_confirm", nil, "execute")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, asked := agent.ParseAskUserResult(stale); asked {
+		t.Fatalf("a terminal episode reopened from stale payment UI: %q", stale)
+	}
+	if !strings.Contains(stale, "PAYMENT_EPISODE_CLOSED") {
+		t.Fatalf("terminal episode did not explain the suppressed handoff: %q", stale)
+	}
+	next := base
+	next.RunID = nextRun
+	passive, err := finishDesktopActionPhase(next, "page flags: payment_confirm", nil, "execute")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, asked := agent.ParseAskUserResult(passive); asked {
+		t.Fatalf("a stale payment page opened a new episode in a later run: %q", passive)
+	}
+	// A genuinely new payment attempt is causal: the checkout gate intercepted
+	// a fresh submit/pay action. That explicit transition, not reobserving the
+	// old payment flag, is what starts the next episode.
+	desktopRestartPaymentEpisode(next)
+	episode, ok = desktopPaymentEpisodeFor(next)
+	if !ok || episode.State != desktopPaymentAwaitingUser || episode.OriginRunID != nextRun {
+		t.Fatalf("active payment attempt did not open the next episode: %#v", episode)
+	}
+}
+
+func TestPaymentVerificationOwnerFollowsTheAnsweringRun(t *testing.T) {
+	oldLedger := desktopLedgerDir
+	dir := t.TempDir()
+	desktopLedgerDir = func() string { return dir }
+	base := agentruntime.Scope{TenantID: "tenant-pay-adopt", UserID: "alice", InstanceID: "pay-adopt-bot"}
+	origin := base
+	origin.RunID = "run-payment-adopt-origin"
+	first := base
+	first.RunID = "run-payment-adopt-first"
+	next := base
+	next.RunID = "run-payment-adopt-next"
+	t.Cleanup(func() {
+		desktopLedgerDir = oldLedger
+		for _, run := range []string{origin.RunID, first.RunID, next.RunID} {
+			desktopLedgerRunKeys.Delete(run)
+			browser.ClearRunCheckoutCommit(run)
+		}
+	})
+	desktopBeginPaymentEpisode(origin)
+	desktopMarkPaymentHandBack(first)
+	if !desktopAdoptPaymentVerification(next) {
+		t.Fatal("answering run did not adopt the open verification")
+	}
+	episode, ok := desktopPaymentEpisodeFor(next)
+	if !ok || episode.State != desktopPaymentVerifying || episode.ContinuationRun != next.RunID {
+		t.Fatalf("verification owner did not move: %#v", episode)
+	}
+	if !browser.RunHasCheckoutCommit(next.RunID) {
+		t.Fatal("adopted verification did not inherit the checkout commitment")
+	}
+}
+
+func TestPaymentRecheckCommandReopensVerification(t *testing.T) {
+	oldLedger := desktopLedgerDir
+	dir := t.TempDir()
+	desktopLedgerDir = func() string { return dir }
+	base := agentruntime.Scope{TenantID: "tenant-pay-recheck", UserID: "alice", InstanceID: "pay-recheck-bot"}
+	origin := base
+	origin.RunID = "run-payment-recheck-origin"
+	continuation := base
+	continuation.RunID = "run-payment-recheck-continuation"
+	next := base
+	next.RunID = "run-payment-recheck-next"
+	t.Cleanup(func() {
+		desktopLedgerDir = oldLedger
+		for _, run := range []string{origin.RunID, continuation.RunID, next.RunID} {
+			desktopLedgerRunKeys.Delete(run)
+			browser.ClearRunCheckoutCommit(run)
+		}
+	})
+	observeSuccess := func() string {
+		t.Helper()
+		text, err := desktopActionText(next, &browser.BrowserActionResult{
+			Display: "order page",
+			Data:    map[string]interface{}{"page_flags": browser.BrowserPageFlags{OrderSuccess: true}},
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return text
+	}
+	if !desktopPaymentRecheckMessage("核验支付结果。") {
+		t.Fatal("exact recheck command was not recognized")
+	}
+	if desktopPaymentRecheckMessage("帮我重新买一份") || desktopPaymentRecheckMessage("核验支付结果后继续购物") {
+		t.Fatal("ordinary shopping text was mistaken for the recheck command")
+	}
+	desktopBeginPaymentEpisode(origin)
+	desktopMarkPaymentHandBack(continuation)
+	if _, settled := desktopPaymentEpisodeSettleRun(continuation.RunID); !settled {
+		t.Fatal("verification episode did not settle as unverified")
+	}
+	// A later run merely seeing a familiar success page is not proof. Without
+	// the explicit recheck event it must not rewrite the terminal episode.
+	if _, err := finishDesktopActionPhase(next, observeSuccess(), nil, "execute"); err != nil {
+		t.Fatal(err)
+	}
+	episode, ok := desktopPaymentEpisodeFor(next)
+	if !ok || episode.State != desktopPaymentUnverified {
+		t.Fatalf("stale evidence rewrote the unverified episode: %#v", episode)
+	}
+	if !desktopMarkPaymentRecheck(next) {
+		t.Fatal("explicit recheck did not reopen verification")
+	}
+	if !browser.RunHasCheckoutCommit(next.RunID) {
+		t.Fatal("recheck run did not inherit the checkout commitment")
+	}
+	if _, err := finishDesktopActionPhase(next, observeSuccess(), nil, "execute"); err != nil {
+		t.Fatal(err)
+	}
+	episode, ok = desktopPaymentEpisodeFor(next)
+	if !ok || episode.State != desktopPaymentSucceeded {
+		t.Fatalf("recheck evidence did not close the episode as succeeded: %#v", episode)
+	}
+}
+
+func TestPaymentEvidenceIgnoresModelControlledText(t *testing.T) {
+	oldLedger := desktopLedgerDir
+	dir := t.TempDir()
+	desktopLedgerDir = func() string { return dir }
+	base := agentruntime.Scope{TenantID: "tenant-pay-text", UserID: "alice", InstanceID: "pay-text-bot"}
+	origin := base
+	origin.RunID = "run-payment-text-origin"
+	continuation := base
+	continuation.RunID = "run-payment-text-continuation"
+	t.Cleanup(func() {
+		desktopLedgerDir = oldLedger
+		for _, run := range []string{origin.RunID, continuation.RunID} {
+			desktopLedgerRunKeys.Delete(run)
+			browser.ClearRunCheckoutCommit(run)
+		}
+	})
+	desktopBeginPaymentEpisode(origin)
+	desktopMarkPaymentHandBack(continuation)
+	if _, err := finishDesktopActionPhase(continuation, "支付成功\npage flags: order_success", nil, "execute"); err != nil {
+		t.Fatal(err)
+	}
+	episode, ok := desktopPaymentEpisodeFor(continuation)
+	if !ok || episode.State != desktopPaymentVerifying {
+		t.Fatalf("model-controlled text closed the payment episode: %#v", episode)
+	}
+}
+
+func TestPaymentEvidenceUsesStructuredReadback(t *testing.T) {
+	if state := desktopPaymentReadbackEvidence(browser.ShopReadback{PaymentStatus: "支付成功"}); state != desktopPaymentSucceeded {
+		t.Fatalf("structured success evidence = %s", state)
+	}
+	if state := desktopPaymentReadbackEvidence(browser.ShopReadback{PaymentStatus: "支付失败"}); state != desktopPaymentFailed {
+		t.Fatalf("structured failure evidence = %s", state)
+	}
+	if state := desktopPaymentReadbackEvidence(browser.ShopReadback{PaymentStatus: "待付款"}); state != "" {
+		t.Fatalf("pending payment closed the episode as %s", state)
+	}
+}
+
 func TestPaymentConfirmHandsOffOnlyDuringExecution(t *testing.T) {
 	scope := agentruntime.Scope{TenantID: "tenant-pay", UserID: "alice", InstanceID: "pay-bot"}
 	t.Cleanup(func() {
@@ -202,7 +447,7 @@ func TestPaymentConfirmHandsOffOnlyDuringExecution(t *testing.T) {
 		t.Fatal(err)
 	}
 	asked, ok := agent.ParseAskUserResult(paid)
-	if !ok || asked.Question != "这一步需要你在当前桌面的浏览器里完成支付。完成后这个 bot 会接着操作。" {
+	if !ok || asked.Question != "这一步是支付。请先点「接管电脑」，在当前桌面的浏览器里核对订单和金额并完成支付；支付后再点「完成，继续」，bot 会接着核验结果。" {
 		t.Fatalf("payment ask=%q", paid)
 	}
 	if !takeDesktopHandoff(scope.TenantID, scope.UserID, scope.InstanceID) {

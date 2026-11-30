@@ -16,6 +16,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/hub/internal/auth"
+	"github.com/RapidAI/CodeClaw/hub/internal/buildinfo"
 	"github.com/RapidAI/CodeClaw/hub/internal/security"
 	"github.com/RapidAI/CodeClaw/hub/internal/session"
 	"github.com/RapidAI/CodeClaw/hub/internal/store"
@@ -1175,6 +1176,7 @@ func (g *Gateway) handleMachineHello(ctx *ConnContext, msg Envelope) error {
 
 	// Include hub_config in hello ack so the client gets digital_employee_authorization
 	ackPayload := map[string]any{"ok": true}
+	injectHubVersion(ackPayload)
 	g.injectSecurityPolicy(ackPayload, ctx.UserID, ctx.TenantID, "handleMachineHello")
 	g.injectHubConfig(ackPayload, ctx.UserID, ctx.TenantID, "handleMachineHello")
 	return writeAckPayload(ctx.Conn, msg.RequestID, ackPayload)
@@ -1238,6 +1240,7 @@ func (g *Gateway) handleMachineHeartbeat(ctx *ConnContext, msg Envelope) error {
 		}
 	}
 	ackPayload := map[string]any{"ok": true}
+	injectHubVersion(ackPayload)
 	g.injectSecurityPolicy(ackPayload, ctx.UserID, ctx.TenantID, "handleMachineHeartbeat")
 	g.injectHubConfig(ackPayload, ctx.UserID, ctx.TenantID, "handleMachineHeartbeat")
 	return writeAckPayload(ctx.Conn, msg.RequestID, ackPayload)
@@ -2415,6 +2418,15 @@ func writeAckPayload(conn *websocket.Conn, requestID string, payload map[string]
 		payload["ok"] = true
 	}
 	return writeWSJSON(conn, map[string]any{"type": "ack", "request_id": requestID, "payload": payload})
+}
+
+// injectHubVersion adds the Hub's build version to every machine ack payload
+// so the connected GUI can compare it against its own version. A GUI newer
+// than the Hub prompts the operator to upgrade the service; an older GUI
+// simply keeps using the intersection of capabilities (degraded mode is
+// implicit — the client only uses what it already knows).
+func injectHubVersion(ackPayload map[string]any) {
+	ackPayload["hub_version"] = buildinfo.Current()
 }
 
 // injectHubConfig adds hub_config (including digital_employee_authorization) to

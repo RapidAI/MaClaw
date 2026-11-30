@@ -172,3 +172,21 @@ func TestSiteExperienceSeedRetireFallsBackAndBlocksExpire(t *testing.T) {
 	}
 	_ = time.Now
 }
+
+func TestSameProfileIgnoresEditorURLTrackingParams(t *testing.T) {
+	base := browser.SiteProfile{ID: "xiaohongshu", EditorURL: "https://creator.xiaohongshu.com/publish/publish?from=menu"}
+	variant := browser.SiteProfile{ID: "xiaohongshu", EditorURL: "https://creator.xiaohongshu.com/publish/publish?source=official"}
+	if !sameProfile(base, variant) {
+		t.Fatal("tracking-only query variants of the same editor must be the same profile, or every verified publish replaces instead of strengthens")
+	}
+	// A structural query is not noise: a different editor type is a
+	// different method surface and must not merge.
+	typed := browser.SiteProfile{ID: "x", EditorURL: "https://e.example/ed?type=note"}
+	other := browser.SiteProfile{ID: "x", EditorURL: "https://e.example/ed?type=video"}
+	if sameProfile(typed, other) {
+		t.Fatal("editor type parameters are meaningful and must keep profiles apart")
+	}
+	if !sameProfile(typed, browser.SiteProfile{ID: "x", EditorURL: "https://e.example/ed?type=note&utm_source=x&ref=y"}) {
+		t.Fatal("noise params on top of meaningful ones still merge")
+	}
+}

@@ -13,13 +13,15 @@ import (
 )
 
 const (
-	repoWikiSnapshotMaxFiles      = 600
-	repoWikiSnapshotMaxDirs       = 150
-	repoWikiSnapshotMaxDepth      = 6
-	repoWikiSnapshotMaxFileBytes  = 512 * 1024
-	repoWikiSnapshotReadFileBytes = 16 * 1024
-	repoWikiSnapshotReadFiles     = 18
-	repoWikiSnapshotMaxReadBytes  = 256 * 1024
+	repoWikiSnapshotMaxFiles         = 600
+	repoWikiSnapshotMaxDirs          = 150
+	repoWikiSnapshotMaxDepth         = 6
+	repoWikiSnapshotMaxEntriesPerDir = 1000
+	repoWikiSnapshotMaxScanEntries   = 20000
+	repoWikiSnapshotMaxFileBytes     = 512 * 1024
+	repoWikiSnapshotReadFileBytes    = 16 * 1024
+	repoWikiSnapshotReadFiles        = 18
+	repoWikiSnapshotMaxReadBytes     = 256 * 1024
 )
 
 type repoWikiSnapshotFile struct {
@@ -47,23 +49,44 @@ func (rt *Runtime) browseRepoWikiSnapshot(inst *instance) (json.RawMessage, erro
 		return nil, err
 	}
 	result := repoWikiSnapshotResult{RootName: filepath.Base(root)}
+	rootHandle, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	defer rootHandle.Close()
 	var selected repoWikiSnapshotAccumulator
 	dirs := 0
+	entriesSeen := 0
 	truncated := false
-	var walk func(string, string, int)
-	walk = func(dir, rel string, depth int) {
-		if dirs >= repoWikiSnapshotMaxDirs || depth > repoWikiSnapshotMaxDepth {
+	var walk func(string, int)
+	walk = func(rel string, depth int) {
+		if dirs >= repoWikiSnapshotMaxDirs || depth > repoWikiSnapshotMaxDepth || entriesSeen >= repoWikiSnapshotMaxScanEntries {
 			truncated = true
 			return
 		}
 		dirs++
-		entries, readErr := os.ReadDir(dir)
+		dirName := rel
+		if dirName == "" {
+			dirName = "."
+		}
+		handle, openErr := rootHandle.Open(dirName)
+		if openErr != nil {
+			return
+		}
+		entries, entryTruncated, readErr := readRepoWikiSnapshotDirEntries(handle, repoWikiSnapshotMaxEntriesPerDir)
+		_ = handle.Close()
 		if readErr != nil {
 			return
 		}
+		truncated = truncated || entryTruncated
 		sortRepoWikiSnapshotEntries(entries)
-		subdirs := make([]os.DirEntry, 0)
+		subdirs := make([]string, 0)
 		for _, entry := range entries {
+			if entriesSeen >= repoWikiSnapshotMaxScanEntries {
+				truncated = true
+				return
+			}
+			entriesSeen++
 			name := entry.Name()
 			if repoWikiSnapshotSkipName(name) {
 				continue
@@ -73,8 +96,9 @@ func (rt *Runtime) browseRepoWikiSnapshot(inst *instance) (json.RawMessage, erro
 				childRel = filepath.ToSlash(filepath.Join(rel, name))
 			}
 			if entry.IsDir() {
-				if repoWikiSnapshotFollowsDirectory(entry) {
-					subdirs = append(subdirs, entry)
+				info, infoErr := rootHandle.Lstat(childRel)
+				if infoErr == nil && info.IsDir() && info.Mode()&(os.ModeSymlink|os.ModeIrregular) == 0 {
+					subdirs = append(subdirs, childRel)
 				}
 				continue
 			}
@@ -84,15 +108,11 @@ func (rt *Runtime) browseRepoWikiSnapshot(inst *instance) (json.RawMessage, erro
 			}
 			selected.add(repoWikiSnapshotFile{Path: childRel, Size: info.Size(), ModifiedAt: info.ModTime().UnixNano()})
 		}
-		for _, entry := range subdirs {
-			childRel := entry.Name()
-			if rel != "" {
-				childRel = filepath.ToSlash(filepath.Join(rel, entry.Name()))
-			}
-			walk(filepath.Join(dir, entry.Name()), childRel, depth+1)
+		for _, childRel := range subdirs {
+			walk(childRel, depth+1)
 		}
 	}
-	walk(root, "", 0)
+	walk("", 0)
 	result.Files = selected.files
 	if result.Files == nil {
 		result.Files = []repoWikiSnapshotFile{}
@@ -115,8 +135,18 @@ func (rt *Runtime) browseRepoWikiSnapshot(inst *instance) (json.RawMessage, erro
 		if remaining := repoWikiSnapshotMaxReadBytes - readBytes; limit > remaining {
 			limit = remaining
 		}
-		handle, openErr := os.Open(filepath.Join(root, filepath.FromSlash(file.Path)))
+		rel := filepath.FromSlash(file.Path)
+		info, statErr := rootHandle.Lstat(rel)
+		if statErr != nil || !info.Mode().IsRegular() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+			continue
+		}
+		handle, openErr := rootHandle.Open(rel)
 		if openErr != nil {
+			continue
+		}
+		opened, statErr := handle.Stat()
+		if statErr != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+			_ = handle.Close()
 			continue
 		}
 		raw, readErr := io.ReadAll(io.LimitReader(handle, int64(limit+1)))
@@ -139,6 +169,21 @@ func (rt *Runtime) browseRepoWikiSnapshot(inst *instance) (json.RawMessage, erro
 	}
 	result.Truncated = truncated
 	return json.Marshal(result)
+}
+
+func readRepoWikiSnapshotDirEntries(handle *os.File, limit int) ([]os.DirEntry, bool, error) {
+	entries, err := handle.ReadDir(limit)
+	if err != nil && err != io.EOF {
+		return nil, false, err
+	}
+	if len(entries) < limit {
+		return entries, false, nil
+	}
+	extra, err := handle.ReadDir(1)
+	if err != nil && err != io.EOF {
+		return nil, false, err
+	}
+	return entries, len(extra) > 0, nil
 }
 
 func (rt *Runtime) browseRepoWikiWrite(inst *instance, rel, dataBase64 string) (json.RawMessage, error) {
@@ -267,17 +312,6 @@ func sortRepoWikiSnapshotEntries(entries []os.DirEntry) {
 		}
 		return entries[i].Name() < entries[j].Name()
 	})
-}
-
-// repoWikiSnapshotFollowsDirectory rejects directory symlinks and Windows
-// junctions. os.DirEntry.IsDir is true for those reparse points, and walking
-// them leaves the jail.
-func repoWikiSnapshotFollowsDirectory(entry os.DirEntry) bool {
-	info, err := entry.Info()
-	if err != nil {
-		return false
-	}
-	return info.Mode()&os.ModeSymlink == 0 && info.IsDir()
 }
 
 func repoWikiSnapshotDirRank(name string) int {

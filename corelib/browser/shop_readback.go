@@ -90,14 +90,36 @@ func noteShopOrderID(seen map[string]bool, ids *[]string, id string) {
 	*ids = append(*ids, id)
 }
 
+// shopTabClusterRe matches an order-center filter tab bar: two or more tab
+// words separated only by whitespace or counts. Those occurrences are page
+// chrome, never the status of one order — an unpaid order's list page still
+// carries "待发货" in the tab bar. Isolated occurrences survive: a single
+// "待付款" next to one order row is that order's real status.
+var shopTabClusterRe = regexp.MustCompile(`(?:全部订单|待付款|待发货|待收货|待评价|退款/售后|售后|已取消)(?:[\s\d]{1,8}(?:全部订单|待付款|待发货|待收货|待评价|退款/售后|售后|已取消))+`)
+
+// shopStripFilterTabs blanks the tab-bar clusters so status detection reads
+// only order-borne text.
+func shopStripFilterTabs(text string) string {
+	return shopTabClusterRe.ReplaceAllString(text, " ")
+}
+
 func shopPaymentStatus(text string) string {
 	switch {
+	case strings.Contains(text, "支付失败") || strings.Contains(text, "付款失败"):
+		return "支付失败"
+	case strings.Contains(text, "订单已取消") || strings.Contains(text, "交易已取消") || strings.Contains(text, "交易关闭"):
+		return "订单已取消"
 	case strings.Contains(text, "支付成功") || strings.Contains(text, "付款成功"):
 		return "支付成功"
-	case strings.Contains(text, "下单成功") || strings.Contains(text, "订单提交成功"):
-		return "下单成功"
 	case strings.Contains(text, "等待发货") || strings.Contains(text, "待发货"):
 		return "待发货"
+	case strings.Contains(text, "待付款") || strings.Contains(text, "等待付款"):
+		// Payment pending outranks bare submit success: “订单提交成功” only
+		// means the order was created, and pay-after-submit pages say it next
+		// to 待付款 before anything was paid.
+		return "待付款"
+	case strings.Contains(text, "下单成功") || strings.Contains(text, "订单提交成功"):
+		return "下单成功"
 	default:
 		return ""
 	}
@@ -107,6 +129,7 @@ func shopPaymentStatus(text string) string {
 // It is best effort: each line is the nearest non-price text above a price.
 func ParseShopPage(rawURL, text string) ShopReadback {
 	rb := ShopReadback{Site: ShopSite(rawURL), Kind: shopKind(rawURL, text)}
+	text = shopStripFilterTabs(text)
 	rb.PaymentStatus = shopPaymentStatus(text)
 	seenIDs := map[string]bool{}
 	for _, m := range shopOrderURLRe.FindAllStringSubmatch(rawURL, -1) {
@@ -186,6 +209,16 @@ func ParseShopPage(rawURL, text string) ShopReadback {
 		t.Carrier = shopCarrierRe.FindString(ctx)
 		t.Status = shopStatusRe.FindString(ctx)
 		rb.Tracking = append(rb.Tracking, t)
+	}
+	if len(rb.OrderIDs) >= 2 {
+		switch rb.PaymentStatus {
+		case "待发货", "待付款", "下单成功", "订单已取消":
+			// Row-level statuses on a multi-order page belong to some order in
+			// the list, not necessarily the purchase being verified. Only
+			// page-level phrases (支付成功/支付失败) survive there; anything
+			// row-level must be read on the one order's detail page.
+			rb.PaymentStatus = ""
+		}
 	}
 	return rb
 }

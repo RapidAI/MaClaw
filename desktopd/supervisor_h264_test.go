@@ -138,6 +138,9 @@ import struct
 sps = bytes([0x67, 0x42, 0xC0, 0x1F, 0xAA])
 pps = bytes([0x68, 0xCE, 0x3C])
 avcc = bytes([1, 0x42, 0xC0, 0x1F, 0xFF, 0xE1]) + struct.pack(">H", len(sps)) + sps + bytes([1]) + struct.pack(">H", len(pps)) + pps
+sps2 = bytes([0x67, 0x42, 0xC0, 0x1F, 0xBB])
+avcc_multi = bytes([1, 0x42, 0xC0, 0x1F, 0xFF, 0xE2]) + struct.pack(">H", len(sps)) + sps + struct.pack(">H", len(sps2)) + sps2 + bytes([1]) + struct.pack(">H", len(pps)) + pps
+print(sup.avcc_config(avcc_multi) == ("avc1.42C01F", 4, [sps, sps2], [pps]))
 def tag(kind, body):
     return bytes([kind]) + len(body).to_bytes(3, "big") + bytes(7) + body + struct.pack(">I", 11 + len(body))
 def video(key, packet, payload):
@@ -157,7 +160,7 @@ print(frames[1] == (start + bytes([0x41, 9]) + start + bytes([0x41, 8]), False))
 msg = sup.h264_video_message({"seq": 1}, b"xy")
 print(msg.hex())
 `)
-	want := "avc1.42C01F 0\nTrue\nTrue\n00000009000000027b22736571223a317d7879"
+	want := "True\navc1.42C01F 0\nTrue\nTrue\n00000009000000027b22736571223a317d7879"
 	if out != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
 	}
@@ -205,6 +208,46 @@ v.offer(b"late", False)
 print([f for _, f, _ in v.queue], v.need_idr)
 `)
 	want := "[b'k'] True\n[b'k2'] False\n[] True"
+	if out != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
+	}
+}
+
+// A keyframe already queued for the connection is itself a recovery point:
+// once it enters the ordered send stream, later deltas are useful again.
+func TestSupervisorH264SentKeyframeClearsNeedIDR(t *testing.T) {
+	out := runSupervisorPython(t, `
+import socket, threading, time, struct
+a, b = socket.socketpair()
+v = sup.H264Viewer(a, 20, "", True)
+v.offer(b"k", True)
+v.offer(b"d1", False)
+v.offer(b"d2", False)
+v.offer(b"d3", False)
+print([f for _, f, _ in v.queue], v.need_idr)
+messages = []
+v.send_raw = lambda payload, opcode=0x82: messages.append(payload)
+thread = threading.Thread(target=v.sender_loop, daemon=True)
+def wait_count(n):
+    for _ in range(100):
+        if len(messages) >= n:
+            return True
+        time.sleep(0.01)
+    return False
+thread.start()
+print(wait_count(1), v.need_idr)
+v.offer(b"d4", False)
+print(wait_count(2))
+v.close()
+thread.join(2)
+def frame_bytes(msg):
+    head_len, payload_len = struct.unpack(">II", msg[:8])
+    return msg[8 + head_len:8 + head_len + payload_len]
+print([frame_bytes(x) for x in messages], thread.is_alive())
+a.close()
+b.close()
+`)
+	want := "[b'k'] True\nTrue False\nTrue\n[b'k', b'd4'] False"
 	if out != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
 	}
@@ -324,9 +367,19 @@ print(v.input_allowed(), sup.takeover_state(bot))
 func TestSupervisorH264EncoderArgs(t *testing.T) {
 	out := runSupervisorPython(t, `
 argv = sup.h264_ffmpeg_argv(21, "1440x900")
-print(argv[argv.index("-i") + 1], "mpdecimate" in argv[argv.index("-vf") + 1], argv[argv.index("-fps_mode") + 1], argv[argv.index("-profile:v") + 1], argv[-2], sup.h264_ffmpeg_argv(21, "1440x900", 15, True)[-2])
+mse = sup.h264_ffmpeg_argv(21, "1440x900", 15, True)
+interactive = sup.h264_ffmpeg_argv(21, "1440x900", 15, False, True)
+def force_of(a):
+    return a[a.index("-force_key_frames") + 1]
+force = force_of(argv)
+want_force = "expr:gte(t,n_forced*%d)" % sup.H264_GOP_SECONDS
+keepalive_max = "max=%d" % (15 * sup.H264_KEEPALIVE_SECONDS)
+still_max = keepalive_max in argv[argv.index("-vf") + 1]
+interactive_max = keepalive_max in interactive[interactive.index("-vf") + 1]
+print(argv[argv.index("-i") + 1], "mpdecimate" in argv[argv.index("-vf") + 1], argv[argv.index("-fps_mode") + 1], argv[argv.index("-profile:v") + 1], argv[-2], mse[-2])
+print(force, force == want_force, argv.count("-force_key_frames"), argv.index("-force_key_frames") > argv.index("-g"), force_of(mse) == force, force_of(interactive) == force, still_max, interactive_max)
 `)
-	if out != ":21 True vfr baseline flv mp4" {
+	if out != ":21 True vfr baseline flv mp4\nexpr:gte(t,n_forced*2) True 1 True True True True True" {
 		t.Fatalf("got %q", out)
 	}
 }
@@ -785,10 +838,10 @@ a.close(); b.close()
 func TestSupervisorH264PlayerNeverPresentsUnexplainedBlack(t *testing.T) {
 	out := runSupervisorPython(t, `
 p = sup.H264_PLAYER
-print("function watchVideo()" in p, "markRender()" in p, "视频流异常" in p, "streamStopped=false;const qs" in p)
+print("function watchVideo()" in p, "markRender()" in p, "视频流异常" in p, "streamStopped=false;const qs" in p, "decodeQueueSize>4)resetDecoder();" in p, "setTimeout(()=>f.close(),30)" in p)
 print("display_state" in p, "桌面画面未运行" in p, "function onVideo(buf){const{h,data}=parseVideo(buf);gotFrame" in p)
 `)
-	if out != "True True True True\nTrue True False" {
+	if out != "True True True True True True\nTrue True False" {
 		t.Fatalf("got %q", out)
 	}
 }

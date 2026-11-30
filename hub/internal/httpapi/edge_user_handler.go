@@ -36,8 +36,23 @@ type selfDesktopNode struct {
 	CPUs        string `json:"cpus,omitempty"`
 	// WithSrv lets clients offer this node as a bot computer without a
 	// second lookup; the registry knows it even for nodes installed from
-	// another machine.
-	WithSrv bool `json:"with_srv,omitempty"`
+	// another machine. Nil means the registry could not be read, so a
+	// client keeps its own flag. False is sent: omitempty on a bool would
+	// drop it, and the client would keep treating the machine as having
+	// MaClawSrv.
+	WithSrv *bool `json:"with_srv,omitempty"`
+	// Reach is how the owner updates this desktop. It is stored on Hub so
+	// another computer signed in to the same account can see it. Online is
+	// the live tunnel, not the client's last install job.
+	ReachMode    string `json:"reach_mode,omitempty"`
+	ReachHost    string `json:"reach_host,omitempty"`
+	ReachPort    int    `json:"reach_port,omitempty"`
+	ReachUser    string `json:"reach_user,omitempty"`
+	ReachHostKey string `json:"reach_host_key,omitempty"`
+	DeployDir    string `json:"deploy_dir,omitempty"`
+	DesktopdAddr string `json:"desktopd_addr,omitempty"`
+	DesktopdPort int    `json:"desktopd_port,omitempty"`
+	DesktopdURL  string `json:"desktopd_url,omitempty"`
 }
 
 type selfDesktopView struct {
@@ -53,17 +68,27 @@ func selfDesktopList(ctx context.Context, pool *desktoppool.Pool, reg *edgenode.
 	view := selfDesktopView{Enabled: true, Nodes: []selfDesktopNode{}}
 	for _, server := range servers {
 		entry := selfDesktopNode{
-			ServerID:    server.ID,
-			NodeID:      server.NodeID,
-			Name:        server.Name,
-			Online:      broker.Online(server.NodeID),
-			Active:      server.ID == active,
-			AccessToken: server.AccessToken,
-			Memory:      server.Memory,
-			CPUs:        server.CPUs,
+			ServerID:     server.ID,
+			NodeID:       server.NodeID,
+			Name:         server.Name,
+			Online:       broker.Online(server.NodeID),
+			Active:       server.ID == active,
+			AccessToken:  server.AccessToken,
+			Memory:       server.Memory,
+			CPUs:         server.CPUs,
+			ReachMode:    server.ReachMode,
+			ReachHost:    server.ReachHost,
+			ReachPort:    server.ReachPort,
+			ReachUser:    server.ReachUser,
+			ReachHostKey: server.ReachHostKey,
+			DeployDir:    server.DeployDir,
+			DesktopdAddr: server.DesktopdAddr,
+			DesktopdPort: server.DesktopdPort,
+			DesktopdURL:  server.DesktopdURL,
 		}
 		if node, err := reg.Lookup(ctx, server.NodeID); err == nil {
-			entry.WithSrv = node.HasSrv
+			hasSrv := node.HasSrv
+			entry.WithSrv = &hasSrv
 		}
 		view.Nodes = append(view.Nodes, entry)
 	}
@@ -219,6 +244,37 @@ func pinDesktopChoice(ctx context.Context, bots *botmgmt.Service, reg *edgenode.
 	// The new desktop cannot host bots. Drop the previous pin so new bots
 	// do not keep running on the machine the user just left.
 	_ = bots.PinOwnerNode(ctx, tenantID, userID, "")
+}
+
+// PutSelfDesktopReachHandler PUT /api/v1/bots/desktop-node/{server_id}/reach
+// saves how the owner reaches this desktop, so the same account sees it on
+// every computer. The SSH password is not accepted.
+func PutSelfDesktopReachHandler(pool *desktoppool.Pool, reg *edgenode.Registry, broker *edgenode.Broker, identity botAuthenticator) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		principal, ok := botMachine(w, r, identity)
+		if !ok {
+			return
+		}
+		if pool == nil || reg == nil || !edgeSelfDesktopEnabled() {
+			writeError(w, http.StatusNotFound, "EDGE_DISABLED", "desktop registration is disabled on this hub")
+			return
+		}
+		var reach desktoppool.DesktopReach
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&reach); err != nil {
+			writeError(w, http.StatusBadRequest, "INVALID_DESKTOP_SERVICE", "invalid desktop reach")
+			return
+		}
+		if err := pool.SetOwnedReach(r.Context(), principal.TenantID, principal.UserID, r.PathValue("server_id"), reach); err != nil {
+			writeDesktopError(w, err)
+			return
+		}
+		view, err := selfDesktopList(r.Context(), pool, reg, broker, principal.TenantID, principal.UserID)
+		if err != nil {
+			writeDesktopError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, view)
+	}
 }
 
 // DeleteSelfDesktopNodeHandler DELETE /api/v1/self-desktop-nodes/{server_id}

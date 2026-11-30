@@ -621,7 +621,44 @@ async function testCenterScheduledDraftRequiresTime() {
   w.close();
 }
 
+async function testFeatureLinksIncludeSettingsTabsAndCheckin() {
+  const w = hubWindow();
+  w.notifShowCreate();
+  const sel = w.document.getElementById('notifInputGuiNav');
+  const values = Array.from(sel.options).map(function(option) { return option.value; });
+  assertEqual(values.length, 52, 'hub feature list has the blank choice plus every page');
+  ['settings-general', 'settings-llm', 'settings-llm-providers', 'settings-assets', 'checkin'].forEach(function(id) {
+    assert(values.indexOf(id) >= 0, 'hub feature list includes ' + id);
+  });
+  const llm = values.indexOf('settings-llm');
+  const providers = values.indexOf('settings-llm-providers');
+  assert(llm >= 0 && providers === llm + 1, 'hub lists provider management directly after LLM config');
+  assert(sel.innerHTML.indexOf('notifNavGroupSettingsEssentials') >= 0, 'hub groups the settings tabs');
+  sel.value = 'settings-llm-providers';
+  w.notifGuiNavChanged();
+  assertEqual(w.document.getElementById('notifInputLinkUrl').value, 'maclaw://nav/settings-llm-providers', 'hub provider management stores its feature link');
+  sel.value = 'checkin';
+  w.notifGuiNavChanged();
+  assertEqual(w.document.getElementById('notifInputLinkUrl').value, 'maclaw://nav/checkin', 'hub check-in stores its feature link');
+  await flush();
+  w.close();
+
+  const center = centerWindow();
+  center.renderNotifCreate();
+  const centerSel = center.document.getElementById('notifGuiNavSelect');
+  const centerValues = Array.from(centerSel.options).map(function(option) { return option.value; });
+  assertEqual(centerValues.length, 52, 'center feature list has the blank choice plus every page');
+  assert(centerValues.indexOf('settings-llm-providers') === centerValues.indexOf('settings-llm') + 1, 'center lists provider management directly after LLM config');
+  assert(centerValues.indexOf('checkin') >= 0, 'center feature list includes check-in');
+  centerSel.value = 'checkin';
+  center.notifGuiNavChanged();
+  assertEqual(center.document.getElementById('notifLinkUrlInput').value, 'maclaw://nav/checkin', 'center check-in stores its feature link');
+  await flush();
+  center.close();
+}
+
 async function main() {
+  await testFeatureLinksIncludeSettingsTabsAndCheckin();
   await testHubKeepsCustomLinkAcrossLanguageChange();
   await testHubSubmitDropsHiddenBannerFields();
   await testCenterKeepsCustomLinkAcrossRebuild();

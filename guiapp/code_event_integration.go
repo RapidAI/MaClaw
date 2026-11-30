@@ -23,12 +23,26 @@ const maxCodeFileSize = 1 << 20 // 1 MB
 // It reads file content from disk and, for file.change events, attempts
 // to retrieve the original content via git show.
 func (m *RemoteSessionManager) emitCodeFileEvents(s *RemoteSession, events []ImportantEvent) {
-	if m.app == nil || m.app.codeEventEmitter == nil {
+	if m == nil || s == nil || m.app == nil || m.app.codeEventEmitter == nil {
 		return
 	}
 	emitter := m.app.codeEventEmitter
 
 	for _, evt := range events {
+		eventType := normalizeSummaryEventType(evt.Type)
+		if eventType.IsFileMutationEvent() && m.app != nil {
+			filePath := evt.RelatedFile
+			if filePath == "" {
+				filePath = extractFilePathFromSummary(evt.Summary)
+			}
+			if filePath != "" {
+				absPath := filePath
+				if !filepath.IsAbs(filePath) && s.ProjectPath != "" {
+					absPath = filepath.Join(s.ProjectPath, filePath)
+				}
+				m.app.scheduleRepoWikiMaintenanceForCodeFile(s.ProjectPath, filePath, absPath)
+			}
+		}
 		codeEvent, ok := buildRemoteCodeFileEvent(s, evt)
 		if !ok {
 			continue

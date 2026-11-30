@@ -130,7 +130,8 @@ RUN printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=Fcitx 5' 'Exec=fcit
  && rm -f /etc/xdg/autostart/xscreensaver.desktop
 COPY desktop_supervisor.py /desktop_supervisor.py
 # Public apt sources (never the build mirror) and sudo keeping the proxy env.
-RUN python3 /desktop_supervisor.py apt-mirror --default \
+RUN chmod 755 /desktop_supervisor.py \
+ && python3 /desktop_supervisor.py apt-mirror --default \
  && grep -q '^URIs: http://deb.debian.org/debian$' /etc/apt/sources.list.d/debian.sources \
  && ! grep -rq tencentyun /etc/apt/ \
  && test -f /etc/sudoers.d/maclaw-proxy-env && visudo -c >/dev/null

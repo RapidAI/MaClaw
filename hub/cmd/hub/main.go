@@ -20,11 +20,19 @@ import (
 	"github.com/RapidAI/CodeClaw/hub/internal/app"
 	"github.com/RapidAI/CodeClaw/hub/internal/auth"
 	"github.com/RapidAI/CodeClaw/hub/internal/backup"
+	"github.com/RapidAI/CodeClaw/hub/internal/buildinfo"
 	"github.com/RapidAI/CodeClaw/hub/internal/config"
 	"github.com/RapidAI/CodeClaw/hub/internal/store/sqlite"
 )
 
+var (
+	serviceVersion = "dev"
+	serviceCommit  = ""
+	serviceBuiltAt = ""
+)
+
 func main() {
+	buildinfo.Set(serviceVersion, serviceCommit, serviceBuiltAt)
 	if err := run(os.Args[1:]); err != nil {
 		log.Fatal(err)
 	}

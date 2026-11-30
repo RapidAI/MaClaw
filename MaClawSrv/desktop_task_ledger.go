@@ -224,6 +224,7 @@ func desktopLedgerPromptText(scope agentruntime.Scope) string {
 	if p, ok := desktopLedgerPendingCheck(entries, "", now); ok {
 		out += "TASK LEDGER: at " + p.At.Format("15:04") + " the person was handed the filled editor on " + p.Host + " to publish, and it is not known whether they did. Before any publish step call action=publish with check_posted=true and the same title: it reads the account's post list and writes nothing. "
 	}
+	out += desktopPaymentEpisodePrompt(scope)
 	out += desktopLedgerProgressPrompt(entries, now)
 	return out
 }

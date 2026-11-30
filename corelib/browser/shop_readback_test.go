@@ -82,6 +82,18 @@ func TestParseShopPagePaymentSuccess(t *testing.T) {
 	}
 }
 
+func TestParseShopPagePaymentFailure(t *testing.T) {
+	for text, want := range map[string]string{
+		"支付失败，请更换支付方式":      "支付失败",
+		"订单已取消":             "订单已取消",
+		"待付款\n剩余支付时间 29:59": "待付款",
+	} {
+		if rb := ParseShopPage("https://order.jd.com/center/list.action", text); rb.PaymentStatus != want {
+			t.Fatalf("%q -> %+v", text, rb)
+		}
+	}
+}
+
 func TestOrderSuccessSuppressesPersonWallFlagsInScripts(t *testing.T) {
 	for _, script := range []string{browserPageFlagsCollectJS, wrapPageScript("return true", "jd.com")} {
 		for _, marker := range []string{"order_success: orderSuccess", "mfa: !orderSuccess", "payment_confirm: !orderSuccess"} {
@@ -95,5 +107,110 @@ func TestOrderSuccessSuppressesPersonWallFlagsInScripts(t *testing.T) {
 	}
 	if !strings.Contains(wrapPageScript("return true", "jd.com"), "const signedIn = orderSuccess") {
 		t.Fatal("page-script flags do not treat order success as a terminal signed-in state")
+	}
+}
+
+func TestCashierPendingPaymentRaisesPaymentConfirm(t *testing.T) {
+	for _, script := range []string{browserPageFlagsCollectJS, wrapPageScript("return true", "jd.com")} {
+		if !strings.Contains(script, "__maclawCashierPageURL() && paymentPendingText") {
+			t.Fatal("a cashier page with pending-payment text does not raise payment_confirm")
+		}
+		if !strings.Contains(script, "host.endsWith('.jd.com')") || !strings.Contains(script, "host.endsWith('.alipay.com')") {
+			t.Fatal("the in-page cashier detector no longer covers the Chinese cashier hosts")
+		}
+	}
+}
+
+func TestPaymentFailureIsAStructuredPageFlag(t *testing.T) {
+	for _, script := range []string{browserPageFlagsCollectJS, wrapPageScript("return true", "jd.com")} {
+		for _, marker := range []string{"const paymentFailed = !orderSuccess", "payment_failed: paymentFailed"} {
+			if !strings.Contains(script, marker) {
+				t.Fatalf("script missing %q", marker)
+			}
+		}
+	}
+}
+
+// The order-center filter tab bar carries 待付款/待发货/待收货 whether or not
+// any order has that status. Those occurrences are chrome: an unpaid order's
+// list page must not become payment evidence through its own tab bar.
+func TestOrderListFilterTabsAreNotPaymentEvidence(t *testing.T) {
+	tabs := "我的订单\n全部订单 待付款 待发货 待收货 待评价\n"
+	unpaid := tabs + "宿舍用小锅 白色\n¥45.80\n待付款\n订单号: 3696476003659609"
+	if rb := ParseShopPage("https://order.jd.com/center/list.action", unpaid); rb.PaymentStatus != "待付款" {
+		t.Fatalf("unpaid list page -> %q, want 待付款", rb.PaymentStatus)
+	}
+	paid := tabs + "宿舍用小锅 白色\n¥45.80\n待发货\n订单号: 3696476003659609"
+	if rb := ParseShopPage("https://order.jd.com/center/list.action", paid); rb.PaymentStatus != "待发货" {
+		t.Fatalf("paid list page -> %q, want 待发货", rb.PaymentStatus)
+	}
+	// The same tab bar extracted one word per line is still chrome.
+	multiline := "我的订单\n全部订单\n待付款\n待发货\n待收货\n待评价\n宿舍用小锅\n¥45.80\n待发货\n订单号: 3696476003659609"
+	if rb := ParseShopPage("https://order.jd.com/center/list.action", multiline); rb.PaymentStatus != "待发货" {
+		t.Fatalf("multiline tab bar -> %q, want 待发货", rb.PaymentStatus)
+	}
+	// The flag scripts apply the same cluster strip before reading evidence.
+	for _, script := range []string{browserPageFlagsCollectJS, wrapPageScript("return true", "jd.com")} {
+		if !strings.Contains(script, "const orderText =") || !strings.Contains(script, "全部订单|待付款|待发货|待收货|待评价") {
+			t.Fatalf("script does not strip the order-center filter tab bar")
+		}
+		for _, consumer := range []string{"paymentPendingText", "orderSuccess", "paymentFailed"} {
+			if !strings.Contains(script, consumer+" = ") && !strings.Contains(script, "const "+consumer) {
+				t.Fatalf("script missing %q", consumer)
+			}
+		}
+		if !strings.Contains(script, ".test(orderText)") {
+			t.Fatalf("script still reads payment evidence from the unstripped page text")
+		}
+	}
+}
+
+// 下单成功/订单提交成功 only proves the order was created. On pay-after-submit
+// pages nothing was paid yet, so it is payment evidence only when the page
+// shows no pending-payment cue.
+func TestSubmitSuccessAloneIsNotPaymentEvidence(t *testing.T) {
+	for text, want := range map[string]string{
+		"订单提交成功\n待付款\n剩余支付时间 29:59": "待付款",
+		"下单成功\n请在 24 小时内完成支付\n等待付款": "待付款",
+		"下单成功\n订单号: 123\n收货地址: 北京":  "下单成功",
+		"订单提交成功\n等待发货\n订单号: 124":    "待发货",
+	} {
+		if rb := ParseShopPage("https://order.jd.com/center/list.action", text); rb.PaymentStatus != want {
+			t.Fatalf("%q -> payment_status %q, want %q", text, rb.PaymentStatus, want)
+		}
+	}
+	for _, script := range []string{browserPageFlagsCollectJS, wrapPageScript("return true", "jd.com")} {
+		if !strings.Contains(script, "paymentPendingText") || !strings.Contains(script, "下单成功|订单提交成功/.test(") || !strings.Contains(script, "&& !paymentPendingText") {
+			t.Fatalf("script still treats bare submit success as payment success")
+		}
+		// The page-level payment-complete phrases stay unconditional evidence;
+		// row-level statuses are gated on the page not being a multi-order list.
+		if !strings.Contains(script, "/支付成功|付款成功|payment successful|payment succeeded/i.test(orderText)") {
+			t.Fatalf("script lost the unconditional payment-complete evidence")
+		}
+		if !strings.Contains(script, "const multiOrder = new Set(orderIdClaims).size >= 2") || !strings.Contains(script, "!multiOrder && (/等待发货|待发货|order placed|order confirmed/i.test(orderText)") {
+			t.Fatalf("script does not gate row-level statuses on multi-order pages")
+		}
+	}
+}
+
+// Row-level statuses on a multi-order list belong to some order in the list,
+// not necessarily the purchase being verified. Only page-level phrases may
+// report there; the verification must open the one order's detail page.
+func TestMultiOrderListSuppressesRowLevelPaymentStatus(t *testing.T) {
+	tabs := "我的订单\n全部订单 待付款 待发货 待收货 待评价\n"
+	multi := tabs + "旧商品 收纳箱\n¥99.00\n待发货\n订单号: 1111111111111\n新商品 小锅\n¥45.80\n待付款\n订单号: 2222222222222"
+	if rb := ParseShopPage("https://order.jd.com/center/list.action", multi); rb.PaymentStatus != "" {
+		t.Fatalf("multi-order list -> %q, want empty (unproven)", rb.PaymentStatus)
+	}
+	// A single-order list keeps the row-level status of that one order.
+	single := tabs + "新商品 小锅\n¥45.80\n待付款\n订单号: 2222222222222"
+	if rb := ParseShopPage("https://order.jd.com/center/list.action", single); rb.PaymentStatus != "待付款" {
+		t.Fatalf("single-order list -> %q, want 待付款", rb.PaymentStatus)
+	}
+	// Page-level success is evidence even with several orders in the text.
+	successPage := "支付成功\n订单号: 2222222222222\n实付: ¥45.80\n推荐订单 订单号: 1111111111111"
+	if rb := ParseShopPage("https://trade.jd.com/shopping/orderSuccess?orderId=2222222222222", successPage); rb.PaymentStatus != "支付成功" {
+		t.Fatalf("success page -> %q, want 支付成功", rb.PaymentStatus)
 	}
 }

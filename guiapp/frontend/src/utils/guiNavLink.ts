@@ -23,6 +23,38 @@ export const GUI_NAV_IDS = [
     "github",
     "hardware",
     "settings",
+    "settings-general",
+    "settings-proxy",
+    "settings-ui",
+    "settings-pet",
+    "settings-programming",
+    "settings-latex",
+    "settings-ppt-styles",
+    "settings-pdf-styles",
+    "settings-search",
+    "settings-llm",
+    "settings-llm-providers",
+    "settings-llm-cache",
+    "settings-embedding",
+    "settings-memory",
+    "settings-bot-catalog",
+    "settings-agent-group",
+    "settings-shared-pages",
+    "settings-knowledge",
+    "settings-mis",
+    "settings-migration",
+    "settings-employees",
+    "settings-im",
+    "settings-email",
+    "settings-github",
+    "settings-cloud-agent",
+    "settings-hardware",
+    "settings-redeem",
+    "settings-token-bank",
+    "settings-security",
+    "settings-system",
+    "settings-assets",
+    "checkin",
     "bots",
     "about",
 ] as const;
@@ -37,7 +69,14 @@ export type GuiNavAction =
     | { kind: "assistant"; focus: "tasks" | "employees" }
     | { kind: "tasks" }
     | { kind: "tool"; tool: string }
-    | { kind: "settings"; tab: SettingsTabId; solo: boolean };
+    | { kind: "settings"; tab: SettingsTabId; solo: boolean; providers?: boolean }
+    | { kind: "checkin" };
+
+/** Settings-tab links keep the category rail. providers opens the LLM provider dialog. */
+function settingsPage(tab: SettingsTabId, providers = false): GuiNavAction {
+    if (providers) return { kind: "settings", tab, solo: false, providers: true };
+    return { kind: "settings", tab, solo: false };
+}
 
 const guiNavActions: Record<GuiNavId, GuiNavAction> = {
     workbench: { kind: "assistant", focus: "tasks" },
@@ -52,6 +91,38 @@ const guiNavActions: Record<GuiNavId, GuiNavAction> = {
     files: { kind: "tool", tool: "files" },
     "latex-templates": { kind: "tool", tool: "latex-templates" },
     settings: { kind: "tool", tool: "settings" },
+    "settings-general": settingsPage("general"),
+    "settings-proxy": settingsPage("proxy"),
+    "settings-ui": settingsPage("ui"),
+    "settings-pet": settingsPage("pet"),
+    "settings-programming": settingsPage("programmingTools"),
+    "settings-latex": settingsPage("latex"),
+    "settings-ppt-styles": settingsPage("pptStyles"),
+    "settings-pdf-styles": settingsPage("pdfStyles"),
+    "settings-search": settingsPage("searchEngine"),
+    "settings-llm": settingsPage("llm"),
+    "settings-llm-providers": settingsPage("llm", true),
+    "settings-llm-cache": settingsPage("llmCache"),
+    "settings-embedding": settingsPage("embedding"),
+    "settings-memory": settingsPage("memory"),
+    "settings-bot-catalog": settingsPage("botCatalog"),
+    "settings-agent-group": settingsPage("agentGroup"),
+    "settings-shared-pages": settingsPage("sharedPages"),
+    "settings-knowledge": settingsPage("knowledge"),
+    "settings-mis": settingsPage("misData"),
+    "settings-migration": settingsPage("migration"),
+    "settings-employees": settingsPage("virtualEmployee"),
+    "settings-im": settingsPage("im"),
+    "settings-email": settingsPage("email"),
+    "settings-github": settingsPage("github"),
+    "settings-cloud-agent": settingsPage("cloudAgent"),
+    "settings-hardware": settingsPage("hardware"),
+    "settings-redeem": settingsPage("redeem"),
+    "settings-token-bank": settingsPage("tokenBank"),
+    "settings-security": settingsPage("security"),
+    "settings-system": settingsPage("system"),
+    "settings-assets": settingsPage("assetManagement"),
+    checkin: { kind: "checkin" },
     bots: { kind: "tool", tool: "bots" },
     about: { kind: "tool", tool: "about" },
     knowledge: { kind: "settings", tab: "knowledge", solo: false },

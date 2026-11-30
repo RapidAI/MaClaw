@@ -108,10 +108,57 @@ func TestScanLocalRepoWikiSnapshotTruncatesUTF8Safely(t *testing.T) {
 	}
 }
 
+func TestRepoWikiDisabledProjectDoesNotEnterGenerationGate(t *testing.T) {
+	root := t.TempDir()
+	gate := make(chan struct{}, 1)
+	app := &App{repoWikiGate: gate}
+	if err := app.runRepoWikiGeneration(context.Background(), root, false); err != nil {
+		t.Fatal(err)
+	}
+	if len(gate) != 0 {
+		t.Fatal("disabled project occupied the global generation gate")
+	}
+}
+
+func TestRepoWikiRechecksForegroundIdleAfterGenerationGate(t *testing.T) {
+	previous := repoWikiWaitForForegroundIdle
+	t.Cleanup(func() { repoWikiWaitForForegroundIdle = previous })
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, repoWikiDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gate := make(chan struct{}, 1)
+	gate <- struct{}{}
+	app := &App{repoWikiGate: gate}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	firstWait := make(chan struct{})
+	calls := 0
+	repoWikiWaitForForegroundIdle = func(_ *App, _ context.Context, _, _ string) bool {
+		calls++
+		if calls == 1 {
+			close(firstWait)
+			return true
+		}
+		cancel()
+		return false
+	}
+	done := make(chan error, 1)
+	go func() { done <- app.runRepoWikiGeneration(ctx, root, false) }()
+	<-firstWait
+	<-gate
+	if err := <-done; err != context.Canceled {
+		t.Fatalf("run error = %v, want context.Canceled", err)
+	}
+	if calls != 2 {
+		t.Fatalf("foreground idle checks = %d, want 2", calls)
+	}
+}
+
 func TestRepoWikiLocalWriteDoesNotRecreateDeletedDirectory(t *testing.T) {
 	root := t.TempDir()
 	target := filepath.Join(root, repoWikiDir, "index.md")
-	if err := writeRepoWikiLocalFile(target, []byte("# Wiki\n")); err == nil {
+	if err := writeRepoWikiLocalFile(root, repoWikiDir+"/index.md", []byte("# Wiki\n")); err == nil {
 		t.Fatal("write unexpectedly recreated .repowiki")
 	}
 	if _, err := os.Stat(filepath.Join(root, repoWikiDir)); !os.IsNotExist(err) {
@@ -120,12 +167,25 @@ func TestRepoWikiLocalWriteDoesNotRecreateDeletedDirectory(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(root, repoWikiDir), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeRepoWikiLocalFile(target, []byte("# Wiki\n")); err != nil {
+	if err := writeRepoWikiLocalFile(root, repoWikiDir+"/index.md", []byte("# Wiki\n")); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(target)
 	if err != nil || string(data) != "# Wiki\n" {
 		t.Fatalf("read=%q err=%v", data, err)
+	}
+}
+
+func TestRepoWikiLocalWriteRejectsRedirectedDirectory(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	makeRepoWikiDirLink(t, outside, filepath.Join(root, repoWikiDir))
+	if err := writeRepoWikiLocalFile(root, repoWikiDir+"/index.md", []byte("overwritten")); err == nil {
+		t.Fatal("write followed a redirected .repowiki directory")
+	}
+	entries, err := os.ReadDir(outside)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("outside directory changed: entries=%v err=%v", entries, err)
 	}
 }
 
@@ -239,6 +299,20 @@ func TestRepoWikiRemoteScriptsRejectSymlinkedDirectory(t *testing.T) {
 	if _, err := run(repoWikiRemoteWriteScript, "index.md", repoWikiRemotePayload([]byte("# Wiki\n"))); err != nil {
 		t.Fatal(err)
 	}
+	output, err := run(repoWikiRemoteReadScript, "index.md", "1024")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var page struct {
+		Data string `json:"data_base64"`
+	}
+	if err := json.Unmarshal(output, &page); err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := base64.StdEncoding.DecodeString(page.Data)
+	if err != nil || string(decoded) != "# Wiki\n" {
+		t.Fatalf("remote read=%q err=%v", decoded, err)
+	}
 	if err := os.RemoveAll(wikiDir); err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +324,7 @@ func TestRepoWikiRemoteScriptsRejectSymlinkedDirectory(t *testing.T) {
 	}
 	makeRepoWikiDirLink(t, outside, wikiDir)
 
-	output, err := run(repoWikiRemoteExistsScript)
+	output, err = run(repoWikiRemoteExistsScript)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -279,6 +353,78 @@ func TestRepoWikiRemoteScriptsRejectSymlinkedDirectory(t *testing.T) {
 			}
 		})
 	}
+	data, err := os.ReadFile(secretPath)
+	if err != nil || string(data) != "secret" {
+		t.Fatalf("outside file changed: data=%q err=%v", data, err)
+	}
+}
+
+func TestRepoWikiLocalPageListingIsBounded(t *testing.T) {
+	root := t.TempDir()
+	wikiDir := filepath.Join(root, repoWikiDir)
+	if err := os.Mkdir(wikiDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < repoWikiMaxEntriesPerDir+5; i++ {
+		if err := os.WriteFile(filepath.Join(wikiDir, fmt.Sprintf("page-%04d.md", i)), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ws := &repoWikiWorkspace{kind: "local", root: root}
+	pages, err := ws.listPages()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pages) != repoWikiMaxEntriesPerDir {
+		t.Fatalf("pages=%d, want bounded listing of %d", len(pages), repoWikiMaxEntriesPerDir)
+	}
+}
+
+func TestRepoWikiLocalReadRejectsRedirectedDirectory(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "index.md"), []byte("secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	makeRepoWikiDirLink(t, outside, filepath.Join(root, repoWikiDir))
+	if data, err := readRepoWikiLocalFile(root, repoWikiDir+"/index.md", 1024); err == nil {
+		t.Fatalf("read followed a redirected .repowiki directory: %q", data)
+	}
+}
+
+func TestRepoWikiRemotePageIORejectsSymlinkedPage(t *testing.T) {
+	python, err := exec.LookPath("python")
+	if err != nil {
+		python, err = exec.LookPath("python3")
+	}
+	if err != nil {
+		t.Skip("python unavailable")
+	}
+	root := t.TempDir()
+	outside := t.TempDir()
+	secretPath := filepath.Join(outside, "secret.md")
+	if err := os.WriteFile(secretPath, []byte("secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, repoWikiDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, repoWikiDir, "linked.md")
+	if err := os.Symlink(secretPath, link); err != nil {
+		t.Skipf("file symlinks unavailable: %v", err)
+	}
+	run := func(script string, args ...string) error {
+		commandArgs := append([]string{"-c", script, root}, args...)
+		output, runErr := exec.Command(python, commandArgs...).CombinedOutput()
+		if runErr != nil {
+			return fmt.Errorf("%w: %s", runErr, strings.TrimSpace(string(output)))
+		}
+		return nil
+	}
+	if err := run(repoWikiRemoteReadScript, "linked.md", "1024"); err == nil {
+		t.Fatal("remote read followed a symlinked page")
+	}
+	_ = run(repoWikiRemoteWriteScript, "linked.md", repoWikiRemotePayload([]byte("overwritten")))
 	data, err := os.ReadFile(secretPath)
 	if err != nil || string(data) != "secret" {
 		t.Fatalf("outside file changed: data=%q err=%v", data, err)
@@ -400,6 +546,197 @@ func TestRepoWikiRevisionIncreasesOnEachCommit(t *testing.T) {
 	}
 }
 
+func TestRepoWikiMaintenanceCoalescesBurstsAndMergesDuringGeneration(t *testing.T) {
+	previous := repoWikiMaintenanceAfterWait
+	t.Cleanup(func() { repoWikiMaintenanceAfterWait = previous })
+	callbacks := make(chan func(), 2)
+	repoWikiMaintenanceAfterWait = func(_ time.Duration, callback func()) {
+		callbacks <- callback
+	}
+	project := t.TempDir()
+	app := &App{repoWikiRuns: map[string]*repoWikiRun{normalizeProjectSessionPath(project): {done: make(chan struct{})}}}
+	app.ScheduleRepoWikiMaintenance(project)
+	app.ScheduleRepoWikiMaintenance(project)
+	app.ScheduleRepoWikiMaintenance(project)
+	callback := <-callbacks
+	select {
+	case <-callbacks:
+		t.Fatal("burst created more than one maintenance waiter")
+	case <-time.After(20 * time.Millisecond):
+	}
+	callback()
+	if _, ok := app.repoWikiPending[normalizeProjectSessionPath(project)]; !ok {
+		t.Fatal("debounced change did not merge into the active run")
+	}
+	app.startRepoWikiRun(project, true)
+	if !app.repoWikiPending[normalizeProjectSessionPath(project)].force {
+		t.Fatal("forced refresh was not preserved behind the active run")
+	}
+}
+
+func TestRepoWikiDisableInvalidatesQueuedMaintenance(t *testing.T) {
+	previous := repoWikiMaintenanceAfterWait
+	t.Cleanup(func() { repoWikiMaintenanceAfterWait = previous })
+	callbacks := make(chan func(), 2)
+	repoWikiMaintenanceAfterWait = func(_ time.Duration, callback func()) {
+		callbacks <- callback
+	}
+	project := t.TempDir()
+	app := &App{}
+	app.ScheduleRepoWikiMaintenance(project)
+	app.ScheduleRepoWikiMaintenance(project)
+	callback := <-callbacks
+	app.cancelRepoWikiRun(project)
+	callback()
+	if app.repoWikiRunActive(project) {
+		t.Fatal("queued maintenance restarted after disable")
+	}
+}
+
+func TestRepoWikiCancelledWaiterCannotConsumeItsReplacement(t *testing.T) {
+	previous := repoWikiMaintenanceAfterWait
+	t.Cleanup(func() { repoWikiMaintenanceAfterWait = previous })
+	callbacks := make(chan func(), 2)
+	repoWikiMaintenanceAfterWait = func(_ time.Duration, callback func()) {
+		callbacks <- callback
+	}
+	project := t.TempDir()
+	key := normalizeProjectSessionPath(project)
+	app := &App{}
+	app.ScheduleRepoWikiMaintenance(project)
+	cancelled := <-callbacks
+	app.cancelRepoWikiRun(project)
+	app.ScheduleRepoWikiMaintenance(project)
+	<-callbacks
+	cancelled()
+	app.repoWikiMu.Lock()
+	waiting := app.repoWikiMaintenanceSleeping[key]
+	app.repoWikiMu.Unlock()
+	if waiting == nil {
+		t.Fatal("cancelled waiter consumed its replacement")
+	}
+}
+
+func TestCodeFileEventsScheduleOnlySourceChanges(t *testing.T) {
+	previous := repoWikiMaintenanceAfterWait
+	t.Cleanup(func() { repoWikiMaintenanceAfterWait = previous })
+	callbacks := make(chan func(), 2)
+	repoWikiMaintenanceAfterWait = func(_ time.Duration, callback func()) {
+		callbacks <- callback
+	}
+	app := &App{ctx: context.Background()}
+	emitter := NewCodeEventEmitter(app)
+	project := t.TempDir()
+	wikiFile := filepath.Join(project, repoWikiDir, "index.md")
+	for _, event := range []CodeFileEvent{
+		{ProjectPath: "/repo", FilePath: "src/main.go", OpType: "modify"},
+		{ProjectPath: "/repo", FilePath: "src/new.go", OpType: "create"},
+		{ProjectPath: "/repo", FilePath: "src/old.go", OpType: "delete"},
+		{ProjectPath: "/repo", FilePath: "src/main.go", OpType: "read"},
+		{ProjectPath: "/repo", FilePath: ".repowiki/index.md", OpType: "modify"},
+		{ProjectPath: project, FilePath: wikiFile, AbsPath: wikiFile, OpType: "modify"},
+		{ProjectPath: "", FilePath: "src/main.go", OpType: "modify"},
+	} {
+		emitter.EmitCodeFileEvent(event)
+	}
+	<-callbacks
+	select {
+	case <-callbacks:
+		t.Fatal("source changes created more than one maintenance waiter")
+	case <-time.After(20 * time.Millisecond):
+	}
+}
+
+func TestRepoWikiDirectoryReadIsBounded(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"a.go", "b.go", "c.go"} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	handle, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer handle.Close()
+	entries, truncated, err := readRepoWikiDirEntries(handle, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 || !truncated {
+		t.Fatalf("entries=%d truncated=%v, want bounded truncated read", len(entries), truncated)
+	}
+}
+
+func TestRepoWikiSnapshotBodyReadRejectsReplacedDirectory(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "src"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "src", "main.go"), []byte("safe"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := scanLocalRepoWikiMetadata(context.Background(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "main.go"), []byte("secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(root, "src"), filepath.Join(root, "src-old")); err != nil {
+		t.Fatal(err)
+	}
+	makeRepoWikiDirLink(t, outside, filepath.Join(root, "src"))
+	if err := readLocalRepoWikiBodies(context.Background(), root, &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.Files) != 1 || snapshot.Files[0].Content != "" {
+		t.Fatalf("replaced directory content leaked: %+v", snapshot.Files)
+	}
+}
+
+func TestRepoWikiDeleteEventSchedulesMaintenance(t *testing.T) {
+	previous := repoWikiMaintenanceAfterWait
+	t.Cleanup(func() { repoWikiMaintenanceAfterWait = previous })
+	callbacks := make(chan func(), 1)
+	repoWikiMaintenanceAfterWait = func(_ time.Duration, callback func()) {
+		callbacks <- callback
+	}
+	app := &App{ctx: context.Background()}
+	NewCodeEventEmitter(app).EmitCodeFileEvent(CodeFileEvent{
+		ProjectPath: "/repo",
+		FilePath:    "src/removed.go",
+		OpType:      "delete",
+	})
+	select {
+	case <-callbacks:
+	case <-time.After(time.Second):
+		t.Fatal("delete event did not schedule maintenance")
+	}
+}
+
+func TestRepoWikiMissingRemoteDeleteSchedulesMaintenance(t *testing.T) {
+	previous := repoWikiMaintenanceAfterWait
+	t.Cleanup(func() { repoWikiMaintenanceAfterWait = previous })
+	callbacks := make(chan func(), 1)
+	repoWikiMaintenanceAfterWait = func(_ time.Duration, callback func()) {
+		callbacks <- callback
+	}
+	app := &App{ctx: context.Background()}
+	app.codeEventEmitter = NewCodeEventEmitter(app)
+	manager := &RemoteSessionManager{app: app}
+	manager.emitCodeFileEvents(&RemoteSession{ProjectPath: "/repo"}, []ImportantEvent{{
+		Type:        "file.delete",
+		RelatedFile: "src/removed.go",
+	}})
+	select {
+	case <-callbacks:
+	case <-time.After(time.Second):
+		t.Fatal("missing deleted file did not schedule maintenance")
+	}
+}
+
 func TestRepoWikiEnableRollsBackADirectoryItCreated(t *testing.T) {
 	root := t.TempDir()
 	app := &App{}
@@ -509,6 +846,45 @@ func TestRepoWikiMissingPageDoesNotCountAsCurrent(t *testing.T) {
 	}
 	if repoWikiSnapshotIsCurrent(ws, state, nil, "tree", "", true, "", false, now) {
 		t.Fatal("forced refresh counted as current")
+	}
+}
+
+func TestRepoWikiLocalSymlinkedPageIsNotReadableOrReady(t *testing.T) {
+	root := t.TempDir()
+	wiki := filepath.Join(root, repoWikiDir)
+	if err := os.Mkdir(wiki, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range repoWikiRequiredPages {
+		if err := os.WriteFile(filepath.Join(wiki, name), []byte("# "+name+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	outside := filepath.Join(t.TempDir(), "secret.md")
+	if err := os.WriteFile(outside, []byte("# private\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	index := filepath.Join(wiki, "index.md")
+	if err := os.Remove(index); err != nil {
+		t.Fatal(err)
+	}
+	makeRepoWikiDirLink(t, outside, index)
+	ws := &repoWikiWorkspace{kind: "local", root: root}
+	if _, err := ws.readFile(repoWikiDir+"/index.md", repoWikiMaxPageBytes); err == nil {
+		t.Fatal("symlinked page was readable")
+	}
+	pages, err := ws.listPages()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, page := range pages {
+		if page.Path == repoWikiDir+"/index.md" {
+			t.Fatal("symlinked page was listed as a Wiki page")
+		}
+	}
+	state := repoWikiDiskState{TreeFingerprint: "tree", Fingerprint: "full"}
+	if repoWikiSnapshotIsCurrent(ws, state, nil, "tree", "", false, "", false, time.Now()) {
+		t.Fatal("symlinked required page counted as current")
 	}
 }
 
@@ -684,7 +1060,7 @@ func writeRepoWikiScanFixture(t *testing.T, root string) {
 	if err := os.MkdirAll(pad, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < repoWikiMaxFiles; i++ {
+	for i := 0; i < repoWikiMaxEntriesPerDir+5; i++ {
 		if err := os.WriteFile(filepath.Join(pad, fmt.Sprintf("f%04d.txt", i)), []byte("x"), 0o644); err != nil {
 			t.Fatal(err)
 		}

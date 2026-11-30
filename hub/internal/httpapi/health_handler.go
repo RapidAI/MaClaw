@@ -3,6 +3,8 @@ package httpapi
 import (
 	"net/http"
 	"sync/atomic"
+
+	"github.com/RapidAI/CodeClaw/hub/internal/buildinfo"
 )
 
 // hubReady is set to true once all critical subsystems are initialized:
@@ -25,6 +27,24 @@ func MarkHubReady() {
 // IsHubReady returns whether the Hub instance is fully initialized.
 func IsHubReady() bool {
 	return hubReady.Load()
+}
+
+// VersionHandler exposes the Hub binary version without authentication, in
+// the same spirit as /healthz: clients need it before they can decide how to
+// negotiate capabilities. It contains no host, tenant, or secret material.
+func VersionHandler() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		info := buildinfo.Current()
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":               true,
+			"component":        info.Component,
+			"version":          info.Version,
+			"protocol_version": info.ProtocolVersion,
+			"commit":           info.Commit,
+			"built_at":         info.BuiltAt,
+			"version_info":     info,
+		})
+	}
 }
 
 func HealthHandler(serviceName string) http.HandlerFunc {

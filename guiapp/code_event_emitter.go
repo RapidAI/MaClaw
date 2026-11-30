@@ -14,7 +14,7 @@ type CodeFileEvent struct {
 	AbsPath          string `json:"abs_path,omitempty"` // absolute path for tooltip/context menu
 	Content          string `json:"content"`
 	Original         string `json:"original"`                    // empty for new files or empty original content
-	OpType           string `json:"op_type"`                     // "create", "modify", or "read"
+	OpType           string `json:"op_type"`                     // "create", "modify", "delete", or "read"
 	Language         string `json:"language"`                    // detected from extension
 	ForceOpen        bool   `json:"force_open,omitempty"`        // true when backend should override a manually closed preview
 	AutoOpenPreview  bool   `json:"auto_open_preview,omitempty"` // workflow-authorized auto-open; still respects a user's close action
@@ -45,8 +45,23 @@ func (e *CodeEventEmitter) EmitCodeFileEvent(evt CodeFileEvent) {
 	if e.app.codePreviewEventObserver != nil {
 		e.app.codePreviewEventObserver(evt)
 	}
+	if evt.OpType == "create" || evt.OpType == "modify" || evt.OpType == "delete" {
+		e.app.scheduleRepoWikiMaintenanceForCodeFile(evt.ProjectPath, evt.FilePath, evt.AbsPath)
+	}
 	log.Printf("[code-event] emit file_update session=%q op=%s force_open=%v project=%q file=%q content_len=%d original_len=%d", evt.SessionID, evt.OpType, evt.ForceOpen, evt.ProjectPath, evt.FilePath, len(evt.Content), len(evt.Original))
 	e.emitCodeFileEventQuiet(evt)
+}
+
+func (a *App) scheduleRepoWikiMaintenanceForCodeFile(projectPath, filePath, absPath string) {
+	if a == nil || a.ctx == nil || strings.TrimSpace(projectPath) == "" || repoWikiGeneratedFilePath(filePath) {
+		return
+	}
+	if absPath != "" {
+		if relative, err := filepath.Rel(projectPath, absPath); err == nil && repoWikiGeneratedFilePath(relative) {
+			return
+		}
+	}
+	a.ScheduleRepoWikiMaintenance(projectPath)
 }
 
 // emitCodeFileEventQuiet sends the event without a per-file log line (batch emit).

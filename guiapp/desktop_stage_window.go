@@ -62,6 +62,10 @@ func (a *App) DesktopStageWindowPreferred() bool {
 	return perfSessionIsRemote()
 }
 
+func (a *App) DesktopH264PreferMSE() bool {
+	return perfSessionIsRemote()
+}
+
 // DesktopStageWindowOpen reports whether the pop-out window still exists.
 func (a *App) DesktopStageWindowOpen() bool {
 	desktopStageMu.Lock()

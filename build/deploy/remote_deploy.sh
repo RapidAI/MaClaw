@@ -43,7 +43,11 @@ if [ -f "$RS_BUILD_SCRIPT" ]; then
 fi
 
 echo "[remote] Building hub..."
-GOPROXY="$GOPROXY" CGO_ENABLED="$CGO_ENABLED" go build -tags "$EXTRA_TAGS" -o "$BUILD_ROOT/maclaw-hub" ./hub/cmd/hub
+VERSION="$(cat build_number 2>/dev/null || echo dev)"
+COMMIT="$(git rev-parse --short HEAD 2>/dev/null || true)"
+BUILT_AT="$(date -Iseconds 2>/dev/null || true)"
+HUB_LDFLAGS="-s -w -X main.serviceVersion=$VERSION -X main.serviceCommit=$COMMIT -X main.serviceBuiltAt=$BUILT_AT"
+GOPROXY="$GOPROXY" CGO_ENABLED="$CGO_ENABLED" go build -tags "$EXTRA_TAGS" -ldflags "$HUB_LDFLAGS" -o "$BUILD_ROOT/maclaw-hub" ./hub/cmd/hub
 echo "[remote] Building hubcenter..."
 GOPROXY="$GOPROXY" CGO_ENABLED="$CGO_ENABLED" go build -tags "$EXTRA_TAGS" -o "$BUILD_ROOT/maclaw-hubcenter" ./hubcenter/cmd/hubcenter
 

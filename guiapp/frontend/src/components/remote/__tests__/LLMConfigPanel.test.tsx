@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { StrictMode } from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, cleanup, act } from '@testing-library/react';
 
@@ -119,10 +120,12 @@ vi.mock('../../CustomDialog', () => ({
 }));
 
 import { LLMConfigPanel } from '../LLMConfigPanel';
+import { resetProviderDialogDeepLinkForTests } from '../useProviderDialogDeepLink';
 import { canQueryOpenAIOrganizationCosts, formatProviderTestError, formatProviderTestErrorOrFallback, hubOfficialStatus, isProviderTestCancelMessage } from '../LLMConfigPanelShared';
 
 describe('LLMConfigPanel test-and-save flow', () => {
     beforeEach(() => {
+        resetProviderDialogDeepLinkForTests();
         vi.clearAllMocks();
         showConfirmMock.mockResolvedValue(false);
         GetMaclawLLMProvidersMock.mockResolvedValue({
@@ -866,6 +869,34 @@ describe('LLMConfigPanel test-and-save flow', () => {
         rerender(<LLMConfigPanel lang="zh-Hans" onStatusChange={vi.fn()} autoOpenProviderDialogSeq={1} />);
         await new Promise((r) => setTimeout(r, 0));
         expect(screen.queryByPlaceholderText('sk-...')).toBeNull();
+    });
+
+    it('opens provider management once per deep-link seq across StrictMode and a later visit', async () => {
+        const { unmount } = render(
+            <StrictMode>
+                <LLMConfigPanel lang="zh-Hans" onStatusChange={vi.fn()} autoOpenProviderDialogSeq={1} />
+            </StrictMode>,
+        );
+        expect(await screen.findByPlaceholderText('sk-...')).toBeTruthy();
+
+        fireEvent.click(screen.getByRole('button', { name: '取消' }));
+        unmount();
+
+        const remounted = render(
+            <StrictMode>
+                <LLMConfigPanel lang="zh-Hans" onStatusChange={vi.fn()} autoOpenProviderDialogSeq={1} />
+            </StrictMode>,
+        );
+        await screen.findByRole('button', { name: '服务商管理' });
+        await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+        expect(screen.queryByPlaceholderText('sk-...')).toBeNull();
+
+        remounted.rerender(
+            <StrictMode>
+                <LLMConfigPanel lang="zh-Hans" onStatusChange={vi.fn()} autoOpenProviderDialogSeq={2} />
+            </StrictMode>,
+        );
+        expect(await screen.findByPlaceholderText('sk-...')).toBeTruthy();
     });
 
     it('quick-fills Volcengine Agent Plan endpoint with the tested model defaults', async () => {

@@ -40,7 +40,17 @@ func Handler(svc *Service, token, stateDir string, proxyKeys *ProxyKeySource, eg
 			writeErr(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "proxy": SnapshotProxyMetrics()})
+		info := BuildInfo()
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":               true,
+			"proxy":            SnapshotProxyMetrics(),
+			"component":        info.Component,
+			"version":          info.Version,
+			"protocol_version": info.ProtocolVersion,
+			"commit":           info.Commit,
+			"built_at":         info.BuiltAt,
+			"version_info":     info,
+		})
 	})
 	if svc != nil && svc.HubLink != nil {
 		svc.HubLink.Keys = admin

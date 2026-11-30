@@ -89,7 +89,7 @@ func TestBrowseRepoWikiSnapshotKeepsHighValueFiles(t *testing.T) {
 	if err := os.MkdirAll(pad, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < repoWikiSnapshotMaxFiles; i++ {
+	for i := 0; i < repoWikiSnapshotMaxEntriesPerDir+5; i++ {
 		if err := os.WriteFile(filepath.Join(pad, fmt.Sprintf("f%04d.txt", i)), []byte("x"), 0o644); err != nil {
 			t.Fatal(err)
 		}

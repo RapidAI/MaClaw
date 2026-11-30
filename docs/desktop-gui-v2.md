@@ -110,7 +110,7 @@ Hub / MaClawSrv ──HTTP Bearer DESKTOPD_TOKEN──> desktopd (127.0.0.1:1808
                         └─ gate 6080/tcp   → noVNC/websockify(要求 Bearer gate token)
 ```
 
-- **端口**:容器发布 `19020/tcp`(CDP gate)和 `6080/tcp`(noVNC gate)时只绑定宿主机回环或内网地址(`DESKTOPD_PUBLISH_BIND`,默认 `127.0.0.1`)。desktopd 用 `docker port` 记下映射端口,但返回的 `cdp_url` / `novnc_url` 不再带这个端口,而是 `https://<DESKTOPD_ADVERTISE_HOST>/v1/desktops/tunnel/<userkey>/cdp` 和 `.../vnc/vnc.html`(可用 `DESKTOPD_PUBLIC_URL` 换基址)。Chromium 调试端口、x11vnc、websockify 都只在容器内。容器里的 gate 仍绑定 `0.0.0.0`,Docker 才能把已发布的端口转进去。
+- **端口**:容器发布 `19020/tcp`(CDP gate)和 `6080/tcp`(noVNC gate)时只绑定宿主机回环或内网地址(`DESKTOPD_PUBLISH_BIND`,默认 `127.0.0.1`)。desktopd 用 `docker port` 记下映射端口,但返回的 `cdp_url` / `novnc_url` 不再带这个端口,而是 `https://<DESKTOPD_ADVERTISE_HOST>/v1/desktops/tunnel/<userkey>/cdp` 和 `.../vnc/vnc.html`(可用 `DESKTOPD_PUBLIC_URL` 换基址)。Chromium 调试端口、x11vnc、websockify 都只在容器内。容器里的 gate 仍绑定 `0.0.0.0`,Docker 才能把已发布的端口转进去。这两个 gate 是容器级共享入口,不属于 owner 屏幕生命周期;停止 owner 或任一 bot 屏幕时保留进程和 pid/code 记录,避免活跃 bot 观看者被无关屏幕的停止操作断开。
 - **CDP / noVNC 鉴权**:每个容器一个随机 gate token,以 URL userinfo 形式放在 `https://desktop:<token>@<公开主机>/v1/desktops/tunnel/...` 里分发;客户端要转成 `Authorization: Bearer <token>`(MaClawSrv 的 CDP 客户端、Hub 的 noVNC 代理会自动做)。隧道本身不校验 desktopd 的 API token,容器里的 gate 才拒绝错误的 Bearer。token 不写入 `meta.json`,也不打进日志。Chromium 的 `/json` 拒绝 Host 为域名的请求;走隧道时由 desktopd 在最后一跳把 Host 改成回环地址。手动调试容器内端口时仍用 IP 或 localhost(`desktopd/scripts/cdp.py` 默认 `--host 127.0.0.1`)。
 - **D-Bus 会话共享**:supervisor 为每个 display 启一个 `dbus-daemon --session`,地址固定为
   `unix:path=/tmp/.maclaw-dbus-<display>`,XFCE、fcitx5、Chromium 都用它。否则每个程序各自
@@ -300,12 +300,12 @@ DESKTOPD_ADVERTISE_HOST=dockerd.example.com DESKTOPD_IMAGE_FROM=pull \
 
 主机是 `maclawsrv.mypapers.top`（与 `hub.mypapers.top`、`dockerd.mypapers.top` 同一台）。常规二进制替换不改 nginx、单元文件和已有 `.env`。Hub 机器人要连上这台人的云桌面，还要有下面的连接配置。desktopd 收到停止信号时只关掉自己的 HTTP 服务，已有容器继续跑。重启这三个进程会丢掉当时还在进行的对话。
 
-本机交叉编译（`CGO_ENABLED=0 GOOS=linux GOARCH=amd64`，用当前工作区，不只编译 HEAD）：
+本机交叉编译（`CGO_ENABLED=0 GOOS=linux GOARCH=amd64`，用当前工作区，不只编译 HEAD）。三个二进制都注入同一套版本变量：`serviceVersion` 取仓库 `build_number` 的当前值（GUI 的四段版本第 4 段也是它，版本比较协议靠这个对齐），`serviceCommit` 取短哈希（工作区有改动补 `-dirty`），`serviceBuiltAt` 取当前 RFC3339 时间。hub 在 `/version` 和 machine.hello/heartbeat ack 里上报，desktopd 在 `/v1/health` 和 enroll 里上报，maclawsrv 在 `/version`/`/health` 上报：
 
 ```bash
-go build -ldflags "-s -w -X main.serviceVersion=20261010.samedesktop -X main.serviceCommit=<git>-dirty -X main.serviceBuiltAt=<RFC3339>" -o maclawsrv ./MaClawSrv
-go build -ldflags "-s -w" -o maclaw-hub ./hub/cmd/hub
-go build -ldflags "-s -w" -o desktopd ./desktopd/cmd/desktopd
+go build -ldflags "-s -w -X main.serviceVersion=<build_number> -X main.serviceCommit=<git>-dirty -X main.serviceBuiltAt=<RFC3339>" -o maclawsrv ./MaClawSrv
+go build -ldflags "-s -w -X main.serviceVersion=<build_number> -X main.serviceCommit=<git>-dirty -X main.serviceBuiltAt=<RFC3339>" -o maclaw-hub ./hub/cmd/hub
+go build -ldflags "-s -w -X main.serviceVersion=<build_number> -X main.serviceCommit=<git>-dirty -X main.serviceBuiltAt=<RFC3339>" -o desktopd ./desktopd/cmd/desktopd
 ```
 
 主机上先备份再覆盖，`chmod 755`，然后只重启已有进程：

@@ -666,10 +666,29 @@ func marshalActionResult(s *BrowserAgentSession, result *BrowserActionResult, er
 		if errors.As(err, &amb) && amb != nil {
 			extra["refs"] = compactElementRefs(amb.Refs)
 		}
+		display := llmSafeBrowserError(err)
+		// A dialog the host does not answer (confirm/prompt, or a beforeunload
+		// inside its grace window) freezes every evaluate behind it. The
+		// frozen command's timeout must name the cause, or the model retries
+		// the very click that opened it.
+		if s != nil {
+			s.mu.RLock()
+			sess := s.session
+			s.mu.RUnlock()
+			if sess != nil {
+				if d := sess.pendingDialogCopy(); d != nil {
+					display += fmt.Sprintf("\npage_dialog: a JavaScript %s dialog is open: %q — the page is frozen until it is answered; answer it with action=dialog (accept or dismiss)", d.Type, truncateRunes(d.Message, 200))
+					if extra == nil {
+						extra = map[string]interface{}{}
+					}
+					extra["page_dialog"] = map[string]interface{}{"type": d.Type, "message": d.Message}
+				}
+			}
+		}
 		if len(extra) == 0 {
 			extra = nil
 		}
-		return marshalBrowserResult(false, llmSafeBrowserError(err), extra)
+		return marshalBrowserResult(false, display, extra)
 	}
 	if s != nil && (result == nil || (result.Detail != "browser_challenge_checking" && browserNavigationSent(result))) {
 		result = s.applyGoalClassContract(result, expect)

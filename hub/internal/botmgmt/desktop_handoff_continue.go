@@ -2,7 +2,6 @@ package botmgmt
 
 import (
 	"context"
-	"regexp"
 	"strings"
 	"time"
 
@@ -29,8 +28,6 @@ import (
 // the button's text as a plain message: the whole message must be one of
 // those labels, and such a post only joins a continuation still in flight.
 // A typed 「登录完成，继续发帖」 is an instruction and is never swallowed.
-var desktopContinueRe = regexp.MustCompile(`(?i)^(?:登录或验证已在当前桌面浏览器完成，请沿用这个登录状态继续|登录完成，继续|登入完成，繼續|验证完成，继续|驗證完成，繼續|login done, continue|verified, continue)[。.!！]?$`)
-
 // An admission still posting has no admit state yet. Past this it either
 // made one or the post itself failed and cleared its mark. A run that was
 // accepted and later failed keeps the mark: the client acks the result and
@@ -78,7 +75,7 @@ func desktopContinuation(ctx context.Context, action, content string) (continues
 }
 
 func desktopContinueText(content string) bool {
-	return desktopContinueRe.MatchString(strings.TrimSpace(content))
+	return desktop.IsReturnControlMessage(content)
 }
 
 func desktopContinueBotKey(tenantID, userID, botID string) string {

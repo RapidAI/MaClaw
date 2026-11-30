@@ -218,6 +218,8 @@ func NewRouter(
 
 	mux.HandleFunc("GET /healthz", HealthHandler("maclaw-hub"))
 	mux.HandleFunc("GET /healthz/ready", ReadinessHandler("maclaw-hub"))
+	mux.HandleFunc("GET /version", VersionHandler())
+	mux.HandleFunc("GET /api/version", VersionHandler())
 	mux.HandleFunc("GET /api/admin/status", AdminStatusHandler(admins))
 	groupDiscussionAuth := func(h http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -619,6 +621,7 @@ func NewRouter(
 	mux.HandleFunc("GET "+localrelay.LinkPath, GetLocalRelayLinkHandler(identity))
 	mux.HandleFunc("POST /api/v1/bots/{id}/messages", PostBotMessageHandler(botSvc, identity))
 	mux.HandleFunc("GET /api/v1/bots/{id}/queue/{cmid}", GetBotQueueHandler(botSvc, identity))
+	mux.HandleFunc("DELETE /api/v1/bots/{id}/queue/{cmid}", DeleteBotQueueHandler(botSvc, identity))
 	mux.HandleFunc("POST /api/v1/bots/{id}/runs/{runID}/supplement", PostBotRunSupplementHandler(botSvc, identity))
 	mux.HandleFunc("POST /api/v1/bots/{id}/followup", PostBotFollowUpHandler(botSvc, identity))
 	mux.HandleFunc("GET /api/v1/bots/{id}/runs/{runID}/supplements", GetBotRunSupplementsHandler(botSvc, identity))
@@ -667,6 +670,7 @@ func NewRouter(
 		mux.HandleFunc("POST /api/v1/bots/desktop-node/code", PostSelfDesktopCodeHandler(edgeRegistry, identity))
 		mux.HandleFunc("PUT /api/v1/bots/desktop-node/cloud", PutCloudDesktopHandler(desktopPool, edgeRegistry, edgeBroker, botSvc, identity))
 		mux.HandleFunc("PUT /api/v1/bots/desktop-node/{server_id}/active", PutSelfDesktopActiveHandler(desktopPool, edgeRegistry, edgeBroker, botSvc, identity))
+		mux.HandleFunc("PUT /api/v1/bots/desktop-node/{server_id}/reach", PutSelfDesktopReachHandler(desktopPool, edgeRegistry, edgeBroker, identity))
 		// Not under /api/v1/bots/{id}/...: that shape overlaps
 		// DELETE /api/v1/bots/{id}/preference and Go's mux panics at startup.
 		mux.HandleFunc("DELETE /api/v1/self-desktop-nodes/{server_id}", DeleteSelfDesktopNodeHandler(desktopPool, edgeRegistry, edgeBroker, botSvc, identity))

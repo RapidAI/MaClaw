@@ -1866,6 +1866,10 @@ export function RefreshRepoWiki(arg1) {
   return window['go']['main']['App']['RefreshRepoWiki'](arg1);
 }
 
+export function ScheduleRepoWikiMaintenance(arg1) {
+  return window['go']['main']['App']['ScheduleRepoWikiMaintenance'](arg1);
+}
+
 export function SetRepoWikiEnabled(arg1, arg2) {
   return window['go']['main']['App']['SetRepoWikiEnabled'](arg1, arg2);
 }
@@ -5323,6 +5327,10 @@ export function ArmDesktopBotAdmitCancel(arg1) {
   return window['go']['main']['App']['ArmDesktopBotAdmitCancel'](arg1);
 }
 
+export function CancelDesktopBotQueueItem(arg1, arg2) {
+  return window['go']['main']['App']['CancelDesktopBotQueueItem'](arg1, arg2);
+}
+
 export function PullDesktopBotDeliveries() {
   return window['go']['main']['App']['PullDesktopBotDeliveries']();
 }
@@ -5501,6 +5509,10 @@ export function RedeployDesktopNode(arg1, arg2, arg3) {
 
 export function ClearDesktopNodeResult(arg1) {
   return window['go']['main']['App']['ClearDesktopNodeResult'](arg1);
+}
+
+export function DeleteDesktopNode(arg1) {
+  return window['go']['main']['App']['DeleteDesktopNode'](arg1);
 }
 
 export function ActivateDesktopNode(arg1) {

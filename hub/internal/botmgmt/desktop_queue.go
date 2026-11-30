@@ -286,6 +286,51 @@ func (s *Service) DesktopQueueStatus(tenantID, userID, botID, clientMessageID st
 	return DesktopQueueView{State: "missing"}
 }
 
+// CancelDesktopQueueItem removes one still-parked message. An item already
+// popped for admission is no longer cancellable here: it is about to have a
+// run id, and the caller must cancel that run instead.
+func (s *Service) CancelDesktopQueueItem(tenantID, userID, botID, clientMessageID string) error {
+	if s == nil {
+		return ErrSettingsUnavailable
+	}
+	clientMessageID = strings.TrimSpace(clientMessageID)
+	if clientMessageID == "" {
+		return ErrInvalidInput
+	}
+	key := desktopQueueKey(tenantID, userID, botID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ensureDesktopHydrated(tenantID)
+	s.dropExpiredQueueLocked(key)
+	items := s.desktopQueues[key]
+	for i, item := range items {
+		if item == nil || item.ClientMessageID != clientMessageID {
+			continue
+		}
+		state := strings.TrimSpace(item.State)
+		if state == "" {
+			state = "queued"
+		}
+		if state != "queued" && state != "held" {
+			return ErrDesktopBusy
+		}
+		kept := make([]*desktopQueueItem, 0, len(items)-1)
+		kept = append(kept, items[:i]...)
+		kept = append(kept, items[i+1:]...)
+		if len(kept) == 0 {
+			delete(s.desktopQueues, key)
+		} else {
+			s.desktopQueues[key] = kept
+		}
+		s.persistDesktopState(tenantID)
+		return nil
+	}
+	if item := s.desktopStarting[desktopStartingKey(tenantID, userID, botID, clientMessageID)]; item != nil {
+		return ErrDesktopBusy
+	}
+	return ErrNotFound
+}
+
 func (s *Service) queueAdmitLocked(tenantID, userID, botID, clientMessageID string) (string, bool) {
 	prefix := desktopAdmitKey(tenantID, userID, botID, "")
 	for key, state := range s.desktopAdmits {

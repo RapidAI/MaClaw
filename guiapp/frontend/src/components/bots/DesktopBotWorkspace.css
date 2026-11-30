@@ -3295,7 +3295,7 @@
     align-items: flex-start;
     gap: 2px;
     max-width: min(420px, calc(100% - 24px));
-    padding: 10px 14px;
+    padding: 10px 36px 10px 14px;
     border: 0;
     border-radius: 12px;
     background: #101828;
@@ -3312,6 +3312,31 @@
 .desktop-bot-handoff-notice span {
     font-size: 12px;
     line-height: 1.4;
+}
+
+.desktop-bot-handoff-notice__close {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    display: grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.14);
+    color: #fff;
+    cursor: pointer;
+}
+
+.desktop-bot-handoff-notice__close:hover {
+    background: rgba(255, 255, 255, 0.28);
+}
+
+.desktop-bot-handoff-notice__close:focus-visible {
+    outline: 2px solid var(--mc-accent, var(--theme-primary, #2f6fbc));
+    outline-offset: 1px;
 }
 
 .desktop-screen-switch {
@@ -5452,7 +5477,18 @@ button.desktop-bot-feed__file {
 .bot-desktop-nodes__actions {
     flex: none;
     display: flex;
+    flex-wrap: wrap;
     gap: 6px;
+}
+
+.bot-desktop-nodes__actions .bot-desktop-nodes__delete {
+    color: var(--theme-danger, #d92d20);
+}
+
+.bot-desktop-nodes__actions .bot-desktop-nodes__delete:hover:not(:disabled) {
+    color: var(--theme-danger, #d92d20);
+    border-color: color-mix(in srgb, var(--theme-danger, #d92d20) 45%, var(--theme-border, #d5e0ef));
+    background: color-mix(in srgb, var(--theme-danger, #d92d20) 6%, transparent);
 }
 
 /* 上次结果独占一行：小标题行加 mono 日志块，长报错滚动可读。 */
@@ -5643,6 +5679,13 @@ button.desktop-bot-feed__file {
     font-size: 11.5px;
     line-height: 1.6;
     color: var(--theme-text-muted, #667085);
+}
+
+.bot-desktop-nodes__confirm-note {
+    margin: 0;
+    font-size: 12.5px;
+    line-height: 1.55;
+    color: var(--theme-text-secondary, #475467);
 }
 
 .bot-desktop-nodes__confirm-actions {

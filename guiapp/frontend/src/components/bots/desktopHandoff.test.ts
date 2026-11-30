@@ -11,6 +11,14 @@ describe('desktop handoff', () => {
         expect(visibleDesktopText('登录好了', 'zh-Hans')).toBe('登录好了');
     });
 
+    it('turns a payment reason into takeover-then-continue instructions', () => {
+        expect(isMachineAttention('payment_confirm')).toBe(true);
+        expect(visibleDesktopText('payment_confirm', 'zh-Hans')).toContain('先点「接管电脑」');
+        expect(visibleDesktopText('payment_confirm', 'zh-Hans')).toContain('支付后再点「完成，继续」');
+        expect(visibleDesktopText('payment_confirm', 'zh-Hant')).toContain('接管電腦');
+        expect(visibleDesktopText('payment_confirm', 'en')).toContain('Take control first');
+    });
+
     it('keeps a return alive while its continuation runs, then lets it lapse', () => {
         const closed = { at: 1_000, reason: 'captcha_widget' };
         expect(returnedHandoffLive(closed, 1_000 + RETURNED_HANDOFF_GRACE_MS - 1, false)).toBe(true);

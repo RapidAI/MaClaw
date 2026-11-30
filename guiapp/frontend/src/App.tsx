@@ -2984,6 +2984,10 @@ function App() {
         if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('maclaw:focus-background-tasks'));
     }, [setNavTabNow]);
 
+    // Assigned after handleHubCheckin. The banner listener is registered
+    // above that callback, and the ref keeps the click on the live handler.
+    const hubCheckinFromNavRef = useRef<(() => Promise<void> | void) | null>(null);
+
     // A pinned banner whose link is maclaw://nav/<id> opens that rail page.
     // http(s) stays in the banner and goes to the system browser.
     const openPinnedGuiNav = (event: Event) => {
@@ -3000,7 +3004,15 @@ function App() {
             openTaskPane();
             return;
         }
+        if (action.kind === "checkin") {
+            void hubCheckinFromNavRef.current?.();
+            return;
+        }
         if (action.kind === "settings") {
+            if (action.providers) {
+                openLLMProviderManagement();
+                return;
+            }
             openSettingsTab(action.tab, action.solo ? { hideSettingsNav: true } : undefined);
             return;
         }
@@ -4482,6 +4494,7 @@ function App() {
             setHubCheckinPending(false);
         }
     }, [hubCheckinPending, localizeText, refreshSidebarTokenUsage, showToastMessage]);
+    hubCheckinFromNavRef.current = handleHubCheckin;
 
     const openServiceRedeemPage = useCallback(() => {
         setNavTabNow('settings');

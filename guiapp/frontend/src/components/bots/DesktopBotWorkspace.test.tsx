@@ -291,6 +291,25 @@ function renderBots(ui: ReactElement) {
     return render(<DialogProvider>{ui}</DialogProvider>);
 }
 
+// 完成/继续只有在接管发生后才出现。测试里显式走同一条用户路径：
+// 有聊天里的「接管电脑」就点它；否则打开电脑面板后点面板里的接管。
+function takeOverComputerForHandoff() {
+    const chatButton = screen.queryByTestId('desktop-bot-take-computer');
+    if (chatButton) {
+        fireEvent.click(chatButton);
+        return;
+    }
+    if (!screen.queryByTestId('desktop-bot-panel')) {
+        const open = screen.queryByTestId('desktop-bot-open-desktop');
+        if (open) fireEvent.click(open);
+    }
+    // fireEvent is wrapped in act, so the panel state from the open click is
+    // already committed. A findBy/waitFor here wedges suites that use fake
+    // timers.
+    const panelButton = screen.getByTestId('desktop-bot-takeover');
+    if (!panelButton.className.includes('is-active')) fireEvent.click(panelButton);
+}
+
 async function confirmBotDelete(label = '删除') {
     const dialog = await screen.findByRole('dialog');
     fireEvent.click(within(dialog).getByRole('button', { name: label }));
@@ -516,6 +535,7 @@ describe('DesktopBotWorkspace', () => {
         fireEvent.click(await screen.findByText('值班'));
         expect(screen.queryByTestId('desktop-bot-handoff')).toBeNull();
         expect(watchBot).not.toHaveBeenCalled();
+        await takeOverComputerForHandoff();
         const back = await screen.findByTestId('desktop-bot-return-control');
         fireEvent.click(back);
         await waitFor(() => expect(sendTask).toHaveBeenCalledWith('bot_1', '登录或验证已在当前桌面浏览器完成，请沿用这个登录状态继续。', 'execute'));
@@ -756,19 +776,24 @@ describe('DesktopBotWorkspace', () => {
                     id: 'm-qr',
                     role: 'assistant',
                     content: '缺少用户扫描二维码登录小红书，笔记尚未发布。',
+                    handoffUrl: 'http://hub.example/api/v1/desktop-handoff/abc/vnc.html?autoconnect=1',
+                    userControl: true,
+                    attentionReason: 'login_qr',
                 }],
             },
         }));
         listBots.mockResolvedValue([{ id: 'bot_1', title: '值班', description: '晚上', instance_id: 'inst_1' }]);
-        watchBot.mockResolvedValue({ novnc_url: 'http://hub.example/api/v1/desktop-handoff/abc/vnc.html?autoconnect=1', user_control: false });
+        watchBot.mockResolvedValue({ novnc_url: 'http://hub.example/api/v1/desktop-handoff/abc/vnc.html?autoconnect=1', user_control: true, attention_reason: 'login_qr' });
         renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
         fireEvent.click(await screen.findByText('值班'));
         const button = await screen.findByTestId('desktop-bot-take-computer');
         expect(button.textContent).toBe('接管电脑');
+        expect(screen.queryByTestId('desktop-bot-return-control')).toBeNull();
         fireEvent.click(button);
         const stage = await screen.findByTestId('desktop-bot-stage');
         expect(stage.className).toContain('is-fullscreen');
-        expect(screen.getByTestId('desktop-bot-handoff').getAttribute('data-input')).toBe('live');
+        await waitFor(() => expect(screen.getByTestId('desktop-bot-handoff').getAttribute('data-input')).toBe('live'));
+        expect(await screen.findByTestId('desktop-bot-return-control')).toBeTruthy();
         expect(screen.queryByTestId('desktop-bot-take-computer')).toBeNull();
     });
 
@@ -1414,8 +1439,8 @@ describe('DesktopBotWorkspace', () => {
         renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
         await screen.findByTestId('desktop-bot-bot_2');
         openRow('bot_2');
+        await takeOverComputerForHandoff();
         expect(await screen.findByTestId('desktop-bot-return-control')).toBeTruthy();
-        fireEvent.click(screen.getByTestId('desktop-bot-open-desktop'));
         expect((await screen.findByTestId('desktop-bot-takeover') as HTMLButtonElement).disabled).toBe(false);
 
         openRow('bot_1');
@@ -1428,7 +1453,6 @@ describe('DesktopBotWorkspace', () => {
         const open = await screen.findByTestId('desktop-bot-takeover');
         expect((open as HTMLButtonElement).disabled).toBe(false);
         expect(screen.getByTestId('desktop-bot-ops').textContent || '').not.toContain('正在操作桌面');
-        fireEvent.click(open);
         expect(screen.getByTestId('desktop-bot-handoff').getAttribute('src') || '').toContain('view_only=0');
     });
 
@@ -2049,6 +2073,7 @@ describe('DesktopBotWorkspace', () => {
             // take the login keyboard back and hide this button.
             responseListeners.byEvent['desktop-bot-busy']?.({ bot_id: 'bot_1', owner_id: 'alice', run_driving: true });
         });
+        await takeOverComputerForHandoff();
         expect(await screen.findByTestId('desktop-bot-return-control')).toBeTruthy();
         expect(screen.getByTestId('desktop-bot-handoff').getAttribute('data-input')).toBe('live');
         expect(sendTask).toHaveBeenCalledTimes(2);
@@ -2080,6 +2105,7 @@ describe('DesktopBotWorkspace', () => {
             novnc_url: 'http://hub.example/api/v1/desktop-handoff/abc/vnc.html?autoconnect=1',
             user_control: true,
         });
+        await takeOverComputerForHandoff();
         expect(await screen.findByTestId('desktop-bot-return-control')).toBeTruthy();
         responseListeners.byEvent['desktop-bot-view']?.({
             request_id: 'desktop-bot-quiet2',
@@ -2110,6 +2136,7 @@ describe('DesktopBotWorkspace', () => {
             expect(frame.getAttribute('data-input')).toBe('live');
         });
         expect(screen.queryByTestId('desktop-bot-screen-shield')).toBeNull();
+        await takeOverComputerForHandoff();
         expect(screen.getByTestId('desktop-bot-return-control').textContent).toBe('验证完成，继续');
         expect(screen.getByTestId('desktop-bot-stage').textContent).toContain('拖动滑块');
         expect(screen.queryByText('captcha_widget')).toBeNull();
@@ -2147,6 +2174,7 @@ describe('DesktopBotWorkspace', () => {
         });
         expect((await screen.findAllByText(/拖动滑块/)).length).toBeGreaterThan(0);
         expect(screen.queryByText('captcha_widget')).toBeNull();
+        await takeOverComputerForHandoff();
         const button = await screen.findByTestId('desktop-bot-return-control');
         fireEvent.click(button);
         fireEvent.click(button);
@@ -2214,6 +2242,7 @@ describe('DesktopBotWorkspace', () => {
                 attention_reason: 'captcha_widget',
             });
         });
+        await takeOverComputerForHandoff();
         expect(await screen.findByTestId('desktop-bot-return-control')).toBeTruthy();
         fireEvent.click(screen.getByTestId('desktop-bot-return-control'));
         await waitFor(() => expect(sendTask).toHaveBeenCalledTimes(3));
@@ -2249,6 +2278,7 @@ describe('DesktopBotWorkspace', () => {
                 attention_reason: 'captcha_widget',
             });
         });
+        await takeOverComputerForHandoff();
         fireEvent.click(await screen.findByTestId('desktop-bot-return-control'));
         await waitFor(() => expect(sendTask).toHaveBeenCalledTimes(2));
         expect(screen.queryByTestId('desktop-bot-return-control')).toBeNull();
@@ -2274,6 +2304,7 @@ describe('DesktopBotWorkspace', () => {
                 attention_reason: 'captcha_widget',
             });
         });
+        await takeOverComputerForHandoff();
         expect(await screen.findByTestId('desktop-bot-return-control')).toBeTruthy();
         expect(screen.queryByText('captcha_widget')).toBeNull();
     });
@@ -2330,6 +2361,7 @@ describe('DesktopBotWorkspace', () => {
             novnc_url: 'http://hub.example/api/v1/desktop-handoff/abc/vnc.html?autoconnect=1',
             user_control: true,
         });
+        await takeOverComputerForHandoff();
         expect(await screen.findByTestId('desktop-bot-return-control')).toBeTruthy();
         if (!failSecond) throw new Error('second send did not start');
         failSecond();
@@ -2389,6 +2421,7 @@ describe('DesktopBotWorkspace', () => {
         await waitFor(() => expect(messagesForBot('alice', 'bot_1').some(item => item.requestId === 'desktop-bot-poll2')).toBe(true));
         if (!releaseWatch) throw new Error('desktop watch did not start');
         releaseWatch({ novnc_url: liveDesktop, user_control: true });
+        await takeOverComputerForHandoff();
         expect(await screen.findByTestId('desktop-bot-return-control')).toBeTruthy();
         expect(screen.getByTestId('desktop-bot-handoff').getAttribute('data-input')).toBe('live');
         const login = messagesForBot('alice', 'bot_1').find(item => item.requestId === 'desktop-bot-poll1');
@@ -2466,10 +2499,11 @@ describe('DesktopBotWorkspace', () => {
         expect(await screen.findByTestId('desktop-bot-handoff')).toBeTruthy();
         expect(screen.getByTestId('desktop-bot-computer')).toBeTruthy();
         expect(screen.getByText('值班 的屏幕')).toBeTruthy();
+        await takeOverComputerForHandoff();
         expect(screen.getByTestId('desktop-bot-return-control')).toBeTruthy();
         fireEvent.click(screen.getByTestId('desktop-bot-stage-close'));
         await waitFor(() => expect(screen.queryByTestId('desktop-bot-handoff')).toBeNull());
-        expect(screen.getByTestId('desktop-bot-return-control')).toBeTruthy();
+        expect(screen.queryByTestId('desktop-bot-return-control')).toBeNull();
         const watched = watchBot.mock.calls.length;
         responseListeners.byEvent['desktop-bot-view']?.({
             request_id: 'desktop-bot-collapse',
@@ -3182,8 +3216,8 @@ describe('DesktopBotWorkspace', () => {
         renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
         fireEvent.click(await screen.findByText('Bot 1'));
         expect(screen.queryByTestId('desktop-bot-handoff')).toBeNull();
+        await takeOverComputerForHandoff();
         expect(screen.getByTestId('desktop-bot-return-control')).toBeTruthy();
-        fireEvent.click(screen.getByTestId('desktop-bot-open-desktop'));
         await screen.findByTestId('desktop-bot-handoff');
         await waitFor(() => {
             const loginSrc = screen.getByTestId('desktop-bot-handoff').getAttribute('src') || '';
@@ -3209,15 +3243,18 @@ describe('DesktopBotWorkspace', () => {
         renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
         fireEvent.click(await screen.findByText('Bot 1'));
         expect(await screen.findByText('打开示例网站')).toBeTruthy();
-        responseListeners.byEvent['ai-assistant-response']?.({
-            request_id: 'desktop-bot-3',
-            session_key: 'alice:bot_1',
-            text: '已打开 example.org',
-            send_to_user: '已打开 example.org',
-            desktop_handoff_url: 'http://hub.example/api/v1/desktop-handoff/abc/vnc.html?autoconnect=1',
-            desktop_user_control: true,
+        await act(async () => {
+            responseListeners.byEvent['ai-assistant-response']?.({
+                request_id: 'desktop-bot-3',
+                session_key: 'alice:bot_1',
+                text: '已打开 example.org',
+                send_to_user: '已打开 example.org',
+                desktop_handoff_url: 'http://hub.example/api/v1/desktop-handoff/abc/vnc.html?autoconnect=1',
+                desktop_user_control: true,
+            });
         });
         expect(await screen.findByText('已打开 example.org')).toBeTruthy();
+        await takeOverComputerForHandoff();
         expect(screen.getByTestId('desktop-bot-return-control')).toBeTruthy();
     });
 
@@ -3630,6 +3667,7 @@ describe('DesktopBotWorkspace', () => {
             novnc_url: 'http://hub.example/api/v1/desktop-handoff/abc/vnc.html?autoconnect=1',
             user_control: true,
         });
+        await takeOverComputerForHandoff();
         fireEvent.click(await screen.findByTestId('desktop-bot-return-control'));
         expect(sendTask).toHaveBeenCalledTimes(1);
         responseListeners.byEvent['ai-assistant-response']?.({
@@ -3949,19 +3987,20 @@ describe('DesktopBotWorkspace', () => {
             expect(loginSrc).toContain('view_only=0');
             expect(loginSrc).not.toContain('view_only=1');
         });
-        expect(screen.getByTestId('desktop-bot-return-control')).toBeTruthy();
+        expect(screen.queryByTestId('desktop-bot-return-control')).toBeNull();
         expect(screen.getByTestId('desktop-bot-stage').textContent).toContain('请在这个桌面的浏览器里完成登录或验证');
         // The person has not taken over, so the screen bar must not offer a
         // button that would send 登录完成.
         expect(screen.queryByTestId('desktop-bot-exit-takeover')).toBeNull();
 
         fireEvent.click(screen.getByTestId('desktop-bot-takeover'));
+        expect(screen.getByTestId('desktop-bot-return-control')).toBeTruthy();
         expect(screen.getByTestId('desktop-bot-stage').className).toContain('is-fullscreen');
         const sentBeforeRelease = sendTask.mock.calls.length;
         fireEvent.click(screen.getByTestId('desktop-bot-exit-takeover'));
         await waitFor(() => expect(screen.getByTestId('desktop-bot-stage').className).not.toContain('is-fullscreen'));
         expect(screen.getByTestId('desktop-bot-panel')).toBeTruthy();
-        expect(screen.getByTestId('desktop-bot-return-control')).toBeTruthy();
+        expect(screen.queryByTestId('desktop-bot-return-control')).toBeNull();
         expect(screen.getByTestId('desktop-bot-handoff').getAttribute('src') || '').toContain('view_only=0');
         expect(sendTask.mock.calls.length).toBe(sentBeforeRelease);
 
@@ -4004,6 +4043,7 @@ describe('DesktopBotWorkspace', () => {
                     user_control: true,
                 });
             });
+            await takeOverComputerForHandoff();
             expect(screen.getByTestId('desktop-bot-return-control')).toBeTruthy();
             fireEvent.click(screen.getByTestId('desktop-bot-tab-details'));
             expect(screen.getByTestId('desktop-bot-details')).toBeTruthy();
@@ -5558,6 +5598,58 @@ describe('DesktopBotWorkspace', () => {
         fireEvent.click(screen.getByTestId('desktop-bot-handback'));
         await waitFor(() => expect(handBack).toHaveBeenCalledWith('bot_2'));
         await waitFor(() => expect(screen.getByTestId('desktop-bot-handoff').getAttribute('src') || '').toContain('view_only=1'));
+    });
+
+    it('closes the handoff notice without opening the takeover, and does not re-nag the same episode', async () => {
+        listBots.mockResolvedValue([
+            { id: 'bot_1', title: '值班', description: '共用桌面', instance_id: 'inst_1' },
+            { id: 'bot_2', title: 'Bot B', description: '自己的桌面', instance_id: 'inst_2' },
+        ]);
+        const mine = 'http://hub.example/api/v1/desktop-handoff/mine/vnc.html?autoconnect=1';
+        const isolated = 'http://hub.example/api/v1/desktop-handoff/bot-b/vnc.html?autoconnect=1';
+        watchBot.mockImplementation(async (botId?: string) => ({
+            novnc_url: botId === 'bot_2' ? isolated : mine,
+            user_control: false,
+            desktop_mode: botId === 'bot_2' ? 'isolated' : 'shared',
+        }));
+        getScreen.mockImplementation(async (botId?: string) => ({
+            novnc_url: botId === 'bot_2' ? isolated : mine,
+            user_control: false,
+            desktop_mode: botId === 'bot_2' ? 'isolated' : 'shared',
+        }));
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('值班'));
+        fireEvent.click(await screen.findByTestId('desktop-bot-open-desktop'));
+        await waitFor(() => expect(screen.getByTestId('desktop-bot-handoff').getAttribute('src') || '').toContain('mine'));
+        act(() => {
+            responseListeners.byEvent['desktop-bot-view']?.({
+                request_id: 'desktop-bot-login',
+                session_key: 'alice:bot_2',
+                novnc_url: isolated,
+                desktop_handoff: true,
+                attention_reason: '请登录 Google',
+            });
+        });
+        const notice = await screen.findByTestId('desktop-bot-handoff-notice');
+        expect(notice.textContent).toContain('请登录 Google');
+        // Enter on the × must not bubble into the wrapper's activation.
+        const close = screen.getByTestId('desktop-bot-handoff-notice-close');
+        fireEvent.keyDown(close, { key: 'Enter' });
+        expect(screen.getByTestId('desktop-bot-handoff').getAttribute('data-input')).not.toBe('live');
+        fireEvent.click(close);
+        await waitFor(() => expect(screen.queryByTestId('desktop-bot-handoff-notice')).toBeNull());
+        expect(screen.getByTestId('desktop-bot-handoff').getAttribute('data-input')).not.toBe('live');
+        act(() => {
+            responseListeners.byEvent['desktop-bot-view']?.({
+                request_id: 'desktop-bot-login-2',
+                session_key: 'alice:bot_2',
+                novnc_url: isolated,
+                desktop_handoff: true,
+                attention_reason: '请登录 Google',
+            });
+        });
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+        expect(screen.queryByTestId('desktop-bot-handoff-notice')).toBeNull();
     });
 
     it('switches the desktop stream to watch-only as soon as hand-back starts', async () => {

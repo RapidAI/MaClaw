@@ -428,7 +428,7 @@ func TestV2ImageBuildKeepsTheDesktopContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(raw)
-	for _, want := range []string{"ARG BASE_IMAGE=", "ARG APT_MIRROR=", "COPY desktop_supervisor.py /desktop_supervisor.py", `VOLUME ["/desktops"]`, "chromium", "fonts-noto-cjk", "xvfb", "xdotool", "x11vnc", "novnc", "python3-websockify", "imagemagick", "scrot", "xfce4-session", "fcitx5", "libclose_range_shim.so", "/etc/ld.so.preload"} {
+	for _, want := range []string{"ARG BASE_IMAGE=", "ARG APT_MIRROR=", "COPY desktop_supervisor.py /desktop_supervisor.py", "chmod 755 /desktop_supervisor.py", `VOLUME ["/desktops"]`, "chromium", "fonts-noto-cjk", "xvfb", "xdotool", "x11vnc", "novnc", "python3-websockify", "imagemagick", "scrot", "xfce4-session", "fcitx5", "libclose_range_shim.so", "/etc/ld.so.preload"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("Dockerfile.v2 missing %s", want)
 		}

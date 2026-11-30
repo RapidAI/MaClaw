@@ -137,6 +137,14 @@ func desktopPublish(scope agentruntime.Scope, session *browser.BrowserAgentSessi
 	if strings.TrimSpace(spec.Body) == "" && len(spec.Files) == 0 && spec.TrialPictures <= 0 {
 		return "", fmt.Errorf("publish not started: no body and no picture files were passed, so there is nothing to post; prepare the full body and pictures first (nothing was filled or posted)")
 	}
+	// An image-first site (xiaohongshu: the note IS its pictures) can never
+	// publish without them. Refuse before the pipeline waits twenty seconds
+	// for a title field that only exists after the first upload, and name
+	// the way out. A draft the run already filled may hold the pictures
+	// inside it; continuing that draft is not a fileless post.
+	if spec.ImageMode == "gallery" && len(spec.Files) == 0 && spec.TrialPictures <= 0 && !spec.ReuseDraft {
+		return "", fmt.Errorf("publish refused: this site publishes image notes — the pictures are required and a text-only post cannot exist here; pass the picture files in publish(files=[...]) in the order they should appear (the first becomes the cover). Nothing was filled or posted")
+	}
 	if spec.TrialPictures <= 0 {
 		if why := browser.PlaceholderTitleProblem(spec.Title); why != "" {
 			return "", fmt.Errorf("publish not started: %s (nothing was filled or posted)", why)

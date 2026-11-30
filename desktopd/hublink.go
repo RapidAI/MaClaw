@@ -205,7 +205,7 @@ func (h *HubLink) EnrollWith(ctx context.Context, in HubLinkEnroll) (HubLinkStat
 		Code:         code,
 		DesktopdKey:  desktopdKey,
 		SrvAdmin:     in.SrvAdmin,
-		Version:      "desktopd",
+		Version:      BuildInfo().Version,
 		HasDesktopd:  true,
 		HasSrv:       in.HasSrv,
 		DirectBase:   in.DirectBase,

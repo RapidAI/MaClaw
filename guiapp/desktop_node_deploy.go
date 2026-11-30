@@ -23,14 +23,17 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib"
+	"github.com/RapidAI/CodeClaw/corelib/remote"
 	"github.com/RapidAI/CodeClaw/guiapp/wruntime"
 	"golang.org/x/crypto/ssh"
 )
 
-// Self-registered desktopds ("桌面" settings tab). Hub keeps which desktopd
-// serves this user; this file keeps how each one was reached (SSH target,
-// deploy dir) so it can be checked, re-registered, backed up and restored.
-// The SSH password is never stored: it lives in memory for one deploy job.
+// Self-registered desktopds ("桌面" settings tab). Hub keeps the registration
+// and how the owner reaches the machine (host, user, port), so another
+// computer signed in to the same account sees the same desktops. This file
+// keeps a local copy so a deploy can finish while Hub is briefly unreachable.
+// Online or offline comes from Hub's live check, not from the last install
+// job. The SSH password is never stored: it lives in memory for one deploy job.
 
 const (
 	desktopNodeDeployDir    = "/data/soft/maclaw_desktopd"
@@ -134,7 +137,16 @@ type hubSelfDesktopNode struct {
 	// WithSrv is the registry's word on MaClawSrv being installed — true even
 	// for nodes this machine did not install. A nil pointer means an older
 	// Hub that does not send the field; the install-time flag then stands.
-	WithSrv *bool `json:"with_srv"`
+	WithSrv      *bool  `json:"with_srv"`
+	ReachMode    string `json:"reach_mode"`
+	ReachHost    string `json:"reach_host"`
+	ReachPort    int    `json:"reach_port"`
+	ReachUser    string `json:"reach_user"`
+	ReachHostKey string `json:"reach_host_key"`
+	DeployDir    string `json:"deploy_dir"`
+	DesktopdAddr string `json:"desktopd_addr"`
+	DesktopdPort int    `json:"desktopd_port"`
+	DesktopdURL  string `json:"desktopd_url"`
 }
 
 type hubSelfDesktopView struct {
@@ -244,7 +256,16 @@ func (a *App) updateDesktopNode(id string, fn func(*DesktopNodeRecord)) (Desktop
 	fn(&records[index])
 	noteDesktopNodeJobStart(&records[index], prevStatus)
 	records[index].UpdatedAt = time.Now().UTC().Format(time.RFC3339)
-	out := records[index]
+	// The row just written keeps this node id. Another idle row with the
+	// same id is the same registration and is removed in this save.
+	records, _ = dropIdleDuplicateNodeIDs(records, id)
+	var out DesktopNodeRecord
+	for i := range records {
+		if records[i].ID == id {
+			out = records[i]
+			break
+		}
+	}
 	err = a.saveDesktopNodeRecords(records)
 	desktopNodesMu.Unlock()
 	if err != nil {
@@ -442,6 +463,18 @@ func (a *App) ClearDesktopNodeResult(id string) error {
 	return err
 }
 
+func desktopNodeIDTaken(records []DesktopNodeRecord, id string) bool {
+	if strings.TrimSpace(id) == "" {
+		return false
+	}
+	for _, rec := range records {
+		if rec.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
 func newDesktopNodeID() string {
 	var buf [8]byte
 	_, _ = rand.Read(buf[:])
@@ -479,11 +512,16 @@ func (a *App) ListDesktopNodes() (*DesktopNodesView, error) {
 		return nil, err
 	}
 	records, repaired := settleDesktopNodeJobs(records)
-	if repaired {
+	var folded bool
+	records, folded = foldIdleUnregisteredDesktopNodes(records)
+	var mergedNode, mergedServer bool
+	records, mergedNode = foldSameDesktopNodeIDs(records)
+	records, mergedServer = foldSameDesktopServerIDs(records)
+	if repaired || folded || mergedNode || mergedServer {
 		err = a.saveDesktopNodeRecords(records)
 	}
 	desktopNodesMu.Unlock()
-	if repaired && err == nil {
+	if (repaired || folded || mergedNode || mergedServer) && err == nil {
 		a.emitEvent(desktopNodesEvent, "")
 	}
 	if err != nil {
@@ -495,49 +533,447 @@ func (a *App) ListDesktopNodes() (*DesktopNodesView, error) {
 		view.HubError = desktopNodeHubCallError(err)
 	} else {
 		view.Enabled = hub.Enabled
+		if desktopNodeFeatureOff(hub) {
+			view.HubError = desktopNodeFeatureOffMessage
+		}
+		fresh, rememberErr := a.rememberHubDesktopNodes(hub.Nodes)
+		if rememberErr != nil {
+			return nil, rememberErr
+		}
+		records = fresh
 	}
 	byNode := map[string]hubSelfDesktopNode{}
 	for _, node := range hub.Nodes {
-		byNode[node.NodeID] = node
+		if id := strings.TrimSpace(node.NodeID); id != "" {
+			byNode[id] = node
+		}
 	}
 	seen := map[string]bool{}
 	for _, rec := range records {
 		entry := DesktopNodeEntry{DesktopNodeRecord: rec}
-		if node, ok := byNode[rec.NodeID]; ok && rec.NodeID != "" {
-			seen[rec.NodeID] = true
-			entry.Registered = true
-			entry.Online = node.Online
-			entry.Active = node.Active
-			entry.ServerID = node.ServerID
-			entry.Memory = node.Memory
-			entry.CPUs = node.CPUs
-			if node.WithSrv != nil {
-				entry.WithSrv = *node.WithSrv
-			}
-			if entry.Token == "" {
-				entry.Token = node.AccessToken
-			}
-			if entry.Name == "" {
-				entry.Name = node.Name
+		if id := strings.TrimSpace(rec.NodeID); id != "" {
+			if node, ok := byNode[id]; ok {
+				seen[id] = true
+				entry.Registered = true
+				entry.Online = node.Online
+				entry.Active = node.Active
+				entry.ServerID = node.ServerID
+				entry.Memory = node.Memory
+				entry.CPUs = node.CPUs
+				if node.WithSrv != nil && !desktopNodeBusyStatus(rec.Status) {
+					entry.WithSrv = *node.WithSrv
+				}
+				if entry.Token == "" {
+					entry.Token = node.AccessToken
+				}
+				if entry.Name == "" {
+					entry.Name = node.Name
+				}
+				applyHubDesktopReach(&entry, node)
 			}
 		}
 		view.Nodes = append(view.Nodes, entry)
 	}
 	for _, node := range hub.Nodes {
-		if seen[node.NodeID] {
+		id := strings.TrimSpace(node.NodeID)
+		if id != "" && (seen[id] || desktopNodesCoverHub(records, node)) {
 			continue
 		}
-		view.Nodes = append(view.Nodes, DesktopNodeEntry{
+		entry := DesktopNodeEntry{
 			DesktopNodeRecord: DesktopNodeRecord{
 				ID: "hub:" + node.ServerID, Name: node.Name, NodeID: node.NodeID, ServerID: node.ServerID,
 				Token: node.AccessToken, Status: desktopNodeStatusReady, WithSrv: node.WithSrv != nil && *node.WithSrv,
 			},
 			Registered: true, Online: node.Online, Active: node.Active,
 			Memory: node.Memory, CPUs: node.CPUs,
-		})
+		}
+		applyHubDesktopReach(&entry, node)
+		view.Nodes = append(view.Nodes, entry)
 	}
+	a.publishMissingDesktopReach(view.Nodes, byNode)
 	sortDesktopNodeEntries(view.Nodes)
 	return view, nil
+}
+
+// applyHubDesktopReach fills empty local fields from the registration Hub
+// stored, so a computer that did not run the install can still update it.
+func applyHubDesktopReach(entry *DesktopNodeEntry, node hubSelfDesktopNode) {
+	if entry == nil {
+		return
+	}
+	if entry.Mode == "" {
+		entry.Mode = strings.TrimSpace(node.ReachMode)
+	}
+	if entry.Host == "" {
+		entry.Host = strings.TrimSpace(node.ReachHost)
+	}
+	if entry.Port == 0 {
+		entry.Port = node.ReachPort
+	}
+	if entry.User == "" {
+		entry.User = strings.TrimSpace(node.ReachUser)
+	}
+	if entry.HostKey == "" {
+		entry.HostKey = strings.TrimSpace(node.ReachHostKey)
+	}
+	if entry.DeployDir == "" {
+		entry.DeployDir = strings.TrimSpace(node.DeployDir)
+	}
+	if entry.DesktopdAddr == "" {
+		entry.DesktopdAddr = strings.TrimSpace(node.DesktopdAddr)
+	}
+	if entry.DesktopdPort == 0 {
+		entry.DesktopdPort = node.DesktopdPort
+	}
+	if entry.DesktopdURL == "" {
+		entry.DesktopdURL = strings.TrimSpace(node.DesktopdURL)
+	}
+}
+
+func hubReachMissing(node hubSelfDesktopNode, rec DesktopNodeRecord) bool {
+	blank := func(local, remote string) bool {
+		return strings.TrimSpace(local) != "" && strings.TrimSpace(remote) == ""
+	}
+	return blank(rec.Mode, node.ReachMode) ||
+		blank(rec.Host, node.ReachHost) ||
+		blank(rec.User, node.ReachUser) ||
+		blank(rec.HostKey, node.ReachHostKey) ||
+		blank(rec.DeployDir, node.DeployDir) ||
+		blank(rec.DesktopdAddr, node.DesktopdAddr) ||
+		blank(rec.DesktopdURL, node.DesktopdURL) ||
+		(rec.Port > 0 && node.ReachPort == 0) ||
+		(rec.DesktopdPort > 0 && node.DesktopdPort == 0)
+}
+
+// rememberHubDesktopNodes copies the server registration onto this computer.
+// A desktop registered elsewhere becomes a local row. While a row is idle the
+// server's non-empty fields replace the local copy, so a later change made on
+// another computer shows up here. A deploy or update that is still running
+// keeps the record it started with.
+func (a *App) rememberHubDesktopNodes(nodes []hubSelfDesktopNode) ([]DesktopNodeRecord, error) {
+	desktopNodesMu.Lock()
+	defer desktopNodesMu.Unlock()
+	records, err := a.loadDesktopNodeRecords()
+	if err != nil {
+		return nil, err
+	}
+	records, changed := adoptHubDesktopNodes(records, nodes)
+	if changed {
+		if err := a.saveDesktopNodeRecords(records); err != nil {
+			return nil, err
+		}
+	}
+	return records, nil
+}
+
+func adoptHubDesktopNodes(records []DesktopNodeRecord, nodes []hubSelfDesktopNode) ([]DesktopNodeRecord, bool) {
+	byNode := map[string]int{}
+	byServer := map[string]int{}
+	for i, rec := range records {
+		if id := strings.TrimSpace(rec.NodeID); id != "" {
+			byNode[id] = i
+		}
+		if id := strings.TrimSpace(rec.ServerID); id != "" {
+			byServer[id] = i
+		}
+	}
+	changed := false
+	now := time.Now().UTC().Format(time.RFC3339)
+	for _, node := range nodes {
+		nodeID := strings.TrimSpace(node.NodeID)
+		if nodeID == "" {
+			continue
+		}
+		if i, ok := matchHubDesktopNode(records, byNode, byServer, node); ok {
+			// The in-progress record is the one the job is writing. Leave it,
+			// and do not add a second card for the same machine.
+			if desktopNodeBusyStatus(records[i].Status) {
+				continue
+			}
+			if fillDesktopNodeFromHub(&records[i], node) {
+				changed = true
+			}
+			indexHubDesktopNode(byNode, byServer, records[i], i)
+			continue
+		}
+		rec := DesktopNodeRecord{
+			ID: newDesktopNodeID(), Name: strings.TrimSpace(node.Name), NodeID: nodeID,
+			ServerID: strings.TrimSpace(node.ServerID), Token: strings.TrimSpace(node.AccessToken),
+			Status: desktopNodeStatusReady, CreatedAt: now, UpdatedAt: now,
+		}
+		if node.WithSrv != nil {
+			rec.WithSrv = *node.WithSrv
+		}
+		fillDesktopNodeFromHub(&rec, node)
+		records = append(records, rec)
+		indexHubDesktopNode(byNode, byServer, rec, len(records)-1)
+		changed = true
+	}
+	return records, changed
+}
+
+func matchHubDesktopNode(records []DesktopNodeRecord, byNode, byServer map[string]int, node hubSelfDesktopNode) (int, bool) {
+	if id := strings.TrimSpace(node.NodeID); id != "" {
+		if i, ok := byNode[id]; ok {
+			return i, true
+		}
+	}
+	if id := strings.TrimSpace(node.ServerID); id != "" {
+		if i, ok := byServer[id]; ok {
+			return i, true
+		}
+	}
+	incoming := hubReachRecord(node)
+	for i := range records {
+		// A row already tied to another registration stays that registration.
+		// Only a row that never received a node id can join this one.
+		if strings.TrimSpace(records[i].NodeID) != "" {
+			continue
+		}
+		if sameDesktopReachTarget(records[i], incoming) {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
+func indexHubDesktopNode(byNode, byServer map[string]int, rec DesktopNodeRecord, index int) {
+	if id := strings.TrimSpace(rec.NodeID); id != "" {
+		byNode[id] = index
+	}
+	if id := strings.TrimSpace(rec.ServerID); id != "" {
+		byServer[id] = index
+	}
+}
+
+func desktopNodesCoverHub(records []DesktopNodeRecord, node hubSelfDesktopNode) bool {
+	incoming := hubReachRecord(node)
+	id := strings.TrimSpace(node.NodeID)
+	for _, rec := range records {
+		if id != "" && strings.TrimSpace(rec.NodeID) == id {
+			return true
+		}
+		// An in-progress install has no node id yet. Hide the server card
+		// for that same machine until the install records its own node id.
+		if strings.TrimSpace(rec.NodeID) == "" && sameDesktopReachTarget(rec, incoming) {
+			return true
+		}
+	}
+	return false
+}
+
+func hubReachRecord(node hubSelfDesktopNode) DesktopNodeRecord {
+	rec := DesktopNodeRecord{
+		NodeID: strings.TrimSpace(node.NodeID), ServerID: strings.TrimSpace(node.ServerID),
+		Mode: strings.TrimSpace(node.ReachMode), Host: strings.TrimSpace(node.ReachHost),
+		Port: node.ReachPort, User: strings.TrimSpace(node.ReachUser),
+		DesktopdURL: strings.TrimSpace(node.DesktopdURL),
+	}
+	if rec.Mode == "" && rec.Host != "" {
+		rec.Mode = "ssh"
+	}
+	if rec.Mode == "" && rec.DesktopdURL != "" {
+		rec.Mode = "direct"
+	}
+	return rec
+}
+
+func sameDesktopReachTarget(a, b DesktopNodeRecord) bool {
+	// A bracketed IPv6 address and the same address without brackets are one host.
+	ah, bh := desktopNodeHost(a.Host), desktopNodeHost(b.Host)
+	au, bu := strings.TrimSpace(a.User), strings.TrimSpace(b.User)
+	if ah != "" && ah == bh && au != "" && au == bu && desktopSSHPort(a.Port) == desktopSSHPort(b.Port) {
+		return true
+	}
+	return sameDesktopURL(a.DesktopdURL, b.DesktopdURL)
+}
+
+// sameDesktopURL reports one desktopd. A trailing slash, a missing http port
+// and an expanded IPv6 host are the same address normalizeDesktopdURL stores.
+func sameDesktopURL(a, b string) bool {
+	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
+	if a == "" || b == "" {
+		return false
+	}
+	an, aerr := normalizeDesktopdURL(a)
+	bn, berr := normalizeDesktopdURL(b)
+	if aerr != nil || berr != nil {
+		return strings.TrimRight(a, "/") == strings.TrimRight(b, "/")
+	}
+	return an == bn
+}
+
+func desktopSSHPort(port int) int {
+	if port <= 0 {
+		return 22
+	}
+	return port
+}
+
+func fillDesktopNodeFromHub(rec *DesktopNodeRecord, node hubSelfDesktopNode) bool {
+	if rec == nil {
+		return false
+	}
+	busy := desktopNodeBusyStatus(rec.Status)
+	changed := false
+	take := func(dst *string, src string) {
+		src = strings.TrimSpace(src)
+		if src == "" {
+			return
+		}
+		cur := strings.TrimSpace(*dst)
+		if cur == src {
+			if *dst != src {
+				*dst = src
+				changed = true
+			}
+			return
+		}
+		if busy && cur != "" {
+			return
+		}
+		*dst = src
+		changed = true
+	}
+	takePort := func(dst *int, src int) {
+		if src <= 0 || *dst == src {
+			return
+		}
+		if busy && *dst > 0 {
+			return
+		}
+		*dst = src
+		changed = true
+	}
+	take(&rec.ServerID, node.ServerID)
+	take(&rec.NodeID, node.NodeID)
+	take(&rec.Name, node.Name)
+	take(&rec.Token, node.AccessToken)
+	take(&rec.Mode, node.ReachMode)
+	take(&rec.Host, node.ReachHost)
+	take(&rec.User, node.ReachUser)
+	take(&rec.HostKey, node.ReachHostKey)
+	take(&rec.DeployDir, node.DeployDir)
+	take(&rec.DesktopdAddr, node.DesktopdAddr)
+	take(&rec.DesktopdURL, node.DesktopdURL)
+	takePort(&rec.Port, node.ReachPort)
+	takePort(&rec.DesktopdPort, node.DesktopdPort)
+	if strings.TrimSpace(rec.Mode) == "" {
+		switch {
+		case strings.TrimSpace(rec.Host) != "":
+			rec.Mode = "ssh"
+			changed = true
+		case strings.TrimSpace(rec.DesktopdURL) != "":
+			rec.Mode = "direct"
+			changed = true
+		}
+	}
+	if node.WithSrv != nil && !busy && rec.WithSrv != *node.WithSrv {
+		rec.WithSrv = *node.WithSrv
+		changed = true
+	}
+	if changed {
+		rec.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	return changed
+}
+
+func desktopNodeReachBody(rec DesktopNodeRecord) map[string]any {
+	mode := strings.TrimSpace(rec.Mode)
+	if mode != "ssh" && mode != "direct" {
+		switch {
+		case strings.TrimSpace(rec.Host) != "":
+			mode = "ssh"
+		case strings.TrimSpace(rec.DesktopdURL) != "":
+			mode = "direct"
+		default:
+			mode = ""
+		}
+	}
+	return map[string]any{
+		"mode":          mode,
+		"host":          desktopNodeHost(rec.Host),
+		"port":          rec.Port,
+		"user":          rec.User,
+		"host_key":      rec.HostKey,
+		"deploy_dir":    rec.DeployDir,
+		"desktopd_addr": rec.DesktopdAddr,
+		"desktopd_port": rec.DesktopdPort,
+		"desktopd_url":  rec.DesktopdURL,
+	}
+}
+
+func desktopNodeReachWorthPublishing(rec DesktopNodeRecord) bool {
+	return strings.TrimSpace(rec.NodeID) != "" && (strings.TrimSpace(rec.Host) != "" || strings.TrimSpace(rec.DesktopdURL) != "")
+}
+
+// publishDesktopNodeReach writes the reach record onto the Hub registration.
+// A failure is returned and does not change the local record. The password
+// and the desktopd token are not in the body.
+// desktopNodeReachRouteQuietFor is how long a missing reach route stays quiet.
+// The list is already being served by an older Hub; repeating the PUT on
+// every open only delays the page. A Hub that gains the route is tried again
+// after this pause.
+var desktopNodeReachRouteQuietFor = 2 * time.Minute
+
+var (
+	desktopNodeReachRouteQuietMu    sync.Mutex
+	desktopNodeReachRouteQuietUntil time.Time
+)
+
+func desktopNodeReachRouteQuiet() bool {
+	desktopNodeReachRouteQuietMu.Lock()
+	defer desktopNodeReachRouteQuietMu.Unlock()
+	return time.Now().Before(desktopNodeReachRouteQuietUntil)
+}
+
+func noteDesktopNodeReachRouteMissing() {
+	desktopNodeReachRouteQuietMu.Lock()
+	desktopNodeReachRouteQuietUntil = time.Now().Add(desktopNodeReachRouteQuietFor)
+	desktopNodeReachRouteQuietMu.Unlock()
+}
+
+func (a *App) publishDesktopNodeReach(rec DesktopNodeRecord) error {
+	if !desktopNodeReachWorthPublishing(rec) || desktopNodeReachRouteQuiet() {
+		return nil
+	}
+	serverID := strings.TrimSpace(rec.ServerID)
+	if serverID == "" {
+		id, err := a.hubServerIDForNode(rec.NodeID)
+		if err != nil {
+			return err
+		}
+		serverID = id
+	}
+	err := a.desktopBotCall(context.Background(), http.MethodPut, "/api/v1/bots/desktop-node/"+url.PathEscape(serverID)+"/reach", desktopNodeReachBody(rec), nil, 15*time.Second)
+	var missing desktopHubMissingRouteError
+	if errors.As(err, &missing) {
+		noteDesktopNodeReachRouteMissing()
+	}
+	return err
+}
+
+// noteDesktopNodeReach publishes the reach record after a registration.
+// A Hub miss is logged. The deploy itself still counts as done.
+func (a *App) noteDesktopNodeReach(rec DesktopNodeRecord) {
+	if err := a.publishDesktopNodeReach(rec); err != nil {
+		log.Printf("[desktop-node] save reach failed node=%s err=%v", rec.NodeID, err)
+	}
+}
+
+func (a *App) publishMissingDesktopReach(nodes []DesktopNodeEntry, byNode map[string]hubSelfDesktopNode) {
+	for _, entry := range nodes {
+		if desktopNodeBusyStatus(entry.Status) || !entry.Registered || strings.TrimSpace(entry.NodeID) == "" {
+			continue
+		}
+		node, ok := byNode[strings.TrimSpace(entry.NodeID)]
+		if !ok || !hubReachMissing(node, entry.DesktopNodeRecord) {
+			continue
+		}
+		if err := a.publishDesktopNodeReach(entry.DesktopNodeRecord); err != nil {
+			log.Printf("[desktop-node] save reach failed node=%s err=%v", entry.NodeID, err)
+		}
+	}
 }
 
 // DeployDesktopNode starts a one-click deploy: the assistant agent installs
@@ -545,7 +981,7 @@ func (a *App) ListDesktopNodes() (*DesktopNodesView, error) {
 // registers it on Hub for this user only. SrvOnly (私有云端服务) skips
 // desktopd and installs MaClawSrv + the botnode tunnel instead.
 func (a *App) DeployDesktopNode(req DesktopNodeDeployRequest) (*DesktopNodeRecord, error) {
-	req.Host = strings.TrimSpace(req.Host)
+	req.Host = desktopNodeHost(req.Host)
 	req.User = strings.TrimSpace(req.User)
 	if req.Port <= 0 {
 		req.Port = 22
@@ -573,12 +1009,8 @@ func (a *App) DeployDesktopNode(req DesktopNodeDeployRequest) (*DesktopNodeRecor
 		name = req.User + "@" + req.Host
 	}
 	hubURL, _, _ := a.getHubCredentials()
-	id := newDesktopNodeID()
-	if !claimDesktopNodeJob(id) {
-		return nil, fmt.Errorf("这台桌面正在部署或更新")
-	}
-	rec, err := a.insertDesktopNode(DesktopNodeRecord{
-		ID: id, Name: name, Mode: "ssh",
+	rec, err := a.beginDesktopNodeDeploy(DesktopNodeRecord{
+		Name: name, Mode: "ssh",
 		Host: req.Host, Port: req.Port, User: req.User, HostKey: conn.hostKey,
 		DeployDir: desktopNodeDeployDir, DesktopdPort: desktopNodeDesktopdPort,
 		HubURL:  strings.TrimRight(strings.TrimSpace(hubURL), "/"),
@@ -586,11 +1018,113 @@ func (a *App) DeployDesktopNode(req DesktopNodeDeployRequest) (*DesktopNodeRecor
 		Status:  desktopNodeStatusDeploying, Message: desktopNodeDeployMessage(req.WithSrv),
 	})
 	if err != nil {
-		releaseDesktopNodeJob(id)
 		return nil, err
 	}
+	a.emitEvent(desktopNodesEvent, rec.ID)
 	a.spawnDesktopNodeJob(rec, req.Password, privilege, desktopNodeJob{})
 	return &rec, nil
+}
+
+// beginDesktopNodeDeploy records one install. An idle row for this SSH target
+// that never received a node id or a server id is continued, so a second add
+// does not create another card. A row of this machine whose job is still
+// running blocks the new one. A busy status left by a crashed process is
+// settled first: that word is not a lock. A finished registration is left
+// as its own row.
+func (a *App) beginDesktopNodeDeploy(rec DesktopNodeRecord) (DesktopNodeRecord, error) {
+	if err := a.noteSettledDesktopNodeJobs(); err != nil {
+		return DesktopNodeRecord{}, err
+	}
+	desktopNodesMu.Lock()
+	defer desktopNodesMu.Unlock()
+	records, err := a.loadDesktopNodeRecords()
+	if err != nil {
+		return DesktopNodeRecord{}, err
+	}
+	for i := range records {
+		if sameDesktopReachTarget(records[i], rec) && desktopNodeBusyStatus(records[i].Status) {
+			return DesktopNodeRecord{}, fmt.Errorf("这台桌面正在部署或更新")
+		}
+	}
+	reuse := -1
+	for i := range records {
+		if !desktopNodeCanFoldAway(records[i]) || !sameDesktopReachTarget(records[i], rec) {
+			continue
+		}
+		if reuse < 0 || desktopNodeFoldPrefers(records[i], records[reuse]) {
+			reuse = i
+		}
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	if reuse >= 0 {
+		prev := records[reuse].Status
+		kept := records[reuse]
+		if strings.TrimSpace(kept.Name) == "" {
+			kept.Name = rec.Name
+		}
+		kept.Mode = rec.Mode
+		kept.Host = desktopNodeHost(rec.Host)
+		kept.Port = rec.Port
+		kept.User = rec.User
+		if rec.HostKey != "" {
+			kept.HostKey = rec.HostKey
+		}
+		if rec.DeployDir != "" {
+			kept.DeployDir = rec.DeployDir
+		}
+		if rec.DesktopdPort > 0 {
+			kept.DesktopdPort = rec.DesktopdPort
+		}
+		if rec.HubURL != "" {
+			kept.HubURL = rec.HubURL
+		}
+		kept.WithSrv = rec.WithSrv
+		kept.Status = rec.Status
+		kept.Message = rec.Message
+		noteDesktopNodeJobStart(&kept, prev)
+		kept.UpdatedAt = now
+		if !claimDesktopNodeJob(kept.ID) {
+			return DesktopNodeRecord{}, fmt.Errorf("这台桌面正在部署或更新")
+		}
+		records[reuse] = kept
+		out := make([]DesktopNodeRecord, 0, len(records))
+		for i := range records {
+			if i != reuse && desktopNodeCanFoldAway(records[i]) && sameDesktopReachTarget(records[i], rec) {
+				fillBlankDesktopNode(&kept, records[i])
+				continue
+			}
+			out = append(out, records[i])
+		}
+		// fillBlank may have run after the keeper was copied into out.
+		for i := range out {
+			if out[i].ID == kept.ID {
+				out[i] = kept
+			}
+		}
+		if err := a.saveDesktopNodeRecords(out); err != nil {
+			releaseDesktopNodeJob(kept.ID)
+			return DesktopNodeRecord{}, err
+		}
+		return kept, nil
+	}
+	if strings.TrimSpace(rec.ID) == "" {
+		rec.ID = newDesktopNodeID()
+	}
+	rec.Host = desktopNodeHost(rec.Host)
+	if rec.CreatedAt == "" {
+		rec.CreatedAt = now
+	}
+	rec.UpdatedAt = now
+	noteDesktopNodeJobStart(&rec, "")
+	if !claimDesktopNodeJob(rec.ID) {
+		return DesktopNodeRecord{}, fmt.Errorf("这台桌面正在部署或更新")
+	}
+	records = append(records, rec)
+	if err := a.saveDesktopNodeRecords(records); err != nil {
+		releaseDesktopNodeJob(rec.ID)
+		return DesktopNodeRecord{}, err
+	}
+	return rec, nil
 }
 
 // RetryDesktopNode checks an SSH desktopd again and registers it when it is
@@ -650,6 +1184,9 @@ func (a *App) RetryDesktopNode(id, password string) (*DesktopNodeRecord, error) 
 // same installer. The existing token and Hub link stay; this GUI only checks
 // that the service came back.
 func (a *App) UpgradeDesktopNode(id, password string) (*DesktopNodeRecord, error) {
+	if err := a.noteSettledDesktopNodeJobs(); err != nil {
+		return nil, err
+	}
 	rec, err := a.findDesktopNode(id)
 	if err != nil {
 		return nil, err
@@ -697,6 +1234,9 @@ func (a *App) UpgradeDesktopNode(id, password string) (*DesktopNodeRecord, error
 // finished registering. withSrv is the choice made on the desktop page.
 // An already registered desktop is updated instead, so its token stays.
 func (a *App) RedeployDesktopNode(id, password string, withSrv bool) (*DesktopNodeRecord, error) {
+	if err := a.noteSettledDesktopNodeJobs(); err != nil {
+		return nil, err
+	}
 	rec, err := a.findDesktopNode(id)
 	if err != nil {
 		return nil, err
@@ -852,24 +1392,29 @@ func (a *App) UseCloudDesktop() error {
 	return nil
 }
 
-// DeleteDesktopNode unregisters the desktopd on Hub and forgets the record.
-// The desktopd itself keeps running on its machine.
+// DeleteDesktopNode removes one desktop from the settings list.
+// A registration Hub still has is removed there first, and the desktopd
+// keeps running on its machine. A row Hub does not list is dropped locally.
+// A row that still has a node id stays when Hub cannot be asked, including
+// when the last install job failed, so the registration is not left behind.
 func (a *App) DeleteDesktopNode(id string) error {
+	if desktopNodeJobLive(id) {
+		return fmt.Errorf("这台桌面正在部署或更新，完成后再删除")
+	}
 	rec, recErr := a.findDesktopNode(id)
-	serverID := ""
-	if recErr == nil {
-		serverID = rec.ServerID
-		if serverID == "" && rec.NodeID != "" {
-			serverID, _ = a.hubServerIDForNode(rec.NodeID)
-		}
-	} else if strings.HasPrefix(id, "hub:") {
-		serverID = strings.TrimPrefix(id, "hub:")
-	} else {
+	if recErr != nil && !strings.HasPrefix(id, "hub:") {
 		return recErr
 	}
-	if serverID != "" {
+	serverID, listed, err := a.desktopNodeRegistration(rec, recErr == nil, id)
+	if err != nil {
+		return err
+	}
+	if listed {
 		var out hubSelfDesktopView
-		if err := a.desktopBotCall(context.Background(), http.MethodDelete, "/api/v1/self-desktop-nodes/"+url.PathEscape(serverID), nil, &out, 30*time.Second); err != nil {
+		if err := a.desktopBotCall(context.Background(), http.MethodDelete, "/api/v1/self-desktop-nodes/"+url.PathEscape(serverID), nil, &out, 30*time.Second); err != nil && !desktopNodeHubGone(err) {
+			if desktopNodeFeatureDisabled(err) {
+				return errors.New(desktopNodeFeatureOffMessage)
+			}
 			return err
 		}
 	}
@@ -879,24 +1424,90 @@ func (a *App) DeleteDesktopNode(id string) error {
 			_ = desktopdHubLinkCall(ctx, http.DefaultClient, rec.DesktopdURL, rec.Token, http.MethodDelete, nil, nil)
 			cancel()
 		}
-		desktopNodesMu.Lock()
-		records, err := a.loadDesktopNodeRecords()
-		if err == nil {
-			kept := records[:0]
-			for _, item := range records {
-				if item.ID != rec.ID {
-					kept = append(kept, item)
-				}
-			}
-			err = a.saveDesktopNodeRecords(kept)
-		}
-		desktopNodesMu.Unlock()
-		if err != nil {
+		if err := a.forgetDesktopNodeRecord(rec.ID); err != nil {
 			return err
 		}
 	}
 	a.emitEvent(desktopNodesEvent, id)
 	return nil
+}
+
+// desktopNodeRegistration is the Hub server id when this desktop is still
+// registered. listed is false when Hub has no registration. An error means
+// Hub could not be asked, and the caller keeps the local row.
+func (a *App) desktopNodeRegistration(rec DesktopNodeRecord, haveRec bool, id string) (string, bool, error) {
+	if strings.HasPrefix(id, "hub:") {
+		serverID := strings.TrimPrefix(id, "hub:")
+		if serverID == "" {
+			return "", false, fmt.Errorf("desktopd 记录不存在")
+		}
+		return serverID, true, nil
+	}
+	if !haveRec {
+		return "", false, fmt.Errorf("desktopd 记录不存在")
+	}
+	if strings.TrimSpace(rec.NodeID) == "" && strings.TrimSpace(rec.ServerID) == "" {
+		return "", false, nil
+	}
+	if nodeID := strings.TrimSpace(rec.NodeID); nodeID != "" {
+		found, lookErr := a.hubServerIDForNode(nodeID)
+		if lookErr == nil && found != "" {
+			return found, true, nil
+		}
+		if desktopNodeNotListed(lookErr) {
+			return "", false, nil
+		}
+		if lookErr != nil {
+			return "", false, lookErr
+		}
+		return "", false, nil
+	}
+	serverID := strings.TrimSpace(rec.ServerID)
+	hub, err := a.loadHubSelfDesktops()
+	if err != nil {
+		return "", false, err
+	}
+	for _, node := range hub.Nodes {
+		if strings.TrimSpace(node.ServerID) == serverID {
+			return serverID, true, nil
+		}
+	}
+	return "", false, nil
+}
+
+func desktopNodeNotListed(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "没有这台 desktopd 的注册")
+}
+
+func desktopNodeHubGone(err error) bool {
+	var coded *desktopCodedError
+	if !errors.As(err, &coded) {
+		return false
+	}
+	// Registration switched off is also HTTP 404 (EDGE_DISABLED). That is not
+	// "this desktop is gone": only a missing service record is.
+	return coded.Code == "DOCKER_SERVICE_NOT_FOUND"
+}
+
+func desktopNodeFeatureDisabled(err error) bool {
+	var coded *desktopCodedError
+	return errors.As(err, &coded) && coded.Code == "EDGE_DISABLED"
+}
+
+func (a *App) forgetDesktopNodeRecord(id string) error {
+	desktopNodesMu.Lock()
+	defer desktopNodesMu.Unlock()
+	records, err := a.loadDesktopNodeRecords()
+	if err != nil {
+		return err
+	}
+	kept := records[:0]
+	for _, item := range records {
+		if item.ID != id {
+			kept = append(kept, item)
+		}
+	}
+	return a.saveDesktopNodeRecords(kept)
 }
 
 type desktopNodesBackup struct {
@@ -983,7 +1594,7 @@ func (a *App) importDesktopNodes(raw []byte) (int, error) {
 			}
 		}
 		if !matched {
-			if in.ID == "" || strings.HasPrefix(in.ID, "hub:") {
+			if in.ID == "" || strings.HasPrefix(in.ID, "hub:") || desktopNodeIDTaken(records, in.ID) {
 				in.ID = newDesktopNodeID()
 			}
 			records = append(records, in)
@@ -999,14 +1610,278 @@ func (a *App) importDesktopNodes(raw []byte) (int, error) {
 	return count, nil
 }
 
+// sameDesktopNode reports that incoming backup row b is the stored row a.
+// Two node ids are two registrations, even on one SSH login or one desktopd
+// URL. A backup that already has a node id still matches a stored attempt
+// that has none, so the restore updates that card instead of adding another.
+// A backup with no node id does not match a stored registration: replacing
+// that row would drop the node id.
 func sameDesktopNode(a, b DesktopNodeRecord) bool {
-	if a.NodeID != "" && a.NodeID == b.NodeID {
+	aID := strings.TrimSpace(a.NodeID)
+	bID := strings.TrimSpace(b.NodeID)
+	if aID != "" && bID != "" {
+		return aID == bID
+	}
+	if aID != "" {
+		return false
+	}
+	// Import uses the same host and port identity as the live list. An empty
+	// host must not collapse every port-22 row that has not been filled in.
+	ah := desktopNodeHost(a.Host)
+	if a.Mode == "ssh" && b.Mode == "ssh" && ah != "" && ah == desktopNodeHost(b.Host) && desktopSSHPort(a.Port) == desktopSSHPort(b.Port) && a.User == b.User {
 		return true
 	}
-	if a.Mode == "ssh" && b.Mode == "ssh" && a.Host == b.Host && a.Port == b.Port && a.User == b.User {
-		return true
+	return a.Mode == "direct" && b.Mode == "direct" && sameDesktopURL(a.DesktopdURL, b.DesktopdURL)
+}
+
+// desktopNodeCanFoldAway is an idle local row that never received a
+// registration id. A second attempt at the same machine is the same row.
+func desktopNodeCanFoldAway(rec DesktopNodeRecord) bool {
+	return strings.TrimSpace(rec.NodeID) == "" && strings.TrimSpace(rec.ServerID) == "" && !desktopNodeBusyStatus(rec.Status)
+}
+
+// desktopNodeFoldPrefers reports that a is the attempt to keep.
+func desktopNodeFoldPrefers(a, b DesktopNodeRecord) bool {
+	if a.UpdatedAt != b.UpdatedAt {
+		return a.UpdatedAt > b.UpdatedAt
 	}
-	return a.Mode == "direct" && b.Mode == "direct" && a.DesktopdURL != "" && a.DesktopdURL == b.DesktopdURL
+	if (a.HostKey != "") != (b.HostKey != "") {
+		return a.HostKey != ""
+	}
+	if (a.LastResult != "") != (b.LastResult != "") {
+		return a.LastResult != ""
+	}
+	return a.ID < b.ID
+}
+
+func fillBlankDesktopNode(dst *DesktopNodeRecord, src DesktopNodeRecord) {
+	if dst == nil {
+		return
+	}
+	take := func(d *string, s string) {
+		if strings.TrimSpace(*d) == "" && strings.TrimSpace(s) != "" {
+			*d = strings.TrimSpace(s)
+		}
+	}
+	take(&dst.Name, src.Name)
+	take(&dst.Mode, src.Mode)
+	take(&dst.Host, src.Host)
+	take(&dst.User, src.User)
+	take(&dst.HostKey, src.HostKey)
+	take(&dst.DeployDir, src.DeployDir)
+	take(&dst.DesktopdAddr, src.DesktopdAddr)
+	take(&dst.DesktopdURL, src.DesktopdURL)
+	take(&dst.Token, src.Token)
+	take(&dst.HubURL, src.HubURL)
+	take(&dst.ServerID, src.ServerID)
+	take(&dst.NodeID, src.NodeID)
+	take(&dst.LastKind, src.LastKind)
+	take(&dst.LastResult, src.LastResult)
+	take(&dst.LastAt, src.LastAt)
+	if dst.Port <= 0 && src.Port > 0 {
+		dst.Port = src.Port
+	}
+	if dst.DesktopdPort <= 0 && src.DesktopdPort > 0 {
+		dst.DesktopdPort = src.DesktopdPort
+	}
+	if dst.WithSrv && !dst.SrvTokenSet && src.WithSrv && src.SrvTokenSet {
+		dst.SrvTokenSet = true
+	}
+	if host := desktopNodeHost(dst.Host); host != "" {
+		dst.Host = host
+	}
+}
+
+// foldIdleUnregisteredDesktopNodes keeps one idle row per machine when none
+// of those rows has a node id or a server id. A row that already belongs to
+// a registration stays beside them, and a deploy that is still running is
+// left in place.
+func foldIdleUnregisteredDesktopNodes(records []DesktopNodeRecord) ([]DesktopNodeRecord, bool) {
+	if len(records) < 2 {
+		return records, false
+	}
+	drop := make([]bool, len(records))
+	changed := false
+	for i := range records {
+		if drop[i] || !desktopNodeCanFoldAway(records[i]) {
+			continue
+		}
+		for j := i + 1; j < len(records); j++ {
+			if drop[j] || !desktopNodeCanFoldAway(records[j]) || !sameDesktopReachTarget(records[i], records[j]) {
+				continue
+			}
+			loser, keeper := i, j
+			if desktopNodeFoldPrefers(records[i], records[j]) {
+				loser, keeper = j, i
+			}
+			fillBlankDesktopNode(&records[keeper], records[loser])
+			drop[loser] = true
+			changed = true
+			if loser == i {
+				break
+			}
+		}
+	}
+	if !changed {
+		return records, false
+	}
+	kept := make([]DesktopNodeRecord, 0, len(records))
+	for i := range records {
+		if !drop[i] {
+			kept = append(kept, records[i])
+		}
+	}
+	return kept, true
+}
+
+// foldSameDesktopNodeIDs keeps one local row per node id. A second deploy
+// enrolls the desktopd that is already linked, so the new row receives the
+// same node id as the row already stored. One id is one registration.
+func foldSameDesktopNodeIDs(records []DesktopNodeRecord) ([]DesktopNodeRecord, bool) {
+	if len(records) < 2 {
+		return records, false
+	}
+	groups := map[string][]int{}
+	for i := range records {
+		id := strings.TrimSpace(records[i].NodeID)
+		if id == "" {
+			continue
+		}
+		groups[id] = append(groups[id], i)
+	}
+	return collapseDesktopNodeGroups(records, groups)
+}
+
+// foldSameDesktopServerIDs keeps one local row per server id when the rows
+// do not belong to two different node ids. A row that already has this
+// server id and no node id is the same registration as the row that does.
+func foldSameDesktopServerIDs(records []DesktopNodeRecord) ([]DesktopNodeRecord, bool) {
+	if len(records) < 2 {
+		return records, false
+	}
+	groups := map[string][]int{}
+	for i := range records {
+		id := strings.TrimSpace(records[i].ServerID)
+		if id == "" {
+			continue
+		}
+		groups[id] = append(groups[id], i)
+	}
+	usable := map[string][]int{}
+	for id, idxs := range groups {
+		if len(idxs) < 2 {
+			continue
+		}
+		distinct := map[string]struct{}{}
+		for _, i := range idxs {
+			if nodeID := strings.TrimSpace(records[i].NodeID); nodeID != "" {
+				distinct[nodeID] = struct{}{}
+			}
+		}
+		// Two node ids on one server id are not one registration.
+		if len(distinct) > 1 {
+			continue
+		}
+		usable[id] = idxs
+	}
+	return collapseDesktopNodeGroups(records, usable)
+}
+
+func collapseDesktopNodeGroups(records []DesktopNodeRecord, groups map[string][]int) ([]DesktopNodeRecord, bool) {
+	if len(records) < 2 || len(groups) == 0 {
+		return records, false
+	}
+	drop := make([]bool, len(records))
+	changed := false
+	for _, idxs := range groups {
+		if len(idxs) < 2 {
+			continue
+		}
+		live := -1
+		liveCount := 0
+		for _, i := range idxs {
+			if desktopNodeJobLive(records[i].ID) {
+				live = i
+				liveCount++
+			}
+		}
+		if liveCount > 1 {
+			continue
+		}
+		keeper := live
+		if keeper < 0 {
+			keeper = idxs[0]
+			for _, i := range idxs[1:] {
+				if desktopNodeFoldPrefers(records[i], records[keeper]) {
+					keeper = i
+				}
+			}
+		}
+		for _, i := range idxs {
+			if i == keeper {
+				continue
+			}
+			fillBlankDesktopNode(&records[keeper], records[i])
+			drop[i] = true
+			changed = true
+		}
+	}
+	if !changed {
+		return records, false
+	}
+	kept := make([]DesktopNodeRecord, 0, len(records))
+	for i := range records {
+		if !drop[i] {
+			kept = append(kept, records[i])
+		}
+	}
+	return kept, true
+}
+
+// dropIdleDuplicateNodeIDs removes idle rows that repeat keepID's node id
+// or its server id. A different node id on that server id stays. The row
+// being written stays, including when a job still holds it.
+func dropIdleDuplicateNodeIDs(records []DesktopNodeRecord, keepID string) ([]DesktopNodeRecord, bool) {
+	keep := -1
+	nodeID := ""
+	serverID := ""
+	for i := range records {
+		if records[i].ID == keepID {
+			keep = i
+			nodeID = strings.TrimSpace(records[i].NodeID)
+			serverID = strings.TrimSpace(records[i].ServerID)
+			break
+		}
+	}
+	if keep < 0 || (nodeID == "" && serverID == "") {
+		return records, false
+	}
+	drop := make([]bool, len(records))
+	changed := false
+	for i := range records {
+		if i == keep || desktopNodeJobLive(records[i].ID) {
+			continue
+		}
+		otherNode := strings.TrimSpace(records[i].NodeID)
+		sameNode := nodeID != "" && otherNode == nodeID
+		sameServer := serverID != "" && strings.TrimSpace(records[i].ServerID) == serverID && (otherNode == "" || otherNode == nodeID)
+		if !sameNode && !sameServer {
+			continue
+		}
+		fillBlankDesktopNode(&records[keep], records[i])
+		drop[i] = true
+		changed = true
+	}
+	if !changed {
+		return records, false
+	}
+	kept := make([]DesktopNodeRecord, 0, len(records))
+	for i := range records {
+		if !drop[i] {
+			kept = append(kept, records[i])
+		}
+	}
+	return kept, true
 }
 
 func (a *App) findDesktopNode(id string) (DesktopNodeRecord, error) {
@@ -1038,13 +1913,33 @@ func (a *App) desktopNodeServerID(id string) (string, error) {
 	return a.hubServerIDForNode(rec.NodeID)
 }
 
-func (a *App) hubServerIDForNode(nodeID string) (string, error) {
+// desktopNodeFeatureOffMessage is the list answer when self-registration is
+// switched off. That answer is an empty 200, not a missing desktop, so a
+// delete must not treat it as "this registration is gone".
+const desktopNodeFeatureOffMessage = "内网桌面登记当前没有打开"
+
+func desktopNodeFeatureOff(hub hubSelfDesktopView) bool {
+	return !hub.Enabled && len(hub.Nodes) == 0
+}
+
+func (a *App) loadHubSelfDesktops() (hubSelfDesktopView, error) {
 	var hub hubSelfDesktopView
 	if err := a.desktopBotCall(context.Background(), http.MethodGet, "/api/v1/bots/desktop-node", nil, &hub, 20*time.Second); err != nil {
+		return hub, err
+	}
+	if desktopNodeFeatureOff(hub) {
+		return hub, errors.New(desktopNodeFeatureOffMessage)
+	}
+	return hub, nil
+}
+
+func (a *App) hubServerIDForNode(nodeID string) (string, error) {
+	hub, err := a.loadHubSelfDesktops()
+	if err != nil {
 		return "", err
 	}
 	for _, node := range hub.Nodes {
-		if node.NodeID == nodeID {
+		if strings.TrimSpace(node.NodeID) == strings.TrimSpace(nodeID) {
 			return node.ServerID, nil
 		}
 	}
@@ -1092,6 +1987,30 @@ func desktopNodeJobLive(id string) bool {
 
 func desktopNodeBusyStatus(status string) bool {
 	return status == desktopNodeStatusDeploying || status == desktopNodeStatusUpgrading || status == desktopNodeStatusRegistering
+}
+
+// noteSettledDesktopNodeJobs writes a busy status back to failed when this
+// process has no job for that row. A new deploy, update, or redeploy refuses
+// on that status, so the refusal has to see a status that still has a claim.
+func (a *App) noteSettledDesktopNodeJobs() error {
+	desktopNodesMu.Lock()
+	records, err := a.loadDesktopNodeRecords()
+	if err != nil {
+		desktopNodesMu.Unlock()
+		return err
+	}
+	records, changed := settleDesktopNodeJobs(records)
+	if changed {
+		err = a.saveDesktopNodeRecords(records)
+	}
+	desktopNodesMu.Unlock()
+	if err != nil {
+		return err
+	}
+	if changed {
+		a.emitEvent(desktopNodesEvent, "")
+	}
+	return nil
 }
 
 // settleDesktopNodeJobs marks a busy record failed when no job in this process
@@ -1474,12 +2393,15 @@ func (a *App) finishDesktopNodeConn(conn *desktopNodeSSH, rec DesktopNodeRecord,
 	nodeID, err := a.enrollDesktopd(ctx, client, base, directBase, token, rec, srvAdmin)
 	if nodeID != "" {
 		rec.NodeID = nodeID
+		rec.DesktopdPort = port
+		rec.DesktopdAddr = desktopdAddr
 		_, _ = a.updateDesktopNode(rec.ID, func(r *DesktopNodeRecord) {
 			r.NodeID = nodeID
 			r.Token = token
 			r.DesktopdPort = port
 			r.DesktopdAddr = desktopdAddr
 		})
+		a.noteDesktopNodeReach(rec)
 	}
 	if err != nil {
 		return err
@@ -1522,7 +2444,9 @@ func (a *App) registerDirectDesktopNode(rec DesktopNodeRecord) error {
 	}
 	nodeID, err := a.enrollDesktopd(ctx, client, rec.DesktopdURL, rec.DesktopdURL, rec.Token, rec, "")
 	if nodeID != "" {
+		rec.NodeID = nodeID
 		_, _ = a.updateDesktopNode(rec.ID, func(r *DesktopNodeRecord) { r.NodeID = nodeID })
+		a.noteDesktopNodeReach(rec)
 	}
 	if err != nil {
 		a.setDesktopNodeStatus(rec.ID, desktopNodeStatusFailed, err.Error())
@@ -1539,9 +2463,13 @@ func (a *App) registerDirectDesktopNode(rec DesktopNodeRecord) error {
 
 // enrollDesktopd asks Hub for a personal code and hands it to desktopd, which
 // enrolls itself and opens its tunnel. The old node of this record, if any,
-// is unregistered once the new one is up. base is how this call reaches the
-// desktopd API (loopback over the SSH tunnel, or the typed URL); directBase
-// is the intranet address advertised to Hub that other machines probe.
+// is unregistered once the new one is up. A desktopd that is already linked
+// stays on that node when this account's list still contains it, or when
+// that list cannot be read. A list that succeeded and does not contain the
+// linked node is a registration that was removed: the link is cleared and a
+// new code is issued. base is how this call reaches the desktopd API
+// (loopback over the SSH tunnel, or the typed URL); directBase is the
+// intranet address advertised to Hub that other machines probe.
 func (a *App) enrollDesktopd(ctx context.Context, client *http.Client, base, directBase, token string, rec DesktopNodeRecord, srvAdmin string) (string, error) {
 	hubURL, _, err := a.getHubCredentials()
 	if err != nil || strings.TrimSpace(hubURL) == "" {
@@ -1562,12 +2490,20 @@ func (a *App) enrollDesktopd(ctx context.Context, client *http.Client, base, dir
 		a.desktopNodeDetail(rec.ID, "enroll-link", err.Error())
 		return "", err
 	}
-	if linked.Enrolled && linked.NodeID != "" {
-		if err := a.waitDesktopNodeOnline(ctx, client, base, token, &linked); err != nil {
+	if linked.Enrolled && strings.TrimSpace(linked.NodeID) != "" {
+		owned, confirmed := a.desktopNodeLinkOwned(linked.NodeID)
+		if !confirmed || owned {
+			if err := a.waitDesktopNodeOnline(ctx, client, base, token, &linked); err != nil {
+				return linked.NodeID, err
+			}
+			a.retireReplacedDesktopNode(ctx, rec.NodeID, linked.NodeID)
+			return linked.NodeID, nil
+		}
+		if err := desktopdHubLinkCall(ctx, client, base, token, http.MethodDelete, nil, nil); err != nil {
+			a.desktopNodeDetail(rec.ID, "enroll-link", err.Error())
 			return linked.NodeID, err
 		}
-		a.retireReplacedDesktopNode(ctx, rec.NodeID, linked.NodeID)
-		return linked.NodeID, nil
+		a.desktopNodeDetail(rec.ID, "enroll", "hub 上已没有节点 "+strings.TrimSpace(linked.NodeID)+"，重新注册")
 	}
 	issueCode := func() error {
 		return a.desktopBotCall(ctx, http.MethodPost, "/api/v1/bots/desktop-node/code", map[string]string{"name": rec.Name}, &code, 20*time.Second)
@@ -1622,6 +2558,26 @@ func (a *App) enrollDesktopd(ctx context.Context, client *http.Client, base, dir
 	}
 	a.retireReplacedDesktopNode(ctx, rec.NodeID, status.NodeID)
 	return status.NodeID, nil
+}
+
+// desktopNodeLinkOwned reports whether nodeID is on this account's Hub
+// list. confirmed is false when the list itself failed, including when
+// self-registration is switched off. That answer is not "this node is gone".
+func (a *App) desktopNodeLinkOwned(nodeID string) (owned, confirmed bool) {
+	hub, err := a.loadHubSelfDesktops()
+	if err != nil {
+		return false, false
+	}
+	nodeID = strings.TrimSpace(nodeID)
+	if nodeID == "" {
+		return false, true
+	}
+	for _, node := range hub.Nodes {
+		if strings.TrimSpace(node.NodeID) == nodeID {
+			return true, true
+		}
+	}
+	return false, true
 }
 
 // desktopNodeCapFull is Hub refusing a new node because the tenant is at
@@ -1761,8 +2717,13 @@ func normalizeDesktopdURL(raw string) (string, error) {
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil {
 		return "", fmt.Errorf("desktopd 地址应为 http://IP:18081 这样的形式")
 	}
+	host := desktopNodeHost(u.Hostname())
 	if u.Port() == "" && u.Scheme == "http" {
-		u.Host = net.JoinHostPort(u.Hostname(), strconv.Itoa(desktopNodeDesktopdPort))
+		u.Host = net.JoinHostPort(host, strconv.Itoa(desktopNodeDesktopdPort))
+	} else if port := u.Port(); port != "" {
+		u.Host = net.JoinHostPort(host, port)
+	} else {
+		u.Host = host
 	}
 	u.RawQuery, u.Fragment = "", ""
 	u.Path = strings.TrimRight(u.Path, "/")
@@ -1803,12 +2764,11 @@ func desktopdURLPort(raw string) int {
 // bind IP is advertised as itself.
 func desktopNodeDirectBase(addr, host string, port int) string {
 	dial := strings.TrimSpace(host)
-	// The SSH target may arrive bracketed ([fd00::8]) or carrying a port;
-	// JoinHostPort below adds its own brackets and the desktopd port.
+	// The SSH target may arrive bracketed ([fd00::8]) or carrying a port.
+	// The port here is the SSH port, not the desktopd port.
 	if h, _, err := net.SplitHostPort(dial); err == nil {
 		dial = h
 	}
-	dial = strings.TrimPrefix(strings.TrimSuffix(dial, "]"), "[")
 	if bind, _, err := net.SplitHostPort(strings.TrimSpace(addr)); err == nil {
 		bind = strings.Trim(bind, "[]")
 		switch {
@@ -1823,6 +2783,8 @@ func desktopNodeDirectBase(addr, host string, port int) string {
 	if dial == "" {
 		dial = "127.0.0.1"
 	}
+	// One spelling with the SSH dial: JoinHostPort adds the single bracket pair.
+	dial = desktopNodeHost(dial)
 	return "http://" + net.JoinHostPort(dial, strconv.Itoa(port))
 }
 
@@ -2415,7 +3377,6 @@ func cloudSrvOnlyDeployPrompt(rec DesktopNodeRecord, password string, privilege 
 	return b.String()
 }
 
-
 // ---------------------------------------------------------------------------
 // SSH helper (GUI side only: probing, reading the token, enrolling)
 // ---------------------------------------------------------------------------
@@ -2435,6 +3396,21 @@ type desktopNodePrivilege struct {
 	// tempSudoers is a sudoers drop-in this job wrote through su so the agent
 	// can use sudo; it is removed when the job ends.
 	tempSudoers string
+}
+
+// desktopNodeHost stores an IP the way an SSH endpoint does. Bracketed,
+// expanded, and compressed IPv6 are one address. JoinHostPort adds one pair;
+// a host that already has them would be dialed as [[addr]]:port. A hostname
+// is returned as typed.
+func desktopNodeHost(host string) string {
+	return remote.CanonicalSSHHost(host)
+}
+
+func desktopNodeDialAddr(host string, port int) string {
+	if port <= 0 {
+		port = 22
+	}
+	return net.JoinHostPort(desktopNodeHost(host), strconv.Itoa(port))
 }
 
 // dialDesktopNodeSSH logs in with a password. pin is the SHA256 host key seen
@@ -2462,7 +3438,7 @@ func dialDesktopNodeSSH(host string, port int, user, password, pin string) (*des
 		},
 		Timeout: 15 * time.Second,
 	}
-	client, err := ssh.Dial("tcp", net.JoinHostPort(host, strconv.Itoa(port)), cfg)
+	client, err := ssh.Dial("tcp", desktopNodeDialAddr(host, port), cfg)
 	if err != nil {
 		return nil, err
 	}

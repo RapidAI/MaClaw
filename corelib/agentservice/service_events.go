@@ -555,6 +555,103 @@ func hostMeasuredWriteLine(payload map[string]any) string {
 	}
 	return clipVerificationEvidence(result, 180)
 }
+
+// hostMeasuredDeliveryLine recognizes tool results whose success means the
+// host transport already handed a file to the person. Runtime-module tool
+// results can have an empty body in the durable outbox even on success, so the
+// successful delivery-capable tool call itself is the measurement; when the
+// Delivered line is present it makes the summary concrete.
+func hostMeasuredDeliveryLine(payload map[string]any) string {
+	if payload == nil {
+		return ""
+	}
+	if value, ok := payload["error"].(bool); ok && value {
+		return ""
+	}
+	name, _ := payload["name"].(string)
+	name = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(name)), "core:")
+	if name != "bot_generate_pdf" {
+		return ""
+	}
+	result, _ := payload["result"].(string)
+	result = strings.TrimSpace(result)
+	if result == "" {
+		return "bot_generate_pdf completed successfully; the host delivered the generated PDF"
+	}
+	return clipVerificationEvidence(result, 180)
+}
+
+// durableRunVerificationFacts reconstructs host-measured evidence from the
+// persisted run-event outbox. The in-memory fact pools are enough for a run
+// that finishes in the same process, but an interrupted desktop run is
+// completed or refused by the recovery path after a restart; without this
+// scan a delivered PDF looked unmeasured merely because the process holding
+// the original tool callback had exited.
+func (s *Service) durableRunVerificationFacts(run Run) []VerificationFact {
+	if s == nil || s.runEvents == nil || strings.TrimSpace(run.ID) == "" {
+		return nil
+	}
+	var facts []VerificationFact
+	seen := map[string]bool{}
+	successfulSteps := int64(0)
+	add := func(fact VerificationFact) {
+		if strings.TrimSpace(fact.Kind) == "" {
+			return
+		}
+		key := fact.Kind + "\x00" + fact.Summary
+		if seen[key] || len(facts) >= 12 {
+			return
+		}
+		seen[key] = true
+		facts = append(facts, fact)
+	}
+	after := uint64(0)
+	for pages := 0; pages < 20; pages++ {
+		events, err := s.runEvents.ListAfter(run.TenantID, run.UserID, run.ID, after, 500)
+		if err != nil || len(events) == 0 {
+			break
+		}
+		for _, event := range events {
+			if event.Sequence > after {
+				after = event.Sequence
+			}
+			if event.Type != agentruntime.EventToolResult {
+				continue
+			}
+			if fact := verificationProbeFactFromEventPayload(event.Payload); fact != nil {
+				add(*fact)
+			}
+			if !toolResultCountsTowardVerification(event.Payload) {
+				continue
+			}
+			if value, ok := event.Payload["error"].(bool); ok && value {
+				continue
+			}
+			successfulSteps++
+			if line := hostMeasuredDownloadLine(event.Payload); line != "" {
+				add(VerificationFact{Kind: "download_verified", Source: "agent_runtime", Summary: line})
+			}
+			if line := hostMeasuredWriteLine(event.Payload); line != "" {
+				add(VerificationFact{Kind: "artifact_verified", Source: "agent_runtime", Summary: line})
+			}
+			if line := hostMeasuredDeliveryLine(event.Payload); line != "" {
+				add(VerificationFact{Kind: "message_sent_confirmed", Source: "agent_runtime", Summary: line})
+			}
+		}
+		if len(events) < 500 {
+			break
+		}
+	}
+	if len(facts) == 0 && successfulSteps > 0 {
+		add(VerificationFact{
+			Kind:    "desktop_steps_succeeded",
+			Source:  "agent_runtime",
+			Summary: "持久化事件显示工具步骤成功结束；这是间接证据，不等同于目标已被直接核验",
+		})
+	}
+	return facts
+}
+
 func toolResultCountsTowardVerification(payload map[string]any) bool {
 	if payload == nil {
 		// No tool identity: count it. Runtime module tools may omit the name on

@@ -3,8 +3,8 @@ package main
 import (
 	"context"
 	"strconv"
-	"sync"
 	"strings"
+	"sync"
 
 	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
@@ -76,8 +76,10 @@ func desktopHoldCheckout(ctx context.Context, scope agentruntime.Scope, session 
 			}
 			// The commit goes through in this run: an order-success page from
 			// here on can be this run's own evidence instead of history it
-			// merely walked into.
+			// merely walked into. The typed amount confirmation is also the
+			// payment episode's transition into verification.
 			browser.NoteRunCheckoutCommit(scope.RunID)
+			desktopMarkPaymentCommitAuthorized(scope)
 			return "", false
 		}
 		return browser.CheckoutConfirmQuestion(firstCheckoutLabel(target), pre), true
@@ -97,6 +99,7 @@ func desktopCheckoutPause(scope agentruntime.Scope, question string) (string, er
 	if desktopUnattended(scope.InstanceID) {
 		return "", errDesktopCheckoutUnattended
 	}
+	desktopRestartPaymentEpisode(scope)
 	noteDesktopHandoff(scope.TenantID, scope.UserID, scope.InstanceID)
 	noteDesktopAttention(scope.TenantID, scope.UserID, scope.InstanceID, "payment_confirm")
 	noteDesktopResume(scope)
@@ -269,6 +272,7 @@ func desktopCheckoutOCR(ctx context.Context, scope agentruntime.Scope, display s
 	}
 	return "", ""
 }
+
 // desktopOrderSnapshots keeps the freshest order-page readback of a run that
 // committed a payment itself, captured mechanically while the run was still
 // operating the desktop. The finish path renders it even when the model never
@@ -276,18 +280,33 @@ func desktopCheckoutOCR(ctx context.Context, scope agentruntime.Scope, display s
 // memory. Site-agnostic: whatever ShopReadback could parse is what renders.
 var desktopOrderSnapshots sync.Map // run id -> browser.ShopReadback
 
-func desktopNoteOrderSnapshot(scope agentruntime.Scope, session *browser.BrowserAgentSession, text string) {
-	if !browser.RunHasCheckoutCommit(scope.RunID) || session == nil {
-		return
-	}
-	if !strings.Contains(text, "order_success") {
-		return
-	}
-	rb, err := session.ShopReadback()
-	if err != nil {
+// desktopNoteOrderReadback keeps the structured action=shop_readback result.
+// The model-facing JSON serialization is not reparsed as evidence: a script
+// can print the same shape, but only this host call proves the browser was
+// actually read.
+func desktopNoteOrderReadback(scope agentruntime.Scope, rb browser.ShopReadback) {
+	if !browser.RunHasCheckoutCommit(scope.RunID) || !desktopShopSnapshotUseful(rb) {
 		return
 	}
 	desktopOrderSnapshots.Store(strings.TrimSpace(scope.RunID), rb)
+}
+
+func desktopNoteOrderSnapshot(scope agentruntime.Scope, session *browser.BrowserAgentSession, text string) {
+	if !browser.RunHasCheckoutCommit(scope.RunID) {
+		return
+	}
+	if !strings.Contains(text, "order_success") || session == nil {
+		return
+	}
+	live, err := session.ShopReadback()
+	if err != nil {
+		return
+	}
+	desktopOrderSnapshots.Store(strings.TrimSpace(scope.RunID), live)
+}
+
+func desktopShopSnapshotUseful(rb browser.ShopReadback) bool {
+	return strings.TrimSpace(rb.PaymentStatus) != "" || strings.TrimSpace(rb.Address) != "" || strings.TrimSpace(rb.Total) != "" || len(rb.OrderIDs) > 0 || len(rb.Lines) > 0
 }
 
 func desktopOrderSnapshotClear(runID string) {
@@ -336,4 +355,3 @@ func desktopOrderSummaryFor(runID string) string {
 	}
 	return b.String()
 }
-

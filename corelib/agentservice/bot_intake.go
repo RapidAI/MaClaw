@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
 	"github.com/RapidAI/CodeClaw/corelib/desktopbot"
@@ -128,6 +129,8 @@ kind:
 - status: they ask how work is going or what it already produced. Do not invent the answer.
 - new: an independent job, or anything you are not sure about.
 
+A complete new work order is new even when it resembles a running task. A different city, recipient, file, product, topic, or other target makes it another order unless the person explicitly corrects or redirects the earlier task (for example 改成/改为/换成/不是/不要, or clear words such as "instead"). Example: while "查询北京天气并生成 PDF" is running, "重庆天气，生成pdf" is kind new with run 0; "改成重庆" or "不要北京，查重庆" is change. When in doubt, choose new. The ack must not say 改成 or 改为 when kind is new.
+
 A line under "timers already armed" is a timer that already runs. When the new message only adds a fact or a delivery form for that timer — a city, a place, or a file type such as PDF — kind is schedule, mode is create, and name is that timer's name. instruction is the whole order for one later run: what the timer already does, the place it covers, and the file form. A place is the subject of the report, not a field inside a sample file. A file form is how that later run is delivered. Do not make the file on this turn. ack says the timer now uses that place and that form, and does not say a file was already made. This is not kind new, not kind reply, and not kind ask. A different repeating job gets its own name. Leave a clock field out to keep the armed timer's value. Set interval_minutes, or hour and minute, only when the message changes the time. Omit day_of_week to keep the armed weekday.
 
 When no task is running, do not use supplement, change, stop, pause, or continue.
@@ -135,7 +138,7 @@ A clear request is direct work. Do not ask only for permission to proceed. Prefe
 If you are unsure which running task or open commitment a message belongs to, kind is new, run is 0, and commitment is empty.
 Do not match the message against a list of phrases.
 
-While spec is true and the person has not settled it: kind is ask, phase is plan, and instruction is the whole spec so far (the goal, the constraints already named, and the open point). The person does not see instruction. ack is one short question, or the one detail you still need, in ordinary words. Do not say 规划模式, 規劃模式, plan mode, or that any mode started.
+While spec is true and the person has not settled it: kind is ask, phase is plan, and instruction is the whole spec so far (the goal, the constraints already named, and the open point). The person does not see instruction. ack is one short question, or the one detail you still need, in ordinary words. Do not say 规划模式, 規劃模式, plan mode, or that any mode started. A short answer that names a source, platform, recipient, format, length, audience, or other open point is that point's answer even when it has no verb: for example, when the open point is the Daily Paper source, “从huggingface上” settles it as Hugging Face. Write that fact clearly into instruction and remove the settled open point instead of asking the same question again.
 An answer that leaves a point to you — 你自己决定, 你看着办, 随便, up to you — settles that point: choose the reasonable form yourself, write that choice into the spec, and never ask that point again. When the person has confirmed that spec, or the spec is complete and they told you to go ahead: spec stays true, kind is new, phase is execute, and instruction is the whole settled spec the desktop helper should carry out. ack says you are starting that work, in ordinary words, and does not name a mode. A phase of plan does not keep the work waiting once the order carries the missing fact and 还缺 is empty. The words of 还缺 themselves are not that fact. A different job sets spec false and is judged on its own.
 
 phase is execute or plan. execute is the default. Use plan when spec is true and not yet settled, and when this message itself orders something destructive or irreversible that has no later confirmation step: deleting the person's own data, wiping a machine, or sending a message to many other people. Buying, ordering, and paying are execute, never plan: the payment click itself is confirmed with the person at the checkout gate, so a purchase order is already the approval for every step up to that click. Destructive work stays spec false and kind new. Fetching, writing, publishing, and continuing work already arranged are execute when spec is false. A follow-up that continues a running task, or answers a question that is not about an armed timer, is kind continue or reply and phase execute. A follow-up that only fills in an armed timer stays kind schedule. If you are unsure and spec is false, phase is execute.`
@@ -232,6 +235,7 @@ func (s *Service) IntakeBotMessage(ctx context.Context, p Principal, instanceID 
 	}
 	parsed = completeIntakeSchedule(parsed, in.Timers)
 	out := normalizeBotIntake(parsed, content, running, commitments, commitmentRuns)
+	out = preferIndependentWeatherOrder(content, running, out)
 	out = preferOpenSpecCard(p.TenantID, p.UserID, bot, content, out)
 	if err := s.persistIntakeCommitmentRequirement(ctx, p, bot, content, out); err != nil {
 		// A supplement must never be acknowledged merely because a live run might
@@ -551,10 +555,78 @@ func specRunMayCloseGap(card, content, instruction string) bool {
 	raw := strings.TrimSpace(content)
 	content = specTrimWords(raw)
 	instruction = strings.TrimSpace(instruction)
-	if content == "" || (!strings.Contains(instruction, raw) && !strings.Contains(instruction, content)) {
+	if content == "" || specMessageRepeatsField(card, content) {
 		return false
 	}
-	return !specMessageRepeatsField(card, content)
+	if strings.Contains(instruction, raw) || strings.Contains(instruction, content) {
+		return true
+	}
+	// The model usually rewrites the settled order instead of quoting the
+	// person's short answer verbatim. A source such as “从huggingface上”
+	// becomes “来源是 Hugging Face Daily Papers”; requiring the raw sentence
+	// as a substring keeps the already answered gap open forever. Treat the
+	// answer as carried when its meaningful Latin tokens all survive the
+	// rewrite. Chinese-only answers are short enough that the exact check
+	// above is the safer rule.
+	return specAnswerTokensCarried(content, instruction)
+}
+
+// specAnswerTokensCarried reports that every meaningful ASCII token of a
+// short answer still appears in the rewritten order. The token comparison
+// ignores spaces, case, and hyphenation, so Hugging Face, huggingface, and
+// hugging-face are the same evidence.
+func specAnswerTokensCarried(content, instruction string) bool {
+	tokens := specLatinEvidenceTokens(content)
+	if len(tokens) == 0 {
+		return false
+	}
+	compactInstruction := specCompactASCII(instruction)
+	for _, token := range tokens {
+		if !strings.Contains(compactInstruction, token) {
+			return false
+		}
+	}
+	return true
+}
+
+func specLatinEvidenceTokens(s string) []string {
+	var out []string
+	var b strings.Builder
+	flush := func() {
+		if b.Len() >= 4 {
+			token := b.String()
+			seen := false
+			for _, have := range out {
+				if have == token {
+					seen = true
+					break
+				}
+			}
+			if !seen {
+				out = append(out, token)
+			}
+		}
+		b.Reset()
+	}
+	for _, r := range strings.ToLower(s) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		} else {
+			flush()
+		}
+	}
+	flush()
+	return out
+}
+
+func specCompactASCII(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(s) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 // specMessageRepeatsField reports that this sentence is just one written
@@ -974,6 +1046,131 @@ func specFieldKept(draft, card string, labels ...string) bool {
 	}
 	_, next := specField(card, labels...)
 	return strings.Contains(specTrimWords(next), old)
+}
+
+// preferIndependentWeatherOrder is the deterministic safety net under the
+// model decision. Weather orders differ only by their city, so the model can
+// mistake a complete second order ("重庆天气，生成pdf") for a redirection of
+// the city task already running. Without explicit correction words, a different
+// city is another order: folding it into the first run both loses the second
+// task row and changes work the person did not ask to redirect.
+func preferIndependentWeatherOrder(content string, running []BotIntakeRun, out BotIntake) BotIntake {
+	if out.Kind != "change" && out.Kind != "supplement" {
+		return out
+	}
+	if out.Spec || strings.TrimSpace(out.RunID) == "" || intakeHasRedirectWords(content) {
+		return out
+	}
+	city := intakeWeatherCity(content)
+	if city == "" {
+		return out
+	}
+	target := ""
+	for _, run := range running {
+		if run.RunID == out.RunID {
+			target = run.Task
+			break
+		}
+	}
+	if target == "" || !strings.Contains(target, "天气") {
+		return out
+	}
+	targetCity := intakeWeatherCity(target)
+	if targetCity == "" || targetCity == city {
+		return out
+	}
+	ack := strings.TrimSpace(out.Ack)
+	if strings.Contains(ack, "改成") || strings.Contains(ack, "改为") || strings.Contains(ack, "换成") {
+		ack = ""
+	}
+	return BotIntake{
+		Kind:        "new",
+		Instruction: content,
+		Ack:         ack,
+		Pace:        "direct",
+		Phase:       "execute",
+		Reason:      "independent weather order",
+	}
+}
+
+func intakeHasRedirectWords(content string) bool {
+	for _, mark := range []string{"改成", "改为", "换成", "不是", "不要", "改查", "instead", "rather than"} {
+		if strings.Contains(strings.ToLower(content), mark) {
+			return true
+		}
+	}
+	return false
+}
+
+// intakeWeatherCity names the place target in a Chinese weather order. It is
+// deliberately structural rather than a city dictionary: county-level places
+// such as 崇州 must work too, and a hardcoded list cannot name them all. Time
+// words are cut first, so "北京未来5天" still yields 北京 while "明天" alone is
+// not mistaken for a place.
+func intakeWeatherCity(text string) string {
+	idx := strings.Index(text, "天气")
+	if idx < 0 {
+		return ""
+	}
+	runes := []rune(text[:idx])
+	cut := len(runes)
+	for i := range runes {
+		if intakeWeatherTimeAt(runes, i) {
+			cut = i
+			break
+		}
+	}
+	runes = runes[:cut]
+	for len(runes) > 0 && !unicode.Is(unicode.Han, runes[len(runes)-1]) {
+		runes = runes[:len(runes)-1]
+	}
+	start := len(runes)
+	for start > 0 && unicode.Is(unicode.Han, runes[start-1]) {
+		start--
+	}
+	candidate := string(runes[start:])
+	for _, suffix := range []string{"的", "市", "县", "区"} {
+		candidate = strings.TrimSuffix(candidate, suffix)
+	}
+	// Strip request verbs, longest first. What remains is the place noun.
+	verbs := []string{"帮我查询一下", "帮我查询", "帮我查一下", "给我查询", "帮我查", "给我查", "查询一下", "查询", "查一下", "查下", "查看", "了解", "看看", "看一下", "帮我", "给我", "我要", "我想", "请", "查"}
+	changed := true
+	for changed {
+		changed = false
+		for _, verb := range verbs {
+			if strings.HasPrefix(candidate, verb) {
+				candidate = strings.TrimPrefix(candidate, verb)
+				changed = true
+			}
+		}
+	}
+	for _, suffix := range []string{"的", "市", "县", "区"} {
+		candidate = strings.TrimSuffix(candidate, suffix)
+	}
+	n := len([]rune(candidate))
+	if n < 2 || n > 4 {
+		return ""
+	}
+	switch candidate {
+	case "今天", "明天", "后天", "昨天", "最近", "近期", "未来", "当地", "本地", "这里", "那边", "全国", "全省", "天气":
+		return ""
+	}
+	return candidate
+}
+
+func intakeWeatherTimeAt(runes []rune, i int) bool {
+	if i < 0 || i >= len(runes) {
+		return false
+	}
+	rest := string(runes[i:])
+	for _, mark := range []string{"今天", "明天", "后天", "昨天", "今晚", "今夜", "最近", "近期", "未来", "今后", "这周", "本周", "下周", "现在"} {
+		if strings.HasPrefix(rest, mark) {
+			return true
+		}
+	}
+	// Arabic digits in this position are almost always a forecast length
+	// ("未来5天"). Chinese city names do not contain Arabic digits.
+	return unicode.IsDigit(runes[i])
 }
 
 func liveIntakeRuns(in []BotIntakeRun) []BotIntakeRun {

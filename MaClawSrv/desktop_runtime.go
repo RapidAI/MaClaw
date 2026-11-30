@@ -670,6 +670,17 @@ func (desktopRuntimeModule) ContributePrompt(ctx context.Context, request agentr
 		"The computer wakes by itself when a step needs it. Never ask the person to start, wake, or confirm starting the desktop. " +
 		desktopCapabilityPrompt(request)
 	if scope, _, err := desktopScopeForTurn(request); err == nil {
+		desktopAdoptPaymentVerification(scope)
+		if content, _ := desktopTurnMessage(request); desktop.IsReturnControlMessage(content) {
+			// The hand-back message is the payment episode's explicit user
+			// transition. Move it before prompt construction so this run is
+			// told it is verification, not merely continuation.
+			desktopMarkPaymentHandBack(scope)
+		} else if desktopPaymentRecheckMessage(content) {
+			// Likewise, an explicit payment-recheck request reopens an
+			// unverified episode before its prompt is assembled.
+			desktopMarkPaymentRecheck(scope)
+		}
 		prompt += desktopUnwatchedJobsPrompt(scope)
 		prompt += desktopExperienceText(scope, "")
 		prompt += desktopLedgerPromptText(scope)
@@ -1351,7 +1362,7 @@ func operateDesktopBody(ctx context.Context, scope agentruntime.Scope, args map[
 	case "navigate":
 		defer beginDesktopActivity(scope.RunID, "正在打开网页")()
 		result, callErr := session.Navigate(desktopArg(args, "url"))
-		text, err = desktopActionText(result, callErr)
+		text, err = desktopActionText(scope, result, callErr)
 	case "probe":
 		probePhrase := "正在看屏幕"
 		if desktopArg(args, "query") != "" {
@@ -1368,6 +1379,11 @@ func operateDesktopBody(ctx context.Context, scope agentruntime.Scope, args map[
 		}
 		defer beginDesktopActivity(scope.RunID, desktopBrowserStepsPhrase(steps))()
 		state, callErr := browser.RunAgentFastBatchUntilPerson(session, steps, desktopArg(args, "text"))
+		if state != nil {
+			if flags, ok := desktopPageFlagsFromData(state.ObservationData); ok {
+				desktopObservePaymentPageFlags(scope, flags)
+			}
+		}
 		text, err = desktopTaskText(state, callErr)
 	case "click":
 		defer beginDesktopActivity(scope.RunID, desktopWebStepPhrase(scope.RunID, "正在点击"))()
@@ -1378,21 +1394,21 @@ func operateDesktopBody(ctx context.Context, scope agentruntime.Scope, args map[
 		} else {
 			result, callErr = session.ClickText(desktopArg(args, "snapshot_id"), desktopArg(args, "text"))
 		}
-		text, err = desktopActionText(result, callErr)
+		text, err = desktopActionText(scope, result, callErr)
 	case "type":
 		defer beginDesktopActivity(scope.RunID, desktopWebStepPhrase(scope.RunID, "正在输入"))()
 		result, callErr := session.Type(desktopArg(args, "snapshot_id"), desktopArg(args, "ref"), "", desktopArg(args, "text"))
-		text, err = desktopActionText(result, callErr)
+		text, err = desktopActionText(scope, result, callErr)
 		text, err = desktopVerifyBrowserType(session, desktopArg(args, "text"), text, err)
 		desktopNoteAppliedProgress(scope, session, desktopArg(args, "text"), text, err)
 	case "press":
 		defer beginDesktopActivity(scope.RunID, desktopWebStepPhrase(scope.RunID, desktopKeyPhrase(desktopArg(args, "key"))))()
 		result, callErr := session.Press(desktopArg(args, "key"))
-		text, err = desktopActionText(result, callErr)
+		text, err = desktopActionText(scope, result, callErr)
 	case "script":
 		defer beginDesktopActivity(scope.RunID, desktopScriptPhrase(desktopArg(args, "script")))()
 		result, callErr := browser.RunPageScriptBatch(session, desktopArg(args, "script"), desktopArg(args, "name"), userKey, desktopBrowserSkillRoot)
-		text, err = desktopActionText(result, callErr)
+		text, err = desktopActionText(scope, result, callErr)
 		text, err = desktopVerifyBrowserScript(session, desktopArg(args, "script"), text, err)
 		desktopNoteAppliedProgress(scope, session, browser.ScriptWrittenText(desktopArg(args, "script")), text, err)
 		text, err = desktopVerifyRichBody(desktopOwner(scope), session, action, args, text, err)
@@ -1423,11 +1439,11 @@ func operateDesktopBody(ctx context.Context, scope agentruntime.Scope, args map[
 		}
 	case "shop_readback":
 		defer beginDesktopActivity(scope.RunID, "正在查看")()
-		text, err = desktopShopReadback(session)
+		text, err = desktopShopReadback(scope, session)
 	case "skill_run":
 		defer beginDesktopActivity(scope.RunID, desktopWebStepPhrase(scope.RunID, "正在操作网页"))()
 		result, callErr := browser.RunSavedPageScript(session, userKey, desktopArg(args, "name"), desktopBrowserSkillRoot)
-		text, err = desktopActionText(result, callErr)
+		text, err = desktopActionText(scope, result, callErr)
 		text, err = withDesktopPages(text, err, endpoint.CDP, session.TargetID)
 	default:
 		return "", fmt.Errorf("desktop action must be navigate, probe, click, type, or press")
@@ -1491,7 +1507,17 @@ func finishDesktopActionPhase(scope agentruntime.Scope, text string, err error, 
 	if phase != "execute" {
 		return text, err
 	}
-	if reason == "login_wall" || reason == "mfa" || reason == "payment_confirm" {
+	if reason == "payment_confirm" && desktopPaymentVerificationOpen(scope) {
+		return strings.TrimSpace(text + "\nPAYMENT_VERIFICATION: 用户已经确认支付并交还桌面；当前 continuation 的职责是核验这次支付episode的结果，不是继续购物。残留的 payment_confirm 页面标记不得再次交还同一支付步骤。等待或刷新后读取订单页/shop_readback，机械核对订单号、商品明细、数量、收货地址、实付金额和支付/发货状态；然后明确汇报购物成功或失败。只有出现明确的新支付提交动作时才创建新的支付确认episode。"), err
+	}
+	if reason == "login_wall" || reason == "mfa" {
+		desktopNoteRunBlocker(scope.RunID, reason)
+	}
+	if reason == "payment_confirm" {
+		desktopBeginPaymentEpisode(scope)
+		if !desktopPaymentNeedsUser(scope) {
+			return strings.TrimSpace(text + "\nPAYMENT_EPISODE_CLOSED: 这个 payment_confirm 页面属于已经关闭或正在核验的支付 episode，不得再次交还。根据 episode 终态汇报支付成功/失败/未能核验；只有明确的新支付提交动作才允许创建新的支付确认 episode。"), err
+		}
 		desktopNoteRunBlocker(scope.RunID, reason)
 	}
 	// Remember the page even when nobody is here to take the keyboard, so a
@@ -1508,7 +1534,7 @@ func finishDesktopActionPhase(scope agentruntime.Scope, text string, err error, 
 	noteDesktopResume(scope)
 	question := desktopLoginQuestion
 	if reason == "payment_confirm" {
-		question = "这一步需要你在当前桌面的浏览器里完成支付。完成后这个 bot 会接着操作。"
+		question = "这一步是支付。请先点「接管电脑」，在当前桌面的浏览器里核对订单和金额并完成支付；支付后再点「完成，继续」，bot 会接着核验结果。"
 	}
 	return agent.AskUserResultMarker(&agent.AskUserRequest{
 		Question:  question,
@@ -1625,6 +1651,7 @@ func desktopFinishObserved(ctx context.Context, scope agentruntime.Scope, sessio
 	}
 	if session != nil && !strings.Contains(desktopAttentionText(text), "page flags:") && !strings.Contains(desktopAttentionText(text), browser.LoginWallMarker) {
 		if flags, peekErr := desktopReadPageFlags(session); peekErr == nil {
+			desktopObservePaymentPageFlags(scope, flags)
 			// The screenshot is appended after the observation. A flag line
 			// after it is invisible: the person-gate ignores screen text.
 			text = desktopInsertBeforeVision(text, desktopFlagLine(flags))
@@ -2440,7 +2467,47 @@ func desktopArg(args map[string]any, key string) string {
 	return strings.TrimSpace(value)
 }
 
-func desktopActionText(result *browser.BrowserActionResult, err error) (string, error) {
+func desktopPageFlagsFromData(data map[string]interface{}) (browser.BrowserPageFlags, bool) {
+	if data == nil {
+		return browser.BrowserPageFlags{}, false
+	}
+	switch raw := data["page_flags"].(type) {
+	case browser.BrowserPageFlags:
+		return raw, true
+	case map[string]interface{}:
+		body, err := json.Marshal(raw)
+		if err != nil {
+			return browser.BrowserPageFlags{}, false
+		}
+		var flags browser.BrowserPageFlags
+		if err := json.Unmarshal(body, &flags); err != nil {
+			return browser.BrowserPageFlags{}, false
+		}
+		return flags, true
+	case map[string]bool:
+		return browser.BrowserPageFlags{
+			CaptchaWidget:  raw["captcha_widget"],
+			Captcha:        raw["captcha"],
+			LoginWall:      raw["login_wall"],
+			LoginQR:        raw["login_qr"],
+			MFA:            raw["mfa"],
+			Canvas:         raw["canvas"],
+			PaymentConfirm: raw["payment_confirm"],
+			PaymentFailed:  raw["payment_failed"],
+			ConsentDialog:  raw["consent_dialog"],
+			OrderSuccess:   raw["order_success"],
+		}, true
+	default:
+		return browser.BrowserPageFlags{}, false
+	}
+}
+
+func desktopActionText(scope agentruntime.Scope, result *browser.BrowserActionResult, err error) (string, error) {
+	if result != nil {
+		if flags, ok := desktopPageFlagsFromData(result.Data); ok {
+			desktopObservePaymentPageFlags(scope, flags)
+		}
+	}
 	if result != nil && (result.AskUser != nil || result.Status == "ask") {
 		text := strings.TrimSpace(result.Display)
 		if text == "" {
@@ -2494,6 +2561,9 @@ func appendDesktopPageFlags(text string, data map[string]interface{}) string {
 	}
 	if flags.PaymentConfirm {
 		names = append(names, "payment_confirm")
+	}
+	if flags.PaymentFailed {
+		names = append(names, "payment_failed")
 	}
 	if flags.OrderSuccess {
 		names = append(names, "order_success")
@@ -2779,6 +2849,7 @@ func desktopObservationText(ctx context.Context, scope agentruntime.Scope, displ
 	if obs == nil {
 		return "", fmt.Errorf("desktop probe returned no observation")
 	}
+	desktopObservePaymentPageFlags(scope, obs.Snapshot.PageFlags)
 	text := strings.TrimSpace(obs.Display)
 	if text == "" {
 		text = strings.TrimSpace(obs.Snapshot.Title)

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -17,9 +16,8 @@ import (
 // supervisor, every desktop action yielded with 用户正在接管这个桌面, and
 // the person also had to press 交还 on the desktop (papers 2026-10-31 05:5x).
 // One click is the hand-back: the first desktop action of such a turn ends
-// the takeover, then the bot continues on the same page.
-
-var desktopDoneMessageRe = regexp.MustCompile(`(?i)登录或验证已在当前桌面浏览器完成|沿用这个登录状态继续|登录完成，继续|登入完成，繼續|login done, continue|桌面交还给你|请继续刚才的任务|hand(ed)? (the desktop )?back`)
+// the takeover, then the bot continues on the same page. The exact protocol
+// labels live in corelib/desktop so Hub admission and this executor agree.
 
 var (
 	desktopHandBackTurnMu sync.Mutex
@@ -33,7 +31,7 @@ func desktopHandBackOnDoneTurn(ctx context.Context, request agentruntime.TurnReq
 		return false
 	}
 	content, _ := desktopTurnMessage(request)
-	if !desktopDoneMessageRe.MatchString(strings.TrimSpace(content)) {
+	if !desktop.IsReturnControlMessage(content) {
 		return false
 	}
 	key := scope.TenantID + "\x00" + scope.UserID + "\x00" + strings.TrimSpace(scope.RunID)
@@ -59,5 +57,6 @@ func desktopHandBackOnDoneTurn(ctx context.Context, request agentruntime.TurnReq
 		desktopHandBackTurnMu.Unlock()
 		return false
 	}
+	desktopMarkPaymentHandBack(scope)
 	return true
 }

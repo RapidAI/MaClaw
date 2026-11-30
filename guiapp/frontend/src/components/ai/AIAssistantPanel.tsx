@@ -4926,17 +4926,6 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
         focusAgentFileWriteRef.current?.();
         setRepoWikiFocusNonce((value) => value + 1);
     }, []);
-    const repoWikiProjectPath = cloudAgentCover
-        ? String(remoteChat?.projectPath || "")
-        : (isPureCodingEnvironment ? String(activeTab.projectPath || "") : "");
-    const repoWikiAvailable = isPureCodingEnvironment || !!(cloudAgentCover && String(remoteChat?.cloudKind || "").trim() === "coding");
-    const repoWiki = useRepoWiki({
-        projectPath: repoWikiProjectPath,
-        available: repoWikiAvailable,
-        activeFilePath: cloudAgentCover ? cloudAgentPreview.state.activeFilePath : codePreviewState.activeFilePath,
-        adoptFile: repoWikiAdoptFile,
-        onOpened: handleRepoWikiOpened,
-    });
     const taskResultPreviewTabIdRef = useRef(activeTab.id);
     if (taskResultPreviewTabIdRef.current !== activeTab.id) {
         taskResultPreviewTabIdRef.current = activeTab.id;
@@ -5810,6 +5799,20 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
     // One flag for the checklist, the chip, and the execution timeline. A
     // stored running step is only the cursor once this is false.
     const taskExecutionLive = taskExecutionStatus.tone === "running";
+    const repoWikiProjectPath = cloudAgentCover
+        ? String(remoteChat?.projectPath || "")
+        : (isPureCodingEnvironment ? String(activeTab.projectPath || "") : "");
+    const repoWikiAvailable = isPureCodingEnvironment || !!(cloudAgentCover && String(remoteChat?.cloudKind || "").trim() === "coding");
+    const repoWiki = useRepoWiki({
+        projectPath: repoWikiProjectPath,
+        available: repoWikiAvailable,
+        activeFilePath: cloudAgentCover ? cloudAgentPreview.state.activeFilePath : codePreviewState.activeFilePath,
+        adoptFile: repoWikiAdoptFile,
+        onOpened: handleRepoWikiOpened,
+        executionSettled: cloudAgentCover
+            ? !!remoteChat && !remoteComposerBusy && !remoteAssistantSending()
+            : ["completed", "failed", "cancelled"].includes(taskExecutionStatus.tone),
+    });
     // A finished checklist is not pinned over the composer, even if the approval
     // flag is stale. A finished session gets the same treatment: once the turn
     // lands on completed/cancelled, a leftover pending or running cursor — or a

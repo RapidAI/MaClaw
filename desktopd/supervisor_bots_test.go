@@ -62,6 +62,117 @@ print(main.get("vgate"), main.get("proxy"), main.get("vnc"))
 	}
 }
 
+// The two gates are shared infrastructure for every bot display, not part of
+// the owner screen's lifecycle. Stopping the owner screen leaves them running
+// with their pid/code records intact, so active bot viewers are not bounced.
+func TestSupervisorOwnerStopLeavesSharedGatesAlive(t *testing.T) {
+	out := runSupervisorPython(t, fakeProcPrelude+`
+proc(1, 0, 5000, ["/bin/sh", "-c", "hold"])
+proc(9917, 1, 5112, ["/usr/bin/python3", "/desktop_supervisor.py", "gate", "6080", "6081", "tok"])
+proc(9918, 1, 5113, ["/usr/bin/python3", "/desktop_supervisor.py", "gate", "19020", "18020", "tok"])
+proc(9930, 1, 5200, ["Xvfb", ":20", "-screen", "0", "1280x800x24"])
+(sup.ROOT / key).mkdir(exist_ok=True)
+sup.write_pids(key, {"xvfb": 9930, "proxy": 9918, "proxy_code": "codep", "vgate": 9917, "vgate_code": "codev", "watch": os.getpid()})
+sup.flush_browser = lambda key: None
+sup.profiles_of = lambda *args, **kwargs: []
+kills = []
+os.kill = lambda pid, sig: kills.append((pid, sig))
+sup.stop_desktop(key)
+print(sorted(pid for pid, _ in kills), (sup.ROOT / key / "pids.json").exists())
+print(json.dumps(json.loads((sup.ROOT / key / "pids.json").read_text()), sort_keys=True))
+`, botOwner)
+	want := `[9930] True
+{"boot": "b5000", "proxy": 9918, "proxy_code": "codep", "vgate": 9917, "vgate_code": "codev"}`
+	if out != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
+	}
+}
+
+func TestSupervisorEnsureVNCReusesSharedGate(t *testing.T) {
+	out := runSupervisorPython(t, fakeProcPrelude+`
+import types
+proc(1, 0, 5000, ["/bin/sh", "-c", "hold"])
+proc(9917, 1, 5112, ["/usr/bin/python3", "/desktop_supervisor.py", "gate", "6080", "6081", "tok"])
+sup.shutil.which = lambda name: name
+sup.current_pids = lambda k, display: {"vgate": 9917, "vgate_code": "codev"}
+sup.desktop_token_for = lambda k: "tok"
+kills = []
+def kill(pid):
+    if pid:
+        kills.append(pid)
+sup.kill_pid = kill
+calls = []
+def vnc(env, log, display, token, with_gate=True):
+    calls.append(with_gate)
+    return (types.SimpleNamespace(pid=9931), types.SimpleNamespace(pid=9932), None)
+sup.start_vnc = vnc
+sup.ensure_vnc(key, 20)
+print(kills, calls)
+saved = json.loads((sup.ROOT / key / "pids.json").read_text())
+print(saved.get("x11vnc"), saved.get("vnc"), saved.get("vgate"), saved.get("vgate_code"))
+`, botOwner)
+	want := `[] [False]
+9931 9932 9917 codev`
+	if out != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
+	}
+}
+
+// Waking the owner screen reuses those same gate processes. Recreating the
+// screen must not bind a second gate (the port is already held) or bounce the
+// bot viewers the gates are carrying.
+func TestSupervisorOwnerRestartReusesSharedGates(t *testing.T) {
+	out := runSupervisorPython(t, fakeProcPrelude+`
+import types
+proc(1, 0, 5000, ["/bin/sh", "-c", "hold"])
+proc(9917, 1, 5112, ["/usr/bin/python3", "/desktop_supervisor.py", "gate", "6080", "6081", "tok"])
+proc(9918, 1, 5113, ["/usr/bin/python3", "/desktop_supervisor.py", "gate", "19020", "18020", "tok"])
+initial = {"xvfb": 9999, "proxy": 9918, "proxy_code": "codep", "vgate": 9917, "vgate_code": "codev"}
+sup.current_pids = lambda k, display: dict(initial)
+sup.session_alive = lambda pids, display: False
+sup.desktop_env = lambda display: {}
+sup.prepare_screen_profile = lambda k, display: sup.ROOT / k / "profile"
+sup.clear_flush_flag = lambda k: None
+sup.release_profile_lock = lambda profile: None
+sup.keep_website_login = lambda profile: None
+sup.write_dock_browser_entry = lambda profile: None
+sup.clear_stale_display = lambda display: None
+sup.wait_for = lambda ready, label: None
+sup.keep_screen_awake = lambda display: None
+sup.desktop_token_for = lambda k: "tok"
+sup.session_argv = lambda: ["session"]
+sup.start_browser = lambda *args: None
+sup.restore_page_login_background = lambda k: None
+sup.browser_pid = lambda profile: 6001
+kills = []
+def kill(pid):
+    if pid:
+        kills.append(pid)
+sup.kill_pid = kill
+spawned = []
+def spawn(argv, env, log):
+    spawned.append(argv)
+    return types.SimpleNamespace(pid=7000 + len(spawned))
+sup.spawn = spawn
+vnc_calls = []
+def vnc(env, log, display, token, with_gate=True):
+    vnc_calls.append(with_gate)
+    return (None, None, None)
+sup.start_vnc = vnc
+sup.start_desktop(key, 20)
+print(sorted(kills), vnc_calls)
+print(any(len(argv) > 2 and argv[2] == "gate" for argv in spawned))
+saved = json.loads((sup.ROOT / key / "pids.json").read_text())
+print(saved.get("proxy"), saved.get("proxy_code"), saved.get("vgate"), saved.get("vgate_code"))
+`, botOwner)
+	want := `[9999] [False]
+False
+9918 codep 9917 codev`
+	if out != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
+	}
+}
+
 // The owner's gates route a bot's token to that bot's display, refuse
 // unknown tokens, and refuse a stopped bot's CDP.
 func TestSupervisorGateRoutesBotTokens(t *testing.T) {

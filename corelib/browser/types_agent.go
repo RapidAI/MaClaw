@@ -118,6 +118,7 @@ type BrowserPageFlags struct {
 	MFA            bool `json:"mfa,omitempty"`
 	Canvas         bool `json:"canvas,omitempty"`
 	PaymentConfirm bool `json:"payment_confirm,omitempty"`
+	PaymentFailed  bool `json:"payment_failed,omitempty"`
 	ConsentDialog  bool `json:"consent_dialog,omitempty"`
 	// OrderSuccess is a positive terminal shopping state (payment success,
 	// order accepted, waiting for shipment). It outranks incidental login,

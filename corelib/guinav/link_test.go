@@ -45,6 +45,12 @@ func TestParseAndCanonical(t *testing.T) {
 	if URL("nope") != "" || URL("knowledge") != "maclaw://nav/knowledge" {
 		t.Fatalf("URL map = %q %q", URL("nope"), URL("knowledge"))
 	}
+	for _, id := range []string{"settings-general", "settings-llm-providers", "checkin"} {
+		got, ok := Canonical("maclaw://nav/" + id)
+		if !ok || got != "maclaw://nav/"+id {
+			t.Fatalf("canonical %s = %q %v", id, got, ok)
+		}
+	}
 }
 
 func TestFeatureIDsMatchClients(t *testing.T) {

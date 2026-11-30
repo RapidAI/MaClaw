@@ -14,14 +14,16 @@ import (
 )
 
 const (
-	repoWikiMaxFiles      = 600
-	repoWikiMaxDirs       = 150
-	repoWikiMaxDepth      = 6
-	repoWikiMaxFileBytes  = 512 * 1024
-	repoWikiReadFileBytes = 16 * 1024
-	repoWikiReadFiles     = 18
-	repoWikiMaxReadBytes  = 256 * 1024
-	repoWikiMaxPageBytes  = 512 * 1024
+	repoWikiMaxFiles         = 600
+	repoWikiMaxDirs          = 150
+	repoWikiMaxDepth         = 6
+	repoWikiMaxEntriesPerDir = 1000
+	repoWikiMaxScanEntries   = 20000
+	repoWikiMaxFileBytes     = 512 * 1024
+	repoWikiReadFileBytes    = 16 * 1024
+	repoWikiReadFiles        = 18
+	repoWikiMaxReadBytes     = 256 * 1024
+	repoWikiMaxPageBytes     = 512 * 1024
 )
 
 type repoWikiSnapshotFile struct {
@@ -74,26 +76,48 @@ func scanLocalRepoWikiSnapshot(ctx context.Context, root string) (repoWikiSnapsh
 // the walk happened to see first.
 func scanLocalRepoWikiMetadata(ctx context.Context, root string) (repoWikiSnapshot, error) {
 	result := repoWikiSnapshot{RootName: filepath.Base(root), Files: []repoWikiSnapshotFile{}}
+	// A directory replacement must not redirect the walk outside the project.
+	rootHandle, err := os.OpenRoot(root)
+	if err != nil {
+		return repoWikiSnapshot{}, err
+	}
+	defer rootHandle.Close()
 	var selected repoWikiFileAccumulator
 	dirs := 0
+	entriesSeen := 0
 	truncated := false
-	var walk func(string, string, int) error
-	walk = func(dir, rel string, depth int) error {
+	var walk func(string, int) error
+	walk = func(rel string, depth int) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if dirs >= repoWikiMaxDirs || depth > repoWikiMaxDepth {
+		if dirs >= repoWikiMaxDirs || depth > repoWikiMaxDepth || entriesSeen >= repoWikiMaxScanEntries {
 			truncated = true
 			return nil
 		}
 		dirs++
-		entries, err := os.ReadDir(dir)
+		dirName := rel
+		if dirName == "" {
+			dirName = "."
+		}
+		handle, err := rootHandle.Open(dirName)
 		if err != nil {
 			return nil
 		}
+		entries, entryTruncated, readErr := readRepoWikiDirEntries(handle, repoWikiMaxEntriesPerDir)
+		_ = handle.Close()
+		if readErr != nil {
+			return nil
+		}
+		truncated = truncated || entryTruncated
 		repoWikiSortEntries(entries)
-		subdirs := make([]os.DirEntry, 0)
+		subdirs := make([]string, 0)
 		for _, entry := range entries {
+			if entriesSeen >= repoWikiMaxScanEntries {
+				truncated = true
+				return nil
+			}
+			entriesSeen++
 			name := entry.Name()
 			if repoWikiSkipName(name) {
 				continue
@@ -103,11 +127,9 @@ func scanLocalRepoWikiMetadata(ctx context.Context, root string) (repoWikiSnapsh
 				childRel = filepath.ToSlash(filepath.Join(rel, name))
 			}
 			if entry.IsDir() {
-				// Directory reparse points still report IsDir. Following one
-				// reads another tree and spends the directory budget outside
-				// this project. The remote scanner already refuses them.
-				if repoWikiFollowsDirectory(entry) {
-					subdirs = append(subdirs, entry)
+				info, infoErr := rootHandle.Lstat(childRel)
+				if infoErr == nil && info.IsDir() && info.Mode()&(os.ModeSymlink|os.ModeIrregular) == 0 {
+					subdirs = append(subdirs, childRel)
 				}
 				continue
 			}
@@ -117,18 +139,14 @@ func scanLocalRepoWikiMetadata(ctx context.Context, root string) (repoWikiSnapsh
 			}
 			selected.add(repoWikiSnapshotFile{Path: childRel, Size: info.Size(), ModifiedAt: info.ModTime().UnixNano()})
 		}
-		for _, entry := range subdirs {
-			childRel := entry.Name()
-			if rel != "" {
-				childRel = filepath.ToSlash(filepath.Join(rel, entry.Name()))
-			}
-			if err := walk(filepath.Join(dir, entry.Name()), childRel, depth+1); err != nil {
+		for _, childRel := range subdirs {
+			if err := walk(childRel, depth+1); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
-	if err := walk(root, "", 0); err != nil {
+	if err := walk("", 0); err != nil {
 		return repoWikiSnapshot{}, err
 	}
 	result.Files = selected.files
@@ -140,10 +158,30 @@ func scanLocalRepoWikiMetadata(ctx context.Context, root string) (repoWikiSnapsh
 	return result, nil
 }
 
+func readRepoWikiDirEntries(handle *os.File, limit int) ([]os.DirEntry, bool, error) {
+	entries, err := handle.ReadDir(limit)
+	if err != nil && err != io.EOF {
+		return nil, false, err
+	}
+	if len(entries) < limit {
+		return entries, false, nil
+	}
+	extra, err := handle.ReadDir(1)
+	if err != nil && err != io.EOF {
+		return nil, false, err
+	}
+	return entries, len(extra) > 0, nil
+}
+
 func readLocalRepoWikiBodies(ctx context.Context, root string, snapshot *repoWikiSnapshot) error {
 	if snapshot == nil {
 		return nil
 	}
+	rootHandle, err := os.OpenRoot(root)
+	if err != nil {
+		return err
+	}
+	defer rootHandle.Close()
 	readBytes := 0
 	for i := range snapshot.Files {
 		if i >= repoWikiReadFiles || readBytes >= repoWikiMaxReadBytes {
@@ -157,8 +195,18 @@ func readLocalRepoWikiBodies(ctx context.Context, root string, snapshot *repoWik
 		if remaining := repoWikiMaxReadBytes - readBytes; limit > remaining {
 			limit = remaining
 		}
-		handle, err := os.Open(filepath.Join(root, filepath.FromSlash(file.Path)))
+		rel := filepath.FromSlash(file.Path)
+		info, err := rootHandle.Lstat(rel)
+		if err != nil || !info.Mode().IsRegular() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+			continue
+		}
+		handle, err := rootHandle.Open(rel)
 		if err != nil {
+			continue
+		}
+		opened, statErr := handle.Stat()
+		if statErr != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+			_ = handle.Close()
 			continue
 		}
 		raw, readErr := io.ReadAll(io.LimitReader(handle, int64(limit+1)))
@@ -227,14 +275,6 @@ func repoWikiScoreWorse(score int, path string, otherScore int, otherPath string
 
 func repoWikiScoreBetter(score int, path string, otherScore int, otherPath string) bool {
 	return score > otherScore || (score == otherScore && path < otherPath)
-}
-
-func repoWikiFollowsDirectory(entry os.DirEntry) bool {
-	info, err := entry.Info()
-	if err != nil {
-		return false
-	}
-	return info.Mode()&os.ModeSymlink == 0 && info.IsDir()
 }
 
 func repoWikiDirRank(name string) int {
@@ -331,11 +371,15 @@ func repoWikiFileScore(rel string) int {
 	return score
 }
 
-const repoWikiRemoteSnapshotScript = `import os, sys, json
+const repoWikiRemoteSnapshotScript = `import os, sys, json, stat
 root = os.path.realpath(sys.argv[1])
+supports_dir_fd = os.open in os.supports_dir_fd
+supports_scandir_fd = os.scandir in os.supports_fd
 max_files = 600
 max_dirs = 150
 max_depth = 6
+max_entries_per_dir = 1000
+max_scan_entries = 20000
 max_file_bytes = 512 * 1024
 read_file_bytes = 16 * 1024
 read_files = 18
@@ -346,6 +390,9 @@ text_names = {'readme','license','makefile','dockerfile','go.mod','go.sum','go.w
 files = []
 truncated = False
 dirs = 0
+entries_seen = 0
+worst_index = None
+worst_score = None
 def skip(name):
     return name.startswith('.') or name.lower() in skip_dirs
 def text_file(name):
@@ -372,61 +419,120 @@ def dir_rank(name):
         return 0
     return 1
 def consider(item):
-    global truncated
+    global truncated, worst_index, worst_score
     if len(files) < max_files:
         files.append(item)
+        worst_index = None
         return
     truncated = True
     new_score = score(item['path'])
-    worst = 0
-    worst_score = score(files[0]['path'])
-    for index in range(1, len(files)):
-        value = score(files[index]['path'])
-        if value < worst_score or (value == worst_score and files[index]['path'] > files[worst]['path']):
-            worst = index
-            worst_score = value
-    if new_score > worst_score or (new_score == worst_score and item['path'] < files[worst]['path']):
-        files[worst] = item
-def walk(directory, rel, depth):
-    global dirs, truncated
-    if dirs >= max_dirs or depth > max_depth:
+    if worst_index is None:
+        worst_index = 0
+        worst_score = score(files[0]['path'])
+        for index in range(1, len(files)):
+            value = score(files[index]['path'])
+            if value < worst_score or (value == worst_score and files[index]['path'] > files[worst_index]['path']):
+                worst_index = index
+                worst_score = value
+    if new_score > worst_score or (new_score == worst_score and item['path'] < files[worst_index]['path']):
+        files[worst_index] = item
+        worst_index = None
+def checked_path(rel, want_dir=False):
+    parts = rel.split('/') if rel else []
+    original = os.path.join(root, *parts)
+    resolved = os.path.realpath(original)
+    if os.path.commonpath([root, resolved]) != root:
+        raise OSError('path escapes repository')
+    if want_dir:
+        if not os.path.isdir(resolved):
+            raise OSError('not a directory')
+    else:
+        info = os.lstat(original)
+        if not stat.S_ISREG(info.st_mode) or os.path.islink(original):
+            raise OSError('not a regular file')
+    return original, resolved
+def open_beneath(rel, want_dir=False):
+    if not supports_dir_fd:
+        original, resolved = checked_path(rel, want_dir)
+        return os.open(resolved if want_dir else original, os.O_RDONLY)
+    dir_flags = os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0) | getattr(os, 'O_NOFOLLOW', 0)
+    file_flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)
+    flags = dir_flags if want_dir else file_flags
+    fd = os.open(root, dir_flags)
+    try:
+        parts = rel.split('/') if rel else []
+        for index, part in enumerate(parts):
+            next_fd = os.open(part, flags if index == len(parts) - 1 else dir_flags, dir_fd=fd)
+            os.close(fd)
+            fd = next_fd
+        return fd
+    except Exception:
+        os.close(fd)
+        raise
+def walk(rel, depth):
+    global dirs, entries_seen, truncated
+    if dirs >= max_dirs or depth > max_depth or entries_seen >= max_scan_entries:
         truncated = True
         return
     dirs += 1
     try:
-        entries = list(os.scandir(directory))
+        if supports_scandir_fd:
+            fd = open_beneath(rel, True)
+            scan_target = fd
+        else:
+            fd = None
+            _, scan_target = checked_path(rel, True)
     except OSError:
         return
-    def sort_key(entry):
-        try:
-            is_dir = entry.is_dir(follow_symlinks=False)
-        except OSError:
-            is_dir = False
-        return (0 if is_dir else 1, -(dir_rank(entry.name) if is_dir else 0), entry.name)
-    entries.sort(key=sort_key)
-    subdirs = []
-    for entry in entries:
-        if skip(entry.name):
-            continue
-        child = entry.name if not rel else rel + '/' + entry.name
-        try:
-            is_dir = entry.is_dir(follow_symlinks=False)
-        except OSError:
-            continue
-        if is_dir:
-            subdirs.append((entry, child))
-            continue
-        try:
-            info = entry.stat(follow_symlinks=False)
-            is_file = entry.is_file(follow_symlinks=False)
-        except OSError:
-            continue
-        if not is_file or info.st_size > max_file_bytes or not text_file(entry.name):
-            continue
-        consider({'path': child, 'size': info.st_size, 'modified_at': info.st_mtime_ns})
-    for entry, child in subdirs:
-        walk(entry.path, child, depth + 1)
-walk(root, '', 0)
+    try:
+        with os.scandir(scan_target) as iterator:
+            entries = []
+            for entry in iterator:
+                entries.append(entry)
+                if len(entries) > max_entries_per_dir:
+                    truncated = True
+                    break
+        if len(entries) > max_entries_per_dir:
+            entries = entries[:max_entries_per_dir]
+        def sort_key(entry):
+            try:
+                is_dir = entry.is_dir(follow_symlinks=False)
+            except OSError:
+                is_dir = False
+            return (0 if is_dir else 1, -(dir_rank(entry.name) if is_dir else 0), entry.name)
+        entries.sort(key=sort_key)
+        subdirs = []
+        for entry in entries:
+            if entries_seen >= max_scan_entries:
+                truncated = True
+                return
+            entries_seen += 1
+            if skip(entry.name):
+                continue
+            child = entry.name if not rel else rel + '/' + entry.name
+            try:
+                is_dir = entry.is_dir(follow_symlinks=False)
+            except OSError:
+                continue
+            if is_dir:
+                subdirs.append(child)
+                continue
+            try:
+                info = entry.stat(follow_symlinks=False)
+                is_file = entry.is_file(follow_symlinks=False)
+            except OSError:
+                continue
+            if not is_file or info.st_size > max_file_bytes or not text_file(entry.name):
+                continue
+            consider({'path': child, 'size': info.st_size, 'modified_at': info.st_mtime_ns})
+    except OSError:
+        return
+    finally:
+        if fd is not None:
+            os.close(fd)
+    for child in subdirs:
+        walk(child, depth + 1)
+walk('', 0)
 files.sort(key=lambda item: (-score(item['path']), item['path']))
 read_bytes = 0
 for item in files[:read_files]:
@@ -434,7 +540,8 @@ for item in files[:read_files]:
         break
     limit = min(read_file_bytes, max_read_bytes - read_bytes)
     try:
-        with open(os.path.join(root, item['path']), 'rb') as handle:
+        fd = open_beneath(item['path'])
+        with os.fdopen(fd, 'rb') as handle:
             raw = handle.read(limit + 1)
         if len(raw) > limit:
             item['truncated'] = True

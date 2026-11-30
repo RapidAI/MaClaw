@@ -18,17 +18,18 @@ import (
 // work and is not flagged stale. Status "queued" is an admission still being
 // posted: it has no run id yet and is cancelled through the admit-cancel path.
 type ActiveDesktopRun struct {
-	RunID          string     `json:"run_id"`
-	BotID          string     `json:"bot_id"`
-	Source         string     `json:"source"`
-	Status         string     `json:"status"`
-	Task           string     `json:"task,omitempty"`
-	Step           string     `json:"step,omitempty"`
-	NextStep       string     `json:"next_step,omitempty"`
-	Phase          string     `json:"phase,omitempty"`
-	WaitingForUser bool       `json:"waiting_for_user,omitempty"`
-	Stale          bool       `json:"stale,omitempty"`
-	StartedAt      *time.Time `json:"started_at,omitempty"`
+	RunID           string     `json:"run_id"`
+	BotID           string     `json:"bot_id"`
+	ClientMessageID string     `json:"client_message_id,omitempty"`
+	Source          string     `json:"source"`
+	Status          string     `json:"status"`
+	Task            string     `json:"task,omitempty"`
+	Step            string     `json:"step,omitempty"`
+	NextStep        string     `json:"next_step,omitempty"`
+	Phase           string     `json:"phase,omitempty"`
+	WaitingForUser  bool       `json:"waiting_for_user,omitempty"`
+	Stale           bool       `json:"stale,omitempty"`
+	StartedAt       *time.Time `json:"started_at,omitempty"`
 	// Paused is set while the run is held at a step boundary by pause.
 	Paused         bool       `json:"paused,omitempty"`
 	PausedAt       *time.Time `json:"paused_at,omitempty"`
@@ -116,14 +117,15 @@ func (s *Service) ActiveDesktopRuns(ctx context.Context, tenantID, userID, botID
 			continue
 		}
 		row := ActiveDesktopRun{
-			RunID:    strings.TrimSpace(state.runID),
-			BotID:    state.botID,
-			Source:   "desktop",
-			Status:   "running",
-			Task:     desktopTaskBody(state.task),
-			Step:     strings.TrimSpace(state.activity),
-			NextStep: strings.TrimSpace(state.progressNext),
-			Phase:    strings.TrimSpace(state.phase),
+			RunID:           strings.TrimSpace(state.runID),
+			BotID:           state.botID,
+			ClientMessageID: strings.TrimSpace(state.clientMessageID),
+			Source:          "desktop",
+			Status:          "running",
+			Task:            desktopTaskBody(state.task),
+			Step:            strings.TrimSpace(state.activity),
+			NextStep:        strings.TrimSpace(state.progressNext),
+			Phase:           strings.TrimSpace(state.phase),
 		}
 		if row.Step == "" {
 			row.Step = strings.TrimSpace(state.progressWhere)
@@ -138,6 +140,68 @@ func (s *Service) ActiveDesktopRuns(ctx context.Context, tenantID, userID, botID
 		state.mu.Unlock()
 		if row.RunID != "" {
 			seen[row.RunID] = true
+		}
+		items = append(items, row)
+	}
+
+	// Messages parked because the bot is at its parallel-run cap (or the
+	// person still has the keyboard) are already accepted work. The task list
+	// must show them as queued; otherwise the chat knows about five orders
+	// while the task tab can only name the three that already have run ids.
+	queueKey := desktopQueueKey(tenantID, userID, botID)
+	queuedSeen := map[string]bool{}
+	for _, item := range s.desktopQueues[queueKey] {
+		if item == nil {
+			continue
+		}
+		state := strings.TrimSpace(item.State)
+		if state == "" {
+			state = "queued"
+		}
+		if state != "queued" && state != "held" {
+			continue
+		}
+		cmid := strings.TrimSpace(item.ClientMessageID)
+		if cmid != "" {
+			queuedSeen[cmid] = true
+		}
+		row := ActiveDesktopRun{
+			BotID:           botID,
+			ClientMessageID: cmid,
+			Source:          "queue",
+			Status:          "queued",
+			Task:            desktopTaskBody(item.Content),
+			Phase:           strings.TrimSpace(item.Phase),
+		}
+		if !item.EnqueuedAt.IsZero() {
+			t := item.EnqueuedAt
+			row.StartedAt = &t
+		}
+		items = append(items, row)
+	}
+	// A popped item is absent from the queue while its admission is being
+	// posted. Keep it visible in the same queued state until the admit row or
+	// its run id takes over.
+	startPrefix := queueKey + "\x01"
+	for key, item := range s.desktopStarting {
+		if item == nil || !strings.HasPrefix(key, startPrefix) {
+			continue
+		}
+		cmid := strings.TrimSpace(item.ClientMessageID)
+		if cmid != "" && queuedSeen[cmid] {
+			continue
+		}
+		row := ActiveDesktopRun{
+			BotID:           botID,
+			ClientMessageID: cmid,
+			Source:          "queue",
+			Status:          "queued",
+			Task:            desktopTaskBody(item.Content),
+			Phase:           strings.TrimSpace(item.Phase),
+		}
+		if !item.EnqueuedAt.IsZero() {
+			t := item.EnqueuedAt
+			row.StartedAt = &t
 		}
 		items = append(items, row)
 	}

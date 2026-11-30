@@ -41,6 +41,105 @@ func TestIntakeSupplementChangeAndNew(t *testing.T) {
 	}
 }
 
+func TestIntakePromptKeepsSimilarCompleteOrdersParallel(t *testing.T) {
+	svc, p, inst := setupCaptureAgentService(t, &captureExecutor{})
+	defer svc.Close()
+	in := BotIntakeInput{
+		BotID:   "bot_p",
+		Content: "重庆天气，生成pdf",
+		Running: []BotIntakeRun{{RunID: "run_beijing", Task: "查询北京天气，生成PDF文件"}},
+	}
+	got, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, in, func(_ context.Context, system, user string) (string, error) {
+		if !strings.Contains(system, "A complete new work order is new even when it resembles a running task") ||
+			!strings.Contains(system, `"重庆天气，生成pdf" is kind new with run 0`) {
+			t.Fatalf("prompt does not guard similar complete orders:\n%s", system)
+		}
+		if !strings.Contains(user, "1. 查询北京天气，生成PDF文件") || !strings.Contains(user, "new message:\n重庆天气，生成pdf") {
+			t.Fatalf("prompt missing the running order or new message:\n%s", user)
+		}
+		return `{"kind":"new","run":0,"instruction":"查询重庆天气，生成PDF文件","ack":"我来查询重庆天气并生成PDF。","pace":"direct"}`, nil
+	})
+	if err != nil || got.Kind != "new" || got.RunID != "" {
+		t.Fatalf("similar complete order = %+v %v", got, err)
+	}
+}
+
+func TestIntakeDifferentWeatherCityStaysANewOrderWhenModelMisfires(t *testing.T) {
+	svc, p, inst := setupCaptureAgentService(t, &captureExecutor{})
+	defer svc.Close()
+	in := BotIntakeInput{
+		BotID:   "bot_p",
+		Content: "重庆天气，生成pdf",
+		Running: []BotIntakeRun{{RunID: "run_beijing", Task: "查询北京天气，生成PDF文件"}},
+	}
+	got, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, in, func(context.Context, string, string) (string, error) {
+		// Regression: the small classifier used to see only the shared "天气 +
+		// PDF" shape and redirect the Beijing order, losing the second task row.
+		return `{"kind":"change","run":1,"instruction":"改成重庆天气，生成PDF文件","ack":"好，改成重庆。","pace":"direct"}`, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Kind != "new" || got.RunID != "" || got.Instruction != "重庆天气，生成pdf" {
+		t.Fatalf("different-city order was folded into the first run: %+v", got)
+	}
+	if strings.Contains(got.Ack, "改成") {
+		t.Fatalf("misleading correction ack survived: %q", got.Ack)
+	}
+}
+
+func TestIntakeWeatherCityExtraction(t *testing.T) {
+	for text, want := range map[string]string{
+		"崇州天气，生成pdf":          "崇州",
+		"查询北京天气，生成PDF文件":      "北京",
+		"查询重庆未来5天的天气预报，生成PDF": "重庆",
+		"北京明天天气":              "北京",
+		"明天天气":                "",
+		"查看常州市天气":             "常州",
+	} {
+		if got := intakeWeatherCity(text); got != want {
+			t.Fatalf("intakeWeatherCity(%q)=%q want %q", text, got, want)
+		}
+	}
+}
+
+func TestIntakeCountyWeatherCityStaysANewOrderWhenModelMisfires(t *testing.T) {
+	svc, p, inst := setupCaptureAgentService(t, &captureExecutor{})
+	defer svc.Close()
+	got, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{
+		BotID:   "bot_p",
+		Content: "崇州天气，生成pdf",
+		Running: []BotIntakeRun{{RunID: "run_chengdu", Task: "查询成都天气，生成PDF文件"}},
+	}, func(context.Context, string, string) (string, error) {
+		return `{"kind":"change","run":1,"instruction":"改成崇州天气，生成PDF文件","ack":"好，改成崇州。","pace":"direct"}`, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Kind != "new" || got.RunID != "" {
+		t.Fatalf("county-city order was folded into the first run: %+v", got)
+	}
+}
+
+func TestIntakeSameWeatherCityCanStillRedirect(t *testing.T) {
+	svc, p, inst := setupCaptureAgentService(t, &captureExecutor{})
+	defer svc.Close()
+	in := BotIntakeInput{
+		BotID:   "bot_p",
+		Content: "改成重庆天气，生成pdf",
+		Running: []BotIntakeRun{{RunID: "run_beijing", Task: "查询北京天气，生成PDF文件"}},
+	}
+	got, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, in, func(context.Context, string, string) (string, error) {
+		return `{"kind":"change","run":1,"instruction":"改成重庆天气，生成PDF文件","ack":"好，改成重庆。","pace":"direct"}`, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Kind != "change" || got.RunID != "run_beijing" {
+		t.Fatalf("explicit correction was treated as a new order: %+v", got)
+	}
+}
+
 func TestIntakeStopPauseContinueNeedALiveRun(t *testing.T) {
 	svc, p, inst := setupCaptureAgentService(t, &captureExecutor{})
 	defer svc.Close()
@@ -677,6 +776,26 @@ func TestAnsweredGapStartsEvenOnAPlanPhase(t *testing.T) {
 		t.Fatalf("answered gap stayed a question: %+v %v", got, err)
 	}
 	if !strings.Contains(got.Instruction, "发给老王") || !strings.Contains(got.Instruction, specDoneCheckPrefix) {
+		t.Fatalf("instruction = %q", got.Instruction)
+	}
+	if desktopbot.SpecOf(p.TenantID, p.UserID, "bot_p") != "" {
+		t.Fatal("the settled spec stayed open")
+	}
+}
+
+func TestLatinSourceAnswerClosesTheGapAcrossARewrite(t *testing.T) {
+	desktopbot.ResetSpecMemory()
+	t.Cleanup(desktopbot.ResetSpecMemory)
+	svc, p, inst := setupCaptureAgentService(t, &captureExecutor{})
+	defer svc.Close()
+	desktopbot.NoteSpec(p.TenantID, p.UserID, "bot_p", "目标：使用最新 Daily Paper 挑一篇最热门的做图文综述并发布\n完成标准：帖子发布成功\n还缺：Daily Paper 来源")
+	got, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: "bot_p", Content: "从huggingface上"}, func(context.Context, string, string) (string, error) {
+		return `{"kind":"ask","run":0,"spec":true,"phase":"plan","instruction":"目标：使用 Hugging Face Daily Papers 挑一篇最热门的做图文综述并发布\n完成标准：帖子发布成功","ack":"我开始做。","pace":"ask"}`, nil
+	})
+	if err != nil || got.Kind != "new" || got.Phase != "execute" || strings.Contains(got.Instruction, "还缺") {
+		t.Fatalf("rewritten source answer stayed a question: %+v %v", got, err)
+	}
+	if !strings.Contains(got.Instruction, "从huggingface上") || !strings.Contains(got.Instruction, specDoneCheckPrefix) {
 		t.Fatalf("instruction = %q", got.Instruction)
 	}
 	if desktopbot.SpecOf(p.TenantID, p.UserID, "bot_p") != "" {

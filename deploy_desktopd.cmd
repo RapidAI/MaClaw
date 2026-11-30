@@ -10,6 +10,7 @@ REM  REMOTE_PASS is already set.
 REM =========================================================================
 
 set "ROOT_DIR=%~dp0"
+set "ROOT_DIR_TRIM=%ROOT_DIR:~0,-1%"
 set "POWERSHELL=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
 set "PROMPT_SCRIPT=%ROOT_DIR%prompt_password.ps1"
 
@@ -197,7 +198,12 @@ set "OLD_CGO_ENABLED=%CGO_ENABLED%"
 set "GOOS=linux"
 set "GOARCH=amd64"
 set "CGO_ENABLED=0"
-"%GO_EXE%" build -ldflags "-s -w" -o "%STAGE_ROOT%\bin\desktopd" ./desktopd/cmd/desktopd
+set "VERSION=dev"
+if exist "%ROOT_DIR%build_number" set /p VERSION=<"%ROOT_DIR%build_number"
+set "COMMIT="
+for /f "delims=" %%I in ('git -C "%ROOT_DIR_TRIM%" rev-parse --short HEAD 2^>nul') do set "COMMIT=%%I"
+for /f "delims=" %%I in ('%POWERSHELL% -NoProfile -Command "Get-Date -Format yyyy-MM-ddTHH:mm:ssK"') do set "BUILT_AT=%%I"
+"%GO_EXE%" build -ldflags "-s -w -X main.serviceVersion=%VERSION% -X main.serviceCommit=%COMMIT% -X main.serviceBuiltAt=%BUILT_AT%" -o "%STAGE_ROOT%\bin\desktopd" ./desktopd/cmd/desktopd
 if errorlevel 1 goto :build_fail
 set "GOOS=%OLD_GOOS%"
 set "GOARCH=%OLD_GOARCH%"

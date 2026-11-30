@@ -70,14 +70,16 @@ func (c *SSHHostConfig) normalizeEndpoint() {
 	if c == nil {
 		return
 	}
-	c.Host = canonicalSSHHost(c.Host)
+	c.Host = CanonicalSSHHost(c.Host)
 	c.User = strings.TrimSpace(c.User)
 	c.Label = strings.TrimSpace(c.Label)
 }
 
-// canonicalSSHHost unwraps a bracketed IP and returns its canonical form.
-// Anything that is not an IP is returned trimmed, brackets included.
-func canonicalSSHHost(host string) string {
+// CanonicalSSHHost unwraps a bracketed IP and returns its canonical form.
+// Expanded and compressed IPv6 are one address. Anything that is not an IP
+// is returned trimmed, brackets included. Hostname letters stay as typed:
+// they are the name the user typed and the OpenSSH alias that is looked up.
+func CanonicalSSHHost(host string) string {
 	host = strings.TrimSpace(host)
 	if host == "" {
 		return ""

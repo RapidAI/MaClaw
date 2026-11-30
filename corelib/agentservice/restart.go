@@ -855,11 +855,54 @@ func (s *Service) sayRestart(p Principal, instanceID, sessionID, text string) {
 	_ = s.store.SaveMessage(msg)
 }
 
+// interruptedCompletionAssessment asks whether the interrupted run had, in
+// fact, already satisfied its commitment before the process died. The answer
+// comes only from host-measured durable evidence and acceptance coverage — a
+// model's unfinished prose cannot promote a stopped run. This matters because
+// desktop delivery often happens before the final reporting step; without it
+// a restart turned an already delivered PDF into "blocked".
+func (s *Service) interruptedCompletionAssessment(run *Run) (CommitmentVerificationInput, bool) {
+	if s == nil || run == nil {
+		return CommitmentVerificationInput{}, false
+	}
+	db, ok := s.store.(*SQLiteStore)
+	if !ok || db == nil {
+		return CommitmentVerificationInput{}, false
+	}
+	lease, err := db.LatestLeaseForRun(context.Background(), run.ID)
+	if err != nil {
+		return CommitmentVerificationInput{}, false
+	}
+	commitment, err := db.GetCommitment(context.Background(), lease.CommitmentID)
+	if err != nil || commitment.Status == CommitmentStatusCompleted || commitment.Status == CommitmentStatusClosed {
+		return CommitmentVerificationInput{}, false
+	}
+	assessment := s.assessRunVerificationEvidence(run, commitment, commitmentRequiresExternalEvidence(commitment))
+	if !verificationEvidenceAccepted(assessment.EvidenceClass) || assessment.AcceptanceScope == "criterion_uncovered" {
+		return CommitmentVerificationInput{}, false
+	}
+	return assessment, true
+}
+
 func (s *Service) endInterrupted(p Principal, run Run, text string) {
+	outcome := TaskOutcomeBlocked
+	evidence := "interrupted by restart"
+	verificationFacts := ""
+	var recoveredVerification CommitmentVerificationInput
+	if assessment, complete := s.interruptedCompletionAssessment(&run); complete {
+		recoveredVerification = assessment
+		outcome = TaskOutcomeDone
+		text = "服务刚重启。核对到这项任务在重启前已经完成。"
+		evidence = strings.TrimSpace(assessment.Evidence)
+		if evidence == "" {
+			evidence = "host measurements show the commitment was already complete"
+		}
+		verificationFacts = MarshalVerificationFacts(s.durableRunVerificationFacts(run))
+	}
 	msg := Message{
 		ID: NewID("msg"), SessionID: run.SessionID, TenantID: p.TenantID, UserID: p.UserID, InstanceID: run.InstanceID,
 		Role: MessageRoleAssistant, OutputType: "text/plain", Content: text,
-		Metadata:  map[string]string{"send_to_user": text, "restart_notice": "1", "task_outcome": "blocked", "task_outcome_evidence": "interrupted by restart"},
+		Metadata:  map[string]string{"send_to_user": text, "restart_notice": "1", "task_outcome": outcome, "task_outcome_evidence": evidence},
 		CreatedAt: s.now(),
 	}
 	_ = s.store.SaveMessage(msg)
@@ -871,8 +914,11 @@ func (s *Service) endInterrupted(p Principal, run Run, text string) {
 	if run.Metadata == nil {
 		run.Metadata = map[string]string{}
 	}
-	run.Metadata["task_outcome"] = "blocked"
-	run.Metadata["task_outcome_evidence"] = "interrupted by restart"
+	run.Metadata["task_outcome"] = outcome
+	run.Metadata["task_outcome_evidence"] = evidence
+	if verificationFacts != "" {
+		run.Metadata[VerificationFactsKey] = verificationFacts
+	}
 	run.Metadata["send_to_user"] = text
 	_ = s.store.SaveRun(run)
 	// A restart resume can itself fail before another execution attempt is
@@ -881,7 +927,7 @@ func (s *Service) endInterrupted(p Principal, run Run, text string) {
 	// path instead of pretending the commitment is still merely offline.
 	if db, ok := s.store.(*SQLiteStore); ok && db != nil {
 		if lease, err := db.LatestLeaseForRun(context.Background(), run.ID); err == nil {
-			if err := db.ProjectRecoveredRunOutcome(context.Background(), lease.CommitmentID, lease.ExecutionEpoch, string(run.Status), strings.TrimSpace(run.Metadata[TaskOutcomeKey]), run.Error); err == nil {
+			if err := db.ProjectRecoveredRunOutcomeWithVerification(context.Background(), lease.CommitmentID, lease.ExecutionEpoch, string(run.Status), strings.TrimSpace(run.Metadata[TaskOutcomeKey]), run.Error, recoveredVerification); err == nil {
 				s.queueCommitmentRunNotification(db, lease, &run)
 			}
 		}

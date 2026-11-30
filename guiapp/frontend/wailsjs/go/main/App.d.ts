@@ -924,6 +924,7 @@ export type RepoWikiPage = {
     path: string;
     title: string;
     content?: string;
+    truncated?: boolean;
 };
 
 export type RepoWikiStatus = {
@@ -939,6 +940,8 @@ export type RepoWikiStatus = {
 export function GetRepoWiki(arg1:string):Promise<RepoWikiStatus>;
 
 export function RefreshRepoWiki(arg1:string):Promise<RepoWikiStatus>;
+
+export function ScheduleRepoWikiMaintenance(arg1:string):Promise<void>;
 
 export function SetRepoWikiEnabled(arg1:string,arg2:boolean):Promise<RepoWikiStatus>;
 
@@ -2669,6 +2672,8 @@ export function ReprioritizeDesktopBotCommitment(arg1:string,arg2:string,arg3:nu
 
 export function ArmDesktopBotAdmitCancel(arg1:string):Promise<void>;
 
+export function CancelDesktopBotQueueItem(arg1:string,arg2:string):Promise<void>;
+
 export function PullDesktopBotDeliveries():Promise<void>;
 
 export function StartDesktopBotConversationSync():Promise<string>;
@@ -2681,7 +2686,7 @@ export function ListDesktopBotSchedules(arg1:string):Promise<Array<{id:string,na
 
 export function ListDesktopBotTasks(arg1:string):Promise<Array<{run_id:string,bot_id:string,status:string,task:string}>>;
 
-export function ListDesktopBotActiveRuns(arg1:string):Promise<Array<{run_id:string,bot_id:string,source:string,status:string,task:string,step:string,next_step:string,phase:string,waiting_for_user:boolean,stale:boolean,started_at:string,paused?:boolean,pause_expires_at?:string,commitment_id?:string,commitment_status?:string,commitment_wait_reason?:string,commitment_execution_health?:string,commitment_priority?:number,commitment_progress_summary?:string,commitment_next_action?:string,commitment_open_question?:string,commitment_blocker?:string}>>;
+export function ListDesktopBotActiveRuns(arg1:string):Promise<Array<{run_id:string,bot_id:string,client_message_id?:string,source:string,status:string,task:string,step:string,next_step:string,phase:string,waiting_for_user:boolean,stale:boolean,started_at:string,paused?:boolean,pause_expires_at?:string,commitment_id?:string,commitment_status?:string,commitment_wait_reason?:string,commitment_execution_health?:string,commitment_priority?:number,commitment_progress_summary?:string,commitment_next_action?:string,commitment_open_question?:string,commitment_blocker?:string}>>;
 
 export function DeleteDesktopBotSchedule(arg1:string,arg2:string):Promise<void>;
 
@@ -2758,6 +2763,8 @@ export function ConfigureDesktopNodeToken(arg1:string, arg2:string):Promise<{ id
 export function RedeployDesktopNode(arg1:string, arg2:string, arg3:boolean):Promise<{ id: string; status: string; message?: string; with_srv?: boolean }>;
 
 export function ClearDesktopNodeResult(arg1:string):Promise<void>;
+
+export function DeleteDesktopNode(arg1:string):Promise<void>;
 
 export function ActivateDesktopNode(arg1:string):Promise<void>;
 

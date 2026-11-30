@@ -288,6 +288,7 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     SetCodingWorkbenchPermission: vi.fn().mockResolvedValue(undefined),
     GetCodingWorkbenchStatus: getCodingWorkbenchStatusMock,
     GetRepoWiki: vi.fn().mockResolvedValue({ enabled: false, generating: false, ready: false, pages: [] }),
+    ScheduleRepoWikiMaintenance: vi.fn().mockResolvedValue(undefined),
     RefreshRepoWiki: vi.fn().mockResolvedValue({ enabled: false, generating: false, ready: false, pages: [] }),
     SetRepoWikiEnabled: vi.fn().mockResolvedValue({ enabled: false, generating: false, ready: false, pages: [] }),
     GetRepoWikiPage: vi.fn().mockResolvedValue({ path: '.repowiki/index.md', title: '项目介绍', content: '# Wiki\n' }),

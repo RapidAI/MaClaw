@@ -27,6 +27,7 @@ func TestDesktopNodeDirectBase(t *testing.T) {
 		// stray port on the SSH target is dropped (SSH port ≠ desktopd port).
 		{":18081", "fd00::8", 18081, "http://[fd00::8]:18081"},
 		{":18081", "[fd00::8]", 18081, "http://[fd00::8]:18081"},
+		{":18081", "2001:0db8:0000:0000:0000:0000:0000:0001", 18081, "http://[2001:db8::1]:18081"},
 		{"", "10.0.0.8:2222", 18081, "http://10.0.0.8:18081"},
 		// A different port follows it.
 		{":18082", "10.0.0.8", 18082, "http://10.0.0.8:18082"},

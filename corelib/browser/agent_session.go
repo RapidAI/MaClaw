@@ -1335,6 +1335,68 @@ func (s *BrowserAgentSession) TouchActivity() {
 	s.mu.Unlock()
 }
 
+// Dialog decisions that carry no semantics belong to the host, not the
+// model: one frozen page must not stall the rest of a turn for seconds per
+// evaluate. A beforeunload right after the automation's own driving is the
+// automation leaving on purpose. Any other beforeunload/alert gets a grace
+// window for the person watching the desktop to answer first; an unanswered
+// beforeunload is then cancelled (the unsubmitted page state is the thing
+// worth keeping) and an unanswered alert is dismissed (its text is already
+// in the run's trace). confirm/prompt is a real question — it stays open
+// for the model's deliberate dialog action.
+const (
+	dialogDriveWindow = 5 * time.Second
+	dialogGracePeriod = 6 * time.Second
+)
+
+func (s *BrowserAgentSession) autoSettleDialog(dialogType, message string) {
+	s.mu.RLock()
+	sess := s.session
+	s.mu.RUnlock()
+	if sess == nil || sess.client == nil {
+		return
+	}
+	accept := false
+	grace := time.Duration(0)
+	switch dialogType {
+	case "beforeunload":
+		if sess.client.DrivenWithin(dialogDriveWindow) {
+			accept = true
+		} else {
+			grace = dialogGracePeriod
+		}
+	case "alert":
+		accept = true
+		if !sess.client.DrivenWithin(dialogDriveWindow) {
+			grace = dialogGracePeriod
+		}
+	default:
+		return
+	}
+	if grace > 0 {
+		time.Sleep(grace)
+		d := sess.pendingDialogCopy()
+		if d == nil || d.Type != dialogType || d.Message != message {
+			return // the person or the model answered it meanwhile
+		}
+		if dialogType == "beforeunload" && sess.client.DrivenWithin(dialogDriveWindow) {
+			// The attribution is a window, not a verdict at open time: the
+			// model may have retried the navigation itself during the grace,
+			// and cancelling that would block the automation's own way out.
+			accept = true
+		}
+	}
+	if err := sess.HandleDialog(accept, ""); err == nil {
+		verb := "dismissed"
+		if accept {
+			verb = "accepted"
+		}
+		s.mu.Lock()
+		s.recentTrace = appendCappedTrace(s.recentTrace, BrowserTraceEvent{Kind: "dialog", Summary: "dialog auto-" + verb + ": " + dialogType + " " + message, CreatedAt: time.Now().UnixMilli()}, browserAgentConsoleLimit)
+		s.mu.Unlock()
+	}
+}
+
 func (s *BrowserAgentSession) handleCDPEvent(evt CDPEvent) {
 	if s == nil {
 		return
@@ -1455,6 +1517,7 @@ func (s *BrowserAgentSession) handleCDPEvent(evt CDPEvent) {
 			s.session.noteDialog(payload.Message, payload.Type, payload.URL)
 		}
 		s.recentTrace = appendCappedTrace(s.recentTrace, BrowserTraceEvent{Kind: "dialog", Summary: "dialog opening: " + payload.Type + " " + payload.Message, CreatedAt: time.Now().UnixMilli()}, browserAgentConsoleLimit)
+		go s.autoSettleDialog(payload.Type, payload.Message)
 	case "Page.javascriptDialogClosed":
 		if s.session != nil {
 			s.session.clearDialog()

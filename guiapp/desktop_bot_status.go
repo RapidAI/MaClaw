@@ -419,3 +419,16 @@ func (a *App) ListDesktopBotActiveRuns(botID string) ([]DesktopBotActiveRun, err
 	}
 	return out.Items, nil
 }
+
+// CancelDesktopBotQueueItem removes one message Hub has accepted but not yet
+// started. It is separate from ArmDesktopBotAdmitCancel: that one covers an
+// admission still being posted, while this one covers the durable per-bot queue.
+func (a *App) CancelDesktopBotQueueItem(botID, clientMessageID string) error {
+	botID = strings.TrimSpace(botID)
+	clientMessageID = strings.TrimSpace(clientMessageID)
+	if botID == "" || clientMessageID == "" {
+		return fmt.Errorf("bot id and client message id are required")
+	}
+	path := "/api/v1/bots/" + url.PathEscape(botID) + "/queue/" + url.PathEscape(clientMessageID)
+	return a.desktopBotCall(context.Background(), http.MethodDelete, path, nil, nil, 20*time.Second)
+}

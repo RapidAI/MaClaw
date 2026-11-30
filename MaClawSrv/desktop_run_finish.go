@@ -104,7 +104,9 @@ func desktopBlockerKind(class string) (kind string, self bool) {
 	switch class {
 	case "login_wall", "mfa":
 		return "login", false
-	case "payment_confirm", "publish_needs_confirmation":
+	case "payment_confirm":
+		return "payment", false
+	case "publish_needs_confirmation":
 		return "permission", false
 	case "desktop_unavailable":
 		return "computer", false
@@ -123,6 +125,8 @@ func desktopBlockerWords(kind string) string {
 		return "缺少信息"
 	case "account":
 		return "账号不对"
+	case "payment":
+		return "支付确认"
 	case "permission":
 		return "需要你确认"
 	case "computer":
@@ -138,6 +142,8 @@ func desktopUnblockFor(kind string, self bool, ask string) string {
 	switch kind {
 	case "login":
 		return "你在这个桌面完成登录或验证"
+	case "payment":
+		return "你在这个桌面的浏览器里完成支付"
 	case "permission":
 		return "你确认这一步"
 	case "missing_info":
@@ -170,9 +176,34 @@ func desktopPlainResult(s string) string {
 	return s
 }
 
+// desktopSettlePaymentEpisodeForOutcome closes a verification run only when
+// the verification itself has ended. awaiting_user is a pause inside that
+// verification (for example a login or missing input), not evidence that the
+// payment result is unknowable.
+func desktopSettlePaymentEpisodeForOutcome(runID, outcome string) {
+	if outcome == agentservice.TaskOutcomeAwaitingUser {
+		return
+	}
+	desktopPaymentEpisodeSettleRun(runID)
+}
+
 func desktopComposeRunFinish(runID string, msg agentservice.Message, outcome, why string) (desktopRunFinish, bool) {
 	if strings.TrimSpace(runID) == "" || outcome == "" || outcome == agentservice.TaskOutcomeRunning {
 		return desktopRunFinish{}, false
+	}
+	// A verification run that reaches its receipt without mechanical evidence
+	// is a terminal unverified payment episode. It must not remain open and
+	// later reappear as the same payment handoff.
+	desktopSettlePaymentEpisodeForOutcome(runID, outcome)
+	paymentEpisode, _, paymentEpisodeOK := desktopPaymentEpisodeForRun(runID)
+	paymentBlocker := ""
+	if paymentEpisodeOK && paymentEpisode.ContinuationRun == strings.TrimSpace(runID) {
+		switch paymentEpisode.State {
+		case desktopPaymentFailed:
+			paymentBlocker = "payment_failed"
+		case desktopPaymentUnverified:
+			paymentBlocker = "payment_unverified"
+		}
 	}
 	fact := desktopRunFactOf(runID)
 	var kind string
@@ -202,6 +233,15 @@ func desktopComposeRunFinish(runID string, msg agentservice.Message, outcome, wh
 		fin.Next = "none"
 		kind, self = "", false
 	}
+	if paymentBlocker != "" {
+		// Mechanical payment evidence outranks the model's finish prose. A
+		// failed or unverified payment cannot become a successful shopping
+		// receipt because the model wrote 完成.
+		fin.Status = "failure"
+		fin.Next = "ask_user"
+		fin.Blocker = paymentBlocker
+		kind, self = "", false
+	}
 	fin.Results = desktopRunMeasuredResults(runID)
 	if sentence, ok := desktopFinishSentence(runID); ok {
 		if plain := desktopPlainResult(sentence); plain != "" && fin.Status == "success" {
@@ -209,7 +249,9 @@ func desktopComposeRunFinish(runID string, msg agentservice.Message, outcome, wh
 		}
 	}
 	if fin.Status == "failure" {
-		fin.Blocker = kind
+		if fin.Blocker == "" {
+			fin.Blocker = kind
+		}
 		if line := desktopUnblockFor(kind, self, ask); line != "" {
 			fin.Unblock = []string{line}
 		}
@@ -246,7 +288,25 @@ func desktopRunMeasuredResults(runID string) []string {
 func desktopRunMeasuredResultsAndFacts(runID string) ([]string, []agentservice.VerificationFact) {
 	var out []string
 	var facts []agentservice.VerificationFact
-	if browser.RunHasCheckoutCommit(runID) {
+	commitReceipt := true
+	if episode, _, ok := desktopPaymentEpisodeForRun(runID); ok && episode.ContinuationRun == strings.TrimSpace(runID) {
+		line := ""
+		switch episode.State {
+		case desktopPaymentSucceeded:
+			line = "支付结果：成功"
+		case desktopPaymentFailed:
+			line = "支付结果：失败"
+			commitReceipt = false
+		case desktopPaymentUnverified:
+			line = "支付结果：未能机械核验"
+			commitReceipt = false
+		}
+		if line != "" {
+			out = append(out, line)
+			facts = append(facts, agentservice.VerificationFact{Kind: "payment_result", Source: "desktop_host", Summary: line})
+		}
+	}
+	if commitReceipt && browser.RunHasCheckoutCommit(runID) {
 		line := ""
 		if sum := desktopOrderSummaryFor(runID); sum != "" {
 			line = sum
@@ -313,6 +373,12 @@ func (f desktopRunFinish) Sentence() string {
 func desktopRunFinishSentence(f desktopRunFinish) string {
 	if f.Status == "success" {
 		s := "做成了。"
+		for _, line := range f.Results {
+			if strings.TrimSpace(line) == "支付结果：成功" {
+				s = "购物成功。"
+				break
+			}
+		}
 		if len(f.Results) > 0 {
 			s += "\n" + strings.Join(f.Results, "\n")
 		}
@@ -336,13 +402,35 @@ func desktopRunFinishSentence(f desktopRunFinish) string {
 		}
 		return s
 	}
+	if desktopResultsPaymentSuccess(f.Results) && f.Blocker != "payment_failed" && f.Blocker != "payment_unverified" {
+		return "购物成功。\n" + strings.Join(f.Results, "\n") + "\n但整个任务最后没能完成。\n" + desktopRunFailureSentence(f)
+	}
+	return desktopRunFailureSentence(f)
+}
+
+func desktopResultsPaymentSuccess(results []string) bool {
+	for _, line := range results {
+		if strings.TrimSpace(line) == "支付结果：成功" {
+			return true
+		}
+	}
+	return false
+}
+
+func desktopRunFailureSentence(f desktopRunFinish) string {
 	// One flowing sentence per blocker kind — the person reads what
 	// happened and what (if anything) they need to do, not a form with
 	// 卡在/要继续需要/建议 labels. Kinds the bot can remove itself say so
 	// and ask for nothing; kinds that need the person name the one action.
 	switch f.Blocker {
+	case "payment_failed":
+		return "购物失败：页面证据显示支付失败或订单已取消。你可以更换支付方式后让我重新下单。"
+	case "payment_unverified":
+		return "你确认过支付后，我没能从页面机械核验这次支付结果。请先在购物网站的「我的订单」里核对订单号、商品、地址与金额；如果要我在这个桌面继续打开订单页核对，请回复「核验支付结果」。"
 	case "login":
 		return "这一步没能做成，卡在登录/验证这一关。你在这个桌面完成登录或验证，我就从这一页接着做。"
+	case "payment":
+		return "支付这一步还没有完成。请先点「接管电脑」，在这个桌面的浏览器里核对订单和金额并完成支付；支付后再点「完成，继续」。我会核对订单和支付结果，再继续后面的步骤。"
 	case "permission":
 		return "这一步没能做成，就差你确认一下。你确认之后我马上继续。"
 	case "missing_info":
@@ -384,6 +472,8 @@ func desktopFinishSuggestion(f desktopRunFinish) string {
 	switch f.Blocker {
 	case "login":
 		return "你在这个桌面登录或通过验证后，我从这一页继续"
+	case "payment":
+		return "你在这个桌面的浏览器里完成支付之后，我核对订单并继续"
 	case "permission":
 		return "你确认这一步之后，我继续"
 	case "missing_info":

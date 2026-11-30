@@ -11,8 +11,30 @@ import (
 
 const captchaAskQuestion = "页面出现人机验证（滑块/reCAPTCHA）。请在右侧预览窗点「接管」完成验证后继续。继续之后必须先 probe，再 click/type。"
 
+// cashierPageDetectJS mirrors IsCashierURL inside the page. A cashier host
+// alone is still not enough: the pending-payment text has to be there too,
+// so an order center or a payment-settings page does not become a handoff.
+const cashierPageDetectJS = `
+  function __maclawCashierPageURL() {
+    let host = '', path = '';
+    try {
+      host = String(location.hostname || '').toLowerCase();
+      path = String(location.pathname || '').toLowerCase();
+    } catch (e) { return false; }
+    if (!host) return false;
+    if (host === 'alipay.com' || host.endsWith('.alipay.com')) {
+      return host.indexOf('cashier') === 0 || host.indexOf('mclient') === 0 || host.indexOf('excashier') === 0 || path.indexOf('cashier') >= 0 || path.indexOf('standard/') >= 0;
+    }
+    if (host === 'wx.tenpay.com' || host === 'pay.weixin.qq.com') return true;
+    if ((host.indexOf('pay.') === 0 || host.indexOf('cashier.') === 0 || host.indexOf('payc.') === 0 || host.indexOf('pcashier.') === 0) && (host.endsWith('.jd.com') || host.endsWith('.taobao.com') || host.endsWith('.tmall.com'))) return true;
+    if (host.indexOf('amazon.') >= 0) return path.indexOf('/gp/buy/') === 0 || path.indexOf('/checkout/') === 0 || path.indexOf('/spc/') >= 0;
+    if (host === 'paypal.com' || host.endsWith('.paypal.com')) return path.indexOf('/checkoutnow') === 0 || path.indexOf('/webapps/hermes') === 0 || path.indexOf('/pay') === 0;
+    return false;
+  }
+`
+
 // browserPageFlagsCollectJS assumes pageText/anyIframeSrc/anySelector exist.
-const browserPageFlagsCollectJS = `
+const browserPageFlagsCollectJS = cashierPageDetectJS + `
   const fullText = pageText();
   const excerptLimit = 1200;
   const lower = fullText.toLowerCase();
@@ -69,7 +91,41 @@ const browserPageFlagsCollectJS = `
   const classCaptcha = __capBox();
   const genericCaptchaIframe = __capFrame(/captcha/);
   const captchaWidget = widgetIframe || slider || classCaptcha;
-  const orderSuccess = /支付成功|付款成功|下单成功|订单提交成功|等待发货|待发货|payment successful|payment succeeded|order placed|order confirmed/i.test(fullText) || /paySuccess|orderSuccess|order-success/i.test(String(location.href || ''));
+  // Order-center filter tabs (待付款/待发货/…) are chrome, not the status of
+  // one order: strip clusters of them before reading payment evidence.
+  const orderText = fullText.replace(/(?:全部订单|待付款|待发货|待收货|待评价|退款\/售后|售后|已取消)(?:[\s\d]{1,8}(?:全部订单|待付款|待发货|待收货|待评价|退款\/售后|售后|已取消))+/g, ' ');
+  const orderIdClaims = (orderText.match(/(?:订单号|order(?:\s*(?:id|number))?)\s*[:：#]?\s*[A-Za-z0-9]{8,32}/gi) || []).map(function(m){ const t = m.match(/[A-Za-z0-9]{8,32}\s*$/); return t ? t[0] : m; });
+  const multiOrder = new Set(orderIdClaims).size >= 2;
+  // Row-level statuses (待发货, order placed, 订单已取消) prove nothing on a
+  // multi-order list: they may belong to another order. Page-level phrases
+  // (支付成功/支付失败) never appear as row statuses and stay unconditional evidence.
+  const paymentPendingText = /待付款|等待付款|去支付|去付款|立即付款|立即支付|扫码付款|扫码支付|微信支付|支付宝支付|请支付|剩余支付时间|收银台|awaiting payment|complete (your )?payment|pay now/i.test(orderText);
+  // The order-submit page is the start of the same payment step, even before
+  // a cashier host appears. Require both a visible final-commit control and
+  // order/address evidence, so an order list's row-level 去支付 button does
+  // not become a fresh payment handoff.
+  function __maclawCommitControlScan(d) {
+    let els = [];
+    try { els = queryAllDeep(d, 'button,a,input[type=submit],input[type=button],[role="button"]'); } catch (e) {}
+    for (const el of els) {
+      if (!__capVisible(el, 20, 10)) continue;
+      let label = '';
+      try {
+        label = String(el.innerText || el.textContent || el.value || (el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('title') || el.getAttribute('value'))) || '');
+      } catch (e) {}
+      label = label.replace(/\s+/g, ' ').trim();
+      if (!label || label.length > 120) continue;
+      if (/提交\s*订单|确认\s*订单\s*并\s*支付|提交\s*并\s*支付|确认\s*支付(?!方式)|确认\s*付款(?!方式)|立即\s*支付(?!方式)|立即\s*付款(?!方式)|去\s*支付(?!方式)|去\s*付款(?!方式)|马上\s*付款(?!方式)|place\s*(your\s*)?order|submit\s*order|confirm\s*and\s*pay|complete\s*(purchase|order)|pay\s*now|confirm\s*purchase|proceed\s*to\s*pay/i.test(label)) return true;
+    }
+    for (const f of queryIframes(d)) {
+      try { if (f.contentDocument && __maclawCommitControlScan(f.contentDocument)) return true; } catch (e) {}
+    }
+    return false;
+  }
+  const checkoutOrderContext = /收货地址|收货人|配送方式|shipping address|delivery address/i.test(orderText) || (!multiOrder && /应付|实付|订单金额|订单总额|order total|order summary/i.test(orderText));
+  const checkoutCommitControl = checkoutOrderContext && __maclawCommitControlScan(document);
+  const orderSuccess = /支付成功|付款成功|payment successful|payment succeeded/i.test(orderText) || (!multiOrder && (/等待发货|待发货|order placed|order confirmed/i.test(orderText) || (/下单成功|订单提交成功/.test(orderText) && !paymentPendingText))) || /paySuccess|orderSuccess|order-success/i.test(String(location.href || ''));
+  const paymentFailed = !orderSuccess && (/支付失败|付款失败|payment failed/i.test(orderText) || (!multiOrder && /订单已取消|交易已取消|交易关闭/i.test(orderText)));
   const qrLogin = /扫码登录|扫描二维码|扫一扫登录|请用.{0,8}扫码|scan (the )?qr code|qr code to (log in|sign in)/i.test(fullText);
   const signedInChrome = /退出登录|已登录/.test(fullText) || orderSuccess;
   const phoneEntry = anySelector('input[type=tel], input[autocomplete="tel"], input[name*="phone" i], input[name*="mobile" i], input[id*="phone" i], input[id*="mobile" i]');
@@ -93,7 +149,8 @@ const browserPageFlagsCollectJS = `
     login_qr: !signedInChrome && qrLogin && !typeableLogin,
     mfa: !orderSuccess && /verification code|2fa|one-time|otp|authenticator|验证码/.test(lower),
     canvas: anySelector('canvas'),
-    payment_confirm: !orderSuccess && (anySelector('input[autocomplete="cc-number"], input[name*="cardnumber" i], input[id*="cardnumber" i], input[autocomplete="cc-exp"]') || anyIframeSrc('checkout', true) || anyIframeSrc('js.stripe.com', true) || anyIframeSrc('paypal.com', true)),
+    payment_confirm: !orderSuccess && (anySelector('input[autocomplete="cc-number"], input[name*="cardnumber" i], input[id*="cardnumber" i], input[autocomplete="cc-exp"]') || anyIframeSrc('checkout', true) || anyIframeSrc('js.stripe.com', true) || anyIframeSrc('paypal.com', true) || checkoutCommitControl || (__maclawCashierPageURL() && paymentPendingText)),
+    payment_failed: paymentFailed,
     order_success: orderSuccess,
     consent_dialog: anySelector('[role="dialog"], [aria-modal="true"]') && /consent|隐私政策|privacy policy|同意并继续/.test(fullText) && !(anySelector('[class*="cookie"], [id*="cookie"]') && /accept cookies|接受.*cookie|同意.*cookie/.test(lower))
   };

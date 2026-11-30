@@ -82,7 +82,7 @@ func ReconcileProbeSpec(spec VerificationProbeSpec, coverage []CriterionCoverage
 // Execution errors and timeouts are neither: the probe never measured, and
 // uncertainty must not be recorded as refutation.
 func GradeProbeResult(kind, probeOutput string, exitCode int, timedOut, execError bool) *VerificationFact {
-	if kind == "" || timedOut || execError {
+	if kind == "" || timedOut || execError || probeObserverMissing(probeOutput) {
 		return nil
 	}
 	summary := clipVerificationEvidence("probe: "+probeOutput, 180)
@@ -92,6 +92,26 @@ func GradeProbeResult(kind, probeOutput string, exitCode int, timedOut, execErro
 	base := strings.TrimSuffix(kind, "_verified")
 	base = strings.TrimSuffix(base, "_confirmed")
 	return &VerificationFact{Kind: base + "_failed", Source: "verification_probe", Summary: summary}
+}
+
+// probeObserverMissing recognizes the shell's own diagnostic for an absent
+// probe binary. That is an execution error in the verifier, not negative
+// evidence about the user's artifact: without this distinction a missing
+// pdftotext on the desktop "refuted" an already delivered PDF and demoted the
+// outcome to unverified.
+func probeObserverMissing(result string) bool {
+	for _, line := range strings.Split(result, "\n") {
+		line = strings.ToLower(strings.TrimSpace(line))
+		if line == "" {
+			continue
+		}
+		shell := strings.HasPrefix(line, "bash:") || strings.HasPrefix(line, "sh:") ||
+			strings.HasPrefix(line, "zsh:") || strings.Contains(line, "/bin/sh:") || strings.Contains(line, "/bin/bash:")
+		if shell && strings.Contains(line, ": command not found") {
+			return true
+		}
+	}
+	return false
 }
 
 // VerificationProbeToolName is the synthetic tool.result event name for

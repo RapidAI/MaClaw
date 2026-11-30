@@ -1254,8 +1254,24 @@ func (s *SQLiteStore) recordCommitmentVerificationOnce(ctx context.Context, comm
 // resumed; the epoch compare-and-swap still prevents an old recovery path from
 // overwriting a newer takeover.
 func (s *SQLiteStore) ProjectRecoveredRunOutcome(ctx context.Context, commitmentID string, epoch int, outcome, taskOutcome, detail string) error {
+	return s.ProjectRecoveredRunOutcomeWithVerification(ctx, commitmentID, epoch, outcome, taskOutcome, detail, CommitmentVerificationInput{})
+}
+
+// ProjectRecoveredRunOutcomeWithVerification is the evidence-aware recovery
+// projection. A process interruption can happen after the required effect was
+// already delivered but before the worker could write its final receipt; when
+// the caller supplies accepted host evidence for task_outcome=done, the
+// commitment is completed even though the run process itself is marked failed.
+// Without evidence the ordinary outcome mapping remains authoritative.
+func (s *SQLiteStore) ProjectRecoveredRunOutcomeWithVerification(ctx context.Context, commitmentID string, epoch int, outcome, taskOutcome, detail string, verification CommitmentVerificationInput) error {
 	now := time.Now().UTC()
 	status, wait, health, closeReason := commitmentProjectionForRunOutcome(outcome, taskOutcome)
+	verifiedCompletion := strings.TrimSpace(taskOutcome) == TaskOutcomeDone &&
+		verificationEvidenceAccepted(verification.EvidenceClass) && strings.TrimSpace(verification.Evidence) != "" &&
+		strings.TrimSpace(verification.AcceptanceScope) != "criterion_uncovered"
+	if verifiedCompletion {
+		status, wait, health, closeReason = CommitmentStatusCompleted, CommitmentWaitNone, CommitmentHealthHealthy, ""
+	}
 	completedAt, closedAt := int64(0), int64(0)
 	if status == CommitmentStatusCompleted {
 		completedAt = now.Unix()
@@ -1263,12 +1279,23 @@ func (s *SQLiteStore) ProjectRecoveredRunOutcome(ctx context.Context, commitment
 	if status == CommitmentStatusClosed {
 		closedAt = now.Unix()
 	}
+	writeVerification := verifiedCompletion
+	verificationJSON := ""
+	unverifiedReason := ""
+	if writeVerification {
+		verificationJSON = commitmentVerificationJSON("recovery_receipt", verification, now.Unix())
+		unverifiedReason = strings.TrimSpace(verification.UnverifiedReason)
+	}
+	writeVerificationInt := 0
+	if writeVerification {
+		writeVerificationInt = 1
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=?,execution_health=?,close_reason=?,blocker=?,active_run_id='',completed_at=CASE WHEN ?=0 THEN completed_at ELSE ? END,closed_at=CASE WHEN ?=0 THEN closed_at ELSE ? END,updated_at=? WHERE id=? AND execution_epoch=?`, status, wait, health, closeReason, strings.TrimSpace(detail), completedAt, completedAt, closedAt, closedAt, now.Unix(), commitmentID, epoch)
+	res, err := tx.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=?,execution_health=?,close_reason=?,blocker=?,active_run_id='',verification_json=CASE WHEN ?=1 THEN ? ELSE verification_json END,unverified_reason=CASE WHEN ?=1 THEN ? ELSE unverified_reason END,completed_at=CASE WHEN ?=0 THEN completed_at ELSE ? END,closed_at=CASE WHEN ?=0 THEN closed_at ELSE ? END,updated_at=? WHERE id=? AND execution_epoch=?`, status, wait, health, closeReason, strings.TrimSpace(detail), writeVerificationInt, verificationJSON, writeVerificationInt, unverifiedReason, completedAt, completedAt, closedAt, closedAt, now.Unix(), commitmentID, epoch)
 	if err != nil {
 		return err
 	}
@@ -1278,6 +1305,11 @@ func (s *SQLiteStore) ProjectRecoveredRunOutcome(ctx context.Context, commitment
 	payload := `{"outcome":` + quoteJSON(outcome) + `,"task_outcome":` + quoteJSON(taskOutcome) + `,"detail":` + quoteJSON(detail) + `,"recovered":true}`
 	if err := insertCommitmentEvent(ctx, tx, commitmentID, epoch, "run_finished", "recovery", payload, now); err != nil {
 		return err
+	}
+	if writeVerification {
+		if err := insertCommitmentEvent(ctx, tx, commitmentID, epoch, "verification_passed", "verifier", verificationJSON, now); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

@@ -318,7 +318,14 @@ func (s *HTTPServer) routes() {
 }
 
 func (s *HTTPServer) handleHealth(w http.ResponseWriter, r *http.Request) {
-	body := map[string]string{"status": "ok"}
+	info := serviceBuildInfo()
+	body := map[string]any{
+		"status":           "ok",
+		"component":        info.Component,
+		"version":          info.Version,
+		"protocol_version": info.ProtocolVersion,
+		"version_info":     info,
+	}
 	for k, v := range memoryGateFields() {
 		body[k] = v
 	}
@@ -439,7 +446,15 @@ func checkDirectoryWritable(name, target string) readinessCheck {
 	return check
 }
 func (s *HTTPServer) handleVersion(w http.ResponseWriter, r *http.Request) {
-	body := map[string]string{"version": serviceVersion, "commit": serviceCommit, "built_at": serviceBuiltAt}
+	info := serviceBuildInfo()
+	body := map[string]any{
+		"component":        info.Component,
+		"version":          info.Version,
+		"protocol_version": info.ProtocolVersion,
+		"commit":           info.Commit,
+		"built_at":         info.BuiltAt,
+		"version_info":     info,
+	}
 	for k, v := range memoryGateFields() {
 		body[k] = v
 	}

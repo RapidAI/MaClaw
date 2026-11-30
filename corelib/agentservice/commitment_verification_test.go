@@ -692,4 +692,10 @@ func TestGradeProbeResult(t *testing.T) {
 	if GradeProbeResult("", "x", 0, false, false) != nil {
 		t.Fatal("void probe produces nothing")
 	}
+	if missing := GradeProbeResult("pdf_sent", "bash: line 1: pdftotext: command not found", 1, false, false); missing != nil {
+		t.Fatalf("missing probe binary became negative evidence: %+v", missing)
+	}
+	if targetMissing := GradeProbeResult("install_verified", "command -v nginx: not found", 1, false, false); targetMissing == nil || targetMissing.Kind != "install_failed" {
+		t.Fatalf("real target absence no longer counts negative: %+v", targetMissing)
+	}
 }

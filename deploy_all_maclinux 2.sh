@@ -440,9 +440,10 @@ build_binaries() {
   echo "  - target: $goos/$goarch, CGO_ENABLED=$cgo"
 
   run_go_build() {
-    local label="$1" output="$2" pkg="$3" attempt
+    local label="$1" output="$2" pkg="$3" ldflags="${4:-}" attempt
     local args=(build -p "$parallel")
     [[ -n "$brand_build_tag" ]] && args+=(-tags "$brand_build_tag")
+    [[ -n "$ldflags" ]] && args+=(-ldflags "$ldflags")
     args+=(-o "$output" "$pkg")
     for ((attempt=1; attempt<=retries; attempt++)); do
       [[ "$attempt" -gt 1 ]] && { echo "  - retrying $label build ($attempt/$retries)..."; sleep 3; }
@@ -459,7 +460,12 @@ build_binaries() {
   fi
   if [[ "$should_build_hub" == "1" ]]; then
     echo "  - building hub locally..."
-    run_go_build hub "$stage/bin/$hub_binary_name" ./hub/cmd/hub
+    local hub_version hub_commit hub_built hub_ldflags
+    hub_version="$(tr -dc 0-9 < "$ROOT_DIR/build_number" 2>/dev/null || echo dev)"
+    hub_commit="$(git -C "$ROOT_DIR" rev-parse --short HEAD 2>/dev/null || true)"
+    hub_built="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    hub_ldflags="-s -w -X main.serviceVersion=$hub_version -X main.serviceCommit=$hub_commit -X main.serviceBuiltAt=$hub_built"
+    run_go_build hub "$stage/bin/$hub_binary_name" ./hub/cmd/hub "$hub_ldflags"
   fi
 }
 

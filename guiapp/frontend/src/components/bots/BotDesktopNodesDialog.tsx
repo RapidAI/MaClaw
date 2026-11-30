@@ -3,7 +3,7 @@ import { useSafeBackdropDismiss } from '../../hooks/useSafeBackdropDismiss';
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import { localizeText } from '../../i18n';
 import { EventsOn } from '../../../wailsjs/runtime';
-import { ActivateDesktopNode, ClearDesktopNodeResult, ConfigureDesktopNodeToken, DeployDesktopNode, ListDesktopNodes, RedeployDesktopNode, UpgradeDesktopNode, UseCloudDesktop } from '../../../wailsjs/go/main/App';
+import { ActivateDesktopNode, ClearDesktopNodeResult, ConfigureDesktopNodeToken, DeleteDesktopNode, DeployDesktopNode, ListDesktopNodes, RedeployDesktopNode, UpgradeDesktopNode, UseCloudDesktop } from '../../../wailsjs/go/main/App';
 
 export type DesktopNodeEntry = {
     id: string;
@@ -15,6 +15,7 @@ export type DesktopNodeEntry = {
     status: string;
     message?: string;
     node_id?: string;
+    server_id?: string;
     desktopd_url?: string;
     desktopd_port?: number;
     desktopd_addr?: string;
@@ -69,6 +70,27 @@ function words(lang: string) {
             'Open each row\'s desktopd port (default 18081) on the intranet and this app reaches that desktop directly instead of relaying through Hub. An install bound to 127.0.0.1 must first change DESKTOPD_ADDR to :18081 and restart. Do not expose this port to the internet.',
             '在内网放行每行的 desktopd 端口（默认 18081）后，本机可以直连那台桌面，不经 Hub 中转。绑在 127.0.0.1 的旧安装要先把 DESKTOPD_ADDR 改为 :18081 再重启。不要把这个端口映射到公网。',
             '在內網放行每行的 desktopd 連接埠（預設 18081）後，本機可以直連那台桌面，不經 Hub 中轉。綁在 127.0.0.1 的舊安裝要先把 DESKTOPD_ADDR 改為 :18081 再重啟。不要把這個連接埠映射到公網。',
+        ),
+        sync: L(
+            'Registration is stored on the server, so the same account sees it on every computer. Online and offline come from the server. A row that never registered can be cleared here.',
+            '登记保存在服务器上，同一账号在别的电脑上也能看到。在线和离线以服务器为准。没有登记成功的记录可以在这里直接清掉。',
+            '登記保存在伺服器上，同一帳號在別的電腦上也能看到。線上和離線以伺服器為準。沒有登記成功的記錄可以在這裡直接清掉。',
+        ),
+        remove: L('Delete', '删除', '刪除'),
+        removeRegistered: L(
+            'This desktop is registered on the server. Deleting removes that registration. The program on that machine keeps running.',
+            '这台桌面在服务器上有效。删除会去掉登记。那台机器上的程序还会继续运行。',
+            '這台桌面在伺服器上有效。刪除會去掉登記。那台機器上的程式還會繼續運行。',
+        ),
+        removeFailed: L(
+            'This row did not register. Deleting only clears the record.',
+            '这条没有登记成功，删除只清除这条记录。',
+            '這條沒有登記成功，刪除只清除這條記錄。',
+        ),
+        removeMaybe: L(
+            'This desktop may still be registered. Deleting checks the server again. If the server cannot confirm it, the record stays.',
+            '该桌面可能仍在服务器上。删除会再次向服务器确认。服务器无法确认时，这条记录会保留。',
+            '該桌面可能仍在伺服器上。刪除會再次向伺服器確認。伺服器無法確認時，這條記錄會保留。',
         ),
         portLoopback: L(
             'localhost only — direct connection needs a LAN bind',
@@ -208,7 +230,7 @@ export function BotDesktopNodesDialog({ heading, tabs, lang, onClose }: Props) {
     const [deployPassword, setDeployPassword] = useState('');
     const [withSrv, setWithSrv] = useState(false);
     const [rowWithSrv, setRowWithSrv] = useState(false);
-    const [askKind, setAskKind] = useState<'update' | 'token' | 'deploy'>('update');
+    const [askKind, setAskKind] = useState<'update' | 'token' | 'deploy' | 'delete'>('update');
     const working = workingID !== '';
     const { backdropProps, dialogProps } = useSafeBackdropDismiss(onClose);
     const { onKeyDown } = useModalFocusTrap(dialogRef, { onEscape: onClose });
@@ -295,6 +317,22 @@ export function BotDesktopNodesDialog({ heading, tabs, lang, onClose }: Props) {
         }
     };
 
+    const removeNode = async (id: string) => {
+        if (working) return;
+        setWorkingID(id);
+        setNotice('');
+        try {
+            await DeleteDesktopNode(id);
+            setAskID('');
+            setPassword('');
+            await reload();
+        } catch (error) {
+            setNotice(error instanceof Error ? error.message : String(error));
+        } finally {
+            setWorkingID('');
+        }
+    };
+
     const clearResult = async (id: string) => {
         setNotice('');
         try {
@@ -355,6 +393,7 @@ export function BotDesktopNodesDialog({ heading, tabs, lang, onClose }: Props) {
                     <h4 className="bot-llm-dialog__section">{w.title}</h4>
                     <p className="bot-llm-dialog__hint">{w.hint}</p>
                     <p className="bot-llm-dialog__hint">{w.portNote}</p>
+                    <p className="bot-llm-dialog__hint" data-testid="bot-desktop-nodes-sync">{w.sync}</p>
                     {hubError ? <p className="bot-llm-dialog__notice" role="status" data-testid="bot-desktop-nodes-hub">{hubError}</p> : null}
                     {nodes === null ? <p className="bot-desktop-nodes__note">{w.loading}</p> : null}
                     {nodes && nodes.length === 0 ? <p className="bot-desktop-nodes__note" data-testid="bot-desktop-nodes-empty">{w.empty}</p> : null}
@@ -371,20 +410,29 @@ export function BotDesktopNodesDialog({ heading, tabs, lang, onClose }: Props) {
                                 const action = rowBusy
                                     ? (node.status === 'upgrading' ? w.updating : w.deploying)
                                     : (fresh ? (node.status === 'failed' ? w.redeploy : w.deploy) : w.update);
-                                const statusLabel = node.status ? (w.status[node.status] || node.status) : '';
+                                // A registration Hub still lists is online or offline.
+                                // The local job word (失败) stays only while the row is
+                                // busy, or when Hub does not have this desktop.
+                                const serverLive = !!node.registered && !busy(node);
+                                const liveStatus = serverLive ? (node.online ? 'online' : 'offline') : node.status;
+                                const statusLabel = liveStatus === 'online'
+                                    ? w.online
+                                    : liveStatus === 'offline'
+                                        ? w.offline
+                                        : (liveStatus ? (w.status[liveStatus] || liveStatus) : '');
                                 const finishedAt = whenOf(node.last_at);
                                 const sizeLabel = desktopSizeLabel(node.memory, node.cpus);
-                                const badgeCls = node.status === 'ready'
+                                const badgeCls = liveStatus === 'online' || liveStatus === 'ready'
                                     ? 'bot-desktop-nodes__badge--ready'
-                                    : node.status === 'failed'
+                                    : liveStatus === 'failed'
                                         ? 'bot-desktop-nodes__badge--failed'
-                                        : rowBusy
+                                        : busy(node)
                                             ? 'bot-desktop-nodes__badge--busy'
                                             : 'bot-desktop-nodes__badge--idle';
                                 return (
                                     <li
                                         key={node.id}
-                                        className={`bot-desktop-nodes__row${rowBusy ? ' is-busy' : ''}${node.status === 'failed' ? ' is-failed' : ''}`}
+                                        className={`bot-desktop-nodes__row${rowBusy ? ' is-busy' : ''}${liveStatus === 'failed' ? ' is-failed' : ''}`}
                                         data-testid={`bot-desktop-node-${node.id}`}
                                     >
                                         <div className="bot-desktop-nodes__main">
@@ -401,11 +449,11 @@ export function BotDesktopNodesDialog({ heading, tabs, lang, onClose }: Props) {
                                                         {desktopdBindLabel(node)}
                                                     </span>
                                                 ) : null}
-                                                {statusLabel ? <span className={`bot-desktop-nodes__badge ${badgeCls}`}>{statusLabel}</span> : null}
+                                                {statusLabel ? <span className={`bot-desktop-nodes__badge ${badgeCls}`} data-testid={`bot-desktop-status-${node.id}`}>{statusLabel}</span> : null}
                                             </div>
-                                            {node.registered || node.active || node.with_srv || sizeLabel ? (
+                                            {(!serverLive && node.registered) || node.active || node.with_srv || sizeLabel ? (
                                                 <div className="bot-desktop-nodes__tags">
-                                                    {node.registered ? (
+                                                    {!serverLive && node.registered ? (
                                                         <span className={`bot-desktop-nodes__tag${node.online ? ' is-online' : ' is-offline'}`}>{node.online ? w.online : w.offline}</span>
                                                     ) : null}
                                                     {node.active ? <span className="bot-desktop-nodes__tag">{w.active}</span> : null}
@@ -425,7 +473,7 @@ export function BotDesktopNodesDialog({ heading, tabs, lang, onClose }: Props) {
                                             >
                                                 {action}
                                             </button>
-                                            {installed(node) && !node.active ? (
+                                            {installed(node) && node.registered && !node.active ? (
                                                 <button
                                                     type="button"
                                                     className="btn-secondary"
@@ -447,7 +495,7 @@ export function BotDesktopNodesDialog({ heading, tabs, lang, onClose }: Props) {
                                                     {w.useCloud}
                                                 </button>
                                             ) : null}
-                                            {node.with_srv ? (
+                                            {node.with_srv && node.node_id ? (
                                                 <button
                                                     type="button"
                                                     className="btn-secondary"
@@ -458,6 +506,15 @@ export function BotDesktopNodesDialog({ heading, tabs, lang, onClose }: Props) {
                                                     {w.configure}
                                                 </button>
                                             ) : null}
+                                            <button
+                                                type="button"
+                                                className="btn-secondary bot-desktop-nodes__delete"
+                                                disabled={rowBusy}
+                                                data-testid={`bot-desktop-delete-${node.id}`}
+                                                onClick={() => { setAskKind('delete'); setAskID(node.id); setPassword(''); setNotice(''); }}
+                                            >
+                                                {w.remove}
+                                            </button>
                                         </div>
                                         {report ? (
                                             <div className="bot-desktop-nodes__report" data-testid={`bot-desktop-result-${node.id}`}>
@@ -472,7 +529,25 @@ export function BotDesktopNodesDialog({ heading, tabs, lang, onClose }: Props) {
                                             </div>
                                         ) : null}
                                         {!canUpdate ? <p className="bot-desktop-nodes__warn">{w.noSSH}</p> : null}
-                                        {canUpdate && askID === node.id ? (
+                                        {askID === node.id && askKind === 'delete' ? (
+                                            <form
+                                                className="bot-desktop-nodes__confirm"
+                                                data-testid={`bot-desktop-delete-confirm-${node.id}`}
+                                                onSubmit={event => {
+                                                    event.preventDefault();
+                                                    void removeNode(node.id);
+                                                }}
+                                            >
+                                                <p className="bot-desktop-nodes__confirm-note" data-testid={`bot-desktop-delete-note-${node.id}`}>
+                                                    {node.registered ? w.removeRegistered : (node.node_id || node.server_id) ? w.removeMaybe : w.removeFailed}
+                                                </p>
+                                                <div className="bot-desktop-nodes__confirm-actions">
+                                                    <button type="submit" className="btn-secondary btn-danger" disabled={working} data-testid={`bot-desktop-delete-go-${node.id}`}>{w.remove}</button>
+                                                    <button type="button" className="btn-secondary" disabled={working} onClick={() => { setAskID(''); setPassword(''); }}>{w.cancel}</button>
+                                                </div>
+                                            </form>
+                                        ) : null}
+                                        {canUpdate && askID === node.id && askKind !== 'delete' ? (
                                             <form
                                                 className="bot-desktop-nodes__confirm"
                                                 onSubmit={event => {

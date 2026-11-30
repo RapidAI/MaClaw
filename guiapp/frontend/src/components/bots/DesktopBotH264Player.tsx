@@ -54,12 +54,28 @@ export function DesktopBotH264Player({ url, streamWidth, onDisconnect, onStopped
     const params = useMemo(() => h264PageParams(url), [url]);
     const hasWC = typeof VideoDecoder !== 'undefined' && typeof EncodedVideoChunk !== 'undefined';
     const hasMSE = typeof MediaSource !== 'undefined' && MediaSource.isTypeSupported('video/mp4; codecs="avc1.42E029"');
+    const [preferMSE, setPreferMSE] = useState<boolean | null>(() => {
+        const fn = (window as unknown as { go?: { main?: { App?: { DesktopH264PreferMSE?: () => Promise<boolean> } } } })?.go?.main?.App?.DesktopH264PreferMSE;
+        return typeof fn === 'function' ? null : false;
+    });
+    useEffect(() => {
+        const fn = (window as unknown as { go?: { main?: { App?: { DesktopH264PreferMSE?: () => Promise<boolean> } } } })?.go?.main?.App?.DesktopH264PreferMSE;
+        if (typeof fn !== 'function') return;
+        let cancelled = false;
+        void Promise.resolve(fn()).then(prefer => {
+            if (!cancelled) setPreferMSE(prefer === true);
+        }).catch(() => {
+            if (!cancelled) setPreferMSE(false);
+        });
+        return () => { cancelled = true; };
+    }, []);
     // ?mse=1 opts out of the canvas/WebCodecs path: on surfaces where
     // drawImage(VideoFrame) dithers, the <video> element composites in
     // hardware. Same rule as the iframe player.
-    const useMSE = hasMSE && (params.mse || !hasWC);
+    const useMSE = hasMSE && (params.mse || preferMSE === true || !hasWC);
 
     useEffect(() => {
+        if (preferMSE === null) return;
         if (!hasWC && !hasMSE) {
             try {
                 void Promise.resolve(LogFrontendDiagnostic({ tag: 'desktop-h264', ev: 'fallback', reason: 'no-decoder' })).catch(() => undefined);
@@ -149,7 +165,7 @@ export function DesktopBotH264Player({ url, streamWidth, onDisconnect, onStopped
                             if (canvas.height !== f.displayHeight) canvas.height = f.displayHeight;
                             ctx?.drawImage(f, 0, 0);
                             markRender();
-                        } finally { f.close(); }
+                        } finally { window.setTimeout(() => f.close(), 30); }
                     },
                     error: () => { resetDecoder(); requestKey('decoder_error'); },
                 });
@@ -217,7 +233,7 @@ export function DesktopBotH264Player({ url, streamWidth, onDisconnect, onStopped
                 status('桌面视频流异常，正在重连\n桌面本身可能仍在运行');
                 return;
             }
-            diag('connect', { mse: useMSE, input: wantInput, w: streamW, path: (() => { try { return new URL(sockURL).pathname.replace(/[0-9a-f]{16,}/g, '<t>'); } catch { return ''; } })() });
+            diag('connect', { mse: useMSE, rdp: preferMSE === true, input: wantInput, w: streamW, path: (() => { try { return new URL(sockURL).pathname.replace(/[0-9a-f]{16,}/g, '<t>'); } catch { return ''; } })() });
             const sock = new WebSocket(sockURL);
             ws = sock;
             sock.binaryType = 'arraybuffer';
@@ -410,7 +426,7 @@ export function DesktopBotH264Player({ url, streamWidth, onDisconnect, onStopped
             if (ms) { try { if (ms.readyState === 'open') ms.endOfStream(); } catch { /* already ended */ } ms = null; }
             if (video.src) { try { URL.revokeObjectURL(video.src); } catch { /* ignore */ } }
         };
-    }, [url, useMSE, hasWC, hasMSE, params.wantInput, params.vnc, params.w]);
+    }, [url, useMSE, hasWC, hasMSE, preferMSE, params.wantInput, params.vnc, params.w]);
 
     useEffect(() => {
         renegotiateRef.current(streamWidth);

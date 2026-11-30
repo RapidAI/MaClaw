@@ -1295,6 +1295,7 @@ function copy(lang: string) {
             handBack: 'Hand back to the bot',
             handBackBusy: 'Handing the desktop back…',
             handoffFallback: 'I need a hand on my desktop — tap here.',
+            handoffNoticeClose: 'Close',
             handBackFailed: 'The desktop was not handed back.',
             noSharedDesktop: 'No bot is sharing your desktop.',
             isolatedDesktop: 'Own desktop',
@@ -1570,6 +1571,7 @@ function copy(lang: string) {
             handBack: '交還給 Bot',
             handBackBusy: '正在交還桌面…',
             handoffFallback: '我這邊卡住了，要你幫我在桌面上弄一下，點這裡過來。',
+            handoffNoticeClose: '關閉',
             handBackFailed: '桌面沒有交還給 Bot。',
             noSharedDesktop: '沒有 Bot 在共用你的桌面。',
             isolatedDesktop: '獨立桌面',
@@ -1843,6 +1845,7 @@ function copy(lang: string) {
         handBack: '交还给 bot',
         handBackBusy: '正在交还桌面…',
         handoffFallback: '我这边卡住了，要你帮我在桌面上弄一下，点这里过来。',
+        handoffNoticeClose: '关闭',
         handBackFailed: '桌面没有交还给 bot。',
         noSharedDesktop: '没有 bot 在共用你的桌面。',
         isolatedDesktop: '独立桌面',
@@ -3477,9 +3480,15 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
     const botUsingDesktop = (botId: string) => {
         if (!botId) return false;
         if (botDrivingDesktop(botId)) return true;
-        if ((desktopBusyByBot[botId] || 0) > 0) return true;
         const view = liveDesktop[botId];
+        // A live handoff says the server has already put the keyboard in the
+        // person's hands. A leftover running-job mark must not hide the
+        // explicit takeover control while the page is still interactive.
         if (view?.userControl === true || (view?.attentionReason || '') !== '') return false;
+        // A stale handoff in the transcript must not win over a later run;
+        // that is why only the live server state is checked before the busy
+        // count.
+        if ((desktopBusyByBot[botId] || 0) > 0) return true;
         const latest = latestAssistantTurn(botId);
         if (latest && (latest.userControl || latest.attentionReason)) return false;
         return (desktopRunByBot[botId] || 0) > 0;
@@ -5195,10 +5204,17 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
             }
             const botId = sessionBotId(sessionKey, userId);
             if (!botId) return;
+            // Refresh the visible transcript before opening or changing the
+            // desktop stage. A stage side effect must not be able to leave a
+            // already-settled reply hidden behind its old pending bubble.
+            // handleDesktopBotResult writes through the shared transcript
+            // store when the pending sender belonged to an earlier mount.
+            // Read that store here rather than this mount's mirror, which can
+            // still be the pending bubble loaded before the result arrived.
+            updateMessagesByBot(prev => ({ ...prev, [botId]: messagesForBot(userId, botId) }));
             if (!staleScreen && !heldScreen) {
                 if (screen.userControl || screen.reason || screen.cleared || (screen.reported && latchRef.current[botId])) applyScreen(botId, screen, requestId, pending?.messageId || '');
             }
-            updateMessagesByBot(prev => ({ ...prev, [botId]: transcriptForBot(userId, botId) }));
             drainIfIdle(botId);
         };
         const off = EventsOn('ai-assistant-response', handler);
@@ -8186,15 +8202,43 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
             style={{ '--desktop-bot-list-width': `${listWidth}px` } as CSSProperties}
         >
             {handoffNotice ? (
-                <button
-                    type="button"
+                <div
                     className="desktop-bot-handoff-notice"
                     data-testid="desktop-bot-handoff-notice"
+                    role="button"
+                    tabIndex={0}
                     onClick={() => openHandoffScreen(handoffNotice)}
+                    onKeyDown={(event) => {
+                        // Keys on the × button bubble here; only the wrapper
+                        // itself opens the takeover, or Enter on × would
+                        // preventDefault its click away and open instead.
+                        if (event.target !== event.currentTarget) return;
+                        if (event.key !== 'Enter' && event.key !== ' ') return;
+                        event.preventDefault();
+                        openHandoffScreen(handoffNotice);
+                    }}
                 >
                     <strong>{bots.find(bot => bot.id === handoffNotice.botId)?.title || text.myDesktop}</strong>
                     <span>{isMachineAttention(handoffNotice.reason) ? visibleDesktopText(handoffNotice.reason, lang) : (handoffNotice.reason || text.handoffFallback)}</span>
-                </button>
+                    {/* Dismiss only clears the bubble; the click must not fall
+                        through to the open-handoff handler on the wrapper. The
+                        latch stays, so the same episode does not re-nag. */}
+                    <button
+                        type="button"
+                        className="desktop-bot-handoff-notice__close"
+                        data-testid="desktop-bot-handoff-notice-close"
+                        aria-label={text.handoffNoticeClose}
+                        title={text.handoffNoticeClose}
+                        onClick={(event) => {
+                            event.stopPropagation();
+                            setHandoffNotice(null);
+                        }}
+                    >
+                        <svg width="10" height="10" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+                            <path d="M3 3l8 8M11 3l-8 8" />
+                        </svg>
+                    </button>
+                </div>
             ) : null}
             <aside className="desktop-bot-workspace__list-pane" aria-label={text.listTitle}>
                 <header className="desktop-bot-workspace__bar">
@@ -8513,7 +8557,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                                 </BotChipContext.Provider>
                                 );
                             })}
-                            {!!selected && !handoffReturned(selected.id) && !selectedNoComputer && !handoffSettled && (personOperates || (!!handoffMessage && !agentOperating)) ? (
+                            {!!selected && !handoffReturned(selected.id) && !selectedNoComputer && !handoffSettled && takeover && (personOperates || (!!handoffMessage && !agentOperating)) ? (
                                 <p className="desktop-bot-chat__entry">
                                     <button type="button" className="desktop-bot-chat__action" data-testid="desktop-bot-return-control" onClick={() => resumeFromScreenHandoff(selected.id)}>{handoffReturnLabel}</button>
                                 </p>
@@ -8828,7 +8872,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                                                         {handingBack === handBackTarget ? text.handBackBusy : text.handBack}
                                                     </button>
                                                 ) : null}
-                                                {takeover && !showHandBack ? (
+                                                {takeover ? (
                                                     <button type="button" data-testid="desktop-bot-exit-takeover" onClick={() => releaseTakeover(selected.id)}>{text.exitTakeover}</button>
                                                 ) : null}
                                             </div>
