@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 // ShopLine is one priced row read back from a cart or order page.
@@ -163,14 +164,18 @@ func ParseShopPage(rawURL, text string) ShopReadback {
 		}
 		price := shopPriceRe.FindString(row)
 		if price == "" {
-			if len([]rune(row)) >= 6 && !shopStatusRe.MatchString(row) && !shopTrackRe.MatchString(row) {
+			if len([]rune(row)) >= 6 && shopTitleish(row) && !shopStatusRe.MatchString(row) && !shopTrackRe.MatchString(row) {
 				lastTitle = row
 			}
 			continue
 		}
 		title := strings.TrimSpace(shopPriceRe.ReplaceAllString(row, ""))
-		if len([]rune(title)) < 6 {
-			title = lastTitle
+		if len([]rune(title)) < 6 || !shopTitleish(title) {
+			// A sku/qty cell ("848851 1 0") carries the price but no name: the
+			// product name is the text row above it.
+			if lastTitle != "" {
+				title = lastTitle
+			}
 		}
 		if title == "" {
 			continue
@@ -221,6 +226,17 @@ func ParseShopPage(rawURL, text string) ShopReadback {
 		}
 	}
 	return rb
+}
+
+// shopTitleish reports whether s can be a product name: it must contain a
+// letter or CJK character, not only digits and punctuation ("848851 1 0").
+func shopTitleish(s string) bool {
+	for _, r := range s {
+		if unicode.IsLetter(r) || unicode.Is(unicode.Han, r) {
+			return true
+		}
+	}
+	return false
 }
 
 func truncateRunes(s string, n int) string {

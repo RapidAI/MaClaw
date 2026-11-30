@@ -32,6 +32,21 @@ func TestParseShopPageCart(t *testing.T) {
 	}
 }
 
+func TestParseShopPageSkuRowUsesNameLine(t *testing.T) {
+	// JD order pages print "sku qty flag price" as the priced row; the
+	// product name sits on the line above. The sku digits are not a title.
+	text := "订单号：3699476004466024\n可口可乐 300ml*12瓶 整箱装\n848851 1 0 ¥33.90\nPLUS免运费：¥6.00\n支付成功\n"
+	rb := ParseShopPage("https://success.jd.com/success/m_success.action?orderId=3699476004466024", text)
+	if len(rb.Lines) == 0 || !strings.Contains(rb.Lines[0].Title, "可口可乐") {
+		t.Fatalf("%+v", rb.Lines)
+	}
+	for _, l := range rb.Lines {
+		if !shopTitleish(l.Title) {
+			t.Fatalf("digit title leaked: %+v", l)
+		}
+	}
+}
+
 func TestParseShopPageTracking(t *testing.T) {
 	text := "订单号 123\nAnker USB-C Cable 6ft\n$12.99\nShipped\n承运: 顺丰 运单号: SF1234567890123 运输中\nTracking ID: TBA987654321000 Amazon Logistics Delivered"
 	rb := ParseShopPage("https://www.amazon.com/gp/your-account/order-history", text)
