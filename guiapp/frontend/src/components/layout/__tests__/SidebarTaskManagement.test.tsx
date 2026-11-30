@@ -6940,8 +6940,11 @@ describe('task workspace transfer', () => {
         const alert = await screen.findByTestId('task-transfer-error');
         expect(alert.textContent).toContain('could not be removed from the list');
         expect(clearTransferredTaskFilesMock).toHaveBeenCalledTimes(1);
+        const keep = within(dialog).getByTestId('task-transfer-keep-source') as HTMLInputElement;
+        expect(keep.disabled).toBe(true);
+        fireEvent.click(keep);
+        expect(within(dialog).getByTestId('task-transfer-hint').textContent).toContain('no longer stay on this computer');
 
-        fireEvent.click(within(dialog).getByTestId('task-transfer-keep-source'));
         fireEvent.click(within(dialog).getByTestId('task-transfer-confirm'));
         await waitFor(() => expect(hideTask).toHaveBeenCalledTimes(2));
         expect(clearTransferredTaskFilesMock).toHaveBeenCalledTimes(1);
@@ -6951,7 +6954,7 @@ describe('task workspace transfer', () => {
     it('copies cloud Agent files into a local coding task and keeps the cloud task', async () => {
         selectWorkingDirMock.mockResolvedValue('D:/work/target');
         copyCloudAgentFilesToLocalMock.mockResolvedValue({ files: 3, bytes: 512 });
-        const createTask = vi.fn().mockResolvedValue(undefined);
+        const createTask = vi.fn().mockResolvedValue({ projectPath: 'D:/work/tasks/moved' });
         await openCloudAgentTransfer('coding', { createTask });
         const dialog = screen.getByTestId('task-transfer-dialog');
         fireEvent.click(within(dialog).getByTestId('task-transfer-pick-dir'));
@@ -6959,7 +6962,7 @@ describe('task workspace transfer', () => {
         fireEvent.click(within(dialog).getByTestId('task-transfer-confirm'));
 
         await waitFor(() => expect(copyCloudAgentFilesToLocalMock).toHaveBeenCalledWith('cag_1', 'D:/work/target'));
-        await waitFor(() => expect(createTask).toHaveBeenCalledWith('Cloud research task', 'D:/work/target', 'coding_dev'));
+        await waitFor(() => expect(createTask).toHaveBeenCalledWith('Cloud research task', 'D:/work/target', 'coding_dev', undefined, undefined, true));
         expect(deleteCloudAgentMock).not.toHaveBeenCalled();
         await waitFor(() => expect(screen.queryByTestId('task-transfer-dialog')).toBeNull());
         expect(screen.getByTestId('task-list-notice').textContent).toContain('3 files');
@@ -6967,7 +6970,7 @@ describe('task workspace transfer', () => {
 
     it('deletes the cloud Agent after the local task exists', async () => {
         selectWorkingDirMock.mockResolvedValue('D:/work/target');
-        const createTask = vi.fn().mockResolvedValue(undefined);
+        const createTask = vi.fn().mockResolvedValue({ projectPath: 'D:/work/tasks/moved' });
         await openCloudAgentTransfer('coding', { createTask });
         const dialog = screen.getByTestId('task-transfer-dialog');
         fireEvent.click(within(dialog).getByTestId('task-transfer-keep-source'));
@@ -6975,7 +6978,7 @@ describe('task workspace transfer', () => {
         await waitFor(() => expect(screen.getByTestId('task-transfer-local-dir').textContent).toContain('D:/work/target'));
         fireEvent.click(within(dialog).getByTestId('task-transfer-confirm'));
 
-        await waitFor(() => expect(createTask).toHaveBeenCalledWith('Cloud research task', 'D:/work/target', 'coding_dev'));
+        await waitFor(() => expect(createTask).toHaveBeenCalledWith('Cloud research task', 'D:/work/target', 'coding_dev', undefined, undefined, true));
         await waitFor(() => expect(deleteCloudAgentMock).toHaveBeenCalledWith('cag_1'));
         await waitFor(() => expect(screen.queryByTestId('task-transfer-dialog')).toBeNull());
     });
@@ -6983,7 +6986,7 @@ describe('task workspace transfer', () => {
     it('does not create a second local task when deleting the cloud Agent fails', async () => {
         selectWorkingDirMock.mockResolvedValue('D:/work/target');
         deleteCloudAgentMock.mockRejectedValueOnce(new Error('busy'));
-        const createTask = vi.fn().mockResolvedValue(undefined);
+        const createTask = vi.fn().mockResolvedValue({ projectPath: 'D:/work/tasks/moved' });
         await openCloudAgentTransfer('coding', { createTask });
         const dialog = screen.getByTestId('task-transfer-dialog');
         fireEvent.click(within(dialog).getByTestId('task-transfer-pick-dir'));
@@ -7001,13 +7004,34 @@ describe('task workspace transfer', () => {
         expect(copyCloudAgentFilesToLocalMock).toHaveBeenCalledTimes(1);
     });
 
+    it('keeps the cloud Agent when a failed delete is retried with the original kept', async () => {
+        selectWorkingDirMock.mockResolvedValue('D:/work/target');
+        deleteCloudAgentMock.mockRejectedValueOnce(new Error('busy'));
+        const createTask = vi.fn().mockResolvedValue({ projectPath: 'D:/work/tasks/moved' });
+        await openCloudAgentTransfer('coding', { createTask });
+        const dialog = screen.getByTestId('task-transfer-dialog');
+        fireEvent.click(within(dialog).getByTestId('task-transfer-pick-dir'));
+        await waitFor(() => expect(screen.getByTestId('task-transfer-local-dir').textContent).toContain('D:/work/target'));
+        fireEvent.click(within(dialog).getByTestId('task-transfer-keep-source'));
+        fireEvent.click(within(dialog).getByTestId('task-transfer-confirm'));
+
+        const alert = await screen.findByTestId('task-transfer-error');
+        expect(alert.textContent).toContain('local task is ready');
+        expect(deleteCloudAgentMock).toHaveBeenCalledTimes(1);
+
+        fireEvent.click(within(dialog).getByTestId('task-transfer-keep-source'));
+        fireEvent.click(within(dialog).getByTestId('task-transfer-confirm'));
+        await waitFor(() => expect(screen.queryByTestId('task-transfer-dialog')).toBeNull());
+        expect(deleteCloudAgentMock).toHaveBeenCalledTimes(1);
+        expect(createTask).toHaveBeenCalledTimes(1);
+    });
+
     it('keeps the folder that already received the files when creating the local task is retried', async () => {
         selectWorkingDirMock.mockResolvedValueOnce('D:/work/target');
-        selectWorkingDirMock.mockResolvedValueOnce('D:/work/other');
         copyCloudAgentFilesToLocalMock.mockResolvedValue({ files: 3, bytes: 9 });
         const createTask = vi.fn()
             .mockRejectedValueOnce(new Error('nope'))
-            .mockResolvedValue(undefined);
+            .mockResolvedValue({ projectPath: 'D:/work/tasks/moved' });
         await openCloudAgentTransfer('session', { createTask });
         const dialog = screen.getByTestId('task-transfer-dialog');
         fireEvent.click(within(dialog).getByTestId('task-transfer-pick-dir'));
@@ -7016,13 +7040,38 @@ describe('task workspace transfer', () => {
 
         const alert = await screen.findByTestId('task-transfer-error');
         expect(alert.textContent).toContain('was not created');
-        expect(createTask).toHaveBeenCalledWith('Cloud research task', 'D:/work/target', undefined);
+        expect(createTask).toHaveBeenCalledWith('Cloud research task', 'D:/work/target', undefined, undefined, undefined, true);
+        expect((within(dialog).getByTestId('task-transfer-pick-dir') as HTMLButtonElement).disabled).toBe(true);
+        expect(screen.getByTestId('task-transfer-local-dir').textContent).toContain('D:/work/target');
 
         fireEvent.click(within(dialog).getByTestId('task-transfer-pick-dir'));
-        await waitFor(() => expect(screen.getByTestId('task-transfer-local-dir').textContent).toContain('D:/work/other'));
         fireEvent.click(within(dialog).getByTestId('task-transfer-confirm'));
         await waitFor(() => expect(createTask).toHaveBeenCalledTimes(2));
-        expect(createTask).toHaveBeenLastCalledWith('Cloud research task', 'D:/work/target', undefined);
+        expect(createTask).toHaveBeenLastCalledWith('Cloud research task', 'D:/work/target', undefined, undefined, undefined, true);
+        expect(copyCloudAgentFilesToLocalMock).toHaveBeenCalledTimes(1);
+        expect(selectWorkingDirMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not delete the cloud Agent when the local task has no identity', async () => {
+        selectWorkingDirMock.mockResolvedValue('D:/work/target');
+        const createTask = vi.fn().mockResolvedValue(undefined);
+        await openCloudAgentTransfer('session', { createTask });
+        const dialog = screen.getByTestId('task-transfer-dialog');
+        fireEvent.click(within(dialog).getByTestId('task-transfer-keep-source'));
+        fireEvent.click(within(dialog).getByTestId('task-transfer-pick-dir'));
+        await waitFor(() => expect(screen.getByTestId('task-transfer-local-dir').textContent).toContain('D:/work/target'));
+        fireEvent.click(within(dialog).getByTestId('task-transfer-confirm'));
+
+        const alert = await screen.findByTestId('task-transfer-error');
+        expect(alert.textContent).toContain('was not created');
+        expect(alert.textContent).not.toContain('was not created:');
+        expect(deleteCloudAgentMock).not.toHaveBeenCalled();
+        expect(copyCloudAgentFilesToLocalMock).toHaveBeenCalledTimes(1);
+        expect(screen.getByTestId('task-transfer-dialog')).toBeTruthy();
+
+        fireEvent.click(within(dialog).getByTestId('task-transfer-confirm'));
+        await waitFor(() => expect(createTask).toHaveBeenCalledTimes(2));
+        expect(deleteCloudAgentMock).not.toHaveBeenCalled();
         expect(copyCloudAgentFilesToLocalMock).toHaveBeenCalledTimes(1);
     });
 

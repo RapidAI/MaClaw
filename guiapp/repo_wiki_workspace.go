@@ -16,13 +16,15 @@ import (
 )
 
 type repoWikiWorkspace struct {
-	ctx         context.Context
-	kind        string
-	app         *App
-	projectPath string
-	root        string
-	sessionID   string
-	instanceID  string
+	ctx                context.Context
+	kind               string
+	app                *App
+	projectPath        string
+	root               string
+	sessionID          string
+	instanceID         string
+	createdDirIdentity string
+	createdDirInfo     os.FileInfo
 }
 
 func (a *App) newRepoWikiWorkspace(projectPath string) (*repoWikiWorkspace, error) {
@@ -92,39 +94,58 @@ func (w *repoWikiWorkspace) dirExists() (bool, error) {
 	}
 }
 
+// repoWikiPageListLimit is the catalog page size. Tests shrink it so a
+// required page is guaranteed to fall outside the returned window.
+var repoWikiPageListLimit = repoWikiMaxEntriesPerDir
+
 func (w *repoWikiWorkspace) listPages() ([]RepoWikiPage, error) {
+	pages, truncated, err := w.listWikiPages()
+	if err != nil || !truncated {
+		return pages, err
+	}
+	// A full window is not proof that a required page is absent. Directory
+	// order is not name order, so index.md can sit past the cap and every
+	// refresh would regenerate the wiki.
+	return w.withRequiredPages(pages)
+}
+
+func (w *repoWikiWorkspace) listWikiPages() ([]RepoWikiPage, bool, error) {
 	if err := w.context().Err(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	entries := []CodingWorkbenchDirectoryEntry{}
+	truncated := false
 	switch w.kind {
 	case "cloud":
 		listing, err := w.app.getCloudAgentWorkbenchDirectoryContext(w.context(), w.instanceID, repoWikiDir)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		entries = listing.Entries
+		truncated = listing.Truncated
 	case "remote":
 		listing, err := w.app.readRemoteCodingWorkbenchDirectoryContext(w.context(), w.sessionID, w.root, repoWikiDir)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		entries = listing.Entries
+		truncated = listing.Truncated
 	default:
 		wikiRoot, err := openRepoWikiLocalRoot(w.root)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		defer wikiRoot.Close()
 		dir, err := wikiRoot.Open(".")
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		defer dir.Close()
-		children, _, err := readRepoWikiDirEntries(dir, repoWikiMaxEntriesPerDir)
+		children, more, err := readRepoWikiDirEntries(dir, repoWikiPageListLimit)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
+		truncated = more
 		for _, child := range children {
 			if !child.Type().IsRegular() || strings.HasPrefix(child.Name(), ".") {
 				continue
@@ -132,7 +153,29 @@ func (w *repoWikiWorkspace) listPages() ([]RepoWikiPage, error) {
 			entries = append(entries, CodingWorkbenchDirectoryEntry{Name: child.Name(), Path: repoWikiDir + "/" + child.Name(), IsRegular: true, RegularKnown: true})
 		}
 	}
-	return repoWikiPagesFromEntries(entries), nil
+	return repoWikiPagesFromEntries(entries), truncated, nil
+}
+
+func (w *repoWikiWorkspace) withRequiredPages(pages []RepoWikiPage) ([]RepoWikiPage, error) {
+	have := make(map[string]bool, len(pages))
+	for _, page := range pages {
+		have[path.Base(page.Path)] = true
+	}
+	for _, name := range repoWikiRequiredPages {
+		if have[name] {
+			continue
+		}
+		if _, err := w.readFile(repoWikiDir+"/"+name, 1); err != nil {
+			if w.context().Err() != nil {
+				return nil, w.context().Err()
+			}
+			continue
+		}
+		pagePath := repoWikiDir + "/" + name
+		pages = append(pages, RepoWikiPage{Path: pagePath, Title: repoWikiPageTitle(pagePath)})
+	}
+	sortRepoWikiPages(pages)
+	return pages, nil
 }
 
 func repoWikiPagesFromEntries(entries []CodingWorkbenchDirectoryEntry) []RepoWikiPage {
@@ -144,6 +187,11 @@ func repoWikiPagesFromEntries(entries []CodingWorkbenchDirectoryEntry) []RepoWik
 		pagePath := repoWikiDir + "/" + entry.Name
 		pages = append(pages, RepoWikiPage{Path: pagePath, Title: repoWikiPageTitle(pagePath)})
 	}
+	sortRepoWikiPages(pages)
+	return pages
+}
+
+func sortRepoWikiPages(pages []RepoWikiPage) {
 	sort.Slice(pages, func(i, j int) bool {
 		if path.Base(pages[i].Path) == "index.md" {
 			return true
@@ -153,7 +201,6 @@ func repoWikiPagesFromEntries(entries []CodingWorkbenchDirectoryEntry) []RepoWik
 		}
 		return pages[i].Path < pages[j].Path
 	})
-	return pages
 }
 
 func (w *repoWikiWorkspace) readFile(relativePath string, maxBytes int) ([]byte, error) {
@@ -224,17 +271,25 @@ func (w *repoWikiWorkspace) mkdirDir() (bool, error) {
 	}
 	switch w.kind {
 	case "cloud":
-		raw, err := w.app.cloudAgentOpContext(w.context(), w.instanceID, "cloud_mkdir", map[string]any{"path": repoWikiDir})
+		raw, err := w.app.cloudAgentOpOnceContext(w.context(), w.instanceID, "cloud_mkdir", map[string]any{"path": repoWikiDir})
 		if err != nil {
 			return false, err
 		}
-		return repoWikiMkdirCreated(raw)
+		created, identity, err := repoWikiMkdirResult(raw)
+		if created {
+			w.createdDirIdentity = identity
+		}
+		return created, err
 	case "remote":
 		raw, err := w.app.codingWorkbenchRemoteExecContext(w.context(), w.sessionID, remotePythonCommand(repoWikiRemoteMkdirScript)+" "+remoteShellQuote(w.root), 10*time.Second)
 		if err != nil {
 			return false, err
 		}
-		return repoWikiMkdirCreated(raw)
+		created, identity, err := repoWikiMkdirResult(raw)
+		if created {
+			w.createdDirIdentity = identity
+		}
+		return created, err
 	default:
 		target := filepath.Join(w.root, repoWikiDir)
 		info, err := os.Lstat(target)
@@ -256,25 +311,36 @@ func (w *repoWikiWorkspace) mkdirDir() (bool, error) {
 			}
 			return false, err
 		}
+		info, err = os.Lstat(target)
+		if err != nil {
+			return false, err
+		}
+		w.createdDirInfo = info
 		return true, nil
 	}
 }
 
 func repoWikiMkdirCreated(raw string) (bool, error) {
+	created, _, err := repoWikiMkdirResult(raw)
+	return created, err
+}
+
+func repoWikiMkdirResult(raw string) (bool, string, error) {
 	raw = strings.TrimSpace(raw)
-	switch raw {
-	case "created":
-		return true, nil
-	case "existed":
-		return false, nil
+	if raw == "created" {
+		return true, "", nil
+	}
+	if raw == "existed" {
+		return false, "", nil
 	}
 	var payload struct {
-		Created bool `json:"created"`
+		Created  bool   `json:"created"`
+		Identity string `json:"identity"`
 	}
 	if err := json.Unmarshal([]byte(raw), &payload); err != nil || raw == "" {
-		return false, fmt.Errorf("Repo Wiki 目录无法创建")
+		return false, "", fmt.Errorf("Repo Wiki 目录无法创建")
 	}
-	return payload.Created, nil
+	return payload.Created, payload.Identity, nil
 }
 
 func (w *repoWikiWorkspace) removeDir() error {
@@ -298,6 +364,44 @@ func (w *repoWikiWorkspace) removeDir() error {
 		}
 		if !repoWikiLocalDirAllowed(info) {
 			return fmt.Errorf("Repo Wiki 目录不是普通目录")
+		}
+		return os.RemoveAll(target)
+	}
+}
+
+func (w *repoWikiWorkspace) removeCreatedDir() error {
+	if err := w.context().Err(); err != nil {
+		return err
+	}
+	switch w.kind {
+	case "cloud":
+		if w.createdDirIdentity == "" {
+			return fmt.Errorf("Repo Wiki 目录身份未知，未执行回滚")
+		}
+		_, err := w.app.cloudAgentOpOnceContext(w.context(), w.instanceID, "cloud_repo_wiki_remove", map[string]any{
+			"path": repoWikiDir, "expected_identity": w.createdDirIdentity,
+		})
+		return err
+	case "remote":
+		if w.createdDirIdentity == "" {
+			return fmt.Errorf("Repo Wiki 目录身份未知，未执行回滚")
+		}
+		_, err := w.app.codingWorkbenchRemoteExecContext(w.context(), w.sessionID, remotePythonCommand(repoWikiRemoteRemoveScript)+" "+remoteShellQuote(w.root)+" "+remoteShellQuote(w.createdDirIdentity), 15*time.Second)
+		return err
+	default:
+		if w.createdDirInfo == nil {
+			return fmt.Errorf("Repo Wiki 目录身份未知，未执行回滚")
+		}
+		target := filepath.Join(w.root, repoWikiDir)
+		info, err := os.Lstat(target)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		if !repoWikiLocalDirAllowed(info) || !os.SameFile(w.createdDirInfo, info) {
+			return fmt.Errorf("Repo Wiki 目录已变化，未执行回滚")
 		}
 		return os.RemoveAll(target)
 	}
@@ -479,29 +583,35 @@ expected = os.path.join(root, '.repowiki')
 print(json.dumps({'exists': os.path.realpath(expected) == expected and os.path.isdir(expected)}))
 `
 
-const repoWikiRemoteMkdirScript = `import os, sys
+const repoWikiRemoteMkdirScript = `import os, sys, json
 root = os.path.realpath(sys.argv[1])
 expected = os.path.join(root, '.repowiki')
 target = os.path.realpath(expected)
 if target != expected:
     raise SystemExit('.repowiki must be a real directory inside remote work_dir')
+created = False
 try:
     os.mkdir(target)
+    created = True
 except FileExistsError:
     if os.path.islink(expected) or not os.path.isdir(expected):
         raise SystemExit('.repowiki must be a real directory inside remote work_dir')
-    print('existed')
-else:
-    print('created')
+info = os.lstat(expected)
+print(json.dumps({'created': created, 'identity': '%d:%d' % (info.st_dev, info.st_ino)}))
 `
 
 const repoWikiRemoteRemoveScript = `import os, sys, shutil
 root = os.path.realpath(sys.argv[1])
 expected = os.path.join(root, '.repowiki')
+expected_identity = sys.argv[2] if len(sys.argv) > 2 else ''
 target = os.path.realpath(expected)
 if target != expected:
     raise SystemExit('.repowiki must be a real directory inside remote work_dir')
 if os.path.isdir(target):
+    info = os.lstat(expected)
+    identity = '%d:%d' % (info.st_dev, info.st_ino)
+    if expected_identity and identity != expected_identity:
+        raise SystemExit('.repowiki identity changed; rollback refused')
     shutil.rmtree(target)
 print('OK')
 `

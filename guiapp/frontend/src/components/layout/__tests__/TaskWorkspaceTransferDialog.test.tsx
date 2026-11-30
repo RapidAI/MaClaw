@@ -161,6 +161,35 @@ describe('TaskWorkspaceTransferDialog', () => {
         expect(onConfirm).toHaveBeenCalledWith({ kind: 'cloud-agent', keepSource: true });
     });
 
+    it('keeps the move wording when the original can no longer be restored', () => {
+        const onConfirm = vi.fn();
+        renderDialog({ keepLocked: true, onConfirm });
+        const dialog = screen.getByTestId('task-transfer-dialog');
+        const keep = within(dialog).getByTestId('task-transfer-keep-source') as HTMLInputElement;
+        expect(keep.disabled).toBe(true);
+        expect(keep.checked).toBe(false);
+        fireEvent.click(keep);
+        expect(within(dialog).getByTestId('task-transfer-hint').textContent).toContain('no longer stay on this computer');
+        fireEvent.click(within(dialog).getByTestId('task-transfer-confirm'));
+        expect(onConfirm).toHaveBeenCalledWith({ kind: 'cloud-agent', keepSource: false });
+    });
+
+    it('does not open the folder picker once the destination is sealed', () => {
+        const onPickLocalDir = vi.fn();
+        renderDialog({
+            direction: 'to-local',
+            taskName: 'Cloud research task',
+            localDir: 'D:/work/target',
+            dirLocked: true,
+            onPickLocalDir,
+        });
+        const pick = screen.getByTestId('task-transfer-pick-dir') as HTMLButtonElement;
+        expect(pick.disabled).toBe(true);
+        fireEvent.click(pick);
+        expect(onPickLocalDir).not.toHaveBeenCalled();
+        expect(screen.getByTestId('task-transfer-local-dir').textContent).toContain('D:/work/target');
+    });
+
     it('surfaces the caller error through the alert region', () => {
         renderDialog({
             direction: 'to-local',

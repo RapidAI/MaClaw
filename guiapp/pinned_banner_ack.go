@@ -12,7 +12,7 @@ import (
 // The field on App uses this interface so the struct file does not import
 // the store package.
 type pinnedBannerAckDB interface {
-	Ack(path, id string, at time.Time) error
+	Ack(path, id, periodKey string, at time.Time) (pinnedbanner.Ack, error)
 	List(path string) ([]pinnedbanner.Ack, error)
 	Close()
 }
@@ -44,13 +44,15 @@ func (a *App) closePinnedBannerAcks() {
 	a.pinnedBannerAcks.Close()
 }
 
-// AckPinnedBanner records that the person pressed the action button of a
-// pinned floating banner on this computer. A later press replaces the time.
-func (a *App) AckPinnedBanner(id string) error {
+// AckPinnedBanner records one press of a pinned banner's action button on
+// this computer. periodKey is the local period the press belongs to. The
+// same key increments the count. A new key starts again at one. The returned
+// row is the count now stored.
+func (a *App) AckPinnedBanner(id, periodKey string) (PinnedBannerAck, error) {
 	if a == nil {
-		return errors.New("app is nil")
+		return PinnedBannerAck{}, errors.New("app is nil")
 	}
-	return a.pinnedBannerAckStore().Ack(a.pinnedBannerAckPath(), id, time.Now().UTC())
+	return a.pinnedBannerAckStore().Ack(a.pinnedBannerAckPath(), id, periodKey, time.Now().UTC())
 }
 
 // GetPinnedBannerAcks returns every recorded button press. An empty list

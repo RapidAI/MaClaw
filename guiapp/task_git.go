@@ -174,14 +174,14 @@ func (a *App) ConnectTaskGit(projectPath string, body CloudGitConnect) (CloudGit
 					rollbackTags = append(rollbackTags, tag)
 				}
 			}
-			pi.ReplacePrefixedTags(projectPath, taskGitTagPrefixes, rollbackTags)
+			pi.ReplacePrefixedTags(projectPath, taskGitTagPrefixes, taskGitProjectTags(rec.Tags, rollbackTags))
 			if flushErr := taskGitFlush(store); flushErr != nil {
 				log.Printf("[task_git] flush repository binding rollback failed: %v", flushErr)
 			}
 		}
 		return CloudGitPublic{}, fmt.Errorf("persist task repository: %w", err)
 	}
-	pi.ReplacePrefixedTags(projectPath, taskGitTagPrefixes, gitTags)
+	pi.ReplacePrefixedTags(projectPath, taskGitTagPrefixes, taskGitProjectTags(rec.Tags, gitTags))
 	a.emitProjectIndexChanged(projectPath)
 	return view, nil
 }
@@ -382,4 +382,34 @@ func taskGitTag(tag string) bool {
 		}
 	}
 	return false
+}
+
+// Task artifacts exclude project-only sediment, but derived index rebuilds must
+// not drop those tags from the project on either commit or rollback.
+func taskGitProjectTags(existing, gitTags []string) []string {
+	tags := make([]string, 0, len(existing)+len(gitTags))
+	seen := make(map[string]struct{}, len(existing)+len(gitTags))
+	for _, tag := range existing {
+		tag = strings.TrimSpace(tag)
+		if tag == "" || taskGitTag(tag) {
+			continue
+		}
+		if _, ok := seen[tag]; ok {
+			continue
+		}
+		seen[tag] = struct{}{}
+		tags = append(tags, tag)
+	}
+	for _, tag := range gitTags {
+		tag = strings.TrimSpace(tag)
+		if tag == "" {
+			continue
+		}
+		if _, ok := seen[tag]; ok {
+			continue
+		}
+		seen[tag] = struct{}{}
+		tags = append(tags, tag)
+	}
+	return tags
 }

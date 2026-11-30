@@ -158,12 +158,13 @@ func validatePinnedFields(req *CreateRequest) error {
 		// A permanent pin is still a pin; keep the flag pair consistent.
 		req.Pinned = true
 	}
-	repeat, cycle, err := normalizePinnedSchedule(req.DisplayRepeat, req.DisplayCycle, req.Pinned || req.PinnedForever, true)
+	repeat, cycle, limit, err := normalizePinnedSchedule(req.DisplayRepeat, req.DisplayCycle, req.DisplayLimit, req.Pinned || req.PinnedForever, true)
 	if err != nil {
 		return err
 	}
 	req.DisplayRepeat = repeat
 	req.DisplayCycle = cycle
+	req.DisplayLimit = limit
 	return nil
 }
 
@@ -196,6 +197,7 @@ func (s *Service) CreateNotification(ctx context.Context, req CreateRequest) (*N
 		ButtonText:    req.ButtonText,
 		DisplayRepeat: req.DisplayRepeat,
 		DisplayCycle:  req.DisplayCycle,
+		DisplayLimit:  req.DisplayLimit,
 		SourceLang:    sourceLang,
 		Locales:       locales,
 		CreatedBy:     req.CreatedBy,

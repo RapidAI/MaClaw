@@ -247,7 +247,9 @@ export function useRepoWiki({
                 const after = generationRef.current;
                 const next = await RefreshRepoWiki(projectPath);
                 commitStatusRef.current(next, after, projectEpoch);
-            })();
+            })().catch(async () => {
+                await refreshStatus(true);
+            });
         }, REPO_WIKI_POLL_MS);
         return () => {
             if (typeof off === "function") off();

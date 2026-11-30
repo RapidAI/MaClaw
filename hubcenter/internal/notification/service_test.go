@@ -420,8 +420,18 @@ func TestCreateNotificationPinnedDefaultsAndValidation(t *testing.T) {
 	if notif.LinkURL != "https://example.com/launch" {
 		t.Fatalf("link url = %q", notif.LinkURL)
 	}
-	if notif.DisplayRepeat != DisplayOnce || notif.DisplayCycle != "" {
-		t.Fatalf("default schedule = %q/%q, want once and forever", notif.DisplayRepeat, notif.DisplayCycle)
+	if notif.DisplayRepeat != DisplayOnce || notif.DisplayCycle != "" || notif.DisplayLimit != 1 {
+		t.Fatalf("default schedule = %q/%q/%d, want once and forever", notif.DisplayRepeat, notif.DisplayCycle, notif.DisplayLimit)
+	}
+	if _, err := svc.CreateNotification(ctx, CreateRequest{
+		Title:         "counted",
+		Content:       "c",
+		Category:      CategorySystemAnnouncement,
+		AudienceType:  AudienceAll,
+		Pinned:        true,
+		DisplayRepeat: DisplayMany,
+	}); !errors.Is(err, ErrDisplayLimit) {
+		t.Fatalf("many without a count = %v, want %v", err, ErrDisplayLimit)
 	}
 	persisted := store.created[0]
 	if !persisted.Pinned || !persisted.PinnedForever || persisted.ButtonText != DefaultPinnedButtonText {

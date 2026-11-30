@@ -10,6 +10,7 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib"
@@ -28,6 +29,7 @@ var repoWikiMaintenanceAfterWait = func(delay time.Duration, callback func()) {
 }
 
 var repoWikiWaitForForegroundIdle = (*App).waitForForegroundAgentIdle
+var repoWikiEnableMu sync.Mutex
 
 type RepoWikiPage struct {
 	Path      string `json:"path"`
@@ -135,6 +137,8 @@ func (a *App) SetRepoWikiEnabled(projectPath string, enabled bool) (RepoWikiStat
 	if projectPath == "" {
 		return RepoWikiStatus{}, fmt.Errorf("project path is required")
 	}
+	repoWikiEnableMu.Lock()
+	defer repoWikiEnableMu.Unlock()
 	ws, err := a.newRepoWikiWorkspace(projectPath)
 	if err != nil {
 		return RepoWikiStatus{}, err
@@ -222,7 +226,13 @@ func (a *App) prepareRepoWikiEnable(projectPath string, ws *repoWikiWorkspace) (
 		// a mkdir that only found one, must not be recorded as ours.
 		created, err = ws.mkdirDir()
 		if err != nil {
-			return RepoWikiStatus{}, false, err
+			// A lost response can follow a successful remote mkdir. Re-read the
+			// directory authority instead of reporting failure while it is enabled.
+			appeared, checkErr := ws.dirExists()
+			if checkErr != nil || !appeared {
+				return RepoWikiStatus{}, false, err
+			}
+			created = false
 		}
 	}
 	if err := installRepoWikiPlaceholders(ws); err != nil {
@@ -236,7 +246,7 @@ func (a *App) prepareRepoWikiEnable(projectPath string, ws *repoWikiWorkspace) (
 
 func (a *App) undoRepoWikiEnable(projectPath string, ws *repoWikiWorkspace, created bool, cause error) (RepoWikiStatus, error) {
 	if created {
-		if err := ws.removeDir(); err != nil {
+		if err := ws.removeCreatedDir(); err != nil {
 			log.Printf("[repo-wiki] rollback failed project=%q err=%v", projectPath, err)
 		} else {
 			return RepoWikiStatus{}, cause
@@ -274,19 +284,26 @@ func (a *App) GetRepoWikiPage(projectPath, pagePath string) (RepoWikiPage, error
 	return readRepoWikiPage(ws, pagePath)
 }
 
-// readRepoWikiPage keeps one extra byte so a page past the cap is marked
-// truncated, then drops a trailing partial rune. A raw cut at 512KB can
-// land inside a multibyte character on a page the user edited.
+// readRepoWikiPage reads past the cap, including any removable navigation
+// prefix, then drops a trailing partial rune. A raw cut at 512KB can land
+// inside a multibyte character on a page the user edited.
 func readRepoWikiPage(ws *repoWikiWorkspace, pagePath string) (RepoWikiPage, error) {
-	data, err := ws.readFile(pagePath, repoWikiMaxPageBytes+1)
+	navigation := repoWikiPageNavigation(pagePath)
+	prefixLimit := len(navigation) + len("\uFEFF") + repoWikiNavigationPrefixSlack
+	if crlfNavigation := strings.ReplaceAll(navigation, "\n", "\r\n"); len(crlfNavigation) > prefixLimit {
+		prefixLimit = len(crlfNavigation)
+	}
+	data, err := ws.readFile(pagePath, repoWikiMaxPageBytes+prefixLimit+1)
 	if err != nil {
 		return RepoWikiPage{}, err
 	}
-	truncated := len(data) > repoWikiMaxPageBytes
-	content := string(data)
+	content := repoWikiStripPageNavigation(string(data), navigation)
+	bodyLimit := repoWikiMaxPageBytes - len(navigation)
+	truncated := len(content) > bodyLimit
 	if truncated {
-		content = repoWikiTruncateUTF8(content, repoWikiMaxPageBytes)
+		content = repoWikiTruncateUTF8(content, bodyLimit)
 	}
+	content = navigation + content
 	return RepoWikiPage{Path: pagePath, Title: repoWikiPageTitle(pagePath), Content: content, Truncated: truncated}, nil
 }
 
@@ -308,6 +325,7 @@ func (a *App) repoWikiStatusFromWorkspace(projectPath string, ws *repoWikiWorksp
 	// post-delete revision.
 	projectPath = normalizeProjectSessionPath(projectPath)
 	var status RepoWikiStatus
+	firstRevision := a.repoWikiRevision(projectPath)
 	for attempt := 0; attempt < 4; attempt++ {
 		before := a.repoWikiRevision(projectPath)
 		status = a.repoWikiWorkspaceStatus(projectPath, ws)
@@ -317,7 +335,10 @@ func (a *App) repoWikiStatusFromWorkspace(projectPath string, ws *repoWikiWorksp
 			return status
 		}
 	}
-	status.Revision = a.repoWikiRevision(projectPath)
+	// Never label a body observed across a commit as the newest snapshot.
+	// The older revision lets the frontend's ordering fence reject it.
+	status.Revision = firstRevision
+	status.Error = "Repo Wiki 状态正在更新，请重试"
 	return status
 }
 
@@ -796,10 +817,11 @@ func repoWikiPlaceholderIndex() string {
 
 func repoWikiPlaceholderPages() []RepoWikiPage {
 	stub := func(name, title string) RepoWikiPage {
+		pagePath := repoWikiDir + "/" + name
 		return RepoWikiPage{
-			Path:    repoWikiDir + "/" + name,
+			Path:    pagePath,
 			Title:   title,
-			Content: "# " + title + "\n\n正在根据仓库生成这一页。\n\n- [项目介绍](index.md)\n",
+			Content: repoWikiWithPageNavigation(pagePath, "# "+title+"\n\n正在根据仓库生成这一页。\n\n- [项目介绍](index.md)\n"),
 		}
 	}
 	return []RepoWikiPage{
@@ -822,4 +844,4 @@ const repoWikiGenerationSystemPrompt = `你是仓库文档生成器。根据提�
 5. api.md 整理快照中能证实的内部/外部 API、命令、事件或接口；无法证实时明确说明，不要编造。
 6. 页面之间使用相对链接，例如 [模块介绍](modules.md)；页内目录使用标题锚点。
 7. 使用仓库主要语言，中文仓库优先中文。只陈述快照中有证据的内容，避免堆砌空话。files 已按重要性排序，正文只附在最相关的文件上。truncated 为 true 时不要把样本说成完整清单。
-8. 每页控制在 12KB 以内。`
+8. 每页控制在 12KB 以内。返回首页和上一页的导航由宿主统一添加，无需自行生成。`

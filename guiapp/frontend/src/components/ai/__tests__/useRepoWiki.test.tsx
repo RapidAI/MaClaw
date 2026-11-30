@@ -395,6 +395,37 @@ describe('useRepoWiki', () => {
         expect(api.RefreshRepoWiki).not.toHaveBeenCalled();
     });
 
+    it('reads status again when a safety refresh fails', async () => {
+        api.GetRepoWiki.mockResolvedValue(status(true));
+        let interval: (() => void) | undefined;
+        const realSetInterval = window.setInterval.bind(window);
+        const spy = vi.spyOn(window, 'setInterval').mockImplementation(((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
+            if (timeout === 10 * 60 * 1000) {
+                interval = handler as () => void;
+                return 0;
+            }
+            return realSetInterval(handler, timeout, ...args);
+        }) as typeof window.setInterval);
+        try {
+            const { result } = renderHook(() => useRepoWiki({
+                projectPath: '/repo',
+                available: true,
+                activeFilePath: '',
+                adoptFile: vi.fn(),
+                onOpened: vi.fn(),
+            }));
+            await waitFor(() => expect(result.current.status.enabled).toBe(true));
+            api.RefreshRepoWiki.mockRejectedValue(new Error('offline'));
+
+            act(() => { interval?.(); });
+
+            await waitFor(() => expect(api.GetRepoWiki).toHaveBeenCalledTimes(2));
+            expect(result.current.status.enabled).toBe(true);
+        } finally {
+            spy.mockRestore();
+        }
+    });
+
     it('does not apply a refresh that started before disable', async () => {
         api.GetRepoWiki.mockResolvedValue(status(true));
         let interval: (() => void) | undefined;

@@ -19,6 +19,8 @@ const (
 	repoWikiPromptContentBytes    = 8 * 1024
 	repoWikiPromptContentBudget   = 64 * 1024
 	repoWikiMaxGeneratedPageBytes = 48 * 1024
+	// Editors can add trailing whitespace to an existing navigation line.
+	repoWikiNavigationPrefixSlack = 64
 )
 
 var repoWikiAPIPatterns = []*regexp.Regexp{
@@ -81,9 +83,57 @@ func mergeRepoWikiPages(fallback, generated []RepoWikiPage) []RepoWikiPage {
 	}
 	pages := make([]RepoWikiPage, 0, len(repoWikiRequiredPages))
 	for _, name := range repoWikiRequiredPages {
-		pages = append(pages, RepoWikiPage{Path: repoWikiDir + "/" + name, Title: repoWikiPageTitle(name), Content: byName[name]})
+		pagePath := repoWikiDir + "/" + name
+		pages = append(pages, RepoWikiPage{Path: pagePath, Title: repoWikiPageTitle(name), Content: repoWikiWithPageNavigation(pagePath, byName[name])})
 	}
 	return pages
+}
+
+func repoWikiWithPageNavigation(pagePath, content string) string {
+	navigation := repoWikiPageNavigation(pagePath)
+	content = repoWikiStripPageNavigation(content, navigation)
+	bodyLimit := repoWikiMaxGeneratedPageBytes - len(navigation)
+	if len(content) > bodyLimit {
+		content = repoWikiTruncateUTF8(content, bodyLimit)
+	}
+	return navigation + content
+}
+
+func repoWikiPageNavigation(pagePath string) string {
+	name := path.Base(pagePath)
+	for i, required := range repoWikiRequiredPages {
+		if name == required && i > 0 {
+			return fmt.Sprintf("[返回首页](index.md) | [上一页](%s)\n\n", repoWikiRequiredPages[i-1])
+		}
+	}
+	return ""
+}
+
+func repoWikiStripPageNavigation(content, navigation string) string {
+	withoutBOM := strings.TrimPrefix(content, "\uFEFF")
+	if navigation == "" {
+		return withoutBOM
+	}
+	if strings.HasPrefix(withoutBOM, navigation) {
+		return withoutBOM[len(navigation):]
+	}
+	navigationLine := navigation
+	if firstLineEnd := strings.IndexByte(navigation, '\n'); firstLineEnd >= 0 {
+		navigationLine = navigation[:firstLineEnd]
+	}
+	firstLineEnd := strings.IndexByte(withoutBOM, '\n')
+	if firstLineEnd < 0 {
+		return withoutBOM
+	}
+	firstLine := strings.TrimRight(strings.TrimSuffix(withoutBOM[:firstLineEnd], "\r"), " \t")
+	if firstLine != navigationLine {
+		return withoutBOM
+	}
+	body := withoutBOM[firstLineEnd+1:]
+	if strings.HasPrefix(body, "\r\n") {
+		return body[2:]
+	}
+	return strings.TrimPrefix(body, "\n")
 }
 
 func fallbackRepoWikiPages(snapshot repoWikiSnapshot) []RepoWikiPage {

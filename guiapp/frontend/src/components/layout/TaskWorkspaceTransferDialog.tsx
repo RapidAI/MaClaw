@@ -27,6 +27,13 @@ export type TaskWorkspaceTransferDialogProps = {
     taskName: string;
     /** Local folder chosen for a "转移到本地" transfer. */
     localDir?: string;
+    /**
+     * The source files are already gone, or the cloud Agent is already
+     * deleted. "Keep the original" can no longer undo that.
+     */
+    keepLocked?: boolean;
+    /** The chosen folder already received the files. A later pick must not move them. */
+    dirLocked?: boolean;
     busy: boolean;
     error: string;
     onPickLocalDir?: () => void | Promise<void>;
@@ -57,6 +64,8 @@ export function TaskWorkspaceTransferDialog({
     direction,
     taskName,
     localDir = '',
+    keepLocked = false,
+    dirLocked = false,
     busy,
     error,
     onPickLocalDir,
@@ -87,11 +96,12 @@ export function TaskWorkspaceTransferDialog({
 
     if (!open) return null;
 
+    const keep = keepLocked ? false : keepSource;
     const title = toCloud
         ? textForLang(lang, `Move “${taskName}” to the cloud`, `转移到云端「${taskName}」`, `轉移到雲端「${taskName}」`)
         : textForLang(lang, `Move “${taskName}” to this computer`, `转移到本地「${taskName}」`, `轉移到本機「${taskName}」`);
     const hint = toCloud
-        ? (keepSource
+        ? (keep
             ? textForLang(
                 lang,
                 'A cloud Agent with the same name is created, and the files in the working directory are copied into it. The original task stays.',
@@ -104,7 +114,7 @@ export function TaskWorkspaceTransferDialog({
                 '将创建同名云端 Agent，并把工作目录中的文件移动过去。原任务会从列表删除，这些文件不再留在本地。',
                 '將建立同名雲端 Agent，並把工作目錄中的檔案移動過去。原任務會從清單刪除，這些檔案不再留在本機。',
             ))
-        : (keepSource
+        : (keep
             ? textForLang(
                 lang,
                 'A local task with the same name is created, and the files in the cloud working directory are copied into the chosen folder. The cloud task stays.',
@@ -117,7 +127,7 @@ export function TaskWorkspaceTransferDialog({
                 '将创建同名本地任务，并把云端工作目录中的文件移动到所选目录。云端任务及其文件会被删除。',
                 '將建立同名本機任務，並把雲端工作目錄中的檔案移動到所選目錄。雲端任務及其檔案會被刪除。',
             ));
-    const confirmLabel = !keepSource
+    const confirmLabel = !keep
         ? textForLang(lang, 'Move and delete the original', '移动并删除原任务', '移動並刪除原任務')
         : (toCloud
             ? textForLang(lang, 'Move to cloud', '转移到云端', '轉移到雲端')
@@ -126,12 +136,12 @@ export function TaskWorkspaceTransferDialog({
     const confirm = () => {
         if (busy) return;
         if (toCloud) {
-            void onConfirm({ kind: 'cloud-agent', keepSource });
+            void onConfirm({ kind: 'cloud-agent', keepSource: keep });
             return;
         }
         const dir = localDir.trim();
         if (!dir) return;
-        void onConfirm({ kind: 'local', dir, keepSource });
+        void onConfirm({ kind: 'local', dir, keepSource: keep });
     };
 
     const confirmDisabled = busy || (!toCloud && !localDir.trim());
@@ -180,9 +190,12 @@ export function TaskWorkspaceTransferDialog({
                                     type="button"
                                     className="btn-secondary"
                                     data-testid="task-transfer-pick-dir"
-                                    disabled={busy || !onPickLocalDir}
+                                    disabled={busy || dirLocked || !onPickLocalDir}
                                     style={nowrapActionStyle}
-                                    onClick={() => { void onPickLocalDir?.(); }}
+                                    onClick={() => {
+                                        if (dirLocked) return;
+                                        void onPickLocalDir?.();
+                                    }}
                                 >{textForLang(lang, 'Choose folder…', '选择目录…', '選擇目錄…')}</button>
                             </div>
                         </div>
@@ -192,9 +205,12 @@ export function TaskWorkspaceTransferDialog({
                         <input
                             type="checkbox"
                             data-testid="task-transfer-keep-source"
-                            checked={keepSource}
-                            disabled={busy}
-                            onChange={event => setKeepSource(event.target.checked)}
+                            checked={keep}
+                            disabled={busy || keepLocked}
+                            onChange={event => {
+                                if (keepLocked) return;
+                                setKeepSource(event.target.checked);
+                            }}
                         />
                         <span>{textForLang(lang, 'Keep the original task', '保留原任务', '保留原任務')}</span>
                     </label>

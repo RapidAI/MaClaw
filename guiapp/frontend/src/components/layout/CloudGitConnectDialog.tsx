@@ -397,10 +397,12 @@ export function CloudGitConnectDialog({ lang, instanceId = '', projectPath = '',
     // signed in, opening on GitHub would first show "no connected account".
     // Switch to the usable service before the user reads anything; both reads
     // are local credential-store lookups, and the service effect's generation
-    // guard cancels the superseded GitHub load.
+    // guard cancels the superseded GitHub load. Task mode waits for its durable
+    // binding so an account-based default cannot supersede the saved repository.
     const initialServiceProbed = useRef(false);
+    const [taskBindingReadyFor, setTaskBindingReadyFor] = useState('');
     useEffect(() => {
-        if (initialServiceProbed.current) return;
+        if (initialServiceProbed.current || (isTask && taskBindingReadyFor !== targetID)) return;
         initialServiceProbed.current = true;
         const operation = operationGeneration.current;
         const edits = gitEditGeneration.current;
@@ -422,7 +424,7 @@ export function CloudGitConnectDialog({ lang, instanceId = '', projectPath = '',
             if (operation !== operationGeneration.current || edits !== gitEditGeneration.current) return;
             if (serviceRef.current === 'github' && !repoRef.current.trim() && usable(gitlab) && !usable(github)) switchService('gitlab');
         })();
-    }, []);
+    }, [isTask, targetID, taskBindingReadyFor]);
 
     // Surface the instance's existing repository binding instead of letting a
     // second connect die on the server's "already has a repository" error.
@@ -437,7 +439,10 @@ export function CloudGitConnectDialog({ lang, instanceId = '', projectPath = '',
         const edits = gitEditGeneration.current;
         void (async () => {
             const get = appBinding(isTask ? 'GetTaskGit' : 'GetCloudAgentGit');
-            if (!get) return;
+            if (!get) {
+                if (!cancelled && isTask) setTaskBindingReadyFor(targetID);
+                return;
+            }
             try {
                 const view = await get(targetID) as GitConnectView;
                 if (cancelled || operation !== operationGeneration.current || targetIDRef.current !== targetID || edits !== gitEditGeneration.current || !view?.connected) return;
@@ -447,7 +452,7 @@ export function CloudGitConnectDialog({ lang, instanceId = '', projectPath = '',
                 setBound({ service, repo });
                 if (isTask) {
                     if (service !== 'github' && service !== 'gitlab') return;
-                    setGit((prev) => (prev.repo.trim() || prev.service !== service ? prev : {
+                    setGit((prev) => (prev.repo.trim() ? prev : {
                         ...prev,
                         service,
                         origin: String(view.origin || defaultOrigin(service)),
@@ -464,6 +469,8 @@ export function CloudGitConnectDialog({ lang, instanceId = '', projectPath = '',
                 setGit((prev) => (prev.repo.trim() ? prev : { ...prev, repo }));
             } catch {
                 // A failed prefill keeps the plain connect flow unchanged.
+            } finally {
+                if (!cancelled && isTask) setTaskBindingReadyFor(targetID);
             }
         })();
         return () => {

@@ -78,6 +78,66 @@ func TestRepoWikiFallbackPagesAreNavigableAndEvidenceBased(t *testing.T) {
 	}
 }
 
+func TestRepoWikiPagesStartWithHomeAndPreviousNavigation(t *testing.T) {
+	modelPages := make([]RepoWikiPage, 0, len(repoWikiRequiredPages))
+	for _, name := range repoWikiRequiredPages {
+		modelPages = append(modelPages, RepoWikiPage{Path: repoWikiDir + "/" + name, Content: "# " + name + "\n"})
+	}
+	groups := map[string][]RepoWikiPage{
+		"model":       mergeRepoWikiPages(nil, modelPages),
+		"fallback":    fallbackRepoWikiPages(repoWikiSnapshot{RootName: "sample"}),
+		"placeholder": repoWikiPlaceholderPages(),
+	}
+	for group, pages := range groups {
+		for i, page := range pages {
+			want := ""
+			if i > 0 {
+				want = fmt.Sprintf("[返回首页](index.md) | [上一页](%s)\n\n", repoWikiRequiredPages[i-1])
+			}
+			if !strings.HasPrefix(page.Content, want) {
+				t.Fatalf("%s page %s does not start with %q: %q", group, page.Path, want, page.Content)
+			}
+			if i == 0 && strings.Contains(page.Content, "[返回首页]") {
+				t.Fatalf("%s index must not have navigation: %q", group, page.Content)
+			}
+		}
+	}
+}
+
+func TestRepoWikiPageNavigationNormalizesExistingPrefixes(t *testing.T) {
+	pagePath := repoWikiDir + "/modules.md"
+	navigation := repoWikiPageNavigation(pagePath)
+	navigationLine := strings.SplitN(navigation, "\n", 2)[0]
+	body := "# 模块介绍\r\n\r\n正文\r\n"
+	for name, content := range map[string]string{
+		"lf":              navigation + body,
+		"crlf":            strings.ReplaceAll(navigation, "\n", "\r\n") + body,
+		"bom":             "\uFEFF" + navigation + body,
+		"trailing spaces": navigationLine + " \t\r\n\r\n" + body,
+		"no navigation":   "\uFEFF" + body,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := repoWikiWithPageNavigation(pagePath, content); got != navigation+body {
+				t.Fatalf("navigation=%q", got)
+			}
+		})
+	}
+}
+
+func TestRepoWikiGeneratedNavigationKeepsPageSizeCap(t *testing.T) {
+	pagePath := repoWikiDir + "/architecture.md"
+	navigation := repoWikiPageNavigation(pagePath)
+	for _, body := range []string{
+		strings.Repeat("a", repoWikiMaxGeneratedPageBytes),
+		strings.Repeat("a", repoWikiMaxGeneratedPageBytes-1) + "中",
+	} {
+		content := repoWikiWithPageNavigation(pagePath, body)
+		if len(content) > repoWikiMaxGeneratedPageBytes || !utf8.ValidString(content) || !strings.HasPrefix(content, navigation) {
+			t.Fatalf("invalid generated page: len=%d valid=%v", len(content), utf8.ValidString(content))
+		}
+	}
+}
+
 func TestRepoWikiAnchorMatchesFrontendConvention(t *testing.T) {
 	for input, want := range map[string]string{
 		"项目介绍":          "项目介绍",
@@ -324,10 +384,12 @@ func TestRepoWikiPageReadTruncatesOnARuneBoundary(t *testing.T) {
 	if err := os.Mkdir(wiki, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// The 512KB cap falls on the first byte of 中. The following page keeps
+	// The body cap falls on the first byte of 中. The following page keeps
 	// a complete 中 and still has to report truncation.
 	cut := strings.Repeat("a", repoWikiMaxPageBytes-1) + "中" + "tail"
-	kept := strings.Repeat("a", repoWikiMaxPageBytes-3) + "中" + "more"
+	navigation := repoWikiPageNavigation(repoWikiDir + "/architecture.md")
+	bodyLimit := repoWikiMaxPageBytes - len(navigation)
+	kept := strings.Repeat("a", bodyLimit-1) + "中" + "more"
 	if err := os.WriteFile(filepath.Join(wiki, "index.md"), []byte(cut), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -352,8 +414,8 @@ func TestRepoWikiPageReadTruncatesOnARuneBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantKept := strings.Repeat("a", repoWikiMaxPageBytes-3) + "中"
-	if !page.Truncated || page.Content != wantKept || !utf8.ValidString(page.Content) {
+	wantKept := navigation + strings.Repeat("a", bodyLimit-1)
+	if !page.Truncated || page.Content != wantKept || !utf8.ValidString(page.Content) || len(page.Content) > repoWikiMaxPageBytes {
 		t.Fatalf("complete rune was damaged: truncated=%v len=%d valid=%v", page.Truncated, len(page.Content), utf8.ValidString(page.Content))
 	}
 
@@ -361,8 +423,46 @@ func TestRepoWikiPageReadTruncatesOnARuneBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if page.Truncated || page.Content != short {
-		t.Fatalf("short page changed: truncated=%v content=%q", page.Truncated, page.Content)
+	if page.Truncated || page.Content != repoWikiPageNavigation(repoWikiDir+"/modules.md")+short {
+		t.Fatalf("short page navigation missing: truncated=%v content=%q", page.Truncated, page.Content)
+	}
+
+	apiPath := repoWikiDir + "/api.md"
+	apiBody := "# API\r\n"
+	apiContent := "\uFEFF" + strings.ReplaceAll(repoWikiPageNavigation(apiPath), "\n", "\r\n") + apiBody
+	if err := os.WriteFile(filepath.Join(wiki, "api.md"), []byte(apiContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	page, err = readRepoWikiPage(ws, apiPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Content != repoWikiPageNavigation(apiPath)+apiBody || strings.Count(page.Content, "[返回首页]") != 1 {
+		t.Fatalf("existing navigation was duplicated: content=%q", page.Content)
+	}
+}
+
+func TestRepoWikiPageReadCountsNavigationPrefixOutsideBodyCap(t *testing.T) {
+	root := t.TempDir()
+	wiki := filepath.Join(root, repoWikiDir)
+	if err := os.Mkdir(wiki, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pagePath := repoWikiDir + "/architecture.md"
+	navigation := repoWikiPageNavigation(pagePath)
+	prefix := "\uFEFF" + strings.ReplaceAll(navigation, "\n", "\r\n")
+	prefix = strings.Replace(prefix, "\r\n", " \t\r\n", 1)
+	body := strings.Repeat("b", repoWikiMaxPageBytes-len(navigation)+1)
+	if err := os.WriteFile(filepath.Join(wiki, "architecture.md"), []byte(prefix+body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ws := &repoWikiWorkspace{kind: "local", root: root}
+	page, err := readRepoWikiPage(ws, pagePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !page.Truncated || len(page.Content) > repoWikiMaxPageBytes || !strings.HasPrefix(page.Content, navigation) || strings.Count(page.Content, "[返回首页]") != 1 {
+		t.Fatalf("prefixed page cap misreported: truncated=%v len=%d", page.Truncated, len(page.Content))
 	}
 }
 
@@ -479,6 +579,56 @@ func TestRepoWikiRemoteScriptsRejectSymlinkedDirectory(t *testing.T) {
 	data, err := os.ReadFile(secretPath)
 	if err != nil || string(data) != "secret" {
 		t.Fatalf("outside file changed: data=%q err=%v", data, err)
+	}
+}
+
+func TestRepoWikiCappedListingKeepsRequiredPages(t *testing.T) {
+	previous := repoWikiPageListLimit
+	repoWikiPageListLimit = 1
+	t.Cleanup(func() { repoWikiPageListLimit = previous })
+
+	root := t.TempDir()
+	wiki := filepath.Join(root, repoWikiDir)
+	if err := os.Mkdir(wiki, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range repoWikiRequiredPages {
+		if err := os.WriteFile(filepath.Join(wiki, name), []byte("# "+name+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ws := &repoWikiWorkspace{kind: "local", root: root}
+	listed, truncated, err := ws.listWikiPages()
+	if err != nil || !truncated || len(listed) != 1 {
+		t.Fatalf("window pages=%d truncated=%v err=%v", len(listed), truncated, err)
+	}
+	pages, err := ws.listPages()
+	if err != nil || len(pages) != len(repoWikiRequiredPages) {
+		t.Fatalf("pages=%d err=%v", len(pages), err)
+	}
+	state := repoWikiDiskState{TreeFingerprint: "tree", Fingerprint: "full"}
+	now := time.Now()
+	if !repoWikiSnapshotIsCurrent(ws, state, nil, "tree", "", false, "", false, now) {
+		t.Fatal("required page outside the listing window forced regeneration")
+	}
+
+	api := filepath.Join(wiki, "api.md")
+	if err := os.Remove(api); err != nil {
+		t.Fatal(err)
+	}
+	if repoWikiSnapshotIsCurrent(ws, state, nil, "tree", "", false, "", false, now) {
+		t.Fatal("deleted required page stayed current because the listing was capped")
+	}
+	outside := filepath.Join(t.TempDir(), "secret.md")
+	if err := os.WriteFile(outside, []byte("# private\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, api); err != nil {
+		return
+	}
+	t.Cleanup(func() { _ = os.Remove(api) })
+	if repoWikiSnapshotIsCurrent(ws, state, nil, "tree", "", false, "", false, now) {
+		t.Fatal("symlinked required page outside the window counted as current")
 	}
 }
 
@@ -986,11 +1136,114 @@ func TestRepoWikiRemoteMkdirReportsWhetherItCreatedTheDirectory(t *testing.T) {
 		}
 		return strings.TrimSpace(string(output))
 	}
-	if got := run(); got != "created" {
-		t.Fatalf("first mkdir=%q", got)
+	got := run()
+	if created, _, err := repoWikiMkdirResult(got); err != nil || !created {
+		t.Fatalf("first mkdir=%q created=%v err=%v", got, created, err)
 	}
-	if got := run(); got != "existed" {
-		t.Fatalf("second mkdir=%q", got)
+	got = run()
+	if created, _, err := repoWikiMkdirResult(got); err != nil || created {
+		t.Fatalf("second mkdir=%q created=%v err=%v", got, created, err)
+	}
+}
+
+func TestRepoWikiStatusConflictDoesNotClaimTheNewestRevision(t *testing.T) {
+	app := &App{}
+	previous := cloudAgentOpOverride
+	cloudAgentOpOverride = func(_ *App, _, op string, _ map[string]any) (string, error) {
+		switch op {
+		case "cloud_stat":
+			return `{"is_dir":true}`, nil
+		case "cloud_list_dir":
+			app.bumpRepoWikiRevision("cloud-agent:test")
+			return `{"entries":[{"name":"index.md","is_regular":true}]}`, nil
+		default:
+			return "", fmt.Errorf("unexpected op %s", op)
+		}
+	}
+	t.Cleanup(func() { cloudAgentOpOverride = previous })
+	ws := &repoWikiWorkspace{kind: "cloud", app: app, instanceID: "test"}
+	status := app.repoWikiStatusFromWorkspace("cloud-agent:test", ws)
+	if status.Revision != 0 || !strings.Contains(status.Error, "请重试") {
+		t.Fatalf("status=%+v", status)
+	}
+}
+
+func TestRepoWikiRollbackPreservesAReplacedDirectory(t *testing.T) {
+	root := t.TempDir()
+	wiki := filepath.Join(root, repoWikiDir)
+	app := &App{}
+	ws := &repoWikiWorkspace{kind: "local", root: root}
+	previous := repoWikiWritePlaceholder
+	repoWikiWritePlaceholder = func(*repoWikiWorkspace, RepoWikiPage) error {
+		if err := os.RemoveAll(wiki); err != nil {
+			return err
+		}
+		if err := os.Mkdir(wiki, 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(wiki, "replacement.txt"), []byte("keep"), 0o644)
+	}
+	t.Cleanup(func() { repoWikiWritePlaceholder = previous })
+	status, _, err := app.prepareRepoWikiEnable(root, ws)
+	if err != nil || !status.Enabled {
+		t.Fatalf("status=%+v err=%v", status, err)
+	}
+	data, readErr := os.ReadFile(filepath.Join(wiki, "replacement.txt"))
+	if readErr != nil || string(data) != "keep" {
+		t.Fatalf("replacement was deleted: data=%q err=%v", data, readErr)
+	}
+}
+
+func TestRepoWikiCloudMkdirDoesNotRetryAnAmbiguousCreate(t *testing.T) {
+	calls := 0
+	previous := cloudAgentOpOverride
+	cloudAgentOpOverride = func(_ *App, _, op string, _ map[string]any) (string, error) {
+		if op != "cloud_mkdir" {
+			t.Fatalf("unexpected op %s", op)
+		}
+		calls++
+		return "", fmt.Errorf("response lost")
+	}
+	t.Cleanup(func() { cloudAgentOpOverride = previous })
+	app := &App{}
+	ws := &repoWikiWorkspace{kind: "cloud", app: app, instanceID: "test"}
+	if created, err := ws.mkdirDir(); err == nil || created {
+		t.Fatalf("created=%v err=%v", created, err)
+	}
+	if calls != 1 {
+		t.Fatalf("mkdir calls=%d want 1", calls)
+	}
+}
+
+func TestRepoWikiEnableRecoversFromALostCloudMkdirResponse(t *testing.T) {
+	mkdirCalls := 0
+	previous := cloudAgentOpOverride
+	cloudAgentOpOverride = func(_ *App, _, op string, _ map[string]any) (string, error) {
+		switch op {
+		case "cloud_stat":
+			return fmt.Sprintf(`{"is_dir":%t}`, mkdirCalls > 0), nil
+		case "cloud_mkdir":
+			mkdirCalls++
+			return "", fmt.Errorf("response lost")
+		case "cloud_read_file":
+			return "", os.ErrNotExist
+		case "cloud_repo_wiki_write":
+			return `{}`, nil
+		case "cloud_list_dir":
+			return `{"entries":[{"name":"index.md","is_regular":true},{"name":"architecture.md","is_regular":true},{"name":"modules.md","is_regular":true},{"name":"files.md","is_regular":true},{"name":"api.md","is_regular":true}]}`, nil
+		default:
+			return "", fmt.Errorf("unexpected op %s", op)
+		}
+	}
+	t.Cleanup(func() { cloudAgentOpOverride = previous })
+	app := &App{}
+	ws := &repoWikiWorkspace{kind: "cloud", app: app, instanceID: "test"}
+	status, startGeneration, err := app.prepareRepoWikiEnable("cloud-agent:test", ws)
+	if err != nil || !startGeneration || !status.Enabled || status.Error != "" {
+		t.Fatalf("status=%+v start=%v err=%v", status, startGeneration, err)
+	}
+	if mkdirCalls != 1 {
+		t.Fatalf("mkdir calls=%d want 1", mkdirCalls)
 	}
 }
 

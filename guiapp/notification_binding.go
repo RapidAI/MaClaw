@@ -84,11 +84,14 @@ type PinnedNotification struct {
 	// DisplayRepeat is once or many. DisplayCycle is empty or day, week,
 	// month, year. The floating banner is the only surface that retires
 	// itself from these fields. An empty repeat is many.
-	DisplayRepeat string                            `json:"display_repeat,omitempty"`
-	DisplayCycle  string                            `json:"display_cycle,omitempty"`
-	CreatedAt     string                            `json:"created_at"`
-	SourceLang    string                            `json:"source_lang,omitempty"`
-	Locales       map[string]NotificationLocaleCopy `json:"locales,omitempty"`
+	DisplayRepeat string `json:"display_repeat,omitempty"`
+	DisplayCycle  string `json:"display_cycle,omitempty"`
+	// DisplayLimit is the press count that retires the banner. Once is 1.
+	// Zero is a legacy many that does not retire.
+	DisplayLimit int                               `json:"display_limit,omitempty"`
+	CreatedAt    string                            `json:"created_at"`
+	SourceLang   string                            `json:"source_lang,omitempty"`
+	Locales      map[string]NotificationLocaleCopy `json:"locales,omitempty"`
 }
 
 // NotificationLocaleCopy is one language of a notice. The link is not translated.
@@ -159,6 +162,7 @@ func pinnedNotificationEqual(left, right PinnedNotification) bool {
 		left.PinnedForever == right.PinnedForever &&
 		left.DisplayRepeat == right.DisplayRepeat &&
 		left.DisplayCycle == right.DisplayCycle &&
+		left.DisplayLimit == right.DisplayLimit &&
 		left.CreatedAt == right.CreatedAt &&
 		left.SourceLang == right.SourceLang &&
 		localeMapsEqual(left.Locales, right.Locales)

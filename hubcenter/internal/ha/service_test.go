@@ -507,6 +507,7 @@ func TestApplyNotificationOpKeepsScheduleWhenTheReplicaOmitsIt(t *testing.T) {
 		Pinned:        true,
 		DisplayRepeat: notification.DisplayOnce,
 		DisplayCycle:  notification.DisplayDay,
+		DisplayLimit:  4,
 		CreatedAt:     now,
 		UpdatedAt:     now,
 	}
@@ -522,6 +523,7 @@ func TestApplyNotificationOpKeepsScheduleWhenTheReplicaOmitsIt(t *testing.T) {
 	stale.Title = "banner renamed"
 	stale.DisplayRepeat = ""
 	stale.DisplayCycle = ""
+	stale.DisplayLimit = 0
 	stale.UpdatedAt = now.Add(time.Minute)
 	payload, hash, err = marshalPayload(&stale)
 	if err != nil {
@@ -531,13 +533,14 @@ func TestApplyNotificationOpKeepsScheduleWhenTheReplicaOmitsIt(t *testing.T) {
 		t.Fatalf("apply stale: %v", err)
 	}
 	got, _ := notifications.GetByID(ctx, original.ID)
-	if got == nil || got.Title != "banner renamed" || got.DisplayRepeat != notification.DisplayOnce || got.DisplayCycle != notification.DisplayDay {
+	if got == nil || got.Title != "banner renamed" || got.DisplayRepeat != notification.DisplayOnce || got.DisplayCycle != notification.DisplayDay || got.DisplayLimit != 4 {
 		t.Fatalf("stale replica = %#v", got)
 	}
 
 	explicit := stale
 	explicit.DisplayRepeat = notification.DisplayMany
 	explicit.DisplayCycle = ""
+	explicit.DisplayLimit = 5
 	payload, hash, err = marshalPayload(&explicit)
 	if err != nil {
 		t.Fatalf("marshal many: %v", err)
@@ -546,7 +549,7 @@ func TestApplyNotificationOpKeepsScheduleWhenTheReplicaOmitsIt(t *testing.T) {
 		t.Fatalf("apply many: %v", err)
 	}
 	got, _ = notifications.GetByID(ctx, original.ID)
-	if got == nil || got.DisplayRepeat != notification.DisplayMany || got.DisplayCycle != "" {
+	if got == nil || got.DisplayRepeat != notification.DisplayMany || got.DisplayCycle != "" || got.DisplayLimit != 5 {
 		t.Fatalf("explicit many = %#v", got)
 	}
 
@@ -554,6 +557,7 @@ func TestApplyNotificationOpKeepsScheduleWhenTheReplicaOmitsIt(t *testing.T) {
 	unpinned.Pinned = false
 	unpinned.DisplayRepeat = ""
 	unpinned.DisplayCycle = ""
+	unpinned.DisplayLimit = 0
 	payload, hash, err = marshalPayload(&unpinned)
 	if err != nil {
 		t.Fatalf("marshal unpin: %v", err)
@@ -562,7 +566,7 @@ func TestApplyNotificationOpKeepsScheduleWhenTheReplicaOmitsIt(t *testing.T) {
 		t.Fatalf("apply unpin: %v", err)
 	}
 	got, _ = notifications.GetByID(ctx, original.ID)
-	if got == nil || got.Pinned || got.DisplayRepeat != "" || got.DisplayCycle != "" {
+	if got == nil || got.Pinned || got.DisplayRepeat != "" || got.DisplayCycle != "" || got.DisplayLimit != 0 {
 		t.Fatalf("unpin = %#v", got)
 	}
 }

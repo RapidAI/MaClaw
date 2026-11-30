@@ -66,21 +66,50 @@ export function nextPeriodStart(cycle: BannerCycle, now: Date): Date | null {
   return new Date(year, month, day + (8 - weekDay));
 }
 
+/** One computer's presses of one banner. An empty periodKey is a legacy row. */
+export interface BannerAck {
+  count: number;
+  periodKey: string;
+  clickedAt: string;
+}
+
+/**
+ * How many presses retire the banner. Once is always 1. Many uses the
+ * admin's count. Zero is a legacy many that stays up.
+ */
+export function bannerClickLimit(message: {
+  display_repeat: BannerRepeat;
+  display_limit?: number;
+}): number {
+  if (message.display_repeat === "once") return 1;
+  const n = Math.floor(Number(message.display_limit) || 0);
+  if (!Number.isFinite(n) || n < 1) return 0;
+  return Math.min(n, 999);
+}
+
+function ackStillInPeriod(message: { display_cycle: BannerCycle }, ack: BannerAck, now: Date): boolean {
+  if (!message.display_cycle) return true;
+  const nowKey = periodKey(message.display_cycle, now);
+  if (ack.periodKey) return ack.periodKey === nowKey;
+  const clicked = new Date(ack.clickedAt);
+  if (Number.isNaN(clicked.getTime())) return false;
+  return periodKey(message.display_cycle, clicked) === nowKey;
+}
+
 export function bannerRetired(
-  message: { display_repeat: BannerRepeat; display_cycle: BannerCycle },
-  clickedAt: string | undefined,
+  message: { display_repeat: BannerRepeat; display_cycle: BannerCycle; display_limit?: number },
+  ack: BannerAck | undefined,
   now: Date,
 ): boolean {
-  if (!clickedAt || message.display_repeat !== "once") return false;
-  const clicked = new Date(clickedAt);
-  if (Number.isNaN(clicked.getTime())) return false;
-  if (!message.display_cycle) return true;
-  return periodKey(message.display_cycle, clicked) === periodKey(message.display_cycle, now);
+  const limit = bannerClickLimit(message);
+  if (!ack || limit <= 0 || ack.count < 1) return false;
+  if (!ackStillInPeriod(message, ack, now)) return false;
+  return ack.count >= limit;
 }
 
 export function nextBannerWakeAt(
-  messages: Array<{ id: string; display_repeat: BannerRepeat; display_cycle: BannerCycle }>,
-  acks: Record<string, string | undefined>,
+  messages: Array<{ id: string; display_repeat: BannerRepeat; display_cycle: BannerCycle; display_limit?: number }>,
+  acks: Record<string, BannerAck | undefined>,
   now: Date,
 ): Date | null {
   let soonest: Date | null = null;

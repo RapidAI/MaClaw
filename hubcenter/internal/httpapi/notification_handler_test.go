@@ -3,8 +3,10 @@ package httpapi
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/notification"
@@ -72,5 +74,61 @@ func TestHubCenterDeleteNotificationRejectsPublishedAndDeletesRevoked(t *testing
 	}
 	if deleted != nil {
 		t.Fatalf("expected notification to be deleted, got status=%s", deleted.Status)
+	}
+}
+
+// HubCenter decodes notification.CreateRequest directly. The schedule still
+// has to survive that decode, and a value the desktop cannot apply is a
+// validation error rather than a 500.
+func TestHubCenterCreateNotificationKeepsBannerSchedule(t *testing.T) {
+	handler, _, store := newHubCenterNotificationHandlerTestService(t)
+	ctx := context.Background()
+
+	post := func(body string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/notifications", strings.NewReader(body))
+		rec := httptest.NewRecorder()
+		handler.CreateNotification(rec, req)
+		return rec
+	}
+
+	rec := post(`{
+		"title": "weekly many",
+		"content": "c",
+		"category": "system_announcement",
+		"audience_type": "all",
+		"pinned": true,
+		"display_repeat": "MANY",
+		"display_cycle": "WEEK",
+		"display_limit": 4
+	}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create many/week: expected 200, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	var created struct {
+		Notification notification.Notification `json:"notification"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode create: %v body=%s", err, rec.Body.String())
+	}
+	stored, err := store.GetByID(ctx, created.Notification.ID)
+	if err != nil || stored == nil {
+		t.Fatalf("stored notification: %v %+v", err, stored)
+	}
+	if stored.DisplayRepeat != notification.DisplayMany || stored.DisplayCycle != notification.DisplayWeek || stored.DisplayLimit != 4 {
+		t.Fatalf("stored schedule = %q/%q/%d", stored.DisplayRepeat, stored.DisplayCycle, stored.DisplayLimit)
+	}
+
+	rec = post(`{
+		"title": "bad cycle",
+		"content": "c",
+		"category": "system_announcement",
+		"audience_type": "all",
+		"pinned": true,
+		"display_repeat": "once",
+		"display_cycle": "hourly"
+	}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid cycle: expected 400, got %d body=%s", rec.Code, rec.Body.String())
 	}
 }

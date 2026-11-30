@@ -1754,6 +1754,7 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 				r.HistoryDelta = next
 			}
 		}
+		r.Text = RefuseUngroundedMeasureAnswer(r.Text, r.HistoryDelta)
 		finishWorkingState(cb, &r, workingState)
 		finishSessionFacts(cb, &r, sessionFacts)
 		sanitizeSessionFactsVisible(&r)

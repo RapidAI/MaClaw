@@ -188,6 +188,7 @@ describe("usePinnedNotifications", () => {
     expect(m.pinned_forever).toBe(true);
     expect(m.display_repeat).toBe("many");
     expect(m.display_cycle).toBe("");
+    expect(m.display_limit).toBe(0);
     expect(result.current.visibleMessages).toHaveLength(1);
   });
 
@@ -219,7 +220,7 @@ describe("usePinnedNotifications", () => {
     expect(ids).toEqual(["legacy-pin", "once-day-old", "many-day"]);
   });
 
-  it("records a once press and does not retire a many banner", async () => {
+  it("records a once press and leaves a legacy many banner up", async () => {
     const { result } = renderHook(() => usePinnedNotifications());
     act(() => {
       emitPinned([
@@ -233,8 +234,48 @@ describe("usePinnedNotifications", () => {
       await result.current.acknowledge("ack-once");
     });
     expect((window as any).go.main.App.AckPinnedBanner).toHaveBeenCalledTimes(1);
-    expect((window as any).go.main.App.AckPinnedBanner).toHaveBeenCalledWith("ack-once");
+    expect((window as any).go.main.App.AckPinnedBanner).toHaveBeenCalledWith("ack-once", "");
     expect(result.current.visibleMessages.map((message) => message.id)).toEqual(["ack-many"]);
+  });
+
+  it("hides a many banner after the set number of presses", async () => {
+    const { result } = renderHook(() => usePinnedNotifications());
+    act(() => {
+      emitPinned([
+        { id: "counted", title: "两次", content: "", link_url: "https://example.com", button_text: "", pinned_forever: false, created_at: "", display_repeat: "many", display_cycle: "day", display_limit: 2 },
+      ]);
+    });
+    await waitFor(() => expect(result.current.visibleMessages.map((message) => message.id)).toEqual(["counted"]));
+    await act(async () => {
+      await result.current.acknowledge("counted");
+    });
+    expect(result.current.visibleMessages.map((message) => message.id)).toEqual(["counted"]);
+    await act(async () => {
+      await result.current.acknowledge("counted");
+    });
+    expect(result.current.visibleMessages.map((message) => message.id)).toEqual([]);
+    expect((window as any).go.main.App.AckPinnedBanner).toHaveBeenCalledTimes(2);
+  });
+
+  it("hides a daily once banner clicked after the calendar day changed", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 10, 30, 23, 0, 0));
+    try {
+      const { result } = renderHook(() => usePinnedNotifications());
+      act(() => {
+        emitPinned([
+          { id: "overnight", title: "每天一次", content: "", link_url: "https://example.com", button_text: "", pinned_forever: false, created_at: "", display_repeat: "once", display_cycle: "day" },
+        ]);
+      });
+      await waitFor(() => expect(result.current.visibleMessages.map((message) => message.id)).toEqual(["overnight"]));
+      vi.setSystemTime(new Date(2026, 11, 1, 0, 30, 0));
+      await act(async () => {
+        await result.current.acknowledge("overnight");
+      });
+      expect(result.current.visibleMessages.map((message) => message.id)).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("keeps a once banner hidden until the press record arrives, then shows it", async () => {

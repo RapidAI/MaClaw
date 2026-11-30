@@ -76,6 +76,17 @@ describe('CodePreviewPanel repo wiki anchors', () => {
         });
     }
 
+    it('opens the home and previous pages from the leading navigation', () => {
+        const onOpenRepoWikiPage = vi.fn();
+        renderWiki(wiki('.repowiki/modules.md', '[返回首页](index.md) | [上一页](architecture.md)\n\n# 模块介绍\n'), { onOpenRepoWikiPage });
+
+        fireEvent.click(screen.getByRole('link', { name: '返回首页' }));
+        expect(onOpenRepoWikiPage).toHaveBeenLastCalledWith('.repowiki/index.md', '');
+
+        fireEvent.click(screen.getByRole('link', { name: '上一页' }));
+        expect(onOpenRepoWikiPage).toHaveBeenLastCalledWith('.repowiki/architecture.md', '');
+    });
+
     it('scrolls a same-page heading inside the preview', () => {
         installScrollGeometry();
         const scrollIntoView = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => {});

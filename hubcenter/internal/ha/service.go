@@ -3081,6 +3081,7 @@ func (s *Service) applyNotificationOp(ctx context.Context, op *store.HASyncOp) e
 		if notification.KeepStoredPinnedSchedule(item.DisplayRepeat, item.Pinned || item.PinnedForever, existing != nil) {
 			item.DisplayRepeat = existing.DisplayRepeat
 			item.DisplayCycle = existing.DisplayCycle
+			item.DisplayLimit = existing.DisplayLimit
 		}
 		return s.notifications.Upsert(ctx, &item)
 	case OpDelete:

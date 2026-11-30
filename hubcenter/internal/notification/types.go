@@ -118,16 +118,19 @@ type Notification struct {
 	// status row. PinnedForever marks the ONE permanent pin that stays
 	// leftmost in that card; a pinned message is implied. All four fields
 	// cascade to Hubs verbatim through the JSON payload.
-	Pinned        bool                  `json:"pinned"`
-	PinnedForever bool                  `json:"pinned_forever"`
-	LinkURL       string                `json:"link_url"`
-	ButtonText    string                `json:"button_text"`
+	Pinned        bool   `json:"pinned"`
+	PinnedForever bool   `json:"pinned_forever"`
+	LinkURL       string `json:"link_url"`
+	ButtonText    string `json:"button_text"`
 	// DisplayRepeat is once or many. DisplayCycle is empty (forever) or
-	// day, week, month, year. Both cascade with the other pin fields.
-	// Once retires the desktop banner after the button click until the
-	// cycle ends. Many does not. A new pin defaults to once.
+	// day, week, month, year. DisplayLimit is how many button presses
+	// retire the banner. Once stores 1. Many stores the admin's count;
+	// 0 is a legacy many that does not retire. A cycle counts inside the
+	// current local period and starts over at the next one. All three
+	// cascade with the other pin fields. A new pin defaults to once.
 	DisplayRepeat string                `json:"display_repeat,omitempty"`
 	DisplayCycle  string                `json:"display_cycle,omitempty"`
+	DisplayLimit  int                   `json:"display_limit,omitempty"`
 	SourceLang    string                `json:"source_lang,omitempty"`
 	Locales       map[string]LocaleCopy `json:"locales,omitempty"`
 	CreatedBy     string                `json:"created_by"`
@@ -160,14 +163,16 @@ type CreateRequest struct {
 	IMPush       bool         `json:"im_push"`
 	// Pinned-card fields. An empty ButtonText on a pin becomes the source
 	// language's "View details" label.
-	Pinned        bool                  `json:"pinned"`
-	PinnedForever bool                  `json:"pinned_forever"`
-	LinkURL       string                `json:"link_url"`
-	ButtonText    string                `json:"button_text"`
-	// DisplayRepeat / DisplayCycle are the floating-banner schedule.
-	// Empty repeat on a pin becomes once. Empty cycle means forever.
+	Pinned        bool   `json:"pinned"`
+	PinnedForever bool   `json:"pinned_forever"`
+	LinkURL       string `json:"link_url"`
+	ButtonText    string `json:"button_text"`
+	// DisplayRepeat / DisplayCycle / DisplayLimit are the floating-banner
+	// schedule. Empty repeat on a pin becomes once. Empty cycle means
+	// forever. Once stores a limit of 1. Many requires 1..999.
 	DisplayRepeat string                `json:"display_repeat,omitempty"`
 	DisplayCycle  string                `json:"display_cycle,omitempty"`
+	DisplayLimit  int                   `json:"display_limit,omitempty"`
 	SourceLang    string                `json:"source_lang,omitempty"`
 	TargetLangs   []string              `json:"target_langs,omitempty"`
 	Locales       map[string]LocaleCopy `json:"locales,omitempty"`

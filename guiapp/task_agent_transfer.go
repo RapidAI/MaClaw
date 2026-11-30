@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -23,6 +24,29 @@ import (
 // does not see them.
 
 const cloudAgentTransferMaxDepth = 64
+
+// cloudAgentTransferMaxListPages bounds how many list pages one directory
+// may take. The cloud listing returns at most 500 names per call and tells
+// the caller where the next page starts. A directory that never advances
+// that cursor is incomplete, and the copy stops before any local write.
+const cloudAgentTransferMaxListPages = 64
+
+// CreateTaskForTransfer creates the local task that receives a cloud Agent.
+// The title is the source task's own name, so a short title such as "继续"
+// is kept. Automatic task creation drops those titles and returns an empty
+// record without an error; a conversion must not treat that as success, or a
+// move would delete the cloud Agent after no local task exists.
+func (a *App) CreateTaskForTransfer(name, workingDir, mode string) (ProjectSearchResult, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return ProjectSearchResult{}, fmt.Errorf("任务没有可用标题")
+	}
+	result := a.createTaskWithMode(name, workingDir, mode, true)
+	if strings.TrimSpace(result.ProjectPath) == "" {
+		return ProjectSearchResult{}, fmt.Errorf("本地任务未能创建")
+	}
+	return result, nil
+}
 
 // CopyTaskFilesToCloudAgent uploads the source task's working directory into
 // the cloud Agent workspace root. A chat-only task with no directory is a
@@ -65,6 +89,21 @@ func (a *App) copyLocalDirToCloudAgent(instanceID, sourceDir string) (TaskFileTr
 	return result, err
 }
 
+// cloudAgentUploadSkipsRel reports a relative path the cloud jail will not
+// store. git.json and llm.json name the instance's own secret files, at any
+// depth. The check is separate from skipCodingWorkbenchDownloadName because
+// that helper also decides what a cloud-workspace sync and the workbench
+// browser hide.
+func cloudAgentUploadSkipsRel(rel string) bool {
+	for _, seg := range strings.Split(filepath.ToSlash(rel), "/") {
+		switch strings.ToLower(strings.TrimSpace(seg)) {
+		case "git.json", "llm.json":
+			return true
+		}
+	}
+	return false
+}
+
 // auditCloudAgentUploadSource counts exactly the files uploadCloudAgentDir
 // would send. Counting .git here would reject a tree the upload then skips.
 func auditCloudAgentUploadSource(src string) (int, int64, error) {
@@ -92,7 +131,7 @@ func auditCloudAgentUploadSourceLimited(src string, maxFiles int, maxBytes int64
 			return relErr
 		}
 		target := filepath.ToSlash(rel)
-		if codingWorkbenchEntryProtected(target) {
+		if codingWorkbenchEntryProtected(target) || cloudAgentUploadSkipsRel(target) {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
@@ -171,7 +210,7 @@ func removeTransferredDirChildren(dir string) error {
 	for _, entry := range entries {
 		name := entry.Name()
 		path := filepath.Join(dir, name)
-		if skipCodingWorkbenchDownloadName(name) {
+		if skipCodingWorkbenchDownloadName(name) || cloudAgentUploadSkipsRel(name) {
 			continue
 		}
 		info, err := os.Lstat(path)
@@ -239,10 +278,11 @@ func (a *App) CopyCloudAgentFilesToLocal(instanceID, targetDir string) (TaskFile
 	if err != nil {
 		return result, err
 	}
-	for _, item := range items {
-		if _, destErr := cloudAgentDownloadDest(targetDir, item.rel); destErr != nil {
-			return result, destErr
-		}
+	// Names this computer cannot store as distinct files fail here, before
+	// any directory is created. A later move deletes the cloud Agent, so a
+	// clash that only shows up at WriteFile would drop one of the files.
+	if err := cloudAgentDownloadRejectNames(targetDir, items, cloudAgentDownloadFoldsCase(), runtime.GOOS == "windows"); err != nil {
+		return result, err
 	}
 	result.TargetDir = targetDir
 	for _, item := range items {
@@ -284,56 +324,73 @@ func planCloudAgentDownload(a *App, instanceID string, maxFiles int, maxBytes in
 		if depth > cloudAgentTransferMaxDepth {
 			return fmt.Errorf("云端目录层级过深，已取消转移")
 		}
-		raw, err := a.cloudAgentOp(instanceID, "cloud_list_dir", map[string]any{"path": rel})
-		if err != nil {
-			return err
-		}
-		var payload struct {
-			Entries []struct {
-				Name      string `json:"name"`
-				IsDir     bool   `json:"is_dir"`
-				IsRegular bool   `json:"is_regular"`
-				Size      int64  `json:"size"`
-			} `json:"entries"`
-			Truncated bool `json:"truncated"`
-		}
-		if err := json.Unmarshal([]byte(raw), &payload); err != nil {
-			return fmt.Errorf("云端目录结果无法读取")
-		}
-		if payload.Truncated {
-			return fmt.Errorf("云端目录列表不完整，已取消转移")
-		}
-		for _, entry := range payload.Entries {
-			if err := cloudAgentTransferNameSafe(entry.Name); err != nil {
+		offset := 0
+		for page := 0; page < cloudAgentTransferMaxListPages; page++ {
+			body := map[string]any{"path": rel}
+			if offset > 0 {
+				body["offset"] = offset
+			}
+			raw, err := a.cloudAgentOp(instanceID, "cloud_list_dir", body)
+			if err != nil {
 				return err
 			}
-			child := entry.Name
-			if rel != "" {
-				child = rel + "/" + entry.Name
+			var payload struct {
+				Entries []struct {
+					Name      string `json:"name"`
+					IsDir     bool   `json:"is_dir"`
+					IsRegular bool   `json:"is_regular"`
+					Size      int64  `json:"size"`
+				} `json:"entries"`
+				Truncated  bool `json:"truncated"`
+				NextOffset int  `json:"next_offset"`
 			}
-			if entry.IsDir {
-				items = append(items, cloudAgentDownloadItem{rel: child, isDir: true})
-				if err := walk(child, depth+1); err != nil {
+			if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+				return fmt.Errorf("云端目录结果无法读取")
+			}
+			// An older listing has no next page. Treating that as a full
+			// directory would drop every name past the first page, and a
+			// move would then delete the cloud copy of those files. The
+			// cursor also has to land on the next unseen name: a jump
+			// would drop the names in between.
+			if payload.Truncated && (len(payload.Entries) == 0 || payload.NextOffset != offset+len(payload.Entries)) {
+				return fmt.Errorf("云端目录列表不完整，已取消转移")
+			}
+			for _, entry := range payload.Entries {
+				if err := cloudAgentTransferNameSafe(entry.Name); err != nil {
 					return err
 				}
-				continue
+				child := entry.Name
+				if rel != "" {
+					child = rel + "/" + entry.Name
+				}
+				if entry.IsDir {
+					items = append(items, cloudAgentDownloadItem{rel: child, isDir: true})
+					if err := walk(child, depth+1); err != nil {
+						return err
+					}
+					continue
+				}
+				if !entry.IsRegular {
+					continue
+				}
+				if entry.Size > cloudAgentDownloadMaxFileBytes {
+					return fmt.Errorf("文件「%s」超过 %d MB，云端通道无法完整读取", child, cloudAgentDownloadMaxFileBytes/(1<<20))
+				}
+				files++
+				if entry.Size > 0 {
+					bytes += entry.Size
+				}
+				if files > maxFiles || bytes > maxBytes {
+					return fmt.Errorf("云端工作目录太大（超过 %d 个文件或 1GB），已取消转移: %w", maxFiles, errTaskTransferTooLarge)
+				}
+				items = append(items, cloudAgentDownloadItem{rel: child, size: entry.Size})
 			}
-			if !entry.IsRegular {
-				continue
+			if !payload.Truncated {
+				return nil
 			}
-			if entry.Size > cloudAgentDownloadMaxFileBytes {
-				return fmt.Errorf("文件「%s」超过 %d MB，云端通道无法完整读取", child, cloudAgentDownloadMaxFileBytes/(1<<20))
-			}
-			files++
-			if entry.Size > 0 {
-				bytes += entry.Size
-			}
-			if files > maxFiles || bytes > maxBytes {
-				return fmt.Errorf("云端工作目录太大（超过 %d 个文件或 1GB），已取消转移: %w", maxFiles, errTaskTransferTooLarge)
-			}
-			items = append(items, cloudAgentDownloadItem{rel: child, size: entry.Size})
+			offset = payload.NextOffset
 		}
-		return nil
+		return fmt.Errorf("云端目录列表不完整，已取消转移")
 	}
 	if err := walk("", 0); err != nil {
 		return nil, err
@@ -367,4 +424,72 @@ func cloudAgentDownloadDest(root, rel string) (string, error) {
 		return "", fmt.Errorf("云端路径无效")
 	}
 	return dest, nil
+}
+
+func cloudAgentDownloadFoldsCase() bool {
+	return runtime.GOOS == "windows" || runtime.GOOS == "darwin"
+}
+
+type cloudAgentDownloadSeen struct {
+	rel   string
+	isDir bool
+}
+
+// cloudAgentDownloadRejectNames reports names the destination cannot keep
+// distinct. foldCase covers filesystems that treat Readme and readme as one
+// file. windowsNames covers device names and trailing dots or spaces, which
+// the Win32 APIs strip or redirect. Two directories that only differ by case
+// may merge; files inside them are checked on their own paths.
+func cloudAgentDownloadRejectNames(root string, items []cloudAgentDownloadItem, foldCase, windowsNames bool) error {
+	seen := map[string]cloudAgentDownloadSeen{}
+	for _, item := range items {
+		if windowsNames {
+			if err := cloudAgentWindowsRelRejected(item.rel); err != nil {
+				return err
+			}
+		}
+		dest, err := cloudAgentDownloadDest(root, item.rel)
+		if err != nil {
+			return err
+		}
+		key := dest
+		if foldCase {
+			key = strings.ToLower(dest)
+		}
+		if prev, ok := seen[key]; ok {
+			if prev.rel == item.rel || (prev.isDir && item.isDir) {
+				continue
+			}
+			return fmt.Errorf("文件「%s」和「%s」在本机是同一个路径，已取消转移", prev.rel, item.rel)
+		}
+		seen[key] = cloudAgentDownloadSeen{rel: item.rel, isDir: item.isDir}
+	}
+	return nil
+}
+
+func cloudAgentWindowsRelRejected(rel string) error {
+	for _, seg := range strings.Split(rel, "/") {
+		if err := cloudAgentWindowsSegmentRejected(seg); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func cloudAgentWindowsSegmentRejected(seg string) error {
+	if strings.HasSuffix(seg, " ") || strings.HasSuffix(seg, ".") {
+		return fmt.Errorf("文件「%s」的名字在本机无法保存，已取消转移", seg)
+	}
+	base := seg
+	if i := strings.IndexByte(base, '.'); i >= 0 {
+		base = base[:i]
+	}
+	switch strings.ToUpper(base) {
+	case "CON", "PRN", "AUX", "NUL",
+		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
+		return fmt.Errorf("文件「%s」的名字在本机无法保存，已取消转移", seg)
+	default:
+		return nil
+	}
 }

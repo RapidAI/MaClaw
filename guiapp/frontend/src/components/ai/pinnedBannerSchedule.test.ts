@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   BANNER_WAKE_CAP_MS,
+  bannerClickLimit,
   bannerRetired,
   bannerWakeDelay,
   nextBannerWakeAt,
@@ -8,7 +9,13 @@ import {
   normalizeBannerCycle,
   normalizeBannerRepeat,
   periodKey,
+  type BannerAck,
+  type BannerCycle,
 } from "./pinnedBannerSchedule";
+
+function press(when: Date, cycle: BannerCycle, count = 1): BannerAck {
+  return { count, periodKey: periodKey(cycle, when), clickedAt: when.toISOString() };
+}
 
 describe("pinnedBannerSchedule", () => {
   it("treats a missing repeat as many and an unknown cycle as forever", () => {
@@ -41,34 +48,45 @@ describe("pinnedBannerSchedule", () => {
     expect(nextPeriodStart("", monday)).toBeNull();
   });
 
-  it("hides a once banner for the current period only, and never hides many", () => {
+  it("hides once after one press, and many after its count, until the next period", () => {
     const now = new Date(2024, 0, 1, 23, 50, 0);
-    const clicked = now.toISOString();
     const onceDay = { display_repeat: "once" as const, display_cycle: "day" as const };
     const onceForever = { display_repeat: "once" as const, display_cycle: "" as const };
-    const manyDay = { display_repeat: "many" as const, display_cycle: "day" as const };
-    expect(bannerRetired(onceDay, clicked, now)).toBe(true);
-    expect(bannerRetired(onceDay, clicked, new Date(2024, 0, 2, 0, 1, 0))).toBe(false);
-    expect(bannerRetired(onceForever, clicked, new Date(2030, 0, 1))).toBe(true);
-    expect(bannerRetired(manyDay, clicked, now)).toBe(false);
+    const manyDay = { display_repeat: "many" as const, display_cycle: "day" as const, display_limit: 3 };
+    const manyForever = { display_repeat: "many" as const, display_cycle: "" as const, display_limit: 3 };
+    const legacyMany = { display_repeat: "many" as const, display_cycle: "day" as const };
+    expect(bannerClickLimit(onceDay)).toBe(1);
+    expect(bannerClickLimit(legacyMany)).toBe(0);
+    expect(bannerRetired(onceDay, press(now, "day"), now)).toBe(true);
+    expect(bannerRetired(onceDay, press(now, "day"), new Date(2024, 0, 2, 0, 1, 0))).toBe(false);
+    expect(bannerRetired(onceForever, press(now, ""), new Date(2030, 0, 1))).toBe(true);
+    expect(bannerRetired(manyDay, press(now, "day", 2), now)).toBe(false);
+    expect(bannerRetired(manyDay, press(now, "day", 3), now)).toBe(true);
+    expect(bannerRetired(manyDay, press(now, "day", 3), new Date(2024, 0, 2, 0, 1, 0))).toBe(false);
+    expect(bannerRetired(manyForever, press(now, "", 3), new Date(2030, 0, 1))).toBe(true);
+    expect(bannerRetired(legacyMany, press(now, "day", 9), now)).toBe(false);
     expect(bannerRetired(onceDay, undefined, now)).toBe(false);
-    expect(bannerRetired(onceForever, "not-a-date", now)).toBe(false);
+    expect(bannerRetired(onceForever, { count: 1, periodKey: "", clickedAt: "not-a-date" }, now)).toBe(true);
+    expect(bannerRetired(onceDay, { count: 1, periodKey: "", clickedAt: "not-a-date" }, now)).toBe(false);
   });
 
   it("wakes a hidden daily banner at the next midnight and caps a weekly wait", () => {
     const now = new Date(2024, 0, 1, 23, 50, 0);
-    const clicked = now.toISOString();
     const messages = [
       { id: "daily", display_repeat: "once" as const, display_cycle: "day" as const },
       { id: "weekly", display_repeat: "once" as const, display_cycle: "week" as const },
       { id: "forever", display_repeat: "once" as const, display_cycle: "" as const },
     ];
-    const wake = nextBannerWakeAt(messages, { daily: clicked, weekly: clicked, forever: clicked }, now);
+    const wake = nextBannerWakeAt(messages, {
+      daily: press(now, "day"),
+      weekly: press(now, "week"),
+      forever: press(now, ""),
+    }, now);
     expect(wake?.toString()).toBe(new Date(2024, 0, 2).toString());
     expect(bannerWakeDelay(wake, now)).toBe(10 * 60 * 1000);
     const weekOnly = nextBannerWakeAt(
       [{ id: "weekly", display_repeat: "once", display_cycle: "week" }],
-      { weekly: clicked },
+      { weekly: press(now, "week") },
       now,
     );
     expect(bannerWakeDelay(weekOnly, now)).toBe(BANNER_WAKE_CAP_MS);

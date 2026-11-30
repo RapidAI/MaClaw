@@ -419,6 +419,8 @@ export function CreateSurvey(arg1:string):Promise<string>;
 
 export function CreateTask(arg1:string,arg2:string):Promise<main.ProjectSearchResult>;
 
+export function CreateTaskForTransfer(arg1:string,arg2:string,arg3:string):Promise<main.ProjectSearchResult>;
+
 export function CreateTaskWithMode(arg1:string,arg2:string,arg3:string):Promise<main.ProjectSearchResult>;
 
 export function CreateTaskWithCloudWorkspace(arg1:string,arg2:string,arg3:string,arg4:string):Promise<main.ProjectSearchResult>;

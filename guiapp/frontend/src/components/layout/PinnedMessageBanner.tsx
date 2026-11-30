@@ -6,6 +6,7 @@ import { pickNotificationText } from "../../i18n/notificationLocale";
 import { EVENT_OPEN_CREATE_TASK_LINK } from "../../constants/events";
 import { parseCreateTaskLink } from "../../utils/createTaskLink";
 import { isExternalBannerLink, openGuiNav, parseGuiNavLink } from "../../utils/guiNavLink";
+import { bannerClickLimit } from "../ai/pinnedBannerSchedule";
 import type { PinnedMessage } from "../ai/usePinnedNotifications";
 
 /** How long one pinned slide stays up before the next one to its right. */
@@ -219,19 +220,25 @@ export function PinnedMessageBanner({
         }
     }, [current]);
 
+    const activatingId = useRef("");
     const activate = useCallback(() => {
         const message = current;
-        if (!message) return;
+        if (!message || activatingId.current === message.id) return;
         const open = () => openLink();
-        if (message.display_repeat !== "once" || !onAcknowledge) {
+        if (bannerClickLimit(message) <= 0 || !onAcknowledge) {
             open();
             return;
         }
-        // The card hides only after the press is stored. A failed store
-        // still opens the link and leaves the card up.
+        // One press is stored once. A second click before that finishes
+        // would open the link again. The card hides only after the press
+        // is stored. A failed store still opens the link and leaves the card up.
+        activatingId.current = message.id;
         void Promise.resolve()
             .then(() => onAcknowledge(message.id))
-            .then(open, open);
+            .then(open, open)
+            .finally(() => {
+                if (activatingId.current === message.id) activatingId.current = "";
+            });
     }, [current, onAcknowledge, openLink]);
 
     if (!current || messages.length === 0) return null;
@@ -254,7 +261,7 @@ export function PinnedMessageBanner({
     const buttonLabel = text.button_text || localizeText(lang, 'View details', '查看详情', '查看詳情');
     const linkOpenable = !!parseCreateTaskLink(current.link_url) || !!parseGuiNavLink(current.link_url) || isExternalBannerLink(current.link_url);
     // A once-banner needs the button even with no link, so the press can retire it.
-    const showAction = linkOpenable || current.display_repeat === "once";
+    const showAction = linkOpenable || bannerClickLimit(current) > 0;
 
     return (
         <div

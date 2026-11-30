@@ -125,8 +125,8 @@ func TestCreateNotificationDefaultsPinnedButtonText(t *testing.T) {
 	if n.LinkURL != "https://example.com/launch" {
 		t.Errorf("link url = %q", n.LinkURL)
 	}
-	if n.DisplayRepeat != DisplayOnce || n.DisplayCycle != "" {
-		t.Errorf("default schedule = %q/%q, want once and forever", n.DisplayRepeat, n.DisplayCycle)
+	if n.DisplayRepeat != DisplayOnce || n.DisplayCycle != "" || n.DisplayLimit != 1 {
+		t.Errorf("default schedule = %q/%q/%d, want once and forever", n.DisplayRepeat, n.DisplayCycle, n.DisplayLimit)
 	}
 }
 
@@ -219,12 +219,16 @@ func TestValidatePinnedFields(t *testing.T) {
 	}
 	// A new pin defaults to once, forever. Many keeps the chosen period.
 	// A notice that is not pinned drops both fields.
-	req = CreateRequest{Pinned: true, DisplayRepeat: "MANY", DisplayCycle: "WEEK"}
+	req = CreateRequest{Pinned: true, DisplayRepeat: "MANY", DisplayCycle: "WEEK", DisplayLimit: 4}
 	if err := validatePinnedFields(&req); err != nil {
 		t.Fatalf("validate schedule: %v", err)
 	}
-	if req.DisplayRepeat != DisplayMany || req.DisplayCycle != DisplayWeek {
-		t.Errorf("schedule = %q/%q", req.DisplayRepeat, req.DisplayCycle)
+	if req.DisplayRepeat != DisplayMany || req.DisplayCycle != DisplayWeek || req.DisplayLimit != 4 {
+		t.Errorf("schedule = %q/%q/%d", req.DisplayRepeat, req.DisplayCycle, req.DisplayLimit)
+	}
+	req = CreateRequest{Pinned: true, DisplayRepeat: DisplayMany}
+	if err := validatePinnedFields(&req); err == nil {
+		t.Fatal("many without a click count must be rejected")
 	}
 	req = CreateRequest{Pinned: true, DisplayCycle: "hourly"}
 	if err := validatePinnedFields(&req); err == nil {
@@ -363,8 +367,8 @@ func TestCascadeRepeatKeepsStoredScheduleWhenTheSenderOmitsIt(t *testing.T) {
 	if err != nil || got == nil {
 		t.Fatalf("FindBySource: %v %+v", err, got)
 	}
-	if got.Title != "banner renamed" || got.DisplayRepeat != DisplayOnce || got.DisplayCycle != DisplayWeek {
-		t.Fatalf("omitted schedule = %q %q/%q, want renamed once/week", got.Title, got.DisplayRepeat, got.DisplayCycle)
+	if got.Title != "banner renamed" || got.DisplayRepeat != DisplayOnce || got.DisplayCycle != DisplayWeek || got.DisplayLimit != 1 {
+		t.Fatalf("omitted schedule = %q %q/%q/%d, want renamed once/week", got.Title, got.DisplayRepeat, got.DisplayCycle, got.DisplayLimit)
 	}
 
 	bad := *retry
@@ -383,6 +387,9 @@ func TestCascadeRepeatKeepsStoredScheduleWhenTheSenderOmitsIt(t *testing.T) {
 	explicit := *retry
 	explicit.DisplayRepeat = DisplayMany
 	explicit.DisplayCycle = ""
+	// The omitted retry above was rewritten in place to the stored once
+	// limit. This payload is an explicit many that still omits the count.
+	explicit.DisplayLimit = 0
 	if err := svc.CreateFromCascade(ctx, CascadeRequest{Notification: &explicit}); err != nil {
 		t.Fatalf("explicit many: %v", err)
 	}
@@ -390,8 +397,8 @@ func TestCascadeRepeatKeepsStoredScheduleWhenTheSenderOmitsIt(t *testing.T) {
 	if err != nil || got == nil {
 		t.Fatalf("FindBySource after many: %v %+v", err, got)
 	}
-	if got.DisplayRepeat != DisplayMany || got.DisplayCycle != "" {
-		t.Fatalf("explicit many = %q/%q", got.DisplayRepeat, got.DisplayCycle)
+	if got.DisplayRepeat != DisplayMany || got.DisplayCycle != "" || got.DisplayLimit != 0 {
+		t.Fatalf("explicit many = %q/%q/%d", got.DisplayRepeat, got.DisplayCycle, got.DisplayLimit)
 	}
 
 	forever := explicit
@@ -404,8 +411,8 @@ func TestCascadeRepeatKeepsStoredScheduleWhenTheSenderOmitsIt(t *testing.T) {
 	if err != nil || got == nil {
 		t.Fatalf("FindBySource after once: %v %+v", err, got)
 	}
-	if got.DisplayRepeat != DisplayOnce || got.DisplayCycle != "" {
-		t.Fatalf("explicit once = %q/%q, want once and forever", got.DisplayRepeat, got.DisplayCycle)
+	if got.DisplayRepeat != DisplayOnce || got.DisplayCycle != "" || got.DisplayLimit != 1 {
+		t.Fatalf("explicit once = %q/%q/%d, want once and forever", got.DisplayRepeat, got.DisplayCycle, got.DisplayLimit)
 	}
 
 	unpinned := forever
@@ -419,8 +426,8 @@ func TestCascadeRepeatKeepsStoredScheduleWhenTheSenderOmitsIt(t *testing.T) {
 	if err != nil || got == nil {
 		t.Fatalf("FindBySource after unpin: %v %+v", err, got)
 	}
-	if got.Pinned || got.DisplayRepeat != "" || got.DisplayCycle != "" {
-		t.Fatalf("unpinned schedule = pinned:%v %q/%q", got.Pinned, got.DisplayRepeat, got.DisplayCycle)
+	if got.Pinned || got.DisplayRepeat != "" || got.DisplayCycle != "" || got.DisplayLimit != 0 {
+		t.Fatalf("unpinned schedule = pinned:%v %q/%q/%d", got.Pinned, got.DisplayRepeat, got.DisplayCycle, got.DisplayLimit)
 	}
 }
 

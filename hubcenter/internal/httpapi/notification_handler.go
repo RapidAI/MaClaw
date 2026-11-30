@@ -177,6 +177,8 @@ func (h *NotificationHandlers) handleServiceError(w http.ResponseWriter, err err
 		writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error())
 	case errors.Is(err, notification.ErrButtonTextTooLong):
 		writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error())
+	case errors.Is(err, notification.ErrDisplayRepeat), errors.Is(err, notification.ErrDisplayCycle), errors.Is(err, notification.ErrDisplayLimit):
+		writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error())
 	default:
 		writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
 	}

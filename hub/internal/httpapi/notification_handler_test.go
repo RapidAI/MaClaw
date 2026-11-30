@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/RapidAI/CodeClaw/hub/internal/notification"
@@ -151,5 +152,100 @@ func TestHandlePinnedReturnsPermanentFirstThenLatestPins(t *testing.T) {
 	}
 	if resp.Items[2].Title != "pin-old" || resp.Items[2].LinkURL != "https://example.com/old" {
 		t.Fatalf("oldest pin last with its link, got %+v", resp.Items[2])
+	}
+}
+
+// The admin form posts display_repeat and display_cycle on the create body.
+// The HTTP DTO is not notification.CreateRequest, so a field missing here is
+// dropped before the service can store it and every pin becomes once/forever.
+func TestHandleCreateNotificationKeepsBannerSchedule(t *testing.T) {
+	handler, _, store := newNotificationHandlerTestService(t)
+	ctx := context.Background()
+
+	post := func(body string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/notifications", strings.NewReader(body))
+		rec := httptest.NewRecorder()
+		handler.HandleCreateNotification(rec, req)
+		return rec
+	}
+
+	rec := post(`{
+		"title": "weekly many",
+		"content": "c",
+		"category": "system_announcement",
+		"audience_type": "all",
+		"pinned": true,
+		"display_repeat": "MANY",
+		"display_cycle": "WEEK",
+		"display_limit": 4
+	}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create many/week: expected 201, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	var created struct {
+		Notification notification.Notification `json:"notification"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode create: %v body=%s", err, rec.Body.String())
+	}
+	if created.Notification.DisplayRepeat != notification.DisplayMany || created.Notification.DisplayCycle != notification.DisplayWeek || created.Notification.DisplayLimit != 4 {
+		t.Fatalf("response schedule = %q/%q/%d", created.Notification.DisplayRepeat, created.Notification.DisplayCycle, created.Notification.DisplayLimit)
+	}
+	stored, err := store.GetByID(ctx, created.Notification.ID)
+	if err != nil || stored == nil {
+		t.Fatalf("stored notification: %v %+v", err, stored)
+	}
+	if stored.DisplayRepeat != notification.DisplayMany || stored.DisplayCycle != notification.DisplayWeek || stored.DisplayLimit != 4 {
+		t.Fatalf("stored schedule = %q/%q/%d", stored.DisplayRepeat, stored.DisplayCycle, stored.DisplayLimit)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/notifications/pinned", nil)
+	req = req.WithContext(context.WithValue(req.Context(), machineIDContextKey{}, "machine-001"))
+	pinned := httptest.NewRecorder()
+	handler.HandlePinned(pinned, req)
+	if pinned.Code != http.StatusOK {
+		t.Fatalf("pinned: expected 200, got %d body=%s", pinned.Code, pinned.Body.String())
+	}
+	var listed struct {
+		Items []notification.ClientNotification `json:"items"`
+	}
+	if err := json.Unmarshal(pinned.Body.Bytes(), &listed); err != nil {
+		t.Fatalf("decode pinned: %v", err)
+	}
+	if len(listed.Items) != 1 || listed.Items[0].DisplayRepeat != notification.DisplayMany || listed.Items[0].DisplayCycle != notification.DisplayWeek || listed.Items[0].DisplayLimit != 4 {
+		t.Fatalf("client schedule = %+v", listed.Items)
+	}
+
+	rec = post(`{
+		"title": "default once",
+		"content": "c",
+		"category": "system_announcement",
+		"audience_type": "all",
+		"pinned": true
+	}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create default: expected 201, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	created = struct {
+		Notification notification.Notification `json:"notification"`
+	}{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode default: %v", err)
+	}
+	if created.Notification.DisplayRepeat != notification.DisplayOnce || created.Notification.DisplayCycle != "" || created.Notification.DisplayLimit != 1 {
+		t.Fatalf("default schedule = %q/%q/%d, want once and forever", created.Notification.DisplayRepeat, created.Notification.DisplayCycle, created.Notification.DisplayLimit)
+	}
+
+	rec = post(`{
+		"title": "bad repeat",
+		"content": "c",
+		"category": "system_announcement",
+		"audience_type": "all",
+		"pinned": true,
+		"display_repeat": "hourly"
+	}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid repeat: expected 400, got %d body=%s", rec.Code, rec.Body.String())
 	}
 }

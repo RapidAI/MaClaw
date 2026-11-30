@@ -143,6 +143,84 @@ describe('CloudGitConnectDialog', () => {
         expect(connectTaskGit.mock.calls[0][1]).toMatchObject({ repo: 'acme/task-app', ref: 'feature/task-repo' });
     });
 
+    it('prefills an existing GitLab task binding without requiring a connected account', async () => {
+        const connectTaskGit = vi.fn(async (_path?: string, _opts?: any) => ({
+            connected: true,
+            service: 'gitlab',
+            origin: 'https://gitlab.example.test',
+            repo: 'group/sub/task-app',
+            ref: 'feature/task-repo',
+        }));
+        setBindings({
+            CloudAgentGitHubAccount: vi.fn(async () => ({ connected: false })),
+            CloudAgentGitLabAccount: vi.fn(async () => ({ connected: false })),
+            CloudAgentGitRepositories: vi.fn(async () => []),
+            GetTaskGit: vi.fn(async () => ({
+                connected: true,
+                service: 'gitlab',
+                origin: 'https://gitlab.example.test',
+                repo: 'group/sub/task-app',
+                ref: 'feature/task-repo',
+            })),
+            ConnectTaskGit: connectTaskGit,
+        });
+
+        render(<CloudGitConnectDialog lang="zh" projectPath="D:/work/task" onClose={() => {}} />);
+
+        await waitFor(() => expect(screen.getByRole('button', { name: 'GitLab' }).getAttribute('aria-pressed')).toBe('true'));
+        expect((screen.getByLabelText('仓库') as HTMLInputElement).value).toBe('group/sub/task-app');
+        fireEvent.click(screen.getByText('连接'));
+        await waitFor(() => expect(connectTaskGit).toHaveBeenCalledTimes(1));
+        expect(connectTaskGit.mock.calls[0][1]).toMatchObject({
+            service: 'gitlab',
+            origin: 'https://gitlab.example.test',
+            repo: 'group/sub/task-app',
+            ref: 'feature/task-repo',
+        });
+    });
+
+    it('keeps an existing task binding when only another provider account is connected', async () => {
+        let resolveTask: (value: Record<string, unknown>) => void = () => undefined;
+        const taskPromise = new Promise<Record<string, unknown>>((resolve) => { resolveTask = resolve; });
+        setBindings({
+            CloudAgentGitHubAccount: vi.fn(async () => ({ connected: false })),
+            CloudAgentGitLabAccount: vi.fn(async () => ({ connected: true, login: 'tux', repo_scope: true })),
+            CloudAgentGitRepositories: vi.fn(async () => []),
+            GetTaskGit: vi.fn(() => taskPromise),
+            ConnectTaskGit: vi.fn(async () => ({ connected: true })),
+        });
+
+        render(<CloudGitConnectDialog lang="zh" projectPath="D:/work/task" onClose={() => {}} />);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        await act(async () => {
+            resolveTask({
+                connected: true,
+                service: 'github',
+                origin: 'https://github.com',
+                repo: 'acme/task-app',
+                ref: 'main',
+            });
+            await taskPromise;
+        });
+
+        await waitFor(() => expect(screen.getByRole('button', { name: 'GitHub' }).getAttribute('aria-pressed')).toBe('true'));
+        expect((screen.getByLabelText('仓库') as HTMLInputElement).value).toBe('acme/task-app');
+    });
+
+    it('opens an unbound task on GitLab when only GitLab is connected', async () => {
+        setBindings({
+            CloudAgentGitHubAccount: vi.fn(async () => ({ connected: false })),
+            CloudAgentGitLabAccount: vi.fn(async () => ({ connected: true, login: 'tux', repo_scope: true })),
+            CloudAgentGitRepositories: vi.fn(async () => []),
+            GetTaskGit: vi.fn(async () => ({ connected: false })),
+            ConnectTaskGit: vi.fn(async () => ({ connected: true })),
+        });
+
+        render(<CloudGitConnectDialog lang="zh" projectPath="D:/work/task" onClose={() => {}} />);
+
+        await waitFor(() => expect(screen.getByRole('button', { name: 'GitLab' }).getAttribute('aria-pressed')).toBe('true'));
+    });
+
     it('does not let a delayed task prefill undo a manual provider and repository edit', async () => {
         let resolveTask: (value: Record<string, unknown>) => void = () => undefined;
         const taskPromise = new Promise<Record<string, unknown>>((resolve) => { resolveTask = resolve; });

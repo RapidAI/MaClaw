@@ -838,6 +838,10 @@ export function CreateTask(arg1, arg2) {
   return window['go']['main']['App']['CreateTask'](arg1, arg2);
 }
 
+export function CreateTaskForTransfer(arg1, arg2, arg3) {
+  return window['go']['main']['App']['CreateTaskForTransfer'](arg1, arg2, arg3);
+}
+
 export function CreateTaskWithMode(arg1, arg2, arg3) {
   return window['go']['main']['App']['CreateTaskWithMode'](arg1, arg2, arg3);
 }

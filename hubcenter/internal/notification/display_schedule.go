@@ -10,7 +10,11 @@ import (
 var (
 	ErrDisplayRepeat = errors.New("display_repeat must be once or many")
 	ErrDisplayCycle  = errors.New("display_cycle must be empty, day, week, month, or year")
+	ErrDisplayLimit  = errors.New("display_limit must be between 1 and 999")
 )
+
+// DisplayLimitMax is the largest click count an admin can set for many.
+const DisplayLimitMax = 999
 
 // How a pinned banner treats its action button. Once (the admin default)
 // retires the banner on that computer until the cycle ends. Many leaves it
@@ -38,11 +42,13 @@ func KeepStoredPinnedSchedule(repeat string, pinned, hasStored bool) bool {
 }
 
 // normalizePinnedSchedule canonicalizes the floating-banner schedule.
-// A notice that is not pinned stores neither field. emptyRepeatIsOnce is
-// for the admin form, whose default is once.
-func normalizePinnedSchedule(repeat, cycle string, pinned, emptyRepeatIsOnce bool) (string, string, error) {
+// A notice that is not pinned stores none of the fields. emptyRepeatIsOnce is
+// for the admin form, whose default is once. Once always stores a limit of 1.
+// Many stores the admin's count. A payload that says many and omits the count
+// stays unlimited.
+func normalizePinnedSchedule(repeat, cycle string, limit int, pinned, emptyRepeatIsOnce bool) (string, string, int, error) {
 	if !pinned {
-		return "", "", nil
+		return "", "", 0, nil
 	}
 	repeat = strings.ToLower(strings.TrimSpace(repeat))
 	cycle = strings.ToLower(strings.TrimSpace(cycle))
@@ -54,12 +60,21 @@ func normalizePinnedSchedule(repeat, cycle string, pinned, emptyRepeatIsOnce boo
 		}
 	}
 	if repeat != DisplayOnce && repeat != DisplayMany {
-		return "", "", ErrDisplayRepeat
+		return "", "", 0, ErrDisplayRepeat
 	}
 	switch cycle {
 	case "", DisplayDay, DisplayWeek, DisplayMonth, DisplayYear:
 	default:
-		return "", "", ErrDisplayCycle
+		return "", "", 0, ErrDisplayCycle
 	}
-	return repeat, cycle, nil
+	if repeat == DisplayOnce {
+		return repeat, cycle, 1, nil
+	}
+	if limit == 0 && !emptyRepeatIsOnce {
+		return repeat, cycle, 0, nil
+	}
+	if limit < 1 || limit > DisplayLimitMax {
+		return "", "", 0, ErrDisplayLimit
+	}
+	return repeat, cycle, limit, nil
 }

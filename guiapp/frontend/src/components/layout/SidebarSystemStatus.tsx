@@ -1992,7 +1992,7 @@ export const SidebarSystemStatus = ({
                 )}
             </div>
             {/* 置顶消息浮窗：固定定位悬浮在状态行上方，锚定 statusRowRef。
-                关闭按钮只隐藏到本次退出。动作按钮的一次确认写在本机。 */}
+                关闭按钮只隐藏到本次退出。动作按钮的点击次数写在本机，次数满了本条不再显示。 */}
             {pinnedMessages.length > 0 ? (
                 <PinnedMessageBanner
                     messages={pinnedMessages}

@@ -37,6 +37,13 @@ type createNotificationRequest struct {
 	PinnedForever bool     `json:"pinned_forever"`
 	LinkURL       string   `json:"link_url"`
 	ButtonText    string   `json:"button_text"`
+	// DisplayRepeat / DisplayCycle are the floating-banner schedule. They
+	// must be decoded here: this DTO is separate from notification.CreateRequest,
+	// and encoding/json drops fields it does not know. An omitted repeat still
+	// means once, which the service applies.
+	DisplayRepeat string   `json:"display_repeat"`
+	DisplayCycle  string   `json:"display_cycle"`
+	DisplayLimit  int      `json:"display_limit"`
 	SourceLang    string   `json:"source_lang"`
 	TargetLangs   []string `json:"target_langs"`
 	PublishAt     *string  `json:"publish_at,omitempty"`
@@ -93,6 +100,9 @@ func (h *NotificationHandler) HandleCreateNotification(w http.ResponseWriter, r 
 		PinnedForever: req.PinnedForever,
 		LinkURL:       req.LinkURL,
 		ButtonText:    req.ButtonText,
+		DisplayRepeat: req.DisplayRepeat,
+		DisplayCycle:  req.DisplayCycle,
+		DisplayLimit:  req.DisplayLimit,
 		SourceLang:    req.SourceLang,
 		TargetLangs:   req.TargetLangs,
 		CreatedBy:     createdBy,
@@ -467,5 +477,8 @@ func isNotificationValidationError(err error) bool {
 		strings.Contains(msg, "invalid audience_type") ||
 		strings.Contains(msg, "invalid priority") ||
 		strings.Contains(msg, "link_url") ||
-		strings.Contains(msg, "button_text")
+		strings.Contains(msg, "button_text") ||
+		strings.Contains(msg, "display_repeat") ||
+		strings.Contains(msg, "display_cycle") ||
+		strings.Contains(msg, "display_limit")
 }

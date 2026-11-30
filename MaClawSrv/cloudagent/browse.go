@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"time"
@@ -102,7 +103,7 @@ func browseTarget(root, rel string) (string, error) {
 	return resolveInJail(root, rel)
 }
 
-func (rt *Runtime) browseListDir(inst *instance, rel string) (json.RawMessage, error) {
+func (rt *Runtime) browseListDir(inst *instance, rel string, offset int64) (json.RawMessage, error) {
 	if inst != nil {
 		inst.jailMu.Lock()
 		defer inst.jailMu.Unlock()
@@ -128,19 +129,43 @@ func (rt *Runtime) browseListDir(inst *instance, rel string) (json.RawMessage, e
 		ModifiedAt int64  `json:"modified_at"`
 		Mode       string `json:"mode"`
 	}
-	rows := make([]row, 0, len(entries))
-	truncated := false
+	// Hidden names are not rows, so they must not consume a page slot and
+	// must not mark the page truncated. The cursor is an index into this
+	// sorted name list. Stat only the page: a later page must not re-stat
+	// the names it will not return. A name on the page that cannot be
+	// stated fails the list. Dropping it would make a transfer believe the
+	// page was complete and then delete the unread file with the agent.
+	visible := make([]fs.DirEntry, 0, len(entries))
 	for _, entry := range entries {
-		if len(rows) >= browseListLimit {
-			truncated = true
-			break
-		}
 		if browseHidden(entry.Name()) {
 			continue
 		}
+		visible = append(visible, entry)
+	}
+	sort.SliceStable(visible, func(i, j int) bool {
+		if visible[i].IsDir() != visible[j].IsDir() {
+			return visible[i].IsDir()
+		}
+		return strings.ToLower(visible[i].Name()) < strings.ToLower(visible[j].Name())
+	})
+	start := 0
+	if offset > 0 {
+		if offset > int64(len(visible)) {
+			start = len(visible)
+		} else {
+			start = int(offset)
+		}
+	}
+	end := start + browseListLimit
+	truncated := end < len(visible)
+	if !truncated {
+		end = len(visible)
+	}
+	rows := make([]row, 0, end-start)
+	for _, entry := range visible[start:end] {
 		info, err := entry.Info()
 		if err != nil {
-			continue
+			return nil, errors.New("没有读到这个目录")
 		}
 		path := filepath.Join(target, entry.Name())
 		rows = append(rows, row{
@@ -153,16 +178,11 @@ func (rt *Runtime) browseListDir(inst *instance, rel string) (json.RawMessage, e
 			Mode:       browseMode(info),
 		})
 	}
-	sort.SliceStable(rows, func(i, j int) bool {
-		if rows[i].IsDir != rows[j].IsDir {
-			return rows[i].IsDir
-		}
-		return strings.ToLower(rows[i].Name) < strings.ToLower(rows[j].Name)
-	})
 	return json.Marshal(map[string]any{
-		"path":      browseRel(root, target),
-		"entries":   rows,
-		"truncated": truncated,
+		"path":        browseRel(root, target),
+		"entries":     rows,
+		"truncated":   truncated,
+		"next_offset": end,
 	})
 }
 
@@ -812,19 +832,80 @@ func (rt *Runtime) browseMkdir(inst *instance, rel string) (json.RawMessage, err
 	if err != nil {
 		return nil, err
 	}
-	existed := false
-	if info, statErr := os.Lstat(path); statErr == nil {
-		if !info.IsDir() {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return nil, errors.New("目录创建失败")
+	}
+	created := false
+	if err := os.Mkdir(path, 0o755); err != nil {
+		if !os.IsExist(err) {
+			return nil, errors.New("目录创建失败")
+		}
+		if info, statErr := os.Lstat(path); statErr != nil || !info.IsDir() {
 			return nil, errors.New("同名文件已存在")
 		}
-		existed = true
-	} else if !os.IsNotExist(statErr) {
+	} else {
+		created = true
+	}
+	info, err := os.Lstat(path)
+	if err != nil || !info.IsDir() {
 		return nil, errors.New("目录创建失败")
 	}
-	if err := os.MkdirAll(path, 0o755); err != nil {
-		return nil, errors.New("目录创建失败")
+	return json.Marshal(map[string]any{"ok": true, "created": created, "identity": repoWikiCloudDirectoryIdentity(info)})
+}
+
+func repoWikiCloudDirectoryIdentity(info os.FileInfo) string {
+	if info == nil || info.Sys() == nil {
+		return ""
 	}
-	// created is false when the directory was already there. Callers that
-	// roll back a failed create must not delete that existing directory.
-	return json.Marshal(map[string]any{"ok": true, "created": !existed})
+	value := reflect.ValueOf(info.Sys())
+	for value.Kind() == reflect.Pointer {
+		if value.IsNil() {
+			return ""
+		}
+		value = value.Elem()
+	}
+	if value.Kind() != reflect.Struct {
+		return ""
+	}
+	parts := make([]string, 0, 2)
+	for _, name := range []string{"Dev", "Ino", "FileIndexHigh", "FileIndexLow", "VolumeSerialNumber"} {
+		field := value.FieldByName(name)
+		if field.IsValid() && field.CanInterface() {
+			parts = append(parts, fmt.Sprintf("%s=%v", name, field.Interface()))
+		}
+	}
+	return strings.Join(parts, ",")
+}
+
+func (rt *Runtime) browseRepoWikiRemove(inst *instance, rel, expectedIdentity string) (json.RawMessage, error) {
+	var root string
+	var err error
+	end := inst.beginJailWork(func() {
+		root, err = rt.browseJail(inst)
+	})
+	defer end()
+	if err != nil {
+		return nil, err
+	}
+	if expectedIdentity == "" {
+		return nil, errors.New("缺少目录身份")
+	}
+	path, err := resolveInJail(root, rel)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return json.Marshal(map[string]any{"ok": true})
+		}
+		return nil, errors.New("目录读取失败")
+	}
+	if !info.IsDir() || repoWikiCloudDirectoryIdentity(info) != expectedIdentity {
+		return nil, errors.New("Repo Wiki 目录已变化，未执行回滚")
+	}
+	if err := os.RemoveAll(path); err != nil {
+		return nil, errors.New("目录删除失败")
+	}
+	return json.Marshal(map[string]any{"ok": true})
 }

@@ -24,6 +24,7 @@ function pin(overrides: Partial<PinnedMessage> = {}): PinnedMessage {
     pinned_forever: false,
     display_repeat: "many",
     display_cycle: "",
+    display_limit: 0,
     created_at: "2026-11-01T00:00:00Z",
     ...overrides,
   };
@@ -170,6 +171,33 @@ describe("PinnedMessageBanner", () => {
     });
     expect(order).toEqual(["ack", "open"]);
     expect(browserOpenURL).toHaveBeenCalledWith("https://example.com/launch");
+  });
+
+  it("stores one press when the once button is clicked again before the first press finishes", async () => {
+    vi.useRealTimers();
+    let release: (() => void) | null = null;
+    const onAcknowledge = vi.fn().mockImplementation(
+      () => new Promise<void>((resolve) => { release = resolve; }),
+    );
+    render(
+      <PinnedMessageBanner
+        messages={[pin({ display_repeat: "once" })]}
+        lang="zh-Hans"
+        anchorRef={anchor()}
+        onDismiss={() => {}}
+        onAcknowledge={onAcknowledge}
+      />,
+    );
+    fireEvent.click(screen.getByText("查看详情"));
+    fireEvent.click(screen.getByText("查看详情"));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(onAcknowledge).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      release?.();
+    });
+    expect(browserOpenURL).toHaveBeenCalledTimes(1);
   });
 
   it("pages through the slides with the dots, permanent first", () => {

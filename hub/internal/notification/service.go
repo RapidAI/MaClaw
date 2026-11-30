@@ -88,12 +88,13 @@ func validatePinnedFields(req *CreateRequest) error {
 		// A permanent pin is still a pin; keep the flag pair consistent.
 		req.Pinned = true
 	}
-	repeat, cycle, err := normalizePinnedSchedule(req.DisplayRepeat, req.DisplayCycle, req.Pinned || req.PinnedForever, true)
+	repeat, cycle, limit, err := normalizePinnedSchedule(req.DisplayRepeat, req.DisplayCycle, req.DisplayLimit, req.Pinned || req.PinnedForever, true)
 	if err != nil {
 		return err
 	}
 	req.DisplayRepeat = repeat
 	req.DisplayCycle = cycle
+	req.DisplayLimit = limit
 	return nil
 }
 
@@ -173,6 +174,7 @@ func (s *Service) CreateNotification(ctx context.Context, req CreateRequest) (*N
 		ButtonText:    req.ButtonText,
 		DisplayRepeat: req.DisplayRepeat,
 		DisplayCycle:  req.DisplayCycle,
+		DisplayLimit:  req.DisplayLimit,
 		SourceLang:    sourceLang,
 		Locales:       locales,
 		Source:        source,
@@ -395,6 +397,7 @@ func clientNotificationFrom(n *Notification, isRead bool) ClientNotification {
 		ButtonText:    n.ButtonText,
 		DisplayRepeat: clientDisplayRepeat(n.DisplayRepeat, n.Pinned),
 		DisplayCycle:  clientDisplayCycle(n.DisplayCycle, n.Pinned),
+		DisplayLimit:  clientDisplayLimit(n.DisplayRepeat, n.DisplayLimit, n.Pinned),
 		SourceLang:    n.SourceLang,
 		Locales:       n.Locales,
 		Source:        n.Source,
@@ -570,13 +573,15 @@ func (s *Service) CreateFromCascade(ctx context.Context, req CascadeRequest) err
 	if keepStoredPinnedSchedule(incoming.DisplayRepeat, incoming.Pinned, existing != nil) {
 		incoming.DisplayRepeat = existing.DisplayRepeat
 		incoming.DisplayCycle = existing.DisplayCycle
+		incoming.DisplayLimit = existing.DisplayLimit
 	} else {
-		repeat, cycle, err := normalizePinnedSchedule(incoming.DisplayRepeat, incoming.DisplayCycle, incoming.Pinned, false)
+		repeat, cycle, limit, err := normalizePinnedSchedule(incoming.DisplayRepeat, incoming.DisplayCycle, incoming.DisplayLimit, incoming.Pinned, false)
 		if err != nil {
 			return err
 		}
 		incoming.DisplayRepeat = repeat
 		incoming.DisplayCycle = cycle
+		incoming.DisplayLimit = limit
 	}
 
 	if existing != nil {
@@ -607,6 +612,7 @@ func (s *Service) CreateFromCascade(ctx context.Context, req CascadeRequest) err
 		ButtonText:    incoming.ButtonText,
 		DisplayRepeat: incoming.DisplayRepeat,
 		DisplayCycle:  incoming.DisplayCycle,
+		DisplayLimit:  incoming.DisplayLimit,
 		SourceLang:    NormalizeNotificationLang(incoming.SourceLang),
 		Locales:       cloneLocales(incoming.Locales),
 		Source:        "hubcenter",

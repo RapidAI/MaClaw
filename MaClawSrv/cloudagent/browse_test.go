@@ -7,11 +7,14 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"math/rand"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -108,6 +111,84 @@ func TestBrowseListDir(t *testing.T) {
 	}
 	if len(out.Entries) != 1 || out.Entries[0].Name != "b.go" || out.Entries[0].Path != "sub/b.go" {
 		t.Fatalf("subdir listing=%s", raw)
+	}
+}
+
+func TestBrowseListDirPagesPastTheCap(t *testing.T) {
+	rt := openRuntime(t)
+	spec := putSession(t, rt, "http://127.0.0.1:9")
+	inst, err := rt.instance(spec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(inst.dir, "workspace")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	total := browseListLimit + 1
+	for i := 0; i < total; i++ {
+		name := fmt.Sprintf("f%04d.txt", i)
+		if err := os.WriteFile(filepath.Join(root, name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, ".hidden"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	type page struct {
+		Entries []struct {
+			Name string `json:"name"`
+		} `json:"entries"`
+		Truncated  bool `json:"truncated"`
+		NextOffset int  `json:"next_offset"`
+	}
+	var first page
+	raw := control(t, rt, spec.ID, "cloud_list_dir", `{"path":""}`)
+	if err := json.Unmarshal(raw, &first); err != nil {
+		t.Fatal(err)
+	}
+	if len(first.Entries) != browseListLimit || !first.Truncated || first.NextOffset != browseListLimit {
+		t.Fatalf("first page len=%d truncated=%v next=%d", len(first.Entries), first.Truncated, first.NextOffset)
+	}
+	if first.Entries[0].Name != "f0000.txt" {
+		t.Fatalf("first name %s", first.Entries[0].Name)
+	}
+	lastOfFirst := fmt.Sprintf("f%04d.txt", browseListLimit-1)
+	if first.Entries[len(first.Entries)-1].Name != lastOfFirst {
+		t.Fatalf("end of first page %s want %s", first.Entries[len(first.Entries)-1].Name, lastOfFirst)
+	}
+	past := fmt.Sprintf("f%04d.txt", browseListLimit)
+	for _, entry := range first.Entries {
+		if entry.Name == ".hidden" || entry.Name == past {
+			t.Fatalf("first page leaked %s", entry.Name)
+		}
+	}
+
+	var second page
+	raw = control(t, rt, spec.ID, "cloud_list_dir", fmt.Sprintf(`{"path":"","offset":%d}`, browseListLimit))
+	if err := json.Unmarshal(raw, &second); err != nil {
+		t.Fatal(err)
+	}
+	if len(second.Entries) != 1 || second.Entries[0].Name != past || second.Truncated || second.NextOffset != total {
+		t.Fatalf("second page=%s", raw)
+	}
+
+	if err := os.Remove(filepath.Join(root, past)); err != nil {
+		t.Fatal(err)
+	}
+	var exact page
+	raw = control(t, rt, spec.ID, "cloud_list_dir", `{"path":""}`)
+	if err := json.Unmarshal(raw, &exact); err != nil {
+		t.Fatal(err)
+	}
+	if len(exact.Entries) != browseListLimit || exact.Truncated {
+		t.Fatalf("cap plus a hidden name was truncated: len=%d truncated=%v", len(exact.Entries), exact.Truncated)
+	}
+	for _, entry := range exact.Entries {
+		if entry.Name == ".hidden" {
+			t.Fatal("hidden name consumed a page slot")
+		}
 	}
 }
 
@@ -623,10 +704,14 @@ func TestBrowseMkdir(t *testing.T) {
 		t.Fatalf("mkdir err=%v", err)
 	}
 	var createdPayload struct {
-		Created bool `json:"created"`
+		Created  bool   `json:"created"`
+		Identity string `json:"identity"`
 	}
 	if err := json.Unmarshal(created, &createdPayload); err != nil || !createdPayload.Created {
 		t.Fatalf("new directory created=%s err=%v", created, err)
+	}
+	if runtime.GOOS != "windows" && createdPayload.Identity == "" {
+		t.Fatalf("new directory has no identity: %s", created)
 	}
 	// Existing dir is a no-op; a file at that path refuses.
 	existed := control(t, rt, spec.ID, "cloud_mkdir", `{"path":"sub"}`)
@@ -636,6 +721,59 @@ func TestBrowseMkdir(t *testing.T) {
 	}
 	controlErr(t, rt, spec.ID, "cloud_mkdir", `{"path":"a.txt"}`)
 	controlErr(t, rt, spec.ID, "cloud_mkdir", `{"path":""}`)
+	if runtime.GOOS != "windows" {
+		path := filepath.Join(root, "deep", "nested", "dir")
+		if err := os.Rename(path, path+".old"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		body, _ := json.Marshal(map[string]any{"path": "deep/nested/dir", "expected_identity": createdPayload.Identity})
+		controlErr(t, rt, spec.ID, "cloud_repo_wiki_remove", string(body))
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("replacement directory was removed: %v", err)
+		}
+	}
+}
+
+func TestBrowseMkdirConcurrentCreationHasOneOwner(t *testing.T) {
+	rt := openRuntime(t)
+	spec := putSession(t, rt, "http://127.0.0.1:9")
+	seedWorkspace(t, rt, spec.ID)
+	const callers = 8
+	results := make(chan bool, callers)
+	var wg sync.WaitGroup
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			raw, err := rt.Control(context.Background(), spec.ID, "user-a", "cloud_mkdir", []byte(`{"path":"shared/dir"}`))
+			if err != nil {
+				t.Errorf("mkdir: %v", err)
+				results <- false
+				return
+			}
+			var payload struct {
+				Created bool `json:"created"`
+			}
+			if err := json.Unmarshal(raw, &payload); err != nil {
+				t.Errorf("decode: %v", err)
+			}
+			results <- payload.Created
+		}()
+	}
+	wg.Wait()
+	close(results)
+	owners := 0
+	for created := range results {
+		if created {
+			owners++
+		}
+	}
+	if owners != 1 {
+		t.Fatalf("created owners=%d want 1", owners)
+	}
 }
 
 func TestBrowseCodingWithoutCheckoutUsesWorkspace(t *testing.T) {

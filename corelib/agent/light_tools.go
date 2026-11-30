@@ -19,8 +19,10 @@ var LightTurnToolAllowlist = map[string]bool{
 	"memory":                 true, // hosts should still prefer recall; write is discouraged by light prompt
 	"tts":                    true,
 	"read_tool_result":       true,
-	"knowledge_search":       true,
-	"knowledge_context_pack": true,
+	"knowledge_search":                 true,
+	"knowledge_context_pack":           true,
+	"data_ontology_check_answerable":   true,
+	"data_ontology_ask":                true,
 	// ask_user is a non-effecting control-plane pause. A light turn must be
 	// able to request missing information instead of either inventing a tool
 	// call outside its rendered surface or escalating solely to ask a question.

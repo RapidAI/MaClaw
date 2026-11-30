@@ -77,7 +77,14 @@ func (a *App) cloudAgentOpContext(ctx context.Context, instanceID, op string, bo
 
 // cloudAgentOpOnce is for non-idempotent ops where a retry can duplicate work.
 func (a *App) cloudAgentOpOnce(instanceID, op string, body map[string]any) (string, error) {
-	raw, err := a.cloudAgentOpGrant(instanceID, op, body, false)
+	return a.cloudAgentOpOnceContext(context.Background(), instanceID, op, body)
+}
+
+func (a *App) cloudAgentOpOnceContext(ctx context.Context, instanceID, op string, body map[string]any) (string, error) {
+	if cloudAgentOpOverride != nil {
+		return cloudAgentOpOverride(a, instanceID, op, body)
+	}
+	raw, err := a.cloudAgentOpGrantContext(ctx, instanceID, op, body, false)
 	if err != nil {
 		cloudAgentGrantCache.Lock()
 		delete(cloudAgentGrantCache.byID, instanceID)
@@ -736,7 +743,12 @@ func (a *App) uploadCloudAgentDir(instanceID, src, relBase string, result *Cloud
 			return err
 		}
 		target := filepath.ToSlash(filepath.Join(relBase, rel))
-		if codingWorkbenchEntryProtected(target) {
+		// git.json and llm.json are the instance's own secret files. The
+		// jail rejects them, so writing one stops the walk after earlier
+		// files are already stored. Skip the name here, and the source
+		// clear uses the same helper, or a move deletes a file that never
+		// arrived.
+		if codingWorkbenchEntryProtected(target) || cloudAgentUploadSkipsRel(target) {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}

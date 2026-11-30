@@ -194,6 +194,26 @@ func (s *SQLiteStore) OntologyGetTerm(ctx context.Context, opts OntologyReadOpti
 	return OntologyTermList{Terms: terms}, nil
 }
 
+// OntologyHasActiveDataset reports a visible spreadsheet whose status is active.
+// DatasetCount is not this check: it includes disabled tables. A nil or false
+// switch returns false and does not log.
+func (s *SQLiteStore) OntologyHasActiveDataset(ctx context.Context, opts OntologyReadOptions) bool {
+	if s == nil || s.db == nil || !s.DataOntologyEnabled() {
+		return false
+	}
+	ok, err := tableExists(ctx, s.db, "kb_tables")
+	if err != nil || !ok {
+		return false
+	}
+	where, args := ontologySourceWhere(opts)
+	var one int
+	err = s.db.QueryRowContext(ctx, `SELECT 1 FROM kb_tables t
+		JOIN knowledge_sources s ON s.id = t.source_id
+		WHERE `+strings.Join(where, " AND ")+` AND COALESCE(t.status, 'active') = 'active'
+		LIMIT 1`, args...).Scan(&one)
+	return err == nil && one == 1
+}
+
 func ontologySourceWhere(opts OntologyReadOptions) ([]string, []any) {
 	return ontologySourceWhereAlias(opts, "s")
 }

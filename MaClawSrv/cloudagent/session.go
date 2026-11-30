@@ -33,18 +33,19 @@ const cloudHistoryWindowMax = 400
 const cloudTurnEventsMax = 40
 
 type turnBody struct {
-	ClientMessageID string `json:"client_message_id"`
-	TaskID          string `json:"task_id"`
-	Text            string `json:"text"`
-	Content         string `json:"content"`
-	Title           string `json:"title"`
-	Name            string `json:"name"`
-	Path            string `json:"path"`
-	MaxBytes        int64  `json:"max_bytes"`
-	DataBase64      string `json:"data_base64"`
-	Offset          int64  `json:"offset"`
-	Chunked         bool   `json:"chunked"`
-	ArchiveID       string `json:"archive_id"`
+	ClientMessageID  string `json:"client_message_id"`
+	TaskID           string `json:"task_id"`
+	Text             string `json:"text"`
+	Content          string `json:"content"`
+	Title            string `json:"title"`
+	Name             string `json:"name"`
+	Path             string `json:"path"`
+	MaxBytes         int64  `json:"max_bytes"`
+	DataBase64       string `json:"data_base64"`
+	Offset           int64  `json:"offset"`
+	Chunked          bool   `json:"chunked"`
+	ArchiveID        string `json:"archive_id"`
+	ExpectedIdentity string `json:"expected_identity"`
 	// HistoryLimit windows cloud_get_task: the phone page size for the
 	// transcript tail. 0 keeps the historical full-history behavior.
 	HistoryLimit int `json:"history_limit"`
@@ -258,7 +259,7 @@ func (rt *Runtime) Control(ctx context.Context, id, owner, op string, body json.
 	case "cloud_fetch_file":
 		return rt.serveFile(inst, payload.Path)
 	case "cloud_list_dir":
-		return rt.browseListDir(inst, payload.Path)
+		return rt.browseListDir(inst, payload.Path, payload.Offset)
 	case "cloud_repo_wiki_snapshot":
 		return rt.browseRepoWikiSnapshot(inst)
 	case "cloud_read_file":
@@ -282,6 +283,8 @@ func (rt *Runtime) Control(ctx context.Context, id, owner, op string, body json.
 		return rt.browseRepoWikiWrite(inst, payload.Path, payload.DataBase64)
 	case "cloud_mkdir":
 		return rt.browseMkdir(inst, payload.Path)
+	case "cloud_repo_wiki_remove":
+		return rt.browseRepoWikiRemove(inst, payload.Path, payload.ExpectedIdentity)
 	default:
 		return nil, errors.New("不支持这个云端操作")
 	}

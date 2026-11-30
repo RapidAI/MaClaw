@@ -304,6 +304,45 @@ func TestConnectTaskGitDoesNotAdoptContentDuplicateDuringRollback(t *testing.T) 
 	}
 }
 
+func TestConnectTaskGitRollbackPreservesProjectSedimentTags(t *testing.T) {
+	app := newProjectSearchTestApp(t)
+	task := app.createTaskRecordWithWorkingDir("Rollback coding", "Build the app", []string{
+		taskManagementTag,
+		taskUserCreatedTag,
+		taskCodingDevTag,
+	}, "", true)
+	if _, err := app.ConnectTaskGit(task.ID, CloudGitConnect{Service: "github", Repo: "acme/before"}); err != nil {
+		t.Fatalf("ConnectTaskGit initial: %v", err)
+	}
+	pi := app.memoryStore.ProjectIndex()
+	pi.ReplacePrefixedTags(task.ID, nil, []string{"sediment:unrelated-output"})
+
+	originalFlush := taskGitFlush
+	flushCalls := 0
+	taskGitFlush = func(store *memory.Store) error {
+		flushCalls++
+		if flushCalls == 1 {
+			return errors.New("flush failed")
+		}
+		return originalFlush(store)
+	}
+	t.Cleanup(func() { taskGitFlush = originalFlush })
+	if _, err := app.ConnectTaskGit(task.ID, CloudGitConnect{Service: "github", Repo: "acme/after"}); err == nil {
+		t.Fatal("expected flush failure")
+	}
+	rec := pi.Get(task.ID)
+	if rec == nil || !containsString(rec.Tags, "sediment:unrelated-output") {
+		t.Fatalf("rollback lost project-only tag: %+v", rec)
+	}
+	got, err := app.GetTaskGit(task.ID)
+	if err != nil {
+		t.Fatalf("GetTaskGit after rollback: %v", err)
+	}
+	if got.Repo != "acme/before" {
+		t.Fatalf("rollback changed repository binding: %+v", got)
+	}
+}
+
 func TestConnectTaskGitDoesNotCopyProjectSedimentTagsToArtifact(t *testing.T) {
 	app := newProjectSearchTestApp(t)
 	task := app.createTaskRecordWithWorkingDir("Clean coding", "Build the app", []string{

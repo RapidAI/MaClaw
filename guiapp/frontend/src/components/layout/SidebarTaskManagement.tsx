@@ -528,6 +528,8 @@ export type SidebarTaskManagementProps = {
         mode?: 'coding_dev' | 'remote_coding_dev',
         remote?: { host: string; port: number; user: string; password: string; workDir: string; safety?: 'diagnosis' },
         workspaceId?: string,
+        /** Keep the given title. A conversion carries an existing name, including a short one. */
+        keepExplicitTitle?: boolean,
     ) => Promise<{ projectPath?: string } | void> | void;
     /** Expert-task creation path for the chat task type; falls back to createTask when absent. */
     onCreateExpertTask?: (expert: ExpertDefinition, options?: LatexExpertTaskOptions) => Promise<void> | void;
@@ -2903,6 +2905,8 @@ export const SidebarTaskManagement = ({
         localCreated?: boolean;
         /** Local files are already gone, so the original row still has to leave the list. */
         sourceCleared?: boolean;
+        /** The cloud Agent delete already returned, so a later "keep" cannot restore it. */
+        cloudDeleted?: boolean;
     }>({});
     const [transferBusy, setTransferBusy] = useState(false);
     const [transferError, setTransferError] = useState('');
@@ -5963,6 +5967,7 @@ export const SidebarTaskManagement = ({
     };
 
     const pickTransferLocalDir = async () => {
+        if (transferProgressRef.current.localDir) return;
         if (typeof SelectWorkingDir !== 'function') return;
         let picked = '';
         try {
@@ -6102,9 +6107,12 @@ export const SidebarTaskManagement = ({
             // must not create the task somewhere else.
             const localDir = progress.localDir || target.dir;
             if (!progress.localCreated) {
+                // An empty identity is not a created task. CreateTask drops
+                // short titles and returns no error, and a move must not
+                // delete the cloud Agent in that case.
+                let created: { projectPath?: string } | void;
                 try {
-                    await createTask(taskName, localDir, request.mode);
-                    progress.localCreated = true;
+                    created = await createTask(taskName, localDir, request.mode, undefined, undefined, true);
                 } catch (createError) {
                     throw new Error(textForLang(
                         lang,
@@ -6113,20 +6121,36 @@ export const SidebarTaskManagement = ({
                         `檔案已複製到所選目錄，但本機任務未能建立：${extractErrorMessage(createError) || '建立失敗'}`,
                     ));
                 }
-            }
-            if (!target.keepSource) {
-                try {
-                    await DeleteCloudAgent(cloudAgentId);
-                    if (openCloudId === cloudAgentId) closeCloudAssistant();
-                    requestCloudAgentListRefresh();
-                } catch (deleteError) {
+                const projectPath = String(created?.projectPath || '').trim();
+                if (!projectPath) {
                     throw new Error(textForLang(
                         lang,
-                        `The local task is ready, but the cloud task could not be deleted: ${extractErrorMessage(deleteError) || 'delete failed'}`,
-                        `本地任务已就绪，但云端任务未能删除：${extractErrorMessage(deleteError) || '删除失败'}`,
-                        `本機任務已就緒，但雲端任務未能刪除：${extractErrorMessage(deleteError) || '刪除失敗'}`,
+                        'The files were copied into the chosen folder, but the local task was not created.',
+                        '文件已复制到所选目录，但本地任务未能创建。',
+                        '檔案已複製到所選目錄，但本機任務未能建立。',
                     ));
                 }
+                progress.localCreated = true;
+            }
+            // A failed delete leaves the Agent in place, so checking "keep"
+            // on the retry is still a real choice. A delete that already
+            // returned is sealed: that Agent is gone.
+            if (!target.keepSource || progress.cloudDeleted) {
+                if (!progress.cloudDeleted) {
+                    try {
+                        await DeleteCloudAgent(cloudAgentId);
+                        progress.cloudDeleted = true;
+                    } catch (deleteError) {
+                        throw new Error(textForLang(
+                            lang,
+                            `The local task is ready, but the cloud task could not be deleted: ${extractErrorMessage(deleteError) || 'delete failed'}`,
+                            `本地任务已就绪，但云端任务未能删除：${extractErrorMessage(deleteError) || '删除失败'}`,
+                            `本機任務已就緒，但雲端任務未能刪除：${extractErrorMessage(deleteError) || '刪除失敗'}`,
+                        ));
+                    }
+                }
+                if (openCloudId === cloudAgentId) closeCloudAssistant();
+                requestCloudAgentListRefresh();
             }
             if (!mountedRef.current) return;
             const fileCount = progress.fileCount || 0;
@@ -7016,7 +7040,9 @@ export const SidebarTaskManagement = ({
             themeMode={themeMode}
             direction={transferRequest?.direction || 'to-cloud'}
             taskName={transferRequest?.name || ''}
-            localDir={transferLocalDir}
+            localDir={transferProgressRef.current.localDir || transferLocalDir}
+            keepLocked={!!transferProgressRef.current.sourceCleared || !!transferProgressRef.current.cloudDeleted}
+            dirLocked={!!transferProgressRef.current.localDir}
             busy={transferBusy}
             error={transferError}
             onPickLocalDir={transferRequest?.direction === 'to-local' ? pickTransferLocalDir : undefined}
