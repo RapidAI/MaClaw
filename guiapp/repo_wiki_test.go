@@ -122,6 +122,21 @@ func TestRepoWikiPageNavigationNormalizesExistingPrefixes(t *testing.T) {
 			}
 		})
 	}
+	navigationOnly := "\uFEFF" + strings.ReplaceAll(navigation, "\n", "\r\n")
+	if got := repoWikiWithPageNavigation(pagePath, navigationOnly); got != navigation {
+		t.Fatalf("navigation-only page was duplicated: %q", got)
+	}
+}
+
+func TestRepoWikiStackReportsMixedFrontendFrameworks(t *testing.T) {
+	snapshot := repoWikiSnapshot{Files: []repoWikiSnapshotFile{
+		{Path: "web/src/App.vue"},
+		{Path: "admin/src/App.tsx"},
+	}}
+	stack := strings.Join(repoWikiStack(snapshot), "\n")
+	if !strings.Contains(stack, "React 前端") || !strings.Contains(stack, "Vue 前端") {
+		t.Fatalf("mixed frontend stack incomplete: %q", stack)
+	}
 }
 
 func TestRepoWikiGeneratedNavigationKeepsPageSizeCap(t *testing.T) {

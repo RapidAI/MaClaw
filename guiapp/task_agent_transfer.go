@@ -49,9 +49,10 @@ func (a *App) CreateTaskForTransfer(name, workingDir, mode string) (ProjectSearc
 }
 
 // CopyTaskFilesToCloudAgent uploads the source task's working directory into
-// the cloud Agent workspace root. A chat-only task with no directory is a
-// successful copy of zero files. An oversized tree is rejected before any
-// byte is written.
+// the cloud Agent workspace root. An existing directory with no regular files
+// is a successful copy of zero files. A directory that cannot be opened is an
+// error, so a move does not hide the local task after creating an empty agent.
+// An oversized tree is rejected before any byte is written.
 func (a *App) CopyTaskFilesToCloudAgent(sourceProjectPath, instanceID string) (TaskFileTransferResult, error) {
 	result := TaskFileTransferResult{}
 	sourceProjectPath = strings.TrimSpace(sourceProjectPath)
@@ -59,9 +60,9 @@ func (a *App) CopyTaskFilesToCloudAgent(sourceProjectPath, instanceID string) (T
 	if sourceProjectPath == "" || instanceID == "" {
 		return result, fmt.Errorf("source task and cloud agent are required")
 	}
-	sourceDir := a.taskTransferSourceDir(sourceProjectPath)
-	if sourceDir == "" {
-		return result, nil
+	sourceDir, err := a.taskTransferSourceDirChecked(sourceProjectPath)
+	if err != nil {
+		return result, err
 	}
 	if a.isAppCloudWorkspaceCachePath(sourceDir) {
 		return result, fmt.Errorf("source task already lives in a cloud workspace")
@@ -162,9 +163,9 @@ func (a *App) ClearTransferredTaskFiles(projectPath string) error {
 	if projectPath == "" {
 		return fmt.Errorf("source task is required")
 	}
-	sourceDir := a.taskTransferSourceDir(projectPath)
-	if sourceDir == "" {
-		return nil
+	sourceDir, err := a.taskTransferSourceDirChecked(projectPath)
+	if err != nil {
+		return err
 	}
 	if a.isAppCloudWorkspaceCachePath(sourceDir) {
 		return fmt.Errorf("source task already lives in a cloud workspace")

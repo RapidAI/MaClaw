@@ -61,6 +61,43 @@ func TestDoneMessageEndsTakeoverOncePerRun(t *testing.T) {
 	}
 }
 
+func TestPaymentConfirmationEndsTakeoverWithoutOpeningVerification(t *testing.T) {
+	prev := desktopRemoteCtl
+	oldLedger := desktopLedgerDir
+	ledgerDir := t.TempDir()
+	desktopLedgerDir = func() string { return ledgerDir }
+	defer func() { desktopRemoteCtl, desktopLedgerDir = prev, oldLedger }()
+	var ops []string
+	desktopRemoteCtl = func(_ context.Context, _, _, _ string, req map[string]any) (map[string]any, error) {
+		ops = append(ops, req["op"].(string))
+		return map[string]any{"ok": true}, nil
+	}
+	user := desktop.BotDesktopUser("u_pay", "bot_pay")
+	origin := agentruntime.Scope{TenantID: "t", UserID: user, InstanceID: "bot_pay", RunID: "run_hb_confirm_origin"}
+	continuation := origin
+	continuation.RunID = "run_hb_confirm"
+	t.Cleanup(func() {
+		desktopLedgerRunKeys.Delete(origin.RunID)
+		desktopLedgerRunKeys.Delete(continuation.RunID)
+		browser.ClearRunCheckoutCommit(continuation.RunID)
+	})
+	desktopBeginPaymentEpisode(origin)
+	turn := agentruntime.TurnRequest{Input: agentservice.ExecuteRequest{Message: agentservice.Message{Content: "确认支付 ¥66"}}}
+	if !desktopHandBackOnDoneTurn(context.Background(), turn, continuation) {
+		t.Fatal("typed payment confirmation did not hand the display back")
+	}
+	if len(ops) != 1 || ops[0] != desktop.CtlTakeoverEnd {
+		t.Fatalf("ops=%v", ops)
+	}
+	episode, ok := desktopPaymentEpisodeFor(continuation)
+	if !ok || episode.State != desktopPaymentAwaitingUser || episode.ContinuationRun != "" {
+		t.Fatalf("payment approval was treated as verification before a commit: %#v", episode)
+	}
+	if browser.RunHasCheckoutCommit(continuation.RunID) {
+		t.Fatal("payment approval marked a commit before the checkout click")
+	}
+}
+
 func TestDoneMessageMovesPaymentEpisodeToVerification(t *testing.T) {
 	prev := desktopRemoteCtl
 	oldLedger := desktopLedgerDir

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
+	"github.com/RapidAI/CodeClaw/corelib/browser"
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
 )
 
@@ -31,7 +32,11 @@ func desktopHandBackOnDoneTurn(ctx context.Context, request agentruntime.TurnReq
 		return false
 	}
 	content, _ := desktopTurnMessage(request)
-	if !desktop.IsReturnControlMessage(content) {
+	returnControl := desktop.IsReturnControlMessage(content)
+	// A typed amount confirmation is also the person's hand-back for a
+	// payment episode: they may have opened the interactive desktop to check
+	// the cashier, then answered the chat instead of pressing 完成，继续.
+	if !returnControl && !(desktopPaymentNeedsUser(scope) && browser.CheckoutConfirmationMessage(content)) {
 		return false
 	}
 	key := scope.TenantID + "\x00" + scope.UserID + "\x00" + strings.TrimSpace(scope.RunID)
@@ -57,6 +62,8 @@ func desktopHandBackOnDoneTurn(ctx context.Context, request agentruntime.TurnReq
 		desktopHandBackTurnMu.Unlock()
 		return false
 	}
-	desktopMarkPaymentHandBack(scope)
+	if returnControl {
+		desktopMarkPaymentHandBack(scope)
+	}
 	return true
 }

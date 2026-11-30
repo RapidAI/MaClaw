@@ -356,17 +356,39 @@ func (a *App) CopyCloudWorkspaceTaskFilesToLocal(sourceProjectPath, targetDir st
 // taskTransferSourceDir resolves the directory that holds a local task's files.
 // Managed tasks keep their files beside the task metadata (tasks/<slug>/workspace)
 // unless the user pinned an explicit working directory, which is then the real
-// content location.
+// content location. A missing directory is "" so the older cloud-workspace
+// copy can still carry a chat that has no folder. Cloud Agent conversion uses
+// taskTransferSourceDirChecked and must not treat that silence as an empty copy.
 func (a *App) taskTransferSourceDir(projectPath string) string {
-	dir := normalizeProjectSessionPath(a.recentTaskExecutionProjectPath(projectPath))
-	if dir == "" {
-		return ""
-	}
-	info, err := os.Stat(dir)
-	if err != nil || !info.IsDir() {
+	dir, err := a.taskTransferSourceDirChecked(projectPath)
+	if err != nil {
 		return ""
 	}
 	return dir
+}
+
+// taskTransferSourceDirChecked resolves the same directory and refuses a path
+// that is missing or not a directory. An existing directory with no regular
+// files is still a directory: the caller copies zero files. Collapsing a
+// missing path into that success hides the local task on a move and leaves
+// an empty cloud Agent, while the files may still sit in a directory the
+// resolver did not open.
+func (a *App) taskTransferSourceDirChecked(projectPath string) (string, error) {
+	dir := normalizeProjectSessionPath(a.recentTaskExecutionProjectPath(projectPath))
+	if dir == "" {
+		return "", fmt.Errorf("工作目录不存在，已取消转移")
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", fmt.Errorf("工作目录不存在，已取消转移")
+		}
+		return "", fmt.Errorf("工作目录不可用: %w", err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("工作目录不可用")
+	}
+	return dir, nil
 }
 
 // pushTaskTransferToCloudWorkspace commits freshly copied files to the Hub.

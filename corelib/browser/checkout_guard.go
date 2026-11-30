@@ -240,11 +240,7 @@ func canonicalAmount(intPart, frac string) string {
 	return intPart + "." + frac
 }
 
-// RecordCheckoutConfirmation stores a purchase confirmation when userText is
-// the user's own explicit approval with an amount ("确认支付 ¥128.50",
-// "confirm payment 59.99"). Only host code that holds the user's message may
-// call it. Returns the canonical amount when one was recorded.
-func RecordCheckoutConfirmation(owner, userText string) (string, bool) {
+func checkoutConfirmationAmount(userText string) (string, bool) {
 	loc := checkoutApproveRe.FindStringIndex(userText)
 	if loc == nil {
 		return "", false
@@ -258,6 +254,25 @@ func RecordCheckoutConfirmation(owner, userText string) (string, bool) {
 	}
 	amount := canonicalAmount(m[1], m[2])
 	if amount == "0.00" {
+		return "", false
+	}
+	return amount, true
+}
+
+// CheckoutConfirmationMessage reports whether userText is an explicit
+// approval with an amount. It does not store or spend a confirmation.
+func CheckoutConfirmationMessage(userText string) bool {
+	_, ok := checkoutConfirmationAmount(userText)
+	return ok
+}
+
+// RecordCheckoutConfirmation stores a purchase confirmation when userText is
+// the user's own explicit approval with an amount ("确认支付 ¥128.50",
+// "confirm payment 59.99"). Only host code that holds the user's message may
+// call it. Returns the canonical amount when one was recorded.
+func RecordCheckoutConfirmation(owner, userText string) (string, bool) {
+	amount, ok := checkoutConfirmationAmount(userText)
+	if !ok {
 		return "", false
 	}
 	checkoutMu.Lock()

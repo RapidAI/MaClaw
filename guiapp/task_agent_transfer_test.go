@@ -140,6 +140,60 @@ func TestCloudAgentTaskTransferEmptyDirCopiesNothing(t *testing.T) {
 	}
 }
 
+// A directory that exists and holds no regular files is a zero-file success.
+// A directory the resolver cannot open is not: a move would hide the local
+// task and leave an empty cloud Agent.
+func TestCloudAgentTaskTransferMissingSourceIsNotAnEmptyCopy(t *testing.T) {
+	app := newProjectSearchTestApp(t)
+	created, err := app.CreateTaskForTransfer("空目录", "", "")
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	workspace := filepath.Join(created.ProjectPath, "workspace")
+	readme := filepath.Join(workspace, "README.md")
+	if err := os.Remove(readme); err != nil {
+		t.Fatalf("remove readme: %v", err)
+	}
+
+	called := false
+	cloudAgentOpOverride = func(_ *App, _, _ string, _ map[string]any) (string, error) {
+		called = true
+		return `{}`, nil
+	}
+	t.Cleanup(func() { cloudAgentOpOverride = nil })
+
+	result, err := app.CopyTaskFilesToCloudAgent(created.ProjectPath, "inst")
+	if err != nil {
+		t.Fatalf("empty workspace: %v", err)
+	}
+	if result.Files != 0 || called {
+		t.Fatalf("empty workspace files=%d called=%v", result.Files, called)
+	}
+	if normalizeProjectSessionPath(result.SourceDir) != normalizeProjectSessionPath(workspace) {
+		t.Fatalf("source = %q, want %q", result.SourceDir, workspace)
+	}
+	if err := app.ClearTransferredTaskFiles(created.ProjectPath); err != nil {
+		t.Fatalf("clear empty workspace: %v", err)
+	}
+	if _, err := os.Stat(workspace); err != nil {
+		t.Fatalf("empty workspace was removed: %v", err)
+	}
+
+	if err := os.RemoveAll(workspace); err != nil {
+		t.Fatalf("remove workspace: %v", err)
+	}
+	called = false
+	if _, err := app.CopyTaskFilesToCloudAgent(created.ProjectPath, "inst"); err == nil || !strings.Contains(err.Error(), "工作目录不存在") {
+		t.Fatalf("missing workspace err = %v", err)
+	}
+	if called {
+		t.Fatal("missing workspace started an upload")
+	}
+	if err := app.ClearTransferredTaskFiles(created.ProjectPath); err == nil || !strings.Contains(err.Error(), "工作目录不存在") {
+		t.Fatalf("clear missing workspace err = %v", err)
+	}
+}
+
 func TestCloudAgentTaskTransferAuditRejectsOversizedTree(t *testing.T) {
 	src := t.TempDir()
 	writeTransferTestFile(t, filepath.Join(src, "a.txt"), "aa")
