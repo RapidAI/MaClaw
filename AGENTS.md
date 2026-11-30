@@ -846,6 +846,59 @@
   owner principal, so per-owner and access-service shared scopes are already
   owner-wide across all bots (verified by TestKnowledgeManagerAgentStore*).
 
+## Desktop bot capability picker: MCP/skill selection (guiapp)
+
+- The Bot settings 「MCP 与技能」 dialog (BotCapabilitySettingsDialog) selects
+  from what THIS MaClaw has installed. The MCP list is the union of the
+  account rows (`GetDesktopBotCapabilityPage`) and this computer's registry
+  (`ListLocalMCPServers` stdio + `ListMCPServers` http): checkbox checked =
+  installed for bots, unchecking = `remove_mcp`, checking a local-only row =
+  `InstallDesktopBotMCPServers([id])` (per-item; the old bulk 从本机复制
+  button is gone, 添加 JSON stays). Installed rows keep the 停用 toggle.
+  stdio rows show the command line (command+args) so same-kind servers are
+  distinguishable; http rows show the endpoint URL.
+- Identity matching is by id OR name on BOTH sides, because registry ids are
+  NOT validated (`Register` accepts any non-empty string) while the account
+  copy normalizes invalid ids via `botcapability.idFor` (hash of the name).
+  `InstallDesktopBotMCPServers` matches the RAW registry entries
+  (`mcpServersFromThisComputerRaw`) so the registry id still finds its
+  server; the frontend `buildMCPCatalog` drops a registry entry whose id or
+  name equals an account row (the account row is the single row; removal
+  goes through the account id). The registry has no per-server disabled
+  concept for http (only local stdio carries `Disabled`).
+- Skill sources are TWO homes merged in `listLocalSkillChoices`: the
+  `skills/storage` walk (coding-agent installer layout) plus the
+  skillExecutor registry (`List()` — config entries + external dirs, i.e. what
+  the skills-management page shows). Dedup by lower(name), storage first. A
+  registry skill is offered only when `executorSkillInstallable` (active or
+  legacy no-status; disabled/needs_setup/needs_review/staged are hidden —
+  `readExecutorSkill` refuses them with the same rule on enable). Upload text
+  resolution in `executorSkillText`: doc file in SkillDir → knowledge-type
+  `Content` → `summarizeSkillSteps` (description + triggers + ≤40 step lines)
+  for steps-only skills; description-only as last resort. Synthesized text
+  (summary, description fallback) is capped at `maxSynthesizedSkillRunes`
+  (8000, `…` marker) so enabling never trips cleanSkill's 24000-rune limit;
+  real documents pass through unclipped and an oversized one fails the
+  enable with a clear error.
+- `run(work, reset?)` in the dialog clears only the form the action came from
+  ('json' | 'skill') — a checkbox toggle must not wipe a form the operator is
+  still typing in.
+- 安装 buttons (`openBotCapabilityManager('mcp'|'skills')` in
+  utils/botCapabilityNavigation.ts) mark a module-scoped return flag and
+  dispatch `openGuiNav(target)` — the EXISTING `maclaw:open-gui-nav` /
+  `switchTool` path ('mcp' and 'skills' are nav tabs, not gated by
+  showToolsEntryEnabled). Do NOT add a new nav event for this. The workspace
+  unmounts when the tab leaves 'bots', so the flag must stay module-scoped;
+  DesktopBotWorkspace's mount effect `consumeBotCapabilityReturn()` reopens
+  the capability dialog when the operator comes back (可返回).
+- Test trap (TempDir flake source): `App.SaveConfig` spawns the floating-pet
+  goroutine when floating appearance "changed" and `PetEnabled` defaults true;
+  its async position save races `t.TempDir()` RemoveAll ("The directory is
+  not empty"). Bare-App tests that SaveConfig must set `cfg.PetEnabled =
+  false`, and SkillExecutor-listing tests should cleanup
+  `app.skillExecutor.waitForStatusOverlayPersistence` (drains the load-time
+  status-overlay writer).
+
 ## Coding agent knowledge read scope
 
 - `CodingSubAgent`/`RemoteCodingSubAgent` read `knowledge.db` through
@@ -1855,3 +1908,45 @@
   Wails asset server), and `app-preview.html?fixtures=tasks` now seeds
   opt-in task rows (`src/dev/appPreview.tsx`) so the task list is reviewable
   without a backend.
+
+## 确定性页面动作（deterministic page actions — MaClawSrv + corelib/browser）
+
+- **模式**：模型在某类页面（搜索列表、商品详情、发帖编辑器）上反复手写
+  页面脚本/坐标点击、烧几十步还失败时，给它一个确定性动作——JS 一次读出
+  结构化数据 → Go 决定/校验 → JS 执行那一下点击或跳转 → 重读页面回报落
+  地状态。已落地：`shop_pick`（搜索页选品，含 `data-sku` 新卡片结构回
+  退）、`shop_buy`（商品页购买栏）、`publish`（发帖固定流水线）。每次
+  线上事故都从"模型自由发挥 60+ 步"变成"一次调用"。
+- **corelib 侧写法**（照 `shop_pick.go`/`shop_buy.go`）：
+  - JS 常量只做提取和那一下 DOM 操作；排序/选择/错误判断放 Go，可单测
+  - 入口守卫顺序固定：`blockIfUserHolds` → `personAskIfNeeded("<action>")`
+    → `IsTargetAlive` → EvalTimeout
+  - **不猜用户意图**：有未选规格/必填项时返回结构化选项让模型先点，不
+    代选（`shop_buy` 的 `spec_groups`/`need_spec`）
+  - **不碰提交控件**：提交订单/支付/发布按钮归 checkout guard /
+    publish approval 管；"只打开还需最后确认的页面"的控件（立即购买、
+    去结算）可以放心点，`checkoutLabelSafe` 同款语义
+  - 点完必须重读页面回报（落地 URL、角标、toast），让模型下一步不重
+    新 probe
+- **MaClawSrv 接线清单**（漏一项就是哑动作）：
+  `desktopExecuteActions` 枚举 → `action` schema description → 参数
+  schema → `executeDesktop` dispatch case → `desktopNeedsClearPage`（会
+  改页面的都进）→ system prompt 一句话指引（"call X once, never write
+  scripts for Y"）→ `desktop<X>Text` 结果格式化。
+- **测试**：枚举/plan 隔离/`NeedsClearPage` 用例 + 结果格式化用例
+  （`desktop_shop_test.go` 模板）；JS 逻辑靠 selector 宽容度，线上预验
+  不了就保守写多 fallback。
+- **经验机制（desktop-site-experience）事实与坑**：
+  - `worked` 笔记需要成功见证：文字输入走 read-back marker；确定性动
+    作走 `desktopDeterministicWorkedNote`（按结果文本判定）。其它成功
+    不产生笔记——曾导致全服务器只有 3 条 worked、京东整单成功零记录
+  - `avoid` 笔记是模板（方法名+错误分类），script 类失败现附带"改用
+    确定性动作"出路；notes 永不含页面文本/URL 路径/参数（隐私约束，
+    `TestDesktopExperienceLearnsOnlyValidatedOutcomes` 钉死）
+  - 注入时机：每 run 每站首次动作时一次（`desktopExperienceOnFirstVisit`），
+    run 中途学到的下一个 run 才生效
+  - **site playbook 比"学"快**：`siteprofiles/*.json` 的 `playbook`
+    字段是 seed 经验，每站必注入、优先于 learned notes（jd.json 即此类——
+    playbook-only profile 无发布流水线字段也合法，必须给 id+hosts）
+  - 通用注入首句 "observe once → ONE action=batch → read-back" 只对表
+    单类成立；有 playbook 的站点 playbook 负责纠偏，勿删该默认

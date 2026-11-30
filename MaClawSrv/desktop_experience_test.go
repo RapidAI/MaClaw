@@ -47,6 +47,35 @@ func TestDesktopExperienceLearnsOnlyValidatedOutcomes(t *testing.T) {
 	}
 }
 
+func TestDesktopExperienceLearnsDeterministicWins(t *testing.T) {
+	desktopExperienceRoot = t.TempDir()
+	t.Cleanup(func() { desktopExperienceRoot = "" })
+	desktopSeedNotesOff = true
+	t.Cleanup(func() { desktopSeedNotesOff = false })
+	scope := agentruntime.Scope{TenantID: "t", UserID: "u-shop"}
+	// A deterministic action's verified result is a worked lesson: without
+	// it the store could only ever fill with avoid notes, so a bought order
+	// taught nothing.
+	desktopExperienceRecord(scope, "search.jd.com", "shop_pick", nil, "selected product: 蓝莓汁\nhttps://item.jd.com/1.html\nok", nil)
+	desktopExperienceRecord(scope, "item.jd.com", "shop_buy", nil, "product: 蓝莓汁 — ¥1.80\nclicked: 立即购买\nlanded: https://trade.jd.com/x\nok", nil)
+	// A shop_buy that only reported spec groups clicked nothing: no lesson.
+	desktopExperienceRecord(scope, "item.jd.com", "shop_buy", nil, "product: 蓝莓汁\npick a variant first:\n- 口味: 蓝莓 / 芒果\nok", nil)
+	// A hand-written page script failing is an avoid that names the way out.
+	desktopExperienceRecord(scope, "item.jd.com", "script", map[string]any{"action": "script"}, "", errors.New("page script failed: el is not defined"))
+	got := desktopExperienceText(scope, "item.jd.com")
+	for _, want := range []string{"worked: shop_buy clicked the product buy bar (x1)", "prefer the dedicated action"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q in %q", want, got)
+		}
+	}
+	if strings.Contains(got, "pick a variant") || strings.Count(got, "shop_buy clicked") != 1 {
+		t.Fatalf("spec-report run must not read as a click: %q", got)
+	}
+	if got := desktopExperienceText(scope, "search.jd.com"); !strings.Contains(got, "worked: shop_pick chose the product card") {
+		t.Fatalf("search site: %q", got)
+	}
+}
+
 func TestDesktopExperienceSizeCap(t *testing.T) {
 	desktopExperienceRoot = t.TempDir()
 	t.Cleanup(func() { desktopExperienceRoot = "" })

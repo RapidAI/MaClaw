@@ -132,18 +132,51 @@ func desktopAddNote(list []desktopSiteNote, note string, now int64) []desktopSit
 }
 
 // desktopExperienceOutcome is the validated lesson of one step, if any:
-// worked=true for a read-back-verified method, false for a classified failure.
-func desktopExperienceOutcome(intent, out string, err error) (note string, worked bool, ok bool) {
-	if err == nil && strings.Contains(out, desktopAppliedMarker) {
-		return fmt.Sprintf("%s entered text and it was verified by read-back", desktopIntentLabel(intent)), true, true
+// worked=true for a method whose success was verified, false for a
+// classified failure. Success needs a witness: text entry gets one from the
+// read-back marker, a deterministic action gets one from its own verified
+// result — without both, the store can only fill with avoid notes.
+func desktopExperienceOutcome(action, intent, out string, err error) (note string, worked bool, ok bool) {
+	if err == nil {
+		if strings.Contains(out, desktopAppliedMarker) {
+			return fmt.Sprintf("%s entered text and it was verified by read-back", desktopIntentLabel(intent)), true, true
+		}
+		if n, yes := desktopDeterministicWorkedNote(action, out); yes {
+			return n, true, true
+		}
 	}
+	// A no-error result can still be a classified failure: the not-applied
+	// advice and the login-wall marker live in the output text.
 	if class := desktopErrorClass(out, err); class != "" {
 		if class == "infra_timeout" {
 			return "", false, false // the infrastructure failed, not the method
 		}
-		return fmt.Sprintf("%s failed with %s", desktopIntentLabel(intent), class), false, true
+		note := fmt.Sprintf("%s failed with %s", desktopIntentLabel(intent), class)
+		if intent == "script" {
+			// "Do not script" alone sends the model to the next bad idea;
+			// the lesson names the way out that deterministic actions give.
+			note += "; a hand-written page script is the last resort — prefer the dedicated action for the page type (search/list: shop_pick, product: shop_buy, editor: publish) or click with ref/text"
+		}
+		return note, false, true
 	}
 	return "", false, false
+}
+
+// desktopDeterministicWorkedNote is the success lesson a dedicated action
+// leaves: its result is verified by what the action itself read back or
+// navigated to, so the store learns what worked, not only what failed.
+func desktopDeterministicWorkedNote(action, out string) (string, bool) {
+	switch action {
+	case "shop_pick":
+		if strings.Contains(out, "selected product") {
+			return "shop_pick chose the product card and opened the product page", true
+		}
+	case "shop_buy":
+		if strings.Contains(out, "clicked:") {
+			return "shop_buy clicked the product buy bar", true
+		}
+	}
+	return "", false
 }
 
 func desktopIntentLabel(intent string) string {
@@ -163,7 +196,7 @@ func desktopExperienceRecord(scope agentruntime.Scope, site, action string, args
 	if !desktopExperienceEnabled() || site == "" || desktopRepeatExempt[action] {
 		return
 	}
-	note, worked, ok := desktopExperienceOutcome(desktopIntentClass(action, args), out, err)
+	note, worked, ok := desktopExperienceOutcome(action, desktopIntentClass(action, args), out, err)
 	if !ok {
 		return
 	}

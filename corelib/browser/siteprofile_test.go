@@ -24,6 +24,12 @@ func TestSiteProfilesLoadAndMatch(t *testing.T) {
 	if ProfileForRequest("post this to https://blog.example.org/wp-admin") != nil {
 		t.Fatal("unknown site must have no profile")
 	}
+	// A playbook-only profile (no publish pipeline fields) is still a
+	// profile: JD's notes guide the deterministic shopping actions.
+	jd := ProfileForURL("https://item.jd.com/1023370474.html")
+	if jd == nil || jd.ID != "jd" || len(jd.Playbook) == 0 {
+		t.Fatalf("jd: %+v", jd)
+	}
 }
 
 func TestSiteProfileApplyKeepsExplicitFields(t *testing.T) {

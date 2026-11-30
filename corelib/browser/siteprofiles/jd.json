@@ -1,0 +1,17 @@
+{
+  "id": "jd",
+  "hosts": [
+    "jd.com"
+  ],
+  "request_words": [
+    "京东",
+    "jd.com"
+  ],
+  "playbook": [
+    "search/list page: call shop_pick once with query=item phrase; it picks the card and opens the product page — never write scripts to parse cards",
+    "product page (item.jd.com): call shop_buy once (mode=buy_now lands on the order page, mode=add_cart only fills the cart); it clicks the buy bar itself — never write scripts for 加入购物车 or 立即购买",
+    "shop_buy reporting unchosen spec groups means the variant is missing: click one option text per group on the page, then call shop_buy again",
+    "order/confirm page (trade.jd.com): the submit-order or pay control is guarded — click it once and the person is asked to confirm; scripts cannot bypass this, do not retry around it",
+    "payment-success or order page: call shop_readback and report order id, status, address, items and total; a success page is a finished purchase, not a login wall"
+  ]
+}
