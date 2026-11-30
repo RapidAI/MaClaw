@@ -27,14 +27,19 @@ const localTaskToolName = "local_task"
 // a nested tool= string.
 const localKnowledgeToolName = "local_knowledge_search"
 
+// localDataAskToolName asks the data ontology on the person's computer for
+// one number. It relays once to data_ontology_ask and does not search documents.
+const localDataAskToolName = "local_data_ask"
+
 const localTaskPrompt = "local_task creates and follows programming tasks on the person's own MaClaw app, and can search that computer's local knowledge base read-only, using that app's MCP service. " +
 	"The call rides the app's outbound connection to Hub. It works from the public server and from an intranet MaclawSrv; do not dial the computer's MCP address or open a tunnel to its port. " +
 	"The app must be signed in to this Hub, and the person must turn MCP on in the app for task tools (local_knowledge_search is read-only and works without that switch). If it is offline, say so. " +
 	"tool=knowledge_search answers questions from the local knowledge already saved on that computer; use it before asking the person for facts their desktop may already know. mode coding_dev with working_dir is a task in a folder on that computer. mode remote_coding_dev is a task on a machine that computer can SSH to. location cloud creates a cloud agent. cloud_workspace_id is only a working directory for a chat task on that computer, not a location. location remote_device with grant_id creates the task on an authorized computer. The call returns when the task has started; poll with get_task. " +
-	"Work that should run in this cloud desktop stays on the desktop and repo tools. Facts the person already saved on their computer are one local_knowledge_search call away."
+	"Work that should run in this cloud desktop stays on the desktop and repo tools. Facts the person already saved on their computer are one local_knowledge_search call away. " +
+	"local_data_ask asks the data ontology on that computer for one number from a confirmed metric; pass only question; it is not a document search; an unanswerable number must not be mixed into local_knowledge_search."
 
 var localTaskToolNames = []string{
-	"list_models", "knowledge_search", "create_task", "get_task", "list_tasks", "send_command",
+	"list_models", "knowledge_search", "data_ontology_ask", "create_task", "get_task", "list_tasks", "send_command",
 	"stop_task", "get_request", "retry_steps", "read_log",
 }
 
@@ -72,7 +77,7 @@ func localTaskTool() agentruntime.ToolDefinition {
 			"This calls that app's MCP tools over the app's outbound connection to Hub. It works when this bot runs on the public server and when MaclawSrv is installed on the person's intranet: never dial the computer's MCP address, and do not open a tunnel to its port. Loopback, a private IP, and a firewall do not matter. " +
 			"The app must be signed in to the same Hub, and the person must turn the MCP service on in the app. If the app is offline or MCP is off, the result says so and nothing is created. " +
 			"tool=create_task starts a task. location=local is that computer. location=cloud creates a cloud agent (chat or coding_dev) and does not take grant_id, cloud_workspace_id, provider, or model. cloud_workspace_id is only the working directory of a chat task on that computer, not a location and not a cloud agent. location=remote_device with grant_id creates the task on an authorized computer; mode is chat or coding_dev, and working_dir is a folder on that computer. Omit location and a grant_id means remote_device, otherwise local. mode=coding_dev with working_dir is a programming task in a folder on that computer. mode=remote_coding_dev with ssh_host, ssh_user and remote_work_dir is a programming task on a machine that computer can reach by SSH. mode=chat is a conversation. prompt is the instruction. Omit mode when a working_dir is set and location is local and it is treated as a programming task. Do not pass provider or model for a remote device or a cloud agent. " +
-			"The call returns project_path and run_id as soon as the task has started, even when wait is set; then tool=get_task with that project_path (run_id optional). A timed-out call may still have started the task: use get_request with the same client_request_id when one was sent, otherwise list_tasks, before creating another. tool=list_tasks lists them. tool=send_command sends a follow-up or a confirmation, and must pass confirmation_id from get_task when commands are present. tool=stop_task stops the current round. tool=list_models lists models on that computer. tool=knowledge_search performs a read-only search of the local knowledge base on that computer; pass query and optionally limit. tool=get_request checks a client_request_id after a timeout. tool=retry_steps retries failed steps and needs step_ids (T5, 5, or 步骤 5) plus confirmation_id from get_task. tool=read_log reads one page of a round; pass cursor from the previous next_cursor for the next page. expected_status_version and dry_run apply to send_command and retry_steps. " +
+			"The call returns project_path and run_id as soon as the task has started, even when wait is set; then tool=get_task with that project_path (run_id optional). A timed-out call may still have started the task: use get_request with the same client_request_id when one was sent, otherwise list_tasks, before creating another. tool=list_tasks lists them. tool=send_command sends a follow-up or a confirmation, and must pass confirmation_id from get_task when commands are present. tool=stop_task stops the current round. tool=list_models lists models on that computer. tool=knowledge_search performs a read-only search of the local knowledge base on that computer; pass query and optionally limit. tool=data_ontology_ask asks the data ontology on that computer for one number from a confirmed metric; pass only question; it is not a document search. tool=get_request checks a client_request_id after a timeout. tool=retry_steps retries failed steps and needs step_ids (T5, 5, or 步骤 5) plus confirmation_id from get_task. tool=read_log reads one page of a round; pass cursor from the previous next_cursor for the next page. expected_status_version and dry_run apply to send_command and retry_steps. " +
 			"Pass client_request_id on create_task so a retry does not create a second task. " +
 			"Use this when the work should run on the person's computer or on a machine only that computer can reach. Work that belongs in this cloud desktop stays on the desktop and repo tools.",
 		Parameters: map[string]any{
@@ -181,6 +186,44 @@ func (m localRelayModule) invokeLocalKnowledge(ctx context.Context, request agen
 	return localTaskCall(ctx, scope, "knowledge_search", string(payload), nil)
 }
 
+func localDataAskTool() agentruntime.ToolDefinition {
+	return agentruntime.ToolDefinition{
+		Name: localDataAskToolName,
+		Description: "Ask the data ontology on the person's OWN computer for one number from a confirmed metric. " +
+			"Pass only question. The call relays once to data_ontology_ask. It does not search documents. " +
+			"An unanswerable number must not be mixed into local_knowledge_search.",
+		Parameters: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"question": map[string]any{"type": "string", "description": "The original question. Pass only this."},
+			},
+			"required": []string{"question"},
+		},
+	}
+}
+
+func (m localRelayModule) invokeLocalDataAsk(ctx context.Context, request agentruntime.TurnRequest, args map[string]any) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	scope, _, err := desktopScopeForTurn(request)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(scope.RunID) == "" {
+		scope.RunID = strings.TrimSpace(request.Scope.RunID)
+	}
+	question := strings.TrimSpace(desktopArg(args, "question"))
+	if question == "" {
+		return "", fmt.Errorf("local_data_ask requires question")
+	}
+	payload, err := json.Marshal(map[string]any{"question": question})
+	if err != nil {
+		return "", err
+	}
+	return localTaskCall(ctx, scope, "data_ontology_ask", string(payload), nil)
+}
+
 func (m localRelayModule) invokeLocalTask(ctx context.Context, request agentruntime.TurnRequest, args map[string]any) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -221,6 +264,8 @@ func localTaskCanonical(tool string) (string, error) {
 		return "list_models", nil
 	case "knowledge_search", "knowledge", "search_knowledge":
 		return "knowledge_search", nil
+	case "data_ontology_ask":
+		return "data_ontology_ask", nil
 	case "create_task", "create":
 		return "create_task", nil
 	case "get_task", "get":

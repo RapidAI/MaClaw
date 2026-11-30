@@ -433,7 +433,9 @@ func isCodingInquiryTool(name string) bool {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "list_directory", "glob", "read_file", "search_files", "search_file", "bash", "ocr_recognize",
 		"ssh_read_file", "ssh_list_dir", "ssh_bash", "ssh_check_task",
-		codeNavigationToolName, codeSearchToolName, "coding_knowledge_search", "knowledge_search", "knowledge_image_search", "memory_search":
+		codeNavigationToolName, codeSearchToolName, "coding_knowledge_search", "knowledge_search", "knowledge_image_search", "memory_search",
+		"data_ontology_readiness", "data_ontology_search_terms", "data_ontology_get_term",
+		"data_ontology_check_answerable", "data_ontology_ask":
 		return true
 	default:
 		return false
@@ -447,7 +449,9 @@ func isGoalPlanPhaseTool(name string) bool {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "list_directory", "glob", "ripgrep", "read_file", "search_files", "search_file", "ocr_recognize",
 		codeNavigationToolName, codeSearchToolName, "coding_knowledge_search", "knowledge_search", "knowledge_image_search", "memory_search",
-		"ssh_read_file", "ssh_list_dir":
+		"ssh_read_file", "ssh_list_dir",
+		"data_ontology_readiness", "data_ontology_search_terms", "data_ontology_get_term",
+		"data_ontology_check_answerable", "data_ontology_ask":
 		return true
 	default:
 		return false
@@ -486,6 +490,8 @@ func isCodingOperationalTool(name string) bool {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "glob", "ripgrep", "read_file", "list_directory", "bash", "ocr_recognize", codeNavigationToolName, codeSearchToolName,
 		"coding_knowledge_search", "knowledge_search", "knowledge_image_search", "memory_search",
+		"data_ontology_readiness", "data_ontology_search_terms", "data_ontology_get_term",
+		"data_ontology_check_answerable", "data_ontology_ask",
 		codingAcceptanceBriefToolName:
 		return true
 	default:
@@ -508,7 +514,9 @@ func filterCodingOperationalTools(tools []map[string]interface{}) []map[string]i
 func isRemoteCodingInquiryTool(name string) bool {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "ssh_read_file", "ssh_list_dir", "ssh_bash", "ssh_check_task", codeNavigationToolName,
-		"coding_knowledge_search", "knowledge_search", "knowledge_image_search", "memory_search":
+		"coding_knowledge_search", "knowledge_search", "knowledge_image_search", "memory_search",
+		"data_ontology_readiness", "data_ontology_search_terms", "data_ontology_get_term",
+		"data_ontology_check_answerable", "data_ontology_ask":
 		return true
 	default:
 		return false
@@ -2079,7 +2087,9 @@ func filterRemoteCodingOperationalTools(tools []map[string]interface{}) []map[st
 		name, _ := fn["name"].(string)
 		switch strings.ToLower(strings.TrimSpace(name)) {
 		case "ssh_read_file", "ssh_list_dir", "ssh_bash", "ssh_check_task", codeNavigationToolName,
-			"coding_knowledge_search", "knowledge_search", "knowledge_image_search", "memory_search":
+			"coding_knowledge_search", "knowledge_search", "knowledge_image_search", "memory_search",
+			"data_ontology_readiness", "data_ontology_search_terms", "data_ontology_get_term",
+			"data_ontology_check_answerable", "data_ontology_ask":
 			out = append(out, tool)
 		}
 	}
@@ -2089,7 +2099,9 @@ func filterRemoteCodingOperationalTools(tools []map[string]interface{}) []map[st
 func isRemoteCodingOperationalTool(name string) bool {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "ssh_read_file", "ssh_list_dir", "ssh_bash", "ssh_check_task", codeNavigationToolName,
-		"coding_knowledge_search", "knowledge_search", "knowledge_image_search", "memory_search":
+		"coding_knowledge_search", "knowledge_search", "knowledge_image_search", "memory_search",
+		"data_ontology_readiness", "data_ontology_search_terms", "data_ontology_get_term",
+		"data_ontology_check_answerable", "data_ontology_ask":
 		return true
 	default:
 		return false

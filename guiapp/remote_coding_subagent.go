@@ -2958,6 +2958,7 @@ func (c *remoteCodingCallbacks) BuildTools(userText string) []map[string]interfa
 	}
 	if c != nil && c.agent != nil && c.agent.generalKB != nil {
 		tools = append(tools, knowledgeSearchToolDef(), knowledgeImageSearchToolDef())
+		tools = appendCodingDataOntologyTools(tools)
 	}
 	if c != nil && c.agent != nil && c.agent.memoryStore != nil {
 		tools = append(tools, memorySearchToolDef())
@@ -3737,6 +3738,10 @@ func (c *remoteCodingCallbacks) executeRemoteTool(name, argsJSON string) string 
 	}
 
 	switch canonicalName {
+	case "data_ontology_readiness", "data_ontology_search_terms", "data_ontology_get_term",
+		"data_ontology_check_answerable", "data_ontology_ask":
+		result = codingDataOntologyResult(c.agent.generalKB, c.agent.projectDir, c.agent.taskPermissionOwnerID(), canonicalName, normalizedArgsJSON)
+		return result
 	case "coding_knowledge_search":
 		result = c.executeRemoteCodingKnowledgeSearch(normalizedArgsJSON)
 		return result

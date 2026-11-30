@@ -27,6 +27,8 @@ var remoteCodingSpawnRoleTools = map[codingSubAgentRole]map[string]bool{
 		codeNavigationToolName: true, reportLocalizationToolName: true,
 		"web_search": true, "web_fetch": true, "current_datetime": true,
 		"coding_knowledge_search": true, "knowledge_search": true, "knowledge_image_search": true, "memory_search": true,
+		"data_ontology_readiness": true, "data_ontology_search_terms": true, "data_ontology_get_term": true,
+		"data_ontology_check_answerable": true, "data_ontology_ask": true,
 	},
 	codingRoleReviewer: {
 		"ssh_read_file": true, "ssh_list_dir": true, "ssh_check_task": true,
@@ -39,6 +41,8 @@ var remoteCodingSpawnRoleTools = map[codingSubAgentRole]map[string]bool{
 		codeNavigationToolName: true, reportLocalizationToolName: true,
 		"web_search": true, "web_fetch": true, "current_datetime": true,
 		"coding_knowledge_search": true, "knowledge_search": true, "knowledge_image_search": true, "memory_search": true,
+		"data_ontology_readiness": true, "data_ontology_search_terms": true, "data_ontology_get_term": true,
+		"data_ontology_check_answerable": true, "data_ontology_ask": true,
 	},
 }
 

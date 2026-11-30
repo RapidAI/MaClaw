@@ -5552,6 +5552,38 @@ class H264SharedEncoder:
 
 _h264_encoders = {}
 _h264_encoders_lock = threading.Lock()
+_h264_viewers = {}
+_h264_viewers_lock = threading.Lock()
+
+
+def register_h264_viewer(viewer):
+    if not viewer.key:
+        return
+    with _h264_viewers_lock:
+        _h264_viewers.setdefault(viewer.key, set()).add(viewer)
+
+
+def unregister_h264_viewer(viewer):
+    if not viewer.key:
+        return
+    with _h264_viewers_lock:
+        viewers = _h264_viewers.get(viewer.key)
+        if viewers is None:
+            return
+        viewers.discard(viewer)
+        if not viewers:
+            _h264_viewers.pop(viewer.key, None)
+
+
+def release_viewer_takeovers(key):
+    """Demote every connected interactive viewer after an explicit hand back."""
+    with _h264_viewers_lock:
+        viewers = list(_h264_viewers.get(key, ()))
+    released = 0
+    for viewer in viewers:
+        if viewer.release_takeover():
+            released += 1
+    return released
 
 
 def h264_shared_encoder(display, width, height, fps):
@@ -5575,9 +5607,9 @@ class H264Viewer:
         self.owner = owner
         # An interactive player on a bot's screen is the person taking over.
         self.want_input = bool(want_input)
+        self.takeover_lock = threading.Lock()
         self.takes_over = bool(want_input) and not owner and bool(key)
-        if self.takes_over:
-            touch_viewer_takeover(key)
+        self.touch_takeover()
         self.mse = mse
         self.fps = fps
         self.closed = threading.Event()
@@ -5619,6 +5651,21 @@ class H264Viewer:
 
     def input_allowed(self):
         return self.want_input and h264_input_allowed(self.key, self.owner)
+
+    def touch_takeover(self):
+        with self.takeover_lock:
+            if not self.takes_over:
+                return False
+            touch_viewer_takeover(self.key)
+            return True
+
+    def release_takeover(self):
+        with self.takeover_lock:
+            if not self.takes_over:
+                return False
+            self.takes_over = False
+        self.screen.release(self)
+        return True
 
     # -- frames from the encoder
     def offer(self, frame, key):
@@ -5910,8 +5957,7 @@ class H264Viewer:
     def lease_loop(self):
         try:
             while not self.closed.wait(0.5):
-                if self.takes_over:
-                    touch_viewer_takeover(self.key)
+                self.touch_takeover()
                 # Watching alone must not refresh activity / block idle-sleep.
                 # human_input (real keys/pointer) still counts via handle().
                 self.screen.expire()
@@ -5922,6 +5968,7 @@ class H264Viewer:
     def close(self):
         if self.closed.is_set():
             return
+        unregister_h264_viewer(self)
         self.closed.set()
         with self.cond:
             self.cond.notify_all()
@@ -5942,6 +5989,7 @@ class H264Viewer:
             pass
 
     def run(self):
+        register_h264_viewer(self)
         allowed = self.input_allowed()
         started = time.monotonic()
         self.close_reason = ""
@@ -7465,13 +7513,18 @@ def ctl_takeover_begin(request):
 def ctl_takeover_end(request):
     key = ctl_bot_key(request)
     source = "auto_handback" if request.get("source") == "auto_handback" else "handback"
-    log_event("takeover_end", key=key, source=source)
+    viewers = release_viewer_takeovers(key)
+    log_event("takeover_end", key=key, source=source, viewers=viewers)
     try:
         heal_browser_window(key, display_of(key), "handback")
     except Exception:
         pass
     try:
         (ROOT / key / "takeover.json").unlink()
+    except OSError:
+        pass
+    try:
+        (ROOT / key / "viewer_takeover").unlink()
     except OSError:
         pass
     touch_bot_file(key, "activity", force=True)

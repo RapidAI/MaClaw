@@ -2190,6 +2190,7 @@ func (c *codingSubAgentCallbacks) BuildTools(userText string) []map[string]inter
 	}
 	if c.subagent.generalKB != nil {
 		tools = append(tools, knowledgeSearchToolDef(), knowledgeImageSearchToolDef())
+		tools = appendCodingDataOntologyTools(tools)
 	}
 	if c.subagent.memoryStore != nil {
 		tools = append(tools, memorySearchToolDef())
@@ -3155,6 +3156,17 @@ func (c *codingSubAgentCallbacks) executeToolWithOutcome(name, argsJSON string) 
 		return result
 	case reportLocalizationToolName:
 		return c.executeReportLocalization(args)
+	case "data_ontology_readiness", "data_ontology_search_terms", "data_ontology_get_term",
+		"data_ontology_check_answerable", "data_ontology_ask":
+		var store *knowledge.SQLiteStore
+		projectPath, ownerID := "", ""
+		if c != nil && c.subagent != nil {
+			store = c.subagent.generalKB
+			projectPath = c.subagent.projectPath
+			ownerID = c.subagent.taskPermissionOwnerID()
+		}
+		text := codingDataOntologyResult(store, projectPath, ownerID, name, argsJSON)
+		return codingToolExecutionResult{Text: text, Outcome: codingToolOutcomeSuccess}
 	case "coding_knowledge_search":
 		return c.executeCodingKnowledgeSearch(argsJSON)
 	case "knowledge_search":
@@ -19740,10 +19752,15 @@ var (
 // produce a controlled rejection; BuildTools never exposes them and model
 // callbacks reject them before this allowlist is reached.
 var codingSubAgentDynamicToolNames = map[string]bool{
-	"coding_knowledge_search":     true,
-	"knowledge_search":            true,
-	"knowledge_image_search":      true,
-	"memory_search":               true,
+	"coding_knowledge_search":          true,
+	"knowledge_search":                 true,
+	"knowledge_image_search":           true,
+	"memory_search":                    true,
+	"data_ontology_readiness":          true,
+	"data_ontology_search_terms":       true,
+	"data_ontology_get_term":           true,
+	"data_ontology_check_answerable":   true,
+	"data_ontology_ask":                true,
 	"web_search":                  true,
 	"web_fetch":                   true,
 	"ssh":                         true,

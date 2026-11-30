@@ -405,7 +405,9 @@ func mcpHostRelayTool(name string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "", "tools":
 		return "", true
-	case "list_models", "knowledge_search", "create_task", "get_task", "list_tasks", "send_command", "stop_task", "cancel_task", "get_request", "retry_steps", "read_log":
+	case "list_models", "knowledge_search", "create_task", "get_task", "list_tasks", "send_command", "stop_task", "cancel_task", "get_request", "retry_steps", "read_log",
+		"data_ontology_readiness", "data_ontology_search_terms", "data_ontology_get_term",
+		"data_ontology_check_answerable", "data_ontology_ask":
 		return strings.ToLower(strings.TrimSpace(name)), true
 	default:
 		return "", false
@@ -468,8 +470,7 @@ func (a *App) localRelayMCPHost(ctx context.Context, toolName, argsJSON string) 
 	// knowledge_search is read-only access to the person's own knowledge base:
 	// it rides the same consent envelope as the relay's file access rather than
 	// the MCP task-service switch, which gates the power to create and drive tasks.
-	isKnowledgeRead := strings.EqualFold(strings.TrimSpace(toolName), "knowledge_search")
-	if !mcpHostEnabledForRelay(a) && !isKnowledgeRead {
+	if !mcpHostEnabledForRelay(a) && !mcpHostRelayKnowledgeRead(toolName) {
 		return "", errMCPHostRelayOff
 	}
 	if ctx == nil {
@@ -512,7 +513,7 @@ func mcpCallHostTool(ctx context.Context, api mcpTaskAPI, toolName, argsJSON str
 	}
 	canonical, ok := mcpHostRelayTool(toolName)
 	if !ok {
-		return "", fmt.Errorf("this computer's MCP service does not expose %s to a bot. Use list_models, knowledge_search, create_task, get_task, list_tasks, send_command, stop_task, get_request, retry_steps, or read_log", strings.TrimSpace(toolName))
+		return "", fmt.Errorf("this computer's MCP service does not expose %s to a bot. Use list_models, knowledge_search, data_ontology_readiness, data_ontology_search_terms, data_ontology_get_term, data_ontology_check_answerable, data_ontology_ask, create_task, get_task, list_tasks, send_command, stop_task, get_request, retry_steps, or read_log", strings.TrimSpace(toolName))
 	}
 	if canonical == "" {
 		return mcpHostRelayCatalog(), nil
@@ -576,7 +577,7 @@ func mcpHostRelayFailure(result any) error {
 func mcpHostRelayCatalog() string {
 	var b strings.Builder
 	b.WriteString("MCP tools on this computer:\n")
-	for _, name := range []string{"list_models", "knowledge_search", "create_task", "get_task", "list_tasks", "send_command", "stop_task", "get_request", "retry_steps", "read_log"} {
+	for _, name := range []string{"list_models", "knowledge_search", "data_ontology_readiness", "data_ontology_search_terms", "data_ontology_get_term", "data_ontology_check_answerable", "data_ontology_ask", "create_task", "get_task", "list_tasks", "send_command", "stop_task", "get_request", "retry_steps", "read_log"} {
 		fmt.Fprintf(&b, "- %s\n", name)
 	}
 	return b.String()

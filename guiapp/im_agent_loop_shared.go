@@ -2216,6 +2216,10 @@ type sharedAgentLoopCallbacks struct {
 	taskAnchor      *taskIdentityAnchor
 	tools           []map[string]interface{}
 	semanticSurface *semanticCallSurface
+	// dataOntologyAuth is a copy of the live knowledge-read grant scope when
+	// this request listed check and ask. The two names are not grants: a
+	// grant-map entry would mint a selection.
+	dataOntologyAuth *tool.InvocationScope
 	// discoveredMCPSurface is the x:mcp sidecar for binds discover_tool
 	// recorded on this legacy turn. It is not c.semanticSurface: assigning
 	// that field would close the legacy tool list. Execution swaps it in
@@ -2883,6 +2887,11 @@ func (c *sharedAgentLoopCallbacks) IsToolAllowedForPromptProfile(name string, pr
 			if c.listedInstalledMCPSidecar(name) {
 				return true
 			}
+			// Check and ask are host tools on a closed surface. The light
+			// allowlist is not reached from here, so admit them before the miss.
+			if c.dataOntologyTurnAdmits(resolved) {
+				return true
+			}
 			return false
 		}
 		if !profile.IsLight() {
@@ -3006,6 +3015,9 @@ func (c *sharedAgentLoopCallbacks) IsToolAllowed(name string) bool {
 		// A spent-but-still-live sidecar grant stays allowed here so ExecuteTool
 		// can return the hop-fence message. A retired-only name does not.
 		if c.listedInstalledMCPSidecar(requested) {
+			return true
+		}
+		if c.dataOntologyTurnAdmits(name) {
 			return true
 		}
 		// A light turn cannot run the download, so do not publish a sibling
@@ -3269,6 +3281,9 @@ func (c *sharedAgentLoopCallbacks) IsToolCallAllowed(name, argsJSON string) (boo
 		// executeDiscoveredMCPGrant. The hop fence and the request epoch
 		// still run at execution. A retired-only name is not a live grant.
 		if c.listedInstalledMCPSidecar(name) {
+			return true, ""
+		}
+		if c.dataOntologyTurnAdmits(resolved) {
 			return true, ""
 		}
 		reason := strings.TrimSpace(c.ToolDenialMessage(name))
@@ -3981,6 +3996,9 @@ func (c *sharedAgentLoopCallbacks) BuildToolsForModelRequest(userText string, it
 	if c == nil {
 		return nil
 	}
+	// Companion, pet, and capability-extension returns leave this nil.
+	// appendDataOntologyTools sets it only for a managed knowledge turn.
+	c.dataOntologyAuth = nil
 	if fileCompanionToolsDisabled(c.userID) {
 		c.semanticSurface = nil
 		c.dropDiscoveredMCPSidecar()
@@ -4056,6 +4074,7 @@ func (c *sharedAgentLoopCallbacks) BuildToolsForModelRequest(userText string, it
 			definitions = applyContentRetrievalDiscoveryTools(c.handler, c.userID, c.userText, definitions, group)
 		}
 		definitions = c.withRequestControlTools(definitions)
+		definitions = c.appendDataOntologyTools(definitions)
 		c.setVisibleToolDefinitions(definitions)
 		// Installed MCP tools are part of the request, not a discovery
 		// follow-up. A managed plan that did not select one still lists it.
@@ -5416,6 +5435,9 @@ func (c *sharedAgentLoopCallbacks) ExecuteTool(name, argsJSON string) string {
 	if text, handled := c.openCodeFreeHostResult(name, argsJSON); handled {
 		return text
 	}
+	if text, handled := c.executeDataOntologyHostTool(name, argsJSON); handled {
+		return text
+	}
 	if c.semanticSurface != nil {
 		if spent, ok := c.rejectManagedInstalledMCPSpent(name); ok {
 			return spent.Result
@@ -5510,6 +5532,8 @@ func (c *sharedAgentLoopCallbacks) executeToolCallWithExecutionContext(name, arg
 		result = agent.ToolExecutionResult{Result: text, Outcome: outcome}
 	} else if text, handled := c.openCodeFreeHostResult(name, argsJSON); handled {
 		result = classifySharedLoopToolResult(name, text)
+	} else if text, handled := c.executeDataOntologyHostTool(name, argsJSON); handled {
+		result = agent.ToolExecutionResult{Result: text, Outcome: agent.ToolExecutionOutcomeOK}
 	} else if spent, ok := c.rejectManagedInstalledMCPSpent(name); ok {
 		result = spent
 	} else if c != nil && c.semanticSurface != nil && c.installedMCPSidecarCall(name) {

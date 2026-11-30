@@ -278,6 +278,54 @@ describe('useRepoWiki', () => {
         expect(api.GetRepoWikiPage).not.toHaveBeenCalled();
     });
 
+    it('opens the wiki when enabling succeeded but its response was lost', async () => {
+        api.GetRepoWiki
+            .mockResolvedValueOnce(status(false))
+            .mockResolvedValueOnce(status(false))
+            .mockResolvedValueOnce({ ...status(true), revision: 2 });
+        api.SetRepoWikiEnabled.mockRejectedValue(new Error('response lost'));
+        const adoptFile = vi.fn();
+        const { result } = renderHook(() => useRepoWiki({
+            projectPath: '/repo',
+            available: true,
+            activeFilePath: '',
+            adoptFile,
+            onOpened: vi.fn(),
+        }));
+        await waitFor(() => expect(api.GetRepoWiki).toHaveBeenCalledTimes(1));
+        await act(async () => { result.current.open(); });
+        await waitFor(() => expect(result.current.settingsOpen).toBe(true));
+
+        await act(async () => { result.current.setEnabled(true); });
+
+        await waitFor(() => expect(api.GetRepoWikiPage).toHaveBeenCalledWith('/repo', '.repowiki/index.md'));
+        expect(result.current.status.enabled).toBe(true);
+        expect(result.current.status.error).toBeUndefined();
+        expect(result.current.settingsOpen).toBe(false);
+        expect(adoptFile).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps Repo Wiki off without an error when disabling succeeded but its response was lost', async () => {
+        api.GetRepoWiki
+            .mockResolvedValueOnce({ ...status(true), revision: 1 })
+            .mockResolvedValueOnce({ ...status(false), revision: 2 });
+        api.SetRepoWikiEnabled.mockRejectedValue(new Error('response lost'));
+        const { result } = renderHook(() => useRepoWiki({
+            projectPath: '/repo',
+            available: true,
+            activeFilePath: '.repowiki/index.md',
+            adoptFile: vi.fn(),
+            onOpened: vi.fn(),
+        }));
+        await waitFor(() => expect(result.current.status.enabled).toBe(true));
+
+        await act(async () => { result.current.setEnabled(false); });
+
+        await waitFor(() => expect(result.current.status.enabled).toBe(false));
+        expect(result.current.status.revision).toBe(2);
+        expect(result.current.status.error).toBeUndefined();
+    });
+
     it('keeps Repo Wiki off when enabling is rejected and the directory is absent', async () => {
         api.GetRepoWiki.mockResolvedValue(status(false));
         api.SetRepoWikiEnabled.mockRejectedValue(new Error('disk full'));

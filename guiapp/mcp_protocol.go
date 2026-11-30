@@ -203,6 +203,9 @@ func (h *mcpHTTP) callTool(ctx context.Context, params json.RawMessage) (any, *m
 	}
 	name := strings.TrimSpace(call.Name)
 	ctx = mcpContextWithOpts(ctx, mcpCallOptsFromArgs(name, args))
+	if result, handled := mcpDispatchDataOntology(ctx, h.api, name, args); handled {
+		return result, nil
+	}
 	switch name {
 	case "knowledge_search":
 		searcher, ok := h.api.(interface {
@@ -372,7 +375,7 @@ func mcpToolDefinitions() []map[string]any {
 	str := func(desc string) map[string]any {
 		return map[string]any{"type": "string", "description": desc}
 	}
-	return []map[string]any{
+	defs := []map[string]any{
 		{
 			"name":        "list_models",
 			"description": "列出这台电脑上可用的模型服务商和模型。不含密钥。未通过连接测试、且不是当前服务商的项不会出现。",
@@ -525,6 +528,7 @@ func mcpToolDefinitions() []map[string]any {
 			}, []string{"project_path", "paths"}),
 		},
 	}
+	return appendMCPDataOntologyDefinitions(defs)
 }
 
 func mcpArgumentsObject(raw json.RawMessage) (map[string]any, error) {

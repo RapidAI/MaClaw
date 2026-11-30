@@ -111,6 +111,7 @@ export function DesktopBotH264Player({ url, streamWidth, onDisconnect, onStopped
         let sb: SourceBuffer | null = null;
         let mq: ArrayBuffer[] = [];
         let msReady = false;
+        let dumpedFirst = false;
 
         // A black panel tells us nothing; these reach maclaw.log so a dead
         // stream shows WHICH leg failed — connect refused, handshake closed,
@@ -192,13 +193,18 @@ export function DesktopBotH264Player({ url, streamWidth, onDisconnect, onStopped
         const setupMSE = () => {
             ms = new MediaSource();
             video.src = URL.createObjectURL(ms);
+            video.addEventListener('error', () => diag('mse-video-error', { code: video.error ? video.error.code : 0 }));
             ms.addEventListener('sourceopen', () => {
+                diag('mse-open');
                 try {
                     sb = ms!.addSourceBuffer('video/mp4; codecs="avc1.42E029"');
                     sb.mode = 'sequence';
                     sb.addEventListener('updateend', pump);
+                    sb.addEventListener('error', () => diag('mse-sb-error'));
                     msReady = true;
-                } catch { /* unsupported buffer type on this runtime */ }
+                } catch (err) {
+                    diag('mse-buffer-fail', { err: String(err) });
+                }
             });
         };
 
@@ -242,7 +248,17 @@ export function DesktopBotH264Player({ url, streamWidth, onDisconnect, onStopped
             sock.onmessage = (e) => {
                 if (typeof e.data === 'string') { control(JSON.parse(e.data)); return; }
                 if (!useMSE) { onVideo(e.data as ArrayBuffer); return; }
-                if (mq.length >= 8) { mq = []; try { sock.close(); } catch { /* already closing */ } return; }
+                if (!dumpedFirst) {
+                    dumpedFirst = true;
+                    const head = new Uint8Array(e.data as ArrayBuffer, 0, Math.min(12, (e.data as ArrayBuffer).byteLength));
+                    diag('mse-first-bytes', { hex: Array.from(head).map((x) => x.toString(16).padStart(2, '0')).join('') });
+                }
+                if (mq.length >= 8) {
+                    mq = [];
+                    diag('mse-mq-close', { msReady, updating: sb ? sb.updating : null });
+                    try { sock.close(); } catch { /* already closing */ }
+                    return;
+                }
                 mq.push(e.data as ArrayBuffer);
                 if (msReady) pump();
             };

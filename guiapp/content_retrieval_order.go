@@ -103,7 +103,8 @@ func contentRetrievalKnowledgeWriteTool(name string) bool {
 
 func contentRetrievalExempt(name string) bool {
 	switch strings.TrimSpace(name) {
-	case chatTaskToolSteer, chatTaskToolStop, chatTaskToolRequestInput, "current_datetime":
+	case chatTaskToolSteer, chatTaskToolStop, chatTaskToolRequestInput, "current_datetime",
+		"data_ontology_check_answerable", "data_ontology_ask":
 		return true
 	default:
 		return contentRetrievalKnowledgeWriteTool(name)

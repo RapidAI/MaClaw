@@ -369,6 +369,35 @@ for bad in ({"key": "ab" * 8}, {"key": "cd" * 16}, {}):
 	}
 }
 
+// A connected interactive H.264 viewer heartbeats viewer_takeover every 0.5s.
+// Hand back must demote that same viewer before deleting the heartbeat, or it
+// immediately recreates the takeover it was asked to end.
+func TestSupervisorHandBackReleasesConnectedViewerTakeover(t *testing.T) {
+	out := runSupervisorPython(t, `
+bot = "ab" * 8 + "12" * 8
+sup.save_registry({"users": {bot: {"display": 21, "token": "bb" * 16, "bot": True}}})
+sup.desktop_running = lambda key: True
+sup.heal_browser_window = lambda *a, **k: None
+sup.persist_website_login = lambda key: None
+sup.capture_page_login = lambda key: None
+v = sup.H264Viewer(None, 21, bot, False, want_input=True)
+sup.register_h264_viewer(v)
+s = sup.ctl_bot_state({"key": bot})
+print(s["takeover"], s["yield"], s["reason"])
+print(sup.ctl_takeover_end({"key": bot}))
+s = sup.ctl_bot_state({"key": bot})
+print(v.takes_over, s["takeover"], s["yield"])
+v2 = sup.H264Viewer(None, 21, bot, False, want_input=True)
+sup.register_h264_viewer(v2)
+s = sup.ctl_bot_state({"key": bot})
+print(s["takeover"], s["yield"], s["reason"])
+`, botOwner)
+	want := "True True 人类接管\n{'ok': True, 'takeover': False}\nFalse False False\nTrue True 人类接管"
+	if out != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
+	}
+}
+
 // Opening a browser on a bot display joins that bot's profile, not the
 // owner's; on the owner display it is still the owner's.
 func TestSharedBrowserKeyFollowsTheDisplay(t *testing.T) {

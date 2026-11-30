@@ -45,6 +45,8 @@ var codingSubAgentSpawnRoleTools = map[codingSubAgentRole]map[string]bool{
 		codeNavigationToolName: true, codeSearchToolName: true, reportLocalizationToolName: true,
 		"git_diff": true, "ocr_recognize": true, "web_search": true, "web_fetch": true, "current_datetime": true,
 		"coding_knowledge_search": true, "knowledge_search": true, "memory_search": true,
+		"data_ontology_readiness": true, "data_ontology_search_terms": true, "data_ontology_get_term": true,
+		"data_ontology_check_answerable": true, "data_ontology_ask": true,
 	},
 	codingRoleReviewer: {
 		"Glob": true, "ripgrep": true, "read_file": true, "list_directory": true,
@@ -56,6 +58,8 @@ var codingSubAgentSpawnRoleTools = map[codingSubAgentRole]map[string]bool{
 		"bash":       true,
 		"web_search": true, "web_fetch": true, "current_datetime": true,
 		"coding_knowledge_search": true, "knowledge_search": true, "memory_search": true,
+		"data_ontology_readiness": true, "data_ontology_search_terms": true, "data_ontology_get_term": true,
+		"data_ontology_check_answerable": true, "data_ontology_ask": true,
 	},
 	// worker: nil map means "all standard coding tools except spawn"
 }

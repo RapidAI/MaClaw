@@ -3073,6 +3073,11 @@ func (c *coreAgentCallbacks) IsToolAllowedForPromptProfile(name string, profile 
 	if c != nil && strings.TrimSpace(name) == "local_knowledge_search" && c.hubBotInstance() && c.runtimeToolExposed(name) {
 		return true
 	}
+	// One number from a confirmed metric on the person's computer. Same
+	// light-turn admit as the knowledge search: hub bot and bound module only.
+	if c != nil && strings.TrimSpace(name) == "local_data_ask" && c.hubBotInstance() && c.runtimeToolExposed(name) {
+		return true
+	}
 	if c != nil && strings.TrimSpace(name) == "ssh" && c.botUsesContainer() && c.canUseSSH() {
 		return true
 	}
