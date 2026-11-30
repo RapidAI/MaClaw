@@ -2075,6 +2075,13 @@ function messageID() {
 
 const DESKTOP_BOT_WATCH_INTERVAL_MS = 4000;
 
+// How long the VNC fallback holds before H.264 earns another attempt when
+// the view URL never changed — a restarted endpoint or a dead encoder can
+// recover without a token remint. A failed retry re-latches the fallback,
+// so the cost of a permanently-broken stream is one connect burst per
+// interval, not a render loop.
+const DESKTOP_H264_RETRY_MS = 5 * 60 * 1000;
+
 // One generation per open of the desktop stage. It starts at the clock so a
 // reloaded page does not reuse a generation the previous page already closed.
 let nextDesktopWatchEpoch = Date.now();
@@ -3054,10 +3061,12 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
     // token, a different bot's screen) is a new transport and earns h264
     // another attempt — one dead socket must not pin the session to VNC.
     // A manual toggle clears the marker, so an explicit VNC choice holds.
-    const [vncFallbackURL, setVncFallbackURL] = useState('');
+    // null = not latched (an empty-string latch is still a latch: the
+    // player's unmount race can fire onUnsupported after the URL cleared).
+    const [vncFallbackURL, setVncFallbackURL] = useState<string | null>(null);
     const switchDesktopViewer = () => {
         const next: DesktopViewer = desktopViewer === 'h264' ? 'vnc' : 'h264';
-        setVncFallbackURL('');
+        setVncFallbackURL(null);
         saveDesktopViewer(next);
         setDesktopViewer(next);
     };
@@ -3588,13 +3597,28 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
     // exact URL that failed, so retrying the same URL never re-arms and a
     // no-decoder environment settles back onto VNC after one attempt.
     useEffect(() => {
-        if (desktopViewer !== 'vnc' || !vncFallbackURL || shownDesktopUrl === vncFallbackURL) return;
-        setVncFallbackURL('');
+        if (desktopViewer !== 'vnc' || vncFallbackURL === null || shownDesktopUrl === vncFallbackURL) return;
+        setVncFallbackURL(null);
         setDesktopViewer('h264');
         try {
             void Promise.resolve(LogFrontendDiagnostic({ tag: 'desktop-bot-stage', ev: 'viewer-rearm' })).catch(() => undefined);
         } catch { /* diagnostics never block the viewer */ }
     }, [desktopViewer, vncFallbackURL, shownDesktopUrl]);
+    // And while the latch holds with no fresh URL at all, retry H.264 on a
+    // slow cadence — the failed transport may recover without a remint.
+    // Only a fallback latch arms this; a manual VNC choice clears the
+    // marker and is left alone.
+    useEffect(() => {
+        if (desktopViewer !== 'vnc' || vncFallbackURL === null) return;
+        const timer = window.setInterval(() => {
+            setVncFallbackURL(null);
+            setDesktopViewer('h264');
+            try {
+                void Promise.resolve(LogFrontendDiagnostic({ tag: 'desktop-bot-stage', ev: 'viewer-rearm', retry: true })).catch(() => undefined);
+            } catch { /* diagnostics never block the viewer */ }
+        }, DESKTOP_H264_RETRY_MS);
+        return () => window.clearInterval(timer);
+    }, [desktopViewer, vncFallbackURL]);
     const holdBotId = screenNeedsOwnHold(screenPickNow, selectedId, screensForMode, bots);
     frameBotRef.current = holdBotId || selectedId || '';
     // "My desktop" is missing only for an isolated bot: a shared bot's "mine"
