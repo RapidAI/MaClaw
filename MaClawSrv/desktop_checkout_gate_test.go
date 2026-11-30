@@ -7,6 +7,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
 	"github.com/RapidAI/CodeClaw/corelib/browser"
+	"github.com/RapidAI/CodeClaw/corelib/desktop"
 )
 
 func TestCheckoutGateStopsEveryActionUntilThePersonConfirms(t *testing.T) {
@@ -67,6 +68,16 @@ func TestCheckoutGateStopsEveryActionUntilThePersonConfirms(t *testing.T) {
 	}
 	if browser.CheckoutReady("tenant-a:alice", "应付 ¥88.00") {
 		t.Fatal("app_run left the confirmation unused")
+	}
+}
+
+// The person's confirmation is recorded under their own account; an isolated
+// bot's ::desk:: scope must resolve to the same owner or the confirmation can
+// never be spent (regression: hub bot kept re-asking 确认支付 forever).
+func TestCheckoutOwnerIgnoresDesktopBotSuffix(t *testing.T) {
+	scope := agentruntime.Scope{TenantID: "tenant-hub", UserID: desktop.BotDesktopUser("u_person", "bot_x")}
+	if got := desktopCheckoutOwner(scope); got != "tenant-hub:u_person" {
+		t.Fatalf("owner=%q", got)
 	}
 }
 

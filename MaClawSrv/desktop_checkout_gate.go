@@ -32,9 +32,13 @@ var desktopCheckoutElementAt = func(ctx context.Context, scope agentruntime.Scop
 	return desktopCheckoutOCR(ctx, scope, display, x, y)
 }
 
+// desktopCheckoutOwner is the confirmation's owner key. The confirmation is
+// recorded from the person's own message, so the key is the person — an
+// isolated bot's ::desk::bot suffix or the MaClaw service account must not
+// make it a different owner, or a hub bot's 确认支付 can never be spent.
 func desktopCheckoutOwner(scope agentruntime.Scope) string {
 	tenantID := strings.TrimSpace(scope.TenantID)
-	userID := strings.TrimSpace(scope.UserID)
+	userID := desktopOwnerUserID(scope.UserID)
 	switch {
 	case tenantID == "" && userID == "":
 		return ""

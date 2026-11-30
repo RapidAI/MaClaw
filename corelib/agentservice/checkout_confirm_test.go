@@ -20,3 +20,20 @@ func TestUserMessageRecordsCheckoutConfirmation(t *testing.T) {
 	}
 	browser.ClearCheckoutConfirmation(owner)
 }
+
+// A hub-bound desktop bot's guard looks the confirmation up under the Hub
+// person (hub_tenant_id:hub_user_id), not the MaClaw service principal, so the
+// record must land under both owners.
+func TestHubBotMessageRecordsCheckoutConfirmationForHubPerson(t *testing.T) {
+	hubOwner := "tenant_default:u_hub_person"
+	browser.ClearCheckoutConfirmation(hubOwner)
+	t.Cleanup(func() { browser.ClearCheckoutConfirmation(hubOwner) })
+	recordUserCheckoutConfirmation(ExecuteRequest{
+		Principal: Principal{TenantID: "tenant_uuid", UserID: "user_uuid"},
+		Instance:  Instance{Metadata: map[string]string{"hub_tenant_id": "tenant_default", "hub_user_id": "u_hub_person"}},
+		Message:   Message{Content: "确认支付 ¥3.50"},
+	})
+	if amt, ok := browser.PendingCheckoutConfirmation(hubOwner); !ok || amt != "3.50" {
+		t.Fatalf("hub person confirmation missing: %q %v", amt, ok)
+	}
+}
