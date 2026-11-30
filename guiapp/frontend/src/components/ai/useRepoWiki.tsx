@@ -237,16 +237,20 @@ export function useRepoWiki({
             const projectEpoch = projectEpochRef.current;
             const generation = generationRef.current;
             void (async () => {
-                if (statusRef.current.enabled) {
+                try {
+                    if (statusRef.current.enabled) {
+                        const next = await RefreshRepoWiki(projectPath);
+                        commitStatusRef.current(next, generation, projectEpoch);
+                        return;
+                    }
+                    const current = await refreshStatus(true);
+                    if (!current?.enabled || projectEpochRef.current !== projectEpoch) return;
+                    const after = generationRef.current;
                     const next = await RefreshRepoWiki(projectPath);
-                    commitStatusRef.current(next, generation, projectEpoch);
-                    return;
+                    commitStatusRef.current(next, after, projectEpoch);
+                } catch {
+                    await refreshStatus(true);
                 }
-                const current = await refreshStatus(true);
-                if (!current?.enabled || projectEpochRef.current !== projectEpoch) return;
-                const after = generationRef.current;
-                const next = await RefreshRepoWiki(projectPath);
-                commitStatusRef.current(next, after, projectEpoch);
             })();
         }, REPO_WIKI_POLL_MS);
         return () => {
