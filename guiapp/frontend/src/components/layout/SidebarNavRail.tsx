@@ -2,7 +2,7 @@ import { useCallback, useState, useEffect, useRef } from 'react';
 import { SIDEBAR_NAV_RAIL_WIDTH } from './sidebarLayout';
 import { SystemPopupMenu, type SystemMenuItem } from './SystemPopupMenu';
 import type { FavoriteEmployeeSlot } from './FavoriteEmployeeButtons';
-import { BotRailIcon, CheckinRailIcon, ConnectMenuGitHubIcon, ConnectMenuHardwareIcon, ConnectMenuIMIcon, ConnectMenuMailIcon, SystemIcon, AboutIcon, SkillsIcon, MCPIcon, GossipIcon, RankingIcon, MobileDocsIcon, KnowledgeIcon, LatexTemplateIcon, ExpertRailIcon, WorkflowIcon, ToolsRailIcon, InviteGiftIcon } from './SidebarNavIcons';
+import { BotRailIcon, ConnectMenuGitHubIcon, ConnectMenuHardwareIcon, ConnectMenuIMIcon, ConnectMenuMailIcon, SystemIcon, AboutIcon, SkillsIcon, MCPIcon, GossipIcon, RankingIcon, MobileDocsIcon, KnowledgeIcon, LatexTemplateIcon, ExpertRailIcon, WorkflowIcon, ToolsRailIcon, InviteGiftIcon } from './SidebarNavIcons';
 import { SidebarBrandHeader, SidebarPrimaryNav, useNavMenuToggles, visibleProFeatureTabs, type ProFeatureTab } from './SidebarNavRailPieces';
 import { openSettingsTab } from '../../utils/settingsNavigation';
 import { connectSoloActive } from '../../utils/settingsSolo';
@@ -12,7 +12,6 @@ import { useSidebarHubAccess } from './useSidebarHubAccess';
 import { useInProgressBotTaskCount } from './useInProgressBotTaskCount';
 import { desktopBotAccountId } from '../bots/desktopBots';
 import { miniAppShortLabel } from '../../i18n/maclawMiniAppLabels';
-import type { SidebarHubCheckin } from '../../types/appShell';
 import { expertsNavLabel, expertsPageTitle, toolsNavLabel, utilitiesNavLabel, utilitiesPageTitle } from '../../i18n/utilitiesLabels';
 import { HubInvitationDialog } from '../HubInvitationDialog';
 import { LATEX_TEMPLATES_NAV_TAB } from '../../utils/latexTemplates';
@@ -51,12 +50,6 @@ type SidebarNavRailProps = {
     onOpenBackgroundTasks?: () => void;
     /** Explicit "open the task pane" intent (工作台 click) — restores a collapsed task list. */
     onRequestTaskPaneOpen?: () => void;
-    /** Tenant daily check-in policy; absent/undefined hides the button. */
-    hubCheckin?: SidebarHubCheckin;
-    /** Performs the daily check-in; resolves after the reward is granted. */
-    onHubCheckin?: () => Promise<void> | void;
-    /** True while a check-in request is in flight. */
-    hubCheckinPending?: boolean;
 };
 
 const zhHans = {
@@ -90,9 +83,6 @@ export const SidebarNavRail = ({
     runningTaskCount = 0,
     onOpenBackgroundTasks,
     onRequestTaskPaneOpen,
-    hubCheckin,
-    onHubCheckin,
-    hubCheckinPending = false,
 }: SidebarNavRailProps) => {
     const [systemMenuOpen, setSystemMenuOpen] = useState(false);
     const systemMenuOpenerRef = useRef<HTMLElement | null>(null);
@@ -136,15 +126,6 @@ export const SidebarNavRail = ({
     const botTaskCount = useInProgressBotTaskCount(desktopBotAccountId(config), botAllowed);
     const runningTaskTotal = Math.max(0, Math.trunc(Number(runningTaskCount) || 0)) + botTaskCount;
     const extensionsLabel = text('Extensions', '扩展', '擴展');
-    // Check-in copy: highlighted (amber) until today's reward is claimed, then gray.
-    const checkinLabel = text('Check-in', '签到', '簽到');
-    const checkinCredits = Math.round((Number(hubCheckin?.credits) || 0) * 100) / 100;
-    const checkinDays = Math.max(0, Math.trunc(Number(hubCheckin?.durationDays) || 0));
-    const checkinTitle = hubCheckin?.checkedInToday
-        ? text('Checked in today', '今日已签到', '今日已簽到')
-        : checkinDays > 0
-            ? text('Check in for {credits} credits, valid for {days} days', '签到领 {credits} 积分，{days} 天内有效', '簽到領 {credits} 積分，{days} 天內有效').replaceAll('{credits}', String(checkinCredits)).replaceAll('{days}', String(checkinDays))
-            : text('Check in for {credits} credits', '签到领 {credits} 积分', '簽到領 {credits} 積分').replaceAll('{credits}', String(checkinCredits));
     const inviteLabel = text('Referral', '推荐', '推薦');
     const inviteTitle = text('Refer friends', '推荐好友注册', '推薦好友註冊');
     const botTitle = text('A bot is a digital assistant stationed on the remote computer around the clock.', 'Bot为24小时驻守远程电脑上的数字助理。', 'Bot為24小時駐守遠端電腦上的數位助理。');
@@ -253,20 +234,9 @@ export const SidebarNavRail = ({
             <div className="mc-nav-rail__scroll" onScroll={handleRailScroll}>
                 <SidebarPrimaryNav lang={lang} navTab={navTab} aiAssistantLabel={aiAssistantLabel} appsLabel={appsLabel} showAppEntry={showAppEntry} showUtilitiesEntry={showUtilitiesEntry} showToolsEntry={showToolsEntry} switchTool={switchTool} extensionsLabel={extensionsLabel} extensionsMenuOpen={extensionsMenuOpen} onToggleExtensionsMenu={toggleExtensionsMenu} libraryMenuOpen={libraryMenuOpen} onToggleLibraryMenu={toggleLibraryMenu} knowledgeActive={knowledgeActive} latexTemplatesActive={latexTemplatesActive} workflowLabel={workflowLabel} utilitiesLabel={resolvedUtilitiesLabel} utilitiesTitle={resolvedUtilitiesTitle} runningTaskCount={runningTaskTotal} onOpenBackgroundTasks={onOpenBackgroundTasks} onRequestTaskPaneOpen={onRequestTaskPaneOpen} proMenuOpen={proMenuOpen} onToggleProMenu={toggleProMenu} proFeaturesLabel={proFeaturesLabel} showWorkflowEntry={showWorkflowEntry} connectLabel={connectLabel} connectTitle={connectTitle} connectMenuOpen={connectMenuOpen} onToggleConnectMenu={toggleConnectMenu} connectSoloActive={connectSolo} />
                 <div className="snr-spacer" />
-                {hubCheckin?.enabled && (
-                    <button
-                        type="button"
-                        className={'sidebar-item left-nav-item left-nav-item--checkin' + (hubCheckin.checkedInToday ? ' checked-in' : '')}
-                        data-testid="sidebar-checkin-nav"
-                        aria-label={checkinTitle}
-                        title={checkinTitle}
-                        disabled={hubCheckin.checkedInToday || hubCheckinPending || !onHubCheckin}
-                        onClick={() => { void onHubCheckin?.(); }}
-                    >
-                        <span className="sidebar-icon"><span className={'checkin-nav-icon-badge' + (hubCheckin.checkedInToday ? ' checkin-nav-icon-badge--done' : '')}><CheckinRailIcon /></span></span>
-                        <span className="bot-nav-label">{checkinLabel}</span>
-                    </button>
-                )}
+                {/* The daily check-in has no rail entry: when the tenant feature
+                    is on, check-in happens through a notification's URL
+                    (maclaw://nav/checkin pinned banner) instead. */}
                 {botAllowed && (
                     <button
                         type="button"

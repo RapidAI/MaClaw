@@ -325,7 +325,15 @@ func metadataVerificationFacts(run *Run) []VerificationFact {
 	if run == nil || run.Metadata == nil {
 		return nil
 	}
-	return parseVerificationFacts(run.Metadata[VerificationFactsKey])
+	facts := parseVerificationFacts(run.Metadata[VerificationFactsKey])
+	out := facts[:0]
+	for _, fact := range facts {
+		if fact.Source == "verification_probe" && negativeVerificationFactKind(fact.Kind) && probeObserverMissing(fact.Summary) {
+			continue
+		}
+		out = append(out, fact)
+	}
+	return out
 }
 
 func assessCommitmentVerification(run *Run, c Commitment, externalRequired bool) CommitmentVerificationInput {

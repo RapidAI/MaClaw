@@ -51,6 +51,7 @@ function hubWindow() {
     registerTab: function (def) { w.notifTabDef = def; },
     onLanguageChange: function (fn) { w.langHooks.push(fn); },
   };
+  w.eval(fs.readFileSync(path.join(__dirname, 'create-task-nav.js'), 'utf8'));
   w.eval(fs.readFileSync(path.join(__dirname, 'notification-tab.js'), 'utf8'));
   return w;
 }
@@ -78,6 +79,7 @@ function centerWindow() {
     w.posted.push(JSON.parse(opts.body));
     return Promise.resolve({ notification: { status: 'draft' } });
   };
+  w.eval(fs.readFileSync(path.join(__dirname, '../../../hubcenter/web/admin/assets/js/create-task-nav.js'), 'utf8'));
   w.eval(fs.readFileSync(path.join(__dirname, '../../../hubcenter/web/admin/assets/js/notification-admin.js'), 'utf8'));
   return w;
 }
@@ -626,13 +628,17 @@ async function testFeatureLinksIncludeSettingsTabsAndCheckin() {
   w.notifShowCreate();
   const sel = w.document.getElementById('notifInputGuiNav');
   const values = Array.from(sel.options).map(function(option) { return option.value; });
-  assertEqual(values.length, 52, 'hub feature list has the blank choice plus every page');
-  ['settings-general', 'settings-llm', 'settings-llm-providers', 'settings-assets', 'checkin'].forEach(function(id) {
+  assertEqual(values.length, 56, 'hub feature list has the blank choice plus every page');
+  assert(values.indexOf('create-task') === values.indexOf('tasks') + 1, 'hub lists create-task directly after tasks');
+  ['settings-general', 'settings-llm', 'settings-llm-providers', 'settings-assets', 'checkin', 'companion', 'settings-pet-store', 'online-update'].forEach(function(id) {
     assert(values.indexOf(id) >= 0, 'hub feature list includes ' + id);
   });
   const llm = values.indexOf('settings-llm');
   const providers = values.indexOf('settings-llm-providers');
   assert(llm >= 0 && providers === llm + 1, 'hub lists provider management directly after LLM config');
+  assert(values.indexOf('companion') === values.indexOf('knowledge') + 1, 'hub lists the companion directly after knowledge');
+  assert(values.indexOf('settings-pet-store') === values.indexOf('settings-pet') + 1, 'hub lists the pet store directly after pet');
+  assert(values[values.length - 1] === 'online-update', 'hub lists online update last');
   assert(sel.innerHTML.indexOf('notifNavGroupSettingsEssentials') >= 0, 'hub groups the settings tabs');
   sel.value = 'settings-llm-providers';
   w.notifGuiNavChanged();
@@ -640,6 +646,15 @@ async function testFeatureLinksIncludeSettingsTabsAndCheckin() {
   sel.value = 'checkin';
   w.notifGuiNavChanged();
   assertEqual(w.document.getElementById('notifInputLinkUrl').value, 'maclaw://nav/checkin', 'hub check-in stores its feature link');
+  sel.value = 'companion';
+  w.notifGuiNavChanged();
+  assertEqual(w.document.getElementById('notifInputLinkUrl').value, 'maclaw://nav/companion', 'hub companion stores its feature link');
+  sel.value = 'settings-pet-store';
+  w.notifGuiNavChanged();
+  assertEqual(w.document.getElementById('notifInputLinkUrl').value, 'maclaw://nav/settings-pet-store', 'hub pet store stores its feature link');
+  sel.value = 'online-update';
+  w.notifGuiNavChanged();
+  assertEqual(w.document.getElementById('notifInputLinkUrl').value, 'maclaw://nav/online-update', 'hub online update stores its feature link');
   await flush();
   w.close();
 
@@ -647,18 +662,135 @@ async function testFeatureLinksIncludeSettingsTabsAndCheckin() {
   center.renderNotifCreate();
   const centerSel = center.document.getElementById('notifGuiNavSelect');
   const centerValues = Array.from(centerSel.options).map(function(option) { return option.value; });
-  assertEqual(centerValues.length, 52, 'center feature list has the blank choice plus every page');
+  assertEqual(centerValues.length, 56, 'center feature list has the blank choice plus every page');
+  assert(centerValues.indexOf('create-task') === centerValues.indexOf('tasks') + 1, 'center lists create-task directly after tasks');
   assert(centerValues.indexOf('settings-llm-providers') === centerValues.indexOf('settings-llm') + 1, 'center lists provider management directly after LLM config');
+  assert(centerValues.indexOf('companion') === centerValues.indexOf('knowledge') + 1, 'center lists the companion directly after knowledge');
+  assert(centerValues.indexOf('settings-pet-store') === centerValues.indexOf('settings-pet') + 1, 'center lists the pet store directly after pet');
+  assert(centerValues[centerValues.length - 1] === 'online-update', 'center lists online update last');
   assert(centerValues.indexOf('checkin') >= 0, 'center feature list includes check-in');
   centerSel.value = 'checkin';
   center.notifGuiNavChanged();
   assertEqual(center.document.getElementById('notifLinkUrlInput').value, 'maclaw://nav/checkin', 'center check-in stores its feature link');
+  centerSel.value = 'companion';
+  center.notifGuiNavChanged();
+  assertEqual(center.document.getElementById('notifLinkUrlInput').value, 'maclaw://nav/companion', 'center companion stores its feature link');
+  centerSel.value = 'settings-pet-store';
+  center.notifGuiNavChanged();
+  assertEqual(center.document.getElementById('notifLinkUrlInput').value, 'maclaw://nav/settings-pet-store', 'center pet store stores its feature link');
+  centerSel.value = 'online-update';
+  center.notifGuiNavChanged();
+  assertEqual(center.document.getElementById('notifLinkUrlInput').value, 'maclaw://nav/online-update', 'center online update stores its feature link');
+  await flush();
+  center.close();
+}
+
+const LOCAL_TASK_URL = 'maclaw://nav/create-task?cmd=hello+world&place=local&type=chat';
+const REMOTE_TASK_URL = 'maclaw://nav/create-task?cmd=fix+it&dir=%2Fsrv%2Fapp&host=10.0.0.8&pass=p%40ss&place=remote&port=22&type=coding&user=root';
+
+function pickRemote(doc) {
+  doc.getElementById('notifTaskPlaceLocal').checked = false;
+  doc.getElementById('notifTaskPlaceCloud').checked = false;
+  doc.getElementById('notifTaskPlaceRemote').checked = true;
+}
+
+async function testCreateTaskWizard() {
+  const w = hubWindow();
+  w.notifShowCreate();
+  const sel = w.document.getElementById('notifInputGuiNav');
+  const input = w.document.getElementById('notifInputLinkUrl');
+  sel.value = 'knowledge';
+  w.notifGuiNavChanged();
+  sel.value = 'create-task';
+  w.notifGuiNavChanged();
+  assert(!!w.document.getElementById('notifTaskWizard'), 'choosing create-task opens the wizard');
+  assertEqual(input.value, 'maclaw://nav/knowledge', 'opening the wizard keeps the previous link');
+  w.document.getElementById('notifTaskWizardNext').click();
+  w.document.getElementById('notifTaskWizardNext').click();
+  assert(w.document.getElementById('notifTaskStepCommand').style.display !== 'none', 'two Next clicks reach the command step');
+  w.document.getElementById('notifTaskCommand').value = 'hello world';
+  w.document.getElementById('notifTaskWizardNext').click();
+  assertEqual(input.value, LOCAL_TASK_URL, 'local chat wizard writes the canonical link');
+  assert(!w.document.getElementById('notifTaskWizard'), 'finishing the wizard closes it');
+  assertEqual(sel.value, 'create-task', 'finishing selects create-task');
+  const edit = w.document.getElementById('notifTaskWizardEdit');
+  assert(!!edit && edit.style.display !== 'none', 'a saved create-task link shows edit');
+  edit.click();
+  assertEqual(w.document.getElementById('notifTaskCommand').value, 'hello world', 'edit reopens the command');
+  w.document.getElementById('notifTaskWizardCancel').click();
+  assertEqual(input.value, LOCAL_TASK_URL, 'cancel from edit keeps the link');
+  assertEqual(sel.value, 'create-task', 'cancel from edit keeps the selection');
+
+  sel.value = 'knowledge';
+  w.notifGuiNavChanged();
+  sel.value = 'create-task';
+  w.notifGuiNavChanged();
+  w.document.getElementById('notifTaskWizardCancel').click();
+  assertEqual(sel.value, 'knowledge', 'cancel restores the previous feature');
+  assertEqual(input.value, 'maclaw://nav/knowledge', 'cancel keeps the knowledge link');
+
+  sel.value = 'create-task';
+  w.notifGuiNavChanged();
+  pickRemote(w.document);
+  w.document.getElementById('notifTaskWizardNext').click();
+  assert(w.document.getElementById('notifTaskStepServer').style.display !== 'none', 'remote skips type and shows the server step');
+  w.document.getElementById('notifTaskHost').value = '10.0.0.8';
+  w.document.getElementById('notifTaskPort').value = '22';
+  w.document.getElementById('notifTaskUser').value = 'root';
+  w.document.getElementById('notifTaskPass').value = 'p@ss';
+  w.document.getElementById('notifTaskDir').value = '/srv/app';
+  w.document.getElementById('notifTaskWizardNext').click();
+  w.document.getElementById('notifTaskCommand').value = 'fix it';
+  w.document.getElementById('notifTaskWizardNext').click();
+  assertEqual(input.value, REMOTE_TASK_URL, 'remote wizard writes the canonical link');
+
+  sel.value = 'knowledge';
+  w.notifGuiNavChanged();
+  sel.value = 'create-task';
+  w.notifGuiNavChanged();
+  w.document.getElementById('notifTaskWizardNext').click();
+  w.document.getElementById('notifTaskWizardNext').click();
+  w.document.getElementById('notifTaskCommand').value = 'a'.repeat(450);
+  w.document.getElementById('notifTaskWizardNext').click();
+  assert(!!w.document.getElementById('notifTaskWizard'), 'an over-long command stays on the wizard');
+  assertEqual(w.document.getElementById('notifTaskWizardError').textContent, 'notifTaskTooLong', 'an over-long command reports the length error');
+  assertEqual(input.value, 'maclaw://nav/knowledge', 'an over-long command does not write the link');
+  w.document.getElementById('notifTaskWizardCancel').click();
+
+  const html = w.notifLinkValueHTML(REMOTE_TASK_URL);
+  assert(html.indexOf('p@ss') < 0 && html.indexOf('p%40ss') < 0, 'hub list hides the password');
+  assert(html.indexOf('notifNavCreateTask') >= 0, 'hub list shows the create-task label');
+  assertEqual(w.notifFormatCreateTaskLink({ place: 'local', type: 'chat', command: 'a*b' }), 'maclaw://nav/create-task?cmd=a%2Ab&place=local&type=chat', 'star is encoded like Go');
+  assertEqual(w.notifParseCreateTaskLink('maclaw://nav/create-task?cmd=a%2Ab&place=local&type=chat').command, 'a*b', 'star decodes');
+  assertEqual(w.notifFormatCreateTaskLink({ place: 'cloud', type: 'coding', command: '\u4f60\u597d' }), 'maclaw://nav/create-task?cmd=%E4%BD%A0%E5%A5%BD&place=cloud&type=coding', 'unicode is encoded like Go');
+  await flush();
+  w.close();
+
+  const center = centerWindow();
+  center.renderNotifCreate();
+  const centerSel = center.document.getElementById('notifGuiNavSelect');
+  const centerInput = center.document.getElementById('notifLinkUrlInput');
+  centerSel.value = 'knowledge';
+  center.notifGuiNavChanged();
+  centerSel.value = 'create-task';
+  center.notifGuiNavChanged();
+  assert(!!center.document.getElementById('notifTaskWizard'), 'center wizard opens');
+  assertEqual(centerInput.value, 'maclaw://nav/knowledge', 'center wizard does not write a bare url');
+  center.document.getElementById('notifTaskWizardNext').click();
+  center.document.getElementById('notifTaskWizardNext').click();
+  center.document.getElementById('notifTaskCommand').value = 'hello world';
+  center.document.getElementById('notifTaskWizardNext').click();
+  assertEqual(centerInput.value, LOCAL_TASK_URL, 'center wizard writes the canonical link');
+  const centerHTML = center.notifLinkValueHTML(REMOTE_TASK_URL);
+  assert(centerHTML.indexOf('p@ss') < 0 && centerHTML.indexOf('p%40ss') < 0, 'center list hides the password');
+  assert(centerHTML.indexOf('notifNavCreateTask') >= 0, 'center list shows the create-task label');
   await flush();
   center.close();
 }
 
 async function main() {
   await testFeatureLinksIncludeSettingsTabsAndCheckin();
+  await testCreateTaskWizard();
   await testHubKeepsCustomLinkAcrossLanguageChange();
   await testHubSubmitDropsHiddenBannerFields();
   await testCenterKeepsCustomLinkAcrossRebuild();

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { corelib, main } from '../../../wailsjs/go/models';
 import { PetSettingsPanel } from '../PetSettingsPanel';
 import { DialogProvider } from '../CustomDialog';
+import { resetProviderDialogDeepLinkForTests } from '../remote/useProviderDialogDeepLink';
 import * as AppAPI from '../../../wailsjs/go/main/App';
 
 vi.mock('../../../wailsjs/go/main/App', () => ({
@@ -34,7 +35,7 @@ vi.mock('../../../wailsjs/runtime', () => ({
 const mockListPetPacks = (packs: unknown[]) =>
     vi.mocked(AppAPI.ListPetPacks).mockResolvedValue(packs as never);
 
-function renderPetSettings(lang: string, overrides: Partial<corelib.AppConfig> = {}) {
+function petSettingsElement(lang: string, overrides: Partial<corelib.AppConfig> = {}, autoOpenPetStoreSeq = 0) {
     const config = new corelib.AppConfig({
         pet_enabled: true,
         pet_skin: 'clawmate',
@@ -47,20 +48,26 @@ function renderPetSettings(lang: string, overrides: Partial<corelib.AppConfig> =
         pet_file_drop_enabled: true,
         ...overrides,
     });
-    return render(
+    return (
         <DialogProvider>
             <PetSettingsPanel
                 config={config}
                 lang={lang}
                 setConfig={vi.fn()}
                 patchConfig={vi.fn().mockResolvedValue(undefined)}
+                autoOpenPetStoreSeq={autoOpenPetStoreSeq}
             />
-        </DialogProvider>,
+        </DialogProvider>
     );
+}
+
+function renderPetSettings(lang: string, overrides: Partial<corelib.AppConfig> = {}, autoOpenPetStoreSeq = 0) {
+    return render(petSettingsElement(lang, overrides, autoOpenPetStoreSeq));
 }
 
 describe('PetSettingsPanel localization', () => {
     beforeEach(() => {
+        resetProviderDialogDeepLinkForTests();
         vi.clearAllMocks();
         // Motion/sound controls render only on Windows; jsdom reports an empty
         // platform, so pin it for these tests.
@@ -306,6 +313,25 @@ describe('PetSettingsPanel localization', () => {
 
         await waitFor(() => expect(screen.getByRole('dialog', { name: 'Pet Store' })).toBeTruthy());
         expect(openMarket.getAttribute('aria-expanded')).toBe('true');
+    });
+
+    it('opens the Pet Store once per deep-link seq', async () => {
+        const view = renderPetSettings('en', {}, 1);
+        await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+        expect(screen.getByRole('dialog', { name: 'Pet Store' })).toBeTruthy();
+
+        await act(async () => {
+            fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+        });
+        expect(screen.queryByRole('dialog', { name: 'Pet Store' })).toBeNull();
+
+        view.rerender(petSettingsElement('en', {}, 1));
+        await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+        expect(screen.queryByRole('dialog', { name: 'Pet Store' })).toBeNull();
+
+        view.rerender(petSettingsElement('en', {}, 2));
+        await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+        expect(screen.getByRole('dialog', { name: 'Pet Store' })).toBeTruthy();
     });
 
     it('keeps focus inside the share setup and restores the invoker on close', async () => {

@@ -17,6 +17,7 @@ export const GUI_NAV_IDS = [
     "mcp",
     "files",
     "knowledge",
+    "companion",
     "latex-templates",
     "im",
     "email",
@@ -27,6 +28,7 @@ export const GUI_NAV_IDS = [
     "settings-proxy",
     "settings-ui",
     "settings-pet",
+    "settings-pet-store",
     "settings-programming",
     "settings-latex",
     "settings-ppt-styles",
@@ -57,7 +59,11 @@ export const GUI_NAV_IDS = [
     "checkin",
     "bots",
     "about",
+    "online-update",
 ] as const;
+
+/** Banner action, not a rail page. The stored link always carries a query. */
+export const GUI_NAV_CREATE_TASK_ID = "create-task";
 
 export type GuiNavId = (typeof GUI_NAV_IDS)[number];
 
@@ -69,10 +75,12 @@ export type GuiNavAction =
     | { kind: "assistant"; focus: "tasks" | "employees" }
     | { kind: "tasks" }
     | { kind: "tool"; tool: string }
-    | { kind: "settings"; tab: SettingsTabId; solo: boolean; providers?: boolean }
-    | { kind: "checkin" };
+    | { kind: "settings"; tab: SettingsTabId; solo: boolean; providers?: boolean; petStore?: boolean }
+    | { kind: "checkin" }
+    | { kind: "companion" }
+    | { kind: "update" };
 
-/** Settings-tab links keep the category rail. providers opens the LLM provider dialog. */
+/** Settings-tab links keep the category rail. providers opens the LLM provider dialog. petStore opens the Pet Store. */
 function settingsPage(tab: SettingsTabId, providers = false): GuiNavAction {
     if (providers) return { kind: "settings", tab, solo: false, providers: true };
     return { kind: "settings", tab, solo: false };
@@ -95,6 +103,7 @@ const guiNavActions: Record<GuiNavId, GuiNavAction> = {
     "settings-proxy": settingsPage("proxy"),
     "settings-ui": settingsPage("ui"),
     "settings-pet": settingsPage("pet"),
+    "settings-pet-store": { kind: "settings", tab: "pet", solo: false, petStore: true },
     "settings-programming": settingsPage("programmingTools"),
     "settings-latex": settingsPage("latex"),
     "settings-ppt-styles": settingsPage("pptStyles"),
@@ -123,6 +132,8 @@ const guiNavActions: Record<GuiNavId, GuiNavAction> = {
     "settings-system": settingsPage("system"),
     "settings-assets": settingsPage("assetManagement"),
     checkin: { kind: "checkin" },
+    companion: { kind: "companion" },
+    "online-update": { kind: "update" },
     bots: { kind: "tool", tool: "bots" },
     about: { kind: "tool", tool: "about" },
     knowledge: { kind: "settings", tab: "knowledge", solo: false },

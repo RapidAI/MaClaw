@@ -196,6 +196,12 @@ export type OpenCreateCodingTaskDetail = {
 export const EVENT_OPEN_NEW_TASK_WIZARD = "maclaw:open-new-task-wizard";
 
 /**
+ * Pinned banner create-task link. The detail is a CreateTaskLink from
+ * utils/createTaskLink.ts. The new-task wiring starts the task.
+ */
+export const EVENT_OPEN_CREATE_TASK_LINK = "maclaw:open-create-task-link";
+
+/**
  * New-task title bar. Opens the About problem-report dialog, which also
  * accepts a feature request. The dialog lives in App, so the title bar
  * does not take a callback through the assistant panel.

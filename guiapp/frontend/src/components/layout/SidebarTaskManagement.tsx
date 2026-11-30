@@ -1,14 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FocusEvent } from 'react';
 import { Z } from "../ui/zIndex";
 import { createPortal } from 'react-dom';
-import { AbortCloudWorkspaceTaskProvision, CloudWorkspaceCacheDir, CloudWorkspaceEntitlement, CompleteCloudWorkspaceTaskProvision, CopyCloudWorkspaceTaskFilesToLocal, CopyTaskFilesToCloudWorkspace, CreateCloudWorkspace, DeleteCloudAgent, DeleteCloudWorkspace, DownloadCloudAgentWorkspace, DuplicateTask, ForceDeleteCloudWorkspace, GetProjectScene, GetRemoteCodingTaskMeta, ListExperts, ListManagedIndustryExperts, LoadConfig, MoveTaskConversation, OpenProjectDirectory, PrepareCloudWorkspace, ProvisionCloudWorkspaceTask, RenameCloudAgent, RenameCloudWorkspace, RestoreCloudWorkspace, ResumeCloudAgent, ResumeCloudWorkspaceTask, SelectWorkingDir, ShowFileCompanion, StopCloudAgent, TestRemoteSSHConnection, UpdateRemoteCodingTaskMeta, UploadDirectoryToCloudAgent, UploadFilesToCloudAgent } from '../../../wailsjs/go/main/App';
+import { AbortCloudWorkspaceTaskProvision, ClearTransferredTaskFiles, CloudWorkspaceCacheDir, CloudWorkspaceEntitlement, CompleteCloudWorkspaceTaskProvision, CopyCloudAgentFilesToLocal, CopyTaskFilesToCloudAgent, CreateCloudAgent, CreateCloudWorkspace, DeleteCloudAgent, DeleteCloudWorkspace, DownloadCloudAgentWorkspace, DuplicateTask, ForceDeleteCloudWorkspace, GetRemoteCodingTaskMeta, ListExperts, ListManagedIndustryExperts, LoadConfig, OpenProjectDirectory, PrepareCloudWorkspace, ProvisionCloudWorkspaceTask, RenameCloudAgent, RenameCloudWorkspace, RestoreCloudWorkspace, ResumeCloudAgent, ResumeCloudWorkspaceTask, SelectWorkingDir, ShowFileCompanion, StopCloudAgent, TestRemoteSSHConnection, UpdateRemoteCodingTaskMeta, UploadDirectoryToCloudAgent, UploadFilesToCloudAgent } from '../../../wailsjs/go/main/App';
 import { EventsEmit } from '../../../wailsjs/runtime';
 import { EVENT_MACLAW_CONFIG_CHANGED, EVENT_OPEN_CLOUD_DRIVE, EVENT_OPEN_CREATE_CODING_TASK, EVENT_NEW_TASK_WIZARD_BLOCKED, EVENT_OPEN_NEW_TASK_WIZARD, EVENT_PROJECT_TASK_CLOSED, type OpenCreateCodingTaskDetail } from '../../constants/events';
 import { localizeText } from '../../i18n';
 import { openSettingsTab } from '../../utils/settingsNavigation';
 import { restoreCloudWorkspaceTasksShared, invalidateCloudWorkspaceTaskRestore } from '../../utils/cloudWorkspaceTaskRestore';
 import { ProjectSearchIcon } from '../ai/ProjectSearchIcon';
-import type { ProjectSceneDetail } from '../ai/ProjectSceneDetailPanel';
 import { listedTaskTitle } from '../ai/describeTaskTitle';
 import { agentModeFromTaskTags, cloudSafePathLabel, cloudWorkspaceIdFromPath, isCloudWorkspacePath, cloudWorkspaceIdFromTags, cloudWorkspaceIdFromTaskFields, cloudWorkspaceSharePermissionFromTags, cloudWorkspaceSharedFromFromTags, CODING_TASK_COMMAND_MAX_LEN, isCloudWorkspaceTask, isExplicitTaskCopy, isOwnedCloudWorkspaceTask, isPureCodingTaskTags, isRemoteMaintenanceTaskTags, isTaskManagementTaskRow, lookupCloudWorkspaceDisplayName, rememberCloudWorkspaceDisplayNames, REVEAL_CLOUD_WORKSPACE_FILES_EVENT, remoteCodingMetaFromTaskTags, remoteHostFromTaskTags, remoteWorkspaceLocationLabel, scrubCloudWorkspaceError, visibleTaskRows, type PureCodingAgentMode } from '../ai/codingTaskMode';
 import { closeCloudAssistant, cloudAgentCatalog, cloudAgentsFromList, onCloudAgentListRefresh, openCloudAgent, requestCloudAgentListRefresh, useCloudAssistantId } from './cloudAgentAssistant';
@@ -19,7 +18,7 @@ import { CloudAgentFilesDialog } from './CloudAgentFilesDialog';
 import { CloudWorkspaceFilesDialog } from './CloudWorkspaceFilesDialog';
 import { GlyphCloudDrive, GlyphClose, GlyphFolder } from './cloudDriveGlyphs';
 import { CloudWorkspaceShareDialog } from './CloudWorkspaceShareDialog';
-import { TaskWorkspaceTransferDialog, type TaskTransferCloudWorkspace, type TaskTransferDirection, type TaskTransferTarget } from './TaskWorkspaceTransferDialog';
+import { TaskWorkspaceTransferDialog, type TaskTransferDirection, type TaskTransferTarget } from './TaskWorkspaceTransferDialog';
 import './cloudOverview.css';
 import { coerceActiveAssistantTask, expertIDFromTaskTags, logAIPanelDiagnostic, normalizeProjectSessionPath, type ActiveAssistantTaskIdentity } from '../ai/aiAssistantPanelSessionUtils';
 
@@ -47,7 +46,6 @@ import { dismissNewTaskCover } from '../ai/task-config/newTaskCoverHold';
 import { TaskMachineBar } from './TaskMachineBar';
 import { useTaskRemoteControl } from './useTaskRemoteControl';
 import type { NewTaskWizardSeed } from '../ai/task-config/taskDraft';
-import { SidebarTaskEvidencePanel } from './SidebarTaskEvidencePanel';
 
 export type TaskManagementItem = {
     id?: string;
@@ -385,7 +383,13 @@ const TaskFolderIcon = ({ open }: { open: boolean }) => (
     </svg>
 );
 
+// Plain chat ('task') and local coding ('coding') rows draw NO trailing glyph
+// (removed 2026-11-30: every ordinary row carried one, pure noise). The kinds
+// stay meaningful as row data (`data-task-kind`) and the coding/remote badge
+// below the title keeps marking those rows; pin/reference/remote/cloud keep
+// their markers.
 const TaskTypeIcon = ({ kind, lang, maintenance = false }: { kind: TaskIconKind; lang: string; maintenance?: boolean }) => {
+    if (kind === 'task' || kind === 'coding') return null;
     const label = taskIconLabel(kind, lang, maintenance);
     const iconColor = kind === 'cloud_workspace'
         ? 'color-mix(in srgb, var(--theme-primary-strong) 78%, var(--theme-text-primary))'
@@ -421,13 +425,6 @@ const TaskTypeIcon = ({ kind, lang, maintenance = false }: { kind: TaskIconKind;
                         <path {...TASK_ICON_PROPS} d="M9 17h4" />
                     </>
                 )}
-                {kind === 'coding' && (
-                    <>
-                        <path {...TASK_ICON_PROPS} d="M8 8 4.5 12 8 16" />
-                        <path {...TASK_ICON_PROPS} d="m16 8 3.5 4L16 16" />
-                        <path {...TASK_ICON_PROPS} d="m13 7-2 10" />
-                    </>
-                )}
                 {kind === 'remote_coding' && (
                     <>
                         <rect {...TASK_ICON_PROPS} x="3" y="5" width="18" height="12" rx="2" />
@@ -440,16 +437,6 @@ const TaskTypeIcon = ({ kind, lang, maintenance = false }: { kind: TaskIconKind;
                         <path {...TASK_ICON_PROPS} d="M7.5 18.5h10a4 4 0 1 0-.35-7.98A6 6 0 1 0 7.5 18.5z" />
                         <path {...TASK_ICON_PROPS} d="M12 13v5" />
                         <path {...TASK_ICON_PROPS} d="m9.5 15.5 2.5 2.5 2.5-2.5" />
-                    </>
-                )}
-                {kind === 'task' && (
-                    <>
-                        <path {...TASK_ICON_PROPS} d="M8 6h11" />
-                        <path {...TASK_ICON_PROPS} d="M8 12h11" />
-                        <path {...TASK_ICON_PROPS} d="M8 18h11" />
-                        <path {...TASK_ICON_PROPS} d="m3.5 6 1 1 2-2" />
-                        <path {...TASK_ICON_PROPS} d="m3.5 12 1 1 2-2" />
-                        <path {...TASK_ICON_PROPS} d="m3.5 18 1 1 2-2" />
                     </>
                 )}
             </svg>
@@ -527,7 +514,6 @@ export type SidebarTaskManagementProps = {
     renameValue: string;
     setRenameValue: (value: string) => void;
     resumeTask: (projectPath: string, task?: TaskManagementItem) => Promise<boolean | void> | boolean | void;
-    continueWorkflowProject?: (projectPath: string) => Promise<void> | void;
     assistantReady?: boolean;
     onTaskSwitchBlocked?: () => void;
     /**
@@ -1884,10 +1870,12 @@ function buildTaskContextMenuItems(opts: {
     allowCloudWorkspaceBrowse?: boolean;
     onShareCloudWorkspace?: (workspaceId: string, name: string) => void;
     /**
-     * Starts a "转移到云端 / 转移到本地" move. Local rows move into a cloud
-     * workspace, cloud workspace rows move onto this computer.
+     * Starts "转移到云端" for an ordinary local task. Cloud workspace rows and
+     * remote-coding rows are not convertible: their files are not on this computer.
      */
     onTransferTask?: (menu: NonNullable<TaskContextMenu>, direction: TaskTransferDirection) => void;
+    /** Tenant switch for cloud Agents. The move item stays hidden until this is known. */
+    allowCloudAgentTransfer?: boolean;
     /** Moves the task into or out of the Archive folder. */
     onArchiveTask?: (menu: NonNullable<TaskContextMenu>, archived: boolean) => void;
     /** Set while a remote machine tab is selected. View hides mutations. Operate keeps rename and pin. */
@@ -1899,7 +1887,7 @@ function buildTaskContextMenuItems(opts: {
 }): TaskContextMenuItem[] {
     const {
         lang, menu, setRenamingTaskPath, setRenameValue,
-        setTaskContextMenu, pinTask, onNewTaskFromTask, onDuplicateTask, confirmRemoveTask, refreshTasks, openEditRemoteDialog, browseCloudWorkspace, allowCloudWorkspaceBrowse, onShareCloudWorkspace, onTransferTask, onArchiveTask,
+        setTaskContextMenu, pinTask, onNewTaskFromTask, onDuplicateTask, confirmRemoveTask, refreshTasks, openEditRemoteDialog, browseCloudWorkspace, allowCloudWorkspaceBrowse, onShareCloudWorkspace, onTransferTask, allowCloudAgentTransfer, onArchiveTask,
     } = opts;
     // Delete matches the other rows: confirm, then hide the task and drop its
     // archive key. The menu close lives in confirmRemoveTask.
@@ -2014,21 +2002,21 @@ function buildTaskContextMenuItems(opts: {
             action: () => { setTaskContextMenu(null); void openEditRemoteDialog(menu.projectPath, menu.name, menu.tags); },
         });
     }
-    // A workspace move swaps the task's environment, so it is offered exactly
-    // where the counterpart environment exists: local rows can go to the cloud,
-    // cloud workspace rows can come back to this computer.
-    if (onTransferTask && (cloudWorkspaceId || !menu.isRemoteCoding)) {
-        const toCloud = !cloudWorkspaceId;
+    // Ordinary local tasks convert into a cloud Agent. A cloud workspace row
+    // keeps its own files on the Hub workspace, and a remote-coding row's files
+    // are on the SSH host, so neither can be uploaded from this computer.
+    if (onTransferTask && allowCloudAgentTransfer && !cloudWorkspaceId && !menu.isRemoteCoding) {
         items.push({
-            label: toCloud
-                ? textForLang(lang, 'Move to cloud…', '转移到云端…', '轉移到雲端…')
-                : textForLang(lang, 'Move to this computer…', '转移到本地…', '轉移到本機…'),
-            icon: toCloud ? 'cloud' : 'local',
-            testId: toCloud ? 'task-context-move-to-cloud' : 'task-context-move-to-local',
-            title: toCloud
-                ? textForLang(lang, 'Copy this task and its files into a cloud workspace', '把该任务及其文件复制到一个云端工作区', '把該任務及其檔案複製到一個雲端工作區')
-                : textForLang(lang, 'Copy this cloud task and its files into a local folder', '把该云端任务及其文件复制到一个本地目录', '把該雲端任務及其檔案複製到一個本機目錄'),
-            action: () => onTransferTask(menu, toCloud ? 'to-cloud' : 'to-local'),
+            label: textForLang(lang, 'Move to cloud…', '转移到云端…', '轉移到雲端…'),
+            icon: 'cloud',
+            testId: 'task-context-move-to-cloud',
+            title: textForLang(
+                lang,
+                'Copy this task and its working-directory files into a cloud Agent. You can keep the original task, or move the files and remove it.',
+                '把该任务及其工作目录中的文件复制到一个云端 Agent。可保留原任务，或移动文件并删除原任务。',
+                '把該任務及其工作目錄中的檔案複製到一個雲端 Agent。可保留原任務，或移動檔案並刪除原任務。',
+            ),
+            action: () => onTransferTask(menu, 'to-cloud'),
         });
     }
     items.push({
@@ -2692,7 +2680,6 @@ export const SidebarTaskManagement = ({
     renameValue,
     setRenameValue,
     resumeTask,
-    continueWorkflowProject = () => {},
     assistantReady = true,
     onTaskSwitchBlocked,
     createTask,
@@ -2778,7 +2765,6 @@ export const SidebarTaskManagement = ({
     const cloudAgentsEnabled = useCloudAgentsEnabled();
     const [cloudAgents, setCloudAgents] = useState<CloudAgentListItem[]>([]);
     const [cloudListEpoch, setCloudListEpoch] = useState(0);
-    const [cloudFolderCollapsed, setCloudFolderCollapsed] = useState(false);
     const cloudOpenRevision = useCloudOpenRevision();
     const openCloudId = useCloudAssistantId();
     /** 云端页签选中：点了云端页签，或主面板正看着一个云端任务（行点击会像点页签一样高亮云端）。 */
@@ -2893,24 +2879,34 @@ export const SidebarTaskManagement = ({
         setCloudOverviewOpen(false);
     };
     const [selectingWorkingDir, setSelectingWorkingDir] = useState(false);
-    /** In-flight "转移到云端 / 转移到本地" request; non-null while its dialog is open. */
+    /** In-flight local ↔ cloud Agent conversion; non-null while its dialog is open. */
     const [transferRequest, setTransferRequest] = useState<{
         direction: TaskTransferDirection;
         projectPath: string;
+        /** Set when the source is a cloud Agent. */
+        cloudAgentId?: string;
         name: string;
         tags?: string[];
         /** Execution mode carried over to the task created at the target. */
         mode?: 'coding_dev';
     } | null>(null);
+    // A failed step must not create a second destination when the user retries.
+    const transferProgressRef = useRef<{
+        cloudId?: string;
+        cloudName?: string;
+        cloudKind?: string;
+        cloudStatus?: string;
+        filesCopied?: boolean;
+        fileCount?: number;
+        /** Folder that already received the cloud files. A retry must not switch it. */
+        localDir?: string;
+        localCreated?: boolean;
+        /** Local files are already gone, so the original row still has to leave the list. */
+        sourceCleared?: boolean;
+    }>({});
     const [transferBusy, setTransferBusy] = useState(false);
     const [transferError, setTransferError] = useState('');
     const [transferLocalDir, setTransferLocalDir] = useState('');
-    const [sceneDetailPath, setSceneDetailPath] = useState<string | null>(null);
-    const [sceneDetail, setSceneDetail] = useState<ProjectSceneDetail | null>(null);
-    const [sceneDetailLoading, setSceneDetailLoading] = useState(false);
-    const [sceneDetailError, setSceneDetailError] = useState('');
-    /** Invalidates an older evidence request when a row is closed or another row opens. */
-    const sceneDetailRequestGenRef = useRef(0);
     const [openingTaskPath, setOpeningTaskPath] = useState<string | null>(null);
     // State updates too late to collapse the click+click+dblclick of one gesture.
     // The timestamp also covers a resume that finishes before the second click.
@@ -3431,6 +3427,52 @@ export const SidebarTaskManagement = ({
     }, []);
     const [taskFilter, setTaskFilter] = useState<TaskStatusFilter>('all');
     const [workspaceFilter, setWorkspaceFilter] = useState<'all' | TaskWorkspaceKind>('all');
+    // 任务统计区两态（data-stats-mode）：整块要么 display:none，要么 absolute
+    // 浮在机器页签行上方——永远不进文档流，出现/消失都不移动下方任何一行，
+    // 面板零闪动。悬停或键盘聚焦机器页签时浮出（锚在页签行上方，不盖住页签
+    // 本身，页签点击切换不受影响）；有非默认筛选生效时浮窗钉住常显，筛选状态
+    // 保持可见、可一键清除（点「全部」后随浮窗一起消失，同样不动布局）。浮窗
+    // 进出带意图延迟：hover-intent 140ms 避免鼠标路过页签时闪现，离开宽限
+    // 200ms 让指针从页签跨缝隙进入浮窗而不断开。
+    const [localStatsOpen, setLocalStatsOpen] = useState(false);
+    const localStatsOpenRef = useRef(false);
+    const statsOpenTimerRef = useRef<number | null>(null);
+    const statsCloseTimerRef = useRef<number | null>(null);
+    const clearLocalStatsTimers = useCallback(() => {
+        if (statsOpenTimerRef.current !== null) { window.clearTimeout(statsOpenTimerRef.current); statsOpenTimerRef.current = null; }
+        if (statsCloseTimerRef.current !== null) { window.clearTimeout(statsCloseTimerRef.current); statsCloseTimerRef.current = null; }
+    }, []);
+    const openLocalStatsSoon = useCallback(() => {
+        if (statsCloseTimerRef.current !== null) { window.clearTimeout(statsCloseTimerRef.current); statsCloseTimerRef.current = null; }
+        if (statsOpenTimerRef.current !== null || localStatsOpenRef.current) return;
+        statsOpenTimerRef.current = window.setTimeout(() => {
+            statsOpenTimerRef.current = null;
+            localStatsOpenRef.current = true;
+            setLocalStatsOpen(true);
+        }, 140);
+    }, []);
+    const closeLocalStatsSoon = useCallback(() => {
+        if (statsOpenTimerRef.current !== null) { window.clearTimeout(statsOpenTimerRef.current); statsOpenTimerRef.current = null; }
+        if (statsCloseTimerRef.current !== null || !localStatsOpenRef.current) return;
+        statsCloseTimerRef.current = window.setTimeout(() => {
+            statsCloseTimerRef.current = null;
+            localStatsOpenRef.current = false;
+            setLocalStatsOpen(false);
+        }, 200);
+    }, []);
+    const cancelLocalStatsClose = useCallback(() => {
+        if (statsCloseTimerRef.current !== null) { window.clearTimeout(statsCloseTimerRef.current); statsCloseTimerRef.current = null; }
+    }, []);
+    useEffect(() => clearLocalStatsTimers, [clearLocalStatsTimers]);
+    const localStatsFiltersActive = taskFilter !== 'all' || workspaceFilter !== 'all';
+    // 云端页签一律无浮窗：chips 只属于机器列表（云端页签下 visibleTasks 仍是
+    // 本机任务，计数对不上，标题也只会是「云端任务」）。门控放在 mode 本身而
+    // 不是只在 hover 入口——悬停本机后 140ms 内点走云端，已布防的开启计时器
+    // 仍会触发，mode 门控保证这种泄漏也不会在云端页签弹出卡片。远程机器页签
+    // 照常显示——chips 对远程列表同样生效，隐藏默认行后这是它的唯一入口。
+    const statsAreaMode: 'hidden' | 'float' = !cloudTabSelected && (localStatsOpen || localStatsFiltersActive)
+        ? 'float'
+        : 'hidden';
     // A filter that leaves only a still-collapsed Archive shows those rows
     // without saving the folder as expanded. Dismiss and reopen stay on this
     // view. The snapshot is whether Archive was collapsed when the filter
@@ -3798,6 +3840,30 @@ export const SidebarTaskManagement = ({
                 testId: 'cloud-agent-context-upload-dir',
                 title: textForLang(lang, 'Upload a local folder into the workspace', '选择本地文件夹上传到云端任务的工作目录', '選擇本機資料夾上傳到雲端任務的工作目錄'),
                 action: () => { setCloudContextMenu(null); void uploadToCloudAgent(item, true); },
+            },
+            {
+                label: textForLang(lang, 'Move to this computer…', '转移到本地…', '轉移到本機…'),
+                icon: 'local',
+                testId: 'cloud-agent-context-move-to-local',
+                title: textForLang(
+                    lang,
+                    'Copy this cloud Agent and its working-directory files into a local task. You can keep the cloud task, or move the files and delete it.',
+                    '把该云端 Agent 及其工作目录中的文件复制为本地任务。可保留云端任务，或移动文件并删除它。',
+                    '把該雲端 Agent 及其工作目錄中的檔案複製為本機任務。可保留雲端任務，或移動檔案並刪除它。',
+                ),
+                action: () => {
+                    setCloudContextMenu(null);
+                    setTransferError('');
+                    setTransferLocalDir('');
+                    transferProgressRef.current = {};
+                    setTransferRequest({
+                        direction: 'to-local',
+                        projectPath: '',
+                        cloudAgentId: item.id,
+                        name: (item.name || item.id || '').trim(),
+                        mode: item.kind === 'coding' ? 'coding_dev' : undefined,
+                    });
+                },
             },
             ...(stopOrResumeItem ? [stopOrResumeItem] : []),
             {
@@ -4849,28 +4915,6 @@ export const SidebarTaskManagement = ({
         () => cloudWorkspaceNameMapFromEntitlement(cloudEntitlement),
         [cloudEntitlement],
     );
-    // A workspace hosts at most one cloud task, so a move can only target a
-    // free workspace. Bound workspaces stay listed but disabled in the dialog:
-    // hiding them would make the destination list change shape between moves.
-    const transferCloudWorkspaceOptions = useMemo<TaskTransferCloudWorkspace[]>(
-        () => cloudWorkspaces
-            .map(row => {
-                const id = String(row.id || '').trim();
-                // Scans every task rather than the sidebar rows so occupancy
-                // matches `boundCloudWorkspaceIds`, the check the create dialog
-                // and the quota guard use. Cloud rows stay visible even without
-                // output, so this is consistency, not a behaviour fix: the
-                // destination list must not depend on list-filtering rules.
-                const bound = id ? taskForCloudWorkspace(tasks, id) : undefined;
-                return {
-                    id,
-                    name: String(row.name || '').trim() || cloudWorkspaceFallbackLabel(lang),
-                    boundTaskTitle: bound ? String(bound.name || '').trim() || listedTaskTitle(bound) : undefined,
-                };
-            })
-            .filter(row => !!row.id),
-        [cloudWorkspaces, lang, tasks],
-    );
     const cloudUsed = Math.max(Number(cloudEntitlement?.used) || 0, cloudWorkspaces.length);
     const cloudQuotaReached = cloudGranted && cloudQuota > 0 && cloudUsed >= cloudQuota;
     const cloudDeletedRowBusy = creatingTask || cloudWorkspaceBusy || cloudRestorePending;
@@ -5484,41 +5528,6 @@ export const SidebarTaskManagement = ({
         }
     };
 
-    const openSceneDetail = async (projectPath: string, fallbackName?: string, reload = false) => {
-        if (remoteRef.current.selected) return;
-        if (sceneDetailPath === projectPath && !reload) {
-            sceneDetailRequestGenRef.current += 1;
-            setSceneDetailPath(null);
-            setSceneDetail(null);
-            setSceneDetailLoading(false);
-            setSceneDetailError('');
-            return;
-        }
-        const requestGen = ++sceneDetailRequestGenRef.current;
-        setSceneDetailPath(projectPath);
-        // Never leave evidence from the previously expanded task visible while
-        // the replacement request is still resolving.
-        setSceneDetail(null);
-        setSceneDetailError('');
-        setSceneDetailLoading(true);
-        try {
-            const detail = await GetProjectScene(projectPath);
-            if (mountedRef.current && sceneDetailRequestGenRef.current === requestGen) {
-                setSceneDetail((detail || null) as ProjectSceneDetail | null);
-            }
-        } catch (error) {
-            console.error('[SidebarTaskManagement] GetProjectScene failed:', error);
-            if (mountedRef.current && sceneDetailRequestGenRef.current === requestGen) {
-                setSceneDetail({ project_path: projectPath, name: fallbackName || projectPath, recent_artifacts: [] });
-                setSceneDetailError(textForLang(lang, 'Could not load evidence', '无法加载证据', '無法載入證據'));
-            }
-        } finally {
-            if (mountedRef.current && sceneDetailRequestGenRef.current === requestGen) {
-                setSceneDetailLoading(false);
-            }
-        }
-    };
-
     /** True when this row's assistant tab is currently open (running instance). */
     const isTaskInstanceOpen = (task: TaskManagementItem): boolean => {
         const expertID = expertIDFromTaskTags(task.tags);
@@ -5665,12 +5674,12 @@ export const SidebarTaskManagement = ({
         }
     };
 
-    const handleRemoveTask = async (projectPath: string, tags?: string[], orderKey?: string) => {
+    const handleRemoveTask = async (projectPath: string, tags?: string[], orderKey?: string): Promise<boolean> => {
         if (remoteRef.current.selected) {
             setTaskListNotice(textForLang(lang, 'Remote tasks stay on the other computer.', '远端任务留在对方电脑上。', '遠端任務留在對方電腦上。'));
-            return;
+            return false;
         }
-        if (removingTaskPathsRef.current.has(projectPath)) return;
+        if (removingTaskPathsRef.current.has(projectPath)) return false;
         removingTaskPathsRef.current.add(projectPath);
         setRemovingTaskPaths(new Set(removingTaskPathsRef.current));
         setRemoveErrors(current => {
@@ -5685,7 +5694,7 @@ export const SidebarTaskManagement = ({
             // their tags so the backend can drop the expert tab caches too.
             const removed = await hideTask(projectPath, tags, true);
             if (removed === false) {
-                return;
+                return false;
             }
             emitProjectTaskClosed(projectPath);
             refreshTasks();
@@ -5720,6 +5729,7 @@ export const SidebarTaskManagement = ({
                     if (pending.size === 0) finishCloudRestoreWait();
                 }
             }
+            return true;
         } catch (error) {
             console.error('[SidebarTaskManagement] Remove task failed:', error);
             if (mountedRef.current) {
@@ -5729,6 +5739,7 @@ export const SidebarTaskManagement = ({
                     return next;
                 });
             }
+            return false;
         } finally {
             removingTaskPathsRef.current.delete(projectPath);
             if (mountedRef.current) setRemovingTaskPaths(new Set(removingTaskPathsRef.current));
@@ -5922,6 +5933,7 @@ export const SidebarTaskManagement = ({
         setTaskContextMenu(null);
         setTransferError('');
         setTransferLocalDir('');
+        transferProgressRef.current = {};
         const mode = agentModeFromTaskTags(menu.tags);
         setTransferRequest({
             direction,
@@ -5979,54 +5991,6 @@ export const SidebarTaskManagement = ({
         setTransferLocalDir(picked);
     };
 
-    /** Creates a cloud workspace for a move and returns it as a dialog row. */
-    const createCloudWorkspaceForTransfer = async (name: string): Promise<TaskTransferCloudWorkspace | null> => {
-        if (!cloudGranted) {
-            throw new Error(textForLang(lang, 'Cloud workspaces are not available for this account.', '当前账号不可用云端工作区。', '目前帳號不可用雲端工作區。'));
-        }
-        if (cloudQuotaReached) {
-            throw new Error(textForLang(lang, 'Cloud workspace quota reached. Delete a workspace first.', '已达云端工作区配额，请先删除一个工作区。', '已達雲端工作區配額，請先刪除一個工作區。'));
-        }
-        if (!beginCloudWorkspaceBusy()) return null;
-        try {
-            const id = await provisionNewCloudWorkspace(name);
-            const created = (cloudEntitlementRef.current?.workspaces || []).find(row => (row.id || '').trim() === id);
-            return { id, name: String(created?.name || '').trim() || name };
-        } finally {
-            endCloudWorkspaceBusy();
-        }
-    };
-
-    /** Asks whether the copied source task should be removed from the list. */
-    const confirmRemoveTransferSource = async (request: { direction: TaskTransferDirection; projectPath: string; name: string; tags?: string[] }) => {
-        const name = String(request.name || '').trim();
-        // Removing a task only hides it, so the files survive either way — but
-        // a cloud source keeps them in its workspace, not on this disk.
-        const fromCloud = request.direction === 'to-local';
-        const confirmed = await showConfirm(
-            textForLang(
-                lang,
-                fromCloud
-                    ? `The copy is in place. Delete the source task "${name}" from the list now? Its files stay in the cloud workspace.`
-                    : `The copy is in place. Delete the source task "${name}" from the list now? Its files stay on disk.`,
-                fromCloud
-                    ? `已生成副本。现在删除源任务「${name}」吗？该任务的文件仍保留在云端工作区中。`
-                    : `已生成副本。现在删除源任务「${name}」吗？该任务的文件仍保留在磁盘上。`,
-                fromCloud
-                    ? `已建立副本。現在刪除源任務「${name}」嗎？該任務的檔案仍保留在雲端工作區中。`
-                    : `已建立副本。現在刪除源任務「${name}」嗎？該任務的檔案仍保留在磁碟上。`,
-            ),
-            textForLang(lang, 'Delete the source task?', '是否删除源任务？', '是否刪除源任務？'),
-            {
-                confirmText: textForLang(lang, 'Delete', '删除', '刪除'),
-                cancelText: textForLang(lang, 'Keep it', '保留', '保留'),
-                confirmVariant: 'danger',
-            },
-        );
-        if (!confirmed || !mountedRef.current) return;
-        await handleRemoveTask(request.projectPath, expertIDFromTaskTags(request.tags) ? request.tags : undefined);
-    };
-
     const confirmTaskTransfer = async (target: TaskTransferTarget) => {
         const request = transferRequest;
         if (!request || transferBusy || !mountedRef.current) return;
@@ -6039,63 +6003,142 @@ export const SidebarTaskManagement = ({
         }
         setTransferBusy(true);
         setTransferError('');
+        const progress = transferProgressRef.current;
         try {
-            if (target.kind === 'cloud') {
-                // Creating the cloud task first is what mounts the workspace
-                // cache and takes the writer lease the file copy needs.
-                await createTask(taskName, undefined, request.mode, undefined, target.workspaceId);
-                let fileCount = 0;
-                try {
-                    const moved = await CopyTaskFilesToCloudWorkspace(request.projectPath, target.workspaceId);
-                    fileCount = Number(moved?.files) || 0;
-                } catch (copyError) {
-                    throw new Error(textForLang(
-                        lang,
-                        `The cloud task was created but its files were not copied: ${extractErrorMessage(copyError) || 'copy failed'}`,
-                        `云端任务已创建，但文件未复制成功：${extractErrorMessage(copyError) || '复制失败'}`,
-                        `雲端任務已建立，但檔案未複製成功：${extractErrorMessage(copyError) || '複製失敗'}`,
-                    ));
+            if (target.kind === 'cloud-agent') {
+                const kind = request.mode === 'coding_dev' ? 'coding' : 'session';
+                if (!progress.cloudId) {
+                    const created = await CreateCloudAgent(taskName, kind);
+                    const id = String(created?.id || '').trim();
+                    if (!id) {
+                        throw new Error(textForLang(lang, 'The cloud task was created, but it has no id.', '云端任务已创建，但没有返回编号。', '雲端任務已建立，但沒有傳回編號。'));
+                    }
+                    progress.cloudId = id;
+                    progress.cloudName = String(created?.name || '').trim() || taskName;
+                    progress.cloudKind = String(created?.kind || '').trim() || kind;
+                    progress.cloudStatus = String(created?.status || '').trim();
+                }
+                if (!progress.filesCopied) {
+                    try {
+                        const moved = await CopyTaskFilesToCloudAgent(request.projectPath, progress.cloudId);
+                        progress.filesCopied = true;
+                        progress.fileCount = Number(moved?.files) || 0;
+                    } catch (copyError) {
+                        requestCloudAgentListRefresh();
+                        throw new Error(textForLang(
+                            lang,
+                            `The cloud task was created, but its files were not copied: ${extractErrorMessage(copyError) || 'copy failed'}`,
+                            `云端任务已创建，但文件未复制成功：${extractErrorMessage(copyError) || '复制失败'}`,
+                            `雲端任務已建立，但檔案未複製成功：${extractErrorMessage(copyError) || '複製失敗'}`,
+                        ));
+                    }
+                }
+                // Once the working directory is cleared, a later "keep" cannot
+                // put those files back. The retry still removes the empty row.
+                if (!target.keepSource || progress.sourceCleared) {
+                    if (!progress.sourceCleared) {
+                        try {
+                            await ClearTransferredTaskFiles(request.projectPath);
+                            progress.sourceCleared = true;
+                        } catch (clearError) {
+                            requestCloudAgentListRefresh();
+                            throw new Error(textForLang(
+                                lang,
+                                `The files were copied to the cloud, but the local files could not be removed. The original task stays: ${extractErrorMessage(clearError) || 'delete failed'}`,
+                                `文件已复制到云端，但本地文件未能删除，原任务仍保留：${extractErrorMessage(clearError) || '删除失败'}`,
+                                `檔案已複製到雲端，但本機檔案未能刪除，原任務仍保留：${extractErrorMessage(clearError) || '刪除失敗'}`,
+                            ));
+                        }
+                    }
+                    const removed = await handleRemoveTask(request.projectPath, expertIDFromTaskTags(request.tags) ? request.tags : undefined);
+                    if (!removed) {
+                        throw new Error(textForLang(
+                            lang,
+                            'The local files were removed, but the original task could not be removed from the list.',
+                            '本地文件已删除，但原任务未能从列表移除。',
+                            '本機檔案已刪除，但原任務未能從清單移除。',
+                        ));
+                    }
                 }
                 if (!mountedRef.current) return;
+                const fileCount = progress.fileCount || 0;
+                const opened = {
+                    id: progress.cloudId,
+                    name: progress.cloudName || taskName,
+                    kind: progress.cloudKind || kind,
+                    status: progress.cloudStatus || '',
+                    updatedAt: '',
+                };
                 setTransferRequest(null);
+                transferProgressRef.current = {};
                 refreshTasks();
+                requestCloudAgentListRefresh();
                 setTaskListNotice(textForLang(
                     lang,
-                    `Moved "${taskName}" to cloud workspace "${target.workspaceName}" (${fileCount} files).`,
-                    `已将「${taskName}」转移到云端工作区「${target.workspaceName}」（${fileCount} 个文件）。`,
-                    `已將「${taskName}」轉移到雲端工作區「${target.workspaceName}」（${fileCount} 個檔案）。`,
+                    `Moved "${taskName}" to a cloud Agent (${fileCount} files).`,
+                    `已将「${taskName}」转移到云端 Agent（${fileCount} 个文件）。`,
+                    `已將「${taskName}」轉移到雲端 Agent（${fileCount} 個檔案）。`,
                 ));
-                await confirmRemoveTransferSource(request);
+                try {
+                    await openCloudAgent(opened, lang);
+                } catch (openError) {
+                    console.warn('[SidebarTaskManagement] Open transferred cloud Agent failed:', openError);
+                }
                 return;
             }
 
-            // Local target: copy the cloud files down first so a failed copy
-            // cannot leave an empty task behind, then create the local task.
-            const moved = await CopyCloudWorkspaceTaskFilesToLocal(request.projectPath, target.dir);
-            const fileCount = Number(moved?.files) || 0;
-            if (!mountedRef.current) return;
-            const created = await createTask(taskName, target.dir, request.mode);
-            const createdPath = created && typeof created === 'object' ? String(created.projectPath || '').trim() : '';
-            if (createdPath) {
-                // The source cloud task is deleted right after this move; carry
-                // its chat so the new local task does not start with an empty
-                // history.
+            const cloudAgentId = String(request.cloudAgentId || '').trim();
+            if (!cloudAgentId) {
+                throw new Error(textForLang(lang, 'This cloud task cannot be moved.', '该云端任务无法转移。', '該雲端任務無法轉移。'));
+            }
+            // Copy the cloud files first so a failed copy cannot leave an empty local task.
+            if (!progress.filesCopied) {
+                const moved = await CopyCloudAgentFilesToLocal(cloudAgentId, target.dir);
+                progress.filesCopied = true;
+                progress.fileCount = Number(moved?.files) || 0;
+                progress.localDir = target.dir;
+            }
+            // The files are already in the first folder. A later picker change
+            // must not create the task somewhere else.
+            const localDir = progress.localDir || target.dir;
+            if (!progress.localCreated) {
                 try {
-                    await MoveTaskConversation(request.projectPath, createdPath);
-                } catch (carryError) {
-                    console.warn('[SidebarTaskManagement] Transfer chat history failed:', carryError);
+                    await createTask(taskName, localDir, request.mode);
+                    progress.localCreated = true;
+                } catch (createError) {
+                    throw new Error(textForLang(
+                        lang,
+                        `The files were copied into the chosen folder, but the local task was not created: ${extractErrorMessage(createError) || 'create failed'}`,
+                        `文件已复制到所选目录，但本地任务未能创建：${extractErrorMessage(createError) || '创建失败'}`,
+                        `檔案已複製到所選目錄，但本機任務未能建立：${extractErrorMessage(createError) || '建立失敗'}`,
+                    ));
+                }
+            }
+            if (!target.keepSource) {
+                try {
+                    await DeleteCloudAgent(cloudAgentId);
+                    if (openCloudId === cloudAgentId) closeCloudAssistant();
+                    requestCloudAgentListRefresh();
+                } catch (deleteError) {
+                    throw new Error(textForLang(
+                        lang,
+                        `The local task is ready, but the cloud task could not be deleted: ${extractErrorMessage(deleteError) || 'delete failed'}`,
+                        `本地任务已就绪，但云端任务未能删除：${extractErrorMessage(deleteError) || '删除失败'}`,
+                        `本機任務已就緒，但雲端任務未能刪除：${extractErrorMessage(deleteError) || '刪除失敗'}`,
+                    ));
                 }
             }
             if (!mountedRef.current) return;
+            const fileCount = progress.fileCount || 0;
             setTransferRequest(null);
+            transferProgressRef.current = {};
             refreshTasks();
             setTaskListNotice(textForLang(
                 lang,
-                `Moved "${taskName}" to ${target.dir} (${fileCount} files).`,
-                `已将「${taskName}」转移到 ${target.dir}（${fileCount} 个文件）。`,
-                `已將「${taskName}」轉移到 ${target.dir}（${fileCount} 個檔案）。`,
+                `Moved "${taskName}" to ${localDir} (${fileCount} files).`,
+                `已将「${taskName}」转移到 ${localDir}（${fileCount} 个文件）。`,
+                `已將「${taskName}」轉移到 ${localDir}（${fileCount} 個檔案）。`,
             ));
-            await confirmRemoveTransferSource(request);
         } catch (error) {
             if (mountedRef.current) {
                 setTransferError(extractErrorMessage(error) || textForLang(lang, 'Failed to move the task', '转移任务失败', '轉移任務失敗'));
@@ -6315,7 +6358,19 @@ export const SidebarTaskManagement = ({
                         : textForLang(lang, 'Creating task…', '正在创建任务…', '正在建立任務…')}
             />
         )}
-        <div className="mc-task-filter-stack">
+        {/* The zone is the positioning context that lets the stats panel cost
+            zero fixed space: floating (data-stats-mode='float') the panel drops
+            out of flow, the zone collapses to the tab row's height, and the
+            card's bottom: calc(100% + 4px) hovers it just above the tabs' top
+            edge — over the freed space, never covering the tabs themselves. */}
+        <div className="mc-task-machine-zone">
+        <div
+            id="task-filter-stack-panel"
+            className="mc-task-filter-stack"
+            data-stats-mode={statsAreaMode}
+            onMouseEnter={cancelLocalStatsClose}
+            onMouseLeave={closeLocalStatsSoon}
+        >
             {/* One-line head: the panel title shares the row with the status
                 chips, and zero-count chips stay off it — the whole block reads
                 as one compact line (我的任务列表 · 全部 29 · 待处理 1 …). */}
@@ -6368,7 +6423,19 @@ export const SidebarTaskManagement = ({
                     textForLang(lang, 'Remote control', '远控', '遠控'),
                 ).then(ok => { if (ok) void remote.revoke(grantId); });
             }}
+            onMachineTabHover={hovering => {
+                // 浮窗内容跟随当前列表（visibleTasks 跟随选中页签），所以哪个
+                // 机器页签被选中，悬停它就显示谁的统计；云端页签一律不开。
+                if (hovering && !cloudTabSelected) openLocalStatsSoon();
+                else closeLocalStatsSoon();
+            }}
+            onMachineTabFocusVisibleChange={active => {
+                if (active && !cloudTabSelected) openLocalStatsSoon();
+                else closeLocalStatsSoon();
+            }}
+            machineTabStatsPanelId="task-filter-stack-panel"
         />
+        </div>
         <div ref={taskListRef} className="mc-task-list stsm-task-list" data-testid="sidebar-task-list">
         {showTaskListProgress ? (
             <SidebarTaskStatusBanner
@@ -6480,7 +6547,11 @@ export const SidebarTaskManagement = ({
                 </div>
                 </>
                 )
-            ) : filteredTasks.length === 0 && visibleCloudAgents.length === 0 && !suppressEmptyState ? (
+            ) : filteredTasks.length === 0 && !suppressEmptyState
+                // 本机树不再渲染云端分组；最近任务 band 在本机页签下仍可能替
+                // 本地任务占住列表（仅当无搜索词且有近期云端行时渲染），只有
+                // 连 band 也没有时才轮到空状态。
+                && (taskSearchQuery.trim() !== '' || recentView.cloud.length === 0) ? (
             <div className="stsm-empty">
                 {remote.selected
                     ? (remote.selected.online === false
@@ -6490,6 +6561,8 @@ export const SidebarTaskManagement = ({
                             : remote.tasks.length > 0
                                 ? textForLang(lang, 'No tasks in this group', '该分组暂无任务', '該分組暫無任務')
                                 : textForLang(lang, 'No tasks on that computer', '这台机器上暂无任务', '這台機器上暫無任務'))
+                    : taskSearchQuery.trim()
+                    ? textForLang(lang, 'No matching tasks', '没有匹配的任务', '沒有匹配的任務')
                     : taskFilter === 'all' && workspaceFilter === 'all'
                     ? textForLang(lang, 'No tasks', '\u6682\u65e0\u4efb\u52a1', '\u66ab\u7121\u4efb\u52d9')
                     : textForLang(lang, 'No tasks in this group', '\u8be5\u5206\u7ec4\u6682\u65e0\u4efb\u52a1', '\u8a72\u5206\u7d44\u66ab\u7121\u4efb\u52d9')}
@@ -6805,30 +6878,28 @@ export const SidebarTaskManagement = ({
                         {isBusy && !showWorkspaceLine ? rowProgress : null}
                         {removalError && <span data-testid="task-remove-error" role="alert" className="stsm-row-error">{removalError}</span>}
                     </span>
-                    <span className="stsm-row-actions">
                     {isOwnedCloudWorkspaceTask(proj) && !remote.selected && (
-                        <button
-                            type="button"
-                            data-testid="task-cloud-share"
-                            aria-label={textForLang(lang, 'Share cloud task', '分享', '分享')}
-                            title={textForLang(lang, 'Share cloud workspace', '分享云端工作区', '分享雲端工作區')}
-                            onClick={e => {
-                                e.stopPropagation();
-                                if (isRemoving) return;
-                                const workspaceId = cloudWorkspaceIdFromTask(proj);
-                                if (!workspaceId) return;
-                                setShareTask({ name: taskTitleText, workspaceId });
-                            }}
-                            disabled={isBusy}
-                            style={{ border: 'none', background: 'color-mix(in srgb, var(--theme-primary) 12%, transparent)', color: 'var(--theme-primary)', opacity: isBusy ? 0.4 : 1, cursor: isBusy ? 'progress' : 'pointer', width: '22px', height: '22px', padding: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, borderRadius: '6px' }}
-                        >
-                            <CloudShareIcon />
-                        </button>
+                        <span className="stsm-row-actions">
+                            <button
+                                type="button"
+                                data-testid="task-cloud-share"
+                                aria-label={textForLang(lang, 'Share cloud task', '分享', '分享')}
+                                title={textForLang(lang, 'Share cloud workspace', '分享云端工作区', '分享雲端工作區')}
+                                onClick={e => {
+                                    e.stopPropagation();
+                                    if (isRemoving) return;
+                                    const workspaceId = cloudWorkspaceIdFromTask(proj);
+                                    if (!workspaceId) return;
+                                    setShareTask({ name: taskTitleText, workspaceId });
+                                }}
+                                disabled={isBusy}
+                                style={{ border: 'none', background: 'color-mix(in srgb, var(--theme-primary) 12%, transparent)', color: 'var(--theme-primary)', opacity: isBusy ? 0.4 : 1, cursor: isBusy ? 'progress' : 'pointer', width: '22px', height: '22px', padding: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, borderRadius: '6px' }}
+                            >
+                                <CloudShareIcon />
+                            </button>
+                        </span>
                     )}
-                    {remote.selected ? null : <button type="button" aria-label={textForLang(lang, 'Scene details', '\u4efb\u52a1\u8bc1\u636e\u8be6\u60c5', '\u4efb\u52d9\u8b49\u64da\u8a73\u60c5')} title={textForLang(lang, 'Scene details', '\u4efb\u52a1\u8bc1\u636e\u8be6\u60c5', '\u4efb\u52d9\u8b49\u64da\u8a73\u60c5')} onClick={e => { e.stopPropagation(); if (!isRemoving) void openSceneDetail(proj.project_path, proj.name); }} disabled={isRemoving || (sceneDetailLoading && sceneDetailPath === proj.project_path)} style={{ border: 'none', background: 'transparent', color: 'var(--theme-primary)', opacity: isRemoving || (sceneDetailLoading && sceneDetailPath === proj.project_path) ? 0.4 : 0.78, cursor: isRemoving ? 'progress' : 'pointer', width: '20px', height: '20px', padding: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}><ProjectSearchIcon name="info" size={13} /></button>}
-                    </span>
                 </div>
-                {!remote.selected && sceneDetailPath === proj.project_path && <SidebarTaskEvidencePanel detail={sceneDetail} loading={sceneDetailLoading} lang={lang} onContinueWorkflow={continueWorkflowProject} error={sceneDetailError} onRetry={() => { void openSceneDetail(proj.project_path, proj.name, true); }} />}
             </div>
             });
             if (entry.kind !== 'folder') return rows;
@@ -6926,38 +6997,8 @@ export const SidebarTaskManagement = ({
             </section>
             )];
         })}
-        {visibleCloudAgents.length > 0 ? (
-            <section
-                className="stsm-task-folder"
-                data-testid="task-folder-cloud"
-                data-expanded={cloudFolderCollapsed ? 'false' : 'true'}
-                aria-label={textForLang(lang, 'Cloud', '云端', '雲端')}
-            >
-                <div
-                    role="button"
-                    tabIndex={0}
-                    className="stsm-task-folder__head stsm-task-folder__toggle"
-                    data-testid="task-folder-toggle-cloud"
-                    aria-expanded={!cloudFolderCollapsed}
-                    onClick={() => setCloudFolderCollapsed(collapsed => !collapsed)}
-                    onKeyDown={event => {
-                        if (event.key !== 'Enter' && event.key !== ' ') return;
-                        event.preventDefault();
-                        setCloudFolderCollapsed(collapsed => !collapsed);
-                    }}
-                >
-                    <TaskFolderChevron />
-                    <TaskPlaceIcon place="cloud" lang={lang} />
-                    <span className="stsm-task-folder__label">{textForLang(lang, 'Cloud', '云端', '雲端')}</span>
-                    <span className="stsm-task-folder__count">{visibleCloudAgents.length}</span>
-                </div>
-                {cloudFolderCollapsed ? null : (
-                    <div className="stsm-task-folder__items">
-                        {visibleCloudAgents.map(item => renderCloudRow(item))}
-                    </div>
-                )}
-            </section>
-        ) : null}
+        {/* 云端任务只住在机器栏的云端页签（task-machine-tab-cloud）里；本机树下
+            不再重复一份云端分组，避免同一份列表出现两个入口。 */}
         </>}
         </div>
 
@@ -6975,21 +7016,15 @@ export const SidebarTaskManagement = ({
             themeMode={themeMode}
             direction={transferRequest?.direction || 'to-cloud'}
             taskName={transferRequest?.name || ''}
-            cloudWorkspaces={transferRequest?.direction === 'to-cloud' ? transferCloudWorkspaceOptions : undefined}
             localDir={transferLocalDir}
             busy={transferBusy}
             error={transferError}
-            createDisabledReason={transferRequest?.direction === 'to-cloud' && !showCloudWorkspaceCreation && !showCloudWorkspaceManagement
-                ? textForLang(lang, 'Cloud workspace creation is unavailable on this surface.', '当前界面不可新建云端工作区。', '目前介面不可新建雲端工作區。')
-                : transferRequest?.direction === 'to-cloud' && cloudQuotaReached
-                    ? textForLang(lang, 'Cloud workspace quota reached. Delete a workspace first.', '已达云端工作区配额，请先删除一个工作区。', '已達雲端工作區配額，請先刪除一個工作區。')
-                    : ''}
-            onCreateCloudWorkspace={transferRequest?.direction === 'to-cloud' ? createCloudWorkspaceForTransfer : undefined}
             onPickLocalDir={transferRequest?.direction === 'to-local' ? pickTransferLocalDir : undefined}
             onConfirm={confirmTaskTransfer}
             onClose={() => {
                 if (transferBusy) return;
                 setTransferRequest(null);
+                transferProgressRef.current = {};
                 setTransferError('');
                 setTransferLocalDir('');
             }}
@@ -7777,6 +7812,7 @@ export const SidebarTaskManagement = ({
                     setShareTask({ name, workspaceId });
                 },
                 onTransferTask: openTaskTransfer,
+                allowCloudAgentTransfer: cloudAgentsEnabled,
                 onArchiveTask: setTaskArchived,
             });
             if (items.length === 0) return null;

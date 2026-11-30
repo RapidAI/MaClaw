@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -120,6 +121,34 @@ func TestRepoWikiDisabledProjectDoesNotEnterGenerationGate(t *testing.T) {
 	}
 }
 
+func TestRepoWikiWorkspaceOperationsHonorCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, kind := range []string{"remote", "cloud"} {
+		t.Run(kind, func(t *testing.T) {
+			ws := &repoWikiWorkspace{ctx: ctx, kind: kind, projectPath: "project"}
+			if _, err := ws.dirExists(); !errors.Is(err, context.Canceled) {
+				t.Fatalf("dirExists err=%v", err)
+			}
+			if _, err := ws.listPages(); !errors.Is(err, context.Canceled) {
+				t.Fatalf("listPages err=%v", err)
+			}
+			if _, err := ws.readFile(repoWikiDir+"/index.md", 1024); !errors.Is(err, context.Canceled) {
+				t.Fatalf("readFile err=%v", err)
+			}
+			if err := ws.writeFile(repoWikiDir+"/index.md", nil); !errors.Is(err, context.Canceled) {
+				t.Fatalf("writeFile err=%v", err)
+			}
+			if _, err := ws.mkdirDir(); !errors.Is(err, context.Canceled) {
+				t.Fatalf("mkdirDir err=%v", err)
+			}
+			if err := ws.removeDir(); !errors.Is(err, context.Canceled) {
+				t.Fatalf("removeDir err=%v", err)
+			}
+		})
+	}
+}
+
 func TestRepoWikiRechecksForegroundIdleAfterGenerationGate(t *testing.T) {
 	previous := repoWikiWaitForForegroundIdle
 	t.Cleanup(func() { repoWikiWaitForForegroundIdle = previous })
@@ -228,7 +257,7 @@ func TestRepoWikiLocalSymlinkedDirectoryStaysDisabled(t *testing.T) {
 	if err := ws.writeFile(repoWikiDir+"/index.md", []byte("# Wiki\n")); err == nil {
 		t.Fatal("local write followed a symlinked .repowiki")
 	}
-	if err := ws.mkdirDir(); err == nil {
+	if _, err := ws.mkdirDir(); err == nil {
 		t.Fatal("local mkdir accepted a symlinked .repowiki")
 	}
 	if err := ws.removeDir(); err == nil {
@@ -240,6 +269,100 @@ func TestRepoWikiLocalSymlinkedDirectoryStaysDisabled(t *testing.T) {
 	data, err := os.ReadFile(secretPath)
 	if err != nil || string(data) != "secret" {
 		t.Fatalf("outside file changed: data=%q err=%v", data, err)
+	}
+}
+
+func TestRepoWikiLocalJunctionStaysUntouched(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("directory junctions are Windows-specific")
+	}
+	root := t.TempDir()
+	outside := t.TempDir()
+	secretPath := filepath.Join(outside, "secret.md")
+	if err := os.WriteFile(secretPath, []byte("secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, repoWikiDir)
+	output, err := exec.Command("cmd", "/c", "mklink", "/J", link, outside).CombinedOutput()
+	if err != nil {
+		t.Skipf("junctions unavailable in this test environment: %s", strings.TrimSpace(string(output)))
+	}
+	info, err := os.Lstat(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || info.Mode()&os.ModeIrregular == 0 {
+		t.Fatalf("expected a directory junction, mode=%v", info.Mode())
+	}
+	ws := &repoWikiWorkspace{kind: "local", root: root}
+	if exists, err := ws.dirExists(); err != nil || exists {
+		t.Fatalf("junction must stay disabled: exists=%v err=%v", exists, err)
+	}
+	if _, err := ws.mkdirDir(); err == nil {
+		t.Fatal("local mkdir accepted a directory junction")
+	}
+	if err := ws.removeDir(); err == nil {
+		t.Fatal("local remove accepted a directory junction")
+	}
+	app := &App{}
+	status, startGeneration, err := app.prepareRepoWikiEnable(root, ws)
+	if err == nil || startGeneration || status.Enabled {
+		t.Fatalf("enable accepted a junction: status=%+v start=%v err=%v", status, startGeneration, err)
+	}
+	if _, err := os.Lstat(link); err != nil {
+		t.Fatalf("junction was removed: %v", err)
+	}
+	data, err := os.ReadFile(secretPath)
+	if err != nil || string(data) != "secret" {
+		t.Fatalf("outside file changed: data=%q err=%v", data, err)
+	}
+}
+
+func TestRepoWikiPageReadTruncatesOnARuneBoundary(t *testing.T) {
+	root := t.TempDir()
+	wiki := filepath.Join(root, repoWikiDir)
+	if err := os.Mkdir(wiki, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// The 512KB cap falls on the first byte of 中. The following page keeps
+	// a complete 中 and still has to report truncation.
+	cut := strings.Repeat("a", repoWikiMaxPageBytes-1) + "中" + "tail"
+	kept := strings.Repeat("a", repoWikiMaxPageBytes-3) + "中" + "more"
+	if err := os.WriteFile(filepath.Join(wiki, "index.md"), []byte(cut), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wiki, "architecture.md"), []byte(kept), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	short := "# 标题\n中文结尾"
+	if err := os.WriteFile(filepath.Join(wiki, "modules.md"), []byte(short), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ws := &repoWikiWorkspace{kind: "local", root: root}
+
+	page, err := readRepoWikiPage(ws, repoWikiDir+"/index.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !page.Truncated || !utf8.ValidString(page.Content) || page.Content != strings.Repeat("a", repoWikiMaxPageBytes-1) {
+		t.Fatalf("page cut a rune: truncated=%v len=%d valid=%v", page.Truncated, len(page.Content), utf8.ValidString(page.Content))
+	}
+
+	page, err = readRepoWikiPage(ws, repoWikiDir+"/architecture.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantKept := strings.Repeat("a", repoWikiMaxPageBytes-3) + "中"
+	if !page.Truncated || page.Content != wantKept || !utf8.ValidString(page.Content) {
+		t.Fatalf("complete rune was damaged: truncated=%v len=%d valid=%v", page.Truncated, len(page.Content), utf8.ValidString(page.Content))
+	}
+
+	page, err = readRepoWikiPage(ws, repoWikiDir+"/modules.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Truncated || page.Content != short {
+		t.Fatalf("short page changed: truncated=%v content=%q", page.Truncated, page.Content)
 	}
 }
 
@@ -793,6 +916,84 @@ func TestRepoWikiEnableKeepsAnExistingDirectoryWhenAPlaceholderCannotBeWritten(t
 	}
 }
 
+func TestRepoWikiEnableDoesNotDeleteADirectoryItDidNotCreate(t *testing.T) {
+	root := t.TempDir()
+	wiki := filepath.Join(root, repoWikiDir)
+	if err := os.Mkdir(wiki, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	kept := filepath.Join(wiki, "modules.md")
+	if err := os.WriteFile(kept, []byte("# kept\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ws := &repoWikiWorkspace{kind: "local", root: root}
+	created, err := ws.mkdirDir()
+	if err != nil || created {
+		t.Fatalf("existing directory created=%v err=%v", created, err)
+	}
+	fresh := t.TempDir()
+	freshWiki := &repoWikiWorkspace{kind: "local", root: fresh}
+	created, err = freshWiki.mkdirDir()
+	if err != nil || !created {
+		t.Fatalf("new directory created=%v err=%v", created, err)
+	}
+	existed, err := repoWikiMkdirCreated("existed")
+	if err != nil || existed {
+		t.Fatalf("existed report created=%v err=%v", existed, err)
+	}
+	reported, err := repoWikiMkdirCreated(`{"ok":true,"created":false}`)
+	if err != nil || reported {
+		t.Fatalf("cloud report created=%v err=%v", reported, err)
+	}
+
+	previousExists := repoWikiDirectoryExists
+	previousWrite := repoWikiWritePlaceholder
+	repoWikiDirectoryExists = func(*repoWikiWorkspace) (bool, error) { return false, nil }
+	repoWikiWritePlaceholder = func(*repoWikiWorkspace, RepoWikiPage) error {
+		return fmt.Errorf("disk full")
+	}
+	t.Cleanup(func() {
+		repoWikiDirectoryExists = previousExists
+		repoWikiWritePlaceholder = previousWrite
+	})
+	status, startGeneration, err := (&App{}).prepareRepoWikiEnable(root, ws)
+	if err != nil || startGeneration || !status.Enabled || status.Error != "disk full" {
+		t.Fatalf("status=%+v start=%v err=%v", status, startGeneration, err)
+	}
+	data, readErr := os.ReadFile(kept)
+	if readErr != nil || string(data) != "# kept\n" {
+		t.Fatalf("existing page=%q err=%v", data, readErr)
+	}
+	if _, statErr := os.Stat(wiki); statErr != nil {
+		t.Fatalf("directory this call did not create was removed: %v", statErr)
+	}
+}
+
+func TestRepoWikiRemoteMkdirReportsWhetherItCreatedTheDirectory(t *testing.T) {
+	python, err := exec.LookPath("python")
+	if err != nil {
+		python, err = exec.LookPath("python3")
+	}
+	if err != nil {
+		t.Skip("python unavailable")
+	}
+	root := t.TempDir()
+	run := func() string {
+		t.Helper()
+		output, runErr := exec.Command(python, "-c", repoWikiRemoteMkdirScript, root).CombinedOutput()
+		if runErr != nil {
+			t.Fatalf("%v: %s", runErr, strings.TrimSpace(string(output)))
+		}
+		return strings.TrimSpace(string(output))
+	}
+	if got := run(); got != "created" {
+		t.Fatalf("first mkdir=%q", got)
+	}
+	if got := run(); got != "existed" {
+		t.Fatalf("second mkdir=%q", got)
+	}
+}
+
 func TestRepoWikiEnableWritesMissingPlaceholdersWithoutStartingGeneration(t *testing.T) {
 	root := t.TempDir()
 	app := &App{}
@@ -846,6 +1047,39 @@ func TestRepoWikiMissingPageDoesNotCountAsCurrent(t *testing.T) {
 	}
 	if repoWikiSnapshotIsCurrent(ws, state, nil, "tree", "", true, "", false, now) {
 		t.Fatal("forced refresh counted as current")
+	}
+}
+
+func TestRepoWikiRemoteListingUsesBoundWorkspace(t *testing.T) {
+	ws := &repoWikiWorkspace{kind: "remote", root: t.TempDir(), sessionID: "bound-session"}
+	if _, err := ws.listPages(); err == nil || !strings.Contains(err.Error(), "AI assistant not initialized") {
+		t.Fatalf("listing must use the bound session without resolving project metadata: %v", err)
+	}
+}
+
+func TestRepoWikiRemoteEntriesExcludeSymlinkedRequiredPage(t *testing.T) {
+	entries := []CodingWorkbenchDirectoryEntry{
+		{Name: "index.md", IsRegular: false, RegularKnown: true},
+		{Name: "architecture.md", IsRegular: true, RegularKnown: true},
+		{Name: "modules.md", IsRegular: true, RegularKnown: true},
+		{Name: "files.md", IsRegular: true, RegularKnown: true},
+		{Name: "api.md", IsRegular: true, RegularKnown: true},
+	}
+	pages := repoWikiPagesFromEntries(entries)
+	if len(pages) != len(repoWikiRequiredPages)-1 {
+		t.Fatalf("pages=%+v", pages)
+	}
+	for _, page := range pages {
+		if page.Path == repoWikiDir+"/index.md" {
+			t.Fatal("symlinked remote page was listed")
+		}
+	}
+}
+
+func TestRepoWikiRemoteEntriesAllowOlderServerWithoutFileType(t *testing.T) {
+	pages := repoWikiPagesFromEntries([]CodingWorkbenchDirectoryEntry{{Name: "index.md"}})
+	if len(pages) != 1 || pages[0].Path != repoWikiDir+"/index.md" {
+		t.Fatalf("older server pages=%+v", pages)
 	}
 }
 

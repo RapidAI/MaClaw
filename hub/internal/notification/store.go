@@ -18,10 +18,10 @@ type Store struct {
 // fields (scanNotificationRow expects exactly this order).
 const (
 	notificationColumns = `id, title, content, category, priority, audience_type, audience_ids, status, im_push, ` +
-		`pinned, pinned_forever, link_url, button_text, source_lang, locales_json, ` +
+		`pinned, pinned_forever, link_url, button_text, display_repeat, display_cycle, source_lang, locales_json, ` +
 		`source, source_id, created_by, publish_at, expire_at, created_at, updated_at`
 	notificationColumnsQualified = `n.id, n.title, n.content, n.category, n.priority, n.audience_type, n.audience_ids, n.status, n.im_push, ` +
-		`n.pinned, n.pinned_forever, n.link_url, n.button_text, n.source_lang, n.locales_json, ` +
+		`n.pinned, n.pinned_forever, n.link_url, n.button_text, n.display_repeat, n.display_cycle, n.source_lang, n.locales_json, ` +
 		`n.source, n.source_id, n.created_by, n.publish_at, n.expire_at, n.created_at, n.updated_at`
 )
 
@@ -48,6 +48,8 @@ func (s *Store) InitSchema(ctx context.Context) error {
 			pinned_forever  INTEGER NOT NULL DEFAULT 0,
 			link_url        TEXT NOT NULL DEFAULT '',
 			button_text     TEXT NOT NULL DEFAULT '',
+			display_repeat  TEXT NOT NULL DEFAULT '',
+			display_cycle   TEXT NOT NULL DEFAULT '',
 			source_lang     TEXT NOT NULL DEFAULT '',
 			locales_json    TEXT NOT NULL DEFAULT '',
 			source          TEXT NOT NULL DEFAULT 'hub',
@@ -81,6 +83,8 @@ func (s *Store) InitSchema(ctx context.Context) error {
 		`ALTER TABLE admin_notifications ADD COLUMN pinned_forever INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE admin_notifications ADD COLUMN link_url TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE admin_notifications ADD COLUMN button_text TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE admin_notifications ADD COLUMN display_repeat TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE admin_notifications ADD COLUMN display_cycle TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE admin_notifications ADD COLUMN source_lang TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE admin_notifications ADD COLUMN locales_json TEXT NOT NULL DEFAULT ''`,
 		`CREATE INDEX IF NOT EXISTS idx_admin_notif_pinned ON admin_notifications(status, pinned, created_at)`,
@@ -117,7 +121,7 @@ func (s *Store) Create(ctx context.Context, n *Notification) error {
 	_, err = s.db.ExecContext(ctx,
 		`INSERT INTO admin_notifications
 			(`+notificationColumns+`)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		n.ID,
 		n.Title,
 		n.Content,
@@ -131,6 +135,8 @@ func (s *Store) Create(ctx context.Context, n *Notification) error {
 		pinnedForever,
 		n.LinkURL,
 		n.ButtonText,
+		n.DisplayRepeat,
+		n.DisplayCycle,
 		n.SourceLang,
 		marshalLocales(n.Locales),
 		n.Source,
@@ -332,7 +338,7 @@ func (s *Store) UpdateFromCascade(ctx context.Context, id string, incoming *Noti
 		pinnedForever = 1
 	}
 	_, err = s.db.ExecContext(ctx,
-		`UPDATE admin_notifications SET title=?, content=?, category=?, priority=?, audience_type=?, audience_ids=?, im_push=?, pinned=?, pinned_forever=?, link_url=?, button_text=?, source_lang=?, locales_json=?, expire_at=?, updated_at=? WHERE id=?`,
+		`UPDATE admin_notifications SET title=?, content=?, category=?, priority=?, audience_type=?, audience_ids=?, im_push=?, pinned=?, pinned_forever=?, link_url=?, button_text=?, display_repeat=?, display_cycle=?, source_lang=?, locales_json=?, expire_at=?, updated_at=? WHERE id=?`,
 		incoming.Title,
 		incoming.Content,
 		string(incoming.Category),
@@ -344,6 +350,8 @@ func (s *Store) UpdateFromCascade(ctx context.Context, id string, incoming *Noti
 		pinnedForever,
 		incoming.LinkURL,
 		incoming.ButtonText,
+		incoming.DisplayRepeat,
+		incoming.DisplayCycle,
 		incoming.SourceLang,
 		marshalLocales(incoming.Locales),
 		formatNullableTime(incoming.ExpireAt),
@@ -891,6 +899,7 @@ func scanNotificationRow(scan rowScanner) (*Notification, error) {
 		imPush                           int
 		pinned, pinnedForever            int
 		linkURL, buttonText              string
+		displayRepeat, displayCycle      string
 		sourceLang, localesJSON          string
 		publishAt, expireAt              sql.NullString
 		createdAt, updatedAt             string
@@ -899,6 +908,7 @@ func scanNotificationRow(scan rowScanner) (*Notification, error) {
 		&n.ID, &n.Title, &n.Content,
 		&category, &priority, &audienceType, &audienceJSON,
 		&status, &imPush, &pinned, &pinnedForever, &linkURL, &buttonText,
+		&displayRepeat, &displayCycle,
 		&sourceLang, &localesJSON,
 		&source, &sourceID, &createdBy,
 		&publishAt, &expireAt, &createdAt, &updatedAt,
@@ -916,6 +926,8 @@ func scanNotificationRow(scan rowScanner) (*Notification, error) {
 	n.PinnedForever = pinnedForever != 0
 	n.LinkURL = linkURL
 	n.ButtonText = buttonText
+	n.DisplayRepeat = displayRepeat
+	n.DisplayCycle = displayCycle
 	n.SourceLang = sourceLang
 	n.Locales = unmarshalLocales(localesJSON)
 	n.Source = source

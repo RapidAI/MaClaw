@@ -49,6 +49,7 @@ import {
     GetDesktopBotQuota,
     CancelDesktopBotRun,
     CancelDesktopBotCommitment,
+    CancelDesktopBotQueueItem,
     PauseDesktopBotCommitment,
     ResumeDesktopBotCommitment,
     AnswerDesktopBotCommitment,
@@ -966,6 +967,7 @@ function scheduleWhen(task: DesktopBotScheduleInfo, lang: string): string {
 type DesktopBotActiveRunRow = {
     run_id: string;
     bot_id: string;
+    client_message_id?: string;
     source: string;
     status: string;
     task: string;
@@ -3479,12 +3481,13 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
     // has handed the keys to the person. Another bot stays on its own display.
     const botUsingDesktop = (botId: string) => {
         if (!botId) return false;
-        if (botDrivingDesktop(botId)) return true;
         const view = liveDesktop[botId];
         // A live handoff says the server has already put the keyboard in the
-        // person's hands. A leftover running-job mark must not hide the
-        // explicit takeover control while the page is still interactive.
+        // person's hands. A new run that takes the keyboard clears these live
+        // flags, so a still-true report wins over a running-job mark or a
+        // sibling's later non-handoff bubble.
         if (view?.userControl === true || (view?.attentionReason || '') !== '') return false;
+        if (botDrivingDesktop(botId)) return true;
         // A stale handoff in the transcript must not win over a later run;
         // that is why only the live server state is checked before the busy
         // count.
@@ -5237,7 +5240,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                 if (!requestId.startsWith('desktop-bot-')) return;
                 if (attention) handleDesktopBotView(data);
                 if (!botId) return;
-                updateMessagesByBot(prev => ({ ...prev, [botId]: transcriptForBot(userId, botId) }));
+                updateMessagesByBot(prev => ({ ...prev, [botId]: messagesForBot(userId, botId) }));
                 return;
             }
             if (!attention) return;
@@ -5306,7 +5309,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
             }
             const screen = screenOf(data);
             if (screen.userControl || screen.reason) applyScreen(botId, screen);
-            updateMessagesByBot(prev => ({ ...prev, [botId]: transcriptForBot(userId, botId) }));
+            updateMessagesByBot(prev => ({ ...prev, [botId]: messagesForBot(userId, botId) }));
         };
         const off = EventsOn('desktop-bot-report', handler);
         return () => { if (typeof off === 'function') off(); };
@@ -5319,7 +5322,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
             const detail = (event as CustomEvent<{ userId?: string; botId?: string }>).detail || {};
             const botId = String(detail.botId || '');
             if (!botId || String(detail.userId || '') !== userId) return;
-            updateMessagesByBot(prev => ({ ...prev, [botId]: transcriptForBot(userId, botId) }));
+            updateMessagesByBot(prev => ({ ...prev, [botId]: messagesForBot(userId, botId) }));
         };
         window.addEventListener(BOT_SYNCED_EVENT, onSynced);
         return () => window.removeEventListener(BOT_SYNCED_EVENT, onSynced);
@@ -5473,11 +5476,11 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
         };
     }, [botIds, userId, selectedId]);
 
-    const activeRowKey = (botId: string, row: DesktopBotActiveRunRow) => row.run_id || (row.commitment_id ? `commitment:${row.commitment_id}` : `queued:${botId}`);
+    const activeRowKey = (botId: string, row: DesktopBotActiveRunRow) => row.run_id || (row.commitment_id ? `commitment:${row.commitment_id}` : (row.client_message_id ? `queue:${row.client_message_id}` : `queued:${botId}`));
 
     // Stop and cancel use the same Hub routes as the chat stop: a run with an
-    // id goes through CancelDesktopBotRun, an admission still being posted
-    // through ArmDesktopBotAdmitCancel. The row note is fixed UI text.
+    // id goes through CancelDesktopBotRun, a parked queue item through its
+    // message id, and an admission still being posted through ArmDesktopBotAdmitCancel.
     const stopActiveRun = async (botId: string, row: DesktopBotActiveRunRow) => {
         const key = activeRowKey(botId, row);
         if (taskBusy[key]) return;
@@ -5485,9 +5488,10 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
         try {
             if (row.run_id) await CancelDesktopBotRun(botId, row.run_id);
             else if (row.commitment_id) await CancelDesktopBotCommitment(botId, row.commitment_id);
+            else if (row.source === 'queue' && row.client_message_id) await CancelDesktopBotQueueItem(botId, row.client_message_id);
             else await ArmDesktopBotAdmitCancel(botId);
             if (userIdRef.current !== userId) return;
-            setActiveRunsByBot(prev => ({ ...prev, [botId]: (prev[botId] || []).filter(item => (item.run_id || (item.commitment_id ? `commitment:${item.commitment_id}` : `queued:${botId}`)) !== key) }));
+            setActiveRunsByBot(prev => ({ ...prev, [botId]: (prev[botId] || []).filter(item => activeRowKey(botId, item) !== key) }));
             setTaskNotice(row.status === 'running' && !row.stale ? text.taskStopped : text.taskCancelled);
         } catch (error) {
             setTaskNotice(friendlyFailure(failureMessage(error), lang) || text.unavailable);
@@ -7173,7 +7177,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
     // queued copy of the same order is no longer shown as waiting.
     const showHubStartedDelegate = (botId: string, noteId: string, order: string, runId: string) => {
         const words = (order || '').trim();
-        const stored = transcriptForBot(userId, botId);
+        const stored = messagesForBot(userId, botId);
         const next = stored.map(item => (item.queued && (item.crossNoteId === noteId || (words !== '' && item.content === words)) ? { ...item, queued: false } : item));
         if (next.some((item, i) => item !== stored[i])) commit(botId, next);
         appendDesktopBotReport(userId, botId, {
@@ -7182,7 +7186,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
             requestId: `${noteId}:hub`,
             chat: true,
         });
-        updateMessagesByBot(prev => ({ ...prev, [botId]: transcriptForBot(userId, botId) }));
+        updateMessagesByBot(prev => ({ ...prev, [botId]: messagesForBot(userId, botId) }));
     };
     const drainIfIdle = (botId: string, fromList = false) => {
         if (stopHoldRef.current.has(botId)) return;
@@ -7289,7 +7293,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                         if (!desktopBotNoticeSeen(userId, key)) {
                             appendDesktopBotReport(userId, botId, { content: desktopBotServerRunText(kind, runId, out.text || '', out.error || '', out.status), failed: out.status === 'failed', requestId: key, chat: true });
                             markDesktopBotNotice(userId, key);
-                            updateMessagesByBot(prev => ({ ...prev, [botId]: transcriptForBot(userId, botId) }));
+                            updateMessagesByBot(prev => ({ ...prev, [botId]: messagesForBot(userId, botId) }));
                         }
                         break;
                     }
@@ -7414,7 +7418,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
         if (touched.size === 0) return;
         updateMessagesByBot(prev => {
             const next = { ...prev };
-            for (const id of touched) next[id] = transcriptForBot(userId, id);
+            for (const id of touched) next[id] = messagesForBot(userId, id);
             return next;
         });
     };
@@ -8742,6 +8746,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                                 <ul className="desktop-bot-schedule-list">
                                     {(activeRunsByBot[selected.id] || []).map(row => {
                                         const key = activeRowKey(selected.id, row);
+                                        const stopKey = row.run_id || row.commitment_id || (row.client_message_id ? `queue:${row.client_message_id}` : 'queued');
                                         const queued = row.status === 'queued';
                                         const fallbackState = queued ? text.taskQueued : row.stale ? text.taskStale : row.waiting_for_user ? text.taskWaiting : text.taskRunning;
                                         const state = commitmentTaskState(row, fallbackState, lang);
@@ -8773,7 +8778,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                                                     {canPause ? <button type="button" className="desktop-bot-schedule__command" disabled={!!taskBusy[key]} data-testid={`desktop-bot-task-pause-${row.commitment_id}`} onClick={() => { void pauseActiveRun(selected.id, row); }}>{text.taskPause}</button> : null}
                                                     {canResume ? <button type="button" className="desktop-bot-schedule__command" disabled={!!taskBusy[key]} data-testid={`desktop-bot-task-resume-${row.commitment_id}`} onClick={() => { void resumeActiveRun(selected.id, row); }}>{text.taskResume}</button> : null}
                                                     {row.commitment_id ? <button type="button" className="desktop-bot-schedule__command" disabled={!!taskBusy[key]} data-testid={`desktop-bot-task-priority-${row.commitment_id}`} onClick={() => { void reprioritizeCommitment(selected.id, row); }}>{text.taskPriority}</button> : null}
-                                                    <button type="button" className="desktop-bot-schedule__delete" disabled={!!taskBusy[key]} data-testid={`desktop-bot-task-stop-${row.run_id || row.commitment_id || 'queued'}`} onClick={() => { void stopActiveRun(selected.id, row); }}>{queued || row.stale ? text.taskCancel : text.taskStop}</button>
+                                                    <button type="button" className="desktop-bot-schedule__delete" disabled={!!taskBusy[key]} data-testid={`desktop-bot-task-stop-${stopKey}`} onClick={() => { void stopActiveRun(selected.id, row); }}>{queued || row.stale ? text.taskCancel : text.taskStop}</button>
                                                 </div>
                                             </li>
                                         );

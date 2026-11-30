@@ -1242,7 +1242,7 @@ requireIncludes('guiapp/frontend/src/components/pages/RemoteSessionsPage.tsx', '
 requireIncludes('guiapp/frontend/src/components/pages/SkillsPage.tsx', 'SkillsManagementPanel', 'skills management stays in SkillsPage');
 requireIncludes('guiapp/frontend/src/components/pages/MCPPage.tsx', 'MCPManagementPanel', 'MCP management stays in MCPPage');
 requireIncludes('guiapp/frontend/src/components/pages/GossipPage.tsx', 'GossipPanel', 'gossip panel stays in GossipPage');
-requireIncludes('guiapp/frontend/src/App.tsx', 'onCheckUpdate={() => {', 'about page update check wiring');
+requireIncludes('guiapp/frontend/src/App.tsx', 'onCheckUpdate={runOnlineUpdate}', 'about page update check wiring');
 requireIncludes('guiapp/frontend/src/components/AboutPanel.tsx', 'officialWebsite', 'about page website button');
 requireIncludes('guiapp/frontend/src/components/AboutPanel.tsx', 'quickActionsTitle', 'about page localized quick actions title');
 requireIncludes('guiapp/frontend/src/components/AboutPanel.tsx', 'buildNumber', 'about page build number prop usage');

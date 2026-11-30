@@ -1,5 +1,29 @@
 # Build & test notes (guiapp)
 
+## Component version protocol (corelib/versioncheck)
+
+- All four binaries (maclaw-gui, maclawsrv, desktopd, maclaw-hub) carry
+  `-X main.serviceVersion/serviceCommit/serviceBuiltAt` ldflags, fed from the
+  repo `build_number` (the same number the GUI uses as the 4th part of its
+  `8.5.1.<n>` release version). Never invent per-deploy date/label versions —
+  the comparison logic relies on the shared monotonic build number.
+- Services report their version: hub `GET /version` + `GET /api/version` and
+  the `hub_version` field in machine.hello/heartbeat acks; maclawsrv
+  `/version` + `/health`; desktopd `/v1/health` + edgelink enroll. Dev builds
+  fall back to `dev+<vcs-sha>` so no binary is ever versionless.
+- Compatibility is asymmetric (corelib/versioncheck.Assess): an older GUI
+  against a newer service is supported (implicit degraded mode — it only uses
+  capabilities it knows); a newer GUI against an older service triggers a
+  warning toast telling the operator to upgrade Hub/MaClawSrv.
+- Legacy-hub detection is deterministic: machine.hello carries a request_id,
+  and pre-versioning hubs (which always echo it — verified back to the first
+  ws commit) never include hub_version in the ack. Do NOT replace this with an
+  HTTP probe heuristic — proxied deployments can make /api/version
+  unreachable on perfectly new hubs (false positive).
+- The upgrade toast is deferred until `frontendReactReady` (events emitted
+  before main.tsx subscribes are lost) and re-arms every 24h per version pair
+  via `markHubVersionKeyWarnedAt`.
+
 ## Building guiapp on Windows
 
 - Official build is `build_win.bat` (compiles `./cmd/maclaw-gui/` with
@@ -1802,3 +1826,32 @@
   rides with the next user commit batch. `qwinsta` is the fastest check for
   why pixels are unavailable (状态=断开 → session artifact). over an RDP session without GPU acceleration —
   keep `UseVisualHosting` on for wails3 builds here.
+
+## Task-list selected row frame (guiapp/frontend)
+
+- The selected task row's frame (`sidebar-task-row.is-active`) is the inset
+  box-shadow ring in `110-mc-app-shell.css`
+  (`inset 0 0 0 1px color-mix(in srgb, var(--theme-primary) 32%,
+  var(--theme-border))` + the 3px left bar, one `!important` declaration).
+  The 1px border from the base rule stays TRANSPARENT — do NOT paint the
+  frame with border-color: macOS WebKit drops a sub-pixel border stroke when
+  the fixed-position context-menu scrim (`.stsm-menu-scrim`) mounts and
+  forces a layer rebuild (2026-11-30 report: row kept `.is-active`/DOM state,
+  the painted frame vanished while the menu was open). Box shadows fill in
+  the background paint pass and survive compositing changes.
+- Accordingly, `border-color` and `box-shadow` are kept out of the row's
+  `transition` lists in both `20-app-shell.css` and `100-pet-store-mc.css`:
+  an interrupted transition can park a painted value at its start state on
+  the same rebuild. The pin test is
+  `keeps task cards compact and draws a frame only on the selected card`
+  (SidebarTaskManagement.test.tsx) — keep it in sync with any frame rework.
+- Diagnostics that proved state-vs-paint: a jsdom test (row keeps
+  `.is-active` + `data-active='true'` with the menu open), a Chromium run of
+  the real app via `app-preview.html` (frame computed + painted fine), and
+  the macOS symptom. Dev-only enablement that came out of this: the
+  app-preview harness is gitignored; on wails3 it needs
+  `window.__maclawV3Runtime` pointed at a resolved shim (wailsjs/runtime
+  routes every call through it and `/wails/runtime.js` only exists under the
+  Wails asset server), and `app-preview.html?fixtures=tasks` now seeds
+  opt-in task rows (`src/dev/appPreview.tsx`) so the task list is reviewable
+  without a backend.

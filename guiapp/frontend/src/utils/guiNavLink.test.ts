@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { SETTINGS_CONTENT_TAB_IDS } from "../config/settingsTabs";
-import { GUI_NAV_IDS, guiNavAction, isExternalBannerLink, parseGuiNavLink } from "./guiNavLink";
+import { GUI_NAV_CREATE_TASK_ID, GUI_NAV_IDS, guiNavAction, isExternalBannerLink, parseGuiNavLink } from "./guiNavLink";
 
 describe("parseGuiNavLink", () => {
     it("accepts a canonical feature link and its case variants", () => {
@@ -32,7 +32,11 @@ describe("isExternalBannerLink", () => {
 
 describe("guiNavAction", () => {
     it("maps every rail page onto the same navigation the rail uses", () => {
-        expect(GUI_NAV_IDS).toHaveLength(51);
+        expect(GUI_NAV_IDS).toHaveLength(54);
+        expect(GUI_NAV_CREATE_TASK_ID).toBe("create-task");
+        expect(GUI_NAV_IDS).not.toContain("create-task");
+        expect(parseGuiNavLink("maclaw://nav/create-task")).toBeNull();
+        expect(parseGuiNavLink("maclaw://nav/create-task?cmd=hello+world&place=local&type=chat")).toBeNull();
         expect(guiNavAction("workbench")).toEqual({ kind: "assistant", focus: "tasks" });
         expect(guiNavAction("employees")).toEqual({ kind: "assistant", focus: "employees" });
         expect(guiNavAction("tasks")).toEqual({ kind: "tasks" });
@@ -43,10 +47,17 @@ describe("guiNavAction", () => {
         expect(guiNavAction("email")).toEqual({ kind: "settings", tab: "email", solo: true });
         expect(guiNavAction("bots")).toEqual({ kind: "tool", tool: "bots" });
         expect(guiNavAction("checkin")).toEqual({ kind: "checkin" });
+        expect(guiNavAction("companion")).toEqual({ kind: "companion" });
+        expect(guiNavAction("online-update")).toEqual({ kind: "update" });
+        expect(guiNavAction("settings-pet")).toEqual({ kind: "settings", tab: "pet", solo: false });
+        expect(guiNavAction("settings-pet-store")).toEqual({ kind: "settings", tab: "pet", solo: false, petStore: true });
         expect(guiNavAction("settings-llm")).toEqual({ kind: "settings", tab: "llm", solo: false });
         expect(guiNavAction("settings-llm-providers")).toEqual({ kind: "settings", tab: "llm", solo: false, providers: true });
         expect(guiNavAction("settings-im")).toEqual({ kind: "settings", tab: "im", solo: false });
         expect(parseGuiNavLink("maclaw://nav/checkin")).toBe("checkin");
+        expect(parseGuiNavLink("maclaw://nav/companion")).toBe("companion");
+        expect(parseGuiNavLink("maclaw://nav/online-update")).toBe("online-update");
+        expect(parseGuiNavLink("maclaw://nav/settings-pet-store")).toBe("settings-pet-store");
         expect(parseGuiNavLink("maclaw://nav/settings-llm-providers")).toBe("settings-llm-providers");
         expect(guiNavAction("nope")).toBeNull();
         const settingsTabs = new Set<string>();

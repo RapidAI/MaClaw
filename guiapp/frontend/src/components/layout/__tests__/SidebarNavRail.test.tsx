@@ -476,9 +476,9 @@ describe('SidebarNavRail favorite employees', () => {
         const bot = css.match(/\.sidebar \.left-nav-item\.left-nav-item--bot \{[^}]+\}/);
         expect(bot?.[0]).toContain('min-height: 52px');
         expect(bot?.[0]).toContain('margin: 2px 6px');
-        const checkin = css.match(/\.left-nav-item--checkin\.left-nav-item--checkin \{[\s\S]*?\n\}/);
-        expect(checkin?.[0]).toContain('min-height: 52px !important');
-        expect(checkin?.[0]).toContain('margin: 2px 6px !important');
+        // The check-in rail entry (and its CSS) is gone; the stylesheet must
+        // not keep rules for a button the app no longer renders.
+        expect(css).not.toContain('left-nav-item--checkin');
         const invite = css.match(/\.sidebar \.left-nav-item\.left-nav-item--invite \{[^}]+\}/);
         expect(invite?.[0]).toContain('min-height: 52px');
         expect(invite?.[0]).toContain('margin: 2px 6px');
@@ -1318,13 +1318,13 @@ describe('SidebarNavRail TigerClaw brand', () => {
 
 describe('SidebarNavRail scroll wrapper', () => {
     it('keeps the nav and pills inside the scroll wrapper, the trigger and popups outside', () => {
-        renderRail({
-            lang: 'zh-Hans',
-            hubCheckin: { enabled: true, credits: 5, checkedInToday: false },
-        });
+        renderRail({ lang: 'zh-Hans' });
         const wrapper = document.querySelector('.mc-nav-rail__scroll');
         expect(wrapper).toBeTruthy();
-        expect(wrapper?.querySelector('[data-testid="sidebar-checkin-nav"]')).toBeTruthy();
+        // The check-in rail entry is gone for good (the tenant feature being on
+        // used to add it): check-in happens through a notification's URL
+        // (maclaw://nav/checkin) instead.
+        expect(wrapper?.querySelector('[data-testid="sidebar-checkin-nav"]')).toBeNull();
         expect(wrapper?.querySelector('[data-testid="sidebar-settings-nav"]')).toBeTruthy();
         // The system trigger is a direct rail child so the scroll container
         // can never clip it.

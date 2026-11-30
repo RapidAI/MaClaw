@@ -121,6 +121,16 @@ vi.mock('../../../../wailsjs/go/main/App', () => {
         'KnowledgeSearch',
         'KnowledgeSearchStructured',
         'KnowledgeStructuredCatalog',
+        'KnowledgeListDatasets',
+        'KnowledgeListOntology',
+        'KnowledgeOntologyTry',
+        'KnowledgeUpdateOntologyTerm',
+        'KnowledgeConfirmOntologyTerm',
+        'KnowledgeRejectOntologyTerm',
+        'KnowledgeConfirmOntologyMetric',
+        'KnowledgeRejectOntologyMetric',
+        'KnowledgeRejectOntologyJoin',
+        'KnowledgeRecompileOntology',
         'KnowledgeSearchFacets',
         'KnowledgeSourceGraph',
         'KnowledgeSourceNeighborhood',
@@ -519,6 +529,7 @@ describe('KnowledgeSettingsPanel component', () => {
         expect(dialog).toBeTruthy();
         expect(document.activeElement).toBe(dialog);
         expect(screen.getByPlaceholderText('Required knowledge description for readers and Hub management')).toBeTruthy();
+        expect(screen.getByText('Confirmed data ontology is published with this knowledge share.')).toBeTruthy();
         expect(document.body.style.overflow).toBe('hidden');
         fireEvent.keyDown(window, { key: 'Escape' });
         await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Hub share settings' })).toBeNull());
@@ -526,6 +537,15 @@ describe('KnowledgeSettingsPanel component', () => {
         expect(document.activeElement).toBe(shareButton);
         expect(screen.queryByRole('heading', { name: 'Import Documents' })).toBeNull();
         expect(screen.queryByRole('heading', { name: 'Deep Crawl' })).toBeNull();
+    });
+
+    it('says a confirmed data ontology is published with the knowledge share', async () => {
+        render(<KnowledgeSettingsPanel lang="zh-Hans" />);
+
+        fireEvent.click(screen.getByRole('tab', { name: '导出' }));
+        fireEvent.click(await screen.findByRole('button', { name: '分享整库到 Hub' }));
+
+        expect(await screen.findByText('已确认的数据本体随这份知识一起发布')).toBeTruthy();
     });
 
     it('opens the Hub shares page with the configured viewer token in the URL hash', async () => {

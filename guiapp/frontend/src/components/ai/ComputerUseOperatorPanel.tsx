@@ -8,7 +8,7 @@
  * - Docked: right-edge panel spanning more height (better for long sessions)
  */
 import { useCallback, useEffect, useState } from "react";
-import { EventsOff, EventsOn } from "../../../wailsjs/runtime";
+import { EventsOn } from "../../../wailsjs/runtime";
 import {
     ComputerUseE2EInteract,
     ComputerUseE2ESmoke,
@@ -44,6 +44,26 @@ import { useDialog } from "../CustomDialog";
 
 const STORAGE_PIN = "maclaw.computer_use.operator.pinned";
 const STORAGE_DOCK = "maclaw.computer_use.operator.docked";
+
+/**
+ * Semantic accents for the console's ALWAYS-DARK surface: --theme-panel-bg is
+ * deliberately undefined so the container's dark fallback applies in BOTH
+ * theme modes, but var(--theme-success/warning/danger/primary) resolve to
+ * LIGHT-scheme values in light mode and would sink into that dark background.
+ * The shell therefore publishes lifted local copies (--cu-*) and everything
+ * inside consumes them — no call site needs to know the theme mode. Dark-mode
+ * values are already tuned for dark surfaces and pass through unlifted.
+ */
+function cuSemanticAccentVars(dark: boolean): import("react").CSSProperties {
+    const accent = (name: string, fb: string) =>
+        dark ? `var(${name}, ${fb})` : `color-mix(in srgb, var(${name}, ${fb}) 60%, #ffffff)`;
+    return {
+        ["--cu-success" as any]: accent("--theme-success", "#81c993"),
+        ["--cu-warning" as any]: accent("--theme-warning", "#fdd663"),
+        ["--cu-danger" as any]: accent("--theme-danger", "#f28b82"),
+        ["--cu-accent" as any]: accent("--theme-primary", "#8ab4f8"),
+    };
+}
 
 type TimingMs = {
     screenshot?: number;
@@ -117,6 +137,11 @@ type LastE2E = {
 
 type Props = {
     lang?: string;
+    /** Theme mode of the surrounding app. The console paints its own dark
+     *  surface in BOTH modes, so light-scheme accents need a local lift to
+     *  stay readable on it (cuSemanticAccentVars); dark-scheme values are
+     *  already tuned for dark surfaces and pass through raw. */
+    dark?: boolean;
 };
 
 function readBool(key: string, fallback = false): boolean {
@@ -137,7 +162,7 @@ function writeBool(key: string, value: boolean) {
     }
 }
 
-export function ComputerUseOperatorPanel({ lang = "en" }: Props) {
+export function ComputerUseOperatorPanel({ lang = "en", dark = false }: Props) {
     const { showConfirm } = useDialog();
     const t = useCallback(
         (en: string, zh: string, zhHant: string = zh) => localizeText(lang, en, zh, zhHant),
@@ -256,7 +281,11 @@ export function ComputerUseOperatorPanel({ lang = "en" }: Props) {
 
     useEffect(() => {
         let flashTimer: ReturnType<typeof setTimeout> | undefined;
-        EventsOn(EVENT_COMPUTER_USE_OBSERVE, (data: ObservePayload) => {
+        // Unsubscribe THIS component's callbacks only: EventsOff(name) is a
+        // global removal and would also kill the readiness banner / quick bar
+        // subscriptions to the same shared events.
+        const offs = [
+            EventsOn(EVENT_COMPUTER_USE_OBSERVE, (data: ObservePayload) => {
             setObserve(data || null);
             if (data?.ok === false) {
                 setLastError({
@@ -277,7 +306,7 @@ export function ComputerUseOperatorPanel({ lang = "en" }: Props) {
                 flashTimer = setTimeout(() => setFlash(false), 600);
             }
             void refreshHistorySparkline();
-        });
+        }),
         EventsOn(EVENT_COMPUTER_USE_ACTION, (data: ActionPayload) => {
             setActions((prev) => [data, ...prev].slice(0, 16));
             // Open on successful actions; failed actions only surface if panel already open
@@ -285,11 +314,11 @@ export function ComputerUseOperatorPanel({ lang = "en" }: Props) {
             if (data?.ok !== false) {
                 setOpen(true);
             }
-        });
+        }),
         EventsOn(EVENT_COMPUTER_USE_ERROR, (data: LastError) => {
             setLastError(data || null);
             // Errors refresh readiness banner; do not force-open the operator panel.
-        });
+        }),
         EventsOn(EVENT_COMPUTER_USE_CONTROL, (data: any) => {
             setPaused(!!data?.paused && !data?.stopped);
             setStopped(!!data?.stopped);
@@ -318,7 +347,7 @@ export function ComputerUseOperatorPanel({ lang = "en" }: Props) {
             } else {
                 setStatusLine(`${t("Running", "运行中", "運行中")} · steps=${steps}`);
             }
-        });
+        }),
         EventsOn(EVENT_COMPUTER_USE_LOGS, (data: any) => {
             if (!data) return;
             const op = String(data.op || "logs");
@@ -330,14 +359,11 @@ export function ComputerUseOperatorPanel({ lang = "en" }: Props) {
                     : `${op}: deleted=${n} · freed=${data.freed_bytes ?? 0}`
             );
             void refreshLastE2E();
-        });
+        }),
+        ];
         return () => {
             if (flashTimer) clearTimeout(flashTimer);
-            EventsOff(EVENT_COMPUTER_USE_OBSERVE);
-            EventsOff(EVENT_COMPUTER_USE_ACTION);
-            EventsOff(EVENT_COMPUTER_USE_ERROR);
-            EventsOff(EVENT_COMPUTER_USE_CONTROL);
-            EventsOff(EVENT_COMPUTER_USE_LOGS);
+            offs.forEach((off) => off());
         };
     }, [t, refreshHistorySparkline, refreshLastE2E]);
 
@@ -403,8 +429,10 @@ export function ComputerUseOperatorPanel({ lang = "en" }: Props) {
     const h = observe?.meta?.height || 0;
     const visible = open || pinned;
 
+    const semanticVars = cuSemanticAccentVars(dark);
     const shellStyle: import("react").CSSProperties = docked
         ? {
+              ...semanticVars,
               position: "fixed",
               top: 56,
               right: 0,
@@ -412,7 +440,7 @@ export function ComputerUseOperatorPanel({ lang = "en" }: Props) {
               width: 340,
               zIndex: 12000,
               borderRadius: "12px 0 0 0",
-              border: flash ? "1px solid var(--theme-primary, #2f5f98)" : "1px solid rgba(127,127,127,0.35)",
+              border: flash ? "1px solid var(--cu-accent)" : "1px solid rgba(127,127,127,0.35)",
               borderRight: "none",
               background: "var(--theme-panel-bg, rgba(20,22,28,0.96))",
               color: "var(--theme-text, #e8eaed)",
@@ -423,6 +451,7 @@ export function ComputerUseOperatorPanel({ lang = "en" }: Props) {
               overflow: "hidden",
           }
         : {
+              ...semanticVars,
               position: "fixed",
               right: 16,
               bottom: 88,
@@ -430,7 +459,7 @@ export function ComputerUseOperatorPanel({ lang = "en" }: Props) {
               maxHeight: "50vh",
               zIndex: 12000,
               borderRadius: 12,
-              border: flash ? "1px solid var(--theme-primary, #2f5f98)" : "1px solid rgba(127,127,127,0.35)",
+              border: flash ? "1px solid var(--cu-accent)" : "1px solid rgba(127,127,127,0.35)",
               background: "var(--theme-panel-bg, rgba(20,22,28,0.94))",
               color: "var(--theme-text, #e8eaed)",
               boxShadow: "0 8px 28px rgba(0,0,0,0.28)",
@@ -464,7 +493,7 @@ export function ComputerUseOperatorPanel({ lang = "en" }: Props) {
                         type="button"
                         title={pinned ? t("Unpin", "取消固定", "取消固定") : t("Pin", "固定", "固定")}
                         onClick={togglePin}
-                        style={{ ...iconBtn, opacity: pinned ? 1 : 0.7, color: pinned ? "var(--theme-primary, #8ab4f8)" : "inherit" }}
+                        style={{ ...iconBtn, opacity: pinned ? 1 : 0.7, color: pinned ? "var(--cu-accent)" : "inherit" }}
                     >
                         📌
                     </button>
@@ -780,12 +809,12 @@ export function ComputerUseOperatorPanel({ lang = "en" }: Props) {
                         <div
                             data-testid="cu-last-e2e-card"
                             style={{
-                                border: lastE2E.ok
-                                    ? "1px solid rgba(129, 201, 149, 0.45)"
-                                    : "1px solid rgba(242,139,130,0.45)",
+                                border: `1px solid ${lastE2E.ok
+                                    ? "color-mix(in srgb, var(--cu-success) 45%, transparent)"
+                                    : "color-mix(in srgb, var(--cu-danger) 45%, transparent)"}`,
                                 background: lastE2E.ok
-                                    ? "rgba(129, 201, 149, 0.08)"
-                                    : "rgba(242,139,130,0.1)",
+                                    ? "color-mix(in srgb, var(--cu-success) 8%, transparent)"
+                                    : "color-mix(in srgb, var(--cu-danger) 10%, transparent)",
                                 borderRadius: 8,
                                 padding: "6px 8px",
                                 fontSize: 11,
@@ -800,10 +829,10 @@ export function ComputerUseOperatorPanel({ lang = "en" }: Props) {
                                 <span
                                     style={{
                                         color: lastE2E.ok
-                                            ? "#81c993"
+                                            ? "var(--cu-success)"
                                             : lastE2E.soft_fail
-                                              ? "#fdd663"
-                                              : "#f28b82",
+                                              ? "var(--cu-warning)"
+                                              : "var(--cu-danger)",
                                     }}
                                 >
                                     {lastE2E.ok ? "ok" : lastE2E.soft_fail ? "soft_fail" : "fail"}
@@ -1026,7 +1055,7 @@ export function ComputerUseOperatorPanel({ lang = "en" }: Props) {
                                             width: 8,
                                             height: 8,
                                             borderRadius: 2,
-                                            background: "var(--theme-primary, #5b9bd5)",
+                                            background: "var(--cu-accent)",
                                             boxShadow: "0 0 0 1px rgba(255,255,255,0.4)",
                                             fontSize: 0,
                                         }}
@@ -1068,7 +1097,7 @@ export function ComputerUseOperatorPanel({ lang = "en" }: Props) {
                                 <div
                                     key={`${a.at}-${i}`}
                                     style={{
-                                        color: a.ok === false ? "#f28b82" : "inherit",
+                                        color: a.ok === false ? "var(--cu-danger)" : "inherit",
                                         lineHeight: 1.35,
                                     }}
                                 >
@@ -1132,8 +1161,10 @@ export function ComputerUseOperatorPanel({ lang = "en" }: Props) {
 
 function ctrlBtnStyle(danger: boolean): import("react").CSSProperties {
     return {
-        background: danger ? "rgba(242,139,130,0.15)" : "transparent",
-        border: danger ? "1px solid rgba(242,139,130,0.55)" : "1px solid rgba(127,127,127,0.4)",
+        background: danger ? "color-mix(in srgb, var(--cu-danger) 12%, transparent)" : "transparent",
+        border: `1px solid ${danger
+            ? "color-mix(in srgb, var(--cu-danger) 50%, transparent)"
+            : "color-mix(in srgb, var(--theme-text, #e8eaed) 22%, transparent)"}`,
         borderRadius: 6,
         color: "inherit",
         padding: "3px 8px",
@@ -1165,8 +1196,8 @@ function ObserveHistorySparkline({ values }: { values: number[] }) {
                             height: h,
                             borderRadius: 1,
                             background: isLast
-                                ? "var(--theme-primary, #8ab4f8)"
-                                : "rgba(138, 180, 248, 0.45)",
+                                ? "var(--cu-accent)"
+                                : "color-mix(in srgb, var(--cu-accent) 45%, transparent)",
                         }}
                     />
                 );

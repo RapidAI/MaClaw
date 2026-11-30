@@ -16,7 +16,14 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
 }));
 
 vi.mock('../../../../wailsjs/runtime', () => ({
-    EventsOn: (event: string, callback: (data?: unknown) => void) => listeners.set(event, callback),
+    // Mirror the real runtime contract (runtime.d.ts): EventsOn returns an
+    // unsubscribe function; the component cleans up with it, not EventsOff.
+    EventsOn: (event: string, callback: (data?: unknown) => void) => {
+        listeners.set(event, callback);
+        return () => {
+            listeners.delete(event);
+        };
+    },
     EventsOff: (event: string) => listeners.delete(event),
 }));
 

@@ -8,13 +8,13 @@ import { abbreviateTaskFolderLabel, applyTaskListOrder, cloudWorkspaceNameMapFro
 import { listedTaskTitle } from '../../ai/describeTaskTitle';
 import { draftFromWizardSeed } from '../../ai/task-config/taskDraft';
 import { useState, type ComponentProps, type ReactElement } from 'react';
-import { GetProjectScene, OpenFileOrShowInFolder, OpenProjectDirectory, SelectWorkingDir } from '../../../../wailsjs/go/main/App';
+import { OpenProjectDirectory, SelectWorkingDir } from '../../../../wailsjs/go/main/App';
 import { EventsEmit } from '../../../../wailsjs/runtime';
 import { EVENT_NEW_TASK_WIZARD_BLOCKED, EVENT_OPEN_CLOUD_DRIVE, EVENT_OPEN_CREATE_CODING_TASK, EVENT_OPEN_NEW_TASK_WIZARD } from '../../../constants/events';
 import { OPEN_SETTINGS_EVENT } from '../../../utils/settingsNavigation';
 import { DialogProvider } from '../../CustomDialog';
 import { requestCloudAgentListRefresh, resetCloudAssistantForTests } from '../cloudAgentAssistant';
-import { resetCloudAgentsEnabledForTests } from '../cloudAgentAvailability';
+import { noteCloudAgentsEnabled, resetCloudAgentsEnabledForTests } from '../cloudAgentAvailability';
 import { cloudTaskPlaceSnapshot, resetCloudTaskPlaceForTests } from '../taskPlace';
 import { CloudAgentFilesDialog } from '../CloudAgentFilesDialog';
 import { remoteAssistantSessionSnapshot } from '../remoteAssistantSession';
@@ -22,7 +22,6 @@ import { __resetCloudWorkspaceDisplayNamesForTests, __resetCloudWorkspaceLeaseEn
 import { __resetCloudWorkspaceTaskRestoreForTests } from '../../../utils/cloudWorkspaceTaskRestore';
 
 const {
-    getProjectSceneMock,
     openFileOrShowInFolderMock,
     openProjectDirectoryMock,
     selectWorkingDirMock,
@@ -55,12 +54,16 @@ const {
     removeCloudWorkspaceShareRecipientMock,
     copyTaskFilesToCloudWorkspaceMock,
     copyCloudWorkspaceTaskFilesToLocalMock,
+    createCloudAgentMock,
+    copyTaskFilesToCloudAgentMock,
+    copyCloudAgentFilesToLocalMock,
+    clearTransferredTaskFilesMock,
+    deleteCloudAgentMock,
     duplicateTaskMock,
     chooseFileCompanionFilesMock,
     showFileCompanionMock,
 } = vi.hoisted(() => {
     return {
-        getProjectSceneMock: vi.fn(),
         openFileOrShowInFolderMock: vi.fn(),
         openProjectDirectoryMock: vi.fn(),
         selectWorkingDirMock: vi.fn(),
@@ -98,6 +101,11 @@ const {
         removeCloudWorkspaceShareRecipientMock: vi.fn().mockResolvedValue(undefined),
         copyTaskFilesToCloudWorkspaceMock: vi.fn().mockResolvedValue({ files: 0, bytes: 0 }),
         copyCloudWorkspaceTaskFilesToLocalMock: vi.fn().mockResolvedValue({ files: 0, bytes: 0 }),
+        createCloudAgentMock: vi.fn().mockResolvedValue({ id: 'cag_new', name: 'Build dashboard', kind: 'session', status: 'idle' }),
+        copyTaskFilesToCloudAgentMock: vi.fn().mockResolvedValue({ files: 0, bytes: 0 }),
+        copyCloudAgentFilesToLocalMock: vi.fn().mockResolvedValue({ files: 0, bytes: 0 }),
+        clearTransferredTaskFilesMock: vi.fn().mockResolvedValue(undefined),
+        deleteCloudAgentMock: vi.fn().mockResolvedValue(undefined),
         duplicateTaskMock: vi.fn().mockResolvedValue({
             project_path: 'D:/work/tasks/build-dashboard-copy',
             name: '（副本）Build dashboard',
@@ -109,7 +117,6 @@ const {
 });
 
 vi.mock('../../../../wailsjs/go/main/App', () => ({
-    GetProjectScene: getProjectSceneMock,
     OpenFileOrShowInFolder: openFileOrShowInFolderMock,
     OpenProjectDirectory: openProjectDirectoryMock,
     SelectWorkingDir: selectWorkingDirMock,
@@ -151,6 +158,11 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     RemoveCloudWorkspaceShareRecipient: removeCloudWorkspaceShareRecipientMock,
     CopyTaskFilesToCloudWorkspace: copyTaskFilesToCloudWorkspaceMock,
     CopyCloudWorkspaceTaskFilesToLocal: copyCloudWorkspaceTaskFilesToLocalMock,
+    CreateCloudAgent: createCloudAgentMock,
+    CopyTaskFilesToCloudAgent: copyTaskFilesToCloudAgentMock,
+    CopyCloudAgentFilesToLocal: copyCloudAgentFilesToLocalMock,
+    ClearTransferredTaskFiles: clearTransferredTaskFilesMock,
+    DeleteCloudAgent: deleteCloudAgentMock,
     DuplicateTask: duplicateTaskMock,
     ChooseFileCompanionFiles: (...args: unknown[]) => chooseFileCompanionFilesMock(...args),
     ShowFileCompanion: (...args: unknown[]) => showFileCompanionMock(...args),
@@ -178,7 +190,6 @@ function renderTaskManagement(overrides: Partial<ComponentProps<typeof SidebarTa
         renameValue: '',
         setRenameValue: vi.fn(),
         resumeTask: vi.fn(),
-        continueWorkflowProject: vi.fn(),
         createTask: vi.fn(),
         refreshTasks: vi.fn(),
         taskContextMenu: null,
@@ -277,7 +288,6 @@ afterEach(async () => {
     });
     eventsEmitMock.mockClear();
     selectWorkingDirMock.mockReset();
-    getProjectSceneMock.mockReset();
     openFileOrShowInFolderMock.mockReset();
     openProjectDirectoryMock.mockReset();
     openProjectDirectoryMock.mockResolvedValue(undefined);
@@ -840,6 +850,99 @@ describe('SidebarTaskManagement', () => {
         expect(screen.getByText('Done task')).toBeTruthy();
     });
 
+    it('floats the stats panel over the pane without ever shifting the layout below', () => {
+        vi.useFakeTimers();
+        try {
+            const runningTask = { ...baseProject, id: 'task-running', name: 'Running task', project_path: 'D:/work/tasks/running-task', active_workflow: { status: 'running' } };
+            const doneTask = { ...baseProject, id: 'task-done', name: 'Done task', project_path: 'D:/work/tasks/done-task', has_output: true };
+            renderTaskManagement({ tasks: [runningTask, doneTask] });
+
+            const stack = screen.getByTestId('task-filter-all').closest('.mc-task-filter-stack') as HTMLElement;
+            const zone = stack.parentElement as HTMLElement;
+            // The zone is the positioning context and also owns the machine
+            // tab row: floating drops the panel out of flow, the zone collapses
+            // to the tabs' height, and the card never moves the list below.
+            expect(zone.classList.contains('mc-task-machine-zone')).toBe(true);
+            expect(zone.contains(screen.getByTestId('task-machine-tab-local'))).toBe(true);
+            expect(stack.getAttribute('data-stats-mode')).toBe('hidden');
+
+            // Hover intent: hovering 本机 floats the card only after the
+            // 140ms delay, so driving across the tab row does not flash it.
+            fireEvent.mouseEnter(screen.getByTestId('task-machine-tab-local'));
+            expect(stack.getAttribute('data-stats-mode')).toBe('hidden');
+            act(() => { vi.advanceTimersByTime(140); });
+            expect(stack.getAttribute('data-stats-mode')).toBe('float');
+
+            // Leave grace: closing waits 200ms, and moving into the card
+            // cancels the pending close.
+            fireEvent.mouseLeave(screen.getByTestId('task-machine-tab-local'));
+            act(() => { vi.advanceTimersByTime(150); });
+            expect(stack.getAttribute('data-stats-mode')).toBe('float');
+            fireEvent.mouseEnter(stack);
+            act(() => { vi.advanceTimersByTime(300); });
+            expect(stack.getAttribute('data-stats-mode')).toBe('float');
+
+            // Picking a filter pins the card even after the pointer leaves:
+            // the filtered state stays visible and clearable without ever
+            // re-entering the flow (no reflow, no flicker).
+            fireEvent.click(screen.getByTestId('task-filter-completed'));
+            fireEvent.mouseLeave(stack);
+            act(() => { vi.advanceTimersByTime(400); });
+            expect(stack.getAttribute('data-stats-mode')).toBe('float');
+
+            // Back to All clears the pin and the card hides — same zero-shift
+            // rule; the list below never moves in either direction.
+            fireEvent.click(screen.getByTestId('task-filter-all'));
+            act(() => { vi.advanceTimersByTime(400); });
+            expect(stack.getAttribute('data-stats-mode')).toBe('hidden');
+
+            // The CSS keeps both modes out of the flow graph: absolute in
+            // float, display:none in hidden.
+            const css = readFileSync(join(process.cwd(), 'src/styles/partials/110-mc-app-shell.css'), 'utf8');
+            expect(css).toMatch(/\.mc-task-machine-zone \{[^}]*position: relative;/s);
+            expect(css).toMatch(/\.mc-task-pane \.mc-task-filter-stack\[data-stats-mode='float'\] \{[^}]*position: absolute;/s);
+            expect(css).toMatch(/\.mc-task-pane \.mc-task-filter-stack\[data-stats-mode='hidden'\] \{[^}]*display: none;/s);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('keeps the stats panel structurally hidden on the cloud tab (hover leaks and filter pins included)', async () => {
+        vi.useFakeTimers();
+        try {
+            (window as unknown as { go?: unknown }).go = {
+                main: { App: { ListCloudAgents: async () => ({
+                    instances: [{ id: 'cag_1', name: '云端演示', kind: 'session', status: 'idle', updated_at: '2026-11-23T12:00:00Z' }],
+                    enabled: true,
+                }) } },
+            };
+            const doneTask = { ...baseProject, id: 'task-done', name: 'Done task', project_path: 'D:/work/tasks/done-task', has_output: true };
+            renderTaskManagement({ tasks: [baseProject, doneTask] });
+            await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+            const stackMode = () => (document.querySelector('.mc-task-filter-stack') as HTMLElement).getAttribute('data-stats-mode');
+            expect(stackMode()).toBe('hidden');
+
+            // A local filter alone pins the card on machine tabs...
+            fireEvent.click(screen.getByTestId('task-filter-completed'));
+            expect(stackMode()).toBe('float');
+            // ...but never on the cloud tab: the gate lives in the mode itself,
+            // so a stale hover-open timer or a carried filter cannot pop the
+            // card there (chips do not belong to the cloud list — visibleTasks
+            // still counts local tasks while the cloud list is on screen).
+            fireEvent.click(screen.getByTestId('task-machine-tab-cloud'));
+            expect(stackMode()).toBe('hidden');
+            fireEvent.mouseEnter(screen.getByTestId('task-machine-tab-local'));
+            await act(async () => { vi.advanceTimersByTime(140); });
+            expect(stackMode()).toBe('hidden');
+
+            // Back to 本机 the carried filter pins the card again immediately.
+            fireEvent.click(screen.getByTestId('task-machine-tab-local'));
+            expect(stackMode()).toBe('float');
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('keeps the filter line out of the default all-local view and never strands a selection', () => {
         const doneTask = { ...baseProject, id: 'task-done', name: 'Done task', project_path: 'D:/work/tasks/done-task', has_output: true };
         const { rerenderWith } = renderTaskManagement({ tasks: [] });
@@ -1019,7 +1122,16 @@ describe('SidebarTaskManagement', () => {
         expect(row).not.toMatch(/border:[^;]*!important/);
         expect(row).not.toMatch(/border:\s*1px solid var\(--theme-border\);/);
         expect(row).not.toMatch(/padding:\s*7px/);
-        expect(css).toMatch(/\.mc-task-pane \.sidebar-task-row\.is-active \{[^}]*border-color:\s*color-mix\(in srgb, var\(--theme-primary\) 32%, var\(--theme-border\)\);/);
+        // The selected frame is the inset box-shadow ring: macOS WebKit drops
+        // a sub-pixel border stroke when the fixed context-menu scrim mounts
+        // and rebuilds layers (2026-11-30 right-click report), so the frame
+        // must NOT ride border-color — the 1px border stays transparent and
+        // only stabilizes layout.
+        // Strip comments first: the rule body explains WHY border-color is
+        // banned and would otherwise trip the not.toMatch below.
+        const active = (css.match(/\.mc-task-pane \.sidebar-task-row\.is-active \{[\s\S]*?\n\}/)?.[0] ?? '').replace(/\/\*[\s\S]*?\*\//g, '');
+        expect(active).toMatch(/box-shadow:\s*inset 3px 0 0 var\(--mc-accent, #2e75cb\),\s*inset 0 0 0 1px color-mix\(in srgb, var\(--theme-primary\) 32%, var\(--theme-border\)\) !important;/);
+        expect(active).not.toMatch(/border-color/);
         expect(css).not.toMatch(/\.sidebar-task-row:hover:not\(\.is-active\)[^{]*\{[^}]*border-color/);
         const officeHover = earlier.match(/\.sidebar-task-row:hover:not\(\.is-busy\):not\(\.is-active\) \{[^}]+\}/)?.[0] ?? '';
         expect(officeHover).not.toMatch(/border-color/);
@@ -1027,6 +1139,14 @@ describe('SidebarTaskManagement', () => {
         // gained !important. The pane rule is the only selected frame.
         expect(earlier).toMatch(/\.sidebar-task-row\.is-active \{ background: var\(--theme-primary-soft\) !important; box-shadow: none !important; \}/);
         expect(earlier).not.toMatch(/\.mc-task-pane \.sidebar-task-row:hover:not\(\.is-active\) \{[^}]*border-color/);
+        // An interrupted transition can park a painted value at its start
+        // state on the same layer rebuild, so the frame primitives (border-
+        // color, box-shadow) stay out of the row transitions in both partials.
+        const baseShell = readFileSync(join(process.cwd(), 'src/styles/partials/20-app-shell.css'), 'utf8');
+        const baseRow = baseShell.match(/\.sidebar-task-row \{\s*position: relative;[\s\S]*?\n\}/)?.[0] ?? '';
+        expect(baseRow).not.toMatch(/transition:[^;]*box-shadow/);
+        const paneRowTransition = earlier.match(/\.mc-task-pane \.sidebar-task-row \{ transition:[^}]+\}/)?.[0] ?? '';
+        expect(paneRowTransition).not.toMatch(/border-color|box-shadow/);
         const taskList = readFileSync(join(process.cwd(), 'src/components/layout/SidebarTaskManagement.tsx'), 'utf8');
         expect(taskList).not.toMatch(/boxShadow: 'inset 3px 0 0 var\(--theme-primary\), inset 0 0 0 1px/);
         // Bold CJK ellipsis clips when the title line box drops to 1.2.
@@ -1309,19 +1429,22 @@ describe('SidebarTaskManagement', () => {
         expect(within(bandGroup).getAllByTestId('sidebar-task-row')).toHaveLength(2);
     });
 
-    it('puts cloud agents in the 云端 section and mixes both places into 最近任务', async () => {
+    it('keeps cloud agents on the 云端 tab only and mixes both places into 最近任务', async () => {
         const resumeTask = vi.fn();
         const openGrant = vi.fn(async () => 'grant-1');
         (window as unknown as { go?: unknown }).go = {
             main: {
                 App: {
-                    ListCloudAgents: async () => [{
-                        id: 'cag_1',
-                        name: '云端演示',
-                        kind: 'session',
-                        status: 'idle',
-                        updated_at: '2026-11-23T12:00:00Z',
-                    }],
+                    ListCloudAgents: async () => ({
+                        instances: [{
+                            id: 'cag_1',
+                            name: '云端演示',
+                            kind: 'session',
+                            status: 'idle',
+                            updated_at: '2026-11-23T12:00:00Z',
+                        }],
+                        enabled: true,
+                    }),
                     OpenCloudAgentGrant: openGrant,
                     RemoteControlOp: vi.fn(async (_grant: string, name: string) => {
                         if (name === 'cloud_list_tasks') return JSON.stringify({ tasks: [{ id: 'task-1' }] });
@@ -1349,21 +1472,21 @@ describe('SidebarTaskManagement', () => {
         await act(async () => {
             await Promise.resolve();
         });
-        expect(screen.getByTestId('task-folder-cloud')).toBeTruthy();
+        // 本机树下不再重复云端分组：云端列表只住在机器栏的云端页签里。
+        expect(screen.queryByTestId('task-folder-cloud')).toBeNull();
         const localPlace = screen.getByTestId('task-place-local');
-        const cloudFolder = screen.getByTestId('task-folder-cloud');
         expect(localPlace.textContent).toContain('本地');
-        expect(cloudFolder.textContent).toContain('云端');
-        expect(localPlace.compareDocumentPosition(cloudFolder) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
         const recent = screen.getByTestId('task-folder-recent');
         expect(within(recent).getAllByTestId('task-place-icon-local').length).toBeGreaterThan(0);
         expect(within(recent).getAllByTestId('task-place-icon-cloud').length).toBeGreaterThan(0);
-        expect(within(cloudFolder).getByText('云端演示')).toBeTruthy();
-        expect(screen.queryByTestId('task-machine-tab-cloud')).toBeNull();
-        expect(screen.getAllByTestId('cloud-agent-task-row')).toHaveLength(2);
+        expect(screen.getAllByTestId('cloud-agent-task-row')).toHaveLength(1);
         for (const icon of screen.getAllByTestId('task-cloud-workspace-icon')) {
             expect(icon.closest('[data-testid="task-folder-cloud"]')).toBeNull();
         }
+        fireEvent.click(screen.getByTestId('task-machine-tab-cloud'));
+        const cloudFolder = await screen.findByTestId('task-folder-cloud');
+        expect(cloudFolder.textContent).toContain('云端');
+        expect(within(cloudFolder).getByText('云端演示')).toBeTruthy();
         fireEvent.click(within(cloudFolder).getByText('云端演示'));
         await waitFor(() => {
             expect(openGrant).toHaveBeenCalledWith('cag_1');
@@ -1374,6 +1497,47 @@ describe('SidebarTaskManagement', () => {
             expect(session?.canSend).toBe(true);
         });
         expect(resumeTask).not.toHaveBeenCalled();
+    });
+
+    it('keeps the 本机 empty state working without the cloud folder (band permitting)', async () => {
+        // 没有本地任务、云端实例也从没被打开（updated_at 为空 → 不进最近 band）
+        // 时，删除本机树里的云端分组后列表会真正变空，空状态必须顶上。
+        (window as unknown as { go?: unknown }).go = {
+            main: { App: { ListCloudAgents: async () => ({
+                instances: [{ id: 'cag_1', name: '云端演示', kind: 'session', status: 'idle', updated_at: '' }],
+                enabled: true,
+            }) } },
+        };
+        renderTaskManagement({ lang: 'zh', tasks: [] });
+        await screen.findByTestId('task-machine-tab-cloud');
+        expect(screen.queryByTestId('task-folder-recent')).toBeNull();
+        expect(screen.getByText('暂无任务')).toBeTruthy();
+        cleanup();
+        // 打开过的云端实例（updated_at 可作 recency）进最近 band：band 替列表
+        // 占位，此时不再叠加「暂无任务」。
+        (window as unknown as { go?: unknown }).go = {
+            main: { App: { ListCloudAgents: async () => ({
+                instances: [{ id: 'cag_1', name: '云端演示', kind: 'session', status: 'idle', updated_at: '2026-11-23T12:00:00Z' }],
+                enabled: true,
+            }) } },
+        };
+        renderTaskManagement({ lang: 'zh', tasks: [] });
+        await screen.findByTestId('task-folder-recent');
+        expect(screen.queryByText('暂无任务')).toBeNull();
+        cleanup();
+        // 搜索词把最近 band 收起来：即便云端实例能匹配（匹配结果只在云端页签
+        // 出现），本机页签也不能留空白，且文案要区分「没有匹配的任务」。
+        (window as unknown as { go?: unknown }).go = {
+            main: { App: { ListCloudAgents: async () => ({
+                instances: [{ id: 'cag_1', name: '云端演示', kind: 'session', status: 'idle', updated_at: '2026-11-23T12:00:00Z' }],
+                enabled: true,
+            }) } },
+        };
+        renderTaskManagement({ lang: 'zh', tasks: [] });
+        fireEvent.change(await screen.findByTestId('task-pane-search'), { target: { value: '云端' } });
+        await waitFor(() => {
+            expect(screen.getByText('没有匹配的任务')).toBeTruthy();
+        });
     });
 
     it('shows the cloud machine tab only when Hub has enabled cloud agents', async () => {
@@ -1433,8 +1597,8 @@ describe('SidebarTaskManagement', () => {
             },
         };
         renderTaskManagement({ lang: 'zh', tasks: [] });
+        fireEvent.click(await screen.findByTestId('task-machine-tab-cloud'));
         const cloudFolder = await screen.findByTestId('task-folder-cloud');
-        expect(cloudTaskPlaceSnapshot().selected).toBe(false);
         fireEvent.click(within(cloudFolder).getByText('云端演示'));
         await waitFor(() => {
             expect(cloudTaskPlaceSnapshot()).toEqual({ enabled: true, selected: true });
@@ -1455,10 +1619,11 @@ describe('SidebarTaskManagement', () => {
             main: { App: { ListCloudAgents: () => list() } },
         };
         renderTaskManagement({ lang: 'zh', tasks: [] });
+        // 本机树不再有云端分组，先点页签才看得到云端列表。
+        expect(screen.queryByTestId('task-folder-cloud')).toBeNull();
+        fireEvent.click(await screen.findByTestId('task-machine-tab-cloud'));
         const cloudFolder = await screen.findByTestId('task-folder-cloud');
-        expect(screen.getByTestId('task-machine-tab-cloud').textContent).toContain('云端');
         expect(within(cloudFolder).getByText('云端演示')).toBeTruthy();
-        fireEvent.click(screen.getByTestId('task-machine-tab-cloud'));
         await waitFor(() => {
             expect(cloudTaskPlaceSnapshot()).toEqual({ enabled: true, selected: true });
         });
@@ -1570,13 +1735,13 @@ describe('SidebarTaskManagement', () => {
         localStorage.removeItem(TASK_LIST_ORDER_STORAGE_KEY);
         try {
             const older = { ...baseProject, id: 'older', name: 'Older task', project_path: 'D:/work/tasks/older', created_at: '2026-01-01T00:00:00Z' };
-            const newer = { ...baseProject, id: 'newer', name: 'Newer task', project_path: 'D:/work/tasks/newer', created_at: '2026-08-01T00:00:00Z' };
+            const newer = { ...baseProject, id: 'newer', name: 'Newer task', project_path: 'D:/work/tasks/newer', created_at: '2026-08-01T00:00:00Z', tags: ['task_management', 'cloud_workspace:cws_a'] };
             renderTaskManagement({ tasks: [older, newer] });
             const rowOf = (name: string) => screen.getAllByTestId('sidebar-task-row').find(item => (item.textContent || '').includes(name)) as HTMLElement;
             const names = () => screen.getAllByTestId('sidebar-task-row').map(row => row.textContent || '');
-            const detail = rowOf('Newer task').querySelector('[aria-label="Scene details"]') as HTMLElement;
+            const share = rowOf('Newer task').querySelector('[data-testid="task-cloud-share"]') as HTMLElement;
 
-            fireEvent.mouseDown(detail);
+            fireEvent.mouseDown(share);
             fireEvent.dragStart(rowOf('Newer task').querySelector('.sidebar-task-row') as HTMLElement);
             fireEvent.drop(rowOf('Older task').querySelector('.sidebar-task-row') as HTMLElement);
 
@@ -1874,7 +2039,8 @@ describe('SidebarTaskManagement', () => {
             ],
         });
 
-        expect(screen.getByLabelText('Task').querySelector('svg')).toBeTruthy();
+        // Plain chat rows carry no trailing type glyph anymore; fork/pin markers stay.
+        expect(screen.queryByLabelText('Task')).toBeNull();
         expect(screen.getByLabelText('Referenced task').querySelector('svg')).toBeTruthy();
         expect(screen.getByLabelText('Pinned task').querySelector('svg')).toBeTruthy();
         expect(container.textContent).not.toContain('TASK');
@@ -1894,7 +2060,7 @@ describe('SidebarTaskManagement', () => {
         });
 
         expect(screen.getByText('Literature Search Expert')).toBeTruthy();
-        expect(screen.getByLabelText('Task')).toBeTruthy();
+        expect(screen.getByTestId('sidebar-task-row')).toBeTruthy();
     });
 
     it('uses a clear SVG create icon instead of a plain plus glyph', () => {
@@ -2222,7 +2388,6 @@ describe('SidebarTaskManagement', () => {
             renameValue=""
             setRenameValue={vi.fn()}
             resumeTask={vi.fn()}
-            continueWorkflowProject={vi.fn()}
             createTask={vi.fn()}
             refreshTasks={vi.fn()}
             taskContextMenu={{ x: 10, y: 20, projectPath: secondProject.project_path, name: secondProject.name, pinned: false }}
@@ -2281,7 +2446,6 @@ describe('SidebarTaskManagement', () => {
             renameValue=""
             setRenameValue={vi.fn()}
             resumeTask={vi.fn()}
-            continueWorkflowProject={vi.fn()}
             createTask={vi.fn()}
             refreshTasks={vi.fn()}
             taskContextMenu={{ x: 10, y: 20, projectPath: secondProject.project_path, name: secondProject.name, pinned: false }}
@@ -2484,89 +2648,10 @@ describe('SidebarTaskManagement', () => {
     });
 
 
-    it('opens source-backed evidence from the sidebar task row', async () => {
-        getProjectSceneMock.mockResolvedValue({
-            project_path: baseProject.project_path,
-            name: baseProject.name,
-            entry_count: 3,
-            recent_artifacts: [{ title: 'Design decision', source_url: 'D:/refs/design.md', source_hint: 'full: read_file' }],
-        });
-        renderTaskManagement();
-
-        fireEvent.click(screen.getByLabelText('Scene details'));
-
-        expect(await screen.findByText('Design decision')).toBeTruthy();
-        expect(GetProjectScene).toHaveBeenCalledWith(baseProject.project_path);
-
-        fireEvent.click(screen.getByLabelText('Open artifact source'));
-        expect(OpenFileOrShowInFolder).toHaveBeenCalledWith('D:/refs/design.md');
-    });
-
-    it('keeps the evidence panel actionable when loading fails', async () => {
-        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
-        getProjectSceneMock
-            .mockRejectedValueOnce(new Error('service unavailable'))
-            .mockResolvedValueOnce({
-                project_path: baseProject.project_path,
-                recent_artifacts: [{ title: 'Evidence after retry' }],
-            });
-        renderTaskManagement();
-
-        fireEvent.click(screen.getByLabelText('Scene details'));
-        expect(await screen.findByText('Could not load evidence')).toBeTruthy();
-        fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-
-        expect(await screen.findByText('Evidence after retry')).toBeTruthy();
-        expect(GetProjectScene).toHaveBeenCalledTimes(2);
-        consoleError.mockRestore();
-    });
-
-    it('ignores a stale evidence response after opening another task', async () => {
-        let resolveFirst: (detail: unknown) => void = () => {};
-        const firstDetail = new Promise<unknown>((resolve) => { resolveFirst = resolve; });
-        getProjectSceneMock
-            .mockReturnValueOnce(firstDetail)
-            .mockResolvedValueOnce({
-                project_path: 'D:/work/tasks/second',
-                name: 'Second task',
-                recent_artifacts: [{ title: 'Second task evidence' }],
-            });
-        renderTaskManagement({
-            tasks: [
-                baseProject,
-                { ...baseProject, id: 'task-2', name: 'Second task', project_path: 'D:/work/tasks/second' },
-            ],
-        });
-
-        fireEvent.click(screen.getAllByLabelText('Scene details')[0]);
-        fireEvent.click(screen.getAllByLabelText('Scene details')[1]);
-        expect(await screen.findByText('Second task evidence')).toBeTruthy();
-
-        await act(async () => {
-            resolveFirst({
-                project_path: baseProject.project_path,
-                name: baseProject.name,
-                recent_artifacts: [{ title: 'Stale first-task evidence' }],
-            });
-            await Promise.resolve();
-        });
-
-        expect(screen.queryByText('Stale first-task evidence')).toBeNull();
-        expect(screen.getByText('Second task evidence')).toBeTruthy();
-    });
-
     it('shows unfinished workflow affordance without changing default task open', async () => {
         const resumeTask = vi.fn();
-        const continueWorkflowProject = vi.fn();
-        getProjectSceneMock.mockResolvedValue({
-            project_path: baseProject.project_path,
-            name: baseProject.name,
-            active_workflow: { type: 'coding', phase: 'tasks', project_path: 'D:/work/tasks/source-workflow' },
-            recent_artifacts: [{ title: 'Task plan', source_url: 'D:/refs/task-plan.md' }],
-        });
         renderTaskManagement({
             resumeTask,
-            continueWorkflowProject,
             tasks: [{ ...baseProject, active_workflow: { type: 'coding', phase: 'tasks', project_path: 'D:/work/tasks/source-workflow' } }],
         });
 
@@ -2574,112 +2659,6 @@ describe('SidebarTaskManagement', () => {
 
         fireEvent.doubleClick(screen.getByText('Build dashboard'));
         expect(resumeTask).toHaveBeenCalledWith(baseProject.project_path, expect.objectContaining({ project_path: baseProject.project_path }));
-        expect(continueWorkflowProject).not.toHaveBeenCalled();
-
-        fireEvent.click(screen.getByLabelText('Scene details'));
-        expect(await screen.findByText('Original workflow unfinished')).toBeTruthy();
-        fireEvent.click(screen.getByRole('button', { name: 'Continue workflow' }));
-
-        expect(continueWorkflowProject).toHaveBeenCalledWith('D:/work/tasks/source-workflow');
-    });
-
-    it('prevents duplicate workflow continuation while the first request is pending', async () => {
-        let resolveContinuation: () => void = () => {};
-        const continueWorkflowProject = vi.fn(() => new Promise<void>(resolve => { resolveContinuation = resolve; }));
-        getProjectSceneMock.mockResolvedValue({
-            project_path: baseProject.project_path,
-            active_workflow: { type: 'coding', phase: 'tasks', project_path: 'D:/work/tasks/source-workflow' },
-        });
-        renderTaskManagement({ continueWorkflowProject });
-
-        fireEvent.click(screen.getByLabelText('Scene details'));
-        const continueButton = await screen.findByRole('button', { name: 'Continue workflow' });
-        fireEvent.click(continueButton);
-        fireEvent.click(continueButton);
-
-        expect(continueWorkflowProject).toHaveBeenCalledTimes(1);
-        expect((continueButton as HTMLButtonElement).disabled).toBe(true);
-        expect(continueButton.textContent).toBe('Opening workflow...');
-
-        await act(async () => {
-            resolveContinuation();
-            await Promise.resolve();
-        });
-        expect((await screen.findByRole('button', { name: 'Continue workflow' }) as HTMLButtonElement).disabled).toBe(false);
-    });
-
-    it.each([
-        ['completed', false, 'Workflow completed'],
-        ['cancelled', true, 'Workflow cancelled'],
-    ])('shows a terminal workflow outcome without offering continuation (%s)', async (status, pending_review, expectedLabel) => {
-        const continueWorkflowProject = vi.fn();
-        getProjectSceneMock.mockResolvedValue({
-            project_path: baseProject.project_path,
-            name: baseProject.name,
-            active_workflow: {
-                type: 'coding',
-                phase: 'review',
-                status,
-                pending_review,
-                project_path: 'D:/work/tasks/source-workflow',
-            },
-        });
-        renderTaskManagement({ continueWorkflowProject });
-
-        fireEvent.click(screen.getByLabelText('Scene details'));
-
-        expect((await screen.findByTestId('task-evidence-workflow-state')).textContent).toBe(expectedLabel);
-        expect(screen.queryByRole('button', { name: 'Continue workflow' })).toBeNull();
-        expect(continueWorkflowProject).not.toHaveBeenCalled();
-    });
-
-    it('shows a running workflow as in progress without offering continuation', async () => {
-        const continueWorkflowProject = vi.fn();
-        getProjectSceneMock.mockResolvedValue({
-            project_path: baseProject.project_path,
-            name: baseProject.name,
-            active_workflow: {
-                type: 'coding',
-                phase: 'implementation',
-                status: 'running',
-                project_path: 'D:/work/tasks/source-workflow',
-            },
-        });
-        renderTaskManagement({
-            continueWorkflowProject,
-            tasks: [{ ...baseProject, active_workflow: { type: 'coding', phase: 'implementation', status: 'running' } }],
-        });
-
-        expect(screen.getByTestId('task-workflow-status').textContent).toBe('In progress · Implementation');
-        fireEvent.click(screen.getByLabelText('Scene details'));
-        expect((await screen.findByTestId('task-evidence-workflow-state')).textContent).toBe('Workflow in progress');
-        expect(screen.queryByRole('button', { name: 'Continue workflow' })).toBeNull();
-        expect(continueWorkflowProject).not.toHaveBeenCalled();
-    });
-
-    it('keeps recovery available while clearly marking a workflow that needs attention', async () => {
-        const continueWorkflowProject = vi.fn();
-        getProjectSceneMock.mockResolvedValue({
-            project_path: baseProject.project_path,
-            name: baseProject.name,
-            active_workflow: {
-                type: 'coding',
-                phase: 'implementation',
-                status: 'blocked',
-                project_path: 'D:/work/tasks/source-workflow',
-            },
-        });
-        renderTaskManagement({
-            continueWorkflowProject,
-            tasks: [{ ...baseProject, active_workflow: { type: 'coding', phase: 'implementation', status: 'blocked' } }],
-        });
-
-        expect(screen.getByTestId('task-workflow-status').textContent).toBe('Needs attention · Implementation');
-        fireEvent.click(screen.getByLabelText('Scene details'));
-        expect((await screen.findByTestId('task-evidence-workflow-state')).textContent).toBe('Workflow needs attention');
-
-        fireEvent.click(screen.getByRole('button', { name: 'Continue workflow' }));
-        expect(continueWorkflowProject).toHaveBeenCalledWith('D:/work/tasks/source-workflow');
     });
 
     it('creates a task from the header add button', () => {
@@ -3271,14 +3250,14 @@ describe('SidebarTaskManagement', () => {
         expect(createTask).toHaveBeenCalledWith('New task');
     });
 
-    it('shows a coding task icon and pure-coding badge for coding_dev tags', () => {
+    it('shows the pure-coding badge without a trailing type icon for coding_dev tags', () => {
         renderTaskManagement({
             tasks: [
                 { ...baseProject, id: 'coding-1', name: 'Coding feature', project_path: 'D:/work/tasks/coding-feature', tags: ['coding_dev'] },
             ],
         });
 
-        expect(screen.getByLabelText('Local pure coding environment')).toBeTruthy();
+        expect(screen.queryByLabelText('Local pure coding environment')).toBeNull();
         expect(screen.getByTestId('task-coding-badge').textContent || '').toMatch(/Pure coding|纯编程|純程式/i);
     });
 
@@ -4534,7 +4513,7 @@ describe('SidebarTaskManagement', () => {
             ],
         });
 
-        expect(screen.getByLabelText('Local pure coding environment')).toBeTruthy();
+        expect(screen.queryByLabelText('Local pure coding environment')).toBeNull();
         expect(screen.getByTestId('task-coding-badge')).toBeTruthy();
     });
 
@@ -6778,166 +6757,297 @@ describe('task workspace transfer', () => {
         project_path: 'C:/Users/me/.maclaw/data/cloud-workspaces/tenant_default/cws_a',
         tags: ['task_management', 'cloud_workspace:cws_a'],
     };
-
-    const grantedEntitlement = (workspaces: Array<{ id: string; name: string }>) => ({
-        enabled: true,
-        quota: 5,
-        used: workspaces.length,
-        workspaces,
-        deleted: [],
-    });
+    const localMenu = {
+        x: 10,
+        y: 20,
+        projectPath: baseProject.project_path,
+        name: baseProject.name,
+        pinned: false,
+    };
 
     beforeEach(() => {
         selectWorkingDirMock.mockReset();
         selectWorkingDirMock.mockResolvedValue('');
-        copyTaskFilesToCloudWorkspaceMock.mockReset();
-        copyTaskFilesToCloudWorkspaceMock.mockResolvedValue({ files: 0, bytes: 0 });
-        copyCloudWorkspaceTaskFilesToLocalMock.mockReset();
-        copyCloudWorkspaceTaskFilesToLocalMock.mockResolvedValue({ files: 0, bytes: 0 });
+        createCloudAgentMock.mockReset();
+        createCloudAgentMock.mockResolvedValue({ id: 'cag_new', name: 'Build dashboard', kind: 'session', status: 'idle' });
+        copyTaskFilesToCloudAgentMock.mockReset();
+        copyTaskFilesToCloudAgentMock.mockResolvedValue({ files: 0, bytes: 0 });
+        copyCloudAgentFilesToLocalMock.mockReset();
+        copyCloudAgentFilesToLocalMock.mockResolvedValue({ files: 0, bytes: 0 });
+        clearTransferredTaskFilesMock.mockReset();
+        clearTransferredTaskFilesMock.mockResolvedValue(undefined);
+        deleteCloudAgentMock.mockReset();
+        deleteCloudAgentMock.mockResolvedValue(undefined);
     });
 
-    it('offers Move to this computer for a cloud workspace task and Move to cloud for a local one', async () => {
-        await act(async () => {
-            renderTaskManagement({
-                tasks: [cloudTask],
-                taskContextMenu: { x: 10, y: 20, projectPath: cloudTask.project_path, name: cloudTask.name, pinned: false, tags: cloudTask.tags },
-            });
+    async function openCloudAgentTransfer(
+        kind: 'session' | 'coding' = 'coding',
+        overrides: Partial<ComponentProps<typeof SidebarTaskManagement>> = {},
+    ) {
+        (window as unknown as { go?: unknown }).go = {
+            main: {
+                App: {
+                    ListCloudAgents: async () => ({
+                        instances: [{
+                            id: 'cag_1',
+                            name: 'Cloud research task',
+                            kind,
+                            status: 'idle',
+                            updated_at: '2026-11-23T12:00:00Z',
+                        }],
+                        enabled: true,
+                    }),
+                },
+            },
+        };
+        renderTaskManagement({ tasks: [baseProject], ...overrides });
+        fireEvent.click(await screen.findByTestId('task-machine-tab-cloud'));
+        const row = await screen.findByTestId('cloud-agent-task-row');
+        fireEvent.contextMenu(within(row).getByRole('button'));
+        fireEvent.click(await screen.findByTestId('cloud-agent-context-move-to-local'));
+        return screen.findByTestId('task-transfer-dialog');
+    }
+
+    it('does not offer a transfer for a cloud workspace task', () => {
+        noteCloudAgentsEnabled(true);
+        renderTaskManagement({
+            tasks: [cloudTask],
+            taskContextMenu: {
+                x: 10,
+                y: 20,
+                projectPath: cloudTask.project_path,
+                name: cloudTask.name,
+                pinned: false,
+                tags: cloudTask.tags,
+            },
         });
-        expect(screen.getByTestId('task-context-move-to-local')).toBeTruthy();
+        expect(screen.queryByTestId('task-context-move-to-cloud')).toBeNull();
+        expect(screen.queryByTestId('task-context-move-to-local')).toBeNull();
+        expect(screen.queryByTestId('cloud-agent-context-move-to-local')).toBeNull();
+    });
+
+    it('hides Move to cloud until cloud Agents are enabled', () => {
+        renderTaskManagement({ taskContextMenu: localMenu });
         expect(screen.queryByTestId('task-context-move-to-cloud')).toBeNull();
     });
 
-    it('cancels the move and tells the user when the folder picker is dismissed', async () => {
-        const refreshTasks = vi.fn();
-        const createTask = vi.fn().mockResolvedValue(undefined);
-        // The native dialog reports a dismissed picker as an empty string.
-        selectWorkingDirMock.mockResolvedValueOnce('');
-        renderTaskManagement({
-            tasks: [cloudTask],
-            createTask,
-            refreshTasks,
-            taskContextMenu: { x: 10, y: 20, projectPath: cloudTask.project_path, name: cloudTask.name, pinned: false, tags: cloudTask.tags },
-        });
-
-        fireEvent.click(screen.getByTestId('task-context-move-to-local'));
-        const dialog = await screen.findByTestId('task-transfer-dialog');
-        fireEvent.click(within(dialog).getByTestId('task-transfer-pick-dir'));
-
-        await waitFor(() => expect(screen.queryByTestId('task-transfer-dialog')).toBeNull());
-        expect(selectWorkingDirMock).toHaveBeenCalledTimes(1);
-        expect(createTask).not.toHaveBeenCalled();
-        expect(refreshTasks).not.toHaveBeenCalled();
-        await waitFor(() => expect(screen.getByTestId('task-list-notice').textContent).toContain('cancelled'));
+    it('offers Move to cloud for an ordinary local task', () => {
+        noteCloudAgentsEnabled(true);
+        renderTaskManagement({ taskContextMenu: localMenu });
+        expect(screen.getByTestId('task-context-move-to-cloud')).toBeTruthy();
+        expect(screen.queryByTestId('task-context-move-to-local')).toBeNull();
     });
 
-    it('copies a local task into the chosen cloud workspace, then asks about the source', async () => {
-        cloudWorkspaceEntitlementMock.mockResolvedValue(grantedEntitlement([{ id: 'cws_a', name: 'Research' }]));
-        copyTaskFilesToCloudWorkspaceMock.mockResolvedValue({ files: 7, bytes: 2048 });
-        const createTask = vi.fn().mockResolvedValue(undefined);
+    it('does not offer Move to cloud for a remote coding task', () => {
+        noteCloudAgentsEnabled(true);
+        renderTaskManagement({
+            taskContextMenu: { ...localMenu, isRemoteCoding: true, tags: ['remote_coding_dev'] },
+        });
+        expect(screen.queryByTestId('task-context-move-to-cloud')).toBeNull();
+    });
+
+    it('copies a local task into a new cloud Agent and keeps the original', async () => {
+        noteCloudAgentsEnabled(true);
+        copyTaskFilesToCloudAgentMock.mockResolvedValue({ files: 7, bytes: 2048 });
         const hideTask = vi.fn().mockResolvedValue(undefined);
         const refreshTasks = vi.fn();
-        await act(async () => {
-            renderTaskManagement({
-                createTask,
-                hideTask,
-                refreshTasks,
-                taskContextMenu: { x: 10, y: 20, projectPath: baseProject.project_path, name: baseProject.name, pinned: false },
-            });
-        });
+        renderTaskManagement({ hideTask, refreshTasks, taskContextMenu: localMenu });
 
         fireEvent.click(screen.getByTestId('task-context-move-to-cloud'));
         const dialog = await screen.findByTestId('task-transfer-dialog');
-        fireEvent.click(within(dialog).getByTestId('task-transfer-workspace-cws_a'));
+        expect((within(dialog).getByTestId('task-transfer-keep-source') as HTMLInputElement).checked).toBe(true);
         fireEvent.click(within(dialog).getByTestId('task-transfer-confirm'));
 
-        // The cloud task is created first so the workspace is mounted before
-        // the files land in it.
-        await waitFor(() => expect(createTask).toHaveBeenCalledWith('Build dashboard', undefined, undefined, undefined, 'cws_a'));
-        await waitFor(() => expect(copyTaskFilesToCloudWorkspaceMock).toHaveBeenCalledWith(baseProject.project_path, 'cws_a'));
+        await waitFor(() => expect(createCloudAgentMock).toHaveBeenCalledWith('Build dashboard', 'session'));
+        await waitFor(() => expect(copyTaskFilesToCloudAgentMock).toHaveBeenCalledWith(baseProject.project_path, 'cag_new'));
         await waitFor(() => expect(screen.queryByTestId('task-transfer-dialog')).toBeNull());
+        expect(clearTransferredTaskFilesMock).not.toHaveBeenCalled();
+        expect(hideTask).not.toHaveBeenCalled();
+        expect(copyTaskFilesToCloudWorkspaceMock).not.toHaveBeenCalled();
         expect(refreshTasks).toHaveBeenCalled();
         expect(screen.getByTestId('task-list-notice').textContent).toContain('7 files');
+    });
 
-        // Nothing is removed until the user answers the follow-up prompt.
-        const confirmDialog = await screen.findByRole('dialog');
-        // Counterpart of the cloud-source case below: a local source really
-        // does leave its files on this disk.
-        expect(confirmDialog.textContent).toContain('on disk');
-        expect(confirmDialog.textContent).not.toContain('cloud workspace');
-        fireEvent.click(within(confirmDialog).getByRole('button', { name: 'Keep it' }));
-        await act(async () => { await Promise.resolve(); });
+    it('creates a coding cloud Agent from a coding task', async () => {
+        noteCloudAgentsEnabled(true);
+        renderTaskManagement({
+            taskContextMenu: { ...localMenu, tags: ['task_management', 'coding_dev'] },
+        });
+        fireEvent.click(screen.getByTestId('task-context-move-to-cloud'));
+        fireEvent.click(within(await screen.findByTestId('task-transfer-dialog')).getByTestId('task-transfer-confirm'));
+        await waitFor(() => expect(createCloudAgentMock).toHaveBeenCalledWith('Build dashboard', 'coding'));
+    });
+
+    it('removes the local task only after its files are cleared', async () => {
+        noteCloudAgentsEnabled(true);
+        copyTaskFilesToCloudAgentMock.mockResolvedValue({ files: 2, bytes: 10 });
+        const hideTask = vi.fn().mockResolvedValue(undefined);
+        renderTaskManagement({ hideTask, taskContextMenu: localMenu });
+        fireEvent.click(screen.getByTestId('task-context-move-to-cloud'));
+        const dialog = await screen.findByTestId('task-transfer-dialog');
+        fireEvent.click(within(dialog).getByTestId('task-transfer-keep-source'));
+        fireEvent.click(within(dialog).getByTestId('task-transfer-confirm'));
+
+        await waitFor(() => expect(clearTransferredTaskFilesMock).toHaveBeenCalledWith(baseProject.project_path));
+        await waitFor(() => expect(hideTask).toHaveBeenCalledWith(baseProject.project_path, undefined, true));
+        await waitFor(() => expect(screen.queryByTestId('task-transfer-dialog')).toBeNull());
+        expect(screen.getByTestId('task-list-notice').textContent).toContain('2 files');
+    });
+
+    it('does not create a second cloud Agent when the file copy is retried', async () => {
+        noteCloudAgentsEnabled(true);
+        copyTaskFilesToCloudAgentMock.mockRejectedValueOnce(new Error('disk full'));
+        const hideTask = vi.fn();
+        renderTaskManagement({ hideTask, taskContextMenu: localMenu });
+        fireEvent.click(screen.getByTestId('task-context-move-to-cloud'));
+        const dialog = await screen.findByTestId('task-transfer-dialog');
+        fireEvent.click(within(dialog).getByTestId('task-transfer-confirm'));
+
+        const alert = await screen.findByTestId('task-transfer-error');
+        expect(alert.textContent).toContain('were not copied');
+        expect(clearTransferredTaskFilesMock).not.toHaveBeenCalled();
+        expect(hideTask).not.toHaveBeenCalled();
+
+        fireEvent.click(within(dialog).getByTestId('task-transfer-confirm'));
+        await waitFor(() => expect(copyTaskFilesToCloudAgentMock).toHaveBeenCalledTimes(2));
+        expect(createCloudAgentMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the original task when local files cannot be removed', async () => {
+        noteCloudAgentsEnabled(true);
+        clearTransferredTaskFilesMock.mockRejectedValueOnce(new Error('busy'));
+        const hideTask = vi.fn();
+        renderTaskManagement({ hideTask, taskContextMenu: localMenu });
+        fireEvent.click(screen.getByTestId('task-context-move-to-cloud'));
+        const dialog = await screen.findByTestId('task-transfer-dialog');
+        fireEvent.click(within(dialog).getByTestId('task-transfer-keep-source'));
+        fireEvent.click(within(dialog).getByTestId('task-transfer-confirm'));
+
+        const alert = await screen.findByTestId('task-transfer-error');
+        expect(alert.textContent).toContain('original task stays');
         expect(hideTask).not.toHaveBeenCalled();
     });
 
-    it('copies cloud files down before creating the local task', async () => {
-        cloudWorkspaceEntitlementMock.mockResolvedValue(grantedEntitlement([{ id: 'cws_a', name: 'Research' }]));
-        selectWorkingDirMock.mockResolvedValue('D:/work/target');
-        copyCloudWorkspaceTaskFilesToLocalMock.mockResolvedValue({ files: 3, bytes: 512 });
-        const createTask = vi.fn().mockResolvedValue(undefined);
-        const hideTask = vi.fn().mockResolvedValue(undefined);
-        await act(async () => {
-            renderTaskManagement({
-                tasks: [cloudTask],
-                createTask,
-                hideTask,
-                taskContextMenu: { x: 10, y: 20, projectPath: cloudTask.project_path, name: cloudTask.name, pinned: false, tags: cloudTask.tags },
-            });
-        });
-
-        fireEvent.click(screen.getByTestId('task-context-move-to-local'));
+    it('finishes removing the original task after its files were already cleared', async () => {
+        noteCloudAgentsEnabled(true);
+        const hideTask = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(undefined);
+        renderTaskManagement({ hideTask, taskContextMenu: localMenu });
+        fireEvent.click(screen.getByTestId('task-context-move-to-cloud'));
         const dialog = await screen.findByTestId('task-transfer-dialog');
+        fireEvent.click(within(dialog).getByTestId('task-transfer-keep-source'));
+        fireEvent.click(within(dialog).getByTestId('task-transfer-confirm'));
+
+        const alert = await screen.findByTestId('task-transfer-error');
+        expect(alert.textContent).toContain('could not be removed from the list');
+        expect(clearTransferredTaskFilesMock).toHaveBeenCalledTimes(1);
+
+        fireEvent.click(within(dialog).getByTestId('task-transfer-keep-source'));
+        fireEvent.click(within(dialog).getByTestId('task-transfer-confirm'));
+        await waitFor(() => expect(hideTask).toHaveBeenCalledTimes(2));
+        expect(clearTransferredTaskFilesMock).toHaveBeenCalledTimes(1);
+        await waitFor(() => expect(screen.queryByTestId('task-transfer-dialog')).toBeNull());
+    });
+
+    it('copies cloud Agent files into a local coding task and keeps the cloud task', async () => {
+        selectWorkingDirMock.mockResolvedValue('D:/work/target');
+        copyCloudAgentFilesToLocalMock.mockResolvedValue({ files: 3, bytes: 512 });
+        const createTask = vi.fn().mockResolvedValue(undefined);
+        await openCloudAgentTransfer('coding', { createTask });
+        const dialog = screen.getByTestId('task-transfer-dialog');
         fireEvent.click(within(dialog).getByTestId('task-transfer-pick-dir'));
         await waitFor(() => expect(screen.getByTestId('task-transfer-local-dir').textContent).toContain('D:/work/target'));
         fireEvent.click(within(dialog).getByTestId('task-transfer-confirm'));
 
-        await waitFor(() => expect(copyCloudWorkspaceTaskFilesToLocalMock).toHaveBeenCalledWith(cloudTask.project_path, 'D:/work/target'));
-        await waitFor(() => expect(createTask).toHaveBeenCalledWith('Cloud research task', 'D:/work/target', undefined));
+        await waitFor(() => expect(copyCloudAgentFilesToLocalMock).toHaveBeenCalledWith('cag_1', 'D:/work/target'));
+        await waitFor(() => expect(createTask).toHaveBeenCalledWith('Cloud research task', 'D:/work/target', 'coding_dev'));
+        expect(deleteCloudAgentMock).not.toHaveBeenCalled();
+        await waitFor(() => expect(screen.queryByTestId('task-transfer-dialog')).toBeNull());
         expect(screen.getByTestId('task-list-notice').textContent).toContain('3 files');
-
-        const confirmDialog = await screen.findByRole('dialog');
-        // A cloud source keeps its files in the workspace, not on this disk:
-        // promising "on disk" here would misdescribe where they survive.
-        expect(confirmDialog.textContent).toContain('cloud workspace');
-        expect(confirmDialog.textContent).not.toContain('on disk');
-        fireEvent.click(within(confirmDialog).getByRole('button', { name: 'Keep it' }));
-        await act(async () => { await Promise.resolve(); });
-        expect(hideTask).not.toHaveBeenCalled();
     });
 
-    it('explains why the move cannot start when every workspace already hosts a task', async () => {
-        cloudWorkspaceEntitlementMock.mockResolvedValue(grantedEntitlement([{ id: 'cws_a', name: 'Research' }]));
-        await act(async () => {
-            renderTaskManagement({
-                tasks: [baseProject, cloudTask],
-                taskContextMenu: { x: 10, y: 20, projectPath: baseProject.project_path, name: baseProject.name, pinned: false },
-            });
-        });
+    it('deletes the cloud Agent after the local task exists', async () => {
+        selectWorkingDirMock.mockResolvedValue('D:/work/target');
+        const createTask = vi.fn().mockResolvedValue(undefined);
+        await openCloudAgentTransfer('coding', { createTask });
+        const dialog = screen.getByTestId('task-transfer-dialog');
+        fireEvent.click(within(dialog).getByTestId('task-transfer-keep-source'));
+        fireEvent.click(within(dialog).getByTestId('task-transfer-pick-dir'));
+        await waitFor(() => expect(screen.getByTestId('task-transfer-local-dir').textContent).toContain('D:/work/target'));
+        fireEvent.click(within(dialog).getByTestId('task-transfer-confirm'));
 
-        fireEvent.click(screen.getByTestId('task-context-move-to-cloud'));
-        const dialog = await screen.findByTestId('task-transfer-dialog');
-        // cws_a holds cloudTask, so the move has no legal destination.
-        expect(within(dialog).getByTestId('task-transfer-workspace-empty').textContent).toContain('already hosts a task');
-        expect((within(dialog).getByTestId('task-transfer-confirm') as HTMLButtonElement).disabled).toBe(true);
+        await waitFor(() => expect(createTask).toHaveBeenCalledWith('Cloud research task', 'D:/work/target', 'coding_dev'));
+        await waitFor(() => expect(deleteCloudAgentMock).toHaveBeenCalledWith('cag_1'));
+        await waitFor(() => expect(screen.queryByTestId('task-transfer-dialog')).toBeNull());
+    });
+
+    it('does not create a second local task when deleting the cloud Agent fails', async () => {
+        selectWorkingDirMock.mockResolvedValue('D:/work/target');
+        deleteCloudAgentMock.mockRejectedValueOnce(new Error('busy'));
+        const createTask = vi.fn().mockResolvedValue(undefined);
+        await openCloudAgentTransfer('coding', { createTask });
+        const dialog = screen.getByTestId('task-transfer-dialog');
+        fireEvent.click(within(dialog).getByTestId('task-transfer-pick-dir'));
+        await waitFor(() => expect(screen.getByTestId('task-transfer-local-dir').textContent).toContain('D:/work/target'));
+        fireEvent.click(within(dialog).getByTestId('task-transfer-keep-source'));
+        fireEvent.click(within(dialog).getByTestId('task-transfer-confirm'));
+
+        const alert = await screen.findByTestId('task-transfer-error');
+        expect(alert.textContent).toContain('local task is ready');
+        expect(createTask).toHaveBeenCalledTimes(1);
+
+        fireEvent.click(within(dialog).getByTestId('task-transfer-confirm'));
+        await waitFor(() => expect(deleteCloudAgentMock).toHaveBeenCalledTimes(2));
+        expect(createTask).toHaveBeenCalledTimes(1);
+        expect(copyCloudAgentFilesToLocalMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the folder that already received the files when creating the local task is retried', async () => {
+        selectWorkingDirMock.mockResolvedValueOnce('D:/work/target');
+        selectWorkingDirMock.mockResolvedValueOnce('D:/work/other');
+        copyCloudAgentFilesToLocalMock.mockResolvedValue({ files: 3, bytes: 9 });
+        const createTask = vi.fn()
+            .mockRejectedValueOnce(new Error('nope'))
+            .mockResolvedValue(undefined);
+        await openCloudAgentTransfer('session', { createTask });
+        const dialog = screen.getByTestId('task-transfer-dialog');
+        fireEvent.click(within(dialog).getByTestId('task-transfer-pick-dir'));
+        await waitFor(() => expect(screen.getByTestId('task-transfer-local-dir').textContent).toContain('D:/work/target'));
+        fireEvent.click(within(dialog).getByTestId('task-transfer-confirm'));
+
+        const alert = await screen.findByTestId('task-transfer-error');
+        expect(alert.textContent).toContain('was not created');
+        expect(createTask).toHaveBeenCalledWith('Cloud research task', 'D:/work/target', undefined);
+
+        fireEvent.click(within(dialog).getByTestId('task-transfer-pick-dir'));
+        await waitFor(() => expect(screen.getByTestId('task-transfer-local-dir').textContent).toContain('D:/work/other'));
+        fireEvent.click(within(dialog).getByTestId('task-transfer-confirm'));
+        await waitFor(() => expect(createTask).toHaveBeenCalledTimes(2));
+        expect(createTask).toHaveBeenLastCalledWith('Cloud research task', 'D:/work/target', undefined);
+        expect(copyCloudAgentFilesToLocalMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('cancels the move when the folder picker is dismissed', async () => {
+        selectWorkingDirMock.mockResolvedValueOnce('');
+        const createTask = vi.fn();
+        await openCloudAgentTransfer('coding', { createTask });
+        fireEvent.click(within(screen.getByTestId('task-transfer-dialog')).getByTestId('task-transfer-pick-dir'));
+        await waitFor(() => expect(screen.queryByTestId('task-transfer-dialog')).toBeNull());
+        expect(createTask).not.toHaveBeenCalled();
+        expect(copyCloudAgentFilesToLocalMock).not.toHaveBeenCalled();
+        await waitFor(() => expect(screen.getByTestId('task-list-notice').textContent).toContain('cancelled'));
     });
 
     it('keeps an already chosen folder when a later picker visit is dismissed', async () => {
         selectWorkingDirMock.mockResolvedValueOnce('D:/work/target');
         selectWorkingDirMock.mockResolvedValueOnce('');
-        renderTaskManagement({
-            tasks: [cloudTask],
-            taskContextMenu: { x: 10, y: 20, projectPath: cloudTask.project_path, name: cloudTask.name, pinned: false, tags: cloudTask.tags },
-        });
-
-        fireEvent.click(screen.getByTestId('task-context-move-to-local'));
-        const dialog = await screen.findByTestId('task-transfer-dialog');
+        await openCloudAgentTransfer('coding');
+        const dialog = screen.getByTestId('task-transfer-dialog');
         fireEvent.click(within(dialog).getByTestId('task-transfer-pick-dir'));
         await waitFor(() => expect(screen.getByTestId('task-transfer-local-dir').textContent).toContain('D:/work/target'));
 
         fireEvent.click(within(dialog).getByTestId('task-transfer-pick-dir'));
         await act(async () => { await Promise.resolve(); });
 
-        // The user already has a destination, so a dismissed re-pick must not
-        // throw away the move.
         expect(screen.getByTestId('task-transfer-dialog')).toBeTruthy();
         expect(screen.getByTestId('task-transfer-local-dir').textContent).toContain('D:/work/target');
         expect(screen.queryByTestId('task-list-notice')).toBeNull();

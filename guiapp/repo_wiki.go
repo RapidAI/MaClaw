@@ -197,6 +197,12 @@ func installRepoWikiPlaceholders(ws *repoWikiWorkspace) error {
 	return nil
 }
 
+// repoWikiDirectoryExists is the enable-time check. Tests replace it to
+// simulate a directory appearing after this check and before mkdir.
+var repoWikiDirectoryExists = func(ws *repoWikiWorkspace) (bool, error) {
+	return ws.dirExists()
+}
+
 // prepareRepoWikiEnable creates .repowiki when it is missing and fills pages
 // that are not there yet. A directory this call created is removed when a
 // later step fails. A directory that was already present stays, and the
@@ -206,16 +212,18 @@ func (a *App) prepareRepoWikiEnable(projectPath string, ws *repoWikiWorkspace) (
 	if a == nil || projectPath == "" || ws == nil {
 		return RepoWikiStatus{}, false, fmt.Errorf("project path is required")
 	}
-	exists, err := ws.dirExists()
+	exists, err := repoWikiDirectoryExists(ws)
 	if err != nil {
 		return RepoWikiStatus{}, false, err
 	}
 	created := false
 	if !exists {
-		if err := ws.mkdirDir(); err != nil {
+		// mkdir itself decides. A directory that appeared after the check, or
+		// a mkdir that only found one, must not be recorded as ours.
+		created, err = ws.mkdirDir()
+		if err != nil {
 			return RepoWikiStatus{}, false, err
 		}
-		created = true
 	}
 	if err := installRepoWikiPlaceholders(ws); err != nil {
 		status, undoErr := a.undoRepoWikiEnable(projectPath, ws, created, err)
@@ -263,15 +271,23 @@ func (a *App) GetRepoWikiPage(projectPath, pagePath string) (RepoWikiPage, error
 	if !exists {
 		return RepoWikiPage{}, fmt.Errorf("Repo Wiki is not enabled")
 	}
+	return readRepoWikiPage(ws, pagePath)
+}
+
+// readRepoWikiPage keeps one extra byte so a page past the cap is marked
+// truncated, then drops a trailing partial rune. A raw cut at 512KB can
+// land inside a multibyte character on a page the user edited.
+func readRepoWikiPage(ws *repoWikiWorkspace, pagePath string) (RepoWikiPage, error) {
 	data, err := ws.readFile(pagePath, repoWikiMaxPageBytes+1)
 	if err != nil {
 		return RepoWikiPage{}, err
 	}
 	truncated := len(data) > repoWikiMaxPageBytes
+	content := string(data)
 	if truncated {
-		data = data[:repoWikiMaxPageBytes]
+		content = repoWikiTruncateUTF8(content, repoWikiMaxPageBytes)
 	}
-	return RepoWikiPage{Path: pagePath, Title: repoWikiPageTitle(pagePath), Content: string(data), Truncated: truncated}, nil
+	return RepoWikiPage{Path: pagePath, Title: repoWikiPageTitle(pagePath), Content: content, Truncated: truncated}, nil
 }
 
 func (a *App) repoWikiStatus(projectPath string) RepoWikiStatus {
@@ -480,7 +496,12 @@ func (a *App) repoWikiError(projectPath string) string {
 }
 
 func (a *App) runRepoWikiGeneration(ctx context.Context, projectPath string, force bool) error {
-	ws, err := a.newRepoWikiWorkspace(projectPath)
+	// Resolve remote workspaces only after the foreground is idle: opening an
+	// SSH session or probing a cloud instance is real work, not local bookkeeping.
+	if !repoWikiWaitForForegroundIdle(a, ctx, "repo-wiki", "") {
+		return ctx.Err()
+	}
+	ws, err := a.newRepoWikiWorkspaceContext(ctx, projectPath)
 	if err != nil {
 		return err
 	}
@@ -490,13 +511,6 @@ func (a *App) runRepoWikiGeneration(ctx context.Context, projectPath string, for
 	}
 	if !exists {
 		return nil
-	}
-	// Wait before taking the single generation slot. A coding turn can hold
-	// the foreground for well over the old 3-minute budget; occupying the
-	// slot (or recording that wait as a user-facing error) blocked every
-	// other wiki and left a stale failure after the tree had not changed.
-	if !repoWikiWaitForForegroundIdle(a, ctx, "repo-wiki", "") {
-		return ctx.Err()
 	}
 	gate := a.repoWikiGenerationGate()
 	select {
@@ -564,6 +578,9 @@ func (a *App) runRepoWikiGeneration(ctx context.Context, projectPath string, for
 	}
 	state = repoWikiDiskState{Version: 1, Fingerprint: fingerprint, TreeFingerprint: treeFP, Generator: kind, UpdatedAt: repoWikiStamp(time.Now())}
 	raw, _ := json.Marshal(state)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := ws.writeFile(repoWikiStateFile, raw); err != nil {
 		return err
 	}

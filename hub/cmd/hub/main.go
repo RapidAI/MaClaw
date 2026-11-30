@@ -33,6 +33,8 @@ var (
 
 func main() {
 	buildinfo.Set(serviceVersion, serviceCommit, serviceBuiltAt)
+	info := buildinfo.Current()
+	log.Printf("[hub] version=%s commit=%s built_at=%s protocol=%d", info.Version, info.Commit, info.BuiltAt, info.ProtocolVersion)
 	if err := run(os.Args[1:]); err != nil {
 		log.Fatal(err)
 	}

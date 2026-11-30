@@ -53,6 +53,16 @@ Object.assign(I18N_EN, {
   notifFormImPush: 'Also push to IM channels',
   notifFormPinned: 'Pinned message (floating banner)',
   notifFormPinnedForever: 'Permanent pin (always leftmost)',
+  notifFormRepeat: 'After the button',
+  notifFormRepeatOnce: 'Once',
+  notifFormRepeatMany: 'Many times',
+  notifFormCycle: 'Show again',
+  notifFormCycleNone: 'Do not show again',
+  notifFormCycleDay: 'Daily',
+  notifFormCycleWeek: 'Weekly',
+  notifFormCycleMonth: 'Monthly',
+  notifFormCycleYear: 'Yearly',
+  notifFormScheduleHint: 'Once hides the banner after the button until the next period, or forever when no period is set. Many times keeps it up. Default is once.',
   notifFormLink: 'Link (optional)',
   notifFormLinkPlaceholder: 'https://... opened by the banner button',
   notifFormGuiNav: 'Feature',
@@ -63,6 +73,33 @@ Object.assign(I18N_EN, {
   notifNavGroupConnect: 'Connect',
   notifNavWorkbench: 'Workbench',
   notifNavTasks: 'Tasks',
+  notifNavCreateTask: 'Create task',
+  notifTaskWhere: 'Where to run',
+  notifTaskPlaceLocal: 'This computer',
+  notifTaskPlaceCloud: 'Cloud',
+  notifTaskPlaceRemote: 'Remote server',
+  notifTaskStepType: 'Task type',
+  notifTaskTypeChat: 'Chat',
+  notifTaskTypeCoding: 'Coding',
+  notifTaskHost: 'IP',
+  notifTaskPort: 'Port',
+  notifTaskUser: 'User',
+  notifTaskPass: 'Password',
+  notifTaskDir: 'Working directory',
+  notifTaskPassHint: 'The password is stored in this notification and sent to clients that open the link.',
+  notifTaskStepCommand: 'Start command',
+  notifTaskCommandHint: 'This text is sent as the task\'s first message.',
+  notifTaskLocalCodingHint: 'Coding on this computer opens the new-task page so the user can choose a working directory before it starts.',
+  notifTaskBack: 'Back',
+  notifTaskNext: 'Next',
+  notifTaskDone: 'Done',
+  notifTaskCancel: 'Cancel',
+  notifTaskRequired: 'Complete this step',
+  notifTaskTooLong: 'The link is over 500 characters. Shorten the start command.',
+  notifTaskBadPort: 'Port must be from 1 to 65535',
+  notifTaskRemoteNote: 'A task on a remote server is a coding task.',
+  notifTaskWizardEdit: 'Edit parameters',
+  notifTaskOneLine: 'The start command must be one line',
   notifNavApps: 'Mini apps',
   notifNavExperts: 'AI Experts',
   notifNavWorkflows: 'Workflows',
@@ -72,6 +109,7 @@ Object.assign(I18N_EN, {
   notifNavMcp: 'Connectors',
   notifNavFiles: 'Cloud drive',
   notifNavKnowledge: 'Knowledge base',
+  notifNavCompanion: 'Companion',
   notifNavLatex: 'LaTeX templates',
   notifNavIm: 'IM',
   notifNavEmail: 'Email',
@@ -87,6 +125,7 @@ Object.assign(I18N_EN, {
   notifNavSettingsProxy: 'Proxy',
   notifNavSettingsUi: 'UI Config',
   notifNavSettingsPet: 'Pet',
+  notifNavSettingsPetStore: 'Pet \u00b7 Pet Store',
   notifNavSettingsProgramming: 'Coding Settings',
   notifNavSettingsLatex: 'LaTeX',
   notifNavSettingsPpt: 'PPT Styles',
@@ -117,6 +156,7 @@ Object.assign(I18N_EN, {
   notifNavCheckin: 'Check-in',
   notifNavBots: 'Bot',
   notifNavAbout: 'About',
+  notifNavOnlineUpdate: 'Online Update',
   notifFormButtonText: 'Button label',
   notifFormButtonTextPlaceholder: 'View details',
   notifFormSourceLang: 'Written in',
@@ -229,6 +269,16 @@ Object.assign(I18N_ZH, {
   notifFormImPush: '\u540c\u65f6\u63a8\u9001\u5230 IM',
   notifFormPinned: '\u7f6e\u9876\u6d88\u606f\uff08\u60ac\u6d6e\u6761\uff09',
   notifFormPinnedForever: '\u6c38\u4e45\u7f6e\u9876\uff08\u59cb\u7ec8\u5728\u6700\u5de6\uff09',
+  notifFormRepeat: '\u70b9\u51fb\u4e4b\u540e',
+  notifFormRepeatOnce: '\u4e00\u6b21',
+  notifFormRepeatMany: '\u591a\u6b21',
+  notifFormCycle: '\u518d\u6b21\u663e\u793a',
+  notifFormCycleNone: '\u4e0d\u518d\u663e\u793a',
+  notifFormCycleDay: '\u6bcf\u5929',
+  notifFormCycleWeek: '\u6bcf\u5468',
+  notifFormCycleMonth: '\u6bcf\u6708',
+  notifFormCycleYear: '\u6bcf\u5e74',
+  notifFormScheduleHint: '\u4e00\u6b21\uff1a\u70b9\u51fb\u6309\u94ae\u540e\uff0c\u5728\u672c\u5468\u671f\u5185\u4e0d\u518d\u663e\u793a\uff1b\u4e0d\u9009\u5468\u671f\u5219\u6c38\u8fdc\u4e0d\u518d\u663e\u793a\u3002\u591a\u6b21\uff1a\u70b9\u51fb\u6309\u94ae\u4e0d\u4f1a\u9690\u85cf\u3002\u9ed8\u8ba4\u662f\u4e00\u6b21\u3002',
   notifFormLink: '\u94fe\u63a5\uff08\u53ef\u9009\uff09',
   notifFormLinkPlaceholder: 'https://... \u7531\u6a2a\u5e45\u6309\u94ae\u6253\u5f00',
   notifFormGuiNav: '\u529f\u80fd',
@@ -239,6 +289,33 @@ Object.assign(I18N_ZH, {
   notifNavGroupConnect: '\u8fde\u63a5',
   notifNavWorkbench: '\u5de5\u4f5c\u53f0',
   notifNavTasks: '\u4efb\u52a1',
+  notifNavCreateTask: '\u521b\u5efa\u4efb\u52a1',
+  notifTaskWhere: '\u5728\u54ea\u91cc\u6267\u884c',
+  notifTaskPlaceLocal: '\u672c\u673a',
+  notifTaskPlaceCloud: '\u4e91\u7aef',
+  notifTaskPlaceRemote: '\u8fdc\u7a0b\u670d\u52a1\u5668',
+  notifTaskStepType: '\u4efb\u52a1\u7c7b\u578b',
+  notifTaskTypeChat: '\u4f1a\u8bdd',
+  notifTaskTypeCoding: '\u7f16\u7a0b',
+  notifTaskHost: 'IP',
+  notifTaskPort: '\u7aef\u53e3',
+  notifTaskUser: '\u7528\u6237',
+  notifTaskPass: '\u5bc6\u7801',
+  notifTaskDir: '\u5de5\u4f5c\u76ee\u5f55',
+  notifTaskPassHint: '\u5bc6\u7801\u4f1a\u5199\u8fdb\u8fd9\u6761\u901a\u77e5\uff0c\u5e76\u968f\u94fe\u63a5\u53d1\u7ed9\u6253\u5f00\u5b83\u7684\u5ba2\u6237\u7aef\u3002',
+  notifTaskStepCommand: '\u542f\u52a8\u547d\u4ee4',
+  notifTaskCommandHint: '\u8fd9\u6bb5\u6587\u5b57\u4f1a\u4f5c\u4e3a\u4efb\u52a1\u7684\u7b2c\u4e00\u6761\u6d88\u606f\u53d1\u51fa\u3002',
+  notifTaskLocalCodingHint: '\u672c\u673a\u7f16\u7a0b\u4f1a\u6253\u5f00\u65b0\u5efa\u4efb\u52a1\uff0c\u7531\u4f7f\u7528\u8005\u5148\u9009\u62e9\u5de5\u4f5c\u76ee\u5f55\uff0c\u518d\u5f00\u59cb\u3002',
+  notifTaskBack: '\u4e0a\u4e00\u6b65',
+  notifTaskNext: '\u4e0b\u4e00\u6b65',
+  notifTaskDone: '\u5b8c\u6210',
+  notifTaskCancel: '\u53d6\u6d88',
+  notifTaskRequired: '\u8bf7\u628a\u8fd9\u4e00\u6b65\u586b\u5b8c\u6574',
+  notifTaskTooLong: '\u94fe\u63a5\u8d85\u8fc7 500 \u5b57\uff0c\u8bf7\u7f29\u77ed\u542f\u52a8\u547d\u4ee4',
+  notifTaskBadPort: '\u7aef\u53e3\u987b\u5728 1\u201365535',
+  notifTaskRemoteNote: '\u8fdc\u7a0b\u670d\u52a1\u5668\u4e0a\u7684\u4efb\u52a1\u662f\u7f16\u7a0b\u4efb\u52a1\u3002',
+  notifTaskWizardEdit: '\u7f16\u8f91\u53c2\u6570',
+  notifTaskOneLine: '\u542f\u52a8\u547d\u4ee4\u4e0d\u80fd\u6362\u884c',
   notifNavApps: '\u5c0f\u7a0b\u5e8f',
   notifNavExperts: 'AI \u4e13\u5bb6',
   notifNavWorkflows: '\u5de5\u4f5c\u6d41',
@@ -248,6 +325,7 @@ Object.assign(I18N_ZH, {
   notifNavMcp: '\u8fde\u63a5\u5668',
   notifNavFiles: '\u4e91\u76d8',
   notifNavKnowledge: '\u77e5\u8bc6\u5e93',
+  notifNavCompanion: '\u4f34\u8bfb',
   notifNavLatex: 'Latex\u6a21\u677f',
   notifNavIm: 'IM',
   notifNavEmail: '\u90ae\u7bb1',
@@ -263,6 +341,7 @@ Object.assign(I18N_ZH, {
   notifNavSettingsProxy: '\u4ee3\u7406\u8bbe\u7f6e',
   notifNavSettingsUi: 'UI \u914d\u7f6e',
   notifNavSettingsPet: '\u5ba0\u7269',
+  notifNavSettingsPetStore: '\u5ba0\u7269 \u00b7 \u5ba0\u7269\u5e02\u573a',
   notifNavSettingsProgramming: '\u7f16\u7a0b\u8bbe\u7f6e',
   notifNavSettingsLatex: 'LaTeX',
   notifNavSettingsPpt: 'PPT \u98ce\u683c',
@@ -293,6 +372,7 @@ Object.assign(I18N_ZH, {
   notifNavCheckin: '\u7b7e\u5230',
   notifNavBots: 'Bot',
   notifNavAbout: '\u5173\u4e8e',
+  notifNavOnlineUpdate: '\u5728\u7ebf\u66f4\u65b0',
   notifFormButtonText: '\u6309\u94ae\u6587\u5b57',
   notifFormButtonTextPlaceholder: '\u67e5\u770b\u8be6\u60c5',
   notifFormSourceLang: '\u539f\u6587\u8bed\u8a00',
@@ -368,6 +448,16 @@ Object.assign(I18N_MN, {
   notifSectionDisplay: '\u0425\u0430\u0440\u0443\u0443\u043b\u0430\u0445 \u0431\u0430 \u0438\u043b\u0433\u044d\u044d\u0445',
   notifFormPinned: '\u0411\u044d\u0445\u044d\u043b\u0441\u044d\u043d \u043c\u044d\u0434\u044d\u0433\u0434\u044d\u043b (\u0445\u04e9\u0432\u04e9\u0433\u0447 \u0442\u0443\u0443\u0437)',
   notifFormPinnedForever: '\u0411\u0430\u0439\u043d\u0433\u0430 \u0431\u044d\u0445\u043b\u044d\u0445 (\u04af\u0440\u0433\u044d\u043b\u0436 \u0437\u04af\u04af\u043d \u0442\u0430\u043b\u0434)',
+  notifFormRepeat: '\u0422\u043e\u0432\u0447 \u0434\u0430\u0440\u0441\u043d\u044b \u0434\u0430\u0440\u0430\u0430',
+  notifFormRepeatOnce: '\u041d\u044d\u0433 \u0443\u0434\u0430\u0430',
+  notifFormRepeatMany: '\u041e\u043b\u043e\u043d \u0443\u0434\u0430\u0430',
+  notifFormCycle: '\u0414\u0430\u0445\u0438\u043d \u0445\u0430\u0440\u0443\u0443\u043b\u0430\u0445',
+  notifFormCycleNone: '\u0414\u0430\u0445\u0438\u0436 \u0445\u0430\u0440\u0443\u0443\u043b\u0430\u0445\u0433\u04af\u0439',
+  notifFormCycleDay: '\u04e8\u0434\u04e9\u0440 \u0431\u04af\u0440',
+  notifFormCycleWeek: '\u0414\u043e\u043b\u043e\u043e \u0445\u043e\u043d\u043e\u0433 \u0431\u04af\u0440',
+  notifFormCycleMonth: '\u0421\u0430\u0440 \u0431\u04af\u0440',
+  notifFormCycleYear: '\u0416\u0438\u043b \u0431\u04af\u0440',
+  notifFormScheduleHint: '\u041d\u044d\u0433 \u0443\u0434\u0430\u0430: \u0442\u043e\u0432\u0447 \u0434\u0430\u0440\u0441\u043d\u044b \u0434\u0430\u0440\u0430\u0430 \u044d\u043d\u044d \u043c\u04e9\u0447\u043b\u04e9\u0433\u0442 \u0434\u0430\u0445\u0438\u0436 \u0445\u0430\u0440\u0430\u0433\u0434\u0430\u0445\u0433\u04af\u0439. \u041c\u04e9\u0447\u043b\u04e9\u0433\u0433\u04af\u0439 \u0431\u043e\u043b \u0434\u0430\u0445\u0438\u0436 \u0445\u044d\u0437\u044d\u044d \u0447 \u04af\u0433\u04af\u0439. \u041e\u043b\u043e\u043d \u0443\u0434\u0430\u0430: \u0442\u043e\u0432\u0447 \u0434\u0430\u0440\u0441\u0430\u043d \u0447 \u043d\u0443\u0443\u0445\u0433\u04af\u0439. \u0410\u043d\u0445\u0434\u0430\u0433\u0447 \u043d\u044c \u043d\u044d\u0433 \u0443\u0434\u0430\u0430.',
   notifFormLink: '\u0425\u043e\u043b\u0431\u043e\u043e\u0441 (\u0437\u0430\u0430\u0432\u0430\u043b \u0431\u0438\u0448)',
   notifFormLinkPlaceholder: 'https://... \u0442\u0443\u0443\u0437\u043d\u044b \u0442\u043e\u0432\u0447\u043e\u043e\u0440 \u043d\u044d\u044d\u0433\u0434\u044d\u043d\u044d',
   notifFormGuiNav: '\u0425\u044d\u0441\u044d\u0433',
@@ -378,6 +468,33 @@ Object.assign(I18N_MN, {
   notifNavGroupConnect: '\u0425\u043e\u043b\u0431\u043e\u0445',
   notifNavWorkbench: '\u0410\u0436\u043b\u044b\u043d \u0442\u0430\u043b\u0431\u0430\u0440',
   notifNavTasks: '\u0414\u0430\u0430\u043b\u0433\u0430\u0432\u0440\u0443\u0443\u0434',
+  notifNavCreateTask: '\u0414\u0430\u0430\u043b\u0433\u0430\u0432\u0430\u0440 \u04af\u04af\u0441\u0433\u044d\u0445',
+  notifTaskWhere: '\u0425\u0430\u0430\u043d\u0430 \u0433\u04af\u0439\u0446\u044d\u0442\u0433\u044d\u0445',
+  notifTaskPlaceLocal: '\u042d\u043d\u044d \u043a\u043e\u043c\u043f\u044c\u044e\u0442\u0435\u0440',
+  notifTaskPlaceCloud: '\u04ae\u04af\u043b',
+  notifTaskPlaceRemote: '\u0410\u043b\u0441\u044b\u043d \u0441\u0435\u0440\u0432\u0435\u0440',
+  notifTaskStepType: '\u0414\u0430\u0430\u043b\u0433\u0430\u0432\u0440\u044b\u043d \u0442\u04e9\u0440\u04e9\u043b',
+  notifTaskTypeChat: '\u042f\u0440\u0438\u0430',
+  notifTaskTypeCoding: '\u041f\u0440\u043e\u0433\u0440\u0430\u043c\u0447\u043b\u0430\u043b',
+  notifTaskHost: 'IP',
+  notifTaskPort: '\u041f\u043e\u0440\u0442',
+  notifTaskUser: '\u0425\u044d\u0440\u044d\u0433\u043b\u044d\u0433\u0447',
+  notifTaskPass: '\u041d\u0443\u0443\u0446 \u04af\u0433',
+  notifTaskDir: '\u0410\u0436\u043b\u044b\u043d \u0445\u0430\u0432\u0442\u0430\u0441',
+  notifTaskPassHint: '\u041d\u0443\u0443\u0446 \u04af\u0433 \u043c\u044d\u0434\u044d\u0433\u0434\u044d\u043b\u0434 \u0445\u0430\u0434\u0433\u0430\u043b\u0430\u0433\u0434\u0430\u0436, \u0445\u043e\u043b\u0431\u043e\u043e\u0441\u044b\u0433 \u043d\u044d\u044d\u0441\u044d\u043d \u043a\u043b\u0438\u0435\u043d\u0442\u044d\u0434 \u043e\u0447\u043d\u043e.',
+  notifTaskStepCommand: '\u042d\u0445\u043b\u04af\u04af\u043b\u044d\u0445 \u043a\u043e\u043c\u0430\u043d\u0434',
+  notifTaskCommandHint: '\u042d\u043d\u044d \u0442\u0435\u043a\u0441\u0442 \u0434\u0430\u0430\u043b\u0433\u0430\u0432\u0440\u044b\u043d \u044d\u0445\u043d\u0438\u0439 \u0437\u0443\u0440\u0432\u0430\u0441 \u0431\u043e\u043b\u043d\u043e.',
+  notifTaskLocalCodingHint: '\u042d\u043d\u044d \u043a\u043e\u043c\u043f\u044c\u044e\u0442\u0435\u0440 \u0434\u044d\u044d\u0440\u0445 \u043f\u0440\u043e\u0433\u0440\u0430\u043c\u0447\u043b\u0430\u043b \u0448\u0438\u043d\u044d \u0434\u0430\u0430\u043b\u0433\u0430\u0432\u0430\u0440 \u043d\u044d\u044d\u0436, \u0445\u044d\u0440\u044d\u0433\u043b\u044d\u0433\u0447 \u0430\u0436\u043b\u044b\u043d \u0445\u0430\u0432\u0442\u0441\u0430\u0430 \u0441\u043e\u043d\u0433\u043e\u0441\u043d\u044b \u0434\u0430\u0440\u0430\u0430 \u044d\u0445\u044d\u043b\u043d\u044d.',
+  notifTaskBack: '\u0411\u0443\u0446\u0430\u0445',
+  notifTaskNext: '\u0414\u0430\u0440\u0430\u0430\u0445',
+  notifTaskDone: '\u0414\u0443\u0443\u0441\u0433\u0430\u0445',
+  notifTaskCancel: '\u0411\u043e\u043b\u0438\u0445',
+  notifTaskRequired: '\u042d\u043d\u044d \u0430\u043b\u0445\u043c\u044b\u0433 \u0431\u04af\u0440\u044d\u043d \u0431\u04e9\u0433\u043b\u04e9\u043d\u04e9 \u04af\u04af',
+  notifTaskTooLong: '\u0425\u043e\u043b\u0431\u043e\u043e\u0441 500 \u0442\u044d\u043c\u0434\u044d\u0433\u0442\u044d\u044d\u0441 \u0443\u0440\u0442 \u0431\u0430\u0439\u043d\u0430. \u041a\u043e\u043c\u0430\u043d\u0434\u044b\u0433 \u0431\u043e\u0433\u0438\u043d\u043e\u0441\u0433\u043e\u043d\u043e \u0443\u0443',
+  notifTaskBadPort: '\u041f\u043e\u0440\u0442 1\u201365535 \u0445\u043e\u043e\u0440\u043e\u043d\u0434 \u0431\u0430\u0439\u043d\u0430',
+  notifTaskRemoteNote: '\u0410\u043b\u0441\u044b\u043d \u0441\u0435\u0440\u0432\u0435\u0440 \u0434\u044d\u044d\u0440\u0445 \u0434\u0430\u0430\u043b\u0433\u0430\u0432\u0430\u0440 \u043d\u044c \u043f\u0440\u043e\u0433\u0440\u0430\u043c\u0447\u043b\u0430\u043b\u044b\u043d \u0434\u0430\u0430\u043b\u0433\u0430\u0432\u0430\u0440.',
+  notifTaskWizardEdit: '\u0417\u0430\u0441\u0430\u0445',
+  notifTaskOneLine: '\u042d\u0445\u043b\u04af\u04af\u043b\u044d\u0445 \u043a\u043e\u043c\u0430\u043d\u0434 \u043d\u044d\u0433 \u043c\u04e9\u0440 \u0431\u0430\u0439\u043d\u0430',
   notifNavApps: 'MiniAPP',
   notifNavExperts: 'AI \u044d\u043a\u0441\u043f\u0435\u0440\u0442',
   notifNavWorkflows: '\u0410\u0436\u043b\u044b\u043d \u0443\u0440\u0441\u0433\u0430\u043b',
@@ -387,6 +504,7 @@ Object.assign(I18N_MN, {
   notifNavMcp: '\u0425\u043e\u043b\u0431\u043e\u0433\u0447',
   notifNavFiles: '\u04ae\u04af\u043b\u044d\u043d \u0434\u0438\u0441\u043a',
   notifNavKnowledge: '\u041c\u044d\u0434\u043b\u044d\u0433\u0438\u0439\u043d \u0441\u0430\u043d',
+  notifNavCompanion: '\u0414\u0430\u0433\u0430\u043b\u0434\u0430\u043d \u0443\u043d\u0448\u0438\u0445',
   notifNavLatex: 'LaTeX \u0437\u0430\u0433\u0432\u0430\u0440',
   notifNavIm: 'IM',
   notifNavEmail: '\u0418\u043c\u044d\u0439\u043b',
@@ -402,6 +520,7 @@ Object.assign(I18N_MN, {
   notifNavSettingsProxy: '\u041f\u0440\u043e\u043a\u0441\u0438',
   notifNavSettingsUi: '\u0418\u043d\u0442\u0435\u0440\u0444\u044d\u0439\u0441',
   notifNavSettingsPet: '\u0410\u043c\u044c\u0442\u0430\u043d',
+  notifNavSettingsPetStore: '\u0410\u043c\u044c\u0442\u0430\u043d \u00b7 \u0422\u044d\u0436\u044d\u044d\u0432\u0440\u0438\u0439\u043d \u0437\u0430\u0445',
   notifNavSettingsProgramming: '\u041f\u0440\u043e\u0433\u0440\u0430\u043c\u0447\u043b\u0430\u043b',
   notifNavSettingsLatex: 'LaTeX',
   notifNavSettingsPpt: 'PPT \u0445\u044d\u0432 \u043c\u0430\u044f\u0433',
@@ -432,6 +551,7 @@ Object.assign(I18N_MN, {
   notifNavCheckin: '\u0411\u04af\u0440\u0442\u0433\u044d\u043b',
   notifNavBots: 'Bot',
   notifNavAbout: '\u0422\u0443\u0445\u0430\u0439',
+  notifNavOnlineUpdate: '\u041e\u043d\u043b\u0430\u0439\u043d \u0448\u0438\u043d\u044d\u0447\u043b\u044d\u043b',
   notifFormButtonText: '\u0422\u043e\u0432\u0447\u043d\u044b \u043d\u044d\u0440',
   notifFormButtonTextPlaceholder: '\u0414\u044d\u043b\u0433\u044d\u0440\u044d\u043d\u0433\u04af\u0439 \u0445\u0430\u0440\u0430\u0445',
   notifFormSourceLang: '\u042d\u0445 \u0445\u044d\u043b',
@@ -848,6 +968,7 @@ function notifPaintDetail(root, n, resolveHubNames) {
   var cascadeHtml = notifCascadeTableHtml(n.cascade_results || []);
   var scheduleMeta = notifScheduleMeta(n);
   var contentHtml = '<section class="notif-section"><div class="notif-section-heading"><h4>' + tr('notifFormContent') + '</h4></div><div class="notif-content-preview">' + escapeHtml(n.content || '') + '</div>'
+    + (n.pinned ? '<div class="notif-detail-link"><span>' + escapeHtml(notifScheduleSummary(n)) + '</span></div>' : '')
     + (n.link_url ? '<div class="notif-detail-link"><span>' + escapeHtml(tr('notifFormButtonText')) + ': ' + escapeHtml(n.button_text || '') + '</span>' + notifLinkValueHTML(n.link_url) + '</div>' : '')
     + '</section>';
   root.innerHTML = '<div class="notif-detail">'
@@ -1016,6 +1137,8 @@ function notifReadCreateDraft() {
     imPush: on('notifImPush'),
     pinned: on('notifPinned'),
     pinnedForever: on('notifPinnedForever'),
+    repeat: val('notifRepeatSelect') || 'once',
+    cycle: val('notifCycleSelect') || '',
     link: val('notifLinkUrlInput'),
     customLink: notifRememberedCustomLink(document.getElementById('notifLinkUrlInput')),
     button: val('notifButtonTextInput'),
@@ -1034,6 +1157,7 @@ function notifSetField(id, value) {
 var GUI_NAV_FEATURES = [
   { id: 'workbench', key: 'notifNavWorkbench' },
   { id: 'tasks', key: 'notifNavTasks' },
+  { id: 'create-task', key: 'notifNavCreateTask' },
   { id: 'apps', key: 'notifNavApps' },
   { id: 'experts', key: 'notifNavExperts', group: 'notifNavGroupFeatures' },
   { id: 'workflows', key: 'notifNavWorkflows', group: 'notifNavGroupFeatures' },
@@ -1043,6 +1167,7 @@ var GUI_NAV_FEATURES = [
   { id: 'mcp', key: 'notifNavMcp', group: 'notifNavGroupExtensions' },
   { id: 'files', key: 'notifNavFiles', group: 'notifNavGroupLibrary' },
   { id: 'knowledge', key: 'notifNavKnowledge', group: 'notifNavGroupLibrary' },
+  { id: 'companion', key: 'notifNavCompanion', group: 'notifNavGroupLibrary' },
   { id: 'latex-templates', key: 'notifNavLatex', group: 'notifNavGroupLibrary' },
   { id: 'im', key: 'notifNavIm', group: 'notifNavGroupConnect' },
   { id: 'email', key: 'notifNavEmail', group: 'notifNavGroupConnect' },
@@ -1053,6 +1178,7 @@ var GUI_NAV_FEATURES = [
   { id: 'settings-proxy', key: 'notifNavSettingsProxy', group: 'notifNavGroupSettingsEssentials' },
   { id: 'settings-ui', key: 'notifNavSettingsUi', group: 'notifNavGroupSettingsEssentials' },
   { id: 'settings-pet', key: 'notifNavSettingsPet', group: 'notifNavGroupSettingsEssentials' },
+  { id: 'settings-pet-store', key: 'notifNavSettingsPetStore', group: 'notifNavGroupSettingsEssentials' },
   { id: 'settings-programming', key: 'notifNavSettingsProgramming', group: 'notifNavGroupSettingsEssentials' },
   { id: 'settings-latex', key: 'notifNavSettingsLatex', group: 'notifNavGroupSettingsEssentials' },
   { id: 'settings-ppt-styles', key: 'notifNavSettingsPpt', group: 'notifNavGroupSettingsEssentials' },
@@ -1082,15 +1208,23 @@ var GUI_NAV_FEATURES = [
   { id: 'settings-assets', key: 'notifNavSettingsAssets', group: 'notifNavGroupSettingsSystem' },
   { id: 'checkin', key: 'notifNavCheckin' },
   { id: 'bots', key: 'notifNavBots' },
-  { id: 'about', key: 'notifNavAbout' }
+  { id: 'about', key: 'notifNavAbout' },
+  { id: 'online-update', key: 'notifNavOnlineUpdate' }
 ];
 
 function notifGuiNavURL(id) {
-  return id ? 'maclaw://nav/' + id : '';
+  if (!id || id === 'create-task') return '';
+  return 'maclaw://nav/' + id;
 }
 
 function notifGuiNavID(url) {
-  var raw = String(url || '').trim().toLowerCase();
+  var original = String(url || '').trim();
+  if (typeof notifParseCreateTaskLink === 'function' && typeof notifFormatCreateTaskLink === 'function') {
+    var task = notifParseCreateTaskLink(original);
+    if (task && notifFormatCreateTaskLink(task)) return 'create-task';
+  }
+  if (original.toLowerCase().indexOf('maclaw://nav/create-task') === 0) return '';
+  var raw = original.toLowerCase();
   var prefix = 'maclaw://nav/';
   if (raw.indexOf(prefix) !== 0) return '';
   var id = raw.slice(prefix.length).replace(/\/+$/, '');
@@ -1155,6 +1289,26 @@ function notifRememberedCustomLink(input) {
   return notifGuiNavID(saved) ? '' : saved;
 }
 
+function notifScheduleFields(repeatId, cycleId) {
+  return '<div class="notif-field"><label for="' + repeatId + '">' + escapeHtml(tr('notifFormRepeat')) + '</label><select id="' + repeatId + '">'
+    + '<option value="once">' + escapeHtml(tr('notifFormRepeatOnce')) + '</option>'
+    + '<option value="many">' + escapeHtml(tr('notifFormRepeatMany')) + '</option></select></div>'
+    + '<div class="notif-field"><label for="' + cycleId + '">' + escapeHtml(tr('notifFormCycle')) + '</label><select id="' + cycleId + '">'
+    + '<option value="">' + escapeHtml(tr('notifFormCycleNone')) + '</option>'
+    + '<option value="day">' + escapeHtml(tr('notifFormCycleDay')) + '</option>'
+    + '<option value="week">' + escapeHtml(tr('notifFormCycleWeek')) + '</option>'
+    + '<option value="month">' + escapeHtml(tr('notifFormCycleMonth')) + '</option>'
+    + '<option value="year">' + escapeHtml(tr('notifFormCycleYear')) + '</option></select>'
+    + '<div class="notif-field-meta">' + escapeHtml(tr('notifFormScheduleHint')) + '</div></div>';
+}
+
+function notifScheduleSummary(data) {
+  var repeat = data && data.display_repeat === 'once' ? tr('notifFormRepeatOnce') : tr('notifFormRepeatMany');
+  var cycles = { day: 'notifFormCycleDay', week: 'notifFormCycleWeek', month: 'notifFormCycleMonth', year: 'notifFormCycleYear' };
+  var cycle = tr(cycles[data && data.display_cycle] || 'notifFormCycleNone');
+  return tr('notifFormRepeat') + ': ' + repeat + ' / ' + tr('notifFormCycle') + ': ' + cycle;
+}
+
 // Link and button belong to the pin card. A hidden leftover must not be
 // validated or stored after the pin box is closed.
 function notifBannerFields(pinned, linkUrl, buttonText) {
@@ -1166,6 +1320,11 @@ function notifGuiNavChanged() {
   var sel = document.getElementById('notifGuiNavSelect');
   var input = document.getElementById('notifLinkUrlInput');
   if (!sel || !input) return;
+  if (sel.value === 'create-task' && typeof notifHandleGuiNavChange !== 'function') return;
+  if (typeof notifHandleGuiNavChange === 'function') {
+    notifHandleGuiNavChange(sel, input, notifGuiNavID);
+    return;
+  }
   var id = sel.value;
   if (id) {
     if (!notifGuiNavID(input.value)) input.dataset.customLink = input.value;
@@ -1184,13 +1343,18 @@ function notifGuiNavSyncFromLink() {
   var sel = document.getElementById('notifGuiNavSelect');
   var input = document.getElementById('notifLinkUrlInput');
   if (!sel || !input) return;
+  if (typeof notifSyncGuiNavFromLink === 'function') {
+    notifSyncGuiNavFromLink(sel, input, notifGuiNavID);
+    return;
+  }
   var id = notifGuiNavID(input.value);
+  if (id === 'create-task') return;
   if (sel.value !== id) sel.value = id;
   var lock = !!id;
   if (input.readOnly !== lock) input.readOnly = lock;
   if (!id) return;
   var canonical = notifGuiNavURL(id);
-  if (input.value !== canonical) input.value = canonical;
+  if (canonical && input.value !== canonical) input.value = canonical;
 }
 
 function notifApplyCreateDraft(draft) {
@@ -1212,6 +1376,8 @@ function notifApplyCreateDraft(draft) {
   if (pinned) pinned.checked = !!draft.pinned;
   var forever = document.getElementById('notifPinnedForever');
   if (forever) forever.checked = !!draft.pinnedForever;
+  notifSetField('notifRepeatSelect', draft.repeat || 'once');
+  notifSetField('notifCycleSelect', draft.cycle || '');
   if (draft.langs) {
     var wanted = {};
     draft.langs.forEach(function(item) { wanted[item.value] = !!item.checked; });
@@ -1285,7 +1451,8 @@ function renderNotifCreate(draft, opts) {
     + '<label class="notif-switch-row"><input type="checkbox" id="notifPinned" class="auto-check" onchange="notifTogglePinned()"><span>' + tr('notifFormPinned') + '</span></label>'
     + '<div id="notifPinnedExtras" class="notif-pinned-extras hidden">'
     + '<label class="notif-switch-row"><input type="checkbox" id="notifPinnedForever" class="auto-check"><span>' + tr('notifFormPinnedForever') + '</span></label>'
-    + '<div class="notif-field"><label for="notifGuiNavSelect">' + tr('notifFormGuiNav') + '</label><select id="notifGuiNavSelect" onchange="notifGuiNavChanged()">' + notifGuiNavOptions() + '</select></div>'
+    + notifScheduleFields('notifRepeatSelect', 'notifCycleSelect')
+    + '<div class="notif-field"><label for="notifGuiNavSelect">' + tr('notifFormGuiNav') + '</label><div style="display:flex;gap:8px;align-items:center"><select id="notifGuiNavSelect" style="flex:1;min-width:0" onchange="notifGuiNavChanged()">' + notifGuiNavOptions() + '</select><button type="button" id="notifTaskWizardEdit" style="display:none;white-space:nowrap" onclick="notifEditCreateTaskLink()">' + escapeHtml(tr('notifTaskWizardEdit')) + '</button></div></div>'
     + '<div class="notif-field"><label for="notifLinkUrlInput">' + tr('notifFormLink') + '</label><input id="notifLinkUrlInput" maxlength="500" placeholder="' + escapeHtml(tr('notifFormLinkPlaceholder')) + '" oninput="notifGuiNavSyncFromLink()"></div>'
     + '<div class="notif-field"><label for="notifButtonTextInput">' + tr('notifFormButtonText') + '</label><input id="notifButtonTextInput" maxlength="20" placeholder="' + escapeHtml(notifDefaultButtonText(notifDefaultSourceLang())) + '"></div></div></section>'
     + '</aside></div>'
@@ -1507,6 +1674,8 @@ function notifSubmit(status) {
     im_push: imPush,
     pinned: pinned,
     pinned_forever: pinnedForever,
+    display_repeat: pinned ? (((document.getElementById('notifRepeatSelect') || {}).value) || 'once') : '',
+    display_cycle: pinned ? (((document.getElementById('notifCycleSelect') || {}).value) || '') : '',
     link_url: banner.link_url,
     button_text: banner.button_text,
     source_lang: (document.getElementById('notifSourceLang') || {}).value || notifDefaultSourceLang(),

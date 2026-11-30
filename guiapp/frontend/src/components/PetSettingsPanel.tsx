@@ -30,6 +30,7 @@ import {
 import { motionSoundPresetOptionIds, normalizeMotionSoundPreset, type MotionSoundPreset } from './petMotionSounds';
 import { useDialog } from './CustomDialog';
 import { PetStoreDialog } from './PetStoreDialog';
+import { useProviderDialogDeepLink } from './remote/useProviderDialogDeepLink';
 import { normalizeLang } from '../i18n/langSelect';
 import { petMn } from '../i18n/mnPet';
 
@@ -93,6 +94,8 @@ interface PetSettingsPanelProps {
     lang: Lang;
     setConfig: (config: corelib.AppConfig) => void;
     patchConfig: (patch: Record<string, unknown>) => Promise<corelib.AppConfig | void>;
+    /** Increments when a feature link asks for the Pet Store. 0 means none. */
+    autoOpenPetStoreSeq?: number;
 }
 
 const modeOptionIds = ['quiet', 'balanced', 'active'] as const;
@@ -350,7 +353,7 @@ function cloneAppConfig(config: corelib.AppConfig, patch: Record<string, unknown
     return new corelib.AppConfig({ ...config, ...patch });
 }
 
-export function PetSettingsPanel({ config, lang, setConfig, patchConfig }: PetSettingsPanelProps) {
+export function PetSettingsPanel({ config, lang, setConfig, patchConfig, autoOpenPetStoreSeq = 0 }: PetSettingsPanelProps) {
     const { showAlert, showConfirm } = useDialog();
     // Pet motion/sound runtime is native on Windows only; macOS/Linux builds
     // ship stubs, so motion- and interaction-related controls stay hidden
@@ -632,6 +635,7 @@ export function PetSettingsPanel({ config, lang, setConfig, patchConfig }: PetSe
         // never via URL query/hash parameters or the WebView.
         setPetStoreOpen(true);
     }, []);
+    useProviderDialogDeepLink(autoOpenPetStoreSeq, true, openPetStore, "pet-store");
 
     const refreshPetStoreListings = useCallback(async () => {
         try {

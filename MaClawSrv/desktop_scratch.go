@@ -91,7 +91,11 @@ func desktopBotScratch(scope agentruntime.Scope, args map[string]any) string {
 	if strings.TrimSpace(cmd) == "" {
 		return ""
 	}
-	args["command"] = fmt.Sprintf("mkdir -p %s && export TMPDIR=%s; %s", dir, dir, cmd)
+	// The host guesses the shared root; the shell falls back to /tmp when the
+	// volume is absent or unwritable (non-docker machine runtime under a hub),
+	// so bash never dies on a scratch mkdir.
+	part := strings.TrimPrefix(dir, desktopScratchRoot()+"/")
+	args["command"] = fmt.Sprintf(`mkdir -p %s 2>/dev/null; export TMPDIR=%s; [ -d "$TMPDIR" ] || { TMPDIR=/tmp/%s; mkdir -p "$TMPDIR" && export TMPDIR; }; %s`, dir, dir, part, cmd)
 	run := strings.TrimSpace(scope.RunID)
 	if run == "" {
 		return ""

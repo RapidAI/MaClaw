@@ -1514,6 +1514,50 @@ func (s *Service) executeUserInputReminder(ctx context.Context, db *SQLiteStore,
 	return nil
 }
 
+// recoverVerifiedWaitingCommitment repairs the narrow crash/verification gap
+// where a run stopped after the host had already delivered the required effect.
+// The durable tool-result outbox is stronger than a stale paused/failed run
+// receipt, but only a fully criterion-covered direct measurement may close the
+// commitment; anything less remains waiting exactly as before.
+func (s *Service) recoverVerifiedWaitingCommitment(ctx context.Context, db *SQLiteStore, c Commitment) bool {
+	if c.Status != CommitmentStatusWaiting || (c.WaitReason != CommitmentWaitUserInput && c.WaitReason != CommitmentWaitManualReview) {
+		return false
+	}
+	runID, err := db.LatestRunForCommitment(ctx, c.ID)
+	if err != nil {
+		return false
+	}
+	var payload []byte
+	if err := db.db.QueryRowContext(ctx, `SELECT v FROM as_runs WHERE k=?`, runID).Scan(&payload); err != nil {
+		return false
+	}
+	var run Run
+	if err := json.Unmarshal(payload, &run); err != nil || strings.TrimSpace(run.ID) == "" {
+		return false
+	}
+	switch run.Status {
+	case RunStatusSucceeded, RunStatusPaused, RunStatusFailed, RunStatusCancelled:
+	default:
+		return false
+	}
+	assessment, complete := s.interruptedCompletionAssessment(&run)
+	if !complete {
+		return false
+	}
+	lease, err := db.LatestLeaseForRun(ctx, run.ID)
+	if err != nil || lease.CommitmentID != c.ID {
+		return false
+	}
+	detail := strings.TrimSpace(run.Error)
+	if detail == "" {
+		detail = "completed before recovery; verified from durable host evidence"
+	}
+	if err := db.ProjectRecoveredRunOutcomeWithVerification(ctx, c.ID, lease.ExecutionEpoch, string(run.Status), TaskOutcomeDone, detail, assessment); err != nil {
+		return false
+	}
+	return true
+}
+
 // RecoverCommitmentsAtStartup rebuilds durable wakeups and re-dispatches only
 // work that provably never started. Interrupted in-progress runs are handled by
 // ResumeInterruptedRuns because their trajectory checkpoint is the safer
@@ -1531,6 +1575,10 @@ func (s *Service) RecoverCommitmentsAtStartup(ctx context.Context) int {
 	now := time.Now().UTC()
 	actions := 0
 	for _, c := range items {
+		if s.recoverVerifiedWaitingCommitment(ctx, db, c) {
+			actions++
+			continue
+		}
 		switch {
 		case c.Status == CommitmentStatusOpen:
 			fireKey := c.ID + ":open-recovery"

@@ -67,6 +67,11 @@ export function useRepoWiki({
         const revision = next.revision ?? 0;
         if (revision < revisionRef.current) return false;
         if (revision === revisionRef.current && generation !== generationRef.current) return false;
+        if (!next.enabled) {
+            pageRequestRef.current += 1;
+            watchedWikiPageRef.current = "";
+            watchedDuringFileRef.current = "";
+        }
         const previousUpdatedAt = statusRef.current.updated_at || "";
         const firstStatus = !hasCommittedStatusRef.current;
         hasCommittedStatusRef.current = true;
@@ -113,10 +118,18 @@ export function useRepoWiki({
         watchedWikiPageRef.current = "";
         watchedDuringFileRef.current = "";
         maintenanceProjectRef.current = "";
+        waitOwnerRef.current += 1;
         statusRef.current = EMPTY_STATUS;
         setStatus(EMPTY_STATUS);
+        setLoading(false);
         setSettingsOpen(false);
         if (available && projectPath) void refreshStatus();
+        return () => {
+            projectEpochRef.current += 1;
+            generationRef.current += 1;
+            pageRequestRef.current += 1;
+            waitOwnerRef.current += 1;
+        };
     }, [available, projectPath, refreshStatus]);
 
     useEffect(() => {

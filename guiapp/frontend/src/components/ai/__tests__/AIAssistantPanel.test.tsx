@@ -4374,6 +4374,47 @@ describe('AIAssistantPanel property tests', () => {
         expect(card.textContent).toContain('遠端工作目錄');
         expect(card.textContent).toContain('此資訊不會傳送給 AI');
     });
+    it('hides Repo Wiki for a local session task', async () => {
+        const { getByTestId, queryByTestId } = renderPanel({
+            pendingProjectTabOpen: {
+                projectPath: 'D:/tasks/local-session-no-wiki',
+                taskTitle: 'Local session task',
+                autoSend: false,
+            },
+            onPendingProjectTabOpenHandled: vi.fn(),
+            state: {
+                messages: [makeMsg({ role: 'user', content: 'Summarize this document' })],
+                sending: false,
+                streaming: false,
+                ready: true,
+            },
+        });
+
+        await waitFor(() => expect(getByTestId('task-execution-header')).toBeTruthy());
+        expect(queryByTestId('repo-wiki-btn')).toBeNull();
+    });
+
+    it('shows Repo Wiki for a local coding task', async () => {
+        const { getByTestId } = renderPanel({
+            pendingProjectTabOpen: {
+                projectPath: 'D:/tasks/local-coding-with-wiki',
+                taskTitle: 'Local coding task',
+                autoSend: false,
+                agentMode: 'coding_dev',
+            },
+            onPendingProjectTabOpenHandled: vi.fn(),
+            state: {
+                messages: [makeMsg({ role: 'user', content: 'Fix the build' })],
+                sending: false,
+                streaming: false,
+                ready: true,
+            },
+        });
+
+        await waitFor(() => expect(getByTestId('task-execution-header')).toBeTruthy());
+        expect(getByTestId('repo-wiki-btn')).toBeTruthy();
+    });
+
     it('shows a coding environment banner for coding_dev project tabs', async () => {
         let resolveSession!: () => void;
         createProjectTabSessionMock.mockReturnValueOnce(new Promise<void>(resolve => {
@@ -11980,6 +12021,13 @@ describe('cloud task view in the main panel (local-task parity)', () => {
             });
         });
         expect(screen.queryByTestId('cloud-agent-files-btn')).toBeNull();
+    });
+
+    it('normalizes cloud task kind before deciding Repo Wiki visibility', () => {
+        renderPanel({ lang: 'zh-Hans', state: { messages: [], sending: false, streaming: false, ready: true } });
+        openCloudView(async () => true, { cloudKind: 'SESSION' });
+        expect(screen.getByTestId('task-execution-task-kind').getAttribute('data-task-kind')).toBe('session');
+        expect(screen.queryByTestId('repo-wiki-btn')).toBeNull();
     });
 
     function mockCloudJail(entries: { name: string; path: string; is_dir: boolean }[]) {

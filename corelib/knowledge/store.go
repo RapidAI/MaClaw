@@ -64,6 +64,9 @@ type SQLiteStore struct {
 	// desktopOwnerStamp, when set, writes an empty owner_id as that user.
 	// It is stored before the store is shared. Empty means do not stamp.
 	desktopOwnerStamp atomic.Value // string
+	// dataOntologyEnabled is the dataset-ontology switch. False, the zero
+	// value, does not create the ontology working tables.
+	dataOntologyEnabled atomic.Bool
 }
 
 // sameKnowledgeEmbedder reports whether both embedders address one retrieval
@@ -5380,10 +5383,13 @@ func (s *SQLiteStore) importScannedItems(ctx context.Context, req DirectoryImpor
 		replaceExisting := false
 		replacementBound := false
 		verifiedContentHash := ""
+		var preparedSpreadsheet *spreadsheetPreparedImport
 		// bindReplacement deletes the previous derived rows in the same
 		// transaction that inserts the replacement. It runs after parse, OCR,
 		// and image decoding, so that work does not hold the connection, and a
 		// crash during it leaves the previous rows in place.
+		// Spreadsheet replacement keeps table and column ids. Markdown and
+		// plain text still delete every derived row.
 		bindReplacement := func() error {
 			if !replaceExisting || replacementBound {
 				return nil
@@ -5398,7 +5404,11 @@ func (s *SQLiteStore) importScannedItems(ctx context.Context, req DirectoryImpor
 			if ids := oldAssets[source.ID]; len(ids) > 0 {
 				supersededAssets[source.ID] = ids
 			}
-			if err := deleteSourceDerivedRows(ctx, tx, source.ID); err != nil {
+			if isSpreadsheetKind(source.Kind) && preparedSpreadsheet != nil {
+				if err := alignSpreadsheetIdentity(ctx, tx, source.ID, preparedSpreadsheet); err != nil {
+					return err
+				}
+			} else if err := deleteSourceDerivedRows(ctx, tx, source.ID); err != nil {
 				return err
 			}
 			replacementPending = true
@@ -5741,7 +5751,6 @@ func (s *SQLiteStore) importScannedItems(ctx context.Context, req DirectoryImpor
 				emitStepProgress(item, "indexing", 4, 5)
 				// Workbook IO and row text stay off the write transaction. The
 				// replacement delete and these rows still commit together.
-				var preparedSpreadsheet *spreadsheetPreparedImport
 				if isSpreadsheetKind(item.Kind) {
 					var prepErr error
 					preparedSpreadsheet, prepErr = prepareSpreadsheetImport(ctx, imageParsePath, item.Kind, source)
@@ -6285,6 +6294,22 @@ func cardFTSSummary(card Card) string {
 }
 
 func deleteSourceDerivedRows(ctx context.Context, tx *sql.Tx, sourceID string) error {
+	if err := deleteSourceDerivedValues(ctx, tx, sourceID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM kb_columns WHERE table_id IN (SELECT id FROM kb_tables WHERE source_id = ?)`, sourceID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM kb_tables WHERE source_id = ?`, sourceID); err != nil {
+		return err
+	}
+	return nil
+}
+
+// deleteSourceDerivedValues removes nodes, cards, facts, and spreadsheet rows
+// for one source. kb_tables and kb_columns stay so a spreadsheet refresh can
+// reuse their ids.
+func deleteSourceDerivedValues(ctx context.Context, tx *sql.Tx, sourceID string) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM knowledge_embedding_metadata
 		WHERE (entity_type = 'node' AND entity_id IN (SELECT id FROM document_nodes WHERE source_id = ?))
 			OR (entity_type = 'card' AND entity_id IN (SELECT id FROM knowledge_cards WHERE source_id = ?))
@@ -6297,20 +6322,9 @@ func deleteSourceDerivedRows(ctx context.Context, tx *sql.Tx, sourceID string) e
 	if _, err := tx.ExecContext(ctx, `DELETE FROM document_nodes_fts WHERE node_id IN (SELECT id FROM document_nodes WHERE source_id = ?)`, sourceID); err != nil {
 		return err
 	}
-	// Structured spreadsheet rows belong to the derived set: a refresh that
-	// replaces them must not leave the previous snapshot's rows, cells,
-	// columns, and tables behind (2026-11-11 CSV refresh regression: the old
-	// kb_rows survived the replace and kept serving stale data).
-	if _, err := tx.ExecContext(ctx, `DELETE FROM kb_cells WHERE table_id IN (SELECT id FROM kb_tables WHERE source_id = ?)`, sourceID); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM kb_columns WHERE table_id IN (SELECT id FROM kb_tables WHERE source_id = ?)`, sourceID); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM kb_rows WHERE source_id = ?`, sourceID); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM kb_tables WHERE source_id = ?`, sourceID); err != nil {
+	// A refresh must not leave the previous snapshot's rows or cells behind
+	// (2026-11-11 CSV refresh regression).
+	if err := deleteSpreadsheetValueRows(ctx, tx, sourceID); err != nil {
 		return err
 	}
 	if err := deleteSourceCardsAndFacts(ctx, tx, sourceID); err != nil {

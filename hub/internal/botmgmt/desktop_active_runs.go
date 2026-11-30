@@ -105,6 +105,7 @@ func (s *Service) ActiveDesktopRuns(ctx context.Context, tenantID, userID, botID
 	s.mu.Lock()
 	s.ensureDesktopHydrated(tenantID)
 	prefix := desktopAdmitKey(tenantID, userID, botID, "")
+	admitMessageIDs := map[string]bool{}
 	now := s.now()
 	s.dropAbandonedDesktopReserves(tenantID, userID, botID, now)
 	for key, state := range s.desktopAdmits {
@@ -141,6 +142,9 @@ func (s *Service) ActiveDesktopRuns(ctx context.Context, tenantID, userID, botID
 		if row.RunID != "" {
 			seen[row.RunID] = true
 		}
+		if row.ClientMessageID != "" {
+			admitMessageIDs[row.ClientMessageID] = true
+		}
 		items = append(items, row)
 	}
 
@@ -163,6 +167,9 @@ func (s *Service) ActiveDesktopRuns(ctx context.Context, tenantID, userID, botID
 		}
 		cmid := strings.TrimSpace(item.ClientMessageID)
 		if cmid != "" {
+			if admitMessageIDs[cmid] {
+				continue
+			}
 			queuedSeen[cmid] = true
 		}
 		row := ActiveDesktopRun{
@@ -172,6 +179,7 @@ func (s *Service) ActiveDesktopRuns(ctx context.Context, tenantID, userID, botID
 			Status:          "queued",
 			Task:            desktopTaskBody(item.Content),
 			Phase:           strings.TrimSpace(item.Phase),
+			CommitmentID:    strings.TrimSpace(item.CommitmentID),
 		}
 		if !item.EnqueuedAt.IsZero() {
 			t := item.EnqueuedAt
@@ -188,7 +196,7 @@ func (s *Service) ActiveDesktopRuns(ctx context.Context, tenantID, userID, botID
 			continue
 		}
 		cmid := strings.TrimSpace(item.ClientMessageID)
-		if cmid != "" && queuedSeen[cmid] {
+		if (cmid != "" && queuedSeen[cmid]) || (cmid != "" && admitMessageIDs[cmid]) || (item.RunID != "" && seen[item.RunID]) {
 			continue
 		}
 		row := ActiveDesktopRun{
@@ -198,6 +206,7 @@ func (s *Service) ActiveDesktopRuns(ctx context.Context, tenantID, userID, botID
 			Status:          "queued",
 			Task:            desktopTaskBody(item.Content),
 			Phase:           strings.TrimSpace(item.Phase),
+			CommitmentID:    strings.TrimSpace(item.CommitmentID),
 		}
 		if !item.EnqueuedAt.IsZero() {
 			t := item.EnqueuedAt
@@ -353,25 +362,39 @@ func mergeCommitmentProjections(items []ActiveDesktopRun, commitments []srvCommi
 		return items
 	}
 	byRun := make(map[string]srvCommitmentRow, len(commitments))
+	byID := make(map[string]srvCommitmentRow, len(commitments))
 	for _, c := range commitments {
 		if !commitmentOwnedByBot(c, botID, instanceID) || commitmentProjectionTerminal(c.Status) {
 			continue
 		}
+		byID[strings.TrimSpace(c.ID)] = c
 		if runID := strings.TrimSpace(c.ActiveRunID); runID != "" {
 			byRun[runID] = c
 		}
 	}
 	applied := map[string]bool{}
+	appliedCommitments := map[string]bool{}
 	for i := range items {
+		if commitmentID := strings.TrimSpace(items[i].CommitmentID); commitmentID != "" {
+			if c, ok := byID[commitmentID]; ok {
+				applyCommitmentProjection(&items[i], c)
+				appliedCommitments[commitmentID] = true
+				if runID := strings.TrimSpace(items[i].RunID); runID != "" {
+					applied[runID] = true
+				}
+				continue
+			}
+		}
 		c, ok := byRun[strings.TrimSpace(items[i].RunID)]
 		if !ok {
 			continue
 		}
 		applyCommitmentProjection(&items[i], c)
 		applied[strings.TrimSpace(items[i].RunID)] = true
+		appliedCommitments[strings.TrimSpace(c.ID)] = true
 	}
 	for _, c := range commitments {
-		if !commitmentOwnedByBot(c, botID, instanceID) || commitmentProjectionTerminal(c.Status) {
+		if !commitmentOwnedByBot(c, botID, instanceID) || commitmentProjectionTerminal(c.Status) || appliedCommitments[strings.TrimSpace(c.ID)] {
 			continue
 		}
 		runID := strings.TrimSpace(c.ActiveRunID)

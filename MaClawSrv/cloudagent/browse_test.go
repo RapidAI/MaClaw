@@ -111,6 +111,39 @@ func TestBrowseListDir(t *testing.T) {
 	}
 }
 
+func TestBrowseListDirReportsSymlinkAsNonRegular(t *testing.T) {
+	rt := openRuntime(t)
+	spec := putSession(t, rt, "http://127.0.0.1:9")
+	root := seedWorkspace(t, rt, spec.ID)
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "secret.md"), []byte("secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	makeCloudRepoWikiDirLink(t, outside, filepath.Join(root, "index.md"))
+	raw := control(t, rt, spec.ID, "cloud_list_dir", `{"path":""}`)
+	var out struct {
+		Entries []struct {
+			Name      string `json:"name"`
+			IsRegular bool   `json:"is_regular"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, entry := range out.Entries {
+		if entry.Name == "index.md" {
+			found = true
+			if entry.IsRegular {
+				t.Fatalf("symlink reported as regular: %s", raw)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("symlink missing from listing: %s", raw)
+	}
+}
+
 func TestBrowseReadFile(t *testing.T) {
 	rt := openRuntime(t)
 	spec := putSession(t, rt, "http://127.0.0.1:9")
@@ -141,6 +174,35 @@ func TestBrowseReadFile(t *testing.T) {
 	data, _ = base64.StdEncoding.DecodeString(out.Data)
 	if string(data) != "hell" || !out.Truncated {
 		t.Fatalf("capped read=%s", raw)
+	}
+}
+
+func TestBrowseReadFileRejectsFileReplacedAfterLstat(t *testing.T) {
+	rt := openRuntime(t)
+	spec := putSession(t, rt, "http://127.0.0.1:9")
+	root := seedWorkspace(t, rt, spec.ID)
+	outside := t.TempDir()
+	secretPath := filepath.Join(outside, "a.txt")
+	if err := os.WriteFile(secretPath, []byte("outside-secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	previous := browseReadAfterLstat
+	t.Cleanup(func() { browseReadAfterLstat = previous })
+	replaced := false
+	browseReadAfterLstat = func() {
+		if replaced {
+			return
+		}
+		replaced = true
+		if err := os.Rename(filepath.Join(root, "a.txt"), filepath.Join(root, "a-original.txt")); err != nil {
+			t.Fatal(err)
+		}
+		makeCloudRepoWikiDirLink(t, outside, filepath.Join(root, "a.txt"))
+	}
+	controlErr(t, rt, spec.ID, "cloud_read_file", `{"path":"a.txt"}`)
+	data, err := os.ReadFile(secretPath)
+	if err != nil || string(data) != "outside-secret" {
+		t.Fatalf("outside file changed: data=%q err=%v", data, err)
 	}
 }
 
@@ -555,13 +617,23 @@ func TestBrowseMkdir(t *testing.T) {
 	spec := putSession(t, rt, "http://127.0.0.1:9")
 	root := seedWorkspace(t, rt, spec.ID)
 
-	control(t, rt, spec.ID, "cloud_mkdir", `{"path":"deep/nested/dir"}`)
+	created := control(t, rt, spec.ID, "cloud_mkdir", `{"path":"deep/nested/dir"}`)
 	info, err := os.Stat(filepath.Join(root, "deep", "nested", "dir"))
 	if err != nil || !info.IsDir() {
 		t.Fatalf("mkdir err=%v", err)
 	}
+	var createdPayload struct {
+		Created bool `json:"created"`
+	}
+	if err := json.Unmarshal(created, &createdPayload); err != nil || !createdPayload.Created {
+		t.Fatalf("new directory created=%s err=%v", created, err)
+	}
 	// Existing dir is a no-op; a file at that path refuses.
-	control(t, rt, spec.ID, "cloud_mkdir", `{"path":"sub"}`)
+	existed := control(t, rt, spec.ID, "cloud_mkdir", `{"path":"sub"}`)
+	createdPayload.Created = true
+	if err := json.Unmarshal(existed, &createdPayload); err != nil || createdPayload.Created {
+		t.Fatalf("existing directory created=%s err=%v", existed, err)
+	}
 	controlErr(t, rt, spec.ID, "cloud_mkdir", `{"path":"a.txt"}`)
 	controlErr(t, rt, spec.ID, "cloud_mkdir", `{"path":""}`)
 }

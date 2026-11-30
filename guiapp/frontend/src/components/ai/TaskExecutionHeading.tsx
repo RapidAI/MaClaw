@@ -59,7 +59,7 @@ function executionWorkspaceKindLabel(kind: ExecutionWorkspaceKind, lang?: string
 }
 
 /** Only the two cloud-agent kinds. Anything else stays unmarked so a remote desktop does not read as 会话. */
-function cloudTaskKindOf(kind: string | undefined): "coding" | "session" | "" {
+export function normalizeCloudTaskKind(kind: string | undefined): "coding" | "session" | "" {
     const value = String(kind || "").trim().toLowerCase();
     if (value === "coding" || value === "session") return value;
     return "";
@@ -155,7 +155,7 @@ export function TaskExecutionHeading({ activeTab, lang, status, taskCreatedLabel
         : remoteLabel || (isCloudWorkspacePath(workingDir) ? locationLabel : workingDir);
     const metaText = [createdBy, taskCreatedLabel, locationLabel].filter(Boolean).join(" · ");
     const metaTitle = [createdBy, taskCreatedLabel, fullLocation].filter(Boolean).join(" · ");
-    const taskKind = cloudTaskKindOf(cloudTaskKind);
+    const taskKind = normalizeCloudTaskKind(cloudTaskKind);
     const repoURL = cloudGitWebURL(gitService, gitOrigin, gitRepo || "");
     // A cloud agent passes its service name as the location label. That string
     // must not flip the place icon to 远程; the place is still 云端.

@@ -1931,10 +1931,10 @@ function ResumeUploadSection({ theme, phaseID, onPrefilled }: ResumeUploadSectio
     };
 
     const containerStyle: React.CSSProperties = {
-        border: `1px dashed ${status === "done" ? "#4ade80" : theme.fieldBorder}`,
+        border: `1px dashed ${status === "done" ? "var(--theme-success, #4ade80)" : theme.fieldBorder}`,
         borderRadius: 10,
         padding: "12px 16px",
-        background: status === "done" ? "rgba(74, 222, 128, 0.05)" : "transparent",
+        background: status === "done" ? "color-mix(in srgb, var(--theme-success, #4ade80) 6%, transparent)" : "transparent",
         display: "flex",
         alignItems: "center",
         gap: 12,
@@ -2121,7 +2121,7 @@ function SupplementaryUploadSection({ theme, config, onFilesChanged }: Supplemen
                 <div className="atp-col-4">
                     {files.map((file, index) => (
                         <div key={file.path} style={{ display: "flex", alignItems: "center", gap: 8, padding: "4px 8px", background: theme.fieldBg, borderRadius: 6, fontSize: 12 }}>
-                            <span style={{ color: file.status === "done" ? "#4ade80" : file.status === "error" ? theme.errorText : theme.textMuted, display: "inline-flex" }}>
+                            <span style={{ color: file.status === "done" ? "var(--theme-success, #4ade80)" : file.status === "error" ? theme.errorText : theme.textMuted, display: "inline-flex" }}>
                                 <StatusGlyph kind={file.status === "done" ? "ok" : file.status === "error" ? "error" : "pending"} size={13} />
                             </span>
                             <span style={{ flex: 1, color: theme.text, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={file.path}>{file.name}</span>

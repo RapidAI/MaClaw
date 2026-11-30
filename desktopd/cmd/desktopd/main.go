@@ -22,6 +22,8 @@ var (
 
 func main() {
 	desktopd.SetBuildInfo(serviceVersion, serviceCommit, serviceBuiltAt)
+	info := desktopd.BuildInfo()
+	log.Printf("[desktopd] version=%s commit=%s built_at=%s protocol=%d", info.Version, info.Commit, info.BuiltAt, info.ProtocolVersion)
 	// Open the rotating log before anything else so a bad env value is recorded
 	// in the file as well as on stderr. systemd 237 cannot do this for us.
 	if err := desktopd.ConfigureProcessLog(); err != nil {

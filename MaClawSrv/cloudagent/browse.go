@@ -123,6 +123,7 @@ func (rt *Runtime) browseListDir(inst *instance, rel string) (json.RawMessage, e
 		Name       string `json:"name"`
 		Path       string `json:"path"`
 		IsDir      bool   `json:"is_dir"`
+		IsRegular  bool   `json:"is_regular"`
 		Size       int64  `json:"size"`
 		ModifiedAt int64  `json:"modified_at"`
 		Mode       string `json:"mode"`
@@ -146,6 +147,7 @@ func (rt *Runtime) browseListDir(inst *instance, rel string) (json.RawMessage, e
 			Name:       entry.Name(),
 			Path:       browseRel(root, path),
 			IsDir:      entry.IsDir(),
+			IsRegular:  info.Mode().IsRegular(),
 			Size:       info.Size(),
 			ModifiedAt: info.ModTime().Unix(),
 			Mode:       browseMode(info),
@@ -164,6 +166,29 @@ func (rt *Runtime) browseListDir(inst *instance, rel string) (json.RawMessage, e
 	})
 }
 
+var browseReadAfterLstat = func() {}
+
+func openBrowseRegularFile(root *os.Root, rel string) (os.FileInfo, *os.File, error) {
+	info, err := root.Lstat(rel)
+	if err != nil {
+		return nil, nil, err
+	}
+	browseReadAfterLstat()
+	if !info.Mode().IsRegular() {
+		return info, nil, nil
+	}
+	file, err := root.Open(rel)
+	if err != nil {
+		return info, nil, err
+	}
+	opened, err := file.Stat()
+	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+		_ = file.Close()
+		return info, nil, errors.New("文件在读取过程中已改变")
+	}
+	return info, file, nil
+}
+
 func (rt *Runtime) browseReadFile(inst *instance, rel string, maxBytes int64) (json.RawMessage, error) {
 	if inst != nil {
 		inst.jailMu.Lock()
@@ -173,6 +198,11 @@ func (rt *Runtime) browseReadFile(inst *instance, rel string, maxBytes int64) (j
 	if err != nil {
 		return nil, err
 	}
+	projectRoot, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	defer projectRoot.Close()
 	rel = strings.TrimSpace(rel)
 	if rel == "" || rel == "/" {
 		return nil, errors.New("缺少文件路径")
@@ -181,28 +211,42 @@ func (rt *Runtime) browseReadFile(inst *instance, rel string, maxBytes int64) (j
 	if err != nil {
 		return nil, err
 	}
+	rootRel, err := filepath.Rel(root, path)
+	if err != nil || rootRel == "." || !insideRoot(root, path) {
+		return nil, errors.New("这个文件已经不在了")
+	}
 	// Lstat like serveFile: a path swapped for a symlink or special file
 	// must not leak an unrelated target. A miss inside the checkout can
 	// still be a file left beside it before ConnectGit merged the workspace.
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() {
-		if alt, altInfo, ok := strandedRegular(inst.dir, root, canonicalArtifactRel(root, path)); ok {
-			path, info = alt, altInfo
-		} else if err != nil || !info.IsDir() {
+	info, file, openErr := openBrowseRegularFile(projectRoot, rootRel)
+	if openErr != nil || file == nil {
+		if workspace, ok := looseWorkspace(inst.dir, root); ok {
+			workspaceRoot, rootErr := os.OpenRoot(workspace)
+			if rootErr == nil {
+				if alt, _, found := strandedRegular(inst.dir, root, canonicalArtifactRel(root, path)); found {
+					altRel, relErr := filepath.Rel(workspace, alt)
+					if relErr == nil && insideRoot(workspace, alt) {
+						altInfo, altFile, altErr := openBrowseRegularFile(workspaceRoot, altRel)
+						if altErr == nil && altFile != nil {
+							path, info, file, openErr = alt, altInfo, altFile, nil
+						}
+					}
+				}
+				_ = workspaceRoot.Close()
+			}
+		}
+		if openErr != nil || file == nil {
+			if openErr == nil && info != nil && info.IsDir() {
+				return nil, errors.New("这是一个目录，不能按文件读取")
+			}
 			return nil, errors.New("这个文件已经不在了")
-		} else {
-			return nil, errors.New("这是一个目录，不能按文件读取")
 		}
 	}
+	defer file.Close()
 	limit := maxBytes
 	if limit <= 0 || limit > browseReadMaxBytes {
 		limit = browseReadMaxBytes
 	}
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, errors.New("这个文件暂时读取失败")
-	}
-	defer file.Close()
 	raw, err := io.ReadAll(io.LimitReader(file, limit))
 	if err != nil {
 		return nil, errors.New("这个文件暂时读取失败")
@@ -768,11 +812,19 @@ func (rt *Runtime) browseMkdir(inst *instance, rel string) (json.RawMessage, err
 	if err != nil {
 		return nil, err
 	}
-	if info, statErr := os.Lstat(path); statErr == nil && !info.IsDir() {
-		return nil, errors.New("同名文件已存在")
+	existed := false
+	if info, statErr := os.Lstat(path); statErr == nil {
+		if !info.IsDir() {
+			return nil, errors.New("同名文件已存在")
+		}
+		existed = true
+	} else if !os.IsNotExist(statErr) {
+		return nil, errors.New("目录创建失败")
 	}
 	if err := os.MkdirAll(path, 0o755); err != nil {
 		return nil, errors.New("目录创建失败")
 	}
-	return json.Marshal(map[string]any{"ok": true})
+	// created is false when the directory was already there. Callers that
+	// roll back a failed create must not delete that existing directory.
+	return json.Marshal(map[string]any{"ok": true, "created": !existed})
 }

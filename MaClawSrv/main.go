@@ -20,6 +20,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/logx"
 	"github.com/RapidAI/CodeClaw/corelib/scheduler"
 	cskill "github.com/RapidAI/CodeClaw/corelib/skill"
+	"github.com/RapidAI/CodeClaw/corelib/versioncheck"
 	"github.com/RapidAI/CodeClaw/internal/servicehost"
 )
 
@@ -312,7 +313,7 @@ func runServer(ctx context.Context) error {
 	startMemWatchdog(filepath.Join(svc.DataRoot(), "profiles"))
 	errCh := make(chan error, 1)
 	go func() {
-		srvLog().Info("maclawsrv listening", slog.String("addr", addr), slog.String("data_root", svc.DataRoot()))
+		srvLog().Info("maclawsrv listening", slog.String("addr", addr), slog.String("data_root", svc.DataRoot()), slog.String("version", serviceVersion), slog.String("commit", serviceCommit), slog.Int("protocol", versioncheck.ProtocolVersion))
 		if tlsCertFile != "" || tlsKeyFile != "" {
 			if tlsCertFile == "" || tlsKeyFile == "" {
 				errCh <- errors.New("both MACLAW_TLS_CERT_FILE and MACLAW_TLS_KEY_FILE are required when TLS is enabled")

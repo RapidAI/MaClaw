@@ -882,6 +882,25 @@ func TestParseCodingWorkbenchRemoteDirectoryRecordsSkipsHiddenNames(t *testing.T
 	}
 }
 
+func TestParseCodingWorkbenchRemoteDirectoryRecordsPreservesRegularFileType(t *testing.T) {
+	raw := strings.Join([]string{
+		`{"truncated":false}`,
+		`{"name":"index.md","is_dir":false,"is_regular":false}`,
+		`{"name":"architecture.md","is_dir":false,"is_regular":true}`,
+	}, "\n")
+	entries, _, sawMarker := parseCodingWorkbenchRemoteDirectoryRecords(raw, ".repowiki")
+	if !sawMarker || len(entries) != 2 {
+		t.Fatalf("marker=%v entries=%+v", sawMarker, entries)
+	}
+	byName := make(map[string]CodingWorkbenchDirectoryEntry, len(entries))
+	for _, entry := range entries {
+		byName[entry.Name] = entry
+	}
+	if byName["index.md"].IsRegular || !byName["architecture.md"].IsRegular {
+		t.Fatalf("regular file flags lost: %+v", entries)
+	}
+}
+
 func TestRemotePreviewOutputIsTruncatedUsesProtocolMarkersOnly(t *testing.T) {
 	if remotePreviewOutputIsTruncated("1\tconst truncated = false;\n") {
 		t.Fatal("ordinary source content must not be treated as a truncated preview")

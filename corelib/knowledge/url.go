@@ -930,12 +930,26 @@ func (s *SQLiteStore) replaceSourceDerivedRowsWithSpreadsheet(ctx context.Contex
 	if err != nil {
 		return Source{}, err
 	}
+	var preparedSpreadsheet *spreadsheetPreparedImport
+	if spreadsheetPath != "" {
+		if !isSpreadsheetKind(source.Kind) {
+			return Source{}, fmt.Errorf("private spreadsheet path provided for incompatible source %s", source.ID)
+		}
+		preparedSpreadsheet, err = prepareSpreadsheetImport(ctx, spreadsheetPath, source.Kind, source)
+		if err != nil {
+			return Source{}, sanitizeKnowledgeParseError(source.Kind, err)
+		}
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Source{}, err
 	}
 	defer tx.Rollback()
-	if err := deleteSourceDerivedRows(ctx, tx, source.ID); err != nil {
+	if preparedSpreadsheet != nil {
+		if err := alignSpreadsheetIdentity(ctx, tx, source.ID, preparedSpreadsheet); err != nil {
+			return Source{}, err
+		}
+	} else if err := deleteSourceDerivedRows(ctx, tx, source.ID); err != nil {
 		return Source{}, err
 	}
 	source = s.applyDesktopOwnerStamp(source)
@@ -947,11 +961,8 @@ func (s *SQLiteStore) replaceSourceDerivedRowsWithSpreadsheet(ctx context.Contex
 			return Source{}, err
 		}
 	}
-	if spreadsheetPath != "" {
-		if !isSpreadsheetKind(source.Kind) {
-			return Source{}, fmt.Errorf("private spreadsheet path provided for incompatible source %s", source.ID)
-		}
-		if _, err := importSpreadsheetSourceV2(ctx, tx, source, spreadsheetPath, source.Kind); err != nil {
+	if preparedSpreadsheet != nil {
+		if _, err := writePreparedSpreadsheet(ctx, tx, source, preparedSpreadsheet, nil); err != nil {
 			return Source{}, sanitizeKnowledgeParseError(source.Kind, err)
 		}
 	}
@@ -968,6 +979,9 @@ func (s *SQLiteStore) replaceSourceDerivedRowsWithSpreadsheet(ctx context.Contex
 	if err := tx.Commit(); err != nil {
 		return Source{}, err
 	}
+	// Drafts start after the spreadsheet transaction commits. This path does
+	// not backfill row vectors; that stays on scheduleImportPostWork.
+	s.compileImportedSpreadsheets(ctx, []string{source.ID})
 	// Asset writes precede the DB transaction so that image descriptions and
 	// thumbnails can run without holding SQLite locks. After a successful
 	// replacement, reclaim only the old IDs that are no longer referenced.

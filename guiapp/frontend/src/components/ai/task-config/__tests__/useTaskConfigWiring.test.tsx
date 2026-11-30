@@ -1,12 +1,12 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CloudWorkspaceEntitlement, CreateCloudWorkspace, CreateLatexDocument, CreateRunWindowTask, CreateTaskUnified, GetMaclawLLMProfilePanelState, ListLatexTemplates, RenameCloudWorkspace, SetTabWorkingDir, SuggestNewTaskExpert, SuggestNewTaskType } from '../../../../../wailsjs/go/main/App';
 import { useTaskConfigWiring, type TaskConfigWiringOptions } from '../useTaskConfigWiring';
 import { defaultTaskDraft, withCloudWorkspace, withExpert, withLocalWorkspace, withMachine, withRemoteWorkspace, withRunWindow, withTaskType, withWorkflow, WORKFLOW_AUTO } from '../taskDraft';
 import { bindRemoteTaskOpener, publishRemoteMachineTarget } from '../../../layout/remoteAssistantSession';
 import { dismissNewTaskCover } from '../newTaskCoverHold';
 import { LATEX_EXPERT_ID } from '../../../../utils/latexTemplates';
-import { EVENT_NEW_TASK_WIZARD_BLOCKED, EVENT_OPEN_NEW_TASK_WIZARD, EVENT_OPEN_TASK_LAUNCH } from '../../../../constants/events';
+import { EVENT_NEW_TASK_WIZARD_BLOCKED, EVENT_OPEN_CREATE_TASK_LINK, EVENT_OPEN_NEW_TASK_WIZARD, EVENT_OPEN_TASK_LAUNCH } from '../../../../constants/events';
 
 const selectWorkingDirMock = vi.fn();
 vi.mock('../../../../../wailsjs/go/main/App', () => ({
@@ -1941,5 +1941,452 @@ describe('useTaskConfigWiring remote machine target', () => {
         const pending = result.current.taskConfig.onListRemoteDirs?.('g1', 'D:/work');
         expect(pending).toBeTruthy();
         await expect(pending).rejects.toThrow();
+    });
+});
+
+describe('useTaskConfigWiring create-task link', () => {
+    beforeEach(() => {
+        vi.mocked(CreateTaskUnified).mockReset();
+        vi.mocked(SuggestNewTaskType).mockReset();
+        vi.mocked(SuggestNewTaskExpert).mockReset();
+        vi.mocked(SuggestNewTaskType).mockResolvedValue({ suggested: '', confident: false } as never);
+        vi.mocked(SuggestNewTaskExpert).mockResolvedValue({ expertId: '', confident: false } as never);
+    });
+
+    afterEach(() => {
+        cleanup();
+    });
+
+    function link(detail: Record<string, unknown>) {
+        window.dispatchEvent(new CustomEvent(EVENT_OPEN_CREATE_TASK_LINK, { detail }));
+    }
+
+    it('opens the new-task page for local coding and does not create yet', () => {
+        const order: string[] = [];
+        const { result } = renderHook(() => useTaskConfigWiring(makeOptions({
+            localGuideVisible: true,
+            holdWizardComposer: () => order.push('hold'),
+            clearComposerDraft: () => order.push('clear'),
+            fillLocalComposer: (text) => order.push('fill:' + text),
+        })));
+        act(() => link({
+            place: 'local', type: 'coding', command: 'build it',
+            host: '', port: 0, user: '', password: '', workDir: '',
+        }));
+        expect(CreateTaskUnified).not.toHaveBeenCalled();
+        expect(SuggestNewTaskType).not.toHaveBeenCalled();
+        expect(order).toEqual(['hold', 'clear', 'fill:build it']);
+        expect(result.current.taskConfig.draft.taskType).toBe('coding');
+        expect(result.current.taskConfig.draft.place).toBe('local');
+    });
+
+    it('creates a local chat without reclassifying the command', async () => {
+        vi.mocked(CreateTaskUnified).mockResolvedValue({ projectPath: 'D:/tasks/banner' } as never);
+        vi.mocked(SuggestNewTaskType).mockResolvedValue({ suggested: 'coding', confident: true } as never);
+        const showAlert = vi.fn();
+        renderHook(() => useTaskConfigWiring(makeOptions({ localGuideVisible: true, showAlert })));
+        await act(async () => {
+            link({
+                place: 'local', type: 'chat', command: 'hello world',
+                host: '', port: 0, user: '', password: '', workDir: '',
+            });
+        });
+        await waitFor(() => expect(CreateTaskUnified).toHaveBeenCalled());
+        expect(SuggestNewTaskType).not.toHaveBeenCalled();
+        expect(SuggestNewTaskExpert).not.toHaveBeenCalled();
+        expect(showAlert).not.toHaveBeenCalled();
+        expect(vi.mocked(CreateTaskUnified).mock.calls[0][0]).toMatchObject({ mode: 'chat' });
+    });
+
+    it('creates a remote coding task with the server fields', async () => {
+        vi.mocked(CreateTaskUnified).mockResolvedValue({ projectPath: 'D:/tasks/remote' } as never);
+        renderHook(() => useTaskConfigWiring(makeOptions({ localGuideVisible: true })));
+        await act(async () => {
+            link({
+                place: 'remote', type: 'coding', command: 'fix it',
+                host: '10.0.0.8', port: 22, user: 'root', password: 'p@ss', workDir: '/srv/app',
+            });
+        });
+        await waitFor(() => expect(CreateTaskUnified).toHaveBeenCalled());
+        expect(vi.mocked(CreateTaskUnified).mock.calls[0][0]).toMatchObject({
+            mode: 'remote_coding_dev',
+            remote: { host: '10.0.0.8', port: 22, user: 'root', password: 'p@ss', workDir: '/srv/app' },
+        });
+    });
+
+    it('reports a failed launch without dropping the admin type', async () => {
+        vi.mocked(CreateTaskUnified).mockRejectedValue(new Error('disk full'));
+        const showAlert = vi.fn();
+        renderHook(() => useTaskConfigWiring(makeOptions({ localGuideVisible: true, showAlert })));
+        await act(async () => {
+            link({
+                place: 'local', type: 'chat', command: 'hello world',
+                host: '', port: 0, user: '', password: '', workDir: '',
+            });
+        });
+        await waitFor(() => expect(showAlert).toHaveBeenCalled());
+        expect(showAlert.mock.calls[0][0]).toContain('disk full');
+        expect(SuggestNewTaskType).not.toHaveBeenCalled();
+    });
+
+    it('prefills the guide box when the local tab is not the one on screen', () => {
+        const guideInput = { value: '', focus: () => {} };
+        const updateGuideDraft = vi.fn((text: string) => { guideInput.value = text; });
+        renderHook(() => useTaskConfigWiring(makeOptions({
+            isLocalTabActive: false,
+            activeTab: { id: 'other', type: 'project' },
+            getTabs: () => [{ id: 'local-1', type: 'local' }, { id: 'other', type: 'project' }],
+            updateGuideDraft,
+            guideInputRef: { current: guideInput as HTMLTextAreaElement },
+        })));
+        act(() => link({
+            place: 'local', type: 'coding', command: 'build it',
+            host: '', port: 0, user: '', password: '', workDir: '',
+        }));
+        expect(CreateTaskUnified).not.toHaveBeenCalled();
+        expect(updateGuideDraft).toHaveBeenCalledWith('build it');
+        expect(guideInput.value).toBe('build it');
+    });
+
+    function localCodingBox() {
+        const input = { value: '', focus: () => {} };
+        const options = makeOptions({
+            localGuideVisible: true,
+            inputRef: { current: input as HTMLTextAreaElement },
+            fillLocalComposer: (text: string) => { input.value = text; },
+            clearComposerDraft: () => { input.value = ''; },
+        });
+        return { input, options };
+    }
+
+    function openLocalCoding(command = 'build it') {
+        window.dispatchEvent(new CustomEvent(EVENT_OPEN_CREATE_TASK_LINK, {
+            detail: {
+                place: 'local', type: 'coding', command,
+                host: '', port: 0, user: '', password: '', workDir: '',
+            },
+        }));
+    }
+
+    it('keeps the admin coding type when the prefilled command is sent', async () => {
+        vi.mocked(SuggestNewTaskType).mockResolvedValue({ suggested: 'chat', confident: true, source: 'llm' } as never);
+        vi.mocked(SuggestNewTaskExpert).mockResolvedValue({ expertId: 'builtin-pptx-maker', name: 'PPT', confident: true } as never);
+        vi.mocked(CreateTaskUnified).mockResolvedValue({ projectPath: 'D:/tasks/banner' } as never);
+        const showConfirm = vi.fn().mockResolvedValue(true);
+        const { input, options } = localCodingBox();
+        const { result } = renderHook(() => useTaskConfigWiring(makeOptions({ ...options, showConfirm })));
+        act(() => openLocalCoding());
+        expect(input.value).toBe('build it');
+        input.value = '  build it  ';
+        act(() => {
+            result.current.taskConfig.onDraftChange(withLocalWorkspace(result.current.taskConfig.draft, 'D:/repo'));
+        });
+        await act(async () => {
+            result.current.handleSendWithTaskConfig();
+        });
+        await waitFor(() => expect(CreateTaskUnified).toHaveBeenCalled());
+        expect(SuggestNewTaskType).not.toHaveBeenCalled();
+        expect(SuggestNewTaskExpert).not.toHaveBeenCalled();
+        expect(showConfirm).not.toHaveBeenCalled();
+        expect(vi.mocked(CreateTaskUnified).mock.calls[0][0]).toMatchObject({ mode: 'coding_dev' });
+    });
+
+    it('keeps the admin coding type when the prefilled command is a goal slash', async () => {
+        vi.mocked(SuggestNewTaskType).mockResolvedValue({ suggested: 'chat', confident: true, source: 'llm' } as never);
+        vi.mocked(SuggestNewTaskExpert).mockResolvedValue({ expertId: 'builtin-pptx-maker', name: 'PPT', confident: true } as never);
+        vi.mocked(CreateTaskUnified).mockResolvedValue({ projectPath: 'D:/tasks/banner' } as never);
+        const showConfirm = vi.fn().mockResolvedValue(true);
+        const launched: Array<{ initialMessage?: string; agentMode?: string }> = [];
+        const onLaunch = (event: Event) => {
+            launched.push((event as CustomEvent).detail);
+        };
+        window.addEventListener(EVENT_OPEN_TASK_LAUNCH, onLaunch);
+        try {
+            const { input, options } = localCodingBox();
+            const { result } = renderHook(() => useTaskConfigWiring(makeOptions({ ...options, showConfirm })));
+            act(() => openLocalCoding('/goal 整理周报'));
+            expect(input.value).toBe('/goal 整理周报');
+            input.value = '  /goal 整理周报  ';
+            act(() => {
+                result.current.taskConfig.onDraftChange(withLocalWorkspace(result.current.taskConfig.draft, 'D:/repo'));
+            });
+            await act(async () => {
+                result.current.handleSendWithTaskConfig();
+            });
+            await waitFor(() => expect(CreateTaskUnified).toHaveBeenCalled());
+            expect(SuggestNewTaskType).not.toHaveBeenCalled();
+            expect(SuggestNewTaskExpert).not.toHaveBeenCalled();
+            expect(showConfirm).not.toHaveBeenCalled();
+            expect(vi.mocked(CreateTaskUnified).mock.calls[0][0]).toMatchObject({ mode: 'coding_dev' });
+            expect(launched[0]?.initialMessage).toBe('/goal 整理周报');
+            expect(launched[0]?.agentMode).toBe('coding_dev');
+        } finally {
+            window.removeEventListener(EVENT_OPEN_TASK_LAUNCH, onLaunch);
+        }
+    });
+
+    it('still skips classification when the same command is retried after a missing directory', async () => {
+        vi.mocked(SuggestNewTaskType).mockResolvedValue({ suggested: 'chat', confident: true, source: 'llm' } as never);
+        vi.mocked(CreateTaskUnified).mockResolvedValue({ projectPath: 'D:/tasks/banner' } as never);
+        const { options } = localCodingBox();
+        const { result } = renderHook(() => useTaskConfigWiring(options));
+        act(() => openLocalCoding());
+        await act(async () => {
+            result.current.handleSendWithTaskConfig();
+        });
+        await waitFor(() => expect(result.current.taskConfig.error).toContain('工作目录'));
+        expect(SuggestNewTaskType).not.toHaveBeenCalled();
+        expect(CreateTaskUnified).not.toHaveBeenCalled();
+        act(() => {
+            result.current.taskConfig.onDraftChange(withLocalWorkspace(result.current.taskConfig.draft, 'D:/repo'));
+        });
+        await act(async () => {
+            result.current.handleSendWithTaskConfig();
+        });
+        await waitFor(() => expect(CreateTaskUnified).toHaveBeenCalled());
+        expect(SuggestNewTaskType).not.toHaveBeenCalled();
+        expect(SuggestNewTaskExpert).not.toHaveBeenCalled();
+        expect(vi.mocked(CreateTaskUnified).mock.calls[0][0]).toMatchObject({ mode: 'coding_dev' });
+    });
+
+    it('classifies again when the prefilled command is edited', async () => {
+        vi.mocked(SuggestNewTaskType).mockResolvedValue({ suggested: 'chat', confident: true, source: 'llm' } as never);
+        const { input, options } = localCodingBox();
+        const { result } = renderHook(() => useTaskConfigWiring(options));
+        act(() => openLocalCoding());
+        input.value = 'explain this';
+        await act(async () => {
+            result.current.handleSendWithTaskConfig();
+        });
+        await waitFor(() => expect(SuggestNewTaskType).toHaveBeenCalledWith('explain this'));
+        expect(SuggestNewTaskExpert).toHaveBeenCalledWith('explain this');
+    });
+
+    it('classifies again when the user switches the prefilled task to chat', async () => {
+        vi.mocked(SuggestNewTaskType).mockResolvedValue({ suggested: 'coding', confident: true, source: 'llm' } as never);
+        vi.mocked(CreateTaskUnified).mockResolvedValue({ projectPath: 'D:/tasks/banner' } as never);
+        const { options } = localCodingBox();
+        const { result } = renderHook(() => useTaskConfigWiring(options));
+        act(() => openLocalCoding());
+        act(() => {
+            result.current.taskConfig.onDraftChange(withTaskType(result.current.taskConfig.draft, 'chat'));
+        });
+        await act(async () => {
+            result.current.handleSendWithTaskConfig();
+        });
+        await waitFor(() => expect(SuggestNewTaskType).toHaveBeenCalledWith('build it'));
+        expect(vi.mocked(CreateTaskUnified).mock.calls[0][0]).toMatchObject({ mode: 'chat' });
+    });
+
+    it('drops the lock when a later wizard seed replaces the draft', async () => {
+        vi.mocked(SuggestNewTaskType).mockResolvedValue({ suggested: 'chat', confident: true, source: 'llm' } as never);
+        vi.mocked(CreateTaskUnified).mockResolvedValue({ projectPath: 'D:/tasks/banner' } as never);
+        const showConfirm = vi.fn().mockResolvedValue(false);
+        const { input, options } = localCodingBox();
+        const { result } = renderHook(() => useTaskConfigWiring(makeOptions({ ...options, showConfirm })));
+        act(() => openLocalCoding());
+        act(() => {
+            window.dispatchEvent(new CustomEvent(EVENT_OPEN_NEW_TASK_WIZARD, {
+                detail: { taskType: 'coding', workspace: { kind: 'local', localPath: 'D:/repo' } },
+            }));
+        });
+        expect(input.value).toBe('');
+        input.value = 'build it';
+        await act(async () => {
+            result.current.handleSendWithTaskConfig();
+        });
+        await waitFor(() => expect(SuggestNewTaskType).toHaveBeenCalledWith('build it'));
+        expect(showConfirm).toHaveBeenCalled();
+    });
+
+    it('keeps the lock when 新建任务 is opened again without a new seed', async () => {
+        vi.mocked(SuggestNewTaskType).mockResolvedValue({ suggested: 'chat', confident: true, source: 'llm' } as never);
+        vi.mocked(CreateTaskUnified).mockResolvedValue({ projectPath: 'D:/tasks/banner' } as never);
+        const { options } = localCodingBox();
+        const { result } = renderHook(() => useTaskConfigWiring(options));
+        act(() => openLocalCoding());
+        act(() => {
+            result.current.taskConfig.onDraftChange(withLocalWorkspace(result.current.taskConfig.draft, 'D:/repo'));
+        });
+        act(() => {
+            window.dispatchEvent(new CustomEvent(EVENT_OPEN_NEW_TASK_WIZARD));
+        });
+        await act(async () => {
+            result.current.handleSendWithTaskConfig();
+        });
+        await waitFor(() => expect(CreateTaskUnified).toHaveBeenCalled());
+        expect(SuggestNewTaskType).not.toHaveBeenCalled();
+        expect(vi.mocked(CreateTaskUnified).mock.calls[0][0]).toMatchObject({ mode: 'coding_dev' });
+    });
+
+    it('does not lock a command whose wizard open never landed', async () => {
+        vi.mocked(SuggestNewTaskType).mockResolvedValue({ suggested: 'chat', confident: true, source: 'llm' } as never);
+        vi.mocked(CreateTaskUnified).mockResolvedValue({ projectPath: 'D:/tasks/banner' } as never);
+        const showConfirm = vi.fn().mockResolvedValue(false);
+        const input = { value: '', focus: () => {} };
+        const { result } = renderHook(() => useTaskConfigWiring(makeOptions({
+            localGuideVisible: false,
+            keepExecutionSurface: true,
+            activeChatVisible: true,
+            showConfirm,
+            inputRef: { current: input as HTMLTextAreaElement },
+            fillLocalComposer: (text: string) => { input.value = text; },
+        })));
+        act(() => openLocalCoding());
+        expect(input.value).toBe('');
+        expect(result.current.taskConfig.draft.taskType).toBe('chat');
+        input.value = 'build it';
+        act(() => {
+            result.current.taskConfig.onDraftChange(withLocalWorkspace(withTaskType(defaultTaskDraft(), 'coding'), 'D:/repo'));
+        });
+        await act(async () => {
+            result.current.handleSendWithTaskConfig();
+        });
+        await waitFor(() => expect(SuggestNewTaskType).toHaveBeenCalledWith('build it'));
+        expect(showConfirm).toHaveBeenCalled();
+    });
+
+    it('keeps the admin coding type when that command is scheduled', async () => {
+        vi.mocked(SuggestNewTaskType).mockResolvedValue({ suggested: 'chat', confident: true, source: 'llm' } as never);
+        vi.mocked(CreateRunWindowTask).mockResolvedValue('rw-1' as never);
+        const { options } = localCodingBox();
+        const { result } = renderHook(() => useTaskConfigWiring(makeOptions({ ...options, showAlert: vi.fn() })));
+        act(() => openLocalCoding());
+        act(() => {
+            result.current.taskConfig.onDraftChange(withRunWindow(
+                withLocalWorkspace(result.current.taskConfig.draft, 'D:/repo'),
+                { mode: 'scheduled', startAt: '2099-01-02T01:00', endAt: '' },
+            ));
+        });
+        await act(async () => {
+            result.current.handleSendWithTaskConfig();
+        });
+        await waitFor(() => expect(CreateRunWindowTask).toHaveBeenCalled());
+        expect(SuggestNewTaskType).not.toHaveBeenCalled();
+        expect(SuggestNewTaskExpert).not.toHaveBeenCalled();
+        expect(CreateTaskUnified).not.toHaveBeenCalled();
+        expect(vi.mocked(CreateRunWindowTask).mock.calls[0]?.[0]).toEqual(expect.objectContaining({
+            draft: expect.objectContaining({ taskType: 'coding' }),
+        }));
+    });
+
+    it('keeps the admin coding type when a prefilled goal command is scheduled', async () => {
+        vi.mocked(SuggestNewTaskType).mockResolvedValue({ suggested: 'chat', confident: true, source: 'llm' } as never);
+        vi.mocked(CreateRunWindowTask).mockReset();
+        vi.mocked(CreateRunWindowTask).mockResolvedValue('rw-1' as never);
+        const { options } = localCodingBox();
+        const { result } = renderHook(() => useTaskConfigWiring(makeOptions({ ...options, showAlert: vi.fn() })));
+        act(() => openLocalCoding('/goal 整理周报'));
+        act(() => {
+            result.current.taskConfig.onDraftChange(withRunWindow(
+                withLocalWorkspace(result.current.taskConfig.draft, 'D:/repo'),
+                { mode: 'scheduled', startAt: '2099-01-02T01:00', endAt: '' },
+            ));
+        });
+        await act(async () => {
+            result.current.handleSendWithTaskConfig();
+        });
+        await waitFor(() => expect(CreateRunWindowTask).toHaveBeenCalled());
+        expect(SuggestNewTaskType).not.toHaveBeenCalled();
+        expect(SuggestNewTaskExpert).not.toHaveBeenCalled();
+        expect(CreateTaskUnified).not.toHaveBeenCalled();
+        expect(vi.mocked(CreateRunWindowTask).mock.calls[0]?.[0]).toEqual(expect.objectContaining({
+            initialMessage: '/goal 整理周报',
+            draft: expect.objectContaining({ taskType: 'coding' }),
+        }));
+    });
+
+    function projectTabOptions(overrides?: Partial<TaskConfigWiringOptions>): TaskConfigWiringOptions {
+        return makeOptions({
+            isLocalTabActive: false,
+            activeTab: { id: 'task-2', type: 'project' },
+            getTabs: () => [{ id: 'local-1', type: 'local' }, { id: 'task-2', type: 'project' }],
+            ...overrides,
+        });
+    }
+
+    it('sends the project conversation after a local coding link cover is closed', () => {
+        const handleSend = vi.fn();
+        const { result } = renderHook(() => useTaskConfigWiring(projectTabOptions({
+            inputValue: 'hello project',
+            handleSend,
+        })));
+        act(() => openLocalCoding());
+        expect(result.current.wizardOverlay).toBe(true);
+        expect(result.current.taskConfig.draft.taskType).toBe('coding');
+        act(() => {
+            result.current.dismissWizardOverlay();
+        });
+        expect(result.current.wizardOverlay).toBe(false);
+        expect(result.current.taskConfig.draft.taskType).toBe('chat');
+        act(() => {
+            result.current.handleSendWithTaskConfig();
+        });
+        expect(handleSend).toHaveBeenCalled();
+        expect(CreateTaskUnified).not.toHaveBeenCalled();
+        expect(SuggestNewTaskType).not.toHaveBeenCalled();
+    });
+
+    it('restores the draft that was under a local coding link cover', () => {
+        const { result } = renderHook(() => useTaskConfigWiring(projectTabOptions()));
+        act(() => {
+            result.current.taskConfig.onDraftChange(withExpert(defaultTaskDraft(), 'expert-1', '通用'));
+        });
+        act(() => openLocalCoding());
+        expect(result.current.taskConfig.draft.taskType).toBe('coding');
+        expect(result.current.taskConfig.draft.expertId).toBeFalsy();
+        act(() => {
+            result.current.dismissWizardOverlay();
+        });
+        expect(result.current.taskConfig.draft.expertId).toBe('expert-1');
+        expect(result.current.taskConfig.draft.taskType).toBe('chat');
+    });
+
+    it('classifies again after the local coding cover is closed', async () => {
+        vi.mocked(SuggestNewTaskType).mockResolvedValue({ suggested: 'chat', confident: true, source: 'llm' } as never);
+        vi.mocked(CreateTaskUnified).mockResolvedValue({ projectPath: 'D:/tasks/banner' } as never);
+        const input = { value: 'build it', focus() {} };
+        const { result } = renderHook(() => useTaskConfigWiring(projectTabOptions({
+            inputRef: { current: input as HTMLTextAreaElement },
+        })));
+        act(() => {
+            result.current.taskConfig.onDraftChange(withLocalWorkspace(withTaskType(defaultTaskDraft(), 'coding'), 'D:/repo'));
+        });
+        act(() => openLocalCoding('build it'));
+        act(() => {
+            result.current.dismissWizardOverlay();
+        });
+        await act(async () => {
+            result.current.handleSendWithTaskConfig();
+        });
+        await waitFor(() => expect(SuggestNewTaskType).toHaveBeenCalledWith('build it'));
+    });
+
+    it('does not put the covered draft back after the coding task is created', async () => {
+        vi.mocked(CreateTaskUnified).mockResolvedValue({ projectPath: 'D:/tasks/banner' } as never);
+        const guideInput = { value: '', focus() {} };
+        const updateGuideDraft = vi.fn((text: string) => { guideInput.value = text; });
+        const { result } = renderHook(() => useTaskConfigWiring(projectTabOptions({
+            updateGuideDraft,
+            guideInputRef: { current: guideInput as HTMLTextAreaElement },
+        })));
+        act(() => {
+            result.current.taskConfig.onDraftChange(withExpert(defaultTaskDraft(), 'expert-1', '通用'));
+        });
+        act(() => openLocalCoding('build it'));
+        expect(guideInput.value).toBe('build it');
+        act(() => {
+            result.current.taskConfig.onDraftChange(withLocalWorkspace(result.current.taskConfig.draft, 'D:/repo'));
+        });
+        await act(async () => {
+            result.current.handleSendWithTaskConfig();
+        });
+        await waitFor(() => expect(CreateTaskUnified).toHaveBeenCalled());
+        expect(vi.mocked(CreateTaskUnified).mock.calls[0][0]).toMatchObject({ mode: 'coding_dev' });
+        act(() => {
+            result.current.dismissWizardOverlay();
+        });
+        expect(result.current.taskConfig.draft.expertId).toBeFalsy();
+        expect(result.current.taskConfig.draft.taskType).toBe('chat');
     });
 });

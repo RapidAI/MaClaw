@@ -222,7 +222,7 @@ func TestDesktopD97PerBotScratch(t *testing.T) {
 	args := map[string]any{"command": "ls /tmp"}
 	note := desktopBotScratch(req.Scope, args)
 	dir := desktopBotScratchDir(req.Scope)
-	if !strings.HasPrefix(dir, "/tmp/maclaw-bot_e0e4/run-") || !strings.Contains(note, dir) || !strings.Contains(args["command"].(string), "export TMPDIR="+dir+"; ls /tmp") {
+	if !strings.HasPrefix(dir, "/tmp/maclaw-bot_e0e4/run-") || !strings.Contains(note, dir) || !strings.Contains(args["command"].(string), "export TMPDIR="+dir+";") || !strings.Contains(args["command"].(string), "TMPDIR=/tmp/maclaw-bot_e0e4/run-") || !strings.HasSuffix(args["command"].(string), "; ls /tmp") {
 		t.Fatalf("dir=%q note=%q cmd=%q", dir, note, args["command"])
 	}
 	if again := desktopBotScratch(req.Scope, map[string]any{"command": "pwd"}); again != "" {

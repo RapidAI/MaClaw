@@ -15,7 +15,7 @@ alwaysApply: false
 本机交叉编译当前工作区（不只编译 HEAD）：
 
 ```bash
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags "-s -w -X main.serviceVersion=<日期.简述> -X main.serviceCommit=<git>-dirty -X main.serviceBuiltAt=<RFC3339>" -o maclawsrv ./MaClawSrv
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags "-s -w -X main.serviceVersion=<build_number> -X main.serviceCommit=<git>-dirty -X main.serviceBuiltAt=<RFC3339>" -o maclawsrv ./MaClawSrv
 ```
 
 hub 与 desktopd 现在也带同样的三项版本变量（main.serviceVersion/serviceCommit/serviceBuiltAt）：`go build -ldflags "-s -w -X main.serviceVersion=<版本> -X main.serviceCommit=<git>-dirty -X main.serviceBuiltAt=<RFC3339>" -o maclaw-hub ./hub/cmd/hub`，desktopd 同理。版本用 `build_number` 的当前值，打包脚本已自动注入，无需人工维护。重的 `go build` 走 `scripts/goheavy.ps1`。

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FocusEvent as ReactFocusEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { localizeText } from '../../i18n';
 import type { RemotePermission, useTaskRemoteControl } from './useTaskRemoteControl';
 import { cloudAssistantActive, releaseCloudAssistant } from './cloudAgentAssistant';
@@ -183,6 +183,9 @@ export function TaskMachineBar({
     cloudAvailable = false,
     onSelectCloud,
     onLeaveCloud,
+    onMachineTabHover,
+    onMachineTabFocusVisibleChange,
+    machineTabStatsPanelId,
 }: {
     lang: string;
     remote: RemoteControl;
@@ -194,6 +197,14 @@ export function TaskMachineBar({
     onSelectCloud?: () => void;
     /** 回到本机或一台远程机器时收起云端管理，并离开当前云端任务。 */
     onLeaveCloud?: () => void;
+    /** 机器页签（本机/远程）的悬停进出：宿主用它开关任务统计浮窗。浮窗内容
+     * 跟随当前选中的列表（visibleTasks 跟随页签），所以本机页签配本机统计、
+     * 远程页签在选中态配远程统计；云端页签除外（chips 不属于云端列表）。 */
+    onMachineTabHover?: (hovering: boolean) => void;
+    /** 键盘聚焦（:focus-visible）机器页签时同样弹出统计浮窗；失焦收回。 */
+    onMachineTabFocusVisibleChange?: (active: boolean) => void;
+    /** 统计浮窗的 DOM id，随 aria-controls 挂在机器页签上。 */
+    machineTabStatsPanelId?: string;
 }) {
     const [adding, setAdding] = useState(false);
     const [permission, setPermission] = useState<RemotePermission>('view');
@@ -312,6 +323,17 @@ export function TaskMachineBar({
     // A failure belongs next to the form the person is using. The tab row
     // only keeps it when that form is not open, so the same text is not shown twice.
     const errorInDetail = !!chatError;
+    // Hover/focus-visible on any machine tab pops the host's stats card.
+    // Only keyboard focus counts: a mouse click also fires focus, and
+    // clicking a tab to switch must not pin a popover under the pointer.
+    const tabStatsHandlers = {
+        onMouseEnter: () => onMachineTabHover?.(true),
+        onMouseLeave: () => onMachineTabHover?.(false),
+        onFocus: (event: ReactFocusEvent<HTMLButtonElement>) => {
+            if (event.currentTarget.matches(':focus-visible')) onMachineTabFocusVisibleChange?.(true);
+        },
+        onBlur: () => onMachineTabFocusVisibleChange?.(false),
+    };
     // The tab strip scrolls horizontally with the scrollbar hidden, so the
     // edges fade in wherever more tabs are waiting and the active tab walks
     // itself into view when it is selected.
@@ -382,6 +404,8 @@ export function TaskMachineBar({
                     aria-selected={!selected && !cloudSelected}
                     className={`mc-task-machine-tab${!selected && !cloudSelected ? ' is-active' : ''}`}
                     data-testid="task-machine-tab-local"
+                    {...(machineTabStatsPanelId ? { 'aria-controls': machineTabStatsPanelId } : {})}
+                    {...tabStatsHandlers}
                     onClick={() => {
                         onLeaveCloud?.();
                         remote.selectLocal();
@@ -439,6 +463,8 @@ export function TaskMachineBar({
                                 data-offline={grant.online === false ? 'true' : undefined}
                                 title={fullName ? `${fullName} · ${tabStatus}` : tabStatus}
                                 ref={selected?.id === grant.id ? activeTabRef : undefined}
+                                {...(machineTabStatsPanelId ? { 'aria-controls': machineTabStatsPanelId } : {})}
+                                {...tabStatsHandlers}
                                 onClick={() => {
                                     onLeaveCloud?.();
                                     remote.selectGrant(grant.id);

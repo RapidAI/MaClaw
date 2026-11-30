@@ -41,6 +41,8 @@ func (s *SQLiteStore) InitSchema(ctx context.Context) error {
 			pinned_forever  INTEGER NOT NULL DEFAULT 0,
 			link_url        TEXT NOT NULL DEFAULT '',
 			button_text     TEXT NOT NULL DEFAULT '',
+			display_repeat  TEXT NOT NULL DEFAULT '',
+			display_cycle   TEXT NOT NULL DEFAULT '',
 			source_lang     TEXT NOT NULL DEFAULT '',
 			locales_json    TEXT NOT NULL DEFAULT '',
 			created_by      TEXT NOT NULL DEFAULT '',
@@ -75,6 +77,8 @@ func (s *SQLiteStore) InitSchema(ctx context.Context) error {
 		`ALTER TABLE hc_notifications ADD COLUMN pinned_forever INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE hc_notifications ADD COLUMN link_url TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE hc_notifications ADD COLUMN button_text TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE hc_notifications ADD COLUMN display_repeat TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE hc_notifications ADD COLUMN display_cycle TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE hc_notifications ADD COLUMN source_lang TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE hc_notifications ADD COLUMN locales_json TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE hc_notifications ADD COLUMN dispatch_node TEXT NOT NULL DEFAULT ''`,
@@ -89,7 +93,7 @@ func (s *SQLiteStore) InitSchema(ctx context.Context) error {
 // fields (scanNotificationRow expects exactly this order).
 const (
 	hcNotificationColumns = `id, title, content, category, priority, audience_type, audience_ids, status, im_push, ` +
-		`pinned, pinned_forever, link_url, button_text, source_lang, locales_json, ` +
+		`pinned, pinned_forever, link_url, button_text, display_repeat, display_cycle, source_lang, locales_json, ` +
 		`created_by, publish_at, expire_at, created_at, updated_at, dispatch_node, dispatch_until`
 )
 
@@ -102,7 +106,7 @@ func (s *SQLiteStore) Create(ctx context.Context, n *Notification) error {
 
 	_, err = s.db.ExecContext(ctx,
 		`INSERT INTO hc_notifications (`+hcNotificationColumns+`)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		args...,
 	)
 	return err
@@ -118,7 +122,7 @@ func (s *SQLiteStore) Upsert(ctx context.Context, n *Notification) error {
 
 	_, err = s.db.ExecContext(ctx,
 		`INSERT INTO hc_notifications (`+hcNotificationColumns+`)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(id) DO UPDATE SET
 			title = excluded.title,
 			content = excluded.content,
@@ -132,6 +136,8 @@ func (s *SQLiteStore) Upsert(ctx context.Context, n *Notification) error {
 			pinned_forever = excluded.pinned_forever,
 			link_url = excluded.link_url,
 			button_text = excluded.button_text,
+			display_repeat = excluded.display_repeat,
+			display_cycle = excluded.display_cycle,
 			source_lang = excluded.source_lang,
 			locales_json = excluded.locales_json,
 			created_by = excluded.created_by,
@@ -357,6 +363,7 @@ func scanNotificationRow(scan rowScanner) (*Notification, error) {
 		imPush                           int
 		pinned, pinnedForever            int
 		linkURL, buttonText              string
+		displayRepeat, displayCycle      string
 		sourceLang, localesJSON          string
 		publishAt, expireAt              sql.NullString
 		createdAt, updatedAt             string
@@ -367,6 +374,7 @@ func scanNotificationRow(scan rowScanner) (*Notification, error) {
 		&n.ID, &n.Title, &n.Content,
 		&category, &priority, &audienceType, &audienceJSON,
 		&status, &imPush, &pinned, &pinnedForever, &linkURL, &buttonText,
+		&displayRepeat, &displayCycle,
 		&sourceLang, &localesJSON,
 		&createdBy,
 		&publishAt, &expireAt, &createdAt, &updatedAt,
@@ -384,6 +392,8 @@ func scanNotificationRow(scan rowScanner) (*Notification, error) {
 	n.PinnedForever = pinnedForever != 0
 	n.LinkURL = linkURL
 	n.ButtonText = buttonText
+	n.DisplayRepeat = displayRepeat
+	n.DisplayCycle = displayCycle
 	n.SourceLang = sourceLang
 	n.Locales = unmarshalLocales(localesJSON)
 	n.CreatedBy = createdBy
@@ -483,6 +493,7 @@ func notificationSQLArgs(n *Notification) ([]interface{}, error) {
 		string(n.Category), string(n.Priority), string(n.AudienceType),
 		string(audienceJSON), string(n.Status), imPush,
 		pinned, pinnedForever, n.LinkURL, n.ButtonText,
+		n.DisplayRepeat, n.DisplayCycle,
 		n.SourceLang, marshalLocales(n.Locales),
 		n.CreatedBy,
 		formatNullableTime(n.PublishAt), formatNullableTime(n.ExpireAt),

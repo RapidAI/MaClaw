@@ -1272,6 +1272,8 @@ function renderFields(fields: Array<{ label: string; value: string }>, t: Theme)
                 const isRecovery = f.label === "Recovery";
                 const isTurn = f.label === "Turn";
                 const recoveryTone = String(f.value || '').toLowerCase();
+                // Severity chips ride the scheme's own success/warning/danger
+                // tokens — never a fixed side palette.
                 const recoveryStyle: React.CSSProperties = isRecovery
                     ? {
                         display: "inline-flex",
@@ -1280,21 +1282,23 @@ function renderFields(fields: Array<{ label: string; value: string }>, t: Theme)
                         borderRadius: "999px",
                         fontWeight: 700,
                         background: recoveryTone.includes('failed')
-                            ? "rgba(180, 35, 24, 0.10)"
+                            ? (t.errorBg || `color-mix(in srgb, ${t.errorText} 10%, transparent)`)
                             : recoveryTone.includes('partial')
-                                ? "rgba(100, 116, 139, 0.10)"
-                                : "rgba(79, 127, 111, 0.12)",
+                                ? `color-mix(in srgb, ${t.textMuted} 10%, transparent)`
+                                : "var(--theme-success-bg, rgba(79, 127, 111, 0.12))",
                         color: recoveryTone.includes('failed')
-                            ? "#b42318"
+                            ? t.errorText
                             : recoveryTone.includes('partial')
-                                ? (t.isDark ? "#8a9ab0" : "#64748b")
-                                : "#4f7f6f",
+                                ? t.textMuted
+                                : "var(--theme-success, #4f7f6f)",
                     }
                     : { color: t.text };
                 const turnChipStyle: React.CSSProperties = isTurn
                     ? {
-                        background: t.isDark ? "rgba(52, 152, 219, 0.14)" : "rgba(52, 152, 219, 0.10)",
-                        border: `1px solid ${t.isDark ? "rgba(52, 152, 219, 0.35)" : "rgba(52, 152, 219, 0.28)"}`,
+                        // Tie the turn pill to the scheme's primary instead of a
+                        // foreign fixed blue.
+                        background: `color-mix(in srgb, ${t.btnColor} ${t.isDark ? "16%" : "8%"}, transparent)`,
+                        border: `1px solid color-mix(in srgb, ${t.btnColor} ${t.isDark ? "35%" : "28%"}, transparent)`,
                         borderRadius: "999px",
                         padding: "3px 10px",
                         fontSize: "11px",

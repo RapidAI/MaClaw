@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib"
+	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
 )
 
 type verificationTestExecutor struct{ metadata map[string]string }
@@ -674,6 +675,144 @@ func TestProbeReconcileValidation(t *testing.T) {
 	}
 }
 
+func TestInterruptedDeliveredPDFCompletesCommitmentOnRecovery(t *testing.T) {
+	ctx := context.Background()
+	svc, store, p, inst, sess := setupCommitmentVerificationService(t, EchoExecutor{})
+	defer svc.Close()
+
+	commitment, _, err := store.CreateCommitmentIdempotent(ctx, CreateCommitmentInput{
+		MessageID: "msg_weather", TenantID: p.TenantID, UserID: p.UserID, BotID: inst.ID, SessionID: sess.ID,
+		Title: "查询成都天气，生成PDF报告并发到聊天里", Request: "查询成都天气，生成PDF报告并发到聊天里",
+		AcceptanceCriteria: `["用户要求：查询成都天气，生成PDF报告并发到聊天里"]`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := Run{
+		ID: NewID("run"), TenantID: p.TenantID, UserID: p.UserID, InstanceID: inst.ID, SessionID: sess.ID,
+		Status: RunStatusInterrupted, Error: runInterruptedError, StartedAt: time.Now().Add(-time.Minute),
+	}
+	if err := store.SaveRun(run); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.BeginExecution(ctx, commitment.ID, run.ID, "maclawsrv", "worker-1", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	// Runtime-module tool results can carry an empty body in the durable
+	// outbox. A successful delivery-capable call is still the host measurement:
+	// bot_generate_pdf returns an error unless the PDF was handed to chat.
+	if _, err := svc.AppendRunEvent(RunEvent{
+		ID: NewID("ev"), TenantID: p.TenantID, UserID: p.UserID, InstanceID: inst.ID, SessionID: sess.ID, RunID: run.ID,
+		Type: agentruntime.EventToolResult, SchemaVersion: RunEventSchemaVersion,
+		Payload: map[string]any{"name": "bot_generate_pdf", "result": ""},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	svc.endInterrupted(p, run, restartNoticeStopped)
+	got, err := store.GetRun(p.TenantID, p.UserID, inst.ID, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Metadata[TaskOutcomeKey] != TaskOutcomeDone {
+		t.Fatalf("delivered run recovered as %#v", got.Metadata)
+	}
+	var facts []VerificationFact
+	if err := json.Unmarshal([]byte(got.Metadata[VerificationFactsKey]), &facts); err != nil || len(facts) == 0 || facts[0].Kind != "message_sent_confirmed" || !strings.Contains(facts[0].Summary, "bot_generate_pdf") {
+		t.Fatalf("recovered verification facts=%q err=%v", got.Metadata[VerificationFactsKey], err)
+	}
+	commitment, err = store.GetCommitment(ctx, commitment.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if commitment.Status != CommitmentStatusCompleted || commitment.WaitReason != CommitmentWaitNone || commitment.UnverifiedReason != "" {
+		t.Fatalf("delivered commitment stayed open: %#v", commitment)
+	}
+	msgs, err := store.ListMessages(sess.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) == 0 || !strings.Contains(msgs[len(msgs)-1].Content, "重启前已经完成") {
+		t.Fatalf("recovery notice does not explain the completed work: %#v", msgs)
+	}
+}
+
+func TestRecoverCommitmentsAtStartupCompletesVerifiedWaitingRuns(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name        string
+		runStatus   RunStatus
+		taskOutcome string
+		runError    string
+		wait        string
+	}{
+		{name: "paused unverified", runStatus: RunStatusPaused, taskOutcome: TaskOutcomeUnverified, wait: CommitmentWaitUserInput},
+		{name: "interrupted then blocked", runStatus: RunStatusFailed, taskOutcome: TaskOutcomeBlocked, runError: "interrupted by restart", wait: CommitmentWaitManualReview},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, store, p, inst, sess := setupCommitmentVerificationService(t, EchoExecutor{})
+			defer svc.Close()
+
+			commitment, _, err := store.CreateCommitmentIdempotent(ctx, CreateCommitmentInput{
+				MessageID: "msg_" + tc.name, TenantID: p.TenantID, UserID: p.UserID, BotID: inst.ID, SessionID: sess.ID,
+				Title: "查询成都天气，生成PDF报告并发到聊天里", Request: "查询成都天气，生成PDF报告并发到聊天里",
+				AcceptanceCriteria: `["用户要求：查询成都天气，生成PDF报告并发到聊天里"]`,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			metadata := map[string]string{TaskOutcomeKey: tc.taskOutcome}
+			if tc.runStatus == RunStatusPaused {
+				metadata[VerificationFactsKey] = MarshalVerificationFacts([]VerificationFact{
+					{Kind: "desktop_steps_succeeded", Source: "desktop_host", Summary: "桌面执行器观察到工具步骤成功结束"},
+					{Kind: "message_sent_failed", Source: "verification_probe", Summary: "probe: [stderr] bash: pdftotext: command not found"},
+				})
+			}
+			run := Run{
+				ID: NewID("run"), TenantID: p.TenantID, UserID: p.UserID, InstanceID: inst.ID, SessionID: sess.ID,
+				Status: tc.runStatus, Error: tc.runError, StartedAt: time.Now().Add(-time.Minute), Metadata: metadata,
+			}
+			if err := store.SaveRun(run); err != nil {
+				t.Fatal(err)
+			}
+			epoch, err := store.BeginExecution(ctx, commitment.ID, run.ID, "maclawsrv", "worker-1", time.Hour)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lease, err := store.ActiveLeaseForRun(ctx, run.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := svc.AppendRunEvent(RunEvent{
+				ID: NewID("ev"), TenantID: p.TenantID, UserID: p.UserID, InstanceID: inst.ID, SessionID: sess.ID, RunID: run.ID,
+				Type: agentruntime.EventToolResult, SchemaVersion: RunEventSchemaVersion,
+				Payload: map[string]any{"name": "bot_generate_pdf", "result": ""},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.FinishExecutionLease(ctx, lease.LeaseID, epoch, string(tc.runStatus), tc.taskOutcome, tc.runError); err != nil {
+				t.Fatal(err)
+			}
+			commitment, err = store.GetCommitment(ctx, commitment.ID)
+			if err != nil || commitment.Status != CommitmentStatusWaiting || commitment.WaitReason != tc.wait {
+				t.Fatalf("pre-recovery commitment=%#v err=%v", commitment, err)
+			}
+
+			if n := svc.RecoverCommitmentsAtStartup(ctx); n != 1 {
+				t.Fatalf("startup recovery actions=%d", n)
+			}
+			commitment, err = store.GetCommitment(ctx, commitment.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if commitment.Status != CommitmentStatusCompleted || commitment.WaitReason != CommitmentWaitNone || !strings.Contains(commitment.Verification, "message_sent_confirmed") {
+				t.Fatalf("verified waiting commitment stayed open: %#v", commitment)
+			}
+		})
+	}
+}
+
 func TestGradeProbeResult(t *testing.T) {
 	pos := GradeProbeResult("install_verified", "command -v nginx: /usr/sbin/nginx", 0, false, false)
 	if pos == nil || pos.Kind != "install_verified" {
@@ -694,6 +833,9 @@ func TestGradeProbeResult(t *testing.T) {
 	}
 	if missing := GradeProbeResult("pdf_sent", "bash: line 1: pdftotext: command not found", 1, false, false); missing != nil {
 		t.Fatalf("missing probe binary became negative evidence: %+v", missing)
+	}
+	if missing := GradeProbeResult("pdf_sent", "[stderr] bash: pdftotext: command not found", 1, false, false); missing != nil {
+		t.Fatalf("stderr-prefixed missing probe binary became negative evidence: %+v", missing)
 	}
 	if targetMissing := GradeProbeResult("install_verified", "command -v nginx: not found", 1, false, false); targetMissing == nil || targetMissing.Kind != "install_failed" {
 		t.Fatalf("real target absence no longer counts negative: %+v", targetMissing)

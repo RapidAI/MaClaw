@@ -15,6 +15,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/agent"
+	"github.com/RapidAI/CodeClaw/corelib/versioncheck"
 	"github.com/RapidAI/CodeClaw/hub/internal/auth"
 	"github.com/RapidAI/CodeClaw/hub/internal/buildinfo"
 	"github.com/RapidAI/CodeClaw/hub/internal/security"
@@ -1164,6 +1165,16 @@ func (g *Gateway) handleMachineHello(ctx *ConnContext, msg Envelope) error {
 		return writeWSError(ctx.Conn, "INVALID_MESSAGE", "Invalid machine.hello payload")
 	}
 	log.Printf("[ws] handleMachineHello: machine_id=%s name=%s platform=%s hostname=%s", ctx.MachineID, payload.Name, payload.Platform, payload.Hostname)
+	// Server-side observability for version skew: the GUI shows the operator a
+	// toast, but hub logs are where an administrator actually looks. This must
+	// tolerate every client version shape — bare build numbers from legacy
+	// builds, four-part releases, dev+vcs stamps — so use the shared numeric
+	// comparison and stay quiet when the strings are not comparable.
+	if hubInfo := buildinfo.Current(); payload.AppVersion != "" {
+		if cmp, ok := versioncheck.CompareVersions(payload.AppVersion, hubInfo.Version); ok && cmp > 0 {
+			log.Printf("[ws] handleMachineHello: machine_id=%s client version %s is NEWER than hub %s; recommend upgrading hub/maclawsrv services", ctx.MachineID, payload.AppVersion, hubInfo.Version)
+		}
+	}
 	if err := g.Devices.MarkOnline(context.Background(), ctx.MachineID, payload); err != nil {
 		log.Printf("[ws] handleMachineHello: MarkOnline FAILED for machine_id=%s: %v", ctx.MachineID, err)
 		return writeWSError(ctx.Conn, "INTERNAL_ERROR", err.Error())

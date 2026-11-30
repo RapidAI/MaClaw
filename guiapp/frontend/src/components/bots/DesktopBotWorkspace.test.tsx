@@ -69,6 +69,7 @@ const listActiveRuns = vi.hoisted(() => vi.fn(async (_botId?: string): Promise<A
 const listTaskRuns = vi.hoisted(() => vi.fn(async (_botId?: string) => [] as Array<Record<string, unknown>>));
 const cancelRun = vi.hoisted(() => vi.fn(async (_botId?: string, _runId?: string) => undefined));
 const cancelCommitment = vi.hoisted(() => vi.fn(async (_botId?: string, _commitmentId?: string) => undefined));
+const cancelQueueItem = vi.hoisted(() => vi.fn(async (_botId?: string, _clientMessageId?: string) => undefined));
 const pauseCommitment = vi.hoisted(() => vi.fn(async (_botId?: string, _commitmentId?: string) => undefined));
 const resumeCommitment = vi.hoisted(() => vi.fn(async (_botId?: string, _commitmentId?: string) => undefined));
 const answerCommitment = vi.hoisted(() => vi.fn(async (_botId?: string, _commitmentId?: string, _answer?: string) => undefined));
@@ -178,6 +179,7 @@ vi.mock('../../../wailsjs/go/main/App', () => ({
     ListDesktopBotTasks: (botId: string) => listBotTasks(botId),
     CancelDesktopBotRun: (botId: string, runId: string) => cancelRun(botId, runId),
     CancelDesktopBotCommitment: (botId: string, commitmentId: string) => cancelCommitment(botId, commitmentId),
+    CancelDesktopBotQueueItem: (botId: string, clientMessageId: string) => cancelQueueItem(botId, clientMessageId),
     PauseDesktopBotCommitment: (botId: string, commitmentId: string) => pauseCommitment(botId, commitmentId),
     ResumeDesktopBotCommitment: (botId: string, commitmentId: string) => resumeCommitment(botId, commitmentId),
     AnswerDesktopBotCommitment: (botId: string, commitmentId: string, answer: string) => answerCommitment(botId, commitmentId, answer),
@@ -455,6 +457,8 @@ beforeEach(() => {
     cancelRun.mockResolvedValue(undefined);
     cancelCommitment.mockReset();
     cancelCommitment.mockResolvedValue(undefined);
+    cancelQueueItem.mockReset();
+    cancelQueueItem.mockResolvedValue(undefined);
     pauseCommitment.mockReset();
     pauseCommitment.mockResolvedValue(undefined);
     resumeCommitment.mockReset();
@@ -2419,9 +2423,12 @@ describe('DesktopBotWorkspace', () => {
         fireEvent.change(screen.getByTestId('desktop-bot-command'), { target: { value: '顺便截一张桌面' } });
         fireEvent.click(screen.getByTestId('desktop-bot-send'));
         await waitFor(() => expect(messagesForBot('alice', 'bot_1').some(item => item.requestId === 'desktop-bot-poll2')).toBe(true));
-        if (!releaseWatch) throw new Error('desktop watch did not start');
-        releaseWatch({ novnc_url: liveDesktop, user_control: true });
-        await takeOverComputerForHandoff();
+        const release = releaseWatch;
+        if (!release) throw new Error('desktop watch did not start');
+        await act(async () => {
+            release({ novnc_url: liveDesktop, user_control: true });
+        });
+        takeOverComputerForHandoff();
         expect(await screen.findByTestId('desktop-bot-return-control')).toBeTruthy();
         expect(screen.getByTestId('desktop-bot-handoff').getAttribute('data-input')).toBe('live');
         const login = messagesForBot('alice', 'bot_1').find(item => item.requestId === 'desktop-bot-poll1');
@@ -3473,7 +3480,8 @@ describe('DesktopBotWorkspace', () => {
         listTaskRuns.mockResolvedValue([
             { run_id: 'run_a', bot_id: 'bot_1', source: 'desktop', status: 'running', task: '打开知乎发文章', step: '正在打开网页', started_at: '2026-10-22T07:05:00Z' },
             { run_id: 'run_old', bot_id: 'bot_1', source: 'server', status: 'running', task: '', stale: true, started_at: '2026-10-22T01:00:00Z' },
-            { run_id: '', bot_id: 'bot_1', source: 'desktop', status: 'queued', task: '下一件事' },
+            { run_id: '', bot_id: 'bot_1', source: 'queue', status: 'queued', task: '下一件事', client_message_id: 'msg_wait' },
+            { run_id: '', bot_id: 'bot_1', source: 'desktop', status: 'queued', task: '正在接单的事' },
         ]);
         renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
         fireEvent.click(await screen.findByText('Bot 2'));
@@ -3484,15 +3492,18 @@ describe('DesktopBotWorkspace', () => {
         expect(screen.getByText(/进行中 · 开始 10-22 15:05/)).toBeTruthy();
         expect(screen.getByTitle('run_a').textContent).toBe('a');
         expect(screen.getByText(/可能已中断 · 开始 10-22 09:00/)).toBeTruthy();
-        expect(screen.getByText(/排队中/)).toBeTruthy();
+        expect(screen.getAllByText(/排队中/)).toHaveLength(2);
         expect(screen.getByTestId('desktop-bot-task-stop-run_a').textContent).toBe('停止');
         expect(screen.getByTestId('desktop-bot-task-stop-run_old').textContent).toBe('取消');
+        expect(screen.getByTestId('desktop-bot-task-stop-queue:msg_wait').textContent).toBe('取消');
         expect(screen.getByTestId('desktop-bot-task-stop-queued').textContent).toBe('取消');
 
         fireEvent.click(screen.getByTestId('desktop-bot-task-stop-run_a'));
         await waitFor(() => expect(cancelRun).toHaveBeenCalledWith('bot_1', 'run_a'));
         fireEvent.click(screen.getByTestId('desktop-bot-task-stop-run_old'));
         await waitFor(() => expect(cancelRun).toHaveBeenCalledWith('bot_1', 'run_old'));
+        fireEvent.click(screen.getByTestId('desktop-bot-task-stop-queue:msg_wait'));
+        await waitFor(() => expect(cancelQueueItem).toHaveBeenCalledWith('bot_1', 'msg_wait'));
         fireEvent.click(screen.getByTestId('desktop-bot-task-stop-queued'));
         await waitFor(() => expect(armAdmitCancel).toHaveBeenCalledWith('bot_1'));
         expect(listTaskRuns).toHaveBeenCalledWith('bot_1');

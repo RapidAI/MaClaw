@@ -1460,7 +1460,12 @@
 .sidebar-task-row {
     position: relative;
     background: transparent;
-    transition: background 0.15s ease, box-shadow 0.15s ease;
+    /* box-shadow is deliberately not transitioned: the selected row's frame
+       and left bar are inset box shadows (110-mc-app-shell.css), and macOS
+       WebKit can park a transitioned value at its start state when the fixed
+       context-menu scrim forces a layer rebuild — the frame would vanish
+       while .is-active is still set. */
+    transition: background 0.15s ease;
 }
 
 .sidebar-task-row:hover:not(.is-busy):not(.is-active) {
@@ -3334,71 +3339,6 @@ details[open] > .assistant-reasoning-summary::before { transform: rotate(90deg);
     font-size: 0.72rem;
     line-height: 1;
     font-weight: 700;
-}
-
-/* Migrated from inline styles in SidebarTaskEvidencePanel. */
-.step-root {
-    margin: 3px 0 5px 22px;
-    padding: 6px 7px;
-    border: 1px solid var(--theme-border);
-    border-radius: var(--radius-sm);
-    background: color-mix(in srgb, var(--theme-surface) 88%, var(--theme-text-primary) 4%);
-    min-width: 0;
-}
-
-.step-title {
-    font-size: 0.64rem;
-    font-weight: 700;
-    color: var(--theme-text-secondary);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-.step-count {
-    font-size: 0.6rem;
-    color: var(--theme-text-muted);
-    opacity: 0.75;
-    flex-shrink: 0;
-}
-
-.step-workflow-row {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    margin-bottom: 5px;
-    min-width: 0;
-}
-
-.step-empty {
-    font-size: 0.64rem;
-    color: var(--theme-text-muted);
-    opacity: 0.75;
-}
-
-.step-error-row {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 0.64rem;
-    color: var(--theme-text-secondary);
-    line-height: 1.35;
-}
-
-.step-error-text {
-    min-width: 0;
-    flex: 1;
-}
-
-.step-artifact-label {
-    flex: 1;
-    min-width: 0;
-    font-size: 0.64rem;
-    color: var(--theme-text-primary);
-    opacity: 0.82;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
 }
 
 /* Migrated from inline styles in FavoriteEmployeeReplacePicker. */

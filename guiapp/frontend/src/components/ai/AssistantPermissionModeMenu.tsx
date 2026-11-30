@@ -281,6 +281,8 @@ export function AssistantPermissionModeMenu({ active: panelActive = true, lang, 
                 {options.map((option) => {
                     const dangerous = option.value === "full";
                     const workspace = option.value === "workspace";
+                    // This menu portals to document.body, so #App's theme CSS
+                    // vars do NOT cascade here — use mode-conditional values.
                     const selectedBg = mode === option.value
                         ? (dangerous
                             ? (theme.errorBg || "#fbf1f0")

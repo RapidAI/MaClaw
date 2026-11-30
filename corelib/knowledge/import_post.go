@@ -81,6 +81,10 @@ func (s *SQLiteStore) scheduleImportPostWork(sourceIDs []string, onPhase importP
 		if ctx.Err() != nil {
 			return
 		}
+		// Ontology drafts run only after the import transaction has committed.
+		// The model call is inside compileImportedSpreadsheets and does not
+		// hold that transaction.
+		store.compileImportedSpreadsheets(ctx, ids)
 		store.linkImportedSources(ctx, ids, exclude, func(done, total int) {
 			if total <= 0 {
 				return
@@ -125,6 +129,7 @@ func (s *SQLiteStore) scheduleImportPostWork(sourceIDs []string, onPhase importP
 				finish()
 				return
 			}
+			bg.dataOntologyEnabled.Store(s.DataOntologyEnabled())
 			if emb != nil && !embedding.IsNoop(emb) {
 				// Do not call SetEmbedder on this short-lived store: that starts a
 				// full-database asynchronous refresh which can race its connection
