@@ -1451,7 +1451,11 @@ func operateDesktopBody(ctx context.Context, scope agentruntime.Scope, args map[
 	case "shop_buy":
 		defer beginDesktopActivity(scope.RunID, "正在下单购买")()
 		result, buy, callErr := session.ShopBuy(desktopArg(args, "mode"))
-		text, err = desktopActionText(scope, result, callErr)
+		if callErr != nil || result != nil {
+			// ShopBuy reports through ShopBuyResult and returns a nil action
+			// result on success — the empty-result guard does not apply.
+			text, err = desktopActionText(scope, result, callErr)
+		}
 		if buy.Clicked != "" || buy.NeedSpec || len(buy.Found) > 0 {
 			text = strings.TrimSpace(desktopShopBuyText(buy) + "\n" + text)
 		}
