@@ -2413,6 +2413,24 @@ func (c *coreAgentCallbacks) DesktopNeedsFinish() bool {
 	return DesktopTurnNeedsFinish(c.runID)
 }
 
+func (c *coreAgentCallbacks) DesktopFinishDeclared() (string, bool) {
+	if c == nil || strings.TrimSpace(c.runID) == "" || DesktopFinishSentence == nil {
+		return "", false
+	}
+	phase := ""
+	if c.messageMetadata != nil {
+		phase = strings.TrimSpace(c.messageMetadata["bot_phase"])
+	}
+	hub := false
+	if c.instance.Metadata != nil {
+		hub = strings.TrimSpace(c.instance.Metadata["hub_bot"]) == "1"
+	}
+	if phase == "" && !hub {
+		return "", false
+	}
+	return DesktopFinishSentence(c.runID)
+}
+
 func (c *coreAgentCallbacks) ArmDesktopFinishStep() {
 	if c != nil {
 		c.finishOnly = true

@@ -29,6 +29,11 @@ var FinishDesktopRound func(tenantID, userID, runID string)
 // action=finish. The loop then takes one step that can call only that tool.
 var DesktopTurnNeedsFinish func(runID string) bool
 
+// DesktopFinishSentence is the user-facing sentence of a desktop turn's
+// declared finish. ok is false when this run declared none. The loop ends
+// the turn on it once the declaring batch is committed.
+var DesktopFinishSentence func(runID string) (string, bool)
+
 func (s *Service) SendMessage(ctx context.Context, p Principal, instanceID string, in SendMessageInput) (*Session, *Run, *Message, error) {
 	if err := s.beginRequest(); err != nil {
 		return nil, nil, nil, err

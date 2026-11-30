@@ -28,7 +28,23 @@ func desktopShopReadback(scope agentruntime.Scope, session *browser.BrowserAgent
 	desktopObservePaymentReadback(scope, rb)
 	desktopNoteOrderReadback(scope, rb)
 	body, _ := json.Marshal(rb)
-	return string(body), nil
+	text := string(body)
+	// The run learns only from this text, and the ledger prompt was fixed at
+	// turn start: it never hears that its own readback just closed the
+	// episode. A verification run that cannot see that keeps hunting for
+	// proof — in run_f5062af3 it wandered 60+ rounds and re-bought. Say the
+	// verdict in the result itself.
+	if episode, ok := desktopPaymentEpisodeFor(scope); ok && episode.ContinuationRun != "" && episode.ContinuationRun == strings.TrimSpace(scope.RunID) {
+		switch episode.State {
+		case desktopPaymentSucceeded:
+			text += "\nPAYMENT_VERIFIED: this desktop's payment episode is mechanically closed as succeeded. Verification is done — report the order details you have and finish. Do not search or buy again."
+		case desktopPaymentFailed:
+			text += "\nPAYMENT_VERIFIED: this desktop's payment episode is mechanically closed as failed. Report 购物失败 and finish; a retry belongs to a new turn."
+		case desktopPaymentUnverified:
+			text += "\nPAYMENT_VERIFIED: this desktop's payment episode is closed as unverified. Report 支付结果未能核验 and finish."
+		}
+	}
+	return text, nil
 }
 
 func desktopShopCompareOffers(args map[string]any) (string, error) {

@@ -1443,6 +1443,9 @@ func operateDesktopBody(ctx context.Context, scope agentruntime.Scope, args map[
 		}
 	case "shop_pick":
 		defer beginDesktopActivity(scope.RunID, "正在选择商品")()
+		if text = desktopPaymentBuyRefusal(scope); text != "" {
+			break
+		}
 		result, pick, callErr := session.ShopPick(desktopArg(args, "query"), desktopArg(args, "prefer"), desktopIntArg(args, "index"))
 		text, err = desktopActionText(scope, result, callErr)
 		if pick.Picked.URL != "" {
@@ -1450,6 +1453,9 @@ func operateDesktopBody(ctx context.Context, scope agentruntime.Scope, args map[
 		}
 	case "shop_buy":
 		defer beginDesktopActivity(scope.RunID, "正在下单购买")()
+		if text = desktopPaymentBuyRefusal(scope); text != "" {
+			break
+		}
 		result, buy, callErr := session.ShopBuy(desktopArg(args, "mode"))
 		if callErr != nil || result != nil {
 			// ShopBuy reports through ShopBuyResult and returns a nil action

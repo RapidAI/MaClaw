@@ -354,6 +354,31 @@ func desktopPaymentEpisodeSettleRun(runID string) (desktopPaymentEpisode, bool) 
 	return episode, true
 }
 
+// desktopPaymentBuyRefusal mechanically refuses a fresh purchase inside a
+// payment episode that already reached the person or verification. The
+// episode owns the whole business transaction: an awaiting_user origin run
+// must not commit a second order while the first is unanswered, and a
+// verification continuation's only shopping job is reading the result back —
+// re-buying to "see" a success page creates a second paid order (bot
+// bot_ceb139c0 run_f5062af3 2026-12-01: verification closed succeeded, then
+// the model called shop_buy again to re-purchase). A genuinely new purchase
+// comes from a new turn with no continuation ownership, which this check
+// leaves alone.
+func desktopPaymentBuyRefusal(scope agentruntime.Scope) string {
+	episode, ok := desktopPaymentEpisodeFor(scope)
+	if !ok {
+		return ""
+	}
+	runID := strings.TrimSpace(scope.RunID)
+	switch {
+	case episode.ContinuationRun != "" && episode.ContinuationRun == runID:
+		return "This run is the verification phase of a payment the person already confirmed. Do not buy again and do not pick another product: read the order page or call action=shop_readback, then finish with the explicit 购物成功/购物失败/支付结果未能核验 report. A second order is not a substitute for verification."
+	case episode.State == desktopPaymentAwaitingUser && episode.OriginRunID == runID:
+		return "The order commit is already awaiting the person's payment confirmation. Do not click the buy bar again: that would start a second order. End this turn waiting for their hand-back."
+	}
+	return ""
+}
+
 // desktopPaymentEpisodePrompt is the lifecycle fact a continuation needs
 // before its first action. Without it the model only discovered verification
 // after accidentally touching the stale payment page again.

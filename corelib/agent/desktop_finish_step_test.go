@@ -102,6 +102,63 @@ func TestForcedFinishStepUsesOnlyThatTool(t *testing.T) {
 	}
 }
 
+type finishDeclarerCallbacks struct {
+	mockCallbacks
+	declared bool
+	sentence string
+	calls    []string
+}
+
+func (g *finishDeclarerCallbacks) DesktopFinishDeclared() (string, bool) {
+	return g.sentence, g.declared
+}
+func (g *finishDeclarerCallbacks) ExecuteToolStructured(name, args string) ToolExecutionResult {
+	g.calls = append(g.calls, name+" "+args)
+	if strings.Contains(args, `"finish"`) {
+		g.declared = true
+	}
+	return ToolExecutionResult{Result: "recorded", Outcome: ToolExecutionOutcomeOK}
+}
+
+func TestDeclaredFinishEndsTurnAfterBatch(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		// The model declares finish mid-batch and keeps asking for more
+		// calls. The turn must end after the declaring batch, so only one
+		// request may ever arrive.
+		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"","tool_calls":[{"id":"call-finish","type":"function","function":{"name":"desktop","arguments":"{\"action\":\"finish\",\"outcome\":\"done\",\"text\":\"购物成功，订单完成\"}"}},{"id":"call-bash","type":"function","function":{"name":"bash","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`)
+	}))
+	defer server.Close()
+	desktop := tooldef.BuildToolDef("desktop", "desktop", map[string]interface{}{
+		"type": "object",
+		"properties": map[string]interface{}{
+			"action": map[string]interface{}{"type": "string", "enum": []interface{}{"bash", "finish"}},
+		},
+	})
+	cb := &finishDeclarerCallbacks{
+		mockCallbacks: mockCallbacks{
+			config:    corelib.MaclawLLMConfig{URL: server.URL, Model: "test"},
+			maxIter:   8,
+			sysPrompt: "sys",
+			tools:     []map[string]interface{}{desktop, tooldef.BuildToolDef("bash", "bash", map[string]interface{}{"type": "object"})},
+		},
+		sentence: "购物成功，订单完成",
+	}
+	result := RunLoop(cb, "买瓶饮料", nil, server.Client())
+	if result.Error != "" || result.Text != "购物成功，订单完成" {
+		t.Fatalf("result=%+v", result)
+	}
+	if requests != 1 {
+		t.Fatalf("declared finish did not end the turn: requests=%d calls=%#v", requests, cb.calls)
+	}
+	// The batch is atomic: every call in the declaring response ran before
+	// the turn ended.
+	if len(cb.calls) != 2 {
+		t.Fatalf("declaring batch did not complete: %#v", cb.calls)
+	}
+}
+
 func TestDeepSeekFlashFinishStepUsesExpressibleToolChoice(t *testing.T) {
 	var choices []string
 	var parallels []interface{}

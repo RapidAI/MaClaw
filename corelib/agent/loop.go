@@ -485,6 +485,17 @@ type DesktopFinishGate interface {
 	ClearDesktopFinishStep()
 }
 
+// DesktopFinishDeclarer reports that a desktop turn declared action=finish
+// inside a tool call. finish is a declaration, not a mid-run note: the
+// declaring batch still completes, then the turn ends on the declared
+// sentence. Without this a model that keeps emitting tool calls after
+// declaring done wanders on — in one verification run it wandered 60+
+// rounds and re-bought the product it had just verified.
+type DesktopFinishDeclarer interface {
+	// DesktopFinishDeclared returns the declared finish sentence.
+	DesktopFinishDeclared() (string, bool)
+}
+
 func toolSurfaceInvocationPolicyForRequest(cb LoopCallbacks, cfg corelib.MaclawLLMConfig, iteration int) (ToolSurfaceInvocationPolicy, error) {
 	expected := toolSurfaceInvocationPolicyForConfig(cfg)
 	policy := expected
@@ -4857,6 +4868,19 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 				Iterations: iteration + 1,
 				ToolCalls:  totalToolCalls,
 			})
+		}
+		// A desktop turn that declared action=finish inside this batch is
+		// done: finish is the turn's terminal declaration, not a mid-run
+		// note. The batch is committed, so end the turn on the declared
+		// sentence instead of letting the model keep calling tools.
+		if declarer, ok := cb.(DesktopFinishDeclarer); ok {
+			if text, declared := declarer.DesktopFinishDeclared(); declared {
+				if strings.TrimSpace(text) == "" {
+					text = strings.TrimSpace(StripThinkingTags(content))
+				}
+				disposeSurface(ToolSurfaceToolBatchSettled)
+				return finish(LoopResult{Text: text, Iterations: iteration + 1, ToolCalls: totalToolCalls})
+			}
 		}
 		if noProgressHardStop {
 			// The paired batch is already committed. Abandoned is the

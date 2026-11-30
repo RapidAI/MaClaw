@@ -291,6 +291,44 @@ func TestPaymentEpisodeMovesFromUserConfirmationToVerification(t *testing.T) {
 	}
 }
 
+func TestPaymentBuyRefusalCoversEpisodeOwners(t *testing.T) {
+	oldLedger := desktopLedgerDir
+	dir := t.TempDir()
+	desktopLedgerDir = func() string { return dir }
+	base := agentruntime.Scope{TenantID: "tenant-pay-guard", UserID: "alice", InstanceID: "pay-guard-bot"}
+	origin := base
+	origin.RunID = "run-pay-guard-origin"
+	continuation := base
+	continuation.RunID = "run-pay-guard-continuation"
+	fresh := base
+	fresh.RunID = "run-pay-guard-fresh"
+	t.Cleanup(func() {
+		desktopLedgerDir = oldLedger
+		for _, run := range []string{origin.RunID, continuation.RunID, fresh.RunID} {
+			desktopLedgerRunKeys.Delete(run)
+			browser.ClearRunCheckoutCommit(run)
+		}
+	})
+	if refusal := desktopPaymentBuyRefusal(origin); refusal != "" {
+		t.Fatalf("no-episode run refused to buy: %q", refusal)
+	}
+	desktopBeginPaymentEpisode(origin)
+	if refusal := desktopPaymentBuyRefusal(origin); refusal == "" {
+		t.Fatal("origin run bought again while its commit awaited the person")
+	}
+	if refusal := desktopPaymentBuyRefusal(fresh); refusal != "" {
+		t.Fatalf("unrelated run refused during awaiting_user: %q", refusal)
+	}
+	desktopMarkPaymentHandBack(continuation)
+	if refusal := desktopPaymentBuyRefusal(continuation); refusal == "" {
+		t.Fatal("verification continuation was allowed to buy")
+	}
+	desktopClosePaymentEpisode(continuation, desktopPaymentSucceeded, "test evidence")
+	if refusal := desktopPaymentBuyRefusal(continuation); refusal == "" {
+		t.Fatal("continuation bought after verification closed")
+	}
+}
+
 func TestPaymentVerificationOwnerFollowsTheAnsweringRun(t *testing.T) {
 	oldLedger := desktopLedgerDir
 	dir := t.TempDir()
