@@ -98,6 +98,72 @@ func TestPaymentConfirmationEndsTakeoverWithoutOpeningVerification(t *testing.T)
 	}
 }
 
+func TestStaleAwaitingPaymentEpisodeMarksHandBackWithoutLabel(t *testing.T) {
+	prev := desktopRemoteCtl
+	oldLedger := desktopLedgerDir
+	ledgerDir := t.TempDir()
+	desktopLedgerDir = func() string { return ledgerDir }
+	defer func() { desktopRemoteCtl, desktopLedgerDir = prev, oldLedger }()
+	desktopRemoteCtl = func(_ context.Context, _, _, _ string, req map[string]any) (map[string]any, error) {
+		// bot_state reports no yield and no human lease: the person already
+		// handed the display back through a path that carries no protocol
+		// label (auto hand-back, a typed note, a queued replay).
+		return map[string]any{"ok": true}, nil
+	}
+	user := desktop.BotDesktopUser("u_pay", "bot_pay")
+	origin := agentruntime.Scope{TenantID: "t", UserID: user, InstanceID: "bot_pay", RunID: "run_hb_stale_origin"}
+	continuation := origin
+	continuation.RunID = "run_hb_stale_cont"
+	t.Cleanup(func() {
+		desktopLedgerRunKeys.Delete(origin.RunID)
+		desktopLedgerRunKeys.Delete(continuation.RunID)
+		browser.ClearRunCheckoutCommit(continuation.RunID)
+	})
+	desktopBeginPaymentEpisode(origin)
+	turn := agentruntime.TurnRequest{Input: agentservice.ExecuteRequest{Message: agentservice.Message{Content: "桌面已自动交还给你，继续刚才的任务。"}}}
+	if desktopHandBackOnDoneTurn(context.Background(), turn, continuation) {
+		t.Fatal("a non-protocol message is not a takeover-end event")
+	}
+	episode, ok := desktopPaymentEpisodeFor(continuation)
+	if !ok || episode.State != desktopPaymentVerifying || episode.ContinuationRun != continuation.RunID {
+		t.Fatalf("stale awaiting episode was not moved to verification: %#v", episode)
+	}
+	if !browser.RunHasCheckoutCommit(continuation.RunID) {
+		t.Fatal("verification run did not inherit the checkout commitment")
+	}
+}
+
+func TestStaleAwaitingPaymentEpisodeStaysWhilePersonHoldsDesktop(t *testing.T) {
+	prev := desktopRemoteCtl
+	oldLedger := desktopLedgerDir
+	ledgerDir := t.TempDir()
+	desktopLedgerDir = func() string { return ledgerDir }
+	defer func() { desktopRemoteCtl, desktopLedgerDir = prev, oldLedger }()
+	desktopRemoteCtl = func(_ context.Context, _, _, _ string, req map[string]any) (map[string]any, error) {
+		// The person still holds the display: a non-protocol message must
+		// not consume the awaited confirmation.
+		return map[string]any{"ok": true, "yield": true, "takeover": true}, nil
+	}
+	user := desktop.BotDesktopUser("u_pay", "bot_pay")
+	origin := agentruntime.Scope{TenantID: "t", UserID: user, InstanceID: "bot_pay", RunID: "run_hb_held_origin"}
+	continuation := origin
+	continuation.RunID = "run_hb_held_cont"
+	t.Cleanup(func() {
+		desktopLedgerRunKeys.Delete(origin.RunID)
+		desktopLedgerRunKeys.Delete(continuation.RunID)
+		browser.ClearRunCheckoutCommit(continuation.RunID)
+	})
+	desktopBeginPaymentEpisode(origin)
+	turn := agentruntime.TurnRequest{Input: agentservice.ExecuteRequest{Message: agentservice.Message{Content: "随便看看"}}}
+	if desktopHandBackOnDoneTurn(context.Background(), turn, continuation) {
+		t.Fatal("a non-protocol message is not a takeover-end event")
+	}
+	episode, ok := desktopPaymentEpisodeFor(continuation)
+	if !ok || episode.State != desktopPaymentAwaitingUser {
+		t.Fatalf("episode moved off awaiting_user while the person still holds the display: %#v", episode)
+	}
+}
+
 func TestDoneMessageMovesPaymentEpisodeToVerification(t *testing.T) {
 	prev := desktopRemoteCtl
 	oldLedger := desktopLedgerDir

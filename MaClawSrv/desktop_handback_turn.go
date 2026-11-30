@@ -33,10 +33,20 @@ func desktopHandBackOnDoneTurn(ctx context.Context, request agentruntime.TurnReq
 	}
 	content, _ := desktopTurnMessage(request)
 	returnControl := desktop.IsReturnControlMessage(content)
+	needsUser := desktopPaymentNeedsUser(scope)
 	// A typed amount confirmation is also the person's hand-back for a
 	// payment episode: they may have opened the interactive desktop to check
 	// the cashier, then answered the chat instead of pressing 完成，继续.
-	if !returnControl && !(desktopPaymentNeedsUser(scope) && browser.CheckoutConfirmationMessage(content)) {
+	if !returnControl && !(needsUser && browser.CheckoutConfirmationMessage(content)) {
+		// A turn that reaches the desktop while the episode still awaits
+		// the person — and the person is no longer holding the display —
+		// is the hand-back even without the protocol label: an auto
+		// hand-back resume, a typed note, or a queued replay all land
+		// here. Marking it keeps the same payment step from being handed
+		// over again on every continuation.
+		if needsUser && desktopBotYield(ctx, scope) == nil {
+			desktopMarkPaymentHandBack(scope)
+		}
 		return false
 	}
 	key := scope.TenantID + "\x00" + scope.UserID + "\x00" + strings.TrimSpace(scope.RunID)
@@ -60,6 +70,13 @@ func desktopHandBackOnDoneTurn(ctx context.Context, request agentruntime.TurnReq
 		desktopHandBackTurnMu.Lock()
 		delete(desktopHandBackTurns, key) // try again on the next action
 		desktopHandBackTurnMu.Unlock()
+		if returnControl && needsUser && desktopBotYield(ctx, scope) == nil {
+			// takeover_end could not reach the display, but the person is
+			// not holding it either: the hand-back still happened, and
+			// skipping the episode transition here hands the same payment
+			// step back on every continuation.
+			desktopMarkPaymentHandBack(scope)
+		}
 		return false
 	}
 	if returnControl {

@@ -96,6 +96,33 @@ const shopProductCandidatesJS = `(() => {
     out.push(item);
     if (out.length >= 100) break;
   }
+  // The new JD search cards carry the sku on a wrapper attribute instead of
+  // an item.jd.com anchor; the product URL is derived from data-sku.
+  if (out.length === 0) {
+    const seenSku = new Set();
+    const cards = Array.from(document.querySelectorAll('[data-sku]'));
+    for (let i = 0; i < cards.length; i++) {
+      const card = cards[i];
+      if (!visible(card)) continue;
+      const sku = norm(card.getAttribute('data-sku') || '');
+      if (!/^\d{5,}$/.test(sku) || seenSku.has(sku)) continue;
+      seenSku.add(sku);
+      const rawText = String(card.innerText || card.textContent || '');
+      const text = norm(rawText).slice(0, 1000);
+      if (!text) continue;
+      let title = '';
+      for (const line of String(rawText).split(/\n+/)) {
+        const t = norm(line);
+        if (t.length >= 8 && !/[¥￥$]\s*\d/.test(t) && !/^(广告|自营|新品|京东物流|旗舰店|北京预定)/.test(t)) { title = t.slice(0, 240); break; }
+      }
+      if (!title) title = norm(firstLine(rawText)).slice(0, 240);
+      const price = ((text.match(/[¥￥$]\s*\d[\d,]*(?:\.\d{1,2})?/) || [])[0] || '').replace(/\s+/g, '');
+      const sales = ((text.match(/(?:已售|已卖|sold)\s*[^\s¥￥$]{0,24}|\d[\d.,]*\s*[万亿wWkK]?\+?\s*(?:条评价|人买过|人付款|reviews?|ratings?)/i) || [])[0] || '');
+      const key = 'https://item.jd.com/' + sku + '.html';
+      out.push({title, url: key, price, sales, text, index: out.length});
+      if (out.length >= 100) break;
+    }
+  }
   return JSON.stringify({url: location.href, title: document.title || '', candidates: out});
 })()`
 
