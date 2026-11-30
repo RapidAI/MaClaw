@@ -741,7 +741,25 @@ def valid_key(key):
     return bool(key) and len(key) <= 64 and all(ch in "0123456789abcdef" for ch in key)
 
 
+def in_tool_workspace():
+    """True inside a maclaw-work-* tool workspace: the desktop's headless
+    sibling, detected by its hold-the-container entrypoint.
+
+    The workspace shares the desktop's volumes, so a desktop booted here
+    fights the real one's pids.json from a different pid namespace: each
+    side's ensure_gates saw the other's recorded pid as dead and restarted
+    its gate every tick, resetting every viewer stream (the af24af gate-kill
+    loop of 12-01). Desktop lifecycle calls made here are skipped instead.
+    """
+    try:
+        return b"sleep infinity" in (PROC / "1" / "cmdline").read_bytes()
+    except OSError:
+        return False
+
+
 def ensure(key):
+    if in_tool_workspace():
+        return {"display": "", "cdp_port": 0, "token": "", "skipped": "workspace"}
     if is_bot_key(key):
         return ensure_bot(key)
     ensure_apt_config()
@@ -6343,6 +6361,8 @@ def prune_bots(keep):
 
 
 def ensure_bot(key):
+    if in_tool_workspace():
+        return {"display": "", "cdp_port": 0, "token": "", "skipped": "workspace"}
     registry = load_registry()
     users = registry.setdefault("users", {})
     entry = users.get(key)
@@ -6833,7 +6853,7 @@ def ensure_gates():
     do not know bot tokens, so they are replaced once.
     """
     owner = owner_key()
-    if not owner:
+    if not owner or in_tool_workspace():
         return
     registry = load_registry()
     users = registry.setdefault("users", {})
