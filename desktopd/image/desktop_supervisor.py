@@ -752,9 +752,12 @@ def in_tool_workspace():
     loop of 12-01). Desktop lifecycle calls made here are skipped instead.
     """
     try:
-        return b"sleep infinity" in (PROC / "1" / "cmdline").read_bytes()
+        entry = (PROC / "1" / "cmdline").read_bytes()
     except OSError:
         return False
+    # Both containers end pid 1 with `sleep infinity & wait`; only the real
+    # desktop's entrypoint also runs `desktop_supervisor.py boot` first.
+    return b"sleep infinity" in entry and b"desktop_supervisor" not in entry
 
 
 def ensure(key):
