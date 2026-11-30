@@ -6007,14 +6007,38 @@ class H264Viewer:
         except OSError:
             pass
 
+    def _log_close(self, started, reason):
+        if getattr(self, "close_logged", False):
+            return
+        self.close_logged = True
+        log_event("h264_close", key=self.key, display=self.display, interactive=self.want_input,
+                  frames=getattr(self, "frames_sent", 0), seconds=round(time.monotonic() - started, 1),
+                  reason=reason)
+
     def run(self):
         register_h264_viewer(self)
         allowed = self.input_allowed()
         started = time.monotonic()
         self.close_reason = ""
+        self.close_logged = False
         log_event("h264_open", key=self.key, display=self.display, interactive=self.want_input,
                   takeover=self.takes_over, input=allowed, mse=self.mse,
                   fps=max(self.fps, H264_INTERACTIVE_FPS) if (self.want_input and allowed) else self.fps)
+        try:
+            self._run_opened(allowed, started)
+        except OSError as exc:
+            self.close_reason = self.close_reason or "open_error:%s" % exc.__class__.__name__
+        except Exception as exc:
+            # A non-socket failure used to kill the socket silently: the
+            # client saw 101 then 1006 with nothing logged (the takeover
+            # stream on af24af, 12-01). Name the fault in events.jsonl.
+            self.close_reason = self.close_reason or "crash:%s:%s" % (exc.__class__.__name__, str(exc)[:120])
+        finally:
+            if self.close_reason:
+                self.close()
+                self._log_close(started, self.close_reason)
+
+    def _run_opened(self, allowed, started):
         try:
             heal_browser_window(self.key, self.display, "viewer_open")
         except Exception:
@@ -6027,8 +6051,7 @@ class H264Viewer:
         if not screen_up:
             log_event("h264_display_stopped", key=self.key, display=self.display)
             self.close()
-            log_event("h264_close", key=self.key, display=self.display, interactive=self.want_input,
-                      frames=0, seconds=round(time.monotonic() - started, 1), reason="display_stopped")
+            self._log_close(started, "display_stopped")
             return
         targets = [self.reader_loop, self.lease_loop, self.display_watch_loop]
         if self.mse:
@@ -6044,9 +6067,10 @@ class H264Viewer:
             self.close_reason = self.close_reason or "send_error:%s" % exc.__class__.__name__
         finally:
             self.close()
-            log_event("h264_close", key=self.key, display=self.display, interactive=self.want_input,
-                      frames=getattr(self, "frames_sent", 0), seconds=round(time.monotonic() - started, 1),
-                      reason=self.close_reason or "closed")
+            # An exception still unwinding lands in run()'s crash branch —
+            # logging "closed" here would hide the real fault.
+            if sys.exc_info()[0] is None:
+                self._log_close(started, self.close_reason or "closed")
 
 
 def serve_h264(client, head, owner_token):
@@ -6121,8 +6145,16 @@ def stream_h264(client, key, screen, mse=False, want_input=False, fps=0, view_wi
     client.sendall(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                     "Sec-WebSocket-Accept: %s\r\n\r\n" % ws_accept_key(key)).encode("latin-1"))
     # Watching must not refresh idle. Only bot steps / human_input do.
-    H264Viewer(client, display, screen_key, owner, mse=mse, fps=fps or h264_fps(),
-               want_input=want_input, view_width=view_width).run()
+    try:
+        H264Viewer(client, display, screen_key, owner, mse=mse, fps=fps or h264_fps(),
+                   want_input=want_input, view_width=view_width).run()
+    except Exception as exc:
+        # The 101 already went out: a non-socket fault here used to drop the
+        # socket with no trace (1006 client-side). Log what killed it.
+        if not isinstance(exc, OSError):
+            log_event("h264_drop", key=screen_key, display=display, interactive=want_input,
+                      error="%s:%s" % (exc.__class__.__name__, str(exc)[:200]))
+        raise
 
 
 # ---------------------------------------------------------------------------
