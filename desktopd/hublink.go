@@ -715,7 +715,7 @@ func (h *HubLink) runLocked() {
 	creds := h.creds
 	routes := hubLinkRoutes(h.Self, creds.SrvAddr)
 	go func() {
-		_ = edgelink.RunLink(ctx, creds, routes, func(up bool, err error) {
+		_ = edgelink.RunLink(ctx, creds, h.signingKey, routes, func(up bool, err error) {
 			h.mu.Lock()
 			defer h.mu.Unlock()
 			if ctx.Err() != nil {

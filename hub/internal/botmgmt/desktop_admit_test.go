@@ -320,6 +320,7 @@ func TestAdmittedFailedRunKeepsSendToUser(t *testing.T) {
 }
 
 func TestAdmittedFailedRunKeepsHandoff(t *testing.T) {
+	allowAllHandoffOrigins(t)
 	var gate sync.Mutex
 	ready := false
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

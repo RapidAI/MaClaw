@@ -200,6 +200,7 @@ import { BotDesktopNodesDialog } from './BotDesktopNodesDialog';
 import { BotStyleDialog } from './BotStyleDialog';
 import { BotLocalAccessSettingsDialog } from './BotLocalAccessSettingsDialog';
 import { BotCapabilitySettingsDialog } from './BotCapabilitySettingsDialog';
+import { consumeBotCapabilityReturn } from '../../utils/botCapabilityNavigation';
 import { DesktopBotLocalTransfers } from './DesktopBotLocalTransfers';
 import { BotNetworkSettingsDialog, BotSettingsTabs, type BotSettingsTab, type DesktopProxyModeState, type DesktopProxyModeValue } from './BotNetworkSettingsDialog';
 import { BotVoiceSettingsDialog } from './BotVoiceSettingsDialog';
@@ -2959,6 +2960,11 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
     const [netOpen, setNetOpen] = useState(false);
     const [localOpen, setLocalOpen] = useState(false);
     const [toolsOpen, setToolsOpen] = useState(false);
+    // The capability dialog's 安装 buttons leave for the skills/MCP management
+    // pages; the next mount back on this tab reopens it (可返回).
+    useEffect(() => {
+        if (consumeBotCapabilityReturn()) setToolsOpen(true);
+    }, []);
     const [voiceOpen, setVoiceOpen] = useState(false);
     const [desktopOpen, setDesktopOpen] = useState(false);
     const [netState, setNetState] = useState<DesktopProxyModeState | null>(null);

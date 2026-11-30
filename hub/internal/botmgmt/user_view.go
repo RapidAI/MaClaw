@@ -170,10 +170,10 @@ func (s *Service) HoldDesktopView(ctx context.Context, tenantID, userID, botID s
 	_ = desktopWatchEpoch(ctx)
 	// A watch is how we notice the container has memory again. Parked runs
 	// start on that read; a still-high reading leaves them queued.
-	if !s.desktopMemoryPressured(desktoppool.WithComputer(ctx, desktopComputerForBot(rec.Bots[index])), tenantID, owner) {
+	if !s.desktopMemoryPressured(desktoppool.WithComputer(ctx, s.desktopComputerFor(ctx, tenantID, owner, rec.Bots[index])), tenantID, owner) {
 		s.drainDesktopQueue(tenantID, owner, botID)
 	}
-	pictureCtx := desktoppool.WithComputer(ctx, desktopComputerForBot(rec.Bots[index]))
+	pictureCtx := desktoppool.WithComputer(ctx, s.desktopComputerFor(ctx, tenantID, owner, rec.Bots[index]))
 	// The same per-user gate as Wake. A poll must not read or drop the
 	// picture while a wake is still deciding whether the screen is up.
 	gate := s.desktopUserGate(tenantID, userID)
@@ -574,6 +574,7 @@ func (s *Service) WakeDesktopView(ctx context.Context, tenantID, userID, botID s
 	if botNone(rec.Bots[index]) {
 		return "", false, ErrNoDesktop
 	}
+	owner := userID
 	userID = desktopUserForBot(userID, rec.Bots[index])
 	if ctx != nil && ctx.Err() != nil {
 		return "", false, fmt.Errorf("%w: %s", ErrSrv, ctx.Err().Error())
@@ -586,7 +587,7 @@ func (s *Service) WakeDesktopView(ctx context.Context, tenantID, userID, botID s
 	gate := s.desktopUserGate(tenantID, userID)
 	gate.Lock()
 	defer gate.Unlock()
-	pictureCtx := desktoppool.WithComputer(ctx, desktopComputerForBot(rec.Bots[index]))
+	pictureCtx := desktoppool.WithComputer(ctx, s.desktopComputerFor(ctx, tenantID, owner, rec.Bots[index]))
 	if novnc := s.desktopViewURL(tenantID, userID); novnc != "" {
 		live, down := s.desktopPictureState(pictureCtx, tenantID, userID)
 		if live != "" {
@@ -621,7 +622,7 @@ func (s *Service) WakeDesktopView(ctx context.Context, tenantID, userID, botID s
 	openCtx, cancel := desktopViewOpenContext(ctx)
 	defer cancel()
 	openCtx = WithDesktopWakeReason(openCtx, DesktopWakeHuman)
-	openCtx = desktoppool.WithComputer(openCtx, desktopComputerForBot(rec.Bots[index]))
+	openCtx = desktoppool.WithComputer(openCtx, s.desktopComputerFor(openCtx, tenantID, owner, rec.Bots[index]))
 	novnc, openErr := s.Desktop.Open(openCtx, tenantID, userID)
 	if openErr != nil {
 		return "", false, explainDesktopErr(openErr)

@@ -295,7 +295,7 @@ BOTNODE_ENROLL_CODE=${ENROLL_CODE}
 BOTNODE_STATE=/var/lib/maclaw/botnode.json
 BOTNODE_DESKTOPD_ADDR=127.0.0.1:18081
 BOTNODE_SRV_ADDR=127.0.0.1:18080
-BOTNODE_DESKTOPD_KEY=${DESKTOPD_TOKEN}
+BOTNODE_DESKTOPD_ENV=/etc/maclaw/desktopd.env
 BOTNODE_SRV_ADMIN=${MACLAW_ADMIN_SECRET}
 EOF
 else
@@ -305,7 +305,7 @@ BOTNODE_ENROLL_CODE=${ENROLL_CODE}
 BOTNODE_STATE=/var/lib/maclaw/botnode.json
 BOTNODE_DESKTOPD_ADDR=127.0.0.1:18081
 BOTNODE_SRV_ADDR=off
-BOTNODE_DESKTOPD_KEY=${DESKTOPD_TOKEN}
+BOTNODE_DESKTOPD_ENV=/etc/maclaw/desktopd.env
 EOF
 fi
 chmod 600 /etc/maclaw/botnode.env
@@ -317,6 +317,7 @@ chmod 600 /etc/maclaw/botnode.env
 [Unit]
 Description=MaClaw intranet bot node
 After=maclaw-desktopd.service
+PartOf=maclaw-desktopd.service
 StartLimitIntervalSec=0
 
 [Service]

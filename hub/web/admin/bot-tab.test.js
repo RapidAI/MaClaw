@@ -873,6 +873,98 @@ async function testBotOwnerUsesDirectoryName() {
   assertNotIncludes(harness.elements.botList._html, 'data-bot-force-delete=', 'a bot without an id has no force-delete button');
 }
 
+async function testBotListFilterAndPagination() {
+  console.log('  Test: the bot list paginates at 20 rows and filters by user');
+  const harness = createHarness();
+  for (let i = 0; i < 25; i += 1) {
+    harness.settings.bots.push({ id: 'bot_a' + i, name: 'alice-bot-' + i, owner_user_id: 'u_alice', instance_id: 'inst_a' + i });
+  }
+  for (let i = 0; i < 3; i += 1) {
+    harness.settings.bots.push({ id: 'bot_c' + i, name: 'carol-bot-' + i, owner_user_id: 'u_carol', instance_id: 'inst_c' + i });
+  }
+  harness.settings.bots.push({ id: 'bot_p', name: 'phone-bot', owner_user_id: 'phone:17090134628', instance_id: 'inst_p' });
+  await harness.open();
+  await flush();
+  let html = harness.elements.botList._html;
+  assert(attrValues(html, 'data-bot-force-delete').length === 20, 'the first page shows 20 rows');
+  assertIncludes(html, 'data-bot-page="next"', 'a second page offers next');
+  assertIncludes(html, 'data-bot-page="prev" disabled', 'the first page disables previous');
+  assertNotIncludes(html, 'alice-bot-20', 'does not show page-two rows early');
+  assert(harness.elements.botListCount.textContent === '\u5171 29 \u4e2a', 'the count names every matching bot');
+  assertIncludes(harness.elements['tab-bots']._html, 'padding:8px 11px;border:1px solid #e4e9f2;border-radius:10px', 'the cards use the compact padding');
+  assertIncludes(harness.elements['tab-bots']._html, 'grid-template-columns:repeat(2,minmax(0,1fr))', 'the card grid lays out two per row');
+  assertIncludes(harness.elements['tab-bots']._html, '.bot-list-toolbar input:not([type=checkbox]):not([type=radio])', 'the filter input rule keeps the chain that out-specifies the global input rule');
+  assertIncludes(harness.elements.botListFilter.placeholder, '\u6309\u7528\u6237\u7b5b\u9009', 'the filter names what it searches');
+
+  function clickPage(direction) {
+    harness.elements.botList.listeners.click[0]({
+      target: {
+        getAttribute: function (name) { return name === 'data-bot-page' ? direction : null; },
+        parentElement: null
+      }
+    });
+  }
+
+  clickPage('next');
+  await flush();
+  html = harness.elements.botList._html;
+  assert(attrValues(html, 'data-bot-force-delete').length === 9, 'the last page shows the remaining 9 rows');
+  assertIncludes(html, 'alice-bot-20', 'the second page starts where page one stopped');
+  assertIncludes(html, 'data-bot-page="next" disabled', 'the last page disables next');
+  await harness.open();
+  await flush();
+  assert(attrValues(harness.elements.botList._html, 'data-bot-force-delete').length === 9, 'a refresh stays on the current page');
+
+  harness.elements.botListFilter.value = 'carol';
+  harness.elements.botListFilter.listeners.input[0]();
+  await flush();
+  html = harness.elements.botList._html;
+  assert(attrValues(html, 'data-bot-force-delete').length === 3, 'a user filter narrows the list to one page');
+  assertIncludes(html, 'carol-bot-0', 'shows the matching user bots');
+  assertNotIncludes(html, 'alice-bot-0', 'hides the other users');
+  assert(harness.elements.botListCount.textContent === '\u5171 3 \u4e2a', 'the count follows the filter');
+
+  harness.elements.botListFilter.value = '17090134628';
+  harness.elements.botListFilter.listeners.input[0]();
+  await flush();
+  html = harness.elements.botList._html;
+  assert(attrValues(html, 'data-bot-force-delete').length === 1, 'a phone number finds the phone-registered owner');
+  assertIncludes(html, 'phone-bot', 'the phone bot is the match');
+
+  harness.elements.botListFilter.value = 'nobody@nowhere.example';
+  harness.elements.botListFilter.listeners.input[0]();
+  await flush();
+  assertIncludes(harness.elements.botList._html, '\u6ca1\u6709\u5339\u914d\u8fd9\u4e2a\u7528\u6237', 'a filter with no match says so');
+  assert(attrValues(harness.elements.botList._html, 'data-bot-force-delete').length === 0, 'a no-match filter hides every row');
+
+  harness.elements.botListFilter.value = '';
+  harness.elements.botListFilter.listeners.input[0]();
+  await flush();
+  assert(attrValues(harness.elements.botList._html, 'data-bot-force-delete').length === 20, 'clearing the filter restores the first page');
+
+  // A filter that still matches more than one page paginates inside itself.
+  harness.elements.botListFilter.value = 'alice';
+  harness.elements.botListFilter.listeners.input[0]();
+  await flush();
+  html = harness.elements.botList._html;
+  assert(harness.elements.botListCount.textContent === '\u5171 25 \u4e2a', 'the count shows the filtered total');
+  assertIncludes(html, '\u7b2c 1 / 2 \u9875', 'the pager numbers the filtered pages');
+  assert(attrValues(html, 'data-bot-force-delete').length === 20, 'the filtered first page is full');
+  clickPage('next');
+  await flush();
+  html = harness.elements.botList._html;
+  assert(attrValues(html, 'data-bot-force-delete').length === 5, 'the filtered last page shows the remaining 5 rows');
+  assertIncludes(html, 'alice-bot-20', 'the filtered second page continues the list');
+  assertNotIncludes(html, 'carol-bot-0', 'the filtered pager never leaks other users');
+  clickPage('prev');
+  await flush();
+  assert(attrValues(harness.elements.botList._html, 'data-bot-force-delete').length === 20, 'previous returns to the filtered first page');
+  harness.elements.botListFilter.value = '';
+  harness.elements.botListFilter.listeners.input[0]();
+  await flush();
+  assert(attrValues(harness.elements.botList._html, 'data-bot-force-delete').length === 20, 'clearing a paged filter lands back on page one');
+}
+
 async function testForceDeleteBotConfirmsThenRemovesTheRow() {
   console.log('  Test: force delete asks, then removes that bot and its row');
   const harness = createHarness({ delayForceDelete: true });
@@ -892,7 +984,7 @@ async function testForceDeleteBotConfirmsThenRemovesTheRow() {
   assertIncludes(html, 'data-bot-force-delete="bot_keep"', 'the kept bot has a force-delete button');
   assertNotIncludes(html, 'data-bot-force-delete=""', 'a bot without an id has no empty button');
   assert(attrValues(html, 'data-bot-force-delete').length === 2, 'only bots with an id get a button');
-  assertIncludes(html, '\u64cd\u4f5c', 'the table header names the action column');
+  assertIncludes(html, 'bot-card', 'every bot renders as a card');
 
   let confirms = 0;
   let confirmMessage = '';
@@ -1376,6 +1468,7 @@ Promise.resolve()
   .then(testDesktopQuotaColumnAndGrantLimit)
   .then(testDesktopCapSaveFailureRestoresTheOldNumber)
   .then(testBotOwnerUsesDirectoryName)
+  .then(testBotListFilterAndPagination)
   .then(testForceDeleteBotConfirmsThenRemovesTheRow)
   .then(testLLMSettingsProvidersAreManagedAndRolesPickTheModel)
   .then(testLLMRoleSettingsFollowForegroundAndPinSeparately)

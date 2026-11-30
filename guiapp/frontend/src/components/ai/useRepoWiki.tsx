@@ -320,7 +320,8 @@ export function useRepoWiki({
                     return;
                 }
                 const applied = enabled ? fresh.enabled : !fresh.enabled;
-                const merged = { ...fresh, error: fresh.error || (applied ? "" : message) };
+                const merged = { ...fresh };
+                if (!applied && !merged.error) merged.error = message;
                 if (!commitStatusRef.current(merged, generation, projectEpoch)) return;
                 if (merged.error) return;
                 if (merged.enabled && enabled) {

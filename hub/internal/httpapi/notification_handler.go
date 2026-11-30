@@ -191,6 +191,14 @@ func (h *NotificationHandler) HandleListNotifications(w http.ResponseWriter, r *
 		return
 	}
 
+	// Real total so the admin console can paginate. len(items) is only the
+	// current page once limit/offset are applied.
+	total, err := h.svc.CountNotifications(r.Context(), filter)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "NOTIFICATION_LIST_FAILED", err.Error())
+		return
+	}
+
 	// Collect notification IDs for batched read stats query.
 	type notificationWithStats struct {
 		*notification.Notification
@@ -215,7 +223,7 @@ func (h *NotificationHandler) HandleListNotifications(w http.ResponseWriter, r *
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":    true,
 		"items": items,
-		"total": len(items),
+		"total": total,
 	})
 }
 

@@ -308,6 +308,7 @@ type DigitalAssetRepository interface {
 
 	InsertChangelog(ctx context.Context, row *DigitalAssetChangelog) error
 	UpdateChangelogPackage(ctx context.Context, tenantID, libraryID string, rev int64, status, ref, sha256 string, bytes int64, contentHash, errMsg string, readyAt *time.Time) error
+	UpdateChangelogPayloadJSON(ctx context.Context, tenantID, libraryID string, rev int64, payloadJSON string) error
 	ListChangelogSince(ctx context.Context, tenantID, libraryID string, sinceRev int64, readyOnly bool, limit int) ([]*DigitalAssetChangelog, error)
 	GetChangelog(ctx context.Context, tenantID, libraryID string, rev int64) (*DigitalAssetChangelog, error)
 	LatestReadyRev(ctx context.Context, tenantID, libraryID string) (int64, error)

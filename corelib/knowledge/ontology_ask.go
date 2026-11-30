@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -14,6 +15,10 @@ import (
 )
 
 const ontologyAskCosineMin = 0.82
+
+// ontologyBindingRowMissing means the metric names a term, but that term has
+// no binding row for the leaf column. It is not a stored broken flag.
+const ontologyBindingRowMissing = -1
 
 var ontologyAskTimeout = 3 * time.Second
 
@@ -106,6 +111,7 @@ type ontologyAskHit struct {
 	Name      string
 	DatasetID string
 	TermID    string
+	Text      string
 	Start     int
 	End       int
 }
@@ -114,6 +120,7 @@ type ontologyAskPlan struct {
 	Coverage OntologyCoverage
 	Metric   *ontologyAskMetric
 	Terms    []ontologyAskTerm
+	columns  map[string]ontologyLeafColumn
 }
 
 // OntologyCheckAnswerable classifies a question. It never runs aggregate SQL.
@@ -128,6 +135,11 @@ func (s *SQLiteStore) OntologyCheckAnswerable(ctx context.Context, opts SearchOp
 // OntologyAsk answers one confirmed metric with one unfiltered aggregate.
 func (s *SQLiteStore) OntologyAsk(ctx context.Context, opts SearchOptions) (OntologyAnswer, error) {
 	started := time.Now()
+	if s.ontologyEnterpriseBaselinePresent(ctx) {
+		answer := ontologyAnswerFromCoverage(ontologyRefuse("cells_not_in_store", "measure", nil, nil, nil))
+		s.logOntologyAsk(started, answer.Code, "")
+		return answer, nil
+	}
 	plan, err := s.planOntologyAsk(ctx, opts)
 	if err != nil {
 		return OntologyAnswer{}, err
@@ -149,7 +161,7 @@ func (s *SQLiteStore) OntologyAsk(ctx context.Context, opts SearchOptions) (Onto
 		}
 	}
 	if plan.Coverage.Covered && plan.Metric != nil {
-		value, sqlText, joins, code := s.executeOntologyMetric(ctx, opts, plan.Metric)
+		value, sqlText, joins, code := s.executeOntologyMetric(ctx, opts, plan.Metric, plan.columns)
 		if code != "" {
 			answer.OK = false
 			answer.Covered = false
@@ -171,10 +183,15 @@ func (s *SQLiteStore) OntologyAsk(ctx context.Context, opts SearchOptions) (Onto
 			answer.Reason = ""
 		}
 	}
-	if s != nil && s.DataOntologyEnabled() {
-		log.Printf("[data-ontology] ask code=%s metric=%s ms=%d", answer.Code, metricID, time.Since(started).Milliseconds())
-	}
+	answer = s.upgradeUncoveredOntologyBaseline(ctx, opts, strings.TrimSpace(opts.Query), answer)
+	s.logOntologyAsk(started, answer.Code, metricID)
 	return answer, nil
+}
+
+func (s *SQLiteStore) logOntologyAsk(started time.Time, code, metricID string) {
+	if s != nil && s.DataOntologyEnabled() {
+		log.Printf("[data-ontology] ask code=%s metric=%s ms=%d", code, metricID, time.Since(started).Milliseconds())
+	}
 }
 
 func ontologyAnswerFromCoverage(cov OntologyCoverage) OntologyAnswer {
@@ -213,7 +230,24 @@ func (s *SQLiteStore) planOntologyAsk(ctx context.Context, opts SearchOptions) (
 		hits = s.embedOntologyAskHits(ctx, question, metrics, terms)
 	}
 	nearest := ontologyNearestSuggested(question, metrics, terms)
-	return ontologyDecideAsk(question, hits, nearest, metrics), nil
+	plan := ontologyDecideAsk(question, hits, nearest, metrics)
+	// Coverage reads live leaves before it says the question is answerable.
+	// A disabled column, a broken binding, or an empty cell set refuses here,
+	// including when the stored metric latch is still 0. Ask reuses the lookup.
+	if plan.Coverage.Covered && plan.Metric != nil {
+		leaves := ontologyAggregateLeaves(plan.Metric.Expr)
+		columns, code := s.prepareOntologyMetricColumns(ctx, opts, plan.Metric, leaves)
+		if code == "" && len(leaves) == 0 {
+			code = "metric_sql_invalid"
+		}
+		if code != "" {
+			matched := plan.Coverage.Matched
+			plan.Coverage = ontologyRefuse(code, "measure", matched, nil, nil)
+		} else {
+			plan.columns = columns
+		}
+	}
+	return plan, nil
 }
 
 func ontologyNotMeasure(nearest []OntologyMatch, missing []string) OntologyCoverage {
@@ -266,14 +300,18 @@ func ontologyMatchAskHits(question string, metrics []ontologyAskMetric, terms []
 		}
 		for _, span := range runeIndexAll(runes, text) {
 			hit := needle.Hit
+			hit.Text = needle.Text
 			hit.Start, hit.End = span[0], span[1]
 			found = append(found, hit)
 		}
 		key := normalizeSpreadsheetColumnName(needle.Text)
-		if len([]rune(key)) >= 2 && strings.Contains(normalized, key) && len(runeIndexAll(runes, text)) == 0 {
-			hit := needle.Hit
-			hit.Start, hit.End = 0, 0
-			found = append(found, hit)
+		if len([]rune(key)) >= 2 && strings.Contains(normalized, key) {
+			for _, span := range ontologyLooseSpans(runes, needle.Text) {
+				hit := needle.Hit
+				hit.Text = needle.Text
+				hit.Start, hit.End = span[0], span[1]
+				found = append(found, hit)
+			}
 		}
 	}
 	found = append(found, ontologyLatinWordHits(question, needles)...)
@@ -352,28 +390,40 @@ func ontologyKeepLongestHits(hits []ontologyAskHit) []ontologyAskHit {
 	}
 	var kept []ontologyAskHit
 	for _, hit := range hits {
-		overlap := false
-		for _, prior := range kept {
-			if hit.Start == 0 && hit.End == 0 {
-				if prior.Kind == hit.Kind && prior.ID == hit.ID {
-					overlap = true
-					break
-				}
-				continue
-			}
-			if prior.Start == 0 && prior.End == 0 {
-				continue
-			}
-			if hit.Start < prior.End && hit.End > prior.Start {
-				overlap = true
-				break
-			}
+		if ontologyHitCovered(hit, kept) {
+			continue
 		}
-		if !overlap {
-			kept = append(kept, hit)
-		}
+		kept = append(kept, hit)
 	}
 	return kept
+}
+
+// ontologyHitCovered drops a shorter overlapping fragment. Two confirmed
+// metrics that share the same span stay, so the question is ambiguous
+// instead of summing whichever row the query returned first.
+func ontologyHitCovered(hit ontologyAskHit, kept []ontologyAskHit) bool {
+	hitLen := hit.End - hit.Start
+	for _, prior := range kept {
+		if hit.Start == 0 && hit.End == 0 {
+			if prior.Start == 0 && prior.End == 0 && prior.Kind == hit.Kind && prior.ID == hit.ID && prior.Text == hit.Text {
+				return true
+			}
+			continue
+		}
+		if prior.Start == 0 && prior.End == 0 {
+			continue
+		}
+		if hit.Start >= prior.End || hit.End <= prior.Start {
+			continue
+		}
+		if hitLen < prior.End-prior.Start {
+			return true
+		}
+		if prior.Kind == hit.Kind && prior.ID == hit.ID && hit.Start >= prior.Start && hit.End <= prior.End {
+			return true
+		}
+	}
+	return false
 }
 
 func ontologyHitPreferred(a, b ontologyAskHit) bool {
@@ -530,7 +580,11 @@ func ontologyDecideAsk(question string, hits []ontologyAskHit, nearest []Ontolog
 	if len(metricHits) == 0 && len(termHits) == 0 {
 		return ontologyAskPlan{Coverage: ontologyNotMeasure(nearest, nil)}
 	}
-	residual, explanation := ontologyAskResidual(question, hits)
+	// Coverage removes the selected metric's spans, including every synonym
+	// span. Another confirmed term stays in the residual so the question is
+	// not answered with that metric alone. With no metric, term spans are
+	// removed and a bare term question can be metric_not_confirmed.
+	residual, explanation := ontologyAskResidual(question, ontologyMetricResidualHits(hits, metricHits))
 	missing := ontologyMissing(residual)
 	if explanation {
 		cov := ontologyNotMeasure(nil, nil)
@@ -567,6 +621,27 @@ func ontologyDecideAsk(question string, hits []ontologyAskHit, nearest []Ontolog
 	return plan
 }
 
+func ontologyMetricResidualHits(hits, metricHits []ontologyAskHit) []ontologyAskHit {
+	if len(metricHits) == 0 {
+		return hits
+	}
+	ids := make(map[string]struct{}, len(metricHits))
+	for _, hit := range metricHits {
+		ids[hit.ID] = struct{}{}
+	}
+	blank := make([]ontologyAskHit, 0, len(hits))
+	for _, hit := range hits {
+		if hit.Kind != "metric" {
+			continue
+		}
+		if _, ok := ids[hit.ID]; !ok {
+			continue
+		}
+		blank = append(blank, hit)
+	}
+	return blank
+}
+
 func ontologyHitsToMatches(hits []ontologyAskHit) []OntologyMatch {
 	out := make([]OntologyMatch, 0, len(hits))
 	for _, hit := range hits {
@@ -590,7 +665,11 @@ func ontologyAskResidual(question string, hits []ontologyAskHit) (string, bool) 
 			for i := hit.Start; i < hit.End; i++ {
 				runes[i] = ' '
 			}
+			continue
 		}
+		// A normalized match has no raw span. Blank the same letters across
+		// separators so "sales-amount" does not stay behind as a filter.
+		blankOntologyLooseHit(runes, hit.Text)
 	}
 	hadPhrase := ontologyRunesHavePhrase(runes, ontologyAskPhrases)
 	blankOntologyPhrases(runes, ontologyAskPhrases)
@@ -600,6 +679,68 @@ func ontologyAskResidual(question string, hits []ontologyAskHit) (string, bool) 
 		return "", hadPhrase
 	}
 	return residual, false
+}
+
+func blankOntologyLooseHit(runes []rune, needle string) {
+	for _, span := range ontologyLooseSpans(runes, needle) {
+		for i := span[0]; i < span[1]; i++ {
+			runes[i] = ' '
+		}
+	}
+}
+
+func ontologyLooseSpans(runes []rune, needle string) [][2]int {
+	key := ontologyLooseKey(needle)
+	if len(key) < 2 {
+		return nil
+	}
+	var spans [][2]int
+	for start := 0; start < len(runes); start++ {
+		end := ontologyLooseMatch(runes, start, key)
+		if end <= start {
+			continue
+		}
+		spans = append(spans, [2]int{start, end})
+		start = end - 1
+	}
+	return spans
+}
+
+func ontologyLooseKey(needle string) []rune {
+	var key []rune
+	for _, r := range strings.ToLower(needle) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			key = append(key, r)
+		}
+	}
+	return key
+}
+
+func ontologyLooseMatch(runes []rune, start int, key []rune) int {
+	if start >= len(runes) || len(key) == 0 {
+		return -1
+	}
+	first := unicode.ToLower(runes[start])
+	if first != key[0] || (!unicode.IsLetter(first) && !unicode.IsDigit(first)) {
+		return -1
+	}
+	ki := 1
+	last := start + 1
+	for i := start + 1; i < len(runes) && ki < len(key); i++ {
+		r := unicode.ToLower(runes[i])
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			continue
+		}
+		if r != key[ki] {
+			return -1
+		}
+		ki++
+		last = i + 1
+	}
+	if ki != len(key) {
+		return -1
+	}
+	return last
 }
 
 func ontologyRunesHavePhrase(runes []rune, phrases []string) bool {
@@ -807,7 +948,7 @@ func (s *SQLiteStore) loadOntologyAskMetrics(ctx context.Context, opts SearchOpt
 func (s *SQLiteStore) loadOntologyAskTerms(ctx context.Context, opts SearchOptions) ([]ontologyAskTerm, error) {
 	where, args := ontologyAskWhere(opts)
 	rows, err := s.db.QueryContext(ctx, `SELECT term.id, term.name, term.status, term.synonyms_json, term.embedding,
-			b.dataset_id, b.column_id, c.value_type
+			b.dataset_id, b.column_id, c.value_type, COALESCE(c.status, 'active')
 		FROM kb_ontology_terms term
 		JOIN kb_ontology_term_bindings b ON b.term_id = term.id
 		JOIN kb_columns c ON c.id = b.column_id
@@ -821,14 +962,17 @@ func (s *SQLiteStore) loadOntologyAskTerms(ctx context.Context, opts SearchOptio
 	var out []ontologyAskTerm
 	for rows.Next() {
 		var term ontologyAskTerm
-		var synonyms, valueType string
+		var synonyms, valueType, columnStatus string
 		var blob []byte
-		if err := rows.Scan(&term.ID, &term.Name, &term.Status, &synonyms, &blob, &term.DatasetID, &term.ColumnID, &valueType); err != nil {
+		if err := rows.Scan(&term.ID, &term.Name, &term.Status, &synonyms, &blob, &term.DatasetID, &term.ColumnID, &valueType, &columnStatus); err != nil {
 			return nil, err
 		}
 		term.Synonyms = decodeOntologySynonyms(synonyms)
 		term.Embedding = blob
-		term.Numeric = valueType == tableValueTypeNumber
+		// Measure hits use only an active number column. A disabled binding
+		// stays in the row so a confirmed metric can still match by name or
+		// embedding; it is not itself a numeric term.
+		term.Numeric = valueType == tableValueTypeNumber && columnStatus == spreadsheetStatusActive
 		out = append(out, term)
 	}
 	return out, rows.Err()
@@ -852,7 +996,7 @@ type ontologyLeafColumn struct {
 	Visible   bool
 }
 
-func (s *SQLiteStore) executeOntologyMetric(ctx context.Context, opts SearchOptions, metric *ontologyAskMetric) (float64, string, []string, string) {
+func (s *SQLiteStore) executeOntologyMetric(ctx context.Context, opts SearchOptions, metric *ontologyAskMetric, prepared map[string]ontologyLeafColumn) (float64, string, []string, string) {
 	if metric == nil || !metric.ExprOK {
 		return 0, "", nil, "metric_sql_invalid"
 	}
@@ -860,13 +1004,13 @@ func (s *SQLiteStore) executeOntologyMetric(ctx context.Context, opts SearchOpti
 	if len(leaves) == 0 {
 		return 0, "", nil, "metric_sql_invalid"
 	}
-	columns := map[string]ontologyLeafColumn{}
-	for _, leaf := range leaves {
-		column, code := s.loadOntologyLeafColumn(ctx, opts, metric, leaf)
+	columns := prepared
+	if columns == nil {
+		var code string
+		columns, code = s.prepareOntologyMetricColumns(ctx, opts, metric, leaves)
 		if code != "" {
 			return 0, "", nil, code
 		}
-		columns[leaf.Col.ColumnID] = column
 	}
 	datasets := map[string]struct{}{}
 	for _, column := range columns {
@@ -899,9 +1043,71 @@ func ontologyAggregateLeaves(expr OntologyExpr) []OntologyExpr {
 	}
 }
 
-func (s *SQLiteStore) loadOntologyLeafColumn(ctx context.Context, opts SearchOptions, metric *ontologyAskMetric, leaf OntologyExpr) (ontologyLeafColumn, string) {
+func (s *SQLiteStore) prepareOntologyMetricColumns(ctx context.Context, opts SearchOptions, metric *ontologyAskMetric, leaves []OntologyExpr) (map[string]ontologyLeafColumn, string) {
+	okLeaves := make([]OntologyExpr, 0, len(leaves))
+	okColumns := make([]ontologyLeafColumn, 0, len(leaves))
+	okBindings := make([]int, 0, len(leaves))
+	hard := ""
+	for _, leaf := range leaves {
+		column, bindingBroken, code := s.lookupOntologyLeafColumn(ctx, opts, metric, leaf)
+		if code != "" {
+			if hard == "" {
+				hard = code
+			}
+			continue
+		}
+		okLeaves = append(okLeaves, leaf)
+		okColumns = append(okColumns, column)
+		okBindings = append(okBindings, bindingBroken)
+	}
+	if ontologyLeavesDisabled(okColumns) {
+		return nil, "metric_column_disabled"
+	}
+	if hard != "" {
+		return nil, hard
+	}
+	if code := ontologyMetricLeafRefusal(metric, okLeaves, okColumns, okBindings); code != "" {
+		return nil, code
+	}
+	columns := make(map[string]ontologyLeafColumn, len(okColumns))
+	for _, column := range okColumns {
+		columns[column.ColumnID] = column
+	}
+	return columns, ""
+}
+
+func ontologyLeavesDisabled(columns []ontologyLeafColumn) bool {
+	for _, column := range columns {
+		if column.Status == spreadsheetStatusDisabled {
+			return true
+		}
+	}
+	return false
+}
+
+func ontologyMetricLeafRefusal(metric *ontologyAskMetric, leaves []OntologyExpr, columns []ontologyLeafColumn, bindings []int) string {
+	if len(leaves) != len(columns) || len(columns) != len(bindings) {
+		return "metric_sql_invalid"
+	}
+	for i, column := range columns {
+		if leaves[i].Op != "count" && column.ValueType != tableValueTypeNumber {
+			return "metric_sql_invalid"
+		}
+	}
+	for i, column := range columns {
+		if bindings[i] == ontologyBindingRowMissing {
+			return "metric_sql_invalid"
+		}
+		if (metric != nil && metric.Broken) || bindings[i] != 0 || column.Cells == 0 {
+			return "cells_not_in_store"
+		}
+	}
+	return ""
+}
+
+func (s *SQLiteStore) lookupOntologyLeafColumn(ctx context.Context, opts SearchOptions, metric *ontologyAskMetric, leaf OntologyExpr) (ontologyLeafColumn, int, string) {
 	if leaf.Col == nil {
-		return ontologyLeafColumn{}, "metric_sql_invalid"
+		return ontologyLeafColumn{}, 0, "metric_sql_invalid"
 	}
 	where, args := ontologyAskWhere(opts)
 	args = append([]any{leaf.Col.ColumnID, leaf.Col.DatasetID}, args...)
@@ -913,26 +1119,25 @@ func (s *SQLiteStore) loadOntologyLeafColumn(ctx context.Context, opts SearchOpt
 		JOIN knowledge_sources s ON s.id = t.source_id
 		WHERE c.id = ? AND c.table_id = ? AND `+strings.Join(where, " AND "), args...).Scan(&column.DatasetID, &column.ColumnID, &column.ValueType, &column.Status, &column.Cells)
 	if err != nil {
-		return ontologyLeafColumn{}, "metric_sql_invalid"
+		return ontologyLeafColumn{}, 0, "metric_sql_invalid"
 	}
 	column.Visible = true
-	if column.Status == "disabled" {
-		return column, "metric_column_disabled"
-	}
-	if leaf.Op != "count" && column.ValueType != tableValueTypeNumber {
-		return column, "metric_sql_invalid"
-	}
 	var bindingBroken int
-	if metric.TermID != "" {
-		_ = s.db.QueryRowContext(ctx, `SELECT broken FROM kb_ontology_term_bindings WHERE term_id = ? AND column_id = ?`, metric.TermID, column.ColumnID).Scan(&bindingBroken)
+	if metric != nil && metric.TermID != "" {
+		// The leaf has to be one of this term's bindings. A missing row is an
+		// invalid expression. broken=1 is reported separately. Formula metrics
+		// have no term id and do not take this path.
+		err = s.db.QueryRowContext(ctx, `SELECT broken FROM kb_ontology_term_bindings
+			WHERE term_id = ? AND dataset_id = ? AND column_id = ?`,
+			metric.TermID, column.DatasetID, column.ColumnID).Scan(&bindingBroken)
+		if errors.Is(err, sql.ErrNoRows) {
+			return column, ontologyBindingRowMissing, ""
+		}
+		if err != nil {
+			return ontologyLeafColumn{}, 0, "metric_sql_invalid"
+		}
 	}
-	if metric.Broken || bindingBroken != 0 {
-		return column, "cells_not_in_store"
-	}
-	if column.Cells == 0 {
-		return column, "cells_not_in_store"
-	}
-	return column, ""
+	return column, bindingBroken, ""
 }
 
 func (s *SQLiteStore) executeOntologySameDataset(ctx context.Context, expr OntologyExpr, leaves []OntologyExpr) (float64, string, []string, string) {

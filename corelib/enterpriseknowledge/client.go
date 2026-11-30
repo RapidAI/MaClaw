@@ -70,7 +70,24 @@ func Open(dataDir string) (*Client, error) {
 		_ = meta.Close()
 		return nil, err
 	}
+	ensureBaselineIfMissing(store)
 	return &Client{dataDir: dataDir, store: store, meta: meta}, nil
+}
+
+// ensureBaselineIfMissing creates the published-baseline table only when the
+// read probe misses it. CREATE TABLE IF NOT EXISTS is still DDL and takes a
+// schema write lock even as a no-op, so an unconditional call can block an
+// open racing a held write transaction.
+func ensureBaselineIfMissing(store *knowledge.SQLiteStore) {
+	if store == nil {
+		return
+	}
+	if ok, err := store.HasPublishedOntologyBaseline(context.Background()); err != nil || ok {
+		return
+	}
+	if err := store.EnsurePublishedOntologyBaseline(context.Background()); err != nil {
+		log.Printf("[data-ontology] baseline schema err=%s", "baseline_schema")
+	}
 }
 
 // OpenMetaOnly opens only the meta DB (list/toggle without knowledge content).
@@ -158,6 +175,7 @@ func (c *Client) EnsureStore() (*knowledge.SQLiteStore, error) {
 		return nil, fmt.Errorf("client closed")
 	}
 	if c.store != nil {
+		ensureBaselineIfMissing(c.store)
 		return c.store, nil
 	}
 	if c.store == nil {
@@ -165,6 +183,7 @@ func (c *Client) EnsureStore() (*knowledge.SQLiteStore, error) {
 		if err != nil {
 			return nil, err
 		}
+		ensureBaselineIfMissing(store)
 		c.store = store
 		log.Printf("[enterpriseknowledge] store opened at %s", KnowledgeDBPath(c.dataDir))
 	}

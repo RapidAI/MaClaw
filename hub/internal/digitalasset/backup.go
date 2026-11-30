@@ -330,7 +330,7 @@ func (s *Service) ImportBackup(ctx context.Context, in ImportBackupInput) (*stor
 			}
 			lib.UpdatedAt = time.Now().UTC()
 			lib.UpdatedBy = in.Actor
-			return s.advanceContentAfterImportLocked(ctx, st, lib, "replace_snapshot", in.Actor)
+			return s.advanceContentAfterImportLocked(ctx, st, lib, "replace_snapshot", in.Actor, nil)
 		})
 		_ = os.Remove(tmpJSONL)
 		if err != nil {

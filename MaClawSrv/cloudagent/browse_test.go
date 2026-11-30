@@ -114,6 +114,118 @@ func TestBrowseListDir(t *testing.T) {
 	}
 }
 
+func TestBrowseListDirTransferFilterKeepsCopyableDotfiles(t *testing.T) {
+	for _, name := range []string{".git", ".GIT", ".maclaw-cloud", "git.json", "LLM.JSON", " ", "git.json "} {
+		if !browseTransferHidden(name) {
+			t.Fatalf("transfer filter showed %q", name)
+		}
+	}
+	for _, name := range []string{".gitignore", ".github", ".env", ".hidden", "a.txt", ".Maclaw-Cloud"} {
+		if browseTransferHidden(name) {
+			t.Fatalf("transfer filter hid %q", name)
+		}
+	}
+	if !browseHidden(".gitignore") || !browseHidden(".github") {
+		t.Fatal("default filter showed a dotfile")
+	}
+}
+
+func TestBrowseListDirIncludesTransferDotfiles(t *testing.T) {
+	rt := openRuntime(t)
+	spec := putSession(t, rt, "http://127.0.0.1:9")
+	inst, err := rt.instance(spec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(inst.dir, "workspace")
+	for _, dir := range []string{".github", ".git", ".maclaw-cloud"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files := map[string]string{
+		"a.txt":               "hello",
+		".gitignore":          "*.log\n",
+		".hidden":             "x",
+		".github/ci.yml":      "ci\n",
+		".git/config":         "[core]\n",
+		"git.json":            `{"repo":"x"}`,
+		"llm.json":            `{"key":"secret"}`,
+		".maclaw-cloud/state": "cache",
+	}
+	for rel, body := range files {
+		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(rel)), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	type listed struct {
+		Entries []struct {
+			Name  string `json:"name"`
+			IsDir bool   `json:"is_dir"`
+		} `json:"entries"`
+		DotfilesIncluded bool `json:"dotfiles_included"`
+	}
+	raw := control(t, rt, spec.ID, "cloud_list_dir", `{"path":""}`)
+	var plain map[string]any
+	if err := json.Unmarshal(raw, &plain); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := plain["dotfiles_included"]; ok {
+		t.Fatalf("default listing acknowledged transfer dotfiles: %s", raw)
+	}
+	var out listed
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]bool{}
+	for _, entry := range out.Entries {
+		names[entry.Name] = true
+	}
+	if !names["a.txt"] || names[".gitignore"] || names[".github"] || names[".hidden"] || names[".git"] || names["git.json"] || names["llm.json"] || names[".maclaw-cloud"] {
+		t.Fatalf("default listing=%s", raw)
+	}
+
+	raw = control(t, rt, spec.ID, "cloud_list_dir", `{"path":"","include_dotfiles":true}`)
+	if err := json.Unmarshal(raw, &plain); err != nil {
+		t.Fatal(err)
+	}
+	included, _ := plain["dotfiles_included"].(bool)
+	if !included {
+		t.Fatalf("transfer listing did not acknowledge dotfiles: %s", raw)
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	names = map[string]bool{}
+	dirs := map[string]bool{}
+	for _, entry := range out.Entries {
+		names[entry.Name] = true
+		dirs[entry.Name] = entry.IsDir
+	}
+	for _, want := range []string{"a.txt", ".gitignore", ".hidden", ".github"} {
+		if !names[want] {
+			t.Fatalf("transfer listing missing %s: %s", want, raw)
+		}
+	}
+	if !dirs[".github"] {
+		t.Fatalf(".github was not a directory: %s", raw)
+	}
+	for _, hidden := range []string{".git", "git.json", "llm.json", ".maclaw-cloud"} {
+		if names[hidden] {
+			t.Fatalf("transfer listing showed %s: %s", hidden, raw)
+		}
+	}
+
+	raw = control(t, rt, spec.ID, "cloud_list_dir", `{"path":".github","include_dotfiles":true}`)
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !out.DotfilesIncluded || len(out.Entries) != 1 || out.Entries[0].Name != "ci.yml" {
+		t.Fatalf("nested transfer listing=%s", raw)
+	}
+}
+
 func TestBrowseListDirPagesPastTheCap(t *testing.T) {
 	rt := openRuntime(t)
 	spec := putSession(t, rt, "http://127.0.0.1:9")

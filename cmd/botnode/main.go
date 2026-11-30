@@ -23,6 +23,11 @@ type nodeConfig struct {
 	Desktopd    string
 	Srv         string
 	DesktopdKey string
+	// DesktopdEnv is the env file the linked desktopd actually runs with
+	// (BOTNODE_DESKTOPD_ENV). Its DESKTOPD_TOKEN line is re-read before
+	// every link attempt, so a redeploy that regenerated the token heals
+	// without a new enrollment.
+	DesktopdEnv string
 	SrvAdmin    string
 }
 
@@ -48,6 +53,7 @@ func configFromEnv() (nodeConfig, error) {
 		Desktopd:    strings.TrimSpace(os.Getenv("BOTNODE_DESKTOPD_ADDR")),
 		Srv:         strings.TrimSpace(os.Getenv("BOTNODE_SRV_ADDR")),
 		DesktopdKey: strings.TrimSpace(os.Getenv("BOTNODE_DESKTOPD_KEY")),
+		DesktopdEnv: strings.TrimSpace(os.Getenv("BOTNODE_DESKTOPD_ENV")),
 		SrvAdmin:    strings.TrimSpace(os.Getenv("BOTNODE_SRV_ADMIN")),
 	}
 	if cfg.StatePath == "" {
@@ -77,7 +83,7 @@ func configFromEnv() (nodeConfig, error) {
 	if cfg.Desktopd == "" && cfg.Srv == "" {
 		return nodeConfig{}, errors.New("set BOTNODE_DESKTOPD_ADDR or BOTNODE_SRV_ADDR")
 	}
-	if cfg.Desktopd != "" && cfg.DesktopdKey == "" {
+	if cfg.Desktopd != "" && cfg.liveDesktopdKey() == "" {
 		return nodeConfig{}, errors.New("BOTNODE_DESKTOPD_KEY is required")
 	}
 	return cfg, nil
@@ -109,11 +115,35 @@ func run(ctx context.Context, cfg nodeConfig, client *http.Client) error {
 	if st.HubURL == "" {
 		st.HubURL = hub
 	}
-	return edgelink.RunLink(ctx, st, routes(cfg), func(up bool, err error) {
+	return edgelink.RunLink(ctx, st, cfg.liveDesktopdKey, routes(cfg), func(up bool, err error) {
 		if !up {
 			fmt.Fprintln(os.Stderr, "bot node link closed; reconnecting")
 		}
 	})
+}
+
+// liveDesktopdKey is the key the linked desktopd accepts right now. The
+// desktopd's own env file outranks the install-time BOTNODE_DESKTOPD_KEY
+// copy: a redeploy that regenerates DESKTOPD_TOKEN would otherwise leave
+// this process reporting the retired key forever.
+func (cfg nodeConfig) liveDesktopdKey() string {
+	if key := desktopdEnvToken(cfg.DesktopdEnv); key != "" {
+		return key
+	}
+	return cfg.DesktopdKey
+}
+
+func desktopdEnvToken(path string) string {
+	raw, err := os.ReadFile(strings.TrimSpace(path))
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "DESKTOPD_TOKEN="); ok {
+			return strings.TrimSpace(strings.Trim(v, `"'`))
+		}
+	}
+	return ""
 }
 
 func routes(cfg nodeConfig) map[string]string {
@@ -130,7 +160,7 @@ func routes(cfg nodeConfig) map[string]string {
 func enroll(ctx context.Context, client *http.Client, cfg nodeConfig) (edgelink.Credentials, error) {
 	return edgelink.Enroll(ctx, client, cfg.HubURL, edgelink.EnrollRequest{
 		Code:        cfg.EnrollCode,
-		DesktopdKey: cfg.DesktopdKey,
+		DesktopdKey: cfg.liveDesktopdKey(),
 		SrvAdmin:    cfg.SrvAdmin,
 		Version:     "botnode",
 		HasDesktopd: cfg.Desktopd != "",

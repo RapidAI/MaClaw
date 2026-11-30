@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -225,8 +226,12 @@ func TestRepoWikiWorkspaceOperationsHonorCancellation(t *testing.T) {
 }
 
 func TestRepoWikiRechecksForegroundIdleAfterGenerationGate(t *testing.T) {
-	previous := repoWikiWaitForForegroundIdle
-	t.Cleanup(func() { repoWikiWaitForForegroundIdle = previous })
+	previousWait := repoWikiWaitForForegroundIdle
+	previousBusy := repoWikiForegroundBusy
+	t.Cleanup(func() {
+		repoWikiWaitForForegroundIdle = previousWait
+		repoWikiForegroundBusy = previousBusy
+	})
 	root := t.TempDir()
 	if err := os.Mkdir(filepath.Join(root, repoWikiDir), 0o755); err != nil {
 		t.Fatal(err)
@@ -238,11 +243,19 @@ func TestRepoWikiRechecksForegroundIdleAfterGenerationGate(t *testing.T) {
 	defer cancel()
 	firstWait := make(chan struct{})
 	calls := 0
+	gateHeldDuringWait := false
+	repoWikiForegroundBusy = func(*App) bool { return true }
 	repoWikiWaitForForegroundIdle = func(_ *App, _ context.Context, _, _ string) bool {
 		calls++
 		if calls == 1 {
 			close(firstWait)
 			return true
+		}
+		select {
+		case gate <- struct{}{}:
+			<-gate
+		default:
+			gateHeldDuringWait = true
 		}
 		cancel()
 		return false
@@ -256,6 +269,9 @@ func TestRepoWikiRechecksForegroundIdleAfterGenerationGate(t *testing.T) {
 	}
 	if calls != 2 {
 		t.Fatalf("foreground idle checks = %d, want 2", calls)
+	}
+	if gateHeldDuringWait {
+		t.Fatal("generation gate stayed held while waiting for the foreground agent")
 	}
 }
 
@@ -507,6 +523,13 @@ func TestRepoWikiUTF8TruncationKeepsValidText(t *testing.T) {
 	}
 }
 
+func TestRepoWikiUTF8TruncationStopsAtInvalidInput(t *testing.T) {
+	raw := "keep\xff" + strings.Repeat("x", 128*1024)
+	if got := repoWikiTruncateUTF8(raw, len(raw)-1); got != "keep" {
+		t.Fatalf("invalid input tail=%q", got)
+	}
+}
+
 func TestRepoWikiRemoteScriptsRejectSymlinkedDirectory(t *testing.T) {
 	python, err := exec.LookPath("python")
 	if err != nil {
@@ -594,6 +617,49 @@ func TestRepoWikiRemoteScriptsRejectSymlinkedDirectory(t *testing.T) {
 	data, err := os.ReadFile(secretPath)
 	if err != nil || string(data) != "secret" {
 		t.Fatalf("outside file changed: data=%q err=%v", data, err)
+	}
+}
+
+func TestRepoWikiCaseAliasSatisfiesRequiredPage(t *testing.T) {
+	root := t.TempDir()
+	wiki := filepath.Join(root, repoWikiDir)
+	if err := os.Mkdir(wiki, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range repoWikiRequiredPages {
+		fileName := name
+		if name == "index.md" {
+			fileName = "Index.md"
+		}
+		if err := os.WriteFile(filepath.Join(wiki, fileName), []byte("# "+name+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, aliasErr := os.Lstat(filepath.Join(wiki, "index.md"))
+	folds := aliasErr == nil
+	ws := &repoWikiWorkspace{kind: "local", root: root}
+	pages, err := ws.listPages()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sawExact, sawAlias := false, false
+	for _, page := range pages {
+		switch filepath.Base(page.Path) {
+		case "index.md":
+			sawExact = true
+		case "Index.md":
+			sawAlias = true
+		}
+	}
+	ready := repoWikiPagesReady(ws)
+	if folds {
+		if !sawExact || sawAlias || !ready {
+			t.Fatalf("case alias exact=%v alias=%v ready=%v pages=%d", sawExact, sawAlias, ready, len(pages))
+		}
+		return
+	}
+	if sawExact || !sawAlias || ready {
+		t.Fatalf("distinct case exact=%v alias=%v ready=%v", sawExact, sawAlias, ready)
 	}
 }
 
@@ -1183,6 +1249,26 @@ func TestRepoWikiStatusConflictDoesNotClaimTheNewestRevision(t *testing.T) {
 	}
 }
 
+func TestRepoWikiCloudRemoveUsesRootedPageDelete(t *testing.T) {
+	previous := cloudAgentOpOverride
+	calls := 0
+	cloudAgentOpOverride = func(_ *App, _, op string, body map[string]any) (string, error) {
+		if op != "cloud_repo_wiki_delete" || body["path"] != repoWikiDir+"/index.md" {
+			t.Fatalf("op=%s body=%v", op, body)
+		}
+		calls++
+		return `{"ok":true}`, nil
+	}
+	t.Cleanup(func() { cloudAgentOpOverride = previous })
+	ws := &repoWikiWorkspace{kind: "cloud", app: &App{}, instanceID: "test"}
+	if err := ws.removeFile(repoWikiDir + "/index.md"); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("delete calls=%d", calls)
+	}
+}
+
 func TestRepoWikiRollbackPreservesAReplacedDirectory(t *testing.T) {
 	root := t.TempDir()
 	wiki := filepath.Join(root, repoWikiDir)
@@ -1516,6 +1602,104 @@ func TestRepoWikiScanDoesNotFollowLinkedDirectory(t *testing.T) {
 	}
 }
 
+func TestRepoWikiRankedDirectoryKeepsHighRankPastRawOrder(t *testing.T) {
+	previousKeep := repoWikiSnapshotDirKeepLimit
+	previousScan := repoWikiSnapshotDirScanLimit
+	repoWikiSnapshotDirKeepLimit = 1
+	repoWikiSnapshotDirScanLimit = 8
+	t.Cleanup(func() {
+		repoWikiSnapshotDirKeepLimit = previousKeep
+		repoWikiSnapshotDirScanLimit = previousScan
+	})
+	root := t.TempDir()
+	writeRepoWikiRankedDirFixture(t, root)
+	snapshot, err := scanLocalRepoWikiSnapshot(context.Background(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertRepoWikiRankedDirKeptSrc(t, snapshot)
+}
+
+func TestRepoWikiDirectoryCapKeepsSiblingFiles(t *testing.T) {
+	previousKeep := repoWikiSnapshotDirKeepLimit
+	previousScan := repoWikiSnapshotDirScanLimit
+	repoWikiSnapshotDirKeepLimit = 1
+	repoWikiSnapshotDirScanLimit = 8
+	t.Cleanup(func() {
+		repoWikiSnapshotDirKeepLimit = previousKeep
+		repoWikiSnapshotDirScanLimit = previousScan
+	})
+	root := t.TempDir()
+	writeRepoWikiRankedDirFixture(t, root)
+	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("# Keep\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := scanLocalRepoWikiSnapshot(context.Background(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertRepoWikiDirectoryCapKeptSiblingFile(t, snapshot)
+	for _, file := range snapshot.Files {
+		if file.Path == "README.md" && !strings.Contains(file.Content, "Keep") {
+			t.Fatalf("sibling file lost its body: %+v", file)
+		}
+	}
+}
+
+func TestRepoWikiFileWindowKeepsHighScorePastNameOrder(t *testing.T) {
+	previousKeep := repoWikiSnapshotDirKeepLimit
+	previousScan := repoWikiSnapshotDirScanLimit
+	repoWikiSnapshotDirKeepLimit = 1
+	repoWikiSnapshotDirScanLimit = 8
+	t.Cleanup(func() {
+		repoWikiSnapshotDirKeepLimit = previousKeep
+		repoWikiSnapshotDirScanLimit = previousScan
+	})
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "aaa.txt"), []byte("pad\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "main.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := scanLocalRepoWikiSnapshot(context.Background(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertRepoWikiFileWindowKeptHighScore(t, snapshot)
+}
+
+func TestRepoWikiRemoteFileWindowKeepsHighScorePastNameOrder(t *testing.T) {
+	python, err := exec.LookPath("python")
+	if err != nil {
+		python, err = exec.LookPath("python3")
+	}
+	if err != nil {
+		t.Skip("python unavailable")
+	}
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "aaa.txt"), []byte("pad\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "main.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	script := strings.Replace(repoWikiRemoteSnapshotScript, "max_entries_per_dir = 1000", "max_entries_per_dir = 1", 1)
+	script = strings.Replace(script, "max_dir_scan = 20000", "max_dir_scan = 8", 1)
+	if !strings.Contains(script, "max_entries_per_dir = 1") || !strings.Contains(script, "max_dir_scan = 8") {
+		t.Fatal("remote snapshot script did not expose the directory scan limits")
+	}
+	output, err := exec.Command(python, "-c", script, root, "0").CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v: %s", err, output)
+	}
+	var snapshot repoWikiSnapshot
+	if err := json.Unmarshal(output, &snapshot); err != nil {
+		t.Fatalf("snapshot json: %v output=%s", err, output)
+	}
+	assertRepoWikiFileWindowKeptHighScore(t, snapshot)
+}
+
 func TestRepoWikiScanKeepsHighValueFilesPastTheCap(t *testing.T) {
 	root := t.TempDir()
 	writeRepoWikiScanFixture(t, root)
@@ -1524,6 +1708,37 @@ func TestRepoWikiScanKeepsHighValueFilesPastTheCap(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertRepoWikiSnapshotKeepsHighValue(t, snapshot)
+}
+
+func TestRepoWikiBodyReadRefreshesSnapshotMetadata(t *testing.T) {
+	root := t.TempDir()
+	filePath := filepath.Join(root, "README.md")
+	if err := os.WriteFile(filePath, []byte("# Old\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := scanLocalRepoWikiMetadata(context.Background(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filePath, []byte("# New repository introduction\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := readLocalRepoWikiBodies(context.Background(), root, &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := scanLocalRepoWikiMetadata(context.Background(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.Files) != 1 || len(fresh.Files) != 1 {
+		t.Fatalf("snapshot files=%d fresh=%d", len(snapshot.Files), len(fresh.Files))
+	}
+	if snapshot.Files[0].Size != fresh.Files[0].Size || snapshot.Files[0].ModifiedAt != fresh.Files[0].ModifiedAt {
+		t.Fatalf("body snapshot kept stale metadata: got=%+v fresh=%+v", snapshot.Files[0], fresh.Files[0])
+	}
+	if repoWikiTreeFingerprint(snapshot) != repoWikiTreeFingerprint(fresh) {
+		t.Fatal("body snapshot fingerprint does not describe the final tree")
+	}
 }
 
 func TestRepoWikiRemoteSnapshotKeepsHighValueFilesPastTheCap(t *testing.T) {
@@ -1545,6 +1760,343 @@ func TestRepoWikiRemoteSnapshotKeepsHighValueFilesPastTheCap(t *testing.T) {
 		t.Fatalf("snapshot json: %v output=%s", err, output)
 	}
 	assertRepoWikiSnapshotKeepsHighValue(t, snapshot)
+}
+
+func TestRepoWikiRemoteRankedDirectoryKeepsHighRankPastRawOrder(t *testing.T) {
+	python, err := exec.LookPath("python")
+	if err != nil {
+		python, err = exec.LookPath("python3")
+	}
+	if err != nil {
+		t.Skip("python unavailable")
+	}
+	root := t.TempDir()
+	writeRepoWikiRankedDirFixture(t, root)
+	script := strings.Replace(repoWikiRemoteSnapshotScript, "max_entries_per_dir = 1000", "max_entries_per_dir = 1", 1)
+	script = strings.Replace(script, "max_dir_scan = 20000", "max_dir_scan = 8", 1)
+	if !strings.Contains(script, "max_entries_per_dir = 1") || !strings.Contains(script, "max_dir_scan = 8") {
+		t.Fatal("remote snapshot script did not expose the directory scan limits")
+	}
+	output, err := exec.Command(python, "-c", script, root, "0").CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v: %s", err, output)
+	}
+	var snapshot repoWikiSnapshot
+	if err := json.Unmarshal(output, &snapshot); err != nil {
+		t.Fatalf("snapshot json: %v output=%s", err, output)
+	}
+	assertRepoWikiRankedDirKeptSrc(t, snapshot)
+}
+
+func TestRepoWikiRemoteDirectoryCapKeepsSiblingFiles(t *testing.T) {
+	python, err := exec.LookPath("python")
+	if err != nil {
+		python, err = exec.LookPath("python3")
+	}
+	if err != nil {
+		t.Skip("python unavailable")
+	}
+	root := t.TempDir()
+	writeRepoWikiRankedDirFixture(t, root)
+	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("# Keep\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	script := strings.Replace(repoWikiRemoteSnapshotScript, "max_entries_per_dir = 1000", "max_entries_per_dir = 1", 1)
+	script = strings.Replace(script, "max_dir_scan = 20000", "max_dir_scan = 8", 1)
+	if !strings.Contains(script, "max_entries_per_dir = 1") || !strings.Contains(script, "max_dir_scan = 8") {
+		t.Fatal("remote snapshot script did not expose the directory scan limits")
+	}
+	output, err := exec.Command(python, "-c", script, root, "0").CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v: %s", err, output)
+	}
+	var snapshot repoWikiSnapshot
+	if err := json.Unmarshal(output, &snapshot); err != nil {
+		t.Fatalf("snapshot json: %v output=%s", err, output)
+	}
+	assertRepoWikiDirectoryCapKeptSiblingFile(t, snapshot)
+}
+
+func TestRepoWikiRemoteSnapshotBoundsEscapedOutput(t *testing.T) {
+	python, err := exec.LookPath("python")
+	if err != nil {
+		python, err = exec.LookPath("python3")
+	}
+	if err != nil {
+		t.Skip("python unavailable")
+	}
+	root := t.TempDir()
+	body := strings.Repeat("\x01", repoWikiReadFileBytes)
+	for i := 0; i < repoWikiReadFiles; i++ {
+		if err := os.WriteFile(filepath.Join(root, fmt.Sprintf("f%02d.md", i)), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	output, err := exec.Command(python, "-c", repoWikiRemoteSnapshotScript, root, "1").CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v: %s", err, output)
+	}
+	if len(output) > 768*1024+1 {
+		t.Fatalf("remote snapshot exceeded SSH output cap: %d bytes", len(output))
+	}
+	var snapshot repoWikiSnapshot
+	if err := json.Unmarshal(output, &snapshot); err != nil {
+		t.Fatalf("snapshot json: %v output=%s", err, output)
+	}
+	if snapshot.Truncated || len(snapshot.Files) != repoWikiReadFiles {
+		t.Fatalf("body trim changed coverage: files=%d truncated=%v", len(snapshot.Files), snapshot.Truncated)
+	}
+	if snapshot.Files[0].Content == "" || snapshot.Files[len(snapshot.Files)-1].Content != "" {
+		t.Fatal("body trim did not keep the highest-ranked excerpts")
+	}
+	metaOut, err := exec.Command(python, "-c", repoWikiRemoteSnapshotScript, root, "0").CombinedOutput()
+	if err != nil {
+		t.Fatalf("metadata: %v: %s", err, metaOut)
+	}
+	var meta repoWikiSnapshot
+	if err := json.Unmarshal(metaOut, &meta); err != nil {
+		t.Fatal(err)
+	}
+	if repoWikiTreeFingerprint(meta) != repoWikiTreeFingerprint(snapshot) {
+		t.Fatalf("body transport trim changed the tree fingerprint: meta truncated=%v files=%d body truncated=%v files=%d", meta.Truncated, len(meta.Files), snapshot.Truncated, len(snapshot.Files))
+	}
+}
+
+func TestRepoWikiRemoteSnapshotTrimsOutputInBatches(t *testing.T) {
+	python, err := exec.LookPath("python")
+	if err != nil {
+		python, err = exec.LookPath("python3")
+	}
+	if err != nil {
+		t.Skip("python unavailable")
+	}
+	root := t.TempDir()
+	body := strings.Repeat("x", repoWikiReadFileBytes)
+	for i := 0; i < repoWikiReadFiles; i++ {
+		if err := os.WriteFile(filepath.Join(root, fmt.Sprintf("f%02d.md", i)), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	script := strings.Replace(repoWikiRemoteSnapshotScript, "max_output_bytes = 768 * 1024", "max_output_bytes = 4096", 1)
+	instrumented := `
+import json as _repo_wiki_json
+_repo_wiki_dumps = _repo_wiki_json.dumps
+_repo_wiki_dump_calls = 0
+def _repo_wiki_counted_dumps(*args, **kwargs):
+    global _repo_wiki_dump_calls
+    _repo_wiki_dump_calls += 1
+    return _repo_wiki_dumps(*args, **kwargs)
+_repo_wiki_json.dumps = _repo_wiki_counted_dumps
+` + script + `
+sys.stderr.write(str(_repo_wiki_dump_calls))
+`
+	command := exec.Command(python, "-c", instrumented, root, "1")
+	var stderr strings.Builder
+	command.Stderr = &stderr
+	output, err := command.Output()
+	if err != nil {
+		t.Fatalf("%v: %s", err, stderr.String())
+	}
+	calls, err := strconv.Atoi(strings.TrimSpace(stderr.String()))
+	if err != nil {
+		t.Fatalf("serialization count=%q: %v", stderr.String(), err)
+	}
+	if calls > 10 {
+		t.Fatalf("output trimming serialized the snapshot %d times", calls)
+	}
+	if len(output) > 4096 {
+		t.Fatalf("bounded output=%d bytes", len(output))
+	}
+	var snapshot repoWikiSnapshot
+	if err := json.Unmarshal(output, &snapshot); err != nil {
+		t.Fatalf("snapshot json: %v", err)
+	}
+	if snapshot.Truncated || len(snapshot.Files) != repoWikiReadFiles {
+		t.Fatalf("body trim changed coverage: files=%d truncated=%v", len(snapshot.Files), snapshot.Truncated)
+	}
+}
+
+func TestRepoWikiRemoteSnapshotMetadataOmitsBodies(t *testing.T) {
+	python, err := exec.LookPath("python")
+	if err != nil {
+		python, err = exec.LookPath("python3")
+	}
+	if err != nil {
+		t.Skip("python unavailable")
+	}
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("# Keep\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	output, err := exec.Command(python, "-c", repoWikiRemoteSnapshotScript, root, "0").CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v: %s", err, output)
+	}
+	var snapshot repoWikiSnapshot
+	if err := json.Unmarshal(output, &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.Files) != 1 || snapshot.Files[0].Content != "" {
+		t.Fatalf("metadata scan transferred bodies: %+v", snapshot.Files)
+	}
+}
+
+type repoWikiCancelAfterChecks struct {
+	context.Context
+	cancel   context.CancelFunc
+	checks   int
+	cancelAt int
+}
+
+func (c *repoWikiCancelAfterChecks) Err() error {
+	c.checks++
+	if c.checks >= c.cancelAt {
+		c.cancel()
+	}
+	return c.Context.Err()
+}
+
+func TestReplaceRepoWikiFilesPreflightsEveryTarget(t *testing.T) {
+	root := t.TempDir()
+	wiki := filepath.Join(root, repoWikiDir)
+	if err := os.Mkdir(wiki, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	index := filepath.Join(wiki, "index.md")
+	if err := os.WriteFile(index, []byte("old index"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(wiki, "architecture.md"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ws := &repoWikiWorkspace{kind: "local", root: root}
+	err := replaceRepoWikiFiles(context.Background(), ws, []RepoWikiPage{
+		{Path: repoWikiDir + "/index.md", Content: "new index"},
+		{Path: repoWikiDir + "/architecture.md", Content: "new architecture"},
+	})
+	if err == nil {
+		t.Fatal("directory target should fail before any page is replaced")
+	}
+	data, readErr := os.ReadFile(index)
+	if readErr != nil || string(data) != "old index" {
+		t.Fatalf("preflight failure mixed generations: index=%q err=%v", data, readErr)
+	}
+}
+
+func TestReplaceRepoWikiFilesRollsBackAfterCancellation(t *testing.T) {
+	root := t.TempDir()
+	wiki := filepath.Join(root, repoWikiDir)
+	if err := os.Mkdir(wiki, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{"index.md": "old index", ".state.json": "old state"} {
+		if err := os.WriteFile(filepath.Join(wiki, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base, cancel := context.WithCancel(context.Background())
+	ctx := &repoWikiCancelAfterChecks{Context: base, cancel: cancel, cancelAt: 6}
+	ws := &repoWikiWorkspace{kind: "local", root: root, ctx: ctx}
+	err := replaceRepoWikiFiles(ctx, ws, []RepoWikiPage{
+		{Path: repoWikiDir + "/index.md", Content: "new index"},
+		{Path: repoWikiStateFile, Content: "new state"},
+	})
+	if err == nil {
+		t.Fatal("cancelled replacement should fail")
+	}
+	for name, want := range map[string]string{"index.md": "old index", ".state.json": "old state"} {
+		data, readErr := os.ReadFile(filepath.Join(wiki, name))
+		if readErr != nil || string(data) != want {
+			t.Fatalf("rollback did not restore %s: content=%q err=%v", name, data, readErr)
+		}
+	}
+}
+
+func writeRepoWikiRankedDirFixture(t *testing.T, root string) {
+	t.Helper()
+	if err := os.Mkdir(filepath.Join(root, "aaa"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "aaa", "note.txt"), []byte("pad\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "src"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "src", "main.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func assertRepoWikiFileWindowKeptHighScore(t *testing.T, snapshot repoWikiSnapshot) {
+	t.Helper()
+	if !snapshot.Truncated {
+		t.Fatal("dropped low-score file did not mark the snapshot truncated")
+	}
+	var sawMain, sawPad bool
+	for _, file := range snapshot.Files {
+		switch file.Path {
+		case "main.go":
+			sawMain = true
+		case "aaa.txt":
+			sawPad = true
+		}
+	}
+	if !sawMain || sawPad {
+		names := make([]string, 0, len(snapshot.Files))
+		for _, file := range snapshot.Files {
+			names = append(names, file.Path)
+		}
+		t.Fatalf("file window main=%v pad=%v files=%s", sawMain, sawPad, strings.Join(names, ","))
+	}
+}
+
+func assertRepoWikiDirectoryCapKeptSiblingFile(t *testing.T, snapshot repoWikiSnapshot) {
+	t.Helper()
+	if !snapshot.Truncated {
+		t.Fatal("dropped directory did not mark the snapshot truncated")
+	}
+	var sawReadme, sawMain, sawPad bool
+	for _, file := range snapshot.Files {
+		switch file.Path {
+		case "README.md":
+			sawReadme = true
+		case "src/main.go":
+			sawMain = true
+		case "aaa/note.txt":
+			sawPad = true
+		}
+	}
+	if !sawReadme || !sawMain || sawPad {
+		names := make([]string, 0, len(snapshot.Files))
+		for _, file := range snapshot.Files {
+			names = append(names, file.Path)
+		}
+		t.Fatalf("sibling file main=%v readme=%v pad=%v files=%s", sawMain, sawReadme, sawPad, strings.Join(names, ","))
+	}
+}
+
+func assertRepoWikiRankedDirKeptSrc(t *testing.T, snapshot repoWikiSnapshot) {
+	t.Helper()
+	if !snapshot.Truncated {
+		t.Fatal("lower-ranked directory was kept inside the walk window")
+	}
+	var sawMain, sawPad bool
+	for _, file := range snapshot.Files {
+		switch file.Path {
+		case "src/main.go":
+			sawMain = true
+		case "aaa/note.txt":
+			sawPad = true
+		}
+	}
+	if !sawMain || sawPad {
+		names := make([]string, 0, len(snapshot.Files))
+		for _, file := range snapshot.Files {
+			names = append(names, file.Path)
+		}
+		t.Fatalf("ranked window main=%v pad=%v files=%s", sawMain, sawPad, strings.Join(names, ","))
+	}
 }
 
 func writeRepoWikiScanFixture(t *testing.T, root string) {

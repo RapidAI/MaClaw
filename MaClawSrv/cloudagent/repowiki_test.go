@@ -128,6 +128,170 @@ func TestBrowseRepoWikiSnapshotKeepsHighValueFiles(t *testing.T) {
 	}
 }
 
+func TestBrowseRepoWikiSnapshotRanksDirectoryBeforeTheKeepWindow(t *testing.T) {
+	previousKeep := repoWikiSnapshotDirKeepLimit
+	previousScan := repoWikiSnapshotDirScanLimit
+	repoWikiSnapshotDirKeepLimit = 1
+	repoWikiSnapshotDirScanLimit = 8
+	t.Cleanup(func() {
+		repoWikiSnapshotDirKeepLimit = previousKeep
+		repoWikiSnapshotDirScanLimit = previousScan
+	})
+	rt := openRuntime(t)
+	spec := putSession(t, rt, "http://127.0.0.1:9")
+	root := seedWorkspace(t, rt, spec.ID)
+	if err := os.Mkdir(filepath.Join(root, "aaa"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "aaa", "note.txt"), []byte("pad\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "src"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "src", "main.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	raw := control(t, rt, spec.ID, "cloud_repo_wiki_snapshot", `{}`)
+	var snapshot repoWikiSnapshotResult
+	if err := json.Unmarshal(raw, &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if !snapshot.Truncated {
+		t.Fatal("lower-ranked directory was kept inside the walk window")
+	}
+	var sawMain, sawPad, sawSub bool
+	for _, file := range snapshot.Files {
+		switch file.Path {
+		case "src/main.go":
+			sawMain = true
+		case "aaa/note.txt":
+			sawPad = true
+		case "sub/b.go":
+			sawSub = true
+		}
+	}
+	if !sawMain || sawPad || sawSub {
+		names := make([]string, 0, len(snapshot.Files))
+		for _, file := range snapshot.Files {
+			names = append(names, file.Path)
+		}
+		t.Fatalf("ranked window main=%v pad=%v sub=%v files=%s", sawMain, sawPad, sawSub, strings.Join(names, ","))
+	}
+}
+
+func TestBrowseRepoWikiSnapshotDirectoryCapKeepsSiblingFiles(t *testing.T) {
+	previousKeep := repoWikiSnapshotDirKeepLimit
+	previousScan := repoWikiSnapshotDirScanLimit
+	repoWikiSnapshotDirKeepLimit = 1
+	repoWikiSnapshotDirScanLimit = 8
+	t.Cleanup(func() {
+		repoWikiSnapshotDirKeepLimit = previousKeep
+		repoWikiSnapshotDirScanLimit = previousScan
+	})
+	rt := openRuntime(t)
+	spec := putSession(t, rt, "http://127.0.0.1:9")
+	root := seedWorkspace(t, rt, spec.ID)
+	for _, name := range []string{"a.txt", ".hidden", "llm.json"} {
+		if err := os.Remove(filepath.Join(root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.RemoveAll(filepath.Join(root, "sub")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "aaa"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "aaa", "note.txt"), []byte("pad\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "src"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "src", "main.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("# Keep\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	raw := control(t, rt, spec.ID, "cloud_repo_wiki_snapshot", `{}`)
+	var snapshot repoWikiSnapshotResult
+	if err := json.Unmarshal(raw, &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if !snapshot.Truncated {
+		t.Fatal("dropped directory did not mark the snapshot truncated")
+	}
+	var sawReadme, sawMain, sawPad bool
+	for _, file := range snapshot.Files {
+		switch file.Path {
+		case "README.md":
+			sawReadme = strings.Contains(file.Content, "Keep")
+		case "src/main.go":
+			sawMain = true
+		case "aaa/note.txt":
+			sawPad = true
+		}
+	}
+	if !sawReadme || !sawMain || sawPad {
+		names := make([]string, 0, len(snapshot.Files))
+		for _, file := range snapshot.Files {
+			names = append(names, file.Path)
+		}
+		t.Fatalf("sibling file main=%v readme=%v pad=%v files=%s", sawMain, sawReadme, sawPad, strings.Join(names, ","))
+	}
+}
+
+func TestBrowseRepoWikiSnapshotFileWindowKeepsHighScore(t *testing.T) {
+	previousKeep := repoWikiSnapshotDirKeepLimit
+	previousScan := repoWikiSnapshotDirScanLimit
+	repoWikiSnapshotDirKeepLimit = 1
+	repoWikiSnapshotDirScanLimit = 8
+	t.Cleanup(func() {
+		repoWikiSnapshotDirKeepLimit = previousKeep
+		repoWikiSnapshotDirScanLimit = previousScan
+	})
+	rt := openRuntime(t)
+	spec := putSession(t, rt, "http://127.0.0.1:9")
+	root := seedWorkspace(t, rt, spec.ID)
+	if err := os.WriteFile(filepath.Join(root, "aaa.txt"), []byte("pad\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "main.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	raw := control(t, rt, spec.ID, "cloud_repo_wiki_snapshot", `{}`)
+	var snapshot repoWikiSnapshotResult
+	if err := json.Unmarshal(raw, &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if !snapshot.Truncated {
+		t.Fatal("dropped low-score file did not mark the snapshot truncated")
+	}
+	var sawMain, sawPad, sawTxt bool
+	for _, file := range snapshot.Files {
+		switch file.Path {
+		case "main.go":
+			sawMain = strings.Contains(file.Content, "package main")
+		case "aaa.txt":
+			sawPad = true
+		case "a.txt":
+			sawTxt = true
+		}
+	}
+	if !sawMain || sawPad || sawTxt {
+		names := make([]string, 0, len(snapshot.Files))
+		for _, file := range snapshot.Files {
+			names = append(names, file.Path)
+		}
+		t.Fatalf("file window main=%v pad=%v txt=%v files=%s", sawMain, sawPad, sawTxt, strings.Join(names, ","))
+	}
+}
+
 func TestBrowseRepoWikiSnapshotDoesNotFollowLinkedDirectory(t *testing.T) {
 	rt := openRuntime(t)
 	spec := putSession(t, rt, "http://127.0.0.1:9")
@@ -274,6 +438,118 @@ func TestBrowseRepoWikiWriteRejectsDirectoryReplacedAfterResolve(t *testing.T) {
 	data, err = os.ReadFile(filepath.Join(root, ".repowiki-original", "index.md"))
 	if err != nil || string(data) != "# Safe wiki\n" {
 		t.Fatalf("rooted wiki write=%q err=%v", data, err)
+	}
+}
+
+func TestBrowseRepoWikiDeleteOnlyRemovesRegularFiles(t *testing.T) {
+	rt := openRuntime(t)
+	spec := putSession(t, rt, "http://127.0.0.1:9")
+	root := seedWorkspace(t, rt, spec.ID)
+	wiki := filepath.Join(root, repoWikiDir)
+	if err := os.Mkdir(wiki, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	page := filepath.Join(wiki, "index.md")
+	if err := os.WriteFile(page, []byte("# Wiki\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	control(t, rt, spec.ID, "cloud_repo_wiki_delete", `{"path":".repowiki/index.md"}`)
+	if _, err := os.Stat(page); !os.IsNotExist(err) {
+		t.Fatalf("regular page was not deleted: %v", err)
+	}
+	if err := os.Mkdir(page, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	kept := filepath.Join(page, "keep.txt")
+	if err := os.WriteFile(kept, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	controlErr(t, rt, spec.ID, "cloud_repo_wiki_delete", `{"path":".repowiki/index.md"}`)
+	if data, err := os.ReadFile(kept); err != nil || string(data) != "keep" {
+		t.Fatalf("directory rollback target was recursively removed: data=%q err=%v", data, err)
+	}
+	controlErr(t, rt, spec.ID, "cloud_repo_wiki_delete", `{"path":".repowiki/../escape.md"}`)
+}
+
+func TestBrowseRepoWikiDeleteRejectsRedirectedPage(t *testing.T) {
+	rt := openRuntime(t)
+	spec := putSession(t, rt, "http://127.0.0.1:9")
+	root := seedWorkspace(t, rt, spec.ID)
+	if err := os.Mkdir(filepath.Join(root, repoWikiDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	kept := filepath.Join(outside, "keep.txt")
+	if err := os.WriteFile(kept, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	makeCloudRepoWikiDirLink(t, outside, filepath.Join(root, repoWikiDir, "index.md"))
+	controlErr(t, rt, spec.ID, "cloud_repo_wiki_delete", `{"path":".repowiki/index.md"}`)
+	if data, err := os.ReadFile(kept); err != nil || string(data) != "keep" {
+		t.Fatalf("redirected rollback target was removed: data=%q err=%v", data, err)
+	}
+}
+
+func TestRepoWikiSnapshotOutputBoundKeepsTreeIdentity(t *testing.T) {
+	body := strings.Repeat("\x01", repoWikiSnapshotReadFileBytes)
+	files := make([]repoWikiSnapshotFile, 0, repoWikiSnapshotReadFiles)
+	for i := 0; i < repoWikiSnapshotReadFiles; i++ {
+		files = append(files, repoWikiSnapshotFile{
+			Path:       fmt.Sprintf("f%02d.md", i),
+			Size:       int64(len(body)),
+			ModifiedAt: int64(i + 1),
+			Content:    body,
+		})
+	}
+	raw, err := marshalRepoWikiSnapshot(repoWikiSnapshotResult{RootName: "repo", Files: files, Truncated: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) > repoWikiSnapshotMaxOutputBytes {
+		t.Fatalf("output %d exceeds relay ceiling", len(raw))
+	}
+	var got repoWikiSnapshotResult
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if !got.Truncated || len(got.Files) != len(files) {
+		t.Fatalf("body trim changed coverage: files=%d truncated=%v", len(got.Files), got.Truncated)
+	}
+	if got.Files[0].Content == "" || got.Files[len(got.Files)-1].Content != "" {
+		t.Fatal("body trim did not keep the highest-ranked excerpts")
+	}
+	for i := range files {
+		if got.Files[i].Path != files[i].Path || got.Files[i].Size != files[i].Size || got.Files[i].ModifiedAt != files[i].ModifiedAt {
+			t.Fatalf("file identity changed at %d: %+v", i, got.Files[i])
+		}
+	}
+}
+
+func TestRepoWikiSnapshotOutputBoundShrinksOnlyWhenMetadataExceedsCeiling(t *testing.T) {
+	result := repoWikiSnapshotResult{
+		RootName: "repo",
+		Files: []repoWikiSnapshotFile{
+			{Path: "src/main.go", Size: 10, ModifiedAt: 1},
+			{Path: "z.go", Size: 10, ModifiedAt: 2},
+		},
+	}
+	one, err := json.Marshal(repoWikiSnapshotResult{RootName: result.RootName, Files: result.Files[:1], Truncated: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := marshalRepoWikiSnapshotLimited(result, len(one))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got repoWikiSnapshotResult
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if !got.Truncated || len(got.Files) != 1 || got.Files[0].Path != "src/main.go" {
+		t.Fatalf("metadata trim = %+v", got)
+	}
+	if _, err := marshalRepoWikiSnapshotLimited(repoWikiSnapshotResult{RootName: "repo", Files: result.Files[:1]}, 16); err == nil {
+		t.Fatal("a single file record past the ceiling should fail instead of returning a partial identity")
 	}
 }
 

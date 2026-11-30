@@ -81,7 +81,7 @@ func TestCloudBotPictureIgnoresOwnerNodePin(t *testing.T) {
 	if node, ok := svc.DesktopComputerNode(ctx, "tenant-a", "alice", "bot_alice"); !ok || node != "" {
 		t.Fatalf("computer node=%q ok=%v, empty node_id must stay the cloud computer", node, ok)
 	}
-	if got := desktopComputerForBot(Bot{OwnerUserID: "alice"}); got != "" {
+	if got := svc.desktopComputerFor(ctx, "tenant-a", "alice", Bot{OwnerUserID: "alice"}); got != "" {
 		t.Fatalf("desktop computer = %q, owner_node must not fill an empty bot node", got)
 	}
 
@@ -111,7 +111,7 @@ func TestBotNodeStillPinsItsOwnComputer(t *testing.T) {
 	if node, ok := svc.DesktopComputerNode(context.Background(), "tenant-a", "alice", "bot_local"); !ok || node != "node-local" {
 		t.Fatalf("computer node=%q ok=%v", node, ok)
 	}
-	if got := desktopComputerForBot(Bot{NodeID: " node-local ", OwnerUserID: "alice"}); got != "node-local" {
+	if got := svc.desktopComputerFor(context.Background(), "tenant-a", "alice", Bot{NodeID: " node-local ", OwnerUserID: "alice"}); got != "node-local" {
 		t.Fatalf("desktop computer = %q", got)
 	}
 }

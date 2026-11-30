@@ -127,6 +127,7 @@ vi.mock('../../../../wailsjs/go/main/App', () => {
         'KnowledgeUpdateOntologyTerm',
         'KnowledgeConfirmOntologyTerm',
         'KnowledgeRejectOntologyTerm',
+        'KnowledgeDiscardOntologyOverlay',
         'KnowledgeConfirmOntologyMetric',
         'KnowledgeRejectOntologyMetric',
         'KnowledgeRejectOntologyJoin',

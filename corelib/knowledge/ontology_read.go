@@ -48,15 +48,23 @@ type OntologyBinding struct {
 }
 
 type OntologyTerm struct {
-	ID             string            `json:"id"`
-	Name           string            `json:"name"`
-	NormalizedName string            `json:"normalized_name"`
-	Description    string            `json:"description,omitempty"`
-	Status         string            `json:"status"`
-	Origin         string            `json:"origin,omitempty"`
-	Synonyms       []string          `json:"synonyms,omitempty"`
-	Edited         bool              `json:"edited,omitempty"`
-	Bindings       []OntologyBinding `json:"bindings,omitempty"`
+	ID                    string            `json:"id"`
+	Name                  string            `json:"name"`
+	NormalizedName        string            `json:"normalized_name"`
+	Description           string            `json:"description,omitempty"`
+	Status                string            `json:"status"`
+	Origin                string            `json:"origin,omitempty"`
+	Synonyms              []string          `json:"synonyms,omitempty"`
+	Edited                bool              `json:"edited,omitempty"`
+	Bindings              []OntologyBinding `json:"bindings,omitempty"`
+	FamilyKey             string            `json:"-"`
+	AssetID               string            `json:"-"`
+	LocalOverlay          bool              `json:"local_overlay,omitempty"`
+	OverlayName           string            `json:"overlay_name,omitempty"`
+	OverlayDescription    string            `json:"overlay_description,omitempty"`
+	OverlaySynonyms       []string          `json:"overlay_synonyms,omitempty"`
+	OverlayDescriptionSet bool              `json:"-"`
+	OverlayRejected       bool              `json:"overlay_rejected,omitempty"`
 }
 
 type OntologyTermList struct {
@@ -124,18 +132,43 @@ func (s *SQLiteStore) OntologySearchTerms(ctx context.Context, opts OntologyRead
 	needle := "%" + escapeSQLiteLikePattern(query) + "%"
 	normalized := normalizeSpreadsheetColumnName(query)
 	where, args := ontologySourceWhere(opts)
+	// FTS is an extra id set. A bad MATCH expression must not fail the LIKE search.
+	ftsIDs, err := s.ontologySearchFTSTermIDs(ctx, opts, buildFTSQuerySegmented(query), ontologySearchMaxLimit)
+	if err != nil {
+		return OntologyTermList{}, err
+	}
+	matchSQL := `t.normalized_name = ? OR t.name LIKE ? ESCAPE '\' OR t.description LIKE ? ESCAPE '\' OR t.synonyms_json LIKE ? ESCAPE '\'`
 	termArgs := []any{normalized, needle, needle, needle}
+	if len(ftsIDs) > 0 {
+		matchSQL += ` OR t.id IN (` + strings.TrimRight(strings.Repeat("?,", len(ftsIDs)), ",") + `)`
+		for _, id := range ftsIDs {
+			termArgs = append(termArgs, id)
+		}
+	}
 	termArgs = append(termArgs, args...)
-	termArgs = append(termArgs, normalized, limit)
-	rows, err := s.db.QueryContext(ctx, `SELECT t.id, t.name, t.normalized_name, t.description, t.status, t.origin, t.synonyms_json, t.edited
+	termArgs = append(termArgs, normalized)
+	orderBy := `ORDER BY CASE WHEN t.normalized_name = ? THEN 0 ELSE 1 END, t.updated_at DESC`
+	if len(ftsIDs) > 0 {
+		var b strings.Builder
+		b.WriteString("CASE t.id")
+		for i, id := range ftsIDs {
+			fmt.Fprintf(&b, " WHEN ? THEN %d", i)
+			termArgs = append(termArgs, id)
+		}
+		b.WriteString(" ELSE ? END")
+		termArgs = append(termArgs, len(ftsIDs))
+		orderBy = `ORDER BY CASE WHEN t.normalized_name = ? THEN 0 ELSE 1 END, ` + b.String() + `, t.updated_at DESC`
+	}
+	termArgs = append(termArgs, limit)
+	rows, err := s.db.QueryContext(ctx, `SELECT t.id, t.name, t.normalized_name, t.description, t.status, t.origin, t.synonyms_json, t.edited, t.family_key, COALESCE(t.asset_id, '')
 		FROM kb_ontology_terms t
-		WHERE (t.normalized_name = ? OR t.name LIKE ? ESCAPE '\' OR t.description LIKE ? ESCAPE '\' OR t.synonyms_json LIKE ? ESCAPE '\')
+		WHERE (`+matchSQL+`)
 		  AND EXISTS (
 			SELECT 1 FROM kb_ontology_term_bindings b
 			JOIN knowledge_sources s ON s.id = b.source_id
 			WHERE b.term_id = t.id AND `+strings.Join(where, " AND ")+`
 		  )
-		ORDER BY CASE WHEN t.normalized_name = ? THEN 0 ELSE 1 END, t.updated_at DESC
+		`+orderBy+`
 		LIMIT ?`, termArgs...)
 	if err != nil {
 		return OntologyTermList{}, err
@@ -148,7 +181,98 @@ func (s *SQLiteStore) OntologySearchTerms(ctx context.Context, opts OntologyRead
 	if err := s.attachVisibleOntologyBindings(ctx, opts, terms); err != nil {
 		return OntologyTermList{}, err
 	}
+	if err := s.attachTermOverlays(ctx, terms); err != nil {
+		return OntologyTermList{}, err
+	}
 	return OntologyTermList{Terms: terms}, nil
+}
+
+// ontologySearchFTSTermIDs reads kb_ontology_terms_fts for search_terms only.
+// Callers keep the LIKE scan when this returns no ids. Context cancellation
+// still fails the search. An invalid MATCH expression does not.
+func (s *SQLiteStore) ontologySearchFTSTermIDs(ctx context.Context, opts OntologyReadOptions, matchExpr string, limit int) ([]string, error) {
+	matchExpr = strings.TrimSpace(matchExpr)
+	if matchExpr == "" || s == nil || s.db == nil {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = ontologySearchMaxLimit
+	}
+	ok, err := tableExists(ctx, s.db, "kb_ontology_terms_fts")
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, nil
+	}
+	if !ok {
+		return nil, nil
+	}
+	where, args := ontologySourceWhere(opts)
+	qargs := make([]any, 0, len(args)+2)
+	qargs = append(qargs, matchExpr)
+	qargs = append(qargs, args...)
+	qargs = append(qargs, limit)
+	rows, err := s.db.QueryContext(ctx, `SELECT term_id FROM kb_ontology_terms_fts
+		WHERE kb_ontology_terms_fts MATCH ?
+		  AND EXISTS (
+			SELECT 1 FROM kb_ontology_term_bindings b
+			JOIN knowledge_sources s ON s.id = b.source_id
+			WHERE b.term_id = kb_ontology_terms_fts.term_id AND `+strings.Join(where, " AND ")+`
+		  )
+		ORDER BY bm25(kb_ontology_terms_fts)
+		LIMIT ?`, qargs...)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if ontologyFTSMatchIgnored(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	defer rows.Close()
+	ids := make([]string, 0, limit)
+	seen := make(map[string]struct{}, limit)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if ontologyFTSMatchIgnored(err) {
+				return nil, nil
+			}
+			return nil, err
+		}
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if ontologyFTSMatchIgnored(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return ids, nil
+}
+
+func ontologyFTSMatchIgnored(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "fts5:") || strings.Contains(msg, "no such table")
 }
 
 func (s *SQLiteStore) OntologyGetTerm(ctx context.Context, opts OntologyReadOptions) (OntologyTermList, error) {
@@ -165,7 +289,7 @@ func (s *SQLiteStore) OntologyGetTerm(ctx context.Context, opts OntologyReadOpti
 		return OntologyTermList{}, err
 	}
 	where, args := ontologySourceWhere(opts)
-	q := `SELECT DISTINCT t.id, t.name, t.normalized_name, t.description, t.status, t.origin, t.synonyms_json, t.edited
+	q := `SELECT DISTINCT t.id, t.name, t.normalized_name, t.description, t.status, t.origin, t.synonyms_json, t.edited, t.family_key, COALESCE(t.asset_id, '')
 		FROM kb_ontology_terms t
 		JOIN kb_ontology_term_bindings b ON b.term_id = t.id
 		JOIN knowledge_sources s ON s.id = b.source_id
@@ -189,6 +313,9 @@ func (s *SQLiteStore) OntologyGetTerm(ctx context.Context, opts OntologyReadOpti
 		return OntologyTermList{}, err
 	}
 	if err := s.attachVisibleOntologyBindings(ctx, opts, terms); err != nil {
+		return OntologyTermList{}, err
+	}
+	if err := s.attachTermOverlays(ctx, terms); err != nil {
 		return OntologyTermList{}, err
 	}
 	return OntologyTermList{Terms: terms}, nil
@@ -240,7 +367,7 @@ func scanOntologyTerms(rows *sql.Rows) ([]OntologyTerm, error) {
 		var term OntologyTerm
 		var synonyms string
 		var edited int
-		if err := rows.Scan(&term.ID, &term.Name, &term.NormalizedName, &term.Description, &term.Status, &term.Origin, &synonyms, &edited); err != nil {
+		if err := rows.Scan(&term.ID, &term.Name, &term.NormalizedName, &term.Description, &term.Status, &term.Origin, &synonyms, &edited, &term.FamilyKey, &term.AssetID); err != nil {
 			return nil, err
 		}
 		term.Edited = edited != 0

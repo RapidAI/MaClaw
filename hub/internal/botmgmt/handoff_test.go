@@ -11,7 +11,17 @@ import (
 	"testing"
 )
 
+// allowAllHandoffOrigins lifts the remote-dial check for tests whose fake
+// upstreams listen on loopback.
+func allowAllHandoffOrigins(t *testing.T) {
+	t.Helper()
+	prev := HandoffOriginDialable
+	HandoffOriginDialable = func(string) bool { return true }
+	t.Cleanup(func() { HandoffOriginDialable = prev })
+}
+
 func TestDesktopHandoffStaysOnHub(t *testing.T) {
+	allowAllHandoffOrigins(t)
 	var seen string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seen = r.URL.Path
@@ -20,7 +30,7 @@ func TestDesktopHandoffStaysOnHub(t *testing.T) {
 	}))
 	defer upstream.Close()
 	svc := NewService(&memSettings{})
-	gated := svc.gateDesktopHandoff(upstream.URL + "/vnc.html?autoconnect=1", "")
+	gated := svc.gateDesktopHandoff(upstream.URL+"/vnc.html?autoconnect=1", "")
 	if strings.Contains(gated, "127.0.0.1") || strings.Contains(gated, upstream.URL) || !strings.Contains(gated, "/vnc.html") || !strings.Contains(gated, "reconnect=1") {
 		t.Fatalf("gated=%q", gated)
 	}
@@ -45,6 +55,7 @@ func TestDesktopHandoffStaysOnHub(t *testing.T) {
 }
 
 func TestDesktopHandoffKeepsTheTunnelPrefix(t *testing.T) {
+	allowAllHandoffOrigins(t)
 	var seenPath, seenAuth string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seenPath = r.URL.Path
@@ -75,6 +86,7 @@ func TestDesktopHandoffKeepsTheTunnelPrefix(t *testing.T) {
 }
 
 func TestDesktopHandoffTunnelSurvivesRestart(t *testing.T) {
+	allowAllHandoffOrigins(t)
 	var seenPath, seenAuth string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seenPath = r.URL.Path
@@ -123,6 +135,7 @@ func TestDesktopHandoffTunnelSurvivesRestart(t *testing.T) {
 }
 
 func TestDesktopHandoffCarriesThePointer(t *testing.T) {
+	allowAllHandoffOrigins(t)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/websockify" || !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
 			http.NotFound(w, r)
@@ -143,7 +156,7 @@ func TestDesktopHandoffCarriesThePointer(t *testing.T) {
 	}))
 	defer upstream.Close()
 	svc := NewService(&memSettings{})
-	gated := svc.gateDesktopHandoff(upstream.URL + "/vnc.html?autoconnect=1", "")
+	gated := svc.gateDesktopHandoff(upstream.URL+"/vnc.html?autoconnect=1", "")
 	token, _, err := ParseHandoffPath(gated)
 	if err != nil {
 		t.Fatal(err)

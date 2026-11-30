@@ -182,11 +182,14 @@ func TestSupervisorH264MSEBoundsSlowViewerQueue(t *testing.T) {
 	out := runSupervisorPython(t, `
 import socket
 v = sup.H264Viewer(socket.socketpair()[0], 20, "", True, mse=True)
-for i in range(sup.H264_MAX_QUEUED):
+for i in range(8):
     print(v.offer_mse(b"x"))
-print(len(v.queue), v.offer_mse(b"overflow"), len(v.queue), v.closed.is_set(), v.close_reason)
+print(len(v.queue), v.queued_bytes, v.closed.is_set())
+v2 = sup.H264Viewer(socket.socketpair()[0], 20, "", True, mse=True)
+print(v2.offer_mse(b"x" * sup.H264_MAX_QUEUED_MSE_BYTES))
+print(v2.offer_mse(b"overflow"), len(v2.queue), v2.closed.is_set(), v2.close_reason)
 `)
-	if out != "True\nTrue\nTrue\n3 False 3 True slow_viewer" {
+	if out != "True\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\n8 8 False\nTrue\nFalse 1 True slow_viewer" {
 		t.Fatalf("got %q", out)
 	}
 }

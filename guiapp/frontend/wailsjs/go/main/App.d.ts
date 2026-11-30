@@ -1852,6 +1852,8 @@ export function KnowledgeConfirmOntologyTerm(arg1:any):Promise<any>;
 
 export function KnowledgeRejectOntologyTerm(arg1:any):Promise<any>;
 
+export function KnowledgeDiscardOntologyOverlay(arg1:any):Promise<any>;
+
 export function KnowledgeConfirmOntologyMetric(arg1:any):Promise<any>;
 
 export function KnowledgeRejectOntologyMetric(arg1:any):Promise<any>;
@@ -3443,6 +3445,8 @@ export function UpdateDesktopBotCapabilities(arg1:any):Promise<any>;
 
 export function ImportDesktopBotMCP(arg1:string):Promise<any>;
 
+export function InstallDesktopBotMCPServers(arg1:Array<string>):Promise<any>;
+
 export function SaveBotLocalAccess(arg1:any):Promise<any>;
 
 export function PickBotLocalAccessFolder():Promise<string>;
@@ -3470,6 +3474,8 @@ export function CopyTaskFilesToCloudAgent(arg1:string, arg2:string):Promise<main
 export function CopyCloudAgentFilesToLocal(arg1:string, arg2:string):Promise<main.TaskFileTransferResult>;
 
 export function ClearTransferredTaskFiles(arg1:string):Promise<void>;
+
+export function RetireTransferredLocalTask(arg1:string):Promise<void>;
 
 export function DeleteCloudAgent(arg1:string):Promise<void>;
 

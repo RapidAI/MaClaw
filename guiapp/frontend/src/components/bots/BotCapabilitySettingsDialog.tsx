@@ -2,7 +2,8 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useSafeBackdropDismiss } from '../../hooks/useSafeBackdropDismiss';
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import { localizeText } from '../../i18n';
-import { GetDesktopBotCapabilityPage, ImportDesktopBotMCP, UpdateDesktopBotCapabilities } from '../../../wailsjs/go/main/App';
+import { GetDesktopBotCapabilityPage, ImportDesktopBotMCP, InstallDesktopBotMCPServers, ListLocalMCPServers, ListMCPServers, UpdateDesktopBotCapabilities } from '../../../wailsjs/go/main/App';
+import { openBotCapabilityManager } from '../../utils/botCapabilityNavigation';
 
 export type DesktopBotMCPRow = {
     id: string;
@@ -10,6 +11,7 @@ export type DesktopBotMCPRow = {
     transport: string;
     url?: string;
     command?: string;
+    args?: string[];
     disabled?: boolean;
     secret_set?: boolean;
 };
@@ -28,6 +30,32 @@ export type DesktopBotCapabilityPage = {
     warning?: string;
 };
 
+type LocalMCPServerView = {
+    id: string;
+    name: string;
+    command?: string;
+    args?: string[];
+    disabled?: boolean;
+};
+
+type RemoteMCPServerView = {
+    id: string;
+    name: string;
+    endpoint_url?: string;
+};
+
+/** One selectable row: the account set plus this MaClaw's installed servers. */
+type MCPCatalogRow = {
+    id: string;
+    name: string;
+    transport: 'stdio' | 'http';
+    detail: string;
+    installed: boolean;
+    disabled?: boolean;
+    secretSet?: boolean;
+    localDisabled?: boolean;
+};
+
 function words(lang: string) {
     const L = (en: string, zh: string, hant?: string) => localizeText(lang, en, zh, hant);
     return {
@@ -38,26 +66,37 @@ function words(lang: string) {
             '儲存在伺服器上，這個帳號建立的每個 Bot 都用同一份。HTTP 由雲端呼叫。本機命令和它的環境變數會存到伺服器，在這個帳號的雲端桌面裡執行，這台電腦關機也不影響。技能正文也會上傳。',
         ),
         mcp: L('MCP', 'MCP', 'MCP'),
-        copy: L('Copy from this MaClaw', '从本机 MaClaw 复制', '從本機 MaClaw 複製'),
+        mcpPickHint: L(
+            'Pick from the MCP servers installed in this MaClaw. Checking one gives it to every bot of this account; unchecking removes it.',
+            '从本机 MaClaw 已安装的 MCP 中勾选，勾选后这个账号的每个 Bot 都能用，取消勾选即移除。',
+            '從本機 MaClaw 已安裝的 MCP 中勾選，勾選後這個帳號的每個 Bot 都能用，取消勾選即移除。',
+        ),
         add: L('Add JSON', '添加 JSON', '新增 JSON'),
         addHint: L('Paste an mcpServers JSON block.', '粘贴 mcpServers JSON。', '貼上 mcpServers JSON。'),
         saveJSON: L('Add', '添加', '新增'),
-        cancel: L('Cancel', '取消', '取消'),
-        remove: L('Remove', '移除', '移除'),
         off: L('Off', '停用', '停用'),
         on: L('On', '启用', '啟用'),
         secret: L('key stored', '已保存密钥', '已儲存金鑰'),
         stdio: L('cloud desktop', '云端桌面', '雲端桌面'),
-        emptyMCP: L('No MCP yet.', '还没有 MCP。', '還沒有 MCP。'),
+        installed: L('Added for bots', '已给 Bot 安装', '已給 Bot 安裝'),
+        localDisabled: L('Off in this MaClaw', '本机已停用', '本機已停用'),
+        installMCP: L('Install MCP', '安装 MCP', '安裝 MCP'),
+        installSkill: L('Install skill', '安装技能', '安裝技能'),
+        emptyMCP: L('No MCP installed here yet.', '本机还没有已安装的 MCP。', '本機還沒有已安裝的 MCP。'),
         skills: L('Skills', '技能', '技能'),
-        emptySkills: L('No skills yet.', '还没有技能。', '還沒有技能。'),
+        skillPickHint: L(
+            'Pick from the skills installed in this MaClaw. Checking one uploads its text for every bot of this account.',
+            '从本机已安装的技能中勾选，勾选后技能正文会上传，这个账号的每个 Bot 都能用。',
+            '從本機已安裝的技能中勾選，勾選後技能正文會上傳，這個帳號的每個 Bot 都能用。',
+        ),
+        emptySkills: L('No skills installed here yet.', '本机还没有已安装的技能。', '本機還沒有已安裝的技能。'),
         use: L('Bots can use this', 'Bot 可以使用', 'Bot 可以使用'),
         serverOnly: L('On the account, not installed here', '已在账号上，这台电脑没有安装', '已在帳號上，這台電腦沒有安裝'),
         newSkill: L('New skill', '新安装技能', '新安裝技能'),
         skillName: L('Name', '名称', '名稱'),
         skillDesc: L('What it is for', '用途', '用途'),
         skillBody: L('Instructions', '说明', '說明'),
-        install: L('Install for bots', '安装并给 Bot 用', '安裝並給 Bot 用'),
+        installBody: L('Install for bots', '安装并给 Bot 用', '安裝並給 Bot 用'),
         close: L('Close', '关闭', '關閉'),
         loading: L('Loading…', '加载中…', '載入中…'),
         saved: L('Saved. Every bot on this account can use it.', '已保存。这个账号的每个 Bot 都可以用。', '已儲存。這個帳號的每個 Bot 都可以用。'),
@@ -71,11 +110,79 @@ type Props = {
     onClose: () => void;
 };
 
-/** MCP and skills for every desktop bot of this account. */
+/** Command line of a stdio server, for telling same-kind servers apart. */
+function stdioDetail(command?: string, args?: string[]): string {
+    return [command, ...(args || [])].filter(part => !!part && String(part).trim() !== '').join(' ');
+}
+
+/** Build the selectable MCP list: account rows first, then this computer's
+ * installed servers that are not on the account yet. A registry entry whose
+ * id OR name matches an account row is already represented by that row — the
+ * account may have normalized a raw registry id, so the name match keeps the
+ * list free of duplicates and removal goes through the account id. */
+function buildMCPCatalog(
+    mcp: DesktopBotMCPRow[],
+    localServers: LocalMCPServerView[],
+    remoteServers: RemoteMCPServerView[],
+): MCPCatalogRow[] {
+    const catalog: MCPCatalogRow[] = [];
+    const seenIds = new Set<string>();
+    const seenNames = new Set<string>();
+    for (const row of mcp) {
+        const transport = row.transport === 'stdio' ? 'stdio' : 'http';
+        seenIds.add(row.id);
+        const name = row.name.trim().toLowerCase();
+        if (name) seenNames.add(name);
+        catalog.push({
+            id: row.id,
+            name: row.name,
+            transport,
+            detail: transport === 'stdio' ? stdioDetail(row.command, row.args) : (row.url || ''),
+            installed: true,
+            disabled: row.disabled,
+            secretSet: row.secret_set,
+        });
+    }
+    const known = (id?: string, name?: string) => {
+        if (id && seenIds.has(id)) return true;
+        const key = (name || '').trim().toLowerCase();
+        return !!key && seenNames.has(key);
+    };
+    for (const s of localServers) {
+        if (!s?.id || known(s.id, s.name)) continue;
+        seenIds.add(s.id);
+        catalog.push({
+            id: s.id,
+            name: s.name || s.id,
+            transport: 'stdio',
+            detail: stdioDetail(s.command, s.args),
+            installed: false,
+            localDisabled: s.disabled,
+        });
+    }
+    for (const s of remoteServers) {
+        if (!s?.id || known(s.id, s.name)) continue;
+        seenIds.add(s.id);
+        catalog.push({
+            id: s.id,
+            name: s.name || s.id,
+            transport: 'http',
+            detail: s.endpoint_url || '',
+            installed: false,
+        });
+    }
+    return catalog;
+}
+
+/** MCP and skills for every desktop bot of this account, picked from what
+ * this MaClaw has installed. The 安装 buttons open the matching management
+ * page; coming back to the Bot tab reopens this dialog. */
 export function BotCapabilitySettingsDialog({ heading, tabs, lang, onClose }: Props) {
     const w = words(lang);
     const titleId = useId();
     const [page, setPage] = useState<DesktopBotCapabilityPage | null>(null);
+    const [localServers, setLocalServers] = useState<LocalMCPServerView[]>([]);
+    const [remoteServers, setRemoteServers] = useState<RemoteMCPServerView[]>([]);
     const [busy, setBusy] = useState(false);
     const [notice, setNotice] = useState('');
     const [jsonOpen, setJsonOpen] = useState(false);
@@ -97,10 +204,22 @@ export function BotCapabilitySettingsDialog({ heading, tabs, lang, onClose }: Pr
         }).catch((error: unknown) => {
             if (live) setNotice(error instanceof Error ? error.message : String(error));
         });
+        // The selectable catalog is this MaClaw's own MCP config. A failed
+        // read keeps the account rows; the management page is where the
+        // operator fixes a broken config.
+        ListLocalMCPServers().then((rows: unknown) => {
+            if (live) setLocalServers(Array.isArray(rows) ? rows as LocalMCPServerView[] : []);
+        }).catch(() => { if (live) setLocalServers([]); });
+        ListMCPServers().then((rows: unknown) => {
+            if (live) setRemoteServers(Array.isArray(rows) ? rows as RemoteMCPServerView[] : []);
+        }).catch(() => { if (live) setRemoteServers([]); });
         return () => { live = false; };
     }, []);
 
-    const run = async (work: () => Promise<DesktopBotCapabilityPage>) => {
+    /** Apply one change and refresh the page. `reset` clears only the form
+     * the action came from — a checkbox toggle must not wipe a JSON or skill
+     * form the operator is still typing in. */
+    const run = async (work: () => Promise<DesktopBotCapabilityPage>, reset?: 'json' | 'skill') => {
         if (busy) return;
         setBusy(true);
         setNotice('');
@@ -108,12 +227,16 @@ export function BotCapabilitySettingsDialog({ heading, tabs, lang, onClose }: Pr
             const next = await work();
             setPage(next || { mcp: [], skills: [] });
             setNotice(next?.warning || w.saved);
-            setJsonOpen(false);
-            setJsonText('');
-            setSkillOpen(false);
-            setSkillName('');
-            setSkillDesc('');
-            setSkillBody('');
+            if (reset === 'json') {
+                setJsonOpen(false);
+                setJsonText('');
+            }
+            if (reset === 'skill') {
+                setSkillOpen(false);
+                setSkillName('');
+                setSkillDesc('');
+                setSkillBody('');
+            }
         } catch (error) {
             setNotice(error instanceof Error ? error.message : String(error));
         } finally {
@@ -123,6 +246,23 @@ export function BotCapabilitySettingsDialog({ heading, tabs, lang, onClose }: Pr
 
     const mcp = page?.mcp || [];
     const skills = page?.skills || [];
+    const catalog = buildMCPCatalog(mcp, localServers, remoteServers);
+
+    const toggleCatalogRow = (row: MCPCatalogRow) => {
+        if (row.installed) {
+            void run(() => UpdateDesktopBotCapabilities({ remove_mcp: [row.id] }));
+        } else {
+            void run(() => InstallDesktopBotMCPServers([row.id]));
+        }
+    };
+
+    /** 安装 button: leave for the management page; the workspace reopens this
+     * dialog when the operator comes back to the Bot tab. */
+    const openManager = (target: 'skills' | 'mcp') => {
+        if (busy) return;
+        onClose();
+        openBotCapabilityManager(target);
+    };
 
     return (
         <div className="modal-backdrop custom-dialog-backdrop bot-llm-dialog-backdrop" {...backdropProps} onKeyDown={onKeyDown}>
@@ -143,27 +283,41 @@ export function BotCapabilitySettingsDialog({ heading, tabs, lang, onClose }: Pr
                     <section className="bot-llm-dialog__section">
                         <h4 className="bot-cap__title">{w.mcp}</h4>
                         <div className="bot-cap__actions">
-                            <button type="button" data-testid="bot-capability-copy" disabled={busy} onClick={() => { void run(() => ImportDesktopBotMCP('gui')); }}>{w.copy}</button>
+                            <button type="button" data-testid="bot-capability-install-mcp" disabled={busy} onClick={() => openManager('mcp')}>{w.installMCP}</button>
                             <button type="button" data-testid="bot-capability-add-json" disabled={busy} onClick={() => setJsonOpen(v => !v)}>{w.add}</button>
                         </div>
                         {jsonOpen ? (
                             <div className="bot-cap__form">
                                 <p className="bot-llm-dialog__hint">{w.addHint}</p>
                                 <textarea data-testid="bot-capability-json" value={jsonText} onChange={e => setJsonText(e.target.value)} rows={6} spellCheck={false} />
-                                <button type="button" data-testid="bot-capability-json-save" disabled={busy || !jsonText.trim()} onClick={() => { void run(() => ImportDesktopBotMCP(jsonText)); }}>{w.saveJSON}</button>
+                                <button type="button" data-testid="bot-capability-json-save" disabled={busy || !jsonText.trim()} onClick={() => { void run(() => ImportDesktopBotMCP(jsonText), 'json'); }}>{w.saveJSON}</button>
                             </div>
                         ) : null}
-                        {page && mcp.length === 0 ? <p className="bot-llm-dialog__hint">{w.emptyMCP}</p> : null}
+                        {page && catalog.length === 0 ? <p className="bot-llm-dialog__hint">{w.emptyMCP}</p> : null}
+                        {catalog.length > 0 ? <p className="bot-llm-dialog__hint">{w.mcpPickHint}</p> : null}
                         <ul className="bot-cap__list">
-                            {mcp.map(row => (
-                                <li key={row.id} data-testid={`bot-capability-mcp-${row.id}`}>
-                                    <div>
-                                        <strong>{row.name}</strong>
-                                        <span className="bot-cap__meta">{row.transport === 'stdio' ? w.stdio : (row.url || row.transport)}{row.secret_set ? ` · ${w.secret}` : ''}</span>
-                                    </div>
+                            {catalog.map(row => (
+                                <li key={row.id} data-testid={`bot-capability-mcp-${row.id}`} data-installed={row.installed ? '1' : undefined}>
+                                    <label>
+                                        <input
+                                            type="checkbox"
+                                            data-testid={`bot-capability-mcp-toggle-${row.id}`}
+                                            checked={row.installed}
+                                            disabled={busy}
+                                            onChange={() => toggleCatalogRow(row)}
+                                        />
+                                            <span>
+                                                <strong>{row.name}</strong>
+                                                <span className="bot-cap__meta">{row.detail || (row.transport === 'stdio' ? w.stdio : row.transport)}{row.secretSet ? ` · ${w.secret}` : ''}{row.localDisabled ? ` · ${w.localDisabled}` : ''}</span>
+                                            </span>
+                                    </label>
                                     <div className="bot-cap__actions">
-                                        <button type="button" data-testid={`bot-capability-mcp-toggle-${row.id}`} disabled={busy} onClick={() => { void run(() => UpdateDesktopBotCapabilities({ set_disabled: { [row.id]: !row.disabled } })); }}>{row.disabled ? w.on : w.off}</button>
-                                        <button type="button" data-testid={`bot-capability-mcp-remove-${row.id}`} disabled={busy} onClick={() => { void run(() => UpdateDesktopBotCapabilities({ remove_mcp: [row.id] })); }}>{w.remove}</button>
+                                        {row.installed ? (
+                                            <>
+                                                <span className="bot-cap__meta">{w.installed}</span>
+                                                <button type="button" data-testid={`bot-capability-mcp-disable-${row.id}`} disabled={busy} onClick={() => { void run(() => UpdateDesktopBotCapabilities({ set_disabled: { [row.id]: !row.disabled } })); }}>{row.disabled ? w.on : w.off}</button>
+                                            </>
+                                        ) : null}
                                     </div>
                                 </li>
                             ))}
@@ -171,16 +325,20 @@ export function BotCapabilitySettingsDialog({ heading, tabs, lang, onClose }: Pr
                     </section>
                     <section className="bot-llm-dialog__section">
                         <h4 className="bot-cap__title">{w.skills}</h4>
-                        <button type="button" data-testid="bot-capability-new-skill" disabled={busy} onClick={() => setSkillOpen(v => !v)}>{w.newSkill}</button>
+                        <div className="bot-cap__actions">
+                            <button type="button" data-testid="bot-capability-install-skill" disabled={busy} onClick={() => openManager('skills')}>{w.installSkill}</button>
+                            <button type="button" data-testid="bot-capability-new-skill" disabled={busy} onClick={() => setSkillOpen(v => !v)}>{w.newSkill}</button>
+                        </div>
                         {skillOpen ? (
                             <div className="bot-cap__form">
                                 <label>{w.skillName}<input data-testid="bot-capability-skill-name" value={skillName} onChange={e => setSkillName(e.target.value)} /></label>
                                 <label>{w.skillDesc}<input data-testid="bot-capability-skill-desc" value={skillDesc} onChange={e => setSkillDesc(e.target.value)} /></label>
                                 <label>{w.skillBody}<textarea data-testid="bot-capability-skill-body" value={skillBody} onChange={e => setSkillBody(e.target.value)} rows={6} /></label>
-                                <button type="button" data-testid="bot-capability-skill-save" disabled={busy || !skillName.trim() || !skillBody.trim()} onClick={() => { void run(() => UpdateDesktopBotCapabilities({ add_skills: [{ name: skillName.trim(), description: skillDesc.trim(), body: skillBody }] })); }}>{w.install}</button>
+                                <button type="button" data-testid="bot-capability-skill-save" disabled={busy || !skillName.trim() || !skillBody.trim()} onClick={() => { void run(() => UpdateDesktopBotCapabilities({ add_skills: [{ name: skillName.trim(), description: skillDesc.trim(), body: skillBody }] }), 'skill'); }}>{w.installBody}</button>
                             </div>
                         ) : null}
                         {page && skills.length === 0 ? <p className="bot-llm-dialog__hint">{w.emptySkills}</p> : null}
+                        {skills.length > 0 ? <p className="bot-llm-dialog__hint">{w.skillPickHint}</p> : null}
                         <ul className="bot-cap__list">
                             {skills.map(row => (
                                 <li key={row.name} data-testid={`bot-capability-skill-${row.name}`}>

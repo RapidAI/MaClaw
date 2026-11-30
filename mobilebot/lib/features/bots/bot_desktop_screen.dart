@@ -170,12 +170,16 @@ class _BotDesktopScreenState extends ConsumerState<BotDesktopScreen>
       if (!mounted) return;
       _loadGuardTimer?.cancel();
       setState(() {
+        // Reloading the keyed WebView drops the stream and flashes black.
+        // Only rebuild when the viewer URL itself changed (a new handoff
+        // token or another computer), not on every 45s hold refresh.
+        final urlChanged = _desktop.novncUrl != desktop.novncUrl;
         _desktop = desktop;
         _loadedOnce = true;
         _waking = false;
         _error = '';
         if (!desktop.userControl) _controlling = false;
-        _reloadTick++;
+        if (urlChanged) _reloadTick++;
       });
       _reconcileControl(desktop.inputGranted);
       if (_takeoverPending && desktop.isRunning && desktop.userControl) {

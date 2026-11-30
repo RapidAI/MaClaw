@@ -4585,6 +4585,10 @@ H264_MAX_FPS = 30
 H264_GOP_SECONDS = 2
 H264_KEEPALIVE_SECONDS = 1
 H264_MAX_QUEUED = 3
+# MSE chunks are pipe-sized byte ranges (up to ~64KB), not per-frame items —
+# the item cap above tolerates under ~200KB of send stall, which a viewer on a
+# tunnelled mobile link hits routinely. Bound the backlog by bytes instead.
+H264_MAX_QUEUED_MSE_BYTES = 4 * 1024 * 1024
 H264_MAX_INFLIGHT = 8
 H264_IDR_WAIT_SECONDS = 1.0
 H264_LINGER_SECONDS = 3.0
@@ -5609,6 +5613,8 @@ class H264Viewer:
         self.want_input = bool(want_input)
         self.takeover_lock = threading.Lock()
         self.takes_over = bool(want_input) and not owner and bool(key)
+        self.takeover_held = False
+        self.screen = screen_input(display)
         self.touch_takeover()
         self.mse = mse
         self.fps = fps
@@ -5616,6 +5622,7 @@ class H264Viewer:
         self.send_lock = threading.Lock()
         self.cond = threading.Condition()
         self.queue = []
+        self.queued_bytes = 0
         self.need_idr = False
         self.need_idr_since = 0.0
         self.last_resync = 0.0
@@ -5627,7 +5634,6 @@ class H264Viewer:
         self.sent = 0
         self.acked = None
         self.input_seq = None
-        self.screen = screen_input(display)
         self.lease_sent = None
         width, height = desktop_geometry().split("x")[:2]
         native_w, native_h = int(width), int(height)
@@ -5656,12 +5662,14 @@ class H264Viewer:
         with self.takeover_lock:
             if not self.takes_over:
                 return False
-            if takeover_state(self.key) is None:
+            if self.takeover_held and takeover_state(self.key) is None:
                 # ctl takeover_end runs in another supervisor process, so the
                 # connected viewer notices the removed marker on its next tick.
                 self.takes_over = False
+                self.takeover_held = False
             else:
                 touch_viewer_takeover(self.key)
+                self.takeover_held = True
                 return True
         self.screen.release(self)
         return True
@@ -5671,6 +5679,7 @@ class H264Viewer:
             if not self.takes_over:
                 return False
             self.takes_over = False
+            self.takeover_held = False
         self.screen.release(self)
         return True
 
@@ -5716,12 +5725,13 @@ class H264Viewer:
         with self.cond:
             if self.closed.is_set():
                 return False
-            if len(self.queue) >= H264_MAX_QUEUED:
+            if self.queued_bytes >= H264_MAX_QUEUED_MSE_BYTES:
                 self.close_reason = "slow_viewer"
                 self.closed.set()
                 self.cond.notify_all()
                 return False
             self.queue.append((0, chunk, True))
+            self.queued_bytes += len(chunk)
             self.cond.notify()
             return True
 
@@ -5819,6 +5829,8 @@ class H264Viewer:
                 if self.closed.is_set() or not self.queue:
                     return
                 sequence, frame, key = self.queue.pop(0)
+                if self.mse:
+                    self.queued_bytes -= len(frame)
                 if key:
                     self.need_idr = False
             if self.mse:

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
+	"github.com/RapidAI/CodeClaw/corelib/edgelink"
 	"github.com/RapidAI/CodeClaw/corelib/localrelay"
 	"github.com/RapidAI/CodeClaw/hub/internal/botmgmt"
 	"github.com/RapidAI/CodeClaw/hub/internal/desktoppool"
@@ -560,6 +561,19 @@ func GetEdgeLinkHandler(reg *edgenode.Registry, broker *edgenode.Broker, bots *b
 			repairNode := node
 			if current, lookupErr := reg.Lookup(r.Context(), node.ID); lookupErr == nil {
 				repairNode = current
+			}
+			// The link hello carries the desktopd key the node is running
+			// right now. A redeploy that regenerated DESKTOPD_TOKEN leaves
+			// the enrolled key stale; taking the reported key heals the
+			// stored record (and the pool row below) on this reconnect.
+			if reported := strings.TrimSpace(r.Header.Get(edgelink.DesktopdKeyHeader)); reported != "" &&
+				reported != strings.TrimSpace(repairNode.DesktopdKey) {
+				if setErr := reg.SetDesktopdKey(r.Context(), repairNode.ID, reported); setErr != nil {
+					log.Printf("[edge] desktopd key refresh node=%s: %v", node.ID, setErr)
+				} else {
+					repairNode.DesktopdKey = reported
+					log.Printf("[edge] desktopd key refreshed node=%s", node.ID)
+				}
 			}
 			err = ensureEdgeDesktopRecorded(r.Context(), pool, repairNode)
 		}()

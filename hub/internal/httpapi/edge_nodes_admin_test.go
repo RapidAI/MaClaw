@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/RapidAI/CodeClaw/corelib/edgelink"
 	"github.com/RapidAI/CodeClaw/hub/internal/botmgmt"
 	"github.com/RapidAI/CodeClaw/hub/internal/desktoppool"
 	"github.com/RapidAI/CodeClaw/hub/internal/edgenode"
@@ -311,6 +312,50 @@ func TestEdgeLinkRestoresAMissingDesktopRecord(t *testing.T) {
 	}
 	if len(servers) != 1 || servers[0].NodeID != node.ID || servers[0].OwnerUserID != "alice" || active != servers[0].ID {
 		t.Fatalf("restored servers=%+v active=%q err=%v", servers, active, err)
+	}
+}
+
+func TestEdgeLinkRefreshesADriftedDesktopdKey(t *testing.T) {
+	t.Setenv("HUB_EDGE_NODES", "on")
+	settings := &edgeMemSettings{}
+	reg := edgenode.NewRegistry(settings)
+	pool := desktoppool.New(settings, nil)
+	ctx := context.Background()
+	code, err := reg.IssueOwnedCode(ctx, store.DefaultTenantID, "alice", "alice-pc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	enrolled, err := reg.Enroll(ctx, code.Code, "key-old", "srv-admin", "v1", true, true, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, err := reg.Lookup(ctx, enrolled.NodeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureEdgeDesktopRecorded(ctx, pool, node); err != nil {
+		t.Fatal(err)
+	}
+	// The websocket upgrade fails on a plain httptest request, but the link
+	// handler heals the enrolled key and the pool row before it upgrades.
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/edge/link", nil)
+	req.Header.Set("X-Node-Id", enrolled.NodeID)
+	req.Header.Set("Authorization", "Bearer "+enrolled.NodeSecret)
+	req.Header.Set(edgelink.DesktopdKeyHeader, "key-new")
+	GetEdgeLinkHandler(reg, edgenode.NewBroker(reg), nil, pool).ServeHTTP(httptest.NewRecorder(), req)
+	healed, err := reg.Lookup(ctx, enrolled.NodeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if healed.DesktopdKey != "key-new" {
+		t.Fatalf("stored desktopd key = %q", healed.DesktopdKey)
+	}
+	servers, _, err := pool.OwnedServers(ctx, store.DefaultTenantID, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(servers) != 1 || servers[0].AccessToken != "key-new" {
+		t.Fatalf("pool row was not re-keyed: %+v", servers)
 	}
 }
 

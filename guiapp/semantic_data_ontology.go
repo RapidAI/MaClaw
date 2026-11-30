@@ -134,8 +134,10 @@ func (c *sharedAgentLoopCallbacks) executeDataOntologyHostTool(name, argsJSON st
 }
 
 // runDataOntologyTool is the one dispatcher for the five read-only tools.
-// The switch is checked before the active-dataset check. A refusal is a
-// plain string with a nil error so callers can keep a successful outcome.
+// The switch is checked first. Only check, ask, and the ask relay refuse
+// when no visible dataset is active. Readiness still reports a zero count.
+// A refusal is a plain string with a nil error so callers can keep a
+// successful outcome.
 func runDataOntologyTool(store *knowledge.SQLiteStore, ctx context.Context, name, argsJSON string, search knowledge.SearchOptions, read knowledge.OntologyReadOptions) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -143,7 +145,7 @@ func runDataOntologyTool(store *knowledge.SQLiteStore, ctx context.Context, name
 	if store == nil || !store.DataOntologyEnabled() {
 		return "data ontology off", nil
 	}
-	if !store.OntologyHasActiveDataset(ctx, read) {
+	if dataOntologyCheckOrAsk(name) && !store.OntologyHasActiveDataset(ctx, read) {
 		return "no active dataset", nil
 	}
 	args := map[string]any{}

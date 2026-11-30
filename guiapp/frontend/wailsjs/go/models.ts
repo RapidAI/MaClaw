@@ -8908,6 +8908,7 @@ export namespace main {
 	    workspace_id?: string;
 	    files: number;
 	    bytes: number;
+	    skipped: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new TaskFileTransferResult(source);
@@ -8920,6 +8921,7 @@ export namespace main {
 	        this.workspace_id = source["workspace_id"] ?? source["WorkspaceID"];
 	        this.files = source["files"] ?? source["Files"];
 	        this.bytes = source["bytes"] ?? source["Bytes"];
+	        this.skipped = source["skipped"] ?? source["Skipped"];
 	    }
 	}
 	export class CodeGenModelItem {

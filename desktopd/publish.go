@@ -3,6 +3,7 @@ package desktopd
 import (
 	"context"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -230,11 +231,13 @@ func (s *Service) serveTunnel(w http.ResponseWriter, r *http.Request) {
 	}
 	hostPort, err := s.publishedHostPort(r.Context(), userKey, containerPort)
 	if err != nil {
+		log.Printf("desktopd: tunnel %s/%s has no published port: %v", userKey, kind, err)
 		http.Error(w, "desktop tunnel unavailable", http.StatusBadGateway)
 		return
 	}
 	bind, err := s.publishBind()
 	if err != nil {
+		log.Printf("desktopd: tunnel %s/%s has no publish bind: %v", userKey, kind, err)
 		http.Error(w, "desktop tunnel unavailable", http.StatusBadGateway)
 		return
 	}
@@ -254,8 +257,8 @@ func (s *Service) serveTunnel(w http.ResponseWriter, r *http.Request) {
 		FlushInterval: -1,
 		Transport:     desktopTunnelTransport,
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			log.Printf("desktopd: tunnel %s/%s upstream %s failed: %v", userKey, kind, upstreamHost, err)
 			http.Error(w, "desktop tunnel unavailable", http.StatusBadGateway)
-			_ = err
 		},
 	}
 	proxy.ServeHTTP(w, r)

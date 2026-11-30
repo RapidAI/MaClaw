@@ -506,6 +506,12 @@ func (s *Service) ListNotifications(ctx context.Context, filter ListFilter) ([]*
 	return s.store.List(ctx, filter)
 }
 
+// CountNotifications reports how many notifications the filter matches,
+// ignoring pagination.
+func (s *Service) CountNotifications(ctx context.Context, filter ListFilter) (int, error) {
+	return s.store.Count(ctx, filter)
+}
+
 // ---------------------------------------------------------------------------
 // GetByID
 // ---------------------------------------------------------------------------

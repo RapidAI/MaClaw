@@ -183,7 +183,8 @@ func (a *App) KnowledgeConfirmOntologyTerm(req KnowledgeOntologyRequest) error {
 	return store.ConfirmOntologyTerm(ctx, a.ontologyReadOptions(req), req.TermID)
 }
 
-// KnowledgeRejectOntologyTerm deletes a term and writes a suppression.
+// KnowledgeRejectOntologyTerm deletes a local term and writes a suppression.
+// A synced term records the rejection as an overlay and leaves the baseline.
 func (a *App) KnowledgeRejectOntologyTerm(req KnowledgeOntologyRequest) error {
 	store, ctx, err := a.openOntologyStore()
 	if err != nil {
@@ -191,6 +192,17 @@ func (a *App) KnowledgeRejectOntologyTerm(req KnowledgeOntologyRequest) error {
 	}
 	defer store.Close()
 	return store.RejectOntologyTerm(ctx, a.ontologyReadOptions(req), req.TermID)
+}
+
+// KnowledgeDiscardOntologyOverlay drops a subscriber's unpublished notes for
+// one synced term. The Hub baseline stays in place.
+func (a *App) KnowledgeDiscardOntologyOverlay(req KnowledgeOntologyRequest) error {
+	store, ctx, err := a.openOntologyStore()
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	return store.DiscardOntologyOverlay(ctx, a.ontologyReadOptions(req), req.TermID)
 }
 
 // KnowledgeConfirmOntologyMetric is the only binding that confirms a metric.

@@ -67,6 +67,10 @@ type TaskFileTransferResult struct {
 	// holds no regular file is a legitimate no-op (Files == 0).
 	Files int   `json:"files"`
 	Bytes int64 `json:"bytes"`
+	// Skipped counts visible cloud entries the channel cannot store, such as
+	// a symlink. A move must not delete the cloud Agent while this is above
+	// zero: DeleteCloudAgent would remove those entries with the workspace.
+	Skipped int `json:"skipped"`
 }
 
 // CopyTaskFilesToCloudWorkspace copies the source task's execution directory

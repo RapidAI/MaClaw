@@ -423,8 +423,17 @@ func repoWikiTruncateUTF8(value string, maxBytes int) string {
 		return value
 	}
 	value = value[:maxBytes]
-	for len(value) > 0 && !utf8.ValidString(value) {
-		value = value[:len(value)-1]
+	if utf8.ValidString(value) {
+		return value
+	}
+	// User-edited pages can contain invalid bytes; rescanning the whole tail
+	// after every removed byte makes that case quadratic.
+	for i := 0; i < len(value); {
+		_, size := utf8.DecodeRuneInString(value[i:])
+		if size == 1 && value[i] >= utf8.RuneSelf {
+			return value[:i]
+		}
+		i += size
 	}
 	return value
 }

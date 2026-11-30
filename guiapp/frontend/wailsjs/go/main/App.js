@@ -3670,6 +3670,10 @@ export function KnowledgeRejectOntologyTerm(arg1) {
   return window['go']['main']['App']['KnowledgeRejectOntologyTerm'](arg1);
 }
 
+export function KnowledgeDiscardOntologyOverlay(arg1) {
+  return window['go']['main']['App']['KnowledgeDiscardOntologyOverlay'](arg1);
+}
+
 export function KnowledgeConfirmOntologyMetric(arg1) {
   return window['go']['main']['App']['KnowledgeConfirmOntologyMetric'](arg1);
 }
@@ -6931,6 +6935,10 @@ export function ImportDesktopBotMCP(arg1) {
   return window['go']['main']['App']['ImportDesktopBotMCP'](arg1);
 }
 
+export function InstallDesktopBotMCPServers(arg1) {
+  return window['go']['main']['App']['InstallDesktopBotMCPServers'](arg1);
+}
+
 export function SaveBotLocalAccess(arg1) {
   return window['go']['main']['App']['SaveBotLocalAccess'](arg1);
 }
@@ -6985,6 +6993,10 @@ export function CopyCloudAgentFilesToLocal(arg1, arg2) {
 
 export function ClearTransferredTaskFiles(arg1) {
   return window['go']['main']['App']['ClearTransferredTaskFiles'](arg1);
+}
+
+export function RetireTransferredLocalTask(arg1) {
+  return window['go']['main']['App']['RetireTransferredLocalTask'](arg1);
 }
 
 export function DeleteCloudAgent(arg1) {

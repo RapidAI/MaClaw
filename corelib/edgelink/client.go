@@ -152,11 +152,21 @@ func LinkURL(hub string) (string, error) {
 	return u.String(), nil
 }
 
+// DesktopdKeyHeader carries the node's current desktopd API key on every
+// link. Hub compares it with the enrolled key and heals the desktop service
+// record when the live desktopd token drifted (for example a redeploy that
+// regenerated DESKTOPD_TOKEN). An old Hub ignores the header; an old node
+// omits it and Hub keeps the enrolled key.
+const DesktopdKeyHeader = "X-Desktopd-Key"
+
 // ServeLink holds one link until it ends. onUp runs after the websocket opens.
-func ServeLink(ctx context.Context, link, nodeID, secret string, routes map[string]string, onUp func()) error {
+func ServeLink(ctx context.Context, link, nodeID, secret, desktopdKey string, routes map[string]string, onUp func()) error {
 	header := http.Header{}
 	header.Set("Authorization", "Bearer "+secret)
 	header.Set("X-Node-Id", nodeID)
+	if key := strings.TrimSpace(desktopdKey); key != "" {
+		header.Set(DesktopdKeyHeader, key)
+	}
 	dialer := websocket.Dialer{Proxy: http.ProxyFromEnvironment, HandshakeTimeout: 20 * time.Second}
 	ws, _, err := dialer.DialContext(ctx, link, header)
 	if err != nil {
@@ -180,7 +190,10 @@ func ServeLink(ctx context.Context, link, nodeID, secret string, routes map[stri
 }
 
 // RunLink reconnects until ctx ends. state is told about every up and down.
-func RunLink(ctx context.Context, creds Credentials, routes map[string]string, state func(up bool, err error)) error {
+// keyFn is asked for the node's current desktopd key before each attempt so
+// a redeployed desktopd token reaches Hub without a new enrollment. nil or a
+// nil result sends no key header.
+func RunLink(ctx context.Context, creds Credentials, keyFn func() string, routes map[string]string, state func(up bool, err error)) error {
 	link, err := LinkURL(creds.HubURL)
 	if err != nil {
 		return err
@@ -200,7 +213,11 @@ func RunLink(ctx context.Context, creds Credentials, routes map[string]string, s
 			return err
 		}
 		up := false
-		err := ServeLink(ctx, link, creds.NodeID, creds.NodeSecret, routes, func() {
+		desktopdKey := ""
+		if keyFn != nil {
+			desktopdKey = keyFn()
+		}
+		err := ServeLink(ctx, link, creds.NodeID, creds.NodeSecret, desktopdKey, routes, func() {
 			up = true
 			if state != nil {
 				state(true, nil)

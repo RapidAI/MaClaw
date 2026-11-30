@@ -295,7 +295,7 @@ func (s *Service) DesktopComputerNode(ctx context.Context, tenantID, ownerID, bo
 	if !ok {
 		return "", false
 	}
-	return strings.TrimSpace(bot.NodeID), true
+	return s.desktopComputerFor(ctx, tenantID, ownerID, bot), true
 }
 
 // DesktopCtl is the optional control channel of DesktopControl (Hub's

@@ -160,13 +160,13 @@ func (s *Store) GetByID(ctx context.Context, id string) (*Notification, error) {
 	return scanNotification(row)
 }
 
-// List retrieves notifications with optional status/category filtering and pagination.
-func (s *Store) List(ctx context.Context, filter ListFilter) ([]*Notification, error) {
+// listFilterClause builds the shared WHERE clause for List and Count so both
+// always agree on which rows a filter matches.
+func listFilterClause(filter ListFilter) (string, []interface{}) {
 	var (
 		clauses []string
 		args    []interface{}
 	)
-
 	if filter.Status != "" {
 		clauses = append(clauses, "status = ?")
 		args = append(args, string(filter.Status))
@@ -182,11 +182,17 @@ func (s *Store) List(ctx context.Context, filter ListFilter) ([]*Notification, e
 			args = append(args, source)
 		}
 	}
-
-	query := "SELECT " + notificationColumns + " FROM admin_notifications"
-	if len(clauses) > 0 {
-		query += " WHERE " + strings.Join(clauses, " AND ")
+	if len(clauses) == 0 {
+		return "", args
 	}
+	return " WHERE " + strings.Join(clauses, " AND "), args
+}
+
+// List retrieves notifications with optional status/category filtering and pagination.
+func (s *Store) List(ctx context.Context, filter ListFilter) ([]*Notification, error) {
+	where, args := listFilterClause(filter)
+
+	query := "SELECT " + notificationColumns + " FROM admin_notifications" + where
 	query += " ORDER BY created_at DESC"
 
 	limit := filter.Limit
@@ -210,6 +216,16 @@ func (s *Store) List(ctx context.Context, filter ListFilter) ([]*Notification, e
 		results = append(results, n)
 	}
 	return results, rows.Err()
+}
+
+// Count returns how many notifications the filter matches, ignoring
+// Offset/Limit so the admin console can page over a stable total.
+func (s *Store) Count(ctx context.Context, filter ListFilter) (int, error) {
+	where, args := listFilterClause(filter)
+	var total int
+	err := s.db.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM admin_notifications"+where, args...).Scan(&total)
+	return total, err
 }
 
 // ListDueDrafts returns drafts whose publish_at has arrived. A draft with

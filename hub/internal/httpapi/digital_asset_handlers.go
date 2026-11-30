@@ -1000,7 +1000,12 @@ func DigitalAssetSyncPackageHandler(svc *digitalasset.Service, identity *auth.Id
 				return
 			}
 		}
-		path, err := svc.PackagePathForRev(r.Context(), viewer.TenantID, libID, rev)
+		var path string
+		if r.URL.Query().Get("part") == "ontology" {
+			path, err = svc.OntologyPathForRev(r.Context(), viewer.TenantID, libID, rev)
+		} else {
+			path, err = svc.PackagePathForRev(r.Context(), viewer.TenantID, libID, rev)
+		}
 		if err != nil {
 			writeError(w, http.StatusNotFound, "PACKAGE_NOT_READY", err.Error())
 			return

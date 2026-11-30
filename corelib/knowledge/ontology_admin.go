@@ -21,6 +21,8 @@ type OntologyDataset struct {
 	ActiveColumns   int    `json:"active_columns"`
 	DisabledColumns int    `json:"disabled_columns"`
 	BrokenBindings  int    `json:"broken_bindings"`
+	CompileStatus   string `json:"compile_status,omitempty"`
+	CompileError    string `json:"compile_error,omitempty"`
 }
 
 // OntologyJoin is one probed link between two columns.
@@ -32,6 +34,10 @@ type OntologyJoin struct {
 	RightColumnID  string `json:"right_column_id"`
 	Status         string `json:"status"`
 	Broken         bool   `json:"broken"`
+	// BrokenReason is probe_zero only when the stored break still has both
+	// columns active. The settings page shows 数据校验失败 for that case.
+	// A missing or disabled column leaves this empty.
+	BrokenReason string `json:"broken_reason,omitempty"`
 }
 
 // OntologyMetric is one aggregate definition. Status becomes confirmed only
@@ -122,7 +128,67 @@ func (s *SQLiteStore) OntologyListDatasets(ctx context.Context, opts OntologyRea
 		}
 		out = append(out, row)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	if err := s.attachLatestOntologyCompiles(ctx, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// attachLatestOntologyCompiles copies the newest kb_ontology_compiles row
+// onto each dataset. The settings page reads that row directly. A missing
+// compile table leaves the fields empty and does not create one.
+func (s *SQLiteStore) attachLatestOntologyCompiles(ctx context.Context, datasets []OntologyDataset) error {
+	if len(datasets) == 0 {
+		return nil
+	}
+	ok, err := tableExists(ctx, s.db, "kb_ontology_compiles")
+	if err != nil || !ok {
+		return err
+	}
+	args := make([]any, len(datasets))
+	holders := make([]string, len(datasets))
+	for i, row := range datasets {
+		args[i] = row.ID
+		holders[i] = "?"
+	}
+	compileRows, err := s.db.QueryContext(ctx, `SELECT dataset_id, status, error, generation FROM kb_ontology_compiles WHERE dataset_id IN (`+strings.Join(holders, ",")+`)`, args...)
+	if err != nil {
+		return err
+	}
+	defer compileRows.Close()
+	type latestCompile struct {
+		status, errText string
+		generation      int64
+	}
+	best := map[string]latestCompile{}
+	for compileRows.Next() {
+		var datasetID, status, errText string
+		var generation int64
+		if err := compileRows.Scan(&datasetID, &status, &errText, &generation); err != nil {
+			return err
+		}
+		cur, seen := best[datasetID]
+		if seen && generation < cur.generation {
+			continue
+		}
+		best[datasetID] = latestCompile{status: status, errText: errText, generation: generation}
+	}
+	if err := compileRows.Err(); err != nil {
+		return err
+	}
+	for i := range datasets {
+		row, seen := best[datasets[i].ID]
+		if !seen {
+			continue
+		}
+		datasets[i].CompileStatus = row.status
+		datasets[i].CompileError = row.errText
+	}
+	return nil
 }
 
 // OntologyList returns the visible terms, joins, and metrics for a source or dataset.
@@ -151,7 +217,7 @@ func (s *SQLiteStore) OntologyList(ctx context.Context, opts OntologyReadOptions
 
 func (s *SQLiteStore) listOntologyTerms(ctx context.Context, opts OntologyReadOptions) ([]OntologyTerm, error) {
 	where, args := ontologySourceWhere(opts)
-	q := `SELECT DISTINCT t.id, t.name, t.normalized_name, t.description, t.status, t.origin, t.synonyms_json, t.edited
+	q := `SELECT DISTINCT t.id, t.name, t.normalized_name, t.description, t.status, t.origin, t.synonyms_json, t.edited, t.family_key, COALESCE(t.asset_id, '')
 		FROM kb_ontology_terms t
 		JOIN kb_ontology_term_bindings b ON b.term_id = t.id
 		JOIN knowledge_sources s ON s.id = b.source_id
@@ -180,7 +246,25 @@ func (s *SQLiteStore) listOntologyTerms(ctx context.Context, opts OntologyReadOp
 	if err := s.attachVisibleOntologyBindings(ctx, opts, terms); err != nil {
 		return nil, err
 	}
+	if err := s.attachTermOverlays(ctx, terms); err != nil {
+		return nil, err
+	}
 	return terms, nil
+}
+
+// ontologyJoinBrokenProbeZero is the list code for a stored break whose
+// columns are both still active: the refresh probe returned zero rows.
+// The settings page shows 数据校验失败 for it.
+const ontologyJoinBrokenProbeZero = "probe_zero"
+
+func ontologyJoinListBroken(stored int, leftStatus, rightStatus string) (bool, string) {
+	disabled := leftStatus == spreadsheetStatusDisabled || rightStatus == spreadsheetStatusDisabled
+	broken := stored != 0 || disabled
+	reason := ""
+	if stored != 0 && leftStatus == spreadsheetStatusActive && rightStatus == spreadsheetStatusActive {
+		reason = ontologyJoinBrokenProbeZero
+	}
+	return broken, reason
 }
 
 func (s *SQLiteStore) listOntologyJoins(ctx context.Context, opts OntologyReadOptions) ([]OntologyJoin, error) {
@@ -188,7 +272,8 @@ func (s *SQLiteStore) listOntologyJoins(ctx context.Context, opts OntologyReadOp
 	rightWhere, rightArgs := ontologySourceWhereAlias(opts, "sr")
 	args := append(append([]any{}, leftArgs...), rightArgs...)
 	q := `SELECT j.id, j.left_dataset_id, j.left_column_id, j.right_dataset_id, j.right_column_id, j.status, j.broken,
-			COALESCE(cl.status, ''), COALESCE(cr.status, '')
+			CASE WHEN cl.id IS NULL THEN '' ELSE COALESCE(cl.status, 'active') END,
+			CASE WHEN cr.id IS NULL THEN '' ELSE COALESCE(cr.status, 'active') END
 		FROM kb_ontology_joins j
 		JOIN kb_tables tl ON tl.id = j.left_dataset_id
 		JOIN knowledge_sources sl ON sl.id = tl.source_id
@@ -215,7 +300,7 @@ func (s *SQLiteStore) listOntologyJoins(ctx context.Context, opts OntologyReadOp
 		if err := rows.Scan(&row.ID, &row.LeftDatasetID, &row.LeftColumnID, &row.RightDatasetID, &row.RightColumnID, &row.Status, &broken, &leftStatus, &rightStatus); err != nil {
 			return nil, err
 		}
-		row.Broken = broken != 0 || leftStatus == spreadsheetStatusDisabled || rightStatus == spreadsheetStatusDisabled
+		row.Broken, row.BrokenReason = ontologyJoinListBroken(broken, leftStatus, rightStatus)
 		out = append(out, row)
 	}
 	return out, rows.Err()
@@ -253,33 +338,31 @@ func (s *SQLiteStore) listOntologyMetrics(ctx context.Context, opts OntologyRead
 	return out, rows.Err()
 }
 
-// UpdateOntologyTerm saves human text, marks the term edited, and re-embeds it.
-// The embed runs after the write transaction commits.
+// UpdateOntologyTerm saves human text. A local term is marked edited and
+// re-embedded after the write commits. A synced term is a Hub baseline:
+// the edit is stored only in kb_ontology_overlays, and the term row that
+// OntologyAsk reads stays unchanged.
 func (s *SQLiteStore) UpdateOntologyTerm(ctx context.Context, opts OntologyReadOptions, edit OntologyTermEdit) error {
 	if err := s.requireOntologyWrite(ctx); err != nil {
 		return err
 	}
-	termID := strings.TrimSpace(edit.TermID)
-	if termID == "" {
-		return fmt.Errorf("ontology term id is required")
-	}
-	where, args := ontologySourceWhere(opts)
-	args = append([]any{termID}, args...)
-	var name, description, synonyms string
-	err := s.db.QueryRowContext(ctx, `SELECT t.name, t.description, t.synonyms_json
-		FROM kb_ontology_terms t
-		WHERE t.id = ? AND EXISTS (
-			SELECT 1 FROM kb_ontology_term_bindings b
-			JOIN knowledge_sources s ON s.id = b.source_id
-			WHERE b.term_id = t.id AND `+strings.Join(where, " AND ")+`)`, args...).Scan(&name, &description, &synonyms)
+	term, err := s.visibleOntologyTerm(ctx, opts, edit.TermID)
 	if err != nil {
-		return fmt.Errorf("ontology term is not visible")
+		return err
 	}
+	name := term.name
 	if next := strings.TrimSpace(edit.Name); next != "" {
 		name = next
 	}
-	description = edit.Description
+	description := edit.Description
 	synonymsJSON := ontologySynonymsJSON(edit.Synonyms)
+	if term.origin == ontologyOriginSynced {
+		return s.writeSyncedTermOverlay(ctx, term, map[string]string{
+			ontologyOverlayFieldName:        name,
+			ontologyOverlayFieldDescription: description,
+			ontologyOverlayFieldSynonyms:    synonymsJSON,
+		})
+	}
 	normalized := normalizeSpreadsheetColumnName(name)
 	now := formatTime(time.Now().UTC())
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -289,14 +372,14 @@ func (s *SQLiteStore) UpdateOntologyTerm(ctx context.Context, opts OntologyReadO
 	defer tx.Rollback()
 	if _, err := tx.ExecContext(ctx, `UPDATE kb_ontology_terms
 		SET name = ?, normalized_name = ?, description = ?, synonyms_json = ?, edited = 1, updated_at = ?
-		WHERE id = ?`, name, normalized, description, synonymsJSON, now, termID); err != nil {
+		WHERE id = ?`, name, normalized, description, synonymsJSON, now, term.id); err != nil {
 		return err
 	}
-	replaceOntologyTermFTSTx(ctx, tx, termID, name, description, synonymsJSON)
+	replaceOntologyTermFTSTx(ctx, tx, term.id, name, description, synonymsJSON)
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	s.embedOntologyTermText(ctx, termID, ontologyTermEmbedText(name, description, synonymsJSON))
+	s.embedOntologyTermText(ctx, term.id, ontologyTermEmbedText(name, description, synonymsJSON))
 	return nil
 }
 
@@ -322,7 +405,7 @@ func (s *SQLiteStore) ConfirmOntologyTerm(ctx context.Context, opts OntologyRead
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `UPDATE kb_ontology_terms SET status = ?, updated_at = ? WHERE id = ?`, SourceLinkStatusConfirmed, now, termID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE kb_ontology_terms SET status = ?, origin = CASE WHEN origin = 'synced' THEN origin ELSE 'local' END, updated_at = ? WHERE id = ?`, SourceLinkStatusConfirmed, now, termID); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE kb_tables SET ontology_state = 'confirmed', updated_at = ?
@@ -332,13 +415,24 @@ func (s *SQLiteStore) ConfirmOntologyTerm(ctx context.Context, opts OntologyRead
 	return tx.Commit()
 }
 
-// RejectOntologyTerm deletes the term, its bindings, and its FTS row, then
-// writes a suppression so the next compile does not restore that header.
+// RejectOntologyTerm deletes a local term, its bindings, and its FTS row,
+// then writes a suppression so the next compile does not restore that header.
+// A synced term stays in place for OntologyAsk. The rejection is an overlay
+// the next rebind does not delete and does not merge into the Hub baseline.
 func (s *SQLiteStore) RejectOntologyTerm(ctx context.Context, opts OntologyReadOptions, termID string) error {
 	if err := s.requireOntologyWrite(ctx); err != nil {
 		return err
 	}
-	termID = strings.TrimSpace(termID)
+	term, err := s.visibleOntologyTerm(ctx, opts, termID)
+	if err != nil {
+		return err
+	}
+	if term.origin == ontologyOriginSynced {
+		return s.writeSyncedTermOverlay(ctx, term, map[string]string{
+			ontologyOverlayFieldRejected: "1",
+		})
+	}
+	termID = term.id
 	where, args := ontologySourceWhere(opts)
 	args = append([]any{termID}, args...)
 	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT t.owner_key, t.family_key, c.column_key
@@ -409,7 +503,7 @@ func (s *SQLiteStore) ConfirmOntologyMetric(ctx context.Context, opts OntologyRe
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `UPDATE kb_ontology_metrics SET status = ?, updated_at = ? WHERE id = ?`, SourceLinkStatusConfirmed, now, row.id); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE kb_ontology_metrics SET status = ?, origin = CASE WHEN origin = 'synced' THEN origin ELSE 'local' END, updated_at = ? WHERE id = ?`, SourceLinkStatusConfirmed, now, row.id); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE kb_tables SET ontology_state = 'confirmed', updated_at = ? WHERE id = ?`, now, row.datasetID); err != nil {
@@ -543,4 +637,175 @@ func (s *SQLiteStore) embedOntologyTermText(ctx context.Context, termID, text st
 		return
 	}
 	_ = s.upsertEmbeddingMetadata(ctx, embeddingEntityOntologyTerm, termID, embeddingModelIdentifier(emb), len(vector))
+}
+
+const (
+	ontologyOverlayFieldName        = "name"
+	ontologyOverlayFieldDescription = "description"
+	ontologyOverlayFieldSynonyms    = "synonyms"
+	ontologyOverlayFieldRejected    = "rejected"
+)
+
+type ontologyTermRef struct {
+	id, origin, ownerKey, family, normalized, name, description, synonyms, assetID string
+}
+
+func ontologyTermLogicalKey(family, normalized, name string) string {
+	normalized = strings.TrimSpace(normalized)
+	if normalized == "" {
+		normalized = normalizeSpreadsheetColumnName(name)
+	}
+	return family + "\n" + normalized
+}
+
+func (s *SQLiteStore) visibleOntologyTerm(ctx context.Context, opts OntologyReadOptions, termID string) (ontologyTermRef, error) {
+	termID = strings.TrimSpace(termID)
+	if termID == "" {
+		return ontologyTermRef{}, fmt.Errorf("ontology term id is required")
+	}
+	where, args := ontologySourceWhere(opts)
+	args = append([]any{termID}, args...)
+	var term ontologyTermRef
+	err := s.db.QueryRowContext(ctx, `SELECT t.id, t.origin, t.owner_key, t.family_key, t.normalized_name, t.name, t.description, t.synonyms_json, COALESCE(t.asset_id, '')
+		FROM kb_ontology_terms t
+		WHERE t.id = ? AND EXISTS (
+			SELECT 1 FROM kb_ontology_term_bindings b
+			JOIN knowledge_sources s ON s.id = b.source_id
+			WHERE b.term_id = t.id AND `+strings.Join(where, " AND ")+`)`, args...).Scan(
+		&term.id, &term.origin, &term.ownerKey, &term.family, &term.normalized, &term.name, &term.description, &term.synonyms, &term.assetID)
+	if err != nil {
+		return ontologyTermRef{}, fmt.Errorf("ontology term is not visible")
+	}
+	return term, nil
+}
+
+func (s *SQLiteStore) writeSyncedTermOverlay(ctx context.Context, term ontologyTermRef, fields map[string]string) error {
+	if err := ensureOntologyOverlayTable(ctx, s.db); err != nil {
+		return err
+	}
+	anchors, err := s.syncedTermOverlayAnchors(ctx, term)
+	if err != nil {
+		return err
+	}
+	logical := ontologyTermLogicalKey(term.family, term.normalized, term.name)
+	now := formatTime(time.Now().UTC())
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, anchor := range anchors {
+		for field, value := range fields {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO kb_ontology_overlays
+				(owner_key, asset_kind, asset_id, logical_key, field_name, value_text, updated_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?)
+				ON CONFLICT(owner_key, asset_kind, asset_id, logical_key, field_name)
+				DO UPDATE SET value_text = excluded.value_text, updated_at = excluded.updated_at`,
+				anchor.ownerKey, anchor.assetKind, term.assetID, logical, field, value, now); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit()
+}
+
+type ontologyOverlayAnchor struct {
+	ownerKey, assetKind string
+}
+
+func (s *SQLiteStore) syncedTermOverlayAnchors(ctx context.Context, term ontologyTermRef) ([]ontologyOverlayAnchor, error) {
+	ok, err := tableExists(ctx, s.db, "kb_ontology_published_baselines")
+	if err != nil {
+		return nil, err
+	}
+	if ok && strings.TrimSpace(term.assetID) != "" {
+		rows, err := s.db.QueryContext(ctx, `SELECT owner_key, asset_kind FROM kb_ontology_published_baselines WHERE asset_id = ?`, term.assetID)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var anchors []ontologyOverlayAnchor
+		for rows.Next() {
+			var anchor ontologyOverlayAnchor
+			if err := rows.Scan(&anchor.ownerKey, &anchor.assetKind); err != nil {
+				return nil, err
+			}
+			anchors = append(anchors, anchor)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		if len(anchors) > 0 {
+			return anchors, nil
+		}
+	}
+	return []ontologyOverlayAnchor{{ownerKey: term.ownerKey}}, nil
+}
+
+// DiscardOntologyOverlay removes a subscriber's local notes for one synced term.
+// The Hub baseline row stays, so OntologyAsk keeps using it. A local term has
+// no overlay and the call does nothing.
+func (s *SQLiteStore) DiscardOntologyOverlay(ctx context.Context, opts OntologyReadOptions, termID string) error {
+	if err := s.requireOntologyWrite(ctx); err != nil {
+		return err
+	}
+	term, err := s.visibleOntologyTerm(ctx, opts, termID)
+	if err != nil {
+		return err
+	}
+	if term.origin != ontologyOriginSynced {
+		return nil
+	}
+	ok, err := tableExists(ctx, s.db, "kb_ontology_overlays")
+	if err != nil || !ok {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `DELETE FROM kb_ontology_overlays WHERE asset_id = ? AND logical_key = ?`,
+		term.assetID, ontologyTermLogicalKey(term.family, term.normalized, term.name))
+	return err
+}
+
+func (s *SQLiteStore) attachTermOverlays(ctx context.Context, terms []OntologyTerm) error {
+	if s == nil || s.db == nil || len(terms) == 0 {
+		return nil
+	}
+	ok, err := tableExists(ctx, s.db, "kb_ontology_overlays")
+	if err != nil || !ok {
+		return err
+	}
+	for i := range terms {
+		if terms[i].Origin != ontologyOriginSynced || strings.TrimSpace(terms[i].AssetID) == "" {
+			continue
+		}
+		logical := ontologyTermLogicalKey(terms[i].FamilyKey, terms[i].NormalizedName, terms[i].Name)
+		rows, err := s.db.QueryContext(ctx, `SELECT field_name, value_text FROM kb_ontology_overlays WHERE asset_id = ? AND logical_key = ?`, terms[i].AssetID, logical)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var field, value string
+			if err := rows.Scan(&field, &value); err != nil {
+				rows.Close()
+				return err
+			}
+			terms[i].LocalOverlay = true
+			switch field {
+			case ontologyOverlayFieldName:
+				terms[i].OverlayName = value
+			case ontologyOverlayFieldDescription:
+				terms[i].OverlayDescription = value
+				terms[i].OverlayDescriptionSet = true
+			case ontologyOverlayFieldSynonyms:
+				terms[i].OverlaySynonyms = decodeOntologySynonyms(value)
+			case ontologyOverlayFieldRejected:
+				terms[i].OverlayRejected = value == "1"
+			}
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }

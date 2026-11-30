@@ -75,12 +75,10 @@
       enableList: '\u5f00\u901a\u6e05\u5355',
       everyoneNote: '\u5df2\u5bf9\u5168\u4f53\u6210\u5458\u5f00\u653e\u3002\u5173\u95ed\u4e0a\u65b9\u5f00\u5173\uff0c\u5373\u53ef\u6309\u90e8\u95e8\u6216\u7528\u6237\u5f00\u901a\u3002',
       countUnit: '\u9879',
-      botColumn: 'Bot',
       created: '\u521b\u5efa\u65f6\u95f4',
       desktopBots: '\u53ef\u7528\u7535\u8111\u7684 bot \u6570',
       desktopBotsShort: '\u7535\u8111\u6570',
       desktopUnlimited: '\u4e0d\u9650',
-      desktopColumn: '\u7535\u8111',
       desktopShared: '\u5171\u7528',
       desktopIsolated: '\u72ec\u7acb',
       desktopNone: '\u65e0',
@@ -91,12 +89,16 @@
       desktopDefault: '\u9ed8\u8ba4\u7535\u8111\u6570',
       desktopDefaultHint: '\u5f00\u901a\u8303\u56f4\u5404\u5c42\u90fd\u6ca1\u586b\u9650\u989d\u65f6\u7528\u5b83\u515c\u5e95\uff1b\u7559\u7a7a\u8868\u793a\u4e0d\u9650',
       desktopDefaultOf: '\u9ed8\u8ba4 {n}',
-      readOnly: '\u53ea\u8bfb',
-      actions: '\u64cd\u4f5c',
       forceDelete: '\u5f3a\u5236\u5220\u9664',
       forceDeleteConfirm: '\u5c06\u5f3a\u5236\u5220\u9664\u300c{name}\u300d\u53ca\u5176\u5173\u8054\u6570\u636e\uff0c\u5305\u62ec MaClawSrv \u5b9e\u4f8b\u3001\u5bf9\u8bdd\u8bb0\u5f55\u3001\u89d2\u8272\u8bbe\u5b9a\u3001\u7fa4\u804a\u6210\u5458\u3001\u5b9a\u65f6\u4efb\u52a1\u548c\u684c\u9762\u6570\u636e\u3002\u6b64\u64cd\u4f5c\u4e0d\u80fd\u6062\u590d\u3002',
       forceDeleteDone: '\u5df2\u5f3a\u5236\u5220\u9664\u8fd9\u4e2a Bot \u53ca\u5176\u5173\u8054\u6570\u636e\u3002',
       forceDeleteInstanceLeft: 'Bot \u5df2\u4ece Hub \u5220\u9664\u3002\u8fdc\u7aef\u5b9e\u4f8b\u6ca1\u80fd\u5220\u6389\uff0c\u8bf7\u5230 MaClawSrv \u6838\u5bf9\u662f\u5426\u8fd8\u5728\u3002',
+      listFilter: '\u6309\u7528\u6237\u7b5b\u9009\uff08\u90ae\u7bb1\u6216\u624b\u673a\u53f7\uff09',
+      listFilterNone: '\u6ca1\u6709\u5339\u914d\u8fd9\u4e2a\u7528\u6237\u7684 Bot\u3002',
+      listCount: '\u5171 {n} \u4e2a',
+      pagePrev: '\u4e0a\u4e00\u9875',
+      pageNext: '\u4e0b\u4e00\u9875',
+      pageInfo: '\u7b2c {page} / {pages} \u9875',
       remove: '\u5220\u9664',
       failed: '\u64cd\u4f5c\u5931\u8d25',
       llmTitle: 'LLM \u8bbe\u7f6e',
@@ -234,12 +236,10 @@
       enableList: 'Enabled',
       everyoneNote: 'Everyone already has access. Turn the switch off to enable specific departments or users.',
       countUnit: 'entries',
-      botColumn: 'Bot',
       created: 'Created',
       desktopBots: 'Desktop bots allowed',
       desktopBotsShort: 'Desktops',
       desktopUnlimited: 'Unlimited',
-      desktopColumn: 'Computer',
       desktopShared: 'Shared',
       desktopIsolated: 'Own',
       desktopNone: 'None',
@@ -250,12 +250,16 @@
       desktopDefault: 'Default desktops',
       desktopDefaultHint: 'The fallback when every grant level is blank; leave empty for no limit',
       desktopDefaultOf: 'Default {n}',
-      readOnly: 'Read-only',
-      actions: 'Actions',
       forceDelete: 'Force delete',
       forceDeleteConfirm: 'Force delete "{name}" and its associated data, including the MaClawSrv instance, chat history, style, room membership, schedules, and desktop data. This cannot be undone.',
       forceDeleteDone: 'This bot and its associated data were force-deleted.',
       forceDeleteInstanceLeft: 'The bot was removed from Hub. The remote instance could not be deleted. Check MaClawSrv to see whether it is still there.',
+      listFilter: 'Filter by user (email or phone)',
+      listFilterNone: 'No bots match this user.',
+      listCount: '{n} bots',
+      pagePrev: 'Previous',
+      pageNext: 'Next',
+      pageInfo: 'Page {page} of {pages}',
       remove: 'Delete',
       failed: 'Request failed',
       llmTitle: 'LLM settings',
@@ -437,6 +441,11 @@
     }
     setLabel('botListTitle', t.bots);
     setLabel('botListHint', t.botsHint);
+    var listFilter = byID('botListFilter');
+    if (listFilter) {
+      listFilter.placeholder = t.listFilter;
+      if (listFilter.setAttribute) listFilter.setAttribute('aria-label', t.listFilter);
+    }
     var listBadge = byID('botListBadge');
     if (listBadge) listBadge.hidden = true;
     if (panel._botView) render(panel._botView);
@@ -581,15 +590,36 @@
       /* Status lines sit both alone and between rows, so keep the spacing symmetric and small. */
       + '#tab-bots .bot-org-status{margin:4px 2px}'
       + '#tab-bots .bot-org-add{height:28px;min-height:28px;padding:0 10px;font-size:12px;box-shadow:none}'
-      /* Bot list table. */
-      + '#tab-bots .bot-table{display:grid;gap:6px}'
-      + '#tab-bots .bot-tr{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(0,1.2fr) minmax(0,.8fr) minmax(0,1.1fr) minmax(0,1fr) auto;gap:10px;align-items:center;padding:9px 11px;border:1px solid #e4e9f2;border-radius:9px;background:#fff}'
-      + '#tab-bots .bot-td-action{display:flex;justify-content:flex-end;overflow:visible}'
-      + '#tab-bots .bot-td-action .btn-danger{height:28px;min-height:28px;padding:0 10px;font-size:12px;white-space:nowrap}'
-      + '#tab-bots .bot-th{padding:0 11px;border:0;background:transparent;box-shadow:none;color:#64748b;font-size:10px;font-weight:800;letter-spacing:.06em;text-transform:uppercase}'
-      + '#tab-bots .bot-td{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:#475569}'
-      + '#tab-bots .bot-td strong{display:block;font-size:13px;font-weight:650;color:#172033;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
-      + '#tab-bots .bot-td small{display:block;color:#64748b;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
+      /* Bot list cards: two per row, a user filter, and a pager. */
+      + '#tab-bots .bot-list-toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 8px}'
+      /* Same :not() chain as the global input rule: equal specificity, later
+         in the cascade, or width:100%/height:36px would win. */
+      + '#tab-bots .bot-list-toolbar input:not([type=checkbox]):not([type=radio]){width:min(320px,100%);height:30px;min-height:30px;font-size:12px}'
+      + '#tab-bots .bot-list-count{font-size:11px;color:#64748b;white-space:nowrap}'
+      + '#tab-bots .bot-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}'
+      + '#tab-bots .bot-cards .bot-empty{grid-column:1 / -1}'
+      + '#tab-bots .bot-card{display:grid;gap:7px;padding:8px 11px;border:1px solid #e4e9f2;border-radius:10px;background:#fff;transition:border-color .15s ease,box-shadow .15s ease}'
+      + '#tab-bots .bot-card:hover{border-color:#c9d5e8;box-shadow:0 3px 10px rgba(23,34,54,.06)}'
+      + '#tab-bots .bot-card-head{display:flex;align-items:center;gap:8px;min-width:0}'
+      + '#tab-bots .bot-card-avatar{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;flex:0 0 28px;border-radius:8px;background:#eef5ff;border:1px solid #dbe7ff;color:#1d4ed8;font-size:11px;font-weight:800;text-transform:uppercase}'
+      + '#tab-bots .bot-card-title{min-width:0;flex:1 1 auto}'
+      + '#tab-bots .bot-card-title strong{display:block;font-size:12.5px;font-weight:650;color:#172033;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
+      + '#tab-bots .bot-card-title small{display:block;color:#64748b;font-size:10.5px;line-height:1.35;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
+      + '#tab-bots .bot-card-chip{flex:0 0 auto;padding:2px 8px;border-radius:999px;font-size:10px;font-weight:700;letter-spacing:.02em;white-space:nowrap;background:#f1f5f9;color:#475569}'
+      + '#tab-bots .bot-card-chip-isolated{background:#eef5ff;color:#1d4ed8}'
+      + '#tab-bots .bot-card-chip-none{background:#f1f5f9;color:#94a3b8}'
+      + '#tab-bots .bot-card-chip-over{background:#fff7e6;color:#9a6700}'
+      + '#tab-bots .bot-card-delete{flex:0 0 auto;height:24px;min-height:24px;padding:0 9px;font-size:11px;white-space:nowrap}'
+      + '#tab-bots .bot-card-meta{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 14px;padding-top:7px;border-top:1px solid #eef2f7}'
+      + '#tab-bots .bot-card-meta-item{display:flex;align-items:baseline;gap:6px;min-width:0}'
+      + '#tab-bots .bot-card-instance{grid-column:1 / -1}'
+      + '#tab-bots .bot-card-meta-label{flex:0 0 auto;font-size:9.5px;font-weight:800;letter-spacing:.05em;text-transform:uppercase;color:#94a3b8}'
+      + '#tab-bots .bot-card-meta-value{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;color:#334155}'
+      + '#tab-bots .bot-card-instance .bot-card-meta-value{font-family:ui-monospace,SFMono-Regular,Consolas,"Courier New",monospace;font-size:10.5px;color:#475569}'
+      + '@media (max-width:1000px){#tab-bots .bot-cards{grid-template-columns:1fr}}'
+      + '#tab-bots .bot-pager{display:flex;align-items:center;justify-content:flex-end;gap:10px;margin-top:6px;grid-column:1 / -1}'
+      + '#tab-bots .bot-pager .btn-ghost{height:26px;min-height:26px;padding:0 10px;font-size:11px;box-shadow:none}'
+      + '#tab-bots .bot-page-info{font-size:11px;color:#64748b;white-space:nowrap}'
       /* Shared legacy hooks still used by the Docker service module. */
       + '#tab-bots .bot-row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 0;border-top:1px solid #eef2f7}'
       + '#tab-bots .bot-row:first-child{border-top:0}'
@@ -646,7 +676,7 @@
       + '#tab-bots .bot-form-3{grid-template-columns:repeat(3,minmax(0,1fr))}'
       + '@media (max-width:1080px){#tab-bots .bot-llm-roles-head,#tab-bots .bot-llm-role{grid-template-columns:minmax(6em,.7fr) minmax(0,1fr) minmax(0,1.3fr)}#tab-bots .bot-llm-roles-head span:last-child{display:none}#tab-bots .bot-llm-role .bot-llm-role-blank{display:none}#tab-bots .bot-llm-role .bot-llm-role-vision{grid-column:1/-1;grid-row:2;justify-content:flex-start}}'
       + '@media (max-width:860px){#tab-bots .bot-stats{grid-template-columns:repeat(2,minmax(0,1fr))}#tab-bots .bot-form-3{grid-template-columns:1fr}#tab-bots .bot-form,#tab-bots .bot-split,#tab-bots .bot-llm-grid,.bot-modal .bot-llm-grid,#tab-bots .bot-llm-role{grid-template-columns:1fr}#tab-bots .bot-fields{grid-template-columns:1fr 1fr}#tab-bots .bot-llm-roles-head{display:none}#tab-bots .bot-llm-role .bot-llm-role-name{grid-column:1/-1}#tab-bots .bot-llm-role .bot-llm-role-vision{grid-column:1/-1;grid-row:auto;justify-content:flex-start}#tab-bots .bot-llm-row{grid-template-columns:auto minmax(0,1fr) auto}#tab-bots .bot-llm-tags{grid-column:2;grid-row:2;margin-left:0;flex-wrap:wrap}}'
-      + '@media (max-width:760px){#tab-bots .bot-tr{grid-template-columns:1fr;gap:6px}#tab-bots .bot-th{display:none}#tab-bots .bot-td{white-space:normal;overflow:visible}#tab-bots .bot-td-main{padding-bottom:6px;border-bottom:1px solid #eef2f7}#tab-bots .bot-td-labelled{display:grid;grid-template-columns:92px minmax(0,1fr);gap:10px;align-items:baseline}#tab-bots .bot-td-labelled::before{content:attr(data-label);font-size:10px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:#64748b;overflow:visible;text-overflow:clip}#tab-bots .bot-td-action{justify-content:flex-start}#tab-bots .bot-fields{grid-template-columns:1fr}#tab-bots .bot-node-row{grid-template-columns:auto minmax(0,1fr)}#tab-bots .bot-node-row>.bot-actions{grid-column:2;justify-content:flex-start}#tab-bots .bot-node-enroll{grid-template-columns:1fr}#tab-bots .bot-node-enroll button{justify-self:start}}'
+      + '@media (max-width:760px){#tab-bots .bot-card-meta{grid-template-columns:minmax(0,1fr)}#tab-bots .bot-card-instance{grid-column:auto}#tab-bots .bot-fields{grid-template-columns:1fr}#tab-bots .bot-node-row{grid-template-columns:auto minmax(0,1fr)}#tab-bots .bot-node-row>.bot-actions{grid-column:2;justify-content:flex-start}#tab-bots .bot-node-enroll{grid-template-columns:1fr}#tab-bots .bot-node-enroll button{justify-self:start}}'
       + '</style>'
       + '<div class="bot-page">'
       + '<div class="bot-stats">'
@@ -718,7 +748,9 @@
       + '<section class="item bot-section">'
       + '<div class="item-head">' + secIcon('bots') + '<div><h3 class="item-title" id="botListTitle"></h3>'
       + '<p class="item-meta" id="botListHint"></p></div><span class="badge" id="botListBadge"></span></div>'
-      + '<div id="botList" class="bot-table"></div></section>'
+      + '<div class="bot-list-toolbar"><input id="botListFilter" type="search" autocomplete="off" spellcheck="false">'
+      + '<span class="bot-list-count" id="botListCount"></span></div>'
+      + '<div id="botList" class="bot-cards"></div></section>'
       + '</div>';
     // Fixed overlays must live outside #tab-bots. The panel is a z-index:1
     // stacking context, so this z-60 overlay is trapped under the sticky
@@ -761,6 +793,7 @@
     });
     byID('botOrgTree').addEventListener('click', onOrgClick);
     byID('botList').addEventListener('click', onBotListClick);
+    byID('botListFilter').addEventListener('input', onBotListFilterInput);
     byID('botOrgTree').addEventListener('change', function (event) { saveGrantLimit(event && event.target); });
     if (typeof global.mountBotDesktop === 'function') global.mountBotDesktop();
     applyBotI18n();
@@ -1734,55 +1767,141 @@
     }).then(function () { setGrantBusy(false); });
   }
 
+  var botListPageSize = 20;
+
+  /* Filter + page survive re-renders on the panel, so a force-delete refresh
+     or a language switch does not jump the admin back to page one. */
+  function botListState() {
+    var panel = byID('tab-bots');
+    if (!panel) return { query: '', page: 1 };
+    if (!panel._botListState) panel._botListState = { query: '', page: 1 };
+    return panel._botListState;
+  }
+
+  /* A user filter matches the raw owner id (an email, or phone:... for phone
+     registrations) plus the directory email that may replace it on screen. */
+  function botMatchesUser(bot, query) {
+    if (!query) return true;
+    var owner = String(bot && bot.owner_user_id || '').toLowerCase();
+    if (owner.indexOf(query) !== -1) return true;
+    var label = String(userLabel(bot && bot.owner_user_id) || '').toLowerCase();
+    return label.indexOf(query) !== -1;
+  }
+
+  function botPagerHTML(t, page, pages) {
+    return '<div class="bot-pager">'
+      + '<button type="button" class="btn-ghost" data-bot-page="prev"' + (page <= 1 ? ' disabled' : '') + '>'
+      + escapeHtml(t.pagePrev) + '</button>'
+      + '<span class="bot-page-info">' + escapeHtml(String(t.pageInfo || '')
+        .replace('{page}', page).replace('{pages}', pages)) + '</span>'
+      + '<button type="button" class="btn-ghost" data-bot-page="next"' + (page >= pages ? ' disabled' : '') + '>'
+      + escapeHtml(t.pageNext) + '</button>'
+      + '</div>';
+  }
+
+  function botForceDeleteButton(bot) {
+    var id = String(bot && bot.id || '').trim();
+    if (!id) return '';
+    var panel = byID('tab-bots');
+    // One delete at a time. Every button shows that, so a click on another
+    // card is not a silent no-op while the first confirm or request is open.
+    var busy = !!(panel && panel._botForceDelete);
+    return '<button type="button" class="btn-danger bot-card-delete" data-bot-force-delete="'
+      + escapeHtml(id) + '"' + (busy ? ' disabled' : '') + '>' + escapeHtml(text().forceDelete) + '</button>';
+  }
+
+  /* Desktop mode rides the card head as a colored chip; the over-quota mark
+     turns it amber so an exceeded bot reads at a glance. */
+  function botDesktopChip(bot) {
+    var mode = String(bot && bot.desktop_mode || 'shared');
+    var kind = mode === 'isolated' ? 'isolated' : mode === 'none' ? 'none' : 'shared';
+    var over = !!(bot && bot.desktop_over) && mode !== 'none';
+    return '<span class="bot-card-chip bot-card-chip-' + kind + (over ? ' bot-card-chip-over' : '') + '">'
+      + escapeHtml(desktopModeLabel(bot)) + '</span>';
+  }
+
+  /* One labelled meta line inside a card; the value keeps a hover title so a
+     truncated email or instance id is still readable in full. */
+  function botCardMeta(label, value, extraClass) {
+    var safe = escapeHtml(value);
+    return '<div class="bot-card-meta-item' + (extraClass ? ' ' + extraClass : '') + '">'
+      + '<span class="bot-card-meta-label">' + escapeHtml(label) + '</span>'
+      + '<span class="bot-card-meta-value"' + (value ? ' title="' + safe + '"' : '') + '>' + safe + '</span></div>';
+  }
+
   function renderBots(view) {
     var list = byID('botList');
     if (!list) return;
     var bots = view && Array.isArray(view.bots) ? view.bots : [];
+    var state = botListState();
+    var count = byID('botListCount');
+    if (count) count.textContent = '';
     if (!bots.length) {
       list.innerHTML = '<p class="bot-empty">' + escapeHtml(text().empty) + '</p>';
       return;
     }
     var t = text();
-    list.innerHTML = '<div class="bot-tr bot-th">'
-      + '<span>' + escapeHtml(t.botColumn) + '</span>'
-      + '<span>' + escapeHtml(t.owner) + '</span>'
-      + '<span>' + escapeHtml(t.desktopColumn) + '</span>'
-      + '<span>' + escapeHtml(t.instance) + '</span>'
-      + '<span>' + escapeHtml(t.created) + '</span>'
-      + '<span>' + escapeHtml(t.actions) + '</span></div>'
-      + bots.map(function (bot) {
-        return '<div class="bot-tr">'
-          + '<div class="bot-td bot-td-main"><strong>' + escapeHtml(bot.name) + '</strong>'
-          + (bot.description ? '<small>' + escapeHtml(bot.description) + '</small>' : '') + '</div>'
-          + labelled(t.owner, userLabel(bot.owner_user_id) || bot.owner_user_id || '')
-          + labelled(t.desktopColumn, desktopModeLabel(bot))
-          + labelled(t.instance, bot.instance_id || '')
-          + labelled(t.created, shortTime(bot.created_at))
-          + botForceDeleteCell(bot)
-          + '</div>';
-      }).join('');
+    var shown = bots.filter(function (bot) { return botMatchesUser(bot, state.query); });
+    if (!shown.length) {
+      list.innerHTML = '<p class="bot-empty">' + escapeHtml(t.listFilterNone) + '</p>';
+      return;
+    }
+    var pages = Math.max(1, Math.ceil(shown.length / botListPageSize));
+    state.page = Math.min(Math.max(1, state.page), pages);
+    var start = (state.page - 1) * botListPageSize;
+    var rows = shown.slice(start, start + botListPageSize);
+    if (count) count.textContent = String(t.listCount || '').replace('{n}', shown.length);
+    list.innerHTML = rows.map(function (bot) {
+      var name = String(bot.name || '');
+      /* Array.from keeps a full code point: charAt(0) would split an emoji
+         name into a lone surrogate and paint tofu in the avatar. */
+      var initial = Array.from(name.trim())[0] || 'B';
+      return '<div class="bot-card">'
+        + '<div class="bot-card-head">'
+        + '<span class="bot-card-avatar" aria-hidden="true">' + escapeHtml(initial) + '</span>'
+        + '<div class="bot-card-title"><strong>' + escapeHtml(name) + '</strong>'
+        + (bot.description ? '<small>' + escapeHtml(bot.description) + '</small>' : '') + '</div>'
+        + botDesktopChip(bot)
+        + botForceDeleteButton(bot)
+        + '</div>'
+        + '<div class="bot-card-meta">'
+        + botCardMeta(t.owner, userLabel(bot.owner_user_id) || bot.owner_user_id || '', 'bot-card-owner')
+        + botCardMeta(t.created, shortTime(bot.created_at), 'bot-card-created')
+        + botCardMeta(t.instance, bot.instance_id || '', 'bot-card-instance')
+        + '</div>'
+        + '</div>';
+    }).join('')
+    + (pages > 1 ? botPagerHTML(t, state.page, pages) : '');
   }
 
-  function botForceDeleteCell(bot) {
-    var id = String(bot && bot.id || '').trim();
-    if (!id) return '<div class="bot-td bot-td-action"></div>';
+  function onBotListFilterInput() {
+    var input = byID('botListFilter');
+    var state = botListState();
+    state.query = String(input && input.value || '').trim().toLowerCase();
+    state.page = 1;
     var panel = byID('tab-bots');
-    // One delete at a time. Every button shows that, so a click on another
-    // row is not a silent no-op while the first confirm or request is open.
-    var busy = !!(panel && panel._botForceDelete);
-    return '<div class="bot-td bot-td-action"><button type="button" class="btn-danger" data-bot-force-delete="'
-      + escapeHtml(id) + '"' + (busy ? ' disabled' : '') + '>' + escapeHtml(text().forceDelete) + '</button></div>';
+    if (panel && panel._botView) renderBots(panel._botView);
+  }
+
+  function turnBotPage(direction) {
+    var state = botListState();
+    state.page += direction === 'prev' ? -1 : 1;
+    var panel = byID('tab-bots');
+    if (panel && panel._botView) renderBots(panel._botView);
   }
 
   function onBotListClick(event) {
     var node = event && event.target;
     var id = '';
+    var page = '';
     while (node && node.getAttribute) {
+      page = node.getAttribute('data-bot-page') || '';
       id = node.getAttribute('data-bot-force-delete') || '';
-      if (id) break;
+      if (id || page) break;
       node = node.parentElement;
     }
     if (id) forceDeleteBot(id);
+    else if (page) turnBotPage(page);
   }
 
   function forceDeleteBot(id) {
@@ -1834,11 +1953,6 @@
     var label = mode === 'isolated' ? t.desktopIsolated : mode === 'none' ? t.desktopNone : t.desktopShared;
     if (bot && bot.desktop_over && mode !== 'none') label += ' \u00b7 ' + t.desktopOver;
     return label;
-  }
-
-  /* Narrow screens drop the header row, so each value carries its own column label. */
-  function labelled(label, value) {
-    return '<div class="bot-td bot-td-labelled" data-label="' + escapeHtml(label) + '">' + escapeHtml(value) + '</div>';
   }
 
   function shortTime(value) {

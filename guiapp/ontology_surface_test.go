@@ -317,3 +317,71 @@ func ontologySurfaceJSON(t *testing.T, def map[string]interface{}) string {
 	}
 	return string(raw)
 }
+
+func TestOntologySurfaceReadinessWithoutDatasetReportsZero(t *testing.T) {
+	store, err := knowledge.NewSQLiteStore(filepath.Join(t.TempDir(), "knowledge.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	ctx := context.Background()
+	if err := store.SetDataOntologyEnabled(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	read := knowledge.OntologyReadOptions{}
+	search := knowledge.SearchOptions{}
+	readiness, err := runDataOntologyTool(store, ctx, "data_ontology_readiness", "", search, read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(readiness, "no active dataset") {
+		t.Fatalf("readiness refused a zero dataset: %s", readiness)
+	}
+	var report knowledge.OntologyReadiness
+	if err := json.Unmarshal([]byte(readiness), &report); err != nil {
+		t.Fatalf("readiness %s: %v", readiness, err)
+	}
+	if !report.Enabled || report.DatasetCount != 0 || report.ConfirmedMetrics != 0 {
+		t.Fatalf("readiness = %+v raw=%s", report, readiness)
+	}
+	for _, name := range []string{"data_ontology_check_answerable", "data_ontology_ask"} {
+		text, err := runDataOntologyTool(store, ctx, name, `{"question":"销售额多少"}`, search, read)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if text != "no active dataset" {
+			t.Fatalf("%s = %q", name, text)
+		}
+	}
+	found, err := runDataOntologyTool(store, ctx, "data_ontology_search_terms", `{"query":"销售额"}`, search, read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(found, "no active dataset") {
+		t.Fatalf("search = %q", found)
+	}
+	var listed knowledge.OntologyTermList
+	if err := json.Unmarshal([]byte(found), &listed); err != nil {
+		t.Fatalf("search %s: %v", found, err)
+	}
+	if len(listed.Terms) != 0 {
+		t.Fatalf("search terms = %+v", listed.Terms)
+	}
+	got, err := runDataOntologyTool(store, ctx, "data_ontology_get_term", `{"dataset_id":"missing"}`, search, read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(got, "no active dataset") {
+		t.Fatalf("get = %q", got)
+	}
+	if err := store.SetDataOntologyEnabled(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	off, err := runDataOntologyTool(store, ctx, "data_ontology_readiness", "", search, read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if off != "data ontology off" {
+		t.Fatalf("switch off = %q", off)
+	}
+}

@@ -246,8 +246,9 @@ type guiKnowledgePackageSource struct {
 }
 
 type guiKnowledgePackage struct {
-	Manifest guiKnowledgePackageManifest `json:"manifest"`
-	Sources  []guiKnowledgePackageSource `json:"sources"`
+	Manifest guiKnowledgePackageManifest        `json:"manifest"`
+	Sources  []guiKnowledgePackageSource        `json:"sources"`
+	Ontology *knowledge.OntologyPublishDocument `json:"ontology,omitempty"`
 }
 
 const (
@@ -990,7 +991,7 @@ func (a *App) exportKnowledgePackageFile(req knowledge.ExportOptions) (knowledge
 	if description == "" {
 		description = "Local knowledge package exported from Maclaw."
 	}
-	pkg, warnings, err := buildGUIKnowledgePackage(a.knowledgeContext(), store, cfg, title, description, sources, req.RedactSensitive)
+	pkg, warnings, err := buildGUIKnowledgePackage(a.knowledgeContext(), store, cfg, title, description, sources, req.RedactSensitive, false)
 	if err != nil {
 		return knowledge.ExportResult{}, err
 	}
@@ -1104,7 +1105,7 @@ func (a *App) KnowledgeShareToHub(req KnowledgeHubShareRequest) (KnowledgeHubSha
 		return KnowledgeHubShareResult{}, fmt.Errorf("no knowledge sources match the share request")
 	}
 	exportedSourceIDs := knowledgeSourceIDs(sources)
-	pkg, packageWarnings, err := buildGUIKnowledgePackage(a.knowledgeContext(), store, cfg, strings.TrimSpace(req.Title), description, sources, req.RedactSensitive)
+	pkg, packageWarnings, err := buildGUIKnowledgePackage(a.knowledgeContext(), store, cfg, strings.TrimSpace(req.Title), description, sources, req.RedactSensitive, true)
 	if err != nil {
 		return KnowledgeHubShareResult{}, err
 	}
@@ -1242,7 +1243,8 @@ func (a *App) KnowledgeListMyHubShares(req KnowledgeHubShareListRequest) (Knowle
 }
 
 // KnowledgeUpdateHubShare patches title/description/visibility of an owned Hub share.
-// Calls PATCH /api/knowledge/shares/{knowledgeID}. Does not re-upload the package.
+// Calls PATCH /api/knowledge/shares/{knowledgeID}. A confirmed ontology is
+// re-uploaded with the package only while the data-ontology switch is on.
 func (a *App) KnowledgeUpdateHubShare(req KnowledgeHubShareUpdateRequest) (KnowledgeHubShareListItem, error) {
 	knowledgeID := strings.TrimSpace(req.KnowledgeID)
 	if knowledgeID == "" {
@@ -1258,6 +1260,25 @@ func (a *App) KnowledgeUpdateHubShare(req KnowledgeHubShareUpdateRequest) (Knowl
 	}
 	bodyMap := map[string]any{
 		"description": description,
+	}
+	cfg, _ := a.LoadConfig()
+	if cfg.DataOntologyIsEnabled() {
+		rawPackage, summary, err := a.confirmedOntologySharePackage(cfg, req, description)
+		if err != nil {
+			return KnowledgeHubShareListItem{}, err
+		}
+		if len(rawPackage) > 0 {
+			var payload map[string]any
+			if err := json.Unmarshal(rawPackage, &payload); err != nil {
+				return KnowledgeHubShareListItem{}, err
+			}
+			if packageJSON, ok := payload["package_json"]; ok {
+				bodyMap["package_json"] = packageJSON
+			}
+			if summary != nil {
+				bodyMap["source_summary"] = summary
+			}
+		}
 	}
 	if title := strings.TrimSpace(req.Title); title != "" {
 		bodyMap["title"] = title
@@ -1427,9 +1448,54 @@ type knowledgeSharePayloadOptions struct {
 	ShareRequestLimit int
 }
 
+func withOntologyUntruncated(pkg *guiKnowledgePackage, err error) error {
+	if err == nil || pkg == nil || pkg.Ontology == nil {
+		return err
+	}
+	return fmt.Errorf("%w; 已确认本体占用了包且不会被截断", err)
+}
+
+// knowledgePackageOverLimit is the size error once source content cannot shrink.
+// The hard 50MB validator keeps its wording. A tighter caller limit still fails,
+// so an empty body cannot leave a package above PackageLimit.
+func knowledgePackageOverLimit(raw []byte, limit int) error {
+	if err := validateGUIKnowledgePackageJSONSize(raw); err != nil {
+		return err
+	}
+	if limit <= 0 {
+		limit = maxGUIKnowledgeHubPackageJSONBytes
+	}
+	if len(raw) > limit {
+		return fmt.Errorf("knowledge package JSON is %.1fMB; hub accepts at most %.0fMB, reduce selected sources or use knowledge sync for large transfers", float64(len(raw))/(1024*1024), float64(limit)/(1024*1024))
+	}
+	return nil
+}
+
+func knowledgeShareRequestOverLimit(body []byte, limit int) error {
+	if err := validateGUIKnowledgeShareRequestSize(body); err != nil {
+		return err
+	}
+	if limit <= 0 {
+		limit = maxGUIKnowledgeHubShareRequestBytes
+	}
+	if len(body) > limit {
+		return fmt.Errorf("knowledge share request is %.1fMB; reduce selected sources or use knowledge sync for large transfers", float64(len(body))/(1024*1024))
+	}
+	return nil
+}
+
 func buildGUIKnowledgeSharePayloadWithinLimits(pkg *guiKnowledgePackage, baseWarnings []string, opts knowledgeSharePayloadOptions) ([]byte, map[string]any, error) {
 	if pkg == nil {
 		return nil, nil, fmt.Errorf("knowledge package is nil")
+	}
+	if pkg.Ontology != nil {
+		rawOntology, err := json.Marshal(pkg.Ontology)
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(rawOntology) > knowledge.MaxPublishedOntologyBytes {
+			return nil, nil, fmt.Errorf("confirmed ontology is %.1fMB and will not be truncated; 已确认本体过大且不会被截断", float64(len(rawOntology))/(1024*1024))
+		}
 	}
 	if opts.PackageLimit <= 0 {
 		opts.PackageLimit = maxGUIKnowledgeHubPackageJSONBytes
@@ -1470,11 +1536,11 @@ func buildGUIKnowledgeSharePayloadWithinLimits(pkg *guiKnowledgePackage, baseWar
 		}
 		idx := largestGUIKnowledgePackageContentSource(pkg.Sources)
 		if idx < 0 {
-			return nil, nil, validateGUIKnowledgeShareRequestSize(body)
+			return nil, nil, withOntologyUntruncated(pkg, knowledgeShareRequestOverLimit(body, opts.ShareRequestLimit))
 		}
 		currentBytes := len([]byte(pkg.Sources[idx].Content))
 		if currentBytes == 0 {
-			return nil, nil, validateGUIKnowledgeShareRequestSize(body)
+			return nil, nil, withOntologyUntruncated(pkg, knowledgeShareRequestOverLimit(body, opts.ShareRequestLimit))
 		}
 		excess := len(body) - opts.ShareRequestLimit
 		warning := truncateGUIKnowledgePackageSourceContentForFit(pkg, idx, excess+(256<<10), "hub share request size limit")
@@ -1500,7 +1566,7 @@ func buildGUIKnowledgeSharePayloadWithinLimits(pkg *guiKnowledgePackage, baseWar
 		return nil, nil, err
 	}
 	if len(body) > opts.ShareRequestLimit {
-		return nil, nil, validateGUIKnowledgeShareRequestSize(body)
+		return nil, nil, withOntologyUntruncated(pkg, knowledgeShareRequestOverLimit(body, opts.ShareRequestLimit))
 	}
 	return body, sourceSummary, nil
 }
@@ -1536,11 +1602,11 @@ func marshalGUIKnowledgePackageWithinLimit(pkg *guiKnowledgePackage, limitBytes 
 		}
 		idx := largestGUIKnowledgePackageContentSource(pkg.Sources)
 		if idx < 0 {
-			return nil, warnings, validateGUIKnowledgePackageJSONSize(raw)
+			return nil, warnings, withOntologyUntruncated(pkg, knowledgePackageOverLimit(raw, limitBytes))
 		}
 		currentBytes := len([]byte(pkg.Sources[idx].Content))
 		if currentBytes == 0 {
-			return nil, warnings, validateGUIKnowledgePackageJSONSize(raw)
+			return nil, warnings, withOntologyUntruncated(pkg, knowledgePackageOverLimit(raw, limitBytes))
 		}
 		warning := truncateGUIKnowledgePackageSourceContentForFit(pkg, idx, len(raw)-limitBytes+(1<<20), "hub package size limit")
 		if warning != "" {
@@ -1552,7 +1618,7 @@ func marshalGUIKnowledgePackageWithinLimit(pkg *guiKnowledgePackage, limitBytes 
 		return nil, warnings, err
 	}
 	if len(raw) > limitBytes {
-		return nil, warnings, validateGUIKnowledgePackageJSONSize(raw)
+		return nil, warnings, withOntologyUntruncated(pkg, knowledgePackageOverLimit(raw, limitBytes))
 	}
 	return raw, warnings, nil
 }
@@ -1658,6 +1724,7 @@ func (a *App) KnowledgeImportHubShare(req KnowledgeHubShareImportRequest) (Knowl
 			TopicHint:        item.TopicHint,
 			Labels:           item.Labels,
 			Content:          item.Content,
+			ContentHash:      item.ContentHash,
 			ContentTruncated: item.Truncated,
 		})
 	}
@@ -1698,6 +1765,12 @@ func (a *App) KnowledgeImportHubShare(req KnowledgeHubShareImportRequest) (Knowl
 	result.FailedSourceIDs = importResult.FailedSourceIDs
 	result.RetrySourceIDs = importResult.RetrySourceIDs
 	result.Warnings = append(result.Warnings, importResult.Warnings...)
+	if pkg.Ontology != nil && strings.TrimSpace(pkg.Ontology.Format) != "" {
+		if _, rerr := store.RebindPublishedOntology(a.knowledgeContext(), *pkg.Ontology, knowledge.OntologyAssetKindShare, knowledgeID); rerr != nil {
+			knowledge.LogOntologyRebindSkipped(knowledgeID, "rebind_failed")
+			result.Warnings = append(result.Warnings, rerr.Error())
+		}
+	}
 	return result, nil
 }
 
@@ -1768,7 +1841,7 @@ func (a *App) KnowledgeSyncUpload(req KnowledgeSyncRequest) (KnowledgeSyncResult
 		return KnowledgeSyncResult{}, fmt.Errorf("no knowledge sources to sync")
 	}
 	cfg, _ := a.LoadConfig()
-	pkg, warnings, err := buildGUIKnowledgePackage(a.knowledgeContext(), store, cfg, "Knowledge Sync", "Encrypted manual knowledge sync package", sources, false)
+	pkg, warnings, err := buildGUIKnowledgePackage(a.knowledgeContext(), store, cfg, "Knowledge Sync", "Encrypted manual knowledge sync package", sources, false, false)
 	if err != nil {
 		return KnowledgeSyncResult{}, err
 	}
@@ -2192,7 +2265,43 @@ func (a *App) KnowledgeListSourceCollectionRefs() ([]knowledge.SourceCollectionR
 	return store.ListSourceCollectionRefs(a.knowledgeContext(), a.knowledgeCollectionOwner())
 }
 
-func buildGUIKnowledgePackage(ctx context.Context, store *knowledge.SQLiteStore, cfg corelib.AppConfig, title, description string, sources []knowledge.Source, redactSensitive bool) (guiKnowledgePackage, []string, error) {
+func (a *App) confirmedOntologySharePackage(cfg corelib.AppConfig, req KnowledgeHubShareUpdateRequest, description string) ([]byte, map[string]any, error) {
+	store, err := a.openKnowledgeStore()
+	if err != nil {
+		return nil, nil, err
+	}
+	defer store.Close()
+	sources, err := store.ListSources(a.knowledgeContext(), knowledge.ListSourcesOptions{Limit: 5000, IncludeDisabled: true})
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(sources) == 0 {
+		return nil, nil, nil
+	}
+	title := strings.TrimSpace(req.Title)
+	pkg, warnings, err := buildGUIKnowledgePackage(a.knowledgeContext(), store, cfg, title, description, sources, false, true)
+	if err != nil {
+		return nil, nil, err
+	}
+	if pkg.Ontology == nil || strings.TrimSpace(pkg.Ontology.Format) == "" {
+		return nil, nil, nil
+	}
+	ttl := strings.TrimSpace(req.TTL)
+	if ttl == "" {
+		ttl = "7d"
+	}
+	return buildGUIKnowledgeSharePayloadWithinLimits(&pkg, warnings, knowledgeSharePayloadOptions{
+		SourceCount:     len(sources),
+		SourceIDs:       knowledgeSourceIDs(sources),
+		Title:           title,
+		Description:     description,
+		VisibilityScope: strings.TrimSpace(req.VisibilityScope),
+		VisibilityUsers: compactKnowledgeShareStrings(req.VisibilityUsers),
+		TTL:             ttl,
+	})
+}
+
+func buildGUIKnowledgePackage(ctx context.Context, store *knowledge.SQLiteStore, cfg corelib.AppConfig, title, description string, sources []knowledge.Source, redactSensitive bool, includeOntology bool) (guiKnowledgePackage, []string, error) {
 	now := time.Now().UTC()
 	packageID := fmt.Sprintf("kxp_%s_%d", now.Format("20060102T150405Z"), now.UnixNano())
 	items := make([]guiKnowledgePackageSource, 0, len(sources))
@@ -2234,7 +2343,7 @@ func buildGUIKnowledgePackage(ctx context.Context, store *knowledge.SQLiteStore,
 		}
 		items = append(items, item)
 	}
-	return guiKnowledgePackage{
+	pkg := guiKnowledgePackage{
 		Manifest: guiKnowledgePackageManifest{
 			Format:      "maclaw.knowledge.package",
 			Version:     1,
@@ -2249,7 +2358,18 @@ func buildGUIKnowledgePackage(ctx context.Context, store *knowledge.SQLiteStore,
 			Notes:       "Editable JSON package created by Maclaw GUI. Source content is included when available so share links can be imported by agents on another machine; sensitive text is redacted when requested.",
 		},
 		Sources: items,
-	}, warnings, nil
+	}
+	if includeOntology && store != nil && store.DataOntologyEnabled() {
+		doc, err := store.BuildPublishedOntology(ctx, knowledgeSourceIDs(sources))
+		if err != nil {
+			return guiKnowledgePackage{}, warnings, err
+		}
+		if strings.TrimSpace(doc.Format) != "" {
+			doc.PublisherUserID = firstNonEmptyKnowledgeValue(cfg.RemoteUserID, cfg.RemoteEmail)
+			pkg.Ontology = &doc
+		}
+	}
+	return pkg, warnings, nil
 }
 
 func guiKnowledgePackageSourceContent(ctx context.Context, store *knowledge.SQLiteStore, source knowledge.Source, redactSensitive bool, remainingBudget int) (string, bool, []string, error) {

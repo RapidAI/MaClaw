@@ -6040,6 +6040,7 @@ func (s *SQLiteStore) importScannedItems(ctx context.Context, req DirectoryImpor
 	}
 	tx = nil
 	committed = true
+	s.rebindPublishedOntologyAfterSpreadsheetCommit(ctx, importedSourceIDs)
 	for sourceID, oldAssetIDs := range supersededAssets {
 		s.deleteSupersededImageAssets(ctx, sourceID, oldAssetIDs)
 	}

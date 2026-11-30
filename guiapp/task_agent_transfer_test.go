@@ -43,6 +43,48 @@ func TestCloudAgentTaskTransferCreateKeepsShortTitle(t *testing.T) {
 	if _, err := app.CreateTaskForTransfer("  ", dir, ""); err == nil {
 		t.Fatal("blank title was accepted")
 	}
+	if !sameNormalizedPath(created.WorkingDir, dir) {
+		t.Fatalf("working dir = %q, want %q", created.WorkingDir, dir)
+	}
+}
+
+func TestCloudAgentTaskTransferCreateKeepsTheChosenDirectory(t *testing.T) {
+	app := newProjectSearchTestApp(t)
+	taskDirs := filepath.Join(app.GetDataDir(), "tasks")
+	countTasks := func() int {
+		t.Helper()
+		entries, err := os.ReadDir(taskDirs)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return 0
+			}
+			t.Fatal(err)
+		}
+		return len(entries)
+	}
+	before := countTasks()
+	if _, err := app.CreateTaskForTransfer("标题", "relative-dir", "coding_dev"); err == nil || !strings.Contains(err.Error(), "所选目录不能作为本地任务的工作目录") {
+		t.Fatalf("relative dir err = %v", err)
+	}
+	file := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.CreateTaskForTransfer("标题", file, ""); err == nil || !strings.Contains(err.Error(), "所选目录不能作为本地任务的工作目录") {
+		t.Fatalf("file path err = %v", err)
+	}
+	if countTasks() != before {
+		t.Fatalf("rejected create wrote %d task dirs, want %d", countTasks(), before)
+	}
+
+	dir := t.TempDir()
+	created, err := app.CreateTaskForTransfer("标题", dir, "coding_dev")
+	if err != nil {
+		t.Fatalf("usable dir: %v", err)
+	}
+	if !sameNormalizedPath(created.WorkingDir, dir) {
+		t.Fatalf("working dir = %q, want %q", created.WorkingDir, dir)
+	}
 }
 
 func TestCloudAgentTaskTransferRejectsEmptyArgs(t *testing.T) {
@@ -120,6 +162,42 @@ func TestCloudAgentTaskTransferUploadsWorkspaceRoot(t *testing.T) {
 		if linkIsReal && strings.HasSuffix(path, "link.txt") {
 			t.Fatalf("symlink was uploaded: %s", line)
 		}
+	}
+}
+
+func TestCloudAgentTaskTransferUploadRejectsNamesTheCloudTrimsTogether(t *testing.T) {
+	cloudAgentOpOverride = func(_ *App, _, op string, _ map[string]any) (string, error) {
+		t.Fatalf("upload started at %s", op)
+		return "", nil
+	}
+	t.Cleanup(func() { cloudAgentOpOverride = nil })
+
+	files := t.TempDir()
+	writeTransferTestFile(t, filepath.Join(files, "notes.txt"), "plain")
+	writeTransferTestFile(t, filepath.Join(files, " notes.txt"), "padded")
+	_, err := (&App{}).copyLocalDirToCloudAgent("inst", files)
+	if err == nil || !strings.Contains(err.Error(), "同一个路径") {
+		t.Fatalf("trimmed files err = %v", err)
+	}
+	for _, name := range []string{"notes.txt", " notes.txt"} {
+		got, readErr := os.ReadFile(filepath.Join(files, name))
+		if readErr != nil || (name == "notes.txt" && string(got) != "plain") || (name == " notes.txt" && string(got) != "padded") {
+			t.Fatalf("%s = %q, %v", name, got, readErr)
+		}
+	}
+
+	mixed := t.TempDir()
+	if err := os.Mkdir(filepath.Join(mixed, "notes"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeTransferTestFile(t, filepath.Join(mixed, "notes", "a.txt"), "inside")
+	writeTransferTestFile(t, filepath.Join(mixed, " notes"), "outside")
+	_, err = (&App{}).copyLocalDirToCloudAgent("inst", mixed)
+	if err == nil || !strings.Contains(err.Error(), "同一个路径") {
+		t.Fatalf("file and directory err = %v", err)
+	}
+	if got, readErr := os.ReadFile(filepath.Join(mixed, " notes")); readErr != nil || string(got) != "outside" {
+		t.Fatalf("padded name = %q, %v", got, readErr)
 	}
 }
 
@@ -277,6 +355,80 @@ func TestCloudAgentTaskTransferClearKeepsSkippedPaths(t *testing.T) {
 	}
 }
 
+// The default managed task keeps its files in tasks/<slug>/workspace. Clearing
+// leaves .git there. Retiring the row must not RemoveAll that folder, or the
+// move deletes the history the copy refused to upload.
+func TestCloudAgentTaskTransferRetireKeepsUncopiedSandboxFiles(t *testing.T) {
+	app := newProjectSearchTestApp(t)
+	created, err := app.CreateTaskForTransfer("沙盒保留", "", "")
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	workspace := filepath.Join(created.ProjectPath, "workspace")
+	writeTransferTestFile(t, filepath.Join(workspace, "notes.txt"), "hello")
+	writeTransferTestFile(t, filepath.Join(workspace, ".git", "config"), "[core]")
+	writeTransferTestFile(t, filepath.Join(workspace, "llm.json"), `{"key":"secret"}`)
+	if err := app.ClearTransferredTaskFiles(created.ProjectPath); err != nil {
+		t.Fatalf("clear: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(workspace, "notes.txt")); !os.IsNotExist(err) {
+		t.Fatalf("copied file still present: %v", err)
+	}
+	if err := app.RetireTransferredLocalTask(created.ProjectPath); err != nil {
+		t.Fatalf("retire: %v", err)
+	}
+	if !transferredTaskIsHidden(app, created.ProjectPath) {
+		t.Fatal("retired task is still listed")
+	}
+	got, err := os.ReadFile(filepath.Join(workspace, ".git", "config"))
+	if err != nil || string(got) != "[core]" {
+		t.Fatalf(".git config = %q, %v", got, err)
+	}
+	got, err = os.ReadFile(filepath.Join(workspace, "llm.json"))
+	if err != nil || !strings.Contains(string(got), "secret") {
+		t.Fatalf("llm.json = %q, %v", got, err)
+	}
+	if _, err := os.Stat(created.ProjectPath); err != nil {
+		t.Fatalf("managed task dir was removed: %v", err)
+	}
+}
+
+// A task whose files live in a chosen folder can drop its managed metadata
+// directory. That directory is not the working tree, so the kept .git stays
+// in the chosen folder.
+func TestCloudAgentTaskTransferRetireDropsManagedDirWhenWorkIsElsewhere(t *testing.T) {
+	app := newProjectSearchTestApp(t)
+	work := t.TempDir()
+	created, err := app.CreateTaskForTransfer("外部目录", work, "")
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if sameNormalizedPath(created.ProjectPath, work) {
+		t.Fatal("chosen folder was used as the managed task dir")
+	}
+	writeTransferTestFile(t, filepath.Join(work, ".git", "config"), "[core]")
+	writeTransferTestFile(t, filepath.Join(work, "notes.txt"), "hello")
+	if err := app.ClearTransferredTaskFiles(created.ProjectPath); err != nil {
+		t.Fatalf("clear: %v", err)
+	}
+	if err := app.RetireTransferredLocalTask(created.ProjectPath); err != nil {
+		t.Fatalf("retire: %v", err)
+	}
+	if !transferredTaskIsHidden(app, created.ProjectPath) {
+		t.Fatal("retired task is still listed")
+	}
+	if _, err := os.Stat(created.ProjectPath); !os.IsNotExist(err) {
+		t.Fatalf("managed task dir still present: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(work, ".git", "config"))
+	if err != nil || string(got) != "[core]" {
+		t.Fatalf(".git config = %q, %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(work, "notes.txt")); !os.IsNotExist(err) {
+		t.Fatalf("copied file still present: %v", err)
+	}
+}
+
 func TestCloudAgentTaskTransferDirIsRoot(t *testing.T) {
 	if taskTransferDirIsRoot(t.TempDir()) {
 		t.Fatal("temp dir reported as a filesystem root")
@@ -349,6 +501,194 @@ func TestCloudAgentTaskTransferDownloadWritesPlannedTree(t *testing.T) {
 	}
 }
 
+func TestCloudAgentTaskTransferDownloadCopiesAcknowledgedDotfiles(t *testing.T) {
+	dest := t.TempDir()
+	cloudAgentOpOverride = func(_ *App, _, op string, body map[string]any) (string, error) {
+		path, _ := body["path"].(string)
+		switch op {
+		case "cloud_list_dir":
+			if body["include_dotfiles"] != true {
+				t.Fatalf("include_dotfiles %#v", body["include_dotfiles"])
+			}
+			switch path {
+			case "":
+				return cloudAgentTransferListJSON(
+					cloudAgentTransferRow{Name: "a.txt", IsRegular: true, Size: 5},
+					cloudAgentTransferRow{Name: ".gitignore", IsRegular: true, Size: 6},
+					cloudAgentTransferRow{Name: ".github", IsDir: true},
+				), nil
+			case ".github":
+				return cloudAgentTransferListJSON(
+					cloudAgentTransferRow{Name: "ci.yml", IsRegular: true, Size: 3},
+				), nil
+			default:
+				t.Fatalf("list %q", path)
+			}
+		case "cloud_read_file":
+			bodyText := map[string]string{
+				"a.txt":          "hello",
+				".gitignore":     "*.log\n",
+				".github/ci.yml": "ci\n",
+			}[path]
+			if bodyText == "" {
+				t.Fatalf("read %q", path)
+			}
+			raw, _ := json.Marshal(map[string]any{
+				"name":        filepath.Base(path),
+				"size":        len(bodyText),
+				"truncated":   false,
+				"data_base64": base64.StdEncoding.EncodeToString([]byte(bodyText)),
+			})
+			return string(raw), nil
+		default:
+			t.Fatalf("op %s", op)
+		}
+		return "", nil
+	}
+	t.Cleanup(func() { cloudAgentOpOverride = nil })
+
+	result, err := (&App{}).CopyCloudAgentFilesToLocal("inst", dest)
+	if err != nil {
+		t.Fatalf("download: %v", err)
+	}
+	if result.Files != 3 {
+		t.Fatalf("files = %d, want 3", result.Files)
+	}
+	got, err := os.ReadFile(filepath.Join(dest, ".gitignore"))
+	if err != nil || string(got) != "*.log\n" {
+		t.Fatalf(".gitignore = %q, %v", got, err)
+	}
+	got, err = os.ReadFile(filepath.Join(dest, ".github", "ci.yml"))
+	if err != nil || string(got) != "ci\n" {
+		t.Fatalf(".github/ci.yml = %q, %v", got, err)
+	}
+}
+
+func TestCloudAgentTaskTransferDownloadStopsWhenDotfilesAreNotAcknowledged(t *testing.T) {
+	dest := t.TempDir()
+	cloudAgentOpOverride = func(_ *App, _, op string, body map[string]any) (string, error) {
+		if op != "cloud_list_dir" {
+			t.Fatalf("read started before the listing was confirmed: %s", op)
+		}
+		if body["include_dotfiles"] != true {
+			t.Fatalf("include_dotfiles %#v", body["include_dotfiles"])
+		}
+		raw, _ := json.Marshal(map[string]any{
+			"entries": []map[string]any{{
+				"name": "a.txt", "is_dir": false, "is_regular": true, "size": 1,
+			}},
+			"truncated": false,
+		})
+		return string(raw), nil
+	}
+	t.Cleanup(func() { cloudAgentOpOverride = nil })
+	_, err := (&App{}).CopyCloudAgentFilesToLocal("inst", dest)
+	if err == nil || !strings.Contains(err.Error(), "隐藏文件") {
+		t.Fatalf("missing acknowledgement err = %v", err)
+	}
+	left, readErr := os.ReadDir(dest)
+	if readErr != nil || len(left) != 0 {
+		t.Fatalf("destination was written: %v %v", left, readErr)
+	}
+}
+
+func TestCloudAgentTaskTransferDownloadCountsUncopiedVisibleEntries(t *testing.T) {
+	dest := t.TempDir()
+	cloudAgentOpOverride = func(_ *App, _, op string, body map[string]any) (string, error) {
+		path, _ := body["path"].(string)
+		switch op {
+		case "cloud_list_dir":
+			if path != "" {
+				t.Fatalf("list %q", path)
+			}
+			return cloudAgentTransferListJSON(
+				cloudAgentTransferRow{Name: "a.txt", IsRegular: true, Size: 5},
+				cloudAgentTransferRow{Name: "link.txt", IsRegular: false},
+			), nil
+		case "cloud_read_file":
+			if path != "a.txt" {
+				t.Fatalf("read %q", path)
+			}
+			raw, _ := json.Marshal(map[string]any{
+				"name":        "a.txt",
+				"size":        5,
+				"truncated":   false,
+				"data_base64": base64.StdEncoding.EncodeToString([]byte("hello")),
+			})
+			return string(raw), nil
+		default:
+			t.Fatalf("op %s", op)
+		}
+		return "", nil
+	}
+	t.Cleanup(func() { cloudAgentOpOverride = nil })
+
+	result, err := (&App{}).CopyCloudAgentFilesToLocal("inst", dest)
+	if err != nil {
+		t.Fatalf("download: %v", err)
+	}
+	if result.Files != 1 || result.Skipped != 1 {
+		t.Fatalf("files=%d skipped=%d", result.Files, result.Skipped)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "link.txt")); !os.IsNotExist(err) {
+		t.Fatalf("skipped entry was written: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(dest, "a.txt"))
+	if err != nil || string(got) != "hello" {
+		t.Fatalf("a.txt = %q, %v", got, err)
+	}
+}
+
+func TestCloudAgentTaskTransferDownloadStopsWhenTheBodyIsShort(t *testing.T) {
+	dest := t.TempDir()
+	cloudAgentOpOverride = func(_ *App, _, op string, body map[string]any) (string, error) {
+		switch op {
+		case "cloud_list_dir":
+			return cloudAgentTransferListJSON(
+				cloudAgentTransferRow{Name: "a.txt", IsRegular: true, Size: 5},
+			), nil
+		case "cloud_read_file":
+			raw, _ := json.Marshal(map[string]any{
+				"name":        "a.txt",
+				"size":        5,
+				"truncated":   false,
+				"data_base64": base64.StdEncoding.EncodeToString([]byte("hi")),
+			})
+			return string(raw), nil
+		default:
+			t.Fatalf("op %s", op)
+		}
+		return "", nil
+	}
+	t.Cleanup(func() { cloudAgentOpOverride = nil })
+	if _, err := (&App{}).CopyCloudAgentFilesToLocal("inst", dest); err == nil || !strings.Contains(err.Error(), "未能完整读取") {
+		t.Fatalf("short body err = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "a.txt")); !os.IsNotExist(err) {
+		t.Fatalf("short body was written: %v", err)
+	}
+}
+
+func TestCloudAgentTaskTransferDownloadStopsWhenTheListedSizeIsNegative(t *testing.T) {
+	dest := t.TempDir()
+	cloudAgentOpOverride = func(_ *App, _, op string, body map[string]any) (string, error) {
+		if op != "cloud_list_dir" {
+			t.Fatalf("read started before the plan finished: %s", op)
+		}
+		return cloudAgentTransferListJSON(
+			cloudAgentTransferRow{Name: "a.txt", IsRegular: true, Size: -1},
+		), nil
+	}
+	t.Cleanup(func() { cloudAgentOpOverride = nil })
+	if _, err := (&App{}).CopyCloudAgentFilesToLocal("inst", dest); err == nil || !strings.Contains(err.Error(), "大小无效") {
+		t.Fatalf("negative size err = %v", err)
+	}
+	left, err := os.ReadDir(dest)
+	if err != nil || len(left) != 0 {
+		t.Fatalf("destination was written: %v %v", left, err)
+	}
+}
+
 func TestCloudAgentTaskTransferDownloadStopsBeforeWriteWhenListingIsTruncated(t *testing.T) {
 	dest := t.TempDir()
 	cloudAgentOpOverride = func(_ *App, _, op string, body map[string]any) (string, error) {
@@ -366,13 +706,14 @@ func TestCloudAgentTaskTransferDownloadStopsBeforeWriteWhenListingIsTruncated(t 
 			"entries": []map[string]any{{
 				"name": "b.txt", "is_dir": false, "is_regular": true, "size": 1,
 			}},
-			"truncated": true,
+			"truncated":         true,
+			"dotfiles_included": true,
 		})
 		return string(raw), nil
 	}
 	t.Cleanup(func() { cloudAgentOpOverride = nil })
-	if _, err := (&App{}).CopyCloudAgentFilesToLocal("inst", dest); err == nil {
-		t.Fatal("truncated listing was accepted")
+	if _, err := (&App{}).CopyCloudAgentFilesToLocal("inst", dest); err == nil || !strings.Contains(err.Error(), "不完整") {
+		t.Fatalf("truncated listing: %v", err)
 	}
 	left, err := os.ReadDir(dest)
 	if err != nil || len(left) != 0 {
@@ -412,8 +753,9 @@ func TestCloudAgentTaskTransferDownloadContinuesATruncatedPage(t *testing.T) {
 				"entries": []map[string]any{{
 					"name": name, "is_dir": false, "is_regular": true, "size": size,
 				}},
-				"truncated":   truncated,
-				"next_offset": next,
+				"truncated":         truncated,
+				"next_offset":       next,
+				"dotfiles_included": true,
 			})
 			return string(raw), nil
 		case "cloud_read_file":
@@ -475,14 +817,15 @@ func TestCloudAgentTaskTransferDownloadStopsWhenTheNextPageDoesNotAdvance(t *tes
 			"entries": []map[string]any{{
 				"name": "a.txt", "is_dir": false, "is_regular": true, "size": 1,
 			}},
-			"truncated":   true,
-			"next_offset": next,
+			"truncated":         true,
+			"next_offset":       next,
+			"dotfiles_included": true,
 		})
 		return string(raw), nil
 	}
 	t.Cleanup(func() { cloudAgentOpOverride = nil })
-	if _, err := (&App{}).CopyCloudAgentFilesToLocal("inst", dest); err == nil {
-		t.Fatal("a page that does not advance was accepted")
+	if _, err := (&App{}).CopyCloudAgentFilesToLocal("inst", dest); err == nil || !strings.Contains(err.Error(), "不完整") {
+		t.Fatalf("a page that does not advance: %v", err)
 	}
 	left, err := os.ReadDir(dest)
 	if err != nil || len(left) != 0 {
@@ -629,6 +972,6 @@ func cloudAgentTransferListJSON(rows ...cloudAgentTransferRow) string {
 			"size":       row.Size,
 		})
 	}
-	raw, _ := json.Marshal(map[string]any{"entries": entries, "truncated": false})
+	raw, _ := json.Marshal(map[string]any{"entries": entries, "truncated": false, "dotfiles_included": true})
 	return string(raw)
 }

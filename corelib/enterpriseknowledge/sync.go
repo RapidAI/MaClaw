@@ -56,11 +56,17 @@ type SyncStatus struct {
 // Return empty hub/token or error to skip the cycle without hard failure.
 type HubAuthFunc func() (hubURL, token string, err error)
 
+// PersonalOntologyBinder rebinds a downloaded ontology document onto the
+// desktop knowledge store. It runs only after the enterprise file has the
+// sidecar bytes and the baseline upsert succeeded.
+type PersonalOntologyBinder func(ctx context.Context, libraryID string, rev int64, document []byte) error
+
 // SyncAgent performs staggered Hub→local pulls for one Client.
 type SyncAgent struct {
 	client   *Client
 	auth     HubAuthFunc
 	deviceID string
+	binder   PersonalOntologyBinder
 
 	mu          sync.Mutex
 	paused      bool
@@ -130,6 +136,16 @@ func NewSyncAgent(client *Client, auth HubAuthFunc, deviceID string) *SyncAgent 
 		deviceID: deviceID,
 		stopCh:   make(chan struct{}),
 	}
+}
+
+// SetPersonalOntologyBinder installs the desktop rebind called after a sidecar lands.
+func (a *SyncAgent) SetPersonalOntologyBinder(fn PersonalOntologyBinder) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	a.binder = fn
+	a.mu.Unlock()
 }
 
 // StartBackground begins the staggered loop (idempotent while running).
@@ -493,12 +509,15 @@ func (a *SyncAgent) syncLibraryPages(ctx context.Context, hubURL, token, library
 	var pull struct {
 		Reason string `json:"reason"`
 		Ops    []struct {
-			Rev           int64  `json:"rev"`
-			Op            string `json:"op"`
-			PackageURL    string `json:"package_url"`
-			PackageSHA256 string `json:"package_sha256"`
-			PackageBytes  int64  `json:"package_bytes"`
-			ContentHash   string `json:"content_hash"`
+			Rev            int64  `json:"rev"`
+			Op             string `json:"op"`
+			PackageURL     string `json:"package_url"`
+			PackageSHA256  string `json:"package_sha256"`
+			PackageBytes   int64  `json:"package_bytes"`
+			ContentHash    string `json:"content_hash"`
+			OntologyURL    string `json:"ontology_url"`
+			OntologySHA256 string `json:"ontology_sha256"`
+			OntologyBytes  int64  `json:"ontology_bytes"`
 		} `json:"ops"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxJSONResponseBytes)).Decode(&pull); err != nil {
@@ -603,6 +622,7 @@ func (a *SyncAgent) syncLibraryPages(ctx context.Context, hubURL, token, library
 			lastRev, contentHash, contentHash, time.Now().UTC().Format(time.RFC3339), libraryID); err != nil {
 			return err
 		}
+		a.consumeOntologySidecar(ctx, httpClient, hubURL, token, libraryID, op.Rev, op.OntologyURL, op.OntologySHA256, op.OntologyBytes)
 	}
 	if lastRev < tipRev {
 		if remainingPages <= 1 {
@@ -611,6 +631,90 @@ func (a *SyncAgent) syncLibraryPages(ctx context.Context, hubURL, token, library
 		return a.syncLibraryPages(ctx, hubURL, token, libraryID, name, tipRev, tipContentHash, aclFP, syncEnabled, remainingPages-1)
 	}
 	return nil
+}
+
+func (a *SyncAgent) consumeOntologySidecar(ctx context.Context, httpClient *http.Client, hubURL, token, libraryID string, rev int64, ontologyURL, ontologySHA string, ontologyBytes int64) {
+	if a == nil || a.client == nil || strings.TrimSpace(ontologyURL) == "" {
+		return
+	}
+	if ontologyBytes > knowledge.MaxPublishedOntologyBytes {
+		knowledge.LogOntologyPublishSkippedTooLarge()
+		return
+	}
+	pkgURL := strings.TrimSpace(ontologyURL)
+	if strings.HasPrefix(pkgURL, "/") {
+		pkgURL = hubURL + pkgURL
+	}
+	if err := validatePackageURL(hubURL, pkgURL); err != nil {
+		knowledge.LogOntologySidecarSkipped(libraryID, rev, "sidecar_url")
+		return
+	}
+	tmp := filepath.Join(os.TempDir(), fmt.Sprintf("dal_ont_%s_%d_%d.json", sanitizeFilePart(libraryID), rev, a.tmpSeq.Add(1)))
+	if err := downloadPackage(ctx, httpClient, pkgURL, token, tmp, ontologyBytes); err != nil {
+		_ = os.Remove(tmp)
+		knowledge.LogOntologySidecarSkipped(libraryID, rev, "sidecar_download")
+		return
+	}
+	defer os.Remove(tmp)
+	info, err := os.Stat(tmp)
+	if err != nil {
+		knowledge.LogOntologySidecarSkipped(libraryID, rev, "sidecar_stat")
+		return
+	}
+	if info.Size() > knowledge.MaxPublishedOntologyBytes {
+		knowledge.LogOntologyPublishSkippedTooLarge()
+		return
+	}
+	if strings.TrimSpace(ontologySHA) == "" {
+		knowledge.LogOntologySidecarSkipped(libraryID, rev, "missing ontology sha256")
+		return
+	}
+	if err := verifyPackageSHA256(tmp, ontologySHA); err != nil {
+		knowledge.LogOntologySidecarSkipped(libraryID, rev, "sidecar_hash")
+		return
+	}
+	raw, err := os.ReadFile(tmp)
+	if err != nil {
+		knowledge.LogOntologySidecarSkipped(libraryID, rev, "sidecar_read")
+		return
+	}
+	var doc knowledge.OntologyPublishDocument
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		knowledge.LogOntologySidecarSkipped(libraryID, rev, "sidecar_document")
+		return
+	}
+	destDir := filepath.Join(a.client.DataDir(), "ontology", libraryID)
+	if err := os.MkdirAll(destDir, 0o755); err != nil {
+		knowledge.LogOntologySidecarSkipped(libraryID, rev, "sidecar_write")
+		return
+	}
+	dest := filepath.Join(destDir, fmt.Sprintf("rev_%d.ontology.json", rev))
+	if err := os.WriteFile(dest, raw, 0o644); err != nil {
+		knowledge.LogOntologySidecarSkipped(libraryID, rev, "sidecar_write")
+		return
+	}
+	store, err := a.client.EnsureStore()
+	if err != nil {
+		knowledge.LogOntologySidecarSkipped(libraryID, rev, "sidecar_store")
+		return
+	}
+	revision := rev
+	if doc.Revision > revision {
+		revision = doc.Revision
+	}
+	if err := store.UpsertPublishedOntologyBaseline(ctx, doc, knowledge.OntologyAssetKindLibrary, libraryID, revision); err != nil {
+		knowledge.LogOntologySidecarSkipped(libraryID, rev, "sidecar_upsert")
+		return
+	}
+	a.mu.Lock()
+	binder := a.binder
+	a.mu.Unlock()
+	if binder == nil {
+		return
+	}
+	if err := binder(ctx, libraryID, rev, raw); err != nil {
+		knowledge.LogOntologySidecarSkipped(libraryID, rev, "sidecar_bind")
+	}
 }
 
 func validateHubURL(hubURL string) error {

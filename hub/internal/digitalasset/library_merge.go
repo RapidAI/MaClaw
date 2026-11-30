@@ -122,7 +122,7 @@ func (s *Service) MergeLibraries(ctx context.Context, in MergeLibrariesInput) (*
 		return s.Host.WithLibraryWrite(ctx, in.TenantID, targetID, func(targetStore *knowledge.SQLiteStore) error {
 			target.UpdatedAt = time.Now().UTC()
 			target.UpdatedBy = in.Actor
-			return s.advanceContentAfterImportLocked(ctx, targetStore, target, "replace_snapshot", in.Actor)
+			return s.advanceContentAfterImportLocked(ctx, targetStore, target, "replace_snapshot", in.Actor, nil)
 		})
 	}()
 	if err != nil {

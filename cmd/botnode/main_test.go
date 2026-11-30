@@ -111,7 +111,7 @@ func TestLinkForwardsOnlyToTheNamedPort(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- edgelink.ServeLink(ctx, link, "n1", "sec", map[string]string{edgelink.TargetDesktopd: ln.Addr().String()}, nil)
+		done <- edgelink.ServeLink(ctx, link, "n1", "sec", "key1", map[string]string{edgelink.TargetDesktopd: ln.Addr().String()}, nil)
 	}()
 	select {
 	case <-hit:

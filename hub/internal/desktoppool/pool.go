@@ -949,7 +949,7 @@ func (p *Pool) DesktopViewState(ctx context.Context, tenantID, userID string) (s
 		return "", "", err
 	}
 	state, novnc := reportedViewState(out.State, out.Novnc)
-	return state, novnc, nil
+	return state, nodeEndpoint(server, novnc), nil
 }
 
 // reportedViewState keeps a typed state from desktopd. An older desktopd
@@ -1678,6 +1678,39 @@ func (p *Pool) CloudServerFor(ctx context.Context, tenantID, userID string, depa
 		return server, nil
 	}
 	return Server{}, ErrNotAssigned
+}
+
+// EffectiveComputerNode is the node a bot's desktop calls pin. The bot's
+// home node counts only when that node hosts a desktop server owned by this
+// user — a shared node server is a pool resource, not this user's computer,
+// so the assignment table decides like it does for unbound bots. The result
+// is the resolved server's node ("" for a direct dockerd). With no
+// assignment at all the home node stands: a shared desktop there is still
+// the only screen the user can reach.
+func (p *Pool) EffectiveComputerNode(ctx context.Context, tenantID, userID, homeNodeID string) (string, error) {
+	ctx = directoryContext(ctx, tenantID)
+	userID = strings.TrimSpace(userID)
+	homeNodeID = strings.TrimSpace(homeNodeID)
+	if userID == "" {
+		return "", fmt.Errorf("%w: user is required", ErrInvalidInput)
+	}
+	p.mu.Lock()
+	rec, err := p.load(ctx, tenantID)
+	p.mu.Unlock()
+	if err != nil {
+		return "", err
+	}
+	if homeNodeID != "" {
+		for _, server := range rec.Servers {
+			if strings.TrimSpace(server.NodeID) == homeNodeID && strings.TrimSpace(server.OwnerUserID) == userID {
+				return homeNodeID, nil
+			}
+		}
+	}
+	if server, ok := cloudServerForAssigned(rec, userID, p.departmentChain(ctx, userID)); ok {
+		return strings.TrimSpace(server.NodeID), nil
+	}
+	return homeNodeID, nil
 }
 
 // cloudServerForAssigned walks user -> departments -> global assignments and

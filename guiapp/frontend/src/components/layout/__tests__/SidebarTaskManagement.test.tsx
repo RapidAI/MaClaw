@@ -58,6 +58,7 @@ const {
     copyTaskFilesToCloudAgentMock,
     copyCloudAgentFilesToLocalMock,
     clearTransferredTaskFilesMock,
+    retireTransferredLocalTaskMock,
     deleteCloudAgentMock,
     duplicateTaskMock,
     chooseFileCompanionFilesMock,
@@ -105,6 +106,7 @@ const {
         copyTaskFilesToCloudAgentMock: vi.fn().mockResolvedValue({ files: 0, bytes: 0 }),
         copyCloudAgentFilesToLocalMock: vi.fn().mockResolvedValue({ files: 0, bytes: 0 }),
         clearTransferredTaskFilesMock: vi.fn().mockResolvedValue(undefined),
+        retireTransferredLocalTaskMock: vi.fn().mockResolvedValue(undefined),
         deleteCloudAgentMock: vi.fn().mockResolvedValue(undefined),
         duplicateTaskMock: vi.fn().mockResolvedValue({
             project_path: 'D:/work/tasks/build-dashboard-copy',
@@ -162,6 +164,7 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     CopyTaskFilesToCloudAgent: copyTaskFilesToCloudAgentMock,
     CopyCloudAgentFilesToLocal: copyCloudAgentFilesToLocalMock,
     ClearTransferredTaskFiles: clearTransferredTaskFilesMock,
+    RetireTransferredLocalTask: retireTransferredLocalTaskMock,
     DeleteCloudAgent: deleteCloudAgentMock,
     DuplicateTask: duplicateTaskMock,
     ChooseFileCompanionFiles: (...args: unknown[]) => chooseFileCompanionFilesMock(...args),
@@ -1273,8 +1276,11 @@ describe('SidebarTaskManagement', () => {
 
         const localRow = rowByName('Local task');
         expect(localRow.querySelector('[data-testid="workspace-badge-local"]')).toBeTruthy();
-        expect(workspaceLine(localRow).textContent).toContain('local-task');
+        // Local rows keep the type badge but no longer print the directory
+        // name; the full path stays on the row tooltip.
+        expect(workspaceLine(localRow).textContent).not.toContain('local-task');
         expect(workspaceLine(localRow).textContent).not.toContain('D:/work');
+        expect(localRow.querySelector('.sidebar-task-row')?.getAttribute('title') || '').toContain('D:/work/tasks/local-task');
         expect(localWorkspaceFolderName('C:\\Users\\me\\.maclaw\\data\\tasks\\北京天气-1\\workspace')).toBe('北京天气-1');
         expect(localWorkspaceFolderName('D:\\work\\coding-project\\')).toBe('coding-project');
         expect(localWorkspaceFolderName('D:\\projects\\workspace')).toBe('workspace');
@@ -2272,7 +2278,8 @@ describe('SidebarTaskManagement', () => {
             const place = dir.querySelector('.mc-task-working-dir__place');
             return !!dir.querySelector('.sidebar-task-progress__track')
                 && place?.getAttribute('aria-hidden') === 'true'
-                && (place.textContent || '').includes('build-dashboard');
+                && !!place?.querySelector('[data-testid="workspace-badge-local"]')
+                && !(place?.textContent || '').includes('build-dashboard');
         })).toBe(true);
 
         resolveOpen();
@@ -2280,7 +2287,8 @@ describe('SidebarTaskManagement', () => {
         const dirsAfter = screen.getAllByTestId('task-working-dir');
         expect(dirsAfter.every((dir) => {
             const place = dir.querySelector('.mc-task-working-dir__place');
-            return (place?.textContent || '').includes('build-dashboard')
+            return !!place?.querySelector('[data-testid="workspace-badge-local"]')
+                && !(place?.textContent || '').includes('build-dashboard')
                 && place?.getAttribute('aria-hidden') !== 'true'
                 && !dir.querySelector('.sidebar-task-progress__track');
         })).toBe(true);
@@ -6776,6 +6784,8 @@ describe('task workspace transfer', () => {
         copyCloudAgentFilesToLocalMock.mockResolvedValue({ files: 0, bytes: 0 });
         clearTransferredTaskFilesMock.mockReset();
         clearTransferredTaskFilesMock.mockResolvedValue(undefined);
+        retireTransferredLocalTaskMock.mockReset();
+        retireTransferredLocalTaskMock.mockResolvedValue(undefined);
         deleteCloudAgentMock.mockReset();
         deleteCloudAgentMock.mockResolvedValue(undefined);
     });
@@ -6863,6 +6873,7 @@ describe('task workspace transfer', () => {
         await waitFor(() => expect(screen.queryByTestId('task-transfer-dialog')).toBeNull());
         expect(clearTransferredTaskFilesMock).not.toHaveBeenCalled();
         expect(hideTask).not.toHaveBeenCalled();
+        expect(retireTransferredLocalTaskMock).not.toHaveBeenCalled();
         expect(copyTaskFilesToCloudWorkspaceMock).not.toHaveBeenCalled();
         expect(refreshTasks).toHaveBeenCalled();
         expect(screen.getByTestId('task-list-notice').textContent).toContain('7 files');
@@ -6889,7 +6900,8 @@ describe('task workspace transfer', () => {
         fireEvent.click(within(dialog).getByTestId('task-transfer-confirm'));
 
         await waitFor(() => expect(clearTransferredTaskFilesMock).toHaveBeenCalledWith(baseProject.project_path));
-        await waitFor(() => expect(hideTask).toHaveBeenCalledWith(baseProject.project_path, undefined, true));
+        await waitFor(() => expect(retireTransferredLocalTaskMock).toHaveBeenCalledWith(baseProject.project_path));
+        expect(hideTask).not.toHaveBeenCalled();
         await waitFor(() => expect(screen.queryByTestId('task-transfer-dialog')).toBeNull());
         expect(screen.getByTestId('task-list-notice').textContent).toContain('2 files');
     });
@@ -6907,6 +6919,7 @@ describe('task workspace transfer', () => {
         expect(alert.textContent).toContain('were not copied');
         expect(clearTransferredTaskFilesMock).not.toHaveBeenCalled();
         expect(hideTask).not.toHaveBeenCalled();
+        expect(retireTransferredLocalTaskMock).not.toHaveBeenCalled();
 
         fireEvent.click(within(dialog).getByTestId('task-transfer-confirm'));
         await waitFor(() => expect(copyTaskFilesToCloudAgentMock).toHaveBeenCalledTimes(2));
@@ -6926,11 +6939,13 @@ describe('task workspace transfer', () => {
         const alert = await screen.findByTestId('task-transfer-error');
         expect(alert.textContent).toContain('original task stays');
         expect(hideTask).not.toHaveBeenCalled();
+        expect(retireTransferredLocalTaskMock).not.toHaveBeenCalled();
     });
 
     it('finishes removing the original task after its files were already cleared', async () => {
         noteCloudAgentsEnabled(true);
-        const hideTask = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(undefined);
+        retireTransferredLocalTaskMock.mockRejectedValueOnce(new Error('list busy')).mockResolvedValue(undefined);
+        const hideTask = vi.fn().mockResolvedValue(undefined);
         renderTaskManagement({ hideTask, taskContextMenu: localMenu });
         fireEvent.click(screen.getByTestId('task-context-move-to-cloud'));
         const dialog = await screen.findByTestId('task-transfer-dialog');
@@ -6940,14 +6955,16 @@ describe('task workspace transfer', () => {
         const alert = await screen.findByTestId('task-transfer-error');
         expect(alert.textContent).toContain('could not be removed from the list');
         expect(clearTransferredTaskFilesMock).toHaveBeenCalledTimes(1);
+        expect(hideTask).not.toHaveBeenCalled();
         const keep = within(dialog).getByTestId('task-transfer-keep-source') as HTMLInputElement;
         expect(keep.disabled).toBe(true);
         fireEvent.click(keep);
         expect(within(dialog).getByTestId('task-transfer-hint').textContent).toContain('no longer stay on this computer');
 
         fireEvent.click(within(dialog).getByTestId('task-transfer-confirm'));
-        await waitFor(() => expect(hideTask).toHaveBeenCalledTimes(2));
+        await waitFor(() => expect(retireTransferredLocalTaskMock).toHaveBeenCalledTimes(2));
         expect(clearTransferredTaskFilesMock).toHaveBeenCalledTimes(1);
+        expect(hideTask).not.toHaveBeenCalled();
         await waitFor(() => expect(screen.queryByTestId('task-transfer-dialog')).toBeNull());
     });
 
@@ -6966,6 +6983,30 @@ describe('task workspace transfer', () => {
         expect(deleteCloudAgentMock).not.toHaveBeenCalled();
         await waitFor(() => expect(screen.queryByTestId('task-transfer-dialog')).toBeNull());
         expect(screen.getByTestId('task-list-notice').textContent).toContain('3 files');
+    });
+
+    it('does not delete the cloud Agent when a visible file could not be copied', async () => {
+        selectWorkingDirMock.mockResolvedValue('D:/work/target');
+        copyCloudAgentFilesToLocalMock.mockResolvedValue({ files: 2, bytes: 20, skipped: 1 });
+        const createTask = vi.fn().mockResolvedValue({ projectPath: 'D:/work/tasks/moved' });
+        await openCloudAgentTransfer('coding', { createTask });
+        const dialog = screen.getByTestId('task-transfer-dialog');
+        fireEvent.click(within(dialog).getByTestId('task-transfer-pick-dir'));
+        await waitFor(() => expect(screen.getByTestId('task-transfer-local-dir').textContent).toContain('D:/work/target'));
+        fireEvent.click(within(dialog).getByTestId('task-transfer-keep-source'));
+        fireEvent.click(within(dialog).getByTestId('task-transfer-confirm'));
+
+        const alert = await screen.findByTestId('task-transfer-error');
+        expect(alert.textContent).toContain('cloud task was kept');
+        expect(createTask).not.toHaveBeenCalled();
+        expect(deleteCloudAgentMock).not.toHaveBeenCalled();
+
+        fireEvent.click(within(dialog).getByTestId('task-transfer-keep-source'));
+        fireEvent.click(within(dialog).getByTestId('task-transfer-confirm'));
+        await waitFor(() => expect(createTask).toHaveBeenCalledTimes(1));
+        expect(copyCloudAgentFilesToLocalMock).toHaveBeenCalledTimes(1);
+        expect(deleteCloudAgentMock).not.toHaveBeenCalled();
+        await waitFor(() => expect(screen.queryByTestId('task-transfer-dialog')).toBeNull());
     });
 
     it('deletes the cloud Agent after the local task exists', async () => {

@@ -8,6 +8,7 @@ import {
     KnowledgeRecompileOntology,
     KnowledgeRejectOntologyJoin,
     KnowledgeRejectOntologyMetric,
+    KnowledgeDiscardOntologyOverlay,
     KnowledgeRejectOntologyTerm,
     KnowledgeUpdateOntologyTerm,
 } from '../../../wailsjs/go/main/App';
@@ -26,6 +27,8 @@ type OntologyDataset = {
     active_columns?: number;
     disabled_columns?: number;
     broken_bindings?: number;
+    compile_status?: string;
+    compile_error?: string;
 };
 
 type OntologyBinding = {
@@ -40,15 +43,21 @@ type OntologyTerm = {
     name?: string;
     description?: string;
     status?: string;
+    origin?: string;
     synonyms?: string[];
     edited?: boolean;
     bindings?: OntologyBinding[];
+    local_overlay?: boolean;
+    overlay_name?: string;
+    overlay_description?: string;
+    overlay_synonyms?: string[];
 };
 
 type OntologyJoin = {
     id: string;
     status?: string;
     broken?: boolean;
+    broken_reason?: string;
     left_dataset_id?: string;
     right_dataset_id?: string;
 };
@@ -82,6 +91,27 @@ function statusLabel(status?: string): string {
     return status === 'confirmed' ? '已确认' : '建议稿';
 }
 
+function joinIssueLabel(join: OntologyJoin): string {
+    if (!join.broken) return '';
+    if (join.broken_reason === 'probe_zero') return ' · 数据校验失败';
+    return ' · 断裂';
+}
+
+function termDraftDescription(term: OntologyTerm): string {
+    if (term.local_overlay && term.overlay_description) return term.overlay_description;
+    return term.description || '';
+}
+
+function termDraftName(term: OntologyTerm): string {
+    if (term.local_overlay && term.overlay_name) return term.overlay_name;
+    return term.name || '';
+}
+
+function termDraftSynonyms(term: OntologyTerm): string[] {
+    if (term.local_overlay && term.overlay_synonyms) return term.overlay_synonyms;
+    return term.synonyms || [];
+}
+
 export function KnowledgeDataOntologyPanel({ sourceId, tableId }: Props) {
     const [datasets, setDatasets] = useState<OntologyDataset[]>([]);
     const [catalog, setCatalog] = useState<OntologyCatalog | null>(null);
@@ -109,7 +139,7 @@ export function KnowledgeDataOntologyPanel({ sourceId, tableId }: Props) {
         setDrafts(prev => {
             const next = { ...prev };
             for (const term of listed.terms || []) {
-                if (next[term.id] === undefined) next[term.id] = term.description || '';
+                if (next[term.id] === undefined) next[term.id] = termDraftDescription(term);
             }
             return next;
         });
@@ -155,6 +185,9 @@ export function KnowledgeDataOntologyPanel({ sourceId, tableId }: Props) {
                         <span> · 活动列 {row.active_columns ?? 0}</span>
                         <span> · 停用列 {row.disabled_columns ?? 0}</span>
                         <span> · 断裂绑定 {row.broken_bindings ?? 0}</span>
+                        {row.compile_status || row.compile_error ? (
+                            <span> · 最近编译 {row.compile_status || ''}{row.compile_error ? ` ${row.compile_error}` : ''}</span>
+                        ) : null}
                     </div>
                 ))}
             </div>
@@ -165,6 +198,7 @@ export function KnowledgeDataOntologyPanel({ sourceId, tableId }: Props) {
                         <div>
                             <strong>{term.name}</strong>
                             <span> · {statusLabel(term.status)}</span>
+                            {term.local_overlay ? <span> · 本地未发布修改</span> : null}
                             {term.synonyms?.length ? <span> · {term.synonyms.join('、')}</span> : null}
                             {(term.bindings || []).map(binding => (
                                 <span key={binding.column_id || binding.column_name}>
@@ -177,20 +211,30 @@ export function KnowledgeDataOntologyPanel({ sourceId, tableId }: Props) {
                             <input
                                 className="knowledge-input"
                                 aria-label={`${term.name || '术语'}说明`}
-                                value={drafts[term.id] ?? term.description ?? ''}
+                                value={drafts[term.id] ?? termDraftDescription(term)}
                                 onChange={event => setDrafts(prev => ({ ...prev, [term.id]: event.target.value }))}
                             />
                             <button type="button" className="knowledge-button knowledge-button--secondary" disabled={!!busy} onClick={() => void run('edit', () => KnowledgeUpdateOntologyTerm({
                                 ...scope(),
                                 term_id: term.id,
-                                name: term.name || '',
-                                description: drafts[term.id] ?? term.description ?? '',
-                                synonyms: term.synonyms || [],
+                                name: termDraftName(term),
+                                description: drafts[term.id] ?? termDraftDescription(term),
+                                synonyms: termDraftSynonyms(term),
                             }))}>保存说明</button>
                             {term.status !== 'confirmed' ? (
                                 <button type="button" className="knowledge-button knowledge-button--primary" disabled={!!busy} onClick={() => void run('confirm-term', () => KnowledgeConfirmOntologyTerm({ ...scope(), term_id: term.id }))}>确认术语</button>
                             ) : null}
                             <button type="button" className="knowledge-button knowledge-button--secondary" disabled={!!busy} onClick={() => void run('reject-term', () => KnowledgeRejectOntologyTerm({ ...scope(), term_id: term.id }))}>拒绝术语</button>
+                            {term.local_overlay ? (
+                                <button type="button" className="knowledge-button knowledge-button--secondary" disabled={!!busy} onClick={() => void run('discard-overlay', async () => {
+                                    await KnowledgeDiscardOntologyOverlay({ ...scope(), term_id: term.id });
+                                    setDrafts(prev => {
+                                        const next = { ...prev };
+                                        delete next[term.id];
+                                        return next;
+                                    });
+                                })}>丢弃本地修改</button>
+                            ) : null}
                         </div>
                     </div>
                 ))}
@@ -199,7 +243,7 @@ export function KnowledgeDataOntologyPanel({ sourceId, tableId }: Props) {
                 <div className="knowledge-muted-line">连接</div>
                 {joins.length === 0 ? <div className="knowledge-muted-line">还没有连接。</div> : joins.map(join => (
                     <div key={join.id} className="knowledge-inline-actions">
-                        <span>{join.left_dataset_id} → {join.right_dataset_id} · {statusLabel(join.status)}{join.broken ? ' · 断裂' : ''}</span>
+                        <span>{join.left_dataset_id} → {join.right_dataset_id} · {statusLabel(join.status)}{joinIssueLabel(join)}</span>
                         <button type="button" className="knowledge-button knowledge-button--secondary" disabled={!!busy} onClick={() => void run('reject-join', () => KnowledgeRejectOntologyJoin({ ...scope(), join_id: join.id }))}>拒绝连接</button>
                     </div>
                 ))}

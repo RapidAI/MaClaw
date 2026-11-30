@@ -25,6 +25,7 @@ func TestH264FallbackLocationOnlySiblingVNC(t *testing.T) {
 // An old desktop answers h264.html with 404; Hub turns that into a redirect
 // to the noVNC page the GUI passed in ?vnc=.
 func TestProxyDesktopHandoffFallsBackToVNC(t *testing.T) {
+	allowAllHandoffOrigins(t)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer gate" {
 			t.Errorf("missing gate bearer")

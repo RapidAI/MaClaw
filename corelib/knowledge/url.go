@@ -979,9 +979,11 @@ func (s *SQLiteStore) replaceSourceDerivedRowsWithSpreadsheet(ctx context.Contex
 	if err := tx.Commit(); err != nil {
 		return Source{}, err
 	}
-	// Drafts start after the spreadsheet transaction commits. This path does
-	// not backfill row vectors; that stays on scheduleImportPostWork.
-	s.compileImportedSpreadsheets(ctx, []string{source.ID})
+	// Drafts start after the spreadsheet transaction commits. Rebind first so a
+	// confirmed synced metric exists before compile looks up the same expression.
+	if spreadsheetPath != "" {
+		s.rebindPublishedOntologyAfterSpreadsheetCommit(ctx, []string{source.ID})
+	}
 	// Asset writes precede the DB transaction so that image descriptions and
 	// thumbnails can run without holding SQLite locks. After a successful
 	// replacement, reclaim only the old IDs that are no longer referenced.
@@ -992,6 +994,9 @@ func (s *SQLiteStore) replaceSourceDerivedRowsWithSpreadsheet(ctx context.Contex
 	if err := s.hydrateSourceCounts(ctx, sources); err != nil {
 		return Source{}, err
 	}
+	// The refresh has committed. Queue the model on a context that outlives
+	// this call so returning success does not wait for it.
+	s.enqueueOntologyCompiles(context.Background(), []string{source.ID}, false)
 	return sources[0], nil
 }
 

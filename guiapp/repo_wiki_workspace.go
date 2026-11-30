@@ -99,13 +99,18 @@ func (w *repoWikiWorkspace) dirExists() (bool, error) {
 var repoWikiPageListLimit = repoWikiMaxEntriesPerDir
 
 func (w *repoWikiWorkspace) listPages() ([]RepoWikiPage, error) {
-	pages, truncated, err := w.listWikiPages()
-	if err != nil || !truncated {
-		return pages, err
+	pages, _, err := w.listWikiPages()
+	if err != nil {
+		return nil, err
 	}
-	// A full window is not proof that a required page is absent. Directory
-	// order is not name order, so index.md can sit past the cap and every
-	// refresh would regenerate the wiki.
+	if repoWikiHasExactRequiredPages(pages) {
+		return pages, nil
+	}
+	// The directory entry spells the name the volume stored. On a
+	// case-insensitive volume that spelling can be Index.md while the
+	// canonical page index.md still opens. A capped window can hide the
+	// name entirely. Either way, open the canonical path before calling
+	// the page missing, or every refresh regenerates.
 	return w.withRequiredPages(pages)
 }
 
@@ -174,8 +179,55 @@ func (w *repoWikiWorkspace) withRequiredPages(pages []RepoWikiPage) ([]RepoWikiP
 		pagePath := repoWikiDir + "/" + name
 		pages = append(pages, RepoWikiPage{Path: pagePath, Title: repoWikiPageTitle(pagePath)})
 	}
+	pages = collapseRepoWikiCaseAliases(pages)
 	sortRepoWikiPages(pages)
 	return pages, nil
+}
+
+func repoWikiHasExactRequiredPages(pages []RepoWikiPage) bool {
+	have := make(map[string]bool, len(pages))
+	for _, page := range pages {
+		have[path.Base(page.Path)] = true
+	}
+	for _, name := range repoWikiRequiredPages {
+		if !have[name] {
+			return false
+		}
+	}
+	return true
+}
+
+// collapseRepoWikiCaseAliases drops a differently spelled directory entry
+// once the canonical required page is confirmed. The catalog then has one
+// index.md, and the readiness check sees the page generation looks for.
+func collapseRepoWikiCaseAliases(pages []RepoWikiPage) []RepoWikiPage {
+	confirmed := make(map[string]bool, len(repoWikiRequiredPages))
+	for _, page := range pages {
+		name := path.Base(page.Path)
+		for _, required := range repoWikiRequiredPages {
+			if name == required {
+				confirmed[required] = true
+			}
+		}
+	}
+	if len(confirmed) == 0 {
+		return pages
+	}
+	filtered := make([]RepoWikiPage, 0, len(pages))
+	for _, page := range pages {
+		name := path.Base(page.Path)
+		drop := false
+		for required, ok := range confirmed {
+			if ok && name != required && strings.EqualFold(name, required) {
+				drop = true
+				break
+			}
+		}
+		if !drop {
+			filtered = append(filtered, page)
+		}
+	}
+	return filtered
 }
 
 func repoWikiPagesFromEntries(entries []CodingWorkbenchDirectoryEntry) []RepoWikiPage {
@@ -260,6 +312,42 @@ func (w *repoWikiWorkspace) writeFile(relativePath string, data []byte) error {
 		return err
 	default:
 		return writeRepoWikiLocalFile(w.root, cleaned, data)
+	}
+}
+
+func (w *repoWikiWorkspace) removeFile(relativePath string) error {
+	if err := w.context().Err(); err != nil {
+		return err
+	}
+	cleaned, err := cleanRepoWikiPagePath(relativePath)
+	if err != nil && relativePath != repoWikiStateFile {
+		return err
+	}
+	if relativePath == repoWikiStateFile {
+		cleaned = repoWikiStateFile
+	}
+	rel := strings.TrimPrefix(cleaned, repoWikiDir+"/")
+	switch w.kind {
+	case "cloud":
+		_, err := w.app.cloudAgentOpContext(w.context(), w.instanceID, "cloud_repo_wiki_delete", map[string]any{"path": cleaned})
+		return err
+	case "remote":
+		_, err := w.app.codingWorkbenchRemoteExecContext(w.context(), w.sessionID, remotePythonCommand(repoWikiRemoteDeleteScript)+" "+remoteShellQuote(w.root)+" "+remoteShellQuote(rel), 15*time.Second)
+		return err
+	default:
+		wikiRoot, err := openRepoWikiLocalRoot(w.root)
+		if err != nil {
+			return err
+		}
+		defer wikiRoot.Close()
+		info, err := wikiRoot.Lstat(rel)
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+			return fmt.Errorf("Repo Wiki page is not a regular file")
+		}
+		return wikiRoot.Remove(rel)
 	}
 }
 
@@ -673,6 +761,41 @@ try:
 finally:
     if supports_dir_fd:
         os.close(directory)
+print('OK')
+`
+
+const repoWikiRemoteDeleteScript = `import os, sys, stat
+root = os.path.realpath(sys.argv[1])
+relative = sys.argv[2]
+if relative in {'', '.', '..'} or os.path.basename(relative) != relative:
+    raise SystemExit('invalid wiki page name')
+supports_dir_fd = os.open in os.supports_dir_fd
+dir_flags = os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0) | getattr(os, 'O_NOFOLLOW', 0)
+if supports_dir_fd:
+    root_fd = os.open(root, dir_flags)
+    try:
+        directory = os.open('.repowiki', dir_flags, dir_fd=root_fd)
+    finally:
+        os.close(root_fd)
+    try:
+        info = os.stat(relative, dir_fd=directory, follow_symlinks=False)
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError('Repo Wiki page is not a regular file')
+        os.unlink(relative, dir_fd=directory)
+    finally:
+        os.close(directory)
+else:
+    expected = os.path.join(root, '.repowiki')
+    directory = os.path.realpath(expected)
+    if directory != expected or not os.path.isdir(directory):
+        raise SystemExit('Repo Wiki is disabled')
+    target = os.path.realpath(os.path.join(directory, relative))
+    if not target.startswith(directory + os.sep):
+        raise SystemExit('path outside .repowiki')
+    info = os.lstat(target)
+    if not stat.S_ISREG(info.st_mode):
+        raise OSError('Repo Wiki page is not a regular file')
+    os.unlink(target)
 print('OK')
 `
 

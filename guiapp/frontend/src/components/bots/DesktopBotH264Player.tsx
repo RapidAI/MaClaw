@@ -69,10 +69,10 @@ export function DesktopBotH264Player({ url, streamWidth, onDisconnect, onStopped
         });
         return () => { cancelled = true; };
     }, []);
-    // ?mse=1 opts out of the canvas/WebCodecs path: on surfaces where
-    // drawImage(VideoFrame) dithers, the <video> element composites in
-    // hardware. Same rule as the iframe player.
-    const useMSE = hasMSE && (params.mse || preferMSE === true || !hasWC);
+    // ?mse=1 opts out of the canvas/WebCodecs path. RDP (preferMSE) no longer
+    // forces MSE: hardware-decoded VideoFrames and <video> both composite
+    // black under RDP, so the canvas path below decodes in software instead.
+    const useMSE = hasMSE && (params.mse || !hasWC);
 
     useEffect(() => {
         if (preferMSE === null) return;
@@ -112,6 +112,7 @@ export function DesktopBotH264Player({ url, streamWidth, onDisconnect, onStopped
         let mq: ArrayBuffer[] = [];
         let msReady = false;
         let dumpedFirst = false;
+        let pixelChecked = false;
 
         // A black panel tells us nothing; these reach maclaw.log so a dead
         // stream shows WHICH leg failed — connect refused, handshake closed,
@@ -166,11 +167,25 @@ export function DesktopBotH264Player({ url, streamWidth, onDisconnect, onStopped
                             if (canvas.height !== f.displayHeight) canvas.height = f.displayHeight;
                             ctx?.drawImage(f, 0, 0);
                             markRender();
+                            if (!pixelChecked && ctx) {
+                                pixelChecked = true;
+                                try {
+                                    const px = ctx.getImageData(0, 0, Math.min(canvas.width, 64), Math.min(canvas.height, 64)).data;
+                                    let maxv = 0;
+                                    for (let i = 0; i < px.length; i += 4) { const v = Math.max(px[i], px[i + 1], px[i + 2]); if (v > maxv) maxv = v; }
+                                    diag('frame-pixels', { max: maxv, w: f.displayWidth, h: f.displayHeight });
+                                } catch (err) { diag('frame-pixels-fail', { err: String(err) }); }
+                            }
                         } finally { window.setTimeout(() => f.close(), 30); }
                     },
                     error: () => { resetDecoder(); requestKey('decoder_error'); },
                 });
-                decoder.configure({ codec: h.codec || 'avc1.42C029', optimizeForLatency: true });
+                decoder.configure({
+                    codec: h.codec || 'avc1.42C029', optimizeForLatency: true,
+                    // RDP: hardware H.264 decode yields black VideoFrames;
+                    // software output rasterizes correctly through drawImage.
+                    hardwareAcceleration: preferMSE === true ? 'prefer-software' : 'no-preference',
+                });
                 needKey = true;
             }
             if (needKey && !h.key) { requestKey('missing_key'); return; }

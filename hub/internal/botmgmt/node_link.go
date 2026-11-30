@@ -82,14 +82,25 @@ func explainDesktopErr(err error) error {
 	return fmt.Errorf("%w: %s", ErrSrv, err.Error())
 }
 
-// desktopComputerForBot is the computer a desktop call should pin.
-// A bot that stored its own node keeps that node. An empty node_id is the
-// cloud computer: desktoppool then follows desktop-service assignments
-// (user, department, global), not the account owner_node pin. That pin is
-// for new bots and user-only calls; applying it here sends a cloud bot to
-// a LAN node that may already be offline.
-func desktopComputerForBot(bot Bot) string {
-	return strings.TrimSpace(bot.NodeID)
+// DesktopComputer resolves the node a bot's desktop calls pin. Without it
+// the bot's own srv node is used.
+type DesktopComputer interface {
+	EffectiveComputerNode(ctx context.Context, tenantID, userID, homeNodeID string) (string, error)
+}
+
+// desktopComputerFor is the computer a desktop call should pin. The bot's
+// own node counts only when that node hosts a desktop service owned by this
+// user (a personal machine); a shared node server is a pool resource, not
+// the user's computer, so the assignment table decides like it does for an
+// unbound bot. When the pool cannot answer, the stored node stands.
+func (s *Service) desktopComputerFor(ctx context.Context, tenantID, ownerID string, bot Bot) string {
+	nodeID := strings.TrimSpace(bot.NodeID)
+	if dc, ok := s.Desktop.(DesktopComputer); ok && dc != nil {
+		if effective, err := dc.EffectiveComputerNode(ctx, tenantID, ownerID, nodeID); err == nil {
+			return effective
+		}
+	}
+	return nodeID
 }
 
 func ownerNodeID(rec record, owner string) string {

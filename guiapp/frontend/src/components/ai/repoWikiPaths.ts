@@ -66,9 +66,10 @@ export function repoWikiResolveLink(currentPath: string, href: string): RepoWiki
     }
     if (!pathPart) return { path: currentPath, anchor };
     if (pathPart.startsWith("/") || pathPart.includes("\\") || pathPart.includes(":")) return null;
-    const segments = pathPart.split("/");
-    if (segments.some((segment) => segment === "..")) return null;
-    const base = segments[segments.length - 1];
-    if (!/^[\w.-]+\.md$/i.test(base)) return null;
-    return { path: `.repowiki/${base}`, anchor };
+    const normalizedPath = pathPart.replace(/^\.\//, "");
+    // The backend exposes only top-level .repowiki pages. Collapsing a nested
+    // path to its basename would open an unrelated page with the same name.
+    if (normalizedPath.includes("/")) return null;
+    if (!/^[\w.-]+\.md$/i.test(normalizedPath)) return null;
+    return { path: `.repowiki/${normalizedPath}`, anchor };
 }

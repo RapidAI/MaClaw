@@ -4,6 +4,7 @@ package guiapp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -251,6 +252,19 @@ func (a *App) ensureEnterpriseSyncAgent() *enterpriseknowledge.SyncAgent {
 		log.Printf("[enterprise-knowledge] sync agent unavailable (client not open)")
 		return nil
 	}
+	ag.SetPersonalOntologyBinder(func(ctx context.Context, libraryID string, rev int64, document []byte) error {
+		store, err := app.openKnowledgeStore()
+		if err != nil {
+			return err
+		}
+		defer store.Close()
+		var doc knowledge.OntologyPublishDocument
+		if err := json.Unmarshal(document, &doc); err != nil {
+			return err
+		}
+		_, err = store.RebindPublishedOntology(ctx, doc, knowledge.OntologyAssetKindLibrary, libraryID)
+		return err
+	})
 	a.enterpriseSync = ag
 	a.enterpriseSync.StartBackground()
 	return a.enterpriseSync

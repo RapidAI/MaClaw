@@ -128,8 +128,10 @@ type sharePackageFile struct {
 		TopicHint        string   `json:"topic_hint"`
 		Labels           []string `json:"labels"`
 		Content          string   `json:"content"`
+		ContentHash      string   `json:"content_hash,omitempty"`
 		ContentTruncated bool     `json:"content_truncated"`
 	} `json:"sources"`
+	Ontology json.RawMessage `json:"ontology,omitempty"`
 }
 
 // ImportKnowledgeShareInput is admin share→enterprise import.
@@ -258,7 +260,8 @@ func (s *Service) ImportKnowledgeShare(ctx context.Context, loader SharePackageL
 			ps = append(ps, knowledge.PackageSource{
 				ID: id, Kind: src.Kind, URI: src.URI, CanonicalURI: src.CanonicalURI,
 				Title: src.Title, TopicHint: firstNonEmpty(src.TopicHint, pkg.Manifest.Title),
-				Labels: labels, Content: src.Content, ContentTruncated: src.ContentTruncated,
+				Labels: labels, Content: src.Content, ContentHash: src.ContentHash,
+				ContentTruncated: src.ContentTruncated,
 			})
 		}
 		res := knowledge.ImportPackageSources(ctx, st, ps, knowledge.PackageImportOptions{
@@ -272,7 +275,7 @@ func (s *Service) ImportKnowledgeShare(ctx context.Context, loader SharePackageL
 		lib.SourceCount += int64(res.Imported)
 		lib.UpdatedAt = time.Now().UTC()
 		lib.UpdatedBy = in.Actor
-		return s.advanceContentAfterImportLocked(ctx, st, lib, "upsert_sources", in.Actor)
+		return s.advanceContentAfterImportLocked(ctx, st, lib, "upsert_sources", in.Actor, pkg.Ontology)
 	})
 	if err != nil {
 		s.failJob(job, err)

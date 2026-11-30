@@ -520,6 +520,26 @@ func (r *Registry) UpdateNode(ctx context.Context, nodeID, name string, owner *s
 	return r.commit(ctx, node)
 }
 
+// SetDesktopdKey records the desktopd API key a live node just reported on
+// its link. The key travels over the node-secret link, so the reporter is
+// already the node itself; storing it lets reconnect repair heal the desktop
+// service record after a redeploy regenerated DESKTOPD_TOKEN.
+func (r *Registry) SetDesktopdKey(ctx context.Context, nodeID, key string) error {
+	key = strings.TrimSpace(key)
+	if key == "" || len(key) > 4096 {
+		return errors.New("desktopd key is invalid")
+	}
+	node, err := r.find(ctx, nodeID)
+	if err != nil {
+		return err
+	}
+	if node.DesktopdKey == key {
+		return nil
+	}
+	node.DesktopdKey = key
+	return r.commit(ctx, node)
+}
+
 // commit writes the tenant file and the global index together. The caller
 // restores the enrollment code when this returns an error.
 func (r *Registry) commit(ctx context.Context, node Node) error {

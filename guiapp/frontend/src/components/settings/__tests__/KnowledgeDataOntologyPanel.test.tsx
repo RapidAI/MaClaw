@@ -8,6 +8,7 @@ import {
     KnowledgeListOntology,
     KnowledgeOntologyTry,
     KnowledgeRejectOntologyMetric,
+    KnowledgeDiscardOntologyOverlay,
     KnowledgeRejectOntologyTerm,
     KnowledgeUpdateOntologyTerm,
 } from '../../../../wailsjs/go/main/App';
@@ -19,6 +20,7 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     KnowledgeUpdateOntologyTerm: vi.fn(async () => undefined),
     KnowledgeConfirmOntologyTerm: vi.fn(async () => undefined),
     KnowledgeRejectOntologyTerm: vi.fn(async () => undefined),
+    KnowledgeDiscardOntologyOverlay: vi.fn(async () => undefined),
     KnowledgeConfirmOntologyMetric: vi.fn(async () => undefined),
     KnowledgeRejectOntologyMetric: vi.fn(async () => undefined),
     KnowledgeRejectOntologyJoin: vi.fn(async () => undefined),
@@ -41,6 +43,8 @@ function datasets() {
         active_columns: 1,
         disabled_columns: 1,
         broken_bindings: 1,
+        compile_status: 'draft_failed',
+        compile_error: 'join_probe_not_attempted',
     }];
 }
 
@@ -60,6 +64,13 @@ function ontology() {
             broken: true,
             left_dataset_id: 'ktbl1',
             right_dataset_id: 'ktbl2',
+        }, {
+            id: 'konj_probe',
+            status: 'confirmed',
+            broken: true,
+            broken_reason: 'probe_zero',
+            left_dataset_id: 'ktbl3',
+            right_dataset_id: 'ktbl4',
         }],
         metrics: [{
             id: 'konm1',
@@ -107,7 +118,10 @@ describe('KnowledgeDataOntologyPanel', () => {
         expect(screen.getByText(/活动列 1/)).toBeTruthy();
         expect(screen.getByText(/停用列 1/)).toBeTruthy();
         expect(screen.getByText(/断裂绑定 1/)).toBeTruthy();
+        expect(screen.getByText(/最近编译 draft_failed join_probe_not_attempted/)).toBeTruthy();
         expect(screen.getAllByText(/断裂/).length).toBeGreaterThan(1);
+        expect(screen.getByText(/ktbl1 → ktbl2 · 已确认 · 断裂/)).toBeTruthy();
+        expect(screen.getByText(/ktbl3 → ktbl4 · 已确认 · 数据校验失败/)).toBeTruthy();
         expect(screen.getByRole('button', { name: '确认指标' })).toBeTruthy();
 
         fireEvent.click(screen.getByRole('button', { name: '确认指标' }));
@@ -150,5 +164,30 @@ describe('KnowledgeDataOntologyPanel', () => {
         await waitFor(() => expect(KnowledgeRejectOntologyTerm).toHaveBeenCalledWith(expect.objectContaining({ term_id: 'kont1' })));
         expect(KnowledgeRejectOntologyMetric).not.toHaveBeenCalled();
         expect(KnowledgeConfirmOntologyTerm).not.toHaveBeenCalled();
+    });
+
+    it('labels a subscriber overlay and can discard it', async () => {
+        vi.mocked(KnowledgeListOntology).mockImplementation(async () => ({
+            ...ontology(),
+            terms: [{
+                ...ontology().terms[0],
+                origin: 'synced',
+                local_overlay: true,
+                description: '金额合计',
+                overlay_description: '人改的说明',
+            }],
+        }) as any);
+        render(<KnowledgeDataOntologyPanel sourceId="ksrc1" tableId="ktbl1" />);
+
+        expect(await screen.findByText(/本地未发布修改/)).toBeTruthy();
+        expect(screen.getByLabelText('销售额说明')).toBeTruthy();
+        expect((screen.getByLabelText('销售额说明') as HTMLInputElement).value).toBe('人改的说明');
+
+        fireEvent.click(screen.getByRole('button', { name: '丢弃本地修改' }));
+        await waitFor(() => expect(KnowledgeDiscardOntologyOverlay).toHaveBeenCalledWith(expect.objectContaining({
+            source_id: 'ksrc1',
+            dataset_id: 'ktbl1',
+            term_id: 'kont1',
+        })));
     });
 });

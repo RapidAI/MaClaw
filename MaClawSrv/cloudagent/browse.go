@@ -75,6 +75,20 @@ func browseHidden(name string) bool {
 	return name == "" || strings.HasPrefix(name, ".") || secretBase(name)
 }
 
+// browseTransferHidden is the cloud-agent file-transfer listing. Copyable
+// dotfiles such as .gitignore stay visible. Secrets and the git object store
+// stay hidden because the jail cannot read them. The cloud-workspace cache
+// name is the exact ".maclaw-cloud" marker, matching the desktop upload skip:
+// a different-cased name is a user file and must be copied, or a move deletes
+// it with the agent. Archive packs keep browseHidden.
+func browseTransferHidden(name string) bool {
+	name = strings.TrimSpace(name)
+	if name == "" || secretBase(name) || name == ".maclaw-cloud" || strings.EqualFold(name, ".git") {
+		return true
+	}
+	return false
+}
+
 // browseRel returns the slash-separated path clients pass back in later
 // ops. The jail root itself reports "/" so it is still addressable.
 func browseRel(root, path string) string {
@@ -103,7 +117,7 @@ func browseTarget(root, rel string) (string, error) {
 	return resolveInJail(root, rel)
 }
 
-func (rt *Runtime) browseListDir(inst *instance, rel string, offset int64) (json.RawMessage, error) {
+func (rt *Runtime) browseListDir(inst *instance, rel string, offset int64, includeDotfiles bool) (json.RawMessage, error) {
 	if inst != nil {
 		inst.jailMu.Lock()
 		defer inst.jailMu.Unlock()
@@ -129,15 +143,21 @@ func (rt *Runtime) browseListDir(inst *instance, rel string, offset int64) (json
 		ModifiedAt int64  `json:"modified_at"`
 		Mode       string `json:"mode"`
 	}
-	// Hidden names are not rows, so they must not consume a page slot and
-	// must not mark the page truncated. The cursor is an index into this
-	// sorted name list. Stat only the page: a later page must not re-stat
+	// Names the active filter hides are not rows, so they must not consume
+	// a page slot and must not mark the page truncated. The cursor is an
+	// index into this sorted name list. The default filter hides every
+	// dot-prefixed name. Transfer mode keeps copyable dotfiles, and those
+	// do consume a slot. Stat only the page: a later page must not re-stat
 	// the names it will not return. A name on the page that cannot be
 	// stated fails the list. Dropping it would make a transfer believe the
 	// page was complete and then delete the unread file with the agent.
+	hidden := browseHidden
+	if includeDotfiles {
+		hidden = browseTransferHidden
+	}
 	visible := make([]fs.DirEntry, 0, len(entries))
 	for _, entry := range entries {
-		if browseHidden(entry.Name()) {
+		if hidden(entry.Name()) {
 			continue
 		}
 		visible = append(visible, entry)
@@ -178,12 +198,19 @@ func (rt *Runtime) browseListDir(inst *instance, rel string, offset int64) (json
 			Mode:       browseMode(info),
 		})
 	}
-	return json.Marshal(map[string]any{
+	out := map[string]any{
 		"path":        browseRel(root, target),
 		"entries":     rows,
 		"truncated":   truncated,
 		"next_offset": end,
-	})
+	}
+	// Only the transfer mode says so. An older server that ignores
+	// include_dotfiles must look the same as today's default listing,
+	// or a client cannot tell a hidden dotfile from an empty tree.
+	if includeDotfiles {
+		out["dotfiles_included"] = true
+	}
+	return json.Marshal(out)
 }
 
 var browseReadAfterLstat = func() {}

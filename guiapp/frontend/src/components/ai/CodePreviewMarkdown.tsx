@@ -195,6 +195,31 @@ function headingText(node: any): string {
     return (node.children || []).map(headingText).join("");
 }
 
+const rehypeRepoWikiHeadingIds: Plugin = () => (tree) => {
+    const counts = new Map<string, number>();
+    const used = new Set<string>();
+    const walk = (parent: any) => {
+        for (const node of parent?.children || []) {
+            if (node.type === "element" && /^h[1-6]$/.test(String(node.tagName))) {
+                const base = repoWikiHeadingAnchor(headingText(node));
+                if (base) {
+                    let count = counts.get(base) || 0;
+                    let id = count ? `${base}-${count}` : base;
+                    while (used.has(id)) {
+                        count += 1;
+                        id = `${base}-${count}`;
+                    }
+                    counts.set(base, count + 1);
+                    used.add(id);
+                    node.properties = { ...(node.properties || {}), id };
+                }
+            }
+            walk(node);
+        }
+    };
+    walk(tree);
+};
+
 function buildMarkdownComponents(ctx: MdPreviewBlockCtx): Components {
     const { ink } = ctx;
     const wrap = (node: any, child: React.ReactNode, className?: string) => wrapMdFindBlock(ctx, node?.position, child, className);
@@ -202,7 +227,7 @@ function buildMarkdownComponents(ctx: MdPreviewBlockCtx): Components {
     const headingSizes: Record<number, number> = { 1: 22, 2: 18, 3: 15, 4: 14, 5: 13, 6: 12 };
     const headingMargins: Record<number, string> = { 1: '16px 0 8px', 2: '14px 0 6px', 3: '12px 0 4px', 4: '10px 0 4px', 5: '8px 0 3px', 6: '8px 0 3px' };
     const heading = ({ level, node, children }: any) => {
-        const id = ctx.onOpenRelativeLink ? repoWikiHeadingAnchor(headingText(node)) : "";
+        const id = ctx.onOpenRelativeLink ? (hastProp(node, "id") || repoWikiHeadingAnchor(headingText(node))) : "";
         return wrap(node, (
             <div id={id || undefined} style={{ fontSize: headingSizes[level] || 14, fontWeight: level <= 2 ? 700 : 600, margin: headingMargins[level] || '8px 0 3px', color: ink.emphasis, borderBottom: level <= 2 ? `1px solid ${ink.rule}` : undefined, paddingBottom: level <= 2 ? 4 : undefined, scrollMarginTop: 12 }}>
                 {children}
@@ -347,7 +372,7 @@ export const MarkdownPreview = React.memo(function MarkdownPreview({
     const rendered = useMemo(() => (
         <ReactMarkdown
             remarkPlugins={[remarkGfm, remarkMath, remarkDocMathFixups, remarkMarkHighlight]}
-            rehypePlugins={[rehypeBareBr, rehypeKatex]}
+            rehypePlugins={onOpenRelativeLink ? [rehypeBareBr, rehypeRepoWikiHeadingIds, rehypeKatex] : [rehypeBareBr, rehypeKatex]}
             skipHtml
             includeElementIndex
             components={components}

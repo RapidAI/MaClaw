@@ -751,8 +751,9 @@ func (s *Service) removeBot(ctx context.Context, tenantID, botID string, force b
 	// same user on the same computer may still be logged in there. An
 	// isolated display is this bot's own screen.
 	sameComputer := false
+	effective := s.desktopComputerFor(ctx, tenantID, owner, bot)
 	for _, item := range rec.Bots {
-		if item.OwnerUserID == owner && strings.TrimSpace(item.NodeID) == strings.TrimSpace(bot.NodeID) {
+		if item.OwnerUserID == owner && s.desktopComputerFor(ctx, tenantID, owner, item) == effective {
 			sameComputer = true
 			break
 		}
@@ -776,7 +777,7 @@ func (s *Service) removeBot(ctx context.Context, tenantID, botID string, force b
 	}
 	s.forgetBotRuntimeLocked(tenantID, owner, bot)
 	if stopHeld && s.Desktop != nil && (botIsolated(bot) || !sameComputer) {
-		_ = s.Desktop.Stop(desktoppool.WithComputer(ctx, bot.NodeID), tenantID, desktopUserForBot(owner, bot))
+		_ = s.Desktop.Stop(desktoppool.WithComputer(ctx, s.desktopComputerFor(ctx, tenantID, owner, bot)), tenantID, desktopUserForBot(owner, bot))
 	}
 	var keep []string
 	for _, item := range rec.Bots {
@@ -784,7 +785,7 @@ func (s *Service) removeBot(ctx context.Context, tenantID, botID string, force b
 			keep = append(keep, item.ID)
 		}
 	}
-	s.releaseBotDesktopLater(tenantID, owner, bot.ID, bot.NodeID, keep)
+	s.releaseBotDesktopLater(tenantID, owner, bot.ID, s.desktopComputerFor(ctx, tenantID, owner, bot), keep)
 	s.forgetDesktopRunMedia(tenantID, owner, bot.ID)
 	if force {
 		s.forgetUnreferencedMailFiles(tenantID, mailSHAs, rec.CrossNotes)

@@ -108,6 +108,9 @@ func watchNovnc(t *testing.T, body map[string]any) string {
 // but replaces the gate bearer. The watch must publish the new page, and
 // the token already in the browser must proxy with the new bearer.
 func TestDesktopWatchHTTPRefreshesIssuedHandoffBearer(t *testing.T) {
+	prev := botmgmt.HandoffOriginDialable
+	botmgmt.HandoffOriginDialable = func(string) bool { return true }
+	t.Cleanup(func() { botmgmt.HandoffOriginDialable = prev })
 	var seenAuth string
 	gate := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seenAuth = r.Header.Get("Authorization")

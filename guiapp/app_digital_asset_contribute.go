@@ -149,7 +149,7 @@ func (a *App) KnowledgeContributeToOrg(req DigitalAssetContributeRequest) (Digit
 		return DigitalAssetSubmissionView{}, fmt.Errorf("no eligible personal knowledge sources to contribute")
 	}
 	cfg, _ := a.LoadConfig()
-	pkg, _, err := buildGUIKnowledgePackage(a.knowledgeContext(), store, cfg, strings.TrimSpace(req.Title), strings.TrimSpace(req.Summary), filtered, req.RedactSensitive)
+	pkg, _, err := buildGUIKnowledgePackage(a.knowledgeContext(), store, cfg, strings.TrimSpace(req.Title), strings.TrimSpace(req.Summary), filtered, req.RedactSensitive, false)
 	if err != nil {
 		return DigitalAssetSubmissionView{}, err
 	}

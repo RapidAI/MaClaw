@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/RapidAI/CodeClaw/corelib/botcapability"
 	"github.com/RapidAI/CodeClaw/corelib/localrelay"
@@ -83,6 +84,36 @@ func (a *App) UpdateDesktopBotCapabilities(in DesktopBotCapabilityUpdate) (*Desk
 		return nil, err
 	}
 	return a.capabilityPage(view), nil
+}
+
+// InstallDesktopBotMCPServers copies the named servers from this computer
+// into the account set. refs are MCP server ids (or names) as shown in this
+// app's MCP management. Matching runs on the RAW registry entries: the stored
+// account copy renames an id that is not a valid botcapability id, so a
+// frontend holding the registry id must still find its server. Command, env,
+// and HTTP secrets are stored for the bots.
+func (a *App) InstallDesktopBotMCPServers(refs []string) (*DesktopBotCapabilityPage, error) {
+	raw := a.mcpServersFromThisComputerRaw()
+	wanted := map[string]bool{}
+	for _, ref := range refs {
+		ref = strings.ToLower(strings.TrimSpace(ref))
+		if ref != "" {
+			wanted[ref] = true
+		}
+	}
+	if len(wanted) == 0 {
+		return nil, fmt.Errorf("没有选择要安装的 MCP")
+	}
+	var servers []botcapability.Server
+	for _, s := range raw {
+		if wanted[strings.ToLower(strings.TrimSpace(s.ID))] || wanted[strings.ToLower(strings.TrimSpace(s.Name))] {
+			servers = append(servers, s)
+		}
+	}
+	if len(servers) == 0 {
+		return nil, fmt.Errorf("这台电脑没有所选的 MCP")
+	}
+	return a.UpdateDesktopBotCapabilities(DesktopBotCapabilityUpdate{UpsertMCP: servers})
 }
 
 // ImportDesktopBotMCP copies MCP into the account set. source "gui" copies
@@ -168,6 +199,16 @@ func (a *App) mcpServersFromThisComputer() ([]botcapability.Server, error) {
 	if a == nil || a.mcpRegistry == nil {
 		return nil, fmt.Errorf("这台电脑还没有 MCP 配置")
 	}
+	return cleanMCPServers(a.mcpServersFromThisComputerRaw())
+}
+
+// mcpServersFromThisComputerRaw lists the registry entries without the
+// botcapability id normalization, so callers can match against the ids the
+// management UI shows.
+func (a *App) mcpServersFromThisComputerRaw() []botcapability.Server {
+	if a == nil || a.mcpRegistry == nil {
+		return nil
+	}
 	var raw []botcapability.Server
 	for _, s := range a.mcpRegistry.ListLocalServers() {
 		raw = append(raw, botcapability.Server{
@@ -180,7 +221,7 @@ func (a *App) mcpServersFromThisComputer() ([]botcapability.Server, error) {
 			Headers: s.Headers, AuthSecret: s.AuthSecret,
 		})
 	}
-	return cleanMCPServers(raw)
+	return raw
 }
 
 func (a *App) mcpServersFromJSON(raw string) ([]botcapability.Server, error) {
@@ -215,26 +256,154 @@ func cleanMCPServers(raw []botcapability.Server) ([]botcapability.Server, error)
 }
 
 func (a *App) listLocalSkillChoices() []DesktopBotSkillChoice {
+	out := make([]DesktopBotSkillChoice, 0, 8)
+	seen := map[string]bool{}
+	add := func(choice DesktopBotSkillChoice) {
+		key := strings.ToLower(strings.TrimSpace(choice.Name))
+		if key == "" || seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, choice)
+	}
 	root := ""
 	if a != nil {
 		root = a.GetSkillsDir("")
 	}
-	entries, err := os.ReadDir(root)
-	if err != nil {
+	if entries, err := os.ReadDir(root); err == nil {
+		for _, entry := range entries {
+			if !entry.IsDir() {
+				continue
+			}
+			name, description, _, ok := readSkillDir(filepath.Join(root, entry.Name()))
+			if !ok {
+				continue
+			}
+			add(DesktopBotSkillChoice{Name: name, Description: description})
+		}
+	}
+	for _, choice := range a.executorSkillChoices() {
+		add(choice)
+	}
+	return out
+}
+
+// executorSkillInstallable reports whether a registered skill is in a state
+// a bot may use: active, or a legacy entry without a status. Disabled,
+// staged, and pending-setup/review entries are not offered — the skills
+// management page does not treat them as ready either.
+func executorSkillInstallable(status string) bool {
+	switch normalizeSkillEntryStatus(status) {
+	case skillEntryStatusActive, skillEntryStatusUnknown:
+		return true
+	}
+	return false
+}
+
+// executorSkillChoices is the rest of the skills installed in this MaClaw —
+// the registry the skills management page shows (config-registered and
+// file-based skills outside the storage walk above). A skill joins the
+// selection when it is ready and has text a bot could read: a doc file in
+// its directory, knowledge content, or at least steps to summarize.
+func (a *App) executorSkillChoices() []DesktopBotSkillChoice {
+	if a == nil || a.skillExecutor == nil {
 		return nil
 	}
 	var out []DesktopBotSkillChoice
-	for _, entry := range entries {
-		if !entry.IsDir() {
+	for _, def := range a.skillExecutor.List() {
+		if !executorSkillInstallable(def.Status) {
 			continue
 		}
-		name, description, _, ok := readSkillDir(filepath.Join(root, entry.Name()))
-		if !ok {
+		name := strings.TrimSpace(def.Name)
+		if name == "" {
+			name = strings.TrimSpace(def.DirName)
+		}
+		if name == "" {
+			continue
+		}
+		description, body := executorSkillText(def)
+		if body == "" {
 			continue
 		}
 		out = append(out, DesktopBotSkillChoice{Name: name, Description: description})
 	}
 	return out
+}
+
+// executorSkillText resolves what a bot would read for one registered skill:
+// the doc file in its directory, knowledge-type content, or a compact summary
+// of its steps. The returned description falls back to the doc's own line.
+// Synthesized text (summary, description fallback) is capped so enabling can
+// never trip cleanSkill's 24000-rune limit; real documents are passed through
+// unclipped and an oversized one fails the enable with a clear error.
+func executorSkillText(def NLSkillDefinition) (description, body string) {
+	if dir := strings.TrimSpace(def.SkillDir); dir != "" {
+		if _, docDescription, docBody, ok := readSkillDir(dir); ok {
+			description = docDescription
+			body = docBody
+		}
+	}
+	if body == "" && normalizeSkillTypeKind(def.Type).IsKnowledge() {
+		body = strings.TrimSpace(def.Content)
+	}
+	if body == "" {
+		body = truncateSynthesizedSkill(summarizeSkillSteps(def), maxSynthesizedSkillRunes)
+	}
+	description = strings.TrimSpace(description)
+	if description == "" {
+		description = strings.TrimSpace(def.Description)
+	}
+	if body == "" {
+		body = truncateSynthesizedSkill(description, maxSynthesizedSkillRunes)
+	}
+	return description, strings.TrimSpace(body)
+}
+
+// maxSynthesizedSkillRunes caps skill text this app generates itself, well
+// under botcapability's 24000-rune skill body limit. Marker shows the cut.
+const maxSynthesizedSkillRunes = 8000
+
+func truncateSynthesizedSkill(s string, limit int) string {
+	if limit <= 0 || utf8.RuneCountInString(s) <= limit {
+		return s
+	}
+	return strings.TrimSpace(truncateRunes(s, limit)) + "\n…"
+}
+
+// summarizeSkillSteps renders an executable skill without a doc file as a
+// short text the bot can follow. Bounded well under the 24000-rune upload cap.
+func summarizeSkillSteps(def NLSkillDefinition) string {
+	var b strings.Builder
+	if line := strings.TrimSpace(def.Description); line != "" {
+		b.WriteString(line)
+		b.WriteByte('\n')
+	}
+	if len(def.Triggers) > 0 {
+		b.WriteString("Triggers: " + strings.Join(def.Triggers, ", ") + "\n")
+	}
+	if len(def.Steps) == 0 {
+		return strings.TrimSpace(b.String())
+	}
+	b.WriteString("Steps:\n")
+	const maxSteps = 40
+	for i, step := range def.Steps {
+		if i >= maxSteps {
+			b.WriteString("…\n")
+			break
+		}
+		name := strings.TrimSpace(step.Name)
+		if name == "" {
+			name = strings.TrimSpace(step.Label)
+		}
+		if name == "" {
+			name = strings.TrimSpace(step.Action)
+		}
+		if name == "" {
+			continue
+		}
+		fmt.Fprintf(&b, "%d. %s\n", i+1, strings.Join(strings.Fields(name), " "))
+	}
+	return strings.TrimSpace(b.String())
 }
 
 func (a *App) readLocalSkill(name string) (botcapability.Skill, error) {
@@ -246,28 +415,63 @@ func (a *App) readLocalSkill(name string) (botcapability.Skill, error) {
 	if a != nil {
 		root = a.GetSkillsDir("")
 	}
-	entries, err := os.ReadDir(root)
-	if err != nil {
+	if entries, err := os.ReadDir(root); err == nil {
+		for _, entry := range entries {
+			if !entry.IsDir() {
+				continue
+			}
+			dirName := entry.Name()
+			if _, err := botcapability.CleanSkillName(dirName); err != nil {
+				continue
+			}
+			got, description, body, ok := readSkillDir(filepath.Join(root, dirName))
+			if !ok {
+				continue
+			}
+			if got == "" {
+				got = dirName
+			}
+			if strings.EqualFold(got, want) || strings.EqualFold(dirName, want) {
+				return botcapability.Skill{Name: got, Description: description, Body: body}, nil
+			}
+		}
+	}
+	if sk, err := a.readExecutorSkill(want); err == nil {
+		return sk, nil
+	}
+	return botcapability.Skill{}, fmt.Errorf("技能 %s 还没有说明文件", want)
+}
+
+// readExecutorSkill resolves one registered skill (the skills-management
+// registry) into uploadable text, matching by name, directory name, or
+// publisher-qualified id.
+func (a *App) readExecutorSkill(want string) (botcapability.Skill, error) {
+	if a == nil || a.skillExecutor == nil {
 		return botcapability.Skill{}, fmt.Errorf("技能 %s 还没有说明文件", want)
 	}
-	for _, entry := range entries {
-		if !entry.IsDir() {
+	for _, def := range a.skillExecutor.List() {
+		name := strings.TrimSpace(def.Name)
+		dirName := strings.TrimSpace(def.DirName)
+		qualified := def.QualifiedID()
+		if !strings.EqualFold(name, want) && !strings.EqualFold(dirName, want) && !strings.EqualFold(qualified, want) {
 			continue
 		}
-		dirName := entry.Name()
-		if _, err := botcapability.CleanSkillName(dirName); err != nil {
-			continue
+		if !executorSkillInstallable(def.Status) {
+			return botcapability.Skill{}, fmt.Errorf("技能 %s 在本机已停用或未就绪", want)
 		}
-		got, description, body, ok := readSkillDir(filepath.Join(root, dirName))
-		if !ok {
-			continue
+		description, body := executorSkillText(def)
+		if body == "" {
+			break
 		}
-		if got == "" {
-			got = dirName
+		display := name
+		if display == "" {
+			display = dirName
 		}
-		if strings.EqualFold(got, want) || strings.EqualFold(dirName, want) {
-			return botcapability.Skill{Name: got, Description: description, Body: body}, nil
+		cleaned, err := botcapability.CleanSkillName(display)
+		if err != nil {
+			cleaned = want
 		}
+		return botcapability.Skill{Name: cleaned, Description: description, Body: body}, nil
 	}
 	return botcapability.Skill{}, fmt.Errorf("技能 %s 还没有说明文件", want)
 }

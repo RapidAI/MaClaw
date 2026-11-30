@@ -1,6 +1,7 @@
 package digitalasset
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -584,7 +585,7 @@ func (s *Service) DeleteLibrarySources(ctx context.Context, tenantID, libraryID 
 		lib.UpdatedBy = actor
 		// Always advance package when any delete succeeded so clients cannot keep
 		// serving removed sources after a mid-batch store error.
-		if advErr := s.advanceContentAfterImportLocked(ctx, st, lib, "replace_snapshot", actor); advErr != nil {
+		if advErr := s.advanceContentAfterImportLocked(ctx, st, lib, "replace_snapshot", actor, nil); advErr != nil {
 			return advErr
 		}
 		return partialErr
@@ -998,7 +999,7 @@ func (s *Service) runImportDirectory(ctx context.Context, job *store.DigitalAsse
 			"duplicates": res.DuplicateFiles, "batch_id": res.BatchID,
 			"message": "building sync package",
 		}, true)
-		if err := s.advanceContentAfterImportLocked(ctx, st, lib, "replace_snapshot", actor); err != nil {
+		if err := s.advanceContentAfterImportLocked(ctx, st, lib, "replace_snapshot", actor, nil); err != nil {
 			return err
 		}
 		// Capture a readable file sample for import history.
@@ -1139,7 +1140,7 @@ func safeJoinUnderRoot(rootAbs, rel string) (string, error) {
 
 // advanceContentAfterImportLocked builds a ready snapshot package and bumps content_rev.
 // Caller must already hold the library write lock (via WithLibraryWrite).
-func (s *Service) advanceContentAfterImportLocked(ctx context.Context, st *knowledge.SQLiteStore, lib *store.DigitalAssetLibrary, op, actor string) error {
+func (s *Service) advanceContentAfterImportLocked(ctx context.Context, st *knowledge.SQLiteStore, lib *store.DigitalAssetLibrary, op, actor string, ontology json.RawMessage) error {
 	if s.Host == nil || s.Repo == nil || st == nil {
 		return errors.New("host, repo, or store nil")
 	}
@@ -1165,6 +1166,9 @@ func (s *Service) advanceContentAfterImportLocked(ctx context.Context, st *knowl
 		_ = s.Repo.UpdateChangelogPackage(ctx, lib.TenantID, lib.ID, nextRev, "failed", "", "", 0, "", err.Error(), nil)
 		return err
 	}
+	// The sidecar must land before the rev turns ready: a puller that consumes
+	// this rev without ontology fields will never revisit it.
+	s.attachOntologySidecar(ctx, lib, nextRev, ontology)
 	readyAt := time.Now().UTC()
 	pkgRef := filepath.ToSlash(filepath.Join("packages", pkgName))
 	if err := s.Repo.UpdateChangelogPackage(ctx, lib.TenantID, lib.ID, nextRev, "ready",
@@ -1176,6 +1180,61 @@ func (s *Service) advanceContentAfterImportLocked(ctx context.Context, st *knowl
 	lib.UpdatedAt = readyAt
 	lib.UpdatedBy = actor
 	return s.Repo.UpdateLibrary(ctx, lib)
+}
+
+// attachOntologySidecar writes rev_N.ontology.json beside the JSONL snapshot.
+// An oversized document is recorded as too_large and is not written. Failures
+// are logged and do not roll back the knowledge snapshot.
+func (s *Service) attachOntologySidecar(ctx context.Context, lib *store.DigitalAssetLibrary, rev int64, ontology json.RawMessage) {
+	if s == nil || lib == nil || s.Host == nil || s.Repo == nil {
+		return
+	}
+	raw := bytes.TrimSpace(ontology)
+	if len(raw) == 0 || string(raw) == "null" {
+		return
+	}
+	if len(raw) > knowledge.MaxPublishedOntologyBytes {
+		knowledge.LogOntologyPublishSkippedTooLarge()
+		body, err := json.Marshal(map[string]any{"ontology_status": "too_large"})
+		if err != nil {
+			knowledge.LogOntologySidecarSkipped(lib.ID, rev, "sidecar_status")
+			return
+		}
+		if err := s.Repo.UpdateChangelogPayloadJSON(ctx, lib.TenantID, lib.ID, rev, string(body)); err != nil {
+			knowledge.LogOntologySidecarSkipped(lib.ID, rev, "sidecar_changelog")
+		}
+		return
+	}
+	name := fmt.Sprintf("rev_%d.ontology.json", rev)
+	dir := s.Host.PackagesDir(lib.TenantID, lib.ID)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		knowledge.LogOntologySidecarSkipped(lib.ID, rev, "sidecar_write")
+		return
+	}
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, raw, 0o644); err != nil {
+		knowledge.LogOntologySidecarSkipped(lib.ID, rev, "sidecar_write")
+		return
+	}
+	sum, n, err := fileSHA256(path)
+	if err != nil {
+		_ = os.Remove(path)
+		knowledge.LogOntologySidecarSkipped(lib.ID, rev, "sidecar_hash")
+		return
+	}
+	body, err := json.Marshal(map[string]any{
+		"ontology_ref":    filepath.ToSlash(filepath.Join("packages", name)),
+		"ontology_sha256": sum,
+		"ontology_bytes":  n,
+		"ontology_status": "ready",
+	})
+	if err != nil {
+		knowledge.LogOntologySidecarSkipped(lib.ID, rev, "sidecar_status")
+		return
+	}
+	if err := s.Repo.UpdateChangelogPayloadJSON(ctx, lib.TenantID, lib.ID, rev, string(body)); err != nil {
+		knowledge.LogOntologySidecarSkipped(lib.ID, rev, "sidecar_changelog")
+	}
 }
 
 func fileSHA256(path string) (string, int64, error) {
@@ -1296,6 +1355,9 @@ type PullOp struct {
 	ContentHash    string `json:"content_hash"`
 	PackageFormat  string `json:"package_format"`
 	ACLFingerprint string `json:"acl_fingerprint,omitempty"`
+	OntologyURL    string `json:"ontology_url,omitempty"`
+	OntologySHA256 string `json:"ontology_sha256,omitempty"`
+	OntologyBytes  int64  `json:"ontology_bytes,omitempty"`
 }
 
 // Pull returns ready changelog ops after sinceRev for an authorized user.
@@ -1363,13 +1425,19 @@ func (s *Service) Pull(ctx context.Context, tenantID, libraryID, email, userID, 
 		}
 		// Always emit authenticated package URL by rev (do not expose raw storage paths).
 		pkgURL := fmt.Sprintf("/api/digital-assets/libraries/%s/sync/packages/%d", libraryID, row.Rev)
-		ops = append(ops, PullOp{
+		op := PullOp{
 			Rev: row.Rev, Op: row.Op,
 			PackageURL:    pkgURL,
 			PackageSHA256: row.PackageSHA256, PackageBytes: row.PackageBytes,
 			ContentHash: row.ContentHash, PackageFormat: PackageFormatJSONL,
 			ACLFingerprint: fp,
-		})
+		}
+		if ontologyURL, ontologySHA, ontologyBytes, ok := ontologyPullFields(row.PayloadJSON, libraryID, row.Rev); ok {
+			op.OntologyURL = ontologyURL
+			op.OntologySHA256 = ontologySHA
+			op.OntologyBytes = ontologyBytes
+		}
+		ops = append(ops, op)
 	}
 	if deviceID != "" && userID != "" {
 		// Telemetry only: record highest rev returned this pull (not assumed applied).
@@ -1417,6 +1485,50 @@ func (s *Service) PackagePathForRev(ctx context.Context, tenantID, libraryID str
 		return "", fmt.Errorf("package not ready")
 	}
 	return s.ResolvePackagePath(tenantID, libraryID, row.PackageRef)
+}
+
+// OntologyPathForRev returns the sidecar for a ready revision.
+// A missing sidecar or ontology_status=too_large is an error.
+func (s *Service) OntologyPathForRev(ctx context.Context, tenantID, libraryID string, rev int64) (string, error) {
+	row, err := s.Repo.GetChangelog(ctx, tenantID, libraryID, rev)
+	if err != nil {
+		return "", err
+	}
+	if row == nil || row.PackageStatus != "ready" {
+		return "", fmt.Errorf("package not ready")
+	}
+	var payload struct {
+		Ref    string `json:"ontology_ref"`
+		Status string `json:"ontology_status"`
+	}
+	if strings.TrimSpace(row.PayloadJSON) != "" {
+		_ = json.Unmarshal([]byte(row.PayloadJSON), &payload)
+	}
+	if payload.Status == "too_large" || strings.TrimSpace(payload.Ref) == "" {
+		return "", fmt.Errorf("ontology sidecar missing")
+	}
+	return s.ResolvePackagePath(tenantID, libraryID, payload.Ref)
+}
+
+func ontologyPullFields(payload, libraryID string, rev int64) (string, string, int64, bool) {
+	payload = strings.TrimSpace(payload)
+	if payload == "" || payload == "{}" {
+		return "", "", 0, false
+	}
+	var doc struct {
+		Ref    string `json:"ontology_ref"`
+		SHA    string `json:"ontology_sha256"`
+		Bytes  int64  `json:"ontology_bytes"`
+		Status string `json:"ontology_status"`
+	}
+	if err := json.Unmarshal([]byte(payload), &doc); err != nil {
+		return "", "", 0, false
+	}
+	if doc.Status == "too_large" || strings.TrimSpace(doc.Ref) == "" {
+		return "", "", 0, false
+	}
+	url := fmt.Sprintf("/api/digital-assets/libraries/%s/sync/packages/%d?part=ontology", libraryID, rev)
+	return url, doc.SHA, doc.Bytes, true
 }
 
 // DumpSettingsJSON is helper for tests.

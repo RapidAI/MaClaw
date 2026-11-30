@@ -272,6 +272,17 @@ func (r *digitalAssetRepo) UpdateChangelogPackage(ctx context.Context, tenantID,
 	)
 }
 
+func (r *digitalAssetRepo) UpdateChangelogPayloadJSON(ctx context.Context, tenantID, libraryID string, rev int64, payloadJSON string) error {
+	payload := strings.TrimSpace(payloadJSON)
+	if payload == "" {
+		payload = "{}"
+	}
+	return execWrite(ctx, r.batch, r.db, `UPDATE digital_asset_changelog SET payload_json = ?
+		WHERE tenant_id = ? AND library_id = ? AND rev = ?`,
+		payload, normalizeTenantID(tenantID), strings.TrimSpace(libraryID), rev,
+	)
+}
+
 func (r *digitalAssetRepo) ListChangelogSince(ctx context.Context, tenantID, libraryID string, sinceRev int64, readyOnly bool, limit int) ([]*store.DigitalAssetChangelog, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 100

@@ -4,6 +4,8 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"log"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -37,6 +39,10 @@ type handoffView struct {
 func (s *Service) gateDesktopHandoff(raw, desktopKey string) string {
 	parsed, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return ""
+	}
+	if !HandoffOriginDialable(parsed.Host) {
+		log.Printf("[botmgmt] desktop handoff refused undialable origin %q", parsed.Host)
 		return ""
 	}
 	var buf [32]byte
@@ -80,6 +86,12 @@ func (s *Service) refreshDesktopHandoff(desktopKey, raw string) {
 	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
 		return
 	}
+	// A token already handed out keeps its last dialable origin: retargeting
+	// it to an address Hub cannot reach turns a working viewer into a 502.
+	if !HandoffOriginDialable(parsed.Host) {
+		log.Printf("[botmgmt] desktop handoff retarget refused undialable origin %q", parsed.Host)
+		return
+	}
 	base, ok := handoffBase(parsed.Path)
 	if !ok {
 		return
@@ -105,6 +117,33 @@ func (s *Service) refreshDesktopHandoff(desktopKey, raw string) {
 		view.bearer = bearer
 		s.handoff[token] = view
 	}
+}
+
+// HandoffOriginDialable is the dial check a published desktop origin must
+// pass before a handoff token may point at it. Tests stub it because their
+// fake upstreams listen on loopback.
+var HandoffOriginDialable = dialableHandoffHost
+
+// dialableHandoffHost reports whether a published desktop origin can be
+// dialed from Hub. Loopback, unspecified, and localhost literally mean "the
+// dialer itself": an intranet desktopd publishes such an address on purpose
+// and expects Hub to rewrite it onto the node tunnel first. Handing the raw
+// address out makes the proxy dial Hub's own port — another desktopd that
+// answers 502 for every key it does not host.
+func dialableHandoffHost(hostport string) bool {
+	host, _, err := net.SplitHostPort(hostport)
+	if err != nil {
+		host = hostport
+	}
+	host = strings.ToLower(strings.TrimSpace(strings.Trim(host, "[]")))
+	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return false
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return true
+	}
+	return !ip.IsLoopback() && !ip.IsUnspecified()
 }
 
 func (s *Service) handoffOrigin(token string) string {

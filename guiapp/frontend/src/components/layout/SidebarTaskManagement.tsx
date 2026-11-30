@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FocusEvent } from 'react';
 import { Z } from "../ui/zIndex";
 import { createPortal } from 'react-dom';
-import { AbortCloudWorkspaceTaskProvision, ClearTransferredTaskFiles, CloudWorkspaceCacheDir, CloudWorkspaceEntitlement, CompleteCloudWorkspaceTaskProvision, CopyCloudAgentFilesToLocal, CopyTaskFilesToCloudAgent, CreateCloudAgent, CreateCloudWorkspace, DeleteCloudAgent, DeleteCloudWorkspace, DownloadCloudAgentWorkspace, DuplicateTask, ForceDeleteCloudWorkspace, GetRemoteCodingTaskMeta, ListExperts, ListManagedIndustryExperts, LoadConfig, OpenProjectDirectory, PrepareCloudWorkspace, ProvisionCloudWorkspaceTask, RenameCloudAgent, RenameCloudWorkspace, RestoreCloudWorkspace, ResumeCloudAgent, ResumeCloudWorkspaceTask, SelectWorkingDir, ShowFileCompanion, StopCloudAgent, TestRemoteSSHConnection, UpdateRemoteCodingTaskMeta, UploadDirectoryToCloudAgent, UploadFilesToCloudAgent } from '../../../wailsjs/go/main/App';
+import { AbortCloudWorkspaceTaskProvision, ClearTransferredTaskFiles, CloudWorkspaceCacheDir, CloudWorkspaceEntitlement, CompleteCloudWorkspaceTaskProvision, CopyCloudAgentFilesToLocal, CopyTaskFilesToCloudAgent, CreateCloudAgent, CreateCloudWorkspace, DeleteCloudAgent, DeleteCloudWorkspace, DownloadCloudAgentWorkspace, DuplicateTask, ForceDeleteCloudWorkspace, GetRemoteCodingTaskMeta, ListExperts, ListManagedIndustryExperts, LoadConfig, OpenProjectDirectory, PrepareCloudWorkspace, ProvisionCloudWorkspaceTask, RenameCloudAgent, RenameCloudWorkspace, RestoreCloudWorkspace, ResumeCloudAgent, ResumeCloudWorkspaceTask, RetireTransferredLocalTask, SelectWorkingDir, ShowFileCompanion, StopCloudAgent, TestRemoteSSHConnection, UpdateRemoteCodingTaskMeta, UploadDirectoryToCloudAgent, UploadFilesToCloudAgent } from '../../../wailsjs/go/main/App';
 import { EventsEmit } from '../../../wailsjs/runtime';
 import { EVENT_MACLAW_CONFIG_CHANGED, EVENT_OPEN_CLOUD_DRIVE, EVENT_OPEN_CREATE_CODING_TASK, EVENT_NEW_TASK_WIZARD_BLOCKED, EVENT_OPEN_NEW_TASK_WIZARD, EVENT_PROJECT_TASK_CLOSED, type OpenCreateCodingTaskDetail } from '../../constants/events';
 import { localizeText } from '../../i18n';
@@ -2900,6 +2900,11 @@ export const SidebarTaskManagement = ({
         cloudStatus?: string;
         filesCopied?: boolean;
         fileCount?: number;
+        /**
+         * Visible cloud entries the copy could not store. A move must not
+         * delete the Agent while this is set: that delete removes them too.
+         */
+        skipped?: number;
         /** Folder that already received the cloud files. A retry must not switch it. */
         localDir?: string;
         localCreated?: boolean;
@@ -5678,6 +5683,39 @@ export const SidebarTaskManagement = ({
         }
     };
 
+    const noteLocalTaskRemoved = (projectPath: string, tags?: string[], orderKey?: string) => {
+        emitProjectTaskClosed(projectPath);
+        refreshTasks();
+        const targetPath = normalizeProjectSessionPath(projectPath);
+        const listed = tasks.find(item => normalizeProjectSessionPath(item.project_path) === targetPath);
+        // Keep the archive key until the refreshed list drops this identity.
+        // Clearing it now would put the still-listed row back into 会话 or
+        // 编程 if the process restarts before ListTasks returns.
+        const archiveKey = orderKey || (listed ? taskOrderKey(listed) : '');
+        if (archiveKey && archivedTaskKeysRef.current.has(archiveKey)) {
+            setSuppressedTaskKeys(prev => {
+                if (prev.has(archiveKey)) return prev;
+                const next = new Set(prev);
+                next.add(archiveKey);
+                return next;
+            });
+        }
+        const workspaceId = cloudWorkspaceIdFromTaskFields({
+            tags,
+            project_path: projectPath,
+            working_dir: listed?.working_dir,
+        }) || cloudWorkspaceIdFromTask(listed);
+        if (workspaceId) {
+            entitlementFetchGenRef.current += 1;
+            void reloadCloudEntitlement();
+            const pending = pendingRestoreWorkspaceIdsRef.current;
+            if (pending?.has(workspaceId)) {
+                pending.delete(workspaceId);
+                if (pending.size === 0) finishCloudRestoreWait();
+            }
+        }
+    };
+
     const handleRemoveTask = async (projectPath: string, tags?: string[], orderKey?: string): Promise<boolean> => {
         if (remoteRef.current.selected) {
             setTaskListNotice(textForLang(lang, 'Remote tasks stay on the other computer.', '远端任务留在对方电脑上。', '遠端任務留在對方電腦上。'));
@@ -5700,39 +5738,7 @@ export const SidebarTaskManagement = ({
             if (removed === false) {
                 return false;
             }
-            emitProjectTaskClosed(projectPath);
-            refreshTasks();
-            const targetPath = normalizeProjectSessionPath(projectPath);
-            const listed = tasks.find(item => normalizeProjectSessionPath(item.project_path) === targetPath);
-            // Keep the archive key until the refreshed list drops this identity.
-            // Clearing it now would put the still-listed row back into 会话 or
-            // 编程 if the process restarts before ListTasks returns.
-            const archiveKey = orderKey || (listed ? taskOrderKey(listed) : '');
-            // Read the ref after the await. The menu closure can be older than
-            // the latest archive set.
-
-            if (archiveKey && archivedTaskKeysRef.current.has(archiveKey)) {
-                setSuppressedTaskKeys(prev => {
-                    if (prev.has(archiveKey)) return prev;
-                    const next = new Set(prev);
-                    next.add(archiveKey);
-                    return next;
-                });
-            }
-            const workspaceId = cloudWorkspaceIdFromTaskFields({
-                tags,
-                project_path: projectPath,
-                working_dir: listed?.working_dir,
-            }) || cloudWorkspaceIdFromTask(listed);
-            if (workspaceId) {
-                entitlementFetchGenRef.current += 1;
-                void reloadCloudEntitlement();
-                const pending = pendingRestoreWorkspaceIdsRef.current;
-                if (pending?.has(workspaceId)) {
-                    pending.delete(workspaceId);
-                    if (pending.size === 0) finishCloudRestoreWait();
-                }
-            }
+            noteLocalTaskRemoved(projectPath, tags, orderKey);
             return true;
         } catch (error) {
             console.error('[SidebarTaskManagement] Remove task failed:', error);
@@ -6055,8 +6061,12 @@ export const SidebarTaskManagement = ({
                             ));
                         }
                     }
-                    const removed = await handleRemoveTask(request.projectPath, expertIDFromTaskTags(request.tags) ? request.tags : undefined);
-                    if (!removed) {
+                    // Hide the row. The sidebar's remove action deletes a managed
+                    // task directory, which is also the working directory when
+                    // the task has no separate folder, and that would remove the
+                    // .git and other files the clear just kept.
+                    if (remoteRef.current.selected) {
+                        setTaskListNotice(textForLang(lang, 'Remote tasks stay on the other computer.', '远端任务留在对方电脑上。', '遠端任務留在對方電腦上。'));
                         throw new Error(textForLang(
                             lang,
                             'The local files were removed, but the original task could not be removed from the list.',
@@ -6064,6 +6074,17 @@ export const SidebarTaskManagement = ({
                             '本機檔案已刪除，但原任務未能從清單移除。',
                         ));
                     }
+                    try {
+                        await RetireTransferredLocalTask(request.projectPath);
+                    } catch {
+                        throw new Error(textForLang(
+                            lang,
+                            'The local files were removed, but the original task could not be removed from the list.',
+                            '本地文件已删除，但原任务未能从列表移除。',
+                            '本機檔案已刪除，但原任務未能從清單移除。',
+                        ));
+                    }
+                    noteLocalTaskRemoved(request.projectPath, expertIDFromTaskTags(request.tags) ? request.tags : undefined);
                 }
                 if (!mountedRef.current) return;
                 const fileCount = progress.fileCount || 0;
@@ -6101,7 +6122,19 @@ export const SidebarTaskManagement = ({
                 const moved = await CopyCloudAgentFilesToLocal(cloudAgentId, target.dir);
                 progress.filesCopied = true;
                 progress.fileCount = Number(moved?.files) || 0;
+                progress.skipped = Number(moved?.skipped) || 0;
                 progress.localDir = target.dir;
+            }
+            // The copy left those entries on the Agent. Deleting the Agent
+            // would remove them, so a move stops here. Keeping the Agent
+            // still creates the local task from the files that did copy.
+            if ((progress.skipped || 0) > 0 && !target.keepSource) {
+                throw new Error(textForLang(
+                    lang,
+                    'Some cloud files could not be copied, so the cloud task was kept.',
+                    '有部分云端文件无法复制到本地，云端任务仍保留。',
+                    '有部分雲端檔案無法複製到本機，雲端任務仍保留。',
+                ));
             }
             // The files are already in the first folder. A later picker change
             // must not create the task somewhere else.
@@ -6759,10 +6792,12 @@ export const SidebarTaskManagement = ({
             const statusHover = secondaryStatusLabel
                 ? secondaryStatusLabel
                 : [statusMarkLabel, workflowStatus?.detail].filter(Boolean).join(' · ');
-            // Workspace row line (设计 §5): badge (📁 local / ☁ cloud / 🖧 remote)
-            // plus the matching value — local working dir, cloud workspace name,
-            // or remote host[:port]/dir. Remote host/port/workDir come from the
-            // durable task tags; without a host the row falls back to a generic label.
+            // Workspace row line (设计 §5): badge (📁 local / ☁ cloud / 🖧 remote).
+            // Cloud/remote rows add the matching value — cloud workspace name, or
+            // remote host[:port]/dir (host/port/workDir come from the durable task
+            // tags; without a host the row falls back to a generic label). Local
+            // rows carry ONLY the badge: the list already groups them under
+            // directory folders, and the full path stays on the row tooltip.
             const workspaceKind = workspaceKindForTask(proj);
             const remoteMeta = workspaceKind === 'remote' ? remoteCodingMetaFromTaskTags(proj.tags) : null;
             const remoteLocation = remoteMeta?.host
@@ -6776,19 +6811,15 @@ export const SidebarTaskManagement = ({
             const storedTaskName = String(proj.name || '').trim();
             const renameSession = renameSessionRef.current;
             const identitySubtitle = taskSecondaryLabel && taskSecondaryLabel !== taskTitleText && taskSecondaryLabel !== storedTaskName ? taskSecondaryLabel : '';
-            // Local tasks surface their working directory under the subtitle;
-            // cloud workspace rows keep the existing compact layout.
             const localWorkingDir = cloudWorkspace ? '' : String(proj.working_dir || proj.execution_dir || proj.project_path || '').trim();
-            const workspaceValue = workspaceKind === 'cloud'
+            const workspaceValueText = workspaceKind === 'cloud'
                 ? taskSecondaryLabel
                 : workspaceKind === 'remote'
                     ? (remoteLocation || textForLang(lang, 'Remote server', '远程服务器', '遠端伺服器'))
-                    : localWorkingDir;
-            const workspaceValueText = workspaceKind === 'local'
-                ? localWorkspaceFolderName(workspaceValue)
-                : workspaceValue;
-            // Cloud rows always keep the type badge, even before Hub names load.
-            const showWorkspaceLine = workspaceKind === 'cloud' || !!workspaceValue;
+                    : '';
+            // Cloud rows always keep the line (type badge), even before Hub names
+            // load; remote rows always have a value (generic-label fallback).
+            const showWorkspaceLine = workspaceKind !== 'local' || !!localWorkingDir;
             // Status copy stays on the mark and the row tooltip. Painting it as
             // its own line, or fading the card, made a switch look like a flash.
             const secondaryText = secondaryStatusLabel;

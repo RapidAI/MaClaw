@@ -70,6 +70,16 @@ func (c botDesktopControl) ContainerMemory(ctx context.Context, tenantID, userID
 	return c.pool.ContainerMemory(ctx, tenantID, userID)
 }
 
+// EffectiveComputerNode resolves the node a bot's desktop calls pin: its
+// own node only when it hosts this user's owned desktop service, otherwise
+// the node the assignment table picks.
+func (c botDesktopControl) EffectiveComputerNode(ctx context.Context, tenantID, userID, homeNodeID string) (string, error) {
+	if c.pool == nil {
+		return "", desktoppool.ErrNotAssigned
+	}
+	return c.pool.EffectiveComputerNode(ctx, tenantID, userID, homeNodeID)
+}
+
 func (c botDesktopControl) Open(ctx context.Context, tenantID, userID string) (string, error) {
 	if c.pool == nil {
 		return "", desktoppool.ErrNotAssigned

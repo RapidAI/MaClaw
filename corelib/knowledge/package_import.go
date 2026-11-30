@@ -48,6 +48,9 @@ type PackageSource struct {
 	Labels           []string
 	Content          string // Inline content (text extracted at export time).
 	ContentTruncated bool   // True when the exported inline content was already cut down.
+	// ContentHash is the publisher workbook hash for package round-trip only.
+	// ImportPackageSources must not pass it to SaveText or TextSaveRequest.
+	ContentHash string
 }
 
 // PackageImportOptions configures the import behavior.

@@ -2216,7 +2216,7 @@ func (s *Service) openDesktop(ctx context.Context, tenantID, userID, instanceID,
 	ctx = WithDesktopWakeReason(ctx, DesktopWakeBot)
 	if owner, _ := desktop.SplitDesktopUser(userID); strings.TrimSpace(botID) != "" {
 		if bot, ok := s.findOwnedBot(ctx, tenantID, owner, botID); ok {
-			ctx = desktoppool.WithComputer(ctx, desktopComputerForBot(bot))
+			ctx = desktoppool.WithComputer(ctx, s.desktopComputerFor(ctx, tenantID, owner, bot))
 		}
 	}
 	novnc, err := s.Desktop.Open(ctx, tenantID, userID)
@@ -2414,7 +2414,8 @@ func (s *Service) desktopPictureForBot(tenantID, desktopUser, botID string) bool
 	if index < 0 {
 		return true
 	}
-	return desktopPictureMatchesComputer(raw, rec.Bots[index].NodeID)
+	owner, _ := desktop.SplitDesktopUser(desktopUser)
+	return desktopPictureMatchesComputer(raw, s.desktopComputerFor(context.Background(), tenantID, owner, rec.Bots[index]))
 }
 
 func (s *Service) dropDesktopPicture(tenantID, userID string) {
@@ -2446,7 +2447,8 @@ func (s *Service) novncOnThisComputer(tenantID, desktopUser, botID, openedRaw st
 	}
 	rec, err := s.load(context.Background(), tenantID)
 	if err == nil {
-		if index := indexOf(rec.Bots, botID); index >= 0 && !desktopPictureMatchesComputer(openedRaw, rec.Bots[index].NodeID) {
+		owner, _ := desktop.SplitDesktopUser(desktopUser)
+		if index := indexOf(rec.Bots, botID); index >= 0 && !desktopPictureMatchesComputer(openedRaw, s.desktopComputerFor(context.Background(), tenantID, owner, rec.Bots[index])) {
 			return ""
 		}
 	}

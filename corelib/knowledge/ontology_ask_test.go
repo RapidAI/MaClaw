@@ -132,6 +132,145 @@ func TestOntologyAskExplanationAndFilter(t *testing.T) {
 	}
 }
 
+func TestOntologyAskNormalizedNameStillTotals(t *testing.T) {
+	store := importAmountOntology(t, "金额\n10\n10\n")
+	metricID, termID, _, _ := confirmAmountMetric(t, store)
+	if _, err := store.db.Exec(`UPDATE kb_ontology_metrics SET name = ? WHERE id = ?`, "sales amount", metricID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.Exec(`UPDATE kb_ontology_terms SET synonyms_json = ? WHERE id = ?`, `["q1 sales"]`, termID); err != nil {
+		t.Fatal(err)
+	}
+	total := askOntology(t, store, "sales-amount", SearchOptions{})
+	if total.Code != "ok" || total.Value == nil || *total.Value != 20 || total.SQL == "" {
+		t.Fatalf("total %#v", total)
+	}
+	both := askOntology(t, store, "sales-amount q1-sales", SearchOptions{})
+	if both.Code != "ok" || both.Value == nil || *both.Value != 20 || both.SQL == "" {
+		t.Fatalf("both %#v", both)
+	}
+	spaced := askOntology(t, store, "sales amount", SearchOptions{})
+	if spaced.Code != "ok" || spaced.Value == nil || *spaced.Value != 20 {
+		t.Fatalf("spaced %#v", spaced)
+	}
+	filtered := askOntology(t, store, "sales-amount by region", SearchOptions{})
+	if filtered.Code != "filter_unsupported" || !filtered.DoNotFallBack || filtered.SQL != "" || filtered.Value != nil {
+		t.Fatalf("filtered %#v", filtered)
+	}
+	explain := askOntology(t, store, "what is sales-amount", SearchOptions{})
+	if explain.Code != "not_measure" || explain.DoNotFallBack || explain.SQL != "" || explain.Value != nil {
+		t.Fatalf("explain %#v", explain)
+	}
+}
+
+func TestOntologyAskSameNameMetricsStayAmbiguous(t *testing.T) {
+	store := importAmountOntology(t, "金额\n10\n10\n")
+	metricID, _, datasetID, _ := confirmAmountMetric(t, store)
+	var grain, expr string
+	if err := store.db.QueryRow(`SELECT grain_json, expr_json FROM kb_ontology_metrics WHERE id = ?`, metricID).Scan(&grain, &expr); err != nil {
+		t.Fatal(err)
+	}
+	otherID := NewID("konm")
+	now := formatTime(time.Now().UTC())
+	if _, err := store.db.Exec(`INSERT INTO kb_ontology_metrics
+		(id, dataset_id, name, normalized_name, grain_json, expr_json, status, edited, broken, broken_reason, created_at, updated_at)
+		VALUES (?, ?, '销售额', '销售额', ?, ?, 'suggested', 0, 0, '', ?, ?)`, otherID, datasetID, grain, expr, now, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ConfirmOntologyMetric(context.Background(), OntologyReadOptions{}, otherID); err != nil {
+		t.Fatal(err)
+	}
+	answer := askOntology(t, store, "销售额多少", SearchOptions{})
+	if answer.Code != "metric_ambiguous" || !answer.DoNotFallBack || answer.SQL != "" || answer.Value != nil {
+		t.Fatalf("%#v", answer)
+	}
+	checked, err := store.OntologyCheckAnswerable(context.Background(), SearchOptions{Query: "销售额多少"})
+	if err != nil || checked.Code != "metric_ambiguous" || !checked.DoNotFallBack || checked.Covered {
+		t.Fatalf("check=%#v err=%v", checked, err)
+	}
+	ids := map[string]bool{}
+	for _, match := range checked.Matched {
+		ids[match.ID] = true
+	}
+	if !ids[metricID] || !ids[otherID] || len(checked.Matched) != 2 {
+		t.Fatalf("matched=%#v", checked.Matched)
+	}
+}
+
+func TestOntologyAskLongerNameBeatsOverlappingMetric(t *testing.T) {
+	store := importAmountOntology(t, "金额\n10\n10\n")
+	longID, _, datasetID, _ := confirmAmountMetric(t, store)
+	if _, err := store.db.Exec(`UPDATE kb_ontology_metrics SET name = ?, normalized_name = ? WHERE id = ?`, "sales amount", "sales_amount", longID); err != nil {
+		t.Fatal(err)
+	}
+	var grain, expr string
+	if err := store.db.QueryRow(`SELECT grain_json, expr_json FROM kb_ontology_metrics WHERE id = ?`, longID).Scan(&grain, &expr); err != nil {
+		t.Fatal(err)
+	}
+	shortID := NewID("konm")
+	now := formatTime(time.Now().UTC())
+	if _, err := store.db.Exec(`INSERT INTO kb_ontology_metrics
+		(id, dataset_id, name, normalized_name, grain_json, expr_json, status, edited, broken, broken_reason, created_at, updated_at)
+		VALUES (?, ?, 'sales', 'sales', ?, ?, 'suggested', 0, 0, '', ?, ?)`, shortID, datasetID, grain, expr, now, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ConfirmOntologyMetric(context.Background(), OntologyReadOptions{}, shortID); err != nil {
+		t.Fatal(err)
+	}
+	total := askOntology(t, store, "sales-amount", SearchOptions{})
+	if total.Code != "ok" || total.Value == nil || *total.Value != 20 || total.SQL == "" || len(total.Steps.MetricIDs) != 1 || total.Steps.MetricIDs[0] != longID {
+		t.Fatalf("total %#v", total)
+	}
+	shortOnly := askOntology(t, store, "sales", SearchOptions{})
+	if shortOnly.Code != "ok" || shortOnly.Value == nil || *shortOnly.Value != 20 || len(shortOnly.Steps.MetricIDs) != 1 || shortOnly.Steps.MetricIDs[0] != shortID {
+		t.Fatalf("short %#v", shortOnly)
+	}
+	filtered := askOntology(t, store, "sales-amount by region", SearchOptions{})
+	if filtered.Code != "filter_unsupported" || !filtered.DoNotFallBack || filtered.SQL != "" || filtered.Value != nil {
+		t.Fatalf("filtered %#v", filtered)
+	}
+}
+
+func TestOntologyAskExtraConfirmedTermStaysResidual(t *testing.T) {
+	store := importAmountOntology(t, "金额\n10\n10\n")
+	_, _, datasetID, columnID := confirmAmountMetric(t, store)
+	var sourceID string
+	if err := store.db.QueryRow(`SELECT source_id FROM kb_tables WHERE id = ?`, datasetID).Scan(&sourceID); err != nil {
+		t.Fatal(err)
+	}
+	now := formatTime(time.Now().UTC())
+	if _, err := store.db.Exec(`INSERT INTO kb_ontology_terms
+		(id, owner_key, tenant_id, family_key, name, normalized_name, synonyms_json, description, status, origin, edited, created_at, updated_at)
+		VALUES ('kont_tax', '', '', 'fam', '税额', '税额', '[]', '', 'confirmed', 'local', 0, ?, ?)`, now, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.Exec(`INSERT INTO kb_ontology_term_bindings
+		(term_id, dataset_id, column_id, source_id, broken) VALUES ('kont_tax', ?, ?, ?, 0)`,
+		datasetID, columnID, sourceID); err != nil {
+		t.Fatal(err)
+	}
+	extra := askOntology(t, store, "销售额和税额", SearchOptions{})
+	if extra.Code != "filter_unsupported" || !extra.DoNotFallBack || extra.SQL != "" || extra.Value != nil {
+		t.Fatalf("extra %#v", extra)
+	}
+	checked, err := store.OntologyCheckAnswerable(context.Background(), SearchOptions{Query: "销售额和税额"})
+	if err != nil || checked.Code != "filter_unsupported" || !checked.DoNotFallBack || checked.Covered {
+		t.Fatalf("check=%#v err=%v", checked, err)
+	}
+	bare := askOntology(t, store, "销售额多少", SearchOptions{})
+	if bare.Code != "ok" || bare.Value == nil || *bare.Value != 20 {
+		t.Fatalf("bare %#v", bare)
+	}
+	synonym := askOntology(t, store, "营收销售额多少", SearchOptions{})
+	if synonym.Code != "ok" || synonym.Value == nil || *synonym.Value != 20 || synonym.SQL == "" {
+		t.Fatalf("synonym %#v", synonym)
+	}
+	termOnly := askOntology(t, store, "税额多少", SearchOptions{})
+	if termOnly.Code != "metric_not_confirmed" || !termOnly.DoNotFallBack || termOnly.SQL != "" || termOnly.Value != nil {
+		t.Fatalf("term %#v", termOnly)
+	}
+}
+
 func TestOntologyAskRefusesGroupDisabledAndIllegal(t *testing.T) {
 	store := importAmountOntology(t, "金额\n10\n10\n")
 	metricID, _, datasetID, columnID := confirmAmountMetric(t, store)
@@ -189,6 +328,170 @@ func TestOntologyAskRefusesGroupDisabledAndIllegal(t *testing.T) {
 	restored := askOntology(t, store, "销售额多少", SearchOptions{})
 	if restored.Code != "ok" || restored.Value == nil || *restored.Value != 20 {
 		t.Fatalf("%#v", restored)
+	}
+}
+
+func TestOntologyAskDisabledColumnKeepsSpecificCode(t *testing.T) {
+	store := importAmountOntology(t, "金额\n10\n10\n")
+	metricID, _, _, columnID := confirmAmountMetric(t, store)
+	var expr string
+	if err := store.db.QueryRow(`SELECT expr_json FROM kb_ontology_metrics WHERE id = ?`, metricID).Scan(&expr); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.Exec(`UPDATE kb_ontology_metrics SET broken = 1, broken_reason = 'column_disabled' WHERE id = ?`, metricID); err != nil {
+		t.Fatal(err)
+	}
+	bound, err := store.db.Exec(`UPDATE kb_ontology_term_bindings SET broken = 1 WHERE column_id = ?`, columnID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := bound.RowsAffected(); n == 0 {
+		t.Fatal("no binding latched")
+	}
+	if _, err := store.db.Exec(`UPDATE kb_columns SET status = ? WHERE id = ?`, spreadsheetStatusDisabled, columnID); err != nil {
+		t.Fatal(err)
+	}
+	disabled := askOntology(t, store, "销售额多少", SearchOptions{})
+	if disabled.Code != "metric_column_disabled" || !disabled.DoNotFallBack || disabled.SQL != "" || disabled.Value != nil {
+		t.Fatalf("%#v", disabled)
+	}
+	checked, err := store.OntologyCheckAnswerable(context.Background(), SearchOptions{Query: "销售额多少"})
+	if err != nil || checked.Code != "metric_column_disabled" || !checked.DoNotFallBack || checked.Covered {
+		t.Fatalf("check=%#v err=%v", checked, err)
+	}
+	if _, err := store.db.Exec(`UPDATE kb_ontology_metrics SET expr_json = ? WHERE id = ?`, `{"op":"drop"}`, metricID); err != nil {
+		t.Fatal(err)
+	}
+	illegal := askOntology(t, store, "销售额多少", SearchOptions{})
+	if illegal.Code != "metric_sql_invalid" || !illegal.DoNotFallBack || illegal.SQL != "" || illegal.Value != nil {
+		t.Fatalf("%#v", illegal)
+	}
+	if _, err := store.db.Exec(`UPDATE kb_ontology_metrics SET expr_json = ? WHERE id = ?`, expr, metricID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.Exec(`UPDATE kb_columns SET status = ? WHERE id = ?`, spreadsheetStatusActive, columnID); err != nil {
+		t.Fatal(err)
+	}
+	latched := askOntology(t, store, "销售额多少", SearchOptions{})
+	if latched.Code != "cells_not_in_store" || !latched.DoNotFallBack || latched.SQL != "" || latched.Value != nil {
+		t.Fatalf("%#v", latched)
+	}
+	latchedCheck, err := store.OntologyCheckAnswerable(context.Background(), SearchOptions{Query: "销售额多少"})
+	if err != nil || latchedCheck.Code != "cells_not_in_store" || !latchedCheck.DoNotFallBack || latchedCheck.Covered {
+		t.Fatalf("latched check=%#v err=%v", latchedCheck, err)
+	}
+}
+
+func TestOntologyAskCheckMatchesLiveLeaves(t *testing.T) {
+	store := importAmountOntology(t, "金额\n10\n10\n")
+	_, _, _, columnID := confirmAmountMetric(t, store)
+	assertRefusal := func(code string) {
+		t.Helper()
+		answer := askOntology(t, store, "销售额多少", SearchOptions{})
+		if answer.Code != code || !answer.DoNotFallBack || answer.SQL != "" || answer.Value != nil {
+			t.Fatalf("%s %#v", code, answer)
+		}
+		checked, err := store.OntologyCheckAnswerable(context.Background(), SearchOptions{Query: "销售额多少"})
+		if err != nil || checked.Code != code || !checked.DoNotFallBack || checked.Covered {
+			t.Fatalf("%s check=%#v err=%v", code, checked, err)
+		}
+	}
+	if _, err := store.db.Exec(`UPDATE kb_columns SET status = ? WHERE id = ?`, spreadsheetStatusDisabled, columnID); err != nil {
+		t.Fatal(err)
+	}
+	assertRefusal("metric_column_disabled")
+	if _, err := store.db.Exec(`UPDATE kb_columns SET status = ? WHERE id = ?`, spreadsheetStatusActive, columnID); err != nil {
+		t.Fatal(err)
+	}
+	bound, err := store.db.Exec(`UPDATE kb_ontology_term_bindings SET broken = 1 WHERE column_id = ?`, columnID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := bound.RowsAffected(); n == 0 {
+		t.Fatal("no binding latched")
+	}
+	assertRefusal("cells_not_in_store")
+	if _, err := store.db.Exec(`UPDATE kb_ontology_term_bindings SET broken = 0 WHERE column_id = ?`, columnID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.Exec(`DELETE FROM kb_cells WHERE column_id = ?`, columnID); err != nil {
+		t.Fatal(err)
+	}
+	assertRefusal("cells_not_in_store")
+}
+
+func TestOntologyAskDisabledColumnTermIsNotMeasure(t *testing.T) {
+	store := importAmountOntology(t, "金额\n10\n10\n")
+	metricID, termID, _, columnID := ontologyAmountIDs(t, store)
+	if err := store.ConfirmOntologyTerm(context.Background(), OntologyReadOptions{}, termID); err != nil {
+		t.Fatal(err)
+	}
+	var metricStatus string
+	if err := store.db.QueryRow(`SELECT status FROM kb_ontology_metrics WHERE id = ?`, metricID).Scan(&metricStatus); err != nil {
+		t.Fatal(err)
+	}
+	if metricStatus == SourceLinkStatusConfirmed {
+		t.Fatal("confirming a term confirmed its metric")
+	}
+	if _, err := store.db.Exec(`UPDATE kb_columns SET status = ? WHERE id = ?`, spreadsheetStatusDisabled, columnID); err != nil {
+		t.Fatal(err)
+	}
+	answer := askOntology(t, store, "销售额多少", SearchOptions{})
+	if answer.Code != "not_measure" || answer.DoNotFallBack || answer.SQL != "" || answer.Value != nil || answer.Kind != "not_measure" {
+		t.Fatalf("%#v", answer)
+	}
+	checked, err := store.OntologyCheckAnswerable(context.Background(), SearchOptions{Query: "销售额多少"})
+	if err != nil || checked.Code != "not_measure" || checked.DoNotFallBack || checked.Covered {
+		t.Fatalf("check=%#v err=%v", checked, err)
+	}
+	foundMetric := false
+	for _, item := range answer.Nearest {
+		if item.ID == termID {
+			t.Fatalf("disabled column still counted as a measure term: %#v", answer.Nearest)
+		}
+		if item.Kind == "metric" && item.ID == metricID {
+			foundMetric = true
+		}
+	}
+	if !foundMetric {
+		t.Fatalf("nearest=%#v", answer.Nearest)
+	}
+}
+
+func TestOntologyAskMissingTermBindingDoesNotSum(t *testing.T) {
+	store := importAmountOntology(t, "金额\n10\n10\n")
+	metricID, termID, _, _ := confirmAmountMetric(t, store)
+	if err := store.RejectOntologyTerm(context.Background(), OntologyReadOptions{}, termID); err != nil {
+		t.Fatal(err)
+	}
+	var status, storedTerm string
+	if err := store.db.QueryRow(`SELECT status, COALESCE(term_id, '') FROM kb_ontology_metrics WHERE id = ?`, metricID).Scan(&status, &storedTerm); err != nil {
+		t.Fatal(err)
+	}
+	if status != SourceLinkStatusConfirmed || storedTerm == "" {
+		t.Fatalf("metric status=%s term=%s", status, storedTerm)
+	}
+	var bindings int
+	if err := store.db.QueryRow(`SELECT COUNT(*) FROM kb_ontology_term_bindings WHERE term_id = ?`, storedTerm).Scan(&bindings); err != nil {
+		t.Fatal(err)
+	}
+	if bindings != 0 {
+		t.Fatalf("bindings=%d", bindings)
+	}
+	answer := askOntology(t, store, "销售额多少", SearchOptions{})
+	if answer.Code != "metric_sql_invalid" || !answer.DoNotFallBack || answer.SQL != "" || answer.Value != nil {
+		t.Fatalf("%#v", answer)
+	}
+	checked, err := store.OntologyCheckAnswerable(context.Background(), SearchOptions{Query: "销售额多少"})
+	if err != nil || checked.Code != "metric_sql_invalid" || !checked.DoNotFallBack || checked.Covered {
+		t.Fatalf("check=%#v err=%v", checked, err)
+	}
+	if _, err := store.db.Exec(`UPDATE kb_ontology_metrics SET term_id = NULL WHERE id = ?`, metricID); err != nil {
+		t.Fatal(err)
+	}
+	total := askOntology(t, store, "销售额多少", SearchOptions{})
+	if total.Code != "ok" || total.Value == nil || *total.Value != 20 || total.SQL == "" {
+		t.Fatalf("%#v", total)
 	}
 }
 

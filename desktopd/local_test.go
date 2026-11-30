@@ -115,8 +115,8 @@ func TestLocalShotBodyKeepsScaleAndCursor(t *testing.T) {
 		Data: []byte("png"), MIME: "image/png",
 		ScreenWidth: 100, ScreenHeight: 80,
 		ImageWidth: 50, ImageHeight: 40,
-		Scale:  0.5,
-		Region: desktop.ShotRegion{X: 1, Y: 2, Width: 10, Height: 8},
+		Scale:   0.5,
+		Region:  desktop.ShotRegion{X: 1, Y: 2, Width: 10, Height: 8},
 		CursorX: 3, CursorY: 4, HasCursor: true,
 	}, "/home/desktop/Desktop/a.png")
 	if body["screen_width"] != 100 || body["screen_height"] != 80 || body["image_width"] != 50 || body["scale"] != 0.5 {

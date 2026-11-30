@@ -29,6 +29,19 @@ var repoWikiMaintenanceAfterWait = func(delay time.Duration, callback func()) {
 }
 
 var repoWikiWaitForForegroundIdle = (*App).waitForForegroundAgentIdle
+
+// repoWikiForegroundBusy is the non-blocking half of the idle wait. The
+// generation slot must be released before the blocking wait, or one coding
+// turn pins every repository's wiki run.
+var repoWikiForegroundBusy = func(a *App) bool {
+	if a == nil {
+		return false
+	}
+	if a.activeForegroundAgentLoopsForWait("") != 0 {
+		return true
+	}
+	return foregroundAgentQuietUntil("").After(time.Now())
+}
 var repoWikiEnableMu sync.Mutex
 
 type RepoWikiPage struct {
@@ -516,6 +529,71 @@ func (a *App) repoWikiError(projectPath string) string {
 	return a.repoWikiErrors[projectPath]
 }
 
+type repoWikiFileBackup struct {
+	path    string
+	data    []byte
+	existed bool
+}
+
+func replaceRepoWikiFiles(ctx context.Context, ws *repoWikiWorkspace, files []RepoWikiPage) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	backups := make([]repoWikiFileBackup, 0, len(files))
+	for _, file := range files {
+		data, err := ws.readFile(file.Path, repoWikiMaxPageBytes+1)
+		if err != nil {
+			if repoWikiMissingError(err) {
+				backups = append(backups, repoWikiFileBackup{path: file.Path})
+				continue
+			}
+			return err
+		}
+		if len(data) > repoWikiMaxPageBytes {
+			return fmt.Errorf("Repo Wiki 页面过大，无法安全更新: %s", file.Path)
+		}
+		backups = append(backups, repoWikiFileBackup{path: file.Path, data: data, existed: true})
+	}
+	attempted := make([]repoWikiFileBackup, 0, len(backups))
+	for i, file := range files {
+		if err := ctx.Err(); err != nil {
+			return rollbackRepoWikiFiles(ctx, ws, attempted, err)
+		}
+		attempted = append(attempted, backups[i])
+		if err := ws.writeFile(file.Path, []byte(file.Content)); err != nil {
+			return rollbackRepoWikiFiles(ctx, ws, attempted, err)
+		}
+	}
+	return nil
+}
+
+func rollbackRepoWikiFiles(ctx context.Context, ws *repoWikiWorkspace, attempted []repoWikiFileBackup, cause error) error {
+	rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	rollbackWS := *ws
+	rollbackWS.ctx = rollbackCtx
+	var failures []string
+	for i := len(attempted) - 1; i >= 0; i-- {
+		backup := attempted[i]
+		var err error
+		if backup.existed {
+			err = rollbackWS.writeFile(backup.path, backup.data)
+		} else {
+			err = rollbackWS.removeFile(backup.path)
+			if repoWikiMissingError(err) {
+				err = nil
+			}
+		}
+		if err != nil {
+			failures = append(failures, fmt.Sprintf("%s: %v", backup.path, err))
+		}
+	}
+	if len(failures) > 0 {
+		return fmt.Errorf("%w; Repo Wiki 回滚失败: %s", cause, strings.Join(failures, "; "))
+	}
+	return cause
+}
+
 func (a *App) runRepoWikiGeneration(ctx context.Context, projectPath string, force bool) error {
 	// Resolve remote workspaces only after the foreground is idle: opening an
 	// SSH session or probing a cloud instance is real work, not local bookkeeping.
@@ -534,15 +612,28 @@ func (a *App) runRepoWikiGeneration(ctx context.Context, projectPath string, for
 		return nil
 	}
 	gate := a.repoWikiGenerationGate()
-	select {
-	case gate <- struct{}{}:
-		defer func() { <-gate }()
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-	// The foreground may have started while this run waited for the gate.
-	if !repoWikiWaitForForegroundIdle(a, ctx, "repo-wiki", "") {
-		return ctx.Err()
+	// The slot covers the walk. Waiting for a coding turn stays outside it.
+	held := false
+	defer func() {
+		if held {
+			<-gate
+		}
+	}()
+	for {
+		select {
+		case gate <- struct{}{}:
+			held = true
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		if !repoWikiForegroundBusy(a) {
+			break
+		}
+		<-gate
+		held = false
+		if !repoWikiWaitForForegroundIdle(a, ctx, "repo-wiki", "") {
+			return ctx.Err()
+		}
 	}
 	exists, err = ws.dirExists()
 	if err != nil {
@@ -555,7 +646,7 @@ func (a *App) runRepoWikiGeneration(ctx context.Context, projectPath string, for
 	if ws.kind == "local" {
 		snapshot, err = scanLocalRepoWikiMetadata(ctx, ws.root)
 	} else {
-		snapshot, err = a.scanRepoWikiSnapshot(ctx, projectPath, ws)
+		snapshot, err = a.scanRepoWikiSnapshot(ctx, projectPath, ws, false)
 	}
 	if err != nil {
 		return err
@@ -572,7 +663,13 @@ func (a *App) runRepoWikiGeneration(ctx context.Context, projectPath string, for
 		if err := readLocalRepoWikiBodies(ctx, ws.root, &snapshot); err != nil {
 			return err
 		}
+	} else {
+		snapshot, err = a.scanRepoWikiSnapshot(ctx, projectPath, ws, true)
+		if err != nil {
+			return err
+		}
 	}
+	treeFP = repoWikiTreeFingerprint(snapshot)
 	fingerprint := repoWikiSnapshotFingerprint(snapshot)
 	if repoWikiSnapshotIsCurrent(ws, state, stateErr, "", fingerprint, force, priorError, modelReady, now) {
 		a.backfillRepoWikiTreeFingerprint(projectPath, ws, state, stateErr, treeFP)
@@ -582,27 +679,10 @@ func (a *App) runRepoWikiGeneration(ctx context.Context, projectPath string, for
 	if err != nil {
 		return err
 	}
-	for _, page := range pages {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		exists, err := ws.dirExists()
-		if err != nil {
-			return err
-		}
-		if !exists {
-			return nil
-		}
-		if err := ws.writeFile(page.Path, []byte(page.Content)); err != nil {
-			return err
-		}
-	}
 	state = repoWikiDiskState{Version: 1, Fingerprint: fingerprint, TreeFingerprint: treeFP, Generator: kind, UpdatedAt: repoWikiStamp(time.Now())}
 	raw, _ := json.Marshal(state)
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := ws.writeFile(repoWikiStateFile, raw); err != nil {
+	files := append(append([]RepoWikiPage(nil), pages...), RepoWikiPage{Path: repoWikiStateFile, Content: string(raw)})
+	if err := replaceRepoWikiFiles(ctx, ws, files); err != nil {
 		return err
 	}
 	a.setRepoWikiError(projectPath, "")

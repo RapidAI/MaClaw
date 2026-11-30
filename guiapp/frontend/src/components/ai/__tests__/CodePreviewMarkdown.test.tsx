@@ -156,6 +156,15 @@ describe("MarkdownPreview ink", () => {
         expect(onOpenRelativeLink.mock.calls).toEqual([["modules.md#%E6%A0%B8%E5%BF%83%E6%A8%A1%E5%9D%97"], ["#%E9%A1%B9%E7%9B%AE%E4%BB%8B%E7%BB%8D"]]);
     });
 
+    it("gives repeated Repo Wiki headings distinct anchors", () => {
+        const theme = createCodePreviewTheme(fluentLightScheme.assistantTheme);
+        render(<MarkdownPreview content={"## 功能接口\n\nfirst\n\n### 功能接口\n\nsecond\n\n## 功能接口-1\n\nthird"} theme={theme} onOpenRelativeLink={vi.fn()} />);
+
+        expect(document.getElementById("功能接口")?.textContent).toBe("功能接口");
+        expect(document.getElementById("功能接口-1")?.textContent).toBe("功能接口");
+        expect(document.getElementById("功能接口-1-1")?.textContent).toBe("功能接口-1");
+    });
+
     it("drops raw html instead of showing or executing it", () => {
         const theme = createCodePreviewTheme(fluentLightScheme.assistantTheme);
         const { container } = render(<MarkdownPreview content={'keep <a id="sec-i"></a> text <script>window.x=1</script>'} theme={theme} />);

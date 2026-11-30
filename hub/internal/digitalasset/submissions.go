@@ -333,7 +333,7 @@ func (s *Service) ApproveSubmission(ctx context.Context, in ReviewSubmissionInpu
 		lib.SourceCount += int64(res.Imported)
 		lib.UpdatedAt = time.Now().UTC()
 		lib.UpdatedBy = in.Actor
-		return s.advanceContentAfterImportLocked(ctx, st, lib, "upsert_sources", in.Actor)
+		return s.advanceContentAfterImportLocked(ctx, st, lib, "upsert_sources", in.Actor, pkg.Ontology)
 	})
 	if err != nil {
 		s.failJob(job, err)
@@ -496,6 +496,7 @@ func isExcludedBusinessSource(src struct {
 	TopicHint        string   `json:"topic_hint"`
 	Labels           []string `json:"labels"`
 	Content          string   `json:"content"`
+	ContentHash      string   `json:"content_hash,omitempty"`
 	ContentTruncated bool     `json:"content_truncated"`
 }) bool {
 	id := strings.ToLower(strings.TrimSpace(src.ID))
@@ -525,6 +526,7 @@ func isCodingExperienceSource(src struct {
 	TopicHint        string   `json:"topic_hint"`
 	Labels           []string `json:"labels"`
 	Content          string   `json:"content"`
+	ContentHash      string   `json:"content_hash,omitempty"`
 	ContentTruncated bool     `json:"content_truncated"`
 }) bool {
 	if strings.EqualFold(strings.TrimSpace(src.Kind), "coding_experience") {

@@ -33,17 +33,24 @@ const cloudHistoryWindowMax = 400
 const cloudTurnEventsMax = 40
 
 type turnBody struct {
-	ClientMessageID  string `json:"client_message_id"`
-	TaskID           string `json:"task_id"`
-	Text             string `json:"text"`
-	Content          string `json:"content"`
-	Title            string `json:"title"`
-	Name             string `json:"name"`
-	Path             string `json:"path"`
-	MaxBytes         int64  `json:"max_bytes"`
-	DataBase64       string `json:"data_base64"`
-	Offset           int64  `json:"offset"`
+	ClientMessageID string `json:"client_message_id"`
+	TaskID          string `json:"task_id"`
+	Text            string `json:"text"`
+	Content         string `json:"content"`
+	Title           string `json:"title"`
+	Name            string `json:"name"`
+	Path            string `json:"path"`
+	MaxBytes        int64  `json:"max_bytes"`
+	DataBase64      string `json:"data_base64"`
+	Offset          int64  `json:"offset"`
+	// IncludeDotfiles is cloud_list_dir's transfer mode. The default
+	// listing and archive packs stay hidden. The response sets
+	// dotfiles_included only when this mode was applied, so an older
+	// server that ignores the field cannot look like a tree that
+	// simply has no dotfiles.
+	IncludeDotfiles  bool   `json:"include_dotfiles"`
 	Chunked          bool   `json:"chunked"`
+	IncludeBodies    *bool  `json:"include_bodies"`
 	ArchiveID        string `json:"archive_id"`
 	ExpectedIdentity string `json:"expected_identity"`
 	// HistoryLimit windows cloud_get_task: the phone page size for the
@@ -259,9 +266,10 @@ func (rt *Runtime) Control(ctx context.Context, id, owner, op string, body json.
 	case "cloud_fetch_file":
 		return rt.serveFile(inst, payload.Path)
 	case "cloud_list_dir":
-		return rt.browseListDir(inst, payload.Path, payload.Offset)
+		return rt.browseListDir(inst, payload.Path, payload.Offset, payload.IncludeDotfiles)
 	case "cloud_repo_wiki_snapshot":
-		return rt.browseRepoWikiSnapshot(inst)
+		includeBodies := payload.IncludeBodies == nil || *payload.IncludeBodies
+		return rt.browseRepoWikiSnapshot(inst, includeBodies)
 	case "cloud_read_file":
 		return rt.browseReadFile(inst, payload.Path, payload.MaxBytes)
 	case "cloud_stat":
@@ -281,6 +289,8 @@ func (rt *Runtime) Control(ctx context.Context, id, owner, op string, body json.
 		return rt.browseWriteFile(inst, payload.Path, payload.DataBase64, payload.Offset)
 	case "cloud_repo_wiki_write":
 		return rt.browseRepoWikiWrite(inst, payload.Path, payload.DataBase64)
+	case "cloud_repo_wiki_delete":
+		return rt.browseRepoWikiDelete(inst, payload.Path)
 	case "cloud_mkdir":
 		return rt.browseMkdir(inst, payload.Path)
 	case "cloud_repo_wiki_remove":

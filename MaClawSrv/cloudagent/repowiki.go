@@ -25,6 +25,17 @@ const (
 	repoWikiSnapshotReadFileBytes    = 16 * 1024
 	repoWikiSnapshotReadFiles        = 18
 	repoWikiSnapshotMaxReadBytes     = 256 * 1024
+	// Hub relays one srv result up to 1MB. The remote snapshot script uses
+	// this same ceiling so a body scan still fits after JSON escaping.
+	repoWikiSnapshotMaxOutputBytes = 768 * 1024
+)
+
+// Snapshot sampling ranks a wider per-directory scan, then keeps the walk
+// window. ReadDir order is not rank order, so the keep cap applies after
+// the sort.
+var (
+	repoWikiSnapshotDirKeepLimit = repoWikiSnapshotMaxEntriesPerDir
+	repoWikiSnapshotDirScanLimit = repoWikiSnapshotMaxScanEntries
 )
 
 type repoWikiSnapshotFile struct {
@@ -41,7 +52,7 @@ type repoWikiSnapshotResult struct {
 	Truncated bool                   `json:"truncated"`
 }
 
-func (rt *Runtime) browseRepoWikiSnapshot(inst *instance) (json.RawMessage, error) {
+func (rt *Runtime) browseRepoWikiSnapshot(inst *instance, includeBodies bool) (json.RawMessage, error) {
 	var root string
 	var err error
 	end := inst.beginJailWork(func() {
@@ -76,13 +87,12 @@ func (rt *Runtime) browseRepoWikiSnapshot(inst *instance) (json.RawMessage, erro
 		if openErr != nil {
 			return
 		}
-		entries, entryTruncated, readErr := readRepoWikiSnapshotDirEntries(handle, repoWikiSnapshotMaxEntriesPerDir)
+		entries, entryTruncated, readErr := readRepoWikiRankedSnapshotDirEntries(handle, rel, repoWikiSnapshotDirKeepLimit, repoWikiSnapshotDirScanLimit)
 		_ = handle.Close()
 		if readErr != nil {
 			return
 		}
 		truncated = truncated || entryTruncated
-		sortRepoWikiSnapshotEntries(entries)
 		subdirs := make([]string, 0)
 		for _, entry := range entries {
 			if entriesSeen >= repoWikiSnapshotMaxScanEntries {
@@ -129,64 +139,197 @@ func (rt *Runtime) browseRepoWikiSnapshot(inst *instance) (json.RawMessage, erro
 		return result.Files[i].Path < result.Files[j].Path
 	})
 	readBytes := 0
-	for i := range result.Files {
-		if i >= repoWikiSnapshotReadFiles || readBytes >= repoWikiSnapshotMaxReadBytes {
-			break
-		}
-		file := &result.Files[i]
-		limit := repoWikiSnapshotReadFileBytes
-		if remaining := repoWikiSnapshotMaxReadBytes - readBytes; limit > remaining {
-			limit = remaining
-		}
-		rel := filepath.FromSlash(file.Path)
-		info, statErr := rootHandle.Lstat(rel)
-		if statErr != nil || !info.Mode().IsRegular() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
-			continue
-		}
-		handle, openErr := rootHandle.Open(rel)
-		if openErr != nil {
-			continue
-		}
-		opened, statErr := handle.Stat()
-		if statErr != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
-			_ = handle.Close()
-			continue
-		}
-		raw, readErr := io.ReadAll(io.LimitReader(handle, int64(limit+1)))
-		_ = handle.Close()
-		if readErr != nil {
-			continue
-		}
-		if len(raw) > limit {
-			raw = raw[:limit]
-			file.Truncated = true
-			for !utf8.Valid(raw) && len(raw) > 0 {
-				raw = raw[:len(raw)-1]
+	if includeBodies {
+		for i := range result.Files {
+			if i >= repoWikiSnapshotReadFiles || readBytes >= repoWikiSnapshotMaxReadBytes {
+				break
 			}
+			file := &result.Files[i]
+			limit := repoWikiSnapshotReadFileBytes
+			if remaining := repoWikiSnapshotMaxReadBytes - readBytes; limit > remaining {
+				limit = remaining
+			}
+			rel := filepath.FromSlash(file.Path)
+			info, statErr := rootHandle.Lstat(rel)
+			if statErr != nil || !info.Mode().IsRegular() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+				continue
+			}
+			handle, openErr := rootHandle.Open(rel)
+			if openErr != nil {
+				continue
+			}
+			opened, statErr := handle.Stat()
+			if statErr != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+				_ = handle.Close()
+				continue
+			}
+			raw, readErr := io.ReadAll(io.LimitReader(handle, int64(limit+1)))
+			bodyInfo, bodyStatErr := handle.Stat()
+			_ = handle.Close()
+			if readErr != nil {
+				continue
+			}
+			if bodyStatErr != nil || !bodyInfo.Mode().IsRegular() {
+				continue
+			}
+			file.Size = bodyInfo.Size()
+			file.ModifiedAt = bodyInfo.ModTime().UnixNano()
+			if len(raw) > limit {
+				raw = raw[:limit]
+				file.Truncated = true
+				for !utf8.Valid(raw) && len(raw) > 0 {
+					raw = raw[:len(raw)-1]
+				}
+			}
+			if !utf8.Valid(raw) || strings.IndexByte(string(raw), 0) >= 0 {
+				continue
+			}
+			file.Content = string(raw)
+			readBytes += len(raw)
 		}
-		if !utf8.Valid(raw) || strings.IndexByte(string(raw), 0) >= 0 {
-			continue
-		}
-		file.Content = string(raw)
-		readBytes += len(raw)
 	}
 	result.Truncated = truncated
-	return json.Marshal(result)
+	return marshalRepoWikiSnapshot(result)
 }
 
-func readRepoWikiSnapshotDirEntries(handle *os.File, limit int) ([]os.DirEntry, bool, error) {
-	entries, err := handle.ReadDir(limit)
+// marshalRepoWikiSnapshot fits a snapshot into the relay ceiling. File
+// bodies are not part of the tree fingerprint, so they are removed before
+// the file set or the walk's coverage flag changes. A metadata scan can
+// then match and skip the second walk. Only a file list that itself does
+// not fit shrinks the sample and marks it truncated.
+func marshalRepoWikiSnapshot(result repoWikiSnapshotResult) (json.RawMessage, error) {
+	return marshalRepoWikiSnapshotLimited(result, repoWikiSnapshotMaxOutputBytes)
+}
+
+func marshalRepoWikiSnapshotLimited(result repoWikiSnapshotResult, limit int) (json.RawMessage, error) {
+	if result.Files == nil {
+		result.Files = []repoWikiSnapshotFile{}
+	}
+	encoded, err := json.Marshal(result)
+	if err != nil {
+		return nil, err
+	}
+	if limit < 0 {
+		limit = 0
+	}
+	if len(encoded) <= limit {
+		return encoded, nil
+	}
+	indexes := make([]int, 0)
+	for i := range result.Files {
+		if result.Files[i].Content != "" {
+			indexes = append(indexes, i)
+		}
+	}
+	for len(indexes) > 0 && len(encoded) > limit {
+		cut := len(indexes) / 2
+		if cut < 1 {
+			cut = 1
+		}
+		for _, index := range indexes[len(indexes)-cut:] {
+			result.Files[index].Content = ""
+			result.Files[index].Truncated = false
+		}
+		indexes = indexes[:len(indexes)-cut]
+		encoded, err = json.Marshal(result)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if len(encoded) <= limit {
+		return encoded, nil
+	}
+	result.Truncated = true
+	for len(encoded) > limit && len(result.Files) > 1 {
+		cut := len(result.Files) / 2
+		if cut < 1 {
+			cut = 1
+		}
+		result.Files = result.Files[:len(result.Files)-cut]
+		encoded, err = json.Marshal(result)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if len(encoded) > limit {
+		return nil, errors.New("Repo Wiki snapshot metadata exceeds output limit")
+	}
+	return encoded, nil
+}
+
+// readRepoWikiRankedSnapshotDirEntries scans up to scan directory entries
+// and ranks them. Directories and files then each keep their own window:
+// one shared prefix lets directories crowd out every file beside them.
+// Truncated is set when the scan ceiling stopped early or either window
+// dropped an entry.
+func readRepoWikiRankedSnapshotDirEntries(handle *os.File, parent string, keep, scan int) ([]os.DirEntry, bool, error) {
+	if keep < 1 {
+		keep = 1
+	}
+	if scan < 1 {
+		scan = keep
+	}
+	entries, err := handle.ReadDir(scan)
 	if err != nil && err != io.EOF {
 		return nil, false, err
 	}
-	if len(entries) < limit {
-		return entries, false, nil
+	truncated := false
+	if len(entries) == scan {
+		extra, extraErr := handle.ReadDir(1)
+		if extraErr != nil && extraErr != io.EOF {
+			return nil, false, extraErr
+		}
+		truncated = len(extra) > 0
 	}
-	extra, err := handle.ReadDir(1)
-	if err != nil && err != io.EOF {
-		return nil, false, err
+	sortRepoWikiSnapshotEntries(entries)
+	kept, dropped := trimRepoWikiRankedSnapshotEntries(entries, parent, keep)
+	if dropped {
+		truncated = true
 	}
-	return entries, len(extra) > 0, nil
+	return kept, truncated, nil
+}
+
+// trimRepoWikiRankedSnapshotEntries keeps the highest-ranked directories
+// and the highest-scoring files. Directory order is already rank order.
+// File order in the scanned slice is only the name order, so the file
+// window is scored again before the cap.
+func trimRepoWikiRankedSnapshotEntries(entries []os.DirEntry, parent string, keep int) ([]os.DirEntry, bool) {
+	if keep < 1 {
+		keep = 1
+	}
+	dirs := make([]os.DirEntry, 0, len(entries))
+	files := make([]os.DirEntry, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() {
+			dirs = append(dirs, entry)
+		} else {
+			files = append(files, entry)
+		}
+	}
+	sort.SliceStable(files, func(i, j int) bool {
+		left := repoWikiSnapshotChild(parent, files[i].Name())
+		right := repoWikiSnapshotChild(parent, files[j].Name())
+		leftScore, rightScore := repoWikiSnapshotScore(left), repoWikiSnapshotScore(right)
+		if leftScore != rightScore {
+			return leftScore > rightScore
+		}
+		return left < right
+	})
+	dropped := len(dirs) > keep || len(files) > keep
+	if len(dirs) > keep {
+		dirs = dirs[:keep]
+	}
+	if len(files) > keep {
+		files = files[:keep]
+	}
+	return append(dirs, files...), dropped
+}
+
+func repoWikiSnapshotChild(parent, name string) string {
+	if parent == "" {
+		return name
+	}
+	return parent + "/" + name
 }
 
 var repoWikiCloudWriteRoot = openRepoWikiCloudWriteRoot
@@ -251,6 +394,42 @@ func (rt *Runtime) browseRepoWikiWrite(inst *instance, rel, dataBase64 string) (
 		return nil, errors.New("Repo Wiki 页面写入失败")
 	}
 	return json.Marshal(map[string]any{"size": len(data)})
+}
+
+func (rt *Runtime) browseRepoWikiDelete(inst *instance, rel string) (json.RawMessage, error) {
+	var root string
+	var err error
+	end := inst.beginJailWork(func() {
+		root, err = rt.browseJail(inst)
+	})
+	defer end()
+	if err != nil {
+		return nil, err
+	}
+	rel = strings.TrimSpace(rel)
+	name := strings.TrimPrefix(rel, repoWikiDir+"/")
+	if name == rel || name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\:`) {
+		return nil, errors.New("invalid Repo Wiki page path")
+	}
+	wikiRoot, err := repoWikiCloudWriteRoot(root)
+	if err != nil {
+		return nil, errors.New("Repo Wiki 未开启")
+	}
+	defer wikiRoot.Close()
+	info, err := wikiRoot.Lstat(name)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return json.Marshal(map[string]any{"ok": true})
+		}
+		return nil, errors.New("Repo Wiki 页面读取失败")
+	}
+	if !info.Mode().IsRegular() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+		return nil, errors.New("Repo Wiki 页面不是普通文件")
+	}
+	if err := wikiRoot.Remove(name); err != nil {
+		return nil, errors.New("Repo Wiki 页面删除失败")
+	}
+	return json.Marshal(map[string]any{"ok": true})
 }
 
 func writeRepoWikiFileAtomic(wikiRoot *os.Root, name string, data []byte) error {

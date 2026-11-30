@@ -11,13 +11,13 @@ import (
 )
 
 type spreadsheetColumnIdentity struct {
-	id       string
-	tableID  string
-	index    int
-	name     string
-	key      string
-	raw      string
-	status   string
+	id      string
+	tableID string
+	index   int
+	name    string
+	key     string
+	raw     string
+	status  string
 }
 
 type spreadsheetTableIdentity struct {
@@ -430,7 +430,7 @@ func TestSpreadsheetIdentityMarkdownReplaceAndDeleteSourceClearRows(t *testing.T
 			if err := store.db.QueryRow(`SELECT COUNT(*) FROM knowledge_sources WHERE id = ?`, sourceID).Scan(&n); err != nil {
 				t.Fatal(err)
 			}
-		} else if err := store.db.QueryRow(q+` WHERE 1=1`).Scan(&n); err != nil {
+		} else if err := store.db.QueryRow(q + ` WHERE 1=1`).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		if table == "knowledge_sources" && n != 0 {
@@ -517,6 +517,198 @@ func TestSpreadsheetIdentityBackfillDoesNotRewriteCells(t *testing.T) {
 	if cells != 1 || cellNorm != "old_norm" || beforeCells != 1 {
 		t.Fatalf("cells rewritten: count %d before %d norm %q", cells, beforeCells, cellNorm)
 	}
+}
+
+func TestSpreadsheetIdentityDuplicateRawHeaderTieBreak(t *testing.T) {
+	t.Run("same order keeps both ids", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "dup.csv")
+		writeTestFile(t, path, "金额,金额\n10,20\n")
+		store, err := NewSQLiteStore(filepath.Join(dir, "knowledge.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer store.Close()
+		importCSVFile(t, store, path)
+		sourceID := spreadsheetSourceID(t, store.db)
+		before := activeColumnsByIndex(t, loadSpreadsheetColumns(t, store.db, sourceID))
+		if len(before) != 2 || before[0].raw != "金额" || before[1].raw != "金额" || before[0].id == before[1].id {
+			t.Fatalf("first import = %#v", before)
+		}
+		if before[0].key == before[1].key || before[0].name == before[1].name {
+			t.Fatalf("duplicate headers did not freeze distinct keys: %#v", before)
+		}
+		writeTestFile(t, path, "金额,金额\n30,40\n")
+		importCSVFile(t, store, path)
+		after := activeColumnsByIndex(t, loadSpreadsheetColumns(t, store.db, sourceID))
+		if len(after) != 2 || after[0].id != before[0].id || after[1].id != before[1].id {
+			t.Fatalf("tie-break changed ids: before %#v after %#v", before, after)
+		}
+		if after[0].key != before[0].key || after[1].key != before[1].key || after[0].raw != "金额" || after[1].raw != "金额" {
+			t.Fatalf("frozen identity changed: %#v", after)
+		}
+		if cellValue(t, store.db, before[0].id) != "30" || cellValue(t, store.db, before[1].id) != "40" {
+			t.Fatalf("values did not stay on the indexed columns: %q %q", cellValue(t, store.db, before[0].id), cellValue(t, store.db, before[1].id))
+		}
+	})
+
+	t.Run("missing index allocates a new id", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "dup.csv")
+		writeTestFile(t, path, "金额,金额\n10,20\n")
+		store, err := NewSQLiteStore(filepath.Join(dir, "knowledge.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer store.Close()
+		importCSVFile(t, store, path)
+		sourceID := spreadsheetSourceID(t, store.db)
+		before := activeColumnsByIndex(t, loadSpreadsheetColumns(t, store.db, sourceID))
+		if len(before) != 2 {
+			t.Fatalf("first import = %#v", before)
+		}
+		writeTestFile(t, path, "备注,说明,金额\n1,2,77\n")
+		importCSVFile(t, store, path)
+		after := loadSpreadsheetColumns(t, store.db, sourceID)
+		oldByID := map[string]spreadsheetColumnIdentity{}
+		var fresh []spreadsheetColumnIdentity
+		for _, col := range after {
+			if col.id == before[0].id || col.id == before[1].id {
+				oldByID[col.id] = col
+				continue
+			}
+			if col.status == spreadsheetStatusActive {
+				fresh = append(fresh, col)
+			}
+		}
+		if len(oldByID) != 2 || len(fresh) != 3 {
+			t.Fatalf("old %#v fresh %#v all %#v", oldByID, fresh, after)
+		}
+		for _, prev := range before {
+			got := oldByID[prev.id]
+			if got.status != spreadsheetStatusDisabled || got.key != prev.key || got.raw != prev.raw {
+				t.Fatalf("unmatched column = %#v", got)
+			}
+			var cells int
+			if err := store.db.QueryRow(`SELECT COUNT(*) FROM kb_cells WHERE column_id = ?`, prev.id).Scan(&cells); err != nil {
+				t.Fatal(err)
+			}
+			if cells != 0 {
+				t.Fatalf("disabled column %s still has %d cells", prev.id, cells)
+			}
+		}
+		var amount spreadsheetColumnIdentity
+		for _, col := range fresh {
+			if col.raw == "金额" {
+				amount = col
+			}
+			if col.id == before[0].id || col.id == before[1].id || col.key == before[0].key || col.key == before[1].key {
+				t.Fatalf("new column reused an old identity: %#v", col)
+			}
+		}
+		if amount.id == "" || cellValue(t, store.db, amount.id) != "77" {
+			t.Fatalf("new amount column = %#v", amount)
+		}
+	})
+
+	t.Run("unique header ignores index", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "unique.csv")
+		writeTestFile(t, path, "姓名,金额\n甲,10\n")
+		store, err := NewSQLiteStore(filepath.Join(dir, "knowledge.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer store.Close()
+		importCSVFile(t, store, path)
+		sourceID := spreadsheetSourceID(t, store.db)
+		var amount spreadsheetColumnIdentity
+		for _, col := range loadSpreadsheetColumns(t, store.db, sourceID) {
+			if col.raw == "金额" {
+				amount = col
+			}
+		}
+		if amount.id == "" {
+			t.Fatal("amount column missing")
+		}
+		if _, err := store.db.Exec(`UPDATE kb_columns SET column_index = 9 WHERE id = ?`, amount.id); err != nil {
+			t.Fatal(err)
+		}
+		writeTestFile(t, path, "姓名,金额\n甲,55\n")
+		importCSVFile(t, store, path)
+		var got spreadsheetColumnIdentity
+		for _, col := range loadSpreadsheetColumns(t, store.db, sourceID) {
+			if col.raw == "金额" && col.status == spreadsheetStatusActive {
+				got = col
+			}
+		}
+		if got.id != amount.id || got.key != amount.key || got.index != 2 || cellValue(t, store.db, amount.id) != "55" {
+			t.Fatalf("unique header was reallocated: before %#v after %#v", amount, got)
+		}
+	})
+
+	t.Run("shared index allocates a new id", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "dup.csv")
+		writeTestFile(t, path, "金额,金额\n10,20\n")
+		store, err := NewSQLiteStore(filepath.Join(dir, "knowledge.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer store.Close()
+		importCSVFile(t, store, path)
+		sourceID := spreadsheetSourceID(t, store.db)
+		before := activeColumnsByIndex(t, loadSpreadsheetColumns(t, store.db, sourceID))
+		if len(before) != 2 {
+			t.Fatalf("first import = %#v", before)
+		}
+		if _, err := store.db.Exec(`UPDATE kb_columns SET column_index = 1 WHERE table_id = ?`, before[0].tableID); err != nil {
+			t.Fatal(err)
+		}
+		writeTestFile(t, path, "金额\n77\n")
+		importCSVFile(t, store, path)
+		after := loadSpreadsheetColumns(t, store.db, sourceID)
+		var active spreadsheetColumnIdentity
+		disabled := 0
+		for _, col := range after {
+			if col.id == before[0].id || col.id == before[1].id {
+				if col.status != spreadsheetStatusDisabled || col.key == "" {
+					t.Fatalf("ambiguous old column = %#v", col)
+				}
+				disabled++
+				continue
+			}
+			if col.status == spreadsheetStatusActive {
+				active = col
+			}
+		}
+		if disabled != 2 || active.id == "" || active.raw != "金额" || active.key == before[0].key || active.key == before[1].key {
+			t.Fatalf("shared index reused a column: disabled %d active %#v all %#v", disabled, active, after)
+		}
+		if cellValue(t, store.db, active.id) != "77" {
+			t.Fatalf("new column value = %q", cellValue(t, store.db, active.id))
+		}
+	})
+}
+
+func activeColumnsByIndex(t *testing.T, cols []spreadsheetColumnIdentity) []spreadsheetColumnIdentity {
+	t.Helper()
+	out := make([]spreadsheetColumnIdentity, 0, len(cols))
+	for _, col := range cols {
+		if col.status == spreadsheetStatusActive {
+			out = append(out, col)
+		}
+	}
+	return out
+}
+
+func cellValue(t *testing.T, db *sql.DB, columnID string) string {
+	t.Helper()
+	var value string
+	if err := db.QueryRow(`SELECT normalized_value FROM kb_cells WHERE column_id = ?`, columnID).Scan(&value); err != nil {
+		t.Fatalf("cell %s: %v", columnID, err)
+	}
+	return value
 }
 
 func TestSpreadsheetIdentityCollidingSheetNamesGetDistinctKeys(t *testing.T) {

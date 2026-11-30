@@ -55,6 +55,7 @@ func (d *rotatingGateDesktop) viewCount() int {
 }
 
 func TestHoldDesktopViewRefreshesGateBearerOnIssuedHandoff(t *testing.T) {
+	allowAllHandoffOrigins(t)
 	var seenAuth string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seenAuth = r.Header.Get("Authorization")

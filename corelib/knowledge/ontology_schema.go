@@ -38,6 +38,9 @@ func ensureDataOntologySchema(ctx context.Context, db *sql.DB, enabled bool) err
 			return fmt.Errorf("knowledge ontology schema: %w", err)
 		}
 	}
+	if err := ensureOntologyPublishColumns(ctx, db); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -55,6 +58,8 @@ func dataOntologySchemaStatements() []string {
 			status TEXT NOT NULL,
 			origin TEXT NOT NULL,
 			edited INTEGER NOT NULL DEFAULT 0,
+			asset_id TEXT NOT NULL DEFAULT '',
+			revision INTEGER NOT NULL DEFAULT 0,
 			compile_id TEXT,
 			embedding BLOB,
 			created_at TEXT NOT NULL,
@@ -67,6 +72,9 @@ func dataOntologySchemaStatements() []string {
 			column_id TEXT NOT NULL,
 			source_id TEXT NOT NULL,
 			broken INTEGER NOT NULL DEFAULT 0,
+			origin TEXT NOT NULL DEFAULT 'local',
+			asset_id TEXT NOT NULL DEFAULT '',
+			revision INTEGER NOT NULL DEFAULT 0,
 			PRIMARY KEY (term_id, dataset_id, column_id),
 			FOREIGN KEY(dataset_id) REFERENCES kb_tables(id) ON DELETE CASCADE,
 			FOREIGN KEY(column_id) REFERENCES kb_columns(id) ON DELETE CASCADE,
@@ -82,6 +90,9 @@ func dataOntologySchemaStatements() []string {
 			right_column_id TEXT NOT NULL,
 			status TEXT NOT NULL,
 			broken INTEGER NOT NULL DEFAULT 0,
+			origin TEXT NOT NULL DEFAULT 'local',
+			asset_id TEXT NOT NULL DEFAULT '',
+			revision INTEGER NOT NULL DEFAULT 0,
 			compile_id TEXT,
 			created_at TEXT NOT NULL,
 			updated_at TEXT NOT NULL,
@@ -102,6 +113,9 @@ func dataOntologySchemaStatements() []string {
 			edited INTEGER NOT NULL DEFAULT 0,
 			broken INTEGER NOT NULL DEFAULT 0,
 			broken_reason TEXT NOT NULL DEFAULT '',
+			origin TEXT NOT NULL DEFAULT 'local',
+			asset_id TEXT NOT NULL DEFAULT '',
+			revision INTEGER NOT NULL DEFAULT 0,
 			compile_id TEXT,
 			created_at TEXT NOT NULL,
 			updated_at TEXT NOT NULL,
