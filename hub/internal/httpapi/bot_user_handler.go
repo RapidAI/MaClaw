@@ -766,13 +766,14 @@ func PostBotCommitmentAnswerHandler(svc *botmgmt.Service, identity botAuthentica
 			return
 		}
 		var in struct {
-			Answer string `json:"answer"`
+			Answer    string `json:"answer"`
+			MessageID string `json:"message_id"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, botSupplementBodyLimit)).Decode(&in); err != nil {
 			writeError(w, http.StatusBadRequest, "INVALID_COMMITMENT_COMMAND", "invalid commitment command")
 			return
 		}
-		if err := svc.AnswerDesktopCommitment(r.Context(), principal.TenantID, principal.UserID, botID, commitmentID, in.Answer); err != nil {
+		if err := svc.AnswerDesktopCommitment(r.Context(), principal.TenantID, principal.UserID, botID, commitmentID, in.Answer, in.MessageID); err != nil {
 			writeBotUserError(w, r, principal, err, "")
 			return
 		}

@@ -179,7 +179,7 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 				return content, base, true, nil
 			}
 		} else if decision.CommitmentID != "" {
-			answered, err := s.answerWaitingDesktopCommitment(ctx, in.TenantID, in.UserID, in.BotID, decision.CommitmentID, content)
+			answered, err := s.answerWaitingDesktopCommitment(ctx, in.TenantID, in.UserID, in.BotID, decision.CommitmentID, content, in.ClientMessageID)
 			if err != nil {
 				return content, base, true, err
 			}
@@ -232,7 +232,7 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 				return content, base, true, err
 			}
 			if projection.Status == "waiting" && (projection.WaitReason == "user_input" || projection.WaitReason == "manual_review") {
-				if err := s.AnswerDesktopCommitment(ctx, in.TenantID, in.UserID, in.BotID, decision.CommitmentID, content); err != nil {
+				if err := s.AnswerDesktopCommitment(ctx, in.TenantID, in.UserID, in.BotID, decision.CommitmentID, content, in.ClientMessageID); err != nil {
 					return content, base, true, err
 				}
 				base.Settled = true
@@ -258,7 +258,7 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 		}
 	case "reply", "ask":
 		if decision.Kind == "reply" && decision.CommitmentID != "" {
-			answered, answerErr := s.answerWaitingDesktopCommitment(ctx, in.TenantID, in.UserID, in.BotID, decision.CommitmentID, content)
+			answered, answerErr := s.answerWaitingDesktopCommitment(ctx, in.TenantID, in.UserID, in.BotID, decision.CommitmentID, content, in.ClientMessageID)
 			if answerErr != nil {
 				return content, base, true, answerErr
 			}
@@ -305,7 +305,7 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 // the target commitment is explicitly waiting for user input. It returns
 // handled=false for timer/external waits so those commitments keep their own
 // wakeup responsibility.
-func (s *Service) answerWaitingDesktopCommitment(ctx context.Context, tenantID, userID, botID, commitmentID, answer string) (bool, error) {
+func (s *Service) answerWaitingDesktopCommitment(ctx context.Context, tenantID, userID, botID, commitmentID, answer, messageID string) (bool, error) {
 	projection, err := s.desktopCommitmentProjection(ctx, tenantID, userID, botID, commitmentID)
 	if err != nil {
 		return false, err
@@ -313,7 +313,7 @@ func (s *Service) answerWaitingDesktopCommitment(ctx context.Context, tenantID, 
 	if projection.Status != "waiting" || (projection.WaitReason != "user_input" && projection.WaitReason != "manual_review") {
 		return false, nil
 	}
-	if err := s.AnswerDesktopCommitment(ctx, tenantID, userID, botID, commitmentID, answer); err != nil {
+	if err := s.AnswerDesktopCommitment(ctx, tenantID, userID, botID, commitmentID, answer, messageID); err != nil {
 		return true, err
 	}
 	return true, nil

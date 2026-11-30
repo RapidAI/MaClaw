@@ -470,7 +470,7 @@ func TestContinuationPresentsCurrentCommitmentSpecAndRecordsProof(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.executeOpenCommitmentRecovery(ctx, store, c); err != nil {
+	if err := svc.executeOpenCommitmentRecovery(ctx, store, c, Wakeup{ID: "wake_test_open"}); err != nil {
 		t.Fatal(err)
 	}
 	var req ExecuteRequest
@@ -931,7 +931,7 @@ func TestCommitmentOpenRecoveryExecutesSameCommitment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.executeOpenCommitmentRecovery(ctx, store, c); err != nil {
+	if err := svc.executeOpenCommitmentRecovery(ctx, store, c, Wakeup{ID: "wake_test_open2"}); err != nil {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(3 * time.Second)
@@ -965,6 +965,62 @@ func TestCommitmentOpenRecoveryExecutesSameCommitment(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("recovery continuation message missing")
+	}
+}
+
+// A recovery post whose deterministic client key replays into a finished run
+// must not be accepted as "already handled": the recovered commitment still
+// needs a fresh turn, so the repost uses a new key.
+func TestCommitmentRecoveryTurnRepostsWhenReplayHitsDeadRun(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewSQLiteStore(filepath.Join(t.TempDir(), "service.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := NewService(Config{DataRoot: t.TempDir(), TokenSecret: "01234567890123456789012345678901", TokenTTL: time.Hour}, store, EchoExecutor{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	tenant, err := svc.CreateTenant(ctx, CreateTenantInput{Name: "Tenant"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	user, err := svc.CreateUser(ctx, CreateUserInput{TenantID: tenant.ID, Name: "User"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := Principal{TenantID: tenant.ID, UserID: user.ID}
+	if _, err := svc.UpdateUserConfig(ctx, p, corelib.AppConfig{MaclawLLMUrl: "https://llm.example/v1", MaclawLLMKey: "test-key", MaclawLLMModel: "test-model"}); err != nil {
+		t.Fatal(err)
+	}
+	inst, err := svc.CreateInstance(ctx, p, CreateInstanceInput{Name: "Instance"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, err := svc.CreateSession(ctx, p, inst.ID, CreateSessionInput{Title: "s"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := PostMessageInput{Content: "继续", ClientMessageID: "commitment-answer:c1:m1", Metadata: map[string]string{"bot_origin": "answer"}}
+	first, err := svc.postCommitmentRecoveryTurn(ctx, p, inst.ID, sess.ID, in, "wake_same")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		got, err := store.GetRun(p.TenantID, p.UserID, inst.ID, first.ID)
+		if err == nil && got.Status != RunStatusRunning {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	second, err := svc.postCommitmentRecoveryTurn(ctx, p, inst.ID, sess.ID, in, "wake_same")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second == nil || second.ID == first.ID {
+		t.Fatalf("dead replay swallowed the recovery: first=%v second=%v", first.ID, second)
 	}
 }
 

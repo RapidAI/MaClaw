@@ -544,10 +544,14 @@ func (s *Service) ReprioritizeDesktopCommitment(ctx context.Context, tenantID, u
 	return s.commandDesktopCommitment(ctx, tenantID, userID, botID, commitmentID, "reprioritize", map[string]any{"priority": priority})
 }
 
-func (s *Service) AnswerDesktopCommitment(ctx context.Context, tenantID, userID, botID, commitmentID, answer string) error {
+// AnswerDesktopCommitment records the person's answer. messageID is the
+// client id of the message that carries it: MaClawSrv keys the recovery
+// wakeup on it, so two identical sentences still start two turns while a
+// retried post stays deduplicated.
+func (s *Service) AnswerDesktopCommitment(ctx context.Context, tenantID, userID, botID, commitmentID, answer, messageID string) error {
 	answer = strings.TrimSpace(answer)
 	if answer == "" {
 		return ErrInvalidInput
 	}
-	return s.commandDesktopCommitment(ctx, tenantID, userID, botID, commitmentID, "answers", map[string]string{"answer": answer})
+	return s.commandDesktopCommitment(ctx, tenantID, userID, botID, commitmentID, "answers", map[string]string{"answer": answer, "message_id": strings.TrimSpace(messageID)})
 }

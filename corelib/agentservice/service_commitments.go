@@ -1363,7 +1363,7 @@ func (s *Service) handleCommitmentWakeup(ctx context.Context, db *SQLiteStore, c
 	}
 	switch strings.TrimSpace(wakeup.Reason) {
 	case "open_recovery":
-		return s.executeOpenCommitmentRecovery(ctx, db, c)
+		return s.executeOpenCommitmentRecovery(ctx, db, c, wakeup)
 	case "user_input_reminder":
 		return s.executeUserInputReminder(context.Background(), db, c, wakeup)
 	case "question_answered":
@@ -1392,7 +1392,7 @@ func addCommitmentCheckpointBrief(ctx context.Context, db *SQLiteStore, commitme
 // commitment that was created but crashed before BeginExecution. The original
 // user message is already in the session; the recovery turn is a host
 // continuation, not a duplicate user request.
-func (s *Service) executeOpenCommitmentRecovery(ctx context.Context, db *SQLiteStore, c Commitment) error {
+func (s *Service) executeOpenCommitmentRecovery(ctx context.Context, db *SQLiteStore, c Commitment, wakeup Wakeup) error {
 	if c.Status != CommitmentStatusOpen {
 		return nil
 	}
@@ -1417,7 +1417,7 @@ func (s *Service) executeOpenCommitmentRecovery(ctx context.Context, db *SQLiteS
 	}
 	addCommitmentCheckpointBrief(ctx, db, c.ID, meta)
 	in := PostMessageInput{Content: restartNoticeContinue, ClientMessageID: recoveryMessageID, Metadata: meta}
-	_, err = s.PostMessageAsync(context.WithoutCancel(ctx), Principal{TenantID: c.TenantID, UserID: c.UserID}, instanceID, c.SessionID, in)
+	_, err = s.postCommitmentRecoveryTurn(context.WithoutCancel(ctx), Principal{TenantID: c.TenantID, UserID: c.UserID}, instanceID, c.SessionID, in, wakeup.ID)
 	if err != nil {
 		return err
 	}
@@ -1459,12 +1459,32 @@ func (s *Service) executeQuestionAnsweredRecovery(ctx context.Context, db *SQLit
 		meta["commitment_current_spec"] = spec
 	}
 	addCommitmentCheckpointBrief(ctx, db, c.ID, meta)
-	_, err = s.PostMessageAsync(context.WithoutCancel(ctx), Principal{TenantID: c.TenantID, UserID: c.UserID}, instanceID, c.SessionID, PostMessageInput{Content: answer, ClientMessageID: recoveryMessageID, Metadata: meta})
+	_, err = s.postCommitmentRecoveryTurn(context.WithoutCancel(ctx), Principal{TenantID: c.TenantID, UserID: c.UserID}, instanceID, c.SessionID, PostMessageInput{Content: answer, ClientMessageID: recoveryMessageID, Metadata: meta}, wakeup.ID)
 	if err != nil {
 		return err
 	}
 	_ = db.AppendCommitmentEvent(context.Background(), c.ID, "recovery_started", "maclawsrv", `{"kind":"question_answered"}`)
 	return nil
+}
+
+// postCommitmentRecoveryTurn admits one recovery turn. The deterministic
+// client key dedupes a crash between admission and the lease write, but it
+// can also replay a turn that is already dead: a revived wakeup row keeps
+// its id (two identical answers share one fire key), and a constant key
+// outlives the first run it created. A replayed run that is not running
+// executes nothing, so the recovery reposts once with a fresh key.
+func (s *Service) postCommitmentRecoveryTurn(ctx context.Context, p Principal, instanceID, sessionID string, in PostMessageInput, wakeupID string) (*Run, error) {
+	run, err := s.PostMessageAsync(ctx, p, instanceID, sessionID, in)
+	if err != nil || run == nil || run.Status == RunStatusRunning || strings.TrimSpace(wakeupID) == "" {
+		return run, err
+	}
+	key := fmt.Sprintf("%s:%s:re%d", strings.TrimSpace(in.ClientMessageID), strings.TrimSpace(wakeupID), time.Now().UnixNano())
+	in.ClientMessageID = key
+	if in.Metadata == nil {
+		in.Metadata = map[string]string{}
+	}
+	in.Metadata["client_message_id"] = key
+	return s.PostMessageAsync(ctx, p, instanceID, sessionID, in)
 }
 
 func (s *Service) executeUserInputReminder(ctx context.Context, db *SQLiteStore, c Commitment, wakeup Wakeup) error {

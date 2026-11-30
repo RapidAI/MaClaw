@@ -793,7 +793,7 @@ func (s *Service) dispatchQueuedItem(tenantID, userID, botID string, item *deskt
 				return nil
 			}
 		} else if item.CommitmentID != "" {
-			answered, answerErr := s.answerWaitingDesktopCommitment(ctx, tenantID, userID, botID, item.CommitmentID, item.Content)
+			answered, answerErr := s.answerWaitingDesktopCommitment(ctx, tenantID, userID, botID, item.CommitmentID, item.Content, item.ClientMessageID)
 			if answerErr != nil {
 				return answerErr
 			}
@@ -842,7 +842,7 @@ func (s *Service) dispatchQueuedItem(tenantID, userID, botID string, item *deskt
 				return err
 			}
 			if projection.Status == "waiting" && (projection.WaitReason == "user_input" || projection.WaitReason == "manual_review") {
-				if err := s.AnswerDesktopCommitment(ctx, tenantID, userID, botID, item.CommitmentID, item.Content); err != nil {
+				if err := s.AnswerDesktopCommitment(ctx, tenantID, userID, botID, item.CommitmentID, item.Content, item.ClientMessageID); err != nil {
 					return err
 				}
 			} else if projection.Status == "waiting" && projection.WaitReason == "user_pause" {
@@ -861,7 +861,7 @@ func (s *Service) dispatchQueuedItem(tenantID, userID, botID string, item *deskt
 		kind = "new"
 	case "reply", "ask", "status", "schedule":
 		if kind == "reply" && item.CommitmentID != "" {
-			if _, answerErr := s.answerWaitingDesktopCommitment(ctx, tenantID, userID, botID, item.CommitmentID, item.Content); answerErr != nil {
+			if _, answerErr := s.answerWaitingDesktopCommitment(ctx, tenantID, userID, botID, item.CommitmentID, item.Content, item.ClientMessageID); answerErr != nil {
 				return answerErr
 			}
 		}

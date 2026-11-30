@@ -341,7 +341,7 @@ func TestCancelDesktopCommitmentValidatesBotAndForwards(t *testing.T) {
 	if err := svc.ReprioritizeDesktopCommitment(ctx, "tenant-a", "alice", "bot_4", "cmt_wait", 10); err != nil {
 		t.Fatalf("ReprioritizeDesktopCommitment: %v", err)
 	}
-	if err := svc.AnswerDesktopCommitment(ctx, "tenant-a", "alice", "bot_4", "cmt_wait", "用第二个标题"); err != nil {
+	if err := svc.AnswerDesktopCommitment(ctx, "tenant-a", "alice", "bot_4", "cmt_wait", "用第二个标题", "cmid-1"); err != nil {
 		t.Fatalf("AnswerDesktopCommitment: %v", err)
 	}
 	for _, action := range []string{"cancel", "pause", "resume", "reprioritize", "answers"} {
