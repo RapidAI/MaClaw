@@ -1297,6 +1297,7 @@ func (s *Service) deliverCommitmentNotification(db *SQLiteStore, n NotificationO
 	}
 	_ = json.Unmarshal([]byte(n.Payload), &payload)
 	sessionID := strings.TrimSpace(c.SessionID)
+	stored := false
 	if strings.TrimSpace(payload.AssistantMessageID) != "" && sessionID != "" {
 		if msg, err := s.store.GetMessage(sessionID, payload.AssistantMessageID); err == nil {
 			visible := strings.TrimSpace(msg.Content)
@@ -1304,15 +1305,16 @@ func (s *Service) deliverCommitmentNotification(db *SQLiteStore, n NotificationO
 				visible = strings.TrimSpace(msg.Metadata["send_to_user"])
 			}
 			if visible != "" {
-				return nil
+				stored = true
 			}
 		}
 	}
-	if sessionID != "" {
+	if !stored && sessionID != "" {
 		if msgs, err := s.store.ListMessages(sessionID); err == nil {
 			for _, msg := range msgs {
 				if msg.Metadata != nil && strings.TrimSpace(msg.Metadata["commitment_notification_id"]) == n.ID {
-					return nil
+					stored = true
+					break
 				}
 			}
 		}
@@ -1321,32 +1323,70 @@ func (s *Service) deliverCommitmentNotification(db *SQLiteStore, n NotificationO
 	if sessionID == "" || strings.TrimSpace(instanceID) == "" {
 		return fmt.Errorf("notification destination incomplete")
 	}
-	metadata := map[string]string{
-		"send_to_user":               strings.TrimSpace(n.Body),
-		"send_to_user_kind":          "report",
-		"commitment_id":              c.ID,
-		"commitment_notification_id": n.ID,
+	if !stored {
+		metadata := map[string]string{
+			"send_to_user":               strings.TrimSpace(n.Body),
+			"send_to_user_kind":          "report",
+			"commitment_id":              c.ID,
+			"commitment_notification_id": n.ID,
+		}
+		if strings.TrimSpace(payload.TaskOutcome) != "" {
+			metadata[TaskOutcomeKey] = payload.TaskOutcome
+		}
+		msg := Message{
+			ID:         NewID("msg"),
+			SessionID:  sessionID,
+			TenantID:   c.TenantID,
+			UserID:     c.UserID,
+			InstanceID: instanceID,
+			Role:       MessageRoleAssistant,
+			OutputType: "text/plain",
+			Content:    strings.TrimSpace(n.Body),
+			Metadata:   metadata,
+			CreatedAt:  s.now(),
+		}
+		if err := s.store.SaveMessage(msg); err != nil {
+			return err
+		}
+		_ = db.AppendCommitmentEvent(context.Background(), c.ID, "notification_delivered", "maclawsrv", `{"notification_id":`+quoteJSON(n.ID)+`,"message_id":`+quoteJSON(msg.ID)+`}`)
 	}
-	if strings.TrimSpace(payload.TaskOutcome) != "" {
-		metadata[TaskOutcomeKey] = payload.TaskOutcome
+	// The session record alone reaches nobody: it is the durable receipt, not
+	// the display channel. A turn admitted through a client already delivers
+	// its reply on the reply/pending path, so only turns this server started
+	// itself (commitment wakeups, schedule fires, reminders) go out-of-band.
+	if s.CommitmentNotificationDeliverer != nil && s.commitmentNotificationNeedsDelivery(c, payload.RunID, instanceID) {
+		if err := s.CommitmentNotificationDeliverer(context.Background(), n, c, strings.TrimSpace(n.Body)); err != nil {
+			return err
+		}
 	}
-	msg := Message{
-		ID:         NewID("msg"),
-		SessionID:  sessionID,
-		TenantID:   c.TenantID,
-		UserID:     c.UserID,
-		InstanceID: instanceID,
-		Role:       MessageRoleAssistant,
-		OutputType: "text/plain",
-		Content:    strings.TrimSpace(n.Body),
-		Metadata:   metadata,
-		CreatedAt:  s.now(),
-	}
-	if err := s.store.SaveMessage(msg); err != nil {
-		return err
-	}
-	_ = db.AppendCommitmentEvent(context.Background(), c.ID, "notification_delivered", "maclawsrv", `{"notification_id":`+quoteJSON(n.ID)+`,"message_id":`+quoteJSON(msg.ID)+`}`)
 	return nil
+}
+
+// commitmentNotificationNeedsDelivery reports whether nobody is waiting on
+// this notification's turn: reminders have no run at all, and internal turns
+// mint their own client message ids (commitment-…, sched-…) instead of
+// carrying one a relayed request supplied. A relayed turn's reply already
+// arrives through the run delivery path, and mailbox/delegate turns arrive
+// through the feed; offering either here would double the bubble.
+func (s *Service) commitmentNotificationNeedsDelivery(c Commitment, runID, instanceID string) bool {
+	runID = strings.TrimSpace(runID)
+	if runID == "" {
+		return true
+	}
+	run, err := s.store.GetRun(c.TenantID, c.UserID, instanceID, runID)
+	if err != nil || strings.TrimSpace(run.UserMessageID) == "" {
+		return true
+	}
+	msg, err := s.store.GetMessage(run.SessionID, run.UserMessageID)
+	if err != nil || msg.Metadata == nil {
+		return true
+	}
+	return internalTurnClientMessageID(msg.Metadata["client_message_id"])
+}
+
+func internalTurnClientMessageID(id string) bool {
+	id = strings.TrimSpace(id)
+	return id == "" || strings.HasPrefix(id, "commitment-") || strings.HasPrefix(id, "sched-")
 }
 
 // handleCommitmentWakeup owns commitment-internal wakeup kinds and delegates

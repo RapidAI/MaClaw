@@ -275,6 +275,7 @@ func runServer(ctx context.Context) error {
 	svc.ResumeHold = func(run agentservice.Run) func() {
 		return holdResumedDesktopSchedule(svc, run)
 	}
+	installDesktopCommitmentSay(svc)
 	svc.RecoverCommitmentsAtStartup(context.Background())
 	svc.ResumeInterruptedRuns(context.Background())
 	if schMgr != nil {

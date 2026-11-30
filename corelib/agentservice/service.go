@@ -127,6 +127,16 @@ type Service struct {
 	// this hook; the service only owns claiming, retry, and audit state.
 	CommitmentWakeupHandler func(ctx context.Context, commitment Commitment, wakeup Wakeup) error
 
+	// CommitmentNotificationDeliverer is the out-of-band transport for a
+	// commitment notification whose triggering turn was not posted through a
+	// person-connected endpoint: a wakeup recovery, a schedule fire, or a
+	// reminder has no chat response waiting for it, and the durable session
+	// record alone reaches nobody. Turns admitted through a client (their
+	// replies already travel the reply/delivery path) are not offered here.
+	// Called after the session record is ensured; an error retries the row,
+	// so the implementation must be idempotent on n.ID.
+	CommitmentNotificationDeliverer func(ctx context.Context, n NotificationOutbox, c Commitment, sendToUser string) error
+
 	// CommitmentControlHandler mirrors a successful user control command into
 	// host-owned executors. MaClawSrv uses it to pause/resume/delete the durable
 	// scheduler row behind a timer commitment. It is best-effort after the
