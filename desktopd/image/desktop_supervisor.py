@@ -5656,8 +5656,15 @@ class H264Viewer:
         with self.takeover_lock:
             if not self.takes_over:
                 return False
-            touch_viewer_takeover(self.key)
-            return True
+            if takeover_state(self.key) is None:
+                # ctl takeover_end runs in another supervisor process, so the
+                # connected viewer notices the removed marker on its next tick.
+                self.takes_over = False
+            else:
+                touch_viewer_takeover(self.key)
+                return True
+        self.screen.release(self)
+        return True
 
     def release_takeover(self):
         with self.takeover_lock:
