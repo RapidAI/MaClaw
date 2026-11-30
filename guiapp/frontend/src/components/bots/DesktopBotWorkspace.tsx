@@ -3050,8 +3050,14 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
     const [takeoverByBot, setTakeoverByBot] = useState<Record<string, boolean>>({});
     // H.264 player by default; noVNC stays one click away as the fallback.
     const [desktopViewer, setDesktopViewer] = useState<DesktopViewer>(() => loadDesktopViewer());
+    // The URL the h264 player fell back on. A fresh gated URL (reminted
+    // token, a different bot's screen) is a new transport and earns h264
+    // another attempt — one dead socket must not pin the session to VNC.
+    // A manual toggle clears the marker, so an explicit VNC choice holds.
+    const [vncFallbackURL, setVncFallbackURL] = useState('');
     const switchDesktopViewer = () => {
         const next: DesktopViewer = desktopViewer === 'h264' ? 'vnc' : 'h264';
+        setVncFallbackURL('');
         saveDesktopViewer(next);
         setDesktopViewer(next);
     };
@@ -3577,6 +3583,18 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
         window.addEventListener('message', onMessage);
         return () => window.removeEventListener('message', onMessage);
     }, []);
+    // Re-arm H.264 once the URL that triggered the fallback is replaced —
+    // e.g. the hub reminted a dead handoff token. The marker holds the
+    // exact URL that failed, so retrying the same URL never re-arms and a
+    // no-decoder environment settles back onto VNC after one attempt.
+    useEffect(() => {
+        if (desktopViewer !== 'vnc' || !vncFallbackURL || shownDesktopUrl === vncFallbackURL) return;
+        setVncFallbackURL('');
+        setDesktopViewer('h264');
+        try {
+            void Promise.resolve(LogFrontendDiagnostic({ tag: 'desktop-bot-stage', ev: 'viewer-rearm' })).catch(() => undefined);
+        } catch { /* diagnostics never block the viewer */ }
+    }, [desktopViewer, vncFallbackURL, shownDesktopUrl]);
     const holdBotId = screenNeedsOwnHold(screenPickNow, selectedId, screensForMode, bots);
     frameBotRef.current = holdBotId || selectedId || '';
     // "My desktop" is missing only for an isolated bot: a shared bot's "mine"
@@ -8918,7 +8936,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                                                 setAsleepByBot(prev => prev[botId] ? prev : { ...prev, [botId]: true });
                                                 watchKickRef.current[botId]?.();
                                             }}
-                                            onUnsupported={() => setDesktopViewer('vnc')}
+                                            onUnsupported={() => { setVncFallbackURL(shownDesktopUrl); setDesktopViewer('vnc'); }}
                                         />
                                         ) : (
                                         <iframe

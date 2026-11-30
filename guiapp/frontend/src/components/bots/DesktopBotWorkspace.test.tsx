@@ -3821,6 +3821,45 @@ describe('DesktopBotWorkspace', () => {
         expect(localStorage.getItem('maclaw.desktop.viewer')).toBe('vnc');
     });
 
+    it('re-arms the H.264 player when the fallen-back URL is replaced', async () => {
+        localStorage.removeItem('maclaw.desktop.viewer');
+        listBots.mockResolvedValue([{ id: 'bot_1', title: '值班', description: '共用桌面', instance_id: 'inst_1' }]);
+        const dead = 'http://hub.example/api/v1/desktop-handoff/abc/vnc.html?autoconnect=1';
+        const minted = 'http://hub.example/api/v1/desktop-handoff/def/vnc.html?autoconnect=1';
+        let watchURL = dead;
+        getScreen.mockResolvedValue({ novnc_url: dead, user_control: false, desktop_mode: 'shared' });
+        watchBot.mockImplementation(async () => ({ novnc_url: watchURL, user_control: false, desktop_mode: 'shared' }));
+        vi.useFakeTimers();
+        try {
+            renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+            await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+            fireEvent.click(screen.getByText('值班'));
+            fireEvent.click(screen.getByTestId('desktop-bot-open-desktop'));
+            await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+            const opened = screen.getByTestId('desktop-bot-handoff');
+            expect(opened.getAttribute('data-viewer')).toBe('h264');
+            // A dead token 404s the socket: eight pre-frame closes fall back
+            // to noVNC, latching the session on the failed URL.
+            for (let fails = 0; fails < 8; fails++) {
+                const sock = desktopWSInstances[desktopWSInstances.length - 1] as FakeDesktopWebSocket;
+                await act(async () => { sock.close(); await vi.advanceTimersByTimeAsync(Math.min(5000, 500 * (fails + 1))); });
+            }
+            expect(screen.getByTestId('desktop-bot-handoff').getAttribute('data-viewer')).toBe('vnc');
+            // A poll that still returns the dead URL must not re-arm.
+            await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+            expect(screen.getByTestId('desktop-bot-handoff').getAttribute('data-viewer')).toBe('vnc');
+            // The hub reminted the token: the fresh gated URL earns h264 a
+            // new attempt instead of leaving the session on VNC.
+            watchURL = minted;
+            await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+            expect(screen.getByTestId('desktop-bot-handoff').getAttribute('data-viewer')).toBe('h264');
+            const sock = desktopWSInstances[desktopWSInstances.length - 1];
+            expect(sock.url).toContain('/api/v1/desktop-handoff/def/h264');
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('swaps straight to the asleep view when the stream reports a stopped display', async () => {
         localStorage.removeItem('maclaw.desktop.viewer');
         listBots.mockResolvedValue([{ id: 'bot_1', title: '值班', description: '共用桌面', instance_id: 'inst_1' }]);
