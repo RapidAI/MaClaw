@@ -23,6 +23,8 @@
       notifCategoryCustom: 'Custom',
       notifEmpty: 'No notifications match the current filters.',
       notifLoadFailed: 'Failed to load notifications: {error}',
+      notifPagePrevious: 'Previous page',
+      notifPageNext: 'Next page',
       notifTitle: 'Title',
       notifStatus: 'Status',
       notifCategory: 'Category',
@@ -227,6 +229,8 @@
       notifCategoryCustom: '\u81ea\u5b9a\u4e49',
       notifEmpty: '\u5f53\u524d\u7b5b\u9009\u6761\u4ef6\u4e0b\u6682\u65e0\u901a\u77e5\u3002',
       notifLoadFailed: '\u52a0\u8f7d\u901a\u77e5\u5931\u8d25\uff1a{error}',
+      notifPagePrevious: '\u4e0a\u4e00\u9875',
+      notifPageNext: '\u4e0b\u4e00\u9875',
       notifTitle: '\u6807\u9898',
       notifStatus: '\u72b6\u6001',
       notifCategory: '\u5206\u7c7b',
@@ -420,6 +424,8 @@
   const notifState = {
     items: [],
     total: 0,
+    page: 1,
+    pageSize: 20,
     statusFilter: '',
     categoryFilter: '',
     currentView: 'list', // 'list' | 'create' | 'detail'
@@ -593,14 +599,20 @@
     const request = (async function() {
       try {
         const params = new URLSearchParams();
+        params.set('limit', String(notifState.pageSize));
+        params.set('offset', String(Math.max(0, (notifState.page - 1) * notifState.pageSize)));
         if (notifState.statusFilter) params.set('status', notifState.statusFilter);
         if (notifState.categoryFilter) params.set('category', notifState.categoryFilter);
-        const qs = params.toString();
-        const url = '/api/v1/admin/notifications' + (qs ? '?' + qs : '');
+        const url = '/api/v1/admin/notifications?' + params.toString();
         const data = await api(url);
         if (epoch !== notifState.listEpoch || notifState.currentView !== 'list') return;
         notifState.items = notificationItemsFromResponse(data);
         notifState.total = Number(data && data.total || notifState.items.length);
+        if (!notifState.items.length && notifState.total > 0 && notifState.page > 1) {
+          notifState.page -= 1;
+          await loadNotifications();
+          return;
+        }
         renderNotificationList();
       } catch (err) {
         if (epoch !== notifState.listEpoch || notifState.currentView !== 'list') return;
@@ -657,7 +669,36 @@
         + '</div></article>';
     }).join('');
     root.innerHTML = cards;
+    notifRenderPager();
   }
+
+  function notifRenderPager() {
+    const root = document.getElementById('notifList');
+    if (!root) return;
+    const old = document.getElementById('notifPager');
+    if (old) old.remove();
+    const total = notifState.total;
+    const pageSize = notifState.pageSize;
+    if (total <= pageSize || !notifState.items.length) return;
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    notifState.page = Math.min(Math.max(1, notifState.page), totalPages);
+    const start = (notifState.page - 1) * pageSize + 1;
+    const end = Math.min(start + notifState.items.length - 1, total);
+    const pager = document.createElement('div');
+    pager.id = 'notifPager';
+    pager.className = 'pager pager-compact';
+    pager.innerHTML = '<div class="pager-meta">' + escapeHtml(start + '-' + end + ' / ' + total) + '</div>'
+      + '<div class="pager-actions">'
+      + '<button class="btn-ghost" type="button" onclick="notifChangePage(-1)" aria-label="' + escapeHtml(tr('notifPagePrevious')) + '" title="' + escapeHtml(tr('notifPagePrevious')) + '" ' + (notifState.page <= 1 ? 'disabled' : '') + '>&larr;</button>'
+      + '<button class="btn-ghost" type="button" onclick="notifChangePage(1)" aria-label="' + escapeHtml(tr('notifPageNext')) + '" title="' + escapeHtml(tr('notifPageNext')) + '" ' + (notifState.page >= totalPages ? 'disabled' : '') + '>&rarr;</button>'
+      + '</div>';
+    root.insertAdjacentElement('afterend', pager);
+  }
+
+  global.notifChangePage = function(delta) {
+    notifState.page = Math.max(1, notifState.page + (Number(delta) || 0));
+    loadNotifications();
+  };
 
   function notifDefaultSourceLang() {
     var lang = (typeof currentLang === 'string') ? currentLang : 'en';
@@ -1223,6 +1264,7 @@
     const categoryEl = document.getElementById('notifCategoryFilter');
     if (statusEl) notifState.statusFilter = statusEl.value;
     if (categoryEl) notifState.categoryFilter = categoryEl.value;
+    notifState.page = 1;
     loadNotifications();
   };
 

@@ -736,29 +736,35 @@ button{white-space:nowrap}
 #tab-notifications .notif-filters{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 #tab-notifications .notif-filter-select{width:156px;height:34px;min-height:34px;background:var(--notif-surface);font-size:12px}
 #tab-notifications .notif-create-button{min-height:34px;padding:0 14px;font-size:12px}
-#tab-notifications .notif-list{display:grid;gap:7px}
-#tab-notifications .notif-empty{padding:34px 18px;border:1px dashed #cbd5e1;border-radius:10px;background:var(--notif-canvas);color:var(--notif-muted);text-align:center;font-size:13px}
-#tab-notifications .notif-row{position:relative;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:16px;overflow:hidden;padding:12px 14px 12px 17px;border:1px solid var(--notif-border);border-radius:10px;background:var(--notif-surface);box-shadow:0 1px 2px rgba(15,23,42,.03);transition:border-color .16s ease,box-shadow .16s ease,transform .16s ease}
+#tab-notifications .notif-list{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+#tab-notifications .notif-empty{grid-column:1 / -1;padding:34px 18px;border:1px dashed #cbd5e1;border-radius:10px;background:var(--notif-canvas);color:var(--notif-muted);text-align:center;font-size:13px}
+#tab-notifications .notif-row{position:relative;display:flex;flex-direction:column;align-items:stretch;gap:6px;overflow:hidden;padding:12px 14px 12px 17px;border:1px solid var(--notif-border);border-radius:10px;background:var(--notif-surface);box-shadow:0 1px 2px rgba(15,23,42,.03);transition:border-color .16s ease,box-shadow .16s ease,transform .16s ease}
 #tab-notifications .notif-row::before{content:"";position:absolute;inset:0 auto 0 0;width:3px;background:#94a3b8}
 #tab-notifications .notif-row[data-status="published"]::before{background:#22c55e}
 #tab-notifications .notif-row[data-status="draft"]::before{background:#94a3b8}
 #tab-notifications .notif-row[data-status="revoked"]::before{background:#ef4444}
 #tab-notifications .notif-row[data-status="expired"]::before{background:#f59e0b}
 #tab-notifications .notif-row:hover{border-color:#cbd5e1;box-shadow:0 4px 12px rgba(15,23,42,.06);transform:translateY(-1px)}
-#tab-notifications .notif-row-main{min-width:0}
+#tab-notifications .notif-row-main{min-width:0;flex:1}
 #tab-notifications .notif-row-badges{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:5px}
 #tab-notifications .notif-row-badges .badge{min-height:20px;padding:2px 7px;border-radius:5px;font-size:10px;font-weight:700;line-height:1.4;text-transform:none;letter-spacing:0}
-#tab-notifications .notif-row-title{overflow:hidden;margin:0;color:var(--notif-text);font-size:14px;font-weight:680;line-height:1.4;text-overflow:ellipsis;white-space:nowrap}
-#tab-notifications .notif-row-meta{display:flex;gap:8px 18px;flex-wrap:wrap;margin-top:5px;color:var(--notif-muted);font-size:11px;line-height:1.4}
-#tab-notifications .notif-row-meta span+span{position:relative}
-#tab-notifications .notif-row-meta span+span::before{content:"";position:absolute;left:-10px;top:4px;width:2px;height:2px;border-radius:50%;background:#cbd5e1}
-#tab-notifications .notif-row-actions{display:flex;align-items:center;gap:6px}
+#tab-notifications .notif-row-title{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;margin:0;color:var(--notif-text);font-size:14px;font-weight:680;line-height:1.4;overflow-wrap:anywhere}
+#tab-notifications .notif-row-meta{display:flex;flex-direction:column;align-items:flex-start;gap:3px;margin-top:5px;color:var(--notif-muted);font-size:11px;line-height:1.4}
+#tab-notifications .notif-row-meta span{overflow-wrap:anywhere}
+#tab-notifications .notif-row-meta span+span::before{content:none}
+#tab-notifications .notif-row-actions{display:flex;align-items:center;gap:6px;padding-top:8px;border-top:1px dashed #eef2f7}
 #tab-notifications .notif-action{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:32px;height:32px;padding:0 11px;border:1px solid #dbe3ee;border-radius:7px;background:#fff;color:#475569;font-size:11px;font-weight:650;box-shadow:none}
 #tab-notifications .notif-action:hover{border-color:#b8c6d9;background:#f8fafc;color:#243244}
 #tab-notifications .notif-action.danger{border-color:#fecaca;background:#fff;color:#b91c1c}
 #tab-notifications .notif-action.danger:hover{border-color:#fca5a5;background:#fef2f2}
 #tab-notifications .notif-action.primary{min-height:36px;height:36px;padding:0 18px;border-color:var(--notif-accent);background:var(--notif-accent);color:#fff;font-size:12px;box-shadow:0 2px 6px rgba(37,99,235,.18)}
 #tab-notifications .notif-action.primary:hover{border-color:#1d4ed8;background:#1d4ed8;color:#fff}
+#tab-notifications #notifPager{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:2px;padding:8px 10px;border:1px solid var(--notif-border);border-radius:8px;background:var(--notif-surface);box-shadow:none}
+#tab-notifications #notifPager .pager-meta{font-size:11px;font-variant-numeric:tabular-nums}
+#tab-notifications #notifPager .pager-actions{display:flex;gap:6px}
+#tab-notifications #notifPager .pager-actions button{height:28px;min-height:28px;min-width:34px;padding:0 9px;border:1px solid #dbe3ee;border-radius:6px;background:#fff;color:#475569;font-size:11px;box-shadow:none}
+#tab-notifications #notifPager .pager-actions button:hover:not(:disabled){border-color:#b8c6d9;background:#f8fafc;color:#243244}
+#tab-notifications #notifPager .pager-actions button:disabled{opacity:.45;cursor:default}
 #tab-notifications .notif-editor,#tab-notifications .notif-detail{display:grid;grid-template-columns:minmax(0,1fr);gap:14px}
 #tab-notifications .notif-editor-header{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:2px}
 #tab-notifications .notif-back-button{min-height:32px;height:32px;padding:0 11px;border:1px solid var(--notif-border);border-radius:7px;background:#fff;color:#475569;font-size:11px;font-weight:650;box-shadow:none}
@@ -821,7 +827,11 @@ button{white-space:nowrap}
 #tab-notifications .notif-stat.accent{border-color:#dbeafe;background:var(--notif-accent-soft)}
 #tab-notifications .notif-stat.accent strong{color:var(--notif-accent)}
 #tab-notifications .notif-detail-actions{display:flex;justify-content:flex-end;gap:8px;padding-top:2px}
+@media (max-width:1500px){
+  #tab-notifications .notif-list{grid-template-columns:repeat(3,minmax(0,1fr))}
+}
 @media (max-width:1050px){
+  #tab-notifications .notif-list{grid-template-columns:repeat(2,minmax(0,1fr))}
   #tab-notifications .notif-editor-layout{grid-template-columns:minmax(0,1fr)}
   #tab-notifications .notif-editor-secondary{grid-template-columns:repeat(2,minmax(0,1fr))}
   #tab-notifications .notif-form-actions{position:static;margin:14px 0 0;border:1px solid var(--notif-border);border-radius:9px}
@@ -830,8 +840,8 @@ button{white-space:nowrap}
   #tab-notifications .notif-page-head{align-items:stretch;flex-direction:column;gap:10px}
   #tab-notifications .notif-toolbar{align-items:stretch;flex-direction:column}
   #tab-notifications .notif-filter-select{flex:1;width:auto}
-  #tab-notifications .notif-row{grid-template-columns:minmax(0,1fr);gap:10px}
-  #tab-notifications .notif-row-actions{justify-content:flex-end}
+  #tab-notifications .notif-row{gap:10px}
+  #tab-notifications .notif-row-actions{flex-wrap:wrap;justify-content:flex-end}
   #tab-notifications .notif-editor-secondary,#tab-notifications .notif-detail-layout{grid-template-columns:minmax(0,1fr)}
   #tab-notifications .notif-compose-grid{grid-template-columns:minmax(0,1fr)}
   #tab-notifications .notif-content-preview{min-height:120px}
@@ -840,8 +850,10 @@ button{white-space:nowrap}
   #tab-notifications .notif-form-actions>div{justify-content:flex-end}
   #tab-notifications .notif-form-note{white-space:normal}
 }
+@media (max-width:640px){
+  #tab-notifications .notif-list{grid-template-columns:minmax(0,1fr)}
+}
 @media (max-width:460px){
   #tab-notifications .notif-field-grid,#tab-notifications .notif-language-options{grid-template-columns:minmax(0,1fr)}
-  #tab-notifications .notif-row-meta{gap:5px 12px}
   #tab-notifications .notif-editor-header{align-items:flex-start;flex-direction:column}
 }

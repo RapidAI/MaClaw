@@ -552,6 +552,8 @@ window.HUB_ADMIN_DICT_MN.NOTIFICATION = {
   "notifCategoryCustom": "Тусгай",
   "notifEmpty": "Одоогийн шүүлтүүрт тохирох мэдэгдэл алга.",
   "notifLoadFailed": "Мэдэгдэл ачаалах амжилтгүй: {error}",
+  "notifPagePrevious": "Өмнөх хуудас",
+  "notifPageNext": "Дараагийн хуудас",
   "notifTitle": "Гарчиг",
   "notifStatus": "Төлөв",
   "notifCategory": "Ангилал",
