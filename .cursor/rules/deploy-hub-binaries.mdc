@@ -20,7 +20,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags "-s -w -X main.serviceVe
 
 hub 与 desktopd 现在也带同样的三项版本变量（main.serviceVersion/serviceCommit/serviceBuiltAt）：`go build -ldflags "-s -w -X main.serviceVersion=<版本> -X main.serviceCommit=<git>-dirty -X main.serviceBuiltAt=<RFC3339>" -o maclaw-hub ./hub/cmd/hub`，desktopd 同理。版本用 `build_number` 的当前值，打包脚本已自动注入，无需人工维护。重的 `go build` 走 `scripts/goheavy.ps1`。
 
-主机上先把现有二进制备份到旁边（`*.bak-<简述>-<日期>`，不要覆盖旧备份），再覆盖，`chmod 755`，只重启改过的进程：
+主机上先把现有二进制备份到旁边（`*.bak-<简述>-<日期>`，不要覆盖旧备份），再覆盖，`chmod 755`，只重启改过的进程。**覆盖前必须 `file /tmp/<bin>` 确认是 ELF 64-bit**（漏掉 `GOOS=linux` 会产出 PE，systemd 起不来：2026-11-30 曾因 PE 上传导致 maclawsrv 短暂不可用——本地 `file` 先查，远端 sha256 核对后 `file` 再查，不是 ELF 就中止）；替换后若 `is-active`/`/version` 不通，立即用最近的 `.bak-*` 恢复再查原因。
 
 - maclawsrv：`/data/soft/maclaw_srv/bin/maclawsrv`，`systemctl restart maclawsrv.service`。启动后大约 3 秒才监听。确认 `curl -fsS --max-time 5 http://127.0.0.1:18080/version`。
 - hub：`/data/soft/hub/maclaw-hub`，`( cd /data/soft/hub && ./start.sh )`。确认 `curl -fsS --max-time 5 http://127.0.0.1:9399/version` 返回新版本；`http://127.0.0.1:9399/api/mobile/bootstrap` 返回 401 表示在听。
