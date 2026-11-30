@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
+	"github.com/RapidAI/CodeClaw/corelib/browser"
 )
 
 func TestDesktopShopActionsAreReadOnlyVocabulary(t *testing.T) {
@@ -21,6 +22,40 @@ func TestDesktopShopPickIsExecuteOnly(t *testing.T) {
 	}
 	if desktopPlanActionAllowed("shop_pick") {
 		t.Fatal("shop_pick must not run in plan")
+	}
+}
+
+func TestDesktopShopBuyIsExecuteOnlyAndClearsPage(t *testing.T) {
+	if !desktopActionAllowed("shop_buy") {
+		t.Fatal("shop_buy must be allowed in execute")
+	}
+	if desktopPlanActionAllowed("shop_buy") {
+		t.Fatal("shop_buy must not run in plan")
+	}
+	if !desktopNeedsClearPage("shop_buy") {
+		t.Fatal("shop_buy changes the page like a click")
+	}
+}
+
+func TestDesktopShopBuyText(t *testing.T) {
+	spec := desktopShopBuyText(browser.ShopBuyResult{
+		Product: "风味花果茶蓝莓汁", Price: "¥1.80", NeedSpec: true,
+		SpecGroups: []browser.ShopSpecGroup{{Name: "口味", Options: []string{"蓝莓", "芒果"}}},
+		Found:      []string{"立即购买", "加入购物车"},
+	})
+	for _, want := range []string{"pick a variant first", "口味", "蓝莓 / 芒果", "加入购物车"} {
+		if !strings.Contains(spec, want) {
+			t.Fatalf("spec text %q missing %q", spec, want)
+		}
+	}
+	out := desktopShopBuyText(browser.ShopBuyResult{
+		Product: "风味花果茶蓝莓汁", Price: "¥1.80", Clicked: "立即购买",
+		PageURL: "https://item.jd.com/1.html", LandedURL: "https://trade.jd.com/shopping/order/getOrderInfo.action",
+	})
+	for _, want := range []string{"clicked: 立即购买", "trade.jd.com"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("buy text %q missing %q", out, want)
+		}
 	}
 }
 

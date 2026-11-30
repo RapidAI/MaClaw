@@ -86,6 +86,45 @@ func desktopShopPickText(pick browser.ShopPickResult) string {
 	return b.String()
 }
 
+// desktopShopBuyText reports the buy-bar click so the model knows where the
+// page landed, or which variant it still has to pick before retrying.
+func desktopShopBuyText(buy browser.ShopBuyResult) string {
+	var b strings.Builder
+	if buy.Product != "" {
+		b.WriteString("product: " + truncateDesktopRunes(buy.Product, 120))
+		if buy.Price != "" {
+			b.WriteString(" — " + buy.Price)
+		}
+		b.WriteString("\n")
+	}
+	if buy.NeedSpec {
+		b.WriteString("pick a variant first: click one option text on the page for each group, then call shop_buy again.")
+		for _, g := range buy.SpecGroups {
+			b.WriteString("\n- " + g.Name + ": " + strings.Join(g.Options, " / "))
+		}
+		if len(buy.Found) > 0 {
+			b.WriteString("\nbuy controls on page: " + strings.Join(buy.Found, ", "))
+		}
+		return strings.TrimSpace(b.String())
+	}
+	if buy.Clicked != "" {
+		b.WriteString("clicked: " + buy.Clicked)
+	}
+	if buy.LandedURL != "" && buy.LandedURL != buy.PageURL {
+		b.WriteString("\nlanded: " + buy.LandedURL)
+	}
+	if buy.Note != "" {
+		b.WriteString("\n" + buy.Note)
+	}
+	if buy.Clicked == "" && len(buy.Found) > 0 {
+		if b.Len() > 0 {
+			b.WriteString("\n")
+		}
+		b.WriteString("buy controls on page: " + strings.Join(buy.Found, ", "))
+	}
+	return strings.TrimSpace(b.String())
+}
+
 func truncateDesktopRunes(s string, n int) string {
 	r := []rune(strings.TrimSpace(s))
 	if len(r) <= n {
