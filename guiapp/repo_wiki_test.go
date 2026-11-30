@@ -466,7 +466,7 @@ func TestRepoWikiPageReadCountsNavigationPrefixOutsideBodyCap(t *testing.T) {
 	pagePath := repoWikiDir + "/architecture.md"
 	navigation := repoWikiPageNavigation(pagePath)
 	prefix := "\uFEFF" + strings.ReplaceAll(navigation, "\n", "\r\n")
-	prefix = strings.Replace(prefix, "\r\n", " \t\r\n", 1)
+	prefix = strings.Replace(prefix, "\r\n", strings.Repeat(" \t", repoWikiNavigationPrefixSlack/2)+"\r\n", 1)
 	body := strings.Repeat("b", repoWikiMaxPageBytes-len(navigation)+1)
 	if err := os.WriteFile(filepath.Join(wiki, "architecture.md"), []byte(prefix+body), 0o644); err != nil {
 		t.Fatal(err)

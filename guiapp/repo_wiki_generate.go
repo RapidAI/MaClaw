@@ -359,15 +359,22 @@ func repoWikiStack(snapshot repoWikiSnapshot) []string {
 	if has("CMakeLists.txt") {
 		stack = append(stack, "C/C++（CMake）")
 	}
+	hasReact := false
+	hasVue := false
 	for _, file := range snapshot.Files {
-		if strings.HasSuffix(file.Path, ".tsx") || strings.HasSuffix(file.Path, ".jsx") {
-			stack = append(stack, "React 前端")
-			break
+		name := strings.ToLower(file.Path)
+		if strings.HasSuffix(name, ".tsx") || strings.HasSuffix(name, ".jsx") {
+			hasReact = true
 		}
-		if strings.HasSuffix(file.Path, ".vue") {
-			stack = append(stack, "Vue 前端")
-			break
+		if strings.HasSuffix(name, ".vue") {
+			hasVue = true
 		}
+	}
+	if hasReact {
+		stack = append(stack, "React 前端")
+	}
+	if hasVue {
+		stack = append(stack, "Vue 前端")
 	}
 	return stack
 }
