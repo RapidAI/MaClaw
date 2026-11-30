@@ -28,7 +28,10 @@ type AppConfig struct {
 	MailboxSignatures []mailbox.Signature `json:"mailbox_signatures,omitempty"`
 	// DatabaseToolEnabled is the master kill switch for the shared database
 	// tool. Nil means enabled (backward compatible).
-	DatabaseToolEnabled  *bool           `json:"database_tool_enabled,omitempty"`
+	DatabaseToolEnabled *bool `json:"database_tool_enabled,omitempty"`
+	// DataOntologyEnabled turns on dataset ontology tables, compile, and tools.
+	// Nil and false are off. An unset field must not start ontology work.
+	DataOntologyEnabled *bool `json:"data_ontology_enabled,omitempty"`
 	Claude               ToolConfig      `json:"claude"`
 	Codex                ToolConfig      `json:"codex"`
 	Opencode             ToolConfig      `json:"opencode"`
@@ -1299,6 +1302,12 @@ func (c AppConfig) IsRemoteDeviceConnectEnabled() bool {
 // tool. Default true when the field has never been set (nil).
 func (c AppConfig) DatabaseToolIsEnabled() bool {
 	return c.DatabaseToolEnabled == nil || *c.DatabaseToolEnabled
+}
+
+// DataOntologyIsEnabled reports whether dataset ontology is on.
+// Nil and false stay off.
+func (c AppConfig) DataOntologyIsEnabled() bool {
+	return c.DataOntologyEnabled != nil && *c.DataOntologyEnabled
 }
 
 func (c AppConfig) IsIMProgressNudgeEnabled() bool {

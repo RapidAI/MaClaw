@@ -83,7 +83,6 @@ type SidebarAiPaneProps = SidebarCreditDisplayFormatters & {
     renameValue: string;
     setRenameValue: (value: string) => void;
     resumeTask: (projectPath: string, task?: TaskManagementItem) => Promise<boolean | void> | boolean | void;
-    continueWorkflowProject?: (projectPath: string) => Promise<void> | void;
     assistantReady?: boolean;
     onTaskSwitchBlocked?: () => void;
     createTask: (
@@ -203,7 +202,6 @@ export const SidebarAiPane = ({
     renameValue,
     setRenameValue,
     resumeTask,
-    continueWorkflowProject,
     assistantReady = true,
     onTaskSwitchBlocked,
     createTask,
@@ -332,7 +330,7 @@ export const SidebarAiPane = ({
                 <SidebarToolSelector activeTool={activeTool} toolDropdownOpen={toolDropdownOpen} setToolDropdownOpen={setToolDropdownOpen} config={config} switchTool={switchTool} visible={showCodingToolEntry} />
                 {visibleTabs.length > 1 && <SidebarMiddleTabs active={middleTab} labels={tabLabels} onChange={setMiddleTab} visibleTabs={visibleTabs} />}
                 <div data-testid="sidebar-ai-content-slot" style={middleContentSlotStyle}>
-                    <SidebarTasksPane {...{ lang, themeMode: aiThemeMode, tasks, tasksLoading, cloudTasksLoading, renamingTaskPath, setRenamingTaskPath, renameValue, setRenameValue, resumeTask, continueWorkflowProject, assistantReady, onTaskSwitchBlocked, createTask, onCreateExpertTask, refreshTasks, taskContextMenu, setTaskContextMenu, renameTask, pinTask, hideTask, activateTask, openProjectTabPaths, openProjectTabIdentities, openExpertTabIDs, activeAssistantTask, activeAssistantTaskRunning, busyTaskRuns, taskListVisible: middleTab === 'tasks', showCloudWorkspaceManagement: showCloudWorkspaceManagement ?? showCodingToolEntry, showCloudWorkspaceCreation: showCloudWorkspaceCreation ?? showCloudWorkspaceManagement ?? showCodingToolEntry, restoreCloudWorkspaceTasks, sidebarToggles }} />
+                    <SidebarTasksPane {...{ lang, themeMode: aiThemeMode, tasks, tasksLoading, cloudTasksLoading, renamingTaskPath, setRenamingTaskPath, renameValue, setRenameValue, resumeTask, assistantReady, onTaskSwitchBlocked, createTask, onCreateExpertTask, refreshTasks, taskContextMenu, setTaskContextMenu, renameTask, pinTask, hideTask, activateTask, openProjectTabPaths, openProjectTabIdentities, openExpertTabIDs, activeAssistantTask, activeAssistantTaskRunning, busyTaskRuns, taskListVisible: middleTab === 'tasks', showCloudWorkspaceManagement: showCloudWorkspaceManagement ?? showCodingToolEntry, showCloudWorkspaceCreation: showCloudWorkspaceCreation ?? showCloudWorkspaceManagement ?? showCodingToolEntry, restoreCloudWorkspaceTasks, sidebarToggles }} />
                     {middleTab === 'employees' && showDigitalEmployeeTabs && <div data-testid="sidebar-middle-pane-employees" style={middlePaneStyle}><VirtualEmployeeTab lang={lang} theme={veTheme} onStartConversation={(ve) => onOpenVEConversation?.(ve)} favoriteEmployeeIds={favoriteEmployeeIds} favoriteEmployeeNames={favoriteEmployeeNames} onSetFavorite={onSetFavoriteEmployee} onRemoveFavorite={onRemoveFavoriteEmployee} onRenameEmployee={onRenameEmployee} /></div>}
                     {middleTab === 'history' && showDigitalEmployeeTabs && <div data-testid="sidebar-middle-pane-history" style={middlePaneStyle}><SidebarHistorySessions lang={lang} enabled={showDigitalEmployeeTabs} onOpenDiscussion={(discussion) => onOpenHistoryDiscussion?.(discussion)} /></div>}
                 </div>

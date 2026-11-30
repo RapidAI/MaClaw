@@ -97,7 +97,7 @@ import { useAITabManager } from "./useAITabManager";
 import { closeAssistantProjectTab } from "./assistantProjectTabClose";
 import { releaseIdleTaskTabs, type IdleTaskSwitchContext } from "./idleTaskTabClose";
 import { composerExpertForOpenTab, projectSendExpertId, SessionWorkingDirChip } from "./SessionWorkingDirChip";
-import { TaskExecutionHeading } from "./TaskExecutionHeading";
+import { normalizeCloudTaskKind, TaskExecutionHeading } from "./TaskExecutionHeading";
 import { assistantTaskTitle } from "./taskListTitle";
 import { looksLikeRawParticipantId } from "./localAIIdentity";
 import { useAddGroupParticipantToTab } from "./useAddGroupParticipantToTab";
@@ -5802,7 +5802,7 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
     const repoWikiProjectPath = cloudAgentCover
         ? String(remoteChat?.projectPath || "")
         : (isPureCodingEnvironment ? String(activeTab.projectPath || "") : "");
-    const repoWikiAvailable = isPureCodingEnvironment || !!(cloudAgentCover && String(remoteChat?.cloudKind || "").trim() === "coding");
+    const repoWikiAvailable = isPureCodingEnvironment || !!(cloudAgentCover && normalizeCloudTaskKind(remoteChat?.cloudKind) === "coding");
     const repoWiki = useRepoWiki({
         projectPath: repoWikiProjectPath,
         available: repoWikiAvailable,
@@ -6474,6 +6474,9 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
         handleSend, handleWelcomePromptSend,
         clearComposerDraft, guideInputValue: guideDraft.guideInputValue, guideInputRef: guideDraft.guideInputRef,
         guidePendingAttachments: guideDraft.guideAttachments, guideSelectedFilePaths: guideDraft.guidePaths, settleGuideAttachments: guideDraft.settleGuideAttachments, settleSessionAttachments: settlePendingAttachments, clearGuideDraft: guideDraft.clearGuideDraft,
+        updateGuideDraft: guideDraft.updateGuideDraft,
+        holdWizardComposer: () => { wizardCoverActiveRef.current = true; },
+        fillLocalComposer: (text: string) => { wizardCoverActiveRef.current = true; updateInputValue(text); if (inputRef.current) inputRef.current.value = text; },
         getTabs, getTabState, saveTabState,
         activateTab, setQueueInteractionStarted, setQueueEditDraftActive, setEditingEntryId,
         showAlert, showConfirm,
@@ -8332,7 +8335,7 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                     />
                 </Suspense>
             ) : null}
-            <ComputerUseOperatorPanel lang={lang} />
+            <ComputerUseOperatorPanel lang={lang} dark={themeMode === "dark"} />
             </div>
             {/* Full-bleed footer under content-row (chat|preview). Always mounted so welcome/guide and VE/group tabs keep the same chrome as normal chat. */}
             <AssistantQuickSettingsBar active={panelActive} hidden={projectSearch.open} lang={lang} theme={t} themeMode={themeMode} onToggleTheme={handleQuickThemeToggle} ttsEnabled={ttsEnabled} ttsPlaying={ttsPlaying} onToggleTts={handleQuickTtsToggle} availableProviders={availableProviders} currentModel={currentModel} modelOptions={modelOptions} modelMultipliers={modelMultipliers} modelsLoading={modelsLoading} onSwitchProvider={onSwitchProvider} onSwitchModel={onSwitchModel} onOpenModelMenu={onOpenModelMenu} onDismissModelMenu={onDismissModelMenu} activeProfile={activeExecutionProfile} codingInheritsAssistant={codingInheritsAssistant} providerSelectionPending={providerSelectionPending} profileSavePending={profileSavePending} onOpenLLMSettings={onOpenLLMSettings} onAddCustomModel={onAddCustomModel} onLanguageChange={onLanguageChange} statusSlot={statusSlot} hideModelChip={showChatUI && !showWelcomeView} />

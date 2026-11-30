@@ -12,7 +12,13 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/agent"
 )
 
-// Task file transfer backs the task-list "转移到云端 / 转移到本地" actions.
+// Task file transfer copies a local task's execution directory into a cloud
+// workspace cache, or a cloud workspace cache down into a local folder.
+//
+// The task list no longer calls these methods. 转移到云端 / 转移到本地 now
+// converts a local task and a cloud Agent (task_agent_transfer.go). The
+// methods stay so a cloud workspace copy can still move files without going
+// through the task-list menu.
 //
 // The move is deliberately split in two halves: the task record itself is
 // created by the existing task-creation paths (cloud workspace task / local

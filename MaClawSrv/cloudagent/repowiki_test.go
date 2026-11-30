@@ -234,6 +234,49 @@ func TestBrowseRepoWikiWriteRejectsRedirectedDirectory(t *testing.T) {
 	}
 }
 
+func TestBrowseRepoWikiWriteRejectsDirectoryReplacedAfterResolve(t *testing.T) {
+	rt := openRuntime(t)
+	spec := putSession(t, rt, "http://127.0.0.1:9")
+	root := seedWorkspace(t, rt, spec.ID)
+	wiki := filepath.Join(root, repoWikiDir)
+	if err := os.Mkdir(wiki, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	secretPath := filepath.Join(outside, "index.md")
+	if err := os.WriteFile(secretPath, []byte("secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	previous := repoWikiCloudWriteRoot
+	t.Cleanup(func() { repoWikiCloudWriteRoot = previous })
+	repoWikiCloudWriteRoot = func(root string) (*os.Root, error) {
+		opened, err := previous(root)
+		if err != nil {
+			return nil, err
+		}
+		original := filepath.Join(root, ".repowiki-original")
+		if err := os.Rename(wiki, original); err != nil {
+			_ = opened.Close()
+			return nil, err
+		}
+		makeCloudRepoWikiDirLink(t, outside, wiki)
+		return opened, nil
+	}
+	body, _ := json.Marshal(map[string]string{
+		"path":        ".repowiki/index.md",
+		"data_base64": base64.StdEncoding.EncodeToString([]byte("# Safe wiki\n")),
+	})
+	control(t, rt, spec.ID, "cloud_repo_wiki_write", string(body))
+	data, err := os.ReadFile(secretPath)
+	if err != nil || string(data) != "secret" {
+		t.Fatalf("outside file changed after directory replacement: data=%q err=%v", data, err)
+	}
+	data, err = os.ReadFile(filepath.Join(root, ".repowiki-original", "index.md"))
+	if err != nil || string(data) != "# Safe wiki\n" {
+		t.Fatalf("rooted wiki write=%q err=%v", data, err)
+	}
+}
+
 func makeCloudRepoWikiDirLink(t *testing.T, target, link string) {
 	t.Helper()
 	if err := os.Symlink(target, link); err == nil {

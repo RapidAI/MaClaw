@@ -22,6 +22,8 @@ function pin(overrides: Partial<PinnedMessage> = {}): PinnedMessage {
     link_url: "https://example.com/launch",
     button_text: "",
     pinned_forever: false,
+    display_repeat: "many",
+    display_cycle: "",
     created_at: "2026-11-01T00:00:00Z",
     ...overrides,
   };
@@ -107,6 +109,69 @@ describe("PinnedMessageBanner", () => {
     expect(screen.queryByText("立即使用")).toBeNull();
   });
 
+  it("shows the CTA on a once banner with no link and records the press", async () => {
+    vi.useRealTimers();
+    const onAcknowledge = vi.fn().mockResolvedValue(undefined);
+    render(
+      <PinnedMessageBanner
+        messages={[pin({ link_url: "", display_repeat: "once" })]}
+        lang="zh-Hans"
+        anchorRef={anchor()}
+        onDismiss={() => {}}
+        onAcknowledge={onAcknowledge}
+      />,
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByText("查看详情"));
+    });
+    expect(onAcknowledge).toHaveBeenCalledWith("pin-1");
+    expect(browserOpenURL).not.toHaveBeenCalled();
+  });
+
+  it("opens the link after a successful press, and still opens it when the press fails", async () => {
+    vi.useRealTimers();
+    const order: string[] = [];
+    const onAcknowledge = vi.fn().mockImplementation(async () => {
+      order.push("ack");
+    });
+    browserOpenURL.mockImplementation(() => {
+      order.push("open");
+    });
+    const { rerender } = render(
+      <PinnedMessageBanner
+        messages={[pin({ display_repeat: "once" })]}
+        lang="zh-Hans"
+        anchorRef={anchor()}
+        onDismiss={() => {}}
+        onAcknowledge={onAcknowledge}
+      />,
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByText("查看详情"));
+    });
+    expect(order).toEqual(["ack", "open"]);
+
+    order.length = 0;
+    onAcknowledge.mockImplementation(async () => {
+      order.push("ack");
+      throw new Error("disk");
+    });
+    rerender(
+      <PinnedMessageBanner
+        messages={[pin({ display_repeat: "once", id: "pin-fail" })]}
+        lang="zh-Hans"
+        anchorRef={anchor()}
+        onDismiss={() => {}}
+        onAcknowledge={onAcknowledge}
+      />,
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByText("查看详情"));
+    });
+    expect(order).toEqual(["ack", "open"]);
+    expect(browserOpenURL).toHaveBeenCalledWith("https://example.com/launch");
+  });
+
   it("pages through the slides with the dots, permanent first", () => {
     const messages = [
       pin({ id: "p-perm", title: "永久置顶", pinned_forever: true }),
@@ -129,18 +194,21 @@ describe("PinnedMessageBanner", () => {
 
   it("close button dismisses every visible message via onDismiss", () => {
     const onDismiss = vi.fn();
+    const onAcknowledge = vi.fn();
     render(
       <PinnedMessageBanner
         messages={[pin(), pin({ id: "pin-2", title: "第二条" })]}
         lang="zh-Hans"
         anchorRef={anchor()}
         onDismiss={onDismiss}
+        onAcknowledge={onAcknowledge}
       />,
     );
     // Hover-only reveal is CSS-driven; the button stays focusable/clickable.
     const close = screen.getByLabelText(/关闭置顶消息/);
     fireEvent.click(close);
     expect(onDismiss).toHaveBeenCalledTimes(1);
+    expect(onAcknowledge).not.toHaveBeenCalled();
   });
 
   it("advances left to right every 10 seconds and wraps to the first slide", () => {

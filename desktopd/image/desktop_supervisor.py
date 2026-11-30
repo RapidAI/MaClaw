@@ -4302,6 +4302,31 @@ def pipe(left, right, watch=None):
             pass
 
 
+def tcp_keepalive(sock, idle=60, interval=15, count=4):
+    """Let the kernel fail a silently-dead peer instead of blocking recv forever.
+
+    A gate relay deliberately sits quiet for hours on idle noVNC/CDP/H.264
+    sessions, so an app-level timeout cannot tell "quiet" from "gone". A
+    peer that vanishes without FIN/RST (laptop suspend, dropped wifi, dead
+    NAT entry) leaves recv() blocked forever: the pipe thread, its
+    GATE_MAX_CONNECTIONS slot, and every downstream subscriber leak — a
+    dead /h264 viewer even keeps the shared ffmpeg encoding for nobody and
+    holds one of the four H264_MAX_STREAMS slots. After <idle> silent
+    seconds the kernel probes every <interval> and errors the socket after
+    <count> misses, which unblocks recv and frees the whole chain. Live
+    idle peers answer the probes at TCP level, so only genuinely dead
+    connections are reaped.
+    """
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        for name, value in (("TCP_KEEPIDLE", idle), ("TCP_KEEPINTVL", interval), ("TCP_KEEPCNT", count)):
+            option = getattr(socket, name, None)
+            if option is not None:
+                sock.setsockopt(socket.IPPROTO_TCP, option, value)
+    except OSError:
+        pass
+
+
 def note_gate_activity():
     """An owner CDP or noVNC connection counts as activity.
 
@@ -4376,7 +4401,7 @@ def gate_connection(client, listen_port, target_port, token):
                 return
         route = None
         if head is not None:
-            if request_authorized(head, token):
+            if owner_gate_authorized(head, token):
                 route = (target_port, "")
             else:
                 route = bot_gate_route(listen_port, request_bearer(head))
@@ -4400,6 +4425,10 @@ def gate_connection(client, listen_port, target_port, token):
         # normal, and the relay has to sit there silently for hours.
         client.settimeout(None)
         remote.settimeout(None)
+        # Hours of silence are normal, but a peer that vanished without
+        # FIN must not pin the connection slot (and, for /h264, the shared
+        # encoder and a stream slot) forever — keepalive reaps it.
+        tcp_keepalive(client)
         remote.sendall(head)
         watch = None
         if bot:
@@ -4481,6 +4510,26 @@ def request_authorized(head, token):
     return False
 
 
+def owner_gate_authorized(head, gate_token):
+    """Owner access uses the registry's current token once an owner exists.
+
+    The shared gates outlive owner desktop stops. Rotating or rebuilding the
+    registry token must not require killing those gates (and every bot viewer
+    behind them) merely because the token baked into their argv is old.
+    """
+    credential = request_bearer(head)
+    if not credential:
+        return False
+    owner = owner_key()
+    if not owner:
+        return hmac.compare_digest(credential, gate_token)
+    entry = (load_registry().get("users", {}) or {}).get(owner)
+    if not isinstance(entry, dict):
+        return False
+    current = entry.get("token")
+    return isinstance(current, str) and valid_key(current) and hmac.compare_digest(current, credential)
+
+
 
 # ---------------------------------------------------------------------------
 # H.264 desktop stream with input (on by default).
@@ -4538,6 +4587,7 @@ H264_KEEPALIVE_SECONDS = 1
 H264_MAX_QUEUED = 3
 H264_MAX_INFLIGHT = 8
 H264_IDR_WAIT_SECONDS = 1.0
+H264_LINGER_SECONDS = 3.0
 # A consumer resync never restarts the shared encoder. Recovery replays at
 # most one complete encoder GOP (bounded by the keyframe interval); anything
 # longer is closer to the next periodic IDR than to a useful retransmission.
@@ -4641,11 +4691,13 @@ def h264_screen(credential, owner_token):
     """(display, key, owner) a gate token may watch, or None."""
     if not credential:
         return None
+    owner = owner_key()
     users = load_registry().get("users", {}) or {}
     for key, entry in users.items():
-        entry = entry or {}
-        token = str(entry.get("token") or "")
-        if not token or not hmac.compare_digest(token, credential):
+        if not isinstance(entry, dict):
+            continue
+        token = entry.get("token")
+        if not isinstance(token, str) or not valid_key(token) or not hmac.compare_digest(token, credential):
             continue
         try:
             display = int(entry.get("display") or 0)
@@ -4655,10 +4707,9 @@ def h264_screen(credential, owner_token):
             return None
         # ensure_gates stores the owner's gate token in the registry too, so
         # the owner's own entry matches here and must keep owner rights.
-        owner = owner_key()
         return display, str(key), bool(owner) and str(key) == owner
-    if owner_token and hmac.compare_digest(credential, owner_token):
-        return DISPLAY_MIN, owner_key(), True
+    if not owner and owner_token and hmac.compare_digest(credential, owner_token):
+        return DISPLAY_MIN, "", True
     return None
 
 
@@ -5251,7 +5302,13 @@ function connect(){connectAt=performance.now();gotFrame=false;streamStopped=fals
  ws.onopen=()=>noteStream("connect");
  ws.onmessage=e=>{if(typeof e.data==="string"){control(JSON.parse(e.data));return}if(!USE_MSE)onVideo(e.data);else{if(mq.length>=8){mq=[];ws.close();return}mq.push(e.data);pump()}};
  ws.onclose=()=>{mq=[];noteStream("disconnect");ws=null;resetDecoder();releaseLocal();show();if(streamStopped){status("桌面画面未运行（可能正在休眠）\n桌面任务本身可能仍在继续");setTimeout(connect,5000);return}const quick=renegotiating;renegotiating=false;if(quick){setTimeout(connect,80);return}fails++;if(!gotFrame&&fails>=3){if(streamFailed())return}else{status(gotFrame?"视频连接中断，正在重连…":"正在等待桌面画面…")}setTimeout(connect,Math.min(5000,500*fails))}}
-function renegotiateStream(w){const width=Math.round(w||0);if(width<320||width>3840||streamStopped)return;const next=String(width-width%2);if(Q.get("w")===next)return;Q.set("w",next);if(!ws){connect();return}renegotiating=true;try{if(ws.readyState<2)ws.close()}catch(_){}}
+// A resize drag produces a stream-resize per frame; each ?w change used to
+// close the ws at once, which killed the shared encoder (its key includes the
+// output size) and respawned ffmpeg — a continuous black-flash storm while
+// the layout was still moving. The canvas already scales visually via
+// object-fit, so waiting for the resize to settle costs nothing.
+let renegTimer=0;
+function renegotiateStream(w){const width=Math.round(w||0);if(width<320||width>3840||streamStopped)return;const next=String(width-width%2);if(Q.get("w")===next)return;Q.set("w",next);clearTimeout(renegTimer);renegTimer=setTimeout(()=>{if(!ws){connect();return}renegotiating=true;try{if(ws.readyState<2)ws.close()}catch(_){}},400)}
 window.addEventListener("message",event=>{const data=event.data;if(event.source!==window.parent||!data||data.source!=="maclaw-desktop")return;if(data.type==="stream-ping"){noteStream("pong");return}if(data.type==="stream-resize")renegotiateStream(data.w)});
 function control(m){if(m.type==="hello"){inputOn=WANT_INPUT&&!!m.input;if(m.display_state&&m.display_state!=="running"){streamStopped=true;status("桌面画面未运行（可能正在休眠）\n桌面任务本身可能仍在继续");try{ws.close()}catch(_){}}show()}else if(m.type==="display_state"){if(m.state&&m.state!=="running"){streamStopped=true;status("桌面画面未运行（可能正在休眠）\n桌面任务本身可能仍在继续");try{ws.close()}catch(_){}}}else if(m.type==="lease"){const was=lease;lease=m.holder||"";inputOn=WANT_INPUT&&!!m.input;if(was==="you"&&lease!=="you")releaseLocal();show()}
  else if(m.type==="clipboard"&&typeof m.text==="string"){if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(m.text).catch(()=>{})}
@@ -5316,12 +5373,14 @@ class H264SharedEncoder:
         self.interactive = False
         self.last_restart = 0.0
         self.starts = 0
+        self.linger = 0.0
 
     def _mode(self):
         return any(v.want_input and v.input_allowed() for v in self.viewers)
 
     def subscribe(self, viewer):
         with self.lock:
+            self.linger = 0.0
             self.viewers.append(viewer)
             gop = list(self.gop)
             if gop and gop[0][1] and viewer.replay_gop(gop):
@@ -5347,14 +5406,31 @@ class H264SharedEncoder:
             last = not self.viewers
             change = not last and self._mode() != self.interactive
             if last:
-                self.stopped.set()
-                self.gop = []
-                if _h264_encoders.get(self.key) is self:
-                    _h264_encoders.pop(self.key, None)
+                # Linger instead of stopping at once: the player reconnects
+                # after every ws drop, and each reconnect used to pay a fresh
+                # ffmpeg spawn plus the IDR wait — a visible black beat. While
+                # the encoder lingers its GOP cache keeps filling, so a
+                # rejoining viewer replays the current chain and gets a frame
+                # immediately. Still-empty after the linger, the encoder stops
+                # as before.
+                self.linger = time.monotonic() + H264_LINGER_SECONDS
+                timer = threading.Timer(H264_LINGER_SECONDS + 0.2, self._linger_expired)
+                timer.daemon = True
+                timer.start()
             else:
                 self.interactive = self._mode()
-        if last or change:
+        if change:
             self.request_restart(force=True)
+
+    def _linger_expired(self):
+        with self.lock:
+            if self.viewers or self.stopped.is_set():
+                return
+            self.stopped.set()
+            self.gop = []
+            if _h264_encoders.get(self.key) is self:
+                _h264_encoders.pop(self.key, None)
+        self.request_restart(force=True)
 
     def request_restart(self, force=False):
         now = time.monotonic()

@@ -3,6 +3,8 @@ import { BrowserOpenURL } from "../../../wailsjs/runtime";
 import { windowNoDragRegionProps } from "../../utils/windowDrag";
 import { localizeText } from "../../i18n";
 import { pickNotificationText } from "../../i18n/notificationLocale";
+import { EVENT_OPEN_CREATE_TASK_LINK } from "../../constants/events";
+import { parseCreateTaskLink } from "../../utils/createTaskLink";
 import { isExternalBannerLink, openGuiNav, parseGuiNavLink } from "../../utils/guiNavLink";
 import type { PinnedMessage } from "../ai/usePinnedNotifications";
 
@@ -23,7 +25,8 @@ export const PINNED_BANNER_SLIDE_MS = 10_000;
  * the pointer leaving the window, starts a fresh 10 seconds. The dots still
  * jump by hand. The close button appears on hover and hides every visible
  * message for the current session only — the next app launch shows the
- * banner again.
+ * banner again. The action button of a once-banner records the press on
+ * this computer. A many-banner stays up after the press.
  *
  * Fixed positioning is required because the sidebar scroll wrapper clips
  * absolute overlays (same reason the status and devices popovers are fixed).
@@ -35,6 +38,7 @@ export function PinnedMessageBanner({
     lang,
     anchorRef,
     onDismiss,
+    onAcknowledge,
 }: {
     messages: PinnedMessage[];
     lang: string;
@@ -42,6 +46,8 @@ export function PinnedMessageBanner({
     anchorRef: React.RefObject<HTMLDivElement | null>;
     /** Hides every visible message until the app restarts. */
     onDismiss: () => void;
+    /** Stores the action-button press of a once-banner. A rejection leaves the card up. */
+    onAcknowledge?: (id: string) => Promise<void> | void;
 }) {
     const [activeId, setActiveId] = useState<string | null>(null);
     const [hovered, setHovered] = useState(false);
@@ -193,6 +199,11 @@ export function PinnedMessageBanner({
     const openLink = useCallback(() => {
         const url = String(current?.link_url || "").trim();
         if (!url) return;
+        const task = parseCreateTaskLink(url);
+        if (task) {
+            window.dispatchEvent(new CustomEvent(EVENT_OPEN_CREATE_TASK_LINK, { detail: task }));
+            return;
+        }
         const feature = parseGuiNavLink(url);
         if (feature) {
             openGuiNav(feature);
@@ -207,6 +218,21 @@ export function PinnedMessageBanner({
             window.open(url, '_blank', 'noopener,noreferrer');
         }
     }, [current]);
+
+    const activate = useCallback(() => {
+        const message = current;
+        if (!message) return;
+        const open = () => openLink();
+        if (message.display_repeat !== "once" || !onAcknowledge) {
+            open();
+            return;
+        }
+        // The card hides only after the press is stored. A failed store
+        // still opens the link and leaves the card up.
+        void Promise.resolve()
+            .then(() => onAcknowledge(message.id))
+            .then(open, open);
+    }, [current, onAcknowledge, openLink]);
 
     if (!current || messages.length === 0) return null;
 
@@ -226,7 +252,9 @@ export function PinnedMessageBanner({
     const text = pickNotificationText(lang, current);
     const closeLabel = localizeText(lang, 'Close pinned messages (shown again next launch)', '关闭置顶消息（下次启动仍会显示）', '關閉置頂消息（下次啟動仍會顯示）');
     const buttonLabel = text.button_text || localizeText(lang, 'View details', '查看详情', '查看詳情');
-    const linkOpenable = !!parseGuiNavLink(current.link_url) || isExternalBannerLink(current.link_url);
+    const linkOpenable = !!parseCreateTaskLink(current.link_url) || !!parseGuiNavLink(current.link_url) || isExternalBannerLink(current.link_url);
+    // A once-banner needs the button even with no link, so the press can retire it.
+    const showAction = linkOpenable || current.display_repeat === "once";
 
     return (
         <div
@@ -289,8 +317,8 @@ export function PinnedMessageBanner({
                     ))}
                 </div>
                 <div className="mc-pinned-banner__nav">
-                    {linkOpenable ? (
-                        <button type="button" className="mc-pinned-banner__cta" onClick={openLink}>
+                    {showAction ? (
+                        <button type="button" className="mc-pinned-banner__cta" onClick={activate}>
                             {buttonLabel}
                         </button>
                     ) : null}

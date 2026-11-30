@@ -90,6 +90,11 @@ type spreadsheetPreparedSheet struct {
 	headerRow        int
 	tableRowCount    int
 	headers          []string
+	rawHeaders       []string
+	columnKeys       []string
+	columnIDs        []string
+	tableID          string
+	sheetKey         string
 	valueTypes       []string
 	schemaJSON       string
 	normalizedNames  []string
@@ -151,11 +156,16 @@ func prepareSpreadsheetImport(ctx context.Context, filePath, kind string, source
 		}
 		headerRow := detectSpreadsheetHeaderRow(result.Rows)
 		headers := spreadsheetHeaders(result.Rows, headerRow, result.ColCount)
+		rawHeaders := spreadsheetRawHeaders(result.Rows, headerRow, len(headers))
+		columnKeys := freezeColumnKeys(rawHeaders, headers)
 		valueTypes := inferSpreadsheetColumnTypes(result.Rows, headerRow, len(headers))
 		normalizedNames := make([]string, len(headers))
 		ftsPredicates := make([]string, len(headers))
 		for i, header := range headers {
-			normalizedNames[i] = normalizeSpreadsheetColumnName(header)
+			normalizedNames[i] = columnKeys[i]
+			if normalizedNames[i] == "" {
+				normalizedNames[i] = normalizeSpreadsheetColumnName(header)
+			}
 			ftsPredicates[i] = segmentTextForFTS(cleanFactPart(header))
 		}
 		dataRowIndices := make([]int, 0, len(result.Rows)-headerRow-1)
@@ -170,6 +180,8 @@ func prepareSpreadsheetImport(ctx context.Context, filePath, kind string, source
 			headerRow:        headerRow,
 			tableRowCount:    maxInt(0, len(result.Rows)-headerRow-1),
 			headers:          headers,
+			rawHeaders:       rawHeaders,
+			columnKeys:       columnKeys,
 			valueTypes:       valueTypes,
 			schemaJSON:       spreadsheetSchemaJSON(headers, valueTypes),
 			normalizedNames:  normalizedNames,
@@ -292,31 +304,76 @@ func writePreparedSpreadsheet(ctx context.Context, tx *sql.Tx, source Source, pr
 	nowStr := formatTime(now)
 	rowCount := 0
 	processedDataRows := 0
+	// Freeze sheet keys once per workbook. Two names that normalize to the
+	// same base (销售-1 and 销售_1) must not share idx_kb_tables_source_sheet_key.
+	// A key already stored on the sheet stays; only a missing key takes a suffix.
+	usedSheetKeys := map[string]struct{}{}
+	for i := range prepared.sheets {
+		if key := prepared.sheets[i].sheetKey; key != "" {
+			usedSheetKeys[key] = struct{}{}
+		}
+	}
+	for i := range prepared.sheets {
+		if prepared.sheets[i].sheetKey != "" {
+			continue
+		}
+		base := normalizeSpreadsheetColumnName(prepared.sheets[i].sheetName)
+		if base == "" {
+			base = "sheet"
+		}
+		prepared.sheets[i].sheetKey = takeIdentityKey(base, usedSheetKeys)
+	}
 	for _, sheet := range prepared.sheets {
 		if err := ctx.Err(); err != nil {
 			return source, err
 		}
-		tableID := NewID("ktbl")
-		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO kb_tables
-			(id, source_id, sheet_name, table_title, header_row_index, row_count, column_count, schema_json, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			tableID, source.ID, sheet.sheetName, sheet.tableTitle, sheet.headerRow+1, sheet.tableRowCount, len(sheet.headers), sheet.schemaJSON, nowStr, nowStr); err != nil {
-			return source, fmt.Errorf("knowledge sqlite insert kb table: %w", err)
+		tableID := sheet.tableID
+		sheetKey := sheet.sheetKey
+		if tableID == "" {
+			tableID = NewID("ktbl")
+			if _, err := tx.ExecContext(ctx, `INSERT INTO kb_tables
+				(id, source_id, sheet_name, table_title, header_row_index, row_count, column_count, schema_json, created_at, updated_at, sheet_key, status, ontology_state)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 'data_ready')`,
+				tableID, source.ID, sheet.sheetName, sheet.tableTitle, sheet.headerRow+1, sheet.tableRowCount, len(sheet.headers), sheet.schemaJSON, nowStr, nowStr, sheetKey); err != nil {
+				return source, fmt.Errorf("knowledge sqlite insert kb table: %w", err)
+			}
+		} else if _, err := tx.ExecContext(ctx, `UPDATE kb_tables
+			SET sheet_name = ?, table_title = ?, header_row_index = ?, row_count = ?, column_count = ?, schema_json = ?, updated_at = ?, sheet_key = ?, status = 'active'
+			WHERE id = ?`,
+			sheet.sheetName, sheet.tableTitle, sheet.headerRow+1, sheet.tableRowCount, len(sheet.headers), sheet.schemaJSON, nowStr, sheetKey, tableID); err != nil {
+			return source, fmt.Errorf("knowledge sqlite update kb table: %w", err)
 		}
 		columnIDs := make([]string, len(sheet.headers))
 		for i, header := range sheet.headers {
-			columnID := NewID("kcol")
-			columnIDs[i] = columnID
+			columnID := ""
+			if i < len(sheet.columnIDs) {
+				columnID = sheet.columnIDs[i]
+			}
 			normalizedName := ""
-			if i < len(sheet.normalizedNames) {
+			if i < len(sheet.columnKeys) && sheet.columnKeys[i] != "" {
+				normalizedName = sheet.columnKeys[i]
+			} else if i < len(sheet.normalizedNames) {
 				normalizedName = sheet.normalizedNames[i]
 			}
-			if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO kb_columns
-				(id, table_id, column_index, column_name, normalized_name, value_type, aliases_json, stats_json, created_at, updated_at)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-				columnID, tableID, i+1, header, normalizedName, sheet.valueTypes[i], "[]", "{}", nowStr, nowStr); err != nil {
-				return source, fmt.Errorf("knowledge sqlite insert kb column: %w", err)
+			rawHeader := ""
+			if i < len(sheet.rawHeaders) {
+				rawHeader = sheet.rawHeaders[i]
 			}
+			if columnID == "" {
+				columnID = NewID("kcol")
+				if _, err := tx.ExecContext(ctx, `INSERT INTO kb_columns
+					(id, table_id, column_index, column_name, normalized_name, value_type, aliases_json, stats_json, created_at, updated_at, column_key, raw_header, status)
+					VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')`,
+					columnID, tableID, i+1, header, normalizedName, sheet.valueTypes[i], "[]", "{}", nowStr, nowStr, normalizedName, rawHeader); err != nil {
+					return source, fmt.Errorf("knowledge sqlite insert kb column: %w", err)
+				}
+			} else if _, err := tx.ExecContext(ctx, `UPDATE kb_columns
+				SET column_index = ?, column_name = ?, value_type = ?, updated_at = ?, status = 'active'
+				WHERE id = ?`,
+				i+1, header, sheet.valueTypes[i], nowStr, columnID); err != nil {
+				return source, fmt.Errorf("knowledge sqlite update kb column: %w", err)
+			}
+			columnIDs[i] = columnID
 		}
 		if len(sheet.rows) == 0 {
 			continue
@@ -382,7 +439,9 @@ func writePreparedSpreadsheet(ctx context.Context, tx *sql.Tx, source Source, pr
 					}
 					normalizedName := ""
 					header := ""
-					if pc.colIdx < len(sheet.normalizedNames) {
+					if pc.colIdx < len(sheet.columnKeys) && sheet.columnKeys[pc.colIdx] != "" {
+						normalizedName = sheet.columnKeys[pc.colIdx]
+					} else if pc.colIdx < len(sheet.normalizedNames) {
 						normalizedName = sheet.normalizedNames[pc.colIdx]
 					}
 					if pc.colIdx < len(sheet.headers) {
@@ -486,6 +545,16 @@ func detectSpreadsheetHeaderRow(rows [][]excelread.CellValue) int {
 		}
 	}
 	return bestIndex
+}
+
+func spreadsheetRawHeaders(rows [][]excelread.CellValue, headerRow int, colCount int) []string {
+	headers := make([]string, colCount)
+	for i := range headers {
+		if headerRow >= 0 && headerRow < len(rows) && i < len(rows[headerRow]) && rows[headerRow][i].Value != nil {
+			headers[i] = strings.TrimSpace(fmt.Sprint(rows[headerRow][i].Value))
+		}
+	}
+	return headers
 }
 
 func spreadsheetHeaders(rows [][]excelread.CellValue, headerRow int, colCount int) []string {

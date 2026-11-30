@@ -190,7 +190,7 @@
       confirmDeleteNode: 'Delete this Bot node? Cancel its assignment first.',
       nodeSettings: 'Settings',
       nodeOwnerScope: 'Who can use it',
-      nodeOwnerShared: 'Shared — assigned accounts',
+      nodeOwnerShared: 'Shared \u2014 assigned accounts',
       nodeOwnerExclusive: 'Personal',
       serverShared: 'Shared',
       serverPersonal: 'Personal',
@@ -442,7 +442,7 @@
     var placeholder = users.length ? text().targetPick : text().userEmpty;
     select.innerHTML = '<option value="">' + escapeHtml(placeholder) + '</option>' + users.map(function (item) {
       var label = item.label || item.id;
-      if (item.node_id) label += ' · ' + text().nodeDesktop + ' ' + (item.node_online ? text().nodeOnline : text().nodeOffline);
+      if (item.node_id) label += ' \u00b7 ' + text().nodeDesktop + ' ' + (item.node_online ? text().nodeOnline : text().nodeOffline);
       return '<option value="' + escapeHtml(item.id) + '">' + escapeHtml(label) + '</option>';
     }).join('');
     if (previous) select.value = previous;

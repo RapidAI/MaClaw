@@ -1,4 +1,4 @@
-import { BugReportScreenshotPreviewDataURL, CheckEnvironment, CheckinHubLLMService, ClampMaximizedWindowToWorkArea, SetMainWindowScreenPosition, RestoreMainWindowGeometry, ConsumeCreditGiftHandoff, ConsumeReferralHandoff, CreateExpertTask, CreateRemoteCodingTask, CreateRemoteOpsDiagnosisTask, CreateTask, CreateTaskWithCloudWorkspace, CreateTaskWithMode, DeleteSkillDetailed, DeleteTask, EnsureAssistantTabTask, EnsureCodingWorkbenchArmed, FetchMaclawLLMProfileModels, FetchProviderModels, GetAdaptiveWindowSize, GetAllLLMProfileTokenUsage, GetAllLLMTokenUsage, GetBrandInfo, GetChatBubblesEnabled, GetChatFontFamily, GetChatFontSize, GetCodingFontFamily, GetDigitalEmployeeFeatureStatus, GetEnvCheckInterval, GetFramelessTopInset, GetHubLLMServiceStatus, GetLansengerLocalMode, GetLansengerStatus, GetMessengerStatus, GetMaclawLLMProfilePanelState, GetMaclawLLMProviders, GetMoASessionState, GetQQBotLocalMode, GetQQBotStatus, GetSystemInfo, GetTelegramLocalMode, GetTelegramStatus, GetThirdPartyGatewayLocalMode, GetThirdPartyGatewayStatus, GetUIZoomFactor, GetUserHomeDir, GetWeixinLocalMode, GetWeixinStatus, GroupDiscussionAcceptInvite, GroupDiscussionProcessPendingInvites, GroupDiscussionPublishProfile, GroupDiscussionRejectInvite, GroupDiscussionStatus, HasPendingBugReportUpload, HideTask, IsGossipAllowed, IsNativeRoundedCorners, ListBackgroundLoops, ListMyBugReports, ListPassthroughCommands, ListPythonEnvironments, ListRemoteHubs, ListScheduledTasks, ListSkills, ListSkillsWithInstallStatus, ListTasks, LoadConfigForUI, OpenSystemUrl, PackLog, PatchConfigFields, PinTask, PingMaclawLLM, PrepareLocalCodingEnvironment, PrepareRemoteCodingEnvironment, PrepareRemoteOpsDiagnosisEnvironment, QuickSaveMaclawLLMProfile, ReadBBS, ReadThanks, ReadTutorial, RefreshMaclawLLMProfileHealth, RenameTask, ResizeWindow, RespondDigitalEmployeeSensitiveRequest, ResumeCloudWorkspaceTask, ResumeTask, RetryAboutProblemReport, SaveConfig, SelectBugReportScreenshots, SelectProjectDir, SetBugReportEnabled, SetDefaultLaunchMode, SetLanguage, SetMaclawLLMCurrentModel, SetMoASticky, SetMoAStickyPreset, SetTaskbarBadgeCount, ShouldCheckEnvironment, ShowItemInFolder, SubmitAboutProblemReport, UpdateLastEnvCheckTime } from '../wailsjs/go/main/App';
+import { BugReportScreenshotPreviewDataURL, CheckEnvironment, CheckinHubLLMService, ClampMaximizedWindowToWorkArea, SetMainWindowScreenPosition, RestoreMainWindowGeometry, ConsumeCreditGiftHandoff, ConsumeReferralHandoff, CreateExpertTask, CreateRemoteCodingTask, CreateRemoteOpsDiagnosisTask, CreateTask, CreateTaskWithCloudWorkspace, CreateTaskWithMode, DeleteSkillDetailed, DeleteTask, EnsureAssistantTabTask, EnsureCodingWorkbenchArmed, FetchMaclawLLMProfileModels, FetchProviderModels, GetAdaptiveWindowSize, GetAllLLMProfileTokenUsage, GetAllLLMTokenUsage, GetBrandInfo, GetChatBubblesEnabled, GetChatFontFamily, GetChatFontSize, GetCodingFontFamily, GetDigitalEmployeeFeatureStatus, GetEnvCheckInterval, GetFramelessTopInset, GetHubLLMServiceStatus, GetLansengerLocalMode, GetLansengerStatus, GetMessengerStatus, GetMaclawLLMProfilePanelState, GetMaclawLLMProviders, GetMoASessionState, GetQQBotLocalMode, GetQQBotStatus, GetSystemInfo, GetTelegramLocalMode, GetTelegramStatus, GetThirdPartyGatewayLocalMode, GetThirdPartyGatewayStatus, GetUIZoomFactor, GetUserHomeDir, GetWeixinLocalMode, GetWeixinStatus, GroupDiscussionAcceptInvite, GroupDiscussionProcessPendingInvites, GroupDiscussionPublishProfile, GroupDiscussionRejectInvite, GroupDiscussionStatus, HasPendingBugReportUpload, HideTask, IsGossipAllowed, IsNativeRoundedCorners, ListBackgroundLoops, ListMyBugReports, ListPassthroughCommands, ListPythonEnvironments, ListRemoteHubs, ListScheduledTasks, ListSkills, ListSkillsWithInstallStatus, ListTasks, LoadConfigForUI, OpenSystemUrl, PackLog, PatchConfigFields, PinTask, PingMaclawLLM, PrepareLocalCodingEnvironment, PrepareRemoteCodingEnvironment, PrepareRemoteOpsDiagnosisEnvironment, QuickSaveMaclawLLMProfile, ReadBBS, ReadThanks, ReadTutorial, RefreshMaclawLLMProfileHealth, RenameTask, ResizeWindow, RespondDigitalEmployeeSensitiveRequest, ResumeCloudWorkspaceTask, ResumeTask, RetryAboutProblemReport, SaveConfig, SelectBugReportScreenshots, SelectProjectDir, SetBugReportEnabled, SetDefaultLaunchMode, SetLanguage, SetMaclawLLMCurrentModel, SetMoASticky, SetMoAStickyPreset, SetTaskbarBadgeCount, ShouldCheckEnvironment, ShowFileCompanion, ShowItemInFolder, SubmitAboutProblemReport, UpdateLastEnvCheckTime } from '../wailsjs/go/main/App';
 import { BrowserOpenURL, EventsEmit, EventsOff, EventsOn, Quit, WindowGetPosition, WindowGetSize, WindowHide, WindowIsFullscreen, WindowIsMaximised, WindowSetSize, WindowToggleMaximise, WindowUnmaximise } from '../wailsjs/runtime';
 import { DesktopBotAccess, GetCurrentLanguage, PullDesktopBotDeliveries } from '../wailsjs/go/main/App';
 import { beginBotAccessRead, botOpenDecision, currentBotAccessEnabled, navigationEpoch, publishBotAccess } from './components/bots/botOpenGate';
@@ -183,7 +183,7 @@ import { ToolConfiguration } from './components/tools/ToolConfiguration';
 import { PROJECT_PAGE_SIZE, knownProviderEndpoints, recommendedModels, subscriptionUrls, getModelDisplayName, localizeModelNote, type ProviderEndpoint } from './config/providerCatalog';
 import { TOOL_NAMES, getToolLabel, isToolTab, normalizeToolTab } from './config/toolCatalog';
 import { getSettingsTabOptions, resolveSettingsTabId, type SettingsTabId, type SettingsTabVisibility } from './config/settingsTabs';
-import { OPEN_SETTINGS_EVENT, openLLMProviderManagement, openSettingsTab, type OpenSettingsDetail } from './utils/settingsNavigation';
+import { OPEN_SETTINGS_EVENT, openLLMProviderManagement, openPetStore, openSettingsTab, type OpenSettingsDetail } from './utils/settingsNavigation';
 import { OPEN_GUI_NAV_EVENT, guiNavAction } from './utils/guiNavLink';
 import { requestRailMiddleFocus } from './components/layout/railMiddleFocus';
 import { grantSolo, settingsNavIsSolo, type SoloSettingsTab } from './utils/settingsSolo';
@@ -1006,6 +1006,7 @@ function App() {
     // custom model", bot model settings "添加服务商") so the LLM settings panel
     // auto-opens provider management (0 = no pending request).
     const [llmProviderDialogAutoOpenSeq, setLLMProviderDialogAutoOpenSeq] = useState(0);
+    const [petStoreAutoOpenSeq, setPetStoreAutoOpenSeq] = useState(0);
     useEffect(() => {
         const applyGift = (payload: any) => {
             const code = String(payload?.code || payload?.Code || '').trim();
@@ -1292,6 +1293,9 @@ function App() {
             setSettingsNavSoloTab(grantSolo(tab, detail?.hideSettingsNav === true));
             if (detail?.autoOpenProviderDialog === true) {
                 setLLMProviderDialogAutoOpenSeq(seq => seq + 1);
+            }
+            if (detail?.autoOpenPetStore === true) {
+                setPetStoreAutoOpenSeq(seq => seq + 1);
             }
         };
         window.addEventListener(OPEN_SETTINGS_EVENT, openSettings);
@@ -2987,6 +2991,7 @@ function App() {
     // Assigned after handleHubCheckin. The banner listener is registered
     // above that callback, and the ref keeps the click on the live handler.
     const hubCheckinFromNavRef = useRef<(() => Promise<void> | void) | null>(null);
+    const onlineUpdateFromNavRef = useRef<(() => void) | null>(null);
 
     // A pinned banner whose link is maclaw://nav/<id> opens that rail page.
     // http(s) stays in the banner and goes to the system browser.
@@ -3008,9 +3013,24 @@ function App() {
             void hubCheckinFromNavRef.current?.();
             return;
         }
+        if (action.kind === "companion") {
+            void ShowFileCompanion().catch((err: unknown) => {
+                const detail = err instanceof Error ? err.message : String(err || "");
+                showToastMessage(localizeText('Unable to open the companion', '无法打开伴读', '無法開啟伴讀') + (detail ? `: ${detail}` : ""));
+            });
+            return;
+        }
+        if (action.kind === "update") {
+            void onlineUpdateFromNavRef.current?.();
+            return;
+        }
         if (action.kind === "settings") {
             if (action.providers) {
                 openLLMProviderManagement();
+                return;
+            }
+            if (action.petStore) {
+                openPetStore();
                 return;
             }
             openSettingsTab(action.tab, action.solo ? { hideSettingsNav: true } : undefined);
@@ -3150,6 +3170,30 @@ function App() {
     };
 
     const t = translate;
+    const runOnlineUpdate = useCallback(() => {
+        setStatus(t("checkingUpdate"));
+        // A manual re-check is a fresh attempt: drop any stale "installing"
+        // state left by a launch that never quit, so the dialog is usable.
+        setIsInstallingUpdate(false);
+        const preferBeta = Boolean(config?.prefer_beta_channel);
+        checkAppUpdate(APP_VERSION, preferBeta).then((res: any) => {
+            console.log(preferBeta ? "CheckUpdateBeta result:" : "CheckUpdate result:", res);
+            handleUpdateResultChange(res);
+            setShowUpdateModal(true);
+            setStatus("");
+        }).catch((err: any) => {
+            console.error(preferBeta ? "CheckUpdateBeta error:" : "CheckUpdate error:", err);
+            setStatus(localizeText('Update check failed: ', '检查更新失败：', '檢查更新失敗：') + err);
+            handleUpdateResultChange({
+                has_update: false,
+                check_failed: true,
+                message: localizeText('Unable to check for updates. Check your connection and try again.', '无法检查更新，请检查网络后重试。', '無法檢查更新，請檢查網路後重試。'),
+                release_url: ""
+            });
+            setShowUpdateModal(true);
+        });
+    }, [config?.prefer_beta_channel, handleUpdateResultChange, localizeText, t]);
+    onlineUpdateFromNavRef.current = runOnlineUpdate;
     const applyBugReportEnabled = (requested: boolean) => SetBugReportEnabled(requested).then(saved => setConfig(new corelib.AppConfig(saved)));
     // Reset re-runs the diagnostic session: disable restores settings saved at session
     // start, enable clears logs/trajectories; reuses problemBusy so all busy guards apply.
@@ -3984,22 +4028,6 @@ function App() {
         }
     }, [lang, openCodingTask, refreshTasks, setTaskItems, showAlert, switchTool]);
 
-    const continueWorkflowProject = useCallback(async (projectPath: string) => {
-        const sourcePath = projectPath.trim();
-        if (!sourcePath) return;
-        try {
-            const proj = taskItemsRef.current.find(p => p.project_path === sourcePath || p.active_workflow?.project_path === sourcePath);
-            const title = proj?.name || sourcePath.split(/[\\/]/).pop() || sourcePath;
-            openCodingTask({
-                projectPath: sourcePath,
-                taskTitle: title,
-                autoSend: false,
-            });
-        } catch (error) {
-            console.error("continueWorkflowProject failed:", error);
-        }
-    }, [openCodingTask]);
-
     const createTask = useCallback(async (
         name: string,
         workingDir?: string,
@@ -4484,7 +4512,7 @@ function App() {
                     `\u7c3d\u5230\u6210\u529f\uff0c\u5df2\u734e\u52f5 ${credits} \u7a4d\u5206`,
                 ), 3500);
             }
-            // Flip the rail button to its claimed state right away; the status
+            // Flip today's check-in to its claimed state right away; the status
             // refresh below reconciles the full balance view.
             setSidebarHubCredits((prev) => prev && prev.checkin ? { ...prev, checkin: { ...prev.checkin, checkedInToday: true } } : prev);
             void refreshSidebarTokenUsage();
@@ -6198,7 +6226,6 @@ ${instruction}`;
                 renameValue={renameValue}
                 setRenameValue={setRenameValue}
                 resumeTask={resumeTask}
-                continueWorkflowProject={continueWorkflowProject}
                 assistantReady={aiAssistant.ready}
                 onTaskSwitchBlocked={() => showToastMessage(localizeText('System is warming up. Please switch later.', '系统正在预热，请稍后切换。', '系統正在預熱，請稍後切換。'))}
                 createTask={createTask}
@@ -6218,8 +6245,6 @@ ${instruction}`;
                 busyTaskRuns={busyTaskRuns}
                 sidebarCurrentProviderTokenUsage={sidebarCurrentProviderTokenUsage}
                 sidebarHubCredits={sidebarHubCredits}
-                onHubCheckin={handleHubCheckin}
-                hubCheckinPending={hubCheckinPending}
                 formatSidebarTokens={formatSidebarTokens}
                 formatSidebarHubExpiry={formatSidebarHubExpiry}
                 formatSidebarHubTotalCredits={formatSidebarHubTotalCredits}
@@ -6448,6 +6473,7 @@ ${instruction}`;
                             tokenBankClaimCode={creditGiftLaunch.code}
                             tokenBankClaimSeq={creditGiftLaunch.seq}
                             llmProviderDialogAutoOpenSeq={llmProviderDialogAutoOpenSeq}
+                            petStoreAutoOpenSeq={petStoreAutoOpenSeq}
                             memoryTraceFocus={memoryTraceFocus}
                             imSubTab={imSubTab}
                             setImSubTab={setImSubTab}
@@ -6654,30 +6680,7 @@ ${instruction}`;
                             lang={lang}
                             t={t}
                             onOpenWebsite={() => safeBrowserOpenURL(brandInfo?.websiteURL || "https://www.maclaw.top")}
-                            onCheckUpdate={() => {
-                                setStatus(t("checkingUpdate"));
-                                // A manual re-check is a fresh attempt: drop any
-                                // stale "installing" state left by a launch that
-                                // never quit, so the dialog is usable.
-                                setIsInstallingUpdate(false);
-                                const preferBeta = Boolean(config?.prefer_beta_channel);
-                                checkAppUpdate(APP_VERSION, preferBeta).then((res: any) => {
-                                    console.log(preferBeta ? "CheckUpdateBeta result:" : "CheckUpdate result:", res);
-                                    handleUpdateResultChange(res);
-                                    setShowUpdateModal(true);
-                                    setStatus("");
-                                }).catch((err: any) => {
-                                    console.error(preferBeta ? "CheckUpdateBeta error:" : "CheckUpdate error:", err);
-                                    setStatus(localizeText('Update check failed: ', '检查更新失败：', '檢查更新失敗：') + err);
-                                    handleUpdateResultChange({
-                                        has_update: false,
-                                        check_failed: true,
-                                        message: localizeText('Unable to check for updates. Check your connection and try again.', '无法检查更新，请检查网络后重试。', '無法檢查更新，請檢查網路後重試。'),
-                                        release_url: ""
-                                    });
-                                    setShowUpdateModal(true);
-                                });
-                            }}
+                            onCheckUpdate={runOnlineUpdate}
                             onShowInstallLog={() => setShowInstallLog(true)}
                             onOpenProblemReport={openProblemReportDialog}
                             onOpenBugReport={() => safeBrowserOpenURL("https://github.com/rapidai/maclaw/issues/new")}

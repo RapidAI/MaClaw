@@ -40,7 +40,6 @@ function paneProps(status: any, overrides: Partial<React.ComponentProps<typeof S
         renameValue: '',
         setRenameValue: noop,
         resumeTask: noop,
-        continueWorkflowProject: noop,
         createTask: noop,
         refreshTasks: noop,
         taskContextMenu: null,

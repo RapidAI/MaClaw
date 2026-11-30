@@ -13,6 +13,7 @@ const expectedScripts = [
   'admin-tabs.js',
   'admin-lazy-module-loader.js',
   'tenant-tab.js',
+  'edge-policy-panel.js',
   'admin-ui.js',
   'center-tab.js',
   'governance-tab.js',
@@ -38,6 +39,7 @@ const expectedScripts = [
   'link-health-tab.js',
   'knowledge-management-tab.js',
   'digital-assets-tab.js',
+  'create-task-nav.js',
   'notification-tab.js',
   'admin-module-health.js',
   'overview-tenant-info.js',
@@ -1135,7 +1137,9 @@ function assertAdminApiRoutesRegistered() {
     '/api/admin/capability-market/groups/',
     '/api/admin/capability-market/users/',
     '/api/admin/security/users/',
-    '/api/admin/card-store/orders/'
+    '/api/admin/card-store/orders/',
+    '/api/admin/bots/',
+    '/api/admin/platform/tenants/'
   ];
   function routeCouldMatch(url) {
     if (routeSet.has(url)) return true;

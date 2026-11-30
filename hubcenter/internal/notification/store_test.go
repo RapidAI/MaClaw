@@ -123,9 +123,11 @@ func TestSQLiteStorePinnedRoundtrip(t *testing.T) {
 		Status:        StatusPublished,
 		Pinned:        true,
 		PinnedForever: true,
-		LinkURL:       "https://example.com/launch",
-		ButtonText:    "打开",
-		CreatedBy:     "admin",
+		LinkURL:        "https://example.com/launch",
+		ButtonText:     "打开",
+		DisplayRepeat:  DisplayOnce,
+		DisplayCycle:   DisplayMonth,
+		CreatedBy:      "admin",
 		CreatedAt:     now,
 		UpdatedAt:     now,
 	}
@@ -143,6 +145,9 @@ func TestSQLiteStorePinnedRoundtrip(t *testing.T) {
 	if !got.Pinned || !got.PinnedForever || got.LinkURL != in.LinkURL || got.ButtonText != in.ButtonText {
 		t.Fatalf("roundtrip lost pinned fields: %+v", got)
 	}
+	if got.DisplayRepeat != DisplayOnce || got.DisplayCycle != DisplayMonth {
+		t.Fatalf("roundtrip schedule = %q/%q", got.DisplayRepeat, got.DisplayCycle)
+	}
 
 	// Upsert (HA apply path) must carry the fields through the conflict branch.
 	in.ButtonText = "更新"
@@ -153,7 +158,7 @@ func TestSQLiteStorePinnedRoundtrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetByID after upsert: %v", err)
 	}
-	if got == nil || got.ButtonText != "更新" || !got.PinnedForever {
+	if got == nil || got.ButtonText != "更新" || !got.PinnedForever || got.DisplayCycle != DisplayMonth {
 		t.Fatalf("upsert lost pinned fields: %+v", got)
 	}
 

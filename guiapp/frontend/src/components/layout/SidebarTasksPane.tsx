@@ -16,7 +16,7 @@ const tasksPaneStyle = (active: boolean): CSSProperties => ({ ...middleContentSl
 type SidebarTasksPaneProps = Pick<SidebarTaskManagementProps,
     | 'lang' | 'themeMode' | 'tasks' | 'tasksLoading' | 'cloudTasksLoading'
     | 'renamingTaskPath' | 'setRenamingTaskPath' | 'renameValue' | 'setRenameValue'
-    | 'resumeTask' | 'continueWorkflowProject' | 'assistantReady' | 'onTaskSwitchBlocked'
+    | 'resumeTask' | 'assistantReady' | 'onTaskSwitchBlocked'
     | 'createTask' | 'onCreateExpertTask' | 'refreshTasks' | 'taskContextMenu' | 'setTaskContextMenu'
     | 'renameTask' | 'pinTask' | 'hideTask' | 'activateTask'
     | 'openProjectTabPaths' | 'openProjectTabIdentities' | 'openExpertTabIDs'

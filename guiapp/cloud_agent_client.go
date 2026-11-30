@@ -1,6 +1,7 @@
 package guiapp
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -314,6 +315,10 @@ func (a *App) DeleteCloudAgent(instanceID string) error {
 // OpenCloudAgentGrant opens this desktop's control grant for one instance.
 // The grant id is the cloud page's playback key, together with the session key.
 func (a *App) OpenCloudAgentGrant(instanceID string) (string, error) {
+	return a.OpenCloudAgentGrantContext(context.Background(), instanceID)
+}
+
+func (a *App) OpenCloudAgentGrantContext(ctx context.Context, instanceID string) (string, error) {
 	instanceID = strings.TrimSpace(instanceID)
 	if instanceID == "" {
 		return "", errors.New("缺少云端实例")
@@ -321,7 +326,7 @@ func (a *App) OpenCloudAgentGrant(instanceID string) (string, error) {
 	var payload struct {
 		GrantID string `json:"grant_id"`
 	}
-	err := a.remoteControlJSON(http.MethodPost, "/api/v1/cloud-agents/"+url.PathEscape(instanceID)+"/control-grant", map[string]string{}, &payload)
+	err := a.remoteControlJSONContextTimeout(ctx, http.MethodPost, "/api/v1/cloud-agents/"+url.PathEscape(instanceID)+"/control-grant", map[string]string{}, &payload, remoteControlDefaultTimeout)
 	if err != nil {
 		return "", err
 	}

@@ -8,6 +8,8 @@ export type OpenSettingsDetail = {
     hideSettingsNav?: boolean;
     /** LLM tab: auto-open the provider-management dialog once its list is ready. */
     autoOpenProviderDialog?: boolean;
+    /** Pet tab: auto-open the Pet Store dialog. */
+    autoOpenPetStore?: boolean;
 };
 
 export function openSettingsTab(tab: SettingsTabId, options?: { hideSettingsNav?: boolean }): void {
@@ -24,5 +26,11 @@ export function openSettingsTab(tab: SettingsTabId, options?: { hideSettingsNav?
  */
 export function openLLMProviderManagement(): void {
     const detail: OpenSettingsDetail = { tab: 'llm', autoOpenProviderDialog: true };
+    window.dispatchEvent(new CustomEvent(OPEN_SETTINGS_EVENT, { detail }));
+}
+
+/** Settings → Pet with the Pet Store dialog already open. */
+export function openPetStore(): void {
+    const detail: OpenSettingsDetail = { tab: 'pet', autoOpenPetStore: true };
     window.dispatchEvent(new CustomEvent(OPEN_SETTINGS_EVENT, { detail }));
 }

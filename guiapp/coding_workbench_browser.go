@@ -24,9 +24,11 @@ import (
 // working directory. Paths are always relative to the task root so the UI can
 // never navigate outside the selected workspace.
 type CodingWorkbenchDirectoryEntry struct {
-	Name  string `json:"name"`
-	Path  string `json:"path"`
-	IsDir bool   `json:"is_dir"`
+	Name         string `json:"name"`
+	Path         string `json:"path"`
+	IsDir        bool   `json:"is_dir"`
+	IsRegular    bool   `json:"is_regular,omitempty"`
+	RegularKnown bool   `json:"-"`
 }
 
 type CodingWorkbenchDirectoryResponse struct {
@@ -69,6 +71,7 @@ type CodingWorkbenchEntryProperties struct {
 type codingWorkbenchRemoteDirectoryRecord struct {
 	Name      string `json:"name"`
 	IsDir     bool   `json:"is_dir"`
+	IsRegular *bool  `json:"is_regular"`
 	Truncated *bool  `json:"truncated"`
 }
 
@@ -217,6 +220,7 @@ func parseCodingWorkbenchRemoteDirectoryRecords(raw, relativePath string) ([]Cod
 		}
 		entries = append(entries, CodingWorkbenchDirectoryEntry{
 			Name: item.Name, Path: path.Join(relativePath, item.Name), IsDir: item.IsDir,
+			IsRegular: item.IsRegular != nil && *item.IsRegular, RegularKnown: item.IsRegular != nil,
 		})
 	}
 	sortCodingWorkbenchDirectoryEntries(entries)
@@ -469,10 +473,18 @@ func (a *App) GetCodingWorkbenchDirectory(projectPath, relativePath string) (Cod
 }
 
 func (a *App) getRemoteCodingWorkbenchDirectory(projectPath, relativePath string) (CodingWorkbenchDirectoryResponse, error) {
+	return a.getRemoteCodingWorkbenchDirectoryContext(context.Background(), projectPath, relativePath)
+}
+
+func (a *App) getRemoteCodingWorkbenchDirectoryContext(ctx context.Context, projectPath, relativePath string) (CodingWorkbenchDirectoryResponse, error) {
 	sessionID, root, err := a.acpRemoteSSHSession(projectPath)
 	if err != nil {
 		return CodingWorkbenchDirectoryResponse{}, err
 	}
+	return a.readRemoteCodingWorkbenchDirectoryContext(ctx, sessionID, root, relativePath)
+}
+
+func (a *App) readRemoteCodingWorkbenchDirectoryContext(ctx context.Context, sessionID, root, relativePath string) (CodingWorkbenchDirectoryResponse, error) {
 	absPath := codingWorkbenchBrowserRemotePath(root, relativePath)
 	if !remotePathWithinDir(absPath, root) {
 		return CodingWorkbenchDirectoryResponse{}, fmt.Errorf("path outside remote work_dir")
@@ -504,27 +516,29 @@ try:
             if entry.name.strip().startswith("."):
                 continue
             is_dir = False
+            is_regular = False
             try:
                 is_dir = bool(entry.is_dir(follow_symlinks=False))
+                is_regular = stat.S_ISREG(entry.stat(follow_symlinks=False).st_mode)
             except OSError:
                 is_dir = False
-            rows.append((entry.name, is_dir))
+            rows.append((entry.name, is_dir, is_regular))
             if len(rows) > limit:
                 break
 except OSError as exc:
     raise SystemExit(str(exc))
 truncated = len(rows) > limit
 print(json.dumps({"truncated": truncated}))
-for name, is_dir in rows[:limit]:
+for name, is_dir, is_regular in rows[:limit]:
     try:
-        print(json.dumps({"name": name, "is_dir": is_dir}, ensure_ascii=True))
+        print(json.dumps({"name": name, "is_dir": is_dir, "is_regular": is_regular}, ensure_ascii=True))
     except (TypeError, ValueError, UnicodeError):
         continue
 `, codingWorkbenchBrowserMaxEntries)
 	// Dedicated exec channel: the login PTY is shared with the coding agent.
 	// Listing through it captured the agent's ssh_read_file dump and the next
 	// shell prompt, which the preview then showed as the directory error.
-	raw, err := a.codingWorkbenchRemoteExec(sessionID, fmt.Sprintf("%s %s %s", remotePythonCommand(script), remoteShellQuote(root), remoteShellQuote(absPath)), 15*time.Second)
+	raw, err := a.codingWorkbenchRemoteExecContext(ctx, sessionID, fmt.Sprintf("%s %s %s", remotePythonCommand(script), remoteShellQuote(root), remoteShellQuote(absPath)), 15*time.Second)
 	if err != nil {
 		return CodingWorkbenchDirectoryResponse{}, err
 	}
@@ -544,6 +558,13 @@ for name, is_dir in rows[:limit]:
 // Stdout is the command's own output. A non-zero exit becomes a short error;
 // PTY prompts and numbered file dumps are not forwarded to the preview.
 func (a *App) codingWorkbenchRemoteExec(sessionID, command string, timeout time.Duration) (string, error) {
+	return a.codingWorkbenchRemoteExecContext(context.Background(), sessionID, command, timeout)
+}
+
+func (a *App) codingWorkbenchRemoteExecContext(ctx context.Context, sessionID, command string, timeout time.Duration) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if a == nil {
 		return "", fmt.Errorf("AI assistant not initialized")
 	}
@@ -554,7 +575,7 @@ func (a *App) codingWorkbenchRemoteExec(sessionID, command string, timeout time.
 	if timeout <= 0 {
 		timeout = 15 * time.Second
 	}
-	result, err := hub.ensureIMHandler().runRemoteSetupCommand(context.Background(), sessionID, command, timeout)
+	result, err := hub.ensureIMHandler().runRemoteSetupCommand(ctx, sessionID, command, timeout)
 	if err != nil {
 		log.Printf("[coding-workbench] remote exec failed session=%s err=%v", sessionID, err)
 		return "", fmt.Errorf("%s", compactRemoteSSHError(err.Error()))

@@ -16,11 +16,16 @@ const LinkPrefix = "maclaw://nav/"
 // features is the left-rail pages a pinned banner can open, in picker order.
 // settings-<tab> opens that settings tab with the category rail visible.
 // settings-llm-providers opens LLM Config and the provider-management dialog.
-// checkin runs the sidebar daily check-in. The admin forms and the desktop
-// client repeat these ids. A drift test checks those copies.
+// settings-pet-store opens Pet settings and the Pet Store dialog.
+// companion opens the file-companion window. online-update runs the About
+// page update check. checkin runs the sidebar daily check-in.
+// create-task is the banner action that starts a task. The bare id is not a
+// page: only ParseCreateTask's query form is stored. The admin forms and the
+// desktop client repeat these ids. A drift test checks those copies.
 var features = []string{
 	"workbench",
 	"tasks",
+	"create-task",
 	"apps",
 	"experts",
 	"workflows",
@@ -30,6 +35,7 @@ var features = []string{
 	"mcp",
 	"files",
 	"knowledge",
+	"companion",
 	"latex-templates",
 	"im",
 	"email",
@@ -40,6 +46,7 @@ var features = []string{
 	"settings-proxy",
 	"settings-ui",
 	"settings-pet",
+	"settings-pet-store",
 	"settings-programming",
 	"settings-latex",
 	"settings-ppt-styles",
@@ -70,6 +77,7 @@ var features = []string{
 	"checkin",
 	"bots",
 	"about",
+	"online-update",
 }
 
 var featureSet map[string]struct{}
@@ -91,7 +99,7 @@ func IDs() []string {
 // URL is the canonical link for a known id. An unknown id returns "".
 func URL(id string) string {
 	id = strings.ToLower(strings.TrimSpace(id))
-	if _, ok := featureSet[id]; !ok {
+	if _, ok := featureSet[id]; !ok || id == createTaskID {
 		return ""
 	}
 	return LinkPrefix + id
@@ -119,7 +127,7 @@ func Parse(raw string) (string, bool) {
 	if id == "" || strings.ContainsAny(id, "/\\?#") {
 		return "", false
 	}
-	if _, ok := featureSet[id]; !ok {
+	if _, ok := featureSet[id]; !ok || id == createTaskID {
 		return "", false
 	}
 	return id, true
@@ -133,6 +141,13 @@ func Canonical(raw string) (string, bool) {
 	if raw == "" {
 		return "", true
 	}
+	if createTaskLink(raw) {
+		task, ok := ParseCreateTask(raw)
+		if !ok {
+			return "", false
+		}
+		return FormatCreateTask(task)
+	}
 	if id, ok := Parse(raw); ok {
 		return URL(id), true
 	}
@@ -140,6 +155,19 @@ func Canonical(raw string) (string, bool) {
 		return "", false
 	}
 	return raw, true
+}
+
+// createTaskLink reports a maclaw://nav/create-task URL, including one whose
+// query is still invalid. Canonical must not treat that string as an http link.
+func createTaskLink(raw string) bool {
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Opaque != "" {
+		return false
+	}
+	if !strings.EqualFold(parsed.Scheme, "maclaw") || !strings.EqualFold(parsed.Host, "nav") {
+		return false
+	}
+	return strings.ToLower(strings.Trim(parsed.Path, "/")) == createTaskID
 }
 
 // externalHTTP is an http(s) URL with a host. A bare "https://" prefix is not

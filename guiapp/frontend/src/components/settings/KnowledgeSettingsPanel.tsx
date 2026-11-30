@@ -2,6 +2,7 @@ import { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 're
 import { localizeText } from '../../i18n';
 import { EventsOn } from '../../../wailsjs/runtime';
 import { KnowledgeImportDialog } from './KnowledgeImportDialog';
+import { KnowledgeDataOntologyPanel } from './KnowledgeDataOntologyPanel';
 import { KNOWLEDGE_IMPORT_EXPAND_EVENT, consumeKnowledgeImportExpandFlag, useKnowledgeImportOptional } from './KnowledgeImportContext';
 import { consumePendingKnowledgeSearch, KNOWLEDGE_SEARCH_EVENT, peekPendingKnowledgeSearch, type KnowledgeSearchOpenDetail } from '../../utils/knowledgeSearchNavigation';
 import { ConfirmDialog } from '../modals/ConfirmDialog';
@@ -1777,6 +1778,8 @@ export function KnowledgeSettingsPanel({ lang, showToastMessage }: Props) {
     const [searchResults, setSearchResults] = useState<SearchResult[]>([]);
     const [facets, setFacets] = useState<SearchFacetsResult | null>(null);
     const [structuredCatalog, setStructuredCatalog] = useState<StructuredCatalogResult | null>(null);
+    const [dataOntologyOn, setDataOntologyOn] = useState(false);
+    const [ontologyTable, setOntologyTable] = useState<{ sourceId: string; tableId: string } | null>(null);
     const [qualityReport, setQualityReport] = useState<SourceQualityReport | null>(null);
     const [qualityPlan, setQualityPlan] = useState<SourceQualityMaintenancePlan | null>(null);
     const [executionResult, setExecutionResult] = useState<SourceQualityMaintenanceExecuteResult | null>(null);
@@ -2016,6 +2019,7 @@ export function KnowledgeSettingsPanel({ lang, showToastMessage }: Props) {
         void LoadConfig()
             .then((cfg: any) => {
                 if (cancelled || !cfg) return;
+                setDataOntologyOn(cfg.data_ontology_enabled === true);
                 setHubShareForm(prev => ({
                     ...prev,
                     hubURL: prev.hubURL || cfg.remote_hub_url || '',
@@ -3746,6 +3750,7 @@ export function KnowledgeSettingsPanel({ lang, showToastMessage }: Props) {
                                             <span className="knowledge-muted-line">{selectedExportSourceIDs.length
                                                 ? t(`Sharing ${selectedExportSourceIDs.length} selected item(s). Change the scope in the source list behind this dialog.`, `将分享已选择的 ${selectedExportSourceIDs.length} 项；如需调整范围，请关闭弹窗后在来源列表中修改。`)
                                                 : t('No item is selected, so sharing will include the whole knowledge base.', '未选择条目，因此将分享整库。')}</span>
+                                            <span className="knowledge-muted-line">{t('Confirmed data ontology is published with this knowledge share.', '已确认的数据本体随这份知识一起发布')}</span>
                                         </div>
                                         <div className="knowledge-share-modal__footer">
                                             <button type="button" className="knowledge-button knowledge-button--secondary" disabled={busy === 'shareToHub'} onClick={() => setShowHubShareDialog(false)}>
@@ -4395,6 +4400,31 @@ export function KnowledgeSettingsPanel({ lang, showToastMessage }: Props) {
                                             {busy === 'structuredCatalog' ? t('Loading catalog...', '加载目录中...') : t('Refresh catalog', '刷新目录')}
                                         </button>
                                     </div>
+                                    {dataOntologyOn ? (structuredCatalog?.tables || []).map((table, index) => {
+                                        const label = table.sheet_name || table.table_title || t('Table', '表');
+                                        const canOpen = !!(table.id && table.source_id);
+                                        const selected = canOpen && ontologyTable?.tableId === table.id && ontologyTable?.sourceId === table.source_id;
+                                        return (
+                                            <div key={table.id || `${label}-${index}`} className="knowledge-inline-actions">
+                                                <span>{label}{typeof table.row_count === 'number' ? ` · ${table.row_count}` : ''}</span>
+                                                <button
+                                                    type="button"
+                                                    className="knowledge-button knowledge-button--secondary"
+                                                    disabled={!canOpen || searchFiltersLocked}
+                                                    aria-pressed={selected}
+                                                    onClick={() => {
+                                                        if (!canOpen || !table.id || !table.source_id) return;
+                                                        setOntologyTable({ sourceId: table.source_id, tableId: table.id });
+                                                    }}
+                                                >
+                                                    {t('Data ontology', '数据本体')}
+                                                </button>
+                                            </div>
+                                        );
+                                    }) : null}
+                                    {dataOntologyOn && ontologyTable ? (
+                                        <KnowledgeDataOntologyPanel sourceId={ontologyTable.sourceId} tableId={ontologyTable.tableId} />
+                                    ) : null}
                                 </div>
                             )}
                     </div>

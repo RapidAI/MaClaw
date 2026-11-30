@@ -114,6 +114,13 @@ type Notification struct {
 	PinnedForever bool   `json:"pinned_forever"`
 	LinkURL       string `json:"link_url"`
 	ButtonText    string `json:"button_text"`
+	// DisplayRepeat is once or many. DisplayCycle is empty (forever) or
+	// day, week, month, year. Only the floating pinned banner reads them.
+	// Once retires that banner on the computer that clicked the button
+	// until the cycle ends. Many does not retire it. Default for a new
+	// pin is once with no cycle.
+	DisplayRepeat string `json:"display_repeat,omitempty"`
+	DisplayCycle  string `json:"display_cycle,omitempty"`
 	// SourceLang is the language the admin wrote. Locales holds that text plus
 	// each translated language. A cascade from HubCenter already carries both,
 	// and Hub stores them without translating again.
@@ -149,6 +156,10 @@ type CreateRequest struct {
 	PinnedForever bool   `json:"pinned_forever"`
 	LinkURL       string `json:"link_url"`
 	ButtonText    string `json:"button_text"`
+	// DisplayRepeat / DisplayCycle are the floating-banner schedule.
+	// Empty repeat on a pin becomes once. Empty cycle means forever.
+	DisplayRepeat string `json:"display_repeat,omitempty"`
+	DisplayCycle  string `json:"display_cycle,omitempty"`
 	// SourceLang is the language of Title and Content. TargetLangs are the
 	// languages to store; the default is all four desktop languages. Locales,
 	// when already filled, is stored as-is and is not translated again.
@@ -186,6 +197,11 @@ type ClientNotification struct {
 	PinnedForever bool                  `json:"pinned_forever,omitempty"`
 	LinkURL       string                `json:"link_url,omitempty"`
 	ButtonText    string                `json:"button_text,omitempty"`
+	// DisplayRepeat is once or many. DisplayCycle is empty or a period.
+	// Omitted on notices that are not pinned. An upgraded hub sends many
+	// for a pin stored before the columns existed.
+	DisplayRepeat string `json:"display_repeat,omitempty"`
+	DisplayCycle  string `json:"display_cycle,omitempty"`
 	SourceLang    string                `json:"source_lang,omitempty"`
 	Locales       map[string]LocaleCopy `json:"locales,omitempty"`
 	// Source and SourceID let a client recognize a notice raised by a Hub

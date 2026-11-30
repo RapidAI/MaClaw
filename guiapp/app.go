@@ -783,6 +783,11 @@ type App struct {
 	// next event. With it, completion order == publish order.
 	pinnedPullMu sync.Mutex
 
+	// Pinned-banner button presses on this computer. Closed when the data
+	// directory changes so the next press opens the file in the new directory.
+	pinnedBannerAckOnce sync.Once
+	pinnedBannerAcks    pinnedBannerAckDB
+
 	// permissionSnapshotOnce builds the dual-eval permission snapshot at most
 	// once per App (docs/design/tool-routing-improvement-plan-zh.md Phase 1,
 	// R3). The snapshot is immutable, so the core loop's dual-eval harness can
@@ -6879,6 +6884,7 @@ func (a *App) resetPathBoundStateForDataDirChange() {
 	// handled by the serialized drain as the next epoch rather than silently
 	// retargeting this teardown halfway through.
 	replacementDataDir := filepath.Clean(a.GetDataDir())
+	a.closePinnedBannerAcks()
 	a.retireCodingRuntimeStoreForDataDirChangeTo(replacementDataDir)
 	codingruntime.CancelLiveCodingAttemptsOutsideSQLiteStorePath(filepath.Join(replacementDataDir, "coding_runtime.db"))
 	invalidateLatexVerifiedCache()

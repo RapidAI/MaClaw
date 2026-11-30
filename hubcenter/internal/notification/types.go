@@ -122,6 +122,12 @@ type Notification struct {
 	PinnedForever bool                  `json:"pinned_forever"`
 	LinkURL       string                `json:"link_url"`
 	ButtonText    string                `json:"button_text"`
+	// DisplayRepeat is once or many. DisplayCycle is empty (forever) or
+	// day, week, month, year. Both cascade with the other pin fields.
+	// Once retires the desktop banner after the button click until the
+	// cycle ends. Many does not. A new pin defaults to once.
+	DisplayRepeat string                `json:"display_repeat,omitempty"`
+	DisplayCycle  string                `json:"display_cycle,omitempty"`
 	SourceLang    string                `json:"source_lang,omitempty"`
 	Locales       map[string]LocaleCopy `json:"locales,omitempty"`
 	CreatedBy     string                `json:"created_by"`
@@ -158,6 +164,10 @@ type CreateRequest struct {
 	PinnedForever bool                  `json:"pinned_forever"`
 	LinkURL       string                `json:"link_url"`
 	ButtonText    string                `json:"button_text"`
+	// DisplayRepeat / DisplayCycle are the floating-banner schedule.
+	// Empty repeat on a pin becomes once. Empty cycle means forever.
+	DisplayRepeat string                `json:"display_repeat,omitempty"`
+	DisplayCycle  string                `json:"display_cycle,omitempty"`
 	SourceLang    string                `json:"source_lang,omitempty"`
 	TargetLangs   []string              `json:"target_langs,omitempty"`
 	Locales       map[string]LocaleCopy `json:"locales,omitempty"`

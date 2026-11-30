@@ -3277,7 +3277,12 @@ body {
 .sidebar-task-row {
     position: relative;
     background: transparent;
-    transition: background 0.15s ease, box-shadow 0.15s ease;
+    /* box-shadow is deliberately not transitioned: the selected row's frame
+       and left bar are inset box shadows (110-mc-app-shell.css), and macOS
+       WebKit can park a transitioned value at its start state when the fixed
+       context-menu scrim forces a layer rebuild — the frame would vanish
+       while .is-active is still set. */
+    transition: background 0.15s ease;
 }
 
 .sidebar-task-row:hover:not(.is-busy):not(.is-active) {
@@ -5151,71 +5156,6 @@ details[open] > .assistant-reasoning-summary::before { transform: rotate(90deg);
     font-size: 0.72rem;
     line-height: 1;
     font-weight: 700;
-}
-
-/* Migrated from inline styles in SidebarTaskEvidencePanel. */
-.step-root {
-    margin: 3px 0 5px 22px;
-    padding: 6px 7px;
-    border: 1px solid var(--theme-border);
-    border-radius: var(--radius-sm);
-    background: color-mix(in srgb, var(--theme-surface) 88%, var(--theme-text-primary) 4%);
-    min-width: 0;
-}
-
-.step-title {
-    font-size: 0.64rem;
-    font-weight: 700;
-    color: var(--theme-text-secondary);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-.step-count {
-    font-size: 0.6rem;
-    color: var(--theme-text-muted);
-    opacity: 0.75;
-    flex-shrink: 0;
-}
-
-.step-workflow-row {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    margin-bottom: 5px;
-    min-width: 0;
-}
-
-.step-empty {
-    font-size: 0.64rem;
-    color: var(--theme-text-muted);
-    opacity: 0.75;
-}
-
-.step-error-row {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 0.64rem;
-    color: var(--theme-text-secondary);
-    line-height: 1.35;
-}
-
-.step-error-text {
-    min-width: 0;
-    flex: 1;
-}
-
-.step-artifact-label {
-    flex: 1;
-    min-width: 0;
-    font-size: 0.64rem;
-    color: var(--theme-text-primary);
-    opacity: 0.82;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
 }
 
 /* Migrated from inline styles in FavoriteEmployeeReplacePicker. */
@@ -29911,96 +29851,6 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
     background: var(--theme-primary);
     box-shadow: none;
 }
-/* Daily check-in rail entry: same vertical pill geometry as the Bot entry
-   (icon chip above the label) so it stops reading as a stray row, but with an
-   amber CTA treatment — tinted pill, filled gradient badge, pulse dot — until
-   today's reward is claimed, then it settles into the muted gray state.
-   The doubled --checkin class outranks the !important rail resets
-   (.left-nav-item:not(--bot) geometry and .mc-nav-rail .sidebar-item wash). */
-.sidebar .left-nav-item.left-nav-item--checkin.left-nav-item--checkin {
-    --mc-checkin-accent: #f59e0b;
-    --mc-checkin-ink: color-mix(in srgb, #f59e0b 76%, var(--theme-text-primary));
-    flex-direction: column;
-    justify-content: center;
-    align-items: center;
-    width: auto !important;
-    min-height: 52px !important;
-    margin: 2px 6px !important;
-    gap: 6px;
-    border-radius: var(--radius-lg);
-    overflow: visible;
-    padding: 6px 0;
-    border: none;
-    text-align: center;
-    background: color-mix(in srgb, var(--mc-checkin-accent) 13%, var(--theme-surface)) !important;
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mc-checkin-accent) 42%, transparent) !important;
-}
-.sidebar .left-nav-item.left-nav-item--checkin.left-nav-item--checkin:not(:disabled):hover {
-    background: color-mix(in srgb, var(--mc-checkin-accent) 21%, var(--theme-surface)) !important;
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mc-checkin-accent) 58%, transparent), 0 6px 16px -6px color-mix(in srgb, var(--mc-checkin-accent) 55%, transparent) !important;
-    transform: translateY(-1px);
-}
-.sidebar .left-nav-item.left-nav-item--checkin.left-nav-item--checkin:not(:disabled):active { transform: translateY(0); }
-.sidebar .left-nav-item.left-nav-item--checkin .sidebar-icon { width: auto; height: auto; margin: 0; }
-.sidebar .left-nav-item.left-nav-item--checkin .sidebar-icon .checkin-nav-icon-badge {
-    position: relative;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 36px;
-    height: 36px;
-    border-radius: var(--radius-lg);
-    filter: none;
-    opacity: 1;
-    color: #fff;
-    background: linear-gradient(140deg, #fbbf24, #f59e0b 52%, #d97706);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .35), 0 3px 9px -3px color-mix(in srgb, var(--mc-checkin-accent, #f59e0b) 60%, transparent);
-    transition: box-shadow var(--transition-fast), transform var(--transition-fast);
-}
-.sidebar .left-nav-item.left-nav-item--checkin:not(:disabled):hover .sidebar-icon .checkin-nav-icon-badge {
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .35), 0 5px 13px -3px color-mix(in srgb, var(--mc-checkin-accent, #f59e0b) 68%, transparent);
-}
-/* Unclaimed-only attention dot; hidden once today's reward is claimed. */
-.sidebar .left-nav-item.left-nav-item--checkin:not(.checked-in):not(:disabled) .sidebar-icon .checkin-nav-icon-badge::before {
-    content: '';
-    position: absolute;
-    top: -3px;
-    right: -3px;
-    width: 9px;
-    height: 9px;
-    border-radius: 50%;
-    background: var(--theme-danger);
-}
-@media (prefers-reduced-motion: no-preference) {
-    .sidebar .left-nav-item.left-nav-item--checkin:not(.checked-in):not(:disabled) .sidebar-icon .checkin-nav-icon-badge::before {
-        animation: mc-checkin-dot-pulse 2.2s ease-out infinite;
-    }
-    @keyframes mc-checkin-dot-pulse {
-        0% { box-shadow: 0 0 0 0 rgba(239, 68, 68, .5); }
-        70%, 100% { box-shadow: 0 0 0 7px rgba(239, 68, 68, 0); }
-    }
-}
-.sidebar .left-nav-item.left-nav-item--checkin > .bot-nav-label {
-    color: var(--mc-checkin-ink, #b45309);
-    font-size: 12px;
-    line-height: 1.2;
-    font-weight: 700;
-}
-/* Claimed: muted gray pill, no dot, no glow. */
-.sidebar .left-nav-item.left-nav-item--checkin.checked-in {
-    background: color-mix(in srgb, var(--theme-text-muted) 9%, var(--theme-surface)) !important;
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--theme-text-muted) 24%, transparent) !important;
-}
-/* Pending request (in flight, not yet claimed): keep the amber look, dim only. */
-.sidebar .left-nav-item.left-nav-item--checkin:disabled:not(.checked-in) { opacity: .72; }
-.sidebar .left-nav-item.left-nav-item--checkin.checked-in .sidebar-icon .checkin-nav-icon-badge {
-    color: var(--theme-text-muted);
-    background: color-mix(in srgb, var(--theme-text-muted) 14%, var(--theme-surface));
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--theme-text-muted) 28%, transparent);
-}
-.sidebar .left-nav-item.left-nav-item--checkin.checked-in > .bot-nav-label {
-    color: var(--theme-text-muted);
-}
 /* Referral (推荐) rail entry: vertical pill geometry matching the Bot entry —
    primary-tinted badge chip above the label, plus a static attention dot.
    Excluded from the generic reset above so none of these declarations have
@@ -30431,8 +30281,12 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 .mc-task-pane .sidebar-task-row [data-task-title] { color: var(--theme-text-primary); font-size: 13px; font-weight: 600; }
 .mc-task-pane .sidebar-task-row small { color: var(--theme-text-muted); font-size: 11px; }
 
-/* Reference task interactions */
-.mc-task-pane .sidebar-task-row { transition: background .16s ease, border-color .16s ease, transform .16s ease; }
+/* Reference task interactions. border-color and box-shadow are deliberately
+   NOT transitioned: the selected frame is the inset box-shadow ring owned by
+   110-mc-app-shell.css (macOS WebKit drops a sub-pixel border stroke when the
+   fixed menu scrim mounts rebuilds layers), and an interrupted transition can
+   park a painted value at its transparent/none start state. Background only. */
+.mc-task-pane .sidebar-task-row { transition: background .16s ease, transform .16s ease; }
 .mc-task-pane .sidebar-task-row:hover { transform: translateX(1px); }
 .mc-task-pane .sidebar-task-row.is-busy { cursor: progress; }
 
@@ -30859,9 +30713,20 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 .mc-task-execution-header span:not(:where([data-notification-tree] span)) { color:var(--mc-accent, #2e75cb); font-size:13px; }
 .mc-task-execution-actions { display:flex; align-items:center; gap:10px; flex-shrink:0; --wails-draggable: no-drag; }
 .mc-task-execution-actions button:not(:where([data-notification-tree] button)) { border:1px solid var(--theme-border); background:var(--theme-surface); border-radius: var(--radius-md); padding:8px 14px; color:var(--theme-text-secondary); cursor:pointer; white-space:nowrap; }
-.mc-task-execution-actions .task-skill-pause-btn { display:inline-flex; align-items:center; justify-content:center; gap:4px; width:36px; height:32px; padding:0; box-sizing:border-box; }
+.mc-task-execution-actions .task-skill-pause-btn { display:inline-flex; align-items:center; justify-content:center; gap:4px; width:36px; height:32px; padding:0; box-sizing:border-box; position:relative; }
 .mc-task-execution-actions .task-skill-pause-btn:disabled { cursor: progress; opacity: 0.72; }
 .mc-task-execution-actions .task-skill-pause-btn:disabled .aiti-recording-dot { animation: none; }
+/* Busy (record-toggle in flight): dot + icon + the shared aria-busy spinner
+   added up to ~42px inside the 36px square. Hide the dot (busy is not a
+   recording state), dim the icon and center the spinner — same treatment as
+   the busy .task-icon-btn rules above. */
+.mc-task-execution-actions .task-skill-pause-btn[aria-busy="true"] .aiti-recording-dot { display: none; }
+.mc-task-execution-actions .task-skill-pause-btn[aria-busy="true"] svg { opacity: 0.3; }
+.mc-task-execution-actions .task-skill-pause-btn[aria-busy="true"]::after {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+}
 /* Notification bell in the task header (mirrors the welcome-view title-bar
    bell; .ai-titlebar-tool chrome applies here too). The dropdown panel is
    position:absolute top:100%, so the header must be its containing block.
@@ -31789,6 +31654,42 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
   border: 1px solid var(--theme-border);
   border-radius: var(--radius-lg);
   background: color-mix(in srgb, var(--theme-primary) 4%, var(--theme-surface-muted));
+}
+/* The stats panel costs zero layout space: it is either display:none or an
+   absolute card hovering above the machine tab row — it NEVER enters normal
+   flow, so appearing and disappearing cannot shift or flicker the list below.
+   .mc-task-machine-zone is the positioning context (it wraps the panel and
+   TaskMachineBar): floating, the panel drops out of flow, the zone collapses
+   to the tab row's height alone, and bottom: calc(100% + 4px) hovers the card
+   just above the tabs' top edge — over the freed space and the toolbar above
+   it, never covering the tabs, so switching tabs (incl. 云端 → 本机) is
+   untouched. A non-default filter pins the card visible (still out of flow);
+   clearing it hides the card with the same zero-shift rule. */
+.mc-task-machine-zone {
+  position: relative;
+  min-width: 0;
+}
+.mc-task-pane .mc-task-filter-stack[data-stats-mode='hidden'] {
+  display: none;
+}
+.mc-task-pane .mc-task-filter-stack[data-stats-mode='float'] {
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  bottom: calc(100% + 4px);
+  z-index: 40;
+  margin: 0;
+  box-shadow: var(--shadow-lg);
+  animation: mc-task-stats-float-in 120ms ease-out;
+}
+@keyframes mc-task-stats-float-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mc-task-pane .mc-task-filter-stack[data-stats-mode='float'] {
+    animation: none;
+  }
 }
 /* Panel header line (最近任务 / 我的任务列表) lives inside the same bordered
    panel as the filter chips. Replaces the old standalone .mc-task-section-label,
@@ -34150,11 +34051,18 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
 }
 .mc-task-pane .sidebar-task-row.is-active {
   background: var(--theme-surface-muted) !important;
-  /* Owns the selected frame. This selector outranks the transparent
-     shorthand above. Hover rules must not set border-color or they
-     paint a frame back on the other cards. */
-  border-color: color-mix(in srgb, var(--theme-primary) 32%, var(--theme-border));
-  box-shadow: inset 3px 0 0 var(--mc-accent, #2e75cb) !important;
+  /* The selected frame is the inset ring below. The 1px transparent border
+     from the base rule stays only for size stability — do NOT paint the
+     frame with border-color: macOS WebKit drops a sub-pixel border stroke
+     when the fixed-position context-menu scrim mounts and forces a layer
+     rebuild (2026-11-30 right-click report — the row kept .is-active but
+     the painted frame vanished). Box shadows fill in the background paint
+     pass, survive compositing changes, and are not transitioned. Keep the
+     base border transparent everywhere: a hover border-color would paint a
+     second frame back onto the cards. */
+  box-shadow:
+    inset 3px 0 0 var(--mc-accent, #2e75cb),
+    inset 0 0 0 1px color-mix(in srgb, var(--theme-primary) 32%, var(--theme-border)) !important;
 }
 .mc-task-pane .sidebar-task-row[data-task-drop-target='true'] {
   box-shadow: inset 0 2px 0 var(--theme-primary) !important;

@@ -1,6 +1,7 @@
 package guiapp
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 )
 
 type repoWikiWorkspace struct {
+	ctx         context.Context
 	kind        string
 	app         *App
 	projectPath string
@@ -24,31 +26,48 @@ type repoWikiWorkspace struct {
 }
 
 func (a *App) newRepoWikiWorkspace(projectPath string) (*repoWikiWorkspace, error) {
+	return a.newRepoWikiWorkspaceContext(context.Background(), projectPath)
+}
+
+func (a *App) newRepoWikiWorkspaceContext(ctx context.Context, projectPath string) (*repoWikiWorkspace, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	projectPath = normalizeProjectSessionPath(projectPath)
 	if a == nil || projectPath == "" {
 		return nil, fmt.Errorf("project path is required")
 	}
 	if instanceID := cloudAgentBrowseInstanceID(projectPath); instanceID != "" {
-		return &repoWikiWorkspace{kind: "cloud", app: a, projectPath: projectPath, instanceID: instanceID}, nil
+		return &repoWikiWorkspace{ctx: ctx, kind: "cloud", app: a, projectPath: projectPath, instanceID: instanceID}, nil
 	}
 	if a.GetCodingWorkbenchStatus(projectPath).Kind == "remote" {
 		sessionID, root, err := a.acpRemoteSSHSession(projectPath)
 		if err != nil {
 			return nil, err
 		}
-		return &repoWikiWorkspace{kind: "remote", app: a, projectPath: projectPath, root: root, sessionID: sessionID}, nil
+		return &repoWikiWorkspace{ctx: ctx, kind: "remote", app: a, projectPath: projectPath, root: root, sessionID: sessionID}, nil
 	}
 	root, err := codingWorkbenchBrowserLocalRoot(a, projectPath)
 	if err != nil {
 		return nil, err
 	}
-	return &repoWikiWorkspace{kind: "local", app: a, projectPath: projectPath, root: root}, nil
+	return &repoWikiWorkspace{ctx: ctx, kind: "local", app: a, projectPath: projectPath, root: root}, nil
+}
+
+func (w *repoWikiWorkspace) context() context.Context {
+	if w != nil && w.ctx != nil {
+		return w.ctx
+	}
+	return context.Background()
 }
 
 func (w *repoWikiWorkspace) dirExists() (bool, error) {
+	if err := w.context().Err(); err != nil {
+		return false, err
+	}
 	switch w.kind {
 	case "cloud":
-		props, err := w.app.getCloudAgentWorkbenchEntryProperties(w.instanceID, repoWikiDir)
+		props, err := w.app.getCloudAgentWorkbenchEntryPropertiesContext(w.context(), w.instanceID, repoWikiDir)
 		if err == nil {
 			return props.IsDir, nil
 		}
@@ -57,7 +76,7 @@ func (w *repoWikiWorkspace) dirExists() (bool, error) {
 		}
 		return false, err
 	case "remote":
-		raw, err := w.app.codingWorkbenchRemoteExec(w.sessionID, remotePythonCommand(repoWikiRemoteExistsScript)+" "+remoteShellQuote(w.root), 10*time.Second)
+		raw, err := w.app.codingWorkbenchRemoteExecContext(w.context(), w.sessionID, remotePythonCommand(repoWikiRemoteExistsScript)+" "+remoteShellQuote(w.root), 10*time.Second)
 		if err != nil {
 			return false, err
 		}
@@ -74,26 +93,30 @@ func (w *repoWikiWorkspace) dirExists() (bool, error) {
 }
 
 func (w *repoWikiWorkspace) listPages() ([]RepoWikiPage, error) {
+	if err := w.context().Err(); err != nil {
+		return nil, err
+	}
 	entries := []CodingWorkbenchDirectoryEntry{}
 	switch w.kind {
 	case "cloud":
-		listing, err := w.app.getCloudAgentWorkbenchDirectory(w.instanceID, repoWikiDir)
+		listing, err := w.app.getCloudAgentWorkbenchDirectoryContext(w.context(), w.instanceID, repoWikiDir)
 		if err != nil {
 			return nil, err
 		}
 		entries = listing.Entries
 	case "remote":
-		listing, err := w.app.getRemoteCodingWorkbenchDirectory(w.projectPath, repoWikiDir)
+		listing, err := w.app.readRemoteCodingWorkbenchDirectoryContext(w.context(), w.sessionID, w.root, repoWikiDir)
 		if err != nil {
 			return nil, err
 		}
 		entries = listing.Entries
 	default:
-		dirPath, err := repoWikiRequireLocalDir(w.root)
+		wikiRoot, err := openRepoWikiLocalRoot(w.root)
 		if err != nil {
 			return nil, err
 		}
-		dir, err := os.Open(dirPath)
+		defer wikiRoot.Close()
+		dir, err := wikiRoot.Open(".")
 		if err != nil {
 			return nil, err
 		}
@@ -106,12 +129,16 @@ func (w *repoWikiWorkspace) listPages() ([]RepoWikiPage, error) {
 			if !child.Type().IsRegular() || strings.HasPrefix(child.Name(), ".") {
 				continue
 			}
-			entries = append(entries, CodingWorkbenchDirectoryEntry{Name: child.Name(), Path: repoWikiDir + "/" + child.Name()})
+			entries = append(entries, CodingWorkbenchDirectoryEntry{Name: child.Name(), Path: repoWikiDir + "/" + child.Name(), IsRegular: true, RegularKnown: true})
 		}
 	}
+	return repoWikiPagesFromEntries(entries), nil
+}
+
+func repoWikiPagesFromEntries(entries []CodingWorkbenchDirectoryEntry) []RepoWikiPage {
 	pages := make([]RepoWikiPage, 0, len(entries))
 	for _, entry := range entries {
-		if entry.IsDir || !strings.HasSuffix(strings.ToLower(entry.Name), ".md") {
+		if entry.IsDir || (entry.RegularKnown && !entry.IsRegular) || !strings.HasSuffix(strings.ToLower(entry.Name), ".md") {
 			continue
 		}
 		pagePath := repoWikiDir + "/" + entry.Name
@@ -126,10 +153,13 @@ func (w *repoWikiWorkspace) listPages() ([]RepoWikiPage, error) {
 		}
 		return pages[i].Path < pages[j].Path
 	})
-	return pages, nil
+	return pages
 }
 
 func (w *repoWikiWorkspace) readFile(relativePath string, maxBytes int) ([]byte, error) {
+	if err := w.context().Err(); err != nil {
+		return nil, err
+	}
 	cleaned, err := cleanRepoWikiPagePath(relativePath)
 	if err != nil && relativePath != repoWikiStateFile {
 		return nil, err
@@ -140,10 +170,10 @@ func (w *repoWikiWorkspace) readFile(relativePath string, maxBytes int) ([]byte,
 	rel := strings.TrimPrefix(cleaned, repoWikiDir+"/")
 	switch w.kind {
 	case "cloud":
-		_, _, _, data, _, err := w.app.cloudAgentReadFile(w.instanceID, cleaned, int64(maxBytes))
+		_, _, _, data, _, err := w.app.cloudAgentReadFileContext(w.context(), w.instanceID, cleaned, int64(maxBytes))
 		return data, err
 	case "remote":
-		raw, err := w.app.codingWorkbenchRemoteExec(w.sessionID, remotePythonCommand(repoWikiRemoteReadScript)+" "+remoteShellQuote(w.root)+" "+remoteShellQuote(rel)+" "+fmt.Sprintf("%d", maxBytes), 15*time.Second)
+		raw, err := w.app.codingWorkbenchRemoteExecContext(w.context(), w.sessionID, remotePythonCommand(repoWikiRemoteReadScript)+" "+remoteShellQuote(w.root)+" "+remoteShellQuote(rel)+" "+fmt.Sprintf("%d", maxBytes), 15*time.Second)
 		if err != nil {
 			return nil, err
 		}
@@ -160,6 +190,9 @@ func (w *repoWikiWorkspace) readFile(relativePath string, maxBytes int) ([]byte,
 }
 
 func (w *repoWikiWorkspace) writeFile(relativePath string, data []byte) error {
+	if err := w.context().Err(); err != nil {
+		return err
+	}
 	cleaned, err := cleanRepoWikiPagePath(relativePath)
 	if err != nil && relativePath != repoWikiStateFile {
 		return err
@@ -170,48 +203,89 @@ func (w *repoWikiWorkspace) writeFile(relativePath string, data []byte) error {
 	rel := strings.TrimPrefix(cleaned, repoWikiDir+"/")
 	switch w.kind {
 	case "cloud":
-		_, err := w.app.cloudAgentOp(w.instanceID, "cloud_repo_wiki_write", map[string]any{
+		_, err := w.app.cloudAgentOpContext(w.context(), w.instanceID, "cloud_repo_wiki_write", map[string]any{
 			"path":        cleaned,
 			"data_base64": base64.StdEncoding.EncodeToString(data),
 		})
 		return err
 	case "remote":
-		_, err := w.app.codingWorkbenchRemoteExec(w.sessionID, remotePythonCommand(repoWikiRemoteWriteScript)+" "+remoteShellQuote(w.root)+" "+remoteShellQuote(rel)+" "+remoteShellQuote(base64.StdEncoding.EncodeToString(data)), 20*time.Second)
+		_, err := w.app.codingWorkbenchRemoteExecContext(w.context(), w.sessionID, remotePythonCommand(repoWikiRemoteWriteScript)+" "+remoteShellQuote(w.root)+" "+remoteShellQuote(rel)+" "+remoteShellQuote(base64.StdEncoding.EncodeToString(data)), 20*time.Second)
 		return err
 	default:
 		return writeRepoWikiLocalFile(w.root, cleaned, data)
 	}
 }
 
-func (w *repoWikiWorkspace) mkdirDir() error {
+// mkdirDir reports whether this call created .repowiki. An existing directory
+// is success with created=false, so a later rollback does not delete it.
+func (w *repoWikiWorkspace) mkdirDir() (bool, error) {
+	if err := w.context().Err(); err != nil {
+		return false, err
+	}
 	switch w.kind {
 	case "cloud":
-		return w.app.mkdirCloudAgent(w.instanceID, repoWikiDir)
+		raw, err := w.app.cloudAgentOpContext(w.context(), w.instanceID, "cloud_mkdir", map[string]any{"path": repoWikiDir})
+		if err != nil {
+			return false, err
+		}
+		return repoWikiMkdirCreated(raw)
 	case "remote":
-		_, err := w.app.codingWorkbenchRemoteExec(w.sessionID, remotePythonCommand(repoWikiRemoteMkdirScript)+" "+remoteShellQuote(w.root), 10*time.Second)
-		return err
+		raw, err := w.app.codingWorkbenchRemoteExecContext(w.context(), w.sessionID, remotePythonCommand(repoWikiRemoteMkdirScript)+" "+remoteShellQuote(w.root), 10*time.Second)
+		if err != nil {
+			return false, err
+		}
+		return repoWikiMkdirCreated(raw)
 	default:
 		target := filepath.Join(w.root, repoWikiDir)
 		info, err := os.Lstat(target)
 		if err == nil {
-			if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-				return fmt.Errorf("Repo Wiki 目录不是普通目录")
+			if !repoWikiLocalDirAllowed(info) {
+				return false, fmt.Errorf("Repo Wiki 目录不是普通目录")
 			}
-			return nil
+			return false, nil
 		}
 		if !os.IsNotExist(err) {
-			return err
+			return false, err
 		}
-		return os.Mkdir(target, 0o755)
+		if err := os.Mkdir(target, 0o755); err != nil {
+			if os.IsExist(err) {
+				info, statErr := os.Lstat(target)
+				if statErr == nil && repoWikiLocalDirAllowed(info) {
+					return false, nil
+				}
+			}
+			return false, err
+		}
+		return true, nil
 	}
 }
 
+func repoWikiMkdirCreated(raw string) (bool, error) {
+	raw = strings.TrimSpace(raw)
+	switch raw {
+	case "created":
+		return true, nil
+	case "existed":
+		return false, nil
+	}
+	var payload struct {
+		Created bool `json:"created"`
+	}
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil || raw == "" {
+		return false, fmt.Errorf("Repo Wiki 目录无法创建")
+	}
+	return payload.Created, nil
+}
+
 func (w *repoWikiWorkspace) removeDir() error {
+	if err := w.context().Err(); err != nil {
+		return err
+	}
 	switch w.kind {
 	case "cloud":
-		return w.app.deleteCloudAgentWorkbenchEntry(w.instanceID, repoWikiDir)
+		return w.app.deleteCloudAgentWorkbenchEntryContext(w.context(), w.instanceID, repoWikiDir)
 	case "remote":
-		_, err := w.app.codingWorkbenchRemoteExec(w.sessionID, remotePythonCommand(repoWikiRemoteRemoveScript)+" "+remoteShellQuote(w.root), 15*time.Second)
+		_, err := w.app.codingWorkbenchRemoteExecContext(w.context(), w.sessionID, remotePythonCommand(repoWikiRemoteRemoveScript)+" "+remoteShellQuote(w.root), 15*time.Second)
 		return err
 	default:
 		target := filepath.Join(w.root, repoWikiDir)
@@ -222,7 +296,7 @@ func (w *repoWikiWorkspace) removeDir() error {
 			}
 			return err
 		}
-		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		if !repoWikiLocalDirAllowed(info) {
 			return fmt.Errorf("Repo Wiki 目录不是普通目录")
 		}
 		return os.RemoveAll(target)
@@ -291,26 +365,22 @@ func repoWikiLocalDirInfo(root string) (string, bool, error) {
 		}
 		return target, false, err
 	}
-	if info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.IsDir() {
+	if !repoWikiLocalDirAllowed(info) {
 		return target, false, nil
 	}
 	return target, true, nil
 }
 
+// Directory junctions on Windows are ModeIrregular, not ModeSymlink. Every
+// local gate has to reject both, or enable treats the junction as a normal
+// directory and a later rollback deletes it.
+func repoWikiLocalDirAllowed(info os.FileInfo) bool {
+	return info != nil && info.IsDir() && info.Mode()&(os.ModeSymlink|os.ModeIrregular) == 0
+}
+
 func repoWikiLocalDirExists(root string) (bool, error) {
 	_, exists, err := repoWikiLocalDirInfo(root)
 	return exists, err
-}
-
-func repoWikiRequireLocalDir(root string) (string, error) {
-	target, exists, err := repoWikiLocalDirInfo(root)
-	if err != nil {
-		return "", err
-	}
-	if !exists {
-		return "", fmt.Errorf("Repo Wiki is not enabled")
-	}
-	return target, nil
 }
 
 func openRepoWikiLocalRoot(root string) (*os.Root, error) {
@@ -323,7 +393,7 @@ func openRepoWikiLocalRoot(root string) (*os.Root, error) {
 		_ = projectRoot.Close()
 		return nil, err
 	}
-	if !info.IsDir() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+	if !repoWikiLocalDirAllowed(info) {
 		_ = projectRoot.Close()
 		return nil, fmt.Errorf("Repo Wiki is not enabled")
 	}
@@ -415,8 +485,14 @@ expected = os.path.join(root, '.repowiki')
 target = os.path.realpath(expected)
 if target != expected:
     raise SystemExit('.repowiki must be a real directory inside remote work_dir')
-os.makedirs(target, exist_ok=True)
-print('OK')
+try:
+    os.mkdir(target)
+except FileExistsError:
+    if os.path.islink(expected) or not os.path.isdir(expected):
+        raise SystemExit('.repowiki must be a real directory inside remote work_dir')
+    print('existed')
+else:
+    print('created')
 `
 
 const repoWikiRemoteRemoveScript = `import os, sys, shutil

@@ -4,15 +4,18 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"unicode/utf8"
 )
 
 const (
+	repoWikiDir                      = ".repowiki"
 	repoWikiSnapshotMaxFiles         = 600
 	repoWikiSnapshotMaxDirs          = 150
 	repoWikiSnapshotMaxDepth         = 6
@@ -186,6 +189,37 @@ func readRepoWikiSnapshotDirEntries(handle *os.File, limit int) ([]os.DirEntry, 
 	return entries, len(extra) > 0, nil
 }
 
+var repoWikiCloudWriteRoot = openRepoWikiCloudWriteRoot
+
+var repoWikiCloudWriteSequence uint64
+
+func openRepoWikiCloudWriteRoot(root string) (*os.Root, error) {
+	projectRoot, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	info, err := projectRoot.Lstat(repoWikiDir)
+	if err != nil {
+		_ = projectRoot.Close()
+		return nil, err
+	}
+	if !info.IsDir() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+		_ = projectRoot.Close()
+		return nil, errors.New("Repo Wiki 未开启")
+	}
+	wikiRoot, err := projectRoot.OpenRoot(repoWikiDir)
+	_ = projectRoot.Close()
+	if err != nil {
+		return nil, err
+	}
+	opened, err := wikiRoot.Stat(".")
+	if err != nil || !os.SameFile(info, opened) {
+		_ = wikiRoot.Close()
+		return nil, errors.New("Repo Wiki 未开启")
+	}
+	return wikiRoot, nil
+}
+
 func (rt *Runtime) browseRepoWikiWrite(inst *instance, rel, dataBase64 string) (json.RawMessage, error) {
 	var root string
 	var err error
@@ -197,8 +231,9 @@ func (rt *Runtime) browseRepoWikiWrite(inst *instance, rel, dataBase64 string) (
 		return nil, err
 	}
 	rel = strings.TrimSpace(rel)
-	if !strings.HasPrefix(rel, ".repowiki/") {
-		return nil, errors.New("path must be inside .repowiki")
+	name := strings.TrimPrefix(rel, repoWikiDir+"/")
+	if name == rel || name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\:`) {
+		return nil, errors.New("invalid Repo Wiki page path")
 	}
 	data, err := base64.StdEncoding.DecodeString(dataBase64)
 	if err != nil {
@@ -207,50 +242,37 @@ func (rt *Runtime) browseRepoWikiWrite(inst *instance, rel, dataBase64 string) (
 	if len(data) > repoWikiSnapshotMaxFileBytes {
 		return nil, errors.New("Repo Wiki 页面太大")
 	}
-	wikiDir := filepath.Join(root, ".repowiki")
-	resolvedWiki, resolveErr := resolveInJail(root, ".repowiki")
-	info, err := os.Lstat(wikiDir)
-	if resolveErr != nil || filepath.Clean(resolvedWiki) != filepath.Clean(wikiDir) || err != nil ||
-		info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.IsDir() {
+	wikiRoot, err := repoWikiCloudWriteRoot(root)
+	if err != nil {
 		return nil, errors.New("Repo Wiki 未开启")
 	}
-	target, err := resolveInJail(root, rel)
-	if err != nil {
-		return nil, err
-	}
-	relative, err := filepath.Rel(root, target)
-	if err != nil || filepath.ToSlash(relative) != rel {
-		return nil, errors.New("invalid Repo Wiki page path")
-	}
-	if err := writeRepoWikiFileAtomic(target, data); err != nil {
+	defer wikiRoot.Close()
+	if err := writeRepoWikiFileAtomic(wikiRoot, name, data); err != nil {
 		return nil, errors.New("Repo Wiki 页面写入失败")
 	}
 	return json.Marshal(map[string]any{"size": len(data)})
 }
 
-func writeRepoWikiFileAtomic(target string, data []byte) error {
-	handle, err := os.CreateTemp(filepath.Dir(target), ".repo-wiki-*")
+func writeRepoWikiFileAtomic(wikiRoot *os.Root, name string, data []byte) error {
+	temporary := fmt.Sprintf(".repo-wiki-%d-%d", os.Getpid(), atomic.AddUint64(&repoWikiCloudWriteSequence, 1))
+	handle, err := wikiRoot.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
 		return err
 	}
-	tmp := handle.Name()
 	ok := false
 	defer func() {
 		_ = handle.Close()
 		if !ok {
-			_ = os.Remove(tmp)
+			_ = wikiRoot.Remove(temporary)
 		}
 	}()
-	if err := handle.Chmod(0o644); err != nil {
-		return err
-	}
 	if _, err := handle.Write(data); err != nil {
 		return err
 	}
 	if err := handle.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, target); err != nil {
+	if err := wikiRoot.Rename(temporary, name); err != nil {
 		return err
 	}
 	ok = true

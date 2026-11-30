@@ -53,6 +53,8 @@ describe("usePinnedNotifications", () => {
       main: {
         App: {
           GetPinnedNotifications: vi.fn().mockResolvedValue([]),
+          GetPinnedBannerAcks: vi.fn().mockResolvedValue([]),
+          AckPinnedBanner: vi.fn().mockResolvedValue(undefined),
         },
       },
     };
@@ -184,6 +186,85 @@ describe("usePinnedNotifications", () => {
     expect(m.link_url).toBe("https://www.maclaw.top");
     expect(m.button_text).toBe("访问官网");
     expect(m.pinned_forever).toBe(true);
+    expect(m.display_repeat).toBe("many");
+    expect(m.display_cycle).toBe("");
     expect(result.current.visibleMessages).toHaveLength(1);
+  });
+
+  it("hides a pressed once banner for its period and leaves many and legacy pins up", async () => {
+    const twoDaysAgo = new Date();
+    twoDaysAgo.setDate(twoDaysAgo.getDate() - 2);
+    (window as any).go.main.App.GetPinnedBannerAcks = vi.fn().mockResolvedValue([
+      { notification_id: "once-forever", clicked_at: new Date().toISOString() },
+      { notification_id: "once-day", clicked_at: new Date().toISOString() },
+      { notification_id: "once-day-old", clicked_at: twoDaysAgo.toISOString() },
+      { notification_id: "many-day", clicked_at: new Date().toISOString() },
+    ]);
+    const { result } = renderHook(() => usePinnedNotifications());
+    act(() => {
+      emitPinned([
+        { id: "legacy-pin", title: "旧", content: "", link_url: "", button_text: "", pinned_forever: false, created_at: "" },
+        { id: "once-forever", title: "永久一次", content: "", link_url: "", button_text: "", pinned_forever: false, created_at: "", display_repeat: "once", display_cycle: "" },
+        { id: "once-day", title: "今日", content: "", link_url: "", button_text: "", pinned_forever: false, created_at: "", display_repeat: "once", display_cycle: "day" },
+        { id: "once-day-old", title: "前日", content: "", link_url: "", button_text: "", pinned_forever: false, created_at: "", display_repeat: "once", display_cycle: "day" },
+        { id: "many-day", title: "多次", content: "", link_url: "", button_text: "", pinned_forever: false, created_at: "", display_repeat: "many", display_cycle: "day" },
+      ]);
+    });
+    await waitFor(() => {
+      const ids = result.current.visibleMessages.map((message) => message.id);
+      expect(ids).toContain("once-day-old");
+      expect(ids).not.toContain("once-forever");
+    });
+    const ids = result.current.visibleMessages.map((message) => message.id);
+    expect(ids).toEqual(["legacy-pin", "once-day-old", "many-day"]);
+  });
+
+  it("records a once press and does not retire a many banner", async () => {
+    const { result } = renderHook(() => usePinnedNotifications());
+    act(() => {
+      emitPinned([
+        { id: "ack-once", title: "一次", content: "", link_url: "https://example.com", button_text: "", pinned_forever: false, created_at: "", display_repeat: "once", display_cycle: "" },
+        { id: "ack-many", title: "多次", content: "", link_url: "https://example.com", button_text: "", pinned_forever: false, created_at: "", display_repeat: "many", display_cycle: "week" },
+      ]);
+    });
+    await waitFor(() => expect(result.current.visibleMessages.map((message) => message.id)).toEqual(["ack-once", "ack-many"]));
+    await act(async () => {
+      await result.current.acknowledge("ack-many");
+      await result.current.acknowledge("ack-once");
+    });
+    expect((window as any).go.main.App.AckPinnedBanner).toHaveBeenCalledTimes(1);
+    expect((window as any).go.main.App.AckPinnedBanner).toHaveBeenCalledWith("ack-once");
+    expect(result.current.visibleMessages.map((message) => message.id)).toEqual(["ack-many"]);
+  });
+
+  it("keeps a once banner hidden until the press record arrives, then shows it", async () => {
+    let resolveAcks: ((value: unknown) => void) | null = null;
+    (window as any).go.main.App.GetPinnedBannerAcks = vi.fn().mockImplementation(
+      () => new Promise((resolve) => { resolveAcks = resolve; }),
+    );
+    const { result } = renderHook(() => usePinnedNotifications());
+    act(() => {
+      emitPinned([
+        { id: "wait-once", title: "一次", content: "", link_url: "", button_text: "", pinned_forever: false, created_at: "", display_repeat: "once", display_cycle: "" },
+        { id: "wait-many", title: "多次", content: "", link_url: "", button_text: "", pinned_forever: false, created_at: "", display_repeat: "many", display_cycle: "" },
+      ]);
+    });
+    expect(result.current.visibleMessages.map((message) => message.id)).toEqual(["wait-many"]);
+    await act(async () => {
+      resolveAcks?.([]);
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(result.current.visibleMessages.map((message) => message.id)).toEqual(["wait-once", "wait-many"]));
+  });
+
+  it("shows a once banner when the press record cannot be read", async () => {
+    (window as any).go.main.App.GetPinnedBannerAcks = vi.fn().mockRejectedValue(new Error("disk"));
+    const { result } = renderHook(() => usePinnedNotifications());
+    act(() => {
+      emitPinned([
+        { id: "fail-open-once", title: "一次", content: "", link_url: "", button_text: "", pinned_forever: false, created_at: "", display_repeat: "once", display_cycle: "month" },
+      ]);
+    });
+    await waitFor(() => expect(result.current.visibleMessages.map((message) => message.id)).toEqual(["fail-open-once"]));
   });
 });

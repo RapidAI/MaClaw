@@ -43,7 +43,7 @@ type repoWikiSnapshot struct {
 func (a *App) scanRepoWikiSnapshot(ctx context.Context, projectPath string, ws *repoWikiWorkspace) (repoWikiSnapshot, error) {
 	switch ws.kind {
 	case "cloud":
-		raw, err := a.cloudAgentOp(ws.instanceID, "cloud_repo_wiki_snapshot", map[string]any{})
+		raw, err := a.cloudAgentOpContext(ctx, ws.instanceID, "cloud_repo_wiki_snapshot", map[string]any{})
 		if err != nil {
 			return repoWikiSnapshot{}, err
 		}
@@ -315,11 +315,7 @@ func sortRepoWikiSnapshotFiles(files []repoWikiSnapshotFile) {
 }
 
 func (a *App) scanRemoteRepoWikiSnapshot(ctx context.Context, ws *repoWikiWorkspace) (repoWikiSnapshot, error) {
-	sessionID, root, err := a.acpRemoteSSHSession(ws.projectPath)
-	if err != nil {
-		return repoWikiSnapshot{}, err
-	}
-	raw, err := a.codingWorkbenchRemoteExec(sessionID, remotePythonCommand(repoWikiRemoteSnapshotScript)+" "+remoteShellQuote(root), 25*time.Second)
+	raw, err := a.codingWorkbenchRemoteExecContext(ctx, ws.sessionID, remotePythonCommand(repoWikiRemoteSnapshotScript)+" "+remoteShellQuote(ws.root), 25*time.Second)
 	if err != nil {
 		return repoWikiSnapshot{}, err
 	}

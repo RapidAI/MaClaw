@@ -173,6 +173,68 @@ False
 	}
 }
 
+// A shared gate can outlive the owner token that was baked into its argv:
+// owner access follows the current registry token, so rebuilding or rotating
+// that token does not force a gate restart that would bounce bot viewers.
+func TestSupervisorOwnerGateAcceptsCurrentRegistryToken(t *testing.T) {
+	out := runSupervisorPython(t, `
+owner = "ab" * 8
+sup.save_registry({"users": {owner: {"display": 20, "token": "aa" * 16}}})
+def head(token):
+    return b"GET /json HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer " + token.encode() + b"\r\n\r\n"
+print(sup.owner_gate_authorized(head("aa" * 16), "cc" * 16), sup.owner_gate_authorized(head("bb" * 16), "cc" * 16), sup.owner_gate_authorized(head("cc" * 16), "cc" * 16))
+registry = sup.load_registry()
+registry["users"][owner]["token"] = "dd" * 16
+sup.save_registry(registry)
+print(sup.owner_gate_authorized(head("aa" * 16), "cc" * 16), sup.owner_gate_authorized(head("dd" * 16), "cc" * 16), sup.owner_gate_authorized(head("cc" * 16), "cc" * 16))
+registry["users"][owner]["token"] = "not-a-token"
+sup.save_registry(registry)
+print(sup.owner_gate_authorized(head("not-a-token"), "cc" * 16), sup.owner_gate_authorized(head("cc" * 16), "cc" * 16))
+registry["users"][owner] = "broken"
+sup.save_registry(registry)
+print(sup.owner_gate_authorized(head("dd" * 16), "cc" * 16), sup.owner_gate_authorized(head("cc" * 16), "cc" * 16))
+os.environ.pop("MACLAW_DESKTOP_KEY", None)
+print(sup.owner_gate_authorized(head("cc" * 16), "cc" * 16), sup.owner_gate_authorized(head("dd" * 16), "cc" * 16))
+`, botOwner)
+	want := "True False False\nFalse True False\nFalse False\nFalse False\nTrue False"
+	if out != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
+	}
+}
+
+// A dead peer that never sends FIN must not pin a gate slot (and for /h264
+// a stream slot plus the shared encoder) forever: tcp_keepalive turns the
+// kernel's multi-hour default into a ~2 minute reap.
+func TestSupervisorGateClientKeepalive(t *testing.T) {
+	out := runSupervisorPython(t, `
+listener = sup.socket.socket()
+listener.bind(("127.0.0.1", 0))
+listener.listen(1)
+client = sup.socket.create_connection(listener.getsockname(), 2)
+server, _ = listener.accept()
+sup.tcp_keepalive(server)
+print(server.getsockopt(sup.socket.SOL_SOCKET, sup.socket.SO_KEEPALIVE))
+tuning = []
+for name in ("TCP_KEEPIDLE", "TCP_KEEPINTVL", "TCP_KEEPCNT"):
+    option = getattr(sup.socket, name, None)
+    if option is None:
+        continue
+    try:
+        tuning.append(server.getsockopt(sup.socket.IPPROTO_TCP, option))
+    except OSError:
+        tuning.append(-1)
+print(tuning)
+client.close()
+server.close()
+listener.close()
+`, botOwner)
+	// Windows pythons may lack the TCP_KEEP* tuning constants; the SO_KEEPALIVE
+	// flag (the part that reaps dead peers at all) is the portable contract.
+	if out != "1\n[60, 15, 4]" && out != "1\n[]" && out != "1\n[-1, -1, -1]" {
+		t.Fatalf("got:\n%s", out)
+	}
+}
+
 // The owner's gates route a bot's token to that bot's display, refuse
 // unknown tokens, and refuse a stopped bot's CDP.
 func TestSupervisorGateRoutesBotTokens(t *testing.T) {

@@ -125,6 +125,9 @@ func TestCreateNotificationDefaultsPinnedButtonText(t *testing.T) {
 	if n.LinkURL != "https://example.com/launch" {
 		t.Errorf("link url = %q", n.LinkURL)
 	}
+	if n.DisplayRepeat != DisplayOnce || n.DisplayCycle != "" {
+		t.Errorf("default schedule = %q/%q, want once and forever", n.DisplayRepeat, n.DisplayCycle)
+	}
 }
 
 func TestValidatePinnedFields(t *testing.T) {
@@ -159,6 +162,17 @@ func TestValidatePinnedFields(t *testing.T) {
 	req = CreateRequest{Pinned: true, LinkURL: "maclaw://nav/not-a-page"}
 	if err := validatePinnedFields(&req); err == nil {
 		t.Errorf("unknown feature link must be rejected")
+	}
+	req = CreateRequest{Pinned: true, LinkURL: "maclaw://nav/create-task?type=CHAT&place=LOCAL&cmd=hello+world"}
+	if err := validatePinnedFields(&req); err != nil {
+		t.Fatalf("create-task link: %v", err)
+	}
+	if req.LinkURL != "maclaw://nav/create-task?cmd=hello+world&place=local&type=chat" {
+		t.Errorf("create-task link = %q", req.LinkURL)
+	}
+	req = CreateRequest{Pinned: true, LinkURL: "maclaw://nav/create-task"}
+	if err := validatePinnedFields(&req); err == nil {
+		t.Errorf("bare create-task link must be rejected")
 	}
 	// Button text over the cap is rejected.
 	req = CreateRequest{Pinned: true, ButtonText: strings.Repeat("长", 21)}
@@ -203,6 +217,26 @@ func TestValidatePinnedFields(t *testing.T) {
 	if req.ButtonText != "" {
 		t.Errorf("unpinned button = %q", req.ButtonText)
 	}
+	// A new pin defaults to once, forever. Many keeps the chosen period.
+	// A notice that is not pinned drops both fields.
+	req = CreateRequest{Pinned: true, DisplayRepeat: "MANY", DisplayCycle: "WEEK"}
+	if err := validatePinnedFields(&req); err != nil {
+		t.Fatalf("validate schedule: %v", err)
+	}
+	if req.DisplayRepeat != DisplayMany || req.DisplayCycle != DisplayWeek {
+		t.Errorf("schedule = %q/%q", req.DisplayRepeat, req.DisplayCycle)
+	}
+	req = CreateRequest{Pinned: true, DisplayCycle: "hourly"}
+	if err := validatePinnedFields(&req); err == nil {
+		t.Errorf("unknown cycle must be rejected")
+	}
+	req = CreateRequest{DisplayRepeat: DisplayOnce, DisplayCycle: DisplayDay}
+	if err := validatePinnedFields(&req); err != nil {
+		t.Fatalf("validate unpinned schedule: %v", err)
+	}
+	if req.DisplayRepeat != "" || req.DisplayCycle != "" {
+		t.Errorf("unpinned schedule = %q/%q", req.DisplayRepeat, req.DisplayCycle)
+	}
 }
 
 func TestCascadePreservesPinnedFields(t *testing.T) {
@@ -223,6 +257,8 @@ func TestCascadePreservesPinnedFields(t *testing.T) {
 		PinnedForever: true,
 		LinkURL:       "https://example.com/x",
 		ButtonText:    "打开",
+		DisplayRepeat: DisplayOnce,
+		DisplayCycle:  DisplayDay,
 		CreatedAt:     time.Now().UTC(),
 		UpdatedAt:     time.Now().UTC(),
 	}
@@ -241,11 +277,40 @@ func TestCascadePreservesPinnedFields(t *testing.T) {
 	if !got.Pinned || !got.PinnedForever || got.LinkURL != incoming.LinkURL || got.ButtonText != incoming.ButtonText {
 		t.Errorf("cascade lost pinned fields: %+v", got)
 	}
+	if got.DisplayRepeat != DisplayOnce || got.DisplayCycle != DisplayDay {
+		t.Errorf("cascade schedule = %q/%q", got.DisplayRepeat, got.DisplayCycle)
+	}
 	if got.Source != "hubcenter" || got.SourceID != incoming.ID {
 		t.Errorf("cascade source tags wrong: %q/%q", got.Source, got.SourceID)
 	}
 	if len(broadcaster.envelopes) == 0 {
 		t.Errorf("cascaded pinned notification must broadcast to clients")
+	}
+}
+
+func TestCascadeLegacyPinStaysMany(t *testing.T) {
+	svc, _, _ := setupTestService(t)
+	ctx := context.Background()
+	incoming := &Notification{
+		ID:           "hc-legacy-pin",
+		Title:        "old banner",
+		Content:      "still shows after a click",
+		Category:     CategorySystemAnnouncement,
+		Priority:     PriorityNormal,
+		AudienceType: AudienceAll,
+		Pinned:       true,
+		CreatedAt:    time.Now().UTC(),
+		UpdatedAt:    time.Now().UTC(),
+	}
+	if err := svc.CreateFromCascade(ctx, CascadeRequest{Notification: incoming}); err != nil {
+		t.Fatalf("CreateFromCascade: %v", err)
+	}
+	got, err := svc.FindBySource(ctx, "hubcenter", incoming.ID)
+	if err != nil || got == nil {
+		t.Fatalf("FindBySource: %v %+v", err, got)
+	}
+	if got.DisplayRepeat != DisplayMany || got.DisplayCycle != "" {
+		t.Fatalf("legacy schedule = %q/%q, want many and forever", got.DisplayRepeat, got.DisplayCycle)
 	}
 }
 

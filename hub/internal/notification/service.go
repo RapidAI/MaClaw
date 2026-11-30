@@ -88,6 +88,12 @@ func validatePinnedFields(req *CreateRequest) error {
 		// A permanent pin is still a pin; keep the flag pair consistent.
 		req.Pinned = true
 	}
+	repeat, cycle, err := normalizePinnedSchedule(req.DisplayRepeat, req.DisplayCycle, req.Pinned || req.PinnedForever, true)
+	if err != nil {
+		return err
+	}
+	req.DisplayRepeat = repeat
+	req.DisplayCycle = cycle
 	return nil
 }
 
@@ -165,6 +171,8 @@ func (s *Service) CreateNotification(ctx context.Context, req CreateRequest) (*N
 		PinnedForever: req.PinnedForever,
 		LinkURL:       req.LinkURL,
 		ButtonText:    req.ButtonText,
+		DisplayRepeat: req.DisplayRepeat,
+		DisplayCycle:  req.DisplayCycle,
 		SourceLang:    sourceLang,
 		Locales:       locales,
 		Source:        source,
@@ -385,6 +393,8 @@ func clientNotificationFrom(n *Notification, isRead bool) ClientNotification {
 		PinnedForever: n.PinnedForever,
 		LinkURL:       n.LinkURL,
 		ButtonText:    n.ButtonText,
+		DisplayRepeat: clientDisplayRepeat(n.DisplayRepeat, n.Pinned),
+		DisplayCycle:  clientDisplayCycle(n.DisplayCycle, n.Pinned),
 		SourceLang:    n.SourceLang,
 		Locales:       n.Locales,
 		Source:        n.Source,
@@ -549,6 +559,18 @@ func (s *Service) CreateFromCascade(ctx context.Context, req CascadeRequest) err
 	// A cascade payload skips the admin form. Drop a link the desktop must
 	// not open, and rewrite a feature link to its canonical form.
 	incoming.LinkURL = acceptedBannerLink(incoming.LinkURL)
+	if incoming.PinnedForever {
+		incoming.Pinned = true
+	}
+	// A sender that predates the schedule fields leaves them empty. That
+	// stays many, so an already-published banner is not retired by the
+	// first click after the upgrade. A current sender's once/day is kept.
+	repeat, cycle, err := normalizePinnedSchedule(incoming.DisplayRepeat, incoming.DisplayCycle, incoming.Pinned, false)
+	if err != nil {
+		return err
+	}
+	incoming.DisplayRepeat = repeat
+	incoming.DisplayCycle = cycle
 
 	if existing != nil {
 		// Same normalization as the insert path. A repeat push must not keep a
@@ -576,6 +598,8 @@ func (s *Service) CreateFromCascade(ctx context.Context, req CascadeRequest) err
 		PinnedForever: incoming.PinnedForever,
 		LinkURL:       incoming.LinkURL,
 		ButtonText:    incoming.ButtonText,
+		DisplayRepeat: incoming.DisplayRepeat,
+		DisplayCycle:  incoming.DisplayCycle,
 		SourceLang:    NormalizeNotificationLang(incoming.SourceLang),
 		Locales:       cloneLocales(incoming.Locales),
 		Source:        "hubcenter",

@@ -39,8 +39,8 @@ func resetHubVersionCheckState() {
 //     the Hub/MaClawSrv services.
 //
 // Acks for unrelated requests never carry hub_version even on new hubs, so a
-// missing field in one ack is NOT an old-server signal; probeHubVersion covers
-// the pre-versioning fleet over HTTP instead.
+// missing field in one ack is NOT an old-server signal; the hello-ack
+// correlation in checkLegacyHubVersion covers the pre-versioning fleet.
 func (a *App) checkHubVersionMismatch(payload json.RawMessage) {
 	if len(payload) == 0 {
 		return
@@ -151,16 +151,16 @@ func (a *App) notifyLegacyHub() {
 // the hub predates version reporting entirely.
 const legacyHubVersion = "legacy"
 
-// emitHubVersionToast delivers the upgrade prompt, deferring it when the
-// frontend has not finished booting. Wails events emitted before main.tsx
-// subscribes are lost (the same reason env-check-done is replayed in
-// markFrontendReactReady), and hub version checks typically complete within
-// the first seconds of startup — exactly when the loss would happen.
 // hubVersionToastMu serializes the store/flush pair: without it a warning
 // stored between the ready check and the one-shot flush in
 // markFrontendReactReady would neither emit immediately nor be replayed.
 var hubVersionToastMu sync.Mutex
 
+// emitHubVersionToast delivers the upgrade prompt, deferring it when the
+// frontend has not finished booting. Wails events emitted before main.tsx
+// subscribes are lost (the same reason env-check-done is replayed in
+// markFrontendReactReady), and hub version checks typically complete within
+// the first seconds of startup — exactly when the loss would happen.
 func (a *App) emitHubVersionToast(payload map[string]interface{}) {
 	hubVersionToastMu.Lock()
 	defer hubVersionToastMu.Unlock()

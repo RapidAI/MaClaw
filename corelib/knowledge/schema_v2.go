@@ -47,6 +47,9 @@ func schemaV2DDL() []string {
 			row_count INTEGER DEFAULT 0,
 			column_count INTEGER DEFAULT 0,
 			schema_json TEXT,
+			sheet_key TEXT,
+			status TEXT NOT NULL DEFAULT 'active',
+			ontology_state TEXT NOT NULL DEFAULT 'data_ready',
 			created_at TEXT NOT NULL,
 			updated_at TEXT NOT NULL,
 			FOREIGN KEY(source_id) REFERENCES knowledge_sources(id) ON DELETE CASCADE
@@ -60,6 +63,9 @@ func schemaV2DDL() []string {
 			value_type TEXT NOT NULL,
 			aliases_json TEXT,
 			stats_json TEXT,
+			column_key TEXT,
+			raw_header TEXT,
+			status TEXT NOT NULL DEFAULT 'active',
 			created_at TEXT NOT NULL,
 			updated_at TEXT NOT NULL,
 			FOREIGN KEY(table_id) REFERENCES kb_tables(id) ON DELETE CASCADE

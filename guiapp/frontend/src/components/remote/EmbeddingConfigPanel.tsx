@@ -160,17 +160,20 @@ export function EmbeddingConfigPanel({ lang }: Props) {
     }, [refreshCuArtifacts]);
 
     useEffect(() => {
-        EventsOn(EVENT_COMPUTER_USE_WARMUP, (data: any) => {
+        // Unsubscribe THIS component's callbacks only: EventsOff(name) is a
+        // global removal and would also kill the CU banner / operator panel
+        // subscriptions to the same shared events.
+        const off = EventsOn(EVENT_COMPUTER_USE_WARMUP, (data: any) => {
             if (!data) return;
             const ub = data.uia?.backend ? ` backend=${data.uia.backend}` : '';
             setCuCheckReport(`warmup: ok=${data.ok}${ub} ms=${data.ms ?? '?'}`);
         });
-        return () => { EventsOff(EVENT_COMPUTER_USE_WARMUP); };
+        return () => { off(); };
     }, []);
 
     // Refresh file list when backend prune/delete/batch-delete finishes.
     useEffect(() => {
-        EventsOn(EVENT_COMPUTER_USE_LOGS, (data: any) => {
+        const off = EventsOn(EVENT_COMPUTER_USE_LOGS, (data: any) => {
             if (!data) return;
             const op = String(data.op || 'logs');
             const n = Number(data.deleted_n ?? 0);
@@ -192,7 +195,7 @@ export function EmbeddingConfigPanel({ lang }: Props) {
                 }).catch(() => { /* ignore */ });
             }
         });
-        return () => { EventsOff(EVENT_COMPUTER_USE_LOGS); };
+        return () => { off(); };
     }, [cuShowArtifacts, cuArtifactFilter, refreshCuArtifacts]);
 
     // --- Embedding download progress ---

@@ -3,6 +3,7 @@ package botmgmt
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -44,6 +45,106 @@ func TestActiveDesktopRunsListsRunningAndQueued(t *testing.T) {
 	}
 	if _, err := svc.ActiveDesktopRuns(context.Background(), "tenant-a", "alice", "bot_bob"); err == nil {
 		t.Fatal("another owner's bot must not be listed")
+	}
+}
+
+func TestActiveDesktopRunsListsParkedQueueMessages(t *testing.T) {
+	settings := &memSettings{}
+	raw, err := json.Marshal(record{
+		Bots:   []Bot{{ID: "bot_alice", Name: "duty", InstanceID: "inst_alice", OwnerUserID: "alice"}},
+		Grants: []Grant{{ID: "g1", Scope: ScopeUser, TargetID: "alice"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := settings.Set(context.Background(), storageKey("tenant-a"), string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(settings)
+	enqueued := time.Date(2026, 11, 30, 6, 45, 0, 0, time.UTC)
+	queueKey := desktopQueueKey("tenant-a", "alice", "bot_alice")
+	svc.desktopQueues = map[string][]*desktopQueueItem{queueKey: {
+		{ClientMessageID: "msg_chengdu", Content: "成都天气，生成pdf", State: "queued", EnqueuedAt: enqueued},
+		{ClientMessageID: "msg_changzhou", Content: "常州天气，生成pdf", State: "held", EnqueuedAt: enqueued.Add(time.Minute)},
+	}}
+	items, err := svc.ActiveDesktopRuns(context.Background(), "tenant-a", "alice", "bot_alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("queued messages are missing from the task list: %#v", items)
+	}
+	byMessage := map[string]ActiveDesktopRun{}
+	for _, item := range items {
+		byMessage[item.ClientMessageID] = item
+	}
+	if row := byMessage["msg_chengdu"]; row.Source != "queue" || row.Status != "queued" || row.Task != "成都天气，生成pdf" || row.StartedAt == nil || !row.StartedAt.Equal(enqueued) {
+		t.Fatalf("parked queue row = %#v", row)
+	}
+	if row := byMessage["msg_changzhou"]; row.Source != "queue" || row.Status != "queued" || row.Task != "常州天气，生成pdf" {
+		t.Fatalf("held queue row = %#v", row)
+	}
+}
+
+func TestActiveDesktopRunsDoesNotDoubleListStartingAdmission(t *testing.T) {
+	settings := &memSettings{}
+	raw, err := json.Marshal(record{
+		Bots:   []Bot{{ID: "bot_alice", Name: "duty", InstanceID: "inst_alice", OwnerUserID: "alice"}},
+		Grants: []Grant{{ID: "g1", Scope: ScopeUser, TargetID: "alice"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := settings.Set(context.Background(), storageKey("tenant-a"), string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(settings)
+	started := time.Date(2026, 11, 30, 6, 45, 0, 0, time.UTC)
+	svc.desktopAdmits = map[string]*desktopAdmitState{
+		desktopAdmitKey("tenant-a", "alice", "bot_alice", "msg_start"): {task: "重庆天气，生成pdf", userID: "alice", botID: "bot_alice", clientMessageID: "msg_start", started: started},
+	}
+	svc.desktopStarting = map[string]*desktopQueueItem{
+		desktopStartingKey("tenant-a", "alice", "bot_alice", "msg_start"): {ClientMessageID: "msg_start", Content: "重庆天气，生成pdf", State: "queued", EnqueuedAt: started},
+	}
+	items, err := svc.ActiveDesktopRuns(context.Background(), "tenant-a", "alice", "bot_alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].ClientMessageID != "msg_start" || items[0].Source != "desktop" {
+		t.Fatalf("starting admission was listed twice: %#v", items)
+	}
+}
+
+func TestCancelDesktopQueueItem(t *testing.T) {
+	settings := &memSettings{}
+	raw, err := json.Marshal(record{
+		Bots:   []Bot{{ID: "bot_alice", Name: "duty", InstanceID: "inst_alice", OwnerUserID: "alice"}},
+		Grants: []Grant{{ID: "g1", Scope: ScopeUser, TargetID: "alice"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := settings.Set(context.Background(), storageKey("tenant-a"), string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(settings)
+	key := desktopQueueKey("tenant-a", "alice", "bot_alice")
+	svc.desktopQueues = map[string][]*desktopQueueItem{key: {
+		{ClientMessageID: "msg_wait", Content: "排队的事", State: "queued", EnqueuedAt: time.Now()},
+	}}
+	if err := svc.CancelDesktopQueueItem("tenant-a", "alice", "bot_alice", "msg_wait"); err != nil {
+		t.Fatal(err)
+	}
+	if len(svc.desktopQueues[key]) != 0 {
+		t.Fatalf("queued item survived cancel: %#v", svc.desktopQueues[key])
+	}
+	if err := svc.CancelDesktopQueueItem("tenant-a", "alice", "bot_alice", "msg_wait"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("second cancel err=%v", err)
+	}
+	item := &desktopQueueItem{ClientMessageID: "msg_starting", Content: "正在接单", State: "queued", EnqueuedAt: time.Now()}
+	svc.desktopStarting = map[string]*desktopQueueItem{desktopStartingKey("tenant-a", "alice", "bot_alice", "msg_starting"): item}
+	if err := svc.CancelDesktopQueueItem("tenant-a", "alice", "bot_alice", "msg_starting"); !errors.Is(err, ErrDesktopBusy) {
+		t.Fatalf("starting cancel err=%v", err)
 	}
 }
 

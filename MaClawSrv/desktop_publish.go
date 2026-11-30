@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -158,11 +159,45 @@ func desktopPublish(scope agentruntime.Scope, session *browser.BrowserAgentSessi
 	}
 	spec.MinImages = len(spec.Files)
 	if len(spec.Files) > 0 {
+		if missing := desktopPublishMissingFiles(scope, spec.Files); len(missing) > 0 {
+			return "", fmt.Errorf("publish refused: %d picture file(s) do not exist on the desktop: %s — prepare them with bash/file_write in this run's scratch folder first (nothing was filled or posted)", len(missing), strings.Join(missing, ", "))
+		}
 		session.Policy.AllowUpload = true
 	}
 	return desktopPublishExecute(scope, spec, site, expUsed, func(spec browser.PublishSpec) (*browser.PublishReport, error) {
 		return browser.RunPublish(session.PublishDriver(), spec)
 	})
+}
+
+// desktopPublishMissingFiles lists passed files absent from the desktop. A
+// missing file only fails inside the site's upload POST
+// (net::ERR_FILE_NOT_FOUND, run cba66a1f) because DOM.setFileInputFiles
+// takes it silently; checking first turns a frozen upload into guidance.
+// The desktop is awake while a publish runs, so bash lands in the browser's
+// own container — the same filesystem the upload will read. A failed check
+// never blocks the publish.
+var desktopPublishFilesProbe = desktopContainerBash
+
+var desktopPublishMissingFiles = func(scope agentruntime.Scope, files []string) []string {
+	var b strings.Builder
+	b.WriteString("for f in")
+	for _, f := range files {
+		b.WriteString(" " + desktopShellQuote(f))
+	}
+	b.WriteString(`; do [ -f "$f" ] || echo "MISSING:$f"; done; true`)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	out, err := desktopPublishFilesProbe(ctx, scope, b.String())
+	if err != nil && !strings.Contains(out, "MISSING:") {
+		return nil
+	}
+	var missing []string
+	for _, ln := range strings.Split(out, "\n") {
+		if strings.HasPrefix(ln, "MISSING:") {
+			missing = append(missing, strings.TrimPrefix(ln, "MISSING:"))
+		}
+	}
+	return missing
 }
 
 // desktopPublishExecute runs the pipeline as one attempt of its recovery

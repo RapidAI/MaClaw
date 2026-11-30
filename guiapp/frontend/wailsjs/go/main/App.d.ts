@@ -1838,6 +1838,26 @@ export function KnowledgeStats():Promise<knowledge.Stats>;
 
 export function KnowledgeStructuredCatalog(arg1:knowledge.StructuredCatalogOptions):Promise<knowledge.StructuredCatalogResult>;
 
+export function KnowledgeListDatasets(arg1:any):Promise<any>;
+
+export function KnowledgeListOntology(arg1:any):Promise<any>;
+
+export function KnowledgeOntologyTry(arg1:any):Promise<any>;
+
+export function KnowledgeUpdateOntologyTerm(arg1:any):Promise<any>;
+
+export function KnowledgeConfirmOntologyTerm(arg1:any):Promise<any>;
+
+export function KnowledgeRejectOntologyTerm(arg1:any):Promise<any>;
+
+export function KnowledgeConfirmOntologyMetric(arg1:any):Promise<any>;
+
+export function KnowledgeRejectOntologyMetric(arg1:any):Promise<any>;
+
+export function KnowledgeRejectOntologyJoin(arg1:any):Promise<any>;
+
+export function KnowledgeRecompileOntology(arg1:any):Promise<any>;
+
 export function KnowledgeSuggest(arg1:knowledge.KnowledgeSuggestOptions):Promise<knowledge.KnowledgeSuggestResult>;
 
 export function KnowledgeSuppressCards(arg1:Array<string>,arg2:string):Promise<knowledge.CardSuppressionResult>;
@@ -3440,6 +3460,14 @@ export function ListCloudSrvNodes():Promise<Array<{ node_id?: string; name: stri
 export function UpgradeCloudSrvNode(arg1:string,arg2:string):Promise<{ node_id?: string; name: string; host: string; user: string }>;
 
 export function DeleteCloudSrvNode(arg1:string):Promise<void>;
+
+export function CreateCloudAgent(arg1:string, arg2:string):Promise<{ id: string; name: string; kind: string; status: string; runtime_status?: string; llm_mode?: string; llm_label?: string; llm_model?: string }>;
+
+export function CopyTaskFilesToCloudAgent(arg1:string, arg2:string):Promise<main.TaskFileTransferResult>;
+
+export function CopyCloudAgentFilesToLocal(arg1:string, arg2:string):Promise<main.TaskFileTransferResult>;
+
+export function ClearTransferredTaskFiles(arg1:string):Promise<void>;
 
 export function DeleteCloudAgent(arg1:string):Promise<void>;
 

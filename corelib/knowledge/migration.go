@@ -40,6 +40,13 @@ func ensureSchema(ctx context.Context, db *sql.DB) error {
 	if err := repairStructuredCellValues(ctx, db); err != nil {
 		return err
 	}
+	// Run the spreadsheet identity step during the creating open as well. The
+	// v2 maintenance path skips a locked index creation for the next open, but
+	// a database born without idx_kb_tables_source_sheet_key then takes the
+	// busy_timeout wait on every later open while an import holds the writer.
+	if err := ensureSpreadsheetIdentitySchema(ctx, db); err != nil {
+		return err
+	}
 	return setSchemaVersion(ctx, db, knowledgeSchemaVersionV2)
 }
 
@@ -96,6 +103,12 @@ func ensureCurrentKnowledgeMaintenance(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	if err := repairStructuredCellValues(ctx, db); err != nil {
+		if IsSQLiteLockedError(err) {
+			return nil
+		}
+		return err
+	}
+	if err := ensureSpreadsheetIdentitySchema(ctx, db); err != nil {
 		if IsSQLiteLockedError(err) {
 			return nil
 		}

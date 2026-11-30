@@ -94,3 +94,26 @@ func TestNewInfoNormalizesAndFallsBack(t *testing.T) {
 		t.Fatalf("protocol = %d, want 0", clamped.ProtocolVersion)
 	}
 }
+
+func TestHolderKeepsComponentIdentityAcrossSet(t *testing.T) {
+	h := NewHolder(ComponentHub, "dev", "", "", ProtocolVersion)
+	initial := h.Current()
+	if initial.Component != ComponentHub || initial.ProtocolVersion != ProtocolVersion {
+		t.Fatalf("initial holder info: %+v", initial)
+	}
+
+	h.Set("12758", "abc123", "2026-01-02T03:04:05Z")
+	updated := h.Current()
+	if updated.Version != "12758" || updated.Commit != "abc123" || updated.BuiltAt != "2026-01-02T03:04:05Z" {
+		t.Fatalf("set did not install release metadata: %+v", updated)
+	}
+	if updated.Component != ComponentHub || updated.ProtocolVersion != ProtocolVersion {
+		t.Fatalf("set must not mutate identity: %+v", updated)
+	}
+
+	// Snapshots are copies: mutating the returned struct must not leak back.
+	updated.Version = "corrupted"
+	if h.Current().Version != "12758" {
+		t.Fatal("holder state mutated through a snapshot")
+	}
+}

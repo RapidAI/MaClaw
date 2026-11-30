@@ -104,6 +104,11 @@ export interface NewTaskWizardSeed {
     taskType?: TaskType;
     /** 工作空间：任务右键「新任务」沿用源任务的工作目录、云端或远程目标。 */
     workspace?: WorkspaceTarget;
+    /** 横幅指定的执行位置。placeLocked 时不再跟随侧栏页签。 */
+    place?: 'local' | 'cloud';
+    placeLocked?: boolean;
+    /** 预填到新建任务输入框的第一条消息。 */
+    launchCommand?: string;
 }
 
 /** 种子是否携带任何需要写入草稿的配置。 */
@@ -112,7 +117,11 @@ export function hasWizardSeedContent(seed?: NewTaskWizardSeed | null): boolean {
     return !!String(seed.expertId || '').trim()
         || !!String(seed.workflowTemplateId || '').trim()
         || !!seed.taskType
-        || !!seed.workspace;
+        || !!seed.workspace
+        || seed.place === 'local'
+        || seed.place === 'cloud'
+        || !!seed.placeLocked
+        || !!String(seed.launchCommand || '').trim();
 }
 
 export function defaultTaskDraft(): TaskDraft {

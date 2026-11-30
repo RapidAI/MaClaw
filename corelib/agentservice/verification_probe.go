@@ -102,13 +102,14 @@ func GradeProbeResult(kind, probeOutput string, exitCode int, timedOut, execErro
 func probeObserverMissing(result string) bool {
 	for _, line := range strings.Split(result, "\n") {
 		line = strings.ToLower(strings.TrimSpace(line))
-		if line == "" {
+		if line == "" || !strings.Contains(line, "command not found") {
 			continue
 		}
-		shell := strings.HasPrefix(line, "bash:") || strings.HasPrefix(line, "sh:") ||
-			strings.HasPrefix(line, "zsh:") || strings.Contains(line, "/bin/sh:") || strings.Contains(line, "/bin/bash:")
-		if shell && strings.Contains(line, ": command not found") {
-			return true
+		for _, field := range strings.Fields(line) {
+			field = strings.Trim(field, `"'`)
+			if field == "bash:" || field == "sh:" || field == "zsh:" || field == "/bin/sh:" || field == "/bin/bash:" {
+				return true
+			}
 		}
 	}
 	return false

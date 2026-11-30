@@ -26,7 +26,7 @@ const (
 	desktopDeliverPieceBytes = 400_000
 )
 
-var desktopDeliverLargeMarkRe = regexp.MustCompile(`MCLDL (/tmp/maclaw-deliver\.[A-Za-z0-9]+) ([0-9]+)`)
+var desktopDeliverLargeMarkRe = regexp.MustCompile(`MCLDL (\S+) ([0-9]+)`)
 
 // desktopDeliverLargeSay sends one say body; tests swap it.
 var desktopDeliverLargeSay = func(ctx context.Context, body map[string]any) error {
@@ -95,9 +95,17 @@ func deliverDesktopLargeAtItem(ctx context.Context, scope agentruntime.Scope, re
 		// hop is what lets the outcome checker validate the attachment.
 		storeAt = desktopDeliverLargeMax
 	}
+	// Pieces are read back through file_bytes, which may run in the other
+	// container when the desktop wakes mid-deliver — /tmp is per-container, so
+	// the split dir goes under the run's shared scratch (run cba66a1f
+	// stranded the same way). /tmp stays the fallback everywhere.
+	dtmp := "/tmp"
+	if d := desktopBotScratchDir(scope); d != "" {
+		dtmp = d
+	}
 	out, err := desktopDeliverLargeBash(ctx, scope, fmt.Sprintf(
-		`s=$(stat -c %%s -- %s) || exit 3; if [ "$s" -gt %d ]; then echo "MCLDL_STORE $s"; exit 0; fi; if [ "$s" -gt %d ]; then echo "MCLDL_BIG $s"; exit 0; fi; d=$(mktemp -d /tmp/maclaw-deliver.XXXXXXXX) && split -b %d -d -a 3 -- %s "$d/p." && echo "MCLDL $d $s"`,
-		q, storeAt, desktopDeliverLargeMax, desktopDeliverPieceBytes, q))
+		`s=$(stat -c %%s -- %s) || exit 3; if [ "$s" -gt %d ]; then echo "MCLDL_STORE $s"; exit 0; fi; if [ "$s" -gt %d ]; then echo "MCLDL_BIG $s"; exit 0; fi; t=%s; [ -d "$t" ] || t=/tmp; d=$(mktemp -d "$t"/maclaw-deliver.XXXXXXXX) && split -b %d -d -a 3 -- %s "$d/p." && echo "MCLDL $d $s"`,
+		q, storeAt, desktopDeliverLargeMax, dtmp, desktopDeliverPieceBytes, q))
 	if err != nil {
 		return "", fmt.Errorf("desktop file could not be read: %v", err)
 	}

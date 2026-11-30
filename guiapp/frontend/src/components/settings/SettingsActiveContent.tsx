@@ -92,6 +92,8 @@ export type SettingsActiveContentProps = {
     tokenBankClaimSeq?: number;
     /** Increments when the agent model menu asks for provider management; the LLM panel auto-opens that dialog. */
     llmProviderDialogAutoOpenSeq?: number;
+    /** Increments when a feature link asks for the Pet Store; the pet panel auto-opens that dialog. */
+    petStoreAutoOpenSeq?: number;
     memoryTraceFocus: { value: string; seq: number };
     imSubTab: IMSubTab;
     setImSubTab: Dispatch<SetStateAction<IMSubTab>>;
@@ -207,6 +209,7 @@ export function SettingsActiveContent(props: SettingsActiveContentProps) {
         tokenBankClaimCode,
         tokenBankClaimSeq,
         llmProviderDialogAutoOpenSeq,
+        petStoreAutoOpenSeq,
         memoryTraceFocus,
         imSubTab,
         setImSubTab,
@@ -425,6 +428,7 @@ export function SettingsActiveContent(props: SettingsActiveContentProps) {
                     lang={lang}
                     setConfig={setConfig}
                     patchConfig={patchConfigFields}
+                    autoOpenPetStoreSeq={petStoreAutoOpenSeq}
                 />
             ));
             break;

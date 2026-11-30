@@ -13,7 +13,7 @@ import {
     ComputerUseStop,
     GetComputerUseStatus,
 } from "../../../wailsjs/go/main/App";
-import { EventsOff, EventsOn } from "../../../wailsjs/runtime";
+import { EventsOn } from "../../../wailsjs/runtime";
 import {
     EVENT_COMPUTER_USE_ACTION,
     EVENT_COMPUTER_USE_CONTROL,
@@ -123,15 +123,18 @@ export function ComputerUseQuickBar({ lang, theme: t }: Props) {
             }
             refreshWhenVisible();
         };
-        EventsOn(EVENT_COMPUTER_USE_OBSERVE, refreshWhenVisible);
-        EventsOn(EVENT_COMPUTER_USE_ACTION, refreshWhenVisible);
-        EventsOn(EVENT_COMPUTER_USE_CONTROL, onControl);
+        // Unsubscribe THIS component's callbacks only: EventsOff(name) is a
+        // global removal and would also kill the readiness banner / operator
+        // panel subscriptions to the same shared events.
+        const offs = [
+            EventsOn(EVENT_COMPUTER_USE_OBSERVE, refreshWhenVisible),
+            EventsOn(EVENT_COMPUTER_USE_ACTION, refreshWhenVisible),
+            EventsOn(EVENT_COMPUTER_USE_CONTROL, onControl),
+        ];
         document.addEventListener("visibilitychange", refreshWhenVisible);
         return () => {
             window.clearInterval(id);
-            EventsOff(EVENT_COMPUTER_USE_OBSERVE);
-            EventsOff(EVENT_COMPUTER_USE_ACTION);
-            EventsOff(EVENT_COMPUTER_USE_CONTROL);
+            offs.forEach((off) => off());
             document.removeEventListener("visibilitychange", refreshWhenVisible);
         };
     }, [refresh]);
@@ -145,9 +148,11 @@ export function ComputerUseQuickBar({ lang, theme: t }: Props) {
         : "";
 
     const btn = (danger = false): CSSProperties => ({
-        border: danger ? "1px solid rgba(242,139,130,0.5)" : `1px solid ${t.divider}`,
-        background: danger ? "rgba(242,139,130,0.12)" : "transparent",
-        color: t.text,
+        border: danger
+            ? `1px solid color-mix(in srgb, ${t.errorText} 45%, transparent)`
+            : `1px solid ${t.fieldBorder}`,
+        background: danger ? (t.errorBg || "transparent") : "transparent",
+        color: danger ? t.errorText : t.text,
         borderRadius: 6,
         padding: "2px 8px",
         fontSize: 11,
@@ -188,7 +193,7 @@ export function ComputerUseQuickBar({ lang, theme: t }: Props) {
                 {!handoff && st.elements > 0 ? ` · e${st.elements}` : ""}
             </span>
             {handoff && (
-                <span data-testid="computer-use-handoff" style={{ flexBasis: "100%", color: "#b54708", fontWeight: 700 }}>
+                <span data-testid="computer-use-handoff" style={{ flexBasis: "100%", color: "var(--theme-warning, #b54708)", fontWeight: 700 }}>
                     {handoff.title ? `${handoff.title} · ` : ""}
                     {handoffLine}
                 </span>
@@ -210,7 +215,7 @@ export function ComputerUseQuickBar({ lang, theme: t }: Props) {
                         data-testid="computer-use-handoff-done"
                         disabled={busy}
                         onClick={() => finishDesktopHandoff(true)}
-                        style={{ ...btn(), background: "#b54708", color: "#fff", borderColor: "#b54708" }}
+                        style={{ ...btn(), background: t.sendBtnBg, color: t.sendBtnColor, borderColor: t.sendBtnBorder || t.sendBtnBg }}
                     >
                         {tr("I'm done", "我已完成", "我已完成")}
                     </button>

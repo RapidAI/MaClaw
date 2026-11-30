@@ -670,6 +670,60 @@ describe('useRepoWiki', () => {
         expect(api.GetRepoWikiPage).toHaveBeenLastCalledWith('/repo', '.repowiki/index.md');
     });
 
+    it('does not adopt a pending page after the hook unmounts', async () => {
+        api.GetRepoWiki.mockResolvedValue(status(true));
+        let resolvePage!: (page: { path: string; title: string; content: string }) => void;
+        api.GetRepoWikiPage.mockReturnValue(new Promise((resolve) => { resolvePage = resolve; }));
+        const adoptFile = vi.fn();
+        const onOpened = vi.fn();
+        const { result, unmount } = renderHook(() => useRepoWiki({
+            projectPath: '/repo',
+            available: true,
+            activeFilePath: '',
+            adoptFile,
+            onOpened,
+        }));
+        await waitFor(() => expect(result.current.status.enabled).toBe(true));
+        act(() => { result.current.openPage('.repowiki/index.md'); });
+        await waitFor(() => expect(api.GetRepoWikiPage).toHaveBeenCalledTimes(1));
+
+        unmount();
+        await act(async () => {
+            resolvePage({ path: '.repowiki/index.md', title: '项目介绍', content: '# Index\n' });
+            await Promise.resolve();
+        });
+
+        expect(adoptFile).not.toHaveBeenCalled();
+        expect(onOpened).not.toHaveBeenCalled();
+    });
+
+    it('retires a pending page when the wiki is disabled', async () => {
+        api.GetRepoWiki.mockResolvedValue({ ...status(true), revision: 1 });
+        api.SetRepoWikiEnabled.mockResolvedValue({ ...status(false), revision: 2 });
+        let resolvePage!: (page: { path: string; title: string; content: string }) => void;
+        api.GetRepoWikiPage.mockReturnValue(new Promise((resolve) => { resolvePage = resolve; }));
+        const adoptFile = vi.fn();
+        const { result } = renderHook(() => useRepoWiki({
+            projectPath: '/repo',
+            available: true,
+            activeFilePath: '',
+            adoptFile,
+            onOpened: vi.fn(),
+        }));
+        await waitFor(() => expect(result.current.status.revision).toBe(1));
+        act(() => { result.current.openPage('.repowiki/index.md'); });
+        await waitFor(() => expect(api.GetRepoWikiPage).toHaveBeenCalledTimes(1));
+
+        await act(async () => { result.current.setEnabled(false); });
+        await waitFor(() => expect(result.current.status.enabled).toBe(false));
+        await act(async () => {
+            resolvePage({ path: '.repowiki/index.md', title: '项目介绍', content: '# Old index\n' });
+            await Promise.resolve();
+        });
+
+        expect(adoptFile).not.toHaveBeenCalled();
+    });
+
     it('does not pull the preview back after it leaves the wiki', async () => {
         api.GetRepoWiki.mockResolvedValue({ enabled: false, generating: false, ready: false, pages: [] });
         let handler: ((payload: unknown) => void) | undefined;

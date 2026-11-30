@@ -3642,6 +3642,46 @@ export function KnowledgeStructuredCatalog(arg1) {
   return window['go']['main']['App']['KnowledgeStructuredCatalog'](arg1);
 }
 
+export function KnowledgeListDatasets(arg1) {
+  return window['go']['main']['App']['KnowledgeListDatasets'](arg1);
+}
+
+export function KnowledgeListOntology(arg1) {
+  return window['go']['main']['App']['KnowledgeListOntology'](arg1);
+}
+
+export function KnowledgeOntologyTry(arg1) {
+  return window['go']['main']['App']['KnowledgeOntologyTry'](arg1);
+}
+
+export function KnowledgeUpdateOntologyTerm(arg1) {
+  return window['go']['main']['App']['KnowledgeUpdateOntologyTerm'](arg1);
+}
+
+export function KnowledgeConfirmOntologyTerm(arg1) {
+  return window['go']['main']['App']['KnowledgeConfirmOntologyTerm'](arg1);
+}
+
+export function KnowledgeRejectOntologyTerm(arg1) {
+  return window['go']['main']['App']['KnowledgeRejectOntologyTerm'](arg1);
+}
+
+export function KnowledgeConfirmOntologyMetric(arg1) {
+  return window['go']['main']['App']['KnowledgeConfirmOntologyMetric'](arg1);
+}
+
+export function KnowledgeRejectOntologyMetric(arg1) {
+  return window['go']['main']['App']['KnowledgeRejectOntologyMetric'](arg1);
+}
+
+export function KnowledgeRejectOntologyJoin(arg1) {
+  return window['go']['main']['App']['KnowledgeRejectOntologyJoin'](arg1);
+}
+
+export function KnowledgeRecompileOntology(arg1) {
+  return window['go']['main']['App']['KnowledgeRecompileOntology'](arg1);
+}
+
 export function KnowledgeSuggest(arg1) {
   return window['go']['main']['App']['KnowledgeSuggest'](arg1);
 }
@@ -6925,6 +6965,22 @@ export function UpgradeCloudSrvNode(arg1, arg2) {
 
 export function DeleteCloudSrvNode(arg1) {
   return window['go']['main']['App']['DeleteCloudSrvNode'](arg1);
+}
+
+export function CreateCloudAgent(arg1, arg2) {
+  return window['go']['main']['App']['CreateCloudAgent'](arg1, arg2);
+}
+
+export function CopyTaskFilesToCloudAgent(arg1, arg2) {
+  return window['go']['main']['App']['CopyTaskFilesToCloudAgent'](arg1, arg2);
+}
+
+export function CopyCloudAgentFilesToLocal(arg1, arg2) {
+  return window['go']['main']['App']['CopyCloudAgentFilesToLocal'](arg1, arg2);
+}
+
+export function ClearTransferredTaskFiles(arg1) {
+  return window['go']['main']['App']['ClearTransferredTaskFiles'](arg1);
 }
 
 export function DeleteCloudAgent(arg1) {

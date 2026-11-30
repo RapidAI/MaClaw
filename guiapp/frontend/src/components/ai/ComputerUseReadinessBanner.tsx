@@ -15,7 +15,7 @@ import {
     OpenComputerUseLogsFolder,
     OpenComputerUsePermissionSettings,
 } from "../../../wailsjs/go/main/App";
-import { EventsOff, EventsOn } from "../../../wailsjs/runtime";
+import { EventsOn } from "../../../wailsjs/runtime";
 import {
     EVENT_COMPUTER_USE_ERROR,
     EVENT_COMPUTER_USE_OBSERVE,
@@ -102,17 +102,22 @@ export function ComputerUseReadinessBanner({ lang, theme: t }: Props) {
 
     useEffect(() => {
         void refresh();
-        const id = window.setInterval(() => void refresh(), 15000);
-        EventsOn(EVENT_COMPUTER_USE_WARMUP, () => void refresh());
-        EventsOn(EVENT_COMPUTER_USE_ERROR, () => void refresh());
-        EventsOn(EVENT_COMPUTER_USE_OBSERVE, (data: any) => {
-            if (data && data.ok === false) void refresh();
-        });
+        const id = window.setInterval(() => {
+            if (!document.hidden) void refresh();
+        }, 15000);
+        // Unsubscribe THIS component's callbacks only: EventsOff(name) is a
+        // global removal and would also kill ComputerUseQuickBar / OperatorPanel
+        // subscriptions to the same shared events.
+        const offs = [
+            EventsOn(EVENT_COMPUTER_USE_WARMUP, () => void refresh()),
+            EventsOn(EVENT_COMPUTER_USE_ERROR, () => void refresh()),
+            EventsOn(EVENT_COMPUTER_USE_OBSERVE, (data: any) => {
+                if (data && data.ok === false) void refresh();
+            }),
+        ];
         return () => {
             window.clearInterval(id);
-            EventsOff(EVENT_COMPUTER_USE_WARMUP);
-            EventsOff(EVENT_COMPUTER_USE_ERROR);
-            EventsOff(EVENT_COMPUTER_USE_OBSERVE);
+            offs.forEach((off) => off());
         };
     }, [refresh]);
 
@@ -173,20 +178,23 @@ export function ComputerUseReadinessBanner({ lang, theme: t }: Props) {
         });
     };
 
+    // Neutral panel chrome (same layers as the title bar / composer chips) —
+    // an issue strip should read as part of the panel, not as an alien amber
+    // callout. Severity stays in the message text, not in a full-width wash.
     const wrap: CSSProperties = {
         display: "flex",
         flexDirection: "column",
         gap: 6,
         padding: "8px 12px",
         borderTop: `1px solid ${t.divider}`,
-        background: "rgba(234, 179, 8, 0.08)",
+        background: t.titleBarBg,
         color: t.textMuted || t.text,
         fontSize: 12,
         lineHeight: 1.45,
     };
     const btn: CSSProperties = {
-        border: `1px solid ${t.divider}`,
-        background: "transparent",
+        border: `1px solid ${t.fieldBorder}`,
+        background: t.inputBarBg || t.bg,
         color: t.text,
         borderRadius: 6,
         padding: "2px 8px",
@@ -332,6 +340,21 @@ export function ComputerUseReadinessBanner({ lang, theme: t }: Props) {
             </div>
             {issues.map((iss) => (
                 <div key={iss.id} style={row} data-testid={`cu-issue-${iss.id}`}>
+                    {/* Severity rides a small dot, not a full-width wash: scannable,
+                        but the strip still reads as neutral panel chrome. */}
+                    <span
+                        aria-hidden="true"
+                        style={{
+                            width: 6,
+                            height: 6,
+                            borderRadius: "50%",
+                            flexShrink: 0,
+                            marginTop: 5,
+                            background: iss.severity === "error"
+                                ? (t.errorText || "var(--theme-danger, #dc1f25)")
+                                : "var(--theme-warning, #aa5d05)",
+                        }}
+                    />
                     <div className="curb-issue-msg">{msgFor(iss)}</div>
                     {iss.action ? (
                         <button type="button" disabled={busy} style={btn} onClick={() => void runAction(iss.action)}>

@@ -1,6 +1,7 @@
 package guiapp
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -49,15 +50,29 @@ var cloudAgentGrantCache = struct {
 	byID map[string]string
 }{byID: map[string]string{}}
 
+// cloudAgentOpOverride replaces the Hub grant channel in tests. Production
+// leaves it nil. A test that sets it must restore the nil in t.Cleanup and
+// must not call t.Parallel: the variable is package-wide.
+var cloudAgentOpOverride func(a *App, instanceID, op string, body map[string]any) (string, error)
+
 // cloudAgentOp runs one cloud op on the instance through the Hub grant
 // channel. A failed call retries once with a fresh grant in case the cached
 // grant was revoked or the Hub restarted.
 func (a *App) cloudAgentOp(instanceID, op string, body map[string]any) (string, error) {
-	raw, err := a.cloudAgentOpGrant(instanceID, op, body, false)
-	if err == nil {
-		return raw, nil
+	return a.cloudAgentOpContext(context.Background(), instanceID, op, body)
+}
+
+func (a *App) cloudAgentOpContext(ctx context.Context, instanceID, op string, body map[string]any) (string, error) {
+	// mkdir and write both enter here. The override has to sit on this
+	// funnel, not only on cloudAgentOp, or a directory upload skips it.
+	if cloudAgentOpOverride != nil {
+		return cloudAgentOpOverride(a, instanceID, op, body)
 	}
-	return a.cloudAgentOpGrant(instanceID, op, body, true)
+	raw, err := a.cloudAgentOpGrantContext(ctx, instanceID, op, body, false)
+	if err == nil || ctx.Err() != nil {
+		return raw, err
+	}
+	return a.cloudAgentOpGrantContext(ctx, instanceID, op, body, true)
 }
 
 // cloudAgentOpOnce is for non-idempotent ops where a retry can duplicate work.
@@ -72,6 +87,10 @@ func (a *App) cloudAgentOpOnce(instanceID, op string, body map[string]any) (stri
 }
 
 func (a *App) cloudAgentOpGrant(instanceID, op string, body map[string]any, freshGrant bool) (string, error) {
+	return a.cloudAgentOpGrantContext(context.Background(), instanceID, op, body, freshGrant)
+}
+
+func (a *App) cloudAgentOpGrantContext(ctx context.Context, instanceID, op string, body map[string]any, freshGrant bool) (string, error) {
 	grant := ""
 	if !freshGrant {
 		cloudAgentGrantCache.Lock()
@@ -80,7 +99,7 @@ func (a *App) cloudAgentOpGrant(instanceID, op string, body map[string]any, fres
 	}
 	if grant == "" {
 		var err error
-		grant, err = a.OpenCloudAgentGrant(instanceID)
+		grant, err = a.OpenCloudAgentGrantContext(ctx, instanceID)
 		if err != nil {
 			return "", err
 		}
@@ -96,7 +115,7 @@ func (a *App) cloudAgentOpGrant(instanceID, op string, body map[string]any, fres
 		}
 		payload = string(raw)
 	}
-	return a.RemoteControlOp(grant, op, payload)
+	return a.RemoteControlOpContext(ctx, grant, op, payload)
 }
 
 // cloudAgentBrowseInstanceID resolves a "cloud-agent:<id>" project path to
@@ -106,16 +125,21 @@ func cloudAgentBrowseInstanceID(projectPath string) string {
 }
 
 func (a *App) getCloudAgentWorkbenchDirectory(instanceID, relativePath string) (CodingWorkbenchDirectoryResponse, error) {
-	raw, err := a.cloudAgentOp(instanceID, "cloud_list_dir", map[string]any{"path": relativePath})
+	return a.getCloudAgentWorkbenchDirectoryContext(context.Background(), instanceID, relativePath)
+}
+
+func (a *App) getCloudAgentWorkbenchDirectoryContext(ctx context.Context, instanceID, relativePath string) (CodingWorkbenchDirectoryResponse, error) {
+	raw, err := a.cloudAgentOpContext(ctx, instanceID, "cloud_list_dir", map[string]any{"path": relativePath})
 	if err != nil {
 		return CodingWorkbenchDirectoryResponse{}, err
 	}
 	var payload struct {
 		Path    string `json:"path"`
 		Entries []struct {
-			Name  string `json:"name"`
-			Path  string `json:"path"`
-			IsDir bool   `json:"is_dir"`
+			Name      string `json:"name"`
+			Path      string `json:"path"`
+			IsDir     bool   `json:"is_dir"`
+			IsRegular *bool  `json:"is_regular"`
 		} `json:"entries"`
 		Truncated bool `json:"truncated"`
 	}
@@ -127,7 +151,10 @@ func (a *App) getCloudAgentWorkbenchDirectory(instanceID, relativePath string) (
 		if e.Name == "" || isCodingWorkbenchHiddenBrowserName(e.Name) {
 			continue
 		}
-		entries = append(entries, CodingWorkbenchDirectoryEntry{Name: e.Name, Path: e.Path, IsDir: e.IsDir})
+		entries = append(entries, CodingWorkbenchDirectoryEntry{
+			Name: e.Name, Path: e.Path, IsDir: e.IsDir,
+			IsRegular: e.IsRegular != nil && *e.IsRegular, RegularKnown: e.IsRegular != nil,
+		})
 	}
 	sortCodingWorkbenchDirectoryEntries(entries)
 	return CodingWorkbenchDirectoryResponse{
@@ -140,7 +167,11 @@ func (a *App) getCloudAgentWorkbenchDirectory(instanceID, relativePath string) (
 
 // cloudAgentReadFile fetches raw file bytes from the instance jail.
 func (a *App) cloudAgentReadFile(instanceID, relativePath string, maxBytes int64) (name string, size int64, truncated bool, data []byte, original string, err error) {
-	raw, err := a.cloudAgentOp(instanceID, "cloud_read_file", map[string]any{
+	return a.cloudAgentReadFileContext(context.Background(), instanceID, relativePath, maxBytes)
+}
+
+func (a *App) cloudAgentReadFileContext(ctx context.Context, instanceID, relativePath string, maxBytes int64) (name string, size int64, truncated bool, data []byte, original string, err error) {
+	raw, err := a.cloudAgentOpContext(ctx, instanceID, "cloud_read_file", map[string]any{
 		"path":      relativePath,
 		"max_bytes": maxBytes,
 	})
@@ -200,7 +231,11 @@ func (a *App) getCloudAgentWorkbenchFilePreview(instanceID, relativePath string)
 }
 
 func (a *App) getCloudAgentWorkbenchEntryProperties(instanceID, relativePath string) (CodingWorkbenchEntryProperties, error) {
-	raw, err := a.cloudAgentOp(instanceID, "cloud_stat", map[string]any{"path": relativePath})
+	return a.getCloudAgentWorkbenchEntryPropertiesContext(context.Background(), instanceID, relativePath)
+}
+
+func (a *App) getCloudAgentWorkbenchEntryPropertiesContext(ctx context.Context, instanceID, relativePath string) (CodingWorkbenchEntryProperties, error) {
+	raw, err := a.cloudAgentOpContext(ctx, instanceID, "cloud_stat", map[string]any{"path": relativePath})
 	if err != nil {
 		return CodingWorkbenchEntryProperties{}, err
 	}
@@ -571,10 +606,14 @@ func (a *App) openCloudAgentWorkbenchFileInVSCode(instanceID, relativePath, code
 }
 
 func (a *App) deleteCloudAgentWorkbenchEntry(instanceID, relativePath string) error {
+	return a.deleteCloudAgentWorkbenchEntryContext(context.Background(), instanceID, relativePath)
+}
+
+func (a *App) deleteCloudAgentWorkbenchEntryContext(ctx context.Context, instanceID, relativePath string) error {
 	if strings.TrimSpace(relativePath) == "" || codingWorkbenchEntryProtected(relativePath) {
 		return fmt.Errorf("该路径不允许删除")
 	}
-	if _, err := a.cloudAgentOp(instanceID, "cloud_delete_file", map[string]any{"path": relativePath}); err != nil {
+	if _, err := a.cloudAgentOpContext(ctx, instanceID, "cloud_delete_file", map[string]any{"path": relativePath}); err != nil {
 		return err
 	}
 	a.emitEvent(cloudAgentFilesChangedEvent, map[string]string{"instance_id": instanceID})
@@ -772,6 +811,10 @@ func (a *App) writeCloudAgentChunk(instanceID, relTarget string, data []byte, of
 }
 
 func (a *App) mkdirCloudAgent(instanceID, rel string) error {
-	_, err := a.cloudAgentOp(instanceID, "cloud_mkdir", map[string]any{"path": rel})
+	return a.mkdirCloudAgentContext(context.Background(), instanceID, rel)
+}
+
+func (a *App) mkdirCloudAgentContext(ctx context.Context, instanceID, rel string) error {
+	_, err := a.cloudAgentOpContext(ctx, instanceID, "cloud_mkdir", map[string]any{"path": rel})
 	return err
 }

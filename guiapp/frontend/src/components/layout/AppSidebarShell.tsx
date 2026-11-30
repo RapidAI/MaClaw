@@ -71,7 +71,6 @@ interface AppSidebarShellProps extends SidebarCreditDisplayFormatters {
     renameValue: string;
     setRenameValue: (value: string) => void;
     resumeTask: (projectPath: string, task?: TaskManagementItem) => Promise<boolean | void> | boolean | void;
-    continueWorkflowProject?: (projectPath: string) => Promise<void> | void;
     assistantReady?: boolean;
     onTaskSwitchBlocked?: () => void;
     createTask: (
@@ -104,9 +103,6 @@ interface AppSidebarShellProps extends SidebarCreditDisplayFormatters {
     busyTaskRuns?: { projectPaths: string[]; expertIds: string[] };
     sidebarCurrentProviderTokenUsage: SidebarCurrentProviderTokenUsage;
     sidebarHubCredits: SidebarHubCredits | null;
-    /** Performs the tenant daily check-in; resolved state arrives via sidebarHubCredits. */
-    onHubCheckin?: () => Promise<void> | void;
-    hubCheckinPending?: boolean;
     unlimitedHubCreditText: string;
     noHubAuthorizationText: string;
     showHubCreditAction: boolean;
@@ -208,7 +204,6 @@ export const AppSidebarShell = ({
     renameValue,
     setRenameValue,
     resumeTask,
-    continueWorkflowProject,
     assistantReady = true,
     onTaskSwitchBlocked,
     createTask,
@@ -281,8 +276,6 @@ export const AppSidebarShell = ({
     profileSummaries,
     activeProfile,
     codingInheritsAssistant,
-    onHubCheckin,
-    hubCheckinPending = false,
 }: AppSidebarShellProps) => {
     // The responsive !important block in 120-app-responsive.css is the real
     // shell-width authority on the AI tab (it beats any inline width), so the
@@ -346,9 +339,6 @@ export const AppSidebarShell = ({
                     t={t}
                     gossipAllowed={gossipAllowed}
                     config={config}
-                    hubCheckin={sidebarHubCredits?.checkin}
-                    onHubCheckin={onHubCheckin}
-                    hubCheckinPending={hubCheckinPending}
                     favoriteEmployees={favoriteEmployees}
                     veAuthorized={veAuthorized}
                     onStartVEConversation={onStartVEConversation || (() => {})}
@@ -404,7 +394,6 @@ export const AppSidebarShell = ({
                         renameValue={renameValue}
                         setRenameValue={setRenameValue}
                         resumeTask={resumeTask}
-                        continueWorkflowProject={continueWorkflowProject}
                         assistantReady={assistantReady}
                         onTaskSwitchBlocked={onTaskSwitchBlocked}
                         createTask={createTask}

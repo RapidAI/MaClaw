@@ -77,10 +77,10 @@ func TestSupervisorH264OwnerRegistryEntryKeepsInput(t *testing.T) {
 os.environ["MACLAW_DESKTOP_KEY"] = "ab" * 8
 bot = "ab" * 8 + "cd" * 8
 (sup.ROOT / "registry.json").write_text(json.dumps({"users": {"ab" * 8: {"token": "aa" * 16, "display": 20}, bot: {"token": "b0" * 16, "display": 23}}}))
-o, b = sup.h264_screen("aa" * 16, "aa" * 16), sup.h264_screen("b0" * 16, "aa" * 16)
-print(o[0], o[1] == "ab" * 8, o[2], b[0], b[1] == bot, b[2])
+o, b, stale = sup.h264_screen("aa" * 16, "aa" * 16), sup.h264_screen("b0" * 16, "aa" * 16), sup.h264_screen("cc" * 16, "cc" * 16)
+print(o[0], o[1] == "ab" * 8, o[2], b[0], b[1] == bot, b[2], stale)
 `)
-	if out != "20 True True 23 True False" {
+	if out != "20 True True 23 True False None" {
 		t.Fatalf("got %q", out)
 	}
 }
@@ -652,8 +652,10 @@ print(a[a.index("-framerate") + 1], "mpdecimate" in a[a.index("-vf") + 1], sup.T
 }
 
 // One encoder per display, shared by every Annex B viewer: the first viewer
-// starts it, a later one starts from the cached GOP (keyframe first), and it
-// stops when the last viewer leaves.
+// starts it, a later one starts from the cached GOP (keyframe first). When
+// the last viewer leaves the encoder lingers briefly instead of stopping —
+// a reconnect within the window reuses the running ffmpeg and its GOP
+// cache — and stops only once the linger expires.
 func TestSupervisorH264SharedEncoder(t *testing.T) {
 	out := runSupervisorPython(t, `
 import socket, subprocess, sys, time
@@ -677,9 +679,18 @@ e1.unsubscribe(a)
 print(e1.stopped.is_set(), (31, 1280, 800, 15) in sup._h264_encoders)
 e1.unsubscribe(b)
 time.sleep(0.5)
+# Lingering: still alive, still registered, ffmpeg still running.
 print(e1.stopped.is_set(), (31, 1280, 800, 15) in sup._h264_encoders, e1.proc is None)
+# A viewer rejoining inside the linger reuses the same encoder — no respawn.
+c = sup.H264Viewer(socket.socketpair()[0], 31, "", True)
+e3 = sup.h264_shared_encoder(31, 1280, 800, 15)
+c.shared = e3; e3.subscribe(c)
+print(e3 is e1, e3.stopped.is_set(), len(spawned), [f for _, f, _ in c.queue])
+e3.unsubscribe(c)
+time.sleep(sup.H264_LINGER_SECONDS + 0.5)
+print(e3.stopped.is_set(), (31, 1280, 800, 15) in sup._h264_encoders, e3.proc is None)
 `)
-	want := "True 1 [b'K1', b'd1'] [b'K1', b'd1']\nFalse True\nTrue False True"
+	want := "True 1 [b'K1', b'd1'] [b'K1', b'd1']\nFalse True\nFalse True False\nTrue False 1 [b'K1', b'd1']\nTrue False True"
 	if out != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
 	}

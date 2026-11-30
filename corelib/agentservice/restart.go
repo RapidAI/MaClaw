@@ -878,8 +878,23 @@ func (s *Service) interruptedCompletionAssessment(run *Run) (CommitmentVerificat
 		return CommitmentVerificationInput{}, false
 	}
 	assessment := s.assessRunVerificationEvidence(run, commitment, commitmentRequiresExternalEvidence(commitment))
-	if !verificationEvidenceAccepted(assessment.EvidenceClass) || assessment.AcceptanceScope == "criterion_uncovered" {
+	if !verificationEvidenceAccepted(assessment.EvidenceClass) || len(assessment.Criteria) == 0 {
 		return CommitmentVerificationInput{}, false
+	}
+	direct := false
+	for _, fact := range s.durableRunVerificationFacts(*run) {
+		if directVerificationFactKind(fact.Kind) {
+			direct = true
+			break
+		}
+	}
+	if !direct {
+		return CommitmentVerificationInput{}, false
+	}
+	for _, criterion := range assessment.Criteria {
+		if criterion.Coverage != "direct" && criterion.Coverage != "not_external" {
+			return CommitmentVerificationInput{}, false
+		}
 	}
 	return assessment, true
 }

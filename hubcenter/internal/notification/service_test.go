@@ -420,6 +420,9 @@ func TestCreateNotificationPinnedDefaultsAndValidation(t *testing.T) {
 	if notif.LinkURL != "https://example.com/launch" {
 		t.Fatalf("link url = %q", notif.LinkURL)
 	}
+	if notif.DisplayRepeat != DisplayOnce || notif.DisplayCycle != "" {
+		t.Fatalf("default schedule = %q/%q, want once and forever", notif.DisplayRepeat, notif.DisplayCycle)
+	}
 	persisted := store.created[0]
 	if !persisted.Pinned || !persisted.PinnedForever || persisted.ButtonText != DefaultPinnedButtonText {
 		t.Fatalf("persisted pinned fields = %#v", persisted)

@@ -45,7 +45,7 @@ func TestParseAndCanonical(t *testing.T) {
 	if URL("nope") != "" || URL("knowledge") != "maclaw://nav/knowledge" {
 		t.Fatalf("URL map = %q %q", URL("nope"), URL("knowledge"))
 	}
-	for _, id := range []string{"settings-general", "settings-llm-providers", "checkin"} {
+	for _, id := range []string{"settings-general", "settings-llm-providers", "settings-pet-store", "companion", "online-update", "checkin"} {
 		got, ok := Canonical("maclaw://nav/" + id)
 		if !ok || got != "maclaw://nav/"+id {
 			t.Fatalf("canonical %s = %q %v", id, got, ok)

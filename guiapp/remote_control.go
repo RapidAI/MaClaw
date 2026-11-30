@@ -2,6 +2,7 @@ package guiapp
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -88,6 +89,13 @@ func (a *App) remoteControlJSON(method, path string, payload any, dest any) erro
 }
 
 func (a *App) remoteControlJSONTimeout(method, path string, payload any, dest any, timeout time.Duration) error {
+	return a.remoteControlJSONContextTimeout(context.Background(), method, path, payload, dest, timeout)
+}
+
+func (a *App) remoteControlJSONContextTimeout(ctx context.Context, method, path string, payload any, dest any, timeout time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	hub, viewer, machineID, err := a.remoteControlLogin()
 	if err != nil {
 		return err
@@ -100,7 +108,7 @@ func (a *App) remoteControlJSONTimeout(method, path string, payload any, dest an
 		}
 		reader = bytes.NewReader(raw)
 	}
-	req, err := http.NewRequest(method, hub+path, reader)
+	req, err := http.NewRequestWithContext(ctx, method, hub+path, reader)
 	if err != nil {
 		return err
 	}
@@ -112,6 +120,9 @@ func (a *App) remoteControlJSONTimeout(method, path string, payload any, dest an
 	client := fileCompanionDirectClient(timeout)
 	resp, err := client.Do(req)
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return errors.New("暂时无法连接云端")
 	}
 	defer resp.Body.Close()
@@ -235,6 +246,10 @@ func (a *App) RevokeRemoteControl(grantID string) error {
 
 // RemoteControlOp runs one task operation on the authorized desktop.
 func (a *App) RemoteControlOp(grantID, op, body string) (string, error) {
+	return a.RemoteControlOpContext(context.Background(), grantID, op, body)
+}
+
+func (a *App) RemoteControlOpContext(ctx context.Context, grantID, op, body string) (string, error) {
 	payload := map[string]any{"op": op}
 	if strings.TrimSpace(body) != "" {
 		payload["body"] = json.RawMessage(body)
@@ -246,7 +261,7 @@ func (a *App) RemoteControlOp(grantID, op, body string) (string, error) {
 	if op == "cloud_pack_dir" {
 		timeout = remoteControlPackTimeout
 	}
-	if err := a.remoteControlJSONTimeout(http.MethodPost, "/api/remote-control/grants/"+strings.TrimSpace(grantID)+"/op", payload, &decoded, timeout); err != nil {
+	if err := a.remoteControlJSONContextTimeout(ctx, http.MethodPost, "/api/remote-control/grants/"+strings.TrimSpace(grantID)+"/op", payload, &decoded, timeout); err != nil {
 		return "", err
 	}
 	if len(decoded.Result) == 0 {

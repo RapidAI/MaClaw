@@ -75,12 +75,17 @@ type PushNotificationDTO struct {
 // PinnedNotification is one 置顶消息 returned to the frontend banner. The Hub
 // orders the list permanent-pin first, then the latest three regular pins.
 type PinnedNotification struct {
-	ID            string                            `json:"id"`
-	Title         string                            `json:"title"`
-	Content       string                            `json:"content"`
-	LinkURL       string                            `json:"link_url"`
-	ButtonText    string                            `json:"button_text"`
-	PinnedForever bool                              `json:"pinned_forever"`
+	ID            string `json:"id"`
+	Title         string `json:"title"`
+	Content       string `json:"content"`
+	LinkURL       string `json:"link_url"`
+	ButtonText    string `json:"button_text"`
+	PinnedForever bool   `json:"pinned_forever"`
+	// DisplayRepeat is once or many. DisplayCycle is empty or day, week,
+	// month, year. The floating banner is the only surface that retires
+	// itself from these fields. An empty repeat is many.
+	DisplayRepeat string                            `json:"display_repeat,omitempty"`
+	DisplayCycle  string                            `json:"display_cycle,omitempty"`
 	CreatedAt     string                            `json:"created_at"`
 	SourceLang    string                            `json:"source_lang,omitempty"`
 	Locales       map[string]NotificationLocaleCopy `json:"locales,omitempty"`
@@ -152,6 +157,8 @@ func pinnedNotificationEqual(left, right PinnedNotification) bool {
 		left.LinkURL == right.LinkURL &&
 		left.ButtonText == right.ButtonText &&
 		left.PinnedForever == right.PinnedForever &&
+		left.DisplayRepeat == right.DisplayRepeat &&
+		left.DisplayCycle == right.DisplayCycle &&
 		left.CreatedAt == right.CreatedAt &&
 		left.SourceLang == right.SourceLang &&
 		localeMapsEqual(left.Locales, right.Locales)

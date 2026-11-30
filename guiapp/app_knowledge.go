@@ -395,6 +395,10 @@ func (a *App) openKnowledgeStoreWithRetry(ctx context.Context) (*knowledge.SQLit
 		// FTS + vector (auto-recall embedding fallback). Without this, stores opened
 		// after activateEmbedderAsync never receive an embedder.
 		a.attachKnowledgeEmbedder(store)
+		if err := a.prepareKnowledgeOntology(ctx, store); err != nil {
+			_ = store.Close()
+			return nil, err
+		}
 		return store, nil
 	}, sleepKnowledgeStoreRetry)
 }
