@@ -312,6 +312,116 @@ func TestCascadeLegacyPinStaysMany(t *testing.T) {
 	if got.DisplayRepeat != DisplayMany || got.DisplayCycle != "" {
 		t.Fatalf("legacy schedule = %q/%q, want many and forever", got.DisplayRepeat, got.DisplayCycle)
 	}
+	incoming.Title = "old banner renamed"
+	if err := svc.CreateFromCascade(ctx, CascadeRequest{Notification: incoming}); err != nil {
+		t.Fatalf("repeat legacy cascade: %v", err)
+	}
+	got, err = svc.FindBySource(ctx, "hubcenter", incoming.ID)
+	if err != nil || got == nil {
+		t.Fatalf("FindBySource after repeat: %v %+v", err, got)
+	}
+	if got.Title != "old banner renamed" || got.DisplayRepeat != DisplayMany || got.DisplayCycle != "" {
+		t.Fatalf("repeat legacy = %q %q/%q, want renamed many/forever", got.Title, got.DisplayRepeat, got.DisplayCycle)
+	}
+}
+
+func TestCascadeRepeatKeepsStoredScheduleWhenTheSenderOmitsIt(t *testing.T) {
+	svc, _, _ := setupTestService(t)
+	ctx := context.Background()
+	incoming := &Notification{
+		ID:            "hc-sched",
+		Title:         "banner",
+		Content:       "body",
+		Category:      CategorySystemAnnouncement,
+		Priority:      PriorityNormal,
+		AudienceType:  AudienceAll,
+		Pinned:        true,
+		DisplayRepeat: DisplayOnce,
+		DisplayCycle:  DisplayWeek,
+		CreatedAt:     time.Now().UTC(),
+		UpdatedAt:     time.Now().UTC(),
+	}
+	if err := svc.CreateFromCascade(ctx, CascadeRequest{Notification: incoming}); err != nil {
+		t.Fatalf("CreateFromCascade: %v", err)
+	}
+
+	retry := &Notification{
+		ID:           incoming.ID,
+		Title:        "banner renamed",
+		Content:      "body",
+		Category:     CategorySystemAnnouncement,
+		Priority:     PriorityNormal,
+		AudienceType: AudienceAll,
+		Pinned:       true,
+		CreatedAt:    time.Now().UTC(),
+		UpdatedAt:    time.Now().UTC(),
+	}
+	if err := svc.CreateFromCascade(ctx, CascadeRequest{Notification: retry}); err != nil {
+		t.Fatalf("repeat without schedule: %v", err)
+	}
+	got, err := svc.FindBySource(ctx, "hubcenter", incoming.ID)
+	if err != nil || got == nil {
+		t.Fatalf("FindBySource: %v %+v", err, got)
+	}
+	if got.Title != "banner renamed" || got.DisplayRepeat != DisplayOnce || got.DisplayCycle != DisplayWeek {
+		t.Fatalf("omitted schedule = %q %q/%q, want renamed once/week", got.Title, got.DisplayRepeat, got.DisplayCycle)
+	}
+
+	bad := *retry
+	bad.DisplayRepeat = "hourly"
+	if err := svc.CreateFromCascade(ctx, CascadeRequest{Notification: &bad}); err == nil {
+		t.Fatal("invalid repeat was accepted")
+	}
+	got, err = svc.FindBySource(ctx, "hubcenter", incoming.ID)
+	if err != nil || got == nil {
+		t.Fatalf("FindBySource after invalid: %v %+v", err, got)
+	}
+	if got.DisplayRepeat != DisplayOnce || got.DisplayCycle != DisplayWeek {
+		t.Fatalf("invalid repeat wiped schedule to %q/%q", got.DisplayRepeat, got.DisplayCycle)
+	}
+
+	explicit := *retry
+	explicit.DisplayRepeat = DisplayMany
+	explicit.DisplayCycle = ""
+	if err := svc.CreateFromCascade(ctx, CascadeRequest{Notification: &explicit}); err != nil {
+		t.Fatalf("explicit many: %v", err)
+	}
+	got, err = svc.FindBySource(ctx, "hubcenter", incoming.ID)
+	if err != nil || got == nil {
+		t.Fatalf("FindBySource after many: %v %+v", err, got)
+	}
+	if got.DisplayRepeat != DisplayMany || got.DisplayCycle != "" {
+		t.Fatalf("explicit many = %q/%q", got.DisplayRepeat, got.DisplayCycle)
+	}
+
+	forever := explicit
+	forever.DisplayRepeat = DisplayOnce
+	forever.DisplayCycle = ""
+	if err := svc.CreateFromCascade(ctx, CascadeRequest{Notification: &forever}); err != nil {
+		t.Fatalf("explicit once forever: %v", err)
+	}
+	got, err = svc.FindBySource(ctx, "hubcenter", incoming.ID)
+	if err != nil || got == nil {
+		t.Fatalf("FindBySource after once: %v %+v", err, got)
+	}
+	if got.DisplayRepeat != DisplayOnce || got.DisplayCycle != "" {
+		t.Fatalf("explicit once = %q/%q, want once and forever", got.DisplayRepeat, got.DisplayCycle)
+	}
+
+	unpinned := forever
+	unpinned.Pinned = false
+	unpinned.DisplayRepeat = ""
+	unpinned.DisplayCycle = ""
+	if err := svc.CreateFromCascade(ctx, CascadeRequest{Notification: &unpinned}); err != nil {
+		t.Fatalf("unpin: %v", err)
+	}
+	got, err = svc.FindBySource(ctx, "hubcenter", incoming.ID)
+	if err != nil || got == nil {
+		t.Fatalf("FindBySource after unpin: %v %+v", err, got)
+	}
+	if got.Pinned || got.DisplayRepeat != "" || got.DisplayCycle != "" {
+		t.Fatalf("unpinned schedule = pinned:%v %q/%q", got.Pinned, got.DisplayRepeat, got.DisplayCycle)
+	}
 }
 
 func TestUnreadExcludesPinnedRows(t *testing.T) {

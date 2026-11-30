@@ -43,4 +43,23 @@ func KeepStoredPinnedSchedule(repeat string, pinned, hasStored bool) bool {
 func normalizePinnedSchedule(repeat, cycle string, pinned, emptyRepeatIsOnce bool) (string, string, error) {
 	if !pinned {
 		return "", "", nil
-	
+	}
+	repeat = strings.ToLower(strings.TrimSpace(repeat))
+	cycle = strings.ToLower(strings.TrimSpace(cycle))
+	if repeat == "" {
+		if emptyRepeatIsOnce {
+			repeat = DisplayOnce
+		} else {
+			repeat = DisplayMany
+		}
+	}
+	if repeat != DisplayOnce && repeat != DisplayMany {
+		return "", "", ErrDisplayRepeat
+	}
+	switch cycle {
+	case "", DisplayDay, DisplayWeek, DisplayMonth, DisplayYear:
+	default:
+		return "", "", ErrDisplayCycle
+	}
+	return repeat, cycle, nil
+}

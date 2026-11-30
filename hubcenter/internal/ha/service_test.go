@@ -491,6 +491,82 @@ func TestApplyNotificationOpUpsertsAndDeletesIdempotently(t *testing.T) {
 	}
 }
 
+func TestApplyNotificationOpKeepsScheduleWhenTheReplicaOmitsIt(t *testing.T) {
+	ctx := context.Background()
+	notifications := &fakeNotificationStore{}
+	svc := &Service{notifications: notifications}
+	now := time.Date(2026, 11, 30, 1, 0, 0, 0, time.UTC)
+	original := &notification.Notification{
+		ID:            "notif-sched",
+		Title:         "banner",
+		Content:       "body",
+		Category:      notification.CategorySystemAnnouncement,
+		Priority:      notification.PriorityNormal,
+		AudienceType:  notification.AudienceAll,
+		Status:        notification.StatusPublished,
+		Pinned:        true,
+		DisplayRepeat: notification.DisplayOnce,
+		DisplayCycle:  notification.DisplayDay,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+	payload, hash, err := marshalPayload(original)
+	if err != nil {
+		t.Fatalf("marshal original: %v", err)
+	}
+	if err := svc.applyNotificationOp(ctx, &store.HASyncOp{OpType: OpUpsert, PayloadJSON: payload, PayloadHash: hash}); err != nil {
+		t.Fatalf("apply original: %v", err)
+	}
+
+	stale := *original
+	stale.Title = "banner renamed"
+	stale.DisplayRepeat = ""
+	stale.DisplayCycle = ""
+	stale.UpdatedAt = now.Add(time.Minute)
+	payload, hash, err = marshalPayload(&stale)
+	if err != nil {
+		t.Fatalf("marshal stale: %v", err)
+	}
+	if err := svc.applyNotificationOp(ctx, &store.HASyncOp{OpType: OpUpsert, PayloadJSON: payload, PayloadHash: hash}); err != nil {
+		t.Fatalf("apply stale: %v", err)
+	}
+	got, _ := notifications.GetByID(ctx, original.ID)
+	if got == nil || got.Title != "banner renamed" || got.DisplayRepeat != notification.DisplayOnce || got.DisplayCycle != notification.DisplayDay {
+		t.Fatalf("stale replica = %#v", got)
+	}
+
+	explicit := stale
+	explicit.DisplayRepeat = notification.DisplayMany
+	explicit.DisplayCycle = ""
+	payload, hash, err = marshalPayload(&explicit)
+	if err != nil {
+		t.Fatalf("marshal many: %v", err)
+	}
+	if err := svc.applyNotificationOp(ctx, &store.HASyncOp{OpType: OpUpsert, PayloadJSON: payload, PayloadHash: hash}); err != nil {
+		t.Fatalf("apply many: %v", err)
+	}
+	got, _ = notifications.GetByID(ctx, original.ID)
+	if got == nil || got.DisplayRepeat != notification.DisplayMany || got.DisplayCycle != "" {
+		t.Fatalf("explicit many = %#v", got)
+	}
+
+	unpinned := explicit
+	unpinned.Pinned = false
+	unpinned.DisplayRepeat = ""
+	unpinned.DisplayCycle = ""
+	payload, hash, err = marshalPayload(&unpinned)
+	if err != nil {
+		t.Fatalf("marshal unpin: %v", err)
+	}
+	if err := svc.applyNotificationOp(ctx, &store.HASyncOp{OpType: OpUpsert, PayloadJSON: payload, PayloadHash: hash}); err != nil {
+		t.Fatalf("apply unpin: %v", err)
+	}
+	got, _ = notifications.GetByID(ctx, original.ID)
+	if got == nil || got.Pinned || got.DisplayRepeat != "" || got.DisplayCycle != "" {
+		t.Fatalf("unpin = %#v", got)
+	}
+}
+
 func (r *fakeHASyncOpRepo) HasApplied(_ context.Context, opID string) (bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
