@@ -1865,10 +1865,21 @@ func (s *Service) noteDesktopHeld(tenantID, userID, botID string, turn ...string
 	}
 	key := desktopViewKey(tenantID, userID)
 	s.setDesktopTurnLocked(&s.desktopHoldTurn, key, turn)
-	if s.desktopHeld[key] == botID && s.desktopAwaiting[key] && s.desktopKeyboardTaken[key] == "" {
-		return // already pinned exactly like this — skip the disk write
+	sameAsk := s.desktopHeld[key] == botID && s.desktopAwaiting[key]
+	newAsk := !sameAsk
+	if sameAsk && s.desktopKeyboardTaken[key] == "" {
+		owner, _ := desktop.SplitDesktopUser(userID)
+		botKey := desktopContinueBotKey(tenantID, owner, botID)
+		mark, claimed := s.desktopContinues[botKey]
+		seq := s.desktopHandoffSeq[desktopHandoffSeqKey(tenantID, userID, botID)]
+		if !claimed || mark.seq != seq || s.desktopContinueLiveLocked(tenantID, owner, botID, mark, s.now()) {
+			return // already pinned exactly like this — skip the disk write
+		}
+		// Its continuation already ended. This hold is a new ask even though
+		// a typed confirmation left the old awaiting pin in place.
+		newAsk = true
 	}
-	if !(s.desktopHeld[key] == botID && s.desktopAwaiting[key]) {
+	if newAsk {
 		s.openDesktopHandoffLocked(tenantID, userID, botID)
 	}
 	s.desktopHeld[key] = botID

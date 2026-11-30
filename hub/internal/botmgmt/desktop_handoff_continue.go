@@ -284,6 +284,26 @@ func desktopContinueReply(clientMessageID, line string) BotAdmission {
 	return BotAdmission{Accepted: true, Settled: true, Joined: true, ClientMessageID: clientMessageID, Kind: "continue", Reply: Reply{Text: line, SendToUser: line}}
 }
 
+// desktopContinueLiveLocked reports whether this mark still claims its
+// handoff. A done, failed, stale-posting, or vanished queued turn does not:
+// another hold after that is a new ask, even if the old keyboard pin was
+// never released. Callers hold s.mu.
+func (s *Service) desktopContinueLiveLocked(tenantID, userID, botID string, mark desktopContinueMark, now time.Time) bool {
+	if state, found := s.desktopContinueStateLocked(tenantID, userID, botID, mark.key); found {
+		state.mu.Lock()
+		live := !state.done
+		state.mu.Unlock()
+		return live
+	}
+	if mark.queued {
+		return s.desktopContinueParkedLocked(tenantID, userID, botID, mark.key)
+	}
+	if mark.admitted || mark.failed {
+		return false
+	}
+	return now.Sub(mark.at) < desktopContinuePostingGrace
+}
+
 // desktopContinueParkedLocked reports a queued turn that has not run yet.
 // Callers hold s.mu.
 func (s *Service) desktopContinueParkedLocked(tenantID, userID, botID, clientMessageID string) bool {

@@ -138,6 +138,18 @@ func TestDesktopRunTaskOutcomeReachesEveryReader(t *testing.T) {
 	}
 }
 
+func TestDesktopOutcomeSentenceShowsTheAskedQuestion(t *testing.T) {
+	question := "请核对商品、数量、收货地址和应付总额后，回复「确认支付 金额」。"
+	got := desktopOutcomeSentence("awaiting_user", "这一步没能做成，条件还不具备。我自己换个做法再试，你不用管。", map[string]string{
+		"ask_user_question": question,
+		"response_source":   "ask_user",
+		"outcome_next":      "improve",
+	})
+	if got != question {
+		t.Fatalf("ask reply = %q", got)
+	}
+}
+
 func TestSettleFinishedRunAgreesWithUndeliveredReceipt(t *testing.T) {
 	svc := primaryFixture(t, []Bot{
 		{ID: "bot_main", Name: "主", OwnerUserID: "alice", InstanceID: "inst_main", CreatedAt: "2026-01-01T00:00:00Z"},

@@ -211,6 +211,82 @@ func TestDesktopContinuationIsOncePerHandoff(t *testing.T) {
 	}
 }
 
+// A typed hand-back does not release the awaiting pin. If that continuation
+// ends and the bot asks for the person again, the old finished mark must not
+// swallow the next explicit 交还.
+func TestDesktopHoldAfterFinishedTypedContinuationOpensANewHandoff(t *testing.T) {
+	var mu sync.Mutex
+	posts := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/auth/token":
+			_, _ = w.Write([]byte(`{"access_token":"bearer-alice","principal":{"user_id":"user_alice"}}`))
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/runs/"):
+			_, _ = w.Write([]byte(`{"id":"run_cont","status":"running"}`))
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/instances/"):
+			writeInstanceSettings(w, r)
+		case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/api/v1/instances/"):
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/messages"):
+			mu.Lock()
+			posts++
+			n := posts
+			mu.Unlock()
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = fmt.Fprintf(w, `{"async":true,"run":{"id":"run_%d","status":"running"}}`, n)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	svc := newTurnKeyService(t, srv)
+	ctx := context.Background()
+	seq := func() uint64 {
+		svc.mu.Lock()
+		defer svc.mu.Unlock()
+		return svc.desktopHandoffSeq[desktopHandoffSeqKey("tenant-a", "alice", "bot_alice")]
+	}
+	svc.noteDesktopHeld("tenant-a", "alice", "bot_alice")
+	if _, err := svc.AdmitDesktopMessage(WithDesktopContinuation(ctx), "tenant-a", "alice", "bot_alice", "我已经在桌面上完成了需要我做的操作（登录/验证），桌面交还给你，请继续刚才的任务。", "execute", "turn-typed-return"); err != nil {
+		t.Fatal(err)
+	}
+	svc.mu.Lock()
+	mark, ok := svc.desktopContinues[desktopContinueBotKey("tenant-a", "alice", "bot_alice")]
+	if !ok || mark.key != "turn-typed-return" {
+		svc.mu.Unlock()
+		t.Fatalf("continuation mark = %#v present=%v", mark, ok)
+	}
+	mark.admitted = true
+	mark.queued = false
+	svc.desktopContinues[desktopContinueBotKey("tenant-a", "alice", "bot_alice")] = mark
+	delete(svc.desktopQueues, desktopQueueKey("tenant-a", "alice", "bot_alice"))
+	if state, found := svc.desktopContinueStateLocked("tenant-a", "alice", "bot_alice", mark.key); found {
+		state.mu.Lock()
+		state.done = true
+		state.mu.Unlock()
+	}
+	awaiting := svc.desktopAwaiting[desktopViewKey("tenant-a", "alice")]
+	taken := svc.desktopKeyboardTaken[desktopViewKey("tenant-a", "alice")]
+	svc.mu.Unlock()
+	if !awaiting || taken != "" {
+		t.Fatalf("typed continuation pin = awaiting:%v taken:%q", awaiting, taken)
+	}
+	svc.noteDesktopHeld("tenant-a", "alice", "bot_alice")
+	if got := seq(); got != 2 {
+		t.Fatalf("handoff seq after a fresh hold = %d", got)
+	}
+	again, err := svc.AdmitDesktopMessageAct(ctx, "tenant-a", "alice", "bot_alice", "我已经在桌面上完成了需要我做的操作（登录/验证），桌面交还给你，请继续刚才的任务。", "execute", "turn-return-2", "", "return")
+	if err != nil || again.Joined || again.RunID != "run_1" {
+		t.Fatalf("explicit hand-back after the fresh hold = %+v %v", again, err)
+	}
+	mu.Lock()
+	n := posts
+	mu.Unlock()
+	if n != 1 {
+		t.Fatalf("posts = %d, want the fresh hand-back to start", n)
+	}
+}
+
 // A continuation that ended in an error is not "already done": the same
 // handoff can be continued again. One that is still running answers with a
 // line and no run id, so the caller's client cannot wait on it as a second task.

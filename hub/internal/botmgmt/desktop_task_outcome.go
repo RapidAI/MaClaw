@@ -110,6 +110,11 @@ func desktopOutcomeStatusLine(outcome string, hant, en bool) string {
 // already carries MaClawSrv's line.
 func desktopOutcomeSentence(outcome, sentence string, meta map[string]string) string {
 	sentence = desktopbot.CleanUserText(strings.TrimSpace(sentence))
+	if meta != nil {
+		if question := desktopbot.CleanUserText(strings.TrimSpace(meta["ask_user_question"])); question != "" {
+			sentence = question
+		}
+	}
 	line := desktopOutcomeStatusLine(outcome, false, false)
 	if line == "" || sentence == "" || strings.Contains(sentence, line) {
 		return sentence
