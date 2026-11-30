@@ -4080,7 +4080,7 @@ describe('DesktopBotWorkspace', () => {
         }
     });
 
-    it('leaves fullscreen without finishing a login, and drops the prompt when the keyboard comes back', async () => {
+    it('leaves fullscreen without finishing a login, and keeps the unanswered ask when the keyboard comes back', async () => {
         listBots.mockResolvedValue([{ id: 'bot_1', title: '值班', description: '共用桌面', instance_id: 'inst_1' }]);
         const liveDesktop = 'http://hub.example/api/v1/desktop-handoff/abc/vnc.html?autoconnect=1';
         sendTask.mockImplementation(async (botId: string) => ({
@@ -4133,10 +4133,13 @@ describe('DesktopBotWorkspace', () => {
         });
         expect(screen.getByTestId('desktop-bot-panel')).toBeTruthy();
         expect(screen.getByTestId('desktop-bot-handoff').getAttribute('src') || '').toContain('view_only=1');
-        expect(screen.getByTestId('desktop-bot-stage').textContent).toContain('Bot 正在操作桌面');
+        // The login ask is still unanswered: keyboard back does not wipe the
+        // pending card — its prompt and the hand-back offer stay pinned.
+        expect(screen.getByTestId('desktop-bot-stage').textContent).toContain('请在这个桌面的浏览器里完成登录或验证');
+        expect(screen.getByTestId('desktop-bot-stage').textContent).toContain('交还给 bot');
     });
 
-    it('clears a latched login when the watch poll reports the keyboard back', async () => {
+    it('keeps a latched login when the watch poll reports the keyboard back', async () => {
         listBots.mockResolvedValue([{ id: 'bot_1', title: '值班', description: '共用桌面', instance_id: 'inst_1' }]);
         const liveDesktop = 'http://hub.example/api/v1/desktop-handoff/abc/vnc.html?autoconnect=1';
         watchBot.mockResolvedValue({ novnc_url: liveDesktop, user_control: true });
@@ -4169,7 +4172,10 @@ describe('DesktopBotWorkspace', () => {
             watchBot.mockResolvedValue({ novnc_url: liveDesktop, user_control: false, attention_reason: '' });
             await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
             expect(screen.getByTestId('desktop-bot-details')).toBeTruthy();
-            expect(screen.queryByTestId('desktop-bot-return-control')).toBeNull();
+            // The ask is still pending and unanswered: its return-control
+            // button stays until the person answers it. The computer panel
+            // follows the live keyboard state, so it folds back to details.
+            expect(screen.getByTestId('desktop-bot-return-control')).toBeTruthy();
             expect(screen.queryByTestId('desktop-bot-computer')).toBeNull();
         } finally {
             vi.useRealTimers();
