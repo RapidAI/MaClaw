@@ -81,7 +81,8 @@ func desktopErrorClass(out string, err error) string {
 		return "cross_origin_block"
 	case err == nil:
 		return ""
-	case strings.Contains(msg, "no docker service is assigned") || strings.Contains(msg, "desktop service was not recorded"):
+	case strings.Contains(msg, "no docker service is assigned") || strings.Contains(msg, "desktop service was not recorded") ||
+		desktopSupervisorWarmRe.MatchString(msg):
 		return "desktop_unavailable"
 	case desktopInfraErrRe.MatchString(msg):
 		// The browser or the network did not answer: not a lesson about

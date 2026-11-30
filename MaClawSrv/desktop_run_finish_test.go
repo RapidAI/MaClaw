@@ -468,6 +468,30 @@ func TestRunFinishFailureNamesAnUnavailableComputer(t *testing.T) {
 	}
 }
 
+func TestRunFinishFailureNamesWhyTheComputerDidNotOpen(t *testing.T) {
+	run := "run-finish-computer-detail"
+	finishRunSteps(t, run)
+	scope := agentruntime.Scope{TenantID: "t", UserID: "u", InstanceID: "i", RunID: run}
+	wakeErr := errors.New("docker service rejected the desktop request (HTTP 400): invalid desktop request: desktop supervisor returned no endpoint")
+	desktopNoteWorkStep(scope, "script", wakeErr)
+	desktopNoteRunBlocker(run, "desktop_unavailable")
+	if _, err := desktopFinishTurn(agentruntime.Scope{RunID: run}, map[string]any{"outcome": "failed", "text": "没有做成"}); err != nil {
+		t.Fatal(err)
+	}
+	md := desktopTaskOutcomeMetadata(run, agentservice.Message{Content: "x"})
+	got := md["send_to_user"]
+	if md["outcome_blocker"] != "computer" || md["outcome_next"] != "ask_user" {
+		t.Fatalf("fields %v", md)
+	}
+	if !strings.Contains(got, "电脑没能打开") || !strings.Contains(got, "桌面服务没能给出屏幕") || strings.Contains(got, "HTTP 400") {
+		t.Fatalf("sentence names the cause, not the HTTP body: %q", got)
+	}
+	stored, ok := desktopLoadStoredRunFinish(run)
+	if !ok || stored.Detail == "" || !strings.Contains(desktopRunFinishSentence(stored), "桌面服务没能给出屏幕") {
+		t.Fatalf("stored finish lost the cause: %+v ok=%v", stored, ok)
+	}
+}
+
 func TestRunFinishContinuesWhenTheBotCanFixIt(t *testing.T) {
 	run := "run-finish-retry"
 	finishRunSteps(t, run)

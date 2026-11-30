@@ -43,6 +43,14 @@ var desktopOutageErrRe = regexp.MustCompile(`(?i)desktop service is unreachable:
 // desktopHTTPStatusRe pulls an "HTTP 400" style status out of a service error.
 var desktopHTTPStatusRe = regexp.MustCompile(`HTTP (\d{3})`)
 
+// desktopSupervisorWarmRe: the in-container supervisor answered the ensure
+// without a session line yet — it is mid-boot or mid-refresh after a
+// container (re)start. That is a warm start, not a client mistake, so it
+// rides out like a refused dial: a 400 here is deterministic only in shape,
+// not in meaning (Bot 1 run_50189c37, 2026-12-01 06:33, eight step failures
+// while the freshly restarted container's supervisor was still coming up).
+var desktopSupervisorWarmRe = regexp.MustCompile(`desktop supervisor returned (no endpoint|invalid status|an invalid token)`)
+
 // desktopInfraBlockTTL: an infra_timeout block lifts by itself after this.
 var desktopInfraBlockTTL = 2 * time.Minute
 
@@ -53,7 +61,13 @@ func desktopColdStart(err error) bool {
 }
 
 func desktopOutageFailure(err error) bool {
-	if err == nil || desktopColdStart(err) || desktopNonRetryableStatus(err) {
+	if err == nil || desktopColdStart(err) {
+		return false
+	}
+	if desktopSupervisorWarmRe.MatchString(err.Error()) {
+		return true
+	}
+	if desktopNonRetryableStatus(err) {
 		return false
 	}
 	return desktopOutageErrRe.MatchString(err.Error())
@@ -267,6 +281,33 @@ const (
 	desktopOutageCauseCold = "这台 bot 的电脑屏幕一直没能打开"
 	desktopOutageCauseHub  = "电脑服务（Hub）重启或断开，等了一阵仍连不上"
 )
+
+// desktopRunLastErr is the last step's recorded failure, for the finish
+// record to name a cause instead of repeating a generic blocker.
+func desktopRunLastErr(runID string) string {
+	st := desktopRunForID(runID)
+	if st == nil {
+		return ""
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.lastErr
+}
+
+// desktopComputerBlockerDetail words a "computer" blocker's concrete cause
+// from the run's last error, in a phrase the person can act on.
+func desktopComputerBlockerDetail(lastErr string) string {
+	m := strings.ToLower(lastErr)
+	switch {
+	case strings.Contains(m, "supervisor returned no endpoint"):
+		return "电脑容器里的桌面服务没能给出屏幕"
+	case strings.Contains(m, "supervisor returned invalid status"), strings.Contains(m, "supervisor returned an invalid token"):
+		return "桌面服务回了看不懂的状态"
+	case strings.Contains(m, "no docker service is assigned"), strings.Contains(m, "desktop service was not recorded"):
+		return "这台 Bot 还没有分配电脑服务"
+	}
+	return ""
+}
 
 // desktopRunNeverWorked: the run executed desktop steps, none of them did
 // work, and the last one failed. why names the failure in plain words.

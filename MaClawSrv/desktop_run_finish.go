@@ -27,6 +27,9 @@ type desktopRunFinish struct {
 	Plan       string
 	Remediated bool
 	Record     string
+	// Detail is the concrete cause behind a blocker like "computer" — the
+	// person reads why the computer did not open, not only that it did not.
+	Detail string
 }
 
 type desktopRunFact struct {
@@ -252,6 +255,9 @@ func desktopComposeRunFinish(runID string, msg agentservice.Message, outcome, wh
 		if fin.Blocker == "" {
 			fin.Blocker = kind
 		}
+		if kind == "computer" {
+			fin.Detail = desktopComputerBlockerDetail(desktopRunLastErr(runID))
+		}
 		if line := desktopUnblockFor(kind, self, ask); line != "" {
 			fin.Unblock = []string{line}
 		}
@@ -441,6 +447,9 @@ func desktopRunFailureSentence(f desktopRunFinish) string {
 	case "account":
 		return "这一步没能做成，是账号的问题。你告诉我用哪个账号，我再继续。"
 	case "computer":
+		if f.Detail != "" {
+			return "这一步没能做成，这台 Bot 的电脑没能打开：" + f.Detail + "。如果它刚才在重启，等一两分钟发「继续」我就接着做；一直这样就重启这台电脑，或把它换到有桌面服务的节点、改用云端电脑。"
+		}
 		return "这一步没能做成，这台 Bot 的电脑现在不可用。把它换到有桌面服务的节点，或改用云端电脑后再试。"
 	case "resource":
 		if desktopImprovementReady(f.Blocker, true, f.Remediated) {
@@ -539,6 +548,7 @@ func desktopStoreRunFinish(runID, modelText, why string, fin desktopRunFinish) b
 		"run_id": runID, "status": fin.Status, "results": fin.Results,
 		"blocker": fin.Blocker, "unblock_conditions": fin.Unblock,
 		"next_action": fin.Next, "plan": fin.Plan, "self_remediated": fin.Remediated,
+		"detail":     fin.Detail,
 		"model_text": modelText, "evidence": why,
 	}
 	raw, err := json.MarshalIndent(rec, "", "  ")
@@ -575,6 +585,7 @@ func desktopLoadStoredRunFinish(runID string) (desktopRunFinish, bool) {
 		Next       string   `json:"next_action"`
 		Plan       string   `json:"plan"`
 		Remediated bool     `json:"self_remediated"`
+		Detail     string   `json:"detail"`
 	}
 	if err := json.Unmarshal(raw, &rec); err != nil || strings.TrimSpace(rec.Status) == "" {
 		return desktopRunFinish{}, false
@@ -582,6 +593,7 @@ func desktopLoadStoredRunFinish(runID string) (desktopRunFinish, bool) {
 	return desktopRunFinish{
 		Status: rec.Status, Results: rec.Results, Blocker: rec.Blocker,
 		Unblock: rec.Unblock, Next: rec.Next, Plan: rec.Plan, Remediated: rec.Remediated,
+		Detail: rec.Detail,
 	}, true
 }
 

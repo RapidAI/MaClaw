@@ -19,6 +19,7 @@ func TestDesktopErrorClass(t *testing.T) {
 		{"", errors.New("ref e12 is stale; run probe again"), "element_not_found"},
 		{"", errors.New("wait timed out"), "timeout"},
 		{"", errors.New("maclawsrv request failed: no docker service is assigned"), "desktop_unavailable"},
+		{"", errors.New("docker service rejected the desktop request (HTTP 400): invalid desktop request: desktop supervisor returned no endpoint"), "desktop_unavailable"},
 		{"ok", nil, ""},
 		{"", errors.New("not_password_field"), ""},
 	}

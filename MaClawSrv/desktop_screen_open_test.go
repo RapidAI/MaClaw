@@ -203,6 +203,15 @@ func TestClosedScreenIsNotAnOutageAnd4xxDoesNotWait(t *testing.T) {
 	if !desktopOutageFailure(errors.New(d97Refused)) {
 		t.Fatal("connection refused must still be an outage")
 	}
+	// A supervisor that answers but has no session line yet is mid-boot:
+	// the same warm start a refused dial waits out, even though it is a 400.
+	warm := "docker service rejected the desktop request (HTTP 400): invalid desktop request: desktop supervisor returned no endpoint"
+	if !desktopOutageFailure(errors.New(warm)) {
+		t.Fatal("a mid-boot supervisor must be waited out")
+	}
+	if !desktopNonRetryableStatus(errors.New(warm)) {
+		t.Fatal("a 400 stays non-retryable; the outage check orders ahead of it")
+	}
 }
 
 func TestClosedScreenDoesNotOpenItself(t *testing.T) {
