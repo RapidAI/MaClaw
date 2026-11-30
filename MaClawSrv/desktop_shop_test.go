@@ -15,6 +15,15 @@ func TestDesktopShopActionsAreReadOnlyVocabulary(t *testing.T) {
 	}
 }
 
+func TestDesktopShopPickIsExecuteOnly(t *testing.T) {
+	if !desktopActionAllowed("shop_pick") {
+		t.Fatal("shop_pick must be allowed in execute")
+	}
+	if desktopPlanActionAllowed("shop_pick") {
+		t.Fatal("shop_pick must not run in plan")
+	}
+}
+
 func TestDesktopShopCompareOffers(t *testing.T) {
 	out, err := desktopShopCompareOffers(map[string]any{"offers": []any{
 		map[string]any{"site": "jd", "title": "A", "price": "¥10"},

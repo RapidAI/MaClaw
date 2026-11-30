@@ -50,7 +50,7 @@ func TestLoginFlagsStayAheadOfTheScreenshot(t *testing.T) {
 }
 
 func TestLoginPageIsNotClickedOrLeft(t *testing.T) {
-	for _, action := range []string{"click", "type", "press", "script", "skill_run", "task_run", "upload", "publish"} {
+	for _, action := range []string{"click", "type", "press", "script", "skill_run", "task_run", "upload", "publish", "shop_pick"} {
 		if !desktopNeedsClearPage(action) {
 			t.Fatalf("%s still runs on a login page", action)
 		}
