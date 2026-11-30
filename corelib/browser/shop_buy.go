@@ -47,9 +47,13 @@ const shopBuyScanJS = `(() => {
   };
   const textOf = el => norm(el.innerText || el.textContent || el.value || el.getAttribute('aria-label') || '');
   let product = '';
-  for (const sel of ['.sku-name', '#itemInfo .sku-name', '.itemInfo-wrap .sku-name', 'h1', '.product-title', '.tb-main-title']) {
-    const el = document.querySelector(sel);
-    if (el && textOf(el)) { product = textOf(el).slice(0, 200); break; }
+  const og = document.querySelector('meta[property="og:title"]');
+  if (og) product = norm(og.getAttribute('content')).slice(0, 200);
+  if (!product) {
+    for (const sel of ['.sku-name', '#itemInfo .sku-name', '.itemInfo-wrap .sku-name', 'h1', '.product-title', '.tb-main-title']) {
+      const el = document.querySelector(sel);
+      if (el && textOf(el)) { product = textOf(el).slice(0, 200); break; }
+    }
   }
   if (!product) product = norm(document.title).slice(0, 200);
   let price = '';
@@ -75,17 +79,31 @@ const shopBuyScanJS = `(() => {
     ? [/加入购物车/, /加入购物袋/, /添加至购物车/, /add to cart/i]
     : [/立即购买/, /马上抢/, /立即抢购/, /马上购买/, /buy now/i];
   const buyRe = /购物车|购买|抢购|预定|预订|下单|cart|buy/i;
+  const leafBuyRe = /^(加入购物车|加入购物袋|添加至购物车|立即购买|马上抢|立即抢购|马上购买|立即预定|立即预订)$/;
   const found = [];
   let picked = null, pickedLabel = '', pickedDisabled = false;
-  document.querySelectorAll('a, button, [role="button"], .btn, .yui3-button, input[type="button"], input[type="submit"]').forEach(el => {
-    if (!visible(el)) return;
-    const t = textOf(el);
-    if (!t || t.length > 20 || !buyRe.test(t)) return;
-    if (found.length < 8 && found.indexOf(t) < 0) found.push(t);
-    const disabled = !!(el.disabled || el.getAttribute('aria-disabled') === 'true' || /\b(disabled|grey|no-buy|soldout|sold-out)\b/i.test(el.className || ''));
-    if (picked || disabled) return;
-    if (want.some(re => re.test(t))) { picked = el; pickedLabel = t; }
-  });
+  const disabledOf = el => !!(el.disabled || el.getAttribute('aria-disabled') === 'true' || /\b(disabled|grey|no-buy|soldout|sold-out)\b/i.test(el.className || ''));
+  const consider = els => {
+    els.forEach(el => {
+      if (!visible(el)) return;
+      const t = textOf(el);
+      if (!t || t.length > 20 || !buyRe.test(t)) return;
+      if (found.length < 8 && found.indexOf(t) < 0) found.push(t);
+      if (!want.some(re => re.test(t))) return;
+      if (disabledOf(el)) { pickedDisabled = true; return; }
+      const r = el.getBoundingClientRect();
+      const area = r.width * r.height;
+      const prevArea = picked ? (() => { const pr = picked.getBoundingClientRect(); return pr.width * pr.height; })() : 0;
+      if (area > prevArea) { picked = el; pickedLabel = t; }
+    });
+  };
+  consider(Array.from(document.querySelectorAll('a, button, [role="button"], .btn, .yui3-button, input[type="button"], input[type="submit"]')));
+  // New-layout shops render the buy bar as plain divs (React click handlers)
+  // that no interactive-element selector reaches: fall back to leaf nodes
+  // whose whole text is exactly a buy phrase, largest box first.
+  if (!picked) {
+    consider(Array.from(document.querySelectorAll('div, span')).filter(el => leafBuyRe.test(textOf(el))));
+  }
   // Any unchosen spec turns the click into a "请选择规格" toast: report the
   // groups and leave the page untouched, whichever mode was asked for.
   if (picked && groups.length === 0) {
