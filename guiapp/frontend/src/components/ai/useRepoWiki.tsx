@@ -294,7 +294,7 @@ export function useRepoWiki({
                 // completion has a higher revision and must win. Disable's
                 // snapshot is taken after the directory is gone, so it must
                 // win over a read that still saw the wiki.
-                commitStatusRef.current(next, generation, projectEpoch);
+                if (!commitStatusRef.current(next, generation, projectEpoch)) return;
                 // A published error means the directory and the switch now
                 // agree, and the dialog has to stay up so the alert is visible.
                 if (next.error) return;
