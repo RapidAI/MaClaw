@@ -2344,12 +2344,17 @@ func (s *Service) rememberDesktopView(tenantID, userID, raw string) {
 	s.mu.Lock()
 	s.ensureDesktopHydrated(tenantID)
 	current := s.desktopView[key]
+	liveGated := current.gated != "" && s.handoffTokenAliveLocked(tokenOfGatedPath(current.gated))
 	s.mu.Unlock()
 	// A restarted container keeps this desktop user but changes the gate
 	// bearer. Retarget tokens already in the browser even when this raw
 	// address was stored before those tokens existed.
 	s.refreshDesktopHandoff(key, raw)
-	if current.raw == raw && current.gated != "" {
+	// An unchanged raw keeps its gated page only while that page's token is
+	// still issued. A token that aged out (or died with the process) is
+	// dropped from s.handoff, and handing the dead path back out is the
+	// permanent black frame this remint exists for.
+	if current.raw == raw && liveGated {
 		return
 	}
 	gated := s.gateDesktopHandoff(raw, key)
@@ -2361,7 +2366,10 @@ func (s *Service) rememberDesktopView(tenantID, userID, raw string) {
 	if s.desktopView == nil {
 		s.desktopView = map[string]desktopWatch{}
 	}
-	if existing := s.desktopView[key]; existing.raw == raw && existing.gated != "" {
+	// A racing writer with the same raw wins only when its page is still
+	// issued; a dead token loses to the fresh mint like the first check.
+	if existing := s.desktopView[key]; existing.raw == raw && existing.gated != "" &&
+		s.handoffTokenAliveLocked(tokenOfGatedPath(existing.gated)) {
 		return
 	}
 	s.desktopView[key] = desktopWatch{raw: raw, gated: gated}
@@ -2462,7 +2470,15 @@ func (s *Service) desktopViewURL(tenantID, userID string) string {
 	s.mu.Lock()
 	s.ensureDesktopHydrated(tenantID)
 	defer s.mu.Unlock()
-	return s.desktopView[desktopViewKey(tenantID, userID)].gated
+	watch := s.desktopView[desktopViewKey(tenantID, userID)]
+	// A gated page outlives its handoff token: the token drops out of
+	// s.handoff on its two-hour expiry (or on a restart that could not
+	// restore it) while the remembered path stays. Serving it back is a
+	// dead 404 frame; reporting empty lets the caller re-look and remint.
+	if watch.gated != "" && !s.handoffTokenAliveLocked(tokenOfGatedPath(watch.gated)) {
+		return ""
+	}
+	return watch.gated
 }
 
 func (s *Service) departmentChain(ctx context.Context, userID string) []string {

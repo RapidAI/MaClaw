@@ -134,6 +134,48 @@ func TestDesktopHandoffTunnelSurvivesRestart(t *testing.T) {
 	}
 }
 
+// A remembered page whose token aged out is a dead path: the raw address is
+// unchanged, but the view must be reminted or every poll hands back a URL
+// that 404s forever.
+func TestDesktopViewRemintsADeadHandoffToken(t *testing.T) {
+	allowAllHandoffOrigins(t)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer upstream.Close()
+	settings := &memSettings{}
+	svc := NewService(settings)
+	raw := upstream.URL + "/v1/desktops/tunnel/abcdef0123456789/vnc/vnc.html?autoconnect=1"
+	svc.NoteDesktopView("tenant-a", "alice", raw)
+	first := svc.DesktopViewURL("tenant-a", "alice")
+	if first == "" {
+		t.Fatal("no gated view")
+	}
+	// Kill the issued token the way its expiry or a process restart does.
+	svc.mu.Lock()
+	delete(svc.handoff, tokenOfGatedPath(first))
+	svc.mu.Unlock()
+	if got := svc.DesktopViewURL("tenant-a", "alice"); got != "" {
+		t.Fatalf("dead token still served: %q", got)
+	}
+	// The same raw address comes back from desktopd; the dead page must be
+	// replaced, not kept.
+	svc.NoteDesktopView("tenant-a", "alice", raw)
+	second := svc.DesktopViewURL("tenant-a", "alice")
+	if second == "" || second == first {
+		t.Fatalf("remint did not replace the dead page: %q", second)
+	}
+	token, rest, err := ParseHandoffPath(second)
+	if err != nil || rest != "vnc.html" {
+		t.Fatalf("rest=%q err=%v", rest, err)
+	}
+	rec := httptest.NewRecorder()
+	svc.ProxyDesktopHandoff(rec, httptest.NewRequest(http.MethodGet, second, nil), token, rest)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status=%d", rec.Code)
+	}
+}
+
 func TestDesktopHandoffCarriesThePointer(t *testing.T) {
 	allowAllHandoffOrigins(t)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

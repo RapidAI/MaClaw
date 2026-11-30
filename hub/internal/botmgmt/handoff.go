@@ -119,6 +119,16 @@ func (s *Service) refreshDesktopHandoff(desktopKey, raw string) {
 	}
 }
 
+// handoffTokenAliveLocked reports whether an issued handoff token still maps
+// to a live origin. Callers hold s.mu. A gated URL whose token aged out (or
+// was never re-seeded after a restart) is dead: serving it paints a black
+// frame that nothing repairs because rememberDesktopView's raw comparison
+// never remints.
+func (s *Service) handoffTokenAliveLocked(token string) bool {
+	view, ok := s.handoff[token]
+	return ok && s.now().Before(view.until)
+}
+
 // HandoffOriginDialable is the dial check a published desktop origin must
 // pass before a handoff token may point at it. Tests stub it because their
 // fake upstreams listen on loopback.
