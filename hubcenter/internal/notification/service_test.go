@@ -423,15 +423,30 @@ func TestCreateNotificationPinnedDefaultsAndValidation(t *testing.T) {
 	if notif.DisplayRepeat != DisplayOnce || notif.DisplayCycle != "" || notif.DisplayLimit != 1 {
 		t.Fatalf("default schedule = %q/%q/%d, want once and forever", notif.DisplayRepeat, notif.DisplayCycle, notif.DisplayLimit)
 	}
-	if _, err := svc.CreateNotification(ctx, CreateRequest{
+	permanent, err := svc.CreateNotification(ctx, CreateRequest{
 		Title:         "counted",
 		Content:       "c",
 		Category:      CategorySystemAnnouncement,
 		AudienceType:  AudienceAll,
 		Pinned:        true,
 		DisplayRepeat: DisplayMany,
+	})
+	if err != nil {
+		t.Fatalf("many with no count stays up: %v", err)
+	}
+	if permanent.DisplayRepeat != DisplayMany || permanent.DisplayCycle != "" || permanent.DisplayLimit != 0 {
+		t.Fatalf("permanent schedule = %q/%q/%d", permanent.DisplayRepeat, permanent.DisplayCycle, permanent.DisplayLimit)
+	}
+	if _, err := svc.CreateNotification(ctx, CreateRequest{
+		Title:         "too many clicks",
+		Content:       "c",
+		Category:      CategorySystemAnnouncement,
+		AudienceType:  AudienceAll,
+		Pinned:        true,
+		DisplayRepeat: DisplayMany,
+		DisplayLimit:  1000,
 	}); !errors.Is(err, ErrDisplayLimit) {
-		t.Fatalf("many without a count = %v, want %v", err, ErrDisplayLimit)
+		t.Fatalf("click count above 999 = %v, want %v", err, ErrDisplayLimit)
 	}
 	persisted := store.created[0]
 	if !persisted.Pinned || !persisted.PinnedForever || persisted.ButtonText != DefaultPinnedButtonText {

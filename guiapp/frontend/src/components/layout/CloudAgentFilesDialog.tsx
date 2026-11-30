@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { DownloadCloudAgentWorkspace } from '../../../wailsjs/go/main/App';
+import { cloudAgentWorkspaceDownloadPending, downloadCloudAgentProjectWorkspace } from '../ai/remoteWorkspaceDownload';
 import { EventsOn } from '../../../wailsjs/runtime';
 import { useSafeBackdropDismiss } from '../../hooks/useSafeBackdropDismiss';
 import { localizeText } from '../../i18n';
 import { extractErrorMessage } from '../ai/participantAddError';
-import { CodePreviewWorkspace } from '../ai/CodePreviewWorkspace';
+import { CodePreviewWorkspace, workspaceErrorMessage } from '../ai/CodePreviewWorkspace';
 import { GlyphClose, GlyphCloudDrive, GlyphDownload, GlyphRefresh } from './cloudDriveGlyphs';
 import { cloudFilesDarkTheme, cloudFilesLightTheme, portalThemeMode } from './CloudWorkspaceFilesDialog';
 import type { CloudAgentListItem } from './taskPlace';
@@ -37,9 +37,8 @@ export function CloudAgentFilesDialog({
 }) {
     const dialogRef = useRef<HTMLDivElement | null>(null);
     const refreshRef = useRef<(() => void) | null>(null);
-    const downloadInFlightRef = useRef(false);
     const [treeRefreshing, setTreeRefreshing] = useState(false);
-    const [downloading, setDownloading] = useState(false);
+    const [downloading, setDownloading] = useState(() => Boolean(cloudAgentWorkspaceDownloadPending(`cloud-agent:${item.id}`)));
     const [downloadNotice, setDownloadNotice] = useState('');
     const [downloadError, setDownloadError] = useState('');
     const handleRefreshReady = useCallback((refresh: () => void, busy: boolean) => {
@@ -50,22 +49,55 @@ export function CloudAgentFilesDialog({
     const title = (item.name || item.id).trim() || item.id;
     const projectPath = `cloud-agent:${item.id}`;
     const previewTheme = portalThemeMode(themeMode) === 'dark' ? cloudFilesDarkTheme : cloudFilesLightTheme;
+    const reportDownloadResult = useCallback((dest: string) => {
+        if (!dest) return;
+        setDownloadError('');
+        setDownloadNotice(textForLang(lang, `Saved to ${dest}`, `已保存到 ${dest}`, `已儲存到 ${dest}`));
+    }, [lang]);
+    const reportDownloadError = useCallback((error: unknown) => {
+        const raw = extractErrorMessage(error);
+        setDownloadNotice('');
+        setDownloadError(raw
+            ? workspaceErrorMessage(error, true, lang)
+            : textForLang(lang, 'Cloud operation failed', '云端操作失败', '雲端操作失敗'));
+    }, [lang]);
+    // A different cloud task must not keep the previous pack's result line.
+    useEffect(() => {
+        setDownloadNotice('');
+        setDownloadError('');
+    }, [projectPath]);
+    // The file tree can start the pack before this dialog opens. The shared
+    // map is the in-flight record; this effect only paints that pack here.
+    // Cleanup must not leave downloading stuck when the task changes or the
+    // pack has already left the map: the waiter flag only covers the promise
+    // this pass subscribed to.
+    useEffect(() => {
+        const pending = cloudAgentWorkspaceDownloadPending(projectPath);
+        if (!pending) {
+            setDownloading(false);
+            return;
+        }
+        let live = true;
+        setDownloading(true);
+        void pending.then(
+            (dest) => { if (live) reportDownloadResult(dest); },
+            (error: unknown) => { if (live) reportDownloadError(error); },
+        ).finally(() => { if (live) setDownloading(false); });
+        return () => { live = false; };
+    }, [projectPath, reportDownloadError, reportDownloadResult]);
     const downloadWorkspace = useCallback(async () => {
-        if (downloadInFlightRef.current) return;
-        downloadInFlightRef.current = true;
         setDownloading(true);
         setDownloadNotice('');
         setDownloadError('');
         try {
-            const dest = await DownloadCloudAgentWorkspace(item.id, title);
-            if (dest) setDownloadNotice(textForLang(lang, `Saved to ${dest}`, `已保存到 ${dest}`, `已儲存到 ${dest}`));
+            const dest = await downloadCloudAgentProjectWorkspace(projectPath, title);
+            reportDownloadResult(dest);
         } catch (error) {
-            setDownloadError(extractErrorMessage(error) || textForLang(lang, 'Cloud operation failed', '云端操作失败', '雲端操作失敗'));
+            reportDownloadError(error);
         } finally {
-            downloadInFlightRef.current = false;
             setDownloading(false);
         }
-    }, [item.id, lang, title]);
+    }, [projectPath, reportDownloadError, reportDownloadResult, title]);
 
     useEffect(() => {
         const focusTimer = window.setTimeout(() => dialogRef.current?.focus(), 0);

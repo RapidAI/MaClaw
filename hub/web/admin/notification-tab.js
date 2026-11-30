@@ -67,13 +67,14 @@
       notifFormRepeatOnce: 'Once',
       notifFormRepeatMany: 'Many times',
       notifFormCycle: 'Show again',
+      notifFormCycleAlways: 'Always show',
       notifFormCycleNone: 'Do not show again',
       notifFormCycleDay: 'Daily',
       notifFormCycleWeek: 'Weekly',
       notifFormCycleMonth: 'Monthly',
       notifFormCycleYear: 'Yearly',
       notifFormLimit: 'Times',
-      notifFormScheduleHint: 'Once hides the banner after the button until the next period, or forever when no period is set. Many times hides it after the set number of clicks, and the count starts over next period. Default is once.',
+      notifFormScheduleHint: 'Once hides the banner after the button until the next period, or forever when no period is set. Many times can stay up permanently, or hide after the set number of clicks and start the count over next period. Default is once.',
       notifFormLink: 'Link (optional)',
       notifFormLinkPlaceholder: 'https://... opened by the banner button',
       notifFormGuiNav: 'Feature',
@@ -273,13 +274,14 @@
       notifFormRepeatOnce: '\u4e00\u6b21',
       notifFormRepeatMany: '\u591a\u6b21',
       notifFormCycle: '\u518d\u6b21\u663e\u793a',
+      notifFormCycleAlways: '\u6c38\u4e45\u663e\u793a',
       notifFormCycleNone: '\u4e0d\u518d\u663e\u793a',
       notifFormCycleDay: '\u6bcf\u5929',
       notifFormCycleWeek: '\u6bcf\u5468',
       notifFormCycleMonth: '\u6bcf\u6708',
       notifFormCycleYear: '\u6bcf\u5e74',
       notifFormLimit: '\u6b21\u6570',
-      notifFormScheduleHint: '\u4e00\u6b21\uff1a\u70b9\u51fb\u6309\u94ae\u540e\uff0c\u672c\u5468\u671f\u5185\u4e0d\u518d\u663e\u793a\uff1b\u4e0d\u9009\u5468\u671f\u5219\u6c38\u8fdc\u4e0d\u518d\u663e\u793a\u3002\u591a\u6b21\uff1a\u70b9\u51fb\u8fbe\u5230\u8bbe\u5b9a\u6b21\u6570\u540e\u4e0d\u518d\u663e\u793a\uff1b\u6709\u5468\u671f\u5219\u4e0b\u4e2a\u5468\u671f\u91cd\u65b0\u8ba1\u6570\u3002\u9ed8\u8ba4\u662f\u4e00\u6b21\u3002',
+      notifFormScheduleHint: '\u4e00\u6b21\uff1a\u70b9\u51fb\u6309\u94ae\u540e\uff0c\u672c\u5468\u671f\u5185\u4e0d\u518d\u663e\u793a\uff1b\u4e0d\u9009\u5468\u671f\u5219\u6c38\u8fdc\u4e0d\u518d\u663e\u793a\u3002\u591a\u6b21\uff1a\u53ef\u4ee5\u6c38\u4e45\u663e\u793a\uff0c\u6a2a\u5e45\u4e00\u76f4\u7559\u7740\uff1b\u4e5f\u53ef\u4ee5\u8bbe\u5b9a\u6b21\u6570\uff0c\u70b9\u591f\u540e\u4e0d\u518d\u663e\u793a\uff0c\u6709\u5468\u671f\u5219\u4e0b\u4e2a\u5468\u671f\u91cd\u65b0\u8ba1\u6570\u3002\u9ed8\u8ba4\u662f\u4e00\u6b21\u3002',
       notifFormLink: '\u94fe\u63a5\uff08\u53ef\u9009\uff09',
       notifFormLinkPlaceholder: 'https://... \u7531\u6a2a\u5e45\u6309\u94ae\u6253\u5f00',
       notifFormGuiNav: '\u529f\u80fd',
@@ -634,6 +636,7 @@
     if (!root) return;
     if (!notifState.items.length) {
       root.innerHTML = '<div class="notif-empty">' + escapeHtml(tr('notifEmpty')) + '</div>';
+      notifRenderPager();
       return;
     }
     const cards = notifState.items.map(function(item) {
@@ -944,7 +947,8 @@
       + '<option value="many">' + escapeHtml(tr('notifFormRepeatMany')) + '</option></select></div>'
       + '<div class="notif-field" id="' + limitId + 'Row" style="display:none"><label for="' + limitId + '">' + escapeHtml(tr('notifFormLimit')) + '</label>'
       + '<input id="' + limitId + '" type="number" min="1" max="999" step="1" value="3"></div>'
-      + '<div class="notif-field"><label for="' + cycleId + '">' + escapeHtml(tr('notifFormCycle')) + '</label><select id="' + cycleId + '">'
+      + '<div class="notif-field"><label for="' + cycleId + '">' + escapeHtml(tr('notifFormCycle')) + '</label><select id="' + cycleId + '" onchange="notifScheduleRepeatChanged()">'
+      + '<option value="always" hidden>' + escapeHtml(tr('notifFormCycleAlways')) + '</option>'
       + '<option value="">' + escapeHtml(tr('notifFormCycleNone')) + '</option>'
       + '<option value="day">' + escapeHtml(tr('notifFormCycleDay')) + '</option>'
       + '<option value="week">' + escapeHtml(tr('notifFormCycleWeek')) + '</option>'
@@ -953,22 +957,40 @@
       + '<div class="notif-field-meta">' + escapeHtml(tr('notifFormScheduleHint')) + '</div></div>';
   }
 
+  function notifScheduleLimit(data) {
+    if (!data || data.display_limit == null || data.display_limit === '') return 0;
+    var limit = Math.floor(Number(data.display_limit));
+    return isFinite(limit) ? limit : 0;
+  }
+
   function notifScheduleSummary(data) {
     var many = !(data && data.display_repeat === 'once');
     var repeat = many ? tr('notifFormRepeatMany') : tr('notifFormRepeatOnce');
+    var limit = notifScheduleLimit(data);
+    if (many && limit < 1) {
+      return tr('notifFormRepeat') + ': ' + repeat + ' / ' + tr('notifFormCycle') + ': ' + tr('notifFormCycleAlways');
+    }
     var cycles = { day: 'notifFormCycleDay', week: 'notifFormCycleWeek', month: 'notifFormCycleMonth', year: 'notifFormCycleYear' };
     var cycle = tr(cycles[data && data.display_cycle] || 'notifFormCycleNone');
     var text = tr('notifFormRepeat') + ': ' + repeat + ' / ' + tr('notifFormCycle') + ': ' + cycle;
-    var limit = data ? Math.floor(Number(data.display_limit)) : 0;
     if (many && limit >= 1) text += ' / ' + tr('notifFormLimit') + ': ' + String(limit);
     return text;
   }
+  global.notifScheduleSummary = notifScheduleSummary;
 
   function notifScheduleRepeatChanged() {
     var repeat = document.getElementById('notifInputRepeat');
+    var cycle = document.getElementById('notifInputCycle');
     var row = document.getElementById('notifInputLimitRow');
-    if (!row) return;
-    row.style.display = repeat && repeat.value === 'many' ? '' : 'none';
+    var many = !!(repeat && repeat.value === 'many');
+    var alwaysOpt = cycle && cycle.querySelector('option[value="always"]');
+    if (alwaysOpt) {
+      alwaysOpt.hidden = !many;
+      alwaysOpt.disabled = !many;
+    }
+    if (!many && cycle && cycle.value === 'always') cycle.value = '';
+    var always = many && cycle && cycle.value === 'always';
+    if (row) row.style.display = many && !always ? '' : 'none';
   }
   global.notifScheduleRepeatChanged = notifScheduleRepeatChanged;
 
@@ -1148,6 +1170,7 @@
       radio.addEventListener('change', global.notifPriorityChanged);
     });
     applyNotifCreateDraft(draft);
+    global.notifScheduleRepeatChanged();
     notifSetSubmitLocked(notifState.submitting);
   }
 
@@ -1422,13 +1445,17 @@
     var repeatValue = pinned ? (((document.getElementById('notifInputRepeat') || {}).value) || 'once') : '';
     var cycleValue = pinned ? (((document.getElementById('notifInputCycle') || {}).value) || '') : '';
     var limitValue = 0;
-    if (pinned && repeatValue === 'many') {
+    if (pinned && repeatValue === 'many' && cycleValue === 'always') {
+      cycleValue = '';
+      limitValue = 0;
+    } else if (pinned && repeatValue === 'many') {
       limitValue = parseInt((document.getElementById('notifInputLimit') || {}).value, 10);
       if (!(limitValue >= 1 && limitValue <= 999)) {
         showToast(tr('notifErrDisplayLimit'), 'error');
         return;
       }
     } else if (pinned) {
+      if (cycleValue === 'always') cycleValue = '';
       limitValue = 1;
     }
     if (notifState.submitting) return;

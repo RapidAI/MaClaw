@@ -44,8 +44,8 @@ func KeepStoredPinnedSchedule(repeat string, pinned, hasStored bool) bool {
 // normalizePinnedSchedule canonicalizes the floating-banner schedule.
 // A notice that is not pinned stores none of the fields. emptyRepeatIsOnce is
 // for the admin form, whose default is once. Once always stores a limit of 1.
-// Many stores the admin's count. A payload that says many and omits the count
-// stays unlimited.
+// Many stores the admin's count. Limit 0 stays up: the admin form sends it
+// for 永久显示, and a payload that omits the count arrives as 0.
 func normalizePinnedSchedule(repeat, cycle string, limit int, pinned, emptyRepeatIsOnce bool) (string, string, int, error) {
 	if !pinned {
 		return "", "", 0, nil
@@ -70,7 +70,7 @@ func normalizePinnedSchedule(repeat, cycle string, limit int, pinned, emptyRepea
 	if repeat == DisplayOnce {
 		return repeat, cycle, 1, nil
 	}
-	if limit == 0 && !emptyRepeatIsOnce {
+	if limit == 0 {
 		return repeat, cycle, 0, nil
 	}
 	if limit < 1 || limit > DisplayLimitMax {

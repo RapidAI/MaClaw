@@ -75,7 +75,7 @@ export interface BannerAck {
 
 /**
  * How many presses retire the banner. Once is always 1. Many uses the
- * admin's count. Zero is a legacy many that stays up.
+ * admin's count. Zero stays up: 永久显示, or a pin stored before the count.
  */
 export function bannerClickLimit(message: {
   display_repeat: BannerRepeat;

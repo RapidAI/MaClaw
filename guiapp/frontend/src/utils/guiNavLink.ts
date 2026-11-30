@@ -191,6 +191,19 @@ export function isExternalBannerLink(raw: string): boolean {
     }
 }
 
-export function openGuiNav(id: GuiNavId): void {
-    window.dispatchEvent(new CustomEvent(OPEN_GUI_NAV_EVENT, { detail: { id } }));
+export type GuiNavOpenDetail = {
+    id: GuiNavId;
+    // A listener may set this during dispatch when the action finishes later.
+    // Check-in does. Other features leave it unset, and the open itself is done.
+    settled?: Promise<boolean>;
+};
+
+export function openGuiNav(id: GuiNavId): Promise<boolean> {
+    const detail: GuiNavOpenDetail = { id };
+    window.dispatchEvent(new CustomEvent(OPEN_GUI_NAV_EVENT, { detail }));
+    const settled = detail.settled;
+    if (settled && typeof settled.then === "function") {
+        return Promise.resolve(settled).then((ok) => ok !== false, () => false);
+    }
+    return Promise.resolve(true);
 }

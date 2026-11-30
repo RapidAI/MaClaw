@@ -1233,3 +1233,71 @@ func TestBotIntakeNormalizeKeepsCommitmentControlWithoutRun(t *testing.T) {
 		t.Fatalf("supplement without a live run must remain attached to its commitment: %#v", out)
 	}
 }
+
+func TestAskWithoutAQuestionStartsTheTask(t *testing.T) {
+	desktopbot.ResetSpecMemory()
+	t.Cleanup(desktopbot.ResetSpecMemory)
+	svc, p, inst := setupCaptureAgentService(t, &captureExecutor{})
+	defer svc.Close()
+	content := "从 Hugging Face 找一篇热门论文，做成图文综述后，发到 CSDN、小红书和知乎"
+	statement := "我会找一篇 Hugging Face 热门论文，整理成图文综述。"
+	got, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: "bot_p", Content: content}, func(context.Context, string, string) (string, error) {
+		return `{"kind":"ask","run":0,"ack":"` + statement + `","pace":"ask"}`, nil
+	})
+	if err != nil || got.Kind != "new" || got.Phase != "execute" || got.Instruction != content || got.Ack != statement {
+		t.Fatalf("a non-question ask deadlocked the turn: %+v %v", got, err)
+	}
+}
+
+func TestAccountLoginAndPublishModeQuestionsAreNotIntakeQuestions(t *testing.T) {
+	desktopbot.ResetSpecMemory()
+	t.Cleanup(desktopbot.ResetSpecMemory)
+	svc, p, inst := setupCaptureAgentService(t, &captureExecutor{})
+	defer svc.Close()
+	content := "从 Hugging Face 找一篇热门论文，做成图文综述后，发到 CSDN、小红书和知乎"
+	got, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: "bot_p", Content: content}, func(context.Context, string, string) (string, error) {
+		return `{"kind":"ask","run":0,"ack":"使用哪个账号发布？直接发布还是保存草稿？","pace":"ask"}`, nil
+	})
+	if err != nil || got.Kind != "new" || got.Phase != "execute" || got.Instruction != content || strings.ContainsAny(got.Ack, "?？") {
+		t.Fatalf("runtime-account questions blocked the posting task: %+v %v", got, err)
+	}
+}
+
+func TestSpecRuntimeObservableGapsDoNotHoldPostingWork(t *testing.T) {
+	desktopbot.ResetSpecMemory()
+	t.Cleanup(desktopbot.ResetSpecMemory)
+	svc, p, inst := setupCaptureAgentService(t, &captureExecutor{})
+	defer svc.Close()
+	card := "目标\n使用 Hugging Face Daily Papers 挑一篇热门论文做成图文综述并发布到 CSDN、小红书和知乎\n完成标准\n三个平台的帖子都发布成功并带回链接\n还缺\n使用哪个账号发布；直接发布还是保存草稿"
+	desktopbot.NoteSpec(p.TenantID, p.UserID, "bot_p", card)
+	jsonCard := strings.ReplaceAll(card, "\n", "\\n")
+	got, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: "bot_p", Content: "从 Hugging Face 找一篇热门论文，做成图文综述后，发到 CSDN、小红书和知乎"}, func(context.Context, string, string) (string, error) {
+		return `{"kind":"ask","run":0,"spec":true,"phase":"plan","instruction":"` + jsonCard + `","ack":"使用哪个账号发布？直接发布还是保存草稿？","pace":"ask"}`, nil
+	})
+	if err != nil || got.Kind != "new" || got.Phase != "execute" || strings.Contains(got.Instruction, "还缺") || strings.ContainsAny(got.Ack, "?？") {
+		t.Fatalf("runtime-observed gaps held the posting spec: %+v %v", got, err)
+	}
+	if !strings.Contains(got.Instruction, "Hugging Face") || !strings.Contains(got.Instruction, "完成标准") {
+		t.Fatalf("the settled posting order was lost: %q", got.Instruction)
+	}
+}
+
+func TestSpecRuntimeObservableGapKeepsRealOpenFact(t *testing.T) {
+	desktopbot.ResetSpecMemory()
+	t.Cleanup(desktopbot.ResetSpecMemory)
+	svc, p, inst := setupCaptureAgentService(t, &captureExecutor{})
+	defer svc.Close()
+	card := "目标\n做一份周报\n完成标准\n文件送到指定的人\n还缺\n使用哪个账号发送；发给谁"
+	desktopbot.NoteSpec(p.TenantID, p.UserID, "bot_p", card)
+	jsonCard := strings.ReplaceAll(card, "\n", "\\n")
+	got, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: "bot_p", Content: "做一份周报"}, func(context.Context, string, string) (string, error) {
+		return `{"kind":"ask","run":0,"spec":true,"phase":"plan","instruction":"` + jsonCard + `","ack":"使用哪个账号发送？发给谁？","pace":"ask"}`, nil
+	})
+	if err != nil || got.Kind != "ask" || got.Ack != "发给谁？" || got.Told != "发给谁？" {
+		t.Fatalf("the real open fact was not the only question: %+v %v", got, err)
+	}
+	stored := desktopbot.SpecOf(p.TenantID, p.UserID, "bot_p")
+	if strings.Contains(stored, "使用哪个账号") || !strings.Contains(stored, "还缺：发给谁") {
+		t.Fatalf("stored spec kept a runtime-observed gap: %q", stored)
+	}
+}

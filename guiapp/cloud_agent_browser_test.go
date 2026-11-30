@@ -26,6 +26,33 @@ func TestCloudAgentPreviewCacheNameFollowsContent(t *testing.T) {
 	}
 }
 
+func TestCloudAgentWorkspaceArchiveStem(t *testing.T) {
+	if got := cloudAgentWorkspaceArchiveStem("workspace", ""); got != "workspace" {
+		t.Fatalf("blank = %q", got)
+	}
+	if got := cloudAgentWorkspaceArchiveStem("workspace", "  "); got != "workspace" {
+		t.Fatalf("space = %q", got)
+	}
+	if got := cloudAgentWorkspaceArchiveStem("workspace", "俄罗斯方块"); got != "俄罗斯方块" {
+		t.Fatalf("title = %q", got)
+	}
+	if got := cloudAgentWorkspaceArchiveStem("workspace", "notes.tar.gz"); got != "notes" {
+		t.Fatalf("suffix = %q", got)
+	}
+	if got := cloudAgentWorkspaceArchiveStem("workspace", "Notes.TAR.GZ"); got != "Notes" {
+		t.Fatalf("case = %q", got)
+	}
+	if got := cloudAgentWorkspaceArchiveStem("workspace", "a.tar.gz.tar.gz"); got != "a" {
+		t.Fatalf("double = %q", got)
+	}
+	if got := cloudAgentWorkspaceArchiveStem("workspace", ".tar.gz"); got != "workspace" {
+		t.Fatalf("only suffix = %q", got)
+	}
+	if got := cloudAgentWorkspaceArchiveStem("workspace", `bad/name:.tar.gz`); got != "bad_name_" {
+		t.Fatalf("sanitized = %q", got)
+	}
+}
+
 func TestReplaceCloudAgentDownloadFile(t *testing.T) {
 	dir := t.TempDir()
 	temp := filepath.Join(dir, "download.tmp")

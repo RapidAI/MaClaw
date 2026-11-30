@@ -99,7 +99,9 @@ func TestActiveDesktopRunsDoesNotDoubleListStartingAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc := NewService(settings)
-	started := time.Date(2026, 11, 30, 6, 45, 0, 0, time.UTC)
+	// A fresh stamp: an empty-run reserve older than desktopAdmitAbandonAfter
+	// (30s) is swept as abandoned before the task list reads it.
+	started := time.Now()
 	svc.desktopAdmits = map[string]*desktopAdmitState{
 		desktopAdmitKey("tenant-a", "alice", "bot_alice", "msg_start"): {task: "重庆天气，生成pdf", userID: "alice", botID: "bot_alice", clientMessageID: "msg_start", started: started},
 	}

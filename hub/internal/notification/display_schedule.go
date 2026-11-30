@@ -45,8 +45,9 @@ func keepStoredPinnedSchedule(repeat string, pinned, hasStored bool) bool {
 // for the admin form, whose default is once; a cascade omits the fields
 // when the sender predates them, and the first insert of that payload stays
 // many with no click limit. Once always stores a limit of 1. Many stores the
-// admin's count. A cascade many that omits the count stays unlimited, so an
-// already-published banner does not start retiring after the upgrade.
+// admin's count. Limit 0 stays up: the admin form sends it for 永久显示, and
+// a cascade that omits the count arrives as 0, so an already-published banner
+// does not start retiring after an upgrade.
 func normalizePinnedSchedule(repeat, cycle string, limit int, pinned, emptyRepeatIsOnce bool) (string, string, int, error) {
 	if !pinned {
 		return "", "", 0, nil
@@ -71,7 +72,7 @@ func normalizePinnedSchedule(repeat, cycle string, limit int, pinned, emptyRepea
 	if repeat == DisplayOnce {
 		return repeat, cycle, 1, nil
 	}
-	if limit == 0 && !emptyRepeatIsOnce {
+	if limit == 0 {
 		return repeat, cycle, 0, nil
 	}
 	if limit < 1 || limit > DisplayLimitMax {

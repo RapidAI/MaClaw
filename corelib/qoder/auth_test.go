@@ -273,8 +273,8 @@ func TestCatalogParse(t *testing.T) {
 }
 
 func TestCatalogPrefersEnabledDefaultAcrossScenes(t *testing.T) {
-	// byok sorts first alphabetically, but the default must come from the
-	// enabled assistant default regardless of map iteration order.
+	// byok is a later scene. The default still comes from the enabled
+	// assistant row, and a disabled is_default in byok does not win.
 	body := []byte(`{"byok_enterprise":[{"key":"ent-choice","display_name":"Ent","is_default":true,"enable":false},{"key":"ent-open","display_name":"EntOpen"}],"assistant":[{"key":"a-helper","display_name":"Helper"},{"key":"b-best","display_name":"Best","is_default":true,"enable":true}]}`)
 	models, defaultKey, err := parseCatalog(body)
 	if err != nil {
@@ -296,6 +296,86 @@ func TestCatalogPrefersEnabledDefaultAcrossScenes(t *testing.T) {
 				t.Fatalf("disabled entry must not become the default")
 			}
 		}
+	}
+}
+
+func TestCatalogKeepsRowsWhenEveryEnableIsFalse(t *testing.T) {
+	body := []byte(`{"qbot":[{"key":"qbot-auto","display_name":"Auto","enable":false}],"assistant":[{"key":"auto","display_name":"Auto","enable":false,"is_default":false},{"key":"qmodel_38max","display_name":"Qwen3.8-Max","enable":false},{"key":"dfmodel","display_name":"DeepSeek-Flash","enable":0}]}`)
+	models, defaultKey, err := parseCatalog(body)
+	if err != nil {
+		t.Fatalf("parseCatalog: %v", err)
+	}
+	if defaultKey != "auto" {
+		t.Fatalf("default=%q, want auto", defaultKey)
+	}
+	enabled := 0
+	for _, model := range models {
+		if model.Key == "qbot-auto" && model.Enabled {
+			t.Fatal("qbot stays out of the chat picker when assistant rows exist")
+		}
+		if model.Enabled {
+			enabled++
+		}
+	}
+	if enabled != 3 || len(models) != 4 {
+		t.Fatalf("enabled=%d models=%d, want the 3 assistant rows", enabled, len(models))
+	}
+	labels, defaultLabel := EnabledCatalog(models)
+	// "Auto" folds onto the key, so the picker label is the wire key.
+	if defaultLabel != "auto" {
+		t.Fatalf("default label=%q", defaultLabel)
+	}
+	if len(labels) != 3 || labels[0] != "auto" || labels[1] != "Qwen3.8-Max" || labels[2] != "DeepSeek-Flash" {
+		t.Fatalf("labels=%v", labels)
+	}
+}
+
+func TestCatalogPromotesANonChatSceneWhenChatScenesAreEmpty(t *testing.T) {
+	body := []byte(`{"assistant":[],"qbot":[{"key":"qbot-auto","display_name":"Qbot Auto","enable":false,"is_default":true}]}`)
+	models, defaultKey, err := parseCatalog(body)
+	if err != nil {
+		t.Fatalf("parseCatalog: %v", err)
+	}
+	if len(models) != 1 || !models[0].Enabled || defaultKey != "qbot-auto" {
+		t.Fatalf("models=%d enabled=%v default=%q", len(models), len(models) == 1 && models[0].Enabled, defaultKey)
+	}
+	labels, defaultLabel := EnabledCatalog(models)
+	if len(labels) != 1 || labels[0] != "Qbot Auto" || defaultLabel != "Qbot Auto" {
+		t.Fatalf("labels=%v default=%q", labels, defaultLabel)
+	}
+}
+
+func TestCatalogAssistantOutranksAnEarlierAlphabeticalScene(t *testing.T) {
+	body := []byte(`{"app":[{"key":"app-first","display_name":"App First","enable":false,"is_default":true}],"chat":[{"key":"chat-model","display_name":"Chat Model","enable":false}],"assistant":[{"key":"auto","display_name":"Auto","enable":false}]}`)
+	models, defaultKey, err := parseCatalog(body)
+	if err != nil {
+		t.Fatalf("parseCatalog: %v", err)
+	}
+	if defaultKey != "auto" {
+		t.Fatalf("default=%q, want auto", defaultKey)
+	}
+	if len(models) < 3 || models[0].Scene != "assistant" || models[1].Scene != "chat" {
+		t.Fatalf("scene order: %+v", models)
+	}
+	for _, model := range models {
+		if model.Key == "app-first" && model.Enabled {
+			t.Fatal("app stays disabled while assistant and chat have rows")
+		}
+	}
+	labels, defaultLabel := EnabledCatalog(models)
+	if defaultLabel != "auto" || len(labels) != 2 || labels[0] != "auto" || labels[1] != "Chat Model" {
+		t.Fatalf("labels=%v default=%q", labels, defaultLabel)
+	}
+}
+
+func TestCatalogEnabledAssistantOutranksAnEnabledAppScene(t *testing.T) {
+	body := []byte(`{"app":[{"key":"app-first","display_name":"App First","enable":true}],"assistant":[{"key":"z-late","display_name":"Late"}]}`)
+	_, defaultKey, err := parseCatalog(body)
+	if err != nil {
+		t.Fatalf("parseCatalog: %v", err)
+	}
+	if defaultKey != "z-late" {
+		t.Fatalf("default=%q, want z-late", defaultKey)
 	}
 }
 

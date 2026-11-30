@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FocusEvent } from 'react';
 import { Z } from "../ui/zIndex";
 import { createPortal } from 'react-dom';
-import { AbortCloudWorkspaceTaskProvision, ClearTransferredTaskFiles, CloudWorkspaceCacheDir, CloudWorkspaceEntitlement, CompleteCloudWorkspaceTaskProvision, CopyCloudAgentFilesToLocal, CopyTaskFilesToCloudAgent, CreateCloudAgent, CreateCloudWorkspace, DeleteCloudAgent, DeleteCloudWorkspace, DownloadCloudAgentWorkspace, DuplicateTask, ForceDeleteCloudWorkspace, GetRemoteCodingTaskMeta, ListExperts, ListManagedIndustryExperts, LoadConfig, OpenProjectDirectory, PrepareCloudWorkspace, ProvisionCloudWorkspaceTask, RenameCloudAgent, RenameCloudWorkspace, RestoreCloudWorkspace, ResumeCloudAgent, ResumeCloudWorkspaceTask, RetireTransferredLocalTask, SelectWorkingDir, ShowFileCompanion, StopCloudAgent, TestRemoteSSHConnection, UpdateRemoteCodingTaskMeta, UploadDirectoryToCloudAgent, UploadFilesToCloudAgent } from '../../../wailsjs/go/main/App';
+import { AbortCloudWorkspaceTaskProvision, ClearTransferredTaskFiles, CloudWorkspaceCacheDir, CloudWorkspaceEntitlement, CompleteCloudWorkspaceTaskProvision, CopyCloudAgentFilesToLocal, CopyTaskFilesToCloudAgent, CreateCloudAgent, CreateCloudWorkspace, DeleteCloudAgent, DeleteCloudWorkspace, DuplicateTask, ForceDeleteCloudWorkspace, GetRemoteCodingTaskMeta, ListExperts, ListManagedIndustryExperts, LoadConfig, OpenProjectDirectory, PrepareCloudWorkspace, ProvisionCloudWorkspaceTask, RenameCloudAgent, RenameCloudWorkspace, RestoreCloudWorkspace, ResumeCloudAgent, ResumeCloudWorkspaceTask, RetireTransferredLocalTask, SelectWorkingDir, ShowFileCompanion, StopCloudAgent, TestRemoteSSHConnection, UpdateRemoteCodingTaskMeta, UploadDirectoryToCloudAgent, UploadFilesToCloudAgent } from '../../../wailsjs/go/main/App';
 import { EventsEmit } from '../../../wailsjs/runtime';
 import { EVENT_MACLAW_CONFIG_CHANGED, EVENT_OPEN_CLOUD_DRIVE, EVENT_OPEN_CREATE_CODING_TASK, EVENT_NEW_TASK_WIZARD_BLOCKED, EVENT_OPEN_NEW_TASK_WIZARD, EVENT_PROJECT_TASK_CLOSED, type OpenCreateCodingTaskDetail } from '../../constants/events';
 import { localizeText } from '../../i18n';
@@ -15,6 +15,8 @@ import { noteCloudAgentsEnabled, useCloudAgentsEnabled } from './cloudAgentAvail
 import { SidebarToggleCluster, type SidebarTogglesState } from './SidebarToggleCluster';
 import { CloudAgentListRow, TaskPlaceIcon, TaskStatusMark, cloudAgentRecency, cloudTurnRunning, mixRecentEntries, publishCloudTaskPlace, readCloudOpenStamps, useCloudOpenRevision, type CloudAgentListItem, type TaskListStatusKind } from './taskPlace';
 import { CloudAgentFilesDialog } from './CloudAgentFilesDialog';
+import { downloadCloudAgentProjectWorkspace } from '../ai/remoteWorkspaceDownload';
+import { workspaceErrorMessage } from '../ai/CodePreviewWorkspace';
 import { CloudWorkspaceFilesDialog } from './CloudWorkspaceFilesDialog';
 import { GlyphCloudDrive, GlyphClose, GlyphFolder } from './cloudDriveGlyphs';
 import { CloudWorkspaceShareDialog } from './CloudWorkspaceShareDialog';
@@ -3709,10 +3711,18 @@ export const SidebarTaskManagement = ({
     };
     const downloadCloudAgentWorkspace = async (item: CloudAgentListItem) => {
         try {
-            const dest = await DownloadCloudAgentWorkspace(item.id, (item.name || item.id || '').trim());
+            // Same pack as the file-tree Download. A second click joins the
+            // pack already running instead of opening another save dialog.
+            const dest = await downloadCloudAgentProjectWorkspace(
+                `cloud-agent:${item.id}`,
+                (item.name || item.id || '').trim(),
+            );
             if (dest) setTaskListNotice(textForLang(lang, `Saved to ${dest}`, `已保存到 ${dest}`, `已儲存到 ${dest}`));
         } catch (error) {
-            setTaskListNotice(extractErrorMessage(error) || textForLang(lang, 'Cloud operation failed', '云端操作失败', '雲端操作失敗'));
+            const raw = extractErrorMessage(error);
+            setTaskListNotice(raw
+                ? workspaceErrorMessage(error, true, lang)
+                : textForLang(lang, 'Cloud operation failed', '云端操作失败', '雲端操作失敗'));
         }
     };
     const uploadToCloudAgent = async (item: CloudAgentListItem, directory: boolean) => {

@@ -227,8 +227,19 @@ func TestValidatePinnedFields(t *testing.T) {
 		t.Errorf("schedule = %q/%q/%d", req.DisplayRepeat, req.DisplayCycle, req.DisplayLimit)
 	}
 	req = CreateRequest{Pinned: true, DisplayRepeat: DisplayMany}
+	if err := validatePinnedFields(&req); err != nil {
+		t.Fatalf("many with no count stays up: %v", err)
+	}
+	if req.DisplayRepeat != DisplayMany || req.DisplayCycle != "" || req.DisplayLimit != 0 {
+		t.Errorf("permanent schedule = %q/%q/%d", req.DisplayRepeat, req.DisplayCycle, req.DisplayLimit)
+	}
+	req = CreateRequest{Pinned: true, DisplayRepeat: DisplayMany, DisplayLimit: -1}
 	if err := validatePinnedFields(&req); err == nil {
-		t.Fatal("many without a click count must be rejected")
+		t.Fatal("a negative click count must be rejected")
+	}
+	req = CreateRequest{Pinned: true, DisplayRepeat: DisplayMany, DisplayLimit: 1000}
+	if err := validatePinnedFields(&req); err == nil {
+		t.Fatal("a click count above 999 must be rejected")
 	}
 	req = CreateRequest{Pinned: true, DisplayCycle: "hourly"}
 	if err := validatePinnedFields(&req); err == nil {

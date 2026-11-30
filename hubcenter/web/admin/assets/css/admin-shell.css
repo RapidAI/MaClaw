@@ -451,15 +451,27 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.problem-report-zip{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;min-width:0}
+.problem-report-zip-hint{color:#707684;font-size:12px;line-height:1.45}
 .problem-report-zip-link {
-  display: block;
-  width: 100%;
+  display: inline-flex;
+  width: auto;
   max-width: 100%;
-  overflow-wrap: anywhere;
-  text-align: left;
+  height: auto;
+  min-height: 32px;
+  min-width: 0;
+  padding: 6px 12px;
+  white-space: normal;
+  text-align: center;
   font: inherit;
-  line-height: 1.45;
+  line-height: 1.2;
 }
+#problemReportsList.list{grid-template-columns:repeat(2,minmax(0,1fr));align-items:stretch}
+#problemReportsList .item{min-width:0}
+#problemReportsList .item+.item{margin-top:0}
+#problemReportsList .item>.actions{margin-top:auto;padding-top:14px}
+#problemReportsList .item>.actions button{min-width:0}
+#problemReportsList>.hint{grid-column:1/-1}
 #tab-problemreports > .head.problem-report-head{display:grid;grid-template-columns:minmax(220px,.8fr) minmax(340px,1.2fr);align-items:start;gap:16px 22px}
 .problem-report-intro{min-width:0}
 .problem-report-intro .desc,.problem-report-intro .hint{margin:8px 0 0;color:#4b5563;line-height:1.55}
@@ -471,7 +483,7 @@
 .problem-report-agent-row button,.problem-report-agent-row a.btn-ghost{flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;height:36px;min-width:64px;padding:0 12px;font-size:13px;text-decoration:none}
 .problem-report-toolbar{display:flex;justify-content:flex-end;gap:8px;margin:0 0 14px}
 .problem-report-toolbar select{width:auto;min-width:148px;height:36px;padding:0 10px;border-radius:10px;background:#fff;color:#262b36}
-@media(max-width:900px){#tab-problemreports > .head.problem-report-head{grid-template-columns:1fr}}
+@media(max-width:900px){#tab-problemreports > .head.problem-report-head{grid-template-columns:1fr}#problemReportsList.list{grid-template-columns:1fr}}
 
 /* Pet Store administration */
 #tab-petstore{--head-icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='8' cy='10' r='2'/%3E%3Ccircle cx='16' cy='10' r='2'/%3E%3Ccircle cx='12' cy='6' r='2'/%3E%3Cpath d='M5 15.5c1.5-2.1 3.2-2.1 4.7 0M14.3 15.5c1.5-2.1 3.2-2.1 4.7 0M12 14.2c-2.1 0-3.8 1.3-3.8 3 0 1.5 1.5 2.8 3.8 2.8s3.8-1.3 3.8-2.8c0-1.7-1.7-3-3.8-3Z'/%3E%3C/svg%3E")}
@@ -618,8 +630,11 @@
 #tab-notifications .notif-row-main{min-width:0;flex:1}
 #tab-notifications .notif-row-badges{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:5px}
 #tab-notifications .notif-row-badges .badge{min-height:20px;padding:2px 7px;border-radius:5px;font-size:10px;font-weight:700;line-height:1.4;text-transform:none;letter-spacing:0}
-#tab-notifications .notif-row-title{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;margin:0;color:var(--notif-text);font-size:14px;font-weight:680;line-height:1.4;overflow-wrap:anywhere}
-#tab-notifications .notif-row-open{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;width:100%;padding:0;border:0;background:transparent;color:inherit;font:inherit;text-align:left;overflow:hidden;overflow-wrap:anywhere;cursor:pointer}
+#tab-notifications .notif-row-title{display:block;max-height:calc(2*1.4em);overflow:hidden;margin:0;color:var(--notif-text);font-size:14px;font-weight:680;line-height:1.4;overflow-wrap:anywhere}
+/* The open button wraps and is height-clamped instead of using -webkit-line-clamp:
+   Chrome blockifies -webkit-box on buttons, and pro-ui.css forces white-space:nowrap
+   !important on every button, so both the wrap and the clamp must live here. */
+#tab-notifications .notif-row-open{display:block;width:100%;max-height:calc(2*1.4em);padding:0;border:0;background:transparent;color:inherit;font:inherit;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:normal!important;overflow-wrap:anywhere;cursor:pointer}
 #tab-notifications .notif-row-meta{display:flex;flex-direction:column;align-items:flex-start;gap:3px;margin-top:5px;color:var(--notif-muted);font-size:11px;line-height:1.4}
 #tab-notifications .notif-row-meta span{overflow-wrap:anywhere}
 #tab-notifications .notif-row-meta span+span::before{content:none}

@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { CodePreviewPanel, lightCodePreviewTheme } from '../CodePreviewPanel';
 import { __resetWorkspaceDirectoryCacheForTests } from '../CodePreviewWorkspace';
+import { __resetCloudAgentWorkspaceDownloadsForTests } from '../remoteWorkspaceDownload';
 import type { CodeFile } from '../useCodePreviewState';
 
 const exportZip = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => 'D:/paper-submission.zip'));
@@ -13,6 +14,7 @@ const latexProgress = vi.hoisted(() => ({
     handler: null as null | ((data: { phase?: string }) => void),
 }));
 
+const downloadCloudAgentWorkspace = vi.fn(async (..._args: unknown[]) => 'D:/out/俄罗斯方块.tar.gz');
 const getDirectory = vi.fn(async () => ({
     root: 'F:/test-prog',
     entries: [
@@ -37,6 +39,7 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     OpenCodingWorkbenchFileInVSCode: vi.fn(async () => false),
     OpenCodingWorkbenchFileLocally: vi.fn(async () => undefined),
     DownloadCodingWorkbenchEntry: vi.fn(async () => ''),
+    DownloadCloudAgentWorkspace: (...args: unknown[]) => downloadCloudAgentWorkspace(...args),
     ExportLatexSubmissionZip: (...args: unknown[]) => exportZip(...args),
     DeleteCodingWorkbenchEntry: vi.fn(async () => undefined),
     CloudWorkspaceEntitlement: vi.fn(async () => ({ workspaces: [] })),
@@ -48,6 +51,8 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
 
 beforeEach(() => {
     getDirectory.mockClear();
+    downloadCloudAgentWorkspace.mockClear();
+    __resetCloudAgentWorkspaceDownloadsForTests();
     __resetWorkspaceDirectoryCacheForTests();
 });
 
@@ -614,6 +619,33 @@ describe('CodePreviewPanel workspace vs file tabs', () => {
             />,
         );
         expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it('puts Download before Refresh on an open cloud agent file list', async () => {
+        const instanceId = `cag_${'ef'.repeat(16)}`;
+        const file = snakeFile({ filePath: 'main.cpp', fileName: 'main.cpp', content: 'int main(){return 0;}\n' });
+        render(
+            <CodePreviewPanel
+                files={new Map([[file.filePath, file]])}
+                activeFilePath={file.filePath}
+                projectPath={`cloud-agent:${instanceId}`}
+                cloudMode
+                cloudDownloadName="俄罗斯方块"
+                treeFocusNonce={1}
+                onSelectFile={vi.fn()}
+                onClose={vi.fn()}
+                theme={lightCodePreviewTheme}
+                lang="zh-Hans"
+                hideHeaderClose
+            />,
+        );
+        const download = await screen.findByTestId('code-preview-workspace-download-all');
+        const refresh = screen.getByRole('button', { name: '刷新云端文件' });
+        expect(download.textContent).toBe('下载');
+        expect(download.compareDocumentPosition(refresh) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(screen.queryByTestId('code-preview-header-download')).toBeNull();
+        fireEvent.click(download);
+        await waitFor(() => expect(downloadCloudAgentWorkspace).toHaveBeenCalledWith(instanceId, '俄罗斯方块'));
     });
 
     it('keeps the workspace tree when files are empty but a project path is set', async () => {

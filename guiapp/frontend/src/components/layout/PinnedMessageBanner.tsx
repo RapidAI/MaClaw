@@ -197,41 +197,53 @@ export function PinnedMessageBanner({
         };
     }, [messages.length, scheduleReposition, anchorRef]);
 
-    const openLink = useCallback(() => {
+    const openLink = useCallback((): Promise<boolean> => {
         const url = String(current?.link_url || "").trim();
-        if (!url) return;
+        if (!url) return Promise.resolve(true);
         const task = parseCreateTaskLink(url);
         if (task) {
             window.dispatchEvent(new CustomEvent(EVENT_OPEN_CREATE_TASK_LINK, { detail: task }));
-            return;
+            return Promise.resolve(true);
         }
         const feature = parseGuiNavLink(url);
-        if (feature) {
-            openGuiNav(feature);
-            return;
-        }
+        if (feature) return openGuiNav(feature);
         // Only an http(s) URL with a host leaves the app. A stored
         // javascript: link, or a bare "https://", must not reach the browser.
-        if (!isExternalBannerLink(url)) return;
+        if (!isExternalBannerLink(url)) return Promise.resolve(true);
         try {
             BrowserOpenURL(url);
         } catch {
             window.open(url, '_blank', 'noopener,noreferrer');
         }
+        return Promise.resolve(true);
     }, [current]);
 
     const activatingId = useRef("");
     const activate = useCallback(() => {
         const message = current;
         if (!message || activatingId.current === message.id) return;
-        const open = () => openLink();
-        if (bannerClickLimit(message) <= 0 || !onAcknowledge) {
+        const limit = bannerClickLimit(message);
+        const feature = parseGuiNavLink(String(message.link_url || ""));
+        // Check-in has no other entry. Count the press only after Hub accepts
+        // it, so a failure leaves this card up. Other links still open after
+        // the press is stored, including when that store fails.
+        if (feature === "checkin" && limit > 0 && onAcknowledge) {
+            activatingId.current = message.id;
+            void openLink()
+                .then((ok) => {
+                    if (ok) return onAcknowledge(message.id);
+                })
+                .catch(() => undefined)
+                .finally(() => {
+                    if (activatingId.current === message.id) activatingId.current = "";
+                });
+            return;
+        }
+        const open = () => { void openLink(); };
+        if (limit <= 0 || !onAcknowledge) {
             open();
             return;
         }
-        // One press is stored once. A second click before that finishes
-        // would open the link again. The card hides only after the press
-        // is stored. A failed store still opens the link and leaves the card up.
         activatingId.current = message.id;
         void Promise.resolve()
             .then(() => onAcknowledge(message.id))

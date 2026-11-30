@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { __resetWorkspaceDirectoryCacheForTests } from '../../ai/CodePreviewWorkspace';
+import { __resetCloudAgentWorkspaceDownloadsForTests, downloadCloudAgentProjectWorkspace } from '../../ai/remoteWorkspaceDownload';
 import { abbreviateTaskFolderLabel, applyTaskListOrder, cloudWorkspaceNameMapFromEntitlement, countRunningTaskRows, groupTasksByWorkingDirectory, groupTasksIntoFolders, layoutWorkdirEntries, moveTaskKeysToFront, newTaskSeedForWorkdirFolder, placeTaskOrderKeyAmong, TASK_WORKDIR_PIN_RESTORE_STORAGE_KEY, TASK_WORKDIR_PIN_STORAGE_KEY, isActiveTaskRow, isProjectTabOpen, localWorkspaceFolderName, normalizeTaskFolderOrder, reorderTaskBlocks, reorderTaskListFolders, SidebarTaskManagement, sortTaskManagementItems, TASK_ARCHIVE_EXPANDED_STORAGE_KEY, TASK_ARCHIVE_STORAGE_KEY, TASK_FOLDER_COLLAPSE_STORAGE_KEY, TASK_FOLDER_ORDER_STORAGE_KEY, TASK_LIST_ORDER_STORAGE_KEY, TASK_WORKDIR_COLLAPSE_STORAGE_KEY, taskCreationLabel, taskHomeFolderKind, taskListFolderKind, taskListStatusKind, taskOrderKey, taskSecondaryLabelFor, taskStatusBucketFor, taskWorkdirCollapseKey, taskWorkingDirectoryIdentity, workflowStatusForTask, workflowStatusForTaskRow, workdirFolderTaskType } from '../SidebarTaskManagement';
 import { listedTaskTitle } from '../../ai/describeTaskTitle';
 import { draftFromWizardSeed } from '../../ai/task-config/taskDraft';
@@ -5470,6 +5471,7 @@ describe('SidebarTaskManagement', () => {
     });
 
     it('downloads the whole cloud directory from the file manager header', async () => {
+        __resetCloudAgentWorkspaceDownloadsForTests();
         __resetWorkspaceDirectoryCacheForTests();
         let resolveDownload: (value: string) => void = () => {};
         downloadCloudAgentWorkspaceMock.mockImplementationOnce(() => new Promise(resolve => {
@@ -5508,6 +5510,73 @@ describe('SidebarTaskManagement', () => {
         fireEvent.click(download);
         expect((await screen.findByTestId('cloud-agent-files-download-error')).textContent).toContain('云端打包失败');
         expect(screen.queryByTestId('cloud-agent-files-download-notice')).toBeNull();
+    });
+
+    it('shows a pack started from the file tree as already downloading', async () => {
+        __resetCloudAgentWorkspaceDownloadsForTests();
+        let resolveDownload: (value: string) => void = () => {};
+        downloadCloudAgentWorkspaceMock.mockImplementation(() => new Promise(resolve => {
+            resolveDownload = resolve;
+        }));
+        void downloadCloudAgentProjectWorkspace('cloud-agent:cloud_agent_1', '标书项目');
+        render(
+            <DialogProvider>
+                <CloudAgentFilesDialog
+                    lang="zh"
+                    themeMode="light"
+                    item={{ id: 'cloud_agent_1', name: '标书项目', kind: 'coding', status: 'running', updatedAt: '2026-11-29T00:00:00Z' }}
+                    onClose={vi.fn()}
+                />
+            </DialogProvider>,
+        );
+        const download = screen.getByTestId('cloud-agent-files-download') as HTMLButtonElement;
+        expect(download.disabled).toBe(true);
+        expect(download.textContent).toContain('下载中');
+        fireEvent.click(download);
+        expect(downloadCloudAgentWorkspaceMock).toHaveBeenCalledTimes(1);
+        await act(async () => {
+            resolveDownload('C:/Users/me/Downloads/标书项目.tar.gz');
+        });
+        expect((await screen.findByTestId('cloud-agent-files-download-notice')).textContent).toContain('已保存到 C:/Users/me/Downloads/标书项目.tar.gz');
+        expect(screen.queryByTestId('code-preview-workspace-notice')).toBeNull();
+        expect(download.disabled).toBe(false);
+    });
+
+    it('packs a cloud task once from the context menu and keeps a single .tar.gz name', async () => {
+        __resetCloudAgentWorkspaceDownloadsForTests();
+        let resolveDownload: (value: string) => void = () => {};
+        downloadCloudAgentWorkspaceMock.mockImplementation(() => new Promise(resolve => {
+            resolveDownload = resolve;
+        }));
+        (window as unknown as { go?: unknown }).go = {
+            main: {
+                App: {
+                    ListCloudAgents: async () => ({
+                        instances: [{
+                            id: 'cag_1',
+                            name: 'notes.tar.gz',
+                            kind: 'coding',
+                            status: 'idle',
+                            updated_at: '2026-11-23T12:00:00Z',
+                        }],
+                        enabled: true,
+                    }),
+                },
+            },
+        };
+        renderTaskManagement({ lang: 'en', tasks: [] });
+        fireEvent.click(await screen.findByTestId('task-machine-tab-cloud'));
+        const row = await screen.findByTestId('cloud-agent-task-row');
+        fireEvent.contextMenu(within(row).getByRole('button'));
+        fireEvent.click(await screen.findByTestId('cloud-agent-context-download'));
+        await waitFor(() => expect(downloadCloudAgentWorkspaceMock).toHaveBeenCalledWith('cag_1', 'notes'));
+        fireEvent.contextMenu(within(row).getByRole('button'));
+        fireEvent.click(await screen.findByTestId('cloud-agent-context-download'));
+        expect(downloadCloudAgentWorkspaceMock).toHaveBeenCalledTimes(1);
+        await act(async () => {
+            resolveDownload('D:/out/notes.tar.gz');
+        });
+        expect((await screen.findByTestId('task-list-notice')).textContent).toContain('Saved to D:/out/notes.tar.gz');
     });
 
     it('opens a cloud workspace file manager and deletes a file from the context menu', async () => {

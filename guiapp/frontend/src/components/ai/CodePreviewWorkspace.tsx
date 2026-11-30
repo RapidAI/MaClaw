@@ -10,6 +10,7 @@ import { isPptxFileName } from "./PptxPreviewPanel";
 import { isPdfFileName } from "./taskResultPreview";
 import { cloudAgentPreviewOpenGeneration, materializeCloudAgentPreviewFile } from "./cloudAgentVisualPreview";
 import { scrubCloudWorkspaceError } from "./codingTaskMode";
+import { cloudAgentInstanceIdFromProjectPath, cloudAgentWorkspaceDownloadPending, downloadCloudAgentProjectWorkspace } from "./remoteWorkspaceDownload";
 
 type DirectoryEntry = { name: string; path: string; is_dir: boolean };
 type DirectoryResponse = { root?: string; entries?: DirectoryEntry[]; truncated?: boolean };
@@ -150,6 +151,9 @@ const workbenchNoticeExact: Record<string, [string, string, string]> = {
     "该路径不允许删除": ["This item cannot be deleted.", "该路径不允许删除。", "該路徑不允許刪除。"],
     "云端目录结果无法读取": ["The cloud directory response could not be read.", "云端目录结果无法读取。", "雲端目錄結果無法讀取。"],
     "云端文件结果无法读取": ["The cloud file response could not be read.", "云端文件结果无法读取。", "雲端檔案結果無法讀取。"],
+    "云端归档结果无法读取": ["The cloud archive could not be read.", "云端归档结果无法读取。", "雲端封存結果無法讀取。"],
+    "云端归档分块无法读取": ["The cloud archive chunk could not be read.", "云端归档分块无法读取。", "雲端封存分塊無法讀取。"],
+    "云端归档分块不连续": ["The cloud archive chunks are out of order.", "云端归档分块不连续。", "雲端封存分塊不連續。"],
     "云端属性结果无法读取": ["The cloud properties response could not be read.", "云端属性结果无法读取。", "雲端屬性結果無法讀取。"],
     "没有找到这个云端实例": ["The cloud instance was not found.", "没有找到这个云端实例。", "找不到這個雲端實例。"],
     "云端运行时不可用": ["The cloud runtime is unavailable.", "云端运行时不可用。", "雲端執行階段不可用。"],
@@ -163,6 +167,17 @@ const workbenchNoticeExact: Record<string, [string, string, string]> = {
     "这个文件暂时写入失败": ["The file could not be written right now. Try again.", "这个文件暂时写入失败，请重试。", "這個檔案暫時無法寫入，請重試。"],
     "同名文件已存在": ["A file with that name already exists.", "同名文件已存在。", "同名檔案已存在。"],
     "缺少云端任务": ["A cloud task is required.", "缺少云端任务。", "缺少雲端任務。"],
+    "没有可导出的文件": ["There are no files to download.", "没有可导出的文件。", "沒有可匯出的檔案。"],
+    "打包时文件读取或写入失败，请重试": ["A file could not be read while packing the archive. Try again.", "打包时文件读取或写入失败，请重试。", "打包時檔案讀取或寫入失敗，請重試。"],
+    "临时归档写入失败": ["Could not write the temporary archive.", "临时归档写入失败。", "臨時封存寫入失敗。"],
+    "临时归档目录创建失败": ["Could not create the temporary archive folder.", "临时归档目录创建失败。", "臨時封存目錄建立失敗。"],
+    "临时归档创建失败": ["Could not create the temporary archive.", "临时归档创建失败。", "臨時封存建立失敗。"],
+    "临时归档目录读取失败": ["Could not read the temporary archive folder.", "临时归档目录读取失败。", "臨時封存目錄讀取失敗。"],
+    "临时归档清理失败": ["Could not clean up a temporary archive.", "临时归档清理失败。", "臨時封存清理失敗。"],
+    "归档暂时读取失败": ["The archive could not be read right now. Try again.", "归档暂时读取失败，请重试。", "封存暫時無法讀取，請重試。"],
+    "归档已过期，请重新打包下载": ["The archive expired. Pack and download it again.", "归档已过期，请重新打包下载。", "封存已過期，請重新打包下載。"],
+    "归档读取位置无效": ["The archive could not be read from that position. Pack it again.", "归档读取位置无效，请重新打包下载。", "封存讀取位置無效，請重新打包下載。"],
+    "下载任务较多，请稍后重试": ["Too many downloads are in progress. Try again in a moment.", "下载任务较多，请稍后重试。", "下載工作較多，請稍後重試。"],
     "这个目录不能上传": ["This folder cannot be uploaded.", "这个目录不能上传。", "這個目錄不能上傳。"],
     "暂时无法连接云端": ["Could not reach the cloud right now. Try again.", "暂时无法连接云端，请重试。", "暫時無法連接雲端，請重試。"],
     "远控结果太大": ["The remote-control result is too large.", "远控结果太大。", "遠控結果太大。"],
@@ -176,6 +191,7 @@ const workbenchNoticePrefixes: Array<{ prefix: string; en: string; zhHans: strin
     { prefix: "create local vs code snapshot:", en: "Could not create a local VS Code snapshot.", zhHans: "无法创建本地 VS Code 快照。", zhHant: "無法建立本機 VS Code 快照。" },
     { prefix: "create local vs code download:", en: "Could not prepare a local VS Code download.", zhHans: "无法准备 VS Code 本地下载。", zhHant: "無法準備 VS Code 本機下載。" },
     { prefix: "prepare local vs code download:", en: "Could not prepare a local VS Code download.", zhHans: "无法准备 VS Code 本地下载。", zhHant: "無法準備 VS Code 本機下載。" },
+    { prefix: "保存下载文件失败", en: "Could not save the download.", zhHans: "保存下载文件失败。", zhHant: "儲存下載檔案失敗。" },
     { prefix: "download remote file for vs code:", en: "Could not download the remote file for VS Code.", zhHans: "无法为 VS Code 下载远程文件。", zhHant: "無法為 VS Code 下載遠端檔案。" },
     { prefix: "verify local vs code download:", en: "Could not verify the local VS Code download.", zhHans: "无法校验 VS Code 本地下载。", zhHant: "無法校驗 VS Code 本機下載。" },
     { prefix: "finalize local vs code download:", en: "Could not finish the local VS Code download.", zhHans: "无法完成 VS Code 本地下载。", zhHant: "無法完成 VS Code 本機下載。" },
@@ -431,7 +447,7 @@ const EntryRow = React.memo(function EntryRow({ entry, depth, expanded, selected
         style={style}><span className="cpws-tw">{entry.is_dir ? (expanded ? "v" : ">") : ""}</span><FileIcon entry={entry} theme={theme} open={expanded} /><span className="cpws-entry-name">{entry.name}</span></button>;
 });
 
-export function CodePreviewWorkspace({ projectPath, refreshToken = 0, resetOnRefresh = false, cloudMode = false, paperWorkspace = false, hideHeader = false, hideTitle = false, manageFiles = false, onRefreshReady, lang, theme, onOpenFile, onFileDeleted }: { projectPath?: string; refreshToken?: number; resetOnRefresh?: boolean; cloudMode?: boolean; paperWorkspace?: boolean; hideHeader?: boolean; hideTitle?: boolean; manageFiles?: boolean; onRefreshReady?: (refresh: () => void, refreshing: boolean) => void; lang: string; theme: CodePreviewTheme; onOpenFile: (file: CodeFile) => void; onFileDeleted?: (path: string) => void }) {
+export function CodePreviewWorkspace({ projectPath, refreshToken = 0, resetOnRefresh = false, cloudMode = false, paperWorkspace = false, hideHeader = false, hideTitle = false, manageFiles = false, onRefreshReady, cloudDownloadName = "", onDownloadReady, lang, theme, onOpenFile, onFileDeleted }: { projectPath?: string; refreshToken?: number; resetOnRefresh?: boolean; cloudMode?: boolean; paperWorkspace?: boolean; hideHeader?: boolean; hideTitle?: boolean; manageFiles?: boolean; onRefreshReady?: (refresh: () => void, refreshing: boolean) => void; cloudDownloadName?: string; onDownloadReady?: (download: (() => void) | null, downloading: boolean) => void; lang: string; theme: CodePreviewTheme; onOpenFile: (file: CodeFile) => void; onFileDeleted?: (path: string) => void }) {
     const { showConfirm } = useDialog();
     const [directories, setDirectories] = useState<Map<string, DirectoryResponse>>(new Map());
     const [expanded, setExpanded] = useState<Set<string>>(new Set([""]));
@@ -476,7 +492,13 @@ export function CodePreviewWorkspace({ projectPath, refreshToken = 0, resetOnRef
     const vscodeCheckRef = useRef(0);
     const downloadRef = useRef(0);
     const exportRef = useRef(0);
+    const archiveDownloadRef = useRef(0);
+    const archivePendingAtStart = cloudAgentWorkspaceDownloadPending(projectPath);
+    const archiveInFlightRef = useRef(Boolean(archivePendingAtStart));
+    const applyArchiveResultRef = useRef<(request: number, pending: Promise<string>) => void>(() => {});
     const [exporting, setExporting] = useState(false);
+    const [archiveDownloading, setArchiveDownloading] = useState(Boolean(archivePendingAtStart));
+    const cloudAgentInstanceId = cloudMode ? cloudAgentInstanceIdFromProjectPath(projectPath) : "";
     const localOpenRef = useRef(0);
     const lastLocalOpenRef = useRef<{ path: string; at: number; inFlight: boolean } | null>(null);
     const inFlightRef = useRef(new Map<string, number>());
@@ -539,7 +561,17 @@ export function CodePreviewWorkspace({ projectPath, refreshToken = 0, resetOnRef
         vscodeOpenRef.current++;
         downloadRef.current++;
         exportRef.current++;
+        archiveDownloadRef.current++;
+        archiveInFlightRef.current = false;
         setExporting(false);
+        setArchiveDownloading(false);
+        const pendingArchive = cloudAgentWorkspaceDownloadPending(projectPath);
+        if (pendingArchive) {
+            const request = ++archiveDownloadRef.current;
+            archiveInFlightRef.current = true;
+            setArchiveDownloading(true);
+            applyArchiveResultRef.current(request, pendingArchive);
+        }
         localOpenRef.current++;
         lastLocalOpenRef.current = null;
         setDirectories(pages);
@@ -923,6 +955,45 @@ export function CodePreviewWorkspace({ projectPath, refreshToken = 0, resetOnRef
             if (request === exportRef.current) setExporting(false);
         }
     }, [cloudMode, exporting, lang, projectPath]);
+    // The files dialog hides this tree's header and paints the pack result on
+    // its own bar. Repeating it here stacks a second "Saved to" line.
+    const archiveNoticeInTree = !(manageFiles && hideHeader);
+    const applyArchiveResult = useCallback((request: number, pending: Promise<string>) => {
+        void pending.then(
+            (dest) => {
+                if (request !== archiveDownloadRef.current) return;
+                if (!dest || !archiveNoticeInTree) return;
+                setNoticeIsError(false);
+                setNotice(label(lang, `Saved to ${dest}`, `已保存到 ${dest}`, `已儲存到 ${dest}`));
+            },
+            (error: unknown) => {
+                if (request !== archiveDownloadRef.current) return;
+                if (!archiveNoticeInTree) return;
+                setNoticeIsError(true);
+                setNotice(workspaceErrorMessage(error, true, lang));
+            },
+        ).finally(() => {
+            if (request !== archiveDownloadRef.current) return;
+            archiveInFlightRef.current = false;
+            setArchiveDownloading(false);
+        });
+    }, [archiveNoticeInTree, lang]);
+    applyArchiveResultRef.current = applyArchiveResult;
+    const downloadWorkspaceArchive = useCallback(() => {
+        if (!projectPath || !cloudAgentInstanceId || archiveInFlightRef.current) return;
+        archiveInFlightRef.current = true;
+        const request = ++archiveDownloadRef.current;
+        setArchiveDownloading(true);
+        setNotice("");
+        setNoticeIsError(false);
+        applyArchiveResult(request, downloadCloudAgentProjectWorkspace(projectPath, cloudDownloadName));
+    }, [applyArchiveResult, cloudAgentInstanceId, cloudDownloadName, projectPath]);
+    useLayoutEffect(() => {
+        onDownloadReady?.(cloudAgentInstanceId ? downloadWorkspaceArchive : null, archiveDownloading);
+    }, [archiveDownloading, cloudAgentInstanceId, downloadWorkspaceArchive, onDownloadReady]);
+    const cloudDownloadButton = cloudAgentInstanceId ? (
+        <button type="button" data-testid="code-preview-workspace-download-all" onDoubleClick={(event) => event.stopPropagation()} aria-label={label(lang, "Download all cloud files (.tar.gz)", "下载全部云端文件（.tar.gz）", "下載全部雲端檔案（.tar.gz）")} title={label(lang, "Pack the whole cloud directory as .tar.gz and download it", "将整个云端目录打包为 .tar.gz 下载", "將整個雲端目錄打包為 .tar.gz 下載")} aria-busy={archiveDownloading} disabled={!projectPath || archiveDownloading} onClick={() => void downloadWorkspaceArchive()} style={{ marginLeft: paperWorkspace ? 0 : "auto", border: 0, borderRadius: 4, padding: "2px 5px", background: "transparent", color: theme.tabActiveText, cursor: projectPath && !archiveDownloading ? "pointer" : "default", font: "inherit", lineHeight: 1.2, flexShrink: 0, opacity: archiveDownloading ? 0.55 : 1 }}>{archiveDownloading ? label(lang, "Downloading…", "下载中…", "下載中…") : label(lang, "Download", "下载", "下載")}</button>
+    ) : null;
     const exportButton = paperWorkspace ? (
         <button type="button" data-testid="code-preview-workspace-export-zip" disabled={!projectPath || exporting} aria-busy={exporting} title={label(lang, "Zip sources, figures, bibliography and PDF for submission", "打包源文件、图片、参考文献和 PDF，用于投稿", "打包原始檔、圖片、參考文獻和 PDF，用於投稿")} onClick={() => void exportSubmission()} style={{ marginLeft: "auto", border: `1px solid ${theme.border}`, borderRadius: 4, padding: "2px 8px", background: theme.tabBg, color: theme.tabActiveText, cursor: projectPath && !exporting ? "pointer" : "default", font: "inherit", fontSize: 12, lineHeight: 1.2, flexShrink: 0 }}>{exporting ? label(lang, "Exporting...", "导出中...", "匯出中...") : label(lang, "Export submission zip", "导出投稿包", "匯出投稿包")}</button>
     ) : null;
@@ -1032,7 +1103,7 @@ export function CodePreviewWorkspace({ projectPath, refreshToken = 0, resetOnRef
         ? (rootResolved ? label(lang, "Cloud files", "云端文件", "雲端檔案") : label(lang, "Loading cloud files...", "正在加载云端文件...", "正在載入雲端檔案..."))
         : (root || (rootResolved ? label(lang, "Working directory", "工作目录", "工作目錄") : label(lang, "Resolving directory...", "正在定位目录...", "正在定位目錄...")));
     const propertiesPanel = propertiesEntry ? <Properties entry={propertiesEntry} properties={properties} loading={propertiesLoading} error={propertiesError} lang={lang} theme={theme} hideAbsPath={cloudMode} onClose={() => { propertyRef.current++; setPropertiesEntry(null); setPropertiesLoading(false); }} /> : null;
-    return <div data-testid="code-preview-workspace" data-cloud-mode={cloudMode ? "true" : undefined} data-manage-files={manageFiles ? "true" : undefined} style={{ display: "flex", flexDirection: "column", height: "100%", background: theme.bg, ["--cpws-row-hover" as string]: theme.tabHoverBg, ["--cpws-row-accent" as string]: theme.syntaxKeyword }}>{!hideHeader ? <div data-testid="code-preview-workspace-header" style={{ display: "flex", alignItems: "center", gap: 8, boxSizing: "border-box", height: 42, padding: "0 14px", borderBottom: `1px solid ${theme.border}`, color: theme.textMuted, fontSize: 12 }}>{hideTitle ? null : <strong style={{ color: theme.tabActiveText, fontWeight: 600, flexShrink: 0, lineHeight: 1.2 }}>{cloudMode ? label(lang, "Cloud workspace", "云端工作区", "雲端工作區") : label(lang, "WORKING DIRECTORY", "工作目录", "工作目錄")}</strong>}<span data-testid="code-preview-workspace-root-label" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: rootResolved ? theme.textMuted : theme.lineNumText, fontSize: rootResolved ? 11 : 10.5, fontWeight: 400, lineHeight: 1.2 }}>{rootLabel}</span>{exportButton}<button type="button" aria-label={cloudMode ? label(lang, "Refresh cloud files", "刷新云端文件", "重新整理雲端檔案") : label(lang, "Refresh working directory", "刷新工作目录", "重新整理工作目錄")} title={label(lang, "Refresh", "刷新", "重新整理")} aria-busy={loading.has("")} onClick={refreshRoot} style={{ marginLeft: paperWorkspace ? 0 : "auto", border: 0, borderRadius: 4, padding: "2px 5px", background: "transparent", color: theme.tabActiveText, cursor: "pointer", font: "inherit", lineHeight: 1.2, flexShrink: 0 }}>{label(lang, "Refresh", "刷新", "重新整理")}</button></div> : null}{hideHeader && exportButton ? <div style={{ display: "flex", alignItems: "center", padding: "8px 14px", borderBottom: `1px solid ${theme.border}` }}>{exportButton}</div> : null}{manageFiles && propertiesPanel ? <div className="cpws-properties">{propertiesPanel}</div> : null}<div ref={entriesRef} className="cpws-entries" onScroll={updateTreeMetrics} style={{ position: "relative" }}>{rootError ? <WorkspaceNotice message={rootError} isError lang={lang} theme={theme} onClose={() => setErrors(prev => { const next = new Map(prev); next.delete(""); return next; })} /> : null}{notice ? <WorkspaceNotice message={notice} isError={noticeIsError} lang={lang} theme={theme} onClose={() => { setNotice(""); setNoticeIsError(false); }} /> : null}{manageFiles ? null : propertiesPanel}{loading.has("") && !pagesRef.current.has("") ? <DirectoryLoading root lang={lang} theme={theme} cloudMode={cloudMode} /> : null}{rootResolved && !rootError && pagesRef.current.has("") && !pagesRef.current.get("")?.entries?.length ? <EmptyDirectory lang={lang} theme={theme} cloudMode={cloudMode} /> : null}<div ref={treeRef} data-testid="code-preview-workspace-tree" style={virtualized ? { position: "relative", height: visibleRows.length * workspaceRowHeight } : undefined}>{renderedEntries}</div></div>{menu ? <Menu menu={menu} theme={theme} lang={lang} showPreview={!manageFiles && (menu.entry.is_dir || !cloudMode || !isLikelyBinaryName(menu.entry.name) || !!visualPreviewLanguage(menu.entry.name))} showDownload={cloudMode} showOpenLocal={cloudMode && !menu.entry.is_dir} showVSCode={!cloudMode && vscodeAvailable && isVSCodeSourceFile(menu.entry)} actionRef={menuActionRef} onPreview={() => { closeMenu(); menu.entry.is_dir ? void load(menu.entry.path, true) : void openFile(menu.entry); }} onOpenLocal={() => { closeMenu(); void openLocally(menu.entry); }} onDownload={() => { closeMenu(); void downloadEntry(menu.entry); }} onVSCode={() => { closeMenu(); void openVSCode(menu.entry); }} onProperties={() => { closeMenu(); void openProperties(menu.entry); }} latexEdit={(cloudMode || paperWorkspace) && !menu.entry.is_dir && isLatexSourceName(menu.entry.name)} showDelete={cloudMode} menuZIndex={manageFiles ? 110000 : 20} onDelete={() => { closeMenu(); void deleteEntry(menu.entry); }} /> : null}</div>;
+    return <div data-testid="code-preview-workspace" data-cloud-mode={cloudMode ? "true" : undefined} data-manage-files={manageFiles ? "true" : undefined} style={{ display: "flex", flexDirection: "column", height: "100%", background: theme.bg, ["--cpws-row-hover" as string]: theme.tabHoverBg, ["--cpws-row-accent" as string]: theme.syntaxKeyword }}>{!hideHeader ? <div data-testid="code-preview-workspace-header" style={{ display: "flex", alignItems: "center", gap: 8, boxSizing: "border-box", height: 42, minWidth: 0, flexShrink: 0, overflow: "hidden", padding: "0 14px", borderBottom: `1px solid ${theme.border}`, color: theme.textMuted, fontSize: 12, ["--wails-draggable" as string]: "no-drag" }}>{hideTitle ? null : <strong style={{ color: theme.tabActiveText, fontWeight: 600, flexShrink: 0, lineHeight: 1.2 }}>{cloudMode ? label(lang, "Cloud workspace", "云端工作区", "雲端工作區") : label(lang, "WORKING DIRECTORY", "工作目录", "工作目錄")}</strong>}<span data-testid="code-preview-workspace-root-label" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0, flex: "1 1 auto", color: rootResolved ? theme.textMuted : theme.lineNumText, fontSize: rootResolved ? 11 : 10.5, fontWeight: 400, lineHeight: 1.2 }}>{rootLabel}</span>{exportButton}{cloudDownloadButton}<button type="button" aria-label={cloudMode ? label(lang, "Refresh cloud files", "刷新云端文件", "重新整理雲端檔案") : label(lang, "Refresh working directory", "刷新工作目录", "重新整理工作目錄")} title={label(lang, "Refresh", "刷新", "重新整理")} aria-busy={loading.has("")} onClick={refreshRoot} style={{ marginLeft: paperWorkspace || cloudAgentInstanceId ? 0 : "auto", border: 0, borderRadius: 4, padding: "2px 5px", background: "transparent", color: theme.tabActiveText, cursor: "pointer", font: "inherit", lineHeight: 1.2, flexShrink: 0 }}>{label(lang, "Refresh", "刷新", "重新整理")}</button></div> : null}{hideHeader && exportButton ? <div style={{ display: "flex", alignItems: "center", padding: "8px 14px", borderBottom: `1px solid ${theme.border}` }}>{exportButton}</div> : null}{manageFiles && propertiesPanel ? <div className="cpws-properties">{propertiesPanel}</div> : null}<div ref={entriesRef} className="cpws-entries" onScroll={updateTreeMetrics} style={{ position: "relative" }}>{rootError ? <WorkspaceNotice message={rootError} isError lang={lang} theme={theme} onClose={() => setErrors(prev => { const next = new Map(prev); next.delete(""); return next; })} /> : null}{notice ? <WorkspaceNotice message={notice} isError={noticeIsError} lang={lang} theme={theme} onClose={() => { setNotice(""); setNoticeIsError(false); }} /> : null}{manageFiles ? null : propertiesPanel}{loading.has("") && !pagesRef.current.has("") ? <DirectoryLoading root lang={lang} theme={theme} cloudMode={cloudMode} /> : null}{rootResolved && !rootError && pagesRef.current.has("") && !pagesRef.current.get("")?.entries?.length ? <EmptyDirectory lang={lang} theme={theme} cloudMode={cloudMode} /> : null}<div ref={treeRef} data-testid="code-preview-workspace-tree" style={virtualized ? { position: "relative", height: visibleRows.length * workspaceRowHeight } : undefined}>{renderedEntries}</div></div>{menu ? <Menu menu={menu} theme={theme} lang={lang} showPreview={!manageFiles && (menu.entry.is_dir || !cloudMode || !isLikelyBinaryName(menu.entry.name) || !!visualPreviewLanguage(menu.entry.name))} showDownload={cloudMode} showOpenLocal={cloudMode && !menu.entry.is_dir} showVSCode={!cloudMode && vscodeAvailable && isVSCodeSourceFile(menu.entry)} actionRef={menuActionRef} onPreview={() => { closeMenu(); menu.entry.is_dir ? void load(menu.entry.path, true) : void openFile(menu.entry); }} onOpenLocal={() => { closeMenu(); void openLocally(menu.entry); }} onDownload={() => { closeMenu(); void downloadEntry(menu.entry); }} onVSCode={() => { closeMenu(); void openVSCode(menu.entry); }} onProperties={() => { closeMenu(); void openProperties(menu.entry); }} latexEdit={(cloudMode || paperWorkspace) && !menu.entry.is_dir && isLatexSourceName(menu.entry.name)} showDelete={cloudMode} menuZIndex={manageFiles ? 110000 : 20} onDelete={() => { closeMenu(); void deleteEntry(menu.entry); }} /> : null}</div>;
 }
 
 function Menu({ menu, theme, lang, showPreview = true, showDownload = false, showOpenLocal = false, showVSCode, showDelete = false, latexEdit = false, menuZIndex = 20, actionRef, onPreview, onOpenLocal, onDownload, onVSCode, onProperties, onDelete }: { menu: ContextMenu; theme: CodePreviewTheme; lang: string; showPreview?: boolean; showDownload?: boolean; showOpenLocal?: boolean; showVSCode: boolean; showDelete?: boolean; latexEdit?: boolean; menuZIndex?: number; actionRef: React.RefObject<HTMLButtonElement>; onPreview: () => void; onOpenLocal: () => void; onDownload: () => void; onVSCode: () => void; onProperties: () => void; onDelete: () => void }) { const style: React.CSSProperties = { display: "block", width: "100%", border: 0, background: "transparent", color: theme.text, padding: "7px 12px", textAlign: "left", cursor: "pointer" }; const openLocalRef = !showPreview && showOpenLocal ? actionRef : undefined; const downloadRef = !showPreview && !showOpenLocal && showDownload ? actionRef : undefined; const propertiesRef = !showPreview && !showOpenLocal && !showDownload ? actionRef : undefined; return <div role="menu" aria-label={menu.entry.name} data-testid="code-preview-workspace-context-menu" style={{ position: "fixed", zIndex: menuZIndex, left: menu.x, top: menu.y, width: "min(196px, calc(100vw - 16px))", padding: 4, border: `1px solid ${theme.border}`, borderRadius: 6, background: theme.tabBg }}>{showPreview ? <button ref={actionRef} type="button" role="menuitem" data-testid="code-preview-workspace-context-preview" style={style} onClick={onPreview}>{menu.entry.is_dir ? label(lang, "Preview folder", "预览文件夹", "預覽資料夾") : latexEdit ? label(lang, "Edit LaTeX", "编辑 LaTeX", "編輯 LaTeX") : label(lang, "Preview", "预览", "預覽")}</button> : null}{showOpenLocal ? <button ref={openLocalRef} type="button" role="menuitem" data-testid="code-preview-workspace-context-open-local" style={style} onClick={onOpenLocal}>{label(lang, "Open locally", "在本地打开", "在本機開啟")}</button> : null}{showDownload ? <button type="button" role="menuitem" data-testid="code-preview-workspace-context-download" ref={downloadRef} style={style} onClick={onDownload}>{label(lang, "Download", "下载", "下載")}</button> : null}{showVSCode ? <button type="button" role="menuitem" data-testid="code-preview-workspace-context-open-vscode" style={style} onClick={onVSCode}>{label(lang, "Open with VS Code", "使用 VS Code 打开", "使用 VS Code 開啟")}</button> : null}<button type="button" role="menuitem" data-testid="code-preview-workspace-context-properties" ref={propertiesRef} style={style} onClick={onProperties}>{label(lang, "Properties", "属性", "屬性")}</button>{showDelete ? <button type="button" role="menuitem" data-testid="code-preview-workspace-context-delete" style={{ ...style, color: theme.diffDeleteText, borderTop: `1px solid ${theme.border}`, marginTop: 2 }} onClick={onDelete}>{menu.entry.is_dir ? label(lang, "Delete folder", "删除文件夹", "刪除資料夾") : label(lang, "Delete", "删除", "刪除")}</button> : null}</div>; }

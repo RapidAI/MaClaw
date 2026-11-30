@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/agentservice"
@@ -315,7 +316,7 @@ func TestOwnerLLMOverrideRestoreUsesLiveToken(t *testing.T) {
 	}
 }
 
-func TestOwnerLLMOverrideRejectsReservedAndConflictingNames(t *testing.T) {
+func TestOwnerLLMOverrideRejectsReservedNames(t *testing.T) {
 	ctx := context.Background()
 	cases := []struct {
 		name  string
@@ -324,7 +325,6 @@ func TestOwnerLLMOverrideRejectsReservedAndConflictingNames(t *testing.T) {
 		{name: "hub reserved", input: PrincipalLLMInput{Mode: "custom", Name: botLLMProviderName, URL: "https://x.example/v1", Key: "k", Model: "m"}},
 		{name: "official group reserved", input: PrincipalLLMInput{Mode: "custom", Name: llmDefaultServiceGroup, URL: "https://x.example/v1", Key: "k", Model: "m"}},
 		{name: "system-free reserved", input: PrincipalLLMInput{Mode: "custom", Name: legacyBotServiceGroupID, URL: "https://x.example/v1", Key: "k", Model: "m"}},
-		{name: "tenant provider name", input: PrincipalLLMInput{Mode: "custom", Name: "Admin Pick", URL: "https://x.example/v1", Key: "k", Model: "m"}},
 		{name: "missing key", input: PrincipalLLMInput{Mode: "custom", Name: "MyProv", URL: "https://x.example/v1", Model: "m"}},
 		{name: "bad url", input: PrincipalLLMInput{Mode: "custom", Name: "MyProv", URL: "not-a-url", Key: "k", Model: "m"}},
 		{name: "bad protocol", input: PrincipalLLMInput{Mode: "custom", Name: "MyProv", URL: "https://x.example/v1", Key: "k", Model: "m", Protocol: "gemini"}},
@@ -343,6 +343,163 @@ func TestOwnerLLMOverrideRejectsReservedAndConflictingNames(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestOwnerLLMCustomNameMayMatchTenantProvider is the desktop GUI case: the
+// owner picks a provider that happens to share a name with one the tenant
+// already published. The dialog keeps that name. The bot config gets a
+// separate row so the role runs on the owner's key.
+func TestOwnerLLMCustomNameMayMatchTenantProvider(t *testing.T) {
+	svc, recorder := newPrincipalLLMFixture(t, &countingOwnerLLM{url: ownerLLMTestEndpoint}, ownerLLMTestRecordWithAdminDefault())
+	ctx := context.Background()
+	in := ownerLLMTestCustomInput("sk-mine")
+	in.Name = "Admin Pick"
+	in.URL = "https://api.mine.example/v1"
+	in.Model = "mine-flash"
+	view, err := svc.SavePrincipalLLM(ctx, "tenant-a", "alice", in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.Name != "Admin Pick" || view.URL != "https://api.mine.example/v1" || view.Model != "mine-flash" || !view.KeySet {
+		t.Fatalf("view = %#v", view)
+	}
+	pushed := recorder.last(t)
+	admin, ok := ownerLLMProviderEntry(t, pushed, "Admin Pick")
+	if !ok || admin["key"] != "sk-ant-admin" || admin["url"] != "https://api.anthropic.com" {
+		t.Fatalf("tenant row = %#v", admin)
+	}
+	const wire = "Admin Pick · owner"
+	owner, ok := ownerLLMProviderEntry(t, pushed, wire)
+	if !ok || owner["key"] != "sk-mine" || owner["url"] != "https://api.mine.example/v1" || owner["model"] != "mine-flash" {
+		t.Fatalf("owner row = %#v", owner)
+	}
+	assertSameRolePin(t, pushed, "foreground", wire, "mine-flash")
+	assertSameRolePin(t, pushed, "background", wire, "mine-flash")
+	assertSameRolePin(t, pushed, "computer_use", wire, "mine-flash")
+	if pinID := corelib.MaclawLLMLegacyProviderID(wire); pinID == corelib.MaclawLLMLegacyProviderID("Admin Pick") || pinID == "lp_admin0000000001" {
+		t.Fatalf("owner pin still names the tenant provider: %s", pinID)
+	}
+	if pushed["maclaw_llm_current_provider"] != "Admin Pick" || pushed["maclaw_llm_key"] != "sk-ant-admin" {
+		t.Fatalf("service route changed = %#v", pushed)
+	}
+	resolved := resolvePushedRole(t, pushed, "foreground")
+	if resolved.Key != "sk-mine" || resolved.Model != "mine-flash" || resolved.URL != "https://api.mine.example/v1" {
+		t.Fatalf("foreground resolved to the tenant provider: %#v", resolved)
+	}
+}
+
+// A TUI alias of a tenant provider is the same row to MaClawSrv. The owner's
+// copy still has to win the role, because lookup returns the first match.
+func TestOwnerLLMCustomAliasDoesNotUseTenantKey(t *testing.T) {
+	rec := ownerLLMTestRecordWithAdminDefault()
+	rec.LLM.Providers[0].Name = corelib.ZhipuCodingProviderName
+	svc, recorder := newPrincipalLLMFixture(t, &countingOwnerLLM{url: ownerLLMTestEndpoint}, rec)
+	ctx := context.Background()
+	in := ownerLLMTestCustomInput("sk-mine")
+	in.Name = "Zhipu GLM Coding"
+	in.URL = "https://api.mine.example/v1"
+	in.Model = "mine-flash"
+	view, err := svc.SavePrincipalLLM(ctx, "tenant-a", "alice", in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.Name != "Zhipu GLM Coding" {
+		t.Fatalf("view name = %q", view.Name)
+	}
+	pushed := recorder.last(t)
+	const wire = "Zhipu GLM Coding · owner"
+	owner, ok := ownerLLMProviderEntry(t, pushed, wire)
+	if !ok || owner["key"] != "sk-mine" {
+		t.Fatalf("owner row = %#v", owner)
+	}
+	resolved := resolvePushedRole(t, pushed, "foreground")
+	if resolved.Key != "sk-mine" || resolved.URL != "https://api.mine.example/v1" {
+		t.Fatalf("alias resolved to the tenant provider: %#v", resolved)
+	}
+}
+
+func TestOwnerLLMCustomNameSkipsATakenSuffix(t *testing.T) {
+	rec := ownerLLMTestRecordWithAdminDefault()
+	rec.LLM.Providers = append(rec.LLM.Providers, llmProvider{
+		ID: "lp_ownername000001", Name: "Admin Pick · owner", Protocol: "openai",
+		URL: "https://api.other.example/v1", Key: "sk-other", Model: "other",
+	})
+	svc, recorder := newPrincipalLLMFixture(t, &countingOwnerLLM{url: ownerLLMTestEndpoint}, rec)
+	ctx := context.Background()
+	in := ownerLLMTestCustomInput("sk-mine")
+	in.Name = "Admin Pick"
+	in.URL = "https://api.mine.example/v1"
+	in.Model = "mine-flash"
+	if _, err := svc.SavePrincipalLLM(ctx, "tenant-a", "alice", in); err != nil {
+		t.Fatal(err)
+	}
+	pushed := recorder.last(t)
+	const wire = "Admin Pick · owner 2"
+	owner, ok := ownerLLMProviderEntry(t, pushed, wire)
+	if !ok || owner["key"] != "sk-mine" {
+		t.Fatalf("owner row = %#v", owner)
+	}
+	resolved := resolvePushedRole(t, pushed, "background")
+	if resolved.Key != "sk-mine" {
+		t.Fatalf("background key = %q", resolved.Key)
+	}
+}
+
+func TestUniqueOwnerProviderNameStaysDistinct(t *testing.T) {
+	have := []string{"Admin Pick", "Admin Pick · owner", corelib.ZhipuCodingProviderName}
+	if got := uniqueOwnerProviderName("Admin Pick", have); got != "Admin Pick · owner 2" {
+		t.Fatalf("taken suffix = %q", got)
+	}
+	if got := uniqueOwnerProviderName("Zhipu GLM Coding", have); got != "Zhipu GLM Coding · owner" {
+		t.Fatalf("alias = %q", got)
+	}
+	if got := uniqueOwnerProviderName("DeepSeek", have); got != "DeepSeek" {
+		t.Fatalf("free name = %q", got)
+	}
+	long := strings.Repeat("名", ownerProviderNameMaxRunes)
+	got := uniqueOwnerProviderName(long, []string{long})
+	if utf8.RuneCountInString(got) > ownerProviderNameMaxRunes || providerNameTaken(got, []string{long}) {
+		t.Fatalf("long wire = %q (%d runes)", got, utf8.RuneCountInString(got))
+	}
+}
+
+// Every numbered suffix can be occupied. The hash fallback still has to miss
+// have, or the push skips the owner row and the pin binds the earlier key.
+func TestUniqueOwnerProviderNameHashMissesTakenSuffixes(t *testing.T) {
+	const name = "DeepSeek"
+	have := []string{name}
+	for n := 1; n < ownerProviderNameMaxRunes; n++ {
+		have = append(have, fitOwnerProviderName(name, ownerProviderSuffix(n)))
+	}
+	got := uniqueOwnerProviderName(name, have)
+	if providerNameTaken(got, have) || got == name || utf8.RuneCountInString(got) > ownerProviderNameMaxRunes {
+		t.Fatalf("hash fallback = %q (%d runes)", got, utf8.RuneCountInString(got))
+	}
+	if again := uniqueOwnerProviderName(name, have); again != got {
+		t.Fatalf("hash fallback not stable: %q vs %q", again, got)
+	}
+	have = append(have, got)
+	next := uniqueOwnerProviderName(name, have)
+	if next == got || providerNameTaken(next, have) || utf8.RuneCountInString(next) > ownerProviderNameMaxRunes {
+		t.Fatalf("second hash fallback = %q", next)
+	}
+}
+
+func resolvePushedRole(t *testing.T, pushed map[string]any, role string) corelib.MaclawLLMConfig {
+	t.Helper()
+	raw, err := json.Marshal(pushed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg corelib.AppConfig
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	got, err := agentservice.ResolveLLMRole(cfg, role)
+	if err != nil {
+		t.Fatalf("resolve %s: %v", role, err)
+	}
+	return got
 }
 
 func TestOwnerLLMOverrideCarriesResponsesWebsocketWire(t *testing.T) {

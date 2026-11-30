@@ -300,21 +300,25 @@ func TestAdmittedFailedRunKeepsSendToUser(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if reply.SendToUser != "首页没打开。" || reply.Text != "" || strings.Contains(reply.Text, "无变化") || reply.AskUserQuestion != "下一步？" || reply.AskUserSecretName != "SITE_PASSWORD" {
+	// An ask wins the user-facing sentence: the real question shows instead
+	// of the send_to_user line (desktopOutcomeSentence, 5eae8ea7).
+	if reply.SendToUser != "下一步？" || reply.Text != "" || strings.Contains(reply.Text, "无变化") || reply.AskUserQuestion != "下一步？" || reply.AskUserSecretName != "SITE_PASSWORD" {
 		t.Fatalf("reply = %#v", reply)
 	}
 	pending, err := svc.PendingDesktopDeliveries(context.Background(), "tenant-a", "alice")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(pending) != 1 || pending[0].Reply.SendToUser != "首页没打开。" || strings.Contains(pending[0].Reply.Text, "无变化") || pending[0].Reply.AskUserQuestion != "下一步？" || pending[0].Status != "failed" {
+	if len(pending) != 1 || pending[0].Reply.SendToUser != "下一步？" || strings.Contains(pending[0].Reply.Text, "无变化") || pending[0].Reply.AskUserQuestion != "下一步？" || pending[0].Status != "failed" {
 		t.Fatalf("pending = %#v", pending)
 	}
 	shown, _, err := svc.DesktopTaskQuery(context.Background(), "tenant-a", "alice", "bot_alice", "打开首页", "zh-Hans")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(shown, "没有完成") || !strings.Contains(shown, "首页没打开。") || strings.Contains(shown, "无变化") || strings.Contains(shown, "browser broke") {
+	// The task query reports the asked question, not the send_to_user line —
+	// the same contract desktopOutcomeSentence applies to the reply.
+	if !strings.Contains(shown, "没有完成") || !strings.Contains(shown, "下一步？") || strings.Contains(shown, "无变化") || strings.Contains(shown, "browser broke") {
 		t.Fatalf("status = %q", shown)
 	}
 }
@@ -398,7 +402,9 @@ func TestAdmittedFailedRunKeepsHandoff(t *testing.T) {
 	if desk.stop != 0 {
 		t.Fatalf("failed handoff stopped the desktop, stop=%d", desk.stop)
 	}
-	if !reply.Handoff || reply.AttentionReason != "login_wall" || reply.SendToUser != "这一步需要你登录。" || reply.AskUserQuestion != "请输入密码。" || reply.AskUserSecretName != "SITE_PASSWORD" || reply.Text != "" || strings.Contains(reply.Text, "安装过程") {
+	// The asked question wins the user-facing sentence here too; the
+	// send_to_user explanation lives in the message metadata instead.
+	if !reply.Handoff || reply.AttentionReason != "login_wall" || reply.SendToUser != "请输入密码。" || reply.AskUserQuestion != "请输入密码。" || reply.AskUserSecretName != "SITE_PASSWORD" || reply.Text != "" || strings.Contains(reply.Text, "安装过程") {
 		t.Fatalf("reply = %#v", reply)
 	}
 	if !strings.HasPrefix(reply.NovncURL, "/api/v1/desktop-handoff/") || strings.Contains(reply.NovncURL, "dockerd.example") {
@@ -412,14 +418,14 @@ func TestAdmittedFailedRunKeepsHandoff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(pending) != 1 || !pending[0].Reply.Handoff || pending[0].Reply.AttentionReason != "login_wall" || pending[0].Reply.SendToUser != "这一步需要你登录。" || strings.Contains(pending[0].Reply.Text, "安装过程") || pending[0].Status != "failed" {
+	if len(pending) != 1 || !pending[0].Reply.Handoff || pending[0].Reply.AttentionReason != "login_wall" || pending[0].Reply.SendToUser != "请输入密码。" || strings.Contains(pending[0].Reply.Text, "安装过程") || pending[0].Status != "failed" {
 		t.Fatalf("pending = %#v", pending)
 	}
 	shown, _, err := svc.DesktopTaskQuery(context.Background(), "tenant-a", "alice", "bot_alice", "打开首页", "zh-Hans")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(shown, "没有完成") || !strings.Contains(shown, "这一步需要你登录。") || strings.Contains(shown, "安装过程") || strings.Contains(shown, "browser broke") {
+	if !strings.Contains(shown, "没有完成") || !strings.Contains(shown, "请输入密码。") || strings.Contains(shown, "安装过程") || strings.Contains(shown, "browser broke") {
 		t.Fatalf("status = %q", shown)
 	}
 }

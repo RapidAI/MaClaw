@@ -788,7 +788,83 @@ async function testCreateTaskWizard() {
   center.close();
 }
 
+async function testPermanentDisplayKeepsTheBannerUp() {
+  const w = hubWindow();
+  w.notifShowCreate();
+  fillHubCreate(w, 'Stay up');
+  w.document.getElementById('notifInputPinned').checked = true;
+  const always = w.document.querySelector('#notifInputCycle option[value="always"]');
+  assert(!!always && always.hidden, 'hub hides permanent display until many');
+  w.document.getElementById('notifInputRepeat').value = 'many';
+  w.notifScheduleRepeatChanged();
+  assert(always.hidden === false && always.disabled === false, 'hub shows permanent display for many');
+  w.document.getElementById('notifInputCycle').value = 'always';
+  w.notifScheduleRepeatChanged();
+  assertEqual(w.document.getElementById('notifInputLimitRow').style.display, 'none', 'hub permanent display hides the click count');
+  w.document.getElementById('notifInputRepeat').value = 'once';
+  w.notifScheduleRepeatChanged();
+  assertEqual(w.document.getElementById('notifInputCycle').value, '', 'hub once drops permanent display');
+  w.document.getElementById('notifInputRepeat').value = 'many';
+  w.document.getElementById('notifInputCycle').value = '';
+  w.document.getElementById('notifInputLimit').value = '0';
+  w.notifScheduleRepeatChanged();
+  w.toasts.length = 0;
+  const before = w.posted.length;
+  await w.notifSubmitCreate('publish');
+  assertEqual(w.posted.length, before, 'hub many still requires a click count');
+  assert(w.toasts.indexOf('notifErrDisplayLimit') >= 0, 'hub many without a count is rejected in the form');
+  w.document.getElementById('notifInputCycle').value = 'always';
+  w.notifScheduleRepeatChanged();
+  w.toasts.length = 0;
+  await w.notifSubmitCreate('publish');
+  const saved = w.posted[w.posted.length - 1];
+  assertEqual(saved.display_repeat, 'many', 'hub permanent display stores many');
+  assertEqual(saved.display_cycle, '', 'hub permanent display stores no cycle');
+  assertEqual(saved.display_limit, 0, 'hub permanent display stores no click limit');
+  assert(w.notifScheduleSummary({ display_repeat: 'many', display_cycle: '', display_limit: 0 }).indexOf('notifFormCycleAlways') >= 0, 'hub summary names permanent display');
+  assert(w.notifScheduleSummary({ display_repeat: 'many', display_cycle: 'week', display_limit: 4 }).indexOf('notifFormCycleWeek') >= 0, 'hub summary keeps a counted week');
+  await flush();
+  w.close();
+
+  const center = centerWindow();
+  center.renderNotifCreate();
+  fillCenterCreate(center, 'Stay up');
+  center.document.getElementById('notifPinned').checked = true;
+  const centerAlways = center.document.querySelector('#notifCycleSelect option[value="always"]');
+  assert(!!centerAlways && centerAlways.hidden, 'center hides permanent display until many');
+  center.document.getElementById('notifRepeatSelect').value = 'many';
+  center.notifScheduleRepeatChanged();
+  assert(centerAlways.hidden === false, 'center shows permanent display for many');
+  center.document.getElementById('notifCycleSelect').value = 'always';
+  center.notifScheduleRepeatChanged();
+  assertEqual(center.document.getElementById('notifLimitInputRow').style.display, 'none', 'center permanent display hides the click count');
+  center.document.getElementById('notifRepeatSelect').value = 'once';
+  center.notifScheduleRepeatChanged();
+  assertEqual(center.document.getElementById('notifCycleSelect').value, '', 'center once drops permanent display');
+  center.document.getElementById('notifRepeatSelect').value = 'many';
+  center.document.getElementById('notifCycleSelect').value = '';
+  center.document.getElementById('notifLimitInput').value = '0';
+  center.notifScheduleRepeatChanged();
+  center.toasts.length = 0;
+  const centerBefore = center.posted.length;
+  center.notifSubmit('published');
+  assertEqual(center.posted.length, centerBefore, 'center many still requires a click count');
+  assert(center.toasts.indexOf('notifErrDisplayLimit') >= 0, 'center many without a count is rejected in the form');
+  center.document.getElementById('notifCycleSelect').value = 'always';
+  center.notifScheduleRepeatChanged();
+  center.toasts.length = 0;
+  center.notifSubmit('published');
+  await flush();
+  const centerSaved = center.posted[center.posted.length - 1];
+  assertEqual(centerSaved.display_repeat, 'many', 'center permanent display stores many');
+  assertEqual(centerSaved.display_cycle, '', 'center permanent display stores no cycle');
+  assertEqual(centerSaved.display_limit, 0, 'center permanent display stores no click limit');
+  assert(center.notifScheduleSummary({ display_repeat: 'many' }).indexOf('notifFormCycleAlways') >= 0, 'center summary treats a missing count as permanent');
+  center.close();
+}
+
 async function main() {
+  await testPermanentDisplayKeepsTheBannerUp();
   await testFeatureLinksIncludeSettingsTabsAndCheckin();
   await testCreateTaskWizard();
   await testHubKeepsCustomLinkAcrossLanguageChange();

@@ -1674,6 +1674,95 @@ function Assert-HubCenterPetStoreAdminAssets {
     }
 }
 
+# Wrap a value in single quotes for a remote bash shell, escaping any embedded
+# single quotes as '\'' so the token survives byte-for-byte through plink -m.
+function ConvertTo-ShellSingleQuoted {
+    param([string]$Value)
+    if ($null -eq $Value) { $Value = '' }
+    return "'" + ([string]$Value -replace "'", "'\''") + "'"
+}
+
+# Re-run ONE post-deploy smoke check from a production host (plink), giving a
+# vantage point independent of the deploy machine's own network path.
+#
+# The deploy machine's egress can carry a transparent carrier cache in front of
+# the public URLs (observed 2026-11-29/30: a stale /admin HTML for
+# hub.maclaw.top that only the operator's China-Telecom path saw, which kept
+# failing the two /admin checks across three consecutive deploys even though
+# the origin was serving the fresh build). A production host is the true
+# "internet" vantage point, so a check that passes there is a local-path
+# artifact, not a rollout failure.
+#
+# Returns 'pass', 'fail:<code-or-detail>', or 'unavailable' (the via host
+# could not be reached, so no independent view was obtained).
+function Invoke-RemoteSmokeCheck {
+    param(
+        [string]$PlinkExe,
+        [string]$ViaHost,
+        [string]$ViaHostKey,
+        [string]$UserName,
+        [int]$Port,
+        [string]$Password,
+        [object]$Check,
+        [int]$TimeoutSec = 20
+    )
+
+    # HTTP methods are case-sensitive on the wire: nginx rejects 'Get'/'Post'
+    # (400) but accepts 'GET'/'POST', so normalize before handing to curl.
+    $method = if ($Check.PSObject.Properties.Name -contains 'Method') { [string]$Check.Method } else { 'Get' }
+    $method = $method.ToUpperInvariant()
+    $body = if (($Check.PSObject.Properties.Name -contains 'Body') -and -not [string]::IsNullOrWhiteSpace($Check.Body)) { [string]$Check.Body } else { '' }
+    $ctype = if ($Check.PSObject.Properties.Name -contains 'ContentType') { [string]$Check.ContentType } else { 'application/json' }
+    $marker = if ($Check.PSObject.Properties.Name -contains 'BodyMarker') { [string]$Check.BodyMarker } else { '' }
+
+    # Single-quoted here-string: every $ / backtick stays literal for the
+    # remote bash; only the header line (the check parameters) is injected.
+    $header = "url=" + (ConvertTo-ShellSingleQuoted $Check.Url) +
+        '; method=' + (ConvertTo-ShellSingleQuoted $method) +
+        '; body=' + (ConvertTo-ShellSingleQuoted $body) +
+        '; ctype=' + (ConvertTo-ShellSingleQuoted $ctype) +
+        '; want=' + (ConvertTo-ShellSingleQuoted ([string]$Check.Want)) +
+        '; marker=' + (ConvertTo-ShellSingleQuoted $marker) +
+        '; timeout=' + (ConvertTo-ShellSingleQuoted ([string]$TimeoutSec)) + "`n"
+    $script = $header + @'
+out=$(mktemp /tmp/smoke_XXXXXX)
+curlargs=(--silent --show-error --insecure --max-time "$timeout" -o "$out" -w '%{http_code}')
+if [ "$method" != "GET" ]; then
+  curlargs+=(--request "$method")
+  if [ -n "$body" ]; then
+    curlargs+=(--header "Content-Type: $ctype" --data "$body")
+  fi
+fi
+code=$(curl "${curlargs[@]}" "$url" 2>/dev/null)
+[ -z "$code" ] && code=000
+if [ "$code" = "$want" ]; then
+  if [ -n "$marker" ] && ! grep -q -- "$marker" "$out" 2>/dev/null; then
+    echo "smoke:fail:$code:marker-missing"
+  else
+    echo "smoke:pass:$code"
+  fi
+else
+  echo "smoke:fail:$code"
+fi
+rm -f "$out"
+'@
+
+    try {
+        $connectionArgs = Get-ConnectionArgs -UserName $UserName -HostName $ViaHost -Port $Port -Password $Password -HostKey $ViaHostKey
+        $output = Invoke-PlinkScript -PlinkExe $PlinkExe -ConnectionArgs $connectionArgs -ScriptText $script -Label ("remote smoke re-check via {0}" -f $ViaHost) -Capture
+    }
+    catch {
+        return 'unavailable'
+    }
+    if ($output -match 'smoke:pass:') {
+        return 'pass'
+    }
+    if ($output -match 'smoke:fail:') {
+        return ('fail:' + (($output -split 'smoke:fail:')[1]))
+    }
+    return 'unavailable'
+}
+
 function Invoke-PostDeploySmokeCheck {
     param(
         [object[]]$Targets,
@@ -1746,26 +1835,54 @@ function Invoke-PostDeploySmokeCheck {
             }
         }
 
+        # Vantage point for re-checks: another production host is a truer
+        # "internet" view than the deploy machine's own egress, which can
+        # carry a transparent carrier cache in front of these public URLs.
+        $viaTarget = $Targets | Where-Object { $_.Host -ne $target.Host } | Select-Object -First 1
+        if (-not $viaTarget) { $viaTarget = $target }
+
         foreach ($check in $checks) {
+            $localFailure = $null
             try {
                 $method = if ($check.PSObject.Properties.Name -contains 'Method') { $check.Method } else { 'Get' }
-                $body = if (($check.PSObject.Properties.Name -contains 'Body') -and -not [string]::IsNullOrEmpty($check.Body)) { $check.Body } else { $null }
+                $body = if (($check.PSObject.Properties.Name -contains 'Body') -and -not [string]::IsNullOrWhiteSpace($check.Body)) { $check.Body } else { $null }
                 $status = Invoke-UrlStatusCheck -Url $check.Url -Method $method -Body $body -TimeoutSec $TimeoutSec
-                Write-Host ("  - {0}: {1} -> {2}" -f $target.Host, $check.Label, $status)
                 if ($status -ne $check.Want) {
-                    $failures += ("{0}: {1} expected {2}, got {3} ({4})" -f $target.Host, $check.Label, $check.Want, $status, $check.Url)
+                    $localFailure = ("expected {0}, got {1}" -f $check.Want, $status)
                 }
                 elseif (($check.PSObject.Properties.Name -contains 'BodyMarker') -and -not [string]::IsNullOrWhiteSpace($check.BodyMarker)) {
                     $response = Invoke-WebRequest -Uri $check.Url -UseBasicParsing -TimeoutSec $TimeoutSec
                     if (-not ([string]$response.Content).Contains($check.BodyMarker)) {
-                        $failures += ("{0}: {1} response is missing required marker {2} ({3})" -f $target.Host, $check.Label, $check.BodyMarker, $check.Url)
+                        $localFailure = ("response is missing required marker {0}" -f $check.BodyMarker)
                     }
                 }
             }
             catch {
-                $message = (($_ | Out-String).Trim())
+                $localFailure = (($_ | Out-String).Trim())
+            }
+
+            if ($null -eq $localFailure) {
+                Write-Host ("  - {0}: {1} -> {2}" -f $target.Host, $check.Label, $status)
+                continue
+            }
+
+            # Local attempt failed. Before failing the rollout, re-run the same
+            # check from a production host: only a check that fails there too
+            # is a real smoke failure. The deploy machine's own network path can
+            # serve cached/stale content for these public URLs (see
+            # Invoke-RemoteSmokeCheck), and that must not block a good rollout.
+            $remoteResult = Invoke-RemoteSmokeCheck -PlinkExe $plinkExe -ViaHost $viaTarget.Host -ViaHostKey $viaTarget.HostKey -UserName $sshUser -Port $sshPort -Password $password -Check $check -TimeoutSec $TimeoutSec
+            if ($remoteResult -eq 'pass') {
+                Write-Host ("  - {0}: {1} -> {2}" -f $target.Host, $check.Label, $check.Want)
+                Write-Host ("    (local attempt failed: {0}; re-verified from {1} - local network path artifact, rollout not failed)" -f $localFailure, $viaTarget.Host) -ForegroundColor DarkGray
+            }
+            elseif ($remoteResult -eq 'unavailable') {
                 Write-Host ("  - {0}: {1} -> ERROR" -f $target.Host, $check.Label)
-                $failures += ("{0}: {1} failed: {2} ({3})" -f $target.Host, $check.Label, $message, $check.Url)
+                $failures += ("{0}: {1} failed: {2}; remote re-check via {3} unavailable ({4})" -f $target.Host, $check.Label, $localFailure, $viaTarget.Host, $check.Url)
+            }
+            else {
+                Write-Host ("  - {0}: {1} -> ERROR" -f $target.Host, $check.Label)
+                $failures += ("{0}: {1} failed locally ({2}) and from {3} ({4})" -f $target.Host, $check.Label, $localFailure, $remoteResult, $check.Url)
             }
         }
     }

@@ -37,7 +37,7 @@ type Model struct {
 // prepares the /algo/api/v2/model/list request on the site inference host.
 // Returns the parsed models plus the default model key. The catalog parse is
 // tolerant: any set of scene arrays is accepted, scenes are read in a
-// deterministic order (device-account scene, then the CLI scene, then the
+// deterministic order (assistant and chat, then agent, then CLI, then the
 // rest by name), and the earliest enabled is_default entry wins.
 func ListModels(ctx context.Context, profile Profile, uid, accessToken string) ([]Model, string, error) {
 	if ctx == nil {
@@ -97,8 +97,7 @@ func parseCatalog(body []byte) ([]Model, string, error) {
 		return nil, "", fmt.Errorf("Qoder 模型列表响应无法解析: %w", err)
 	}
 	var models []Model
-	defaultKey := ""
-	fallbackKey := ""
+	anyEnabled := false
 	for _, scene := range sortedScenes(scenes) {
 		var entries []json.RawMessage
 		if err := json.Unmarshal(scenes[scene], &entries); err != nil {
@@ -110,24 +109,62 @@ func parseCatalog(body []byte) ([]Model, string, error) {
 				continue
 			}
 			models = append(models, model)
-			if !model.Enabled {
-				continue
-			}
-			if model.IsDefault && defaultKey == "" {
-				defaultKey = model.Key
-			}
-			if fallbackKey == "" {
-				fallbackKey = model.Key
+			if model.Enabled {
+				anyEnabled = true
 			}
 		}
 	}
 	if len(models) == 0 {
 		return nil, "", fmt.Errorf("Qoder 模型列表为空")
 	}
-	if defaultKey == "" {
-		defaultKey = fallbackKey
+	// A catalog that marks any row on still hides the rows marked off.
+	// The live account catalog sends enable:false on every row (status
+	// stays idle). That flag is no longer an availability gate. The
+	// settings picker is the chat list, so only assistant/chat/agent/cli
+	// are turned back on when those scenes have rows.
+	if !anyEnabled {
+		promoteIdleCatalog(models)
 	}
-	return models, defaultKey, nil
+	return models, defaultModelKey(models), nil
+}
+
+// promoteIdleCatalog turns rows back on when the whole catalog is marked
+// off. Chat-facing scenes win when any of them has a row; otherwise every
+// row stays, so a catalog that only lists qbot is not empty.
+func promoteIdleCatalog(models []Model) {
+	hasChat := false
+	for i := range models {
+		if chatScene(models[i].Scene) {
+			hasChat = true
+			break
+		}
+	}
+	for i := range models {
+		if hasChat && !chatScene(models[i].Scene) {
+			continue
+		}
+		models[i].Enabled = true
+	}
+}
+
+func defaultModelKey(models []Model) string {
+	fallback := ""
+	for _, model := range models {
+		if !model.Enabled || model.Key == "" {
+			continue
+		}
+		if model.IsDefault {
+			return model.Key
+		}
+		if fallback == "" {
+			fallback = model.Key
+		}
+	}
+	return fallback
+}
+
+func chatScene(scene string) bool {
+	return sceneRank(scene) < 3
 }
 
 // ModelLabel is the name shown in provider settings. The catalog key
@@ -194,16 +231,16 @@ func EnabledCatalog(models []Model) (labels []string, defaultLabel string) {
 	return labels, first
 }
 
-// sortedScenes orders the catalog scenes deterministically: the device
-// account scene first, then the CLI scene, then everything else by name.
+// sortedScenes orders the catalog scenes deterministically: assistant and
+// chat first, then agent, then CLI, then everything else by name. Unknown
+// scenes rank last, so app stays behind assistant.
 func sortedScenes(scenes map[string]json.RawMessage) []string {
-	priority := map[string]int{"assistant": 0, "agent": 1, "cli": 2}
 	names := make([]string, 0, len(scenes))
 	for scene := range scenes {
 		names = append(names, scene)
 	}
 	sort.Slice(names, func(i, j int) bool {
-		pi, pj := priority[names[i]], priority[names[j]]
+		pi, pj := sceneRank(names[i]), sceneRank(names[j])
 		if pi == pj {
 			return names[i] < names[j]
 		}
@@ -212,13 +249,26 @@ func sortedScenes(scenes map[string]json.RawMessage) []string {
 	return names
 }
 
+func sceneRank(scene string) int {
+	switch scene {
+	case "assistant", "chat":
+		return 0
+	case "agent":
+		return 1
+	case "cli":
+		return 2
+	default:
+		return 3
+	}
+}
+
 type rawModel struct {
 	Key         string   `json:"key"`
 	ModelKey    string   `json:"model_key"`
 	DisplayName string   `json:"display_name"`
 	Name        string   `json:"name"`
 	IsDefault   bool     `json:"is_default"`
-	Enable      any      `json:"enable"` // bool or 0/1 in past server versions
+	Enable      any      `json:"enable"` // bool or 0/1. Missing means available. All-false is not a filter.
 	IsReasoning bool     `json:"is_reasoning"`
 	IsVL        bool     `json:"is_vl"`
 	MaxInput    int      `json:"max_input_tokens"`

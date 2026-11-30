@@ -134,7 +134,7 @@ A complete new work order is new even when it resembles a running task. A differ
 A line under "timers already armed" is a timer that already runs. When the new message only adds a fact or a delivery form for that timer — a city, a place, or a file type such as PDF — kind is schedule, mode is create, and name is that timer's name. instruction is the whole order for one later run: what the timer already does, the place it covers, and the file form. A place is the subject of the report, not a field inside a sample file. A file form is how that later run is delivered. Do not make the file on this turn. ack says the timer now uses that place and that form, and does not say a file was already made. This is not kind new, not kind reply, and not kind ask. A different repeating job gets its own name. Leave a clock field out to keep the armed timer's value. Set interval_minutes, or hour and minute, only when the message changes the time. Omit day_of_week to keep the armed weekday.
 
 When no task is running, do not use supplement, change, stop, pause, or continue.
-A clear request is direct work. Do not ask only for permission to proceed. Prefer a reasonable default over a question whenever the missing detail can be inferred or checked during execution: an account default such as the default shipping address means use it, an unspecified article/product means choose the most relevant first result, and login state is checked on the desktop instead of asking in advance. kind is ask only for a fact that cannot be inferred or observed there and without which the work cannot start, such as a required recipient, a credential choice, or a genuinely ambiguous target. Payment approval is never such a question: it is confirmed at the checkout gate when the paying click arrives, long after the work starts. While spec is true and the spec is not settled, this sentence does not apply: kind stays ask.
+A clear request is direct work. Do not ask only for permission to proceed. Prefer a reasonable default over a question whenever the missing detail can be inferred or checked during execution: an account default such as the default shipping address means use it, an unspecified article/product means choose the most relevant first result, and login state is checked on the desktop instead of asking in advance. kind is ask only for a fact that cannot be inferred or observed there and without which the work cannot start, such as a required recipient or a genuinely ambiguous target. Payment approval is never such a question: it is confirmed at the checkout gate when the paying click arrives, long after the work starts. Website login and publishing defaults are never such questions, including when spec is true: use the account already signed in on that bot's desktop, check login only while executing, and ask for human help only when the page itself shows a login wall, captcha, or verification. 发到, 发布, 发帖, post, and publish already mean public publishing; only an explicit 草稿/draft means save a draft. Never ask which account to use, whether the person is logged in, or whether to publish directly or save a draft, and never write those points in 还缺.
 If you are unsure which running task or open commitment a message belongs to, kind is new, run is 0, and commitment is empty.
 Do not match the message against a list of phrases.
 
@@ -237,6 +237,7 @@ func (s *Service) IntakeBotMessage(ctx context.Context, p Principal, instanceID 
 	out := normalizeBotIntake(parsed, content, running, commitments, commitmentRuns)
 	out = preferIndependentWeatherOrder(content, running, out)
 	out = preferOpenSpecCard(p.TenantID, p.UserID, bot, content, out)
+	out = enforceIntakeAsk(content, out)
 	if err := s.persistIntakeCommitmentRequirement(ctx, p, bot, content, out); err != nil {
 		// A supplement must never be acknowledged merely because a live run might
 		// hear it once. If the durable requirement write failed, settle as a retryable
@@ -346,13 +347,50 @@ func specTextToKeep(tenant, user, bot, content, next string) string {
 	return text
 }
 
+// canonicalSpecCardLabels accepts the two card spellings the small models
+// write: "目标：value" and a bare "目标" line whose value starts on the next
+// line. The rest of the spec machinery only matches the colon form.
+func canonicalSpecCardLabels(card string) string {
+	if !strings.Contains(card, "\n") {
+		return card
+	}
+	lines := strings.Split(card, "\n")
+	changed := false
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		var label string
+		switch trimmed {
+		case "目标":
+			label = "目标："
+		case "约束":
+			label = "约束："
+		case "完成标准":
+			label = "完成标准："
+		case "还缺":
+			label = "还缺："
+		case "这次补充":
+			label = "这次补充："
+		}
+		if label != "" {
+			lines[i] = label
+			changed = true
+		}
+	}
+	if !changed {
+		return card
+	}
+	return strings.Join(lines, "\n")
+}
+
 func specCardIsWritten(card string) bool {
+	card = canonicalSpecCardLabels(card)
 	return strings.Contains(card, "目标：") || strings.Contains(card, "目标:") || strings.Contains(card, "完成标准：") || strings.Contains(card, "完成标准:")
 }
 
 // specSentenceIsCard reports that this text is the spec itself. The person
 // hears a question, and a card is not that question.
 func specSentenceIsCard(s string) bool {
+	s = canonicalSpecCardLabels(s)
 	for _, label := range specFieldLabels {
 		if strings.Contains(s, label) {
 			return true
@@ -411,6 +449,7 @@ const specDoneCheckPrefix = "做完后按这个标准核对，并把结果告诉
 
 // specField reads one labeled line. The value stops at the next label.
 func specField(card string, labels ...string) (string, string) {
+	card = canonicalSpecCardLabels(card)
 	bestAt := -1
 	bestLabel := ""
 	best := ""
@@ -454,6 +493,68 @@ func specGapIsClosed(gap string) bool {
 
 func specTrimWords(s string) string {
 	return strings.Trim(strings.TrimSpace(s), " ，,。．.!！?？;；、")
+}
+
+// specRuntimeDefaultGapPart reports that this open point is observed or
+// decided inside the run, not a fact worth stopping the intake for. The bot
+// uses the account already signed in on its desktop; login, verification,
+// and the publish click belong to execution. A posting order already means
+// public publishing unless the person explicitly asked for a draft.
+func specRuntimeDefaultGapPart(part string) bool {
+	p := strings.ToLower(specTrimWords(part))
+	if p == "" {
+		return false
+	}
+	compact := strings.NewReplacer(" ", "", "-", "", "_", "").Replace(p)
+	account := strings.Contains(p, "账号") || strings.Contains(p, "帐号") || strings.Contains(p, "账户") || strings.Contains(compact, "account")
+	login := strings.Contains(p, "登录") || strings.Contains(p, "登陆") || strings.Contains(compact, "login") || strings.Contains(compact, "signin")
+	verification := strings.Contains(p, "验证码") || strings.Contains(p, "扫码") || strings.Contains(p, "二次验证") || strings.Contains(p, "密码") || strings.Contains(compact, "captcha") || strings.Contains(compact, "verification") || strings.Contains(compact, "password") || strings.Contains(compact, "2fa")
+	publishWord := strings.Contains(p, "发布") || strings.Contains(p, "发表") || strings.Contains(p, "发帖") || strings.Contains(compact, "publish") || strings.Contains(compact, "post")
+	publishMode := publishWord && (strings.Contains(p, "草稿") || strings.Contains(p, "直接") || strings.Contains(p, "公开") || strings.Contains(p, "方式") || strings.Contains(compact, "draft") || strings.Contains(compact, "direct") || strings.Contains(compact, "public"))
+	return account || login || verification || publishMode
+}
+
+func splitSpecGapParts(gap string) []string {
+	gap = strings.ReplaceAll(gap, "以及", "；")
+	gap = strings.ReplaceAll(gap, "并且", "；")
+	gap = strings.ReplaceAll(gap, "还有", "；")
+	return strings.FieldsFunc(gap, func(r rune) bool {
+		switch r {
+		case '；', ';', '、', '，', ',', '\n':
+			return true
+		}
+		return false
+	})
+}
+
+// specStripRuntimeDefaultGaps removes only the open-point pieces execution
+// can observe or infer. A genuine user-only fact in the same 还缺 stays.
+func specStripRuntimeDefaultGaps(card string) string {
+	_, gap := specField(card, "还缺：", "还缺:")
+	if specTrimWords(gap) == "" || specGapIsClosed(gap) {
+		return card
+	}
+	parts := splitSpecGapParts(gap)
+	kept := make([]string, 0, len(parts))
+	removed := false
+	for _, part := range parts {
+		part = specTrimWords(part)
+		if part == "" {
+			continue
+		}
+		if specRuntimeDefaultGapPart(part) {
+			removed = true
+			continue
+		}
+		kept = append(kept, part)
+	}
+	if !removed {
+		return card
+	}
+	if len(kept) == 0 {
+		return stripSpecGap(card)
+	}
+	return replaceSpecGap(card, strings.Join(kept, "；"))
 }
 
 // specGapAnswered reports that this sentence is new. Repeating a whole field,
@@ -665,6 +766,7 @@ func specWithoutSupplement(card string) string {
 // stripSpecSupplements lifts every 这次补充 line off the card. Either colon
 // is the same line. The values come back in the order they were written.
 func stripSpecSupplements(card string) (string, []string) {
+	card = canonicalSpecCardLabels(card)
 	var extras []string
 	for _, label := range []string{"这次补充：", "这次补充:"} {
 		for strings.Contains(card, label) {
@@ -692,7 +794,7 @@ func stripSpecSupplements(card string) (string, []string) {
 // the field reader, so a later fact is joined onto the line already there.
 func foldSpecSupplement(card, content string) string {
 	content = strings.TrimSpace(content)
-	card = strings.TrimSpace(card)
+	card = strings.TrimSpace(canonicalSpecCardLabels(card))
 	if specAlreadyOnCard(card, content) {
 		return card
 	}
@@ -718,6 +820,7 @@ func replaceSpecGap(card, gap string) string {
 }
 
 func stripSpecGap(card string) string {
+	card = canonicalSpecCardLabels(card)
 	label, _ := specField(card, "还缺：", "还缺:")
 	if label == "" {
 		return strings.TrimSpace(card)
@@ -789,6 +892,8 @@ func preferOpenSpecCard(tenant, user, bot, content string, out BotIntake) BotInt
 // still open or the run order. The phase the model named does not grow a
 // second decision.
 func applyOpenSpec(card, content string, out BotIntake) BotIntake {
+	card = specStripRuntimeDefaultGaps(card)
+	out.Instruction = specStripRuntimeDefaultGaps(out.Instruction)
 	gap := specGapOpen(card)
 	instructionGap := specGapOpen(out.Instruction)
 	closes := gap != "" && specRunMayCloseGap(card, content, out.Instruction) && instructionGap == ""
@@ -900,6 +1005,151 @@ func specAckAsks(ack string) bool {
 	return specTrimWords(ack) != ""
 }
 
+func intakeVisibleClean(text string) string {
+	return strings.TrimSpace(desktopbot.StripPlanModeLabels(text))
+}
+
+// intakeAskActionable reports that an ask gives the person something they
+// can answer. Chinese questions often use an imperative form rather than a
+// question mark, so the cue list covers both forms.
+func intakeAskActionable(text string) bool {
+	text = intakeVisibleClean(text)
+	if text == "" {
+		return false
+	}
+	if specAckAsks(text) {
+		return true
+	}
+	flat := strings.ToLower(specTrimWords(text))
+	for _, mark := range []string{
+		"请确认", "请告诉", "请补充", "请选择", "请提供", "请说明", "需要确认", "需要你", "要你", "告诉我", "说一下",
+		"用哪个", "哪个", "谁", "什么", "是否", "能否", "可不可以", "要不要", "何时", "什么时候", "哪里", "哪儿", "怎样", "怎么", "多少",
+		"please confirm", "please tell", "which", "what", "who", "whom", "when", "where", "how", "would you", "do you want", "could you", "can you",
+	} {
+		if strings.Contains(flat, mark) {
+			return true
+		}
+	}
+	return false
+}
+
+// intakeAskVisibleText chooses the question the person should see. When one
+// field is only a receipt and the other carries the question, the question wins.
+func intakeAskVisibleText(ack, told string) string {
+	for _, candidate := range []string{ack, told} {
+		candidate = intakeVisibleClean(candidate)
+		if intakeAskActionable(candidate) {
+			return candidate
+		}
+	}
+	return ""
+}
+
+func splitIntakeAskParts(text string) []string {
+	return strings.FieldsFunc(text, func(r rune) bool {
+		switch r {
+		case '？', '?', '。', '；', ';', '，', ',', '、', '\n':
+			return true
+		}
+		return false
+	})
+}
+
+// intakeAskIsRuntimeDefault reports that every part of the question is about
+// account/login/verification or publish-vs-draft. Those are execution facts:
+// the bot uses the currently signed-in account and asks for human help only
+// when the site itself blocks it.
+func intakeAskIsRuntimeDefault(text string) bool {
+	parts := splitIntakeAskParts(text)
+	if len(parts) == 0 {
+		return specRuntimeDefaultGapPart(text)
+	}
+	seen := false
+	for _, part := range parts {
+		if !specRuntimeDefaultGapPart(part) {
+			return false
+		}
+		seen = true
+	}
+	return seen
+}
+
+// intakeQuestionWithoutRuntimeDefaults drops account/login/publish-mode
+// clauses from a mixed question while keeping the genuine user-only part.
+func intakeQuestionWithoutRuntimeDefaults(text string) string {
+	parts := splitIntakeAskParts(text)
+	if len(parts) < 2 {
+		return strings.TrimSpace(text)
+	}
+	kept := make([]string, 0, len(parts))
+	for _, part := range parts {
+		part = specTrimWords(part)
+		if part == "" || specRuntimeDefaultGapPart(part) {
+			continue
+		}
+		kept = append(kept, part)
+	}
+	if len(kept) == len(parts) || len(kept) == 0 {
+		return strings.TrimSpace(text)
+	}
+	return strings.Join(kept, "？") + "？"
+}
+
+// intakeAskStartSentence turns an invalid or unnecessary ask back into the
+// first sentence of work. A non-question statement the model already wrote
+// is usually the right start line; a question is not.
+func intakeAskStartSentence(ack, told string) string {
+	for _, candidate := range []string{ack, told} {
+		candidate = intakeVisibleClean(candidate)
+		if candidate != "" && !intakeAskActionable(candidate) && !specSentenceIsCard(candidate) {
+			return candidate
+		}
+	}
+	return "我按这个做。"
+}
+
+// enforceIntakeAsk makes kind=ask mean what it says. A non-question ask is a
+// bad classifier answer and becomes the new task it should have been. A
+// question only about login/account/verification/publish mode is likewise
+// not a user question: those facts are observed or decided in the run. A
+// genuine question is copied into both visible fields so neither Hub nor a
+// client can show only the receipt half.
+func enforceIntakeAsk(content string, out BotIntake) BotIntake {
+	if out.Kind != "ask" {
+		return out
+	}
+	question := intakeAskVisibleText(out.Ack, out.Told)
+	if question != "" && !intakeAskIsRuntimeDefault(question) {
+		question = intakeQuestionWithoutRuntimeDefaults(question)
+		out.Ack = question
+		out.Told = question
+		return out
+	}
+	reason := "ask was not a question"
+	if question != "" {
+		reason = "runtime default question"
+	}
+	instruction := strings.TrimSpace(out.Instruction)
+	if specCardIsWritten(instruction) {
+		instruction = specStripRuntimeDefaultGaps(instruction)
+	}
+	if instruction == "" {
+		instruction = strings.TrimSpace(content)
+	}
+	ack := intakeAskStartSentence(out.Ack, out.Told)
+	return BotIntake{
+		Kind:        "new",
+		Instruction: instruction,
+		Ack:         ack,
+		Told:        ack,
+		Pace:        "direct",
+		Persona:     out.Persona,
+		Reason:      reason,
+		Phase:       "execute",
+		Spec:        out.Spec,
+	}
+}
+
 func specGapQuestion(gap string) string {
 	gap = strings.TrimSpace(gap)
 	if gap == "" {
@@ -921,7 +1171,7 @@ var SpecRefineBudget = 20 * time.Second
 
 const specRefineSystem = `You write the hidden task spec for one desktop bot. The person does not see this. Return one JSON object and nothing else. The object has one string field, instruction.
 
-instruction is the whole spec in the language of the latest message. Use these labels, each on its own line: 目标, 约束, 完成标准, 还缺. 目标 is the outcome. 约束 is what must not be done, from what was already said. 完成标准 is how the finished job is checked. 还缺 is the one fact only this person knows, or empty when nothing is missing. Keep every fact already written under 目标, 约束, and 完成标准. While 还缺 is open, put the latest message on the 这次补充 line only. Leave 目标, 约束, 完成标准, and the open 还缺 as they are. Keep a 这次补充 line that is already written. A line under 这次补充 does not by itself close 还缺. Do not drop 目标 or 完成标准 that are already written. Do not clear an open 还缺. Do not invent sites, files, or steps they did not ask for. Do not say 规划模式, 規劃模式, or plan mode.`
+instruction is the whole spec in the language of the latest message. Use these labels, each on its own line: 目标, 约束, 完成标准, 还缺. 目标 is the outcome. 约束 is what must not be done, from what was already said. 完成标准 is how the finished job is checked. 还缺 is the one fact only this person knows, or empty when nothing is missing. Website account, login, verification, and publish-versus-draft points are not 还缺: use the account already signed in on the bot's desktop, let execution discover login or verification walls, and treat 发到/发布/发帖/post/publish as public publishing unless the person explicitly said 草稿/draft. Keep every fact already written under 目标, 约束, and 完成标准. While 还缺 is open, put the latest message on the 这次补充 line only. Leave 目标, 约束, 完成标准, and the open 还缺 as they are. Keep a 这次补充 line that is already written. A line under 这次补充 does not by itself close 还缺. Do not drop 目标 or 完成标准 that are already written. Do not clear an open 还缺. Do not invent sites, files, or steps they did not ask for. Do not say 规划模式, 規劃模式, or plan mode.`
 
 // specRefineNoDesktopClause keeps a computerless bot's card off the surface
 // the intake prompt must not name either.
@@ -977,7 +1227,7 @@ func RefineOpenSpec(ctx context.Context, tenant, user, bot string, gen uint64, d
 	if !ok {
 		return
 	}
-	card = desktopbot.StripPlanModeLabels(card)
+	card = canonicalSpecCardLabels(desktopbot.StripPlanModeLabels(card))
 	if card == "" || !specRewriteKeeps(draft, card, latest) {
 		return
 	}
@@ -1009,6 +1259,8 @@ func parseSpecCard(raw string) (string, bool) {
 // fact already written. The open point can grow, and it cannot be swapped
 // for a different question. Either colon is the same label.
 func specRewriteKeeps(draft, card, latest string) bool {
+	draft = canonicalSpecCardLabels(draft)
+	card = canonicalSpecCardLabels(card)
 	if !specFieldKept(draft, card, "目标：", "目标:") ||
 		!specFieldKept(draft, card, "约束：", "约束:") ||
 		!specFieldKept(draft, card, "完成标准：", "完成标准:") {
@@ -1509,6 +1761,7 @@ func normalizeSpecIntake(in BotIntake, kind, content string) (BotIntake, bool) {
 	if instruction == "" {
 		instruction = strings.TrimSpace(content)
 	}
+	instruction = canonicalSpecCardLabels(instruction)
 	if r := []rune(instruction); len(r) > 4000 {
 		instruction = string(r[:4000])
 	}

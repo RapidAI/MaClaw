@@ -188,6 +188,13 @@ interface DialogState {
     confirmVariant?: 'primary' | 'danger';
     placeholder?: string;
     dialogKey?: string;
+    // pending keeps an alert up until a later dialog replaces it. OK, close,
+    // Escape, Enter, and the backdrop do not dismiss it.
+    pending?: boolean;
+}
+
+interface AlertOptions {
+    pending?: boolean;
 }
 
 interface ConfirmOptions {
@@ -206,7 +213,7 @@ interface PromptOptions {
 }
 
 interface DialogContextValue {
-    showAlert: (message: string, title?: string) => Promise<void>;
+    showAlert: (message: string, title?: string, options?: AlertOptions) => Promise<void>;
     showConfirm: (message: string, title?: string, options?: ConfirmOptions) => Promise<boolean>;
     showPrompt: (message: string, title?: string, options?: PromptOptions) => Promise<string | null>;
 }
@@ -280,7 +287,7 @@ export function DialogProvider({ children }: { children: React.ReactNode }) {
         }
     }, []);
 
-    const showAlert = useCallback((message: string, title?: string): Promise<void> => {
+    const showAlert = useCallback((message: string, title?: string, options?: AlertOptions): Promise<void> => {
         return new Promise(resolve => {
             // Resolve any pending dialog to prevent Promise leak when showAlert
             // is called while another dialog is already open (e.g. rapid backend events).
@@ -288,7 +295,17 @@ export function DialogProvider({ children }: { children: React.ReactNode }) {
             pendingDialogRef.current = { mode: 'alert', resolve: () => resolve() };
             captureInvokingFocus();
             setPromptInput('');
-            setState({ open: true, title: title || '', message, mode: 'alert', lang: document.documentElement.lang || 'en', theme: getCurrentTheme(), darkScheme: getCurrentDarkScheme(), lightScheme: getCurrentLightScheme() });
+            setState({
+                open: true,
+                title: title || '',
+                message,
+                mode: 'alert',
+                pending: options?.pending === true,
+                lang: document.documentElement.lang || 'en',
+                theme: getCurrentTheme(),
+                darkScheme: getCurrentDarkScheme(),
+                lightScheme: getCurrentLightScheme(),
+            });
         });
     }, [captureInvokingFocus, setPromptInput]);
 
@@ -409,12 +426,14 @@ export function DialogProvider({ children }: { children: React.ReactNode }) {
             if (state.mode === 'prompt') {
                 inputRef.current?.focus();
                 inputRef.current?.select();
+            } else if (state.pending) {
+                dialogRef.current?.focus();
             } else {
                 dialogRef.current?.querySelector<HTMLButtonElement>('.modal-footer button:last-child')?.focus();
             }
         }, 0);
         return () => window.clearTimeout(id);
-    }, [state.open, state.mode]);
+    }, [state.open, state.mode, state.pending]);
 
     // Prevent browser text fields behind the modal from receiving keyboard
     // input when a custom dialog owns the interaction.
@@ -424,18 +443,25 @@ export function DialogProvider({ children }: { children: React.ReactNode }) {
             if (event.target instanceof Node && !dialogRef.current?.contains(event.target)) {
                 const fallback = state.mode === 'prompt'
                     ? inputRef.current
-                    : dialogRef.current?.querySelector<HTMLButtonElement>('.modal-footer button:last-child');
+                    : state.pending
+                        ? dialogRef.current
+                        : dialogRef.current?.querySelector<HTMLButtonElement>('.modal-footer button:last-child');
                 fallback?.focus();
             }
         };
         document.addEventListener('focusin', handleFocusIn, true);
         return () => document.removeEventListener('focusin', handleFocusIn, true);
-    }, [state.open, state.mode]);
+    }, [state.open, state.mode, state.pending]);
 
     // Escape / Enter keys — use inputValueRef so we do not rebind on every keystroke.
     useEffect(() => {
         if (!state.open) return;
         const onKey = (e: KeyboardEvent) => {
+            if (state.pending && (e.key === 'Escape' || e.key === 'Enter')) {
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                return;
+            }
             if (e.key === 'Escape') {
                 // stopImmediatePropagation: other window listeners (e.g. LLM config
                 // Escape-to-close) must not also run while our dialog owns focus.
@@ -472,7 +498,14 @@ export function DialogProvider({ children }: { children: React.ReactNode }) {
                 const focusable = dialogRef.current?.querySelectorAll<HTMLElement>(
                     'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [href]',
                 );
-                if (!focusable?.length) return;
+                if (!focusable?.length) {
+                    if (state.pending) {
+                        e.preventDefault();
+                        e.stopImmediatePropagation();
+                        dialogRef.current?.focus();
+                    }
+                    return;
+                }
                 const items = Array.from(focusable);
                 const currentIndex = items.indexOf(document.activeElement as HTMLElement);
                 const nextIndex = e.shiftKey
@@ -487,7 +520,7 @@ export function DialogProvider({ children }: { children: React.ReactNode }) {
         // LLM config Escape-to-close) and stopImmediatePropagation can take effect.
         window.addEventListener('keydown', onKey, true);
         return () => window.removeEventListener('keydown', onKey, true);
-    }, [state.open, state.mode, state.confirmVariant, close]);
+    }, [state.open, state.mode, state.confirmVariant, state.pending, close]);
 
     const dismissResult = dismissResultForMode(state.mode);
     const presentation = presentDialogMessage(state.message);
@@ -507,14 +540,29 @@ export function DialogProvider({ children }: { children: React.ReactNode }) {
                     data-ai-dark-scheme={state.darkScheme}
                     data-ai-light-scheme={state.lightScheme}
                     style={{ zIndex: DIALOG_Z_INDEX }}
-                    onMouseDown={e => { backdropMouseDownRef.current = e.target === e.currentTarget; }}
-                    onClick={e => { if (e.target === e.currentTarget && backdropMouseDownRef.current) close(dismissResult); backdropMouseDownRef.current = false; }}
+                    onMouseDown={e => {
+                        if (state.pending) {
+                            backdropMouseDownRef.current = false;
+                            return;
+                        }
+                        backdropMouseDownRef.current = e.target === e.currentTarget;
+                    }}
+                    onClick={e => {
+                        if (state.pending) {
+                            backdropMouseDownRef.current = false;
+                            return;
+                        }
+                        if (e.target === e.currentTarget && backdropMouseDownRef.current) close(dismissResult);
+                        backdropMouseDownRef.current = false;
+                    }}
                 >
                     <div
 						className={`modal-content custom-dialog custom-dialog--${state.mode}${state.confirmVariant === 'danger' ? ' custom-dialog--danger' : ''}`}
 						ref={dialogRef}
 						role="dialog"
 						aria-modal="true"
+						aria-busy={state.pending ? true : undefined}
+						tabIndex={state.pending ? -1 : undefined}
 						aria-labelledby={state.title ? titleId : undefined}
 						aria-label={state.title ? undefined : localizeText(state.lang, 'Dialog', '对话框')}
 						aria-describedby={messageId}
@@ -540,7 +588,7 @@ export function DialogProvider({ children }: { children: React.ReactNode }) {
                                     </span>
                                     <h3 id={titleId} className="custom-dialog__title">{state.title}</h3>
                                 </div>
-                                <button type="button" className="btn-close custom-dialog__close" aria-label={localizeText(state.lang, 'Close', '关闭')} onClick={() => close(dismissResult)}>
+                                <button type="button" className="btn-close custom-dialog__close" aria-label={localizeText(state.lang, 'Close', '关闭')} disabled={!!state.pending} onClick={() => { if (!state.pending) close(dismissResult); }}>
                                     <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
                                         <path d="M3.2 3.2 10.8 10.8M10.8 3.2 3.2 10.8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
                                     </svg>
@@ -592,7 +640,11 @@ export function DialogProvider({ children }: { children: React.ReactNode }) {
                             <button
                                 type="button"
                                 className={state.confirmVariant === 'danger' ? 'btn-secondary btn-danger' : 'btn-primary'}
-                                onClick={() => close(state.mode === 'prompt' ? inputValueRef.current : true)}
+                                disabled={!!state.pending}
+                                onClick={() => {
+                                    if (state.pending) return;
+                                    close(state.mode === 'prompt' ? inputValueRef.current : true);
+                                }}
                             >
                                 {state.confirmText || localizeText(state.lang, 'OK', '确定')}
                             </button>

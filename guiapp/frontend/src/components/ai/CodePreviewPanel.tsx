@@ -41,6 +41,8 @@ import { CodePreviewMinimap } from './CodePreviewMinimap';
 import { CodePreviewWorkspace } from './CodePreviewWorkspace';
 import { CloudWorkspaceEntitlement } from '../../../wailsjs/go/main/App';
 import { cloudWorkspaceIdFromPath, lookupCloudWorkspaceDisplayName, rememberCloudWorkspaceDisplayNames, FOCUS_CLOUD_WORKSPACE_TREE_EVENT } from './codingTaskMode';
+import { cloudAgentInstanceIdFromProjectPath } from './remoteWorkspaceDownload';
+import { localizeText } from '../../i18n/langSelect';
 import { relativeLuminance, type Theme } from './aiAssistantPanelTheme';
 import { markdownPreviewIsDark } from './markdownPreviewInk';
 import { MarkdownPreview } from './CodePreviewMarkdown';
@@ -243,6 +245,8 @@ export interface CodePreviewPanelProps {
     treeFocusNonce?: number;
     /** Known Hub workspace name. Entitlement lookup overrides this when it matches the mount. */
     cloudWorkspaceName?: string;
+    /** Task title used as the default name of a whole-workspace .tar.gz download. */
+    cloudDownloadName?: string;
     /** Preview pane already has a close control; hide the inner header X. */
     hideHeaderClose?: boolean;
     /**
@@ -900,6 +904,7 @@ export function CodePreviewPanel({
     lang = 'en',
     cloudMode = false,
     cloudWorkspaceName = '',
+    cloudDownloadName = '',
     hideHeaderClose = false,
     embedded = false,
     previewExpanded = false,
@@ -909,6 +914,7 @@ export function CodePreviewPanel({
     onOpenRepoWikiPage,
 }: CodePreviewPanelProps) {
     const cloudWorkspaceId = cloudMode ? cloudWorkspaceIdFromPath(projectPath) : '';
+    const cloudAgentDownloadId = cloudMode ? cloudAgentInstanceIdFromProjectPath(projectPath) : '';
     const [resolvedCloudName, setResolvedCloudName] = useState(() => (
         cloudMode ? lookupCloudWorkspaceDisplayName(cloudWorkspaceIdFromPath(projectPath), cloudWorkspaceName) : ''
     ));
@@ -1145,10 +1151,16 @@ export function CodePreviewPanel({
     // The workspace tree owns the refresh logic; the merged header hosts the
     // button, so the tree hands its refresh callback and busy state up here.
     const workspaceRefreshRef = useRef<(() => void) | null>(null);
+    const workspaceDownloadRef = useRef<(() => void) | null>(null);
     const [workspaceRefreshing, setWorkspaceRefreshing] = useState(false);
+    const [workspaceDownloading, setWorkspaceDownloading] = useState(false);
     const handleWorkspaceRefreshReady = useCallback((refresh: () => void, refreshing: boolean) => {
         workspaceRefreshRef.current = refresh;
         setWorkspaceRefreshing(refreshing);
+    }, []);
+    const handleWorkspaceDownloadReady = useCallback((download: (() => void) | null, downloading: boolean) => {
+        workspaceDownloadRef.current = download;
+        setWorkspaceDownloading(downloading);
     }, []);
 
     const handleSelectFile = useCallback((filePath: string) => {
@@ -1689,7 +1701,7 @@ export function CodePreviewPanel({
                         <span className="cpp-header-title-row">
                             {cloudMode ? <CloudGlyph color={theme.tabActiveText} /> : null}
                             <span style={{ color: theme.tabActiveText, fontSize: 12, fontWeight: 600, letterSpacing: '0.01em', flexShrink: 0 }}>
-                                {cloudMode ? (tailText(lang, 'Cloud workspace', '云端工作区')) : (tailText(lang, 'Working directory', '工作目录'))}
+                                {cloudMode ? (tailText(lang, 'Cloud workspace', '云端工作区', '雲端工作區')) : (tailText(lang, 'Working directory', '工作目录', '工作目錄'))}
                             </span>
                             {cloudMode && resolvedCloudName ? (
                                 <>
@@ -1703,6 +1715,35 @@ export function CodePreviewPanel({
                                 </span>
                             ) : null}
                         </span>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}>
+                        {cloudAgentDownloadId ? (
+                        <button
+                            type="button"
+                            data-testid="code-preview-header-download"
+                            onClick={() => workspaceDownloadRef.current?.()}
+                            onDoubleClick={(event) => event.stopPropagation()}
+                            aria-busy={workspaceDownloading}
+                            disabled={!projectPath || workspaceDownloading}
+                            style={{
+                                background: 'none',
+                                border: 'none',
+                                cursor: projectPath && !workspaceDownloading ? 'pointer' : 'default',
+                                fontSize: 12,
+                                padding: '2px 6px',
+                                borderRadius: 8,
+                                color: theme.tabActiveText,
+                                lineHeight: 1,
+                                flexShrink: 0,
+                                opacity: !projectPath || workspaceDownloading ? 0.55 : 1,
+                                transition: 'opacity 120ms ease',
+                                '--wails-draggable': 'no-drag',
+                            } as any}
+                            title={localizeText(lang, 'Pack the whole cloud directory as .tar.gz and download it', '将整个云端目录打包为 .tar.gz 下载', '將整個雲端目錄打包為 .tar.gz 下載')}
+                            aria-label={localizeText(lang, 'Download all cloud files (.tar.gz)', '下载全部云端文件（.tar.gz）', '下載全部雲端檔案（.tar.gz）')}
+                        >
+                            {workspaceDownloading ? localizeText(lang, 'Downloading…', '下载中…', '下載中…') : localizeText(lang, 'Download', '下载', '下載')}
+                        </button>
+                        ) : null}
                         <button
                             data-testid="code-preview-header-refresh"
                             onClick={() => workspaceRefreshRef.current?.()}
@@ -1723,10 +1764,10 @@ export function CodePreviewPanel({
                                 transition: 'opacity 120ms ease',
                                 '--wails-draggable': 'no-drag',
                             } as any}
-                            title={cloudMode ? (tailText(lang, 'Refresh cloud files', '刷新云端文件')) : (tailText(lang, 'Refresh working directory', '刷新工作目录'))}
-                            aria-label={cloudMode ? (tailText(lang, 'Refresh cloud files', '刷新云端文件')) : (tailText(lang, 'Refresh working directory', '刷新工作目录'))}
+                            title={cloudMode ? (tailText(lang, 'Refresh cloud files', '刷新云端文件', '重新整理雲端檔案')) : (tailText(lang, 'Refresh working directory', '刷新工作目录', '重新整理工作目錄'))}
+                            aria-label={cloudMode ? (tailText(lang, 'Refresh cloud files', '刷新云端文件', '重新整理雲端檔案')) : (tailText(lang, 'Refresh working directory', '刷新工作目录', '重新整理工作目錄'))}
                         >
-                            {workspaceRefreshing ? (tailText(lang, 'Refreshing…', '刷新中…')) : (tailText(lang, 'Refresh', '刷新'))}
+                            {workspaceRefreshing ? (tailText(lang, 'Refreshing…', '刷新中…', '重新整理中…')) : (tailText(lang, 'Refresh', '刷新', '重新整理'))}
                         </button>
                         {!hideHeaderClose ? (
                         <button
@@ -1748,9 +1789,10 @@ export function CodePreviewPanel({
                             X
                         </button>
                         ) : null}
+                        </span>
                     </div>
                     ) : null}
-                    <CodePreviewWorkspace projectPath={projectPath} refreshToken={workspaceRefreshToken} resetOnRefresh={workspaceResetOnRefresh} cloudMode={cloudMode} paperWorkspace={paperWorkspace} hideHeader={cloudMode || !hideHeaderClose} onRefreshReady={handleWorkspaceRefreshReady} lang={lang} theme={theme} onOpenFile={openWorkspaceFile} onFileDeleted={handleWorkspaceFileDeleted} />
+                    <CodePreviewWorkspace projectPath={projectPath} refreshToken={workspaceRefreshToken} resetOnRefresh={workspaceResetOnRefresh} cloudMode={cloudMode} paperWorkspace={paperWorkspace} hideHeader={cloudMode || !hideHeaderClose} cloudDownloadName={cloudDownloadName} onRefreshReady={handleWorkspaceRefreshReady} onDownloadReady={handleWorkspaceDownloadReady} lang={lang} theme={theme} onOpenFile={openWorkspaceFile} onFileDeleted={handleWorkspaceFileDeleted} />
                 </div>
             </div>
         );
@@ -2153,7 +2195,7 @@ export function CodePreviewPanel({
                             lang={lang}
                         />
                     ) : workspaceActive ? (
-                        <CodePreviewWorkspace projectPath={projectPath} refreshToken={workspaceRefreshToken} resetOnRefresh={workspaceResetOnRefresh} cloudMode={cloudMode} paperWorkspace={paperWorkspace} hideTitle lang={lang} theme={theme} onOpenFile={openWorkspaceFile} onFileDeleted={handleWorkspaceFileDeleted} />
+                        <CodePreviewWorkspace projectPath={projectPath} refreshToken={workspaceRefreshToken} resetOnRefresh={workspaceResetOnRefresh} cloudMode={cloudMode} paperWorkspace={paperWorkspace} cloudDownloadName={cloudDownloadName} hideTitle lang={lang} theme={theme} onOpenFile={openWorkspaceFile} onFileDeleted={handleWorkspaceFileDeleted} />
                     ) : (
                         <FilePreviewView
                             file={activeFile}

@@ -173,6 +173,70 @@ describe("PinnedMessageBanner", () => {
     expect(browserOpenURL).toHaveBeenCalledWith("https://example.com/launch");
   });
 
+  it("counts a check-in press only after the action succeeds", async () => {
+    vi.useRealTimers();
+    const order: string[] = [];
+    let settle: (ok: boolean) => void = () => {};
+    const onOpen = (event: Event) => {
+      order.push("open");
+      const detail = (event as CustomEvent<{ settled?: Promise<boolean> }>).detail;
+      detail.settled = new Promise<boolean>((resolve) => { settle = resolve; });
+    };
+    window.addEventListener(OPEN_GUI_NAV_EVENT, onOpen);
+    const onAcknowledge = vi.fn().mockImplementation(async () => {
+      order.push("ack");
+    });
+    const checkin = pin({
+      link_url: "maclaw://nav/checkin",
+      display_repeat: "once",
+      button_text: "签到",
+    });
+    const { rerender } = render(
+      <PinnedMessageBanner
+        messages={[checkin]}
+        lang="zh-Hans"
+        anchorRef={anchor()}
+        onDismiss={() => {}}
+        onAcknowledge={onAcknowledge}
+      />,
+    );
+    fireEvent.click(screen.getByText("签到"));
+    fireEvent.click(screen.getByText("签到"));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(order).toEqual(["open"]);
+    expect(onAcknowledge).not.toHaveBeenCalled();
+
+    await act(async () => {
+      settle(false);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(order).toEqual(["open"]);
+    expect(onAcknowledge).not.toHaveBeenCalled();
+
+    rerender(
+      <PinnedMessageBanner
+        messages={[pin({ id: "pin-ok", link_url: "maclaw://nav/checkin", display_repeat: "once", button_text: "签到" })]}
+        lang="zh-Hans"
+        anchorRef={anchor()}
+        onDismiss={() => {}}
+        onAcknowledge={onAcknowledge}
+      />,
+    );
+    fireEvent.click(screen.getByText("签到"));
+    await act(async () => {
+      settle(true);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(order).toEqual(["open", "open", "ack"]);
+    expect(onAcknowledge).toHaveBeenCalledTimes(1);
+    expect(onAcknowledge).toHaveBeenCalledWith("pin-ok");
+    window.removeEventListener(OPEN_GUI_NAV_EVENT, onOpen);
+  });
+
   it("stores one press when the once button is clicked again before the first press finishes", async () => {
     vi.useRealTimers();
     let release: (() => void) | null = null;

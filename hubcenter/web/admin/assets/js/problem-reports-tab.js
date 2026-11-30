@@ -1,9 +1,9 @@
 (function () {
   const PROBLEM_REPORTS_PAGE_SIZE = 30;
   const PR_TEXT = {
-    en: { heading: 'Fault reports', desc: 'Review diagnostic packages, contact details, and handling status.', all: 'All statuses', pending: 'Pending', fixed: 'Fixed', deferred: 'Deferred', rejected: 'Not processed', archived: 'Archived', refresh: 'Refresh', empty: 'No problem reports.', loading: 'Loading...', prev: 'Previous', next: 'Next', page: 'Showing {start}-{end} of {total}', reporter: 'Reporter ID / contact (admin only)', runtime: 'Runtime', os: 'Operating system', notProvided: 'Not provided', description: 'Description', attachments: 'Attachments', status: 'Status', note: 'Administrator note', save: 'Save status', forceDelete: 'Force delete', notAvailable: 'Not available', loadFailed: 'Failed to load reports: {error}', confirmDelete: 'Force delete this report and all stored attachments? This cannot be undone.', unavailable502: 'The original upload server is temporarily unavailable (502). The report and its attachments were not deleted; please try again shortly.', deleteFailed: 'Unable to delete the problem report.', downloadFailed: 'Unable to download attachment.', popupBlocked: 'Your browser blocked the download window. Please allow popups for this admin console and try again.', zipLink: 'Diagnostics package', zipLinkHint: 'Click to copy. The download does not require sign-in.', zipCopied: 'Copied to the clipboard', zipCopyFailed: 'Unable to copy the link.', listURL: 'Unrepaired list (Markdown, no sign-in)', repairURL: 'Repair API (POST)', apiKey: 'API key', saveKey: 'Save', regenKey: 'New key', revokeKey: 'Revoke', copy: 'Copy', openList: 'Open', agentHint: 'Give this address to the repair agent. The page needs no sign-in and is rebuilt on every request, so a new submission shows up the next time it is opened. The list and the API key replicate through HA, so every node serves the same pending reports. The agent downloads each diagnostics package, then POSTs the repair API. It can change only a pending report, to Pending, Fixed, Deferred, Not processed, or Archived, and must include an administrator note. The last four leave the list.', keySaved: 'API key saved', keyRequired: 'Enter an API key of at least 16 characters, or generate one.', confirmRegen: 'Create a new API key? The current key stops working immediately. After HA sync, other nodes accept only the new key.', confirmRevoke: 'Revoke the current API key? The repair API rejects it until a new key is created. Other nodes drop it after HA sync.', keyFailed: 'Unable to save the API key: {error}', agentLoadFailed: 'Unable to load the agent access settings: {error}' },
-    zh: { heading: '故障报告', desc: '查看用户诊断包、联系信息及处理状态。', all: '全部状态', pending: '待处理', fixed: '已修复', deferred: '延期', rejected: '不予处理', archived: '已归档', refresh: '刷新', empty: '暂无故障报告。', loading: '加载中...', prev: '上一页', next: '下一页', page: '显示 {start}-{end} / {total}', reporter: '报告人 ID / 联系方式（仅管理员）', runtime: '运行环境', os: '操作系统', notProvided: '未提供', description: '描述', attachments: '附件', status: '状态', note: '管理员备注', save: '保存状态', forceDelete: '强制删除', notAvailable: '不可用', loadFailed: '加载故障报告失败：{error}', confirmDelete: '强制删除此报告及其全部附件？此操作不可撤销。', unavailable502: '原始上传服务器暂时不可用（502）。报告及其附件未被删除，请稍后重试。', deleteFailed: '无法删除故障报告。', downloadFailed: '无法下载附件。', popupBlocked: '浏览器拦截了下载窗口。请允许此管理台的弹出窗口后重试。', zipLink: '诊断包', zipLinkHint: '点击复制。下载不需要登录。', zipCopied: '已复制到剪贴板', zipCopyFailed: '无法复制链接。', listURL: '未修复清单（Markdown，无需登录）', repairURL: '修复接口（POST）', apiKey: 'API Key', saveKey: '保存', regenKey: '新建', revokeKey: '作废', copy: '复制', openList: '打开', agentHint: '把清单地址交给修复用的 AI。页面无需登录，每次访问都按当前待处理故障现算，有新的提交会自动出现。清单和 API Key 会随高可用同步，其它节点看到的是同一份。AI 下载诊断包后调用修复接口，只能改待处理的报告，状态为待处理、已修复、延期、不予处理、已归档，并必须填写管理员备注。改为后四种后，该条会从清单消失。', keySaved: 'API Key 已保存', keyRequired: '请填写至少 16 位的 API Key，或点生成。', confirmRegen: '新建一把 API Key？当前 Key 会立即作废。同步后，其它节点也只认新 Key。', confirmRevoke: '作废当前 API Key？修复接口会立刻拒绝它，直到新建一把。同步后其它节点同样失效。', keyFailed: '无法保存 API Key：{error}', agentLoadFailed: '无法加载 AI 修复入口：{error}' },
-    mn: { heading: 'Алдааны тайлан', desc: 'Оношилгооны багц, холбоо барих мэдээлэл, шийдвэрлэлтийн төлөвийг хянана.', all: 'Бүх төлөв', pending: 'Хүлээгдэж буй', fixed: 'Зассан', deferred: 'Хойшлуулсан', rejected: 'Шийдвэрлэхгүй', archived: 'Архивласан', refresh: 'Шинэчлэх', empty: 'Алдааны тайлан алга.', loading: 'Ачаалж байна...', prev: 'Өмнөх', next: 'Дараах', page: '{total}-аас {start}-{end} харуулж байна', reporter: 'Мэдээлэгчийн ID / холбоо (зөвхөн админ)', runtime: 'Ажиллах орчин', os: 'Үйлдлийн систем', notProvided: 'Өгөөгүй', description: 'Тайлбар', attachments: 'Хавсралт', status: 'Төлөв', note: 'Админы тэмдэглэл', save: 'Төлөв хадгалах', forceDelete: 'Шууд устгах', notAvailable: 'Байхгүй', loadFailed: 'Тайлан ачаалах амжилтгүй: {error}', confirmDelete: 'Энэ тайлан ба хадгалсан бүх хавсралтыг шууд устгах уу? Үүнийг буцаах боломжгүй.', unavailable502: 'Анхны оруулалтын сервер түр боломжгүй (502). Тайлан ба хавсралт устсангүй. Түр хүлээгээд дахин оролдоно уу.', deleteFailed: 'Алдааны тайланг устгаж чадсангүй.', downloadFailed: 'Хавсралт татаж чадсангүй.', popupBlocked: 'Хөтөч татах цонхыг хаасан. Энэ админ консолд попап зөвшөөрөөд дахин оролдоно уу.', zipLink: 'Оношилгооны багц', zipLinkHint: 'Хуулж авахын тулд дарна уу. Татахад нэвтрэх шаардлагагүй.', zipCopied: 'Самбар луу хууллаа', zipCopyFailed: 'Холбоосыг хуулж чадсангүй.', listURL: 'Засаагүй жагсаалт (Markdown, нэвтрэхгүй)', repairURL: 'Засварын API (POST)', apiKey: 'API түлхүүр', saveKey: 'Хадгалах', regenKey: 'Шинэ түлхүүр', revokeKey: 'Хүчингүй болгох', copy: 'Хуулах', openList: 'Нээх', agentHint: 'Энэ хаягийг засварын AI-д өгнө. Нэвтрэх шаардлагагүй бөгөөд хандах бүрд шинэчлэгдэнэ. Жигсаалт ба API түлхүүр HA-аар синк хийгдэж, бүх зангилаа нэг жагсаалтыг харуулна. AI зөвхөн хүлээгдэж буй тайланг Зассан, Хойшлуулсан, Шийдвэрлэхгүй, Архивласан эсвэл хүлээгдэж буй болгож, админы тэмдэглэл заавал бичнэ.', keySaved: 'API түлхүүр хадгалагдлаа', keyRequired: 'Дор хаяж 16 тэмдэгттэй түлхүүр оруулах эсвэл үүсгэнэ үү.', confirmRegen: 'Шинэ API түлхүүр үүсгэх үү? Одоогийн түлхүүр даруй хүчингүй болно. HA синкийн дараа бусад зангилаа зөвхөн шинэ түлхүүрийг хүлээн авна.', confirmRevoke: 'Одоогийн API түлхүүрийг хүчингүй болгох уу? Засварын API шинэ түлхүүр үүсгэх хүртэл татгалзана. HA синкийн дараа бусад зангилаа ч мөн хүчингүй болгоно.', keyFailed: 'API түлхүүр хадгалж чадсангүй: {error}', agentLoadFailed: 'AI засварын тохиргоо ачаалж чадсангүй: {error}' }
+    en: { heading: 'Fault reports', desc: 'Review diagnostic packages, contact details, and handling status.', all: 'All statuses', pending: 'Pending', fixed: 'Fixed', deferred: 'Deferred', rejected: 'Not processed', archived: 'Archived', refresh: 'Refresh', empty: 'No problem reports.', emptyStatus: 'No {status} fault reports.', loading: 'Loading...', prev: 'Previous', next: 'Next', page: 'Showing {start}-{end} of {total}', reporter: 'Reporter ID / contact (admin only)', runtime: 'Runtime', os: 'Operating system', notProvided: 'Not provided', description: 'Description', attachments: 'Attachments', status: 'Status', note: 'Administrator note', save: 'Save status', forceDelete: 'Force delete', notAvailable: 'Not available', loadFailed: 'Failed to load reports: {error}', confirmDelete: 'Force delete this report and all stored attachments? This cannot be undone.', unavailable502: 'The original upload server is temporarily unavailable (502). The report and its attachments were not deleted; please try again shortly.', deleteFailed: 'Unable to delete the problem report.', downloadFailed: 'Unable to download attachment.', popupBlocked: 'Your browser blocked the download window. Please allow popups for this admin console and try again.', zipLink: 'Diagnostics package', downloadLink: 'Download link', zipLinkHint: 'Click to copy. The download does not require sign-in.', zipCopied: 'Copied to the clipboard', zipCopyFailed: 'Unable to copy the link.', listURL: 'Unrepaired list (Markdown, no sign-in)', repairURL: 'Repair API (POST)', apiKey: 'API key', saveKey: 'Save', regenKey: 'New key', revokeKey: 'Revoke', copy: 'Copy', openList: 'Open', agentHint: 'Give this address to the repair agent. The page needs no sign-in and is rebuilt on every request, so a new submission shows up the next time it is opened. The list and the API key replicate through HA, so every node serves the same pending reports. The agent downloads each diagnostics package, then POSTs the repair API. It can change only a pending report, to Pending, Fixed, Deferred, Not processed, or Archived, and must include an administrator note. The last four leave the list.', keySaved: 'API key saved', keyRequired: 'Enter an API key of at least 16 characters, or generate one.', confirmRegen: 'Create a new API key? The current key stops working immediately. After HA sync, other nodes accept only the new key.', confirmRevoke: 'Revoke the current API key? The repair API rejects it until a new key is created. Other nodes drop it after HA sync.', keyFailed: 'Unable to save the API key: {error}', agentLoadFailed: 'Unable to load the agent access settings: {error}' },
+    zh: { heading: '故障报告', desc: '查看用户诊断包、联系信息及处理状态。', all: '全部状态', pending: '待修复', fixed: '已修复', deferred: '延期', rejected: '不予处理', archived: '已归档', refresh: '刷新', empty: '暂无故障报告。', emptyStatus: '暂无{status}的故障报告。', loading: '加载中...', prev: '上一页', next: '下一页', page: '显示 {start}-{end} / {total}', reporter: '报告人 ID / 联系方式（仅管理员）', runtime: '运行环境', os: '操作系统', notProvided: '未提供', description: '描述', attachments: '附件', status: '状态', note: '管理员备注', save: '保存状态', forceDelete: '强制删除', notAvailable: '不可用', loadFailed: '加载故障报告失败：{error}', confirmDelete: '强制删除此报告及其全部附件？此操作不可撤销。', unavailable502: '原始上传服务器暂时不可用（502）。报告及其附件未被删除，请稍后重试。', deleteFailed: '无法删除故障报告。', downloadFailed: '无法下载附件。', popupBlocked: '浏览器拦截了下载窗口。请允许此管理台的弹出窗口后重试。', zipLink: '诊断包', downloadLink: '下载链接', zipLinkHint: '点击复制。下载不需要登录。', zipCopied: '已复制到剪贴板', zipCopyFailed: '无法复制链接。', listURL: '未修复清单（Markdown，无需登录）', repairURL: '修复接口（POST）', apiKey: 'API Key', saveKey: '保存', regenKey: '新建', revokeKey: '作废', copy: '复制', openList: '打开', agentHint: '把清单地址交给修复用的 AI。页面无需登录，每次访问都按当前待修复故障现算，有新的提交会自动出现。清单和 API Key 会随高可用同步，其它节点看到的是同一份。AI 下载诊断包后调用修复接口，只能改待修复的报告，状态为待修复、已修复、延期、不予处理、已归档，并必须填写管理员备注。改为后四种后，该条会从清单消失。', keySaved: 'API Key 已保存', keyRequired: '请填写至少 16 位的 API Key，或点生成。', confirmRegen: '新建一把 API Key？当前 Key 会立即作废。同步后，其它节点也只认新 Key。', confirmRevoke: '作废当前 API Key？修复接口会立刻拒绝它，直到新建一把。同步后其它节点同样失效。', keyFailed: '无法保存 API Key：{error}', agentLoadFailed: '无法加载 AI 修复入口：{error}' },
+    mn: { heading: 'Алдааны тайлан', desc: 'Оношилгооны багц, холбоо барих мэдээлэл, шийдвэрлэлтийн төлөвийг хянана.', all: 'Бүх төлөв', pending: 'Хүлээгдэж буй', fixed: 'Зассан', deferred: 'Хойшлуулсан', rejected: 'Шийдвэрлэхгүй', archived: 'Архивласан', refresh: 'Шинэчлэх', empty: 'Алдааны тайлан алга.', emptyStatus: '{status} төлөвт тайлан алга.', loading: 'Ачаалж байна...', prev: 'Өмнөх', next: 'Дараах', page: '{total}-аас {start}-{end} харуулж байна', reporter: 'Мэдээлэгчийн ID / холбоо (зөвхөн админ)', runtime: 'Ажиллах орчин', os: 'Үйлдлийн систем', notProvided: 'Өгөөгүй', description: 'Тайлбар', attachments: 'Хавсралт', status: 'Төлөв', note: 'Админы тэмдэглэл', save: 'Төлөв хадгалах', forceDelete: 'Шууд устгах', notAvailable: 'Байхгүй', loadFailed: 'Тайлан ачаалах амжилтгүй: {error}', confirmDelete: 'Энэ тайлан ба хадгалсан бүх хавсралтыг шууд устгах уу? Үүнийг буцаах боломжгүй.', unavailable502: 'Анхны оруулалтын сервер түр боломжгүй (502). Тайлан ба хавсралт устсангүй. Түр хүлээгээд дахин оролдоно уу.', deleteFailed: 'Алдааны тайланг устгаж чадсангүй.', downloadFailed: 'Хавсралт татаж чадсангүй.', popupBlocked: 'Хөтөч татах цонхыг хаасан. Энэ админ консолд попап зөвшөөрөөд дахин оролдоно уу.', zipLink: 'Оношилгооны багц', downloadLink: 'Татах холбоос', zipLinkHint: 'Хуулж авахын тулд дарна уу. Татахад нэвтрэх шаардлагагүй.', zipCopied: 'Самбар луу хууллаа', zipCopyFailed: 'Холбоосыг хуулж чадсангүй.', listURL: 'Засаагүй жагсаалт (Markdown, нэвтрэхгүй)', repairURL: 'Засварын API (POST)', apiKey: 'API түлхүүр', saveKey: 'Хадгалах', regenKey: 'Шинэ түлхүүр', revokeKey: 'Хүчингүй болгох', copy: 'Хуулах', openList: 'Нээх', agentHint: 'Энэ хаягийг засварын AI-д өгнө. Нэвтрэх шаардлагагүй бөгөөд хандах бүрд шинэчлэгдэнэ. Жигсаалт ба API түлхүүр HA-аар синк хийгдэж, бүх зангилаа нэг жагсаалтыг харуулна. AI зөвхөн хүлээгдэж буй тайланг Зассан, Хойшлуулсан, Шийдвэрлэхгүй, Архивласан эсвэл хүлээгдэж буй болгож, админы тэмдэглэл заавал бичнэ.', keySaved: 'API түлхүүр хадгалагдлаа', keyRequired: 'Дор хаяж 16 тэмдэгттэй түлхүүр оруулах эсвэл үүсгэнэ үү.', confirmRegen: 'Шинэ API түлхүүр үүсгэх үү? Одоогийн түлхүүр даруй хүчингүй болно. HA синкийн дараа бусад зангилаа зөвхөн шинэ түлхүүрийг хүлээн авна.', confirmRevoke: 'Одоогийн API түлхүүрийг хүчингүй болгох уу? Засварын API шинэ түлхүүр үүсгэх хүртэл татгалзана. HA синкийн дараа бусад зангилаа ч мөн хүчингүй болгоно.', keyFailed: 'API түлхүүр хадгалж чадсангүй: {error}', agentLoadFailed: 'AI засварын тохиргоо ачаалж чадсангүй: {error}' }
   };
   function pr(key, vars) {
     const lang = window.currentLang === 'zh' ? 'zh' : window.currentLang === 'mn' ? 'mn' : 'en';
@@ -32,7 +32,8 @@
     if (agentHint) agentHint.textContent = pr('agentHint');
     ['problemReportCopyList', 'problemReportCopyRepair', 'problemReportCopyKey'].forEach(function (id) {
       const node = document.getElementById(id);
-      if (node) node.textContent = pr('copy');
+      // A live "已复制" flash owns the label until its timer restores the key.
+      if (node && !node._copyTimer) node.textContent = pr(node.getAttribute('data-resting-key') || 'copy');
     });
     const openList = document.getElementById('problemReportOpenList');
     const saveKey = document.getElementById('problemReportSaveKey');
@@ -46,8 +47,15 @@
     const next = document.getElementById('problemReportsNext');
     if (prev) prev.textContent = pr('prev');
     if (next) next.textContent = pr('next');
-    const hint = document.querySelector('#problemReportsList > .hint');
-    if (hint) hint.textContent = pr('empty');
+    // Only a rendered empty result carries this marker. The placeholder hint
+    // that exists before the first response must stay blank, or the default
+    // filter flashes "暂无待修复" while the list is still loading.
+    const hint = document.querySelector('#problemReportsList > .hint[data-pr-hint="empty"]');
+    if (hint) {
+      const status = document.getElementById('problemReportsStatus');
+      const value = status ? status.value : '';
+      hint.textContent = value ? pr('emptyStatus', { status: pr(value) || value }) : pr('empty');
+    }
   }
   const ATTACHMENT_MANIFEST_CONCURRENCY = 3;
   let problemReportsPage = 1;
@@ -71,7 +79,7 @@
     if (typeof applyI18n === 'function') applyI18n();
     const panel = document.createElement('section');
     panel.id = 'tab-problemreports'; panel.className = 'panel card';
-    panel.innerHTML = '<div class="head problem-report-head"><div class="problem-report-intro"><h3></h3><div class="desc"></div><div class="hint" id="problemReportAgentHint"></div></div><div class="problem-report-agent" id="problemReportAgent"><div class="problem-report-agent-field"><label id="problemReportListLabel" for="problemReportListURL"></label><div class="problem-report-agent-row"><input id="problemReportListURL" readonly><button type="button" class="btn-ghost" id="problemReportCopyList" data-copy-input="problemReportListURL"></button><a id="problemReportOpenList" class="btn-ghost" target="_blank" rel="noopener"></a></div></div><div class="problem-report-agent-field"><label id="problemReportRepairLabel" for="problemReportRepairURL"></label><div class="problem-report-agent-row"><input id="problemReportRepairURL" readonly><button type="button" class="btn-ghost" id="problemReportCopyRepair" data-copy-input="problemReportRepairURL"></button></div></div><div class="problem-report-agent-field"><label id="problemReportKeyLabel" for="problemReportAPIKey"></label><div class="problem-report-agent-row"><input id="problemReportAPIKey" autocomplete="off" spellcheck="false"><button type="button" class="btn-ghost" id="problemReportCopyKey" data-copy-input="problemReportAPIKey"></button><button type="button" class="btn-primary" id="problemReportSaveKey"></button><button type="button" class="btn-ghost" id="problemReportRegenKey"></button><button type="button" class="btn-ghost" id="problemReportRevokeKey"></button></div></div></div></div><div class="problem-report-toolbar"><select id="problemReportsStatus" onchange="changeProblemReportsStatus()"><option value=""></option><option value="pending"></option><option value="fixed"></option><option value="deferred"></option><option value="rejected"></option><option value="archived"></option></select><button id="problemReportsRefresh" class="btn-ghost" type="button" onclick="loadProblemReports()"></button></div><div id="problemReportsList" class="list"><div class="hint"></div></div><div id="problemReportsPager" class="pager pager-compact"><div id="problemReportsPageInfo" class="pager-meta" aria-live="polite"></div><div class="pager-actions"><button id="problemReportsPrev" class="btn-ghost" type="button" onclick="changeProblemReportsPage(-1)"></button><button id="problemReportsNext" class="btn-ghost" type="button" onclick="changeProblemReportsPage(1)"></button></div></div>';
+    panel.innerHTML = '<div class="head problem-report-head"><div class="problem-report-intro"><h3></h3><div class="desc"></div><div class="hint" id="problemReportAgentHint"></div></div><div class="problem-report-agent" id="problemReportAgent"><div class="problem-report-agent-field"><label id="problemReportListLabel" for="problemReportListURL"></label><div class="problem-report-agent-row"><input id="problemReportListURL" readonly><button type="button" class="btn-ghost" id="problemReportCopyList" data-resting-key="copy" data-copy-input="problemReportListURL"></button><a id="problemReportOpenList" class="btn-ghost" target="_blank" rel="noopener"></a></div></div><div class="problem-report-agent-field"><label id="problemReportRepairLabel" for="problemReportRepairURL"></label><div class="problem-report-agent-row"><input id="problemReportRepairURL" readonly><button type="button" class="btn-ghost" id="problemReportCopyRepair" data-resting-key="copy" data-copy-input="problemReportRepairURL"></button></div></div><div class="problem-report-agent-field"><label id="problemReportKeyLabel" for="problemReportAPIKey"></label><div class="problem-report-agent-row"><input id="problemReportAPIKey" autocomplete="off" spellcheck="false"><button type="button" class="btn-ghost" id="problemReportCopyKey" data-resting-key="copy" data-copy-input="problemReportAPIKey"></button><button type="button" class="btn-primary" id="problemReportSaveKey"></button><button type="button" class="btn-ghost" id="problemReportRegenKey"></button><button type="button" class="btn-ghost" id="problemReportRevokeKey"></button></div></div></div></div><div class="problem-report-toolbar"><select id="problemReportsStatus" onchange="changeProblemReportsStatus()"><option value=""></option><option value="pending" selected></option><option value="fixed"></option><option value="deferred"></option><option value="rejected"></option><option value="archived"></option></select><button id="problemReportsRefresh" class="btn-ghost" type="button" onclick="loadProblemReports()"></button></div><div id="problemReportsList" class="list"><div class="hint"></div></div><div id="problemReportsPager" class="pager pager-compact"><div id="problemReportsPageInfo" class="pager-meta" aria-live="polite"></div><div class="pager-actions"><button id="problemReportsPrev" class="btn-ghost" type="button" onclick="changeProblemReportsPage(-1)"></button><button id="problemReportsNext" class="btn-ghost" type="button" onclick="changeProblemReportsPage(1)"></button></div></div>';
     // The panel is not in the document yet, so getElementById cannot see it.
     const reportList = panel.querySelector('#problemReportsList');
     if (reportList && !reportList.dataset.zipCopyBound) {
@@ -81,11 +89,7 @@
         if (!button || !reportList.contains(button)) return;
         const url = button.getAttribute('data-zip-url') || '';
         if (!url) return;
-        copyProblemReportLink(url).then(function () {
-          const previous = button.textContent;
-          button.textContent = pr('zipCopied');
-          window.setTimeout(function () { if (button.isConnected) button.textContent = previous; }, 1600);
-        }).catch(function () { window.alert(pr('zipCopyFailed')); });
+        copyProblemReportLink(url).then(function () { flashProblemReportCopy(button, 'downloadLink'); }).catch(function () { window.alert(pr('zipCopyFailed')); });
       });
     }
     const agentBox = panel.querySelector('#problemReportAgent');
@@ -96,11 +100,7 @@
         const input = document.getElementById(button.getAttribute('data-copy-input') || '');
         const value = input ? String(input.value || '') : '';
         if (!value) return;
-        copyProblemReportLink(value).then(function () {
-          const previous = button.textContent;
-          button.textContent = pr('zipCopied');
-          window.setTimeout(function () { if (button.isConnected) button.textContent = previous; }, 1600);
-        }).catch(function () { window.alert(pr('zipCopyFailed')); });
+        copyProblemReportLink(value).then(function () { flashProblemReportCopy(button, 'copy'); }).catch(function () { window.alert(pr('zipCopyFailed')); });
       });
     }
     const saveKey = panel.querySelector('#problemReportSaveKey');
@@ -133,23 +133,66 @@
   }
   window.installProblemReportsTab = installProblemReportsTab;
   function escapeValue(value) { return typeof escapeHtml === 'function' ? escapeHtml(String(value || '')) : String(value || ''); }
-  function copyProblemReportLink(value) {
-    if (navigator.clipboard && navigator.clipboard.writeText) return navigator.clipboard.writeText(value);
-    return new Promise(function (resolve, reject) {
-      const input = document.createElement('textarea');
-      input.value = value;
-      input.setAttribute('readonly', 'readonly');
-      document.body.appendChild(input);
+  // Proxy errors are HTML documents. They often start with <!DOCTYPE, not <html.
+  function problemReportHtmlStatus(raw) {
+    const text = String(raw || '').trim();
+    const documentLike = /^<!doctype\s+html/i.test(text) || /^<html[\s>]/i.test(text) || /<\s*html[\s>]/i.test(text) || /<\s*title[^>]*>/i.test(text);
+    if (!documentLike) return '';
+    return (text.match(/\b(50\d)\b/) || [])[1] || '502';
+  }
+  function problemReportLoadError(error) {
+    const raw = String(error && error.message || error || '').trim();
+    return problemReportHtmlStatus(raw) || raw;
+  }
+  function copyProblemReportLinkSync(value) {
+    const input = document.createElement('textarea');
+    input.value = value;
+    input.setAttribute('readonly', 'readonly');
+    input.style.position = 'fixed';
+    input.style.left = '-9999px';
+    input.style.top = '0';
+    document.body.appendChild(input);
+    try {
+      try { input.focus({ preventScroll: true }); } catch (err) { try { input.focus(); } catch (err2) {} }
       input.select();
+      try { input.setSelectionRange(0, input.value.length); } catch (err) {}
+      return !!document.execCommand('copy');
+    } catch (err) {
+      return false;
+    } finally {
+      input.remove();
+    }
+  }
+  // execCommand only succeeds inside the click. A Clipboard API rejection
+  // runs after that gesture ends, so the synchronous copy has to happen now.
+  // When it already landed, a later clipboard rejection is ignored.
+  function copyProblemReportLink(value) {
+    const synced = copyProblemReportLinkSync(value);
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      let pending;
       try {
-        if (document.execCommand('copy')) resolve();
-        else reject(new Error('copy'));
+        pending = Promise.resolve(navigator.clipboard.writeText(value));
       } catch (err) {
-        reject(err);
-      } finally {
-        input.remove();
+        pending = Promise.reject(err);
       }
-    });
+      if (synced) return pending.catch(function () {});
+      return pending;
+    }
+    if (synced) return Promise.resolve();
+    return Promise.reject(new Error('copy'));
+  }
+  // A second click while "已复制" is showing must not store that flash as the
+  // label to restore. The key is read again when the timer fires, so a
+  // language switch in between still restores the current translation.
+  function flashProblemReportCopy(button, labelKey) {
+    const key = labelKey || button.getAttribute('data-resting-key') || 'copy';
+    button.setAttribute('data-resting-key', key);
+    if (button._copyTimer) window.clearTimeout(button._copyTimer);
+    button.textContent = pr('zipCopied');
+    button._copyTimer = window.setTimeout(function () {
+      button._copyTimer = 0;
+      if (button.isConnected) button.textContent = pr(button.getAttribute('data-resting-key') || key);
+    }, 1600);
   }
   function label(status) { return pr(status) || status; }
   function reporterContact(value) {
@@ -167,9 +210,7 @@
     const raw = String(error && error.message || error || '').trim();
     // Reverse proxies can return a full HTML 502 page.  It is neither useful
     // nor safe to dump that markup into an alert; retain the actionable status.
-    if (/^<html[\s>]/i.test(raw) || /<title>\s*502\s+Bad Gateway/i.test(raw)) {
-      return pr('unavailable502');
-    }
+    if (problemReportHtmlStatus(raw)) return pr('unavailable502');
     return raw || pr('deleteFailed');
   }
   function renderProblemReportsPager(total, itemCount) {
@@ -309,7 +350,7 @@
     const seq = ++problemReportsLoadSeq;
     if (!quiet) {
       root.setAttribute('aria-busy', 'true');
-      root.textContent = pr('loading');
+      root.innerHTML = '<div class="hint" data-pr-hint="loading">' + escapeValue(pr('loading')) + '</div>';
     }
     const status = document.getElementById('problemReportsStatus')?.value || '';
     const params = new URLSearchParams({limit:String(PROBLEM_REPORTS_PAGE_SIZE), offset:String((problemReportsPage - 1) * PROBLEM_REPORTS_PAGE_SIZE)});
@@ -326,13 +367,15 @@
         return;
       }
       const signature = problemReportsViewSignature(items, total, status);
-      if (quiet && signature === problemReportsSignature && root.querySelector('article, .hint')) {
+      // A loading hint is not a finished view. Treating it as one leaves
+      // 「加载中」 on screen when a quiet poll sees unchanged data.
+      if (quiet && signature === problemReportsSignature && root.querySelector('article, .hint[data-pr-hint="empty"]')) {
         return;
       }
       if (quiet && (problemReportListEditing() || problemReportListDirty())) return;
       problemReportsSignature = signature;
       if (!items.length) {
-        root.innerHTML = '<div class="hint">' + escapeValue(pr('empty')) + '</div>';
+        root.innerHTML = '<div class="hint" data-pr-hint="empty">' + escapeValue(status ? pr('emptyStatus', { status: label(status) }) : pr('empty')) + '</div>';
         renderProblemReportsPager(total, 0);
         return;
       }
@@ -343,7 +386,7 @@
         return '<article class="item"><div class="head"><div><div class="item-title">' + escapeValue(item.id) + ' <span class="badge ' + (item.status === 'fixed' ? 'ok' : item.status === 'pending' ? 'warn' : '') + '">' + escapeValue(label(item.status)) + '</span></div><div class="item-meta">' + escapeValue(item.created_at) + '</div></div></div>' +
           '<div class="grid2"><div><label>' + escapeValue(pr('reporter')) + '</label><div class="item-meta">' + escapeValue(item.reporter_user_id) + '<br>' + escapeValue(reporterContact(item.reporter_contact)) + '</div></div><div><label>' + escapeValue(pr('runtime')) + '</label><div class="item-meta">' + escapeValue(pr('os')) + '：' + escapeValue(item.os_version) + '<br>MaClaw GUI：' + escapeValue(item.gui_version || pr('notProvided')) + '</div></div></div>' +
           '<div class="stack-gap-sm"><label>' + escapeValue(pr('description')) + '</label><pre class="item-meta problem-report-description">' + escapeValue(item.description) + '</pre></div>' +
-          (item.diagnostics_url ? '<div class="stack-gap-sm"><label>' + escapeValue(pr('zipLink')) + '</label><button type="button" class="btn-ghost problem-report-zip-link" data-zip-url="' + escapeValue(item.diagnostics_url) + '">' + escapeValue(item.diagnostics_url) + '</button><div class="hint">' + escapeValue(pr('zipLinkHint')) + '</div></div>' : '') +
+          (item.diagnostics_url ? '<div class="problem-report-zip stack-gap-sm"><button type="button" class="btn-ghost problem-report-zip-link" data-resting-key="downloadLink" aria-live="polite" data-zip-url="' + escapeValue(item.diagnostics_url) + '">' + escapeValue(pr('downloadLink')) + '</button><span class="problem-report-zip-hint">' + escapeValue(pr('zipLinkHint')) + '</span></div>' : '') +
           '<details class="stack-gap-sm" ontoggle="if(this.open)loadProblemReportAttachmentManifest(\'' + String(item.id).replace(/'/g, "\\'") + '\')"><summary>' + escapeValue(pr('attachments')) + '</summary><div class="actions" id="problem-attachments-' + escapeValue(item.id) + '" data-report-id="' + escapeValue(item.id) + '" data-manifest-known="' + ((item.screenshot_paths || []).length ? '1' : '') + '">' + attachments + '</div></details>' +
           '<div class="grid2 stack-gap-sm"><div><label>' + escapeValue(pr('status')) + '</label><select id="problem-status-' + escapeValue(item.id) + '"><option value="pending">' + escapeValue(pr('pending')) + '</option><option value="fixed">' + escapeValue(pr('fixed')) + '</option><option value="deferred">' + escapeValue(pr('deferred')) + '</option><option value="rejected">' + escapeValue(pr('rejected')) + '</option><option value="archived">' + escapeValue(pr('archived')) + '</option></select></div><div><label>' + escapeValue(pr('note')) + '</label><input id="problem-note-' + escapeValue(item.id) + '" value="' + escapeValue(item.admin_note) + '"></div></div>' +
           '<div class="actions section-gap"><button class="btn-primary" onclick="saveProblemReport(\'' + String(item.id).replace(/'/g, "\\'") + '\')">' + escapeValue(pr('save')) + '</button><button class="btn-ghost" onclick="deleteProblemReport(\'' + String(item.id).replace(/'/g, "\\'") + '\')">' + escapeValue(pr('forceDelete')) + '</button></div></article>';
@@ -360,8 +403,10 @@
       renderProblemReportsPager(total, items.length);
     } catch (error) {
       if (seq !== problemReportsLoadSeq) return;
-      if (quiet && root.querySelector('article, .hint')) return;
-      root.innerHTML = '<div class="hint">' + escapeValue(pr('loadFailed', { error: error.message || error })) + '</div>';
+      // Same finished-view check as the unchanged-data return. A loading
+      // hint matches `.hint`, and bailing here leaves 「加载中」 on screen.
+      if (quiet && root.querySelector('article, .hint[data-pr-hint="empty"]')) return;
+      root.innerHTML = '<div class="hint" data-pr-hint="error">' + escapeValue(pr('loadFailed', { error: problemReportLoadError(error) })) + '</div>';
     } finally {
       if (seq === problemReportsLoadSeq) root.setAttribute('aria-busy', 'false');
     }
@@ -370,7 +415,7 @@
     const status = document.getElementById('problem-status-' + id).value;
     const admin_note = document.getElementById('problem-note-' + id).value;
     try { await request('/api/v1/admin/problem-reports/' + encodeURIComponent(id), {method:'PUT',body:JSON.stringify({status:status,admin_note:admin_note})}); window.loadProblemReports(); }
-    catch (error) { alert(error.message || error); }
+    catch (error) { alert(problemReportLoadError(error) || error); }
   };
   window.downloadProblemReportAttachment = async function (id, file) {
     const path = '/api/v1/admin/problem-reports/' + encodeURIComponent(id) + '/attachments/' + encodeURIComponent(file);

@@ -8251,6 +8251,7 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                         workspaceRefreshToken={paneWorkspaceRefreshToken}
                         workspaceResetOnRefresh={paneWorkspaceResetOnRefresh}
                         cloudMode={paneCloudMode}
+                        cloudDownloadName={cloudAgentCover ? (remoteChat?.taskName || '') : ''}
                         fileFocusNonce={fileFocusNonce}
                         treeFocusNonce={treeFocusNonce}
                         repoWikiFocusNonce={repoWikiFocusNonce}

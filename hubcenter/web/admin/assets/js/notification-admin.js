@@ -57,13 +57,14 @@ Object.assign(I18N_EN, {
   notifFormRepeatOnce: 'Once',
   notifFormRepeatMany: 'Many times',
   notifFormCycle: 'Show again',
+  notifFormCycleAlways: 'Always show',
   notifFormCycleNone: 'Do not show again',
   notifFormCycleDay: 'Daily',
   notifFormCycleWeek: 'Weekly',
   notifFormCycleMonth: 'Monthly',
   notifFormCycleYear: 'Yearly',
   notifFormLimit: 'Times',
-  notifFormScheduleHint: 'Once hides the banner after the button until the next period, or forever when no period is set. Many times hides it after the set number of clicks, and the count starts over next period. Default is once.',
+  notifFormScheduleHint: 'Once hides the banner after the button until the next period, or forever when no period is set. Many times can stay up permanently, or hide after the set number of clicks and start the count over next period. Default is once.',
   notifFormLink: 'Link (optional)',
   notifFormLinkPlaceholder: 'https://... opened by the banner button',
   notifFormGuiNav: 'Feature',
@@ -275,13 +276,14 @@ Object.assign(I18N_ZH, {
   notifFormRepeatOnce: '\u4e00\u6b21',
   notifFormRepeatMany: '\u591a\u6b21',
   notifFormCycle: '\u518d\u6b21\u663e\u793a',
+  notifFormCycleAlways: '\u6c38\u4e45\u663e\u793a',
   notifFormCycleNone: '\u4e0d\u518d\u663e\u793a',
   notifFormCycleDay: '\u6bcf\u5929',
   notifFormCycleWeek: '\u6bcf\u5468',
   notifFormCycleMonth: '\u6bcf\u6708',
   notifFormCycleYear: '\u6bcf\u5e74',
   notifFormLimit: '\u6b21\u6570',
-  notifFormScheduleHint: '\u4e00\u6b21\uff1a\u70b9\u51fb\u6309\u94ae\u540e\uff0c\u672c\u5468\u671f\u5185\u4e0d\u518d\u663e\u793a\uff1b\u4e0d\u9009\u5468\u671f\u5219\u6c38\u8fdc\u4e0d\u518d\u663e\u793a\u3002\u591a\u6b21\uff1a\u70b9\u51fb\u8fbe\u5230\u8bbe\u5b9a\u6b21\u6570\u540e\u4e0d\u518d\u663e\u793a\uff1b\u6709\u5468\u671f\u5219\u4e0b\u4e2a\u5468\u671f\u91cd\u65b0\u8ba1\u6570\u3002\u9ed8\u8ba4\u662f\u4e00\u6b21\u3002',
+  notifFormScheduleHint: '\u4e00\u6b21\uff1a\u70b9\u51fb\u6309\u94ae\u540e\uff0c\u672c\u5468\u671f\u5185\u4e0d\u518d\u663e\u793a\uff1b\u4e0d\u9009\u5468\u671f\u5219\u6c38\u8fdc\u4e0d\u518d\u663e\u793a\u3002\u591a\u6b21\uff1a\u53ef\u4ee5\u6c38\u4e45\u663e\u793a\uff0c\u6a2a\u5e45\u4e00\u76f4\u7559\u7740\uff1b\u4e5f\u53ef\u4ee5\u8bbe\u5b9a\u6b21\u6570\uff0c\u70b9\u591f\u540e\u4e0d\u518d\u663e\u793a\uff0c\u6709\u5468\u671f\u5219\u4e0b\u4e2a\u5468\u671f\u91cd\u65b0\u8ba1\u6570\u3002\u9ed8\u8ba4\u662f\u4e00\u6b21\u3002',
   notifFormLink: '\u94fe\u63a5\uff08\u53ef\u9009\uff09',
   notifFormLinkPlaceholder: 'https://... \u7531\u6a2a\u5e45\u6309\u94ae\u6253\u5f00',
   notifFormGuiNav: '\u529f\u80fd',
@@ -456,13 +458,14 @@ Object.assign(I18N_MN, {
   notifFormRepeatOnce: '\u041d\u044d\u0433 \u0443\u0434\u0430\u0430',
   notifFormRepeatMany: '\u041e\u043b\u043e\u043d \u0443\u0434\u0430\u0430',
   notifFormCycle: '\u0414\u0430\u0445\u0438\u043d \u0445\u0430\u0440\u0443\u0443\u043b\u0430\u0445',
+  notifFormCycleAlways: '\u0411\u0430\u0439\u043d\u0433\u0430 \u0445\u0430\u0440\u0443\u0443\u043b\u0430\u0445',
   notifFormCycleNone: '\u0414\u0430\u0445\u0438\u0436 \u0445\u0430\u0440\u0443\u0443\u043b\u0430\u0445\u0433\u04af\u0439',
   notifFormCycleDay: '\u04e8\u0434\u04e9\u0440 \u0431\u04af\u0440',
   notifFormCycleWeek: '\u0414\u043e\u043b\u043e\u043e \u0445\u043e\u043d\u043e\u0433 \u0431\u04af\u0440',
   notifFormCycleMonth: '\u0421\u0430\u0440 \u0431\u04af\u0440',
   notifFormCycleYear: '\u0416\u0438\u043b \u0431\u04af\u0440',
   notifFormLimit: '\u0422\u043e\u043e',
-  notifFormScheduleHint: '\u041d\u044d\u0433 \u0443\u0434\u0430\u0430: \u0442\u043e\u0432\u0447 \u0434\u0430\u0440\u0441\u043d\u044b \u0434\u0430\u0440\u0430\u0430 \u044d\u043d\u044d \u043c\u04e9\u0447\u043b\u04e9\u0433\u0442 \u0434\u0430\u0445\u0438\u0436 \u0445\u0430\u0440\u0430\u0433\u0434\u0430\u0445\u0433\u04af\u0439. \u041c\u04e9\u0447\u043b\u04e9\u0433\u0433\u04af\u0439 \u0431\u043e\u043b \u0434\u0430\u0445\u0438\u0436 \u0445\u044d\u0437\u044d\u044d \u0447 \u04af\u0433\u04af\u0439. \u041e\u043b\u043e\u043d \u0443\u0434\u0430\u0430: \u0442\u043e\u0433\u0442\u043e\u043e\u0441\u043e\u043d \u0442\u043e\u043e\u043d\u0434 \u0445\u04af\u0440\u0441\u043d\u0438\u0439 \u0434\u0430\u0440\u0430\u0430 \u043d\u0443\u0443\u043d\u0430. \u041c\u04e9\u0447\u043b\u04e9\u0433\u0442\u044d\u0439 \u0431\u043e\u043b \u0434\u0430\u0440\u0430\u0430\u0433\u0438\u0439\u043d \u043c\u04e9\u0447\u043b\u04e9\u0433\u0442 \u0434\u0430\u0445\u0438\u043d \u0442\u043e\u043e\u043b\u043d\u043e. \u0410\u043d\u0445\u0434\u0430\u0433\u0447 \u043d\u044c \u043d\u044d\u0433 \u0443\u0434\u0430\u0430.',
+  notifFormScheduleHint: '\u041d\u044d\u0433 \u0443\u0434\u0430\u0430: \u0442\u043e\u0432\u0447 \u0434\u0430\u0440\u0441\u043d\u044b \u0434\u0430\u0440\u0430\u0430 \u044d\u043d\u044d \u043c\u04e9\u0447\u043b\u04e9\u0433\u0442 \u0434\u0430\u0445\u0438\u0436 \u0445\u0430\u0440\u0430\u0433\u0434\u0430\u0445\u0433\u04af\u0439. \u041c\u04e9\u0447\u043b\u04e9\u0433\u0433\u04af\u0439 \u0431\u043e\u043b \u0434\u0430\u0445\u0438\u0436 \u0445\u044d\u0437\u044d\u044d \u0447 \u04af\u0433\u04af\u0439. \u041e\u043b\u043e\u043d \u0443\u0434\u0430\u0430: \u0431\u0430\u0439\u043d\u0433\u0430 \u0445\u0430\u0440\u0443\u0443\u043b\u0436 \u0431\u043e\u043b\u043d\u043e, \u044d\u0441\u0432\u044d\u043b \u0442\u043e\u0433\u0442\u043e\u043e\u0441\u043e\u043d \u0442\u043e\u043e\u043d\u0434 \u0445\u04af\u0440\u0441\u043d\u0438\u0439 \u0434\u0430\u0440\u0430\u0430 \u043d\u0443\u0443\u043d\u0430. \u041c\u04e9\u0447\u043b\u04e9\u0433\u0442\u044d\u0439 \u0431\u043e\u043b \u0434\u0430\u0440\u0430\u0430\u0433\u0438\u0439\u043d \u043c\u04e9\u0447\u043b\u04e9\u0433\u0442 \u0434\u0430\u0445\u0438\u043d \u0442\u043e\u043e\u043b\u043d\u043e. \u0410\u043d\u0445\u0434\u0430\u0433\u0447 \u043d\u044c \u043d\u044d\u0433 \u0443\u0434\u0430\u0430.',
   notifFormLink: '\u0425\u043e\u043b\u0431\u043e\u043e\u0441 (\u0437\u0430\u0430\u0432\u0430\u043b \u0431\u0438\u0448)',
   notifFormLinkPlaceholder: 'https://... \u0442\u0443\u0443\u0437\u043d\u044b \u0442\u043e\u0432\u0447\u043e\u043e\u0440 \u043d\u044d\u044d\u0433\u0434\u044d\u043d\u044d',
   notifFormGuiNav: '\u0425\u044d\u0441\u044d\u0433',
@@ -1302,7 +1305,8 @@ function notifScheduleFields(repeatId, cycleId, limitId) {
     + '<option value="many">' + escapeHtml(tr('notifFormRepeatMany')) + '</option></select></div>'
     + '<div class="notif-field" id="' + limitId + 'Row" style="display:none"><label for="' + limitId + '">' + escapeHtml(tr('notifFormLimit')) + '</label>'
     + '<input id="' + limitId + '" type="number" min="1" max="999" step="1" value="3"></div>'
-    + '<div class="notif-field"><label for="' + cycleId + '">' + escapeHtml(tr('notifFormCycle')) + '</label><select id="' + cycleId + '">'
+    + '<div class="notif-field"><label for="' + cycleId + '">' + escapeHtml(tr('notifFormCycle')) + '</label><select id="' + cycleId + '" onchange="notifScheduleRepeatChanged()">'
+    + '<option value="always" hidden>' + escapeHtml(tr('notifFormCycleAlways')) + '</option>'
     + '<option value="">' + escapeHtml(tr('notifFormCycleNone')) + '</option>'
     + '<option value="day">' + escapeHtml(tr('notifFormCycleDay')) + '</option>'
     + '<option value="week">' + escapeHtml(tr('notifFormCycleWeek')) + '</option>'
@@ -1311,22 +1315,39 @@ function notifScheduleFields(repeatId, cycleId, limitId) {
     + '<div class="notif-field-meta">' + escapeHtml(tr('notifFormScheduleHint')) + '</div></div>';
 }
 
+function notifScheduleLimit(data) {
+  if (!data || data.display_limit == null || data.display_limit === '') return 0;
+  var limit = Math.floor(Number(data.display_limit));
+  return isFinite(limit) ? limit : 0;
+}
+
 function notifScheduleSummary(data) {
   var many = !(data && data.display_repeat === 'once');
   var repeat = many ? tr('notifFormRepeatMany') : tr('notifFormRepeatOnce');
+  var limit = notifScheduleLimit(data);
+  if (many && limit < 1) {
+    return tr('notifFormRepeat') + ': ' + repeat + ' / ' + tr('notifFormCycle') + ': ' + tr('notifFormCycleAlways');
+  }
   var cycles = { day: 'notifFormCycleDay', week: 'notifFormCycleWeek', month: 'notifFormCycleMonth', year: 'notifFormCycleYear' };
   var cycle = tr(cycles[data && data.display_cycle] || 'notifFormCycleNone');
   var text = tr('notifFormRepeat') + ': ' + repeat + ' / ' + tr('notifFormCycle') + ': ' + cycle;
-  var limit = data ? Math.floor(Number(data.display_limit)) : 0;
   if (many && limit >= 1) text += ' / ' + tr('notifFormLimit') + ': ' + String(limit);
   return text;
 }
 
 function notifScheduleRepeatChanged() {
   var repeat = document.getElementById('notifRepeatSelect');
+  var cycle = document.getElementById('notifCycleSelect');
   var row = document.getElementById('notifLimitInputRow');
-  if (!row) return;
-  row.style.display = repeat && repeat.value === 'many' ? '' : 'none';
+  var many = !!(repeat && repeat.value === 'many');
+  var alwaysOpt = cycle && cycle.querySelector('option[value="always"]');
+  if (alwaysOpt) {
+    alwaysOpt.hidden = !many;
+    alwaysOpt.disabled = !many;
+  }
+  if (!many && cycle && cycle.value === 'always') cycle.value = '';
+  var always = many && cycle && cycle.value === 'always';
+  if (row) row.style.display = many && !always ? '' : 'none';
 }
 
 // Link and button belong to the pin card. A hidden leftover must not be
@@ -1484,6 +1505,7 @@ function renderNotifCreate(draft, opts) {
     + '</div></div></div>';
   notifTenantTargets = draft && draft.targets ? draft.targets.slice() : [];
   notifApplyCreateDraft(draft);
+  notifScheduleRepeatChanged();
   var editor = root.querySelector('.notif-editor');
   if (editor) {
     editor.addEventListener('input', notifMarkCreateEdited);
@@ -1684,13 +1706,17 @@ function notifSubmit(status) {
   var repeatValue = pinned ? (((document.getElementById('notifRepeatSelect') || {}).value) || 'once') : '';
   var cycleValue = pinned ? (((document.getElementById('notifCycleSelect') || {}).value) || '') : '';
   var limitValue = 0;
-  if (pinned && repeatValue === 'many') {
+  if (pinned && repeatValue === 'many' && cycleValue === 'always') {
+    cycleValue = '';
+    limitValue = 0;
+  } else if (pinned && repeatValue === 'many') {
     limitValue = parseInt((document.getElementById('notifLimitInput') || {}).value, 10);
     if (!(limitValue >= 1 && limitValue <= 999)) {
       notifToast(tr('notifErrDisplayLimit'), 'warn');
       return;
     }
   } else if (pinned) {
+    if (cycleValue === 'always') cycleValue = '';
     limitValue = 1;
   }
   if (notifSubmitting) return;
@@ -1782,6 +1808,7 @@ Object.assign(window, {
   notifToggleAudience: notifToggleAudience,
   notifTogglePinned: notifTogglePinned,
   notifScheduleRepeatChanged: notifScheduleRepeatChanged,
+  notifScheduleSummary: notifScheduleSummary,
   notifSyncTenantSelect: notifSyncTenantSelect,
   notifAddTenantTarget: notifAddTenantTarget,
   notifRemoveTenantTarget: notifRemoveTenantTarget,

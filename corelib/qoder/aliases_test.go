@@ -142,6 +142,79 @@ func TestSharedDisplayNameKeepsFirstWireKey(t *testing.T) {
 	}
 }
 
+func TestRememberModelsDropsAliasThatStealsAWireKey(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "aliases.json")
+	t.Setenv("QODER_MODEL_ALIAS_FILE", path)
+	resetModelAliases()
+	defer resetModelAliases()
+
+	// The wide catalog pass stored qbot's "Auto" because assistant auto
+	// does not record a display name that is its own key.
+	RememberModels([]Model{{Key: "qbot-auto", DisplayName: "Auto", Enabled: true}})
+	if got := canonicalQoderModelKey("auto"); got != "qbot-auto" {
+		t.Fatalf("setup poison = %q", got)
+	}
+
+	body := []byte(`{"qbot":[{"key":"qbot-auto","display_name":"Auto","enable":false},{"key":"qbot-special","display_name":"Qbot Special","enable":false}],"assistant":[{"key":"auto","display_name":"Auto","enable":false},{"key":"qmodel_38max","display_name":"Qwen3.8-Max","enable":false}]}`)
+	models, _, err := parseCatalog(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	RememberModels(models)
+	if got := canonicalQoderModelKey("auto"); got != "auto" {
+		t.Fatalf("auto = %q", got)
+	}
+	if got := canonicalQoderModelKey("Auto"); got != "auto" {
+		t.Fatalf("Auto = %q", got)
+	}
+	if got := canonicalQoderModelKey("Qwen3.8-Max"); got != "qmodel_38max" {
+		t.Fatalf("Qwen3.8-Max = %q", got)
+	}
+	if got := canonicalQoderModelKey("Qbot Special"); got != "Qbot Special" {
+		t.Fatalf("Qbot Special = %q", got)
+	}
+
+	resetModelAliases()
+	if got := canonicalQoderModelKey("auto"); got != "auto" {
+		t.Fatalf("reloaded auto = %q", got)
+	}
+	if got := canonicalQoderModelKey("Qwen3.8-Max"); got != "qmodel_38max" {
+		t.Fatalf("reloaded Qwen3.8-Max = %q", got)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "qbot") {
+		t.Fatalf("alias file still has qbot rows: %s", data)
+	}
+}
+
+func TestDisabledSelfKeyDoesNotEraseAChatAlias(t *testing.T) {
+	resetModelAliases()
+	defer resetModelAliases()
+	RememberModels([]Model{
+		{Key: "dmodel", DisplayName: "DeepSeek-V4-Pro", Enabled: true},
+		{Key: "DeepSeek-V4-Pro", DisplayName: "DeepSeek-V4-Pro", Enabled: false},
+	})
+	if got := canonicalQoderModelKey("DeepSeek-V4-Pro"); got != "dmodel" {
+		t.Fatalf("DeepSeek-V4-Pro = %q", got)
+	}
+}
+
+func TestQbotOnlyCatalogKeepsItsOwnAutoName(t *testing.T) {
+	resetModelAliases()
+	defer resetModelAliases()
+	models, _, err := parseCatalog([]byte(`{"qbot":[{"key":"qbot-auto","display_name":"Auto","enable":false}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	RememberModels(models)
+	if got := canonicalQoderModelKey("Auto"); got != "qbot-auto" {
+		t.Fatalf("Auto = %q", got)
+	}
+}
+
 func TestEnabledCatalogKeepsDefaultFromLaterScene(t *testing.T) {
 	models := []Model{
 		{Key: "qmodel_38max", DisplayName: "Qwen3.8-Max", Enabled: true, Scene: "assistant"},

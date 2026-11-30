@@ -122,11 +122,12 @@ type Notification struct {
 	PinnedForever bool   `json:"pinned_forever"`
 	LinkURL       string `json:"link_url"`
 	ButtonText    string `json:"button_text"`
-	// DisplayRepeat is once or many. DisplayCycle is empty (forever) or
-	// day, week, month, year. DisplayLimit is how many button presses
-	// retire the banner. Once stores 1. Many stores the admin's count;
-	// 0 is a legacy many that does not retire. A cycle counts inside the
-	// current local period and starts over at the next one. All three
+	// DisplayRepeat is once or many. DisplayCycle is empty, or day, week,
+	// month, year. DisplayLimit is how many button presses retire the
+	// banner. Once stores 1. Many stores the admin's count; 0 stays up
+	// (永久显示, and a pin stored before the count existed). A positive
+	// limit with an empty cycle does not return. A cycle counts inside
+	// the current local period and starts over at the next one. All three
 	// cascade with the other pin fields. A new pin defaults to once.
 	DisplayRepeat string                `json:"display_repeat,omitempty"`
 	DisplayCycle  string                `json:"display_cycle,omitempty"`
@@ -168,8 +169,10 @@ type CreateRequest struct {
 	LinkURL       string `json:"link_url"`
 	ButtonText    string `json:"button_text"`
 	// DisplayRepeat / DisplayCycle / DisplayLimit are the floating-banner
-	// schedule. Empty repeat on a pin becomes once. Empty cycle means
-	// forever. Once stores a limit of 1. Many requires 1..999.
+	// schedule. Empty repeat on a pin becomes once. Once stores a limit
+	// of 1. Many stores 1..999 clicks, or 0 to stay up (永久显示). An
+	// omitted limit is 0. Empty cycle with a positive limit does not
+	// return after those clicks. day/week/month/year recounts next period.
 	DisplayRepeat string                `json:"display_repeat,omitempty"`
 	DisplayCycle  string                `json:"display_cycle,omitempty"`
 	DisplayLimit  int                   `json:"display_limit,omitempty"`

@@ -1634,7 +1634,7 @@ function App() {
     const [maclawLLMStartupPing, setMaclawLLMStartupPing] = useState<{ online: boolean } | null>(null);
     const [sidebarCurrentProviderTokenUsage, setSidebarCurrentProviderTokenUsage] = useState<SidebarCurrentProviderTokenUsage>({ provider: '', isHubService: false, input: 0, output: 0, total: 0, cachedInput: 0, cacheWrite: 0, requests: 0, cachedRequests: 0, localCacheRequests: 0, localCacheHits: 0 });
     const [sidebarHubCredits, setSidebarHubCredits] = useState<SidebarHubCredits | null>(null);
-    const [hubCheckinPending, setHubCheckinPending] = useState(false);
+    const hubCheckinFlightRef = useRef(false);
     const [moaSession, setMoaSession] = useState<{
         available: boolean;
         active: boolean;
@@ -2990,13 +2990,14 @@ function App() {
 
     // Assigned after handleHubCheckin. The banner listener is registered
     // above that callback, and the ref keeps the click on the live handler.
-    const hubCheckinFromNavRef = useRef<(() => Promise<void> | void) | null>(null);
+    const hubCheckinFromNavRef = useRef<(() => Promise<boolean> | boolean | void) | null>(null);
     const onlineUpdateFromNavRef = useRef<(() => void) | null>(null);
 
     // A pinned banner whose link is maclaw://nav/<id> opens that rail page.
     // http(s) stays in the banner and goes to the system browser.
     const openPinnedGuiNav = (event: Event) => {
-        const id = String((event as CustomEvent<{ id?: string }>).detail?.id || "");
+        const detail = (event as CustomEvent<{ id?: string; settled?: Promise<boolean> }>).detail;
+        const id = String(detail?.id || "");
         const action = guiNavAction(id);
         if (!action) return;
         if (action.kind === "tasks") {
@@ -3010,7 +3011,15 @@ function App() {
             return;
         }
         if (action.kind === "checkin") {
-            void hubCheckinFromNavRef.current?.();
+            const run = hubCheckinFromNavRef.current?.();
+            // The banner waits on this promise and counts the press only when
+            // Hub accepted the check-in. A missing handler is a failure.
+            if (detail) {
+                detail.settled = Promise.resolve(run ?? false).then(
+                    (ok) => ok !== false,
+                    () => false,
+                );
+            }
             return;
         }
         if (action.kind === "companion") {
@@ -4506,17 +4515,29 @@ function App() {
         showAlert(localizeText('Hub URL is missing, so the Credits page cannot be opened.', 'Hub 地址缺失，暂时无法打开 Credits 页面。'));
     }, [config, lang, showAlert]);
 
-    const handleHubCheckin = useCallback(async () => {
-        if (hubCheckinPending) return;
-        setHubCheckinPending(true);
+    const handleHubCheckin = useCallback(async (): Promise<boolean> => {
+        if (hubCheckinFlightRef.current) return false;
+        hubCheckinFlightRef.current = true;
+        const title = localizeText('Check-in', '\u7b7e\u5230', '\u7c3d\u5230');
+        // The banner click used to finish in a short toast, which was easy to
+        // miss after the card left. The progress alert stays up until the
+        // result replaces it: dismissing it mid-request left a silent gap,
+        // and a second click was swallowed.
+        void showAlert(
+            localizeText('Checking in\u2026', '\u6b63\u5728\u7b7e\u5230\u2026', '\u6b63\u5728\u7c3d\u5230\u2026'),
+            title,
+            { pending: true },
+        );
         try {
             const result = await callBackend(() => CheckinHubLLMService());
-            if (result?.already_checked_in) {
-                showToastMessage(localizeText('Already checked in today', '\u4eca\u65e5\u5df2\u7b7e\u5230', '\u4eca\u65e5\u5df2\u7c3d\u5230'), 3000);
-            } else {
+            if (result?.success === false) {
+                throw new Error(localizeText('Check-in failed', '\u7b7e\u5230\u5931\u8d25', '\u7c3d\u5230\u5931\u6557'));
+            }
+            let message = localizeText('Already checked in today', '\u4eca\u65e5\u5df2\u7b7e\u5230', '\u4eca\u65e5\u5df2\u7c3d\u5230');
+            if (!result?.already_checked_in) {
                 const credits = Math.round((Number(result?.credits_awarded) || 0) * 100) / 100;
                 const days = Math.max(0, Math.trunc(Number(result?.checkin?.duration_days) || 0));
-                showToastMessage(days > 0 ? localizeText(
+                message = days > 0 ? localizeText(
                     `Checked in! ${credits} credits awarded, valid for ${days} days`,
                     `\u7b7e\u5230\u6210\u529f\uff0c\u5df2\u5956\u52b1 ${credits} \u79ef\u5206\uff0c${days} \u5929\u5185\u6709\u6548`,
                     `\u7c3d\u5230\u6210\u529f\uff0c\u5df2\u734e\u52f5 ${credits} \u7a4d\u5206\uff0c${days} \u5929\u5167\u6709\u6548`,
@@ -4524,18 +4545,28 @@ function App() {
                     `Checked in! ${credits} credits awarded`,
                     `\u7b7e\u5230\u6210\u529f\uff0c\u5df2\u5956\u52b1 ${credits} \u79ef\u5206`,
                     `\u7c3d\u5230\u6210\u529f\uff0c\u5df2\u734e\u52f5 ${credits} \u7a4d\u5206`,
-                ), 3500);
+                );
             }
             // Flip today's check-in to its claimed state right away; the status
             // refresh below reconciles the full balance view.
             setSidebarHubCredits((prev) => prev && prev.checkin ? { ...prev, checkin: { ...prev.checkin, checkedInToday: true } } : prev);
             void refreshSidebarTokenUsage();
+            await showAlert(message, title);
+            return true;
         } catch (err: any) {
-            showToastMessage(err?.message || localizeText('Check-in failed', '\u7b7e\u5230\u5931\u8d25', '\u7c3d\u5230\u5931\u6557'), 4000);
+            const failed = localizeText('Check-in failed', '\u7b7e\u5230\u5931\u8d25', '\u7c3d\u5230\u5931\u6557');
+            const detail = String(err?.message || '').trim();
+            await showAlert(
+                detail && detail !== failed
+                    ? localizeText(`Check-in failed: ${detail}`, `\u7b7e\u5230\u5931\u8d25\uff1a${detail}`, `\u7c3d\u5230\u5931\u6557\uff1a${detail}`)
+                    : failed,
+                title,
+            );
+            return false;
         } finally {
-            setHubCheckinPending(false);
+            hubCheckinFlightRef.current = false;
         }
-    }, [hubCheckinPending, localizeText, refreshSidebarTokenUsage, showToastMessage]);
+    }, [localizeText, refreshSidebarTokenUsage, showAlert]);
     hubCheckinFromNavRef.current = handleHubCheckin;
 
     const openServiceRedeemPage = useCallback(() => {

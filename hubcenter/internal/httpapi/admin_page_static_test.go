@@ -402,6 +402,7 @@ func TestAdminPageSplitScriptOrder(t *testing.T) {
 		"assets/js/token-bank-tab.js",
 		"assets/js/compute-market-tab.js",
 		"assets/js/user-rankings-tab.js",
+		"assets/js/create-task-nav.js",
 		"assets/js/notification-admin.js",
 		"assets/js/problem-reports-tab.js",
 		"assets/js/latex-template-admin.js",
@@ -2143,4 +2144,45 @@ func TestAdminPageLLMProviderUserAgentField(t *testing.T) {
 	if !strings.Contains(html, `/admin/assets/js/llm-service-tab.js?v=provider-array-order-20261015-8`) {
 		t.Fatal("admin page is still serving a stale llm-service-tab.js")
 	}
+}
+
+func TestAdminProblemReportCards(t *testing.T) {
+	js := readAdminAsset(t, "admin/assets/js/problem-reports-tab.js")
+	css := readAdminAsset(t, "admin/assets/css/admin-shell.css")
+	html := readAdminPageHTML(t)
+	assertContainsAll(t, html, "problem report cache", []string{
+		`/admin/assets/js/problem-reports-tab.js?v=problem-cards-20261201f`,
+		`/admin/assets/css/admin-shell.css?v=provider-array-order-20261015-8`,
+	})
+	assertContainsAll(t, js, "problem report card contract", []string{
+		`<option value="pending" selected></option>`,
+		`pending: '待修复'`,
+		`downloadLink: '下载链接'`,
+		`downloadLink: 'Download link'`,
+		`data-zip-url="' + escapeValue(item.diagnostics_url) + '">' + escapeValue(pr('downloadLink'))`,
+		`button.getAttribute('data-zip-url')`,
+		`copyProblemReportLink(url)`,
+		`function copyProblemReportLinkSync(value)`,
+		`problemReportLoadError(error)`,
+		`function problemReportHtmlStatus(raw)`,
+		`root.querySelector('article, .hint[data-pr-hint="empty"]')`,
+		`if (quiet && root.querySelector('article, .hint[data-pr-hint="empty"]')) return;`,
+		`flashProblemReportCopy(button, 'downloadLink')`,
+		`emptyStatus: '暂无{status}的故障报告。'`,
+		`data-pr-hint="empty"`,
+		`data-pr-hint="loading"`,
+		`params.set('status', status)`,
+	})
+	if strings.Contains(js, `escapeValue(item.diagnostics_url) + '</button>`) {
+		t.Fatal("diagnostic package button must not show the download URL")
+	}
+	if strings.Contains(js, `querySelector('article, .hint')`) {
+		t.Fatal("a quiet refresh must not treat the loading hint as a finished list")
+	}
+	assertContainsAll(t, css, "problem report two-up cards", []string{
+		`#problemReportsList.list{grid-template-columns:repeat(2,minmax(0,1fr));align-items:stretch}`,
+		`#problemReportsList .item+.item{margin-top:0}`,
+		`#problemReportsList .item>.actions button{min-width:0}`,
+		`#problemReportsList.list{grid-template-columns:1fr}`,
+	})
 }

@@ -3,12 +3,14 @@
  * workspace tree's own header row is suppressed (empty-files view).
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { CodePreviewPanel, lightCodePreviewTheme } from '../CodePreviewPanel';
 import { __resetWorkspaceDirectoryCacheForTests } from '../CodePreviewWorkspace';
+import { __resetCloudAgentWorkspaceDownloadsForTests } from '../remoteWorkspaceDownload';
 import { __resetCloudWorkspaceDisplayNamesForTests } from '../codingTaskMode';
 
 const getDirectory = vi.fn(async () => ({ root: 'C:/proj', entries: [{ name: 'a.go', path: 'a.go', is_dir: false }] }));
+const downloadCloudAgentWorkspace = vi.fn(async (..._args: unknown[]) => 'D:/out/task.tar.gz');
 const cloudEntitlement = vi.fn(async () => ({ workspaces: [] as Array<{ id: string; name: string }> }));
 
 vi.mock('../../../../wailsjs/go/main/App', () => ({
@@ -19,6 +21,7 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     OpenCodingWorkbenchFileInVSCode: vi.fn(async () => false),
     OpenCodingWorkbenchFileLocally: vi.fn(async () => undefined),
     DownloadCodingWorkbenchEntry: vi.fn(async () => ''),
+    DownloadCloudAgentWorkspace: (...args: unknown[]) => downloadCloudAgentWorkspace(...args),
     DeleteCodingWorkbenchEntry: vi.fn(async () => undefined),
     CloudWorkspaceEntitlement: () => cloudEntitlement(),
     PreviewTaskResultFile: vi.fn(async () => ({ kind: 'pdf' })),
@@ -36,7 +39,10 @@ vi.mock('../../CustomDialog', () => ({
 }));
 
 beforeEach(() => {
+    __resetCloudAgentWorkspaceDownloadsForTests();
     getDirectory.mockClear();
+    downloadCloudAgentWorkspace.mockClear();
+    downloadCloudAgentWorkspace.mockResolvedValue('D:/out/task.tar.gz');
     cloudEntitlement.mockReset();
     cloudEntitlement.mockResolvedValue({ workspaces: [] });
     __resetWorkspaceDirectoryCacheForTests();
@@ -67,6 +73,36 @@ describe('CodePreviewPanel merged header', () => {
         await waitFor(() => expect(getDirectory).toHaveBeenCalledTimes(1));
         fireEvent.click(screen.getByTestId('code-preview-header-refresh'));
         await waitFor(() => expect(getDirectory).toHaveBeenCalledTimes(2));
+        expect(screen.queryByTestId('code-preview-header-download')).toBeNull();
+    });
+
+    it('cloud agent: download sits before refresh and packs the workspace', async () => {
+        const instanceId = `cag_${'cd'.repeat(16)}`;
+        renderPanel({
+            cloudMode: true,
+            projectPath: `cloud-agent:${instanceId}`,
+            cloudDownloadName: '俄罗斯方块',
+        });
+        expect(await screen.findByText('a.go')).toBeTruthy();
+        const download = screen.getByTestId('code-preview-header-download');
+        const refresh = screen.getByTestId('code-preview-header-refresh');
+        expect(download.textContent).toBe('下载');
+        expect(download.compareDocumentPosition(refresh) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(screen.queryByTestId('code-preview-workspace-download-all')).toBeNull();
+        expect(screen.getAllByRole('button', { name: '刷新云端文件' })).toHaveLength(1);
+        fireEvent.click(download);
+        await waitFor(() => expect(downloadCloudAgentWorkspace).toHaveBeenCalledWith(instanceId, '俄罗斯方块'));
+        expect((await screen.findByTestId('code-preview-workspace-notice')).textContent).toContain('已保存到 D:/out/task.tar.gz');
+        cleanup();
+        renderPanel({
+            cloudMode: true,
+            lang: 'zh-Hant',
+            projectPath: `cloud-agent:${instanceId}`,
+            cloudDownloadName: '俄罗斯方块',
+        });
+        expect((await screen.findByTestId('code-preview-header-download')).textContent).toBe('下載');
+        expect(screen.getByRole('button', { name: '重新整理雲端檔案' }).textContent).toBe('重新整理');
+        expect(screen.getByTestId('code-preview-header').textContent).toContain('雲端工作區');
     });
 
     it('local mode: header shows the working directory path and refresh reloads the tree', async () => {

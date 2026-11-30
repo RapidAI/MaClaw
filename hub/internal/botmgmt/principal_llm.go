@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/RapidAI/CodeClaw/corelib"
 )
@@ -203,7 +204,7 @@ func (s *Service) SavePrincipalLLM(ctx context.Context, tenantID, hubUserID stri
 		return PrincipalLLMView{}, err
 	}
 	migrateOwnerBotLLM(&rec, hubUserID)
-	next, err := normalizeOwnerBotLLM(in, ownerBotLLMOf(rec, hubUserID), rec.LLM.Providers)
+	next, err := normalizeOwnerBotLLM(in, ownerBotLLMOf(rec, hubUserID))
 	if err != nil {
 		s.mu.Unlock()
 		return PrincipalLLMView{}, err
@@ -257,26 +258,21 @@ func (s *Service) pushPrincipalLLM(ctx context.Context, tenantID, hubUserID stri
 	return pushErr
 }
 
-// normalizeCustomProvider validates one provider role against the tenant list.
+// normalizeCustomProvider validates one provider role.
 // A blank key keeps the previous key only when the provider name is unchanged.
-func normalizeCustomProvider(in PrincipalLLMInput, choice ownerBotLLM, prev *ownerLLMOverride, providers []llmProvider) (*ownerLLMOverride, error) {
+// A name that matches a tenant provider is allowed: the GUI shows the name the
+// owner picked. The push writes a different row name when that would otherwise
+// bind the role to the tenant key.
+func normalizeCustomProvider(in PrincipalLLMInput, choice ownerBotLLM, prev *ownerLLMOverride) (*ownerLLMOverride, error) {
 	name := strings.TrimSpace(in.Name)
 	if name == "" || name != in.Name {
 		return nil, fmt.Errorf("%w: llm provider name is required", ErrInvalidInput)
 	}
-	if len(name) > 64 || strings.ContainsAny(name, "\r\n") {
+	if utf8.RuneCountInString(name) > ownerProviderNameMaxRunes || strings.ContainsAny(name, "\r\n") {
 		return nil, fmt.Errorf("%w: llm provider name is invalid", ErrInvalidInput)
 	}
-	// Selections resolve by name inside one app_config. A name already carrying
-	// meaning there would silently shadow it: MaClawSrv returns the first
-	// match, and MaclawLLMProviderNameEqual folds some vendor aliases together.
 	if reservedBotLLMName(name) {
 		return nil, fmt.Errorf("%w: llm provider name is reserved", ErrInvalidInput)
-	}
-	for _, item := range providers {
-		if corelib.MaclawLLMProviderNameEqual(item.Name, name) {
-			return nil, fmt.Errorf("%w: llm provider name conflicts with a tenant provider", ErrInvalidInput)
-		}
 	}
 
 	rawURL := strings.TrimRight(strings.TrimSpace(in.URL), "/")

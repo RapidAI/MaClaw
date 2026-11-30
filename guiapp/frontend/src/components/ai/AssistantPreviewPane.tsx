@@ -68,6 +68,8 @@ interface AssistantPreviewPaneProps {
     repoWikiFocusNonce?: number;
     onOpenRepoWikiPage?: (pagePath: string, anchor: string) => void;
     cloudWorkspaceName?: string;
+    /** Task title used as the default name of a whole-workspace .tar.gz download. */
+    cloudDownloadName?: string;
     /** Welcome/cover is up. The overlay sits above the body, so hide it without unmounting. */
     concealed?: boolean;
 }
@@ -362,6 +364,7 @@ export function AssistantPreviewPane({
     repoWikiFocusNonce = 0,
     onOpenRepoWikiPage,
     cloudWorkspaceName,
+    cloudDownloadName = '',
     concealed = false,
 }: AssistantPreviewPaneProps) {
     const [activeMode, setActiveMode] = useState<PreviewPaneMode>("workflow");
@@ -712,6 +715,7 @@ export function AssistantPreviewPane({
                         onToggleMaximize={onToggleMaximize}
                         cloudMode={cloudMode}
                         cloudWorkspaceName={cloudWorkspaceName}
+                        cloudDownloadName={cloudDownloadName}
                         fileFocusNonce={fileFocusNonce}
                         treeFocusNonce={treeFocusNonce}
                         onOpenRepoWikiPage={onOpenRepoWikiPage}

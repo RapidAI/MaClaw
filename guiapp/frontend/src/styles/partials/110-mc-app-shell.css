@@ -517,7 +517,9 @@
     flex-direction: column;
     align-items: stretch !important;
     gap: 8px !important;
-    padding: 0 0 14px !important;
+    /* Bottom padding is the gap to the machine tabs below; 4px (+ the tab
+       bar's own 2px margin) keeps the 新建任务 row close to 本机/云端. */
+    padding: 0 0 4px !important;
     border-bottom: 0 !important;
 }
 

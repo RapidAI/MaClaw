@@ -99,6 +99,16 @@ function PendingConfirmLauncher({ onResult }: { onResult: (confirmed: boolean) =
     return <button onClick={() => { void showConfirm('pending confirm').then(onResult); }}>open-pending-confirm</button>;
 }
 
+function AlertPendingLauncher() {
+    const { showAlert } = useDialog();
+    return (
+        <>
+            <button onClick={() => { void showAlert('Checking in…', 'Check-in', { pending: true }); }}>open-pending-alert</button>
+            <button onClick={() => { void showAlert('Checked in', 'Check-in'); }}>open-result-alert</button>
+        </>
+    );
+}
+
 function FollowUpLauncher({ onFirstResult, onSecondResult }: {
     onFirstResult: (confirmed: boolean) => void;
     onSecondResult: (confirmed: boolean) => void;
@@ -486,6 +496,40 @@ describe('CustomDialog', () => {
         await waitFor(() => expect(onFirstResult).toHaveBeenCalledWith(false));
         await waitFor(() => expect(onSecondResult).toHaveBeenCalledWith(false));
         await waitFor(() => expect(document.activeElement).toBe(firstTrigger));
+    });
+
+    it('keeps a pending alert up until a result replaces it', async () => {
+        render(
+            <DialogProvider>
+                <AlertPendingLauncher />
+            </DialogProvider>,
+        );
+
+        fireEvent.click(screen.getByRole('button', { name: 'open-pending-alert' }));
+        expect(await screen.findByText('Checking in…')).toBeTruthy();
+        const dialog = screen.getByRole('dialog');
+        expect(dialog.getAttribute('aria-busy')).toBe('true');
+        const ok = screen.getByRole('button', { name: 'OK' });
+        const close = screen.getByRole('button', { name: 'Close' });
+        expect((ok as HTMLButtonElement).disabled).toBe(true);
+        expect((close as HTMLButtonElement).disabled).toBe(true);
+        fireEvent.click(ok);
+        fireEvent.click(close);
+        fireEvent.keyDown(window, { key: 'Escape' });
+        fireEvent.keyDown(window, { key: 'Enter' });
+        const backdrop = dialog.parentElement as HTMLElement;
+        fireEvent.mouseDown(backdrop);
+        fireEvent.click(backdrop);
+        expect(screen.getByText('Checking in…')).toBeTruthy();
+
+        fireEvent.click(screen.getByRole('button', { name: 'open-result-alert' }));
+        expect(await screen.findByText('Checked in')).toBeTruthy();
+        expect(screen.queryByText('Checking in…')).toBeNull();
+        expect(screen.getByRole('dialog').getAttribute('aria-busy')).toBeNull();
+        const resultOk = screen.getByRole('button', { name: 'OK' });
+        expect((resultOk as HTMLButtonElement).disabled).toBe(false);
+        fireEvent.click(resultOk);
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     });
 
     it('safely cancels a confirmation when an alert replaces it', async () => {

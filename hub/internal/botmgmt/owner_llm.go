@@ -393,8 +393,8 @@ func (s *Service) pushBotOwnerLLM(ctx context.Context, rec record, principal own
 	// switch does not apply here, and the tenant provider catalog (its URLs
 	// and keys) is not copied onto that machine.
 	if strings.TrimSpace(rec.DialNode) != "" {
-		localChoice := localRuntimeChoice(choice)
 		providers := []map[string]any{hubProvider}
+		localChoice := choiceForPush(localRuntimeChoice(choice), providers)
 		providers = appendCustomRoleProviders(providers, localChoice)
 		applyCustomFlat(current.AppConfig, localChoice, endpoint, viewerToken)
 		current.AppConfig["maclaw_llm_providers"] = providers
@@ -411,15 +411,19 @@ func (s *Service) pushBotOwnerLLM(ctx context.Context, rec record, principal own
 	for _, item := range settings.Providers {
 		providers = append(providers, llmProviderWire(item))
 	}
+	written := choice
 	if choice.Mode == corelib.MaclawGoLLMModeCustom {
 		// Explicit rows are profile pins. Rows left unset follow the service,
 		// so the flat provider and the administrator role pins stay in place.
-		providers = appendCustomRoleProviders(providers, choice)
+		// A display name that matches a tenant row is rewritten here so the
+		// pin binds the owner's key, not the tenant key.
+		written = choiceForPush(choice, providers)
+		providers = appendCustomRoleProviders(providers, written)
 	}
 	applyServiceBotLLMFlat(current.AppConfig, settings, endpoint, viewerToken)
 	current.AppConfig["maclaw_llm_providers"] = providers
 	if choice.Mode == corelib.MaclawGoLLMModeCustom {
-		current.AppConfig["maclaw_llm_profiles"] = customRoleProfiles(current.AppConfig["maclaw_llm_profiles"], choice)
+		current.AppConfig["maclaw_llm_profiles"] = customRoleProfiles(current.AppConfig["maclaw_llm_profiles"], written)
 		current.AppConfig["maclaw_bot_llm_mode"] = corelib.MaclawGoLLMModeCustom
 	} else {
 		current.AppConfig["maclaw_bot_llm_mode"] = corelib.MaclawGoLLMModeDefault

@@ -34,8 +34,11 @@ var (
 	}
 )
 
-// RememberModels records display name → catalog key for every entry. Later
-// chats can turn a saved normal name back into the key the node expects.
+// RememberModels records display name → catalog key for enabled entries.
+// Later chats can turn a saved normal name back into the key the node
+// expects. A row whose display name is another row's wire key is not
+// stored: the live catalog names both assistant "auto" and qbot-auto "Auto",
+// and remembering the latter makes a chat signed as auto start qbot-auto.
 func RememberModels(models []Model) {
 	if !rememberModelsLocked(models) {
 		return
@@ -47,10 +50,58 @@ func rememberModelsLocked(models []Model) bool {
 	aliasMu.Lock()
 	defer aliasMu.Unlock()
 	loadAliasesLocked()
-	changed := false
+	changed := dropAliasesThatStealWireKeys(models)
 	for _, model := range models {
+		if !model.Enabled {
+			continue
+		}
 		if rememberLocked(model) {
 			changed = true
+		}
+	}
+	return changed
+}
+
+// dropAliasesThatStealWireKeys forgets a stored display name when it is
+// only a different spelling of an enabled row's key, and that row's own
+// name is the key. "Auto" stored for qbot-auto must not own the assistant
+// key auto. Disabled rows do not reserve a key. The wire key is reserved
+// in memory so a later remember in this process cannot write the stolen
+// name back.
+func dropAliasesThatStealWireKeys(models []Model) bool {
+	selfKey := map[string]string{}
+	for _, model := range models {
+		// A disabled row must not reserve its key. A quest model named
+		// DeepSeek-V4-Pro would otherwise erase the chat alias dmodel.
+		if !model.Enabled {
+			continue
+		}
+		key := strings.TrimSpace(model.Key)
+		if key == "" {
+			continue
+		}
+		label := strings.TrimSpace(model.DisplayName)
+		if label != "" && !strings.EqualFold(label, key) {
+			continue
+		}
+		selfKey[strings.ToLower(key)] = key
+	}
+	changed := false
+	for owner, label := range aliasLabelByKey {
+		fold := strings.ToLower(strings.TrimSpace(label))
+		wire, ok := selfKey[fold]
+		if !ok || owner == wire {
+			continue
+		}
+		delete(aliasLabelByKey, owner)
+		if aliasLabelToKey[fold] == owner {
+			delete(aliasLabelToKey, fold)
+		}
+		changed = true
+	}
+	for fold, wire := range selfKey {
+		if _, ok := aliasLabelToKey[fold]; !ok {
+			aliasLabelToKey[fold] = wire
 		}
 	}
 	return changed

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/RapidAI/CodeClaw/corelib"
 )
@@ -308,7 +309,7 @@ func roleView(role *ownerLLMOverride, grounder bool) PrincipalLLMRoleView {
 
 // normalizeOwnerBotLLM turns one save into the stored choice.
 // A body without Roles is the older single-provider endpoint.
-func normalizeOwnerBotLLM(in PrincipalLLMInput, prev ownerBotLLM, providers []llmProvider) (ownerBotLLM, error) {
+func normalizeOwnerBotLLM(in PrincipalLLMInput, prev ownerBotLLM) (ownerBotLLM, error) {
 	mode := strings.ToLower(strings.TrimSpace(in.Mode))
 	switch mode {
 	case "", "default", "system":
@@ -318,7 +319,7 @@ func normalizeOwnerBotLLM(in PrincipalLLMInput, prev ownerBotLLM, providers []ll
 		return ownerBotLLM{}, fmt.Errorf("%w: llm mode must be default or custom", ErrInvalidInput)
 	}
 	if in.Roles == nil {
-		one, err := normalizeCustomProvider(in, prev, prev.Foreground, providers)
+		one, err := normalizeCustomProvider(in, prev, prev.Foreground)
 		if err != nil {
 			return ownerBotLLM{}, err
 		}
@@ -329,19 +330,19 @@ func normalizeOwnerBotLLM(in PrincipalLLMInput, prev ownerBotLLM, providers []ll
 			ComputerUse: cloneOwnerLLMOverride(one),
 		}, in, prev)
 	}
-	fg, err := normalizeOwnerLLMRole("foreground", in.Roles.Foreground, prev, providers, false)
+	fg, err := normalizeOwnerLLMRole("foreground", in.Roles.Foreground, prev, false)
 	if err != nil {
 		return ownerBotLLM{}, err
 	}
-	bg, err := normalizeOwnerLLMRole("background", in.Roles.Background, prev, providers, false)
+	bg, err := normalizeOwnerLLMRole("background", in.Roles.Background, prev, false)
 	if err != nil {
 		return ownerBotLLM{}, err
 	}
-	cu, err := normalizeOwnerLLMRole("computer_use", in.Roles.ComputerUse, prev, providers, false)
+	cu, err := normalizeOwnerLLMRole("computer_use", in.Roles.ComputerUse, prev, false)
 	if err != nil {
 		return ownerBotLLM{}, err
 	}
-	gr, err := normalizeOwnerLLMRole("grounder", in.Roles.Grounder, prev, providers, true)
+	gr, err := normalizeOwnerLLMRole("grounder", in.Roles.Grounder, prev, true)
 	if err != nil {
 		return ownerBotLLM{}, err
 	}
@@ -382,19 +383,19 @@ func normalizeLocalStages(in PrincipalLLMRolesInput, prev ownerBotLLM) (*localSt
 		base.ComputerUse = prev.Local.ComputerUse
 		base.Grounder = prev.Local.Grounder
 	}
-	fg, err := normalizeOwnerLLMRole("foreground", localStageInput(in.Foreground), base, nil, false)
+	fg, err := normalizeOwnerLLMRole("foreground", localStageInput(in.Foreground), base, false)
 	if err != nil {
 		return nil, err
 	}
-	bg, err := normalizeOwnerLLMRole("background", localStageInput(in.Background), base, nil, false)
+	bg, err := normalizeOwnerLLMRole("background", localStageInput(in.Background), base, false)
 	if err != nil {
 		return nil, err
 	}
-	cu, err := normalizeOwnerLLMRole("computer_use", localStageInput(in.ComputerUse), base, nil, false)
+	cu, err := normalizeOwnerLLMRole("computer_use", localStageInput(in.ComputerUse), base, false)
 	if err != nil {
 		return nil, err
 	}
-	gr, err := normalizeOwnerLLMRole("grounder", localStageInput(in.Grounder), base, nil, false)
+	gr, err := normalizeOwnerLLMRole("grounder", localStageInput(in.Grounder), base, false)
 	if err != nil {
 		return nil, err
 	}
@@ -449,7 +450,7 @@ func localRuntimeChoice(choice ownerBotLLM) ownerBotLLM {
 	return out
 }
 
-func normalizeOwnerLLMRole(role string, in PrincipalLLMRoleInput, prev ownerBotLLM, providers []llmProvider, grounder bool) (*ownerLLMOverride, error) {
+func normalizeOwnerLLMRole(role string, in PrincipalLLMRoleInput, prev ownerBotLLM, grounder bool) (*ownerLLMOverride, error) {
 	if in.Inherit || in.Unused || (grounder && !in.Official && strings.TrimSpace(in.Name) == "" && strings.TrimSpace(in.Model) == "") {
 		if !grounder && in.Unused {
 			return nil, fmt.Errorf("%w: only the grounding model can be unused", ErrInvalidInput)
@@ -469,7 +470,7 @@ func normalizeOwnerLLMRole(role string, in PrincipalLLMRoleInput, prev ownerBotL
 	one, err := normalizeCustomProvider(PrincipalLLMInput{
 		Mode: "custom", Name: in.Name, URL: in.URL, Key: in.Key, Model: in.Model,
 		Protocol: in.Protocol, WireAPI: in.WireAPI,
-	}, prev, roleOverride(prev, role), providers)
+	}, prev, roleOverride(prev, role))
 	if err != nil {
 		return nil, err
 	}
@@ -636,22 +637,135 @@ func clearRoleProfiles(app map[string]any) {
 	app["maclaw_llm_profiles"] = next
 }
 
+// choiceForPush copies choice so a custom provider whose name already names a
+// row in existing is written under a different name. The stored choice keeps
+// the name the GUI shows. MaClawSrv returns the first name match, and a role
+// pin also matches the legacy id of that name, so reusing the tenant name
+// would run the role on the tenant key.
+func choiceForPush(choice ownerBotLLM, existing []map[string]any) ownerBotLLM {
+	have := make([]string, 0, len(existing)+4)
+	for _, entry := range existing {
+		if name, _ := entry["name"].(string); strings.TrimSpace(name) != "" {
+			have = append(have, strings.TrimSpace(name))
+		}
+	}
+	assigned := map[string]string{}
+	rewrite := func(role *ownerLLMOverride) *ownerLLMOverride {
+		if role == nil || role.Official || strings.TrimSpace(role.Name) == "" {
+			return role
+		}
+		key := strings.ToLower(strings.TrimSpace(role.Name))
+		wire, ok := assigned[key]
+		if !ok {
+			wire = uniqueOwnerProviderName(role.Name, have)
+			assigned[key] = wire
+			have = append(have, wire)
+		}
+		if wire == strings.TrimSpace(role.Name) {
+			return role
+		}
+		cp := *role
+		cp.Name = wire
+		return &cp
+	}
+	out := choice
+	out.Foreground = rewrite(choice.Foreground)
+	out.Background = rewrite(choice.Background)
+	out.ComputerUse = rewrite(choice.ComputerUse)
+	out.Grounder = rewrite(choice.Grounder)
+	return out
+}
+
+const ownerProviderNameMaxRunes = 64
+
+// uniqueOwnerProviderName keeps the display name when it is free. A taken
+// name, including a Zhipu alias of one, gets a stable suffix. The result
+// stays inside the catalog's rune cap. A candidate that is already in have
+// is not returned: append would skip that row and the role pin would bind
+// the earlier key.
+func uniqueOwnerProviderName(name string, have []string) string {
+	name = strings.TrimSpace(name)
+	if candidate, ok := freeOwnerProviderName(name, have); ok {
+		return candidate
+	}
+	for n := 1; n < ownerProviderNameMaxRunes; n++ {
+		if candidate, ok := freeOwnerProviderName(fitOwnerProviderName(name, ownerProviderSuffix(n)), have); ok {
+			return candidate
+		}
+	}
+	// Numbered suffixes were all occupied. Walk digests of the display name
+	// until one is free. The seed does not include have, so provider order
+	// does not change the wire name. A 16-hex digest is not a reserved name
+	// and fits the rune cap, and have is finite, so this finds one.
+	sum := sha256.Sum256([]byte(strings.ToLower(name)))
+	for n := 0; ; n++ {
+		sum = sha256.Sum256(append(sum[:], byte(n), byte(n>>8)))
+		if candidate, ok := freeOwnerProviderName(hex.EncodeToString(sum[:8]), have); ok {
+			return candidate
+		}
+	}
+}
+
+func ownerProviderSuffix(n int) string {
+	if n <= 1 {
+		return " · owner"
+	}
+	return fmt.Sprintf(" · owner %d", n)
+}
+
+func freeOwnerProviderName(candidate string, have []string) (string, bool) {
+	candidate = strings.TrimSpace(candidate)
+	if candidate == "" || utf8.RuneCountInString(candidate) > ownerProviderNameMaxRunes || providerNameTaken(candidate, have) {
+		return "", false
+	}
+	return candidate, true
+}
+
+func fitOwnerProviderName(name, suffix string) string {
+	room := ownerProviderNameMaxRunes - utf8.RuneCountInString(suffix)
+	if room < 1 {
+		runes := []rune(suffix)
+		if len(runes) > ownerProviderNameMaxRunes {
+			runes = runes[:ownerProviderNameMaxRunes]
+		}
+		return string(runes)
+	}
+	runes := []rune(name)
+	if len(runes) > room {
+		runes = runes[:room]
+	}
+	return strings.TrimRight(string(runes), " ") + suffix
+}
+
+func providerNameTaken(name string, have []string) bool {
+	if reservedBotLLMName(name) {
+		return true
+	}
+	for _, item := range have {
+		if corelib.MaclawLLMProviderNameEqual(item, name) {
+			return true
+		}
+	}
+	return false
+}
+
 func appendCustomRoleProviders(providers []map[string]any, choice ownerBotLLM) []map[string]any {
-	seen := map[string]struct{}{}
+	have := make([]string, 0, len(providers)+4)
 	for _, entry := range providers {
 		if name, _ := entry["name"].(string); strings.TrimSpace(name) != "" {
-			seen[strings.ToLower(strings.TrimSpace(name))] = struct{}{}
+			have = append(have, strings.TrimSpace(name))
 		}
 	}
 	for _, role := range []*ownerLLMOverride{choice.Foreground, choice.Background, choice.ComputerUse, choice.Grounder} {
 		if role == nil || role.Official {
 			continue
 		}
-		key := strings.ToLower(strings.TrimSpace(role.Name))
-		if _, ok := seen[key]; ok {
+		// Same match MaClawSrv uses. A second row whose name only differs by
+		// case or a Zhipu alias would lose: lookup returns the first one.
+		if providerNameTaken(role.Name, have) {
 			continue
 		}
-		seen[key] = struct{}{}
+		have = append(have, strings.TrimSpace(role.Name))
 		entry := map[string]any{
 			"id":       corelib.MaclawLLMLegacyProviderID(role.Name),
 			"name":     role.Name,

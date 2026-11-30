@@ -381,11 +381,10 @@ func (a *App) downloadCloudAgentWorkbenchEntry(instanceID, relativePath string, 
 	}
 	name := sanitizeCodingWorkbenchDownloadName(props.Name)
 	if len(displayName) > 0 && props.IsDir && (relativePath == "" || relativePath == "/") {
-		// sanitize never returns "" (blank becomes "download"), so gate on the
-		// raw input instead — a whitespace name should keep "workspace".
-		if strings.TrimSpace(displayName[0]) != "" {
-			name = sanitizeCodingWorkbenchDownloadName(displayName[0])
-		}
+		// The save dialog appends ".tar.gz". A blank name keeps the server
+		// stem ("workspace"); a title that already ends in that suffix is a
+		// stem, not a second extension.
+		name = cloudAgentWorkspaceArchiveStem(name, displayName[0])
 	}
 	var dest string
 	if props.IsDir {
@@ -625,6 +624,23 @@ func (a *App) deleteCloudAgentWorkbenchEntryContext(ctx context.Context, instanc
 	}
 	a.emitEvent(cloudAgentFilesChangedEvent, map[string]string{"instance_id": instanceID})
 	return nil
+}
+
+// cloudAgentWorkspaceArchiveStem is the file stem for a root pack. fallback is
+// the server name ("workspace"). A blank display name keeps that fallback.
+// ".tar.gz" is stripped because the save dialog appends it again.
+func cloudAgentWorkspaceArchiveStem(fallback, displayName string) string {
+	if strings.TrimSpace(displayName) == "" {
+		return fallback
+	}
+	name := sanitizeCodingWorkbenchDownloadName(displayName)
+	for strings.HasSuffix(strings.ToLower(name), ".tar.gz") {
+		name = strings.TrimSpace(name[:len(name)-len(".tar.gz")])
+	}
+	if name == "" || name == "." || name == ".." {
+		return fallback
+	}
+	return name
 }
 
 // DownloadCloudAgentWorkspace packs the whole workspace of one instance and

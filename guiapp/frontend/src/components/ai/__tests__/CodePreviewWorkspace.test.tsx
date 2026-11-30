@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dismissCloudAgentPreviewOpens } from '../cloudAgentVisualPreview';
 import { __resetWorkspaceDirectoryCacheForTests, CodePreviewWorkspace, isLikelyBinaryName, isLocalDiskPath, workspaceErrorMessage, workspaceFileIconKind, workspaceVisualAbsPath } from '../CodePreviewWorkspace';
+import { __resetCloudAgentWorkspaceDownloadsForTests } from '../remoteWorkspaceDownload';
 
 const getDirectory = vi.fn();
 const getFilePreview = vi.fn();
@@ -9,6 +10,7 @@ const getEntryProperties = vi.fn();
 const isVSCodeAvailable = vi.fn();
 const openFileInVSCode = vi.fn();
 const downloadEntry = vi.fn();
+const downloadWorkspace = vi.fn();
 const openLocally = vi.fn();
 const deleteEntry = vi.fn();
 const showConfirm = vi.fn(async (..._args: unknown[]) => true);
@@ -21,6 +23,7 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     OpenCodingWorkbenchFileInVSCode: (...args: unknown[]) => openFileInVSCode(...args),
     OpenCodingWorkbenchFileLocally: (...args: unknown[]) => openLocally(...args),
     DownloadCodingWorkbenchEntry: (...args: unknown[]) => downloadEntry(...args),
+    DownloadCloudAgentWorkspace: (...args: unknown[]) => downloadWorkspace(...args),
     DeleteCodingWorkbenchEntry: (...args: unknown[]) => deleteEntry(...args),
 }));
 
@@ -50,6 +53,7 @@ const theme = {
 };
 
 beforeEach(() => {
+    __resetCloudAgentWorkspaceDownloadsForTests();
     __resetWorkspaceDirectoryCacheForTests();
     getDirectory.mockReset();
     getFilePreview.mockReset();
@@ -59,6 +63,8 @@ beforeEach(() => {
     openFileInVSCode.mockReset();
     downloadEntry.mockReset();
     downloadEntry.mockResolvedValue('');
+    downloadWorkspace.mockReset();
+    downloadWorkspace.mockResolvedValue('');
     openLocally.mockReset();
     openLocally.mockResolvedValue(undefined);
     deleteEntry.mockReset();
@@ -69,6 +75,7 @@ beforeEach(() => {
 
 afterEach(() => {
     cleanup();
+    __resetCloudAgentWorkspaceDownloadsForTests();
     __resetWorkspaceDirectoryCacheForTests();
 });
 
@@ -188,8 +195,118 @@ describe('CodePreviewWorkspace hidden entries', () => {
         render(<CodePreviewWorkspace projectPath="cloud-task" cloudMode lang="zh-Hans" theme={theme} onOpenFile={vi.fn()} />);
         expect(await screen.findByText('云端工作区')).toBeTruthy();
         expect(screen.getByTestId('code-preview-workspace-root-label').textContent).toBe('云端文件');
+        expect(screen.queryByTestId('code-preview-workspace-download-all')).toBeNull();
         expect(screen.queryByText(/cloud-workspaces/i)).toBeNull();
         expect(await screen.findByText('南京天气预报报告.pdf')).toBeTruthy();
+    });
+});
+
+describe('CodePreviewWorkspace cloud agent archive download', () => {
+    const instanceId = `cag_${'ab'.repeat(16)}`;
+
+    function renderCloudAgent(extra: Record<string, unknown> = {}) {
+        getDirectory.mockResolvedValue({
+            root: 'cloud-agent',
+            entries: [{ name: 'main.cpp', path: 'main.cpp', is_dir: false }],
+        });
+        return render(
+            <CodePreviewWorkspace
+                projectPath={`cloud-agent:${instanceId}`}
+                cloudMode
+                cloudDownloadName="俄罗斯方块"
+                lang="zh-Hans"
+                theme={theme}
+                onOpenFile={vi.fn()}
+                {...extra}
+            />,
+        );
+    }
+
+    it('places Download immediately before Refresh and packs the whole workspace', async () => {
+        downloadWorkspace.mockResolvedValue('D:/out/俄罗斯方块.tar.gz');
+        renderCloudAgent({ hideTitle: true });
+        const download = await screen.findByTestId('code-preview-workspace-download-all');
+        const refresh = screen.getByRole('button', { name: '刷新云端文件' });
+        expect(download.textContent).toBe('下载');
+        expect(download.compareDocumentPosition(refresh) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(screen.queryByText('云端工作区')).toBeNull();
+        const header = screen.getByTestId('code-preview-workspace-header');
+        expect(header.style.getPropertyValue('--wails-draggable')).toBe('no-drag');
+        expect(screen.getByTestId('code-preview-workspace-root-label').style.minWidth).toBe('0px');
+        fireEvent.click(download);
+        await waitFor(() => expect(downloadWorkspace).toHaveBeenCalledWith(instanceId, '俄罗斯方块'));
+        expect((await screen.findByTestId('code-preview-workspace-notice')).textContent).toContain('已保存到 D:/out/俄罗斯方块.tar.gz');
+    });
+
+    it('stays quiet when the save dialog is cancelled and reports a pack failure', async () => {
+        downloadWorkspace.mockResolvedValueOnce('');
+        renderCloudAgent();
+        fireEvent.click(await screen.findByTestId('code-preview-workspace-download-all'));
+        await waitFor(() => expect(downloadWorkspace).toHaveBeenCalledTimes(1));
+        expect(screen.queryByTestId('code-preview-workspace-notice')).toBeNull();
+
+        downloadWorkspace.mockRejectedValueOnce(new Error('云端归档结果无法读取'));
+        fireEvent.click(screen.getByTestId('code-preview-workspace-download-all'));
+        expect((await screen.findByTestId('code-preview-workspace-notice')).textContent).toContain('云端归档结果无法读取');
+    });
+
+    it('ignores a second click while the archive is still packing', async () => {
+        let resolveDownload: ((value: string) => void) | undefined;
+        downloadWorkspace.mockImplementationOnce(() => new Promise((resolve) => { resolveDownload = resolve; }));
+        renderCloudAgent();
+        const download = await screen.findByTestId('code-preview-workspace-download-all');
+        fireEvent.click(download);
+        fireEvent.click(download);
+        expect(downloadWorkspace).toHaveBeenCalledTimes(1);
+        expect(download.textContent).toBe('下载中…');
+        resolveDownload?.('D:/out/workspace.tar.gz');
+        await waitFor(() => expect(screen.getByTestId('code-preview-workspace-download-all').textContent).toBe('下载'));
+    });
+
+    it('hides its own button when the host header owns refresh, and still hands the action up', async () => {
+        const ready = vi.fn();
+        renderCloudAgent({ hideHeader: true, onDownloadReady: ready });
+        expect(await screen.findByText('main.cpp')).toBeTruthy();
+        expect(screen.queryByTestId('code-preview-workspace-download-all')).toBeNull();
+        await waitFor(() => expect(ready).toHaveBeenCalledWith(expect.any(Function), false));
+        const download = ready.mock.calls.at(-1)?.[0] as () => void;
+        downloadWorkspace.mockResolvedValue('D:/out/俄罗斯方块.tar.gz');
+        await act(async () => {
+            download();
+            await Promise.resolve();
+        });
+        await waitFor(() => expect(downloadWorkspace).toHaveBeenCalledWith(instanceId, '俄罗斯方块'));
+        expect((await screen.findByTestId('code-preview-workspace-notice')).textContent).toContain('已保存到 D:/out/俄罗斯方块.tar.gz');
+    });
+
+    it('keeps the same pack when the file list unmounts and comes back', async () => {
+        let resolveDownload: ((value: string) => void) | undefined;
+        downloadWorkspace.mockImplementationOnce(() => new Promise((resolve) => { resolveDownload = resolve; }));
+        const first = renderCloudAgent({ hideTitle: true });
+        fireEvent.click(await screen.findByTestId('code-preview-workspace-download-all'));
+        await waitFor(() => expect(downloadWorkspace).toHaveBeenCalledTimes(1));
+        first.unmount();
+
+        renderCloudAgent({ hideTitle: true });
+        const download = await screen.findByTestId('code-preview-workspace-download-all');
+        await waitFor(() => expect(download.textContent).toBe('下载中…'));
+        fireEvent.click(download);
+        expect(downloadWorkspace).toHaveBeenCalledTimes(1);
+        resolveDownload?.('D:/out/俄罗斯方块.tar.gz');
+        expect((await screen.findByTestId('code-preview-workspace-notice')).textContent).toContain('已保存到 D:/out/俄罗斯方块.tar.gz');
+    });
+
+    it('caps a long task name used as the archive file name', async () => {
+        const longName = `方块${'很'.repeat(90)}`;
+        renderCloudAgent({ cloudDownloadName: longName });
+        fireEvent.click(await screen.findByTestId('code-preview-workspace-download-all'));
+        await waitFor(() => expect(downloadWorkspace).toHaveBeenCalledWith(instanceId, Array.from(longName).slice(0, 80).join('')));
+    });
+
+    it('drops a .tar.gz suffix from the task name before the binding appends one', async () => {
+        renderCloudAgent({ cloudDownloadName: '俄罗斯方块.TAR.GZ' });
+        fireEvent.click(await screen.findByTestId('code-preview-workspace-download-all'));
+        await waitFor(() => expect(downloadWorkspace).toHaveBeenCalledWith(instanceId, '俄罗斯方块'));
     });
 });
 
@@ -558,6 +675,13 @@ describe('CodePreviewWorkspace context menu', () => {
         expect(workspaceErrorMessage('remote file deleted, but local cache remove failed: access denied', true, 'zh-Hans')).toBe('云端文件已删除，但本地缓存未能移除。');
         expect(workspaceErrorMessage('cloud workspace file is not in the local cache', true, 'zh-Hans')).toBe('云端文件还没有下载到本地，暂时无法预览。');
         expect(workspaceErrorMessage('preview is not ready', true, 'zh-Hans')).toBe('预览还没准备好，请重试。');
+        expect(workspaceErrorMessage('云端归档结果无法读取', true, 'en')).toBe('The cloud archive could not be read.');
+        expect(workspaceErrorMessage('没有可导出的文件', true, 'en')).toBe('There are no files to download.');
+        expect(workspaceErrorMessage('归档暂时读取失败', true, 'zh-Hans')).toBe('归档暂时读取失败，请重试。');
+        expect(workspaceErrorMessage('归档已过期，请重新打包下载', true, 'en')).toBe('The archive expired. Pack and download it again.');
+        expect(workspaceErrorMessage('归档读取位置无效', true, 'en')).toBe('The archive could not be read from that position. Pack it again.');
+        expect(workspaceErrorMessage('下载任务较多，请稍后重试', true, 'zh-Hant')).toBe('下載工作較多，請稍後重試。');
+        expect(workspaceErrorMessage('保存下载文件失败: access denied', true, 'zh-Hans')).toBe('保存下载文件失败。');
     });
 
     it('does not launch a second local open while the first is still in flight', async () => {
