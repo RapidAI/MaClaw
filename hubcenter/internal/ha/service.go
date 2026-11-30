@@ -3075,6 +3075,13 @@ func (s *Service) applyNotificationOp(ctx context.Context, op *store.HASyncOp) e
 		if existing != nil && !notification.StatusMayApply(existing.Status, item.Status) {
 			return nil
 		}
+		// A replica that predates the schedule fields omits them. Applying
+		// that JSON must not wipe a once/day already stored on this node.
+		// An explicit once or many still replaces both fields.
+		if notification.KeepStoredPinnedSchedule(item.DisplayRepeat, item.Pinned || item.PinnedForever, existing != nil) {
+			item.DisplayRepeat = existing.DisplayRepeat
+			item.DisplayCycle = existing.DisplayCycle
+		}
 		return s.notifications.Upsert(ctx, &item)
 	case OpDelete:
 		var payload struct {

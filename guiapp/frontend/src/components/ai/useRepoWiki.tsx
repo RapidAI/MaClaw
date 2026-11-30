@@ -237,20 +237,16 @@ export function useRepoWiki({
             const projectEpoch = projectEpochRef.current;
             const generation = generationRef.current;
             void (async () => {
-                try {
-                    if (statusRef.current.enabled) {
-                        const next = await RefreshRepoWiki(projectPath);
-                        commitStatusRef.current(next, generation, projectEpoch);
-                        return;
-                    }
-                    const current = await refreshStatus(true);
-                    if (!current?.enabled || projectEpochRef.current !== projectEpoch) return;
-                    const after = generationRef.current;
+                if (statusRef.current.enabled) {
                     const next = await RefreshRepoWiki(projectPath);
-                    commitStatusRef.current(next, after, projectEpoch);
-                } catch {
-                    await refreshStatus(true);
+                    commitStatusRef.current(next, generation, projectEpoch);
+                    return;
                 }
+                const current = await refreshStatus(true);
+                if (!current?.enabled || projectEpochRef.current !== projectEpoch) return;
+                const after = generationRef.current;
+                const next = await RefreshRepoWiki(projectPath);
+                commitStatusRef.current(next, after, projectEpoch);
             })();
         }, REPO_WIKI_POLL_MS);
         return () => {
@@ -322,7 +318,7 @@ export function useRepoWiki({
                     return;
                 }
                 const merged = { ...fresh, error: fresh.error || message };
-                commitStatusRef.current(merged, generation, projectEpoch);
+                if (!commitStatusRef.current(merged, generation, projectEpoch)) return;
                 if (merged.error) return;
                 if (merged.enabled && enabled) {
                     setSettingsOpen(false);

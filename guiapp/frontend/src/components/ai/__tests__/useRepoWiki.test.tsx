@@ -317,6 +317,43 @@ describe('useRepoWiki', () => {
         expect(result.current.status.enabled).toBe(true);
     });
 
+    it('does not open the wiki when an older enable response loses to a newer status', async () => {
+        api.GetRepoWiki.mockResolvedValue({ ...status(false), revision: 0 });
+        let handler: ((payload: unknown) => void) | undefined;
+        api.EventsOn.mockImplementation((_name: string, next: (payload: unknown) => void) => {
+            handler = next;
+            return () => {};
+        });
+        let resolveEnable!: (value: ReturnType<typeof status> & { revision: number }) => void;
+        api.SetRepoWikiEnabled.mockReturnValue(new Promise((resolve) => { resolveEnable = resolve; }));
+        const { result } = renderHook(() => useRepoWiki({
+            projectPath: '/repo',
+            available: true,
+            activeFilePath: '',
+            adoptFile: vi.fn(),
+            onOpened: vi.fn(),
+        }));
+        await waitFor(() => expect(api.GetRepoWiki).toHaveBeenCalledTimes(1));
+        act(() => { result.current.open(); });
+        await waitFor(() => expect(result.current.settingsOpen).toBe(true));
+
+        act(() => { result.current.setEnabled(true); });
+        await waitFor(() => expect(api.SetRepoWikiEnabled).toHaveBeenCalledWith('/repo', true));
+        api.GetRepoWiki.mockResolvedValue({ ...status(false), revision: 2 });
+        act(() => { handler?.({ project_path: '/repo' }); });
+        await waitFor(() => expect(result.current.status.revision).toBe(2));
+
+        await act(async () => {
+            resolveEnable({ ...status(true), revision: 1 });
+            await Promise.resolve();
+        });
+
+        expect(result.current.status.enabled).toBe(false);
+        expect(result.current.status.revision).toBe(2);
+        expect(result.current.settingsOpen).toBe(true);
+        expect(api.GetRepoWikiPage).not.toHaveBeenCalled();
+    });
+
     it('keeps a newer generation status when enable returns an older snapshot', async () => {
         api.GetRepoWiki.mockResolvedValue({ ...status(true), updated_at: 't0', generating: false });
         let handler: ((payload: unknown) => void) | undefined;

@@ -65,4 +65,26 @@ func normalizePinnedSchedule(repeat, cycle string, pinned, emptyRepeatIsOnce boo
 }
 
 // clientDisplayRepeat is what the desktop banner reads. A pinned row with
-// no stored value is ma
+// no stored value is many, so an old banner is not retired by the first click
+// after the hub is upgraded.
+func clientDisplayRepeat(raw string, pinned bool) string {
+	if !pinned {
+		return ""
+	}
+	if strings.EqualFold(strings.TrimSpace(raw), DisplayOnce) {
+		return DisplayOnce
+	}
+	return DisplayMany
+}
+
+func clientDisplayCycle(raw string, pinned bool) string {
+	if !pinned {
+		return ""
+	}
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case DisplayDay, DisplayWeek, DisplayMonth, DisplayYear:
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return ""
+	}
+}

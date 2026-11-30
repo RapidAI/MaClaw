@@ -562,15 +562,22 @@ func (s *Service) CreateFromCascade(ctx context.Context, req CascadeRequest) err
 	if incoming.PinnedForever {
 		incoming.Pinned = true
 	}
-	// A sender that predates the schedule fields leaves them empty. That
-	// stays many, so an already-published banner is not retired by the
-	// first click after the upgrade. A current sender's once/day is kept.
-	repeat, cycle, err := normalizePinnedSchedule(incoming.DisplayRepeat, incoming.DisplayCycle, incoming.Pinned, false)
-	if err != nil {
-		return err
+	// A sender that predates the schedule fields leaves them empty. The
+	// first insert of that payload stays many, so an already-published
+	// banner is not retired by the first click after the upgrade. A repeat
+	// push that still omits the fields keeps the stored schedule: empty is
+	// not an edit, and must not turn a stored once/day into many.
+	if keepStoredPinnedSchedule(incoming.DisplayRepeat, incoming.Pinned, existing != nil) {
+		incoming.DisplayRepeat = existing.DisplayRepeat
+		incoming.DisplayCycle = existing.DisplayCycle
+	} else {
+		repeat, cycle, err := normalizePinnedSchedule(incoming.DisplayRepeat, incoming.DisplayCycle, incoming.Pinned, false)
+		if err != nil {
+			return err
+		}
+		incoming.DisplayRepeat = repeat
+		incoming.DisplayCycle = cycle
 	}
-	incoming.DisplayRepeat = repeat
-	incoming.DisplayCycle = cycle
 
 	if existing != nil {
 		// Same normalization as the insert path. A repeat push must not keep a
