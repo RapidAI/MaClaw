@@ -2252,6 +2252,43 @@ describe('DesktopBotWorkspace', () => {
         await waitFor(() => expect(sendTask).toHaveBeenCalledTimes(3));
     });
 
+    it('keeps a pending handoff row flagged when an older ask is returned', async () => {
+        // A parked run's transcript row is still pending and carries the
+        // handoff fields: it is an ask nobody answered yet. Returning the
+        // older handoff must not strip its flags — that erases the card and
+        // its return button.
+        const now = Date.now();
+        const liveDesktop = 'http://hub.example/api/v1/desktop-handoff/abc/vnc.html?autoconnect=1';
+        localStorage.setItem('maclaw.desktopBotMessages.v1', JSON.stringify({
+            alice: {
+                bot_1: [
+                    { id: `m-${now.toString(36)}-first`, role: 'assistant', content: '这一步是支付。', userControl: true, attentionReason: 'payment_confirm', handoffUrl: liveDesktop },
+                    { id: `m-${now.toString(36)}-parked`, role: 'assistant', content: '又一步支付，等你完成。', pending: true, phase: 'execute', userControl: true, attentionReason: 'payment_confirm', handoffUrl: liveDesktop },
+                ],
+            },
+        }));
+        listBots.mockResolvedValue([{ id: 'bot_1', title: '值班', description: '共用桌面', instance_id: 'inst_1' }]);
+        watchBot.mockResolvedValue({ novnc_url: liveDesktop, user_control: true, attention_reason: 'payment_confirm', input_granted: true });
+        let sends = 0;
+        sendTask.mockImplementation(async (botId: string) => {
+            sends += 1;
+            return { request_id: `desktop-bot-parked${sends}`, deferred: true, session_key: `alice:${botId}` };
+        });
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('值班'));
+        await takeOverComputerForHandoff();
+        fireEvent.click(await screen.findByTestId('desktop-bot-return-control'));
+        await waitFor(() => expect(sendTask).toHaveBeenCalledTimes(1));
+        const items = messagesForBot('alice', 'bot_1');
+        const parked = items.find(item => item.id.endsWith('-parked'));
+        const first = items.find(item => item.id.endsWith('-first'));
+        expect(parked?.pending).toBe(true);
+        expect(parked?.userControl).toBe(true);
+        expect(parked?.attentionReason).toBe('payment_confirm');
+        expect(first?.userControl).toBeFalsy();
+        expect(first?.attentionReason).toBeFalsy();
+    });
+
     it('opens the button when the continuation ends on the captcha code, and keeps it shut for the leftover picture', async () => {
         listBots.mockResolvedValue([{ id: 'bot_1', title: '值班', description: '共用桌面', instance_id: 'inst_1' }]);
         const liveDesktop = 'http://hub.example/api/v1/desktop-handoff/abc/vnc.html?autoconnect=1';

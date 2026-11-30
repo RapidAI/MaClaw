@@ -3619,12 +3619,16 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
     // one. They must not unlock a different display that happens to be up.
     const liveOnShownScreen = !!selected && (screensForMode[selected.id]?.mode === 'isolated' ? screenPickNow === selected.id : shownSharedScreen);
     // The continuation a return started: a pending bubble of this bot that
-    // began at or after the return, or a run still marked on its desktop.
+    // began at or after the return, or a run still marked on its desktop. A
+    // bubble already carrying an ask is the next episode waiting on the
+    // person, not the return's continuation.
     const returnedHandoffFor = (botId: string): ReturnedHandoff | undefined => {
         const closed = botId ? handoffClosedRef.current[botId] : undefined;
         if (!closed) return undefined;
         const alive = (desktopRunByBotRef.current[botId] || 0) > 0 || transcriptForBot(userId, botId).some(item => (
-            item.role === 'assistant' && item.pending === true && !pendingReplyIsStale(item) && botMessageStartedAt(item.id) >= closed.at
+            item.role === 'assistant' && item.pending === true && !pendingReplyIsStale(item)
+            && !(item.userControl || String(item.attentionReason || '').trim() !== '')
+            && botMessageStartedAt(item.id) >= closed.at
         ));
         return returnedHandoffLive(closed, Date.now(), alive) ? closed : undefined;
     };
@@ -4227,7 +4231,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
         const stored = transcriptForBot(userId, botId);
         if (!stored.some(item => item.userControl || item.attentionReason)) return;
         commit(botId, stored.map(item => (
-            item.userControl || item.attentionReason ? { ...item, userControl: false, attentionReason: '' } : item
+            item.pending ? item : item.userControl || item.attentionReason ? { ...item, userControl: false, attentionReason: '' } : item
         )));
         // The keyboard is back, so a message that was waiting out this handoff
         // can run. drainIfIdle no-ops while this bot is still in a turn.
@@ -5655,7 +5659,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
             const messageId = !joined && handed?.accepted && requestId ? messageID() : '';
             if (messageId) pendingRef.current.set(requestId, { botId, messageId, settled: false, admitted: true });
             const stored = transcriptForBot(userId, botId).map(item => (
-                item.userControl || item.attentionReason ? { ...item, userControl: false, attentionReason: '' } : item
+                item.pending ? item : item.userControl || item.attentionReason ? { ...item, userControl: false, attentionReason: '' } : item
             ));
             if (messageId) stored.push({ id: messageId, role: 'assistant', content: '', pending: true, phase: 'execute', requestId });
             const joinedLine = joined ? String(handed?.reply?.send_to_user || handed?.reply?.text || '').trim() : '';
@@ -5681,7 +5685,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
             const handedOnHub = !!rows && rows.some(row => row && row.status === 'running' && !row.stale);
             if (timedOut || handedOnHub) {
                 const stored = transcriptForBot(userId, botId).map(item => (
-                    item.userControl || item.attentionReason ? { ...item, userControl: false, attentionReason: '' } : item
+                    item.pending ? item : item.userControl || item.attentionReason ? { ...item, userControl: false, attentionReason: '' } : item
                 ));
                 commit(botId, stored);
                 setHandoffNotice(prev => prev?.botId === botId ? null : prev);
@@ -6690,7 +6694,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
             if (item.role === 'assistant' && item.pending && pendingReplyIsStale(item) && !live && !listed) {
                 return { ...item, pending: false, userControl: false, attentionReason: '', content: item.content || text.userControl };
             }
-            if (takingKeyboard && (item.userControl || item.attentionReason)) return { ...item, userControl: false, attentionReason: '' };
+            if (takingKeyboard && !item.pending && (item.userControl || item.attentionReason)) return { ...item, userControl: false, attentionReason: '' };
             return item;
         });
         const earlier = earlierUserAsks(prior, content, mode);
@@ -7213,7 +7217,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
             const resuming = continuationQueued(item);
             const next = stored.map(entry => {
                 let copy = entry;
-                if (resuming && (copy.userControl || copy.attentionReason)) {
+                if (resuming && !copy.pending && (copy.userControl || copy.attentionReason)) {
                     copy = { ...copy, userControl: false, attentionReason: '' };
                 }
                 if (!cleared && copy.role === 'user' && copy.queued && (copy.content === item.text || (!!item.userText && copy.content === item.userText))) {
@@ -7687,7 +7691,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
         clearLiveFlags(botId);
         latchRef.current[botId] = true;
         const stored = transcriptForBot(userId, botId).map(item => (
-            item.userControl || item.attentionReason ? { ...item, userControl: false, attentionReason: '' } : item
+            item.pending ? item : item.userControl || item.attentionReason ? { ...item, userControl: false, attentionReason: '' } : item
         ));
         commit(botId, stored);
         setHandoffNotice(prev => prev?.botId === botId ? null : prev);
