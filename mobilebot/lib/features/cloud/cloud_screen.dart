@@ -1161,7 +1161,9 @@ class _CloudTaskDrawer extends ConsumerWidget {
                 ),
                 IconButton(
                   tooltip: context.S.cloudManageInstances,
-                  onPressed: () => context.go('/cloud'),
+                  onPressed: () => context.canPop()
+                      ? context.pop()
+                      : context.go('/cloud'),
                   icon: const Icon(Icons.settings_outlined),
                 ),
               ],
