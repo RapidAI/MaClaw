@@ -968,6 +968,10 @@ func (g *Generator) renderPagedMarkdown(pdf *gopdf.GoPdf, layout pdfPageLayout, 
 			return nil
 		}
 	}
+	// Download the public figures before pagination. The pager re-walks the
+	// body many times; doing this first lets those walks share one fetch
+	// instead of discovering each picture in order.
+	prefetchRemoteImages(spec.Content, m.scratch)
 	currentY := firstPageY
 	for len(blocks) > 0 {
 		fitCount, err := m.fitBlockPrefix(layout, currentY, blocks, spec.Colorful)

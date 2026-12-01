@@ -994,7 +994,11 @@ func markdownImageToHTML(scratch *dataURLScratch, line string, colorful bool, st
 	}
 	alt := strings.TrimSpace(matches[1])
 	rawPath := strings.TrimSpace(matches[2])
+	remoteDest := remoteImageDestination(rawPath)
 	imagePath, ok := resolveMarkdownImagePath(scratch, rawPath)
+	if !ok && scratch != nil && isRemoteURL(remoteDest) {
+		imagePath, ok = scratch.resolveRemote(remoteDest)
+	}
 	captionColor := "#666"
 	if style.ID != "" {
 		captionColor = cssHex(style.Colors.Meta)
@@ -1002,18 +1006,29 @@ func markdownImageToHTML(scratch *dataURLScratch, line string, colorful bool, st
 		captionColor = "#0f766e"
 	}
 	if ok {
-		caption := ""
-		if alt != "" {
-			caption = fmt.Sprintf(`<p style="font-size:9pt; color:%s"><i>%s</i></p>`, captionColor, inlineMD(escapeHTML(alt)))
-		}
-		width, height := fittedMarkdownImageSize(imagePath)
-		return fmt.Sprintf(`<p><img src="%s" width="%d" height="%d"/></p>%s`, escapeHTMLAttr(imagePath), width, height, caption), true
+		return markdownEmbeddedImageHTML(imagePath, alt, captionColor), true
 	}
 	label := fmt.Sprintf("<p%s><b>图片：</b>%s</p>", paperBodyStyle(false, "", style), inlineMD(escapeHTML(fallbackText(alt, "未命名图片"))))
-	if isRemoteURL(rawPath) {
-		return label + fmt.Sprintf(`<p style="font-size:9pt; color:%s"><i>暂不支持远程图片：%s</i></p>`, captionColor, inlineMD(escapeHTML(rawPath))), true
+	if isRemoteURL(remoteDest) {
+		// No scratch means this call is not a render, so there is nowhere to
+		// put a downloaded file. A render that tried and failed says so.
+		note := "暂不支持远程图片"
+		shown := trimShownImageTarget(remoteDest)
+		if scratch != nil {
+			note = "图片下载失败"
+		}
+		return label + fmt.Sprintf(`<p style="font-size:9pt; color:%s"><i>%s：%s</i></p>`, captionColor, note, inlineMD(escapeHTML(shown))), true
 	}
 	return label + fmt.Sprintf(`<p style="font-size:9pt; color:%s"><i>图片未找到：%s</i></p>`, captionColor, inlineMD(escapeHTML(rawPath))), true
+}
+
+func markdownEmbeddedImageHTML(imagePath, alt, captionColor string) string {
+	caption := ""
+	if alt != "" {
+		caption = fmt.Sprintf(`<p style="font-size:9pt; color:%s"><i>%s</i></p>`, captionColor, inlineMD(escapeHTML(alt)))
+	}
+	width, height := fittedMarkdownImageSize(imagePath)
+	return fmt.Sprintf(`<p><img src="%s" width="%d" height="%d"/></p>%s`, escapeHTMLAttr(imagePath), width, height, caption)
 }
 
 // fittedMarkdownImageSize keeps a chart inside the area above the footer on
@@ -1120,7 +1135,7 @@ func resolveMarkdownImagePath(scratch *dataURLScratch, rawPath string) (string, 
 	path = filepath.FromSlash(path)
 	if filepath.IsAbs(path) {
 		if _, err := os.Stat(path); err == nil {
-			return path, true
+			return scratch.embeddableLocalImage(path), true
 		}
 		return "", false
 	}
@@ -1130,7 +1145,7 @@ func resolveMarkdownImagePath(scratch *dataURLScratch, rawPath string) (string, 
 	}
 	absPath := filepath.Join(cwd, path)
 	if _, err := os.Stat(absPath); err == nil {
-		return absPath, true
+		return scratch.embeddableLocalImage(absPath), true
 	}
 	return "", false
 }

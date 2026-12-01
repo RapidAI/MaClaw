@@ -207,6 +207,7 @@ func TestDeliverReadsTheDesktopFile(t *testing.T) {
 func TestDesktopDocumentPromptBarsABlankFirstPage(t *testing.T) {
 	for _, want := range []string{
 		"prefer the bot_generate_pdf tool",
+		"![caption](https://public-image)",
 		"never adds a cover",
 		"do not put a page break",
 		"empty first section",

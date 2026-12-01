@@ -572,7 +572,7 @@ func RegisterCoreTools(r *CoreToolRegistry, deps CoreToolDeps) {
 		Description: "Office/PDF/text document tool. Text extraction is one action: read_document (auto-detect .pdf/.doc/.docx/.xls/.xlsx/.csv/.ppt/.pptx, text files, .dwg/.dxf, .glb/.gltf, .epub, .mobi, .adoc/.asciidoc, and .eml; PDF columns and aligned tables are restored; DOCX/PPTX/XLSX also return comments, formulas, revisions, charts, and SmartArt). Other actions: read_excel, write_excel, read_pptx, write_pptx, preview_pptx, generate_pdf. read_excel is spreadsheet-only and read_pptx is PPTX-only. write_pptx renders a designed deck (each theme has its own cover, header, section divider, cards, timeline, comparison, KPI, and quote motif; theme auto or clean/magazine/eink/dashboard/retro/sketch/whiteboard/handmade/research/mckinsey/official/course/finance/aurora/marketing/medical/boardroom/emerald/summit/violet/nova/graphite or custom style id, with purpose selecting a style when theme is auto; slide layout auto/bullets/cards/timeline/comparison/section/agenda/kpi/quote/closing). preview_pptx renders a .pptx deck to per-slide PNG/JPEG images on demand.",
 		Properties: map[string]interface{}{
 			"action":       map[string]string{"type": "string", "description": "read_document/read_doc/read_docx/read_pdf/read_excel/write_excel/read_pptx/write_pptx/preview_pptx/generate_pdf"},
-			"content":      map[string]string{"type": "string", "description": "Markdown body for generate_pdf"},
+			"content":      map[string]string{"type": "string", "description": "Markdown body for generate_pdf. A figure on its own line ![caption](public-https-url or local image path) is embedded."},
 			"title":        map[string]string{"type": "string", "description": "PDF cover title for generate_pdf"},
 			"doc_type":     map[string]string{"type": "string", "description": workflowDocSchemaDocTypeDescription()},
 			"phase_id":     map[string]string{"type": "string", "description": workflowDocSchemaPhaseIDDescription()},
@@ -598,9 +598,9 @@ func RegisterCoreTools(r *CoreToolRegistry, deps CoreToolDeps) {
 
 	r.Register(ToolEntry{
 		Name:        "generate_pdf",
-		Description: "Render current facts as a PDF. title is the cover heading; phase_id/doc_type optionally select a stable ASCII filename prefix.",
+		Description: "Render current facts as a PDF. title is the cover heading; phase_id/doc_type optionally select a stable ASCII filename prefix. A figure on its own line is embedded: ![caption](https://public-host/image.png) for a public PNG, JPEG, GIF, WebP, or BMP, or a local image path, or a data:image URL.",
 		Properties: map[string]interface{}{
-			"content":  map[string]string{"type": "string", "description": "Markdown document body"},
+			"content":  map[string]string{"type": "string", "description": "Markdown document body. Put each image on its own line as ![caption](public-https-url), a local image path, or a data:image URL."},
 			"title":    map[string]string{"type": "string", "description": "PDF cover title"},
 			"doc_type": map[string]string{"type": "string", "description": workflowDocSchemaDocTypeDescription()},
 			"phase_id": map[string]string{"type": "string", "description": workflowDocSchemaPhaseIDDescription()},

@@ -3288,7 +3288,9 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
 .mc-task-pane .sidebar-task-row {
   position: relative;
   min-height: 0;
-  align-items: center !important;
+  /* The mark and the place icon sit on the name line. Centering them
+     on the card drops both between the title and the last-run time. */
+  align-items: flex-start !important;
   gap: 4px !important;
   /* 1px block margin on each card. The row sits inside an unstyled wrapper,
      and adjacent flex items do not collapse those margins, so the slit
@@ -3303,7 +3305,12 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
   /* Selecting the title fights the row drag and the gesture never starts. */
   user-select: none;
 }
-.mc-task-pane .sidebar-task-row > span { align-self: center; }
+/* The direct-child span rule counts the element and the class inside
+   :not(), so it beats an attribute-only place-icon rule and centers the
+   laptop and cloud glyphs on the two-line card. Exclude that icon here.
+   The later pin names the span too, so the selectors tie if this
+   exclusion is dropped and source order keeps the glyph on the name. */
+.mc-task-pane .sidebar-task-row > span:not(.mc-task-status):not([data-testid^="task-place-icon-"]) { align-self: center; }
 .mc-task-pane .sidebar-task-row > .stsm-row-body { align-self: stretch; }
 .mc-task-pane .sidebar-task-row strong,
 .mc-task-pane .sidebar-task-row [data-task-title] {
@@ -3321,9 +3328,9 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
   letter-spacing: 0;
   color: var(--theme-text-primary);
   /* The task-type glyph trails the title. The generic `.stsm-row-title`
-     `flex: 1` would absorb all free space and push the glyph against the
-     timestamp, so the title shrinks to its content instead; it still ellipsizes
-     via `min-width: 0`, and the timestamp keeps `margin-left: auto`. */
+     `flex: 1` would absorb all free space and push the glyph to the row
+     edge, so the title shrinks to its content instead; it still ellipsizes
+     via `min-width: 0`, and the more button keeps `margin-left: auto`. */
   flex: 0 1 auto;
 }
 .mc-task-pane .sidebar-task-row.is-active .stsm-row-title {
@@ -3351,19 +3358,62 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
 }
 .mc-sidebar-task-title-row {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 6px;
   min-width: 0;
   width: 100%;
 }
 .mc-sidebar-task-time {
-  flex: 0 0 auto;
-  margin-left: auto;
+  display: block;
+  margin-top: 1px;
+  /* Muted is already the lighter ink. Mixing it further with the page
+     wash drops it under the title's contrast on both light and dark. */
   color: var(--theme-text-muted);
   font-size: 11px;
-  font-weight: 500;
-  line-height: 1.2;
+  font-weight: 400;
+  line-height: 1.35;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* The office shell paints every `.sidebar button` (radius, color
+   transition) and `.sidebar button:hover` (accent wash). Those are
+   0,1,1 and 0,2,1. Anchoring here is 0,3,0 / 0,4,0, so the "…" control
+   stays quiet. The pane focus-visible outline outranks this rule and
+   stays for the keyboard. */
+.mc-task-pane .sidebar-task-row .mc-task-row-more {
+  appearance: none;
+  position: relative;
+  flex: 0 0 auto;
+  margin-left: auto;
+  width: 22px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--theme-text-muted);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transform: none;
+  transition: none;
+}
+.mc-task-pane .sidebar-task-row .mc-task-row-more::before {
+  content: "";
+  position: absolute;
+  inset: -4px;
+}
+.mc-task-pane .sidebar-task-row .mc-task-row-more:hover,
+.mc-task-pane .sidebar-task-row .mc-task-row-more:active,
+.mc-task-pane .sidebar-task-row .mc-task-row-more:focus,
+.mc-task-pane .sidebar-task-row .mc-task-row-more:focus-visible {
+  background: transparent;
+  color: var(--theme-text-muted);
+  border-radius: 4px;
+  box-shadow: none;
+  transform: none;
 }
 .mc-task-pane .stsm-drag-handle-wrap {
   position: absolute;
@@ -3428,11 +3478,19 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  align-self: center;
+  /* Sit on the title line. The row is two lines once the last-run time
+     is under the name, and centering would drop the mark between them. */
+  align-self: flex-start;
+  margin-top: 1px;
   /* The drag grip sits on the left 12px and only appears on hover.
      Color stays on the [data-status] rules below; this selector is
      more specific and would otherwise paint every glyph muted. */
   margin-left: 4px;
+}
+/* Same top inset as the status mark: a 16px glyph on the 13px name line. */
+.mc-task-pane .sidebar-task-row > span[data-testid^="task-place-icon-"] {
+  align-self: flex-start;
+  margin-top: 1px;
 }
 .mc-task-status svg {
   display: block;

@@ -53,6 +53,11 @@ type PublishSpec struct {
 	// EditorURL is the page where a new post is written; the run opens it
 	// itself when the tab is elsewhere.
 	EditorURL string
+	// DraftURL is the editor page of the draft this post continues (a retry
+	// of this run's own draft, or one the person asked to continue). When set
+	// it is the page observe opens instead of EditorURL, so a retry never
+	// starts a second draft.
+	DraftURL string
 	// EditURL opens a published post for editing ({url} is the post URL);
 	// with it a picture missing from the live post is put back.
 	EditURL     string
@@ -228,6 +233,11 @@ func RunPublish(d PublishDriver, spec PublishSpec) (*PublishReport, error) {
 		spec.SuccessTexts = publishSuccessTexts
 	}
 	p := &publishRun{d: d, spec: spec, rep: &PublishReport{}, doc: parseRichBody(spec.Body, len(spec.Files), spec.PlainBold), discoverSubmit: discover}
+	if strings.TrimSpace(p.spec.DraftURL) != "" {
+		// A named draft is continued by definition; otherwise foreignDraft
+		// would treat that very page as a draft to abandon.
+		p.spec.ReuseDraft = true
+	}
 	if b := p.doc.badAnchors; len(b) > 0 {
 		p.rep.State = PublishNotSubmitted
 		p.rep.Stuck = "spec"
@@ -601,10 +611,15 @@ func (p *publishRun) bodyExpr() string {
 // observe opens the editor (EditorURL) when the tab is elsewhere and waits
 // for it to show; a page without one is the named outcome no_editor.
 func (p *publishRun) observe() (string, error) {
-	if p.spec.EditorURL != "" {
+	target := p.spec.EditorURL
+	if p.spec.DraftURL != "" {
+		target = p.spec.DraftURL
+		p.rep.fact("resume_draft", 1)
+	}
+	if target != "" {
 		cur, _ := p.eval("location.href")
 		p.see(cur) // an earlier post's result page is never this run's
-		fresh := !samePage(cur, p.spec.EditorURL)
+		fresh := !samePage(cur, target)
 		if !fresh && foreignDraft(cur, p.spec) {
 			// A restored tab on an old draft (editor.csdn.net/md?articleId=…
 			// of an earlier session): writing there edits that draft and its
@@ -614,9 +629,9 @@ func (p *publishRun) observe() (string, error) {
 			p.rep.fact("fresh_editor", 1)
 		}
 		if fresh {
-			if err := p.navigate(p.spec.EditorURL); err != nil {
+			if err := p.navigate(target); err != nil {
 				p.noEditor = true
-				return "", fmt.Errorf("could not open the editor %s: %v", p.spec.EditorURL, err)
+				return "", fmt.Errorf("could not open the editor %s: %v", target, err)
 			}
 		}
 	}

@@ -47,6 +47,7 @@ func desktopPublish(scope agentruntime.Scope, session *browser.BrowserAgentSessi
 		ConfirmTexts:   desktopStrList(args, "confirm_texts"),
 		VerifyURL:      desktopArg(args, "verify_url"),
 		EditURL:        desktopArg(args, "edit_url"),
+		DraftURL:       desktopArg(args, "draft_url"),
 		VerifyAPI:      desktopArg(args, "verify_api"),
 		Tags:           desktopStrList(args, "tags"),
 		Category:       desktopArg(args, "category"),
@@ -75,13 +76,17 @@ func desktopPublish(scope agentruntime.Scope, session *browser.BrowserAgentSessi
 	if spec.EditURL == "" {
 		spec.EditURL = ts.EditURL
 	}
-	// A new post opens a fresh editor; only this run's own drafts (an
-	// earlier call that failed) or a draft the person asked to continue
-	// (reuse_draft=true) are written on.
+	// A new post opens a fresh editor. A retry in the same run resumes the
+	// newest draft its earlier publish call left instead of opening another
+	// editor; a draft the person asked to continue can be named explicitly
+	// with draft_url (or reuse_draft=true when the tab already shows it).
 	if rec, ok := desktopPublishRecordOf(scope.RunID); ok {
 		spec.OwnDrafts = append([]string(nil), rec.Drafts...)
+		if spec.DraftURL == "" && len(spec.OwnDrafts) > 0 {
+			spec.DraftURL = spec.OwnDrafts[len(spec.OwnDrafts)-1]
+		}
 	}
-	spec.ReuseDraft = desktopArgBool(args, "reuse_draft")
+	spec.ReuseDraft = desktopArgBool(args, "reuse_draft") || spec.DraftURL != ""
 	expURL := spec.EditorURL
 	if expURL == "" {
 		expURL = session.CurrentURL()

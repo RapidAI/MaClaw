@@ -66,7 +66,7 @@ type semanticToolsSearchEntry struct {
 var semanticToolsSearchInventory = []semanticToolsSearchEntry{
 	{"web_search", "Search the public web.", "information.search.web"},
 	{"web_fetch", "Fetch the content of one web page.", tool.CapabilityInformationFetchWeb},
-	{"generate_pdf", "Render current facts as a PDF and deliver it.", "document.generate.file"},
+	{"generate_pdf", "Render current facts as a PDF and deliver it, including public or local images written as Markdown.", "document.generate.file"},
 	{"office", "Write a spreadsheet (.xlsx) or presentation (.pptx) into the workspace.", tool.CapabilityDocumentWriteOffice},
 	{"bash", "Run one local command in the bound workspace.", tool.CapabilityShellExecuteLocal},
 	{"delegate_task", "Delegate one self-contained subtask to the coding agent.", tool.CapabilityAgentDelegateSubtask},

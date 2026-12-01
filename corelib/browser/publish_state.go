@@ -117,8 +117,18 @@ func (p *publishRun) waitEditorReady() error {
 			return nil
 		}
 		why = reason
-		// A failed upload will not become ready by waiting.
-		if facts.UploadsFailed > 0 || time.Now().After(deadline) {
+		// A failed upload will not become ready by waiting. Name the failed
+		// request and status; "4 upload requests failed" alone leaves the model
+		// guessing whether the file type, size, login or site caused it.
+		if facts.UploadsFailed > 0 {
+			if p.net != nil {
+				if detail := p.net.uploadFailureText(time.Now().Add(-publishUploadLookback)); detail != "" {
+					why += ": " + detail
+				}
+			}
+			return fmt.Errorf("editor is not ready to submit: %s; nothing was submitted", why)
+		}
+		if time.Now().After(deadline) {
 			return fmt.Errorf("editor is not ready to submit: %s; nothing was submitted", why)
 		}
 		time.Sleep(300 * time.Millisecond)

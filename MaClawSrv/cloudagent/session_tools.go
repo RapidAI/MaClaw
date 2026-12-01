@@ -213,11 +213,11 @@ func (h *agentHost) routedTools() []map[string]interface{} {
 		}))
 	}
 	if h.pdfListed() {
-		tools = append(tools, fnTool("generate_pdf", "把完整 Markdown 渲染成 PDF，并作为本轮文件产物交给对话。", map[string]interface{}{
+		tools = append(tools, fnTool("generate_pdf", "把完整 Markdown 渲染成 PDF，并作为本轮文件产物交给对话。单独一行的 ![说明](https://公网图片地址) 会下载并嵌进 PDF，支持公网 PNG、JPEG、GIF、WebP、BMP。", map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
 				"title":   map[string]interface{}{"type": "string"},
-				"content": map[string]interface{}{"type": "string"},
+				"content": map[string]interface{}{"type": "string", "description": "完整 Markdown。图片单独占一行：![说明](https://公网图片地址)。"},
 			},
 			"required": []string{"content"},
 		}))

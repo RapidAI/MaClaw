@@ -83,6 +83,18 @@ type dataURLScratch struct {
 	err  error
 	mu   sync.Mutex
 	seen map[string]string
+	// remoteMemo remembers a public-image download for this render. An empty
+	// path is a failure, so a later measurement does not fetch it again.
+	// remoteAttempts counts downloads that were started. A URL refused before
+	// any dial (private, link-local, or credentialed) is remembered and does
+	// not count. remoteFlight joins concurrent callers onto that one download.
+	remoteMemo     map[string]string
+	remoteAttempts int
+	remoteFlight   map[string]*remoteFlight
+	// localMemo remembers a filesystem figure for this render, keyed by
+	// path, size, and modification time. An empty value means the original
+	// file is what gets embedded. A path means the redrawn file.
+	localMemo map[string]string
 }
 
 func newDataURLScratch() *dataURLScratch {
@@ -154,8 +166,18 @@ func (s *dataURLScratch) resolve(raw string) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	sum := sha256.Sum256(data)
-	key := hex.EncodeToString(sum[:]) + ext
+	// The same redraw a downloaded figure gets: EXIF turned upright,
+	// progressive and CMYK JPEG redrawn, WebP and BMP stored as PNG.
+	// A picture this refuses (too big, or not a picture) keeps the bytes
+	// splitDataURL already accepted, so a large JPEG still embeds.
+	storeExt, store := ext, data
+	if nExt, nData, nErr := normalizeRemoteImage(data); nErr == nil {
+		storeExt, store = nExt, nData
+	} else if _, _, decErr := image.DecodeConfig(bytes.NewReader(data)); decErr != nil {
+		return "", false
+	}
+	sum := sha256.Sum256(store)
+	key := hex.EncodeToString(sum[:]) + storeExt
 
 	s.mu.Lock()
 	cached, found := s.seen[key]
@@ -170,11 +192,8 @@ func (s *dataURLScratch) resolve(raw string) (string, bool) {
 	if err != nil || dir == "" {
 		return "", false
 	}
-	if _, _, err := image.DecodeConfig(bytes.NewReader(data)); err != nil {
-		return "", false
-	}
 	path := filepath.Join(dir, key)
-	if err := os.WriteFile(path, data, 0o600); err != nil {
+	if err := os.WriteFile(path, store, 0o600); err != nil {
 		return "", false
 	}
 
@@ -182,6 +201,67 @@ func (s *dataURLScratch) resolve(raw string) (string, bool) {
 	s.seen[key] = path
 	s.mu.Unlock()
 	return path, true
+}
+
+// embeddableLocalImage returns the file the renderer should place for a
+// filesystem figure. A nil scratch leaves the path alone: callers outside a
+// render have nowhere to put a redrawn file, and a path that is not a picture
+// still has to stay an image tag.
+//
+// Bytes GoPDF can copy are left in place. Bytes it would place as a blank
+// (progressive or CMYK JPEG, a sideways EXIF tag) or drop (WebP, BMP, a
+// 16-bit or interlaced PNG) are redrawn once into this scratch. A file past
+// the redraw budget, or one that does not decode, stays the original path.
+func (s *dataURLScratch) embeddableLocalImage(path string) string {
+	if s == nil || path == "" {
+		return path
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() || info.Size() <= 0 || info.Size() > int64(remoteImageMaxBytes) {
+		return path
+	}
+	key := fmt.Sprintf("%s\x00%d\x00%d", path, info.Size(), info.ModTime().UnixNano())
+	s.mu.Lock()
+	rewritten, found := "", false
+	if s.localMemo != nil {
+		rewritten, found = s.localMemo[key]
+	}
+	s.mu.Unlock()
+	if found {
+		if rewritten == "" {
+			return path
+		}
+		if st, statErr := os.Stat(rewritten); statErr == nil && !st.IsDir() {
+			return rewritten
+		}
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil || int64(len(data)) != info.Size() {
+		return path
+	}
+	ext, payload, err := normalizeRemoteImage(data)
+	out := ""
+	if err == nil && !bytes.Equal(payload, data) {
+		dir, dirErr := s.dirFor()
+		if dirErr == nil && dir != "" {
+			sum := sha256.Sum256(payload)
+			candidate := filepath.Join(dir, "l"+hex.EncodeToString(sum[:])+ext)
+			if writeErr := os.WriteFile(candidate, payload, 0o600); writeErr == nil {
+				out = candidate
+			}
+		}
+	}
+	s.mu.Lock()
+	if s.localMemo == nil {
+		s.localMemo = make(map[string]string)
+	}
+	s.localMemo[key] = out
+	s.mu.Unlock()
+	if out == "" {
+		return path
+	}
+	return out
 }
 
 // pngSignature is the 8-byte header of a PNG file.

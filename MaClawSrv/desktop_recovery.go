@@ -1382,5 +1382,5 @@ func desktopRecoverNothingWaiting(scope agentruntime.Scope, args map[string]any)
 	if desktopRouteDown(scope.RunID) {
 		out += " The browser connection is failing; the next browser step reconnects first (screenshot shows the screen meanwhile)."
 	}
-	return out + " Next: call action=publish again (it reconnects and opens a fresh editor), or request_takeover, or report this part as not done with the error."
+	return out + " Next: call action=publish again with the full title, body and files (it reconnects and resumes this run's own draft instead of opening another editor), or request_takeover, or report this part as not done with the error."
 }

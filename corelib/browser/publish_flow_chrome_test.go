@@ -180,10 +180,13 @@ func fixtureServer(t *testing.T, page string) (*httptest.Server, *fixtureSite) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mux.HandleFunc("/edit", func(w http.ResponseWriter, r *http.Request) {
+	editorPage := func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write(html)
-	})
+	}
+	mux.HandleFunc("/edit", editorPage)
+	mux.HandleFunc("/write", editorPage)
+	mux.HandleFunc("/p/123/edit", editorPage)
 	mux.HandleFunc("/img/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "image/svg+xml")
 		fmt.Fprint(w, `<svg xmlns="http://www.w3.org/2000/svg" width="200" height="120"><rect width="200" height="120" fill="#48c"/></svg>`)
@@ -352,6 +355,32 @@ func TestPublishFlowZhihuLikeDraftBody(t *testing.T) {
 	}
 	if !strings.Contains(rep.ResultURL, "/p/123") {
 		t.Fatalf("result url %q", rep.ResultURL)
+	}
+}
+
+// A retry that knows its draft opens that draft, not the blank editor that
+// would autosave a second one (Zhihu's /write does exactly that).
+func TestPublishFlowZhihuLikeResumesDraft(t *testing.T) {
+	addr := startFixtureChrome(t)
+	srv, site := fixtureServer(t, "zhihu_like.html")
+	d := fixtureTab(t, addr, "about:blank")
+	spec := PublishSpec{
+		Title:      "Hugging Face Daily Papers 10.18 摘要",
+		Body:       fixtureBody,
+		EditorURL:  srv.URL + "/write",
+		DraftURL:   srv.URL + "/p/123/edit",
+		StepBudget: 20 * time.Second,
+	}
+	rep, err := RunPublish(d, spec)
+	t.Log(rep.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Facts["resume_draft"] != 1 {
+		t.Fatalf("draft was not resumed: facts=%v", rep.Facts)
+	}
+	if len(site.published) != 1 {
+		t.Fatalf("published %+v", site.published)
 	}
 }
 

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { __resetWorkspaceDirectoryCacheForTests } from '../../ai/CodePreviewWorkspace';
 import { __resetCloudAgentWorkspaceDownloadsForTests, downloadCloudAgentProjectWorkspace } from '../../ai/remoteWorkspaceDownload';
-import { abbreviateTaskFolderLabel, applyTaskListOrder, cloudWorkspaceNameMapFromEntitlement, countRunningTaskRows, groupTasksByWorkingDirectory, groupTasksIntoFolders, layoutWorkdirEntries, moveTaskKeysToFront, newTaskSeedForWorkdirFolder, placeTaskOrderKeyAmong, TASK_WORKDIR_PIN_RESTORE_STORAGE_KEY, TASK_WORKDIR_PIN_STORAGE_KEY, isActiveTaskRow, isProjectTabOpen, localWorkspaceFolderName, normalizeTaskFolderOrder, reorderTaskBlocks, reorderTaskListFolders, SidebarTaskManagement, sortTaskManagementItems, TASK_ARCHIVE_EXPANDED_STORAGE_KEY, TASK_ARCHIVE_STORAGE_KEY, TASK_FOLDER_COLLAPSE_STORAGE_KEY, TASK_FOLDER_ORDER_STORAGE_KEY, TASK_LIST_ORDER_STORAGE_KEY, TASK_WORKDIR_COLLAPSE_STORAGE_KEY, taskCreationLabel, taskHomeFolderKind, taskListFolderKind, taskListStatusKind, taskOrderKey, taskSecondaryLabelFor, taskStatusBucketFor, taskWorkdirCollapseKey, taskWorkingDirectoryIdentity, workflowStatusForTask, workflowStatusForTaskRow, workdirFolderTaskType } from '../SidebarTaskManagement';
+import { abbreviateTaskFolderLabel, applyTaskListOrder, cloudWorkspaceNameMapFromEntitlement, countRunningTaskRows, groupTasksByWorkingDirectory, groupTasksIntoFolders, layoutWorkdirEntries, moveTaskKeysToFront, newTaskSeedForWorkdirFolder, placeTaskOrderKeyAmong, TASK_WORKDIR_PIN_RESTORE_STORAGE_KEY, TASK_WORKDIR_PIN_STORAGE_KEY, isActiveTaskRow, isProjectTabOpen, localWorkspaceFolderName, normalizeTaskFolderOrder, reorderTaskBlocks, reorderTaskListFolders, SidebarTaskManagement, sortTaskManagementItems, TASK_ARCHIVE_EXPANDED_STORAGE_KEY, TASK_ARCHIVE_STORAGE_KEY, TASK_FOLDER_COLLAPSE_STORAGE_KEY, TASK_FOLDER_ORDER_STORAGE_KEY, TASK_LIST_ORDER_STORAGE_KEY, TASK_WORKDIR_COLLAPSE_STORAGE_KEY, taskCreationLabel, taskRecentTimeLabel, taskHomeFolderKind, taskListFolderKind, taskListStatusKind, taskOrderKey, taskSecondaryLabelFor, taskStatusBucketFor, taskWorkdirCollapseKey, taskWorkingDirectoryIdentity, workflowStatusForTask, workflowStatusForTaskRow, workdirFolderTaskType } from '../SidebarTaskManagement';
 import { listedTaskTitle } from '../../ai/describeTaskTitle';
 import { draftFromWizardSeed } from '../../ai/task-config/taskDraft';
 import { useState, type ComponentProps, type ReactElement } from 'react';
@@ -1252,7 +1252,7 @@ describe('SidebarTaskManagement', () => {
     });
 
     it('marks each task row with a workspace type badge matching its kind', () => {
-        const localTask = { ...baseProject, id: 'task-local', name: 'Local task', project_path: 'D:/work/tasks/local-task', working_dir: 'D:/work/tasks/local-task', tags: ['task_management'] };
+        const localTask = { ...baseProject, id: 'task-local', name: 'Local task', project_path: 'D:/work/tasks/local-task', working_dir: 'D:/work/tasks/local-task', tags: ['task_management'], last_activity: new Date(Date.now() - 3 * 60_000).toISOString() };
         const cloudTask = {
             ...baseProject,
             id: 'task-cloud',
@@ -1271,29 +1271,40 @@ describe('SidebarTaskManagement', () => {
         renderTaskManagement({ tasks: [localTask, cloudTask, remoteTask] });
 
         const rows = screen.getAllByTestId('sidebar-task-row');
-        expect(rows).toHaveLength(3);
-        const rowByName = (name: string) => screen.getByText(name).closest('[data-task-path]') as HTMLElement;
+        // The local task has a last run, so it is listed again under 最近任务.
+        expect(rows).toHaveLength(4);
+        const rowsByName = (name: string) => screen.getAllByText(name).map(el => el.closest('[data-task-path]') as HTMLElement);
         const workspaceLine = (row: HTMLElement) => row.querySelector('[data-testid="task-working-dir"]') as HTMLElement;
 
-        const localRow = rowByName('Local task');
-        expect(localRow.querySelector('[data-testid="workspace-badge-local"]')).toBeTruthy();
-        // Local rows keep the type badge but no longer print the directory
-        // name; the full path stays on the row tooltip.
-        expect(workspaceLine(localRow).textContent).not.toContain('local-task');
-        expect(workspaceLine(localRow).textContent).not.toContain('D:/work');
-        expect(localRow.querySelector('.sidebar-task-row')?.getAttribute('title') || '').toContain('D:/work/tasks/local-task');
+        const localRows = rowsByName('Local task');
+        expect(localRows).toHaveLength(2);
+        for (const localRow of localRows) {
+            expect(localRow.querySelector('[data-testid="workspace-badge-local"]')).toBeNull();
+            expect(localRow.querySelector('[data-testid="task-working-dir"]')).toBeNull();
+            expect(localRow.querySelector('.mc-sidebar-task-time')?.textContent || '').toMatch(/minute|分钟|分鐘/);
+            expect(localRow.querySelector('.mc-sidebar-task-title-row time')).toBeNull();
+            // The full path stays on the row tooltip.
+            expect(localRow.querySelector('.sidebar-task-row')?.getAttribute('title') || '').toContain('D:/work/tasks/local-task');
+        }
+        const recentLocal = localRows.find(row => row.closest('[data-testid="task-folder-recent"]'))!;
+        const folderLocal = localRows.find(row => !row.closest('[data-testid="task-folder-recent"]'))!;
+        // The place mark sits with the status mark, so the last-run time
+        // starts under the name instead of under the laptop.
+        expect(recentLocal.querySelector('.sidebar-task-row > [data-testid="task-place-icon-local"]')).toBeTruthy();
+        expect(recentLocal.querySelector('.mc-sidebar-task-title-row [data-testid="task-place-icon-local"]')).toBeNull();
+        expect(folderLocal.querySelector('[data-testid="task-place-icon-local"]')).toBeNull();
         expect(localWorkspaceFolderName('C:\\Users\\me\\.maclaw\\data\\tasks\\北京天气-1\\workspace')).toBe('北京天气-1');
         expect(localWorkspaceFolderName('D:\\work\\coding-project\\')).toBe('coding-project');
         expect(localWorkspaceFolderName('D:\\projects\\workspace')).toBe('workspace');
         expect(localWorkspaceFolderName('D:\\work\\tasks\\client\\site\\workspace')).toBe('workspace');
 
-        const cloudRow = rowByName('Cloud task');
+        const cloudRow = rowsByName('Cloud task')[0];
         expect(cloudRow.querySelector('[data-testid="workspace-badge-cloud"]')).toBeTruthy();
         expect(workspaceLine(cloudRow).textContent).toMatch(/Cloud|云端|雲端/);
         expect(workspaceLine(cloudRow).textContent).not.toMatch(/Cloud workspace|云端工作区|雲端工作區/i);
         expect(workspaceLine(cloudRow).textContent).not.toMatch(/cloud-workspaces/i);
 
-        const remoteRow = rowByName('Remote task');
+        const remoteRow = rowsByName('Remote task')[0];
         expect(remoteRow.querySelector('[data-testid="workspace-badge-remote"]')).toBeTruthy();
         expect(workspaceLine(remoteRow).textContent).toContain('10.0.0.8/app');
         expect(workspaceLine(remoteRow).textContent).not.toContain(':22');
@@ -1486,6 +1497,8 @@ describe('SidebarTaskManagement', () => {
         const recent = screen.getByTestId('task-folder-recent');
         expect(within(recent).getAllByTestId('task-place-icon-local').length).toBeGreaterThan(0);
         expect(within(recent).getAllByTestId('task-place-icon-cloud').length).toBeGreaterThan(0);
+        expect(within(recent).queryByTestId('cloud-agent-kind')).toBeNull();
+        expect(within(recent).queryByTestId('workspace-badge-local')).toBeNull();
         expect(screen.getAllByTestId('cloud-agent-task-row')).toHaveLength(1);
         for (const icon of screen.getAllByTestId('task-cloud-workspace-icon')) {
             expect(icon.closest('[data-testid="task-folder-cloud"]')).toBeNull();
@@ -1494,6 +1507,9 @@ describe('SidebarTaskManagement', () => {
         const cloudFolder = await screen.findByTestId('task-folder-cloud');
         expect(cloudFolder.textContent).toContain('云端');
         expect(within(cloudFolder).getByText('云端演示')).toBeTruthy();
+        expect(within(cloudFolder).queryByTestId('task-place-icon-cloud')).toBeNull();
+        expect(within(cloudFolder).getAllByTestId('task-status-mark').length).toBeGreaterThan(0);
+        expect(within(cloudFolder).queryByTestId('cloud-agent-kind')).toBeNull();
         fireEvent.click(within(cloudFolder).getByText('云端演示'));
         await waitFor(() => {
             expect(openGrant).toHaveBeenCalledWith('cag_1');
@@ -1850,6 +1866,39 @@ describe('SidebarTaskManagement', () => {
         } finally {
             HTMLElement.prototype.scrollIntoView = original;
         }
+    });
+
+    it('phrases the last run as a relative time under the title', () => {
+        const now = Date.parse('2026-12-01T12:00:00Z');
+        expect(taskRecentTimeLabel('', 'zh', now)).toBe('');
+        expect(taskRecentTimeLabel('2026-12-01T11:59:30Z', 'zh', now)).toBe('刚刚');
+        expect(taskRecentTimeLabel('2026-12-01T11:57:00Z', 'en', now)).toBe('3 minutes ago');
+        expect(taskRecentTimeLabel('2026-12-01T11:00:00Z', 'zh', now)).toBe('1 小时前');
+        expect(taskRecentTimeLabel('2026-12-01T00:00:00Z', 'en', now)).toBe('12 hours ago');
+        expect(taskRecentTimeLabel('2026-11-30T11:00:00Z', 'zh', now)).toBe('昨天');
+        expect(taskRecentTimeLabel('2026-11-29T12:00:00Z', 'zh', now)).toBe('2 天前');
+        expect(taskRecentTimeLabel('2026-11-28T12:00:00Z', 'zh-Hant', now)).toBe('3 天前');
+    });
+
+    it('aligns the status mark with the title line instead of the whole card', () => {
+        const css = readFileSync(join(process.cwd(), 'src/styles/partials/110-mc-app-shell.css'), 'utf8');
+        const layout = css.match(/\.mc-task-pane \.sidebar-task-row > \.mc-task-status \{[^}]+\}/)?.[0] ?? '';
+        expect(layout).toMatch(/align-self:\s*flex-start/);
+        expect(layout).not.toMatch(/align-self:\s*center/);
+        const more = css.match(/\.mc-task-pane \.sidebar-task-row \.mc-task-row-more:hover,[\s\S]*?\}/)?.[0] ?? '';
+        expect(more).toMatch(/\.mc-task-pane \.sidebar-task-row \.mc-task-row-more:active/);
+        expect(more).toMatch(/background:\s*transparent/);
+        expect(more).toMatch(/transform:\s*none/);
+        const time = css.match(/\.mc-sidebar-task-time \{[^}]+\}/)?.[0] ?? '';
+        expect(time).toMatch(/color:\s*var\(--theme-text-muted\)/);
+        expect(time).not.toMatch(/transparent/);
+        const center = css.match(/\.mc-task-pane \.sidebar-task-row > span:not\(\.mc-task-status\)[^{]*\{[^}]+\}/)?.[0] ?? '';
+        expect(center).toMatch(/align-self:\s*center/);
+        expect(center).toMatch(/:not\(\[data-testid\^="task-place-icon-"\]\)/);
+        const place = css.match(/\.mc-task-pane \.sidebar-task-row > span\[data-testid\^="task-place-icon-"\] \{[^}]+\}/)?.[0] ?? '';
+        expect(place).toMatch(/align-self:\s*flex-start/);
+        expect(place).toMatch(/margin-top:\s*1px/);
+        expect(css).not.toMatch(/\.sidebar-task-row > \[data-testid\^="task-place-icon-"\]/);
     });
 
     it('shows the real workflow status and a stable task creation time rather than activity time', () => {
@@ -2274,25 +2323,13 @@ describe('SidebarTaskManagement', () => {
         const busyRow = screen.getByLabelText('Restoring task').closest('.sidebar-task-row') as HTMLElement;
         expect(busyRow.classList.contains('is-busy')).toBe(true);
         expect(busyRow.style.opacity).toBe('');
-        const dirsWhileOpening = screen.getAllByTestId('task-working-dir');
-        expect(dirsWhileOpening.every((dir) => {
-            const place = dir.querySelector('.mc-task-working-dir__place');
-            return !!dir.querySelector('.sidebar-task-progress__track')
-                && place?.getAttribute('aria-hidden') === 'true'
-                && !!place?.querySelector('[data-testid="workspace-badge-local"]')
-                && !(place?.textContent || '').includes('build-dashboard');
-        })).toBe(true);
+        expect(busyRow.querySelector('[data-testid="task-working-dir"]')).toBeNull();
+        expect(busyRow.querySelector('.sidebar-task-progress__track')).toBeTruthy();
 
         resolveOpen();
         await waitFor(() => expect(screen.queryByText('Restoring...')).toBeNull());
-        const dirsAfter = screen.getAllByTestId('task-working-dir');
-        expect(dirsAfter.every((dir) => {
-            const place = dir.querySelector('.mc-task-working-dir__place');
-            return !!place?.querySelector('[data-testid="workspace-badge-local"]')
-                && !(place?.textContent || '').includes('build-dashboard')
-                && place?.getAttribute('aria-hidden') !== 'true'
-                && !dir.querySelector('.sidebar-task-progress__track');
-        })).toBe(true);
+        expect(busyRow.querySelector('[data-testid="workspace-badge-local"]')).toBeNull();
+        expect(busyRow.querySelector('.sidebar-task-progress__track')).toBeNull();
     });
 
     it('passes the clicked task row when reopening it', async () => {
@@ -2344,7 +2381,9 @@ describe('SidebarTaskManagement', () => {
 
         expect((await screen.findByTestId('task-remove-progress')).getAttribute('aria-label')).toBe('Removing task');
         expect(screen.getByLabelText('Removing task...')).toBeTruthy();
-        expect(screen.getByTestId('task-working-dir').contains(screen.getByTestId('task-remove-progress'))).toBe(true);
+        const removingRow = screen.getByText('Build dashboard').closest('[data-testid="sidebar-task-row"]') as HTMLElement;
+        expect(removingRow.querySelector('[data-testid="task-working-dir"]')).toBeNull();
+        expect(removingRow.contains(screen.getByTestId('task-remove-progress'))).toBe(true);
         expect(screen.queryByTestId('task-secondary-label')).toBeNull();
         const removingMark = screen.getByTestId('task-status-mark');
         expect(removingMark.getAttribute('data-status')).toBe('running');
@@ -2589,16 +2628,46 @@ describe('SidebarTaskManagement', () => {
         expect(resumeTask).not.toHaveBeenCalled();
     });
 
-    it('opens a closed task from the workspace path line without opening the folder', () => {
+    it('opens a closed task from the title and keeps the more button from opening it', () => {
         const resumeTask = vi.fn();
         const activateTask = vi.fn();
-        renderTaskManagement({ resumeTask, activateTask });
+        const setTaskContextMenu = vi.fn();
+        renderTaskManagement({ resumeTask, activateTask, setTaskContextMenu });
 
-        fireEvent.click(screen.getByTestId('task-working-dir'));
-
+        expect(screen.queryByTestId('task-working-dir')).toBeNull();
+        fireEvent.click(screen.getByText('Build dashboard'));
         expect(activateTask).not.toHaveBeenCalled();
         expect(OpenProjectDirectory).not.toHaveBeenCalled();
         expect(resumeTask).toHaveBeenCalledWith(baseProject.project_path, expect.objectContaining({ project_path: baseProject.project_path }));
+        expect(setTaskContextMenu).not.toHaveBeenCalled();
+
+        const more = screen.getByTestId('task-row-more');
+        expect(more.getAttribute('aria-haspopup')).toBe('menu');
+        fireEvent.keyDown(more, { key: 'Enter' });
+        fireEvent.keyDown(more, { key: ' ' });
+        expect(resumeTask).toHaveBeenCalledTimes(1);
+        fireEvent.click(more);
+        expect(resumeTask).toHaveBeenCalledTimes(1);
+        expect(setTaskContextMenu).toHaveBeenCalledWith(expect.objectContaining({
+            projectPath: baseProject.project_path,
+            name: 'Build dashboard',
+        }));
+    });
+
+    it('anchors a keyboard context menu on the task row and keeps a pointer menu on the click', () => {
+        const setTaskContextMenu = vi.fn();
+        renderTaskManagement({ setTaskContextMenu });
+        const row = screen.getByText('Build dashboard').closest('.sidebar-task-row') as HTMLElement;
+        row.getBoundingClientRect = () => ({
+            x: 40, y: 64, left: 40, top: 64, right: 280, bottom: 108,
+            width: 240, height: 44, toJSON() { return {}; },
+        });
+
+        fireEvent.contextMenu(row, { clientX: 0, clientY: 0 });
+        expect(setTaskContextMenu).toHaveBeenCalledWith(expect.objectContaining({ x: 40, y: 108 }));
+
+        fireEvent.contextMenu(row, { clientX: 18, clientY: 22 });
+        expect(setTaskContextMenu).toHaveBeenLastCalledWith(expect.objectContaining({ x: 18, y: 22 }));
     });
 
     it('still restores on double-click even when the task instance is open', async () => {
@@ -4161,6 +4230,40 @@ describe('SidebarTaskManagement', () => {
         expect(resumeTask).toHaveBeenCalledWith(beta.project_path, expect.objectContaining({ project_path: beta.project_path }));
     });
 
+    it('closes the cloud task menu on Escape, scroll, and resize', async () => {
+        (window as unknown as { go?: unknown }).go = {
+            main: {
+                App: {
+                    ListCloudAgents: async () => ({
+                        instances: [{
+                            id: 'cag_menu',
+                            name: '云端菜单',
+                            kind: 'session',
+                            status: 'idle',
+                            updated_at: '2026-11-23T12:00:00Z',
+                        }],
+                        enabled: true,
+                    }),
+                },
+            },
+        };
+        renderTaskManagement({ tasks: [] });
+        const row = await screen.findByTestId('cloud-agent-task-row');
+        const openMenu = () => fireEvent.click(within(row).getByTestId('task-row-more'));
+        openMenu();
+        expect(screen.getByTestId('cloud-agent-context-menu')).toBeTruthy();
+        fireEvent.keyDown(window, { key: 'Escape', isComposing: true, keyCode: 229 });
+        expect(screen.getByTestId('cloud-agent-context-menu')).toBeTruthy();
+        fireEvent.keyDown(window, { key: 'Escape' });
+        expect(screen.queryByTestId('cloud-agent-context-menu')).toBeNull();
+        openMenu();
+        fireEvent.scroll(window);
+        expect(screen.queryByTestId('cloud-agent-context-menu')).toBeNull();
+        openMenu();
+        fireEvent(window, new Event('resize'));
+        expect(screen.queryByTestId('cloud-agent-context-menu')).toBeNull();
+    });
+
     it('closes the task context menu on Escape', () => {
         const setTaskContextMenu = vi.fn();
         renderTaskManagement({
@@ -5567,10 +5670,10 @@ describe('SidebarTaskManagement', () => {
         renderTaskManagement({ lang: 'en', tasks: [] });
         fireEvent.click(await screen.findByTestId('task-machine-tab-cloud'));
         const row = await screen.findByTestId('cloud-agent-task-row');
-        fireEvent.contextMenu(within(row).getByRole('button'));
+        fireEvent.contextMenu(row.querySelector('.sidebar-task-row') as HTMLElement);
         fireEvent.click(await screen.findByTestId('cloud-agent-context-download'));
         await waitFor(() => expect(downloadCloudAgentWorkspaceMock).toHaveBeenCalledWith('cag_1', 'notes'));
-        fireEvent.contextMenu(within(row).getByRole('button'));
+        fireEvent.contextMenu(row.querySelector('.sidebar-task-row') as HTMLElement);
         fireEvent.click(await screen.findByTestId('cloud-agent-context-download'));
         expect(downloadCloudAgentWorkspaceMock).toHaveBeenCalledTimes(1);
         await act(async () => {
@@ -6882,7 +6985,7 @@ describe('task workspace transfer', () => {
         renderTaskManagement({ tasks: [baseProject], ...overrides });
         fireEvent.click(await screen.findByTestId('task-machine-tab-cloud'));
         const row = await screen.findByTestId('cloud-agent-task-row');
-        fireEvent.contextMenu(within(row).getByRole('button'));
+        fireEvent.contextMenu(row.querySelector('.sidebar-task-row') as HTMLElement);
         fireEvent.click(await screen.findByTestId('cloud-agent-context-move-to-local'));
         return screen.findByTestId('task-transfer-dialog');
     }

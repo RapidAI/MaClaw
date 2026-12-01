@@ -252,7 +252,7 @@ export function TaskPlaceIcon({ place, lang }: { place: TaskPlace; lang: string 
             title={label}
             data-testid={`task-place-icon-${place}`}
             data-place={place}
-            style={{ flexShrink: 0, width: 16, height: 16, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', color, alignSelf: 'center' }}
+            style={{ flexShrink: 0, width: 16, height: 16, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', color }}
         >
             <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
                 {place === 'local' ? (
@@ -363,6 +363,46 @@ export function cloudAgentStatusText(status: string, liveRunning: boolean, lang:
     }
 }
 
+/** Quiet "…" control. It opens the row menu and does not paint a pressed state. */
+export function TaskRowMoreButton({
+    label,
+    onOpen,
+}: {
+    label: string;
+    onOpen: (point: { x: number; y: number }) => void;
+}) {
+    return (
+        <button
+            type="button"
+            className="mc-task-row-more"
+            data-testid="task-row-more"
+            aria-label={label}
+            aria-haspopup="menu"
+            onMouseDown={event => {
+                event.preventDefault();
+                event.stopPropagation();
+            }}
+            onClick={event => {
+                event.preventDefault();
+                event.stopPropagation();
+                const rect = event.currentTarget.getBoundingClientRect();
+                onOpen({ x: rect.left, y: rect.bottom + 2 });
+            }}
+            onDoubleClick={event => {
+                event.preventDefault();
+                event.stopPropagation();
+            }}
+            onKeyDown={event => event.stopPropagation()}
+        >
+            <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                <circle cx="3.2" cy="8" r="1.15" fill="currentColor" />
+                <circle cx="8" cy="8" r="1.15" fill="currentColor" />
+                <circle cx="12.8" cy="8" r="1.15" fill="currentColor" />
+            </svg>
+        </button>
+    );
+}
+
 const ROW_STYLE = {
     display: 'flex',
     flexDirection: 'row' as const,
@@ -373,7 +413,7 @@ const ROW_STYLE = {
     cursor: 'pointer',
 };
 
-/** A cloud instance drawn like a task row. The cloud mark is its type icon. */
+/** A cloud instance drawn like a task row. The status mark matches local rows. */
 export function CloudAgentListRow({
     item,
     lang,
@@ -382,11 +422,13 @@ export function CloudAgentListRow({
     timeLabel,
     onOpen,
     onContextMenu,
+    onOpenMenu,
     renaming,
     renameValue,
     onRenameChange,
     onRenameBlur,
     onRenameKeyDown,
+    showPlace = false,
     subtitle = 'kind',
 }: {
     item: CloudAgentListItem;
@@ -396,23 +438,29 @@ export function CloudAgentListRow({
     timeLabel?: string;
     onOpen: () => void;
     onContextMenu?: (event: MouseEvent) => void;
+    onOpenMenu?: (point: { x: number; y: number }) => void;
     renaming?: boolean;
     renameValue?: string;
     onRenameChange?: (value: string) => void;
     onRenameBlur?: (event: FocusEvent<HTMLInputElement>) => void;
     onRenameKeyDown?: (event: KeyboardEvent<HTMLInputElement>) => void;
+    /** Cloud outline. The 云端 tab hides it; the mixed 最近任务 band keeps it. */
+    showPlace?: boolean;
     /** 'kind' shows 会话/编程 (plus status); 'status' shows only a non-idle
-     * status — for rows already sitting under a kind folder whose head names it. */
-    subtitle?: 'kind' | 'status';
+     * status; 'none' leaves the second line to the last-run time. */
+    subtitle?: 'kind' | 'status' | 'none';
 }) {
     const title = item.name || item.id;
     const kind = cloudAgentKindLabel(item.kind, lang);
     const running = useCloudTurnRunning(item.id, item.status);
     const statusKind = cloudAgentStatusKind(item.status, running);
     const statusText = cloudAgentStatusText(item.status, running, lang);
-    const subtitleLine = subtitle === 'status'
-        ? (statusKind === 'idle' ? '' : statusText)
-        : (statusKind === 'idle' ? kind : `${kind} · ${statusText}`);
+    const subtitleLine = subtitle === 'none'
+        ? ''
+        : subtitle === 'status'
+            ? (statusKind === 'idle' ? '' : statusText)
+            : (statusKind === 'idle' ? kind : `${kind} · ${statusText}`);
+    const moreLabel = localizeText(lang, 'Task actions', '任务操作', '任務操作');
     return (
         <div data-testid="cloud-agent-task-row" data-cloud-agent={item.id} style={order == null ? undefined : { order }}>
             <div
@@ -429,30 +477,34 @@ export function CloudAgentListRow({
                 onContextMenu={onContextMenu}
                 onKeyDown={(event) => {
                     if (event.key !== 'Enter' && event.key !== ' ') return;
+                    // A nested control (the "…" button, the rename field) owns
+                    // the key. Opening the row as well would fire both.
+                    if ((event.target as HTMLElement | null)?.closest('input, textarea, select, button')) return;
                     event.preventDefault();
                     onOpen();
                 }}
             >
                 <TaskStatusMark kind={statusKind} label={statusText} />
-                <TaskPlaceIcon place="cloud" lang={lang} />
+                {showPlace ? <TaskPlaceIcon place="cloud" lang={lang} /> : null}
                 <span className="stsm-row-body">
-                    {renaming ? (
-                        <input
-                            data-testid="cloud-agent-rename-input"
-                            autoFocus
-                            value={renameValue}
-                            onChange={e => onRenameChange?.(e.target.value)}
-                            onBlur={onRenameBlur}
-                            onKeyDown={onRenameKeyDown}
-                            onClick={e => e.stopPropagation()}
-                            style={{ width: '100%', fontSize: '0.74rem', fontWeight: 700, color: 'var(--theme-text-primary)', background: 'var(--theme-surface)', border: '1px solid var(--theme-primary)', borderRadius: '4px', padding: '2px 4px', outline: 'none' }}
-                        />
-                    ) : (
-                        <span className="mc-sidebar-task-title-row">
+                    <span className="mc-sidebar-task-title-row">
+                        {renaming ? (
+                            <input
+                                data-testid="cloud-agent-rename-input"
+                                autoFocus
+                                value={renameValue}
+                                onChange={e => onRenameChange?.(e.target.value)}
+                                onBlur={onRenameBlur}
+                                onKeyDown={onRenameKeyDown}
+                                onClick={e => e.stopPropagation()}
+                                style={{ flex: '1 1 auto', width: 'auto', minWidth: 0, fontSize: '0.74rem', fontWeight: 700, color: 'var(--theme-text-primary)', background: 'var(--theme-surface)', border: '1px solid var(--theme-primary)', borderRadius: '4px', padding: '2px 4px', outline: 'none' }}
+                            />
+                        ) : (
                             <span className="stsm-row-title">{title}</span>
-                            {timeLabel ? <time className="mc-sidebar-task-time">{timeLabel}</time> : null}
-                        </span>
-                    )}
+                        )}
+                        {onOpenMenu ? <TaskRowMoreButton label={moreLabel} onOpen={onOpenMenu} /> : null}
+                    </span>
+                    {timeLabel ? <time className="mc-sidebar-task-time" dateTime={item.updatedAt || undefined}>{timeLabel}</time> : null}
                     {subtitleLine ? (
                         <span
                             data-testid="cloud-agent-kind"

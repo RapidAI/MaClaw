@@ -13,7 +13,7 @@ import { agentModeFromTaskTags, cloudSafePathLabel, cloudWorkspaceIdFromPath, is
 import { closeCloudAssistant, cloudAgentCatalog, cloudAgentsFromList, onCloudAgentListRefresh, openCloudAgent, requestCloudAgentListRefresh, useCloudAssistantId } from './cloudAgentAssistant';
 import { noteCloudAgentsEnabled, useCloudAgentsEnabled } from './cloudAgentAvailability';
 import { SidebarToggleCluster, type SidebarTogglesState } from './SidebarToggleCluster';
-import { CloudAgentListRow, TaskPlaceIcon, TaskStatusMark, cloudAgentRecency, cloudTurnRunning, mixRecentEntries, publishCloudTaskPlace, readCloudOpenStamps, useCloudOpenRevision, type CloudAgentListItem, type TaskListStatusKind } from './taskPlace';
+import { CloudAgentListRow, TaskPlaceIcon, TaskRowMoreButton, TaskStatusMark, cloudAgentRecency, cloudTurnRunning, mixRecentEntries, publishCloudTaskPlace, readCloudOpenStamps, useCloudOpenRevision, type CloudAgentListItem, type TaskListStatusKind } from './taskPlace';
 import { CloudAgentFilesDialog } from './CloudAgentFilesDialog';
 import { downloadCloudAgentProjectWorkspace } from '../ai/remoteWorkspaceDownload';
 import { workspaceErrorMessage } from '../ai/CodePreviewWorkspace';
@@ -345,25 +345,33 @@ export function taskCreationLabel(value: string | undefined, lang: string): stri
     return textForLang(lang, `Created ${dateText}`, `创建于 ${dateText}`, `建立於 ${dateText}`);
 }
 
-/** Compact timestamp used by the reference task list while the full creation
- * timestamp remains available in the row tooltip. */
-function taskRecentTimeLabel(value: string | undefined, lang: string): string {
+/** Relative last-run time under the task name. `nowMs` is injectable for tests. */
+export function taskRecentTimeLabel(value: string | undefined, lang: string, nowMs = Date.now()): string {
     const timestamp = Date.parse(value || '');
     if (!Number.isFinite(timestamp)) return '';
+    const now = new Date(nowMs);
     const date = new Date(timestamp);
-    const now = new Date();
-    const pad = (part: number) => String(part).padStart(2, '0');
-    const sameDay = date.getFullYear() === now.getFullYear()
-        && date.getMonth() === now.getMonth()
-        && date.getDate() === now.getDate();
-    if (sameDay) return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
-    const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
-    if (date.getFullYear() === yesterday.getFullYear()
-        && date.getMonth() === yesterday.getMonth()
-        && date.getDate() === yesterday.getDate()) {
-        return textForLang(lang, 'Yesterday', '昨天', '昨天');
+    const minute = 60_000;
+    const hour = 60 * minute;
+    const day = 24 * hour;
+    const delta = Math.max(0, nowMs - timestamp);
+    if (delta < minute) return textForLang(lang, 'Just now', '刚刚', '剛剛');
+    if (delta < hour) {
+        const n = Math.max(1, Math.floor(delta / minute));
+        return n === 1
+            ? textForLang(lang, '1 minute ago', '1 分钟前', '1 分鐘前')
+            : textForLang(lang, `${n} minutes ago`, `${n} 分钟前`, `${n} 分鐘前`);
     }
-    return `${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+    if (delta < day) {
+        const n = Math.max(1, Math.floor(delta / hour));
+        return n === 1
+            ? textForLang(lang, '1 hour ago', '1 小时前', '1 小時前')
+            : textForLang(lang, `${n} hours ago`, `${n} 小时前`, `${n} 小時前`);
+    }
+    const startOf = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+    const dayDiff = Math.round((startOf(now) - startOf(date)) / day);
+    if (dayDiff <= 1) return textForLang(lang, 'Yesterday', '昨天', '昨天');
+    return textForLang(lang, `${dayDiff} days ago`, `${dayDiff} 天前`, `${dayDiff} 天前`);
 }
 
 const TaskFolderChevron = () => (
@@ -3895,16 +3903,22 @@ export const SidebarTaskManagement = ({
         ];
         return items;
     };
-    const renderCloudRow = (item: CloudAgentListItem, opts?: { order?: number; subtitle?: 'kind' | 'status' }) => (
+    const renderCloudRow = (item: CloudAgentListItem, opts?: { order?: number; subtitle?: 'kind' | 'status' | 'none'; showPlace?: boolean }) => (
         <CloudAgentListRow
             key={item.id}
             item={item}
             lang={lang}
             active={openCloudId === item.id}
             order={opts?.order}
-            subtitle={opts?.subtitle}
+            subtitle={opts?.subtitle ?? 'none'}
+            showPlace={opts?.showPlace ?? false}
             timeLabel={taskRecentTimeLabel(item.updatedAt, lang)}
             onOpen={() => openCloudRow(item)}
+            onOpenMenu={point => {
+                setTaskContextMenu(null);
+                setWorkdirContextMenu(null);
+                setCloudContextMenu({ x: point.x, y: point.y, item });
+            }}
             onContextMenu={event => {
                 event.preventDefault();
                 event.stopPropagation();
@@ -5081,6 +5095,25 @@ export const SidebarTaskManagement = ({
             window.removeEventListener('resize', close);
         };
     }, [setTaskContextMenu, taskContextMenu]);
+
+    useEffect(() => {
+        if (!cloudContextMenu) return;
+        const close = () => setCloudContextMenu(null);
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return;
+            event.preventDefault();
+            event.stopPropagation();
+            close();
+        };
+        window.addEventListener('keydown', onKeyDown, true);
+        window.addEventListener('scroll', close, true);
+        window.addEventListener('resize', close);
+        return () => {
+            window.removeEventListener('keydown', onKeyDown, true);
+            window.removeEventListener('scroll', close, true);
+            window.removeEventListener('resize', close);
+        };
+    }, [cloudContextMenu]);
 
     useEffect(() => {
         if (!workdirContextMenu) return;
@@ -6605,7 +6638,7 @@ export const SidebarTaskManagement = ({
                             </div>
                             {groupExpanded ? (
                                 <div id={`task-folder-items-cloud-${group.kind}`} className="stsm-task-folder__items">
-                                    {group.items.map(item => renderCloudRow(item, { subtitle: 'status' }))}
+                                    {group.items.map(item => renderCloudRow(item))}
                                 </div>
                             ) : null}
                         </section>
@@ -6821,18 +6854,15 @@ export const SidebarTaskManagement = ({
             const storedTaskName = String(proj.name || '').trim();
             const renameSession = renameSessionRef.current;
             const identitySubtitle = taskSecondaryLabel && taskSecondaryLabel !== taskTitleText && taskSecondaryLabel !== storedTaskName ? taskSecondaryLabel : '';
-            const localWorkingDir = cloudWorkspace ? '' : String(proj.working_dir || proj.execution_dir || proj.project_path || '').trim();
             const workspaceValueText = workspaceKind === 'cloud'
                 ? taskSecondaryLabel
                 : workspaceKind === 'remote'
                     ? (remoteLocation || textForLang(lang, 'Remote server', '远程服务器', '遠端伺服器'))
                     : '';
-            // Cloud rows always keep the line (type badge), even before Hub names
-            // load; remote rows always have a value (generic-label fallback).
-            const showWorkspaceLine = workspaceKind !== 'local' || !!localWorkingDir;
-            // Status copy stays on the mark and the row tooltip. Painting it as
-            // its own line, or fading the card, made a switch look like a flash.
-            const secondaryText = secondaryStatusLabel;
+            // Local rows are the title plus the last-run time. The folder +「本地」
+            // chip repeated the place header. Cloud and remote rows still name
+            // the workspace. Status copy stays on the mark and the row tooltip.
+            const showWorkspaceLine = workspaceKind !== 'local';
             const rowStyle: CSSProperties = {
                 display: 'flex',
                 flexDirection: 'row',
@@ -6862,9 +6892,32 @@ export const SidebarTaskManagement = ({
                 <span data-testid={isRemoving ? 'task-remove-progress' : undefined} role={isRemoving ? 'status' : 'progressbar'} aria-label={rowProgressLabel} className={`sidebar-task-progress__track${progressOnWorkspaceLine ? '' : ' stsm-row-progress'}`}><span className="sidebar-task-progress__bar" /></span>
             ) : null;
             const recentOrder = folder.kind === 'recent' && entry.kind !== 'folder' ? recentView.order[orderKey] : undefined;
+            const openTaskMenuAt = (x: number, y: number) => {
+                if (isRemoving) return;
+                setWorkdirContextMenu(null);
+                setCloudContextMenu(null);
+                setTaskContextMenu({
+                    x,
+                    y,
+                    projectPath: proj.project_path,
+                    name: taskTitleText,
+                    pinned: !!proj.pinned,
+                    isRemoteCoding: isRemoteCodingTask(proj),
+                    tags: proj.tags,
+                    workingDir: proj.working_dir,
+                    executionDir: proj.execution_dir,
+                    workflowTemplateId: String(proj.active_workflow?.type || '').trim(),
+                    orderKey,
+                    storedName: String(proj.name || '').trim(),
+                    listAnchor: taskListRenameAnchor(folder.kind, orderKey),
+                    archived: remote.selected ? !!proj.archived : archivedTaskKeys.has(orderKey),
+                });
+            };
+            const taskActionsLabel = textForLang(lang, 'Task actions', '任务操作', '任務操作');
             return <div key={proj.id || proj.project_path} data-task-kind={taskIconKind} data-pure-coding={pureCoding ? 'true' : 'false'} data-status={durableKind === 'idle' ? undefined : durableKind} data-testid="sidebar-task-row" data-active={isActive ? 'true' : 'false'} data-open={isOpen ? 'true' : 'false'} data-task-path={proj.project_path} data-task-order-key={orderKey} style={recentOrder == null ? undefined : { order: recentOrder }}>
-                <div className={`sidebar-task-row${isActive ? ' is-active' : ''}${isOpen ? ' is-open' : ''}${isBusy ? ' is-busy' : ''}`} role="button" tabIndex={isBusy ? -1 : 0} draggable={!isBusy && !remote.selected && folder.kind !== 'recent'} onMouseDown={e => { taskDragFromControlRef.current = !!(e.target as HTMLElement | null)?.closest('button, a, input, textarea'); }} onDragStart={e => { if (isBusy || taskDragFromControlRef.current || folder.kind === 'recent') { e.preventDefault(); return; } taskRowDidDragRef.current = true; rememberTaskDrag(proj); const key = taskDragKeyRef.current || ''; if (e.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', key); } }} onDragEnd={() => { forgetTaskDrag(); taskDragFromControlRef.current = false; clearTaskDropMarks(); window.setTimeout(() => { taskRowDidDragRef.current = false; }, 0); }} onDragOver={e => { if (folder.kind === 'recent' || !canDropTaskOn(proj)) return; e.preventDefault(); if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'; markTaskDropTarget(e.currentTarget); }} onDrop={e => { if (folder.kind === 'recent' || !canDropTaskOn(proj)) return; e.preventDefault(); const fromKey = taskDragKeyRef.current; forgetTaskDrag(); clearTaskDropMarks(); if (fromKey) commitTaskDrag(fromKey, taskOrderKey(proj)); }} onDragLeave={e => { if (e.currentTarget.contains(e.relatedTarget as Node | null)) return; if (taskDropTargetRef.current === e.currentTarget) taskDropTargetRef.current = null; e.currentTarget.removeAttribute('data-task-drop-target'); }} onClick={(e) => { if (e.detail > 1 || taskRowDidDragRef.current) return; handleTaskRowClick(proj); }} onDoubleClick={() => { void handleTaskDoubleClick(proj); }} onKeyDown={e => { if (isBusy || (e.key !== 'Enter' && e.key !== ' ')) return; if ((e.target as HTMLElement | null)?.closest('input, textarea, select')) return; e.preventDefault(); if (remote.selected) { void handleTaskDoubleClick(proj); return; } if (isTaskInstanceOpen(proj)) { activateTask?.(proj.project_path, proj); return; } void handleTaskDoubleClick(proj); }} onContextMenu={e => { e.preventDefault(); if (isRemoving) return; setWorkdirContextMenu(null); setCloudContextMenu(null); setTaskContextMenu({ x: e.clientX, y: e.clientY, projectPath: proj.project_path, name: taskTitleText, pinned: !!proj.pinned, isRemoteCoding: isRemoteCodingTask(proj), tags: proj.tags, workingDir: proj.working_dir, executionDir: proj.execution_dir, workflowTemplateId: String(proj.active_workflow?.type || '').trim(), orderKey, storedName: String(proj.name || '').trim(), listAnchor: taskListRenameAnchor(folder.kind, orderKey), archived: remote.selected ? !!proj.archived : archivedTaskKeys.has(orderKey) }); }} style={rowStyle} title={joinHoverLines(taskTitleText, rowPathHint, statusHover, codingBadge, createdAtLabel, identitySubtitle, remote.selected ? textForLang(lang, 'Click to open.', '单击打开', '單擊開啟') : textForLang(lang, 'Click to open. Drag to reorder.', '单击打开，拖动排序', '單擊開啟，拖動排序'))} aria-current={isActive ? 'true' : undefined}>
+                <div className={`sidebar-task-row${isActive ? ' is-active' : ''}${isOpen ? ' is-open' : ''}${isBusy ? ' is-busy' : ''}`} role="button" tabIndex={isBusy ? -1 : 0} draggable={!isBusy && !remote.selected && folder.kind !== 'recent'} onMouseDown={e => { taskDragFromControlRef.current = !!(e.target as HTMLElement | null)?.closest('button, a, input, textarea'); }} onDragStart={e => { if (isBusy || taskDragFromControlRef.current || folder.kind === 'recent') { e.preventDefault(); return; } taskRowDidDragRef.current = true; rememberTaskDrag(proj); const key = taskDragKeyRef.current || ''; if (e.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', key); } }} onDragEnd={() => { forgetTaskDrag(); taskDragFromControlRef.current = false; clearTaskDropMarks(); window.setTimeout(() => { taskRowDidDragRef.current = false; }, 0); }} onDragOver={e => { if (folder.kind === 'recent' || !canDropTaskOn(proj)) return; e.preventDefault(); if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'; markTaskDropTarget(e.currentTarget); }} onDrop={e => { if (folder.kind === 'recent' || !canDropTaskOn(proj)) return; e.preventDefault(); const fromKey = taskDragKeyRef.current; forgetTaskDrag(); clearTaskDropMarks(); if (fromKey) commitTaskDrag(fromKey, taskOrderKey(proj)); }} onDragLeave={e => { if (e.currentTarget.contains(e.relatedTarget as Node | null)) return; if (taskDropTargetRef.current === e.currentTarget) taskDropTargetRef.current = null; e.currentTarget.removeAttribute('data-task-drop-target'); }} onClick={(e) => { if (e.detail > 1 || taskRowDidDragRef.current) return; handleTaskRowClick(proj); }} onDoubleClick={() => { void handleTaskDoubleClick(proj); }} onKeyDown={e => { if (isBusy || (e.key !== 'Enter' && e.key !== ' ')) return; if ((e.target as HTMLElement | null)?.closest('input, textarea, select, button')) return; e.preventDefault(); if (remote.selected) { void handleTaskDoubleClick(proj); return; } if (isTaskInstanceOpen(proj)) { activateTask?.(proj.project_path, proj); return; } void handleTaskDoubleClick(proj); }} onContextMenu={e => { e.preventDefault(); e.stopPropagation(); const rect = e.clientX === 0 && e.clientY === 0 ? e.currentTarget.getBoundingClientRect() : null; openTaskMenuAt(rect ? rect.left : e.clientX, rect ? rect.bottom : e.clientY); }} style={rowStyle} title={joinHoverLines(taskTitleText, rowPathHint, statusHover, codingBadge, createdAtLabel, identitySubtitle, remote.selected ? textForLang(lang, 'Click to open.', '单击打开', '單擊開啟') : textForLang(lang, 'Click to open. Drag to reorder.', '单击打开，拖动排序', '單擊開啟，拖動排序'))} aria-current={isActive ? 'true' : undefined}>
                     <TaskStatusMark kind={statusKind} label={statusMarkLabel} />
+                    {folder.kind === 'recent' ? <TaskPlaceIcon place={workspaceKind === 'cloud' ? 'cloud' : 'local'} lang={lang} /> : null}
                     {remote.selected || folder.kind === 'recent' ? null : <span className="stsm-drag-handle-wrap"><span role="button" className="stsm-drag-handle" data-testid="task-drag-handle" aria-label={textForLang(lang, 'Drag to reorder', '拖动调整顺序', '拖動調整順序')} title={textForLang(lang, 'Drag to reorder', '拖动调整顺序', '拖動調整順序')} onClick={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()} onMouseDown={e => { taskDragFromControlRef.current = false; e.stopPropagation(); }} onDragStart={e => { e.stopPropagation(); taskRowDidDragRef.current = true; rememberTaskDrag(proj); const key = taskDragKeyRef.current || ''; if (e.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', key); } }} onDragEnd={() => { forgetTaskDrag(); clearTaskDropMarks(); window.setTimeout(() => { taskRowDidDragRef.current = false; }, 0); }}>⋮⋮</span></span>}
                     <span className="stsm-row-body">
                         {(workflowStatus || codingBadge || proj.pinned || shareFromLabel || shareReadOnlyLabel) && (
@@ -6922,8 +6975,8 @@ export const SidebarTaskManagement = ({
                                 {workflowStatus && <span data-testid="task-workflow-status" aria-label={`${textForLang(lang, 'Task status', '任务状态', '任務狀態')}: ${workflowStatus.label}${workflowStatus.detail ? ` · ${workflowStatus.detail}` : ''}`} title={`${proj.active_workflow?.type || 'workflow'}${workflowStatus.detail ? ` · ${workflowStatus.detail}` : ''}`} style={{ display: 'inline-flex', maxWidth: '100%', padding: '1px 5px', borderRadius: '999px', border: `1px solid ${TASK_WORKFLOW_STATUS_COLORS[workflowStatus.tone].border}`, color: TASK_WORKFLOW_STATUS_COLORS[workflowStatus.tone].color, background: TASK_WORKFLOW_STATUS_COLORS[workflowStatus.tone].background, fontSize: '0.58rem', fontWeight: 700, lineHeight: 1.35, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{workflowStatus.label}{workflowStatus.detail ? ` · ${workflowStatus.detail}` : ''}</span>}
                             </span>
                         )}
-                        {renamingTaskPath === proj.project_path && renameAnchor === taskListRenameAnchor(folder.kind, orderKey) ? <input data-testid="task-rename-input" autoFocus value={renameValue} onChange={e => setRenameValue(e.target.value)} onBlur={e => { void commitTaskRenameBlur(e, renameSession, proj.project_path, storedTaskName || taskTitleText); }} onKeyDown={e => { e.stopPropagation(); if (e.key === 'Enter') { if (e.nativeEvent.isComposing || e.keyCode === 229) return; (e.target as HTMLInputElement).blur(); } if (e.key === 'Escape') { e.preventDefault(); renameCancelRef.current = true; setRenamingTaskPath(null); } }} onClick={e => e.stopPropagation()} style={{ width: '100%', fontSize: '0.74rem', fontWeight: 700, color: 'var(--theme-text-primary)', background: 'var(--theme-surface)', border: '1px solid var(--theme-primary)', borderRadius: '4px', padding: '2px 4px', outline: 'none' }} /> : <span className="mc-sidebar-task-title-row">{folder.kind === 'recent' ? <TaskPlaceIcon place="local" lang={lang} /> : null}<span className="stsm-row-title">{taskTitleText}</span><TaskTypeIcon kind={taskIconKind} lang={lang} maintenance={remoteMaintenance} />{proj.pinned && !pureCoding && <span data-testid="task-pinned-badge" className="stsm-badge-pinned" title={textForLang(lang, 'Pinned', '置顶', '置頂')}>{textForLang(lang, 'Pinned', '置顶', '置頂')}</span>}{recentTimeLabel && <time className="mc-sidebar-task-time" dateTime={proj.last_activity || proj.created_at}>{recentTimeLabel}</time>}</span>}
-                        {secondaryText && !showWorkspaceLine ? <span data-testid="task-secondary-label" className="stsm-row-secondary">{secondaryText}</span> : null}
+                        {renamingTaskPath === proj.project_path && renameAnchor === taskListRenameAnchor(folder.kind, orderKey) ? <input data-testid="task-rename-input" autoFocus value={renameValue} onChange={e => setRenameValue(e.target.value)} onBlur={e => { void commitTaskRenameBlur(e, renameSession, proj.project_path, storedTaskName || taskTitleText); }} onKeyDown={e => { e.stopPropagation(); if (e.key === 'Enter') { if (e.nativeEvent.isComposing || e.keyCode === 229) return; (e.target as HTMLInputElement).blur(); } if (e.key === 'Escape') { e.preventDefault(); renameCancelRef.current = true; setRenamingTaskPath(null); } }} onClick={e => e.stopPropagation()} style={{ width: '100%', fontSize: '0.74rem', fontWeight: 700, color: 'var(--theme-text-primary)', background: 'var(--theme-surface)', border: '1px solid var(--theme-primary)', borderRadius: '4px', padding: '2px 4px', outline: 'none' }} /> : <span className="mc-sidebar-task-title-row"><span className="stsm-row-title">{taskTitleText}</span><TaskTypeIcon kind={taskIconKind} lang={lang} maintenance={remoteMaintenance} />{proj.pinned && !pureCoding && <span data-testid="task-pinned-badge" className="stsm-badge-pinned" title={textForLang(lang, 'Pinned', '置顶', '置頂')}>{textForLang(lang, 'Pinned', '置顶', '置頂')}</span>}<TaskRowMoreButton label={taskActionsLabel} onOpen={point => openTaskMenuAt(point.x, point.y)} /></span>}{recentTimeLabel ? <time className="mc-sidebar-task-time" dateTime={proj.last_activity || proj.created_at}>{recentTimeLabel}</time> : null}
+                        
                         {showWorkspaceLine ? (
                             <span
                                 data-testid="task-working-dir"
@@ -7056,7 +7109,7 @@ export const SidebarTaskManagement = ({
             </section>
             );
             })}
-            {folder.kind === 'recent' ? recentView.cloud.map(item => renderCloudRow(item, { order: recentView.order[`cloud:${item.id}`] })) : null}
+            {folder.kind === 'recent' ? recentView.cloud.map(item => renderCloudRow(item, { order: recentView.order[`cloud:${item.id}`], showPlace: true })) : null}
             </div>
             ) : null}
             </section>

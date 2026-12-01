@@ -31,13 +31,13 @@ func (botPDFModule) Tools(_ context.Context, request agentruntime.TurnRequest) (
 	}
 	return []agentruntime.ToolDefinition{{
 		Name:         botPDFToolName,
-		Description:  "Generate a PDF from Markdown and deliver it to this bot's chat. Works without a computer or workspace. Supply the complete content and a short title; do not claim a file was attached unless this call succeeds. A plan turn must wait for execution.",
+		Description:  "Generate a PDF from Markdown and deliver it to this bot's chat. Works without a computer or workspace. Supply the complete content and a short title; do not claim a file was attached unless this call succeeds. A plan turn must wait for execution. A figure on its own line ![caption](https://public-image) is downloaded and embedded (public http(s) PNG, JPEG, GIF, WebP, or BMP). A file path on the person's computer is not visible here.",
 		ChangesState: func(map[string]any) bool { return true },
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"title":   map[string]any{"type": "string", "description": "File name and document heading, without .pdf"},
-				"content": map[string]any{"type": "string", "description": "Complete Markdown document to render as PDF"},
+				"content": map[string]any{"type": "string", "description": "Complete Markdown document to render as PDF. Put each image on its own line as ![caption](https://public-image)."},
 				"item_id": map[string]any{"type": "string", "description": "Checklist item id of kind file that this PDF satisfies."},
 			},
 			"required": []string{"content"},
