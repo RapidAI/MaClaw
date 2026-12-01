@@ -293,10 +293,15 @@ func IsPostResultURL(raw string) bool {
 
 var requestURLRe = regexp.MustCompile(`https?://[^\s，。)'"]+`)
 
-// SiteRequestWords lists every profile's request words (for intent checks).
+// SiteRequestWords lists every publishable profile's request words (for
+// intent checks). A shopping profile like jd has request words but no
+// editor: "发到京东仓库" ships a parcel, it is not a post request.
 func SiteRequestWords() []string {
 	var out []string
 	for _, p := range SiteProfiles() {
+		if p.EditorURL == "" {
+			continue
+		}
 		out = append(out, p.RequestWords...)
 	}
 	return out

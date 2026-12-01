@@ -837,7 +837,12 @@ func desktopPublishAskRegexp(siteWords []string) *regexp.Regexp {
 		}
 		site = "发(" + strings.Join(q, "|") + ")"
 	}
-	return regexp.MustCompile(`(?i)(发布|发表|发|贴|投)(到|在|至)[^。\n]{1,20}|(发布|发表|发到|发在|贴到|投到)[^。\n]{0,12}(` + p + `)|在\s*([a-z][\w.\-]*|` + p + `)[^。\n]{0,20}?(发布|发表|发[^现生觉出])|` + site + `|(post|publish)\b[^.\n]{0,30}\b(to|on)\b`)
+	// A bare 发/贴/投 must aim at a named place: 「下单并发到默认收货地址」
+	// ships a parcel and 「投到大屏」 casts the screen — neither is a post
+	// (Bot 2's drink run, run_2166f510: read as a publish task, the research
+	// phase refused shop_pick and the run stalled into "接连几步都失败").
+	// 发布/发表 alone stay free — they are unambiguous post verbs.
+	return regexp.MustCompile(`(?i)(发布|发表)(到|在|至)[^。\n]{1,20}|(发布|发表|发|贴|投)(到|在|至)[^。\n]{0,12}(` + p + `)|在\s*([a-z][\w.\-]*|` + p + `)[^。\n]{0,20}?(发布|发表|发[^现生觉出])|` + site + `|(post|publish)\b[^.\n]{0,30}\b(to|on)\b`)
 }
 
 // desktopPublishAskMatcher is the publish-request test with negated clauses

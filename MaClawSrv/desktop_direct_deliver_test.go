@@ -26,6 +26,13 @@ func TestNegatedPublishIsNotAPublishRequest(t *testing.T) {
 			t.Fatalf("negated %q read as publish", s)
 		}
 	}
+	// Shopping asks the parcel shipped to an address — 发到X地址 is not a
+	// post (run_2166f510 read it as one and the plan refused shop_pick).
+	for _, s := range []string{"去京东帮我下单买瓶饮料，发到默认地址", "下单并发到默认收货地址", "把这箱饮料发到我家", "帮我把包裹发到京东仓库"} {
+		if desktopPublishAskRe.MatchString(s) {
+			t.Fatalf("shipping phrase %q read as publish", s)
+		}
+	}
 	for _, s := range []string{"写一篇文章发布到CSDN", "发到知乎", "在小红书上发一篇笔记", "不要用英文，发布到知乎", "post it to zhihu"} {
 		if !desktopPublishAskRe.MatchString(s) {
 			t.Fatalf("real publish request %q missed", s)
