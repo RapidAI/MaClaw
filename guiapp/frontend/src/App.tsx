@@ -752,6 +752,7 @@ function App() {
     const [referralHandoff, setReferralHandoff] = useState<{ handoff: string; hubUrl: string } | null>(null);
     const [hubAuthRejectedPrompt, setHubAuthRejectedPrompt] = useState(false);
     const [pythonEnvironments, setPythonEnvironments] = useState<any[]>([]);
+    const [envCheckInterval, setEnvCheckInterval] = useState<number>(7);
     const [uiZoom, setUiZoom] = useState<number>(1);
     const [uiZoomAuto, setUiZoomAuto] = useState<boolean>(true);
     const [chatFontSize, setChatFontSize] = useState<number>(14);
@@ -6549,6 +6550,8 @@ ${instruction}`;
                             config={config}
                             setConfig={setConfig}
                             onLanguageChange={handleLangChange}
+                            envCheckInterval={envCheckInterval}
+                            setEnvCheckInterval={setEnvCheckInterval}
                             isWindows={isWindows}
                             patchConfigFields={patchConfigFieldsForSettings}
                             onLLMStatusChange={handleSettingsLLMStatusChange}

@@ -82,13 +82,98 @@ button{border-radius:8px;min-height:38px;letter-spacing:0}.btn-primary{backgroun
 #tab-system #tenantCloudWorkspaceSettingsCard #tenantCloudWorkspaceDepartmentsBox{padding:12px;border:1px solid #dfe8f5;border-radius:10px;background:#f8fbff}
 #tab-system #tenantCloudWorkspaceSettingsCard #tenantCloudWorkspaceSettingsSaveBtn:disabled{cursor:not-allowed;opacity:.58;box-shadow:none}
 @media (max-width:860px){#tab-system #tenantCloudWorkspaceSettingsCard .cws-acl-tree{max-height:220px}}
-.tenant-list-shell{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.tenant-card{padding:0;border-radius:10px;border:1px solid var(--line);background:#fff;box-shadow:none;overflow:hidden}.tenant-summary{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;align-items:center;padding:14px 16px;background:#fbfcfe}.tenant-identity{display:grid;grid-template-columns:10px minmax(0,1fr);gap:10px;align-items:start;min-width:0}.tenant-dot{width:8px;height:8px;border-radius:999px;background:#2563eb;margin-top:8px}.tenant-name{font-weight:700;color:#243244;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.tenant-id{font-size:12px;color:#667386;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.tenant-cell{min-width:0}.tenant-cell label{display:block;margin:0 0 4px;font-size:10px;font-weight:800;text-transform:uppercase;letter-spacing:.05em;color:#64748b}.tenant-value{font-size:13px;color:#243244;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.tenant-summary .tenant-cell:nth-of-type(1){grid-column:1/-1}.tenant-status-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.tenant-actions{grid-column:1/-1;display:flex;gap:6px;justify-content:flex-start;flex-wrap:wrap}.tenant-actions button{height:38px;min-height:38px;padding:0 10px;font-size:12px}.tenant-settings{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);gap:10px;align-items:end;padding:12px 16px;border-top:1px solid var(--line);background:#fff}.tenant-settings input{height:38px}.tenant-settings textarea{min-height:64px;line-height:1.45;resize:vertical}.tenant-check{display:flex;gap:8px;align-items:center;margin:0 0 9px;font-size:13px;font-weight:700;color:#30364a}.tenant-check input{width:18px;height:18px;min-height:auto}.tenant-save{height:38px;min-height:38px;padding:0 12px;white-space:nowrap}.tenant-pager{display:flex;align-items:center;justify-content:flex-end;gap:10px;margin-top:12px}.tenant-pager button{height:34px;min-height:34px;padding:0 12px}.tenant-default .tenant-summary{background:#f8fbff}.tenant-default .tenant-dot{background:#5b8def}
-.tenant-authorization-row{display:flex;gap:12px;flex-wrap:wrap;padding:10px 16px;border-top:1px solid var(--line);background:#f8fafc}.tenant-authz-badge{display:flex;align-items:center;gap:6px;padding:4px 10px;border-radius:6px;background:#fff;border:1px solid var(--line);font-size:12px}.authz-icon{font-size:14px;line-height:1}.authz-label{font-weight:700;color:#475569;white-space:nowrap}.tenant-authz-badge .badge{font-size:11px;padding:2px 8px}
+/* Tenant management tab: stats strip + grouped forms + modern tenant rows. */
+#tab-tenants .tenant-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:12px}
+#tab-tenants .tenant-stats[hidden]{display:none!important}
+.tenant-stat{position:relative;display:grid;gap:3px;padding:13px 16px 12px;border:1px solid var(--line);border-radius:10px;background:#fff;box-shadow:none;overflow:hidden}
+.tenant-stat::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:#94a3b8;opacity:.7}
+.tenant-stat.is-active::before{background:#147d58}
+.tenant-stat.is-registration::before{background:#0f9f8f}
+.tenant-stat.is-domains::before{background:#d99012}
+.tenant-stat-value{font-size:23px;font-weight:750;line-height:1.05;color:#172033;letter-spacing:-.01em}
+.tenant-stat-label{font-size:11px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:#64748b}
+#tab-tenants .tenant-form-grid{gap:10px}
+.tenant-form-card{padding:14px 16px}
+.tenant-form-head{display:grid;gap:3px;padding-bottom:11px;border-bottom:1px solid var(--line)}
+.tenant-form-section{margin-top:12px;padding-top:12px;border-top:1px dashed var(--line)}
+.tenant-form-section-first{border-top:0;margin-top:6px;padding-top:0}
+.tenant-form-section-label{display:flex;align-items:center;gap:7px;margin:0 0 10px;font-size:11px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:#64748b}
+.tenant-form-section-label::before{content:"";width:6px;height:6px;border-radius:999px;background:#cbd5e1;flex:0 0 auto}
+.tenant-form-span{grid-column:1/-1}
+.tenant-check-row{display:flex;gap:8px;align-items:center;margin:9px 0 0;font-size:12px;font-weight:650;color:#30364a;cursor:pointer}
+.tenant-check-row input{width:16px;height:16px;min-height:16px;margin:0;accent-color:var(--primary)}
+.tenant-form-actions{margin-top:12px}
+.tenant-list-card{margin-top:10px;padding:12px 14px}
+.tenant-list-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:10px}
+.tenant-list-controls{display:flex;gap:8px;align-items:center;flex-wrap:wrap;flex:0 1 400px;margin-left:auto;justify-content:flex-end}
+.tenant-list-controls[hidden]{display:none!important}
+.tenant-list-controls input{flex:1 1 200px;width:auto;min-width:0;height:34px;font-size:12px}
+.tenant-list-controls select{flex:0 0 auto;width:auto;min-width:128px;height:34px;font-size:12px}
+.tenant-list-shell{display:grid;gap:8px}
+.tenant-row{border:1px solid var(--line);border-radius:10px;background:#fff;overflow:hidden;transition:border-color .15s ease,box-shadow .15s ease}
+.tenant-row:hover{border-color:#b9cbe8;box-shadow:0 6px 16px rgba(23,34,54,.05)}
+.tenant-row.is-open{border-color:#8cb5fb;box-shadow:0 8px 20px rgba(37,99,235,.08)}
+.tenant-row.is-default{border-color:#cfe0ff;background:linear-gradient(180deg,#fff 0%,#fbfdff 100%)}
+.tenant-row-main{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;padding:11px 14px}
+.tenant-identity{display:flex;gap:10px;align-items:center;flex:1 1 200px;min-width:0}
+.tenant-avatar{width:34px;height:34px;flex:0 0 34px;border-radius:9px;background:#eef5ff;border:1px solid #dbe7ff;color:#1d4ed8;display:inline-flex;align-items:center;justify-content:center;font-size:14px;font-weight:800}
+.tenant-row.is-default .tenant-avatar{background:#2563eb;border-color:#2563eb;color:#fff}
+.tenant-idblock{min-width:0;display:grid;gap:1px}
+.tenant-name{display:flex;align-items:center;gap:6px;font-weight:750;color:#172033;font-size:14px;line-height:1.3;white-space:nowrap}
+.tenant-name-text{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.tenant-id{font-size:11px;color:#667386;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tenant-flag-chip{flex:0 0 auto;padding:1px 7px;border-radius:999px;background:#eef5ff;border:1px solid #dbe7ff;color:#1d4ed8;font-size:10px;font-weight:800;letter-spacing:.03em}
+.tenant-meta{display:flex;gap:8px 16px;align-items:center;flex:1.6 1 320px;min-width:0;flex-wrap:wrap}
+.tenant-domains{display:flex;gap:5px;align-items:center;flex-wrap:wrap;min-width:0}
+.tenant-domain-chip{max-width:170px;padding:2px 8px;border-radius:999px;background:#f8fafc;border:1px solid #e2e8f0;color:#475569;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tenant-domain-more{padding:2px 7px;border-radius:999px;background:#f1f5f9;border:1px solid #e2e8f0;color:#64748b;font-size:10px;font-weight:800}
+.tenant-domain-none{color:#94a3b8;font-size:12px}
+.tenant-flags{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.tenant-pill{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 10px;border-radius:999px;border:1px solid #e2e8f0;background:#f8fafc;color:#64748b;font-size:11px;font-weight:750;letter-spacing:.02em;white-space:nowrap}
+.tenant-pill::before{content:"";width:7px;height:7px;border-radius:999px;background:currentColor;opacity:.85;flex:0 0 auto}
+.tenant-pill-active{background:#eaf7f1;border-color:#c9ead9;color:#147d58}
+.tenant-pill-inactive{background:#fff7e6;border-color:#f2ddad;color:#9a6700}
+.tenant-pill-deleted{background:#fff0f0;border-color:#f0c4c0;color:#b42318}
+.tenant-pill-reg-open{background:#e7f6f3;border-color:#c4e8e1;color:#0c7a6d}
+.tenant-pill-reg-closed{background:#fff7e6;border-color:#f2ddad;color:#9a6700}
+.tenant-authz{display:flex;gap:5px;align-items:center;flex-wrap:wrap;min-width:0}
+.tenant-authz-badge{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 9px;border-radius:999px;background:#f8fafc;border:1px solid #e2e8f0;font-size:11px}
+.tenant-authz-badge.is-none{border-style:dashed;background:transparent;color:#94a3b8}
+.tenant-authz-badge.is-none .authz-label{color:#94a3b8;font-weight:600}
+.authz-label{font-weight:750;color:#475569;white-space:nowrap}
+.tenant-authz-badge .badge{font-size:10px;padding:1px 7px;height:18px}
+.tenant-row-actions{display:flex;gap:6px;align-items:center;justify-content:flex-end;flex-wrap:wrap;margin-left:auto}
+.tenant-admin-actions{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.tenant-row-actions button{height:30px;min-height:30px;padding:0 10px;font-size:12px;border-radius:8px}
+.tenant-drawer-toggle{display:inline-flex;gap:6px;align-items:center}
+.tenant-drawer-toggle .tenant-chev{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;transition:transform .16s ease}
+.tenant-row.is-open .tenant-drawer-toggle .tenant-chev{transform:rotate(180deg)}
+.tenant-drawer{border-top:1px solid var(--line);background:#f8fafc;padding:12px 14px}
+.tenant-drawer[hidden]{display:none!important}
+.tenant-drawer-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px 12px}
+.tenant-drawer input{height:36px;font-size:13px}
+.tenant-drawer textarea{min-height:64px;font-size:12px;line-height:1.45;resize:vertical}
+.tenant-drawer-domains{grid-column:1/-1}
+.tenant-drawer-checks{grid-column:1/-1;display:flex;gap:18px;flex-wrap:wrap}
+.tenant-check{display:flex;gap:8px;align-items:center;margin:0;font-size:12px;font-weight:650;color:#30364a}
+.tenant-check input{width:16px;height:16px;min-height:16px;margin:0;accent-color:var(--primary)}
+.tenant-drawer-footer{grid-column:1/-1;display:flex;justify-content:flex-end}
+.tenant-save{height:32px;min-height:32px;padding:0 14px;font-size:12px;white-space:nowrap}
+.tenant-empty{display:grid;justify-items:center;gap:10px;padding:26px 16px;text-align:center}
+.tenant-empty-icon{width:44px;height:44px;border-radius:12px;background:#f1f5f9;border:1px solid #e2e8f0;display:inline-flex;align-items:center;justify-content:center;color:#94a3b8}
+.tenant-empty-icon svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.tenant-empty-text{color:#64748b;font-size:13px}
+.tenant-empty-filter .btn-ghost{height:32px;padding:0 14px;font-size:12px}
+.tenant-pager{display:flex;align-items:center;justify-content:center;gap:12px;margin-top:12px}
+.tenant-pager button{height:32px;min-height:32px;padding:0 12px}
+#tab-tenants .tenant-edge-card{margin-top:10px;padding:12px 14px}
+.tenant-edge-grid{margin-top:10px}
 .hero{background:linear-gradient(135deg,#eef5ff 0%,#f7fbff 54%,#e9f7f4 100%);border-right:1px solid var(--line)}.hero h1{letter-spacing:0}.form{background:#fff}.login-card{border-radius:10px}.toast{border-radius:10px}
 :focus-visible{outline:3px solid rgba(37,99,235,.34);outline-offset:2px}
-@media (max-width:1100px){.tenant-list-shell{grid-template-columns:1fr}.tenant-settings{grid-template-columns:1fr 1fr}}
-@media (max-width:900px){.app{grid-template-columns:1fr}.side{position:static;height:auto;overflow:visible;border-right:0;border-bottom:1px solid var(--line)}.nav{overflow:visible;max-height:none}.nav{grid-template-columns:repeat(auto-fit,minmax(180px,1fr));align-items:start}.main{padding:16px}.metrics,.grid4{grid-template-columns:repeat(2,minmax(0,1fr))}.grid3,.grid2{grid-template-columns:1fr}.top{display:grid}.tenant-settings{grid-template-columns:1fr}}
-@media (max-width:620px){.shell{padding:16px}.login-card{grid-template-columns:1fr}.metrics,.grid4{grid-template-columns:1fr}.nav{grid-template-columns:1fr}.topbar{justify-content:flex-start}.compute-top-alert{width:100%;justify-content:space-between;border-radius:10px}.admin-chip{width:100%}.tenant-summary{grid-template-columns:1fr}.tenant-actions{justify-content:flex-start}.tenant-actions button{flex:1 1 auto}.tenant-settings{padding:12px}.tenant-save{width:100%}.tenant-pager{justify-content:flex-start;flex-wrap:wrap}}
+@media (max-width:1100px){#tab-tenants .tenant-stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:900px){.app{grid-template-columns:1fr}.side{position:static;height:auto;overflow:visible;border-right:0;border-bottom:1px solid var(--line)}.nav{overflow:visible;max-height:none}.nav{grid-template-columns:repeat(auto-fit,minmax(180px,1fr));align-items:start}.main{padding:16px}.metrics,.grid4{grid-template-columns:repeat(2,minmax(0,1fr))}.grid3,.grid2{grid-template-columns:1fr}.top{display:grid}}
+@media (max-width:760px){.tenant-drawer-grid{grid-template-columns:1fr}}
+@media (max-width:620px){.shell{padding:16px}.login-card{grid-template-columns:1fr}.metrics,.grid4{grid-template-columns:1fr}.nav{grid-template-columns:1fr}.topbar{justify-content:flex-start}.compute-top-alert{width:100%;justify-content:space-between;border-radius:10px}.admin-chip{width:100%}.tenant-row-actions{margin-left:0;justify-content:flex-start}.tenant-row-actions button{flex:1 1 auto}.tenant-save{width:100%}.tenant-pager{justify-content:flex-start;flex-wrap:wrap}}
 
 /* Enterprise management control surface */
 #tab-security,#tab-approvalroles{--sec-sidebar:320px;--sec-surface:#fff;--sec-soft:#f8fafc;--sec-line:#e4e9f2;--sec-text:#243044;--sec-muted:#657386;--sec-primary:#2563eb;--sec-danger:#c2413a}

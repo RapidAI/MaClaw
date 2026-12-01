@@ -239,6 +239,26 @@ func shellPublicURLFetchRejectReason(name, argsJSON string) string {
 	return publicURLFetchByWebFetchReason
 }
 
+// shellWorkspaceFileEditRejectReason refuses a shell command that writes a
+// workspace file. On Windows that command is cmd.exe, so a python -c quote
+// or a redirection never becomes a reliable edit. write_file is the editor:
+// path plus content, or path plus old_string and new_string. git, a compiler,
+// and a local command stay on the shell.
+func shellWorkspaceFileEditRejectReason(name, argsJSON string, writeGranted bool) string {
+	switch strings.TrimSpace(name) {
+	case "bash", semanticTrustedShellAdapter:
+	default:
+		return ""
+	}
+	if !shellAuthorsWorkspaceFile(bashCommandArg(argsJSON)) {
+		return ""
+	}
+	if writeGranted {
+		return "这一步是修改工作区文件，调用 write_file。替换已有文件中的一段时参数是 path、old_string 和 new_string。新建或覆盖整文件时参数是 path 和 content。不要用 bash 写文件，也不要沿用这条命令的参数。"
+	}
+	return "这一步是修改工作区文件，bash 不能写文件。调用 tools_search，needs 写 write_file。装载后，替换一段传 path、old_string 和 new_string，新建或覆盖整文件传 path 和 content。不要沿用这条 bash 命令。"
+}
+
 func bashCommandArg(argsJSON string) string {
 	var args map[string]interface{}
 	if json.Unmarshal([]byte(argsJSON), &args) != nil || args == nil {
@@ -477,6 +497,210 @@ func webFetchURLCallMessage(urls []string) string {
 // and sending it back to the original address drops that page.
 func webFetchSuppliedURLCallMessage(userText string) string {
 	return webFetchURLCallMessage(publicHTTPURLs(suppliedPublicFetchText(userText)))
+}
+
+// shellAuthorsWorkspaceFile reports that the command writes file bytes.
+// A redirection, Set-Content, or python -c that opens a file for writing is
+// the editor. Running a script, git, and a compiler are not.
+func shellAuthorsWorkspaceFile(command string) bool {
+	command = strings.TrimSpace(command)
+	if command == "" {
+		return false
+	}
+	lower := strings.ToLower(command)
+	if strings.Contains(lower, "set-content") || strings.Contains(lower, "add-content") || strings.Contains(lower, "out-file") || strings.Contains(lower, "tee-object") {
+		return true
+	}
+	if shellRedirectsToFile(command) {
+		return true
+	}
+	for _, segment := range shellCommandSegments(command) {
+		if segmentAuthorsWorkspaceFile(segment) {
+			return true
+		}
+	}
+	return false
+}
+
+func segmentAuthorsWorkspaceFile(segment []string) bool {
+	if len(segment) == 0 {
+		return false
+	}
+	base := strings.ToLower(commandNameBase(segment[0]))
+	body := strings.ToLower(strings.Join(segment, " "))
+	switch base {
+	case "python", "python3", "py":
+		if segmentHasDashFlag(segment, "-c") && pythonDashCWritesFile(body) {
+			return true
+		}
+	case "node":
+		if (segmentHasDashFlag(segment, "-e") || segmentHasDashFlag(segment, "--eval")) && (strings.Contains(body, "writefile") || strings.Contains(body, "appendfile")) {
+			return true
+		}
+	case "sed":
+		for _, token := range segment[1:] {
+			if sedEditsInPlace(token) {
+				return true
+			}
+		}
+	case "perl":
+		for _, token := range segment[1:] {
+			if perlEditsInPlace(token) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// sedEditsInPlace is GNU/BSD sed's in-place flag. The check is
+// case-sensitive: -i and -i.bak rewrite the file, --in-place does too,
+// and -I, -n, and -e do not.
+func sedEditsInPlace(token string) bool {
+	if token == "--in-place" || strings.HasPrefix(token, "--in-place=") {
+		return true
+	}
+	return strings.HasPrefix(token, "-i")
+}
+
+// perlEditsInPlace is perl's in-place flag. -i, -i.bak, -pi, and -pi.bak
+// rewrite the file. -I and -Ilib add a directory to @INC. Folding -I to
+// lower case made that include flag equal -i.
+func perlEditsInPlace(token string) bool {
+	if strings.HasPrefix(token, "-pi") {
+		return true
+	}
+	return strings.HasPrefix(token, "-i")
+}
+
+// discoveryFileEditAlias is an unpublished spelling of fs.write.local.
+// The rendered name is write_file. edit_file stays an inventory row so a
+// query can explain it, and it is not a second model name.
+func discoveryFileEditAlias(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "edit_file", "edit_lines":
+		return true
+	default:
+		return false
+	}
+}
+
+// discoveryFileEditAliasNote tells the model the alias it named is write_file
+// and which arguments that call takes. It does not say to repeat the alias.
+func discoveryFileEditAliasNote(names []string) string {
+	if len(names) == 0 {
+		return ""
+	}
+	return "needs 里的 " + strings.Join(names, "、") + " 就是 write_file。替换一段传 path、old_string 和 new_string。新建或覆盖整文件传 path 和 content。不要沿用别的参数名。\n"
+}
+
+// discoveryFileEditAliasCallMessage is the action the model follows.
+// The needs note stays in the header to explain the fold. The grant
+// replacement and the page tail use this sentence, so it has to be the
+// call. A tail that starts with "needs 里的" is another tools_search.
+func discoveryFileEditAliasCallMessage(names []string) string {
+	if len(names) == 0 {
+		return ""
+	}
+	return "调用 write_file。" + strings.Join(names, "、") + " 就是 write_file。替换一段传 path、old_string 和 new_string。新建或覆盖整文件传 path 和 content。不要沿用别的参数名。"
+}
+
+// discoveryWriteFileCallMessage is the first tools_search load of the
+// rendered name. PetitionGrantedMessage says to repeat the call with the
+// same arguments. This search is the load, so there is no write_file call
+// to repeat. A later PetitionToolCall of write_file still says that.
+func discoveryWriteFileCallMessage() string {
+	return "调用 write_file。替换一段传 path、old_string 和 new_string。新建或覆盖整文件传 path 和 content。不要沿用别的参数名。"
+}
+
+// discoveryFileEditAliasDenyReason is what a direct edit_file call sees.
+// authorizeLoopTool asks IsToolAllowed first. This name is not a grant, so
+// the generic policy sentence is the one the model quotes, and it never
+// names write_file. The call then goes back to bash.
+func discoveryFileEditAliasDenyReason(name string, writeGranted bool) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name = "edit_file"
+	}
+	if writeGranted {
+		return discoveryFileEditAliasCallMessage([]string{name})
+	}
+	return "这个名字就是 write_file。调用 tools_search，needs 写 write_file。装载后，替换一段传 path、old_string 和 new_string，新建或覆盖整文件传 path 和 content。不要沿用这个名字。"
+}
+
+// discoveryFileEditAliasStatus is the directory mark for an unpublished
+// edit name. "本轮不可用" told the model the editor had not been injected.
+// The rendered tool is write_file. The mark must not be the on-surface
+// sentence, or the page tail would tell the model to call edit_file.
+func discoveryFileEditAliasStatus(writeGranted bool) string {
+	if writeGranted {
+		return "[此名即 write_file。调用 write_file]"
+	}
+	return "[此名即 write_file。needs 写 write_file]"
+}
+
+func segmentHasDashFlag(segment []string, flag string) bool {
+	flag = strings.ToLower(flag)
+	for _, token := range segment[1:] {
+		if strings.ToLower(token) == flag {
+			return true
+		}
+	}
+	return false
+}
+
+func pythonDashCWritesFile(body string) bool {
+	if strings.Contains(body, ".write(") || strings.Contains(body, ".writelines(") || strings.Contains(body, "write_text(") || strings.Contains(body, "write_bytes(") {
+		return true
+	}
+	if !strings.Contains(body, "open(") {
+		return false
+	}
+	for _, mode := range []string{"'w'", `"w"`, "'a'", `"a"`, "'x'", `"x"`, "'wb'", `"wb"`, "'ab'", `"ab"`, "'wt'", `"wt"`} {
+		if strings.Contains(body, mode) {
+			return true
+		}
+	}
+	return false
+}
+
+// shellRedirectsToFile reports an unquoted redirection that creates or
+// appends a file. 2>&1 keeps the compiler's output on the console.
+func shellRedirectsToFile(command string) bool {
+	var quote rune
+	for i := 0; i < len(command); i++ {
+		ch := rune(command[i])
+		if quote != 0 {
+			if ch == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch ch {
+		case '\'', '"':
+			quote = ch
+			continue
+		case '>':
+		default:
+			continue
+		}
+		next := i + 1
+		if next < len(command) && command[next] == '>' {
+			next++
+		}
+		if next < len(command) && command[next] == '&' {
+			j := next + 1
+			for j < len(command) && command[j] >= '0' && command[j] <= '9' {
+				j++
+			}
+			if j > next+1 {
+				i = j - 1
+				continue
+			}
+		}
+		return true
+	}
+	return false
 }
 
 // discoveryPictureCreationUtterance is a request to create a picture. The
@@ -1141,7 +1365,7 @@ const modelDiscoveryGrantPromptMark = "【发现模式】"
 // one. This fence keeps the safety lines and refuses that substitution.
 // A directory name is loaded by tools_search needs. The provider cannot
 // emit a function that is absent from this request.
-const modelDiscoveryGrantPromptFence = "\n【发现模式】预置函数是 tools_search、search_and_install_skill 和 craft_tool。目录里标了「可请愿」的名字，就是用户要的那种能力时，调用 tools_search 并把那个名字放进 needs。当前这一请求的函数列表里没有的名字不能调用，加载成功后它们出现在下一请求。一次 needs 可以写多个工作区工具。需要 bash、write_file、office 或 generate_pdf 时，把那个名字放进 needs。不要调用 office、generate_pdf、write_file 或 bash 来顶替另一个已经对得上的目录名字。没有哪种名字能做出用户要的文件时，先调用 search_and_install_skill，query 用用户的原话，再用 craft_tool。文字问题直接回答，不要为此做文件。标了等待用户确认的名字不要调用，也不要改用别的工具完成。不要发明 previous_turn_tool。auto_extract 的 error_class 若是 encrypted、malformed、source_changed、input_too_large 或 output_too_large，该文件已关闭，不要用 bash、pip、python 或其它 OCR 处理它。\n"
+const modelDiscoveryGrantPromptFence = "\n【发现模式】预置函数是 tools_search、search_and_install_skill 和 craft_tool。目录里标了「可请愿」的名字，就是用户要的那种能力时，调用 tools_search 并把那个名字放进 needs。当前这一请求的函数列表里没有的名字不能调用，加载成功后它们出现在下一请求。一次 needs 可以写多个工作区工具。需要 bash、write_file、office 或 generate_pdf 时，把那个名字放进 needs。不要调用 office、generate_pdf、write_file 或 bash 来顶替另一个已经对得上的目录名字。没有哪种名字能做出用户要的文件时，先调用 search_and_install_skill，query 用用户的原话，再用 craft_tool。文字问题直接回答，不要为此做文件。工作区里的源码修改用 write_file：新建或覆盖整文件传 path 和 content，替换一段传 path、old_string 和 new_string。不要用 bash、python -c 或重定向写文件。标了等待用户确认的名字不要调用，也不要改用别的工具完成。不要发明 previous_turn_tool。auto_extract 的 error_class 若是 encrypted、malformed、source_changed、input_too_large 或 output_too_large，该文件已关闭，不要用 bash、pip、python 或其它 OCR 处理它。\n"
 
 func ensureTurnGrantPromptFence(prompt string, result intent.ClassificationResult) string {
 	if intent.ClassificationIsModelDiscovery(result) {

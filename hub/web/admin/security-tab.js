@@ -1710,18 +1710,49 @@
     return null;
   }
 
+  function secBindingsForEmail(cache, email) {
+    var key = normalizeEmailKey(email);
+    return (cache && cache.user_bindings || []).filter(function(binding) {
+      return normalizeEmailKey(binding && binding.email) === key;
+    });
+  }
+
+  // One directory email can still have more than one stored row when an older
+  // row has no user id. The card shows them as one user, and the save deletes
+  // every matching row, so the id and the pins have to be collected first.
+  function secMergeUserRows(rows) {
+    var userID = '';
+    var roles = {};
+    (rows || []).forEach(function(binding) {
+      var id = String(binding && binding.user_id || '').trim();
+      if (!userID && id) userID = id;
+      var rowRoles = binding && binding.model_roles || {};
+      ['foreground', 'background', 'computer_use'].forEach(function(name) {
+        var value = String(rowRoles[name] || '').trim();
+        if (value) roles[name] = value;
+      });
+    });
+    return { user_id: userID, model_roles: roles };
+  }
+
   function userServiceBinding(email, cache) {
     var key = normalizeEmailKey(email);
     var bindings = cache && cache.user_bindings || [];
     var ids = [];
     var foundEmail = '';
+    var matches = [];
     for (var i = 0; i < bindings.length; i += 1) {
       if (normalizeEmailKey(bindings[i].email) !== key) continue;
       foundEmail = foundEmail || bindings[i].email;
       ids = ids.concat(bindings[i].service_group_ids || []);
+      matches.push(bindings[i]);
     }
+    var merged = secMergeUserRows(matches);
     ids = knownServiceGroupIds(ids, cache);
-    return ids.length ? { email: foundEmail || email, service_group_ids: ids } : null;
+    // Role-only rows have no service groups. The dropdowns still have to show
+    // the stored pin: an empty editor save sends model_roles: {} and clears it.
+    if (!ids.length && !secRolesNonEmpty(merged.model_roles)) return null;
+    return { email: foundEmail || email, service_group_ids: ids, model_roles: merged.model_roles };
   }
 
 
@@ -1757,6 +1788,9 @@
     delete payload.expose_api_base_url;
     delete payload.expose_base_url;
     delete payload.expose_models_url;
+    // This page does not edit tenant loop roles. Omit the field so a user or
+    // group binding save cannot rewrite pins loaded into the cache.
+    delete payload.default_model_roles;
     return payload;
   }
 
@@ -1830,6 +1864,9 @@
     roles = roles || {};
     return !!(String(roles.foreground || '').trim() || String(roles.background || '').trim() || String(roles.computer_use || '').trim());
   }
+  function secUserRoleEditorsPresent() {
+    return !!(document.getElementById('secUserRoleForeground') || document.getElementById('secUserRoleBackground') || document.getElementById('secUserRoleComputerUse'));
+  }
   function readSecUserModelRoles(previous) {
     var fg = document.getElementById('secUserRoleForeground');
     var bg = document.getElementById('secUserRoleBackground');
@@ -1847,18 +1884,25 @@
     if (!email) return;
     var select = document.getElementById('secUserModelServiceSelect');
     var selected = selectedOptions(select);
+    var editorsPresent = secUserRoleEditorsPresent();
     var cache = await loadLLMServiceCache();
-    var previous = (cache.user_bindings || []).find(function(binding) { return normalizeEmailKey(binding.email) === normalizeEmailKey(email); });
-    var roles = readSecUserModelRoles(previous);
-    cache.user_bindings = (cache.user_bindings || []).filter(function(binding) { return normalizeEmailKey(binding.email) !== normalizeEmailKey(email); });
+    var merged = secMergeUserRows(secBindingsForEmail(cache, email));
+    var roles = readSecUserModelRoles(merged);
+    var nextBindings = (cache.user_bindings || []).filter(function(binding) { return normalizeEmailKey(binding.email) !== normalizeEmailKey(email); });
     if (selected.length || secRolesNonEmpty(roles)) {
       var next = { email: email, service_group_ids: selected };
-      if (previous && previous.user_id) next.user_id = previous.user_id;
-      if (secRolesNonEmpty(roles)) next.model_roles = roles;
-      cache.user_bindings.push(next);
+      if (merged.user_id) next.user_id = merged.user_id;
+      // Visible dropdowns own the pin. An empty selection must send
+      // model_roles so the server clears the stored override. Omitting the
+      // key preserves it. Hidden editors keep the merged pin.
+      if (editorsPresent || secRolesNonEmpty(roles)) next.model_roles = roles;
+      nextBindings = nextBindings.concat([next]);
     }
+    // The shared cache is what a later group or global save will PUT.
+    // Leave it unchanged until this request succeeds.
+    var payload = Object.assign({}, cache, { user_bindings: nextBindings });
     try {
-      await saveLLMServiceCache(cache);
+      await saveLLMServiceCache(payload);
       showToast(st('policySaved'), 'success');
       global.reloadSecAuditLogs();
       global.selectSecUser(email);

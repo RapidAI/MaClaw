@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
-import { ConfirmGoPluginTrust, DisableGoPlugin, EnableGoPlugin, InstallGoPlugin, ListGoPluginCatalog, ListGoPlugins, OpenGoPluginDir, OpenGoPluginUserDir, RebuildGoPlugin, RemoveGoPlugin, SelectGoPluginZip, SelectProjectDir, TailGoPluginLog } from '../../../wailsjs/go/main/App';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ConfirmGoPluginCatalog, ConfirmGoPluginTrust, DisableGoPlugin, EnableGoPlugin, InstallGoPlugin, InstallGoPluginFromCatalog, ListGoPluginCatalog, ListGoPlugins, OpenGoPluginDir, OpenGoPluginUserDir, PurchaseGoPlugin, RebuildGoPlugin, RemoveGoPlugin, SelectGoPluginZip, SelectProjectDir, TailGoPluginLog } from '../../../wailsjs/go/main/App';
 import { EventsOn } from '../../../wailsjs/runtime';
 import { useDialog } from '../CustomDialog';
-import { pluginCatalogControls, pluginTrustMessage, type PluginCatalogRow } from './pluginCatalog';
+import { pluginCatalogControls, pluginCatalogHashMessage, pluginTrustMessage, type PluginCatalogRow } from './pluginCatalog';
 
 export interface GoPluginRow {
     name: string;
@@ -64,21 +64,39 @@ export function PluginManagementPanel({
     const [detail, setDetail] = useState('');
     const [logText, setLogText] = useState('');
 
+    const viewRef = useRef({ projectDir, catalogRows });
+    viewRef.current = { projectDir, catalogRows };
+    const reloadGen = useRef(0);
     const reload = useCallback(async () => {
-        const list = await ListGoPlugins(projectDir);
-        setRows((list || []) as GoPluginRow[]);
-        if (catalogRows) {
-            setCatalog(catalogRows);
+        // Enable and rebuild keep this callback until the call returns.
+        // After a project switch, advancing the generation from that old
+        // callback cancels the list already started for the project on
+        // screen, or paints the previous project over it.
+        if (projectDir !== viewRef.current.projectDir || catalogRows !== viewRef.current.catalogRows) {
             return;
         }
-        const remote = await ListGoPluginCatalog();
-        setCatalog((remote || []).map(row => ({
-            id: row.id,
-            name: row.name,
-            pricing: row.pricing,
-            owned: row.owned,
-            enterpriseAuthorized: row.enterprise_authorized,
-        })));
+        const gen = ++reloadGen.current;
+        try {
+            const list = await ListGoPlugins(projectDir);
+            if (gen !== reloadGen.current) return;
+            setRows((list || []) as GoPluginRow[]);
+            if (catalogRows) {
+                setCatalog(catalogRows);
+                return;
+            }
+            const remote = await ListGoPluginCatalog();
+            if (gen !== reloadGen.current) return;
+            setCatalog((remote || []).map(row => ({
+                id: row.id,
+                name: row.name,
+                pricing: row.pricing,
+                owned: row.owned,
+                enterpriseAuthorized: row.enterprise_authorized,
+            })));
+        } catch (err) {
+            if (gen !== reloadGen.current) return;
+            throw err;
+        }
     }, [catalogRows, projectDir]);
 
     useEffect(() => {
@@ -89,6 +107,7 @@ export function PluginManagementPanel({
         const off = EventsOn('go-plugin-state', () => { void reload(); });
         return () => {
             gone = true;
+            reloadGen.current += 1;
             if (typeof off === 'function') off();
         };
     }, [reload]);
@@ -98,6 +117,35 @@ export function PluginManagementPanel({
         if (!ok) return;
         const result = await ConfirmGoPluginTrust(name, pluginScope, hash, projectDir);
         if (result?.error) setError(result.error);
+        await reload();
+    };
+
+    const acceptCatalog = async (name: string, pluginScope: string, hash: string) => {
+        const ok = await showConfirm(pluginCatalogHashMessage(hash), '确认目录安装');
+        if (!ok) return;
+        const result = await ConfirmGoPluginCatalog(name, pluginScope, hash, projectDir);
+        if (result?.error) setError(result.error);
+        await reload();
+    };
+
+    const purchaseCatalog = async (id: string) => {
+        setError('');
+        const result = await PurchaseGoPlugin(id);
+        if (result?.error) setError(result.error);
+        await reload();
+    };
+
+    const installCatalog = async (id: string) => {
+        setError('');
+        const result = await InstallGoPluginFromCatalog({ id, scope: 'user', project_dir: projectDir });
+        if (result?.error) {
+            setError(result.error);
+            return;
+        }
+        if (result?.trust_required) {
+            await acceptCatalog(result.name, result.scope || 'user', result.source_sha256);
+            return;
+        }
         await reload();
     };
 
@@ -146,7 +194,10 @@ export function PluginManagementPanel({
                         {row.last_error ? <div>{row.last_error}</div> : null}
                         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 6 }}>
                             {row.status === 'untrusted' ? (
-                                <button type="button" data-testid={`plugins-trust-${row.name}`} onClick={() => { void acceptTrust(row.name, row.scope, row.source_sha256 || '', row.permissions || []); }}>查看并信任</button>
+                                <button type="button" data-testid={`plugins-trust-${row.name}`} onClick={() => {
+                                    if (row.channel === 'catalog') void acceptCatalog(row.name, row.scope, row.source_sha256 || '');
+                                    else void acceptTrust(row.name, row.scope, row.source_sha256 || '', row.permissions || []);
+                                }}>查看并信任</button>
                             ) : null}
                             <button type="button" data-testid={`plugins-enable-${row.name}`} disabled={row.status === 'compiling'} onClick={() => { void EnableGoPlugin(row.name, row.scope, projectDir).then(reload); }}>启用</button>
                             <button type="button" data-testid={`plugins-disable-${row.name}`} onClick={() => { void DisableGoPlugin(row.name, row.scope, projectDir).then(reload); }}>停用</button>
@@ -181,8 +232,8 @@ export function PluginManagementPanel({
                             return (
                                 <li key={row.id} data-testid={`plugins-catalog-${row.id}`}>
                                     <span>{row.name}</span>
-                                    {controls.buy ? <button type="button" data-testid={`plugins-catalog-buy-${row.id}`}>购买</button> : null}
-                                    {controls.install ? <button type="button" data-testid={`plugins-catalog-install-${row.id}`}>从目录安装</button> : null}
+                                    {controls.buy ? <button type="button" data-testid={`plugins-catalog-buy-${row.id}`} onClick={() => { void purchaseCatalog(row.id); }}>购买</button> : null}
+                                    {controls.install ? <button type="button" data-testid={`plugins-catalog-install-${row.id}`} onClick={() => { void installCatalog(row.id); }}>从目录安装</button> : null}
                                 </li>
                             );
                         })}

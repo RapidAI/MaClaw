@@ -749,6 +749,8 @@ func RunMigrations(db *sql.DB) error {
 			package_url TEXT NOT NULL DEFAULT '',
 			package_checksum TEXT NOT NULL DEFAULT '',
 			package_signature TEXT NOT NULL DEFAULT '',
+			approved_permissions TEXT NOT NULL DEFAULT '[]',
+			package_zip BLOB,
 			manifest_json TEXT NOT NULL DEFAULT '{}',
 			type_config_json TEXT NOT NULL DEFAULT '{}',
 			permissions_json TEXT NOT NULL DEFAULT '{}',
@@ -1555,6 +1557,8 @@ func RunMigrations(db *sql.DB) error {
 )`,
 		`CREATE INDEX IF NOT EXISTS github_repo_maint_deliveries_machine
     ON github_repo_maint_deliveries(machine_id, status, created_at)`,
+		`ALTER TABLE capability_versions ADD COLUMN approved_permissions TEXT NOT NULL DEFAULT '[]'`,
+		`ALTER TABLE capability_versions ADD COLUMN package_zip BLOB`,
 	)
 
 	for _, stmt := range alterStmts {

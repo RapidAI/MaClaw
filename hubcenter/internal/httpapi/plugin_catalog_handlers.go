@@ -1,8 +1,10 @@
 package httpapi
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -58,6 +60,36 @@ func (h *PluginCatalogHandlers) submit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, sub)
+}
+
+func (h *PluginCatalogHandlers) download(w http.ResponseWriter, r *http.Request) {
+	sess, err := h.session(r)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, "PLUGIN_AUTH", err.Error())
+		return
+	}
+	pkg, err := h.svc.Download(r.Context(), sess.UserID, r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusNotFound, "PLUGIN_DOWNLOAD", "not found")
+		return
+	}
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("X-Maclaw-Package-Sha256", pkg.SHA256)
+	w.Header().Set("X-Maclaw-Package-Signature", compactPluginHeader(pkg.Signature))
+	w.Header().Set("X-Maclaw-Approved-Permissions", compactPluginHeader(pkg.ApprovedPermissions))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(pkg.Zip)
+}
+
+func compactPluginHeader(value string) string {
+	value = strings.TrimSpace(value)
+	if strings.HasPrefix(value, "{") || strings.HasPrefix(value, "[") {
+		var buf bytes.Buffer
+		if err := json.Compact(&buf, []byte(value)); err == nil {
+			return buf.String()
+		}
+	}
+	return strings.ReplaceAll(value, "\n", "")
 }
 
 func (h *PluginCatalogHandlers) purchase(w http.ResponseWriter, r *http.Request) {

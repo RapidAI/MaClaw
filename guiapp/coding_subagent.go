@@ -1813,8 +1813,9 @@ func (c *codingSubAgentCallbacks) ExtendIterationBudget(used, toolCalls int) int
 
 func (c *codingSubAgentCallbacks) BuildSystemPrompt(userText string, isFirstTurn bool) string {
 	if c.cachedSystemPrompt != "" {
-		c.logCacheEvent("system_prompt", "hit", "prompt_chars", len(c.cachedSystemPrompt))
-		return c.cachedSystemPrompt
+		prompt := c.sealCodingSystemPrompt(c.cachedSystemPrompt)
+		c.logCacheEvent("system_prompt", "hit", "prompt_chars", len(prompt))
+		return prompt
 	}
 	if c != nil && c.subagent != nil && c.subagent.horizonPosture {
 		prompt := horizonDefaultSystemPrompt(c.subagent.horizonRole)
@@ -1836,7 +1837,7 @@ func (c *codingSubAgentCallbacks) BuildSystemPrompt(userText string, isFirstTurn
 		if path := strings.TrimSpace(c.subagent.projectPath); path != "" {
 			prompt += "\n\n# ProjectRoot\n" + path
 		}
-		c.cachedSystemPrompt = prompt
+		prompt = c.sealCodingSystemPrompt(prompt)
 		c.logCacheEvent("system_prompt", "build-horizon", "prompt_chars", len(prompt))
 		return prompt
 	}
@@ -1859,7 +1860,7 @@ func (c *codingSubAgentCallbacks) BuildSystemPrompt(userText string, isFirstTurn
 				projectPath = c.subagent.projectPath
 			}
 			prompt := buildCodingSubAgentSystemPrompt(c.task, projectPath, c.reqCtx, c.designCtx, c.prevOutputs)
-			c.cachedSystemPrompt = prompt
+			prompt = c.sealCodingSystemPrompt(prompt)
 			c.logCacheEvent("system_prompt", "build-goal-plan", "prompt_chars", len(prompt))
 			return prompt
 		}
@@ -1872,7 +1873,7 @@ func (c *codingSubAgentCallbacks) BuildSystemPrompt(userText string, isFirstTurn
 			prompt += knowledgeSections
 		}
 		prompt += codingDynamicCapabilityUnavailableNotice()
-		c.cachedSystemPrompt = prompt
+		prompt = c.sealCodingSystemPrompt(prompt)
 		c.logCacheEvent("system_prompt", "build-uncorrelated-compatibility", "prompt_chars", len(prompt))
 		return prompt
 	}
@@ -1944,7 +1945,7 @@ func (c *codingSubAgentCallbacks) BuildSystemPrompt(userText string, isFirstTurn
 		prompt = relaxCodingPromptForDisabledQualityGate(prompt)
 	}
 
-	c.cachedSystemPrompt = prompt
+	prompt = c.sealCodingSystemPrompt(prompt)
 	c.logCacheEvent("system_prompt", "build", "prompt_chars", len(prompt), "full_env", fullEnv, "operational", operational)
 	return prompt
 }

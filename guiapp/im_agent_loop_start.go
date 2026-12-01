@@ -218,7 +218,7 @@ func (h *IMMessageHandler) prepareAgentLoopStartState(opts agentLoopStartOptions
 				}
 			}
 			if semanticSurfaceIsModelDiscovery(surface) {
-				tools = modelDiscoveryVisibleTools(h, nil)
+				tools = modelDiscoveryVisibleTools(h, semanticTools)
 				var group *lansengerGroupPermissionPolicy
 				if ctx != nil {
 					group = ctx.LansengerGroupPermissions
@@ -355,6 +355,11 @@ func (h *IMMessageHandler) prepareAgentLoopStartState(opts agentLoopStartOptions
 	if ctx != nil {
 		loopID = ctx.ID
 	}
+	promptTurnKey := loopID
+	if promptTurnKey == "" {
+		promptTurnKey = opts.UserID
+	}
+	systemPrompt = appendPluginPromptGrants(systemPrompt, promptTurnKey)
 	var turnSemantic *intent.ClassificationResult
 	planClosed := false
 	if ctx != nil {

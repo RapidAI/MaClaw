@@ -69,6 +69,7 @@ del /q "%OUTPUT_DIR%\%APP_NAME%-Windows-Portable.zip" 2>nul
 del /q "%OUTPUT_DIR%\maclaw-tui*.exe" 2>nul
 del /q "%OUTPUT_DIR%\maclaw-cli*.exe" 2>nul
 del /q "%OUTPUT_DIR%\maclaw-acp-bridge*.exe" 2>nul
+del /q "%OUTPUT_DIR%\plugintest*.exe" 2>nul
 del /q "%OUTPUT_DIR%\maclaw-tool*.exe" 2>nul
 del /q "%OUTPUT_DIR%\maclawsrv*.exe" 2>nul
 del /q "%OUTPUT_DIR%\maclawsrv-Setup.exe" 2>nul
@@ -156,6 +157,13 @@ if errorlevel 1 (
 call :verify_windows_resources "%OUTPUT_DIR%\%APP_NAME%_amd64.exe"
 if errorlevel 1 goto :error
 del "%~dp0guiapp\resource_windows_amd64.syso"
+set "CGO_ENABLED=0"
+set "CC="
+call :go_build -p 1 -ldflags "-s -w" -o "%OUTPUT_DIR%\plugintest_amd64.exe" ./corelib/plugin/sandbox/cmd/plugintest/
+if errorlevel 1 (
+    echo [ERROR] Go build for plugintest amd64 failed.
+    goto :error
+)
 set "GOARCH=arm64"
 set "CGO_ENABLED=0"
 if "%WAILS3_GUI%"=="1" set "CGO_ENABLED=1"
@@ -183,6 +191,13 @@ if errorlevel 1 (
 call :verify_windows_resources "%OUTPUT_DIR%\%APP_NAME%_arm64.exe"
 if errorlevel 1 goto :error
 del "%~dp0guiapp\resource_windows_arm64.syso"
+set "CGO_ENABLED=0"
+set "CC="
+call :go_build -p 1 -ldflags "-s -w" -o "%OUTPUT_DIR%\plugintest_arm64.exe" ./corelib/plugin/sandbox/cmd/plugintest/
+if errorlevel 1 (
+    echo [ERROR] Go build for plugintest arm64 failed.
+    goto :error
+)
 del "%~dp0build\windows\wails.exe.manifest.tmp"
 del "%~dp0build\windows\versioninfo.json.tmp"
 
@@ -372,6 +387,7 @@ if !errorlevel! neq 0 (
 copy /Y "%OUTPUT_DIR%\maclaw-tui_amd64.exe" "%OUTPUT_DIR%\maclaw-tui.exe" >nul
 copy /Y "%OUTPUT_DIR%\maclaw-cli_amd64.exe" "%OUTPUT_DIR%\maclaw-cli.exe" >nul
 copy /Y "%OUTPUT_DIR%\maclaw-acp-bridge_amd64.exe" "%OUTPUT_DIR%\maclaw-acp-bridge.exe" >nul
+copy /Y "%OUTPUT_DIR%\plugintest_amd64.exe" "%OUTPUT_DIR%\plugintest.exe" >nul
 copy /Y "%OUTPUT_DIR%\maclaw-tool_amd64.exe" "%OUTPUT_DIR%\maclaw-tool.exe" >nul
 copy /Y "%OUTPUT_DIR%\maclawsrv_amd64.exe" "%OUTPUT_DIR%\maclawsrv.exe" >nul
 copy /Y "%OUTPUT_DIR%\maclaw-data-srv_amd64.exe" "%OUTPUT_DIR%\maclaw-data-srv.exe" >nul

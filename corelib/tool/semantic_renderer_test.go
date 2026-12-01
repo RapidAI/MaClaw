@@ -139,6 +139,112 @@ func TestSemanticBrowserAndDesktopSchemaCueFollowsThePublishedEnum(t *testing.T)
 	}
 }
 
+func TestCatalogRendererFileWriteCueFollowsSchema(t *testing.T) {
+	var write CapabilityDescriptor
+	for _, descriptor := range BuiltinCapabilityOntology() {
+		if descriptor.ID == CapabilityFSWriteLocal {
+			write = descriptor
+			break
+		}
+	}
+	if write.ID == "" {
+		t.Fatal("missing fs.write.local")
+	}
+	if strings.Contains(write.Summary, "old_string") {
+		t.Fatalf("capability summary names a schema field: %q", write.Summary)
+	}
+	registry := NewCapabilityRegistry("v1")
+	if err := registry.Register(write); err != nil {
+		t.Fatal(err)
+	}
+	passageSchema := map[string]interface{}{
+		"type": "object",
+		"properties": map[string]interface{}{
+			"path":       map[string]interface{}{"type": "string"},
+			"content":    map[string]interface{}{"type": "string"},
+			"mode":       map[string]interface{}{"type": "string"},
+			"old_string": map[string]interface{}{"type": "string"},
+			"new_string": map[string]interface{}{"type": "string"},
+		},
+		"required":             []string{"path"},
+		"additionalProperties": false,
+	}
+	wholeFileSchema := map[string]interface{}{
+		"type": "object",
+		"properties": map[string]interface{}{
+			"path":    map[string]interface{}{"type": "string"},
+			"content": map[string]interface{}{"type": "string"},
+		},
+		"required":             []string{"path"},
+		"additionalProperties": false,
+	}
+	for _, tc := range []struct {
+		name   string
+		schema map[string]interface{}
+		want   []string
+		unwant string
+	}{
+		{
+			name:   "passage",
+			schema: passageSchema,
+			want:   []string{"old_string", "new_string", "exactly once", "path and content", "Do not send content or mode", "Never write credentials"},
+		},
+		{
+			name:   "whole-file",
+			schema: wholeFileSchema,
+			want:   []string{"Never write credentials"},
+			unwant: "old_string",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snapshot := semanticSnapshot(t, registry, []ProviderSpec{
+				semanticProviderWithSchema("write_adapter", CapabilityFSWriteLocal, nil, tc.schema, EffectSensitive),
+			})
+			plan, err := NewToolPlanner(registry).Plan(RouteRequest{
+				RootTaskID: "task-write", TurnID: "turn-write", Snapshot: snapshot,
+				Needs: []CapabilityNeed{{ID: "write", Capability: CapabilityFSWriteLocal, Required: true}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			issuer, err := NewInvocationIssuer([]byte(strings.Repeat("k", 32)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			scope := InvocationScope{RootTaskID: "task-write", PlanID: plan.ID, SessionID: "s", TurnID: "turn-write", PrincipalID: "u"}
+			grants, err := issuer.Issue(plan, scope, time.Minute)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rendered, err := NewCatalogRenderer(registry).Render(plan, grants, map[string]map[string]interface{}{
+				"write_adapter": {
+					"type": "function",
+					"function": map[string]interface{}{
+						"name": "write_file", "description": "Edit via old_string and new_string, or content. provider text the model must not see",
+						"parameters": tc.schema,
+					},
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			fn := rendered[0].Definition["function"].(map[string]interface{})
+			description := fn["description"].(string)
+			if strings.Contains(description, "provider text") || strings.Contains(description, "Edit via old_string") {
+				t.Fatalf("renderer kept the schema description: %q", description)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(description, want) {
+					t.Fatalf("description missing %q: %q", want, description)
+				}
+			}
+			if tc.unwant != "" && strings.Contains(description, tc.unwant) {
+				t.Fatalf("description contains %q: %q", tc.unwant, description)
+			}
+		})
+	}
+}
+
 func TestCatalogRendererRemoteHostCueFollowsSchema(t *testing.T) {
 	var remote CapabilityDescriptor
 	for _, descriptor := range BuiltinCapabilityOntology() {

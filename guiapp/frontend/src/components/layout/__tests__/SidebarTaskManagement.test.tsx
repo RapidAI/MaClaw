@@ -4581,6 +4581,58 @@ describe('SidebarTaskManagement', () => {
         expect(screen.getByTestId('sidebar-task-row').getAttribute('data-pure-coding')).toBe('false');
     });
 
+    it('merges the cloud workspace mark into the last-run-time line', () => {
+        renderTaskManagement({
+            lang: 'zh',
+            tasks: [{
+                ...baseProject,
+                id: 'cloud-merge-time',
+                name: '投标跟进',
+                created_at: new Date(Date.now() - 30_000).toISOString(),
+                tags: ['task_management', 'cloud_workspace:cws_mergetime'],
+            }],
+        });
+
+        const row = screen.getByTestId('sidebar-task-row');
+        const timeEl = row.querySelector('.mc-sidebar-task-time') as HTMLElement;
+        const workspaceEl = row.querySelector('[data-testid="task-working-dir"]') as HTMLElement;
+        // 标志不再单独占一行：与上次运行时间同行（.stsm-time-line），且在时间之后。
+        expect(timeEl.textContent || '').toContain('刚刚');
+        expect(timeEl.parentElement).toBe(workspaceEl.parentElement);
+        expect(timeEl.parentElement?.className).toBe('stsm-time-line');
+        expect(workspaceEl.compareDocumentPosition(timeEl) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+        expect(workspaceEl.textContent || '').toContain('云端');
+        // 字体/图标与时间（10px）一致：徽标文字由 stsm-time-line 规则收至 10px，图标随 iconSize 传 10。
+        expect(workspaceEl.style.fontSize).toBe('10px');
+        expect(workspaceEl.querySelector('[data-testid="workspace-badge-cloud"] svg')?.getAttribute('width')).toBe('10');
+    });
+
+    it('keeps the remote workspace line stacked under the time line (no merge)', () => {
+        renderTaskManagement({
+            lang: 'zh',
+            tasks: [{
+                ...baseProject,
+                id: 'remote-stacked',
+                name: 'Remote build',
+                created_at: new Date(Date.now() - 30_000).toISOString(),
+                tags: ['remote_coding_dev', 'remote_host:10.0.0.8', 'remote_user:ubuntu', 'remote_port:22', 'remote_workdir:/app'],
+            }],
+        });
+
+        const row = screen.getByTestId('sidebar-task-row');
+        const timeEl = row.querySelector('.mc-sidebar-task-time') as HTMLElement;
+        const workspaceEl = row.querySelector('[data-testid="task-working-dir"]') as HTMLElement;
+        expect(timeEl).toBeTruthy();
+        expect(workspaceEl).toBeTruthy();
+        // 远程行保持堆叠：时间与工作空间行各占一行，都是行主体的直接子元素。
+        expect(timeEl.parentElement).toBe(workspaceEl.parentElement);
+        expect(timeEl.parentElement?.className).toBe('stsm-row-body');
+        expect(workspaceEl.textContent || '').toContain('10.0.0.8/app');
+        // 未并入时间行时保持原尺寸（12px 文字 / 11px 图标）。
+        expect(workspaceEl.style.fontSize).toBe('12px');
+        expect(workspaceEl.querySelector('[data-testid="workspace-badge-remote"] svg')?.getAttribute('width')).toBe('11');
+    });
+
     it('marks cloud workspace tasks with a dedicated icon and badge', () => {
         renderTaskManagement({
             tasks: [{

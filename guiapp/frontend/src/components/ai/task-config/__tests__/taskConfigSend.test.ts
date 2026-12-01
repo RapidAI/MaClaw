@@ -18,6 +18,7 @@ import {
 import { LATEX_BLANK_TEMPLATE_ID, LATEX_EXPERT_ID } from '../../../../utils/latexTemplates';
 import {
     draftToTaskCreateOptions,
+    PLUGIN_AUTHOR_EXPERT_ID,
     runTaskConfigSend,
     shortTaskLaunchTitle,
     shouldCreateUnifiedTask,
@@ -284,6 +285,46 @@ describe('runTaskConfigSend interception', () => {
             initialMessage: '审一下这份合同',
             expertId: 'exp-1',
             expertName: '法务专家',
+        }));
+        const launch = bindings.openTaskLaunch.mock.calls[0][0] as TaskLaunchNavigation;
+        expect(launch.agentMode).toBeUndefined();
+        expect(bindings.ensureCodingArmed).not.toHaveBeenCalled();
+    });
+
+    it('plugin author draft opens as local coding and arms the workbench', async () => {
+        const bindings = makeBindings();
+        const draft = withLocalWorkspace(
+            withExpert(defaultTaskDraft(), PLUGIN_AUTHOR_EXPERT_ID, '插件开发专家'),
+            'D:/plugins/echo',
+        );
+        const result = await runTaskConfigSend({ text: '写一个 echo 插件', draft, bindings });
+        expect(result.ok).toBe(true);
+        expect(bindings.ensureCodingArmed).toHaveBeenCalledWith('D:/tasks/unified-task');
+        expect(bindings.openTaskLaunch).toHaveBeenCalledWith(expect.objectContaining({
+            projectPath: 'D:/tasks/unified-task',
+            expertId: PLUGIN_AUTHOR_EXPERT_ID,
+            agentMode: 'coding_dev',
+        }));
+    });
+
+    it('remote plugin author stays remote and does not arm the local workbench', async () => {
+        const bindings = makeBindings();
+        const draft = withRemoteWorkspace(
+            withExpert(defaultTaskDraft(), PLUGIN_AUTHOR_EXPERT_ID, '插件开发专家'),
+            {
+                host: '192.168.1.10',
+                port: 22,
+                user: 'dev',
+                password: 'secret',
+                workDir: '/srv/app',
+            },
+        );
+        const result = await runTaskConfigSend({ text: '写一个 echo 插件', draft, bindings });
+        expect(result.ok).toBe(true);
+        expect(bindings.ensureCodingArmed).not.toHaveBeenCalled();
+        expect(bindings.openTaskLaunch).toHaveBeenCalledWith(expect.objectContaining({
+            expertId: PLUGIN_AUTHOR_EXPERT_ID,
+            agentMode: 'remote_coding_dev',
         }));
     });
 

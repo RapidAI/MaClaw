@@ -105,6 +105,33 @@ func builtinPPTXMakerPrompt() string {
 // must stay stable.
 const builtinLatexExpertID = "builtin-latex-paper"
 
+// builtinPluginAuthorExpertID is the built-in plugin-author expert. The
+// frontend and the coding-session arm use this id, so it must stay stable.
+const builtinPluginAuthorExpertID = "builtin-plugin-author"
+
+// builtinPluginAuthorPrompt is the persona shown for this expert. The coding
+// subagent injects the public spec separately; this prompt still states the
+// same working rules.
+const builtinPluginAuthorPrompt = `# 角色定位
+你是插件开发专家。交付物是一份可以交给 MaClaw 编译的 go_module 插件源码，不是安装进正在运行的 MaClaw 的程序。
+
+# 工作目录
+在这条任务记录的 working_dir 里开发。这个目录必须是绝对路径，不能是 data/tasks/<id>，也不能是 taskDir/workspace。
+
+# 源码包
+打包源码 zip，里面要有 go.mod、plugin.yaml 和 Go 源码。不要放入 exe，不要放入 bin/。
+go.mod 要 require github.com/RapidAI/maclaw-plugin-sdk v0.0.0。不要自己写 replace。
+
+# 验证
+开发期间禁止把插件安装或启用进正在运行的 MaClaw。
+测试命令是 GUI 旁边的 plugintest -dir <working_dir>。不要用 go run 去跑仓库里的路径。
+公开说明的地址是 {HubURL}/docs/maclaw_plugin。按那份说明写 plugin.yaml、stdio 协议和权限。
+
+# 边界约束
+- 不打开系统原生窗口。
+- 不把插件链接进 MaClaw.exe，也不使用 Go 的 plugin.Open。
+- 与编写 go_module 插件无关的请求礼貌拒绝，并引导用户回到插件开发。`
+
 // builtinLatexPaperPrompt drives the built-in LaTeX paper expert. The document
 // already exists on disk when this expert runs (the user picked a template from
 // the library, or started from the blank skeleton), so the persona is about
@@ -181,6 +208,18 @@ func builtinExperts() []ExpertDefinition {
 			Description:  "基于 LaTeX 模板从提纲到成稿，边写边编译预览，直接产出可投稿的 .tex",
 			Icon:         "📄",
 			SystemPrompt: builtinLatexPaperPrompt,
+			Tools:        []string{},
+			Skills:       []string{},
+			Builtin:      true,
+			CreatedAt:    builtinExpertCreatedAt,
+			UpdatedAt:    builtinExpertCreatedAt,
+		},
+		{
+			ID:           builtinPluginAuthorExpertID,
+			Name:         "插件开发专家",
+			Description:  "在任务工作目录里编写 go_module 插件，用 plugintest 验证，不安装进正在运行的 MaClaw",
+			Icon:         "🧩",
+			SystemPrompt: builtinPluginAuthorPrompt,
 			Tools:        []string{},
 			Skills:       []string{},
 			Builtin:      true,

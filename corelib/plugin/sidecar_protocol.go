@@ -71,6 +71,29 @@ func UIReadyAccepted(msg ProtocolMessage) bool {
 	return true
 }
 
+// uiReadyRefuseReason is the protocol-error text for a ui_ready that must
+// not be mounted. It does not echo the URL or address.
+func uiReadyRefuseReason(msg ProtocolMessage) string {
+	if msg.URL != "" || msg.Addr != "" {
+		return "ui_ready refused: url or addr"
+	}
+	return "ui_ready refused: port"
+}
+
+const uiReadyRefusedMalformed = "ui_ready refused: malformed"
+
+// protocolMethod reads only the method field. A ui_ready whose other fields
+// do not fit ProtocolMessage still has to be refused without killing the process.
+func protocolMethod(line []byte) string {
+	var probe struct {
+		Method string `json:"method"`
+	}
+	if err := json.Unmarshal(line, &probe); err != nil {
+		return ""
+	}
+	return probe.Method
+}
+
 // Session multiplexes one stdio connection by message id.
 type Session struct {
 	w io.Writer
@@ -81,19 +104,29 @@ type Session struct {
 	closed    chan struct{}
 	onKill    func(reason string)
 	onUI      func(port int)
+	onNote    func(reason string)
 
 	writeMu sync.Mutex
 }
 
-// NewSession starts reading r until EOF or a protocol error.
-func NewSession(r io.Reader, w io.Writer, onKill func(string), onUI func(int)) *Session {
+// NewSession starts reading r until EOF or a fatal protocol error.
+// The optional onNote records a non-fatal protocol error and must not stop
+// the session or call Request. Only the first callback is used. A refused
+// ui_ready, including one that does not decode, uses it and keeps reading.
+// The same reason is recorded once per session.
+func NewSession(r io.Reader, w io.Writer, onKill func(string), onUI func(int), onNote ...func(string)) *Session {
+	var note func(string)
+	if len(onNote) > 0 {
+		note = onNote[0]
+	}
 	s := &Session{
-		w:       w,
+		w:         w,
 		pending:   map[string]chan ProtocolMessage{},
 		abandoned: map[string]struct{}{},
 		closed:    make(chan struct{}),
-		onKill:  onKill,
-		onUI:    onUI,
+		onKill:    onKill,
+		onUI:      onUI,
+		onNote:    note,
 	}
 	go s.readLoop(r)
 	return s
@@ -103,6 +136,7 @@ func (s *Session) readLoop(r io.Reader) {
 	sc := bufio.NewScanner(r)
 	buf := make([]byte, 0, 64*1024)
 	sc.Buffer(buf, maxProtocolLine)
+	noted := make(map[string]struct{}, 3)
 	for sc.Scan() {
 		line := bytes.TrimSpace(sc.Bytes())
 		if len(line) == 0 {
@@ -114,12 +148,20 @@ func (s *Session) readLoop(r io.Reader) {
 		}
 		var msg ProtocolMessage
 		if err := json.Unmarshal(line, &msg); err != nil {
+			if protocolMethod(line) == "ui_ready" {
+				s.noteOnce(noted, uiReadyRefusedMalformed)
+				continue
+			}
 			s.kill("stdout JSON decode: " + err.Error())
 			return
 		}
 		if msg.Method == "ui_ready" {
-			if s.onUI != nil && UIReadyAccepted(msg) {
-				s.onUI(msg.Port)
+			if UIReadyAccepted(msg) {
+				if s.onUI != nil {
+					s.onUI(msg.Port)
+				}
+			} else {
+				s.noteOnce(noted, uiReadyRefuseReason(msg))
 			}
 			continue
 		}
@@ -150,7 +192,22 @@ func (s *Session) readLoop(r io.Reader) {
 		s.kill("stdout line exceeds 1MiB")
 		return
 	}
+	// EOF is the process exiting. An empty reason does not run onKill, so
+	// the supervisor can restart a crash without also restarting a protocol kill.
 	s.kill("")
+}
+
+// noteOnce records one non-fatal protocol error. noted is owned by readLoop.
+// Repeating the same refusal must not stall that loop on another log write.
+func (s *Session) noteOnce(noted map[string]struct{}, reason string) {
+	if s.onNote == nil || reason == "" {
+		return
+	}
+	if _, seen := noted[reason]; seen {
+		return
+	}
+	noted[reason] = struct{}{}
+	s.onNote(reason)
 }
 
 func (s *Session) kill(reason string) {

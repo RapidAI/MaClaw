@@ -1361,6 +1361,7 @@ func NewRouter(adminService *auth.AdminService, hubService *hubs.Service, entryS
 			mux.HandleFunc("GET /api/v1/plugins", pluginCatalogHandlers.list)
 			mux.HandleFunc("POST /api/v1/plugins/submissions", pluginCatalogHandlers.submit)
 			mux.HandleFunc("POST /api/v1/plugins/{id}/purchase", pluginCatalogHandlers.purchase)
+			mux.HandleFunc("GET /api/v1/plugins/{id}/download", pluginCatalogHandlers.download)
 			mux.HandleFunc("GET /api/admin/plugin-submissions", RequireAdmin(adminService, pluginCatalogHandlers.adminListSubmissions))
 			mux.HandleFunc("POST /api/admin/plugin-submissions/{id}/review", RequireAdmin(adminService, pluginCatalogHandlers.adminReview))
 			mux.HandleFunc("POST /api/admin/plugin-catalog", RequireAdmin(adminService, pluginCatalogHandlers.adminSave))

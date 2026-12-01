@@ -85,6 +85,11 @@ func TestSSHConnectResultForFollowUpCommandDropsLoginPreview(t *testing.T) {
 	if got := sshConnectResultForFollowUpCommand(reused); strings.Contains(got, "最近输出") || !strings.Contains(got, "ssh_1") {
 		t.Fatalf("reused session preview = %q", got)
 	}
+	reconnected := "复用已有 SSH 会话（已自动重连）\n会话 ID: ssh_1\n主机: root@api2:22\n状态: running\n\n--- 重连后输出 ---\n" +
+		strings.Repeat("MOTD line\n", 10)
+	if got := sshConnectResultForFollowUpCommand(reconnected); strings.Contains(got, "重连后输出") || strings.Contains(got, "MOTD") || !strings.Contains(got, "ssh_1") {
+		t.Fatalf("reconnect preview = %q", got)
+	}
 }
 
 func TestSemanticSSHConnectDownloadResultLeadsWithTheCopy(t *testing.T) {
@@ -112,9 +117,13 @@ func TestSSHConnectFollowUpCommandOutcomeLeads(t *testing.T) {
 	if strings.HasPrefix(timeout, "SSH 连接成功") || !strings.Contains(timeout, "ssh_1") || strings.Contains(timeout, "MOTD") {
 		t.Fatalf("timeout outcome = %q", timeout)
 	}
-	lost := semanticSSHConnectCommandFollowUp(connect, trustedSSHCommandResult("", errors.New("trusted_ssh_outcome_unobserved"), time.Minute))
+	reconnected := "复用已有 SSH 会话（已自动重连）\n会话 ID: ssh_1\n主机: gpu84\n状态: running\n\n--- 重连后输出 ---\nMOTD"
+	lost := semanticSSHConnectCommandFollowUp(reconnected, trustedSSHCommandResult("", errors.New("trusted_ssh_outcome_unobserved"), time.Minute))
 	if !semanticSelectionOutcomeUnknown(lost) || semanticSelectionFailed(lost) {
 		t.Fatalf("lost session must stay unknown, got %q", lost)
+	}
+	if strings.Contains(lost, "MOTD") || strings.Contains(lost, "重连后输出") || !strings.Contains(lost, "ssh_1") {
+		t.Fatalf("lost session hid the id behind the reconnect preview: %q", lost)
 	}
 	for _, sample := range []string{
 		"nginx: reconnecting to upstream",

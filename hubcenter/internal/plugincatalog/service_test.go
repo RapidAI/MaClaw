@@ -96,8 +96,16 @@ func TestPurchaseRefundsTheSameAmountWhenTheInsertFails(t *testing.T) {
 	if err := svc.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sm_credits_transactions WHERE purchase_id=? AND type='purchase' AND skill_id=? AND amount=-40`, purchaseID, item.ID).Scan(&debitN); err != nil || debitN != 1 {
 		t.Fatalf("debit rows %d %v", debitN, err)
 	}
-	if err := svc.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sm_credits_transactions WHERE purchase_id=? AND description=? AND skill_id=? AND amount=40`, purchaseID, "rollback failed plugin purchase", item.ID).Scan(&refundN); err != nil || refundN != 1 {
+	if err := svc.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sm_credits_transactions WHERE purchase_id=? AND type='refund' AND description=? AND skill_id=? AND amount=40 AND balance=100`, purchaseID, "rollback failed plugin purchase", item.ID).Scan(&refundN); err != nil || refundN != 1 {
 		t.Fatalf("refund rows %d %v", refundN, err)
+	}
+	var earningN int
+	if err := svc.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sm_credits_transactions WHERE purchase_id=? AND type='earning'`, purchaseID).Scan(&earningN); err != nil || earningN != 0 {
+		t.Fatalf("earning rows %d %v", earningN, err)
+	}
+	var settled int64
+	if err := svc.db.QueryRowContext(ctx, `SELECT settled_credits FROM sm_users WHERE id=?`, user.ID).Scan(&settled); err != nil || settled != 0 {
+		t.Fatalf("settled credits %d %v", settled, err)
 	}
 	var purchases int
 	if err := svc.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM hc_plugin_purchases`).Scan(&purchases); err != nil || purchases != 0 {

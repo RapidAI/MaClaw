@@ -382,12 +382,29 @@ func (s *Service) insertPurchase(ctx context.Context, id, catalogID, userID, ema
 }
 
 func (s *Service) refund(ctx context.Context, userID string, amount int64, catalogID, purchaseID string) error {
-	// Credit writes the rollback ledger row the design names. Debit reduced the
-	// spendable credits column, which that call does not put back, so the same
-	// amount is added there too.
-	creditErr := s.credits.Credit(ctx, userID, amount, true, catalogID, purchaseID, "rollback failed plugin purchase")
-	_, walletErr := s.db.ExecContext(ctx, `UPDATE sm_users SET credits = credits + ? WHERE id = ?`, amount, userID)
-	return errors.Join(creditErr, walletErr)
+	// Debit reduced sm_users.credits, the spendable balance GetBalance reads.
+	// Credit records a settled earning and leaves that column unchanged, so a
+	// failed insert is reversed here: the same amount goes back onto credits,
+	// and the ledger row's balance is that restored spendable amount.
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var spendable int64
+	if err := tx.QueryRowContext(ctx, `SELECT credits FROM sm_users WHERE id = ?`, userID).Scan(&spendable); err != nil {
+		return err
+	}
+	spendable += amount
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := tx.ExecContext(ctx, `UPDATE sm_users SET credits = ?, updated_at = ? WHERE id = ?`, spendable, now, userID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO sm_credits_transactions (id, user_id, type, amount, balance, skill_id, purchase_id, description, created_at) VALUES (?, ?, 'refund', ?, ?, ?, ?, ?, ?)`,
+		newID(), userID, amount, spendable, catalogID, purchaseID, "rollback failed plugin purchase", now); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Service) ListSubmissions(ctx context.Context) ([]Submission, error) {
@@ -417,6 +434,51 @@ func (s *Service) CatalogZip(ctx context.Context, id string) ([]byte, error) {
 	var zip []byte
 	err := s.db.QueryRowContext(ctx, `SELECT package_zip FROM hc_plugin_catalog WHERE id=?`, id).Scan(&zip)
 	return zip, err
+}
+
+// PackageDownload is the signed zip a signed-in caller may unpack.
+// The list API never returns these bytes.
+type PackageDownload struct {
+	Zip                 []byte
+	SHA256              string
+	Signature           string
+	ApprovedPermissions string
+}
+
+// ErrPluginDownloadDenied is a missing, hidden, anonymous, or unowned package.
+var ErrPluginDownloadDenied = errors.New("plugin download denied")
+
+// Download returns zip bytes for a visible free row or an active purchase.
+// An empty buyer is denied even when the row is free. The caller must already
+// have validated the skill-market session.
+func (s *Service) Download(ctx context.Context, buyerID, id string) (PackageDownload, error) {
+	if err := s.EnsureSchema(ctx); err != nil {
+		return PackageDownload{}, err
+	}
+	if strings.TrimSpace(buyerID) == "" || strings.TrimSpace(id) == "" {
+		return PackageDownload{}, ErrPluginDownloadDenied
+	}
+	var pricing, sum, signature, approved string
+	var visible int
+	var zip []byte
+	err := s.db.QueryRowContext(ctx, `SELECT pricing, visible, package_sha256, package_signature, approved_permissions, package_zip FROM hc_plugin_catalog WHERE id=?`, id).
+		Scan(&pricing, &visible, &sum, &signature, &approved, &zip)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && visible != 1) {
+		return PackageDownload{}, ErrPluginDownloadDenied
+	}
+	if err != nil {
+		return PackageDownload{}, err
+	}
+	if normalizePricing(pricing) != "free" {
+		ok, ownErr := s.owned(ctx, id, buyerID)
+		if ownErr != nil {
+			return PackageDownload{}, ownErr
+		}
+		if !ok {
+			return PackageDownload{}, ErrPluginDownloadDenied
+		}
+	}
+	return PackageDownload{Zip: zip, SHA256: sum, Signature: signature, ApprovedPermissions: approved}, nil
 }
 
 type rowScanner interface {

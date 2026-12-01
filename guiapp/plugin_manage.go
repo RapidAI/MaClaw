@@ -2,6 +2,7 @@ package guiapp
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -27,6 +28,7 @@ type GoPluginInstallResult struct {
 	TrustRequired bool     `json:"trust_required"`
 	Permissions   []string `json:"permissions"`
 	Status        string   `json:"status"`
+	Channel       string   `json:"channel,omitempty"`
 	Error         string   `json:"error,omitempty"`
 }
 
@@ -87,6 +89,56 @@ func defaultGoModuleInstallRoots(projectDir string) (string, string) {
 	return user, project
 }
 
+// goModuleInstallCompiling reports a go_module whose state file still says
+// compiling. A project plugin shadows the user row of the same name, so a
+// shadowed user tree is not a launch and does not count. Trust display is
+// ignored: ScanInstalled rewrites an untrusted row and would hide this status.
+func goModuleInstallCompiling(userRoot, projectRoot string) bool {
+	projectNames := map[string]struct{}{}
+	if goModuleRootCompiling(projectRoot, nil, projectNames) {
+		return true
+	}
+	return goModuleRootCompiling(userRoot, projectNames, nil)
+}
+
+func goModuleRootCompiling(root string, skip map[string]struct{}, record map[string]struct{}) bool {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return false
+	}
+	compiling := false
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		dir := filepath.Join(root, entry.Name())
+		man, err := plugin.ParseManifestFile(filepath.Join(dir, "plugin.yaml"))
+		if err != nil || man == nil || man.Type != plugin.PluginTypeGoModule {
+			continue
+		}
+		name := strings.TrimSpace(man.Name)
+		if name == "" {
+			continue
+		}
+		if record != nil {
+			record[name] = struct{}{}
+		}
+		if skip != nil {
+			if _, shadowed := skip[name]; shadowed {
+				continue
+			}
+		}
+		st, err := plugin.ReadModuleState(dir)
+		if err != nil {
+			continue
+		}
+		if st.Status == plugin.StatusCompiling {
+			compiling = true
+		}
+	}
+	return compiling
+}
+
 func pluginHostConfig(a *App) corelib.AppConfig {
 	if pluginHostConfigFn != nil {
 		return pluginHostConfigFn(a)
@@ -145,13 +197,21 @@ func (a *App) ListGoPlugins(projectDir string) ([]GoPluginInfo, error) {
 	return out, nil
 }
 
-// ListGoPluginCatalog is the signed-in catalog placeholder.
-// PR7 replaces the body with GET /api/v1/plugins. It does not call the admin route.
+// GoPluginCatalogInstallRequest installs one catalog id into a scope.
+type GoPluginCatalogInstallRequest struct {
+	ID         string `json:"id"`
+	Scope      string `json:"scope"`
+	ProjectDir string `json:"project_dir"`
+}
+
+// ListGoPluginCatalog merges the enterprise hub and the signed-in HubCenter list.
+// It does not download a zip and it does not call the admin catalog.
 func (a *App) ListGoPluginCatalog() ([]GoPluginCatalogRow, error) {
-	if !pluginsFeatureEnabled(ptrConfig(pluginHostConfig(a))) {
+	cfg := pluginHostConfig(a)
+	if !pluginsFeatureEnabled(&cfg) {
 		return []GoPluginCatalogRow{}, nil
 	}
-	return []GoPluginCatalogRow{}, nil
+	return listGoPluginCatalogRows(cfg)
 }
 
 // InstallGoPlugin copies a local source and stops when the hash is untrusted.
@@ -333,6 +393,38 @@ func (a *App) goPluginRoot(name, scope, projectDir string) (string, error) {
 		return "", errPlugin("plugin not found")
 	}
 	return filepath.Join(base, name), nil
+}
+
+// goModuleProjectPath is the configured current project, or the first
+// project when none is marked current. It is never the process working
+// directory, and it is the only project SyncInstalled may scan.
+func goModuleProjectPath(cfg *corelib.AppConfig) string {
+	if cfg == nil {
+		return ""
+	}
+	for _, p := range cfg.Projects {
+		if p.Id == cfg.CurrentProject && strings.TrimSpace(p.Path) != "" {
+			return p.Path
+		}
+	}
+	if len(cfg.Projects) > 0 {
+		return cfg.Projects[0].Path
+	}
+	return ""
+}
+
+// syncInstalledGoModules starts enabled user plugins and the one current
+// project. A closed switch or a missing supervisor does not scan.
+func (a *App) syncInstalledGoModules(projectDir string) {
+	if a == nil || a.pluginSupervisor() == nil {
+		return
+	}
+	if !pluginsFeatureEnabled(ptrConfig(pluginHostConfig(a))) {
+		return
+	}
+	sup := a.pluginSupervisor()
+	userRoot, projectRoot := goModuleInstallRoots(projectDir)
+	go sup.SyncInstalled(context.Background(), userRoot, projectRoot)
 }
 
 func (a *App) startGoModuleCompile(root, scope string, force bool) {

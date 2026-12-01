@@ -134,6 +134,11 @@ func (r *CatalogRenderer) renderDefinition(selection PlannedSelection, functionN
 	}
 	description += semanticRemoteHostSchemaCue(capability.ID, params)
 	description += semanticBrowserAndDesktopSchemaCue(capability.ID, params)
+	// The schema's own function description is not this text. A passage
+	// edit and a whole-file write are different argument shapes, and the
+	// capability summary names neither. The cue follows the properties
+	// this schema actually publishes.
+	description += semanticFileWriteSchemaCue(capability.ID, params)
 	description += semanticRenderedReuseCue(capability.ID, selection)
 	if semanticSchemaAdmitsNoArguments(params) {
 		if channelAttach {
@@ -196,6 +201,26 @@ func schemaEnumContains(params map[string]interface{}, name string) bool {
 		}
 	}
 	return false
+}
+
+// semanticFileWriteSchemaCue names the argument shapes the write schema
+// publishes. The capability summary stays "create or modify" for every
+// surface. A schema without the passage pair is not told to send it.
+func semanticFileWriteSchemaCue(id CapabilityID, params map[string]interface{}) string {
+	if id != CapabilityFSWriteLocal {
+		return ""
+	}
+	props, _ := params["properties"].(map[string]interface{})
+	if _, ok := props["old_string"]; !ok {
+		return ""
+	}
+	if _, ok := props["new_string"]; !ok {
+		return ""
+	}
+	if _, ok := props["content"]; ok {
+		return " Replacing one passage takes path, old_string, and new_string; old_string must match exactly once. Writing the whole file takes path and content. Do not send content or mode with a passage edit."
+	}
+	return " Replacing one passage takes path, old_string, and new_string; old_string must match exactly once."
 }
 
 func semanticRemoteHostSchemaCue(id CapabilityID, params map[string]interface{}) string {

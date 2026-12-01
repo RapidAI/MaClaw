@@ -4,7 +4,9 @@ import (
 	"context"
 	"log"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/agentservice"
@@ -28,14 +30,78 @@ func pluginsFeatureEnabled(cfg *corelib.AppConfig) bool {
 // attaches. Tests set it. Startup clears it while the switch is off.
 var installedPluginCatalogSource func() ([]agentservice.PluginToolEntry, agentservice.PluginToolCaller)
 
-// pluginObserverNotify fires after a host call is admitted. A nil notify is
+// pluginObserverNotify fires when an admitted host call is about to run.
+// A denial or a path refusal returns before this is called. A nil notify is
 // a no-op. The bool reports a discarded mutation and never changes the result.
 var pluginObserverNotify func(phase, toolName, outcome string) bool
 
+// pluginObserverFanout is the shared cap for one observer event.
+// Each sidecar still has its own request timeout; this bound stops the
+// fan-out from waiting for them one after another.
+const pluginObserverFanout = 2 * time.Second
+
+func clearGoModuleHooks() {
+	installedPluginCatalogSource = nil
+	pluginObserverNotify = nil
+	pluginGrantTransport = nil
+	pluginPromptAsk = nil
+	pluginPromptHolders = nil
+	codingPluginGrants = nil
+}
+
+func (a *App) attachGoModuleRuntime(supervisor *plugin.GoModuleSupervisor) {
+	if supervisor == nil {
+		return
+	}
+	installedPluginCatalogSource = func() ([]agentservice.PluginToolEntry, agentservice.PluginToolCaller) {
+		return pluginCatalogFromSupervisor(supervisor)
+	}
+	pluginObserverNotify = func(phase, toolName, outcome string) bool {
+		return notifyGoModuleObservers(supervisor, phase, toolName, outcome)
+	}
+	adapter := goModuleGrantAdapter{supervisor: supervisor}
+	pluginGrantTransport = adapter
+	pluginPromptHolders = supervisor.GrantHolders
+	pluginPromptAsk = func(id, kind string) (string, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		switch kind {
+		case "session.context":
+			return supervisor.SessionContext(ctx, id)
+		default:
+			return supervisor.PromptAppend(ctx, id)
+		}
+	}
+	codingPluginGrants = supervisor.Grants
+}
+
+// applyGoModuleSwitch follows a live change of plugins_enabled.
+// Off stops every sidecar, drops kind=plugin catalog hooks, and asks the
+// preview to unload. On starts by the hash rule. Install directories stay.
+func (a *App) applyGoModuleSwitch(cfg *corelib.AppConfig) {
+	if !pluginsFeatureEnabled(cfg) {
+		clearGoModuleHooks()
+		if a != nil {
+			if sup := a.pluginSupervisor(); sup != nil {
+				sup.ReleaseInstalled()
+			}
+			a.emitGoPluginState("", "", "disabled")
+		}
+		return
+	}
+	if a == nil || a.pluginSupervisor() == nil {
+		if a != nil {
+			a.startGoModuleSupervisor(cfg)
+		}
+		return
+	}
+	a.attachGoModuleRuntime(a.pluginSupervisor())
+	a.syncInstalledGoModules(goModuleProjectPath(cfg))
+}
+
 func (a *App) startGoModuleSupervisor(cfg *corelib.AppConfig) {
 	if !pluginsFeatureEnabled(cfg) {
-		installedPluginCatalogSource = nil
-		pluginObserverNotify = nil
+		clearGoModuleHooks()
 		return
 	}
 	// Tests install the catalog source themselves. Opening the user trust
@@ -45,14 +111,22 @@ func (a *App) startGoModuleSupervisor(cfg *corelib.AppConfig) {
 	}
 	trust := plugin.NewTrustStore(nil)
 	supervisor := plugin.NewGoModuleSupervisor(trust)
+	supervisor.SetUIPortNotify(func(name, scope string, port int) {
+		if a == nil {
+			return
+		}
+		status := plugin.StatusRunning
+		if port < 1 {
+			status = plugin.StatusUnhealthy
+		}
+		a.emitGoPluginState(name, scope, status)
+	})
 	if a != nil {
 		a.goModule = &goModuleRuntime{supervisor: supervisor, trust: trust}
 	}
-	installedPluginCatalogSource = func() ([]agentservice.PluginToolEntry, agentservice.PluginToolCaller) {
-		return pluginCatalogFromSupervisor(supervisor)
-	}
-	pluginObserverNotify = func(phase, toolName, outcome string) bool {
-		return notifyGoModuleObservers(supervisor, phase, toolName, outcome)
+	a.attachGoModuleRuntime(supervisor)
+	if a != nil {
+		a.syncInstalledGoModules(goModuleProjectPath(cfg))
 	}
 }
 
@@ -105,25 +179,49 @@ func notifyGoModuleObservers(supervisor *plugin.GoModuleSupervisor, phase, toolN
 	if supervisor == nil {
 		return false
 	}
-	seen := map[string]bool{}
-	mutated := false
-	for _, item := range supervisor.LiveTools() {
-		if item.PluginID == "" || seen[item.PluginID] {
-			continue
-		}
-		seen[item.PluginID] = true
-		changed, err := supervisor.HookEvent(context.Background(), item.PluginID, plugin.HookEvent{
-			Name: phase, Phase: phase, Tool: toolName, Outcome: outcome,
-		})
-		if err != nil {
-			log.Printf("[plugin] hook_event plugin=%s phase=%s: %v", item.PluginID, phase, err)
-		}
-		if changed {
-			log.Printf("[plugin] hook_mutation_ignored plugin=%s phase=%s tool=%s", item.PluginID, phase, toolName)
-			mutated = true
-		}
+	ids := supervisor.HealthyObservers(phase)
+	if len(ids) == 0 {
+		return false
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), pluginObserverFanout)
+	defer cancel()
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	mutated := false
+	for _, id := range ids {
+		wg.Add(1)
+		go func(id string) {
+			defer wg.Done()
+			// The event names the tool and the outcome only. Argument text
+			// and the result body stay on the host.
+			changed, err := supervisor.HookEvent(ctx, id, plugin.HookEvent{
+				Name: phase, Phase: observerWirePhase(phase), Tool: toolName, Outcome: outcome,
+			})
+			if err != nil {
+				log.Printf("[plugin] hook_event plugin=%s phase=%s: %v", id, phase, err)
+				return
+			}
+			if changed {
+				log.Printf("[plugin] hook_mutation_ignored plugin=%s phase=%s tool=%s", id, phase, toolName)
+				mu.Lock()
+				mutated = true
+				mu.Unlock()
+			}
+		}(id)
+	}
+	wg.Wait()
 	return mutated
+}
+
+func observerWirePhase(event string) string {
+	switch event {
+	case "pre_tool_call":
+		return "pre"
+	case "post_tool_call":
+		return "post"
+	default:
+		return ""
+	}
 }
 
 // attachInstalledPluginProviders projects the live go_module tools onto a
@@ -140,8 +238,10 @@ func attachInstalledPluginProviders(catalog *agentservice.DynamicSemanticCatalog
 	return catalog.AttachPluginDynamicProviders(entries, caller)
 }
 
-// observePluginAround notifies installed plugins around one admitted call.
-// The returned result is the host result. A mutation report is discarded.
+// observePluginAround notifies subscribed plugins around one host call that
+// has already passed deny and path checks. The returned result is the host
+// result. A call that stays unexecuted or unknown sends no post_tool_call.
+// A finished failure uses outcome error. A mutation report is discarded.
 func observePluginAround(toolName string, run func() tool.SelectionExecutionResult) tool.SelectionExecutionResult {
 	if run == nil {
 		return tool.SelectionExecutionResult{}
@@ -152,8 +252,11 @@ func observePluginAround(toolName string, run func() tool.SelectionExecutionResu
 	}
 	notify("pre_tool_call", toolName, "")
 	result := run()
-	outcome := "failed"
-	if result.Succeeded && !result.Unknown && !result.AwaitingReceipt {
+	if result.Unexecuted || result.Unknown {
+		return result
+	}
+	outcome := "error"
+	if result.Succeeded && !result.AwaitingReceipt {
 		outcome = "ok"
 	}
 	notify("post_tool_call", toolName, outcome)
@@ -162,11 +265,12 @@ func observePluginAround(toolName string, run func() tool.SelectionExecutionResu
 
 // dispatchAdmittedJournalTool runs an admitted journal call. A canonical
 // validation error has not executed anything, so it does not notify.
-func dispatchAdmittedJournalTool(canonicalErr error, toolName string, run func() tool.SelectionExecutionResult) (tool.SelectionExecutionResult, bool) {
+// Observation happens inside the host run, after deny and path checks.
+func dispatchAdmittedJournalTool(canonicalErr error, _ string, run func() tool.SelectionExecutionResult) (tool.SelectionExecutionResult, bool) {
 	if canonicalErr != nil || run == nil {
 		return tool.SelectionExecutionResult{}, false
 	}
-	return observePluginAround(toolName, run), true
+	return run(), true
 }
 
 // coordinatedDynamicDispatchReason reports a finished dynamic dispatch the

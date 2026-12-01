@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { pluginCatalogControls, pluginTrustMessage } from './pluginCatalog';
+import { pluginCatalogControls, pluginCatalogHashMessage, pluginTrustMessage } from './pluginCatalog';
 
 describe('pluginCatalogControls', () => {
     it('shows buy only for an unowned row that is not free, and install for free, owned, or enterprise rows', () => {
@@ -22,5 +22,14 @@ describe('pluginTrustMessage', () => {
         expect(text).toContain('可选预览界面');
         expect(text).toContain('tool.deny');
         expect(text).toContain('prompt.append');
+    });
+});
+
+describe('pluginCatalogHashMessage', () => {
+    it('names the hash and does not ask the person to accept local risk', () => {
+        const text = pluginCatalogHashMessage('abc123hash');
+        expect(text).toContain('abc123hash');
+        expect(text).not.toContain('将编译并运行这份源码');
+        expect(text).not.toContain('这台电脑上的人接受风险');
     });
 });

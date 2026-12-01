@@ -50,6 +50,9 @@ ${StrRep}
 !ifndef ACP_BRIDGE_EXECUTABLE
 !define ACP_BRIDGE_EXECUTABLE "maclaw-acp-bridge.exe"
 !endif
+!ifndef PLUGIN_TEST_EXECUTABLE
+!define PLUGIN_TEST_EXECUTABLE "plugintest.exe"
+!endif
 !ifndef REQUEST_EXECUTION_LEVEL
     !define REQUEST_EXECUTION_LEVEL "admin"
 !endif
@@ -80,6 +83,12 @@ ${StrRep}
 !endif
 !ifndef ARG_ACPBRIDGE_ARM64_BINARY
 !define ARG_ACPBRIDGE_ARM64_BINARY "..\..\..\dist\maclaw-acp-bridge_arm64.exe"
+!endif
+!ifndef ARG_PLUGINTEST_AMD64_BINARY
+!define ARG_PLUGINTEST_AMD64_BINARY "..\..\..\dist\plugintest_amd64.exe"
+!endif
+!ifndef ARG_PLUGINTEST_ARM64_BINARY
+!define ARG_PLUGINTEST_ARM64_BINARY "..\..\..\dist\plugintest_arm64.exe"
 !endif
 
 VIProductVersion "${INFO_PRODUCTVERSION}"
@@ -472,6 +481,7 @@ Section
         # Required by the bundled MaClaw VS Code ACP integration.  Do not let
         # NSIS quietly produce a broken installer when this build artifact is absent.
         File "/oname=${ACP_BRIDGE_EXECUTABLE}" "${ARG_ACPBRIDGE_ARM64_BINARY}"
+        File "/oname=${PLUGIN_TEST_EXECUTABLE}" "${ARG_PLUGINTEST_ARM64_BINARY}"
     ${ElseIf} ${IsNativeAMD64}
         DetailPrint "Detected AMD64 Architecture"
         File "/oname=${PRODUCT_EXECUTABLE}" "${ARG_WAILS_AMD64_BINARY}"
@@ -479,6 +489,7 @@ Section
         # Required by the bundled MaClaw VS Code ACP integration.  Do not let
         # NSIS quietly produce a broken installer when this build artifact is absent.
         File "/oname=${ACP_BRIDGE_EXECUTABLE}" "${ARG_ACPBRIDGE_AMD64_BINARY}"
+        File "/oname=${PLUGIN_TEST_EXECUTABLE}" "${ARG_PLUGINTEST_AMD64_BINARY}"
     ${Else}
         MessageBox MB_OK|MB_ICONSTOP "Unsupported architecture." /SD IDOK
         Abort
@@ -881,6 +892,7 @@ Section "uninstall"
 
     Delete "$INSTDIR\${PRODUCT_EXECUTABLE}"
     Delete "$INSTDIR\${CLI_EXECUTABLE}"
+    Delete "$INSTDIR\${PLUGIN_TEST_EXECUTABLE}"
     Delete "$INSTDIR\uninstall.exe"
     # Remove install dir — use /r to handle any leftover files (logs, crash dumps, etc.)
     RMDir /r "$INSTDIR"

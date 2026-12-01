@@ -84,6 +84,19 @@ export function shortTaskLaunchTitle(text: string): string {
     return describeTaskTitle(text);
 }
 
+/** Builtin plugin-author expert. Matches guiapp builtinPluginAuthorExpertID. */
+export const PLUGIN_AUTHOR_EXPERT_ID = "builtin-plugin-author";
+
+function pluginAuthorLocalCoding(opts: UnifiedTaskCreateOptions): boolean {
+    return opts.expertId === PLUGIN_AUTHOR_EXPERT_ID && opts.mode !== "remote_coding_dev";
+}
+
+function launchAgentMode(opts: UnifiedTaskCreateOptions): TaskLaunchNavigation["agentMode"] | undefined {
+    if (opts.mode === "remote_coding_dev") return "remote_coding_dev";
+    if (opts.mode === "coding_dev" || pluginAuthorLocalCoding(opts)) return "coding_dev";
+    return undefined;
+}
+
 export function draftToTaskCreateOptions(text: string, draft: TaskDraft): UnifiedTaskCreateOptions {
     const name = describeTaskTitle(text) || (text || "").trim();
     const workspace = draft.workspace;
@@ -319,7 +332,8 @@ export async function runTaskConfigSend(args: {
     if (!projectPath) {
         return { ok: false, error: tailText(lang, "Failed to create task: no task path returned", "创建任务失败：未返回任务路径") };
     }
-    if (opts.mode === "coding_dev" && bindings.ensureCodingArmed) {
+    const agentMode = launchAgentMode(opts);
+    if ((opts.mode === "coding_dev" || pluginAuthorLocalCoding(opts)) && bindings.ensureCodingArmed) {
         try {
             await bindings.ensureCodingArmed(projectPath);
         } catch (err) {
@@ -359,9 +373,7 @@ export async function runTaskConfigSend(args: {
             initialMessage: expertMessage,
             expertId: opts.expertId,
             expertName: opts.expertName || undefined,
-            ...(opts.mode === "coding_dev" || opts.mode === "remote_coding_dev"
-                ? { agentMode: opts.mode as TaskLaunchNavigation["agentMode"] }
-                : {}),
+            ...(agentMode ? { agentMode } : {}),
             ...(opts.mode === "cloud" && !ownConversation ? { cloudWorkspaceId: opts.cloudWorkspaceId } : {}),
             ...(opts.mode === "cloud" && ownConversation ? { fileWorkspaceId: opts.cloudWorkspaceId } : {}),
             ...(opts.remote ? { remoteHost: opts.remote.host } : {}),
@@ -379,9 +391,7 @@ export async function runTaskConfigSend(args: {
             // (project-task:renamed) arrives.
             taskTitle: shortTaskLaunchTitle(trimmed) || trimmed.split(/\r?\n/)[0].slice(0, 40),
             initialMessage,
-            ...(opts.mode === "coding_dev" || opts.mode === "remote_coding_dev"
-                ? { agentMode: opts.mode as TaskLaunchNavigation["agentMode"] }
-                : {}),
+            ...(agentMode ? { agentMode } : {}),
             // Extra chat: the workspace id would reuse the existing conversation tab.
             // fileWorkspaceId still names the shared files so a later send can renew the lease.
             ...(opts.mode === "cloud" && !ownConversation ? { cloudWorkspaceId: opts.cloudWorkspaceId } : {}),

@@ -1303,6 +1303,8 @@ func NewRouter(
 	mux.HandleFunc("POST /api/capabilities/maclaw-apps/submit", CapabilityMaclawAppSubmitHandler(capabilitySvc, identity))
 	mux.HandleFunc("GET /api/capabilities/maclaw-apps/{id}/package", CapabilityMaclawAppPackageHandler(capabilitySvc, identity))
 	mux.HandleFunc("GET /api/v1/skills/{id}/download", CapabilitySkillDownloadHandler(capabilitySvc, identity, runtimeDataDir))
+	mux.HandleFunc("GET /api/v1/plugins/{id}/download", PluginPackageDownloadHandler(capabilitySvc, identity))
+	mux.HandleFunc("POST /api/admin/capabilities/{id}/plugin-package", requireTenantAdmin(AdminSavePluginPackageHandler(capabilitySvc)))
 	mux.HandleFunc("GET /api/capabilities/{id}/versions", CapabilityVersionsHandler(capabilitySvc, identity))
 	mux.HandleFunc("GET /api/capabilities/{id}/mcp-secret-requirements", MCPSecretRequirementsHandler(capabilitySvc, identity))
 	mux.HandleFunc("POST /api/capabilities/{id}/install-intent", CapabilityInstallIntentHandler(capabilitySvc, system, identity, centerSvc))

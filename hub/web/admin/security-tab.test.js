@@ -470,6 +470,216 @@ async function runTests() {
     assert(!!savedRole, 'save payload should include selected department role');
     assertEqual(savedRole.assignees.length, 3, 'save payload should include selected assignees');
   }
+
+  console.log('\n--- Test Suite: User model roles ---');
+
+  {
+    console.log('  Test: empty role dropdowns clear a user pin and keep other bindings');
+    var g = createMockGlobal();
+    var ctx = loadSecurityTab(g);
+    ctx.reloadSecAuditLogs = async function() {};
+    ctx.selectSecUser = async function() {};
+    g.__securityAdminState.selectedUserEmail = 'alice@example.com';
+    g.__securityAdminState.llmServiceCache = {
+      default_model_roles: { foreground: 'tenant-strong' },
+      grants: [{ id: 'grant-1' }],
+      cards: [{ id: 'card-1' }],
+      user_bindings: [
+        { email: 'alice@example.com', user_id: 'u-alice', service_group_ids: ['coding'], model_roles: { foreground: 'old-pin', background: 'worker' } },
+        { email: 'bob@example.com', service_group_ids: ['coding'], model_roles: { computer_use: 'vision' } }
+      ]
+    };
+    g.document.getElementById('secUserModelServiceSelect').options = [
+      { value: 'coding', selected: true },
+      { value: 'chat', selected: false }
+    ];
+    g.document.getElementById('secUserRoleForeground').value = '';
+    g.document.getElementById('secUserRoleBackground').value = '  ';
+    g.document.getElementById('secUserRoleComputerUse').value = '';
+    await ctx.saveSecUserModelService();
+    var putCall = g._apiCalls.find(function(call) {
+      return call.url === '/api/admin/llm/services' && call.opts.method === 'PUT';
+    });
+    assert(!!putCall, 'user model-service save should PUT the registry');
+    var body = JSON.parse(putCall.opts.body);
+    assertEqual(body.default_model_roles, undefined, 'enterprise save should omit tenant loop roles');
+    assertEqual(body.grants, undefined, 'enterprise save should omit grants');
+    assertEqual(body.cards, undefined, 'enterprise save should omit cards');
+    var alice = body.user_bindings.find(function(binding) { return binding.email === 'alice@example.com'; });
+    var bob = body.user_bindings.find(function(binding) { return binding.email === 'bob@example.com'; });
+    assert(!!alice && !!bob, 'save should keep both user bindings');
+    assertEqual(JSON.stringify(alice.model_roles), '{}', 'empty dropdowns should send an empty model_roles object');
+    assertEqual(alice.user_id, 'u-alice', 'save should keep the user id');
+    assertEqual(alice.service_group_ids.length, 1, 'selected service group should stay');
+    assertEqual(bob.model_roles.computer_use, 'vision', 'another user pin should stay');
+  }
+
+  {
+    console.log('  Test: hidden role editors keep the stored user pin');
+    var g = createMockGlobal();
+    var ctx = loadSecurityTab(g);
+    ctx.reloadSecAuditLogs = async function() {};
+    ctx.selectSecUser = async function() {};
+    var realGet = g.document.getElementById;
+    g.document.getElementById = function(id) {
+      if (id === 'secUserRoleForeground' || id === 'secUserRoleBackground' || id === 'secUserRoleComputerUse') return null;
+      return realGet(id);
+    };
+    g.__securityAdminState.selectedUserEmail = 'alice@example.com';
+    g.__securityAdminState.llmServiceCache = {
+      user_bindings: [
+        { email: 'alice@example.com', user_id: 'u-alice', service_group_ids: ['coding'], model_roles: { background: 'worker' } }
+      ]
+    };
+    g.document.getElementById('secUserModelServiceSelect').options = [{ value: 'coding', selected: true }];
+    await ctx.saveSecUserModelService();
+    var putCall = g._apiCalls.find(function(call) {
+      return call.url === '/api/admin/llm/services' && call.opts.method === 'PUT';
+    });
+    var body = JSON.parse(putCall.opts.body);
+    assertEqual(body.user_bindings[0].model_roles.background, 'worker', 'hidden editors should keep the stored pin');
+  }
+
+  {
+    console.log('  Test: clearing groups and roles removes that user binding');
+    var g = createMockGlobal();
+    var ctx = loadSecurityTab(g);
+    ctx.reloadSecAuditLogs = async function() {};
+    ctx.selectSecUser = async function() {};
+    g.__securityAdminState.selectedUserEmail = 'alice@example.com';
+    g.__securityAdminState.llmServiceCache = {
+      user_bindings: [
+        { email: 'alice@example.com', service_group_ids: ['coding'], model_roles: { foreground: 'old-pin' } },
+        { email: 'bob@example.com', model_roles: { background: 'worker' } }
+      ]
+    };
+    g.document.getElementById('secUserModelServiceSelect').options = [{ value: 'coding', selected: false }];
+    g.document.getElementById('secUserRoleForeground').value = '';
+    g.document.getElementById('secUserRoleBackground').value = '';
+    g.document.getElementById('secUserRoleComputerUse').value = '';
+    await ctx.saveSecUserModelService();
+    var putCall = g._apiCalls.find(function(call) {
+      return call.url === '/api/admin/llm/services' && call.opts.method === 'PUT';
+    });
+    var body = JSON.parse(putCall.opts.body);
+    assertEqual(body.user_bindings.length, 1, 'cleared user should leave the binding list');
+    assertEqual(body.user_bindings[0].email, 'bob@example.com', 'role-only binding for another user should stay');
+    assertEqual(body.user_bindings[0].model_roles.background, 'worker', 'other user role pin should stay');
+  }
+
+  {
+    console.log('  Test: user card selects the stored role pin, including a role-only binding');
+    var g = createMockGlobal();
+    var ctx = loadSecurityTab(g);
+    g.__securityAdminState.llmServiceCache = {
+      model_service_groups: [
+        { id: 'coding', name: 'Coding', models: [{ name: 'worker' }, { name: 'fast' }, { name: 'vision' }] }
+      ],
+      user_bindings: [
+        { email: 'Alice@Example.com', service_group_ids: ['coding'], model_roles: { foreground: 'fast' } },
+        { email: 'alice@example.com', model_roles: { background: 'worker', foreground: '   ' } },
+        { email: 'bob@example.com', model_roles: { computer_use: 'vision' } }
+      ]
+    };
+    await ctx.selectSecUser('alice@example.com');
+    var html = g.document.getElementById('secPolicyPanel').innerHTML;
+    assertIncludes(html, 'id="secUserRoleForeground"', 'user card should render the foreground dropdown');
+    assertIncludes(html, 'value="fast" selected', 'foreground pin from the first row should stay selected');
+    assertIncludes(html, 'value="worker" selected', 'background pin from the later row should be selected');
+    assertNotIncludes(html, 'value="vision" selected', 'another user pin should not fill this card');
+    await ctx.selectSecUser('bob@example.com');
+    html = g.document.getElementById('secPolicyPanel').innerHTML;
+    assertIncludes(html, 'value="vision" selected', 'a role-only binding should still fill the computer-use dropdown');
+  }
+
+  {
+    console.log('  Test: save keeps a user id stored on a later row and both role pins');
+    var g = createMockGlobal();
+    var ctx = loadSecurityTab(g);
+    ctx.reloadSecAuditLogs = async function() {};
+    ctx.selectSecUser = async function() {};
+    g.__securityAdminState.selectedUserEmail = 'alice@example.com';
+    g.__securityAdminState.llmServiceCache = {
+      user_bindings: [
+        { email: 'Alice@Example.com', service_group_ids: ['coding'], model_roles: { foreground: 'fast' } },
+        { email: 'alice@example.com', user_id: 'u-alice', model_roles: { background: 'worker' } },
+        { email: 'bob@example.com', user_id: 'u-bob', model_roles: { computer_use: 'vision' } }
+      ]
+    };
+    g.document.getElementById('secUserModelServiceSelect').options = [{ value: 'coding', selected: true }];
+    g.document.getElementById('secUserRoleForeground').value = 'fast';
+    g.document.getElementById('secUserRoleBackground').value = 'worker';
+    g.document.getElementById('secUserRoleComputerUse').value = '';
+    await ctx.saveSecUserModelService();
+    var putCall = g._apiCalls.find(function(call) {
+      return call.url === '/api/admin/llm/services' && call.opts.method === 'PUT';
+    });
+    var body = JSON.parse(putCall.opts.body);
+    var alice = body.user_bindings.find(function(binding) { return binding.email === 'alice@example.com'; });
+    var aliceRows = body.user_bindings.filter(function(binding) { return String(binding.email || '').toLowerCase() === 'alice@example.com'; });
+    assertEqual(aliceRows.length, 1, 'matching rows should save as one binding');
+    assertEqual(alice.user_id, 'u-alice', 'user id on a later row should stay');
+    assertEqual(alice.model_roles.foreground, 'fast', 'foreground pin should stay');
+    assertEqual(alice.model_roles.background, 'worker', 'background pin from the later row should stay');
+    assertEqual(body.user_bindings.find(function(binding) { return binding.email === 'bob@example.com'; }).user_id, 'u-bob', 'another user should stay');
+  }
+
+  {
+    console.log('  Test: a failed user save leaves the cached bindings unchanged');
+    var g = createMockGlobal();
+    var ctx = loadSecurityTab(g);
+    ctx.reloadSecAuditLogs = async function() {};
+    ctx.selectSecUser = async function() {};
+    var stored = [
+      { email: 'alice@example.com', user_id: 'u-alice', service_group_ids: ['coding'], model_roles: { background: 'worker' } },
+      { email: 'bob@example.com', model_roles: { computer_use: 'vision' } }
+    ];
+    g.__securityAdminState.selectedUserEmail = 'alice@example.com';
+    g.__securityAdminState.llmServiceCache = { user_bindings: stored };
+    g.document.getElementById('secUserModelServiceSelect').options = [{ value: 'coding', selected: false }];
+    g.document.getElementById('secUserRoleForeground').value = '';
+    g.document.getElementById('secUserRoleBackground').value = '';
+    g.document.getElementById('secUserRoleComputerUse').value = '';
+    var originalApi = g.api;
+    g.api = async function(url, opts) {
+      if (opts && opts.method === 'PUT') throw new Error('down');
+      return originalApi(url, opts);
+    };
+    await ctx.saveSecUserModelService();
+    assertEqual(g.__securityAdminState.llmServiceCache.user_bindings.length, 2, 'failed save should keep both cached bindings');
+    assertEqual(g.__securityAdminState.llmServiceCache.user_bindings[0].model_roles.background, 'worker', 'failed save should keep the stored pin');
+    assertEqual(g.__securityAdminState.llmServiceCache.user_bindings[1].model_roles.computer_use, 'vision', 'failed save should keep the other user');
+  }
+
+  {
+    console.log('  Test: hidden editors merge role pins from every row of that user');
+    var g = createMockGlobal();
+    var ctx = loadSecurityTab(g);
+    ctx.reloadSecAuditLogs = async function() {};
+    ctx.selectSecUser = async function() {};
+    var realGet = g.document.getElementById;
+    g.document.getElementById = function(id) {
+      if (id === 'secUserRoleForeground' || id === 'secUserRoleBackground' || id === 'secUserRoleComputerUse') return null;
+      return realGet(id);
+    };
+    g.__securityAdminState.selectedUserEmail = 'alice@example.com';
+    g.__securityAdminState.llmServiceCache = {
+      user_bindings: [
+        { email: 'alice@example.com', service_group_ids: ['coding'], model_roles: { foreground: 'fast' } },
+        { email: 'alice@example.com', user_id: 'u-alice', model_roles: { background: 'worker' } }
+      ]
+    };
+    g.document.getElementById('secUserModelServiceSelect').options = [{ value: 'coding', selected: true }];
+    await ctx.saveSecUserModelService();
+    var putCall = g._apiCalls.find(function(call) {
+      return call.url === '/api/admin/llm/services' && call.opts.method === 'PUT';
+    });
+    var body = JSON.parse(putCall.opts.body);
+    assertEqual(body.user_bindings.length, 1, 'hidden editors should still collapse the user to one row');
+    assertEqual(body.user_bindings[0].user_id, 'u-alice', 'hidden editors should keep the user id');
+    assertEqual(body.user_bindings[0].model_roles.foreground, 'fast', 'hidden editors should keep the first row pin');
+    assertEqual(body.user_bindings[0].model_roles.background, 'worker', 'hidden editors should keep the later row pin');
+  }
 }
 
 runTests().then(function() {

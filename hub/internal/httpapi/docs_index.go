@@ -6,6 +6,8 @@ import (
 	"html/template"
 	"net/http"
 	"strings"
+
+	"github.com/RapidAI/CodeClaw/corelib/plugin/spec"
 )
 
 // hubPublicDoc is one plain-text runbook published under /docs/.
@@ -41,7 +43,7 @@ var publicDocs = []hubPublicDoc{
 	},
 	{
 		Path:    "/docs/botnode",
-		Summary: "用管理员发的注册码安装 botnode，并选择只装 desktopd，或连 MaClawSrv 一起装。",
+		Summary: "用注册码把 bot 节点注册到指定 Hub 的租户。私有走内网隧道，公网另填对外地址。可选同时安装 MaClawSrv。",
 		Body:    botnodeDoc,
 	},
 	{
@@ -54,6 +56,21 @@ var publicDocs = []hubPublicDoc{
 		Summary: "由桌面客户端发起。只装 desktopd，或连 MaClawSrv 一起装。不安装 botnode。",
 		Body:    selfDesktopdDoc,
 	},
+	{
+		Path:    pluginSpecDocPath,
+		Summary: "编写 go_module 插件：目录、plugin.yaml、stdio 协议、权限、已签名源码包，以及 GUI 旁边的 plugintest。",
+		Body:    spec.Markdown,
+	},
+}
+
+// pluginSpecDocPath is the public authoring document. registerPluginSpec
+// serves it so the bytes stay the single embed in corelib/plugin/spec.
+const pluginSpecDocPath = "/docs/maclaw_plugin"
+
+// registerPluginSpec publishes the authoring spec with no login.
+// GET /docs/maclaw_plugin and GET /docs/maclaw_plugin.md are the same bytes.
+func registerPluginSpec(mux *http.ServeMux) {
+	registerPlainDoc(mux, pluginSpecDocPath, spec.Markdown)
 }
 
 func publicDocPathOK(path string) bool {
@@ -178,8 +195,12 @@ func serveDocsIndex(w http.ResponseWriter, r *http.Request) {
 // registerPublicDocs publishes the directory and every runbook it lists.
 func registerPublicDocs(mux *http.ServeMux) {
 	for _, doc := range publicDocs {
+		if doc.Path == pluginSpecDocPath {
+			continue
+		}
 		registerPlainDoc(mux, doc.Path, doc.Body)
 	}
+	registerPluginSpec(mux)
 	mux.HandleFunc("GET /docs/{$}", serveDocsIndex)
 	mux.HandleFunc("GET /docs", serveDocsIndex)
 }

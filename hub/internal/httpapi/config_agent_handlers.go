@@ -1017,9 +1017,13 @@ func execUserServiceUnbind(r *http.Request, system store.SystemSettingsRepositor
 	var removed []string
 	if removeAll {
 		removed = append([]string{}, current...)
-		// drop binding entry
-		reg.UserBindings = append(reg.UserBindings[:idx], reg.UserBindings[idx+1:]...)
 		after = []string{}
+		// remove_all clears service groups. A loop-role pin on the same row stays.
+		if reg.UserBindings[idx].KeepsRolePin() {
+			reg.UserBindings[idx].ServiceGroupIDs = nil
+		} else {
+			reg.UserBindings = append(reg.UserBindings[:idx], reg.UserBindings[idx+1:]...)
+		}
 	} else {
 		removeSet := map[string]struct{}{}
 		for _, id := range groupIDs {
@@ -1037,7 +1041,11 @@ func execUserServiceUnbind(r *http.Request, system store.SystemSettingsRepositor
 			after = append(after, id)
 		}
 		if len(after) == 0 {
-			reg.UserBindings = append(reg.UserBindings[:idx], reg.UserBindings[idx+1:]...)
+			if reg.UserBindings[idx].KeepsRolePin() {
+				reg.UserBindings[idx].ServiceGroupIDs = nil
+			} else {
+				reg.UserBindings = append(reg.UserBindings[:idx], reg.UserBindings[idx+1:]...)
+			}
 		} else {
 			reg.UserBindings[idx].ServiceGroupIDs = after
 		}

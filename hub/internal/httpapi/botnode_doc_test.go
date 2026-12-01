@@ -36,6 +36,10 @@ func TestBotnodeDocIsTheRunbook(t *testing.T) {
 		"健康检查通过之后再发注册码",
 		"DESKTOPD_HUB_LINK=off",
 		"Bot 节点",
+		"NODE_ACCESS",
+		"### 私有节点",
+		"### 公网节点",
+		"发码的那个租户",
 		"systemctl stop maclaw-botnode",
 		"systemctl restart maclaw-srv",
 		"宿主机不用安装 Python",
@@ -53,9 +57,35 @@ func TestBotnodeDocIsTheRunbook(t *testing.T) {
 	if mkdirAt < 0 || buildAt < 0 || mkdirAt > buildAt {
 		t.Fatal("the output directory must be created before go build")
 	}
-	if strings.Contains(body, "DESKTOPD_ADVERTISE_HOST=") || strings.Contains(body, "DESKTOPD_PUBLIC_URL=") {
-		t.Fatal("an intranet desktop must not publish a public address")
+	priv := sliceBetween(body, "### 私有节点", "### 公网节点")
+	if !strings.Contains(priv, "DESKTOPD_INTRANET=1") {
+		t.Fatal("private section missing the intranet flag")
 	}
+	if strings.Contains(priv, "DESKTOPD_ADVERTISE_HOST=") || strings.Contains(priv, "DESKTOPD_PUBLIC_URL=") {
+		t.Fatal("a private desktop must not publish a public address")
+	}
+	pub := sliceBetween(body, "### 公网节点", "## 6.")
+	for _, phrase := range []string{"DESKTOPD_PUBLIC_URL=", "DESKTOPD_ADVERTISE_HOST=", "NODE_ACCESS=public"} {
+		if !strings.Contains(pub, phrase) {
+			t.Fatalf("public section missing %q", phrase)
+		}
+	}
+	if strings.Contains(pub, "DESKTOPD_INTRANET=") {
+		t.Fatal("a public desktop must not set intranet mode")
+	}
+}
+
+func sliceBetween(body, start, end string) string {
+	from := strings.Index(body, start)
+	if from < 0 {
+		return ""
+	}
+	rest := body[from+len(start):]
+	to := strings.Index(rest, end)
+	if to < 0 {
+		return ""
+	}
+	return rest[:to]
 }
 
 func TestSelfDesktopdDocIsTheInstallRunbook(t *testing.T) {

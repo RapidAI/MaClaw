@@ -2666,6 +2666,12 @@ export function InstallGoPlugin(arg1:Record<string, any>):Promise<Record<string,
 
 export function ConfirmGoPluginTrust(arg1:string,arg2:string,arg3:string,arg4:string):Promise<Record<string, any>>;
 
+export function PurchaseGoPlugin(arg1:string):Promise<Record<string, any>>;
+
+export function InstallGoPluginFromCatalog(arg1:{id:string,scope:string,project_dir:string}):Promise<Record<string, any>>;
+
+export function ConfirmGoPluginCatalog(arg1:string,arg2:string,arg3:string,arg4:string):Promise<Record<string, any>>;
+
 export function EnableGoPlugin(arg1:string,arg2:string,arg3:string):Promise<Record<string, any>>;
 
 export function DisableGoPlugin(arg1:string,arg2:string,arg3:string):Promise<Record<string, any>>;
@@ -2798,11 +2804,11 @@ export function DeployDesktopNode(arg1:{ name?: string; host: string; port?: num
 
 export function DeployHub(arg1:{ host: string; port?: number; user: string; password: string; email: string }):Promise<{ id: string; host: string; port: number; user: string; email: string; public_url: string; admin_user: string; admin_password?: string; hub_id?: string; pending?: boolean; status: string; message?: string }>;
 
-export function DeployBotNode(arg1:{ name?: string; host: string; port?: number; user: string; password: string; can_sudo?: boolean; with_srv?: boolean; enroll_code: string }):Promise<{ id: string; name: string; host: string; port: number; user: string; can_sudo?: boolean; with_srv?: boolean; hub_url?: string; node_id?: string; status: string; message?: string }>;
+export function DeployBotNode(arg1:{ name?: string; host: string; port?: number; user: string; password: string; can_sudo?: boolean; with_srv?: boolean; hub_url?: string; access?: string; public_url?: string; enroll_code: string }):Promise<{ id: string; name: string; host: string; port: number; user: string; can_sudo?: boolean; with_srv?: boolean; hub_url?: string; public?: boolean; public_url?: string; node_id?: string; status: string; message?: string }>;
 
-export function RegisterBotNode(arg1:{ id: string; password: string; enroll_code: string }):Promise<{ id: string; name: string; host: string; port: number; user: string; can_sudo?: boolean; with_srv?: boolean; hub_url?: string; node_id?: string; status: string; message?: string }>;
+export function RegisterBotNode(arg1:{ id: string; password: string; enroll_code: string; hub_url?: string; access?: string; public_url?: string }):Promise<{ id: string; name: string; host: string; port: number; user: string; can_sudo?: boolean; with_srv?: boolean; hub_url?: string; public?: boolean; public_url?: string; node_id?: string; status: string; message?: string }>;
 
-export function ListBotNodes():Promise<Array<{ id: string; name: string; host: string; port: number; user: string; can_sudo?: boolean; with_srv?: boolean; hub_url?: string; node_id?: string; status: string; message?: string }>>;
+export function ListBotNodes():Promise<Array<{ id: string; name: string; host: string; port: number; user: string; can_sudo?: boolean; with_srv?: boolean; hub_url?: string; public?: boolean; public_url?: string; node_id?: string; status: string; message?: string }>>;
 
 export function ClearBotNodeResult(arg1:string):Promise<void>;
 

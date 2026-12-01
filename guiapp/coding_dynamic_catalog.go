@@ -178,5 +178,10 @@ func (h *IMMessageHandler) prepareCodingDynamicSemanticPlanForIdentity(ctx conte
 // before G3 materialization, so a complete plan here cannot make an alias or
 // dispatch path reachable.
 func (h *IMMessageHandler) prepareCodingDynamicSemanticPlanForVerifiedCodingTask(ctx context.Context, identity *trustedCodingInvocationIdentity, facts []tool.RoutingFact, constraints []tool.RoutingConstraint, budget tool.PlanningBudget) (codingDynamicPlanPreparation, error) {
-	return h.prepareCodingDynamicSemanticPlanForIdentity(ctx, identity, codingDynamicCapabilityNeeds(), facts, constraints, budget)
+	dynamic, err := h.codingDynamicCatalogForIdentity(ctx, identity)
+	if err != nil {
+		return codingDynamicPlanPreparation{}, err
+	}
+	needs := append(codingDynamicCapabilityNeeds(), codingToolsPluginNeeds(dynamic.Catalog.Providers)...)
+	return prepareCodingDynamicSemanticPlan(identity, dynamic, needs, facts, constraints, budget, time.Now().UTC())
 }

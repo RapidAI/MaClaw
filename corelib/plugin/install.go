@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -14,11 +15,11 @@ import (
 // LocalInstallRequest is a person-chosen directory, git URL, or zip.
 // Catalog downloads do not use this path.
 type LocalInstallRequest struct {
-	Kind       string // dir, git, zip
-	Source     string
-	Scope      string // user, project
-	ProjectDir string
-	UserRoot   string
+	Kind        string // dir, git, zip
+	Source      string
+	Scope       string // user, project
+	ProjectDir  string
+	UserRoot    string
 	ProjectRoot string
 }
 
@@ -163,12 +164,12 @@ func PrepareLocalInstall(ctx context.Context, req LocalInstallRequest, trust *Tr
 	trusted := trust != nil && trust.GoModuleTrusted(scope, man.Name, hash)
 	st := ModuleState{Enabled: false, Status: StatusUntrusted}
 	out := PreparedInstall{
-		Name:         man.Name,
-		Scope:        scope,
-		Root:         dest,
-		SourceSHA256: hash,
-		Permissions:  append([]string(nil), man.Permissions...),
-		Status:       StatusUntrusted,
+		Name:          man.Name,
+		Scope:         scope,
+		Root:          dest,
+		SourceSHA256:  hash,
+		Permissions:   append([]string(nil), man.Permissions...),
+		Status:        StatusUntrusted,
 		TrustRequired: true,
 	}
 	if trusted {
@@ -186,6 +187,7 @@ func PrepareLocalInstall(ctx context.Context, req LocalInstallRequest, trust *Tr
 
 // ConfirmLocalTrust records the declared advanced names for this hash.
 // It does not compile. The caller starts the build after this returns nil.
+// A catalog tree, or a catalog trust record, is not a local grant.
 func ConfirmLocalTrust(root, scope, sourceSHA256 string, trust *TrustStore) (string, error) {
 	if trust == nil {
 		return "", fmt.Errorf("plugin trust: no store")
@@ -193,6 +195,13 @@ func ConfirmLocalTrust(root, scope, sourceSHA256 string, trust *TrustStore) (str
 	man, err := ParseManifestFile(filepath.Join(root, "plugin.yaml"))
 	if err != nil {
 		return "", err
+	}
+	st, _ := ReadModuleState(root)
+	if st.InstallChannel == "catalog" {
+		return "", fmt.Errorf("plugin trust: catalog install is not a local grant")
+	}
+	if rec, ok := trust.NamedRecord(scope, man.Name); ok && rec.Channel == "catalog" {
+		return "", fmt.Errorf("plugin trust: catalog install is not a local grant")
 	}
 	hash, err := SourceSHA256(root)
 	if err != nil {
@@ -223,17 +232,25 @@ func SetEnabled(root, scope string, enabled bool, trust *TrustStore) (string, bo
 	if err != nil {
 		return "", false, err
 	}
+	st, _ := ReadModuleState(root)
 	if !enabled {
-		if err := WriteModuleState(root, ModuleState{Enabled: false, Status: StatusDisabled}); err != nil {
+		st.Enabled = false
+		st.Status = StatusDisabled
+		if err := WriteModuleState(root, st); err != nil {
 			return "", false, err
 		}
 		return man.Name, false, nil
 	}
 	if trust == nil || !trust.GoModuleTrusted(scope, man.Name, hash) {
-		_ = WriteModuleState(root, ModuleState{Enabled: false, Status: StatusUntrusted})
+		st.Enabled = false
+		st.Status = StatusUntrusted
+		_ = WriteModuleState(root, st)
 		return man.Name, false, nil
 	}
-	if err := WriteModuleState(root, ModuleState{Enabled: true, Status: StatusCompiling, TrustedSourceSHA256: hash}); err != nil {
+	st.Enabled = true
+	st.Status = StatusCompiling
+	st.TrustedSourceSHA256 = hash
+	if err := WriteModuleState(root, st); err != nil {
 		return "", false, err
 	}
 	return man.Name, true, nil
@@ -320,6 +337,9 @@ func scanOneRoot(root, scope string, trust *TrustStore) []InstalledPlugin {
 			view.UIEnabled = true
 			view.UITitle = man.UI.Title
 		}
+		if !trusted && st.InstallChannel == "catalog" {
+			view.Channel = "catalog"
+		}
 		if trusted && trust != nil {
 			if recTrust, ok := trust.Record(scope, man.Name, hash); ok {
 				view.Channel = recTrust.Channel
@@ -331,18 +351,18 @@ func scanOneRoot(root, scope string, trust *TrustStore) []InstalledPlugin {
 	return out
 }
 
-// TailLog returns the last part of logs/install.log, or the state error.
+// TailLog returns the last 16 KiB of the plugin log the management page shows.
+// sidecar.log holds compile output, stderr, and protocol errors. An older
+// install.log is still read when the sidecar log is absent. The state error
+// is the fallback when neither file exists.
 func TailLog(root string) string {
-	blob, err := os.ReadFile(filepath.Join(root, "logs", "install.log"))
-	if err != nil {
-		st, _ := ReadModuleState(root)
-		return st.LastError
+	for _, name := range []string{"sidecar.log", "install.log"} {
+		if text := readLogTail(filepath.Join(root, "logs", name), pluginLogTailBytes); text != "" {
+			return text
+		}
 	}
-	text := string(blob)
-	if len(text) > 8192 {
-		text = text[len(text)-8192:]
-	}
-	return text
+	st, _ := ReadModuleState(root)
+	return st.LastError
 }
 
 func installDest(req LocalInstallRequest, name string) (string, error) {
@@ -471,8 +491,22 @@ func unzipPlugin(zipPath, dest string) error {
 		return fmt.Errorf("plugin install: zip: %w", err)
 	}
 	defer reader.Close()
+	return unzipEntries(reader.File, dest, false)
+}
+
+// unzipPluginBytes unpacks a catalog zip. rejectExe refuses a packaged binary.
+// Local installs keep unzipPlugin, which does not reject executables.
+func unzipPluginBytes(data []byte, dest string, rejectExe bool) error {
+	reader, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return fmt.Errorf("plugin install: zip: %w", err)
+	}
+	return unzipEntries(reader.File, dest, rejectExe)
+}
+
+func unzipEntries(files []*zip.File, dest string, rejectExe bool) error {
 	dest = filepath.Clean(dest)
-	for _, file := range reader.File {
+	for _, file := range files {
 		name := filepath.ToSlash(file.Name)
 		if name == "" || strings.HasPrefix(name, "/") || strings.Contains(name, "../") || strings.Contains(name, ":") {
 			return fmt.Errorf("plugin install: zip slip")
@@ -485,6 +519,9 @@ func unzipPlugin(zipPath, dest string) error {
 		rel, err := filepath.Rel(dest, target)
 		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			return fmt.Errorf("plugin install: zip slip")
+		}
+		if rejectExe && strings.HasSuffix(strings.ToLower(name), ".exe") {
+			return fmt.Errorf("plugin install: zip contains an executable")
 		}
 		if file.FileInfo().IsDir() {
 			if err := os.MkdirAll(target, 0o755); err != nil {

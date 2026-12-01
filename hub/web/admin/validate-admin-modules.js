@@ -211,7 +211,7 @@ function assertTenantAdminUIHooks() {
     'id="tenantCreatePanel"',
     'id="currentTenantChip"',
     'id="currentTenantName"',
-    'src="/admin/tenant-tab.js"'
+    'src="/admin/tenant-tab.js'
   ].forEach(function(marker) {
     if (!html.includes(marker)) {
       fail('index.html is missing tenant admin UI marker: ' + marker);
@@ -1630,7 +1630,7 @@ function assertFeatureIcons() {
     'item-title" data-icon="cloud" id="tenantCloudWorkspaceSettingsTitle"',
     'item-title" data-icon="library" id="tenantDigitalAssetsSettingsTitle"',
     'item-title" data-icon="mail" data-i18n="mailConfigTitle"',
-    'professional.css?v=modern-polish-20261028-5',
+    'professional.css?v=',
     'id="subtab-market" data-icon="store"',
     'id="cardStoreManageSubtab" data-icon="store"'
   ].forEach(function(marker) {

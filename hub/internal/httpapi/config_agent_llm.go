@@ -116,7 +116,7 @@ func configAgentToolCatalogJSON(providerReg *im.LLMProviderRegistry) string {
 			{"name": "llm.services.list", "mode": "read", "desc": "List LLM model service groups (summary)"},
 			{"name": "llm.services.diagnose", "mode": "read", "desc": "Diagnose LLM service entitlement for a user email", "args": []string{"email"}},
 			{"name": "llm.services.user_bind", "mode": "write", "desc": "Bind user email to service groups (merge)", "args": []string{"email", "service_group_ids"}},
-			{"name": "llm.services.user_unbind", "mode": "write", "desc": "Remove user from service groups; remove_all clears all bindings", "args": []string{"email", "service_group_ids", "remove_all"}},
+			{"name": "llm.services.user_unbind", "mode": "write", "desc": "Remove user from service groups; remove_all clears every service group and keeps a loop-role pin", "args": []string{"email", "service_group_ids", "remove_all"}},
 			{"name": "invitation_codes.export", "mode": "write", "desc": "Export unused invitation codes (marks as exported)", "args": []string{"exported", "vip_only"}},
 			{"name": "feishu.config.get", "mode": "read", "desc": "Get Feishu config (secret masked)"},
 			{"name": "feishu.config.update", "mode": "write", "desc": "Update Feishu config", "args": []string{"enabled", "app_id", "app_secret"}},

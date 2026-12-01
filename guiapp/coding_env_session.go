@@ -1593,7 +1593,15 @@ func (h *IMMessageHandler) ensurePureCodingArmedForIncomingMessage(userID string
 	// document row used to clear that expert's 完全控制 before the next
 	// shell command. A coding_dev row rewrote the programming agent's
 	// workbench through the same directory.
-	if expertIDFromUserID(userID) != "" {
+	if expertID := expertIDFromUserID(userID); expertID != "" {
+		// The plugin-author expert codes in its own session. A non-empty work
+		// root outside the task sandbox arms that user id. Other experts stay
+		// chat and do not inherit the directory's coding tag.
+		if expertID == builtinPluginAuthorExpertID {
+			if dir := strings.TrimSpace(h.liveLocalCodingExecDir(userID, "")); dir != "" {
+				h.rearmStickyLocalCodingEnvironment(userID, dir)
+			}
+		}
 		if !h.hasPendingTemplateSubAgentExecution(userID) {
 			h.ensurePureCodingArmedForGoalContinuation(userID)
 		}

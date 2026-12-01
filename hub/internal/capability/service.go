@@ -116,21 +116,22 @@ type UserCapabilityInventoryInput struct {
 }
 
 type VersionSummary struct {
-	TenantID          string `json:"tenant_id,omitempty"`
-	ID                string `json:"id"`
-	CapabilityRef     string `json:"capability_ref"`
-	Version           string `json:"version"`
-	VersionKey        string `json:"version_key"`
-	PackageURL        string `json:"package_url,omitempty"`
-	PackageChecksum   string `json:"package_checksum,omitempty"`
-	PackageSignature  string `json:"package_signature,omitempty"`
-	ManifestJSON      string `json:"manifest_json"`
-	TypeConfigJSON    string `json:"type_config_json"`
-	PermissionsJSON   string `json:"permissions_json"`
-	PricingJSON       string `json:"pricing_json"`
-	LicenseJSON       string `json:"license_json"`
-	CompatibilityJSON string `json:"compatibility_json"`
-	Status            string `json:"status"`
+	TenantID            string          `json:"tenant_id,omitempty"`
+	ID                  string          `json:"id"`
+	CapabilityRef       string          `json:"capability_ref"`
+	Version             string          `json:"version"`
+	VersionKey          string          `json:"version_key"`
+	PackageURL          string          `json:"package_url,omitempty"`
+	PackageChecksum     string          `json:"package_checksum,omitempty"`
+	PackageSignature    string          `json:"package_signature,omitempty"`
+	ApprovedPermissions json.RawMessage `json:"approved_permissions"`
+	ManifestJSON        string          `json:"manifest_json"`
+	TypeConfigJSON      string          `json:"type_config_json"`
+	PermissionsJSON     string          `json:"permissions_json"`
+	PricingJSON         string          `json:"pricing_json"`
+	LicenseJSON         string          `json:"license_json"`
+	CompatibilityJSON   string          `json:"compatibility_json"`
+	Status              string          `json:"status"`
 }
 
 type SuiteAuditEvent struct {
@@ -279,7 +280,7 @@ func (s *Service) ListVersions(ctx context.Context, capabilityRef string) ([]Ver
 		return []VersionSummary{}, nil
 	}
 	tenantID := tenantIDFromContext(ctx)
-	rows, err := s.db.QueryContext(ctx, `SELECT tenant_id, id, capability_ref, version, version_key, package_url, package_checksum, package_signature, manifest_json, type_config_json, permissions_json, pricing_json, license_json, compatibility_json, status FROM capability_versions WHERE tenant_id = ? AND capability_ref = ? ORDER BY created_at DESC`, tenantID, strings.TrimSpace(capabilityRef))
+	rows, err := s.db.QueryContext(ctx, `SELECT tenant_id, id, capability_ref, version, version_key, package_url, package_checksum, package_signature, approved_permissions, manifest_json, type_config_json, permissions_json, pricing_json, license_json, compatibility_json, status FROM capability_versions WHERE tenant_id = ? AND capability_ref = ? ORDER BY created_at DESC`, tenantID, strings.TrimSpace(capabilityRef))
 	if err != nil {
 		return nil, err
 	}
@@ -287,12 +288,156 @@ func (s *Service) ListVersions(ctx context.Context, capabilityRef string) ([]Ver
 	items := []VersionSummary{}
 	for rows.Next() {
 		var item VersionSummary
-		if err := rows.Scan(&item.TenantID, &item.ID, &item.CapabilityRef, &item.Version, &item.VersionKey, &item.PackageURL, &item.PackageChecksum, &item.PackageSignature, &item.ManifestJSON, &item.TypeConfigJSON, &item.PermissionsJSON, &item.PricingJSON, &item.LicenseJSON, &item.CompatibilityJSON, &item.Status); err != nil {
+		var approved string
+		if err := rows.Scan(&item.TenantID, &item.ID, &item.CapabilityRef, &item.Version, &item.VersionKey, &item.PackageURL, &item.PackageChecksum, &item.PackageSignature, &approved, &item.ManifestJSON, &item.TypeConfigJSON, &item.PermissionsJSON, &item.PricingJSON, &item.LicenseJSON, &item.CompatibilityJSON, &item.Status); err != nil {
 			return nil, err
 		}
+		item.ApprovedPermissions = approvedPermissionsJSON(approved)
 		items = append(items, item)
 	}
 	return items, rows.Err()
+}
+
+func approvedPermissionsJSON(raw string) json.RawMessage {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return json.RawMessage("null")
+	}
+	return json.RawMessage(raw)
+}
+
+// Plugin package approval is a separate column from permissions_json.
+// permissions_json stays the capability document. approved_permissions is the
+// frozen advanced set a desktop may grant.
+var pluginAdvancedPermissionNames = []string{
+	"prompt.append",
+	"tool.deny",
+	"tool.rewrite_args",
+	"tool.rewrite_result",
+	"session.context",
+	"coding.tools",
+}
+
+// PluginPackageInput is an admin upload of a plugin source zip.
+type PluginPackageInput struct {
+	Zip       []byte
+	Checksum  string
+	Signature string
+	Approved  []string
+}
+
+// PluginPackageRecord is the current version's zip and the frozen approval.
+type PluginPackageRecord struct {
+	Zip                 []byte
+	Checksum            string
+	Signature           string
+	ApprovedPermissions string
+	PackageURL          string
+	PermissionsJSON     string
+}
+
+func normalizePluginApproved(names []string) (string, error) {
+	allowed := make(map[string]bool, len(pluginAdvancedPermissionNames))
+	for _, name := range pluginAdvancedPermissionNames {
+		allowed[name] = true
+	}
+	seen := map[string]bool{}
+	for _, name := range names {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			continue
+		}
+		if !allowed[name] {
+			return "", fmt.Errorf("unknown advanced permission %q", name)
+		}
+		seen[name] = true
+	}
+	kept := make([]string, 0, len(seen))
+	for _, name := range pluginAdvancedPermissionNames {
+		if seen[name] {
+			kept = append(kept, name)
+		}
+	}
+	blob, err := json.Marshal(kept)
+	if err != nil {
+		return "", err
+	}
+	return string(blob), nil
+}
+
+// SavePluginPackage stores the zip on the current version.
+// It does not write permissions_json. A missing capability is ErrNotFound.
+// A capability with no version row gets one, with permissions_json "{}".
+func (s *Service) SavePluginPackage(ctx context.Context, capabilityRef string, in PluginPackageInput) error {
+	if s == nil || s.db == nil {
+		return errors.New("capability service is not configured")
+	}
+	if len(in.Zip) == 0 {
+		return fmt.Errorf("plugin package zip is required")
+	}
+	item, err := s.Get(ctx, capabilityRef)
+	if err != nil {
+		return err
+	}
+	approved, err := normalizePluginApproved(in.Approved)
+	if err != nil {
+		return err
+	}
+	tenantID := tenantIDFromContext(ctx)
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	packageURL := "/api/v1/plugins/" + item.ID + "/download"
+	versionKey := strings.TrimSpace(item.CurrentVersionKey)
+	if versionKey != "" {
+		var versionID string
+		err = s.db.QueryRowContext(ctx, `SELECT id FROM capability_versions WHERE tenant_id=? AND capability_ref=? AND version_key=?`, tenantID, item.ID, versionKey).Scan(&versionID)
+		if err == nil {
+			_, err = s.db.ExecContext(ctx, `UPDATE capability_versions SET package_url=?, package_checksum=?, package_signature=?, approved_permissions=?, package_zip=?, updated_at=? WHERE tenant_id=? AND id=?`,
+				packageURL, in.Checksum, in.Signature, approved, in.Zip, now, tenantID, versionID)
+			return err
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+	} else {
+		versionKey = "1"
+	}
+	versionID := newID("cap_ver")
+	_, err = s.db.ExecContext(ctx, `INSERT INTO capability_versions (
+		tenant_id, id, capability_ref, version, version_key, package_url, package_checksum, package_signature,
+		approved_permissions, package_zip, manifest_json, type_config_json, permissions_json, pricing_json,
+		license_json, compatibility_json, status, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', '{}', '{}', '{}', '{}', '{}', 'approved', ?, ?)`,
+		tenantID, versionID, item.ID, versionKey, versionKey, packageURL, in.Checksum, in.Signature, approved, in.Zip, now, now)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `UPDATE capabilities SET current_version_key=?, updated_at=? WHERE tenant_id=? AND id=?`, versionKey, now, tenantID, item.ID)
+	return err
+}
+
+// ReadPluginPackage returns the current version zip. The approved text is the
+// stored column, including a non-array value the desktop must reject.
+func (s *Service) ReadPluginPackage(ctx context.Context, capabilityRef string) (PluginPackageRecord, error) {
+	if s == nil || s.db == nil {
+		return PluginPackageRecord{}, ErrNotFound
+	}
+	item, err := s.Get(ctx, capabilityRef)
+	if err != nil {
+		return PluginPackageRecord{}, err
+	}
+	if strings.TrimSpace(item.CurrentVersionKey) == "" {
+		return PluginPackageRecord{}, ErrNotFound
+	}
+	var rec PluginPackageRecord
+	err = s.db.QueryRowContext(ctx, `SELECT package_url, package_checksum, package_signature, approved_permissions, package_zip, permissions_json FROM capability_versions WHERE tenant_id=? AND capability_ref=? AND version_key=?`,
+		tenantIDFromContext(ctx), item.ID, item.CurrentVersionKey).Scan(&rec.PackageURL, &rec.Checksum, &rec.Signature, &rec.ApprovedPermissions, &rec.Zip, &rec.PermissionsJSON)
+	if errors.Is(err, sql.ErrNoRows) {
+		return PluginPackageRecord{}, ErrNotFound
+	}
+	if err != nil {
+		return PluginPackageRecord{}, err
+	}
+	return rec, nil
 }
 
 // SetCurrentVersion switches the active version for a capability. The target

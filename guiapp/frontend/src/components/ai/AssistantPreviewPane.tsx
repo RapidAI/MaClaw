@@ -852,6 +852,7 @@ function PluginPreviewBody({
                 ))}
             </div>
             <iframe
+                key={`${page.name}:${page.pid ?? 0}:${page.port}`}
                 title={page.title}
                 data-testid="plugin-preview-frame"
                 src={pluginPreviewURL(page.port)}

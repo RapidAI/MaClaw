@@ -5,10 +5,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -99,8 +101,8 @@ func TestCompileRejectsBeforeBuild(t *testing.T) {
 			}
 			fake := &fakeGo{version: "go version go1.26.0 windows/amd64"}
 			_, err := Compile(context.Background(), CompileOptions{
-				Root: root,
-				Spec: &GoModuleSpec{Module: "example.com/hello", Entry: ".", Go: "1.22"},
+				Root:   root,
+				Spec:   &GoModuleSpec{Module: "example.com/hello", Entry: ".", Go: "1.22"},
 				Runner: fake,
 			})
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -346,6 +348,699 @@ func TestUIReadyDoesNotKillAndRejectsURL(t *testing.T) {
 	}
 }
 
+func TestUIReadyRefusalLogsProtocolErrorAndStaysUp(t *testing.T) {
+	root := t.TempDir()
+	logs := t.TempDir()
+	pluginLogDirOverride = logs
+	pluginLogForce = true
+	t.Cleanup(func() {
+		pluginLogForce = false
+		pluginLogDirOverride = ""
+	})
+
+	var pluginWrite io.WriteCloser
+	var hostWrite io.WriteCloser
+	t.Cleanup(func() {
+		if hostWrite != nil {
+			_ = hostWrite.Close()
+		}
+		if pluginWrite != nil {
+			_ = pluginWrite.Close()
+		}
+	})
+	sup := NewGoModuleSupervisor(nil)
+	var noteMu sync.Mutex
+	var notedPorts []int
+	sup.SetUIPortNotify(func(name, scope string, port int) {
+		_, _, got, ok := sup.LiveProcess(name)
+		if !ok || got != port || name != "hello" || scope != "user" {
+			t.Errorf("notify name=%s scope=%s port=%d live=%d ok=%v", name, scope, port, got, ok)
+		}
+		noteMu.Lock()
+		notedPorts = append(notedPorts, port)
+		noteMu.Unlock()
+	})
+	sup.spawn = func(_ context.Context, _, _ string, _ []string) (*exec.Cmd, io.WriteCloser, io.ReadCloser, error) {
+		hostRead, pluginOut := io.Pipe()
+		pluginRead, toPlugin := io.Pipe()
+		pluginWrite = pluginOut
+		hostWrite = toPlugin
+		go func() {
+			for _, line := range []string{
+				`{"id":"ui-url","method":"ui_ready","port":9,"url":"http://evil.example"}`,
+				`{"id":"ui-url-again","method":"ui_ready","port":9,"url":"http://evil.example/again"}`,
+				`{"id":"ui-port","method":"ui_ready","port":0}`,
+				`{"id":"ui-addr","method":"ui_ready","port":80,"addr":"10.1.2.3"}`,
+				`{"id":"ui-bad","method":"ui_ready","port":"nope","url":{"h":"evil.example"}}`,
+				`{"id":"ui-bad-again","method":"ui_ready","port":true}`,
+				`{"id":"ui-ok","method":"ui_ready","port":43123}`,
+				`{"id":"ui-late","method":"ui_ready","port":70000}`,
+			} {
+				if _, err := io.WriteString(pluginOut, line+"\n"); err != nil {
+					return
+				}
+			}
+			sc := bufio.NewScanner(pluginRead)
+			for sc.Scan() {
+				var msg ProtocolMessage
+				if json.Unmarshal(sc.Bytes(), &msg) != nil {
+					return
+				}
+				writeMsg(t, pluginOut, ProtocolMessage{ID: msg.ID, OK: true, Tools: []ToolInfo{{Name: "echo"}}, Status: "healthy"})
+			}
+		}()
+		return nil, toPlugin, hostRead, nil
+	}
+
+	lp, err := sup.spawnBinary(context.Background(), root, "user", &PluginManifest{Name: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if lp != nil && lp.kill != nil {
+			lp.kill()
+		}
+	})
+	if lp.Session == nil || lp.Session.Closed() {
+		t.Fatal("refused ui_ready closed the session")
+	}
+	if lp.UIPort != 43123 {
+		t.Fatalf("mounted port %d", lp.UIPort)
+	}
+	noteMu.Lock()
+	if len(notedPorts) != 0 {
+		t.Fatalf("ui_ready before publish notified %#v", notedPorts)
+	}
+	noteMu.Unlock()
+	sup.mu.Lock()
+	sup.live["hello"] = lp
+	sup.mu.Unlock()
+	stopRead := make(chan struct{})
+	var stopOnce sync.Once
+	stop := func() { stopOnce.Do(func() { close(stopRead) }) }
+	t.Cleanup(stop)
+	go func() {
+		for {
+			select {
+			case <-stopRead:
+				return
+			default:
+				sup.LiveProcess("hello")
+				runtime.Gosched()
+			}
+		}
+	}()
+	if _, err := io.WriteString(pluginWrite, `{"method":"ui_ready","port":43124}`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		noteMu.Lock()
+		n := len(notedPorts)
+		noteMu.Unlock()
+		_, _, got, ok := sup.LiveProcess("hello")
+		if n == 1 && ok && got == 43124 {
+			break
+		}
+		if time.Now().After(deadline) {
+			noteMu.Lock()
+			gotNotes := append([]int(nil), notedPorts...)
+			noteMu.Unlock()
+			t.Fatalf("live port %d ok %v notes %v", got, ok, gotNotes)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if _, err := io.WriteString(pluginWrite, `{"method":"ui_ready","port":43124}`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	st, err := ReadModuleState(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Status != "" || st.LastError != "" {
+		t.Fatalf("refusal rewrote state: %+v", st)
+	}
+	resp, err := lp.Session.Request(context.Background(), ProtocolMessage{ID: "h", Method: "health"})
+	if err != nil || !resp.OK || lp.Session.Closed() {
+		t.Fatalf("session died after refused ui_ready: %+v err %v closed %v", resp, err, lp.Session.Closed())
+	}
+	noteMu.Lock()
+	gotNotes := append([]int(nil), notedPorts...)
+	noteMu.Unlock()
+	if len(gotNotes) != 1 || gotNotes[0] != 43124 {
+		t.Fatalf("port notify %#v", gotNotes)
+	}
+
+	detail := mustReadLog(t, filepath.Join(root, "logs", "sidecar.log"))
+	host := mustReadLog(t, filepath.Join(logs, "plugins", "user-hello.log"))
+	for _, body := range []string{detail, host} {
+		if strings.Count(body, "ui_ready refused: url or addr") != 1 {
+			t.Fatalf("url/addr protocol lines: %s", body)
+		}
+		if strings.Count(body, "ui_ready refused: port") != 1 {
+			t.Fatalf("port protocol line: %s", body)
+		}
+		if strings.Count(body, uiReadyRefusedMalformed) != 1 {
+			t.Fatalf("malformed protocol line: %s", body)
+		}
+		for _, hidden := range []string{"evil.example", "10.1.2.3"} {
+			if strings.Contains(body, hidden) {
+				t.Fatalf("protocol line echoed %s: %s", hidden, body)
+			}
+		}
+	}
+	if tail := TailLog(root); !strings.Contains(tail, "ui_ready refused: port") {
+		t.Fatalf("tail %q", tail)
+	}
+}
+
+func TestUIReadyMalformedStaysUpOtherDecodeKills(t *testing.T) {
+	hostRead, pluginWrite := io.Pipe()
+	killed := make(chan string, 1)
+	var notes []string
+	var port int
+	NewSession(hostRead, io.Discard, func(reason string) { killed <- reason }, func(p int) { port = p }, func(reason string) {
+		notes = append(notes, reason)
+	})
+	go func() {
+		for _, line := range []string{
+			`{"method":"ui_ready","port":"nope","url":{"h":"secret.example"}}`,
+			`{"method":"ui_ready","port":43123}`,
+			`{"method":"health","ok":"no"}`,
+		} {
+			if _, err := io.WriteString(pluginWrite, line+"\n"); err != nil {
+				return
+			}
+		}
+	}()
+	select {
+	case reason := <-killed:
+		if !strings.Contains(reason, "JSON decode") {
+			t.Fatal(reason)
+		}
+		if strings.Contains(reason, "secret.example") {
+			t.Fatal(reason)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("non-ui_ready decode error did not kill the session")
+	}
+	if port != 43123 {
+		t.Fatalf("port %d", port)
+	}
+	if len(notes) != 1 || notes[0] != uiReadyRefusedMalformed || strings.Contains(notes[0], "secret.example") {
+		t.Fatalf("notes %v", notes)
+	}
+}
+
+func TestUIReadyNotifiesAfterPublish(t *testing.T) {
+	root, trust, fake := installTrustedHello(t)
+	sup := NewGoModuleSupervisor(trust)
+	sup.SetGoRunner(fake)
+	var noteMu sync.Mutex
+	var noted []int
+	sup.SetUIPortNotify(func(name, scope string, port int) {
+		_, _, got, ok := sup.LiveProcess(name)
+		if !ok || got != port || name != "hello" || scope != "user" {
+			t.Errorf("notify name=%s scope=%s port=%d live=%d ok=%v", name, scope, port, got, ok)
+		}
+		noteMu.Lock()
+		noted = append(noted, port)
+		noteMu.Unlock()
+	})
+	sup.spawn = func(_ context.Context, _, _ string, _ []string) (*exec.Cmd, io.WriteCloser, io.ReadCloser, error) {
+		hostRead, pluginWrite := io.Pipe()
+		pluginRead, hostWrite := io.Pipe()
+		go func() {
+			if _, err := io.WriteString(pluginWrite, `{"method":"ui_ready","port":43123}`+"\n"); err != nil {
+				return
+			}
+			sc := bufio.NewScanner(pluginRead)
+			for sc.Scan() {
+				var msg ProtocolMessage
+				if json.Unmarshal(sc.Bytes(), &msg) != nil {
+					return
+				}
+				writeMsg(t, pluginWrite, ProtocolMessage{ID: msg.ID, OK: true, Tools: []ToolInfo{{Name: "echo"}}, Status: "healthy"})
+			}
+		}()
+		return nil, hostWrite, hostRead, nil
+	}
+	res, err := sup.Ensure(context.Background(), root, "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(sup.StopAll)
+	if res.Status != StatusRunning {
+		t.Fatalf("status %s", res.Status)
+	}
+	_, _, port, ok := sup.LiveProcess("hello")
+	if !ok || port != 43123 {
+		t.Fatalf("live port %d ok %v", port, ok)
+	}
+	noteMu.Lock()
+	got := append([]int(nil), noted...)
+	noteMu.Unlock()
+	if len(got) != 1 || got[0] != 43123 {
+		t.Fatalf("publish notify %#v", got)
+	}
+}
+
+func TestUIReadySpawnFailureDropsPreview(t *testing.T) {
+	root, trust, fake := installTrustedHello(t)
+	sup := NewGoModuleSupervisor(trust)
+	sup.SetGoRunner(fake)
+	var noteMu sync.Mutex
+	var noted []int
+	sup.SetUIPortNotify(func(name, scope string, port int) {
+		if _, _, _, ok := sup.LiveProcess(name); ok || port != 0 || name != "hello" || scope != "user" {
+			t.Errorf("notify name=%s scope=%s port=%d", name, scope, port)
+		}
+		noteMu.Lock()
+		noted = append(noted, port)
+		noteMu.Unlock()
+	})
+	sup.spawn = func(context.Context, string, string, []string) (*exec.Cmd, io.WriteCloser, io.ReadCloser, error) {
+		return nil, nil, nil, os.ErrInvalid
+	}
+	if _, err := sup.Ensure(context.Background(), root, "user"); err == nil {
+		t.Fatal("spawn failure was ignored")
+	}
+	if sup.Running("hello") {
+		t.Fatal("failed spawn stayed live")
+	}
+	noteMu.Lock()
+	got := append([]int(nil), noted...)
+	noteMu.Unlock()
+	if len(got) != 1 || got[0] != 0 {
+		t.Fatalf("drop notify %#v", got)
+	}
+}
+
+func TestUIReadyHealthStopDropsPreview(t *testing.T) {
+	root, sup, _, _ := startTrustedHello(t)
+	t.Cleanup(sup.StopAll)
+	lp := livePlugin(sup, "hello")
+	if lp == nil {
+		t.Fatal("missing process")
+	}
+	var noteMu sync.Mutex
+	var noted []int
+	sup.SetUIPortNotify(func(name, scope string, port int) {
+		if _, _, _, ok := sup.LiveProcess(name); ok || port != 0 || name != "hello" || scope != "user" {
+			t.Errorf("notify name=%s scope=%s port=%d", name, scope, port)
+		}
+		noteMu.Lock()
+		noted = append(noted, port)
+		noteMu.Unlock()
+	})
+	sup.retireUnhealthy(lp, "health failed")
+	if sup.Running("hello") {
+		t.Fatal("unhealthy process stayed live")
+	}
+	st, err := ReadModuleState(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.Enabled || st.Status != StatusUnhealthy || st.LastError != "health failed" {
+		t.Fatalf("state %+v", st)
+	}
+	noteMu.Lock()
+	got := append([]int(nil), noted...)
+	noteMu.Unlock()
+	if len(got) != 1 || got[0] != 0 {
+		t.Fatalf("health notify %#v", got)
+	}
+	sup.retireUnhealthy(lp, "health failed")
+	noteMu.Lock()
+	got = append([]int(nil), noted...)
+	noteMu.Unlock()
+	if len(got) != 1 {
+		t.Fatalf("second retire notified %#v", got)
+	}
+}
+
+func TestUIReadyHealthStopLeavesReplacement(t *testing.T) {
+	root, sup, _, _ := startTrustedHello(t)
+	old := livePlugin(sup, "hello")
+	if old == nil {
+		t.Fatal("missing process")
+	}
+	t.Cleanup(func() {
+		if old.kill != nil {
+			old.kill()
+		}
+		sup.StopAll()
+	})
+	newer := &LivePlugin{Name: "hello", scope: "user", Root: root}
+	sup.mu.Lock()
+	sup.live["hello"] = newer
+	sup.mu.Unlock()
+	var noted []int
+	sup.SetUIPortNotify(func(name, scope string, port int) {
+		noted = append(noted, port)
+	})
+	sup.retireUnhealthy(old, "health failed")
+	if livePlugin(sup, "hello") != newer || !sup.Running("hello") {
+		t.Fatal("replacement was removed")
+	}
+	select {
+	case <-old.done:
+	default:
+		t.Fatal("replaced process kept running")
+	}
+	st, err := ReadModuleState(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Status != StatusRunning || st.LastError != "" {
+		t.Fatalf("replacement state %+v", st)
+	}
+	if len(noted) != 0 {
+		t.Fatalf("replacement notified %#v", noted)
+	}
+}
+
+func TestUIReadyProtocolKillDropsPreview(t *testing.T) {
+	root, trust, fake := installTrustedHello(t)
+	sup := NewGoModuleSupervisor(trust)
+	sup.SetGoRunner(fake)
+	var pluginWrite io.WriteCloser
+	t.Cleanup(func() {
+		if pluginWrite != nil {
+			_ = pluginWrite.Close()
+		}
+	})
+	sup.spawn = func(_ context.Context, _, _ string, _ []string) (*exec.Cmd, io.WriteCloser, io.ReadCloser, error) {
+		hostRead, pluginOut := io.Pipe()
+		pluginRead, hostWrite := io.Pipe()
+		pluginWrite = pluginOut
+		go func() {
+			sc := bufio.NewScanner(pluginRead)
+			for sc.Scan() {
+				var msg ProtocolMessage
+				if json.Unmarshal(sc.Bytes(), &msg) != nil {
+					return
+				}
+				writeMsg(t, pluginOut, ProtocolMessage{ID: msg.ID, OK: true, Tools: []ToolInfo{{Name: "echo"}}, Status: "healthy"})
+			}
+		}()
+		return nil, hostWrite, hostRead, nil
+	}
+	if _, err := sup.Ensure(context.Background(), root, "user"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(sup.StopAll)
+	var noteMu sync.Mutex
+	var noted []int
+	sup.SetUIPortNotify(func(name, scope string, port int) {
+		if _, _, _, ok := sup.LiveProcess(name); ok || port != 0 || name != "hello" || scope != "user" {
+			t.Errorf("notify name=%s scope=%s port=%d", name, scope, port)
+		}
+		noteMu.Lock()
+		noted = append(noted, port)
+		noteMu.Unlock()
+	})
+	if _, err := io.WriteString(pluginWrite, "not json\n"); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for sup.Running("hello") {
+		if time.Now().After(deadline) {
+			t.Fatal("protocol kill left the process live")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	st, err := ReadModuleState(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.Enabled || st.Status != StatusUnhealthy || st.LastError != "stdout line is not JSON" {
+		t.Fatalf("state %+v", st)
+	}
+	if tools := sup.Tools("hello"); len(tools) != 0 {
+		t.Fatalf("dead process kept tools %#v", tools)
+	}
+	noteMu.Lock()
+	got := append([]int(nil), noted...)
+	noteMu.Unlock()
+	if len(got) != 1 || got[0] != 0 {
+		t.Fatalf("protocol notify %#v", got)
+	}
+}
+
+func TestUIReadyPoisonStdoutAfterListLeavesUnhealthy(t *testing.T) {
+	root, trust, fake := installTrustedHello(t)
+	sup := NewGoModuleSupervisor(trust)
+	sup.SetGoRunner(fake)
+	var noteMu sync.Mutex
+	var noted []int
+	sup.SetUIPortNotify(func(name, scope string, port int) {
+		if _, _, _, ok := sup.LiveProcess(name); ok || port != 0 || name != "hello" || scope != "user" {
+			t.Errorf("notify name=%s scope=%s port=%d", name, scope, port)
+		}
+		noteMu.Lock()
+		noted = append(noted, port)
+		noteMu.Unlock()
+	})
+	sup.spawn = func(_ context.Context, _, _ string, _ []string) (*exec.Cmd, io.WriteCloser, io.ReadCloser, error) {
+		hostRead, pluginWrite := io.Pipe()
+		pluginRead, hostWrite := io.Pipe()
+		go func() {
+			sc := bufio.NewScanner(pluginRead)
+			for sc.Scan() {
+				var msg ProtocolMessage
+				if json.Unmarshal(sc.Bytes(), &msg) != nil {
+					return
+				}
+				writeMsg(t, pluginWrite, ProtocolMessage{ID: msg.ID, OK: true, Tools: []ToolInfo{{Name: "echo"}}})
+				if msg.Method == "list_tools" {
+					_, _ = io.WriteString(pluginWrite, "not json\n")
+				}
+			}
+		}()
+		return nil, hostWrite, hostRead, nil
+	}
+	_, _ = sup.Ensure(context.Background(), root, "user")
+	t.Cleanup(sup.StopAll)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		st, err := ReadModuleState(root)
+		noteMu.Lock()
+		got := append([]int(nil), noted...)
+		noteMu.Unlock()
+		if err == nil && !sup.Running("hello") && st.Enabled && st.Status == StatusUnhealthy &&
+			st.LastError == "stdout line is not JSON" && len(got) == 1 && got[0] == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("running=%v state=%+v notify=%v err=%v", sup.Running("hello"), st, got, err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestUIReadyCallTimeoutDropsPreview(t *testing.T) {
+	root, trust, fake := installTrustedHello(t)
+	sup := NewGoModuleSupervisor(trust)
+	sup.SetGoRunner(fake)
+	sup.spawn = func(_ context.Context, _, _ string, _ []string) (*exec.Cmd, io.WriteCloser, io.ReadCloser, error) {
+		hostRead, pluginWrite := io.Pipe()
+		pluginRead, hostWrite := io.Pipe()
+		go func() {
+			sc := bufio.NewScanner(pluginRead)
+			for sc.Scan() {
+				var msg ProtocolMessage
+				if json.Unmarshal(sc.Bytes(), &msg) != nil {
+					return
+				}
+				if msg.Method == "call_tool" {
+					continue
+				}
+				writeMsg(t, pluginWrite, ProtocolMessage{ID: msg.ID, OK: true, Tools: []ToolInfo{{Name: "echo"}}, Status: "healthy"})
+			}
+		}()
+		return nil, hostWrite, hostRead, nil
+	}
+	if _, err := sup.Ensure(context.Background(), root, "user"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(sup.StopAll)
+	var noteMu sync.Mutex
+	var noted []int
+	sup.SetUIPortNotify(func(name, scope string, port int) {
+		if _, _, _, ok := sup.LiveProcess(name); ok || port != 0 || name != "hello" || scope != "user" {
+			t.Errorf("notify name=%s scope=%s port=%d", name, scope, port)
+		}
+		noteMu.Lock()
+		noted = append(noted, port)
+		noteMu.Unlock()
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	_, err := sup.CallTool(ctx, "hello", "echo", nil)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("timeout err %v", err)
+	}
+	if sup.Running("hello") {
+		t.Fatal("timed out process stayed live")
+	}
+	st, err := ReadModuleState(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.Enabled || st.Status != StatusUnhealthy || st.LastError != callTimedOutError {
+		t.Fatalf("state %+v", st)
+	}
+	noteMu.Lock()
+	got := append([]int(nil), noted...)
+	noteMu.Unlock()
+	if len(got) != 1 || got[0] != 0 {
+		t.Fatalf("timeout notify %#v", got)
+	}
+}
+
+func TestUIReadyCrashRestartDropsStalePort(t *testing.T) {
+	root, trust, fake := installTrustedHello(t)
+	sup := NewGoModuleSupervisor(trust)
+	sup.SetGoRunner(fake)
+	var noteMu sync.Mutex
+	var noted []int
+	sup.SetUIPortNotify(func(name, scope string, port int) {
+		_, _, got, ok := sup.LiveProcess(name)
+		if name != "hello" || scope != "user" || (port == 0 && ok) || (port != 0 && (!ok || got != port)) {
+			t.Errorf("notify name=%s scope=%s port=%d live=%d ok=%v", name, scope, port, got, ok)
+		}
+		noteMu.Lock()
+		noted = append(noted, port)
+		noteMu.Unlock()
+	})
+	var spawns int
+	sup.spawn = func(_ context.Context, _, _ string, _ []string) (*exec.Cmd, io.WriteCloser, io.ReadCloser, error) {
+		spawns++
+		port := 43123
+		if spawns > 1 {
+			port = 43124
+		}
+		hostRead, pluginWrite := io.Pipe()
+		pluginRead, hostWrite := io.Pipe()
+		go func() {
+			line := `{"method":"ui_ready","port":43123}`
+			if port == 43124 {
+				line = `{"method":"ui_ready","port":43124}`
+			}
+			if _, err := io.WriteString(pluginWrite, line+"\n"); err != nil {
+				return
+			}
+			sc := bufio.NewScanner(pluginRead)
+			for sc.Scan() {
+				var msg ProtocolMessage
+				if json.Unmarshal(sc.Bytes(), &msg) != nil {
+					return
+				}
+				writeMsg(t, pluginWrite, ProtocolMessage{ID: msg.ID, OK: true, Tools: []ToolInfo{{Name: "echo"}}, Status: "healthy"})
+			}
+		}()
+		return nil, hostWrite, hostRead, nil
+	}
+	if _, err := sup.Ensure(context.Background(), root, "user"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(sup.StopAll)
+	lp := livePlugin(sup, "hello")
+	if lp == nil || lp.UIPort != 43123 {
+		t.Fatalf("first port %+v", lp)
+	}
+	sup.onProcessExit(lp)
+	if spawns != 2 || !sup.Running("hello") {
+		t.Fatalf("restart spawns=%d running=%v", spawns, sup.Running("hello"))
+	}
+	_, _, port, ok := sup.LiveProcess("hello")
+	if !ok || port != 43124 {
+		t.Fatalf("restart port %d ok %v", port, ok)
+	}
+	st, err := ReadModuleState(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Status != StatusRunning || st.LastError != "" {
+		t.Fatalf("restart state %+v", st)
+	}
+	noteMu.Lock()
+	got := append([]int(nil), noted...)
+	noteMu.Unlock()
+	if len(got) != 3 || got[0] != 43123 || got[1] != 0 || got[2] != 43124 {
+		t.Fatalf("restart notify %#v", got)
+	}
+}
+
+func TestUIReadyCrashLatchDropsPreview(t *testing.T) {
+	root, sup, peer, _ := startTrustedHello(t)
+	t.Cleanup(sup.StopAll)
+	var noteMu sync.Mutex
+	var noted []int
+	sup.SetUIPortNotify(func(name, scope string, port int) {
+		if _, _, _, ok := sup.LiveProcess(name); ok || port != 0 || name != "hello" || scope != "user" {
+			t.Errorf("notify name=%s scope=%s port=%d live=%v", name, scope, port, ok)
+		}
+		noteMu.Lock()
+		noted = append(noted, port)
+		noteMu.Unlock()
+	})
+	for i := 0; i < crashRestartLimit; i++ {
+		lp := livePlugin(sup, "hello")
+		if lp == nil {
+			t.Fatalf("restart %d has no process", i+1)
+		}
+		sup.onProcessExit(lp)
+	}
+	noteMu.Lock()
+	if len(noted) != 0 {
+		t.Fatalf("restart without a port notified %#v", noted)
+	}
+	noteMu.Unlock()
+	sup.onProcessExit(livePlugin(sup, "hello"))
+	if sup.Running("hello") || peer.spawns != 1+crashRestartLimit {
+		t.Fatalf("latch spawns=%d running=%v", peer.spawns, sup.Running("hello"))
+	}
+	st, err := ReadModuleState(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.Enabled || st.Status != StatusUnhealthy || st.LastError != pluginCrashedError {
+		t.Fatalf("state %+v", st)
+	}
+	noteMu.Lock()
+	got := append([]int(nil), noted...)
+	noteMu.Unlock()
+	if len(got) != 1 || got[0] != 0 {
+		t.Fatalf("latch notify %#v", got)
+	}
+}
+
+func TestHealthyObserversSkipUnsubscribedAndStopped(t *testing.T) {
+	sup := NewGoModuleSupervisor(nil)
+	sup.AttachSession("sub", &Session{}, nil)
+	sup.SetObserverHooks("sub", []string{" pre_tool_call "})
+	sup.AttachSession("postonly", &Session{}, nil)
+	sup.SetObserverHooks("postonly", []string{"post_tool_call"})
+	sup.AttachSession("dead", &Session{}, nil)
+	sup.SetObserverHooks("dead", []string{"pre_tool_call"})
+	sup.mu.Lock()
+	sup.live["dead"].done = make(chan struct{})
+	close(sup.live["dead"].done)
+	sup.mu.Unlock()
+	sup.AttachSession("nosess", nil, []ToolInfo{{Name: "echo"}})
+	sup.SetObserverHooks("nosess", []string{"pre_tool_call"})
+	got := sup.HealthyObservers("pre_tool_call")
+	if len(got) != 1 || got[0] != "sub" {
+		t.Fatalf("observers=%v", got)
+	}
+	if again := sup.HealthyObservers("post_tool_call"); len(again) != 1 || again[0] != "postonly" {
+		t.Fatalf("post observers=%v", again)
+	}
+}
+
 func TestObserverMutationIsReportedNotApplied(t *testing.T) {
 	msg := ProtocolMessage{OK: true, Deny: boolPtr(true), Text: "nope"}
 	if !ObserverMutated(msg) {
@@ -521,12 +1216,14 @@ func writeMsg(t *testing.T, w io.Writer, msg ProtocolMessage) {
 func boolPtr(v bool) *bool { return &v }
 
 type scriptedSidecar struct {
-	t *testing.T
+	t      *testing.T
+	spawns int
 }
 
 func newScriptedSidecar(t *testing.T) *scriptedSidecar { return &scriptedSidecar{t: t} }
 
 func (s *scriptedSidecar) spawn(_ context.Context, _, _ string, _ []string) (*exec.Cmd, io.WriteCloser, io.ReadCloser, error) {
+	s.spawns++
 	hostRead, pluginWrite := io.Pipe()
 	pluginRead, hostWrite := io.Pipe()
 	go func() {
@@ -547,6 +1244,159 @@ func (s *scriptedSidecar) spawn(_ context.Context, _, _ string, _ []string) (*ex
 		}
 	}()
 	return nil, hostWrite, hostRead, nil
+}
+
+func TestGoModuleCrashRestartBudget(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	sup := NewGoModuleSupervisor(nil)
+	sup.clock = func() time.Time { return now }
+
+	sup.mu.Lock()
+	if !sup.takeCrashRestartLocked("slide") || !sup.takeCrashRestartLocked("slide") {
+		t.Fatal("spaced crashes were refused")
+	}
+	now = now.Add(crashRestartWindow + time.Nanosecond)
+	if !sup.takeCrashRestartLocked("slide") {
+		t.Fatal("crashes older than 10 minutes still counted")
+	}
+	if len(sup.crashes["slide"]) != 1 {
+		t.Fatalf("aged window = %d stamps", len(sup.crashes["slide"]))
+	}
+	sup.mu.Unlock()
+
+	sup.clearCrashRecovery("slide")
+	base := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	now = base
+	sup.mu.Lock()
+	for i := 0; i < crashRestartLimit; i++ {
+		if !sup.takeCrashRestartLocked("hello") {
+			t.Fatalf("restart %d refused", i+1)
+		}
+	}
+	now = base.Add(crashRestartWindow)
+	if sup.takeCrashRestartLocked("hello") {
+		t.Fatal("a crash at exactly 10 minutes restarted past the limit")
+	}
+	if !sup.crashHold["hello"] {
+		t.Fatal("the refused restart did not latch")
+	}
+	now = base.Add(2 * crashRestartWindow)
+	if sup.takeCrashRestartLocked("hello") {
+		t.Fatal("the latch expired without an enable or rebuild")
+	}
+	sup.mu.Unlock()
+
+	sup.clearCrashRecovery("hello")
+	sup.mu.Lock()
+	if !sup.takeCrashRestartLocked("hello") {
+		t.Fatal("enable or rebuild did not clear the latch")
+	}
+	sup.mu.Unlock()
+}
+
+func TestGoModuleCrashRestartStopsAfterThree(t *testing.T) {
+	root, sup, peer, fake := startTrustedHello(t)
+	if peer.spawns != 1 || fake.builds != 0 {
+		t.Fatalf("spawns=%d builds=%d", peer.spawns, fake.builds)
+	}
+	stopped := livePlugin(sup, "hello")
+	sup.Stop("hello")
+	sup.onProcessExit(stopped)
+	if peer.spawns != 1 || sup.Running("hello") {
+		t.Fatalf("stop restarted the plugin, spawns=%d running=%v", peer.spawns, sup.Running("hello"))
+	}
+	if _, err := sup.Ensure(context.Background(), root, "user"); err != nil {
+		t.Fatal(err)
+	}
+	if peer.spawns != 2 {
+		t.Fatalf("enable spawns=%d", peer.spawns)
+	}
+	for i := 0; i < crashRestartLimit; i++ {
+		lp := livePlugin(sup, "hello")
+		if lp == nil {
+			t.Fatalf("restart %d has no process", i+1)
+		}
+		sup.onProcessExit(lp)
+		if !sup.Running("hello") || peer.spawns != 3+i {
+			t.Fatalf("restart %d running=%v spawns=%d", i+1, sup.Running("hello"), peer.spawns)
+		}
+	}
+	if fake.builds != 0 {
+		t.Fatal("crash restart compiled")
+	}
+	lp := livePlugin(sup, "hello")
+	sup.onProcessExit(lp)
+	if peer.spawns != 2+crashRestartLimit || sup.Running("hello") {
+		t.Fatalf("fourth crash spawns=%d running=%v", peer.spawns, sup.Running("hello"))
+	}
+	st, err := ReadModuleState(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.Enabled || st.Status != StatusUnhealthy || st.LastError != pluginCrashedError {
+		t.Fatalf("state %+v", st)
+	}
+	res, err := sup.Ensure(context.Background(), root, "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != StatusRunning || peer.spawns != 3+crashRestartLimit {
+		t.Fatalf("enable after latch: %+v spawns=%d", res, peer.spawns)
+	}
+	sup.onProcessExit(livePlugin(sup, "hello"))
+	if !sup.Running("hello") || peer.spawns != 4+crashRestartLimit {
+		t.Fatalf("restart after enable running=%v spawns=%d", sup.Running("hello"), peer.spawns)
+	}
+	sup.StopAll()
+}
+
+func livePlugin(s *GoModuleSupervisor, name string) *LivePlugin {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.live[name]
+}
+
+func installTrustedHello(t *testing.T) (string, *TrustStore, *fakeGo) {
+	t.Helper()
+	root := writeModule(t, "module example.com/hello\n\ngo 1.22\n", "main.go", "package main\nfunc main() {}\n")
+	mustWrite(t, filepath.Join(root, "plugin.yaml"), goModuleYAML("hello"))
+	hash, err := SourceSHA256(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(root, "bin", SidecarBinaryName())
+	mustWrite(t, bin, "sidecar-bytes")
+	binHash, err := FileSHA256(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeBuildRecord(root, BuildRecord{Success: true, SourceSHA256: hash, BinarySHA256: binHash, SDKAPI: "v1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteModuleState(root, ModuleState{Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	trust := &TrustStore{trusted: map[string]bool{}, filePath: filepath.Join(t.TempDir(), "trusted.json")}
+	trust.GrantLocal("user", "hello", hash, nil)
+	fake := &fakeGo{version: "go version go1.26.0 windows/amd64"}
+	return root, trust, fake
+}
+
+func startTrustedHello(t *testing.T) (string, *GoModuleSupervisor, *scriptedSidecar, *fakeGo) {
+	t.Helper()
+	root, trust, fake := installTrustedHello(t)
+	sup := NewGoModuleSupervisor(trust)
+	sup.SetGoRunner(fake)
+	peer := newScriptedSidecar(t)
+	sup.spawn = peer.spawn
+	res, err := sup.Ensure(context.Background(), root, "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != StatusRunning || res.Action != ActionStart {
+		t.Fatalf("result %+v", res)
+	}
+	return root, sup, peer, fake
 }
 
 func TestLiveToolsKeepsPluginOrder(t *testing.T) {

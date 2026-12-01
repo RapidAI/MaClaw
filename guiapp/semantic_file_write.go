@@ -30,7 +30,7 @@ func semanticTrustedFileWriteDefinition() map[string]interface{} {
 		"type": "function",
 		"function": map[string]interface{}{
 			"name":        semanticTrustedFileWriteAdapter,
-			"description": "Change a workspace file. Give content to write the whole file, with optional mode overwrite or append. Give old_string and new_string instead to replace one exact passage in an existing file; old_string must match exactly once. Indentation is significant. Newline convention belongs to the file: CR, LF, and CRLF match as the same line break and the file's convention is written back. Do not send mode or content together with a passage edit.",
+			"description": "Edit via old_string and new_string, or content. Replacing one passage takes path, old_string, and new_string; old_string must match exactly once and indentation is significant. Writing the whole file takes path and content, with optional mode overwrite or append. Newline convention belongs to the file: CR, LF, and CRLF match as the same line break and the file's convention is written back. Do not send mode or content together with a passage edit.",
 			"parameters":  semanticTrustedFileWriteInvocationSchema(),
 		},
 	}
@@ -40,19 +40,33 @@ func semanticTrustedFileWriteInvocationSchema() map[string]interface{} {
 	return map[string]interface{}{
 		"type": "object",
 		"properties": map[string]interface{}{
-			"path":    map[string]interface{}{"type": "string"},
-			"content": map[string]interface{}{"type": "string"},
-			// An unlabelled string leaves the model to guess the spelling. The
-			// canonicalizer does not read enum, so the check via
-			// NormalizeWriteModeKind stays the boundary and this is
-			// documentation for the model.
-			"mode": map[string]interface{}{"type": "string", "enum": tool.WriteModeOptions()},
+			"path": map[string]interface{}{
+				"type":        "string",
+				"description": "Workspace path of the file.",
+			},
+			"content": map[string]interface{}{
+				"type":        "string",
+				"description": "Whole file body. Use with path, and with mode only for overwrite or append. Omit when old_string and new_string are set.",
+			},
+			// The canonicalizer does not read enum. NormalizeWriteModeKind
+			// stays the boundary; the description is what the model reads.
+			"mode": map[string]interface{}{
+				"type":        "string",
+				"enum":        tool.WriteModeOptions(),
+				"description": "overwrite or append. Whole-file content only. Omit for a passage edit.",
+			},
 			// Replacing one exact passage is an outcome whole-file content
 			// cannot express. Which pair is present decides the outcome, so the
 			// schema needs no action or operation field, and it carries none of
 			// the legacy edit tool's other knobs.
-			"old_string": map[string]interface{}{"type": "string"},
-			"new_string": map[string]interface{}{"type": "string"},
+			"old_string": map[string]interface{}{
+				"type":        "string",
+				"description": "Exact passage to replace, once. Indentation is significant. Pair with new_string. Omit content and mode.",
+			},
+			"new_string": map[string]interface{}{
+				"type":        "string",
+				"description": "Replacement for old_string. Pair with old_string. Omit content and mode.",
+			},
 		},
 		// content is required for a whole-file write but meaningless for a
 		// replacement, so the pairing rule lives in the argument check rather

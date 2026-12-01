@@ -357,14 +357,14 @@ type AppConfig struct {
 	MessengerDMPolicy        string   `json:"messenger_dm_policy,omitempty"`
 	MessengerDefaultPSID     string   `json:"messenger_default_psid,omitempty"`
 	MessengerPublicBaseURL   string   `json:"messenger_public_base_url,omitempty"`
-	// IM 闂?per-user WeChat (client-side gateway via iLink API)
+	// IM WeChat per-user (client-side gateway via iLink API)
 	WeixinEnabled   bool   `json:"weixin_enabled,omitempty"`
 	WeixinToken     string `json:"weixin_token,omitempty"`
 	WeixinBaseURL   string `json:"weixin_base_url,omitempty"`
 	WeixinCDNURL    string `json:"weixin_cdn_url,omitempty"`
 	WeixinAccountID string `json:"weixin_account_id,omitempty"`
-	WeixinLocalMode *bool  `json:"weixin_local_mode,omitempty"` // nil or true = local (闂備礁鎲￠〃鍡椕哄Ο琛℃敠闁?, false = remote/Hub (濠电姰鍨奸崺鏍枈瀹ュ應鏀﹂柍?
-	// IM 闂?Lansenger (闂備浇妫勯崯顖滄崲閳ь剙菐? client-side gateway
+	WeixinLocalMode *bool  `json:"weixin_local_mode,omitempty"` // nil or true = local mode, false = remote/Hub mode
+	// IM WeChat via Lansenger (client-side gateway)
 	//
 	// LansengerBots is the multi-bot configuration. Each enabled profile owns a
 	// separate gateway and local agent runtime. The older singleton fields below
@@ -2076,8 +2076,8 @@ type SSHHostEntry struct {
 
 // IsWeixinLocalMode returns the effective WeChat local mode setting.
 // When the field has never been explicitly set (nil):
-//   - If Hub is activated (RemoteMachineID is set), default to Hub/濠电姰鍨奸崺鏍枈瀹ュ應鏀﹂柍?mode (false)
-//   - Otherwise, default to local/闂備礁鎲￠〃鍡椕哄Ο琛℃敠闁?mode (true)
+//   - If Hub is activated (RemoteMachineID is set), default to Hub/remote mode (false)
+//   - Otherwise, default to local mode (true)
 func (c *AppConfig) IsWeixinLocalMode() bool {
 	if c.WeixinLocalMode == nil {
 		// Auto-detect: if Hub is activated, default to Hub mode

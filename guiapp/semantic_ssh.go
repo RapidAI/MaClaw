@@ -857,11 +857,13 @@ func compactSSHPtyOutput(s string) string {
 }
 
 // sshConnectResultForFollowUpCommand drops the login preview that sshConnect
-// appends. A command issued in the same turn already returns its own output;
-// the MOTD and the orphan-task scan echo only compete with that output for
-// the model-facing preview budget.
+// appends. A command issued in the same turn already returns its own output.
+// The fresh-dial MOTD, the reused-session tail, and the auto-reconnect
+// preview only compete with that output. On a refusal or an unobserved
+// command the session header sits at the end with no command marker, so a
+// leftover preview occupies the tail and can hide the session id.
 func sshConnectResultForFollowUpCommand(result string) string {
-	for _, marker := range []string{"\n\n--- 初始输出 ---\n", "\n\n最近输出: "} {
+	for _, marker := range []string{"\n\n--- 初始输出 ---\n", "\n\n--- 重连后输出 ---\n", "\n\n最近输出: "} {
 		if i := strings.Index(result, marker); i >= 0 {
 			result = result[:i]
 		}

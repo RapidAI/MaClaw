@@ -73,7 +73,7 @@ var semanticToolsSearchInventory = []semanticToolsSearchEntry{
 	{"send_file", "Deliver the produced file to the current channel.", "artifact.deliver.current_channel"},
 	{"read_file", "Read a local file.", tool.CapabilityFSReadLocal},
 	{"read_attachment", "Read the approved document attachment. No path.", "document.read.local"},
-	{"write_file", "Create or modify a local file.", tool.CapabilityFSWriteLocal},
+	{"write_file", "Edit via old_string and new_string, or content.", tool.CapabilityFSWriteLocal},
 	{"delete_file", "Remove one file inside the bound workspace.", tool.CapabilityFSDeleteLocal},
 	{"edit_file", "Edit a local file.", tool.CapabilityFSWriteLocal},
 	{"list_directory", "List a local directory.", tool.CapabilityFSReadLocal},
@@ -303,6 +303,7 @@ func semanticToolsSearchRun(cb *sharedAgentLoopCallbacks, argsJSON string) strin
 	var resolveNote string
 	var unservedNote string
 	var nearMissCandidates []string
+	var fileEditAliases []string
 	if len(needs) > 0 {
 		// needTokens snapshots the petition as sent. needs is rewritten by
 		// the resolutions below; the unserved report still owes the caller
@@ -314,6 +315,28 @@ func semanticToolsSearchRun(cb *sharedAgentLoopCallbacks, argsJSON string) strin
 			}
 		}
 		served := map[string]bool{}
+		// edit_file and edit_lines are unpublished spellings of write_file.
+		// Fold the token to that rendered name before the filter. Adding the
+		// capability id here would select the edit_file inventory row again.
+		// The original token stays served so the page does not also say it
+		// will not load. A classified surface still shows the inventory row.
+		if discoverySurface {
+			folded := make(map[tool.CapabilityID]bool, len(needs)+1)
+			for token := range needs {
+				raw := strings.TrimSpace(string(token))
+				if discoveryFileEditAlias(raw) {
+					fileEditAliases = append(fileEditAliases, raw)
+					served[raw] = true
+					continue
+				}
+				folded[token] = true
+			}
+			if len(fileEditAliases) > 0 {
+				sort.Strings(fileEditAliases)
+				folded["write_file"] = true
+				needs = folded
+			}
+		}
 		// Models pass tool names ("web_search") in needs. Those are not
 		// capability ids. A filter that matches nothing must not erase the
 		// directory: production 2026-09-22 崇州天气 heard "no capability in
@@ -338,6 +361,13 @@ func semanticToolsSearchRun(cb *sharedAgentLoopCallbacks, argsJSON string) strin
 					requestedNames[entry.name] = true
 				}
 			}
+		}
+		// A capability id selects every inventory row, including the
+		// unpublished edit_file alias. On discovery that row is not a load.
+		// Drop it and keep write_file. A name the caller spelled as edit_file
+		// was already folded above, so this only catches the id drag-in.
+		if discoverySurface {
+			filtered = discoveryOmitUnpublishedFileEditRows(requestedNames, filtered, entries)
 		}
 		if len(filtered) == 0 && len(requestedNames) == 0 && discoverySurface {
 			// A loose token ("weather", "web search", "search engine") is
@@ -456,6 +486,15 @@ func semanticToolsSearchRun(cb *sharedAgentLoopCallbacks, argsJSON string) strin
 				unservedNote = "needs 里这些名字没有匹配到目录条目，不会装载：" + strings.Join(dropped, "、") + "。\n"
 			}
 		}
+		// The note is attached after exact matches take the resolved
+		// capability map. Setting it earlier would leave the page token on
+		// the alias spelling.
+		if len(fileEditAliases) > 0 && filterNote == "" {
+			if resolveNote != "" && !strings.HasSuffix(resolveNote, "\n") {
+				resolveNote += "\n"
+			}
+			resolveNote += discoveryFileEditAliasNote(fileEditAliases)
+		}
 	}
 	// A user-supplied public URL is read by web_fetch. A needs list that
 	// names bash, browser, download_file, or craft_tool is asking for a
@@ -466,6 +505,7 @@ func semanticToolsSearchRun(cb *sharedAgentLoopCallbacks, argsJSON string) strin
 	// loads. Doing it only inside the petition leaves the requested name as
 	// bash, and the tail then tells the model to call bash.
 	urlRewritten := false
+	fileEditRewritten := len(fileEditAliases) > 0
 	if filterNote == "" && discoverySurface && cb != nil && cb.discoverySuppliedURLFetchPending() {
 		if replaced, next := rewriteDiscoveryURLReadNeeds(requestedNames, needs, entries, catalog); len(replaced) > 0 {
 			urlRewritten = true
@@ -494,6 +534,7 @@ func semanticToolsSearchRun(cb *sharedAgentLoopCallbacks, argsJSON string) strin
 		unservedNote = ""
 		nearMissCandidates = nil
 		urlRewritten = false
+		fileEditRewritten = false
 	}
 	collectionDigest := semanticToolsSearchCollectionDigest(entries)
 	// A continuation token is bound to the immutable scope, catalog and exact
@@ -564,6 +605,26 @@ func semanticToolsSearchRun(cb *sharedAgentLoopCallbacks, argsJSON string) strin
 		urlFetchCall = webFetchSuppliedURLCallMessage(cb.userText)
 		if grant := semanticPetitionGrantedMessage("web_fetch"); grant != "" {
 			loadedNotes = strings.ReplaceAll(loadedNotes, grant, urlFetchCall)
+		}
+	}
+	// The grant text says to repeat write_file with the same arguments.
+	// A tools_search load has no write_file call yet: the model named the
+	// tool, or an alias of it, in needs. Those are not pending arguments.
+	// An alias names the spelling it folded. The rendered name does not
+	// mention that spelling. A later PetitionToolCall of write_file still
+	// repeats the real call. A page that did not ask for write_file leaves
+	// the sentence alone, including a bash grant beside it.
+	var fileEditCall string
+	if cb != nil && cb.semanticGrantNamed("write_file") && (fileEditRewritten || requestedNames["write_file"]) {
+		if fileEditRewritten {
+			fileEditCall = discoveryFileEditAliasCallMessage(fileEditAliases)
+		} else {
+			fileEditCall = discoveryWriteFileCallMessage()
+		}
+		if fileEditCall != "" {
+			if grant := semanticPetitionGrantedMessage("write_file"); grant != "" {
+				loadedNotes = strings.ReplaceAll(loadedNotes, grant, fileEditCall)
+			}
 		}
 	}
 	// The surface decision is a property of the plan, not of alphabetical
@@ -702,7 +763,7 @@ func semanticToolsSearchRun(cb *sharedAgentLoopCallbacks, argsJSON string) strin
 	// while the inline budget still holds.
 	waiting := semanticToolsSearchConfirmationWaiting(catalog, statusOf)
 	assemble := func(end int) string {
-		return semanticToolsSearchAssemblePage(header.String(), rows, entries, pageStart, end, len(entries), scopeID, catalogDigest, needs, collectionDigest, query, requestedNames, waiting, statusOf, decision, discoverySurface, urlFetchCall)
+		return semanticToolsSearchAssemblePage(header.String(), rows, entries, pageStart, end, len(entries), scopeID, catalogDigest, needs, collectionDigest, query, requestedNames, waiting, statusOf, decision, discoverySurface, urlFetchCall, fileEditCall)
 	}
 	pageEnd := pageStart
 	if pageStart < len(rows) {
@@ -724,7 +785,7 @@ func semanticToolsSearchRun(cb *sharedAgentLoopCallbacks, argsJSON string) strin
 	return rendered
 }
 
-func semanticToolsSearchAssemblePage(header string, rows []string, entries []semanticToolsSearchEntry, pageStart, pageEnd, entryCount int, scopeID, catalogDigest string, needs map[tool.CapabilityID]bool, collectionDigest string, query string, requestedNames map[string]bool, waiting []string, statusOf func(string) string, decision semanticToolsSearchDecision, discoverySurface bool, urlFetchCall string) string {
+func semanticToolsSearchAssemblePage(header string, rows []string, entries []semanticToolsSearchEntry, pageStart, pageEnd, entryCount int, scopeID, catalogDigest string, needs map[tool.CapabilityID]bool, collectionDigest string, query string, requestedNames map[string]bool, waiting []string, statusOf func(string) string, decision semanticToolsSearchDecision, discoverySurface bool, urlFetchCall, fileEditCall string) string {
 	if pageEnd < pageStart {
 		pageEnd = pageStart
 	}
@@ -774,12 +835,25 @@ func semanticToolsSearchAssemblePage(header string, rows []string, entries []sem
 		writeConfirmation()
 	}
 	if listed := semanticToolsSearchListedNeeds(page, requestedNames, statusOf); len(listed) > 0 {
-		if strings.TrimSpace(urlFetchCall) != "" && semanticToolsSearchNamesContain(listed, "web_fetch") {
+		switch {
+		case strings.TrimSpace(urlFetchCall) != "" && strings.TrimSpace(fileEditCall) != "" &&
+			semanticToolsSearchNamesContain(listed, "web_fetch") && semanticToolsSearchNamesContain(listed, "write_file"):
+			// Both substitutes carry arguments the bare name does not.
+			// Keeping only the web_fetch sentence drops old_string, and
+			// the model then writes the file with path plus content.
+			fmt.Fprintf(&out, "%s\n", semanticToolsSearchJoinedSubstituteActionLine(listed, urlFetchCall, fileEditCall))
+		case strings.TrimSpace(urlFetchCall) != "" && semanticToolsSearchNamesContain(listed, "web_fetch"):
 			// The host substituted web_fetch for the name the model asked
 			// for. The generic listed line does not say which argument to
 			// pass, and the grant sentence used to say 参数不变.
 			fmt.Fprintf(&out, "%s\n", semanticToolsSearchURLFetchActionLine(listed, urlFetchCall))
-		} else {
+		case strings.TrimSpace(fileEditCall) != "" && semanticToolsSearchNamesContain(listed, "write_file"):
+			// The same tail rule for write_file, whether the needs token
+			// was the rendered name or an alias. The generic line only
+			// names write_file, and a model that reads the tail then sends
+			// path plus content.
+			fmt.Fprintf(&out, "%s\n", semanticToolsSearchSubstituteActionLine("write_file", listed, fileEditCall))
+		default:
 			fmt.Fprintf(&out, "%s%s。不要再查询这些名字。\n", semanticToolsSearchListedDirectivePrefix, strings.Join(listed, ", "))
 		}
 	} else if line := semanticToolsSearchClosingLine(decision); line != "" {
@@ -1862,6 +1936,50 @@ func rewriteDiscoveryURLReadNeeds(requested map[string]bool, needs map[tool.Capa
 	return replaced, next
 }
 
+// discoveryOmitUnpublishedFileEditRows drops edit_file and edit_lines when a
+// capability id dragged every fs.write.local row into a discovery petition.
+// write_file stays. The inventory row itself is unchanged for a query.
+func discoveryOmitUnpublishedFileEditRows(requested map[string]bool, filtered, catalog []semanticToolsSearchEntry) []semanticToolsSearchEntry {
+	if len(requested) == 0 {
+		return filtered
+	}
+	dragged := false
+	for name := range requested {
+		if discoveryFileEditAlias(name) {
+			delete(requested, name)
+			dragged = true
+		}
+	}
+	if !dragged {
+		return filtered
+	}
+	requested["write_file"] = true
+	next := make([]semanticToolsSearchEntry, 0, len(filtered)+1)
+	seen := false
+	for _, entry := range filtered {
+		if discoveryFileEditAlias(entry.name) {
+			continue
+		}
+		if entry.name == "write_file" {
+			seen = true
+		}
+		next = append(next, entry)
+	}
+	if seen {
+		return next
+	}
+	for _, entry := range catalog {
+		if entry.name == "write_file" {
+			return append(next, entry)
+		}
+	}
+	return append(next, semanticToolsSearchEntry{
+		name:       "write_file",
+		summary:    "Edit via old_string and new_string, or content.",
+		capability: tool.CapabilityFSWriteLocal,
+	})
+}
+
 func discoveryURLFetchRewrittenNote(names []string) string {
 	if len(names) == 0 {
 		return ""
@@ -1883,10 +2001,17 @@ func semanticToolsSearchNamesContain(names []string, want string) bool {
 // public addresses in the user text. Other names granted in the same needs
 // list stay on the line so a mixed write is not dropped.
 func semanticToolsSearchURLFetchActionLine(listed []string, call string) string {
+	return semanticToolsSearchSubstituteActionLine("web_fetch", listed, call)
+}
+
+// semanticToolsSearchSubstituteActionLine is the page tail when the host
+// loaded one rendered name in place of the name the model asked for.
+// Other names granted in the same needs list stay on the line.
+func semanticToolsSearchSubstituteActionLine(focus string, listed []string, call string) string {
 	call = strings.TrimSpace(call)
 	var others []string
 	for _, name := range listed {
-		if name != "web_fetch" {
+		if name != focus {
 			others = append(others, name)
 		}
 	}
@@ -1894,6 +2019,24 @@ func semanticToolsSearchURLFetchActionLine(listed []string, call string) string 
 		call += "同时已在当前工具面：" + strings.Join(others, ", ") + "。"
 	}
 	return call + "不要再查询这些名字。"
+}
+
+// semanticToolsSearchJoinedSubstituteActionLine is the page tail when one
+// search loaded both web_fetch and write_file in place of the names the
+// model asked for. Each call keeps its own arguments. The two rendered
+// names are not repeated as a bare "同时已在" list.
+func semanticToolsSearchJoinedSubstituteActionLine(listed []string, urlCall, fileCall string) string {
+	text := strings.TrimSpace(urlCall) + strings.TrimSpace(fileCall)
+	var others []string
+	for _, name := range listed {
+		if name != "web_fetch" && name != "write_file" {
+			others = append(others, name)
+		}
+	}
+	if len(others) > 0 {
+		text += "同时已在当前工具面：" + strings.Join(others, ", ") + "。"
+	}
+	return text + "不要再查询这些名字。"
 }
 
 // semanticToolsSearchListedNeeds names requested tools that are already on
@@ -2674,6 +2817,14 @@ func semanticToolsSearchStatus(cb *sharedAgentLoopCallbacks, name string) string
 		// It is not a function the model can call, so the row must not read
 		// like a petition target or the settled surface.
 		return "[本轮不可用：不要调用，用已列出的工具完成]"
+	}
+	// edit_file is an inventory row for the same capability as write_file,
+	// and it is not a loadable name. On discovery the row has to name
+	// write_file. The unavailable mark is what the model quoted when it
+	// asked why the edit tool had not been injected. The mark is not the
+	// on-surface sentence: that sentence would put edit_file on the call line.
+	if semanticSurfaceIsModelDiscovery(surface) && discoveryFileEditAlias(name) {
+		return discoveryFileEditAliasStatus(cb.semanticGrantNamed("write_file"))
 	}
 	// Group recall and authorised knowledge_search are already on the
 	// function list. A grant check would still miss them, and the petition

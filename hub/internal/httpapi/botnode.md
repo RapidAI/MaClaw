@@ -1,14 +1,17 @@
-# 内网 Bot 节点：从源码到运行
+# Bot 节点：从源码到运行
 
-这份说明给内网 Linux 机器上的 agent。Hub 在公网，已经开着。调用方给你三样东西：Hub 地址（下面写成 `HUB_URL`）、这次安装 desktopd 还是连 MaClawSrv 一起装，以及一次性注册码（下面写成 `ENROLL_CODE`）。
+这份说明给 Linux 机器上的 agent。节点注册进的是某一台 Hub 上的某一个租户。调用方给你这些值：
 
-`HUB_URL` 不要带路径，不要带末尾斜杠。例如 `https://hub.example.com`。不要用文档里的示例域名。
+- `HUB_URL`：要注册进去的那台 Hub。不要带路径，不要带末尾斜杠。例如 `https://hub.example.com`。不要用文档页面自己的地址，除非调用方写明就是这台。
+- `ENROLL_CODE`：这台 Hub 的管理员发给调用方的一次性注册码。码只属于发码的那个租户。节点进入的是 `HUB_URL` 上的这个租户，不是别的 Hub，也不是别的租户。
+- `WITH_SRV`：`1` 同时安装 MaClawSrv，`0` 只安装 desktopd。两种都要安装并注册 botnode。
+- `NODE_ACCESS`：`private` 或 `public`。`private` 是私有节点，只出站连 Hub。`public` 是公网节点，另外要 `PUBLIC_URL` 和 `PUBLIC_HOST`。
 
-注册码由 Hub 管理员在管理台发给调用方，再交给你。不要自己向 Hub 申请注册码。码属于发码的那个租户，3 小时内有效，用过即废。Hub 重启后，还没用掉的码也会失效。
+注册码由那台 Hub 的管理员在管理台发给调用方，再交给你。不要自己向 Hub 申请注册码。码 3 小时内有效，用过即废。Hub 重启后，还没用掉的码也会失效。
 
-这台机器给多个用户共用。不要把它登记成某一个人的内网桌面。
+这台机器给多个用户共用。不要把它登记成某一个人的桌面。
 
-不要把注册码、`DESKTOPD_TOKEN`、`MACLAW_ADMIN_SECRET`、`MACLAW_TOKEN_SECRET`、`node_secret`、`hub_token` 写进 git，也不要在回复里复述。不要把 18080 或 18081 暴露到公网。Hub 不会连进来，这台机器只主动连出。
+不要把注册码、`DESKTOPD_TOKEN`、`MACLAW_ADMIN_SECRET`、`MACLAW_TOKEN_SECRET`、`node_secret`、`hub_token` 写进 git，也不要在回复里复述。不要把 18080 或 18081 直接暴露到公网。Hub 访问这台机器走 botnode 的出站隧道。公网节点的浏览器地址是 `PUBLIC_URL`，由反向代理转到本机，不是把 18081 绑到公网网卡。
 
 调用方指定下面两种选择之一。两种都要安装并注册 botnode。
 
@@ -19,9 +22,9 @@
 
 写 `/etc`、`/opt`、systemd，以及访问 Docker 套接字，都要 root。登录用户不是 root 时：调用方说明可以 sudo，就用 sudo，密码用登录密码。调用方说明不能 sudo，就停下来。
 
-下面命令按 root 来写。换了一条 shell 之后，变量就没了。每条新 shell 先重新赋值 `WITH_SRV`、`HUB_URL`、`ENROLL_CODE`，不要 echo。`DESKTOPD_TOKEN` 和 `MACLAW_ADMIN_SECRET` 从文件读，不要打印。
+下面命令按 root 来写。换了一条 shell 之后，变量就没了。每条新 shell 先重新赋值 `WITH_SRV`、`HUB_URL`、`ENROLL_CODE`、`NODE_ACCESS`。公网节点还要重新赋值 `PUBLIC_URL` 和 `PUBLIC_HOST`。不要 echo。`DESKTOPD_TOKEN` 和 `MACLAW_ADMIN_SECRET` 从文件读，不要打印。
 
-## 1. Hub 要先开着内网节点
+## 1. Hub 要先开着 Bot 节点
 
 用仓库里的 `start.sh` 或 `run-systemd.sh` 启动时，环境里没写 `HUB_EDGE_NODES` 会默认打开。`edge.env` 里写成 `off` 才会关掉。
 
@@ -141,7 +144,7 @@ fi
 umask 077
 DESKTOPD_TOKEN=
 if [ -f /etc/maclaw/desktopd.env ]; then
-  DESKTOPD_TOKEN=$(sed -n 's/^DESKTOPD_TOKEN=//p' /etc/maclaw/desktopd.env | tr -d '[:space:]')
+  DESKTOPD_TOKEN=$(sed -n 's/^DESKTOPD_TOKEN=//p' /etc/maclaw/desktopd.env | tail -n 1 | tr -d '[:space:]')
 fi
 if [ -z "$DESKTOPD_TOKEN" ]; then
   DESKTOPD_TOKEN=$(openssl rand -hex 32) || exit 1
@@ -151,7 +154,26 @@ if [ -z "$DESKTOPD_TOKEN" ]; then
   exit 1
 fi
 printf 'DESKTOPD_TOKEN=%s\n' "$DESKTOPD_TOKEN" > /etc/maclaw/desktopd.env
-cat >> /etc/maclaw/desktopd.env <<'EOF'
+```
+
+先看 `NODE_ACCESS`。两种都写上 `DESKTOPD_HUB_LINK=off`：隧道只由 botnode 建立，desktopd 自己不去连 Hub。这一行没写，或者写成 `off` 以外的值，desktopd 都会自己等注册，桌面建不出来。健康检查这时仍然是通过的。已经在跑的进程要 `systemctl restart maclaw-desktopd` 才会读到新环境。开会话若仍报 `waiting for its hub link`，先核对这一行是最后一次赋值，再考虑是不是旧源码：更新 `/opt/maclaw-src` 后重新编译 desktopd 再重启。不要给 desktopd 配 Hub 地址或注册码。
+
+`DESKTOPD_PUBLISH_BIND` 只能是本机回环或内网地址。写成 `0.0.0.0` 或公网地址时 desktopd 拒绝启动。18081 不要直接对公网开放。
+
+### 私有节点
+
+`NODE_ACCESS=private` 时用下面这一支整文件换掉 `/etc/maclaw/desktopd.env`。只追加会把上一支留下的行留在文件里，systemd 仍认先前的 `DESKTOPD_INTRANET`。这是内网桌面，访问地址由 Hub 隧道提供。不要写 `DESKTOPD_ADVERTISE_HOST`，也不要写 `DESKTOPD_PUBLIC_URL`。
+
+```sh
+if [ -z "$DESKTOPD_TOKEN" ] && [ -f /etc/maclaw/desktopd.env ]; then
+  DESKTOPD_TOKEN=$(sed -n 's/^DESKTOPD_TOKEN=//p' /etc/maclaw/desktopd.env | tail -n 1 | tr -d '[:space:]')
+fi
+if [ -z "$DESKTOPD_TOKEN" ]; then
+  echo "DESKTOPD_TOKEN is empty"
+  exit 1
+fi
+cat > /etc/maclaw/desktopd.env <<EOF
+DESKTOPD_TOKEN=${DESKTOPD_TOKEN}
 DESKTOPD_ADDR=127.0.0.1:18081
 DESKTOPD_PUBLISH_BIND=127.0.0.1
 DESKTOPD_STATE_DIR=/var/lib/maclaw/desktopd
@@ -161,7 +183,38 @@ EOF
 chmod 600 /etc/maclaw/desktopd.env
 ```
 
-`DESKTOPD_INTRANET=1` 表示这是内网桌面。`DESKTOPD_HUB_LINK=off` 关掉 desktopd 自己的 Hub 连接，隧道只由 botnode 建立。不关的话，desktopd 会一直等自己的注册，桌面建不出来。已经在跑的进程要 `systemctl restart maclaw-desktopd` 才会读到这一行。开会话若仍报 `waiting for its hub link`，编出来的是旧源码：更新 `/opt/maclaw-src` 后重新编译 desktopd 再重启。不要写 `DESKTOPD_ADVERTISE_HOST`，也不要写 `DESKTOPD_PUBLIC_URL`。不要给 desktopd 配 Hub 地址或注册码。写了对外地址会被当成公网；内网桌面的访问地址由 Hub 隧道提供。
+### 公网节点
+
+`NODE_ACCESS=public` 时用下面这一支整文件换掉 `/etc/maclaw/desktopd.env`。不要写 `DESKTOPD_INTRANET`。文件里留下这一行时，desktopd 会忽略对外地址，画面地址又变回内网。
+
+`PUBLIC_URL` 是浏览器能打开的地址，例如 `https://desktop.example.com`。`PUBLIC_HOST` 是它的主机名，不带端口和路径，例如 `desktop.example.com`。同一条 shell 里先赋值，不要 echo。反向代理监听 `PUBLIC_URL`，把 `/v1/` 转到 `http://127.0.0.1:18081`。Hub 调 API 仍走 botnode 隧道，不要在管理台把节点服务地址改成 `PUBLIC_URL`。
+
+```sh
+case "$NODE_ACCESS" in public) ;; *) echo "this block is only for NODE_ACCESS=public"; exit 1 ;; esac
+if [ -z "$PUBLIC_URL" ] || [ -z "$PUBLIC_HOST" ]; then
+  echo "PUBLIC_URL and PUBLIC_HOST are required for a public node"
+  exit 1
+fi
+if [ -z "$DESKTOPD_TOKEN" ] && [ -f /etc/maclaw/desktopd.env ]; then
+  DESKTOPD_TOKEN=$(sed -n 's/^DESKTOPD_TOKEN=//p' /etc/maclaw/desktopd.env | tail -n 1 | tr -d '[:space:]')
+fi
+if [ -z "$DESKTOPD_TOKEN" ]; then
+  echo "DESKTOPD_TOKEN is empty"
+  exit 1
+fi
+cat > /etc/maclaw/desktopd.env <<EOF
+DESKTOPD_TOKEN=${DESKTOPD_TOKEN}
+DESKTOPD_ADDR=127.0.0.1:18081
+DESKTOPD_PUBLISH_BIND=127.0.0.1
+DESKTOPD_STATE_DIR=/var/lib/maclaw/desktopd
+DESKTOPD_HUB_LINK=off
+DESKTOPD_PUBLIC_URL=${PUBLIC_URL}
+DESKTOPD_ADVERTISE_HOST=${PUBLIC_HOST}
+EOF
+chmod 600 /etc/maclaw/desktopd.env
+```
+
+已经装过 desktopd、只是接错了 Hub 或选错了私有/公网时，再跑上面对应的那一支。它会留下原来的 `DESKTOPD_TOKEN`，并换掉其余行。然后 `systemctl restart maclaw-desktopd`。健康检查通过之后才写注册码。状态文件里已经有 `node_id` 时不要再注册，也不要删这个文件。
 
 写入 `/etc/systemd/system/maclaw-desktopd.service`：
 
@@ -192,7 +245,7 @@ if ! systemctl restart maclaw-desktopd; then
   exit 1
 fi
 command -v curl >/dev/null || { echo "curl is required"; exit 1; }
-DESKTOPD_TOKEN=$(sed -n 's/^DESKTOPD_TOKEN=//p' /etc/maclaw/desktopd.env | tr -d '[:space:]')
+DESKTOPD_TOKEN=$(sed -n 's/^DESKTOPD_TOKEN=//p' /etc/maclaw/desktopd.env | tail -n 1 | tr -d '[:space:]')
 i=0
 until curl -fsS --max-time 2 -H "Authorization: Bearer ${DESKTOPD_TOKEN}" http://127.0.0.1:18081/v1/health; do
   i=$((i+1))
@@ -208,7 +261,7 @@ done
 
 ## 6. 这时再要注册码
 
-desktopd 健康检查通过之后再发注册码。管理员登录 Hub 管理台，打开 Bot 管理，在「Bot 节点」那一节填写节点名称（不超过 80 个字符），点「生成内网注册码」。页面上会写：把注册码交给内网 agent，3 小时内有效，只能用一次。码是 16 位十六进制，大小写都行。安装一开始就可以向管理员要这张码；健康检查通过之前不要把它写进环境，也不要启动 botnode。
+desktopd 健康检查通过之后再发注册码。管理员登录的是 `HUB_URL` 这台 Hub 的管理台，不是别的 Hub。打开 Bot 管理，在「Bot 节点」那一节填写节点名称（不超过 80 个字符），点「生成内网注册码」。私有节点和公网节点用的是同一张码。页面上会写：把注册码交给 agent，3 小时内有效，只能用一次。码是 16 位十六进制，大小写都行。码登记的是这台 Hub 上的一个租户。安装一开始就可以向这台 Hub 的管理员要这张码；健康检查通过之前不要把它写进环境，也不要启动 botnode。
 
 按钮若提示「这个租户还不能自建节点」或「这个租户的节点数已到上限」，先让管理员改限额。不要反复点。换密钥不受这个上限限制。
 
@@ -220,13 +273,13 @@ desktopd 健康检查通过之后再发注册码。管理员登录 Hub 管理台
 
 只安装 desktopd 时跳过这一节。
 
-先写出环境。Hub 令牌要等注册成功后再由第 9 节写入。先不要启动 maclawsrv。文件里已经有管理员密钥、签名密钥或 `MACLAW_DESKTOP_API_TOKEN` 时沿用，不要另生成，也不要清掉令牌。换了管理员密钥而 botnode 环境里还是旧的，隧道上的管理调用会对不上。
+先写出环境。Hub 令牌要等注册成功后再由第 9 节写入。先不要启动 maclawsrv。文件里已经有管理员密钥、签名密钥或 `MACLAW_DESKTOP_API_TOKEN` 时沿用，不要另生成，也不要清掉令牌。同一项有多行时用最后一行，systemd 也认最后一行；把几行拼在一起会换成另一把钥匙。换了管理员密钥而 botnode 环境里还是旧的，隧道上的管理调用会对不上。
 
 ```sh
 umask 077
 read_env() {
   if [ -f "$1" ]; then
-    sed -n "s/^${2}=//p" "$1" | tr -d '[:space:]'
+    sed -n "s/^${2}=//p" "$1" | tail -n 1 | tr -d '[:space:]'
   fi
   return 0
 }
@@ -274,7 +327,7 @@ HUB_URL=$(printf '%s' "$HUB_URL" | tr -d '[:space:]')
 ENROLL_CODE=$(printf '%s' "$ENROLL_CODE" | tr -d '[:space:]')
 DESKTOPD_TOKEN=
 if [ -f /etc/maclaw/desktopd.env ]; then
-  DESKTOPD_TOKEN=$(sed -n 's/^DESKTOPD_TOKEN=//p' /etc/maclaw/desktopd.env | tr -d '[:space:]')
+  DESKTOPD_TOKEN=$(sed -n 's/^DESKTOPD_TOKEN=//p' /etc/maclaw/desktopd.env | tail -n 1 | tr -d '[:space:]')
 fi
 if [ -z "$HUB_URL" ] || [ -z "$ENROLL_CODE" ] || [ -z "$DESKTOPD_TOKEN" ]; then
   echo "HUB_URL, ENROLL_CODE, or DESKTOPD_TOKEN is empty"
@@ -283,7 +336,7 @@ fi
 if [ "$WITH_SRV" = "1" ]; then
   MACLAW_ADMIN_SECRET=
   if [ -f /etc/maclaw/maclawsrv.env ]; then
-    MACLAW_ADMIN_SECRET=$(sed -n 's/^MACLAW_ADMIN_SECRET=//p' /etc/maclaw/maclawsrv.env | tr -d '[:space:]')
+    MACLAW_ADMIN_SECRET=$(sed -n 's/^MACLAW_ADMIN_SECRET=//p' /etc/maclaw/maclawsrv.env | tail -n 1 | tr -d '[:space:]')
   fi
   if [ -z "$MACLAW_ADMIN_SECRET" ]; then
     echo "maclawsrv.env has no MACLAW_ADMIN_SECRET"
@@ -315,7 +368,7 @@ chmod 600 /etc/maclaw/botnode.env
 
 ```ini
 [Unit]
-Description=MaClaw intranet bot node
+Description=MaClaw bot node
 After=maclaw-desktopd.service
 PartOf=maclaw-desktopd.service
 StartLimitIntervalSec=0
@@ -360,7 +413,7 @@ done
 - `issue a new code`：Hub 没能记下桌面服务，这张码已经用掉。让管理员再发一张新码。
 - `这个租户的节点数已到上限` 或 `这个租户还不能自建节点`：码还没用掉。让管理员改限额后再启动。
 
-成功之后状态文件里有 `node_id`、`node_secret`、`hub_token`，以及 `hub_url`。之后重启 botnode 会直接用已保存的密钥连隧道，不再读取注册码。`BOTNODE_HUB_URL` 必须和状态文件里的 `hub_url` 一致。
+成功之后状态文件里有 `node_id`、`node_secret`、`hub_token`，以及 `hub_url`。之后重启 botnode 会直接用已保存的密钥连隧道，不再读取注册码。`BOTNODE_HUB_URL` 必须指向状态文件里的那台 Hub。默认端口写不写、主机名大小写，都还是这一台。主机、协议、非默认端口或路径不同就不要改这份状态文件，也不要为此重新注册。
 
 ## 9. 把 Hub 令牌交给 MaClawSrv 并启动
 
@@ -418,16 +471,16 @@ fi
 
 ## 10. 管理员在 Hub 上收尾
 
-注册成功后，Hub 会在该租户下记一条桌面服务。地址是内部占位名 `http://desktopd.<节点 id>.node.invalid`。管理员不要改成公网 URL，也不要清掉节点。在 Bot 管理的「分配」里把需要电脑的用户、部门或全局指到这条服务。
+注册成功后，Hub 会在发码的那个租户下记一条桌面服务。地址是内部占位名 `http://desktopd.<节点 id>.node.invalid`。Hub 经 botnode 隧道访问这个名字。管理员不要改成公网 URL，也不要清掉节点。公网节点的 `PUBLIC_URL` 只给浏览器开画面，不写进这条服务地址。在 Bot 管理的「分配」里把需要电脑的用户、部门或全局指到这条服务。
 
-没有分配之前，用户的 bot 不会用到这台内网桌面。
+没有分配之前，用户的 bot 不会用到这台桌面。
 
 ## 11. 确认
 
-在内网机器上。健康检查从文件读令牌：
+在这台机器上。健康检查从文件读令牌：
 
 ```sh
-DESKTOPD_TOKEN=$(sed -n 's/^DESKTOPD_TOKEN=//p' /etc/maclaw/desktopd.env)
+DESKTOPD_TOKEN=$(sed -n 's/^DESKTOPD_TOKEN=//p' /etc/maclaw/desktopd.env | tail -n 1 | tr -d '[:space:]')
 curl -fsS -H "Authorization: Bearer ${DESKTOPD_TOKEN}" http://127.0.0.1:18081/v1/health
 ```
 

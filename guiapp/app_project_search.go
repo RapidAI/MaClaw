@@ -1172,6 +1172,9 @@ func (a *App) createExpertTask(expertID, expertName, workingDir string) (Project
 	if expertID == "" || !expertIDPattern.MatchString(expertID) {
 		return ProjectSearchResult{}, nil
 	}
+	if pluginAuthorWorkRootRefused(expertID, workingDir) {
+		return ProjectSearchResult{}, errPluginAuthorWorkRoot
+	}
 
 	// Keep the lookup and creation in one critical section. Expert launch can be
 	// requested by multiple UI entry points, so a lookup-only dedupe leaves a
@@ -1240,6 +1243,9 @@ func (a *App) createFreshExpertTask(expertID, expertName, workingDir, taskName s
 	expertID = strings.TrimSpace(expertID)
 	if expertID == "" || !expertIDPattern.MatchString(expertID) {
 		return ProjectSearchResult{}, fmt.Errorf("invalid expert id")
+	}
+	if pluginAuthorWorkRootRefused(expertID, workingDir) {
+		return ProjectSearchResult{}, errPluginAuthorWorkRoot
 	}
 	expertTaskMu.Lock()
 	previous := ""
@@ -2040,12 +2046,33 @@ func (a *App) insertExpertTaskRecordWithTitle(expertID, workingDir, taskName str
 	if shown != "" {
 		content = "# " + shown + "\n\n" + shown + "\n"
 	}
+	if pluginAuthorWorkRootRefused(expertID, workingDir) {
+		return ProjectSearchResult{}
+	}
 	sourceTag := taskSourceExpertPrefix + expertID
-	return a.createTaskRecordWithWorkingDir(title, content, []string{
+	tags := []string{
 		taskManagementTag,
 		taskUserCreatedTag,
 		sourceTag,
-	}, workingDir, false)
+	}
+	if strings.TrimSpace(expertID) == builtinPluginAuthorExpertID {
+		tags = append(tags, taskCodingDevTag)
+	}
+	return a.createTaskRecordWithWorkingDir(title, content, tags, workingDir, false)
+}
+
+// errPluginAuthorWorkRoot is the refusal for the builtin plugin-author expert
+// when the directory is missing or is a managed task folder.
+var errPluginAuthorWorkRoot = errors.New("plugin author requires an absolute working directory outside data/tasks")
+
+// pluginAuthorWorkRootRefused reports that this launch must not create or
+// reopen a plugin-author task. Other experts are never refused here.
+func pluginAuthorWorkRootRefused(expertID, workingDir string) bool {
+	if strings.TrimSpace(expertID) != builtinPluginAuthorExpertID {
+		return false
+	}
+	dir := normalizeRecentTaskWorkingDir(workingDir)
+	return dir == "" || looksLikeManagedTaskIdentity(dir)
 }
 
 // EnsureAssistantTabTask creates (or returns) the task-management entry for a
@@ -9632,6 +9659,12 @@ func (a *App) alignCodingSessionWorkingDir(session *TabSessionData, projectPath 
 // not replace that directory. Chat and expert turns keep the cache, then the
 // record, and still give a shared tree to the earlier live session.
 func (a *App) projectTurnExecutionDir(userID, projectPath, expertID string) string {
+	if strings.TrimSpace(expertID) == builtinPluginAuthorExpertID {
+		if a == nil {
+			return ""
+		}
+		return a.liveWorkingDirForCodingOwner(userID)
+	}
 	projectPath = normalizeProjectSessionPath(projectPath)
 	if strings.TrimSpace(expertID) == "" && a.projectPathIsLocalCodingWorkbench(projectPath) {
 		return a.EffectiveWorkingDirForOwner(userID)

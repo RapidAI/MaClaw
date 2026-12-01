@@ -8,6 +8,8 @@ export interface PluginPreviewPage {
     name: string;
     title: string;
     port: number;
+    // pid changes when a new process mounts the same port, so the frame remounts.
+    pid: number;
 }
 
 interface PluginPreviewInput {
@@ -16,6 +18,7 @@ interface PluginPreviewInput {
     ui_enabled?: boolean;
     ui_title?: string;
     ui_port?: number;
+    pid?: number;
 }
 
 // pluginPreviewPages keeps a page only while that plugin is running and its
@@ -28,7 +31,8 @@ export function pluginPreviewPages(rows: PluginPreviewInput[] | null | undefined
         if (!name || row?.status !== 'running' || !row?.ui_enabled) continue;
         if (!Number.isInteger(port) || port < 1 || port > 65535) continue;
         const title = String(row?.ui_title || '').trim() || name;
-        out.push({ name, title, port });
+        const pid = Number(row?.pid || 0);
+        out.push({ name, title, port, pid: Number.isInteger(pid) && pid > 0 ? pid : 0 });
     }
     return out;
 }
@@ -45,18 +49,25 @@ export function useRunningPluginPreviews(projectDir: string): PluginPreviewPage[
     const [pages, setPages] = useState<PluginPreviewPage[]>([]);
     useEffect(() => {
         let gone = false;
+        // Crash restart emits unload and then the new port. The two list
+        // reads can finish out of order. Only the newest read may paint.
+        let generation = 0;
         const load = () => {
+            const gen = ++generation;
             if (typeof ListGoPlugins !== 'function') return;
             void Promise.resolve(ListGoPlugins(projectDir || '')).then(rows => {
-                if (!gone) setPages(pluginPreviewPages(rows as PluginPreviewInput[]));
+                if (gone || gen !== generation) return;
+                setPages(pluginPreviewPages(rows as PluginPreviewInput[]));
             }).catch(() => {
-                if (!gone) setPages([]);
+                if (gone || gen !== generation) return;
+                setPages([]);
             });
         };
         load();
         const off = typeof EventsOn === 'function' ? EventsOn('go-plugin-state', load) : undefined;
         return () => {
             gone = true;
+            generation += 1;
             if (typeof off === 'function') off();
         };
     }, [projectDir]);

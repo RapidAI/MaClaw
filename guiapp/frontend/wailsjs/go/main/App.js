@@ -5315,6 +5315,18 @@ export function ConfirmGoPluginTrust(arg1, arg2, arg3, arg4) {
   return window['go']['main']['App']['ConfirmGoPluginTrust'](arg1, arg2, arg3, arg4);
 }
 
+export function PurchaseGoPlugin(arg1) {
+  return window['go']['main']['App']['PurchaseGoPlugin'](arg1);
+}
+
+export function InstallGoPluginFromCatalog(arg1) {
+  return window['go']['main']['App']['InstallGoPluginFromCatalog'](arg1);
+}
+
+export function ConfirmGoPluginCatalog(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['ConfirmGoPluginCatalog'](arg1, arg2, arg3, arg4);
+}
+
 export function EnableGoPlugin(arg1, arg2, arg3) {
   return window['go']['main']['App']['EnableGoPlugin'](arg1, arg2, arg3);
 }

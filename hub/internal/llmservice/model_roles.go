@@ -29,6 +29,12 @@ func (m ModelRoles) empty() bool {
 	return m.Foreground == "" && m.Background == "" && m.ComputerUse == ""
 }
 
+// KeepsRolePin reports whether this binding stores a loop-role override.
+// Service-group cleanup must leave the row in place while that pin exists.
+func (b UserBinding) KeepsRolePin() bool {
+	return !b.ModelRoles.normalized().empty()
+}
+
 func normalizeRoleModel(model string) string {
 	model = strings.TrimSpace(model)
 	if model == "" {

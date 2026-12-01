@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,12 +16,15 @@ import (
 	"unicode/utf8"
 
 	"github.com/RapidAI/CodeClaw/corelib"
+	"github.com/RapidAI/CodeClaw/corelib/edgelink"
 )
 
-// A private bot node installed from the tools page. It registers to the Hub
-// this desktop is already connected to: after desktopd is healthy, botnode
-// exchanges the admin's one-time code and writes node_id. The SSH password
-// and the enroll code are not stored.
+// A bot node installed from the tools page. The enroll code belongs to one
+// tenant on one Hub. HubURL names that Hub; the code names the tenant.
+// Access is private (intranet tunnel) or public (a browser-facing URL in
+// front of the same tunnel). After desktopd is healthy, botnode exchanges
+// the code and writes node_id. The SSH password and the enroll code are
+// not stored.
 
 const (
 	botNodeFile  = "bot_nodes.json"
@@ -33,8 +37,9 @@ const (
 )
 
 // BotNodeDeployRequest is the tools-page form. EnrollCode is the 16-hex
-// code an admin generates under Bot 节点. It is used once, after desktopd
-// is healthy, to register this machine to the connected Hub.
+// code an admin generates on HubURL under Bot 节点. It is used once, after
+// desktopd is healthy, to register this machine into that Hub's tenant.
+// Access is "private" or "public". Public also needs PublicURL.
 type BotNodeDeployRequest struct {
 	Name       string `json:"name"`
 	Host       string `json:"host"`
@@ -43,16 +48,23 @@ type BotNodeDeployRequest struct {
 	Password   string `json:"password"`
 	CanSudo    bool   `json:"can_sudo"`
 	WithSrv    bool   `json:"with_srv"`
+	HubURL     string `json:"hub_url"`
+	Access     string `json:"access"`
+	PublicURL  string `json:"public_url"`
 	EnrollCode string `json:"enroll_code"`
 }
 
 // BotNodeEnrollRequest retries registration with a new code. A code lasts
 // three hours and is spent on the first enroll attempt. An expired or used
-// code must not be retried.
+// code must not be retried. HubURL, when set, replaces the Hub stored on
+// the record. Access, when set, is "private" or "public".
 type BotNodeEnrollRequest struct {
 	ID         string `json:"id"`
 	Password   string `json:"password"`
 	EnrollCode string `json:"enroll_code"`
+	HubURL     string `json:"hub_url"`
+	Access     string `json:"access"`
+	PublicURL  string `json:"public_url"`
 }
 
 // BotNodeRecord is one private node this GUI asked an agent to install.
@@ -66,6 +78,8 @@ type BotNodeRecord struct {
 	CanSudo      bool   `json:"can_sudo,omitempty"`
 	WithSrv      bool   `json:"with_srv,omitempty"`
 	HubURL       string `json:"hub_url,omitempty"`
+	Public       bool   `json:"public,omitempty"`
+	PublicURL    string `json:"public_url,omitempty"`
 	NodeID       string `json:"node_id,omitempty"`
 	Status       string `json:"status"`
 	Message      string `json:"message,omitempty"`
@@ -252,7 +266,7 @@ func (a *App) listLocalBotNodeJobs() []LocalDesktopJob {
 }
 
 // DeployBotNode installs desktopd (and optionally MaClawSrv) and registers
-// the machine to the connected Hub with the admin's enroll code.
+// the machine into the tenant that issued the enroll code on req.HubURL.
 func (a *App) DeployBotNode(req BotNodeDeployRequest) (*BotNodeRecord, error) {
 	req.Host = strings.TrimSpace(req.Host)
 	req.User = strings.TrimSpace(req.User)
@@ -276,7 +290,11 @@ func (a *App) DeployBotNode(req BotNodeDeployRequest) (*BotNodeRecord, error) {
 	if req.Name == "" {
 		req.Name = req.User + "@" + req.Host
 	}
-	docHub, err := a.botNodeHubURL()
+	public, publicURL, err := botNodeAccess(req.Access, req.PublicURL)
+	if err != nil {
+		return nil, err
+	}
+	docHub, err := a.resolveBotNodeHub(req.HubURL, "")
 	if err != nil {
 		return nil, err
 	}
@@ -305,6 +323,8 @@ func (a *App) DeployBotNode(req BotNodeDeployRequest) (*BotNodeRecord, error) {
 		CanSudo:      req.CanSudo,
 		WithSrv:      req.WithSrv,
 		HubURL:       docHub,
+		Public:       public,
+		PublicURL:    publicURL,
 		Status:       botNodeStatusDeploying,
 		Message:      "agent 正在安装，desktopd 健康后再向 Hub 注册",
 		JobStartedAt: now,
@@ -329,9 +349,14 @@ func (a *App) RegisterBotNode(req BotNodeEnrollRequest) (*BotNodeRecord, error) 
 	if strings.TrimSpace(req.Password) == "" {
 		return nil, fmt.Errorf("请填写 SSH 密码和新的注册码")
 	}
-	docHub, err := a.botNodeHubURL()
-	if err != nil {
-		return nil, err
+	updateAccess := strings.TrimSpace(req.Access) != ""
+	var public bool
+	var publicURL string
+	if updateAccess {
+		public, publicURL, err = botNodeAccess(req.Access, req.PublicURL)
+		if err != nil {
+			return nil, err
+		}
 	}
 	botNodeMu.Lock()
 	records, err := a.loadBotNodes()
@@ -351,6 +376,10 @@ func (a *App) RegisterBotNode(req BotNodeEnrollRequest) (*BotNodeRecord, error) 
 	botNodeMu.Unlock()
 	if !found {
 		return nil, fmt.Errorf("找不到这台 Bot 节点")
+	}
+	docHub, err := a.resolveBotNodeHub(req.HubURL, rec.HubURL)
+	if err != nil {
+		return nil, err
 	}
 	if rec.NodeID != "" {
 		return nil, fmt.Errorf("这台机器已经注册到 Hub")
@@ -409,6 +438,10 @@ func (a *App) RegisterBotNode(req BotNodeEnrollRequest) (*BotNodeRecord, error) 
 		records[i].Status = botNodeStatusRegistering
 		records[i].Message = "正在用新注册码向 Hub 注册"
 		records[i].HubURL = docHub
+		if updateAccess {
+			records[i].Public = public
+			records[i].PublicURL = publicURL
+		}
 		records[i].JobStartedAt = now
 		records[i].UpdatedAt = now
 		rec = records[i]
@@ -472,16 +505,121 @@ func (a *App) insertBotNode(rec BotNodeRecord) error {
 	return nil
 }
 
+// resolveBotNodeHub uses the address typed on the form. A retry with an
+// empty address keeps the Hub already stored on the record. Only a blank
+// install with nothing stored falls back to the Hub this desktop is
+// connected to.
+func (a *App) resolveBotNodeHub(explicit, stored string) (string, error) {
+	if strings.TrimSpace(explicit) != "" {
+		return botNodeHubAddress(explicit)
+	}
+	if strings.TrimSpace(stored) != "" {
+		return botNodeHubAddress(stored)
+	}
+	return a.botNodeHubURL()
+}
+
 func (a *App) botNodeHubURL() (string, error) {
 	docHub, _, hubErr := a.getHubCredentials()
 	docHub = strings.TrimRight(strings.TrimSpace(docHub), "/")
 	if docHub == "" {
 		if hubErr != nil {
-			return "", fmt.Errorf("还没有连接 Hub，读不到安装文档: %v", hubErr)
+			return "", fmt.Errorf("请填写 Hub 地址。这台电脑也还没有连接 Hub: %v", hubErr)
 		}
-		return "", fmt.Errorf("还没有连接 Hub，读不到安装文档")
+		return "", fmt.Errorf("请填写 Hub 地址")
 	}
-	return docHub, nil
+	return botNodeHubAddress(docHub)
+}
+
+// botNodeHubAddress checks the Hub the node will register with. The enroll
+// code is only valid on that Hub, for the tenant that issued it.
+func botNodeHubAddress(raw string) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil {
+		return "", fmt.Errorf("Hub 地址必须是 http:// 或 https:// 开头，例如 https://hub.example.com")
+	}
+	if u.RawQuery != "" || u.Fragment != "" || strings.Trim(u.Path, "/") != "" {
+		return "", fmt.Errorf("Hub 地址只写到主机，不要带路径或参数")
+	}
+	u.Path = ""
+	return u.String(), nil
+}
+
+// botNodeSameHub reports whether both addresses are the same Hub. botnode
+// uses the same comparison before it will keep a saved node secret.
+func botNodeSameHub(a, b string) bool {
+	return edgelink.SameHubURL(a, b)
+}
+
+func botNodeURLPort(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	if port := u.Port(); port != "" {
+		return port
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return "443"
+	case "http":
+		return "80"
+	default:
+		return ""
+	}
+}
+
+// botNodeAccess is private (intranet tunnel) or public (same tunnel, plus a
+// browser-facing URL). An empty access is private.
+func botNodeAccess(access, publicURL string) (bool, string, error) {
+	switch strings.ToLower(strings.TrimSpace(access)) {
+	case "", "private", "intranet":
+		return false, "", nil
+	case "public":
+		parsed, err := botNodePublicURL(publicURL)
+		if err != nil {
+			return false, "", err
+		}
+		return true, parsed, nil
+	default:
+		return false, "", fmt.Errorf("接入方式只能是私有或公网")
+	}
+}
+
+func botNodePublicURL(raw string) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil {
+		return "", fmt.Errorf("公网节点要填写对外地址，以 http:// 或 https:// 开头")
+	}
+	if strings.Contains(u.Path, "..") || strings.Contains(u.Path, `\`) {
+		return "", fmt.Errorf("公网节点要填写对外地址，以 http:// 或 https:// 开头")
+	}
+	u.RawQuery = ""
+	u.Fragment = ""
+	u.Path = strings.TrimRight(u.Path, "/")
+	return u.String(), nil
+}
+
+func botNodePublicHost(publicURL string) string {
+	u, err := url.Parse(strings.TrimSpace(publicURL))
+	if err != nil {
+		return ""
+	}
+	return u.Hostname()
+}
+
+// botNodeSamePublicURL compares the browser address. The default port may
+// be written on only one side. The path stays significant.
+func botNodeSamePublicURL(a, b string) bool {
+	left, leftErr := url.Parse(strings.TrimSpace(a))
+	right, rightErr := url.Parse(strings.TrimSpace(b))
+	if leftErr != nil || rightErr != nil || left.Host == "" || right.Host == "" {
+		return false
+	}
+	return strings.EqualFold(left.Scheme, right.Scheme) &&
+		strings.EqualFold(left.Hostname(), right.Hostname()) &&
+		botNodeURLPort(left) == botNodeURLPort(right) &&
+		strings.TrimRight(left.Path, "/") == strings.TrimRight(right.Path, "/") &&
+		left.RawQuery == right.RawQuery
 }
 
 func botNodeEnrollCode(code string) (string, error) {
@@ -579,7 +717,7 @@ func (a *App) probeBotNode(rec BotNodeRecord, password string, privilege desktop
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	out, _ := conn.run(ctx, botNodeProbeCommand(), privilege, password)
-	nodeID, enrollLeft, err := botNodeProbeDecision(lastLine(out), rec.WithSrv, rec.HubURL, agentDone)
+	nodeID, enrollLeft, err := botNodeProbeDecision(lastLine(out), rec.WithSrv, rec.HubURL, rec.Public, rec.PublicURL, agentDone)
 	if err != nil || !enrollLeft {
 		return nodeID, err
 	}
@@ -590,15 +728,19 @@ func (a *App) probeBotNode(rec BotNodeRecord, password string, privilege desktop
 	return nodeID, nil
 }
 
-func botNodeProbeDecision(line string, withSrv bool, hubURL string, agentDone bool) (string, bool, error) {
+func botNodeProbeDecision(line string, withSrv bool, hubURL string, public bool, publicURL string, agentDone bool) (string, bool, error) {
 	var parsed struct {
-		Desktopd   bool   `json:"desktopd"`
-		NodeID     string `json:"node_id"`
-		HubURL     string `json:"hub_url"`
-		Botnode    bool   `json:"botnode"`
-		EnrollLeft bool   `json:"enroll_left"`
-		Srv        bool   `json:"srv"`
-		SrvToken   bool   `json:"srv_token"`
+		Desktopd      bool   `json:"desktopd"`
+		NodeID        string `json:"node_id"`
+		HubURL        string `json:"hub_url"`
+		Botnode       bool   `json:"botnode"`
+		EnrollLeft    bool   `json:"enroll_left"`
+		Srv           bool   `json:"srv"`
+		SrvToken      bool   `json:"srv_token"`
+		Intranet      bool   `json:"intranet"`
+		PublicURL     string `json:"public_url"`
+		AdvertiseHost string `json:"advertise_host"`
+		HubLinkOff    bool   `json:"hub_link_off"`
 	}
 	if json.Unmarshal([]byte(strings.TrimSpace(line)), &parsed) != nil || !parsed.Desktopd {
 		return "", false, fmt.Errorf("Bot 节点正在安装")
@@ -610,10 +752,25 @@ func botNodeProbeDecision(line string, withSrv bool, hubURL string, agentDone bo
 		}
 		return "", false, fmt.Errorf("Bot 节点正在注册")
 	}
-	want := strings.TrimRight(strings.TrimSpace(hubURL), "/")
-	got := strings.TrimRight(strings.TrimSpace(parsed.HubURL), "/")
-	if want != "" && got != "" && !strings.EqualFold(want, got) {
-		return "", false, fmt.Errorf("注册失败: 节点连的不是当前 Hub")
+	want := strings.TrimSpace(hubURL)
+	got := strings.TrimSpace(parsed.HubURL)
+	if want != "" && got != "" && !botNodeSameHub(want, got) {
+		return "", false, fmt.Errorf("注册失败: 节点连的不是指定的 Hub")
+	}
+	if err := botNodeAccessConfigured(parsed.Intranet, parsed.PublicURL, parsed.AdvertiseHost, public, publicURL); err != nil {
+		if agentDone {
+			return "", false, fmt.Errorf("注册失败: %s", err.Error())
+		}
+		return "", false, fmt.Errorf("Bot 节点正在按接入方式改配置")
+	}
+	// desktopd dials its own Hub link unless this is exactly off. Health
+	// still returns ok, then an intranet session waits forever for an
+	// enrollment this installer never sends.
+	if !parsed.HubLinkOff {
+		if agentDone {
+			return "", false, fmt.Errorf("注册失败: 要 DESKTOPD_HUB_LINK=off，否则 desktopd 会自己连 Hub")
+		}
+		return "", false, fmt.Errorf("Bot 节点正在按接入方式改配置")
 	}
 	// systemctl restart returns while the unit is still activating. That is
 	// not a failed registration; ending the job here would drop SSH mid-restart.
@@ -629,9 +786,33 @@ func botNodeProbeDecision(line string, withSrv bool, hubURL string, agentDone bo
 	return nodeID, parsed.EnrollLeft, nil
 }
 
+// botNodeAccessConfigured checks the desktopd env the probe just read.
+// Private is the intranet flag and no advertised address. Public is the
+// browser URL the operator typed, and the intranet flag must be absent:
+// desktopd ignores DESKTOPD_PUBLIC_URL while that flag is set.
+func botNodeAccessConfigured(intranet bool, gotURL, gotHost string, wantPublic bool, wantURL string) error {
+	gotURL = strings.TrimSpace(gotURL)
+	gotHost = strings.TrimSpace(gotHost)
+	if !wantPublic {
+		if intranet && gotURL == "" && gotHost == "" {
+			return nil
+		}
+		return fmt.Errorf("私有节点要 DESKTOPD_INTRANET=1，并且不能留对外地址")
+	}
+	want, err := botNodePublicURL(wantURL)
+	if err != nil {
+		return err
+	}
+	got, gotErr := botNodePublicURL(gotURL)
+	if intranet || gotErr != nil || !botNodeSamePublicURL(got, want) || !strings.EqualFold(gotHost, botNodePublicHost(want)) {
+		return fmt.Errorf("公网节点的对外地址还不是 %s", want)
+	}
+	return nil
+}
+
 // botNodeProbeScript checks a finished install with POSIX tools. The host
 // does not need Python; the desktop's python3 is inside the maclaw-gui image.
-const botNodeProbeScript = `token=$(sed -n 's/^DESKTOPD_TOKEN=//p' /etc/maclaw/desktopd.env 2>/dev/null | head -n 1 | tr -d '"' | tr -d "'")
+const botNodeProbeScript = `token=$(sed -n 's/^DESKTOPD_TOKEN=//p' /etc/maclaw/desktopd.env 2>/dev/null | tail -n 1 | tr -d '"' | tr -d "'")
 desktopd=false
 if [ -n "$token" ]; then
   body=$(curl -fsS -m 5 -H "Authorization: Bearer $token" http://127.0.0.1:18081/v1/health 2>/dev/null | tr -d '[:space:]' || true)
@@ -641,13 +822,21 @@ if [ -n "$token" ]; then
 fi
 node_id=$(sed -n 's/.*"node_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' /var/lib/maclaw/botnode.json 2>/dev/null | head -n 1)
 hub_url=$(sed -n 's/.*"hub_url"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' /var/lib/maclaw/botnode.json 2>/dev/null | head -n 1)
-enroll=$(sed -n 's/^BOTNODE_ENROLL_CODE=//p' /etc/maclaw/botnode.env 2>/dev/null | head -n 1)
-srv_token=$(sed -n 's/^MACLAW_DESKTOP_API_TOKEN=//p' /etc/maclaw/maclawsrv.env 2>/dev/null | head -n 1)
+enroll=$(sed -n 's/^BOTNODE_ENROLL_CODE=//p' /etc/maclaw/botnode.env 2>/dev/null | tail -n 1)
+srv_token=$(sed -n 's/^MACLAW_DESKTOP_API_TOKEN=//p' /etc/maclaw/maclawsrv.env 2>/dev/null | tail -n 1)
 if [ "$(systemctl is-active maclaw-botnode 2>/dev/null || true)" = "active" ]; then botnode=true; else botnode=false; fi
 if [ "$(systemctl is-active maclaw-srv 2>/dev/null || true)" = "active" ]; then srv=true; else srv=false; fi
 if [ -n "$enroll" ]; then enroll_left=true; else enroll_left=false; fi
 if [ -n "$srv_token" ]; then has_token=true; else has_token=false; fi
-printf '{"desktopd":%s,"node_id":"%s","hub_url":"%s","botnode":%s,"enroll_left":%s,"srv":%s,"srv_token":%s}\n' "$desktopd" "$node_id" "$hub_url" "$botnode" "$enroll_left" "$srv" "$has_token"
+intranet=false
+raw_intranet=$(sed -n 's/^DESKTOPD_INTRANET=//p' /etc/maclaw/desktopd.env 2>/dev/null | tail -n 1 | tr -d '"' | tr -d "'" | tr -d '[:space:]' | tr 'A-Z' 'a-z')
+case "$raw_intranet" in 1|true|on|yes) intranet=true ;; esac
+hub_link_off=false
+raw_hub_link=$(sed -n 's/^DESKTOPD_HUB_LINK=//p' /etc/maclaw/desktopd.env 2>/dev/null | tail -n 1 | tr -d '"' | tr -d "'" | tr -d '[:space:]' | tr 'A-Z' 'a-z')
+case "$raw_hub_link" in off) hub_link_off=true ;; esac
+public_url=$(sed -n 's/^DESKTOPD_PUBLIC_URL=//p' /etc/maclaw/desktopd.env 2>/dev/null | tail -n 1 | tr -d '"' | tr -d "'")
+advertise=$(sed -n 's/^DESKTOPD_ADVERTISE_HOST=//p' /etc/maclaw/desktopd.env 2>/dev/null | tail -n 1 | tr -d '"' | tr -d "'")
+printf '{"desktopd":%s,"node_id":"%s","hub_url":"%s","botnode":%s,"enroll_left":%s,"srv":%s,"srv_token":%s,"intranet":%s,"public_url":"%s","advertise_host":"%s","hub_link_off":%s}\n' "$desktopd" "$node_id" "$hub_url" "$botnode" "$enroll_left" "$srv" "$has_token" "$intranet" "$public_url" "$advertise" "$hub_link_off"
 `
 
 func botNodeProbeCommand() string {
@@ -684,11 +873,11 @@ func (a *App) botNodeMessage(id, message string) {
 func botNodePrompt(rec BotNodeRecord, password string, privilege desktopNodePrivilege, code string, enrollOnly bool) string {
 	var b strings.Builder
 	if enrollOnly {
-		b.WriteString("用 ssh 登录下面这台 Linux 服务器。desktopd 应该已经装好。用新的注册码让 botnode 向当前 Hub 注册。不要用旧码重试。\n\n")
+		b.WriteString("用 ssh 登录下面这台 Linux 服务器。desktopd 应该已经装好。先按 NODE_ACCESS 重写 desktopd.env 并重启 desktopd。/var/lib/maclaw/botnode.json 里还没有 node_id 时，才用新的注册码向 HUB_URL 上发码的那个租户注册。已经有 node_id 就不要再注册，不要删文件，也不要用旧码重试。\n\n")
 	} else {
-		b.WriteString("用 ssh 登录下面这台 Linux 服务器，按安装文档安装私有 Bot 节点，并让 botnode 用注册码向当前 Hub 注册。\n\n")
+		b.WriteString("用 ssh 登录下面这台 Linux 服务器，按安装文档安装 Bot 节点，并让 botnode 用注册码向 HUB_URL 上发码的那个租户注册。\n\n")
 	}
-	b.WriteString("这不是安装 Hub，不要向 Hub Center 注册，也不要登记成个人内网桌面。\n\n")
+	b.WriteString("这不是安装 Hub，不要向 Hub Center 注册，也不要登记成某一个人的桌面。注册码只在 HUB_URL 这台 Hub 上有效，租户由发码的管理员决定。不要改去连别的 Hub。\n\n")
 	fmt.Fprintf(&b, "服务器：\n- 地址：%s\n- 端口：%d\n- 用户：%s\n- 密码：%s\n- 提权：%s\n\n",
 		rec.Host, rec.Port, rec.User, password, desktopNodePrivilegeLine(privilege, "安装"))
 	fmt.Fprintf(&b, "安装文档：%s/docs/botnode\n", rec.HubURL)
@@ -698,8 +887,16 @@ func botNodePrompt(rec BotNodeRecord, password string, privilege desktopNodePriv
 	} else {
 		b.WriteString("WITH_SRV=0\n")
 	}
+	if rec.Public {
+		b.WriteString("NODE_ACCESS=public\n")
+		fmt.Fprintf(&b, "PUBLIC_URL=%s\n", rec.PublicURL)
+		fmt.Fprintf(&b, "PUBLIC_HOST=%s\n", botNodePublicHost(rec.PublicURL))
+	} else {
+		b.WriteString("NODE_ACCESS=private\n")
+	}
 	fmt.Fprintf(&b, "ENROLL_CODE=%s\n", code)
-	b.WriteString("\n注册方式：botnode 用 ENROLL_CODE 向 HUB_URL 这台 Hub 换长期密钥。成功的标志是 /var/lib/maclaw/botnode.json 里有 node_id，并且 hub_url 就是 HUB_URL。不要自己调用发码接口。\n")
+	b.WriteString("\n按文档第 5 节里 NODE_ACCESS 对应的那一支整文件换掉 desktopd.env，保留 DESKTOPD_TOKEN，不要在旧行后面追加。private 不要写 DESKTOPD_PUBLIC_URL 或 DESKTOPD_ADVERTISE_HOST。public 不要写 DESKTOPD_INTRANET。两种都要写上 DESKTOPD_HUB_LINK=off。这一行没写时 desktopd 仍会自己连 Hub，注册只走 botnode。\n")
+	b.WriteString("注册方式：botnode 用 ENROLL_CODE 向 HUB_URL 这台 Hub 换长期密钥，节点进入发码的那个租户。成功的标志是 /var/lib/maclaw/botnode.json 里有 node_id，并且 hub_url 指向 HUB_URL 这台 Hub。默认端口不同仍是这一台。不要自己调用发码接口。\n")
 	b.WriteString("desktopd 的健康检查还没返回 \"ok\":true 之前，不要写 BOTNODE_ENROLL_CODE，也不要启动 maclaw-botnode。码过期、输错或已经用过就停下来，最后一行写失败原因，不要用旧码反复重试。\n")
 	b.WriteString("状态文件里已经有 node_id 时不要删文件。注册成功后删掉环境里的 BOTNODE_ENROLL_CODE，再重启 botnode。\n")
 	if rec.WithSrv {
@@ -707,7 +904,12 @@ func botNodePrompt(rec BotNodeRecord, password string, privilege desktopNodePriv
 	} else {
 		b.WriteString("这次 WITH_SRV=0：跳过第 7 节和第 9 节，BOTNODE_SRV_ADDR=off。\n")
 	}
-	b.WriteString("不要设置 DESKTOPD_ADVERTISE_HOST 或 DESKTOPD_PUBLIC_URL。不要用 /data/soft。不要打印注册码、node_secret 或 hub_token。\n")
+	if rec.Public {
+		b.WriteString("公网节点按文档写 DESKTOPD_PUBLIC_URL 和 DESKTOPD_ADVERTISE_HOST，值用上面的 PUBLIC_URL 和 PUBLIC_HOST。不要写 DESKTOPD_INTRANET。18081 仍只监听本机。\n")
+	} else {
+		b.WriteString("私有节点不要设置 DESKTOPD_ADVERTISE_HOST 或 DESKTOPD_PUBLIC_URL。\n")
+	}
+	b.WriteString("不要用 /data/soft。不要打印注册码、node_secret 或 hub_token。\n")
 	b.WriteString("完成后最后一行输出 `BOTNODE_INSTALL: OK`；失败则输出 `BOTNODE_INSTALL: FAILED <原因>`。\n")
 	return b.String()
 }

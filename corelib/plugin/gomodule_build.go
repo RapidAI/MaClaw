@@ -55,10 +55,12 @@ type BuildRecord struct {
 
 // ModuleState is state.json. Pid stays in memory.
 type ModuleState struct {
-	Enabled            bool   `json:"enabled"`
-	Status             string `json:"status"`
-	LastError          string `json:"last_error,omitempty"`
-	TrustedSourceSHA256 string `json:"trusted_source_sha256,omitempty"`
+	Enabled             bool     `json:"enabled"`
+	Status              string   `json:"status"`
+	LastError           string   `json:"last_error,omitempty"`
+	TrustedSourceSHA256 string   `json:"trusted_source_sha256,omitempty"`
+	ApprovedPermissions []string `json:"approved_permissions,omitempty"`
+	InstallChannel      string   `json:"install_channel,omitempty"`
 }
 
 // LaunchInput is the startup decision. Install and upgrade set ForceCompile.
@@ -139,11 +141,11 @@ type GoRunner interface {
 
 // BuildRequest is one sandboxed go build.
 type BuildRequest struct {
-	GoExe   string
-	Dir     string
-	Out     string
-	Env     []string
-	Args    []string
+	GoExe string
+	Dir   string
+	Out   string
+	Env   []string
+	Args  []string
 }
 
 type execGoRunner struct{}
@@ -182,17 +184,28 @@ func (execGoRunner) Build(ctx context.Context, req BuildRequest) error {
 		return err
 	}
 	err := tool.WaitCommandWithContext(ctx, cmd)
+	rememberCompileOutput(stderr.String())
 	if err != nil {
 		msg := strings.TrimSpace(stderr.String())
 		if msg == "" {
 			msg = err.Error()
 		}
-		return fmt.Errorf("%s", clip(msg, 500))
+		return fmt.Errorf("%s", clip(redactPluginLog(msg), 500))
 	}
 	return nil
 }
 
-var compileMu sync.Mutex
+var (
+	compileMu             sync.Mutex
+	compileCombinedOutput string
+)
+
+func rememberCompileOutput(s string) {
+	if len(s) > pluginCompileLogCap {
+		s = s[len(s)-pluginCompileLogCap:]
+	}
+	compileCombinedOutput = s
+}
 
 // compileDeadline bounds one go build. Tests may shrink it.
 var compileDeadline = 10 * time.Minute
@@ -207,20 +220,28 @@ type CompileOptions struct {
 	HostBuild int
 	MinHost   int
 	Platforms []string
+	// Scope and Name identify the host log line. Empty Name skips that line.
+	Scope string
+	Name  string
 }
 
 // Compile copies hashed sources into cache/sandbox, rejects non-stdlib imports,
 // and builds with GOPROXY=off. It does not call plugin.Open and does not relink the GUI.
 func Compile(ctx context.Context, opt CompileOptions) (BuildRecord, error) {
 	compileMu.Lock()
-	defer compileMu.Unlock()
+	compileCombinedOutput = ""
+	defer func() {
+		compileCombinedOutput = ""
+		compileMu.Unlock()
+	}()
 	rec := BuildRecord{SDKAPI: opt.SDKAPI, BuiltAt: time.Now().UTC().Format(time.RFC3339)}
 	started := time.Now()
 	fail := func(err error) (BuildRecord, error) {
 		rec.DurationMS = time.Since(started).Milliseconds()
 		rec.Success = false
-		rec.Error = clip(err.Error(), 400)
+		rec.Error = clip(redactPluginLog(err.Error()), 400)
 		_ = writeBuildRecord(opt.Root, rec)
+		notePluginBuild(opt, compileCombinedOutput, true, rec.DurationMS, buildLogStatus(err))
 		return rec, err
 	}
 	if opt.MinHost > 0 && opt.HostBuild > 0 && opt.HostBuild < opt.MinHost {
@@ -306,6 +327,7 @@ func Compile(ctx context.Context, opt CompileOptions) (BuildRecord, error) {
 		if err := os.Rename(finalPath, prevPath); err != nil {
 			if isSharingViolation(err) {
 				rec.DurationMS = time.Since(started).Milliseconds()
+				notePluginBuild(opt, compileCombinedOutput, true, rec.DurationMS, "build_failed")
 				return rec, fmt.Errorf("build_failed: sharing violation; previous executable kept")
 			}
 			return fail(fmt.Errorf("build_failed: %w", err))
@@ -355,7 +377,25 @@ func Compile(ctx context.Context, opt CompileOptions) (BuildRecord, error) {
 		return fail(err)
 	}
 	_ = os.Remove(prevPath)
+	notePluginBuild(opt, compileCombinedOutput, false, rec.DurationMS, "ok")
 	return rec, nil
+}
+
+func buildLogStatus(err error) string {
+	if err == nil {
+		return "ok"
+	}
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "toolchain_missing"):
+		return "toolchain_missing"
+	case strings.Contains(msg, "unsupported_platform"):
+		return "unsupported_platform"
+	case strings.Contains(msg, "host_too_old"):
+		return "host_too_old"
+	default:
+		return "build_failed"
+	}
 }
 
 func restoreBinary(finalPath, prevPath, newPath string) {
@@ -419,6 +459,12 @@ func ReadBuildRecord(root string) (BuildRecord, error) {
 		return BuildRecord{}, err
 	}
 	return rec, nil
+}
+
+// CopySourceTree copies the files that enter a plugin build.
+// bin, cache, data, logs, and .git stay behind.
+func CopySourceTree(src, dst string) error {
+	return copyHashedTree(src, dst)
 }
 
 func copyHashedTree(src, dst string) error {
@@ -592,6 +638,12 @@ func inspectGoMod(path string) (goLine, module string, replaces []string, err er
 		}
 	}
 	return goLine, module, replaces, sc.Err()
+}
+
+// InjectSDKReplace appends the host SDK require and replace lines.
+// Plugin-authored replace directives are rejected before this runs.
+func InjectSDKReplace(goModPath, sdkDir string) error {
+	return injectSDKReplace(goModPath, sdkDir)
 }
 
 func injectSDKReplace(goModPath, sdkDir string) error {

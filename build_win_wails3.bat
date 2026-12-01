@@ -71,6 +71,13 @@ if errorlevel 1 (
     echo [ERROR] wails3 GUI build failed.
     goto :error
 )
+set "CGO_ENABLED=0"
+set "CC="
+go build -ldflags "-s -w" -o "%OUTPUT_DIR%\plugintest.exe" ./corelib/plugin/sandbox/cmd/plugintest/
+if errorlevel 1 (
+    echo [ERROR] plugintest build failed.
+    goto :error
+)
 
 echo.
 echo [OK] Build finished: %OUTPUT_DIR%\%APP_NAME%_wails3_amd64.exe (version %VERSION%)

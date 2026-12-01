@@ -1350,16 +1350,18 @@ func (r *Registry) PurgeOrphanedServiceGroupReferences() bool {
 	}
 	r.GroupBindings = r.GroupBindings[:n]
 
-	// Clean UserBindings.
+	// Clean UserBindings. A binding may exist only to pin loop roles, the same
+	// case mergeUserBindings keeps. Dropping it when the last service group
+	// disappears erases that pin on the next admin save.
 	n = 0
 	for i := range r.UserBindings {
 		r.UserBindings[i].ServiceGroupIDs = filterIDs(r.UserBindings[i].ServiceGroupIDs)
-		if len(r.UserBindings[i].ServiceGroupIDs) > 0 {
+		if len(r.UserBindings[i].ServiceGroupIDs) > 0 || r.UserBindings[i].KeepsRolePin() {
 			r.UserBindings[n] = r.UserBindings[i]
 			n++
-		} else {
-			changed = true
+			continue
 		}
+		changed = true
 	}
 	r.UserBindings = r.UserBindings[:n]
 

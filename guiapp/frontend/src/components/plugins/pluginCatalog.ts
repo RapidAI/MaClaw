@@ -19,6 +19,14 @@ export function pluginCatalogControls(row: PluginCatalogRow): { buy: boolean; in
     return { buy: false, install: false };
 }
 
+/** Catalog confirm names the verified hash. It does not ask the person to accept advanced permissions again. */
+export function pluginCatalogHashMessage(sourceSHA256: string): string {
+    return [
+        '目录安装将按已核验的源码哈希编译。',
+        `源码哈希：${sourceSHA256}`,
+    ].join('\n');
+}
+
 /** Local trust copy. Basic permissions are always listed. Advanced names come from the manifest. */
 export function pluginTrustMessage(sourceSHA256: string, advanced: string[]): string {
     const grants = advanced.length > 0 ? advanced.join('\n') : '（无）';

@@ -1388,6 +1388,18 @@ func TestExpertIncomingMessageKeepsShellGrantOffTheCodingTab(t *testing.T) {
 	h.ensurePureCodingArmedForIncomingMessage(onCodingDir)
 	h.ensurePureCodingArmedForIncomingMessage(onPaper)
 	h.ensurePureCodingArmedForIncomingMessage(onRemote)
+	for _, id := range []string{onCodingDir, onPaper, onRemote} {
+		if _, ok := h.pendingV2SubAgentExecution.Load(id); ok {
+			t.Fatalf("expert %s armed pendingV2SubAgentExecution", id)
+		}
+		if _, ok := h.pendingTemplateCodingProjectPath.Load(id); ok {
+			t.Fatalf("expert %s armed pendingTemplateCodingProjectPath", id)
+		}
+		resp, entered := h.consumePendingTemplateSubAgentExecution(IMUserMessage{UserID: id, Text: "继续写"}, "继续写", nil, "expert-boundary", nil, nil, false)
+		if entered || resp != nil {
+			t.Fatalf("expert chat entered the coding subagent: %+v", resp)
+		}
+	}
 
 	if h.codingWorkbenchPermissionMode(tab, false) != "full" || !h.taskCommandsAutoAllowed(tab) {
 		t.Fatal("expert message must keep the coding tab's 完全控制")

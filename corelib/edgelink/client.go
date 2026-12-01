@@ -69,6 +69,38 @@ func NormalizeHubURL(raw string) (string, error) {
 	return u.String(), nil
 }
 
+// SameHubURL reports whether both addresses are the same Hub. The default
+// port may be written on only one side. A non-default port, a different
+// scheme, or a different path is a different Hub. Hostname case is ignored.
+func SameHubURL(a, b string) bool {
+	left, leftErr := url.Parse(strings.TrimSpace(a))
+	right, rightErr := url.Parse(strings.TrimSpace(b))
+	if leftErr != nil || rightErr != nil || left.Host == "" || right.Host == "" {
+		return strings.EqualFold(strings.TrimRight(strings.TrimSpace(a), "/"), strings.TrimRight(strings.TrimSpace(b), "/"))
+	}
+	return strings.EqualFold(left.Scheme, right.Scheme) &&
+		strings.EqualFold(left.Hostname(), right.Hostname()) &&
+		hubURLPort(left) == hubURLPort(right) &&
+		strings.TrimRight(left.Path, "/") == strings.TrimRight(right.Path, "/")
+}
+
+func hubURLPort(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	if port := u.Port(); port != "" {
+		return port
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return "443"
+	case "http":
+		return "80"
+	default:
+		return ""
+	}
+}
+
 // Enroll trades a one-time code for node credentials.
 func Enroll(ctx context.Context, client *http.Client, hubURL string, in EnrollRequest) (Credentials, error) {
 	hub, err := NormalizeHubURL(hubURL)

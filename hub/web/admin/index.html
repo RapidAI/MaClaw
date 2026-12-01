@@ -71,7 +71,7 @@
   .user-referral-fields{display:grid;grid-template-columns:repeat(4,minmax(140px,1fr));gap:12px;margin-top:14px}.user-referral-fields>div:last-child{grid-column:span 2}.user-referral-toggle{display:flex;align-items:center;gap:8px;align-self:end;min-height:38px;font-weight:650}.user-referral-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px}.user-referral-card{padding:14px;border:1px solid #e2e6ed;border-radius:12px;background:#fff;display:grid;gap:8px}.user-referral-card__contact{font-weight:750;color:#262b36;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.user-referral-card__id{font-size:11px;color:#707684;overflow:hidden;text-overflow:ellipsis}.user-referral-card__count{border:0;background:#fff0f2;color:#bc4051;border-radius:8px;padding:8px;text-align:left;font:inherit;font-weight:700;cursor:pointer}.user-referral-card__count:hover{background:#fce2e6}.user-referral-card dl{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:0}.user-referral-card dt{font-size:10px;color:#707684}.user-referral-card dd{margin:2px 0 0;font-weight:700;font-size:13px}.user-referral-card__time{font-size:11px;color:#707684;line-height:1.45}.user-referral-detail-modal{width:min(1040px,calc(100% - 40px))}.user-referral-detail-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px}.user-referral-invitee{border:1px solid #e2e6ed;border-radius:10px;padding:12px;display:grid;gap:6px;min-height:100px}.user-referral-invitee strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.user-referral-invitee span,.user-referral-invitee time{font-size:11px;color:#707684;line-height:1.35}.user-referral-invitee__grants{display:grid;gap:4px;margin:2px 0 0}.user-referral-invitee__grants div{display:flex;justify-content:space-between;gap:6px}.user-referral-invitee__grants dt,.user-referral-invitee__grants dd{margin:0;font-size:10px;line-height:1.35}.user-referral-invitee__grants dt{color:#707684}.user-referral-invitee__grants dd{font-weight:700;color:#374151;text-align:right}.user-referral-history{font-size:10px;color:#596170}.user-referral-history summary{cursor:pointer;font-weight:700}.user-referral-history ol{margin:5px 0 0;padding-left:16px;display:grid;gap:4px}.user-referral-history li{display:grid;gap:2px}.user-referral-history time{font-size:10px}.user-referral-history em{font-style:normal;line-height:1.3}.user-referral-review-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}.user-referral-review-card{display:grid;gap:7px;padding:12px;border:1px solid #f0d59d;border-radius:10px;background:#fffbf2}.user-referral-review-card strong{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#374151}.user-referral-review-card small{font-size:11px;line-height:1.4;color:#6b7280}.user-referral-review-card .badge{justify-self:start}.user-referral-review-card .actions{margin-top:2px;display:flex;gap:6px;flex-wrap:wrap}.user-referral-review-card .actions button{min-height:30px;height:30px;padding:0 9px;font-size:11px;box-shadow:none}@media (max-width:980px){.user-referral-grid,.user-referral-detail-grid{grid-template-columns:repeat(3,minmax(0,1fr))}.user-referral-review-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.user-referral-fields{grid-template-columns:repeat(2,minmax(0,1fr))}}@media (max-width:620px){.user-referral-grid,.user-referral-detail-grid,.user-referral-review-grid,.user-referral-fields{grid-template-columns:1fr}.user-referral-fields>div:last-child{grid-column:auto}}
   .checkin-records-toolbar{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 12px}.checkin-records-periods{display:flex;gap:6px;flex-wrap:wrap}.checkin-records-periods button{border:1px solid #e2e6ed;background:#fff;border-radius:8px;padding:6px 16px;font:inherit;font-size:12px;font-weight:650;color:#44546a;cursor:pointer}.checkin-records-periods button.active{background:#2f6fbc;border-color:#2f6fbc;color:#fff}.checkin-records-stats{display:flex;gap:16px;font-size:12px;font-weight:700;color:#596170}.checkin-records-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;max-height:52vh;overflow:auto;padding:2px}.checkin-records-card{border:1px solid #e2e6ed;border-radius:10px;padding:12px;display:grid;gap:6px;align-content:start;min-height:92px;background:#fff}.checkin-records-card strong{font-size:13px;color:#262b36;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.checkin-records-card time{font-size:11px;color:#707684;line-height:1.4}.checkin-records-card .checkin-credits{font-size:12px;font-weight:700;color:#374151}.checkin-records-empty{grid-column:1/-1;text-align:center;color:#707684;font-size:13px;padding:24px 0}@media (max-width:980px){.checkin-records-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}@media (max-width:620px){.checkin-records-grid{grid-template-columns:1fr}}
   </style>
-  <link rel="stylesheet" href="/admin/professional.css?v=modern-polish-20261028-5-notif-cards-20261130-1">
+  <link rel="stylesheet" href="/admin/professional.css?v=tenant-ui-20261202-1">
 </head>
 <body>
   <!-- Toast stack -->
@@ -506,53 +506,78 @@
       <!-- Tab: Tenants -->
       <section id="tab-tenants" class="panel card">
         <div class="head"><div><h3 id="tenantsTitle"></h3><div class="desc" id="tenantsDesc"></div></div><button class="btn-ghost" id="tenantsReloadBtn" type="button" onclick="loadTenants()"></button></div>
-        <div class="grid2" style="gap:10px">
-          <div class="item" id="tenantCreatePanel" style="padding:14px 16px">
-            <div class="item-title" data-icon="building" id="tenantCreateTitle"></div>
-            <div class="item-meta" id="tenantCreateDesc" style="margin-top:4px"></div>
-            <div class="grid2" style="margin-top:10px">
-              <div><label for="tenantName" id="tenantNameLabel"></label><input id="tenantName" placeholder="Acme Corp"></div>
-              <div><label for="tenantID" id="tenantIDLabel"></label><input id="tenantID" placeholder="tenant_acme"></div>
-              <div><label for="tenantDomain" id="tenantDomainLabel"></label><textarea id="tenantDomain" placeholder="acme.example.com&#10;subsidiary.example.com" style="min-height:72px;resize:vertical"></textarea></div>
-              <div><label for="tenantAdminUsername" id="tenantAdminUsernameLabel"></label><input id="tenantAdminUsername" placeholder="acme-admin"></div>
-              <div><label for="tenantAdminEmail" id="tenantAdminEmailLabel"></label><input id="tenantAdminEmail" type="email" placeholder="admin@acme.example.com"></div>
-              <div><label for="tenantAdminName" id="tenantAdminNameLabel"></label><input id="tenantAdminName" placeholder="Tenant Owner"></div>
-              <div><label for="tenantAdminPassword" id="tenantAdminPasswordLabel"></label><input id="tenantAdminPassword" type="password"></div>
-              <label style="display:flex;gap:8px;align-items:center;margin-top:24px;font-size:12px;font-weight:700;color:#30364a"><input id="tenantCreateAcceptRegistration" type="checkbox" checked style="width:16px;height:16px"><span id="tenantCreateAcceptRegistrationLabel"></span></label>
-              <label style="display:flex;gap:8px;align-items:center;margin-top:24px;font-size:12px;font-weight:700;color:#30364a"><input id="tenantCreateRestrictEmailDomains" type="checkbox" style="width:16px;height:16px"><span id="tenantCreateRestrictEmailDomainsLabel"></span></label>
+        <div id="tenantStatsStrip" class="tenant-stats" hidden>
+          <div class="tenant-stat"><span class="tenant-stat-value" id="tenantStatTotalValue">0</span><span class="tenant-stat-label" id="tenantStatTotalLabel"></span></div>
+          <div class="tenant-stat is-active"><span class="tenant-stat-value" id="tenantStatActiveValue">0</span><span class="tenant-stat-label" id="tenantStatActiveLabel"></span></div>
+          <div class="tenant-stat is-registration"><span class="tenant-stat-value" id="tenantStatRegValue">0</span><span class="tenant-stat-label" id="tenantStatRegLabel"></span></div>
+          <div class="tenant-stat is-domains"><span class="tenant-stat-value" id="tenantStatDomainsValue">0</span><span class="tenant-stat-label" id="tenantStatDomainsLabel"></span></div>
+        </div>
+        <div class="grid2 tenant-form-grid">
+          <div class="item tenant-form-card" id="tenantCreatePanel">
+            <div class="tenant-form-head"><div class="item-title" data-icon="building" id="tenantCreateTitle"></div><div class="item-meta" id="tenantCreateDesc"></div></div>
+            <div class="tenant-form-section">
+              <div class="tenant-form-section-label" id="tenantBasicsLabel"></div>
+              <div class="grid2">
+                <div><label for="tenantName" id="tenantNameLabel"></label><input id="tenantName" placeholder="Acme Corp"></div>
+                <div><label for="tenantID" id="tenantIDLabel"></label><input id="tenantID" placeholder="tenant_acme"></div>
+                <div class="tenant-form-span"><label for="tenantDomain" id="tenantDomainLabel"></label><textarea id="tenantDomain" placeholder="acme.example.com&#10;subsidiary.example.com" style="min-height:72px;resize:vertical"></textarea></div>
+              </div>
+              <label class="tenant-check-row"><input id="tenantCreateAcceptRegistration" type="checkbox" checked><span id="tenantCreateAcceptRegistrationLabel"></span></label>
+              <label class="tenant-check-row"><input id="tenantCreateRestrictEmailDomains" type="checkbox"><span id="tenantCreateRestrictEmailDomainsLabel"></span></label>
             </div>
-            <div class="actions" style="margin-top:10px"><button class="btn-primary" id="tenantCreateBtn" type="button" onclick="createTenant()"></button></div>
+            <div class="tenant-form-section">
+              <div class="tenant-form-section-label" id="tenantInitialAdminLabel"></div>
+              <div class="grid2">
+                <div><label for="tenantAdminUsername" id="tenantAdminUsernameLabel"></label><input id="tenantAdminUsername" placeholder="acme-admin" autocomplete="off"></div>
+                <div><label for="tenantAdminEmail" id="tenantAdminEmailLabel"></label><input id="tenantAdminEmail" type="email" placeholder="admin@acme.example.com"></div>
+                <div><label for="tenantAdminName" id="tenantAdminNameLabel"></label><input id="tenantAdminName" placeholder="Tenant Owner"></div>
+                <div><label for="tenantAdminPassword" id="tenantAdminPasswordLabel"></label><input id="tenantAdminPassword" type="password" autocomplete="new-password"></div>
+              </div>
+            </div>
+            <div class="actions tenant-form-actions"><button class="btn-primary" id="tenantCreateBtn" type="button" onclick="createTenant()"></button></div>
           </div>
-          <div class="item" style="padding:14px 16px">
-            <div class="item-title" data-icon="user-plus" id="tenantAdminCreateTitle"></div>
-            <div class="item-meta" id="tenantAdminCreateDesc" style="margin-top:4px"></div>
-            <div class="grid2" style="margin-top:10px">
-              <div><label for="tenantAdminTenantID" id="tenantAdminTenantLabel"></label><select id="tenantAdminTenantID"></select></div>
-              <div><label for="tenantAdminRole" id="tenantAdminRoleLabel"></label><select id="tenantAdminRole"><option value="tenant_admin">tenant_admin</option><option value="tenant_owner">tenant_owner</option></select></div>
-              <div><label for="tenantExtraAdminUsername" id="tenantExtraAdminUsernameLabel"></label><input id="tenantExtraAdminUsername" placeholder="tenant-admin"></div>
-              <div><label for="tenantExtraAdminEmail" id="tenantExtraAdminEmailLabel"></label><input id="tenantExtraAdminEmail" type="email" placeholder="tenant-admin@example.com"></div>
-              <div><label for="tenantExtraAdminName" id="tenantExtraAdminNameLabel"></label><input id="tenantExtraAdminName" placeholder="Tenant Admin"></div>
-              <div><label for="tenantExtraAdminPassword" id="tenantExtraAdminPasswordLabel"></label><input id="tenantExtraAdminPassword" type="password"></div>
+          <div class="item tenant-form-card">
+            <div class="tenant-form-head"><div class="item-title" data-icon="user-plus" id="tenantAdminCreateTitle"></div><div class="item-meta" id="tenantAdminCreateDesc"></div></div>
+            <div class="tenant-form-section tenant-form-section-first">
+              <div class="grid2">
+                <div><label for="tenantAdminTenantID" id="tenantAdminTenantLabel"></label><select id="tenantAdminTenantID"></select></div>
+                <div><label for="tenantAdminRole" id="tenantAdminRoleLabel"></label><select id="tenantAdminRole"><option value="tenant_admin">tenant_admin</option><option value="tenant_owner">tenant_owner</option></select></div>
+                <div><label for="tenantExtraAdminUsername" id="tenantExtraAdminUsernameLabel"></label><input id="tenantExtraAdminUsername" placeholder="tenant-admin"></div>
+                <div><label for="tenantExtraAdminEmail" id="tenantExtraAdminEmailLabel"></label><input id="tenantExtraAdminEmail" type="email" placeholder="tenant-admin@example.com"></div>
+                <div><label for="tenantExtraAdminName" id="tenantExtraAdminNameLabel"></label><input id="tenantExtraAdminName" placeholder="Tenant Admin"></div>
+                <div><label for="tenantExtraAdminPassword" id="tenantExtraAdminPasswordLabel"></label><input id="tenantExtraAdminPassword" type="password" autocomplete="new-password"></div>
+              </div>
             </div>
-            <div class="actions" style="margin-top:10px"><button class="btn-secondary" id="tenantAdminCreateBtn" type="button" onclick="createTenantAdmin()"></button></div>
+            <div class="actions tenant-form-actions"><button class="btn-secondary" id="tenantAdminCreateBtn" type="button" onclick="createTenantAdmin()"></button></div>
           </div>
         </div>
-        <div class="item" style="margin-top:10px;padding:12px 14px">
-          <div class="head" style="margin-bottom:8px"><div><div class="item-title" data-icon="list"><span id="tenantListTitle"></span> <span id="tenantCountBadge" class="badge info">0</span></div><div class="item-meta" id="tenantListDesc"></div></div></div>
+        <div class="item tenant-list-card">
+          <div class="tenant-list-toolbar">
+            <div><div class="item-title" data-icon="list"><span id="tenantListTitle"></span> <span id="tenantCountBadge" class="badge info">0</span></div><div class="item-meta" id="tenantListDesc"></div></div>
+            <div class="tenant-list-controls" id="tenantListControls">
+              <input id="tenantSearchInput" type="search" oninput="setTenantSearch(this.value)">
+              <select id="tenantStatusFilter" onchange="setTenantStatusFilter(this.value)">
+                <option value="all" id="tenantFilterAll"></option>
+                <option value="active" id="tenantFilterActive"></option>
+                <option value="inactive" id="tenantFilterInactive"></option>
+                <option value="deleted" id="tenantFilterDeleted"></option>
+              </select>
+            </div>
+          </div>
           <div id="tenantList"><div class="hint" id="tenantListEmpty"></div></div>
         </div>
-        <div class="item hidden" id="tenantEdgePolicy" hidden style="margin-top:10px;padding:12px 14px">
+        <div class="item hidden tenant-edge-card" id="tenantEdgePolicy" hidden>
           <div class="item-title" id="tenantEdgePolicyTitle"></div>
           <div class="item-meta" id="tenantEdgePolicyDesc"></div>
           <div id="tenantEdgeNodeList"></div>
-          <div class="grid2" style="margin-top:10px">
+          <div class="grid2 tenant-edge-grid">
             <div><label for="tenantEdgeTenant" id="tenantEdgeTenantLabel"></label><select id="tenantEdgeTenant"></select></div>
             <label class="tenant-check"><input id="tenantEdgeAllow" type="checkbox"><span id="tenantEdgeAllowLabel"></span></label>
             <div><label for="tenantEdgeMaxNodes" id="tenantEdgeMaxNodesLabel"></label><input id="tenantEdgeMaxNodes" inputmode="numeric"></div>
             <div><label for="tenantEdgeMaxStreams" id="tenantEdgeMaxStreamsLabel"></label><input id="tenantEdgeMaxStreams" inputmode="numeric"></div>
             <div><label for="tenantEdgeMaxViews" id="tenantEdgeMaxViewsLabel"></label><input id="tenantEdgeMaxViews" inputmode="numeric"></div>
           </div>
-          <div class="actions" style="margin-top:10px"><button class="btn-secondary" id="tenantEdgeSave" type="button" disabled></button></div>
+          <div class="actions"><button class="btn-secondary" id="tenantEdgeSave" type="button" disabled></button></div>
         </div>
       </section>
 
@@ -1728,7 +1753,7 @@
 <script defer src="/admin/admin.js?v=registered-20261127"></script>
 <script defer src="/admin/admin-tabs.js"></script>
 <script defer src="/admin/admin-lazy-module-loader.js"></script>
-<script defer src="/admin/tenant-tab.js"></script>
+<script defer src="/admin/tenant-tab.js?v=tenant-ui-20261202-1"></script>
 <script defer src="/admin/edge-policy-panel.js"></script>
 <script defer src="/admin/admin-ui.js"></script>
 <script defer src="/admin/center-tab.js"></script>

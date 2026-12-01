@@ -22,6 +22,9 @@ func TestBotNodePromptRegistersToTheConnectedHub(t *testing.T) {
 		"WITH_SRV=1",
 		"ENROLL_CODE=" + code,
 		"node_id",
+		"NODE_ACCESS=private",
+		"整文件换掉 desktopd.env",
+		"发码的那个租户",
 		"不要向 Hub Center 注册",
 		"不要写 BOTNODE_ENROLL_CODE",
 		"不要把 BOTNODE_SRV_ADDR 写成 off",
@@ -41,47 +44,79 @@ func TestBotNodePromptRegistersToTheConnectedHub(t *testing.T) {
 		t.Fatal("the visible row contains a secret")
 	}
 	again := botNodePrompt(rec, "ssh-secret", desktopNodePrivilege{root: true}, "0011223344556677", true)
-	if !strings.Contains(again, "不要用旧码重试") || !strings.Contains(again, "ENROLL_CODE=0011223344556677") {
+	if !strings.Contains(again, "不要用旧码重试") || !strings.Contains(again, "不要再注册") || !strings.Contains(again, "ENROLL_CODE=0011223344556677") {
 		t.Fatal(again)
 	}
 }
 
 func TestBotNodeProbeWaitsForHubRegistration(t *testing.T) {
 	healthy := `{"desktopd":true,"node_id":"","botnode":false,"enroll_left":false,"srv":false,"srv_token":false}`
-	if _, _, err := botNodeProbeDecision(healthy, false, "https://hub.example.test", false); err == nil || !strings.Contains(err.Error(), "正在注册") {
+	if _, _, err := botNodeProbeDecision(healthy, false, "https://hub.example.test", false, "", false); err == nil || !strings.Contains(err.Error(), "正在注册") {
 		t.Fatal(err)
 	}
-	if _, _, err := botNodeProbeDecision(healthy, false, "https://hub.example.test", true); err == nil || !strings.Contains(err.Error(), "注册失败") || strings.Contains(err.Error(), "正在") {
+	if _, _, err := botNodeProbeDecision(healthy, false, "https://hub.example.test", false, "", true); err == nil || !strings.Contains(err.Error(), "注册失败") || strings.Contains(err.Error(), "正在") {
 		t.Fatal(err)
 	}
-	registered := `{"desktopd":true,"node_id":"node-1","hub_url":"https://hub.example.test","botnode":true,"enroll_left":true,"srv":false,"srv_token":false}`
-	if _, _, err := botNodeProbeDecision(registered, false, "https://hub.example.test", false); err == nil || !strings.Contains(err.Error(), "正在注册") {
+	privateEnv := `"intranet":true,"public_url":"","advertise_host":"","hub_link_off":true`
+	registered := `{"desktopd":true,"node_id":"node-1","hub_url":"https://hub.example.test","botnode":true,"enroll_left":true,"srv":false,"srv_token":false,` + privateEnv + `}`
+	if _, _, err := botNodeProbeDecision(registered, false, "https://hub.example.test", false, "", false); err == nil || !strings.Contains(err.Error(), "正在注册") {
 		t.Fatal(err)
 	}
-	id, left, err := botNodeProbeDecision(registered, false, "https://hub.example.test", true)
+	id, left, err := botNodeProbeDecision(registered, false, "https://hub.example.test", false, "", true)
 	if err != nil || id != "node-1" || !left {
 		t.Fatalf("id=%s left=%v err=%v", id, left, err)
 	}
-	done := `{"desktopd":true,"node_id":"node-1","hub_url":"https://hub.example.test/","botnode":true,"enroll_left":false,"srv":true,"srv_token":true}`
-	if _, _, err := botNodeProbeDecision(done, true, "https://hub.example.test", false); err == nil || !strings.Contains(err.Error(), "正在收尾") {
+	done := `{"desktopd":true,"node_id":"node-1","hub_url":"https://hub.example.test/","botnode":true,"enroll_left":false,"srv":true,"srv_token":true,` + privateEnv + `}`
+	if _, _, err := botNodeProbeDecision(done, true, "https://hub.example.test", false, "", false); err == nil || !strings.Contains(err.Error(), "正在收尾") {
 		t.Fatal(err)
 	}
-	id, left, err = botNodeProbeDecision(done, true, "https://hub.example.test", true)
+	id, left, err = botNodeProbeDecision(done, true, "https://hub.example.test", false, "", true)
 	if err != nil || id != "node-1" || left {
 		t.Fatalf("srv id=%s left=%v err=%v", id, left, err)
 	}
-	if _, _, err := botNodeProbeDecision(registered, true, "https://hub.example.test", true); err == nil || !strings.Contains(err.Error(), "正在收尾") {
+	if _, _, err := botNodeProbeDecision(registered, true, "https://hub.example.test", false, "", true); err == nil || !strings.Contains(err.Error(), "正在收尾") {
 		t.Fatal(err)
 	}
-	restarting := `{"desktopd":true,"node_id":"node-1","hub_url":"https://hub.example.test","botnode":false,"enroll_left":false}`
-	if _, _, err := botNodeProbeDecision(restarting, false, "https://hub.example.test", true); err == nil || !strings.Contains(err.Error(), "正在") {
+	restarting := `{"desktopd":true,"node_id":"node-1","hub_url":"https://hub.example.test","botnode":false,"enroll_left":false,` + privateEnv + `}`
+	if _, _, err := botNodeProbeDecision(restarting, false, "https://hub.example.test", false, "", true); err == nil || !strings.Contains(err.Error(), "正在") {
 		t.Fatal(err)
 	}
-	wrong := `{"desktopd":true,"node_id":"node-1","hub_url":"https://other.example","botnode":true,"enroll_left":false}`
-	if _, _, err := botNodeProbeDecision(wrong, false, "https://hub.example.test", true); err == nil || !strings.Contains(err.Error(), "不是当前 Hub") {
+	wrong := `{"desktopd":true,"node_id":"node-1","hub_url":"https://other.example","botnode":true,"enroll_left":false,` + privateEnv + `}`
+	if _, _, err := botNodeProbeDecision(wrong, false, "https://hub.example.test", false, "", true); err == nil || !strings.Contains(err.Error(), "不是指定的 Hub") {
 		t.Fatal(err)
 	}
-	if _, _, err := botNodeProbeDecision(`{"desktopd":false}`, false, "https://hub.example.test", true); err == nil || !strings.Contains(err.Error(), "正在安装") {
+	defaultPort := `{"desktopd":true,"node_id":"node-1","hub_url":"https://hub.example.test:443","botnode":true,"enroll_left":false,"srv":false,"srv_token":false,` + privateEnv + `}`
+	if id, _, err := botNodeProbeDecision(defaultPort, false, "https://hub.example.test", false, "", true); err != nil || id != "node-1" {
+		t.Fatalf("default port id=%s err=%v", id, err)
+	}
+	if _, _, err := botNodeProbeDecision(`{"desktopd":false}`, false, "https://hub.example.test", false, "", true); err == nil || !strings.Contains(err.Error(), "正在安装") {
+		t.Fatal(err)
+	}
+	publicReady := `{"desktopd":true,"node_id":"node-1","hub_url":"https://hub.example.test","botnode":true,"enroll_left":false,"srv":false,"srv_token":false,"intranet":false,"public_url":"https://desktop.example.test/desk","advertise_host":"desktop.example.test","hub_link_off":true}`
+	id, left, err = botNodeProbeDecision(publicReady, false, "https://hub.example.test", true, "https://desktop.example.test/desk/", true)
+	if err != nil || id != "node-1" || left {
+		t.Fatalf("public id=%s left=%v err=%v", id, left, err)
+	}
+	publicPort := `{"desktopd":true,"node_id":"node-1","hub_url":"https://hub.example.test","botnode":true,"enroll_left":false,"srv":false,"srv_token":false,"intranet":false,"public_url":"https://desktop.example.test:443/desk","advertise_host":"desktop.example.test","hub_link_off":true}`
+	if id, _, err := botNodeProbeDecision(publicPort, false, "https://hub.example.test", true, "https://desktop.example.test/desk", true); err != nil || id != "node-1" {
+		t.Fatalf("public default port id=%s err=%v", id, err)
+	}
+	otherPath := `{"desktopd":true,"node_id":"node-1","hub_url":"https://hub.example.test","botnode":true,"enroll_left":false,"srv":false,"srv_token":false,"intranet":false,"public_url":"https://desktop.example.test/other","advertise_host":"desktop.example.test"}`
+	if _, _, err := botNodeProbeDecision(otherPath, false, "https://hub.example.test", true, "https://desktop.example.test/desk", true); err == nil || !strings.Contains(err.Error(), "注册失败") {
+		t.Fatal(err)
+	}
+	stillPrivate := `{"desktopd":true,"node_id":"node-1","hub_url":"https://hub.example.test","botnode":true,"enroll_left":false,` + privateEnv + `}`
+	if _, _, err := botNodeProbeDecision(stillPrivate, false, "https://hub.example.test", true, "https://desktop.example.test/desk", true); err == nil || !strings.Contains(err.Error(), "注册失败") || strings.Contains(err.Error(), "正在") {
+		t.Fatal(err)
+	}
+	if _, _, err := botNodeProbeDecision(publicReady, false, "https://hub.example.test", false, "", false); err == nil || !strings.Contains(err.Error(), "正在按接入方式改配置") {
+		t.Fatal(err)
+	}
+	hubLinkOn := `{"desktopd":true,"node_id":"node-1","hub_url":"https://hub.example.test","botnode":true,"enroll_left":false,"srv":false,"srv_token":false,"intranet":true,"public_url":"","advertise_host":"","hub_link_off":false}`
+	if _, _, err := botNodeProbeDecision(hubLinkOn, false, "https://hub.example.test", false, "", true); err == nil || !strings.Contains(err.Error(), "DESKTOPD_HUB_LINK=off") || strings.Contains(err.Error(), "正在") {
+		t.Fatal(err)
+	}
+	if _, _, err := botNodeProbeDecision(hubLinkOn, false, "https://hub.example.test", false, "", false); err == nil || !strings.Contains(err.Error(), "正在按接入方式改配置") {
 		t.Fatal(err)
 	}
 }
@@ -90,7 +125,7 @@ func TestBotNodeProbeDoesNotNeedHostPython(t *testing.T) {
 	if strings.Contains(botNodeProbeScript, "python3") || strings.Contains(botNodeProbeCommand(), "python3") {
 		t.Fatal("probe still calls python on the host")
 	}
-	for _, phrase := range []string{`"desktopd"`, `"node_id"`, `"hub_url"`, `"srv_token"`} {
+	for _, phrase := range []string{`"desktopd"`, `"node_id"`, `"hub_url"`, `"srv_token"`, `"intranet"`, `"advertise_host"`, `"hub_link_off"`, `DESKTOPD_INTRANET=//p' /etc/maclaw/desktopd.env 2>/dev/null | tail -n 1`, `DESKTOPD_HUB_LINK=//p' /etc/maclaw/desktopd.env 2>/dev/null | tail -n 1`} {
 		if !strings.Contains(botNodeProbeScript, phrase) {
 			t.Fatalf("probe script missing %s", phrase)
 		}
@@ -157,6 +192,69 @@ func TestBotNodeHostBusyIgnoresItsOwnRecord(t *testing.T) {
 	}
 	if !botNodeHostBusy(records, "bn_b", "10.0.0.1", 22) {
 		t.Fatal("a second install was allowed onto a live host")
+	}
+}
+
+func TestBotNodePromptForAPublicNodeNamesTheBrowserURL(t *testing.T) {
+	rec := BotNodeRecord{
+		Host: "203.0.113.20", Port: 22, User: "root", WithSrv: true,
+		HubURL: "https://hub.example.test", Public: true, PublicURL: "https://desktop.example.test/desk",
+	}
+	prompt := botNodePrompt(rec, "pw", desktopNodePrivilege{root: true}, "AABBCCDDEEFF0011", false)
+	for _, phrase := range []string{
+		"NODE_ACCESS=public",
+		"PUBLIC_URL=https://desktop.example.test/desk",
+		"PUBLIC_HOST=desktop.example.test",
+		"不要写 DESKTOPD_INTRANET",
+	} {
+		if !strings.Contains(prompt, phrase) {
+			t.Fatalf("prompt missing %q", phrase)
+		}
+	}
+	if strings.Contains(prompt, "NODE_ACCESS=private") || strings.Contains(prompt, "私有节点不要设置") {
+		t.Fatal(prompt)
+	}
+}
+
+func TestBotNodeHubAddressIsTheTypedHub(t *testing.T) {
+	if _, err := botNodeHubAddress("hub.example"); err == nil {
+		t.Fatal("a bare host was accepted")
+	}
+	if _, err := botNodeHubAddress("https://hub.example.test/docs/botnode"); err == nil {
+		t.Fatal("a path was accepted")
+	}
+	got, err := botNodeHubAddress(" https://hub.example.test/ ")
+	if err != nil || got != "https://hub.example.test" {
+		t.Fatalf("got %q %v", got, err)
+	}
+	if !botNodeSameHub("https://hub.example.test:443", "https://hub.example.test/") || !botNodeSameHub("http://hub.example.test:80", "http://hub.example.test") {
+		t.Fatal("the default port is still the same Hub")
+	}
+	if botNodeSameHub("https://hub.example.test:8443", "https://hub.example.test") || botNodeSameHub("http://hub.example.test", "https://hub.example.test") || botNodeSameHub("https://hub.example.test/edge", "https://hub.example.test") {
+		t.Fatal("a different port, scheme, or path was treated as the same Hub")
+	}
+	public, raw, err := botNodeAccess("public", "https://desktop.example.test/desk/")
+	if err != nil || !public || raw != "https://desktop.example.test/desk" {
+		t.Fatalf("public %v %q %v", public, raw, err)
+	}
+	if _, _, err := botNodeAccess("public", ""); err == nil {
+		t.Fatal("public without a url")
+	}
+	if public, _, err := botNodeAccess("", ""); err != nil || public {
+		t.Fatalf("empty access public=%v err=%v", public, err)
+	}
+	a := &App{testHomeDir: t.TempDir()}
+	if _, err := a.DeployBotNode(BotNodeDeployRequest{
+		Host: "203.0.113.20", User: "root", Password: "pw",
+		EnrollCode: "AABBCCDDEEFF0011", HubURL: "not-a-hub",
+	}); err == nil || !strings.Contains(err.Error(), "Hub 地址") {
+		t.Fatal(err)
+	}
+	if _, err := a.DeployBotNode(BotNodeDeployRequest{
+		Host: "203.0.113.20", User: "root", Password: "pw",
+		EnrollCode: "AABBCCDDEEFF0011", HubURL: "https://hub.example.test", Access: "public",
+	}); err == nil || !strings.Contains(err.Error(), "对外地址") {
+		t.Fatal(err)
 	}
 }
 

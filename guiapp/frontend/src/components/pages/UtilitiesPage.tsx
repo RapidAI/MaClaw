@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import './UtilitiesPage.css';
 import { EventsOn, BrowserOpenURL, ClipboardSetText } from '../../../wailsjs/runtime';
-import { ClearBotNodeResult, ClearHubDeployResult, DeployBotNode, DeployHub, ListBotNodes, ListHubDeploys, RegisterBotNode } from '../../../wailsjs/go/main/App';
+import { ClearBotNodeResult, ClearHubDeployResult, DeployBotNode, DeployHub, ListBotNodes, ListHubDeploys, LoadConfig, RegisterBotNode } from '../../../wailsjs/go/main/App';
 import { EVENT_EXPERTS_CHANGED, EVENT_SURVEY_UPDATED } from '../../constants/events';
 import { ConfirmDialog } from '../modals/ConfirmDialog';
 import { useDialog } from '../CustomDialog';
@@ -99,6 +99,8 @@ type BotNodeRow = {
     can_sudo?: boolean;
     with_srv?: boolean;
     hub_url?: string;
+    public?: boolean;
+    public_url?: string;
     node_id?: string;
     status: string;
     message?: string;
@@ -564,11 +566,15 @@ export const UtilitiesPage = ({
     const [botPassword, setBotPassword] = useState('');
     const [botSudo, setBotSudo] = useState(false);
     const [botWithSrv, setBotWithSrv] = useState(false);
+    const [botHub, setBotHub] = useState('');
+    const [botHubTouched, setBotHubTouched] = useState(false);
+    const [botAccess, setBotAccess] = useState<'private' | 'public'>('private');
+    const [botPublicURL, setBotPublicURL] = useState('');
     const [botCode, setBotCode] = useState('');
     const [botBusy, setBotBusy] = useState(false);
     const [botError, setBotError] = useState('');
     const [botRows, setBotRows] = useState<BotNodeRow[]>([]);
-    const [botRetry, setBotRetry] = useState<Record<string, { password: string; code: string }>>({});
+    const [botRetry, setBotRetry] = useState<Record<string, { password: string; code: string; hub?: string; access?: 'private' | 'public'; publicUrl?: string }>>({});
     // The tools and AI expert entries share the same lazy page instance. A
     // sub-page (for example, the survey editor) must never leak into the
     // other entry when the user switches the left rail button.
@@ -1435,16 +1441,20 @@ export const UtilitiesPage = ({
         hubDeployEmpty: tailText(lang ?? "", 'No Hub installs yet', '还没有部署记录'),
         mcpServerCard: tailText(lang ?? "", 'MCP server', 'MCP服务器'),
         mcpServerDesc: tailText(lang ?? "", 'Let Cursor, Claude, and Codex create tasks on this computer and read the results', '让 Cursor、Claude、Codex 在这台电脑上创建任务并取回结果'),
-        botNodeCard: tailText(lang ?? "", 'Private bot node', '私有Bot节点'),
-        botNodeDesc: tailText(lang ?? "", 'Install desktopd and a bot node, then register it to this Hub with an enroll code', '安装 desktopd 与 bot 节点，并用注册码注册到当前 Hub'),
+        botNodeCard: tailText(lang ?? "", 'Bot and MaClawSrv install', 'bot及MaClawSrv安装'),
+        botNodeDesc: tailText(lang ?? "", 'Install desktopd and a bot node, optionally MaClawSrv, and register them into a tenant on the Hub you name', '安装 desktopd 与 bot 节点，可选 MaClawSrv，用注册码注册到指定 Hub 的租户'),
         botNodeName: tailText(lang ?? "", 'Name (optional)', '名称（可选）'),
         botNodeSudo: tailText(lang ?? "", 'This account can sudo', '这个账号可以 sudo'),
         botNodeWithSrv: tailText(lang ?? "", 'Also install MaClawSrv', '同时安装 MaClawSrv'),
         botNodeCode: tailText(lang ?? "", 'Enroll code', '注册码'),
-        botNodeCodeHint: tailText(lang ?? "", 'Ask the Hub admin: Bot management, Bot nodes, Generate intranet enroll code. 16 hex digits, valid for 3 hours, one use. The install waits until desktopd is healthy, then botnode exchanges this code with this Hub.', '向已连接 Hub 的管理员要：Bot 管理 → Bot 节点 → 生成内网注册码。16 位，3 小时内有效，只能用一次。安装会等 desktopd 健康后，再用这个码向这台 Hub 注册。'),
+        botNodeAccess: tailText(lang ?? "", 'Access', '接入'),
+        botNodePrivate: tailText(lang ?? "", 'Private', '私有'),
+        botNodePublic: tailText(lang ?? "", 'Public', '公网'),
+        botNodePublicURL: tailText(lang ?? "", 'Public address', '对外地址'),
+        botNodeCodeHint: tailText(lang ?? "", 'The code belongs to one tenant on the Hub address above. Ask that Hub\'s admin: Bot management, Bot nodes, Generate intranet enroll code. 16 hex digits, valid for 3 hours, one use. Private keeps the outbound tunnel. Public also needs the https address browsers open; port 18081 stays on the machine.', '注册码只属于上面这台 Hub 上的一个租户。向这台 Hub 的管理员要：Bot 管理 → Bot 节点 → 生成内网注册码。私有和公网用同一张码。16 位，3 小时内有效，只能用一次。私有节点只出站连 Hub。公网节点还要填浏览器能打开的地址，18081 仍只监听本机。'),
         botNodeConfirm: tailText(lang ?? "", 'Install and register', '确认安装并注册'),
         botNodeWorking: tailText(lang ?? "", 'Installing…', '正在安装…'),
-        botNodeEmpty: tailText(lang ?? "", 'No private nodes yet', '还没有私有节点'),
+        botNodeEmpty: tailText(lang ?? "", 'No installs yet', '还没有安装记录'),
         botNodeRegister: tailText(lang ?? "", 'Register with a new code', '用新码注册'),
         botNodeRegisterHint: tailText(lang ?? "", 'The previous code was not reused. Ask the admin for a new one after desktopd is healthy.', '不会重试旧码。desktopd 已经健康时，向管理员要一张新码再注册。'),
         deploySectionHub: tailText(lang ?? "", 'Deploy a new Hub', '部署新 Hub'),
@@ -2531,6 +2541,15 @@ export const UtilitiesPage = ({
         const off = EventsOn('bot-nodes-changed', () => { void refreshBotNodes(); });
         return () => { if (typeof off === 'function') off(); };
     }, [active, view, refreshBotNodes]);
+    useEffect(() => {
+        if (view !== 'bot-node' || botHubTouched) return;
+        let cancelled = false;
+        void LoadConfig().then((cfg) => {
+            const url = String((cfg as { remote_hub_url?: string } | null)?.remote_hub_url || '').trim().replace(/\/+$/, '');
+            if (!cancelled && url) setBotHub((prev) => prev || url);
+        }).catch(() => { /* a new Hub is typed by hand */ });
+        return () => { cancelled = true; };
+    }, [view, botHubTouched]);
     const submitBotNode = async () => {
         setBotError('');
         setBotBusy(true);
@@ -2543,6 +2562,9 @@ export const UtilitiesPage = ({
                 password: botPassword,
                 can_sudo: botSudo,
                 with_srv: botWithSrv,
+                hub_url: botHub.trim(),
+                access: botAccess,
+                public_url: botAccess === 'public' ? botPublicURL.trim() : '',
                 enroll_code: botCode.trim(),
             });
             setBotPassword('');
@@ -2554,12 +2576,26 @@ export const UtilitiesPage = ({
             if (mountedRef.current) setBotBusy(false);
         }
     };
-    const submitBotNodeEnroll = async (id: string) => {
+    const patchBotRetry = (id: string, patch: Partial<{ password: string; code: string; hub?: string; access?: 'private' | 'public'; publicUrl?: string }>) => {
+        setBotRetry((prev) => ({
+            ...prev,
+            [id]: { ...({ password: '', code: '' }), ...prev[id], ...patch },
+        }));
+    };
+    const submitBotNodeEnroll = async (id: string, row: BotNodeRow) => {
         const draft = botRetry[id] ?? { password: '', code: '' };
+        const access = draft.access ?? (row.public ? 'public' : 'private');
         setBotError('');
         setBotBusy(true);
         try {
-            await RegisterBotNode({ id, password: draft.password, enroll_code: draft.code.trim() });
+            await RegisterBotNode({
+                id,
+                password: draft.password,
+                enroll_code: draft.code.trim(),
+                hub_url: (draft.hub ?? row.hub_url ?? '').trim(),
+                access,
+                public_url: access === 'public' ? (draft.publicUrl ?? row.public_url ?? '').trim() : '',
+            });
             setBotRetry((prev) => ({ ...prev, [id]: { password: '', code: '' } }));
             await refreshBotNodes();
         } catch (err) {
@@ -2646,6 +2682,26 @@ export const UtilitiesPage = ({
                             <span>{t.botNodeCode}</span>
                             <input className="utilities-input" value={botCode} onChange={(event) => setBotCode(event.target.value)} autoComplete="off" spellCheck={false} required />
                         </label>
+                        <label className="utilities-deploy-field utilities-deploy-field--full">
+                            <span>{t.deployBotHubUrl}</span>
+                            <input className="utilities-input" value={botHub} onChange={(event) => { setBotHubTouched(true); setBotHub(event.target.value); }} autoComplete="off" spellCheck={false} required placeholder="https://hub.example.com" />
+                        </label>
+                        <div className="utilities-deploy-checks utilities-deploy-field--full" role="radiogroup" aria-label={t.botNodeAccess}>
+                            <label className="utilities-deploy-check">
+                                <input type="radio" name="bot-node-access" checked={botAccess === 'private'} onChange={() => setBotAccess('private')} />
+                                {t.botNodePrivate}
+                            </label>
+                            <label className="utilities-deploy-check">
+                                <input type="radio" name="bot-node-access" checked={botAccess === 'public'} onChange={() => setBotAccess('public')} />
+                                {t.botNodePublic}
+                            </label>
+                        </div>
+                        {botAccess === 'public' ? (
+                            <label className="utilities-deploy-field utilities-deploy-field--full">
+                                <span>{t.botNodePublicURL}</span>
+                                <input className="utilities-input" value={botPublicURL} onChange={(event) => setBotPublicURL(event.target.value)} autoComplete="off" spellCheck={false} required placeholder="https://desktop.example.com" />
+                            </label>
+                        ) : null}
                         <div className="utilities-deploy-checks utilities-deploy-field--full">
                             <label className="utilities-deploy-check">
                                 <input type="checkbox" checked={botSudo} onChange={(event) => setBotSudo(event.target.checked)} />
@@ -2690,6 +2746,7 @@ export const UtilitiesPage = ({
                                                 ) : (
                                                     <span className="utilities-deploy-record__name utilities-deploy-record__name--mono">{row.user}@{row.host}:{row.port || 22}</span>
                                                 )}
+                                                {row.public ? <span className="utilities-deploy-record__chip">{t.botNodePublic}</span> : <span className="utilities-deploy-record__chip">{t.botNodePrivate}</span>}
                                                 {row.with_srv ? <span className="utilities-deploy-record__chip">MaClawSrv</span> : null}
                                             </div>
                                             <span className="utilities-deploy-record__badge" data-status={row.status}>
@@ -2705,6 +2762,12 @@ export const UtilitiesPage = ({
                                                         <dd><code>{row.hub_url}</code>{deployCopyButton(`bot-hub-${row.id}`, row.hub_url)}</dd>
                                                     </div>
                                                 ) : null}
+                                                {row.public_url ? (
+                                                    <div className="utilities-deploy-record__field">
+                                                        <dt>{t.botNodePublicURL}</dt>
+                                                        <dd><code>{row.public_url}</code>{deployCopyButton(`bot-public-${row.id}`, row.public_url)}</dd>
+                                                    </div>
+                                                ) : null}
                                                 {row.node_id ? (
                                                     <div className="utilities-deploy-record__field">
                                                         <dt>{t.deployBotNodeId}</dt>
@@ -2715,23 +2778,37 @@ export const UtilitiesPage = ({
                                         ) : null}
                                         {row.message ? <p className="utilities-deploy-record__message">{row.message}</p> : null}
                                         {canRetry ? (
-                                            <form className="utilities-deploy-record__retry" onSubmit={(event) => { event.preventDefault(); void submitBotNodeEnroll(row.id); }}>
+                                            <form className="utilities-deploy-record__retry" onSubmit={(event) => { event.preventDefault(); void submitBotNodeEnroll(row.id, row); }}>
                                                 <p className="utilities-deploy-record__retry-note">{t.botNodeRegisterHint}</p>
                                                 <div className="utilities-deploy-record__retry-grid">
                                                     <label className="utilities-deploy-field">
+                                                        <span>{t.deployBotHubUrl}</span>
+                                                        <input className="utilities-input" value={retry.hub ?? row.hub_url ?? ''} autoComplete="off" spellCheck={false} onChange={(event) => patchBotRetry(row.id, { hub: event.target.value })} required />
+                                                    </label>
+                                                    <div className="utilities-deploy-checks utilities-deploy-field--full" role="radiogroup" aria-label={t.botNodeAccess}>
+                                                        <label className="utilities-deploy-check">
+                                                            <input type="radio" name={`bot-retry-access-${row.id}`} checked={(retry.access ?? (row.public ? 'public' : 'private')) === 'private'} onChange={() => patchBotRetry(row.id, { access: 'private' })} />
+                                                            {t.botNodePrivate}
+                                                        </label>
+                                                        <label className="utilities-deploy-check">
+                                                            <input type="radio" name={`bot-retry-access-${row.id}`} checked={(retry.access ?? (row.public ? 'public' : 'private')) === 'public'} onChange={() => patchBotRetry(row.id, { access: 'public' })} />
+                                                            {t.botNodePublic}
+                                                        </label>
+                                                    </div>
+                                                    <label className="utilities-deploy-field">
                                                         <span>{tailText(lang ?? '', 'SSH password', 'SSH 密码')}</span>
-                                                        <input className="utilities-input" type="password" value={retry.password} autoComplete="off" onChange={(event) => {
-                                                            const value = event.target.value;
-                                                            setBotRetry((prev) => ({ ...prev, [row.id]: { password: value, code: prev[row.id]?.code ?? '' } }));
-                                                        }} required />
+                                                        <input className="utilities-input" type="password" value={retry.password} autoComplete="off" onChange={(event) => patchBotRetry(row.id, { password: event.target.value })} required />
                                                     </label>
                                                     <label className="utilities-deploy-field">
                                                         <span>{t.botNodeCode}</span>
-                                                        <input className="utilities-input" value={retry.code} autoComplete="off" spellCheck={false} onChange={(event) => {
-                                                            const value = event.target.value;
-                                                            setBotRetry((prev) => ({ ...prev, [row.id]: { password: prev[row.id]?.password ?? '', code: value } }));
-                                                        }} required />
+                                                        <input className="utilities-input" value={retry.code} autoComplete="off" spellCheck={false} onChange={(event) => patchBotRetry(row.id, { code: event.target.value })} required />
                                                     </label>
+                                                    {(retry.access ?? (row.public ? 'public' : 'private')) === 'public' ? (
+                                                        <label className="utilities-deploy-field">
+                                                            <span>{t.botNodePublicURL}</span>
+                                                            <input className="utilities-input" value={retry.publicUrl ?? row.public_url ?? ''} autoComplete="off" spellCheck={false} placeholder="https://desktop.example.com" onChange={(event) => patchBotRetry(row.id, { publicUrl: event.target.value })} required />
+                                                        </label>
+                                                    ) : null}
                                                 </div>
                                                 <div className="utilities-deploy-record__retry-actions">
                                                     <button type="submit" aria-busy={botBusy || undefined} className="utilities-btn utilities-btn--primary utilities-deploy-card__submit" disabled={botBusy}>{t.botNodeRegister}</button>

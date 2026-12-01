@@ -2216,6 +2216,10 @@ type sharedAgentLoopCallbacks struct {
 	taskAnchor      *taskIdentityAnchor
 	tools           []map[string]interface{}
 	semanticSurface *semanticCallSurface
+	// boundHostRefusal runs after a plugin deny and path confinement, and
+	// before observer hooks. A refusal has not started the host tool, so
+	// neither pre_tool_call nor post_tool_call is sent. Nil skips the check.
+	boundHostRefusal func(tool.CanonicalRequest) (tool.SelectionExecutionResult, bool)
 	// dataOntologyAuth is a copy of the live knowledge-read grant scope when
 	// this request listed check and ask. The two names are not grants: a
 	// grant-map entry would mint a selection.
@@ -3294,6 +3298,19 @@ func (c *sharedAgentLoopCallbacks) IsToolCallAllowed(name, argsJSON string) (boo
 		}
 		return false, reason
 	}
+	// A command that writes file bytes is fs.write.local, not the shell.
+	// The shell grant stays for git, a compiler, and local commands. On
+	// Windows that shell is cmd.exe, so python -c and a redirection are
+	// not how a passage is edited. The model names write_file itself.
+	writeGranted := c != nil && c.semanticGrantNamed("write_file")
+	// edit_file is not on the function list. A model that calls the row
+	// name anyway never reaches the write grant. Say which call to make.
+	if c != nil && semanticSurfaceIsModelDiscovery(c.semanticSurface) && discoveryFileEditAlias(resolved) {
+		return false, discoveryFileEditAliasDenyReason(resolved, writeGranted)
+	}
+	if reason := shellWorkspaceFileEditRejectReason(resolved, argsJSON, writeGranted); reason != "" {
+		return false, reason
+	}
 	if rejected := c.discoveryDispatchRejection(name); rejected != "" {
 		return false, strings.TrimPrefix(rejected, "[system rejected] ")
 	}
@@ -3788,6 +3805,12 @@ func (c *sharedAgentLoopCallbacks) ToolDenialMessage(name string) string {
 			return "Error: " + reason
 		}
 	}
+	// IsToolAllowed is false for edit_file, and authorizeLoopTool returns
+	// this text without asking IsToolCallAllowed. An empty or generic
+	// policy sentence is how the edit name stayed unexplained.
+	if c != nil && semanticSurfaceIsModelDiscovery(c.semanticSurface) && discoveryFileEditAlias(name) {
+		return "Error: " + discoveryFileEditAliasDenyReason(name, c.semanticGrantNamed("write_file"))
+	}
 	if msg := semanticUnissuedGeneratePDFDenial(c, name); msg != "" {
 		return msg
 	}
@@ -3914,6 +3937,7 @@ func (c *sharedAgentLoopCallbacks) UpgradeLightPromptToFull(reason string) bool 
 		// BuildToolsForModelRequest derives the new phase and complete replacement
 		// only after RunLoop opens the next real request boundary.
 		c.systemPrompt = c.systemPromptWithTaskAnchor(c.refreshedSystemPrompt(agent.CompactQueryForEmbedding(semanticUserIntentText(c.userText))))
+		c.notePluginPromptGrants()
 	}
 	log.Printf("[shared-loop] light→full prompt upgrade reason=%s", reason)
 	// A full execution profile can still use a light prompt profile as an
@@ -4251,6 +4275,27 @@ func (c *sharedAgentLoopCallbacks) PetitionToolCall(name string) (bool, string) 
 		}
 		if strings.TrimSpace(message) == "" {
 			message = webFetchSuppliedURLCallMessage(c.userText)
+		}
+		return false, message
+	}
+	// edit_file and edit_lines are the same capability as write_file, and
+	// they are not petitionable names. An exact inventory match used to fail
+	// the petition and the page said the edit tool was not loaded. Grant
+	// write_file instead. The substituted text names write_file's arguments
+	// and does not say to reuse the alias call. Classified and coding
+	// surfaces keep their own edit tools, so this redirect is discovery only.
+	// An open catalog miss still refuses the inner write_file petition.
+	if semanticSurfaceIsModelDiscovery(c.semanticSurface) && discoveryFileEditAlias(name) {
+		call := discoveryFileEditAliasCallMessage([]string{strings.TrimSpace(name)})
+		if c.semanticGrantNamed("write_file") {
+			return true, call
+		}
+		granted, message := c.PetitionToolCall("write_file")
+		if granted || c.semanticGrantNamed("write_file") {
+			return true, call
+		}
+		if strings.TrimSpace(message) == "" {
+			message = call
 		}
 		return false, message
 	}
@@ -4623,6 +4668,7 @@ func (c *sharedAgentLoopCallbacks) leaveLightProfileForUnsafePetition(parent too
 	intentText := semanticUserIntentText(c.userText)
 	c.systemPrompt = ensureTurnGrantPromptFence(c.systemPromptWithTaskAnchor(c.refreshedSystemPrompt(agent.CompactQueryForEmbedding(intentText))), turnGrantClassification(c.semanticSurface))
 	c.systemPrompt = ensureContentRetrievalOrderPrompt(c.systemPrompt, c.userText, semanticSurfaceIsModelDiscovery(c.semanticSurface), c.loopCtx != nil && c.loopCtx.LansengerGroupPermissions != nil)
+	c.notePluginPromptGrants()
 	c.petitionPromptReady = true
 	log.Printf("[semantic-routing] petition left the light prompt: plan has a selection the light authorizer would drop")
 }
@@ -7781,30 +7827,31 @@ func (c *sharedAgentLoopCallbacks) executeSemanticToolCallWithEpoch(functionName
 	// correctable slip into a burned one-shot grant. The fail-closed raw
 	// digest keeps an invalid body distinguishable from any valid canonical
 	// request under the same host call ID.
-	result := ""
-	paused := false
 	if err != nil {
 		// The arguments never reached an adapter. Do not tell observers that
 		// a tool ran.
 		_, _ = dispatchAdmittedJournalTool(err, functionName, func() tool.SelectionExecutionResult {
 			return tool.SelectionExecutionResult{}
 		})
-		result = semanticModelParameterRejection(semanticCanonicalRejectionText(err))
-	} else {
-		result, paused = c.executeSemanticToolWithCanonical(functionName, grant, canonicalArgs)
+		result := semanticModelParameterRejection(semanticCanonicalRejectionText(err))
+		if _, journalErr := c.semanticSurface.hostCalls.Complete(identity, fingerprint, requestDigest, result, time.Now().UTC()); journalErr != nil {
+			return "[system rejected] " + journalErr.Error()
+		}
+		return result
 	}
+	host, model, paused := c.executeSemanticToolWithCanonical(functionName, grant, canonicalArgs)
 	if paused {
 		// The adapter paused after admission. Completing that text would
 		// make this call id replay a question. The MCP write question is
 		// asked before Acquire, so this is only the backstop.
-		return result
+		return model
 	}
-	if _, journalErr := c.semanticSurface.hostCalls.Complete(identity, fingerprint, requestDigest, result, time.Now().UTC()); journalErr != nil {
+	if _, journalErr := c.semanticSurface.hostCalls.Complete(identity, fingerprint, requestDigest, host, time.Now().UTC()); journalErr != nil {
 		// The adapter may have run, but a host cannot safely report a result that
 		// it failed to durably correlate with the original model call.
 		return "[system rejected] " + journalErr.Error()
 	}
-	return result
+	return model
 }
 
 // executeCoordinatedSemanticToolCall is the App-hosted execution path. It
@@ -7885,10 +7932,18 @@ func (c *sharedAgentLoopCallbacks) executeCoordinatedSemanticToolCall(functionNa
 		}
 	}()
 	result, selected, err := c.semanticSurface.executor.ExecuteAdmitted(selection, c.semanticSurface.scope, c.semanticSurface.plan, func(selection tool.PlannedSelection) tool.SelectionExecutionResult {
-		return observePluginAround(functionName, func() tool.SelectionExecutionResult {
-			ctx, cancel := c.semanticDynamicExecutionContext()
-			defer cancel()
-			return c.executeBoundSemanticSelectionCanonicalWithContext(agentservice.WithDynamicSemanticAdmission(ctx, admission), selection, canonical, true)
+		ctx, cancel := c.semanticDynamicExecutionContext()
+		defer cancel()
+		// Refusals that have not started the adapter return before
+		// runAdmittedHostTool notifies. The receipt digest stays on the
+		// executed original; rewrite happens only on the model string.
+		prev := c.boundHostRefusal
+		c.boundHostRefusal = func(next tool.CanonicalRequest) (tool.SelectionExecutionResult, bool) {
+			return c.refuseBoundHostBeforeStart(selection, next)
+		}
+		defer func() { c.boundHostRefusal = prev }()
+		return c.runAdmittedHostTool(functionName, canonical, func(next tool.CanonicalRequest) tool.SelectionExecutionResult {
+			return c.executeBoundSemanticSelectionCanonicalWithContext(agentservice.WithDynamicSemanticAdmission(ctx, admission), selection, next, true)
 		})
 	})
 	if err != nil {
@@ -7915,6 +7970,18 @@ func (c *sharedAgentLoopCallbacks) executeCoordinatedSemanticToolCall(functionNa
 			}
 		}
 		return result.Result
+	}
+	// A plugin deny or a rewritten path that never started is Unexecuted even
+	// when the dynamic coordinator owns the row. Retract before the finished
+	// dispatch path, which does not match Unexecuted and must not record
+	// plugin_tool_error or Unknown.
+	if result.Unexecuted && c.semanticPreparedDelivery == nil && len(c.semanticSurface.pendingArtifacts[selected.ID]) == 0 && tool.ArgumentRejectionWithoutEffect(result) {
+		if err := c.semanticSurface.coordinator.RetractUnexecuted(admission); err != nil {
+			log.Printf("[semantic-routing] unexecuted plugin refusal for %s stayed admitted: %v", selected.ID, err)
+		} else {
+			delete(c.semanticSurface.pendingArtifacts, selected.ID)
+			return semanticUnexecutedModelRejection(result.Result)
+		}
 	}
 	// An argument refusal that the adapter still evaluates after Admit never
 	// produced an effect. Completing it as failed would make the selection an
@@ -7988,7 +8055,7 @@ func (c *sharedAgentLoopCallbacks) executeCoordinatedSemanticToolCall(functionNa
 		if err := c.retireSemanticToolSurface(functionName, selected.ID); err != nil {
 			return "[system rejected] semantic_plan_retire_failed"
 		}
-		return result.Result
+		return pluginModelText(functionName, result.Result, result)
 	}
 	if !result.Succeeded || semanticSelectionFailed(result.Result) {
 		delete(c.semanticSurface.pendingArtifacts, selected.ID)
@@ -7998,7 +8065,7 @@ func (c *sharedAgentLoopCallbacks) executeCoordinatedSemanticToolCall(functionNa
 		// child revision. Do not apply this to builtin/channel failures: only a
 		// selected dynamic binding can be refreshed without changing the need.
 		if semanticSelectionIsDynamic(selected) && semanticReplanFailureEligible(result.ReasonCode) && c.replanAfterSemanticLifecycleFailure(result.ReasonCode) {
-			return result.Result
+			return pluginModelText(functionName, result.Result, result)
 		}
 		return c.retireRejectedSemanticTool(functionName, selected.ID, result.Result, result.ReasonCode)
 	}
@@ -8008,9 +8075,9 @@ func (c *sharedAgentLoopCallbacks) executeCoordinatedSemanticToolCall(functionNa
 	delete(c.semanticSurface.pendingArtifacts, selected.ID)
 	note, err := c.advanceSemanticToolSurface(selected.ID)
 	if err != nil {
-		return semanticAdvanceAfterSuccess(result.Result, err)
+		return semanticAdvanceAfterSuccess(pluginModelText(functionName, result.Result, result), err)
 	}
-	return result.Result + note
+	return pluginModelText(functionName, result.Result, result) + note
 }
 
 // replanAfterSemanticLifecycleFailure advances only a binding-invalidated
@@ -8076,14 +8143,21 @@ func semanticSelectionByID(plan tool.ToolPlan, selectionID string) (tool.Planned
 	return tool.PlanSelectionByID(plan, selectionID)
 }
 
-func (c *sharedAgentLoopCallbacks) executeSemanticToolWithCanonical(functionName string, grant tool.InvocationGrant, canonicalArgs tool.CanonicalRequest) (string, bool) {
+func (c *sharedAgentLoopCallbacks) executeSemanticToolWithCanonical(functionName string, grant tool.InvocationGrant, canonicalArgs tool.CanonicalRequest) (string, string, bool) {
 	// The journal caller asks before Acquire. Execute still consumes the
 	// grant before the adapter, so a pause that reaches this function must
 	// not be recorded as a finished host call.
 	invoke := func(active tool.InvocationGrant) (tool.SelectionExecutionResult, tool.PlannedSelection, error) {
 		return c.semanticSurface.executor.Execute(active, semanticGrantValidateScope(c.semanticSurface.scope, active.Scope), c.semanticSurface.plan, c.semanticSurface.completed, func(selection tool.PlannedSelection) tool.SelectionExecutionResult {
 			observed, _ := dispatchAdmittedJournalTool(nil, functionName, func() tool.SelectionExecutionResult {
-				return c.executeBoundSemanticSelectionCanonical(selection, canonicalArgs)
+				prev := c.boundHostRefusal
+				c.boundHostRefusal = func(next tool.CanonicalRequest) (tool.SelectionExecutionResult, bool) {
+					return c.refuseBoundHostBeforeStart(selection, next)
+				}
+				defer func() { c.boundHostRefusal = prev }()
+				return c.runAdmittedHostTool(functionName, canonicalArgs, func(next tool.CanonicalRequest) tool.SelectionExecutionResult {
+					return c.executeBoundSemanticSelectionCanonical(selection, next)
+				})
 			})
 			return observed
 		})
@@ -8092,33 +8166,46 @@ func (c *sharedAgentLoopCallbacks) executeSemanticToolWithCanonical(functionName
 	// consume a successor the host-call row does not name.
 	execResult, selection, err := invoke(grant)
 	if err != nil {
-		return c.semanticRouteAuthorityLossResult(err, "[system rejected] "+err.Error()), false
+		text := c.semanticRouteAuthorityLossResult(err, "[system rejected] "+err.Error())
+		return text, text, false
 	}
+	return c.journalPluginTexts(functionName, selection, execResult)
+}
+
+// journalPluginTexts splits one executed result. The first string is stored
+// by the host-call journal. The second is what the model reads. A rewrite
+// touches only the second string.
+func (c *sharedAgentLoopCallbacks) journalPluginTexts(functionName string, selection tool.PlannedSelection, execResult tool.SelectionExecutionResult) (string, string, bool) {
 	result := execResult.Result
-	if execResult.Paused {
-		return result, true
-	}
-	// See executeSemanticTool.  The canonical/journalled path has identical
-	// receipt semantics: retire the current opaque function without projecting
-	// a successful plan dependency.
-	if execResult.AwaitingReceipt {
+	host := result
+	paused := false
+	switch {
+	case execResult.Paused:
+		paused = true
+	case execResult.Unexecuted:
+		host = semanticUnexecutedModelRejection(result)
+	case execResult.AwaitingReceipt:
+		// See executeSemanticTool. The canonical path retires the current
+		// opaque function without projecting a successful plan dependency.
 		if err := c.retireSemanticToolSurface(functionName, selection.ID); err != nil {
-			return "[system rejected] semantic_plan_retire_failed", false
+			host = "[system rejected] semantic_plan_retire_failed"
 		}
-		return result, false
-	}
-	if !execResult.Succeeded || semanticSelectionFailed(result) {
+	case !execResult.Succeeded || semanticSelectionFailed(result):
 		delete(c.semanticSurface.pendingArtifacts, selection.ID)
-		return c.retireRejectedSemanticTool(functionName, selection.ID, result, execResult.ReasonCode), false
+		host = c.retireRejectedSemanticTool(functionName, selection.ID, result, execResult.ReasonCode)
+	default:
+		if err := c.registerSemanticArtifacts(selection.ID); err != nil {
+			host = "[system rejected] artifact_route_state_record_failed"
+			break
+		}
+		note, err := c.advanceSemanticToolSurface(selection.ID)
+		if err != nil {
+			host = semanticAdvanceAfterSuccess(withSemanticSelectionProvenance(result, selection), err)
+			break
+		}
+		host = withSemanticSelectionProvenance(result, selection) + note
 	}
-	if err := c.registerSemanticArtifacts(selection.ID); err != nil {
-		return "[system rejected] artifact_route_state_record_failed", false
-	}
-	note, err := c.advanceSemanticToolSurface(selection.ID)
-	if err != nil {
-		return semanticAdvanceAfterSuccess(withSemanticSelectionProvenance(result, selection), err), false
-	}
-	return withSemanticSelectionProvenance(result, selection) + note, false
+	return host, pluginModelText(functionName, host, execResult), paused
 }
 
 func removeToolDefinitionByName(definitions []map[string]interface{}, functionName string) []map[string]interface{} {
@@ -8135,8 +8222,11 @@ func (c *sharedAgentLoopCallbacks) finishCoordinatedDynamicDispatch(functionName
 		return "[system rejected] semantic tool surface is unavailable"
 	}
 	delete(c.semanticSurface.pendingArtifacts, selected.ID)
+	// The dynamic coordinator already digested result.Result into the
+	// receipt. visible is only the model copy.
+	visible := pluginModelText(functionName, result.Result, result)
 	if c.replanAfterSemanticLifecycleFailure(result.ReasonCode) {
-		return result.Result
+		return visible
 	}
 	if result.Succeeded && !result.AwaitingReceipt && !result.Unknown {
 		// A synchronous MCP or Skill observation is already succeeded.
@@ -8144,9 +8234,9 @@ func (c *sharedAgentLoopCallbacks) finishCoordinatedDynamicDispatch(functionName
 		// would leave the DAG waiting for a receipt that was just settled.
 		note, err := c.advanceSemanticToolSurface(selected.ID)
 		if err != nil {
-			return semanticAdvanceAfterSuccess(result.Result, err)
+			return semanticAdvanceAfterSuccess(visible, err)
 		}
-		return result.Result + note
+		return visible + note
 	}
 	if settledInstalledMCPToolRejection(result) {
 		text := c.retireRejectedSemanticTool(functionName, selected.ID, result.Result, result.ReasonCode)
@@ -8158,7 +8248,7 @@ func (c *sharedAgentLoopCallbacks) finishCoordinatedDynamicDispatch(functionName
 	if err := c.retireSemanticToolSurface(functionName, selected.ID); err != nil {
 		return "[system rejected] semantic_plan_retire_failed"
 	}
-	return result.Result
+	return visible
 }
 
 // settledInstalledMCPToolRejection reports a tools/call the server finished
@@ -12010,6 +12100,7 @@ func (c *sharedAgentLoopCallbacks) RefreshAfterToolExecution(name string) bool {
 			c.systemPrompt = ensureTurnGrantPromptFence(c.systemPromptWithTaskAnchor(c.refreshedSystemPrompt(agent.CompactQueryForEmbedding(intentText))), turnGrantClassification(c.semanticSurface))
 			c.systemPrompt = ensureContentRetrievalOrderPrompt(c.systemPrompt, c.userText, semanticSurfaceIsModelDiscovery(c.semanticSurface), c.loopCtx != nil && c.loopCtx.LansengerGroupPermissions != nil)
 			c.projectSemanticDirectoryPrompt()
+			c.notePluginPromptGrants()
 		}
 		return true
 	}
@@ -12018,6 +12109,7 @@ func (c *sharedAgentLoopCallbacks) RefreshAfterToolExecution(name string) bool {
 	}
 	c.surfaceRefreshPending = false
 	c.systemPrompt = c.systemPromptWithTaskAnchor(c.refreshedSystemPrompt(agent.CompactQueryForEmbedding(semanticUserIntentText(c.userText))))
+	c.notePluginPromptGrants()
 	return true
 }
 

@@ -21,16 +21,18 @@ export interface WorkspaceTypeBadgeProps {
     /** 徽标文案（调用方按语言传入，如「本地」/ "Local"）。 */
     label: string;
     style?: CSSProperties;
+    /** 图标边长（px），默认 11。调用方把徽标并入更小的行（如任务列表时间行）时传 10。 */
+    iconSize?: number;
 }
 
-export function WorkspaceTypeBadge({ kind, label, style }: WorkspaceTypeBadgeProps) {
+export function WorkspaceTypeBadge({ kind, label, style, iconSize = 11 }: WorkspaceTypeBadgeProps) {
     return (
         <span
             className={`mc-workspace-kind mc-workspace-kind--${kind}`}
             style={style}
             data-testid={`workspace-badge-${kind}`}
         >
-            <TaskConfigIcon name={KIND_ICON[kind]} size={11} />
+            <TaskConfigIcon name={KIND_ICON[kind]} size={iconSize} />
             {label}
         </span>
     );

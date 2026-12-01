@@ -105,13 +105,13 @@ go build -ldflags "-s -w" -o /opt/maclaw-node/botnode ./cmd/botnode || exit 1
 
 ## 5. MaClawSrv 的环境
 
-先写出环境。Hub 令牌要等注册成功后再由第 7 节写入。先不要启动 maclawsrv。文件里已经有管理员密钥、签名密钥或 `MACLAW_DESKTOP_API_TOKEN` 时沿用，不要另生成，也不要清掉令牌。
+先写出环境。Hub 令牌要等注册成功后再由第 7 节写入。先不要启动 maclawsrv。文件里已经有管理员密钥、签名密钥或 `MACLAW_DESKTOP_API_TOKEN` 时沿用，不要另生成，也不要清掉令牌。同一项有多行时用最后一行，systemd 也认最后一行。
 
 ```sh
 umask 077
 read_env() {
   if [ -f "$1" ]; then
-    sed -n "s/^${2}=//p" "$1" | tr -d '[:space:]'
+    sed -n "s/^${2}=//p" "$1" | tail -n 1 | tr -d '[:space:]'
   fi
   return 0
 }
@@ -156,7 +156,7 @@ chmod 600 /etc/maclaw/maclawsrv.env
 umask 077
 HUB_URL=$(printf '%s' "$HUB_URL" | tr -d '[:space:]')
 ENROLL_CODE=$(printf '%s' "$ENROLL_CODE" | tr -d '[:space:]')
-MACLAW_ADMIN_SECRET=$(sed -n 's/^MACLAW_ADMIN_SECRET=//p' /etc/maclaw/maclawsrv.env | tr -d '[:space:]')
+MACLAW_ADMIN_SECRET=$(sed -n 's/^MACLAW_ADMIN_SECRET=//p' /etc/maclaw/maclawsrv.env | tail -n 1 | tr -d '[:space:]')
 if [ -z "$HUB_URL" ] || [ -z "$ENROLL_CODE" ] || [ -z "$MACLAW_ADMIN_SECRET" ]; then
   echo "HUB_URL, ENROLL_CODE, or MACLAW_ADMIN_SECRET is empty"
   exit 1
@@ -220,7 +220,7 @@ done
 - `srv admin secret is required`：`BOTNODE_SRV_ADMIN` 没写或和 `MACLAW_ADMIN_SECRET` 对不上。改好后 `systemctl restart maclaw-botnode`。
 - `这个租户的节点数已到上限`：码还没用掉。让用户在桌面端处理限额后再启动。
 
-成功之后状态文件里有 `node_id`、`node_secret`、`hub_token`、`hub_url`。之后重启 botnode 会直接用已保存的密钥连隧道，不再读取注册码。`BOTNODE_HUB_URL` 必须和状态文件里的 `hub_url` 一致。
+成功之后状态文件里有 `node_id`、`node_secret`、`hub_token`、`hub_url`。之后重启 botnode 会直接用已保存的密钥连隧道，不再读取注册码。`BOTNODE_HUB_URL` 必须指向状态文件里的那台 Hub。默认端口写不写、主机名大小写，都还是这一台。主机、协议、非默认端口或路径不同就不要改这份状态文件，也不要为此重新注册。
 
 ## 7. 把 Hub 令牌交给 MaClawSrv 并启动
 

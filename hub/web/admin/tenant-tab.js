@@ -13,6 +13,9 @@
   var tenantDeleteBusy = false;
   var tenantListPage = 1;
   var tenantListPageSize = 10;
+  var tenantSearch = '';
+  var tenantStatusFilterValue = 'all';
+  var tenantExpanded = {};
   var TENANT_I18N = {
     nav: { zh: '\u79df\u6237\u7ba1\u7406', en: 'Tenants' },
     navDesc: { zh: '\u521b\u5efa\u79df\u6237\u548c\u79df\u6237\u7ba1\u7406\u5458', en: 'Create tenants and tenant admins' },
@@ -77,6 +80,20 @@
     active: { zh: '\u5df2\u542f\u7528', en: 'Active' },
     inactive: { zh: '\u5df2\u505c\u7528', en: 'Inactive' },
     deleted: { zh: '\u5df2\u5220\u9664', en: 'Deleted' },
+    statsTotal: { zh: '\u79df\u6237\u603b\u6570', en: 'Tenants' },
+    statsActive: { zh: '\u5df2\u542f\u7528', en: 'Active' },
+    statsRegistration: { zh: '\u6ce8\u518c\u5f00\u653e', en: 'Open registration' },
+    statsDomains: { zh: '\u90ae\u7bb1\u57df\u540d', en: 'Email domains' },
+    search: { zh: '\u641c\u7d22\u540d\u79f0\u3001\u7f16\u7801\u6216\u57df\u540d', en: 'Search name, code, or domain' },
+    statusFilter: { zh: '\u72b6\u6001\u7b5b\u9009', en: 'Status filter' },
+    filterAll: { zh: '\u5168\u90e8\u72b6\u6001', en: 'All statuses' },
+    noMatch: { zh: '\u6ca1\u6709\u7b26\u5408\u6761\u4ef6\u7684\u79df\u6237\u3002', en: 'No tenants match the current filters.' },
+    clearFilters: { zh: '\u6e05\u9664\u7b5b\u9009', en: 'Clear filters' },
+    basics: { zh: '\u57fa\u672c\u4fe1\u606f', en: 'Basics' },
+    initialAdmin: { zh: '\u521d\u59cb\u7ba1\u7406\u5458\uff08\u53ef\u9009\uff09', en: 'Initial admin (optional)' },
+    settings: { zh: '\u79df\u6237\u8bbe\u7f6e', en: 'Settings' },
+    collapse: { zh: '\u6536\u8d77', en: 'Collapse' },
+    defaultTag: { zh: '\u9ed8\u8ba4', en: 'Default' },
     noActiveTenants: { zh: '\u6682\u65e0\u53ef\u7528\u79df\u6237', en: 'No active tenants' },
     pagePrev: { zh: '\u4e0a\u4e00\u9875', en: 'Prev' },
     pageNext: { zh: '\u4e0b\u4e00\u9875', en: 'Next' },
@@ -142,6 +159,9 @@
   function esc(value) {
     if (typeof global.escapeHtml === 'function') return global.escapeHtml(value || '');
     return String(value || '').replace(/[&<>"]/g, function(ch) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch] || ch; });
+  }
+  function escAttr(value) {
+    return String(value || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   }
   function fmtTime(value) {
     if (!value) return '-';
@@ -254,25 +274,18 @@
     if (status === 'active' || status === 'inactive' || status === 'deleted') return tt(status);
     return status || tt('active');
   }
-  function tenantBadgeClass(item) {
-    var status = tenantStatus(item);
-    if (status === 'active') return 'ok';
-    if (status === 'deleted') return 'danger';
-    return 'warn';
-  }
   function tenantAdminActions(item) {
     if (tenantScoped() || !item || !item.id || isReservedTenantID(item.id) || tenantStatus(item) === 'deleted') return '';
     var label = tenantLabel(item) || item.id;
     var nextStatus = tenantStatus(item) === 'active' ? 'inactive' : 'active';
     var statusKey = nextStatus === 'active' ? 'reactivate' : 'deactivate';
     var confirmKey = nextStatus === 'active' ? 'reactivateConfirm' : 'deactivateConfirm';
-    var escAttr = function(s) { return s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); };
     var actions = '<button class="btn-secondary" type="button" onclick="' + escAttr('openTenantMergeDialog(' + JSON.stringify(item.id) + ',' + JSON.stringify(label) + ')') + '">' + esc(tt('mergeTenant')) + '</button>';
     if (!isDefaultTenantID(item.id)) {
       actions += '<button class="btn-ghost" type="button" onclick="' + escAttr('updateTenantStatus(' + JSON.stringify(item.id) + ',' + JSON.stringify(nextStatus) + ',' + JSON.stringify(label) + ',' + JSON.stringify(confirmKey) + ')') + '">' + esc(tt(statusKey)) + '</button>'
         + '<button class="btn-danger" type="button" onclick="' + escAttr('deleteTenant(' + JSON.stringify(item.id) + ',' + JSON.stringify(label) + ')') + '">' + esc(tt('deleteTenant')) + '</button>';
     }
-    return '<div class="tenant-actions">'
+    return '<div class="tenant-admin-actions">'
       + actions
       + '</div>';
   }
@@ -301,6 +314,95 @@
     renderTenants(tenantCache);
   }
 
+  function setTenantSearch(value) {
+    tenantSearch = String(value || '');
+    tenantListPage = 1;
+    renderTenants(tenantCache);
+  }
+
+  function setTenantStatusFilter(value) {
+    tenantStatusFilterValue = String(value || 'all');
+    tenantListPage = 1;
+    renderTenants(tenantCache);
+  }
+
+  function clearTenantFilters() {
+    tenantSearch = '';
+    tenantStatusFilterValue = 'all';
+    var input = byID('tenantSearchInput');
+    if (input) input.value = '';
+    var select = byID('tenantStatusFilter');
+    if (select) select.value = 'all';
+    tenantListPage = 1;
+    renderTenants(tenantCache);
+  }
+
+  function toggleTenantSettings(tenantID) {
+    if (tenantID == null) return;
+    tenantExpanded[tenantID] = !tenantExpanded[tenantID];
+    renderTenants(tenantCache);
+  }
+
+  function tenantMatchesFilters(item) {
+    var status = tenantStatus(item);
+    if (tenantStatusFilterValue === 'active' && status !== 'active') return false;
+    if (tenantStatusFilterValue === 'inactive' && status !== 'inactive') return false;
+    if (tenantStatusFilterValue === 'deleted' && status !== 'deleted') return false;
+    var query = tenantSearch.trim().toLowerCase();
+    if (!query) return true;
+    var haystack = [item.name, item.slug, item.id].concat(tenantDomains(item)).join(' ').toLowerCase();
+    return haystack.indexOf(query) >= 0;
+  }
+
+  function tenantDrawerOpen(item) {
+    var value = tenantExpanded[item.id];
+    if (value === undefined) return tenantScoped();
+    return !!value;
+  }
+
+  function tenantMonogram(item) {
+    var label = tenantLabel(item) || '';
+    for (var i = 0; i < label.length; i++) {
+      var ch = label[i];
+      if (/[a-z0-9]/i.test(ch)) return ch.toUpperCase();
+      if (label.charCodeAt(i) > 127) return ch;
+    }
+    return 'T';
+  }
+
+  function tenantDomainChips(domains) {
+    if (!domains.length) return '<span class="tenant-domain-none">-</span>';
+    var chips = domains.slice(0, 2).map(function(domain) {
+      return '<span class="tenant-domain-chip mono" title="' + esc(domain) + '">' + esc(domain) + '</span>';
+    }).join('');
+    if (domains.length > 2) {
+      chips += '<span class="tenant-domain-more" title="' + esc(domains.join(', ')) + '">+' + (domains.length - 2) + '</span>';
+    }
+    return chips;
+  }
+
+  function renderTenantStats(items) {
+    var strip = byID('tenantStatsStrip');
+    var scoped = tenantScoped();
+    if (strip) strip.hidden = scoped;
+    var controls = byID('tenantListControls');
+    if (controls) controls.hidden = scoped;
+    if (scoped || !strip) return;
+    var list = (items || []).filter(function(item) { return item && !isReservedTenantID(item.id); });
+    var activeCount = list.filter(function(item) { return tenantIsActive(item); }).length;
+    var registrationCount = list.filter(function(item) { return tenantAllowsRegistration(item); }).length;
+    var seen = {};
+    list.forEach(function(item) {
+      if (tenantStatus(item) === 'deleted') return;
+      tenantDomains(item).forEach(function(domain) { if (domain) seen[domain] = true; });
+    });
+    var set = function(id, value) { var el = byID(id); if (el) el.textContent = String(value); };
+    set('tenantStatTotalValue', list.length);
+    set('tenantStatActiveValue', activeCount);
+    set('tenantStatRegValue', registrationCount);
+    set('tenantStatDomainsValue', Object.keys(seen).length);
+  }
+
   function renderTenantPager(page, pages, total) {
     if (pages <= 1) return '';
     return '<div class="tenant-pager"><button class="btn-ghost" type="button" ' + (page <= 1 ? 'disabled ' : '') + 'onclick="setTenantListPage(' + (page - 1) + ')">' + esc(tt('pagePrev')) + '</button><span class="item-meta">' + esc(tt('pageInfo', { page: page, pages: pages, total: total })) + '</span><button class="btn-ghost" type="button" ' + (page >= pages ? 'disabled ' : '') + 'onclick="setTenantListPage(' + (page + 1) + ')">' + esc(tt('pageNext')) + '</button></div>';
@@ -326,7 +428,7 @@
       var deTitle = deActive
         ? (deExpiry ? tl('\u5230\u671f: {when}', 'Expires: {when}', { when: deExpiry }) : '')
         : (de.reason || '');
-      parts.push('<div class="tenant-authz-badge" style="display:flex;align-items:center;gap:6px;padding:4px 10px;border-radius:6px;background:#fff;border:1px solid #e2e8f0;font-size:12px"><span class="authz-label" style="font-weight:700;color:#475569;white-space:nowrap">' + esc(deLabel) + '</span><span class="badge ' + deBadge + '" title="' + esc(deTitle) + '">' + esc(deStatus) + '</span></div>');
+      parts.push('<span class="tenant-authz-badge"><span class="authz-label">' + esc(deLabel) + '</span><span class="badge ' + deBadge + '" title="' + esc(deTitle) + '">' + esc(deStatus) + '</span></span>');
     }
     // Compute module authorization
     var compute = item.compute_authorization;
@@ -343,12 +445,12 @@
       var cTitle = cActive
         ? tl('\u5230\u671f: {when}', 'Expires: {when}', { when: cExpiry }) + (compute.allow_external ? tl(' | \u5141\u8bb8\u5916\u90e8\u63d0\u4f9b\u5546', ' | External providers allowed') : '')
         : '';
-      parts.push('<div class="tenant-authz-badge" style="display:flex;align-items:center;gap:6px;padding:4px 10px;border-radius:6px;background:#fff;border:1px solid #e2e8f0;font-size:12px"><span class="authz-label" style="font-weight:700;color:#475569;white-space:nowrap">' + esc(cLabel) + '</span><span class="badge ' + cBadge + '" title="' + esc(cTitle) + '">' + esc(cStatus) + '</span></div>');
+      parts.push('<span class="tenant-authz-badge"><span class="authz-label">' + esc(cLabel) + '</span><span class="badge ' + cBadge + '" title="' + esc(cTitle) + '">' + esc(cStatus) + '</span></span>');
     }
-    // If neither authorization is present and data was loaded, show a hint
+    // If neither authorization is present and data was loaded, show a muted hint
     if (!de && !compute && tenantAuthorizationLoaded) {
       var noAuthLabel = tl('\u672a\u914d\u7f6e\u6388\u6743', 'No authorization');
-      parts.push('<div class="tenant-authz-badge" style="display:flex;align-items:center;gap:6px;padding:4px 10px;border-radius:6px;background:#fff;border:1px solid #e2e8f0;font-size:12px"><span class="authz-label" style="font-weight:700;color:#475569">' + esc(noAuthLabel) + '</span></div>');
+      parts.push('<span class="tenant-authz-badge is-none"><span class="authz-label">' + esc(noAuthLabel) + '</span></span>');
     }
     return parts.join('');
   }
@@ -361,7 +463,15 @@
     setText('tenantCreateAcceptRegistrationLabel', 'acceptRegistration'); setText('tenantCreateRestrictEmailDomainsLabel', 'restrictEmailDomains');
     setText('tenantAdminUsernameLabel', 'adminUser'); setText('tenantAdminEmailLabel', 'adminEmail'); setText('tenantAdminNameLabel', 'adminName'); setText('tenantAdminPasswordLabel', 'adminPassword');
     setText('tenantAdminTenantLabel', 'tenant'); setText('tenantAdminRoleLabel', 'role'); setText('tenantExtraAdminUsernameLabel', 'adminUser'); setText('tenantExtraAdminEmailLabel', 'adminEmail'); setText('tenantExtraAdminNameLabel', 'adminName'); setText('tenantExtraAdminPasswordLabel', 'adminPassword');
-    var empty = byID('tenantListEmpty'); if (empty) empty.textContent = tt('empty');
+    setText('tenantBasicsLabel', 'basics'); setText('tenantInitialAdminLabel', 'initialAdmin');
+    setText('tenantStatTotalLabel', 'statsTotal'); setText('tenantStatActiveLabel', 'statsActive'); setText('tenantStatRegLabel', 'statsRegistration'); setText('tenantStatDomainsLabel', 'statsDomains');
+    setText('tenantFilterAll', 'filterAll'); setText('tenantFilterActive', 'active'); setText('tenantFilterInactive', 'inactive'); setText('tenantFilterDeleted', 'deleted');
+    var searchInput = byID('tenantSearchInput');
+    if (searchInput) { searchInput.placeholder = tt('search'); searchInput.setAttribute('aria-label', tt('search')); }
+    var statusFilter = byID('tenantStatusFilter');
+    if (statusFilter) statusFilter.setAttribute('aria-label', tt('statusFilter'));
+    var empty = byID('tenantListEmpty');
+    if (empty) { var emptyText = empty.querySelector ? empty.querySelector('.tenant-empty-text') : null; if (emptyText) emptyText.textContent = tt('empty'); else empty.textContent = tt('empty'); }
     renderLoginTenantOptions(loginTenantOptionsCache);
     renderTenants(tenantCache);
   }
@@ -412,41 +522,65 @@
   function renderTenants(items) {
     var root = byID('tenantList');
     var badge = byID('tenantCountBadge');
-    var list = Array.isArray(items) ? items.map(function(item, index) { return { item: item, index: index }; }).filter(function(entry) { return entry.item && !isReservedTenantID(entry.item.id); }) : [];
-    var total = list.length;
+    var all = Array.isArray(items) ? items.filter(function(item) { return item && !isReservedTenantID(item.id); }) : [];
+    renderTenantStats(all);
+    renderTenantSelect(all);
+    var entries = all.map(function(item, index) { return { item: item, index: index }; }).filter(function(entry) { return tenantMatchesFilters(entry.item); });
+    var total = entries.length;
     var pages = Math.max(1, Math.ceil(total / tenantListPageSize));
     tenantListPage = Math.min(Math.max(tenantListPage, 1), pages);
     var start = (tenantListPage - 1) * tenantListPageSize;
-    var pageEntries = list.slice(start, start + tenantListPageSize);
-    if (badge) badge.textContent = String(total);
-    renderTenantSelect(list.map(function(entry) { return entry.item; }));
+    var pageEntries = entries.slice(start, start + tenantListPageSize);
+    if (badge) badge.textContent = String(all.length);
     if (!root) return;
+    if (!all.length) {
+      root.innerHTML = '<div class="tenant-empty" id="tenantListEmpty"><div class="tenant-empty-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="14" rx="2"></rect><path d="M8 9h8"></path><path d="M8 13h5"></path><path d="M8 17h3"></path></svg></div><div class="tenant-empty-text">' + esc(tt('empty')) + '</div></div>';
+      return;
+    }
     if (!total) {
-      root.innerHTML = '<div class="hint" id="tenantListEmpty">' + esc(tt('empty')) + '</div>';
+      root.innerHTML = '<div class="tenant-empty tenant-empty-filter"><div class="tenant-empty-text">' + esc(tt('noMatch')) + '</div><button class="btn-ghost" type="button" onclick="clearTenantFilters()">' + esc(tt('clearFilters')) + '</button></div>';
       return;
     }
     root.innerHTML = '<div class="tenant-list-shell">' + pageEntries.map(function(entry) {
       var item = entry.item;
       var index = entry.index;
       var domains = tenantDomains(item);
-      var domain = domains.length ? domains.join(', ') : '-';
       var registrationOpen = tenantAllowsRegistration(item);
       var registrationText = registrationOpen ? tt('registrationOpen') : tt('registrationClosed');
-      var registrationBadge = registrationOpen ? 'ok' : 'warn';
       var statusTitle = tt('updated') + ': ' + fmtTime(item.updated_at);
       if (item.deleted_at) statusTitle += ' / ' + tt('deleted') + ': ' + fmtTime(item.deleted_at);
       var canEditDomains = item && item.id && !isReservedTenantID(item.id) && tenantStatus(item) !== 'deleted';
+      var open = canEditDomains && tenantDrawerOpen(item);
       var authzHTML = renderTenantAuthorizationBadges(item);
-      return '<div class="tenant-card ' + (isDefaultTenantID(item.id) ? 'tenant-default' : '') + '">'
-        + '<div class="tenant-summary">'
-        + '<div class="tenant-identity"><span class="tenant-dot" aria-hidden="true"></span><div><div class="tenant-name" title="' + esc(tenantLabel(item)) + '">' + esc(tenantLabel(item)) + '</div><div class="tenant-id mono" title="' + esc(item.id || '') + '">' + esc(item.id || '') + '</div></div></div>'
-        + '<div class="tenant-cell"><label>' + esc(tt('domain')) + '</label><div class="tenant-value mono" title="' + esc(domain) + '">' + esc(domain) + '</div></div>'
-        + '<div class="tenant-cell"><label>' + esc(tt('registration')) + '</label><div class="tenant-status-row"><span class="badge ' + esc(registrationBadge) + '">' + esc(registrationText) + '</span></div></div>'
-        + '<div class="tenant-cell"><label>' + esc(tt('updated')) + '</label><div class="tenant-status-row"><span class="badge ' + esc(tenantBadgeClass(item)) + '" title="' + esc(statusTitle) + '">' + esc(tenantStatusText(item)) + '</span></div></div>'
-        + tenantAdminActions(item)
+      var drawerToggle = canEditDomains
+        ? '<button class="btn-ghost tenant-drawer-toggle" type="button" aria-expanded="' + (open ? 'true' : 'false') + '" onclick="' + escAttr('toggleTenantSettings(' + JSON.stringify(item.id) + ')') + '"><span>' + esc(open ? tt('collapse') : tt('settings')) + '</span><svg class="tenant-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></button>'
+        : '';
+      var statusPill = '<span class="tenant-pill tenant-pill-' + esc(tenantStatus(item)) + '" title="' + esc(statusTitle) + '">' + esc(tenantStatusText(item)) + '</span>';
+      var registrationPill = '<span class="tenant-pill tenant-pill-' + (registrationOpen ? 'reg-open' : 'reg-closed') + '" title="' + esc(tt('registration')) + '">' + esc(registrationText) + '</span>';
+      var drawer = canEditDomains
+        ? '<div class="tenant-drawer"' + (open ? '' : ' hidden') + '>'
+          + '<div class="tenant-drawer-grid">'
+          + '<div><label>' + esc(tt('name')) + '</label><input id="tenantNameEdit_' + index + '" value="' + esc(item.name || '') + '"></div>'
+          + '<div><label>' + esc(tt('logoURL')) + '</label><input id="tenantLogoURLEdit_' + index + '" type="url" inputmode="url" placeholder="https://cdn.example.com/logo.svg" value="' + esc(item.logo_url || '') + '"></div>'
+          + '<div class="tenant-drawer-domains"><label>' + esc(tt('domain')) + '</label><textarea id="tenantDomainsEdit_' + index + '" placeholder="acme.example.com\nsubsidiary.example.com">' + esc(domains.join('\n')) + '</textarea></div>'
+          + '<div class="tenant-drawer-checks">'
+          + '<label class="tenant-check"><input id="tenantRegistrationEdit_' + index + '" type="checkbox" ' + (registrationOpen ? 'checked ' : '') + '>' + esc(tt('acceptRegistration')) + '</label>'
+          + '<label class="tenant-check"><input id="tenantRestrictDomainsEdit_' + index + '" type="checkbox" ' + (item.restrict_email_domains ? 'checked ' : '') + '>' + esc(tt('restrictEmailDomains')) + '</label>'
+          + '</div>'
+          + '<div class="tenant-drawer-footer"><button class="btn-secondary tenant-save" id="tenantDomainsSave_' + index + '" type="button" onclick="saveTenantDomains(' + index + ')">' + esc(tt('saveSettings')) + '</button></div>'
+          + '</div></div>'
+        : '';
+      return '<div class="tenant-row' + (isDefaultTenantID(item.id) ? ' is-default' : '') + (open ? ' is-open' : '') + '">'
+        + '<div class="tenant-row-main">'
+        + '<div class="tenant-identity"><span class="tenant-avatar" aria-hidden="true">' + esc(tenantMonogram(item)) + '</span><div class="tenant-idblock"><div class="tenant-name" title="' + esc(tenantLabel(item)) + '"><span class="tenant-name-text">' + esc(tenantLabel(item)) + '</span>' + (isDefaultTenantID(item.id) ? '<span class="tenant-flag-chip">' + esc(tt('defaultTag')) + '</span>' : '') + '</div><div class="tenant-id mono" title="' + esc(item.id || '') + '">' + esc(item.id || '') + '</div></div></div>'
+        + '<div class="tenant-meta">'
+        + '<div class="tenant-domains">' + tenantDomainChips(domains) + '</div>'
+        + '<div class="tenant-flags">' + statusPill + registrationPill + '</div>'
+        + (authzHTML ? '<div class="tenant-authz">' + authzHTML + '</div>' : '')
         + '</div>'
-        + (authzHTML ? '<div class="tenant-authorization-row" style="display:flex;gap:12px;flex-wrap:wrap;padding:10px 16px;border-top:1px solid #e2e8f0;background:#f8fafc">' + authzHTML + '</div>' : '')
-        + (canEditDomains ? '<div class="tenant-settings"><div><label>' + esc(tt('name')) + '</label><input id="tenantNameEdit_' + index + '" value="' + esc(item.name || '') + '"></div><div><label>' + esc(tt('domain')) + '</label><textarea id="tenantDomainsEdit_' + index + '" placeholder="acme.example.com\nsubsidiary.example.com">' + esc(domains.join('\n')) + '</textarea></div><div><label>' + esc(tt('logoURL')) + '</label><input id="tenantLogoURLEdit_' + index + '" type="url" inputmode="url" placeholder="https://cdn.example.com/logo.svg" value="' + esc(item.logo_url || '') + '"></div><label class="tenant-check"><input id="tenantRegistrationEdit_' + index + '" type="checkbox" ' + (registrationOpen ? 'checked ' : '') + '>' + esc(tt('acceptRegistration')) + '</label><label class="tenant-check"><input id="tenantRestrictDomainsEdit_' + index + '" type="checkbox" ' + (item.restrict_email_domains ? 'checked ' : '') + '>' + esc(tt('restrictEmailDomains')) + '</label><button class="btn-secondary tenant-save" id="tenantDomainsSave_' + index + '" type="button" onclick="saveTenantDomains(' + index + ')">' + esc(tt('saveSettings')) + '</button></div>' : '')
+        + '<div class="tenant-row-actions">' + drawerToggle + tenantAdminActions(item) + '</div>'
+        + '</div>'
+        + drawer
         + '</div>';
     }).join('') + '</div>' + renderTenantPager(tenantListPage, pages, total);
   }
@@ -1038,6 +1172,13 @@
     } catch (_) {}
     var createPanel = byID('tenantCreatePanel');
     if (createPanel) createPanel.classList.toggle('hidden', !!(hasProfile && tenantAdmin));
+    // Stats strip and list filters are global-admin surfaces; sync here so a
+    // profile that arrives after the first render flips them without waiting
+    // for the next loadTenants().
+    var statsStrip = byID('tenantStatsStrip');
+    if (statsStrip) statsStrip.hidden = tenantAdmin;
+    var listControls = byID('tenantListControls');
+    if (listControls) listControls.hidden = tenantAdmin;
     // Registration policies belong to tenants. Hub-level routing remains a
     // global setting, while each tenant controls its verification method.
     var registrationAuthCard = byID('registrationAuthCard');
@@ -1093,6 +1234,10 @@
   global.createTenantAdmin = createTenantAdmin;
   global.saveTenantDomains = saveTenantDomains;
   global.setTenantListPage = setTenantListPage;
+  global.setTenantSearch = setTenantSearch;
+  global.setTenantStatusFilter = setTenantStatusFilter;
+  global.clearTenantFilters = clearTenantFilters;
+  global.toggleTenantSettings = toggleTenantSettings;
   global.openTenantMergeDialog = openTenantMergeDialog;
   global.mergeTenant = openTenantMergeDialog;
   global.updateTenantStatus = updateTenantStatus;

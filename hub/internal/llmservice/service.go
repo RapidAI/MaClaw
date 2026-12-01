@@ -2301,10 +2301,12 @@ func DetachSystemFreeFromReferralOwners(ctx context.Context, system SystemSettin
 			}
 			kept = append(kept, id)
 		}
-		if len(kept) == 0 {
+		// The leak is the system-free group, not a loop-role pin stored on
+		// the same row. Drop the row only when nothing else remains.
+		binding.ServiceGroupIDs = kept
+		if len(kept) == 0 && !binding.KeepsRolePin() {
 			continue
 		}
-		binding.ServiceGroupIDs = kept
 		bindings = append(bindings, binding)
 	}
 	reg.UserBindings = bindings

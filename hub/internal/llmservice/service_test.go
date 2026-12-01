@@ -1575,6 +1575,59 @@ func TestDetachSystemFreeFromReferralOwners(t *testing.T) {
 	}
 }
 
+func TestDetachSystemFreeKeepsRolePin(t *testing.T) {
+	ctx := context.Background()
+	system := newTestSystemSettings()
+	now := time.Now().UTC()
+	reg := &Registry{
+		ModelServiceGroups: []ModelServiceGroup{
+			SystemFreeTemplate(),
+			{ID: "redeem", Name: "Redeem", AccessPolicy: AccessPolicyGrantRequired},
+		},
+		UserBindings: []UserBinding{
+			{UserID: "invitee-roles", Email: "roles@example.com", ServiceGroupIDs: []string{SystemFreeServiceGroupID}, ModelRoles: ModelRoles{Background: "fast-model"}},
+			{UserID: "invitee-plain", Email: "plain@example.com", ServiceGroupIDs: []string{SystemFreeServiceGroupID}},
+		},
+		Grants: []Grant{
+			{ID: "g-ref", UserID: "invitee-roles", Email: "roles@example.com", ServiceGroupID: "redeem", Source: "user_referral", CardID: "ref", StartsAt: now, ExpiresAt: now.Add(time.Hour), CreditsTotal: 10},
+			{ID: "g-leak", UserID: "invitee-roles", Email: "roles@example.com", ServiceGroupID: SystemFreeServiceGroupID, Source: "invitation_code", CardID: "ic", StartsAt: now, ExpiresAt: now.Add(time.Hour), CreditsTotal: 10},
+			{ID: "g-ref-plain", UserID: "invitee-plain", Email: "plain@example.com", ServiceGroupID: "redeem", Source: "user_referral", CardID: "ref2", StartsAt: now, ExpiresAt: now.Add(time.Hour), CreditsTotal: 10},
+			{ID: "g-leak-plain", UserID: "invitee-plain", Email: "plain@example.com", ServiceGroupID: SystemFreeServiceGroupID, Source: "invitation_code", CardID: "ic2", StartsAt: now, ExpiresAt: now.Add(time.Hour), CreditsTotal: 10},
+		},
+	}
+	EnsureSystemFreeServiceGroup(reg)
+	if err := SaveRegistry(ctx, system, reg); err != nil {
+		t.Fatalf("SaveRegistry: %v", err)
+	}
+	changed, err := DetachSystemFreeFromReferralOwners(ctx, system, "redeem")
+	if err != nil || changed == 0 {
+		t.Fatalf("detach changed=%d err=%v", changed, err)
+	}
+	saved, err := LoadRegistry(ctx, system)
+	if err != nil {
+		t.Fatalf("LoadRegistry: %v", err)
+	}
+	var pinned *UserBinding
+	for i := range saved.UserBindings {
+		binding := &saved.UserBindings[i]
+		if binding.UserID == "invitee-plain" {
+			t.Fatalf("plain system-free binding should be removed: %+v", binding)
+		}
+		if binding.UserID == "invitee-roles" {
+			pinned = binding
+		}
+	}
+	if pinned == nil {
+		t.Fatalf("role pin binding missing: %+v", saved.UserBindings)
+	}
+	if len(pinned.ServiceGroupIDs) != 0 {
+		t.Fatalf("system-free should be stripped: %+v", pinned)
+	}
+	if pinned.ModelRoles.Background != "fast-model" {
+		t.Fatalf("background pin = %+v", pinned.ModelRoles)
+	}
+}
+
 func TestGrantEmailConfirmedBenefitUsesRegistrationWindow(t *testing.T) {
 	ctx := context.Background()
 	system := newTestSystemSettings()
@@ -1988,6 +2041,59 @@ func TestPurgeOrphanedServiceGroupReferences(t *testing.T) {
 	// Grants: grant-2 (referencing deleted-grant) removed.
 	if len(reg.Grants) != 1 || reg.Grants[0].ID != "grant-1" {
 		t.Fatalf("Grants = %#v, want [grant-1]", reg.Grants)
+	}
+}
+
+func TestPurgeOrphanedServiceGroupReferencesKeepsRolePins(t *testing.T) {
+	reg := &Registry{
+		ModelServiceGroups: []ModelServiceGroup{
+			{ID: "coding-basic", Name: "Coding Basic"},
+		},
+		UserBindings: []UserBinding{
+			{Email: "role-only@example.com", ServiceGroupIDs: []string{"deleted-only"}, ModelRoles: ModelRoles{Background: "fast-model"}},
+			{Email: "blank@example.com", ServiceGroupIDs: []string{"deleted-only"}, ModelRoles: ModelRoles{Foreground: "   "}},
+			{Email: "auto-pin@example.com", ModelRoles: ModelRoles{ComputerUse: "default"}},
+			{Email: "grouped@example.com", ServiceGroupIDs: []string{"coding-basic", "deleted-user"}, ModelRoles: ModelRoles{Foreground: "strong"}},
+		},
+	}
+	reg.Normalize()
+	if !reg.PurgeOrphanedServiceGroupReferences() {
+		t.Fatal("expected orphaned group ids to change the registry")
+	}
+	byEmail := map[string]UserBinding{}
+	for _, binding := range reg.UserBindings {
+		byEmail[binding.Email] = binding
+	}
+	if _, ok := byEmail["blank@example.com"]; ok {
+		t.Fatalf("blank role binding survived: %+v", reg.UserBindings)
+	}
+	roleOnly := byEmail["role-only@example.com"]
+	if roleOnly.ModelRoles.Background != "fast-model" || len(roleOnly.ServiceGroupIDs) != 0 {
+		t.Fatalf("role-only = %+v", roleOnly)
+	}
+	autoPin := byEmail["auto-pin@example.com"]
+	if autoPin.ModelRoles.ComputerUse != ModelRoleAuto || len(autoPin.ServiceGroupIDs) != 0 {
+		t.Fatalf("auto pin = %+v", autoPin)
+	}
+	grouped := byEmail["grouped@example.com"]
+	if grouped.ModelRoles.Foreground != "strong" || len(grouped.ServiceGroupIDs) != 1 || grouped.ServiceGroupIDs[0] != "coding-basic" {
+		t.Fatalf("grouped = %+v", grouped)
+	}
+	if len(reg.UserBindings) != 3 {
+		t.Fatalf("bindings = %+v", reg.UserBindings)
+	}
+
+	// A role pin with no group ids is already clean. Purge must leave it.
+	clean := &Registry{UserBindings: []UserBinding{{
+		Email:      "auto-pin@example.com",
+		ModelRoles: ModelRoles{ComputerUse: ModelRoleAuto},
+	}}}
+	clean.Normalize()
+	if clean.PurgeOrphanedServiceGroupReferences() {
+		t.Fatal("expected a role-only binding to stay without marking a change")
+	}
+	if len(clean.UserBindings) != 1 || clean.UserBindings[0].ModelRoles.ComputerUse != ModelRoleAuto {
+		t.Fatalf("clean bindings = %+v", clean.UserBindings)
 	}
 }
 

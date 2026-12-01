@@ -60,6 +60,44 @@ func TestEnrollStoresTheSecrets(t *testing.T) {
 	}
 }
 
+func TestSavedHubAgreesOnTheDefaultPort(t *testing.T) {
+	if err := savedHubAgrees("https://hub.example.test", "https://hub.example.test:443"); err != nil {
+		t.Fatal(err)
+	}
+	if err := savedHubAgrees("", "https://hub.example.test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := savedHubAgrees("https://other.example", "https://hub.example.test"); err == nil || !strings.Contains(err.Error(), "does not match") {
+		t.Fatal(err)
+	}
+	if err := savedHubAgrees("https://hub.example.test", "not a hub"); err == nil {
+		t.Fatal("a configured URL that is not a hub was accepted")
+	}
+}
+
+func TestDesktopdEnvTokenUsesTheLastAssignment(t *testing.T) {
+	dir := t.TempDir()
+	path := dir + "/desktopd.env"
+	body := "DESKTOPD_TOKEN=old\n# DESKTOPD_TOKEN=comment\n; DESKTOPD_TOKEN=also\nDESKTOPD_TOKEN=\"new\"\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := desktopdEnvToken(path); got != "new" {
+		t.Fatalf("token=%q", got)
+	}
+	cfg := nodeConfig{DesktopdKey: "copied", DesktopdEnv: path}
+	if got := cfg.liveDesktopdKey(); got != "new" {
+		t.Fatalf("live=%q", got)
+	}
+	if got := desktopdEnvToken(dir + "/missing"); got != "" {
+		t.Fatalf("missing=%q", got)
+	}
+	cfg.DesktopdEnv = dir + "/missing"
+	if got := cfg.liveDesktopdKey(); got != "copied" {
+		t.Fatalf("fallback=%q", got)
+	}
+}
+
 func TestLinkForwardsOnlyToTheNamedPort(t *testing.T) {
 	hit := make(chan struct{}, 1)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")

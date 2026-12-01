@@ -138,7 +138,7 @@ func TestDiscoverySuppliedURLLoadsWebFetchNotBash(t *testing.T) {
 		t.Fatalf("bash=%v fetch=%v write=%v\n%s", mixed.semanticGrantNamed("bash"), mixed.semanticGrantNamed("web_fetch"), mixed.semanticGrantNamed("write_file"), mixedPage)
 	}
 	mixedLast := semanticToolsSearchLastLine(mixedPage)
-	if !strings.Contains(mixedLast, "https://github.com/sous-labs/songe") || !strings.Contains(mixedLast, "write_file") || strings.Contains(mixedLast, "参数不变") || strings.Contains(mixedPage, "对 web_fetch 的调用（参数不变）") {
+	if !strings.Contains(mixedLast, "https://github.com/sous-labs/songe") || !strings.Contains(mixedLast, "write_file") || !strings.Contains(mixedLast, "old_string") || strings.Contains(mixedLast, "参数不变") || strings.Contains(mixedPage, "对 web_fetch 的调用（参数不变）") || strings.Contains(mixedPage, "对 write_file 的调用（参数不变）") {
 		t.Fatalf("mixed substitution last=%q\n%s", mixedLast, mixedPage)
 	}
 

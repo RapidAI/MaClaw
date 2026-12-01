@@ -8897,6 +8897,7 @@ func (a *App) PatchConfigFields(patch map[string]interface{}) (corelib.AppConfig
 	acpHostChanged := false
 	mcpHostChanged := false
 	petChanged := false
+	currentProjectChanged := false
 
 	for key, value := range patch {
 		switch key {
@@ -8918,12 +8919,14 @@ func (a *App) PatchConfigFields(patch map[string]interface{}) (corelib.AppConfig
 				return corelib.AppConfig{}, err
 			}
 			cfg.CurrentProject = strings.TrimSpace(v)
+			currentProjectChanged = true
 		case "projects":
 			v, err := projectsField(key, value)
 			if err != nil {
 				return corelib.AppConfig{}, err
 			}
 			cfg.Projects = v
+			currentProjectChanged = true
 		case "favorite_employees":
 			v, err := stringSliceField(key, value)
 			if err != nil {
@@ -9639,6 +9642,18 @@ func (a *App) PatchConfigFields(patch map[string]interface{}) (corelib.AppConfig
 				return corelib.AppConfig{}, err
 			}
 			cfg.ShowWorkflowEntry = &v
+		case "plugins_enabled":
+			// Nil deletes the field and is off, the same as false. This is
+			// not ShowWorkflowEntry: a missing plugins_enabled stays off.
+			if value == nil {
+				cfg.PluginsEnabled = nil
+				break
+			}
+			v, err := boolField(key, value)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			cfg.PluginsEnabled = &v
 		case "show_utilities_entry":
 			v, err := boolField(key, value)
 			if err != nil {
@@ -10517,6 +10532,12 @@ func (a *App) PatchConfigFields(patch map[string]interface{}) (corelib.AppConfig
 	}
 	if fullControl, ok := patch["subagent_full_access"].(bool); ok {
 		recordSubAgentPermissionModeAudit(a, fullControl)
+	}
+	if pluginsFeatureEnabled(&cfg) != pluginsFeatureEnabled(&current) {
+		a.applyGoModuleSwitch(&cfg)
+	}
+	if currentProjectChanged {
+		a.syncInstalledGoModules(goModuleProjectPath(&cfg))
 	}
 
 	// When LLM provider is switched, emit the same event that SaveMaclawLLMProviders

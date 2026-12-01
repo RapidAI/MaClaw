@@ -3454,6 +3454,12 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* Merged cloud-workspace line (stsm-time-line): the badge's own 11px font is
+   for the onboarding config bar; inside the time line the mark must match
+   the 10px time label. Specificity (0,3,0) beats the base rule, no !important. */
+.mc-task-pane .stsm-time-line .mc-workspace-kind {
+  font-size: 10px;
+}
 /* The office shell paints every `.sidebar button` (radius, color
    transition) and `.sidebar button:hover` (accent wash). Those are
    0,1,1 and 0,2,1. Anchoring here is 0,3,0 / 0,4,0, so the "…" control

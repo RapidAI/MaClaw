@@ -653,6 +653,7 @@ func TestBuiltinExpertListMerge(t *testing.T) {
 		"builtin-paper-translate",
 		"builtin-pptx-maker",
 		builtinLatexExpertID,
+		builtinPluginAuthorExpertID,
 	}
 	seen := make(map[string]bool, len(builtins))
 	for _, b := range builtins {

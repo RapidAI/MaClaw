@@ -109,8 +109,8 @@ func run(ctx context.Context, cfg nodeConfig, client *http.Client) error {
 		if err := edgelink.SaveCredentials(cfg.StatePath, st); err != nil {
 			return err
 		}
-	} else if st.HubURL != "" && st.HubURL != hub {
-		return errors.New("BOTNODE_HUB_URL does not match the saved node")
+	} else if err := savedHubAgrees(st.HubURL, hub); err != nil {
+		return err
 	}
 	if st.HubURL == "" {
 		st.HubURL = hub
@@ -120,6 +120,20 @@ func run(ctx context.Context, cfg nodeConfig, client *http.Client) error {
 			fmt.Fprintln(os.Stderr, "bot node link closed; reconnecting")
 		}
 	})
+}
+
+// savedHubAgrees lets a restarted botnode keep its node when the configured
+// Hub and the saved hub_url differ only by the default port or hostname
+// case. A different host, scheme, non-default port, or path still refuses
+// to reuse the saved secret.
+func savedHubAgrees(saved, configured string) error {
+	if strings.TrimSpace(saved) == "" {
+		return nil
+	}
+	if !edgelink.SameHubURL(saved, configured) {
+		return errors.New("BOTNODE_HUB_URL does not match the saved node")
+	}
+	return nil
 }
 
 // liveDesktopdKey is the key the linked desktopd accepts right now. The
@@ -133,17 +147,29 @@ func (cfg nodeConfig) liveDesktopdKey() string {
 	return cfg.DesktopdKey
 }
 
+// desktopdEnvToken reads the token desktopd will accept. systemd
+// EnvironmentFile applies assignments in order, so a later DESKTOPD_TOKEN
+// replaces an earlier one. Returning the first line would enroll Hub with
+// the retired key while the health check, which reads the last line, still
+// passes.
 func desktopdEnvToken(path string) string {
 	raw, err := os.ReadFile(strings.TrimSpace(path))
 	if err != nil {
 		return ""
 	}
+	token := ""
 	for _, line := range strings.Split(string(raw), "\n") {
-		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "DESKTOPD_TOKEN="); ok {
-			return strings.TrimSpace(strings.Trim(v, `"'`))
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+			continue
 		}
+		v, ok := strings.CutPrefix(line, "DESKTOPD_TOKEN=")
+		if !ok {
+			continue
+		}
+		token = strings.TrimSpace(strings.Trim(v, `"'`))
 	}
-	return ""
+	return token
 }
 
 func routes(cfg nodeConfig) map[string]string {

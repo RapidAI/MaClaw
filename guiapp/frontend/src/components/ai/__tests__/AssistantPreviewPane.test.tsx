@@ -917,7 +917,7 @@ describe('AssistantPreviewPane', () => {
         expect(document.querySelector('[data-preview-mode="plugin"]')).toBeNull();
         expect(screen.queryByTestId('plugin-preview-frame')).toBeNull();
 
-        rerender(<AssistantPreviewPane {...props} pluginPages={[{ name: 'hello', title: 'Hello', port: 43123 }]} />);
+        rerender(<AssistantPreviewPane {...props} pluginPages={[{ name: 'hello', title: 'Hello', port: 43123, pid: 1 }]} />);
         const frame = screen.getByTestId('plugin-preview-frame');
         expect(frame.getAttribute('src')).toBe('http://127.0.0.1:43123/');
         expect(frame.getAttribute('sandbox')).toBe('allow-scripts allow-forms');
@@ -941,7 +941,7 @@ describe('AssistantPreviewPane', () => {
             theme={theme}
             workflowState={workflowState}
             cloudMode
-            pluginPages={[{ name: 'hello', title: 'Hello', port: 43123 }]}
+            pluginPages={[{ name: 'hello', title: 'Hello', port: 43123, pid: 1 }]}
         />);
         expect(screen.queryByTestId('plugin-preview-frame')).toBeNull();
         expect(document.querySelector('[data-preview-mode="plugin"]')).toBeNull();

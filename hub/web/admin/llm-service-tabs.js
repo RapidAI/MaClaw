@@ -209,17 +209,6 @@ const LLM_SERVICE_I18N = {
     active: 'active',
     inactive: 'inactive',
     defaultModel: 'default model',
-    roleDefaultsTitle: 'Loop model roles',
-    roleDefaultsDesc: 'Leave a role empty to use auto when several models are configured, or the only configured model. A selected model is an explicit pin.',
-    roleForeground: 'Foreground',
-    roleForegroundHint: 'Planning and chat',
-    roleBackground: 'Background',
-    roleBackgroundHint: 'Worker loops',
-    roleComputerUse: 'Computer use',
-    roleComputerUseHint: 'Screenshot and click loop',
-    roleModelUnset: 'Default — auto, or the only model',
-    roleModelAuto: 'auto',
-    roleModels: 'Role models',
     securityGroups: 'Security Groups',
     effectiveServiceGroups: 'Effective Service Groups',
     directUserBindings: 'Direct User Bindings',
@@ -544,17 +533,6 @@ const LLM_SERVICE_I18N = {
     active: '\u751f\u6548\u4e2d',
     inactive: '\u672a\u751f\u6548',
     defaultModel: '\u9ed8\u8ba4\u6a21\u578b',
-    roleDefaultsTitle: '\u5faa\u73af\u6a21\u578b\u89d2\u8272',
-    roleDefaultsDesc: '\u7559\u7a7a\u65f6\uff0c\u914d\u7f6e\u4e86\u591a\u4e2a\u6a21\u578b\u5219\u8d70 auto\uff1b\u53ea\u6709\u4e00\u4e2a\u6a21\u578b\u65f6\u4e09\u4e2a\u89d2\u8272\u90fd\u7528\u5b83\u3002\u9009\u5b9a\u6a21\u578b\u540e\u624d\u4f1a\u56fa\u5b9a\u8be5\u89d2\u8272\u3002',
-    roleForeground: '\u524d\u53f0',
-    roleForegroundHint: '\u89c4\u5212\u4e0e\u5bf9\u8bdd',
-    roleBackground: '\u540e\u53f0',
-    roleBackgroundHint: '\u5de5\u4f5c\u5faa\u73af',
-    roleComputerUse: '\u7535\u8111\u64cd\u4f5c',
-    roleComputerUseHint: '\u622a\u56fe\u4e0e\u70b9\u51fb\u5faa\u73af',
-    roleModelUnset: '\u9ed8\u8ba4 \u2014 \u591a\u6a21\u578b\u8d70 auto\uff0c\u4ec5\u4e00\u4e2a\u6a21\u578b\u65f6\u7528\u5b83',
-    roleModelAuto: 'auto',
-    roleModels: '\u89d2\u8272\u6a21\u578b',
     securityGroups: '\u5b89\u5168\u7ec4',
     effectiveServiceGroups: '\u751f\u6548\u670d\u52a1\u7ec4',
     directUserBindings: '\u76f4\u63a5\u7528\u6237\u7ed1\u5b9a',
@@ -922,7 +900,6 @@ function ensureLLMServiceAdminUI() {
     '<div class="grid2"><div><label id="llmServiceBindingGroupIDLabel"></label><input id="llmServiceBindingGroupID" list="llmSecurityGroupOptions"><div id="llmServiceBindingGroupIDPicker" class="hint" style="margin-top:8px"></div></div><div><label id="llmServiceBindingServiceGroupsLabel"></label><input id="llmServiceBindingServiceGroups" list="llmServiceGroupOptions"><div id="llmServiceBindingServiceGroupsPicker" class="hint" style="margin-top:8px"></div></div></div><div class="actions"><button class="btn-secondary" onclick="addLLMServiceGroupBinding()" id="llmServiceAddGroupBindingBtn"></button></div><div id="llmServiceGroupBindingsList"></div>' +
     '<div style="margin-top:10px" class="item-title" data-icon="user" id="llmServiceUsersTitle"></div><div class="grid2"><div><label id="llmServiceUserEmailLabel"></label><input id="llmServiceUserEmail"></div><div><label id="llmServiceUserServiceGroupsLabel"></label><input id="llmServiceUserServiceGroups" list="llmServiceGroupOptions"><div id="llmServiceUserServiceGroupsPicker" class="hint" style="margin-top:8px"></div></div></div><div class="actions"><button class="btn-secondary" onclick="addLLMServiceUserBinding()" id="llmServiceAddUserBindingBtn"></button></div><div id="llmServiceUserBindingsList"></div>' +
     '</div>' +
-    '<div class="item" style="grid-column:1 / -1" id="llmServiceRoleDefaultsCard"></div>' +
     '<div class="item" style="grid-column:1 / -1"><div class="item-head"><div><div class="item-title" data-icon="search" id="llmServiceDiagnoseTitle"></div><div class="item-meta" id="llmServiceDiagnoseDesc"></div></div></div><div class="grid2" style="margin-top:10px"><div><label id="llmServiceDiagnoseEmailLabel"></label><input id="llmServiceDiagnoseEmail"></div><div style="display:flex;align-items:flex-end"><button class="btn-secondary" onclick="diagnoseLLMServiceUser()" id="llmServiceDiagnoseBtn"></button></div></div><div id="llmServiceDiagnoseResult" style="margin-top:10px"></div></div>' +
     '<div class="item" style="grid-column:1 / -1" id="llmClassHeadHint"><div class="item-head"><div><div class="item-title" data-icon="spark">' + escapeHtml(typeof lsx === 'function' ? lsx('classHeadTitle') : 'Classification head') + '</div><div class="item-meta">' + escapeHtml(typeof lsx === 'function' ? lsx('classHeadHint') : 'Each dynamic group has its own head. Open a group to train and promote.') + '</div></div></div></div>';
   tab.appendChild(host);
@@ -1848,71 +1825,12 @@ function llmServiceBindingHasRoles(binding) {
 function llmServiceBindingKept(binding) {
   return ((binding && binding.service_group_ids) || []).length > 0 || llmServiceBindingHasRoles(binding);
 }
-function llmServiceCatalogModels() {
-  var models = [];
-  var seen = {};
-  var add = function(name) {
-    name = String(name || '').trim();
-    if (!name) return;
-    var key = name.toLowerCase();
-    if (seen[key]) return;
-    seen[key] = true;
-    models.push(name);
-  };
-  ((llmServiceAdminCache && llmServiceAdminCache.model_service_groups) || []).forEach(function(group) {
-    (group.models || []).forEach(function(model) { add(model && model.name); });
+function llmServiceVisibleUserBindings(bindings) {
+  var visible = [];
+  (bindings || []).forEach(function(binding, idx) {
+    if ((binding && binding.service_group_ids || []).length) visible.push({ binding: binding, idx: idx });
   });
-  ((llmServiceAdminCache && llmServiceAdminCache.available_models) || []).forEach(add);
-  return models;
-}
-function llmServiceRoleSelect(id, selected) {
-  var current = String(selected || '').trim();
-  var options = '<option value="">' + escapeHtml(lsx('roleModelUnset')) + '</option>';
-  options += '<option value="auto"' + (current.toLowerCase() === 'auto' ? ' selected' : '') + '>' + escapeHtml(lsx('roleModelAuto')) + '</option>';
-  llmServiceCatalogModels().forEach(function(name) {
-    var chosen = name === current ? ' selected' : '';
-    options += '<option value="' + escapeHtml(name) + '"' + chosen + '>' + escapeHtml(name) + '</option>';
-  });
-  if (current && current.toLowerCase() !== 'auto' && llmServiceCatalogModels().indexOf(current) < 0) {
-    options += '<option value="' + escapeHtml(current) + '" selected>' + escapeHtml(current) + '</option>';
-  }
-  return '<select id="' + id + '" style="width:100%">' + options + '</select>';
-}
-function readLLMServiceRoleDefaults() {
-  var read = function(id) {
-    var el = document.getElementById(id);
-    return el ? String(el.value || '').trim() : '';
-  };
-  var roles = {};
-  var foreground = read('llmServiceRoleForeground');
-  var background = read('llmServiceRoleBackground');
-  var computerUse = read('llmServiceRoleComputerUse');
-  if (foreground) roles.foreground = foreground;
-  if (background) roles.background = background;
-  if (computerUse) roles.computer_use = computerUse;
-  return roles;
-}
-function onLLMServiceRoleDefaultChange() {
-  if (!llmServiceAdminCache) return;
-  llmServiceAdminCache.default_model_roles = readLLMServiceRoleDefaults();
-}
-function renderLLMServiceRoleDefaults() {
-  var root = document.getElementById('llmServiceRoleDefaultsCard');
-  if (!root || !llmServiceAdminCache) return;
-  var roles = llmServiceAdminCache.default_model_roles || {};
-  var field = function(id, title, hint, selected) {
-    return '<div><label>' + escapeHtml(title) + '</label>' + llmServiceRoleSelect(id, selected) + '<div class="item-meta" style="margin-top:6px">' + escapeHtml(hint) + '</div></div>';
-  };
-  root.innerHTML = '<div class="item-head"><div><div class="item-title" data-icon="cpu">' + escapeHtml(lsx('roleDefaultsTitle')) + '</div><div class="item-meta">' + escapeHtml(lsx('roleDefaultsDesc')) + '</div></div></div>'
-    + '<div class="grid3" style="margin-top:10px">'
-    + field('llmServiceRoleForeground', lsx('roleForeground'), lsx('roleForegroundHint'), roles.foreground)
-    + field('llmServiceRoleBackground', lsx('roleBackground'), lsx('roleBackgroundHint'), roles.background)
-    + field('llmServiceRoleComputerUse', lsx('roleComputerUse'), lsx('roleComputerUseHint'), roles.computer_use)
-    + '</div>';
-  ['llmServiceRoleForeground', 'llmServiceRoleBackground', 'llmServiceRoleComputerUse'].forEach(function(id) {
-    var el = document.getElementById(id);
-    if (el) el.addEventListener('change', onLLMServiceRoleDefaultChange);
-  });
+  return visible;
 }
 function renderLLMServiceAdmin() {
   if (!llmServiceAdminCache) return;
@@ -2029,18 +1947,18 @@ function renderLLMServiceAdmin() {
   }
   const ubRoot = document.getElementById('llmServiceUserBindingsList');
   if (ubRoot) {
-    const bindings = llmServiceAdminCache.user_bindings || [];
-    if (!bindings.length) {
+    const visibleUsers = llmServiceVisibleUserBindings(llmServiceAdminCache.user_bindings || []);
+    if (!visibleUsers.length) {
       ubRoot.innerHTML = ui.hint(lsx('noDirectUserBindings'));
     } else {
       const userHeader = '<div class="row header" style="grid-template-columns:1fr 1.6fr auto"><div>' + escapeHtml(lsx('email')) + '</div><div>' + escapeHtml(lsx('serviceGroups')) + '</div><div></div></div>';
-      const userRows = bindings.map(function(b, idx) {
-        return '<div class="row" style="grid-template-columns:1fr 1.6fr auto;gap:10px"><div class="item-meta mono" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + escapeHtml(b.email || '') + '</div><div class="item-meta">' + llmServiceGroupLinks(b.service_group_ids || []) + '</div><div style="display:flex;justify-content:flex-end"><button class="btn-danger" style="height:28px;font-size:11px;padding:0 10px" onclick="removeLLMServiceUserBinding(' + idx + ')">' + escapeHtml(lsx('remove')) + '</button></div></div>';
+      const userRows = visibleUsers.map(function(item) {
+        var b = item.binding;
+        return '<div class="row" style="grid-template-columns:1fr 1.6fr auto;gap:10px"><div class="item-meta mono" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + escapeHtml(b.email || '') + '</div><div class="item-meta">' + llmServiceGroupLinks(b.service_group_ids || []) + '</div><div style="display:flex;justify-content:flex-end"><button class="btn-danger" style="height:28px;font-size:11px;padding:0 10px" onclick="removeLLMServiceUserBinding(' + item.idx + ')">' + escapeHtml(lsx('remove')) + '</button></div></div>';
       }).join('');
       ubRoot.innerHTML = '<div class="table" style="gap:6px">' + userHeader + userRows + '</div>';
     }
   }
-  renderLLMServiceRoleDefaults();
   var filterButtons = {
     all: document.getElementById('llmServiceFilterAllBtn'),
     unused: document.getElementById('llmServiceFilterUnusedBtn'),
@@ -2229,9 +2147,7 @@ function renderLLMServiceAdmin() {
         + '<div class="metric"><label>' + escapeHtml(lsx('credits')) + '</label><strong>' + escapeHtml(String(status.credits_available || 0)) + '</strong><span class="mono">' + escapeHtml(status.default_model || 'auto') + '</span></div>'
         + '</div>';
       var section = function(title, body) { return '<div class="item" style="margin-top:8px;padding:12px 14px"><div class="item-title" style="margin-bottom:6px">' + escapeHtml(title) + '</div>' + body + '</div>'; };
-      var roleModels = status.role_models || {};
-      var roleText = (roleModels.foreground || 'auto') + ' / ' + (roleModels.background || 'auto') + ' / ' + (roleModels.computer_use || 'auto');
-      diagnoseRoot.innerHTML = '<div class="item"><div class="item-head"><div><div class="item-title">' + escapeHtml(diag.email || '') + '</div><div class="item-meta">' + (status.active ? lsx('active') : lsx('inactive')) + ' | ' + lsx('defaultModel') + ': <span class="mono">' + escapeHtml(status.default_model || 'auto') + '</span> | ' + lsx('roleModels') + ': <span class="mono">' + escapeHtml(roleText) + '</span></div></div></div>' + summaryCards + '<div style="margin-top:8px">' + section(lsx('effectiveServiceGroups'), '<div class="item-meta">' + effectiveGroupLinks + '</div>') + section(lsx('inactiveReasons'), inactiveReasons) + section(lsx('modelRouting'), authorizedModels) + section(lsx('billingRoutes'), billingRoutes) + section(lsx('directUserBindings'), userBindings) + section(lsx('matchedGroupBindings'), groupBindings) + section(lsx('grantDetails'), grants) + '</div></div>';
+      diagnoseRoot.innerHTML = '<div class="item"><div class="item-head"><div><div class="item-title">' + escapeHtml(diag.email || '') + '</div><div class="item-meta">' + (status.active ? lsx('active') : lsx('inactive')) + ' | ' + lsx('defaultModel') + ': <span class="mono">' + escapeHtml(status.default_model || 'auto') + '</span></div></div></div>' + summaryCards + '<div style="margin-top:8px">' + section(lsx('effectiveServiceGroups'), '<div class="item-meta">' + effectiveGroupLinks + '</div>') + section(lsx('inactiveReasons'), inactiveReasons) + section(lsx('modelRouting'), authorizedModels) + section(lsx('billingRoutes'), billingRoutes) + section(lsx('directUserBindings'), userBindings) + section(lsx('matchedGroupBindings'), groupBindings) + section(lsx('grantDetails'), grants) + '</div></div>';
 
     }
   }
@@ -2295,7 +2211,7 @@ async function removeSelectedLLMServiceGroup() {
   snapshot.group_bindings = (snapshot.group_bindings || []).map(function(b) { b = Object.assign({}, b); b.service_group_ids = (b.service_group_ids || []).filter(keep); return b; }).filter(function(b) { return (b.service_group_ids || []).length; });
   snapshot.user_bindings = (snapshot.user_bindings || []).map(function(b) { b = Object.assign({}, b); b.service_group_ids = (b.service_group_ids || []).filter(keep); return b; }).filter(llmServiceBindingKept);
   try {
-    var data = await api('/api/admin/llm/services?include_cards=false', { method: 'PUT', body: JSON.stringify(snapshot) });
+    var data = await api('/api/admin/llm/services?include_cards=false', { method: 'PUT', body: JSON.stringify(llmServiceAdminSavePayload(snapshot)) });
     llmServiceAdminCache = data || snapshot;
     if (llmServiceGroupIDKey(llmServiceSelectedGroupID) === key) {
       llmServiceSelectedGroupID = (llmServiceAdminCache.model_service_groups || [])[0] && llmServiceAdminCache.model_service_groups[0].id || '';
@@ -2334,6 +2250,7 @@ async function addLLMServiceUserBinding() {
   const serviceGroupIDs = parseCSV((serviceEl && serviceEl.value) || '');
   if (!email || !serviceGroupIDs.length) return;
   if (llmServiceWarnUnknownServiceGroups(serviceGroupIDs)) return;
+  var backup = JSON.parse(JSON.stringify(llmServiceAdminCache));
   llmServiceAdminCache.user_bindings = llmServiceAdminCache.user_bindings || [];
   const normalizedEmail = email.toLowerCase();
   const existingIdx = llmServiceAdminCache.user_bindings.findIndex(function(item) { return String(item.email || '').trim().toLowerCase() === normalizedEmail; });
@@ -2342,14 +2259,37 @@ async function addLLMServiceUserBinding() {
   if (previous && previous.user_id) nextBinding.user_id = previous.user_id;
   if (previous && previous.model_roles) nextBinding.model_roles = previous.model_roles;
   if (existingIdx >= 0) llmServiceAdminCache.user_bindings[existingIdx] = nextBinding; else llmServiceAdminCache.user_bindings.push(nextBinding);
+  // Keep the typed fields until the PUT succeeds. A rejected save restores
+  // the cache, so the next save cannot commit this unconfirmed binding.
+  if (!await saveLLMServiceAdmin()) {
+    llmServiceAdminCache = backup;
+    renderLLMServiceAdmin();
+    return;
+  }
   if (emailEl) emailEl.value = '';
   if (serviceEl) serviceEl.value = '';
-  renderLLMServiceAdmin();
-  await saveLLMServiceAdmin();
 }
-async function removeLLMServiceUserBinding(idx) { if (!llmServiceAdminCache) return; llmServiceAdminCache.user_bindings.splice(idx, 1); renderLLMServiceAdmin(); await saveLLMServiceAdmin(); }
-function llmServiceAdminSavePayload() {
-  var payload = Object.assign({}, llmServiceAdminCache || {});
+async function removeLLMServiceUserBinding(idx) {
+  if (!llmServiceAdminCache || !llmServiceAdminCache.user_bindings) return;
+  var binding = llmServiceAdminCache.user_bindings[idx];
+  if (!binding) return;
+  var backup = JSON.parse(JSON.stringify(llmServiceAdminCache));
+  // This page edits service groups. A loop-role pin on the same row stays,
+  // and the row leaves the list once it has no groups left.
+  if (llmServiceBindingHasRoles(binding)) {
+    var kept = Object.assign({}, binding);
+    kept.service_group_ids = [];
+    llmServiceAdminCache.user_bindings[idx] = kept;
+  } else {
+    llmServiceAdminCache.user_bindings.splice(idx, 1);
+  }
+  if (!await saveLLMServiceAdmin()) {
+    llmServiceAdminCache = backup;
+    renderLLMServiceAdmin();
+  }
+}
+function llmServiceAdminSavePayload(source) {
+  var payload = Object.assign({}, source || llmServiceAdminCache || {});
   delete payload.cards;
   delete payload.grants;
   delete payload.user_diagnostic;
@@ -2358,6 +2298,9 @@ function llmServiceAdminSavePayload() {
   delete payload.expose_api_base_url;
   delete payload.expose_base_url;
   delete payload.expose_models_url;
+  // Loop roles are set in Bot management. Omitting the field keeps stored
+  // tenant pins, including when a group delete sends a cloned registry.
+  delete payload.default_model_roles;
   return payload;
 }
 function llmServiceLegacyEditorVisible() {
@@ -2365,16 +2308,16 @@ function llmServiceLegacyEditorVisible() {
   return !!(idEl && idEl.offsetParent);
 }
 async function saveLLMServiceAdmin() {
-  if (!llmServiceAdminCache) return;
+  if (!llmServiceAdminCache) return false;
   if (llmServiceLegacyEditorVisible()) {
     const draft = readLLMServiceGroupDraft();
     if (draft.id || draft.name) {
-      if (!upsertLLMServiceGroup()) return;
-      if (!llmServiceAdminCache) return;
+      if (!upsertLLMServiceGroup()) return false;
+      if (!llmServiceAdminCache) return false;
     }
   }
-  if (llmServiceWarnUnknownSecurityGroups(llmServiceCollectReferencedSecurityGroups(llmServiceAdminCache))) return;
-  if (llmServiceWarnUnknownServiceGroups(llmServiceCollectReferencedServiceGroups(llmServiceAdminCache))) return;
+  if (llmServiceWarnUnknownSecurityGroups(llmServiceCollectReferencedSecurityGroups(llmServiceAdminCache))) return false;
+  if (llmServiceWarnUnknownServiceGroups(llmServiceCollectReferencedServiceGroups(llmServiceAdminCache))) return false;
   try {
     const data = await api('/api/admin/llm/services?include_cards=false', { method: 'PUT', body: JSON.stringify(llmServiceAdminSavePayload()) });
     llmServiceAdminCache = data || llmServiceAdminCache;
@@ -2382,10 +2325,12 @@ async function saveLLMServiceAdmin() {
     renderLLMServiceAdmin();
     setOutput(lsx('saveDone'));
     showToast(lsx('saveDone'), 'success');
+    return true;
   } catch (err) {
     const msg = lsx('saveFailed', { error: err.message });
     setOutput(msg);
     showToast(msg, 'error');
+    return false;
   }
 }
 async function diagnoseLLMServiceUser() {
@@ -3854,7 +3799,7 @@ function llsSetProviderNum(i, providerID, k, v) { var m = llmServiceGroupDraft &
 function llsAddProvider(i) { var s = document.getElementById('llsProviderSel' + i); var id = normalizeLLMServiceProviderRef(s && s.value || ''); if (!id) { showToast(llsX('chooseProviderFirst'), 'info'); return; } var m = llmServiceGroupDraft && llmServiceGroupDraft.models && llmServiceGroupDraft.models[i]; if (!m) return; if ((m.provider_ids || []).indexOf(id) < 0) m.provider_ids.push(id); llsSyncModelProviderState(m); if (id === 'maclaw_official') { var cfg = llsProviderConfig(m, id); if (cfg && !cfg.model) cfg.model = 'official-mid'; } renderLLMServiceGroupDialog(); }
 function llsMoveProvider(i, id, delta) { var m = llmServiceGroupDraft && llmServiceGroupDraft.models && llmServiceGroupDraft.models[i]; if (!m) return; var list = m.provider_ids || []; var from = list.indexOf(id); if (from < 0) return; var to = from + Number(delta || 0); if (to < 0 || to >= list.length) return; var item = list.splice(from, 1)[0]; list.splice(to, 0, item); m.provider_ids = list; llsSyncModelProviderState(m); renderLLMServiceGroupDialog(); }
 function llsRemoveProvider(i, id) { var m = llmServiceGroupDraft && llmServiceGroupDraft.models && llmServiceGroupDraft.models[i]; if (!m) return; m.provider_ids = (m.provider_ids || []).filter(function(v) { return v !== id; }); m.provider_configs = (m.provider_configs || []).filter(function(cfg) { return normalizeLLMServiceProviderRef(cfg && cfg.provider_id || '') !== normalizeLLMServiceProviderRef(id); }); llsSyncModelProviderState(m); renderLLMServiceGroupDialog(); }
-async function llsRemoveGroupById(id) { if (!llmServiceAdminCache || !id) return; if (isProtectedLLMServiceGroup(id)) { showToast(isSystemFreeLLMServiceGroup(id) ? 'system-free cannot be removed' : lsx('builtInDefaultCannotRemove'), 'info'); return; } var key = llmServiceGroupIDKey(id); var keep = function(x) { return llmServiceGroupIDKey(x) !== key; }; var snapshot = JSON.parse(JSON.stringify(llmServiceAdminCache)); snapshot.model_service_groups = (snapshot.model_service_groups || []).filter(function(g) { return keep(g && g.id); }); snapshot.global_service_group_ids = (snapshot.global_service_group_ids || []).filter(keep); snapshot.default_new_user_service_groups = (snapshot.default_new_user_service_groups || []).filter(keep); if (!(snapshot.default_new_user_service_groups || []).length) snapshot.default_new_user_service_groups = [BUILTIN_DEFAULT_LLM_SERVICE_GROUP_ID]; snapshot.group_bindings = (snapshot.group_bindings || []).map(function(b) { b = Object.assign({}, b); b.service_group_ids = (b.service_group_ids || []).filter(keep); return b; }).filter(function(b) { return (b.service_group_ids || []).length; }); snapshot.user_bindings = (snapshot.user_bindings || []).map(function(b) { b = Object.assign({}, b); b.service_group_ids = (b.service_group_ids || []).filter(keep); return b; }).filter(function(b) { return (b.service_group_ids || []).length; }); try { var data = await api('/api/admin/llm/services?include_cards=false', { method: 'PUT', body: JSON.stringify(snapshot) }); llmServiceAdminCache = data || snapshot; if (llmServiceGroupIDKey(llmServiceSelectedGroupID) === key) llmServiceSelectedGroupID = ''; renderLLMServiceAdmin(); showToast(lsx('saveDone'), 'success'); } catch (err) { showToast(lsx('saveFailed', { error: err.message }), 'error'); } }
+async function llsRemoveGroupById(id) { if (!llmServiceAdminCache || !id) return; if (isProtectedLLMServiceGroup(id)) { showToast(isSystemFreeLLMServiceGroup(id) ? 'system-free cannot be removed' : lsx('builtInDefaultCannotRemove'), 'info'); return; } var key = llmServiceGroupIDKey(id); var keep = function(x) { return llmServiceGroupIDKey(x) !== key; }; var snapshot = JSON.parse(JSON.stringify(llmServiceAdminCache)); snapshot.model_service_groups = (snapshot.model_service_groups || []).filter(function(g) { return keep(g && g.id); }); snapshot.global_service_group_ids = (snapshot.global_service_group_ids || []).filter(keep); snapshot.default_new_user_service_groups = (snapshot.default_new_user_service_groups || []).filter(keep); if (!(snapshot.default_new_user_service_groups || []).length) snapshot.default_new_user_service_groups = [BUILTIN_DEFAULT_LLM_SERVICE_GROUP_ID]; snapshot.group_bindings = (snapshot.group_bindings || []).map(function(b) { b = Object.assign({}, b); b.service_group_ids = (b.service_group_ids || []).filter(keep); return b; }).filter(function(b) { return (b.service_group_ids || []).length; }); snapshot.user_bindings = (snapshot.user_bindings || []).map(function(b) { b = Object.assign({}, b); b.service_group_ids = (b.service_group_ids || []).filter(keep); return b; }).filter(llmServiceBindingKept); try { var data = await api('/api/admin/llm/services?include_cards=false', { method: 'PUT', body: JSON.stringify(llmServiceAdminSavePayload(snapshot)) }); llmServiceAdminCache = data || snapshot; if (llmServiceGroupIDKey(llmServiceSelectedGroupID) === key) llmServiceSelectedGroupID = ''; renderLLMServiceAdmin(); showToast(lsx('saveDone'), 'success'); } catch (err) { showToast(lsx('saveFailed', { error: err.message }), 'error'); } }
 function llsToggleProviderFeature(i, providerID, f, on) { var m = llmServiceGroupDraft && llmServiceGroupDraft.models && llmServiceGroupDraft.models[i]; if (!m) return; var cfg = llsProviderConfig(m, providerID); if (!cfg) return; var s = new Set(cfg.capability_tags || []); if (on) s.add(f); else s.delete(f); cfg.capability_tags = Array.from(s); llsSyncModelProviderState(m); }
 function llsSetProviderExtra(i, providerID, v) { var m = llmServiceGroupDraft && llmServiceGroupDraft.models && llmServiceGroupDraft.models[i]; if (!m) return; var cfg = llsProviderConfig(m, providerID); if (!cfg) return; var p = (cfg.capability_tags || []).filter(function(x) { return llmServiceCapabilityOptions.indexOf(x) >= 0; }); cfg.capability_tags = Array.from(new Set(p.concat(parseCSV(v).filter(function(x) { return llmServiceCapabilityOptions.indexOf(x) < 0; })))); llsSyncModelProviderState(m); }
 async function saveLLMServiceGroupDialog() {

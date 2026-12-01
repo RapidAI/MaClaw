@@ -1,19 +1,26 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const listPlugins = vi.hoisted(() => vi.fn());
 const listCatalog = vi.hoisted(() => vi.fn());
 const installPlugin = vi.hoisted(() => vi.fn());
 const confirmTrust = vi.hoisted(() => vi.fn());
+const purchaseCatalog = vi.hoisted(() => vi.fn());
+const installCatalog = vi.hoisted(() => vi.fn());
+const confirmCatalog = vi.hoisted(() => vi.fn());
 const showConfirm = vi.hoisted(() => vi.fn());
+const enablePlugin = vi.hoisted(() => vi.fn());
 
 vi.mock('../../../wailsjs/go/main/App', () => ({
     ListGoPlugins: (...args: unknown[]) => listPlugins(...args),
     ListGoPluginCatalog: (...args: unknown[]) => listCatalog(...args),
     InstallGoPlugin: (...args: unknown[]) => installPlugin(...args),
     ConfirmGoPluginTrust: (...args: unknown[]) => confirmTrust(...args),
-    EnableGoPlugin: vi.fn().mockResolvedValue({}),
+    PurchaseGoPlugin: (...args: unknown[]) => purchaseCatalog(...args),
+    InstallGoPluginFromCatalog: (...args: unknown[]) => installCatalog(...args),
+    ConfirmGoPluginCatalog: (...args: unknown[]) => confirmCatalog(...args),
+    EnableGoPlugin: (...args: unknown[]) => enablePlugin(...args),
     DisableGoPlugin: vi.fn().mockResolvedValue({}),
     RebuildGoPlugin: vi.fn().mockResolvedValue({}),
     RemoveGoPlugin: vi.fn().mockResolvedValue({}),
@@ -43,8 +50,16 @@ beforeEach(() => {
     installPlugin.mockReset();
     confirmTrust.mockReset();
     confirmTrust.mockResolvedValue({});
+    purchaseCatalog.mockReset();
+    purchaseCatalog.mockResolvedValue({});
+    installCatalog.mockReset();
+    installCatalog.mockResolvedValue({});
+    confirmCatalog.mockReset();
+    confirmCatalog.mockResolvedValue({});
     showConfirm.mockReset();
     showConfirm.mockResolvedValue(false);
+    enablePlugin.mockReset();
+    enablePlugin.mockResolvedValue({});
 });
 
 describe('PluginManagementPanel', () => {
@@ -115,6 +130,48 @@ describe('PluginManagementPanel', () => {
         expect(screen.getByTestId('plugins-catalog-install-ent')).toBeTruthy();
         expect(screen.queryByTestId('plugins-catalog-buy-ent')).toBeNull();
         expect(listCatalog).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByTestId('plugins-catalog-buy-paid'));
+        await waitFor(() => expect(purchaseCatalog).toHaveBeenCalledWith('paid'));
+        expect(installCatalog).not.toHaveBeenCalled();
+    });
+
+    it('confirms a catalog install with the hash and does not ask for local risk', async () => {
+        installCatalog.mockResolvedValue({
+            name: 'hello',
+            scope: 'user',
+            source_sha256: 'cataloghash',
+            trust_required: true,
+            channel: 'catalog',
+            permissions: ['tool.deny'],
+        });
+        showConfirm.mockResolvedValue(true);
+        render(<PluginManagementPanel catalogRows={[{ id: 'free', name: 'Free', pricing: 'free', owned: false }]} />);
+        fireEvent.click(await screen.findByTestId('plugins-catalog-install-free'));
+        await waitFor(() => expect(showConfirm).toHaveBeenCalledTimes(1));
+        const message = String(showConfirm.mock.calls[0][0]);
+        expect(message).toContain('cataloghash');
+        expect(message).not.toContain('将编译并运行这份源码');
+        expect(message).not.toContain('这台电脑上的人接受风险');
+        await waitFor(() => expect(confirmCatalog).toHaveBeenCalledWith('hello', 'user', 'cataloghash', ''));
+        expect(confirmTrust).not.toHaveBeenCalled();
+    });
+
+    it('does not confirm a catalog install when the person declines the hash', async () => {
+        listPlugins.mockResolvedValue([{
+            name: 'hello',
+            scope: 'user',
+            status: 'untrusted',
+            channel: 'catalog',
+            source_sha256: 'cataloghash',
+            permissions: ['tool.deny'],
+        }]);
+        showConfirm.mockResolvedValue(false);
+        render(<PluginManagementPanel />);
+        fireEvent.click(await screen.findByTestId('plugins-trust-hello'));
+        await waitFor(() => expect(showConfirm).toHaveBeenCalledTimes(1));
+        expect(String(showConfirm.mock.calls[0][0])).not.toContain('这台电脑上的人接受风险');
+        expect(confirmCatalog).not.toHaveBeenCalled();
+        expect(confirmTrust).not.toHaveBeenCalled();
     });
 
     it('opens the preview only for a running plugin that declared a UI', async () => {
@@ -130,5 +187,40 @@ describe('PluginManagementPanel', () => {
         expect(screen.queryByTestId('plugins-open-ui-off')).toBeNull();
         fireEvent.click(screen.getByTestId('plugins-open-ui-hello'));
         expect(onOpenPluginUI).toHaveBeenCalledWith('hello');
+    });
+
+    it('does not let a reload from the previous project replace the current list', async () => {
+        const lists: Array<{ dir: string; resolve: (rows: unknown[]) => void }> = [];
+        listPlugins.mockImplementation((dir: string) => new Promise(resolve => {
+            lists.push({ dir, resolve });
+        }));
+        let releaseEnable: (value: unknown) => void = () => {};
+        enablePlugin.mockImplementation(() => new Promise(resolve => {
+            releaseEnable = resolve;
+        }));
+
+        const { rerender } = render(<PluginManagementPanel projectDir="/proj-a" />);
+        await act(async () => {
+            lists[0].resolve([{ name: 'from-a', scope: 'user', status: 'running' }]);
+        });
+        expect(await screen.findByTestId('plugins-row-from-a')).toBeTruthy();
+
+        fireEvent.click(screen.getByTestId('plugins-enable-from-a'));
+        rerender(<PluginManagementPanel projectDir="/proj-b" />);
+        const projectB = lists.find(item => item.dir === '/proj-b');
+        expect(projectB).toBeTruthy();
+        await act(async () => {
+            projectB?.resolve([{ name: 'from-b', scope: 'project', status: 'running' }]);
+        });
+        expect(await screen.findByTestId('plugins-row-from-b')).toBeTruthy();
+
+        const reads = lists.length;
+        await act(async () => {
+            releaseEnable({});
+        });
+        expect(lists.filter(item => item.dir === '/proj-a')).toHaveLength(1);
+        expect(lists).toHaveLength(reads);
+        expect(screen.getByTestId('plugins-row-from-b')).toBeTruthy();
+        expect(screen.queryByTestId('plugins-row-from-a')).toBeNull();
     });
 });

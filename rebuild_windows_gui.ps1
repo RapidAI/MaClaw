@@ -135,6 +135,19 @@ if (Test-Path (Join-Path $root 'build\bin')) {
   Copy-Item (Join-Path $root 'dist\MaClaw_arm64.exe') (Join-Path $root 'build\bin\MaClaw_arm64.exe') -Force
 }
 
+# plugintest ships beside MaClaw. It is a plain Go binary, not the CGO GUI.
+$env:GOARCH = 'amd64'
+$env:CGO_ENABLED = '0'
+Remove-Item Env:CC -ErrorAction SilentlyContinue
+& go build -ldflags "-s -w" -o (Join-Path $root 'dist\plugintest.exe') ./corelib/plugin/sandbox/cmd/plugintest/
+if ($LASTEXITCODE -ne 0) { Pop-Location; exit $LASTEXITCODE }
+foreach ($legacyDir in @('guiapp', 'guiapp\frontend', 'build\bin')) {
+  $dir = Join-Path $root $legacyDir
+  if (Test-Path $dir) {
+    Copy-Item (Join-Path $root 'dist\plugintest.exe') (Join-Path $dir 'plugintest.exe') -Force
+  }
+}
+
 # ACP bridge ships next to MaClaw for VS Code integration (production closed loop).
 $env:GOARCH = 'amd64'
 $env:CGO_ENABLED = '0'

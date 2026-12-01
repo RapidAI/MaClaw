@@ -150,6 +150,21 @@ func (ts *TrustStore) GrantCatalog(scope, name, sourceSHA256 string, advanced []
 	})
 }
 
+// NamedRecord returns the grant stored for scope+name, whatever the hash.
+func (ts *TrustStore) NamedRecord(scope, name string) (TrustRecord, bool) {
+	if ts == nil || name == "" {
+		return TrustRecord{}, false
+	}
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	for _, rec := range ts.records {
+		if rec.Scope == scope && rec.Name == name {
+			return rec, true
+		}
+	}
+	return TrustRecord{}, false
+}
+
 // Record returns the hash-bound grant for scope+name+hash.
 func (ts *TrustStore) Record(scope, name, sourceSHA256 string) (TrustRecord, bool) {
 	if ts == nil || sourceSHA256 == "" {

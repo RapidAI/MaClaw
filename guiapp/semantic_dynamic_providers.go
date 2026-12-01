@@ -20,9 +20,10 @@ import (
 // lifecycle watermark before the common ToolCatalog is published; an empty
 // discovery result is therefore never silently interpreted as complete.
 type semanticDynamicInventory struct {
-	mcpEntries   []agentservice.MCPToolEntry
-	skillEntries []agentservice.SkillToolEntry
-	coverage     tool.CatalogCoverage
+	mcpEntries    []agentservice.MCPToolEntry
+	skillEntries  []agentservice.SkillToolEntry
+	pluginEntries []agentservice.PluginToolEntry
+	coverage      tool.CatalogCoverage
 }
 
 func (h *IMMessageHandler) semanticDynamicInventory(ctx context.Context) (semanticDynamicInventory, error) {
@@ -70,8 +71,12 @@ func (h *IMMessageHandler) semanticDynamicInventoryFamilies(ctx context.Context,
 		skillEntries, skillCoverage = h.semanticSkillInventory(ctx, principal, resolver)
 		families = append(families, skillCoverage)
 	}
+	pluginEntries, pluginCoverage, includePlugin := h.semanticPluginInventory()
+	if includePlugin {
+		families = append(families, pluginCoverage)
+	}
 	return semanticDynamicInventory{
-		mcpEntries: mcpEntries, skillEntries: skillEntries,
+		mcpEntries: mcpEntries, skillEntries: skillEntries, pluginEntries: pluginEntries,
 		coverage: tool.CatalogCoverage{State: tool.CatalogCoverageComplete, Families: families},
 	}, nil
 }
@@ -93,7 +98,35 @@ func (h *IMMessageHandler) semanticDynamicInventoryForPrincipal(ctx context.Cont
 	}
 	mcpEntries, mcpCoverage := h.semanticMCPInventory(ctx, principal, resolver)
 	skillEntries, skillCoverage := h.semanticSkillInventory(ctx, principal, resolver)
-	return semanticDynamicInventory{mcpEntries: mcpEntries, skillEntries: skillEntries, coverage: tool.CatalogCoverage{State: tool.CatalogCoverageComplete, Families: []tool.CatalogCoverageFamily{mcpCoverage, skillCoverage}}}, nil
+	families := []tool.CatalogCoverageFamily{mcpCoverage, skillCoverage}
+	pluginEntries, pluginCoverage, includePlugin := h.semanticPluginInventory()
+	if includePlugin {
+		families = append(families, pluginCoverage)
+	}
+	return semanticDynamicInventory{
+		mcpEntries: mcpEntries, skillEntries: skillEntries, pluginEntries: pluginEntries,
+		coverage: tool.CatalogCoverage{State: tool.CatalogCoverageComplete, Families: families},
+	}, nil
+}
+
+// semanticPluginInventory is the go_module coverage family. The switch hides
+// the family entirely, and that absence must not mark the rest of the catalog
+// incomplete. A tree whose state file says compiling keeps only this family
+// at provider_not_ready. Live tools stay listed so a sibling call can proceed.
+func (h *IMMessageHandler) semanticPluginInventory() ([]agentservice.PluginToolEntry, tool.CatalogCoverageFamily, bool) {
+	if h == nil || !pluginsFeatureEnabled(ptrConfig(pluginHostConfig(h.app))) {
+		return nil, tool.CatalogCoverageFamily{}, false
+	}
+	var entries []agentservice.PluginToolEntry
+	if installedPluginCatalogSource != nil {
+		entries, _ = installedPluginCatalogSource()
+	}
+	cfg := pluginHostConfig(h.app)
+	userRoot, projectRoot := goModuleInstallRoots(goModuleProjectPath(&cfg))
+	if goModuleInstallCompiling(userRoot, projectRoot) {
+		return entries, semanticCoverageFamily("plugin", tool.CatalogCoverageIncomplete, tool.CatalogCoverageReasonNotReady), true
+	}
+	return entries, semanticCoverageFamily("plugin", tool.CatalogCoverageComplete, ""), true
 }
 
 func semanticDesktopTenantID() string { return "desktop" }
@@ -413,10 +446,12 @@ func semanticDynamicCatalogRejection(inventory semanticDynamicInventory, err err
 // bound call. A sibling that still owes tools/list leaves the mcp family
 // not_ready. A call whose own server already observed successfully, read or
 // write, does not wait on that sibling. A blocked or missing server still waits.
+// A plugin that already listed its tool does not wait on another plugin that
+// is still compiling. The lookup is that call's own kind.
 func semanticDynamicCatalogRejectionForSelection(inventory semanticDynamicInventory, err error, selection tool.PlannedSelection) (tool.SelectionExecutionResult, bool) {
 	kind := strings.ToLower(strings.TrimSpace(selection.Provider.Kind))
 	rejected, ok := semanticDynamicCatalogRejection(inventory, err, kind)
-	if !ok || observedMCPCallSurvivesSiblingNotReady(selection, inventory, rejected) {
+	if !ok || observedMCPCallSurvivesSiblingNotReady(selection, inventory, rejected) || observedPluginCallSurvivesSiblingNotReady(selection, inventory, rejected) {
 		return tool.SelectionExecutionResult{}, false
 	}
 	return rejected, true
@@ -440,6 +475,37 @@ func observedMCPCallSurvivesSiblingNotReady(selection tool.PlannedSelection, inv
 			continue
 		}
 		return !entry.RuntimeBlocked
+	}
+	return false
+}
+
+func observedPluginCallSurvivesSiblingNotReady(selection tool.PlannedSelection, inventory semanticDynamicInventory, rejected tool.SelectionExecutionResult) bool {
+	if rejected.ReasonCode != tool.CatalogCoverageReasonNotReady {
+		return false
+	}
+	if !strings.EqualFold(strings.TrimSpace(selection.Provider.Kind), "plugin") {
+		return false
+	}
+	pluginID := strings.TrimSpace(selection.Provider.ProviderID)
+	toolName := strings.TrimSpace(selection.Provider.ImplementationID)
+	if pluginID == "" || toolName == "" {
+		return false
+	}
+	for i := range inventory.pluginEntries {
+		entry := &inventory.pluginEntries[i]
+		if strings.TrimSpace(entry.PluginID) == pluginID && strings.TrimSpace(entry.ToolName) == toolName {
+			return true
+		}
+	}
+	return false
+}
+
+func semanticCoverageIncludesKind(coverage tool.CatalogCoverage, kind string) bool {
+	kind = strings.ToLower(strings.TrimSpace(kind))
+	for _, family := range coverage.Families {
+		if strings.ToLower(strings.TrimSpace(family.Kind)) == kind {
+			return true
+		}
 	}
 	return false
 }
@@ -476,10 +542,11 @@ func (c *sharedAgentLoopCallbacks) executeSemanticDynamicProviderWithContext(exe
 	// was admitted under; the session principal is kept only as the call
 	// owner for the eventual bound dispatch.
 	inventory, err := c.handler.semanticDynamicInventoryForPrincipal(ctx, semanticDesktopContractPrincipal())
-	// Plugin coverage is its own family. An MCP inventory that is still
-	// opening must not reject a go_module call, and a nil contract store
-	// must not be rewritten into a complete catalog.
-	if kind != "plugin" {
+	// The plugin family is present only while the switch is on. That call
+	// then uses its own watermark, so an MCP family that is still opening
+	// does not reject it. With the family absent, a nil contract store is
+	// not rewritten into a complete catalog and does not block the call.
+	if kind != "plugin" || semanticCoverageIncludesKind(inventory.coverage, "plugin") {
 		if rejected, ok := semanticDynamicCatalogRejectionForSelection(inventory, err, selection); ok {
 			return rejected, true
 		}

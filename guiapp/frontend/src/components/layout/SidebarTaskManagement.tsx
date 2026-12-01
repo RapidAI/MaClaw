@@ -6864,7 +6864,10 @@ export const SidebarTaskManagement = ({
                     : '';
             // Local rows are the title plus the last-run time. The folder +「本地」
             // chip repeated the place header. Cloud and remote rows still name
-            // the workspace. Status copy stays on the mark and the row tooltip.
+            // the workspace; a cloud workspace with a last-run time merges the
+            //「☁ 云端」mark into that time line (cloudMergesTimeLine below),
+            // while remote rows keep it stacked. Status copy stays on the mark
+            // and the row tooltip.
             const showWorkspaceLine = workspaceKind !== 'local';
             const rowStyle: CSSProperties = {
                 display: 'flex',
@@ -6893,6 +6896,38 @@ export const SidebarTaskManagement = ({
             const progressOnWorkspaceLine = isBusy && showWorkspaceLine;
             const rowProgress = isBusy ? (
                 <span data-testid={isRemoving ? 'task-remove-progress' : undefined} role={isRemoving ? 'status' : 'progressbar'} aria-label={rowProgressLabel} className={`sidebar-task-progress__track${progressOnWorkspaceLine ? '' : ' stsm-row-progress'}`}><span className="sidebar-task-progress__bar" /></span>
+            ) : null;
+            // 云端工作区行：「☁ 云端」标志并入上次运行时间行（「刚刚 · ☁ 云端 [名]」），
+            // 不再单独占一行；本地/远程行保持时间行在上、（远程）工作空间行在下的堆叠。
+            const cloudMergesTimeLine = workspaceKind === 'cloud' && recentTimeLabel !== '';
+            const workspaceLineNode = showWorkspaceLine ? (
+                <span
+                    data-testid="task-working-dir"
+                    className={`mc-task-working-dir${progressOnWorkspaceLine ? ' mc-task-working-dir--progress' : ''}`}
+                    style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        ...(cloudMergesTimeLine
+                            ? { minWidth: 0, flex: '1 1 auto' }
+                            : { marginTop: '1px' }),
+                        color: 'var(--theme-text-secondary)',
+                        fontSize: cloudMergesTimeLine ? '10px' : '12px',
+                        lineHeight: 1.35,
+                        whiteSpace: 'nowrap',
+                        overflow: 'hidden',
+                        textAlign: 'left',
+                        cursor: 'inherit',
+                    }}
+                >
+                    <span className="mc-task-working-dir__place" aria-hidden={progressOnWorkspaceLine ? true : undefined} style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0, flex: '1 1 auto', overflow: 'hidden' }}>
+                        <WorkspaceTypeBadge kind={workspaceKind} label={workspaceKindLabel(workspaceKind, lang)} iconSize={cloudMergesTimeLine ? 10 : 11} style={{ flexShrink: 0 }} />
+                        {workspaceValueText ? (
+                            <span className="stsm-workspace-value" title={workspaceKind === 'remote' ? workspaceValueText : undefined}>{workspaceValueText}</span>
+                        ) : null}
+                    </span>
+                    {progressOnWorkspaceLine ? rowProgress : null}
+                </span>
             ) : null;
             const recentOrder = folder.kind === 'recent' && entry.kind !== 'folder' ? recentView.order[orderKey] : undefined;
             const openTaskMenuAt = (x: number, y: number) => {
@@ -6978,23 +7013,16 @@ export const SidebarTaskManagement = ({
                                 {workflowStatus && <span data-testid="task-workflow-status" aria-label={`${textForLang(lang, 'Task status', '任务状态', '任務狀態')}: ${workflowStatus.label}${workflowStatus.detail ? ` · ${workflowStatus.detail}` : ''}`} title={`${proj.active_workflow?.type || 'workflow'}${workflowStatus.detail ? ` · ${workflowStatus.detail}` : ''}`} style={{ display: 'inline-flex', maxWidth: '100%', padding: '1px 5px', borderRadius: '999px', border: `1px solid ${TASK_WORKFLOW_STATUS_COLORS[workflowStatus.tone].border}`, color: TASK_WORKFLOW_STATUS_COLORS[workflowStatus.tone].color, background: TASK_WORKFLOW_STATUS_COLORS[workflowStatus.tone].background, fontSize: '0.58rem', fontWeight: 700, lineHeight: 1.35, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{workflowStatus.label}{workflowStatus.detail ? ` · ${workflowStatus.detail}` : ''}</span>}
                             </span>
                         )}
-                        {renamingTaskPath === proj.project_path && renameAnchor === taskListRenameAnchor(folder.kind, orderKey) ? <input data-testid="task-rename-input" autoFocus value={renameValue} onChange={e => setRenameValue(e.target.value)} onBlur={e => { void commitTaskRenameBlur(e, renameSession, proj.project_path, storedTaskName || taskTitleText); }} onKeyDown={e => { e.stopPropagation(); if (e.key === 'Enter') { if (e.nativeEvent.isComposing || e.keyCode === 229) return; (e.target as HTMLInputElement).blur(); } if (e.key === 'Escape') { e.preventDefault(); renameCancelRef.current = true; setRenamingTaskPath(null); } }} onClick={e => e.stopPropagation()} style={{ width: '100%', fontSize: '0.74rem', fontWeight: 700, color: 'var(--theme-text-primary)', background: 'var(--theme-surface)', border: '1px solid var(--theme-primary)', borderRadius: '4px', padding: '2px 4px', outline: 'none' }} /> : <span className="mc-sidebar-task-title-row"><span className="stsm-row-title">{taskTitleText}</span><TaskTypeIcon kind={taskIconKind} lang={lang} maintenance={remoteMaintenance} />{proj.pinned && !pureCoding && <span data-testid="task-pinned-badge" className="stsm-badge-pinned" title={textForLang(lang, 'Pinned', '置顶', '置頂')}>{textForLang(lang, 'Pinned', '置顶', '置頂')}</span>}<TaskRowMoreButton label={taskActionsLabel} onOpen={point => openTaskMenuAt(point.x, point.y)} /></span>}{recentTimeLabel ? <time className="mc-sidebar-task-time" dateTime={proj.last_activity || proj.created_at}>{recentTimeLabel}</time> : null}
+                        {renamingTaskPath === proj.project_path && renameAnchor === taskListRenameAnchor(folder.kind, orderKey) ? <input data-testid="task-rename-input" autoFocus value={renameValue} onChange={e => setRenameValue(e.target.value)} onBlur={e => { void commitTaskRenameBlur(e, renameSession, proj.project_path, storedTaskName || taskTitleText); }} onKeyDown={e => { e.stopPropagation(); if (e.key === 'Enter') { if (e.nativeEvent.isComposing || e.keyCode === 229) return; (e.target as HTMLInputElement).blur(); } if (e.key === 'Escape') { e.preventDefault(); renameCancelRef.current = true; setRenamingTaskPath(null); } }} onClick={e => e.stopPropagation()} style={{ width: '100%', fontSize: '0.74rem', fontWeight: 700, color: 'var(--theme-text-primary)', background: 'var(--theme-surface)', border: '1px solid var(--theme-primary)', borderRadius: '4px', padding: '2px 4px', outline: 'none' }} /> : <span className="mc-sidebar-task-title-row"><span className="stsm-row-title">{taskTitleText}</span><TaskTypeIcon kind={taskIconKind} lang={lang} maintenance={remoteMaintenance} />{proj.pinned && !pureCoding && <span data-testid="task-pinned-badge" className="stsm-badge-pinned" title={textForLang(lang, 'Pinned', '置顶', '置頂')}>{textForLang(lang, 'Pinned', '置顶', '置頂')}</span>}<TaskRowMoreButton label={taskActionsLabel} onOpen={point => openTaskMenuAt(point.x, point.y)} /></span>}{cloudMergesTimeLine ? (
+                                    <span className="stsm-time-line" style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '1px', minWidth: 0 }}>
+                                        <time className="mc-sidebar-task-time" style={{ margin: 0, flexShrink: 0 }} dateTime={proj.last_activity || proj.created_at}>{recentTimeLabel}</time>
+                                        {workspaceLineNode}
+                                    </span>
+                                ) : (
+                                    recentTimeLabel ? <time className="mc-sidebar-task-time" dateTime={proj.last_activity || proj.created_at}>{recentTimeLabel}</time> : null
+                                )}
                         
-                        {showWorkspaceLine ? (
-                            <span
-                                data-testid="task-working-dir"
-                                className={`mc-task-working-dir${progressOnWorkspaceLine ? ' mc-task-working-dir--progress' : ''}`}
-                                style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '1px', color: 'var(--theme-text-secondary)', fontSize: '12px', lineHeight: 1.35, whiteSpace: 'nowrap', overflow: 'hidden', textAlign: 'left', cursor: 'inherit' }}
-                            >
-                                <span className="mc-task-working-dir__place" aria-hidden={progressOnWorkspaceLine ? true : undefined} style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0, flex: '1 1 auto', overflow: 'hidden' }}>
-                                    <WorkspaceTypeBadge kind={workspaceKind} label={workspaceKindLabel(workspaceKind, lang)} style={{ flexShrink: 0 }} />
-                                    {workspaceValueText ? (
-                                        <span className="stsm-workspace-value" title={workspaceKind === 'remote' ? workspaceValueText : undefined}>{workspaceValueText}</span>
-                                    ) : null}
-                                </span>
-                                {progressOnWorkspaceLine ? rowProgress : null}
-                            </span>
-                        ) : null}
+                        {cloudMergesTimeLine ? null : workspaceLineNode}
                         {!isBusy && createdAtLabel && <span data-testid="task-created-at" className="stsm-row-created">{createdAtLabel}</span>}
                         {isBusy && !showWorkspaceLine ? rowProgress : null}
                         {removalError && <span data-testid="task-remove-error" role="alert" className="stsm-row-error">{removalError}</span>}

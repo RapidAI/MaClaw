@@ -840,6 +840,51 @@ func TestRulePlanUnbindAndBindExclusion(t *testing.T) {
 	}
 }
 
+func TestUserServiceUnbindKeepsRolePin(t *testing.T) {
+	system := &testSystemSettings{data: map[string]string{}}
+	reg := &llmservice.Registry{
+		ModelServiceGroups: []llmservice.ModelServiceGroup{{ID: "coding", Name: "Coding"}},
+		UserBindings: []llmservice.UserBinding{
+			{Email: "alice@example.com", UserID: "u-alice", ServiceGroupIDs: []string{"coding"}, ModelRoles: llmservice.ModelRoles{Background: "worker"}},
+			{Email: "carol@example.com", ServiceGroupIDs: []string{"coding"}},
+		},
+	}
+	if err := llmservice.SaveRegistry(t.Context(), system, reg); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/admin/config-agent", nil)
+	if _, err := execUserServiceUnbind(req, system, map[string]any{
+		"email": "alice@example.com", "remove_all": true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := execUserServiceUnbind(req, system, map[string]any{
+		"email": "carol@example.com", "service_group_ids": []string{"coding"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := llmservice.LoadRegistry(req.Context(), system)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pinned *llmservice.UserBinding
+	for i := range saved.UserBindings {
+		binding := &saved.UserBindings[i]
+		if binding.Email == "carol@example.com" {
+			t.Fatalf("group-only binding should be removed: %+v", binding)
+		}
+		if binding.Email == "alice@example.com" {
+			pinned = binding
+		}
+	}
+	if pinned == nil {
+		t.Fatalf("role pin binding missing: %+v", saved.UserBindings)
+	}
+	if len(pinned.ServiceGroupIDs) != 0 || pinned.ModelRoles.Background != "worker" || pinned.UserID != "u-alice" {
+		t.Fatalf("alice = %+v", pinned)
+	}
+}
+
 func TestBindUnknownAssumptions(t *testing.T) {
 	reg := &llmservice.Registry{
 		ModelServiceGroups: []llmservice.ModelServiceGroup{{ID: "system-free", Name: "SF"}},
