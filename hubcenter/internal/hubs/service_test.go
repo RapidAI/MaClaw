@@ -25,6 +25,7 @@ type testMailer struct {
 	mu             sync.Mutex
 	lastTo         string
 	lastConfirmURL string
+	err            error
 }
 
 func tokenFromURL(url string) string {
@@ -44,7 +45,7 @@ func (m *testMailer) SendHubRegistrationConfirmation(ctx context.Context, to str
 	defer m.mu.Unlock()
 	m.lastTo = to
 	m.lastConfirmURL = confirmURL
-	return nil
+	return m.err
 }
 
 var _ mail.Mailer = (*testMailer)(nil)
@@ -3122,6 +3123,49 @@ func TestAdminVisibilityOverrideSurvivesReRegistration(t *testing.T) {
 	}
 	if hub.Visibility != "shared" || hub.VisibilityLocked {
 		t.Fatalf("converged re-registration should clear the lock, got visibility=%q locked=%v", hub.Visibility, hub.VisibilityLocked)
+	}
+}
+
+func TestRegisterHubMailFailureStillReturnsPendingCredentials(t *testing.T) {
+	provider := newTestStore(t)
+	st := sqlite.NewStore(provider)
+	mailer := &testMailer{err: errors.New("mailbox full")}
+	svc := NewService(st.Hubs, st.HubUserLinks, st.HubDomainRoutes, st.BlockedEmails, st.BlockedIPs, st.System, mailer, "http://127.0.0.1:9388")
+	ctx := context.Background()
+
+	result, err := svc.RegisterHub(ctx, RegisterHubRequest{
+		InstallationID: "inst_mail_full",
+		OwnerEmail:     "owner@example.com",
+		Name:           "Mail Full Hub",
+		BaseURL:        "http://hub3.example.com:9399",
+		Host:           "hub3.example.com",
+		Port:           9399,
+	})
+	if err != nil {
+		t.Fatalf("RegisterHub: %v", err)
+	}
+	if result == nil || result.HubID == "" || result.HubSecret == "" || !result.PendingConfirmation {
+		t.Fatalf("mail failure must still return pending credentials, got %+v", result)
+	}
+	hub, err := st.Hubs.GetByID(ctx, result.HubID)
+	if err != nil {
+		t.Fatalf("GetByID: %v", err)
+	}
+	if hub == nil || hub.Status != "pending_confirmation" {
+		t.Fatalf("expected pending hub after mail failure, got %+v", hub)
+	}
+	if err := svc.ConfirmHubRegistrationByAdmin(ctx, result.HubID); err != nil {
+		t.Fatalf("ConfirmHubRegistrationByAdmin: %v", err)
+	}
+	hub, err = st.Hubs.GetByID(ctx, result.HubID)
+	if err != nil {
+		t.Fatalf("GetByID after confirm: %v", err)
+	}
+	if hub == nil || hub.Status != "online" {
+		t.Fatalf("manual confirmation should activate the hub, got %+v", hub)
+	}
+	if err := svc.HeartbeatHubWithSecret(ctx, result.HubID, result.HubSecret, nil, nil); err != nil {
+		t.Fatalf("credentials returned despite mail failure must authenticate, got %v", err)
 	}
 }
 
