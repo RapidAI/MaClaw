@@ -319,7 +319,9 @@ func loadStoredNodeText(ctx context.Context, stmt **sql.Stmt, s *SQLiteStore, no
 // attachStoredNodeText replaces a page hit's highlight with the stored node.
 // A chunk that fits is returned whole. A larger unsplit node keeps a
 // query-centered window of the same budget. Empty chunk parents stay as they are.
-func (s *SQLiteStore) attachStoredNodeText(ctx context.Context, query string, results []SearchResult) error {
+// loaded is node id → excerpt already read in this search. A hit in that map
+// is not queried again. An empty excerpt leaves the highlight in place.
+func (s *SQLiteStore) attachStoredNodeText(ctx context.Context, query string, results []SearchResult, loaded map[string]string) error {
 	if s == nil || s.db == nil || len(results) == 0 {
 		return nil
 	}
@@ -333,14 +335,30 @@ func (s *SQLiteStore) attachStoredNodeText(ctx context.Context, query string, re
 		if results[i].ResultType != "node" {
 			continue
 		}
-		text, ok, err := loadStoredNodeText(ctx, &nodeStmt, s, results[i].NodeID)
+		id := strings.TrimSpace(results[i].NodeID)
+		if loaded != nil && id != "" {
+			if excerpt, ok := loaded[id]; ok {
+				if excerpt != "" {
+					results[i].Snippet = excerpt
+				}
+				continue
+			}
+		}
+		text, ok, err := loadStoredNodeText(ctx, &nodeStmt, s, id)
 		if err != nil {
 			return err
 		}
 		if !ok || text == "" {
+			if loaded != nil && id != "" {
+				loaded[id] = ""
+			}
 			continue
 		}
-		results[i].Snippet = storedNodeExcerpt(text, query)
+		excerpt := storedNodeExcerpt(text, query)
+		results[i].Snippet = excerpt
+		if loaded != nil && id != "" {
+			loaded[id] = excerpt
+		}
 	}
 	return nil
 }
@@ -366,8 +384,17 @@ func (s *SQLiteStore) AttachSearchNodeContext(ctx context.Context, query string,
 	if s == nil || len(results) == 0 {
 		return results, nil
 	}
+	// Neighbor text is read after Search has already consulted the library.
+	// The caller's deadline ending during that extra read leaves the hits in
+	// place. A live-context SQL error is still a failed read.
+	if ctx != nil && ctx.Err() != nil {
+		return results, nil
+	}
 	expanded, _, err := s.expandNodeContext(ctx, query, results, true)
 	if err != nil {
+		if ctx != nil && ctx.Err() != nil {
+			return results, nil
+		}
 		return nil, err
 	}
 	return expanded, nil

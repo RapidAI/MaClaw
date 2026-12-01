@@ -276,6 +276,90 @@ func (p *publishRun) pasteImageHere(obj string, k int) error {
 	return fmt.Errorf("picture %d did not show in the editor", k+1)
 }
 
+// inputImageHere inserts picker file k through the editor's own image file
+// input. Draft.js editors such as Zhihu treat a synthetic ClipboardEvent as
+// a local preview and sometimes never start the upload; the same file set on
+// their real input goes through the site's normal upload pipeline. The caret
+// is already at the anchor because fillRich pastes the text segments in
+// order.
+func (p *publishRun) inputImageHere(obj string, k int) error {
+	if _, err := p.eval(p.publishFileInputsJS()); err != nil {
+		return err
+	}
+	before := p.imgCount(obj)
+	var tried []string
+	for inputIndex := 0; inputIndex < 4; inputIndex++ {
+		inputObj, err := p.element("(() => {" + publishHelpersJS + " return __all('[data-mc-file=\"" + fmt.Sprint(inputIndex) + "\"]')[0] || null; })()")
+		if err != nil || inputObj == "" {
+			break
+		}
+		// The caret belongs at the end of the segment just pasted. Setting a
+		// file input does not focus the editor, and some Draft.js toolbars use
+		// the current selection only when the editor still owns it.
+		_, _ = p.call(obj, `function() { this.focus(); const s = getSelection(); const r = document.createRange(); r.selectNodeContents(this); r.collapse(false); s.removeAllRanges(); s.addRange(r); return 'ok'; }`)
+		t0 := time.Now()
+		// A retry with the same file name must still produce a change event.
+		_, _ = p.call(inputObj, `function() { try { this.value = ''; } catch (e) {} return 'ok'; }`)
+		if _, err := p.send("DOM.setFileInputFiles", map[string]interface{}{"objectId": inputObj, "files": []string{p.spec.Files[k]}}); err != nil {
+			tried = append(tried, fmt.Sprintf("input %d: %v", inputIndex+1, err))
+			continue
+		}
+		previewDeadline := time.Now().Add(inputImagePreviewWait)
+		for time.Now().Before(previewDeadline) {
+			if p.imgCount(obj) > before {
+				if err := p.waitInputImageUpload(t0, k); err != nil {
+					return err
+				}
+				time.Sleep(300 * time.Millisecond)
+				return nil
+			}
+			time.Sleep(250 * time.Millisecond)
+		}
+		tried = append(tried, fmt.Sprintf("input %d produced no editor image", inputIndex+1))
+	}
+	if len(tried) == 0 {
+		return fmt.Errorf("no editor image file input")
+	}
+	return fmt.Errorf("picture %d did not show in the editor after the file input was set (%s)", k+1, strings.Join(tried, "; "))
+}
+
+// inputImagePreviewWait is long enough for the editor's own FileReader /
+// upload start to insert a preview. A wrong input (a cover-image input, for
+// example) must not cost the whole picture budget before the next candidate.
+const inputImagePreviewWait = 5 * time.Second
+
+// waitInputImageUpload lets one input upload finish before the next file is
+// set. Zhihu reuses its image input; putting the next file on it while the
+// previous upload is still open can cancel that upload even though the local
+// preview already appeared. No upload request within a short grace period is
+// not an error here: the later structure check distinguishes a lazy editor
+// from one that never stores the file.
+func (p *publishRun) waitInputImageUpload(t0 time.Time, k int) error {
+	if p.net == nil {
+		time.Sleep(800 * time.Millisecond)
+		return nil
+	}
+	deadline := time.Now().Add(pictureWait)
+	started := false
+	for time.Now().Before(deadline) {
+		n, ok, failed, open := p.net.uploadStats(t0)
+		if n > 0 {
+			started = true
+		}
+		if failed > 0 {
+			return fmt.Errorf("picture %d upload failed (%s)", k+1, p.net.uploadFailureText(t0))
+		}
+		if started && open == 0 && ok > 0 {
+			return nil
+		}
+		if !started && time.Since(t0) > 4*time.Second {
+			return nil
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	return fmt.Errorf("picture %d upload did not finish within %s", k+1, pictureWait)
+}
+
 func (p *publishRun) pasteHTML(obj, h, text string) error {
 	if strings.TrimSpace(text) == "" && !strings.Contains(h, "<") {
 		return nil
@@ -305,12 +389,25 @@ func (p *publishRun) fillRich(obj string) (string, error) {
 			return "", err
 		}
 	}
+	inputPaste := p.spec.ImageMode == "input_paste"
 	for i, seg := range p.doc.segments {
 		if err := p.pasteHTML(obj, seg, p.doc.texts[i]); err != nil {
 			return "", err
 		}
 		if i < len(p.doc.anchors) {
-			if err := p.pasteFile(obj, p.doc.anchors[i]); err != nil {
+			k := p.doc.anchors[i]
+			var inputErr error
+			if inputPaste {
+				if err := p.inputImageHere(obj, k); err == nil {
+					continue
+				} else {
+					inputErr = err
+				}
+			}
+			if err := p.pasteFile(obj, k); err != nil {
+				if inputErr != nil {
+					return "", fmt.Errorf("file input failed: %v; paste fallback failed: %v", inputErr, err)
+				}
 				return "", err
 			}
 		}

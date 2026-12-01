@@ -1247,6 +1247,8 @@ export const mnTailPackF: Record<string, string> = {
     "Gmail, Hotmail, Outlook.com, and Live sign in through the browser. No server, port, or password.": "Gmail, Hotmail, Outlook.com болон Live хөтчөөр нэвтэрнэ. Сервер, порт, нууц үг хэрэггүй.",
     "When enabled, AI assistant messages show a Trace / run details entry. Disabled by default.": "Идэвхжүүлсэн үед AI туслахын зурваст Замнал / ажиллагааны дэлгэрэнгүй гарч ирнэ. Анхдагчаар унтраалттай.",
     "Show AI run details": "AI ажиллагааны дэлгэрэнгүйг харуулах",
+    "Show token usage": "Token зарцуулалтыг харуулах",
+    "Show per-turn token usage (route / model / in / out) under assistant replies. Off by default.": "Идэвхжүүлсэн үед AI хариултын доор уг улирлын Token зарцуулалт (чиглэл / загвар / in / out) харагдана. Анхдагчаар унтраалттай.",
     "Show progress hints": "Явцын сануулга харуулах",
     "When off, IM only shows the first progress note and the final result.": "Унтраалттай үед IM зөвхөн эхний явцын тэмдэглэл ба эцсийн үр дүнг харуулна.",
     "Mode:": "Горим:",

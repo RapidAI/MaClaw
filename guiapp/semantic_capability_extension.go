@@ -1,14 +1,18 @@
 package guiapp
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/intent"
 	"github.com/RapidAI/CodeClaw/corelib/tool"
+	"github.com/RapidAI/CodeClaw/corelib/websearch"
 )
 
 // semanticCapabilityExtension reports that a managed-plan failure is a missing
@@ -172,6 +176,307 @@ func discoverySubstituteTool(name string) bool {
 	default:
 		return false
 	}
+}
+
+// publicURLFetchByWebFetchReason is the admission result when a shell command
+// is itself an HTTP client of a public URL. The matching capability is
+// information.fetch.web. The sentence names web_fetch's url argument. It does
+// not say to repeat the rejected call: that call's arguments belong to bash.
+const publicURLFetchByWebFetchReason = "公开地址由 web_fetch 读取。调用 web_fetch，参数 url 为该公开地址。不要用 bash、craft_tool、browser 或 download_file 请求这个地址，也不要沿用它们的参数。"
+
+// discoveryURLReadSubstitute is a tool that can read a public page by running
+// its own HTTP client. information.fetch.web is web_fetch. web_search stays
+// petitionable: a search is not that page read. ssh stays petitionable: a
+// URL in the utterance is not a remote-shell request. write_file does not
+// read the page.
+func discoveryURLReadSubstitute(name string) bool {
+	name = strings.TrimSpace(name)
+	switch name {
+	case "bash", "craft_tool", "browser", "download_file":
+		return true
+	}
+	switch tool.CapabilityID(name) {
+	case tool.CapabilityShellExecuteLocal, tool.CapabilityArtifactAcquireRemote, tool.CapabilityBrowserControlWeb:
+		return true
+	default:
+		return false
+	}
+}
+
+// suppliedPublicFetchText is the user's own wording. The file-picker block
+// is host text glued on after that wording. A URL that appears only there
+// is an attachment path, not a page the user asked to read.
+func suppliedPublicFetchText(text string) string {
+	return continuationWording(text)
+}
+
+// discoverySuppliedURLFetchPending reports that this discovery turn's user
+// wording names a public http(s) address and web_fetch is not on the surface
+// yet. Until that grant exists, a page-reader substitute is not authorized.
+// A private or loopback address stays on the shell: web_fetch will not fetch
+// it. A picture request keeps its own miss path.
+func (c *sharedAgentLoopCallbacks) discoverySuppliedURLFetchPending() bool {
+	if c == nil || !semanticSurfaceIsModelDiscovery(c.semanticSurface) || c.semanticGrantNamed("web_fetch") {
+		return false
+	}
+	text := suppliedPublicFetchText(c.userText)
+	return !discoveryPictureCreationUtterance(text) && len(publicHTTPURLs(text)) > 0
+}
+
+// shellPublicURLFetchRejectReason refuses a shell command that is itself an
+// HTTP client of a public URL. The shell grant may exist for local work
+// (git clone, a compiler); that grant is not information.fetch.web.
+// Loopback stays on the shell. A command with no public URL stays on the shell.
+func shellPublicURLFetchRejectReason(name, argsJSON string) string {
+	switch strings.TrimSpace(name) {
+	case "bash", semanticTrustedShellAdapter:
+	default:
+		return ""
+	}
+	if !shellCommandFetchesPublicURL(bashCommandArg(argsJSON)) {
+		return ""
+	}
+	return publicURLFetchByWebFetchReason
+}
+
+func bashCommandArg(argsJSON string) string {
+	var args map[string]interface{}
+	if json.Unmarshal([]byte(argsJSON), &args) != nil || args == nil {
+		return ""
+	}
+	command, _ := args["command"].(string)
+	return command
+}
+
+// shellCommandFetchesPublicURL reports that the command invokes an HTTP
+// client against a non-loopback http(s) URL. The program identity is the
+// command token (curl, wget, an Invoke-WebRequest cmdlet, python urllib or
+// requests). git and other local programs keep the URL.
+func shellCommandFetchesPublicURL(command string) bool {
+	if strings.TrimSpace(command) == "" || !commandHasPublicHTTPURL(command) {
+		return false
+	}
+	lower := strings.ToLower(command)
+	// Cmdlet names survive a quoted -Command string that the segment
+	// splitter keeps as one field. They are not words that appear in
+	// ordinary local commands.
+	if strings.Contains(lower, "invoke-webrequest") || strings.Contains(lower, "invoke-restmethod") {
+		return true
+	}
+	for _, segment := range shellCommandSegments(command) {
+		if segmentInvokesHTTPClient(segment) {
+			return true
+		}
+	}
+	return false
+}
+
+func segmentInvokesHTTPClient(segment []string) bool {
+	if len(segment) == 0 {
+		return false
+	}
+	switch httpClientCommandBase(segment[0]) {
+	case "curl", "wget", "iwr", "irm", "invoke-webrequest", "invoke-restmethod":
+		return true
+	case "python", "python3", "py":
+		body := strings.ToLower(strings.Join(segment, " "))
+		return strings.Contains(body, "urllib") || strings.Contains(body, "requests")
+	}
+	for _, token := range segment[1:] {
+		switch httpClientCommandBase(token) {
+		case "curl", "wget", "iwr", "irm", "invoke-webrequest", "invoke-restmethod":
+			return true
+		}
+	}
+	return false
+}
+
+func httpClientCommandBase(token string) string {
+	token = strings.TrimSpace(token)
+	if token == "" || strings.Contains(token, "://") {
+		return ""
+	}
+	return strings.ToLower(commandNameBase(token))
+}
+
+func commandHasPublicHTTPURL(command string) bool {
+	return len(publicHTTPURLs(command)) > 0
+}
+
+// publicHTTPHost is the same boundary web_fetch uses for a public resource.
+// Loopback, RFC1918, link-local, CGNAT, and names such as .local stay on the
+// shell: web_fetch will not fetch them, so pointing a LAN curl at it fails.
+func publicHTTPHost(host string) bool {
+	return !websearch.IsBlockedPublicHost(host)
+}
+
+// publicHTTPURLs returns the public http(s) addresses in text, in order,
+// with the spelling the user wrote. A substituted web_fetch call has no
+// prior arguments of its own, so the grant names these as the url values.
+// The named spelling is the address itself: a quote, backtick, star, or
+// bracket wrapped around it is not part of the resource, and a parenthesis
+// the address opened stays. Cutting at the first ")" or keeping the wrapper
+// makes web_fetch request a different resource.
+func publicHTTPURLs(text string) []string {
+	if text == "" {
+		return nil
+	}
+	lower := strings.ToLower(text)
+	var out []string
+	seen := map[string]bool{}
+	from := 0
+	for from < len(lower) {
+		rel := strings.Index(lower[from:], "://")
+		if rel < 0 {
+			break
+		}
+		i := from + rel
+		next := i + len("://")
+		// The scheme is the http(s) suffix of the letter run. A word glued
+		// to the front (seehttps://) is still that URL. Walking the whole
+		// run and requiring an exact scheme drops it.
+		start, schemeOK := httpURLSchemeStart(lower, i)
+		if !schemeOK {
+			from = next
+			continue
+		}
+		raw := httpURLCut(text[start:])
+		if raw == "" {
+			from = next
+			continue
+		}
+		if u, err := url.Parse(strings.ToLower(raw)); err == nil && u.Host != "" && publicHTTPHost(u.Hostname()) && !seen[raw] {
+			seen[raw] = true
+			out = append(out, raw)
+		}
+		from = next
+	}
+	return out
+}
+
+// httpURLCut returns the address that begins at s. Whitespace, quotes, and
+// other prose stop it. "(" and "[" stay only while the address opened them,
+// so a wrapping ")" is not part of the url and a path such as
+// "Foo_(bar)" is. Trailing sentence marks are not part of the address.
+func httpURLCut(s string) string {
+	paren, bracket := 0, 0
+	end := len(s)
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			end = i
+			break
+		}
+		stop := false
+		switch r {
+		case ' ', '\t', '\r', '\n', '\'', '"', '`', '<', '>', '|', '{', '}':
+			stop = true
+		case '(':
+			paren++
+		case ')':
+			if paren == 0 {
+				stop = true
+			} else {
+				paren--
+			}
+		case '[':
+			bracket++
+		case ']':
+			if bracket == 0 {
+				stop = true
+			} else {
+				bracket--
+			}
+		default:
+			if r < utf8.RuneSelf {
+				if !httpURLByte(byte(r)) {
+					stop = true
+				}
+			} else if !unicode.IsLetter(r) && !unicode.IsNumber(r) {
+				stop = true
+			}
+		}
+		if stop {
+			end = i
+			break
+		}
+		i += size
+	}
+	return strings.TrimRight(s[:end], ".,;:!*?")
+}
+
+// httpURLByte reports that an ASCII byte can occur inside an http URL.
+// Quotes and whitespace are wrappers and are decided before this check.
+func httpURLByte(c byte) bool {
+	switch {
+	case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		return true
+	}
+	switch c {
+	case '-', '.', '_', '~', ':', '/', '?', '#', '@', '!', '$', '&', '*', '+', ',', ';', '=', '%':
+		return true
+	default:
+		return false
+	}
+}
+
+// httpURLSchemeStart reports where an http(s) URL begins when "://" sits at
+// sep. A longer letter run may be glued to the scheme; only the scheme
+// suffix is the URL.
+func httpURLSchemeStart(lower string, sep int) (int, bool) {
+	i := sep
+	for i > 0 {
+		c := lower[i-1]
+		if c < 'a' || c > 'z' {
+			break
+		}
+		i--
+	}
+	word := lower[i:sep]
+	switch {
+	case strings.HasSuffix(word, "https"):
+		return sep - len("https"), true
+	case strings.HasSuffix(word, "http"):
+		return sep - len("http"), true
+	default:
+		return 0, false
+	}
+}
+
+// webFetchURLCallMessage names the web_fetch calls for these addresses.
+// The required field is url. The rejected tool's arguments are not reused.
+func webFetchURLCallMessage(urls []string) string {
+	const tail = "不要沿用其它工具的参数。"
+	if len(urls) == 0 {
+		return "调用 web_fetch，参数 url 为用户给出的公开地址。" + tail
+	}
+	const maxNamed = 4
+	more := false
+	if len(urls) > maxNamed {
+		urls = urls[:maxNamed]
+		more = true
+	}
+	quoted := make([]string, len(urls))
+	for i, raw := range urls {
+		quoted[i] = "「" + raw + "」"
+	}
+	joined := strings.Join(quoted, "、")
+	if more {
+		return "调用 web_fetch，参数 url 先取" + joined + "。" + tail
+	}
+	if len(quoted) == 1 {
+		return "调用 web_fetch，参数 url 为" + joined + "。" + tail
+	}
+	return "调用 web_fetch。每个地址各调用一次，参数 url 依次为" + joined + "。" + tail
+}
+
+// webFetchSuppliedURLCallMessage is the grant the model must follow when the
+// host loaded web_fetch in place of another tool. The addresses are the
+// public ones in the user's own wording. A later shell rejection names the
+// address in that command instead: the model may be reading a page it found,
+// and sending it back to the original address drops that page.
+func webFetchSuppliedURLCallMessage(userText string) string {
+	return webFetchURLCallMessage(publicHTTPURLs(suppliedPublicFetchText(userText)))
 }
 
 // discoveryPictureCreationUtterance is a request to create a picture. The
@@ -674,6 +979,14 @@ func (c *sharedAgentLoopCallbacks) discoveryPetitionBlocked(name string) (bool, 
 	}
 	name = strings.TrimSpace(name)
 	if name == "" || name == semanticToolsSearchName || modelDiscoveryExtensionName(name) {
+		return false, ""
+	}
+	// A user-supplied public URL is already information.fetch.web. The miss
+	// closes every other name until craft_tool runs, and the URL gate closes
+	// craft_tool until this grant exists. Leaving web_fetch inside that miss
+	// means the page is never read. web_search and the other substitutes stay
+	// closed: this exemption is the matched reader, not a bypass of the miss.
+	if c.discoverySuppliedURLFetchPending() && (name == "web_fetch" || tool.CapabilityID(name) == tool.CapabilityInformationFetchWeb) {
 		return false, ""
 	}
 	if !c.discoveryExtensionSettled() {

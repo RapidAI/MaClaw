@@ -126,9 +126,16 @@ type Instance struct {
 	// LLMThinkingMode is create-time owner preference state forwarded to the
 	// srv provision; Hub does not persist it (the srv spec keeps the value
 	// and a re-provision without it preserves the old one).
-	LLMThinkingMode  string `json:"llm_thinking_mode,omitempty"`
-	Status           string `json:"status"`
-	CloudWorkspaceID string `json:"cloud_workspace_id"`
+	LLMThinkingMode string `json:"llm_thinking_mode,omitempty"`
+	Status          string `json:"status"`
+	// LastTurnStatus is the newest turn of this instance (finished,
+	// cancelled, interrupted, or running). Empty means it has never run,
+	// so the task list keeps the not-started mark. Filled by List only.
+	LastTurnStatus string `json:"last_turn_status,omitempty"`
+	// LastTurnRequestID is that turn's request id. The desktop matches it
+	// to the turn it is watching. Filled by List only.
+	LastTurnRequestID string `json:"last_turn_request_id,omitempty"`
+	CloudWorkspaceID  string `json:"cloud_workspace_id"`
 	// SrvNodeID is the private node srv this instance was provisioned on.
 	// Empty means the public connection. The pin that created it may move;
 	// the instance keeps running where it was provisioned.
@@ -191,11 +198,11 @@ type PatchInput struct {
 
 // CustomLLM is stored on maclawsrv. Hub keeps only the mode, label, and model.
 type CustomLLM struct {
-	URL           string `json:"url"`
-	Key           string `json:"key"`
-	Model         string `json:"model"`
-	Protocol      string `json:"protocol"`
-	WireAPI       string `json:"wire_api"`
+	URL             string `json:"url"`
+	Key             string `json:"key"`
+	Model           string `json:"model"`
+	Protocol        string `json:"protocol"`
+	WireAPI         string `json:"wire_api"`
 	AgentType       string `json:"agent_type,omitempty"`
 	ContextLength   int    `json:"context_length,omitempty"`
 	TimeoutSec      int    `json:"timeout_sec,omitempty"`
@@ -204,6 +211,9 @@ type CustomLLM struct {
 	// ThinkingMode rides to the srv untouched (the owner's desktop thinking
 	// level); Hub does not store it.
 	ThinkingMode string `json:"thinking_mode,omitempty"`
+	// SupportsVision rides to the srv with the rest of the secret. Hub does
+	// not store it. A re-encode of this struct must keep the field.
+	SupportsVision bool `json:"supports_vision,omitempty"`
 }
 
 // GitConnect is forwarded to maclawsrv. The token is not written to Hub.

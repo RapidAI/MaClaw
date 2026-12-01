@@ -268,7 +268,8 @@ export function CloudAgentManage({ lang, onClose, onCreated }: { lang: string; o
                 event: 'response',
             });
             expireCloudAgentCards(cloudAgentStoreKey(current.grant, session));
-            if (cloudAssistantInstanceId() !== current.instance) noteCloudTurn(current.instance, false);
+            const round = cloudAgentRound(cloudAgentStoreKey(current.grant, session));
+            if (cloudAssistantInstanceId() !== current.instance) noteCloudTurn(current.instance, false, round.requestId || undefined);
             if (generation !== openGeneration.current || selected.current.instance !== current.instance) return;
             refreshLive();
         } catch (err) {

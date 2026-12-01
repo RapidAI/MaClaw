@@ -338,6 +338,16 @@ export function withWorkspace(draft: TaskDraft, workspace: WorkspaceTarget): Tas
     return { ...draft, workspace };
 }
 
+/**
+ * Identity of a local directory. Slashes, case, and one trailing separator
+ * compare equal, so D:/Work\ is the same directory as D:\work.
+ * A drive root folds to `c:`. A slash-only value folds to `\`.
+ */
+export function localPathKey(value: string): string {
+    const folded = value.trim().toLowerCase().replace(/[\\/]+/g, "\\");
+    return folded.length > 1 && folded.endsWith("\\") ? folded.slice(0, -1) : folded;
+}
+
 /** 本地目录；path 为空 = 默认工作目录。 */
 export function withLocalWorkspace(draft: TaskDraft, path: string): TaskDraft {
     return withWorkspace(draft, { kind: 'local', localPath: path.trim() || undefined });

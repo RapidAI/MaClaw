@@ -19,6 +19,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib/remote"
 	"github.com/RapidAI/CodeClaw/corelib/tool"
+	"github.com/RapidAI/CodeClaw/corelib/toolresult"
 )
 
 const (
@@ -868,10 +869,11 @@ func sshConnectResultForFollowUpCommand(result string) string {
 	return result
 }
 
-// semanticSSHConnectDownloadResult puts the copy first. The outcome classifier
-// reads only the first line, and the connect banner would make a failed copy
-// look like a successful dial. The session header stays after the copy so the
-// model still has the session id, without the login preview.
+// semanticSSHConnectDownloadResult puts the follow-up text first. The
+// outcome classifier reads only the first line, and a connect banner would
+// hide a refusal or an unobserved command. A copy receipt keeps its own
+// first line; that line is the receipt, not a system outcome. The session
+// header stays after the text, without the login preview.
 func semanticSSHConnectDownloadResult(connectResult, downloadResult string) string {
 	header := sshConnectResultForFollowUpCommand(connectResult)
 	downloadResult = strings.TrimSpace(downloadResult)
@@ -882,6 +884,28 @@ func semanticSSHConnectDownloadResult(connectResult, downloadResult string) stri
 		return downloadResult
 	}
 	return downloadResult + "\n\n" + header
+}
+
+// semanticSSHConnectCommandFollowUp places an already-classified command
+// result beside the connect banner. The caller passes trustedSSHCommandResult,
+// or a watch body that already went through it. A refusal or an unobserved
+// result leads, so the banner cannot record the dial as success and list
+// another command. A normal result keeps the banner first and drops the
+// login preview.
+func semanticSSHConnectCommandFollowUp(connectResult, commandResult string) string {
+	commandResult = strings.TrimSpace(commandResult)
+	if semanticSelectionFailed(commandResult) || semanticSelectionOutcomeUnknown(commandResult) {
+		return semanticSSHConnectDownloadResult(connectResult, commandResult)
+	}
+	header := sshConnectResultForFollowUpCommand(connectResult)
+	if commandResult == "" {
+		return header
+	}
+	marked := toolresult.CommandOutputMarker + "\n" + commandResult
+	if header == "" {
+		return marked
+	}
+	return header + "\n\n" + marked
 }
 
 // trustedSSHCommandResult is the model-facing text for one SSH command.

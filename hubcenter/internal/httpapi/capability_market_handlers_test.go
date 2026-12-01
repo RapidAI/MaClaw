@@ -456,6 +456,16 @@ func TestAdminCapabilityMarketExternalSearchPolicy(t *testing.T) {
 	}
 }
 
+func TestCapabilityImportRefusesPluginType(t *testing.T) {
+	handler := AdminCapabilityMarketImportHandler(nil, nil)
+	req := httptest.NewRequest(http.MethodPost, "/api/admin/capability-market/import", strings.NewReader(`{"capability_type":"plugin","source":"github","install_ref":"https://example.test/plugin"}`))
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "use plugin-catalog") {
+		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
+	}
+}
+
 type fakeSkillLicenseProvider struct {
 	items []CapabilityMarketLicenseRecord
 }

@@ -56,6 +56,9 @@ func (h *IMMessageHandler) codingDynamicCatalogForIdentity(ctx context.Context, 
 	if err != nil {
 		return codingDynamicCatalogSnapshot{Coverage: semanticDynamicCoverage("catalog_incomplete", "catalog_incomplete")}, fmt.Errorf("build coding dynamic catalog: %w", err)
 	}
+	if err := attachInstalledPluginProviders(&catalog); err != nil {
+		return codingDynamicCatalogSnapshot{Coverage: semanticDynamicCoverage("catalog_incomplete", "catalog_incomplete")}, fmt.Errorf("attach installed plugin providers: %w", err)
+	}
 	if len(catalog.Providers) == 0 {
 		return codingDynamicCatalogSnapshot{Coverage: semanticDynamicCoverage("catalog_incomplete", "catalog_incomplete")}, nil
 	}

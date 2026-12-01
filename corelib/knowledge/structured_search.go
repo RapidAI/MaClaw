@@ -36,7 +36,7 @@ func (s *SQLiteStore) searchTableRowsByEmbedding(ctx context.Context, opts Struc
 	if !s.hasCurrentModelEmbeddingsFor(ctx, embeddingEntityRow, embeddingModelIdentifier(emb), emb.Dim()) {
 		return nil, nil
 	}
-	queryVector, err := embedding.EmbedAs(emb, opts.Query, embedding.RoleQuery)
+	queryVector, err := embedQueryWithinCaller(ctx, emb, opts.Query)
 	if err != nil || !validEmbeddingVector(queryVector, emb.Dim()) {
 		return nil, nil
 	}
@@ -186,10 +186,12 @@ func (s *SQLiteStore) SearchStructured(ctx context.Context, opts StructuredSearc
 		if _, strict := bm25.QueryAnchors(normalizeKnowledgeLexicalText(opts.Query)); !strict {
 			if emb, _ := s.currentEmbedderSnapshot(); emb != nil && !embedding.IsNoop(emb) {
 				semantic, err := s.searchTableRowsByEmbedding(ctx, opts, limit)
-				if err != nil {
+				if err != nil && (ctx == nil || ctx.Err() == nil) {
 					return nil, err
 				}
-				results = rrfFuse(results, semantic, limit)
+				if err == nil {
+					results = rrfFuse(results, semantic, limit)
+				}
 			}
 		}
 	}
@@ -198,13 +200,27 @@ func (s *SQLiteStore) SearchStructured(ctx context.Context, opts StructuredSearc
 	if len(results) > limit {
 		results = results[:limit]
 	}
+	// Row FTS already ran. A query embed that misses the deadline must not
+	// turn that read into a failure inside the label queries.
+	if ctx != nil && ctx.Err() != nil {
+		return results, nil
+	}
 	if err := s.hydrateSearchResultSourceLabels(ctx, results); err != nil {
+		if ctx != nil && ctx.Err() != nil {
+			return results, nil
+		}
 		return nil, err
 	}
 	if err := s.hydrateSearchResultNodeMetadata(ctx, results); err != nil {
+		if ctx != nil && ctx.Err() != nil {
+			return results, nil
+		}
 		return nil, err
 	}
 	if err := s.hydrateSearchResultLibraryIDs(ctx, results); err != nil {
+		if ctx != nil && ctx.Err() != nil {
+			return results, nil
+		}
 		return nil, err
 	}
 	return results, nil

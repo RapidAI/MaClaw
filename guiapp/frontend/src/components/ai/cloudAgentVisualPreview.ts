@@ -15,7 +15,19 @@ export function dismissCloudAgentPreviewOpens(projectPath: string): void {
     previewOpenGeneration.set(key, (previewOpenGeneration.get(key) || 0) + 1);
 }
 
-/** Local cache path for a cloud-agent pdf, docx, or pptx. The viewer reads disk. */
+/** Local cache path for one cloud page shot. The id is the content key, not a workspace path. */
+export async function fetchCloudAgentVisualPreview(projectPath: string, id: string): Promise<string> {
+    const app = (window as unknown as {
+        go?: { main?: { App?: Record<string, unknown> } };
+    }).go?.main?.App;
+    const fn = app?.FetchCloudAgentVisualPreview;
+    if (typeof fn !== "function") throw new Error("preview is not ready");
+    const saved = String(await (fn as (...args: unknown[]) => Promise<unknown>)(projectPath, id) || "").trim();
+    if (!saved) throw new Error("preview is not ready");
+    return saved;
+}
+
+/** Local cache path for a cloud-agent pdf, docx, pptx, or raster image. The viewer reads disk. */
 export async function materializeCloudAgentPreviewFile(projectPath: string, relativePath: string): Promise<string> {
     const app = (window as unknown as {
         go?: { main?: { App?: Record<string, unknown> } };

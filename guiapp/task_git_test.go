@@ -506,6 +506,7 @@ func TestDuplicateTaskPreservesRepositoryAssociation(t *testing.T) {
 		Origin:  "https://gitlab.example.test",
 		Repo:    "group/app",
 		Ref:     "feature/copy",
+		Dir:     "services/api",
 	})
 	if err != nil {
 		t.Fatalf("ConnectTaskGit: %v", err)
@@ -532,6 +533,7 @@ func TestTaskGitViewFromTagsRejectsMalformedBindings(t *testing.T) {
 		{name: "origin", tags: []string{taskGitServiceTagPrefix + "gitlab", taskGitOriginTagPrefix + "http://gitlab.com", taskGitRepoTagPrefix + "acme/app"}},
 		{name: "repo traversal", tags: []string{taskGitServiceTagPrefix + "gitlab", taskGitRepoTagPrefix + "acme/../app"}},
 		{name: "ref", tags: []string{taskGitServiceTagPrefix + "github", taskGitRepoTagPrefix + "acme/app", taskGitRefTagPrefix + "bad ref"}},
+		{name: "gitlab on github", tags: []string{taskGitServiceTagPrefix + "gitlab", taskGitOriginTagPrefix + "https://github.com", taskGitRepoTagPrefix + "acme/app"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -539,6 +541,68 @@ func TestTaskGitViewFromTagsRejectsMalformedBindings(t *testing.T) {
 				t.Fatalf("malformed binding surfaced: %+v", got)
 			}
 		})
+	}
+}
+
+func TestConnectTaskGitSubdirectoryRoundTripAndClear(t *testing.T) {
+	app := newProjectSearchTestApp(t)
+	task := app.createTaskRecordWithWorkingDir("Local coding", "Build the module", []string{
+		taskManagementTag,
+		taskUserCreatedTag,
+		taskCodingDevTag,
+	}, "", true)
+	view, err := app.ConnectTaskGit(task.ID, CloudGitConnect{
+		Service: "gitlab",
+		Origin:  "https://gitlab.example.test",
+		Repo:    "group/app",
+		Ref:     "main",
+		Dir:     ` .\modules\foo\ `,
+	})
+	if err != nil {
+		t.Fatalf("ConnectTaskGit: %v", err)
+	}
+	if view.Dir != "modules/foo" || view.Ref != "main" || view.Service != "gitlab" {
+		t.Fatalf("unexpected view: %+v", view)
+	}
+	got, err := app.GetTaskGit(task.ID)
+	if err != nil {
+		t.Fatalf("GetTaskGit: %v", err)
+	}
+	if got != view {
+		t.Fatalf("GetTaskGit = %+v, want %+v", got, view)
+	}
+
+	cleared, err := app.ConnectTaskGit(task.ID, CloudGitConnect{
+		Service: "gitlab",
+		Origin:  "https://gitlab.example.test",
+		Repo:    "group/app",
+	})
+	if err != nil {
+		t.Fatalf("clear dir: %v", err)
+	}
+	if cleared.Dir != "" || cleared.Ref != "main" || cleared.Repo != "group/app" {
+		t.Fatalf("cleared binding = %+v", cleared)
+	}
+	rec := app.memoryStore.ProjectIndex().Get(task.ID)
+	if rec == nil {
+		t.Fatal("task disappeared")
+	}
+	for _, tag := range rec.Tags {
+		if strings.HasPrefix(tag, taskGitDirTagPrefix) {
+			t.Fatalf("directory tag remained: %s", tag)
+		}
+	}
+}
+
+func TestTaskGitViewFromTagsDropsBadSubdirectory(t *testing.T) {
+	got := taskGitViewFromTags([]string{
+		taskGitServiceTagPrefix + "gitlab",
+		taskGitOriginTagPrefix + "https://gitlab.example.test",
+		taskGitRepoTagPrefix + "group/app",
+		taskGitDirTagPrefix + "modules/../../etc",
+	})
+	if !got.Connected || got.Repo != "group/app" || got.Dir != "" || got.Origin != "https://gitlab.example.test" {
+		t.Fatalf("bad directory hid the repository: %+v", got)
 	}
 }
 
@@ -562,6 +626,10 @@ func TestNormalizeTaskGitConnectRejectsUnsafeValues(t *testing.T) {
 		{name: "ref hidden", body: CloudGitConnect{Service: "github", Repo: "acme/app", Ref: ".hidden"}},
 		{name: "ref lock", body: CloudGitConnect{Service: "github", Repo: "acme/app", Ref: "foo.lock"}},
 		{name: "ref trailing dot", body: CloudGitConnect{Service: "github", Repo: "acme/app", Ref: "foo."}},
+		{name: "gitlab on github", body: CloudGitConnect{Service: "gitlab", Origin: "https://github.com", Repo: "acme/app"}},
+		{name: "gitlab on www github", body: CloudGitConnect{Service: "gitlab", Origin: "https://www.github.com", Repo: "acme/app"}},
+		{name: "dir traversal", body: CloudGitConnect{Service: "github", Repo: "acme/app", Dir: "modules/../../etc"}},
+		{name: "dir absolute", body: CloudGitConnect{Service: "github", Repo: "acme/app", Dir: `C:\modules\foo`}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

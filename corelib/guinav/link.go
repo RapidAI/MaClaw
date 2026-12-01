@@ -33,6 +33,7 @@ var features = []string{
 	"employees",
 	"skills",
 	"mcp",
+	"plugins",
 	"files",
 	"knowledge",
 	"companion",

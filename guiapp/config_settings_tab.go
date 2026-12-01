@@ -57,6 +57,7 @@ var settingsTabFieldKeys = map[string][]string{
 		"chat_font_family",
 		"coding_font_family",
 		"chat_bubbles_enabled",
+		"preview_auto_open",
 	},
 	"pet": {
 		"pet_enabled",

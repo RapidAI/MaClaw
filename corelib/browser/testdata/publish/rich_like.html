@@ -6,6 +6,8 @@
 <style>.public-DraftEditor-content{min-height:300px;width:690px;border:1px solid #ccc} img{width:200px}</style></head><body>
 <div class="WriteIndex-titleInput"><textarea class="Input" placeholder="请输入标题（最多 100 个字）"></textarea></div>
 <div class="DraftEditor-editorContainer"><div class="notranslate public-DraftEditor-content" contenteditable="true" role="textbox"></div></div>
+<input id="coverfile" type="file" accept="image/png,image/jpeg" style="display:none">
+<input id="imgfile" type="file" accept="image/png,image/jpeg" multiple style="display:none">
 <button class="Button Button--primary" id="pub">发布</button>
 <script>
 const q = new URLSearchParams(location.search);
@@ -13,6 +15,11 @@ const ed = document.querySelector('.public-DraftEditor-content');
 const keep = new Set(['P','H2','H3','H4','STRONG','B','EM','UL','OL','LI','BLOCKQUOTE','BR','A']);
 function clean(node) { for (const c of [...node.childNodes]) { if (c.nodeType === 1) { clean(c); if (!keep.has(c.tagName) || q.get('plainpaste')) { c.replaceWith(...c.childNodes); } } } }
 function atCaret(frag) { const s = getSelection(); if (!s.rangeCount || !ed.contains(s.anchorNode)) { ed.appendChild(frag); return; } const r = s.getRangeAt(0); r.deleteContents(); const last = frag.lastChild; r.insertNode(frag); if (last) { r.setStartAfter(last); r.collapse(true); s.removeAllRanges(); s.addRange(r); } }
+document.getElementById('imgfile').addEventListener('change', e => {
+  for (const f of [...e.target.files]) { const rd = new FileReader(); const i = document.createElement('img'); i.width = 200; rd.onload = () => { i.src = rd.result; const n = (window.__up = (window.__up || 0) + 1); fetch('/upload?n=' + n + (q.get('slowupload') ? '&slow=1' : '') + (q.get('noupload') ? '&fail=1' : ''), {method: 'POST', body: f}).then(r => r.ok ? r.text() : null).then(u => { if (u) i.src = location.origin + u; }); }; rd.readAsDataURL(f);
+    const f2 = document.createDocumentFragment(); f2.appendChild(i); atCaret(f2); }
+  e.target.value = '';
+});
 ed.addEventListener('paste', e => {
   e.preventDefault();
   const fs = [...(e.clipboardData.files || [])];

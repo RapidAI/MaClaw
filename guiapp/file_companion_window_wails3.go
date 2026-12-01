@@ -194,10 +194,17 @@ func (a *App) revealMainWindow() {
 		return
 	}
 	a.mainWindowHidden.Store(false)
-	if !a.mainStarted() {
-		a.startDeferredMainWindow()
-	} else {
-		a.loadMainWindowIfPending()
+	// A click launch already has its window. mainStarted stays false until
+	// the background startup body finishes, and startDeferredMainWindow waits
+	// on that signal. A second click drained by that same body would deadlock
+	// on the wait. Only a hidden companion promotion still has to run startup
+	// before the window can show.
+	if a.mainWindowPending.Load() {
+		if !a.mainStarted() {
+			a.startDeferredMainWindow()
+		} else {
+			a.loadMainWindowIfPending()
+		}
 	}
 	wails3MainWindow.Show()
 	if wails3MainWindow.IsMinimised() {

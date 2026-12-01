@@ -2,11 +2,14 @@ package knowledge
 
 import (
 	"context"
+	"database/sql"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"math"
 	"sort"
 	"strings"
+	"sync/atomic"
 
 	"github.com/RapidAI/CodeClaw/corelib/bm25"
 	"github.com/RapidAI/CodeClaw/corelib/embedding"
@@ -37,6 +40,68 @@ func cardEmbeddingText(card Card) string {
 	return strings.Join(parts, " ")
 }
 
+// One interactive query embed occupies the shared model. The id distinguishes
+// the owner so a late finish cannot clear a newer holder.
+var (
+	interactiveQueryEmbedToken   atomic.Uint64
+	interactiveQueryEmbedHeld    atomic.Uint64
+	errInteractiveQueryEmbedBusy = errors.New("knowledge: interactive query embed already running")
+)
+
+func beginInteractiveQueryEmbed() (uint64, bool) {
+	id := interactiveQueryEmbedToken.Add(1)
+	if interactiveQueryEmbedHeld.CompareAndSwap(0, id) {
+		return id, true
+	}
+	return 0, false
+}
+
+func endInteractiveQueryEmbed(id uint64) {
+	interactiveQueryEmbedHeld.CompareAndSwap(id, 0)
+}
+
+// embedQueryWithinCaller embeds one query without letting that forward outlive
+// the search that asked for it. The search goroutine returns when ctx ends.
+// The forward keeps the single slot until it stops, so a retry does not line
+// up another context-blind embed behind the one the deadline already abandoned.
+// A busy slot is errInteractiveQueryEmbedBusy. Callers that already finished
+// the lexical read treat that as "no vectors". A vector-only read has nothing
+// else to return, so the error stays a failed search.
+func embedQueryWithinCaller(ctx context.Context, emb embedding.Embedder, text string) ([]float32, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	id, ok := beginInteractiveQueryEmbed()
+	if !ok {
+		return nil, errInteractiveQueryEmbedBusy
+	}
+	type got struct {
+		v   []float32
+		err error
+	}
+	ch := make(chan got, 1)
+	go func() {
+		defer endInteractiveQueryEmbed(id)
+		defer func() {
+			if rec := recover(); rec != nil {
+				ch <- got{err: fmt.Errorf("knowledge: query embed panicked: %v", rec)}
+			}
+		}()
+		v, err := embedding.EmbedAsContext(ctx, emb, text, embedding.RoleQuery)
+		ch <- got{v, err}
+	}()
+	if ctx == nil {
+		r := <-ch
+		return r.v, r.err
+	}
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case r := <-ch:
+		return r.v, r.err
+	}
+}
+
 // searchByEmbedding searches both distilled cards and original document nodes.
 // Card vectors keep older and partially backfilled libraries searchable while
 // body collapsing still prefers the original node for display.
@@ -55,14 +120,27 @@ func (s *SQLiteStore) searchByEmbedding(ctx context.Context, opts SearchOptions)
 		return nil, nil
 	}
 	modelID := embeddingModelIdentifier(emb)
-	if wantTextVectors && !wantRowVectors && !s.hasCurrentModelEmbeddings(ctx, modelID, emb.Dim()) {
-		return nil, nil
+	if wantTextVectors && !wantRowVectors {
+		has, err := s.hasCurrentModelEmbeddings(ctx, modelID, emb.Dim())
+		if err != nil {
+			// A locked or cancelled probe is not an empty vector index.
+			// Vector-only has nothing else to return.
+			return nil, err
+		}
+		if !has {
+			return nil, nil
+		}
 	}
 	if wantRowVectors && !wantTextVectors && !s.hasCurrentModelEmbeddingsFor(ctx, embeddingEntityRow, modelID, emb.Dim()) {
 		return nil, nil
 	}
-	queryVec, err := embedding.EmbedAs(emb, opts.Query, embedding.RoleQuery)
-	if err != nil || !validEmbeddingVector(queryVec, emb.Dim()) {
+	queryVec, err := embedQueryWithinCaller(ctx, emb, opts.Query)
+	if err != nil {
+		// A missed query embed is not an empty vector index. Search decides
+		// whether the lexical page already answers the read.
+		return nil, err
+	}
+	if !validEmbeddingVector(queryVec, emb.Dim()) {
 		return nil, nil
 	}
 	if !s.isEmbedderGenerationCurrent(generation) {
@@ -483,15 +561,21 @@ var embeddingBackfillBatchSize = 64
 
 // hasCurrentModelEmbeddings reports whether card or node search has any vector
 // in this retrieval space. Table-row vectors use structured search instead.
-func (s *SQLiteStore) hasCurrentModelEmbeddings(ctx context.Context, modelID string, dimension int) bool {
+func (s *SQLiteStore) hasCurrentModelEmbeddings(ctx context.Context, modelID string, dimension int) (bool, error) {
 	if s == nil || s.db == nil || strings.TrimSpace(modelID) == "" || dimension <= 0 {
-		return false
+		return false, nil
 	}
 	var one int
 	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM knowledge_embedding_metadata
 		WHERE model_id = ? AND dimension = ? AND entity_type IN (?, ?) LIMIT 1`,
 		modelID, dimension, embeddingEntityCard, embeddingEntityNode).Scan(&one)
-	return err == nil && one == 1
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return one == 1, nil
 }
 
 func (s *SQLiteStore) hasCurrentModelEmbeddingsFor(ctx context.Context, entityType, modelID string, dimension int) bool {

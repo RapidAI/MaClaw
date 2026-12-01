@@ -70,9 +70,10 @@ type SiteProfile struct {
 	// BodyKind: "rich" (formatted HTML), "markdown" or "plain"; empty
 	// means detect from the editor element.
 	BodyKind string `json:"body_kind"`
-	// ImageMode: "paste" (pictures pasted into the body), "gallery"
-	// (pictures go to a file input, the body is plain text) or empty
-	// (detect).
+	// ImageMode: "paste" (pictures pasted into the body), "input_paste"
+	// (pictures at body anchors through the editor's own image file input),
+	// "gallery" (pictures go to a file input, the body is plain text) or
+	// empty (detect).
 	ImageMode string `json:"image_mode"`
 	// ImageTabTexts: labels of a tab that switches the editor to image posts.
 	ImageTabTexts []string `json:"image_tab_texts"`
@@ -191,7 +192,7 @@ func ParseSiteProfile(b []byte) (*SiteProfile, error) {
 		return nil, fmt.Errorf("profile %s body_kind %q", p.ID, p.BodyKind)
 	}
 	switch p.ImageMode {
-	case "", "paste", "gallery":
+	case "", "paste", "input_paste", "gallery":
 	default:
 		return nil, fmt.Errorf("profile %s image_mode %q", p.ID, p.ImageMode)
 	}
@@ -259,7 +260,9 @@ func ProfilesForRequest(request string) []*SiteProfile {
 		hits = append(hits, hit{p, pos})
 	}
 	for _, loc := range requestURLRe.FindAllStringIndex(request, -1) {
-		add(ProfileForURL(request[loc[0]:loc[1]]), loc[0])
+		if requestWordMentionIsTarget(request, loc[0]) {
+			add(ProfileForURL(request[loc[0]:loc[1]]), loc[0])
+		}
 	}
 	low := strings.ToLower(request)
 	for _, p := range SiteProfiles() {
@@ -267,8 +270,21 @@ func ProfilesForRequest(request string) []*SiteProfile {
 			if w == "" {
 				continue
 			}
-			if i := strings.Index(low, strings.ToLower(w)); i >= 0 {
-				add(p, i)
+			needle := strings.ToLower(w)
+			for at := strings.Index(low, needle); at >= 0; {
+				if requestWordMentionIsTarget(request, at) {
+					add(p, at)
+					break
+				}
+				next := at + len(needle)
+				if next >= len(low) {
+					break
+				}
+				rel := strings.Index(low[next:], needle)
+				if rel < 0 {
+					break
+				}
+				at = next + rel
 			}
 		}
 	}
@@ -278,6 +294,38 @@ func ProfilesForRequest(request string) []*SiteProfile {
 		out = append(out, h.p)
 	}
 	return out
+}
+
+func requestWordMentionIsTarget(request string, pos int) bool {
+	clause := strings.ToLower(requestMentionClause(request, pos))
+	for _, neg := range []string{"不要", "不用", "别再", "无需", "无须", "禁止", "不得", "不能", "do not", "don't", "never"} {
+		if strings.Contains(clause, neg) {
+			return false
+		}
+	}
+	for _, done := range []string{"已经完成", "已完成", "已发布", "发布成功", "发表成功", "已经成功", "发成功了", "already published", "already done"} {
+		if strings.Contains(clause, done) {
+			return false
+		}
+	}
+	return true
+}
+
+func requestMentionClause(s string, pos int) string {
+	delims := []string{"\n", "。", "；", ";", "，", ",", "！", "!", "？", "?"}
+	start := 0
+	for _, d := range delims {
+		if i := strings.LastIndex(s[:pos], d); i >= 0 && i+len(d) > start {
+			start = i + len(d)
+		}
+	}
+	end := len(s)
+	for _, d := range delims {
+		if i := strings.Index(s[pos:], d); i >= 0 && pos+i < end {
+			end = pos + i
+		}
+	}
+	return s[start:end]
 }
 
 // IsPostResultURL: the URL is a site's page for a post already out (its

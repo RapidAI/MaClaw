@@ -9,7 +9,7 @@
   ],
   "editor_url": "https://zhuanlan.zhihu.com/write",
   "edit_url": "{url}/edit",
-  "image_mode": "paste",
+  "image_mode": "input_paste",
   "submit_texts": [
     "发布"
   ],
@@ -29,8 +29,8 @@
   "plain_bold": "【$1】",
   "playbook": [
     "write articles at https://zhuanlan.zhihu.com/write; if it shows a sign-in form, 安全验证 or stays blank, call request_takeover at once (do not wait)",
-    "DEFAULT FLOW = prepare the title, the whole body and the image files, then ONE action=publish. Do not use action=batch, page scripts, rich_fill or manual clicks as the normal Zhihu flow: action=publish opens the editor, fills the title and Draft.js body, pastes every picture, reads everything back, handles the 发布设置/话题 panel, presses 发布, and verifies the final /p/<id> page. If it names a stuck step, fix only that input and call action=publish again",
-    "article with pictures: save the images as files first, then ONE action=publish with files=[...], title= and a structured body= (## section headings, **bold** key points and numbers, lists) with [[img:N|图N：caption]] on its own line right after the paragraph each picture illustrates; publish pastes each picture at its anchor and checks pictures, order and bold on the published page (do not insert images by hand with scripts or keys)",
+    "DEFAULT FLOW = prepare the title, the whole body and the image files, then ONE action=publish. Do not use action=batch, page scripts, rich_fill or manual clicks as the normal Zhihu flow: action=publish opens the editor, fills the title and Draft.js body, inserts every picture through the editor image input, reads everything back, handles the 发布设置/话题 panel, presses 发布, and verifies the final /p/<id> page. If it names a stuck step, fix only that input and call action=publish again",
+    "article with pictures: save the images as files first, then ONE action=publish with files=[...], title= and a structured body= (## section headings, **bold** key points and numbers, lists) with [[img:N|图N：caption]] on its own line right after the paragraph each picture illustrates; publish inserts each picture at its anchor and checks pictures, order and bold on the published page (do not insert images by hand with scripts or keys)",
     "retry without duplicates: when an earlier action=publish in this task failed after filling the editor, call action=publish again with the same full title, body and files; it resumes the draft it left automatically. Never navigate to /write again for that retry. To continue a draft the person or an earlier result explicitly names, pass draft_url=https://zhuanlan.zhihu.com/p/<id>/edit and reuse_draft=true; never open a second draft",
     "decide the final title before you fill it: when the person named a date (e.g. 10.18), the title carries that date as they wrote it; if you used an earlier day's data, say so in the body's first paragraph, not by putting the other date in the title. A title once published is final: never go back to /edit to reword it, change its date or re-publish (that is an update, which only the person can ask for)",
     "the body is a Draft.js rich-text editor: never write it with a page script or DOM (innerHTML/textContent/dispatchEvent paste are dropped and refused), never type it key by key, and never append a second copy. action=publish performs the paste and read-back; if it reports 字数 0, a short body or missing formatting, retry action=publish with the full corrected body rather than patching the DOM",

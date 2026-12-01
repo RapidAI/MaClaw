@@ -46,7 +46,8 @@ const contentRetrievalKnowledgeFooter = "\n若与记忆不一致，以本条知�
 
 func contentRetrievalUtterance(text string) bool {
 	text = strings.TrimSpace(text)
-	// A URL the user already named is fetched directly. It is not a stored-fact lookup.
+	// A URL the user already named is fetched by web_fetch
+	// (discoverySuppliedURLFetchPending). It is not a stored-fact lookup.
 	if text == "" || discoveryPictureCreationUtterance(text) || contentRetrievalSuppliedURL(text) {
 		return false
 	}

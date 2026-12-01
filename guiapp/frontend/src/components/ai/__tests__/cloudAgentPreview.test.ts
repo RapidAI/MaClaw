@@ -6,7 +6,13 @@ import {
     cloudAgentPreviewDedupeKey,
     cloudAgentPreviewDroppedPaths,
     cloudAgentPreviewPathKey,
+    cloudAgentPreviewPartsFromSession,
     cloudAgentPreviewReadRetries,
+    cloudAgentPreviewRetargetShotList,
+    cloudAgentPreviewRetargetShotText,
+    cloudAgentPreviewRetargetTrailToBook,
+    cloudAgentPreviewSnapshot,
+    cloudAgentVisualPreviewRetries,
     cloudAgentTurnFileChanges,
     cloudAgentWritesOpenPreview,
 } from '../cloudAgentPreview';
@@ -137,6 +143,328 @@ describe('cloudAgentPreviewDedupeKey', () => {
         const left = cloudAgentPreviewDedupeKey('cloud-agent:a', { path: 'src/a.cpp', created: true, added: 1, removed: 0 });
         const right = cloudAgentPreviewDedupeKey('cloud-agent:a', { path: 'src/a.cpp', created: true, added: 2, removed: 0 });
         expect(left).not.toBe(right);
+    });
+
+    it('changes when a line-less image write gets a new byte stamp', () => {
+        const first = cloudAgentPreviewChangesFromText(event({
+            event: 'tool_finished',
+            detail: 'write_file',
+            outcome: 'success',
+            files: ['assets/shot.png'],
+            created: true,
+            revision: '100:6',
+        }));
+        expect(first).toEqual([{ path: 'assets/shot.png', created: true, revision: '100:6' }]);
+        const folded = cloudAgentPreviewSnapshot([
+            { kind: 'progress', text: event({
+                event: 'tool_finished',
+                detail: 'write_file',
+                outcome: 'success',
+                files: ['assets/shot.png'],
+                created: true,
+                revision: '100:6',
+            }) },
+            { kind: 'progress', text: event({
+                event: 'tool_finished',
+                detail: 'write_file',
+                outcome: 'success',
+                files: ['assets/shot.png'],
+                revision: '200:8',
+            }) },
+            { kind: 'progress', text: event({
+                event: 'diff_summary',
+                file_changes: [{ path: 'assets/shot.png', created: true, added: 0, removed: 0 }],
+            }) },
+        ]);
+        expect(folded.changes).toEqual([
+            { path: 'assets/shot.png', created: true, added: 0, removed: 0, revision: '200:8' },
+        ]);
+        const before = cloudAgentPreviewDedupeKey('cloud-agent:a', { path: 'assets/shot.png', created: true, revision: '100:6' });
+        const after = cloudAgentPreviewDedupeKey('cloud-agent:a', folded.changes[0]);
+        expect(after).not.toBe(before);
+        expect(after).toContain('200:8');
+    });
+});
+
+describe('cloud page shots', () => {
+    it('keeps the latest page shot when a later diff has none', () => {
+        const folded = cloudAgentPreviewSnapshot([
+            { kind: 'progress', text: event({
+                event: 'tool_finished',
+                detail: 'write_file',
+                outcome: 'success',
+                files: ['web/index.html'],
+                created: true,
+                added: 1,
+                removed: 0,
+                visual_preview: { id: '0123456789abcdef', page: 'web/index.html' },
+            }) },
+            { kind: 'progress', text: event({
+                event: 'tool_finished',
+                detail: 'write_file',
+                outcome: 'success',
+                files: ['web/app.css'],
+                added: 1,
+                removed: 0,
+                visual_preview: { id: 'fedcba9876543210', page: 'web/index.html' },
+            }) },
+            { kind: 'progress', text: event({
+                event: 'diff_summary',
+                file_changes: [
+                    { path: 'web/index.html', created: true, added: 1, removed: 0 },
+                    { path: 'web/app.css', added: 1, removed: 0 },
+                ],
+            }) },
+        ]);
+        expect(folded.shots).toEqual([{ id: 'fedcba9876543210', page: 'web/index.html' }]);
+        expect(folded.changes.map((change) => change.path)).toEqual(['web/index.html', 'web/app.css']);
+    });
+
+    it('drops a page shot whose id or page is not a viewport picture', () => {
+        const folded = cloudAgentPreviewSnapshot([
+            { kind: 'progress', text: event({
+                event: 'tool_finished',
+                detail: 'write_file',
+                outcome: 'success',
+                files: ['web/index.html'],
+                visual_preview: { id: 'NOT-HEX', page: 'web/index.html' },
+            }) },
+            { kind: 'progress', text: event({
+                event: 'tool_finished',
+                detail: 'write_file',
+                outcome: 'failed',
+                files: ['web/index.html'],
+                visual_preview: { id: '0123456789abcdef', page: 'web/index.html' },
+            }) },
+            { kind: 'progress', text: event({
+                event: 'tool_finished',
+                detail: 'write_file',
+                outcome: 'success',
+                files: ['web/index.html'],
+                visual_preview: { id: '0123456789abcdef', page: 'web/index.html.preview.png' },
+            }) },
+        ]);
+        expect(folded.shots).toEqual([]);
+    });
+
+    it('keeps a page shot that aged out of the progress tail and lets a later row replace it', () => {
+        const aged = cloudAgentPreviewSnapshot(cloudAgentPreviewPartsFromSession({
+            messages: [{
+                visualPreviews: [{ id: '0123456789abcdef', page: 'web/index.html' }],
+                codingTimeline: [{ kind: 'progress', content: event({
+                    event: 'tool_finished',
+                    detail: 'write_file',
+                    outcome: 'success',
+                    files: ['src/snake.cpp'],
+                    added: 4,
+                    removed: 0,
+                }) }],
+            }],
+        }));
+        expect(aged.shots).toEqual([{ id: '0123456789abcdef', page: 'web/index.html' }]);
+        expect(aged.changes.map((change) => change.path)).toEqual(['src/snake.cpp']);
+
+        const replaced = cloudAgentPreviewSnapshot(cloudAgentPreviewPartsFromSession({
+            messages: [{
+                visualPreviews: [{ id: '0123456789abcdef', page: 'web/index.html' }],
+                codingTimeline: [{ kind: 'progress', content: event({
+                    event: 'tool_finished',
+                    detail: 'write_file',
+                    outcome: 'success',
+                    files: ['web/index.html'],
+                    visual_preview: { id: 'fedcba9876543210', page: 'web/index.html' },
+                }) }],
+            }],
+            live: {
+                visualPreviews: [{ id: 'aaaaaaaaaaaaaaaa', page: 'web/about.html' }],
+            },
+        }));
+        expect(replaced.shots).toEqual([
+            { id: 'fedcba9876543210', page: 'web/index.html' },
+            { id: 'aaaaaaaaaaaaaaaa', page: 'web/about.html' },
+        ]);
+    });
+
+    it('retargets the named page and keeps the write on that row', () => {
+        const text = event({
+            event: 'tool_finished',
+            detail: 'write_file',
+            outcome: 'success',
+            files: ['web/index.html'],
+            added: 2,
+            removed: 1,
+            visual_preview: { id: '0123456789abcdef', page: 'web/index.html' },
+        });
+        const next = cloudAgentPreviewRetargetShotText(text, 'web/index.html', 'fedcba9876543210');
+        expect(next).toContain('fedcba9876543210');
+        expect(next).not.toContain('0123456789abcdef');
+        expect(cloudAgentPreviewChangesFromText(next || '')).toEqual([
+            expect.objectContaining({ path: 'web/index.html', added: 2, removed: 1 }),
+        ]);
+        expect(cloudAgentPreviewRetargetShotText(text, 'web/about.html', 'fedcba9876543210')).toBeNull();
+        expect(cloudAgentPreviewRetargetShotText(text, 'web/index.html', '0123456789abcdef')).toBe(text);
+    });
+
+    it('rewrites a history-known picture to the booked id and keeps the write', () => {
+        const index = event({
+            event: 'tool_finished',
+            detail: 'write_file',
+            outcome: 'success',
+            files: ['web/index.html'],
+            added: 2,
+            removed: 1,
+            visual_preview: { id: '0123456789abcdef', page: 'web/index.html' },
+        });
+        const about = event({
+            event: 'tool_finished',
+            detail: 'write_file',
+            outcome: 'success',
+            files: ['web/about.html'],
+            visual_preview: { id: 'aaaaaaaaaaaaaaaa', page: 'web/about.html' },
+        });
+        const trail = [
+            { kind: 'progress' as const, content: index },
+            { kind: 'progress' as const, content: about },
+        ];
+        const next = cloudAgentPreviewRetargetTrailToBook(
+            trail,
+            [{ text: index }, { text: about }],
+            [{ id: 'fedcba9876543210', page: 'web/index.html' }],
+        );
+        expect(next).not.toBe(trail);
+        expect(next[0].content).toContain('fedcba9876543210');
+        expect(next[0].content).not.toContain('0123456789abcdef');
+        expect(cloudAgentPreviewChangesFromText(next[0].content || '')).toEqual([
+            expect.objectContaining({ path: 'web/index.html', added: 2, removed: 1 }),
+        ]);
+        expect(next[1]).toBe(trail[1]);
+        expect(cloudAgentPreviewRetargetShotList(
+            [{ id: '0123456789abcdef', page: 'web/index.html' }],
+            [{ text: index }],
+            [{ id: 'fedcba9876543210', page: 'web/index.html' }],
+        )).toEqual([{ id: 'fedcba9876543210', page: 'web/index.html' }]);
+    });
+
+    it('keeps a newer picture this history does not contain', () => {
+        const newer = event({
+            event: 'tool_finished',
+            detail: 'write_file',
+            outcome: 'success',
+            files: ['web/index.html'],
+            visual_preview: { id: 'fedcba9876543210', page: 'web/index.html' },
+        });
+        const older = event({
+            event: 'tool_finished',
+            detail: 'write_file',
+            outcome: 'success',
+            files: ['web/index.html'],
+            visual_preview: { id: '0123456789abcdef', page: 'web/index.html' },
+        });
+        const trail = [{ kind: 'progress' as const, content: newer }];
+        const shots = [{ id: 'fedcba9876543210', page: 'web/index.html' }];
+        expect(cloudAgentPreviewRetargetTrailToBook(trail, [{ text: older }], [
+            { id: '0123456789abcdef', page: 'web/index.html' },
+        ])).toBe(trail);
+        expect(cloudAgentPreviewRetargetShotList(shots, [{ text: older }], [
+            { id: '0123456789abcdef', page: 'web/index.html' },
+        ])).toBe(shots);
+    });
+
+    it('keeps a picture that has already aged out of the history tail', () => {
+        const aged = event({
+            event: 'tool_finished',
+            detail: 'write_file',
+            outcome: 'success',
+            files: ['web/index.html'],
+            visual_preview: { id: '0123456789abcdef', page: 'web/index.html' },
+        });
+        const trail = [{ kind: 'progress' as const, content: aged }];
+        const history = [{ text: event({
+            event: 'tool_finished',
+            detail: 'write_file',
+            outcome: 'success',
+            files: ['src/snake.cpp'],
+        }) }];
+        expect(cloudAgentPreviewRetargetTrailToBook(trail, history, [
+            { id: 'fedcba9876543210', page: 'web/index.html' },
+        ])).toBe(trail);
+    });
+
+    it('lets the live shot list replace an older picture still in the progress parts', () => {
+        const folded = cloudAgentPreviewSnapshot(cloudAgentPreviewPartsFromSession({
+            live: {
+                parts: [{ kind: 'progress', text: event({
+                    event: 'tool_finished',
+                    detail: 'write_file',
+                    outcome: 'success',
+                    files: ['web/index.html'],
+                    visual_preview: { id: '0123456789abcdef', page: 'web/index.html' },
+                }) }],
+                visualPreviews: [{ id: 'fedcba9876543210', page: 'web/index.html' }],
+            },
+        }));
+        expect(folded.shots).toEqual([{ id: 'fedcba9876543210', page: 'web/index.html' }]);
+    });
+
+    it('keeps the booked picture when the next round still carries the old line', () => {
+        const folded = cloudAgentPreviewSnapshot(cloudAgentPreviewPartsFromSession({
+            messages: [{
+                codingTimeline: [{ kind: 'progress', content: event({
+                    event: 'tool_finished',
+                    detail: 'write_file',
+                    outcome: 'success',
+                    files: ['web/index.html'],
+                    added: 2,
+                    removed: 0,
+                    visual_preview: { id: 'fedcba9876543210', page: 'web/index.html' },
+                }) }],
+            }],
+            live: {
+                parts: [{ kind: 'progress', text: event({
+                    event: 'tool_finished',
+                    detail: 'write_file',
+                    outcome: 'success',
+                    files: ['web/app.css'],
+                    added: 4,
+                    removed: 1,
+                    visual_preview: { id: '0123456789abcdef', page: 'web/index.html' },
+                }) }],
+            },
+        }));
+        expect(folded.shots).toEqual([{ id: 'fedcba9876543210', page: 'web/index.html' }]);
+        expect(folded.changes).toEqual([
+            expect.objectContaining({ path: 'web/index.html', added: 2, removed: 0 }),
+            expect.objectContaining({ path: 'web/app.css', added: 4, removed: 1 }),
+        ]);
+    });
+
+    it('keeps a live part picture when nothing else names that page', () => {
+        const folded = cloudAgentPreviewSnapshot(cloudAgentPreviewPartsFromSession({
+            live: {
+                parts: [{ kind: 'progress', text: event({
+                    event: 'tool_finished',
+                    detail: 'write_file',
+                    outcome: 'success',
+                    files: ['web/app.css'],
+                    added: 4,
+                    removed: 1,
+                    visual_preview: { id: '0123456789abcdef', page: 'web/index.html' },
+                }) }],
+            },
+        }));
+        expect(folded.shots).toEqual([{ id: '0123456789abcdef', page: 'web/index.html' }]);
+        expect(folded.changes).toEqual([
+            expect.objectContaining({ path: 'web/app.css', added: 4, removed: 1 }),
+        ]);
+    });
+});
+
+describe('cloudAgentVisualPreviewRetries', () => {
+    it('retries a transport failure once and not a rejected picture', () => {
+        expect(cloudAgentVisualPreviewRetries(new Error('down'))).toBe(true);
+        expect(cloudAgentVisualPreviewRetries('')).toBe(true);
+        expect(cloudAgentVisualPreviewRetries(new Error('没有找到这张预览图'))).toBe(false);
+        expect(cloudAgentVisualPreviewRetries(new Error('预览图无效'))).toBe(false);
     });
 });
 

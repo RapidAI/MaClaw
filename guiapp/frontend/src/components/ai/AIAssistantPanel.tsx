@@ -7,6 +7,7 @@ import { useVoiceTextSubmit } from "./useVoiceTextSubmit";
 import { cloneWorkflowUIState, useWorkflowState, type WorkflowUIState } from "./useWorkflowState";
 import { changedPreviewFilePath, cloneCodePreviewState, initialState as initialCodePreviewState, previewFocusAfterTabChange, useCodePreviewState, willDismissPreviewAfterClosingAll, willDismissPreviewAfterClosingFile, type CodePreviewUIState } from "./useCodePreviewState";
 import { CloudAgentFilesButton, useCloudAgentPreview } from "./useCloudAgentPreview";
+import { useRunningPluginPreviews } from "../plugins/pluginPreview";
 import { RepoWikiButton, RepoWikiSettingsDialog, useRepoWiki } from "./useRepoWiki";
 import { useBufferQueue } from "./useBufferQueue";
 import type { AttachmentInfo } from "./useBufferQueue";
@@ -28,11 +29,12 @@ import { assistantMessageFontStyle } from "./assistantFonts";
 import "./ensureAIAssistantPanelStyles";
 import { localizeText } from "./aiAssistantI18n";
 import { remoteAssistantActive, remoteAssistantCanSend, remoteAssistantClose, remoteAssistantSend, remoteAssistantSending, remoteAssistantStop, useRemoteAssistantSession } from "../layout/remoteAssistantSession";
-import { cloudAssistantInstanceId } from "../layout/cloudAgentAssistant";
+import { cloudAgentSessionStatus, cloudAssistantInstanceId } from "../layout/cloudAgentAssistant";
 import { CloudGitConnectDialog, type GitConnectView } from "../layout/CloudGitConnectDialog";
 import { SidebarToggleCluster, type SidebarTogglesState } from "../layout/SidebarToggleCluster";
 import { CodingConflictLogStrip, CodingExecutionPlanCard } from "./aiCodingWorkbenchMiniPanels";
 import { ProjectSearchPanel, useProjectSearch } from "./ProjectSearchPanel";
+import { AgentVoiceToggle } from "./AgentVoiceToggle";
 import { useTTSReadback } from "./useTTSReadback";
 import { useAIAssistantVoiceControls } from "./useAIAssistantVoiceControls";
 import { useAssistantOutputScroll } from "./useAssistantOutputScroll";
@@ -132,7 +134,7 @@ import { formatGoalSessionPlan, suggestSessionPlanFromMessages } from "./codingS
 import { CodingAgentPlanChecklist } from "./CodingAgentPlanChecklist";
 import { ContextWindowMeter } from "./ContextWindowMeter";
 import { useContextWindowUsage } from "./useContextWindowUsage";
-import { buildCodingBannerChrome, codingStepDisplayStatus, codingStepGlyph, codingStepIsActive, codingStepIsFailed, codingStepPresentedLabel, codingStepStatusColor, codingChecklistAllDone, codingPlanAwaitingStart, codingStepsClockFrom, codingStepsClockIsCurrent, codingStepsSnapshotRegresses, codingSharedExecutionStatus, codingWorkbenchStepsFromPayload, CodingWorkbenchControlPanel, CodingControlSection, presentCodingAgentChecklist } from "./CodingWorkbenchControlPanel";
+import { buildCodingBannerChrome, codingStepDisplayStatus, codingStepGlyph, codingStepIsActive, codingStepIsFailed, codingStepPresentedLabel, codingChecklistAllDone, codingPlanAwaitingStart, codingStepsClockFrom, codingStepsClockIsCurrent, codingStepsSnapshotRegresses, codingSharedExecutionStatus, codingWorkbenchStepsFromPayload, CodingWorkbenchControlPanel, CodingControlSection, presentCodingAgentChecklist } from "./CodingWorkbenchControlPanel";
 import { CodingConflictSidePanel } from "./CodingConflictSidePanel";
 import { AssistantPureCodingEmptyState } from "./AssistantPureCodingEmptyState";
 import { NewTaskWizardWelcomePane } from "./NewTaskWizardWelcomePane";
@@ -226,9 +228,14 @@ const emptyAssistantMessages: ChatMessage[] = [];
 const noopAssistantMessagesSubscribe = () => () => {};
 const getEmptyAssistantMessages = () => emptyAssistantMessages;
 
+/** Seconds the local plan-approval gate waits for an explicit decision before
+ *  it counts as approved and implementation starts (local workbench only —
+ *  remote/cloud gates decide on another machine and are never auto-fired). */
+const CODING_PLAN_GATE_AUTO_APPROVE_SECS = 60;
+
 function taskGitBindingKey(view: GitConnectView | undefined): string {
     if (!view) return "";
-    return JSON.stringify([view.connected || false, view.service || "", view.origin || "", view.repo || "", view.ref || ""]);
+    return JSON.stringify([view.connected || false, view.service || "", view.origin || "", view.repo || "", view.ref || "", view.dir || ""]);
 }
 
 export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
@@ -440,7 +447,7 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
     // After a stop or abandon, ignore late "still recording" events until the next start.
     const skillRecSuppressLiveRef = useRef(false);
     const { themeMode, setThemeMode } = useAssistantThemeMode(controlledThemeMode, onThemeModeChange);
-    const { ttsEnabled, setTtsEnabled, ttsPlaying } = useTTSReadback(audioOutputDeviceId);
+    const { ttsEnabled, setTtsEnabled, agentVoiceReadback, setAgentVoiceReadback, ttsPlaying } = useTTSReadback(audioOutputDeviceId, lang);
     const t = useMemo(() => {
         const base = themeMode === 'dark'
             ? getAssistantDarkScheme(darkSchemeId).assistantTheme
@@ -478,6 +485,9 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
     const handleQuickTtsToggle = useCallback(() => {
         setTtsEnabled(!ttsEnabled);
     }, [ttsEnabled, setTtsEnabled]);
+    const handleAgentVoiceToggle = useCallback(() => {
+        setAgentVoiceReadback(!agentVoiceReadback);
+    }, [agentVoiceReadback, setAgentVoiceReadback]);
     // Skill recording: sync state from backend events (per-tab)
     useEffect(() => {
         const off = EventsOn("skill-recording-state-changed", (state: any) => {
@@ -1825,14 +1835,26 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
             setCodingPlanMode(previous);
         }
     }, [activeTab?.projectPath, activeTab?.type, codingPlanMode]);
+    // Declared here, ahead of the gate handler: the handler latches the
+    // countdown off, and the tick effects further down own the interval.
+    const [codingGateCountdownSecs, setCodingGateCountdownSecs] = useState<number | null>(null);
+    const codingGateHoldRef = useRef(false);
+    const codingGateDecidedRef = useRef(false);
+    // Each claim bumps this. A refused send may finish after a newer click
+    // (or after the gate closed) and must not release that newer claim.
+    const codingGateAttemptRef = useRef(0);
     /** Approve / skip / reject pending multi-step plan via the lifecycle-aware task route. */
-    const handleCodingPlanGate = useCallback(async (action: "approve" | "skip" | "reject") => {
+    const handleCodingPlanGate = useCallback(async (action: "approve" | "skip" | "reject", ownedAttempt?: number) => {
         const projectPath = activeTab?.type === "project" ? (activeTab.projectPath || "") : "";
-        if (!projectPath) return;
-        // Plan controls are task intents as well. Do not let the compact
-        // workbench controls dispatch into a remote session before SSH is
-        // reconnected (or before the coding environment has finished setup).
-        if (!canDispatchCodingIntent(resolveCodingTaskPhase({
+        // A refused command is not a decision. Only the attempt that still
+        // owns the gate gets the window back; an older failure must not
+        // restart the clock over a click that already landed.
+        const restorePlanGateClock = (attempt: number) => {
+            if (attempt !== codingGateAttemptRef.current) return;
+            codingGateDecidedRef.current = false;
+            setCodingGateCountdownSecs(CODING_PLAN_GATE_AUTO_APPROVE_SECS);
+        };
+        const dispatchReady = !!projectPath && canDispatchCodingIntent(resolveCodingTaskPhase({
             agentMode: activeTab?.agentMode,
             preparing: preparingProjectTabIdsRef.current.has(activeTab.id),
             remoteNeedsReconnect: activeTab?.agentMode === "remote_coding_dev" && (
@@ -1840,15 +1862,34 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                     ? remoteReconnect.needsReconnect
                     : !!activeTab.remoteNeedsReconnect
             ),
-        }))) {
+        }));
+        if (!dispatchReady) {
+            if (ownedAttempt != null) restorePlanGateClock(ownedAttempt);
             return;
         }
         const cmd = action === "approve" ? "/plan approve" : action === "skip" ? "/plan skip" : "/plan reject";
+        // Stop the auto-approve clock before the await. Approve and skip leave
+        // the gate open until status catches up; a still-running countdown
+        // would send /plan approve on top of this command. A click claims a
+        // new attempt so an in-flight auto-fire that later fails cannot
+        // release this one. The auto-fire passes the attempt it already claimed.
+        const attempt = ownedAttempt ?? (++codingGateAttemptRef.current);
+        codingGateDecidedRef.current = true;
+        setCodingGateCountdownSecs(null);
         // Optimistic clear for reject; approve/skip keep pending until runner starts.
         if (action === "reject") {
             setCodingPendingApproval(false);
             setCodingPendingPlanEditing(false);
         }
+        let accepted = false;
+        // A refused command reopens the window only after this attempt has
+        // finished looking. Reopening before the status read lets the interval
+        // fire another approve while this one is still in flight. The attempt
+        // token drops the reopen when a newer click, or the gate closing,
+        // already owns the clock.
+        const reopenIfRefused = (attempt: number) => {
+            if (!accepted) restorePlanGateClock(attempt);
+        };
         try {
             // Persist in-progress edits before approve so runner uses latest plan.
             // Skip discards multi-step plan — no need to rewrite pending steps.
@@ -1861,11 +1902,18 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                     setCodingPendingPlanEditing(false);
                 } catch { /* keep draft; still attempt gate action */ }
             }
+            // A newer click during the plan save owns the gate. This attempt
+            // must not send a second /plan command on top of it.
+            if (attempt !== codingGateAttemptRef.current) return;
             const sent = await sendMessageForTabRef.current?.(cmd, {
                 tabId: activeTab.id,
                 project_path: projectPath,
             });
-            if (sent === false) return;
+            // false (lease, history clear, ACP) and a missing sender both mean
+            // the plan command never started. Falling through still reads
+            // status, so a rejected-looking gate is put back if the server
+            // still has the plan.
+            accepted = sent === true;
             // Refresh sticky status (pending flag + steps). Drop the result
             // when a live steps snapshot arrived while the read was in flight:
             // that snapshot is the confirmed plan, and this read can still be
@@ -1874,29 +1922,53 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
             const stepsGen = codingWorkbenchStepsGenRef.current;
             const checklistOwnerAtPoll = codingChecklistOwnerRef.current;
             const st = await GetCodingWorkbenchStatus(projectPath);
-            if (isCodingWorkbenchHydrationSuppressed(projectPath) || epoch !== codingWorkbenchTurnEpochRef.current) return;
-            if (checklistOwnerAtPoll !== codingChecklistOwnerRef.current) return;
-            if (stepsGen !== codingWorkbenchStepsGenRef.current) return;
+            if (isCodingWorkbenchHydrationSuppressed(projectPath) || epoch !== codingWorkbenchTurnEpochRef.current) {
+                reopenIfRefused(attempt);
+                return;
+            }
+            if (checklistOwnerAtPoll !== codingChecklistOwnerRef.current) {
+                reopenIfRefused(attempt);
+                return;
+            }
+            if (stepsGen !== codingWorkbenchStepsGenRef.current) {
+                reopenIfRefused(attempt);
+                return;
+            }
             const incomingSteps = codingWorkbenchStepsFromPayload(st?.step_statuses);
-            if (!rememberCodingSteps(incomingSteps, st?.steps_revision)) return;
+            if (!rememberCodingSteps(incomingSteps, st?.steps_revision)) {
+                reopenIfRefused(attempt);
+                return;
+            }
             setCodingPendingApproval(!!st?.pending_approval);
             setCodingStepStatuses(incomingSteps);
             setCodingExecutionStatus(codingSharedExecutionStatus(st));
             setCodingExecutionPlan(String(st?.execution_plan || "").trim());
             setCodingRequirementRestatement(String(st?.requirement_restatement || "").trim());
+            // A cleared plan closes the gate, and that close drops this claim.
+            // Reopening here would flash a fresh window onto a plan that is gone.
+            if (st?.pending_approval) reopenIfRefused(attempt);
         } catch {
             // Re-sync pending if reject optimistic clear failed. Skip when a
             // newer steps snapshot already replaced this read.
             try {
                 const stepsGen = codingWorkbenchStepsGenRef.current;
                 const st = await GetCodingWorkbenchStatus(projectPath);
-                if (stepsGen !== codingWorkbenchStepsGenRef.current) return;
+                if (stepsGen !== codingWorkbenchStepsGenRef.current) {
+                    reopenIfRefused(attempt);
+                    return;
+                }
                 const incomingSteps = codingWorkbenchStepsFromPayload(st?.step_statuses);
-                if (!rememberCodingSteps(incomingSteps, st?.steps_revision)) return;
+                if (!rememberCodingSteps(incomingSteps, st?.steps_revision)) {
+                    reopenIfRefused(attempt);
+                    return;
+                }
                 setCodingPendingApproval(!!st?.pending_approval);
                 setCodingStepStatuses(incomingSteps);
                 setCodingExecutionStatus(codingSharedExecutionStatus(st));
-            } catch { /* ignore */ }
+                if (st?.pending_approval) reopenIfRefused(attempt);
+            } catch {
+                reopenIfRefused(attempt);
+            }
         }
     }, [activeTab?.agentMode, activeTab?.id, activeTab?.projectPath, activeTab?.remoteNeedsReconnect, activeTab?.type, codingPendingPlanEditing, codingPendingPlanDraft, remoteReconnect.needsReconnect, remoteReconnectStatusPath]);
     const handleSavePendingPlanEdit = useCallback(async () => {
@@ -4760,9 +4832,11 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
         });
         return () => { if (typeof off === "function") off(); };
     }, []);
+    const pluginPreviewPages = useRunningPluginPreviews(previewWorkspacePath || "");
+    const showPluginPreview = !cloudAgentCover && !isCloudWorkspaceEnvironment && pluginPreviewPages.length > 0;
     const anySplitActive = cloudAgentCover
         ? showCodePreview
-        : showWorkflowPreview || showCodePreview || showAgentView || showCodingConflictPanel || showBrowserPreview;
+        : showWorkflowPreview || showCodePreview || showAgentView || showCodingConflictPanel || showBrowserPreview || showPluginPreview;
     const paneCodePreviewState = cloudAgentCover ? cloudAgentPreview.state : codePreviewState;
     const paneCloseCodePreview = cloudAgentCover ? cloudAgentPreview.closePanel : closeCodePreview;
     const paneCloseCodeFile = cloudAgentCover ? cloudAgentPreview.closeFile : closeCodeFile;
@@ -5151,6 +5225,13 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
         ? (taskGitOverride?.path === taskGitProjectPath && taskGitOverride.baseKey === durableTaskGitKey ? taskGitOverride.view : durableTaskGit)
         : undefined;
     const taskGit = taskGitBinding?.connected ? taskGitBinding : undefined;
+    const cloudGitNeedsConnect = !!(remoteChat?.cloud && remoteChat.cloudGit && !remoteChat.cloudGit.connected);
+    const headerGit = remoteChat?.cloudGit?.connected ? remoteChat.cloudGit : taskGit;
+    const headerGitRef = remoteChat?.cloudGit?.connected ? "" : (taskGit?.ref || "");
+    const headerGitDir = remoteChat?.cloudGit?.connected ? "" : (taskGit?.dir || "");
+    const openRepositoryManager = taskGitProjectPath
+        ? () => setTaskGitConnectOpen(true)
+        : (cloudGitNeedsConnect ? () => setCloudGitConnectOpen(true) : undefined);
     useEffect(() => { setTaskGitConnectOpen(false); }, [taskGitProjectPath]);
     const { workspace: remoteWorkspace, label: remoteWorkspaceLabel } = resolveRemoteWorkspaceDisplay({ isRemoteCodingDev: isRemoteCodingDevEnvironment, isLive: remoteReconnectStatusPath === activeRemoteProjectPath, liveHost: remoteReconnect.host, liveWorkDir: remoteReconnect.workDir, livePort: remoteReconnect.port, tabHost: activeTab.remoteHost, tags: activeTaskExecutionSnapshot.task?.tags });
     const activeTaskSnapshotRunning = useMemo(() => executionSnapshotRawIsRunning(activeTaskExecutionSnapshot.raw), [activeTaskExecutionSnapshot]);
@@ -5248,6 +5329,58 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
         remoteNeedsReconnect: remoteCodingNeedsReconnect,
     });
     const codingTaskReadyForIntents = canDispatchCodingIntent(codingTaskPhase);
+    // Plan-gate auto-approve: the local workbench gate starts a countdown when
+    // it opens; with no explicit approve/skip/reject by expiry it fires the
+    // same handler a 开始实施 click uses (lifecycle guards + status resync
+    // live there). Editing the plan, a not-yet-dispatchable workbench, or a
+    // cloud cover pauses the tick (codingGatePauseRef). The cover hides both
+    // gate surfaces but leaves this tab mounted. The new-task wizard covers
+    // the workbench without unmounting the bar, so that pause is
+    // codingGateHoldRef, assigned once wizardScreen exists. Switching tabs
+    // resets the window via activeSessionKey. A decision latches the timer
+    // off immediately. Approve and skip keep the gate open until the runner
+    // starts; a later session-key change must not open a second window on
+    // top of that command.
+    const codingGatePauseRef = useRef(false);
+    codingGatePauseRef.current = codingPendingPlanEditing || !codingTaskReadyForIntents || !!remoteChat;
+    const handleCodingPlanGateRef = useRef<((action: "approve" | "skip" | "reject", ownedAttempt?: number) => Promise<void>) | null>(null);
+    handleCodingPlanGateRef.current = handleCodingPlanGate;
+    useEffect(() => {
+        if (!codingPlanGateOpen) {
+            // Drop any in-flight claim. A send that fails after the gate
+            // closed must not put a countdown back on the next plan.
+            codingGateAttemptRef.current += 1;
+            codingGateDecidedRef.current = false;
+            setCodingGateCountdownSecs(null);
+            return;
+        }
+        // A click or the auto-fire already claimed this open gate. Keep the
+        // interval — a refused send releases the latch and still needs ticks —
+        // but do not open a second 60s window on top of a command that landed.
+        if (!codingGateDecidedRef.current) {
+            setCodingGateCountdownSecs(CODING_PLAN_GATE_AUTO_APPROVE_SECS);
+        }
+        const timer = window.setInterval(() => {
+            if (codingGateDecidedRef.current || codingGatePauseRef.current || codingGateHoldRef.current) return;
+            setCodingGateCountdownSecs((v) => (v === null ? v : Math.max(0, v - 1)));
+        }, 1000);
+        return () => window.clearInterval(timer);
+    }, [codingPlanGateOpen, activeSessionKey]);
+    useEffect(() => {
+        if (codingGateCountdownSecs !== 0 || !codingPlanGateOpen) return;
+        if (codingGateDecidedRef.current) return;
+        // Held at zero (editor, reconnect, or a cover that opened on the last
+        // tick). Leave one second so the window resumes when the hold lifts
+        // instead of sticking at 0 with no further render to notice.
+        if (codingGatePauseRef.current || codingGateHoldRef.current) {
+            setCodingGateCountdownSecs(1);
+            return;
+        }
+        codingGateDecidedRef.current = true;
+        setCodingGateCountdownSecs(null);
+        const attempt = ++codingGateAttemptRef.current;
+        void handleCodingPlanGateRef.current?.("approve", attempt);
+    }, [codingGateCountdownSecs, codingPlanGateOpen, codingPendingPlanEditing, codingTaskReadyForIntents, remoteChat]);
     const codingEnvDescription = useMemo(() => {
         if (!isPureCodingEnvironment) return "";
         if (isRemoteCodingDevEnvironment) {
@@ -5899,14 +6032,13 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
     const lastRenderedProgressMessage = compactProgressMessages.at(-1);
     const progressActivityKey = lastRenderedProgressMessage?.id || "";
     const wizardScrollSuspendRef = useRef(false);
-    const { clearScrolledUp, handleScroll, handleUserScrollIntent, jumpToUserTurn, outputContainerRef, outputEndRef, scrolledUp, scrollToBottom, unreadTail, userScrolledUpRef } = useAssistantOutputScroll({ activityKey: progressActivityKey, conversationKey: remoteChat ? `remote:${remoteChat.grantId}:${remoteChat.projectPath}` : activeTab.id, hasConversation: remoteChat ? remoteTranscript.length > 0 : hasConversation, messages: remoteChat ? remoteTranscript : displayMessages, ready: remoteChat ? true : ready, scrollToTopSeq, suspendedRef: wizardScrollSuspendRef });
+    const { clearScrolledUp, handleScroll, handleUserScrollIntent, jumpToUserTurn, outputContainerRef, outputEndRef, scrolledUp, scrollToBottom, unreadTail } = useAssistantOutputScroll({ activityKey: progressActivityKey, conversationKey: remoteChat ? `remote:${remoteChat.grantId}:${remoteChat.projectPath}` : activeTab.id, hasConversation: remoteChat ? remoteTranscript.length > 0 : hasConversation, messages: remoteChat ? remoteTranscript : displayMessages, ready: remoteChat ? true : ready, scrollToTopSeq, suspendedRef: wizardScrollSuspendRef });
     // Screen-based DOM window over the live transcript: pinned at the bottom
     // only the viewport plus two read screens stay mounted.
     const conversationRenderWindow = useConversationRenderWindow({
         containerRef: outputContainerRef,
         messages: transcriptMessages,
         conversationKey: remoteChat ? `remote-render:${remoteChat.grantId}:${remoteChat.projectPath}` : `render:${activeTab.id}`,
-        scrolledUpRef: userScrolledUpRef,
         suspendedRef: wizardScrollSuspendRef,
         enabled: !remoteChat && ready,
     });
@@ -6490,6 +6622,9 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
     // A visible local welcome page is still hidden under the remote view, so
     // the wizard overlay must paint over it instead of relying on the guide.
     const wizardScreen = taskConfigWiring.wizardOverlay && ready && (!showWelcomeViewBase || !!remoteChat);
+    // The new-task wizard covers the workbench. Pause the plan clock while it
+    // is up; the ref is read by the countdown effect declared above.
+    codingGateHoldRef.current = !!wizardScreen;
     const newTaskHome = showWelcomeView || wizardScreen;
     const separateGuide = wizardScreen && !isLocalTabActive;
     const warmupChrome = !ready && !onboardingIncomplete && !showWelcomeView;
@@ -7522,13 +7657,13 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                                             style={{ width: "100%", resize: "vertical", minHeight: 44, padding: "6px 8px", borderRadius: "var(--radius-md, 8px)", border: `1px solid ${t.fieldBorder}`, background: t.fieldBg, color: t.text, fontSize: 12, lineHeight: 1.4, boxSizing: "border-box" }}
                                         />
                                         <div className="aap-plan-actions">
-                                            <button type="button" data-testid="coding-session-plan-cancel" onClick={() => { setCodingSessionPlanEditing(false); setCodingSessionPlanDraft(codingSessionPlan); }} style={{ height: 24, padding: "0 10px", borderRadius: 4, border: `1px solid ${codingBannerChrome.chipIdleBorder}`, background: codingBannerChrome.chipIdleBg, color: codingBannerChrome.muted, fontSize: 11, cursor: "pointer" }}>
+                                            <button type="button" data-testid="coding-session-plan-cancel" className="aap-seg-btn" onClick={() => { setCodingSessionPlanEditing(false); setCodingSessionPlanDraft(codingSessionPlan); }} style={{ border: `1px solid ${codingBannerChrome.chipIdleBorder}`, background: codingBannerChrome.chipIdleBg, color: codingBannerChrome.muted, cursor: "pointer" }}>
                                                 {localizeText(lang, "Cancel", "取消", "取消")}
                                             </button>
-                                            <button type="button" data-testid="coding-session-plan-extract-edit" onClick={handleExtractCodingSessionPlan} style={{ height: 24, padding: "0 10px", borderRadius: 4, border: `1px solid ${codingBannerChrome.chipIdleBorder}`, background: codingBannerChrome.chipIdleBg, color: t.text, fontSize: 11, cursor: "pointer" }}>
+                                            <button type="button" data-testid="coding-session-plan-extract-edit" className="aap-seg-btn" onClick={handleExtractCodingSessionPlan} style={{ border: `1px solid ${codingBannerChrome.chipIdleBorder}`, background: codingBannerChrome.chipIdleBg, color: t.text, cursor: "pointer" }}>
                                                 {localizeText(lang, "From chat", "从对话提取", "從對話擷取")}
                                             </button>
-                                            <button type="button" data-testid="coding-session-plan-save" disabled={codingSessionPlanSaving} onClick={() => { void handleSaveCodingSessionPlan(); }} style={{ height: 24, padding: "0 10px", borderRadius: 4, border: "none", background: codingBannerChrome.btnPrimaryBg, color: codingBannerChrome.btnPrimaryFg, fontSize: 11, fontWeight: 600, cursor: codingSessionPlanSaving ? "wait" : "pointer", opacity: codingSessionPlanSaving ? 0.7 : 1 }}>
+                                            <button type="button" data-testid="coding-session-plan-save" className="aap-seg-btn aap-seg-btn--primary" disabled={codingSessionPlanSaving} onClick={() => { void handleSaveCodingSessionPlan(); }} style={{ border: "none", background: codingBannerChrome.btnPrimaryBg, color: codingBannerChrome.btnPrimaryFg, cursor: codingSessionPlanSaving ? "wait" : "pointer", opacity: codingSessionPlanSaving ? 0.7 : 1 }}>
                                                 {localizeText(lang, "Save", "保存", "儲存")}
                                             </button>
                                         </div>
@@ -7549,15 +7684,12 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                                                     key={mode}
                                                     type="button"
                                                     data-testid={`coding-plan-mode-${mode}`}
+                                                    className={`aap-seg-btn${codingPlanMode === mode ? " is-active" : ""}`}
                                                     onClick={() => { void handleCodingPlanModeChange(mode); }}
                                                     style={{
-                                                        height: 22,
-                                                        padding: "0 8px",
-                                                        borderRadius: 4,
                                                         border: `1px solid ${codingPlanMode === mode ? codingBannerChrome.accent : codingBannerChrome.chipIdleBorder}`,
                                                         background: codingPlanMode === mode ? codingBannerChrome.chipActiveBg : codingBannerChrome.chipIdleBg,
                                                         color: codingPlanMode === mode ? codingBannerChrome.accentStrong : codingBannerChrome.muted,
-                                                        fontSize: 11,
                                                         fontWeight: codingPlanMode === mode ? 600 : 400,
                                                         cursor: "pointer",
                                                     }}
@@ -7582,6 +7714,7 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                                                     key={`wt-${mode}`}
                                                     type="button"
                                                     data-testid={`coding-worktree-mode-${mode}`}
+                                                    className={`aap-seg-btn${codingWorktreeMode === mode ? " is-active" : ""}`}
                                                     onClick={() => { void handleCodingWorktreeModeChange(mode); }}
                                                     title={mode === "auto"
                                                         ? localizeText(lang, "Isolate write steps only when parallel", "仅在并行写改时隔离", "僅在並行寫改時隔離")
@@ -7589,13 +7722,9 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                                                             ? localizeText(lang, "Every write step in a git worktree", "每个写步骤使用 worktree", "每個寫步驟使用 worktree")
                                                             : localizeText(lang, "Never use worktrees", "不使用 worktree", "不使用 worktree")}
                                                     style={{
-                                                        height: 22,
-                                                        padding: "0 8px",
-                                                        borderRadius: 4,
                                                         border: `1px solid ${codingWorktreeMode === mode ? codingBannerChrome.accent : codingBannerChrome.chipIdleBorder}`,
                                                         background: codingWorktreeMode === mode ? codingBannerChrome.chipActiveBg : codingBannerChrome.chipIdleBg,
                                                         color: codingWorktreeMode === mode ? codingBannerChrome.accentStrong : codingBannerChrome.muted,
-                                                        fontSize: 11,
                                                         fontWeight: codingWorktreeMode === mode ? 600 : 400,
                                                         cursor: "pointer",
                                                     }}
@@ -7612,15 +7741,25 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                                                     <span style={{ color: codingBannerChrome.accentStrong, fontWeight: 600 }}>
                                                         {localizeText(lang, "Plan awaiting approval", "计划待批准", "計畫待批准")}
                                                     </span>
+                                                    {codingTaskReadyForIntents && !wizardScreen && typeof codingGateCountdownSecs === "number" && (
+                                                        <span
+                                                            data-testid="coding-plan-gate-countdown"
+                                                            title={localizeText(lang, `auto-start in ${codingGateCountdownSecs}s`, `${codingGateCountdownSecs}s 后自动开始`, `${codingGateCountdownSecs}s 後自動開始`)}
+                                                            style={{ color: codingBannerChrome.muted, fontWeight: 600, fontVariantNumeric: "tabular-nums" }}
+                                                        >
+                                                            {localizeText(lang, `auto-start in ${codingGateCountdownSecs}s`, `${codingGateCountdownSecs}s 后自动开始`, `${codingGateCountdownSecs}s 後自動開始`)}
+                                                        </span>
+                                                    )}
                                                     <button
                                                         type="button"
                                                         data-testid="coding-plan-edit"
+                                                        className="aap-seg-btn"
                                                         onClick={() => {
                                                             setCodingPendingPlanDraft(codingExecutionPlan || codingPendingPlanDraft);
                                                             setCodingPendingPlanEditing((v) => !v);
                                                         }}
                                                         title={localizeText(lang, "Edit pending plan steps before approve", "批准前编辑待批步骤", "批准前編輯待批步驟")}
-                                                        style={{ height: 22, padding: "0 8px", borderRadius: 4, border: `1px solid ${codingBannerChrome.chipIdleBorder}`, background: codingPendingPlanEditing ? codingBannerChrome.chipActiveBg : codingBannerChrome.chipIdleBg, color: codingBannerChrome.muted, fontSize: 11, cursor: "pointer" }}
+                                                        style={{ border: `1px solid ${codingPendingPlanEditing ? codingBannerChrome.accent : codingBannerChrome.chipIdleBorder}`, background: codingPendingPlanEditing ? codingBannerChrome.chipActiveBg : codingBannerChrome.chipIdleBg, color: codingPendingPlanEditing ? codingBannerChrome.accentStrong : codingBannerChrome.muted, cursor: "pointer" }}
                                                     >
                                                         {codingPendingPlanEditing
                                                             ? localizeText(lang, "Hide editor", "收起编辑", "收起編輯")
@@ -7629,30 +7768,33 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                                                     <button
                                                         type="button"
                                                         data-testid="coding-plan-approve"
+                                                        className="aap-seg-btn aap-seg-btn--primary"
                                                         onClick={() => { void handleCodingPlanGate("approve"); }}
                                                         disabled={!codingTaskReadyForIntents}
                                                         title={localizeText(lang, "Start the confirmed multi-step plan", "开始实施多步计划", "開始實施多步計畫")}
-                                                        style={{ height: 22, padding: "0 8px", borderRadius: 4, border: "none", background: codingBannerChrome.btnPrimaryBg, color: codingBannerChrome.btnPrimaryFg, fontSize: 11, fontWeight: 600, cursor: codingTaskReadyForIntents ? "pointer" : "not-allowed", opacity: codingTaskReadyForIntents ? 1 : 0.55 }}
+                                                        style={{ border: "none", background: codingBannerChrome.btnPrimaryBg, color: codingBannerChrome.btnPrimaryFg, cursor: codingTaskReadyForIntents ? "pointer" : "not-allowed", opacity: codingTaskReadyForIntents ? 1 : 0.55 }}
                                                     >
                                                         {localizeText(lang, "Start", "开始实施", "開始實施")}
                                                     </button>
                                                     <button
                                                         type="button"
                                                         data-testid="coding-plan-skip"
+                                                        className="aap-seg-btn"
                                                         onClick={() => { void handleCodingPlanGate("skip"); }}
                                                         disabled={!codingTaskReadyForIntents}
                                                         title={localizeText(lang, "Skip multi-step plan; run original request as one step", "跳过多步规划，按原请求单步执行", "跳過多步規劃，按原請求單步執行")}
-                                                        style={{ height: 22, padding: "0 8px", borderRadius: 4, border: `1px solid ${codingBannerChrome.chipIdleBorder}`, background: codingBannerChrome.chipIdleBg, color: codingBannerChrome.muted, fontSize: 11, cursor: codingTaskReadyForIntents ? "pointer" : "not-allowed", opacity: codingTaskReadyForIntents ? 1 : 0.55 }}
+                                                        style={{ border: `1px solid ${codingBannerChrome.chipIdleBorder}`, background: codingBannerChrome.chipIdleBg, color: codingBannerChrome.muted, cursor: codingTaskReadyForIntents ? "pointer" : "not-allowed", opacity: codingTaskReadyForIntents ? 1 : 0.55 }}
                                                     >
                                                         {localizeText(lang, "Skip plan", "跳过规划", "跳過規劃")}
                                                     </button>
                                                     <button
                                                         type="button"
                                                         data-testid="coding-plan-reject"
+                                                        className="aap-seg-btn"
                                                         onClick={() => { void handleCodingPlanGate("reject"); }}
                                                         disabled={!codingTaskReadyForIntents}
                                                         title={localizeText(lang, "Reject and clear pending plan", "拒绝并清除待批计划", "拒絕並清除待批計畫")}
-                                                        style={{ height: 22, padding: "0 8px", borderRadius: 4, border: `1px solid color-mix(in srgb, var(--theme-danger) 33%, transparent)`, background: codingBannerChrome.chipIdleBg, color: "var(--theme-danger)", fontSize: 11, cursor: codingTaskReadyForIntents ? "pointer" : "not-allowed", opacity: codingTaskReadyForIntents ? 1 : 0.55 }}
+                                                        style={{ border: `1px solid color-mix(in srgb, var(--theme-danger) 33%, transparent)`, background: codingBannerChrome.chipIdleBg, color: "var(--theme-danger)", cursor: codingTaskReadyForIntents ? "pointer" : "not-allowed", opacity: codingTaskReadyForIntents ? 1 : 0.55 }}
                                                     >
                                                         {localizeText(lang, "Reject", "拒绝", "拒絕")}
                                                     </button>
@@ -7660,14 +7802,15 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                                             )}
                                         </div>
                                         {codingChecklistSteps.length > 0 && (
-                                            <div data-testid="coding-step-statuses" className="mc-execution-timeline" style={{ marginTop: 4, padding: "6px 8px", borderRadius: 6, border: `1px solid ${codingBannerChrome.border}`, background: codingBannerChrome.insetBg, fontSize: 11, color: codingBannerChrome.muted, maxHeight: 100, overflow: "auto" }}>
+                                            // padding/borderRadius/background/maxHeight are owned by the
+                                            // 110/120 shell rules (!important); keep only what survives.
+                                            <div data-testid="coding-step-statuses" className="mc-execution-timeline" style={{ marginTop: 4, border: `1px solid ${codingBannerChrome.border}`, fontSize: 11, color: codingBannerChrome.muted }}>
                                                 <div style={{ fontWeight: 600, marginBottom: 4, color: codingBannerChrome.accentStrong }}>
                                                     {localizeText(lang, "Steps", "执行步骤", "執行步驟")}
                                                 </div>
                                                 {codingChecklistSteps.map((st) => {
                                                     const shown = codingStepDisplayStatus(st);
                                                     const icon = codingStepGlyph(shown, taskExecutionLive);
-                                                    const color = codingStepStatusColor(shown, codingBannerChrome);
                                                     const statusLabel = codingStepPresentedLabel(lang, shown, taskExecutionLive, taskExecutionStatus.label);
                                                     const timelineActive = codingStepIsActive(st.status) && taskExecutionLive;
                                                     // data-status=running is what the shell paints as a live row.
@@ -7675,7 +7818,10 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                                                     // once the task itself has stopped.
                                                     const shownStatus = codingStepIsActive(st.status) && !taskExecutionLive ? "held" : st.status;
                                                     return (
-                                                        <div key={st.index} data-testid={`coding-step-${st.index}`} data-status={shownStatus} data-step-status={st.status} className="mc-execution-step" style={{ display: "flex", gap: 6, alignItems: "baseline", marginBottom: 2, color, fontWeight: timelineActive ? 600 : 400 }}>
+                                                        // display/gap/align/margin/color on the row are
+                                                        // forced by the .mc-execution-step shell rules; the
+                                                        // live emphasis (fontWeight) stays inline.
+                                                        <div key={st.index} data-testid={`coding-step-${st.index}`} data-status={shownStatus} data-step-status={st.status} className="mc-execution-step" style={{ fontWeight: timelineActive ? 600 : 400 }}>
                                                             <span className="aap-step-icon">{icon}</span>
                                                             <span className="aap-strong">T{st.index}</span>
                                                             <span className="aap-step-summary" title={st.summary || undefined}>
@@ -7979,7 +8125,7 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                             <SidebarToggleCluster {...sidebarToggles} lang={lang} />
                         </div>
                     )}
-                    <TaskExecutionHeading activeTab={activeTab} lang={lang} status={remoteChat ? { tone: remoteChat.canSend ? "running" : "pending", label: remoteChat.canSend ? remoteChat.machineName : localizeText(lang, remoteChat.offline ? "Offline" : "Read-only", remoteChat.offline ? "离线" : "只读", remoteChat.offline ? "離線" : "唯讀") } : (warmupChrome ? { tone: "pending", label: startupWarmup ? "" : initLabel } : taskExecutionStatus)} taskCreatedLabel={remoteChat ? "" : taskCreatedLabel} workingDirPath={remoteChat ? "" : activeTabWorkingDirPath} remoteWorkspace={remoteChat ? null : remoteWorkspace} remoteWorkspaceLabel={remoteChat ? (remoteChat.serverLabel || remoteChat.machineName) : remoteWorkspaceLabel} gitRepo={remoteChat?.cloudGit?.connected ? (remoteChat.cloudGit.repo || "") : (taskGit?.repo || "")} gitService={remoteChat?.cloudGit?.connected ? (remoteChat.cloudGit.service || "") : (taskGit?.service || "")} gitOrigin={remoteChat?.cloudGit?.connected ? (remoteChat.cloudGit.origin || "") : (taskGit?.origin || "")} onManageRepository={taskGitProjectPath ? () => setTaskGitConnectOpen(true) : undefined} cloudTaskKind={remoteChat?.cloud ? (remoteChat.cloudKind || "") : ""} title={title} />
+                    <TaskExecutionHeading activeTab={activeTab} lang={lang} status={remoteChat ? (remoteChat.cloud ? cloudAgentSessionStatus(remoteChat, lang) : { tone: remoteChat.canSend ? "running" : "pending", label: remoteChat.canSend ? remoteChat.machineName : localizeText(lang, remoteChat.offline ? "Offline" : "Read-only", remoteChat.offline ? "离线" : "只读", remoteChat.offline ? "離線" : "唯讀") }) : (warmupChrome ? { tone: "pending", label: startupWarmup ? "" : initLabel } : taskExecutionStatus)} taskCreatedLabel={remoteChat ? "" : taskCreatedLabel} workingDirPath={remoteChat ? "" : activeTabWorkingDirPath} remoteWorkspace={remoteChat ? null : remoteWorkspace} remoteWorkspaceLabel={remoteChat ? (remoteChat.serverLabel || remoteChat.machineName) : remoteWorkspaceLabel} gitRepo={headerGit?.repo || ""} gitService={headerGit?.service || ""} gitOrigin={headerGit?.origin || ""} gitRef={headerGitRef} gitDir={headerGitDir} onManageRepository={openRepositoryManager} cloudTaskKind={remoteChat?.cloud ? (remoteChat.cloudKind || "") : ""} title={title} />
                     <div className="mc-task-execution-actions" data-testid="task-execution-actions" {...windowNoDragRegionProps()}>
                         <div className="mc-task-notification-slot" data-notification-tree="true" data-testid="task-notification-slot" {...windowNoDragRegionProps()}>
                             {/* The visible bell lives on the sidebar status row; this
@@ -7988,6 +8134,7 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                                 working from there. */}
                             <AssistantTitleBarNotifications active={panelActive && !wizardScreen} inline={false} bellHidden lang={lang} theme={t} />
                         </div>
+                        <AgentVoiceToggle lang={lang} enabled={agentVoiceReadback} playing={ttsPlaying && agentVoiceReadback} onToggle={handleAgentVoiceToggle} />
                         {repoWiki.available ? <RepoWikiButton lang={lang} generating={repoWiki.status.generating || repoWiki.loading} onClick={repoWiki.open} /> : null}
                         {remoteChat ? <>
                         {cloudAgentCover ? <CloudAgentFilesButton lang={lang} onOpen={() => { setPreviewPaneEverOpened(true); cloudAgentPreview.openFiles(); window.dispatchEvent(new CustomEvent(FOCUS_CLOUD_WORKSPACE_TREE_EVENT)); }} /> : null}
@@ -8138,6 +8285,11 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                         onApprove={() => { void handleCodingPlanGate("approve"); }}
                         onSkip={() => { void handleCodingPlanGate("skip"); }}
                         onReject={() => { void handleCodingPlanGate("reject"); }}
+                        // The wizard holds the clock. Null keeps the bar from
+                        // promising an auto-start that is paused. A workbench
+                        // that cannot dispatch yet is handled inside the bar
+                        // (ready=false): the number stays, the phrase does not.
+                        gateCountdownSecs={wizardScreen ? null : codingGateCountdownSecs}
                     />
                 )}
                 {!showWelcomeView && activeTab.type === "expert" && activeTab.expertId === "builtin-pptx-maker" && (
@@ -8169,7 +8321,6 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                 {!showWelcomeView && !wizardScreen && remoteChat?.cloud && remoteChat.cloudGit && !remoteChat.cloudGit.connected ? (
                     <div data-testid="ai-cloud-git-hint" style={{ display: "flex", alignItems: "center", gap: 8, margin: "0 12px 6px", color: "var(--theme-text-secondary, #667085)", fontSize: 12, fontWeight: 600 }}>
                         <span style={{ fontWeight: 500 }}>{localizeText(lang, "No repository connected yet — the agent writes into the cloud workspace. Connect GitHub/GitLab to commit and push.", "未连接代码库，agent 会直接写入云端工作区；连接 GitHub/GitLab 后才能提交和推送。", "未連接代碼庫，agent 會直接寫入雲端工作區；連接 GitHub/GitLab 後才能提交和推送。")}</span>
-                        <button type="button" data-testid="ai-cloud-git-connect" onClick={() => setCloudGitConnectOpen(true)} style={{ marginLeft: "auto", border: 0, background: "transparent", color: "var(--theme-primary, #2f6fed)", font: "inherit", fontWeight: 600, cursor: "pointer", padding: 0 }}>{localizeText(lang, "Connect repository", "连接代码库", "連接代碼庫")}</button>
                     </div>
                 ) : null}
                 {!showWelcomeView && !wizardScreen && <AssistantInputStack active={panelActive} browseFile={remoteChat ? () => undefined : browseFile} canSend={canSend} cancelPending={cancelPending} clearSelectedFile={clearSelectedFile} composeAction={composeAction} editingEntryId={editingEntryId} exitHistoryBrowsing={exitHistoryBrowsing} finishVoicePointer={finishVoicePointer} handleCancel={handleCancel} handleCancelEdit={handleCancelEdit} handleClearInput={handleClearInput} handleDragOver={handleDragOver} handleDrop={handleDrop} handleEditEntry={handleEditEntry} handlePaste={handlePaste} handleSaveEdit={handleSaveEdit} handleFireEntry={handleFireEntry} handleSend={handleSend} isEntryInFlight={isQueueEntryInFlight} handleVoiceClick={cloudShareReadOnly || remoteChat ? () => undefined : handleVoiceClick} handleVoicePointerDown={cloudShareReadOnly || remoteChat ? () => undefined : handleVoicePointerDown} handleVoicePointerLeave={handleVoicePointerLeave} inputAreaHeight={inputAreaHeight} inputLocked={inputLocked} hardLockInput={recordingActive || cloudShareReadOnly || (!!remoteChat && !remoteChat.canSend)} inputRef={inputRef} inputValue={composerValue} inline={false} flushBottom isBusy={composerVisualBusy} cancelTitle={remoteChat ? localizeText(lang, "Stop the running task on the remote", "停止远端正在运行的任务", "停止遠端正在運行的任務") : undefined} cancelSession={remoteChat ? (remoteChat.canSend ? 'remote-stop' : undefined) : cancelSession} isSelectionCollapsedAtBoundary={isSelectionCollapsedAtBoundary} lang={lang} onComposeActionChange={handleComposeActionChange} onFireSlashCommand={handleFireSlashCommand} onInsertTemplate={handleInsertTemplate} onPlusMenuAction={handlePlusMenuAction} onPermissionModeChange={handlePermissionModeChange} pendingAttachments={remoteChat ? [] : pendingAttachments} permissionMode={permissionMode} taskCommandAllowed={taskCommandHint} showWorkspacePermissionOption={isPureCodingEnvironment && !remoteChat} placeholderText={placeholderText} queue={queue} ready={ready} recallHistory={recallHistory} rememberHistoryEdit={rememberHistoryEdit} removeEntry={handleDeleteEntry} removeSelectedFile={removeSelectedFile} reorderEntry={handleReorderEntry} resizeInput={resizeInput} selectedFilePaths={remoteChat ? [] : selectedFilePaths} setPendingAttachments={remoteChat ? () => undefined : setPendingAttachments} showBusySpinner={composerShowBusySpinner} startInputResize={startInputResize} submittedPrompts={submittedPrompts} submittedPromptAttachments={submittedPromptAttachments} onHistoryTextAccepted={acceptHistoryText} theme={t} themeMode={themeMode} toolbarEndContent={remoteChat ? null : <AssistantQuickModelSwitcher lang={lang} theme={t} active={panelActive} availableProviders={onSwitchTaskProvider ? taskModelProviders : availableProviders} currentModel={onSwitchTaskProvider ? taskModelCurrent : currentModel} modelOptions={onSwitchTaskProvider ? taskModelOptions : modelOptions} modelMultipliers={modelMultipliers} modelsLoading={onSwitchTaskProvider ? !!taskModelLoading : modelsLoading} onSwitchProvider={onSwitchTaskProvider || onSwitchProvider} onSwitchModel={onSwitchTaskModel || onSwitchModel} onOpenModelMenu={onSwitchTaskProvider ? onOpenTaskModelMenu : onOpenModelMenu} onDismissModelMenu={onSwitchTaskProvider ? onDismissTaskModelMenu : onDismissModelMenu} activeProfile={activeExecutionProfile} codingInheritsAssistant={onSwitchTaskProvider ? false : codingInheritsAssistant} providerSelectionPending={onSwitchTaskProvider ? false : providerSelectionPending} profileSavePending={onSwitchTaskProvider ? !!taskModelSavePending : profileSavePending} onOpenLLMSettings={onOpenLLMSettings} onAddCustomModel={onAddCustomModel} chipTestId="composer-model-chip" labelOverride={taskModelLabel} titleOverride={taskModelTitle} onFollowAssignment={onFollowTaskModel} followsAssignment={!!taskModelFollows} />} trailingToolbarContent={!remoteChat && (activeTab?.type === "local" || activeTab?.type === "project" || activeTab?.type === "expert") ? (
@@ -8208,6 +8359,7 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                     key={taskGitProjectPath}
                     lang={lang}
                     projectPath={taskGitProjectPath}
+                    initialView={taskGit}
                     onClose={() => setTaskGitConnectOpen(false)}
                     onConnected={(_repo, view) => {
                         if (view) setTaskGitOverride({ path: taskGitProjectPath, baseKey: durableTaskGitKey, view });
@@ -8263,6 +8415,7 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                         showAgentView={paneShowAgentView}
                         showWorkflowPreview={paneShowWorkflowPreview}
                         showBrowserPreview={paneShowBrowserPreview}
+                        pluginPages={showPluginPreview ? pluginPreviewPages : []}
                         browserStage={browserStage}
                         onBrowserSetHold={callAgentBrowserSetControl}
                         onBrowserInput={callAgentBrowserInput}

@@ -68,9 +68,31 @@ export const GeneralSettingsOptionGrid = ({ effectiveConfig, lang, saveConfigPat
         </label>
 
         <label className="general-settings-option">
-            <input type="checkbox" aria-label={textForLang(lang, 'Show Hub ranking', '显示 Hub 排名', '顯示 Hub 排名')} checked={(effectiveConfig as (corelib.AppConfig & { show_hub_ranking?: boolean }) | null)?.show_hub_ranking !== false} onChange={(e) => saveConfigPatch({ show_hub_ranking: e.target.checked })} />
+            <input type="checkbox" aria-label={textForLang(lang, 'Show Hub ranking', '显示 Hub 排名', '顯示 Hub 排名')} checked={effectiveConfig?.show_hub_ranking !== false} onChange={(e) => saveConfigPatch({ show_hub_ranking: e.target.checked })} />
             <span>{textForLang(lang, 'Show Hub ranking', '显示 Hub 排名', '顯示 Hub 排名')}</span>
             <small>{textForLang(lang, 'Show ranking in the system menu and open the Hub leaderboard.', '在系统菜单中显示排名，点击后打开 Hub 排行榜。', '在系統選單中顯示排名，點擊後打開 Hub 排行榜。')}</small>
+        </label>
+
+        <label className="general-settings-option">
+            <input
+                type="checkbox"
+                aria-label={textForLang(lang, 'Show AI run details', '显示 AI 运行详情', '顯示 AI 執行詳情')}
+                checked={effectiveConfig?.show_ai_trace_entry || false}
+                onChange={(e) => saveConfigPatch({ show_ai_trace_entry: e.target.checked })}
+            />
+            <span>{textForLang(lang, 'Show AI run details', '显示 AI 运行详情', '顯示 AI 執行詳情')}</span>
+            <small>{textForLang(lang, 'When enabled, AI assistant messages show a Trace / run details entry. Disabled by default.', '开启后，AI 助手消息中会显示 Trace / 运行详情入口；默认关闭。', '開啟後，AI 助手消息中會顯示 Trace / 執行詳情入口；預設關閉。')}</small>
+        </label>
+
+        <label className="general-settings-option">
+            <input
+                type="checkbox"
+                aria-label={textForLang(lang, 'Show token usage', '显示 Token 消耗', '顯示 Token 消耗')}
+                checked={effectiveConfig?.show_token_usage === true}
+                onChange={(e) => saveConfigPatch({ show_token_usage: e.target.checked })}
+            />
+            <span>{textForLang(lang, 'Show token usage', '显示 Token 消耗', '顯示 Token 消耗')}</span>
+            <small>{textForLang(lang, 'Show per-turn token usage (route / model / in / out) under assistant replies. Off by default.', '开启后，聊天回复下方显示本轮 Token 用量（路由 / 模型 / in / out）；默认关闭。', '開啟後，聊天回覆下方顯示本輪 Token 用量（路由 / 模型 / in / out）；預設關閉。')}</small>
         </label>
     </div>
 );

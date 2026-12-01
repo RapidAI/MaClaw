@@ -6,6 +6,8 @@ export interface TaskGitBinding {
     origin?: string;
     repo?: string;
     ref?: string;
+    /** Repository-relative subdirectory. Empty means the repository root. */
+    dir?: string;
 }
 
 export interface ProjectSearchItem {

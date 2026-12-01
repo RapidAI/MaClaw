@@ -307,6 +307,51 @@ describe('applyFileUpdate presentation preservation', () => {
         expect(opened.active).toBe(true);
     });
 
+    it('keeps an image revision when a later click cannot read a new stamp', () => {
+        const opened = applyOpenWorkspaceFile(initialState(), {
+            filePath: 'assets/shot.png',
+            fileName: 'shot.png',
+            absPath: 'D:\\proj\\assets\\shot.png',
+            content: '',
+            language: 'image',
+            opType: 'create',
+            previewRevision: '100:6',
+            updatedAt: 10,
+        });
+        const clicked = applyOpenWorkspaceFile(opened, {
+            filePath: 'assets/shot.png',
+            fileName: 'shot.png',
+            absPath: 'D:/proj/assets/shot.png',
+            content: '',
+            language: 'image',
+            opType: 'read',
+            updatedAt: 20,
+        });
+        expect(clicked.files.get('assets/shot.png')?.previewRevision).toBe('100:6');
+        expect(clicked.activeFilePath).toBe('assets/shot.png');
+        const restamped = applyOpenWorkspaceFile(clicked, {
+            filePath: 'assets/shot.png',
+            fileName: 'shot.png',
+            absPath: 'D:/proj/assets/shot.png',
+            content: '',
+            language: 'image',
+            opType: 'read',
+            previewRevision: '200:8',
+            updatedAt: 30,
+        });
+        expect(restamped.files.get('assets/shot.png')?.previewRevision).toBe('200:8');
+        const replaced = applyOpenWorkspaceFile(restamped, {
+            filePath: 'assets/shot.png',
+            fileName: 'shot.png',
+            absPath: 'C:/temp/shot-b.png',
+            content: '',
+            language: 'image',
+            opType: 'read',
+            updatedAt: 40,
+        });
+        expect(replaced.files.get('assets/shot.png')?.previewRevision).toBeUndefined();
+    });
+
     it('still opens a disk read that started after the expert write', () => {
         const written = applyFileUpdate(initialState(), {
             ...agentEdit('stale-write'),

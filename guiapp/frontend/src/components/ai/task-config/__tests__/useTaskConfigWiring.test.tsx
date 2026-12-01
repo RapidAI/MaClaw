@@ -137,6 +137,48 @@ describe('useTaskConfigWiring onBrowseLocal', () => {
         expect(picked).toBe('D:/from/tasklist');
         expect(result.current.taskConfig.recentLocalPaths).toEqual(['D:/from/tasklist']);
     });
+
+    it('collapses slash and case variants before the 8-directory cap', async () => {
+        selectWorkingDirMock.mockResolvedValue('D:\\work\\a');
+        const { result } = renderHook(() => useTaskConfigWiring(makeOptions({
+            taskListProp: [
+                { working_dir: 'D:/work/a' },
+                { working_dir: 'D:\\work\\a\\' },
+                { working_dir: '\\' },
+                { working_dir: 'D:/work/b' },
+                { working_dir: 'D:/work/c' },
+                { working_dir: 'D:/work/d' },
+                { working_dir: 'D:/work/e' },
+                { working_dir: 'D:/work/f' },
+                { working_dir: 'D:/work/g' },
+                { working_dir: 'D:/Work/H' },
+            ],
+        })));
+        expect(result.current.taskConfig.recentLocalPaths).toEqual([
+            'D:/work/a',
+            'D:/work/b',
+            'D:/work/c',
+            'D:/work/d',
+            'D:/work/e',
+            'D:/work/f',
+            'D:/work/g',
+            'D:/Work/H',
+        ]);
+
+        await act(async () => {
+            await result.current.taskConfig.onBrowseLocal();
+        });
+        expect(result.current.taskConfig.recentLocalPaths).toEqual([
+            'D:\\work\\a',
+            'D:/work/b',
+            'D:/work/c',
+            'D:/work/d',
+            'D:/work/e',
+            'D:/work/f',
+            'D:/work/g',
+            'D:/Work/H',
+        ]);
+    });
 });
 
 describe('useTaskConfigWiring cloud workspace name', () => {
@@ -1835,7 +1877,7 @@ describe('useTaskConfigWiring task type suggestion', () => {
             result.current.taskConfig.onDraftChange(withUserChosenTaskType(result.current.taskConfig.draft, 'chat'));
         });
         await act(async () => {
-            finishExpert({ expertId: '', confident: false, source: 'llm' });
+            finishExpert({ expertId: '', expertName: '', confident: false, source: 'llm' });
         });
         await waitFor(() => expect(create).toHaveBeenCalled());
         expect(suggest).not.toHaveBeenCalled();

@@ -104,15 +104,19 @@ func (a *App) GetCurrentLanguage() string {
 
 // applyInitialLanguage sets CurrentLanguage before the tray and WebView start
 // so the tray is not stuck on the hardcoded English labels.
+//
+// This reads one stored field. The full LoadConfig also scans pet packs and
+// can write the data directory. That load stays in startup, after the splash
+// frame and after the data-directory move. Running it here held the event
+// loop, so the splash could not appear. The configured data_dir is already
+// applied by MaclawBaseDir before that load.
 func (a *App) applyInitialLanguage() {
 	if a == nil {
 		return
 	}
 	lang := detectOSAppLanguage()
-	if cfg, err := a.LoadConfig(); err == nil {
-		if trimmed := strings.TrimSpace(cfg.Language); trimmed != "" {
-			lang = string(normalizeAppLanguageKind(trimmed))
-		}
+	if stored := a.peekStoredLanguage(); stored != "" {
+		lang = stored
 	}
 	a.SetLanguage(lang)
 	log.Printf("[i18n] initial language=%s", lang)

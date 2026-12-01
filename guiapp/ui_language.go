@@ -10,8 +10,31 @@ import (
 	"sync"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib/configdb"
 	"github.com/fsnotify/fsnotify"
 )
+
+// peekStoredLanguage reads the saved interface language without loading the
+// rest of the config. Missing or unreadable config keeps the caller on the
+// OS language.
+func (a *App) peekStoredLanguage() string {
+	if a == nil {
+		return ""
+	}
+	path, err := a.getConfigPath()
+	if err != nil {
+		return ""
+	}
+	var stored string
+	if !configdb.ReadValue(filepath.Dir(path), "language", &stored) {
+		return ""
+	}
+	stored = strings.TrimSpace(stored)
+	if stored == "" {
+		return ""
+	}
+	return string(normalizeAppLanguageKind(stored))
+}
 
 // uiLanguageFileName sits beside config.json so both windows share language
 // changes, including Mongolian back to Chinese.

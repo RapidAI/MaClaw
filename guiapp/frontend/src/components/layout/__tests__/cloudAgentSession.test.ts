@@ -2,8 +2,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     applyCloudAgentStream,
     applyCloudAgentWatch,
+    cloudAgentPageShots,
+    cloudAgentRound,
     cloudAgentTrail,
     cloudAgentTrailRequestId,
+    retargetCloudAgentLiveTrail,
     codingTimelineFromTurnEvents,
     resetCloudAgentRounds,
 } from '../cloudAgentSession';
@@ -32,6 +35,13 @@ function nextFrame(event: string, extra: Record<string, unknown> = {}, requestId
     return frame(event, { cursor, cursor_from: cursor, ...extra }, requestId);
 }
 
+const pageShot = (id: string) => `Coding Agent Event: ${JSON.stringify({
+    agent: 'coding',
+    event: 'tool_finished',
+    detail: 'write_file',
+    outcome: 'success',
+    visual_preview: { id, page: 'web/index.html' },
+})}`;
 const startedJson = (command: string) => JSON.stringify({
     version: 1, agent: 'coding', event: 'tool_started', phase: 'running', title: '', detail: 'bash', command,
 });
@@ -145,6 +155,135 @@ describe('cloudAgentSession trail journal', () => {
         const trail = cloudAgentTrail(`${GRANT}\n${SESSION}`);
         expect(trail!.map(item => item.kind)).toEqual(['thinking', 'progress']);
         expect(trail![0].content).toBe('先想一下。');
+    });
+
+    it('keeps a page shot that the snapshot progress tail no longer carries', () => {
+        applyCloudAgentWatch(GRANT, SESSION, {
+            session_key: SESSION,
+            request_id: 'r1',
+            cursor: 80,
+            responded: false,
+            parts: [{ kind: 'progress', seq: 40, text: '步骤39' }],
+            visual_previews: [{ id: '0123456789abcdef', page: 'web/index.html' }],
+        });
+        expect(cloudAgentPageShots(`${GRANT}\n${SESSION}`)).toEqual([
+            { id: '0123456789abcdef', page: 'web/index.html' },
+        ]);
+        applyCloudAgentStream(nextFrame('progress', {
+            text: `Coding Agent Event: ${JSON.stringify({
+                agent: 'coding',
+                event: 'tool_finished',
+                detail: 'write_file',
+                outcome: 'success',
+                visual_preview: { id: 'fedcba9876543210', page: 'web/index.html' },
+            })}`,
+        }));
+        expect(cloudAgentPageShots(`${GRANT}\n${SESSION}`)).toEqual([
+            { id: 'fedcba9876543210', page: 'web/index.html' },
+        ]);
+    });
+
+    it('replaces a page shot when a caught-up snapshot names a newer picture', () => {
+        applyCloudAgentStream(nextFrame('round_started'));
+        applyCloudAgentStream(nextFrame('progress', { text: pageShot('0123456789abcdef') }));
+        const key = `${GRANT}\n${SESSION}`;
+        const last = cloudAgentRound(key).last;
+        applyCloudAgentWatch(GRANT, SESSION, {
+            session_key: SESSION,
+            request_id: 'r1',
+            cursor: last + 2,
+            parts: [{ kind: 'progress', seq: 2, text: pageShot('fedcba9876543210') }],
+            visual_previews: [{ id: 'fedcba9876543210', page: 'web/index.html' }],
+        }, last);
+        expect(cloudAgentPageShots(key)).toEqual([
+            { id: 'fedcba9876543210', page: 'web/index.html' },
+        ]);
+        const texts = (cloudAgentTrail(key) || []).map(item => item.content || '');
+        expect(texts.some(text => text.includes('fedcba9876543210'))).toBe(true);
+        expect(texts.some(text => text.includes('0123456789abcdef'))).toBe(false);
+    });
+
+    it('rewrites only the page the caught-up snapshot replaced', () => {
+        applyCloudAgentStream(nextFrame('round_started'));
+        applyCloudAgentStream(nextFrame('progress', { text: pageShot('0123456789abcdef') }));
+        applyCloudAgentStream(nextFrame('progress', { text: `Coding Agent Event: ${JSON.stringify({
+            agent: 'coding',
+            event: 'tool_finished',
+            detail: 'write_file',
+            outcome: 'success',
+            files: ['web/about.html'],
+            visual_preview: { id: 'aaaaaaaaaaaaaaaa', page: 'web/about.html' },
+        })}` }));
+        const key = `${GRANT}\n${SESSION}`;
+        const last = cloudAgentRound(key).last;
+        applyCloudAgentWatch(GRANT, SESSION, {
+            session_key: SESSION,
+            request_id: 'r1',
+            cursor: last + 2,
+            parts: [],
+            visual_previews: [{ id: 'fedcba9876543210', page: 'web/index.html' }],
+        }, last);
+        const texts = (cloudAgentTrail(key) || []).map(item => item.content || '');
+        expect(texts.some(text => text.includes('fedcba9876543210') && text.includes('web/index.html'))).toBe(true);
+        expect(texts.some(text => text.includes('0123456789abcdef'))).toBe(false);
+        expect(texts.some(text => text.includes('aaaaaaaaaaaaaaaa') && text.includes('web/about.html'))).toBe(true);
+    });
+
+    it('keeps a frame shot when the snapshot is from before those frames', () => {
+        applyCloudAgentStream(nextFrame('round_started'));
+        applyCloudAgentStream(nextFrame('progress', { text: pageShot('fedcba9876543210') }));
+        const key = `${GRANT}\n${SESSION}`;
+        const last = cloudAgentRound(key).last;
+        applyCloudAgentWatch(GRANT, SESSION, {
+            session_key: SESSION,
+            request_id: 'r1',
+            cursor: last - 1,
+            parts: [],
+            visual_previews: [{ id: '0123456789abcdef', page: 'web/index.html' }],
+        }, last);
+        expect(cloudAgentPageShots(key)).toEqual([
+            { id: 'fedcba9876543210', page: 'web/index.html' },
+        ]);
+        const texts = (cloudAgentTrail(key) || []).map(item => item.content || '');
+        expect(texts.some(text => text.includes('fedcba9876543210'))).toBe(true);
+        expect(texts.some(text => text.includes('0123456789abcdef'))).toBe(false);
+    });
+
+    it('rewrites the live trail only when history already names that picture', () => {
+        const written = (id: string) => `Coding Agent Event: ${JSON.stringify({
+            agent: 'coding',
+            event: 'tool_finished',
+            detail: 'write_file',
+            outcome: 'success',
+            files: ['web/index.html'],
+            added: 2,
+            removed: 1,
+            visual_preview: { id, page: 'web/index.html' },
+        })}`;
+        applyCloudAgentStream(nextFrame('round_started'));
+        applyCloudAgentStream(nextFrame('progress', { text: written('0123456789abcdef') }));
+        const key = `${GRANT}\n${SESSION}`;
+        retargetCloudAgentLiveTrail(key, 'r1', [{ text: written('0123456789abcdef') }], [
+            { id: 'fedcba9876543210', page: 'web/index.html' },
+        ]);
+        const texts = (cloudAgentTrail(key) || []).map(item => item.content || '');
+        expect(texts.some(text => text.includes('fedcba9876543210') && text.includes('"added":2'))).toBe(true);
+        expect(texts.some(text => text.includes('0123456789abcdef'))).toBe(false);
+        expect(cloudAgentPageShots(key)).toEqual([
+            { id: 'fedcba9876543210', page: 'web/index.html' },
+        ]);
+        retargetCloudAgentLiveTrail(key, 'r1', [{ text: written('0123456789abcdef') }], [
+            { id: '0123456789abcdef', page: 'web/index.html' },
+        ]);
+        expect(cloudAgentPageShots(key)).toEqual([
+            { id: 'fedcba9876543210', page: 'web/index.html' },
+        ]);
+        retargetCloudAgentLiveTrail(key, 'r2', [{ text: written('fedcba9876543210') }], [
+            { id: 'aaaaaaaaaaaaaaaa', page: 'web/index.html' },
+        ]);
+        expect(cloudAgentPageShots(key)).toEqual([
+            { id: 'fedcba9876543210', page: 'web/index.html' },
+        ]);
     });
 
     it('seals the open thought when the terminal response lands', () => {

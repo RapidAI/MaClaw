@@ -1,5 +1,7 @@
-import { GetChatBubblesEnabled, GetChatFontFamily, GetCodingFontFamily, SetChatBubblesEnabled, SetChatFontFamily, SetCodingFontFamily, SetUIZoomFactor } from '../../../wailsjs/go/main/App';
+import { GetChatBubblesEnabled, GetChatFontFamily, GetCodingFontFamily, GetPreviewAutoOpen, SetChatBubblesEnabled, SetChatFontFamily, SetCodingFontFamily, SetPreviewAutoOpen, SetUIZoomFactor } from '../../../wailsjs/go/main/App';
 import { publishChatBubbles } from '../ai/chatBubblesSetting';
+import { publishPreviewAutoOpen } from '../ai/previewAutoOpenSetting';
+import { PreviewAutoOpenSettingsCard } from './PreviewAutoOpenSettingsCard';
 import { type Dispatch, type SetStateAction, useEffect, useRef } from 'react';
 import { corelib, main } from '../../../wailsjs/go/models';
 import {
@@ -62,6 +64,11 @@ type UISettingsPanelProps = {
     setChatBubblesEnabled?: (enabled: boolean) => void;
     /** Unsaved bubble choice. A config echo must not flip the switch back. */
     chatBubblesDraftRef?: { current: boolean | null };
+    /** 任务写文件后预览窗格自动弹出。Omitted stays on. */
+    previewAutoOpenEnabled?: boolean;
+    setPreviewAutoOpenEnabled?: (enabled: boolean) => void;
+    /** Unsaved auto-open choice. A config echo must not flip the switch back. */
+    previewAutoOpenDraftRef?: { current: boolean | null };
 };
 
 const textForLang = localizeText;
@@ -185,6 +192,9 @@ export const UISettingsPanel = ({
     chatBubblesEnabled = true,
     setChatBubblesEnabled,
     chatBubblesDraftRef,
+    previewAutoOpenEnabled = true,
+    setPreviewAutoOpenEnabled,
+    previewAutoOpenDraftRef,
 }: UISettingsPanelProps) => {
     const zoomPercent = uiScaleToPercent(uiZoom);
     const zoomLabel = uiZoomAuto
@@ -253,6 +263,15 @@ export const UISettingsPanel = ({
             setChatBubblesEnabled,
             SetChatBubblesEnabled,
             () => GetChatBubblesEnabled(),
+        );
+    };
+    const setPreviewAutoOpen = (enabled: boolean) => {
+        publishPreviewAutoOpen(
+            enabled,
+            previewAutoOpenDraftRef,
+            setPreviewAutoOpenEnabled,
+            SetPreviewAutoOpen,
+            () => GetPreviewAutoOpen(),
         );
     };
 
@@ -384,109 +403,119 @@ export const UISettingsPanel = ({
             </p>
         </section>
 
-        <section className="ui-settings-card">
-            <h4>
-                {textForLang(lang, 'UI Zoom', '\u754c\u9762\u7f29\u653e', '\u4ecb\u9762\u7e2e\u653e')}
-            </h4>
-            <div className="ui-settings-slider-row">
-                <input
-                    type="range"
-                    min={50}
-                    max={200}
-                    step={5}
-                    value={zoomPercent}
-                    onChange={(e) => {
-                        // Live preview + debounced persist (covers drag-release outside thumb).
-                        // No onBlur: focusing "Auto" would otherwise re-write manual and race Auto(0).
-                        persistManualUIZoom(Number(e.target.value), { debounce: true });
-                    }}
-                    onPointerUp={(e) => {
-                        persistManualUIZoom(Number((e.currentTarget as HTMLInputElement).value));
-                    }}
-                    onKeyUp={(e) => {
-                        if (
-                            e.key !== 'ArrowLeft'
-                            && e.key !== 'ArrowRight'
-                            && e.key !== 'Home'
-                            && e.key !== 'End'
-                            && e.key !== 'PageUp'
-                            && e.key !== 'PageDown'
-                        ) {
-                            return;
-                        }
-                        persistManualUIZoom(Number((e.currentTarget as HTMLInputElement).value));
-                    }}
-                    aria-label={textForLang(lang, 'UI Zoom', '\u754c\u9762\u7f29\u653e', '\u4ecb\u9762\u7e2e\u653e')}
-                />
-                <span className="ui-settings-value">{zoomLabel}</span>
-                <button
-                    type="button"
-                    onClick={restoreAutoUIZoom}
-                >
-                    {textForLang(lang, 'Auto', '\u81ea\u52a8', '\u81ea\u52d5')}
-                </button>
-            </div>
-            <p>
-                {textForLang(
-                    lang,
-                    'Default is Auto: scale follows display DPI and resolution so low-res screens stay readable and HiDPI is not double-scaled. Drag the slider to override.',
-                    '\u9ed8\u8ba4\u4e3a\u81ea\u52a8\uff1a\u6839\u636e\u5c4f\u5e55 DPI \u4e0e\u5206\u8fa8\u7387\u8c03\u6574\u7f29\u653e\uff0c\u4f4e\u5206\u5c4f\u66f4\u6613\u8bfb\u3001\u9ad8 DPI \u4e0d\u4f1a\u91cd\u590d\u653e\u5927\u3002\u62d6\u52a8\u6ed1\u5757\u53ef\u624b\u52a8\u8986\u76d6\u3002',
-                    '\u9810\u8a2d\u70ba\u81ea\u52d5\uff1a\u6839\u64da\u87a2\u5e55 DPI \u8207\u5206\u8fa8\u7387\u8abf\u6574\u7e2e\u653e\uff0c\u4f4e\u5206\u5c4f\u66f4\u6613\u8b80\u3001\u9ad8 DPI \u4e0d\u6703\u91cd\u8907\u653e\u5927\u3002\u62d6\u52d5\u6ed1\u687f\u53ef\u624b\u52d5\u8986\u84cb\u3002',
-                )}
-            </p>
-        </section>
-
-        <section className="ui-settings-card">
-            <h4>
-                {textForLang(lang, 'AI Assistant Font Size', 'AI \u52a9\u624b\u9762\u677f\u5b57\u53f7', 'AI \u52a9\u624b\u9762\u677f\u5b57\u865f')}
-            </h4>
-            <div className="ui-settings-slider-row">
-                <input
-                    type="range"
-                    min={12}
-                    max={24}
-                    step={1}
-                    value={chatFontSize}
-                    {...chatFontSizeHandlers}
-                    aria-label={textForLang(lang, 'AI Assistant Font Size', 'AI \u52a9\u624b\u9762\u677f\u5b57\u53f7', 'AI \u52a9\u624b\u9762\u677f\u5b57\u865f')}
-                />
-                <span className="ui-settings-value">{chatFontSize}px</span>
-                <button
-                    type="button"
-                    onClick={() => commitChatFontSize(14)}
-                >
-                    {textForLang(lang, 'Reset', '\u91cd\u7f6e', '\u91cd\u7f6e')}
-                </button>
-            </div>
-            <p>
-                {textForLang(lang, 'Adjust the AI assistant chat area font size (12-24px) independently from UI zoom.', '\u72ec\u7acb\u8c03\u6574 AI \u52a9\u624b\u804a\u5929\u533a\u7684\u5b57\u4f53\u5927\u5c0f\uff0812-24px\uff09\uff0c\u4e0d\u5f71\u54cd\u754c\u9762\u7f29\u653e\u3002', '\u7368\u7acb\u8abf\u6574 AI \u52a9\u624b\u804a\u5929\u5340\u7684\u5b57\u9ad4\u5927\u5c0f\uff0812-24px\uff09\uff0c\u4e0d\u5f71\u97ff\u4ecb\u9762\u7e2e\u653e\u3002')}
-            </p>
-        </section>
-
-        <section className="ui-settings-card">
-            <label className="ui-settings-toggle">
-                <h4>{bubbleLabel}</h4>
-                <span className="proxy-settings-switch">
+        <div className="ui-settings-pair">
+            <section className="ui-settings-card">
+                <h4>
+                    {textForLang(lang, 'UI Zoom', '\u754c\u9762\u7f29\u653e', '\u4ecb\u9762\u7e2e\u653e')}
+                </h4>
+                <div className="ui-settings-slider-row">
                     <input
-                        type="checkbox"
-                        role="switch"
-                        data-testid="chat-bubbles-toggle"
-                        aria-label={bubbleLabel}
-                        checked={chatBubblesEnabled}
-                        onChange={(event) => setChatBubbles(event.target.checked)}
+                        type="range"
+                        min={50}
+                        max={200}
+                        step={5}
+                        value={zoomPercent}
+                        onChange={(e) => {
+                            // Live preview + debounced persist (covers drag-release outside thumb).
+                            // No onBlur: focusing "Auto" would otherwise re-write manual and race Auto(0).
+                            persistManualUIZoom(Number(e.target.value), { debounce: true });
+                        }}
+                        onPointerUp={(e) => {
+                            persistManualUIZoom(Number((e.currentTarget as HTMLInputElement).value));
+                        }}
+                        onKeyUp={(e) => {
+                            if (
+                                e.key !== 'ArrowLeft'
+                                && e.key !== 'ArrowRight'
+                                && e.key !== 'Home'
+                                && e.key !== 'End'
+                                && e.key !== 'PageUp'
+                                && e.key !== 'PageDown'
+                            ) {
+                                return;
+                            }
+                            persistManualUIZoom(Number((e.currentTarget as HTMLInputElement).value));
+                        }}
+                        aria-label={textForLang(lang, 'UI Zoom', '\u754c\u9762\u7f29\u653e', '\u4ecb\u9762\u7e2e\u653e')}
                     />
-                    <span aria-hidden="true" />
-                </span>
-            </label>
-            <p>
-                {textForLang(
-                    lang,
-                    "Shows the bubble around messages in the assistant conversation. Turn it off to keep the text and hide the box.",
-                    "显示助手对话中的气泡框。关闭后气泡框不再显示，消息文字仍保留。",
-                    "顯示助手對話中的氣泡框。關閉後氣泡框不再顯示，訊息文字仍保留。",
-                )}
-            </p>
-        </section>
+                    <span className="ui-settings-value">{zoomLabel}</span>
+                    <button
+                        type="button"
+                        onClick={restoreAutoUIZoom}
+                    >
+                        {textForLang(lang, 'Auto', '\u81ea\u52a8', '\u81ea\u52d5')}
+                    </button>
+                </div>
+                <p>
+                    {textForLang(
+                        lang,
+                        'Default is Auto: scale follows display DPI and resolution so low-res screens stay readable and HiDPI is not double-scaled. Drag the slider to override.',
+                        '\u9ed8\u8ba4\u4e3a\u81ea\u52a8\uff1a\u6839\u636e\u5c4f\u5e55 DPI \u4e0e\u5206\u8fa8\u7387\u8c03\u6574\u7f29\u653e\uff0c\u4f4e\u5206\u5c4f\u66f4\u6613\u8bfb\u3001\u9ad8 DPI \u4e0d\u4f1a\u91cd\u590d\u653e\u5927\u3002\u62d6\u52a8\u6ed1\u5757\u53ef\u624b\u52a8\u8986\u76d6\u3002',
+                        '\u9810\u8a2d\u70ba\u81ea\u52d5\uff1a\u6839\u64da\u87a2\u5e55 DPI \u8207\u5206\u8fa8\u7387\u8abf\u6574\u7e2e\u653e\uff0c\u4f4e\u5206\u5c4f\u66f4\u6613\u8b80\u3001\u9ad8 DPI \u4e0d\u6703\u91cd\u8907\u653e\u5927\u3002\u62d6\u52d5\u6ed1\u687f\u53ef\u624b\u52d5\u8986\u84cb\u3002',
+                    )}
+                </p>
+            </section>
+
+            <section className="ui-settings-card">
+                <h4>
+                    {textForLang(lang, 'AI Assistant Font Size', 'AI \u52a9\u624b\u9762\u677f\u5b57\u53f7', 'AI \u52a9\u624b\u9762\u677f\u5b57\u865f')}
+                </h4>
+                <div className="ui-settings-slider-row">
+                    <input
+                        type="range"
+                        min={12}
+                        max={24}
+                        step={1}
+                        value={chatFontSize}
+                        {...chatFontSizeHandlers}
+                        aria-label={textForLang(lang, 'AI Assistant Font Size', 'AI \u52a9\u624b\u9762\u677f\u5b57\u53f7', 'AI \u52a9\u624b\u9762\u677f\u5b57\u865f')}
+                    />
+                    <span className="ui-settings-value">{chatFontSize}px</span>
+                    <button
+                        type="button"
+                        onClick={() => commitChatFontSize(14)}
+                    >
+                        {textForLang(lang, 'Reset', '\u91cd\u7f6e', '\u91cd\u7f6e')}
+                    </button>
+                </div>
+                <p>
+                    {textForLang(lang, 'Adjust the AI assistant chat area font size (12-24px) independently from UI zoom.', '\u72ec\u7acb\u8c03\u6574 AI \u52a9\u624b\u804a\u5929\u533a\u7684\u5b57\u4f53\u5927\u5c0f\uff0812-24px\uff09\uff0c\u4e0d\u5f71\u54cd\u754c\u9762\u7f29\u653e\u3002', '\u7368\u7acb\u8abf\u6574 AI \u52a9\u624b\u804a\u5929\u5340\u7684\u5b57\u9ad4\u5927\u5c0f\uff0812-24px\uff09\uff0c\u4e0d\u5f71\u97ff\u4ecb\u9762\u7e2e\u653e\u3002')}
+                </p>
+            </section>
+        </div>
+
+        <div className="ui-settings-pair">
+            <section className="ui-settings-card">
+                <label className="ui-settings-toggle">
+                    <h4>{bubbleLabel}</h4>
+                    <span className="proxy-settings-switch">
+                        <input
+                            type="checkbox"
+                            role="switch"
+                            data-testid="chat-bubbles-toggle"
+                            aria-label={bubbleLabel}
+                            checked={chatBubblesEnabled}
+                            onChange={(event) => setChatBubbles(event.target.checked)}
+                        />
+                        <span aria-hidden="true" />
+                    </span>
+                </label>
+                <p>
+                    {textForLang(
+                        lang,
+                        "Shows the bubble around messages in the assistant conversation. Turn it off to keep the text and hide the box.",
+                        "显示助手对话中的气泡框。关闭后气泡框不再显示，消息文字仍保留。",
+                        "顯示助手對話中的氣泡框。關閉後氣泡框不再顯示，訊息文字仍保留。",
+                    )}
+                </p>
+            </section>
+
+            <PreviewAutoOpenSettingsCard
+                lang={lang}
+                enabled={previewAutoOpenEnabled}
+                onToggle={setPreviewAutoOpen}
+            />
+        </div>
 
         <section className="ui-settings-card">
             <h4>

@@ -74,6 +74,26 @@ func TestPublishFlowRichBodyImagesAtAnchors(t *testing.T) {
 	}
 }
 
+// input_paste uses the editor's own image input instead of a synthetic
+// clipboard paste. Zhihu sometimes accepts the paste as a local preview but
+// never starts its upload request; the real input goes through the upload
+// pipeline. The pictures must still land at the same anchors.
+func TestPublishFlowRichBodyInputPasteImagesAtAnchors(t *testing.T) {
+	addr := startFixtureChrome(t)
+	srv, site := fixtureServer(t, "rich_like.html")
+	d := fixtureTab(t, addr, srv.URL+"/edit")
+	rep, err := RunPublish(d, PublishSpec{Files: richImages(t), Title: "论文解读：分层 KV 缓存", Body: richBody, ImageMode: "input_paste", StepBudget: 20 * time.Second})
+	t.Log(rep.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := site.published[0]["html"]
+	i1, i2 := strings.Index(h, "<img"), strings.LastIndex(h, "<img")
+	if i1 < 0 || i1 == i2 || i1 < strings.Index(h, "KV 缓存") || i1 > strings.Index(h, "二、方法") || i2 < strings.Index(h, "冷数据") || i2 > strings.Index(h, "三、评价") {
+		t.Fatalf("pictures out of place: %s", h)
+	}
+}
+
 // An editor that drops formatting fails the read-back before submit.
 func TestPublishFlowRichBodyLostBoldFails(t *testing.T) {
 	addr := startFixtureChrome(t)

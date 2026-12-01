@@ -7,7 +7,7 @@ MaClaw 插件系统是一个统一的扩展框架，允许用户通过多种方�
 
 ### 核心特性
 
-- **统一接口**：所有插件类型（MCP、LocalMCP、NLSkill、Script、Native）共享相同的生命周期接口
+- **统一接口**：MCP、LocalMCP、NLSkill、Script、Native，以及安装时编译的 `go_module`，各自走自己的生命周期
 - **三层发现**：支持用户级（`~/.maclaw/plugins/`）、项目级（`.maclaw/plugins/`）、包级（Go entry points）插件
 - **声明式配置**：通过 `plugin.yaml` 文件声明插件元数据和配置
 - **热管理**：支持运行时启用/禁用插件，无需重启 MaClaw
@@ -24,7 +24,8 @@ MaClaw 支持以下插件类型：
 | `local_mcp` | 本地 stdio MCP Server（通过命令启动） | 本地 Node.js/Python MCP 服务 |
 | `nlskill` | 自然语言技能（多步骤自动化） | 复杂的自动化任务流 |
 | `script` | 脚本工具（shell/Python/Node.js） | 简单的命令行工具封装 |
-| `native` | 原生 Go 插件（编译时注册） | 高性能或深度集成需求 |
+| `native` | 原生 Go 插件（发版时编进宿主，实现 `EntryPointProvider`） | 一方代码的编译期注册。用户安装不会走这条路径，也不会因此重链 MaClaw |
+| `go_module` | 安装时在用户电脑上编译成 sidecar 的 Go 源码 | 用户安装的 Go 工具。源码分发，本机 `go build` 出独立进程 |
 
 ## 插件结构
 
@@ -128,7 +129,7 @@ LocalMCP 插件需要实现 MCP 协议（JSON-RPC over stdio）。
 
 ### Native 插件开发
 
-Native 插件是用 Go 编写的高性能插件，需要实现 `plugin.EntryPointProvider` 接口。
+`native` 是编译期路径。一方代码实现 `plugin.EntryPointProvider`，在发版时编进宿主仓库。用户安装一个插件时不会编译 `native`，也不会把插件重链进 `MaClaw.exe`。安装后才在本机编译的 Go 插件用下一节的 `go_module`。
 
 ```go
 type MyPlugin struct{}
@@ -152,7 +153,7 @@ func (p *MyPlugin) Manifest() plugin.PluginManifest {
 | `name` | string | 是 | 插件名称（字母数字、`-`、`_`） |
 | `version` | string | 否 | 版本号 |
 | `description` | string | 否 | 插件描述 |
-| `type` | string | 是 | 插件类型：`mcp`、`local_mcp`、`nlskill`、`script`、`native` |
+| `type` | string | 是 | 插件类型：`mcp`、`local_mcp`、`nlskill`、`script`、`native`、`go_module` |
 | `author` | string | 否 | 作者 |
 | `tags` | []string | 否 | 标签列表 |
 | `settings` | map | 否 | 自定义设置 |
@@ -194,7 +195,30 @@ mcp:
 2. 检查脚本的 shebang 行（`#!/bin/bash` 或 `#!/usr/bin/env python3`）
 3. 验证输入 JSON 格式是否正确
 
+## 安装时的 Go 模块（go_module）
+
+`go_module` 和 `native` 是两条 Go 路径。
+
+- `native` 仍是编译期的 `EntryPointProvider`。它在发版时编进宿主，不是安装步骤。
+- `go_module` 才是安装时 sidecar。桌面拿到源码目录、git 或 zip 之后，在这台电脑上离线编译出 `bin/plugin.exe`（非 Windows 是 `bin/plugin`）。宿主用标准输入输出上的 NDJSON 跟这个进程说话。不用 Go 的 `plugin.Open`，也不重新链接 `MaClaw.exe`。HubCenter、浏览器、maclawsrv 和云端节点都不编译插件。
+
+参考样例在 `examples/plugins/hello`。它是独立模块 `example.com/hello`，主模块不 import 它。`plugin.yaml` 的类型是 `go_module`，`go_module.module` 与 `go.mod` 的 module 行相同，入口是当前目录。它只登记一个工具 `echo`，把参数 `text` 原样返回。它不声明高级权限，也不带 `ui`，所以 `echo` 不依赖页面。
+
+桌面助手点名这个工具时，`semanticNamedPluginNeeds` 发出能力需求 `x:plugin:hello:echo`。模型看到的函数名是 `plugin__hello__echo`。只说安装名 `hello` 不会把该插件的每个工具都钉上。
+
+没有高级授权时，hook 只在准入已经成功之后观察：收得到事件名，收不到参数正文，也不能改结果。`coding.tools` 才让编程回合选用该插件的工具，并且不把 hook 接到编程代理自己的工具执行上。本机安装时，信任对话框列出声明的每一项权限，这台电脑上的人接受风险后才写入授权。目录上架则由管理员把勾选的高级名字冻结成 `approved_permissions`；目录安装用的是这份冻结集，不能再用本机对话框绕过。
+
+### 预览区界面
+
+带 `ui.enabled: true` 的插件，在受信任、已启用且正在运行时，可以在助手预览区已有的右缘标签里打开一页。地址只由宿主拼成 `http://127.0.0.1:<port>/`，页面和宿主页面隔离，不开系统窗口，也不加在聊天顶栏。`hello` 没有 `ui`，因此不会多出这个标签。以后可以另加一个很小的带界面样例，不改 `echo`。
+
+### 没有 Go 时
+
+本机没有 Go 工具链时，不要改用 `native`。继续用已经存在的 `script`、`mcp`、`local_mcp` 或 `nlskill`。宠物包、IM 通道，以及 `maclaw-tui plugin add` 的技能和 MCP 市场，仍是原来的系统，不迁到 sidecar。
+
 ## 示例插件
+
+安装时 sidecar 的参考实现是 `examples/plugins/hello`（工具 `echo`，无界面，无高级权限）。下面仍是不需要 Go 的 script 例子。
 
 ### GitHub 搜索工具（script）
 

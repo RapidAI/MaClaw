@@ -318,10 +318,24 @@ func cloudAgentPreviewCacheName(cleaned, base string, data []byte) string {
 	return hex.EncodeToString(pathSum[:8]) + "-" + hex.EncodeToString(contentSum[:8]) + "-" + base
 }
 
-// MaterializeCloudAgentPreviewFile copies a cloud-agent pdf, docx, or pptx
-// into a local cache and returns that path. The in-app viewer reads a local
-// file. This cache path is not a server path. Other binaries stay on the
-// OS-open path, which does not return a path to the frontend.
+// cloudAgentInAppPreviewExt is the set copied into the local viewer cache.
+// Raster images join pdf/docx/pptx so a written picture can open in the
+// pane. SVG stays out: it is text and the web frame serves it. A click on
+// any other binary still uses the OS-open path.
+func cloudAgentInAppPreviewExt(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".pdf", ".docx", ".pptx",
+		".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".tif", ".tiff", ".heic":
+		return true
+	default:
+		return false
+	}
+}
+
+// MaterializeCloudAgentPreviewFile copies a cloud-agent pdf, docx, pptx, or
+// raster image into a local cache and returns that path. The in-app viewer
+// reads a local file. This cache path is not a server path. Other binaries
+// stay on the OS-open path, which does not return a path to the frontend.
 func (a *App) MaterializeCloudAgentPreviewFile(projectPath, relativePath string) (string, error) {
 	projectPath = normalizeProjectSessionPath(projectPath)
 	instanceID := cloudAgentBrowseInstanceID(projectPath)
@@ -332,9 +346,7 @@ func (a *App) MaterializeCloudAgentPreviewFile(projectPath, relativePath string)
 	if err != nil {
 		return "", err
 	}
-	switch strings.ToLower(filepath.Ext(cleaned)) {
-	case ".pdf", ".docx", ".pptx":
-	default:
+	if !cloudAgentInAppPreviewExt(cleaned) {
 		return "", fmt.Errorf("binary files cannot be previewed")
 	}
 	props, err := a.getCloudAgentWorkbenchEntryProperties(instanceID, cleaned)
@@ -368,6 +380,62 @@ func (a *App) MaterializeCloudAgentPreviewFile(projectPath, relativePath string)
 		return "", err
 	}
 	return dest, nil
+}
+
+// FetchCloudAgentVisualPreview copies one cloud page shot into the local
+// viewer cache and returns that path. The id is a content key. The PNG is
+// not a workspace file, so this does not read it through cloud_read_file.
+func (a *App) FetchCloudAgentVisualPreview(projectPath, id string) (string, error) {
+	projectPath = normalizeProjectSessionPath(projectPath)
+	instanceID := cloudAgentBrowseInstanceID(projectPath)
+	if instanceID == "" {
+		return "", fmt.Errorf("project path is required")
+	}
+	id = strings.ToLower(strings.TrimSpace(id))
+	if !cloudAgentVisualPreviewID(id) {
+		return "", fmt.Errorf("预览图无效")
+	}
+	raw, err := a.cloudAgentOp(instanceID, "cloud_visual_preview", map[string]any{"preview_id": id})
+	if err != nil {
+		return "", err
+	}
+	var payload struct {
+		Data string `json:"data_base64"`
+	}
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+		return "", fmt.Errorf("没有找到这张预览图")
+	}
+	data, err := base64.StdEncoding.DecodeString(payload.Data)
+	if err != nil || !cloudAgentVisualPreviewPNG(data) || int64(len(data)) > cloudAgentDownloadMaxFileBytes {
+		return "", fmt.Errorf("没有找到这张预览图")
+	}
+	dir := filepath.Join(os.TempDir(), "maclaw-cloud-preview", instanceID)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	dest := filepath.Join(dir, "visual-"+id+".png")
+	if err := os.WriteFile(dest, data, 0o600); err != nil {
+		return "", err
+	}
+	return dest, nil
+}
+
+func cloudAgentVisualPreviewID(id string) bool {
+	if len(id) != 16 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func cloudAgentVisualPreviewPNG(raw []byte) bool {
+	const magic = "\x89PNG\r\n\x1a\n"
+	return len(raw) >= len(magic) && string(raw[:len(magic)]) == magic
 }
 
 // downloadCloudAgentWorkbenchEntry mirrors DownloadCodingWorkbenchEntry: a

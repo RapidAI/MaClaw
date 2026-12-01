@@ -572,6 +572,92 @@ describe('CodePreviewWorkspace context menu', () => {
         expect(getFilePreview).not.toHaveBeenCalled();
     });
 
+    it('opens a local raster image in the image viewer instead of the binary notice', async () => {
+        const onOpenFile = vi.fn();
+        getDirectory.mockResolvedValue({
+            root: 'D:/proj',
+            entries: [{ name: 'shot.png', path: 'assets/shot.png', is_dir: false }],
+        });
+        render(<CodePreviewWorkspace projectPath="D:/proj" lang="zh-Hans" theme={theme} onOpenFile={onOpenFile} />);
+        fireEvent.click(await screen.findByText('shot.png'));
+        await waitFor(() => expect(onOpenFile).toHaveBeenCalledWith(expect.objectContaining({
+            filePath: 'assets/shot.png',
+            fileName: 'shot.png',
+            absPath: 'D:/proj/assets/shot.png',
+            language: 'image',
+            content: '',
+        })));
+        expect(getFilePreview).not.toHaveBeenCalled();
+        expect(openLocally).not.toHaveBeenCalled();
+    });
+
+    it('stamps a local image click with the file version and refreshes when it changes', async () => {
+        const onOpenFile = vi.fn();
+        getDirectory.mockResolvedValue({
+            root: 'D:/proj',
+            entries: [{ name: 'shot.png', path: 'assets/shot.png', is_dir: false }],
+        });
+        getEntryProperties.mockResolvedValueOnce({
+            size: 6,
+            size_known: true,
+            modified_unix_nano: 100,
+        });
+        render(<CodePreviewWorkspace projectPath="D:/proj" lang="zh-Hans" theme={theme} onOpenFile={onOpenFile} />);
+        fireEvent.click(await screen.findByText('shot.png'));
+        await waitFor(() => expect(onOpenFile).toHaveBeenCalledWith(expect.objectContaining({
+            absPath: 'D:/proj/assets/shot.png',
+            language: 'image',
+            previewRevision: '100:6',
+        })));
+        expect(getEntryProperties).toHaveBeenCalledWith('D:/proj', 'assets/shot.png');
+        expect(getFilePreview).not.toHaveBeenCalled();
+        getEntryProperties.mockResolvedValueOnce({
+            size: 8,
+            size_known: true,
+            modified_unix_nano: 200,
+        });
+        fireEvent.click(screen.getByText('shot.png'));
+        await waitFor(() => expect(onOpenFile).toHaveBeenLastCalledWith(expect.objectContaining({
+            previewRevision: '200:8',
+        })));
+    });
+
+    it('still opens a local image when its version cannot be read', async () => {
+        const onOpenFile = vi.fn();
+        getDirectory.mockResolvedValue({
+            root: 'D:/proj',
+            entries: [{ name: 'shot.png', path: 'shot.png', is_dir: false }],
+        });
+        getEntryProperties.mockRejectedValueOnce(new Error('preview is not ready'));
+        render(<CodePreviewWorkspace projectPath="D:/proj" lang="zh-Hans" theme={theme} onOpenFile={onOpenFile} />);
+        fireEvent.click(await screen.findByText('shot.png'));
+        await waitFor(() => expect(onOpenFile).toHaveBeenCalledWith(expect.objectContaining({
+            absPath: 'D:/proj/shot.png',
+            language: 'image',
+            content: '',
+        })));
+        expect(onOpenFile.mock.calls[0][0].previewRevision).toBeUndefined();
+        expect(screen.queryByTestId('code-preview-workspace-notice')).toBeNull();
+    });
+
+    it('keeps an SVG click on the text preview so the page can render', async () => {
+        const onOpenFile = vi.fn();
+        getDirectory.mockResolvedValue({
+            root: 'D:/proj',
+            entries: [{ name: 'icon.svg', path: 'icon.svg', is_dir: false }],
+        });
+        getFilePreview.mockResolvedValue({ path: 'icon.svg', content: '<svg></svg>', language: 'xml', abs_path: 'D:/proj/icon.svg' });
+        render(<CodePreviewWorkspace projectPath="D:/proj" lang="zh-Hans" theme={theme} onOpenFile={onOpenFile} />);
+        fireEvent.click(await screen.findByText('icon.svg'));
+        await waitFor(() => expect(getFilePreview).toHaveBeenCalledWith('D:/proj', 'icon.svg'));
+        expect(onOpenFile).toHaveBeenCalledWith(expect.objectContaining({
+            fileName: 'icon.svg',
+            content: '<svg></svg>',
+            language: 'xml',
+        }));
+        expect(openLocally).not.toHaveBeenCalled();
+    });
+
     it('keeps an absolute PDF entry path when the listing already resolved it', async () => {
         const onOpenFile = vi.fn();
         getDirectory.mockResolvedValue({
@@ -637,6 +723,27 @@ describe('CodePreviewWorkspace context menu', () => {
             expect((await screen.findByTestId('code-preview-workspace-notice')).textContent || '').toContain('无法预览二进制文件');
             expect(getFilePreview).toHaveBeenCalledWith('remote-task', 'notes.pdf');
             expect(onOpenFile).not.toHaveBeenCalled();
+        } finally {
+            Object.defineProperty(navigator, 'platform', { value: platform, configurable: true });
+        }
+    });
+
+    it('keeps a remote raster image on the binary notice instead of a POSIX path', async () => {
+        const onOpenFile = vi.fn();
+        const platform = navigator.platform;
+        Object.defineProperty(navigator, 'platform', { value: 'Win32', configurable: true });
+        getDirectory.mockResolvedValue({
+            root: '/remote/app',
+            entries: [{ name: 'shot.png', path: 'shot.png', is_dir: false }],
+        });
+        getFilePreview.mockRejectedValue(new Error('binary files cannot be previewed'));
+        try {
+            render(<CodePreviewWorkspace projectPath="remote-task" lang="zh-Hans" theme={theme} onOpenFile={onOpenFile} />);
+            fireEvent.click(await screen.findByText('shot.png'));
+            expect((await screen.findByTestId('code-preview-workspace-notice')).textContent || '').toContain('无法预览二进制文件');
+            expect(getFilePreview).toHaveBeenCalledWith('remote-task', 'shot.png');
+            expect(onOpenFile).not.toHaveBeenCalled();
+            expect(openLocally).not.toHaveBeenCalled();
         } finally {
             Object.defineProperty(navigator, 'platform', { value: platform, configurable: true });
         }
@@ -747,6 +854,36 @@ describe('CodePreviewWorkspace context menu', () => {
             expect(getFilePreview).not.toHaveBeenCalled();
             expect(getEntryProperties).not.toHaveBeenCalled();
             expect(screen.queryByTestId('code-preview-workspace-notice')).toBeNull();
+        });
+    });
+
+    it('opens a cloud-workspace raster image from the downloaded cache', async () => {
+        const onOpenFile = vi.fn();
+        const prepare = vi.fn(async () => ({
+            abs_path: 'C:/Users/me/.maclaw/data/cloud-workspaces/t/cws/shot.png',
+            size: 8,
+            size_known: true,
+            modified_unix_nano: 30_000,
+        }));
+        getDirectory.mockResolvedValue({
+            root: 'C:/Users/me/.maclaw/data/cloud-workspaces/t/cws',
+            entries: [{ name: 'shot.png', path: 'shot.png', is_dir: false }],
+        });
+        await withCloudWorkspacePrepare(prepare, async () => {
+            render(<CodePreviewWorkspace projectPath="cloud-task" cloudMode lang="zh-Hans" theme={theme} onOpenFile={onOpenFile} />);
+            const file = await screen.findByText('shot.png');
+            expect(file.closest('button')?.getAttribute('title')).toContain('单击预览');
+            fireEvent.click(file);
+            await waitFor(() => expect(prepare).toHaveBeenCalledWith('cloud-task', 'shot.png'));
+            expect(onOpenFile).toHaveBeenCalledWith(expect.objectContaining({
+                filePath: 'shot.png',
+                language: 'image',
+                content: '',
+                absPath: 'C:/Users/me/.maclaw/data/cloud-workspaces/t/cws/shot.png',
+                previewRevision: '30000:8',
+            }));
+            expect(openLocally).not.toHaveBeenCalled();
+            expect(getFilePreview).not.toHaveBeenCalled();
         });
     });
 
@@ -1034,6 +1171,52 @@ describe('CodePreviewWorkspace context menu', () => {
             }));
             expect(openLocally).not.toHaveBeenCalled();
             expect(getFilePreview).not.toHaveBeenCalled();
+        } finally {
+            (window as unknown as { go?: unknown }).go = previous;
+        }
+    });
+
+    it('opens a cloud-agent raster image from the local cache', async () => {
+        const onOpenFile = vi.fn();
+        const materialize = vi.fn(async () => 'C:/Users/me/AppData/Local/Temp/maclaw-cloud-preview/cag/shot.png');
+        const previous = (window as unknown as { go?: unknown }).go;
+        (window as unknown as { go: unknown }).go = { main: { App: { MaterializeCloudAgentPreviewFile: materialize } } };
+        getDirectory.mockResolvedValue({
+            root: 'cloud-agent',
+            entries: [{ name: 'shot.png', path: 'assets/shot.png', is_dir: false }],
+        });
+        try {
+            render(<CodePreviewWorkspace projectPath="cloud-agent:cag_test" cloudMode lang="zh-Hans" theme={theme} onOpenFile={onOpenFile} />);
+            const file = await screen.findByText('shot.png');
+            expect(file.closest('button')?.getAttribute('title')).toContain('单击预览');
+            fireEvent.click(file);
+            await waitFor(() => expect(materialize).toHaveBeenCalledWith('cloud-agent:cag_test', 'assets/shot.png'));
+            expect(onOpenFile).toHaveBeenCalledWith(expect.objectContaining({
+                filePath: 'assets/shot.png',
+                fileName: 'shot.png',
+                language: 'image',
+                absPath: 'C:/Users/me/AppData/Local/Temp/maclaw-cloud-preview/cag/shot.png',
+                content: '',
+            }));
+            expect(openLocally).not.toHaveBeenCalled();
+            expect(getFilePreview).not.toHaveBeenCalled();
+        } finally {
+            (window as unknown as { go?: unknown }).go = previous;
+        }
+    });
+
+    it('opens a cloud-agent image locally when the cache step fails', async () => {
+        const materialize = vi.fn(async () => { throw new Error('preview is not ready'); });
+        const previous = (window as unknown as { go?: unknown }).go;
+        (window as unknown as { go: unknown }).go = { main: { App: { MaterializeCloudAgentPreviewFile: materialize } } };
+        getDirectory.mockResolvedValue({
+            root: 'cloud-agent',
+            entries: [{ name: 'shot.png', path: 'assets/shot.png', is_dir: false }],
+        });
+        try {
+            render(<CodePreviewWorkspace projectPath="cloud-agent:cag_test" cloudMode lang="zh-Hans" theme={theme} onOpenFile={vi.fn()} />);
+            fireEvent.click(await screen.findByText('shot.png'));
+            await waitFor(() => expect(openLocally).toHaveBeenCalledWith('cloud-agent:cag_test', 'assets/shot.png'));
         } finally {
             (window as unknown as { go?: unknown }).go = previous;
         }

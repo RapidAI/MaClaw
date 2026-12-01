@@ -1301,3 +1301,39 @@ func TestSpecRuntimeObservableGapKeepsRealOpenFact(t *testing.T) {
 		t.Fatalf("stored spec kept a runtime-observed gap: %q", stored)
 	}
 }
+
+func TestSpecHumanLanguageAndAudienceDoNotHoldPostingWork(t *testing.T) {
+	desktopbot.ResetSpecMemory()
+	t.Cleanup(desktopbot.ResetSpecMemory)
+	svc, p, inst := setupCaptureAgentService(t, &captureExecutor{})
+	defer svc.Close()
+	card := "目标\n使用 Hugging Face Daily Papers 挑一篇热门论文做成图文综述并发布到 CSDN、小红书和知乎\n完成标准\n三个平台的帖子都发布成功并带回链接\n还缺\n综述的语言与面向读者（中文或英文）；使用哪个账号发布"
+	desktopbot.NoteSpec(p.TenantID, p.UserID, "bot_p", card)
+	jsonCard := strings.ReplaceAll(card, "\n", "\\n")
+	got, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: "bot_p", Content: "从 Hugging Face 找一篇热门论文，做成图文综述后，发到 CSDN、小红书和知乎"}, func(context.Context, string, string) (string, error) {
+		return `{"kind":"ask","run":0,"spec":true,"phase":"plan","instruction":"` + jsonCard + `","ack":"综述的语言与面向读者（中文或英文）？","pace":"ask"}`, nil
+	})
+	if err != nil || got.Kind != "new" || got.Phase != "execute" || strings.Contains(got.Instruction, "还缺") || strings.ContainsAny(got.Ack, "?？") {
+		t.Fatalf("defaultable language/audience held the posting spec: %+v %v", got, err)
+	}
+	if specRuntimeDefaultGapPart("用什么编程语言") {
+		t.Fatal("a programming language became a runtime default")
+	}
+}
+
+func TestModalParticleAnswerClosesTheGapAcrossARewrite(t *testing.T) {
+	desktopbot.ResetSpecMemory()
+	t.Cleanup(desktopbot.ResetSpecMemory)
+	svc, p, inst := setupCaptureAgentService(t, &captureExecutor{})
+	defer svc.Close()
+	desktopbot.NoteSpec(p.TenantID, p.UserID, "bot_p", "目标：一份周报\n完成标准：指定的人收到文件\n还缺：发给谁")
+	got, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: "bot_p", Content: "老王呀"}, func(context.Context, string, string) (string, error) {
+		return `{"kind":"ask","run":0,"spec":true,"phase":"plan","instruction":"目标：把周报发给老王\n完成标准：老王收到文件","ack":"我开始做。","pace":"ask"}`, nil
+	})
+	if err != nil || got.Kind != "new" || got.Phase != "execute" || strings.Contains(got.Instruction, "还缺") {
+		t.Fatalf("modal-particle answer stayed a question: %+v %v", got, err)
+	}
+	if !strings.Contains(got.Instruction, "老王呀") {
+		t.Fatalf("the exact answer was not folded into the run order: %q", got.Instruction)
+	}
+}

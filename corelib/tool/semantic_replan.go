@@ -32,11 +32,11 @@ func PetitionTurnID(parentTurnID, label string) string {
 	return childRevisionTurnID("petition", parentTurnID, label)
 }
 
-// SelectionIsDynamic reports whether a planned provider is a Skill or MCP
-// binding. Only those selections may be replaced on a restricted child.
+// SelectionIsDynamic reports whether a planned provider is a Skill, MCP, or
+// go_module binding. Only those selections may be replaced on a restricted child.
 func SelectionIsDynamic(selection PlannedSelection) bool {
 	switch strings.ToLower(strings.TrimSpace(selection.Provider.Kind)) {
-	case "mcp", "skill":
+	case "mcp", "skill", "plugin":
 		return true
 	default:
 		return false

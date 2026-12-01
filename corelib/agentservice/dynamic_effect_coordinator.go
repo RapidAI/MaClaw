@@ -48,6 +48,10 @@ const dynamicEffectObservedReason = "dynamic_effect_observed"
 // delivered the tool's own error, so the outcome is failed rather than unknown.
 const dynamicMCPToolErrorReason = "mcp_tool_error"
 
+// pluginToolErrorReason is a parsed go_module ok:false. The sidecar answered.
+// A timeout or a dead process stays unknown and does not use this reason.
+const pluginToolErrorReason = "plugin_tool_error"
+
 // LedgerDynamicExternalEffectCoordinator is the default durable coordinator
 // for a receipt-bound dynamic effect. A provider return is not by itself a
 // remote receipt: a newly dispatched external operation remains
@@ -349,7 +353,14 @@ func (c LedgerDynamicExternalEffectCoordinator) observeSynchronousDynamicExterna
 // x:mcp grant is only an address: a reviewed mutation selected through it
 // still waits.
 func synchronousDynamicEffectObservation(selection coretool.PlannedSelection) bool {
-	switch strings.ToLower(strings.TrimSpace(selection.Provider.Kind)) {
+	kind := strings.ToLower(strings.TrimSpace(selection.Provider.Kind))
+	capability := strings.TrimSpace(string(selection.FitProof.MatchedCapability))
+	// A plugin tool is observed only at its own x:plugin: address. Do not
+	// consult the reviewed MCP map: a plugin id must not inherit that deferral.
+	if kind == "plugin" {
+		return strings.HasPrefix(capability, autoPluginCapabilityPrefix)
+	}
+	switch kind {
 	case "mcp", "skill":
 	default:
 		return false
@@ -357,7 +368,6 @@ func synchronousDynamicEffectObservation(selection coretool.PlannedSelection) bo
 	if reviewedMCPEffectDefersObservation(selection.Provider.ImplementationID) {
 		return false
 	}
-	capability := strings.TrimSpace(string(selection.FitProof.MatchedCapability))
 	if capability == string(CapabilityInformationLookup) {
 		return true
 	}

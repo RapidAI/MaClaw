@@ -833,6 +833,84 @@ describe('TaskConfigBar', () => {
         await act(async () => { release(); });
     });
 
+    it('keeps browse local folder second and outside the recent-path scroller', () => {
+        renderBar(defaultTaskDraft(), vi.fn(), {
+            onBrowseLocal: async () => null,
+            recentLocalPaths: ['D:/work/app', 'E:/testprj/snake1', 'E:\\other\\snake2'],
+        });
+        fireEvent.click(screen.getByTestId('task-config-collapsed'));
+        fireEvent.click(screen.getByTestId('task-config-chip-workspace'));
+        fireEvent.click(screen.getByTestId('workspace-row-local'));
+        expect(document.activeElement).toBe(screen.getByTestId('workspace-local-search'));
+        const rowIds = () => Array.from(screen.getByTestId('task-config-popover-workspace').querySelectorAll('[data-testid]'))
+            .map((el) => el.getAttribute('data-testid'))
+            .filter((id) => id === 'workspace-back-main' || (id?.startsWith('workspace-local-') && id !== 'workspace-local-search'));
+        expect(rowIds()).toEqual([
+            'workspace-local-default',
+            'workspace-local-browse',
+            'workspace-local-recent-D:/work/app',
+            'workspace-local-recent-E:/testprj/snake1',
+            'workspace-local-recent-E:\\other\\snake2',
+            'workspace-back-main',
+        ]);
+        const browse = screen.getByTestId('workspace-local-browse');
+        const recent = screen.getByTestId('workspace-local-recent-D:/work/app');
+        const back = screen.getByTestId('workspace-back-main');
+        expect(recent.getAttribute('title')).toBe('D:/work/app\n最近使用');
+        expect(browse.getAttribute('title')).toBeNull();
+        expect(browse.parentElement).toBe(screen.getByTestId('workspace-local-default').parentElement);
+        expect(browse.parentElement).not.toBe(recent.parentElement);
+        expect(back.parentElement).not.toBe(recent.parentElement);
+        expect((recent.parentElement as HTMLElement).style.overflowY).toBe('auto');
+        expect((browse.parentElement as HTMLElement).style.overflowY).not.toBe('auto');
+        expect((back.parentElement as HTMLElement).style.overflowY).not.toBe('auto');
+        // An empty description must not leave a blank line under the action.
+        const browseMeta = browse.children[1] as HTMLElement;
+        expect(browseMeta.childElementCount).toBe(1);
+        expect(browseMeta.textContent).toBe('浏览本地目录…');
+        const recentTitle = (recent.children[1] as HTMLElement).firstElementChild as HTMLElement;
+        expect(recentTitle.textContent).toBe('D:/work/app');
+        expect(recentTitle.style.textOverflow).toBe('ellipsis');
+        expect(recentTitle.style.whiteSpace).toBe('nowrap');
+        fireEvent.change(screen.getByTestId('workspace-local-search'), { target: { value: 'snake' } });
+        expect(rowIds()).toEqual([
+            'workspace-local-default',
+            'workspace-local-browse',
+            'workspace-local-recent-E:/testprj/snake1',
+            'workspace-local-recent-E:\\other\\snake2',
+            'workspace-back-main',
+        ]);
+        fireEvent.change(screen.getByTestId('workspace-local-search'), { target: { value: 'e:/other' } });
+        expect(rowIds()).toEqual([
+            'workspace-local-default',
+            'workspace-local-browse',
+            'workspace-local-manual',
+            'workspace-local-recent-E:\\other\\snake2',
+            'workspace-back-main',
+        ]);
+        fireEvent.change(screen.getByTestId('workspace-local-search'), { target: { value: 'zzzz' } });
+        expect(rowIds()).toEqual([
+            'workspace-local-default',
+            'workspace-local-browse',
+            'workspace-local-no-match',
+            'workspace-back-main',
+        ]);
+        expect(screen.getByTestId('workspace-local-no-match').textContent).toContain('没有匹配的最近目录');
+        expect(screen.getByTestId('workspace-local-no-match').parentElement)
+            .toBe(screen.getByTestId('workspace-local-browse').parentElement);
+        fireEvent.change(screen.getByTestId('workspace-local-search'), { target: { value: 'D:/typed/path' } });
+        expect(rowIds()).toEqual([
+            'workspace-local-default',
+            'workspace-local-browse',
+            'workspace-local-manual',
+            'workspace-back-main',
+        ]);
+        expect(screen.queryByTestId('workspace-local-no-match')).toBeNull();
+        expect(screen.getByTestId('workspace-local-manual').getAttribute('title')).toBe('D:/typed/path\n按 Enter 或点击使用此路径');
+        expect(screen.getByTestId('workspace-local-browse').parentElement)
+            .toBe(screen.getByTestId('workspace-local-manual').parentElement);
+    });
+
     it('selects the directory returned by onBrowseLocal and closes the popover', async () => {
         const onChange = vi.fn();
         renderBar(defaultTaskDraft(), onChange, { onBrowseLocal: async () => 'D:/picked/dir' });
@@ -862,6 +940,94 @@ describe('TaskConfigBar', () => {
         expect(screen.getByTestId('task-config-popover-workspace')).toBeTruthy();
     });
 
+    it('Enter uses one recent hit, and does not turn a search word into a directory', () => {
+        const onChange = vi.fn();
+        renderBar(defaultTaskDraft(), onChange, {
+            recentLocalPaths: ['E:\\other\\snake2', 'E:/other/snake2-extra'],
+        });
+        fireEvent.click(screen.getByTestId('task-config-collapsed'));
+        fireEvent.click(screen.getByTestId('task-config-chip-workspace'));
+        fireEvent.click(screen.getByTestId('workspace-row-local'));
+        const search = screen.getByTestId('workspace-local-search');
+        fireEvent.change(search, { target: { value: 'snake' } });
+        fireEvent.keyDown(search, { key: 'Enter' });
+        expect(onChange).not.toHaveBeenCalled();
+        expect(screen.queryByTestId('workspace-local-manual')).toBeNull();
+        fireEvent.change(search, { target: { value: 'zzzz' } });
+        expect(screen.getByTestId('workspace-local-no-match').textContent).toContain('没有匹配的最近目录');
+        fireEvent.keyDown(search, { key: 'Enter' });
+        expect(onChange).not.toHaveBeenCalled();
+        fireEvent.change(search, { target: { value: '"E:/other/snake2\\"' } });
+        expect(screen.queryByTestId('workspace-local-manual')).toBeNull();
+        fireEvent.keyDown(search, { key: 'Enter' });
+        expect((onChange.mock.calls[0][0] as TaskDraft).workspace).toEqual({ kind: 'local', localPath: 'E:\\other\\snake2' });
+    });
+
+    it('Enter takes the only recent prefix, and the typed path when several match', () => {
+        const onChange = vi.fn();
+        renderBar(defaultTaskDraft(), onChange, { recentLocalPaths: ['E:\\other\\snake2'] });
+        fireEvent.click(screen.getByTestId('task-config-collapsed'));
+        fireEvent.click(screen.getByTestId('task-config-chip-workspace'));
+        fireEvent.click(screen.getByTestId('workspace-row-local'));
+        const search = screen.getByTestId('workspace-local-search');
+        fireEvent.change(search, { target: { value: 'e:/other' } });
+        const manual = screen.getByTestId('workspace-local-manual');
+        expect(manual.textContent).toContain('点击使用这段路径');
+        expect(manual.textContent).not.toContain('Enter');
+        fireEvent.keyDown(search, { key: 'Enter' });
+        expect((onChange.mock.calls[0][0] as TaskDraft).workspace).toEqual({ kind: 'local', localPath: 'E:\\other\\snake2' });
+
+        cleanup();
+        const several = vi.fn();
+        renderBar(defaultTaskDraft(), several, {
+            recentLocalPaths: ['E:\\other\\snake2', 'E:/other/snake2-extra'],
+        });
+        fireEvent.click(screen.getByTestId('task-config-collapsed'));
+        fireEvent.click(screen.getByTestId('task-config-chip-workspace'));
+        fireEvent.click(screen.getByTestId('workspace-row-local'));
+        const again = screen.getByTestId('workspace-local-search');
+        fireEvent.change(again, { target: { value: 'e:/other' } });
+        fireEvent.keyDown(again, { key: 'Enter' });
+        expect((several.mock.calls[0][0] as TaskDraft).workspace).toEqual({ kind: 'local', localPath: 'e:/other' });
+    });
+
+    it('marks a recent row selected when only the slashes differ', () => {
+        renderBar(withLocalWorkspace(defaultTaskDraft(), 'E:/testprj/snake1'), vi.fn(), {
+            recentLocalPaths: ['E:\\testprj\\snake1'],
+        });
+        fireEvent.click(screen.getByTestId('task-config-chip-workspace'));
+        fireEvent.click(screen.getByTestId('workspace-row-local'));
+        expect(screen.getByTestId('workspace-local-recent-E:\\testprj\\snake1').style.fontWeight).toBe('600');
+    });
+
+    it('Enter keeps a drive or share root instead of its only child', () => {
+        const onChange = vi.fn();
+        renderBar(defaultTaskDraft(), onChange, {
+            recentLocalPaths: ['C:\\Users\\ma139\\Desktop\\NeurRank'],
+        });
+        fireEvent.click(screen.getByTestId('task-config-collapsed'));
+        fireEvent.click(screen.getByTestId('task-config-chip-workspace'));
+        fireEvent.click(screen.getByTestId('workspace-row-local'));
+        const search = screen.getByTestId('workspace-local-search');
+        fireEvent.change(search, { target: { value: 'C:' } });
+        expect(screen.getByTestId('workspace-local-manual').textContent).toContain('Enter');
+        fireEvent.keyDown(search, { key: 'Enter' });
+        expect((onChange.mock.calls[0][0] as TaskDraft).workspace).toEqual({ kind: 'local', localPath: 'C:\\' });
+
+        cleanup();
+        const share = vi.fn();
+        renderBar(defaultTaskDraft(), share, {
+            recentLocalPaths: ['\\\\fileserver\\projects\\app'],
+        });
+        fireEvent.click(screen.getByTestId('task-config-collapsed'));
+        fireEvent.click(screen.getByTestId('task-config-chip-workspace'));
+        fireEvent.click(screen.getByTestId('workspace-row-local'));
+        const shareSearch = screen.getByTestId('workspace-local-search');
+        fireEvent.change(shareSearch, { target: { value: '\\\\fileserver\\projects' } });
+        fireEvent.keyDown(shareSearch, { key: 'Enter' });
+        expect((share.mock.calls[0][0] as TaskDraft).workspace).toEqual({ kind: 'local', localPath: '\\\\fileserver\\projects' });
+    });
+
     it('submits a manually typed local path on Enter', () => {
         const onChange = vi.fn();
         renderBar(defaultTaskDraft(), onChange);
@@ -869,7 +1035,9 @@ describe('TaskConfigBar', () => {
         fireEvent.click(screen.getByTestId('task-config-chip-workspace'));
         fireEvent.click(screen.getByTestId('workspace-row-local'));
         const search = screen.getByTestId('workspace-local-search');
-        fireEvent.change(search, { target: { value: 'D:/typed/path' } });
+        fireEvent.change(search, { target: { value: 'D:/typed/path\\' } });
+        fireEvent.keyDown(search, { key: 'Enter', keyCode: 229 });
+        expect(onChange).not.toHaveBeenCalled();
         fireEvent.keyDown(search, { key: 'Enter' });
         expect((onChange.mock.calls[0][0] as TaskDraft).workspace).toEqual({ kind: 'local', localPath: 'D:/typed/path' });
         expect(screen.queryByTestId('task-config-popover-workspace')).toBeNull();
@@ -882,7 +1050,7 @@ describe('TaskConfigBar', () => {
         fireEvent.click(screen.getByTestId('task-config-chip-workspace'));
         fireEvent.click(screen.getByTestId('workspace-row-local'));
         const search = screen.getByTestId('workspace-local-search');
-        fireEvent.change(search, { target: { value: '  D:/typed/other  ' } });
+        fireEvent.change(search, { target: { value: '  "D:/typed/other/"  ' } });
         fireEvent.click(screen.getByTestId('workspace-local-manual'));
         expect((onChange.mock.calls[0][0] as TaskDraft).workspace).toEqual({ kind: 'local', localPath: 'D:/typed/other' });
     });

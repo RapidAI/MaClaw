@@ -230,8 +230,9 @@ export function GitRepoCreatePanel({ lang, service, onServiceChange, submitLabel
                 name: name.trim(),
                 private: isPrivate,
                 init_readme: readme,
-            }) as { full_name?: string; web_url?: string; clone_url?: string; default_branch?: string; private?: boolean };
+            }) as { full_name?: string; web_url?: string; clone_url?: string; default_branch?: string; private?: boolean; service?: string; origin?: string };
             if (generation !== createGeneration.current) return;
+            const createdService = view?.service === 'gitlab' || view?.service === 'github' ? view.service : service;
             onCreated({
                 fullName: String(view?.full_name || `${namespace.key}/${name.trim()}`),
                 cloneUrl: String(view?.clone_url || ''),
@@ -239,8 +240,8 @@ export function GitRepoCreatePanel({ lang, service, onServiceChange, submitLabel
                 defaultBranch: String(view?.default_branch || ''),
                 privateRepo: view?.private === true || isPrivate,
                 credentialId,
-                origin: creds.find((row) => String(row.id || '') === credentialId)?.origin || '',
-                service,
+                origin: String(view?.origin || creds.find((row) => String(row.id || '') === credentialId)?.origin || ''),
+                service: createdService,
             });
         } catch (err) {
             if (generation !== createGeneration.current) return;

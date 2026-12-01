@@ -23,6 +23,25 @@ func TestProfilesForRequestOrder(t *testing.T) {
 	}
 }
 
+func TestMultiSiteNextSiteClearsPageState(t *testing.T) {
+	scope := agentruntime.Scope{TenantID: "t", UserID: "u", RunID: "run_multisite_clear_page"}
+	st, p := desktopProgressFor(scope)
+	if st == nil || p == nil {
+		t.Fatal("run progress not initialized")
+	}
+	p.publishSeen, p.publishTried = true, true
+	p.filled = []string{"old body"}
+	p.writeURL = "https://creator.xiaohongshu.com/publish/publish"
+	p.lastURL = "https://creator.xiaohongshu.com/publish/publish?published=true"
+	desktopProgressNextSite(scope)
+	if p.publishSeen || p.publishTried || len(p.filled) != 0 || p.writeURL != "" || p.lastURL != "" {
+		t.Fatalf("previous site's page state survived: %+v", p)
+	}
+	if phase := desktopPublishPhaseOf(desktopPublishRecord{}, false, p.lastURL); phase != phaseResearch {
+		t.Fatalf("next site must not inherit compose phase: %s", phase)
+	}
+}
+
 func TestBodyFileRef(t *testing.T) {
 	for in, want := range map[string]string{
 		"$(cat /tmp/wf/body.md)":  "/tmp/wf/body.md",

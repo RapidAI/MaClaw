@@ -305,6 +305,7 @@ type App struct {
 	workstationCancel                  context.CancelFunc // cancels the workstation-mode anti-lock goroutine
 	workstationPowerRequest            uintptr            // Windows process-level PowerCreateRequest handle
 	mcpRegistry                        *MCPRegistry
+	goModule                           *goModuleRuntime
 	localMCPManager                    *LocalMCPManager
 	skillExecutor                      *SkillExecutor
 	cachedSkillScanner                 *CachedSkillScanner
@@ -355,57 +356,71 @@ type App struct {
 	hubVersionToastPending   atomic.Value                    // map[string]interface{}; replayed in markFrontendReactReady (events before React loads are lost)
 	frontendEnvCheckDone     atomic.Bool                     // set when env-check-done has been emitted
 	frontendEnvCheckPromoted atomic.Bool                     // set when compact splash has been dismissed from Go
-	embeddingMu              sync.Mutex
-	intentEmbedder           embedding.Embedder // local model held for UIC and reused when vector search is enabled
-	intentEmbedderPath       string             // absolute/loader-provided path for the shared local embedding runtime
-	localL3Once              sync.Once          // guards localL3
-	localL3                  *locall3.Runtime   // local intent L3 (head matching intentEmbedder); see app_local_intent.go
-	usageTracker             *tool.UsageTracker
-	goalContinuation         *GoalContinuationEngine
-	experienceEvents         *lifecycle.EventTrail
-	experienceSink           lifecycle.EventSink
-	experienceExtractor      *ExperienceExtractor
-	llmEndpointFailuresOnce  sync.Once
-	llmEndpointFailures      *llmEndpointFailureGate
-	orchestrator             *Orchestrator
-	sharedContext            *SharedContextStore
-	toolSelector             *ToolSelector
-	skillHubClient           *SkillHubClient
-	capabilityGapDetector    *CapabilityGapDetector
-	agentRegistry            *agent.AgentRegistry
-	agentRegistryOnce        sync.Once
-	ohModules                openhumanModules
-	lastModelRouteMu         sync.RWMutex
-	lastModelRoute           modelRouteDecision // last turn routing decision (debug/settings)
-	stopHubTicker            chan struct{}      // signals the 24h recommendation refresh goroutine to stop
-	hubUpdCache              *hubUpdateCache
-	hubCenterCacheMu         sync.Mutex                      // guards lazy HubCenter cache/persister initialization
-	hubCenterCache           *remote.HubCenterSelectionCache // shared cache from corelib/remote
-	hubCenterPersister       *guiHubCenterPersister          // persister for HubCenter URL config
-	oauthMu                  sync.Mutex
-	oauthCancel              context.CancelFunc
-	oauthGeneration          uint64
-	credentialStore          *oauth.FileCredentialStore  // independent OAuth credential storage (credentials.json)
-	anthropicOAuthParams     *oauth.AnthropicOAuthParams // in-progress Anthropic OAuth params
-	copilotDeviceCode        string                      // in-progress GitHub Copilot device code
-	copilotPollInterval      int                         // Copilot device code poll interval
-	copilotPollCtx           context.Context             // Copilot device code polling context
-	githubLogin              *githubLoginFlow            // in-progress GitHub account device login
-	githubOwnedGen           uint64                      // oauth generation owned by the GitHub login above
-	githubTokenOnce          sync.Once                   // seeds githubTokenCache lazily on first use
-	githubTokenCache         atomic.Value                // string: connected account OAuth token ("" = none)
-	kimiLogin                *kimiCodeLogin              // in-progress Kimi Code device login
-	kimiOwnedGen             uint64                      // oauth generation owned by the Kimi login above
-	qoderLogin               *qoderLoginFlow             // in-progress Qoder device login
-	qoderOwnedGen            uint64                      // oauth generation owned by the Qoder login above
-	traeLogin                *traeLoginFlow              // in-progress Trae device login
-	traeOwnedGen             uint64                      // oauth generation owned by the Trae login above
-	lobsterLogin             *lobsterLoginFlow           // in-progress LobsterAI browser login
-	lobsterOwnedGen          uint64                      // oauth generation owned by the LobsterAI login above
-	zhipuLogin               *zhipuLoginFlow             // in-progress Zhipu (智谱) online login
-	zhipuOwnedGen            uint64                      // oauth generation owned by the Zhipu login above
-	devinLogin               *devinLoginFlow             // in-progress Devin account login
-	devinSaveMu              sync.Mutex                  // serializes Devin credential writes
+	// splashPaintsDuringStartup is set for the normal click launch, where the
+	// WebView is created on the UI thread while startup runs. Callers that
+	// show the window only after startup returns leave it false: nothing can
+	// paint during their wait, so they keep the short bound.
+	splashPaintsDuringStartup atomic.Bool
+	// startupConfigReady opens the environment check. It is set after the
+	// data-directory migration and LoadConfig, so that check reads the final
+	// directory. Shutdown and a panic set it too, so the waiter stays inside
+	// startupSplashYieldLimit.
+	startupConfigReady atomic.Bool
+	// startupSuperseded is set when shutdown starts while the background
+	// startup body is still running. The splash yield returns, and the
+	// embedding load does not start.
+	startupSuperseded       atomic.Bool
+	embeddingMu             sync.Mutex
+	intentEmbedder          embedding.Embedder // local model held for UIC and reused when vector search is enabled
+	intentEmbedderPath      string             // absolute/loader-provided path for the shared local embedding runtime
+	localL3Once             sync.Once          // guards localL3
+	localL3                 *locall3.Runtime   // local intent L3 (head matching intentEmbedder); see app_local_intent.go
+	usageTracker            *tool.UsageTracker
+	goalContinuation        *GoalContinuationEngine
+	experienceEvents        *lifecycle.EventTrail
+	experienceSink          lifecycle.EventSink
+	experienceExtractor     *ExperienceExtractor
+	llmEndpointFailuresOnce sync.Once
+	llmEndpointFailures     *llmEndpointFailureGate
+	orchestrator            *Orchestrator
+	sharedContext           *SharedContextStore
+	toolSelector            *ToolSelector
+	skillHubClient          *SkillHubClient
+	capabilityGapDetector   *CapabilityGapDetector
+	agentRegistry           *agent.AgentRegistry
+	agentRegistryOnce       sync.Once
+	ohModules               openhumanModules
+	lastModelRouteMu        sync.RWMutex
+	lastModelRoute          modelRouteDecision // last turn routing decision (debug/settings)
+	stopHubTicker           chan struct{}      // signals the 24h recommendation refresh goroutine to stop
+	hubUpdCache             *hubUpdateCache
+	hubCenterCacheMu        sync.Mutex                      // guards lazy HubCenter cache/persister initialization
+	hubCenterCache          *remote.HubCenterSelectionCache // shared cache from corelib/remote
+	hubCenterPersister      *guiHubCenterPersister          // persister for HubCenter URL config
+	oauthMu                 sync.Mutex
+	oauthCancel             context.CancelFunc
+	oauthGeneration         uint64
+	credentialStore         *oauth.FileCredentialStore  // independent OAuth credential storage (credentials.json)
+	anthropicOAuthParams    *oauth.AnthropicOAuthParams // in-progress Anthropic OAuth params
+	copilotDeviceCode       string                      // in-progress GitHub Copilot device code
+	copilotPollInterval     int                         // Copilot device code poll interval
+	copilotPollCtx          context.Context             // Copilot device code polling context
+	githubLogin             *githubLoginFlow            // in-progress GitHub account device login
+	githubOwnedGen          uint64                      // oauth generation owned by the GitHub login above
+	githubTokenOnce         sync.Once                   // seeds githubTokenCache lazily on first use
+	githubTokenCache        atomic.Value                // string: connected account OAuth token ("" = none)
+	kimiLogin               *kimiCodeLogin              // in-progress Kimi Code device login
+	kimiOwnedGen            uint64                      // oauth generation owned by the Kimi login above
+	qoderLogin              *qoderLoginFlow             // in-progress Qoder device login
+	qoderOwnedGen           uint64                      // oauth generation owned by the Qoder login above
+	traeLogin               *traeLoginFlow              // in-progress Trae device login
+	traeOwnedGen            uint64                      // oauth generation owned by the Trae login above
+	lobsterLogin            *lobsterLoginFlow           // in-progress LobsterAI browser login
+	lobsterOwnedGen         uint64                      // oauth generation owned by the LobsterAI login above
+	zhipuLogin              *zhipuLoginFlow             // in-progress Zhipu (智谱) online login
+	zhipuOwnedGen           uint64                      // oauth generation owned by the Zhipu login above
+	devinLogin              *devinLoginFlow             // in-progress Devin account login
+	devinSaveMu             sync.Mutex                  // serializes Devin credential writes
 	// Smart session components
 	memoryStore           *memory.Store
 	memoryStoreMu         sync.RWMutex
@@ -3011,10 +3026,6 @@ func (a *App) startup(ctx context.Context) {
 	startupBegin := time.Now()
 	log.Printf("[startup] begin")
 	bootLog("App.startup ctx_nil=%v", ctx == nil)
-	a.ensureRepoMaintWorker()
-	// Start the runtime sampler before any heavy work so the first sample
-	// captures the WebView processes created alongside this window.
-	startPerfSampler()
 	// Return freed heap to the OS once the app has been idle for a while so
 	// RSS drops after work finishes instead of only when a model unloads.
 	applyMemoryLimit()
@@ -3056,9 +3067,38 @@ func (a *App) startup(ctx context.Context) {
 	// Initialize agentView sequence with a time-based epoch so post-restart
 	// events are never rejected as stale by a surviving frontend WebView.
 	a.initAgentViewSeqEpoch()
-	a.logStoragePaths("startup.begin", nil)
 	// Initialize code event emitter for code preview panel.
 	a.codeEventEmitter = NewCodeEventEmitter(a)
+	// A panic or an early return still releases the environment check.
+	// The --quit return above stays ahead of this defer: that launch exits
+	// before any window exists. On a panic the superseded flag is stored
+	// first, so the check sees a closed startup and does not read a
+	// half-migrated data directory.
+	defer a.noteStartupConfigReady()
+	defer func() {
+		if rec := recover(); rec != nil {
+			a.startupSuperseded.Store(true)
+			panic(rec)
+		}
+	}()
+	// Click launch: the WebView is already coming up on the UI thread. Wait
+	// for the splash frame before disk migration and the model load, so those
+	// stay off the first paint. The environment check waits for
+	// noteStartupConfigReady, which lands after LoadConfig below.
+	var clickSplashYield time.Duration
+	if a.splashPaintsDuringStartup.Load() {
+		paintWaitStart := time.Now()
+		waitForFirstPaintOrTimeoutStop(startupSplashYieldLimit, a.startupYieldStopped)
+		clickSplashYield = time.Since(paintWaitStart)
+		logStartupPhase("first-paint yield", paintWaitStart, startupBegin)
+		if a.skipStartupHeavyInit() {
+			return
+		}
+	}
+	// The first sample walks every process. A click launch does that after
+	// the splash frame, once the WebView processes exist.
+	startPerfSampler()
+	a.logStoragePaths("startup.begin", nil)
 	// Ambient date is rendered locally by the hardware; GUI owns live weather
 	// resolution and publishes compact snapshots through the authenticated Hub.
 	a.startDeviceAmbientWeather(ctx)
@@ -3066,6 +3106,9 @@ func (a *App) startup(ctx context.Context) {
 	// census the sidebar shows. Disabled state is persisted in data/buddy.json.
 	a.startBuddyService()
 	// Migrate legacy ~/.cceasy data to ~/.maclaw/data on first launch.
+	// MaclawBaseDir already applied the configured data_dir on its first
+	// call (initLogFile). A full LoadConfig here would scan pet packs and
+	// can write into that directory before the move below finishes.
 	a.MigrateDataDir()
 	// One-time enable shared agent loop for pre-default installs.
 	a.migrateSharedAgentLoopOnce()
@@ -3095,10 +3138,8 @@ func (a *App) startup(ctx context.Context) {
 	// registers a binding-specific receipt source.
 	a.startSemanticEffectReceiptWorker(ctx)
 	log.Printf("[startup] platform+config_watcher done in %v", time.Since(startupBegin))
-	// Pre-warm gse Chinese segmenter dictionary in background so BM25 tool
-	// routing doesn't block on first use. Main already started it before
-	// wails.Run so the WebView bring-up can overlap the load; this is the
-	// idempotent fallback for other entry points (tests, TUI).
+	// Click launch reaches this only after the splash frame. Main starts the
+	// same load for the TUI only; LoadDict takes seconds.
 	bm25.PrewarmDict()
 	// Initialize CodeBuddy config in project directory
 	if config, err := a.LoadConfig(); err == nil {
@@ -3116,8 +3157,12 @@ func (a *App) startup(ctx context.Context) {
 				config.BugReportPreviousTrajectory = true
 			}
 			// The clear removed the [startup] begin line written above.
-			// Today's log still needs that boot marker.
+			// Today's log still needs that boot marker, and the splash yield
+			// that ran before the clear.
 			log.Printf("[startup] begin err=none daily_diagnostics_reset=1 elapsed=%v", time.Since(startupBegin))
+			if clickSplashYield > 0 {
+				log.Printf("[startup] first-paint yield err=none waited=%v elapsed=%v", clickSplashYield.Round(time.Millisecond), time.Since(startupBegin).Round(time.Millisecond))
+			}
 		}
 		// Apply user-configured working directory (or keep default).
 		corelib.SetWorkspaceDir(config.WorkingDirectory)
@@ -3135,15 +3180,32 @@ func (a *App) startup(ctx context.Context) {
 		a.applyConfiguredProxies(config)
 		// a.syncToCodeBuddySettings(config, ")
 		a.applyConfigLanguageIfUnchanged(config.Language, languageSeq)
+		// The environment check reads the data directory. Release it now,
+		// after migration and LoadConfig, so it overlaps the model load.
+		a.noteStartupConfigReady()
 
-		// Let the renderer paint before the heavy init below begins. This
-		// goroutine does not block the window, but on a low-core machine its
-		// JSON parsing, skill deployment and directory scans steal CPU and disk
-		// from the first frame the user is waiting for. The wait is bounded, so
-		// a renderer that never reports cannot stall startup.
-		paintWaitStart := time.Now()
-		waitForFirstPaintOrTimeout(1500 * time.Millisecond)
-		logStartupPhase("first-paint yield", paintWaitStart, startupBegin)
+		// A click launch already yielded before migration. Callers that show
+		// the window only after startup returns still wait here, on the short
+		// bound: nothing can paint during that wait.
+		if !a.splashPaintsDuringStartup.Load() {
+			paintWaitStart := time.Now()
+			waitForFirstPaintOrTimeoutStop(1500*time.Millisecond, a.startupYieldStopped)
+			logStartupPhase("first-paint yield", paintWaitStart, startupBegin)
+		}
+		if a.skipStartupHeavyInit() {
+			return
+		}
+		// The splash and the data directory are ready. A second click can
+		// focus the window now; waiting for the embedding load made that
+		// click look ignored.
+		a.releaseSecondInstanceAfterSplash()
+		// Draining the second-instance queue can create the companion window.
+		// A quit that lands in that wait must not start the embedding load.
+		if a.skipStartupHeavyInit() {
+			return
+		}
+		a.ensureRepoMaintWorker()
+		prewarmWindowsCodingToolchain()
 
 		// Open saved IM channels after the first frame, in parallel with the
 		// embedding load below. Hub registration does not gate this; auth only
@@ -3282,14 +3344,26 @@ func (a *App) startup(ctx context.Context) {
 		// can read. Start it after the Hub client is prepared so the first
 		// pending note has a handler to run in.
 		a.startFileCompanionShareDiscussionWatch()
+		a.startGoModuleSupervisor(&config)
 		log.Printf("[startup] complete in %v", time.Since(startupBegin))
 		perfMarkStartupDone()
 		return
 	}
+	a.noteStartupConfigReady()
+	if a.skipStartupHeavyInit() {
+		return
+	}
+	a.releaseSecondInstanceAfterSplash()
+	if a.skipStartupHeavyInit() {
+		return
+	}
+	a.ensureRepoMaintWorker()
+	prewarmWindowsCodingToolchain()
 	a.setPowerOptimizationEnabled(false)
 	// Background warmup: same memory-store prewarm for the no-config path.
 	go a.ensureMemoryStore()
 	a.startFileCompanionShareDiscussionWatch()
+	a.startGoModuleSupervisor(nil)
 	log.Printf("[startup] complete (no config) in %v", time.Since(startupBegin))
 	perfMarkStartupDone()
 }
@@ -3347,11 +3421,101 @@ func (a *App) startStartupEnvironmentCheck() {
 	started := false
 	a.startupEnvironmentCheckOnce.Do(func() {
 		started = true
-		a.CheckEnvironment(false)
+		// The boot ping runs on the HTTP handler. Waiting here would hold
+		// that handler across migration. The body waits for the final data
+		// directory, then starts the check.
+		go func() {
+			if !a.waitStartupConfigReady() {
+				bootLog("startup environment check skipped; config not ready or startup superseded")
+				return
+			}
+			a.CheckEnvironment(false)
+		}()
 	})
 	if !started {
 		bootLog("startup environment check already triggered; skipping duplicate")
 	}
+}
+
+// noteStartupConfigReady lets the environment check read the final data
+// directory. Repeated calls are safe.
+func (a *App) noteStartupConfigReady() {
+	if a == nil {
+		return
+	}
+	a.startupConfigReady.Store(true)
+}
+
+// startupConfigReadyLimit bounds the environment-check wait. The check starts
+// when the splash document pings, during the paint yield. Migration and
+// LoadConfig run after that yield. The bound covers both. Past it the check
+// is skipped: running it mid-migration reads the wrong data directory.
+var startupConfigReadyLimit = startupSplashYieldLimit + 60*time.Second
+
+// waitStartupConfigReady blocks the environment check until migration and
+// LoadConfig have finished. A launch that does not paint during startup
+// returns immediately: its window is shown only after startup returns, so
+// the check cannot overlap the data-directory move. False means the check
+// must not start.
+func (a *App) waitStartupConfigReady() bool {
+	if a == nil {
+		return false
+	}
+	if !a.splashPaintsDuringStartup.Load() {
+		return true
+	}
+	deadline := time.Now().Add(startupConfigReadyLimit)
+	for {
+		if a.startupSuperseded.Load() {
+			return false
+		}
+		if a.startupConfigReady.Load() {
+			return !a.startupSuperseded.Load()
+		}
+		if !time.Now().Before(deadline) {
+			break
+		}
+		pause := 20 * time.Millisecond
+		if remain := time.Until(deadline); remain < pause {
+			pause = remain
+		}
+		if pause <= 0 {
+			break
+		}
+		time.Sleep(pause)
+	}
+	if a.startupSuperseded.Load() || !a.startupConfigReady.Load() {
+		bootLog("startup environment check: config not ready within %s", startupConfigReadyLimit)
+		return false
+	}
+	return true
+}
+
+func (a *App) startupYieldStopped() bool {
+	return a != nil && a.startupSuperseded.Load()
+}
+
+// releaseSecondInstanceAfterSplash lets a second click through once the
+// splash is up and the data directory is final. The startup goroutine is
+// what drains the queue, so this stays off until revealMainWindow can focus
+// the existing window without waiting for this same goroutine.
+func (a *App) releaseSecondInstanceAfterSplash() {
+	if a == nil || !a.splashPaintsDuringStartup.Load() || a.startupSuperseded.Load() {
+		return
+	}
+	a.markSecondInstanceReady()
+}
+
+// skipStartupHeavyInit stops the embedding load after the user has closed
+// the window. The in-flight model load is left to finish; starting another
+// one after quit is what this skips.
+func (a *App) skipStartupHeavyInit() bool {
+	if a == nil || !a.startupSuperseded.Load() {
+		return false
+	}
+	log.Printf("[startup] heavy init skipped err=none superseded=1")
+	perfMarkStartupDone()
+	return true
 }
 
 func (a *App) markFrontendHTMLReady() {
@@ -3587,6 +3751,31 @@ func (a *App) SetChatBubblesEnabled(enabled bool) error {
 	return err
 }
 
+func previewAutoOpenEnabled(cfg corelib.AppConfig) bool {
+	if cfg.PreviewAutoOpen == nil {
+		return true
+	}
+	return *cfg.PreviewAutoOpen
+}
+
+// GetPreviewAutoOpen reports whether a task's file changes pop the preview
+// pane open. A missing value stays on. A failed load is an error: callers must
+// not treat that failure as the stored default, or a switch already taken
+// from a config payload flips back on.
+func (a *App) GetPreviewAutoOpen() (bool, error) {
+	cfg, err := a.LoadConfig()
+	if err != nil {
+		return false, err
+	}
+	return previewAutoOpenEnabled(cfg), nil
+}
+
+// SetPreviewAutoOpen persists the preview-pane auto-open switch.
+func (a *App) SetPreviewAutoOpen(enabled bool) error {
+	_, err := a.PatchConfigFields(map[string]interface{}{"preview_auto_open": enabled})
+	return err
+}
+
 // prepareProcessExit runs before the quit deadline.
 func (a *App) prepareProcessExit() {
 	// Before the flush budget. Tray, --quit, and restart never call the pet
@@ -3637,6 +3826,11 @@ func (a *App) persistSessionsForShutdown() {
 }
 
 func (a *App) shutdown(ctx context.Context) {
+	// The click-launch startup body runs beside the window. Closing during
+	// that body must release the splash yield and the environment-check wait,
+	// and must keep the embedding load from starting.
+	a.startupSuperseded.Store(true)
+	a.noteStartupConfigReady()
 	// Wails can reach OnShutdown without requestAppQuit (the main window's
 	// own close). The pet window is still alive here. requestAppQuit already
 	// wrote this in prepareProcessExit; a second call writes only if she
@@ -9427,6 +9621,12 @@ func (a *App) PatchConfigFields(patch map[string]interface{}) (corelib.AppConfig
 				return corelib.AppConfig{}, err
 			}
 			cfg.ShowAITraceEntry = v
+		case "show_token_usage":
+			v, err := boolField(key, value)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			cfg.ShowTokenUsage = v
 		case "show_app_entry":
 			v, err := boolField(key, value)
 			if err != nil {
@@ -9852,6 +10052,12 @@ func (a *App) PatchConfigFields(patch map[string]interface{}) (corelib.AppConfig
 				return corelib.AppConfig{}, err
 			}
 			cfg.ChatBubblesEnabled = &v
+		case "preview_auto_open":
+			v, err := boolField(key, value)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			cfg.PreviewAutoOpen = &v
 		case "env_check_interval":
 			v, err := intField(key, value)
 			if err != nil {
@@ -10035,6 +10241,12 @@ func (a *App) PatchConfigFields(patch map[string]interface{}) (corelib.AppConfig
 				return corelib.AppConfig{}, err
 			}
 			cfg.BotVoiceReadback = v
+		case "agent_voice_readback_enabled":
+			v, err := boolField(key, value)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			cfg.AgentVoiceReadback = v
 		case "maclaw_agent_max_iterations":
 			v, err := intField(key, value)
 			if err != nil {
@@ -14005,6 +14217,11 @@ func (a *App) selectFile(title string, filters []runtime.FileFilter) string {
 
 func (a *App) SelectSkillFile() string {
 	return a.selectFile("Select Skill Zip File (.zip, usually with skill.md)", []runtime.FileFilter{{DisplayName: "Skill Zip Files (*.zip)", Pattern: "*.zip"}})
+}
+
+// SelectGoPluginZip picks a person-provided plugin source zip. Catalog downloads do not use it.
+func (a *App) SelectGoPluginZip() string {
+	return a.selectFile("选择插件源码 zip", []runtime.FileFilter{{DisplayName: "Zip (*.zip)", Pattern: "*.zip"}})
 }
 
 func (a *App) SelectAIAssistantFile() string {

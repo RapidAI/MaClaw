@@ -14,10 +14,6 @@ vi.mock('../GeneralSettingsPanel', () => ({
     GeneralSettingsPanel: () => <div data-testid="general-settings">General</div>,
 }));
 
-vi.mock('../GeneralAdvancedSettingsPanel', () => ({
-    GeneralAdvancedSettingsPanel: () => <div data-testid="general-advanced">Advanced</div>,
-}));
-
 vi.mock('../../../appLazyComponents', () => ({
     WebSearchConfigPanel: () => <div>WebSearch</div>,
     SecurityPolicyPanel: () => <div>Security</div>,
@@ -65,8 +61,6 @@ const baseProps = {
     config: { language: 'en' } as any,
     setConfig: vi.fn(),
     onLanguageChange: vi.fn(),
-    envCheckInterval: 0,
-    setEnvCheckInterval: vi.fn(),
     isWindows: false,
     patchConfigFields: vi.fn(async () => ({})),
     onLLMStatusChange: vi.fn(),
@@ -151,7 +145,6 @@ describe('SettingsActiveContent', () => {
     it('mounts only the active general tab body', async () => {
         render(<SettingsActiveContent {...baseProps} settingsTab="general" />);
         expect(await screen.findByTestId('general-settings')).toBeTruthy();
-        expect(screen.getByTestId('general-advanced')).toBeTruthy();
         expect(screen.queryByTestId('llm-settings')).toBeNull();
         expect(screen.queryByTestId('im-settings')).toBeNull();
         await waitFor(() => expect(GetSettingsTabConfigMock).toHaveBeenCalledWith('general'));

@@ -13,6 +13,7 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     GetCodingWorkbenchFilePreview: previewMock,
 }));
 
+import { notePreviewAutoOpenGate, resetPreviewAutoOpenGateForTests } from '../previewAutoOpenSetting';
 import { useCloudAgentPreview } from '../useCloudAgentPreview';
 
 function event(body: Record<string, unknown>): string {
@@ -50,6 +51,7 @@ function session(kind: string, parts: RemoteLivePart[] = [], projectPath = 'clou
 describe('useCloudAgentPreview', () => {
     beforeEach(() => {
         previewMock.mockReset();
+        resetPreviewAutoOpenGateForTests();
     });
 
     it('adopts a created write and focuses the file', async () => {
@@ -527,5 +529,289 @@ describe('useCloudAgentPreview', () => {
         act(() => { result.current.openFiles(); });
         expect(result.current.active).toBe(true);
         expect(previewMock).not.toHaveBeenCalled();
+    });
+
+    it('with preview auto-open off, a web page still opens and a source write does not', async () => {
+        notePreviewAutoOpenGate(false);
+        previewMock.mockImplementation(async (_project: string, path: string) => {
+            if (path !== 'web/index.html') throw new Error(`unexpected fetch ${path}`);
+            return { path, content: '<h1>Hi</h1>\n', language: 'html' };
+        });
+        const focus = { current: vi.fn() };
+        const parts = [progress(event({
+            event: 'diff_summary',
+            files: ['src/snake.cpp', 'web/index.html'],
+            file_changes: [
+                { path: 'src/snake.cpp', created: true, added: 4, removed: 0 },
+                { path: 'web/index.html', created: true, added: 1, removed: 0 },
+            ],
+        }))];
+        const { result } = renderHook(() => useCloudAgentPreview(session('coding', parts), focus));
+        await waitFor(() => expect(result.current.state.files.get('web/index.html')?.content).toBe('<h1>Hi</h1>\n'));
+        expect(result.current.active).toBe(true);
+        expect(result.current.state.files.has('src/snake.cpp')).toBe(false);
+        expect(previewMock).toHaveBeenCalledTimes(1);
+        expect(focus.current).toHaveBeenCalled();
+    });
+
+    it('with preview auto-open off, an image still opens and a source write does not', async () => {
+        notePreviewAutoOpenGate(false);
+        const materialize = vi.fn(async () => 'C:/temp/shot.png');
+        (window as unknown as { go: unknown }).go = { main: { App: { MaterializeCloudAgentPreviewFile: materialize } } };
+        previewMock.mockImplementation(async (_project: string, path: string) => {
+            throw new Error(`unexpected text fetch ${path}`);
+        });
+        const focus = { current: vi.fn() };
+        const parts = [progress(event({
+            event: 'diff_summary',
+            files: ['src/snake.cpp', 'assets/shot.png'],
+            file_changes: [
+                { path: 'src/snake.cpp', created: true, added: 4, removed: 0 },
+                { path: 'assets/shot.png', created: true, added: 0, removed: 0 },
+            ],
+        }))];
+        const { result } = renderHook(() => useCloudAgentPreview(session('coding', parts), focus));
+        await waitFor(() => expect(result.current.state.files.get('assets/shot.png')?.absPath).toBe('C:/temp/shot.png'));
+        expect(result.current.active).toBe(true);
+        expect(result.current.state.activeFilePath).toBe('assets/shot.png');
+        expect(result.current.state.files.get('assets/shot.png')?.language).toBe('image');
+        expect(result.current.state.files.has('src/snake.cpp')).toBe(false);
+        expect(previewMock).not.toHaveBeenCalled();
+        expect(materialize).toHaveBeenCalledTimes(1);
+        expect(focus.current).toHaveBeenCalled();
+    });
+
+    it('with preview auto-open off, a later image save replaces the cached picture', async () => {
+        notePreviewAutoOpenGate(false);
+        const materialize = vi.fn()
+            .mockResolvedValueOnce('C:/temp/shot-a.png')
+            .mockResolvedValueOnce('C:/temp/shot-b.png');
+        (window as unknown as { go: unknown }).go = { main: { App: { MaterializeCloudAgentPreviewFile: materialize } } };
+        previewMock.mockImplementation(async () => {
+            throw new Error('unexpected text fetch');
+        });
+        const focus = { current: vi.fn() };
+        const imageEvent = (revision: string) => progress(event({
+            event: 'tool_finished',
+            detail: 'write_file',
+            outcome: 'success',
+            files: ['assets/shot.png'],
+            created: true,
+            revision,
+        }), revision === '100:6' ? 1 : 2);
+        const { result, rerender } = renderHook(
+            ({ parts }: { parts: RemoteLivePart[] }) => useCloudAgentPreview(session('coding', parts), focus),
+            { initialProps: { parts: [imageEvent('100:6')] } },
+        );
+        await waitFor(() => expect(result.current.state.files.get('assets/shot.png')?.absPath).toBe('C:/temp/shot-a.png'));
+        expect(materialize).toHaveBeenCalledTimes(1);
+
+        rerender({ parts: [imageEvent('100:6')] });
+        await act(async () => { await Promise.resolve(); });
+        expect(materialize).toHaveBeenCalledTimes(1);
+
+        rerender({ parts: [imageEvent('100:6'), imageEvent('200:8')] });
+        await waitFor(() => expect(result.current.state.files.get('assets/shot.png')?.absPath).toBe('C:/temp/shot-b.png'));
+        expect(result.current.state.activeFilePath).toBe('assets/shot.png');
+        expect(materialize).toHaveBeenCalledTimes(2);
+        expect(previewMock).not.toHaveBeenCalled();
+    });
+
+    it('with preview auto-open on, an image still opens beside a source diff', async () => {
+        const materialize = vi.fn(async () => 'C:/temp/shot.png');
+        (window as unknown as { go: unknown }).go = { main: { App: { MaterializeCloudAgentPreviewFile: materialize } } };
+        previewMock.mockImplementation(async (_project: string, path: string) => {
+            if (path !== 'src/snake.cpp') throw new Error(`unexpected text fetch ${path}`);
+            return { path, content: 'int main(){}\n', language: 'cpp' };
+        });
+        const focus = { current: vi.fn() };
+        const parts = [progress(event({
+            event: 'diff_summary',
+            files: ['src/snake.cpp', 'assets/shot.png'],
+            file_changes: [
+                { path: 'src/snake.cpp', created: true, added: 4, removed: 0 },
+                { path: 'assets/shot.png', created: true, added: 0, removed: 0 },
+            ],
+        }))];
+        const { result } = renderHook(() => useCloudAgentPreview(session('coding', parts), focus));
+        await waitFor(() => expect(result.current.state.files.get('assets/shot.png')?.absPath).toBe('C:/temp/shot.png'));
+        expect(result.current.state.files.get('src/snake.cpp')?.content).toBe('int main(){}\n');
+        expect(result.current.state.activeFilePath).toBe('assets/shot.png');
+        expect(previewMock).toHaveBeenCalledTimes(1);
+        expect(materialize).toHaveBeenCalledTimes(1);
+    });
+
+    it('with preview auto-open off, a remote write must not adopt or pop the pane', async () => {
+        notePreviewAutoOpenGate(false);
+        previewMock.mockResolvedValue({
+            path: 'src/snake.cpp',
+            content: 'int main(){}\n',
+            language: 'cpp',
+        });
+        const focus = { current: vi.fn() };
+        const parts = [progress(event({
+            event: 'tool_finished',
+            detail: 'write_file',
+            outcome: 'success',
+            files: ['src/snake.cpp'],
+            created: true,
+            added: 12,
+            removed: 0,
+        }))];
+        const { result } = renderHook(() => useCloudAgentPreview(session('coding', parts), focus));
+        await waitFor(() => {
+            // The tree listing still tracks the change (the directory stays current
+            // for a manual open), but no fetch and no adoption: the pane stays closed.
+            expect(result.current.refreshToken).toBe(1);
+        });
+        expect(previewMock).not.toHaveBeenCalled();
+        expect(result.current.state.files.size).toBe(0);
+        expect(result.current.active).toBe(false);
+        expect(focus.current).not.toHaveBeenCalled();
+    });
+
+    it('with preview auto-open off, manual openFiles still opens the pane', () => {
+        notePreviewAutoOpenGate(false);
+        const focus = { current: null as (() => void) | null };
+        const { result } = renderHook(() => useCloudAgentPreview(session('session'), focus));
+        act(() => { result.current.openFiles(); });
+        expect(result.current.active).toBe(true);
+    });
+
+    it('with preview auto-open off, a page shot opens after the html and a css write opens only the picture', async () => {
+        notePreviewAutoOpenGate(false);
+        const fetchPreview = vi.fn(async () => 'C:/temp/visual-page.png');
+        (window as unknown as { go: unknown }).go = {
+            main: { App: { FetchCloudAgentVisualPreview: fetchPreview } },
+        };
+        previewMock.mockImplementation(async (_project: string, path: string) => {
+            if (path !== 'web/index.html') throw new Error(`unexpected text fetch ${path}`);
+            return { path, content: '<h1>Hi</h1>\n', language: 'html' };
+        });
+        const focus = { current: vi.fn() };
+        const html = progress(event({
+            event: 'tool_finished',
+            detail: 'write_file',
+            outcome: 'success',
+            files: ['web/index.html'],
+            created: true,
+            added: 1,
+            removed: 0,
+            visual_preview: { id: '0123456789abcdef', page: 'web/index.html' },
+        }));
+        const { result } = renderHook(() => useCloudAgentPreview(session('coding', [html]), focus));
+        await waitFor(() => expect(result.current.state.files.get('web/index.html.preview.png')?.absPath).toBe('C:/temp/visual-page.png'));
+        expect(result.current.state.files.get('web/index.html')?.content).toBe('<h1>Hi</h1>\n');
+        expect(result.current.state.files.get('web/index.html.preview.png')?.language).toBe('image');
+        expect(result.current.state.activeFilePath).toBe('web/index.html.preview.png');
+        expect(fetchPreview).toHaveBeenCalledWith('cloud-agent:inst-1', '0123456789abcdef');
+        expect(previewMock).toHaveBeenCalledTimes(1);
+
+        previewMock.mockClear();
+        previewMock.mockImplementation(async () => {
+            throw new Error('unexpected text fetch');
+        });
+        const css = progress(event({
+            event: 'tool_finished',
+            detail: 'write_file',
+            outcome: 'success',
+            files: ['web/app.css'],
+            added: 1,
+            removed: 0,
+            visual_preview: { id: 'fedcba9876543210', page: 'web/index.html' },
+        }), 2);
+        const cssHook = renderHook(() => useCloudAgentPreview(session('coding', [css]), focus));
+        await waitFor(() => expect(cssHook.result.current.state.files.get('web/index.html.preview.png')?.absPath).toBe('C:/temp/visual-page.png'));
+        expect(cssHook.result.current.state.files.has('web/app.css')).toBe(false);
+        expect(cssHook.result.current.state.activeFilePath).toBe('web/index.html.preview.png');
+        expect(previewMock).not.toHaveBeenCalled();
+    });
+
+    it('fetches a new page shot when the write counts stay the same and remembers a failed fetch', async () => {
+        notePreviewAutoOpenGate(false);
+        const fetchPreview = vi.fn(async (_project: string, id: string) => {
+            if (id === '0123456789abcdef') throw new Error('down');
+            return 'C:/temp/visual-next.png';
+        });
+        (window as unknown as { go: unknown }).go = {
+            main: { App: { FetchCloudAgentVisualPreview: fetchPreview } },
+        };
+        previewMock.mockImplementation(async () => {
+            throw new Error('unexpected text fetch');
+        });
+        const focus = { current: vi.fn() };
+        const shot = (id: string, seq: number) => progress(event({
+            event: 'tool_finished',
+            detail: 'write_file',
+            outcome: 'success',
+            files: ['web/app.css'],
+            added: 1,
+            removed: 0,
+            visual_preview: { id, page: 'web/index.html' },
+        }), seq);
+        const { result, rerender } = renderHook(
+            ({ parts }: { parts: RemoteLivePart[] }) => useCloudAgentPreview(session('coding', parts), focus),
+            { initialProps: { parts: [shot('0123456789abcdef', 1)] } },
+        );
+        await waitFor(() => expect(fetchPreview).toHaveBeenCalledTimes(2));
+        expect(result.current.state.files.size).toBe(0);
+        const token = result.current.refreshToken;
+
+        rerender({ parts: [shot('0123456789abcdef', 1), progress(event({
+            event: 'tool_finished',
+            detail: 'write_file',
+            outcome: 'success',
+            files: ['src/snake.cpp'],
+            created: true,
+            added: 4,
+            removed: 0,
+        }), 2)] });
+        await waitFor(() => expect(result.current.refreshToken).toBe(token + 1));
+        expect(fetchPreview).toHaveBeenCalledTimes(2);
+        expect(result.current.state.files.size).toBe(0);
+
+        rerender({ parts: [shot('0123456789abcdef', 1), shot('fedcba9876543210', 3)] });
+        await waitFor(() => expect(result.current.state.files.get('web/index.html.preview.png')?.absPath).toBe('C:/temp/visual-next.png'));
+        expect(fetchPreview).toHaveBeenCalledTimes(3);
+        expect(result.current.state.activeFilePath).toBe('web/index.html.preview.png');
+        expect(previewMock).not.toHaveBeenCalled();
+    });
+
+    it('does not fetch a rejected page shot again', async () => {
+        notePreviewAutoOpenGate(false);
+        const fetchPreview = vi.fn(async () => {
+            throw new Error('没有找到这张预览图');
+        });
+        (window as unknown as { go: unknown }).go = {
+            main: { App: { FetchCloudAgentVisualPreview: fetchPreview } },
+        };
+        previewMock.mockImplementation(async () => {
+            throw new Error('unexpected text fetch');
+        });
+        const focus = { current: vi.fn() };
+        const shot = progress(event({
+            event: 'tool_finished',
+            detail: 'write_file',
+            outcome: 'success',
+            files: ['web/index.html'],
+            visual_preview: { id: '0123456789abcdef', page: 'web/index.html' },
+        }));
+        const { result, rerender } = renderHook(
+            ({ parts }: { parts: RemoteLivePart[] }) => useCloudAgentPreview(session('coding', parts), focus),
+            { initialProps: { parts: [shot] } },
+        );
+        await waitFor(() => expect(fetchPreview).toHaveBeenCalledTimes(1));
+        const token = result.current.refreshToken;
+        rerender({ parts: [shot, progress(event({
+            event: 'tool_finished',
+            detail: 'write_file',
+            outcome: 'success',
+            files: ['src/snake.cpp'],
+            created: true,
+            added: 1,
+            removed: 0,
+        }), 2)] });
+        await waitFor(() => expect(result.current.refreshToken).toBe(token + 1));
+        expect(fetchPreview).toHaveBeenCalledTimes(1);
     });
 });

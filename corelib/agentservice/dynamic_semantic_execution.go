@@ -90,6 +90,7 @@ type dynamicSemanticRuntimeBinding struct {
 	mcp      *MCPToolBinding
 	skill    *SkillBinding
 	host     *hostOwnedRuntimeBinding
+	plugin   *pluginRuntimeTarget
 }
 
 // DynamicEffectReceiptState is the trusted outcome observed by an external
@@ -261,6 +262,41 @@ func BuildDynamicSemanticCatalog(mcpEntries []MCPToolEntry, skillEntries []Skill
 	return result, nil
 }
 
+// AttachPluginDynamicProviders projects contract-backed go_module tools onto
+// an existing MCP and skill catalog. BuildDynamicSemanticCatalog stays
+// MCP and skill only. A contract-less entry is skipped. The caller is stored
+// on the binding.
+func (c *DynamicSemanticCatalog) AttachPluginDynamicProviders(entries []PluginToolEntry, caller PluginToolCaller) error {
+	if c == nil {
+		return fmt.Errorf("dynamic semantic catalog is unavailable")
+	}
+	if c.Definitions == nil {
+		c.Definitions = make(map[string]map[string]interface{})
+	}
+	if c.schemas == nil {
+		c.schemas = make(map[string]map[string]interface{})
+	}
+	if c.bindings == nil {
+		c.bindings = make(map[string]dynamicSemanticRuntimeBinding)
+	}
+	for _, entry := range entries {
+		provider, definition, binding, err := ProjectPluginDynamicProvider(entry)
+		if err != nil {
+			continue
+		}
+		if dynamicSemanticAdapterAlreadyProjected(c, provider.AdapterName) {
+			continue
+		}
+		if err := c.add(provider, definition, dynamicSemanticRuntimeBinding{
+			provider: provider.Binding,
+			plugin:   &pluginRuntimeTarget{binding: binding, caller: caller},
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // dynamicSemanticAdapterAlreadyProjected reports that this adapter was already
 // accepted. A second row for the same adapter must not fail the catalog:
 // returning an error here used to discard every provider added before it.
@@ -362,6 +398,9 @@ func (c *DynamicSemanticCatalog) ExecuteSelectionWithEffects(ctx context.Context
 				return "", fmt.Errorf("skill_bound_execution_unavailable")
 			}
 			return bound.CallBoundSkill(ctx, principal, *binding.skill, canonical.Values)
+		}
+		if binding.plugin != nil {
+			return CallBoundPlugin(ctx, binding.plugin.caller, binding.plugin.binding, canonical.Values)
 		}
 		return "", fmt.Errorf("dynamic_binding_stale")
 	}
@@ -566,6 +605,13 @@ func dynamicSemanticDispatchError(binding dynamicSemanticRuntimeBinding, err err
 	if binding.skill != nil {
 		return dynamicSemanticExecutionError("skill", err)
 	}
+	if binding.plugin != nil {
+		var toolErr *PluginToolError
+		if errors.As(err, &toolErr) {
+			return coretool.SelectionExecutionResult{Result: "Error: " + toolErr.Error(), ReasonCode: pluginToolErrorReason}
+		}
+		return dynamicSemanticExecutionError("plugin", err)
+	}
 	return coretool.SelectionExecutionResult{Result: "[system rejected] dynamic_binding_stale", ReasonCode: "dynamic_binding_stale"}
 }
 
@@ -594,6 +640,11 @@ func dynamicSemanticDispatchErrorForExternal(kind string, err error) *coretool.S
 		result := coretool.SelectionExecutionResult{Result: "Error: " + toolErr.Error(), ReasonCode: dynamicMCPToolErrorReason}
 		return &result
 	}
+	var pluginErr *PluginToolError
+	if kind == "plugin" && errors.As(err, &pluginErr) {
+		result := coretool.SelectionExecutionResult{Result: "Error: " + pluginErr.Error(), ReasonCode: pluginToolErrorReason}
+		return &result
+	}
 	code := strings.TrimSpace(err.Error())
 	if code == "dynamic_binding_stale" || code == kind+"_binding_stale" || code == kind+" bound execution is unavailable" || code == kind+"_bound_execution_unavailable" {
 		if code == "dynamic_binding_stale" {
@@ -610,17 +661,17 @@ func dynamicSemanticDispatchErrorForExternal(kind string, err error) *coretool.S
 // coordinator has already recorded a completed tools/call failure. The generic
 // dynamic_effect_failed placeholder would hide that text from the model.
 func observedMCPToolFailureResult(kind, reason string, dispatched bool, dispatchedResult string, dispatchedErr error) *coretool.SelectionExecutionResult {
-	if reason != dynamicMCPToolErrorReason || !dispatched {
+	if !dispatched || (reason != dynamicMCPToolErrorReason && reason != pluginToolErrorReason) {
 		return nil
 	}
 	if text := strings.TrimSpace(dispatchedResult); text != "" && agentruntime.SelectionFailed(text) {
-		result := coretool.SelectionExecutionResult{Result: text, ReasonCode: dynamicMCPToolErrorReason}
+		result := coretool.SelectionExecutionResult{Result: text, ReasonCode: reason}
 		return &result
 	}
 	if dispatchedErr == nil {
 		return nil
 	}
-	if deterministic := dynamicSemanticDispatchErrorForExternal(kind, dispatchedErr); deterministic != nil && deterministic.ReasonCode == dynamicMCPToolErrorReason {
+	if deterministic := dynamicSemanticDispatchErrorForExternal(kind, dispatchedErr); deterministic != nil && deterministic.ReasonCode == reason {
 		return deterministic
 	}
 	return nil

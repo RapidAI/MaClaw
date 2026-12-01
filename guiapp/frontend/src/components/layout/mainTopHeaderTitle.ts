@@ -53,6 +53,7 @@ export const getHeaderTitle = (navTab: string, lang: string, t: (key: string) =>
                             navTab === 'files' ? localizeText(lang, 'Cloud drive', '云盘', '雲端硬碟') :
                                 navTab === 'api-store' ? t('apiStore') :
                                     navTab === 'mcp' ? 'MCP' :
+                                        navTab === 'plugins' ? localizeText(lang, 'Plugins', '插件', '插件') :
                                         navTab === 'settings' ? settingsPageTitle(lang, t, settingsTab) :
                                             navTab === LATEX_TEMPLATES_NAV_TAB ? localizeText(lang, 'LaTeX Templates', 'LaTeX 模板', 'LaTeX 模板') :
                                             t('about')

@@ -2,12 +2,15 @@
     position: absolute;
     z-index: 28;
     top: 8px;
-    right: 16px;
+    /* Left gutter of the transcript. 8px keeps the tick column inside the
+       canvas padding and the assistant bubble's own left padding, so the
+       marks do not cover the first glyph. */
+    left: 8px;
     bottom: 8px;
     display: flex;
     flex-direction: column;
     justify-content: center;
-    align-items: flex-end;
+    align-items: flex-start;
     width: max-content;
     max-width: min(300px, calc(100% - 32px));
     pointer-events: none;
@@ -44,14 +47,14 @@
     /* Keep the closed window. Growing to the full rail on hover moves the tick under the pointer. */
     overflow-y: auto;
     scrollbar-width: thin;
-    /* Scrollbar on the left, so it does not sit on the tick column. */
-    direction: rtl;
+    /* Scrollbar stays on the right so the tick column does not jump inward.
+       The topic line is anchored to the row, not to this scrollbar. */
 }
 
 .chat-session-locator-turn {
     display: flex;
     align-items: center;
-    justify-content: flex-end;
+    justify-content: flex-start;
     gap: 0;
     width: auto;
     margin: 0;
@@ -61,14 +64,10 @@
     font: inherit;
     font-size: 12px;
     line-height: 0;
-    text-align: right;
+    text-align: left;
     cursor: pointer;
     /* Tick is 10px. Horizontal padding keeps the closed hit column at 18px. */
     padding: 3px 4px;
-}
-
-.chat-session-locator.is-open .chat-session-locator-turn {
-    direction: ltr;
 }
 
 .chat-session-locator-label {
@@ -78,7 +77,7 @@
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
-    text-align: right;
+    text-align: left;
     opacity: 0;
 }
 
@@ -108,12 +107,15 @@
 
 .chat-session-locator-current {
     position: absolute;
-    /* Overlap the tick column by 2px so the pointer can move onto the line. */
-    right: calc(100% - 2px);
+    /* Overlap the tick column by 2px so the pointer can move onto the line.
+       --csl-current-left is the row's right edge; the fallback is the nav edge
+       before that measure exists. The chip grows into the transcript. */
+    left: var(--csl-current-left, calc(100% - 2px));
     top: var(--csl-current-top, 50%);
     transform: translateY(-50%);
     box-sizing: border-box;
-    max-width: 240px;
+    /* --csl-current-max is the room left in the transcript column. */
+    max-width: var(--csl-current-max, 240px);
     padding: 3px 8px;
     border: 1px solid var(--csl-border);
     border-radius: 6px;
@@ -137,5 +139,14 @@
 @media (prefers-reduced-motion: reduce) {
     .chat-session-locator-tick {
         transition: none;
+    }
+}
+
+/* Phone-width windows collapse the transcript padding to 8px. The hovered
+   20px tick would then cover the first glyph. This gutter only applies while
+   the rail is mounted, and it wins on the longhand over padding-inline. */
+@media (max-width: 720px) {
+    [data-testid='ai-panel-root'][data-ai-view='execution'] .mc-task-execution:has(+ .chat-session-locator) {
+        padding-left: 36px !important;
     }
 }

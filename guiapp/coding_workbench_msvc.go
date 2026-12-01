@@ -1182,17 +1182,21 @@ func windowsPathListKey(entry string) string {
 	return strings.ToLower(filepath.Clean(entry))
 }
 
+var prewarmWindowsToolchainOnce sync.Once
+
 func prewarmWindowsCodingToolchain() {
 	if runtime.GOOS != "windows" {
 		return
 	}
-	go func() {
-		_ = detectWindowsMSVCToolchain()
-		_ = windowsMSVCInjectedEnviron()
-		_ = detectWindowsMinGWBin()
-		_ = detectWindowsCMakeBin()
-		_ = detectWindowsNinjaBin()
-	}()
+	prewarmWindowsToolchainOnce.Do(func() {
+		go func() {
+			_ = detectWindowsMSVCToolchain()
+			_ = windowsMSVCInjectedEnviron()
+			_ = detectWindowsMinGWBin()
+			_ = detectWindowsCMakeBin()
+			_ = detectWindowsNinjaBin()
+		}()
+	})
 }
 
 func formatWindowsCMakePathHint() string {

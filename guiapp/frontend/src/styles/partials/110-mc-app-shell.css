@@ -223,6 +223,15 @@
   margin: auto;
 }
 .mc-task-execution-actions .task-icon-btn[aria-busy="true"] svg { opacity: 0.3; }
+.mc-task-execution-actions .task-voice-btn[data-playing="true"] svg {
+  animation: task-voice-pulse 1s ease-in-out infinite;
+}
+@keyframes task-voice-pulse {
+  50% { opacity: 0.45; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mc-task-execution-actions .task-voice-btn[data-playing="true"] svg { animation: none; }
+}
 /* Companion title bar: same control, sized and skinned to the
    .file-companion-tool row (the cluster-scoped task-header skin does not
    reach this bar, so the palette repeats here). */
@@ -2168,6 +2177,74 @@
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
 }
+/* A cut-off title or body opens the full notice. The help cursor marks the
+   card; buttons keep the pointer, and the reading panel selects as text. */
+.mc-pinned-banner[data-truncated='true'] {
+  cursor: help;
+}
+.mc-pinned-banner[data-truncated='true'] button {
+  cursor: pointer;
+}
+.mc-pinned-banner__preview {
+  position: absolute;
+  z-index: 2;
+  box-sizing: border-box;
+}
+.mc-pinned-banner__preview:focus {
+  outline: none;
+}
+.mc-pinned-banner__preview:focus-visible .mc-pinned-banner__preview-card {
+  outline: 2px solid var(--mc-accent, #2e75cb);
+  outline-offset: 2px;
+}
+/* Upward only. A panel beside the card leaves the sidebar shell and is clipped. */
+.mc-pinned-banner__preview[data-side='above'] {
+  left: 0;
+  right: 0;
+  bottom: 100%;
+  padding-bottom: 8px;
+}
+.mc-pinned-banner__preview-card {
+  overflow: auto;
+  overscroll-behavior: contain;
+  box-sizing: border-box;
+  padding: 12px 14px;
+  border: 1px solid var(--theme-border, #dce6f2);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--theme-surface, #ffffff) 94%, transparent);
+  backdrop-filter: blur(24px) saturate(1.4);
+  box-shadow: 0 12px 32px rgba(20, 35, 60, .18);
+  color: var(--theme-text-primary, #17212f);
+}
+.mc-pinned-banner[data-truncated='true'] .mc-pinned-banner__preview-card {
+  cursor: auto;
+}
+.mc-pinned-banner__preview-title {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--theme-text-primary, #17212f);
+  overflow-wrap: anywhere;
+}
+.mc-pinned-banner__preview-title + .notification-markdown-content {
+  margin-top: 6px;
+}
+.mc-pinned-banner__preview-card .notification-markdown-content {
+  font-size: 13px;
+}
+.mc-pinned-banner__preview-card .ndet-p:first-child {
+  margin-top: 0;
+}
+.mc-pinned-banner__preview-card .ndet-p:last-child {
+  margin-bottom: 0;
+}
+.mc-pinned-banner__preview-pre {
+  margin: 8px 0;
+  max-width: 100%;
+  overflow: auto;
+  /* Keep fence indentation and newlines, and wrap a long line inside the card. */
+  white-space: pre-wrap;
+}
 .mc-pinned-banner__footer {
   display: flex;
   align-items: center;
@@ -2399,7 +2476,8 @@
 }
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
   .mc-pinned-banner,
-  .mc-workbench-status-popover {
+  .mc-workbench-status-popover,
+  .mc-pinned-banner__preview-card {
     background: var(--theme-surface, #ffffff);
     backdrop-filter: none;
   }
@@ -3725,8 +3803,10 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* No color lock here: the status pill (.aap-step-status) must inherit the
+   row's data-status tint (120 rules) so its currentColor wash follows the
+   state; the pill keeps its own muted default for unlisted statuses. */
 .mc-execution-step > span:last-child {
-  color: var(--theme-text-muted) !important;
   font-size: 11px;
   white-space: nowrap;
 }

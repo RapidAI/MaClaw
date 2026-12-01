@@ -78,6 +78,9 @@ func desktopPublishPlanCheck(phase desktopPublishPhase, action string, args map[
 	if action == "deliver" || action == "job_status" || action == "job_list" {
 		return nil
 	}
+	if action == "finish" && (phase == phaseSubmitted || phase == phaseLive || phase == phaseIncomplete) {
+		return nil
+	}
 	// An action name that is no action at all (Bot 1 step 44, Nov 11: the
 	// whole shell command sent as action=) is not a phase question: the
 	// refusal named the command "not part of this phase" and the model could

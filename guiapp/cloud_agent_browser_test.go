@@ -1,6 +1,7 @@
 package guiapp
 
 import (
+	"encoding/base64"
 	"os"
 	"path/filepath"
 	"strings"
@@ -126,5 +127,43 @@ func TestMaterializeCloudAgentPreviewFileRejectsSourceFiles(t *testing.T) {
 	}
 	if _, err := app.MaterializeCloudAgentPreviewFile("cloud-agent:inst-1", "a.pdf"); err == nil || !strings.Contains(err.Error(), "project path is required") {
 		t.Fatalf("short id: %v", err)
+	}
+}
+
+func TestFetchCloudAgentVisualPreview(t *testing.T) {
+	const tiny = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+	rawPNG, err := base64.StdEncoding.DecodeString(tiny)
+	if err != nil || !cloudAgentVisualPreviewPNG(rawPNG) {
+		t.Fatalf("tiny png: %v", err)
+	}
+	instance := "cag_" + strings.Repeat("b", 32)
+	const previewID = "0123456789abcdef"
+	calls := 0
+	cloudAgentOpOverride = func(_ *App, instanceID, op string, body map[string]any) (string, error) {
+		calls++
+		if instanceID != instance || op != "cloud_visual_preview" || body["preview_id"] != previewID {
+			t.Fatalf("call %s %s %#v", instanceID, op, body)
+		}
+		return `{"mime":"image/png","data_base64":"` + tiny + `"}`, nil
+	}
+	t.Cleanup(func() { cloudAgentOpOverride = nil })
+	app := &App{}
+	path, err := app.FetchCloudAgentVisualPreview("cloud-agent:"+instance, previewID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != string(rawPNG) {
+		t.Fatalf("saved=%d err=%v path=%s", len(got), err, path)
+	}
+	if !strings.Contains(path, "visual-"+previewID+".png") {
+		t.Fatalf("path = %s", path)
+	}
+	before := calls
+	if _, err := app.FetchCloudAgentVisualPreview("cloud-agent:"+instance, "not-an-id"); err == nil || calls != before {
+		t.Fatalf("bad id err=%v calls=%d", err, calls)
+	}
+	if _, err := app.FetchCloudAgentVisualPreview("cloud-agent:inst-1", previewID); err == nil || calls != before {
+		t.Fatalf("short instance err=%v calls=%d", err, calls)
 	}
 }

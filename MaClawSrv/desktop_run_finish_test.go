@@ -321,6 +321,19 @@ func TestRunFinishVerificationFactsMarkSuccessfulStepsAsInference(t *testing.T) 
 	}
 }
 
+func TestRunFinishUndeclaredSuccessKeepsTheFinalAnswer(t *testing.T) {
+	run := "run-finish-undeclared-answer"
+	finishRunSteps(t, run)
+	answer := "搞定。Mac mini 内存占用前 10 的进程已列在上面的表里：第一是 WindowServer（280 MB），整体内存很空闲。"
+	md := desktopTaskOutcomeMetadata(run, agentservice.Message{Content: answer})
+	if md[agentservice.TaskOutcomeKey] != agentservice.TaskOutcomeDone || md["task_outcome_evidence"] != "undeclared" {
+		t.Fatalf("undeclared successful work outcome=%v", md)
+	}
+	if got := md["send_to_user"]; !strings.Contains(got, "WindowServer") || !strings.Contains(got, "内存很空闲") {
+		t.Fatalf("undeclared final answer was replaced by a bare receipt: %q", got)
+	}
+}
+
 func TestRunFinishCountsDeliveredFileAsHostDeliveryEvidence(t *testing.T) {
 	run := "run-finish-delivered-file"
 	finishRunSteps(t, run)

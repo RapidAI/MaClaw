@@ -53,7 +53,7 @@ func (d DynamicProviderDescriptor) Project() (ProviderSpec, map[string]interface
 	d.ImplementationID = strings.TrimSpace(d.ImplementationID)
 	d.ObservedSchemaDigest = strings.TrimSpace(d.ObservedSchemaDigest)
 	d.ContractDigest = strings.TrimSpace(d.ContractDigest)
-	if d.Kind != "mcp" && d.Kind != "skill" {
+	if d.Kind != "mcp" && d.Kind != "skill" && d.Kind != "plugin" {
 		return ProviderSpec{}, nil, fmt.Errorf("dynamic provider kind %q is unsupported", d.Kind)
 	}
 	if d.ProviderID == "" || d.ImplementationID == "" || d.ObservedSchemaDigest == "" || d.ContractDigest == "" {
@@ -79,6 +79,11 @@ func (d DynamicProviderDescriptor) Project() (ProviderSpec, map[string]interface
 	if d.Kind == "mcp" && strings.TrimSpace(d.ModelFunction) == "" {
 		if stable := InstalledMCPModelFunctionName(d.ProviderID, d.ImplementationID); stable != "" {
 			adapterName = installedMCPAdapterPrefix + stable + ":" + adapterName
+		}
+	}
+	if d.Kind == "plugin" && strings.TrimSpace(d.ModelFunction) == "" {
+		if stable := InstalledPluginModelFunctionName(d.ProviderID, d.ImplementationID); stable != "" {
+			adapterName = installedPluginAdapterPrefix + stable + ":" + adapterName
 		}
 	}
 	if function := strings.TrimSpace(d.ModelFunction); function != "" {

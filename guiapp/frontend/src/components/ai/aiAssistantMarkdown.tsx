@@ -12,7 +12,7 @@ import { buildMarkdownTableModel, isMarkdownTableRow, isMarkdownTableSeparatorRo
 import { assistantSpeakerLabel, localizeAIAssistantError, describeAIAssistantError, localizeText } from "./aiAssistantI18n";
 import { renderConfirmationCard, type ConfirmationCardDeps } from "./confirmationCard";
 import { cloudSafePathLabel, cloudWorkspaceRootFromPath, isCloudWorkspaceFilePath, isCloudWorkspacePath, REVEAL_CLOUD_WORKSPACE_FILES_EVENT } from "./codingTaskMode";
-import { baseInputBtnStyle, type Theme } from "./aiAssistantPanelTheme";
+import { type Theme } from "./aiAssistantPanelTheme";
 import { ChatBubbleFrame, CHAT_SPEAKER_LABEL_GAP, userChatBubbleBackground } from "./ChatBubbleFrame";
 import { renderScreenshotPreview } from "./aiAssistantMarkdownMedia";
 import {
@@ -876,11 +876,19 @@ function renderMarkdownLine(text: string, key: string | number, t: Theme, quietC
             const sizes: Record<number, string> = { 1: "1.25em", 2: "1.12em", 3: "1.0em", 4: "0.92em", 5: "0.9em", 6: "0.88em" };
             const weights: Record<number, number> = { 1: 700, 2: 700, 3: 600, 4: 600, 5: 600, 6: 600 };
             const margins: Record<number, string> = { 1: "0.6em 0 0.3em", 2: "0.5em 0 0.25em", 3: "0.4em 0 0.2em", 4: "0.3em 0 0.15em", 5: "0.25em 0 0.12em", 6: "0.2em 0 0.1em" };
+            // The plan-approval headings are UI events, not prose structure:
+            // the accent tick + brand color make the gate moment scannable in
+            // the streamed transcript. Backend emits these exact strings
+            // (需要确认执行计划: coding_workbench_align.go; 本轮需求理解:
+            // coding_subagent.go; bare 需求理解: strip-guard vocabulary).
+            const headingText = headingMatch[2].trim();
+            const isPlanGateTitle = level === 2
+                && (headingText === "需要确认执行计划" || headingText === "本轮需求理解" || headingText === "需求理解");
             return (
-                <div key={key} style={{
+                <div key={key} className={isPlanGateTitle ? "aamd-plan-title" : undefined} style={{
                     fontSize: sizes[level] || "1em",
                     fontWeight: weights[level] || 600,
-                    color: t.headingColor,
+                    color: isPlanGateTitle ? t.btnColor : t.headingColor,
                     margin: margins[level] || "0.4em 0 0.2em",
                     letterSpacing: level === 1 ? "0.01em" : undefined,
                     ...blockWrapStyle,
@@ -1331,15 +1339,17 @@ function ActionButtons({ actions, executeAction, theme, lang = "en" }: {
     const [firedIndex, setFiredIndex] = React.useState<number | null>(null);
     const t = theme;
     return (
-        <div className="aamd-chip-row">
+        <div className="aamd-chip-row aamd-actions-row">
             {actions.map((a, i) => {
                 const isPrimary = a.style === "primary";
+                const isDanger = a.style === "danger";
                 const fired = firedIndex !== null;
                 const isThis = firedIndex === i;
                 return (
                     <button
                         key={`action-${i}`}
                         data-testid="action-button"
+                        className={`aamd-action-btn${isPrimary ? " aamd-action-btn--primary" : ""}${isDanger ? " aamd-action-btn--danger" : ""}`}
                         disabled={fired}
                         onClick={() => {
                             if (firedIndex !== null) return;
@@ -1347,21 +1357,15 @@ function ActionButtons({ actions, executeAction, theme, lang = "en" }: {
                             executeAction(a.command);
                         }}
                         style={{
-                            ...baseInputBtnStyle,
-                            background: isPrimary ? t.sendBtnBg : "transparent",
-                            color: isPrimary ? t.sendBtnColor : (a.style === "danger" ? t.errorText : t.btnColor),
-                            borderColor: a.style === "danger" ? t.errorText : (isPrimary ? t.sendBtnBg : t.btnBorder),
-                            fontSize: "12px",
-                            padding: "4px 10px",
-                            width: "auto",
-                            height: "auto",
-                            maxWidth: "100%",
-                            minWidth: "36px",
-                            minHeight: "28px",
-                            lineHeight: 1.35,
-                            overflowWrap: "anywhere",
-                            textAlign: "center",
-                            whiteSpace: "normal",
+                            // Shape/hierarchy live in .aamd-action-btn (CSS); only
+                            // theme-derived colors and the fired state stay inline.
+                            // Ghost buttons set no background so the CSS hover wash
+                            // (currentColor mix) is not buried by an inline value.
+                            ...(isPrimary ? { background: t.sendBtnBg } : null),
+                            color: isPrimary ? t.sendBtnColor : (isDanger ? "var(--theme-danger, #dc2626)" : t.btnColor),
+                            borderColor: isDanger
+                                ? "color-mix(in srgb, var(--theme-danger, #dc2626) 45%, transparent)"
+                                : (isPrimary ? t.sendBtnBg : t.btnBorder),
                             opacity: fired ? (isThis ? 0.7 : 0.4) : 1,
                             cursor: fired ? "default" : "pointer",
                         }}

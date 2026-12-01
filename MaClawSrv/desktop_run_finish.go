@@ -246,10 +246,15 @@ func desktopComposeRunFinish(runID string, msg agentservice.Message, outcome, wh
 		kind, self = "", false
 	}
 	fin.Results = desktopRunMeasuredResults(runID)
+	plainSentence := ""
 	if sentence, ok := desktopFinishSentence(runID); ok {
-		if plain := desktopPlainResult(sentence); plain != "" && fin.Status == "success" {
-			fin.Results = append(fin.Results, plain)
-		}
+		plainSentence = desktopPlainResult(sentence)
+	}
+	if plainSentence == "" {
+		plainSentence = desktopPlainResult(msg.Content)
+	}
+	if plainSentence != "" && fin.Status == "success" {
+		fin.Results = append(fin.Results, plainSentence)
 	}
 	if fin.Status == "failure" {
 		if fin.Blocker == "" {

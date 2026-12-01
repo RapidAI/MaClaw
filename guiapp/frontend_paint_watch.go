@@ -121,6 +121,19 @@ func (a *App) watchEnvCheckPromote() {
 	}()
 }
 
+// frontendPaintRecoverDelay is how long a click launch leaves the new
+// WebView alone. The event loop is already running, and creating the
+// WebView2 environment commonly takes longer than the old 1.5s tick. That
+// tick used to elapse while startup still held the UI thread, so the window
+// did not exist yet. Acting at 1.5s now resizes and reloads a window whose
+// splash document is still on its way.
+var frontendPaintRecoverDelay = startupSplashYieldLimit
+
+// recoverBlankWebViewHook is the blank-window probe. Tests replace it.
+var recoverBlankWebViewHook = func(reason string) {
+	recoverBlankWebView(reason)
+}
+
 // watchFrontendPaint recovers a blank about:blank WebView (no asset requests,
 // no OnDomReady) by injecting the env-check splash and retrying navigation.
 func (a *App) watchFrontendPaint() {
@@ -132,44 +145,72 @@ func (a *App) watchFrontendPaint() {
 	// asset and still never present a frame, so "ready but never painted" needs
 	// its own observation point.
 	a.watchFirstPaintForGPUFailure()
-	go func() {
-		bootLog("watchFrontendPaint goroutine start ctx_nil=%v", a.ctx == nil)
-		recoverBlankWebView("immediate")
-		time.Sleep(1500 * time.Millisecond)
-		bootLog("watch 1.5s tick navReady=%v htmlReady=%v", a.frontendDOMReady.Load(), a.frontendHTMLReady.Load())
-		if a.frontendHTMLReady.Load() {
+	go a.runFrontendPaintWatch()
+}
+
+func (a *App) splashDocumentArrived() bool {
+	return a.frontendHTMLReady.Load() || firstPaintMark.Load() > 0 || a.startupSuperseded.Load()
+}
+
+func (a *App) runFrontendPaintWatch() {
+	bootLog("watchFrontendPaint goroutine start ctx_nil=%v", a.ctx == nil)
+	if a.splashPaintsDuringStartup.Load() {
+		deadline := time.Now().Add(frontendPaintRecoverDelay)
+		for time.Now().Before(deadline) {
+			if a.splashDocumentArrived() {
+				bootLog("watchFrontendPaint: splash document is up, skipping blank recovery")
+				return
+			}
+			pause := 20 * time.Millisecond
+			if remain := time.Until(deadline); remain < pause {
+				pause = remain
+			}
+			if pause <= 0 {
+				break
+			}
+			time.Sleep(pause)
+		}
+		if a.splashDocumentArrived() {
+			bootLog("watchFrontendPaint: splash document is up, skipping blank recovery")
 			return
 		}
-		log.Printf("[startup] WebView DOM not ready after 1.5s err=dom-timeout; injecting boot splash")
-		recoverBlankWebView("1.5s")
-		w, h := envCheckWindowSize()
-		bootLog("WindowShow/SetSize %dx%d", w, h)
-		if a.mainWindowHidden.Load() {
-			return
-		}
-		runtime.WindowShow(a.ctx)
-		runtime.WindowSetSize(a.ctx, w+2, h+2)
-		runtime.WindowSetSize(a.ctx, w, h)
-		bootLog("WindowExecJS inject splash")
-		runtime.WindowExecJS(a.ctx, frontendBootSplashInjectJS)
-		time.Sleep(3 * time.Second)
-		bootLog("watch 4.5s tick navReady=%v htmlReady=%v", a.frontendDOMReady.Load(), a.frontendHTMLReady.Load())
-		if a.frontendHTMLReady.Load() {
-			return
-		}
-		// Only a blank window that never requested a single asset matches the
-		// WebView2 GPU-compositor failure mode. A slow machine requests assets
-		// and then paints late; recording that as a GPU failure would disable
-		// acceleration on exactly the hardware that benefits from it most.
-		if served := frontendAssetRequests.Load(); served == 0 {
-			recordWebviewGPUFailure(defaultWebviewUserDataPath(), "paint-watch-zero-asset-requests")
-		} else {
-			bootLog("paint watchdog: %d asset requests served but no HTML-ready; not a GPU failure", served)
-		}
-		log.Printf("[startup] WebView still not ready err=dom-timeout; reloading asset host")
-		runtime.WindowExecJS(a.ctx, "window.location.replace('http://wails.localhost/');")
-		bootLog("forced location.replace http://wails.localhost/")
-	}()
+		bootLog("watchFrontendPaint: splash document missing after %s", frontendPaintRecoverDelay)
+	}
+	recoverBlankWebViewHook("immediate")
+	time.Sleep(1500 * time.Millisecond)
+	bootLog("watch 1.5s tick navReady=%v htmlReady=%v", a.frontendDOMReady.Load(), a.frontendHTMLReady.Load())
+	if a.frontendHTMLReady.Load() {
+		return
+	}
+	log.Printf("[startup] WebView DOM not ready after 1.5s err=dom-timeout; injecting boot splash")
+	recoverBlankWebViewHook("1.5s")
+	w, h := envCheckWindowSize()
+	bootLog("WindowShow/SetSize %dx%d", w, h)
+	if a.mainWindowHidden.Load() {
+		return
+	}
+	runtime.WindowShow(a.ctx)
+	runtime.WindowSetSize(a.ctx, w+2, h+2)
+	runtime.WindowSetSize(a.ctx, w, h)
+	bootLog("WindowExecJS inject splash")
+	runtime.WindowExecJS(a.ctx, frontendBootSplashInjectJS)
+	time.Sleep(3 * time.Second)
+	bootLog("watch 4.5s tick navReady=%v htmlReady=%v", a.frontendDOMReady.Load(), a.frontendHTMLReady.Load())
+	if a.frontendHTMLReady.Load() {
+		return
+	}
+	// Only a blank window that never requested a single asset matches the
+	// WebView2 GPU-compositor failure mode. A slow machine requests assets
+	// and then paints late; recording that as a GPU failure would disable
+	// acceleration on exactly the hardware that benefits from it most.
+	if served := frontendAssetRequests.Load(); served == 0 {
+		recordWebviewGPUFailure(defaultWebviewUserDataPath(), "paint-watch-zero-asset-requests")
+	} else {
+		bootLog("paint watchdog: %d asset requests served but no HTML-ready; not a GPU failure", served)
+	}
+	log.Printf("[startup] WebView still not ready err=dom-timeout; reloading asset host")
+	runtime.WindowExecJS(a.ctx, "window.location.replace('http://wails.localhost/');")
+	bootLog("forced location.replace http://wails.localhost/")
 }
 
 const frontendBootSplashInjectJS = `(function(){if(document.getElementById('maclaw-boot-splash'))return;try{document.body.style.margin='0';document.body.style.background='#f3f5f7';document.body.innerHTML='<div id="maclaw-boot-splash" style="position:fixed;inset:0;display:flex;align-items:center;justify-content:center;font-family:Segoe UI,sans-serif;background:#f3f5f7;color:#1c1c1e"><div style="width:min(400px,92%);padding:24px 28px;border-radius:28px;background:#fff;box-shadow:0 18px 48px rgba(15,23,42,.08);text-align:center"><h1 style="margin:8px 0 6px;font-size:1.4rem">正在准备环境</h1><p style="margin:0;color:#8e8e93;font-size:.86rem">正在准备运行环境，请稍候</p></div></div>';}catch(e){}})();`

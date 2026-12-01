@@ -188,6 +188,119 @@ func TestFilterSelectionIDsAndUnrenderedReadyGrants(t *testing.T) {
 	}
 }
 
+func TestSettledFailureIsAlreadyIssuedForTheNextSibling(t *testing.T) {
+	base := "selection:need:shell.execute.remote_host:abcdef123456"
+	next := RepeatSiblingNeedID(base, 1)
+	ready := repeatSelections(base, next)
+	scope := InvocationScope{RootTaskID: "root", PlanID: "plan", SessionID: "session", TurnID: "turn", PrincipalID: "principal"}
+	failed := planExecutorAtState(t, scope, base, PlanExecutionFailed)
+	issued := map[string]bool{}
+	var unsettled func(string) bool
+	issued, unsettled, err := noteSettledFailuresIssued(failed, scope, ready, issued, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !issued[base] || issued[next] || unsettled != nil {
+		t.Fatalf("issued=%#v held=%v", issued, unsettled != nil)
+	}
+	if SelectionUnsettled(failed, scope, base) {
+		t.Fatal("a finished failure must not hold the family")
+	}
+	got := NextExposedSelections(ready, nil, issued, nil, unsettled)
+	if got[base] || !got[next] {
+		t.Fatalf("exposed=%#v, want only the following command", got)
+	}
+	already := map[string]bool{base: true}
+	again, againUnsettled, err := noteSettledFailuresIssued(failed, scope, ready, already, func(string) bool { return false })
+	if err != nil || !again[base] || again[next] || againUnsettled == nil || againUnsettled(base) {
+		t.Fatalf("already issued=%#v err=%v", again, err)
+	}
+	got = NextExposedSelections(ready, nil, again, nil, againUnsettled)
+	if got[base] || !got[next] {
+		t.Fatalf("already exposed=%#v, want only the following command", got)
+	}
+	allocated, allocatedUnsettled, err := noteSettledFailuresIssued(failed, scope, ready, nil, nil)
+	if err != nil || !allocated[base] || allocated[next] || allocatedUnsettled != nil {
+		t.Fatalf("allocated=%#v err=%v", allocated, err)
+	}
+
+	unknownScope := scope
+	unknownScope.PlanID = "plan-open"
+	unknown := planExecutorAtState(t, unknownScope, base, PlanExecutionUnknown)
+	openIssued, openUnsettled, err := noteSettledFailuresIssued(unknown, unknownScope, ready, map[string]bool{}, nil)
+	if err != nil || len(openIssued) != 0 || openUnsettled != nil {
+		t.Fatalf("unsettled issued=%#v err=%v", openIssued, err)
+	}
+	if !SelectionUnsettled(unknown, unknownScope, base) {
+		t.Fatal("an unknown outcome must stay unsettled")
+	}
+	if got, gotUnsettled, err := noteSettledFailuresIssued(nil, scope, ready, nil, nil); err != nil || got != nil || gotUnsettled != nil {
+		t.Fatalf("nil executor issued=%#v err=%v", got, err)
+	}
+}
+
+func TestCancelledFailureHoldsTheRepeatFamily(t *testing.T) {
+	base := "selection:need:shell.execute.remote_host:abcdef123456"
+	next := RepeatSiblingNeedID(base, 1)
+	ready := repeatSelections(base, next)
+	scope := InvocationScope{RootTaskID: "root", PlanID: "plan", SessionID: "session", TurnID: "turn", PrincipalID: "principal"}
+	for _, reason := range []string{
+		"dynamic_execution_cancelled",
+		"dynamic_binding_stale",
+		"ssh_binding_stale",
+		"shell_bound_execution_unavailable",
+	} {
+		heldScope := scope
+		heldScope.PlanID = "plan-" + reason
+		executor := planExecutorAtReason(t, heldScope, base, PlanExecutionFailed, reason)
+		if !SelectionUnsettled(executor, heldScope, base) {
+			t.Fatalf("reason=%s was treated as a finished command", reason)
+		}
+		issued, unsettled, err := noteSettledFailuresIssued(executor, heldScope, ready, map[string]bool{}, func(id string) bool { return id == "other" })
+		if err != nil || !issued[base] || issued[next] || unsettled == nil || !unsettled(base) || unsettled(next) || !unsettled("other") {
+			t.Fatalf("reason=%s issued=%#v err=%v", reason, issued, err)
+		}
+		got := NextExposedSelections(ready, nil, issued, nil, unsettled)
+		if len(got) != 0 {
+			t.Fatalf("reason=%s exposed=%#v, want the family held", reason, got)
+		}
+		already := map[string]bool{base: true}
+		again, againUnsettled, err := noteSettledFailuresIssued(executor, heldScope, ready, already, func(string) bool { return false })
+		if err != nil || !again[base] || again[next] {
+			t.Fatalf("reason=%s already issued=%#v err=%v", reason, again, err)
+		}
+		got = NextExposedSelections(ready, nil, again, nil, againUnsettled)
+		if len(got) != 0 {
+			t.Fatalf("reason=%s already exposed=%#v, want the family held", reason, got)
+		}
+	}
+}
+
+func planExecutorAtState(t *testing.T, scope InvocationScope, selectionID string, state PlanExecutionState) *PlanExecutor {
+	t.Helper()
+	return planExecutorAtReason(t, scope, selectionID, state, string(state))
+}
+
+func planExecutorAtReason(t *testing.T, scope InvocationScope, selectionID string, state PlanExecutionState, reason string) *PlanExecutor {
+	t.Helper()
+	issuer, err := NewInvocationIssuer([]byte(strings.Repeat("k", 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewMemoryPlanExecutionStore()
+	if _, _, err := store.Acquire(PlanExecutionRecord{Scope: scope, SelectionID: selectionID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Complete(scope, selectionID, state, "digest", reason, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	executor, err := NewPlanExecutor(issuer, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return executor
+}
+
 func TestMaterializeReadySurfaceRequiresRegistry(t *testing.T) {
 	if _, err := MaterializeReadySurface(ReadySurfaceRequest{}); err == nil {
 		t.Fatal("nil registry must fail")

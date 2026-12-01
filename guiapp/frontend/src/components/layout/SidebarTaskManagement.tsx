@@ -10,10 +10,10 @@ import { restoreCloudWorkspaceTasksShared, invalidateCloudWorkspaceTaskRestore }
 import { ProjectSearchIcon } from '../ai/ProjectSearchIcon';
 import { listedTaskTitle } from '../ai/describeTaskTitle';
 import { agentModeFromTaskTags, cloudSafePathLabel, cloudWorkspaceIdFromPath, isCloudWorkspacePath, cloudWorkspaceIdFromTags, cloudWorkspaceIdFromTaskFields, cloudWorkspaceSharePermissionFromTags, cloudWorkspaceSharedFromFromTags, CODING_TASK_COMMAND_MAX_LEN, isCloudWorkspaceTask, isExplicitTaskCopy, isOwnedCloudWorkspaceTask, isPureCodingTaskTags, isRemoteMaintenanceTaskTags, isTaskManagementTaskRow, lookupCloudWorkspaceDisplayName, rememberCloudWorkspaceDisplayNames, REVEAL_CLOUD_WORKSPACE_FILES_EVENT, remoteCodingMetaFromTaskTags, remoteHostFromTaskTags, remoteWorkspaceLocationLabel, scrubCloudWorkspaceError, visibleTaskRows, type PureCodingAgentMode } from '../ai/codingTaskMode';
-import { closeCloudAssistant, cloudAgentCatalog, cloudAgentsFromList, onCloudAgentListRefresh, openCloudAgent, requestCloudAgentListRefresh, useCloudAssistantId } from './cloudAgentAssistant';
+import { adoptOpenCloudAgentSnapshot, closeCloudAssistant, cloudAgentCatalog, cloudAgentsFromList, onCloudAgentListRefresh, openCloudAgent, requestCloudAgentListRefresh, useCloudAssistantId } from './cloudAgentAssistant';
 import { noteCloudAgentsEnabled, useCloudAgentsEnabled } from './cloudAgentAvailability';
 import { SidebarToggleCluster, type SidebarTogglesState } from './SidebarToggleCluster';
-import { CloudAgentListRow, TaskPlaceIcon, TaskRowMoreButton, TaskStatusMark, cloudAgentRecency, cloudTurnRunning, mixRecentEntries, publishCloudTaskPlace, readCloudOpenStamps, useCloudOpenRevision, type CloudAgentListItem, type TaskListStatusKind } from './taskPlace';
+import { CloudAgentListRow, TaskPlaceIcon, TaskRowMoreButton, TaskStatusMark, cloudAgentRecency, cloudTurnRunning, mixRecentEntries, publishCloudTaskPlace, taskListStatusLabel, type CloudAgentListItem, type TaskListStatusKind } from './taskPlace';
 import { CloudAgentFilesDialog } from './CloudAgentFilesDialog';
 import { downloadCloudAgentProjectWorkspace } from '../ai/remoteWorkspaceDownload';
 import { workspaceErrorMessage } from '../ai/CodePreviewWorkspace';
@@ -608,22 +608,30 @@ export function isProjectTabOpen(
     return false;
 }
 
-/** Stable ordering used by the task sidebar and its persisted-list tests.
- * `pin: false` keeps creation order so a directory folder can apply pin itself. */
+/** Stable ordering used by the task sidebar and its persisted-list tests:
+ * newest run first. `pin: false` leaves rows in run order so a directory
+ * folder can hoist its own pins afterwards. */
 export function sortTaskManagementItems(items: TaskManagementItem[], options?: { pin?: boolean }): TaskManagementItem[] {
     const respectPin = options?.pin !== false;
     return [...items].sort((a, b) => {
         if (respectPin && !!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1;
-        // Keep the list anchored to creation order. Opening an older task may
-        // update last_activity, but should not make that task jump above newer
-        // work. Rows without created_at use their stable id instead of the
-        // mutable activity timestamp.
-        const aTime = Date.parse(a.created_at || '');
-        const bTime = Date.parse(b.created_at || '');
+        // Newest RUN first. last_activity only advances when the task really
+        // works (conversation/turn/output entries are indexed); opening a task
+        // writes no entry, so a click never moves the row. A task that has
+        // never run keeps its creation time and sits below the run ones.
+        const aTime = taskRunSortTime(a);
+        const bTime = taskRunSortTime(b);
         if (Number.isFinite(aTime) && Number.isFinite(bTime) && aTime !== bTime) return bTime - aTime;
         if (Number.isFinite(aTime) !== Number.isFinite(bTime)) return Number.isFinite(aTime) ? -1 : 1;
         return String(a.id || a.project_path || a.name || '').localeCompare(String(b.id || b.project_path || b.name || ''));
     });
+}
+
+/** The row's newest run stamp: last_activity, or creation when it never ran. */
+function taskRunSortTime(task: Pick<TaskManagementItem, 'last_activity' | 'created_at'>): number {
+    const run = Date.parse(task.last_activity || '');
+    if (Number.isFinite(run)) return run;
+    return Date.parse(task.created_at || '');
 }
 
 export const TASK_LIST_ORDER_STORAGE_KEY = 'maclaw.sidebar-task-order.v1';
@@ -885,18 +893,6 @@ export function taskListStatusKind(input: {
     if (input.tone === 'neutral') return 'cancelled';
     if (input.tone === 'info' || input.bucket === 'running') return 'running';
     return 'idle';
-}
-
-function taskListStatusLabel(kind: TaskListStatusKind, lang: string): string {
-    switch (kind) {
-        case 'running': return localizeText(lang, 'In progress', '进行中', '進行中');
-        case 'completed': return localizeText(lang, 'Completed', '已完成', '已完成');
-        case 'pending': return localizeText(lang, 'Needs action', '待处理', '待處理');
-        case 'failed': return localizeText(lang, 'Needs attention', '需要处理', '需要處理');
-        case 'paused': return localizeText(lang, 'Paused', '已暂停', '已暫停');
-        case 'cancelled': return localizeText(lang, 'Cancelled', '已取消', '已取消');
-        default: return localizeText(lang, 'Not started', '未开始', '未開始');
-    }
 }
 
 /** Words that match the glyph. A paused row must not keep the generic
@@ -2777,19 +2773,25 @@ export const SidebarTaskManagement = ({
     const cloudAgentsEnabled = useCloudAgentsEnabled();
     const [cloudAgents, setCloudAgents] = useState<CloudAgentListItem[]>([]);
     const [cloudListEpoch, setCloudListEpoch] = useState(0);
-    const cloudOpenRevision = useCloudOpenRevision();
     const openCloudId = useCloudAssistantId();
     /** 云端页签选中：点了云端页签，或主面板正看着一个云端任务（行点击会像点页签一样高亮云端）。 */
     const cloudTabSelected = !remote.selected && (cloudPlaceSelected || !!openCloudId);
     useEffect(() => {
         let cancelled = false;
+        // Overlapping polls share this effect. Only the newest answer may
+        // write: adopt copies that snapshot into the open panel, so a slow
+        // older list would put a settled turn back to 进行中.
+        let generation = 0;
         const list = (window as unknown as { go?: { main?: { App?: { ListCloudAgents?: () => Promise<unknown> } } } }).go?.main?.App?.ListCloudAgents;
         if (typeof list !== 'function') return;
         const load = () => {
+            const gen = ++generation;
             void list().then((rows) => {
-                if (cancelled) return;
+                if (cancelled || gen !== generation) return;
                 const catalog = cloudAgentCatalog(rows);
-                setCloudAgents(cloudAgentsFromList(catalog.instances));
+                const items = cloudAgentsFromList(catalog.instances);
+                setCloudAgents(items);
+                adoptOpenCloudAgentSnapshot(items);
                 noteCloudAgentsEnabled(catalog.enabled);
                 if (!catalog.enabled) setCloudPlaceSelected(false);
             }).catch(() => {
@@ -3312,10 +3314,11 @@ export const SidebarTaskManagement = ({
         });
     }, [tasks, suppressedTaskKeys]);
     const visibleTasks = useMemo(
-        // The backend list is recency-ordered. Opening a task rewrites
-        // last_activity and would otherwise move that row. Default order is
-        // creation time. Pin is applied after directory folders are formed, so
-        // a pinned task inside a folder does not pull that folder to the top.
+        // The default sort is newest run first; the backend's recency order is
+        // not used. Opening a task writes no memory entry, so a click does not
+        // move the row — only a real run's writes do. Pin is applied after
+        // directory folders are formed, so a pinned task inside a folder does
+        // not pull that folder to the top.
         () => applyTaskListOrder(
             sortTaskManagementItems(
                 (remote.selected
@@ -3611,8 +3614,7 @@ export const SidebarTaskManagement = ({
                 }
             }
         }
-        const stamps = readCloudOpenStamps();
-        const cloudScored = cloudAgents.map(item => ({ id: item.id, at: cloudAgentRecency(item, stamps) }));
+        const cloudScored = cloudAgents.map(item => ({ id: item.id, at: cloudAgentRecency(item) }));
         const mixed = mixRecentEntries(
             scored.map(item => ({ key: item.key, at: item.recency })),
             cloudScored,
@@ -3626,8 +3628,7 @@ export const SidebarTaskManagement = ({
             .filter(item => mixed.order[`cloud:${item.id}`] != null)
             .sort((a, b) => (mixed.order[`cloud:${a.id}`] ?? 0) - (mixed.order[`cloud:${b.id}`] ?? 0));
         return { entries, cloud, order: mixed.order };
-        // cloudOpenRevision rereads the open stamps after a cloud row is opened.
-    }, [cloudAgents, cloudOpenRevision, recentTaskCount, remote.selected, taskFolders]);
+    }, [cloudAgents, recentTaskCount, remote.selected, taskFolders]);
     const recentTaskEntries = recentView.entries;
     const [recentFolderCollapsed, setRecentFolderCollapsed] = useState<boolean>(readRecentTaskFolderCollapsed);
     const toggleRecentFolder = useCallback(() => {
@@ -3653,12 +3654,17 @@ export const SidebarTaskManagement = ({
         if (!query) return cloudAgents;
         return cloudAgents.filter(item => (item.name || item.id).toLowerCase().includes(query));
     }, [cloudAgents, remote.selected, taskSearchQuery]);
-    // 云端页签下的列表只放云端任务，按 会话/编程 分文件夹，与本机的分组一致。
-    // 云端实例没有工作目录，目录分组不适用；文件夹顺序跟随本机保存的顺序。
+    // 云端页签下的列表只放云端任务，按 会话/编程 分文件夹，与本机的分组一致；
+    // 文件夹之间的顺序跟随本机保存的顺序。云端实例没有工作目录，目录分组不
+    // 适用；组内按最后运行时间降序（Hub 的 updated_at 只在真实轮次开始/结束
+    // 时前进，打开不写它），id 决胜保持稳定。
     const cloudFolderGroups = useMemo(() => {
         const buckets: Record<MovableTaskListFolderKind, CloudAgentListItem[]> = { session: [], coding: [] };
         for (const item of visibleCloudAgents) {
             buckets[item.kind === 'coding' ? 'coding' : 'session'].push(item);
+        }
+        for (const kind of Object.keys(buckets) as MovableTaskListFolderKind[]) {
+            buckets[kind].sort((a, b) => cloudAgentRecency(b) - cloudAgentRecency(a) || a.id.localeCompare(b.id));
         }
         return normalizeTaskFolderOrder(taskFolderOrder)
             .map(kind => ({ kind, items: buckets[kind] }))
@@ -3667,15 +3673,13 @@ export const SidebarTaskManagement = ({
     // 云端页签的最近任务 band 只数云端实例，cap 与本机相同；搜索时和本机一样收起 band。
     const recentCloudItems = useMemo(() => {
         if (recentTaskCount <= 0 || taskSearchQuery.trim()) return [] as CloudAgentListItem[];
-        const stamps = readCloudOpenStamps();
         return cloudAgents
-            .map(item => ({ item, at: cloudAgentRecency(item, stamps) }))
+            .map(item => ({ item, at: cloudAgentRecency(item) }))
             .filter(entry => entry.at > 0)
             .sort((a, b) => b.at - a.at)
             .slice(0, recentTaskCount)
             .map(entry => entry.item);
-        // cloudOpenRevision rereads the open stamps after a cloud row is opened.
-    }, [cloudAgents, cloudOpenRevision, recentTaskCount, taskSearchQuery]);
+    }, [cloudAgents, recentTaskCount, taskSearchQuery]);
     // The band earns its place only as a subset: when every cloud task is
     // already recent it would repeat the whole list below, so the kind
     // folders stand alone.
@@ -3803,7 +3807,7 @@ export const SidebarTaskManagement = ({
         const stopped = item.status === 'stopped';
         // Only a running turn can be stopped; idle and failed instances have
         // nothing to interrupt, so the menu omits the item entirely.
-        const running = cloudTurnRunning(item.id, item.status);
+        const running = cloudTurnRunning(item.id, item.status, item.lastTurnStatus || '', item.lastTurnRequestId || '');
         const stopOrResumeItem: TaskContextMenuItem | null = stopped
             ? {
                 label: textForLang(lang, 'Resume', '恢复', '恢復'),
@@ -3903,14 +3907,13 @@ export const SidebarTaskManagement = ({
         ];
         return items;
     };
-    const renderCloudRow = (item: CloudAgentListItem, opts?: { order?: number; subtitle?: 'kind' | 'status' | 'none'; showPlace?: boolean }) => (
+    const renderCloudRow = (item: CloudAgentListItem, opts?: { order?: number; showPlace?: boolean }) => (
         <CloudAgentListRow
             key={item.id}
             item={item}
             lang={lang}
             active={openCloudId === item.id}
             order={opts?.order}
-            subtitle={opts?.subtitle ?? 'none'}
             showPlace={opts?.showPlace ?? false}
             timeLabel={taskRecentTimeLabel(item.updatedAt, lang)}
             onOpen={() => openCloudRow(item)}

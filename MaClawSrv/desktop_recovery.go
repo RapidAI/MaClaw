@@ -852,6 +852,40 @@ func desktopRecFirstLine(s string) string {
 	return s
 }
 
+var desktopRecPicturesExpectRe = regexp.MustCompile(`pictures_kept\s*>=\s*(\d+)`)
+
+// Facts a publish trial can never report: the test fills and inserts but
+// never submits. Accepting them dooms the trial to "inconclusive" after the
+// work is already done (Bot 4, run_941b429a); drop them when other measured
+// facts remain, and refuse up front when they are all the model offered.
+var desktopRecTrialImpossibleFacts = map[string]bool{
+	"published": true,
+}
+
+// desktopRecSanitizePublishExpect normalizes publish-trial expectations and
+// reports the impossible ones it removed.
+func desktopRecSanitizePublishExpect(expect []string) ([]string, []string) {
+	out := make([]string, 0, len(expect))
+	var dropped []string
+	for _, x := range expect {
+		if ex, err := recovery.ParseExpectation(x); err == nil && desktopRecTrialImpossibleFacts[ex.Fact] {
+			dropped = append(dropped, ex.String())
+			continue
+		}
+		// A publish trial inserts at most trial_pictures (1..3), never the
+		// whole set. Requiring pictures_kept>=6 makes a passing 3-picture
+		// trial look refuted (Bot 1, run_79f7bd73), so cap the check at the
+		// largest possible trial measurement.
+		if m := desktopRecPicturesExpectRe.FindStringSubmatch(x); len(m) == 2 {
+			if n, _ := strconv.Atoi(m[1]); n > 3 {
+				x = desktopRecPicturesExpectRe.ReplaceAllString(x, "pictures_kept>=3")
+			}
+		}
+		out = append(out, x)
+	}
+	return out, dropped
+}
+
 // ---- action=recover ----
 
 func desktopRecover(request agentruntime.TurnRequest, scope agentruntime.Scope, args map[string]any) (string, error) {
@@ -927,17 +961,28 @@ func desktopRecover(request agentruntime.TurnRequest, scope agentruntime.Scope, 
 			return "", fmt.Errorf("recover: params: %v", err)
 		}
 	}
+	expect := desktopStrList(args, "expect")
+	var droppedExpect []string
+	if strings.HasPrefix(goal, "publish|") {
+		expect, droppedExpect = desktopRecSanitizePublishExpect(expect)
+		if len(expect) == 0 && len(droppedExpect) > 0 {
+			return "", fmt.Errorf("recover: a publish trial never submits, so it cannot measure %s; expect facts the trial reports, e.g. pictures_kept>=2 or regression==0", strings.Join(droppedExpect, ", "))
+		}
+	}
 	p := recovery.Proposal{
 		Hypothesis:  desktopArg(args, "hypothesis"),
 		Uncertainty: desktopArg(args, "uncertainty"),
 		Strategy:    desktopArg(args, "strategy"),
 		Params:      params,
 		Test:        desktopArg(args, "test"),
-		Expect:      desktopStrList(args, "expect"),
+		Expect:      expect,
 	}
 	text, err := eng.Propose(sk, goal, scope.RunID, p, validate)
 	if err != nil {
 		return "", err
+	}
+	if len(droppedExpect) > 0 {
+		text += "\nNote: ignored impossible publish-trial expectation(s) " + strings.Join(droppedExpect, ", ") + "; a trial never submits, so it cannot measure publication."
 	}
 	desktopRecNoteRunGoal(scope.RunID, sk+"\x01"+goal)
 	log.Printf("[recovery] goal=%s hypothesis registered strategy=%q", goal, recovery.Sig(params))
@@ -1331,7 +1376,7 @@ func desktopRecSomeDone(best map[string]float64) bool {
 // state of any goal of this person still waiting for a diagnosis.
 func desktopRecoveryPrompt() string {
 	return "Self-correction: when a task's result can be checked from files, call action=goal_check first with goal= and criteria=[{kind:file_exists|file_min_lines|file_min_bytes|file_contains|json_min_items, path, value}] taken from the person's request, and again after each change. " +
-		"When a tool result says RECOVERY_REQUIRED, do not repeat what failed, do not blame the site without evidence, and do not lower the goal or use placeholder content: diagnose from the facts and call action=recover with hypothesis, uncertainty, strategy (meaningfully different), params (publish only: insert_prep_keys, insert_settle_ms, body_selector, title_selector, upload_selector, upload_trigger), test (publish tests use trial_pictures=1..3, which never submits) and expect (facts like pictures_kept>=2). " +
+		"When a tool result says RECOVERY_REQUIRED, do not repeat what failed, do not blame the site without evidence, and do not lower the goal or use placeholder content: diagnose from the facts and call action=recover with hypothesis, uncertainty, strategy (meaningfully different), params (publish only: insert_prep_keys, insert_settle_ms, body_selector, title_selector, upload_selector, upload_trigger), test (publish tests use trial_pictures=1..3, which never submits) and expect (facts the trial can report, like pictures_kept>=2 or regression==0; never expect published and never require more pictures than the trial inserts). " +
 		"A test's facts decide; a hypothesis is not a fact. RECOVERY_EXHAUSTED or STOPPED means stop and tell the person plainly what is done, what is missing and the evidence. "
 }
 

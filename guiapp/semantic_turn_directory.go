@@ -420,6 +420,12 @@ type semanticDirectoryExposure struct {
 	// Catalog is the discovery-only list of installed skills and ready MCP
 	// tools. Those names are petition rows. They are not grants.
 	Catalog []semanticTurnDirectoryEntry
+	// Continuable is a retired repeat family whose last command finished.
+	// The next call is that same session. It is not a spent authorization.
+	Continuable map[string]bool
+	// UnsettledRepeat is a retired repeat family whose command may still
+	// be running. Another call would run it twice.
+	UnsettledRepeat map[string]bool
 }
 
 func semanticSurfaceExposure(surface *semanticCallSurface) semanticDirectoryExposure {
@@ -429,7 +435,79 @@ func semanticSurfaceExposure(surface *semanticCallSurface) semanticDirectoryExpo
 		Retired: semanticSurfaceRetiredNames(surface),
 	}
 	exposure.AwaitingConfirm, exposure.AwaitingReceipt = semanticSurfaceAwaitingNames(surface)
+	exposure.Continuable, exposure.UnsettledRepeat = semanticSurfaceRepeatRetirement(surface)
 	return exposure
+}
+
+// A repeat family spends an invocation. The session stays. The directory
+// must not call that "本轮授权已用尽": that sentence is what sends the
+// model to a script after the governed tool has left the function list.
+const (
+	semanticRepeatContinueDiscovery = "可请愿。下一调用接着当前会话，不在当前函数列表里。"
+	semanticRepeatContinueCall      = "下一调用接着当前会话，直接调用这个名字。"
+)
+
+type retiredRepeatState int
+
+const (
+	retiredRepeatClosed retiredRepeatState = iota
+	retiredRepeatContinue
+	retiredRepeatUnsettled
+)
+
+// semanticRetiredRepeatState is the repeat-family reading of a retired
+// name. Continue means the last command finished and the next invocation
+// is the same session. Unsettled means that command may still be running.
+// A one-shot family stays closed. Send, deliver, and generate_pdf do not
+// open another invocation.
+func semanticRetiredRepeatState(surface *semanticCallSurface, name string) retiredRepeatState {
+	grant, ok := semanticRetiredGrantForName(surface, name)
+	if !ok {
+		return retiredRepeatClosed
+	}
+	selection, found := semanticSelectionByID(surface.plan, grant.SelectionID)
+	if !found || !tool.IterativeRepeatCapability(selection) {
+		return retiredRepeatClosed
+	}
+	if repeatSelectionSpent(surface, grant.SelectionID) {
+		if selectionSpentListsNext(surface, grant.SelectionID) {
+			return retiredRepeatContinue
+		}
+		return retiredRepeatClosed
+	}
+	if surface.executor == nil {
+		return retiredRepeatClosed
+	}
+	record, err := surface.executor.Execution(surface.scope, grant.SelectionID)
+	if err != nil || record.State != tool.PlanExecutionUnknown {
+		return retiredRepeatClosed
+	}
+	return retiredRepeatUnsettled
+}
+
+func semanticSurfaceRepeatRetirement(surface *semanticCallSurface) (continuable, unsettled map[string]bool) {
+	if surface == nil {
+		return nil, nil
+	}
+	for key, grant := range surface.retiredGrants {
+		selection, found := semanticSelectionByID(surface.plan, grant.SelectionID)
+		if !found || !tool.IterativeRepeatCapability(selection) {
+			continue
+		}
+		switch semanticRetiredRepeatState(surface, key) {
+		case retiredRepeatContinue:
+			if continuable == nil {
+				continuable = map[string]bool{}
+			}
+			addSemanticDirectoryNames(continuable, key, grant)
+		case retiredRepeatUnsettled:
+			if unsettled == nil {
+				unsettled = map[string]bool{}
+			}
+			addSemanticDirectoryNames(unsettled, key, grant)
+		}
+	}
+	return continuable, unsettled
 }
 
 func writeSemanticTurnDirectory(b *strings.Builder, result intent.ClassificationResult, exposure semanticDirectoryExposure) {
@@ -451,6 +529,14 @@ func writeSemanticTurnDirectory(b *strings.Builder, result intent.Classification
 				// the model to finish the send with something else.
 				fmt.Fprintf(b, "- %s — %s 等待用户确认，不要再次调用，也不要用其它工具完成该动作。\n", entry.Name, entry.Summary)
 			case exposure.AwaitingReceipt[entry.Name]:
+				fmt.Fprintf(b, "- %s — %s 结果未定，不要再次调用。\n", entry.Name, entry.Summary)
+			case exposure.Retired[entry.Name] && exposure.Continuable[entry.Name]:
+				sentence := semanticRepeatContinueCall
+				if intent.ClassificationIsModelDiscovery(result) {
+					sentence = semanticRepeatContinueDiscovery
+				}
+				fmt.Fprintf(b, "- %s — %s %s\n", entry.Name, entry.Summary, sentence)
+			case exposure.Retired[entry.Name] && exposure.UnsettledRepeat[entry.Name]:
 				fmt.Fprintf(b, "- %s — %s 结果未定，不要再次调用。\n", entry.Name, entry.Summary)
 			case exposure.Retired[entry.Name]:
 				fmt.Fprintf(b, "- %s — %s 本轮授权已用尽，不要调用。\n", entry.Name, entry.Summary)

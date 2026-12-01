@@ -3,8 +3,9 @@ package corelib
 import "strings"
 
 const (
-	CapabilityTypeSkill = "skill"
-	CapabilityTypeMCP   = "mcp"
+	CapabilityTypeSkill  = "skill"
+	CapabilityTypeMCP    = "mcp"
+	CapabilityTypePlugin = "plugin"
 
 	CapabilitySourceEnterpriseHub = "enterprise_hub"
 	CapabilitySourceHubCenter     = "hubcenter"
@@ -115,6 +116,8 @@ func NormalizeCapabilityType(capabilityType string) string {
 		return CapabilityTypeSkill
 	case "mcp", "mcps", "mcp_server", "mcp-server", "mcpserver", "model_context_protocol":
 		return CapabilityTypeMCP
+	case "plugin", "plugins", "go_module":
+		return CapabilityTypePlugin
 	default:
 		return strings.TrimSpace(strings.ToLower(capabilityType))
 	}

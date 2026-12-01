@@ -104,6 +104,7 @@
       set('catalogSubTabAll', shSay('All'));
       set('catalogSubTabSkill', 'Skill');
       set('catalogSubTabMCP', 'MCP');
+      set('catalogSubTabPlugin', currentLang==='zh'?'\u63d2\u4ef6':currentLang==='mn'?'\u041f\u043b\u0430\u0433\u0438\u043d':'Plugins');
       set('catalogSubTabWorkflow', shSay('Workflow'));
       set('catalogSubTabApp', 'MaClaw APP');
     }

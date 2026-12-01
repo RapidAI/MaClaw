@@ -6487,6 +6487,16 @@ func canonicalCallArgs(raw string) (string, bool) {
 
 func authorizeLoopTool(cb LoopCallbacks, name, argsJSON string) (ToolExecutionResult, bool) {
 	dualEval := resolveDualEvalDecision(cb, name, argsJSON)
+	if gate, ok := cb.(DesktopFinishGate); ok {
+		if armed, finishTool := gate.DesktopFinishArmed(); armed && finishTool != "" {
+			if strings.TrimSpace(name) != strings.TrimSpace(finishTool) || desktopCalledAction(argsJSON) != "finish" {
+				return ToolExecutionResult{
+					Result:  "Error: this step may only call " + strings.TrimSpace(finishTool) + " with action=finish",
+					Outcome: ToolExecutionOutcomeError,
+				}, true
+			}
+		}
+	}
 	// Host grant/policy boundaries win over the adaptive light allowlist.
 	// A governed lookup that denies write_file/web_fetch must not emit the
 	// light-upgrade hint ("set PROFILE=full"); that text made the model ask
@@ -6739,13 +6749,13 @@ func buildToolsForModelRequest(cb LoopCallbacks, userText string, iteration int)
 		tools = cb.BuildTools(userText)
 	}
 	tools = FilterToolDefinitionsByAuthorizer(cb, tools)
+	if pinner, ok := cb.(PromptToolPinner); ok {
+		tools = pinner.PinModelTools(tools)
+	}
 	if gate, ok := cb.(DesktopFinishGate); ok {
 		if armed, name := gate.DesktopFinishArmed(); armed {
 			tools = finishOnlyTools(tools, name)
 		}
-	}
-	if pinner, ok := cb.(PromptToolPinner); ok {
-		tools = pinner.PinModelTools(tools)
 	}
 	// The host directory is written inside BuildTools, before this filter and
 	// pin. Give it the slice that will actually be sent.

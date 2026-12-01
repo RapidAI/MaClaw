@@ -22,6 +22,7 @@
 package embedding
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"math"
@@ -503,16 +504,27 @@ func (q *Qwen3Embedder) Tokenize(text string) []int {
 // the kernels saturate memory bandwidth around 4 threads, and past that point
 // extra threads cost CPU without buying latency).
 func (q *Qwen3Embedder) Embed(text string) ([]float32, error) {
-	return q.embed(text, EmbedThreads())
+	return q.embed(context.Background(), text, EmbedThreads())
+}
+
+// EmbedWithRoleContext is EmbedWithRole that stops between transformer layers
+// when ctx ends. A search deadline can abandon the forward; Embed itself stays
+// unbounded for callers that have no context.
+func (q *Qwen3Embedder) EmbedWithRoleContext(ctx context.Context, text string, role Role) ([]float32, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	q.ensurePrefix(role)
+	return q.embed(ctx, ApplyQwen3Prompt(text, role), EmbedThreads())
 }
 
 // EmbedConcurrent is Embed with single-threaded kernels, for callers that
 // parallelise across texts (EmbedBatch).
 func (q *Qwen3Embedder) EmbedConcurrent(text string) ([]float32, error) {
-	return q.embed(text, 1)
+	return q.embed(context.Background(), text, 1)
 }
 
-func (q *Qwen3Embedder) embed(text string, maxWorkers int) (vec []float32, err error) {
+func (q *Qwen3Embedder) embed(ctx context.Context, text string, maxWorkers int) (vec []float32, err error) {
 	// Degrade, never crash: a kernel/tokenizer panic (bad file content that
 	// passed the loader, an ISA quirk) becomes an error for this call. This
 	// also covers EmbedBatch workers, where a panic would kill the process.
@@ -524,6 +536,9 @@ func (q *Qwen3Embedder) embed(text string, maxWorkers int) (vec []float32, err e
 	if q == nil || q.tokenizer == nil {
 		return nil, ErrEmbedderClosed
 	}
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if !q.inflight.acquire() {
 		return nil, ErrEmbedderClosed
 	}
@@ -532,13 +547,19 @@ func (q *Qwen3Embedder) embed(text string, maxWorkers int) (vec []float32, err e
 	if len(ids) == 0 {
 		return nil, fmt.Errorf("qwen3: empty token sequence")
 	}
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if v, ok := q.embedGPU([][]int{ids}); ok {
+		if ctx != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return v[0], nil
 	}
 	pre := q.matchPrefix(ids)
 	s := q.getScratch(len(ids) + 8) // +8: room for the 8-row matmul padding after a prefix
 	defer q.putScratch(s)
-	h, err := q.forwardFrom(ids, pre, nil, s, maxWorkers)
+	h, err := q.forwardPool(ids, pre, nil, s, maxWorkers, nil, ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -689,7 +710,7 @@ func (q *Qwen3Embedder) forward(ids []int, s *qwen3Scratch, maxWorkers int) ([]f
 // capture. Returns the final-normed hidden state of the last token (aliases
 // scratch; caller copies). s must hold len(ids)+8 rows.
 func (q *Qwen3Embedder) forwardFrom(ids []int, pre, capture *qwen3PrefixKV, s *qwen3Scratch, maxWorkers int) ([]float32, error) {
-	return q.forwardPool(ids, pre, capture, s, maxWorkers, nil)
+	return q.forwardPool(ids, pre, capture, s, maxWorkers, nil, nil)
 }
 
 // forwardPool is forwardFrom that, when rowSum != nil (len dim), also adds the
@@ -697,7 +718,7 @@ func (q *Qwen3Embedder) forwardFrom(ids []int, pre, capture *qwen3PrefixKV, s *q
 // mean pooling. rowSum != nil disables the last-layer prune (all rows must
 // reach the output norm); rowSum == nil is exactly the forwardFrom path, so
 // the retrieval / Layer 2 last-token vector is unchanged byte for byte.
-func (q *Qwen3Embedder) forwardPool(ids []int, pre, capture *qwen3PrefixKV, s *qwen3Scratch, maxWorkers int, rowSum []float32) ([]float32, error) {
+func (q *Qwen3Embedder) forwardPool(ids []int, pre, capture *qwen3PrefixKV, s *qwen3Scratch, maxWorkers int, rowSum []float32, ctx context.Context) ([]float32, error) {
 	hp := q.hp
 	P := 0
 	if pre != nil {
@@ -772,6 +793,9 @@ func (q *Qwen3Embedder) forwardPool(ids []int, pre, capture *qwen3PrefixKV, s *q
 		}
 		half := hp.HeadDim / 2
 		for li := range q.layers {
+			if ctx != nil && ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			l := &q.layers[li]
 			rows(func(r0, r1 int) {
 				tensor.RMSNormRows(normed[r0*dim:], x[r0*dim:], l.attnNormW, r1-r0, dim, eps)
@@ -850,6 +874,9 @@ func (q *Qwen3Embedder) forwardPool(ids []int, pre, capture *qwen3PrefixKV, s *q
 	attnM, projM := s.attn[:mr*qDim], s.proj[:mr*dim]
 	gateM, upM := s.gate[:mr*ffDim], s.up[:mr*ffDim]
 	for li := range q.layers {
+		if ctx != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		l := &q.layers[li]
 		tensor.RMSNormRows(normed, x, l.attnNormW, seq, dim, eps)
 		tensor.MatMulQ8N(qbM, normedM, &l.wq, mr, qDim, dim, maxWorkers)

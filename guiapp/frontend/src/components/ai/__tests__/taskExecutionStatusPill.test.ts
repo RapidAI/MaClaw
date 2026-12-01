@@ -20,9 +20,20 @@ describe("task execution header pending pill", () => {
         expect(css).not.toContain("#App[data-ai-theme='dark'] .mc-task-execution-status--pending");
     });
 
-    it("leaves pending execution steps on the warning color", () => {
-        expect(css).toMatch(
-            /#App \.mc-execution-step\[data-status='pending'\] \{\s*background: color-mix\(in srgb, var\(--theme-warning\) 11%, var\(--mc-surface\)\) !important;/,
+    it("keeps pending execution steps on the quiet neutral trio", () => {
+        // Reversed on 2026-12-01: pending is the default state of a fresh
+        // multi-step plan, and the old --theme-warning amber row wash painted
+        // the whole panel tan. Steps now share the header pill's quiet
+        // --mc-wait-* treatment with muted text (see AGENTS.md plan-confirmation
+        // chrome note); amber stays reserved for genuine needs-action chips.
+        const match = css.match(
+            /#App \.mc-execution-step\[data-status='pending'\] \{([^}]*)\}/,
         );
+        expect(match).not.toBeNull();
+        const rule = match?.[1] ?? "";
+        expect(rule).toContain("background: var(--mc-wait-bg) !important;");
+        expect(rule).toContain("border-color: var(--mc-wait-border) !important;");
+        expect(rule).toContain("color: var(--mc-muted) !important;");
+        expect(rule).not.toContain("--theme-warning");
     });
 });

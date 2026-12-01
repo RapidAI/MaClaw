@@ -268,7 +268,9 @@ func normalizeFramelessTopInset(physicalInset, dpi int) int {
 
 func (a *App) platformStartup() {
 	ensureHiddenHostConsole()
-	prewarmWindowsCodingToolchain()
+	// The toolchain walk stays out of this call. Main runs platformStartup
+	// before the event loop, and the walk reads the Visual Studio registry
+	// and Program Files. startup() starts it after the splash is up.
 }
 
 var hiddenHostConsoleOnce sync.Once

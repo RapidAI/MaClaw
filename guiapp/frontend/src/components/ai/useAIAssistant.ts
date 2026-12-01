@@ -541,6 +541,8 @@ interface AIAssistantResponseRecoverableSession {
 
 interface AIAssistantPreferences {
     showTraceEntry: boolean;
+    /** Gates the compact Turn chip, verbose token counters and session_tokens. */
+    showTokenUsage: boolean;
 }
 
 /** Interactive long-form recording session opened via record_audio. */
@@ -2814,6 +2816,12 @@ function isTurnMetaFieldLabel(label: string): boolean {
     return label.trim().toLowerCase() === 'turn';
 }
 
+// Backend attaches raw session token sums for observability (Internal: true);
+// the chat renders them only when the operator enables token usage.
+function isSessionTokenFieldLabel(label: string): boolean {
+    return label.trim().toLowerCase() === 'session_tokens';
+}
+
 // Backend attaches raw cost fields for observability (Internal: true); the
 // chat UI must never render money amounts.
 function isInternalCostFieldLabel(label: string): boolean {
@@ -2846,11 +2854,14 @@ function formatCompactTokenCount(n: number): string {
     return `${Math.round(n / 1000)}k`;
 }
 
-/** Always-on compact turn chip: route + model + tokens (no cost display). */
+/** Compact turn chip: route + model + tokens (no cost display). The caller
+ * renders it only when the token-usage preference (show_token_usage) is on. */
 function turnMetaCounterFields(
     raw: AIAssistantSendResult,
     existingFields?: Array<{ label: string; value: string }>,
 ): Array<{ label: string; value: string }> {
+    // The caller gates this on the token-usage preference; an existing Turn
+    // field (deduped here) would only come from a backend-provided label.
     if ((existingFields || []).some(field => isTurnMetaFieldLabel(field.label))) {
         return [];
     }
@@ -2915,8 +2926,8 @@ function numericTokenFieldValue(...values: unknown[]): number | undefined {
     return undefined;
 }
 
-function tokenUsageCounterFields(raw: AIAssistantSendResult, showDetailEntry: boolean, existingFields?: Array<{ label: string; value: string }>): Array<{ label: string; value: string }> {
-    if (!showDetailEntry) return [];
+function tokenUsageCounterFields(raw: AIAssistantSendResult, showTokenUsage: boolean, existingFields?: Array<{ label: string; value: string }>): Array<{ label: string; value: string }> {
+    if (!showTokenUsage) return [];
     const existingLabels = new Set((existingFields || []).map(field => field.label.trim().toLowerCase()));
     const fields: Array<{ label: string; value: string }> = [];
     const add = (label: string, value?: number) => {
@@ -2933,8 +2944,13 @@ function tokenUsageCounterFields(raw: AIAssistantSendResult, showDetailEntry: bo
     add('Cache write tokens', numericTokenFieldValue(raw.cache_write_tokens, raw.CacheWriteTokens));
     return fields;
 }
-function normalizeResponseFields(fields: any, showDetailEntry = false): Array<{ label: string; value: string }> | undefined {
+function normalizeResponseFields(
+    fields: any,
+    options: { showTraceEntry?: boolean; showTokenUsage?: boolean } = {},
+): Array<{ label: string; value: string }> | undefined {
     if (!Array.isArray(fields) || fields.length === 0) return undefined;
+    const showTraceEntry = !!options.showTraceEntry;
+    const showTokenUsage = !!options.showTokenUsage;
     const normalized = fields
         .filter(field => field && typeof field === 'object')
         .map(field => ({
@@ -2943,12 +2959,15 @@ function normalizeResponseFields(fields: any, showDetailEntry = false): Array<{ 
         }))
         .filter(field => field.label && field.value)
         .filter(field => !isBrowserEchoFieldLabel(field.label))
-        // Default chat: keep compact Turn chip; hide verbose token/route breakdown
-        // and internal cost fields.
-        .filter(field => showDetailEntry
-            ? !isInternalCostFieldLabel(field.label)
-            : (isTurnMetaFieldLabel(field.label)
-                || (!isTokenFieldLabel(field.label) && !isVerboseRouteFieldLabel(field.label) && !isInternalCostFieldLabel(field.label))));
+        .filter(field => {
+            // Money never renders. Token usage (session sums, verbose counters,
+            // the Turn chip) follows show_token_usage; verbose route labels are
+            // run details and follow show_ai_trace_entry.
+            if (isInternalCostFieldLabel(field.label)) return false;
+            if (isSessionTokenFieldLabel(field.label) || isTokenFieldLabel(field.label) || isTurnMetaFieldLabel(field.label)) return showTokenUsage;
+            if (isVerboseRouteFieldLabel(field.label)) return showTraceEntry;
+            return true;
+        });
     return normalized.length > 0 ? normalized : undefined;
 }
 
@@ -3056,11 +3075,16 @@ function normalizeRecoverableSession(raw: AIAssistantResponseRecoverableSession 
     };
 }
 
-function normalizeSendResponse(response: AIAssistantSendResult | null | undefined, showDetailEntry = false): AIAssistantSendResult {
+function normalizeSendResponse(
+    response: AIAssistantSendResult | null | undefined,
+    preferences?: { showTraceEntry?: boolean; showTokenUsage?: boolean },
+): AIAssistantSendResult {
+    const showTraceEntry = !!preferences?.showTraceEntry;
+    const showTokenUsage = !!preferences?.showTokenUsage;
     const raw = response || {};
-    const normalizedFields = normalizeResponseFields(raw.fields ?? raw.Fields, showDetailEntry);
-    const counterFields = tokenUsageCounterFields(raw, showDetailEntry, normalizedFields);
-    const turnFields = turnMetaCounterFields(raw, mergeResponseFields(normalizedFields, counterFields));
+    const normalizedFields = normalizeResponseFields(raw.fields ?? raw.Fields, { showTraceEntry, showTokenUsage });
+    const counterFields = tokenUsageCounterFields(raw, showTokenUsage, normalizedFields);
+    const turnFields = showTokenUsage ? turnMetaCounterFields(raw, mergeResponseFields(normalizedFields, counterFields)) : [];
     return {
         ...raw,
         text: sanitizeAIAssistantFinalText(typeof raw.text === 'string' ? raw.text : (typeof raw.Text === 'string' ? raw.Text : '')),
@@ -4741,7 +4765,7 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
     }, []);
     const [selectedFilePaths, setSelectedFilePaths] = useState<string[]>([]);
     const [trialReflectEnabled, setTrialReflectEnabled] = useState(false);
-    const [preferences, setPreferences] = useState<AIAssistantPreferences>({ showTraceEntry: false });
+    const [preferences, setPreferences] = useState<AIAssistantPreferences>({ showTraceEntry: false, showTokenUsage: false });
     const [responseActivityTimeoutSec, setResponseActivityTimeoutSec] = useState(DEFAULT_AGENT_TIMEOUT_SEC);
     const [initStatus, setInitStatus] = useState<AIAssistantInitStatus>("connecting");
     const [scrollToTopSeq, setScrollToTopSeq] = useState(0);
@@ -5125,21 +5149,27 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
             .then(config => {
                 if (!cancelled) {
                     const appConfig = new corelib.AppConfig(config || {});
-                    setPreferences({ showTraceEntry: !!appConfig?.show_ai_trace_entry });
+                    setPreferences({
+                        showTraceEntry: !!appConfig?.show_ai_trace_entry,
+                        showTokenUsage: !!appConfig?.show_token_usage,
+                    });
                     setTrialReflectEnabled(!!appConfig?.trial_reflect_enabled);
                     setResponseActivityTimeoutSec(normalizeAgentTimeoutSeconds(appConfig?.agent_response_timeout_sec));
                 }
             })
             .catch(() => {
                 if (!cancelled) {
-                    setPreferences({ showTraceEntry: false });
+                    setPreferences({ showTraceEntry: false, showTokenUsage: false });
                     setResponseActivityTimeoutSec(DEFAULT_AGENT_TIMEOUT_SEC);
                 }
             });
         const handleConfigChanged = (cfg?: unknown) => {
             if (cancelled) return;
             const appConfig = new corelib.AppConfig(cfg || {});
-            setPreferences({ showTraceEntry: !!appConfig?.show_ai_trace_entry });
+            setPreferences({
+                showTraceEntry: !!appConfig?.show_ai_trace_entry,
+                showTokenUsage: !!appConfig?.show_token_usage,
+            });
             setTrialReflectEnabled(!!appConfig?.trial_reflect_enabled);
             setResponseActivityTimeoutSec(normalizeAgentTimeoutSeconds(appConfig?.agent_response_timeout_sec));
         };
@@ -6803,7 +6833,7 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
             // process our own response. Filtering by session_key here would cause
             // the round to never finalize if the user switches tabs mid-stream,
             // permanently locking the input box.
-            const normalized = normalizeSendResponse(resp, preferences.showTraceEntry);
+            const normalized = normalizeSendResponse(resp, preferences);
             const responseRequestId = resolveSendRequestID(normalized) || '';
             const quietContinuation = responseIsQuietContinuation(normalized);
             const hidden = offscreenLiveRoundsByRequestRef.current.get(responseRequestId);
@@ -7331,7 +7361,7 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
             const rawResponse = await SendAIAssistantMessage(
                 buildAIAssistantSendPayload(outgoingText, requestId, recentMessages, { ...options, lang: options?.lang || uiLang }) as unknown as main.AIAssistantSendRequest
             ) as AIAssistantSendResult;
-            const response = normalizeSendResponse(rawResponse, preferences.showTraceEntry);
+            const response = normalizeSendResponse(rawResponse, preferences);
             const responseRequestId = resolveSendRequestID(response);
             const effectiveRequestId = responseRequestId || requestId;
             cleanupRequestId = effectiveRequestId;
@@ -8546,7 +8576,7 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
                 app_id: typeof appId === "string" ? appId : undefined,
                 session_id: typeof sessionId === "string" ? sessionId : undefined,
             }) as AIAssistantSendResult | null | undefined;
-            const response = normalizeSendResponse(rawResponse, preferences.showTraceEntry);
+            const response = normalizeSendResponse(rawResponse, preferences);
             const workflowSubmitAccepted = isWorkflowFormSubmit && !response.error;
             if (workflowSubmitAccepted && !response.keep_panel) {
                 updateVisibleAgentViewForSession(workflowSubmitSessionKey, current => current?.id === viewId ? null : current);

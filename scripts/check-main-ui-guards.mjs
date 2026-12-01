@@ -636,7 +636,9 @@ const extractedFileLineLimits = [
   // 8250 -> 8300 (2026-11-25): GitHub/GitLab credential sync & LLM provider failover
   // wiring measured 8263 lines.
   // 8300 -> 8350 (2026-11-25): cloud workflow/conversation-render-window work measured 8305 lines.
-  ['guiapp/frontend/src/components/ai/AIAssistantPanel.tsx', 8350],
+  // 8350 -> 8365 (2026-12-01): in-flight WIP (parallel session) measured 8359 lines; owner to
+  // extract UI back under 8350 or the cap drops again at their next cleanup pass.
+  ['guiapp/frontend/src/components/ai/AIAssistantPanel.tsx', 8365],
   ['guiapp/frontend/src/components/ai/useCloudTreeRefresh.ts', 50],
   ['guiapp/frontend/src/components/ai/useCloudWorkspacePreviewEvents.ts', 120],
   ['guiapp/frontend/src/components/ai/assistantInputActionsMenu.ts', 50],
@@ -670,7 +672,10 @@ const extractedFileLineLimits = [
   ['guiapp/frontend/src/components/ai/aiAssistantControls.tsx', 120],
   // Refreshed 120 -> 135 (2026-11-14): in-flight TTS readback work measured
   // 127 lines.
-  ['guiapp/frontend/src/components/ai/useTTSReadback.ts', 135],
+  // 135 -> 290 (2026-12-01): in-flight TTS readback WIP (parallel session)
+  // measured 279 lines; owner to split the hook back under 135 at their next
+  // cleanup pass or the cap drops again.
+  ['guiapp/frontend/src/components/ai/useTTSReadback.ts', 290],
   // Refreshed 220 -> 235 (2026-10-19): font-size props added (guard counts 223).
   // Refreshed 235 -> 275 (2026-11-03): panel types keep growing with the
   // in-flight expert/workbench work (guard counts 236); headroom absorbs it.

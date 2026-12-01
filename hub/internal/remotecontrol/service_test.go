@@ -525,6 +525,15 @@ func TestFetchFileOpPermissions(t *testing.T) {
 	}
 }
 
+func TestCloudVisualPreviewOpAllowsView(t *testing.T) {
+	if !allowedOp(OpCloudVisualPreview) {
+		t.Fatal("cloud_visual_preview must be a known op")
+	}
+	if !permissionAllows(PermView, OpCloudVisualPreview) || !permissionAllows(PermOperate, OpCloudVisualPreview) {
+		t.Fatal("cloud_visual_preview must be allowed for view and operate grants")
+	}
+}
+
 func TestCloudArchiveOpsAllowViewGrants(t *testing.T) {
 	for _, op := range []string{OpCloudPackDir, OpCloudReadArchive, OpCloudDeleteArchive} {
 		if !allowedOp(op) {

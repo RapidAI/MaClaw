@@ -26,7 +26,7 @@ ed.addEventListener('paste', async ev => {
   const fd = new FormData(); fd.append('file', f);
   const r = await fetch('/up', {method: 'POST', body: fd});
   const u = await r.text();
-  ed.textContent += '\n![在这里插入图片描述](' + u + ')\n';
+  ed.textContent += '\n![在这里插入图片描述](' + u + ')\n'; const im = document.createElement('img'); im.src = u; ed.appendChild(im);
   if (window.__double) { ed.textContent += '\n![在这里插入图片描述](' + u + ')\n'; window.__double = false; }
   busy = false;
   autosave();

@@ -54,6 +54,9 @@ type CustomLLM struct {
 	// high | max | none). SaveLLM mirrors it onto the instance spec so the
 	// official fallback branch applies it too.
 	ThinkingMode string `json:"thinking_mode,omitempty"`
+	// SupportsVision is the desktop provider's image-input flag for this
+	// model. Official turns set it themselves and do not read this field.
+	SupportsVision bool `json:"supports_vision,omitempty"`
 }
 
 // normalizeThinkingLevel folds a desktop thinking level to the values
@@ -206,6 +209,7 @@ func (rt *Runtime) llmConfig(inst *instance) (corelib.AppConfig, error) {
 				ContextLength:   secret.ContextLength,
 				TimeoutSec:      secret.TimeoutSec,
 				MaxOutputTokens: secret.MaxOutputTokens,
+				SupportsVision:  secret.SupportsVision,
 			}},
 		}, nil
 	}
@@ -221,12 +225,13 @@ func (rt *Runtime) llmConfig(inst *instance) (corelib.AppConfig, error) {
 	return corelib.AppConfig{
 		MaclawLLMThinkingMode: normalizeThinkingLevel(inst.meta.LLMThinkingMode),
 		MaclawLLMProviders: []corelib.MaclawLLMProvider{{
-			Name:     "hub-llm",
-			URL:      strings.TrimRight(inst.meta.HubLoopback, "/"),
-			Key:      officialKey,
-			Model:    model,
-			Protocol: "openai",
-			WireAPI:  "responses",
+			Name:           "hub-llm",
+			URL:            strings.TrimRight(inst.meta.HubLoopback, "/"),
+			Key:            officialKey,
+			Model:          model,
+			Protocol:       "openai",
+			WireAPI:        "responses",
+			SupportsVision: true,
 		}},
 	}, nil
 }

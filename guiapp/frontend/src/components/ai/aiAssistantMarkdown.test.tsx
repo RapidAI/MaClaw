@@ -4053,3 +4053,54 @@ describe("renderMessage assistant display guard", () => {
         expect(screen.queryByTestId("assistant-chat-tail-ai-plain-ai")).toBeNull();
     });
 });
+
+describe("renderMessage plan-gate headings", () => {
+    // The plan-approval headings get the .aamd-plan-title accent treatment
+    // (exact-match; see renderMarkdownLine). A backend rewording silently
+    // reverts to plain headings — these tests pin the three live strings so
+    // that drift is visible in review instead of silent.
+    const planGateCases = ["需要确认执行计划", "本轮需求理解", "需求理解"];
+
+    for (const heading of planGateCases) {
+        it(`marks ## ${heading} as a plan-gate title`, () => {
+            const { container, unmount } = render(<div>{renderMessage({
+                id: `gate-${heading}`,
+                role: "assistant",
+                content: `## ${heading}\n\n确认后才会改文件。`,
+                timestamp: 1,
+            }, vi.fn(), lightTheme, false, "", "zh", false)}</div>);
+            const node = container.querySelector(".aamd-plan-title");
+            expect(node).not.toBeNull();
+            expect(node?.textContent).toContain(heading);
+            unmount();
+        });
+    }
+
+    it("leaves other headings and deeper levels as plain markdown", () => {
+        // Not plan-approval text, so the coding-audit stripper removes `### T…`
+        // step sections from a bare assistant bubble; use a plain h3 to probe
+        // the heading branch itself.
+        const { container, unmount } = render(<div>{renderMessage({
+            id: "plain-headings",
+            role: "assistant",
+            content: "## 普通章节\n\n### 普通小节\n\n正文。",
+            timestamp: 1,
+        }, vi.fn(), lightTheme, false, "", "zh", false)}</div>);
+        expect(container.querySelector(".aamd-plan-title")).toBeNull();
+        expect(container.textContent).toContain("普通章节");
+        expect(container.textContent).toContain("普通小节");
+        unmount();
+    });
+
+    it("keeps the plan-gate heading above the deeper step sections", () => {
+        const { container, unmount } = render(<div>{renderMessage({
+            id: "gate-with-steps",
+            role: "assistant",
+            content: "## 需要确认执行计划\n\n确认后才会改文件。共 **3** 步。\n\n### T1: 探索仓库\n\n### T2: 实现\n",
+            timestamp: 1,
+        }, vi.fn(), lightTheme, false, "", "zh", false)}</div>);
+        expect(container.querySelector(".aamd-plan-title")?.textContent).toContain("需要确认执行计划");
+        expect(container.textContent).toContain("T1: 探索仓库");
+        unmount();
+    });
+});

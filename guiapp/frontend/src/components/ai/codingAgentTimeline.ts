@@ -405,4 +405,23 @@ export class CodingAgentTrailBuilder {
         this.items = [];
         this.openThoughtId = null;
     }
+
+    /**
+     * Rewrite the newest progress row `visit` claims. `null` skips the row.
+     * The same string means the row already says the right thing.
+     */
+    replaceLatestProgress(visit: (text: string) => string | null): boolean {
+        for (let i = this.items.length - 1; i >= 0; i--) {
+            const item = this.items[i];
+            if (item.kind !== 'progress' || !item.content) continue;
+            const content = visit(item.content);
+            if (content === null) continue;
+            if (content === item.content) return false;
+            const next = this.items.slice();
+            next[i] = { ...item, content };
+            this.items = next;
+            return true;
+        }
+        return false;
+    }
 }

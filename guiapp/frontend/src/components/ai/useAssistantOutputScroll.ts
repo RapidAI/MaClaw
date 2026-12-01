@@ -478,7 +478,23 @@ export function useAssistantOutputScroll({ activityKey, conversationKey = "", ha
     }, []);
     const handleScroll = useCallback(() => {
         if (programmaticScrollRef.current || !outputContainerRef.current || outputHostHidden(outputContainerRef.current)) return;
-        const next = applyUserScrollFollow(userIntentRef.current, isAwayFromBottom(outputContainerRef.current), userScrolledUpRef.current);
+        const container = outputContainerRef.current;
+        const away = isAwayFromBottom(container);
+        // The render window's spacer correction collapses the document, so the
+        // browser clamp looks pinned. That is not the reader returning. Clearing
+        // the latch here makes the next token pin them, and the trim then parks
+        // the viewport in the spacer. An away reading is the reader leaving,
+        // even when this event is the only one (no wheel intent yet): the
+        // window keeps those rows, so the next token must not pin. Capture
+        // stays down either way; a sample from this gap is the hole.
+        if (container.hasAttribute(TRANSCRIPT_WINDOW_ADJUSTING_ATTR)) {
+            if (away && !userScrolledUpRef.current) {
+                userIntentRef.current = true;
+                commitScrolledUp(true);
+            }
+            return;
+        }
+        const next = applyUserScrollFollow(userIntentRef.current, away, userScrolledUpRef.current);
         if (next.userScrolledUp !== userScrolledUpRef.current || next.userIntent !== userIntentRef.current) {
             logAIScrollEvent("latch", {
                 ...containerMetrics(),

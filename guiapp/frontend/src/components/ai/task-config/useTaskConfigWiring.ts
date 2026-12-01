@@ -37,7 +37,7 @@ import { extractErrorMessage } from "../participantAddError";
 import { applyComposeActionToText, goalCreateCommand, hopCreateCommand, isBtwCommandText, isConversationBranchCommandText, isHistoryResetCommandText, normalizeInstallCommandText, type ComposeAction } from "../composeAction";
 import { buildOutgoingMessageMulti } from "../useAIAssistant";
 import { draftFromCreateTaskLink } from "./createTaskLinkDraft";
-import { codingDirectoryRequired, defaultTaskDraft, draftFromWizardSeed, hasWizardSeedContent, isDraftDefault, withCloudWorkspace, withExpert, withMachine, withTaskPlace, withTaskType, type MachineTarget, type NewTaskWizardSeed, type TaskDraft } from "./taskDraft";
+import { codingDirectoryRequired, defaultTaskDraft, draftFromWizardSeed, hasWizardSeedContent, isDraftDefault, localPathKey, withCloudWorkspace, withExpert, withMachine, withTaskPlace, withTaskType, type MachineTarget, type NewTaskWizardSeed, type TaskDraft } from "./taskDraft";
 import { startCloudAgentFromNewTask } from "../../layout/cloudAgentAssistant";
 import { cloudTaskPlaceSnapshot } from "../../layout/taskPlace";
 import { remoteAssistantActive, remoteMachineTargetSnapshot, remoteOpenTask, useRemoteMachineTarget } from "../../layout/remoteAssistantSession";
@@ -550,20 +550,24 @@ export function useTaskConfigWiring(options: TaskConfigWiringOptions): TaskConfi
     const taskConfigRecentPaths = useMemo(() => {
         const dirs: string[] = [];
         const seen = new Set<string>();
-        for (const path of taskConfigBrowsedPaths) {
-            if (!path || seen.has(path)) continue;
-            seen.add(path);
+        // The picker treats slash, case, and a trailing separator as one
+        // directory. Counting the raw spelling here would spend the 8 slots
+        // on duplicates and drop a later, different folder.
+        const push = (path: string) => {
+            if (dirs.length >= 8) return;
+            const key = localPathKey(path);
+            if (!key || key === "\\" || seen.has(key)) return;
+            seen.add(key);
             dirs.push(path);
-        }
+        };
+        for (const path of taskConfigBrowsedPaths) push(path);
         for (const task of taskListProp || []) {
-            const dir = String(task?.working_dir || "").trim();
-            if (!dir || seen.has(dir)) continue;
-            if (isCloudWorkspacePath(dir)) continue;
-            seen.add(dir);
-            dirs.push(dir);
             if (dirs.length >= 8) break;
+            const dir = String(task?.working_dir || "").trim();
+            if (!dir || isCloudWorkspacePath(dir)) continue;
+            push(dir);
         }
-        return dirs.slice(0, 8);
+        return dirs;
     }, [taskListProp, taskConfigBrowsedPaths]);
 
     // Native directory picker (same binding as the task-management create
@@ -579,7 +583,10 @@ export function useTaskConfigWiring(options: TaskConfigWiringOptions): TaskConfi
                 return null;
             }
             setTaskConfigError("");
-            setTaskConfigBrowsedPaths(prev => [path, ...prev.filter(p => p !== path)]);
+            setTaskConfigBrowsedPaths(prev => {
+                const key = localPathKey(path);
+                return [path, ...prev.filter(item => localPathKey(item) !== key)];
+            });
             return path;
         } catch {
             return null;

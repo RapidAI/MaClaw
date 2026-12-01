@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/remote"
 )
@@ -697,6 +698,91 @@ func TestBuildCodingSubAgentCodeFileEventsSkipsBinaryFiles(t *testing.T) {
 	events := buildCodingSubAgentCodeFileEvents("subagent-test", tmpDir, []string{"asset.bin", "invalid.txt"}, nil)
 	if len(events) != 0 {
 		t.Fatalf("events = %#v, want none", events)
+	}
+}
+
+func TestBuildCodingSubAgentCodeFileEventsEmitsImagePathOnly(t *testing.T) {
+	tmpDir := t.TempDir()
+	pngPath := filepath.Join(tmpDir, "shot.png")
+	if err := os.WriteFile(pngPath, []byte{0x89, 'P', 'N', 'G', 0, 1}, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmpDir, "asset.bin"), []byte{0, 1, 2}, 0644); err != nil {
+		t.Fatal(err)
+	}
+	svgPath := filepath.Join(tmpDir, "icon.svg")
+	if err := os.WriteFile(svgPath, []byte("<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	if !isCodePreviewImageFile("shot.png") || isCodePreviewImageFile("icon.svg") || isCodePreviewImageFile("asset.bin") {
+		t.Fatal("image classification drifted from the preview pane")
+	}
+	if !cloudAgentInAppPreviewExt("assets/shot.png") || !cloudAgentInAppPreviewExt("a.pdf") {
+		t.Fatal("png and pdf must be cacheable for the in-app viewer")
+	}
+	if cloudAgentInAppPreviewExt("main.cpp") || cloudAgentInAppPreviewExt("notes.doc") || cloudAgentInAppPreviewExt("icon.svg") {
+		t.Fatal("source, legacy doc, and svg stay off the binary cache")
+	}
+
+	events := buildCodingSubAgentCodeFileEvents("subagent-test", tmpDir, []string{"shot.png", "asset.bin", "icon.svg"}, nil)
+	if len(events) != 2 {
+		t.Fatalf("events len = %d, want png + svg: %#v", len(events), events)
+	}
+	var png, svg *CodeFileEvent
+	for i := range events {
+		switch events[i].FilePath {
+		case "shot.png":
+			png = &events[i]
+		case "icon.svg":
+			svg = &events[i]
+		}
+	}
+	if png == nil || png.Content != "" || png.Language != "image" || png.AbsPath != pngPath || !png.ForceOpen || png.OpType != "modify" || png.Original != "" || png.PreviewRevision == "" {
+		t.Fatalf("png event = %#v", png)
+	}
+	if svg == nil || svg.Language == "image" || svg.Content == "" || !svg.ForceOpen {
+		t.Fatalf("svg event = %#v", svg)
+	}
+	unchanged := buildCodingSubAgentCodeFileEvents("subagent-test", tmpDir, []string{"shot.png"}, nil)
+	if len(unchanged) != 1 || unchanged[0].PreviewRevision != png.PreviewRevision {
+		t.Fatalf("unchanged image revision = %#v, want %q", unchanged, png.PreviewRevision)
+	}
+	info, err := os.Stat(pngPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pngPath, []byte{0x89, 'P', 'N', 'G', 0, 1, 2}, 0644); err != nil {
+		t.Fatal(err)
+	}
+	later := info.ModTime().Add(time.Second)
+	if err := os.Chtimes(pngPath, later, later); err != nil {
+		t.Fatal(err)
+	}
+	rewritten := buildCodingSubAgentCodeFileEvents("subagent-test", tmpDir, []string{"shot.png"}, nil)
+	if len(rewritten) != 1 || rewritten[0].PreviewRevision == "" || rewritten[0].PreviewRevision == png.PreviewRevision {
+		t.Fatalf("rewritten image revision = %#v, want a new stamp after %q", rewritten, png.PreviewRevision)
+	}
+}
+
+func TestBuildCodingSubAgentCodeFileEventsKeepsImageAboveTextCap(t *testing.T) {
+	tmpDir := t.TempDir()
+	pngPath := filepath.Join(tmpDir, "wide.png")
+	file, err := os.Create(pngPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Truncate(maxCodeFileSize + 1); err != nil {
+		file.Close()
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	events := buildCodingSubAgentCodeFileEvents("subagent-test", tmpDir, []string{"wide.png"}, nil)
+	if len(events) != 1 || events[0].Content != "" || events[0].Language != "image" || events[0].AbsPath != pngPath || events[0].PreviewRevision == "" {
+		t.Fatalf("events = %#v", events)
 	}
 }
 

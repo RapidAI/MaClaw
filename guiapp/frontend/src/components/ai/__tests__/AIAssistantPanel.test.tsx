@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { useState } from 'react';
 import { render, cleanup, fireEvent, waitFor, act, within, screen } from '@testing-library/react';
 import * as fc from 'fast-check';
@@ -13,7 +15,7 @@ import { publishSharedUnreadCount } from '../useNotifications';
 import { bindRemoteAssistantActions, publishRemoteAssistantSession } from '../../layout/remoteAssistantSession';
 import { EVENT_OPEN_NEW_TASK_WIZARD, EVENT_OPEN_TASK_LAUNCH, EVENT_PROJECT_TASK_ACTIVATE } from '../../../constants/events';
 import { __resetCloudWorkspaceLeaseEnsureForTests } from '../codingTaskMode';
-import { ExportTaskResultFile, GetCodingWorkbenchDirectory, PreviewTaskResultFile } from '../../../../wailsjs/go/main/App';
+import { ExportTaskResultFile, GetCodingWorkbenchDirectory, PreviewTaskResultFile, SetAgentVoiceReadback } from '../../../../wailsjs/go/main/App';
 import { BrowserOpenURL } from '../../../../wailsjs/runtime';
 import { PREVIEW_TASK_RESULT_EVENT } from '../taskResultPreview';
 import { projectSessionKey } from '../aiAssistantPanelSessionUtils';
@@ -55,7 +57,7 @@ const { openFileOrShowInFolderMock, showItemInFolderMock, openProjectDirectoryMo
     createTaskUnifiedMock: vi.fn().mockResolvedValue({ projectPath: 'D:/tasks/wizard-task' }),
     listManagedIndustryExpertsMock: vi.fn().mockResolvedValue('[]'),
     listPendingScopeApprovalsMock: vi.fn().mockResolvedValue([]),
-    runtimeEventsOnMock: vi.fn(),
+    runtimeEventsOnMock: vi.fn((_eventName?: string, _handler?: (...args: any[]) => void) => () => {}),
     runtimeEventsOffMock: vi.fn(),
 }));
 
@@ -282,6 +284,9 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     OpenProjectDirectory: openProjectDirectoryMock,
     GetTTSEnabled: vi.fn().mockResolvedValue(false),
     SetTTSEnabled: vi.fn().mockResolvedValue(undefined),
+    GetAgentVoiceReadback: vi.fn().mockResolvedValue(false),
+    SetAgentVoiceReadback: vi.fn().mockResolvedValue(undefined),
+    SpeakAgentOutputSummary: vi.fn().mockResolvedValue(undefined),
     SpeakText: vi.fn().mockResolvedValue(undefined),
     LoadConfig: vi.fn().mockResolvedValue({}),
     GetCodingWorkbenchPermission: vi.fn().mockResolvedValue("workspace"),
@@ -535,7 +540,7 @@ describe('AIAssistantPanel property tests', () => {
         await waitFor(() => expect(listManagedIndustryExpertsMock).toHaveBeenCalledTimes(1));
         const changedHandler = runtimeEventsOnMock.mock.calls
             .filter(([eventName]) => eventName === 'experts:changed')
-            .at(-1)?.[1];
+            .at(-1)?.[1]!;
         expect(typeof changedHandler).toBe('function');
         // Simulate a managed industry expert appearing in the market list.
         listManagedIndustryExpertsMock.mockResolvedValue(JSON.stringify([
@@ -639,7 +644,7 @@ describe('AIAssistantPanel property tests', () => {
             actions: { executeAction },
         });
         expect(document.querySelectorAll('[data-testid="action-button"]').length).toBe(0);
-        const phaseUpdateHandler = runtimeEventsOnMock.mock.calls.filter(([eventName]) => eventName === 'workflow:phase_update').at(-1)?.[1];
+        const phaseUpdateHandler = runtimeEventsOnMock.mock.calls.filter(([eventName]) => eventName === 'workflow:phase_update').at(-1)?.[1]!;
         expect(phaseUpdateHandler).toBeTypeOf('function');
 
         act(() => phaseUpdateHandler({
@@ -697,7 +702,7 @@ describe('AIAssistantPanel property tests', () => {
         const projectTabId = projectTab!.getAttribute('data-testid')!.replace('ai-tab-', '');
         fireEvent.click(getByTestId(`ai-tab-${projectTabId}`));
 
-        const phaseUpdateHandler = runtimeEventsOnMock.mock.calls.filter(([eventName]) => eventName === 'workflow:phase_update').at(-1)?.[1];
+        const phaseUpdateHandler = runtimeEventsOnMock.mock.calls.filter(([eventName]) => eventName === 'workflow:phase_update').at(-1)?.[1]!;
         expect(phaseUpdateHandler).toBeTypeOf('function');
 
         act(() => phaseUpdateHandler({
@@ -740,7 +745,7 @@ describe('AIAssistantPanel property tests', () => {
             lang: 'en',
             actions: { cancelSession },
         });
-        const phaseUpdateHandler = runtimeEventsOnMock.mock.calls.filter(([eventName]) => eventName === 'workflow:phase_update').at(-1)?.[1];
+        const phaseUpdateHandler = runtimeEventsOnMock.mock.calls.filter(([eventName]) => eventName === 'workflow:phase_update').at(-1)?.[1]!;
         expect(phaseUpdateHandler).toBeTypeOf('function');
 
         act(() => phaseUpdateHandler({
@@ -786,7 +791,7 @@ describe('AIAssistantPanel property tests', () => {
         };
         props.actions = { ...props.actions, cancelSession, dismissAgentView };
         const { getByTestId, rerender } = render(<AIAssistantPanel {...props} />, { wrapper: DialogProvider });
-        const phaseUpdateHandler = runtimeEventsOnMock.mock.calls.filter(([eventName]) => eventName === 'workflow:phase_update').at(-1)?.[1];
+        const phaseUpdateHandler = runtimeEventsOnMock.mock.calls.filter(([eventName]) => eventName === 'workflow:phase_update').at(-1)?.[1]!;
         expect(phaseUpdateHandler).toBeTypeOf('function');
 
         act(() => phaseUpdateHandler({
@@ -843,7 +848,7 @@ describe('AIAssistantPanel property tests', () => {
         props.state = { ...props.state, agentView: workflowForm };
         props.actions = { ...props.actions, dismissAgentView, cancelSession: vi.fn().mockResolvedValue({ canceledText: '' }) };
         const { getByTestId, rerender } = render(<AIAssistantPanel {...props} />, { wrapper: DialogProvider });
-        const phaseUpdateHandler = runtimeEventsOnMock.mock.calls.filter(([eventName]) => eventName === 'workflow:phase_update').at(-1)?.[1];
+        const phaseUpdateHandler = runtimeEventsOnMock.mock.calls.filter(([eventName]) => eventName === 'workflow:phase_update').at(-1)?.[1]!;
         expect(phaseUpdateHandler).toBeTypeOf('function');
 
         act(() => phaseUpdateHandler({
@@ -899,7 +904,7 @@ describe('AIAssistantPanel property tests', () => {
         };
         props.actions = { ...props.actions, submitAgentView };
         const { getByTestId, rerender } = render(<AIAssistantPanel {...props} />, { wrapper: DialogProvider });
-        const phaseUpdateHandler = runtimeEventsOnMock.mock.calls.filter(([eventName]) => eventName === 'workflow:phase_update').at(-1)?.[1];
+        const phaseUpdateHandler = runtimeEventsOnMock.mock.calls.filter(([eventName]) => eventName === 'workflow:phase_update').at(-1)?.[1]!;
         expect(phaseUpdateHandler).toBeTypeOf('function');
 
         act(() => phaseUpdateHandler({
@@ -952,7 +957,7 @@ describe('AIAssistantPanel property tests', () => {
         };
         props.actions = { ...props.actions, submitAgentView };
         const { getByTestId, rerender } = render(<AIAssistantPanel {...props} />, { wrapper: DialogProvider });
-        const phaseUpdateHandler = runtimeEventsOnMock.mock.calls.filter(([eventName]) => eventName === 'workflow:phase_update').at(-1)?.[1];
+        const phaseUpdateHandler = runtimeEventsOnMock.mock.calls.filter(([eventName]) => eventName === 'workflow:phase_update').at(-1)?.[1]!;
         expect(phaseUpdateHandler).toBeTypeOf('function');
 
         act(() => phaseUpdateHandler({
@@ -1098,7 +1103,7 @@ describe('AIAssistantPanel property tests', () => {
         };
         props.actions = { ...props.actions, submitAgentView };
         const { getByTestId, queryByTestId, rerender } = render(<AIAssistantPanel {...props} />, { wrapper: DialogProvider });
-        const phaseUpdateHandler = runtimeEventsOnMock.mock.calls.filter(([eventName]) => eventName === 'workflow:phase_update').at(-1)?.[1];
+        const phaseUpdateHandler = runtimeEventsOnMock.mock.calls.filter(([eventName]) => eventName === 'workflow:phase_update').at(-1)?.[1]!;
         expect(phaseUpdateHandler).toBeTypeOf('function');
 
         act(() => phaseUpdateHandler({
@@ -1161,7 +1166,7 @@ describe('AIAssistantPanel property tests', () => {
         };
         props.actions = { ...props.actions, submitAgentView };
         const { getByTestId, rerender } = render(<AIAssistantPanel {...props} />, { wrapper: DialogProvider });
-        const phaseUpdateHandler = runtimeEventsOnMock.mock.calls.filter(([eventName]) => eventName === 'workflow:phase_update').at(-1)?.[1];
+        const phaseUpdateHandler = runtimeEventsOnMock.mock.calls.filter(([eventName]) => eventName === 'workflow:phase_update').at(-1)?.[1]!;
         expect(phaseUpdateHandler).toBeTypeOf('function');
 
         act(() => phaseUpdateHandler({
@@ -1212,7 +1217,7 @@ describe('AIAssistantPanel property tests', () => {
         const props = defaultPanelProps();
         props.window = { inline: true };
         const { getByTestId } = render(<AIAssistantPanel {...props} />, { wrapper: DialogProvider });
-        const phaseUpdateHandler = runtimeEventsOnMock.mock.calls.filter(([eventName]) => eventName === 'workflow:phase_update').at(-1)?.[1];
+        const phaseUpdateHandler = runtimeEventsOnMock.mock.calls.filter(([eventName]) => eventName === 'workflow:phase_update').at(-1)?.[1]!;
         expect(phaseUpdateHandler).toBeTypeOf('function');
 
         act(() => phaseUpdateHandler({
@@ -1224,7 +1229,7 @@ describe('AIAssistantPanel property tests', () => {
         }));
 
         await waitFor(() => expect(runtimeEventsOnMock.mock.calls.filter(([eventName]) => eventName === 'code:file_update').length).toBeGreaterThan(1));
-        const codeFileHandler = runtimeEventsOnMock.mock.calls.filter(([eventName]) => eventName === 'code:file_update').at(-1)?.[1];
+        const codeFileHandler = runtimeEventsOnMock.mock.calls.filter(([eventName]) => eventName === 'code:file_update').at(-1)?.[1]!;
         act(() => codeFileHandler({
             file_path: '/tmp/workflow/main.ts',
             file_name: 'main.ts',
@@ -1242,7 +1247,7 @@ describe('AIAssistantPanel property tests', () => {
         const props = defaultPanelProps();
         props.window = { inline: true };
         const { getByRole, getByTestId, queryByTestId, rerender } = render(<AIAssistantPanel {...props} />, { wrapper: DialogProvider });
-        const codeFileHandler = runtimeEventsOnMock.mock.calls.filter(([eventName]) => eventName === 'code:file_update').at(-1)?.[1];
+        const codeFileHandler = runtimeEventsOnMock.mock.calls.filter(([eventName]) => eventName === 'code:file_update').at(-1)?.[1]!;
         expect(codeFileHandler).toBeTypeOf('function');
 
         act(() => codeFileHandler({
@@ -1388,7 +1393,7 @@ describe('AIAssistantPanel property tests', () => {
         const projectTab = document.querySelector('[data-testid^="ai-tab-proj-"]') as HTMLElement | null;
         expect(projectTab).toBeTruthy();
         const projectTabId = projectTab!.getAttribute('data-testid')!.replace('ai-tab-', '');
-        const latestCodeFileHandler = () => runtimeEventsOnMock.mock.calls.filter(([eventName]) => eventName === 'code:file_update').at(-1)?.[1];
+        const latestCodeFileHandler = () => runtimeEventsOnMock.mock.calls.filter(([eventName]) => eventName === 'code:file_update').at(-1)?.[1]!;
 
         act(() => latestCodeFileHandler()({
             file_path: 'D:/owner-project/main.cpp',
@@ -1951,7 +1956,7 @@ describe('AIAssistantPanel property tests', () => {
         });
         const approvalHandler = runtimeEventsOnMock.mock.calls
             .filter(([eventName]) => eventName === 'subagent-scope-approval')
-            .at(-1)?.[1];
+            .at(-1)?.[1]!;
         expect(approvalHandler).toBeTypeOf('function');
 
         act(() => approvalHandler({
@@ -1992,10 +1997,10 @@ describe('AIAssistantPanel property tests', () => {
         });
         const approvalHandler = runtimeEventsOnMock.mock.calls
             .filter(([eventName]) => eventName === 'subagent-scope-approval')
-            .at(-1)?.[1];
+            .at(-1)?.[1]!;
         const resolvedHandler = runtimeEventsOnMock.mock.calls
             .filter(([eventName]) => eventName === 'subagent-scope-approval-resolved')
-            .at(-1)?.[1];
+            .at(-1)?.[1]!;
         expect(approvalHandler).toBeTypeOf('function');
         expect(resolvedHandler).toBeTypeOf('function');
 
@@ -2025,7 +2030,7 @@ describe('AIAssistantPanel property tests', () => {
         });
         const approvalHandler = runtimeEventsOnMock.mock.calls
             .filter(([eventName]) => eventName === 'subagent-scope-approval')
-            .at(-1)?.[1];
+            .at(-1)?.[1]!;
 
         act(() => approvalHandler({
             id: 'approval-a',
@@ -2089,7 +2094,7 @@ describe('AIAssistantPanel property tests', () => {
         });
         const approvalHandler = runtimeEventsOnMock.mock.calls
             .filter(([eventName]) => eventName === 'subagent-scope-approval')
-            .at(-1)?.[1];
+            .at(-1)?.[1]!;
         expect(approvalHandler).toBeTypeOf('function');
 
         act(() => approvalHandler({
@@ -2115,7 +2120,7 @@ describe('AIAssistantPanel property tests', () => {
         });
         const approvalHandler = runtimeEventsOnMock.mock.calls
             .filter(([eventName]) => eventName === 'subagent-scope-approval')
-            .at(-1)?.[1];
+            .at(-1)?.[1]!;
         expect(approvalHandler).toBeTypeOf('function');
 
         act(() => approvalHandler({
@@ -4127,7 +4132,7 @@ describe('AIAssistantPanel property tests', () => {
         await waitFor(() => expect(loadProjectConversationHistoryMock).toHaveBeenCalledWith(projectPath));
         const deleteEventHandler = runtimeEventsOnMock.mock.calls
             .filter(([eventName]) => eventName === 'project-task:deleted')
-            .at(-1)?.[1];
+            .at(-1)?.[1]!;
         expect(deleteEventHandler).toBeTypeOf('function');
         act(() => deleteEventHandler(projectPath));
         await act(async () => {
@@ -4517,6 +4522,38 @@ describe('AIAssistantPanel property tests', () => {
         expect(repo.getAttribute('title')).toBe('https://git.example.corp/group/sub/app');
         fireEvent.click(repo);
         expect(BrowserOpenURL).toHaveBeenCalledWith('https://git.example.corp/group/sub/app');
+    });
+
+    it('links a task subdirectory and prefills it when managing the repository', async () => {
+        vi.mocked(BrowserOpenURL).mockClear();
+        const projectPath = 'D:/tasks/coding-with-subdir';
+        const { getByTestId } = renderPanel({
+            lang: 'zh-Hans',
+            pendingProjectTabOpen: {
+                projectPath,
+                taskTitle: 'Submodule task',
+                autoSend: false,
+                prepareMode: 'new-agent',
+                agentMode: 'coding_dev',
+            },
+            onPendingProjectTabOpenHandled: vi.fn(),
+            tasks: [{
+                id: projectPath,
+                name: 'Submodule task',
+                project_path: projectPath,
+                git: { connected: true, service: 'gitlab', origin: 'https://git.example.corp', repo: 'znsoftm/test', ref: 'main', dir: 'modules/foo' },
+            }],
+            state: { messages: [], sending: false, streaming: false, ready: true },
+        });
+
+        const repo = await waitFor(() => getByTestId('task-execution-cloud-git'));
+        expect(repo.textContent).toContain('znsoftm/test/modules/foo');
+        expect(repo.getAttribute('title')).toBe('https://git.example.corp/znsoftm/test/-/tree/main/modules/foo');
+        fireEvent.click(repo);
+        expect(BrowserOpenURL).toHaveBeenCalledWith('https://git.example.corp/znsoftm/test/-/tree/main/modules/foo');
+        fireEvent.click(getByTestId('task-execution-git-manage'));
+        expect((getByTestId('cloud-git-dir') as HTMLInputElement).value).toBe('modules/foo');
+        expect(getByTestId('cloud-git-connect').querySelector('button[aria-pressed="true"]')?.textContent).toBe('GitLab');
     });
 
     it('does not offer task repository binding inside a cloud workspace', async () => {
@@ -6286,7 +6323,7 @@ describe('AIAssistantPanel property tests', () => {
         fireEvent.change(input, { target: { value: 'should be dropped on close' } });
         fireEvent.keyDown(input, { key: 'Enter' });
 
-        const closeEventHandler = runtimeEventsOnMock.mock.calls.filter(([eventName]) => eventName === 'project-task:closed').at(-1)?.[1];
+        const closeEventHandler = runtimeEventsOnMock.mock.calls.filter(([eventName]) => eventName === 'project-task:closed').at(-1)?.[1]!;
         expect(closeEventHandler).toBeTypeOf('function');
         act(() => closeEventHandler('D:/tasks/new-agent-close-before-ready'));
         await waitFor(() => expect(queryByText('Close before ready')).toBeNull());
@@ -7544,12 +7581,22 @@ describe('AIAssistantPanel property tests', () => {
             actions: { sendMessage: async () => {}, clearHistory: async () => {}, executeAction: async () => {}, refreshNews: () => {} },
         });
 
+        // Sizing moved from inline styles to the .aamd-action-btn class: the
+        // rule must keep auto sizing (no fixed width/height) plus the wrap
+        // caps that keep a long label inside the bubble.
+        const css = readFileSync(resolve(process.cwd(), 'src/styles/partials/90-im-channels-markdown.css'), 'utf8');
+        const ruleStart = css.indexOf('.aamd-action-btn {');
+        expect(ruleStart).toBeGreaterThan(-1);
+        const rule = css.slice(ruleStart, css.indexOf('}', ruleStart));
+        expect(rule).toContain('min-height: 30px');
+        expect(rule).not.toMatch(/[^-]width: /);
+        expect(rule).not.toMatch(/[^-]height: /);
+        expect(rule).toContain('max-width: 100%');
+        expect(rule).toContain('white-space: normal');
+        expect(rule).toContain('overflow-wrap: anywhere');
         for (const button of getAllByTestId('action-button')) {
-            expect(button.style.width).toBe('auto');
-            expect(button.style.height).toBe('auto');
-            expect(button.style.maxWidth).toBe('100%');
-            expect(button.style.whiteSpace).toBe('normal');
-            expect(button.style.overflowWrap).toBe('anywhere');
+            expect(button.className).toContain('aamd-action-btn');
+            expect(button.className).not.toContain('aamd-action-btn--primary');
         }
     });
 
@@ -10411,7 +10458,7 @@ describe('AIAssistantPanel property tests', () => {
         // the tab itself rather than bare text.
         expect(screen.getByRole('tab', { name: 'Close event task' })).toBeTruthy();
 
-        const closeEventHandler = runtimeEventsOnMock.mock.calls.filter(([eventName]) => eventName === 'project-task:closed').at(-1)?.[1];
+        const closeEventHandler = runtimeEventsOnMock.mock.calls.filter(([eventName]) => eventName === 'project-task:closed').at(-1)?.[1]!;
         expect(closeEventHandler).toBeTypeOf('function');
         act(() => closeEventHandler('D:/tasks/close-event'));
 
@@ -10445,7 +10492,7 @@ describe('AIAssistantPanel property tests', () => {
         // back. An inactive project tab may collapse into the overflow menu
         // and leave the DOM, so "no longer selected" is asserted tolerantly.
         loadProjectTabConversationMock.mockClear();
-        const activateHandler = runtimeEventsOnMock.mock.calls.filter(([eventName]) => eventName === 'project-task:activate').at(-1)?.[1];
+        const activateHandler = runtimeEventsOnMock.mock.calls.filter(([eventName]) => eventName === 'project-task:activate').at(-1)?.[1]!;
         expect(activateHandler).toBeTypeOf('function');
         // A draft blocks the idle auto-close, so the open tab survives the
         // switch away and the activate event has something to focus.
@@ -10474,7 +10521,7 @@ describe('AIAssistantPanel property tests', () => {
         const tabFor = (name: string) => screen.getAllByRole('tab', { hidden: true }).find(el => el.textContent?.includes(name));
         await waitFor(() => expect(tabFor('Cloud close task')).toBeTruthy());
 
-        const closeEventHandler = runtimeEventsOnMock.mock.calls.filter(([eventName]) => eventName === 'project-task:closed').at(-1)?.[1];
+        const closeEventHandler = runtimeEventsOnMock.mock.calls.filter(([eventName]) => eventName === 'project-task:closed').at(-1)?.[1]!;
         expect(closeEventHandler).toBeTypeOf('function');
         // The durable list row path differs from the live cache path but embeds
         // the same workspace id; the fallback match must still close the tab.
@@ -10754,6 +10801,26 @@ describe('AIAssistantPanel property tests', () => {
 
         fireEvent.doubleClick(getByTestId('task-share-btn'));
         expect(onToggleMaximize).not.toHaveBeenCalled();
+    });
+
+    it('puts the agent voice switch left of the task cluster and leaves it off', () => {
+        const onToggleMaximize = vi.fn();
+        const { getByTestId } = renderPanel({
+            window: { inline: true, maximized: true, onToggleMaximize, onHideWindow: vi.fn() },
+            state: { messages: [{ id: 'msg-1', role: 'user', content: 'hello' }], sending: false, streaming: false, ready: true },
+        });
+
+        const voice = getByTestId('agent-voice-toggle');
+        const switcher = getByTestId('task-tab-switcher-btn');
+        expect(voice.getAttribute('role')).toBe('switch');
+        expect(voice.getAttribute('aria-checked')).toBe('false');
+        expect(voice.compareDocumentPosition(switcher) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(getByTestId('task-notification-slot').compareDocumentPosition(voice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+        fireEvent.doubleClick(voice);
+        expect(onToggleMaximize).not.toHaveBeenCalled();
+        fireEvent.click(voice);
+        expect(SetAgentVoiceReadback).toHaveBeenCalledWith(true);
     });
 
     it('lets the inline execution title bar drag the window, except action controls', () => {
@@ -11949,7 +12016,7 @@ describe('cloud task view in the main panel (local-task parity)', () => {
         action that mirrors closeCloudAssistant's unpublish. */
     function openCloudView(
         send: (text: string) => Promise<boolean> = async () => true,
-        overrides: { busy?: boolean; stop?: () => Promise<boolean>; cloudKind?: string } = {},
+        overrides: { busy?: boolean; stop?: () => Promise<boolean>; cloudKind?: string; cloudGit?: { connected: boolean; repo?: string; service?: string; origin?: string } } = {},
     ) {
         act(() => {
             publishRemoteAssistantSession({
@@ -11960,6 +12027,7 @@ describe('cloud task view in the main panel (local-task parity)', () => {
                 cloud: true,
                 cloudKind: overrides.cloudKind || 'coding',
                 serverLabel: '官方云端服务',
+                cloudGit: overrides.cloudGit,
                 canSend: true,
                 offline: false,
                 error: '',
@@ -11998,6 +12066,30 @@ describe('cloud task view in the main panel (local-task parity)', () => {
         expect(screen.queryByTestId('remote-task-chat-close')).toBeNull();
         // Local-only affordances stay off the cloud header.
         expect(screen.queryByTestId('task-share-btn')).toBeNull();
+        expect(screen.queryByTestId('task-execution-git-connect')).toBeNull();
+        expect(screen.queryByTestId('ai-cloud-git-connect')).toBeNull();
+    });
+
+    it('puts an unbound cloud repository connect in the header', () => {
+        renderPanel({ lang: 'zh-Hans', state: { messages: [], sending: false, streaming: false, ready: true } });
+        openCloudView(async () => true, { cloudGit: { connected: false } });
+        expect(screen.queryByTestId('ai-cloud-git-connect')).toBeNull();
+        const connect = screen.getByTestId('task-execution-git-connect');
+        expect(connect.textContent).toContain('关联代码库');
+        expect(connect.querySelector('svg')).toBeTruthy();
+        expect(screen.getByTestId('ai-cloud-git-hint').textContent).toContain('未连接代码库');
+        fireEvent.click(connect);
+        expect(screen.getByTestId('cloud-git-connect')).toBeTruthy();
+
+        openCloudView(async () => true, {
+            cloudGit: { connected: true, repo: 'znsoftm/test', service: 'gitlab', origin: 'https://git.example.corp' },
+        });
+        const repo = screen.getByTestId('task-execution-cloud-git');
+        expect(repo.getAttribute('title')).toBe('https://git.example.corp/znsoftm/test');
+        expect(screen.queryByTestId('task-execution-git-connect')).toBeNull();
+        expect(screen.queryByTestId('task-execution-git-manage')).toBeNull();
+        expect(screen.queryByTestId('ai-cloud-git-hint')).toBeNull();
+        expect(screen.queryByTestId('ai-cloud-git-connect')).toBeNull();
     });
 
     it('a cloud session task also gets 文件, and a remote desktop does not', () => {
@@ -12021,6 +12113,8 @@ describe('cloud task view in the main panel (local-task parity)', () => {
             });
         });
         expect(screen.queryByTestId('cloud-agent-files-btn')).toBeNull();
+        expect(screen.queryByTestId('task-execution-git-connect')).toBeNull();
+        expect(screen.queryByTestId('ai-cloud-git-connect')).toBeNull();
     });
 
     it('normalizes cloud task kind before deciding Repo Wiki visibility', () => {
@@ -12267,4 +12361,242 @@ describe('cloud task view in the main panel (local-task parity)', () => {
         expect(screen.getByTestId('buffer-queue-panel').textContent).not.toContain('初稿指令');
         expect(send).not.toHaveBeenCalled();
     });
+});
+
+describe('plan gate auto-approve countdown', () => {
+    const autoApproveStatus = () => ({
+        kind: 'remote',
+        armed: true,
+        needs_reconnect: false,
+        turn_count: 2,
+        pending_approval: true,
+        requirement_restatement: '实测三个 SDK 的 PDF 处理性能。',
+        step_statuses: [
+            { index: 1, title: '确认各SDK入口与参数', status: 'pending' },
+            { index: 2, title: '检查两组PDF样本', status: 'pending' },
+        ],
+    });
+
+    function renderAutoApproveGate(sendMessage: ReturnType<typeof vi.fn>, projectPath: string) {
+        const onHandled = vi.fn();
+        const view = renderPanel({
+            pendingProjectTabOpen: {
+                projectPath,
+                taskTitle: 'PDF性能对比',
+                autoSend: false,
+                prepareMode: 'new-agent',
+                agentMode: 'remote_coding_dev',
+                remoteHost: 'www.driverdevelop.com',
+            },
+            onPendingProjectTabOpenHandled: onHandled,
+            state: { messages: [], sending: false, streaming: false, ready: true },
+            actions: { sendMessage },
+        });
+        return { ...view, onHandled };
+    }
+
+    async function openAutoApproveGate(getByTestId: (id: string) => HTMLElement, onHandled: ReturnType<typeof vi.fn>) {
+        // Tab open + session preparation are async; the 8862-style harness
+        // waits for the handled flag before probing gate controls.
+        await waitFor(() => expect(onHandled).toHaveBeenCalled(), { timeout: 4000 });
+        // Enabled approve = dispatch-ready workbench = the countdown is
+        // actually ticking (it holds while preparation is in flight).
+        await waitFor(() => expect((getByTestId('coding-agent-plan-approve') as HTMLButtonElement).disabled).toBe(false), { timeout: 4000 });
+    }
+
+    it('auto-approves the gate after 60s without a decision', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        try {
+            getCodingWorkbenchStatusMock.mockResolvedValue(autoApproveStatus());
+            const sendMessage = vi.fn().mockResolvedValue(true);
+            const projectPath = 'D:/tasks/auto-approve-plan';
+            const { getByTestId, onHandled } = renderAutoApproveGate(sendMessage, projectPath);
+            await openAutoApproveGate(getByTestId, onHandled);
+            // The countdown readout lands one commit after the gate opens.
+            await waitFor(() => expect(document.body.textContent || '').toMatch(/(后自动开始|Starts in \d+s)/));
+
+            await act(async () => { await vi.advanceTimersByTimeAsync(60000); });
+            expect(sendMessage).toHaveBeenCalledWith('/plan approve', expect.objectContaining({ project_path: projectPath }));
+            // One shot: the fired timer must not re-arm while the gate lingers.
+            await act(async () => { await vi.advanceTimersByTimeAsync(60000); });
+            const approveCalls = sendMessage.mock.calls.filter(([cmd]) => cmd === '/plan approve');
+            expect(approveCalls).toHaveLength(1);
+        } finally {
+            vi.useRealTimers();
+        }
+    }, 20000);
+
+    it('a manual reject cancels the auto-approve window', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        try {
+            // The backend flips pending_approval off once the reject lands;
+            // the gate handler's status resync must observe that, or the
+            // false→true gate transition re-arms a fresh countdown window.
+            const sendMessage = vi.fn().mockResolvedValue(true);
+            getCodingWorkbenchStatusMock.mockImplementation(async () => {
+                const rejected = sendMessage.mock.calls.some(([cmd]) => cmd === '/plan reject');
+                return { ...autoApproveStatus(), pending_approval: !rejected };
+            });
+            const { getByTestId, onHandled } = renderAutoApproveGate(sendMessage, 'D:/tasks/auto-approve-reject');
+            await openAutoApproveGate(getByTestId, onHandled);
+
+            fireEvent.click(getByTestId('coding-agent-plan-reject'));
+            await act(async () => { await Promise.resolve(); });
+            await act(async () => { await vi.advanceTimersByTimeAsync(60000); });
+            const approveCalls = sendMessage.mock.calls.filter(([cmd]) => cmd === '/plan approve');
+            expect(approveCalls).toHaveLength(0);
+        } finally {
+            vi.useRealTimers();
+        }
+    }, 20000);
+
+    it('holds the countdown while the plan editor is open, then resumes', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        try {
+            getCodingWorkbenchStatusMock.mockResolvedValue(autoApproveStatus());
+            const sendMessage = vi.fn().mockResolvedValue(true);
+            const { getByTestId, onHandled } = renderAutoApproveGate(sendMessage, 'D:/tasks/auto-approve-edit');
+            await openAutoApproveGate(getByTestId, onHandled);
+
+            // The gate row lives in the control popover. The panel auto-expands
+            // the popover on the pending_approval rising edge (2814 effect) —
+            // do NOT click the chip, that would collapse it.
+            await waitFor(() => expect(getByTestId('coding-plan-gate-countdown')).toBeTruthy(), { timeout: 4000 });
+            const heldReadout = getByTestId('coding-plan-gate-countdown').textContent || '';
+
+            fireEvent.click(getByTestId('coding-plan-edit'));
+            await act(async () => { await Promise.resolve(); });
+            await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+            // Held at the captured window: editing pauses the tick.
+            expect(getByTestId('coding-plan-gate-countdown').textContent).toBe(heldReadout);
+            expect(sendMessage.mock.calls.filter(([cmd]) => cmd === '/plan approve')).toHaveLength(0);
+
+            fireEvent.click(getByTestId('coding-plan-edit'));
+            await act(async () => { await Promise.resolve(); });
+            await act(async () => { await vi.advanceTimersByTimeAsync(60000); });
+            const approveCalls = sendMessage.mock.calls.filter(([cmd]) => cmd === '/plan approve');
+            expect(approveCalls).toHaveLength(1);
+        } finally {
+            vi.useRealTimers();
+        }
+    }, 20000);
+
+    it('a manual start does not also auto-approve while the gate stays open', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        try {
+            // Approve leaves pending_approval set until the runner reports.
+            // The countdown must stop on the click, or the lingering gate
+            // sends a second /plan approve when the window expires.
+            getCodingWorkbenchStatusMock.mockResolvedValue(autoApproveStatus());
+            const sendMessage = vi.fn().mockResolvedValue(true);
+            const projectPath = 'D:/tasks/auto-approve-manual-start';
+            const { getByTestId, onHandled } = renderAutoApproveGate(sendMessage, projectPath);
+            await openAutoApproveGate(getByTestId, onHandled);
+
+            fireEvent.click(getByTestId('coding-agent-plan-approve'));
+            await act(async () => { await Promise.resolve(); });
+            await act(async () => { await vi.advanceTimersByTimeAsync(60000); });
+            const approveCalls = sendMessage.mock.calls.filter(([cmd]) => cmd === '/plan approve');
+            expect(approveCalls).toHaveLength(1);
+            expect(approveCalls[0][1]).toEqual(expect.objectContaining({ project_path: projectPath }));
+        } finally {
+            vi.useRealTimers();
+        }
+    }, 20000);
+
+    it('a manual skip is not followed by auto-approve', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        try {
+            getCodingWorkbenchStatusMock.mockResolvedValue(autoApproveStatus());
+            const sendMessage = vi.fn().mockResolvedValue(true);
+            const projectPath = 'D:/tasks/auto-approve-manual-skip';
+            const { getByTestId, onHandled } = renderAutoApproveGate(sendMessage, projectPath);
+            await openAutoApproveGate(getByTestId, onHandled);
+
+            fireEvent.click(getByTestId('coding-agent-plan-skip'));
+            await act(async () => { await Promise.resolve(); });
+            await act(async () => { await vi.advanceTimersByTimeAsync(60000); });
+            expect(sendMessage.mock.calls.filter(([cmd]) => cmd === '/plan approve')).toHaveLength(0);
+            const skipCalls = sendMessage.mock.calls.filter(([cmd]) => cmd === '/plan skip');
+            expect(skipCalls).toHaveLength(1);
+            expect(skipCalls[0][1]).toEqual(expect.objectContaining({ project_path: projectPath }));
+        } finally {
+            vi.useRealTimers();
+        }
+    }, 20000);
+
+    it('a refused start arms a new window instead of leaving the gate without a clock', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        try {
+            // Lease recovery and the other send gates return false without
+            // starting the plan. pending_approval stays set, so the gate
+            // remains open; the countdown has to come back or this window
+            // never retries.
+            getCodingWorkbenchStatusMock.mockResolvedValue(autoApproveStatus());
+            let approves = 0;
+            const sendMessage = vi.fn().mockImplementation(async (cmd: string) => {
+                if (cmd !== '/plan approve') return true;
+                approves += 1;
+                return approves > 1;
+            });
+            const projectPath = 'D:/tasks/auto-approve-refused';
+            const { getByTestId, onHandled } = renderAutoApproveGate(sendMessage, projectPath);
+            await openAutoApproveGate(getByTestId, onHandled);
+
+            await act(async () => { await vi.advanceTimersByTimeAsync(60000); });
+            expect(sendMessage.mock.calls.filter(([cmd]) => cmd === '/plan approve')).toHaveLength(1);
+            await waitFor(() => expect(document.body.textContent || '').toMatch(/后自动开始|Starts in \d+s/));
+
+            // Still inside the new window: a restored clock must not fire on
+            // the same turn that the send was refused.
+            await act(async () => { await vi.advanceTimersByTimeAsync(50000); });
+            expect(sendMessage.mock.calls.filter(([cmd]) => cmd === '/plan approve')).toHaveLength(1);
+
+            await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+            const approveCalls = sendMessage.mock.calls.filter(([cmd]) => cmd === '/plan approve');
+            expect(approveCalls).toHaveLength(2);
+            expect(approveCalls[1][1]).toEqual(expect.objectContaining({ project_path: projectPath }));
+
+            await act(async () => { await vi.advanceTimersByTimeAsync(60000); });
+            expect(sendMessage.mock.calls.filter(([cmd]) => cmd === '/plan approve')).toHaveLength(2);
+        } finally {
+            vi.useRealTimers();
+        }
+    }, 20000);
+
+    it('a late refusal does not restart the clock over a newer start', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        try {
+            // The auto-fire's send can still be awaiting a lease check when
+            // the user clicks Start. That older false must not clear the
+            // click's latch, or the gate auto-approves again a minute later.
+            getCodingWorkbenchStatusMock.mockResolvedValue(autoApproveStatus());
+            let approves = 0;
+            const sendMessage = vi.fn().mockImplementation((cmd: string) => {
+                if (cmd !== '/plan approve') return Promise.resolve(true);
+                approves += 1;
+                if (approves === 1) {
+                    return new Promise<boolean>((resolve) => {
+                        setTimeout(() => resolve(false), 5000);
+                    });
+                }
+                return Promise.resolve(true);
+            });
+            const { getByTestId, onHandled } = renderAutoApproveGate(sendMessage, 'D:/tasks/auto-approve-overlap');
+            await openAutoApproveGate(getByTestId, onHandled);
+
+            await act(async () => { await vi.advanceTimersByTimeAsync(60000); });
+            expect(approves).toBe(1);
+
+            fireEvent.click(getByTestId('coding-agent-plan-approve'));
+            await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+            expect(approves).toBe(2);
+
+            await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+            await act(async () => { await vi.advanceTimersByTimeAsync(60000); });
+            expect(sendMessage.mock.calls.filter(([cmd]) => cmd === '/plan approve')).toHaveLength(2);
+        } finally {
+            vi.useRealTimers();
+        }
+    }, 20000);
 });

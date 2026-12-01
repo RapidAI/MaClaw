@@ -21,6 +21,12 @@ type CloudAgentRow struct {
 	Name   string `json:"name"`
 	Kind   string `json:"kind"`
 	Status string `json:"status"`
+	// LastTurnStatus is the newest Hub turn (finished, cancelled,
+	// interrupted, running). Empty means the instance has never run.
+	LastTurnStatus string `json:"last_turn_status,omitempty"`
+	// LastTurnRequestID is that turn's request id. Empty when the hub
+	// did not name one.
+	LastTurnRequestID string `json:"last_turn_request_id,omitempty"`
 	// SrvNodeID is the private node maclawsrv this instance was provisioned
 	// on; empty means the official (public) cloud service.
 	SrvNodeID     string    `json:"srv_node_id,omitempty"`
@@ -117,7 +123,15 @@ func (a *App) cloudAgentDefaultLLM() (CloudLLMSet, bool) {
 		// The same global level a local coding turn is stamped with —
 		// the srv applies it so cloud and local requests match.
 		ThinkingMode: a.cloudAgentThinkingLevel(),
+		// A known vision model keeps the flag. An unknown probe stays
+		// false so a text model is not told it can see the page shot.
+		SupportsVision: cloudAgentProviderSeesImages(provider, model),
 	}, true
+}
+
+func cloudAgentProviderSeesImages(provider corelib.MaclawLLMProvider, model string) bool {
+	sees, known, _ := corelib.ProviderVisionDecision(provider, model)
+	return known && sees
 }
 
 // cloudAgentLLMDefaultSelection resolves the 云端 Agent default to one usable
@@ -354,6 +368,9 @@ type CloudLLMSet struct {
 	// ThinkingMode carries the desktop's global thinking level so the cloud
 	// coding turn requests reasoning exactly like a local turn does.
 	ThinkingMode string `json:"thinking_mode,omitempty"`
+	// SupportsVision tells the cloud host to attach a page shot to the model.
+	// omitempty keeps a text model from adding the key.
+	SupportsVision bool `json:"supports_vision,omitempty"`
 }
 
 // SetCloudAgentLLM pins a cloud instance to one of the desktop's configured
@@ -384,10 +401,13 @@ func (a *App) ResetCloudAgentLLM(instanceID string) (CloudAgentRow, error) {
 // CloudGitConnect is the programming-instance repository form.
 // The token is sent once and is not part of CloudGitPublic.
 type CloudGitConnect struct {
-	Service     string `json:"service"`
-	Origin      string `json:"origin"`
-	Repo        string `json:"repo"`
-	Ref         string `json:"ref,omitempty"`
+	Service string `json:"service"`
+	Origin  string `json:"origin"`
+	Repo    string `json:"repo"`
+	Ref     string `json:"ref,omitempty"`
+	// Dir is a repository-relative subdirectory (a submodule or monorepo
+	// folder). Task bindings persist it; cloud-agent connects ignore it.
+	Dir         string `json:"dir,omitempty"`
 	Token       string `json:"token,omitempty"`
 	AuthorName  string `json:"author_name"`
 	AuthorEmail string `json:"author_email"`
@@ -409,6 +429,7 @@ type CloudGitPublic struct {
 	Origin      string `json:"origin,omitempty"`
 	Repo        string `json:"repo,omitempty"`
 	Ref         string `json:"ref,omitempty"`
+	Dir         string `json:"dir,omitempty"`
 	AuthorName  string `json:"author_name,omitempty"`
 	AuthorEmail string `json:"author_email,omitempty"`
 	Source      string `json:"source,omitempty"`
@@ -420,6 +441,9 @@ func (a *App) ConnectCloudAgentGit(instanceID string, body CloudGitConnect) (Clo
 	if instanceID == "" {
 		return CloudGitPublic{}, errors.New("缺少云端实例")
 	}
+	// Subdirectories belong to desktop task bindings. A cloud instance clones
+	// the repository root; do not forward a task-only directory.
+	body.Dir = ""
 	if err := a.prepareCloudGitAccountConnect(&body); err != nil {
 		return CloudGitPublic{}, err
 	}

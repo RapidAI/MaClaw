@@ -29,7 +29,9 @@ const cloudHistoryWindowMax = 400
 
 // cloudTurnEventsMax bounds the process rows replayed for one turn — the
 // same cap the live lane keeps, so restore and live look identical and a
-// chatty coding turn cannot blow the relay on its own.
+// chatty coding turn cannot blow the relay on its own. A page shot that
+// fell out of this tail is still replayed: its id is the address of the
+// PNG that stays on disk.
 const cloudTurnEventsMax = 40
 
 type turnBody struct {
@@ -63,6 +65,9 @@ type turnBody struct {
 	WorkflowArgs map[string]any `json:"workflow_params"`
 	// Values is the cloud_submit_workflow_form body: the gated phase's fields.
 	Values map[string]any `json:"values"`
+	// PreviewID selects one saved page shot for cloud_visual_preview.
+	// It is a content key, not a workspace path.
+	PreviewID string `json:"preview_id"`
 }
 
 func (b turnBody) text() string {
@@ -161,8 +166,10 @@ func (rt *Runtime) Control(ctx context.Context, id, owner, op string, body json.
 			return nil, err
 		}
 		rowEvents := make([][]turnEvent, len(lines))
+		rowShots := make([][]cloudVisualPreviewRef, len(lines))
 		for i := range rowEvents {
 			rowEvents[i] = []turnEvent{}
+			rowShots[i] = []cloudVisualPreviewRef{}
 		}
 		lastIndex := make(map[string]int)
 		for i, requestID := range requestIDs {
@@ -172,8 +179,15 @@ func (rt *Runtime) Control(ctx context.Context, id, owner, op string, body json.
 		}
 		for requestID, idx := range lastIndex {
 			events := eventsByRequest[requestID]
-			// Replay the same tail the live lane carries: a turn with
-			// hundreds of progress rows replays its last 40 only.
+			// The shot address is read from the whole turn. The progress
+			// tail below stays capped; the picture id is not one of those rows.
+			texts := make([]string, len(events))
+			for i := range events {
+				texts[i] = events[i].Text
+			}
+			if shots := latestCloudVisualPreviews(texts); len(shots) > 0 {
+				rowShots[idx] = shots
+			}
 			if len(events) > cloudTurnEventsMax {
 				events = events[len(events)-cloudTurnEventsMax:]
 			}
@@ -188,6 +202,7 @@ func (rt *Runtime) Control(ctx context.Context, id, owner, op string, body json.
 			"client_message_ids": clientIDs,
 			"message_total":      total,
 			"events":             rowEvents,
+			"visual_previews":    rowShots,
 			"turn_status":        turnStatus,
 		})
 	case "cloud_rename_task":
@@ -272,6 +287,8 @@ func (rt *Runtime) Control(ctx context.Context, id, owner, op string, body json.
 		return rt.browseRepoWikiSnapshot(inst, includeBodies)
 	case "cloud_read_file":
 		return rt.browseReadFile(inst, payload.Path, payload.MaxBytes)
+	case "cloud_visual_preview":
+		return rt.serveVisualPreview(inst, payload.PreviewID)
 	case "cloud_stat":
 		return rt.browseStat(inst, payload.Path)
 	case "cloud_delete_file":
@@ -510,6 +527,7 @@ func (rt *Runtime) sessionResult(ctx context.Context, inst *instance, taskID, re
 		cfg:     cfg,
 		started: time.Now(),
 	}
+	defer host.CloseVisualPreview()
 	host.phasePrompt = phasePrompt
 	result := agentruntime.RunAgentTurn(host, text, codingHistory(history), rt.httpClient)
 	if ctx.Err() != nil {

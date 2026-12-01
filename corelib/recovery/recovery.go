@@ -1190,14 +1190,19 @@ func (e *Engine) Propose(scope, goal, run string, p Proposal, validate func(map[
 				return nil, false, fmt.Errorf("recover: refused: that strategy already failed for this goal (%s); propose a meaningfully different one", why)
 			}
 			for _, h := range g.Hyps {
-				if h.Sig == sig {
+				// Inconclusive means the test did not measure the hypothesis;
+				// it is not evidence against the strategy. The recovery
+				// instruction explicitly asks for a corrected test, so that
+				// corrected measurement must be allowed to retry the same
+				// strategy. Supported/refuted strategies stay sealed.
+				if h.Sig == sig && h.Outcome != "inconclusive" {
 					return nil, false, fmt.Errorf("recover: refused: hypothesis %d already tested that exact strategy (%s)", h.N, h.Outcome)
 				}
 			}
 		}
 		norm := normText(p.Strategy)
 		for _, h := range g.Hyps {
-			if normText(h.Strategy) == norm {
+			if normText(h.Strategy) == norm && h.Outcome != "inconclusive" {
 				return nil, false, fmt.Errorf("recover: refused: hypothesis %d proposed the same strategy; a new attempt must change what is done", h.N)
 			}
 		}

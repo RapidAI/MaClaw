@@ -52,7 +52,6 @@ import {
 import type { AssistantDarkSchemeId } from '../ai/assistantDarkSchemes';
 import type { AssistantLightSchemeId } from '../ai/assistantLightSchemes';
 import type { VirtualEmployeeEntry } from '../ai/VirtualEmployeeTab';
-import { GeneralAdvancedSettingsPanel } from './GeneralAdvancedSettingsPanel';
 import { GeneralSettingsPanel } from './GeneralSettingsPanel';
 import type { IMSubTab } from './IMSubTabs';
 import { SettingsPanelErrorBoundary } from './SettingsPanelErrorBoundary';
@@ -78,8 +77,6 @@ export type SettingsActiveContentProps = {
     config: corelib.AppConfig | null;
     setConfig: Dispatch<SetStateAction<corelib.AppConfig | null>>;
     onLanguageChange: (event: ChangeEvent<HTMLSelectElement>) => void;
-    envCheckInterval: number;
-    setEnvCheckInterval: Dispatch<SetStateAction<number>>;
     isWindows: boolean;
     patchConfigFields: (patch: Record<string, any>) => Promise<any>;
     onLLMStatusChange: (online: boolean, configured: boolean) => void;
@@ -170,6 +167,10 @@ export type SettingsActiveContentProps = {
     chatBubblesEnabled?: boolean;
     setChatBubblesEnabled?: (enabled: boolean) => void;
     chatBubblesDraftRef?: { current: boolean | null };
+    /** 任务写文件后预览窗格自动弹出。关闭后文件仍进标签，但不再自动打开面板。 */
+    previewAutoOpenEnabled?: boolean;
+    setPreviewAutoOpenEnabled?: (enabled: boolean) => void;
+    previewAutoOpenDraftRef?: { current: boolean | null };
 };
 
 function wrapPanel(className: string, children: ReactNode) {
@@ -198,8 +199,6 @@ export function SettingsActiveContent(props: SettingsActiveContentProps) {
         config,
         setConfig,
         onLanguageChange,
-        envCheckInterval,
-        setEnvCheckInterval,
         isWindows,
         patchConfigFields,
         onLLMStatusChange,
@@ -285,6 +284,9 @@ export function SettingsActiveContent(props: SettingsActiveContentProps) {
         chatBubblesEnabled,
         setChatBubblesEnabled,
         chatBubblesDraftRef,
+        previewAutoOpenEnabled,
+        setPreviewAutoOpenEnabled,
+        previewAutoOpenDraftRef,
     } = props;
 
     // Resolve before switch so invalid / currently-hidden tabs never paint an empty body.
@@ -379,20 +381,12 @@ export function SettingsActiveContent(props: SettingsActiveContentProps) {
 
     const renderGeneral = () => wrapPanel('settings-content settings-content--stacked', (
         <>
-            <GeneralSettingsPanel
+                <GeneralSettingsPanel
                 config={config}
                 setConfig={setConfig}
                 lang={lang}
                 t={t}
                 onLanguageChange={onLanguageChange}
-            />
-            <GeneralAdvancedSettingsPanel
-                config={config}
-                setConfig={setConfig}
-                lang={lang}
-                t={t}
-                envCheckInterval={envCheckInterval}
-                setEnvCheckInterval={setEnvCheckInterval}
             />
         </>
     ));
@@ -690,6 +684,9 @@ export function SettingsActiveContent(props: SettingsActiveContentProps) {
                     chatBubblesEnabled={chatBubblesEnabled}
                     setChatBubblesEnabled={setChatBubblesEnabled}
                     chatBubblesDraftRef={chatBubblesDraftRef}
+                    previewAutoOpenEnabled={previewAutoOpenEnabled}
+                    setPreviewAutoOpenEnabled={setPreviewAutoOpenEnabled}
+                    previewAutoOpenDraftRef={previewAutoOpenDraftRef}
                 />
             ));
             break;

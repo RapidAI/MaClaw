@@ -495,6 +495,31 @@ func specTrimWords(s string) string {
 	return strings.Trim(strings.TrimSpace(s), " ，,。．.!！?？;；、")
 }
 
+// specAnswerForms are the surface forms one short spoken answer can take.
+// Final modal particles do not change the fact: “中文呀” is the answer 中文.
+func specAnswerForms(content string) []string {
+	trimmed := specTrimWords(content)
+	if trimmed == "" {
+		return nil
+	}
+	forms := []string{trimmed}
+	r := []rune(trimmed)
+	for len(r) > 1 {
+		last := r[len(r)-1]
+		switch last {
+		case '呀', '啊', '呐', '哪', '吧', '呢', '哦', '嘛', '么':
+			r = r[:len(r)-1]
+		default:
+			goto done
+		}
+	}
+done:
+	if plain := strings.TrimSpace(string(r)); len([]rune(plain)) > 1 && plain != trimmed {
+		forms = append(forms, plain)
+	}
+	return forms
+}
+
 // specRuntimeDefaultGapPart reports that this open point is observed or
 // decided inside the run, not a fact worth stopping the intake for. The bot
 // uses the account already signed in on its desktop; login, verification,
@@ -511,7 +536,17 @@ func specRuntimeDefaultGapPart(part string) bool {
 	verification := strings.Contains(p, "验证码") || strings.Contains(p, "扫码") || strings.Contains(p, "二次验证") || strings.Contains(p, "密码") || strings.Contains(compact, "captcha") || strings.Contains(compact, "verification") || strings.Contains(compact, "password") || strings.Contains(compact, "2fa")
 	publishWord := strings.Contains(p, "发布") || strings.Contains(p, "发表") || strings.Contains(p, "发帖") || strings.Contains(compact, "publish") || strings.Contains(compact, "post")
 	publishMode := publishWord && (strings.Contains(p, "草稿") || strings.Contains(p, "直接") || strings.Contains(p, "公开") || strings.Contains(p, "方式") || strings.Contains(compact, "draft") || strings.Contains(compact, "direct") || strings.Contains(compact, "public"))
-	return account || login || verification || publishMode
+	// The human language of a post and the public readership of its platform
+	// are defaults, not user-only facts: use the person's language and the
+	// platform's public readers. A programming language is different and can
+	// still be a genuine open point.
+	languageWord := strings.Contains(p, "语言") || strings.Contains(p, "语种") || strings.Contains(compact, "language")
+	programming := strings.Contains(p, "编程") || strings.Contains(p, "开发语言") || strings.Contains(p, "代码语言") || strings.Contains(compact, "programminglanguage") || strings.Contains(compact, "codinglanguage")
+	languageChoice := strings.Contains(p, "中文还是英文") || strings.Contains(p, "中文或英文") || strings.Contains(p, "中文/英文") || strings.Contains(compact, "chineseorenglish") || strings.Contains(compact, "englishorchinese")
+	writingContext := languageChoice || strings.Contains(p, "中文") || strings.Contains(p, "英文") || strings.Contains(p, "英语") || strings.Contains(compact, "chinese") || strings.Contains(compact, "english") || strings.Contains(p, "读者") || strings.Contains(p, "综述") || strings.Contains(p, "文章") || strings.Contains(p, "帖子") || strings.Contains(p, "文稿") || strings.Contains(p, "文案") || strings.Contains(p, "写作") || strings.Contains(p, "内容")
+	humanLanguage := (languageWord && writingContext && !programming) || languageChoice
+	audience := strings.Contains(p, "读者") || strings.Contains(p, "受众") || strings.Contains(compact, "audience") || strings.Contains(compact, "readers")
+	return account || login || verification || publishMode || humanLanguage || audience
 }
 
 func splitSpecGapParts(gap string) []string {
@@ -658,6 +693,11 @@ func specRunMayCloseGap(card, content, instruction string) bool {
 	instruction = strings.TrimSpace(instruction)
 	if content == "" || specMessageRepeatsField(card, content) {
 		return false
+	}
+	for _, form := range specAnswerForms(raw) {
+		if strings.Contains(instruction, form) {
+			return true
+		}
 	}
 	if strings.Contains(instruction, raw) || strings.Contains(instruction, content) {
 		return true

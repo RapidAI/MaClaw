@@ -46,16 +46,18 @@ const (
 
 const (
 	acceptanceSampleInterval = 150 * time.Millisecond
-	acceptanceAttachWindow   = 3 * time.Second
-	acceptanceCLIExitProbe   = 1500 * time.Millisecond
-	acceptanceBudget         = 2 * time.Minute
-	acceptanceHelperTimeout  = 5 * time.Second
-	acceptanceMaxChecks      = 8
-	acceptanceGridCols       = 120
-	acceptanceGridRows       = 40
-	acceptanceScanDirCap     = 2000
-	acceptanceScanExeCap     = 200
-	acceptanceOutputDirName  = "acceptance"
+	// A console program usually paints the key on its next tick. Watch the
+	// no-key screen for one such tick, then watch the key for the same time.
+	// A fast paint still passes on the first sample.
+	acceptanceFrameWindow   = time.Second
+	acceptanceCLIExitProbe  = 1500 * time.Millisecond
+	acceptanceBudget        = 2 * time.Minute
+	acceptanceMaxChecks     = 8
+	acceptanceGridCols      = 120
+	acceptanceGridRows      = 40
+	acceptanceScanDirCap    = 2000
+	acceptanceScanExeCap    = 200
+	acceptanceOutputDirName = "acceptance"
 
 	acceptanceImageSubsystemGUI = 2
 	acceptanceImageSubsystemCUI = 3
@@ -76,6 +78,17 @@ const (
 	acceptanceReasonPriorPass      = "交互验证沿用上次通过的记录"
 	acceptanceReasonRemoteSentence = "交互验证未做，因为远端会话没有本机可驱动的显示；不会把本机的控制台输入或键鼠指向另一台机器。"
 	acceptanceDesktopMaxSteps      = 40
+)
+
+// acceptanceAttachWindow is how long to wait for a console that is not ready
+// yet. It starts after the observer has answered, so process startup does not
+// consume it. acceptanceHelperTimeout bounds one later command.
+// acceptanceHelperStartTimeout bounds the observer's first answer, which
+// includes creating that process. A test can shrink any of these.
+var (
+	acceptanceAttachWindow       = 3 * time.Second
+	acceptanceHelperTimeout      = 5 * time.Second
+	acceptanceHelperStartTimeout = 20 * time.Second
 )
 
 // CodingInteractiveAcceptance is the host result of one post-turn console
@@ -564,6 +577,18 @@ func briefLaunchCandidate(project string, brief *codingAcceptanceBrief) (accepta
 	}, true
 }
 
+// acceptanceFrameSteps is how many sample intervals fit in the frame window.
+func acceptanceFrameSteps() int {
+	if acceptanceSampleInterval <= 0 {
+		return 1
+	}
+	steps := int((acceptanceFrameWindow + acceptanceSampleInterval - 1) / acceptanceSampleInterval)
+	if steps < 1 {
+		return 1
+	}
+	return steps
+}
+
 func acceptanceChecksFor(brief *codingAcceptanceBrief) []codingAcceptanceCheck {
 	if brief == nil || brief.SecretLike || len(brief.Checks) == 0 {
 		return defaultAcceptanceChecks()
@@ -659,29 +684,19 @@ func runConsoleAcceptance(ctx context.Context, sess consoleAcceptanceSession, ex
 		clearAcceptanceDriving()
 	}
 
-	b2, err := sess.Read(ctx, pid)
-	if err != nil {
-		acc.Status = acceptanceStatusFailed
-		acc.Reason = "读取控制台缓冲失败：" + err.Error()
-		return acc, grid
-	}
-	if err := acceptanceSleep(ctx, acceptanceSampleInterval); err != nil {
-		acc.Status = acceptanceStatusCancelled
-		acc.Reason = acceptanceReasonCancelled
-		return acc, b2
-	}
-	b3, err := sess.Read(ctx, pid)
-	if err != nil {
-		acc.Status = acceptanceStatusFailed
-		acc.Reason = "读取控制台缓冲失败：" + err.Error()
-		return acc, b2
-	}
-	grid = b3
-	// B2 and B3 are the one no-key clock for every check. Each K is compared
-	// with that same B3, not with the previous keyed frame. A visible-window
-	// screenshot is optional and is not a pass signal; PR 1 does not capture one.
+	// No checks only need one interval to prove the screen can be read.
+	// Each real key watches a new no-key clock immediately before its write.
+	// A clock taken before an earlier key has already drifted to another tick.
 	acc.Checks = make([]CodingAcceptanceCheckResult, 0, len(checks))
 	passed := true
+	if len(checks) == 0 {
+		frames, fault := collectAcceptanceFrames(ctx, sess, pid, 1)
+		var stop bool
+		grid, stop = finishAcceptanceWatch(&acc, pid, frames, fault)
+		if stop {
+			return acc, grid
+		}
+	}
 	for _, check := range checks {
 		if ctx.Err() != nil {
 			acc.Status = acceptanceStatusCancelled
@@ -701,30 +716,76 @@ func runConsoleAcceptance(ctx context.Context, sess consoleAcceptanceSession, ex
 			passed = false
 			break
 		}
+		steps := acceptanceFrameSteps()
+		frames, fault := collectAcceptanceFrames(ctx, sess, pid, steps)
+		var stop bool
+		grid, stop = finishAcceptanceWatch(&acc, pid, frames, fault)
+		if stop {
+			return acc, grid
+		}
+		// frames[0] starts this key's clock. The last frame is the picture
+		// just before the write. A sample is judged against the trailing
+		// clock segment of the same length, starting from that picture, so a
+		// tick that was already happening is not credited to the key. The
+		// first passing sample stops the key.
 		if err := sess.Write(ctx, pid, key); err != nil {
+			if ctx.Err() != nil {
+				acc.Status = acceptanceStatusCancelled
+				acc.Reason = acceptanceReasonCancelled
+				result.Detail = "cancelled"
+				acc.Checks = append(acc.Checks, result)
+				log.Printf("[coding-acceptance] pid=%d write %s cancelled: %v", pid, key, err)
+				return acc, grid
+			}
 			result.Detail = "write_failed"
 			acc.Checks = append(acc.Checks, result)
 			passed = false
 			acc.Reason = "写入控制台输入缓冲失败：" + err.Error() + "。没有把键发给前台窗口。"
+			log.Printf("[coding-acceptance] pid=%d write %s failed: %v", pid, key, err)
 			break
 		}
-		if err := acceptanceSleep(ctx, acceptanceSampleInterval); err != nil {
-			acc.Status = acceptanceStatusCancelled
-			acc.Reason = acceptanceReasonCancelled
-			result.Detail = "cancelled"
-			acc.Checks = append(acc.Checks, result)
-			return acc, grid
+		keyStart := grid
+		var (
+			ok     bool
+			detail string
+		)
+		readFailed := false
+		for step := 1; step <= steps; step++ {
+			if err := acceptanceSleep(ctx, acceptanceSampleInterval); err != nil {
+				acc.Status = acceptanceStatusCancelled
+				acc.Reason = acceptanceReasonCancelled
+				result.Detail = "cancelled"
+				acc.Checks = append(acc.Checks, result)
+				return acc, grid
+			}
+			k, err := sess.Read(ctx, pid)
+			if err != nil {
+				if ctx.Err() != nil {
+					acc.Status = acceptanceStatusCancelled
+					acc.Reason = acceptanceReasonCancelled
+					result.Detail = "cancelled"
+					acc.Checks = append(acc.Checks, result)
+					log.Printf("[coding-acceptance] pid=%d read after %s cancelled: %v", pid, key, err)
+					return acc, grid
+				}
+				result.Detail = "read_failed"
+				acc.Checks = append(acc.Checks, result)
+				passed = false
+				readFailed = true
+				acc.Reason = "读取控制台缓冲失败：" + err.Error()
+				log.Printf("[coding-acceptance] pid=%d read after %s failed: %v", pid, key, err)
+				break
+			}
+			grid = k
+			// Trailing clock segment of `step` intervals, ending at this write.
+			ok, detail = evaluateAcceptanceWindow(check.Expect, frames[len(frames)-1-step], frames[len(frames)-1], keyStart, k)
+			if ok {
+				break
+			}
 		}
-		k, err := sess.Read(ctx, pid)
-		if err != nil {
-			result.Detail = "read_failed"
-			acc.Checks = append(acc.Checks, result)
-			passed = false
-			acc.Reason = "读取控制台缓冲失败：" + err.Error()
+		if readFailed {
 			break
 		}
-		grid = k
-		ok, detail := evaluateAcceptanceCheck(check.Expect, b2, b3, k)
 		result.Passed = ok
 		result.Detail = detail
 		acc.Checks = append(acc.Checks, result)
@@ -762,34 +823,64 @@ func acceptanceProbeFailureReason(probe consoleHelperResult) string {
 		return fmt.Sprintf("已重试启动一次。AttachConsole 附到了 MaClaw 自己的控制台，错误 %d。没有向其他窗口发送按键。", probe.Win32)
 	case "console_pid_mismatch":
 		return fmt.Sprintf("已重试启动一次。控制台进程列表与目标进程不一致，错误 %d。没有向其他窗口发送按键。", probe.Win32)
+	case "console_device_unavailable":
+		return fmt.Sprintf("已重试启动一次。控制台已附上，但 CONIN$/CONOUT$ 打不开，错误 %d。没有向其他窗口发送按键。", probe.Win32)
+	case "console_helper_timeout":
+		return "控制台观察进程没有在时限内应答，已重试启动一次。没有向其他窗口发送按键。"
+	case "console_helper_failed":
+		return "控制台观察进程中断了，已重试启动一次。没有向其他窗口发送按键。"
 	default:
 		return fmt.Sprintf("AttachConsole(pid) 在 3 秒内失败，错误 %d，已重试启动一次。没有向其他窗口发送按键。", probe.Win32)
 	}
 }
 
+func acceptanceProbeRetryable(res consoleHelperResult) bool {
+	// Only a console that is still coming up is worth another probe. A dead
+	// observer, a wrong process, or MaClaw's own console will not change in
+	// the next 50ms, and retrying would start another process each time.
+	return res.Reason == "attach_console_failed" || res.Reason == "console_device_unavailable"
+}
+
 func pollAcceptanceAttach(ctx context.Context, sess consoleAcceptanceSession, pid int) (consoleHelperResult, error) {
-	deadline := acceptanceNow().Add(acceptanceAttachWindow)
-	var last consoleHelperResult
-	var lastErr error
+	var (
+		last        consoleHelperResult
+		lastErr     error
+		deadline    time.Time
+		deadlineSet bool
+	)
 	for {
 		if ctx.Err() != nil {
 			return last, ctx.Err()
 		}
 		last, lastErr = sess.Probe(ctx, pid)
+		if ctx.Err() != nil {
+			return last, ctx.Err()
+		}
 		if lastErr == nil && last.OK {
 			return last, nil
 		}
-		if last.Reason == "attached_host_console" || last.Reason == "console_pid_mismatch" {
-			if lastErr == nil {
-				lastErr = errors.New(last.Reason)
-			}
-			return last, lastErr
-		}
-		if !acceptanceNow().Before(deadline) {
+		if !acceptanceProbeRetryable(last) {
 			if lastErr == nil {
 				if last.Reason == "" {
 					last.Reason = "attach_console_failed"
 				}
+				lastErr = errors.New(last.Reason)
+			} else if last.Reason == "" {
+				// A transport failure has no Win32 attach code. Leaving the
+				// reason empty makes the chat say AttachConsole failed with
+				// error 0.
+				last.Reason = "console_helper_failed"
+			}
+			return last, lastErr
+		}
+		// The first answer can include creating the observer. Start the
+		// attach window only once that answer is in hand.
+		if !deadlineSet {
+			deadline = acceptanceNow().Add(acceptanceAttachWindow)
+			deadlineSet = true
+		}
+		if !acceptanceNow().Before(deadline) {
+			if lastErr == nil {
 				lastErr = errors.New(last.Reason)
 			}
 			return last, lastErr
@@ -806,6 +897,67 @@ func acceptanceSleep(ctx context.Context, d time.Duration) error {
 	}
 	acceptanceWait(d)
 	return ctx.Err()
+}
+
+type acceptanceWatchFault struct {
+	err    error
+	cancel bool
+	read   bool
+}
+
+// collectAcceptanceFrames reads the screen at the start and after each
+// sample interval. The caller chooses how many intervals.
+func collectAcceptanceFrames(ctx context.Context, sess consoleAcceptanceSession, pid int, steps int) ([]consoleGrid, acceptanceWatchFault) {
+	frames := make([]consoleGrid, 0, steps+1)
+	g, err := sess.Read(ctx, pid)
+	if err != nil {
+		if ctx.Err() != nil {
+			return frames, acceptanceWatchFault{err: err, cancel: true, read: true}
+		}
+		return frames, acceptanceWatchFault{err: err, read: true}
+	}
+	frames = append(frames, g)
+	for i := 0; i < steps; i++ {
+		if err := acceptanceSleep(ctx, acceptanceSampleInterval); err != nil {
+			return frames, acceptanceWatchFault{err: err, cancel: true}
+		}
+		g, err = sess.Read(ctx, pid)
+		if err != nil {
+			if ctx.Err() != nil {
+				return frames, acceptanceWatchFault{err: err, cancel: true, read: true}
+			}
+			return frames, acceptanceWatchFault{err: err, read: true}
+		}
+		frames = append(frames, g)
+	}
+	return frames, acceptanceWatchFault{}
+}
+
+func lastAcceptanceFrame(frames []consoleGrid) consoleGrid {
+	if len(frames) == 0 {
+		return consoleGrid{}
+	}
+	return frames[len(frames)-1]
+}
+
+// finishAcceptanceWatch records a clock-read failure. stop is false when the
+// watch completed.
+func finishAcceptanceWatch(acc *CodingInteractiveAcceptance, pid int, frames []consoleGrid, fault acceptanceWatchFault) (consoleGrid, bool) {
+	if fault.err == nil {
+		return lastAcceptanceFrame(frames), false
+	}
+	if fault.cancel {
+		acc.Status = acceptanceStatusCancelled
+		acc.Reason = acceptanceReasonCancelled
+		if fault.read {
+			log.Printf("[coding-acceptance] pid=%d baseline read cancelled: %v", pid, fault.err)
+		}
+		return lastAcceptanceFrame(frames), true
+	}
+	acc.Status = acceptanceStatusFailed
+	acc.Reason = "读取控制台缓冲失败：" + fault.err.Error()
+	log.Printf("[coding-acceptance] pid=%d baseline read failed: %v", pid, fault.err)
+	return lastAcceptanceFrame(frames), true
 }
 
 func codingAcceptanceProgressEvent(task *TaskItem, launch string) CodingAgentEvent {
@@ -1050,14 +1202,22 @@ func acceptanceBriefHasSecret(brief codingAcceptanceBrief) bool {
 }
 
 func evaluateAcceptanceCheck(expect string, b2, b3, k consoleGrid) (bool, string) {
+	return evaluateAcceptanceWindow(expect, b2, b3, b3, k)
+}
+
+// evaluateAcceptanceWindow compares the key interval keyStart→keyEnd with
+// the no-key interval clockStart→clockEnd. Those two intervals have to be
+// the same length. keyStart is clockEnd for the first key. A later key
+// starts at the frame left by the previous key.
+func evaluateAcceptanceWindow(expect string, clockStart, clockEnd, keyStart, keyEnd consoleGrid) (bool, string) {
 	expect = strings.ToLower(strings.TrimSpace(expect))
 	if expect == "expect_rejected" || !acceptanceExpectAllowed(expect) {
 		return false, "expect_rejected"
 	}
 	switch expect {
 	case "left", "right", "down":
-		keyed, keyDetail := directionHolds(expect, b3, k)
-		clock, _ := directionHolds(expect, b2, b3)
+		keyed, keyDetail := directionHolds(expect, keyStart, keyEnd)
+		clock, _ := directionHolds(expect, clockStart, clockEnd)
 		if !keyed {
 			return false, keyDetail
 		}
@@ -1066,13 +1226,13 @@ func evaluateAcceptanceCheck(expect string, b2, b3, k consoleGrid) (bool, string
 		}
 		return true, keyDetail + "，时钟未先发生"
 	case "rotate":
-		appC, vanC := consoleDiff(b2, b3)
+		appC, vanC := consoleDiff(clockStart, clockEnd)
 		clockEmpty := len(appC) == 0 && len(vanC) == 0
 		clockTranslation := isCellTranslation(appC, vanC)
 		if !clockEmpty && !clockTranslation {
 			return false, "clock_ambiguous"
 		}
-		appK, vanK := consoleDiff(b3, k)
+		appK, vanK := consoleDiff(keyStart, keyEnd)
 		if len(appK) == 0 || len(vanK) == 0 {
 			if len(appK) == 0 && len(vanK) == 0 {
 				return false, "input_ignored"
@@ -1084,8 +1244,8 @@ func evaluateAcceptanceCheck(expect string, b2, b3, k consoleGrid) (bool, string
 		}
 		return true, "形状变化不是平移"
 	case "hard_drop":
-		jumpK := rowJump(b3, k)
-		jumpC := rowJump(b2, b3)
+		jumpK := rowJump(keyStart, keyEnd)
+		jumpC := rowJump(clockStart, clockEnd)
 		detail := fmt.Sprintf("行跳 %.1f，时钟 %.1f", jumpK, jumpC)
 		if jumpK >= jumpC+2 {
 			return true, detail
@@ -1768,7 +1928,7 @@ func parseConsoleBufferArgs(args []string) (pid, host int, op, key string, err e
 		return 0, 0, "", "", errors.New("pid and host are required")
 	}
 	switch op {
-	case "probe", "read":
+	case "probe", "read", "session":
 		return pid, host, op, "", nil
 	case "write":
 		if !acceptanceKeyAllowed(key) {
@@ -1776,7 +1936,7 @@ func parseConsoleBufferArgs(args []string) (pid, host int, op, key string, err e
 		}
 		return pid, host, op, key, nil
 	default:
-		return 0, 0, "", "", errors.New("operation must be probe, read, or write")
+		return 0, 0, "", "", errors.New("operation must be probe, read, write, or session")
 	}
 }
 

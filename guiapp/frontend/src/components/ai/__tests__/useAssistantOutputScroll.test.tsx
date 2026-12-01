@@ -692,6 +692,97 @@ describe('useAssistantOutputScroll', () => {
         expect(box.scrollTop).toBe(0);
     });
 
+    it('keeps the follow latch when a spacer correction looks pinned', () => {
+        const user = makeMsg({ role: 'user', content: 'Earlier question' });
+        const assistant = makeMsg({ id: 'a1', role: 'assistant', content: 'Earlier answer' });
+        const apiBox: { current: ReturnType<typeof useAssistantOutputScroll> | null } = { current: null };
+        function Harness({ messages }: { messages: ChatMessage[] }) {
+            const api = useAssistantOutputScroll({ hasConversation: true, messages, ready: true });
+            apiBox.current = api;
+            return (
+                <div
+                    ref={api.outputContainerRef}
+                    data-testid="scroll-box"
+                    onScroll={api.handleScroll}
+                    onWheel={api.handleUserScrollIntent}
+                >
+                    <div>{messages.map((message) => message.content)}</div>
+                    <div
+                        ref={(node) => {
+                            api.outputEndRef.current = node;
+                            if (node) node.scrollIntoView = scrollIntoViewMock;
+                        }}
+                    />
+                </div>
+            );
+        }
+        const { getByTestId } = render(<Harness messages={[user, assistant]} />);
+        const box = getByTestId('scroll-box');
+        Object.defineProperties(box, {
+            clientHeight: { configurable: true, value: 100 },
+            scrollHeight: { configurable: true, value: 400 },
+            scrollTop: { configurable: true, value: 0, writable: true },
+        });
+        fireEvent.wheel(box, { deltaY: -40 });
+        fireEvent.scroll(box);
+        expect(apiBox.current?.scrolledUp).toBe(true);
+
+        // The collapsed document clamps scrollTop to the bottom. That reading
+        // is not the reader returning, so the next token must not follow.
+        box.setAttribute(TRANSCRIPT_WINDOW_ADJUSTING_ATTR, '');
+        box.scrollTop = 400;
+        fireEvent.scroll(box);
+        expect(apiBox.current?.scrolledUp).toBe(true);
+
+        // Rows and spacer agree, and the reader is actually on the tail.
+        box.removeAttribute(TRANSCRIPT_WINDOW_ADJUSTING_ATTR);
+        fireEvent.scroll(box);
+        expect(apiBox.current?.scrolledUp).toBe(false);
+    });
+
+    it('latches a follower when a spacer correction scroll is actually away', () => {
+        const user = makeMsg({ role: 'user', content: 'Earlier question' });
+        const assistant = makeMsg({ id: 'a1', role: 'assistant', content: 'Earlier answer' });
+        const apiBox: { current: ReturnType<typeof useAssistantOutputScroll> | null } = { current: null };
+        function Harness({ messages }: { messages: ChatMessage[] }) {
+            const api = useAssistantOutputScroll({ hasConversation: true, messages, ready: true });
+            apiBox.current = api;
+            return (
+                <div ref={api.outputContainerRef} data-testid="scroll-box" onScroll={api.handleScroll}>
+                    <div>{messages.map((message) => message.content)}</div>
+                    <div
+                        ref={(node) => {
+                            api.outputEndRef.current = node;
+                            if (node) node.scrollIntoView = scrollIntoViewMock;
+                        }}
+                    />
+                </div>
+            );
+        }
+        const { getByTestId } = render(<Harness messages={[user, assistant]} />);
+        const box = getByTestId('scroll-box');
+        Object.defineProperties(box, {
+            clientHeight: { configurable: true, value: 100 },
+            scrollHeight: { configurable: true, value: 400 },
+            scrollTop: { configurable: true, value: 0, writable: true },
+        });
+        expect(apiBox.current?.scrolledUp).toBe(false);
+
+        // No wheel intent. The window still treats this as the reader leaving,
+        // so the next token must not pin them back onto the tail.
+        box.setAttribute(TRANSCRIPT_WINDOW_ADJUSTING_ATTR, '');
+        fireEvent.scroll(box);
+        expect(apiBox.current?.scrolledUp).toBe(true);
+
+        box.scrollTop = 400;
+        fireEvent.scroll(box);
+        expect(apiBox.current?.scrolledUp).toBe(true);
+
+        box.removeAttribute(TRANSCRIPT_WINDOW_ADJUSTING_ATTR);
+        fireEvent.scroll(box);
+        expect(apiBox.current?.scrolledUp).toBe(false);
+    });
+
     it('re-anchors by row index when the anchored node was remounted with a new identity', () => {
         const assistant = makeMsg({ id: 'a1', role: 'assistant', content: 'answer' });
         function RemountHarness({ tag, messages }: { tag: 'div' | 'section'; messages: ChatMessage[] }) {

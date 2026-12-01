@@ -374,7 +374,7 @@ func TestGitPlatformCreateRepoGitHub(t *testing.T) {
 	if !gotFlags[0][0] || !gotFlags[0][1] {
 		t.Fatalf("personal create flags = %v", gotFlags[0])
 	}
-	if created.FullName != "ada/app" || created.CloneURL != "https://github.com/ada/app.git" {
+	if created.FullName != "ada/app" || created.CloneURL != "https://github.com/ada/app.git" || created.Service != "github" || created.Origin != "https://github.com" {
 		t.Fatalf("created = %+v", created)
 	}
 
@@ -435,7 +435,7 @@ func TestGitPlatformCreateRepoGitLabAndCacheBust(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if created.FullName != "acme/lab" || !created.Private {
+	if created.FullName != "acme/lab" || !created.Private || created.Service != "gitlab" || created.Origin != "https://gitlab.example.com" {
 		t.Fatalf("created = %+v", created)
 	}
 

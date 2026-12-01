@@ -171,6 +171,138 @@ func TestDefaultsStayOffWithoutDesktopBotLimit(t *testing.T) {
 	}
 }
 
+func TestListReportsTheNewestTurnStatus(t *testing.T) {
+	base := time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)
+	svc := New(openTestDB(t), memSettings{kv: map[string]string{
+		SrvSettingsKey("tenant-a"): `{"base_url":"http://127.0.0.1:9","admin_secret":"sec-1"}`,
+	}})
+	now := base
+	svc.now = func() time.Time { return now }
+	enable(t, svc, "tenant-a", 3, 1)
+	done, err := svc.Create(context.Background(), "tenant-a", "user-1", CreateInput{Name: "做过", Kind: KindSession})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Create(context.Background(), "tenant-a", "user-1", CreateInput{Name: "新的", Kind: KindSession}); err != nil {
+		t.Fatal(err)
+	}
+	now = base.Add(time.Second)
+	if err := svc.NoteAcceptedTurn(context.Background(), "tenant-a", "user-1", done.ID, "task", "req-1"); err != nil {
+		t.Fatal(err)
+	}
+	now = base.Add(2 * time.Second)
+	if err := svc.CancelTurns(context.Background(), done.ID, []string{"req-1"}); err != nil {
+		t.Fatal(err)
+	}
+	now = base.Add(3 * time.Second)
+	if err := svc.NoteAcceptedTurn(context.Background(), "tenant-a", "user-1", done.ID, "task", "req-2"); err != nil {
+		t.Fatal(err)
+	}
+	now = base.Add(4 * time.Second)
+	if err := svc.FinishTurn(context.Background(), done.ID, "task", "req-2", now); err != nil {
+		t.Fatal(err)
+	}
+	rec := call(userMux(svc, nil), http.MethodGet, "/api/v1/cloud-agents", nil)
+	body := decodeMap(t, rec)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list: %d %+v", rec.Code, body)
+	}
+	rows, _ := body["instances"].([]any)
+	byName := map[string]map[string]any{}
+	for _, raw := range rows {
+		row, _ := raw.(map[string]any)
+		name, _ := row["name"].(string)
+		byName[name] = row
+	}
+	if byName["做过"]["last_turn_status"] != TurnFinished {
+		t.Fatalf("newest turn = %#v, want finished", byName["做过"]["last_turn_status"])
+	}
+	if byName["做过"]["last_turn_request_id"] != "req-2" {
+		t.Fatalf("newest request = %#v, want req-2", byName["做过"]["last_turn_request_id"])
+	}
+	if _, ok := byName["新的"]["last_turn_status"]; ok {
+		t.Fatalf("a never-run instance should omit last_turn_status: %#v", byName["新的"]["last_turn_status"])
+	}
+	if _, ok := byName["新的"]["last_turn_request_id"]; ok {
+		t.Fatalf("a never-run instance should omit last_turn_request_id: %#v", byName["新的"]["last_turn_request_id"])
+	}
+}
+
+func listedTurnStatus(t *testing.T, body map[string]any, name string) string {
+	t.Helper()
+	rows, _ := body["instances"].([]any)
+	for _, raw := range rows {
+		row, _ := raw.(map[string]any)
+		if row["name"] != name {
+			continue
+		}
+		status, _ := row["last_turn_status"].(string)
+		return status
+	}
+	t.Fatalf("instance %q missing from %+v", name, body["instances"])
+	return ""
+}
+
+func listedTurnRequest(t *testing.T, body map[string]any, name string) string {
+	t.Helper()
+	rows, _ := body["instances"].([]any)
+	for _, raw := range rows {
+		row, _ := raw.(map[string]any)
+		if row["name"] != name {
+			continue
+		}
+		id, _ := row["last_turn_request_id"].(string)
+		return id
+	}
+	t.Fatalf("instance %q missing from %+v", name, body["instances"])
+	return ""
+}
+
+// Accepting a second turn retires the first with the same updated_at.
+// The list must still report the turn that started later.
+func TestListNewestTurnSurvivesASharedRetirementStamp(t *testing.T) {
+	base := time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)
+	svc := New(openTestDB(t), memSettings{kv: map[string]string{
+		SrvSettingsKey("tenant-a"): `{"base_url":"http://127.0.0.1:9","admin_secret":"sec-1"}`,
+	}})
+	now := base
+	svc.now = func() time.Time { return now }
+	enable(t, svc, "tenant-a", 3, 1)
+	inst, err := svc.Create(context.Background(), "tenant-a", "user-1", CreateInput{Name: "接力", Kind: KindSession})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = base.Add(time.Second)
+	if err := svc.NoteAcceptedTurn(context.Background(), "tenant-a", "user-1", inst.ID, "task", "req-1"); err != nil {
+		t.Fatal(err)
+	}
+	now = base.Add(2 * time.Second)
+	if err := svc.NoteAcceptedTurn(context.Background(), "tenant-a", "user-1", inst.ID, "task", "req-2"); err != nil {
+		t.Fatal(err)
+	}
+	var updated1, started1, updated2, started2 string
+	if err := svc.db.QueryRow(`SELECT updated_at, started_at FROM cloud_agent_turns WHERE request_id = 'req-1'`).Scan(&updated1, &started1); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.db.QueryRow(`SELECT updated_at, started_at FROM cloud_agent_turns WHERE request_id = 'req-2'`).Scan(&updated2, &started2); err != nil {
+		t.Fatal(err)
+	}
+	if updated1 != updated2 || started1 >= started2 {
+		t.Fatalf("retirement stamp updated %q/%q started %q/%q", updated1, updated2, started1, started2)
+	}
+	rec := call(userMux(svc, nil), http.MethodGet, "/api/v1/cloud-agents", nil)
+	body := decodeMap(t, rec)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list: %d %+v", rec.Code, body)
+	}
+	if status := listedTurnStatus(t, body, "接力"); status != TurnRunning {
+		t.Fatalf("current turn = %#v, want running", status)
+	}
+	if requestID := listedTurnRequest(t, body, "接力"); requestID != "req-2" {
+		t.Fatalf("current request = %#v, want req-2", requestID)
+	}
+}
+
 func TestQuotaAndKindImmutability(t *testing.T) {
 	db := openTestDB(t)
 	svc := New(db, memSettings{})
@@ -508,6 +640,7 @@ func TestDesktopExecuteRemoteControlHasNoCloudOps(t *testing.T) {
 		"cloud_stop_task", "cloud_rename_task", "cloud_watch_task", "cloud_unwatch_task", "cloud_fetch_file",
 		"cloud_list_dir", "cloud_read_file", "cloud_stat", "cloud_delete_file", "cloud_pack_dir",
 		"cloud_read_archive", "cloud_delete_archive", "cloud_write_file", "cloud_mkdir",
+		"cloud_visual_preview",
 	} {
 		if strings.Contains(body, op) {
 			t.Fatalf("desktop executeRemoteControl implements %s", op)

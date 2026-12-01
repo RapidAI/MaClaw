@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib/bm25"
 	"github.com/RapidAI/CodeClaw/guiapp/internal/maclawplayer"
 	"github.com/fsnotify/fsnotify"
 )
@@ -856,6 +857,12 @@ func (a *App) fileCompanionDomReady(ctx context.Context) {
 		a.ctx = ctx
 	}
 	logFileCompanion("dom ready")
+	// The WebView environment exists once this callback runs. The toolchain
+	// walk and the segmenter dictionary each take seconds; starting them in
+	// fileCompanionStartup raced that environment's creation. Companion-only
+	// startup never enters App.startup, which is the GUI's copy of this load.
+	prewarmWindowsCodingToolchain()
+	bm25.PrewarmDict()
 }
 
 func (a *App) startFileCompanionConfigWatcher() {

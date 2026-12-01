@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { isAwayFromBottom } from "./assistantOutputScrollLogic";
 import {
     CONVERSATION_RENDER_BLANK_PX,
     TRANSCRIPT_WINDOW_ADJUSTING_ATTR,
@@ -36,14 +37,68 @@ import {
  * A load correction can still under-subtract the spacer when the newly mounted
  * rows have not taken their real height yet. The blank-area branch and the
  * nothing-unmounted invariant clear that leftover.
+ *
+ * The mounted range is a function of the scrollport's position: pinned at the
+ * tail keeps the viewport plus two screens, and scrolling up extends the
+ * window as the viewport approaches the spacer. Scroll offset changes without
+ * a React commit (an idle transcript does not re-render), so the scrollport's
+ * own scroll events record whether the reader is away from the tail. The
+ * follow latch is not an input. Another listener publishes it, and a
+ * programmatic return to the bottom does not clear it, so a trim that waited
+ * on the latch would keep the whole prefix mounted after the reader was
+ * already back on the tail. The mark starts clear: the first layout is the
+ * pinned transcript, before scrollTop has been written. A scroll that leaves
+ * the tail sets the mark before any early return, and the mark stays through
+ * the layout React flushes after the listener, so that correction does not
+ * trim the rows just mounted. While a spacer correction is in flight the
+ * document is collapsed, so every position looks pinned. That reading does
+ * not clear an away mark and does not record scrollTop; only a move that is
+ * actually away is recorded. The follow latch uses that same split: a pinned
+ * reading while the adjusting attribute is set must not clear it, or the
+ * next token pins the reader and the trim parks the viewport in the spacer.
+ * The attribute stays up through the commit that actually changes the
+ * spacer. Clearing it when the shrink is only scheduled lets that commit's
+ * clamp drop the latch. An away reading during the correction latches a
+ * follower even without a wheel, because the window keeps the rows they
+ * entered. The return to the tail is decided once the rows and the spacer agree. A
+ * later scroll back on the tail, with geometry consistent, clears the mark
+ * and trims in that same event. A decision taken
+ * only on commits leaves the reader inside the spacer — the blank page —
+ * until some unrelated render happens to look.
+ *
+ * The listener attaches after paint, and assigning scrollTop does not always
+ * deliver scroll. Once this scrollport has been on the tail (a scroll that
+ * was not away, or the trim that pins scrollTop to scrollHeight), a commit
+ * whose scrollTop moved up trusts the live 80px position. Before that
+ * observation, scrollTop 0 is the unread first layout and still trims. An
+ * unchanged scrollTop keeps the mark: tail growth looks away until the
+ * follow pin runs, and the reader did not move. A larger scrollTop that is
+ * still away keeps the mark too. The follow pin advances scrollTop, and the
+ * next commit's growth sits below that pin, so the distance looks away while
+ * the reader stayed. Landing on the tail clears the mark.
+ *
+ * A scroll, and a later commit at that same scrollTop, still more than one
+ * viewport below the body skips layout. The body's top edge is cached from
+ * the same CSS offset the blank check uses (scrollTop + offset, 0 = unknown).
+ * A stable pinned layout remembers it once when the cache is empty; a layout
+ * that actually measures refreshes it. A window or spacer mutation drops it.
+ * The scroll handler records every scrollTop, including the follow pin, so
+ * the following token commit — same position, same message count, still a
+ * full viewport below that edge — returns before scrollHeight and
+ * getBoundingClientRect.
+ * Tail growth does not move the body's content-Y. The crossing itself still
+ * decides synchronously. A frame delay would paint the spacer first.
+ *
+ * evaluate does not run while a window or spacer update is scheduled and the
+ * DOM has not caught up. Rows and the spacer disagree in that gap, and a
+ * scroll re-entered from the geometry read (or from the trim pin writing
+ * scrollTop) would mount the whole prefix off the hole.
  */
 interface ConversationRenderWindowOptions<T extends ConversationRenderWindowMessage> {
     containerRef: { readonly current: HTMLDivElement | null };
     messages: T[];
     /** Reset identity: a different conversation never reuses the old window. */
     conversationKey: string;
-    /** Live latch from useAssistantOutputScroll: true means the reader is parked away from the tail. */
-    scrolledUpRef: { readonly current: boolean };
     /** Same cover flag the scroll hook uses: a covered transcript is not measured. */
     suspendedRef?: { readonly current: boolean };
     enabled: boolean;
@@ -192,7 +247,6 @@ export function useConversationRenderWindow<T extends ConversationRenderWindowMe
     containerRef,
     messages,
     conversationKey,
-    scrolledUpRef,
     suspendedRef,
     enabled,
 }: ConversationRenderWindowOptions<T>): ConversationRenderWindow<T> {
@@ -200,6 +254,31 @@ export function useConversationRenderWindow<T extends ConversationRenderWindowMe
     const [startId, setStartId] = useState<string | null>(null);
     const [spacerPx, setSpacerPx] = useState(0);
     const pendingRef = useRef<SpacerCorrection | null>(null);
+    // True from scheduling a window or spacer update until the layout that
+    // sees the matching DOM. See the file comment.
+    const deferEvaluateRef = useRef(false);
+    // CSS content-Y of the body's top edge (the spacer's bottom, plus any
+    // banner). 0 is unknown, never "the spacer ends at the origin".
+    const spacerBottomRef = useRef(0);
+    // The latest scroll was away from the tail. Trim reads this, not the
+    // follow latch: that latch is another listener and stays set when a
+    // programmatic pin returns the reader to the bottom. Updated on every
+    // scroll whose rows and spacer agree, before any early return, so the
+    // layout after this listener sees the position. While a correction is in
+    // flight only an away reading is stored: a pinned reading is the collapsed
+    // document, and clearing the mark there keeps a trim the reader already
+    // left. Starts clear so the first layout trims before scrollTop exists.
+    const readerAwayRef = useRef(false);
+    // True once this scrollport has sat on the tail. Before that, scrollTop 0
+    // is the first layout and must still trim. After that, a commit whose
+    // scrollTop moved up trusts the live 80px position. A larger scrollTop
+    // that is still away keeps the mark: that is the follow pin, not a gesture.
+    const pinnedOnceRef = useRef(false);
+    // scrollTop and message count of the last decision. Equal inputs, with the
+    // reader still a full viewport below the cached body edge, have nothing
+    // new to measure.
+    const observedScrollTopRef = useRef(0);
+    const observedMessageCountRef = useRef(-1);
     const messagesRef = useRef(messages);
     messagesRef.current = messages;
     const startIdRef = useRef<string | null>(startId);
@@ -220,6 +299,12 @@ export function useConversationRenderWindow<T extends ConversationRenderWindowMe
     // spacer height for a frame.
     useLayoutEffect(() => {
         pendingRef.current = null;
+        deferEvaluateRef.current = false;
+        spacerBottomRef.current = 0;
+        readerAwayRef.current = false;
+        pinnedOnceRef.current = false;
+        observedScrollTopRef.current = 0;
+        observedMessageCountRef.current = -1;
         geometryHoldRef.current = false;
         containerRef.current?.removeAttribute(TRANSCRIPT_WINDOW_ADJUSTING_ATTR);
         setStartId(null);
@@ -237,6 +322,8 @@ export function useConversationRenderWindow<T extends ConversationRenderWindowMe
         if (!startId) return;
         if (indexOfRow(messages, startId) >= 0) return;
         pendingRef.current = null;
+        deferEvaluateRef.current = false;
+        spacerBottomRef.current = 0;
         containerRef.current?.removeAttribute(TRANSCRIPT_WINDOW_ADJUSTING_ATTR);
         setStartId(null);
         setSpacerPx(0);
@@ -251,6 +338,10 @@ export function useConversationRenderWindow<T extends ConversationRenderWindowMe
     }, []);
 
     const evaluate = useCallback(() => {
+        // Rows and spacer disagree until the correction commit. A scroll in
+        // that gap must not decide off the hole; the layout effect evaluates
+        // again once they agree.
+        if (pendingRef.current || deferEvaluateRef.current) return;
         if (!enabledRef.current || suspendedRef?.current) return;
         const container = containerRef.current;
         if (!container || !spacerRef.current) return;
@@ -261,34 +352,125 @@ export function useConversationRenderWindow<T extends ConversationRenderWindowMe
         const list = messagesRef.current;
         const currentStart = indexOfRow(list, startIdRef.current);
         if (currentStart < 0) return;
+        const holdWindow = () => {
+            deferEvaluateRef.current = true;
+            spacerBottomRef.current = 0;
+        };
         if (currentStart === 0 && spacerPxRef.current > 0) {
             // Invariant: nothing unmounted means no spacer. A load correction
             // can under-subtract when the new rows have not taken their height
             // yet; left alone that remainder is a blank band at the top.
+            // The shrink commits on the next frame. Keep the adjusting
+            // attribute until that layout, or the clamp looks like a return
+            // to the tail and the follow latch drops.
+            holdWindow();
+            container.setAttribute(TRANSCRIPT_WINDOW_ADJUSTING_ATTR, "");
             setSpacerPx(0);
             return;
         }
+        const scrollTop = container.scrollTop;
+        const edge = spacerBottomRef.current;
+        const previousScrollTop = observedScrollTopRef.current;
+        const scrollMoved = scrollTop !== previousScrollTop;
+        // Same inputs as the decision that cached this edge. Tail growth does
+        // not move the body's content-Y, so a token commit here would only
+        // repeat that layout.
+        if (
+            !scrollMoved
+            && currentStart > 0
+            && readerAwayRef.current
+            && pinnedOnceRef.current
+            && spacerPxRef.current > 0
+            && edge > 0
+            && viewportPx > 0
+            && list.length === observedMessageCountRef.current
+            && scrollTop >= edge + viewportPx
+        ) {
+            return;
+        }
+        // A moved scrollTop is the position itself, once we have seen the tail.
+        // Moving up is the reader. A larger scrollTop that is still away is
+        // the follow pin plus growth that has not been pinned: the reader did
+        // not leave, so the mark stands. Landing on the tail clears it.
+        // An unmoved scrollTop keeps the mark, and scrollTop 0 on the first
+        // layout is not a gesture. Learning the first pin still reads the
+        // live position.
+        if (!pinnedOnceRef.current || scrollMoved) {
+            const awayNow = isAwayFromBottom(container);
+            if (pinnedOnceRef.current && scrollMoved && (scrollTop < previousScrollTop || !awayNow)) {
+                readerAwayRef.current = awayNow;
+            }
+            if (!awayNow) pinnedOnceRef.current = true;
+        }
+        observedScrollTopRef.current = scrollTop;
+        observedMessageCountRef.current = list.length;
         const scrollHeight = container.scrollHeight;
         const contentPx = Math.max(0, scrollHeight - spacerPxRef.current);
         const ceiling = conversationRenderTrimCeilingPx(viewportPx, list.length);
 
-        if (!scrolledUpRef.current) {
+        // Rects are visual pixels under the app scale; the viewport and the
+        // blank threshold are CSS pixels. Mixing them mounts the whole prefix
+        // early, or skips a batch, whenever --ui-scale is not 1.
+        const measureOffset = () => (body.getBoundingClientRect().top - container.getBoundingClientRect().top) * cssPerVisualPx(container);
+        const rememberSpacerBottom = (offset: number) => {
+            const edge = container.scrollTop + offset;
+            spacerBottomRef.current = edge > 0 ? edge : 0;
+        };
+        const extendWindow = (offset: number) => {
+            // Blank means the viewport sits inside the spacer itself, so the
+            // spacer must be positive: padding plus the archive banner can push
+            // the body top past the threshold at scrollTop 0 without any blank.
+            if (offset > CONVERSATION_RENDER_BLANK_PX && spacerPxRef.current > 0) {
+                // The reader dragged past everything that is mounted. Batches
+                // would leave them staring at the spacer, so put the rest back.
+                holdWindow();
+                container.setAttribute(TRANSCRIPT_WINDOW_ADJUSTING_ATTR, "");
+                pendingRef.current = { kind: "load", contentPx: scrollHeight };
+                setSpacerPx(0);
+                setStartId(null);
+                return;
+            }
+            if (offset <= -viewportPx) {
+                rememberSpacerBottom(offset);
+                return;
+            }
+            const loaded = conversationRenderLoadStart({ messages: list, windowStart: currentStart, viewportPx, contentPx });
+            if (loaded === null) {
+                rememberSpacerBottom(offset);
+                return;
+            }
+            holdWindow();
+            container.setAttribute(TRANSCRIPT_WINDOW_ADJUSTING_ATTR, "");
+            pendingRef.current = { kind: "load", contentPx: scrollHeight };
+            setStartId(loaded === 0 ? null : list[loaded].id);
+        };
+
+        if (!readerAwayRef.current) {
             if (Date.now() < trimHoldUntilRef.current) return;
             if (geometryHoldRef.current) {
                 if (contentPx <= ceiling) geometryHoldRef.current = false;
                 else return;
             }
             const next = conversationRenderTrimStart({ messages: list, windowStart: currentStart, viewportPx, contentPx });
-            if (next === null) return;
+            if (next === null) {
+                // One measurement after a trim. Later pinned commits keep the
+                // edge, so tail scrolls can skip layout. A trim clears it.
+                if (spacerPxRef.current > 0 && spacerBottomRef.current === 0) rememberSpacerBottom(measureOffset());
+                return;
+            }
             const measured = measuredPrefixPx(body, list, currentStart, next);
             if (measured > ceiling) {
                 geometryHoldRef.current = true;
                 return;
             }
+            holdWindow();
             if (measured > 0) {
-                // Same commit as the unmount. A later scrollHeight delta would
-                // see a collapsed document and anchor restore would follow it.
-                container.removeAttribute(TRANSCRIPT_WINDOW_ADJUSTING_ATTR);
+                // The spacer grows in the same commit as the unmount, so
+                // scrollHeight should not collapse. The attribute still covers
+                // that commit: a clamp before the next layout looks pinned and
+                // would clear the follow latch. The layout that sees the new
+                // spacer clears the attribute.
+                container.setAttribute(TRANSCRIPT_WINDOW_ADJUSTING_ATTR, "");
                 setSpacerPx((prev) => prev + measured);
                 setStartId(list[next].id);
                 return;
@@ -300,29 +482,8 @@ export function useConversationRenderWindow<T extends ConversationRenderWindowMe
         }
 
         if (currentStart <= 0) return;
-        // Rects are visual pixels under the app scale; the viewport and the
-        // blank threshold are CSS pixels. Mixing them mounts the whole prefix
-        // early, or skips a batch, whenever --ui-scale is not 1.
-        const offset = (body.getBoundingClientRect().top - container.getBoundingClientRect().top) * cssPerVisualPx(container);
-        // Blank means the viewport sits inside the spacer itself, so the spacer
-        // must be positive: padding plus the archive banner can push the body
-        // top past the threshold at scrollTop 0 without any blank area.
-        if (offset > CONVERSATION_RENDER_BLANK_PX && spacerPxRef.current > 0) {
-            // The reader dragged past everything that is mounted. Batches would
-            // leave them staring at the spacer, so put the rest back at once.
-            container.setAttribute(TRANSCRIPT_WINDOW_ADJUSTING_ATTR, "");
-            pendingRef.current = { kind: "load", contentPx: scrollHeight };
-            setSpacerPx(0);
-            setStartId(null);
-            return;
-        }
-        if (offset <= -viewportPx) return;
-        const next = conversationRenderLoadStart({ messages: list, windowStart: currentStart, viewportPx, contentPx });
-        if (next === null) return;
-        container.setAttribute(TRANSCRIPT_WINDOW_ADJUSTING_ATTR, "");
-        pendingRef.current = { kind: "load", contentPx: scrollHeight };
-        setStartId(next === 0 ? null : list[next].id);
-    }, [bodyOf, containerRef, scrolledUpRef, suspendedRef]);
+        extendWindow(measureOffset());
+    }, [bodyOf, containerRef, suspendedRef]);
 
     const evaluateRef = useRef(evaluate);
     evaluateRef.current = evaluate;
@@ -336,12 +497,17 @@ export function useConversationRenderWindow<T extends ConversationRenderWindowMe
         const pending = pendingRef.current;
         if (pending) {
             pendingRef.current = null;
+            // Hold before the geometry read. Changing the rows can adjust
+            // scrollTop, and that scroll re-enters evaluate on the hole
+            // (new rows, previous spacer) if the guard is still down.
+            deferEvaluateRef.current = true;
             const contentPx = container.scrollHeight;
             if (pending.kind === "trim") {
-                if (scrolledUpRef.current) {
+                if (readerAwayRef.current) {
                     // The reader left the tail while the trim was committing.
                     // Keep the rows they are scrolling into.
                     container.removeAttribute(TRANSCRIPT_WINDOW_ADJUSTING_ATTR);
+                    deferEvaluateRef.current = false;
                     setStartId(pending.previousStartId);
                     return;
                 }
@@ -350,25 +516,63 @@ export function useConversationRenderWindow<T extends ConversationRenderWindowMe
                 if (removed > ceiling) {
                     geometryHoldRef.current = true;
                     container.removeAttribute(TRANSCRIPT_WINDOW_ADJUSTING_ATTR);
+                    deferEvaluateRef.current = false;
                     setStartId(pending.previousStartId);
                     return;
                 }
-                if (removed > 0) setSpacerPx((prev) => prev + removed);
-                // The spacer setter re-commits; pin there so the bottom does not
-                // drift while the height is restored. The attribute stays until
-                // that pin, so anchor restore does not see the collapsed frame.
-                pendingRef.current = { kind: "trim-pin" };
+                if (removed > 0) {
+                    setSpacerPx((prev) => prev + removed);
+                    // The spacer setter re-commits; pin there so the bottom does not
+                    // drift while the height is restored. The attribute stays until
+                    // that pin, so anchor restore does not see the collapsed frame.
+                    pendingRef.current = { kind: "trim-pin" };
+                    return;
+                }
+                // The unmount removed no height, so there is no spacer commit and
+                // no later layout to release the guard. Leaving it held would
+                // ignore every scroll until some unrelated render.
+                container.removeAttribute(TRANSCRIPT_WINDOW_ADJUSTING_ATTR);
+                deferEvaluateRef.current = false;
                 return;
             }
             if (pending.kind === "trim-pin") {
                 container.removeAttribute(TRANSCRIPT_WINDOW_ADJUSTING_ATTR);
-                if (!scrolledUpRef.current) container.scrollTop = container.scrollHeight;
+                if (!readerAwayRef.current) {
+                    // This write fires scroll before the layout effect returns.
+                    // The reader is on the tail now, even when that scroll is
+                    // not delivered: later commits follow a scrollTop that moves.
+                    container.scrollTop = container.scrollHeight;
+                    pinnedOnceRef.current = true;
+                    observedScrollTopRef.current = container.scrollTop;
+                    observedMessageCountRef.current = messagesRef.current.length;
+                    deferEvaluateRef.current = false;
+                    return;
+                }
+                // A scroll during this pin left the tail. Decide from that position.
+                deferEvaluateRef.current = false;
+                evaluateRef.current();
                 return;
             }
-            container.removeAttribute(TRANSCRIPT_WINDOW_ADJUSTING_ATTR);
             const added = contentPx - pending.contentPx;
-            if (added > 0) setSpacerPx((prev) => Math.max(0, prev - added));
-            return;
+            if (added > 0) {
+                const nextPx = Math.max(0, spacerPxRef.current - added);
+                if (nextPx !== spacerPxRef.current) {
+                    // The shrink commits next. Leave the adjusting attribute
+                    // up so a clamp on that commit cannot clear the follow latch.
+                    setSpacerPx(nextPx);
+                    return;
+                }
+            }
+            // The new rows added no height, or the spacer was already caught
+            // up. A no-op setter would not commit, and leaving the guard up
+            // would ignore every scroll until some unrelated render. Decide
+            // from this layout.
+            container.removeAttribute(TRANSCRIPT_WINDOW_ADJUSTING_ATTR);
+            deferEvaluateRef.current = false;
+        } else if (deferEvaluateRef.current) {
+            // The spacer update scheduled last layout has committed.
+            deferEvaluateRef.current = false;
+            container.removeAttribute(TRANSCRIPT_WINDOW_ADJUSTING_ATTR);
         }
         evaluateRef.current();
     });
@@ -379,6 +583,53 @@ export function useConversationRenderWindow<T extends ConversationRenderWindowMe
         const id = requestAnimationFrame(() => evaluateRef.current());
         return () => cancelAnimationFrame(id);
     }, [enabled, conversationKey, messages.length]);
+
+    // Scroll offset is an input. A scroll already on the tail does not
+    // evaluate: the pinned budget does not depend on scrollTop. Coming back
+    // does, because the follow latch will not. While a spacer correction is
+    // in flight the document is collapsed, so every position looks pinned.
+    // That reading must not clear an away mark; only a move that is actually
+    // away is recorded, and the return to the tail is decided once the rows
+    // and the spacer agree. The trim pin writes scrollTop while the guard is
+    // still up and records the tail itself. A cached body edge skips layout
+    // while an away viewport is still a full screen below the body. The
+    // handler records that scrollTop so the next commit skips the same layout.
+    useEffect(() => {
+        if (!enabled) return;
+        const container = containerRef.current;
+        if (!container) return;
+        const onScroll = () => {
+            const away = isAwayFromBottom(container);
+            const wasAway = readerAwayRef.current;
+            // Rows and the spacer disagree until the correction commits.
+            // isAway is then the distance to the collapsed bottom: the
+            // browser clamp, and the trim pin's own write, both look pinned.
+            // Clearing the mark there keeps a trim the reader already left.
+            if (pendingRef.current || deferEvaluateRef.current) {
+                if (away) readerAwayRef.current = true;
+                return;
+            }
+            readerAwayRef.current = away;
+            if (!away) pinnedOnceRef.current = true;
+            // Record the position before any early return. The follow pin
+            // writes scrollTop after the layout that last stored it; the next
+            // commit then compares against this value and keeps the mark.
+            observedScrollTopRef.current = container.scrollTop;
+            observedMessageCountRef.current = messagesRef.current.length;
+            if (!away) {
+                if (wasAway) evaluateRef.current();
+                return;
+            }
+            const viewport = container.clientHeight;
+            const edge = spacerBottomRef.current;
+            // Known edge, still a full viewport below the body. A stale-high
+            // edge evaluates early. Unknown (0) falls through and measures.
+            if (spacerPxRef.current > 0 && edge > 0 && viewport > 0 && container.scrollTop >= edge + viewport) return;
+            evaluateRef.current();
+        };
+        container.addEventListener("scroll", onScroll, { passive: true });
+        return () => container.removeEventListener("scroll", onScroll);
+    }, [containerRef, enabled, conversationKey]);
 
     useEffect(() => {
         if (!enabled || typeof ResizeObserver !== "function") return;
@@ -409,7 +660,11 @@ export function useConversationRenderWindow<T extends ConversationRenderWindowMe
         if (target >= currentStart) return false;
         const turnStart = conversationRenderTurnStart(list, target);
         pendingRef.current = null;
-        containerRef.current?.removeAttribute(TRANSCRIPT_WINDOW_ADJUSTING_ATTR);
+        deferEvaluateRef.current = true;
+        spacerBottomRef.current = 0;
+        // The reveal changes which rows are mounted and how tall the spacer
+        // is. Cover that commit; the layout that sees it clears the attribute.
+        containerRef.current?.setAttribute(TRANSCRIPT_WINDOW_ADJUSTING_ATTR, "");
         trimHoldUntilRef.current = Date.now() + 1500;
         // The rows above the revealed turn stay unmounted. Scale their spacer
         // by the remaining row share (rows are roughly uniform) instead of

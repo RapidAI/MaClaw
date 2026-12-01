@@ -1,6 +1,7 @@
 package embedding
 
 import (
+	"context"
 	"errors"
 	"sync/atomic"
 	"time"
@@ -191,6 +192,26 @@ func (l *LazyEmbedder) EmbedWithRole(text string, role Role) ([]float32, error) 
 		return nil, err
 	}
 	defer done()
+	if re, ok := inner.(RoleEmbedder); ok {
+		return re.EmbedWithRole(text, role)
+	}
+	return inner.Embed(text)
+}
+
+// EmbedWithRoleContext implements ContextRoleEmbedder. The inner model sees
+// ctx when it can stop; otherwise this is EmbedWithRole.
+func (l *LazyEmbedder) EmbedWithRoleContext(ctx context.Context, text string, role Role) ([]float32, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	inner, done, err := l.acquire()
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	if ce, ok := inner.(ContextRoleEmbedder); ok {
+		return ce.EmbedWithRoleContext(ctx, text, role)
+	}
 	if re, ok := inner.(RoleEmbedder); ok {
 		return re.EmbedWithRole(text, role)
 	}

@@ -1716,9 +1716,7 @@ func NewRouter(
 	registerStaticRoutes(mux, "./web/approval_workflow", "/approval_workflow")
 	registerStaticRoutes(mux, "./web/user-ranking", "/user-ranking")
 	registerHomeStaticRoutes(mux, "./web/home", "/")
-	registerBotnodeDoc(mux)
-	registerSelfDesktopdDoc(mux)
-	registerHubInstallDoc(mux)
+	registerPublicDocs(mux)
 
 	// GitHub repo maintenance: public HMAC webhook plus machine-authenticated
 	// rule and delivery routes. Offline rows stay in SQLite. The online hook

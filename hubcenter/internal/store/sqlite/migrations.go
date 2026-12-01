@@ -164,6 +164,54 @@ func RunMigrations(db *sql.DB) error {
 			created_at TEXT NOT NULL,
 			updated_at TEXT NOT NULL
 		);`,
+		// Plugin catalog is a source zip HubCenter stores and sells. The
+		// desktop compiles it. There is no status column on the catalog row.
+		`CREATE TABLE IF NOT EXISTS hc_plugin_catalog (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			display_name TEXT NOT NULL,
+			description TEXT NOT NULL DEFAULT '',
+			source_url TEXT NOT NULL DEFAULT '',
+			version TEXT NOT NULL DEFAULT '',
+			sdk_api TEXT NOT NULL DEFAULT 'v1',
+			platforms TEXT NOT NULL DEFAULT '',
+			visible INTEGER NOT NULL DEFAULT 1,
+			trust_level TEXT NOT NULL DEFAULT 'community',
+			pricing TEXT NOT NULL DEFAULT 'free',
+			price INTEGER NOT NULL DEFAULT 0,
+			package_sha256 TEXT NOT NULL DEFAULT '',
+			package_signature TEXT NOT NULL DEFAULT '',
+			package_zip BLOB,
+			approved_permissions TEXT NOT NULL DEFAULT '[]',
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL
+		);`,
+		`CREATE TABLE IF NOT EXISTS hc_plugin_submissions (
+			id TEXT PRIMARY KEY,
+			catalog_id TEXT NOT NULL DEFAULT '',
+			name TEXT NOT NULL,
+			version TEXT NOT NULL DEFAULT '',
+			submitter_user_id TEXT NOT NULL DEFAULT '',
+			package_sha256 TEXT NOT NULL DEFAULT '',
+			package_signature TEXT NOT NULL DEFAULT '',
+			package_zip BLOB,
+			declared_permissions TEXT NOT NULL DEFAULT '[]',
+			status TEXT NOT NULL DEFAULT 'pending',
+			review_note TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL
+		);`,
+		`CREATE TABLE IF NOT EXISTS hc_plugin_purchases (
+			id TEXT PRIMARY KEY,
+			plugin_id TEXT NOT NULL,
+			buyer_id TEXT NOT NULL,
+			buyer_email TEXT NOT NULL,
+			amount_paid INTEGER NOT NULL,
+			version TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL DEFAULT 'active',
+			created_at TEXT NOT NULL
+		);`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_hc_plugin_purchase_active ON hc_plugin_purchases(plugin_id, buyer_id) WHERE status = 'active';`,
 	}
 	for _, stmt := range stmts {
 		if _, err := db.Exec(stmt); err != nil {

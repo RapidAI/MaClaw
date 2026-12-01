@@ -1355,6 +1355,16 @@ func NewRouter(adminService *auth.AdminService, hubService *hubs.Service, entryS
 		mux.HandleFunc("PATCH /api/admin/latex-templates/{id}", RequireAdmin(adminService, latexTemplateHandlers.adminPatchTemplate))
 		mux.HandleFunc("DELETE /api/admin/latex-templates/{id}", RequireAdmin(adminService, latexTemplateHandlers.adminDeleteTemplate))
 		mux.HandleFunc("POST /api/admin/latex-templates/{id}/review", RequireAdmin(adminService, latexTemplateHandlers.adminReviewTemplate))
+		// Plugin category. HubCenter stores and sells the source zip. It does not compile it.
+		if smHandlers.store != nil {
+			pluginCatalogHandlers := NewPluginCatalogHandlers(smHandlers.store.DB(), smHandlers.creditsSvc, smHandlers.authSvc)
+			mux.HandleFunc("GET /api/v1/plugins", pluginCatalogHandlers.list)
+			mux.HandleFunc("POST /api/v1/plugins/submissions", pluginCatalogHandlers.submit)
+			mux.HandleFunc("POST /api/v1/plugins/{id}/purchase", pluginCatalogHandlers.purchase)
+			mux.HandleFunc("GET /api/admin/plugin-submissions", RequireAdmin(adminService, pluginCatalogHandlers.adminListSubmissions))
+			mux.HandleFunc("POST /api/admin/plugin-submissions/{id}/review", RequireAdmin(adminService, pluginCatalogHandlers.adminReview))
+			mux.HandleFunc("POST /api/admin/plugin-catalog", RequireAdmin(adminService, pluginCatalogHandlers.adminSave))
+		}
 		mux.HandleFunc("GET /api/admin/latex-template-events", RequireAdmin(adminService, latexTemplateHandlers.adminListEvents))
 		mux.HandleFunc("POST /api/admin/latex-template-categories", RequireAdmin(adminService, latexTemplateHandlers.createCategory))
 		mux.HandleFunc("PATCH /api/admin/latex-template-categories/{id}", RequireAdmin(adminService, latexTemplateHandlers.patchCategory))

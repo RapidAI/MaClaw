@@ -462,7 +462,7 @@ func (c *sharedAgentLoopCallbacks) executeSemanticDynamicProviderWithContext(exe
 		return tool.SelectionExecutionResult{Result: "[system rejected] semantic tool surface is unavailable", ReasonCode: "semantic_surface_unavailable"}, true
 	}
 	kind := strings.ToLower(strings.TrimSpace(selection.Provider.Kind))
-	if kind != "mcp" && kind != "skill" {
+	if kind != "mcp" && kind != "skill" && kind != "plugin" {
 		return tool.SelectionExecutionResult{}, false
 	}
 	ctx := executionContext
@@ -476,11 +476,24 @@ func (c *sharedAgentLoopCallbacks) executeSemanticDynamicProviderWithContext(exe
 	// was admitted under; the session principal is kept only as the call
 	// owner for the eventual bound dispatch.
 	inventory, err := c.handler.semanticDynamicInventoryForPrincipal(ctx, semanticDesktopContractPrincipal())
-	if rejected, ok := semanticDynamicCatalogRejectionForSelection(inventory, err, selection); ok {
-		return rejected, true
+	// Plugin coverage is its own family. An MCP inventory that is still
+	// opening must not reject a go_module call, and a nil contract store
+	// must not be rewritten into a complete catalog.
+	if kind != "plugin" {
+		if rejected, ok := semanticDynamicCatalogRejectionForSelection(inventory, err, selection); ok {
+			return rejected, true
+		}
 	}
-	catalog, err := agentservice.BuildDynamicSemanticCatalog(inventory.mcpEntries, inventory.skillEntries)
+	mcpEntries := inventory.mcpEntries
+	skillEntries := inventory.skillEntries
 	if err != nil {
+		mcpEntries, skillEntries = nil, nil
+	}
+	catalog, err := agentservice.BuildDynamicSemanticCatalog(mcpEntries, skillEntries)
+	if err != nil {
+		return tool.SelectionExecutionResult{Result: "[system rejected] dynamic_semantic_catalog_unavailable", ReasonCode: "dynamic_semantic_catalog_unavailable"}, true
+	}
+	if err := attachInstalledPluginProviders(&catalog); err != nil {
 		return tool.SelectionExecutionResult{Result: "[system rejected] dynamic_semantic_catalog_unavailable", ReasonCode: "dynamic_semantic_catalog_unavailable"}, true
 	}
 	var coordinator agentservice.DynamicExternalEffectCoordinator

@@ -102,6 +102,14 @@ func acceptanceWritePE(t *testing.T, path string, subsystem uint16) {
 	}
 }
 
+func acceptanceRepeatGrid(g consoleGrid, n int) []consoleGrid {
+	out := make([]consoleGrid, n)
+	for i := range out {
+		out[i] = g
+	}
+	return out
+}
+
 func acceptancePiece(row int, cols ...int) consoleGrid {
 	lines := make([]string, row+1)
 	buf := []rune(strings.Repeat(" ", 8))
@@ -539,6 +547,126 @@ func TestAcceptanceChooseTarget(t *testing.T) {
 	}
 }
 
+func TestAcceptanceLateFrameFollowsTheClock(t *testing.T) {
+	lockAcceptanceHooks(t)
+	steps := acceptanceFrameSteps()
+	if steps < 2 {
+		t.Fatal("the frame window has to cover more than one sample")
+	}
+	still := acceptancePiece(0, 1, 2)
+	clock := make([]consoleGrid, steps+1)
+	for i := range clock {
+		clock[i] = still
+	}
+	late := append([]consoleGrid{}, clock...)
+	late = append(late, still, still, acceptancePiece(0, 0, 1))
+	sess := &scriptedConsole{reads: late}
+	acc, _ := runConsoleAcceptance(context.Background(), sess, "snake.exe", t.TempDir(), []codingAcceptanceCheck{{
+		ID: "left", Keys: []string{"left"}, Expect: "left",
+	}})
+	if acc.Status != acceptanceStatusPassed || strings.Join(sess.writes, ",") != "left" {
+		t.Fatalf("late tick %+v writes=%v", acc, sess.writes)
+	}
+	if sess.readN != steps+1+3 {
+		t.Fatalf("late tick reads=%d", sess.readN)
+	}
+
+	// The piece steps down in the clock, two samples before the key, and
+	// steps down again after the key. That second step is the same clock.
+	drop := acceptancePiece(1, 1, 2)
+	clock = make([]consoleGrid, steps+1)
+	for i := range clock {
+		clock[i] = still
+	}
+	clock[steps-1] = drop
+	clock[steps] = drop
+	further := acceptancePiece(2, 1, 2)
+	reads := append([]consoleGrid{}, clock...)
+	reads = append(reads, drop)
+	for i := 1; i < steps; i++ {
+		reads = append(reads, further)
+	}
+	sess = &scriptedConsole{reads: reads}
+	acc, _ = runConsoleAcceptance(context.Background(), sess, "snake.exe", t.TempDir(), []codingAcceptanceCheck{{
+		ID: "down", Keys: []string{"down"}, Expect: "down",
+	}})
+	if acc.Status != acceptanceStatusFailed || len(acc.Checks) != 1 || !strings.Contains(acc.Checks[0].Detail, "时钟") {
+		t.Fatalf("spontaneous tick %+v", acc)
+	}
+	if sess.readN != steps+1+steps {
+		t.Fatalf("a failing key waits out the window, read=%d", sess.readN)
+	}
+}
+
+func TestAcceptanceSequentialKeyFrame(t *testing.T) {
+	lockAcceptanceHooks(t)
+	steps := acceptanceFrameSteps()
+	still := acceptancePiece(0, 1, 2)
+	left := acceptancePiece(0, 0, 1)
+	// Right returns the piece to the cells it had before left. The second
+	// clock is the picture left by the first key, held still.
+	back := append(acceptanceRepeatGrid(still, steps+1), left)
+	back = append(back, acceptanceRepeatGrid(left, steps+1)...)
+	back = append(back, still)
+	sess := &scriptedConsole{reads: back}
+	acc, _ := runConsoleAcceptance(context.Background(), sess, "tetris.exe", t.TempDir(), []codingAcceptanceCheck{
+		{ID: "left", Keys: []string{"left"}, Expect: "left"},
+		{ID: "right", Keys: []string{"right"}, Expect: "right"},
+	})
+	if acc.Status != acceptanceStatusPassed || strings.Join(sess.writes, ",") != "left,right" {
+		t.Fatalf("return %+v writes=%v", acc, sess.writes)
+	}
+	if sess.readN != 2*(steps+1)+2 {
+		t.Fatalf("return reads=%d", sess.readN)
+	}
+
+	// A second left that does not move again must not reuse the first displacement.
+	stay := append(acceptanceRepeatGrid(still, steps+1), left)
+	stay = append(stay, acceptanceRepeatGrid(left, steps+1)...)
+	stay = append(stay, acceptanceRepeatGrid(left, steps)...)
+	sess = &scriptedConsole{reads: stay}
+	acc, _ = runConsoleAcceptance(context.Background(), sess, "tetris.exe", t.TempDir(), []codingAcceptanceCheck{
+		{ID: "left", Keys: []string{"left"}, Expect: "left"},
+		{ID: "again", Keys: []string{"left"}, Expect: "left"},
+	})
+	if acc.Status != acceptanceStatusFailed || len(acc.Checks) != 2 || !acc.Checks[0].Passed || acc.Checks[1].Passed || !strings.Contains(acc.Checks[1].Detail, "input_ignored") {
+		t.Fatalf("second left %+v", acc)
+	}
+	if sess.readN != (steps+1)+1+(steps+1)+steps {
+		t.Fatalf("second left reads=%d", sess.readN)
+	}
+}
+
+func TestAcceptanceSequentialClock(t *testing.T) {
+	lockAcceptanceHooks(t)
+	steps := acceptanceFrameSteps()
+	if steps < 2 {
+		t.Fatal("the frame window has to cover more than one sample")
+	}
+	still := acceptancePiece(0, 1, 2)
+	left := acceptancePiece(0, 0, 1)
+	dropped := acceptancePiece(1, 0, 1)
+	further := acceptancePiece(2, 0, 1)
+	// The first second is still. After left, the piece starts falling, and
+	// that fall is already on screen before down is written.
+	reads := append(acceptanceRepeatGrid(still, steps+1), left)
+	clock := acceptanceRepeatGrid(left, steps)
+	clock = append(clock, dropped)
+	reads = append(reads, clock...)
+	reads = append(reads, acceptanceRepeatGrid(further, steps)...)
+	sess := &scriptedConsole{reads: reads}
+	acc, _ := runConsoleAcceptance(context.Background(), sess, "tetris.exe", t.TempDir(), []codingAcceptanceCheck{
+		{ID: "left", Keys: []string{"left"}, Expect: "left"},
+		{ID: "down", Keys: []string{"down"}, Expect: "down"},
+	})
+	if acc.Status != acceptanceStatusFailed || len(acc.Checks) != 2 || !acc.Checks[0].Passed || acc.Checks[1].Passed || !strings.Contains(acc.Checks[1].Detail, "时钟") {
+		t.Fatalf("later tick %+v", acc)
+	}
+	if sess.readN != (steps+1)+1+(steps+1)+steps {
+		t.Fatalf("later tick reads=%d", sess.readN)
+	}
+}
+
 func TestAcceptanceConsoleDrive(t *testing.T) {
 	lockAcceptanceHooks(t)
 	dir := t.TempDir()
@@ -554,13 +682,17 @@ func TestAcceptanceConsoleDrive(t *testing.T) {
 	}
 	agent.handler.sessionLoops.Store(userID, &sessionLoopState{windowHeld: true})
 	t.Cleanup(func() { agent.handler.clearCodingExecCheckpoint(userID) })
-	sess := &scriptedConsole{reads: []consoleGrid{
-		acceptancePiece(0, 1, 2),
-		acceptancePiece(0, 1, 2),
-		acceptancePiece(0, 0, 1),
-		acceptancePiece(0, 2, 3),
-		acceptancePiece(1, 1, 2),
-	}}
+	steps := acceptanceFrameSteps()
+	still := acceptancePiece(0, 1, 2)
+	left := acceptancePiece(0, 0, 1)
+	right := acceptancePiece(0, 2, 3)
+	down := acceptancePiece(1, 1, 2)
+	reads := append(acceptanceRepeatGrid(still, steps+1), left)
+	reads = append(reads, acceptanceRepeatGrid(left, steps+1)...)
+	reads = append(reads, right)
+	reads = append(reads, acceptanceRepeatGrid(right, steps+1)...)
+	reads = append(reads, down)
+	sess := &scriptedConsole{reads: reads}
 	acceptanceConsoleDriver = sess
 	var notes []string
 	agent.onProgress = func(text string) { notes = append(notes, text) }
@@ -575,6 +707,9 @@ func TestAcceptanceConsoleDrive(t *testing.T) {
 	}
 	if strings.Join(sess.writes, ",") != "left,right,down" {
 		t.Fatalf("keys %v", sess.writes)
+	}
+	if sess.readN != 3*(steps+1)+3 {
+		t.Fatalf("a frame that already moved must not wait out the window, read=%d", sess.readN)
 	}
 	if strings.Contains(summary, "无法注入按键") || !strings.Contains(summary, "交互验证已通过。") || !strings.Contains(summary, "端到端边界全部验证通过") {
 		t.Fatalf("summary:\n%s", summary)
@@ -716,6 +851,140 @@ func TestAcceptanceAttachRetryAndExit(t *testing.T) {
 	if cancelled.startCount != 0 || acc.Status != acceptanceStatusCancelled || acc.Reason != acceptanceReasonCancelled {
 		t.Fatalf("cancel %+v starts=%d", acc, cancelled.startCount)
 	}
+	device := acceptanceProbeFailureReason(consoleHelperResult{Reason: "console_device_unavailable", Win32: 6})
+	if !strings.Contains(device, "CONOUT$") || !strings.Contains(device, "错误 6") || !strings.Contains(device, "没有向其他窗口发送按键") {
+		t.Fatalf("console device: %s", device)
+	}
+}
+
+func TestAcceptanceAttachWindowIgnoresHelperStartup(t *testing.T) {
+	prev := acceptanceAttachWindow
+	acceptanceAttachWindow = 80 * time.Millisecond
+	t.Cleanup(func() { acceptanceAttachWindow = prev })
+	sess := &slowFirstProbe{}
+	acc, _ := runConsoleAcceptance(context.Background(), sess, "tetris.exe", t.TempDir(), nil)
+	if sess.startCount != 1 || sess.probes < 2 || acc.Status != acceptanceStatusPassed {
+		t.Fatalf("startup must not consume the attach window: %+v starts=%d probes=%d", acc, sess.startCount, sess.probes)
+	}
+}
+
+// slowFirstProbe answers the first probe later than the attach window, and
+// only then reports that the console is not ready. The window has to start
+// after that answer, or the game is killed and started again.
+type slowFirstProbe struct {
+	scriptedConsole
+	probes int
+}
+
+func (s *slowFirstProbe) Probe(ctx context.Context, pid int) (consoleHelperResult, error) {
+	s.probes++
+	if s.probes == 1 {
+		timer := time.NewTimer(acceptanceAttachWindow + 40*time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return consoleHelperResult{}, ctx.Err()
+		case <-timer.C:
+		}
+		return consoleHelperResult{Reason: "attach_console_failed", Win32: 6}, errors.New("attach_console_failed")
+	}
+	return consoleHelperResult{OK: true, ConsoleHWND: 1}, nil
+}
+
+func TestAcceptanceHelperTimeoutDoesNotSpinProbes(t *testing.T) {
+	prev := acceptanceAttachWindow
+	acceptanceAttachWindow = time.Second
+	t.Cleanup(func() { acceptanceAttachWindow = prev })
+	sess := &timeoutProbe{}
+	acc, _ := runConsoleAcceptance(context.Background(), sess, "tetris.exe", t.TempDir(), nil)
+	if sess.probes != 2 || sess.startCount != 2 || acc.Status != acceptanceStatusPlatformBlocked {
+		t.Fatalf("a dead observer must not be polled across the window: %+v starts=%d probes=%d", acc, sess.startCount, sess.probes)
+	}
+	if !strings.Contains(acc.Reason, "观察进程") {
+		t.Fatalf("reason %s", acc.Reason)
+	}
+}
+
+type timeoutProbe struct {
+	scriptedConsole
+	probes int
+}
+
+func (s *timeoutProbe) Probe(ctx context.Context, pid int) (consoleHelperResult, error) {
+	s.probes++
+	return consoleHelperResult{Reason: "console_helper_timeout"}, errors.New("console helper timed out")
+}
+
+func TestAcceptanceHelperFailureIsNotAnAttachError(t *testing.T) {
+	sess := &helperDownProbe{}
+	acc, _ := runConsoleAcceptance(context.Background(), sess, "tetris.exe", t.TempDir(), nil)
+	if sess.probes != 2 || sess.startCount != 2 || acc.Status != acceptanceStatusPlatformBlocked {
+		t.Fatalf("a dead observer must not be polled as an attach failure: %+v starts=%d probes=%d", acc, sess.startCount, sess.probes)
+	}
+	if strings.Contains(acc.Reason, "错误 0") || !strings.Contains(acc.Reason, "观察进程中断") {
+		t.Fatalf("reason %s", acc.Reason)
+	}
+}
+
+// helperDownProbe is a helper that died without an attach code.
+type helperDownProbe struct {
+	scriptedConsole
+	probes int
+}
+
+func (s *helperDownProbe) Probe(ctx context.Context, pid int) (consoleHelperResult, error) {
+	s.probes++
+	return consoleHelperResult{}, errors.New("console helper closed")
+}
+
+func TestAcceptanceHelperCancelIsNotAnIOFailure(t *testing.T) {
+	lockAcceptanceHooks(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	acc, _ := runConsoleAcceptance(ctx, &cancelConsole{cancel: cancel, mode: "read"}, "tetris.exe", t.TempDir(), nil)
+	if acc.Status != acceptanceStatusCancelled || acc.Reason != acceptanceReasonCancelled || strings.Contains(acc.Reason, "读取控制台缓冲失败") {
+		t.Fatalf("read cancel %+v", acc)
+	}
+
+	ctx, cancel = context.WithCancel(context.Background())
+	defer cancel()
+	acc, _ = runConsoleAcceptance(ctx, &cancelConsole{cancel: cancel, mode: "write"}, "tetris.exe", t.TempDir(), defaultAcceptanceChecks())
+	if acc.Status != acceptanceStatusCancelled || acc.Reason != acceptanceReasonCancelled || strings.Contains(acc.Reason, "写入控制台输入缓冲失败") {
+		t.Fatalf("write cancel %+v", acc)
+	}
+
+	ctx, cancel = context.WithCancel(context.Background())
+	defer cancel()
+	acc, _ = runConsoleAcceptance(ctx, &cancelConsole{cancel: cancel, mode: "reread"}, "tetris.exe", t.TempDir(), defaultAcceptanceChecks())
+	if acc.Status != acceptanceStatusCancelled || acc.Reason != acceptanceReasonCancelled || strings.Contains(acc.Reason, "读取控制台缓冲失败") {
+		t.Fatalf("reread cancel %+v", acc)
+	}
+}
+
+type cancelConsole struct {
+	scriptedConsole
+	cancel context.CancelFunc
+	mode   string
+	reads  int
+}
+
+func (c *cancelConsole) Read(ctx context.Context, pid int) (consoleGrid, error) {
+	c.reads++
+	// reread cancels on the first sample after the key, however long the
+	// no-key clock was.
+	if c.mode == "read" || (c.mode == "reread" && len(c.writes) > 0) {
+		c.cancel()
+		return consoleGrid{}, errors.New("console helper closed")
+	}
+	return c.scriptedConsole.Read(ctx, pid)
+}
+
+func (c *cancelConsole) Write(ctx context.Context, pid int, key string) error {
+	if c.mode == "write" {
+		c.cancel()
+		return errors.New("console helper closed")
+	}
+	return c.scriptedConsole.Write(ctx, pid, key)
 }
 
 type scriptedDesktop struct {

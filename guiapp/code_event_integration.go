@@ -18,6 +18,11 @@ import (
 // Files larger than this are skipped to avoid performance issues.
 const maxCodeFileSize = 1 << 20 // 1 MB
 
+// codePreviewImageMaxBytes is the image viewer cap. PreviewTaskResultFile
+// serves an image up to agent.MaxOfficeReadFileBytes (32 MiB). The preview
+// event carries only the path, so the bytes never enter the payload.
+const codePreviewImageMaxBytes int64 = 32 << 20
+
 // emitCodeFileEvents processes ImportantEvents from a session and emits
 // code:file_update events for file.change and file.read events.
 // It reads file content from disk and, for file.change events, attempts
@@ -628,6 +633,35 @@ func buildCodingSubAgentCodeFileEventsForPaths(sessionID, projectPath string, in
 			}
 			continue
 		}
+		fileName := filepath.Base(normalized.displayPath)
+		// A raster image is a result, not a diff. The viewer reads AbsPath.
+		// The payload has no bytes, so PreviewRevision (mtime and size) is
+		// the only signal that a later save of this same path changed the
+		// picture. SVG stays on the text path so the web frame gets the document.
+		if isCodePreviewImageFile(fileName) {
+			if info.Size() > codePreviewImageMaxBytes {
+				log.Printf("[code-event] skip subagent image %s: file too large (%d bytes)", normalized.displayPath, info.Size())
+				continue
+			}
+			opType := "modify"
+			if input.background {
+				opType = "read"
+			} else if input.created {
+				opType = "create"
+			}
+			events = append(events, CodeFileEvent{
+				SessionID:       sessionID,
+				FilePath:        normalized.displayPath,
+				FileName:        fileName,
+				AbsPath:         normalized.absPath,
+				OpType:          opType,
+				Language:        "image",
+				ForceOpen:       input.forceOpen,
+				ProjectPath:     projectPath,
+				PreviewRevision: diskPreviewRevision(info),
+			})
+			continue
+		}
 		if info.Size() > maxCodeFileSize {
 			log.Printf("[code-event] skip subagent file %s: file too large (%d bytes)", normalized.displayPath, info.Size())
 			continue
@@ -655,7 +689,6 @@ func buildCodingSubAgentCodeFileEventsForPaths(sessionID, projectPath string, in
 			original = gitShowOriginal(projectPath, normalized.absPath)
 		}
 
-		fileName := filepath.Base(normalized.displayPath)
 		events = append(events, CodeFileEvent{
 			SessionID:   sessionID,
 			FilePath:    normalized.displayPath,
@@ -708,6 +741,18 @@ func isSubAgentCodeEventPathInProject(absPath, projectPath string) bool {
 	}
 	ok, err := isPathWithinDir(absPath, projectPath)
 	return err == nil && ok
+}
+
+// isCodePreviewImageFile reports raster images the preview pane shows
+// directly. The list matches filePreviewKind IMAGE_EXT except .svg, which
+// is a web document and still travels as text.
+func isCodePreviewImageFile(name string) bool {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".tif", ".tiff", ".heic":
+		return true
+	default:
+		return false
+	}
 }
 
 func isCodePreviewTextContent(content []byte) bool {

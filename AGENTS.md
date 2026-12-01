@@ -339,6 +339,55 @@
   (`100-pet-store-mc.css` overrides the shared inset rule) so the pointer can
   pass the edges without opening the step-list popover; `.capc-popover` is
   `width:100%` of that bar.
+- Plan-confirmation chrome (restyled 2026-12-01, keep the vocabulary):
+  `mc-execution-step[data-status='pending']` is deliberately a QUIET neutral
+  wash (`--mc-wait-bg/border` + `--mc-muted` text, the header pill's trio) —
+  pending is the default state of a fresh 5-step plan and the old
+  `--theme-warning` amber wash painted the whole panel tan. Amber stays
+  reserved for genuine needs-action chips. The step status word
+  (`.aap-step-status`) is a currentColor-tinted pill: muted by default
+  (pending/skipped/interrupted/held), re-tinted per row `data-status`
+  (running/completed/failed) by rules in `120-app-responsive.css` that win on
+  specificity alone — the old `.mc-execution-step > span:last-child` muted
+  `!important` color lock in `110-mc-app-shell.css` was removed for exactly
+  that, do not reinstate it. Gate CTAs carry colors as
+  `--capc-gate-bg/-fg/-bd` custom properties (component inline) while
+  `.capc-gate` owns shape+hover in CSS — do not put backgrounds back inline,
+  it buries the ghost hover wash. Same split for `.aap-seg-btn` (shape in
+  CSS, active colors inline) and `.aamd-action-btn` (chat message-card
+  buttons; danger uses `var(--theme-danger)`, not `theme.errorText`, which
+  is 3.9:1 on white). The `## 需要确认执行计划` / `## 本轮需求理解` /
+  `## 需求理解` transcript headings render as `.aamd-plan-title` (accent tick
+  + underline + brand color) — matched by exact string in
+  `renderMarkdownLine`, so a backend rewording silently reverts them to plain
+  headings. That neutralization reversed the step-row half of the
+  2026-10-10 decision (`taskExecutionStatusPill.test.ts` used to pin "leaves
+  pending execution steps on the warning color"); the test now pins the quiet
+  trio and asserts no `--theme-warning` in the rule. Visual mock of all three
+  surfaces (light + `?theme=dark`): `plan-confirmation-preview.html` +
+  `src/dev/planConfirmationPreview.tsx` via vite dev — same shim-and-real-
+  components pattern as top-header-preview.html; `#App` there is only the
+  theme-token carrier (product `#App` layout rules do not apply, the preview
+  nests a `.pcp-page` wrapper).
+- Plan-gate auto-approve (2026-12-01): the GUI workbench gate starts a
+  60s countdown (`CODING_PLAN_GATE_AUTO_APPROVE_SECS`, AIAssistantPanel) when
+  `codingPlanGateOpen` flips true, shown as 「待开始实施 · Ns 后自动开始」 on
+  the checklist bar (prop `gateCountdownSecs`) and on the popover gate row;
+  at 0 it calls `handleCodingPlanGate("approve")` — the same lifecycle-guarded
+  handler the buttons use, never a raw send. Editing the plan or a
+  not-dispatch-ready workbench PAUSES the tick (same conditions as the
+  approve button's disabled state); switching tabs resets via activeSessionKey;
+  a manual approve/skip/reject or the gate closing resets it. The tick keeps a
+  null countdown null, so the approve/skip post-send window (pending stays
+  true until the runner starts) cannot re-arm it — but a false→true gate flip
+  (e.g. a resync still reporting pending after a reject) legitimately starts a
+  fresh window. Scope: local + remote-SSH workbench gates (the GUI user is the
+  operator); the cloud/remote mirror (`RemoteCodingPlanChecklist`) deliberately
+  has no countdown — its gate is answered on/for another machine. Tests:
+  AIAssistantPanel "plan gate auto-approve countdown" (fake timers; the reject
+  case must mock the backend flipping `pending_approval` off, and each case
+  needs its OWN projectPath — the session singleton leaks across tests);
+  CodingAgentPlanChecklist pins the countdown readout.
 - The 需求理解 line (`fallbackCodingRequestRestatementFor` in
   `coding_workbench_intent.go`) must NAME the work, not describe the process.
   The sentence follows `codingRequestDecision.Kind` from the whole-request
@@ -388,16 +437,32 @@
   处理附上的图片 or 处理附上的文件. A later file drop stays
   「你想要在「name」里处理附上的文件，其它先不动。我将按这个范围修改并验证。」. The path and the picker marker are
   not quoted.
-  `publishCodingRequestUnderstanding` asks the lightweight model first
-  (`codingOpeningTaskUnderstandingSystemPrompt`); the host stand-in for a
+  `publishCodingRequestUnderstanding` asks the lightweight model before the
+  bubble is painted. An opening command uses
+  `codingOpeningTaskUnderstandingSystemPrompt`. A later implementation or
+  host command uses `codingRequestUnderstandingSystemPrompt`
+  (`codingFollowUpNeedsModelUnderstanding`); the visible sentence is that
+  model's own reading of what will change. The call is one lightweight
+  attempt. A reply that pastes the whole command, uses 其它先不动 / 按这个范围修改并验证 / 按这些要求修改并验证, or calls a
+  session that already wrote files read-only is discarded
+  (`codingFollowUpUnderstandingUsable`; 不改文件名 and 不改源代码路径 are a scope, not that
+  sentence). A bare two-beat reply with no JSON wrapper is kept
+  (`codingUnderstandingProse`), including one that names a brace such as
+  `{0}`. A JSON object is not shown with its braces. When `restatement` is
+  missing, or the document has a raw newline or a trailing comma, the
+  two-beat sentence inside it is kept (`codingUnderstandingInsideJSON`).
+  A reply whose opening shares 24 normalized
+  runes with the command, judged on the first 80, is asked once more
+  (`codingUnderstandingCopiesClause`); the host sentence is used only when
+  both replies are unusable. The host stand-in for a
   long opening command is `codingDescribeOpeningCommand`
   (`codingDescribePeeledOpening` when the title is the leading clause,
   `codingDescribeLongOpeningAnalysis` otherwise). The short no-title
   stand-in stays `codingDescribeOpeningTask` ("你想要「ask」。我将先对照当前项目整理开发计划，只做提到的事，确认前不改文件。").
   Every visible reply is two beats: 你想要 names the goal, then 我将 names the next action. A model reply that skips that order is discarded (`codingUnderstandingVoiceFor`). 你想要 / "you want" and 我将 / "I will" both have to stand outside quotes and not glued to the previous word, so 「你想要…我将…」 and 是你想要的 do not count; the same boundary keeps "you wanted" and "I willfully" from counting. Language follows the typed request. An English "You want / I will" reply still counts when it also says 确认前不改文件. A Chinese path does not choose the language, including when the user typed no words. Continue takes the goal as the span after that want and peels a trailing action with the same token, including a comma-joined "天气，我将…" (`codingContinueStoredGoal`). A preamble before the want, such as 好的，你想要, is not part of the goal. An empty remainder uses the same sentence as a continue with nothing stored.
   That paragraph is what the chat shows, and it stays in front of the
-  plan-approval text. A later short edit (≤48 runes) still echoes itself via
-  `codingDescribeNewAsk` ("你想要在「name」里<ask>，其它先不动。我将按这个范围修改并验证。"). The host does not insert 这次; that word stays only when the user wrote it. Inquiry uses `codingDescribeQuestion`
+  plan-approval text. A later short edit (≤48 runes) keeps
+  `codingDescribeNewAsk` ("你想要在「name」里<ask>，其它先不动。我将按这个范围修改并验证。") only as the stand-in when the model does not return a usable understanding. The host does not insert 这次; that word stays only when the user wrote it. Inquiry uses `codingDescribeQuestion`
   ("你想要对照当前实现，回答「q」。我将先看清相关代码再作答，这一步只读不改文件。"); a session that already
   wrote files drops 不改文件 ("你想要对照现有实现，回答「q」。我将先看清相关代码再作答。"). An operational
   launch (acceptance empty or launch, not command) says
@@ -408,7 +473,8 @@
   stays a resume. When the classifier is down the decision is
   implementation. An opening command then uses the opening-task paragraph
   (it says 确认前不改文件 because the plan still needs approval). A later
-  short edit is the edit echo. Neither sentence is invented as a read-only
+  short edit's stand-in is the edit echo; the chat shows the model's
+  understanding when that call is usable. Neither sentence is invented as a read-only
   answer from the words. `codingRequestLooksModeratelyComplex`
   only raises NeedsPlan after the judgment is already implementation, or
   inside that no-model fallback; it must not skip the classifier.
@@ -444,9 +510,8 @@
   acknowledges it. The generic process filler
   ("你想要按这次的要求修改当前项目。我将先看清当前项目里相关的实现和约束…") survives only for inputs with no
   nameable ask, such as punctuation-only text. A bare continue with nothing
-  stored is "你想要接着做上次停下的事。我将先看清当前项目里相关的实现和约束，再按你这次的要求修改并验证。" The lightweight-LLM refinement (`llmCodingRequestRestatement`)
-  still replaces the fallback when the host sentence is not locked. An
-  opening-task analysis is not refined again:
+  stored is "你想要接着做上次停下的事。我将先看清当前项目里相关的实现和约束，再按你这次的要求修改并验证。" The lightweight model is asked once, before the bubble, for a follow-up change (`llmCodingRequestRestatement`). Inquiry, a project launch, and a continue keep the host sentence. An
+  opening analysis and a follow-up understanding are not asked again:
   `refineCodingRequestUnderstanding` keeps the paragraph already shown, and
   the plan-approval text is appended under it
   (`joinCodingUnderstandingAndBody`), so that analysis stays on screen when
@@ -664,6 +729,61 @@
   per-instance list (ListCloudAgents fetch, model chips) is gone from the
   tab — instance state lives in the task list.
 
+## 云端 Agent 任务状态显示 (guiapp/frontend)
+
+- The cloud task header pill (`TaskExecutionHeading` status prop) is REAL run
+  state, not connectivity: `publishOwner` publishes `cloudStatusKind` on the
+  session (`cloudAgentStatusKind(current.item.status, busy, lastTurnStatus)`),
+  and the panel maps it through `cloudAgentSessionStatus` — idle → bare kind
+  word (会话, running tone, empty label), anything else → `会话 · 进行中 /
+  已完成 / 已取消 / 需要处理 / 待处理 / 已暂停` with the matching pill tone.
+  Restriction (`!canSend` → 只读/离线) keeps the pending pill. Remote-desktop
+  sessions never set the field and keep the old machineName pill.
+- `cloudTaskStatusLabel` now COMPOSES `kind · label` for every non-empty
+  label (one shape for status words and restrictions). The old
+  "running tone replaces the label with the kind word" override is gone —
+  the panel no longer passes the place word (云端/machineName) as the running
+  label, so there is nothing to mask.
+- Sidebar cloud rows fold the run state into the EXISTING time line —
+  「刚刚 · 进行中」/「1 小时前 · 已完成」; an idle row keeps the bare time and a
+  row with no time renders no line at all. The kind word (会话/编程) NEVER
+  appears under a row: the 云端 tab's folder grouping already names it (user
+  call, 2026-12-01 — the earlier `subtitle: 'kind'` second line duplicated
+  the folder name under every row). `CloudAgentListRow` has no `subtitle`
+  prop and no `cloud-agent-kind` testid any more; the mark glyph carries
+  idle/not-started. The header pill KEEPS the `会话 · <status>` shape — the
+  header has no folder context, so the kind word is not redundant there.
+- Finished/cancelled glyphs work even against a hub without turn status: the
+  turn-note store persists a WITNESSED outcome per instance
+  (`maclaw.cloud-turn-outcomes.v1`, cap 300; response frame → completed,
+  stop → cancelled, recorded at the running→settled edge of a turn the note
+  had running — reopening an already-settled task records nothing).
+  `cloudTurnOutcomeKind(id, listRequestId)` serves it to the row mark and the
+  header ONLY while the hub cannot name a settled turn: a hub settled word
+  wins, and a list row that moved past the witnessed turn (head ≠ witness id
+  and the episode's seen-head doesn't match) retires the witness.
+  `stopCloud` remembers the stopped round BEFORE its synthetic response
+  frame, so the settle path witnesses 已取消, not 已完成.
+  `reloadCloudTurnOutcomesForTests` simulates an app restart;
+  `resetCloudTurnNotes` (tests) wipes the storage key too.
+- Timeliness: when a watched turn hits its running→idle edge,
+  `noteWitnessedTurnEnd` fires `maclaw:cloud-agents-refresh` ONCE (deduped by
+  `witnessedTurnRuns`, cleared on close) → the sidebar reloads and
+  `adoptOpenCloudAgentSnapshot` relays the hub's authoritative
+  `last_turn_status` onto the open header in ~1s instead of ≤30s. The live
+  override reads a responded round as 已完成 until that snapshot lands —
+  EXCEPT a round `stopCloud` closed: `stoppedRoundIds` makes it 已取消
+  immediately (stop synthesizes a response frame without a request id, so
+  the round's id survives and matches).
+- The hub `last_turn_status`/`last_turn_request_id` fields
+  (`attachLastTurnStatus` in hub/internal/cloudagent/service.go) remain the
+  authority for turns THIS DESKTOP DID NOT WITNESS: the persisted witness
+  covers this machine's own watched turns across restarts, but a task that
+  ran on another device — or a phone turn that finished after this desktop's
+  witness — keeps the stale glyph (witnessed word, else the idle hollow dot)
+  until the hub names the newest turn. Deploy is what makes finished states
+  complete for every device.
+
 ## Sidebar collapse 功能栏/任务列表折叠 (guiapp/frontend)
 
 - State home: `src/components/layout/useSidebarCollapse.ts` — two booleans
@@ -730,6 +850,36 @@
 - Double-clicking the pane resize divider (`SidebarAiPane`) also toggles the
   pane; the two resize start/stop cycles it produces leave no stuck state
   (the drag effect cleanup unconditionally resets cursor/userSelect).
+
+## Task-list ordering: newest RUN first, clicks never reorder (guiapp/frontend)
+
+- Both task lists sort by last RUN time, newest first, and the sort key never
+  moves on a click: opening a task writes nothing. Cloud recency is ONLY the
+  Hub row's `updated_at` (`taskPlace.cloudAgentRecency`), which the hub
+  advances when a turn really runs (start/finish/stop transitions in
+  `hub/internal/cloudagent/service.go`) and never on grant open. Local
+  recency is `last_activity`, which only advances when a real turn indexes
+  memory entries — `ResumeProject`/`EnsureCodingWorkbenchArmed`/
+  `PrepareCloudWorkspace` write none (sticky workbench state is a separate
+  JSON store, not a project-index entry). Do NOT reintroduce a local
+  "opened at" stamp — `rememberCloudOpen`/`readCloudOpenStamps`/
+  `useCloudOpenRevision` were REMOVED for exactly this: they made every
+  clicked cloud row jump to the top of 最近任务, so the selection highlight
+  always sat on the first row.
+- 本机 default order (`sortTaskManagementItems`): pinned → `last_activity`
+  desc → stable id, with `created_at` standing in for rows that never ran
+  (a fresh task starts on top until another task runs past it). The
+  persisted drag order (`TASK_LIST_ORDER_STORAGE_KEY`) still wins for placed
+  rows; never-dragged rows float above the arrangement in default order.
+- 云端 kind folders sort WITHIN each 会话/编程 group by the same cloud
+  recency (`cloudFolderGroups`); the Hub payload itself is
+  `ORDER BY created_at ASC`, so the client-side sort is load-bearing — do
+  not "simplify" back to payload order.
+- The mixed 最近任务 band on 本机 and the cloud-tab band share those
+  recencies (`recentView`/`recentCloudItems`, cap `recent_task_count`,
+  default 5); the cloud-tab band renders only when it is a strict subset of
+  the instances. UI-level regression pin: the "keeps 最近任务 and folder
+  order when a cloud row is opened" test in SidebarTaskManagement.test.tsx.
 
 ## Top header chrome: bot 群聊/故障报告 cluster (guiapp/frontend)
 
@@ -1283,6 +1433,10 @@
   backup→overwrite→`start.sh` on `hub.mypapers.top` (root, password auth —
   the password is never stored; ask the user). Compiled deploy binaries under
   `build/deploy/` are gitignored.
+- Linux binary replacement on the hub: do not `cp` over the running
+  executable (`Text file busy`); stage the upload in `/tmp`, back up the
+  old file, then `mv -f` the new binary onto the target path (rename
+  replaces the directory entry while the running process keeps the old inode).
 - HarmonyOS NEXT: code is ohos-ready via `lib/core/platform.dart`
   (`Platform.operatingSystem == 'ohos'` gates sideload update + voice input —
   `record`/`speech_to_text`/`open_filex` have no ohos ports). Building the

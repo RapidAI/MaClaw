@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { lightCodePreviewTheme } from '../../ai/CodePreviewPanel';
 import { fitDocxToPane } from '../../ai/DocxPreviewPanel';
 import { FilePreviewView, filePreviewUsesSpecialRenderer, isAssistantSourcePreview } from '../FilePreviewView';
-import { SaveCodingWorkbenchTextFile } from '../../../../wailsjs/go/main/App';
+import { PreviewTaskResultFile, SaveCodingWorkbenchTextFile } from '../../../../wailsjs/go/main/App';
 
 vi.mock('docx-preview', () => ({
     renderAsync: vi.fn(async (_data: ArrayBuffer, el: HTMLElement) => {
@@ -288,6 +288,35 @@ describe('FilePreviewView', () => {
         );
         const panel = getByTestId('image-preview-panel');
         expect(panel.querySelector('img')?.getAttribute('src')).toBe('https://upload.wikimedia.org/wikipedia/commons/thumb/roofline.png');
+    });
+
+    it('reloads a local image when its preview revision changes', async () => {
+        const preview = vi.mocked(PreviewTaskResultFile);
+        preview.mockClear();
+        const file = {
+            fileName: 'photo.png',
+            absPath: 'D:/docs/photo.png',
+            language: 'image',
+            content: '',
+            previewRevision: '1:6',
+        };
+        const view = render(
+            <FilePreviewView file={file} theme={lightCodePreviewTheme} lang="en" />,
+        );
+        await waitFor(() => expect(preview).toHaveBeenCalledTimes(1));
+        await waitFor(() => {
+            const src = view.getByTestId('image-preview-panel').querySelector('img')?.getAttribute('src') || '';
+            expect(src).toContain('v=1%3A6');
+        });
+
+        view.rerender(
+            <FilePreviewView file={{ ...file, previewRevision: '2:8' }} theme={lightCodePreviewTheme} lang="en" />,
+        );
+        await waitFor(() => expect(preview).toHaveBeenCalledTimes(2));
+        await waitFor(() => {
+            const src = view.getByTestId('image-preview-panel').querySelector('img')?.getAttribute('src') || '';
+            expect(src).toContain('v=2%3A8');
+        });
     });
 
     it('lets a parent source view replace an SVG image', () => {

@@ -3,6 +3,8 @@ package plugin
 import (
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -14,14 +16,16 @@ var knownPluginTypes = map[PluginType]bool{
 	PluginTypeNLSkill:  true,
 	PluginTypeNative:   true,
 	PluginTypeScript:   true,
+	PluginTypeGoModule: true,
 }
 
 // typeConfigKeys lists the YAML keys that hold type-specific configuration.
 var typeConfigKeys = map[string]bool{
 	"mcp":      true,
 	"local_mcp": true,
-	"nlskill":  true,
-	"script":   true,
+	"nlskill":   true,
+	"script":    true,
+	"go_module": true,
 }
 
 // rawManifest is the intermediate struct used for YAML round-tripping.
@@ -35,7 +39,12 @@ type rawManifest struct {
 	Author      string                 `yaml:"author,omitempty"`
 	Tags        []string               `yaml:"tags,omitempty"`
 	Platforms   []string               `yaml:"platforms,omitempty"`
-	Settings    map[string]interface{} `yaml:"settings,omitempty"`
+	Settings        map[string]interface{} `yaml:"settings,omitempty"`
+	ManifestVersion int                    `yaml:"manifest_version,omitempty"`
+	SDKAPI          string                 `yaml:"sdk_api,omitempty"`
+	MinHostBuild    int                    `yaml:"min_host_build,omitempty"`
+	Permissions     []string               `yaml:"permissions,omitempty"`
+	UI              *PluginUI              `yaml:"ui,omitempty"`
 }
 
 // ParseManifestFile reads a plugin.yaml file from disk and parses it
@@ -84,17 +93,102 @@ func ParseManifestBytes(data []byte) (*PluginManifest, error) {
 	}
 
 	m := &PluginManifest{
-		Name:          rm.Name,
-		Version:       rm.Version,
-		Description:   rm.Description,
-		Type:          rm.Type,
-		Author:        rm.Author,
-		Tags:          rm.Tags,
-		Platforms:     rm.Platforms,
-		Settings:      rm.Settings,
-		RawTypeConfig: rawTypeConfig,
+		Name:            rm.Name,
+		Version:         rm.Version,
+		Description:     rm.Description,
+		Type:            rm.Type,
+		Author:          rm.Author,
+		Tags:            rm.Tags,
+		Platforms:       rm.Platforms,
+		Settings:        rm.Settings,
+		RawTypeConfig:   rawTypeConfig,
+		ManifestVersion: rm.ManifestVersion,
+		SDKAPI:          rm.SDKAPI,
+		MinHostBuild:    rm.MinHostBuild,
+		Permissions:     rm.Permissions,
+		UI:              rm.UI,
+	}
+	if m.Type == PluginTypeGoModule {
+		if err := fillGoModule(m, raw["go_module"]); err != nil {
+			return nil, err
+		}
 	}
 	return m, nil
+}
+
+// Advanced permission names. Basic capabilities are not listed here.
+var advancedPermissionNames = map[string]bool{
+	"prompt.append":      true,
+	"tool.deny":          true,
+	"tool.rewrite_args":  true,
+	"tool.rewrite_result": true,
+	"session.context":    true,
+	"coding.tools":       true,
+}
+
+var observerHookNames = map[string]bool{
+	"pre_tool_call":  true,
+	"post_tool_call": true,
+}
+
+func fillGoModule(m *PluginManifest, raw any) error {
+	if m.ManifestVersion != 1 {
+		return fmt.Errorf("plugin manifest: go_module requires manifest_version: 1")
+	}
+	for _, name := range m.Permissions {
+		if !advancedPermissionNames[name] {
+			return fmt.Errorf("plugin manifest: unknown permission %q", name)
+		}
+	}
+	spec := &GoModuleSpec{Entry: ".", ToolTimeoutSec: 30}
+	if raw != nil {
+		blob, err := yaml.Marshal(raw)
+		if err != nil {
+			return fmt.Errorf("plugin manifest: go_module: %w", err)
+		}
+		if err := yaml.Unmarshal(blob, spec); err != nil {
+			return fmt.Errorf("plugin manifest: go_module: %w", err)
+		}
+	}
+	if spec.Entry == "" {
+		spec.Entry = "."
+	}
+	if spec.ToolTimeoutSec == 0 {
+		spec.ToolTimeoutSec = 30
+	}
+	if spec.ToolTimeoutSec < 1 || spec.ToolTimeoutSec > 120 {
+		return fmt.Errorf("plugin manifest: tool_timeout_sec must be 1..120")
+	}
+	for _, h := range spec.Hooks {
+		if !observerHookNames[h] {
+			return fmt.Errorf("plugin manifest: unknown hook %q", h)
+		}
+	}
+	if err := validateModuleEntry(spec.Entry); err != nil {
+		return err
+	}
+	if m.SDKAPI == "" {
+		m.SDKAPI = "v1"
+	}
+	if m.SDKAPI != "v1" {
+		return fmt.Errorf("plugin manifest: sdk_api %q is not supported", m.SDKAPI)
+	}
+	m.GoModule = spec
+	return nil
+}
+
+func validateModuleEntry(entry string) error {
+	if entry == "" || entry == "." {
+		return nil
+	}
+	if filepath.IsAbs(entry) || strings.Contains(entry, ":") {
+		return fmt.Errorf("plugin manifest: entry must be a relative path")
+	}
+	clean := filepath.Clean(entry)
+	if clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("plugin manifest: entry must stay inside the install root")
+	}
+	return nil
 }
 
 // FormatManifestFile serializes a PluginManifest to valid YAML bytes.
@@ -110,7 +204,12 @@ func FormatManifestFile(m *PluginManifest) ([]byte, error) {
 		Author:      m.Author,
 		Tags:        m.Tags,
 		Platforms:   m.Platforms,
-		Settings:    m.Settings,
+		Settings:        m.Settings,
+		ManifestVersion: m.ManifestVersion,
+		SDKAPI:          m.SDKAPI,
+		MinHostBuild:    m.MinHostBuild,
+		Permissions:     m.Permissions,
+		UI:              m.UI,
 	}
 	data, err := yaml.Marshal(&rm)
 	if err != nil {

@@ -666,6 +666,7 @@ window.HUB_ADMIN_DICT_MN.NOTIFICATION = {
   "notifNavEmployees": "Тоон ажилтан",
   "notifNavSkills": "Ур чадвар",
   "notifNavMcp": "Холбогч",
+  "notifNavPlugins": "Плагин",
   "notifNavFiles": "Үүлэн диск",
   "notifNavKnowledge": "Мэдлэгийн сан",
   "notifNavCompanion": "Дагалдан унших",

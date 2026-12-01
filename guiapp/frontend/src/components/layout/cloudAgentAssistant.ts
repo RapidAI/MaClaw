@@ -2,15 +2,18 @@ import { useSyncExternalStore } from 'react';
 import { EventsOn } from '../../../wailsjs/runtime';
 import { localizeText } from '../../i18n';
 import { codingThoughtTextIsBlank } from '../ai/assistantLiveActivity';
+import { cloudAgentPreviewNormalizeShots, cloudAgentPreviewRetargetTrailToBook, type CloudAgentPreviewShot } from '../ai/cloudAgentPreview';
 import type { CodingAgentTimelineItem } from '../ai/codingAgentTimeline';
 import {
     applyCloudAgentStream,
     applyCloudAgentWatch,
+    cloudAgentPageShots,
     cloudAgentRound,
     cloudAgentSessionKey,
     cloudAgentStoreKey,
     cloudAgentTrail,
     cloudAgentTrailRequestId,
+    retargetCloudAgentLiveTrail,
     cloudAgentWorkbench,
     cloudAgentWorkflow,
     codingTimelineFromTurnEvents,
@@ -21,10 +24,11 @@ import {
     publishRemoteAssistantSession,
     remoteLiveToolCalls,
     type RemoteAssistantTranscriptMessage,
+    type RemoteAssistantSession,
     type RemoteLivePart,
     type RemoteLiveRound,
 } from './remoteAssistantSession';
-import { asCloudAgentListItem, cloudTurnRunning, noteCloudTurn, rememberCloudOpen, type CloudAgentListItem } from './taskPlace';
+import { asCloudAgentListItem, cloudAgentStatusKind, cloudListTurnRunning, cloudTurnOutcomeKind, cloudTurnRunning, noteCloudTurn, taskListStatusLabel, type CloudAgentListItem, type TaskListStatusKind } from './taskPlace';
 
 const CLOUD_LIST_REFRESH = 'maclaw:cloud-agents-refresh';
 
@@ -58,6 +62,46 @@ function rememberSettledTrail(current: Owner, requestId: string, trail: CodingAg
     }
 }
 
+/** Picture ids align with cloud_get_task rows. The last row of a request owns them. */
+function pageShotsByRequest(raw: unknown, requestIDs: string[]): Record<string, CloudAgentPreviewShot[]> {
+    const rows = Array.isArray(raw) ? raw : [];
+    const last = new Map<string, number>();
+    requestIDs.forEach((id, index) => {
+        if (id) last.set(id, index);
+    });
+    const out: Record<string, CloudAgentPreviewShot[]> = {};
+    for (const [id, index] of last) {
+        const shots = cloudAgentPreviewNormalizeShots(rows[index]);
+        if (shots.length) out[id] = shots;
+    }
+    return out;
+}
+
+/**
+ * Rewrite a settled picture to the booked id when that history tail already
+ * names the row. The open round's builder is rewritten too: publish copies
+ * it back over the settled trail, and its shot list is folded last.
+ */
+function retargetBookedPageShots(current: Owner, requestIDs: string[], events: CloudHistoryEvent[][]): void {
+    const storeKey = cloudAgentStoreKey(current.grant, cloudAgentSessionKey(current.item.id, current.taskId));
+    const liveId = storeKey ? cloudAgentTrailRequestId(storeKey) : '';
+    const last = new Map<string, number>();
+    requestIDs.forEach((id, index) => {
+        if (id) last.set(id, index);
+    });
+    for (const [id, index] of last) {
+        const shots = current.pageShots[id];
+        if (!shots?.length) continue;
+        const rowEvents = events[index] || [];
+        const cached = current.settledTrails[id];
+        if (cached) {
+            const next = cloudAgentPreviewRetargetTrailToBook(cached, rowEvents, shots);
+            if (next !== cached) current.settledTrails[id] = next;
+        }
+        if (storeKey && id === liveId) retargetCloudAgentLiveTrail(storeKey, id, rowEvents, shots);
+    }
+}
+
 function normalizeHistoryEvents(raw: unknown): CloudHistoryEvent[] {
     if (!Array.isArray(raw)) return [];
     const events: CloudHistoryEvent[] = [];
@@ -88,6 +132,8 @@ type Owner = {
     historyClientIDs: string[];
     /** Parallel to history. Process rows cloud_get_task attached to that line. */
     historyEvents: CloudHistoryEvent[][];
+    /** Latest page picture per request. The progress tail does not keep these. */
+    pageShots: Record<string, CloudAgentPreviewShot[]>;
     /**
      * Timelines copied off the live trail before the next round clears it.
      * A book page with events replaces the cached copy for that request.
@@ -223,6 +269,7 @@ export function historyMessages(
     settledTrails: Record<string, CodingAgentTimelineItem[]>,
     liveTrailRequest: string,
     retiredRequestIDs: ReadonlySet<string>,
+    pageShots?: Record<string, CloudAgentPreviewShot[]>,
 ): RemoteAssistantTranscriptMessage[] {
     const lastIndex = new Map<string, number>();
     for (let index = 0; index < lines.length; index += 1) {
@@ -255,11 +302,13 @@ export function historyMessages(
             const keepsThought = !trailHasThought(codingTimeline) || trailHasThought(cached);
             if (coversTools && keepsThought) codingTimeline = cached;
         }
+        const shots = requestId && lastIndex.get(requestId) === index ? pageShots?.[requestId] : undefined;
         messages.push({
             role,
             content,
             localFilePaths: produced.length ? produced : undefined,
             codingTimeline,
+            visualPreviews: shots?.length ? shots : undefined,
         });
     }
     return messages;
@@ -457,6 +506,16 @@ function turnPhase(round: ReturnType<typeof cloudAgentRound> | null, pending: bo
     return 'unknown';
 }
 
+/** The request id this observation may write onto the list note.
+ * A pending send whose round is still the previous one returns '' so the
+ * note does not inherit that turn. No id and no pending send returns
+ * undefined, which leaves the stored id alone. */
+function turnRequestId(round: ReturnType<typeof cloudAgentRound> | null, pending: boolean, baseline: string): string | undefined {
+    const id = (round?.requestId || '').trim();
+    if (pending && (!id || id === baseline.trim())) return '';
+    return id || undefined;
+}
+
 function instanceIdFromStoreKey(key: string): string {
     const breakAt = key.indexOf('\n');
     const session = breakAt < 0 ? '' : key.slice(breakAt + 1);
@@ -500,6 +559,13 @@ function recoverCloudStream(key: string) {
         .then(raw => {
             applyWatchedTurn(instanceId, grant, session, parseJSON(raw, {}), baseline);
             console.debug('[cloud-agent] resync watch applied', { instanceId, taskId, gap: cloudAgentRound(key).gap });
+            // The watch is the missed frame. The picture it names has to
+            // reach the open cover; the frame that discovered the gap
+            // already published without it.
+            const current = owner;
+            if (!current) return;
+            const want = cloudAgentStoreKey(current.grant, cloudAgentSessionKey(current.item.id, current.taskId));
+            if (want === key) publishOwner();
         })
         .catch((err) => {
             console.debug('[cloud-agent] resync watch failed', { instanceId, taskId, error: String(err) });
@@ -528,11 +594,118 @@ function observeTurn(current: Owner, round: ReturnType<typeof cloudAgentRound> |
         clearAwaiting(current.item.id);
     }
     const phase = turnPhase(round, current.pending, current.pendingBaseline);
-    if (phase === 'running') noteCloudTurn(current.item.id, true);
-    else if (phase === 'idle') noteCloudTurn(current.item.id, false);
+    const requestId = turnRequestId(round, current.pending, current.pendingBaseline);
+    if (phase === 'running') noteCloudTurn(current.item.id, true, requestId);
+    else if (phase === 'idle') {
+        // phase idle means the round answered. A stop this panel issued for
+        // the same turn (remembered before the synthetic response frame)
+        // makes the witnessed word 已取消, everything else 已完成.
+        const outcome = requestId && stoppedRoundIds.get(current.item.id.trim()) === requestId
+            ? 'cancelled'
+            : 'completed';
+        noteCloudTurn(current.item.id, false, requestId, outcome);
+    }
     if (phase === 'idle') return false;
-    if (phase === 'running') return true;
-    return cloudTurnRunning(current.item.id, current.item.status);
+    const listed = cloudTurnRunning(
+        current.item.id,
+        current.item.status,
+        current.item.lastTurnStatus || '',
+        current.item.lastTurnRequestId || '',
+    );
+    // A named turn the hub has already settled is not still in flight, even
+    // when this panel missed the end frame and the round still looks open.
+    // A send that does not have a request id yet stays in progress.
+    if (phase === 'running') return !requestId || listed;
+    return listed;
+}
+
+/** Running episodes this panel has watched, by instance id → the request id
+ * they carried (possibly ''). The idle edge of a watched episode fires ONE
+ * list refresh so the hub's newest-turn row (last_turn_status) lands on the
+ * sidebar rows — and on this header through adoptOpenCloudAgentSnapshot —
+ * without waiting for the 30s poll. The refresh's own publish finds no entry
+ * any more, so it cannot loop. */
+const witnessedTurnRuns = new Map<string, string>();
+
+/** Rounds this panel stopped, by instance id → the request id the stop
+ * closed. Stop synthesizes a response frame, so the round reads responded
+ * before the hub names the turn 已取消; without this memory the live
+ * override would flash 已完成 for a cancelled turn. */
+const stoppedRoundIds = new Map<string, string>();
+
+function noteWitnessedTurnEnd(instanceId: string, busy: boolean, requestId: string): void {
+    const key = instanceId.trim();
+    if (!key) return;
+    if (busy) {
+        witnessedTurnRuns.set(key, requestId);
+        return;
+    }
+    const watched = witnessedTurnRuns.get(key);
+    if (watched === undefined) return;
+    witnessedTurnRuns.delete(key);
+    // The list moved past the turn this panel watched (a newer turn already
+    // carries its own outcome) — the rows are current without a refresh.
+    if (watched && requestId && watched !== requestId) return;
+    requestCloudAgentListRefresh();
+}
+
+/** Remember the round a successful stop closed (no-op while it is still
+ * unnamed — a queued send the hub cancels has no id to remember). */
+function rememberStoppedRound(instanceId: string, requestId: string): void {
+    const key = instanceId.trim();
+    const id = requestId.trim();
+    if (!key || !id) return;
+    stoppedRoundIds.set(key, id);
+}
+
+/** Drop the per-instance run memory (watched episodes, stopped rounds) when
+ * the task closes, so a stale entry cannot fire a phantom refresh or misname
+ * a later round on the next open. */
+function forgetWitnessedTurnRuns(instanceId: string): void {
+    const key = instanceId.trim();
+    if (key) {
+        witnessedTurnRuns.delete(key);
+        stoppedRoundIds.delete(key);
+    }
+}
+
+/** The header pill's status kind for the open cloud task: the sidebar glyph
+ * rule (cloudAgentStatusKind over the adopted list row) plus one live
+ * override — a round this panel watched to its end reads its outcome
+ * immediately, before the next list poll names the hub's last_turn_status
+ * (which then supplies the authoritative word). A round this panel stopped
+ * is 已取消, everything else it saw finish is 已完成. */
+function cloudHeaderStatusKind(current: Owner, round: ReturnType<typeof cloudAgentRound> | null, busy: boolean): TaskListStatusKind {
+    const kind = cloudAgentStatusKind(current.item.status, busy, current.item.lastTurnStatus || '');
+    if (busy || kind === 'running') return 'running';
+    if (kind === 'idle' && round?.responded && round.requestId) {
+        return stoppedRoundIds.get(current.item.id.trim()) === round.requestId ? 'cancelled' : 'completed';
+    }
+    if (kind === 'idle') {
+        // Reopened after a restart (or before any live round): the persisted
+        // witness keeps the last turn's glyph when the hub cannot name it.
+        return cloudTurnOutcomeKind(current.item.id, current.item.lastTurnRequestId || '') || 'idle';
+    }
+    return kind;
+}
+
+/** The header pill for the open cloud task. Restriction (只读 / 离线) keeps
+ * the pending pill it already localizes; otherwise the kind word prefixes
+ * the run state (会话 · 进行中 / 会话 · 已完成), and a never-run task keeps
+ * the bare kind word. */
+export function cloudAgentSessionStatus(
+    session: Pick<RemoteAssistantSession, 'cloud' | 'canSend' | 'offline' | 'cloudStatusKind'>,
+    lang: string,
+): { tone: string; label: string } {
+    if (!session.canSend) {
+        return {
+            tone: 'pending',
+            label: localizeText(lang, session.offline ? 'Offline' : 'Read-only', session.offline ? '离线' : '只读', session.offline ? '離線' : '唯讀'),
+        };
+    }
+    const kind = session.cloudStatusKind || 'idle';
+    if (kind === 'idle') return { tone: 'running', label: '' };
+    return { tone: kind, label: taskListStatusLabel(kind, lang) };
 }
 
 /** A watch snapshot replaces the stored round, so it also replaces the list mark.
@@ -543,14 +716,24 @@ function applyWatchedTurn(instanceId: string, grant: string, session: string, sn
     const round = cloudAgentRound(key);
     const running = !round.responded && roundHasWork(round);
     const pendingHere = !!owner && owner.pending && owner.item.id === instanceId;
+    const requestId = turnRequestId(round, pendingHere, pendingHere ? owner?.pendingBaseline || '' : '');
     // A detached send must not keep 进行中 after this watch shows the lane is idle.
     if (running || pendingHere) {
         if (awaitingClosed(instanceId, round)) clearAwaiting(instanceId);
-        noteCloudTurn(instanceId, true);
+        noteCloudTurn(instanceId, true, requestId);
         return;
     }
     clearAwaiting(instanceId);
-    noteCloudTurn(instanceId, false);
+    noteCloudTurn(
+        instanceId,
+        false,
+        requestId,
+        round.responded
+            // requestId may be undefined here: the truthy guard keeps an
+            // unnamed watch settle from matching an absent stop record.
+            ? (requestId && stoppedRoundIds.get(instanceId.trim()) === requestId ? 'cancelled' : 'completed')
+            : undefined,
+    );
 }
 
 /** The send did not start a turn. Drop the in-flight mark when the list is not running. */
@@ -560,7 +743,9 @@ function dropUnansweredSend(current: Owner) {
     const round = currentRound(current);
     const phase = turnPhase(round, false, current.pendingBaseline);
     if (phase === 'running') return;
-    if (phase === 'idle' || current.item.status !== 'running') noteCloudTurn(current.item.id, false);
+    // Judge the list, not the note. The note is what this clears, so an
+    // optimistic true must not count as the list still running.
+    if (phase === 'idle' || !cloudListTurnRunning(current.item.status, current.item.lastTurnStatus || '')) noteCloudTurn(current.item.id, false);
 }
 
 /** The same live round a remote task projects: draft body, thinking, and progress. */
@@ -611,7 +796,7 @@ function publishOwner() {
     const trail = storeKey ? cloudAgentTrail(storeKey) : null;
     const liveTrailRequest = trail ? cloudAgentTrailRequestId(storeKey) : '';
     const retiredIDs = new Set(current.retired.map(item => item.requestId));
-    const messages = historyMessages(current.history, current.historyFiles, current.historyEvents, current.historyRequestIDs, current.settledTrails, liveTrailRequest, retiredIDs);
+    const messages = historyMessages(current.history, current.historyFiles, current.historyEvents, current.historyRequestIDs, current.settledTrails, liveTrailRequest, retiredIDs, current.pageShots);
     const shownIDs = shownRequestIDs(current.history, current.historyFiles, current.historyRequestIDs, current.historyEvents);
     markQueuedBadges(current, messages);
     // The book has not reported these request ids. Keep each terminal between
@@ -647,6 +832,10 @@ function publishOwner() {
         }
     }
     const live = cloudLive(round);
+    if (live && storeKey) {
+        const shots = cloudAgentPageShots(storeKey);
+        if (shots.length) live.visualPreviews = shots;
+    }
     const liveText = (round?.visible || round?.body || '').trim();
     const reasoning = (round?.thinking || []).map(block => block.text).filter(Boolean).join('\n\n');
     // Ordered thinking+tool trail of this round (frame order, tool_started
@@ -734,6 +923,8 @@ function publishOwner() {
         messages.splice(tailAt, 0, { role: note.asError ? 'error' : 'assistant', content: note.text });
         tailAt += 1;
     }
+    const busy = observeTurn(current, round);
+    noteWitnessedTurnEnd(current.item.id, busy, round?.requestId || '');
     publishRemoteAssistantSession({
         grantId: current.grant || current.item.id,
         machineName: text('Cloud', '云端', '雲端'),
@@ -742,6 +933,7 @@ function publishOwner() {
         taskName: current.item.name || current.item.id,
         cloud: true,
         cloudKind: current.item.kind === 'coding' ? 'coding' : 'session',
+        cloudStatusKind: cloudHeaderStatusKind(current, round, busy),
         canSend: !!current.grant,
         offline: false,
         error: current.error,
@@ -754,7 +946,7 @@ function publishOwner() {
             }
             : undefined,
         loading: !current.grant && !current.error,
-        busy: observeTurn(current, round),
+        busy,
         activity: current.stopping ? { stopping: true } : undefined,
         live,
         workbench: storeKey ? cloudAgentWorkbench(storeKey) : null,
@@ -833,11 +1025,12 @@ function ensureStream() {
             const instanceId = instanceIdFromStoreKey(key);
             const streamed = cloudAgentRound(key);
             if (!instanceId) return;
+            const requestId = streamed.requestId || undefined;
             if (streamed.responded && awaitingClosed(instanceId, streamed)) {
                 clearAwaiting(instanceId);
-                noteCloudTurn(instanceId, false);
+                noteCloudTurn(instanceId, false, requestId);
             } else if (!streamed.responded && roundHasWork(streamed)) {
-                noteCloudTurn(instanceId, true);
+                noteCloudTurn(instanceId, true, requestId);
             }
             return;
         }
@@ -904,7 +1097,7 @@ function keepUnackedUserLines(local: string[], incoming: string[], localClientID
 /** A fetch writes only when no send and no newer fetch has happened since it started. */
 function acceptHistory(current: Owner, ticket: HistoryTicket, raw: unknown): boolean {
     if (current.historyEpoch !== ticket.epoch || current.historyLoad !== ticket.load) return false;
-    const body = parseJSON<{ messages?: string[]; files?: unknown[]; request_ids?: unknown[]; client_message_ids?: unknown[]; events?: unknown[] }>(raw, {});
+    const body = parseJSON<{ messages?: string[]; files?: unknown[]; request_ids?: unknown[]; client_message_ids?: unknown[]; events?: unknown[]; visual_previews?: unknown }>(raw, {});
     const incoming = Array.isArray(body.messages) ? body.messages : [];
     const incomingFiles: string[][] = [];
     for (let index = 0; index < incoming.length; index += 1) {
@@ -950,6 +1143,10 @@ function acceptHistory(current: Owner, ticket: HistoryTicket, raw: unknown): boo
     current.historyRequestIDs = requestIDs;
     current.historyClientIDs = clientIDs;
     current.historyEvents = events;
+    current.pageShots = pageShotsByRequest(body.visual_previews, incomingIDs);
+    // A settled row can still name the picture a missed frame replaced.
+    // History is the authority only for an id that same tail already contains.
+    retargetBookedPageShots(current, incomingIDs, incomingEvents);
     current.bookLines = incoming.length;
     current.retired = current.retired.filter(item => assistantMessageIndex(merged.lines, requestIDs, files, events, item.requestId) < 0);
     reconcileQueued(current);
@@ -974,6 +1171,7 @@ async function reloadHistory(gen: number, ticket: HistoryTicket) {
 export function releaseCloudAssistant() {
     if (!owner) return;
     generation += 1;
+    forgetWitnessedTurnRuns(owner.item.id);
     owner = null;
     notify();
 }
@@ -984,6 +1182,8 @@ export function resetCloudAssistantForTests() {
     owner = null;
     awaitingBaseline.clear();
     gapRecoveryAt.clear();
+    witnessedTurnRuns.clear();
+    stoppedRoundIds.clear();
     if (streamOff) {
         const off = streamOff;
         streamOff = null;
@@ -998,6 +1198,7 @@ export function resetCloudAssistantForTests() {
 export function closeCloudAssistant() {
     if (!owner) return;
     generation += 1;
+    forgetWitnessedTurnRuns(owner.item.id);
     owner = null;
     notify();
     publishRemoteAssistantSession(null);
@@ -1133,8 +1334,11 @@ async function stopCloud(gen: number): Promise<boolean> {
     try {
         await op(current.grant, 'cloud_stop_task', JSON.stringify({ task_id: current.taskId }));
         // Cancel returns without a stream frame. Close this instance's round
-        // even when the panel has already moved to another task.
+        // even when the panel has already moved to another task. The stop is
+        // remembered BEFORE the synthetic response frame so the settle path
+        // witnesses 已取消 instead of 已完成.
         const session = cloudAgentSessionKey(current.item.id, current.taskId);
+        rememberStoppedRound(current.item.id, currentRound(current)?.requestId || '');
         applyCloudAgentStream({
             grant_id: current.grant,
             session_key: session,
@@ -1145,7 +1349,7 @@ async function stopCloud(gen: number): Promise<boolean> {
         current.stopping = false;
         current.pending = false;
         clearAwaiting(current.item.id);
-        noteCloudTurn(current.item.id, false);
+        noteCloudTurn(current.item.id, false, currentRound(current)?.requestId || undefined, 'cancelled');
         if (!owner || owner.generation !== gen) return true;
         publishOwner();
         // Stop writes the interrupt note into the book and does not stream it.
@@ -1167,8 +1371,9 @@ async function stopCloud(gen: number): Promise<boolean> {
  */
 export async function openCloudAgent(item: CloudAgentListItem, lang: string): Promise<void> {
     const gen = ++generation;
-    rememberCloudOpen(item.id);
-    owner = { generation: gen, lang, item, grant: '', taskId: '', history: [], historyFiles: [], historyRequest: '', historyRequestIDs: [], historyClientIDs: [], historyEvents: [], settledTrails: {}, pendingClientBinds: {}, bookLines: 0, retired: [], historyEpoch: 0, historyLoad: 0, error: '', pending: false, pendingBaseline: '', stopping: false, queued: [], git: { connected: false, repo: '', service: '', origin: '', checked: false }, srv: null };
+    // Opening must not reorder the 最近任务 band; the hub's updated_at moves
+    // only when a turn really runs.
+    owner = { generation: gen, lang, item, grant: '', taskId: '', history: [], historyFiles: [], historyRequest: '', historyRequestIDs: [], historyClientIDs: [], historyEvents: [], pageShots: {}, settledTrails: {}, pendingClientBinds: {}, bookLines: 0, retired: [], historyEpoch: 0, historyLoad: 0, error: '', pending: false, pendingBaseline: '', stopping: false, queued: [], git: { connected: false, repo: '', service: '', origin: '', checked: false }, srv: null };
     notify();
     ensureStream();
     publishOwner();
@@ -1448,6 +1653,29 @@ export async function submitCloudWorkflowForm(values: Record<string, unknown>): 
 export function cloudAgentsFromList(value: unknown): CloudAgentListItem[] {
     if (!Array.isArray(value)) return [];
     return value.map(asCloudAgentListItem).filter((item): item is CloudAgentListItem => item != null);
+}
+
+/** Copy the latest list row onto the open cloud task.
+ * The panel otherwise keeps the row from the moment it was opened, so a
+ * missed end frame cannot see that the hub settled that same request. */
+export function adoptOpenCloudAgentSnapshot(items: readonly CloudAgentListItem[]): void {
+    const current = owner;
+    const id = current?.item.id || '';
+    const item = id ? items.find(row => row.id === id) : undefined;
+    if (!current || !item) return;
+    const lastTurnStatus = item.lastTurnStatus || '';
+    const lastTurnRequestId = item.lastTurnRequestId || '';
+    const prev = current.item;
+    if ((prev.status || '') === (item.status || '')
+        && (prev.lastTurnStatus || '') === lastTurnStatus
+        && (prev.lastTurnRequestId || '') === lastTurnRequestId) return;
+    const next: CloudAgentListItem = { ...prev, status: item.status };
+    if (lastTurnStatus) next.lastTurnStatus = lastTurnStatus;
+    else delete next.lastTurnStatus;
+    if (lastTurnRequestId) next.lastTurnRequestId = lastTurnRequestId;
+    else delete next.lastTurnRequestId;
+    current.item = next;
+    publishOwner();
 }
 
 /** Hub list. enabled is the tenant switch. A bare array has no switch, so the place stays hidden. */

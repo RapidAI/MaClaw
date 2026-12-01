@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { EventsOn, EventsOff } from "../../../wailsjs/runtime";
 import { dismissCloudAgentPreviewOpens } from "./cloudAgentVisualPreview";
 import { cloudWorkspaceIdFromPath, isCloudWorkspacePath } from "./codingTaskMode";
+import { previewAutoOpenGateOpen, previewAutoOpenHoldsSelection, previewAutoOpenKeepsShownSurface } from "./previewAutoOpenSetting";
 
 // ── Data Models ──
 
@@ -707,7 +708,17 @@ export function applyFileUpdate(
     // create/modify; a read only when the backend explicitly surfaced it —
     // plain reads stay background tabs so exploration never yanks the view,
     // and never pops the panel open at all.
-    const shouldAutoSelect = fileEventSurfacesPreview(file);
+    // 预览窗口自动弹出=off: the open flags are already stripped for diffs,
+    // but a create/modify would still become the selected tab. Park that
+    // write. A web page or an image still takes the view. The same file
+    // still refreshes. An open pane does not jump to another source file.
+    const shouldAutoSelect = fileEventSurfacesPreview(file)
+        && !previewAutoOpenHoldsSelection({
+            paneOpen: state.active,
+            selectedPath: state.activeFilePath,
+            selected: state.files.get(state.activeFilePath),
+            incoming: file,
+        });
     const nextActive = shouldAutoSelect ? file.filePath : state.activeFilePath;
     const nextSessionID = file.sessionID || state.sessionID;
     const nextSessionActive = file.forceOpen && file.sessionID ? true : state.sessionActive;
@@ -1008,12 +1019,19 @@ export function applySelectFile(
     };
 }
 
-/** Open a file deliberately chosen from the working-directory explorer. */
+/**
+ * Open a file deliberately chosen from the working-directory explorer.
+ * keepSelection records the file as a tab and can still open the pane, but
+ * leaves the current file up. Cloud auto-adopt uses that when a diff must
+ * not cover the web page or image already showing.
+ */
 export function applyOpenWorkspaceFile(
     state: CodePreviewUIState,
     file: CodeFile,
+    keepSelection = false,
 ): CodePreviewUIState {
     if (!file.filePath || file.content === undefined || file.content === null) return state;
+    const nextPath = keepSelection ? state.activeFilePath : file.filePath;
     const existing = state.files.get(file.filePath);
     // Opening the paper starts a disk read before the file is shown. The expert
     // can finish writing while that read is in flight. The read's updatedAt is
@@ -1037,19 +1055,32 @@ export function applyOpenWorkspaceFile(
         if (kept !== existing) files.set(file.filePath, kept);
         return {
             ...state,
-            ...withOpenFileLists(state, kept === existing ? state.files : files, file.filePath),
+            ...withOpenFileLists(state, kept === existing ? state.files : files, nextPath),
             active: true,
             userClosed: false,
         };
     }
     const files = new Map(state.files);
-    files.set(file.filePath, file);
+    // A click that could not read a new stamp must not drop the one already
+    // showing. The image viewer treats a missing revision as "fetch the bare
+    // lease again", which can paint the previous bytes.
+    const sameImagePath = file.language === "image"
+        && !!existing?.previewRevision
+        && !file.previewRevision
+        && samePreviewDiskPath(file.absPath, existing?.absPath);
+    files.set(file.filePath, sameImagePath ? { ...file, previewRevision: existing.previewRevision } : file);
     return {
         ...state,
-        ...withOpenFileLists(state, files, file.filePath),
+        ...withOpenFileLists(state, files, nextPath),
         active: true,
         userClosed: false,
     };
+}
+
+function samePreviewDiskPath(left?: string, right?: string): boolean {
+    const normalize = (value?: string) => String(value || "").trim().replace(/\\/g, "/").replace(/\/+$/, "");
+    const a = normalize(left);
+    return a !== "" && a === normalize(right);
 }
 
 /** Replace an open tab's text without selecting it. A closed tab stays closed. */
@@ -1388,6 +1419,19 @@ export function useCodePreviewState(
             const latexResult = latexResultTab && latexFile;
             if (latexResult) file = prepareLatexResultFile(file, activeTabProjectPath);
             file = withTaskResultMark(file, markTaskResult);
+            // UI 设置 → 预览窗口自动弹出=off: diffs still land as tabs so a
+            // manually opened pane shows them, but those events must not pop
+            // the pane (forceOpen) or clear a user's closed state
+            // (auto_open_preview). A web page or an image is exempt. The
+            // clamp runs after the latex/task-result preparers because
+            // prepareLatexResultFile re-adds forceOpen for result writes.
+            // Admission (acceptTaskResultFileEvent) and the expert-write
+            // surfacing below keep the raw wire flags — they gate chat-side
+            // notices and event admission, not the pane.
+            const autoOpenAllowed = previewAutoOpenGateOpen() || previewAutoOpenKeepsShownSurface(file);
+            if (!autoOpenAllowed && (file.forceOpen || file.autoOpenPreview)) {
+                file = { ...file, forceOpen: false, autoOpenPreview: false };
+            }
             const expertWrite = taskResultTab && data.force_open === true && isTaskResultWrite(opType) && isExpertResultSession(data.session_id, expertId);
             // A write that actually lands in the preview is worth surfacing:
             // the host panel focuses the file body (content + diff) instead of
@@ -1404,9 +1448,23 @@ export function useCodePreviewState(
                     || codeFileBelongsToPreviewProject(file, activeTabProjectPath, belongingPath, cloudWorkspaceTab);
                 // Probe only past the cheap ownership gate: applyFileUpdate
                 // copies the whole state tree, so probing events the updater
-                // would reject anyway is wasted work.
-                if (belongs && applyFileUpdate(appliedStateRef.current, file) !== appliedStateRef.current) {
-                    onAgentFileWriteRef.current?.(file);
+                // would reject anyway is wasted work. A write that keeps the
+                // current selection still changes the tab list; focusing it
+                // would yank the page or the open file off screen. A landed
+                // write that does take the selection keeps the focus,
+                // including a LaTeX path retarget.
+                if (belongs) {
+                    const before = appliedStateRef.current;
+                    const next = applyFileUpdate(before, file);
+                    const held = previewAutoOpenHoldsSelection({
+                        paneOpen: before.active,
+                        selectedPath: before.activeFilePath,
+                        selected: before.files.get(before.activeFilePath),
+                        incoming: file,
+                    });
+                    if (next !== before && !held) {
+                        onAgentFileWriteRef.current?.(file);
+                    }
                 }
             }
 
@@ -1509,6 +1567,19 @@ export function useCodePreviewState(
         setState(prev => applyOpenWorkspaceFile(prev, file));
     }, []);
 
+    // Cloud write adoption. A click still uses adoptPreviewFile, which always
+    // selects the file the person chose. Each call reads the latest state, so
+    // a later SVG in the same batch sees the HTML page adopted just before it.
+    const adoptAutomaticPreviewFile = useCallback((file: CodeFile) => {
+        if (!file.filePath || file.content === undefined || file.content === null) return;
+        setState(prev => applyOpenWorkspaceFile(prev, file, previewAutoOpenHoldsSelection({
+            paneOpen: prev.active,
+            selectedPath: prev.activeFilePath,
+            selected: prev.files.get(prev.activeFilePath),
+            incoming: file,
+        })));
+    }, []);
+
     const replaceWorkspaceFileContent = useCallback((filePath: string, content: string) => {
         setState(prev => applyReplaceOpenFileContent(prev, filePath, content));
     }, []);
@@ -1571,6 +1642,7 @@ export function useCodePreviewState(
         focusFile,
         openWorkspaceFile,
         adoptPreviewFile,
+        adoptAutomaticPreviewFile,
         replaceWorkspaceFileContent,
         closeFile,
         closeOtherFiles,

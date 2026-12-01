@@ -9,6 +9,7 @@ import { isDocxFileName } from "./DocxPreviewPanel";
 import { isPptxFileName } from "./PptxPreviewPanel";
 import { isPdfFileName } from "./taskResultPreview";
 import { cloudAgentPreviewOpenGeneration, materializeCloudAgentPreviewFile } from "./cloudAgentVisualPreview";
+import { previewAutoOpenRasterImage } from "./previewAutoOpenSetting";
 import { scrubCloudWorkspaceError } from "./codingTaskMode";
 import { cloudAgentInstanceIdFromProjectPath, cloudAgentWorkspaceDownloadPending, downloadCloudAgentProjectWorkspace } from "./remoteWorkspaceDownload";
 
@@ -329,10 +330,13 @@ export function isLikelyBinaryName(name: string) {
     if (dot <= 0 || dot === name.length - 1) return false;
     return likelyBinaryExt.has(name.slice(dot + 1).toLowerCase());
 }
-function visualPreviewLanguage(name: string): "" | "pdf" | "docx" | "pptx" {
+function visualPreviewLanguage(name: string): "" | "pdf" | "docx" | "pptx" | "image" {
     if (isPdfFileName(name)) return "pdf";
     if (isDocxFileName(name)) return "docx";
     if (isPptxFileName(name)) return "pptx";
+    // Raster pictures use the image viewer. SVG stays a text page so the
+    // web frame can load it. Archives and other binaries stay on the OS path.
+    if (previewAutoOpenRasterImage({ fileName: name })) return "image";
     return "";
 }
 function cloudEntryHint(name: string, manageFiles: boolean, lang: string): string {
@@ -749,10 +753,10 @@ export function CodePreviewWorkspace({ projectPath, refreshToken = 0, resetOnRef
         if (visualLanguage) {
             const listedPath = workspaceVisualAbsPath(projectPath, rootRef.current, entry.path);
             const listedIsLocal = isLocalDiskPath(listedPath);
-            // A remote POSIX pdf is not a local file. Cloud pdf/docx/pptx and
-            // local docx/pptx open in the viewer. The cloud-agent jail has no
-            // disk path, so those bytes are cached locally first.
-            const openHere = cloudMode || visualLanguage !== "pdf" || listedIsLocal;
+            // A remote POSIX pdf or picture is not a local file. Cloud
+            // pdf/docx/pptx/images and local files open in the viewer. The
+            // cloud-agent jail has no disk path, so those bytes are cached first.
+            const openHere = cloudMode || (visualLanguage !== "pdf" && visualLanguage !== "image") || listedIsLocal;
             if (openHere) {
                 const request = ++previewRef.current;
                 const openGen = cloudMode ? cloudAgentPreviewOpenGeneration(projectPath) : 0;
@@ -794,6 +798,19 @@ export function CodePreviewWorkspace({ projectPath, refreshToken = 0, resetOnRef
                     }
                 }
                 if (request !== previewRef.current || (cloudMode && cloudAgentPreviewOpenGeneration(projectPath) !== openGen)) return;
+                // A local picture keeps one path across saves. The viewer
+                // reloads only when this stamp changes, so the click has to
+                // read the file it is about to open.
+                if (visualLanguage === "image" && !cloudMode && listedIsLocal) {
+                    try {
+                        const props = await GetCodingWorkbenchEntryProperties(projectPath, entry.path) as EntryProperties;
+                        if (request !== previewRef.current) return;
+                        const stamped = cloudCachePreviewRevision(props);
+                        if (stamped) previewRevision = stamped;
+                    } catch {
+                        if (request !== previewRef.current) return;
+                    }
+                }
                 if (absPath) {
                     onOpenFile({
                         filePath: entry.path,

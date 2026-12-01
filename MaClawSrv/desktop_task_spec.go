@@ -1,6 +1,7 @@
 package main
 
 import (
+	"regexp"
 	"sync"
 
 	"github.com/RapidAI/CodeClaw/corelib/browser"
@@ -17,6 +18,9 @@ type desktopTaskSpec struct {
 	VerifyURL string
 	EditURL   string
 	Profile   *browser.SiteProfile
+	// RequireImages: the person asked for a 图文/配图 post, so a publish
+	// call without picture files is incomplete before it even starts.
+	RequireImages bool
 	// Sites: every site the request names, in the order it names them. A
 	// run asked to post to several sites goes through them one by one: the
 	// fields above are the site being worked on (desktopTaskSpecFor).
@@ -41,8 +45,10 @@ func (s desktopTaskSpec) site(id string) *browser.SiteProfile {
 	return nil
 }
 
+var desktopImagePostAskRe = regexp.MustCompile(`(?i)图文|配图|图片|带图|image post|with images?|pictures?`)
+
 func desktopTaskSpecOf(request string) desktopTaskSpec {
-	s := desktopTaskSpec{Avoid: desktopAvoidIDs(request)}
+	s := desktopTaskSpec{Avoid: desktopAvoidIDs(request), RequireImages: desktopImagePostAskRe.MatchString(request)}
 	if !desktopPublishAskRe.MatchString(request) {
 		return s
 	}

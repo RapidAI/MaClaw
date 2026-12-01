@@ -788,8 +788,40 @@ describe('SidebarNavRail favorite employees', () => {
             'extensions-menu-skills',
             'extensions-menu-mcp',
         ]);
+        expect(screen.queryByTestId('extensions-menu-plugins')).toBeNull();
         expect(screen.queryByTestId('extensions-menu-tokenbank')).toBeNull();
         expect(screen.getByTestId('extensions-popup-menu').textContent).not.toContain('Token');
+    });
+
+    it('hides Plugins when the feature flag is off', () => {
+        renderRail({ lang: 'zh-Hans', config: { plugins_enabled: false } });
+        fireEvent.click(screen.getByTestId('sidebar-extensions-nav'));
+        expect(screen.queryByTestId('extensions-menu-plugins')).toBeNull();
+        expect(screen.getByTestId('extensions-menu-skills')).toBeTruthy();
+        expect(screen.getByTestId('extensions-menu-mcp')).toBeTruthy();
+    });
+
+    it('opens the Plugins page from the extensions menu when the flag is on', () => {
+        const props = renderRail({ lang: 'zh-Hans', config: { plugins_enabled: true } });
+        fireEvent.click(screen.getByTestId('sidebar-extensions-nav'));
+        expect(screen.getAllByRole('menuitem').map(item => item.getAttribute('data-testid'))).toEqual([
+            'extensions-menu-skills',
+            'extensions-menu-mcp',
+            'extensions-menu-plugins',
+        ]);
+        expect(screen.getByTestId('extensions-menu-plugins').textContent).toContain('插件');
+        fireEvent.click(screen.getByTestId('extensions-menu-plugins'));
+        expect(props.switchTool).toHaveBeenCalledWith('plugins');
+        expect(screen.queryByTestId('extensions-popup-menu')).toBeNull();
+    });
+
+    it('marks the 扩展 entry active on the plugins page', () => {
+        renderRail({ lang: 'zh-Hans', navTab: 'plugins', config: { plugins_enabled: true } });
+        expect(screen.getByTestId('sidebar-extensions-nav').classList.contains('active')).toBe(true);
+        fireEvent.click(screen.getByTestId('sidebar-extensions-nav'));
+        expect(screen.getByTestId('extensions-menu-plugins').getAttribute('aria-current')).toBe('page');
+        expect(screen.getByTestId('extensions-menu-skills').getAttribute('aria-current')).toBeNull();
+        expect(screen.getByTestId('extensions-menu-mcp').getAttribute('aria-current')).toBeNull();
     });
 
     it('marks the 扩展 entry active on the skills and mcp pages', () => {

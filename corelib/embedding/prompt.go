@@ -29,6 +29,7 @@
 package embedding
 
 import (
+	"context"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -177,6 +178,12 @@ type RoleEmbedder interface {
 	EmbedBatchWithRole(texts []string, role Role) ([][]float32, error)
 }
 
+// ContextRoleEmbedder is a RoleEmbedder whose forward stops when ctx ends.
+// Interactive retrieval uses it so a search deadline is visible to inference.
+type ContextRoleEmbedder interface {
+	EmbedWithRoleContext(ctx context.Context, text string, role Role) ([]float32, error)
+}
+
 // EmbedAs embeds text with the task prompt for role, falling back to a plain
 // Embed when the embedder does not support prompts.
 func EmbedAs(emb Embedder, text string, role Role) ([]float32, error) {
@@ -187,6 +194,22 @@ func EmbedAs(emb Embedder, text string, role Role) ([]float32, error) {
 		return roleEmbedder.EmbedWithRole(text, role)
 	}
 	return emb.Embed(text)
+}
+
+// EmbedAsContext is EmbedAs that observes ctx when the embedder can stop.
+// An embedder without that method runs the unbounded EmbedAs; the caller
+// decides whether to keep waiting.
+func EmbedAsContext(ctx context.Context, emb Embedder, text string, role Role) ([]float32, error) {
+	if emb == nil || IsNoop(emb) {
+		return nil, nil
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if contextual, ok := emb.(ContextRoleEmbedder); ok {
+		return contextual.EmbedWithRoleContext(ctx, text, role)
+	}
+	return EmbedAs(emb, text, role)
 }
 
 // EmbedBatchAs embeds texts with the task prompt for role, falling back to a

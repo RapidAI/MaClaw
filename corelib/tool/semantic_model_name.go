@@ -117,6 +117,11 @@ func reviewedDynamicPromptName(adapter string) (string, bool) {
 // it is not the name the model calls.
 const installedMCPAdapterPrefix = "installed-mcp:"
 
+// installedPluginAdapterPrefix marks an installed go_module adapter whose
+// model-visible name is plugin__<id>__<tool>. The suffix stays the internal
+// dynamic adapter id.
+const installedPluginAdapterPrefix = "installed-plugin:"
+
 // InstalledMCPModelFunctionName is the stable function an installed MCP tool
 // keeps across turns and across repeat calls. Rotating invoke_* tokens made
 // the model call a name that had already left the list.
@@ -144,6 +149,41 @@ func InstalledMCPModelFunctionName(serverID, toolName string) string {
 	name = strings.Trim(name, "_-")
 	if name == "" {
 		name = "mcp"
+	}
+	candidate := name + "_" + sum
+	if !validRenderedFunctionName(candidate) {
+		return ""
+	}
+	return candidate
+}
+
+// InstalledPluginModelFunctionName is the stable function an installed
+// go_module tool keeps across turns. The plugin__ prefix keeps it distinct
+// from an installed MCP server__tool name.
+func InstalledPluginModelFunctionName(pluginID, toolName string) string {
+	pluginID = sanitizeInstalledMCPNamePart(pluginID)
+	toolName = sanitizeInstalledMCPNamePart(toolName)
+	if pluginID == "" || toolName == "" {
+		return ""
+	}
+	name := "plugin__" + pluginID + "__" + toolName
+	if validRenderedFunctionName(name) {
+		return name
+	}
+	sum := SchemaDigest([]byte(pluginID + "\x00" + toolName))
+	if len(sum) > 8 {
+		sum = sum[:8]
+	}
+	keep := 64 - len(sum) - 1
+	if keep < 1 {
+		keep = 1
+	}
+	if len(name) > keep {
+		name = name[:keep]
+	}
+	name = strings.Trim(name, "_-")
+	if name == "" {
+		name = "plugin"
 	}
 	candidate := name + "_" + sum
 	if !validRenderedFunctionName(candidate) {
@@ -182,16 +222,32 @@ func installedMCPPromptName(adapter string) (string, bool) {
 	return name, true
 }
 
+func installedPluginPromptName(adapter string) (string, bool) {
+	rest, ok := strings.CutPrefix(strings.TrimSpace(adapter), installedPluginAdapterPrefix)
+	if !ok {
+		return "", false
+	}
+	name, suffix, ok := strings.Cut(rest, ":")
+	if !ok || !strings.HasPrefix(suffix, "dynamic_plugin_") || !validRenderedFunctionName(name) {
+		return "", false
+	}
+	return name, true
+}
+
 // RenderedSemanticFunctionName is the model-visible function for a selection.
 // Known host adapters use a stable prompt name. An installed MCP adapter uses
 // server__tool, which does not change when the one-shot grant is replaced.
-// A reviewed dynamic binding uses its sealed prompt spelling. Every other
-// dynamic adapter keeps the rotating grant token.
+// An installed plugin adapter uses plugin__id__tool. A reviewed dynamic
+// binding uses its sealed prompt spelling. Every other dynamic adapter keeps
+// the rotating grant token.
 func RenderedSemanticFunctionName(adapter, grantToken string) string {
 	if name := SemanticModelFunctionName(adapter); name != "" {
 		return name
 	}
 	if name, ok := installedMCPPromptName(adapter); ok {
+		return name
+	}
+	if name, ok := installedPluginPromptName(adapter); ok {
 		return name
 	}
 	return strings.TrimSpace(grantToken)

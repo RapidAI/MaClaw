@@ -85,6 +85,27 @@ describe("UISettingsPanel conversation bubbles", () => {
         expect(setChatBubblesEnabled).toHaveBeenCalledWith(false);
         expect(SetChatBubblesEnabled).toHaveBeenCalledWith(false);
     });
+
+    it("pairs zoom with font size and bubbles with preview auto-open, one row each", () => {
+        render(<UISettingsPanel {...props} />);
+
+        const pairs = document.querySelectorAll(".ui-settings-pair");
+        expect(pairs.length).toBe(2);
+
+        const zoomSlider = screen.getByLabelText("界面缩放");
+        const fontSlider = screen.getByLabelText("AI 助手面板字号");
+        const sliderPair = zoomSlider.closest(".ui-settings-pair");
+        expect(sliderPair).toBeTruthy();
+        expect(sliderPair).toBe(fontSlider.closest(".ui-settings-pair"));
+        expect(pairs[0]).toBe(sliderPair);
+
+        const bubblesToggle = screen.getByTestId("chat-bubbles-toggle");
+        const previewToggle = screen.getByTestId("preview-auto-open-toggle");
+        const togglePair = bubblesToggle.closest(".ui-settings-pair");
+        expect(togglePair).toBeTruthy();
+        expect(togglePair).toBe(previewToggle.closest(".ui-settings-pair"));
+        expect(pairs[1]).toBe(togglePair);
+    });
 });
 
 describe("UISettingsPanel assistant fonts", () => {

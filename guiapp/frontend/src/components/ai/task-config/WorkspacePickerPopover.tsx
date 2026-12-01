@@ -3,14 +3,81 @@ import type { Theme } from "../aiAssistantPanelTheme";
 import { extractErrorMessage } from "../participantAddError";
 import { TaskConfigIcon } from "./taskConfigIcons";
 import { TaskConfigPopoverShell, popoverItemKeyDown, popoverSearchInputStyle } from "./TaskConfigPopoverShell";
-import { popoverHeadStyle, popoverItemStyle, popoverListStyle, popoverSepStyle } from "./taskConfigPopoverStyles";
+import { popoverHeadStyle, popoverItemStyle, popoverListStyle, popoverSepStyle, popoverStatusLineStyle } from "./taskConfigPopoverStyles";
 import { RemoteServerForm } from "./RemoteServerPopover";
-import type { RemoteTarget, TaskType, WorkspaceTarget } from "./taskDraft";
+import { localPathKey, type RemoteTarget, type TaskType, type WorkspaceTarget } from "./taskDraft";
 import { tailText } from "../../../i18n/mnTail"
 
 /** Enter while an IME candidate is open must not create or rename. */
 function imeComposing(event: ReactKeyboardEvent): boolean {
     return event.nativeEvent.isComposing || event.keyCode === 229;
+}
+
+/**
+ * The path line owns the ellipsis. The row meta also holds the subtitle as a
+ * block, so nowrap and text-overflow on the meta box never apply to the path.
+ */
+const rowTitleLineStyle: CSSProperties = {
+    display: "block",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    minWidth: 0,
+};
+
+/** Recent-path search. An empty query matches everything. */
+function matchesLocalPathQuery(path: string, query: string): boolean {
+    const q = localPathKey(query);
+    return q.length === 0 || localPathKey(path).includes(q);
+}
+
+/** A drive, UNC share, or any slash means the text is a path, not a search word. */
+function looksLikeLocalPath(value: string): boolean {
+    const text = value.trim();
+    return /^[a-z]:/i.test(text) || /[\\/]/.test(text);
+}
+
+/** A drive root or a UNC share root is itself a directory, not a prefix of its only child. */
+function isPathRoot(value: string): boolean {
+    const key = localPathKey(value);
+    return /^[a-z]:$/i.test(key) || /^\\[^\\]+\\[^\\]+$/.test(key);
+}
+
+/** Drop one pair of surrounding quotes so a pasted `"D:\work"` still matches. */
+function typedLocalQuery(value: string): string {
+    let text = value.trim();
+    if (text.length >= 2) {
+        const open = text[0];
+        const close = text[text.length - 1];
+        if ((open === '"' && close === '"') || (open === "'" && close === "'")) {
+            text = text.slice(1, -1).trim();
+        }
+    }
+    return text;
+}
+
+/** Path stored for a typed entry. `C:` and `C:/` become `C:\`; `D:\work\` becomes `D:\work`. */
+function submitLocalPath(value: string): string {
+    let text = typedLocalQuery(value);
+    while (text.length > 3 && /[\\/]$/.test(text)) text = text.slice(0, -1);
+    if (/^[a-z]:$/i.test(text)) text = `${text}\\`;
+    else if (/^[a-z]:[\\/]$/i.test(text)) text = `${text.slice(0, 2)}\\`;
+    const key = localPathKey(text);
+    if (!key || key === "\\") return "";
+    return text;
+}
+
+/** Keep the first spelling of each path. Empty and slash-only duplicates drop out. */
+function uniqueLocalPaths(paths: string[]): string[] {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const path of paths) {
+        const key = localPathKey(path);
+        if (!key || key === "\\" || seen.has(key)) continue;
+        seen.add(key);
+        out.push(path);
+    }
+    return out;
 }
 
 /**
@@ -129,7 +196,10 @@ export function WorkspacePickerPopover({
         setBrowsing(true);
         try {
             const picked = await onBrowseLocal();
-            if (picked && String(picked).trim()) onSelectLocal(String(picked).trim());
+            const path = picked ? submitLocalPath(String(picked)) : "";
+            if (path) onSelectLocal(path);
+        } catch {
+            // The folder dialog failed. Leave the picker open.
         } finally {
             setBrowsing(false);
         }
@@ -316,12 +386,12 @@ export function WorkspacePickerPopover({
                 style={v.item}
                 onClick={opts.disabled ? undefined : opts.onPick}
                 onKeyDown={popoverItemKeyDown(opts.disabled ? undefined : opts.onPick)}
-                title={opts.disabled ? opts.disabledHint : desc}
+                title={opts.disabled ? opts.disabledHint : (desc ? `${title}\n${desc}` : undefined)}
             >
                 <span style={v.icon}><TaskConfigIcon name={icon} size={15} /></span>
-                <span style={v.meta}>
-                    {title}
-                    <span style={{ ...v.desc, display: "block" }}>{desc}</span>
+                <span style={{ ...v.meta, display: "flex", flexDirection: "column", whiteSpace: "normal", textOverflow: "clip" }}>
+                    <span style={rowTitleLineStyle}>{title}</span>
+                    {desc ? <span style={{ ...v.desc, display: "block", minWidth: 0 }}>{desc}</span> : null}
                 </span>
                 {opts.badge && <span style={v.badge}>{opts.badge}</span>}
                 {opts.selected && <TaskConfigIcon name="check" size={14} />}
@@ -354,6 +424,22 @@ export function WorkspacePickerPopover({
 
     const sep = popoverSepStyle(t);
     const localSelected = workspace.kind === 'local' && !workspace.localPath;
+    const localPaths = uniqueLocalPaths(recentLocalPaths);
+    const localQuery = submitLocalPath(manualPath);
+    const visibleRecents = localQuery
+        ? localPaths.filter((path) => matchesLocalPathQuery(path, localQuery))
+        : localPaths;
+    // A search word such as "snake" must not become the working directory.
+    // A drive or slash is a path. An exact recent hit keeps that row's spelling.
+    const exactRecent = localQuery
+        ? localPaths.find((path) => localPathKey(path) === localPathKey(localQuery))
+        : undefined;
+    const showManual = !!localQuery && !exactRecent && looksLikeLocalPath(localQuery);
+    // One recent hit takes Enter, except a finished root such as C:\ or \\server\share.
+    const singleRecentTakesEnter = visibleRecents.length === 1 && !isPathRoot(localQuery);
+    const manualHint = singleRecentTakesEnter
+        ? tailText(lang ?? "", "Click to use this path", "点击使用这段路径")
+        : tailText(lang ?? "", "Press Enter or click to use this path", "按 Enter 或点击使用此路径");
 
     return (
         <TaskConfigPopoverShell
@@ -405,38 +491,35 @@ export function WorkspacePickerPopover({
                                 aria-label={tailText(lang ?? "", "Search or type a path", "搜索或输入路径")}
                                 data-testid="workspace-local-search"
                                 style={popoverSearchInputStyle(t)}
+                                autoFocus
+                                autoComplete="off"
+                                spellCheck={false}
                                 value={manualPath}
                                 onChange={(e) => setManualPath(e.target.value)}
                                 onKeyDown={(e) => {
-                                    // Enter submits a typed/pasted path directly —
-                                    // a deterministic fallback when the native
-                                    // directory dialog is unavailable or buried.
-                                    if (e.key !== "Enter") return;
+                                    // One recent hit wins, except a finished root such as C:\ or \\server\share.
+                                    // Several hits, a finished root, or a brand-new path use the typed text.
+                                    // The manual row is the click that forces that text.
+                                    // An open IME candidate must not submit.
+                                    if (imeComposing(e) || e.key !== "Enter") return;
                                     e.preventDefault();
-                                    const path = manualPath.trim();
-                                    if (path) onSelectLocal(path);
+                                    if (!localQuery) return;
+                                    if (exactRecent) onSelectLocal(exactRecent);
+                                    else if (singleRecentTakesEnter) onSelectLocal(visibleRecents[0]);
+                                    else if (showManual) onSelectLocal(localQuery);
                                 }}
                             />
                         </div>
-                        <div style={popoverListStyle()}>
-                            {manualPath.trim() && renderRow("manual", "folder", manualPath.trim(), tailText(lang ?? "", "Press Enter or click to use this path", "按 Enter 或点击使用此路径"), {
-                                onPick: () => onSelectLocal(manualPath.trim()),
-                                testId: "workspace-local-manual",
-                            })}
+                        {/* Default and browse stay put; only recent paths scroll. */}
+                        <div style={{ flexShrink: 0, padding: "4px 8px 0" }}>
                             {renderRow("default", "home", tailText(lang ?? "", "Default working directory", "默认工作目录"), tailText(lang ?? "", "Use the session default directory", "使用当前会话默认目录"), {
                                 selected: localSelected,
                                 onPick: () => onSelectLocal(""),
                                 testId: "workspace-local-default",
                             })}
-                            {recentLocalPaths.length > 0 && <div style={sep} />}
-                            {recentLocalPaths.map((path) => renderRow(`recent-${path}`, "folder", path, tailText(lang ?? "", "Recent", "最近使用"), {
-                                selected: workspace.kind === 'local' && workspace.localPath === path,
-                                onPick: () => onSelectLocal(path),
-                                testId: `workspace-local-recent-${path}`,
-                            }))}
-                            <div style={sep} />
                             {onBrowseLocal ? (
-                                renderRow("browse", "folder", tailText(lang ?? "", "Browse local folder…", "浏览本地目录…"), "", {
+                                renderRow("browse", "folder", tailText(lang ?? "", "Browse local folder…", "浏览本地目录…"), browsing ? tailText(lang ?? "", "Waiting for the folder dialog…", "正在等待选择文件夹…") : "", {
+                                    disabled: browsing,
                                     onPick: () => void browse(),
                                     testId: "workspace-local-browse",
                                 })
@@ -446,6 +529,27 @@ export function WorkspacePickerPopover({
                                     testId: "workspace-local-browse-disabled",
                                 })
                             )}
+                            {showManual && renderRow("manual", "folder", localQuery, manualHint, {
+                                onPick: () => onSelectLocal(localQuery),
+                                testId: "workspace-local-manual",
+                            })}
+                            {localQuery && visibleRecents.length === 0 && !showManual && (
+                                <div data-testid="workspace-local-no-match" style={popoverStatusLineStyle(t, { small: true })}>
+                                    {tailText(lang ?? "", "No matching recent folders", "没有匹配的最近目录")}
+                                </div>
+                            )}
+                            {visibleRecents.length > 0 && <div style={sep} />}
+                        </div>
+                        {visibleRecents.length > 0 && (
+                            <div style={{ ...popoverListStyle(), padding: "0 8px 4px" }}>
+                                {visibleRecents.map((path) => renderRow(`recent-${path}`, "folder", path, tailText(lang ?? "", "Recent", "最近使用"), {
+                                    selected: workspace.kind === 'local' && !!workspace.localPath && localPathKey(workspace.localPath) === localPathKey(path),
+                                    onPick: () => onSelectLocal(path),
+                                    testId: `workspace-local-recent-${path}`,
+                                }))}
+                            </div>
+                        )}
+                        <div style={{ flexShrink: 0, padding: "0 8px 8px" }}>
                             {backRow('main', "workspace-back-main")}
                         </div>
                     </>

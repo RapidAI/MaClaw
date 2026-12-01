@@ -302,3 +302,70 @@ func semanticNamedProviderNeeds(userText string, registry *tool.CapabilityRegist
 	sort.Slice(pins, func(i, j int) bool { return pins[i].Capability < pins[j].Capability })
 	return needs, pins
 }
+
+// semanticNamedPluginNeeds mints a required need when the user names a
+// go_module tool. A bare tool word is eligible. The plugin id alone is not:
+// saying the install name must not pin every tool that install published.
+func semanticNamedPluginNeeds(userText string, registry *tool.CapabilityRegistry, providers []tool.ProviderSpec) ([]tool.CapabilityNeed, []tool.ProviderPin) {
+	if strings.TrimSpace(userText) == "" || registry == nil {
+		return nil, nil
+	}
+	type namedBinding struct {
+		pluginID string
+		toolName string
+	}
+	matched := make([]namedBinding, 0)
+	caps := make([]tool.CapabilityID, 0)
+	for _, provider := range providers {
+		if strings.ToLower(strings.TrimSpace(provider.Binding.Kind)) != "plugin" {
+			continue
+		}
+		pluginID := strings.TrimSpace(provider.Binding.ProviderID)
+		toolName := strings.TrimSpace(provider.Binding.ImplementationID)
+		if pluginID == "" || toolName == "" {
+			continue
+		}
+		rendered := tool.InstalledPluginModelFunctionName(pluginID, toolName)
+		named := tool.ProviderIDNamed(userText, toolName)
+		if !named && rendered != "" {
+			named = tool.ProviderIDNamed(userText, rendered) || tool.ProviderToolNamed(userText, rendered)
+		}
+		if !named {
+			continue
+		}
+		matched = append(matched, namedBinding{pluginID: pluginID, toolName: toolName})
+		if capID := agentservice.AutoPluginCapabilityIDForBinding(pluginID, toolName); capID != "" {
+			caps = append(caps, capID)
+		}
+	}
+	if len(caps) > 0 {
+		if err := agentservice.EnsureExternalCapabilityVocabulary(registry, caps); err != nil {
+			log.Printf("[semantic-routing] plugin capability vocabulary seeding incomplete: %v", err)
+		}
+	}
+	if len(matched) == 0 {
+		return nil, nil
+	}
+	seen := map[tool.CapabilityID]bool{}
+	needs := make([]tool.CapabilityNeed, 0, len(matched))
+	pins := make([]tool.ProviderPin, 0, len(matched))
+	for _, binding := range matched {
+		capID := agentservice.AutoPluginCapabilityIDForBinding(binding.pluginID, binding.toolName)
+		if capID == "" || seen[capID] {
+			continue
+		}
+		seen[capID] = true
+		needs = append(needs, tool.CapabilityNeed{
+			ID:          "need:~named:" + string(capID),
+			Capability:  capID,
+			Polarity:    tool.NeedRequire,
+			Required:    true,
+			Confidence:  1,
+			EvidenceIDs: []string{"named:plugin_tool"},
+		})
+		pins = append(pins, tool.ProviderPin{Capability: capID, Kind: "plugin", ProviderID: binding.pluginID, ImplementationID: binding.toolName})
+	}
+	sort.Slice(needs, func(i, j int) bool { return needs[i].ID < needs[j].ID })
+	sort.Slice(pins, func(i, j int) bool { return pins[i].Capability < pins[j].Capability })
+	return needs, pins
+}

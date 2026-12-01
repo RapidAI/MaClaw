@@ -2844,9 +2844,9 @@ func semanticExecutionConsumesModelGrant(state tool.PlanExecutionState) bool {
 }
 
 // semanticSelectionIsUnsettled reads the durable execution record for a spent
-// selection. A failed attempt is settled — it cost its budget and the family
-// moves on — while awaiting-receipt, running, or lost outcomes are not, and a
-// family must not step past them.
+// selection. A failure whose command finished is settled and the family moves
+// on. Awaiting-receipt, running, lost outcomes, cancellation, and a stale
+// binding are not, and a family must not step past them.
 func semanticSelectionIsUnsettled(surface *semanticCallSurface, selectionID string) bool {
 	if surface == nil {
 		return false
@@ -3416,6 +3416,9 @@ func (h *IMMessageHandler) semanticPlanForTurnWithContextAndClassificationAndAtt
 	dynamicCatalog, err := agentservice.BuildDynamicSemanticCatalog(dynamicInventory.mcpEntries, dynamicInventory.skillEntries)
 	if err != nil {
 		return nil, true, fmt.Errorf("build GUI dynamic semantic catalog: %w", err)
+	}
+	if err := attachInstalledPluginProviders(&dynamicCatalog); err != nil {
+		return nil, true, fmt.Errorf("attach installed plugin providers: %w", err)
 	}
 	for _, provider := range dynamicCatalog.Providers {
 		// One MCP or skill definition the host cannot authorize must not
@@ -4012,6 +4015,10 @@ func (h *IMMessageHandler) semanticPlanForTurnWithContextAndClassificationAndAtt
 	namedNeeds, namedPins := semanticNamedProviderNeeds(userText, registry, dynamicCatalog.Providers)
 	needs = append(needs, namedNeeds...)
 	providerPins = append(providerPins, namedPins...)
+	needs = semanticNeedsWithInstalledPlugins(needs, providers)
+	pluginNeeds, pluginPins := semanticNamedPluginNeeds(userText, registry, providers)
+	needs = append(needs, pluginNeeds...)
+	providerPins = append(providerPins, pluginPins...)
 	// A required need the user installed an MCP to serve must not be answered
 	// by killing the turn. See semanticNeedsWithContractOnlyGraft. It needs the
 	// finished provider list and therefore runs here; it changes the needs the
@@ -4087,12 +4094,12 @@ func (h *IMMessageHandler) semanticPlanForTurnWithContextAndClassificationAndAtt
 	return preparation, true, nil
 }
 
-// dynamicProviderKindDroppable reports an installed MCP or skill provider.
-// A failure of one of those is that tool's contract. Host, builtin, and
-// channel providers stay fatal: they are the turn.
+// dynamicProviderKindDroppable reports an installed MCP, skill, or go_module
+// provider. A failure of one of those is that tool's contract. Host, builtin,
+// and channel providers stay fatal: they are the turn.
 func dynamicProviderKindDroppable(provider tool.ProviderSpec) bool {
 	switch strings.ToLower(strings.TrimSpace(provider.Binding.Kind)) {
-	case "mcp", "skill":
+	case "mcp", "skill", "plugin":
 		return true
 	default:
 		return false

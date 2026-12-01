@@ -223,6 +223,15 @@
     gap: 14px;
 }
 
+/* Two related cards share one row (缩放+字号 / 气泡+预览弹出). auto-fit on a
+   350px floor collapses to one column when the panel is too narrow for the
+   slider row's 290px minimum — container-driven, no media query needed. */
+.ui-settings-pair {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 350px), 1fr));
+    gap: 14px;
+}
+
 .ui-settings-card {
     display: grid;
     gap: 12px;

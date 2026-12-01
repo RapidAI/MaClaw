@@ -10,57 +10,21 @@ export type CloudAgentListItem = {
     kind: string;
     status: string;
     updatedAt: string;
+    /** Newest Hub turn: finished, cancelled, interrupted, or running. Absent means never run. */
+    lastTurnStatus?: string;
+    /** Request id of that turn. Absent when the hub did not name one. */
+    lastTurnRequestId?: string;
     /** 实例实际部署的私有 maclawsrv 节点 id；空 = 官方云端服务。 */
     srvNodeId?: string;
 };
 
-const OPEN_STAMP_KEY = 'maclaw.cloud-agent-opened.v1';
 const ANCIENT = Date.parse('2000-01-01T00:00:00Z');
-
-const stampListeners = new Set<() => void>();
-let stampRevision = 0;
-
-function notifyStamps() {
-    stampRevision += 1;
-    stampListeners.forEach(listener => listener());
-}
 
 /** Epoch milliseconds, or 0 when the value is missing or a zero time. */
 export function taskPlaceStamp(value: unknown): number {
     const parsed = typeof value === 'number' ? value : Date.parse(String(value || ''));
     if (!Number.isFinite(parsed) || parsed < ANCIENT) return 0;
     return parsed;
-}
-
-export function readCloudOpenStamps(): Record<string, number> {
-    if (typeof localStorage === 'undefined') return {};
-    try {
-        const parsed = JSON.parse(localStorage.getItem(OPEN_STAMP_KEY) || '{}') as unknown;
-        if (!parsed || typeof parsed !== 'object') return {};
-        const stamps: Record<string, number> = {};
-        for (const [id, value] of Object.entries(parsed)) {
-            const stamp = taskPlaceStamp(value);
-            if (id && stamp > 0) stamps[id] = stamp;
-        }
-        return stamps;
-    } catch {
-        return {};
-    }
-}
-
-/** Opening a cloud task lifts it in 最近任务 even when the server stamp is older. */
-export function rememberCloudOpen(id: string, at = Date.now()): number {
-    const key = id.trim();
-    if (!key) return 0;
-    const stamps = readCloudOpenStamps();
-    stamps[key] = at;
-    try {
-        localStorage.setItem(OPEN_STAMP_KEY, JSON.stringify(stamps));
-    } catch {
-        // Private mode still keeps the in-memory revision for this view.
-    }
-    notifyStamps();
-    return at;
 }
 
 export type CloudTaskPlaceSnapshot = {
@@ -110,45 +74,225 @@ export function resetCloudTaskPlaceForTests() {
     notifyCloudTaskPlace();
 }
 
-export function useCloudOpenRevision(): number {
-    return useSyncExternalStore(
-        (listener: () => void) => {
-            stampListeners.add(listener);
-            return () => stampListeners.delete(listener);
-        },
-        () => stampRevision,
-        () => 0,
-    );
-}
-
 /** Last observed turn. Absent means the list status is still the authority. */
 const turnListeners = new Set<() => void>();
-let turnNotes = new Map<string, boolean>();
+type CloudTurnNote = {
+    running: boolean;
+    requestId: string;
+    /** List request id already on screen when this running episode began.
+     * undefined: this desktop had not read a list row yet.
+     * '': the list row had no request id. A non-empty id is a turn the
+     * list has since left only when a later row names a different one. */
+    seenListRequestId?: string;
+};
+let turnNotes = new Map<string, CloudTurnNote>();
+/** Newest list request id cloudTurnRunning has already applied, per instance. */
+let listHeads = new Map<string, string>();
+/** Request ids the list has already resolved. A late token for that id must
+ * not start the spinner again. Random ids are not ordered, so a new note
+ * cannot tell an old turn from a send that is still ahead of the list. */
+let retiredTurnIds = new Map<string, Set<string>>();
 let turnVersion = 0;
+
+function retireTurnRequest(key: string, requestId: string) {
+    const id = requestId.trim();
+    if (!key || !id) return;
+    const existing = retiredTurnIds.get(key);
+    if (existing) {
+        existing.add(id);
+        return;
+    }
+    retiredTurnIds.set(key, new Set([id]));
+}
+
+function turnRequestRetired(key: string, requestId: string): boolean {
+    const id = requestId.trim();
+    return id !== '' && (retiredTurnIds.get(key)?.has(id) ?? false);
+}
 
 function notifyTurns() {
     turnVersion += 1;
     turnListeners.forEach(listener => listener());
 }
 
-/** Record whether this instance's turn is in flight. The same value does not notify. */
-export function noteCloudTurn(id: string, running: boolean): void {
+/** The settled outcome this desktop WITNESSED for an instance's newest turn
+ * (response frame → completed, stop → cancelled), persisted to localStorage
+ * so a finished task keeps the ✓ the local rows show even against a hub that
+ * does not yet send last_turn_status — across restarts. Pure fallback: the
+ * hub word wins whenever its row can name the turn itself. */
+type CloudTurnOutcome = { kind: 'completed' | 'cancelled'; requestId: string; at: number };
+const TURN_OUTCOMES_KEY = 'maclaw.cloud-turn-outcomes.v1';
+const TURN_OUTCOMES_CAP = 300;
+let turnOutcomes = loadTurnOutcomes();
+
+function loadTurnOutcomes(): Map<string, CloudTurnOutcome> {
+    const map = new Map<string, CloudTurnOutcome>();
+    if (typeof localStorage === 'undefined') return map;
+    try {
+        const raw = localStorage.getItem(TURN_OUTCOMES_KEY);
+        if (!raw) return map;
+        const rows = JSON.parse(raw) as Record<string, unknown>;
+        if (!rows || typeof rows !== 'object') return map;
+        for (const [id, row] of Object.entries(rows)) {
+            if (!row || typeof row !== 'object') continue;
+            const entry = row as Record<string, unknown>;
+            const kind = entry.kind === 'cancelled' ? 'cancelled' : entry.kind === 'completed' ? 'completed' : '';
+            const at = typeof entry.at === 'number' && entry.at > 0 ? entry.at : 0;
+            if (!kind || !at) continue;
+            map.set(id, { kind, requestId: typeof entry.requestId === 'string' ? entry.requestId : '', at });
+        }
+    } catch {
+        // Corrupt state stays empty; the hub word (or a fresh witness) refills it.
+    }
+    return map;
+}
+
+/** Test hook: re-read the persisted outcomes the way an app restart would. */
+export function reloadCloudTurnOutcomesForTests(): void {
+    turnOutcomes = loadTurnOutcomes();
+}
+
+function persistTurnOutcomes(): void {
+    if (typeof localStorage === 'undefined') return;
+    try {
+        while (turnOutcomes.size > TURN_OUTCOMES_CAP) {
+            let oldest = '';
+            let oldestAt = Number.POSITIVE_INFINITY;
+            for (const [id, row] of turnOutcomes) {
+                if (row.at < oldestAt) {
+                    oldestAt = row.at;
+                    oldest = id;
+                }
+            }
+            if (!oldest) break;
+            turnOutcomes.delete(oldest);
+        }
+        const rows: Record<string, CloudTurnOutcome> = {};
+        for (const [id, row] of turnOutcomes) rows[id] = row;
+        localStorage.setItem(TURN_OUTCOMES_KEY, JSON.stringify(rows));
+    } catch {
+        // Quota or privacy mode: the in-memory map still carries this session.
+    }
+}
+
+function rememberTurnOutcome(key: string, kind: 'completed' | 'cancelled', requestId: string): void {
+    turnOutcomes.set(key, { kind, requestId, at: Date.now() });
+    persistTurnOutcomes();
+}
+
+/**
+ * Record whether this instance's turn is in flight.
+ * requestId names the turn. The same running flag and the same id do not notify.
+ * Omit requestId to keep the id already stored, including when a note closes
+ * that turn. Pass '' when this observation is a new turn that has no id yet,
+ * so it does not inherit the previous turn. A later call that names the turn
+ * replaces that empty id.
+ * A running episode remembers the list request id already applied. Repeating
+ * the same running id does not refresh that memory: a poll in between would
+ * otherwise hide the move. A request id the list has already resolved is
+ * not started again.
+ * outcome names how a watched turn ENDED (completed / cancelled); it is
+ * persisted at the running→settled edge of a turn this note had running, so
+ * the rows can keep the finished glyph without a hub that reports turn
+ * status. Reopening an already-settled task records nothing.
+ */
+export function noteCloudTurn(id: string, running: boolean, requestId?: string, outcome?: 'completed' | 'cancelled'): void {
     const key = id.trim();
-    if (!key || turnNotes.get(key) === running) return;
+    if (!key) return;
+    const prev = turnNotes.get(key);
+    let request = '';
+    if (requestId === undefined) {
+        if (prev && (prev.running === running || !running)) request = prev.requestId;
+    } else {
+        request = requestId.trim();
+    }
+    if (running && turnRequestRetired(key, request)) return;
+    if (prev && prev.running === running && prev.requestId === request) return;
+    if (!running && outcome && prev?.running) rememberTurnOutcome(key, outcome, request);
     const next = new Map(turnNotes);
-    next.set(key, running);
+    const noted: CloudTurnNote = { running, requestId: request };
+    if (running) noted.seenListRequestId = listHeads.has(key) ? listHeads.get(key) : undefined;
+    next.set(key, noted);
     turnNotes = next;
     notifyTurns();
 }
 
-/** In-flight when we have seen it, otherwise the list row's own status. */
-export function cloudTurnRunning(id: string, listStatus: string): boolean {
-    const noted = turnNotes.get(id);
-    if (noted !== undefined) return noted;
-    return listStatus === 'running';
+/** The list itself says a turn is in flight, ignoring any local note.
+ * Stopped, provisioning, and a failed start outrank the turn row: Stop
+ * cancels turns after it marks the instance, and a lost cancel leaves the
+ * newest turn as "running". A settled newest turn also outranks the instance
+ * row, so a status that is still "running" after finish does not spin.
+ * An idle row whose newest turn is "running" is in flight — the instance
+ * status write can fail while the turn row is real. */
+export function cloudListTurnRunning(listStatus: string, lastTurn = ''): boolean {
+    if (listStatus === 'stopped' || listStatus === 'provisioning' || listStatus === 'provision_failed') return false;
+    if (lastTurn === 'finished' || lastTurn === 'cancelled' || lastTurn === 'interrupted') return false;
+    return listStatus === 'running' || lastTurn === 'running';
 }
 
-export function useCloudTurnRunning(id: string, listStatus: string): boolean {
+function cloudTurnSettled(lastTurn: string): boolean {
+    return lastTurn === 'finished' || lastTurn === 'cancelled' || lastTurn === 'interrupted';
+}
+
+/** In-flight when this desktop has seen the turn. With no local note, use
+ * cloudListTurnRunning. A note names its turn by request id when it has one.
+ * The same id plus a settled hub turn drops a "running" note: the desktop
+ * missed the end event, and the hub has this turn's outcome. That id, a
+ * settled list id, and the id the list head moves off of are resolved:
+ * a later note does not start them. A running note
+ * also remembers which list request id was already on screen. When the
+ * newest turn is settled and is neither that id nor the note's id, the list
+ * has moved past the turn this desktop was watching, so the note is dropped.
+ * An empty remembered id is not a turn the list has left: the row had no
+ * request id yet, and the next id may still be the previous turn. A note
+ * that does not have an id yet stays in flight the same way. A "not running"
+ * note suppresses only its own turn, and is dropped once that snapshot
+ * settles or the list names a later turn. A note with no request id on
+ * either side keeps the older rule: false suppresses while the snapshot
+ * still says a turn is running. The delete does not notify; the boolean
+ * this call returns is what the next call returns. */
+export function cloudTurnRunning(id: string, listStatus: string, lastTurn = '', listRequestId = ''): boolean {
+    const key = id.trim();
+    const listId = listRequestId.trim();
+    if (key) {
+        const previousHead = listHeads.get(key);
+        // A different request id on the list means the previous one is no
+        // longer the newest turn. An empty id is not a newer turn.
+        if (previousHead && listId && previousHead !== listId) retireTurnRequest(key, previousHead);
+        listHeads.set(key, listId);
+        if (listId && cloudTurnSettled(lastTurn)) retireTurnRequest(key, listId);
+    }
+    const noted = key ? turnNotes.get(key) : undefined;
+    if (!noted) return cloudListTurnRunning(listStatus, lastTurn);
+    const noteId = noted.requestId;
+    const sameTurn = noteId !== '' && listId !== '' && noteId === listId;
+    if (noted.running) {
+        if (sameTurn && cloudTurnSettled(lastTurn)) {
+            turnNotes.delete(key);
+            retireTurnRequest(key, noteId);
+            return false;
+        }
+        const seen = noted.seenListRequestId;
+        if (noteId !== '' && seen && listId !== '' && listId !== noteId && listId !== seen && cloudTurnSettled(lastTurn)) {
+            turnNotes.delete(key);
+            retireTurnRequest(key, noteId);
+            return false;
+        }
+        return true;
+    }
+    if (sameTurn) {
+        if (!cloudListTurnRunning(listStatus, lastTurn)) turnNotes.delete(key);
+        return false;
+    }
+    if (noteId !== '' && listId !== '' && noteId !== listId) {
+        turnNotes.delete(key);
+        return cloudListTurnRunning(listStatus, lastTurn);
+    }
+    if (!cloudListTurnRunning(listStatus, lastTurn)) turnNotes.delete(key);
+    return false;
+}
+
+export function useCloudTurnRunning(id: string, listStatus: string, lastTurn = '', listRequestId = ''): boolean {
     useSyncExternalStore(
         (listener: () => void) => {
             turnListeners.add(listener);
@@ -157,13 +301,46 @@ export function useCloudTurnRunning(id: string, listStatus: string): boolean {
         () => turnVersion,
         () => 0,
     );
-    return cloudTurnRunning(id, listStatus);
+    return cloudTurnRunning(id, listStatus, lastTurn, listRequestId);
 }
 
 export function resetCloudTurnNotes(): void {
-    if (turnNotes.size === 0) return;
+    const hadOutcomes = turnOutcomes.size > 0;
+    turnOutcomes = new Map();
+    if (hadOutcomes && typeof localStorage !== 'undefined') {
+        try {
+            localStorage.removeItem(TURN_OUTCOMES_KEY);
+        } catch {
+            // Nothing to recover; the next witness rewrites the key.
+        }
+    }
+    if (turnNotes.size === 0 && listHeads.size === 0 && retiredTurnIds.size === 0 && !hadOutcomes) return;
     turnNotes = new Map();
+    listHeads = new Map();
+    retiredTurnIds = new Map();
     notifyTurns();
+}
+
+/** The settled word this desktop witnessed for the instance's newest turn,
+ * when the hub row cannot already name it (an older hub, or a row that still
+ * says running for the turn this desktop watched settle). '' when the hub
+ * governs: its turn carries a settled word, or it has moved to a newer turn
+ * than the witnessed one. */
+export function cloudTurnOutcomeKind(id: string, listRequestId = ''): TaskListStatusKind | '' {
+    const key = id.trim();
+    const witnessed = key ? turnOutcomes.get(key) : undefined;
+    if (!witnessed) return '';
+    const head = listRequestId.trim();
+    if (head && head !== witnessed.requestId) {
+        const seen = turnNotes.get(key)?.seenListRequestId;
+        // The witnessed turn wins only while the hub row is the SAME stale
+        // row this episode started under (it predates the witnessed turn).
+        // A row that moved on, one that gained an id it did not have, or an
+        // unread row, names a turn the hub knows better than this memory.
+        if (seen === undefined || seen === '' || seen !== head) return '';
+        if (turnNotes.get(key)?.running) return '';
+    }
+    return witnessed.kind;
 }
 
 function textOf(row: Record<string, unknown>, ...keys: string[]): string {
@@ -183,19 +360,26 @@ export function asCloudAgentListItem(value: unknown): CloudAgentListItem | null 
     const status = textOf(row, 'status', 'Status');
     if (status === 'deleted') return null;
     const srvNodeId = textOf(row, 'srv_node_id', 'SrvNodeID');
+    const lastTurnStatus = textOf(row, 'last_turn_status', 'LastTurnStatus');
+    const lastTurnRequestId = textOf(row, 'last_turn_request_id', 'LastTurnRequestID');
     return {
         id,
         name: textOf(row, 'name', 'Name'),
         kind: textOf(row, 'kind', 'Kind'),
         status,
         updatedAt: textOf(row, 'updated_at', 'UpdatedAt', 'created_at', 'CreatedAt'),
+        ...(lastTurnStatus ? { lastTurnStatus } : {}),
+        ...(lastTurnRequestId ? { lastTurnRequestId } : {}),
         ...(srvNodeId ? { srvNodeId } : {}),
     };
 }
 
-/** Recency for the mixed band. A zero server stamp still counts after this desktop opens it. */
-export function cloudAgentRecency(item: CloudAgentListItem, stamps: Record<string, number>): number {
-    return Math.max(taskPlaceStamp(item.updatedAt), taskPlaceStamp(stamps[item.id]));
+/** Recency for the mixed band: the server's own update time only. Opening a
+ * row must not reorder the list — the hub advances updated_at when a turn
+ * actually runs (start/finish/stop), so the band moves only on real runs,
+ * matching the local side's creation-anchored ordering. */
+export function cloudAgentRecency(item: CloudAgentListItem): number {
+    return taskPlaceStamp(item.updatedAt);
 }
 
 export type RecentMix = {
@@ -277,6 +461,20 @@ export function cloudAgentKindLabel(kind: string, lang: string): string {
 /** Row status glyph vocabulary shared by local and cloud task rows. */
 export type TaskListStatusKind = 'running' | 'completed' | 'pending' | 'failed' | 'paused' | 'cancelled' | 'idle';
 
+/** The words on the mark. Local and cloud rows share this list so a check
+ * means 已完成 on both, and a hollow dot means 未开始 on both. */
+export function taskListStatusLabel(kind: TaskListStatusKind, lang: string): string {
+    switch (kind) {
+        case 'running': return localizeText(lang, 'In progress', '进行中', '進行中');
+        case 'completed': return localizeText(lang, 'Completed', '已完成', '已完成');
+        case 'pending': return localizeText(lang, 'Needs action', '待处理', '待處理');
+        case 'failed': return localizeText(lang, 'Needs attention', '需要处理', '需要處理');
+        case 'paused': return localizeText(lang, 'Paused', '已暂停', '已暫停');
+        case 'cancelled': return localizeText(lang, 'Cancelled', '已取消', '已取消');
+        default: return localizeText(lang, 'Not started', '未开始', '未開始');
+    }
+}
+
 const STATUS_MARK_STROKE = {
     fill: 'none',
     stroke: 'currentColor',
@@ -337,30 +535,29 @@ export const TaskStatusMark = ({ kind, label }: { kind: TaskListStatusKind; labe
     </span>
 );
 
-/** Cloud instance status → row glyph. A live turn wins over the list status,
- * which is only a snapshot. Stopped reuses the paused mark; a failed
- * provision shows the attention mark. */
-export function cloudAgentStatusKind(status: string, liveRunning: boolean): TaskListStatusKind {
+/** Cloud instance status → the same row glyph local tasks use.
+ * liveRunning is cloudTurnRunning: a local note, the instance row, or an
+ * unnoted newest turn of "running". Stopped reuses the paused mark; a failed
+ * provision shows the attention mark. A settled turn uses the local
+ * completed / cancelled / needs-action marks instead of the not-started dot.
+ * A last turn that is still "running" is not read here — cloudTurnRunning
+ * already folded it in, and a local note of false must keep it from spinning.
+ * witnessed is the persisted outcome this desktop saw for the newest turn
+ * (cloudTurnOutcomeKind); it stands in for the finished / cancelled marks
+ * only while the hub row cannot name a settled turn itself. */
+export function cloudAgentStatusKind(status: string, liveRunning: boolean, lastTurn = '', witnessed: TaskListStatusKind | '' = ''): TaskListStatusKind {
     if (liveRunning) return 'running';
     switch (status) {
         case 'stopped': return 'paused';
         case 'provisioning': return 'pending';
         case 'provision_failed': return 'failed';
-        default: return 'idle';
     }
-}
-
-/** Status words for the mark and the kind line. Stopped and a failed
- * provision carry their own labels instead of the local "paused"/"needs
- * attention" — a cloud instance freezes, it does not pause mid-task. */
-export function cloudAgentStatusText(status: string, liveRunning: boolean, lang: string): string {
-    if (liveRunning) return localizeText(lang, 'In progress', '进行中', '進行中');
-    switch (status) {
-        case 'stopped': return localizeText(lang, 'Stopped', '已停止', '已停止');
-        case 'provisioning': return localizeText(lang, 'Starting', '启动中', '啟動中');
-        case 'provision_failed': return localizeText(lang, 'Failed to start', '启动失败', '啟動失敗');
-        default: return localizeText(lang, 'Idle', '空闲', '閒置');
+    switch (lastTurn) {
+        case 'finished': return 'completed';
+        case 'cancelled': return 'cancelled';
+        case 'interrupted': return 'pending';
     }
+    return witnessed || 'idle';
 }
 
 /** Quiet "…" control. It opens the row menu and does not paint a pressed state. */
@@ -413,7 +610,10 @@ const ROW_STYLE = {
     cursor: 'pointer',
 };
 
-/** A cloud instance drawn like a task row. The status mark matches local rows. */
+/** A cloud instance drawn like a task row. The status mark matches local rows,
+ * and the run state rides the EXISTING time line (刚刚 · 进行中) instead of a
+ * second line of its own — the kind word (会话/编程) lives in the 云端 folder
+ * grouping, never under each row. */
 export function CloudAgentListRow({
     item,
     lang,
@@ -429,7 +629,6 @@ export function CloudAgentListRow({
     onRenameBlur,
     onRenameKeyDown,
     showPlace = false,
-    subtitle = 'kind',
 }: {
     item: CloudAgentListItem;
     lang: string;
@@ -446,20 +645,16 @@ export function CloudAgentListRow({
     onRenameKeyDown?: (event: KeyboardEvent<HTMLInputElement>) => void;
     /** Cloud outline. The 云端 tab hides it; the mixed 最近任务 band keeps it. */
     showPlace?: boolean;
-    /** 'kind' shows 会话/编程 (plus status); 'status' shows only a non-idle
-     * status; 'none' leaves the second line to the last-run time. */
-    subtitle?: 'kind' | 'status' | 'none';
 }) {
     const title = item.name || item.id;
-    const kind = cloudAgentKindLabel(item.kind, lang);
-    const running = useCloudTurnRunning(item.id, item.status);
-    const statusKind = cloudAgentStatusKind(item.status, running);
-    const statusText = cloudAgentStatusText(item.status, running, lang);
-    const subtitleLine = subtitle === 'none'
-        ? ''
-        : subtitle === 'status'
-            ? (statusKind === 'idle' ? '' : statusText)
-            : (statusKind === 'idle' ? kind : `${kind} · ${statusText}`);
+    const lastTurn = item.lastTurnStatus || '';
+    const running = useCloudTurnRunning(item.id, item.status, lastTurn, item.lastTurnRequestId || '');
+    const witnessed = cloudTurnOutcomeKind(item.id, item.lastTurnRequestId || '');
+    const statusKind = cloudAgentStatusKind(item.status, running, lastTurn, witnessed);
+    const statusText = taskListStatusLabel(statusKind, lang);
+    // Idle adds no word: the bare time (刚刚) is the not-started look the
+    // hollow dot already paints.
+    const timeLine = [timeLabel, statusKind === 'idle' ? '' : statusText].filter(Boolean).join(' · ');
     const moreLabel = localizeText(lang, 'Task actions', '任务操作', '任務操作');
     return (
         <div data-testid="cloud-agent-task-row" data-cloud-agent={item.id} style={order == null ? undefined : { order }}>
@@ -468,7 +663,7 @@ export function CloudAgentListRow({
                 role="button"
                 tabIndex={0}
                 aria-current={active ? 'true' : undefined}
-                title={localizeText(lang, 'Click to open.', '单击打开', '單擊開啟')}
+                title={[statusText, localizeText(lang, 'Click to open.', '单击打开', '單擊開啟')].join('\n')}
                 style={{
                     ...ROW_STYLE,
                     ...(active ? { background: 'var(--theme-surface)', boxShadow: 'inset 3px 0 0 var(--theme-primary)' } : {}),
@@ -504,16 +699,7 @@ export function CloudAgentListRow({
                         )}
                         {onOpenMenu ? <TaskRowMoreButton label={moreLabel} onOpen={onOpenMenu} /> : null}
                     </span>
-                    {timeLabel ? <time className="mc-sidebar-task-time" dateTime={item.updatedAt || undefined}>{timeLabel}</time> : null}
-                    {subtitleLine ? (
-                        <span
-                            data-testid="cloud-agent-kind"
-                            className="mc-task-working-dir"
-                            style={{ display: 'flex', alignItems: 'center', marginTop: 1, color: 'var(--theme-text-secondary)', fontSize: 12, lineHeight: 1.35 }}
-                        >
-                            {subtitleLine}
-                        </span>
-                    ) : null}
+                    {timeLine ? <time className="mc-sidebar-task-time" dateTime={item.updatedAt || undefined}>{timeLine}</time> : null}
                 </span>
             </div>
         </div>

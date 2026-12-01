@@ -61,6 +61,11 @@ func TestPublishPlanPhases(t *testing.T) {
 		{phaseIncomplete, "app_run", nil, false},
 		{phaseLive, "publish", nil, false},
 		{phaseSubmitted, "publish", nil, false},
+		{phaseSubmitted, "finish", nil, true},
+		{phaseLive, "finish", nil, true},
+		{phaseIncomplete, "finish", nil, true},
+		{phaseCompose, "finish", nil, false},
+		{phaseResearch, "finish", nil, false},
 	}
 	for _, c := range cases {
 		err := desktopPublishPlanCheck(c.ph, c.act, c.args)

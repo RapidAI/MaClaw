@@ -1701,11 +1701,25 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 .aap-plan-col { display: flex; flex-direction: column; gap: 6px; }
 .aap-plan-actions { display: flex; gap: 8px; justify-content: flex-end; }
 .aap-chip-row { margin-top: 4px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11px; }
-.aap-pending-approval { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+/* Segmented chips (任务处理 / Worktree rows in the coding control popover).
+   Shape lives here; the active/idle colors stay inline — they come from the
+   theme-derived CodingBannerChrome, which CSS cannot see. Radius follows the
+   shell ladder (--radius-md): the popover-level button rule
+   ([data-testid='coding-control-popover'] button, 110-mc-app-shell.css) wins
+   over a smaller value anyway, so state it honestly. */
+.aap-seg-btn { height: 24px; padding: 0 10px; border-radius: var(--radius-md, 8px); font-size: 11px; line-height: 1; font-family: inherit; transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease; }
+.aap-seg-btn--primary { font-weight: 600; }
+/* 计划待批准 callout strip: a quiet primary wash so the approval row reads as
+   the panel's pending action instead of one more chip row. */
+.aap-pending-approval { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 6px; padding: 6px 10px; border-radius: 10px; background: color-mix(in srgb, var(--theme-primary, #2e75cb) 6%, transparent); border: 1px solid color-mix(in srgb, var(--theme-primary, #2e75cb) 22%, transparent); }
 .aap-step-icon { width: 14px; flex-shrink: 0; text-align: center; }
 .aap-strong { font-weight: 600; }
 .aap-step-summary { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: normal; }
-.aap-step-status { opacity: 0.8; flex-shrink: 0; }
+/* Status readout as a quiet pill. Default muted (pending / skipped /
+   interrupted / held stay calm); 120-app-responsive.css tints the color per
+   row data-status (running/completed/failed), and the currentColor wash and
+   border follow automatically. */
+.aap-step-status { flex-shrink: 0; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; color: var(--theme-text-muted, #5b6b80); background: color-mix(in srgb, currentColor 8%, transparent); border: 1px solid color-mix(in srgb, currentColor 20%, transparent); }
 .aap-bg-verify { max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .aap-conflicts-btn { border: none; background: transparent; color: var(--theme-danger); font-weight: 600; font-size: 11px; cursor: pointer; padding: 0; }
 .aap-log-head { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 2px; align-items: center; }

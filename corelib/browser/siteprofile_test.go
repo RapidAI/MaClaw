@@ -32,6 +32,34 @@ func TestSiteProfilesLoadAndMatch(t *testing.T) {
 	}
 }
 
+func TestProfilesForRequestSkipsStatusAndNegatedMentions(t *testing.T) {
+	ids := func(request string) []string {
+		var out []string
+		for _, p := range ProfilesForRequest(request) {
+			out = append(out, p.ID)
+		}
+		return out
+	}
+	if got := ids("知乎已经完成。现在补发小红书"); strings.Join(got, ",") != "xiaohongshu" {
+		t.Fatalf("completed mention became a target: %v", got)
+	}
+	if got := ids("发到 CSDN，不要发知乎"); strings.Join(got, ",") != "csdn" {
+		t.Fatalf("negated mention became a target: %v", got)
+	}
+	if got := ids("知乎已经完成，但仍要重发知乎"); strings.Join(got, ",") != "zhihu" {
+		t.Fatalf("later explicit retry mention lost: %v", got)
+	}
+	if got := ids("发到知乎、CSDN和小红书"); strings.Join(got, ",") != "zhihu,csdn,xiaohongshu" {
+		t.Fatalf("target list changed: %v", got)
+	}
+	if got := ids("知乎已经完成 https://zhuanlan.zhihu.com/p/123。现在补发小红书"); strings.Join(got, ",") != "xiaohongshu" {
+		t.Fatalf("completed URL became a target: %v", got)
+	}
+	if got := ids("继续编辑 https://zhuanlan.zhihu.com/p/123/edit 并发布"); strings.Join(got, ",") != "zhihu" {
+		t.Fatalf("target edit URL lost: %v", got)
+	}
+}
+
 func TestSiteProfileApplyKeepsExplicitFields(t *testing.T) {
 	p := &SiteProfile{ID: "t", Hosts: []string{"t.test"}, EditorURL: "https://t.test/new", SubmitTexts: []string{"Go"}, SuccessTexts: []string{"Done"}}
 	s := PublishSpec{EditorURL: "https://t.test/mine"}

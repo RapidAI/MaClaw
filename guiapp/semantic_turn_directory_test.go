@@ -1048,3 +1048,120 @@ func TestTurnDirectorySSHStaysClosedUntilPrimaryClearsWriteFloor(t *testing.T) {
 		t.Fatalf("directory=%v", semanticTurnDirectory(ready))
 	}
 }
+
+// A spent remote command is the same session. The directory must not call
+// that a used-up authorization: that sentence is what sends the model to a
+// script after ssh leaves the function list. A command that may still be
+// running, a one-shot PDF, and an office grant that was retired before it
+// ran stay closed.
+func TestDirectoryKeepsASpentRemoteSessionOpen(t *testing.T) {
+	base := "need:shell.execute.remote_host:abc123def456"
+	spent := "selection:" + base
+	scope := tool.InvocationScope{RootTaskID: "root-ssh", PlanID: "plan-ssh", SessionID: "session", TurnID: "turn", PrincipalID: "principal"}
+	remote := func(completed bool, executor *tool.PlanExecutor) *semanticCallSurface {
+		done := map[string]bool{}
+		if completed {
+			done[spent] = true
+		}
+		return &semanticCallSurface{
+			scope: scope,
+			plan: tool.ToolPlan{Selections: []tool.PlannedSelection{{
+				ID: spent, NeedID: base, AdapterName: "semantic_execute_trusted_ssh",
+				FitProof: tool.FitProof{MatchedCapability: tool.CapabilityShellExecuteRemoteHost},
+			}}},
+			completed: done,
+			grants:    map[string]tool.InvocationGrant{},
+			retiredGrants: map[string]tool.InvocationGrant{
+				"semantic_execute_trusted_ssh": {SelectionID: spent, Token: "spent", AdapterName: "semantic_execute_trusted_ssh"},
+			},
+			executor: executor,
+		}
+	}
+	discovery := intent.ModelDiscoveryClassification()
+	spentSurface := remote(true, nil)
+	row := discoveryDirectoryLine(semanticPromptWithTurnDirectory("Governed tools: fence\n", discovery, semanticSurfaceExposure(spentSurface)), "ssh")
+	if !strings.Contains(row, semanticRepeatContinueDiscovery) || strings.Contains(row, "本轮授权已用尽") {
+		t.Fatalf("discovery ssh=%q", row)
+	}
+	spentSurface.replan = &semanticReplanInput{Classification: discovery}
+	if got := semanticToolsSearchStatus(&sharedAgentLoopCallbacks{semanticSurface: spentSurface}, "ssh"); got != "[可请愿：下一调用接着当前会话]" {
+		t.Fatalf("discovery status=%s", got)
+	}
+
+	classified := intent.ClassificationResult{Primary: intent.LabelSSH, Confidence: 0.95}
+	classSurface := remote(true, nil)
+	classRow := discoveryDirectoryLine(semanticPromptWithTurnDirectory("Governed tools: fence\n", classified, semanticSurfaceExposure(classSurface)), "ssh")
+	if !strings.Contains(classRow, semanticRepeatContinueCall) || strings.Contains(classRow, "本轮授权已用尽") || strings.Contains(classRow, "可请愿") {
+		t.Fatalf("classified ssh=%q", classRow)
+	}
+	classSurface.replan = &semanticReplanInput{Classification: classified}
+	if got := semanticToolsSearchStatus(&sharedAgentLoopCallbacks{semanticSurface: classSurface}, "ssh"); got != "[下一调用接着当前会话，直接调用这个名字]" {
+		t.Fatalf("classified status=%s", got)
+	}
+
+	unknownSurface := remote(false, planExecutorWithState(t, scope, spent, tool.PlanExecutionUnknown))
+	unknownRow := discoveryDirectoryLine(semanticPromptWithTurnDirectory("Governed tools: fence\n", discovery, semanticSurfaceExposure(unknownSurface)), "ssh")
+	if !strings.Contains(unknownRow, "结果未定") || strings.Contains(unknownRow, "本轮授权已用尽") || strings.Contains(unknownRow, semanticRepeatContinueDiscovery) {
+		t.Fatalf("unsettled ssh=%q", unknownRow)
+	}
+	unknownSurface.replan = &semanticReplanInput{Classification: discovery}
+	if got := semanticToolsSearchStatus(&sharedAgentLoopCallbacks{semanticSurface: unknownSurface}, "ssh"); got != "[结果未定：不要再次调用]" {
+		t.Fatalf("unsettled status=%s", got)
+	}
+
+	pdf := &semanticCallSurface{
+		plan: tool.ToolPlan{Selections: []tool.PlannedSelection{{
+			ID: "pdf", AdapterName: "host_document_generate_file",
+			FitProof: tool.FitProof{MatchedCapability: "document.generate.file"},
+		}}},
+		completed: map[string]bool{"pdf": true},
+		retiredGrants: map[string]tool.InvocationGrant{
+			"host_document_generate_file": {SelectionID: "pdf", AdapterName: "host_document_generate_file"},
+		},
+	}
+	pdfRow := discoveryDirectoryLine(semanticPromptWithTurnDirectory("Governed tools: fence\n", discovery, semanticSurfaceExposure(pdf)), "generate_pdf")
+	if !strings.Contains(pdfRow, "本轮授权已用尽") || strings.Contains(pdfRow, semanticRepeatContinueDiscovery) {
+		t.Fatalf("spent pdf=%q", pdfRow)
+	}
+	pdf.replan = &semanticReplanInput{Classification: discovery}
+	if got := semanticToolsSearchStatus(&sharedAgentLoopCallbacks{semanticSurface: pdf}, "generate_pdf"); got != "[本轮授权已用尽，不要调用]" {
+		t.Fatalf("pdf status=%s", got)
+	}
+
+	office := &semanticCallSurface{
+		plan: tool.ToolPlan{Selections: []tool.PlannedSelection{{
+			ID: "office-1", AdapterName: "office",
+			FitProof: tool.FitProof{MatchedCapability: tool.CapabilityDocumentWriteOffice},
+		}}},
+		retiredGrants: map[string]tool.InvocationGrant{
+			"office": {SelectionID: "office-1", AdapterName: "office", Token: "live"},
+		},
+	}
+	officeRow := discoveryDirectoryLine(semanticPromptWithTurnDirectory("Governed tools: fence\n", discovery, semanticSurfaceExposure(office)), "office")
+	if !strings.Contains(officeRow, "本轮授权已用尽") || strings.Contains(officeRow, semanticRepeatContinueDiscovery) {
+		t.Fatalf("unspent office=%q", officeRow)
+	}
+	office.replan = &semanticReplanInput{Classification: discovery}
+	if got := semanticToolsSearchStatus(&sharedAgentLoopCallbacks{semanticSurface: office}, "office"); got != "[本轮授权已用尽，不要调用]" {
+		t.Fatalf("office status=%s", got)
+	}
+
+	failedSurface := remote(false, planExecutorWithState(t, scope, spent, tool.PlanExecutionFailed))
+	failedRow := discoveryDirectoryLine(semanticPromptWithTurnDirectory("Governed tools: fence\n", discovery, semanticSurfaceExposure(failedSurface)), "ssh")
+	if !strings.Contains(failedRow, semanticRepeatContinueDiscovery) || strings.Contains(failedRow, "本轮授权已用尽") {
+		t.Fatalf("finished failure ssh=%q", failedRow)
+	}
+
+	cancelScope := scope
+	cancelScope.PlanID = "plan-cancel"
+	cancelSurface := remote(false, planExecutorWithReason(t, cancelScope, spent, tool.PlanExecutionFailed, "dynamic_execution_cancelled"))
+	cancelSurface.scope = cancelScope
+	cancelRow := discoveryDirectoryLine(semanticPromptWithTurnDirectory("Governed tools: fence\n", discovery, semanticSurfaceExposure(cancelSurface)), "ssh")
+	if !strings.Contains(cancelRow, "本轮授权已用尽") || strings.Contains(cancelRow, semanticRepeatContinueDiscovery) || strings.Contains(cancelRow, "结果未定") {
+		t.Fatalf("cancelled ssh=%q", cancelRow)
+	}
+	cancelSurface.replan = &semanticReplanInput{Classification: discovery}
+	if got := semanticToolsSearchStatus(&sharedAgentLoopCallbacks{semanticSurface: cancelSurface}, "ssh"); got != "[本轮授权已用尽，不要调用]" {
+		t.Fatalf("cancelled status=%s", got)
+	}
+}

@@ -41,10 +41,44 @@ export type GitConnectView = {
     origin?: string;
     repo?: string;
     ref?: string;
+    dir?: string;
     token?: string;
 };
 
 const defaultOrigin = (service: string) => service === 'gitlab' ? 'https://gitlab.com' : 'https://github.com';
+
+function gitHubSite(origin: string): boolean {
+    try {
+        const host = new URL(origin).hostname.toLowerCase();
+        return host === 'github.com' || host === 'www.github.com';
+    } catch {
+        return false;
+    }
+}
+
+/** GitHub is always github.com. A GitLab origin on github.com is not usable. */
+function originFor(service: string, origin: string): string {
+    if (service !== 'gitlab') return 'https://github.com';
+    const value = origin.trim().replace(/\/+$/, '');
+    if (!value || gitHubSite(value)) return 'https://gitlab.com';
+    return value;
+}
+
+function gitStateFromView(view?: GitConnectView) {
+    const service = view?.connected && view.service === 'gitlab' ? 'gitlab' : 'github';
+    const connected = !!view?.connected;
+    return {
+        service,
+        origin: connected ? originFor(service, String(view?.origin || '')) : defaultOrigin(service),
+        repo: connected ? String(view?.repo || '').trim() : '',
+        ref: connected ? String(view?.ref || '').trim() : '',
+        dir: connected ? String(view?.dir || '').trim() : '',
+        authorName: '',
+        authorEmail: '',
+        token: '',
+        source: 'account',
+    };
+}
 
 function repoViews(raw: unknown): RepoView[] {
     if (!Array.isArray(raw)) return [];
@@ -72,24 +106,19 @@ function repoViews(raw: unknown): RepoView[] {
  * source="account" to maclawsrv. Manual token/origin remains available as the
  * escape hatch, but it is no longer the primary interface.
  */
-export function CloudGitConnectDialog({ lang, instanceId = '', projectPath = '', onClose, onConnected }: { lang: string; instanceId?: string; projectPath?: string; onClose: () => void; onConnected?: (repo: string, view?: GitConnectView) => void }) {
-    const [git, setGit] = useState({
-        service: 'github',
-        origin: 'https://github.com',
-        repo: '',
-        ref: '',
-        authorName: '',
-        authorEmail: '',
-        token: '',
-        source: 'account',
-    });
+export function CloudGitConnectDialog({ lang, instanceId = '', projectPath = '', initialView, onClose, onConnected }: { lang: string; instanceId?: string; projectPath?: string; initialView?: GitConnectView; onClose: () => void; onConnected?: (repo: string, view?: GitConnectView) => void }) {
+    const seeded = gitStateFromView(initialView);
+    const [git, setGit] = useState(seeded);
+    // A saved task origin must survive the settings-account load, which would
+    // otherwise replace a self-hosted GitLab root with github.com or gitlab.com.
+    const pinnedOrigin = useRef(initialView?.connected ? seeded.origin : '');
     const [account, setAccount] = useState<AccountView | null>(null);
     const [accountState, setAccountState] = useState<AccountState>('loading');
     const [accountMessage, setAccountMessage] = useState('');
     const [repos, setRepos] = useState<RepoView[]>([]);
-    const [repoQuery, setRepoQuery] = useState('');
+    const [repoQuery, setRepoQuery] = useState(seeded.repo);
     const [repoListOpen, setRepoListOpen] = useState(true);
-    const [repoSelectionLocked, setRepoSelectionLocked] = useState(false);
+    const [repoSelectionLocked, setRepoSelectionLocked] = useState(!!seeded.repo);
     const [reposBusy, setReposBusy] = useState(false);
     const [repoReloadNonce, setRepoReloadNonce] = useState(0);
     const [repoLoadError, setRepoLoadError] = useState('');
@@ -100,7 +129,7 @@ export function CloudGitConnectDialog({ lang, instanceId = '', projectPath = '',
     const creatingRef = useRef(false);
     const operationBusy = busy || creating;
     const [advancedOpen, setAdvancedOpen] = useState(false);
-    const [bound, setBound] = useState<{ service: string; repo: string } | null>(null);
+    const [bound, setBound] = useState<{ service: string; repo: string; dir: string } | null>(null);
     // Create-new mode: the repository is created on the provider with a
     // picked credential and then bound through the normal connect path.
     // createCreds is the permission probe — creation is offered only when at
@@ -113,12 +142,18 @@ export function CloudGitConnectDialog({ lang, instanceId = '', projectPath = '',
     // Create+bind failure memory: the repository exists on the provider but
     // the bind failed, so the pick list prefills it and the connect keeps
     // the credential reference (source=credential) it was created with.
-    // Cleared as soon as the user edits the repo path or switches service.
+    // Cleared when that filled path is replaced, or when the user switches
+    // service or edits the token or server. Choosing the same row again is
+    // not a new repository.
     const [retryCredential, setRetryCredential] = useState<{ service: string; repo: string; credentialId: string; origin: string } | null>(null);
     const dialogRef = useRef<HTMLDivElement | null>(null);
     const loadGeneration = useRef(0);
     const operationGeneration = useRef(0);
     const gitEditGeneration = useRef(0);
+    // A subdirectory is not a different repository. Typing it must not cancel
+    // the GitLab account probe or the in-flight binding read. dirTouched only
+    // keeps that typed value when the read arrives later.
+    const dirTouched = useRef(false);
     const repoCache = useRef<Partial<Record<string, RepoView[]>>>({});
     const autoAuthor = useRef({ name: '', email: '' });
 
@@ -165,6 +200,21 @@ export function CloudGitConnectDialog({ lang, instanceId = '', projectPath = '',
     serviceRef.current = git.service;
     const repoRef = useRef(git.repo);
     repoRef.current = git.repo;
+    // The binding read's closure captures the mode from the render that
+    // started it. Create vs pick can change while that read is in flight.
+    const repoModeRef = useRef(repoMode);
+    repoModeRef.current = repoMode;
+    // A binding read that arrives while the create form is open must not
+    // retarget that form. It is applied once the user comes back to picking
+    // a repository, unless they edited the connection in the meantime.
+    const deferredBinding = useRef<{
+        service: string;
+        origin: string;
+        repo: string;
+        ref: string;
+        dir: string;
+        edits: number;
+    } | null>(null);
     useEffect(() => {
         const invoker = document.activeElement as HTMLElement | null;
         const onKey = (event: KeyboardEvent) => {
@@ -200,8 +250,18 @@ export function CloudGitConnectDialog({ lang, instanceId = '', projectPath = '',
             invoker?.focus?.();
         };
     }, []);
+    const resetTarget = useRef('');
     useEffect(() => {
         operationGeneration.current += 1;
+        // The first target keeps a prefilled binding. A later target change
+        // drops the previous repository, branch, and subdirectory.
+        if (resetTarget.current === '' || resetTarget.current === targetID) {
+            resetTarget.current = targetID;
+            return () => { operationGeneration.current += 1; };
+        }
+        resetTarget.current = targetID;
+        dirTouched.current = false;
+        deferredBinding.current = null;
         setBound(null);
         busyRef.current = false;
         creatingRef.current = false;
@@ -213,7 +273,8 @@ export function CloudGitConnectDialog({ lang, instanceId = '', projectPath = '',
         setRepoListOpen(true);
         setRepoSelectionLocked(false);
         setRetryCredential(null);
-        setGit((prev) => ({ ...prev, repo: '', ref: '', token: '' }));
+        pinnedOrigin.current = '';
+        setGit((prev) => ({ ...prev, repo: '', ref: '', dir: '', token: '' }));
         return () => { operationGeneration.current += 1; };
     }, [targetID]);
 
@@ -234,8 +295,12 @@ export function CloudGitConnectDialog({ lang, instanceId = '', projectPath = '',
         setAccountState('loading');
         setAccountMessage('');
         setRepoLoadError('');
-        setRepoMode('pick');
-        setRetryCredential(null);
+        // Reloading an account is not a new connection choice. Forcing pick
+        // mode here closes a create form when the GitLab probe (or a failed
+        // create) changes service. Clearing the retry credential here drops
+        // the reference submitCreate just stored for that same service change,
+        // and a repository-list reload would drop it too. switchService,
+        // editing the path, and editing the token or server already clear it.
         const cachedRepos = repoCache.current[service];
         setRepos(cachedRepos || []);
         setReposBusy(false);
@@ -307,7 +372,9 @@ export function CloudGitConnectDialog({ lang, instanceId = '', projectPath = '',
                 const useAccount = prev.source === 'account';
                 return {
                     ...prev,
-                    origin: useAccount ? (gitlab ? String(view.origin || 'https://gitlab.com') : 'https://github.com') : prev.origin,
+                    origin: useAccount && !pinnedOrigin.current
+                        ? (gitlab ? originFor('gitlab', String(view?.origin || '')) : 'https://github.com')
+                        : prev.origin,
                     authorName: !prev.authorName || prev.authorName === autoAuthor.current.name ? accountAuthorName : prev.authorName,
                     authorEmail: !prev.authorEmail || prev.authorEmail === autoAuthor.current.email ? accountAuthorEmail : prev.authorEmail,
                     token: useAccount ? '' : prev.token,
@@ -353,11 +420,13 @@ export function CloudGitConnectDialog({ lang, instanceId = '', projectPath = '',
     const switchService = (service: string) => {
         if (service === git.service) return;
         gitEditGeneration.current += 1;
+        deferredBinding.current = null;
         setError('');
         setRetryCredential(null);
         setRepoQuery('');
         setRepoListOpen(true);
         setRepoSelectionLocked(false);
+        pinnedOrigin.current = '';
         setGit((prev) => ({
             ...prev,
             service,
@@ -397,12 +466,13 @@ export function CloudGitConnectDialog({ lang, instanceId = '', projectPath = '',
     // signed in, opening on GitHub would first show "no connected account".
     // Switch to the usable service before the user reads anything; both reads
     // are local credential-store lookups, and the service effect's generation
-    // guard cancels the superseded GitHub load. Task mode waits for its durable
-    // binding so an account-based default cannot supersede the saved repository.
+    // guard cancels the superseded GitHub load. The probe waits for the
+    // binding read. switchService counts as an edit, so running it first would
+    // drop a saved GitLab repository that the read is about to place.
     const initialServiceProbed = useRef(false);
-    const [taskBindingReadyFor, setTaskBindingReadyFor] = useState('');
+    const [bindingReadyFor, setBindingReadyFor] = useState('');
     useEffect(() => {
-        if (initialServiceProbed.current || (isTask && taskBindingReadyFor !== targetID)) return;
+        if (initialServiceProbed.current || bindingReadyFor !== targetID) return;
         initialServiceProbed.current = true;
         const operation = operationGeneration.current;
         const edits = gitEditGeneration.current;
@@ -422,16 +492,39 @@ export function CloudGitConnectDialog({ lang, instanceId = '', projectPath = '',
             // a manual service switch wins, and so does any typed repository
             // path: switching would wipe their input along with the service.
             if (operation !== operationGeneration.current || edits !== gitEditGeneration.current) return;
-            if (serviceRef.current === 'github' && !repoRef.current.trim() && usable(gitlab) && !usable(github)) switchService('gitlab');
+            // A saved repository waiting out the create form is not an empty
+            // choice. Switching here would count as an edit and drop it.
+            if (serviceRef.current === 'github' && !repoRef.current.trim() && !deferredBinding.current && usable(gitlab) && !usable(github)) switchService('gitlab');
         })();
-    }, [isTask, targetID, taskBindingReadyFor]);
+    }, [targetID, bindingReadyFor]);
 
-    // Surface the instance's existing repository binding instead of letting a
-    // second connect die on the server's "already has a repository" error.
-    // Reconnecting the SAME repository is the supported token-refresh path
-    // (srv re-sets identity without re-cloning), so prefilling it is useful,
-    // not just informative. A binding on the OTHER service is shown as a note
-    // only — repository namespaces do not transfer across GitHub/GitLab.
+    // Place a saved repository onto the pick form. A GitLab binding switches
+    // the toggle and fills that path; the path is never left on the GitHub field.
+    const placeSavedBinding = (saved: { service: string; origin: string; repo: string; ref: string; dir: string }) => {
+        if (saved.service !== 'github' && saved.service !== 'gitlab') return;
+        const origin = originFor(saved.service, saved.origin);
+        pinnedOrigin.current = origin;
+        setGit((prev) => ({
+            ...prev,
+            service: saved.service,
+            origin,
+            repo: saved.repo,
+            ref: saved.ref,
+            // Keep a subdirectory the user already typed, including a
+            // deliberate clear. Cloud connects ignore the directory.
+            dir: isTask ? (dirTouched.current ? prev.dir : saved.dir) : prev.dir,
+            // The other platform's missing account clears source. This
+            // binding's platform has its own account. A manual token already
+            // typed stays the identity instead.
+            source: prev.token.trim() ? prev.source : 'account',
+        }));
+        setRepoQuery(saved.repo);
+        setRepoSelectionLocked(true);
+    };
+
+    // Surface the saved repository instead of letting a second connect die on
+    // "already has a repository". Reconnecting that same repository refreshes
+    // its authorization.
     useEffect(() => {
         if (!targetID) return;
         let cancelled = false;
@@ -440,7 +533,7 @@ export function CloudGitConnectDialog({ lang, instanceId = '', projectPath = '',
         void (async () => {
             const get = appBinding(isTask ? 'GetTaskGit' : 'GetCloudAgentGit');
             if (!get) {
-                if (!cancelled && isTask) setTaskBindingReadyFor(targetID);
+                if (!cancelled) setBindingReadyFor(targetID);
                 return;
             }
             try {
@@ -449,28 +542,30 @@ export function CloudGitConnectDialog({ lang, instanceId = '', projectPath = '',
                 const repo = String(view.repo || '').trim();
                 const service = String(view.service || '').trim().toLowerCase();
                 if (!repo) return;
-                setBound({ service, repo });
-                if (isTask) {
-                    if (service !== 'github' && service !== 'gitlab') return;
-                    setGit((prev) => (prev.repo.trim() ? prev : {
-                        ...prev,
-                        service,
-                        origin: String(view.origin || defaultOrigin(service)),
-                        repo,
-                        ref: String(view.ref || '').trim(),
-                    }));
-                    setRepoQuery(repo);
-                    setRepoSelectionLocked(true);
+                const dir = String(view.dir || '').trim();
+                setBound({ service, repo, dir });
+                // An open create form already chose a platform and a name.
+                // Applying this read would retarget that form (and, through
+                // the service change, reload its credentials). The note above
+                // still records the saved binding.
+                const saved = {
+                    service,
+                    origin: String(view.origin || ''),
+                    repo,
+                    ref: String(view.ref || '').trim(),
+                    dir,
+                    edits,
+                };
+                if (repoModeRef.current === 'create') {
+                    deferredBinding.current = saved;
                     return;
                 }
-                if (serviceRef.current !== service || repoRef.current.trim()) return;
-                setRepoQuery(repo);
-                setRepoSelectionLocked(true);
-                setGit((prev) => (prev.repo.trim() ? prev : { ...prev, repo }));
+                deferredBinding.current = null;
+                placeSavedBinding(saved);
             } catch {
                 // A failed prefill keeps the plain connect flow unchanged.
             } finally {
-                if (!cancelled && isTask) setTaskBindingReadyFor(targetID);
+                if (!cancelled) setBindingReadyFor(targetID);
             }
         })();
         return () => {
@@ -478,25 +573,64 @@ export function CloudGitConnectDialog({ lang, instanceId = '', projectPath = '',
         };
     }, [isTask, targetID]);
 
+    // The create form stays on the platform the user is typing for. Coming
+    // back to the repository list is what shows the saved binding.
+    useEffect(() => {
+        if (repoMode !== 'pick') return;
+        const saved = deferredBinding.current;
+        if (!saved) return;
+        deferredBinding.current = null;
+        if (saved.edits !== gitEditGeneration.current) return;
+        placeSavedBinding(saved);
+    }, [repoMode]);
+
+    // A folder typed before any repository is chosen belongs to the repository
+    // that arrives next (including the GitLab account the probe switches to).
+    // Only replacing one filled path with another drops that folder and branch.
+    const repositoryReplaced = (previous: string, next: string) => {
+        const from = previous.trim();
+        return from !== '' && from !== next.trim();
+    };
+
     const updateRepo = (value: string) => {
         // A connect failure refers to the previous input; editing starts fresh.
-        gitEditGeneration.current += 1;
+        const previous = repoRef.current;
+        const changed = previous !== value;
+        const replaced = repositoryReplaced(previous, value);
+        if (changed) gitEditGeneration.current += 1;
+        if (replaced) dirTouched.current = true;
         setError('');
-        setRetryCredential(null);
+        // The retry credential belongs to the repository that was just
+        // created. Replacing that path drops it; a no-op edit must not.
+        if (replaced) setRetryCredential(null);
         setRepoQuery(value);
         setRepoListOpen(true);
         setRepoSelectionLocked(false);
-        setGit((prev) => ({ ...prev, repo: value, ref: '' }));
+        setGit((prev) => (changed ? {
+            ...prev,
+            repo: value,
+            ref: replaced ? '' : prev.ref,
+            dir: replaced ? '' : prev.dir,
+        } : prev));
     };
 
     const selectRepo = (repo: RepoView) => {
-        gitEditGeneration.current += 1;
+        const previous = repoRef.current;
+        const changed = previous !== repo.name;
+        const replaced = repositoryReplaced(previous, repo.name);
+        if (changed) gitEditGeneration.current += 1;
+        if (replaced) dirTouched.current = true;
         setError('');
-        setRetryCredential(null);
+        if (replaced) setRetryCredential(null);
         setRepoQuery(repo.name);
         setRepoListOpen(false);
         setRepoSelectionLocked(true);
-        setGit((prev) => ({ ...prev, repo: repo.name, ref: '' }));
+        setGit((prev) => (changed ? {
+            ...prev,
+            repo: repo.name,
+            ref: replaced ? '' : prev.ref,
+            dir: replaced ? '' : prev.dir,
+        } : prev));
     };
 
     const accountReady = git.source === 'account' && accountState === 'ready';
@@ -530,12 +664,16 @@ export function CloudGitConnectDialog({ lang, instanceId = '', projectPath = '',
         try {
             const view = await connect(requestTargetID, {
                 service: git.service,
-                origin: (retry?.origin || git.origin).trim(),
+                origin: originFor(git.service, (retry?.origin || git.origin).trim()),
                 repo: git.repo.trim(),
                 ref: git.ref.trim() || undefined,
+                ...(isTask ? { dir: git.dir.trim() || undefined } : {}),
                 author_name: git.authorName.trim(),
                 author_email: git.authorEmail.trim(),
-                token: git.token,
+                // A credential retry is the identity that created the
+                // repository. A manual token typed earlier is a different
+                // credential; sending both is rejected.
+                token: retry ? '' : git.token,
                 source: retry ? 'credential' : (git.source || undefined),
                 credential_id: retry?.credentialId || undefined,
             }) as GitConnectView;
@@ -575,7 +713,22 @@ export function CloudGitConnectDialog({ lang, instanceId = '', projectPath = '',
     // (retryCredential) so 连接 retries the bind without recreating anything.
     const submitCreate = async (created: GitRepoCreated) => {
         const connect = appBinding(isTask ? 'ConnectTaskGit' : 'ConnectCloudAgentGit');
-        if (!connect || !targetID || serviceRef.current !== created.service) return;
+        const createdService = created.service === 'gitlab' ? 'gitlab' : (created.service === 'github' ? 'github' : '');
+        // Bind the platform that actually created the repository. A drifted
+        // dialog toggle must not drop the bind or record it as the other one.
+        if (!connect || !targetID || !createdService) return;
+        // The repository now exists. A binding read that started before this
+        // create still believes the form is untouched and would put the
+        // previously saved repository back over the one just created.
+        gitEditGeneration.current += 1;
+        const origin = createdService === 'gitlab'
+            ? originFor('gitlab', created.origin || git.origin)
+            : 'https://github.com';
+        // The create panel already picked the identity: a stored credential,
+        // or the settings account when that id is empty. The manual token
+        // field is hidden in this mode, so a token typed beforehand must not
+        // ride along — the backend rejects a credential and a token together.
+        const credentialBind = !!created.credentialId;
         const operation = operationGeneration.current;
         const requestTargetID = targetID;
         busyRef.current = true;
@@ -583,14 +736,15 @@ export function CloudGitConnectDialog({ lang, instanceId = '', projectPath = '',
         setError('');
         try {
             const view = await connect(requestTargetID, {
-                service: created.service,
-                origin: created.origin || git.origin.trim(),
+                service: createdService,
+                origin,
                 repo: created.fullName,
+                ...(isTask ? { dir: git.dir.trim() || undefined } : {}),
                 author_name: git.authorName.trim(),
                 author_email: git.authorEmail.trim(),
-                token: git.token,
-                source: created.credentialId ? 'credential' : (git.source || undefined),
-                credential_id: created.credentialId || undefined,
+                token: '',
+                source: credentialBind ? 'credential' : 'account',
+                credential_id: credentialBind ? created.credentialId : undefined,
             }) as GitConnectView;
             if (operation !== operationGeneration.current || targetIDRef.current !== requestTargetID) return;
             if (view && view.token) {
@@ -612,8 +766,19 @@ export function CloudGitConnectDialog({ lang, instanceId = '', projectPath = '',
             if (operation !== operationGeneration.current || targetIDRef.current !== requestTargetID) return;
             fail(err);
             setRepoMode('pick');
-            setRetryCredential({ service: created.service, repo: created.fullName, credentialId: created.credentialId, origin: created.origin });
-            setGit((prev) => ({ ...prev, service: created.service, origin: created.origin || prev.origin, repo: created.fullName, ref: '' }));
+            setRetryCredential({ service: createdService, repo: created.fullName, credentialId: created.credentialId, origin });
+            pinnedOrigin.current = origin;
+            setGit((prev) => ({
+                ...prev,
+                service: createdService,
+                origin,
+                repo: created.fullName,
+                ref: '',
+                token: '',
+                // The repository was created by the settings account. The
+                // next connect has to use that account, not the hidden token.
+                source: credentialBind ? prev.source : 'account',
+            }));
             setRepoQuery(created.fullName);
             setRepoSelectionLocked(true);
         } finally {
@@ -636,6 +801,7 @@ export function CloudGitConnectDialog({ lang, instanceId = '', projectPath = '',
                         gitEditGeneration.current += 1;
                         setRetryCredential(null);
                     }
+                    if (key === 'origin') pinnedOrigin.current = event.target.value.trim();
                     setGit((prev) => ({
                         ...prev,
                         [key]: event.target.value,
@@ -830,15 +996,41 @@ export function CloudGitConnectDialog({ lang, instanceId = '', projectPath = '',
                         {bound ? (
                             <p className="cgc-bound-note" data-testid="cloud-git-bound-note">{isTask
                                 ? text(
-                                    `This task is linked to ${bound.repo}. You can replace it with another repository.`,
-                                    `该任务已关联 ${bound.repo}；可以更改为其他仓库。`,
-                                    `該任務已關聯 ${bound.repo}；可以更改為其他倉庫。`)
+                                    `This task is linked to ${bound.dir ? `${bound.repo}/${bound.dir}` : bound.repo}. You can replace it with another repository.`,
+                                    `该任务已关联 ${bound.dir ? `${bound.repo}/${bound.dir}` : bound.repo}；可以更改为其他仓库。`,
+                                    `該任務已關聯 ${bound.dir ? `${bound.repo}/${bound.dir}` : bound.repo}；可以更改為其他倉庫。`)
                                 : text(
                                     `This instance is already bound to ${bound.repo}. Reconnecting the same repository refreshes its authorization.`,
                                     `该实例已绑定 ${bound.repo}；重新连接同一仓库将刷新授权。`,
                                     `該實例已綁定 ${bound.repo}；重新連接同一倉庫將刷新授權。`)}</p>
                         ) : null}
                     </section>
+
+                    {isTask ? (
+                        <section className="cgc-section" data-testid="cloud-git-dir-section">
+                            <label className="cgc-label" htmlFor="cloud-git-dir-input">{text('Subdirectory', '子目录', '子目錄')}</label>
+                            <input
+                                id="cloud-git-dir-input"
+                                className="cgc-dir-input"
+                                aria-label={text('Subdirectory', '子目录', '子目錄')}
+                                data-testid="cloud-git-dir"
+                                value={git.dir}
+                                disabled={operationBusy}
+                                placeholder="modules/foo"
+                                autoComplete="off"
+                                spellCheck={false}
+                                onChange={(event) => {
+                                    dirTouched.current = true;
+                                    setGit((prev) => ({ ...prev, dir: event.target.value }));
+                                }}
+                            />
+                            <p className="cgc-empty-note">{text(
+                                'Optional. Use this when the task is a submodule or a folder inside the repository. Leave it empty for the repository root.',
+                                '可选。任务只做仓库里的子模块或子目录时填写，例如 modules/foo。留空表示仓库根目录。',
+                                '可選。任務只做倉庫裡的子模組或子目錄時填寫，例如 modules/foo。留空表示倉庫根目錄。',
+                            )}</p>
+                        </section>
+                    ) : null}
 
                     {repoMode === 'pick' ? (
                         <section className="cgc-advanced">

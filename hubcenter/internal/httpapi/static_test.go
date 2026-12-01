@@ -383,9 +383,10 @@ func TestWebPagesKeepInteractiveAccessibilityContracts(t *testing.T) {
 		`aria-pressed="'+(mode==='monthly'?'true':'false')+'"`,
 		`document.getElementById('gossipFilterAll').setAttribute('aria-pressed'`,
 		`document.getElementById('gossipFilterFlagged').setAttribute('aria-pressed'`,
-		// Catalog sub-tabs use a loop over button ids (skill/mcp/workflow/app).
+		// Catalog sub-tabs use a loop over button ids (skill/mcp/plugin/workflow/app).
 		`catalogSubTabSkill`,
 		`catalogSubTabMCP`,
+		`catalogSubTabPlugin`,
 		`btn.setAttribute('aria-pressed', t === tab ? 'true' : 'false')`,
 		`document.getElementById('mcpTypeRemoteBtn').setAttribute('aria-pressed'`,
 		`document.getElementById('mcpTypeLocalBtn').setAttribute('aria-pressed'`,
@@ -426,6 +427,7 @@ func TestWebPagesKeepInteractiveAccessibilityContracts(t *testing.T) {
 		`document.getElementById('gossipFilterAll').setAttribute('aria-pressed',f===''?'true':'false')`,
 		`id="catalogSubTabSkill" data-icon="file" aria-pressed="false"`,
 		`id="catalogSubTabMCP" data-icon="plug" aria-pressed="false"`,
+		`id="catalogSubTabPlugin" data-icon="puzzle" aria-pressed="false"`,
 		`btn.setAttribute('aria-pressed', t === tab ? 'true' : 'false')`,
 		`id="mcpTypeRemoteBtn" aria-pressed="true"`,
 		`id="mcpTypeLocalBtn" aria-pressed="false"`,

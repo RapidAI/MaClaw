@@ -166,6 +166,10 @@ type GitPlatformCreatedRepo struct {
 	CloneURL      string `json:"clone_url"`
 	DefaultBranch string `json:"default_branch,omitempty"`
 	Private       bool   `json:"private"`
+	// Service and Origin are the credential the repository was created with.
+	// The connect step binds that pair, not the dialog's previous provider.
+	Service string `json:"service,omitempty"`
+	Origin  string `json:"origin,omitempty"`
 }
 
 // gitPlatformResolved is the credential the create/status calls run with.
@@ -497,6 +501,8 @@ func (a *App) GitPlatformCreateRepo(input GitPlatformCreateRepoInput) (GitPlatfo
 	default:
 		return GitPlatformCreatedRepo{}, fmt.Errorf("代码平台只支持 GitHub 或 GitLab")
 	}
+	out.Service = key
+	out.Origin = resolved.origin
 	a.cloudAgentRepos.invalidate(key)
 	return out, nil
 }

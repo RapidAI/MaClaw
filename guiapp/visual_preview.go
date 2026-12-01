@@ -665,15 +665,26 @@ func slidePreviewImageAllowed(deck, image string) bool {
 	return true
 }
 
+// diskPreviewRevision identifies the bytes a path-only preview is showing.
+// A later write changes the modification time or the size. The event itself
+// carries no bytes, so this stamp is how the pane tells a rewrite from a
+// redelivery of the same file.
+func diskPreviewRevision(info os.FileInfo) string {
+	if info == nil || info.IsDir() {
+		return ""
+	}
+	return strconv.FormatInt(info.ModTime().UnixNano(), 10) + ":" + strconv.FormatInt(info.Size(), 10)
+}
+
 // pptxPreviewRevision identifies the deck bytes the right pane is showing.
 // A later write changes the modification time or size, so the pane loads the
 // new slides. A page check of the same file keeps the same revision.
 func pptxPreviewRevision(abs string) string {
 	info, err := os.Stat(abs)
-	if err != nil || info.IsDir() {
+	if err != nil {
 		return ""
 	}
-	return strconv.FormatInt(info.ModTime().UnixNano(), 10) + ":" + strconv.FormatInt(info.Size(), 10)
+	return diskPreviewRevision(info)
 }
 
 func visualPreviewDisplayPath(abs, diskProject string) string {

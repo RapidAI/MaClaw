@@ -697,6 +697,45 @@ func (p *DynamicCapabilityContractPublisher) publishAutoMCPToolCapability(server
 	return capID, nil
 }
 
+// publishAutoPluginToolCapability registers x:plugin:<plugin>:<tool> and
+// appends it to the contract. The namespace ceiling is external_effect only.
+// The summary matches EnsureExternalCapabilityVocabulary. A contract whose
+// effects leave that ceiling keeps no exact address.
+func (p *DynamicCapabilityContractPublisher) publishAutoPluginToolCapability(pluginID, toolName string, contract *DynamicCapabilityContract) (coretool.CapabilityID, error) {
+	if p == nil || p.registry == nil || contract == nil {
+		return "", fmt.Errorf("dynamic capability publisher is unavailable")
+	}
+	capID, err := AutoPluginCapabilityID(pluginID, toolName)
+	if err != nil {
+		return "", err
+	}
+	if err := p.registry.SetExternalCapabilityCeiling("plugin", pluginEffectCeiling()); err != nil {
+		return "", fmt.Errorf("set plugin capability ceiling: %w", err)
+	}
+	ns := externalNamespaceOf(capID)
+	nsCeiling := p.registry.ExternalEffectCeiling(ns)
+	desc := coretool.CapabilityDescriptor{
+		ID:      capID,
+		Version: "v1",
+		Owner:   "vendor",
+		Summary: installedPluginToolSummary(capID),
+		Effects: nsCeiling,
+	}
+	if err := p.registry.RegisterExternalCapability(ns, desc); err != nil {
+		return "", fmt.Errorf("register installed plugin capability %q: %w", capID, err)
+	}
+	if !coretool.EffectsWithinCeiling(contract.Effects, nsCeiling) {
+		return "", fmt.Errorf("installed plugin capability %q contract effects %v exceed namespace %q ceiling %v", capID, contract.Effects, ns, nsCeiling)
+	}
+	for _, provision := range contract.Provisions {
+		if provision.Capability == capID {
+			return capID, nil
+		}
+	}
+	contract.Provisions = append(contract.Provisions, coretool.CapabilityProvision{Capability: capID, Quality: 1})
+	return capID, nil
+}
+
 // RestoreInstalledNotReviewed repopulates the in-process
 // installed-not-reviewed listing from the durable contract snapshot after a
 // process restart. declaredExternal is a projection of published contracts,

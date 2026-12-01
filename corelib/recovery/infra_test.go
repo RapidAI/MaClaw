@@ -74,6 +74,15 @@ func TestTestWithoutTheExpectedFactIsInconclusiveNotRefuted(t *testing.T) {
 	if !strings.Contains(g.Reason, "trial=1") {
 		t.Fatalf("reason should name what the test reported: %s", g.Reason)
 	}
+	// Inconclusive is not evidence against the strategy: a corrected test may
+	// measure the same strategy again (the recovery instruction says exactly
+	// that). Sealing it as a duplicate would make the correction impossible.
+	if _, err := e.Propose(sc, "g", "run1", Proposal{Hypothesis: "uploads race the autosave", Uncertainty: "timing", Strategy: "wait longer between pictures", Params: map[string]string{"insert_settle_ms": "12000"}, Test: "trial_pictures=3", Expect: []string{"trial==1"}}, allowAll); err != nil {
+		t.Fatalf("corrected retest of an inconclusive strategy refused: %v", err)
+	}
+	if g := e.Status(sc, "g"); g.State != StateTrial || len(g.Hyps) != 2 {
+		t.Fatalf("corrected retest not registered: %+v", g)
+	}
 	// A measured miss still refutes.
 	e2, _ := newEngine(t, DefaultConfig())
 	toTrial(t, e2, "h", "pictures_kept>=3")

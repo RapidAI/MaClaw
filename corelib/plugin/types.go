@@ -9,8 +9,9 @@ const (
 	PluginTypeMCP      PluginType = "mcp"       // 远程 MCP Server
 	PluginTypeLocalMCP PluginType = "local_mcp" // 本地 stdio MCP Server
 	PluginTypeNLSkill  PluginType = "nlskill"   // NL 技能
-	PluginTypeNative   PluginType = "native"    // 原生 Go 插件
+	PluginTypeNative   PluginType = "native"    // 原生 Go 插件（编译进仓库的 EntryPointProvider）
 	PluginTypeScript   PluginType = "script"    // 脚本工具（shell/python 等，无需 MCP 协议）
+	PluginTypeGoModule PluginType = "go_module" // 安装时编译的 sidecar。不是 plugin.Open。
 )
 
 // PluginScope 标识插件的发现来源。
@@ -40,6 +41,29 @@ type PluginManifest struct {
 
 	// Settings 存储 plugin.yaml 中的自定义设置。
 	Settings map[string]interface{} `yaml:"settings,omitempty" json:"settings,omitempty"`
+
+	// 以下字段只对 type: go_module 有意义。其他类型保持零值。
+	ManifestVersion int            `yaml:"manifest_version,omitempty" json:"manifest_version,omitempty"`
+	SDKAPI          string         `yaml:"sdk_api,omitempty" json:"sdk_api,omitempty"`
+	MinHostBuild    int            `yaml:"min_host_build,omitempty" json:"min_host_build,omitempty"`
+	Permissions     []string       `yaml:"permissions,omitempty" json:"permissions,omitempty"`
+	UI              *PluginUI      `yaml:"ui,omitempty" json:"ui,omitempty"`
+	GoModule        *GoModuleSpec  `yaml:"-" json:"-"`
+}
+
+// PluginUI 是可选预览页。Enabled 为假时预览区不加模式。
+type PluginUI struct {
+	Enabled bool   `yaml:"enabled" json:"enabled"`
+	Title   string `yaml:"title,omitempty" json:"title,omitempty"`
+}
+
+// GoModuleSpec 是 plugin.yaml 的 go_module 段。
+type GoModuleSpec struct {
+	Module         string   `yaml:"module" json:"module"`
+	Entry          string   `yaml:"entry" json:"entry"`
+	Go             string   `yaml:"go" json:"go"`
+	ToolTimeoutSec int      `yaml:"tool_timeout_sec" json:"tool_timeout_sec"`
+	Hooks          []string `yaml:"hooks" json:"hooks"`
 }
 
 // PluginConfig 是传递给 Plugin.Init() 的运行时配置。

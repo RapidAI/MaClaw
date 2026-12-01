@@ -1,4 +1,4 @@
-import { BugReportScreenshotPreviewDataURL, CheckEnvironment, CheckinHubLLMService, ClampMaximizedWindowToWorkArea, SetMainWindowScreenPosition, RestoreMainWindowGeometry, ConsumeCreditGiftHandoff, ConsumeReferralHandoff, CreateExpertTask, CreateRemoteCodingTask, CreateRemoteOpsDiagnosisTask, CreateTask, CreateTaskForTransfer, CreateTaskWithCloudWorkspace, CreateTaskWithMode, DeleteSkillDetailed, DeleteTask, EnsureAssistantTabTask, EnsureCodingWorkbenchArmed, FetchMaclawLLMProfileModels, FetchProviderModels, GetAdaptiveWindowSize, GetAllLLMProfileTokenUsage, GetAllLLMTokenUsage, GetBrandInfo, GetChatBubblesEnabled, GetChatFontFamily, GetChatFontSize, GetCodingFontFamily, GetDigitalEmployeeFeatureStatus, GetEnvCheckInterval, GetFramelessTopInset, GetHubLLMServiceStatus, GetLansengerLocalMode, GetLansengerStatus, GetMessengerStatus, GetMaclawLLMProfilePanelState, GetMaclawLLMProviders, GetMoASessionState, GetQQBotLocalMode, GetQQBotStatus, GetSystemInfo, GetTelegramLocalMode, GetTelegramStatus, GetThirdPartyGatewayLocalMode, GetThirdPartyGatewayStatus, GetUIZoomFactor, GetUserHomeDir, GetWeixinLocalMode, GetWeixinStatus, GroupDiscussionAcceptInvite, GroupDiscussionProcessPendingInvites, GroupDiscussionPublishProfile, GroupDiscussionRejectInvite, GroupDiscussionStatus, HasPendingBugReportUpload, HideTask, IsGossipAllowed, IsNativeRoundedCorners, ListBackgroundLoops, ListMyBugReports, ListPassthroughCommands, ListPythonEnvironments, ListRemoteHubs, ListScheduledTasks, ListSkills, ListSkillsWithInstallStatus, ListTasks, LoadConfigForUI, OpenSystemUrl, PackLog, PatchConfigFields, PinTask, PingMaclawLLM, PrepareLocalCodingEnvironment, PrepareRemoteCodingEnvironment, PrepareRemoteOpsDiagnosisEnvironment, QuickSaveMaclawLLMProfile, ReadBBS, ReadThanks, ReadTutorial, RefreshMaclawLLMProfileHealth, RenameTask, ResizeWindow, RespondDigitalEmployeeSensitiveRequest, ResumeCloudWorkspaceTask, ResumeTask, RetryAboutProblemReport, SaveConfig, SelectBugReportScreenshots, SelectProjectDir, SetBugReportEnabled, SetDefaultLaunchMode, SetLanguage, SetMaclawLLMCurrentModel, SetMoASticky, SetMoAStickyPreset, SetTaskbarBadgeCount, ShouldCheckEnvironment, ShowFileCompanion, ShowItemInFolder, SubmitAboutProblemReport, UpdateLastEnvCheckTime } from '../wailsjs/go/main/App';
+import { BugReportScreenshotPreviewDataURL, CheckEnvironment, CheckinHubLLMService, ClampMaximizedWindowToWorkArea, SetMainWindowScreenPosition, RestoreMainWindowGeometry, ConsumeCreditGiftHandoff, ConsumeReferralHandoff, CreateExpertTask, CreateRemoteCodingTask, CreateRemoteOpsDiagnosisTask, CreateTask, CreateTaskForTransfer, CreateTaskWithCloudWorkspace, CreateTaskWithMode, DeleteSkillDetailed, DeleteTask, EnsureAssistantTabTask, EnsureCodingWorkbenchArmed, FetchMaclawLLMProfileModels, FetchProviderModels, GetAdaptiveWindowSize, GetAllLLMProfileTokenUsage, GetAllLLMTokenUsage, GetBrandInfo, GetChatBubblesEnabled, GetChatFontFamily, GetChatFontSize, GetCodingFontFamily, GetDigitalEmployeeFeatureStatus, GetEnvCheckInterval, GetFramelessTopInset, GetHubLLMServiceStatus, GetLansengerLocalMode, GetLansengerStatus, GetMessengerStatus, GetMaclawLLMProfilePanelState, GetMaclawLLMProviders, GetMoASessionState, GetPreviewAutoOpen, GetQQBotLocalMode, GetQQBotStatus, GetSystemInfo, GetTelegramLocalMode, GetTelegramStatus, GetThirdPartyGatewayLocalMode, GetThirdPartyGatewayStatus, GetUIZoomFactor, GetUserHomeDir, GetWeixinLocalMode, GetWeixinStatus, GroupDiscussionAcceptInvite, GroupDiscussionProcessPendingInvites, GroupDiscussionPublishProfile, GroupDiscussionRejectInvite, GroupDiscussionStatus, HasPendingBugReportUpload, HideTask, IsGossipAllowed, IsNativeRoundedCorners, ListBackgroundLoops, ListMyBugReports, ListPassthroughCommands, ListPythonEnvironments, ListRemoteHubs, ListScheduledTasks, ListSkills, ListSkillsWithInstallStatus, ListTasks, LoadConfigForUI, OpenSystemUrl, PackLog, PatchConfigFields, PinTask, PingMaclawLLM, PrepareLocalCodingEnvironment, PrepareRemoteCodingEnvironment, PrepareRemoteOpsDiagnosisEnvironment, QuickSaveMaclawLLMProfile, ReadBBS, ReadThanks, ReadTutorial, RefreshMaclawLLMProfileHealth, RenameTask, ResizeWindow, RespondDigitalEmployeeSensitiveRequest, ResumeCloudWorkspaceTask, ResumeTask, RetryAboutProblemReport, SaveConfig, SelectBugReportScreenshots, SelectProjectDir, SetBugReportEnabled, SetDefaultLaunchMode, SetLanguage, SetMaclawLLMCurrentModel, SetMoASticky, SetMoAStickyPreset, SetTaskbarBadgeCount, ShouldCheckEnvironment, ShowFileCompanion, ShowItemInFolder, SubmitAboutProblemReport, UpdateLastEnvCheckTime } from '../wailsjs/go/main/App';
 import { BrowserOpenURL, EventsEmit, EventsOff, EventsOn, Quit, WindowGetPosition, WindowGetSize, WindowHide, WindowIsFullscreen, WindowIsMaximised, WindowSetSize, WindowToggleMaximise, WindowUnmaximise } from '../wailsjs/runtime';
 import { DesktopBotAccess, GetCurrentLanguage, PullDesktopBotDeliveries } from '../wailsjs/go/main/App';
 import { beginBotAccessRead, botOpenDecision, currentBotAccessEnabled, navigationEpoch, publishBotAccess } from './components/bots/botOpenGate';
@@ -159,6 +159,7 @@ import { getAssistantDarkScheme, readStoredAssistantDarkSchemeId, writeStoredAss
 import { getAssistantLightScheme, readStoredAssistantLightSchemeId, writeStoredAssistantLightSchemeId, type AssistantLightSchemeId } from './components/ai/assistantLightSchemes';
 import { chatFontFamilySaveQueue, chatFontSizeSaveQueue, clampChatFontSize, codingFontFamilySaveQueue, decideConfigChatFontSize, decideConfigFontFamily, normalizeAssistantFontId, serialNewestHasStarted, snapshotConfirmsDraft } from './components/ai/assistantFonts';
 import { chatBubblesEchoClearsDraft, chatBubblesFromRead, chatBubblesSaveQueue } from './components/ai/chatBubblesSetting';
+import { notePreviewAutoOpenGate, previewAutoOpenEchoClearsDraft, previewAutoOpenFromRead, previewAutoOpenSaveQueue } from './components/ai/previewAutoOpenSetting';
 import { useAIAssistant, emitDesktopPetState } from './components/ai/useAIAssistant';
 import { START_VOICE_INPUT_EVENT } from './components/ai/useVoiceInput';
 import { useDialog } from './components/CustomDialog';
@@ -220,7 +221,7 @@ import { ConfirmDialog } from './components/modals/ConfirmDialog';
 import { DataMigrationOverlay } from './components/DataMigrationOverlay';
 import { EnvCheckSplash } from './components/startup/EnvCheckSplash';
 import type { RemoteCenterHubOption, SidebarCurrentProviderTokenUsage, SidebarHubCredits, SidebarLLMProviderSummary, SidebarTokenUsageStat } from './types/appShell';
-import { AIAssistantPanel, TutorialPage, ApiStorePage, ProjectManagerPage, RemoteSessionsPage, AppsPage, SkillsPage, MCPPage, GossipPage, WorkflowsPage, UtilitiesPage, MobileDocumentsPanel, LatexTemplateLibraryPage, DesktopBotWorkspace, OnboardingWizard } from './appLazyComponents';
+import { AIAssistantPanel, TutorialPage, ApiStorePage, ProjectManagerPage, RemoteSessionsPage, AppsPage, SkillsPage, MCPPage, PluginsPage, GossipPage, WorkflowsPage, UtilitiesPage, MobileDocumentsPanel, LatexTemplateLibraryPage, DesktopBotWorkspace, OnboardingWizard } from './appLazyComponents';
 import { bindDesktopBotResultStore } from './components/bots/desktopBotResultStore';
 import { BotsPageErrorBoundary } from './components/bots/BotsPageErrorBoundary';
 import { desktopBotAccountId } from './components/bots/desktopBots';
@@ -525,6 +526,7 @@ function App() {
     }, []);
     const showAppEntryEnabled = config?.show_app_entry !== false;
     const showWorkflowEntryEnabled = config?.show_workflow_entry !== false;
+    const pluginsEnabled = config?.plugins_enabled === true;
 	const showUtilitiesEntryEnabled = (config as any)?.show_utilities_entry !== false;
     const showToolsEntryEnabled = (config as any)?.show_tools_entry !== false;
     useEffect(() => {
@@ -540,6 +542,9 @@ function App() {
     useEffect(() => {
         if (!showWorkflowEntryEnabled && navTab === 'workflows') setNavTabNow('ai');
     }, [navTab, setNavTabNow, showWorkflowEntryEnabled]);
+    useEffect(() => {
+        if (!pluginsEnabled && navTab === 'plugins') setNavTabNow('ai');
+    }, [navTab, setNavTabNow, pluginsEnabled]);
 	useEffect(() => {
 		if (!showUtilitiesEntryEnabled && navTab === 'utilities') setNavTabNow('ai');
 	}, [navTab, setNavTabNow, showUtilitiesEntryEnabled]);
@@ -747,13 +752,13 @@ function App() {
     const [referralHandoff, setReferralHandoff] = useState<{ handoff: string; hubUrl: string } | null>(null);
     const [hubAuthRejectedPrompt, setHubAuthRejectedPrompt] = useState(false);
     const [pythonEnvironments, setPythonEnvironments] = useState<any[]>([]);
-    const [envCheckInterval, setEnvCheckInterval] = useState<number>(7);
     const [uiZoom, setUiZoom] = useState<number>(1);
     const [uiZoomAuto, setUiZoomAuto] = useState<boolean>(true);
     const [chatFontSize, setChatFontSize] = useState<number>(14);
     const [chatFontFamily, setChatFontFamily] = useState<string>("system");
     const [codingFontFamily, setCodingFontFamily] = useState<string>("system");
     const [chatBubblesEnabled, setChatBubblesEnabled] = useState(true);
+    const [previewAutoOpenEnabled, setPreviewAutoOpenEnabled] = useState(true);
     // Startup hydration reads are tagged with these counters. A user choice or a
     // config-changed payload bumps the matching counter so an earlier read cannot
     // overwrite that newer value. The config-load retry closes the loading shell
@@ -770,6 +775,8 @@ function App() {
     const codingFontFamilyDraftRef = useRef<string | null>(null);
     const chatBubblesEpochRef = useRef(0);
     const chatBubblesDraftRef = useRef<boolean | null>(null);
+    const previewAutoOpenEpochRef = useRef(0);
+    const previewAutoOpenDraftRef = useRef<boolean | null>(null);
     const selectChatFontSize = useCallback((value: number | ((current: number) => number)) => {
         assistantFontEpochRef.current.size += 1;
         setChatFontSize(value);
@@ -788,6 +795,17 @@ function App() {
         chatBubblesEpochRef.current += 1;
         setChatBubblesEnabled(enabled);
     }, []);
+    // Every write of the preview-auto-open switch also moves the module gate
+    // the code-preview event handler reads, so a flip takes effect without a
+    // remount even while the settings page keeps the panel mounted.
+    const applyPreviewAutoOpenEnabled = useCallback((enabled: boolean) => {
+        notePreviewAutoOpenGate(enabled);
+        setPreviewAutoOpenEnabled(enabled);
+    }, []);
+    const selectPreviewAutoOpenEnabled = useCallback((enabled: boolean) => {
+        previewAutoOpenEpochRef.current += 1;
+        applyPreviewAutoOpenEnabled(enabled);
+    }, [applyPreviewAutoOpenEnabled]);
     const [pendingVEOpen, setPendingVEOpen] = useState<VirtualEmployeeEntry | null>(null);
     const [pendingHistoryDiscussionOpen, setPendingHistoryDiscussionOpen] = useState<HistoryDiscussionSummary | null>(null);
     const [pendingProjectTabOpen, setPendingProjectTabOpen] = useState<CodingTaskLaunch | null>(null);
@@ -2416,9 +2434,8 @@ function App() {
             });
         })).catch(() => {});
 
-        // Load environment check interval and check if due
-        callBackend(() => GetEnvCheckInterval()).then(val => setEnvCheckInterval(val)).catch(() => {});
-
+        // Check whether an environment check is due (interval comes back with
+        // the dialog's message; the settings-side interval editor is gone).
         void languageReady.then((initialLang) => callBackend(() => ShouldCheckEnvironment()).then(due => {
             if (due) {
                 // Fetch interval again to use in message
@@ -2469,7 +2486,8 @@ function App() {
         // config echo while this load is in flight moves the epoch, and the
         // recovered snapshot must not turn the switch back.
         const bubbleHydrationEpoch = chatBubblesEpochRef.current;
-        const applyStartupAssistantFonts = (loaded: { chat_font_size?: number; chat_font_family?: string; coding_font_family?: string; chat_bubbles_enabled?: boolean } | null | undefined) => {
+        const previewAutoOpenHydrationEpoch = previewAutoOpenEpochRef.current;
+        const applyStartupAssistantFonts = (loaded: { chat_font_size?: number; chat_font_family?: string; coding_font_family?: string; chat_bubbles_enabled?: boolean; preview_auto_open?: boolean } | null | undefined) => {
             // The retry closes the shell without waiting for GetChatFontSize.
             // Apply the size already on this config, clamped the same way as
             // GetChatFontSize, so the transcript does not stay at 14 until that read returns.
@@ -2516,6 +2534,20 @@ function App() {
                     if (chatBubblesEpochRef.current !== bubbleHydrationEpoch) return;
                     if (chatBubblesDraftRef.current != null) return;
                     setChatBubblesEnabled(on !== false);
+                }).catch(() => {});
+            }
+            if (previewAutoOpenEpochRef.current === previewAutoOpenHydrationEpoch) {
+                const startupPreviewAutoOpen = previewAutoOpenFromRead(loaded?.preview_auto_open, previewAutoOpenDraftRef.current, previewAutoOpenHydrationEpoch, previewAutoOpenEpochRef.current);
+                if (startupPreviewAutoOpen) {
+                    if (previewAutoOpenEchoClearsDraft(startupPreviewAutoOpen.enabled, previewAutoOpenDraftRef.current, serialNewestHasStarted(previewAutoOpenSaveQueue))) {
+                        previewAutoOpenDraftRef.current = null;
+                    }
+                    applyPreviewAutoOpenEnabled(startupPreviewAutoOpen.enabled);
+                }
+                callBackend(() => GetPreviewAutoOpen()).then((on) => {
+                    if (previewAutoOpenEpochRef.current !== previewAutoOpenHydrationEpoch) return;
+                    if (previewAutoOpenDraftRef.current != null) return;
+                    applyPreviewAutoOpenEnabled(on !== false);
                 }).catch(() => {});
             }
         };
@@ -2627,7 +2659,7 @@ function App() {
         });
 
         // Listen for external config changes (e.g. from Tray)
-        const applyConfigChange = (cfg: corelib.AppConfig, bubbleEpochAtRead?: number) => {
+        const applyConfigChange = (cfg: corelib.AppConfig, bubbleEpochAtRead?: number, previewEpochAtRead?: number) => {
             setConfig(cfg);
             // Prefer the payload's zoom field to avoid an extra backend round-trip.
             if (typeof cfg.ui_zoom_factor === 'number') {
@@ -2715,6 +2747,15 @@ function App() {
                 chatBubblesEpochRef.current += 1;
                 setChatBubblesEnabled(bubbles.enabled);
             }
+            const previewEpoch = previewEpochAtRead ?? previewAutoOpenEpochRef.current;
+            const previewAutoOpen = previewAutoOpenFromRead(cfg.preview_auto_open, previewAutoOpenDraftRef.current, previewEpoch, previewAutoOpenEpochRef.current);
+            if (previewAutoOpen) {
+                if (previewAutoOpenEchoClearsDraft(previewAutoOpen.enabled, previewAutoOpenDraftRef.current, serialNewestHasStarted(previewAutoOpenSaveQueue))) {
+                    previewAutoOpenDraftRef.current = null;
+                }
+                previewAutoOpenEpochRef.current += 1;
+                applyPreviewAutoOpenEnabled(previewAutoOpen.enabled);
+            }
             const tool = normalizeToolTab(cfg.active_tool);
             setActiveTool(tool);
             const toolCfg = (cfg as any)[tool];
@@ -2731,8 +2772,9 @@ function App() {
                 return;
             }
             const bubbleEpoch = chatBubblesEpochRef.current;
+            const previewEpoch = previewAutoOpenEpochRef.current;
             void callBackend(() => LoadConfigForUI()).then((loaded) => {
-                applyConfigChange(loaded, bubbleEpoch);
+                applyConfigChange(loaded, bubbleEpoch, previewEpoch);
             }).catch((err) => {
                 console.warn('Failed to reload config after config event:', err);
             });
@@ -6491,7 +6533,7 @@ ${instruction}`;
                     railCollapsed={navRailCollapsed}
                     onToggleRail={toggleNavRailCollapsed}
                 />}
-                {navTab !== 'ai' && navTab !== 'utilities' && navTab !== 'tools' && <div className="main-content elegant-scrollbar app-main-content" data-nav-tab={navTab} style={navTab === 'skills' || navTab === 'bots' ? { display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden' } : undefined}>
+                {navTab !== 'ai' && navTab !== 'utilities' && navTab !== 'tools' && <div className="main-content elegant-scrollbar app-main-content" data-nav-tab={navTab} style={navTab === 'skills' || navTab === 'bots' || navTab === 'plugins' ? { display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden' } : undefined}>
                 {navTab === 'bots' && <BotsPageErrorBoundary lang={lang}><Suspense fallback={<div role="status">{localizeText('Loading bots…', '正在加载 Bot…', '正在載入 Bot…')}</div>}><DesktopBotWorkspace lang={lang} userId={desktopBotAccountId(config)} /></Suspense></BotsPageErrorBoundary>}
                 {/* Settings is outside page Suspense. General panels are eager so the default
                     open path never depends on a lazy chunk (OEM intermittent blank fix). */}
@@ -6507,8 +6549,6 @@ ${instruction}`;
                             config={config}
                             setConfig={setConfig}
                             onLanguageChange={handleLangChange}
-                            envCheckInterval={envCheckInterval}
-                            setEnvCheckInterval={setEnvCheckInterval}
                             isWindows={isWindows}
                             patchConfigFields={patchConfigFieldsForSettings}
                             onLLMStatusChange={handleSettingsLLMStatusChange}
@@ -6594,6 +6634,9 @@ ${instruction}`;
                             chatBubblesEnabled={chatBubblesEnabled}
                             setChatBubblesEnabled={selectChatBubblesEnabled}
                             chatBubblesDraftRef={chatBubblesDraftRef}
+                            previewAutoOpenEnabled={previewAutoOpenEnabled}
+                            setPreviewAutoOpenEnabled={selectPreviewAutoOpenEnabled}
+                            previewAutoOpenDraftRef={previewAutoOpenDraftRef}
                         />
                 ) : (
                 <Suspense
@@ -6712,6 +6755,13 @@ ${instruction}`;
 
                     {navTab === 'mcp' && (
                         <MCPPage translate={translate} />
+                    )}
+
+                    {pluginsEnabled && navTab === 'plugins' && (
+                        <PluginsPage projectDir={resolvedLaunchProject?.path || ''} onOpenPluginUI={(name) => {
+                            switchTool('ai');
+                            window.dispatchEvent(new CustomEvent('maclaw:open-plugin-preview', { detail: name }));
+                        }} />
                     )}
 
                     {navTab === 'about' && (

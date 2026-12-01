@@ -20037,6 +20037,15 @@ button.tbk-pill {
     gap: 14px;
 }
 
+/* Two related cards share one row (缩放+字号 / 气泡+预览弹出). auto-fit on a
+   350px floor collapses to one column when the panel is too narrow for the
+   slider row's 290px minimum — container-driven, no media query needed. */
+.ui-settings-pair {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 350px), 1fr));
+    gap: 14px;
+}
+
 .ui-settings-card {
     display: grid;
     gap: 12px;
@@ -27205,6 +27214,21 @@ button.tbk-pill {
 .aamd-kb-thumb-wrap { margin: 6px 0; max-width: 100%; min-width: 0; box-sizing: border-box; overflow: hidden; }
 .aamd-table-wrap { width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; margin: 6px 0; white-space: normal; }
 .aamd-chip-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0; }
+/* Message-card action row (开始实施 / 直接执行 / 拒绝此规划 …): a bit more air
+   than the field-chip rows so the CTA group reads as its own block. */
+.aamd-actions-row { gap: 8px; margin: 10px 0 2px; }
+/* Action buttons: shape and hierarchy live here; per-button theme colors stay
+   inline (ghost buttons set no inline background so this hover wash applies). */
+.aamd-action-btn { display: inline-flex; align-items: center; justify-content: center; min-height: 30px; padding: 4px 14px; border: 1px solid; border-radius: 8px; background: transparent; font-family: inherit; font-size: 12px; font-weight: 500; line-height: 1.35; max-width: 100%; min-width: 36px; overflow-wrap: anywhere; text-align: center; white-space: normal; cursor: pointer; transition: background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease, filter 120ms ease, opacity 120ms ease; }
+.aamd-action-btn:hover:not(:disabled):not(.aamd-action-btn--primary) { background: color-mix(in srgb, currentColor 7%, transparent); }
+.aamd-action-btn--primary { font-weight: 600; }
+.aamd-action-btn--primary:hover:not(:disabled) { filter: brightness(1.04); box-shadow: 0 2px 8px color-mix(in srgb, var(--theme-primary, #2e75cb) 28%, transparent); }
+.aamd-action-btn:disabled { cursor: default; }
+/* Plan-approval headings (## 需要确认执行计划 / ## 需求理解): the accent tick
+   marks the gate moment inside the streamed transcript. inline-block keeps
+   normal wrapping (a flex row would fight long inline content). */
+.aamd-plan-title { border-bottom: 1px solid color-mix(in srgb, var(--theme-primary, #2e75cb) 22%, transparent); padding-bottom: 0.2em; }
+.aamd-plan-title::before { content: ''; display: inline-block; width: 3px; height: 0.95em; margin-right: 8px; border-radius: 999px; background: var(--theme-primary, #2e75cb); vertical-align: -0.08em; }
 .aamd-msg-user { display: flex; flex-direction: column; align-items: flex-end; margin: 10px 0; }
 .aamd-msg-ai { display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-start; margin: 10px 0; }
 .aamd-btw-details { margin: 2px 0 4px 0; }
@@ -27600,7 +27624,7 @@ button.tbk-pill {
 .rsc-live-actions { display: flex; gap: 8px; }
 
 /* CodingAgentPlanChecklist.tsx — summary bar; the T1/T2 list floats on hover. */
-.capc-checklist { position: relative; padding: 6px 10px; border-radius: 12px; box-shadow: 0 4px 16px rgba(34, 56, 82, 0.06); font-size: 12px; line-height: 1.45; }
+.capc-checklist { position: relative; padding: 6px 12px; border-radius: var(--radius-lg, 12px); box-shadow: 0 2px 10px rgba(34, 56, 82, 0.05), 0 1px 3px rgba(34, 56, 82, 0.04); font-size: 12px; line-height: 1.45; }
 .capc-checklist.capc-open { z-index: 6; }
 /* The changed-files chip (CodingAgentFileChanges) owns its open state, so the
    host bar cannot carry a class for it. Lift whichever bar shows the open
@@ -27662,12 +27686,12 @@ button.tbk-pill {
 .capc-hover.capc-open .capc-popover { pointer-events: auto; visibility: visible; }
 /* border-box keeps the padding and border inside the height cap.
    content-box lets a full list stick about 18px into the task header. */
-.capc-popover-card { box-sizing: border-box; max-height: min(320px, var(--capc-room, 42vh)); overflow: auto; overscroll-behavior: contain; padding: 8px 10px; border-radius: 12px; box-shadow: 0 12px 32px rgba(34, 56, 82, 0.16); }
+.capc-popover-card { box-sizing: border-box; max-height: min(320px, var(--capc-room, 42vh)); overflow: auto; overscroll-behavior: contain; padding: 8px 10px; border-radius: 14px; box-shadow: 0 8px 24px rgba(34, 56, 82, 0.12), 0 2px 6px rgba(34, 56, 82, 0.08); }
 .capc-body-flow { min-height: 0; display: flex; flex-direction: column; gap: 8px; padding: 1px 0 2px; }
 .capc-understanding { padding: 7px 9px; border-radius: 8px; }
 .capc-u-title { font-weight: 600; margin-bottom: 3px; }
 .capc-steps { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
-.capc-step { display: flex; gap: 8px; align-items: baseline; padding: 2px 6px; margin: 0 -6px; border-radius: 6px; transition: background-color 0.15s ease; }
+.capc-step { display: flex; gap: 8px; align-items: baseline; padding: 4px 8px; margin: 0 -8px; border-radius: 8px; transition: background-color 0.15s ease; }
 .capc-step:hover { background: color-mix(in srgb, var(--theme-primary, #2f5f98) 4%, transparent); }
 .capc-step-main { display: flex; flex-direction: column; min-width: 0; flex: 1; }
 .capc-step-note { font-weight: 400; white-space: pre-wrap; max-width: 100%; }
@@ -27681,10 +27705,15 @@ button.tbk-pill {
    already caps the border; inheriting it would also break T10 and the buttons. */
 .capc-step-title { min-width: 0; flex: 1; overflow-wrap: anywhere; }
 [data-testid='coding-agent-plan-understanding'] { overflow-wrap: anywhere; }
-.capc-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
-.capc-gate { min-height: 27px; padding: 0 12px; border-radius: 6px; font: inherit; font-size: 12px; line-height: 1; cursor: pointer; }
+.capc-actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 8px; }
+/* Gate CTAs: colors arrive as --capc-gate-* custom properties from the
+   component (theme chrome stays dynamic), so hover can win the cascade
+   without fighting inline backgrounds. */
+.capc-gate { min-height: 29px; padding: 0 14px; border-radius: 8px; font: inherit; font-size: 12px; font-weight: 500; line-height: 1; cursor: pointer; background: var(--capc-gate-bg, transparent); color: var(--capc-gate-fg, inherit); border: 1px solid var(--capc-gate-bd, transparent); transition: background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease, filter 120ms ease; }
 .capc-gate:disabled { cursor: not-allowed; opacity: 0.55; }
-.capc-gate:hover:not(:disabled) { filter: brightness(0.97); }
+.capc-gate--primary { font-weight: 600; }
+.capc-gate--primary:hover:not(:disabled) { filter: brightness(1.04); box-shadow: 0 2px 8px color-mix(in srgb, var(--theme-primary, #2e75cb) 28%, transparent); }
+.capc-gate--ghost:hover:not(:disabled) { background: color-mix(in srgb, currentColor 7%, var(--capc-gate-bg, transparent)); border-color: color-mix(in srgb, currentColor 30%, var(--capc-gate-bd, transparent)); }
 @keyframes capc-pulse { 0%, 100% { transform: scale(1); opacity: 1; } 50% { transform: scale(0.7); opacity: 0.55; } }
 @keyframes capc-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) {
@@ -30525,11 +30554,25 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 .aap-plan-col { display: flex; flex-direction: column; gap: 6px; }
 .aap-plan-actions { display: flex; gap: 8px; justify-content: flex-end; }
 .aap-chip-row { margin-top: 4px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11px; }
-.aap-pending-approval { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+/* Segmented chips (任务处理 / Worktree rows in the coding control popover).
+   Shape lives here; the active/idle colors stay inline — they come from the
+   theme-derived CodingBannerChrome, which CSS cannot see. Radius follows the
+   shell ladder (--radius-md): the popover-level button rule
+   ([data-testid='coding-control-popover'] button, 110-mc-app-shell.css) wins
+   over a smaller value anyway, so state it honestly. */
+.aap-seg-btn { height: 24px; padding: 0 10px; border-radius: var(--radius-md, 8px); font-size: 11px; line-height: 1; font-family: inherit; transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease; }
+.aap-seg-btn--primary { font-weight: 600; }
+/* 计划待批准 callout strip: a quiet primary wash so the approval row reads as
+   the panel's pending action instead of one more chip row. */
+.aap-pending-approval { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 6px; padding: 6px 10px; border-radius: 10px; background: color-mix(in srgb, var(--theme-primary, #2e75cb) 6%, transparent); border: 1px solid color-mix(in srgb, var(--theme-primary, #2e75cb) 22%, transparent); }
 .aap-step-icon { width: 14px; flex-shrink: 0; text-align: center; }
 .aap-strong { font-weight: 600; }
 .aap-step-summary { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: normal; }
-.aap-step-status { opacity: 0.8; flex-shrink: 0; }
+/* Status readout as a quiet pill. Default muted (pending / skipped /
+   interrupted / held stay calm); 120-app-responsive.css tints the color per
+   row data-status (running/completed/failed), and the currentColor wash and
+   border follow automatically. */
+.aap-step-status { flex-shrink: 0; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; color: var(--theme-text-muted, #5b6b80); background: color-mix(in srgb, currentColor 8%, transparent); border: 1px solid color-mix(in srgb, currentColor 20%, transparent); }
 .aap-bg-verify { max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .aap-conflicts-btn { border: none; background: transparent; color: var(--theme-danger); font-weight: 600; font-size: 11px; cursor: pointer; padding: 0; }
 .aap-log-head { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 2px; align-items: center; }
@@ -30787,6 +30830,15 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
   margin: auto;
 }
 .mc-task-execution-actions .task-icon-btn[aria-busy="true"] svg { opacity: 0.3; }
+.mc-task-execution-actions .task-voice-btn[data-playing="true"] svg {
+  animation: task-voice-pulse 1s ease-in-out infinite;
+}
+@keyframes task-voice-pulse {
+  50% { opacity: 0.45; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mc-task-execution-actions .task-voice-btn[data-playing="true"] svg { animation: none; }
+}
 /* Companion title bar: same control, sized and skinned to the
    .file-companion-tool row (the cluster-scoped task-header skin does not
    reach this bar, so the palette repeats here). */
@@ -32732,6 +32784,74 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
 }
+/* A cut-off title or body opens the full notice. The help cursor marks the
+   card; buttons keep the pointer, and the reading panel selects as text. */
+.mc-pinned-banner[data-truncated='true'] {
+  cursor: help;
+}
+.mc-pinned-banner[data-truncated='true'] button {
+  cursor: pointer;
+}
+.mc-pinned-banner__preview {
+  position: absolute;
+  z-index: 2;
+  box-sizing: border-box;
+}
+.mc-pinned-banner__preview:focus {
+  outline: none;
+}
+.mc-pinned-banner__preview:focus-visible .mc-pinned-banner__preview-card {
+  outline: 2px solid var(--mc-accent, #2e75cb);
+  outline-offset: 2px;
+}
+/* Upward only. A panel beside the card leaves the sidebar shell and is clipped. */
+.mc-pinned-banner__preview[data-side='above'] {
+  left: 0;
+  right: 0;
+  bottom: 100%;
+  padding-bottom: 8px;
+}
+.mc-pinned-banner__preview-card {
+  overflow: auto;
+  overscroll-behavior: contain;
+  box-sizing: border-box;
+  padding: 12px 14px;
+  border: 1px solid var(--theme-border, #dce6f2);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--theme-surface, #ffffff) 94%, transparent);
+  backdrop-filter: blur(24px) saturate(1.4);
+  box-shadow: 0 12px 32px rgba(20, 35, 60, .18);
+  color: var(--theme-text-primary, #17212f);
+}
+.mc-pinned-banner[data-truncated='true'] .mc-pinned-banner__preview-card {
+  cursor: auto;
+}
+.mc-pinned-banner__preview-title {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--theme-text-primary, #17212f);
+  overflow-wrap: anywhere;
+}
+.mc-pinned-banner__preview-title + .notification-markdown-content {
+  margin-top: 6px;
+}
+.mc-pinned-banner__preview-card .notification-markdown-content {
+  font-size: 13px;
+}
+.mc-pinned-banner__preview-card .ndet-p:first-child {
+  margin-top: 0;
+}
+.mc-pinned-banner__preview-card .ndet-p:last-child {
+  margin-bottom: 0;
+}
+.mc-pinned-banner__preview-pre {
+  margin: 8px 0;
+  max-width: 100%;
+  overflow: auto;
+  /* Keep fence indentation and newlines, and wrap a long line inside the card. */
+  white-space: pre-wrap;
+}
 .mc-pinned-banner__footer {
   display: flex;
   align-items: center;
@@ -32963,7 +33083,8 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 }
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
   .mc-pinned-banner,
-  .mc-workbench-status-popover {
+  .mc-workbench-status-popover,
+  .mc-pinned-banner__preview-card {
     background: var(--theme-surface, #ffffff);
     backdrop-filter: none;
   }
@@ -34289,8 +34410,10 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* No color lock here: the status pill (.aap-step-status) must inherit the
+   row's data-status tint (120 rules) so its currentColor wash follows the
+   state; the pill keeps its own muted default for unlisted statuses. */
 .mc-execution-step > span:last-child {
-  color: var(--theme-text-muted) !important;
   font-size: 11px;
   white-space: nowrap;
 }
@@ -43813,10 +43936,15 @@ body.companion-pdf-translation-dragging * {
   border-color: var(--mc-wait-border) !important;
   color: var(--mc-wait) !important;
 }
+/* Pending plan-steps are the calm default state, not a warning: a five-row
+   待确认 list painted the whole panel amber under the old --theme-warning
+   wash. Reuse the header pill's quiet primary-wash trio (--mc-wait-*) with a
+   muted row so pending recedes and running/completed/failed stay the loud
+   states. Amber stays reserved for genuine needs-action chips. */
 #App .mc-execution-step[data-status='pending'] {
-  background: color-mix(in srgb, var(--theme-warning) 11%, var(--mc-surface)) !important;
-  border-color: color-mix(in srgb, var(--theme-warning) 34%, var(--mc-line)) !important;
-  color: var(--theme-warning) !important;
+  background: var(--mc-wait-bg) !important;
+  border-color: var(--mc-wait-border) !important;
+  color: var(--mc-muted) !important;
 }
 #App .mc-task-execution-status[data-status='failed'],
 #App .mc-task-execution-status[data-status='cancelled'],
@@ -43826,6 +43954,15 @@ body.companion-pdf-translation-dragging * {
   border-color: color-mix(in srgb, var(--theme-danger) 34%, var(--mc-line)) !important;
   color: var(--theme-danger) !important;
 }
+/* Status pill tint (the pill's own default in 100-pet-store-mc.css is muted;
+   these win on selector specificity alone, no forced precedence needed).
+   The pill's currentColor wash and border follow the tint automatically. */
+#App .mc-execution-step[data-status='running'] .aap-step-status { color: var(--mc-accent-strong); }
+#App .mc-execution-step[data-status='completed'] .aap-step-status,
+#App .mc-execution-step[data-status='passed'] .aap-step-status { color: var(--mc-done); }
+#App .mc-execution-step[data-status='failed'] .aap-step-status,
+#App .mc-execution-step[data-status='verify_failed'] .aap-step-status,
+#App .mc-execution-step[data-status='cancelled'] .aap-step-status { color: var(--theme-danger); }
 
 #App :where(.global-status-bar, .status-bar, .bottom-status-bar) {
   background: var(--mc-muted-surface) !important;

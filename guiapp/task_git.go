@@ -18,6 +18,7 @@ const (
 	taskGitOriginTagPrefix  = "task_git_origin:"
 	taskGitRepoTagPrefix    = "task_git_repo:"
 	taskGitRefTagPrefix     = "task_git_ref:"
+	taskGitDirTagPrefix     = "task_git_dir:"
 )
 
 var taskGitTagPrefixes = []string{
@@ -25,6 +26,7 @@ var taskGitTagPrefixes = []string{
 	taskGitOriginTagPrefix,
 	taskGitRepoTagPrefix,
 	taskGitRefTagPrefix,
+	taskGitDirTagPrefix,
 }
 
 var taskGitFlush = func(store *memory.Store) error { return store.Flush() }
@@ -95,6 +97,11 @@ func (a *App) ConnectTaskGit(projectPath string, body CloudGitConnect) (CloudGit
 	}
 	if view.Ref != "" {
 		gitTags = append(gitTags, taskGitRefTagPrefix+view.Ref)
+	}
+	// An empty directory clears a previous subdirectory. Ref stays when the
+	// same repository is saved without one; the directory does not.
+	if view.Dir != "" {
+		gitTags = append(gitTags, taskGitDirTagPrefix+view.Dir)
 	}
 
 	identityPath := taskArtifactIdentityPath(projectPath, rec.Tags)
@@ -291,6 +298,12 @@ func normalizeTaskGitConnect(body CloudGitConnect) (CloudGitPublic, error) {
 			return CloudGitPublic{}, fmt.Errorf("GitHub 仓库地址必须属于 github.com")
 		}
 		origin = "https://github.com"
+	} else if host := hostOfOrigin(origin); host == "github.com" || host == "www.github.com" {
+		return CloudGitPublic{}, fmt.Errorf("GitLab 站点地址不能是 github.com")
+	}
+	dir, err := normalizeTaskGitDir(body.Dir)
+	if err != nil {
+		return CloudGitPublic{}, err
 	}
 
 	repo := strings.Trim(strings.TrimSpace(body.Repo), "/")
@@ -325,7 +338,43 @@ func normalizeTaskGitConnect(body CloudGitConnect) (CloudGitPublic, error) {
 		Origin:    origin,
 		Repo:      repo,
 		Ref:       ref,
+		Dir:       dir,
 	}, nil
+}
+
+// normalizeTaskGitDir accepts a repository-relative subdirectory and returns
+// "" for the repository root. Leading "./" and slashes are the root, not a
+// directory. ".." and absolute paths are rejected.
+func normalizeTaskGitDir(raw string) (string, error) {
+	dir := strings.TrimSpace(raw)
+	if dir == "" {
+		return "", nil
+	}
+	dir = strings.ReplaceAll(dir, "\\", "/")
+	for strings.HasPrefix(dir, "./") {
+		dir = strings.TrimPrefix(dir, "./")
+	}
+	dir = strings.Trim(dir, "/")
+	if dir == "" || dir == "." {
+		return "", nil
+	}
+	if len([]rune(dir)) > 200 {
+		return "", fmt.Errorf("子目录路径过长")
+	}
+	if strings.Contains(dir, ":") {
+		return "", fmt.Errorf("子目录必须是仓库内的相对路径")
+	}
+	for _, part := range strings.Split(dir, "/") {
+		if part == "" || part == "." || part == ".." {
+			return "", fmt.Errorf("子目录路径无效")
+		}
+		for _, r := range part {
+			if unicode.IsControl(r) {
+				return "", fmt.Errorf("子目录路径无效")
+			}
+		}
+	}
+	return dir, nil
 }
 
 func validTaskGitRef(ref string) bool {
@@ -358,17 +407,30 @@ func taskGitViewFromTags(tags []string) CloudGitPublic {
 			view.Repo = strings.TrimPrefix(tag, taskGitRepoTagPrefix)
 		case strings.HasPrefix(tag, taskGitRefTagPrefix):
 			view.Ref = strings.TrimPrefix(tag, taskGitRefTagPrefix)
+		case strings.HasPrefix(tag, taskGitDirTagPrefix):
+			view.Dir = strings.TrimPrefix(tag, taskGitDirTagPrefix)
 		}
 	}
 	if view.Service == "" || view.Repo == "" {
 		return CloudGitPublic{}
 	}
+	// A bad subdirectory must not hide the repository itself.
 	normalized, err := normalizeTaskGitConnect(CloudGitConnect{
 		Service: view.Service,
 		Origin:  view.Origin,
 		Repo:    view.Repo,
 		Ref:     view.Ref,
+		Dir:     view.Dir,
 	})
+	if err != nil && view.Dir != "" {
+		view.Dir = ""
+		normalized, err = normalizeTaskGitConnect(CloudGitConnect{
+			Service: view.Service,
+			Origin:  view.Origin,
+			Repo:    view.Repo,
+			Ref:     view.Ref,
+		})
+	}
 	if err != nil {
 		return CloudGitPublic{}
 	}

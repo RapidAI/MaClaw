@@ -758,3 +758,19 @@ func TestScheduleFiringDoesNotShareTheSessionRecoveryTask(t *testing.T) {
 		t.Fatalf("chat conversation=%q", got)
 	}
 }
+
+func TestDesktopRecSanitizePublishExpectDropsImpossiblePublished(t *testing.T) {
+	got, dropped := desktopRecSanitizePublishExpect([]string{"pictures_kept>=5", "published==1", "regression==0"})
+	want := []string{"pictures_kept>=3", "regression==0"}
+	if len(got) != len(want) {
+		t.Fatalf("got %v want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("got %v want %v", got, want)
+		}
+	}
+	if len(dropped) != 1 || dropped[0] != "published==1" {
+		t.Fatalf("dropped %v", dropped)
+	}
+}

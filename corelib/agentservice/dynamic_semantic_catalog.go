@@ -88,3 +88,40 @@ func ProjectSkillDynamicProvider(entry SkillToolEntry) (coretool.ProviderSpec, m
 	}
 	return provider, definition, binding, nil
 }
+
+// ProjectPluginDynamicProvider turns one contract-backed go_module tool into
+// a semantic catalog provider. An entry whose contract does not validate is
+// quarantined. The model function is plugin__<id>__<tool>. The plugin does
+// not choose that name, and its description is not copied into the prompt.
+func ProjectPluginDynamicProvider(entry PluginToolEntry) (coretool.ProviderSpec, map[string]interface{}, PluginToolBinding, error) {
+	binding, err := BindPluginTool(entry)
+	if err != nil {
+		return coretool.ProviderSpec{}, nil, PluginToolBinding{}, err
+	}
+	contract := entry.Contract
+	if strings.TrimSpace(string(contract.TrustTier)) == "" {
+		contract.TrustTier = coretool.TrustTierUnreviewed
+	}
+	if strings.TrimSpace(contract.ObservedBindingDigest) == "" {
+		contract.ObservedBindingDigest = binding.SchemaDigest
+	}
+	provider, definition, err := (coretool.DynamicProviderDescriptor{
+		Kind:                 "plugin",
+		ProviderID:           binding.PluginID,
+		ImplementationID:     binding.ToolName,
+		ObservedSchemaDigest: binding.SchemaDigest,
+		ContractDigest:       binding.ContractDigest,
+		Provides:             contract.Provisions,
+		Consumes:             contract.Consumes,
+		Produces:             contract.Produces,
+		Effects:              contract.Effects,
+		Ready:                true,
+		ChannelScopes:        nil,
+		TrustTier:            contract.TrustTier,
+		InvocationSchema:     safeMCPInvocationSchema(entry.InputSchema),
+	}).Project()
+	if err != nil {
+		return coretool.ProviderSpec{}, nil, PluginToolBinding{}, fmt.Errorf("project plugin binding: %w", err)
+	}
+	return provider, definition, binding, nil
+}

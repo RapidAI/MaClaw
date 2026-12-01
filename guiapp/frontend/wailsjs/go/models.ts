@@ -2389,6 +2389,7 @@ export namespace corelib {
 	    capability_market_policy?: CapabilityMarketPolicy;
 	    maclaw_debug_tool_calls?: boolean;
 	    show_ai_trace_entry?: boolean;
+	    show_token_usage?: boolean;
 	    show_app_entry?: boolean;
 	    show_workflow_entry?: boolean;
 	    show_utilities_entry?: boolean;
@@ -2524,6 +2525,7 @@ export namespace corelib {
 	    tts_voice_id?: string;
 	    tts_auto_voice_summary?: boolean;
 	    bot_voice_readback_enabled?: boolean;
+	    agent_voice_readback_enabled?: boolean;
 	    audio_input_device_id?: string;
 	    audio_output_device_id?: string;
 	    screen_parsing_enabled?: boolean;
@@ -2532,6 +2534,7 @@ export namespace corelib {
 	    chat_font_family?: string;
 	    coding_font_family?: string;
 	    chat_bubbles_enabled?: boolean;
+	    preview_auto_open?: boolean;
 	    ssh_hosts?: SSHHostEntry[];
 	    knowledge_skill_token_budget: number;
 	    knowledge_vision_llm?: KnowledgeVisionLLMConfig;
@@ -2700,6 +2703,7 @@ export namespace corelib {
 	        this.capability_market_policy = this.convertValues(source["capability_market_policy"], CapabilityMarketPolicy);
 	        this.maclaw_debug_tool_calls = source["maclaw_debug_tool_calls"];
 	        this.show_ai_trace_entry = source["show_ai_trace_entry"];
+	        this.show_token_usage = source["show_token_usage"];
 	        this.show_app_entry = source["show_app_entry"];
 	        this.show_workflow_entry = source["show_workflow_entry"];
 	        this.show_utilities_entry = source["show_utilities_entry"];
@@ -2835,6 +2839,7 @@ export namespace corelib {
 	        this.tts_voice_id = source["tts_voice_id"];
 	        this.tts_auto_voice_summary = source["tts_auto_voice_summary"];
 	        this.bot_voice_readback_enabled = source["bot_voice_readback_enabled"];
+	        this.agent_voice_readback_enabled = source["agent_voice_readback_enabled"];
 	        this.audio_input_device_id = source["audio_input_device_id"];
 	        this.audio_output_device_id = source["audio_output_device_id"];
 	        this.screen_parsing_enabled = source["screen_parsing_enabled"];
@@ -2843,6 +2848,7 @@ export namespace corelib {
 	        this.chat_font_family = source["chat_font_family"];
 	        this.coding_font_family = source["coding_font_family"];
 	        this.chat_bubbles_enabled = source["chat_bubbles_enabled"];
+	        this.preview_auto_open = source["preview_auto_open"];
 	        this.ssh_hosts = this.convertValues(source["ssh_hosts"], SSHHostEntry);
 	        this.knowledge_skill_token_budget = source["knowledge_skill_token_budget"];
 	        this.knowledge_vision_llm = this.convertValues(source["knowledge_vision_llm"], KnowledgeVisionLLMConfig);

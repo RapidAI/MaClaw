@@ -145,6 +145,12 @@ func EnsureExternalCapabilityVocabulary(registry *coretool.CapabilityRegistry, c
 		if strings.HasPrefix(string(capID), autoMCPCapabilityPrefix) {
 			summary = installedMCPToolSummary(capID)
 		}
+		if strings.HasPrefix(string(capID), autoPluginCapabilityPrefix) {
+			if err := registry.SetExternalCapabilityCeiling("plugin", pluginEffectCeiling()); err != nil {
+				return fmt.Errorf("set plugin capability ceiling: %w", err)
+			}
+			summary = installedPluginToolSummary(capID)
+		}
 		desc := coretool.CapabilityDescriptor{
 			ID:      capID,
 			Version: "v1",

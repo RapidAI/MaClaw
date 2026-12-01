@@ -96,6 +96,16 @@ func TestSemanticModelFunctionNameIsStableAndIgnoresGrantTokens(t *testing.T) {
 	if got := RenderedSemanticFunctionName(installed, "invoke_turn_b"); got != "tengyun__post_work_log_add" {
 		t.Fatalf("installed mcp name changed with the grant token: %q", got)
 	}
+	plugin := "installed-plugin:plugin__hello__echo:dynamic_plugin_abc"
+	if got := RenderedSemanticFunctionName(plugin, "invoke_turn_a"); got != "plugin__hello__echo" {
+		t.Fatalf("installed plugin rendered as %q", got)
+	}
+	if got := RenderedSemanticFunctionName(plugin, "invoke_turn_b"); got != "plugin__hello__echo" {
+		t.Fatalf("installed plugin name changed with the grant token: %q", got)
+	}
+	if got := InstalledPluginModelFunctionName("hello", "echo"); got != "plugin__hello__echo" {
+		t.Fatalf("installed plugin function = %q", got)
+	}
 	if got := InstalledMCPModelFunctionName("tengyun-mt0y9cwv", "post_work_log_add"); got != "tengyun-mt0y9cwv__post_work_log_add" {
 		t.Fatalf("installed mcp function = %q", got)
 	}

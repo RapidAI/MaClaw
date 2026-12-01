@@ -2,7 +2,7 @@ import { useCallback, useState, useEffect, useRef } from 'react';
 import { SIDEBAR_NAV_RAIL_WIDTH } from './sidebarLayout';
 import { SystemPopupMenu, type SystemMenuItem } from './SystemPopupMenu';
 import type { FavoriteEmployeeSlot } from './FavoriteEmployeeButtons';
-import { BotRailIcon, ConnectMenuGitHubIcon, ConnectMenuHardwareIcon, ConnectMenuIMIcon, ConnectMenuMailIcon, SystemIcon, AboutIcon, SkillsIcon, MCPIcon, GossipIcon, RankingIcon, MobileDocsIcon, KnowledgeIcon, LatexTemplateIcon, ExpertRailIcon, WorkflowIcon, ToolsRailIcon, InviteGiftIcon } from './SidebarNavIcons';
+import { BotRailIcon, ConnectMenuGitHubIcon, ConnectMenuHardwareIcon, ConnectMenuIMIcon, ConnectMenuMailIcon, SystemIcon, AboutIcon, SkillsIcon, MCPIcon, PluginRailIcon, GossipIcon, RankingIcon, MobileDocsIcon, KnowledgeIcon, LatexTemplateIcon, ExpertRailIcon, WorkflowIcon, ToolsRailIcon, InviteGiftIcon } from './SidebarNavIcons';
 import { SidebarBrandHeader, SidebarPrimaryNav, useNavMenuToggles, visibleProFeatureTabs, type ProFeatureTab } from './SidebarNavRailPieces';
 import { openSettingsTab } from '../../utils/settingsNavigation';
 import { connectSoloActive } from '../../utils/settingsSolo';
@@ -130,6 +130,7 @@ export const SidebarNavRail = ({
     const inviteTitle = text('Refer friends', '推荐好友注册', '推薦好友註冊');
     const botTitle = text('A bot is a digital assistant stationed on the remote computer around the clock.', 'Bot为24小时驻守远程电脑上的数字助理。', 'Bot為24小時駐守遠端電腦上的數位助理。');
     const connectorsLabel = text('Connectors', '连接器', '連接器');
+    const pluginsLabel = text('Plugins', '插件', '插件');
     const connectLabel = text('Connect', '连接', '連接');
     const connectTitle = text('Connect chat, email, GitHub and hardware', '连接即时通讯、邮箱、GitHub 和硬件', '連接即時通訊、郵箱、GitHub 和硬體');
     const connectEmailLabel = text('Email', '邮箱', '郵箱');
@@ -145,7 +146,8 @@ export const SidebarNavRail = ({
     const latexTemplatesActive = navTab === LATEX_TEMPLATES_NAV_TAB;
     const systemPageActive = navTab === 'about' || (navTab === 'gossip' && gossipAllowed);
     const systemActiveId = systemPageActive ? navTab : undefined;
-    const extensionsActiveId = navTab === 'skills' || navTab === 'mcp' ? navTab : undefined;
+    const pluginsEnabled = config?.plugins_enabled === true;
+    const extensionsActiveId = navTab === 'skills' || navTab === 'mcp' || navTab === 'plugins' ? navTab : undefined;
     const libraryActiveId = navTab === 'files' ? 'documents' : knowledgeActive ? 'knowledge' : latexTemplatesActive ? LATEX_TEMPLATES_NAV_TAB : undefined;
     const systemMenuItems: SystemMenuItem[] = [
         { id: 'about', icon: <AboutIcon />, label: t('about'), visible: true },
@@ -162,6 +164,7 @@ export const SidebarNavRail = ({
     const extensionsMenuItems: SystemMenuItem[] = [
         { id: 'skills', icon: <SkillsIcon />, label: t('skills'), visible: true },
         { id: 'mcp', icon: <MCPIcon />, label: connectorsLabel, visible: true },
+        { id: 'plugins', icon: <PluginRailIcon />, label: pluginsLabel, visible: pluginsEnabled },
     ];
     const libraryMenuItems: SystemMenuItem[] = [
         { id: 'documents', icon: <MobileDocsIcon />, label: mobileDocsLabel, visible: true },

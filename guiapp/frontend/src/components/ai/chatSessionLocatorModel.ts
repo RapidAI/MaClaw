@@ -35,6 +35,18 @@ export function userTurnScrollTop(nodeTop: number, containerTop: number, contain
 }
 
 /**
+ * Width of the topic line. A wide column keeps the 240px cap. A narrow
+ * column stops the line at the transcript edge so it does not cover the
+ * preview beside the chat. A hidden column (width 0) keeps the cap until
+ * the rail is measured.
+ */
+export function locatorChipMaxWidth(columnWidth: number, navOffset: number, chipLeft: number): number {
+    if (columnWidth <= 0) return 240;
+    const room = columnWidth - navOffset - chipLeft - 12;
+    return Math.max(32, Math.min(240, Math.floor(room)));
+}
+
+/**
  * The open list scrolls itself. A wheel past either end, and any wheel on the
  * closed ticks, belongs to the transcript underneath.
  */

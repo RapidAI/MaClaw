@@ -1,6 +1,7 @@
 package embedding
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"math"
@@ -245,7 +246,7 @@ func (q *Qwen3Embedder) embedBatchGPU(texts []string) (res [][]float32, ok bool)
 	pending := make([]int, 0, len(ids))
 	for i := range ids {
 		if vkActive && len(ids[i]) > qwen3VKMaxSeqTokens {
-			v, err := q.embed(texts[i], 1)
+			v, err := q.embed(context.Background(), texts[i], 1)
 			if err != nil {
 				return nil, false
 			}

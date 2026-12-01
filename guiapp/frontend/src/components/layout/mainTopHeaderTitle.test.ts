@@ -51,4 +51,12 @@ describe('getHeaderTitle', () => {
         expect(getHeaderTitle('files', 'zh-Hant', t)).toBe('雲端硬碟');
         expect(getHeaderTitle('files', 'en', t)).toBe('Cloud drive');
     });
+
+    it('names the plugins page instead of skills or MCP', () => {
+        expect(getHeaderTitle('plugins', 'zh-Hans', t)).toBe('插件');
+        expect(getHeaderTitle('plugins', 'zh-Hant', t)).toBe('插件');
+        expect(getHeaderTitle('plugins', 'en', t)).toBe('Plugins');
+        expect(getHeaderTitle('skills', 'zh-Hans', t)).toBe('skills');
+        expect(getHeaderTitle('mcp', 'en', t)).toBe('MCP');
+    });
 });

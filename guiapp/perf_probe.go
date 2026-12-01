@@ -155,32 +155,72 @@ func logPerfTimeline(stage string) {
 	bootLog("%s", line)
 }
 
+// startupSplashYieldLimit is how long the heavy startup body waits for the
+// boot splash before loading models. ServiceStartup schedules that body off
+// the UI thread, so this wait does not hold the window. The splash is the
+// static "环境准备中" document; the renderer reports its first paint once that
+// document has been shown. Eight seconds covers a slow WebView2 environment.
+// A renderer that never reports cannot stall startup past the bound.
+const startupSplashYieldLimit = 8 * time.Second
+
+// startupSplashPaintGrace is how long html-ready may stand in for the paint
+// report. The boot ping fires when the splash document parses. The paint
+// report is sent from the bundle (installPerfReporting), after that document
+// has painted. Releasing the embedding load on the ping, or a few hundred
+// milliseconds later, puts the Vulkan model on the CPU while the bundle is
+// still parsing. The grace covers that parse. A missing paint binding
+// continues when the grace ends instead of holding the whole yield limit.
+const startupSplashPaintGrace = 1500 * time.Millisecond
+
 // waitForFirstPaintOrTimeout blocks until the renderer reports its first
 // painted frame, or until limit elapses.
 //
-// Backend startup runs on its own goroutine and therefore does not block the
-// window, but on a low-core machine it competes with the renderer for CPU and
-// disk while the user is waiting for the first frame. Yielding the heavy init
-// work for that window measurably shortens time-to-first-paint.
+// The heavy body (embedding model, IM handler) shares the CPU and GPU with
+// the first frame. It waits for that paint rather than a fully interactive
+// UI: the paint is the last moment where stealing the machine is visible,
+// and waiting longer only delays the AI stack.
 //
-// It waits for the first paint rather than a fully interactive UI: the paint is
-// the last moment where stealing CPU is visible, and waiting longer only delays
-// the AI stack (which gates cloud task restore) for no perceptual gain.
-//
-// The wait is always bounded, so a renderer that never reports cannot stall
-// startup. It intentionally does not depend on MACLAW_PERF_PROBE: that switch
-// turns off sampling, not a startup behaviour change, and coupling them meant
-// disabling diagnostics also silently disabled the first-paint protection.
+// The wait is always bounded. It intentionally does not depend on
+// MACLAW_PERF_PROBE: that switch turns off sampling, not a startup behaviour
+// change, and coupling them meant disabling diagnostics also silently
+// disabled the first-paint protection.
 func waitForFirstPaintOrTimeout(limit time.Duration) {
+	waitForFirstPaintOrTimeoutStop(limit, nil)
+}
+
+// waitForFirstPaintOrTimeoutStop is waitForFirstPaintOrTimeout with an extra
+// stop hook. Shutdown sets that hook so a quit during the yield returns
+// immediately. A nil stop ignores the hook.
+func waitForFirstPaintOrTimeoutStop(limit time.Duration, stop func() bool) {
 	if limit <= 0 {
 		return
 	}
 	deadline := time.Now().Add(limit)
+	var htmlSeen time.Time
 	for time.Now().Before(deadline) {
+		if stop != nil && stop() {
+			bootLog("startup yield: shutdown began before the splash frame, continuing")
+			return
+		}
 		if firstPaintMark.Load() > 0 || interactiveMark.Load() > 0 {
 			return
 		}
-		time.Sleep(20 * time.Millisecond)
+		if htmlReadyMark.Load() > 0 {
+			if htmlSeen.IsZero() {
+				htmlSeen = time.Now()
+			} else if time.Since(htmlSeen) >= startupSplashPaintGrace {
+				bootLog("startup yield: splash document ready, first paint not reported within %s, continuing", startupSplashPaintGrace)
+				return
+			}
+		}
+		pause := 20 * time.Millisecond
+		if remain := time.Until(deadline); remain < pause {
+			pause = remain
+		}
+		if pause <= 0 {
+			break
+		}
+		time.Sleep(pause)
 	}
 	bootLog("startup yield: first paint not reported within %s, continuing", limit)
 }

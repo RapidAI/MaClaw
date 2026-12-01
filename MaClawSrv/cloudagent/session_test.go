@@ -211,13 +211,14 @@ func TestCustomLLMCarriesWireFieldsToConfig(t *testing.T) {
 	rt := openRuntime(t)
 	spec := putSession(t, rt, "http://127.0.0.1:9")
 	if err := rt.SaveLLM(spec.ID, CustomLLM{
-		URL:           "https://open.bigmodel.cn/api/anthropic",
-		Key:           "zhipu-key",
-		Model:         "glm-5.3-flash",
-		Label:         "智谱编程",
-		Protocol:      "anthropic",
-		AgentType:     "claude code 2.0",
-		ContextLength: 400000,
+		URL:            "https://open.bigmodel.cn/api/anthropic",
+		Key:            "zhipu-key",
+		Model:          "glm-5.3-flash",
+		Label:          "智谱编程",
+		Protocol:       "anthropic",
+		AgentType:      "claude code 2.0",
+		ContextLength:  400000,
+		SupportsVision: true,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -234,6 +235,9 @@ func TestCustomLLMCarriesWireFieldsToConfig(t *testing.T) {
 	}
 	if cfg.URL != "https://open.bigmodel.cn/api/anthropic" || cfg.Model != "glm-5.3-flash" {
 		t.Fatalf("cfg = %+v", cfg)
+	}
+	if !cfg.SupportsVision {
+		t.Fatal("supports vision was dropped")
 	}
 }
 
@@ -260,8 +264,8 @@ func TestCustomLLMLegacyFileInfersAnthropicProtocol(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg := rt.maclawCfg(inst); cfg.Protocol != "openai" {
-		t.Fatalf("protocol = %q", cfg.Protocol)
+	if cfg := rt.maclawCfg(inst); cfg.Protocol != "openai" || cfg.SupportsVision {
+		t.Fatalf("protocol = %q vision = %v", cfg.Protocol, cfg.SupportsVision)
 	}
 	// Desktop providers can carry the dialect on wire_api alone; llm.json
 	// saved from one must resolve anthropic the same way agentservice does.
@@ -2018,5 +2022,58 @@ func TestCloudGetTaskReplaysLastEventsOnly(t *testing.T) {
 	}
 	if list[0].Seq != 6 {
 		t.Fatalf("first replayed seq %d", list[0].Seq)
+	}
+}
+
+// 进度尾仍然只有 40 条。页面图的 id 不在这 40 条里时，visual_previews
+// 仍带着它，桌面才能把磁盘上的 PNG 打开。
+func TestCloudGetTaskKeepsAgedPageShot(t *testing.T) {
+	rt := openRuntime(t)
+	spec := putSession(t, rt, "http://127.0.0.1:9")
+	inst, err := rt.instance(spec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	requestID, created, err := inst.book.Begin("", "task-a", "长回合", base)
+	if err != nil || !created || requestID == "" {
+		t.Fatalf("begin %v %v", err, created)
+	}
+	const shot = `Coding Agent Event: {"event":"tool_finished","detail":"write_file","outcome":"success","visual_preview":{"id":"0123456789abcdef","page":"web/index.html"}}`
+	if err := inst.book.AppendTurnEvent(requestID, "task-a", "progress", shot, base); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 45; i++ {
+		if err := inst.book.AppendTurnEvent(requestID, "task-a", "progress", fmt.Sprintf("步骤%d", i), base.Add(time.Duration(i+1)*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw, err := rt.Control(context.Background(), spec.ID, "user-a", "cloud_get_task", []byte(`{"task_id":"task-a"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var detail struct {
+		Events [][]struct {
+			Text string `json:"text"`
+		} `json:"events"`
+		VisualPreviews [][]struct {
+			ID   string `json:"id"`
+			Page string `json:"page"`
+		} `json:"visual_previews"`
+	}
+	if err := json.Unmarshal(raw, &detail); err != nil {
+		t.Fatal(err)
+	}
+	if len(detail.Events) != 1 || len(detail.Events[0]) != cloudTurnEventsMax {
+		t.Fatalf("events %d", len(detail.Events[0]))
+	}
+	if strings.Contains(detail.Events[0][0].Text, "0123456789abcdef") {
+		t.Fatal("aged shot was copied back into the progress tail")
+	}
+	if len(detail.VisualPreviews) != 1 || len(detail.VisualPreviews[0]) != 1 {
+		t.Fatalf("shots %+v", detail.VisualPreviews)
+	}
+	if detail.VisualPreviews[0][0].ID != "0123456789abcdef" || detail.VisualPreviews[0][0].Page != "web/index.html" {
+		t.Fatalf("shot %+v", detail.VisualPreviews[0][0])
 	}
 }

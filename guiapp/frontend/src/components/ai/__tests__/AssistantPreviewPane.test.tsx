@@ -897,4 +897,53 @@ describe('AssistantPreviewPane', () => {
         expect(screen.getByTestId('assistant-preview-backdrop').style.pointerEvents).toBe('none');
         await waitFor(() => expect(document.querySelector('.mc-assistant-preview-pane')).toBeNull());
     });
+
+    it('shows the plugin preview only while a running plugin page is supplied', () => {
+        const props = {
+            codePreviewState: emptyCodePreviewState,
+            closeCodePreview: vi.fn(),
+            closeDocPreview: vi.fn(),
+            lang: 'en',
+            selectCodeFile: vi.fn(),
+            showAgentView: false,
+            showCodePreview: false,
+            showWorkflowPreview: false,
+            splitRatio: 0.42,
+            startPreviewResize: vi.fn(),
+            theme,
+            workflowState,
+        };
+        const { rerender } = render(<AssistantPreviewPane {...props} />);
+        expect(document.querySelector('[data-preview-mode="plugin"]')).toBeNull();
+        expect(screen.queryByTestId('plugin-preview-frame')).toBeNull();
+
+        rerender(<AssistantPreviewPane {...props} pluginPages={[{ name: 'hello', title: 'Hello', port: 43123 }]} />);
+        const frame = screen.getByTestId('plugin-preview-frame');
+        expect(frame.getAttribute('src')).toBe('http://127.0.0.1:43123/');
+        expect(frame.getAttribute('sandbox')).toBe('allow-scripts allow-forms');
+        expect(screen.getByRole('button', { name: 'Hello' })).toBeTruthy();
+        expect(document.querySelector('[data-preview-mode="plugin"]')).toBeTruthy();
+        rerender(<AssistantPreviewPane {...props} />);
+    });
+
+    it('does not mount a plugin page on the cloud preview', () => {
+        render(<AssistantPreviewPane
+            codePreviewState={activeCodePreviewState}
+            closeCodePreview={vi.fn()}
+            closeDocPreview={vi.fn()}
+            lang="en"
+            selectCodeFile={vi.fn()}
+            showAgentView={false}
+            showCodePreview={true}
+            showWorkflowPreview={false}
+            splitRatio={0.42}
+            startPreviewResize={vi.fn()}
+            theme={theme}
+            workflowState={workflowState}
+            cloudMode
+            pluginPages={[{ name: 'hello', title: 'Hello', port: 43123 }]}
+        />);
+        expect(screen.queryByTestId('plugin-preview-frame')).toBeNull();
+        expect(document.querySelector('[data-preview-mode="plugin"]')).toBeNull();
+    });
 });

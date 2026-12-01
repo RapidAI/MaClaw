@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { EventsOn } from '../../../wailsjs/runtime';
+import type { TaskListStatusKind } from './taskPlace';
 import { CodingAgentTrailBuilder, type CodingAgentTimelineItem } from '../ai/codingAgentTimeline';
 import { isCodingAgentChatHiddenEvent, isCodingAgentProgressContent, parseCodingAgentProgress } from '../ai/CodingAgentProgressStatus';
 import { emptyViewerState, reduceViewerEvent, type ViewerReduceState } from '../ai/reduceViewerEvent';
@@ -26,6 +27,8 @@ export type RemoteAssistantTranscriptMessage = {
     toolCalls?: AssistantToolCall[];
     /** Ordered thinking+tool trail of the mirrored coding round (frame order). */
     codingTimeline?: CodingAgentTimelineItem[];
+    /** Page pictures whose progress row aged out of the replay tail. */
+    visualPreviews?: Array<{ id: string; page: string }>;
     fields?: Array<{ label: string; value: string }>;
     confirmation?: { id: string; summary?: string };
     actions?: Array<{ label: string; command: string }>;
@@ -46,6 +49,8 @@ export type RemoteLiveRound = {
     requestId: string;
     displayText: string;
     parts: RemoteLivePart[];
+    /** Page pictures for this round, including ones that aged out of parts. */
+    visualPreviews?: Array<{ id: string; page: string }>;
     streamDone: boolean;
     responded: boolean;
     /** Transcript length when the round was first seen; growth past it settles the round. */
@@ -160,6 +165,9 @@ export type RemoteAssistantSession = {
     cloud?: boolean;
     /** Cloud agent instance kind: "coding" or "session". Absent for a remote desktop. */
     cloudKind?: string;
+    /** Run state of the cloud task's latest turn — the same vocabulary the
+     *  sidebar rows use (cloudAgentStatusKind). Absent for a remote desktop. */
+    cloudStatusKind?: TaskListStatusKind;
     /** Which maclawsrv runs this cloud task: private node address or the official service label. */
     serverLabel?: string;
     /** Coding-instance repository binding; absent for session instances.
@@ -424,6 +432,11 @@ type RemoteStreamPayload = {
     response?: { text?: string } | null;
     workbench?: RemoteWorkbenchState | null;
 };
+
+function visualPreviewKey(shots: Array<{ id?: string; page?: string }> | undefined): string {
+    if (!shots?.length) return '';
+    return shots.map(shot => `${shot.id || ''}:${shot.page || ''}`).join(',');
+}
 
 /** Folds one remote_control.stream event into the session's live round. */
 function liveStamp(round: RemoteLiveRound | null | undefined): string {
@@ -1077,10 +1090,13 @@ function sessionKey(session: RemoteAssistantSession | null) {
         session.error,
         session.activity ? JSON.stringify(session.activity) : '',
         liveStamp(session.live),
+        // A resync republishes the same transcript with only a new page shot.
+        // emit() compares this key, so the shot address has to be in it.
+        visualPreviewKey(session.live?.visualPreviews),
         session.syncing ? 'sync' : '',
         session.workbench ? JSON.stringify(session.workbench) : '',
         session.cloudWorkflow ? JSON.stringify(session.cloudWorkflow) : '',
-        session.messages.map(message => `${message.role}\n${message.content}\n${message.reasoning || ''}\n${(message.localFilePaths || []).join(',')}\n${message.cardExpired ? 'expired' : ''}\n${message.confirmation?.id || ''}\n${message.queued ? 'queued' : ''}`).join('\n--\n'),
+        session.messages.map(message => `${message.role}\n${message.content}\n${message.reasoning || ''}\n${(message.localFilePaths || []).join(',')}\n${message.cardExpired ? 'expired' : ''}\n${message.confirmation?.id || ''}\n${message.queued ? 'queued' : ''}\n${visualPreviewKey(message.visualPreviews)}`).join('\n--\n'),
     ].join('\n');
 }
 

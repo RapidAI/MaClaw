@@ -121,6 +121,19 @@ describe("ChatSessionLocator", () => {
         expect(onTranscriptWheel).toHaveBeenLastCalledWith(-40);
     });
 
+    it("rolls the transcript when the wheel is over the topic line", () => {
+        const onTranscriptWheel = vi.fn();
+        render(<ChatSessionLocator turns={turns} lang="zh-Hans" theme={lightTheme} onJump={vi.fn()} onTranscriptWheel={onTranscriptWheel} />);
+        const list = screen.getByTestId("chat-session-locator").querySelector(".chat-session-locator-list") as HTMLElement;
+        fireEvent.mouseEnter(list);
+        fireEvent.mouseEnter(screen.getAllByTestId("chat-session-locator-turn")[0]);
+        const current = screen.getByTestId("chat-session-locator-current");
+        fireEvent.wheel(current, { deltaY: 24 });
+        expect(onTranscriptWheel).toHaveBeenCalledWith(24);
+        fireEvent.wheel(current, { deltaY: 0 });
+        expect(onTranscriptWheel).toHaveBeenCalledTimes(1);
+    });
+
     it("keeps the latest command in view until the list is scrolled upward", () => {
         const many = Array.from({ length: 30 }, (_, index) => ({ id: `t${index}`, label: `命令 ${index}` }));
         const { rerender } = render(<ChatSessionLocator turns={many} lang="zh-Hans" theme={lightTheme} onJump={vi.fn()} />);
@@ -152,6 +165,14 @@ describe("ChatSessionLocator", () => {
         expect(css).not.toMatch(/\.chat-session-locator\.is-open \.chat-session-locator-label/);
         expect(css).toContain(".chat-session-locator-current");
         expect(css).toContain('data-current-visible="false"');
+        expect(css).toContain("left: 8px;");
+        expect(css).toContain("left: var(--csl-current-left, calc(100% - 2px));");
+        expect(css).toContain("padding-left: 36px !important;");
+        expect(css).toContain("align-items: flex-start;");
+        expect(css).toContain("justify-content: flex-start;");
+        expect(css).not.toContain("right: 16px;");
+        expect(css).not.toContain("right: calc(100% - 2px);");
+        expect(css).not.toContain("direction: rtl;");
     });
 
     it("brightens the pointed tick, lengthens the two beside it, and shows only that topic", () => {
@@ -169,7 +190,12 @@ describe("ChatSessionLocator", () => {
         vi.spyOn(rows[3], "getBoundingClientRect").mockReturnValue(box(260, 16));
         Object.defineProperty(rows[3], "offsetTop", { configurable: true, value: 80 });
         Object.defineProperty(rows[3], "offsetHeight", { configurable: true, value: 8 });
+        Object.defineProperty(rows[3], "offsetLeft", { configurable: true, value: 0 });
+        Object.defineProperty(rows[3], "offsetWidth", { configurable: true, value: 28 });
         Object.defineProperty(rows[3], "offsetParent", { configurable: true, get: () => rail });
+        Object.defineProperty(rail, "offsetLeft", { configurable: true, value: 8 });
+        Object.defineProperty(rail, "offsetParent", { configurable: true, get: () => rail.parentElement });
+        Object.defineProperty(rail.parentElement as HTMLElement, "clientWidth", { configurable: true, value: 260 });
         fireEvent.mouseEnter(list);
         fireEvent.mouseEnter(rows[3]);
         expect(rows.map((row) => row.getAttribute("data-near"))).toEqual([null, "2", "1", "0", "1", "2", null]);
@@ -180,6 +206,8 @@ describe("ChatSessionLocator", () => {
         expect(current.getAttribute("title")).toBe("当前话题");
         expect(rail.querySelectorAll(".chat-session-locator-current")).toHaveLength(1);
         expect(rail.style.getPropertyValue("--csl-current-top")).toBe("84px");
+        expect(rail.style.getPropertyValue("--csl-current-left")).toBe("26px");
+        expect(rail.style.getPropertyValue("--csl-current-max")).toBe("214px");
 
         Object.defineProperty(rows[3], "offsetTop", { configurable: true, value: 130 });
         let scrolled = 10;
@@ -190,6 +218,8 @@ describe("ChatSessionLocator", () => {
         });
         fireEvent.scroll(list);
         expect(rail.style.getPropertyValue("--csl-current-top")).toBe("124px");
+        expect(rail.style.getPropertyValue("--csl-current-left")).toBe("26px");
+        expect(rail.style.getPropertyValue("--csl-current-max")).toBe("214px");
 
         act(() => { rows[4].focus(); });
         expect(rows[4].getAttribute("data-near")).toBe("0");

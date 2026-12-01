@@ -33,6 +33,55 @@ func (g *finishGateCallbacks) ExecuteToolStructured(name, args string) ToolExecu
 	return ToolExecutionResult{Result: "finish recorded", Outcome: ToolExecutionOutcomeOK}
 }
 
+type finishPinningCallbacks struct {
+	finishGateCallbacks
+	pinned []map[string]interface{}
+}
+
+func (g *finishPinningCallbacks) PinModelTools([]map[string]interface{}) []map[string]interface{} {
+	return g.pinned
+}
+
+func TestFinishOnlyToolSurvivesPromptPinning(t *testing.T) {
+	desktop := tooldef.BuildToolDef("desktop", "desktop", map[string]interface{}{
+		"type": "object",
+		"properties": map[string]interface{}{
+			"action": map[string]interface{}{"type": "string", "enum": []interface{}{"bash", "finish"}},
+		},
+	})
+	bash := tooldef.BuildToolDef("bash", "bash", map[string]interface{}{"type": "object"})
+	full := []map[string]interface{}{desktop, bash}
+	cb := &finishPinningCallbacks{pinned: full}
+	cb.armed = true
+	cb.tools = full
+	got := buildToolsForModelRequest(cb, "", 0)
+	if len(got) != 1 || tooldef.Name(got[0]) != "desktop" {
+		t.Fatalf("finish-only surface %#v", got)
+	}
+	fn, _ := got[0]["function"].(map[string]interface{})
+	params, _ := fn["parameters"].(map[string]interface{})
+	props, _ := params["properties"].(map[string]interface{})
+	action, _ := props["action"].(map[string]interface{})
+	raw, _ := json.Marshal(action["enum"])
+	if string(raw) != `["finish"]` {
+		t.Fatalf("finish-only action enum %s surface %#v", raw, got)
+	}
+}
+
+func TestFinishOnlyStepRejectsOtherToolsAtExecution(t *testing.T) {
+	cb := &finishGateCallbacks{}
+	cb.armed = true
+	if result, rejected := authorizeLoopTool(cb, "bash", `{}`); !rejected || result.Outcome != ToolExecutionOutcomeError {
+		t.Fatalf("bash during finish step result=%+v rejected=%v", result, rejected)
+	}
+	if result, rejected := authorizeLoopTool(cb, "desktop", `{"action":"bash"}`); !rejected || result.Outcome != ToolExecutionOutcomeError {
+		t.Fatalf("non-finish desktop action result=%+v rejected=%v", result, rejected)
+	}
+	if result, rejected := authorizeLoopTool(cb, "desktop", `{"action":"finish","outcome":"done"}`); rejected {
+		t.Fatalf("finish itself rejected: %+v", result)
+	}
+}
+
 func TestForcedFinishStepUsesOnlyThatTool(t *testing.T) {
 	var choices []string
 	var enums []string

@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	corelib "github.com/RapidAI/CodeClaw/corelib"
 )
 
 func TestFormatCodingRequestUnderstandingTextIsPlainProse(t *testing.T) {
@@ -107,6 +109,196 @@ func TestFallbackIgnoresGenericTaskTitle(t *testing.T) {
 	}
 	if !strings.Contains(got, "\u56fe\u5f62\u754c\u9762") {
 		t.Fatalf("rewrite restatement lost the GUI target: %q", got)
+	}
+}
+
+func TestPublishFollowUpShowsTheModelsOwnUnderstanding(t *testing.T) {
+	prev := codingUnderstandingLLM
+	t.Cleanup(func() { codingUnderstandingLLM = prev })
+
+	const ask = "优化为多太，在linux 下为tui,如果支持gui, 则为gui, windows下为gui."
+	mem := stickyCodingWorkbenchMemory{
+		SessionPlan:  "目录中有什么",
+		FilesCreated: []string{"src/main.cpp"},
+		TurnCount:    1,
+	}
+	impl := codingRequestDecision{Kind: codingRequestImplementation}
+	if codingFollowUpNeedsModelUnderstanding(ask, stickyCodingWorkbenchMemory{}, impl) {
+		t.Fatal("the first command stays on the opening analysis")
+	}
+	if !codingFollowUpNeedsModelUnderstanding(ask, mem, impl) {
+		t.Fatal("a later change must be read by the model")
+	}
+	if codingFollowUpNeedsModelUnderstanding("继续", mem, impl) {
+		t.Fatal("a continue stays on the host resume")
+	}
+	if codingFollowUpNeedsModelUnderstanding(ask, mem, codingRequestDecision{Kind: codingRequestInquiry}) {
+		t.Fatal("an inquiry keeps the host answer")
+	}
+	launch := codingRequestDecision{Kind: codingRequestOperational, Acceptance: codingOperationalAcceptanceLaunch}
+	if codingFollowUpNeedsModelUnderstanding("编译并运行", mem, launch) {
+		t.Fatal("a launch keeps the host sentence")
+	}
+
+	echo := "你想要在「目录中有什么」里" + ask + "，其它先不动。我将按这个范围修改并验证。"
+	if codingFollowUpUnderstandingUsable(echo, ask, mem) {
+		t.Fatal("the template echo must not pass as an understanding")
+	}
+	wrapped := "你想要" + ask + "。我将按这个范围修改并验证。"
+	if codingFollowUpUnderstandingUsable(wrapped, ask, mem) {
+		t.Fatal("a wrapped paste of the command must not pass")
+	}
+	readOnly := "你想要解释这段平台选择。我将只读不改文件。"
+	if codingFollowUpUnderstandingUsable(readOnly, ask, mem) {
+		t.Fatal("a written session must not be restated as read-only")
+	}
+	renamed := "你想要把配置改名，不改文件名。我将只改名字并核对。"
+	if !codingFollowUpUnderstandingUsable(renamed, ask, mem) {
+		t.Fatal("不改文件名 is a scope, not a read-only turn")
+	}
+	sourcePath := "你想要改安装路径，不改源代码路径。我将只改安装脚本并核对。"
+	if codingAnnouncesReadOnlyTurn(sourcePath) || !codingFollowUpUnderstandingUsable(sourcePath, ask, mem) {
+		t.Fatal("不改源代码路径 is a scope, not a read-only turn")
+	}
+	sourcePolicy := "你想要先看现有程序。我将核对它怎么启动，这一步不改源代码。"
+	if !codingAnnouncesReadOnlyTurn(sourcePolicy) || codingFollowUpUnderstandingUsable(sourcePolicy, ask, mem) {
+		t.Fatal("不改源代码 remains the read-only policy")
+	}
+	if codingUnderstandingCopiesClause("You want the parser to reject an empty name. I will change that check and verify it.", "rewrite the parser to reject empty names") {
+		t.Fatal("a shared verb phrase must not cost another model call")
+	}
+	understood := "你想要把目录中有什么做成多平台：Linux 默认用终端界面，环境支持图形界面时改用图形界面，Windows 用图形界面。我将按这个平台策略改界面并核对两种系统。"
+	if !codingFollowUpUnderstandingUsable(understood, ask, mem) || codingUnderstandingCopiesClause(understood, ask) {
+		t.Fatal("a paraphrase of the platform change should pass")
+	}
+	near := "你想要优化为多平台，在linux 下为tui,如果支持gui, 则为gui, windows下为gui。我将改界面并核对两种系统。"
+	if !codingFollowUpUnderstandingUsable(near, ask, mem) || !codingUnderstandingCopiesClause(near, ask) {
+		t.Fatal("a lightly edited paste should be asked again, not discarded for the template")
+	}
+
+	calls := 0
+	codingUnderstandingLLM = func(_ corelib.MaclawLLMConfig, systemPrompt, userText string, _ int) string {
+		calls++
+		if !strings.Contains(systemPrompt, "你想要") || !strings.Contains(userText, ask) || !strings.Contains(userText, "目录中有什么") {
+			t.Errorf("prompt missing the follow-up: system=%q user=%q", systemPrompt, userText)
+		}
+		if strings.Contains(userText, "previous reply") {
+			t.Errorf("a clean reply must not be asked again: %q", userText)
+		}
+		return `{"restatement":"` + understood + `"}`
+	}
+	h := &IMMessageHandler{}
+	userID := stickyTestUserID(t)
+	var tokens []string
+	published := h.publishCodingRequestUnderstanding(userID, ask, mem, impl, func(s string) {
+		tokens = append(tokens, s)
+	})
+	if published != understood || len(tokens) != 1 || tokens[0] != understood {
+		t.Fatalf("publish tokens=%q got=%q", tokens, published)
+	}
+	if strings.Contains(published, "其它先不动") || strings.Contains(published, "优化为多太") {
+		t.Fatalf("the bubble still echoed the command: %q", published)
+	}
+	refined := h.refineCodingRequestUnderstanding(userID, ask, h.getStickyCodingWorkbenchMemory(userID), impl)
+	if refined != understood || calls != 1 {
+		t.Fatalf("refine calls=%d refined=%q", calls, refined)
+	}
+
+	calls = 0
+	codingUnderstandingLLM = func(_ corelib.MaclawLLMConfig, _, userText string, _ int) string {
+		calls++
+		if calls == 1 {
+			return `{"restatement":"` + near + `"}`
+		}
+		if !strings.Contains(userText, "previous reply") {
+			t.Errorf("the corrective ask was not marked: %q", userText)
+		}
+		return `{"restatement":"` + understood + `"}`
+	}
+	retried := h.publishCodingRequestUnderstanding(userID, ask, mem, impl, nil)
+	if retried != understood || calls != 2 {
+		t.Fatalf("a copied clause must be asked once more: calls=%d got=%q", calls, retried)
+	}
+
+	calls = 0
+	codingUnderstandingLLM = func(_ corelib.MaclawLLMConfig, _, _ string, _ int) string {
+		calls++
+		return `{"restatement":"` + echo + `"}`
+	}
+	echoed := h.publishCodingRequestUnderstanding(userID, ask, mem, impl, nil)
+	if calls != 2 || !strings.Contains(echoed, "其它先不动") || !strings.Contains(echoed, "优化为多太") {
+		t.Fatalf("a rejected echo must fall back to the host sentence: calls=%d got=%q", calls, echoed)
+	}
+
+	calls = 0
+	codingUnderstandingLLM = func(_ corelib.MaclawLLMConfig, _, _ string, _ int) string {
+		calls++
+		return understood
+	}
+	plain := h.publishCodingRequestUnderstanding(userID, ask, mem, impl, nil)
+	if plain != understood || calls != 1 {
+		t.Fatalf("a bare two-beat reply must be kept: calls=%d got=%q", calls, plain)
+	}
+	if codingUnderstandingProse("```\n"+understood+"\n```") != understood {
+		t.Fatal("a fenced two-beat reply was dropped")
+	}
+	withBrace := "你想要把默认端口从 {0} 改成 {80}。我将只改这一处并核对。"
+	if codingUnderstandingProse(withBrace) != withBrace || codingUnderstandingProse("```\n"+withBrace+"\n```") != withBrace || codingUnderstandingProse("```json\n"+withBrace+"\n```") != withBrace {
+		t.Fatal("a sentence that names a brace placeholder was dropped")
+	}
+	if codingUnderstandingProse(`{"restatement":"`+withBrace+`"}`) != "" {
+		t.Fatal("a JSON object must stay on the parser")
+	}
+	if parseCodingRequestRestatement(`{"restatement":"`+withBrace+`"}`) != withBrace {
+		t.Fatal("a restatement that names a brace placeholder must parse")
+	}
+	if !codingFollowUpUnderstandingUsable(withBrace, ask, mem) || codingUnderstandingCopiesClause(withBrace, ask) {
+		t.Fatal("a brace placeholder sentence should pass without another call")
+	}
+
+	calls = 0
+	codingUnderstandingLLM = func(_ corelib.MaclawLLMConfig, _, _ string, _ int) string {
+		calls++
+		return withBrace
+	}
+	braced := h.publishCodingRequestUnderstanding(userID, ask, mem, impl, nil)
+	if braced != withBrace || calls != 1 {
+		t.Fatalf("a brace placeholder reply must be kept: calls=%d got=%q", calls, braced)
+	}
+
+	wrongKey := "{\"understanding\":\"" + understood + "\"}"
+	if parseCodingRequestRestatement(wrongKey) != "" {
+		t.Fatal("a different field must not parse as restatement")
+	}
+	loose := "{\"restatement\":\"" + withBrace + "\",}"
+	if parseCodingRequestRestatement(loose) != "" || codingFollowUpUnderstandingText(loose, ask, mem) != withBrace {
+		t.Fatal("a trailing comma must still yield the sentence")
+	}
+	newline := "{\"restatement\":\"你想要把目录做成多平台。\n我将改界面并核对两种系统。\"}"
+	if got := codingFollowUpUnderstandingText(newline, ask, mem); got != "你想要把目录做成多平台。\n我将改界面并核对两种系统。" || strings.Contains(got, "{") {
+		t.Fatalf("a raw newline inside JSON was dropped: %q", got)
+	}
+	if codingFollowUpUnderstandingText(`{"understanding":`, ask, mem) != "" {
+		t.Fatal("a truncated object must not become the bubble")
+	}
+	calls = 0
+	codingUnderstandingLLM = func(_ corelib.MaclawLLMConfig, _, _ string, _ int) string {
+		calls++
+		return "```json\n" + wrongKey + "\n```"
+	}
+	recovered := h.publishCodingRequestUnderstanding(userID, ask, mem, impl, nil)
+	if recovered != understood || calls != 1 || strings.Contains(recovered, "{") || strings.Contains(recovered, "understanding") {
+		t.Fatalf("a differently named field must be kept: calls=%d got=%q", calls, recovered)
+	}
+
+	calls = 0
+	codingUnderstandingLLM = func(_ corelib.MaclawLLMConfig, _, _ string, _ int) string {
+		calls++
+		return ""
+	}
+	missed := h.publishCodingRequestUnderstanding(userID, ask, mem, impl, nil)
+	if calls != 1 || !strings.Contains(missed, "其它先不动") {
+		t.Fatalf("an empty model result must not be retried: calls=%d got=%q", calls, missed)
 	}
 }
 

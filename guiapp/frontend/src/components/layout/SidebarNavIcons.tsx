@@ -89,6 +89,13 @@ export const SkillsIcon = () => (
     </svg>
 );
 
+/** 插件 - 拼图，和技能闪电、连接器连线同一笔画。 */
+export const PluginRailIcon = () => (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M8 4h3a2 2 0 0 1 2 2v1h2a2 2 0 0 1 2 2v2h1a2 2 0 0 1 2 2v3h-3a2 2 0 0 1-2-2v-1h-2v1a2 2 0 0 1-2 2H8v-3h1a2 2 0 0 0 2-2V9H8a2 2 0 0 1-2-2V4h2z" />
+    </svg>
+);
+
 /** MCP - 节点连线 */
 export const MCPIcon = () => (
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">

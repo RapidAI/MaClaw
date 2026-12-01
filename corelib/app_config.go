@@ -265,10 +265,17 @@ type AppConfig struct {
 	// ShowAITraceEntry shows the Trace / run-details entry on assistant
 	// messages. Off is the install default; do not seed it in AppConfigDefaults.
 	ShowAITraceEntry bool `json:"show_ai_trace_entry,omitempty"`
+	// ShowTokenUsage shows per-turn token usage chips (the compact Turn
+	// summary and the session_tokens field) under assistant chat replies.
+	// Off is the install default; do not seed it in AppConfigDefaults.
+	ShowTokenUsage bool `json:"show_token_usage,omitempty"`
 	// ShowAppEntry controls the MaClaw Apps sidebar entry. Nil means on
 	// (same default-on contract as show_workflow_entry / show_utilities_entry).
 	ShowAppEntry       *bool `json:"show_app_entry,omitempty"`
 	ShowWorkflowEntry  *bool `json:"show_workflow_entry,omitempty"`
+	// PluginsEnabled is the desktop go_module sidecar switch. Nil and false
+	// are off. This is the opposite of ShowWorkflowEntry, where nil means on.
+	PluginsEnabled *bool `json:"plugins_enabled,omitempty"`
 	ShowUtilitiesEntry *bool `json:"show_utilities_entry,omitempty"`
 	SurveyEnabled      *bool `json:"survey_enabled,omitempty"`
 	// RecentTaskCount caps the sidebar "最近任务" band. Nil uses the frontend
@@ -589,6 +596,10 @@ type AppConfig struct {
 	// BotVoiceReadback reads a settled desktop-bot reply aloud on this
 	// computer when TTS is enabled. Toggled in the bot settings voice tab.
 	BotVoiceReadback bool `json:"bot_voice_readback_enabled,omitempty"`
+	// AgentVoiceReadback speaks a short summary of each settled Agent reply
+	// on this computer through the local Kokoro model. One switch for every
+	// Agent surface. Absent means off.
+	AgentVoiceReadback bool `json:"agent_voice_readback_enabled,omitempty"`
 	// Audio device selection — stores the deviceId from navigator.mediaDevices.
 	// Empty string = system default device.
 	AudioInputDeviceID  string `json:"audio_input_device_id,omitempty"`
@@ -610,6 +621,14 @@ type AppConfig struct {
 	// conversation. Nil means on. An explicit false hides that frame and
 	// leaves the message text.
 	ChatBubblesEnabled *bool `json:"chat_bubbles_enabled,omitempty"`
+	// PreviewAutoOpen pops the assistant preview pane when a task creates or
+	// modifies a file. Nil means on. An explicit false keeps automatic diff
+	// preview closed; the user can still open it manually and those files
+	// appear as tabs. A web page or an image still opens. A later diff does
+	// not replace that page or image, and an open pane does not jump to
+	// another source file. The desktop applies that exemption; this field is
+	// only the switch.
+	PreviewAutoOpen *bool `json:"preview_auto_open,omitempty"`
 	// SSH host presets.
 	SSHHosts []SSHHostEntry `json:"ssh_hosts,omitempty"`
 	// Knowledge Skill token budget.
@@ -1812,6 +1831,7 @@ func AppConfigDefaults() AppConfig {
 		TTSEnabled:                 true,
 		ScreenParsingEnabled:       boolPtrValue(true),
 		ChatBubblesEnabled:         boolPtrValue(true),
+		PreviewAutoOpen:            boolPtrValue(true),
 		ComputerUseEnabled:         boolPtrValue(true),
 		IMProgressNudgeEnabled:     boolPtrValue(true),
 		KnowledgeAutoRecallEnabled: boolPtrValue(true),

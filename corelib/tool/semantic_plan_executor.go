@@ -63,6 +63,11 @@ func SelectionExecutionUnsettled(state PlanExecutionState) bool {
 
 // SelectionUnsettled reads the durable execution record for a spent selection.
 // GUI and srv NextRepeatSelections both back Unsettled with this.
+// A failure whose command finished is settled and the family moves on.
+// Cancellation and a stale binding did not finish the command. Those stay
+// held so the next sibling is not issued. The selection is still a failure:
+// the caller marks it issued, and the hold is what stops the refresh from
+// binding it again or stepping past it.
 func SelectionUnsettled(executor *PlanExecutor, scope InvocationScope, selectionID string) bool {
 	if executor == nil {
 		return false
@@ -71,7 +76,13 @@ func SelectionUnsettled(executor *PlanExecutor, scope InvocationScope, selection
 	if err != nil {
 		return false
 	}
-	return SelectionExecutionUnsettled(record.State)
+	if SelectionExecutionUnsettled(record.State) {
+		return true
+	}
+	if record.State != PlanExecutionFailed {
+		return false
+	}
+	return !SettledIterativeListingAllowed(SelectionExecutionResult{ReasonCode: record.ReasonCode})
 }
 
 type PlanExecutionRecord struct {

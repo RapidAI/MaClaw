@@ -68,6 +68,37 @@ func TestDesktopTaskSpecTargets(t *testing.T) {
 	}
 }
 
+func TestPublishLedgerAllowsExplicitEditRepair(t *testing.T) {
+	scope := agentruntime.Scope{RunID: "run-rec-repair"}
+	spec := browser.PublishSpec{Title: "repair title", EditorURL: "https://zhuanlan.zhihu.com/write", VerifyURL: "https://www.zhihu.com/creator/manage/creation/article"}
+	desktopRecordPublish(scope, spec, &browser.PublishReport{State: browser.PublishLive, ResultURL: "https://zhuanlan.zhihu.com/p/123", PostID: "123"})
+	// Same-run idempotence still wins before the ledger. A different run with
+	// an explicit edit URL must reach the pipeline rather than the ledger's
+	// duplicate-post shortcut; with a nil session it fails later, not with
+	// "publish skipped".
+	other := agentruntime.Scope{RunID: "run-rec-repair-2", TenantID: scope.TenantID, UserID: scope.UserID}
+	spec.DraftURL = "https://zhuanlan.zhihu.com/p/123/edit"
+	spec.ReuseDraft = true
+	out, done, err := desktopPublishLedgerGuard(other, nil, spec, map[string]any{"reuse_draft": true})
+	if err != nil || done || strings.Contains(out, "publish skipped") {
+		t.Fatalf("explicit edit repair was ledger-skipped: done=%v out=%q err=%v", done, out, err)
+	}
+}
+
+func TestDesktopPublishImagePostRequiresFiles(t *testing.T) {
+	desktopNoteTaskSpec("run-ts-images", "做图文综述，发到知乎")
+	if !desktopTaskSpecFor("run-ts-images").RequireImages {
+		t.Fatal("图文 request did not require images")
+	}
+	_, err := desktopPublish(agentruntime.Scope{RunID: "run-ts-images"}, nil, map[string]any{"title": "t", "body": "b", "editor_url": "https://zhuanlan.zhihu.com/write"})
+	if err == nil || !strings.Contains(err.Error(), "files=") {
+		t.Fatalf("imageless 图文 publish not refused: %v", err)
+	}
+	if desktopTaskSpecOf("写一篇文章，发到知乎").RequireImages {
+		t.Fatal("text-only article unexpectedly requires images")
+	}
+}
+
 // draft_only is not posted and asks for another full publish; the record
 // keeps truncated errors, the net log and the evidence.
 func TestPublishRecordDraftOnlyAndDiagnostics(t *testing.T) {

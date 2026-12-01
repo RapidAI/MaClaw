@@ -158,7 +158,7 @@ function resetAppMocks() {
     (GetAIAssistantTrace as any).mockReset();
     (GetAIAssistantTrace as any).mockImplementation(async () => ({ summary: 'trace ok', event_count: 2, evidence_count: 1, events: [], evidence: [] }));
     (LoadConfig as any).mockReset();
-    (LoadConfig as any).mockImplementation(async () => new corelib.AppConfig({ show_ai_trace_entry: false, trial_reflect_enabled: false }));
+    (LoadConfig as any).mockImplementation(async () => new corelib.AppConfig({ show_ai_trace_entry: false, show_token_usage: false, trial_reflect_enabled: false }));
     (CancelAIAssistantSession as any).mockReset();
     (CancelAIAssistantSession as any).mockImplementation(async () => {});
     (CancelAIAssistantSessionForSession as any).mockReset();
@@ -5903,8 +5903,8 @@ describe('useAIAssistant property tests', () => {
         expect(assistantMsg?.fields).toBeUndefined();
     });
 
-    it('keeps token usage fields when detail entry is enabled', async () => {
-        (LoadConfig as any).mockResolvedValueOnce({ show_ai_trace_entry: true });
+    it('keeps token usage fields when token usage is enabled', async () => {
+        (LoadConfig as any).mockResolvedValueOnce({ show_token_usage: true });
         mockSendResponse = {
             Text: 'done',
             Error: '',
@@ -5926,7 +5926,7 @@ describe('useAIAssistant property tests', () => {
             expect(result.current.messages).toEqual([]);
         });
         act(() => {
-            emitRuntimeEvent('config-changed', new corelib.AppConfig({ show_ai_trace_entry: true, trial_reflect_enabled: false }));
+            emitRuntimeEvent('config-changed', new corelib.AppConfig({ show_token_usage: true, trial_reflect_enabled: false }));
         });
 
         await act(async () => {
@@ -5944,7 +5944,7 @@ describe('useAIAssistant property tests', () => {
         ]);
     });
 
-    it('hides token usage fields from normalized assistant response by default', async () => {
+    it('hides token usage fields and the Turn chip from normalized assistant response by default', async () => {
         mockSendResponse = {
             text: 'done',
             error: '',
@@ -5968,14 +5968,13 @@ describe('useAIAssistant property tests', () => {
         });
 
         const assistantMsg = result.current.messages.find(m => m.role === 'assistant');
-        // Compact Turn chip is always-on when numeric token counters exist.
-        // Cache is only included when raw.cache_read_tokens is set (not field labels).
-        expect(assistantMsg?.fields).toEqual([
-            { label: 'Turn', value: 'in=120 out=30' },
-        ]);
+        // Token usage is opt-in (show_token_usage): neither the verbose counters
+        // nor the synthesized compact Turn chip render by default.
+        expect(assistantMsg?.fields).toBeUndefined();
     });
 
-    it('appends settled official credits to the synthesized turn chip', async () => {
+    it('appends settled official credits to the synthesized turn chip when token usage is enabled', async () => {
+        (LoadConfig as any).mockResolvedValueOnce({ show_token_usage: true });
         mockSendResponse = {
             text: 'done',
             error: '',
@@ -5988,17 +5987,28 @@ describe('useAIAssistant property tests', () => {
 
         const { result } = renderAssistantHook();
 
+        await waitFor(() => {
+            expect(LoadConfig).toHaveBeenCalled();
+            expect(result.current.messages).toEqual([]);
+        });
+        act(() => {
+            emitRuntimeEvent('config-changed', new corelib.AppConfig({ show_token_usage: true, trial_reflect_enabled: false }));
+        });
+
         await act(async () => {
             await result.current.sendMessage('show deducted credits');
         });
 
         const assistantMsg = result.current.messages.find(m => m.role === 'assistant');
         expect(assistantMsg?.fields).toEqual([
+            { label: 'Input tokens', value: '1000' },
+            { label: 'Output tokens', value: '804' },
+            { label: 'Total tokens', value: '1804' },
             { label: 'Turn', value: 'in=1.0k out=804 · credits=1.25' },
         ]);
     });
 
-    it('hides internal cost fields from the assistant response chips', async () => {
+    it('hides session token sums, the Turn chip and internal cost fields by default', async () => {
         mockSendResponse = {
             text: 'done',
             error: '',
@@ -6018,9 +6028,45 @@ describe('useAIAssistant property tests', () => {
         });
 
         const assistantMsg = result.current.messages.find(m => m.role === 'assistant');
-        // Money must never render as a chip; token session totals stay visible.
+        // Money must never render as a chip; session sums and the Turn chip are
+        // token usage and stay hidden until show_token_usage is enabled.
+        expect(assistantMsg?.fields).toBeUndefined();
+    });
+
+    it('shows session token sums and the Turn chip when token usage is enabled, still hiding cost', async () => {
+        (LoadConfig as any).mockResolvedValueOnce({ show_token_usage: true });
+        mockSendResponse = {
+            text: 'done',
+            error: '',
+            fields: [
+                { label: 'session_est_cost_rmb', value: '0.0377', internal: true },
+                { label: 'session_tokens', value: 'in=33150 out=2200 total=35350', internal: true },
+            ],
+            actions: null,
+            input_tokens: 33150,
+            output_tokens: 2200,
+        };
+
+        const { result } = renderAssistantHook();
+
+        await waitFor(() => {
+            expect(LoadConfig).toHaveBeenCalled();
+            expect(result.current.messages).toEqual([]);
+        });
+        act(() => {
+            emitRuntimeEvent('config-changed', new corelib.AppConfig({ show_token_usage: true, trial_reflect_enabled: false }));
+        });
+
+        await act(async () => {
+            await result.current.sendMessage('usage with cost');
+        });
+
+        const assistantMsg = result.current.messages.find(m => m.role === 'assistant');
         expect(assistantMsg?.fields).toEqual([
             { label: 'session_tokens', value: 'in=33150 out=2200 total=35350' },
+            { label: 'Input tokens', value: '33150' },
+            { label: 'Output tokens', value: '2200' },
+            { label: 'Total tokens', value: '35350' },
             { label: 'Turn', value: 'in=33k out=2.2k' },
         ]);
     });
@@ -6043,14 +6089,13 @@ describe('useAIAssistant property tests', () => {
         });
 
         const assistantMsg = result.current.messages.find(m => m.role === 'assistant');
-        expect(assistantMsg?.fields).toEqual([
-            { label: 'Turn', value: 'fast · primary · auto' },
-        ]);
+        // The Turn chip is token usage and follows show_token_usage (off here).
+        expect(assistantMsg?.fields).toBeUndefined();
         expect(assistantMsg?.content).toContain('browser 工具');
     });
 
-    it('keeps token usage fields from normalized assistant response when detail entry is enabled', async () => {
-        (LoadConfig as any).mockResolvedValueOnce({ show_ai_trace_entry: true });
+    it('keeps token usage fields from normalized assistant response when token usage is enabled', async () => {
+        (LoadConfig as any).mockResolvedValueOnce({ show_token_usage: true });
         mockSendResponse = {
             text: 'done',
             error: '',
@@ -6075,7 +6120,7 @@ describe('useAIAssistant property tests', () => {
             expect(result.current.messages).toEqual([]);
         });
         act(() => {
-            emitRuntimeEvent('config-changed', new corelib.AppConfig({ show_ai_trace_entry: true, trial_reflect_enabled: false }));
+            emitRuntimeEvent('config-changed', new corelib.AppConfig({ show_token_usage: true, trial_reflect_enabled: false }));
         });
 
         await act(async () => {
@@ -6093,8 +6138,8 @@ describe('useAIAssistant property tests', () => {
         ]);
     });
 
-    it('builds token usage fields from numeric response counters when detail entry is enabled', async () => {
-        (LoadConfig as any).mockResolvedValueOnce({ show_ai_trace_entry: true });
+    it('builds token usage fields from numeric response counters when token usage is enabled', async () => {
+        (LoadConfig as any).mockResolvedValueOnce({ show_token_usage: true });
         mockSendResponse = {
             Text: 'done',
             Error: '',
@@ -6114,7 +6159,7 @@ describe('useAIAssistant property tests', () => {
             expect(result.current.messages).toEqual([]);
         });
         act(() => {
-            emitRuntimeEvent('config-changed', new corelib.AppConfig({ show_ai_trace_entry: true, trial_reflect_enabled: false }));
+            emitRuntimeEvent('config-changed', new corelib.AppConfig({ show_token_usage: true, trial_reflect_enabled: false }));
         });
 
         await act(async () => {
@@ -6132,7 +6177,7 @@ describe('useAIAssistant property tests', () => {
         ]);
     });
 
-    it('shows compact Turn chip for numeric counters when detail entry is disabled', async () => {
+    it('hides the compact Turn chip for numeric counters by default', async () => {
         mockSendResponse = {
             text: 'done',
             error: '',
@@ -6152,9 +6197,8 @@ describe('useAIAssistant property tests', () => {
         });
 
         const assistantMsg = result.current.messages.find(m => m.role === 'assistant');
-        expect(assistantMsg?.fields).toEqual([
-            { label: 'Turn', value: 'in=120 out=30 · cache=96' },
-        ]);
+        // Token usage is opt-in: no chip without show_token_usage.
+        expect(assistantMsg?.fields).toBeUndefined();
     });
 
     it('hides trace summary fields by default when trace entry is disabled', async () => {

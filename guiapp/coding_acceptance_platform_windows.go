@@ -354,6 +354,9 @@ var (
 	acceptanceChildLabelsSlot     []string
 	acceptanceSawPasswordEdit     bool
 	acceptanceChildEnumCB         = windows.NewCallback(acceptanceCollectChildLabel)
+	// NewCallback pins a thunk for the process lifetime. The window wait calls
+	// EnumWindows every 50ms, so this one callback is reused.
+	acceptanceEnumWindowsCB = windows.NewCallback(acceptanceEnumTopWindow)
 )
 
 const acceptanceESPassword = 0x0020
@@ -364,36 +367,37 @@ type acceptanceWinScan struct {
 	found bool
 }
 
+func acceptanceEnumTopWindow(hwnd, lparam uintptr) uintptr {
+	target := (*acceptanceWinScan)(unsafe.Pointer(lparam))
+	var winPID uint32
+	acceptanceGetWindowThreadPID.Call(hwnd, uintptr(unsafe.Pointer(&winPID)))
+	if int(winPID) != target.pid {
+		return 1
+	}
+	vis, _, _ := acceptanceIsWindowVisible.Call(hwnd)
+	if vis == 0 {
+		return 1
+	}
+	title := acceptanceWindowText(acceptanceGetWindowText, hwnd, 512)
+	class := acceptanceWindowText(acceptanceGetClassName, hwnd, 256)
+	target.obs = desktopObservation{
+		Title:  title,
+		Class:  class,
+		Covers: acceptanceWindowCovers(hwnd),
+	}
+	if left, top, right, bottom, okRect := acceptanceWindowRect(hwnd); okRect {
+		target.obs.Left, target.obs.Top, target.obs.Right, target.obs.Bottom = left, top, right, bottom
+		target.obs.HasBounds = right > left && bottom > top
+	}
+	target.found = true
+	return 0
+}
+
 func acceptanceObservePID(pid int) (desktopObservation, bool) {
 	acceptanceWindowEnumMu.Lock()
 	defer acceptanceWindowEnumMu.Unlock()
 	scan := &acceptanceWinScan{pid: pid}
-	cb := windows.NewCallback(func(hwnd, lparam uintptr) uintptr {
-		target := (*acceptanceWinScan)(unsafe.Pointer(lparam))
-		var winPID uint32
-		acceptanceGetWindowThreadPID.Call(hwnd, uintptr(unsafe.Pointer(&winPID)))
-		if int(winPID) != target.pid {
-			return 1
-		}
-		vis, _, _ := acceptanceIsWindowVisible.Call(hwnd)
-		if vis == 0 {
-			return 1
-		}
-		title := acceptanceWindowText(acceptanceGetWindowText, hwnd, 512)
-		class := acceptanceWindowText(acceptanceGetClassName, hwnd, 256)
-		target.obs = desktopObservation{
-			Title:  title,
-			Class:  class,
-			Covers: acceptanceWindowCovers(hwnd),
-		}
-		if left, top, right, bottom, okRect := acceptanceWindowRect(hwnd); okRect {
-			target.obs.Left, target.obs.Top, target.obs.Right, target.obs.Bottom = left, top, right, bottom
-			target.obs.HasBounds = right > left && bottom > top
-		}
-		target.found = true
-		return 0
-	})
-	acceptanceEnumWindows.Call(cb, uintptr(unsafe.Pointer(scan)))
+	acceptanceEnumWindows.Call(acceptanceEnumWindowsCB, uintptr(unsafe.Pointer(scan)))
 	if !scan.found {
 		return desktopObservation{}, false
 	}

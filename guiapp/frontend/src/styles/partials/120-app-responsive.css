@@ -1981,10 +1981,15 @@
   border-color: var(--mc-wait-border) !important;
   color: var(--mc-wait) !important;
 }
+/* Pending plan-steps are the calm default state, not a warning: a five-row
+   待确认 list painted the whole panel amber under the old --theme-warning
+   wash. Reuse the header pill's quiet primary-wash trio (--mc-wait-*) with a
+   muted row so pending recedes and running/completed/failed stay the loud
+   states. Amber stays reserved for genuine needs-action chips. */
 #App .mc-execution-step[data-status='pending'] {
-  background: color-mix(in srgb, var(--theme-warning) 11%, var(--mc-surface)) !important;
-  border-color: color-mix(in srgb, var(--theme-warning) 34%, var(--mc-line)) !important;
-  color: var(--theme-warning) !important;
+  background: var(--mc-wait-bg) !important;
+  border-color: var(--mc-wait-border) !important;
+  color: var(--mc-muted) !important;
 }
 #App .mc-task-execution-status[data-status='failed'],
 #App .mc-task-execution-status[data-status='cancelled'],
@@ -1994,6 +1999,15 @@
   border-color: color-mix(in srgb, var(--theme-danger) 34%, var(--mc-line)) !important;
   color: var(--theme-danger) !important;
 }
+/* Status pill tint (the pill's own default in 100-pet-store-mc.css is muted;
+   these win on selector specificity alone, no forced precedence needed).
+   The pill's currentColor wash and border follow the tint automatically. */
+#App .mc-execution-step[data-status='running'] .aap-step-status { color: var(--mc-accent-strong); }
+#App .mc-execution-step[data-status='completed'] .aap-step-status,
+#App .mc-execution-step[data-status='passed'] .aap-step-status { color: var(--mc-done); }
+#App .mc-execution-step[data-status='failed'] .aap-step-status,
+#App .mc-execution-step[data-status='verify_failed'] .aap-step-status,
+#App .mc-execution-step[data-status='cancelled'] .aap-step-status { color: var(--theme-danger); }
 
 #App :where(.global-status-bar, .status-bar, .bottom-status-bar) {
   background: var(--mc-muted-surface) !important;

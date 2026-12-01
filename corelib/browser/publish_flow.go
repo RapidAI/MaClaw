@@ -69,7 +69,7 @@ type PublishSpec struct {
 	SuccessURL string
 	// BodyKind: rich, markdown or plain ("" detects from the editor).
 	BodyKind string
-	// ImageMode: paste or gallery ("" detects).
+	// ImageMode: paste, input_paste or gallery ("" detects).
 	ImageMode string
 	// ImageTabTexts: labels of a tab that switches to image posts.
 	ImageTabTexts []string
@@ -718,7 +718,7 @@ func (p *publishRun) observeOnce() (string, error) {
 	p.see(o.URL)
 	p.obsFiles = o.Files
 	detail := fmt.Sprintf("%s file_inputs=%d title_field=%v editor=%v", o.URL, o.Files, o.Title, o.Body)
-	if len(p.spec.Files) == 0 {
+	if p.spec.ImageMode != "gallery" {
 		if p.spec.Title != "" && !o.Title {
 			return detail, fmt.Errorf("no title field found; pass title_selector")
 		}
@@ -780,7 +780,10 @@ func (p *publishRun) publishFileInputsJS() string {
   const bdoc = body ? body.ownerDocument : null;
   const c = __all('input[type=file]').filter(e => e.id !== '__pub_picker' && ok(e));
   let pick = null; if (sel) { const e = document.querySelector(sel); if (e && e.type === 'file') pick = e; }
-  const score = e => (e === pick ? 100 : 0) + (bdoc && e.ownerDocument === bdoc ? 10 : 0) + (e.accept ? 2 : 0) + (e.multiple ? 1 : 0);
+  const toks = e => (e.accept || '').toLowerCase().split(',').map(a => a.trim()).filter(Boolean);
+  const imageOnly = e => { const a = toks(e); return a.length > 0 && a.every(x => x.startsWith('image/') || /^\.(png|jpe?g|webp|gif|avif|heic|heif)$/.test(x)); };
+  const documentish = e => toks(e).some(x => /^\.(pdf|md|txt|pptx?|xlsx?|docx?|mobi|epub|csv|azw3|html?|htm)$/.test(x));
+  const score = e => (e === pick ? 100 : 0) + (bdoc && e.ownerDocument === bdoc ? 10 : 0) + (e.accept ? 2 : 0) + (imageOnly(e) ? 20 : 0) - (documentish(e) ? 15 : 0) + (e.multiple ? 1 : 0);
   c.sort((a, b) => score(b) - score(a));
   __all('[data-mc-file]').forEach(e => e.removeAttribute('data-mc-file'));
   c.slice(0, 4).forEach((e, i) => e.setAttribute('data-mc-file', String(i)));
@@ -1176,6 +1179,31 @@ func clipRunes(s string, n int) string {
 
 func (p *publishRun) fillTitle() (string, error) {
 	out, err := p.fill("title", p.titleExpr(), p.spec.Title, false)
+	if err != nil && strings.Contains(err.Error(), "read back 0 chars") {
+		// A restored editor tab can expose the textarea before its JS is
+		// alive: typing and even the value setter then read back empty.
+		// fill_title runs before the body, so one fresh navigation is safe
+		// and is the difference between a dead restored page and a usable
+		// editor (Zhihu repair run_4ce9085c).
+		if cur, e := p.eval("location.href"); e == nil && cur != "" {
+			if nerr := p.navigate(cur); nerr == nil {
+				end := time.Now().Add(10 * time.Second)
+				for time.Now().Before(end) {
+					if _, oerr := p.observeOnce(); oerr == nil {
+						break
+					}
+					time.Sleep(500 * time.Millisecond)
+				}
+				out2, err2 := p.fill("title", p.titleExpr(), p.spec.Title, false)
+				if err2 == nil {
+					out = strings.TrimSpace(out + "; after a fresh editor load: " + out2)
+					err = nil
+				} else {
+					err = fmt.Errorf("%v; after a fresh editor load: %v", err, err2)
+				}
+			}
+		}
+	}
 	if err != nil {
 		return out, err
 	}
@@ -1391,7 +1419,7 @@ func (p *publishRun) uploadOrInline() (string, error) {
 		p.pasteLater = true
 		return fmt.Sprintf("%d picture(s) are pasted into the markdown editor after the text", len(p.spec.Files)), nil
 	}
-	if !gallery && len(p.doc.anchors) > 0 && (p.spec.ImageMode == "paste" || p.canPasteImages()) {
+	if !gallery && len(p.doc.anchors) > 0 && (p.spec.ImageMode == "paste" || p.spec.ImageMode == "input_paste" || p.canPasteImages()) {
 		return fmt.Sprintf("%d picture(s) go into the body at their anchors", len(p.doc.anchors)), nil
 	}
 	out, err := p.upload()
@@ -2592,7 +2620,7 @@ func (p *publishRun) checkLazyImages() (string, error) {
 	return "", fmt.Errorf("the lazily uploaded pictures were not confirmed: the submit answer and the page show %d remote picture(s), %d planned", n, want)
 }
 
-const pictureCountFn = `function() { let n = this.querySelectorAll('img').length; let v = ''; if (this.CodeMirror && this.CodeMirror.getValue) v = this.CodeMirror.getValue(); else if (this.cmView && this.cmView.view) v = this.cmView.view.state.doc.toString(); else if (this.tagName === 'TEXTAREA') v = this.value; else if (this.closest && this.closest('.cm-editor,.CodeMirror,.bytemd,[class*=markdown]')) v = this.innerText; n += (v.match(/!\[[^\]]*\]\(/g) || []).length; return String(n); }`
+const pictureCountFn = `function() { let imgs = this.querySelectorAll('img').length; let v = ''; if (this.CodeMirror && this.CodeMirror.getValue) v = this.CodeMirror.getValue(); else if (this.cmView && this.cmView.view) v = this.cmView.view.state.doc.toString(); else if (this.tagName === 'TEXTAREA') v = this.value; else if (this.closest && this.closest('.cm-editor,.CodeMirror,.bytemd,[class*=markdown]')) v = this.innerText; const md = (v.match(/!\[[^\]]*\]\(/g) || []).length; if (md > 0) return String(md); return String(imgs); }`
 
 // recordMethod writes which branch each primitive took into the report
 // (exploration while doing real tasks; the hub keeps it per site).

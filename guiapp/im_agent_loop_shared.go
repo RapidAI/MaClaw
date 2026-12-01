@@ -3047,12 +3047,16 @@ func (c *sharedAgentLoopCallbacks) openNextRepeatSibling(name string) bool {
 	if c == nil || c.semanticSurface == nil {
 		return false
 	}
-	retired, ok := c.semanticSurface.retiredGrants[name]
+	// The model says ssh. The table may have stored the host adapter.
+	// An exact key still wins inside the lookup.
+	retired, ok := semanticRetiredGrantForName(c.semanticSurface, name)
 	// A successful call marks the selection completed. A settled failure, such
 	// as the host stopping its wait, spends the attempt without that mark.
 	// Either way the command is finished and the task may still need another.
 	// An unknown outcome does not: the command may still be running.
-	if !ok || !repeatSelectionSpent(c.semanticSurface, retired.SelectionID) {
+	// Cancellation and a stale binding spent the attempt and must not list
+	// the next command. The retire path uses the same rule.
+	if !ok || !repeatSelectionSpent(c.semanticSurface, retired.SelectionID) || !selectionSpentListsNext(c.semanticSurface, retired.SelectionID) {
 		return false
 	}
 	selection, found := semanticSelectionByID(c.semanticSurface.plan, retired.SelectionID)
@@ -3177,6 +3181,28 @@ func repeatSelectionSpent(surface *semanticCallSurface, selectionID string) bool
 	return record.State == tool.PlanExecutionFailed
 }
 
+// selectionSpentListsNext reports a finished iterative node whose next
+// sibling may be listed. A completed success may. A PlanExecutionFailed
+// record may only when the command itself finished. Cancellation and a
+// stale binding do not, matching SettledIterativeListingAllowed.
+// Unknown stays false: the command may still be running.
+func selectionSpentListsNext(surface *semanticCallSurface, selectionID string) bool {
+	if surface == nil || strings.TrimSpace(selectionID) == "" {
+		return false
+	}
+	if surface.completed[selectionID] {
+		return true
+	}
+	if surface.executor == nil {
+		return false
+	}
+	record, err := surface.executor.Execution(surface.scope, selectionID)
+	if err != nil || record.State != tool.PlanExecutionFailed {
+		return false
+	}
+	return tool.SettledIterativeListingAllowed(tool.SelectionExecutionResult{ReasonCode: record.ReasonCode})
+}
+
 func pendingDownloadSibling(surface *semanticCallSurface, prototype tool.PlannedSelection) (string, bool) {
 	if surface == nil {
 		return "", false
@@ -3189,7 +3215,13 @@ func pendingDownloadSibling(surface *semanticCallSurface, prototype tool.Planned
 		if !tool.SelectionInRepeatFamily(selection, family) {
 			continue
 		}
-		if surface.completed[selection.ID] || surface.materialized[selection.ID] {
+		// Retire leaves completed unset so a dependant does not become ready.
+		// A PlanExecutionFailed record is still finished. The refresh treats
+		// that same record as already issued, so this walk must not hand the
+		// finished node back as the one waiting for a grant. Unknown,
+		// awaiting-receipt, and a missing record stay candidates: the command
+		// may still be running.
+		if selectionIssuedOrSpent(surface, selection.ID) {
 			continue
 		}
 		if !pendingRepeatSelectionReady(surface, selection) {
@@ -3207,6 +3239,17 @@ func pendingRepeatSelectionReady(surface *semanticCallSurface, selection tool.Pl
 		}
 	}
 	return true
+}
+
+// selectionIssuedOrSpent reports a family node that is not waiting for its
+// first issue. materialized is the issue bit. repeatSelectionSpent is the
+// finish bit: completed, or a durable PlanExecutionFailed. Those two facts
+// are recorded apart, and either one means this node is not the next command.
+func selectionIssuedOrSpent(surface *semanticCallSurface, selectionID string) bool {
+	if surface == nil {
+		return false
+	}
+	return surface.materialized[selectionID] || repeatSelectionSpent(surface, selectionID)
 }
 
 // IsToolCallAllowed performs only current-surface intake checks. Historical
@@ -3234,6 +3277,22 @@ func (c *sharedAgentLoopCallbacks) IsToolCallAllowed(name, argsJSON string) (boo
 	}
 	if handled, allowed, reason := c.contentRetrievalGateCall(resolved, argsJSON); handled {
 		return allowed, reason
+	}
+	// Page-reader substitutes stay closed until web_fetch is granted. craft_tool
+	// is already on the discovery list, so the extension allow below would
+	// otherwise let a script read the URL. After the grant, only an HTTP-client
+	// shell command stays closed: git clone and local commands remain bash.
+	if c.discoverySuppliedURLFetchPending() && discoveryURLReadSubstitute(resolved) {
+		return false, webFetchSuppliedURLCallMessage(c.userText)
+	}
+	if reason := shellPublicURLFetchRejectReason(resolved, argsJSON); reason != "" {
+		// The legal call is web_fetch of the address in this command.
+		// Repeating the user's original address here drops a later page
+		// (the raw README, a design doc) the command was actually reading.
+		if urls := publicHTTPURLs(bashCommandArg(argsJSON)); len(urls) > 0 {
+			return false, webFetchURLCallMessage(urls)
+		}
+		return false, reason
 	}
 	if rejected := c.discoveryDispatchRejection(name); rejected != "" {
 		return false, strings.TrimPrefix(rejected, "[system rejected] ")
@@ -4173,6 +4232,28 @@ func (c *sharedAgentLoopCallbacks) PetitionToolCall(name string) (bool, string) 
 	if name == "ssh" && semanticUserTextBansSSH(c.userText) {
 		return false, ""
 	}
+	// A user-supplied public URL is information.fetch.web. Granting bash,
+	// browser, download_file, or craft_tool here used to close the directory
+	// onto that substitute (2026-12-01 songe: needs=["bash"], then curl).
+	// Load web_fetch instead, including while a catalog miss is open: the
+	// miss check below would otherwise refuse this petition and the inner
+	// web_fetch grant together. A later petition of the substitute sees the
+	// grant and follows the ordinary path. ssh and web_search are not
+	// substitutes.
+	if c.discoverySuppliedURLFetchPending() && discoveryURLReadSubstitute(name) {
+		// The inner grant text says to repeat this call with the same
+		// arguments. This call is bash, browser, download_file, or
+		// craft_tool. web_fetch's argument is url, taken from the address
+		// the user already wrote.
+		granted, message := c.PetitionToolCall("web_fetch")
+		if granted || c.semanticGrantNamed("web_fetch") {
+			return true, webFetchSuppliedURLCallMessage(c.userText)
+		}
+		if strings.TrimSpace(message) == "" {
+			message = webFetchSuppliedURLCallMessage(c.userText)
+		}
+		return false, message
+	}
 	if blocked, message := c.discoveryPetitionBlocked(name); blocked {
 		return false, message
 	}
@@ -4241,10 +4322,14 @@ func (c *sharedAgentLoopCallbacks) PetitionToolCall(name string) (bool, string) 
 		return c.grantVisionFallthroughPetition(name)
 	}
 	surface := c.semanticSurface
-	// Rendered or already-consumed names are not petitions; the core loop owns
-	// the consumed-grant text. A retired stable name must not re-issue the
-	// next sibling through the already-planned path (office#02 would otherwise
-	// resurrect as a fresh "office" grant).
+	// A name still on this request is not a petition; the core loop owns the
+	// consumed-grant text. A retired stable name must not fall through to the
+	// already-planned path: that path would re-issue office#02 as a fresh
+	// "office" grant. A repeat family is different. Spending one command
+	// retires that invocation, not the session. The next command is the
+	// sibling openNextRepeatSibling already publishes when the model calls
+	// the name. Discovery never emits a name that has left the function
+	// list, so the petition is the only door that can open that sibling.
 	if _, ok := surface.grants[name]; ok {
 		return false, ""
 	}
@@ -4257,6 +4342,9 @@ func (c *sharedAgentLoopCallbacks) PetitionToolCall(name string) (bool, string) 
 		// is listed, which is how a waiting send gets carried out by another tool.
 		if awaiting, reason := semanticRetiredAwaitingReceipt(surface, retired.SelectionID); awaiting && mailboxDraftAwaitingConfirmation(reason) {
 			return false, c.ToolDenialMessage(name)
+		}
+		if message, opened := c.reexposeSpentRepeat(name, retired); opened {
+			return true, message
 		}
 		return false, ""
 	}
@@ -4432,6 +4520,45 @@ func semanticPlanHasCapability(plan tool.ToolPlan, capability tool.CapabilityID)
 
 func semanticPetitionGrantedMessage(name string) string {
 	return agentruntime.PetitionGrantedMessage(name)
+}
+
+// semanticRepeatPetitionGrantedMessage is the acknowledgement for the next
+// invocation of a session that is already bound. PetitionGrantedMessage says
+// to repeat the rejected call with the same arguments. That replays the
+// command that just finished. The next call carries this step's arguments.
+func semanticRepeatPetitionGrantedMessage(name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return ""
+	}
+	return "工具 " + name + " 的下一次调用已列入当前会话。下一请求直接调用 " + name + "，参数写这一步要执行的内容。"
+}
+
+// reexposeSpentRepeat opens the next invocation of a repeat family whose
+// last command has finished. One-shot families and an outcome that may
+// still be running stay closed. A light turn that cannot run the name
+// does not publish a sibling the authorizer would then reject. The
+// effectful petition budget is not spent: nothing new was authorized.
+func (c *sharedAgentLoopCallbacks) reexposeSpentRepeat(name string, retired tool.InvocationGrant) (string, bool) {
+	if c == nil || c.semanticSurface == nil || semanticRetiredRepeatState(c.semanticSurface, name) != retiredRepeatContinue {
+		return "", false
+	}
+	if c.loopCtx != nil && c.loopCtx.Runtime.Execution.PromptIsLight() && !c.lookupContinuationMayRepeat(name) {
+		return "", false
+	}
+	if !c.openNextRepeatSibling(name) {
+		return "", false
+	}
+	if err := c.syncSemanticToolSurface(); err != nil {
+		log.Printf("[semantic] repeat petition surface sync failed: %v", err)
+	}
+	message := semanticRepeatPetitionGrantedMessage(name)
+	selection, found := semanticSelectionByID(c.semanticSurface.plan, retired.SelectionID)
+	if found && selection.FitProof.MatchedCapability == tool.CapabilityShellExecuteRemoteHost {
+		logSSHAvailabilityEvent("rescue", "layer=petition_repeat", "mode="+sshAvailabilityMode(c.handler, c.semanticPrincipalID()))
+		message += " [ssh-rescue:petition_repeat]"
+	}
+	return message, true
 }
 
 // semanticPetitionUseLiveGrantMessage names a grant that is already on the
@@ -7056,6 +7183,9 @@ func (c *sharedAgentLoopCallbacks) admitDiscoverySearchNeeds(names []string) (st
 	admitted := false
 	held := false
 	var skippedExclusive []string
+	// substitutedURLFetch is the one web_fetch grant that stands in for
+	// every page-reader substitute in this needs list.
+	substitutedURLFetch := false
 	// notLoaded names the petitions this list did not admit. The page must
 	// say so: without the line a refused name still renders 「可请愿」,
 	// identical to a name never asked for, and the model petitions it
@@ -7110,6 +7240,27 @@ func (c *sharedAgentLoopCallbacks) admitDiscoverySearchNeeds(names []string) (st
 			failed++
 			notLoaded = append(notLoaded, name)
 			log.Printf("[semantic-routing] discovery tools_search did not load %q: picture request does not use a substitute", name)
+			continue
+		}
+		// A supplied public URL is web_fetch's read. Petitioning the
+		// substitute must not record that name as loaded: the page would
+		// say bash is on the surface and close the directory. One web_fetch
+		// grant covers every substitute in this list.
+		if c.discoverySuppliedURLFetchPending() && discoveryURLReadSubstitute(name) {
+			if !substitutedURLFetch {
+				granted, message := c.PetitionToolCall("web_fetch")
+				if c.discoverySearchNeedCallable("web_fetch") || granted || c.semanticGrantNamed("web_fetch") {
+					admitted = true
+					if text := strings.TrimSpace(message); text != "" {
+						notes = append(notes, text)
+					}
+				} else {
+					failed++
+					notLoaded = append(notLoaded, "web_fetch")
+				}
+				substitutedURLFetch = true
+			}
+			log.Printf("[semantic-routing] discovery tools_search did not load %q: a supplied public URL is web_fetch", name)
 			continue
 		}
 		granted, message := c.PetitionToolCall(name)
@@ -7633,6 +7784,11 @@ func (c *sharedAgentLoopCallbacks) executeSemanticToolCallWithEpoch(functionName
 	result := ""
 	paused := false
 	if err != nil {
+		// The arguments never reached an adapter. Do not tell observers that
+		// a tool ran.
+		_, _ = dispatchAdmittedJournalTool(err, functionName, func() tool.SelectionExecutionResult {
+			return tool.SelectionExecutionResult{}
+		})
 		result = semanticModelParameterRejection(semanticCanonicalRejectionText(err))
 	} else {
 		result, paused = c.executeSemanticToolWithCanonical(functionName, grant, canonicalArgs)
@@ -7729,9 +7885,11 @@ func (c *sharedAgentLoopCallbacks) executeCoordinatedSemanticToolCall(functionNa
 		}
 	}()
 	result, selected, err := c.semanticSurface.executor.ExecuteAdmitted(selection, c.semanticSurface.scope, c.semanticSurface.plan, func(selection tool.PlannedSelection) tool.SelectionExecutionResult {
-		ctx, cancel := c.semanticDynamicExecutionContext()
-		defer cancel()
-		return c.executeBoundSemanticSelectionCanonicalWithContext(agentservice.WithDynamicSemanticAdmission(ctx, admission), selection, canonical, true)
+		return observePluginAround(functionName, func() tool.SelectionExecutionResult {
+			ctx, cancel := c.semanticDynamicExecutionContext()
+			defer cancel()
+			return c.executeBoundSemanticSelectionCanonicalWithContext(agentservice.WithDynamicSemanticAdmission(ctx, admission), selection, canonical, true)
+		})
 	})
 	if err != nil {
 		// ExecuteAdmitted reports only preconditions. The adapter has not run,
@@ -7774,7 +7932,7 @@ func (c *sharedAgentLoopCallbacks) executeCoordinatedSemanticToolCall(functionNa
 			return semanticUnexecutedModelRejection(result.Result)
 		}
 	}
-	if c.usesUnifiedDynamicEffectCoordinator(selected) && (result.AwaitingReceipt || result.Unknown || result.Succeeded || result.ReasonCode == "dynamic_binding_stale" || result.ReasonCode == "mcp_tool_error" || strings.HasSuffix(result.ReasonCode, "_binding_stale") || strings.HasSuffix(result.ReasonCode, "_bound_execution_unavailable")) {
+	if c.usesUnifiedDynamicEffectCoordinator(selected) && (result.AwaitingReceipt || result.Unknown || result.Succeeded || coordinatedDynamicDispatchReason(result.ReasonCode)) {
 		// The dynamic external-effect coordinator committed the host call and
 		// plan execution atomically with the operation state. Completing it
 		// again through the generic path would corrupt the one-way state
@@ -7924,7 +8082,10 @@ func (c *sharedAgentLoopCallbacks) executeSemanticToolWithCanonical(functionName
 	// not be recorded as a finished host call.
 	invoke := func(active tool.InvocationGrant) (tool.SelectionExecutionResult, tool.PlannedSelection, error) {
 		return c.semanticSurface.executor.Execute(active, semanticGrantValidateScope(c.semanticSurface.scope, active.Scope), c.semanticSurface.plan, c.semanticSurface.completed, func(selection tool.PlannedSelection) tool.SelectionExecutionResult {
-			return c.executeBoundSemanticSelectionCanonical(selection, canonicalArgs)
+			observed, _ := dispatchAdmittedJournalTool(nil, functionName, func() tool.SelectionExecutionResult {
+				return c.executeBoundSemanticSelectionCanonical(selection, canonicalArgs)
+			})
+			return observed
 		})
 	}
 	// The journal path renews before Acquire. A second renewal here would
@@ -8006,7 +8167,8 @@ func settledInstalledMCPToolRejection(result tool.SelectionExecutionResult) bool
 	if result.Succeeded || result.AwaitingReceipt || result.Unknown {
 		return false
 	}
-	return strings.TrimSpace(result.ReasonCode) == "mcp_tool_error"
+	reason := strings.TrimSpace(result.ReasonCode)
+	return reason == "mcp_tool_error" || reason == "plugin_tool_error"
 }
 
 func installedMCPRejectedCallStillListed(result string) string {
@@ -8281,7 +8443,7 @@ func familyHasUnissuedSibling(surface *semanticCallSurface, prototype tool.Plann
 		return false
 	}
 	return tool.RepeatFamilyHasUnissuedSibling(surface.plan, prototype, exceptID, func(id string) bool {
-		return surface.completed[id] || surface.materialized[id]
+		return selectionIssuedOrSpent(surface, id)
 	})
 }
 
@@ -8754,7 +8916,7 @@ func (c *sharedAgentLoopCallbacks) usesUnifiedDynamicEffectCoordinator(selection
 		return false
 	}
 	kind := strings.ToLower(strings.TrimSpace(selection.Provider.Kind))
-	if kind != "mcp" && kind != "skill" {
+	if kind != "mcp" && kind != "skill" && kind != "plugin" {
 		return false
 	}
 	coordinator, err := c.handler.semanticDynamicEffectCoordinator()
@@ -10173,26 +10335,17 @@ func (c *sharedAgentLoopCallbacks) executeTrustedSSH(_ tool.PlannedSelection, ca
 			}
 			if command, _ := args["command"].(string); strings.TrimSpace(command) != "" {
 				if body, handled := c.maybeHostRemoteSleepPoll(principalID, command, semanticTrustedSSHCommandTimeout); handled {
-					if strings.HasPrefix(body, "[system rejected]") || strings.HasPrefix(body, "[system unknown]") {
-						return sshConnectResultForFollowUpCommand(result) + "\n\n[命令执行失败] " + body
-					}
-					return sshConnectResultForFollowUpCommand(result) + "\n\n" + toolresult.CommandOutputMarker + "\n" + body
+					return semanticSSHConnectCommandFollowUp(result, body)
 				}
 				out, err := c.handler.executeTrustedSSH(principalID, command, semanticTrustedSSHCommandTimeout)
 				c.noteOrDisarmRemoteWatch(command, out, err)
-				if err != nil {
-					msg := err.Error()
-					if strings.Contains(msg, "trusted_ssh_timeout") {
-						msg += remoteSSHTimeoutHint(semanticTrustedSSHCommandTimeout)
-					}
-					// A failed follow-up still should not spend the reply on
-					// the login banner or the orphan-scan echo.
-					return sshConnectResultForFollowUpCommand(result) + "\n\n[命令执行失败] " + msg
-				}
-				// The login banner and orphan-scan echo are not the command
-				// result. Leaving them in front of a status dump pushed a 6KB
-				// reply over the preview cap and hid uptime, memory, and disk.
-				return sshConnectResultForFollowUpCommand(result) + "\n\n" + toolresult.CommandOutputMarker + "\n" + out
+				// Same classifier as a command on an already-bound session.
+				// A timeout stays a settled failure. Output that is a reconnect
+				// or a delivery token, and a lost session, stay unknown, so
+				// the next command is not listed. A normal result keeps the
+				// banner ahead of the output so the login preview stays out
+				// of the model-facing budget.
+				return semanticSSHConnectCommandFollowUp(result, trustedSSHCommandResult(out, err, semanticTrustedSSHCommandTimeout))
 			}
 			return result
 		}

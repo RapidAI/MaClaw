@@ -1276,6 +1276,8 @@ export function GetSwarmRun(arg1:string):Promise<swarm.SwarmRun>;
 
 export function GetSystemInfo():Promise<main.SystemInfo>;
 
+export function GetAgentVoiceReadback():Promise<boolean>;
+
 export function GetTTSEnabled():Promise<boolean>;
 
 export function GetTTSVoiceID():Promise<string>;
@@ -2654,6 +2656,30 @@ export function SelectProjectDir():Promise<string>;
 
 export function SelectSkillFile():Promise<string>;
 
+export function SelectGoPluginZip():Promise<string>;
+
+export function ListGoPlugins(arg1:string):Promise<Array<Record<string, any>>>;
+
+export function ListGoPluginCatalog():Promise<Array<{id:string,name:string,pricing:string,price:number,owned:boolean,enterprise_authorized:boolean,approved_permissions:Array<string>}>>;
+
+export function InstallGoPlugin(arg1:Record<string, any>):Promise<Record<string, any>>;
+
+export function ConfirmGoPluginTrust(arg1:string,arg2:string,arg3:string,arg4:string):Promise<Record<string, any>>;
+
+export function EnableGoPlugin(arg1:string,arg2:string,arg3:string):Promise<Record<string, any>>;
+
+export function DisableGoPlugin(arg1:string,arg2:string,arg3:string):Promise<Record<string, any>>;
+
+export function RebuildGoPlugin(arg1:string,arg2:string,arg3:string):Promise<Record<string, any>>;
+
+export function RemoveGoPlugin(arg1:string,arg2:string,arg3:string):Promise<void>;
+
+export function TailGoPluginLog(arg1:string,arg2:string,arg3:string):Promise<string>;
+
+export function OpenGoPluginDir(arg1:string,arg2:string,arg3:string):Promise<void>;
+
+export function OpenGoPluginUserDir():Promise<void>;
+
 export function SelectVCSClientExecutable(arg1:string,arg2:string):Promise<string>;
 
 export function SelectVEAllowedDirectory():Promise<string>;
@@ -2842,6 +2868,10 @@ export function SetBugReportEnabled(arg1:boolean):Promise<corelib.AppConfig>;
 
 export function SetChatBubblesEnabled(arg1:boolean):Promise<void>;
 
+export function GetPreviewAutoOpen():Promise<boolean>;
+
+export function SetPreviewAutoOpen(arg1:boolean):Promise<void>;
+
 export function SetChatFontFamily(arg1:string):Promise<void>;
 
 export function SetChatFontSize(arg1:number):Promise<void>;
@@ -2946,6 +2976,8 @@ export function SetSharedAgentLoopWorkflow(arg1:boolean):Promise<main.SharedAgen
 
 export function SetSubAgentConcurrency(arg1:number):Promise<void>;
 
+export function SetAgentVoiceReadback(arg1:boolean):Promise<void>;
+
 export function SetTTSEnabled(arg1:boolean):Promise<void>;
 
 export function SetTTSVoiceID(arg1:string):Promise<void>;
@@ -2981,6 +3013,8 @@ export function ShowItemInFolder(arg1:string):Promise<void>;
 export function ShowMessage(arg1:string,arg2:string):Promise<void>;
 
 export function ShowToast(arg1:string,arg2:string):Promise<void>;
+
+export function SpeakAgentOutputSummary(arg1:string):Promise<void>;
 
 export function SpeakDesktopBotReply(arg1:string):Promise<void>;
 
@@ -3481,7 +3515,7 @@ export function RetireTransferredLocalTask(arg1:string):Promise<void>;
 
 export function DeleteCloudAgent(arg1:string):Promise<void>;
 
-export function ListCloudAgents():Promise<{ instances: Array<{ id: string; name: string; kind: string; status: string; runtime_status?: string; llm_mode: string; llm_label?: string; llm_model?: string }>; enabled: boolean }>;
+export function ListCloudAgents():Promise<{ instances: Array<{ id: string; name: string; kind: string; status: string; last_turn_status?: string; last_turn_request_id?: string; runtime_status?: string; llm_mode: string; llm_label?: string; llm_model?: string }>; enabled: boolean }>;
 
 export function SetCloudAgentLLM(arg1:string, arg2:{ url: string; key: string; model: string; label: string; protocol?: string; wire_api?: string; agent_type?: string; context_length?: number; timeout_sec?: number; max_output_tokens?: number }):Promise<{ id: string; name: string; kind: string; status: string; runtime_status?: string; llm_mode: string; llm_label?: string; llm_model?: string }>;
 

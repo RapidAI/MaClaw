@@ -1,10 +1,28 @@
 package guiapp
 
 import (
+	"encoding/json"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib/configdb"
 )
+
+func TestServiceStartupInitialLanguageUsesStoredTag(t *testing.T) {
+	app := &App{testHomeDir: t.TempDir()}
+	dir := filepath.Join(app.testHomeDir, ".maclaw")
+	if err := configdb.SaveEntries(configdb.DatabasePath(dir), map[string]json.RawMessage{
+		"language": json.RawMessage(`"zh-Hant"`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	app.applyInitialLanguage()
+	if got := app.GetCurrentLanguage(); got != "zh-Hant" {
+		t.Fatalf("language = %q, want zh-Hant", got)
+	}
+}
 
 func TestUILanguageRoundTrip(t *testing.T) {
 	app := &App{testHomeDir: t.TempDir()}

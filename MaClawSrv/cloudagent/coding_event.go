@@ -115,6 +115,15 @@ func (rt *Runtime) emitToolFinished(inst *instance, taskID, requestID, name, arg
 			event["added"] = write.added
 			event["removed"] = write.removed
 		}
+		if write.revision != "" {
+			event["revision"] = write.revision
+		}
+		if write.visualID != "" && write.visualPage != "" {
+			event["visual_preview"] = map[string]string{
+				"id":   write.visualID,
+				"page": write.visualPage,
+			}
+		}
 	}
 	rt.emitCodingEvent(inst, taskID, requestID, event)
 }

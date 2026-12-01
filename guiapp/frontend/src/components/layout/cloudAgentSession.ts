@@ -1,3 +1,11 @@
+import {
+    cloudAgentPreviewNormalizeShots,
+    cloudAgentPreviewRememberShot,
+    cloudAgentPreviewRetargetShotList,
+    cloudAgentPreviewRetargetShotText,
+    cloudAgentPreviewRetargetTrailToBook,
+    type CloudAgentPreviewShot,
+} from '../ai/cloudAgentPreview';
 import { CodingAgentTrailBuilder, type CodingAgentTimelineItem } from '../ai/codingAgentTimeline';
 import { emptyViewerState, reduceViewerEvent, type ViewerReduceState } from '../ai/reduceViewerEvent';
 import type { CloudWorkflowState, RemoteWorkbenchState } from './remoteAssistantSession';
@@ -30,6 +38,8 @@ function notifyRounds() {
 type CloudAgentTrail = {
     requestId: string;
     builder: CodingAgentTrailBuilder;
+    /** Latest picture per page. The builder's item cap does not drop these. */
+    shots: CloudAgentPreviewShot[];
 };
 
 const trails = new Map<string, CloudAgentTrail>();
@@ -43,7 +53,7 @@ function trailOf(key: string): CloudAgentTrail {
         trails.set(key, trail);
         return trail;
     }
-    trail = { requestId: '', builder: new CodingAgentTrailBuilder() };
+    trail = { requestId: '', builder: new CodingAgentTrailBuilder(), shots: [] };
     trails.set(key, trail);
     // Soft cap: a long session opening many tasks must not accumulate a
     // trail per task forever — evict the oldest untouched key first.
@@ -65,6 +75,7 @@ function feedTrailFrame(key: string, event: CloudFrame): void {
             // A fresh round owns the key; the previous trail is that round's
             // history (kept for the settled-row attachment until this point).
             trail.builder.reset();
+            trail.shots = [];
         }
         if (requestId) trail.requestId = requestId;
         return;
@@ -83,9 +94,12 @@ function feedTrailFrame(key: string, event: CloudFrame): void {
             else trail.builder.thinkingDelta(text);
             return;
         }
-        case 'progress':
-            trail.builder.progress(String(event.text || ''), seq);
+        case 'progress': {
+            const text = String(event.text || '');
+            trail.builder.progress(text, seq);
+            trail.shots = cloudAgentPreviewRememberShot(trail.shots, text);
             return;
+        }
         case 'token':
         case 'new_round':
         case 'stream_done':
@@ -184,6 +198,40 @@ export function codingTimelineFromTurnEvents(events: Array<{ kind?: string; text
 /** Request id the stored trail belongs to ('' before the first round frame). */
 export function cloudAgentTrailRequestId(key: string): string {
     return trails.get(key)?.requestId || '';
+}
+
+/** Page pictures still addressable after the progress tail dropped their row. */
+export function cloudAgentPageShots(key: string): CloudAgentPreviewShot[] {
+    const shots = trails.get(key)?.shots;
+    return shots?.length ? shots : [];
+}
+
+/**
+ * cloud_get_task named a newer picture of a page this live trail still
+ * shows. The row and the shot list change only when their current id is in
+ * that history. The next publish copies this builder over the settled
+ * trail, and the live shot list is folded last.
+ */
+export function retargetCloudAgentLiveTrail(
+    key: string,
+    requestId: string,
+    events: Array<{ text?: string }>,
+    bookShots: CloudAgentPreviewShot[],
+): void {
+    const trail = trails.get(key);
+    if (!trail || !requestId || trail.requestId !== requestId) return;
+    const before = trail.builder.snapshot();
+    const after = cloudAgentPreviewRetargetTrailToBook(before, events, bookShots);
+    if (after !== before) {
+        for (let i = 0; i < after.length; i += 1) {
+            const prev = before[i]?.content || '';
+            const next = after[i]?.content || '';
+            if (!prev || prev === next) continue;
+            trail.builder.replaceLatestProgress(text => (text === prev ? next : null));
+        }
+    }
+    const shots = cloudAgentPreviewRetargetShotList(trail.shots, events, bookShots);
+    if (shots !== trail.shots) trail.shots = shots;
 }
 
 /** Both the main panel and the cloud page read this store. */
@@ -337,8 +385,29 @@ export function applyCloudAgentWatch(grantID: string, sessionKey: string, snapsh
     const snapshotRequestId = String(live.request_id || '');
     const hasStoredTrail = cloudAgentTrail(key) !== null;
     const sameRequest = !snapshotRequestId || !storedTrailRequestId || storedTrailRequestId === snapshotRequestId;
+    const snapshotShots = cloudAgentPreviewNormalizeShots(
+        (live as { visual_previews?: unknown }).visual_previews,
+    );
     if (!(hasStoredTrail && sameRequest)) {
         rebuildTrailFromSnapshot(key, snapshotRequestId, live.parts);
+        trailOf(key).shots = snapshotShots;
+    } else {
+        const kept = trailOf(key);
+        // A snapshot that has reached this controller's cursor names the
+        // picture the missed frame carried. A snapshot from before the
+        // frames already applied only adds a page this controller lacks.
+        const caughtUp = Number.isFinite(cursor) && cursor >= storedLast;
+        for (const shot of snapshotShots) {
+            const at = kept.shots.findIndex(item => item.page === shot.page);
+            if (at < 0) kept.shots.push(shot);
+            else if (caughtUp && kept.shots[at].id !== shot.id) {
+                kept.shots[at] = shot;
+                // The shot list is cleared when the next round starts. The
+                // progress row is what remains, so it has to name this picture
+                // or the booked page shot loses to the old id.
+                kept.builder.replaceLatestProgress(text => cloudAgentPreviewRetargetShotText(text, shot.page, shot.id));
+            }
+        }
     }
     // Task-level workbench rides the snapshot. A snapshot rejected above as
     // stale keeps the live frames' workbench instead.

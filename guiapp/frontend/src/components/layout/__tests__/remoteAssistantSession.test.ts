@@ -936,4 +936,37 @@ describe('remoteAssistantSession cloud git binding', () => {
             origin: 'https://gitlab.com',
         });
     });
+
+    it('repaints when a republish only adds a page shot', () => {
+        const live = {
+            requestId: 'r1',
+            displayText: '',
+            streamDone: false,
+            responded: false,
+            baseline: 0,
+            lastEventAt: 1,
+            parts: [{ kind: 'progress' as const, seq: 1, text: '已写入 web/index.html', done: true }],
+        };
+        const shot = [{ id: '0123456789abcdef', page: 'web/index.html' }];
+        publishRemoteAssistantSession(session({
+            cloud: true,
+            projectPath: 'cloud-agent:cag_1',
+            messages: [{ role: 'assistant', content: '已写入' }],
+            live,
+        }));
+        publishRemoteAssistantSession(session({
+            cloud: true,
+            projectPath: 'cloud-agent:cag_1',
+            messages: [{ role: 'assistant', content: '已写入', visualPreviews: shot }],
+            live,
+        }));
+        expect(remoteAssistantSessionSnapshot()?.messages[0].visualPreviews).toEqual(shot);
+        publishRemoteAssistantSession(session({
+            cloud: true,
+            projectPath: 'cloud-agent:cag_1',
+            messages: [{ role: 'assistant', content: '已写入', visualPreviews: shot }],
+            live: { ...live, visualPreviews: shot },
+        }));
+        expect(remoteAssistantSessionSnapshot()?.live?.visualPreviews).toEqual(shot);
+    });
 });

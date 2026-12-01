@@ -1,6 +1,7 @@
 package guiapp
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"fmt"
@@ -497,6 +498,159 @@ func TestOpenNextRepeatWaveSkipsUnsettledAttempt(t *testing.T) {
 	}
 }
 
+// planExecutorWithState is a finished attempt the surface can read back.
+// A missing record is not a settled failure and must not open another command.
+func planExecutorWithState(t *testing.T, scope tool.InvocationScope, selectionID string, state tool.PlanExecutionState) *tool.PlanExecutor {
+	t.Helper()
+	return planExecutorWithReason(t, scope, selectionID, state, string(state))
+}
+
+func planExecutorWithReason(t *testing.T, scope tool.InvocationScope, selectionID string, state tool.PlanExecutionState, reason string) *tool.PlanExecutor {
+	t.Helper()
+	issuer, err := tool.NewInvocationIssuer(bytes.Repeat([]byte{1}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := tool.NewMemoryPlanExecutionStore()
+	if _, _, err := store.Acquire(tool.PlanExecutionRecord{Scope: scope, SelectionID: selectionID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Complete(scope, selectionID, state, "digest", reason, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	executor, err := tool.NewPlanExecutor(issuer, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return executor
+}
+
+// A bound remote shell spends one command. Discovery never emits a name that
+// has left the function list, so the petition is the door that opens the next
+// command on the same session. The table stores the host adapter; the model
+// says ssh. One-shot delivery and a command that may still be running stay
+// closed. Without an issuer the sibling is stored and the grant is not issued,
+// matching OpenNextRepeatWave.
+func TestPetitionReopensSpentRemoteShell(t *testing.T) {
+	base := "need:shell.execute.remote_host:abc123def456"
+	spent := "selection:" + base
+	surface := &semanticCallSurface{
+		plan: tool.ToolPlan{Selections: []tool.PlannedSelection{{
+			ID: spent, NeedID: base, AdapterName: "semantic_execute_trusted_ssh",
+			FitProof: tool.FitProof{MatchedCapability: tool.CapabilityShellExecuteRemoteHost},
+		}}},
+		completed:    map[string]bool{spent: true},
+		materialized: map[string]bool{},
+		grants:       map[string]tool.InvocationGrant{},
+		retiredGrants: map[string]tool.InvocationGrant{
+			"semantic_execute_trusted_ssh": {SelectionID: spent, Token: "spent", AdapterName: "semantic_execute_trusted_ssh"},
+		},
+	}
+	cb := &sharedAgentLoopCallbacks{handler: &IMMessageHandler{}, semanticSurface: surface}
+	if granted, message := cb.PetitionToolCall("ssh"); granted || message != "" {
+		t.Fatalf("without an issuer the sibling is stored but not issued: granted=%v message=%q", granted, message)
+	}
+	if len(surface.plan.Selections) != 2 {
+		t.Fatalf("spent remote shell petition selections=%d", len(surface.plan.Selections))
+	}
+	sibling := surface.plan.Selections[1]
+	if sibling.AdapterName != "semantic_execute_trusted_ssh" || sibling.Continuation || !sibling.Optional || len(sibling.Requires) != 0 {
+		t.Fatalf("sibling=%+v", sibling)
+	}
+	if granted, message := cb.PetitionToolCall("ssh"); granted || message != "" || len(surface.plan.Selections) != 2 {
+		t.Fatalf("second petition before issue: granted=%v message=%q selections=%d", granted, message, len(surface.plan.Selections))
+	}
+	if cb.semanticPetitionConsumed || cb.semanticEffectfulPetitionConsumed {
+		t.Fatal("the next command of a bound session is not a new authorization")
+	}
+	if strings.Contains(semanticRepeatPetitionGrantedMessage("ssh"), "参数不变") || !strings.Contains(semanticRepeatPetitionGrantedMessage("ssh"), "参数写这一步要执行的内容") {
+		t.Fatalf("message=%q", semanticRepeatPetitionGrantedMessage("ssh"))
+	}
+
+	scope := tool.InvocationScope{RootTaskID: "root-ssh", PlanID: "plan-ssh", SessionID: "session", TurnID: "turn", PrincipalID: "principal"}
+	failedID := "selection:need:shell.execute.remote_host:failed01"
+	failed := &sharedAgentLoopCallbacks{handler: &IMMessageHandler{}, semanticSurface: &semanticCallSurface{
+		scope: scope,
+		plan: tool.ToolPlan{Selections: []tool.PlannedSelection{{
+			ID: failedID, NeedID: "need:shell.execute.remote_host:failed01", AdapterName: "semantic_execute_trusted_ssh",
+			FitProof: tool.FitProof{MatchedCapability: tool.CapabilityShellExecuteRemoteHost},
+		}}},
+		completed:    map[string]bool{},
+		materialized: map[string]bool{},
+		grants:       map[string]tool.InvocationGrant{},
+		retiredGrants: map[string]tool.InvocationGrant{
+			"semantic_execute_trusted_ssh": {SelectionID: failedID, Token: "failed", AdapterName: "semantic_execute_trusted_ssh"},
+		},
+		executor: planExecutorWithState(t, scope, failedID, tool.PlanExecutionFailed),
+	}}
+	if granted, message := failed.PetitionToolCall("ssh"); granted || message != "" || len(failed.semanticSurface.plan.Selections) != 2 {
+		t.Fatalf("settled failure selections=%d granted=%v message=%q", len(failed.semanticSurface.plan.Selections), granted, message)
+	}
+	if granted, message := failed.PetitionToolCall("ssh"); granted || message != "" || len(failed.semanticSurface.plan.Selections) != 2 {
+		t.Fatalf("second settled-failure petition selections=%d granted=%v message=%q", len(failed.semanticSurface.plan.Selections), granted, message)
+	}
+
+	deliver := &sharedAgentLoopCallbacks{handler: &IMMessageHandler{}, semanticSurface: &semanticCallSurface{
+		plan: tool.ToolPlan{Selections: []tool.PlannedSelection{{
+			ID: "selection:once", NeedID: "need:once", AdapterName: "send_file",
+			FitProof: tool.FitProof{MatchedCapability: "artifact.deliver.current_channel"},
+		}}},
+		completed: map[string]bool{"selection:once": true},
+		grants:    map[string]tool.InvocationGrant{},
+		retiredGrants: map[string]tool.InvocationGrant{
+			"send_file": {SelectionID: "selection:once", Token: "once", AdapterName: "send_file"},
+		},
+	}}
+	if granted, message := deliver.PetitionToolCall("send_file"); granted || message != "" || len(deliver.semanticSurface.plan.Selections) != 1 {
+		t.Fatalf("one-shot delivery granted=%v message=%q selections=%d", granted, message, len(deliver.semanticSurface.plan.Selections))
+	}
+
+	openID := "selection:need:shell.execute.remote_host:open01"
+	unsettled := &sharedAgentLoopCallbacks{handler: &IMMessageHandler{}, semanticSurface: &semanticCallSurface{
+		plan: tool.ToolPlan{Selections: []tool.PlannedSelection{{
+			ID: openID, NeedID: "need:shell.execute.remote_host:open01", AdapterName: "semantic_execute_trusted_ssh",
+			FitProof: tool.FitProof{MatchedCapability: tool.CapabilityShellExecuteRemoteHost},
+		}}},
+		grants: map[string]tool.InvocationGrant{},
+		retiredGrants: map[string]tool.InvocationGrant{
+			"semantic_execute_trusted_ssh": {SelectionID: openID, Token: "open", AdapterName: "semantic_execute_trusted_ssh"},
+		},
+	}}
+	if granted, message := unsettled.PetitionToolCall("ssh"); granted || message != "" || len(unsettled.semanticSurface.plan.Selections) != 1 {
+		t.Fatalf("unsettled remote command granted=%v message=%q selections=%d", granted, message, len(unsettled.semanticSurface.plan.Selections))
+	}
+}
+
+func TestPetitionDoesNotReopenCancelledRemoteShell(t *testing.T) {
+	id := "selection:need:shell.execute.remote_host:cancel01"
+	need := "need:shell.execute.remote_host:cancel01"
+	scope := tool.InvocationScope{RootTaskID: "root-ssh", PlanID: "plan-ssh", SessionID: "session", TurnID: "turn", PrincipalID: "principal"}
+	for _, reason := range []string{"dynamic_execution_cancelled", "dynamic_binding_stale", "host_bound_execution_unavailable"} {
+		held := scope
+		held.PlanID = "plan-" + reason
+		cb := &sharedAgentLoopCallbacks{handler: &IMMessageHandler{}, semanticSurface: &semanticCallSurface{
+			scope: held,
+			plan: tool.ToolPlan{Selections: []tool.PlannedSelection{{
+				ID: id, NeedID: need, AdapterName: "semantic_execute_trusted_ssh",
+				FitProof: tool.FitProof{MatchedCapability: tool.CapabilityShellExecuteRemoteHost},
+			}}},
+			completed:    map[string]bool{},
+			materialized: map[string]bool{},
+			grants:       map[string]tool.InvocationGrant{},
+			retiredGrants: map[string]tool.InvocationGrant{
+				"semantic_execute_trusted_ssh": {SelectionID: id, Token: "cancelled", AdapterName: "semantic_execute_trusted_ssh"},
+			},
+			executor: planExecutorWithReason(t, held, id, tool.PlanExecutionFailed, reason),
+		}}
+		if granted, message := cb.PetitionToolCall("ssh"); granted || message != "" || len(cb.semanticSurface.plan.Selections) != 1 {
+			t.Fatalf("reason=%s granted=%v message=%q selections=%d", reason, granted, message, len(cb.semanticSurface.plan.Selections))
+		}
+		if cb.OpenNextRepeatWave("ssh") || len(cb.semanticSurface.plan.Selections) != 1 {
+			t.Fatalf("reason=%s opened another command selections=%d", reason, len(cb.semanticSurface.plan.Selections))
+		}
+	}
+}
+
 func TestPendingDownloadSiblingSkipsUnreadyNodes(t *testing.T) {
 	base := "need:artifact.acquire.remote:abc"
 	readyID := "selection:" + base
@@ -516,6 +670,38 @@ func TestPendingDownloadSiblingSkipsUnreadyNodes(t *testing.T) {
 	surface.materialized[readyID] = true
 	if _, ok := pendingDownloadSibling(surface, surface.plan.Selections[1]); ok {
 		t.Fatal("an unready sibling was treated as waiting to be issued")
+	}
+
+	scope := tool.InvocationScope{RootTaskID: "root", PlanID: "plan", SessionID: "session", TurnID: "turn", PrincipalID: "principal"}
+	failedID := "selection:need:shell.execute.remote_host:failed01"
+	failedSurface := &semanticCallSurface{
+		scope: scope,
+		plan: tool.ToolPlan{Selections: []tool.PlannedSelection{{
+			ID: failedID, NeedID: "need:shell.execute.remote_host:failed01",
+			FitProof: tool.FitProof{MatchedCapability: tool.CapabilityShellExecuteRemoteHost},
+		}}},
+		completed:    map[string]bool{},
+		materialized: map[string]bool{},
+		executor:     planExecutorWithState(t, scope, failedID, tool.PlanExecutionFailed),
+	}
+	if _, ok := pendingDownloadSibling(failedSurface, failedSurface.plan.Selections[0]); ok {
+		t.Fatal("a settled failure was treated as the command waiting to be issued")
+	}
+	unknownID := "selection:need:shell.execute.remote_host:open01"
+	unknownScope := scope
+	unknownScope.PlanID = "plan-open"
+	unknownSurface := &semanticCallSurface{
+		scope: unknownScope,
+		plan: tool.ToolPlan{Selections: []tool.PlannedSelection{{
+			ID: unknownID, NeedID: "need:shell.execute.remote_host:open01",
+			FitProof: tool.FitProof{MatchedCapability: tool.CapabilityShellExecuteRemoteHost},
+		}}},
+		completed:    map[string]bool{},
+		materialized: map[string]bool{},
+		executor:     planExecutorWithState(t, unknownScope, unknownID, tool.PlanExecutionUnknown),
+	}
+	if id, ok := pendingDownloadSibling(unknownSurface, unknownSurface.plan.Selections[0]); !ok || id != unknownID {
+		t.Fatalf("unsettled pending=%q ok=%v", id, ok)
 	}
 }
 

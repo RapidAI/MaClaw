@@ -51,13 +51,13 @@ func (s *SQLiteStore) SearchImages(ctx context.Context, opts ImageSearchOptions)
 	// drop the real caption before the evidence filter runs.
 	if _, strict := bm25.QueryAnchors(normalizeKnowledgeLexicalText(searchOpts.Query)); !strict && !skipQueryEmbeddingDuringRefresh(ctx) {
 		if emb, generation := s.currentEmbedderSnapshot(); emb != nil && !embedding.IsNoop(emb) && s.hasCurrentModelImageEmbeddings(ctx, embeddingModelIdentifier(emb), emb.Dim()) {
-			queryVec, embedErr := embedding.EmbedAs(emb, searchOpts.Query, embedding.RoleQuery)
+			queryVec, embedErr := embedQueryWithinCaller(ctx, emb, searchOpts.Query)
 			if embedErr == nil && validEmbeddingVector(queryVec, emb.Dim()) && s.isEmbedderGenerationCurrent(generation) {
 				embResults, vectorErr := s.searchNodesByEmbedding(ctx, queryVec, embeddingModelIdentifier(emb), generation, searchOpts, NodeTypeImage)
-				if vectorErr != nil {
+				if vectorErr != nil && (ctx == nil || ctx.Err() == nil) {
 					return nil, vectorErr
 				}
-				if len(embResults) > 0 {
+				if vectorErr == nil && len(embResults) > 0 {
 					results = rrfFuse(results, embResults, searchOpts.Limit)
 				}
 			}
@@ -69,13 +69,25 @@ func (s *SQLiteStore) SearchImages(ctx context.Context, opts ImageSearchOptions)
 	if len(results) > searchOpts.Limit {
 		results = results[:searchOpts.Limit]
 	}
+	if ctx != nil && ctx.Err() != nil {
+		return results, nil
+	}
 	if err := s.hydrateSearchResultNodeMetadata(ctx, results); err != nil {
+		if ctx != nil && ctx.Err() != nil {
+			return results, nil
+		}
 		return nil, err
 	}
 	if err := s.hydrateSearchResultSourceLabels(ctx, results); err != nil {
+		if ctx != nil && ctx.Err() != nil {
+			return results, nil
+		}
 		return nil, err
 	}
 	if err := s.hydrateSearchResultLibraryIDs(ctx, results); err != nil {
+		if ctx != nil && ctx.Err() != nil {
+			return results, nil
+		}
 		return nil, err
 	}
 	return results, nil

@@ -106,7 +106,7 @@ func desktopProgressNextSite(scope agentruntime.Scope) {
 	}
 	st.mu.Lock()
 	p.publishSeen, p.publishTried, p.staleWarned, p.readBackHinted = false, false, false, false
-	p.filled, p.writeURL = nil, ""
+	p.filled, p.writeURL, p.lastURL = nil, "", ""
 	p.idle, p.notApplied = 0, 0
 	st.mu.Unlock()
 }

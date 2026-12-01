@@ -732,6 +732,81 @@ func TestCodingPreviewEventCarriesCreated(t *testing.T) {
 	}
 }
 
+func TestCloudBinaryPreviewRevisionTracksRewrite(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "shot.png")
+	if err := os.WriteFile(path, []byte{0x89, 'P', 'N', 'G', 0}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := cloudWriteByteRevision(path, true); got != "" {
+		t.Fatalf("text-counted write stamp = %q, want empty", got)
+	}
+	first := cloudWriteByteRevision(path, false)
+	if first == "" {
+		t.Fatal("binary write stamp is empty")
+	}
+	if again := cloudWriteByteRevision(path, false); again != first {
+		t.Fatalf("unchanged stamp = %q, want %q", again, first)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte{0x89, 'P', 'N', 'G', 0, 1}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	later := info.ModTime().Add(time.Second)
+	if err := os.Chtimes(path, later, later); err != nil {
+		t.Fatal(err)
+	}
+	second := cloudWriteByteRevision(path, false)
+	if second == "" || second == first {
+		t.Fatalf("rewritten stamp = %q, want a new stamp after %q", second, first)
+	}
+}
+
+func TestCloudBinaryPreviewRevisionOnTheEvent(t *testing.T) {
+	rt := openRuntime(t)
+	spec := putKind(t, rt, KindCoding)
+	inst, err := rt.instance(spec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt.emitToolFinished(inst, "task-1", "req-1", "write_file", `{"path":"assets/shot.png"}`, "ok", false, 0, hostWriteEvent{
+		path: "assets/shot.png", revision: "100:8",
+	})
+	rt.emitToolFinished(inst, "task-1", "req-1", "write_file", `{"path":"snake.cpp"}`, "ok", false, 0, hostWriteEvent{
+		path: "snake.cpp", created: true, added: 1, removed: 0, hasCounts: true,
+	})
+	raw, err := rt.Control(context.Background(), spec.ID, "user-a", "cloud_watch_task", []byte(`{"task_id":"task-1"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snap struct {
+		Parts []struct {
+			Text string `json:"text"`
+		} `json:"parts"`
+	}
+	if err := json.Unmarshal(raw, &snap); err != nil {
+		t.Fatal(err)
+	}
+	var imageEvent, textEvent string
+	for _, part := range snap.Parts {
+		switch {
+		case strings.Contains(part.Text, "shot.png"):
+			imageEvent = part.Text
+		case strings.Contains(part.Text, "snake.cpp"):
+			textEvent = part.Text
+		}
+	}
+	if !strings.Contains(imageEvent, `"revision":"100:8"`) {
+		t.Fatalf("image event = %s", imageEvent)
+	}
+	if strings.Contains(textEvent, `"revision"`) {
+		t.Fatalf("text event carries a byte stamp: %s", textEvent)
+	}
+}
+
 func TestCodingSystemPromptUsesSharedFinalAnswerContract(t *testing.T) {
 	dir := t.TempDir()
 	bk, err := openBook(dir)
@@ -756,9 +831,16 @@ func TestCodingSystemPromptUsesSharedFinalAnswerContract(t *testing.T) {
 			t.Fatalf("cloud coding prompt missing shared contract fragment %q:\n%s", want, prompt)
 		}
 	}
+	if !strings.Contains(prompt, "按图改溢出") {
+		t.Fatal("coding prompt missing the visual preview sentence")
+	}
 	session := &agentHost{inst: h.inst}
-	if strings.Contains(session.BuildSystemPrompt("", false), "Final answer — coding-agent summary contract") {
+	sessionPrompt := session.BuildSystemPrompt("", false)
+	if strings.Contains(sessionPrompt, "Final answer — coding-agent summary contract") {
 		t.Fatal("non-coding cloud session prompt must not inherit the coding summary contract")
+	}
+	if strings.Contains(sessionPrompt, "按图改溢出") {
+		t.Fatal("session prompt must not ask for a page shot")
 	}
 }
 

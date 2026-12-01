@@ -12,6 +12,7 @@ import type { CodePreviewUIState } from "./useCodePreviewState";
 import type { CodeFile } from "./useCodePreviewState";
 import type { WorkflowUIState } from "./useWorkflowState";
 import { chromeText } from "../../i18n/chromeText";
+import { OPEN_PLUGIN_PREVIEW_EVENT, pluginPreviewURL, type PluginPreviewPage } from "../plugins/pluginPreview";
 
 
 interface AssistantPreviewPaneProps {
@@ -72,14 +73,17 @@ interface AssistantPreviewPaneProps {
     cloudDownloadName?: string;
     /** Welcome/cover is up. The overlay sits above the body, so hide it without unmounting. */
     concealed?: boolean;
+    /** Loopback pages of trusted running plugins that declared a UI. */
+    pluginPages?: PluginPreviewPage[];
 }
 
-type PreviewPaneMode = "workflow" | "code" | "agent" | "conflict" | "browser";
+type PreviewPaneMode = "workflow" | "code" | "agent" | "conflict" | "browser" | "plugin";
 
 function previewTabIcon(mode: PreviewPaneMode): string {
     if (mode === "browser") return "WB";
     if (mode === "agent") return "AG";
     if (mode === "conflict") return "CF";
+    if (mode === "plugin") return "PL";
     return mode === "workflow" ? "WF" : "SRC";
 }
 
@@ -95,6 +99,9 @@ function previewTabTooltip(mode: PreviewPaneMode, lang: string, cloudMode = fals
     }
     if (mode === "conflict") {
         return (chromeText(lang, "Conflicts", "\u51b2\u7a81"));
+    }
+    if (mode === "plugin") {
+        return (chromeText(lang, "Plugin", "\u63d2\u4ef6"));
     }
     return cloudMode
         ? ((chromeText(lang, "Cloud files", "\u4e91\u7aef\u6587\u4ef6")))
@@ -251,7 +258,7 @@ function PreviewTabRail({
                         type="button"
                         role="tab"
                         id={`assistant-preview-tab-${mode}`}
-                        data-testid={mode === "conflict" ? "assistant-preview-tab-conflict" : undefined}
+                        data-testid={mode === "conflict" ? "assistant-preview-tab-conflict" : mode === "plugin" ? "assistant-preview-tab-plugin" : undefined}
                         ref={(node) => {
                             if (node) tabRefs.current[mode] = node;
                             else delete tabRefs.current[mode];
@@ -366,8 +373,22 @@ export function AssistantPreviewPane({
     cloudWorkspaceName,
     cloudDownloadName = '',
     concealed = false,
+    pluginPages = [],
 }: AssistantPreviewPaneProps) {
     const [activeMode, setActiveMode] = useState<PreviewPaneMode>("workflow");
+    const [pluginHidden, setPluginHidden] = useState(false);
+    const [pluginName, setPluginName] = useState("");
+    useEffect(() => {
+        const onOpen = (event: Event) => {
+            const name = String((event as CustomEvent<string>).detail || "");
+            setPluginHidden(false);
+            if (name) setPluginName(name);
+            setActiveMode("plugin");
+        };
+        window.addEventListener(OPEN_PLUGIN_PREVIEW_EVENT, onOpen);
+        return () => window.removeEventListener(OPEN_PLUGIN_PREVIEW_EVENT, onOpen);
+    }, []);
+    const visiblePluginPages = cloudMode || pluginHidden ? [] : pluginPages;
     const previousShowCodeRef = useRef(showCodePreview);
     const previousShowWorkflowRef = useRef(showWorkflowPreview);
     const previousShowAgentRef = useRef(showAgentView);
@@ -490,6 +511,7 @@ export function AssistantPreviewPane({
     if (showAgentView && agentView) availableModes.push("agent");
     if (showWorkflowPreview) availableModes.push("workflow");
     if (showCodePreview) availableModes.push("code");
+    if (visiblePluginPages.length > 0) availableModes.push("plugin");
     const anyOpen = availableModes.length > 0;
 
     // Ensure activeMode is valid
@@ -549,6 +571,10 @@ export function AssistantPreviewPane({
         }
         if (effectiveMode === "browser") {
             onCloseBrowser?.();
+            return;
+        }
+        if (effectiveMode === "plugin") {
+            setPluginHidden(true);
             return;
         }
         if (effectiveMode === "code") {
@@ -660,7 +686,9 @@ export function AssistantPreviewPane({
                         {conflictContent}
                     </div>
                 ) : null}
-                {effectiveMode === "browser" && browserStage ? (
+                {effectiveMode === "plugin" && visiblePluginPages.length > 0 ? (
+                    <PluginPreviewBody pages={visiblePluginPages} activeName={pluginName} onSelect={setPluginName} />
+                ) : effectiveMode === "browser" && browserStage ? (
                     <AgentBrowserStage
                         state={browserStage}
                         lang={lang}
@@ -796,5 +824,40 @@ export function AssistantPreviewPane({
                 {renderedBody}
             </div>
         </>
+    );
+}
+
+function PluginPreviewBody({
+    pages,
+    activeName,
+    onSelect,
+}: {
+    pages: PluginPreviewPage[];
+    activeName: string;
+    onSelect: (name: string) => void;
+}) {
+    const page = pages.find(item => item.name === activeName) || pages[0];
+    return (
+        <div data-testid="plugin-preview" style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }}>
+            <div data-testid="plugin-preview-titles" style={{ display: "flex", gap: 6, padding: "6px 8px", flexShrink: 0 }}>
+                {pages.map(item => (
+                    <button
+                        key={item.name}
+                        type="button"
+                        aria-pressed={item.name === page.name}
+                        onClick={() => onSelect(item.name)}
+                    >
+                        {item.title}
+                    </button>
+                ))}
+            </div>
+            <iframe
+                title={page.title}
+                data-testid="plugin-preview-frame"
+                src={pluginPreviewURL(page.port)}
+                sandbox="allow-scripts allow-forms"
+                style={{ flex: 1, width: "100%", border: 0 }}
+            />
+        </div>
     );
 }

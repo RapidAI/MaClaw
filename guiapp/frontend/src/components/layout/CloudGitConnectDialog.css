@@ -308,6 +308,7 @@
 }
 
 .cgc-repo-input,
+.cgc-dir-input,
 .cgc-manual-field input {
     width: 100%;
     box-sizing: border-box;
@@ -321,7 +322,8 @@
     transition: border-color 120ms ease, box-shadow 120ms ease, background-color 120ms ease;
 }
 
-.cgc-repo-input {
+.cgc-repo-input,
+.cgc-dir-input {
     height: 42px;
     padding: 0 12px;
 }
@@ -332,12 +334,14 @@
 }
 
 .cgc-repo-input:focus,
+.cgc-dir-input:focus,
 .cgc-manual-field input:focus {
     border-color: color-mix(in srgb, var(--theme-primary, #2f6fed) 58%, var(--theme-border, #d7dce5));
     box-shadow: 0 0 0 3px color-mix(in srgb, var(--theme-primary, #2f6fed) 12%, transparent);
 }
 
 .cgc-repo-input::placeholder,
+.cgc-dir-input::placeholder,
 .cgc-manual-field input::placeholder {
     color: var(--theme-text-muted, #98a2b3);
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/intent"
 	"github.com/RapidAI/CodeClaw/corelib/remote"
 	"github.com/RapidAI/CodeClaw/corelib/tool"
+	"github.com/RapidAI/CodeClaw/corelib/toolresult"
 )
 
 // Connect mode is the session-less variant of the ssh adapter: it must
@@ -99,6 +100,41 @@ func TestSemanticSSHConnectDownloadResultLeadsWithTheCopy(t *testing.T) {
 	ok := semanticSSHConnectDownloadResult(connect, "下载完成:\nremote_path=/a\nlocal_path=D:\\a\nlocal_bytes=1 sha256=ab")
 	if !strings.HasPrefix(ok, "下载完成:") || !strings.Contains(ok, "会话 ID: ssh_1") {
 		t.Fatalf("copy success must stay ahead of the session header: %q", ok)
+	}
+}
+
+func TestSSHConnectFollowUpCommandOutcomeLeads(t *testing.T) {
+	connect := "SSH 连接成功\n会话 ID: ssh_1\n主机: gpu84\n状态: running\n\n--- 初始输出 ---\nMOTD"
+	timeout := semanticSSHConnectCommandFollowUp(connect, trustedSSHCommandResult("", errors.New("trusted_ssh_timeout"), time.Minute))
+	if !semanticSelectionFailed(timeout) || semanticSelectionOutcomeUnknown(timeout) {
+		t.Fatalf("timeout must be a settled failure, got %q", timeout)
+	}
+	if strings.HasPrefix(timeout, "SSH 连接成功") || !strings.Contains(timeout, "ssh_1") || strings.Contains(timeout, "MOTD") {
+		t.Fatalf("timeout outcome = %q", timeout)
+	}
+	lost := semanticSSHConnectCommandFollowUp(connect, trustedSSHCommandResult("", errors.New("trusted_ssh_outcome_unobserved"), time.Minute))
+	if !semanticSelectionOutcomeUnknown(lost) || semanticSelectionFailed(lost) {
+		t.Fatalf("lost session must stay unknown, got %q", lost)
+	}
+	for _, sample := range []string{
+		"nginx: reconnecting to upstream",
+		"payload [voice_base64:aaaa]",
+		"saved [file_base64:bbbb]",
+	} {
+		hidden := semanticSSHConnectCommandFollowUp(connect, trustedSSHCommandResult(sample, nil, time.Minute))
+		if !semanticSelectionOutcomeUnknown(hidden) || semanticSelectionFailed(hidden) || strings.Contains(hidden, "MOTD") || strings.Contains(hidden, sample) {
+			t.Fatalf("projected output %q = %q", sample, hidden)
+		}
+		if !strings.Contains(hidden, "ssh_1") {
+			t.Fatalf("projected output dropped the session id: %q", hidden)
+		}
+	}
+	ok := semanticSSHConnectCommandFollowUp(connect, trustedSSHCommandResult("up 18 min", nil, time.Minute))
+	if semanticSelectionFailed(ok) || semanticSelectionOutcomeUnknown(ok) || !strings.HasPrefix(ok, "SSH 连接成功") {
+		t.Fatalf("normal follow-up = %q", ok)
+	}
+	if !strings.Contains(ok, "ssh_1") || !strings.Contains(ok, "up 18 min") || strings.Contains(ok, "MOTD") || !strings.Contains(ok, toolresult.CommandOutputMarker) {
+		t.Fatalf("normal follow-up dropped the command or kept the login preview: %q", ok)
 	}
 }
 

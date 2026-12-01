@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"testing"
 
 	"github.com/RapidAI/CodeClaw/corelib/tts"
 )
@@ -125,12 +126,146 @@ func (a *App) SetTTSEnabled(enabled bool) error {
 			a.initTTSManagerWithoutLock()
 		}
 	} else {
-		if a.ttsManager != nil {
+		// The agent switch patches outside this pair, so the snapshot just
+		// written can already be stale. Read the flag again before dropping
+		// the shared Kokoro manager.
+		cfg, cfgErr := a.LoadConfig()
+		if (cfgErr != nil || !cfg.AgentVoiceReadback) && a.ttsManager != nil {
 			a.ttsManager.Unload()
 			a.ttsManager = nil
 		}
 		a.unloadHardwareSpeechSynthesizers()
 	}
+	return nil
+}
+
+// GetAgentVoiceReadback reports the global Agent summary switch. Absent
+// config means off.
+func (a *App) GetAgentVoiceReadback() bool {
+	if a == nil {
+		return false
+	}
+	cfg, err := a.LoadConfig()
+	return err == nil && cfg.AgentVoiceReadback
+}
+
+// SetAgentVoiceReadback turns Agent reply summaries on or off for every
+// Agent surface. Enabling prepares the local Kokoro model. Disabling drops
+// that manager only when the master TTS switch is also off.
+func (a *App) SetAgentVoiceReadback(enabled bool) error {
+	if a == nil {
+		return fmt.Errorf("app is nil")
+	}
+	if _, err := a.PatchConfigFields(map[string]interface{}{"agent_voice_readback_enabled": enabled}); err != nil {
+		return err
+	}
+	if enabled {
+		if !testing.Testing() {
+			go a.prepareAgentVoiceModel()
+		}
+		return nil
+	}
+	// Speak, then the manager. SetTTSEnabled holds the same pair across its
+	// own patch, so the master switch is re-read here rather than before the
+	// wait: a master enable that landed while this call queued must keep the
+	// manager it just installed.
+	ttsSpeakMu.Lock()
+	defer ttsSpeakMu.Unlock()
+	a.ttsManagerMu.Lock()
+	defer a.ttsManagerMu.Unlock()
+	if a.ttsStillConfiguredEnabled() {
+		return nil
+	}
+	if a.ttsManager != nil {
+		a.ttsManager.Unload()
+		a.ttsManager = nil
+	}
+	return nil
+}
+
+func (a *App) prepareAgentVoiceModel() {
+	if !a.GetAgentVoiceReadback() {
+		return
+	}
+	cfg, err := a.LoadConfig()
+	if err != nil {
+		return
+	}
+	if err := a.ensureTTSAssetsForUse(cfg.RemoteHubURL, false); err != nil {
+		fmt.Printf("[tts] agent summary assets: %v\n", err)
+		return
+	}
+	if !a.GetAgentVoiceReadback() {
+		return
+	}
+	_ = a.ensureSummaryTTSManager()
+}
+
+// SpeakAgentOutputSummary speaks a short summary of one settled Agent reply
+// through the local Kokoro model. An error means the switch is off, so the
+// desktop can retry after the setting is saved. Synthesis itself stays off
+// the binding thread. A failure there is agent-voice-summary-failed, which
+// the desktop retries once. tts:audio is the success signal.
+func (a *App) SpeakAgentOutputSummary(text string) error {
+	text = strings.TrimSpace(text)
+	if a == nil || text == "" {
+		return nil
+	}
+	if !a.GetAgentVoiceReadback() {
+		return fmt.Errorf("agent voice readback is off")
+	}
+	go func() {
+		if err := a.speakAgentOutputSummary(text); err != nil {
+			fmt.Printf("[tts] agent summary: %v\n", err)
+			a.emitEvent("agent-voice-summary-failed", text)
+		}
+	}()
+	return nil
+}
+
+func (a *App) speakAgentOutputSummary(text string) error {
+	// Tests must not download Kokoro. The setter already skips preparation.
+	if testing.Testing() {
+		return nil
+	}
+	if !a.GetAgentVoiceReadback() {
+		return nil
+	}
+	cfg, err := a.LoadConfig()
+	if err != nil {
+		return err
+	}
+	if err := a.ensureTTSAssetsForUse(cfg.RemoteHubURL, false); err != nil {
+		fmt.Printf("[tts] agent summary assets: %v\n", err)
+		return err
+	}
+	if !a.GetAgentVoiceReadback() {
+		return nil
+	}
+	// Wait for the one synthesizer. TryLock would drop this reply for good:
+	// the desktop does not emit the same settled answer again.
+	ttsSpeakMu.Lock()
+	defer ttsSpeakMu.Unlock()
+	if !a.GetAgentVoiceReadback() {
+		return nil
+	}
+	manager := a.ensureSummaryTTSManager()
+	if manager == nil {
+		return fmt.Errorf("agent summary tts unavailable")
+	}
+	summary := tts.CapSpeechText(text, tts.AutoSpeechMaxRunes)
+	if summary == "" {
+		return nil
+	}
+	wav, err := manager.SynthesizeText(summary)
+	if err != nil {
+		fmt.Printf("[tts] agent summary synthesize error: %v\n", err)
+		return err
+	}
+	if len(wav) == 0 || !a.GetAgentVoiceReadback() {
+		return nil
+	}
+	a.emitEvent("tts:audio", base64EncodeWAV(wav))
 	return nil
 }
 
@@ -351,7 +486,7 @@ func (a *App) initTTSManagerLocked() {
 }
 
 // initTTSManagerWithoutLock creates the default manager with ttsManagerMu
-// already held.
+// already held. The master tts_enabled switch still gates this path.
 func (a *App) initTTSManagerWithoutLock() {
 	if a.ttsManager != nil {
 		return
@@ -360,17 +495,44 @@ func (a *App) initTTSManagerWithoutLock() {
 	if err != nil || !cfg.TTSEnabled {
 		return
 	}
+	a.installTTSManagerWithoutLock()
+}
+
+// installTTSManagerWithoutLock builds the Kokoro manager when the model and
+// voices are on disk. The caller holds ttsManagerMu. It does not consult
+// tts_enabled: the Agent summary switch can speak while that master switch
+// stays off.
+func (a *App) installTTSManagerWithoutLock() {
+	if a == nil || a.ttsManager != nil {
+		return
+	}
+	cfg, err := a.LoadConfig()
+	if err != nil {
+		return
+	}
 	modelPath, err := ttsModelPath()
 	if err != nil || !fileExistsLocal(modelPath) {
-		return // model not downloaded yet
+		return
 	}
 	voiceDir, err := ttsVoiceDir()
 	if err != nil || !kokoroVoicesReady(voiceDir) {
 		return
 	}
-	voiceID := tts.DefaultTTSVoiceID
-	voiceID = normalizeTTSVoiceID(cfg.TTSVoiceID)
-	a.ttsManager = tts.NewKokoroManager(modelPath, voiceDir, voiceID)
+	a.ttsManager = tts.NewKokoroManager(modelPath, voiceDir, normalizeTTSVoiceID(cfg.TTSVoiceID))
+}
+
+// ensureSummaryTTSManager returns the local Kokoro manager for an Agent
+// summary, creating it when the assets are already on disk.
+func (a *App) ensureSummaryTTSManager() *tts.Manager {
+	if a == nil {
+		return nil
+	}
+	a.ttsManagerMu.Lock()
+	defer a.ttsManagerMu.Unlock()
+	if a.ttsManager == nil {
+		a.installTTSManagerWithoutLock()
+	}
+	return a.ttsManager
 }
 
 // ttsManagerForSynthesis returns a stable manager pointer for one synthesis.

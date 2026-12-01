@@ -8,11 +8,13 @@ import {
     cloudAgentPreviewPathKey,
     cloudAgentPreviewReadRetries,
     cloudAgentPreviewSnapshot,
+    cloudAgentVisualPreviewRetries,
     cloudAgentWritesOpenPreview,
 } from "./cloudAgentPreview";
-import { dismissCloudAgentPreviewOpens } from "./cloudAgentVisualPreview";
+import { dismissCloudAgentPreviewOpens, fetchCloudAgentVisualPreview, materializeCloudAgentPreviewFile } from "./cloudAgentVisualPreview";
 import { IconFolder } from "./WorkbenchIcons";
 import type { RemoteAssistantSession } from "../layout/remoteAssistantSession";
+import { previewAutoOpenGateOpen, previewAutoOpenKeepsShownSurface, previewAutoOpenRasterImage } from "./previewAutoOpenSetting";
 import { useCodePreviewState, type CodePreviewUIState } from "./useCodePreviewState";
 
 type PreviewPayload = {
@@ -77,7 +79,8 @@ export function useCloudAgentPreview(
     const droppedPaths = snapshot ? snapshot.dropped.join("\n") : "";
     // No path to list: an empty coding round must not reload the jail.
     const treeKey = livePaths || droppedPaths ? `${coverPath}\n${livePaths}\n-\n${droppedPaths}` : "";
-    const signature = contentKey || treeKey ? `${contentKey}\n#\n${treeKey}` : "";
+    const shotKey = (snapshot?.shots || []).map((shot) => `${shot.id}\0${shot.page}`).join("\n");
+    const signature = contentKey || treeKey || shotKey ? `${contentKey}\n#\n${treeKey}\n#\n${shotKey}` : "";
     const partsRef = useRef(previewParts);
     partsRef.current = previewParts;
     const treeKeyRef = useRef("");
@@ -126,11 +129,48 @@ export function useCloudAgentPreview(
                 treeKeyRef.current = treeAtStart;
                 setRefreshToken((token) => token + 1);
             }
+            // UI 设置 → 预览窗口自动弹出=off gates diffs only. A source
+            // write is consumed without a fetch so it cannot pop the cover.
+            // A web page still opens from the text preview. A raster image
+            // is copied to a local cache and shown in the image viewer; the
+            // text preview rejects those bytes. SVG stays on the text path
+            // so the page frame is used. The tree listing above stays current.
+            const gateOpen = previewAutoOpenGateOpen();
             let adopted = false;
             for (const change of pending) {
                 if (cancelled) break;
                 const key = cloudAgentPreviewDedupeKey(coverPath, change);
                 if (seenRef.current.has(key)) continue;
+                const surface = {
+                    filePath: change.path,
+                    fileName: change.path.split(/[\\/]/).pop(),
+                };
+                if (!gateOpen && !previewAutoOpenKeepsShownSurface(surface)) {
+                    seenRef.current.add(key);
+                    continue;
+                }
+                if (previewAutoOpenRasterImage(surface)) {
+                    try {
+                        const absPath = await materializeCloudAgentPreviewFile(coverPath, change.path);
+                        if (cancelled) break;
+                        preview.adoptAutomaticPreviewFile(cloudAgentPreviewCodeFile({
+                            projectPath: coverPath,
+                            path: change.path,
+                            content: "",
+                            language: "image",
+                            absPath,
+                            created: change.created,
+                            added: change.added,
+                            removed: change.removed,
+                        }));
+                        seenRef.current.add(key);
+                        adopted = true;
+                    } catch {
+                        if (cancelled) break;
+                        seenRef.current.add(key);
+                    }
+                    continue;
+                }
                 try {
                     let data: PreviewPayload;
                     try {
@@ -146,7 +186,7 @@ export function useCloudAgentPreview(
                         seenRef.current.add(key);
                         continue;
                     }
-                    preview.adoptPreviewFile(cloudAgentPreviewCodeFile({
+                    preview.adoptAutomaticPreviewFile(cloudAgentPreviewCodeFile({
                         projectPath: coverPath,
                         path: String(data.path || change.path),
                         content: data.content,
@@ -166,10 +206,44 @@ export function useCloudAgentPreview(
                     seenRef.current.add(key);
                 }
             }
+            // The page shot is a separate picture. It opens after the source
+            // file, including when 预览窗口自动弹出 is off, and it is not read
+            // through the workspace file path.
+            for (const shot of folded.shots) {
+                if (cancelled) break;
+                const seenKey = `${coverPath}\0shot\0${shot.id}`;
+                if (seenRef.current.has(seenKey)) continue;
+                try {
+                    let absPath = "";
+                    for (let attempt = 0; ; attempt++) {
+                        try {
+                            absPath = await fetchCloudAgentVisualPreview(coverPath, shot.id);
+                            break;
+                        } catch (error) {
+                            if (cancelled || attempt > 0 || !cloudAgentVisualPreviewRetries(error)) throw error;
+                        }
+                    }
+                    if (cancelled) break;
+                    const page = cloudAgentPreviewPathKey(shot.page);
+                    preview.adoptAutomaticPreviewFile(cloudAgentPreviewCodeFile({
+                        projectPath: coverPath,
+                        path: `${page}.preview.png`,
+                        content: "",
+                        language: "image",
+                        absPath,
+                        created: false,
+                    }));
+                    seenRef.current.add(seenKey);
+                    adopted = true;
+                } catch {
+                    if (cancelled) break;
+                    seenRef.current.add(seenKey);
+                }
+            }
             if (adopted) focusFileRef.current?.();
         })();
         return () => { cancelled = true; };
-    }, [coverPath, focusFileRef, preview.adoptPreviewFile, signature, treeKey]);
+    }, [coverPath, focusFileRef, preview.adoptAutomaticPreviewFile, signature, treeKey]);
 
     const openFiles = useCallback(() => {
         preview.reopenPanel();
@@ -196,6 +270,23 @@ export function useCloudAgentPreview(
         }
         void (async () => {
             try {
+                const surface = { filePath: path, fileName: path.split(/[\\/]/).pop() };
+                if (previewAutoOpenRasterImage(surface)) {
+                    const absPath = await materializeCloudAgentPreviewFile(project, path);
+                    if (generation !== focusGenRef.current || pathRef.current !== project) return;
+                    const file = cloudAgentPreviewCodeFile({
+                        projectPath: project,
+                        path,
+                        content: "",
+                        language: "image",
+                        absPath,
+                        created: false,
+                    });
+                    preview.adoptPreviewFile(file);
+                    preview.focusFile(file.filePath);
+                    focusFileRef.current?.();
+                    return;
+                }
                 const data = (await GetCodingWorkbenchFilePreview(project, path)) as PreviewPayload;
                 if (generation !== focusGenRef.current) return;
                 if (pathRef.current !== project || typeof data?.content !== "string") return;

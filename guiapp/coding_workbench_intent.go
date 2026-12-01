@@ -9,6 +9,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	corelib "github.com/RapidAI/CodeClaw/corelib"
 	v2 "github.com/RapidAI/CodeClaw/corelib/workflow/v2"
 )
 
@@ -26,8 +27,11 @@ The reply is an understanding the user can check, in two beats:
 
 Rules:
 - 2 sentences. A third only when a real constraint would otherwise be dropped.
-- Do not copy the user's wording. Paraphrase the goal, the expected deliverable, and any constraint you can infer.
-- If the request is a short follow-up, use the session context to name the current software and what will change. Keep the rest of the project out of scope when the request is one change.
+- The user reads this sentence. After 你想要, say what will be different when the work is done, in your own words. Do not paste the user's sentence into that beat.
+- Read an obvious slip as the intent the surrounding words make clear. Do not repeat the slip.
+- If the request is a follow-up, name the current software from the session goal and say what will change. One change leaves the rest of the project out of scope; say that in your own words.
+- Do not use 其它先不动, 按这个范围修改并验证, or 按这些要求修改并验证.
+- Do not quote a file path, a pasted document, or an OCR body.
 - If the session record says project files were already written, the workspace is not read-only. Do not describe it as unable to change files.
 - Do not invent features the user did not imply.
 - Write in the same language as the user request.
@@ -2326,10 +2330,10 @@ func codingRequestUnderstandingKeepsHostFallback(userText string, mem stickyCodi
 	if decision.Kind == codingRequestInquiry || (decision.Kind == codingRequestOperational && decision.Acceptance != codingOperationalAcceptanceCommand) {
 		return true
 	}
-	// A short follow-up already has a host restatement based on the session
-	// plan. The restatement model also sees the previous turn, which may
-	// describe a rejected inquiry as a read-only environment, and would
-	// replace that host text.
+	// A short continue keeps the host resume. A real change is asked in
+	// publishCodingRequestUnderstanding first; this lock only stops a later
+	// pass from replacing that sentence. The restatement model also sees the
+	// previous turn, which may describe a rejected inquiry as read-only.
 	text := codingTypedRequest(userText)
 	if text == "" && !codingDroppedHostAttachment(userText) {
 		text = strings.TrimSpace(userText)
@@ -2342,33 +2346,367 @@ func codingRequestUnderstandingKeepsHostFallback(userText string, mem stickyCodi
 		return true
 	}
 	// A bare continue may still be refined when the only context is a title.
-	// A new short ask is already quoted; replacing it drops that sentence.
+	// A new short ask keeps its host sentence when the model returned nothing.
 	if codingWorkbenchContinueCue(text) {
 		return codingClosedRequirementSnippet(mem.SessionPlan) != ""
 	}
 	return codingClosedRequirementSnippet(mem.SessionPlan) != "" || prior != ""
 }
 
+// codingUnderstandingLLM overrides the short model call behind the visible
+// understanding. Nil uses one lightweight attempt. A test sets it and restores nil.
+var codingUnderstandingLLM func(cfg corelib.MaclawLLMConfig, systemPrompt, userText string, timeoutSec int) string
+
+func (h *IMMessageHandler) callCodingUnderstandingLLM(cfg corelib.MaclawLLMConfig, systemPrompt, userText string, timeoutSec int) string {
+	if codingUnderstandingLLM != nil {
+		return codingUnderstandingLLM(cfg, systemPrompt, userText, timeoutSec)
+	}
+	// One attempt. A second transport retry, with its sleep, holds the bubble
+	// on a call that already has a host sentence to show.
+	return h.callLightweightLLMOnce(cfg, systemPrompt, userText, timeoutSec)
+}
+
+// A shared run of this many normalized runes is the user's sentence, not a
+// noun both sides need (linux, the parser). Only the opening is scanned, so
+// a long spec does not pay for a second model call.
+const (
+	codingUnderstandingCopiedRunes = 24
+	codingUnderstandingCopiedScan  = 80
+)
+
+func codingUnderstandingCopiesClause(reply, userText string) bool {
+	instruction := strings.TrimSpace(codingTypedRequest(userText))
+	if instruction == "" {
+		instruction = strings.TrimSpace(userText)
+	}
+	command := []rune(normalizeCodingRestatementKey(instruction))
+	if len(command) > codingUnderstandingCopiedScan {
+		command = command[:codingUnderstandingCopiedScan]
+	}
+	if len(command) < codingUnderstandingCopiedRunes {
+		return false
+	}
+	return codingLongestSharedRun(command, []rune(normalizeCodingRestatementKey(reply))) >= codingUnderstandingCopiedRunes
+}
+
+func codingLongestSharedRun(a, b []rune) int {
+	if len(a) == 0 || len(b) == 0 {
+		return 0
+	}
+	prev := make([]int, len(b)+1)
+	cur := make([]int, len(b)+1)
+	best := 0
+	for i := range a {
+		for j := range cur {
+			cur[j] = 0
+		}
+		for j := range b {
+			if a[i] != b[j] {
+				continue
+			}
+			cur[j+1] = prev[j] + 1
+			if cur[j+1] > best {
+				best = cur[j+1]
+			}
+		}
+		prev, cur = cur, prev
+	}
+	return best
+}
+
+// codingFollowUpNeedsModelUnderstanding is a later change the user should
+// read in the model's own words. An opening command, an inquiry, a project
+// launch, a continue, and a file drop with no caption already have a host
+// sentence.
+func codingFollowUpNeedsModelUnderstanding(userText string, mem stickyCodingWorkbenchMemory, decision codingRequestDecision) bool {
+	if codingOpeningTaskNeedsAnalysis(userText, mem, decision) {
+		return false
+	}
+	if decision.Kind == codingRequestInquiry {
+		return false
+	}
+	if decision.Kind == codingRequestOperational && decision.Acceptance != codingOperationalAcceptanceCommand {
+		return false
+	}
+	if decision.Kind != codingRequestImplementation && decision.Kind != codingRequestOperational {
+		return false
+	}
+	text := strings.TrimSpace(codingTypedRequest(userText))
+	if text == "" || codingWorkbenchContinueCue(text) {
+		return false
+	}
+	return true
+}
+
+// codingFollowUpUnderstandingUsable rejects a reply that only wraps the
+// command in the host template. The bubble has to say what will change.
+func codingFollowUpUnderstandingUsable(got, userText string, mem stickyCodingWorkbenchMemory) bool {
+	got = strings.TrimSpace(got)
+	if utf8.RuneCountInString(got) < 16 {
+		return false
+	}
+	if strings.Contains(got, "其它先不动") || strings.Contains(got, "按这个范围修改并验证") || strings.Contains(got, "按这些要求修改并验证") {
+		return false
+	}
+	instruction := strings.TrimSpace(codingTypedRequest(userText))
+	if instruction == "" {
+		instruction = strings.TrimSpace(userText)
+	}
+	if codingRestatementCopiesUser(got, instruction) {
+		return false
+	}
+	command := normalizeCodingRestatementKey(instruction)
+	body := normalizeCodingRestatementKey(got)
+	// Twelve runes is a whole clause. A shorter ask can stay as the noun.
+	if utf8.RuneCountInString(command) >= 12 && command != "" && strings.Contains(body, command) {
+		return false
+	}
+	if codingAnalysisQuotesSuppliedBody(got, userText) {
+		return false
+	}
+	if codingSessionHasImplementationTrajectory(mem) && codingAnnouncesReadOnlyTurn(got) {
+		return false
+	}
+	return codingUnderstandingVoiceFor(got, userText)
+}
+
+// codingAnnouncesReadOnlyTurn is the host policy sentence. 不改文件名,
+// 不改文件内容, and 不改源代码路径 name a scope, so a following letter keeps
+// the reply. 只读不改 is the policy even when 文件 follows it.
+func codingAnnouncesReadOnlyTurn(s string) bool {
+	if strings.Contains(s, "只读不改") {
+		return true
+	}
+	return codingPolicyPhraseEnds(s, "不改源代码") || codingPolicyPhraseEnds(s, "不改文件")
+}
+
+func codingPolicyPhraseEnds(s, phrase string) bool {
+	rest := s
+	for {
+		i := strings.Index(rest, phrase)
+		if i < 0 {
+			return false
+		}
+		tail := rest[i+len(phrase):]
+		if tail == "" {
+			return true
+		}
+		r, _ := utf8.DecodeRuneInString(tail)
+		if !unicode.Is(unicode.Han, r) && !unicode.IsLetter(r) {
+			return true
+		}
+		rest = tail
+	}
+}
+
 func (h *IMMessageHandler) llmCodingRequestRestatement(userID, userText string, mem stickyCodingWorkbenchMemory) string {
-	if h == nil || h.client == nil {
+	if h == nil {
 		return ""
 	}
-	cfg := h.codingLightweightConfigForSession(userID)
-	if strings.TrimSpace(cfg.URL) == "" || strings.TrimSpace(cfg.Model) == "" {
+	if codingUnderstandingLLM == nil && h.client == nil {
 		return ""
 	}
-	got := parseCodingRequestRestatement(h.callLightweightLLM(cfg, codingRequestUnderstandingSystemPrompt, buildCodingUnderstandingUserPrompt(userText, mem), 20))
-	spoken := codingTypedRequest(userText)
-	if strings.TrimSpace(spoken) == "" {
-		spoken = userText
+	cfg := corelib.MaclawLLMConfig{}
+	if codingUnderstandingLLM == nil {
+		cfg = h.codingLightweightConfigForSession(userID)
+		if strings.TrimSpace(cfg.URL) == "" || strings.TrimSpace(cfg.Model) == "" {
+			return ""
+		}
 	}
-	if got == "" || codingRestatementCopiesUser(got, spoken) || utf8.RuneCountInString(got) < 8 {
+	prompt := buildCodingUnderstandingUserPrompt(userText, mem)
+	firstRaw := h.callCodingUnderstandingLLM(cfg, codingRequestUnderstandingSystemPrompt, prompt, 20)
+	first := codingFollowUpUnderstandingText(firstRaw, userText, mem)
+	if first != "" && !codingUnderstandingCopiesClause(first, userText) {
+		return first
+	}
+	// An empty transport result has nothing to correct. A copied or unusable
+	// reply gets one more ask, then the host sentence if that also fails.
+	if strings.TrimSpace(firstRaw) == "" {
 		return ""
 	}
-	if !codingUnderstandingVoiceFor(got, userText) {
+	secondRaw := h.callCodingUnderstandingLLM(cfg, codingRequestUnderstandingSystemPrompt, prompt+"\n\nThe previous reply was rejected. It copied the user's sentence or a stock ending. Say the outcome in your own words. Keep the 你想要 then 我将 shape.", 20)
+	second := codingFollowUpUnderstandingText(secondRaw, userText, mem)
+	if second != "" && !codingUnderstandingCopiesClause(second, userText) {
+		return second
+	}
+	if first != "" {
+		return first
+	}
+	return second
+}
+
+func codingFollowUpUnderstandingText(raw, userText string, mem stickyCodingWorkbenchMemory) string {
+	got := parseCodingRequestRestatement(raw)
+	if got == "" {
+		// A fast model often skips the JSON wrapper and returns the two beats.
+		got = codingUnderstandingProse(raw)
+	}
+	if got == "" {
+		// The sentence is in the document, but the document is not strict JSON:
+		// another field name, a raw newline, or a trailing comma.
+		got = codingUnderstandingInsideJSON(raw)
+	}
+	if !codingFollowUpUnderstandingUsable(got, userText, mem) {
 		return ""
 	}
 	return truncateRunesV2(got, codingRequestUnderstandingMaxRunes)
+}
+
+// codingUnderstandingProse keeps a bare two-beat reply. A reply that is
+// itself a JSON object stays on the parser. A sentence may still name a
+// brace, such as a format placeholder, and that sentence is the reply.
+func codingUnderstandingProse(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if strings.HasPrefix(raw, "```") {
+		raw = strings.TrimPrefix(raw, "```")
+		raw = strings.TrimPrefix(raw, "json")
+		raw = strings.TrimPrefix(raw, "JSON")
+		if i := strings.LastIndex(raw, "```"); i >= 0 {
+			raw = raw[:i]
+		}
+		raw = strings.TrimSpace(raw)
+	}
+	if raw == "" || strings.HasPrefix(raw, "{") {
+		return ""
+	}
+	at, _, ok := codingFirstVoiceWant(raw)
+	if !ok || at < 0 {
+		return ""
+	}
+	prose := strings.TrimSpace(raw[at:])
+	if i := strings.Index(prose, "\n\n"); i >= 0 {
+		prose = strings.TrimSpace(prose[:i])
+	}
+	if n := utf8.RuneCountInString(prose); n < 16 || n > codingRequestUnderstandingMaxRunes {
+		return ""
+	}
+	return prose
+}
+
+// codingUnderstandingInsideJSON reads a two-beat sentence out of a JSON
+// document the strict parser rejected. The bubble is that sentence.
+func codingUnderstandingInsideJSON(raw string) string {
+	strs := codingScanJSONStrings(raw)
+	fallback := ""
+	for i, s := range strs {
+		if s.key {
+			continue
+		}
+		sentence := codingBareUnderstandingSentence(s.text)
+		if sentence == "" {
+			continue
+		}
+		if i > 0 && strs[i-1].key && strings.EqualFold(strings.TrimSpace(strs[i-1].text), "restatement") {
+			return sentence
+		}
+		if fallback == "" {
+			fallback = sentence
+		}
+	}
+	return fallback
+}
+
+func codingBareUnderstandingSentence(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	s = strings.TrimSpace(s)
+	if i := strings.Index(s, "\n\n"); i >= 0 {
+		s = strings.TrimSpace(s[:i])
+	}
+	at, _, ok := codingFirstVoiceWant(s)
+	if !ok {
+		return ""
+	}
+	s = strings.TrimSpace(s[at:])
+	if n := utf8.RuneCountInString(s); n < 16 || n > codingRequestUnderstandingMaxRunes {
+		return ""
+	}
+	if !codingUnderstandingVoice(s) {
+		return ""
+	}
+	return s
+}
+
+type codingJSONString struct {
+	text string
+	key  bool
+}
+
+func codingScanJSONStrings(raw string) []codingJSONString {
+	b := []byte(raw)
+	var out []codingJSONString
+	for i := 0; i < len(b); {
+		if b[i] != '"' {
+			i++
+			continue
+		}
+		text, next, ok := codingScanJSONString(b, i)
+		if !ok {
+			i++
+			continue
+		}
+		j := next
+		for j < len(b) {
+			switch b[j] {
+			case ' ', '\n', '\r', '\t':
+				j++
+				continue
+			}
+			break
+		}
+		out = append(out, codingJSONString{text: text, key: j < len(b) && b[j] == ':'})
+		i = next
+	}
+	return out
+}
+
+func codingScanJSONString(b []byte, i int) (string, int, bool) {
+	if i >= len(b) || b[i] != '"' {
+		return "", i, false
+	}
+	i++
+	var buf strings.Builder
+	for i < len(b) {
+		c := b[i]
+		if c == '\\' {
+			if i+1 >= len(b) {
+				return "", i, false
+			}
+			n := b[i+1]
+			switch n {
+			case '"', '\\', '/':
+				buf.WriteByte(n)
+			case 'n':
+				buf.WriteByte('\n')
+			case 'r':
+				buf.WriteByte('\r')
+			case 't':
+				buf.WriteByte('\t')
+			case 'u':
+				if i+6 <= len(b) {
+					r, err := strconv.ParseUint(string(b[i+2:i+6]), 16, 32)
+					if err == nil && utf8.ValidRune(rune(r)) {
+						buf.WriteRune(rune(r))
+						i += 6
+						continue
+					}
+				}
+				buf.WriteByte(c)
+				i++
+				continue
+			default:
+				buf.WriteByte(n)
+			}
+			i += 2
+			continue
+		}
+		if c == '"' {
+			return buf.String(), i + 1, true
+		}
+		buf.WriteByte(c)
+		i++
+	}
+	return "", i, false
 }
 
 // llmCodingOpeningTaskAnalysis asks the lightweight model for the opening
@@ -2394,6 +2732,12 @@ func (h *IMMessageHandler) resolveCodingRequestUnderstanding(userText string, me
 		return ""
 	}
 	fallback := fallbackCodingRequestRestatementFor(userText, mem, decision)
+	if codingFollowUpNeedsModelUnderstanding(userText, mem, decision) {
+		if got := h.llmCodingRequestRestatement("", userText, mem); got != "" {
+			return got
+		}
+		return fallback
+	}
 	if codingRequestUnderstandingKeepsHostFallback(userText, mem, decision) {
 		return fallback
 	}
@@ -2411,10 +2755,12 @@ func (h *IMMessageHandler) publishCodingRequestUnderstanding(userID, userText st
 		return ""
 	}
 	got := ""
-	// Ask for the analysis before the bubble is painted. The host paragraph
-	// is only the stand-in when that call does not return one.
+	// Ask before the bubble is painted. The host paragraph is only the
+	// stand-in when that call does not return a usable understanding.
 	if codingOpeningTaskNeedsAnalysis(userText, mem, decision) {
 		got = strings.TrimSpace(h.llmCodingOpeningTaskAnalysis(userID, userText, mem))
+	} else if codingFollowUpNeedsModelUnderstanding(userText, mem, decision) {
+		got = strings.TrimSpace(h.llmCodingRequestRestatement(userID, userText, mem))
 	}
 	if got == "" {
 		got = strings.TrimSpace(fallbackCodingRequestRestatementFor(userText, mem, decision))
@@ -2434,9 +2780,9 @@ func (h *IMMessageHandler) refineCodingRequestUnderstanding(userID, userText str
 	if isGoalSystemContinuation(userText) {
 		return ""
 	}
-	// The opening bubble already is the analysis. A second restatement
-	// would swap it for a shorter paraphrase just as the plan arrives.
-	if codingOpeningTaskNeedsAnalysis(userText, mem, decision) {
+	// The bubble already is the understanding. A second call would swap it
+	// for a different sentence just as the plan arrives.
+	if codingOpeningTaskNeedsAnalysis(userText, mem, decision) || codingFollowUpNeedsModelUnderstanding(userText, mem, decision) {
 		return strings.TrimSpace(mem.RequirementRestatement)
 	}
 	if !codingRequestShouldRestate(decision, userText) || codingRequestUnderstandingKeepsHostFallback(userText, mem, decision) {

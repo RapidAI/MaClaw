@@ -19,7 +19,7 @@ export const ProgrammingToolsSettingsPanel = lazy(() => import('./components/set
 export const LatexSettingsPanel = lazy(() => import('./components/settings/LatexSettingsPanel').then((module) => ({ default: module.LatexSettingsPanel })));
 export const MISDataSettingsPanel = lazy(() => import('./components/settings/MISDataSettingsPanel').then((module) => ({ default: module.MISDataSettingsPanel })));
 export const UISettingsPanel = lazy(() => import('./components/settings/UISettingsPanel').then((module) => ({ default: module.UISettingsPanel })));
-// GeneralSettingsPanel / GeneralAdvancedSettingsPanel are eager in SettingsActiveContent
+// GeneralSettingsPanel is eager in SettingsActiveContent
 // so the default settings tab never suspends (OEM intermittent blank fix).
 export const SystemSettingsPanel = lazy(() => import('./components/settings/SystemSettingsPanel').then((module) => ({ default: module.SystemSettingsPanel })));
 export const AssetManagementPanel = lazy(() => import('./components/settings/AssetManagementPanel').then((module) => ({ default: module.AssetManagementPanel })));
@@ -34,6 +34,7 @@ export const RemoteSessionsPage = lazy(() => import('./components/pages/RemoteSe
 export const AppsPage = lazy(() => import('./components/pages/AppsPage').then((module) => ({ default: module.AppsPage })));
 export const SkillsPage = lazy(() => import('./components/pages/SkillsPage').then((module) => ({ default: module.SkillsPage })));
 export const MCPPage = lazy(() => import('./components/pages/MCPPage').then((module) => ({ default: module.MCPPage })));
+export const PluginsPage = lazy(() => import('./components/pages/PluginsPage').then((module) => ({ default: module.PluginsPage })));
 export const GossipPage = lazy(() => import('./components/pages/GossipPage').then((module) => ({ default: module.GossipPage })));
 export const WorkflowsPage = lazy(() => import('./components/pages/WorkflowsPage').then((module) => ({ default: module.WorkflowsPage })));
 export const UtilitiesPage = lazy(() => import('./components/pages/UtilitiesPage').then((module) => ({ default: module.UtilitiesPage })));

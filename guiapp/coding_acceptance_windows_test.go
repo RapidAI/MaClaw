@@ -4,12 +4,189 @@ package guiapp
 
 import (
 	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 	"unsafe"
 
 	"github.com/RapidAI/CodeClaw/corelib/guiautomation"
+	"golang.org/x/sys/windows"
 )
+
+func TestAcceptanceHelperStdoutKeepsTheJSONObject(t *testing.T) {
+	res, err := unmarshalAcceptanceHelperStdout([]byte("banner\n{\"ok\":true,\"text\":\"board\"}\n"))
+	if err != nil || !res.OK || res.Text != "board" {
+		t.Fatalf("stdout = %+v %v", res, err)
+	}
+	if _, err := unmarshalAcceptanceHelperStdout(nil); err == nil {
+		t.Fatal("empty stdout should fail")
+	}
+}
+
+func TestAcceptanceHelperFailLabelsTransport(t *testing.T) {
+	sess := &realConsoleSession{}
+	res, err := sess.failHelperLocked(errors.New("console helper closed"))
+	if err == nil || res.Reason != "console_helper_failed" {
+		t.Fatalf("transport %+v err=%v", res, err)
+	}
+	res, err = sess.failHelperLocked(context.Canceled)
+	if !errors.Is(err, context.Canceled) || res.Reason != "" {
+		t.Fatalf("cancel must stay unlabeled: %+v err=%v", res, err)
+	}
+}
+
+func TestAcceptanceHelperObserveUsesOneCallback(t *testing.T) {
+	cb := acceptanceEnumWindowsCB
+	if cb == 0 {
+		t.Fatal("window enum callback was not registered")
+	}
+	for i := 0; i < 32; i++ {
+		if _, ok := acceptanceObservePID(-1); ok {
+			t.Fatal("pid -1 has no window")
+		}
+	}
+	if acceptanceEnumWindowsCB != cb {
+		t.Fatal("window enum allocated a new callback")
+	}
+}
+
+func TestAcceptanceHelperLineQueue(t *testing.T) {
+	q := newAcceptanceLineQueue()
+	q.push("probe")
+	q.push(" {ok")
+	got, err := q.next(context.Background())
+	if err != nil || got != "probe" {
+		t.Fatalf("first %q %v", got, err)
+	}
+	got, err = q.next(context.Background())
+	if err != nil || got != " {ok" {
+		t.Fatalf("second %q %v", got, err)
+	}
+	q.closeWith(errors.New("boom"))
+	if _, err := q.next(context.Background()); err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("close %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := newAcceptanceLineQueue().next(ctx); err == nil {
+		t.Fatal("cancelled next")
+	}
+
+	live := newAcceptanceLineQueue()
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		live.push("late")
+	}()
+	wait, cancelWait := context.WithTimeout(context.Background(), time.Second)
+	defer cancelWait()
+	got, err = live.next(wait)
+	if err != nil || got != "late" {
+		t.Fatalf("late %q %v", got, err)
+	}
+}
+
+func TestAcceptanceSessionLine(t *testing.T) {
+	op, key, ok := parseAcceptanceSessionLine("probe")
+	if !ok || op != "probe" || key != "" {
+		t.Fatalf("probe: %q %q %v", op, key, ok)
+	}
+	op, key, ok = parseAcceptanceSessionLine("WRITE Enter")
+	if !ok || op != "write" || key != "enter" {
+		t.Fatalf("write: %q %q %v", op, key, ok)
+	}
+	if _, _, ok = parseAcceptanceSessionLine("write"); ok {
+		t.Fatal("write without a key")
+	}
+	if _, _, ok = parseAcceptanceSessionLine("quit now"); ok {
+		t.Fatal("quit with extra")
+	}
+}
+
+func TestAcceptanceHelperReadsConsoleScreenNotStdoutPipe(t *testing.T) {
+	prev := acceptanceHelperTimeout
+	acceptanceHelperTimeout = 30 * time.Second
+	t.Cleanup(func() { acceptanceHelperTimeout = prev })
+
+	pid, kill := startAcceptanceConsoleFixture(t)
+	t.Cleanup(kill)
+	sess := &realConsoleSession{}
+	t.Cleanup(sess.closeHelper)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	var probe consoleHelperResult
+	var err error
+	for attempt := 1; attempt <= 4; attempt++ {
+		probe, err = sess.Probe(ctx, pid)
+		if err == nil && probe.OK {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if err != nil || !probe.OK {
+		t.Fatalf("probe = %+v err=%v", probe, err)
+	}
+	var grid consoleGrid
+	for attempt := 1; attempt <= 4; attempt++ {
+		grid, err = sess.Read(ctx, pid)
+		if err == nil && strings.Contains(grid.text, "MACLAW_ACCEPT_BUFFER") {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if err != nil || !strings.Contains(grid.text, "MACLAW_ACCEPT_BUFFER") {
+		t.Fatalf("piped session did not read the console screen: %q err=%v", grid.text, err)
+	}
+	if err := sess.Write(ctx, pid, "enter"); err != nil {
+		t.Fatalf("write via CONIN$: %v", err)
+	}
+	if _, err := sess.Read(ctx, pid); err != nil {
+		t.Fatalf("second read: %v", err)
+	}
+	if sess.helperStarts != 1 {
+		t.Fatalf("helper processes = %d, want one attachment", sess.helperStarts)
+	}
+}
+
+func startAcceptanceConsoleFixture(t *testing.T) (int, func()) {
+	t.Helper()
+	comspec := os.Getenv("ComSpec")
+	if strings.TrimSpace(comspec) == "" {
+		comspec = `C:\Windows\System32\cmd.exe`
+	}
+	cmdLine := acceptanceQuoteWindowsArg(comspec) + ` /c "echo MACLAW_ACCEPT_BUFFER& ping -n 60 127.0.0.1 >nul"`
+	var si windows.StartupInfo
+	si.Cb = uint32(unsafe.Sizeof(si))
+	var pi windows.ProcessInformation
+	err := windows.CreateProcess(
+		windows.StringToUTF16Ptr(comspec),
+		windows.StringToUTF16Ptr(cmdLine),
+		nil,
+		nil,
+		false,
+		windows.CREATE_NEW_CONSOLE|windows.CREATE_NEW_PROCESS_GROUP,
+		nil,
+		nil,
+		&si,
+		&pi,
+	)
+	if err != nil {
+		t.Fatalf("fixture console: %v", err)
+	}
+	_ = windows.CloseHandle(pi.Thread)
+	pid := int(pi.ProcessId)
+	proc := pi.Process
+	return pid, func() {
+		cmd := exec.Command("taskkill", "/F", "/T", "/PID", strconv.Itoa(pid))
+		_ = cmd.Run()
+		_ = windows.CloseHandle(proc)
+	}
+}
 
 func TestAcceptanceConsoleStructSizes(t *testing.T) {
 	if unsafe.Sizeof(acceptanceInputRecord{}) != 20 {

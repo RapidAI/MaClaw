@@ -392,15 +392,42 @@ describe("TaskExecutionHeading", () => {
         expect(cloudGitWebURL("gitlab", "https://gitlab.com/subpath", "a/b")).toBe("");
         expect(cloudGitWebURL("gitlab", "https://gitlab.com", "group/../app")).toBe("");
         expect(cloudGitWebURL("gitlab", "https://gitlab.com", "group\\app")).toBe("");
+        expect(cloudGitWebURL("github", "https://github.com", "acme/app", "", "modules/foo")).toBe("https://github.com/acme/app/tree/HEAD/modules/foo");
+        expect(cloudGitWebURL("gitlab", "https://git.example.corp", "group/app", "main", "modules/foo")).toBe("https://git.example.corp/group/app/-/tree/main/modules/foo");
+        expect(cloudGitWebURL("gitlab", "https://github.com", "acme/app")).toBe("");
+        expect(cloudGitWebURL("gitlab", "https://www.github.com", "acme/app", "main", "modules/foo")).toBe("");
+        expect(cloudGitWebURL("github", "", "acme/app", "feature/copy", "modules/foo")).toBe("https://github.com/acme/app/tree/feature/copy/modules/foo");
     });
 
-    it("marks a cloud agent as a coding or session task", () => {
-        const status = { tone: "running", label: "云端" };
+    it("links a repository subdirectory to the provider tree", () => {
+        browserOpenURL.mockClear();
+        render(
+            <TaskExecutionHeading
+                activeTab={tab}
+                lang="zh-CN"
+                status={{ tone: "running", label: "进行中" }}
+                gitRepo="group/app"
+                gitService="gitlab"
+                gitOrigin="https://git.example.corp"
+                gitRef="main"
+                gitDir="modules/foo"
+                title="子模块"
+            />,
+        );
+        const repo = screen.getByTestId("task-execution-cloud-git");
+        expect(repo.textContent).toBe("group/app/modules/foo");
+        expect(repo.getAttribute("title")).toBe("https://git.example.corp/group/app/-/tree/main/modules/foo");
+        fireEvent.click(repo);
+        expect(browserOpenURL).toHaveBeenCalledWith("https://git.example.corp/group/app/-/tree/main/modules/foo");
+    });
+
+    it("marks a cloud agent as a coding or session task and shows its run state", () => {
+        // A task that has not run yet passes no status label: the pill is the bare kind.
         const { rerender } = render(
             <TaskExecutionHeading
                 activeTab={tab}
                 lang="zh-CN"
-                status={status}
+                status={{ tone: "running", label: "" }}
                 remoteWorkspaceLabel="官方云端服务"
                 cloudTaskKind="coding"
                 title="开发偷金子游戏，C++"
@@ -410,13 +437,37 @@ describe("TaskExecutionHeading", () => {
         expect(coding.textContent).toBe("编程");
         expect(coding.getAttribute("data-task-kind")).toBe("coding");
         expect(coding.getAttribute("title")).toBeNull();
-        // 云端 was only the place. The pill now names the task type, and the
-        // place icon stays 云端 instead of reading the service name as 远程.
+        // The place icon stays 云端 instead of reading the service name as 远程.
         expect(screen.getByRole("status")).toBe(coding);
         expect(screen.getByTestId("task-execution-kind").getAttribute("data-kind")).toBe("cloud");
         expect(screen.getByTestId("task-execution-kind").getAttribute("title")).toBe("云端");
         expect(screen.getByTestId("task-execution-kind").querySelector("svg")?.getAttribute("data-icon")).toBe("cloud");
         expect(screen.getByTestId("task-execution-meta").textContent).toContain("官方云端服务");
+
+        // The run state rides the same pill after the kind word.
+        rerender(
+            <TaskExecutionHeading
+                activeTab={tab}
+                lang="zh-CN"
+                status={{ tone: "running", label: "进行中" }}
+                remoteWorkspaceLabel="官方云端服务"
+                cloudTaskKind="coding"
+                title="开发偷金子游戏，C++"
+            />,
+        );
+        expect(screen.getByRole("status").textContent).toBe("编程 · 进行中");
+
+        rerender(
+            <TaskExecutionHeading
+                activeTab={tab}
+                lang="zh-CN"
+                status={{ tone: "completed", label: "已完成" }}
+                remoteWorkspaceLabel="官方云端服务"
+                cloudTaskKind="session"
+                title="北京天气，生成pdf"
+            />,
+        );
+        expect(screen.getByRole("status").textContent).toBe("会话 · 已完成");
 
         rerender(
             <TaskExecutionHeading
@@ -434,7 +485,7 @@ describe("TaskExecutionHeading", () => {
             <TaskExecutionHeading
                 activeTab={tab}
                 lang="zh-Hant"
-                status={status}
+                status={{ tone: "running", label: "" }}
                 remoteWorkspaceLabel="官方雲端服務"
                 cloudTaskKind="session"
                 title="聊天"
@@ -448,7 +499,7 @@ describe("TaskExecutionHeading", () => {
             <TaskExecutionHeading
                 activeTab={tab}
                 lang="en"
-                status={status}
+                status={{ tone: "running", label: "" }}
                 cloudTaskKind="coding"
                 title="Snake"
             />,
@@ -458,34 +509,8 @@ describe("TaskExecutionHeading", () => {
         rerender(
             <TaskExecutionHeading
                 activeTab={tab}
-                lang="mn"
-                status={{ tone: "running", label: "Үүл" }}
-                cloudTaskKind="session"
-                title="Snake"
-            />,
-        );
-        // "Cloud" localizes to Үүл. That place name must not stay beside the kind.
-        expect(screen.getByRole("status").textContent).toBe("Сесс");
-
-        rerender(
-            <TaskExecutionHeading
-                activeTab={tab}
                 lang="zh-CN"
-                status={{ tone: "running", label: "Үүл" }}
-                remoteWorkspaceLabel="官方云端服务"
-                cloudTaskKind="coding"
-                title="开发偷金子游戏，C++"
-            />,
-        );
-        // Opened in Mongolian, then the UI switched. The frozen place word is
-        // not in the current language, and the pill is still only the kind.
-        expect(screen.getByRole("status").textContent).toBe("编程");
-
-        rerender(
-            <TaskExecutionHeading
-                activeTab={tab}
-                lang="zh-CN"
-                status={status}
+                status={{ tone: "running", label: "云端" }}
                 remoteWorkspaceLabel="官方云端服务"
                 cloudTaskKind="workspace"
                 title="本地任务"

@@ -290,6 +290,41 @@ describe('GeneralSettingsPanel', () => {
         expect(detailedLogs.compareDocumentPosition(gossipAutoPost) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     });
 
+    it('shows AI run details and token usage off by default in the option grid', () => {
+        renderPanel({}, 'en');
+
+        expect((screen.getByLabelText('Show AI run details') as HTMLInputElement).checked).toBe(false);
+        expect((screen.getByLabelText('Show token usage') as HTMLInputElement).checked).toBe(false);
+    });
+
+    it('persists enabling AI run details and token usage', () => {
+        renderPanel({}, 'zh-Hans');
+
+        fireEvent.click(screen.getByLabelText('显示 AI 运行详情'));
+        fireEvent.click(screen.getByLabelText('显示 Token 消耗'));
+
+        expect(PatchConfigFieldsMock).toHaveBeenNthCalledWith(1, { show_ai_trace_entry: true });
+        expect(PatchConfigFieldsMock).toHaveBeenNthCalledWith(2, { show_token_usage: true });
+    });
+
+    it('keeps the relocated run-details toggle left of the token-usage toggle', () => {
+        renderPanel({}, 'en');
+
+        const runDetails = screen.getByLabelText('Show AI run details');
+        const tokenUsage = screen.getByLabelText('Show token usage');
+
+        // Pinned order: 显示 AI 运行详情 sits LEFT of the new 显示 Token 消耗.
+        expect(runDetails.compareDocumentPosition(tokenUsage) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+
+    it('renders the relocated toggles for Mongolian via the inline reverse lookup', () => {
+        renderPanel({}, 'mn');
+
+        expect(screen.getByLabelText('AI ажиллагааны дэлгэрэнгүйг харуулах')).toBeTruthy();
+        expect(screen.getByLabelText('Token зарцуулалтыг харуулах')).toBeTruthy();
+        expect(screen.queryByLabelText('Show token usage')).toBeNull();
+    });
+
     it('preserves earlier general-setting edits when multiple controls save before rerender', () => {
         renderPanel({
             llm_trajectory_logging: false,

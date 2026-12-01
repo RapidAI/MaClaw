@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chatSessionLocatorLabel, chatSessionLocatorTurns, locatorWheelTargetsTranscript, retainLocatorUserMessages, userTurnScrollTop, type ChatSessionLocatorMessage } from "./chatSessionLocatorModel";
+import { chatSessionLocatorLabel, chatSessionLocatorTurns, locatorChipMaxWidth, locatorWheelTargetsTranscript, retainLocatorUserMessages, userTurnScrollTop, type ChatSessionLocatorMessage } from "./chatSessionLocatorModel";
 
 describe("chatSessionLocatorTurns", () => {
     it("keeps typed user commands, including short ones, and drops engine rows", () => {
@@ -73,6 +73,15 @@ describe("retainLocatorUserMessages", () => {
         }]]);
         expect(withFile).not.toBe(cached);
         expect(withFile[0].attachments?.[0].fileName).toBe("tiger.png");
+    });
+});
+
+describe("locatorChipMaxWidth", () => {
+    it("keeps the 240px cap on a wide or hidden column and stops at a narrow one", () => {
+        expect(locatorChipMaxWidth(0, 8, 26)).toBe(240);
+        expect(locatorChipMaxWidth(900, 8, 26)).toBe(240);
+        expect(locatorChipMaxWidth(260, 8, 26)).toBe(214);
+        expect(locatorChipMaxWidth(70, 8, 26)).toBe(32);
     });
 });
 

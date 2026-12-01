@@ -1348,6 +1348,47 @@ func TestChatBubblesEnabledDefaultsOn(t *testing.T) {
 	}
 }
 
+func TestPreviewAutoOpenDefaultsOn(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("USERPROFILE", tmpHome)
+	t.Setenv("HOME", tmpHome)
+
+	app := &App{testHomeDir: tmpHome}
+	if err := app.PatchConfig(func(cfg *corelib.AppConfig) {
+		cfg.Language = "zh-Hans"
+	}); err != nil {
+		t.Fatalf("PatchConfig: %v", err)
+	}
+	if on, err := app.GetPreviewAutoOpen(); err != nil || !on {
+		t.Fatalf("absent preview auto-open should stay on, got on=%v err=%v", on, err)
+	}
+
+	if err := app.SetPreviewAutoOpen(false); err != nil {
+		t.Fatal(err)
+	}
+	if on, err := app.GetPreviewAutoOpen(); err != nil || on {
+		t.Fatalf("preview auto-open stayed on after turning it off, got on=%v err=%v", on, err)
+	}
+	ui, err := app.GetSettingsTabConfig("ui")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := ui["preview_auto_open"]; !ok || v != false {
+		t.Fatalf("preview_auto_open want false present, got ok=%v v=%#v", ok, v)
+	}
+
+	reloaded := &App{testHomeDir: tmpHome}
+	if on, err := reloaded.GetPreviewAutoOpen(); err != nil || on {
+		t.Fatalf("turned-off preview auto-open did not survive reload, got on=%v err=%v", on, err)
+	}
+	if err := reloaded.SetPreviewAutoOpen(true); err != nil {
+		t.Fatal(err)
+	}
+	if on, err := reloaded.GetPreviewAutoOpen(); err != nil || !on {
+		t.Fatalf("preview auto-open stayed off after turning it on, got on=%v err=%v", on, err)
+	}
+}
+
 func TestChatAndCodingFontFamily(t *testing.T) {
 	tmpHome := t.TempDir()
 	t.Setenv("USERPROFILE", tmpHome)
@@ -2780,6 +2821,7 @@ func TestPatchConfigFieldsUpdatesExtendedScalarFields(t *testing.T) {
 			map[string]interface{}{"id": "p2", "name": "Two", "path": "D:/two", "yolo_mode": true},
 		},
 		"show_ai_trace_entry": true, "show_app_entry": true,
+		"show_token_usage":           true,
 		"survey_enabled":             false,
 		"show_coding_tool_entry":     true,
 		"show_codex":                 false,
@@ -2808,7 +2850,7 @@ func TestPatchConfigFieldsUpdatesExtendedScalarFields(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PatchConfigFields() error = %v", err)
 	}
-	if !patched.PauseEnvCheck || !patched.EnvCheckDone || !patched.ShowAITraceEntry || !patched.IsShowAppEntryEnabled() || patched.SurveyEnabled == nil || *patched.SurveyEnabled || !patched.ShowCodingToolEntry || patched.ShowCodex {
+	if !patched.PauseEnvCheck || !patched.EnvCheckDone || !patched.ShowAITraceEntry || !patched.ShowTokenUsage || !patched.IsShowAppEntryEnabled() || patched.SurveyEnabled == nil || *patched.SurveyEnabled || !patched.ShowCodingToolEntry || patched.ShowCodex {
 		t.Fatalf("boolean patch fields not applied: %#v", patched)
 	}
 	if patched.Language != "zh-Hans" || patched.ActiveTool != "codex" || patched.CurrentProject != "p2" || len(patched.Projects) != 2 || len(patched.FavoriteEmployees) != 2 || patched.FavoriteEmployeeNames["ve1"] != "Reviewer" {

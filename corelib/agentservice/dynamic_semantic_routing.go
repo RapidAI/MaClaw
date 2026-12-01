@@ -1016,9 +1016,9 @@ func newCoreDynamicSemanticSurfaceForTenantWithParentAndAmendment(routing Dynami
 }
 
 // selectionIsUnsettled reads the durable execution record for a spent
-// selection. A failed attempt is settled — it cost its budget and the family
-// moves on — while awaiting-receipt, running, or lost outcomes are not, and a
-// family must not step past them.
+// selection. A failure whose command finished is settled and the family moves
+// on. Awaiting-receipt, running, lost outcomes, cancellation, and a stale
+// binding are not, and a family must not step past them.
 func (s *coreDynamicSemanticSurface) selectionIsUnsettled(selectionID string) bool {
 	if s == nil {
 		return false

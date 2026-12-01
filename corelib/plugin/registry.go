@@ -388,6 +388,11 @@ func CreateAdapter(manifest PluginManifest) Plugin {
 		return NewScriptPluginAdapter(manifest)
 	case PluginTypeNative:
 		return nil // native plugins are registered via EntryPointProvider
+	case PluginTypeGoModule:
+		// Sidecar supervisor owns this type. Returning an adapter here would
+		// let LoadAndStart half-start a process the GUI must not boot.
+		log.Printf("go_module %q is supervised out of process; CreateAdapter returns nil", manifest.Name)
+		return nil
 	default:
 		return nil
 	}

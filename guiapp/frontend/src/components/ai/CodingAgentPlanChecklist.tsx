@@ -5,7 +5,7 @@
  * half the chat width. Start / skip / reject stay on the bar, so the start
  * decision is never hover-only.
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { localizeText } from "./aiAssistantI18n";
 import type { Theme } from "./aiAssistantPanelTheme";
 import { CodingAgentFileChanges, useCapcFloatingRoom } from "./CodingAgentFileChanges";
@@ -24,6 +24,10 @@ import {
     type CodingBannerChrome,
     type CodingStepStatus,
 } from "./CodingWorkbenchControlPanel";
+
+/** Gate CTAs hand their theme colors to CSS as custom properties so the
+ *  stylesheet owns the cascade (hover states) without inline battles. */
+type GateStyle = CSSProperties & { "--capc-gate-bg"?: string; "--capc-gate-fg"?: string; "--capc-gate-bd"?: string };
 
 export type CodingAgentPlanChecklistProps = {
     lang?: string;
@@ -62,6 +66,10 @@ export type CodingAgentPlanChecklistProps = {
     onApprove?: () => void;
     onSkip?: () => void;
     onReject?: () => void;
+    /** Seconds left before the host auto-approves the gate (local workbench
+     *  only; the panel owns the timer and passes the ticking value). Null or
+     *  omitted renders the plain "awaiting start" readout. */
+    gateCountdownSecs?: number | null;
 };
 
 /** Token counts render compactly: raw under 1k, rounded k above. */
@@ -165,6 +173,7 @@ export function CodingAgentPlanChecklist({
     onApprove,
     onSkip,
     onReject,
+    gateCountdownSecs = null,
 }: CodingAgentPlanChecklistProps) {
     // Hover and keyboard focus are separate. A mouse leave must not close a
     // list the keyboard still has focused, and clicking the summary must not
@@ -258,6 +267,13 @@ export function CodingAgentPlanChecklist({
     // A review wait is not that gate: the bar must not approve or resume it.
     const reviewWaiting = steps.some((step) => codingStepAwaitsReview(step));
     const showPlanGate = pendingApproval && codingPlanAwaitingStart(steps) && !reviewWaiting;
+    // Disabled start means the clock is held. Keep the plain readout then:
+    // "Ns 后自动开始" would describe a tick that is not running. The title is
+    // the full sentence because this readout clips on the 45% bar, and the
+    // toggle's own title is the step-list hint.
+    const gateCountdownLabel = showPlanGate && ready && typeof gateCountdownSecs === "number"
+        ? localizeText(lang, `Starts in ${gateCountdownSecs}s`, `待开始实施 · ${gateCountdownSecs}s 后自动开始`, `待開始實施 · ${gateCountdownSecs}s 後自動開始`)
+        : "";
     const title = pendingApproval
         ? localizeText(lang, "Plan", "计划", "計畫")
         : localizeText(lang, "Steps", "步骤", "步驟");
@@ -356,8 +372,8 @@ export function CodingAgentPlanChecklist({
                                 {`T${running.index} ${stepLabel(running.status)}`}
                             </span>
                         ) : showPlanGate ? (
-                            <span className="capc-current" style={{ color: chrome.accentStrong }}>
-                                {localizeText(lang, "Awaiting start", "待开始实施", "待開始實施")}
+                            <span className="capc-current" style={{ color: chrome.accentStrong }} title={gateCountdownLabel || undefined}>
+                                {gateCountdownLabel || localizeText(lang, "Awaiting start", "待开始实施", "待開始實施")}
                             </span>
                         ) : null}
                         {hasList ? (
@@ -481,10 +497,10 @@ export function CodingAgentPlanChecklist({
                             <button
                                 type="button"
                                 data-testid="coding-agent-plan-approve"
-                                className="capc-gate"
+                                className="capc-gate capc-gate--primary"
                                 disabled={!ready}
                                 onClick={onApprove}
-                                style={{ background: chrome.btnPrimaryBg, color: chrome.btnPrimaryFg, border: "none", fontWeight: 600 }}
+                                style={{ "--capc-gate-bg": chrome.btnPrimaryBg, "--capc-gate-fg": chrome.btnPrimaryFg, "--capc-gate-bd": "transparent" } as GateStyle}
                             >
                                 {localizeText(lang, "Start", "开始实施", "開始實施")}
                             </button>
@@ -494,7 +510,7 @@ export function CodingAgentPlanChecklist({
                                 className="capc-gate capc-gate--ghost"
                                 disabled={!ready}
                                 onClick={onSkip}
-                                style={{ background: chrome.chipIdleBg, border: `1px solid ${chrome.chipIdleBorder}`, color: chrome.muted }}
+                                style={{ "--capc-gate-bg": chrome.chipIdleBg, "--capc-gate-fg": chrome.muted, "--capc-gate-bd": chrome.chipIdleBorder } as GateStyle}
                             >
                                 {localizeText(lang, "Skip plan", "跳过规划", "跳過規劃")}
                             </button>
@@ -505,12 +521,12 @@ export function CodingAgentPlanChecklist({
                                 disabled={!ready}
                                 onClick={onReject}
                                 style={{
-                                    background: chrome.chipIdleBg,
-                                    border: `1px solid ${chrome.chipIdleBorder}`,
+                                    "--capc-gate-bg": chrome.chipIdleBg,
                                     // --theme-danger (not theme.errorText): the latter is the
                                     // undecorated brand red and only reaches 3.9:1 on white.
-                                    color: "var(--theme-danger, #dc2626)",
-                                }}
+                                    "--capc-gate-fg": "var(--theme-danger, #dc2626)",
+                                    "--capc-gate-bd": chrome.chipIdleBorder,
+                                } as GateStyle}
                             >
                                 {localizeText(lang, "Reject", "拒绝", "拒絕")}
                             </button>

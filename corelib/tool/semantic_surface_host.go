@@ -95,6 +95,59 @@ func MarkIssuedSelectionIDs(grants []InvocationGrant, issued map[string]bool) {
 	}
 }
 
+// noteSettledFailuresIssued records a PlanExecutionFailed selection as
+// already issued and returns the unsettled predicate the exposure closure
+// must use. Unknown, awaiting-receipt, and running stay unmarked: those
+// attempts may still be in flight, and marking them issued would let a
+// later append step past them. A missing record is not a failure.
+// A store error is returned so a broken execution log cannot look like a
+// fresh selection. issued is updated in place when the caller owns the map.
+//
+// An already-issued failure is looked up too. The upfront wave's next
+// sibling is eligible the moment this node is granted, and skipping the
+// lookup would expose it after a cancellation. A failure that may list
+// its next command stays granted and settled. Cancellation and a stale
+// binding stay granted and unsettled, so the family is held: the finished
+// node is not bound again, and the following command is not issued.
+func noteSettledFailuresIssued(executor *PlanExecutor, scope InvocationScope, ready []PlannedSelection, issued map[string]bool, unsettled func(string) bool) (map[string]bool, func(string) bool, error) {
+	if executor == nil || len(ready) == 0 {
+		return issued, unsettled, nil
+	}
+	held := map[string]bool{}
+	for _, selection := range ready {
+		id := strings.TrimSpace(selection.ID)
+		if id == "" {
+			continue
+		}
+		record, err := executor.Execution(scope, id)
+		if err != nil {
+			if errors.Is(err, ErrPlanExecutionNotFound) {
+				continue
+			}
+			return issued, unsettled, fmt.Errorf("recover plan execution: %w", err)
+		}
+		if record.State != PlanExecutionFailed {
+			continue
+		}
+		if issued == nil {
+			issued = make(map[string]bool)
+		}
+		issued[id] = true
+		if !SettledIterativeListingAllowed(SelectionExecutionResult{ReasonCode: record.ReasonCode}) {
+			held[id] = true
+		}
+	}
+	if len(held) == 0 {
+		return issued, unsettled, nil
+	}
+	return issued, func(id string) bool {
+		if held[id] {
+			return true
+		}
+		return unsettled != nil && unsettled(id)
+	}, nil
+}
+
 // IssueAndBindReadySurface issues the next ready grant closure, binds it into
 // the host grant table, and records issued selection IDs. GUI refresh and
 // headless Definitions both used this three-step sequence.
@@ -505,6 +558,18 @@ func MaterializeReadySurface(req ReadySurfaceRequest) ([]map[string]interface{},
 		satisfied = req.Completed
 	}
 	ready := req.Plan.ReadySelections(satisfied)
+	// A settled failure is not written into Completed: dependants must not
+	// become ready. The issue bit can also be gone after the grant is
+	// retired. The execution record is the remaining fact that this node
+	// already had its one attempt. Leaving it eligible makes the next
+	// refresh bind that finished node again, and Acquire then refuses the
+	// new command. A cancellation or a stale binding is issued and then
+	// held, so the following command stays unissued too.
+	var err error
+	req.Issued, req.Unsettled, err = noteSettledFailuresIssued(req.Executor, req.Scope, ready, req.Issued, req.Unsettled)
+	if err != nil {
+		return nil, err
+	}
 	needed := req.Needed
 	if needed == nil {
 		needed = NextExposedSelections(ready, req.Completed, req.Issued, req.Grants, req.Unsettled)

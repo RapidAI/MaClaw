@@ -128,6 +128,9 @@ func TestNormalizeCapabilityTypeAliases(t *testing.T) {
 		"MCP_SERVER":             CapabilityTypeMCP,
 		"mcp-server":             CapabilityTypeMCP,
 		"model_context_protocol": CapabilityTypeMCP,
+		"plugin":                 CapabilityTypePlugin,
+		"Plugins":                CapabilityTypePlugin,
+		"go_module":              CapabilityTypePlugin,
 	}
 	for input, want := range cases {
 		if got := NormalizeCapabilityType(input); got != want {

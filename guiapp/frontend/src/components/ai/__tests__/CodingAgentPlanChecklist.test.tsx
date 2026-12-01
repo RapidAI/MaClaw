@@ -366,7 +366,56 @@ describe("CodingAgentPlanChecklist", () => {
         expect(getByTestId("coding-agent-plan-understanding").textContent).toContain("控制台贪吃蛇");
         expect(getByTestId("coding-agent-plan-understanding").textContent).not.toContain("改为图形界面版");
         expect(getByTestId("coding-agent-plan-checklist").textContent || "").toContain("待开始实施");
+        expect(getByTestId("coding-agent-plan-checklist").textContent || "").not.toContain("自动开始");
         expect(getByTestId("coding-agent-plan-approve")).toBeTruthy();
+    });
+
+    it("shows the auto-approve countdown next to the awaiting-start readout", () => {
+        const { getByTestId } = render(
+            <CodingAgentPlanChecklist
+                lang="zh"
+                theme={theme}
+                chrome={chrome}
+                pendingApproval
+                ready
+                gateCountdownSecs={42}
+                steps={[
+                    { index: 1, title: "阅读现有实现", status: "pending" },
+                    { index: 2, title: "改写并验证", status: "pending" },
+                ]}
+            />,
+        );
+        // The plain readout stays (pinned above); the ticking window rides it.
+        // The awaiting-start branch has no per-row testid — assert on the bar.
+        expect(getByTestId("coding-agent-plan-checklist").textContent || "").toContain("待开始实施");
+        expect(getByTestId("coding-agent-plan-checklist").textContent || "").toContain("42");
+        expect(getByTestId("coding-agent-plan-checklist").textContent || "").toContain("自动开始");
+        const readout = getByTestId("coding-agent-plan-checklist").querySelector(".capc-current") as HTMLElement;
+        expect(readout.title).toContain("42");
+        expect(readout.title).toContain("自动开始");
+    });
+
+    it("does not promise auto-start while the workbench cannot dispatch", () => {
+        const { getByTestId } = render(
+            <CodingAgentPlanChecklist
+                lang="zh"
+                theme={theme}
+                chrome={chrome}
+                pendingApproval
+                ready={false}
+                gateCountdownSecs={42}
+                steps={[
+                    { index: 1, title: "阅读现有实现", status: "pending" },
+                    { index: 2, title: "改写并验证", status: "pending" },
+                ]}
+            />,
+        );
+        const text = getByTestId("coding-agent-plan-checklist").textContent || "";
+        expect(text).toContain("待开始实施");
+        expect(text).not.toContain("自动开始");
+        expect(text).not.toContain("42");
+        expect((getByTestId("coding-agent-plan-approve") as HTMLButtonElement).disabled).toBe(true);
+        expect((getByTestId("coding-agent-plan-checklist").querySelector(".capc-current") as HTMLElement).title).toBe("");
     });
 
     it("hides start actions once the confirmed plan is already underway", () => {
@@ -932,7 +981,7 @@ describe("CodingAgentPlanChecklist", () => {
             expect(css).toContain(".capc-track { flex: 0 1 48px; width: 48px; min-width: 0; max-width: 48px; height: 4px; border-radius: 999px; background: color-mix(in srgb, currentColor 18%, transparent); overflow: hidden; }");
             expect(css).toContain(".capc-head { display: flex; align-items: center; justify-content: flex-start; gap: 8px; min-width: 0; padding: 2px 4px; margin: 0; overflow: hidden; border-radius: 8px; transition: background-color 0.15s ease; }");
             expect(css).toContain(".capc-popover { position: absolute; z-index: 6; left: 0; bottom: calc(100% - 6px); width: 100%; min-width: min(260px, 100%); max-width: 100%; box-sizing: border-box; padding-bottom: 6px; pointer-events: none; visibility: hidden; }");
-            expect(css).toContain(".capc-popover-card { box-sizing: border-box; max-height: min(320px, var(--capc-room, 42vh)); overflow: auto; overscroll-behavior: contain; padding: 8px 10px; border-radius: 12px; box-shadow: 0 12px 32px rgba(34, 56, 82, 0.16); }");
+            expect(css).toContain(".capc-popover-card { box-sizing: border-box; max-height: min(320px, var(--capc-room, 42vh)); overflow: auto; overscroll-behavior: contain; padding: 8px 10px; border-radius: 14px; box-shadow: 0 8px 24px rgba(34, 56, 82, 0.12), 0 2px 6px rgba(34, 56, 82, 0.08); }");
         }
     });
 });

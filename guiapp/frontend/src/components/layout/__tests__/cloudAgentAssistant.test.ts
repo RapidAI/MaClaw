@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { applyCloudAgentStream, applyCloudAgentWatch, cloudAgentRound, cloudAgentSessionKey, cloudAgentStoreKey, resetCloudAgentRounds, cloudAgentWorkflow as workflowForKey } from '../cloudAgentSession';
-import { cloudAgentCatalog, historyMessages, noteCloudGitConnected, openCloudAgent, refreshCloudGit, resetCloudAssistantForTests, startCloudAgentFromNewTask, submitCloudWorkflowForm } from '../cloudAgentAssistant';
+import { adoptOpenCloudAgentSnapshot, cloudAgentCatalog, cloudAgentSessionStatus, historyMessages, noteCloudGitConnected, openCloudAgent, refreshCloudGit, resetCloudAssistantForTests, startCloudAgentFromNewTask, submitCloudWorkflowForm } from '../cloudAgentAssistant';
 import { remoteAssistantSend, remoteAssistantSessionSnapshot, remoteAssistantStop } from '../remoteAssistantSession';
 import { cloudTurnRunning, noteCloudTurn, resetCloudTurnNotes, type CloudAgentListItem } from '../taskPlace';
 
@@ -31,7 +31,6 @@ afterEach(() => {
     resetCloudAgentRounds();
     resetCloudTurnNotes();
     streamHandlers.length = 0;
-    localStorage.removeItem('maclaw.cloud-agent-opened.v1');
     delete (window as unknown as { go?: unknown }).go;
 });
 
@@ -124,6 +123,141 @@ describe('cloud agent assistant', () => {
         expect(cloudTurnRunning('cag_1', 'idle')).toBe(true);
     });
 
+    it('maps the cloud session run state onto the header pill', () => {
+        // A task that has not run yet keeps the bare kind word (empty label).
+        expect(cloudAgentSessionStatus({ cloud: true, canSend: true, offline: false, cloudStatusKind: 'idle' }, 'zh')).toEqual({ tone: 'running', label: '' });
+        expect(cloudAgentSessionStatus({ cloud: true, canSend: true, offline: false, cloudStatusKind: 'running' }, 'zh')).toEqual({ tone: 'running', label: '进行中' });
+        expect(cloudAgentSessionStatus({ cloud: true, canSend: true, offline: false, cloudStatusKind: 'completed' }, 'zh')).toEqual({ tone: 'completed', label: '已完成' });
+        expect(cloudAgentSessionStatus({ cloud: true, canSend: true, offline: false, cloudStatusKind: 'cancelled' }, 'zh')).toEqual({ tone: 'cancelled', label: '已取消' });
+        expect(cloudAgentSessionStatus({ cloud: true, canSend: true, offline: false, cloudStatusKind: 'failed' }, 'zh')).toEqual({ tone: 'failed', label: '需要处理' });
+        expect(cloudAgentSessionStatus({ cloud: true, canSend: true, offline: false, cloudStatusKind: 'paused' }, 'zh')).toEqual({ tone: 'paused', label: '已暂停' });
+        // The restriction pill the panel already localized keeps its shape.
+        expect(cloudAgentSessionStatus({ cloud: true, canSend: false, offline: true }, 'zh')).toEqual({ tone: 'pending', label: '离线' });
+        expect(cloudAgentSessionStatus({ cloud: true, canSend: false, offline: false }, 'zh')).toEqual({ tone: 'pending', label: '只读' });
+    });
+
+    it('publishes the turn run state for the header pill', async () => {
+        const op = vi.fn(async (_grant: string, name: string, _payload?: string) => {
+            if (name === 'cloud_list_tasks') return JSON.stringify({ tasks: [{ id: 'task-1' }] });
+            if (name === 'cloud_get_task') return JSON.stringify({ messages: ['assistant\n完成'] });
+            return '{}';
+        });
+        setBindings({
+            OpenCloudAgentGrant: vi.fn(async () => 'grant-1'),
+            RemoteControlOp: op,
+        });
+        await openCloudAgent({ ...item, lastTurnStatus: 'finished' }, 'zh');
+        const opened = remoteAssistantSessionSnapshot();
+        expect(opened?.cloudStatusKind).toBe('completed');
+        expect(opened?.busy).toBe(false);
+
+        expect(await remoteAssistantSend('你好')).toBe(true);
+        expect(remoteAssistantSessionSnapshot()?.cloudStatusKind).toBe('running');
+
+        streamHandlers[0]?.({
+            grant_id: 'grant-1',
+            session_key: 'cloud-agent:cag_1:task-1',
+            project_path: '',
+            event: 'round_started',
+            request_id: 'req_2',
+            display_text: '你好',
+            cursor: 1,
+        });
+        streamHandlers[0]?.({
+            grant_id: 'grant-1',
+            session_key: 'cloud-agent:cag_1:task-1',
+            project_path: '',
+            event: 'token',
+            request_id: 'req_2',
+            text: '好',
+            cursor: 2,
+        });
+        expect(remoteAssistantSessionSnapshot()?.cloudStatusKind).toBe('running');
+
+        streamHandlers[0]?.({
+            grant_id: 'grant-1',
+            session_key: 'cloud-agent:cag_1:task-1',
+            project_path: '',
+            event: 'response',
+            request_id: 'req_2',
+            cursor: 3,
+            text: '好',
+            terminal: { text: '好' },
+        });
+        const done = remoteAssistantSessionSnapshot();
+        expect(done?.cloudStatusKind).toBe('completed');
+        expect(done?.busy).toBe(false);
+        // The witnessed outcome persists for the sidebar glyph.
+        const outcomes = JSON.parse(localStorage.getItem('maclaw.cloud-turn-outcomes.v1') || '{}') as Record<string, { kind?: string }>;
+        expect(outcomes.cag_1?.kind).toBe('completed');
+    });
+
+    it('a turn another device started reads 进行中 on open', async () => {
+        const op = vi.fn(async (_grant: string, name: string, _payload?: string) => {
+            if (name === 'cloud_list_tasks') return JSON.stringify({ tasks: [{ id: 'task-1' }] });
+            if (name === 'cloud_get_task') return JSON.stringify({ messages: ['user\n远端的提问'] });
+            return '{}';
+        });
+        setBindings({
+            OpenCloudAgentGrant: vi.fn(async () => 'grant-1'),
+            RemoteControlOp: op,
+        });
+        await openCloudAgent({ ...item, status: 'running' }, 'zh');
+        const view = remoteAssistantSessionSnapshot();
+        // No local turn note exists; the list row itself says a turn is in
+        // flight, and the header pill follows it.
+        expect(view?.busy).toBe(true);
+        expect(view?.cloudStatusKind).toBe('running');
+    });
+
+    it('the watched turn ending refreshes the cloud list once', async () => {
+        const refreshes = vi.fn();
+        window.addEventListener('maclaw:cloud-agents-refresh', refreshes);
+        try {
+            const op = vi.fn(async (_grant: string, name: string, _payload?: string) => {
+                if (name === 'cloud_list_tasks') return JSON.stringify({ tasks: [{ id: 'task-1' }] });
+                if (name === 'cloud_get_task') return JSON.stringify({ messages: [] });
+                return '{}';
+            });
+            setBindings({
+                OpenCloudAgentGrant: vi.fn(async () => 'grant-1'),
+                RemoteControlOp: op,
+            });
+            await openCloudAgent(item, 'zh');
+            expect(refreshes).not.toHaveBeenCalled();
+            expect(await remoteAssistantSend('你好')).toBe(true);
+            expect(refreshes).not.toHaveBeenCalled();
+            streamHandlers[0]?.({
+                grant_id: 'grant-1',
+                session_key: 'cloud-agent:cag_1:task-1',
+                project_path: '',
+                event: 'token',
+                request_id: 'req_1',
+                text: 'pong',
+                cursor: 1,
+            });
+            expect(refreshes).not.toHaveBeenCalled();
+            streamHandlers[0]?.({
+                grant_id: 'grant-1',
+                session_key: 'cloud-agent:cag_1:task-1',
+                project_path: '',
+                event: 'response',
+                request_id: 'req_1',
+                cursor: 2,
+                text: 'pong',
+                terminal: { text: 'pong' },
+            });
+            // One edge, one refresh: the hub's last_turn_status lands on the
+            // rows (and back on this header) without waiting for the poll.
+            expect(refreshes).toHaveBeenCalledTimes(1);
+            // The reload's own publish finds no watched episode any more.
+            adoptOpenCloudAgentSnapshot([{ ...item, status: 'idle', lastTurnStatus: 'finished', lastTurnRequestId: 'req_1' }]);
+            expect(refreshes).toHaveBeenCalledTimes(1);
+        } finally {
+            window.removeEventListener('maclaw:cloud-agents-refresh', refreshes);
+        }
+    });
+
     it('a finished watch is idle even when the list row still says running', async () => {
         const session = cloudAgentSessionKey('cag_1', 'task-1');
         const op = vi.fn(async (_grant: string, name: string, _payload?: string) => {
@@ -182,10 +316,14 @@ describe('cloud agent assistant', () => {
         expect(opened?.busy).toBe(false);
         expect(opened?.messages.some(message => message.actions?.some(action => action.command === '仅这一次'))).toBe(true);
         expect(await remoteAssistantSend('继续')).toBe(true);
+        for (let tick = 0; tick < 4; tick += 1) await Promise.resolve();
         const waiting = remoteAssistantSessionSnapshot();
         expect(waiting?.busy).toBe(true);
         expect(waiting?.messages.some(message => message.actions?.some(action => action.command === '仅这一次'))).toBe(false);
         expect(cloudTurnRunning('cag_1', 'idle')).toBe(true);
+        // The follow-up has no id yet. Copying the previous turn's id would
+        // let that finished row clear the spinner.
+        expect(cloudTurnRunning('cag_1', 'idle', 'finished', 'req-1')).toBe(true);
         streamHandlers[0]?.({
             grant_id: 'grant-1',
             session_key: session,
@@ -196,6 +334,9 @@ describe('cloud agent assistant', () => {
             cursor: 3,
         });
         expect(remoteAssistantSessionSnapshot()?.busy).toBe(true);
+        adoptOpenCloudAgentSnapshot([{ ...item, status: 'idle', lastTurnStatus: 'finished', lastTurnRequestId: 'req-2' }]);
+        expect(remoteAssistantSessionSnapshot()?.busy).toBe(false);
+        expect(cloudTurnRunning('cag_1', 'idle', 'finished', 'req-2')).toBe(false);
         streamHandlers[0]?.({
             grant_id: 'grant-1',
             session_key: session,
@@ -210,6 +351,7 @@ describe('cloud agent assistant', () => {
         expect(done?.busy).toBe(false);
         expect(done?.messages.some(message => message.content === '好')).toBe(true);
         expect(cloudTurnRunning('cag_1', 'running')).toBe(false);
+        expect(cloudTurnRunning('cag_1', 'idle', 'running', 'req-3')).toBe(true);
     });
 
     it('refreshes the watch snapshot after a send so a decided plan gate closes', async () => {
@@ -426,8 +568,14 @@ describe('cloud agent assistant', () => {
         expect(after?.busy).toBe(false);
         expect(after?.activity?.stopping).toBeFalsy();
         expect(after?.live?.responded).toBe(true);
+        // The stop's synthetic response must not read 已完成 before the hub
+        // names the turn — the header says 已取消 right away.
+        expect(after?.cloudStatusKind).toBe('cancelled');
         expect(after?.messages.some(message => message.content === 'pong')).toBe(true);
         expect(cloudTurnRunning('cag_1', 'running')).toBe(false);
+        // The witnessed outcome persists for the sidebar glyph.
+        const stoppedOutcomes = JSON.parse(localStorage.getItem('maclaw.cloud-turn-outcomes.v1') || '{}') as Record<string, { kind?: string }>;
+        expect(stoppedOutcomes.cag_1?.kind).toBe('cancelled');
     });
 
     it('a history reload in flight does not drop a newer send', async () => {
@@ -1671,6 +1819,277 @@ describe('cloud stream resync', () => {
         await vi.waitFor(() => {
             expect(cloudAgentRound(key).gap).toBe(false);
             expect(cloudAgentRound(key).body).toContain('recovered body');
+        });
+    });
+
+    it('publishes the page shot a resync watch recovered', async () => {
+        const session = cloudAgentSessionKey('cag_1', 'task-1');
+        const shot = (id: string) => `Coding Agent Event: ${JSON.stringify({
+            agent: 'coding',
+            event: 'tool_finished',
+            detail: 'write_file',
+            outcome: 'success',
+            visual_preview: { id, page: 'web/index.html' },
+        })}`;
+        let watchCalls = 0;
+        const op = vi.fn(async (_grant: string, name: string) => {
+            if (name === 'cloud_list_tasks') return JSON.stringify({ tasks: [{ id: 'task-1' }] });
+            if (name === 'cloud_get_task') return JSON.stringify({ messages: [] });
+            if (name === 'cloud_watch_task') {
+                watchCalls += 1;
+                if (watchCalls === 1) return JSON.stringify({ session_key: session, cursor: 0, parts: [] });
+                return JSON.stringify({
+                    session_key: session,
+                    request_id: 'req-1',
+                    cursor: 5,
+                    parts: [{ kind: 'progress', seq: 2, text: shot('fedcba9876543210') }],
+                    visual_previews: [{ id: 'fedcba9876543210', page: 'web/index.html' }],
+                });
+            }
+            return '{}';
+        });
+        setBindings({
+            OpenCloudAgentGrant: vi.fn(async () => 'grant-1'),
+            RemoteControlOp: op,
+        });
+        await openCloudAgent({ ...item, kind: 'coding' }, 'zh');
+        streamHandlers[0]?.({
+            grant_id: 'grant-1',
+            session_key: session,
+            event: 'round_started',
+            request_id: 'req-1',
+            cursor: 1,
+            display_text: 'hi',
+        });
+        streamHandlers[0]?.({
+            grant_id: 'grant-1',
+            session_key: session,
+            event: 'progress',
+            request_id: 'req-1',
+            cursor: 2,
+            cursor_from: 2,
+            text: shot('0123456789abcdef'),
+        });
+        expect(remoteAssistantSessionSnapshot()?.live?.visualPreviews).toEqual([
+            { id: '0123456789abcdef', page: 'web/index.html' },
+        ]);
+        streamHandlers[0]?.({
+            grant_id: 'grant-1',
+            session_key: session,
+            event: 'token',
+            request_id: 'req-1',
+            cursor: 5,
+            cursor_from: 5,
+            text: 'tail',
+        });
+        await vi.waitFor(() => {
+            expect(remoteAssistantSessionSnapshot()?.live?.visualPreviews).toEqual([
+                { id: 'fedcba9876543210', page: 'web/index.html' },
+            ]);
+        });
+    });
+
+    it('rewrites the open trail when history still names that picture', async () => {
+        const session = cloudAgentSessionKey('cag_1', 'task-1');
+        const shot = (id: string) => `Coding Agent Event: ${JSON.stringify({
+            agent: 'coding',
+            event: 'tool_finished',
+            detail: 'write_file',
+            outcome: 'success',
+            files: ['web/index.html'],
+            added: 2,
+            removed: 1,
+            visual_preview: { id, page: 'web/index.html' },
+        })}`;
+        let reads = 0;
+        const op = vi.fn(async (_grant: string, name: string) => {
+            if (name === 'cloud_list_tasks') return JSON.stringify({ tasks: [{ id: 'task-1' }] });
+            if (name === 'cloud_get_task') {
+                reads += 1;
+                if (reads === 1) return JSON.stringify({ messages: [] });
+                return JSON.stringify({
+                    messages: ['user\n改页面', 'assistant\n改好了'],
+                    request_ids: ['req-1', 'req-1'],
+                    events: [[], [{ kind: 'progress', text: shot('0123456789abcdef'), seq: 2 }]],
+                    visual_previews: [[], [{ id: 'fedcba9876543210', page: 'web/index.html' }]],
+                });
+            }
+            if (name === 'cloud_watch_task') return JSON.stringify({ session_key: session, cursor: 0, parts: [] });
+            return '{}';
+        });
+        setBindings({
+            OpenCloudAgentGrant: vi.fn(async () => 'grant-1'),
+            RemoteControlOp: op,
+            GetCloudAgentGit: vi.fn(async () => ({ connected: true, repo: 'ada/page' })),
+        });
+        await openCloudAgent({ ...item, kind: 'coding' }, 'zh');
+        streamHandlers[0]?.({
+            grant_id: 'grant-1',
+            session_key: session,
+            event: 'round_started',
+            request_id: 'req-1',
+            cursor: 1,
+            display_text: '改页面',
+        });
+        streamHandlers[0]?.({
+            grant_id: 'grant-1',
+            session_key: session,
+            event: 'progress',
+            request_id: 'req-1',
+            cursor: 2,
+            cursor_from: 2,
+            text: shot('0123456789abcdef'),
+        });
+        await refreshCloudGit('cag_1');
+        await vi.waitFor(() => {
+            expect(remoteAssistantSessionSnapshot()?.live?.visualPreviews).toEqual([
+                { id: 'fedcba9876543210', page: 'web/index.html' },
+            ]);
+            const message = remoteAssistantSessionSnapshot()?.messages.find(row =>
+                (row.codingTimeline || []).some(entry => (entry.content || '').includes('web/index.html')));
+            const text = (message?.codingTimeline || []).map(entry => entry.content || '').join('\n');
+            expect(text).toContain('fedcba9876543210');
+            expect(text).not.toContain('0123456789abcdef');
+            expect(text).toContain('"added":2');
+        });
+    });
+
+    it('rewrites a settled page shot when history still names that picture', async () => {
+        const session = cloudAgentSessionKey('cag_1', 'task-1');
+        const shot = (id: string) => `Coding Agent Event: ${JSON.stringify({
+            agent: 'coding',
+            event: 'tool_finished',
+            detail: 'write_file',
+            outcome: 'success',
+            files: ['web/index.html'],
+            added: 2,
+            removed: 1,
+            visual_preview: { id, page: 'web/index.html' },
+        })}`;
+        let reads = 0;
+        const op = vi.fn(async (_grant: string, name: string) => {
+            if (name === 'cloud_list_tasks') return JSON.stringify({ tasks: [{ id: 'task-1' }] });
+            if (name === 'cloud_get_task') {
+                reads += 1;
+                if (reads === 1) return JSON.stringify({ messages: [] });
+                return JSON.stringify({
+                    messages: ['user\n改页面', 'assistant\n改好了'],
+                    request_ids: ['req-1', 'req-1'],
+                    events: [[], [{ kind: 'progress', text: shot('0123456789abcdef'), seq: 2 }]],
+                    visual_previews: [[], [{ id: 'fedcba9876543210', page: 'web/index.html' }]],
+                });
+            }
+            if (name === 'cloud_watch_task') return JSON.stringify({ session_key: session, cursor: 0, parts: [] });
+            return '{}';
+        });
+        setBindings({
+            OpenCloudAgentGrant: vi.fn(async () => 'grant-1'),
+            RemoteControlOp: op,
+            GetCloudAgentGit: vi.fn(async () => ({ connected: true, repo: 'ada/page' })),
+        });
+        await openCloudAgent({ ...item, kind: 'coding' }, 'zh');
+        streamHandlers[0]?.({
+            grant_id: 'grant-1',
+            session_key: session,
+            event: 'round_started',
+            request_id: 'req-1',
+            cursor: 1,
+            display_text: '改页面',
+        });
+        streamHandlers[0]?.({
+            grant_id: 'grant-1',
+            session_key: session,
+            event: 'progress',
+            request_id: 'req-1',
+            cursor: 2,
+            cursor_from: 2,
+            text: shot('0123456789abcdef'),
+        });
+        streamHandlers[0]?.({
+            grant_id: 'grant-1',
+            session_key: session,
+            event: 'round_started',
+            request_id: 'req-2',
+            cursor: 3,
+            cursor_from: 3,
+            display_text: '下一轮',
+        });
+        await refreshCloudGit('cag_1');
+        await vi.waitFor(() => {
+            const message = remoteAssistantSessionSnapshot()?.messages.find(row =>
+                (row.codingTimeline || []).some(entry => (entry.content || '').includes('web/index.html')));
+            const text = (message?.codingTimeline || []).map(entry => entry.content || '').join('\n');
+            expect(text).toContain('fedcba9876543210');
+            expect(text).not.toContain('0123456789abcdef');
+            expect(text).toContain('"added":2');
+            expect(message?.visualPreviews).toEqual([{ id: 'fedcba9876543210', page: 'web/index.html' }]);
+        });
+    });
+
+    it('keeps a settled picture history has not seen yet', async () => {
+        const session = cloudAgentSessionKey('cag_1', 'task-1');
+        const shot = (id: string) => `Coding Agent Event: ${JSON.stringify({
+            agent: 'coding',
+            event: 'tool_finished',
+            detail: 'write_file',
+            outcome: 'success',
+            visual_preview: { id, page: 'web/index.html' },
+        })}`;
+        let reads = 0;
+        const op = vi.fn(async (_grant: string, name: string) => {
+            if (name === 'cloud_list_tasks') return JSON.stringify({ tasks: [{ id: 'task-1' }] });
+            if (name === 'cloud_get_task') {
+                reads += 1;
+                if (reads === 1) return JSON.stringify({ messages: [] });
+                return JSON.stringify({
+                    messages: ['user\n改页面', 'assistant\n改好了'],
+                    request_ids: ['req-1', 'req-1'],
+                    events: [[], [{ kind: 'progress', text: shot('0123456789abcdef'), seq: 2 }]],
+                    visual_previews: [[], [{ id: '0123456789abcdef', page: 'web/index.html' }]],
+                });
+            }
+            if (name === 'cloud_watch_task') return JSON.stringify({ session_key: session, cursor: 0, parts: [] });
+            return '{}';
+        });
+        setBindings({
+            OpenCloudAgentGrant: vi.fn(async () => 'grant-1'),
+            RemoteControlOp: op,
+            GetCloudAgentGit: vi.fn(async () => ({ connected: true, repo: 'ada/page' })),
+        });
+        await openCloudAgent({ ...item, kind: 'coding' }, 'zh');
+        streamHandlers[0]?.({
+            grant_id: 'grant-1',
+            session_key: session,
+            event: 'round_started',
+            request_id: 'req-1',
+            cursor: 1,
+            display_text: '改页面',
+        });
+        streamHandlers[0]?.({
+            grant_id: 'grant-1',
+            session_key: session,
+            event: 'progress',
+            request_id: 'req-1',
+            cursor: 2,
+            cursor_from: 2,
+            text: shot('fedcba9876543210'),
+        });
+        streamHandlers[0]?.({
+            grant_id: 'grant-1',
+            session_key: session,
+            event: 'round_started',
+            request_id: 'req-2',
+            cursor: 3,
+            cursor_from: 3,
+            display_text: '下一轮',
+        });
+        await refreshCloudGit('cag_1');
+        await vi.waitFor(() => {
+            const message = remoteAssistantSessionSnapshot()?.messages.find(row =>
+                (row.codingTimeline || []).some(entry => (entry.content || '').includes('fedcba9876543210')));
+            const text = (message?.codingTimeline || []).map(entry => entry.content || '').join('\n');
+            expect(text).toContain('fedcba9876543210');
+            expect(text).not.toContain('0123456789abcdef');
         });
     });
 

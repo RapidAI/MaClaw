@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -32,8 +33,17 @@ func withEventsCtx(ctx context.Context) context.Context {
 	return context.WithValue(ctx, eventsCtxKey, struct{}{})
 }
 
-// ServiceStartup makes *App a wails3 service, routing into the existing v2
-// startup hook unchanged.
+// runMainWindowStartup is the visible-window startup body. ServiceStartup
+// schedules it off the main goroutine so the WebView can paint the boot
+// splash first. Tests replace it to prove that return does not wait for
+// the body.
+var runMainWindowStartup = func(a *App, ctx context.Context) {
+	a.startup(ctx)
+}
+
+// ServiceStartup makes *App a wails3 service. A hidden or quit launch still
+// runs its startup body here. A normal click schedules that body beside the
+// event loop so the boot splash can paint first.
 func (a *App) ServiceStartup(ctx context.Context, _ application.ServiceOptions) error {
 	if a.mainWindowHidden.Load() {
 		ctx = withEventsCtx(ctx)
@@ -42,13 +52,49 @@ func (a *App) ServiceStartup(ctx context.Context, _ application.ServiceOptions) 
 		} else {
 			a.fileCompanionStartup(ctx)
 		}
-	} else {
+		a.markSecondInstanceReady()
+		return nil
+	}
+	ctx = withEventsCtx(ctx)
+	// `MaClaw.exe --quit` with nothing already running must exit before the
+	// window is shown. That path stays on this goroutine; it returns as soon
+	// as it sees the flag.
+	if secondInstanceRequestsQuit(os.Args[1:]) {
 		mainWindowStartOnce.Do(func() {
-			a.startup(withEventsCtx(ctx))
+			runMainWindowStartup(a, ctx)
 		})
 		markMainWindowStarted()
+		a.markSecondInstanceReady()
+		return nil
 	}
-	a.markSecondInstanceReady()
+	// The native event loop, and therefore the WebView and the boot splash,
+	// start only after ServiceStartup returns. Running startup here used to
+	// hold that loop for the whole body. On a warm launch that body spent
+	// ~8s inside ensureIMHandler loading the embedding model, and the
+	// "环境准备中" splash did not appear until ~18s. The heavy body now runs
+	// beside the loop and yields until the splash has painted.
+	a.ctx = ctx
+	a.splashPaintsDuringStartup.Store(true)
+	scheduled := false
+	mainWindowStartOnce.Do(func() {
+		scheduled = true
+		bootLog("scheduling main-window startup off the UI thread so the splash can paint")
+		go func() {
+			defer func() {
+				if rec := recover(); rec != nil {
+					bootLog("main-window startup panic: %v\n%s", rec, debug.Stack())
+				}
+				markMainWindowStarted()
+				a.markSecondInstanceReady()
+			}()
+			runMainWindowStartup(a, ctx)
+		}()
+	})
+	if !scheduled && a.mainStarted() {
+		// A previous call already finished the body. Release anything that
+		// queued behind this one. An in-flight body closes the gate itself.
+		a.markSecondInstanceReady()
+	}
 	return nil
 }
 
@@ -99,10 +145,13 @@ func Main(v string) {
 	if goruntime.GOOS != "darwin" && companionPaperFromArgs(args) {
 		os.Exit(0)
 	}
-	bm25.PrewarmDict()
 	skill.MigrateSkillsDir()
 
 	if isTUI {
+		// TUI has no splash. The segmenter dictionary starts before the prompt.
+		// A GUI click starts the same load from App.startup after the splash
+		// frame. LoadDict takes seconds.
+		bm25.PrewarmDict()
 		runTUIMode(nil)
 		return
 	}

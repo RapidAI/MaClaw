@@ -133,6 +133,9 @@ func desktopPublish(scope agentruntime.Scope, session *browser.BrowserAgentSessi
 	if spec.Title == "" && spec.Body == "" {
 		return "", fmt.Errorf("publish needs title and/or body")
 	}
+	if ts.RequireImages && len(spec.Files) == 0 && !desktopArgBool(args, "explore") && !desktopArgBool(args, "check_posted") {
+		return "", fmt.Errorf("publish refused: the task asks for a 图文/配图 post but this call has no files= picture(s); pass the prepared local image files and put [[img:N]] anchors in the body (nothing was filled or posted)")
+	}
 	// A placeholder is not content: "…" or 正文 posted as the article went
 	// out as an empty post (run_6fa834e0, CSDN). Refuse before anything is
 	// filled.

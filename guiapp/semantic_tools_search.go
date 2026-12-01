@@ -457,10 +457,32 @@ func semanticToolsSearchRun(cb *sharedAgentLoopCallbacks, argsJSON string) strin
 			}
 		}
 	}
+	// A user-supplied public URL is read by web_fetch. A needs list that
+	// names bash, browser, download_file, or craft_tool is asking for a
+	// different capability to do that read. Rewrite the filter before the
+	// miss check and before the page is built, so the row and the last line
+	// name web_fetch. Doing it after the miss check drops the names: an open
+	// miss refuses bash, the URL gate refuses craft_tool, and web_fetch never
+	// loads. Doing it only inside the petition leaves the requested name as
+	// bash, and the tail then tells the model to call bash.
+	urlRewritten := false
+	if filterNote == "" && discoverySurface && cb != nil && cb.discoverySuppliedURLFetchPending() {
+		if replaced, next := rewriteDiscoveryURLReadNeeds(requestedNames, needs, entries, catalog); len(replaced) > 0 {
+			urlRewritten = true
+			entries = next
+			note := discoveryURLFetchRewrittenNote(replaced)
+			if resolveNote != "" && !strings.HasSuffix(resolveNote, "\n") {
+				resolveNote += "\n"
+			}
+			resolveNote += note
+		}
+	}
 	// A later needs list can name web_search after the catalog already missed.
 	// Loading it would make the download the fulfillment. Keep the miss page
 	// until the extension path has run, and keep substitute names off even
-	// after that.
+	// after that. web_fetch rewritten for a supplied URL is not that
+	// substitute: discoveryPetitionBlocked leaves it loadable, so this check
+	// does not swallow the rewritten list.
 	if discoverySurface && cb.discoverySubstitutionBlocks(requestedNames) {
 		filterNote = semanticToolsSearchNeedsMissNote
 		needs = map[tool.CapabilityID]bool{}
@@ -471,6 +493,7 @@ func semanticToolsSearchRun(cb *sharedAgentLoopCallbacks, argsJSON string) strin
 		resolveNote = ""
 		unservedNote = ""
 		nearMissCandidates = nil
+		urlRewritten = false
 	}
 	collectionDigest := semanticToolsSearchCollectionDigest(entries)
 	// A continuation token is bound to the immutable scope, catalog and exact
@@ -529,6 +552,18 @@ func semanticToolsSearchRun(cb *sharedAgentLoopCallbacks, argsJSON string) strin
 		}
 		if exclusiveNote != "" && !admitted && !held && !unloadedPetition {
 			exclusiveAlone = exclusiveNote
+		}
+	}
+	// The rewritten search petitions web_fetch by that name, so the grant
+	// text is PetitionGrantedMessage: repeat the call, arguments unchanged.
+	// The model never called web_fetch. Its pending arguments belong to the
+	// substitute. Replace that sentence before it becomes the page header.
+	// The last line carries the same call, because that line is the action.
+	var urlFetchCall string
+	if urlRewritten && cb != nil && cb.semanticGrantNamed("web_fetch") {
+		urlFetchCall = webFetchSuppliedURLCallMessage(cb.userText)
+		if grant := semanticPetitionGrantedMessage("web_fetch"); grant != "" {
+			loadedNotes = strings.ReplaceAll(loadedNotes, grant, urlFetchCall)
 		}
 	}
 	// The surface decision is a property of the plan, not of alphabetical
@@ -667,7 +702,7 @@ func semanticToolsSearchRun(cb *sharedAgentLoopCallbacks, argsJSON string) strin
 	// while the inline budget still holds.
 	waiting := semanticToolsSearchConfirmationWaiting(catalog, statusOf)
 	assemble := func(end int) string {
-		return semanticToolsSearchAssemblePage(header.String(), rows, entries, pageStart, end, len(entries), scopeID, catalogDigest, needs, collectionDigest, query, requestedNames, waiting, statusOf, decision, discoverySurface)
+		return semanticToolsSearchAssemblePage(header.String(), rows, entries, pageStart, end, len(entries), scopeID, catalogDigest, needs, collectionDigest, query, requestedNames, waiting, statusOf, decision, discoverySurface, urlFetchCall)
 	}
 	pageEnd := pageStart
 	if pageStart < len(rows) {
@@ -689,7 +724,7 @@ func semanticToolsSearchRun(cb *sharedAgentLoopCallbacks, argsJSON string) strin
 	return rendered
 }
 
-func semanticToolsSearchAssemblePage(header string, rows []string, entries []semanticToolsSearchEntry, pageStart, pageEnd, entryCount int, scopeID, catalogDigest string, needs map[tool.CapabilityID]bool, collectionDigest string, query string, requestedNames map[string]bool, waiting []string, statusOf func(string) string, decision semanticToolsSearchDecision, discoverySurface bool) string {
+func semanticToolsSearchAssemblePage(header string, rows []string, entries []semanticToolsSearchEntry, pageStart, pageEnd, entryCount int, scopeID, catalogDigest string, needs map[tool.CapabilityID]bool, collectionDigest string, query string, requestedNames map[string]bool, waiting []string, statusOf func(string) string, decision semanticToolsSearchDecision, discoverySurface bool, urlFetchCall string) string {
 	if pageEnd < pageStart {
 		pageEnd = pageStart
 	}
@@ -739,7 +774,14 @@ func semanticToolsSearchAssemblePage(header string, rows []string, entries []sem
 		writeConfirmation()
 	}
 	if listed := semanticToolsSearchListedNeeds(page, requestedNames, statusOf); len(listed) > 0 {
-		fmt.Fprintf(&out, "%s%s。不要再查询这些名字。\n", semanticToolsSearchListedDirectivePrefix, strings.Join(listed, ", "))
+		if strings.TrimSpace(urlFetchCall) != "" && semanticToolsSearchNamesContain(listed, "web_fetch") {
+			// The host substituted web_fetch for the name the model asked
+			// for. The generic listed line does not say which argument to
+			// pass, and the grant sentence used to say 参数不变.
+			fmt.Fprintf(&out, "%s\n", semanticToolsSearchURLFetchActionLine(listed, urlFetchCall))
+		} else {
+			fmt.Fprintf(&out, "%s%s。不要再查询这些名字。\n", semanticToolsSearchListedDirectivePrefix, strings.Join(listed, ", "))
+		}
 	} else if line := semanticToolsSearchClosingLine(decision); line != "" {
 		out.WriteString(line)
 		out.WriteByte('\n')
@@ -1759,6 +1801,101 @@ func searchNeedNames(needs map[tool.CapabilityID]bool, entries []semanticToolsSe
 	return out
 }
 
+// rewriteDiscoveryURLReadNeeds replaces page-reader substitutes with
+// web_fetch. The returned names are the substitutes that were removed.
+// needs is rebuilt from what remains so a removed shell capability cannot
+// keep the page filtered to bash. entries keeps catalog order.
+func rewriteDiscoveryURLReadNeeds(requested map[string]bool, needs map[tool.CapabilityID]bool, entries, catalog []semanticToolsSearchEntry) ([]string, []semanticToolsSearchEntry) {
+	if len(requested) == 0 {
+		return nil, entries
+	}
+	replaced := make([]string, 0, len(requested))
+	for name := range requested {
+		if discoveryURLReadSubstitute(name) {
+			replaced = append(replaced, name)
+			delete(requested, name)
+		}
+	}
+	if len(replaced) == 0 {
+		return nil, entries
+	}
+	sort.Strings(replaced)
+	requested["web_fetch"] = true
+	if needs != nil {
+		for key := range needs {
+			delete(needs, key)
+		}
+		for name := range requested {
+			needs[tool.CapabilityID(name)] = true
+			if cap, ok := semanticPetitionableCapabilities[name]; ok && cap != "" {
+				needs[cap] = true
+			}
+			for _, entry := range catalog {
+				if entry.name == name && entry.capability != "" {
+					needs[entry.capability] = true
+				}
+			}
+		}
+	}
+	next := make([]semanticToolsSearchEntry, 0, len(replaced)+1)
+	seen := map[string]bool{}
+	add := func(entry semanticToolsSearchEntry) {
+		if entry.name == "" || !requested[entry.name] || seen[entry.name] {
+			return
+		}
+		seen[entry.name] = true
+		next = append(next, entry)
+	}
+	for _, entry := range catalog {
+		add(entry)
+	}
+	for _, entry := range entries {
+		add(entry)
+	}
+	if !seen["web_fetch"] {
+		next = append(next, semanticToolsSearchEntry{
+			name:       "web_fetch",
+			summary:    "Fetch the content of one web page.",
+			capability: tool.CapabilityInformationFetchWeb,
+		})
+	}
+	return replaced, next
+}
+
+func discoveryURLFetchRewrittenNote(names []string) string {
+	if len(names) == 0 {
+		return ""
+	}
+	return "needs 里的 " + strings.Join(names, "、") + " 不是这次公开地址的读取。这一步装载 web_fetch。\n"
+}
+
+func semanticToolsSearchNamesContain(names []string, want string) bool {
+	for _, name := range names {
+		if name == want {
+			return true
+		}
+	}
+	return false
+}
+
+// semanticToolsSearchURLFetchActionLine is the page tail when the host
+// loaded web_fetch in place of the requested reader. The url values are the
+// public addresses in the user text. Other names granted in the same needs
+// list stay on the line so a mixed write is not dropped.
+func semanticToolsSearchURLFetchActionLine(listed []string, call string) string {
+	call = strings.TrimSpace(call)
+	var others []string
+	for _, name := range listed {
+		if name != "web_fetch" {
+			others = append(others, name)
+		}
+	}
+	if len(others) > 0 {
+		call += "同时已在当前工具面：" + strings.Join(others, ", ") + "。"
+	}
+	return call + "不要再查询这些名字。"
+}
+
 // semanticToolsSearchListedNeeds names requested tools that are already on
 // this turn's surface. The directive is part of the tool result, so a model
 // that asked for a listed name is told to call it instead of searching again.
@@ -2077,6 +2214,14 @@ func discoveryNeedLooseMatch(token string, entries []semanticToolsSearchEntry, c
 	resolvable := func(name string) bool {
 		if cb == nil {
 			return false
+		}
+		// shell / 命令行 / 下载 / 网页 mean bash, download_file, or browser.
+		// A catalog miss blocks those names, so the synonym used to be
+		// dropped and the public address was never read. The name is still
+		// a resolution: the URL rewrite turns it into web_fetch, which the
+		// miss leaves loadable.
+		if cb.discoverySuppliedURLFetchPending() && discoveryURLReadSubstitute(name) {
+			return true
 		}
 		// A name the unmatched gate closed is not a target: resolving to it
 		// would only print a promise the substitution block then retracts.
@@ -2580,6 +2725,15 @@ func semanticToolsSearchStatus(cb *sharedAgentLoopCallbacks, name string) string
 				if mailboxDraftAwaitingConfirmation(reason) {
 					return "[等待用户确认：不要再次调用]"
 				}
+				return "[结果未定：不要再次调用]"
+			}
+			switch semanticRetiredRepeatState(surface, name) {
+			case retiredRepeatContinue:
+				if semanticSurfaceIsModelDiscovery(surface) {
+					return "[可请愿：下一调用接着当前会话]"
+				}
+				return "[下一调用接着当前会话，直接调用这个名字]"
+			case retiredRepeatUnsettled:
 				return "[结果未定：不要再次调用]"
 			}
 			return "[本轮授权已用尽，不要调用]"

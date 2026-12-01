@@ -9,7 +9,9 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -317,6 +319,7 @@ func (rt *Runtime) codingResult(ctx context.Context, inst *instance, taskID, req
 		plan:    plan,
 		started: time.Now(),
 	}
+	defer host.CloseVisualPreview()
 	host.phasePrompt = route.phasePrompt
 	result := agentruntime.RunAgentTurn(host, input, codingHistory(history), rt.httpClient)
 	if ctx.Err() != nil {
@@ -456,6 +459,7 @@ func (rt *Runtime) maclawCfgFromProviders(cfg corelib.AppConfig) corelib.MaclawL
 			TimeoutSec:               item.TimeoutSec,
 			MaxOutputTokens:          item.MaxOutputTokens,
 			ProviderName:             item.Name,
+			SupportsVision:           item.SupportsVision,
 			MaclawAgentMaxIterations: 30,
 		}
 	}
@@ -567,6 +571,14 @@ type agentHost struct {
 	// the next call is not the answer. One tool's reminders do not spend
 	// the next tool's.
 	stopNudges map[string]int
+	// visualBrowser is the headless Chrome reused for this coding turn.
+	// visualCapture replaces it in tests so a write never starts Chrome.
+	// lastHTML is the last page this turn opened, so a later stylesheet
+	// in that directory can be shot against it.
+	visualMu      sync.Mutex
+	visualBrowser cloudPreviewBrowser
+	visualCapture func(pageURL string) (string, error)
+	lastHTML      string
 }
 
 // hostWriteEvent is one write_file call's canonical path and exact line
@@ -577,6 +589,30 @@ type hostWriteEvent struct {
 	added     int
 	removed   int
 	hasCounts bool
+	// abs is the resolved file. The preview classifier needs it after the
+	// event path has been made jail-relative.
+	abs string
+	// visualID and visualPage name a saved page shot. The event carries
+	// these two fields and not the PNG bytes.
+	visualID   string
+	visualPage string
+	// revision is the size and mtime of a write that has no line counts.
+	// A raster image is that case: every save reports the same empty diff,
+	// so the preview uses this stamp to tell a new picture from a repeat.
+	revision string
+}
+
+// cloudWriteByteRevision stamps a write the line diff cannot describe.
+// Text writes already change added and removed, so they keep an empty stamp.
+func cloudWriteByteRevision(path string, hasCounts bool) string {
+	if hasCounts || strings.TrimSpace(path) == "" {
+		return ""
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() {
+		return ""
+	}
+	return strconv.FormatInt(info.ModTime().UnixNano(), 10) + ":" + strconv.FormatInt(info.Size(), 10)
 }
 
 func (h *agentHost) GetLLMConfig() corelib.MaclawLLMConfig { return h.cfg }
@@ -690,6 +726,7 @@ func (h *agentHost) BuildSystemPrompt(userText string, _ bool) string {
 	}
 	if h.coding && !h.routed.active {
 		base += "\n\n## Final answer — coding-agent summary contract\n" + codingagent.FinalAnswerPresentationContract()
+		base += "\n" + cloudVisualPreviewPromptSentence
 	}
 	if h.plan != nil && len(h.plan.Steps) > 0 {
 		base += "\n本次任务按用户已确认的计划执行：\n" + planTextOf(h.plan.Steps)
@@ -768,6 +805,10 @@ func (h *agentHost) workspaceTools() []map[string]interface{} {
 	return tools
 }
 func (h *agentHost) ExecuteTool(name, argsJSON string) string {
+	return h.ExecuteToolStructured(name, argsJSON).Result
+}
+
+func (h *agentHost) ExecuteToolStructured(name, argsJSON string) agent.ToolExecutionResult {
 	// The model call that emitted the tool is over. Release a held tag suffix
 	// before the progress line, so the next call does not stay inside it.
 	h.flushVisibleTokens()
@@ -775,19 +816,30 @@ func (h *agentHost) ExecuteTool(name, argsJSON string) string {
 	if !h.coding {
 		// Session instances keep the styled activity line the desktop tray
 		// emits; coding turns report Coding Agent Event lines instead so the
-		// viewer paints the same feed the local coding agent does.
+		// viewer paints the same feed the local coding agent does. A session
+		// turn never captures a page.
 		if line := cloudToolStatusLine(name, argsJSON); line != "" {
 			h.rt.publish(h.inst, h.task, h.request, "progress", line, nil)
 		}
 		result, _ := h.runTool(name, argsJSON)
-		return result
+		return agent.ToolExecutionResult{Result: result}
 	}
 	h.rt.emitToolStarted(h.inst, h.task, h.request, name, argsJSON)
 	started := time.Now()
 	result, failed := h.runTool(name, argsJSON)
+	var images []agent.ToolModelImage
+	if name == "write_file" && h.lastWrite.path != "" {
+		note, shots, id, page := h.renderPagePreview(h.lastWrite.abs)
+		if note != "" {
+			result = appendCloudPreviewNote(result, note)
+		}
+		h.lastWrite.visualID = id
+		h.lastWrite.visualPage = page
+		images = shots
+	}
 	h.rt.emitToolFinished(h.inst, h.task, h.request, name, argsJSON, result, failed, time.Since(started), h.lastWrite)
 	h.lastWrite = hostWriteEvent{}
-	return result
+	return agent.ToolExecutionResult{Result: result, ModelImages: images}
 }
 
 // recordBashCommand stores the host-observed command and advances the write
@@ -982,7 +1034,10 @@ func (h *agentHost) runTool(name, argsJSON string) (string, bool) {
 			if rel := canonicalArtifactRel(h.root, path); rel != "" {
 				shown = rel
 			}
-			h.lastWrite = hostWriteEvent{path: shown, created: created, added: added, removed: removed, hasCounts: hasCounts}
+			h.lastWrite = hostWriteEvent{
+				path: shown, abs: path, created: created, added: added, removed: removed, hasCounts: hasCounts,
+				revision: cloudWriteByteRevision(path, hasCounts),
+			}
 		}
 		return out, path == ""
 	case "git_commit":

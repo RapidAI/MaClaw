@@ -18,6 +18,7 @@ import { XlsxPreviewPanel } from '../ai/XlsxPreviewPanel';
 import {
     isTaskResultPdfPreviewURL,
     localizeTaskResultPreviewError,
+    taskResultPreviewURLRevision,
     type TaskResultPreviewPayload,
 } from '../ai/taskResultPreview';
 import {
@@ -199,12 +200,14 @@ function ImagePreviewPanel({
     absPath,
     dataUrl,
     remoteImageURL,
+    revision,
     theme,
     lang,
 }: {
     absPath?: string;
     dataUrl?: string;
     remoteImageURL?: string;
+    revision?: string;
     theme: CodePreviewTheme;
     lang: string;
 }) {
@@ -223,7 +226,13 @@ function ImagePreviewPanel({
         };
         const show = (next: string) => {
             if (cancelled || !next) return false;
-            setSrc(next);
+            // The lease URL is stable for one path. A rewritten file keeps
+            // that path, so the revision has to change the request the
+            // <img> actually fetches.
+            const stamped = isTokenizedPreviewURL(next)
+                ? taskResultPreviewURLRevision(next, revision || '')
+                : next;
+            setSrc(stamped);
             setError('');
             setLoading(false);
             return true;
@@ -266,7 +275,7 @@ function ImagePreviewPanel({
         return () => {
             cancelled = true;
         };
-    }, [absPath, dataUrl, remoteImageURL, isZh, lang]);
+    }, [absPath, dataUrl, remoteImageURL, revision, isZh, lang]);
 
     if (error) return <PreviewStatus testId="image-preview-error" theme={theme} danger>{error}</PreviewStatus>;
     if (loading) {
@@ -646,7 +655,7 @@ export const FilePreviewView = React.memo(function FilePreviewView({
         );
     }
     if (kind === 'image') {
-        return <ImagePreviewPanel key={fileKey} absPath={absPath} dataUrl={file.dataUrl} remoteImageURL={file.remoteImageURL} theme={theme} lang={lang} />;
+        return <ImagePreviewPanel key={fileKey} absPath={absPath} dataUrl={file.dataUrl} remoteImageURL={file.remoteImageURL} revision={file.previewRevision || ""} theme={theme} lang={lang} />;
     }
     if (kind === 'video' || kind === 'audio') {
         return <MediaPreviewPanel key={fileKey} kind={kind} absPath={absPath} theme={theme} lang={lang} />;

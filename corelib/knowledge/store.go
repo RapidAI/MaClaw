@@ -2895,12 +2895,15 @@ func (s *SQLiteStore) Search(ctx context.Context, opts SearchOptions) ([]SearchR
 				if needLike {
 					nextLike = wideLimit
 				}
-				results, lexErr = s.collectLexicalResults(ctx, opts, query, ftsLimit, nextLike)
-				if lexErr != nil {
-					return nil, lexErr
-				}
+				wider, wideErr := s.collectLexicalResults(ctx, opts, query, ftsLimit, nextLike)
+				// The first scan already read the library. A failed wider pass
+				// only shrinks the rerank pool; it must not discard those hits.
+				results = keepFirstLexicalPage(results, wider, wideErr)
 			}
 		}
+	}
+	if out, err, stop := endSearchIfCallerDone(ctx, opts, results, rerankNote, runLexical, nil); stop {
+		return out, err
 	}
 
 	// Vector retrieval is decided after the lexical scan. auto keeps the
@@ -2908,6 +2911,17 @@ func (s *SQLiteStore) Search(ctx context.Context, opts SearchOptions) ([]SearchR
 	// routes and strict names are handled in knowledgeRetrievalPlan.
 	// A wide pool uses the same route decision, with auto and hybrid keeping
 	// vectors even when the lexical score is already strong.
+	// lexicalPage is the display page with stored node text, loaded before the
+	// query embed. The original results keep their highlights so fusion can
+	// still rerank that pool. Until the final page itself carries that text,
+	// a caller context that ends returns this copy. A live SQL error is still
+	// a failed read.
+	var lexicalPage []SearchResult
+	// storedExcerpt is filled by the pre-embed page. A later attach applies
+	// those excerpts and reads only nodes that page did not include.
+	var storedExcerpt map[string]string
+	vectorsChanged := false
+	pageReady := false
 	if emb := s.currentEmbedder(); emb != nil && !embedding.IsNoop(emb) {
 		decision := knowledgeRetrievalPlan(opts, results, true)
 		searchLimit := knowledgeScanLimit(opts.Limit, wantWide)
@@ -2915,10 +2929,31 @@ func (s *SQLiteStore) Search(ctx context.Context, opts SearchOptions) ([]SearchR
 			decision = knowledgeRerankRetrieval(opts, results, true)
 		}
 		if decision.runEmbedding {
+			if runLexical && len(results) > 0 && (ctx == nil || ctx.Err() == nil) {
+				storedExcerpt = make(map[string]string)
+				page := finishSearchWithoutOptionalWork(opts, results)
+				if err := s.attachStoredNodeText(ctx, opts.Query, page, storedExcerpt); err != nil {
+					if ctx != nil && ctx.Err() != nil {
+						setRerankNote(ctx, rerankNote)
+						return page, nil
+					}
+					return nil, err
+				}
+				lexicalPage = page
+			}
 			searchOpts := opts
 			searchOpts.Limit = searchLimit
 			embResults, embErr := s.searchByEmbedding(ctx, searchOpts)
-			if embErr == nil && len(embResults) > 0 {
+			if embErr != nil {
+				// Vector-only has no lexical page. A busy slot or a model
+				// error would otherwise look like an empty library.
+				if !runLexical {
+					if out, retErr, stop := endSearchIfCallerDone(ctx, opts, results, rerankNote, false, embErr); stop {
+						return out, retErr
+					}
+				}
+			} else if len(embResults) > 0 {
+				vectorsChanged = true
 				if decision.fuse && runLexical {
 					results = rrfFuse(results, embResults, len(results)+len(embResults))
 				} else {
@@ -2930,57 +2965,152 @@ func (s *SQLiteStore) Search(ctx context.Context, opts SearchOptions) ([]SearchR
 					wideRetrievalOrder = true
 				}
 			}
+			if out, err, stop := endSearchIfCallerDone(ctx, opts, results, rerankNote, runLexical, nil); stop {
+				return commitSearchStop(ctx, rerankNote, lexicalPage, results, out, err, false)
+			}
 		}
 	}
-	if len(normalizeSearchResultTypes(opts.ResultTypes)) == 0 {
-		results = collapseSearchBodies(results)
+	if out, err, stop := endSearchIfCallerDone(ctx, opts, results, rerankNote, runLexical, nil); stop {
+		return commitSearchStop(ctx, rerankNote, lexicalPage, results, out, err, false)
+	}
+	// Vectors that add nothing leave the pre-embed page as the answer. Rebuilding
+	// it would read every stored node a second time. A wide rerank still needs
+	// the highlight pool, so that path rebuilds.
+	if lexicalPage != nil && !vectorsChanged && !wantWide {
+		results = lexicalPage
+		pageReady = true
+	} else {
+		if len(normalizeSearchResultTypes(opts.ResultTypes)) == 0 {
+			results = collapseSearchBodies(results)
+		}
 	}
 	if err := s.hydrateCollapsedBodyText(ctx, opts.Query, results); err != nil {
-		return nil, err
-	}
-	if wantWide && !wideRetrievalOrder && len(results) > knowledgeRerankPool {
-		sortSearchResultsByBodyScore(results)
-		results = results[:knowledgeRerankPool]
-	}
-
-	appliedRerank := false
-	if wantWide && len(results) > opts.Limit {
-		outcome := rerank.Apply(ctx, reranker, opts.Query, knowledgePassages(opts.Query, results), rerank.DefaultBudget)
-		if outcome.Applied {
-			results = orderKnowledgeResultsByRerank(opts, results, outcome.Scores)
-			rerankNote = "rerank_applied"
-			appliedRerank = true
+		if out, retErr, stop := endSearchIfCallerDone(ctx, opts, results, rerankNote, runLexical, err); stop {
+			return commitSearchStop(ctx, rerankNote, lexicalPage, results, out, retErr, pageReady)
 		}
 	}
+	if !pageReady {
+		if wantWide && !wideRetrievalOrder && len(results) > knowledgeRerankPool {
+			sortSearchResultsByBodyScore(results)
+			results = results[:knowledgeRerankPool]
+		}
 
-	// Composite and unknown names keep only hits that contain each content span.
-	results = retainEntityMentionEvidence(opts.Query, results)
+		appliedRerank := false
+		if wantWide && len(results) > opts.Limit {
+			outcome := rerank.Apply(ctx, reranker, opts.Query, knowledgePassages(opts.Query, results), rerank.DefaultBudget)
+			if outcome.Applied {
+				results = orderKnowledgeResultsByRerank(opts, results, outcome.Scores)
+				rerankNote = "rerank_applied"
+				appliedRerank = true
+			}
+		}
 
-	// A rerank miss on a wide fused or vector list keeps that retrieval order.
-	// A short list, a lexical-only list, and a nil reranker sort by body score.
-	if !appliedRerank && !(wideRetrievalOrder && len(results) > opts.Limit) {
-		sortSearchResultsByBodyScore(results)
-	}
-	if len(results) > opts.Limit {
-		results = results[:opts.Limit]
+		// Composite and unknown names keep only hits that contain each content span.
+		results = retainEntityMentionEvidence(opts.Query, results)
+
+		// A rerank miss on a wide fused or vector list keeps that retrieval order.
+		// A short list, a lexical-only list, and a nil reranker sort by body score.
+		if !appliedRerank && !(wideRetrievalOrder && len(results) > opts.Limit) {
+			sortSearchResultsByBodyScore(results)
+		}
+		if len(results) > opts.Limit {
+			results = results[:opts.Limit]
+		}
 	}
 	setRerankNote(ctx, rerankNote)
 	if err := s.hydrateSearchResultNodeMetadata(ctx, results); err != nil {
-		return nil, err
+		if out, retErr, stop := endSearchIfCallerDone(ctx, opts, results, rerankNote, runLexical, err); stop {
+			return commitSearchStop(ctx, rerankNote, lexicalPage, results, out, retErr, pageReady)
+		}
 	}
 	// Only the page is rewritten. The candidate pool stays on its highlight so
 	// rerank order does not change, and header search does not gain the
-	// context-pack neighbor markers.
-	if err := s.attachStoredNodeText(ctx, opts.Query, results); err != nil {
-		return nil, err
+	// context-pack neighbor markers. The pre-embed page already has its text.
+	if !pageReady {
+		if err := s.attachStoredNodeText(ctx, opts.Query, results, storedExcerpt); err != nil {
+			if out, retErr, stop := endSearchIfCallerDone(ctx, opts, results, rerankNote, runLexical, err); stop {
+				return commitSearchStop(ctx, rerankNote, lexicalPage, results, out, retErr, false)
+			}
+		} else {
+			pageReady = true
+		}
 	}
 	if err := s.hydrateSearchResultSourceLabels(ctx, results); err != nil {
-		return nil, err
+		if out, retErr, stop := endSearchIfCallerDone(ctx, opts, results, rerankNote, runLexical, err); stop {
+			return commitSearchStop(ctx, rerankNote, lexicalPage, results, out, retErr, pageReady)
+		}
 	}
 	if err := s.hydrateSearchResultLibraryIDs(ctx, results); err != nil {
-		return nil, err
+		if out, retErr, stop := endSearchIfCallerDone(ctx, opts, results, rerankNote, runLexical, err); stop {
+			return commitSearchStop(ctx, rerankNote, lexicalPage, results, out, retErr, pageReady)
+		}
 	}
 	return results, nil
+}
+
+// keepFirstLexicalPage keeps the finished scan when the wider rerank pass fails.
+func keepFirstLexicalPage(first, wider []SearchResult, wideErr error) []SearchResult {
+	if wideErr != nil {
+		return first
+	}
+	return wider
+}
+
+// finishSearchWithoutOptionalWork returns the hits lexical retrieval already
+// collected. Query embedding and the SQL that fills stored body text are
+// enrichment. When the caller’s context ends during that work, those hits are
+// the search result. An unread library still returns the lexical error.
+// The page is a copy. A typed search skips collapse, and sorting the caller's
+// slice in place would undo a rerank that page still holds.
+func finishSearchWithoutOptionalWork(opts SearchOptions, results []SearchResult) []SearchResult {
+	results = append([]SearchResult(nil), results...)
+	if len(normalizeSearchResultTypes(opts.ResultTypes)) == 0 {
+		results = collapseSearchBodies(results)
+	}
+	results = retainEntityMentionEvidence(opts.Query, results)
+	sortSearchResultsByBodyScore(results)
+	if opts.Limit > 0 && len(results) > opts.Limit {
+		results = results[:opts.Limit]
+	}
+	return results
+}
+
+// commitSearchStop chooses the page a cancelled search may return. readyPage
+// is the final page once it already carries stored node text, including a
+// reranked one. The pre-embed snapshot is the fallback before that. A live
+// error still fails the read.
+func commitSearchStop(ctx context.Context, note string, snapshot, readyPage, fallback []SearchResult, err error, ready bool) ([]SearchResult, error) {
+	if err != nil {
+		return nil, err
+	}
+	setRerankNote(ctx, note)
+	if ready && readyPage != nil {
+		return readyPage, nil
+	}
+	if snapshot != nil {
+		return snapshot, nil
+	}
+	return fallback, nil
+}
+
+// endSearchIfCallerDone commits a finished lexical read when ctx has ended.
+// Vector-only retrieval has no lexical read, so a cancelled context stays an
+// error. opErr is returned as-is while the context is still alive.
+func endSearchIfCallerDone(ctx context.Context, opts SearchOptions, results []SearchResult, note string, lexicalDone bool, opErr error) ([]SearchResult, error, bool) {
+	if opErr != nil && (ctx == nil || ctx.Err() == nil) {
+		return nil, opErr, true
+	}
+	if ctx == nil || ctx.Err() == nil {
+		return results, nil, false
+	}
+	if !lexicalDone {
+		if opErr != nil {
+			return nil, opErr, true
+		}
+		return nil, ctx.Err(), true
+	}
+	setRerankNote(ctx, note)
+	return finishSearchWithoutOptionalWork(opts, results), nil, true
 }
 
 func markSearchResultIDs(seen map[string]struct{}, result SearchResult) {
@@ -6978,6 +7108,7 @@ func (s *SQLiteStore) searchCJKLikeFallback(ctx context.Context, opts SearchOpti
 
 	// Search cards by claim/title LIKE — use multi-char terms only for precision
 	if wantsSearchType(resultTypes, "card") {
+		committed := len(results)
 		likeExpr, likeArgs := buildLikeWhereWith([]string{"c.claim", "c.title", "c.summary"}, multiCharTerms)
 		cardWhere := []string{likeExpr, "NOT EXISTS (SELECT 1 FROM knowledge_card_suppressions kcs WHERE kcs.card_id = c.id)"}
 		cardArgs := append([]interface{}{}, likeArgs...)
@@ -6991,7 +7122,7 @@ func (s *SQLiteStore) searchCJKLikeFallback(ctx context.Context, opts SearchOpti
 		WHERE ` + strings.Join(cardWhere, " AND ") + ` ORDER BY c.importance DESC, c.updated_at DESC, c.id ASC LIMIT ?`
 		rows, err := s.db.QueryContext(ctx, cardQuery, cardArgs...)
 		if err != nil {
-			return nil, err
+			return finishedRecall(results[:committed], err)
 		}
 		for rows.Next() {
 			var result SearchResult
@@ -7002,7 +7133,7 @@ func (s *SQLiteStore) searchCJKLikeFallback(ctx context.Context, opts SearchOpti
 				&source.ContentHash, &source.OwnerID, &source.TenantID, &source.ProjectPath, &source.TopicHint, &source.SourceTrust, &source.BatchID, &source.RelativePath,
 				&source.Status, &source.ErrorMessage, &createdAt, &updatedAt); err != nil {
 				_ = rows.Close()
-				return nil, err
+				return finishedRecall(results[:committed], err)
 			}
 			source.PublishedAt = parseTime(publishedAt)
 			source.FetchedAt = parseTime(fetchedAt)
@@ -7017,12 +7148,13 @@ func (s *SQLiteStore) searchCJKLikeFallback(ctx context.Context, opts SearchOpti
 		}
 		_ = rows.Close()
 		if err := rows.Err(); err != nil {
-			return nil, err
+			return finishedRecall(results[:committed], err)
 		}
 	}
 
 	// Search facts by subject/object LIKE — use multi-char terms only for precision
 	if wantsSearchType(resultTypes, "fact") {
+		committed := len(results)
 		likeExpr, likeArgs := buildLikeWhereWith([]string{"f.subject", "f.object"}, multiCharTerms)
 		factWhere := []string{likeExpr, "NOT EXISTS (SELECT 1 FROM knowledge_card_suppressions kcs WHERE kcs.card_id = c.id)"}
 		factArgs := append([]interface{}{}, likeArgs...)
@@ -7037,7 +7169,7 @@ func (s *SQLiteStore) searchCJKLikeFallback(ctx context.Context, opts SearchOpti
 		WHERE ` + strings.Join(factWhere, " AND ") + ` ORDER BY f.confidence DESC, f.id ASC LIMIT ?`
 		rows, err := s.db.QueryContext(ctx, factQuery, factArgs...)
 		if err != nil {
-			return nil, err
+			return finishedRecall(results[:committed], err)
 		}
 		for rows.Next() {
 			var result SearchResult
@@ -7048,7 +7180,7 @@ func (s *SQLiteStore) searchCJKLikeFallback(ctx context.Context, opts SearchOpti
 				&source.ContentHash, &source.OwnerID, &source.TenantID, &source.ProjectPath, &source.TopicHint, &source.SourceTrust, &source.BatchID, &source.RelativePath,
 				&source.Status, &source.ErrorMessage, &createdAt, &updatedAt); err != nil {
 				_ = rows.Close()
-				return nil, err
+				return finishedRecall(results[:committed], err)
 			}
 			source.PublishedAt = parseTime(publishedAt)
 			source.FetchedAt = parseTime(fetchedAt)
@@ -7063,7 +7195,7 @@ func (s *SQLiteStore) searchCJKLikeFallback(ctx context.Context, opts SearchOpti
 		}
 		_ = rows.Close()
 		if err := rows.Err(); err != nil {
-			return nil, err
+			return finishedRecall(results[:committed], err)
 		}
 	}
 
@@ -7073,6 +7205,7 @@ func (s *SQLiteStore) searchCJKLikeFallback(ctx context.Context, opts SearchOpti
 	// root-cause fix for distillation loss: LIKE '%书%' matches "书籍" in the
 	// original text even when FTS and card LIKE cannot.
 	if wantsSearchType(resultTypes, "node") {
+		committed := len(results)
 		nodeLimit := limit
 		if nodeLimit < 3 {
 			nodeLimit = 3
@@ -7090,7 +7223,7 @@ func (s *SQLiteStore) searchCJKLikeFallback(ctx context.Context, opts SearchOpti
 		WHERE ` + strings.Join(nodeWhere, " AND ") + ` ORDER BY n.page ASC, n.id ASC LIMIT ?`
 		rows, err := s.db.QueryContext(ctx, nodeQuery, nodeArgs...)
 		if err != nil {
-			return nil, err
+			return finishedRecall(results[:committed], err)
 		}
 		for rows.Next() {
 			var result SearchResult
@@ -7102,7 +7235,7 @@ func (s *SQLiteStore) searchCJKLikeFallback(ctx context.Context, opts SearchOpti
 				&source.ContentHash, &source.OwnerID, &source.TenantID, &source.ProjectPath, &source.TopicHint, &source.SourceTrust, &source.BatchID, &source.RelativePath,
 				&source.Status, &source.ErrorMessage, &createdAt, &updatedAt); err != nil {
 				_ = rows.Close()
-				return nil, err
+				return finishedRecall(results[:committed], err)
 			}
 			source.PublishedAt = parseTime(publishedAt)
 			source.FetchedAt = parseTime(fetchedAt)
@@ -7133,7 +7266,7 @@ func (s *SQLiteStore) searchCJKLikeFallback(ctx context.Context, opts SearchOpti
 		}
 		_ = rows.Close()
 		if err := rows.Err(); err != nil {
-			return nil, err
+			return finishedRecall(results[:committed], err)
 		}
 	}
 

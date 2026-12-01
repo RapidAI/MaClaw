@@ -18,19 +18,20 @@ type livePart struct {
 }
 
 type liveSnapshot struct {
-	RequestID      string         `json:"request_id"`
-	SessionKey     string         `json:"session_key"`
-	ProjectPath    string         `json:"project_path"`
-	DisplayText    string         `json:"display_text,omitempty"`
-	Parts          []livePart     `json:"parts"`
-	StreamDone     bool           `json:"stream_done"`
-	Responded      bool           `json:"responded"`
-	StartedAt      int64          `json:"started_at,omitempty"`
-	Cursor         uint64         `json:"cursor,omitempty"`
-	Terminal       map[string]any `json:"terminal,omitempty"`
-	LocalFilePaths []string       `json:"local_file_paths,omitempty"`
-	Workbench      map[string]any `json:"workbench,omitempty"`
-	Workflow       map[string]any `json:"workflow,omitempty"`
+	RequestID      string                  `json:"request_id"`
+	SessionKey     string                  `json:"session_key"`
+	ProjectPath    string                  `json:"project_path"`
+	DisplayText    string                  `json:"display_text,omitempty"`
+	Parts          []livePart              `json:"parts"`
+	StreamDone     bool                    `json:"stream_done"`
+	Responded      bool                    `json:"responded"`
+	StartedAt      int64                   `json:"started_at,omitempty"`
+	Cursor         uint64                  `json:"cursor,omitempty"`
+	Terminal       map[string]any          `json:"terminal,omitempty"`
+	LocalFilePaths []string                `json:"local_file_paths,omitempty"`
+	VisualPreviews []cloudVisualPreviewRef `json:"visual_previews,omitempty"`
+	Workbench      map[string]any          `json:"workbench,omitempty"`
+	Workflow       map[string]any          `json:"workflow,omitempty"`
 }
 
 // streamCoalesce batches token deltas before a viewer frame is posted.
@@ -57,8 +58,11 @@ type streamLane struct {
 	streamDone   bool
 	started      int64
 	progress     []livePart
-	terminal     map[string]any
-	files        []string
+	// shots is the latest page picture for this round. Progress is capped;
+	// the picture id stays here so a join can still open it.
+	shots    []cloudVisualPreviewRef
+	terminal map[string]any
+	files    []string
 }
 
 func (rt *Runtime) noteGrant(instanceID, grantID string) {
@@ -463,6 +467,7 @@ func (rt *Runtime) noteLive(lane *streamLane, requestID, event, text string, ext
 		lane.done = false
 		lane.streamDone = false
 		lane.progress = nil
+		lane.shots = nil
 		lane.terminal = nil
 		lane.files = nil
 		lane.started = time.Now().UnixMilli()
@@ -495,8 +500,9 @@ func (rt *Runtime) noteLive(lane *streamLane, requestID, event, text string, ext
 		}
 	case "progress":
 		lane.progress = append(lane.progress, livePart{Kind: "progress", Seq: uint64(len(lane.progress) + 1), Text: text})
-		if len(lane.progress) > 40 {
-			lane.progress = lane.progress[len(lane.progress)-40:]
+		lane.shots = noteCloudVisualPreview(lane.shots, text)
+		if len(lane.progress) > cloudTurnEventsMax {
+			lane.progress = lane.progress[len(lane.progress)-cloudTurnEventsMax:]
 		}
 	}
 }
@@ -570,6 +576,9 @@ func (rt *Runtime) watchSnapshot(inst *instance, taskID string) (json.RawMessage
 				snap.Parts = append(snap.Parts, livePart{Kind: "text", Seq: uint64(len(snap.Parts) + 1), Text: lane.body.String()})
 			}
 			snap.Parts = append(snap.Parts, lane.progress...)
+			if len(lane.shots) > 0 {
+				snap.VisualPreviews = append([]cloudVisualPreviewRef(nil), lane.shots...)
+			}
 			snap.Terminal = lane.terminal
 			snap.LocalFilePaths = lane.files
 		}

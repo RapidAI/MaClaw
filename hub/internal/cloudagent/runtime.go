@@ -40,8 +40,9 @@ type Dispatcher struct {
 const srvCallResultLimit int64 = 1 << 20
 
 // srvCloudFileResultLimit covers the file-carrying ops (cloud_read_file,
-// cloud_pack_dir, cloud_read_archive): srv caps raw chunks at 4MB so base64
-// plus the result envelope stay under the desktop's 8MB remote-control reader.
+// cloud_pack_dir, cloud_read_archive, cloud_visual_preview): srv caps raw
+// chunks at 4MB so base64 plus the result envelope stay under the desktop's
+// 8MB remote-control reader.
 const srvCloudFileResultLimit int64 = 8 << 20
 
 // Workspace packing can legitimately outlive the normal runtime-call deadline.
@@ -190,7 +191,7 @@ func (d *Dispatcher) control(ctx context.Context, inst *Instance, payload map[st
 		return nil, err
 	}
 	resultLimit := srvCallResultLimit
-	if op, _ := payload["op"].(string); op == remotecontrol.OpCloudReadFile || op == remotecontrol.OpCloudPackDir || op == remotecontrol.OpCloudReadArchive {
+	if op, _ := payload["op"].(string); op == remotecontrol.OpCloudReadFile || op == remotecontrol.OpCloudPackDir || op == remotecontrol.OpCloudReadArchive || op == remotecontrol.OpCloudVisualPreview {
 		resultLimit = srvCloudFileResultLimit
 	}
 	return d.callLimit(ctx, http.MethodPost, conn, "/api/v1/cloud-agents/"+url.PathEscape(inst.ID)+"/control", payload, resultLimit)

@@ -94,6 +94,18 @@ export interface CodingAgentProgress {
     removed?: number;
     /** write_file created the path. Absent on older events. */
     created?: boolean;
+    /**
+     * Size and mtime of a write that has no line counts. A raster image
+     * uses this so a later save is a new preview. Absent on text writes
+     * and on older hubs.
+     */
+    revision?: string;
+    /**
+     * One viewport shot of a page the cloud host just wrote. The id fetches
+     * the PNG. The page is the jail-relative document, and the tab is that
+     * path plus .preview.png. Absent when the write was not a page.
+     */
+    visualPreview?: { id: string; page: string };
     fileChanges?: CodingAgentFileChange[];
 }
 
@@ -223,8 +235,22 @@ export function normalizeCodingAgentProgress(progress: CodingAgentProgress): Cod
         added: Number.isFinite(progress.added) && progress.added !== undefined && progress.added >= 0 ? progress.added : undefined,
         removed: Number.isFinite(progress.removed) && progress.removed !== undefined && progress.removed >= 0 ? progress.removed : undefined,
         ...(progress.created === true ? { created: true } : {}),
+        revision: normalizeCodingAgentOptionalText(progress.revision),
+        ...(codingAgentVisualPreview(progress.visualPreview) ? { visualPreview: codingAgentVisualPreview(progress.visualPreview) } : {}),
         fileChanges: normalizeCodingAgentFileChanges(progress.fileChanges),
     };
+}
+
+const CODING_AGENT_VISUAL_PREVIEW_ID = /^[0-9a-f]{16}$/;
+
+function codingAgentVisualPreview(raw: unknown): CodingAgentProgress["visualPreview"] {
+    if (!raw || typeof raw !== "object") return undefined;
+    const row = raw as { id?: unknown; page?: unknown };
+    const id = typeof row.id === "string" ? row.id.trim().toLowerCase() : "";
+    const page = typeof row.page === "string" ? row.page.trim() : "";
+    if (!CODING_AGENT_VISUAL_PREVIEW_ID.test(id) || !page) return undefined;
+    if (page.toLowerCase().endsWith(".preview.png")) return undefined;
+    return { id, page };
 }
 
 function normalizeCodingAgentFiles(files?: string[]): string[] | undefined {
@@ -729,6 +755,8 @@ export function parseCodingAgentEventProgress(content: string): CodingAgentProgr
             added: typeof raw.added === "number" ? raw.added : undefined,
             removed: typeof raw.removed === "number" ? raw.removed : undefined,
             ...(raw.created === true ? { created: true } : {}),
+            revision: typeof raw.revision === "string" ? raw.revision : undefined,
+            ...(codingAgentVisualPreview(raw.visual_preview) ? { visualPreview: codingAgentVisualPreview(raw.visual_preview) } : {}),
             fileChanges,
         });
     } catch {

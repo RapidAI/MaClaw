@@ -2522,6 +2522,10 @@ export function GetSystemInfo() {
   return window['go']['main']['App']['GetSystemInfo']();
 }
 
+export function GetAgentVoiceReadback() {
+  return window['go']['main']['App']['GetAgentVoiceReadback']();
+}
+
 export function GetTTSEnabled() {
   return window['go']['main']['App']['GetTTSEnabled']();
 }
@@ -5291,6 +5295,54 @@ export function SelectSkillFile() {
   return window['go']['main']['App']['SelectSkillFile']();
 }
 
+export function SelectGoPluginZip() {
+  return window['go']['main']['App']['SelectGoPluginZip']();
+}
+
+export function ListGoPlugins(arg1) {
+  return window['go']['main']['App']['ListGoPlugins'](arg1);
+}
+
+export function ListGoPluginCatalog() {
+  return window['go']['main']['App']['ListGoPluginCatalog']();
+}
+
+export function InstallGoPlugin(arg1) {
+  return window['go']['main']['App']['InstallGoPlugin'](arg1);
+}
+
+export function ConfirmGoPluginTrust(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['ConfirmGoPluginTrust'](arg1, arg2, arg3, arg4);
+}
+
+export function EnableGoPlugin(arg1, arg2, arg3) {
+  return window['go']['main']['App']['EnableGoPlugin'](arg1, arg2, arg3);
+}
+
+export function DisableGoPlugin(arg1, arg2, arg3) {
+  return window['go']['main']['App']['DisableGoPlugin'](arg1, arg2, arg3);
+}
+
+export function RebuildGoPlugin(arg1, arg2, arg3) {
+  return window['go']['main']['App']['RebuildGoPlugin'](arg1, arg2, arg3);
+}
+
+export function RemoveGoPlugin(arg1, arg2, arg3) {
+  return window['go']['main']['App']['RemoveGoPlugin'](arg1, arg2, arg3);
+}
+
+export function TailGoPluginLog(arg1, arg2, arg3) {
+  return window['go']['main']['App']['TailGoPluginLog'](arg1, arg2, arg3);
+}
+
+export function OpenGoPluginDir(arg1, arg2, arg3) {
+  return window['go']['main']['App']['OpenGoPluginDir'](arg1, arg2, arg3);
+}
+
+export function OpenGoPluginUserDir() {
+  return window['go']['main']['App']['OpenGoPluginUserDir']();
+}
+
 export function SelectVCSClientExecutable(arg1, arg2) {
   return window['go']['main']['App']['SelectVCSClientExecutable'](arg1, arg2);
 }
@@ -5667,6 +5719,14 @@ export function SetChatBubblesEnabled(arg1) {
   return window['go']['main']['App']['SetChatBubblesEnabled'](arg1);
 }
 
+export function GetPreviewAutoOpen() {
+  return window['go']['main']['App']['GetPreviewAutoOpen']();
+}
+
+export function SetPreviewAutoOpen(arg1) {
+  return window['go']['main']['App']['SetPreviewAutoOpen'](arg1);
+}
+
 export function SetChatFontFamily(arg1) {
   return window['go']['main']['App']['SetChatFontFamily'](arg1);
 }
@@ -5879,6 +5939,10 @@ export function SetSubAgentConcurrency(arg1) {
   return window['go']['main']['App']['SetSubAgentConcurrency'](arg1);
 }
 
+export function SetAgentVoiceReadback(arg1) {
+  return window['go']['main']['App']['SetAgentVoiceReadback'](arg1);
+}
+
 export function SetTTSEnabled(arg1) {
   return window['go']['main']['App']['SetTTSEnabled'](arg1);
 }
@@ -5949,6 +6013,10 @@ export function ShowMessage(arg1, arg2) {
 
 export function ShowToast(arg1, arg2) {
   return window['go']['main']['App']['ShowToast'](arg1, arg2);
+}
+
+export function SpeakAgentOutputSummary(arg1) {
+  return window['go']['main']['App']['SpeakAgentOutputSummary'](arg1);
 }
 
 export function SpeakDesktopBotReply(arg1) {

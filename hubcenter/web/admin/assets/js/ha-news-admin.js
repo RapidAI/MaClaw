@@ -1175,7 +1175,7 @@ Object.assign(I18N_EN, {
 
     function switchCatalogSubTab(tab) {
       catalogActiveSubTab = tab;
-      var tabs = ['all', 'skill', 'mcp', 'workflow', 'app'];
+      var tabs = ['all', 'skill', 'mcp', 'workflow', 'app', 'plugin'];
       tabs.forEach(function(t) {
         var btn = document.getElementById('catalogSubTab' + t.charAt(0).toUpperCase() + t.slice(1));
         if (btn) {
@@ -1184,14 +1184,18 @@ Object.assign(I18N_EN, {
         }
       });
       // Show/hide the MCP-specific view vs the unified catalog view
-      document.getElementById('catalogSubViewSkill').classList.toggle('hidden-view', tab === 'mcp');
+      document.getElementById('catalogSubViewSkill').classList.toggle('hidden-view', tab === 'mcp' || tab === 'plugin');
       document.getElementById('catalogSubViewMCP').classList.toggle('hidden-view', tab !== 'mcp');
+      var pluginView = document.getElementById('catalogSubViewPlugin');
+      if (pluginView) pluginView.classList.toggle('hidden-view', tab !== 'plugin');
       if (tab === 'mcp') loadMCPCatalog();
+      else if (tab === 'plugin' && typeof loadPluginCatalogAdmin === 'function') loadPluginCatalogAdmin();
       else if (typeof loadSkillHubList === 'function') { loadSkillHubList(); if (typeof applyImportI18n === 'function') applyImportI18n(); }
     }
 
     function reloadCurrentCatalogSubTab() {
       if (catalogActiveSubTab === 'mcp') loadMCPCatalog();
+      else if (catalogActiveSubTab === 'plugin' && typeof loadPluginCatalogAdmin === 'function') loadPluginCatalogAdmin();
       else if (typeof loadSkillHubList === 'function') { loadSkillHubList(); if (typeof applyImportI18n === 'function') applyImportI18n(); }
     }
 

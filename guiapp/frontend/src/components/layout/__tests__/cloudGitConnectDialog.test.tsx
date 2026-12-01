@@ -179,6 +179,224 @@ describe('CloudGitConnectDialog', () => {
         });
     });
 
+    it('saves a repository subdirectory and keeps a self-hosted GitLab origin', async () => {
+        const connectTaskGit = vi.fn(async (_path?: string, _opts?: any) => ({
+            connected: true,
+            service: 'gitlab',
+            origin: 'https://git.example.corp',
+            repo: 'znsoftm/test',
+            dir: 'pkg/bar',
+        }));
+        setBindings({
+            CloudAgentGitHubAccount: vi.fn(async () => ({ connected: true, login: 'ada', repo_scope: true })),
+            CloudAgentGitLabAccount: vi.fn(async () => ({ connected: true, login: 'ada', name: 'Ada', email: 'ada@example.com', repo_scope: true, origin: 'https://gitlab.com' })),
+            CloudAgentGitRepositories: vi.fn(async () => [{ name: 'znsoftm/test' }]),
+            GetTaskGit: vi.fn(() => new Promise(() => {})),
+            ConnectTaskGit: connectTaskGit,
+        });
+
+        render(<CloudGitConnectDialog
+            lang="zh"
+            projectPath="D:/work/task"
+            initialView={{ connected: true, service: 'gitlab', origin: 'https://git.example.corp', repo: 'znsoftm/test', dir: 'modules/foo' }}
+            onClose={() => {}}
+        />);
+
+        expect(screen.getByRole('button', { name: 'GitLab' }).getAttribute('aria-pressed')).toBe('true');
+        expect((screen.getByLabelText('仓库') as HTMLInputElement).value).toBe('znsoftm/test');
+        const dir = screen.getByLabelText('子目录') as HTMLInputElement;
+        expect(dir.value).toBe('modules/foo');
+        fireEvent.click(screen.getByText('服务器设置'));
+        await waitFor(() => expect((screen.getByRole('button', { name: '连接' }) as HTMLButtonElement).disabled).toBe(false));
+        expect((screen.getByLabelText('服务地址') as HTMLInputElement).value).toBe('https://git.example.corp');
+        fireEvent.change(dir, { target: { value: 'pkg/bar' } });
+        fireEvent.click(screen.getByRole('button', { name: '连接' }));
+        await waitFor(() => expect(connectTaskGit).toHaveBeenCalledTimes(1));
+        expect(connectTaskGit.mock.calls[0][1]).toMatchObject({
+            service: 'gitlab',
+            origin: 'https://git.example.corp',
+            repo: 'znsoftm/test',
+            dir: 'pkg/bar',
+        });
+        expect(String(connectTaskGit.mock.calls[0][1].origin)).not.toContain('github.com');
+    });
+
+    it('keeps a typed subdirectory when an unbound task opens on GitLab', async () => {
+        let resolveTask: (value: Record<string, unknown>) => void = () => undefined;
+        const taskPromise = new Promise<Record<string, unknown>>((resolve) => { resolveTask = resolve; });
+        setBindings({
+            CloudAgentGitHubAccount: vi.fn(async () => ({ connected: false })),
+            CloudAgentGitLabAccount: vi.fn(async () => ({ connected: true, login: 'tux', repo_scope: true })),
+            CloudAgentGitRepositories: vi.fn(async () => []),
+            GetTaskGit: vi.fn(() => taskPromise),
+            ConnectTaskGit: vi.fn(async () => ({ connected: true })),
+        });
+
+        render(<CloudGitConnectDialog lang="zh" projectPath="D:/work/task" onClose={() => {}} />);
+        fireEvent.change(screen.getByLabelText('子目录'), { target: { value: 'modules/foo' } });
+        await act(async () => {
+            resolveTask({ connected: false });
+            await taskPromise;
+        });
+
+        await waitFor(() => expect(screen.getByRole('button', { name: 'GitLab' }).getAttribute('aria-pressed')).toBe('true'));
+        expect((screen.getByLabelText('子目录') as HTMLInputElement).value).toBe('modules/foo');
+    });
+
+    it('keeps a typed subdirectory when the first repository is chosen after opening on GitLab', async () => {
+        let resolveTask: (value: Record<string, unknown>) => void = () => undefined;
+        const taskPromise = new Promise<Record<string, unknown>>((resolve) => { resolveTask = resolve; });
+        setBindings({
+            CloudAgentGitHubAccount: vi.fn(async () => ({ connected: false })),
+            CloudAgentGitLabAccount: vi.fn(async () => ({
+                connected: true, login: 'tux', name: 'Tux', email: 'tux@example.com', repo_scope: true,
+            })),
+            CloudAgentGitRepositories: vi.fn(async (service?: string) => (service === 'gitlab' ? [{ name: 'group/app' }] : [])),
+            GetTaskGit: vi.fn(() => taskPromise),
+            ConnectTaskGit: vi.fn(async () => ({ connected: true })),
+        });
+
+        render(<CloudGitConnectDialog lang="zh" projectPath="D:/work/task" onClose={() => {}} />);
+        fireEvent.change(screen.getByLabelText('子目录'), { target: { value: 'modules/foo' } });
+        await act(async () => {
+            resolveTask({ connected: false });
+            await taskPromise;
+        });
+        await waitFor(() => expect(screen.getByRole('button', { name: 'GitLab' }).getAttribute('aria-pressed')).toBe('true'));
+        expect((screen.getByLabelText('仓库') as HTMLInputElement).value).toBe('');
+
+        fireEvent.click(await screen.findByRole('option', { name: /group\/app/ }));
+        expect((screen.getByLabelText('仓库') as HTMLInputElement).value).toBe('group/app');
+        expect((screen.getByLabelText('子目录') as HTMLInputElement).value).toBe('modules/foo');
+
+        fireEvent.change(screen.getByLabelText('仓库'), { target: { value: 'group/other' } });
+        expect((screen.getByLabelText('子目录') as HTMLInputElement).value).toBe('');
+    });
+
+    it('keeps a typed subdirectory when the saved repository arrives later', async () => {
+        let resolveTask: (value: Record<string, unknown>) => void = () => undefined;
+        const taskPromise = new Promise<Record<string, unknown>>((resolve) => { resolveTask = resolve; });
+        setBindings({
+            CloudAgentGitHubAccount: vi.fn(async () => ({
+                connected: true, login: 'ada', name: 'Ada', email: 'ada@example.com', repo_scope: true,
+            })),
+            CloudAgentGitLabAccount: vi.fn(async () => ({ connected: false })),
+            CloudAgentGitRepositories: vi.fn(async () => [{ name: 'group/app' }]),
+            GetTaskGit: vi.fn(() => taskPromise),
+            ConnectTaskGit: vi.fn(async () => ({ connected: true })),
+        });
+
+        render(<CloudGitConnectDialog lang="zh" projectPath="D:/work/task" onClose={() => {}} />);
+        const dir = screen.getByLabelText('子目录') as HTMLInputElement;
+        fireEvent.change(dir, { target: { value: 'modules/foo' } });
+        fireEvent.change(dir, { target: { value: '' } });
+        await act(async () => {
+            resolveTask({
+                connected: true,
+                service: 'github',
+                origin: 'https://github.com',
+                repo: 'group/app',
+                ref: 'main',
+                dir: 'services/api',
+            });
+            await taskPromise;
+        });
+
+        await waitFor(() => expect((screen.getByLabelText('仓库') as HTMLInputElement).value).toBe('group/app'));
+        expect((screen.getByLabelText('子目录') as HTMLInputElement).value).toBe('');
+    });
+
+    it('applies the saved repository without replacing a subdirectory typed first', async () => {
+        let resolveTask: (value: Record<string, unknown>) => void = () => undefined;
+        const taskPromise = new Promise<Record<string, unknown>>((resolve) => { resolveTask = resolve; });
+        setBindings({
+            CloudAgentGitHubAccount: vi.fn(async () => ({
+                connected: true, login: 'ada', name: 'Ada', email: 'ada@example.com', repo_scope: true,
+            })),
+            CloudAgentGitLabAccount: vi.fn(async () => ({ connected: false })),
+            CloudAgentGitRepositories: vi.fn(async () => [{ name: 'group/app' }]),
+            GetTaskGit: vi.fn(() => taskPromise),
+            ConnectTaskGit: vi.fn(async () => ({ connected: true })),
+        });
+
+        render(<CloudGitConnectDialog lang="zh" projectPath="D:/work/task" onClose={() => {}} />);
+        fireEvent.change(screen.getByLabelText('子目录'), { target: { value: 'modules/foo' } });
+        await act(async () => {
+            resolveTask({
+                connected: true,
+                service: 'github',
+                origin: 'https://github.com',
+                repo: 'group/app',
+                ref: 'main',
+                dir: 'services/api',
+            });
+            await taskPromise;
+        });
+
+        await waitFor(() => expect((screen.getByLabelText('仓库') as HTMLInputElement).value).toBe('group/app'));
+        expect((screen.getByLabelText('子目录') as HTMLInputElement).value).toBe('modules/foo');
+    });
+
+    it('clears the subdirectory only when a different repository is chosen', async () => {
+        setBindings({
+            CloudAgentGitHubAccount: vi.fn(async () => ({ connected: false })),
+            CloudAgentGitLabAccount: vi.fn(async () => ({
+                connected: true, login: 'tux', name: 'Tux', email: 'tux@example.com', repo_scope: true, origin: 'https://gitlab.com',
+            })),
+            CloudAgentGitRepositories: vi.fn(async (service?: string) => (service === 'gitlab' ? [
+                { name: 'znsoftm/test' },
+                { name: 'other/app' },
+            ] : [])),
+            GetTaskGit: vi.fn(() => new Promise(() => {})),
+            ConnectTaskGit: vi.fn(async () => ({ connected: true })),
+        });
+
+        render(<CloudGitConnectDialog
+            lang="zh"
+            projectPath="D:/work/task"
+            initialView={{ connected: true, service: 'gitlab', origin: 'https://gitlab.example.test', repo: 'znsoftm/test', dir: 'modules/foo', ref: 'main' }}
+            onClose={() => {}}
+        />);
+
+        const dir = () => screen.getByLabelText('子目录') as HTMLInputElement;
+        expect(dir().value).toBe('modules/foo');
+        expect(dir().className).toBe('cgc-dir-input');
+        fireEvent.click(await screen.findByRole('option', { name: /znsoftm\/test/ }));
+        expect((screen.getByLabelText('仓库') as HTMLInputElement).value).toBe('znsoftm/test');
+        expect(dir().value).toBe('modules/foo');
+
+        fireEvent.focus(screen.getByLabelText('仓库'));
+        fireEvent.click(await screen.findByRole('option', { name: /other\/app/ }));
+        expect((screen.getByLabelText('仓库') as HTMLInputElement).value).toBe('other/app');
+        expect(dir().value).toBe('');
+
+        fireEvent.change(screen.getByLabelText('子目录'), { target: { value: 'pkg/bar' } });
+        fireEvent.change(screen.getByLabelText('仓库'), { target: { value: 'other/app-renamed' } });
+        expect(dir().value).toBe('');
+    });
+
+    it('does not let the subdirectory steal focus from the new-repository form', async () => {
+        setBindings({
+            CloudAgentGitHubAccount: vi.fn(async () => ({
+                connected: true, login: 'ada', name: 'Ada', email: 'ada@example.com', repo_scope: true,
+            })),
+            CloudAgentGitRepositories: vi.fn(async () => []),
+            GitPlatformCreateCredentials: vi.fn(async () => [
+                { id: '', kind: 'account', login: 'ada', name: 'Ada' },
+            ]),
+            GetTaskGit: vi.fn(async () => ({ connected: false })),
+            ConnectTaskGit: vi.fn(async () => ({ connected: true })),
+        });
+
+        render(<CloudGitConnectDialog lang="zh" projectPath="D:/work/task" onClose={() => {}} />);
+        expect(document.querySelectorAll('.cgc-repo-input')).toHaveLength(1);
+        expect((screen.getByTestId('cloud-git-dir') as HTMLInputElement).className).toBe('cgc-dir-input');
+        fireEvent.click(await screen.findByTestId('cloud-git-create-toggle'));
+        expect(await screen.findByTestId('cloud-git-create-name')).toBeTruthy();
+        expect(document.querySelector('.cgc-repo-input')).toBeNull();
+        expect((screen.getByTestId('cloud-git-dir') as HTMLInputElement).className).toBe('cgc-dir-input');
+    });
+
     it('keeps an existing task binding when only another provider account is connected', async () => {
         let resolveTask: (value: Record<string, unknown>) => void = () => undefined;
         const taskPromise = new Promise<Record<string, unknown>>((resolve) => { resolveTask = resolve; });
@@ -652,20 +870,66 @@ describe('CloudGitConnectDialog', () => {
         expect(connect.mock.calls[0][1]).toMatchObject({ service: 'github', repo: 'acme/existing', source: 'account' });
     });
 
-    it('only notes a binding that belongs to the other service', async () => {
+    it('switches to GitLab and fills the saved repository instead of leaving it on GitHub', async () => {
+        const connect = vi.fn(async (_id?: string, _opts?: any) => ({ connected: true, service: 'gitlab', repo: 'group/app', origin: 'https://gitlab.example.com' }));
         setBindings({
             CloudAgentGitHubAccount: vi.fn(async () => ({
                 connected: true, login: 'ada', name: 'Ada', email: 'ada@example.com', repo_scope: true,
             })),
+            CloudAgentGitLabAccount: vi.fn(async () => ({
+                connected: true, login: 'tux', name: 'Tux', email: 'tux@example.com', origin: 'https://gitlab.com', repo_scope: true,
+            })),
             CloudAgentGitRepositories: vi.fn(async () => [{ name: 'acme/app' }]),
-            GetCloudAgentGit: vi.fn(async () => ({ connected: true, service: 'gitlab', repo: 'group/app' })),
-            ConnectCloudAgentGit: vi.fn(async () => ({ connected: true })),
+            GetCloudAgentGit: vi.fn(async () => ({
+                connected: true, service: 'gitlab', repo: 'group/app', origin: 'https://gitlab.example.com', ref: 'main',
+            })),
+            ConnectCloudAgentGit: connect,
         });
 
         render(<CloudGitConnectDialog lang="zh" instanceId="cag_1" onClose={() => {}} />);
-        expect(await screen.findByText('@ada')).toBeTruthy();
+        expect(await screen.findByText('@tux')).toBeTruthy();
+        expect(screen.getByRole('button', { name: 'GitLab' }).getAttribute('aria-pressed')).toBe('true');
         expect((await screen.findByTestId('cloud-git-bound-note')).textContent).toContain('该实例已绑定 group/app');
-        expect((screen.getByLabelText('仓库') as HTMLInputElement).value).toBe('');
+        expect((screen.getByLabelText('仓库') as HTMLInputElement).value).toBe('group/app');
+
+        fireEvent.click(screen.getByText('连接'));
+        await waitFor(() => expect(connect).toHaveBeenCalledTimes(1));
+        expect(connect.mock.calls[0][1]).toMatchObject({
+            service: 'gitlab',
+            origin: 'https://gitlab.example.com',
+            repo: 'group/app',
+            ref: 'main',
+            source: 'account',
+        });
+    });
+
+    it('keeps a saved GitLab repository when the GitLab-only probe runs afterwards', async () => {
+        const connect = vi.fn(async (_id?: string, _opts?: any) => ({ connected: true, service: 'gitlab', repo: 'group/app' }));
+        setBindings({
+            CloudAgentGitHubAccount: vi.fn(async () => ({ connected: false })),
+            CloudAgentGitLabAccount: vi.fn(async () => ({
+                connected: true, login: 'tux', name: 'Tux', email: 'tux@example.com', origin: 'https://gitlab.com', repo_scope: true,
+            })),
+            CloudAgentGitRepositories: vi.fn(async () => []),
+            GetCloudAgentGit: vi.fn(async () => ({
+                connected: true, service: 'gitlab', repo: 'group/app', origin: 'https://gitlab.example.com',
+            })),
+            ConnectCloudAgentGit: connect,
+        });
+
+        render(<CloudGitConnectDialog lang="zh" instanceId="cag_1" onClose={() => {}} />);
+        expect(await screen.findByText('@tux')).toBeTruthy();
+        expect(screen.getByRole('button', { name: 'GitLab' }).getAttribute('aria-pressed')).toBe('true');
+        expect((screen.getByLabelText('仓库') as HTMLInputElement).value).toBe('group/app');
+
+        fireEvent.click(screen.getByText('连接'));
+        await waitFor(() => expect(connect).toHaveBeenCalledTimes(1));
+        expect(connect.mock.calls[0][1]).toMatchObject({
+            service: 'gitlab',
+            origin: 'https://gitlab.example.com',
+            repo: 'group/app',
+            source: 'account',
+        });
     });
 
 });
@@ -730,6 +994,7 @@ describe('CloudGitConnectDialog create-new mode', () => {
         expect(bindings.ConnectCloudAgentGit.mock.calls[0][1]).toMatchObject({
             service: 'github', repo: 'ada/fresh', source: 'account', credential_id: undefined,
         });
+        expect(screen.queryByLabelText('子目录')).toBeNull();
     });
 
     it('locks platform and close controls while repository creation is in flight', async () => {
@@ -874,6 +1139,69 @@ describe('CloudGitConnectDialog create-new mode', () => {
         expect(bindings.GitPlatformCreateRepo).toHaveBeenCalledTimes(1);
     });
 
+    it('keeps the create credential when the same repository row is chosen again', async () => {
+        const bindings = createBindings({
+            CloudAgentGitRepositories: vi.fn(async () => [{ name: 'ada/fresh', private: true, default_branch: 'main' }]),
+        });
+        bindings.ConnectCloudAgentGit = vi.fn(async (_id?: string, _opts?: any) => ({ connected: true, repo: 'ada/fresh' }))
+            .mockRejectedValueOnce(new Error('hub unreachable'));
+        setBindings(bindings);
+
+        render(<CloudGitConnectDialog lang="zh" instanceId="cag_1" onClose={() => {}} />);
+        fireEvent.click(await screen.findByTestId('cloud-git-create-toggle'));
+        fireEvent.change(await screen.findByTestId('cloud-git-create-credential'), { target: { value: 'vcred_1' } });
+        await waitFor(() => expect((screen.getByTestId('cloud-git-create-namespace') as HTMLSelectElement).disabled).toBe(false));
+        fireEvent.change(screen.getByTestId('cloud-git-create-name'), { target: { value: 'fresh' } });
+        await waitFor(() => {
+            expect(screen.getByTestId('cloud-git-create-status').className).toContain('grc-availability--ok');
+        }, { timeout: 3000 });
+        fireEvent.click(screen.getByTestId('cloud-git-create-submit'));
+
+        await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('hub unreachable'));
+        fireEvent.click(await screen.findByRole('option', { name: /ada\/fresh/ }));
+        fireEvent.click(screen.getByText('连接'));
+
+        await waitFor(() => expect(bindings.ConnectCloudAgentGit).toHaveBeenCalledTimes(2));
+        expect(bindings.ConnectCloudAgentGit.mock.calls[1][1]).toMatchObject({
+            repo: 'ada/fresh', source: 'credential', credential_id: 'vcred_1',
+        });
+        expect(bindings.GitPlatformCreateRepo).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not send a previously typed token with the credential that created the repository', async () => {
+        const connect = vi.fn(async (_id?: string, _opts?: any) => { throw new Error('hub unreachable'); });
+        const bindings = createBindings({ ConnectCloudAgentGit: connect });
+        setBindings(bindings);
+
+        render(<CloudGitConnectDialog lang="zh" instanceId="cag_1" onClose={() => {}} />);
+        expect(await screen.findByText('@ada')).toBeTruthy();
+        fireEvent.click(screen.getByText('手动令牌或服务器设置'));
+        fireEvent.change(screen.getByLabelText('访问令牌'), { target: { value: 'stale-token' } });
+        fireEvent.click(await screen.findByTestId('cloud-git-create-toggle'));
+        fireEvent.change(await screen.findByTestId('cloud-git-create-credential'), { target: { value: 'vcred_1' } });
+        await waitFor(() => expect((screen.getByTestId('cloud-git-create-namespace') as HTMLSelectElement).disabled).toBe(false));
+        fireEvent.change(screen.getByTestId('cloud-git-create-name'), { target: { value: 'fresh' } });
+        await waitFor(() => {
+            expect(screen.getByTestId('cloud-git-create-status').className).toContain('grc-availability--ok');
+        }, { timeout: 3000 });
+        fireEvent.click(screen.getByTestId('cloud-git-create-submit'));
+
+        await waitFor(() => expect(connect).toHaveBeenCalledTimes(1));
+        expect(connect.mock.calls[0][1]).toMatchObject({
+            repo: 'ada/fresh', source: 'credential', credential_id: 'vcred_1',
+        });
+        expect(connect.mock.calls[0][1].token).toBeFalsy();
+
+        await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('hub unreachable'));
+        fireEvent.click(screen.getByText('连接'));
+        await waitFor(() => expect(connect).toHaveBeenCalledTimes(2));
+        expect(connect.mock.calls[1][1]).toMatchObject({
+            repo: 'ada/fresh', source: 'credential', credential_id: 'vcred_1',
+        });
+        expect(connect.mock.calls[1][1].token).toBeFalsy();
+        expect(bindings.GitPlatformCreateRepo).toHaveBeenCalledTimes(1);
+    });
+
     it('does not reuse a failed create credential after the token is edited', async () => {
         const bindings = createBindings();
         bindings.ConnectCloudAgentGit = vi.fn(async (_id?: string, _opts?: any) => ({ connected: true, repo: 'ada/fresh' }))
@@ -971,6 +1299,198 @@ describe('CloudGitConnectDialog create-new mode', () => {
         expect(onConnected).not.toHaveBeenCalled();
         expect(onClose).not.toHaveBeenCalled();
         expect((screen.getByLabelText('仓库') as HTMLInputElement).value).toBe('');
+    });
+
+    it('binds a created GitLab repository as GitLab when the create response names that server', async () => {
+        const connectTaskGit = vi.fn(async (_path?: string, _opts?: any) => ({ connected: true, service: 'gitlab', origin: 'https://git.example.corp', repo: 'group/fresh' }));
+        const bindings = createBindings({
+            GitPlatformCreateRepo: vi.fn(async () => ({
+                full_name: 'group/fresh',
+                clone_url: 'https://git.example.corp/group/fresh.git',
+                service: 'gitlab',
+                origin: 'https://git.example.corp',
+            })),
+            GetTaskGit: vi.fn(async () => ({ connected: false })),
+            ConnectTaskGit: connectTaskGit,
+        });
+        setBindings(bindings);
+
+        render(<CloudGitConnectDialog lang="zh" projectPath="D:/work/task" onClose={() => {}} />);
+        fireEvent.change(screen.getByLabelText('子目录'), { target: { value: 'modules/foo' } });
+        fireEvent.click(await screen.findByTestId('cloud-git-create-toggle'));
+        fireEvent.change(await screen.findByTestId('cloud-git-create-name'), { target: { value: 'fresh' } });
+        await waitFor(() => {
+            expect(screen.getByTestId('cloud-git-create-status').className).toContain('grc-availability--ok');
+        }, { timeout: 3000 });
+        fireEvent.click(screen.getByTestId('cloud-git-create-submit'));
+
+        await waitFor(() => expect(connectTaskGit).toHaveBeenCalledTimes(1));
+        expect(connectTaskGit.mock.calls[0][1]).toMatchObject({
+            service: 'gitlab',
+            origin: 'https://git.example.corp',
+            repo: 'group/fresh',
+            dir: 'modules/foo',
+        });
+        expect(String(connectTaskGit.mock.calls[0][1].origin)).not.toContain('github.com');
+        expect(bindings.ConnectCloudAgentGit).not.toHaveBeenCalled();
+    });
+
+    it('does not let a late task binding replace a repository whose bind just failed', async () => {
+        let resolveTask: (value: unknown) => void = () => undefined;
+        const taskPromise = new Promise((resolve) => { resolveTask = resolve; });
+        const connectTaskGit = vi.fn(async (_path?: string, _opts?: any) => { throw new Error('task store unavailable'); });
+        const bindings = createBindings({
+            GetTaskGit: vi.fn(() => taskPromise),
+            ConnectTaskGit: connectTaskGit,
+        });
+        setBindings(bindings);
+
+        render(<CloudGitConnectDialog lang="zh" projectPath="D:/work/task" onClose={() => {}} />);
+        fireEvent.click(await screen.findByTestId('cloud-git-create-toggle'));
+        fireEvent.change(await screen.findByTestId('cloud-git-create-credential'), { target: { value: 'vcred_1' } });
+        await waitFor(() => expect((screen.getByTestId('cloud-git-create-namespace') as HTMLSelectElement).disabled).toBe(false));
+        fireEvent.change(screen.getByTestId('cloud-git-create-name'), { target: { value: 'fresh' } });
+        await waitFor(() => {
+            expect(screen.getByTestId('cloud-git-create-status').className).toContain('grc-availability--ok');
+        }, { timeout: 3000 });
+        fireEvent.click(screen.getByTestId('cloud-git-create-submit'));
+
+        await waitFor(() => expect((screen.getByLabelText('仓库') as HTMLInputElement).value).toBe('ada/fresh'));
+        await act(async () => {
+            resolveTask({ connected: true, service: 'github', origin: 'https://github.com', repo: 'acme/old', ref: 'main' });
+            await taskPromise;
+        });
+        expect((screen.getByLabelText('仓库') as HTMLInputElement).value).toBe('ada/fresh');
+        expect(screen.queryByText(/acme\/old/)).toBeNull();
+
+        fireEvent.click(screen.getByText('连接'));
+        await waitFor(() => expect(connectTaskGit).toHaveBeenCalledTimes(2));
+        expect(connectTaskGit.mock.calls[1][1]).toMatchObject({
+            repo: 'ada/fresh', source: 'credential', credential_id: 'vcred_1',
+        });
+    });
+
+    it('keeps an open create form when the saved binding arrives on the other platform', async () => {
+        let resolveTask: (value: unknown) => void = () => undefined;
+        const taskPromise = new Promise((resolve) => { resolveTask = resolve; });
+        setBindings(createBindings({
+            GetTaskGit: vi.fn(() => taskPromise),
+            CloudAgentGitLabAccount: vi.fn(async () => ({
+                connected: true, login: 'ada', name: 'Ada', email: 'ada@example.com', repo_scope: true, origin: 'https://gitlab.com',
+            })),
+        }));
+
+        render(<CloudGitConnectDialog lang="zh" projectPath="D:/work/task" onClose={() => {}} />);
+        fireEvent.click(await screen.findByTestId('cloud-git-create-toggle'));
+        fireEvent.change(await screen.findByTestId('cloud-git-create-name'), { target: { value: 'fresh' } });
+        await act(async () => {
+            resolveTask({
+                connected: true, service: 'gitlab', origin: 'https://gitlab.example.com', repo: 'group/app', ref: 'main',
+            });
+            await taskPromise;
+        });
+
+        expect((await screen.findByTestId('cloud-git-create-name') as HTMLInputElement).value).toBe('fresh');
+        expect(screen.getByRole('button', { name: 'GitHub' }).getAttribute('aria-pressed')).toBe('true');
+        expect(screen.getByTestId('cloud-git-bound-note').textContent).toContain('group/app');
+
+        fireEvent.click(screen.getByRole('button', { name: '选择仓库' }));
+        await waitFor(() => expect(screen.getByRole('button', { name: 'GitLab' }).getAttribute('aria-pressed')).toBe('true'));
+        expect((screen.getByLabelText('仓库') as HTMLInputElement).value).toBe('group/app');
+    });
+
+    it('does not retarget an open create form when only GitLab is signed in and a GitLab repository is already saved', async () => {
+        let resolveTask: (value: unknown) => void = () => undefined;
+        const taskPromise = new Promise((resolve) => { resolveTask = resolve; });
+        setBindings(createBindings({
+            GetTaskGit: vi.fn(() => taskPromise),
+            CloudAgentGitHubAccount: vi.fn(async () => ({ connected: false })),
+            CloudAgentGitLabAccount: vi.fn(async () => ({
+                connected: true, login: 'tux', name: 'Tux', email: 'tux@example.com', repo_scope: true, origin: 'https://gitlab.com',
+            })),
+        }));
+
+        render(<CloudGitConnectDialog lang="zh" projectPath="D:/work/task" onClose={() => {}} />);
+        fireEvent.click(await screen.findByTestId('cloud-git-create-toggle'));
+        fireEvent.change(await screen.findByTestId('cloud-git-create-name'), { target: { value: 'fresh' } });
+        await act(async () => {
+            resolveTask({
+                connected: true, service: 'gitlab', origin: 'https://gitlab.example.com', repo: 'group/app',
+            });
+            await taskPromise;
+        });
+
+        expect((await screen.findByTestId('cloud-git-create-name') as HTMLInputElement).value).toBe('fresh');
+        await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+        expect(screen.getByRole('button', { name: 'GitHub' }).getAttribute('aria-pressed')).toBe('true');
+
+        fireEvent.click(screen.getByRole('button', { name: '选择仓库' }));
+        await waitFor(() => expect(screen.getByRole('button', { name: 'GitLab' }).getAttribute('aria-pressed')).toBe('true'));
+        expect((screen.getByLabelText('仓库') as HTMLInputElement).value).toBe('group/app');
+    });
+
+    it('keeps the create form open when only GitLab is signed in', async () => {
+        let resolveTask: (value: unknown) => void = () => undefined;
+        const taskPromise = new Promise((resolve) => { resolveTask = resolve; });
+        setBindings(createBindings({
+            GetTaskGit: vi.fn(() => taskPromise),
+            CloudAgentGitHubAccount: vi.fn(async () => ({ connected: false })),
+            CloudAgentGitLabAccount: vi.fn(async () => ({
+                connected: true, login: 'ada', name: 'Ada', email: 'ada@example.com', repo_scope: true,
+            })),
+        }));
+
+        render(<CloudGitConnectDialog lang="zh" projectPath="D:/work/task" onClose={() => {}} />);
+        fireEvent.click(await screen.findByTestId('cloud-git-create-toggle'));
+        fireEvent.change(await screen.findByTestId('cloud-git-create-name'), { target: { value: 'fresh' } });
+        await act(async () => {
+            resolveTask({ connected: false });
+            await taskPromise;
+        });
+
+        await waitFor(() => expect(screen.getByRole('button', { name: 'GitLab' }).getAttribute('aria-pressed')).toBe('true'));
+        expect((screen.getByTestId('cloud-git-create-name') as HTMLInputElement).value).toBe('fresh');
+    });
+
+    it('retries a GitLab create with its credential after the bind fails on another platform toggle', async () => {
+        const connectTaskGit = vi.fn(async (_path?: string, _opts?: any) => { throw new Error('task store unavailable'); });
+        const bindings = createBindings({
+            GetTaskGit: vi.fn(async () => ({ connected: false })),
+            ConnectTaskGit: connectTaskGit,
+            GitPlatformCreateRepo: vi.fn(async () => ({
+                full_name: 'group/fresh',
+                clone_url: 'https://gitlab.example.com/group/fresh.git',
+                service: 'gitlab',
+                origin: 'https://gitlab.example.com',
+            })),
+        });
+        setBindings(bindings);
+
+        render(<CloudGitConnectDialog lang="zh" projectPath="D:/work/task" onClose={() => {}} />);
+        fireEvent.click(await screen.findByTestId('cloud-git-create-toggle'));
+        fireEvent.change(await screen.findByTestId('cloud-git-create-credential'), { target: { value: 'vcred_1' } });
+        await waitFor(() => expect((screen.getByTestId('cloud-git-create-namespace') as HTMLSelectElement).disabled).toBe(false));
+        fireEvent.change(screen.getByTestId('cloud-git-create-name'), { target: { value: 'fresh' } });
+        await waitFor(() => {
+            expect(screen.getByTestId('cloud-git-create-status').className).toContain('grc-availability--ok');
+        }, { timeout: 3000 });
+        fireEvent.click(screen.getByTestId('cloud-git-create-submit'));
+
+        await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('task store unavailable'));
+        expect(screen.getByRole('button', { name: 'GitLab' }).getAttribute('aria-pressed')).toBe('true');
+        expect((screen.getByLabelText('仓库') as HTMLInputElement).value).toBe('group/fresh');
+        await waitFor(() => expect((screen.getByText('连接') as HTMLButtonElement).disabled).toBe(false));
+        fireEvent.click(screen.getByText('连接'));
+
+        await waitFor(() => expect(connectTaskGit).toHaveBeenCalledTimes(2));
+        expect(connectTaskGit.mock.calls[1][1]).toMatchObject({
+            service: 'gitlab',
+            origin: 'https://gitlab.example.com',
+            repo: 'group/fresh',
+            source: 'credential',
+            credential_id: 'vcred_1',
+        });
+        expect(bindings.GitPlatformCreateRepo).toHaveBeenCalledTimes(1);
     });
 
     it('keeps creation usable and explains a partial list when the org enumeration fails', async () => {

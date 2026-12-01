@@ -845,6 +845,10 @@ func AdminCapabilityMarketImportHandler(settings store.SystemSettingsRepository,
 
 		capType := corelib.NormalizeCapabilityType(req.CapabilityType)
 		source := corelib.NormalizeCapabilitySource(req.Source)
+		if capType == corelib.CapabilityTypePlugin {
+			writeError(w, http.StatusBadRequest, "USE_PLUGIN_CATALOG", "use plugin-catalog")
+			return
+		}
 
 		if capType == "" {
 			writeError(w, http.StatusBadRequest, "MISSING_TYPE", "capability_type is required (skill or mcp)")

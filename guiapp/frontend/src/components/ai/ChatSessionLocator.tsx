@@ -1,7 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type WheelEvent } from "react";
 import type { Theme } from "./aiAssistantPanelTheme";
 import { localizeText } from "./aiAssistantI18n";
-import { locatorCssEscape, locatorWheelTargetsTranscript, type ChatSessionLocatorTurn } from "./chatSessionLocatorModel";
+import { locatorChipMaxWidth, locatorCssEscape, locatorWheelTargetsTranscript, type ChatSessionLocatorTurn } from "./chatSessionLocatorModel";
 import "./ChatSessionLocator.css";
 
 /**
@@ -18,6 +18,21 @@ function locatorCurrentTop(nav: HTMLElement, list: HTMLElement, row: HTMLElement
     const rowBox = row.getBoundingClientRect();
     const scale = nav.offsetHeight > 0 ? navBox.height / nav.offsetHeight : 1;
     return (rowBox.top - navBox.top + rowBox.height / 2) / (scale || 1);
+}
+
+/** Layout X of the row's right edge, in the same pixels as locatorCurrentTop.
+ *  The open list's scrollbar sits past this edge, so the topic line anchors
+ *  here instead of at the nav's right edge. */
+function locatorCurrentRight(nav: HTMLElement, list: HTMLElement, row: HTMLElement): number {
+    const parent = row.offsetParent;
+    if (parent === nav || parent === list) {
+        const origin = parent === nav ? 0 : list.offsetLeft;
+        return origin + row.offsetLeft + row.offsetWidth;
+    }
+    const navBox = nav.getBoundingClientRect();
+    const rowBox = row.getBoundingClientRect();
+    const scale = nav.offsetWidth > 0 ? navBox.width / nav.offsetWidth : 1;
+    return (rowBox.right - navBox.left) / (scale || 1);
 }
 
 /** The tick window in the same layout pixels as locatorCurrentTop. */
@@ -41,29 +56,48 @@ function pointerStillOnRail(nav: HTMLElement | null, list: HTMLElement | null, n
     return !!list && active instanceof HTMLElement && active !== list && list.contains(active);
 }
 
+function clearLocatorCurrent(nav: HTMLElement): void {
+    nav.style.removeProperty("--csl-current-top");
+    nav.style.removeProperty("--csl-current-left");
+    nav.style.removeProperty("--csl-current-max");
+    delete nav.dataset.currentVisible;
+}
+
 /** Puts the single topic line on the tick the pointer or focus is on. */
 function placeLocatorCurrent(nav: HTMLElement | null, list: HTMLElement | null, activeId: string | null): void {
     if (!nav) return;
     if (!activeId || !list) {
-        nav.style.removeProperty("--csl-current-top");
-        delete nav.dataset.currentVisible;
+        clearLocatorCurrent(nav);
         return;
     }
     const row = list.querySelector(`[data-turn-id="${locatorCssEscape(activeId)}"]`);
     if (!(row instanceof HTMLElement)) {
-        nav.style.removeProperty("--csl-current-top");
-        delete nav.dataset.currentVisible;
+        clearLocatorCurrent(nav);
         return;
     }
     const center = locatorCurrentTop(nav, list, row);
     nav.style.setProperty("--csl-current-top", `${Math.round(center)}px`);
+    const right = locatorCurrentRight(nav, list, row);
+    // A hidden transcript measures the row at 0. Keep the CSS fallback until
+    // the rail has a real width, instead of pinning the line at -2px.
+    if (right > 2) {
+        const left = Math.round(right - 2);
+        nav.style.setProperty("--csl-current-left", `${left}px`);
+        const column = nav.parentElement?.clientWidth ?? 0;
+        const origin = nav.offsetParent === nav.parentElement ? nav.offsetLeft : 8;
+        nav.style.setProperty("--csl-current-max", `${locatorChipMaxWidth(column, origin, left)}px`);
+    } else {
+        nav.style.removeProperty("--csl-current-left");
+        nav.style.removeProperty("--csl-current-max");
+    }
     nav.dataset.currentVisible = locatorTopicVisible(nav, list, center) ? "true" : "false";
 }
 
 /**
- * Right-edge index of user commands. Ticks stay visible. Hovering one
+ * Left-edge index of user commands. Ticks stay visible. Hovering one
  * brightens it, lengthens the two ticks on either side, and shows only
- * that command. Leaving the rail restores the ticks. Clicking jumps.
+ * that command to the right of the tick. Leaving the rail restores the
+ * ticks. Clicking jumps.
  */
 export const ChatSessionLocator = memo(function ChatSessionLocator({
     turns,
@@ -78,7 +112,7 @@ export const ChatSessionLocator = memo(function ChatSessionLocator({
     theme: Theme;
     onJump: (id: string) => void;
     onWarm?: () => void;
-    /** Wheel over the ticks, or over a list that is not scrolling itself. */
+    /** Wheel over the ticks, the topic line, or a list that is not scrolling itself. */
     onTranscriptWheel?: (deltaY: number) => void;
 }) {
     const [open, setOpen] = useState(false);
@@ -107,6 +141,10 @@ export const ChatSessionLocator = memo(function ChatSessionLocator({
         if (typeof ResizeObserver !== "function") return;
         const observer = new ResizeObserver(stickToEnd);
         observer.observe(list);
+        // The tick column does not change width when the preview opens.
+        // The topic line still has to shrink to the new column.
+        const column = navRef.current?.parentElement;
+        if (column) observer.observe(column);
         return () => observer.disconnect();
     }, [open, turns]);
     // Ticks already on screen can wait for hover. An empty rail has nothing
@@ -227,8 +265,8 @@ export const ChatSessionLocator = memo(function ChatSessionLocator({
                             closeRail();
                         }}
                     >
-                        <span className="chat-session-locator-label" aria-hidden="true">{turn.label}</span>
                         <span className="chat-session-locator-tick" aria-hidden="true" />
+                        <span className="chat-session-locator-label" aria-hidden="true">{turn.label}</span>
                     </button>
                     );
                 })}
@@ -253,6 +291,12 @@ export const ChatSessionLocator = memo(function ChatSessionLocator({
                         if (list && active instanceof HTMLElement && list.contains(active)) active.blur();
                         onJump(activeTurn.id);
                         closeRail();
+                    }}
+                    onWheel={(event: WheelEvent<HTMLDivElement>) => {
+                        // The line sits on the transcript, outside the tick list,
+                        // so a wheel here has no scroller of its own.
+                        if (!event.deltaY) return;
+                        onTranscriptWheel?.(event.deltaY);
                     }}
                 >
                     {activeTurn.label}

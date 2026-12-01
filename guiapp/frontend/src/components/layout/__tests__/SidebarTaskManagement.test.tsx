@@ -283,7 +283,6 @@ function openCreateDialog() {
 afterEach(async () => {
     resetCloudTaskPlaceForTests();
     resetCloudAgentsEnabledForTests();
-    localStorage.removeItem('maclaw.cloud-agent-opened.v1');
     delete (window as unknown as { go?: unknown }).go;
     // Flush pending openEditRemoteDialog / save / test microtasks so unmount is quiet.
     await act(async () => {
@@ -1410,7 +1409,7 @@ describe('SidebarTaskManagement', () => {
         expect(screen.queryByText('Running task')).toBeNull();
     });
 
-    it('keeps rendered row order when opening a task updates activity', () => {
+    it('moves a row above its siblings only when the task really runs', () => {
         const older = { ...baseProject, id: 'older', name: 'Older task', project_path: 'D:/work/tasks/older', created_at: '2026-01-01T00:00:00Z', last_activity: '2026-09-01T00:00:00Z' };
         const newer = { ...baseProject, id: 'newer', name: 'Newer task', project_path: 'D:/work/tasks/newer', created_at: '2026-08-01T00:00:00Z', last_activity: '2026-01-01T00:00:00Z' };
         const view = renderTaskManagement({ tasks: [older, newer] });
@@ -1420,11 +1419,17 @@ describe('SidebarTaskManagement', () => {
             .filter(row => !row.closest('[data-testid="task-folder-recent"]'))
             .map(row => row.textContent || '');
 
-        expect(names()[0]).toContain('Newer task');
-        expect(names()[1]).toContain('Older task');
+        // The task that ran last leads, regardless of creation order.
+        expect(names()[0]).toContain('Older task');
+        expect(names()[1]).toContain('Newer task');
 
-        view.rerenderWith({ tasks: [{ ...older, last_activity: '2026-09-02T00:00:00Z' }, newer] });
+        // A refresh with unchanged activity (a plain open) keeps the order.
+        view.rerenderWith({ tasks: [{ ...older }, newer] });
+        expect(names()[0]).toContain('Older task');
+        expect(names()[1]).toContain('Newer task');
 
+        // A real run (new memory entries) lifts the task above its siblings.
+        view.rerenderWith({ tasks: [{ ...newer, last_activity: '2026-09-02T00:00:00Z' }, older] });
         expect(names()[0]).toContain('Newer task');
         expect(names()[1]).toContain('Older task');
     });
@@ -1445,6 +1450,11 @@ describe('SidebarTaskManagement', () => {
         expect(rows.some(text => text.includes('Untouched task'))).toBe(false);
         const bandGroup = within(band).getByTestId('task-workdir-folder');
         expect(within(bandGroup).getAllByTestId('sidebar-task-row')).toHaveLength(2);
+        // Members share one directory, so run time decides who leads the group
+        // (creation order would put Grouped B first).
+        const groupRows = within(bandGroup).getAllByTestId('sidebar-task-row').map(row => row.textContent || '');
+        expect(groupRows[0]).toContain('Grouped A');
+        expect(groupRows[1]).toContain('Grouped B');
     });
 
     it('keeps cloud agents on the 云端 tab only and mixes both places into 最近任务', async () => {
@@ -1499,6 +1509,10 @@ describe('SidebarTaskManagement', () => {
         expect(within(recent).getAllByTestId('task-place-icon-cloud').length).toBeGreaterThan(0);
         expect(within(recent).queryByTestId('cloud-agent-kind')).toBeNull();
         expect(within(recent).queryByTestId('workspace-badge-local')).toBeNull();
+        // The cloud row's time line stays bare: idle adds no word, and the
+        // kind word (会话/编程) lives in the folder grouping, never under a row.
+        const recentCloudTime = within(recent).getByTestId('cloud-agent-task-row').querySelector('time');
+        expect(recentCloudTime?.textContent ?? '').not.toContain('会话');
         expect(screen.getAllByTestId('cloud-agent-task-row')).toHaveLength(1);
         for (const icon of screen.getAllByTestId('task-cloud-workspace-icon')) {
             expect(icon.closest('[data-testid="task-folder-cloud"]')).toBeNull();
@@ -1509,7 +1523,11 @@ describe('SidebarTaskManagement', () => {
         expect(within(cloudFolder).getByText('云端演示')).toBeTruthy();
         expect(within(cloudFolder).queryByTestId('task-place-icon-cloud')).toBeNull();
         expect(within(cloudFolder).getAllByTestId('task-status-mark').length).toBeGreaterThan(0);
+        // No kind line under the rows — the folder already says 会话, and an
+        // idle row's time line stays bare.
         expect(within(cloudFolder).queryByTestId('cloud-agent-kind')).toBeNull();
+        const cloudRowTime = within(cloudFolder).getByTestId('cloud-agent-task-row').querySelector('time');
+        expect(cloudRowTime?.textContent ?? '').not.toContain('会话');
         fireEvent.click(within(cloudFolder).getByText('云端演示'));
         await waitFor(() => {
             expect(openGrant).toHaveBeenCalledWith('cag_1');
@@ -1520,6 +1538,108 @@ describe('SidebarTaskManagement', () => {
             expect(session?.canSend).toBe(true);
         });
         expect(resumeTask).not.toHaveBeenCalled();
+    });
+
+    it('keeps 最近任务 and folder order when a cloud row is opened', async () => {
+        const openGrant = vi.fn(async () => 'grant-1');
+        // The Hub lists rows by creation time; pass them shuffled so the
+        // assertions pin the client's run-time sort, not the payload order.
+        const stampOf: Record<string, string> = {
+            cag_f: '2026-11-23T10:00:00Z',
+            cag_a: '2026-11-23T14:00:00Z',
+            cag_d: '2026-11-23T09:00:00Z',
+            cag_b: '2026-11-23T12:00:00Z',
+            cag_e: '2026-11-23T08:00:00Z',
+            cag_c: '2026-11-23T11:00:00Z',
+        };
+        (window as unknown as { go?: unknown }).go = {
+            main: {
+                App: {
+                    ListCloudAgents: async () => ({
+                        instances: Object.keys(stampOf).map(id => ({
+                            id,
+                            name: `云端${id.slice(4).toUpperCase()}`,
+                            kind: 'session',
+                            status: 'idle',
+                            updated_at: stampOf[id],
+                        })),
+                        enabled: true,
+                    }),
+                    OpenCloudAgentGrant: openGrant,
+                    RemoteControlOp: vi.fn(async (_grant: string, name: string) => {
+                        if (name === 'cloud_list_tasks') return JSON.stringify({ tasks: [{ id: 'task-1' }] });
+                        return '{}';
+                    }),
+                },
+            },
+        };
+        renderTaskManagement({ lang: 'zh', tasks: [] });
+        await act(async () => {
+            await Promise.resolve();
+        });
+        fireEvent.click(screen.getByTestId('task-machine-tab-cloud'));
+        // Band cap is 5, so the band shows the newest five and stays a subset.
+        const cloudFolder = await screen.findByTestId('task-folder-cloud');
+        const band = screen.getByTestId('task-folder-recent');
+        const bandOrder = () => within(band).getAllByTestId('cloud-agent-task-row').map(row => row.getAttribute('data-cloud-agent'));
+        const folderOrder = () => within(cloudFolder).getAllByTestId('cloud-agent-task-row').map(row => row.getAttribute('data-cloud-agent'));
+        expect(bandOrder()).toEqual(['cag_a', 'cag_b', 'cag_c', 'cag_f', 'cag_d']);
+        expect(folderOrder()).toEqual(['cag_a', 'cag_b', 'cag_c', 'cag_f', 'cag_d', 'cag_e']);
+
+        // Opening the oldest row (outside the band) must not lift it into the
+        // band or move any row: the hub stamp advances only when a turn
+        // really runs.
+        fireEvent.click(within(cloudFolder).getByText('云端E'));
+        await waitFor(() => {
+            expect(openGrant).toHaveBeenCalledWith('cag_e');
+        });
+        await act(async () => {
+            await Promise.resolve();
+        });
+        expect(bandOrder()).toEqual(['cag_a', 'cag_b', 'cag_c', 'cag_f', 'cag_d']);
+        expect(folderOrder()).toEqual(['cag_a', 'cag_b', 'cag_c', 'cag_f', 'cag_d', 'cag_e']);
+    });
+
+    it('keeps the newer cloud list when an older response arrives later', async () => {
+        vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+        try {
+            const pending: Array<(value: unknown) => void> = [];
+            const row = (status: string, lastTurn: string, requestId: string) => ({
+                instances: [{
+                    id: 'cag_1',
+                    name: '云端演示',
+                    kind: 'session',
+                    status,
+                    updated_at: '2026-11-23T12:00:00Z',
+                    last_turn_status: lastTurn,
+                    last_turn_request_id: requestId,
+                }],
+                enabled: true,
+            });
+            (window as unknown as { go?: unknown }).go = {
+                main: { App: { ListCloudAgents: () => new Promise(resolve => { pending.push(resolve); }) } },
+            };
+            renderTaskManagement({ lang: 'zh', tasks: [] });
+            await act(async () => { await Promise.resolve(); });
+            const firstWave = pending.length;
+            expect(firstWave).toBeGreaterThanOrEqual(2);
+            await act(async () => { vi.advanceTimersByTime(30000); });
+            expect(pending.length).toBe(firstWave + 1);
+            const mark = () => within(screen.getByTestId('cloud-agent-task-row')).getByTestId('task-status-mark');
+            await act(async () => {
+                pending[firstWave]({ ...row('idle', 'finished', 'req-2') });
+                await Promise.resolve();
+            });
+            expect(mark().getAttribute('data-status')).toBe('completed');
+            await act(async () => {
+                pending[firstWave - 1]({ ...row('running', 'running', 'req-1') });
+                await Promise.resolve();
+            });
+            expect(mark().getAttribute('data-status')).toBe('completed');
+            expect(mark().getAttribute('aria-label')).toBe('已完成');
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it('keeps the 本机 empty state working without the cloud folder (band permitting)', async () => {
@@ -1712,17 +1832,19 @@ describe('SidebarTaskManagement', () => {
             fireEvent.drop(rowOf('Older task').querySelector('.sidebar-task-row') as HTMLElement);
 
             const names = () => realRows().map(row => row.textContent || '');
-            expect(names()[0]).toContain('Older task');
-            expect(names()[1]).toContain('Newer task');
+            // The dragged row takes the target's slot: newest-run first put
+            // Older on top, and the drag lifts Newer above it.
+            expect(names()[0]).toContain('Newer task');
+            expect(names()[1]).toContain('Older task');
 
             view.rerenderWith({
                 tasks: [{ ...newer, last_activity: '2026-09-03T00:00:00Z' }, { ...older, last_activity: '2026-09-03T00:00:00Z' }],
             });
-            expect(names()[0]).toContain('Older task');
-            expect(names()[1]).toContain('Newer task');
+            expect(names()[0]).toContain('Newer task');
+            expect(names()[1]).toContain('Older task');
 
             fireEvent.click(rowOf('Older task').querySelector('.sidebar-task-row') as HTMLElement);
-            expect(names()[0]).toContain('Older task');
+            expect(names()[0]).toContain('Newer task');
         } finally {
             localStorage.removeItem(TASK_LIST_ORDER_STORAGE_KEY);
         }
@@ -1795,21 +1917,27 @@ describe('SidebarTaskManagement', () => {
         }
     });
 
-    it('sorts by pinned state and creation time instead of mutable activity', () => {
+    it('sorts by pinned state and last run time', () => {
         const older = { ...baseProject, id: 'older', project_path: 'D:/work/tasks/older', created_at: '2026-01-01T00:00:00Z', last_activity: '2026-09-01T00:00:00Z' };
         const newer = { ...baseProject, id: 'newer', project_path: 'D:/work/tasks/newer', created_at: '2026-08-01T00:00:00Z', last_activity: '2026-01-01T00:00:00Z' };
         const pinned = { ...baseProject, id: 'pinned', project_path: 'D:/work/tasks/pinned', pinned: true, created_at: '2025-01-01T00:00:00Z' };
 
-        expect(sortTaskManagementItems([older, newer, pinned]).map(task => task.id)).toEqual(['pinned', 'newer', 'older']);
-        // Opening `older` may update last_activity, but its position remains
-        // anchored to creation order on the next refresh.
-        const reopened = { ...older, last_activity: '2026-09-02T00:00:00Z' };
-        expect(sortTaskManagementItems([reopened, newer, pinned]).map(task => task.id)).toEqual(['pinned', 'newer', 'older']);
+        // The task that ran last leads, even when it was created earlier.
+        expect(sortTaskManagementItems([older, newer, pinned]).map(task => task.id)).toEqual(['pinned', 'older', 'newer']);
+        // A later run lifts the row: opening writes nothing, so only a real
+        // run's memory entries move it. rerun keeps the id 'newer'.
+        const rerun = { ...newer, last_activity: '2026-09-02T00:00:00Z' };
+        expect(sortTaskManagementItems([older, rerun, pinned]).map(task => task.id)).toEqual(['pinned', 'newer', 'older']);
 
         const legacyA = { ...baseProject, id: 'legacy-a', project_path: 'D:/work/tasks/legacy-a', last_activity: '2026-09-01T00:00:00Z' };
         const legacyB = { ...baseProject, id: 'legacy-b', project_path: 'D:/work/tasks/legacy-b', last_activity: '2026-01-01T00:00:00Z' };
         expect(sortTaskManagementItems([legacyB, legacyA]).map(task => task.id)).toEqual(['legacy-a', 'legacy-b']);
-        expect(sortTaskManagementItems([{ ...legacyB, last_activity: '2026-09-03T00:00:00Z' }, legacyA]).map(task => task.id)).toEqual(['legacy-a', 'legacy-b']);
+        expect(sortTaskManagementItems([{ ...legacyB, last_activity: '2026-09-03T00:00:00Z' }, legacyA]).map(task => task.id)).toEqual(['legacy-b', 'legacy-a']);
+
+        // A task that never ran borrows its creation time, so a fresh task
+        // starts on top until another task actually runs past it.
+        const neverRan = { ...baseProject, id: 'never', project_path: 'D:/work/tasks/never', created_at: '2026-07-01T00:00:00Z' };
+        expect(sortTaskManagementItems([neverRan, newer, older]).map(task => task.id)).toEqual(['older', 'never', 'newer']);
     });
 
     it('highlights the task matching the current AI tab and clears it for the local assistant', () => {

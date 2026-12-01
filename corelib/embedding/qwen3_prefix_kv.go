@@ -171,7 +171,7 @@ func (q *Qwen3Embedder) computePrefix(ids []int) (*qwen3PrefixKV, error) {
 	s := q.getScratch(len(ids) + 8)
 	defer q.putScratch(s)
 	p.rowSum = make([]float32, q.hp.Dim)
-	if _, err := q.forwardPool(ids, nil, p, s, 0, p.rowSum); err != nil {
+	if _, err := q.forwardPool(ids, nil, p, s, 0, p.rowSum, nil); err != nil {
 		return nil, err
 	}
 	return p, nil

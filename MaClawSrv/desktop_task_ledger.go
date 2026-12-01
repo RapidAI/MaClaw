@@ -360,7 +360,12 @@ func desktopPublishLedgerGuard(scope agentruntime.Scope, session *browser.Browse
 	if att, th, ok := desktopRecPendingRecheck(scope); ok {
 		return desktopPublishStoppedRecheck(scope, session, spec, args, entries, host, now, att, th)
 	}
-	if !desktopArgBool(args, "republish") {
+	// An explicit draft/edit URL is a deliberate continuation or repair of
+	// that editor, not a request for a second post. In particular a verified
+	// post that is missing pictures must be openable through its /edit page;
+	// otherwise the ledger's anti-duplicate guard makes the repair impossible.
+	explicitEdit := strings.TrimSpace(spec.DraftURL) != "" || desktopArgBool(args, "reuse_draft")
+	if !desktopArgBool(args, "republish") && !explicitEdit {
 		// A submit that was never confirmed is not proof the post is up
 		// (run_6fa834e0: CSDN refused the near-empty post, the ledger said
 		// submitted_unconfirmed and would have blocked the real one): the

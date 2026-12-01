@@ -429,3 +429,8 @@ mobilebot/android/app/src/main/jniLibs/
 
 # cursor 验证工具本地二进制
 tools/cursorverify/*.exe
+
+# Recurring build-binary/artifact variants (keep out of releases)
+/maclawsrv-linux*
+build/deploytmp/
+build/xhsinspect/

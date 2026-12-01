@@ -10,6 +10,7 @@ import (
 // a non-positive value keeps opts.Limit. Table rows stay on opts.Limit.
 func (s *SQLiteStore) collectLexicalResults(ctx context.Context, opts SearchOptions, ftsQuery string, candidateLimit, likeLimit int) ([]SearchResult, error) {
 	results := make([]SearchResult, 0, candidateLimit)
+	var unreadErr error
 	resultTypes := normalizeSearchResultTypes(opts.ResultTypes)
 	seenCards := make(map[string]struct{})
 	seenFacts := make(map[string]struct{})
@@ -160,7 +161,6 @@ func (s *SQLiteStore) collectLexicalResults(ctx context.Context, opts SearchOpti
 		if err != nil {
 			return nil, err
 		}
-		defer nodeRows.Close()
 		for nodeRows.Next() {
 			var result SearchResult
 			var snippet string
@@ -171,6 +171,7 @@ func (s *SQLiteStore) collectLexicalResults(ctx context.Context, opts SearchOpti
 				&source.ID, &source.Kind, &source.URI, &source.CanonicalURI, &source.Title, &source.Author, &source.SiteName, &publishedAt, &fetchedAt,
 				&source.ContentHash, &source.OwnerID, &source.TenantID, &source.ProjectPath, &source.TopicHint, &source.SourceTrust, &source.BatchID, &source.RelativePath,
 				&source.Status, &source.ErrorMessage, &createdAt, &updatedAt, &snippet, &rank); err != nil {
+				_ = nodeRows.Close()
 				return nil, err
 			}
 			source.PublishedAt = parseTime(publishedAt)
@@ -183,6 +184,9 @@ func (s *SQLiteStore) collectLexicalResults(ctx context.Context, opts SearchOpti
 			result.Score = scoreSearchResult(result, opts, -rank)
 			result.Citation = formatResultCitation(result)
 			results = append(results, result)
+		}
+		if err := nodeRows.Close(); err != nil {
+			return nil, err
 		}
 		if err := nodeRows.Err(); err != nil {
 			return nil, err
@@ -201,13 +205,22 @@ func (s *SQLiteStore) collectLexicalResults(ctx context.Context, opts SearchOpti
 			}
 		}
 		rowResults, rowErr := s.searchTableRowsFTS(ctx, opts)
-		if rowErr == nil {
+		if rowErr != nil {
+			unreadErr = rowErr
+		} else {
 			appendRows(rowResults)
 		}
 		if containsNoSpaceScriptRunes(opts.Query) {
 			likeRows, likeErr := s.searchTableRowsLikeFallback(ctx, structuredSearchOptionsFromSearch(opts), opts.Limit)
-			if likeErr == nil {
+			if likeErr != nil {
+				if unreadErr == nil {
+					unreadErr = likeErr
+				}
+			} else {
 				appendRows(likeRows)
+				// LIKE finished this table read. An earlier FTS error is no
+				// longer an unread library.
+				unreadErr = nil
 			}
 		}
 	}
@@ -232,21 +245,58 @@ func (s *SQLiteStore) collectLexicalResults(ctx context.Context, opts SearchOpti
 			likeOpts.Limit = likeLimit
 		}
 		likeResults, likeErr := s.searchCJKLikeFallback(ctx, likeOpts)
-		if likeErr == nil && len(likeResults) > 0 {
-			// Merge LIKE results into FTS results. IDs may be supplied by callers and
-			// are unique only within their entity table, so namespace them before
-			// deduplicating: a card ID must never suppress an unrelated fact ID.
-			seen := make(map[string]struct{})
-			for _, r := range results {
-				markSearchResultIDs(seen, r)
-			}
-			for _, lr := range likeResults {
-				if !searchResultIDsSeen(seen, lr) {
-					results = append(results, lr)
-					markSearchResultIDs(seen, lr)
-				}
-			}
+		// Merge before judging the error. A later LIKE pass can fail after an
+		// earlier pass already read hits; those hits are still a finished read.
+		results = appendFinishedRecall(results, likeResults)
+		if err := unreadRecallError(results, likeErr); err != nil {
+			return nil, err
 		}
 	}
+	if err := unreadRecallError(results, unreadErr); err != nil {
+		return nil, err
+	}
 	return results, nil
+}
+
+// unreadRecallError keeps hits the lexical scan already read. An extra recall
+// scan that fails after that is not an unread library. The same failure with
+// no hits still is: an empty page would claim the library was consulted.
+func unreadRecallError(have []SearchResult, err error) error {
+	if err == nil || len(have) > 0 {
+		return nil
+	}
+	return err
+}
+
+// finishedRecall keeps hits an earlier extra scan already finished when a
+// later scan fails. The error stays attached so a still-empty page can report
+// the unread scan. committed is only the finished prefix: rows from the scan
+// that failed are not a complete page.
+func finishedRecall(committed []SearchResult, err error) ([]SearchResult, error) {
+	if err != nil && len(committed) == 0 {
+		return nil, err
+	}
+	return committed, err
+}
+
+// appendFinishedRecall merges hits a completed extra scan returned, including
+// when a later pass of that scan failed. Dropping those hits would make a
+// finished read look unread. IDs are namespaced: a card id must not suppress
+// an unrelated fact id.
+func appendFinishedRecall(have, extra []SearchResult) []SearchResult {
+	if len(extra) == 0 {
+		return have
+	}
+	seen := make(map[string]struct{}, len(have)+len(extra))
+	for _, result := range have {
+		markSearchResultIDs(seen, result)
+	}
+	for _, extraResult := range extra {
+		if searchResultIDsSeen(seen, extraResult) {
+			continue
+		}
+		have = append(have, extraResult)
+		markSearchResultIDs(seen, extraResult)
+	}
+	return have
 }

@@ -153,6 +153,10 @@ func (s *Service) ensureSchema(ctx context.Context) error {
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_cloud_agent_turns_owner ON cloud_agent_turns(tenant_id, owner_user_id, status)`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_cloud_agent_turns_request ON cloud_agent_turns(instance_id, request_id)`,
+		// Newest-turn lookup partitions by instance and orders by started_at.
+		// Retiring the previous turn copies the new turn's updated_at, so that
+		// column alone cannot tell them apart.
+		`CREATE INDEX IF NOT EXISTS idx_cloud_agent_turns_latest ON cloud_agent_turns(tenant_id, owner_user_id, instance_id, started_at DESC, updated_at DESC)`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
@@ -340,17 +344,17 @@ func (s *Service) Create(ctx context.Context, tenantID, userID string, in Create
 	}
 	now := formatTS(s.now())
 	inst := Instance{
-		ID:              newID("cag_"),
-		TenantID:        tenantID,
-		OwnerUserID:     userID,
-		Name:            name,
-		Kind:            kind,
-		LLMMode:         mode,
-		LLMThinkingMode: normalizeThinkingLevel(in.ThinkingMode),
-		Status:          StatusProvisioning,
+		ID:               newID("cag_"),
+		TenantID:         tenantID,
+		OwnerUserID:      userID,
+		Name:             name,
+		Kind:             kind,
+		LLMMode:          mode,
+		LLMThinkingMode:  normalizeThinkingLevel(in.ThinkingMode),
+		Status:           StatusProvisioning,
 		CloudWorkspaceID: "",
-		CreatedAt:       s.now(),
-		UpdatedAt:       s.now(),
+		CreatedAt:        s.now(),
+		UpdatedAt:        s.now(),
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO cloud_agents (
 		id, tenant_id, owner_user_id, name, kind, llm_mode, llm_label, llm_model, status, cloud_workspace_id, created_at, updated_at, deleted_at
@@ -474,6 +478,9 @@ func (s *Service) List(ctx context.Context, tenantID, userID string) ([]Instance
 	}
 	if out == nil {
 		out = []Instance{}
+	}
+	if err := s.attachLastTurnStatus(ctx, tenantID, userID, out); err != nil {
+		return nil, err
 	}
 	// Close the list query before the settings read. Tests use one connection.
 	// Statuses cache by srv binding so same-srv rows share one probe.
@@ -687,6 +694,64 @@ func scanInstance(row scanner) (Instance, error) {
 	inst.UpdatedAt = parseTS(updated)
 	inst.DeletedAt = parseTS(deleted)
 	return inst, nil
+}
+
+// attachLastTurnStatus copies each instance's newest turn onto the row.
+// Newest means the latest started_at. retireOtherRunning stamps the retired
+// turn with the same updated_at as the turn that replaced it, and turn ids
+// are random, so updated_at/id cannot choose the current turn. The request
+// id rides along so the desktop can tell that turn from the next one.
+// Instances with no turns stay empty so the desktop can tell "not started" from "finished".
+func (s *Service) attachLastTurnStatus(ctx context.Context, tenantID, userID string, items []Instance) error {
+	if len(items) == 0 || s == nil || s.db == nil {
+		return nil
+	}
+	args := make([]any, 0, 2+len(items))
+	args = append(args, tenantID, userID)
+	placeholders := make([]string, len(items))
+	for i := range items {
+		placeholders[i] = "?"
+		args = append(args, items[i].ID)
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT instance_id, status, request_id FROM (
+			SELECT instance_id, status, request_id,
+			       ROW_NUMBER() OVER (
+			           PARTITION BY instance_id
+			           ORDER BY started_at DESC, updated_at DESC, id DESC
+			       ) AS rn
+			FROM cloud_agent_turns
+			WHERE tenant_id = ? AND owner_user_id = ? AND instance_id IN (`+strings.Join(placeholders, ",")+`)
+		) WHERE rn = 1`, args...)
+	if err != nil {
+		return err
+	}
+	type turnHead struct {
+		status    string
+		requestID string
+	}
+	latest := map[string]turnHead{}
+	for rows.Next() {
+		var id, status, requestID string
+		if err := rows.Scan(&id, &status, &requestID); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		latest[id] = turnHead{status: status, requestID: requestID}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for i := range items {
+		head := latest[items[i].ID]
+		items[i].LastTurnStatus = head.status
+		items[i].LastTurnRequestID = head.requestID
+	}
+	return nil
 }
 
 func (s *Service) instanceBusy(ctx context.Context, instanceID string) (bool, error) {

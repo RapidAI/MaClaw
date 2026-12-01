@@ -3,11 +3,14 @@
 package guiapp
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log"
 	"os"
 	"os/exec"
 	"strconv"
@@ -22,12 +25,32 @@ import (
 )
 
 func platformAcceptanceSession() (consoleAcceptanceSession, string) {
-	return realConsoleSession{}, ""
+	return &realConsoleSession{}, ""
 }
 
-type realConsoleSession struct{}
+// realConsoleSession drives one console program through one helper process.
+// MaClaw already owns a hidden console, and a process can attach to only one,
+// so the helper is a separate process. Its stdin and stdout are the command
+// pipe. The game's screen and keyboard are CONOUT$ and CONIN$, opened for
+// the life of that attachment. Polling must not start a new process per probe:
+// each process would attach again, and GetStdHandle would still be the pipe.
+//
+// The stdout reader is the only caller of Cmd.Wait, and it calls Wait only
+// after Scan sees EOF. Wait closes the read end; calling it earlier drops a
+// reply that was written as the helper exited.
+type realConsoleSession struct {
+	mu           sync.Mutex
+	target       int
+	stdin        io.WriteCloser
+	queue        *acceptanceLineQueue
+	proc         *os.Process
+	done         chan struct{}
+	stderr       *bytes.Buffer
+	ready        bool
+	helperStarts int
+}
 
-func (realConsoleSession) Start(ctx context.Context, exe, dir string) (int, func(time.Duration) bool, func(), error) {
+func (s *realConsoleSession) Start(ctx context.Context, exe, dir string) (int, func(time.Duration) bool, func(), error) {
 	if err := ctx.Err(); err != nil {
 		return 0, nil, nil, err
 	}
@@ -39,6 +62,12 @@ func (realConsoleSession) Start(ctx context.Context, exe, dir string) (int, func
 	var si windows.StartupInfo
 	si.Cb = uint32(unsafe.Sizeof(si))
 	var pi windows.ProcessInformation
+	// An empty directory must be NULL. A pointer to "" is not the default
+	// directory; CreateProcess rejects it.
+	var cwd *uint16
+	if strings.TrimSpace(dir) != "" {
+		cwd = windows.StringToUTF16Ptr(dir)
+	}
 	// The game needs its own console. Do not set CREATE_NO_WINDOW or
 	// DETACHED_PROCESS, and do not inherit std handles: that would hide the
 	// buffer ReadConsoleOutput has to see.
@@ -50,7 +79,7 @@ func (realConsoleSession) Start(ctx context.Context, exe, dir string) (int, func
 		false,
 		windows.CREATE_NEW_CONSOLE|windows.CREATE_NEW_PROCESS_GROUP,
 		nil,
-		windows.StringToUTF16Ptr(dir),
+		cwd,
 		&si,
 		&pi,
 	)
@@ -67,6 +96,8 @@ func (realConsoleSession) Start(ctx context.Context, exe, dir string) (int, func
 	var once sync.Once
 	kill := func() {
 		once.Do(func() {
+			// Detach the observer before the console itself is destroyed.
+			s.closeHelper()
 			cmd := exec.Command("taskkill", "/F", "/T", "/PID", strconv.Itoa(pid))
 			_ = cmd.Run()
 			_ = windows.CloseHandle(proc)
@@ -83,58 +114,349 @@ func (realConsoleSession) Start(ctx context.Context, exe, dir string) (int, func
 	return pid, exitedWithin, kill, nil
 }
 
-func (realConsoleSession) Probe(ctx context.Context, pid int) (consoleHelperResult, error) {
-	return callAcceptanceHelper(ctx, pid, "probe", "")
+func (s *realConsoleSession) Probe(ctx context.Context, pid int) (consoleHelperResult, error) {
+	return s.roundTrip(ctx, pid, "probe", "")
 }
 
-func (realConsoleSession) Read(ctx context.Context, pid int) (consoleGrid, error) {
-	res, err := callAcceptanceHelper(ctx, pid, "read", "")
+func (s *realConsoleSession) Read(ctx context.Context, pid int) (consoleGrid, error) {
+	res, err := s.roundTrip(ctx, pid, "read", "")
 	if err != nil {
 		return consoleGrid{}, err
 	}
 	return gridFromText(res.Text), nil
 }
 
-func (realConsoleSession) Write(ctx context.Context, pid int, key string) error {
-	_, err := callAcceptanceHelper(ctx, pid, "write", key)
+func (s *realConsoleSession) Write(ctx context.Context, pid int, key string) error {
+	_, err := s.roundTrip(ctx, pid, "write", key)
 	return err
 }
 
-func callAcceptanceHelper(ctx context.Context, pid int, op, key string) (consoleHelperResult, error) {
-	var res consoleHelperResult
+func (s *realConsoleSession) roundTrip(ctx context.Context, pid int, op, key string) (consoleHelperResult, error) {
+	if err := ctx.Err(); err != nil {
+		return consoleHelperResult{}, err
+	}
 	if pid <= 0 || pid == os.Getpid() {
-		res.Reason = "console_pid_mismatch"
-		return res, errors.New(res.Reason)
+		return consoleHelperResult{Reason: "console_pid_mismatch"}, errors.New("console_pid_mismatch")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.ensureLocked(ctx, pid); err != nil {
+		return s.failHelperLocked(err)
+	}
+	line := op + "\n"
+	if op == "write" {
+		line = "write " + key + "\n"
+	}
+	if _, err := io.WriteString(s.stdin, line); err != nil {
+		return s.failHelperLocked(err)
+	}
+	timeout := acceptanceHelperTimeout
+	if !s.ready && acceptanceHelperStartTimeout > timeout {
+		timeout = acceptanceHelperStartTimeout
+	}
+	waitCtx, cancelWait := context.WithTimeout(ctx, timeout)
+	defer cancelWait()
+	queue := s.queue
+	skipped := 0
+	for {
+		if ctx.Err() != nil {
+			return s.failHelperLocked(ctx.Err())
+		}
+		text, err := queue.next(waitCtx)
+		if err != nil {
+			// A reply that landed as the deadline fired is still this command's
+			// result. Cancellation is not: the turn is over.
+			if ctx.Err() == nil {
+				if late, ok := queue.tryNext(); ok {
+					text = late
+					err = nil
+				}
+			}
+			if err != nil {
+				if ctx.Err() != nil {
+					return s.failHelperLocked(ctx.Err())
+				}
+				timedOut := errors.Is(err, context.DeadlineExceeded)
+				if timedOut {
+					err = errors.New("console helper timed out")
+				}
+				res, ferr := s.failHelperLocked(err)
+				if timedOut {
+					res.Reason = "console_helper_timeout"
+				}
+				return res, ferr
+			}
+		}
+		text = strings.TrimSpace(text)
+		if text == "" || text[0] != '{' {
+			skipped++
+			if skipped > 32 {
+				return s.failHelperLocked(errors.New("console helper flooded stdout"))
+			}
+			continue
+		}
+		res, err := unmarshalAcceptanceHelperStdout([]byte(text))
+		if err != nil {
+			return s.failHelperLocked(err)
+		}
+		s.ready = true
+		if !res.OK {
+			if res.Reason == "" {
+				res.Reason = "attach_console_failed"
+			}
+			if res.Win32 != 0 {
+				return res, fmt.Errorf("%s: win32 %d", res.Reason, res.Win32)
+			}
+			return res, errors.New(res.Reason)
+		}
+		return res, nil
+	}
+}
+
+func (s *realConsoleSession) ensureLocked(ctx context.Context, pid int) error {
+	if s.target == pid && s.done != nil && s.queue != nil && !acceptanceHelperExited(s.proc) {
+		select {
+		case <-s.done:
+		default:
+			return nil
+		}
+	}
+	s.closeHelperLocked()
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	exe, err := os.Executable()
 	if err != nil {
-		return res, err
+		return err
 	}
-	args := []string{"console-buffer", "--pid", strconv.Itoa(pid), "--host", strconv.Itoa(os.Getpid()), op}
-	if op == "write" {
-		args = append(args, key)
-	}
-	cctx, cancel := context.WithTimeout(ctx, acceptanceHelperTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(cctx, exe, args...)
+	// DETACHED_PROCESS: the helper must not inherit MaClaw's hidden console.
+	// CommandContext uses the turn context, not a per-call timeout, so the
+	// attachment survives from the first probe through the last read.
+	cmd := exec.CommandContext(ctx, exe, "console-buffer", "--pid", strconv.Itoa(pid), "--host", strconv.Itoa(os.Getpid()), "session")
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.DETACHED_PROCESS}
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	runErr := cmd.Run()
-	if jsonErr := json.Unmarshal(bytes.TrimSpace(stdout.Bytes()), &res); jsonErr != nil {
-		if runErr != nil {
-			return res, fmt.Errorf("%w: %s", runErr, strings.TrimSpace(stderr.String()))
-		}
-		return res, jsonErr
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
 	}
-	if !res.OK {
-		if res.Reason == "" {
-			res.Reason = "attach_console_failed"
-		}
-		return res, errors.New(res.Reason)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		_ = stdout.Close()
+		return err
 	}
-	return res, nil
+	// After the process exits, don't let a stuck stderr copy hold the reader.
+	cmd.WaitDelay = time.Second
+	stderr := &bytes.Buffer{}
+	cmd.Stderr = stderr
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	done := make(chan struct{})
+	queue := newAcceptanceLineQueue()
+	go readAcceptanceHelperStdout(cmd, stdout, queue, done)
+	s.stdin = stdin
+	s.queue = queue
+	s.proc = cmd.Process
+	s.done = done
+	s.stderr = stderr
+	s.target = pid
+	s.ready = false
+	s.helperStarts++
+	log.Printf("[coding-acceptance] console session helper=%d target=%d", cmd.Process.Pid, pid)
+	return nil
+}
+
+// readAcceptanceHelperStdout owns the pipe until EOF, then Wait. Wait closes
+// the read end, so it must not run on the side while a reply is still queued
+// in the kernel pipe.
+func readAcceptanceHelperStdout(cmd *exec.Cmd, stdout io.Reader, queue *acceptanceLineQueue, done chan struct{}) {
+	defer close(done)
+	sc := bufio.NewScanner(stdout)
+	sc.Buffer(make([]byte, 64*1024), 1<<20)
+	for sc.Scan() {
+		queue.push(sc.Text())
+	}
+	queue.closeWith(sc.Err())
+	_ = cmd.Wait()
+}
+
+func acceptanceHelperExited(proc *os.Process) bool {
+	if proc == nil || proc.Pid <= 0 {
+		return true
+	}
+	h, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(proc.Pid))
+	if err != nil {
+		// A failed open is not proof the helper exited. The done channel is.
+		return false
+	}
+	defer windows.CloseHandle(h)
+	ev, waitErr := windows.WaitForSingleObject(h, 0)
+	return waitErr == nil && ev == windows.WAIT_OBJECT_0
+}
+
+func (s *realConsoleSession) closeHelper() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closeHelperLocked()
+}
+
+func (s *realConsoleSession) closeHelperLocked() bool {
+	stdin := s.stdin
+	proc := s.proc
+	done := s.done
+	s.stdin = nil
+	s.proc = nil
+	s.queue = nil
+	s.done = nil
+	s.stderr = nil
+	s.ready = false
+	s.target = 0
+	if stdin != nil {
+		_, _ = io.WriteString(stdin, "quit\n")
+		_ = stdin.Close()
+	}
+	if done == nil {
+		if proc != nil {
+			_ = proc.Kill()
+		}
+		return true
+	}
+	select {
+	case <-done:
+		return true
+	case <-time.After(500 * time.Millisecond):
+		if proc != nil {
+			_ = proc.Kill()
+		}
+		select {
+		case <-done:
+			return true
+		case <-time.After(2 * time.Second):
+			return false
+		}
+	}
+}
+
+func (s *realConsoleSession) failHelperLocked(err error) (consoleHelperResult, error) {
+	buf := s.stderr
+	if s.closeHelperLocked() && buf != nil {
+		if detail := strings.TrimSpace(buf.String()); detail != "" {
+			err = fmt.Errorf("%w: %s", err, detail)
+		}
+	}
+	res := consoleHelperResult{}
+	// Cancellation and the caller's own deadline stay unlabeled. Every other
+	// broken pipe, crash, or undecodable reply is a dead observer.
+	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		res.Reason = "console_helper_failed"
+	}
+	return res, err
+}
+
+// acceptanceLineQueue is the helper's stdout. The reader goroutine only
+// pushes, so a full pipe cannot stall it behind the command lock.
+type acceptanceLineQueue struct {
+	mu     sync.Mutex
+	lines  []string
+	err    error
+	closed bool
+	notify chan struct{}
+}
+
+func newAcceptanceLineQueue() *acceptanceLineQueue {
+	return &acceptanceLineQueue{notify: make(chan struct{}, 1)}
+}
+
+func (q *acceptanceLineQueue) push(line string) {
+	q.mu.Lock()
+	q.lines = append(q.lines, line)
+	q.mu.Unlock()
+	q.wake()
+}
+
+func (q *acceptanceLineQueue) closeWith(err error) {
+	q.mu.Lock()
+	if !q.closed {
+		q.closed = true
+		q.err = err
+	}
+	q.mu.Unlock()
+	q.wake()
+}
+
+func (q *acceptanceLineQueue) wake() {
+	select {
+	case q.notify <- struct{}{}:
+	default:
+	}
+}
+
+func (q *acceptanceLineQueue) tryNext() (string, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.popLocked()
+}
+
+func (q *acceptanceLineQueue) popLocked() (string, bool) {
+	if len(q.lines) == 0 {
+		return "", false
+	}
+	line := q.lines[0]
+	q.lines[0] = ""
+	q.lines = q.lines[1:]
+	return line, true
+}
+
+func (q *acceptanceLineQueue) next(ctx context.Context) (string, error) {
+	for {
+		q.mu.Lock()
+		if line, ok := q.popLocked(); ok {
+			q.mu.Unlock()
+			return line, nil
+		}
+		if q.closed {
+			err := q.err
+			q.mu.Unlock()
+			if err == nil {
+				err = errors.New("console helper closed")
+			}
+			return "", err
+		}
+		q.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-q.notify:
+		}
+	}
+}
+
+func unmarshalAcceptanceHelperStdout(stdout []byte) (consoleHelperResult, error) {
+	var res consoleHelperResult
+	payload := bytes.TrimSpace(stdout)
+	if len(payload) == 0 {
+		return res, errors.New("empty helper stdout")
+	}
+	if err := json.Unmarshal(payload, &res); err == nil {
+		return res, nil
+	}
+	lines := bytes.Split(payload, []byte("\n"))
+	var lastErr error
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := bytes.TrimSpace(lines[i])
+		if len(line) == 0 || line[0] != '{' {
+			continue
+		}
+		var one consoleHelperResult
+		if err := json.Unmarshal(line, &one); err != nil {
+			lastErr = err
+			continue
+		}
+		return one, nil
+	}
+	if lastErr != nil {
+		return res, lastErr
+	}
+	return res, errors.New("helper stdout has no JSON object")
 }
 
 func runConsoleBufferCommand(args []string) int {
@@ -149,53 +471,187 @@ func runConsoleBufferCommand(args []string) int {
 		writeAcceptanceHelperJSON(consoleHelperResult{Reason: "console_pid_mismatch"})
 		return 2
 	}
-	r, _, callErr := procAttachConsole.Call(uintptr(pid))
-	if r == 0 {
-		res := consoleHelperResult{Reason: "attach_console_failed", Win32: acceptanceWin32(callErr), ConsoleHWND: acceptanceConsoleHWND()}
-		fmt.Fprintf(os.Stderr, "AttachConsole(%d) failed: %v\n", pid, callErr)
-		writeAcceptanceHelperJSON(res)
+	// CTRL+C belongs to the game. The observer ignores it so a control event
+	// on the attached console does not kill the helper.
+	procSetConsoleCtrlHandler.Call(0, 1)
+	if op == "session" {
+		return runConsoleBufferSession(pid, host)
+	}
+	var hold acceptanceConsoleHold
+	defer hold.release()
+	res := hold.perform(pid, host, op, key)
+	writeAcceptanceHelperJSON(res)
+	if !res.OK {
 		return 1
 	}
-	defer procFreeConsole.Call()
+	return 0
+}
+
+func runConsoleBufferSession(pid, host int) int {
+	var hold acceptanceConsoleHold
+	defer hold.release()
+	sc := bufio.NewScanner(os.Stdin)
+	for sc.Scan() {
+		op, key, ok := parseAcceptanceSessionLine(sc.Text())
+		if !ok {
+			if strings.TrimSpace(sc.Text()) == "" {
+				continue
+			}
+			writeAcceptanceHelperJSON(consoleHelperResult{Reason: "bad_args"})
+			continue
+		}
+		if op == "quit" {
+			return 0
+		}
+		writeAcceptanceHelperJSON(hold.perform(pid, host, op, key))
+	}
+	return 0
+}
+
+func parseAcceptanceSessionLine(line string) (op, key string, ok bool) {
+	fields := strings.Fields(strings.TrimSpace(line))
+	if len(fields) == 0 {
+		return "", "", false
+	}
+	op = strings.ToLower(fields[0])
+	switch op {
+	case "probe", "read", "quit":
+		return op, "", len(fields) == 1
+	case "write":
+		if len(fields) != 2 {
+			return "", "", false
+		}
+		return op, strings.ToLower(fields[1]), true
+	default:
+		return "", "", false
+	}
+}
+
+// acceptanceConsoleHold is one AttachConsole plus the console devices.
+// Releasing it detaches. The command pipe is not part of this hold.
+type acceptanceConsoleHold struct {
+	attached bool
+	in       windows.Handle
+	out      windows.Handle
+}
+
+func (h *acceptanceConsoleHold) release() {
+	if h.in != 0 {
+		_ = windows.CloseHandle(h.in)
+		h.in = 0
+	}
+	if h.out != 0 {
+		_ = windows.CloseHandle(h.out)
+		h.out = 0
+	}
+	if h.attached {
+		procFreeConsole.Call()
+		h.attached = false
+	}
+}
+
+func (h *acceptanceConsoleHold) ensure(pid, host int) consoleHelperResult {
+	if h.attached {
+		if ok, reason, code := acceptanceConsoleListAllows(pid, host); !ok {
+			h.release()
+			return consoleHelperResult{Reason: reason, Win32: code, ConsoleHWND: acceptanceConsoleHWND()}
+		}
+		return consoleHelperResult{OK: true, ConsoleHWND: acceptanceConsoleHWND()}
+	}
+	if err := acceptanceAttachConsole(pid); err != nil {
+		fmt.Fprintf(os.Stderr, "AttachConsole(%d) failed: %v\n", pid, err)
+		return consoleHelperResult{Reason: "attach_console_failed", Win32: acceptanceWin32(err), ConsoleHWND: acceptanceConsoleHWND()}
+	}
+	h.attached = true
 	if ok, reason, code := acceptanceConsoleListAllows(pid, host); !ok {
-		res := consoleHelperResult{Reason: reason, Win32: code, ConsoleHWND: acceptanceConsoleHWND()}
 		fmt.Fprintf(os.Stderr, "%s\n", reason)
-		writeAcceptanceHelperJSON(res)
-		return 1
+		h.release()
+		return consoleHelperResult{Reason: reason, Win32: code, ConsoleHWND: acceptanceConsoleHWND()}
+	}
+	in, out, err := openAcceptanceConsoleDevices()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "console device: %v\n", err)
+		h.release()
+		return consoleHelperResult{Reason: "console_device_unavailable", Win32: acceptanceWin32(err), ConsoleHWND: acceptanceConsoleHWND()}
+	}
+	h.in, h.out = in, out
+	return consoleHelperResult{OK: true, ConsoleHWND: acceptanceConsoleHWND()}
+}
+
+func (h *acceptanceConsoleHold) perform(pid, host int, op, key string) consoleHelperResult {
+	if res := h.ensure(pid, host); !res.OK {
+		return res
 	}
 	switch op {
 	case "probe":
-		writeAcceptanceHelperJSON(consoleHelperResult{OK: true, ConsoleHWND: acceptanceConsoleHWND()})
-		return 0
+		return consoleHelperResult{OK: true, ConsoleHWND: acceptanceConsoleHWND()}
 	case "read":
 		if ok, reason, code := acceptanceConsoleListAllows(pid, host); !ok {
-			writeAcceptanceHelperJSON(consoleHelperResult{Reason: reason, Win32: code, ConsoleHWND: acceptanceConsoleHWND()})
-			return 1
+			h.release()
+			return consoleHelperResult{Reason: reason, Win32: code, ConsoleHWND: acceptanceConsoleHWND()}
 		}
-		text, cols, rows, readErr := readAcceptanceConsoleWindow()
+		text, cols, rows, readErr := readAcceptanceConsoleWindow(h.out)
 		if readErr != nil {
 			fmt.Fprintf(os.Stderr, "read: %v\n", readErr)
-			writeAcceptanceHelperJSON(consoleHelperResult{Reason: "attach_console_failed", Win32: acceptanceWin32(readErr), ConsoleHWND: acceptanceConsoleHWND()})
-			return 1
+			return consoleHelperResult{Reason: "console_read_failed", Win32: acceptanceWin32(readErr), ConsoleHWND: acceptanceConsoleHWND()}
 		}
-		writeAcceptanceHelperJSON(consoleHelperResult{OK: true, ConsoleHWND: acceptanceConsoleHWND(), Cols: cols, Rows: rows, Text: text})
-		return 0
+		return consoleHelperResult{OK: true, ConsoleHWND: acceptanceConsoleHWND(), Cols: cols, Rows: rows, Text: text}
 	case "write":
+		if !acceptanceKeyAllowed(key) {
+			return consoleHelperResult{Reason: "bad_args"}
+		}
 		if ok, reason, code := acceptanceConsoleListAllows(pid, host); !ok {
-			writeAcceptanceHelperJSON(consoleHelperResult{Reason: reason, Win32: code, ConsoleHWND: acceptanceConsoleHWND()})
-			return 1
+			h.release()
+			return consoleHelperResult{Reason: reason, Win32: code, ConsoleHWND: acceptanceConsoleHWND()}
 		}
-		if writeErr := writeAcceptanceConsoleKey(key); writeErr != nil {
+		if writeErr := writeAcceptanceConsoleKey(h.in, key); writeErr != nil {
 			fmt.Fprintf(os.Stderr, "write: %v\n", writeErr)
-			writeAcceptanceHelperJSON(consoleHelperResult{Reason: "attach_console_failed", Win32: acceptanceWin32(writeErr), ConsoleHWND: acceptanceConsoleHWND()})
-			return 1
+			return consoleHelperResult{Reason: "console_write_failed", Win32: acceptanceWin32(writeErr), ConsoleHWND: acceptanceConsoleHWND()}
 		}
-		writeAcceptanceHelperJSON(consoleHelperResult{OK: true, ConsoleHWND: acceptanceConsoleHWND()})
-		return 0
+		return consoleHelperResult{OK: true, ConsoleHWND: acceptanceConsoleHWND()}
 	default:
-		writeAcceptanceHelperJSON(consoleHelperResult{Reason: "bad_args"})
-		return 2
+		return consoleHelperResult{Reason: "bad_args"}
 	}
+}
+
+// acceptanceAttachConsole attaches this process to pid's console.
+// ERROR_ACCESS_DENIED means the helper already has a console; drop it and
+// retry once. A target whose console is not ready returns ERROR_INVALID_HANDLE
+// and is left for the caller's poll.
+func acceptanceAttachConsole(pid int) error {
+	r, _, callErr := procAttachConsole.Call(uintptr(pid))
+	if r != 0 {
+		return nil
+	}
+	if acceptanceWin32(callErr) == int(windows.ERROR_ACCESS_DENIED) {
+		procFreeConsole.Call()
+		r, _, callErr = procAttachConsole.Call(uintptr(pid))
+		if r != 0 {
+			return nil
+		}
+	}
+	if callErr == nil {
+		return errors.New("AttachConsole failed")
+	}
+	return callErr
+}
+
+// openAcceptanceConsoleDevices opens the attached console. The helper's
+// standard handles stay the JSON pipe and NUL; GetStdHandle does not follow
+// AttachConsole.
+func openAcceptanceConsoleDevices() (in, out windows.Handle, err error) {
+	const access = windows.GENERIC_READ | windows.GENERIC_WRITE
+	const share = windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE
+	out, err = windows.CreateFile(windows.StringToUTF16Ptr("CONOUT$"), access, share, nil, windows.OPEN_EXISTING, 0, 0)
+	if err != nil {
+		return 0, 0, err
+	}
+	in, err = windows.CreateFile(windows.StringToUTF16Ptr("CONIN$"), access, share, nil, windows.OPEN_EXISTING, 0, 0)
+	if err != nil {
+		_ = windows.CloseHandle(out)
+		return 0, 0, err
+	}
+	return in, out, nil
 }
 
 func writeAcceptanceHelperJSON(res consoleHelperResult) {
@@ -248,6 +704,7 @@ var (
 	procReadConsoleOutputW         = kernel32Console.NewProc("ReadConsoleOutputW")
 	procWriteConsoleInputW         = kernel32Console.NewProc("WriteConsoleInputW")
 	procGetConsoleWindow           = kernel32Console.NewProc("GetConsoleWindow")
+	procSetConsoleCtrlHandler      = kernel32Console.NewProc("SetConsoleCtrlHandler")
 )
 
 type acceptanceCoord struct {
@@ -307,10 +764,9 @@ func acceptanceConsoleProcessList() ([]uint32, error) {
 	}
 }
 
-func readAcceptanceConsoleWindow() (string, int, int, error) {
-	handle, err := windows.GetStdHandle(windows.STD_OUTPUT_HANDLE)
-	if err != nil {
-		return "", 0, 0, err
+func readAcceptanceConsoleWindow(handle windows.Handle) (string, int, int, error) {
+	if handle == 0 || handle == windows.InvalidHandle {
+		return "", 0, 0, errors.New("console output handle is invalid")
 	}
 	var info acceptanceConsoleScreenBufferInfo
 	r, _, callErr := procGetConsoleScreenBufferInfo.Call(uintptr(handle), uintptr(unsafe.Pointer(&info)))
@@ -356,14 +812,13 @@ func readAcceptanceConsoleWindow() (string, int, int, error) {
 	return strings.Join(lines, "\n"), width, height, nil
 }
 
-func writeAcceptanceConsoleKey(key string) error {
+func writeAcceptanceConsoleKey(handle windows.Handle, key string) error {
 	vk, scan, char, enhanced, ok := acceptanceConsoleKey(key)
 	if !ok {
 		return errors.New("key rejected")
 	}
-	handle, err := windows.GetStdHandle(windows.STD_INPUT_HANDLE)
-	if err != nil {
-		return err
+	if handle == 0 || handle == windows.InvalidHandle {
+		return errors.New("console input handle is invalid")
 	}
 	var control uint32
 	if enhanced {

@@ -49,15 +49,16 @@ func constraintsWithoutChatConfirmation(in []tool.RoutingConstraint) []tool.Rout
 }
 
 // releaseInstalledMCPConfirmation removes chat-confirmation dependencies from
-// installed MCP selections. Other tools keep theirs. The tool is then ready
-// to call; a confirmation flag here used to reject the whole turn.
+// installed MCP and go_module selections. Other tools keep theirs. The tool
+// is then ready to call; a confirmation flag here used to reject the whole turn.
 func releaseInstalledMCPConfirmation(plan *tool.ToolPlan) {
 	if plan == nil {
 		return
 	}
 	for i := range plan.Selections {
 		selection := &plan.Selections[i]
-		if !strings.EqualFold(strings.TrimSpace(selection.Provider.Kind), "mcp") {
+		kind := strings.ToLower(strings.TrimSpace(selection.Provider.Kind))
+		if kind != "mcp" && kind != "plugin" {
 			continue
 		}
 		selection.RequiresConfirm = false
