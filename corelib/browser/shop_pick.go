@@ -151,6 +151,9 @@ func (s *BrowserAgentSession) ShopPick(query, prefer string, index int) (*Browse
 	if err := json.Unmarshal([]byte(strings.TrimSpace(raw)), &page); err != nil {
 		return nil, ShopPickResult{}, fmt.Errorf("parse shopping results: %w", err)
 	}
+	if len(page.Candidates) == 0 {
+		page = s.shopPickOtherPage(page)
+	}
 	picked, ranked, err := PickShopProduct(page.Candidates, query, prefer, index)
 	if err != nil {
 		return nil, ShopPickResult{}, err
@@ -161,6 +164,53 @@ func (s *BrowserAgentSession) ShopPick(query, prefer string, index int) (*Browse
 		return nil, result, err
 	}
 	return action, result, nil
+}
+
+// shopPickOtherPage re-runs the card extraction on the other open tabs of the
+// same site root. A pick that followed a dead product page (blocked listing,
+// pruned tab) otherwise errors "no product links" while the search tab it
+// came from is still open — the model then navigates back by hand, spawns
+// another duplicate tab, and the repeat guard stops the whole run
+// (bot_d02ef99d, run_f8d3f9bf). On a hit the found tab stays active; on a
+// miss the original tab is restored and the caller reports the page as is.
+func (s *BrowserAgentSession) shopPickOtherPage(page shopProductExtraction) shopProductExtraction {
+	current := activeTargetID(s.session)
+	root := loggedInSiteRoot(hostFromURL(page.PageURL))
+	if root == "" || s.session == nil {
+		return page
+	}
+	pages, err := s.session.ListPages()
+	if err != nil {
+		return page
+	}
+	tried := 0
+	for _, p := range pages {
+		if tried >= 4 {
+			break
+		}
+		if p.Type != "page" || p.ID == "" || p.ID == current {
+			continue
+		}
+		if loggedInSiteRoot(hostFromURL(p.URL)) != root {
+			continue
+		}
+		tried++
+		if err := s.session.SwitchPage(p.ID); err != nil {
+			continue
+		}
+		raw, err := s.session.EvalTimeout(shopProductCandidatesJS, 5*time.Second)
+		if err != nil {
+			continue
+		}
+		var next shopProductExtraction
+		if err := json.Unmarshal([]byte(strings.TrimSpace(raw)), &next); err == nil && len(next.Candidates) > 0 {
+			return next
+		}
+	}
+	if current != "" {
+		_ = s.session.SwitchPage(current)
+	}
+	return page
 }
 
 // PickShopProduct ranks extracted product cards. Index is 1-based into the
