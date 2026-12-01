@@ -764,8 +764,12 @@ func (s *Service) RegisterHubFromIP(ctx context.Context, req RegisterHubRequest,
 			return nil, err
 		}
 		unlockRegistration()
+		// Mail is only a convenience. The Hub is already pending and an
+		// administrator can confirm it by hand, so a full mailbox must not
+		// discard the credentials the Hub needs.
 		if err := s.mailer.SendHubRegistrationConfirmation(ctx, existing.OwnerEmail, confirmURL, existing.Name); err != nil {
-			return nil, err
+			log.Printf("[hubs] registration confirmation email failed for hub %s: %v", existing.ID, err)
+			result.Message = "Hub registration is pending confirmation; email was not sent, an administrator can confirm it manually"
 		}
 		return result, nil
 	}
@@ -840,11 +844,15 @@ func (s *Service) RegisterHubFromIP(ctx context.Context, req RegisterHubRequest,
 		return nil, err
 	}
 	unlockRegistration()
+	message := "Hub registration confirmation sent"
+	// Mail is only a convenience. Keep the pending registration and its
+	// credentials so an administrator can confirm the Hub by hand.
 	if err := s.mailer.SendHubRegistrationConfirmation(ctx, hub.OwnerEmail, confirmURL, hub.Name); err != nil {
-		return nil, err
+		log.Printf("[hubs] registration confirmation email failed for hub %s: %v", hub.ID, err)
+		message = "Hub registration is pending confirmation; email was not sent, an administrator can confirm it manually"
 	}
 
-	return &RegisterHubResult{HubID: hub.ID, HubSecret: rawSecret, PendingConfirmation: true, Message: "Hub registration confirmation sent"}, nil
+	return &RegisterHubResult{HubID: hub.ID, HubSecret: rawSecret, PendingConfirmation: true, Message: message}, nil
 }
 
 func (s *Service) findHubByRegistrationIdentity(ctx context.Context, installationID string, req RegisterHubRequest) (*store.HubInstance, error) {
