@@ -46,6 +46,7 @@ func TestCheckoutGateStopsEveryActionUntilThePersonConfirms(t *testing.T) {
 		{"computer", map[string]any{"actions": []any{map[string]any{"type": "keypress", "keys": []any{"ENTER"}}}}},
 		{"task_run", map[string]any{"steps": []any{map[string]any{"action": "click", "params": map[string]string{"text": "立即支付"}}}}},
 		{"script", map[string]any{"script": `document.querySelector('button').innerText.includes('提交订单'); button.click()`}},
+		{"navigate", map[string]any{"url": "https://trade.jd.com/shopping-order/getOrderInfo.action"}},
 	}
 	for _, action := range actions {
 		ask, hold := desktopHoldCheckout(context.Background(), scope, nil, ":1", action.name, action.args)
@@ -56,6 +57,10 @@ func TestCheckoutGateStopsEveryActionUntilThePersonConfirms(t *testing.T) {
 	addAsk, addHold := desktopHoldCheckout(context.Background(), scope, nil, ":1", "click", map[string]any{"text": "加入购物车"})
 	if addHold || addAsk != "" {
 		t.Fatalf("add to cart held: %q", addAsk)
+	}
+	navAsk, navHold := desktopHoldCheckout(context.Background(), scope, nil, ":1", "navigate", map[string]any{"url": "https://item.jd.com/100012043978.html"})
+	if navHold || navAsk != "" {
+		t.Fatalf("product-page navigate held: %q", navAsk)
 	}
 	if _, ok := browser.RecordCheckoutConfirmation("tenant-a:alice", "确认支付 ¥88"); !ok {
 		t.Fatal("record")

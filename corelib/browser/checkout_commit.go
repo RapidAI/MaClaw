@@ -253,12 +253,23 @@ func checkoutCommitURL(raw string) bool {
 	if !ok {
 		return false
 	}
-	for _, m := range []string{"/checkout", "/cashier", "/payment", "/pay/", "submit-order", "submitorder", "place-order", "placeorder", "confirm-order", "order/confirm", "trade/confirm"} {
+	for _, m := range []string{"/checkout", "/cashier", "/payment", "/pay/", "submit-order", "submitorder", "place-order", "placeorder", "confirm-order", "order/confirm", "trade/confirm", "getorderinfo", "shopping-order", "order-submit", "ordersubmit"} {
 		if strings.Contains(blob, m) {
 			return true
 		}
 	}
 	return false
+}
+
+// CheckoutCommitTarget reports a navigate whose destination is an
+// order-submit or cashier endpoint — committing the order by URL instead of
+// by clicking its button. The desktop gate holds it for confirmation exactly
+// like a click on the submit control.
+func CheckoutCommitTarget(raw string) (CheckoutTarget, bool) {
+	if !checkoutCommitURL(raw) {
+		return CheckoutTarget{}, false
+	}
+	return CheckoutTarget{Name: "提交订单", Text: raw, URL: raw, Submits: true}, true
 }
 
 func parseCheckoutURL(raw string) (string, bool) {

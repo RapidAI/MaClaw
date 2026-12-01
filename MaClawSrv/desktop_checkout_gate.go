@@ -144,6 +144,14 @@ func desktopCheckoutTargets(ctx context.Context, scope agentruntime.Scope, sessi
 			script = desktopArg(args, "name")
 		}
 		return []browser.CheckoutTarget{{Name: "页面脚本", Text: script, Context: page.Context, URL: page.URL, Submits: true}}
+	case "navigate":
+		// Typing an order-submit or cashier URL into navigate commits the
+		// order without ever touching its button — JD's getOrderInfo.action
+		// is the same endpoint the 提交订单 click posts to.
+		if target, ok := browser.CheckoutCommitTarget(desktopArg(args, "url")); ok {
+			return []browser.CheckoutTarget{target}
+		}
+		return nil
 	case "task_run":
 		return desktopTaskCheckoutTargets(session, args["steps"], page)
 	case "app_run", "computer":
