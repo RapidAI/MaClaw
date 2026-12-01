@@ -526,7 +526,7 @@ function App() {
     }, []);
     const showAppEntryEnabled = config?.show_app_entry !== false;
     const showWorkflowEntryEnabled = config?.show_workflow_entry !== false;
-    const pluginsEnabled = config?.plugins_enabled === true;
+    const pluginsEnabled = (config as any)?.plugins_enabled === true;
 	const showUtilitiesEntryEnabled = (config as any)?.show_utilities_entry !== false;
     const showToolsEntryEnabled = (config as any)?.show_tools_entry !== false;
     useEffect(() => {
