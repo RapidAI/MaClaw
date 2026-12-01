@@ -219,6 +219,12 @@ void main() {
     expect(find.text('写文档'), findsOneWidget);
     expect(find.text('远程机'), findsNothing);
     expect(api.calls, contains('list:grant-cag-1'));
+    // Instances are provisioned on the Hub, so the phone offers only task
+    // creation: no new-instance button, no stop/resume on a card.
+    expect(find.text('新建任务'), findsOneWidget);
+    expect(find.text('新建实例'), findsNothing);
+    expect(find.text('停止'), findsNothing);
+    expect(find.text('恢复'), findsNothing);
     await teardownTree(tester);
   });
 

@@ -161,16 +161,6 @@ class _CloudScreenState extends ConsumerState<CloudScreen> {
           ),
         ],
       ),
-      floatingActionButton: list.maybeWhen(
-        data: (data) => data.enabled
-            ? FloatingActionButton.extended(
-                onPressed: () => _createInstance(context, ref),
-                icon: const Icon(Icons.add),
-                label: Text(context.S.cloudNewInstance),
-              )
-            : null,
-        orElse: () => null,
-      ),
       body: list.when(
         loading: () => const Center(child: CircularProgressIndicator()),
         error: (error, _) => _CloudMessage(
@@ -239,28 +229,6 @@ class _InstanceCard extends ConsumerWidget {
             const SizedBox(height: AppSpacing.sm),
             Row(
               children: [
-                if (instance.canStop)
-                  TextButton(
-                    onPressed: () => _act(
-                      context,
-                      ref,
-                      () => ref
-                          .read(cloudApiProvider)!
-                          .stopInstance(instance.id),
-                    ),
-                    child: Text(context.S.stop),
-                  ),
-                if (instance.canResume)
-                  TextButton(
-                    onPressed: () => _act(
-                      context,
-                      ref,
-                      () => ref
-                          .read(cloudApiProvider)!
-                          .resumeInstance(instance.id),
-                    ),
-                    child: Text(context.S.resume),
-                  ),
                 TextButton(
                   onPressed: () => showCloudCreateTask(context, ref, instance),
                   child: Text(context.S.cloudNewTask),
@@ -321,23 +289,6 @@ class _InstanceCard extends ConsumerWidget {
       ),
     );
   }
-
-  Future<void> _act(
-    BuildContext context,
-    WidgetRef ref,
-    Future<CloudInstance> Function() call,
-  ) async {
-    try {
-      await call();
-      ref.invalidate(cloudInstancesProvider);
-    } catch (error) {
-      if (!context.mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(failureMessage(error))),
-      );
-    }
-  }
-
 }
 
 /// Opens one cloud-task chat and remembers it as the reopen target.
@@ -1470,18 +1421,3 @@ Future<String?> _ask(BuildContext context, String title) {
   );
 }
 
-Future<void> _createInstance(BuildContext context, WidgetRef ref) async {
-  final name = await _ask(context, context.S.cloudNewInstance);
-  if (name == null || name.trim().isEmpty || !context.mounted) return;
-  final api = ref.read(cloudApiProvider);
-  if (api == null) return;
-  try {
-    await api.createInstance(name: name.trim());
-    ref.invalidate(cloudInstancesProvider);
-  } catch (error) {
-    if (!context.mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(failureMessage(error))),
-    );
-  }
-}
