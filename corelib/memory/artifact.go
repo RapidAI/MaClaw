@@ -64,3 +64,18 @@ func (s *Store) UpsertTaskArtifact(opts TaskArtifactUpsertOptions) (UpsertResult
 		DisableContentDedup: opts.DisableContentDedup,
 	})
 }
+
+// RestoreTaskArtifactEntry re-writes a captured task-artifact entry under its
+// own ID, reverting it to a prior content/tags state. It is the rollback path
+// for task-git binding flushes that fail after the forward UpsertTaskArtifact:
+// restoring the exact captured entry by ID keeps project-sediment tags and
+// avoids re-running the dedup/merge pipeline of a fresh UpsertTaskArtifact.
+// It lives here (a corelib/memory write helper) so callers keep routing memory
+// writes through corelib instead of a raw per-entry upsert.
+func (s *Store) RestoreTaskArtifactEntry(entry Entry) error {
+	if s == nil {
+		return nil
+	}
+	_, err := s.UpsertEntryByID(entry)
+	return err
+}

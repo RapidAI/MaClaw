@@ -161,7 +161,7 @@ func (a *App) ConnectTaskGit(projectPath string, body CloudGitConnect) (CloudGit
 	if err := taskGitFlush(store); err != nil {
 		var rollbackErr error
 		if hadPreviousEntry {
-			_, rollbackErr = store.UpsertEntryByID(previousEntry)
+			rollbackErr = store.RestoreTaskArtifactEntry(previousEntry)
 		} else if result.EntryID != "" {
 			rollbackErr = store.DeleteEntryForHost(result.EntryID)
 		}

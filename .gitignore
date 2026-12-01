@@ -119,6 +119,13 @@ hub/cmd/hub/hub.exe
 *.syso
 **/build/bin/*.exe
 
+# Recurring 1GB-scale build binaries that must never be re-committed
+# (filter-branch strips keep these out of history; this stops them re-entering).
+build/maclawsrv-*
+build/maclaw-hub*
+MaClawSrv/MaClawSrv
+maclaw-image-*.tar.gz
+
 # YOLO model weights (large binary files)
 corelib/yolo/weights/
 
@@ -201,6 +208,8 @@ hub/internal/httpapi/data/ve-files/
 /MaClawSrv.exe
 /MaClawSrv/maclawsrv_local.exe
 /MaClawSrv/maclaw_srv_linux*
+/maclawsrv
+/maclawsrv_linux
 /datasrv/maclaw-data-srv.exe
 build/deploy-ha/debug-*
 build/deploy-ha/agentnet.patch
