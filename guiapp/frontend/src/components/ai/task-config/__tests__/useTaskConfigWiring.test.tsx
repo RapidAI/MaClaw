@@ -1835,7 +1835,7 @@ describe('useTaskConfigWiring task type suggestion', () => {
             result.current.taskConfig.onDraftChange(withUserChosenTaskType(result.current.taskConfig.draft, 'chat'));
         });
         await act(async () => {
-            finishExpert({ expertId: '', confident: false, source: 'llm' });
+            finishExpert({ expertId: '', expertName: '', confident: false, source: 'llm' });
         });
         await waitFor(() => expect(create).toHaveBeenCalled());
         expect(suggest).not.toHaveBeenCalled();
