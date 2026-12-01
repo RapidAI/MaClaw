@@ -29,6 +29,7 @@ import {
     FileCompanionImportKnowledge,
     FileCompanionOpen,
     FileCompanionOpenArxiv,
+    FileCompanionOpenRemoteFile,
     FileCompanionSearchArxiv,
     FileCompanionOpenWebPage,
     ImportFileCompanionShare,
@@ -83,7 +84,8 @@ import { companionCodeMathToTex } from "./companionMathMarkdown";
 import { PaperResultCard } from "./PaperResultCard";
 import { CompanionFileCard, type CompanionFile } from "./CompanionFileCard";
 import { NoteResultCard } from "./NoteResultCard";
-import { FILE_COMPANION_OPEN_HINT, companionVideoNotePhrase, looksLikeArxivReference, looksLikeCompanionShare, noteStampAtLineStart, type NoteStampLine } from "./companionNoteSeek";
+import { FILE_COMPANION_OPEN_HINT, companionVideoNotePhrase, looksLikeArxivReference, looksLikeCompanionShare, looksLikeDirectFileURL, noteStampAtLineStart, type NoteStampLine } from "./companionNoteSeek";
+import { companionDiskPreviewRevision, companionPreviewEpochOnReopen } from "./companionPreviewEpoch";
 import { windowDragHandleProps, windowNoDragRegionProps } from "../../utils/windowDrag";
 import { AssistantTitleBarNotifications } from "../ai/AssistantTitleBarNotifications";
 import { BugReportButton } from "../ai/BugReportButton";
@@ -264,6 +266,8 @@ type CompanionDoc = {
     SessionID?: string;
     size?: number;
     Size?: number;
+    modified?: number;
+    Modified?: number;
     error?: string;
     Error?: string;
     readOnlyReason?: string;
@@ -380,6 +384,7 @@ type CompanionTab = {
     loadedHash: string;
     sessionId: string;
     size: number;
+    modified: number;
     error: string;
     draft: string;
     selection: string;
@@ -711,6 +716,7 @@ function tabFromDoc(doc: CompanionDoc, fallbackPath: string): CompanionTab {
         loadedHash: field(doc, "loadedHash", "LoadedHash", ""),
         sessionId: field(doc, "sessionId", "SessionID", ""),
         size: Number(field(doc, "size", "Size", 0)) || 0,
+        modified: Number(field(doc, "modified", "Modified", 0)) || 0,
         error: field(doc, "error", "Error", ""),
         draft: "",
         selection: "",
@@ -3664,7 +3670,7 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
                         draft: tab.draft,
                         selection: keepSelection ? tab.selection : "",
                         selectionStart: keepSelection ? tab.selectionStart : -1,
-                        previewEpoch: tab.previewEpoch,
+                        previewEpoch: companionPreviewEpochOnReopen(tab, next),
                         preview: keepsPreviewAcrossReload(next, tab.preview),
                     };
                 });
@@ -6096,7 +6102,7 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
         // Enter reaches here even when 确定 is disabled, so an empty box must
         // say so instead of doing nothing at all.
         if (!value) {
-            setArxivMessage(cs("请填写论文、页面或分享链接"));
+            setArxivMessage(cs("请填写论文、文件、页面或分享链接"));
             return;
         }
         if (looksLikeCompanionShare(value)) {
@@ -6104,12 +6110,13 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
             return;
         }
         const arxiv = looksLikeArxivReference(value);
+        const remoteFile = !arxiv && looksLikeDirectFileURL(value);
         arxivBusyRef.current = true;
         setArxivBusy(true);
         setArxivMessage("");
         try {
-            if (arxiv) {
-                const path = await FileCompanionOpenArxiv(value);
+            if (arxiv || remoteFile) {
+                const path = arxiv ? await FileCompanionOpenArxiv(value) : await FileCompanionOpenRemoteFile(value);
                 if (!path) {
                     setArxivMessage(cs("下载失败：没有拿到文件路径"));
                     return;
@@ -6137,6 +6144,7 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
                     loadedHash: "",
                     sessionId,
                     size: 0,
+                    modified: 0,
                     error: "",
                     draft: "",
                     selection: "",
@@ -6164,7 +6172,7 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
             setArxivInput("");
             closeOpenMenu(focusInsideOpenMenu());
         } catch (err) {
-            setArxivMessage(cs(bindingErrorText(err)) || (arxiv ? cs("下载失败") : cs("打开失败")));
+            setArxivMessage(cs(bindingErrorText(err)) || (arxiv || remoteFile ? cs("下载失败") : cs("打开失败")));
         } finally {
             arxivBusyRef.current = false;
             setArxivBusy(false);
@@ -6426,7 +6434,8 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
         absPath: activeTab.path,
         content: activeTab.content,
         updatedAt: activeTab.previewEpoch,
-    } : null, [activeTab?.name, activeTab?.path, activeTab?.content, activeTab?.previewEpoch]);
+        previewRevision: companionDiskPreviewRevision(activeTab.name, activeTab.size, activeTab.modified),
+    } : null, [activeTab?.name, activeTab?.path, activeTab?.content, activeTab?.previewEpoch, activeTab?.size, activeTab?.modified]);
     const paperNoticeText = companionPaperNotice(uiLang, paperNoticeCode);
 
     return (
@@ -6674,7 +6683,7 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
                                     aria-busy={arxivBusy}
                                     onClick={() => { void openReference(); }}
                                 >
-                                    {arxivBusy ? (looksLikeCompanionShare(arxivInput) ? cs("正在导入…") : looksLikeArxivReference(arxivInput) ? cs("下载中…") : cs("打开中…")) : cs("确定")}
+                                    {arxivBusy ? (looksLikeCompanionShare(arxivInput) ? cs("正在导入…") : (looksLikeArxivReference(arxivInput) || looksLikeDirectFileURL(arxivInput)) ? cs("下载中…") : cs("打开中…")) : cs("确定")}
                                 </button>
                                 <button
                                     type="button"

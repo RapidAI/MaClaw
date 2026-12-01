@@ -82,22 +82,44 @@ func setRemoteImageFetcher(fn func(ctx context.Context, rawURL string) ([]byte, 
 	remoteImageMu.Unlock()
 }
 
-// remoteImageDestination is the URL inside a Markdown image target. Angle
-// brackets and a trailing "title" are syntax, not part of the address. A
-// protocol-relative URL is fetched as https. Spaces inside <...> stay: they
-// belong to the address, unlike the title that follows an unbracketed URL.
-func remoteImageDestination(raw string) string {
+// markdownImageTarget is the destination inside a Markdown image, with the
+// angle brackets and the trailing "title" removed. Spaces inside <...> stay:
+// they belong to the address, unlike the title that follows an unbracketed one.
+func markdownImageTarget(raw string) string {
 	path := strings.TrimSpace(raw)
 	if len(path) >= 2 && path[0] == '<' {
 		if end := strings.Index(path, ">"); end > 1 {
-			path = strings.TrimSpace(path[1:end])
-			return normalizeRemoteImageURL(path)
+			return strings.TrimSpace(path[1:end])
 		}
 	}
 	if i := strings.IndexAny(path, " \t"); i > 0 {
 		path = path[:i]
 	}
-	return normalizeRemoteImageURL(path)
+	return path
+}
+
+// remoteImageDestination is the URL inside a Markdown image target. A
+// protocol-relative URL is fetched as https.
+func remoteImageDestination(raw string) string {
+	return normalizeRemoteImageURL(markdownImageTarget(raw))
+}
+
+// filesystemImagePath turns a file URL or a slash path into a local path.
+// file://localhost/C:/a%20b.jpg and file:///C:/a%20b.jpg both name C:\a b.jpg.
+func filesystemImagePath(path string) string {
+	if strings.HasPrefix(strings.ToLower(path), "file://") {
+		if u, err := url.Parse(path); err == nil && strings.EqualFold(u.Scheme, "file") {
+			p := u.Path
+			if len(p) >= 3 && p[0] == '/' && p[2] == ':' {
+				p = p[1:]
+			}
+			if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
+				return `\\` + u.Host + filepath.FromSlash(p)
+			}
+			return filepath.FromSlash(p)
+		}
+	}
+	return filepath.FromSlash(path)
 }
 
 func normalizeRemoteImageURL(raw string) string {
@@ -376,6 +398,7 @@ func normalizeRemoteImage(data []byte) (string, []byte, error) {
 	if cfg.Height > edge {
 		edge = cfg.Height
 	}
+	orient := 1
 	switch format {
 	case "png":
 		if edge <= remoteImageMaxEdge && pngEmbeddableAsIs(data) {
@@ -386,7 +409,8 @@ func normalizeRemoteImage(data []byte) (string, []byte, error) {
 		// relative to PDF DeviceCMYK, so copying it paints the wrong colors.
 		// An EXIF orientation other than 1 is stored sideways; redrawing
 		// turns the pixels and drops the tag.
-		if edge <= remoteImageMaxEdge && jpegColorEmbeddable(cfg.ColorModel) && jpegEmbeddableAsIs(data) && jpegEXIFOrientation(data) <= 1 {
+		orient = jpegEXIFOrientation(data)
+		if edge <= remoteImageMaxEdge && jpegColorEmbeddable(cfg.ColorModel) && jpegEmbeddableAsIs(data) && orient <= 1 {
 			return ".jpg", data, nil
 		}
 	case "gif", "webp", "bmp":
@@ -403,8 +427,8 @@ func normalizeRemoteImage(data []byte) (string, []byte, error) {
 	// EXIF rotation, and turning that frame first allocates the full
 	// bitmap. The scale is uniform, so the upright result matches.
 	img = scaleRemoteImage(img)
-	if format == "jpeg" {
-		img = applyEXIFOrientation(img, jpegEXIFOrientation(data))
+	if orient > 1 {
+		img = applyEXIFOrientation(img, orient)
 	}
 	if format == "jpeg" && imageOpaque(img) {
 		return encodeRemoteJPEG(img)
@@ -413,17 +437,32 @@ func normalizeRemoteImage(data []byte) (string, []byte, error) {
 }
 
 // pngEmbeddableAsIs reports whether GoPDF can place this PNG without
-// converting it. A torn file, a 16-bit depth, a non-zero compression or
-// filter method, or interlacing makes InsertHTMLBox drop the picture and
-// leave a hole under the caption. pngPayloadIntact has already required a
-// 13-byte IHDR, so these offsets are the IHDR fields.
+// converting it. A torn file, a depth other than 8, an alpha color type,
+// a non-zero compression or filter method, or interlacing makes
+// InsertHTMLBox drop the picture or paint the wrong colors.
+// pngPayloadIntact has already required a 13-byte IHDR, so these offsets
+// are the IHDR fields.
 func pngEmbeddableAsIs(data []byte) bool {
 	if !pngPayloadIntact(data) || len(data) < 29 {
 		return false
 	}
 	// signature 8 + length 4 + type 4 + width 4 + height 4, then
 	// bit depth, color type, compression, filter, interlace.
-	if data[24] == 0 || data[24] > 8 || data[26] != 0 || data[27] != 0 || data[28] != 0 {
+	// Gray and RGB (0, 2) at 8 bits go through the PDF predictor. Alpha
+	// color types 4 and 6 are split with one shared filter byte, which
+	// paints the wrong colors. An indexed tRNS chunk is a per-entry alpha,
+	// and the renderer keeps only the first fully clear index, so the rest
+	// of a palette-quantized picture paints as solid color.
+	switch data[25] {
+	case 0, 2:
+	case 3:
+		if pngHasChunk(data, "tRNS") {
+			return false
+		}
+	default:
+		return false
+	}
+	if data[24] != 8 || data[26] != 0 || data[27] != 0 || data[28] != 0 {
 		return false
 	}
 	return true
@@ -556,11 +595,18 @@ func applyEXIFOrientation(img image.Image, orientation int) image.Image {
 	if width < 1 || height < 1 {
 		return img
 	}
+	src, ok := img.(*image.NRGBA)
+	if !ok || src.Bounds().Min != (image.Point{}) || src.Stride != width*4 {
+		buf := image.NewNRGBA(image.Rect(0, 0, width, height))
+		stddraw.Draw(buf, buf.Bounds(), img, bounds.Min, stddraw.Src)
+		src = buf
+	}
 	dstW, dstH := width, height
 	if orientation >= 5 {
 		dstW, dstH = height, width
 	}
 	dst := image.NewNRGBA(image.Rect(0, 0, dstW, dstH))
+	sp, dp := src.Pix, dst.Pix
 	for y := 0; y < height; y++ {
 		for x := 0; x < width; x++ {
 			var dx, dy int
@@ -580,7 +626,9 @@ func applyEXIFOrientation(img image.Image, orientation int) image.Image {
 			default: // 8, rotate 270 CW
 				dx, dy = y, width-1-x
 			}
-			dst.Set(dx, dy, img.At(bounds.Min.X+x, bounds.Min.Y+y))
+			si := (y*width + x) * 4
+			di := (dy*dstW + dx) * 4
+			dp[di], dp[di+1], dp[di+2], dp[di+3] = sp[si], sp[si+1], sp[si+2], sp[si+3]
 		}
 	}
 	return dst
@@ -675,12 +723,40 @@ func scaleRemoteImage(img image.Image) image.Image {
 }
 
 func encodeRemotePNG(img image.Image) (string, []byte, error) {
-	img = eightBitImage(img)
+	// A paletted GIF encodes as a 1-bit PNG, and an alpha PNG stays a color
+	// type this PDF renderer paints wrong. Opaque 8-bit gray and RGB already
+	// encode as a form it can place, so those skip the extra frame.
+	if !pngEncodesEmbeddable(img) {
+		img = flattenForPDF(img)
+	}
 	var buf bytes.Buffer
 	if err := png.Encode(&buf, img); err != nil {
 		return "", nil, err
 	}
 	return ".png", buf.Bytes(), nil
+}
+
+// pngEncodesEmbeddable reports whether png.Encode will write 8-bit gray or
+// RGB for img. The encoder picks a paletted bit depth before the color model,
+// and 16-bit models become a depth GoPDF drops, so only these three qualify.
+func pngEncodesEmbeddable(img image.Image) bool {
+	if img == nil || !imageOpaque(img) {
+		return false
+	}
+	switch img.(type) {
+	case *image.Gray, *image.RGBA, *image.NRGBA:
+		return true
+	default:
+		return false
+	}
+}
+
+func flattenForPDF(img image.Image) *image.NRGBA {
+	bounds := img.Bounds()
+	dst := image.NewNRGBA(image.Rect(0, 0, bounds.Dx(), bounds.Dy()))
+	stddraw.Draw(dst, dst.Bounds(), image.NewUniform(color.White), image.Point{}, stddraw.Src)
+	stddraw.Draw(dst, dst.Bounds(), img, bounds.Min, stddraw.Over)
+	return dst
 }
 
 func encodeRemoteJPEG(img image.Image) (string, []byte, error) {
@@ -689,20 +765,6 @@ func encodeRemoteJPEG(img image.Image) (string, []byte, error) {
 		return "", nil, err
 	}
 	return ".jpg", buf.Bytes(), nil
-}
-
-// eightBitImage copies img into an 8-bit buffer when its own model would
-// encode as 16-bit. GoPDF refuses a 16-bit PNG.
-func eightBitImage(img image.Image) image.Image {
-	switch img.(type) {
-	case *image.NRGBA, *image.RGBA, *image.Gray, *image.Paletted:
-		return img
-	default:
-		bounds := img.Bounds()
-		dst := image.NewNRGBA(image.Rect(0, 0, bounds.Dx(), bounds.Dy()))
-		stddraw.Draw(dst, dst.Bounds(), img, bounds.Min, stddraw.Src)
-		return dst
-	}
 }
 
 func imageOpaque(img image.Image) bool {

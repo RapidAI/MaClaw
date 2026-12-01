@@ -70,3 +70,26 @@ func TestDesktopTakeoverForMissingElementRefused(t *testing.T) {
 		t.Fatalf("login wall refused: %v", err)
 	}
 }
+
+func TestDesktopTakeoverForPublishRefusedAfterOneFailedStep(t *testing.T) {
+	old := desktopRemoteCtl
+	desktopRemoteCtl = func(ctx context.Context, tenantID, userID, display string, request map[string]any) (map[string]any, error) {
+		return map[string]any{"ok": true}, nil
+	}
+	defer func() { desktopRemoteCtl = old }()
+	t.Setenv("MACLAW_DESKTOP_PUBLISH_CONFIRM", "1")
+	scope := agentruntime.Scope{TenantID: "t", UserID: desktop.BotDesktopUser("alice", "bot_1"), InstanceID: "inst-pubtake-one-failure", RunID: "run-pubtake-one-failure"}
+	key := desktopTrajRunKey(scope)
+	desktopTrajRuns.Delete(key)
+	t.Cleanup(func() { desktopTrajRuns.Delete(key) })
+	st := desktopRunFor(scope)
+	st.mu.Lock()
+	st.lastFailed = true
+	st.mu.Unlock()
+	approved := context.WithValue(context.Background(), desktopPublishApprovedKey{}, true)
+	reason := "知乎草稿已写好（标题+正文+4 张图都已就位），但点「发布」后页面没有跳转成功，可能需要你在「发布设置」里补一个话题/声明后再点发布"
+	_, err := requestDesktopTakeover(approved, scope, reason)
+	if err == nil || !strings.Contains(err.Error(), "action=publish") {
+		t.Fatalf("one failed step allowed a publish takeover: %v", err)
+	}
+}

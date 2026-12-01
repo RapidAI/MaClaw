@@ -20,6 +20,58 @@ func d98Write(t *netTracker, id, url string, headers map[string]any, status int)
 
 // Zhihu, Nov 11 10:34: a signed-in editor's background sign_in POST answered
 // 400 and the picture check called that "the site's upload failed".
+func TestD98JSONRefusalForms(t *testing.T) {
+	for body, want := range map[string]string{
+		`{"error":{"code":10003,"message":"image rejected"}}`: "image rejected",
+		`{"error":"unsafe image"}`:                            "unsafe image",
+		`{"code":10001,"message":"bad image"}`:                "bad image",
+		`{"errno":7,"errmsg":"too large"}`:                    "too large",
+	} {
+		if got := jsonRefusal(body); !strings.Contains(got, want) {
+			t.Errorf("%s => %q, want %q", body, got, want)
+		}
+	}
+	for _, ok := range []string{`{"code":0,"message":"ok"}`, `{"code":200,"message":"ok"}`, `{"error":null}`, `{"error":""}`} {
+		if got := jsonRefusal(ok); got != "" {
+			t.Errorf("%s => %q, want no refusal", ok, got)
+		}
+	}
+}
+
+// An upload rejected with HTTP 200 + a JSON error is still a failed upload;
+// otherwise the editor waits for a remote URL that will never exist.
+func TestD98UploadJSONRefusalCountsAsFailedUpload(t *testing.T) {
+	release := make(chan struct{})
+	close(release)
+	d := &orderDriver{release: release, started: make(chan struct{}), body: `{"error":{"message":"image rejected"}}`}
+	tr := startNetTracker(d)
+	if tr == nil {
+		t.Fatal("tracker was not started")
+	}
+	defer tr.stop()
+	t0 := time.Now().Add(-time.Millisecond)
+	d.emit("Network.requestWillBeSent", `{"requestId":"u1","type":"XHR","request":{"method":"POST","url":"https://api.zhihu.com/images","headers":{"Content-Type":"multipart/form-data; boundary=x"}}}`)
+	d.emit("Network.responseReceived", `{"requestId":"u1","type":"XHR","response":{"status":200,"mimeType":"application/json"}}`)
+	d.emit("Network.loadingFinished", `{"requestId":"u1"}`)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if got := tr.uploadFailedSince(t0); len(got) == 1 {
+			if !strings.Contains(got[0], "image rejected") {
+				t.Fatalf("upload failure = %q", got[0])
+			}
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := tr.uploadFailedSince(t0); len(got) != 1 {
+		t.Fatalf("upload failures = %v netlog=%v", got, tr.logLines(10))
+	}
+	_, _, failed, _ := tr.uploadStats(t0)
+	if failed != 1 {
+		t.Fatalf("upload stats failed=%d", failed)
+	}
+}
+
 func TestD98UnrelatedWriteFailureIsNotAnUploadFailure(t *testing.T) {
 	tr := &netTracker{open: map[string]string{}, last: time.Now(), json: map[string]bool{}}
 	t0 := time.Now().Add(-time.Second)

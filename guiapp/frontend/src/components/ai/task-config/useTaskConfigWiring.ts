@@ -42,7 +42,7 @@ import { startCloudAgentFromNewTask } from "../../layout/cloudAgentAssistant";
 import { cloudTaskPlaceSnapshot } from "../../layout/taskPlace";
 import { remoteAssistantActive, remoteMachineTargetSnapshot, remoteOpenTask, useRemoteMachineTarget } from "../../layout/remoteAssistantSession";
 import { suggestedExpertForDraft, type NewTaskExpertSuggestion } from "./taskExpertSuggest";
-import { mismatchedTaskType, taskTypeMismatchCopy, type NewTaskTypeSuggestion } from "./taskTypeSuggest";
+import { mismatchedTaskType, taskTypeMismatchCopy, taskTypeStatusTiming, type NewTaskTypeSuggestion } from "./taskTypeSuggest";
 import { isRunWindowScheduled, runWindowCreatedNotice, runWindowCreateRequest, validateRunWindow } from "./runWindow";
 import { dispatchDueRunWindows, launchRunWindowTask } from "./runWindowDispatch";
 import { bindNewTaskCoverDismiss, setNewTaskCoverHeld } from "./newTaskCoverHold";
@@ -207,6 +207,8 @@ export interface TaskConfigPanelModel {
     cloudServerLabel?: string;
     /** 模型分配 catalog. The chip follows the row for the current task type. */
     modelCatalog?: TaskModelCatalog | null;
+    /** Session-type reading is in flight. The bar shows the spinner until it finishes. */
+    classifyingType: boolean;
 }
 
 export interface TaskConfigWiring {
@@ -242,6 +244,9 @@ export function useTaskConfigWiring(options: TaskConfigWiringOptions): TaskConfi
     const [taskConfigDraft, setTaskConfigDraft] = useState<TaskDraft>(() => defaultTaskDraft());
     const taskConfigDraftRef = useRef(taskConfigDraft);
     taskConfigDraftRef.current = taskConfigDraft;
+    // Chip edits during a classification await. The render sync above follows
+    // every setState, including a wizard reset, so the await must not read it.
+    const chipEditDuringReadRef = useRef<TaskDraft | null>(null);
     const [taskConfigExperts, setTaskConfigExperts] = useState<ExpertOption[]>([]);
     const taskConfigExpertsRef = useRef(taskConfigExperts);
     taskConfigExpertsRef.current = taskConfigExperts;
@@ -258,6 +263,8 @@ export function useTaskConfigWiring(options: TaskConfigWiringOptions): TaskConfi
     const [taskModelCatalog, setTaskModelCatalog] = useState<TaskModelCatalog | null>(null);
     const [taskConfigSending, setTaskConfigSending] = useState(false);
     const taskConfigSendingRef = useRef(false);
+    /** True while the session-type status is on the config strip. The switch dialog opens after it clears. */
+    const [classifyingTaskType, setClassifyingTaskType] = useState(false);
     /** Failure from the latest banner launch. A second click clears it before send. */
     const lastTaskConfigSendErrorRef = useRef("");
     /**
@@ -636,16 +643,24 @@ export function useTaskConfigWiring(options: TaskConfigWiringOptions): TaskConfi
         if (!text || (draft.expertId || "").trim() || draft.workflowTemplateId !== null || draft.workspace.kind !== "local" || draft.machine != null) {
             return draft;
         }
+        chipEditDuringReadRef.current = null;
         let suggestion: NewTaskExpertSuggestion | null = null;
         try {
             suggestion = await SuggestNewTaskExpert(text) as NewTaskExpertSuggestion;
         } catch (err) {
             console.warn("[task-expert] classify failed", err);
-            return draft;
+            suggestion = null;
         }
-        const pick = suggestedExpertForDraft(draft, suggestion);
-        if (!pick) return draft;
-        const updated = withExpert(draft, pick.id, pick.name);
+        // Only a chip edit during this await. A wizard reset updates the
+        // render ref and must not replace the draft captured at send.
+        const live = chipEditDuringReadRef.current ?? draft;
+        if ((live.expertId || "").trim() || live.workflowTemplateId !== null || live.workspace.kind !== "local" || live.machine != null) {
+            return live;
+        }
+        const pick = suggestedExpertForDraft(live, suggestion);
+        if (!pick) return live;
+        const updated = withExpert(live, pick.id, pick.name);
+        chipEditDuringReadRef.current = updated;
         taskConfigDraftRef.current = updated;
         setTaskConfigDraft(updated);
         return updated;
@@ -654,20 +669,57 @@ export function useTaskConfigWiring(options: TaskConfigWiringOptions): TaskConfi
     // A confident local or LLM reading that disagrees with the selected type
     // asks once. Agreeing updates the draft (coding drops a cloud workspace).
     // Refusing, a classifier failure, or no dialog keeps the selected type.
+    // A type the user picked in the menu is kept and is not read.
     // Experts ignore the type, and a remote workspace already runs as remote
     // coding for both types, so those creates are not asked.
     const alignTaskTypeWithCommand = useCallback(async (command: string, draft: TaskDraft): Promise<TaskDraft> => {
         const text = (command || "").trim();
-        if (!text || (draft.expertId || "").trim() || draft.workspace.kind === "remote") return draft;
+        if (!text || (draft.expertId || "").trim() || draft.workspace.kind === "remote" || draft.taskTypeExplicit) return draft;
+        chipEditDuringReadRef.current = null;
         let suggestion: NewTaskTypeSuggestion | null = null;
+        // A local hit can return before the next paint. Waiting to reveal
+        // keeps an agreeing read from swapping the chips out and back.
+        let revealedAt = 0;
+        const reveal = () => {
+            if (revealedAt) return;
+            revealedAt = performance.now();
+            setClassifyingTaskType(true);
+        };
+        const revealTimer = window.setTimeout(reveal, taskTypeStatusTiming.revealMs);
         try {
             suggestion = await SuggestNewTaskType(text) as NewTaskTypeSuggestion;
         } catch (err) {
             console.warn("[task-type] classify failed", err);
-            return draft;
+            suggestion = null;
+        } finally {
+            window.clearTimeout(revealTimer);
+        }
+        // A chip edit during this read wins. An explicit type, an expert,
+        // or a remote workspace means the switch question no longer applies.
+        const editedDuringRead = (): TaskDraft => chipEditDuringReadRef.current ?? draft;
+        const chosenDuringRead = (): TaskDraft | null => {
+            const live = editedDuringRead();
+            if (live.taskTypeExplicit || (live.expertId || "").trim() || live.workspace.kind === "remote") return live;
+            return null;
+        };
+        const chosen = chosenDuringRead();
+        if (chosen) {
+            setClassifyingTaskType(false);
+            return chosen;
         }
         const next = mismatchedTaskType(draft.taskType, suggestion);
-        if (!next) return draft;
+        if (next) {
+            reveal();
+            const remain = taskTypeStatusTiming.promptHoldMs - (performance.now() - revealedAt);
+            if (remain > 0) await new Promise<void>((resolve) => { window.setTimeout(resolve, remain); });
+            const chosenAfterHold = chosenDuringRead();
+            if (chosenAfterHold) {
+                setClassifyingTaskType(false);
+                return chosenAfterHold;
+            }
+        }
+        setClassifyingTaskType(false);
+        if (!next) return editedDuringRead();
         const isZh = !!lang?.startsWith("zh");
         const copy = taskTypeMismatchCopy({
             current: draft.taskType,
@@ -685,8 +737,11 @@ export function useTaskConfigWiring(options: TaskConfigWiringOptions): TaskConfi
             console.warn("[task-type] confirm failed", err);
             accepted = false;
         }
-        if (!accepted) return draft;
-        const updated = withTaskType(draft, next);
+        const live = editedDuringRead();
+        if (live.taskTypeExplicit || (live.expertId || "").trim() || live.workspace.kind === "remote") return live;
+        if (!accepted) return live;
+        const updated = withTaskType(live, next);
+        chipEditDuringReadRef.current = updated;
         taskConfigDraftRef.current = updated;
         setTaskConfigDraft(updated);
         return updated;
@@ -1427,9 +1482,17 @@ export function useTaskConfigWiring(options: TaskConfigWiringOptions): TaskConfi
         };
     }, []);
 
+    // Chip edits must land on the ref immediately. The expert and session-type
+    // readings re-read it after an await, which can resolve before paint.
+    const updateTaskConfigDraft = useCallback((next: TaskDraft) => {
+        chipEditDuringReadRef.current = next;
+        taskConfigDraftRef.current = next;
+        setTaskConfigDraft(next);
+    }, []);
+
     const taskConfig = useMemo<TaskConfigPanelModel>(() => ({
         draft: taskConfigDraft,
-        onDraftChange: setTaskConfigDraft,
+        onDraftChange: updateTaskConfigDraft,
         experts: taskConfigExperts,
         workflows: taskConfigWorkflows,
         latexTemplates: taskConfigLatexTemplates,
@@ -1454,10 +1517,12 @@ export function useTaskConfigWiring(options: TaskConfigWiringOptions): TaskConfi
         onListRemoteDirs: handleListRemoteDirs,
         cloudServerLabel: cloudSrvLabel,
         modelCatalog: taskModelCatalog,
+        classifyingType: classifyingTaskType,
     }), [
         taskConfigDraft, taskConfigExperts, taskConfigWorkflows, taskConfigLatexTemplates, loadTaskConfigLatexTemplates, taskConfigCloudWorkspaces, taskConfigRecentPaths,
         handleTaskConfigBrowseLocal, handleTaskConfigCreateCloud, handleTaskConfigRenameCloud, handleListRemoteDirs, inputLocked, wizardOverlay, taskConfigSending, taskConfigError,
-        isNewTaskWizardTabActive, machineTarget.machines, cloudSrvLabel, taskModelCatalog,
+        isNewTaskWizardTabActive, machineTarget.machines, cloudSrvLabel, taskModelCatalog, classifyingTaskType,
+        updateTaskConfigDraft,
     ]);
 
     return { taskConfig, handleSendWithTaskConfig, handleWelcomePromptSendWithTaskConfig, launchNewTaskFromText, wizardOverlay, dismissWizardOverlay };

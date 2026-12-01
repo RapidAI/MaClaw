@@ -43,29 +43,40 @@ func desktopEscapeAction(action string) bool {
 // further refusal into a stop-and-report instruction.
 const desktopGuardRefusalLimit = 3
 
-// desktopRunImpaired reports whether the run is stuck or recovering, with
-// the reason.
-func desktopRunImpaired(scope agentruntime.Scope) (bool, string) {
+func desktopRunHardImpaired(scope agentruntime.Scope) (bool, string) {
 	if st := desktopRunFor(scope); st != nil {
 		st.mu.Lock()
 		blocked := make([]string, 0, len(st.blocked))
 		for intent, class := range st.blocked {
 			blocked = append(blocked, intent+" ("+class+")")
 		}
-		lastFailed := st.lastFailed
 		st.mu.Unlock()
 		if len(blocked) > 0 {
 			sort.Strings(blocked)
 			return true, "blocked method: " + strings.Join(blocked, ", ")
-		}
-		if lastFailed {
-			return true, "the last step failed"
 		}
 	}
 	for _, g := range desktopRecRunGoalStates(scope.RunID) {
 		switch g.State {
 		case recovery.StateDiagnose, recovery.StateTrial, recovery.StateBlocked, recovery.StateExhausted, recovery.StateStopped:
 			return true, "goal " + desktopRecGoalLabel(g.Key) + " is " + g.State
+		}
+	}
+	return false, ""
+}
+
+// desktopRunImpaired reports whether the run is stuck or recovering, with
+// the reason.
+func desktopRunImpaired(scope agentruntime.Scope) (bool, string) {
+	if hard, why := desktopRunHardImpaired(scope); hard {
+		return true, why
+	}
+	if st := desktopRunFor(scope); st != nil {
+		st.mu.Lock()
+		lastFailed := st.lastFailed
+		st.mu.Unlock()
+		if lastFailed {
+			return true, "the last step failed"
 		}
 	}
 	return false, ""

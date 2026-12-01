@@ -157,13 +157,30 @@ func (s *dataURLScratch) cleanup() {
 //
 // Successful decoding is required before anything is written: a base64 blob
 // that is not a picture would otherwise reach GoPDF as a file the embed step
-// cannot use. Results are memoized by content hash because pagination
-// re-renders the same Markdown several times over, and each pass would
-// otherwise decode the same bytes again.
+// cannot use. The lookup key is the data URL text, checked before any decode,
+// because pagination re-renders the same Markdown many times.
 func (s *dataURLScratch) resolve(raw string) (string, bool) {
 	payload := strings.TrimSpace(raw)
+	if !strings.HasPrefix(payload, dataURLPrefix) {
+		return "", false
+	}
+	sum := sha256.Sum256([]byte(payload))
+	key := "d" + hex.EncodeToString(sum[:])
+	s.mu.Lock()
+	cached, found := s.seen[key]
+	s.mu.Unlock()
+	if found {
+		if cached == "" {
+			return "", false
+		}
+		if info, err := os.Stat(cached); err == nil && !info.IsDir() {
+			return cached, true
+		}
+	}
+
 	ext, data, ok := splitDataURL(payload)
 	if !ok {
+		s.rememberSeen(key, "")
 		return "", false
 	}
 	// The same redraw a downloaded figure gets: EXIF turned upright,
@@ -174,33 +191,32 @@ func (s *dataURLScratch) resolve(raw string) (string, bool) {
 	if nExt, nData, nErr := normalizeRemoteImage(data); nErr == nil {
 		storeExt, store = nExt, nData
 	} else if _, _, decErr := image.DecodeConfig(bytes.NewReader(data)); decErr != nil {
+		s.rememberSeen(key, "")
 		return "", false
 	}
-	sum := sha256.Sum256(store)
-	key := hex.EncodeToString(sum[:]) + storeExt
-
-	s.mu.Lock()
-	cached, found := s.seen[key]
-	s.mu.Unlock()
-	if found {
-		if info, err := os.Stat(cached); err == nil && !info.IsDir() {
-			return cached, true
-		}
-	}
-
 	dir, err := s.dirFor()
 	if err != nil || dir == "" {
 		return "", false
 	}
-	path := filepath.Join(dir, key)
+	fileSum := sha256.Sum256(store)
+	path := filepath.Join(dir, hex.EncodeToString(fileSum[:])+storeExt)
 	if err := os.WriteFile(path, store, 0o600); err != nil {
 		return "", false
 	}
+	s.rememberSeen(key, path)
+	return path, true
+}
 
+func (s *dataURLScratch) rememberSeen(key, path string) {
+	if s == nil {
+		return
+	}
 	s.mu.Lock()
+	if s.seen == nil {
+		s.seen = make(map[string]string)
+	}
 	s.seen[key] = path
 	s.mu.Unlock()
-	return path, true
 }
 
 // embeddableLocalImage returns the file the renderer should place for a
@@ -300,6 +316,28 @@ func pngPayloadIntact(data []byte) bool {
 			return sawIHDR && size == 0 && i+12+size == len(data)
 		}
 		i += 12 + size
+	}
+	return false
+}
+
+// pngHasChunk reports whether a complete PNG contains a chunk of this type.
+// The caller has already required pngPayloadIntact, so a short or torn file
+// stops the walk instead of reading past the buffer.
+func pngHasChunk(data []byte, name string) bool {
+	i := len(pngSignature)
+	for i+12 <= len(data) {
+		n := int(binary.BigEndian.Uint32(data[i : i+4]))
+		if n < 0 || i+12+n > len(data) {
+			return false
+		}
+		typ := string(data[i+4 : i+8])
+		if typ == name {
+			return true
+		}
+		if typ == "IEND" {
+			return false
+		}
+		i += 12 + n
 	}
 	return false
 }
@@ -481,22 +519,20 @@ func dataURLNeedsReencode(data []byte) (bool, error) {
 	return true, nil
 }
 
-// decodeToPNG converts image bytes into PNG. GoPDF embeds JPEG directly and
-// re-encodes anything else itself, but it asks the standard image decoders
-// first, so a format they do not know has to arrive already converted.
-//
-// The size bound lives in the caller, which can read dimensions without
-// paying for a full decode.
+// decodeToPNG converts image bytes into an 8-bit RGB PNG the PDF renderer
+// can place. A wide figure is scaled in this same decode, so the caller does
+// not expand a full-size PNG and decode it again. The size bound lives in
+// the caller, which can read dimensions without paying for a full decode.
 func decodeToPNG(data []byte) ([]byte, error) {
+	remoteImageDecodeMu.Lock()
+	defer remoteImageDecodeMu.Unlock()
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
 		return nil, err
 	}
-	var out bytes.Buffer
-	if err := png.Encode(&out, img); err != nil {
-		return nil, err
-	}
-	return out.Bytes(), nil
+	img = scaleRemoteImage(img)
+	_, payload, err := encodeRemotePNG(img)
+	return payload, err
 }
 
 // dataURLMetaOf returns a data URL's metadata — everything before its first

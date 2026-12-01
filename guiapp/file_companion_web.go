@@ -77,8 +77,9 @@ func companionProcessAudioActivate(pid uint32) processAudioActivate {
 	return processAudioActivate{TargetPID: pid, IncludeProcessTree: true, StreamFlags: 0}
 }
 
-// FileCompanionOpenReference opens an arXiv paper or a web playback tab.
-// A YouTube URL does not download the video and does not call FileCompanionOpen.
+// FileCompanionOpenReference opens an arXiv paper, a direct file URL, or a
+// web playback tab. A YouTube URL does not download the video and does not
+// call FileCompanionOpen. A GitHub blob URL of a document downloads the file.
 func (a *App) FileCompanionOpenReference(input string) (FileCompanionOpenResult, error) {
 	raw := strings.TrimSpace(input)
 	if id := arxivIDFromInput(raw); id != "" {
@@ -87,6 +88,13 @@ func (a *App) FileCompanionOpenReference(input string) (FileCompanionOpenResult,
 			return FileCompanionOpenResult{Kind: "arxiv", Error: err.Error()}, err
 		}
 		return FileCompanionOpenResult{Kind: "arxiv", Path: path}, nil
+	}
+	if downloadURL, name, ok := fileCompanionRemoteFileTarget(raw); ok {
+		path, err := a.saveCompanionRemoteFile(downloadURL, name)
+		if err != nil {
+			return FileCompanionOpenResult{Kind: "file", Error: err.Error()}, err
+		}
+		return FileCompanionOpenResult{Kind: "file", Path: path}, nil
 	}
 	if sentence := fileCompanionRejectWebInput(raw); sentence != "" {
 		return FileCompanionOpenResult{Error: sentence}, errors.New(sentence)

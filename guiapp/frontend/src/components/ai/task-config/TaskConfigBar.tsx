@@ -11,7 +11,7 @@ import {
     isExpertSpecified,
     isWorkflowChosen,
     needsLocalPath,
-    withTaskType,
+    withUserChosenTaskType,
     withRunWindow,
     withExpert,
     withLocalWorkspace,
@@ -48,6 +48,7 @@ import { WorkspaceTypeBadge } from "./WorkspaceTypeBadge";
 import { TaskModelPickerPopover } from "./TaskModelPickerPopover";
 import { assignmentForTaskType, newTaskModelChipValue, type TaskModelCatalog } from "./taskModelChoice";
 import { tailText } from "../../../i18n/mnTail"
+import { taskTypeClassifyingLabel } from "./taskTypeSuggest"
 
 export type { ExpertOption } from "./ExpertPickerPopover";
 export type { WorkflowOption } from "./WorkflowPickerPopover";
@@ -116,6 +117,8 @@ export interface TaskConfigBarProps {
     variant?: "chip" | "bare";
     /** Live 模型分配 catalog. An empty pin follows the row for the task type. */
     modelCatalog?: TaskModelCatalog | null;
+    /** Session-type reading is in flight. The switch prompt comes after this clears. */
+    classifyingType?: boolean;
 }
 
 const CHIP_HEIGHT = 30;
@@ -176,6 +179,7 @@ export function TaskConfigBar({
     onListRemoteDirs,
     variant = "chip",
     modelCatalog,
+    classifyingType = false,
 }: TaskConfigBarProps) {
     const bare = variant === "bare";
     const isZh = !!lang?.startsWith("zh");
@@ -186,6 +190,13 @@ export function TaskConfigBar({
         if (defaultExpanded) setUserExpanded(true);
     }, [defaultExpanded]);
     const [menu, setMenu] = useState<ConfigMenu | null>(null);
+    // Sending disables the chips, then the status overlays them. The popover
+    // is portaled, so it stays clickable unless this closes it. Clearing
+    // menu keeps it from reopening when the bar is enabled again.
+    const shownMenu = classifyingType || disabled ? null : menu;
+    useEffect(() => {
+        if (classifyingType || disabled) setMenu(null);
+    }, [classifyingType, disabled]);
     const focusTimer = useRef<number | null>(null);
     useEffect(() => () => {
         if (focusTimer.current !== null) window.clearTimeout(focusTimer.current);
@@ -258,8 +269,8 @@ export function TaskConfigBar({
     const prepareLatexRef = useRef(onPrepareLatexTemplates);
     prepareLatexRef.current = onPrepareLatexTemplates;
     useEffect(() => {
-        if (menu === 'latex') prepareLatexRef.current?.();
-    }, [menu]);
+        if (shownMenu === 'latex') prepareLatexRef.current?.();
+    }, [shownMenu]);
 
     const closeMenu = useCallback((focus?: ConfigMenu) => {
         setMenu(null);
@@ -270,7 +281,7 @@ export function TaskConfigBar({
     }, [chipRefs, focusTimer]);
 
     const selectType = (taskType: TaskType) => {
-        onChange(withTaskType(draft, taskType));
+        onChange(withUserChosenTaskType(draft, taskType));
         closeMenu('type');
     };
 
@@ -348,7 +359,7 @@ export function TaskConfigBar({
                 type="button"
                 data-testid={testId}
                 disabled={disabled}
-                aria-expanded={menu === key}
+                aria-expanded={shownMenu === key}
                 title={options.title}
                 onClick={() => { if (!options.noMenu) openMenu(key) }}
                 style={{
@@ -417,11 +428,19 @@ export function TaskConfigBar({
             data-testid="task-config-bar"
             className={bare ? "mc-taskcfg-bar mc-taskcfg-bar--bare" : "mc-taskcfg-bar mc-taskcfg-bar--chip"}
             style={{
+                position: classifyingType ? "relative" : undefined,
                 ["--mc-taskcfg-accent" as string]: accent,
                 ["--mc-taskcfg-muted" as string]: t.textMuted,
                 ["--mc-taskcfg-border" as string]: t.fieldBorder,
             }}
         >
+            {/* Keep the chip block mounted so an open 更多 row does not
+                collapse, and the quick tasks under the strip do not jump. */}
+            <div
+                data-testid="task-config-chips"
+                aria-hidden={classifyingType || undefined}
+                style={classifyingType ? { visibility: "hidden" } : undefined}
+            >
             {!expanded ? (
                 <button
                     ref={chipRefs.type}
@@ -552,8 +571,22 @@ export function TaskConfigBar({
                     )}
                 </>
             )}
+            </div>
+            {classifyingType && (
+                <div
+                    className="mc-taskcfg-type-status"
+                    data-testid="task-type-classifying"
+                    role="status"
+                    aria-live="polite"
+                    aria-busy="true"
+                    style={{ position: "absolute", top: 0, left: 0 }}
+                >
+                    <span className="mc-taskcfg-type-status__spin" aria-hidden="true" />
+                    <span>{taskTypeClassifyingLabel(lang)}</span>
+                </div>
+            )}
 
-            {menu === 'machine' && showMachineChip && (
+            {shownMenu === 'machine' && showMachineChip && (
                 <MachinePickerPopover
                     anchor={chipRefs.machine.current}
                     theme={t}
@@ -568,7 +601,7 @@ export function TaskConfigBar({
                     onClose={() => closeMenu('machine')}
                 />
             )}
-            {menu === 'type' && (
+            {shownMenu === 'type' && (
                 <TypePickerPopover
                     anchor={chipRefs.type.current}
                     theme={t}
@@ -578,7 +611,7 @@ export function TaskConfigBar({
                     onClose={() => closeMenu('type')}
                 />
             )}
-            {menu === 'model' && !draft.machine && (
+            {shownMenu === 'model' && !draft.machine && (
                 <TaskModelPickerPopover
                     anchor={chipRefs.model.current}
                     theme={t}
@@ -593,7 +626,7 @@ export function TaskConfigBar({
                     onClose={() => closeMenu('model')}
                 />
             )}
-            {menu === 'expert' && (
+            {shownMenu === 'expert' && (
                 <ExpertPickerPopover
                     anchor={chipRefs.expert.current}
                     theme={t}
@@ -606,7 +639,7 @@ export function TaskConfigBar({
                     onClose={() => closeMenu('expert')}
                 />
             )}
-            {menu === 'latex' && showLatexTemplate && (
+            {shownMenu === 'latex' && showLatexTemplate && (
                 <LatexTemplatePickerPopover
                     anchor={chipRefs.latex.current}
                     theme={t}
@@ -617,7 +650,7 @@ export function TaskConfigBar({
                     onClose={() => closeMenu('latex')}
                 />
             )}
-            {menu === 'workflow' && !showLatexTemplate && (
+            {shownMenu === 'workflow' && !showLatexTemplate && (
                 <WorkflowPickerPopover
                     anchor={chipRefs.workflow.current}
                     theme={t}
@@ -632,7 +665,7 @@ export function TaskConfigBar({
                     onClose={() => closeMenu('workflow')}
                 />
             )}
-            {menu === 'workspace' && draft.machine && onListRemoteDirs && (
+            {shownMenu === 'workspace' && draft.machine && onListRemoteDirs && (
                 <RemoteDirPickerPopover
                     anchor={chipRefs.workspace.current}
                     theme={t}
@@ -644,7 +677,7 @@ export function TaskConfigBar({
                     onClose={() => closeMenu('workspace')}
                 />
             )}
-            {menu === 'workspace' && !draft.machine && (
+            {shownMenu === 'workspace' && !draft.machine && (
                 <WorkspacePickerPopover
                     anchor={chipRefs.workspace.current}
                     theme={t}
@@ -663,7 +696,7 @@ export function TaskConfigBar({
                     onClose={() => closeMenu('workspace')}
                 />
             )}
-            {menu === 'window' && (
+            {shownMenu === 'window' && (
                 <RunWindowPopover
                     anchor={chipRefs.window.current}
                     theme={t}

@@ -33856,14 +33856,14 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
      on the card drops both between the title and the last-run time. */
   align-items: flex-start !important;
   gap: 4px !important;
-  /* 1px block margin on each card. The row sits inside an unstyled wrapper,
-     and adjacent flex items do not collapse those margins, so the slit
-     between cards is 2px. The border stays 1px and transparent so a
-     selected card does not change size when its frame appears.
+  /* No block margin: the row sits in an unstyled wrapper, and adjacent
+     flex items do not collapse margins. The slit between cards is the
+     two transparent borders. The border stays 1px so a selected card
+     does not change size when its frame appears.
      min-height: 0 keeps the older 52px/48px row rules from undoing the
      compact padding. */
-  margin: 1px 4px;
-  padding: 3px 8px !important;
+  margin: 0 4px;
+  padding: 2px 8px !important;
   border: 1px solid transparent;
   border-radius: var(--radius-md);
   /* Selecting the title fights the row drag and the gesture never starts. */
@@ -33933,7 +33933,7 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
   /* Muted is already the lighter ink. Mixing it further with the page
      wash drops it under the title's contrast on both light and dark. */
   color: var(--theme-text-muted);
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 400;
   line-height: 1.35;
   white-space: nowrap;
@@ -44094,6 +44094,43 @@ body.companion-pdf-translation-dragging * {
     border-color: var(--mc-taskcfg-accent, var(--theme-primary, #2e75cb));
     background: color-mix(in srgb, var(--mc-taskcfg-accent, var(--theme-primary, #2e75cb)) 8%, transparent);
 }
+.mc-taskcfg-type-status {
+    display: inline-flex;
+    align-items: center;
+    align-self: flex-start;
+    gap: 7px;
+    height: 28px;
+    max-width: 100%;
+    margin: 0;
+    padding: 0 8px 0 2px;
+    border-radius: 8px;
+    background: transparent;
+    white-space: nowrap;
+    color: var(--theme-text-secondary, var(--mc-taskcfg-muted, #5c6b82));
+    font-size: 12.5px;
+    font-weight: 500;
+    font-family: system-ui, -apple-system, sans-serif;
+    line-height: 1;
+    letter-spacing: 0.01em;
+}
+.mc-taskcfg-bar--chip .mc-taskcfg-type-status {
+    height: 30px;
+    padding: 0 12px 0 10px;
+    background: color-mix(in srgb, var(--mc-taskcfg-accent, var(--theme-primary, #2e75cb)) 8%, transparent);
+}
+.mc-taskcfg-type-status__spin {
+    width: 13px;
+    height: 13px;
+    box-sizing: border-box;
+    border-radius: 50%;
+    border: 1.5px solid color-mix(in srgb, var(--mc-taskcfg-accent, var(--theme-primary, #2e75cb)) 28%, transparent);
+    border-top-color: var(--mc-taskcfg-accent, var(--theme-primary, #2e75cb));
+    animation: mc-taskcfg-type-spin 0.7s linear infinite;
+    flex-shrink: 0;
+}
+@keyframes mc-taskcfg-type-spin {
+    to { transform: rotate(360deg); }
+}
 
 /* ===== 新任务配置条弹层（src/components/ai/task-config）===== */
 .mc-taskcfg-pop {
@@ -44154,8 +44191,13 @@ body.companion-pdf-translation-dragging * {
 }
 @media (prefers-reduced-motion: reduce) {
     .mc-taskcfg-pop,
-    .mc-taskcfg-pane {
+    .mc-taskcfg-pane,
+    .mc-taskcfg-type-status__spin {
         animation: none;
+    }
+    .mc-taskcfg-type-status__spin {
+        border-color: var(--mc-taskcfg-accent, var(--theme-primary, #2e75cb));
+        border-right-color: transparent;
     }
     .mc-taskcfg-more [data-icon="chevronsRight"] {
         transition: none;

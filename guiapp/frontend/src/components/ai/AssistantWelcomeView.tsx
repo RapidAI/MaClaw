@@ -498,6 +498,8 @@ export interface WelcomeTaskConfig {
     /** 位置 = 云端时工作空间 chip 的服务器说明（maclawsrv 选择）。 */
     cloudServerLabel?: string;
     modelCatalog?: TaskModelCatalog | null;
+    /** Session-type reading is in flight, before any switch prompt. */
+    classifyingType?: boolean;
 }
 
 export function AssistantWelcomeView({
@@ -1700,6 +1702,7 @@ export function AssistantWelcomeView({
                             onListRemoteDirs={taskConfig.onListRemoteDirs}
                             cloudServerLabel={taskConfig.cloudServerLabel}
                             modelCatalog={taskConfig.modelCatalog}
+                            classifyingType={taskConfig.classifyingType}
                             variant="bare"
                         />
                     </div>

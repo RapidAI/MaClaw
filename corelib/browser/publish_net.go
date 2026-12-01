@@ -2,6 +2,7 @@ package browser
 
 import (
 	"encoding/json"
+	"fmt"
 	"log"
 	"regexp"
 	"strconv"
@@ -425,7 +426,18 @@ func (t *netTracker) readAnswer(id, what string) {
 	}
 	if why := jsonRefusal(r.Body); why != "" {
 		t.mu.Lock()
-		t.refusals = append(t.refusals, netFailure{at: time.Now(), what: what + " → " + why, kind: t.kindOf(id)})
+		kind := t.kindOf(id)
+		failure := netFailure{at: time.Now(), what: what + " → " + why, kind: kind}
+		t.refusals = append(t.refusals, failure)
+		if kind == netKindUpload {
+			// Some sites answer a rejected picture upload with HTTP 200 and a
+			// JSON error. It is still a failed upload: waiting for its remote
+			// URL would only burn the publish budget.
+			t.failures = append(t.failures, failure)
+		}
+		if w := t.find(id); w != nil {
+			w.ok = false
+		}
 		t.answer(id, "refused: "+why)
 		t.mu.Unlock()
 		return
@@ -523,6 +535,10 @@ func (t *netTracker) uploadStats(since time.Time) (started, ok, failed, open int
 			failed++
 		}
 	}
+	// A finished JSON write can still flip to refused once its body is read
+	// (HTTP 200 + a JSON error). Count in-flight reads as open so the ok
+	// count is never sampled inside that window.
+	open += t.reading
 	return
 }
 
@@ -669,6 +685,52 @@ func jsonRefusal(body string) string {
 			}
 		}
 		return "success=false"
+	}
+	if e, ok := m["error"]; ok {
+		if msg := jsonErrorMessage(e); msg != "" {
+			return "error: " + clipRunes(msg, 120)
+		}
+	}
+	for _, k := range []string{"code", "errcode", "errno"} {
+		raw, ok := m[k]
+		if !ok {
+			continue
+		}
+		var n float64
+		if json.Unmarshal(raw, &n) != nil || n == 0 || n == 200 {
+			continue
+		}
+		for _, mk := range []string{"msg", "message", "errmsg", "err_msg"} {
+			if x, ok := m[mk]; ok {
+				var s string
+				if json.Unmarshal(x, &s) == nil && strings.TrimSpace(s) != "" {
+					return fmt.Sprintf("%s=%v: %s", k, n, clipRunes(s, 120))
+				}
+			}
+		}
+		return fmt.Sprintf("%s=%v", k, n)
+	}
+	return ""
+}
+
+// jsonErrorMessage reads an error field that is a string or an object with a
+// message-like member. null, false and empty strings are not failures.
+func jsonErrorMessage(raw json.RawMessage) string {
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return strings.TrimSpace(s)
+	}
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(raw, &obj) != nil {
+		return ""
+	}
+	for _, k := range []string{"message", "msg", "error", "errmsg", "err_msg"} {
+		if x, ok := obj[k]; ok {
+			var v string
+			if json.Unmarshal(x, &v) == nil && strings.TrimSpace(v) != "" {
+				return strings.TrimSpace(v)
+			}
+		}
 	}
 	return ""
 }

@@ -7,6 +7,7 @@ import {
     isTaskResultPdfPreviewURL,
     localizeTaskResultPreviewError,
     objectURLFromPdfDataURL,
+    taskResultPreviewURLRevision,
     type TaskResultPreviewPayload,
 } from "./taskResultPreview";
 import {
@@ -88,6 +89,8 @@ export interface CompanionPdfReaderProps {
     absPath: string;
     dataUrl?: string;
     previewUrl?: string;
+    /** Size and mtime of a file rewritten at the same path. */
+    revision?: string;
     theme: CodePreviewTheme;
     lang: string;
 }
@@ -2866,7 +2869,7 @@ function PdfReaderRail({
  * Companion-only PDF reader. Marks are stored beside the file, never inside it.
  * Other previews keep the iframe viewer.
  */
-export function CompanionPdfReader({ absPath, dataUrl, previewUrl, theme, lang }: CompanionPdfReaderProps) {
+export function CompanionPdfReader({ absPath, dataUrl, previewUrl, revision = "", theme, lang }: CompanionPdfReaderProps) {
     const isZh = lang.startsWith("zh");
     const scrollerRef = useRef<HTMLDivElement>(null);
     const [src, setSrc] = useState("");
@@ -3016,7 +3019,7 @@ export function CompanionPdfReader({ absPath, dataUrl, previewUrl, theme, lang }
         };
         const tokenURL = String(previewUrl || "").trim();
         if (tokenURL && isTaskResultPdfPreviewURL(tokenURL)) {
-            useSrc(tokenURL);
+            useSrc(taskResultPreviewURLRevision(tokenURL, revision));
             return () => { cancelled = true; };
         }
         if (dataUrl && isPdfInlineDataURL(dataUrl)) {
@@ -3037,7 +3040,7 @@ export function CompanionPdfReader({ absPath, dataUrl, previewUrl, theme, lang }
                 if (cancelled) return;
                 const preview = String(result?.preview_url || "").trim();
                 if (isTaskResultPdfPreviewURL(preview)) {
-                    useSrc(preview);
+                    useSrc(taskResultPreviewURLRevision(preview, revision));
                     return;
                 }
                 const inline = String(result?.data_url || "");
@@ -3056,7 +3059,7 @@ export function CompanionPdfReader({ absPath, dataUrl, previewUrl, theme, lang }
             cancelled = true;
             if (objectUrl) URL.revokeObjectURL(objectUrl);
         };
-    }, [absPath, dataUrl, previewUrl, isZh, lang]);
+    }, [absPath, dataUrl, previewUrl, revision, isZh, lang]);
 
     useEffect(() => {
         if (!src) return undefined;

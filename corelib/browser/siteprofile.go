@@ -33,6 +33,9 @@ type SiteProfile struct {
 	EditorURL string `json:"editor_url"`
 	// VerifyURL lists the account's posts (where a new post must appear).
 	VerifyURL string `json:"verify_url"`
+	// BadVerifyURLs are obsolete or wrong list URLs callers sometimes pass
+	// for this site; RestorePublishIdentity replaces them with VerifyURL.
+	BadVerifyURLs []string `json:"bad_verify_urls,omitempty"`
 	// VerifyAPI is a JSON endpoint listing the account's posts, read with
 	// the page's session; the post's title found in it is publish evidence.
 	VerifyAPI string `json:"verify_api,omitempty"`
@@ -346,7 +349,16 @@ func RestorePublishIdentity(p *SiteProfile, s *PublishSpec) {
 	if p == nil || s == nil {
 		return
 	}
-	if PublishURLIsBareOrigin(s.VerifyURL) && strings.TrimSpace(p.VerifyURL) != "" && !PublishURLIsBareOrigin(p.VerifyURL) {
+	badVerify := PublishURLIsBareOrigin(s.VerifyURL)
+	if !badVerify {
+		for _, bad := range p.BadVerifyURLs {
+			if strings.TrimSpace(s.VerifyURL) == strings.TrimSpace(bad) {
+				badVerify = true
+				break
+			}
+		}
+	}
+	if badVerify && strings.TrimSpace(p.VerifyURL) != "" && !PublishURLIsBareOrigin(p.VerifyURL) {
 		s.VerifyURL = p.VerifyURL
 	}
 	if SuccessPatternCaptures(s.SuccessURL) < SuccessPatternCaptures(p.SuccessURL) {

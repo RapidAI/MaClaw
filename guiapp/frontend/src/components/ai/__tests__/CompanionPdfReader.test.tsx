@@ -101,6 +101,17 @@ beforeEach(() => {
 });
 
 describe("companion pdf reader", () => {
+    it("fetches a rewritten file when its size and mtime change", async () => {
+        pdfWithPages(1);
+        const view = render(<CompanionPdfReader absPath="C:/docs/Paper.PDF" revision="10:1000" theme={theme} lang="zh-Hans" />);
+        await waitFor(() => expect(getDocument).toHaveBeenCalled());
+        expect((getDocument.mock.calls.at(-1)?.[0] as { url?: string }).url).toBe(`${previewURL}&v=10%3A1000`);
+        view.rerender(<CompanionPdfReader absPath="C:/docs/Paper.PDF" revision="12:2000" theme={theme} lang="zh-Hans" />);
+        await waitFor(() => {
+            expect((getDocument.mock.calls.at(-1)?.[0] as { url?: string }).url).toBe(`${previewURL}&v=12%3A2000`);
+        });
+    });
+
     it("opens a highlight menu on the selection and keeps the colour across a remount", async () => {
         pdfWithPages(1);
         const view = render(<CompanionPdfReader absPath="C:/docs/Paper.PDF" theme={theme} lang="zh-Hans" />);

@@ -339,6 +339,37 @@ print(stopped)
 	}
 }
 
+func TestSupervisorMemoryReclaimStopsOnlyTheOldestIdleBot(t *testing.T) {
+	out := runSupervisorPython(t, `
+import time
+owner = "ab" * 8
+keys = [owner + ("%02d" % i) * 8 for i in (11, 22, 33)]
+now = int(time.time())
+users = {owner: {"display": 20}}
+for i, k in enumerate(keys):
+    users[k] = {"display": 21 + i, "token": ("%02d" % i) * 16, "bot": True, "last_used": now - 300 + i * 20}
+sup.save_registry({"users": users})
+running = set(keys)
+stopped = []
+sup.desktop_running = lambda key: key in running
+def stop(key):
+    stopped.append(key[-2:]); running.discard(key)
+sup.stop_desktop = stop
+# keys[0] is oldest but still busy; keys[1] is the oldest idle victim.
+sup.touch_bot_file(keys[0], "activity", force=True)
+print(json.dumps(sup.reclaim_idle_bot(), sort_keys=True), stopped)
+print(json.dumps(sup.reclaim_idle_bot(), sort_keys=True), stopped)
+running.clear()
+print(json.dumps(sup.reclaim_idle_bot(), sort_keys=True))
+`, botOwner)
+	want := `{"key": "` + "abababababababab2222222222222222" + `", "stopped": true} ['22']
+{"key": "` + "abababababababab3333333333333333" + `", "stopped": true} ['22', '33']
+{"reason": "no idle bot", "stopped": false}`
+	if out != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
+	}
+}
+
 // request_takeover pauses the bot: bot_state says yield until hand back.
 // Recent person input on the display also yields. Only bot keys are accepted.
 func TestSupervisorTakeoverState(t *testing.T) {

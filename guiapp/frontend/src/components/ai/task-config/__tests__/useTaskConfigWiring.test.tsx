@@ -2,7 +2,8 @@ import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CloudWorkspaceEntitlement, CreateCloudWorkspace, CreateLatexDocument, CreateRunWindowTask, CreateTaskUnified, GetMaclawLLMProfilePanelState, ListLatexTemplates, RenameCloudWorkspace, SetTabWorkingDir, SuggestNewTaskExpert, SuggestNewTaskType } from '../../../../../wailsjs/go/main/App';
 import { useTaskConfigWiring, type TaskConfigWiringOptions } from '../useTaskConfigWiring';
-import { defaultTaskDraft, withCloudWorkspace, withExpert, withLocalWorkspace, withMachine, withRemoteWorkspace, withRunWindow, withTaskType, withWorkflow, WORKFLOW_AUTO } from '../taskDraft';
+import { defaultTaskDraft, withCloudWorkspace, withExpert, withLocalWorkspace, withMachine, withRemoteWorkspace, withRunWindow, withTaskType, withUserChosenTaskType, withWorkflow, WORKFLOW_AUTO } from '../taskDraft';
+import { taskTypeStatusTiming } from '../taskTypeSuggest';
 import { bindRemoteTaskOpener, publishRemoteMachineTarget } from '../../../layout/remoteAssistantSession';
 import { dismissNewTaskCover } from '../newTaskCoverHold';
 import { LATEX_EXPERT_ID } from '../../../../utils/latexTemplates';
@@ -36,6 +37,15 @@ vi.mock('../../../../../wailsjs/go/main/App', () => ({
 vi.mock('../../../../../wailsjs/runtime', () => ({
     EventsOn: vi.fn(() => () => {}),
 }));
+
+const taskTypePromptHoldMs = taskTypeStatusTiming.promptHoldMs;
+beforeEach(() => {
+    taskTypeStatusTiming.promptHoldMs = 0;
+});
+afterEach(() => {
+    taskTypeStatusTiming.promptHoldMs = taskTypePromptHoldMs;
+    vi.useRealTimers();
+});
 
 function makeOptions(overrides?: Partial<TaskConfigWiringOptions>): TaskConfigWiringOptions {
     return {
@@ -1640,6 +1650,303 @@ describe('useTaskConfigWiring task type suggestion', () => {
         }));
     });
 
+    it('shows the session-type judgment before the switch prompt', async () => {
+        let finish: (value: { suggested: string; confident: boolean; source: string }) => void = () => {};
+        suggest.mockReturnValue(new Promise((resolve) => {
+            finish = resolve;
+        }));
+        let answer: (accepted: boolean) => void = () => {};
+        const showConfirm = vi.fn(() => new Promise<boolean>((resolve) => {
+            answer = resolve;
+        }));
+        const create = vi.mocked(CreateTaskUnified);
+        create.mockResolvedValue({ projectPath: 'D:/tasks/chat' } as never);
+        const { result } = renderHook(() => useTaskConfigWiring(guide({ showConfirm })));
+        act(() => {
+            result.current.handleSendWithTaskConfig();
+        });
+        await waitFor(() => expect(result.current.taskConfig.classifyingType).toBe(true));
+        expect(showConfirm).not.toHaveBeenCalled();
+        expect(create).not.toHaveBeenCalled();
+        await act(async () => {
+            finish({ suggested: 'coding', confident: true, source: 'llm' });
+        });
+        await waitFor(() => expect(showConfirm).toHaveBeenCalledTimes(1));
+        expect(result.current.taskConfig.classifyingType).toBe(false);
+        expect(create).not.toHaveBeenCalled();
+        await act(async () => {
+            answer(false);
+        });
+        await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+        expect(create.mock.calls[0]?.[0]).toEqual(expect.objectContaining({ mode: 'chat' }));
+    });
+
+    it('holds the session-type status until the switch prompt', async () => {
+        taskTypeStatusTiming.promptHoldMs = 640;
+        vi.useFakeTimers();
+        let finish: (value: { suggested: string; confident: boolean; source: string }) => void = () => {};
+        suggest.mockReturnValue(new Promise((resolve) => {
+            finish = resolve;
+        }));
+        const showConfirm = vi.fn(() => new Promise<boolean>(() => {}));
+        const { result } = renderHook(() => useTaskConfigWiring(guide({ showConfirm })));
+        await act(async () => {
+            result.current.handleSendWithTaskConfig();
+            await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(suggest).toHaveBeenCalled();
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(159);
+        });
+        expect(result.current.taskConfig.classifyingType).toBe(false);
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(1);
+        });
+        expect(result.current.taskConfig.classifyingType).toBe(true);
+        expect(showConfirm).not.toHaveBeenCalled();
+        await act(async () => {
+            finish({ suggested: 'coding', confident: true, source: 'llm' });
+            await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(showConfirm).not.toHaveBeenCalled();
+        expect(result.current.taskConfig.classifyingType).toBe(true);
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(639);
+        });
+        expect(showConfirm).not.toHaveBeenCalled();
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(1);
+        });
+        expect(showConfirm).toHaveBeenCalledTimes(1);
+        expect(result.current.taskConfig.classifyingType).toBe(false);
+    });
+
+    it('does not flash the session-type status when the reading agrees immediately', async () => {
+        vi.useFakeTimers();
+        suggest.mockResolvedValue({ suggested: 'chat', confident: true, source: 'local' });
+        const showConfirm = vi.fn();
+        const create = vi.mocked(CreateTaskUnified);
+        create.mockResolvedValue({ projectPath: 'D:/tasks/chat' } as never);
+        const { result } = renderHook(() => useTaskConfigWiring(guide({
+            inputValue: '总结会议纪要',
+            showConfirm,
+        })));
+        await act(async () => {
+            result.current.handleSendWithTaskConfig();
+            await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(result.current.taskConfig.classifyingType).toBe(false);
+        expect(create).toHaveBeenCalled();
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(400);
+        });
+        expect(result.current.taskConfig.classifyingType).toBe(false);
+        expect(showConfirm).not.toHaveBeenCalled();
+    });
+
+    it('a type pick during the reading skips the switch prompt', async () => {
+        let finish: (value: { suggested: string; confident: boolean; source: string }) => void = () => {};
+        suggest.mockReturnValue(new Promise((resolve) => {
+            finish = resolve;
+        }));
+        const showConfirm = vi.fn().mockResolvedValue(true);
+        const create = vi.mocked(CreateTaskUnified);
+        create.mockResolvedValue({ projectPath: 'D:/tasks/chat' } as never);
+        const { result } = renderHook(() => useTaskConfigWiring(guide({
+            inputValue: '修复登录空指针',
+            showConfirm,
+        })));
+        act(() => {
+            result.current.handleSendWithTaskConfig();
+        });
+        await waitFor(() => expect(result.current.taskConfig.classifyingType).toBe(true));
+        act(() => {
+            result.current.taskConfig.onDraftChange(withUserChosenTaskType(result.current.taskConfig.draft, 'chat'));
+        });
+        await act(async () => {
+            finish({ suggested: 'coding', confident: true, source: 'llm' });
+        });
+        await waitFor(() => expect(create).toHaveBeenCalled());
+        expect(showConfirm).not.toHaveBeenCalled();
+        expect(result.current.taskConfig.classifyingType).toBe(false);
+        expect(create.mock.calls.at(-1)?.[0]).toEqual(expect.objectContaining({ mode: 'chat' }));
+    });
+
+    it('keeps a coding pick made while the expert reading is in flight', async () => {
+        let finishExpert: (value: { expertId: string; expertName: string; confident: boolean; source: string }) => void = () => {};
+        suggestExpert.mockReturnValue(new Promise((resolve) => {
+            finishExpert = resolve;
+        }));
+        suggest.mockResolvedValue({ suggested: 'chat', confident: true, source: 'llm' });
+        const showConfirm = vi.fn().mockResolvedValue(true);
+        const create = vi.mocked(CreateTaskUnified);
+        create.mockResolvedValue({ projectPath: 'D:/tasks/code' } as never);
+        const { result } = renderHook(() => useTaskConfigWiring(guide({
+            inputValue: '修复登录空指针',
+            showConfirm,
+        })));
+        act(() => {
+            result.current.handleSendWithTaskConfig();
+        });
+        await waitFor(() => expect(suggestExpert).toHaveBeenCalled());
+        act(() => {
+            result.current.taskConfig.onDraftChange(withUserChosenTaskType(
+                withLocalWorkspace(result.current.taskConfig.draft, 'D:/repo'),
+                'coding',
+            ));
+        });
+        await act(async () => {
+            finishExpert({
+                expertId: 'builtin-paper-translate',
+                expertName: '论文翻译',
+                confident: true,
+                source: 'llm',
+            });
+        });
+        await waitFor(() => expect(create).toHaveBeenCalled());
+        expect(suggest).not.toHaveBeenCalled();
+        expect(showConfirm).not.toHaveBeenCalled();
+        expect(create.mock.calls.at(-1)?.[0]).toEqual(expect.objectContaining({
+            expertId: 'builtin-paper-translate',
+            expertName: '论文翻译',
+            mode: 'coding_dev',
+            workingDir: 'D:/repo',
+        }));
+    });
+
+    it('skips session-type judgment when a type is picked and no expert fits', async () => {
+        let finishExpert: (value: { expertId: string; expertName: string; confident: boolean; source: string }) => void = () => {};
+        suggestExpert.mockReturnValue(new Promise((resolve) => {
+            finishExpert = resolve;
+        }));
+        suggest.mockResolvedValue({ suggested: 'coding', confident: true, source: 'llm' });
+        const showConfirm = vi.fn().mockResolvedValue(true);
+        const create = vi.mocked(CreateTaskUnified);
+        create.mockResolvedValue({ projectPath: 'D:/tasks/chat' } as never);
+        const { result } = renderHook(() => useTaskConfigWiring(guide({
+            inputValue: '修复登录空指针',
+            showConfirm,
+        })));
+        act(() => {
+            result.current.handleSendWithTaskConfig();
+        });
+        await waitFor(() => expect(suggestExpert).toHaveBeenCalled());
+        act(() => {
+            result.current.taskConfig.onDraftChange(withUserChosenTaskType(result.current.taskConfig.draft, 'chat'));
+        });
+        await act(async () => {
+            finishExpert({ expertId: '', confident: false, source: 'llm' });
+        });
+        await waitFor(() => expect(create).toHaveBeenCalled());
+        expect(suggest).not.toHaveBeenCalled();
+        expect(showConfirm).not.toHaveBeenCalled();
+        expect(create.mock.calls.at(-1)?.[0]).toEqual(expect.objectContaining({
+            expertId: '',
+            mode: 'chat',
+        }));
+    });
+
+    it('keeps a directory chosen while session-type judgment is in flight', async () => {
+        let finish: (value: { suggested: string; confident: boolean; source: string }) => void = () => {};
+        suggest.mockReturnValue(new Promise((resolve) => {
+            finish = resolve;
+        }));
+        const create = vi.mocked(CreateTaskUnified);
+        create.mockResolvedValue({ projectPath: 'D:/tasks/chat' } as never);
+        const { result } = renderHook(() => useTaskConfigWiring(guide({
+            inputValue: '总结会议纪要',
+        })));
+        act(() => {
+            result.current.handleSendWithTaskConfig();
+        });
+        await waitFor(() => expect(suggest).toHaveBeenCalled());
+        act(() => {
+            result.current.taskConfig.onDraftChange(withLocalWorkspace(result.current.taskConfig.draft, 'D:/notes'));
+        });
+        await act(async () => {
+            finish({ suggested: 'chat', confident: true, source: 'local' });
+        });
+        await waitFor(() => expect(create).toHaveBeenCalled());
+        expect(create.mock.calls.at(-1)?.[0]).toEqual(expect.objectContaining({
+            mode: 'chat',
+            workingDir: 'D:/notes',
+        }));
+    });
+
+    it('does not ask to switch type after an expert is chosen during the reading', async () => {
+        let finish: (value: { suggested: string; confident: boolean; source: string }) => void = () => {};
+        suggest.mockReturnValue(new Promise((resolve) => {
+            finish = resolve;
+        }));
+        const showConfirm = vi.fn().mockResolvedValue(true);
+        const create = vi.mocked(CreateTaskUnified);
+        create.mockResolvedValue({ projectPath: 'D:/tasks/chat' } as never);
+        const { result } = renderHook(() => useTaskConfigWiring(guide({
+            inputValue: '修复登录空指针',
+            showConfirm,
+        })));
+        act(() => {
+            result.current.handleSendWithTaskConfig();
+        });
+        await waitFor(() => expect(suggest).toHaveBeenCalled());
+        act(() => {
+            result.current.taskConfig.onDraftChange(withExpert(result.current.taskConfig.draft, 'builtin-paper-translate', '论文翻译'));
+        });
+        await act(async () => {
+            finish({ suggested: 'coding', confident: true, source: 'llm' });
+        });
+        await waitFor(() => expect(create).toHaveBeenCalled());
+        expect(showConfirm).not.toHaveBeenCalled();
+        expect(create.mock.calls.at(-1)?.[0]).toEqual(expect.objectContaining({
+            expertId: 'builtin-paper-translate',
+            expertName: '论文翻译',
+            mode: 'chat',
+        }));
+    });
+
+    it('does not judge the session type after the user picks one', async () => {
+        suggest.mockResolvedValue({ suggested: 'chat', confident: true, source: 'llm' });
+        const showConfirm = vi.fn().mockResolvedValue(true);
+        const create = vi.mocked(CreateTaskUnified);
+        create.mockResolvedValue({ projectPath: 'D:/tasks/code' } as never);
+        const { result } = renderHook(() => useTaskConfigWiring(guide({ showConfirm })));
+        act(() => {
+            result.current.taskConfig.onDraftChange(withUserChosenTaskType(
+                withLocalWorkspace(defaultTaskDraft(), 'D:/repo'),
+                'coding',
+            ));
+        });
+        await act(async () => {
+            result.current.handleSendWithTaskConfig();
+        });
+        await waitFor(() => expect(create).toHaveBeenCalled());
+        expect(suggest).not.toHaveBeenCalled();
+        expect(showConfirm).not.toHaveBeenCalled();
+        expect(result.current.taskConfig.classifyingType).toBe(false);
+        expect(create.mock.calls.at(-1)?.[0]).toEqual(expect.objectContaining({ mode: 'coding_dev' }));
+    });
+
+    it('does not judge the session type when the user confirms the default chat type', async () => {
+        suggest.mockResolvedValue({ suggested: 'coding', confident: true, source: 'llm' });
+        const showConfirm = vi.fn().mockResolvedValue(true);
+        const create = vi.mocked(CreateTaskUnified);
+        create.mockResolvedValue({ projectPath: 'D:/tasks/chat' } as never);
+        const { result } = renderHook(() => useTaskConfigWiring(guide({
+            inputValue: '修复登录空指针',
+            showConfirm,
+        })));
+        act(() => {
+            result.current.taskConfig.onDraftChange(withUserChosenTaskType(defaultTaskDraft(), 'chat'));
+        });
+        await act(async () => {
+            result.current.handleSendWithTaskConfig();
+        });
+        await waitFor(() => expect(create).toHaveBeenCalled());
+        expect(suggest).not.toHaveBeenCalled();
+        expect(showConfirm).not.toHaveBeenCalled();
+        expect(create.mock.calls.at(-1)?.[0]).toEqual(expect.objectContaining({ mode: 'chat' }));
+    });
+
     it('does not create a second task while the type question is open', async () => {
         suggest.mockResolvedValue({ suggested: 'coding', confident: true, source: 'local' });
         let answer: (accepted: boolean) => void = () => {};
@@ -2162,19 +2469,22 @@ describe('useTaskConfigWiring create-task link', () => {
         expect(SuggestNewTaskExpert).toHaveBeenCalledWith('explain this');
     });
 
-    it('classifies again when the user switches the prefilled task to chat', async () => {
+    it('keeps a type the user picked and does not reclassify the prefilled command', async () => {
         vi.mocked(SuggestNewTaskType).mockResolvedValue({ suggested: 'coding', confident: true, source: 'llm' } as never);
         vi.mocked(CreateTaskUnified).mockResolvedValue({ projectPath: 'D:/tasks/banner' } as never);
+        const showConfirm = vi.fn().mockResolvedValue(true);
         const { options } = localCodingBox();
-        const { result } = renderHook(() => useTaskConfigWiring(options));
+        const { result } = renderHook(() => useTaskConfigWiring(makeOptions({ ...options, showConfirm })));
         act(() => openLocalCoding());
         act(() => {
-            result.current.taskConfig.onDraftChange(withTaskType(result.current.taskConfig.draft, 'chat'));
+            result.current.taskConfig.onDraftChange(withUserChosenTaskType(result.current.taskConfig.draft, 'chat'));
         });
         await act(async () => {
             result.current.handleSendWithTaskConfig();
         });
-        await waitFor(() => expect(SuggestNewTaskType).toHaveBeenCalledWith('build it'));
+        await waitFor(() => expect(CreateTaskUnified).toHaveBeenCalled());
+        expect(SuggestNewTaskType).not.toHaveBeenCalled();
+        expect(showConfirm).not.toHaveBeenCalled();
         expect(vi.mocked(CreateTaskUnified).mock.calls[0][0]).toMatchObject({ mode: 'chat' });
     });
 

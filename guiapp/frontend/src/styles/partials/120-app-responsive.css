@@ -2262,6 +2262,43 @@
     border-color: var(--mc-taskcfg-accent, var(--theme-primary, #2e75cb));
     background: color-mix(in srgb, var(--mc-taskcfg-accent, var(--theme-primary, #2e75cb)) 8%, transparent);
 }
+.mc-taskcfg-type-status {
+    display: inline-flex;
+    align-items: center;
+    align-self: flex-start;
+    gap: 7px;
+    height: 28px;
+    max-width: 100%;
+    margin: 0;
+    padding: 0 8px 0 2px;
+    border-radius: 8px;
+    background: transparent;
+    white-space: nowrap;
+    color: var(--theme-text-secondary, var(--mc-taskcfg-muted, #5c6b82));
+    font-size: 12.5px;
+    font-weight: 500;
+    font-family: system-ui, -apple-system, sans-serif;
+    line-height: 1;
+    letter-spacing: 0.01em;
+}
+.mc-taskcfg-bar--chip .mc-taskcfg-type-status {
+    height: 30px;
+    padding: 0 12px 0 10px;
+    background: color-mix(in srgb, var(--mc-taskcfg-accent, var(--theme-primary, #2e75cb)) 8%, transparent);
+}
+.mc-taskcfg-type-status__spin {
+    width: 13px;
+    height: 13px;
+    box-sizing: border-box;
+    border-radius: 50%;
+    border: 1.5px solid color-mix(in srgb, var(--mc-taskcfg-accent, var(--theme-primary, #2e75cb)) 28%, transparent);
+    border-top-color: var(--mc-taskcfg-accent, var(--theme-primary, #2e75cb));
+    animation: mc-taskcfg-type-spin 0.7s linear infinite;
+    flex-shrink: 0;
+}
+@keyframes mc-taskcfg-type-spin {
+    to { transform: rotate(360deg); }
+}
 
 /* ===== 新任务配置条弹层（src/components/ai/task-config）===== */
 .mc-taskcfg-pop {
@@ -2322,8 +2359,13 @@
 }
 @media (prefers-reduced-motion: reduce) {
     .mc-taskcfg-pop,
-    .mc-taskcfg-pane {
+    .mc-taskcfg-pane,
+    .mc-taskcfg-type-status__spin {
         animation: none;
+    }
+    .mc-taskcfg-type-status__spin {
+        border-color: var(--mc-taskcfg-accent, var(--theme-primary, #2e75cb));
+        border-right-color: transparent;
     }
     .mc-taskcfg-more [data-icon="chevronsRight"] {
         transition: none;

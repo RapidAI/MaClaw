@@ -3292,14 +3292,14 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
      on the card drops both between the title and the last-run time. */
   align-items: flex-start !important;
   gap: 4px !important;
-  /* 1px block margin on each card. The row sits inside an unstyled wrapper,
-     and adjacent flex items do not collapse those margins, so the slit
-     between cards is 2px. The border stays 1px and transparent so a
-     selected card does not change size when its frame appears.
+  /* No block margin: the row sits in an unstyled wrapper, and adjacent
+     flex items do not collapse margins. The slit between cards is the
+     two transparent borders. The border stays 1px so a selected card
+     does not change size when its frame appears.
      min-height: 0 keeps the older 52px/48px row rules from undoing the
      compact padding. */
-  margin: 1px 4px;
-  padding: 3px 8px !important;
+  margin: 0 4px;
+  padding: 2px 8px !important;
   border: 1px solid transparent;
   border-radius: var(--radius-md);
   /* Selecting the title fights the row drag and the gesture never starts. */
@@ -3369,7 +3369,7 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
   /* Muted is already the lighter ink. Mixing it further with the page
      wash drops it under the title's contrast on both light and dark. */
   color: var(--theme-text-muted);
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 400;
   line-height: 1.35;
   white-space: nowrap;

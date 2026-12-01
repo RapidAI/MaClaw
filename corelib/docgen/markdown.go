@@ -1111,12 +1111,7 @@ func decodeImageSize(path string) (imageSize, bool) {
 // can open. scratch supplies the render-scoped directory for images that
 // arrive as bytes; without it, only real filesystem paths can resolve.
 func resolveMarkdownImagePath(scratch *dataURLScratch, rawPath string) (string, bool) {
-	path := strings.TrimSpace(rawPath)
-	// CommonMark wraps a destination that contains spaces in <...>.
-	// The capture includes those brackets; the file does not.
-	if len(path) >= 2 && path[0] == '<' && path[len(path)-1] == '>' {
-		path = strings.TrimSpace(path[1 : len(path)-1])
-	}
+	path := markdownImageTarget(rawPath)
 	if path == "" || isRemoteURL(path) {
 		return "", false
 	}
@@ -1128,26 +1123,25 @@ func resolveMarkdownImagePath(scratch *dataURLScratch, rawPath string) (string, 
 		}
 		return scratch.resolve(path)
 	}
-	if strings.HasPrefix(strings.ToLower(path), "file://") {
-		path = strings.TrimPrefix(path, "file://")
-		path = strings.TrimPrefix(path, "/")
-	}
-	path = filepath.FromSlash(path)
+	path = filesystemImagePath(path)
 	if filepath.IsAbs(path) {
-		if _, err := os.Stat(path); err == nil {
-			return scratch.embeddableLocalImage(path), true
-		}
-		return "", false
+		return localImageFile(scratch, path)
 	}
 	cwd, err := os.Getwd()
 	if err != nil {
 		return "", false
 	}
-	absPath := filepath.Join(cwd, path)
-	if _, err := os.Stat(absPath); err == nil {
-		return scratch.embeddableLocalImage(absPath), true
+	return localImageFile(scratch, filepath.Join(cwd, path))
+}
+
+// localImageFile reports a regular file the renderer can open. A directory
+// is a missing picture, so the page says so.
+func localImageFile(scratch *dataURLScratch, path string) (string, bool) {
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() {
+		return "", false
 	}
-	return "", false
+	return scratch.embeddableLocalImage(path), true
 }
 
 func isRemoteURL(path string) bool {

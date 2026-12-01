@@ -39,18 +39,24 @@ const (
 
 // FetchOptions configures the Fetch operation.
 type FetchOptions struct {
-	MaxBytes                   int64               // max response body size (default 2MB text / 100MB save_path; hard caps apply)
-	RenderJS                   bool                // attempt headless Chrome rendering
-	SavePath                   string              // if set, save raw content to this file path instead of returning text
-	SaveRoot                   string              // optional root that SavePath must remain under after resolving existing symlinks
-	TimeoutS                   int                 // timeout in seconds (default 30, max 600)
-	Offset                     int                 // rune offset for continued reading
-	MaxChars                   int                 // max characters to return in Content (0 = full content)
-	Headers                    map[string]string   // extra request headers (e.g. Cookie, Referer); applied after defaults
-	DisableCookies             bool                // do not send or retain the shared HTTP cookie jar
-	DisableBrowserAuthFallback bool                // do not escalate anti-bot failures through the managed browser session
-	PublicNetworkOnly          bool                // only use direct public HTTP(S) targets; blocks private IPs and redirect SSRF
-	HubDownload                *HubDownloadChannel // when set, HTTP(S) fetch/download goes through MaClaw Hub /searchproxy/download
+	MaxBytes                   int64             // max response body size (default 2MB text / 100MB save_path; hard caps apply)
+	RenderJS                   bool              // attempt headless Chrome rendering
+	SavePath                   string            // if set, save raw content to this file path instead of returning text
+	SaveRoot                   string            // optional root that SavePath must remain under after resolving existing symlinks
+	TimeoutS                   int               // timeout in seconds (default 30, max 600)
+	Offset                     int               // rune offset for continued reading
+	MaxChars                   int               // max characters to return in Content (0 = full content)
+	Headers                    map[string]string // extra request headers (e.g. Cookie, Referer); applied after defaults
+	DisableCookies             bool              // do not send or retain the shared HTTP cookie jar
+	DisableBrowserAuthFallback bool              // do not escalate anti-bot failures through the managed browser session
+	PublicNetworkOnly          bool              // only use direct public HTTP(S) targets; blocks private IPs and redirect SSRF
+	// DocumentDownload is set only by a user-initiated document save, such as
+	// the companion 打开 box. With PublicNetworkOnly and a SavePath it keeps
+	// the caller's size and timeout, still inside the 100 MiB and 600s hard
+	// caps. Model and group web_fetch leave it false, so they stay on the
+	// 25 MiB / 60s public cap. It does not relax SSRF checks or header stripping.
+	DocumentDownload bool
+	HubDownload      *HubDownloadChannel // when set, HTTP(S) fetch/download goes through MaClaw Hub /searchproxy/download
 	// RawBody keeps the UTF-8 body. The default HTML path runs extractReadableContent,
 	// which drops <head> (citation_pdf_url, link rel=alternate). SavePath ignores this.
 	RawBody bool
@@ -177,14 +183,18 @@ func FetchWithClientCtx(parent context.Context, rawURL string, opts *FetchOption
 		opts.DisableBrowserAuthFallback = true
 		opts.RenderJS = false
 		opts.Headers = nil
-		if strings.TrimSpace(opts.SavePath) != "" {
-			if opts.MaxBytes > publicNetworkDownloadMaxBytes {
+		savePath := strings.TrimSpace(opts.SavePath)
+		// A user document download already passed the 100 MiB / 600s caps
+		// above. The tighter public caps are for untrusted web_fetch calls.
+		documentSave := opts.DocumentDownload && savePath != ""
+		if savePath != "" {
+			if !documentSave && opts.MaxBytes > publicNetworkDownloadMaxBytes {
 				opts.MaxBytes = publicNetworkDownloadMaxBytes
 			}
 		} else if opts.MaxBytes > publicNetworkTextMaxBytes {
 			opts.MaxBytes = publicNetworkTextMaxBytes
 		}
-		if opts.TimeoutS > publicNetworkTimeoutSeconds {
+		if !documentSave && opts.TimeoutS > publicNetworkTimeoutSeconds {
 			opts.TimeoutS = publicNetworkTimeoutSeconds
 		}
 		if strings.TrimSpace(opts.SavePath) != "" && strings.TrimSpace(opts.SaveRoot) != "" {

@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { mismatchedTaskType, taskTypeMismatchCopy } from "../taskTypeSuggest";
+import { mismatchedTaskType, taskTypeClassifyingLabel, taskTypeMismatchCopy } from "../taskTypeSuggest";
+
+describe("taskTypeClassifyingLabel", () => {
+    it("uses the session-type status while the reading is in flight", () => {
+        expect(taskTypeClassifyingLabel("zh-Hans")).toBe("自动会话类型判断中．．．");
+        expect(taskTypeClassifyingLabel("en")).toBe("Checking the session type…");
+    });
+});
 
 describe("mismatchedTaskType", () => {
     it("returns the other type only when the reading is confident", () => {

@@ -408,7 +408,7 @@ const ROW_STYLE = {
     flexDirection: 'row' as const,
     alignItems: 'flex-start' as const,
     gap: '6px',
-    padding: '3px 8px',
+    padding: '2px 8px',
     borderRadius: '8px',
     cursor: 'pointer',
 };

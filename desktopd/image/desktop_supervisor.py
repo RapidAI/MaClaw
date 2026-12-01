@@ -609,6 +609,9 @@ def main(argv):
     if len(argv) == 2 and argv[1] == "bots-busy":
         print(json.dumps({"busy": [key for key in running_bot_keys() if bot_busy(key)]}))
         return 0
+    if len(argv) == 2 and argv[1] == "reclaim-bot":
+        print(json.dumps(reclaim_idle_bot(), sort_keys=True))
+        return 0
     if len(argv) == 3 and argv[1] == "stop":
         key = argv[2]
         if not valid_key(key):
@@ -6408,6 +6411,24 @@ def ensure_bot(key):
     ensure_watch(key, display)
     touch_bot_file(key, "activity", force=True)
     return {"display": ":%d" % display, "cdp_port": proxy_port(DISPLAY_MIN), "token": token}
+
+
+def reclaim_idle_bot():
+    """Stop the least-recently-used idle bot screen for memory pressure.
+
+    Admission normally evicts an idle screen only after a new bot is already
+    allowed in. When the container is over its memory line that admission is
+    precisely what cannot happen, so desktopd asks for one reclaim first. A
+    busy bot and a screen the person has taken over are never victims.
+    """
+    with desktop_lock():
+        idle = [key for key in running_bot_keys() if not bot_busy(key)]
+        if not idle:
+            return {"stopped": False, "reason": "no idle bot"}
+        victim = min(idle, key=bot_last_activity)
+        stop_desktop(victim)
+        log_event("memory_reclaim", key=victim)
+        return {"stopped": True, "key": victim}
 
 
 def evict_bots(current):

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { looksLikeCompanionShare, noteStampAtLineStart, noteTimestampSeconds } from "./companionNoteSeek";
+import { looksLikeCompanionShare, looksLikeDirectFileURL, noteStampAtLineStart, noteTimestampSeconds } from "./companionNoteSeek";
 
 describe("noteStampAtLineStart", () => {
     it("seeks a chapter range to its start and keeps a plain stamp", () => {
@@ -51,6 +51,21 @@ describe("looksLikeCompanionShare", () => {
         expect(looksLikeCompanionShare(`https://hub.example/hub/documents/shares/${token}`)).toBe(true);
         expect(looksLikeCompanionShare(`maclaw://document-share?token=${token}`)).toBe(true);
         expect(looksLikeCompanionShare(token)).toBe(true);
+    });
+
+    it("accepts a document URL and leaves pages alone", () => {
+        expect(looksLikeDirectFileURL("https://github.com/anthropics/formal-math/blob/main/lattices/papers/01-quasi-polynomial-quantum-algorithms.pdf")).toBe(true);
+        expect(looksLikeDirectFileURL("github.com/anthropics/formal-math/raw/main/lattices/papers/01-quasi-polynomial-quantum-algorithms.pdf")).toBe(true);
+        expect(looksLikeDirectFileURL("https://example.com/files/paper.PDF?download=1")).toBe(true);
+        expect(looksLikeDirectFileURL("https://gitlab.com/group/proj/-/blob/main/note.docx")).toBe(true);
+        expect(looksLikeDirectFileURL("https://raw.githubusercontent.com/anthropics/formal-math/main/lattices/papers/01-quasi-polynomial-quantum-algorithms.pdf")).toBe(true);
+        expect(looksLikeDirectFileURL("https://gitlab.example.com/group/proj/-/blob/main/note.docx")).toBe(true);
+        expect(looksLikeDirectFileURL("https://arxiv.org/pdf/2510.16079.pdf")).toBe(false);
+        expect(looksLikeDirectFileURL("2510.16079")).toBe(false);
+        expect(looksLikeDirectFileURL("https://www.youtube.com/watch?v=abc")).toBe(false);
+        expect(looksLikeDirectFileURL("https://example.com/page.html")).toBe(false);
+        expect(looksLikeDirectFileURL("https://example.com/article")).toBe(false);
+        expect(looksLikeDirectFileURL("")).toBe(false);
     });
 
     it("leaves paper ids and ordinary pages alone", () => {

@@ -915,8 +915,89 @@ describe('TaskConfigBar', () => {
         fireEvent.click(screen.getByTestId('type-item-coding'));
         const draft = onChange.mock.calls[0][0] as TaskDraft;
         expect(draft.taskType).toBe('coding');
+        expect(draft.taskTypeExplicit).toBe(true);
         expect(draft.workspace.kind).toBe('local');
         expect(draft.workspace.cloudWorkspaceId).toBeUndefined();
+    });
+
+    it('marks a repeated chat pick as the user choice', () => {
+        const onChange = vi.fn();
+        renderBar(defaultTaskDraft(), onChange, { defaultExpanded: true });
+        fireEvent.click(screen.getByTestId('task-config-chip-type'));
+        fireEvent.click(screen.getByTestId('type-item-chat'));
+        const draft = onChange.mock.calls[0][0] as TaskDraft;
+        expect(draft.taskType).toBe('chat');
+        expect(draft.taskTypeExplicit).toBe(true);
+    });
+
+    it('shows the session-type judgment in place of the chips while it runs', () => {
+        renderBar(defaultTaskDraft(), vi.fn(), { defaultExpanded: true, classifyingType: true });
+        const status = screen.getByTestId('task-type-classifying');
+        expect(status.textContent).toContain('自动会话类型判断中．．．');
+        expect(status.getAttribute('role')).toBe('status');
+        expect(status.querySelector('.mc-taskcfg-type-status__spin')).toBeTruthy();
+        const chips = screen.getByTestId('task-config-chips');
+        expect(chips.getAttribute('aria-hidden')).toBe('true');
+        expect(chips.style.visibility).toBe('hidden');
+        expect(screen.getByTestId('task-config-chip-type')).toBeTruthy();
+        expect(screen.getByTestId('task-config-primary')).toBeTruthy();
+    });
+
+    it('closes an open type menu when the bar is disabled for send', () => {
+        const { rerender } = renderBar(defaultTaskDraft(), vi.fn(), { defaultExpanded: true });
+        fireEvent.click(screen.getByTestId('task-config-chip-type'));
+        expect(screen.getByTestId('task-config-popover-type')).toBeTruthy();
+        rerender(
+            <TaskConfigBar
+                draft={defaultTaskDraft()}
+                onChange={vi.fn()}
+                experts={experts}
+                workflows={workflows}
+                theme={theme}
+                lang="zh"
+                defaultExpanded
+                disabled
+            />,
+        );
+        expect(screen.queryByTestId('task-config-popover-type')).toBeNull();
+        expect(screen.getByTestId('task-config-chip-type')).toBeTruthy();
+        rerender(
+            <TaskConfigBar
+                draft={defaultTaskDraft()}
+                onChange={vi.fn()}
+                experts={experts}
+                workflows={workflows}
+                theme={theme}
+                lang="zh"
+                defaultExpanded
+            />,
+        );
+        expect(screen.queryByTestId('task-config-popover-type')).toBeNull();
+    });
+
+    it('closes an open type menu when session-type judgment starts', () => {
+        const { rerender } = renderBar(defaultTaskDraft(), vi.fn(), { defaultExpanded: true });
+        fireEvent.click(screen.getByTestId('task-config-chip-type'));
+        expect(screen.getByTestId('task-config-popover-type')).toBeTruthy();
+        rerender(
+            <TaskConfigBar
+                draft={defaultTaskDraft()}
+                onChange={vi.fn()}
+                experts={experts}
+                workflows={workflows}
+                theme={theme}
+                lang="zh"
+                defaultExpanded
+                classifyingType
+            />,
+        );
+        expect(screen.queryByTestId('task-config-popover-type')).toBeNull();
+        expect(screen.getByTestId('task-type-classifying')).toBeTruthy();
+    });
+
+    it('hides the session-type judgment when classification is idle', () => {
+        renderBar(defaultTaskDraft(), vi.fn(), { defaultExpanded: true });
+        expect(screen.queryByTestId('task-type-classifying')).toBeNull();
     });
 
     it('lists the general expert, experts, and a disabled market row without onOpenMarket', () => {

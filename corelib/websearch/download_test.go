@@ -249,6 +249,27 @@ func TestFetchPublicModeCapsResourceLimits(t *testing.T) {
 	if downloadOpts.MaxBytes != publicNetworkDownloadMaxBytes || downloadOpts.TimeoutS != publicNetworkTimeoutSeconds {
 		t.Fatalf("public download limits = max_bytes:%d timeout:%d", downloadOpts.MaxBytes, downloadOpts.TimeoutS)
 	}
+
+	documentOpts := &FetchOptions{
+		PublicNetworkOnly: true,
+		DocumentDownload:  true,
+		SavePath:          filepath.Join(t.TempDir(), "paper.pdf"),
+		MaxBytes:          100 * 1024 * 1024,
+		TimeoutS:          90,
+		Headers:           map[string]string{"Authorization": "Bearer secret"},
+	}
+	_, _ = FetchCtx(context.Background(), "https://example.invalid", documentOpts)
+	if documentOpts.MaxBytes != 100*1024*1024 || documentOpts.TimeoutS != 90 {
+		t.Fatalf("document download limits = max_bytes:%d timeout:%d", documentOpts.MaxBytes, documentOpts.TimeoutS)
+	}
+	if documentOpts.Headers != nil || !documentOpts.DisableCookies || !documentOpts.DisableBrowserAuthFallback {
+		t.Fatalf("document download relaxed public guards: %+v", documentOpts)
+	}
+	textDocument := &FetchOptions{PublicNetworkOnly: true, DocumentDownload: true, MaxBytes: 10 * 1024 * 1024, TimeoutS: 600}
+	_, _ = FetchCtx(context.Background(), "https://example.invalid", textDocument)
+	if textDocument.MaxBytes != publicNetworkTextMaxBytes || textDocument.TimeoutS != publicNetworkTimeoutSeconds {
+		t.Fatalf("document flag without a save path = max_bytes:%d timeout:%d", textDocument.MaxBytes, textDocument.TimeoutS)
+	}
 }
 
 func TestFetchPublicModeDropsCallerHeadersAndEnhancedProvider(t *testing.T) {

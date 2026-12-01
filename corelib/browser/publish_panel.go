@@ -35,7 +35,7 @@ const publishPanelMarkJS = `(() => {` + publishHelpersJS + `
 const publishPanelScanJS = `((verbs, not) => {` + publishHelpersJS + `
   const vre = new RegExp('^(' + verbs.map(v => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')', 'i');
   const nre = new RegExp(not, 'i');
-  const z = s => String(s || '').replace(/\s+/g, '');
+  const z = s => String(s || '').replace(/[\s\u200b\u200c\u200d\ufeff]+/g, '');
   const body = __body('', null);
   const btnOf = p => { const bs = [...p.querySelectorAll('button,[role=button],a,input[type=submit],input[type=button]')].filter(b => __vis(b) && !b.disabled && b.getAttribute('aria-disabled') !== 'true'); const ok = bs.filter(b => { const t = z(b.innerText || b.value); return t && t.length <= 10 && vre.test(t) && !nre.test(t); }); return ok[ok.length - 1] || null; };
   let best = null, bestArea = 0;
@@ -243,6 +243,174 @@ func (p *publishRun) fillPanel(sc panelScan) ([]string, []string) {
 		}
 	}
 	return did, left
+}
+
+// Inline publish settings. Zhihu's 发布设置 is not a dialog that appears
+// after the click: the topic row is already in the page below the editor.
+// publishPanelScanJS deliberately ignores pre-existing layers, so the first
+// click only validated the empty topic and the run stayed in the editor.
+// These rows are small, labelled controls outside the body editor; fill an
+// empty topic/tag row before the submit click. Nothing here names a site.
+const publishInlineRowsJS = `(() => {` + publishHelpersJS + `
+  const z = s => String(s || '').replace(/[\s\u200b\u200c\u200d\ufeff]+/g, '');
+  const body = __body('', null);
+  const addOf = row => [...row.querySelectorAll('button,[role=button],a,span,div')].filter(e => __vis(e) && e.children.length <= 2 && /^(\+|＋)?(添加|新增|add)/i.test(z(e.innerText)) && z(e.innerText).length <= 16).pop();
+  const rows = [];
+  const seen = new Set();
+  document.querySelectorAll('[data-mc-inline-row],[data-mc-inline-add]').forEach(e => { e.removeAttribute('data-mc-inline-row'); e.removeAttribute('data-mc-inline-add'); });
+  for (const lab of __all('label,span,div')) {
+    const lt = z(lab.innerText);
+    if (!/^(文章)?(话题|标签)$|^(topics?|tags?)$/i.test(lt)) continue;
+    let row = lab, add = null;
+    for (let k = 0; row && k < 5; k++, row = row.parentElement) {
+      if (!row || (body && (row === body || row.contains(body)))) break;
+      const rt = z(row.innerText);
+      if (rt.length > 180) break;
+      add = addOf(row);
+      if (add) break;
+    }
+    if (!row || !add || seen.has(row) || (body && (row === body || row.contains(body)))) continue;
+    const rt = z(row.innerText);
+    if (!rt || rt.length > 180) continue;
+    seen.add(row);
+    const i = rows.length;
+    row.setAttribute('data-mc-inline-row', String(i));
+    add.setAttribute('data-mc-inline-add', String(i));
+    rows.push({i, label: lt.slice(0, 30), text: rt.slice(0, 160)});
+  }
+  return JSON.stringify({rows});
+})()`
+
+type inlineSettingRow struct {
+	I     int    `json:"i"`
+	Label string `json:"label"`
+	Text  string `json:"text"`
+}
+
+func (p *publishRun) inlineSettingRows() ([]inlineSettingRow, error) {
+	out, err := p.evalWithin(publishInlineRowsJS, 4*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	var sc struct {
+		Rows []inlineSettingRow `json:"rows"`
+	}
+	if json.Unmarshal([]byte(out), &sc) != nil {
+		return nil, fmt.Errorf("inline settings scan was not understood")
+	}
+	return sc.Rows, nil
+}
+
+// clickInlineSuggestion chooses the autocomplete suggestion for a typed
+// tag. Some editors (Zhihu's topic search) do not accept Enter as a choice:
+// Enter leaves the text in the search box and the publish click is then
+// rejected for a missing topic. The visible choice is a small button/option
+// near the input, usually inside a popover; click the exact text first.
+func (p *publishRun) clickInlineSuggestion(tag string) bool {
+	want, _ := json.Marshal(normText(tag))
+	expr := `(() => {` + publishHelpersJS + `
+	  const want = ` + string(want) + `;
+	  const z = s => String(s || '').replace(/[\s\u200b\u200c\u200d\ufeff]+/g, '');
+	  const body = __body('', null);
+	  const a = document.activeElement;
+	  const ar = a && a.getBoundingClientRect ? a.getBoundingClientRect() : null;
+	  let best = null, bestScore = 1e9;
+	  for (const e of __all('button,[role=option],[role=menuitem],li,a,span,div')) {
+	    if (!__vis(e) || (body && (e === body || body.contains(e)))) continue;
+	    const t = z(e.innerText);
+	    if (!t || t.length > Math.max(30, want.length + 8)) continue;
+	    let score = -1;
+	    if (t === want) score = 0;
+	    else if (t.indexOf(want) === 0) score = 20;
+	    else continue;
+	    const r = e.getBoundingClientRect();
+	    if (ar) {
+	      const dy = r.top - ar.bottom;
+	      if (dy < -20 || dy > 320) score += 100;
+	      else score += Math.max(0, dy) / 20;
+	      score += Math.abs(r.left - ar.left) / 100;
+	    }
+	    if (e.closest('[class*=popover i],[class*=suggest i],[class*=dropdown i],[role=listbox],[role=menu]')) score -= 5;
+	    if (score < bestScore) { bestScore = score; best = e; }
+	  }
+	  return best;
+	})()`
+	obj, _ := p.element(expr)
+	if obj == "" {
+		return false
+	}
+	if err := p.clickObject(obj); err != nil {
+		_, _ = p.call(obj, `function(){ this.click(); }`)
+	}
+	time.Sleep(700 * time.Millisecond)
+	return true
+}
+
+// fillInlineSettings adds missing content tags to visible topic/tag rows
+// before the first publish click. It never invents required non-tag values;
+// those still belong to the post-click panel flow.
+func (p *publishRun) fillInlineSettings() string {
+	tags := p.panelTags()
+	if len(tags) == 0 {
+		return ""
+	}
+	if len(tags) > 2 {
+		tags = tags[:2]
+	}
+	var did []string
+	for _, tag := range tags {
+		if tag = strings.TrimSpace(tag); tag == "" {
+			continue
+		}
+		rows, err := p.inlineSettingRows()
+		if err != nil || len(rows) == 0 {
+			break
+		}
+		already := false
+		rowI := -1
+		for _, r := range rows {
+			if strings.Contains(normText(r.Text), normText(tag)) {
+				already = true
+				break
+			}
+			if rowI < 0 {
+				rowI = r.I
+			}
+		}
+		if already || rowI < 0 {
+			continue
+		}
+		add, _ := p.element(`document.querySelector('[data-mc-inline-add="` + fmt.Sprint(rowI) + `"]')`)
+		if add == "" {
+			continue
+		}
+		if err := p.clickObject(add); err != nil {
+			_, _ = p.call(add, `function(){ this.click(); }`)
+		}
+		time.Sleep(500 * time.Millisecond)
+		obj, _ := p.element(`(() => { const a = document.activeElement; if (a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.isContentEditable)) return a; ` + publishHelpersJS + ` const row = document.querySelector('[data-mc-inline-row="` + fmt.Sprint(rowI) + `"]'); let c = row ? [...row.querySelectorAll('input:not([type=hidden]):not([type=file]):not([type=radio]):not([type=checkbox]),textarea,[contenteditable=true]')].filter(__vis) : []; if (!c.length) c = __all('input:not([type=hidden]):not([type=file]):not([type=radio]):not([type=checkbox])').filter(e => __vis(e) && /话题|标签|tag|topic|搜索|search/i.test((e.placeholder || '') + ' ' + (e.getAttribute('aria-label') || ''))); return c[c.length - 1] || null; })()`)
+		if obj == "" {
+			continue
+		}
+		if err := p.typeInto(obj, tag, false); err != nil {
+			continue
+		}
+		time.Sleep(800 * time.Millisecond)
+		if !p.clickInlineSuggestion(tag) {
+			// Simpler editors accept Enter directly; keep that as the fallback.
+			_ = p.key("Enter", "Enter", 13, 0, nil)
+			time.Sleep(700 * time.Millisecond)
+		}
+		if rows, err := p.inlineSettingRows(); err == nil {
+			for _, r := range rows {
+				if strings.Contains(normText(r.Text), normText(tag)) {
+					did = append(did, r.Label+"="+tag)
+					break
+				}
+			}
+		}
+	}
+	return strings.Join(did, ", ")
 }
 
 // handlePanel fills and confirms a settings panel the click opened. ok is

@@ -1,0 +1,16 @@
+<!doctype html><html><head><meta charset="utf-8"><title>tall draft fixture</title>
+<style>#body{min-height:4200px;width:690px;border:1px solid #ccc}</style></head><body>
+<input id="title" placeholder="请输入文章标题" value="旧草稿标题">
+<div id="body" contenteditable="true">旧草稿内容。这个编辑器故意非常高，中心点远在视口外。<img src="/img/old-draft" alt="旧图">旧草稿内容。这个编辑器故意非常高，中心点远在视口外。</div>
+<button id="pub">发布</button>
+<script>
+const body = document.getElementById('body');
+body.addEventListener('keydown', ev => {
+  if ((ev.ctrlKey || ev.metaKey) && String(ev.key).toLowerCase() === 'a') ev.preventDefault();
+});
+document.getElementById('pub').addEventListener('click', async ev => {
+  if (!ev.isTrusted) return;
+  const r = await fetch('/publish', {method: 'POST', body: JSON.stringify({title: document.getElementById('title').value, body: body.innerText, html: body.innerHTML})});
+  location.href = await r.text();
+});
+</script></body></html>

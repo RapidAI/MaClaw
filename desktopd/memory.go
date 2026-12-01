@@ -2,8 +2,12 @@ package desktopd
 
 import (
 	"context"
+	"encoding/json"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib/desktop"
 )
 
 // MemoryReport is one container's current memory. Used and Limit are bytes.
@@ -13,6 +17,11 @@ type MemoryReport struct {
 	LimitBytes int64   `json:"limit_bytes"`
 	Percent    float64 `json:"percent"`
 }
+
+var (
+	memoryReclaimAttempts = 4
+	memoryReclaimSettle   = 1200 * time.Millisecond
+)
 
 // Memory reads the running container's memory from docker stats. desktopd
 // is the process that owns the container, so callers do not inspect cgroup
@@ -27,6 +36,17 @@ func (s *Service) Memory(ctx context.Context, tenantID, userID string) (MemoryRe
 	}
 	// Bots share the owner's container. The stats are that container's.
 	name := containerName(spec.TenantID, spec.UserID)
+	rep, err := s.readMemory(ctx, name)
+	if err != nil {
+		return MemoryReport{}, err
+	}
+	if desktop.MemoryPressured(rep.UsedBytes, rep.LimitBytes) {
+		rep = s.reclaimMemory(ctx, name, rep)
+	}
+	return rep, nil
+}
+
+func (s *Service) readMemory(ctx context.Context, name string) (MemoryReport, error) {
 	out, err := s.docker(ctx, "stats", "--no-stream", "--format", "{{.MemUsage}}", name)
 	if err != nil {
 		return MemoryReport{}, err
@@ -36,6 +56,34 @@ func (s *Service) Memory(ctx context.Context, tenantID, userID string) (MemoryRe
 		return MemoryReport{}, ErrDocker
 	}
 	return rep, nil
+}
+
+func (s *Service) reclaimMemory(ctx context.Context, name string, rep MemoryReport) MemoryReport {
+	for i := 0; i < memoryReclaimAttempts && desktop.MemoryPressured(rep.UsedBytes, rep.LimitBytes); i++ {
+		out, err := s.docker(ctx, "exec", name, "python3", "/desktop_supervisor.py", "reclaim-bot")
+		if err != nil {
+			break
+		}
+		var reclaim struct {
+			Stopped bool `json:"stopped"`
+		}
+		if json.Unmarshal([]byte(out), &reclaim) != nil || !reclaim.Stopped {
+			break
+		}
+		timer := time.NewTimer(memoryReclaimSettle)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return rep
+		case <-timer.C:
+		}
+		next, err := s.readMemory(ctx, name)
+		if err != nil {
+			break
+		}
+		rep = next
+	}
+	return rep
 }
 
 // ParseMemUsage reads docker's "1.5GiB / 3GiB" memory line.

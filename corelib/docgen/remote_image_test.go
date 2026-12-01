@@ -2,9 +2,12 @@ package docgen
 
 import (
 	"bytes"
+	"compress/zlib"
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"fmt"
+	"hash/crc32"
 	"image"
 	"image/color"
 	"image/gif"
@@ -101,6 +104,22 @@ func TestRemoteImageEXIFOrientationRotates90CW(t *testing.T) {
 	if applyEXIFOrientation(img, 1) != img {
 		t.Fatal("upright image was copied")
 	}
+	flipH := applyEXIFOrientation(img, 2).(*image.NRGBA)
+	if c := flipH.NRGBAAt(3, 0); c.R != 255 || flipH.NRGBAAt(0, 1).B != 255 {
+		t.Fatalf("flip horizontal red=%+v blue=%+v", flipH.NRGBAAt(3, 0), flipH.NRGBAAt(0, 1))
+	}
+	flipV := applyEXIFOrientation(img, 4).(*image.NRGBA)
+	if c := flipV.NRGBAAt(0, 1); c.R != 255 || flipV.NRGBAAt(3, 0).B != 255 {
+		t.Fatalf("flip vertical red=%+v blue=%+v", flipV.NRGBAAt(0, 1), flipV.NRGBAAt(3, 0))
+	}
+	transpose := applyEXIFOrientation(img, 5).(*image.NRGBA)
+	if transpose.Bounds().Dx() != 2 || transpose.NRGBAAt(0, 0).R != 255 || transpose.NRGBAAt(1, 3).B != 255 {
+		t.Fatalf("transpose size=%v red=%+v blue=%+v", transpose.Bounds(), transpose.NRGBAAt(0, 0), transpose.NRGBAAt(1, 3))
+	}
+	transverse := applyEXIFOrientation(img, 7).(*image.NRGBA)
+	if transverse.Bounds().Dx() != 2 || transverse.NRGBAAt(1, 3).R != 255 || transverse.NRGBAAt(0, 0).B != 255 {
+		t.Fatalf("transverse size=%v red=%+v blue=%+v", transverse.Bounds(), transverse.NRGBAAt(1, 3), transverse.NRGBAAt(0, 0))
+	}
 }
 
 func TestNormalizeRemoteImageRedrawsEXIFOrientation(t *testing.T) {
@@ -168,8 +187,76 @@ func TestNormalizeRemoteImageRedrawsGIF(t *testing.T) {
 		t.Fatal(err)
 	}
 	ext, payload, err := normalizeRemoteImage(buf.Bytes())
-	if err != nil || ext != ".png" || !bytes.HasPrefix(payload, pngSignature) {
-		t.Fatalf("gif ext=%s err=%v png=%v", ext, err, bytes.HasPrefix(payload, pngSignature))
+	if err != nil || ext != ".png" || len(payload) < 26 || payload[24] != 8 || payload[25] != 2 {
+		t.Fatalf("gif ext=%s err=%v depth=%d type=%d", ext, err, payloadDepth(payload), payloadType(payload))
+	}
+}
+
+func TestNormalizeRemoteImageRedrawsIndexedPNGTransparency(t *testing.T) {
+	plain := indexedPNG(t, false)
+	if payloadType(plain) != 3 || payloadDepth(plain) != 8 || !pngEmbeddableAsIs(plain) {
+		t.Fatalf("opaque indexed type=%d depth=%d", payloadType(plain), payloadDepth(plain))
+	}
+	if _, payload, err := normalizeRemoteImage(plain); err != nil || !bytes.Equal(payload, plain) {
+		t.Fatal("opaque indexed png was redrawn")
+	}
+
+	soft := indexedPNG(t, true)
+	if payloadType(soft) != 3 || payloadDepth(soft) != 8 || pngEmbeddableAsIs(soft) {
+		t.Fatalf("indexed transparency type=%d depth=%d embeddable=%v", payloadType(soft), payloadDepth(soft), pngEmbeddableAsIs(soft))
+	}
+	ext, payload, err := normalizeRemoteImage(soft)
+	if err != nil || ext != ".png" || len(payload) < 26 || payload[24] != 8 || payload[25] != 2 {
+		t.Fatalf("ext=%s err=%v depth=%d type=%d", ext, err, payloadDepth(payload), payloadType(payload))
+	}
+	got, err := png.Decode(bytes.NewReader(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, g, _, a := got.At(0, 0).RGBA()
+	if a < 0xff00 || g < 0x4000 || r <= g {
+		t.Fatalf("flattened index r=%x g=%x a=%x", r, g, a)
+	}
+}
+
+func indexedPNG(t *testing.T, transparent bool) []byte {
+	t.Helper()
+	pal := make(color.Palette, 17)
+	for i := range pal {
+		pal[i] = color.NRGBA{R: uint8(i * 8), G: 20, B: 20, A: 255}
+	}
+	if transparent {
+		pal[0] = color.NRGBA{R: 255, A: 128}
+	}
+	img := image.NewPaletted(image.Rect(0, 0, 2, 2), pal)
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestNormalizeRemoteImageFlattensAnAlphaPNG(t *testing.T) {
+	img := image.NewNRGBA(image.Rect(0, 0, 2, 2))
+	img.SetNRGBA(0, 0, color.NRGBA{R: 255, A: 128})
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	if pngEmbeddableAsIs(buf.Bytes()) {
+		t.Fatal("alpha png was copied through")
+	}
+	ext, payload, err := normalizeRemoteImage(buf.Bytes())
+	if err != nil || ext != ".png" || len(payload) < 26 || payload[24] != 8 || payload[25] != 2 {
+		t.Fatalf("ext=%s err=%v depth=%d type=%d", ext, err, payloadDepth(payload), payloadType(payload))
+	}
+	got, err := png.Decode(bytes.NewReader(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, g, _, a := got.At(0, 0).RGBA()
+	if a < 0xff00 || g < 0x4000 || r <= g {
+		t.Fatalf("flattened pixel r=%x g=%x a=%x", r, g, a)
 	}
 }
 
@@ -233,8 +320,8 @@ func TestNormalizeRemoteImageKeepsJPEGAndReencodesBMP(t *testing.T) {
 		t.Fatal(err)
 	}
 	ext, payload, err = normalizeRemoteImage(bitmap.Bytes())
-	if err != nil || ext != ".png" || !bytes.HasPrefix(payload, pngSignature) {
-		t.Fatalf("bmp ext=%s err=%v prefix=%v", ext, err, bytes.HasPrefix(payload, pngSignature))
+	if err != nil || ext != ".png" || len(payload) < 26 || payload[24] != 8 || payload[25] != 2 {
+		t.Fatalf("bmp ext=%s err=%v depth=%d type=%d", ext, err, payloadDepth(payload), payloadType(payload))
 	}
 	if _, _, err := normalizeRemoteImage([]byte("<html>not a picture</html>")); err == nil {
 		t.Fatal("html was accepted as an image")
@@ -635,6 +722,110 @@ func TestDataURLJPEGFollowsTheEmbeddableRules(t *testing.T) {
 	if decoded.Bounds().Dx() != 2 || decoded.Bounds().Dy() != 4 {
 		t.Fatalf("data url exif size = %v", decoded.Bounds())
 	}
+	again, ok := scratch.resolve("data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(raw))
+	if !ok || again != path {
+		t.Fatalf("data url decoded twice: %s", again)
+	}
+}
+
+func TestNormalizeRemoteImageRedrawsAOneBitPNG(t *testing.T) {
+	raw := oneBitPNG(t)
+	if pngEmbeddableAsIs(raw) {
+		t.Fatal("1-bit png was treated as embeddable")
+	}
+	ext, payload, err := normalizeRemoteImage(raw)
+	if err != nil || ext != ".png" || len(payload) < 25 || payload[24] != 8 {
+		t.Fatalf("ext=%s err=%v depth=%d", ext, err, payloadDepth(payload))
+	}
+}
+
+func TestLocalImageTitleAndFileURLResolve(t *testing.T) {
+	dir := t.TempDir()
+	scratch := newDataURLScratch()
+	t.Cleanup(scratch.cleanup)
+	img := image.NewRGBA(image.Rect(0, 0, 4, 4))
+	var jpg bytes.Buffer
+	if err := jpeg.Encode(&jpg, img, &jpeg.Options{Quality: 80}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "board.jpg")
+	if err := os.WriteFile(path, jpg.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	html := markdownToHTMLStyled(scratch, "![b](<"+path+`> "caption")`, false, Style{})
+	if src := markdownImgSrc(t, html); src != path {
+		t.Fatalf("titled path = %s", src)
+	}
+	if !strings.ContainsAny(path, " \t") {
+		plain := markdownToHTMLStyled(scratch, "![b]("+path+` "caption")`, false, Style{})
+		if src := markdownImgSrc(t, plain); src != path {
+			t.Fatalf("bare titled path = %s", src)
+		}
+	}
+
+	spaced := filepath.Join(dir, "my frame.jpg")
+	if err := os.WriteFile(spaced, jpg.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	slash := filepath.ToSlash(spaced)
+	encoded := strings.ReplaceAll(slash, " ", "%20")
+	if len(encoded) >= 2 && encoded[1] == ':' {
+		encoded = "/" + encoded
+	}
+	fileURL := "file://localhost" + encoded
+	html = markdownToHTMLStyled(scratch, "![f]("+fileURL+")", false, Style{})
+	if src := markdownImgSrc(t, html); src != spaced {
+		t.Fatalf("file url = %s, want %s", src, spaced)
+	}
+	dirHTML := markdownToHTML("![d](<" + dir + ">)")
+	if strings.Contains(dirHTML, "<img ") || !strings.Contains(dirHTML, "图片未找到") {
+		t.Fatalf("directory was embedded: %s", dirHTML)
+	}
+}
+
+func oneBitPNG(t *testing.T) []byte {
+	t.Helper()
+	ihdr := make([]byte, 13)
+	binary.BigEndian.PutUint32(ihdr[0:4], 8)
+	binary.BigEndian.PutUint32(ihdr[4:8], 1)
+	ihdr[8] = 1
+	var z bytes.Buffer
+	zw := zlib.NewWriter(&z)
+	if _, err := zw.Write([]byte{0, 0xff}); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	buf.Write([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
+	buf.Write(pngChunk("IHDR", ihdr))
+	buf.Write(pngChunk("IDAT", z.Bytes()))
+	buf.Write(pngChunk("IEND", nil))
+	return buf.Bytes()
+}
+
+func pngChunk(typ string, data []byte) []byte {
+	body := append([]byte(typ), data...)
+	out := make([]byte, 4+len(body)+4)
+	binary.BigEndian.PutUint32(out[:4], uint32(len(data)))
+	copy(out[4:], body)
+	binary.BigEndian.PutUint32(out[4+len(body):], crc32.ChecksumIEEE(body))
+	return out
+}
+
+func payloadDepth(payload []byte) byte {
+	if len(payload) < 25 {
+		return 0
+	}
+	return payload[24]
+}
+
+func payloadType(payload []byte) byte {
+	if len(payload) < 26 {
+		return 0
+	}
+	return payload[25]
 }
 
 func markdownImgSrc(t *testing.T, html string) string {

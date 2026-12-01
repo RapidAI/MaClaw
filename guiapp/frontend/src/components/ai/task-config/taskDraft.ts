@@ -65,6 +65,12 @@ export function immediateRunWindow(): RunWindow {
 export interface TaskDraft {
     name: string;
     taskType: TaskType;
+    /**
+     * The user opened the type menu and picked 会话 or 编程.
+     * That create keeps the pick and does not read the command.
+     * Absent on the default draft and on a seed.
+     */
+    taskTypeExplicit?: boolean;
     /** null = 通用专家（默认） */
     expertId: string | null;
     expertName: string | null;
@@ -348,6 +354,14 @@ export function withRemoteWorkspace(draft: TaskDraft, remote: RemoteTarget): Tas
 /** 切换任务类型；编程类型下云端位置自动退回本地默认（§7.2）。 */
 export function withTaskType(draft: TaskDraft, taskType: TaskType): TaskDraft {
     return normalizeDraftForTaskType({ ...draft, taskType });
+}
+
+/**
+ * The type menu is the only way to mark a pick as the user's.
+ * Later chip edits keep the flag. A replacement draft does not.
+ */
+export function withUserChosenTaskType(draft: TaskDraft, taskType: TaskType): TaskDraft {
+    return { ...withTaskType(draft, taskType), taskTypeExplicit: true };
 }
 
 /** 编程类型下云端位置不可用；从云端退回本地默认。 */

@@ -627,6 +627,7 @@ export const FilePreviewView = React.memo(function FilePreviewView({
                 key={fileKey}
                 absPath={absPath || name}
                 dataUrl={file.dataUrl}
+                revision={file.previewRevision || ""}
                 theme={theme}
                 lang={lang}
             />

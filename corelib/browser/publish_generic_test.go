@@ -91,6 +91,17 @@ func TestFailedStateFromWrites(t *testing.T) {
 	}
 }
 
+func TestHoldsCleanRejectsDuplicatedDocument(t *testing.T) {
+	body := "第一段有很多内容，用来识别整篇草稿是否被重复粘贴。第二段继续。"
+	if !holdsClean(body, body) {
+		t.Fatal("single document rejected")
+	}
+	if holdsClean(body+"\n\n"+body, body) {
+		t.Fatal("duplicated document accepted")
+	}
+
+}
+
 func TestContentTagsAndOptions(t *testing.T) {
 	if g := contentTags("x", "正文 #AI #论文"); len(g) != 2 || g[0] != "AI" {
 		t.Fatal(g)

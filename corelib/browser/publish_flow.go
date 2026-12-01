@@ -959,27 +959,69 @@ func minDur(a, b time.Duration) time.Duration {
 }
 
 // focusAndClear focuses the element with a real click at its centre, then
-// selects everything in it with a real Ctrl+A and deletes it. A field
-// without a box (zero-size or hidden title proxies: "Could not compute box
-// model") is focused and selected from script instead; the typed keys go
-// to the focused element either way.
+// selects everything in it with a real Ctrl+A and deletes it. The script
+// selection runs as well: in a Draft.js-style editor the click can select
+// one picture or one block, so Ctrl+A/Backspace clears text but leaves
+// pictures behind. A field without a box (zero-size or hidden title
+// proxies: "Could not compute box model") is focused and selected from
+// script instead; the typed keys go to the focused element either way.
 func (p *publishRun) focusAndClear(obj string) error {
-	if err := p.clickObject(obj); err != nil {
-		if _, ferr := p.call(obj, publishFocusSelectFn); ferr != nil {
-			return fmt.Errorf("%v; script focus failed too: %v", err, ferr)
+	clickErr := p.clickObject(obj)
+	if clickErr == nil {
+		_, _ = p.call(obj, `function(){ this.focus(); }`)
+		if err := p.key("a", "KeyA", 65, 2, []string{"selectAll"}); err != nil {
+			return err
 		}
-		return p.key("Backspace", "Backspace", 8, 0, nil)
+		if err := p.key("Backspace", "Backspace", 8, 0, nil); err != nil {
+			return err
+		}
+		time.Sleep(150 * time.Millisecond)
+		if p.editableEmpty(obj) {
+			return nil
+		}
 	}
-	_, _ = p.call(obj, `function(){ this.focus(); }`)
-	if err := p.key("a", "KeyA", 65, 2, []string{"selectAll"}); err != nil {
+	if _, err := p.call(obj, publishFocusSelectFn); err != nil {
+		if clickErr != nil {
+			return fmt.Errorf("%v; script focus failed too: %v", clickErr, err)
+		}
 		return err
 	}
-	return p.key("Backspace", "Backspace", 8, 0, nil)
+	if err := p.key("Backspace", "Backspace", 8, 0, nil); err != nil {
+		return err
+	}
+	time.Sleep(150 * time.Millisecond)
+	if p.editableEmpty(obj) {
+		return nil
+	}
+	if err := p.key("Delete", "Delete", 46, 0, nil); err == nil {
+		time.Sleep(150 * time.Millisecond)
+		if p.editableEmpty(obj) {
+			return nil
+		}
+	}
+	if _, err := p.call(obj, publishDeleteSelectionFn); err == nil {
+		time.Sleep(150 * time.Millisecond)
+		if p.editableEmpty(obj) {
+			return nil
+		}
+	}
+	got, _ := p.call(obj, readValueFn)
+	return fmt.Errorf("field still holds %d chars and %d picture(s) after clear", len([]rune(got)), p.imgCount(obj))
+}
+
+func (p *publishRun) editableEmpty(obj string) bool {
+	got, _ := p.call(obj, readValueFn)
+	return strings.Trim(normText(got), "\u200b\u200c\u200d\ufeff") == "" && p.imgCount(obj) == 0
 }
 
 // publishFocusSelectFn focuses an element from script and selects its
 // whole content (value or editable contents).
 const publishFocusSelectFn = `function(){ try { this.scrollIntoView({block: 'center'}); } catch (e) {} this.focus(); if (this.select && (this.tagName === 'INPUT' || this.tagName === 'TEXTAREA')) { this.select(); return 'value'; } const d = this.ownerDocument; const s = d.getSelection(); const r = d.createRange(); r.selectNodeContents(this); s.removeAllRanges(); s.addRange(r); return 'range'; }`
+
+// publishDeleteSelectionFn is the last clearing resort: it uses an editing
+// command rather than replacing innerHTML, so rich editors still see a real
+// deletion instead of losing sync with their internal document model.
+const publishDeleteSelectionFn = `function(){ this.focus(); const d = this.ownerDocument; if (this.select && (this.tagName === 'INPUT' || this.tagName === 'TEXTAREA')) { this.select(); } else { const s = d.getSelection(); const r = d.createRange(); r.selectNodeContents(this); s.removeAllRanges(); s.addRange(r); } return d.execCommand('delete') ? 'delete' : 'no'; }`
 
 // publishSetValueFn writes a value the way a framework-bound field accepts
 // from script: the native value setter plus input/change events, or an
@@ -1042,6 +1084,27 @@ func holds(got, want string) bool {
 	return strings.Contains(string(g), string(w[:n])) && strings.Contains(string(g), string(w[len(w)-n:]))
 }
 
+// holdsClean is holds plus a duplication check. A failed clear can leave the
+// desired text twice; start/end containment alone accepts that duplicate as
+// correct and the retry publishes it. The probe is long enough that ordinary
+// repeated phrases do not count as a duplicated document.
+func holdsClean(got, want string) bool {
+	if !holds(got, want) {
+		return false
+	}
+	g, w := normText(got), normText(want)
+	r := []rune(w)
+	if len(r) < 24 {
+		return true
+	}
+	n := 40
+	if len(r) < n {
+		n = len(r)
+	}
+	probe := string(r[:n])
+	return strings.Count(g, probe) <= 1
+}
+
 func (p *publishRun) fill(name, expr, text string, multiline bool) (string, error) {
 	// The editor often appears only after the upload; give it a moment.
 	var obj string
@@ -1057,6 +1120,12 @@ func (p *publishRun) fill(name, expr, text string, multiline bool) (string, erro
 	}
 	if obj == "" {
 		return "", fmt.Errorf("no %s field found; pass %s_selector", name, name)
+	}
+	// A resumed draft can already hold this exact value. Refilling it is
+	// not harmless idempotence: when a clear misses, the paste appends a
+	// second copy. Keep a correct draft as it is.
+	if existing, _ := p.call(obj, readValueFn); holdsClean(existing, text) {
+		return fmt.Sprintf("%s already holds %d chars; nothing retyped", name, len([]rune(existing))), nil
 	}
 	// Same element throughout; only the input method changes: trusted
 	// typing twice, then the script setter (fields that ignore synthetic
@@ -1087,7 +1156,7 @@ func (p *publishRun) fill(name, expr, text string, multiline bool) (string, erro
 		}
 		time.Sleep(200 * time.Millisecond)
 		got, _ = p.call(obj, readValueFn)
-		if holds(got, text) {
+		if holdsClean(got, text) {
 			return fmt.Sprintf("%s holds %d chars (%s), starts %q", name, len([]rune(got)), how, clipRunes(got, 24)), nil
 		}
 	}
@@ -1365,7 +1434,7 @@ func (p *publishRun) readback() (string, error) {
 	if p.spec.Title != "" {
 		obj, _ := p.element(p.titleExpr())
 		got, _ := p.call(obj, readValueFn)
-		if obj == "" || !holds(got, p.spec.Title) {
+		if obj == "" || !holdsClean(got, p.spec.Title) {
 			return "", fmt.Errorf("title no longer holds the text (%q)", clipRunes(got, 24))
 		}
 		parts = append(parts, fmt.Sprintf("title %d chars", len([]rune(got))))
@@ -1373,7 +1442,7 @@ func (p *publishRun) readback() (string, error) {
 	if p.spec.Body != "" {
 		obj, _ := p.element(p.bodyExpr())
 		got, _ := p.call(obj, readValueFn)
-		if obj == "" || !holds(got, p.bodyWant()) {
+		if obj == "" || !holdsClean(got, p.bodyWant()) {
 			return "", fmt.Errorf("body no longer holds the text (%d chars)", len([]rune(got)))
 		}
 		if p.bodyKind() == "markdown" {
@@ -1400,9 +1469,11 @@ func (p *publishRun) readback() (string, error) {
 			n := p.imgCount(obj)
 			if n < want {
 				return "", fmt.Errorf("the body shows %d of the %d planned picture(s): pictures were dropped; nothing was submitted", n, want)
-			} else {
-				parts = append(parts, fmt.Sprintf("%d/%d picture(s)", n, want))
 			}
+			if n > want {
+				return "", fmt.Errorf("the body shows %d pictures but the plan has %d: a retry duplicated pictures; nothing was submitted", n, want)
+			}
+			parts = append(parts, fmt.Sprintf("%d/%d picture(s)", n, want))
 		}
 		if p.richFilled {
 			sum, err := p.checkStructure(obj, "editor")
@@ -1558,11 +1629,33 @@ func (p *publishRun) mouseClick(x, y float64) error {
 }
 
 func (p *publishRun) clickObject(obj string) error {
+	// The centre of a tall editor is often outside the viewport even after
+	// DOM.scrollIntoViewIfNeeded: clicking there never focuses the editor,
+	// so Ctrl+A/Backspace does not clear it and the retry appends a second
+	// copy. Click the centre of the part actually visible instead.
+	if x, y, ok := p.visiblePoint(obj); ok {
+		return p.mouseClick(x, y)
+	}
 	x, y, err := p.boxCenter(map[string]interface{}{"objectId": obj})
 	if err != nil {
 		return err
 	}
 	return p.mouseClick(x, y)
+}
+
+func (p *publishRun) visiblePoint(obj string) (float64, float64, bool) {
+	v, err := p.call(obj, `function(){ try { this.scrollIntoView({block: 'nearest', inline: 'nearest'}); } catch (e) {} const r = this.getBoundingClientRect(); const x1 = Math.max(r.left, 1), x2 = Math.min(r.right, window.innerWidth - 1); const y1 = Math.max(r.top, 1), y2 = Math.min(r.bottom, window.innerHeight - 1); if (!(x1 < x2 && y1 < y2)) return ''; return JSON.stringify({x: (x1 + x2) / 2, y: (y1 + y2) / 2}); }`)
+	if err != nil || v == "" {
+		return 0, 0, false
+	}
+	var pt struct {
+		X float64 `json:"x"`
+		Y float64 `json:"y"`
+	}
+	if json.Unmarshal([]byte(v), &pt) != nil || pt.X <= 0 || pt.Y <= 0 {
+		return 0, 0, false
+	}
+	return pt.X, pt.Y, true
 }
 
 // submitVerbs start a submit button's label on sites without a profile
@@ -1752,6 +1845,16 @@ func (p *publishRun) submit() (string, error) {
 	if err := p.waitEditorReady(); err != nil {
 		return "", err
 	}
+	// Settings that are inline in the editor page (not a post-click dialog)
+	// must be complete before the first click; otherwise the click only
+	// validates them and no publish write goes out.
+	inlineSettings := p.fillInlineSettings()
+	if inlineSettings != "" {
+		p.lastEdit = time.Now()
+		if err := p.waitSaved(); err != nil {
+			return "", fmt.Errorf("inline publish settings (%s) were not saved: %v; nothing was submitted", inlineSettings, err)
+		}
+	}
 	// Set before the click: a page that freezes on publish never answers it.
 	closed := p.closeOverlays()
 	if err := p.waitEditorReady(); err != nil {
@@ -1889,6 +1992,9 @@ func (p *publishRun) submit() (string, error) {
 	}
 	if panelNote != "" {
 		state = panelNote + "; " + state
+	}
+	if inlineSettings != "" {
+		state = "inline settings filled: " + inlineSettings + "; " + state
 	}
 	if n := p.blockingNotices(); n != "" {
 		state = "the page shows a blocking notice: " + n + "; " + state
@@ -2364,6 +2470,13 @@ func (p *publishRun) pasteImages() (string, error) {
 	}
 	count := pictureCountFn
 	before, _ := p.call(obj, count)
+	var already int
+	_, _ = fmt.Sscan(before, &already)
+	if already >= len(p.spec.Files) {
+		if got, _ := p.call(obj, readValueFn); holdsClean(got, p.bodyWant()) {
+			return fmt.Sprintf("draft already shows %d/%d picture(s); none re-pasted", already, len(p.spec.Files)), nil
+		}
+	}
 	// The browser reads the files itself (server and desktop disks differ;
 	// ZN-7 could not paste because the server read the desktop path).
 	if _, err := p.loadPicker(); err != nil {

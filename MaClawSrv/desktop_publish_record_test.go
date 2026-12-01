@@ -139,3 +139,12 @@ func TestFinishedPhaseRefusalIsFacts(t *testing.T) {
 		t.Fatal(f)
 	}
 }
+
+func TestDesktopPublishLatestDraft(t *testing.T) {
+	if got := desktopPublishLatestDraft([]string{"https://zhuanlan.zhihu.com/p/1/edit", " ", "https://zhuanlan.zhihu.com/p/2/edit"}); got != "https://zhuanlan.zhihu.com/p/2/edit" {
+		t.Fatalf("latest draft %q", got)
+	}
+	if got := desktopPublishLatestDraft([]string{"", " "}); got != "" {
+		t.Fatalf("blank drafts %q", got)
+	}
+}

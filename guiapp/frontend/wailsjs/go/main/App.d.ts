@@ -682,6 +682,8 @@ export function SetFileCompanionOpenSet(arg1:Array<string>):Promise<void>;
 
 export function FileCompanionOpenArxiv(arg1:string):Promise<string>;
 
+export function FileCompanionOpenRemoteFile(arg1:string):Promise<string>;
+
 export function FileCompanionSearchArxiv(arg1:string, arg2:number, arg3:boolean):Promise<{hits:Array<{id:string, title:string, abstract:string, authors?:string, published?:string, categories?:Array<string>}>, page:number, pageSize:number, total:number, interpreted?:string, groups?:Array<{terms:Array<string>, category?:string}>, fallback?:boolean}>;
 
 export function FileCompanionOpenWebPage(arg1:string):Promise<Record<string, any>>;

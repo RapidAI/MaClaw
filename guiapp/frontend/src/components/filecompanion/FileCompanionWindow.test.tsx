@@ -50,6 +50,7 @@ const chooseConvertDest = vi.fn(async (..._args: unknown[]) => "C:/out/chosen.pd
 const ready = vi.fn();
 const choose = vi.fn();
 const openArxiv = vi.fn(async (..._args: any[]): Promise<any> => undefined);
+const openRemoteFile = vi.fn(async (..._args: any[]): Promise<any> => undefined);
 const searchArxiv = vi.fn(async (..._args: any[]): Promise<any> => [
     { id: "2510.16079", title: "Attention Is All You Need", abstract: "We propose a new network architecture.", authors: "Ashish Vaswani" },
 ]);
@@ -149,6 +150,7 @@ vi.mock("../../../wailsjs/go/main/App", () => ({
     FileCompanionTakeLibraryView: vi.fn(async () => false),
     ChooseFileCompanionFiles: (...args: unknown[]) => choose(...args),
     FileCompanionOpenArxiv: (...args: unknown[]) => openArxiv(...args),
+    FileCompanionOpenRemoteFile: (...args: unknown[]) => openRemoteFile(...args),
     FileCompanionSearchArxiv: (...args: unknown[]) => searchArxiv(...args),
     FileCompanionOpenWebPage: (...args: unknown[]) => openWeb(...args),
     FileCompanionPlayerSupported: (...args: unknown[]) => playerSupported(...args),
@@ -374,6 +376,8 @@ beforeEach(() => {
     choose.mockReset();
     openArxiv.mockReset();
     openArxiv.mockResolvedValue("C:/papers/2510.16079.pdf");
+    openRemoteFile.mockReset();
+    openRemoteFile.mockResolvedValue("C:/papers/01-quasi-polynomial-quantum-algorithms.pdf");
     searchArxiv.mockReset();
     searchArxiv.mockResolvedValue([
         { id: "2510.16079", title: "Attention Is All You Need", abstract: "We propose a new network architecture.", authors: "Ashish Vaswani" },
@@ -811,7 +815,7 @@ describe("FileCompanionWindow", () => {
         expect(menu.className).not.toContain("file-companion-open-menu--beside-player");
         expect(screen.getByTestId("file-companion-open-local").textContent).toContain("打开文档或导入项目");
         const input = screen.getByTestId("file-companion-arxiv-input") as HTMLInputElement;
-        expect(input.placeholder).toBe("如 2510.16079、arxiv.org/abs/…、视频页面，或伴读分享链接");
+        expect(input.placeholder).toBe("如 2510.16079、arxiv.org/abs/…、文件链接、视频页面，或伴读分享链接");
         // Nothing typed yet: 确定 has nothing to fetch.
         expect((screen.getByTestId("file-companion-arxiv-go") as HTMLButtonElement).disabled).toBe(true);
         const search = screen.getByTestId("file-companion-arxiv-search");
@@ -1132,6 +1136,24 @@ describe("FileCompanionWindow", () => {
         await waitFor(() => expect(openArxiv).toHaveBeenCalledWith("https://arxiv.org/abs/2510.16079v2"));
         await screen.findByTestId("file-companion-tab-2510.16079.pdf");
         expect(open).toHaveBeenCalledWith("C:/papers/2510.16079.pdf");
+        expect(openRemoteFile).not.toHaveBeenCalled();
+        expect(screen.queryByTestId("file-companion-open-menu")).toBeNull();
+    });
+
+    it("downloads a GitHub file URL and opens it as a tab", async () => {
+        boot.mockResolvedValue({ paths: [] });
+        open.mockImplementation(async (path: string) => doc(path, { editable: false, readOnly: true }));
+        installRuntime();
+        renderWindow();
+        await screen.findByTestId("file-companion-open-menu");
+        const url = "https://github.com/anthropics/formal-math/blob/main/lattices/papers/01-quasi-polynomial-quantum-algorithms.pdf";
+        fireEvent.change(screen.getByTestId("file-companion-arxiv-input"), { target: { value: url } });
+        fireEvent.click(screen.getByTestId("file-companion-arxiv-go"));
+        await waitFor(() => expect(openRemoteFile).toHaveBeenCalledWith(url));
+        await screen.findByTestId("file-companion-tab-01-quasi-polynomial-quantum-algorithms.pdf");
+        expect(open).toHaveBeenCalledWith("C:/papers/01-quasi-polynomial-quantum-algorithms.pdf");
+        expect(openArxiv).not.toHaveBeenCalled();
+        expect(openWeb).not.toHaveBeenCalled();
         expect(screen.queryByTestId("file-companion-open-menu")).toBeNull();
     });
 

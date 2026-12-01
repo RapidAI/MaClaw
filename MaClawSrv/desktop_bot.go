@@ -61,14 +61,14 @@ func requestDesktopTakeover(ctx context.Context, scope agentruntime.Scope, reaso
 	// refusing that too left run_854d0758 with no permitted way forward. A
 	// submit that already went out unconfirmed is still never handed over
 	// as "please publish" (that could post twice).
-	impaired, _ := desktopRunImpaired(desktopOwner(scope))
-	if impaired && desktopPublishOnlyTakeoverRe.MatchString(reason) && desktopRunSubmittedUnconfirmed(scope) {
-		impaired = false
+	hardImpaired, _ := desktopRunHardImpaired(desktopOwner(scope))
+	if hardImpaired && desktopPublishOnlyTakeoverRe.MatchString(reason) && desktopRunSubmittedUnconfirmed(scope) {
+		hardImpaired = false
 	}
-	if !impaired && desktopPublishOnlyTakeoverRe.MatchString(reason) && !desktopPublishLoginRe.MatchString(reason) && desktopPublishAllowed(ctx) {
+	if !hardImpaired && desktopPublishOnlyTakeoverRe.MatchString(reason) && !desktopPublishLoginRe.MatchString(reason) && desktopPublishAllowed(ctx) {
 		return "", fmt.Errorf("%s", desktopPublishTakeoverRefusal)
 	}
-	if !impaired && desktopElementMissingRe.MatchString(reason) && !desktopPublishLoginRe.MatchString(reason) {
+	if !hardImpaired && desktopElementMissingRe.MatchString(reason) && !desktopPublishLoginRe.MatchString(reason) {
 		return "", fmt.Errorf("%s", desktopElementMissingRefusal)
 	}
 	if desktopPublishOnlyTakeoverRe.MatchString(reason) && !desktopPublishLoginRe.MatchString(reason) {

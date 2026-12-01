@@ -31,15 +31,19 @@ type fileCompanionGrant struct {
 
 // FileCompanionDocument is one opened tab.
 type FileCompanionDocument struct {
-	Path           string                 `json:"path"`
-	Name           string                 `json:"name"`
-	Editable       bool                   `json:"editable"`
-	ReadOnly       bool                   `json:"readOnly"`
-	CanExport      bool                   `json:"canExport"`
-	Content        string                 `json:"content,omitempty"`
-	LoadedHash     string                 `json:"loadedHash,omitempty"`
-	SessionID      string                 `json:"sessionId,omitempty"`
-	Size           int64                  `json:"size,omitempty"`
+	Path       string `json:"path"`
+	Name       string `json:"name"`
+	Editable   bool   `json:"editable"`
+	ReadOnly   bool   `json:"readOnly"`
+	CanExport  bool   `json:"canExport"`
+	Content    string `json:"content,omitempty"`
+	LoadedHash string `json:"loadedHash,omitempty"`
+	SessionID  string `json:"sessionId,omitempty"`
+	Size       int64  `json:"size,omitempty"`
+	// Modified is the file mtime in Unix milliseconds. The companion preview
+	// reloads a disk-backed tab when this or Size changes. Milliseconds stay
+	// inside the range JavaScript can compare exactly.
+	Modified       int64                  `json:"modified,omitempty"`
 	Error          string                 `json:"error,omitempty"`
 	ReadOnlyReason string                 `json:"readOnlyReason,omitempty"`
 	Messages       []FileCompanionMessage `json:"messages,omitempty"`
@@ -176,6 +180,7 @@ func (a *App) fileCompanionOpen(path string, acceptProject bool) (FileCompanionD
 		doc.CanExport = true
 		doc.SessionID = fileCompanionSessionID(canonical)
 		doc.Size = info.Size()
+		doc.Modified = info.ModTime().UnixMilli()
 		st := a.companionRuntime()
 		st.mu.Lock()
 		st.grants[canonical] = grant
@@ -227,6 +232,7 @@ func (a *App) fileCompanionOpen(path string, acceptProject bool) (FileCompanionD
 	doc.LoadedHash = grant.LoadedHash
 	doc.SessionID = fileCompanionSessionID(canonical)
 	doc.Size = info.Size()
+	doc.Modified = info.ModTime().UnixMilli()
 	if textKind && tooBig {
 		doc.ReadOnlyReason = "too-large"
 	} else if textKind && !writable {

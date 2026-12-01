@@ -11,6 +11,17 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/browser"
 )
 
+// desktopPublishLatestDraft is the newest recorded draft worth resuming.
+// The record appends drafts in the order attempts left them.
+func desktopPublishLatestDraft(drafts []string) string {
+	for i := len(drafts) - 1; i >= 0; i-- {
+		if d := strings.TrimSpace(drafts[i]); d != "" {
+			return d
+		}
+	}
+	return ""
+}
+
 func desktopStrList(args map[string]any, key string) []string {
 	var out []string
 	switch v := args[key].(type) {
@@ -82,8 +93,8 @@ func desktopPublish(scope agentruntime.Scope, session *browser.BrowserAgentSessi
 	// with draft_url (or reuse_draft=true when the tab already shows it).
 	if rec, ok := desktopPublishRecordOf(scope.RunID); ok {
 		spec.OwnDrafts = append([]string(nil), rec.Drafts...)
-		if spec.DraftURL == "" && len(spec.OwnDrafts) > 0 {
-			spec.DraftURL = spec.OwnDrafts[len(spec.OwnDrafts)-1]
+		if spec.DraftURL == "" {
+			spec.DraftURL = desktopPublishLatestDraft(spec.OwnDrafts)
 		}
 	}
 	spec.ReuseDraft = desktopArgBool(args, "reuse_draft") || spec.DraftURL != ""

@@ -288,6 +288,15 @@ func (p *publishRun) pasteHTML(obj, h, text string) error {
 // fillRich writes a structured body into a rich editor: each segment pasted
 // as HTML, each anchored picture pasted right after its segment.
 func (p *publishRun) fillRich(obj string) (string, error) {
+	// A resumed draft that already holds exactly this article must not be
+	// cleared and pasted again. Re-pasting is how a retry turns one Zhihu
+	// draft into duplicated text and duplicated pictures.
+	if got, _ := p.call(obj, readValueFn); holdsClean(got, p.doc.text) && p.imgCount(obj) == len(p.doc.anchors) {
+		if st, err := p.readStructure(obj); err == nil && st.Pending == 0 && len(st.Missing) == 0 && len(st.Misplaced) == 0 && st.Bold >= len(p.doc.bold) && st.Heads >= p.doc.headings {
+			p.imagesPlaced = len(p.doc.anchors)
+			return fmt.Sprintf("draft already holds %d chars as formatted text with %d picture(s); nothing re-pasted", len([]rune(got)), len(p.doc.anchors)), nil
+		}
+	}
 	if err := p.focusAndClear(obj); err != nil {
 		return "", err
 	}
@@ -309,7 +318,7 @@ func (p *publishRun) fillRich(obj string) (string, error) {
 	p.imagesPlaced = len(p.doc.anchors)
 	p.lastEdit = time.Now()
 	got, _ := p.call(obj, readValueFn)
-	if !holds(got, p.doc.text) {
+	if !holdsClean(got, p.doc.text) {
 		return "", fmt.Errorf("body read back %d chars (%q) instead of the text", len([]rune(got)), clipRunes(got, 24))
 	}
 	return fmt.Sprintf("body holds %d chars as formatted text with %d picture(s) at their anchors", len([]rune(got)), len(p.doc.anchors)), nil

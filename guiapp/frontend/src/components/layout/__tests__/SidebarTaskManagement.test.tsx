@@ -1120,8 +1120,8 @@ describe('SidebarTaskManagement', () => {
         const earlier = readFileSync(join(process.cwd(), 'src/styles/partials/100-pet-store-mc.css'), 'utf8');
         const row = css.match(/\.mc-task-pane \.sidebar-task-row \{\s*position: relative;[\s\S]*?\n\}/)?.[0] ?? '';
         expect(row).toMatch(/min-height:\s*0;/);
-        expect(row).toMatch(/margin:\s*1px 4px;/);
-        expect(row).toMatch(/padding:\s*3px 8px !important;/);
+        expect(row).toMatch(/margin:\s*0 4px;/);
+        expect(row).toMatch(/padding:\s*2px 8px !important;/);
         expect(row).toMatch(/border:\s*1px solid transparent;/);
         expect(row).not.toMatch(/border:[^;]*!important/);
         expect(row).not.toMatch(/border:\s*1px solid var\(--theme-border\);/);
@@ -1891,6 +1891,7 @@ describe('SidebarTaskManagement', () => {
         expect(more).toMatch(/transform:\s*none/);
         const time = css.match(/\.mc-sidebar-task-time \{[^}]+\}/)?.[0] ?? '';
         expect(time).toMatch(/color:\s*var\(--theme-text-muted\)/);
+        expect(time).toMatch(/font-size:\s*10px/);
         expect(time).not.toMatch(/transparent/);
         const center = css.match(/\.mc-task-pane \.sidebar-task-row > span:not\(\.mc-task-status\)[^{]*\{[^}]+\}/)?.[0] ?? '';
         expect(center).toMatch(/align-self:\s*center/);

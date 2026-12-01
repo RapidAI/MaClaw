@@ -416,7 +416,7 @@ func TestFileCompanionOpenSkipsNonTextBody(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if doc.Error != "" || doc.Content != "" || doc.LoadedHash != "" || doc.Editable || !doc.CanExport || doc.Size != 4 {
+	if doc.Error != "" || doc.Content != "" || doc.LoadedHash != "" || doc.Editable || !doc.CanExport || doc.Size != 4 || doc.Modified <= 0 {
 		t.Fatalf("png doc = %#v", doc)
 	}
 	if _, err := app.FileCompanionSaveText(path, "nope", doc.LoadedHash); err == nil {

@@ -1,4 +1,5 @@
 import { companionNoteAlias } from "../../i18n/mnCompanion";
+import { companionSupportsFileName, fileExtFromName } from "../preview/filePreviewKind";
 
 /** Seconds for a note stamp. 12:05 is 725. 1:02:03 is 3723. 12:99 and 99:99 are not stamps. */
 export function noteTimestampSeconds(label: string): number | null {
@@ -88,4 +89,31 @@ export function looksLikeCompanionShare(value: string): boolean {
     return COMPANION_SHARE_TOKEN.test(value.trim());
 }
 
-export const FILE_COMPANION_OPEN_HINT = "如 2510.16079、arxiv.org/abs/…、视频页面，或伴读分享链接";
+/**
+ * An http(s) address whose path is a file the companion can open.
+ * HTML stays a page. arXiv stays on the paper download. A GitHub blob URL
+ * counts when the path ends in a document name; the host rewrites blob/ to raw/.
+ */
+export function looksLikeDirectFileURL(value: string): boolean {
+    const raw = value.trim();
+    if (!raw || /\s/.test(raw) || looksLikeArxivReference(raw)) return false;
+    const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `https://${raw}`;
+    let parsed: URL;
+    try {
+        parsed = new URL(withScheme);
+    } catch {
+        return false;
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+    let pathName = parsed.pathname;
+    try {
+        pathName = decodeURIComponent(parsed.pathname);
+    } catch {
+        pathName = parsed.pathname;
+    }
+    const ext = fileExtFromName(pathName);
+    if (ext === ".html" || ext === ".htm") return false;
+    return companionSupportsFileName(pathName);
+}
+
+export const FILE_COMPANION_OPEN_HINT = "如 2510.16079、arxiv.org/abs/…、文件链接、视频页面，或伴读分享链接";

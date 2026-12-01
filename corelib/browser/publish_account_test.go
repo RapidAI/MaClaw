@@ -176,3 +176,15 @@ func TestRestorePublishIdentityKeepsThePublicLink(t *testing.T) {
 		t.Fatal("bare origin")
 	}
 }
+
+func TestRestorePublishIdentityReplacesAnObsoleteVerifyURL(t *testing.T) {
+	p := ProfileForURL("https://zhuanlan.zhihu.com/write")
+	if p == nil || p.VerifyURL == "" || len(p.BadVerifyURLs) == 0 {
+		t.Fatalf("zhihu profile %+v", p)
+	}
+	spec := PublishSpec{VerifyURL: p.BadVerifyURLs[0]}
+	RestorePublishIdentity(p, &spec)
+	if spec.VerifyURL != p.VerifyURL {
+		t.Fatalf("obsolete verify url %q was not replaced with %q", spec.VerifyURL, p.VerifyURL)
+	}
+}

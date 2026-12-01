@@ -29,6 +29,34 @@ func TestPublishFlowSettingsPanelRequiredFields(t *testing.T) {
 	}
 }
 
+// A resumed tall draft must be cleared before the new body is pasted. When
+// the click lands outside the viewport the editor is never focused; when
+// Ctrl+A is eaten or selects only one block, the script selection still has
+// to remove the old text and its pictures before the retry pastes.
+func TestPublishFlowClearsTallDraftBeforeRefilling(t *testing.T) {
+	addr := startFixtureChrome(t)
+	srv, site := fixtureServer(t, "tall_prefilled_like.html")
+	d := fixtureTab(t, addr, srv.URL+"/edit")
+	body := "新的第一段内容。\n\n新的第二段内容。"
+	rep, err := RunPublish(d, PublishSpec{Title: "新标题", Body: body, StepBudget: 10 * time.Second})
+	t.Log(rep.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	site.mu.Lock()
+	defer site.mu.Unlock()
+	if len(site.published) != 1 {
+		t.Fatalf("published %+v", site.published)
+	}
+	got := site.published[0]["body"]
+	if strings.Contains(got, "旧草稿") || strings.Count(got, "新的第一段内容") != 1 || strings.Count(got, "新的第二段内容") != 1 {
+		t.Fatalf("draft was duplicated or not cleared: %q", got)
+	}
+	if html := site.published[0]["html"]; strings.Contains(html, "img/old-draft") {
+		t.Fatalf("old draft picture survived clearing: %q", html)
+	}
+}
+
 // Fix 1+2: a click that only autosaves a draft is draft_only, not
 // submitted or published.
 func TestPublishFlowDraftWriteIsDraftOnly(t *testing.T) {

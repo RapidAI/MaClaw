@@ -6868,7 +6868,7 @@ export const SidebarTaskManagement = ({
                 flexDirection: 'row',
                 alignItems: 'flex-start',
                 gap: '6px',
-                padding: '3px 8px',
+                padding: '2px 8px',
                 borderRadius: '8px',
                 cursor: isBusy ? 'progress' : (remote.selected || folder.kind === 'recent') ? 'pointer' : 'grab',
                 // Only the active row keeps a selection highlight; open-but-inactive

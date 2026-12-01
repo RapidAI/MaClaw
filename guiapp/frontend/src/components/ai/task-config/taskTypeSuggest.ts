@@ -17,6 +17,20 @@ export interface TaskTypeMismatchCopy {
     cancelText: string;
 }
 
+/** Status shown while the session-type reading is in flight, before any switch prompt. */
+export function taskTypeClassifyingLabel(lang?: string): string {
+    return tailText(lang || "zh-Hans", "Checking the session type…", "自动会话类型判断中．．．");
+}
+
+/**
+ * A fast agreeing read must not flash the strip. A switch prompt waits until
+ * the status has been readable. Tests set these to 0.
+ */
+export const taskTypeStatusTiming = {
+    revealMs: 160,
+    promptHoldMs: 640,
+};
+
 /**
  * The other wizard type, when the classifier is sure the command belongs there.
  * The same type, an unsure reading, and an unknown label return null so the

@@ -16,6 +16,7 @@ type orderDriver struct {
 	started      chan struct{}
 	once         sync.Once
 	subs         []chan CDPEvent
+	body         string
 }
 
 func (d *orderDriver) note(method string) {
@@ -29,7 +30,12 @@ func (d *orderDriver) Send(method string, params interface{}) (json.RawMessage, 
 		d.note(method)
 		d.once.Do(func() { close(d.started) })
 		<-d.release
-		return json.RawMessage(`{"body":"{\"ok\":true}","base64Encoded":false}`), nil
+		body := d.body
+		if body == "" {
+			body = `{"ok":true}`
+		}
+		payload, _ := json.Marshal(map[string]any{"body": body, "base64Encoded": false})
+		return json.RawMessage(payload), nil
 	}
 	if method == "Network.disable" {
 		d.mu.Lock()

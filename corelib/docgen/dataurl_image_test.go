@@ -389,6 +389,25 @@ func testSolidImage(width, height int) image.Image {
 
 // splitDataURL is the boundary every embedded figure crosses; each rejection
 // below is a format this package deliberately does not guess at.
+func TestSplitDataURLScalesAWideFigure(t *testing.T) {
+	var buf bytes.Buffer
+	if err := bmp.Encode(&buf, testSolidImage(remoteImageMaxEdge+1, 2)); err != nil {
+		t.Fatal(err)
+	}
+	dataURL := "data:image/bmp;base64," + base64.StdEncoding.EncodeToString(buf.Bytes())
+	_, data, ok := splitDataURL(dataURL)
+	if !ok {
+		t.Fatal("wide bmp was refused")
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || cfg.Width > remoteImageMaxEdge || cfg.Height < 1 {
+		t.Fatalf("scaled size err=%v cfg=%+v", err, cfg)
+	}
+	if len(data) < 26 || data[24] != 8 || data[25] != 2 {
+		t.Fatalf("depth=%d type=%d", data[24], data[25])
+	}
+}
+
 func TestSplitDataURLRejectsUnsupportedForms(t *testing.T) {
 	cases := map[string]string{
 		"percent-encoded":  "data:image/png,%89PNG",
