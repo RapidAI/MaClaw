@@ -119,8 +119,12 @@ func (s *Service) patrolDesktopTasksOnce() {
 			continue
 		}
 		sight.notified[reason] = true
+		detail := it.attention
+		if reason == "failed" {
+			detail = it.err
+		}
 		// Watcher -> this bot's router; the router alone talks to the person.
-		go s.watcherReport(watchFinding{TenantID: it.tenant, UserID: it.user, BotID: it.bot, RunID: it.run, Reason: reason, Detail: it.attention})
+		go s.watcherReport(watchFinding{TenantID: it.tenant, UserID: it.user, BotID: it.bot, RunID: it.run, Reason: reason, Detail: detail})
 	}
 	for id := range s.patrolSight {
 		if !live[id] {

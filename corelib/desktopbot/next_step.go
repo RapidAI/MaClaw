@@ -57,6 +57,32 @@ func ModelFacingError(err error) error {
 	return err
 }
 
+// FailReceiptWhy shortens a run's error into the clause a failed receipt
+// names, so the person hears why it stopped instead of only "中途出了问题".
+// Unknown or empty errors return "" so callers keep their generic wording.
+// Raw HTTP/transport internals are never returned.
+func FailReceiptWhy(errText string) string {
+	t := strings.TrimSpace(errText)
+	if t == "" || Filler(t) {
+		return ""
+	}
+	switch {
+	case strings.Contains(t, "相同参数"):
+		return "同样的操作刚才已经成功过了，系统拦下了重复执行；要改结果得换个说法"
+	case strings.Contains(t, "cancelled during LLM retry"),
+		strings.Contains(t, "context canceled"),
+		strings.Contains(t, "interrupted"),
+		strings.Contains(t, "shutdown"):
+		return "它中途被打断了（服务或电脑刚重启过），不是任务本身的问题"
+	case strings.Contains(t, "no endpoint"), strings.Contains(t, "supervisor"):
+		return "这台 Bot 的电脑没能打开：电脑容器里的桌面服务没能给出屏幕"
+	}
+	if len([]rune(t)) <= 60 && !strings.ContainsAny(t, "{}\n") && !strings.Contains(t, "HTTP") && !strings.Contains(t, "http") {
+		return t
+	}
+	return ""
+}
+
 var (
 	bearerScrub = regexp.MustCompile(`(?i)bearer\s+\S+`)
 	skScrub     = regexp.MustCompile(`sk-[A-Za-z0-9]{8,}`)

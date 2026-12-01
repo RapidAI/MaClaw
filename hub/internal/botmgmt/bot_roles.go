@@ -5,6 +5,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib/desktopbot"
 )
 
 // Bot roles (d78). Every bot has three roles:
@@ -118,6 +120,12 @@ func routerWordFinding(f watchFinding, noDesktop bool) string {
 		}
 		return firstNonEmptyString(strings.TrimSpace(f.Detail), "这件需要你看一眼，我在桌面等你。")
 	case "failed":
+		if why := desktopbot.FailReceiptWhy(f.Detail); why != "" {
+			if noDesktop {
+				return "这件我没做成：" + why + "。你说一声我再试一次。"
+			}
+			return "这件我没做成：" + why + "。我停在当前页面，没有重复提交任何东西。你说一声我再试一次。"
+		}
 		if noDesktop {
 			return "这件我没做成，中途出了问题。你说一声我再试一次。"
 		}

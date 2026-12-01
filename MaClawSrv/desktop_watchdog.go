@@ -19,6 +19,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
 	"github.com/RapidAI/CodeClaw/corelib/agentservice"
 	"github.com/RapidAI/CodeClaw/corelib/browser"
+	"github.com/RapidAI/CodeClaw/corelib/desktopbot"
 )
 
 // Independent run watchdog (Super-agent prototype: a supervisor outside the
@@ -655,9 +656,20 @@ func desktopEnsureReceipt(scope agentruntime.Scope, run *agentservice.Run, msg *
 	}
 	if text == "" {
 		if runErr != nil || run.Status == agentservice.RunStatusFailed {
-			text = "这件我没做成，中途出了问题，我停在当前页面，没有重复提交任何东西。你说一声我再试一次。"
-			if noDesktop {
-				text = "这件我没做成，中途出了问题。你说一声我再试一次。"
+			errText := ""
+			if runErr != nil {
+				errText = runErr.Error()
+			}
+			if why := desktopbot.FailReceiptWhy(errText); why != "" {
+				text = "这件我没做成：" + why + "。我停在当前页面，没有重复提交任何东西。你说一声我再试一次。"
+				if noDesktop {
+					text = "这件我没做成：" + why + "。你说一声我再试一次。"
+				}
+			} else {
+				text = "这件我没做成，中途出了问题，我停在当前页面，没有重复提交任何东西。你说一声我再试一次。"
+				if noDesktop {
+					text = "这件我没做成，中途出了问题。你说一声我再试一次。"
+				}
 			}
 		} else {
 			if msg == nil {

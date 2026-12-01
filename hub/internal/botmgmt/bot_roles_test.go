@@ -53,6 +53,7 @@ func TestRouterWordsOffTheDesktopForNoDesktopBots(t *testing.T) {
 		{"attention", "", "这件需要你看一眼。", ""},
 		{"attention", "请扫码登录", "请扫码登录", ""},
 		{"failed", "", "这件我没做成，中途出了问题。你说一声我再试一次。", ""},
+		{"failed", "cancelled during LLM retry", "这件我没做成：它中途被打断了（服务或电脑刚重启过），不是任务本身的问题。你说一声我再试一次。", ""},
 	}
 	for _, tc := range cases {
 		got := routerWordFinding(watchFinding{Reason: tc.reason, Detail: tc.detail}, true)
@@ -62,6 +63,9 @@ func TestRouterWordsOffTheDesktopForNoDesktopBots(t *testing.T) {
 		if strings.Contains(got, "桌面") {
 			t.Fatalf("%s names a desktop: %q", tc.reason, got)
 		}
+	}
+	if got := routerWordFinding(watchFinding{Reason: "failed", Detail: "相同参数已经执行成功，停止重复。要改结果，请换参数。"}, false); !strings.Contains(got, "重复执行") || strings.Contains(got, "中途出了问题") {
+		t.Fatalf("a dedup stop was reported as a generic failure: %q", got)
 	}
 	if got := routerWordFinding(watchFinding{Reason: "no_receipt"}, false); strings.Contains(got, "做完了") || strings.Contains(got, "桌面") {
 		t.Fatalf("a missing result was called done: %q", got)
