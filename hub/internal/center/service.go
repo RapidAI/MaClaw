@@ -788,6 +788,9 @@ func (s *Service) Register(ctx context.Context, ownerEmail string) (*Registratio
 			continue
 		}
 
+		if msg := strings.TrimSpace(registerResp.Message); msg != "" {
+			log.Printf("[center] hub registration accepted: %s", msg)
+		}
 		record = registrationRecord{
 			Registered:          !registerResp.PendingConfirmation,
 			PendingConfirmation: registerResp.PendingConfirmation,
@@ -795,7 +798,7 @@ func (s *Service) Register(ctx context.Context, ownerEmail string) (*Registratio
 			HubID:               registerResp.HubID,
 			HubSecret:           registerResp.HubSecret,
 			DisabledReason:      "",
-			LastError:           registerResp.Message,
+			LastError:           "",
 			LastBaseURL:         baseURL,
 			LastRegisteredAt:    time.Now().Unix(),
 			VisibilityLock:      registerResp.VisibilityLock,

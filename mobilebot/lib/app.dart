@@ -109,7 +109,7 @@ final _routerProvider = Provider<GoRouter>((ref) {
         ),
       ),
       ShellRoute(
-        builder: (context, state, child) => _HomeShell(child: child),
+        builder: (context, state, child) => HomeShell(child: child),
         routes: [
           GoRoute(path: '/', builder: (_, _) => const BotsScreen()),
           GoRoute(
@@ -117,11 +117,15 @@ final _routerProvider = Provider<GoRouter>((ref) {
             builder: (_, _) => const AssistantScreen(),
           ),
           GoRoute(path: '/remote', builder: (_, _) => const RemoteScreen()),
-          GoRoute(path: '/cloud', builder: (_, _) => const CloudScreen()),
           GoRoute(path: '/status', builder: (_, _) => const StatusScreen()),
           GoRoute(path: '/account', builder: (_, _) => const AccountScreen()),
         ],
       ),
+      // Cloud tasks are the account-level agent list, not a machine's tasks.
+      // It opens from the remote page's scope switch and from Me, so it is
+      // pushed as a full screen (with a back button) instead of taking its own
+      // bottom-navigation slot.
+      GoRoute(path: '/cloud', builder: (_, _) => const CloudScreen()),
       GoRoute(
         path: '/bot/:id',
         builder: (context, state) =>
@@ -190,7 +194,7 @@ final _routerProvider = Provider<GoRouter>((ref) {
                   Text(context.S.errorTaskNotFound),
                   const SizedBox(height: 12),
                   FilledButton.tonal(
-                    onPressed: () => context.go('/cloud'),
+                    onPressed: () => context.pushReplacement('/cloud'),
                     child: Text(context.S.backToCloud),
                   ),
                 ],
@@ -373,32 +377,36 @@ class _CenterTabIcon extends StatelessWidget {
 }
 
 /// Bottom navigation shell: Bot / 远控 / 云端 / 助手 / 状态 / 我的.
-class _HomeShell extends ConsumerStatefulWidget {
+class HomeShell extends ConsumerStatefulWidget {
   final Widget child;
 
-  const _HomeShell({required this.child});
+  const HomeShell({super.key, required this.child});
 
   @override
-  ConsumerState<_HomeShell> createState() => _HomeShellState();
+  ConsumerState<HomeShell> createState() => HomeShellState();
 }
 
-class _HomeShellState extends ConsumerState<_HomeShell> {
-  static const _tabs = [
+class HomeShellState extends ConsumerState<HomeShell> {
+  /// Bottom-navigation destinations, in order. Cloud is deliberately absent:
+  /// it is the account-level agent list, reached from the remote page's scope
+  /// switch and from Me, and pushed as a full screen with a back button.
+  @visibleForTesting
+  static const tabs = [
     '/',
     '/remote',
-    '/cloud',
     '/assistant',
     '/status',
     '/account',
   ];
+
+  static const _tabs = tabs;
   Timer? _updateTimer;
 
   int _indexOf(String location) {
     if (location.startsWith('/remote')) return 1;
-    if (location.startsWith('/cloud')) return 2;
-    if (location.startsWith('/assistant')) return 3;
-    if (location.startsWith('/status')) return 4;
-    if (location.startsWith('/account')) return 5;
+    if (location.startsWith('/assistant')) return 2;
+    if (location.startsWith('/status')) return 3;
+    if (location.startsWith('/account')) return 4;
     return 0;
   }
 
@@ -483,11 +491,6 @@ class _HomeShellState extends ConsumerState<_HomeShell> {
               icon: Icon(Icons.connected_tv_outlined),
               selectedIcon: Icon(Icons.connected_tv),
               label: context.S.tabRemote,
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.cloud_outlined),
-              selectedIcon: Icon(Icons.cloud),
-              label: context.S.tabCloud,
             ),
             NavigationDestination(
               icon: _CenterTabIcon(icon: Icons.auto_awesome_outlined),

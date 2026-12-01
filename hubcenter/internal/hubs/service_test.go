@@ -3169,6 +3169,42 @@ func TestRegisterHubMailFailureStillReturnsPendingCredentials(t *testing.T) {
 	}
 }
 
+func TestRegisterHubWithoutMailerStillReturnsPendingCredentials(t *testing.T) {
+	provider := newTestStore(t)
+	st := sqlite.NewStore(provider)
+	svc := NewService(st.Hubs, st.HubUserLinks, st.HubDomainRoutes, st.BlockedEmails, st.BlockedIPs, st.System, nil, "http://127.0.0.1:9388")
+	ctx := context.Background()
+
+	req := RegisterHubRequest{
+		InstallationID: "inst_no_mailer",
+		OwnerEmail:     "owner@example.com",
+		Name:           "No Mailer Hub",
+		BaseURL:        "http://hub3.example.com:9399",
+		Host:           "hub3.example.com",
+		Port:           9399,
+	}
+	result, err := svc.RegisterHub(ctx, req)
+	if err != nil {
+		t.Fatalf("RegisterHub: %v", err)
+	}
+	if result == nil || result.HubID == "" || result.HubSecret == "" || !result.PendingConfirmation {
+		t.Fatalf("missing mailer must still return pending credentials, got %+v", result)
+	}
+	if !strings.Contains(result.Message, "administrator can confirm") {
+		t.Fatalf("message = %q, want manual confirmation hint", result.Message)
+	}
+	retry, err := svc.RegisterHub(ctx, req)
+	if err != nil {
+		t.Fatalf("retry RegisterHub: %v", err)
+	}
+	if retry == nil || retry.HubID != result.HubID || retry.HubSecret == "" || !retry.PendingConfirmation {
+		t.Fatalf("retry without mailer must keep pending credentials, got %+v", retry)
+	}
+	if err := svc.ConfirmHubRegistrationByAdmin(ctx, result.HubID); err != nil {
+		t.Fatalf("ConfirmHubRegistrationByAdmin: %v", err)
+	}
+}
+
 func TestConfirmHubRegistrationByAdmin(t *testing.T) {
 	provider := newTestStore(t)
 	st := sqlite.NewStore(provider)
