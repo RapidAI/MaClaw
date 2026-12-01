@@ -51,11 +51,14 @@ const shopBuyScanJS = `(() => {
   if (og) product = norm(og.getAttribute('content')).slice(0, 200);
   if (!product) {
     for (const sel of ['.sku-name', '#itemInfo .sku-name', '.itemInfo-wrap .sku-name', 'h1', '.product-title', '.tb-main-title']) {
+      // New-layout shops keep hidden decorative headings (a display:none h1
+      // for a site widget reads as the product name): only visible ones count.
       const el = document.querySelector(sel);
-      if (el && textOf(el)) { product = textOf(el).slice(0, 200); break; }
+      if (el && visible(el) && textOf(el)) { product = textOf(el).slice(0, 200); break; }
     }
   }
   if (!product) product = norm(document.title).slice(0, 200);
+  product = product.replace(/-京东$/, '').replace(/【[^】]*】$/, '').trim();
   let price = '';
   for (const sel of ['.summary-price .p-price .price', '.p-price .price', '.price.J-p-', '#jd-price', '.dd .p-price .price', '.summary-first .price', '.tm-price', '.price']) {
     const el = document.querySelector(sel);
