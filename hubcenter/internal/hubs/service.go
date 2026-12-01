@@ -705,9 +705,6 @@ func (s *Service) RegisterHubFromIP(ctx context.Context, req RegisterHubRequest,
 	if err := s.checkIPAllowed(ctx, clientIP); err != nil {
 		return nil, err
 	}
-	if s.mailer == nil || s.settings == nil {
-		return nil, fmt.Errorf("mail delivery is not configured")
-	}
 	locked := false
 	unlockRegistration := func() {
 		if locked {
@@ -759,18 +756,9 @@ func (s *Service) RegisterHubFromIP(ctx context.Context, req RegisterHubRequest,
 			unlockRegistration()
 			return result, nil
 		}
-		confirmURL, err := s.prepareConfirmation(ctx, existing.ID)
-		if err != nil {
-			return nil, err
-		}
+		confirmURL, ready := s.preparePendingConfirmation(ctx, existing.ID)
 		unlockRegistration()
-		// Mail is only a convenience. The Hub is already pending and an
-		// administrator can confirm it by hand, so a full mailbox must not
-		// discard the credentials the Hub needs.
-		if err := s.mailer.SendHubRegistrationConfirmation(ctx, existing.OwnerEmail, confirmURL, existing.Name); err != nil {
-			log.Printf("[hubs] registration confirmation email failed for hub %s: %v", existing.ID, err)
-			result.Message = "Hub registration is pending confirmation; email was not sent, an administrator can confirm it manually"
-		}
+		result.Message = s.sendPendingConfirmation(ctx, existing.ID, existing.OwnerEmail, existing.Name, confirmURL, ready)
 		return result, nil
 	}
 
@@ -839,19 +827,9 @@ func (s *Service) RegisterHubFromIP(ctx context.Context, req RegisterHubRequest,
 		return nil, err
 	}
 	s.refreshRoutesForce(ctx)
-	confirmURL, err := s.prepareConfirmation(ctx, hub.ID)
-	if err != nil {
-		return nil, err
-	}
+	confirmURL, ready := s.preparePendingConfirmation(ctx, hub.ID)
 	unlockRegistration()
-	message := "Hub registration confirmation sent"
-	// Mail is only a convenience. Keep the pending registration and its
-	// credentials so an administrator can confirm the Hub by hand.
-	if err := s.mailer.SendHubRegistrationConfirmation(ctx, hub.OwnerEmail, confirmURL, hub.Name); err != nil {
-		log.Printf("[hubs] registration confirmation email failed for hub %s: %v", hub.ID, err)
-		message = "Hub registration is pending confirmation; email was not sent, an administrator can confirm it manually"
-	}
-
+	message := s.sendPendingConfirmation(ctx, hub.ID, hub.OwnerEmail, hub.Name, confirmURL, ready)
 	return &RegisterHubResult{HubID: hub.ID, HubSecret: rawSecret, PendingConfirmation: true, Message: message}, nil
 }
 
@@ -3375,7 +3353,34 @@ func (s *Service) sendConfirmation(ctx context.Context, hubID, ownerEmail, hubNa
 	return s.mailer.SendHubRegistrationConfirmation(ctx, ownerEmail, confirmURL, hubName)
 }
 
+func (s *Service) preparePendingConfirmation(ctx context.Context, hubID string) (string, bool) {
+	if s == nil || s.settings == nil || s.mailer == nil {
+		log.Printf("[hubs] registration confirmation email skipped for hub %s: mail delivery is not configured", hubID)
+		return "", false
+	}
+	confirmURL, err := s.prepareConfirmation(ctx, hubID)
+	if err != nil {
+		log.Printf("[hubs] registration confirmation token failed for hub %s: %v", hubID, err)
+		return "", false
+	}
+	return confirmURL, true
+}
+
+func (s *Service) sendPendingConfirmation(ctx context.Context, hubID, ownerEmail, hubName, confirmURL string, ready bool) string {
+	if !ready {
+		return "Hub registration is pending confirmation; email was not sent, an administrator can confirm it manually"
+	}
+	if err := s.mailer.SendHubRegistrationConfirmation(ctx, ownerEmail, confirmURL, hubName); err != nil {
+		log.Printf("[hubs] registration confirmation email failed for hub %s: %v", hubID, err)
+		return "Hub registration is pending confirmation; email was not sent, an administrator can confirm it manually"
+	}
+	return "Hub registration confirmation sent"
+}
+
 func (s *Service) prepareConfirmation(ctx context.Context, hubID string) (string, error) {
+	if s == nil || s.settings == nil {
+		return "", fmt.Errorf("mail delivery is not configured")
+	}
 	tokenSecret, err := randomToken()
 	if err != nil {
 		return "", err
