@@ -3550,6 +3550,9 @@ func (a *App) markFrontendReactReady() {
 		return
 	}
 	perfMarkReactReady()
+	// A real frontend loaded, so the stuck-startup relaunch cooldown ends: a
+	// later unrelated stall gets a fresh relaunch budget.
+	clearWebviewStartupRestartMarker(defaultWebviewUserDataPath())
 	bootLog("react main.tsx loaded; envCheckDone=%v", a.frontendEnvCheckDone.Load())
 	if a.frontendEnvCheckDone.Load() {
 		bootLog("replaying env-check-done after late React load")

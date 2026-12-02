@@ -731,8 +731,12 @@ func (h *agentHost) BuildSystemPrompt(userText string, _ bool) string {
 	if h.plan != nil && len(h.plan.Steps) > 0 {
 		base += "\n本次任务按用户已确认的计划执行：\n" + planTextOf(h.plan.Steps)
 		if !h.routed.active {
-			base += "\n开始每一步之前先调用 update_plan_step {\"index\":<步骤号>,\"status\":\"running\"}；" +
-				"完成时用 \"passed\"，失败用 \"failed\"，跳过用 \"skipped\"，可附 \"summary\" 写一句结果。"
+			// Name the number in words, not in a JSON template: a literal
+			// placeholder inside an example object is what weak models copied
+			// verbatim, failing the index parse and painting the raw usage
+			// line into the operator's timeline.
+			base += "\n开始每一步之前先调用 update_plan_step：index 写该步的数字步骤号（T1 写 1，T2 写 2，以此类推），status 写 \"running\"；" +
+				"完成时 status 用 \"passed\"，失败用 \"failed\"，跳过用 \"skipped\"，可附 \"summary\" 写一句结果。"
 		}
 	}
 	if h.phasePrompt != "" {
@@ -792,12 +796,12 @@ func (h *agentHost) workspaceTools() []map[string]interface{} {
 		}),
 	)
 	if h.plan != nil {
-		tools = append(tools, fnTool("update_plan_step", "汇报已确认计划的步骤进度：开始一步 status=running，完成 passed，失败 failed，跳过 skipped。", map[string]interface{}{
+		tools = append(tools, fnTool("update_plan_step", "汇报已确认计划的步骤进度：index 是计划里的数字步骤号（T1 对应 1），开始一步 status=running，完成 passed，失败 failed，跳过 skipped。", map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
-				"index":   map[string]interface{}{"type": "integer"},
-				"status":  map[string]interface{}{"type": "string"},
-				"summary": map[string]interface{}{"type": "string"},
+				"index":   map[string]interface{}{"type": "integer", "minimum": 1, "description": "计划里的数字步骤号，T1 对应 1"},
+				"status":  map[string]interface{}{"type": "string", "enum": []string{"running", "passed", "failed", "skipped"}},
+				"summary": map[string]interface{}{"type": "string", "description": "一句话结果，可选"},
 			},
 			"required": []string{"index", "status"},
 		}))

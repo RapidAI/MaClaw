@@ -46,6 +46,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/mailbox"
 	"github.com/RapidAI/CodeClaw/corelib/tool"
 	"github.com/RapidAI/CodeClaw/corelib/toolresult"
+	v2 "github.com/RapidAI/CodeClaw/corelib/workflow/v2"
 )
 
 // sharedAgentLoopMode is the effective strangler mode.
@@ -2462,6 +2463,11 @@ type sharedAgentLoopCallbacks struct {
 	// an exact repeat of a set that changed nothing is refused.
 	semanticToolsSearchPetitions map[string]struct{}
 	toolCalls                    int
+	// Workflow pilot parity state. The coding implementation phase may finish
+	// only after a successful delegate_task(coding_workflow) handoff; the
+	// no-tool guard spends the same recovery prompts as the legacy loop.
+	codingWorkflowDelegateDone bool
+	codingWorkflowNoToolNudges int
 	// moaPreset is set for the duration of one agent loop after /moa or auto arming.
 	moaPreset *moa.ResolvedPreset
 	moaAuto   bool
@@ -4075,6 +4081,41 @@ func (c *sharedAgentLoopCallbacks) BuildTools(userText string) []map[string]inte
 // method reads only its current visible closure and never refreshes, issues, or
 // revives a grant. A legacy surface is rerouted from the current host registry
 // under the fixed inbound posture, then atomically replaces the callback's
+
+// applyWorkflowPolicyToVisibleTools aligns the model-visible shared surface
+// with the execution-time workflow gate. Legacy builds apply the phase policy
+// before host controls are appended; this helper therefore filters work tools
+// but preserves turn-control definitions such as tools_search and chat-task
+// handoff controls. It is deliberately name-based and reuse-safe: capability
+// surfaces use the same stable host names as the legacy catalog.
+func (c *sharedAgentLoopCallbacks) applyWorkflowPolicyToVisibleTools() {
+	if c == nil || c.handler == nil || c.loopCtx == nil || !c.loopCtx.WorkflowAgentLoop || len(c.tools) == 0 {
+		return
+	}
+	owner := c.handler.workflowPolicyOwnerID(c.userID, c.loopCtx)
+	if owner == "" {
+		owner = c.userID
+	}
+	filtered := make([]map[string]interface{}, 0, len(c.tools))
+	for _, def := range c.tools {
+		name := strings.TrimSpace(extractToolName(def))
+		if name == "" || chatTaskControlName(name) || c.chatTaskHostTool(name) || name == semanticToolsSearchName || c.handler.isWorkflowToolAllowedForOwner(owner, name) {
+			filtered = append(filtered, def)
+		}
+	}
+	c.tools = filtered
+	if c.semanticSurface != nil && c.semanticSurface.rendered != nil {
+		for name := range c.semanticSurface.rendered {
+			delete(c.semanticSurface.rendered, name)
+		}
+		for _, def := range filtered {
+			if name := strings.TrimSpace(extractToolName(def)); name != "" {
+				c.semanticSurface.rendered[name] = true
+			}
+		}
+	}
+}
+
 // execution snapshot with the exact definitions that will be serialized.
 func (c *sharedAgentLoopCallbacks) BuildToolsForModelRequest(userText string, iteration int) []map[string]interface{} {
 	_ = iteration
@@ -4215,6 +4256,7 @@ func (c *sharedAgentLoopCallbacks) BuildToolsForModelRequest(userText string, it
 	// and market search stay off: this surface already has its own skill
 	// preference, and those would be a second program.
 	c.publishHostProcedureTools(procedureText)
+	c.applyWorkflowPolicyToVisibleTools()
 	c.legacySurface = c.legacySurface.replaceDefinitions(c.tools, toolSet.ClientToolNames)
 	c.publishRequestSurface()
 	return c.tools
@@ -11738,6 +11780,32 @@ func (c *sharedAgentLoopCallbacks) OnToken(delta string) {
 	c.emitRuntimeEvent(agentruntime.EventAssistantDelta, map[string]any{"delta": delta})
 }
 
+// OnAssistantResponse implements agent.AssistantResponseObserver. Legacy
+// workflow turns accumulate every no-tool assistant response into
+// LoopContext.WorkflowDocBuffer before post-loop capture records it and the V2
+// machine emits the resulting phase/progress transition. Tool-call rounds are
+// process narration and stay out of the phase output.
+func (c *sharedAgentLoopCallbacks) OnAssistantResponse(content string, hasToolCalls bool, iteration int) {
+	_ = iteration
+	if c == nil || c.loopCtx == nil || !c.loopCtx.WorkflowAgentLoop || hasToolCalls {
+		return
+	}
+	cleaned := stripThinkingTags(content)
+	if c.loopCtx.WorkflowDocPhase {
+		cleaned = v2.SanitizePhaseOutput(c.loopCtx.WorkflowPhaseID, content)
+		if !workflowDocTextLooksComplete(c.loopCtx.WorkflowPhaseID, cleaned) {
+			cleaned = ""
+		}
+	}
+	if cleaned == "" {
+		return
+	}
+	if c.loopCtx.WorkflowDocBuffer.Len() > 0 {
+		c.loopCtx.WorkflowDocBuffer.WriteString("\n\n")
+	}
+	c.loopCtx.WorkflowDocBuffer.WriteString(cleaned)
+}
+
 // ensureInFlightLeaseRefresh starts one background refresh for this turn.
 // It runs off the token path so a long model call or a silent tool still
 // counts as the owner being alive, without taking the conversation lock on
@@ -11806,6 +11874,14 @@ func (c *sharedAgentLoopCallbacks) OnToolExecuted(name, argsJSON, result string,
 		return
 	}
 	c.toolCalls++
+	if c.codingWorkflowImplementationConstraintActive() && success && classifyAgentToolKind(name) == agentToolKindDelegateTask {
+		var args struct {
+			Agent string `json:"agent"`
+		}
+		if err := json.Unmarshal([]byte(argsJSON), &args); err == nil && strings.TrimSpace(args.Agent) == "coding_workflow" {
+			c.codingWorkflowDelegateDone = true
+		}
+	}
 	// Mirror processSkillPreferenceToolExecutions's release conditions on the
 	// shared loop: a required market-search call, or a failed run_skill/
 	// get_skill_run/search_and_install_skill, discharges this turn's forced
@@ -12289,6 +12365,51 @@ func (c *sharedAgentLoopCallbacks) ShouldStop() bool {
 	return c.loopCtx.IsCancelled()
 }
 
+// codingWorkflowImplementationConstraintActive mirrors
+// shouldUseCodingWorkflowImplementationNoToolRecovery for the shared loop.
+func (c *sharedAgentLoopCallbacks) codingWorkflowImplementationConstraintActive() bool {
+	if c == nil || c.handler == nil || c.loopCtx == nil || !c.loopCtx.WorkflowAgentLoop || c.loopCtx.WorkflowDocPhase {
+		return false
+	}
+	owner := c.handler.workflowPolicyOwnerID(c.userID, c.loopCtx)
+	if owner == "" {
+		owner = c.userID
+	}
+	return c.handler.shouldConstrainCodingWorkflowImplementationMainLoop(owner)
+}
+
+// RoutedWorkStopNudge implements agent.RoutedWorkStopGuard for the coding
+// workflow implementation phase. The main workflow agent is intentionally not
+// a coding executor: a tool-less close-out must first be redirected to the
+// internal CodingSubAgent handoff, matching the legacy no-tool recovery ladder.
+func (c *sharedAgentLoopCallbacks) RoutedWorkStopNudge() string {
+	if !c.codingWorkflowImplementationConstraintActive() || c.codingWorkflowDelegateDone {
+		return ""
+	}
+	if c.codingWorkflowNoToolNudges >= maxConsecutiveNoTool {
+		return ""
+	}
+	c.codingWorkflowNoToolNudges++
+	if c.codingWorkflowNoToolNudges == 1 {
+		return buildCodingWorkflowImplementationNoToolActionPrompt()
+	}
+	return buildCodingWorkflowImplementationNoToolStallRecoverPrompt(c.codingWorkflowNoToolNudges)
+}
+
+// UnresolvedRoutedWork implements agent.RoutedWorkStopOutcome. After the
+// legacy-equivalent reminder budget is spent, the phase must end as a workflow
+// tooling error rather than as direct main-agent implementation prose.
+func (c *sharedAgentLoopCallbacks) UnresolvedRoutedWork() string {
+	if !c.codingWorkflowImplementationConstraintActive() || c.codingWorkflowDelegateDone || c.codingWorkflowNoToolNudges == 0 {
+		return ""
+	}
+	taskHint := ""
+	if c.loopCtx != nil {
+		taskHint = c.handler.pendingBackgroundTaskHint(c.loopCtx.StartedAt)
+	}
+	return buildCodingWorkflowImplementationToolingFailureText("the model repeatedly responded without calling delegate_task(agent=\"coding_workflow\")", taskHint)
+}
+
 // UnassignedDeliverables reports required outputs this turn has not finished.
 // That is a bound skill's declared captures, and required file producers on
 // the semantic plan. A document the host can already write from gathered
@@ -12385,6 +12506,33 @@ func (c *sharedAgentLoopCallbacks) EarlyStop() (stop bool, errCode, userText str
 	blocked, msg := c.handler.checkDailyBudgetGate()
 	if blocked {
 		return true, "daily_llm_budget_exceeded", msg
+	}
+	// A workflow review barrier is entry routing in the normal path, but the
+	// state can also become WaitingConfirm while an already-running workflow
+	// turn is iterating. Legacy stops feeding work tools in that state; the
+	// shared loop must close the turn with the same barrier instead of letting
+	// the model produce implementation prose outside the review gate.
+	if c.loopCtx != nil && c.loopCtx.WorkflowAgentLoop {
+		owner := c.handler.workflowPolicyOwnerID(c.userID, c.loopCtx)
+		if owner == "" {
+			owner = c.userID
+		}
+		if c.handler.workflowReviewPending(owner, c.loopCtx.Kind == LoopKindBackground) {
+			text := ""
+			if wf := c.handler.getWorkflowV2(); wf != nil && wf.machine != nil {
+				if state := wf.machine.GetActive(owner); state != nil {
+					if resp := c.handler.workflowReviewBarrierFromState(state); resp != nil {
+						text = resp.Text
+					}
+				}
+			}
+			if text == "" {
+				if resp := c.handler.workflowReviewBarrierFromState(nil); resp != nil {
+					text = resp.Text
+				}
+			}
+			return true, "", text
+		}
 	}
 	if semanticTurnDeliveryComplete(c.semanticSurface) {
 		return true, "", ""

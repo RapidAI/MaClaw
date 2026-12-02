@@ -61,7 +61,9 @@ func cloudToolEventArgs(event map[string]any, name, argsJSON string) {
 			event["files"] = []string{path}
 		}
 	case "update_plan_step":
-		if idx := intArg(args, "index"); idx > 0 {
+		// Same read the tool applies, so every accepted shape (numeric
+		// string, "T2", alias key) still names its step on the row.
+		if idx := planStepArgIndex(args); idx > 0 {
 			event["target"] = "T" + strconv.Itoa(idx)
 		}
 	case "git_commit":
@@ -170,17 +172,4 @@ func firstLineOf(text string) string {
 		}
 	}
 	return ""
-}
-
-func intArg(args map[string]any, key string) int {
-	switch value := args[key].(type) {
-	case float64:
-		return int(value)
-	case int:
-		return value
-	case json.Number:
-		parsed, _ := value.Int64()
-		return int(parsed)
-	}
-	return 0
 }

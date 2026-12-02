@@ -923,8 +923,8 @@ describe('remoteAssistantSession cloud git binding', () => {
         expect(remoteAssistantSessionSnapshot()?.cloudGit?.connected).toBe(false);
         // noteCloudGitConnected republishes with ONLY cloudGit changed. The
         // store key must move with it, or emit() swallows the publish and the
-        // 未连接代码库 hint survives a successful connect until an unrelated
-        // publish happens to re-render the panel.
+        // header repo chip stays on "关联代码库" after a successful connect
+        // until an unrelated publish happens to re-render the panel.
         publishRemoteAssistantSession(session({
             cloud: true,
             cloudGit: { connected: true, repo: 'znsoft2/test-snake', service: 'gitlab', origin: 'https://gitlab.com' },

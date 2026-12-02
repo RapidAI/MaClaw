@@ -27,8 +27,9 @@ else publishStoredUIAppearance()
 installWindowDragHandler()
 installMermaidPdfRaster()
 // Install before the first render so the paint observer is buffered and the
-// first contentful paint is not missed.
-installPerfReporting()
+// first contentful paint is not missed. The companion tags its milestones so
+// the backend never treats them as main-window startup readiness.
+installPerfReporting({ companionWindow: isFileCompanionWindow })
 try { void fetch('/maclaw-boot/ping?stage=react'); } catch { /* WebView may not have fetch during tests */ }
 
 // Cancel the browser default for external file drags as early as possible.

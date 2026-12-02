@@ -21,6 +21,14 @@ const recordAudioHTTPPath = "/maclaw-record/v1/append"
 // GPU acceleration on the slow hardware that needs it most.
 var frontendAssetRequests atomic.Int64
 
+// frontendMainAssetRequests is the same count restricted to the MAIN window.
+// The file companion shares this asset server; its page loads must not look
+// like main-window progress to the stuck-startup watchdog, or a wedged main
+// WebView could never reach its retry/relaunch path while the companion is
+// open. Requests without the window-name header count as main (the main
+// window always sends it; bare test requests do not).
+var frontendMainAssetRequests atomic.Int64
+
 // recordAudioAssetMiddleware intercepts binary record append POSTs, then
 // falls through to the next asset handler (frontend SPA / static files).
 func recordAudioAssetMiddleware(app *App, next http.Handler) http.Handler {
@@ -103,6 +111,9 @@ func recordAudioAssetMiddleware(app *App, next http.Handler) http.Handler {
 		if req != nil {
 			n = assetLogN.Add(1)
 			frontendAssetRequests.Add(1)
+			if req.Header.Get("x-wails-window-name") != fileCompanionWindowName {
+				frontendMainAssetRequests.Add(1)
+			}
 			if n <= 40 {
 				log.Printf("[assets] start err=none %s %s", req.Method, req.URL.Path)
 			}

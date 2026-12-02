@@ -201,6 +201,11 @@ func Main(v string) {
 	webviewUserDataPath := defaultWebviewUserDataPath()
 	clearWebviewAssetCacheIfNeeded(webviewUserDataPath)
 	gpuDisabled := webviewGPUDisabled(webviewUserDataPath)
+	// The paint watchdog may only blame GPU compositing when acceleration was
+	// actually in use this launch (recordWebviewGPUFailure consults this flag),
+	// so a remembered --disable-gpu / RDP launch never records another GPU
+	// failure for an unrelated slow start.
+	noteWebviewGPUActive(!gpuDisabled)
 	if gpuDisabled {
 		os.Setenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--disable-gpu")
 	}

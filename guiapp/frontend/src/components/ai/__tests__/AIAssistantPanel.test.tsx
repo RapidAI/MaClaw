@@ -12135,7 +12135,9 @@ describe('cloud task view in the main panel (local-task parity)', () => {
         const connect = screen.getByTestId('task-execution-git-connect');
         expect(connect.textContent).toContain('关联代码库');
         expect(connect.querySelector('svg')).toBeTruthy();
-        expect(screen.getByTestId('ai-cloud-git-hint').textContent).toContain('未连接代码库');
+        // The old composer repo hint was removed; the header connect chip is
+        // the only surface for an unbound repository now.
+        expect(screen.queryByTestId('ai-cloud-git-hint')).toBeNull();
         fireEvent.click(connect);
         expect(screen.getByTestId('cloud-git-connect')).toBeTruthy();
 

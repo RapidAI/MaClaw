@@ -473,11 +473,20 @@ func BootstrapWithOptions(cfg *config.Config, configPath string, opts BootstrapO
 	proactiveSender := im.NewProactiveSender(broadcaster, &userEmailLookup{users: st.Users})
 	gateway.SetIMProactiveSender(proactiveSender)
 
-	// When a user's second device comes online, push a quick multi-device guide.
+	// When a user's second device comes online, push a quick multi-device guide
+	// to IM channels only, at most once per user for the lifetime of the Hub.
+	// The guide teaches IM commands (/call, /machines), so it must never fall
+	// back to email: a GUI login would otherwise mail the user on every
+	// reconnect.
+	multiDeviceGuide := newMultiDeviceGuideOnce(st.System)
 	deviceService.OnMultiDeviceOnline = func(tenantID, userID string, machineNames []string) {
+		ctx := context.Background()
+		if !multiDeviceGuide.claim(ctx, tenantID, userID) {
+			return
+		}
 		names := strings.Join(machineNames, ", ")
 		guide := fmt.Sprintf("You now have %d devices online: %s\n\nUse /call <name> to switch devices, /call all for group mode, /machines to view online devices, and /discuss <topic> for multi-device AI discussion.", len(machineNames), names)
-		if err := proactiveSender.SendProactiveMessage(context.Background(), tenantID, userID, guide); err != nil {
+		if err := proactiveSender.SendProactiveMessageToActiveIM(ctx, tenantID, userID, guide); err != nil {
 			log.Printf("[bootstrap] multi-device guide send failed for user=%s: %v", userID, err)
 		}
 	}

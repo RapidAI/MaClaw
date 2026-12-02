@@ -1084,8 +1084,8 @@ function sessionKey(session: RemoteAssistantSession | null) {
         session.serverLabel || '',
         // The connect dialog republishes ONLY this field after a successful
         // connect (noteCloudGitConnected / refreshCloudGit). Leaving it out
-        // makes emit() swallow that publish as unchanged, so the 未连接代码库
-        // hint survives the connect until an unrelated publish re-renders it.
+        // makes emit() swallow that publish as unchanged, so the header repo
+        // chip stays on "关联代码库" until an unrelated publish re-renders it.
         session.cloudGit ? `git:${session.cloudGit.connected ? '1' : '0'}:${session.cloudGit.repo || ''}:${session.cloudGit.service || ''}:${session.cloudGit.origin || ''}` : '',
         session.error,
         session.activity ? JSON.stringify(session.activity) : '',

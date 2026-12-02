@@ -2320,3 +2320,23 @@ shared 适配层（或确认由 corelib loop 钩子承载），每项配对照�
 不要重起炉灶设计"统一 turn 引擎"——它已存在。正确姿势是**沿既有金丝雀基建收尾**：
 先补 shadow diff 比对 → 逐项消除 ineligible 类别（workflow pilot 先行）→ 百分比放量 →
 最终删除 legacy loop。每一项都是独立可部署的小切片，符合统一工程既有的闭环纪律。
+
+## Cloud coding plan workbench (MaClawSrv/cloudagent)
+
+- `update_plan_step` (exposed only on a turn carrying an approved plan) must
+  never fail on the argument shapes models emit. `planStepArgIndex` accepts
+  numbers, numeric strings ("2"), T labels ("T2"/"第2步"), alias keys
+  (`step`/`step_index`/`step_number`), and an unusable/absent index falls
+  back to `planStepCursorIndex` (running row, else first open row), so a
+  status-only call still moves the plan. Chinese status words normalize too.
+  Do NOT go back to a strict `json.Unmarshal` into an int struct — the
+  numeric-string shape alone failed two calls in the 2026-12-02 report.
+- The plan prompt must not contain a copyable JSON template: the old
+  `{"index":<步骤号>,"status":"running"}` example was copied verbatim as the
+  index value, failed twice, and painted the raw usage hint into the
+  operator's chat timeline. The mapping is stated in words (T1 写 1，T2 写 2),
+  and the tool schema (`minimum`, status `enum`) carries the shape.
+- Usage hints list the real plan steps with a concrete example and never a
+  placeholder the model can copy back; a rejected call leaves the record
+  untouched (no revision bump). A cursor-inferred call logs one
+  `cloudagent plan step follows cursor` debug line with the raw args.

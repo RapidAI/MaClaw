@@ -13,12 +13,16 @@ type notifyTestPlugin struct {
 	bindings map[string]map[string]string
 	sentUIDs []string
 	fileUIDs []string
+	sendErr  error
 	fileErr  error
 }
 
 func (p *notifyTestPlugin) Name() string                         { return p.name }
 func (p *notifyTestPlugin) ReceiveMessage(func(IncomingMessage)) {}
 func (p *notifyTestPlugin) SendText(_ context.Context, target UserTarget, _ string) error {
+	if p.sendErr != nil {
+		return p.sendErr
+	}
 	p.sentUIDs = append(p.sentUIDs, target.PlatformUID)
 	return nil
 }
@@ -111,6 +115,149 @@ func TestProactiveSenderUsesTenantScopedBinding(t *testing.T) {
 	}
 	if len(plugin.sentUIDs) != 1 || plugin.sentUIDs[0] != "uid-a" {
 		t.Fatalf("expected tenant_a uid only, got %#v", plugin.sentUIDs)
+	}
+}
+
+type notifyTestMailer struct {
+	bodies []string
+}
+
+func (m *notifyTestMailer) Send(_ context.Context, _ []string, _, body string) error {
+	m.bodies = append(m.bodies, body)
+	return nil
+}
+
+func TestMultiDeviceGuideNeverFallsBackToEmail(t *testing.T) {
+	plugin := &notifyTestPlugin{name: "feishu"}
+	adapter := NewAdapter(NewMessageRouter(nil), nil)
+	if err := adapter.RegisterPlugin(plugin); err != nil {
+		t.Fatalf("RegisterPlugin: %v", err)
+	}
+	mailer := &notifyTestMailer{}
+	sender := NewProactiveSender(NewNotifyBroadcaster(adapter, mailer), notifyTestUsers{tenantID: "tenant_default", email: "user@example.com"})
+
+	guide := "You now have 2 devices online: Alpha, Bravo"
+	if err := sender.SendProactiveMessageToActiveIM(context.Background(), "tenant_default", "user-1", guide); err != nil {
+		t.Fatalf("SendProactiveMessageToActiveIM: %v", err)
+	}
+	if len(plugin.sentUIDs) != 0 {
+		t.Fatalf("unbound user must not receive the guide on IM: %v", plugin.sentUIDs)
+	}
+	if len(mailer.bodies) != 0 {
+		t.Fatalf("multi-device login guide must not fall back to email, got %#v", mailer.bodies)
+	}
+}
+
+func TestMultiDeviceGuideUsesBoundIMChannel(t *testing.T) {
+	plugin := &notifyTestPlugin{name: "feishu", bindings: map[string]map[string]string{
+		"tenant_a": {"user@example.com": "uid-a"},
+	}}
+	adapter := NewAdapter(NewMessageRouter(nil), nil)
+	if err := adapter.RegisterPlugin(plugin); err != nil {
+		t.Fatalf("RegisterPlugin: %v", err)
+	}
+	mailer := &notifyTestMailer{}
+	sender := NewProactiveSender(NewNotifyBroadcaster(adapter, mailer), notifyTestUsers{tenantID: "tenant_a", email: "user@example.com"})
+
+	if err := sender.SendProactiveMessageToActiveIM(context.Background(), "tenant_a", "user-1", "guide"); err != nil {
+		t.Fatalf("SendProactiveMessageToActiveIM: %v", err)
+	}
+	if len(plugin.sentUIDs) != 1 || plugin.sentUIDs[0] != "uid-a" {
+		t.Fatalf("expected bound IM delivery, got %#v", plugin.sentUIDs)
+	}
+	if len(mailer.bodies) != 0 {
+		t.Fatalf("guide with a bound IM channel must not email, got %#v", mailer.bodies)
+	}
+}
+
+type notifyTestActiveProvider struct {
+	platformName string
+	platformUID  string
+	ok           bool
+}
+
+func (p notifyTestActiveProvider) GetActiveUser(string) (string, string, bool) {
+	return p.platformName, p.platformUID, p.ok
+}
+
+func TestMultiDeviceGuidePrefersActiveIMPlatform(t *testing.T) {
+	plugin := &notifyTestPlugin{name: "feishu"}
+	adapter := NewAdapter(NewMessageRouter(nil), nil)
+	if err := adapter.RegisterPlugin(plugin); err != nil {
+		t.Fatalf("RegisterPlugin: %v", err)
+	}
+	mailer := &notifyTestMailer{}
+	broadcaster := NewNotifyBroadcaster(adapter, mailer)
+	broadcaster.SetActiveUserProvider(notifyTestActiveProvider{platformName: "feishu", platformUID: "uid-active", ok: true})
+	sender := NewProactiveSender(broadcaster, notifyTestUsers{tenantID: "tenant_default", email: "user@example.com"})
+
+	if err := sender.SendProactiveMessageToActiveIM(context.Background(), "tenant_default", "user-1", "guide"); err != nil {
+		t.Fatalf("SendProactiveMessageToActiveIM: %v", err)
+	}
+	if len(plugin.sentUIDs) != 1 || plugin.sentUIDs[0] != "uid-active" {
+		t.Fatalf("expected active platform delivery, got %#v", plugin.sentUIDs)
+	}
+	if len(mailer.bodies) != 0 {
+		t.Fatalf("guide on an active IM platform must not email, got %#v", mailer.bodies)
+	}
+}
+
+func TestProactiveMessageStillFallsBackToEmail(t *testing.T) {
+	plugin := &notifyTestPlugin{name: "feishu"}
+	adapter := NewAdapter(NewMessageRouter(nil), nil)
+	if err := adapter.RegisterPlugin(plugin); err != nil {
+		t.Fatalf("RegisterPlugin: %v", err)
+	}
+	mailer := &notifyTestMailer{}
+	sender := NewProactiveSender(NewNotifyBroadcaster(adapter, mailer), notifyTestUsers{tenantID: "tenant_default", email: "user@example.com"})
+
+	if err := sender.SendProactiveMessage(context.Background(), "tenant_default", "user-1", "任务完成"); err != nil {
+		t.Fatalf("SendProactiveMessage: %v", err)
+	}
+	if len(plugin.sentUIDs) != 0 {
+		t.Fatalf("unbound user must not receive an IM message: %v", plugin.sentUIDs)
+	}
+	if len(mailer.bodies) != 1 || mailer.bodies[0] != "任务完成" {
+		t.Fatalf("task results keep the email fallback, got %#v", mailer.bodies)
+	}
+}
+
+func TestProactiveMessageFallsBackToEmailWhenIMSendFails(t *testing.T) {
+	plugin := &notifyTestPlugin{name: "feishu", sendErr: errors.New("im down")}
+	adapter := NewAdapter(NewMessageRouter(nil), nil)
+	if err := adapter.RegisterPlugin(plugin); err != nil {
+		t.Fatalf("RegisterPlugin: %v", err)
+	}
+	mailer := &notifyTestMailer{}
+	sender := NewProactiveSender(NewNotifyBroadcaster(adapter, mailer), notifyTestUsers{tenantID: "tenant_default", email: "user@example.com"})
+
+	if err := sender.SendProactiveMessage(context.Background(), "tenant_default", "user-1", "任务完成"); err != nil {
+		t.Fatalf("SendProactiveMessage: %v", err)
+	}
+	if len(mailer.bodies) != 1 || mailer.bodies[0] != "任务完成" {
+		t.Fatalf("failed IM delivery must fall back to email for task results, got %#v", mailer.bodies)
+	}
+}
+
+func TestMultiDeviceGuideDoesNotEmailWhenIMSendFails(t *testing.T) {
+	plugin := &notifyTestPlugin{name: "feishu", bindings: map[string]map[string]string{
+		"tenant_default": {"user@example.com": "uid-a"},
+	}, sendErr: errors.New("im down")}
+	adapter := NewAdapter(NewMessageRouter(nil), nil)
+	if err := adapter.RegisterPlugin(plugin); err != nil {
+		t.Fatalf("RegisterPlugin: %v", err)
+	}
+	mailer := &notifyTestMailer{}
+	sender := NewProactiveSender(NewNotifyBroadcaster(adapter, mailer), notifyTestUsers{tenantID: "tenant_default", email: "user@example.com"})
+
+	if err := sender.SendProactiveMessageToActiveIM(context.Background(), "tenant_default", "user-1", "guide"); err != nil {
+		t.Fatalf("SendProactiveMessageToActiveIM: %v", err)
+	}
+	if len(plugin.sentUIDs) != 0 {
+		t.Fatalf("failed send must not be recorded as delivered: %v", plugin.sentUIDs)
+	}
+	if len(mailer.bodies) != 0 {
+		t.Fatalf("login guide must stay silent when IM delivery fails, got %#v", mailer.bodies)
 	}
 }
 

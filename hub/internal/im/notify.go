@@ -356,18 +356,47 @@ func (b *NotifyBroadcaster) SetActiveUserProvider(p ActiveUserProvider) {
 // SendToActive sends a text message only to the user's last active IM
 // platform. Falls back to sending to a single bound IM channel (first
 // found) if no active platform is known, to avoid duplicate notifications.
+// Email is the last resort.
 func (b *NotifyBroadcaster) SendToActive(ctx context.Context, userID, email, subject, text string) {
 	b.SendToActiveForTenant(ctx, store.DefaultTenantID, userID, email, subject, text)
 }
 
+// SendToActiveForTenant sends a text message to the user's last active IM
+// platform, falling back to a single bound IM channel when no active platform
+// is known, and finally to email. Use SendToActiveIMForTenant for chat-only
+// content that must never reach a mailbox.
 func (b *NotifyBroadcaster) SendToActiveForTenant(ctx context.Context, tenantID, userID, email, subject, text string) {
 	tenantID = normalizeTenantID(tenantID)
 	ctx = store.WithTenant(WithTenant(ctx, tenantID), tenantID)
+	if b.sendToActiveIM(ctx, tenantID, userID, email, text) {
+		return
+	}
+	// Last resort: email
+	if b.mailer != nil {
+		_ = b.mailer.Send(ctx, []string{email}, subject, text)
+	}
+}
+
+// SendToActiveIMForTenant is SendToActiveForTenant without the email
+// fallback: it delivers to the user's last active IM platform (or one bound
+// IM channel) and reports whether a chat channel accepted the message.
+// Chat-only hints such as the multi-device guide use this path — their
+// /call-style instructions are meaningless in a mailbox, so quiet failure is
+// preferable to an email on every login.
+func (b *NotifyBroadcaster) SendToActiveIMForTenant(ctx context.Context, tenantID, userID, email, text string) bool {
+	tenantID = normalizeTenantID(tenantID)
+	ctx = store.WithTenant(WithTenant(ctx, tenantID), tenantID)
+	return b.sendToActiveIM(ctx, tenantID, userID, email, text)
+}
+
+// sendToActiveIM resolves one IM destination for the user. The caller must
+// have normalized tenantID and applied the tenant to ctx.
+func (b *NotifyBroadcaster) sendToActiveIM(ctx context.Context, tenantID, userID, email, text string) bool {
 	if b.activeProvider != nil {
 		platformName, platformUID, ok := b.activeProvider.GetActiveUser(userID)
 		if ok && b.adapter != nil {
 			b.adapter.DeliverProgress(ctx, platformName, userID, platformUID, text)
-			return
+			return true
 		}
 	}
 	// No active IM known — send to the first bound IM channel only (not all).
@@ -391,13 +420,10 @@ func (b *NotifyBroadcaster) SendToActiveForTenant(ctx context.Context, tenantID,
 				log.Printf("[im/notify] SendToActive fallback to %s (uid=%s) failed: %v", name, uid, err)
 				continue
 			}
-			return // sent to one channel, done
+			return true // sent to one channel, done
 		}
 	}
-	// Last resort: email
-	if b.mailer != nil {
-		_ = b.mailer.Send(ctx, []string{email}, subject, text)
-	}
+	return false
 }
 
 // UserLookup resolves an internal user ID to an email address.
@@ -436,8 +462,8 @@ func NewProactiveSender(broadcaster *NotifyBroadcaster, users UserLookup) *Proac
 }
 
 // SendProactiveMessage resolves the user's email and sends the text to the
-// user's last active IM platform. Falls back to broadcasting if no active
-// platform is known.
+// user's last active IM platform, a bound IM channel, or email as the last
+// resort. Used for proactive notices such as scheduled-task results.
 func (p *ProactiveSender) SendProactiveMessage(ctx context.Context, tenantID, userID, text string) error {
 	tenantID = normalizeTenantID(tenantID)
 	email, err := p.users.GetEmail(ctx, tenantID, userID)
@@ -445,6 +471,23 @@ func (p *ProactiveSender) SendProactiveMessage(ctx context.Context, tenantID, us
 		return fmt.Errorf("resolve user email for %s: %w", userID, err)
 	}
 	p.broadcaster.SendToActiveForTenant(ctx, tenantID, userID, email, "MaClaw 通知", text)
+	return nil
+}
+
+// SendProactiveMessageToActiveIM delivers a proactive message through IM
+// channels only, never email. Used for chat-channel hints such as the
+// multi-device online guide: a GUI login must not spam the mailbox of a user
+// with no bound IM channel.
+func (p *ProactiveSender) SendProactiveMessageToActiveIM(ctx context.Context, tenantID, userID, text string) error {
+	if p == nil || p.broadcaster == nil {
+		return fmt.Errorf("IM broadcaster unavailable")
+	}
+	tenantID = normalizeTenantID(tenantID)
+	email, err := p.users.GetEmail(ctx, tenantID, userID)
+	if err != nil {
+		return fmt.Errorf("resolve user email for %s: %w", userID, err)
+	}
+	p.broadcaster.SendToActiveIMForTenant(ctx, tenantID, userID, email, text)
 	return nil
 }
 

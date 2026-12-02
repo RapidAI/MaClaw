@@ -23,7 +23,7 @@ func (a *App) LogFrontendDiagnostic(payload map[string]interface{}) {
 	// non-string) still routes here.
 	if stage, _ := payload["stage"].(string); stage != "" {
 		if tag, _ := payload["tag"].(string); tag == "startup-trace" {
-			noteFrontendPerfStage(stage, payload)
+			a.noteFrontendPerfStage(stage, payload)
 		}
 	}
 	encoded, err := json.Marshal(sanitizeFrontendDiagnosticPayload(payload))
@@ -38,10 +38,28 @@ func (a *App) LogFrontendDiagnostic(payload map[string]interface{}) {
 // noteFrontendPerfStage maps a renderer-reported stage onto the backend
 // startup timeline. Unknown stages are ignored so the frontend can add detail
 // without changing the backend.
-func noteFrontendPerfStage(stage string, payload map[string]interface{}) {
+//
+// The file companion runs the same bundle and reports the same stages; its
+// reports must not satisfy MAIN-window startup readiness (firstPaintMark feeds
+// the stuck-startup watchdog, which would otherwise stop while the main window
+// is still on the injected splash). The frontend tags every milestone with the
+// window kind; untagged reports keep the historical main-window meaning.
+func (a *App) noteFrontendPerfStage(stage string, payload map[string]interface{}) {
+	if windowKind, _ := payload["window"].(string); windowKind == fileCompanionWindowName {
+		return
+	}
 	switch stage {
 	case "html-ready":
 		perfMarkHTMLReady()
+		// The binding report is the independent backup for the index.html boot
+		// ping, which "has been observed not to arrive on some launches". Mark
+		// the App ready through this path too: readiness gates the environment
+		// check, and without it a lost ping left the main window on the
+		// index.html splash forever. markFrontendHTMLReady is CAS-guarded, so
+		// the normal ping-first launch is unchanged.
+		if a != nil {
+			a.markFrontendHTMLReady()
+		}
 	case "first-paint":
 		perfMarkFirstPaint()
 	case "interactive":

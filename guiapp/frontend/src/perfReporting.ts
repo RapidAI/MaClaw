@@ -16,6 +16,13 @@
 
 const DIAG_TAG = 'startup-trace';
 
+// Which window this bundle is running in. The file companion loads the same
+// bundle, and the backend's startup marks are process-global: a companion
+// paint must never satisfy main-window startup readiness (the stuck-startup
+// watchdog waits on that mark). Milestones are tagged here and the Go side
+// ignores companion reports.
+let perfWindowKind = 'main';
+
 type DiagnosticFn = (payload: Record<string, unknown>) => unknown;
 
 function diagnosticFn(): DiagnosticFn | null {
@@ -79,7 +86,7 @@ function report(payload: Record<string, unknown>): void {
 }
 
 function reportPerf(stage: string, extra: Record<string, unknown> = {}): void {
-    report({ tag: DIAG_TAG, stage, ts: Date.now(), ...extra });
+    report({ tag: DIAG_TAG, stage, ts: Date.now(), window: perfWindowKind, ...extra });
 }
 
 /**
@@ -356,10 +363,11 @@ export function startRendererMemorySampling(): void {
 }
 
 /** Installs all renderer-side performance reporting. Idempotent. */
-export function installPerfReporting(): void {
+export function installPerfReporting(options?: { companionWindow?: boolean }): void {
     if (typeof window === 'undefined') return;
     if ((window as any).__MACLAW_PERF_INSTALLED) return;
     (window as any).__MACLAW_PERF_INSTALLED = true;
+    if (options?.companionWindow) perfWindowKind = 'file-companion';
     reportHtmlReady();
     reportFirstPaint();
     startLongTaskSampling();

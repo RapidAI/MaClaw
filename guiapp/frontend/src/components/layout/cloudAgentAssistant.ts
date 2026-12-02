@@ -166,9 +166,10 @@ type Owner = {
      * two parked lines can say the same thing.
      */
     queued: string[];
-    /** Coding-instance repository binding shown by the repo banner. `checked`
-     *  stays false until GetCloudAgentGit answers, so the banner never flashes
-     *  "not connected" on a bound instance while the read is in flight. */
+    /** Coding-instance repository binding shown by the task header's repo
+     *  chip. `checked` stays false until GetCloudAgentGit answers, so the chip
+     *  stays on "关联代码库" instead of flashing a bound repo while the read is
+     *  in flight. */
     git: { connected: boolean; repo: string; service: string; origin: string; checked: boolean };
     /** The private node srv this instance runs on, resolved from the user's
      *  srv-capable nodes. Null while the lookup is pending or after it failed —
@@ -1580,8 +1581,9 @@ export async function refreshCloudGit(instanceId = ''): Promise<void> {
 
 /**
  * Optimistically record a successful ConnectCloudAgentGit before the slower
- * GetCloudAgentGit re-read lands, so the 未连接代码库 hint disappears the
- * moment the connect call resolves instead of one Hub round-trip later.
+ * GetCloudAgentGit re-read lands, so the task header's repo chip flips to the
+ * binding the moment the connect call resolves instead of one Hub round-trip
+ * later.
  * view is the connect response itself (a CloudGitPublic), so the recorded
  * binding is what the backend just accepted. refreshCloudGit still runs and
  * reconciles; its failure path only flips `checked` and keeps this state.

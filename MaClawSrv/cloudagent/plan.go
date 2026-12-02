@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib"
+	"github.com/RapidAI/CodeClaw/corelib/agent/toolargs"
 	"github.com/RapidAI/CodeClaw/corelib/llm"
 )
 
@@ -393,40 +396,147 @@ func (rt *Runtime) routePlanAnswer(inst *instance, taskID, text string) {
 // --- update_plan_step ---
 
 func normalizePlanStepStatus(status string) string {
-	switch strings.ToLower(strings.TrimSpace(status)) {
-	case "running", "in_progress", "started":
+	// Trailing sentence punctuation is a shape models emit on status words
+	// ("running.", "完成。").
+	normalized := strings.Trim(strings.ToLower(strings.TrimSpace(status)), "。.!！?？,，;；")
+	switch normalized {
+	case "running", "in_progress", "in-progress", "in progress", "started", "进行中", "执行中", "运行中", "开始":
 		return "running"
-	case "passed", "done", "completed", "success":
+	case "passed", "pass", "done", "completed", "success", "完成", "已完成", "通过", "成功":
 		return "passed"
-	case "failed", "error", "verify_failed":
+	case "failed", "fail", "error", "verify_failed", "失败", "出错", "错误":
 		return "failed"
-	case "skipped", "cancelled", "canceled":
+	case "skipped", "skip", "cancelled", "canceled", "跳过", "已跳过", "取消":
 		return "skipped"
 	}
 	return ""
 }
 
+// planStepIndexKeys are the argument names models use for the step number.
+// index is the declared one; the rest are the aliases weak models emit.
+var planStepIndexKeys = []string{"index", "step", "step_index", "step_number"}
+
+// planStepArgIndex reads the step number in the shapes models actually send:
+// a JSON number, a numeric string ("2"), a T-prefixed title ("T2"), 第2步,
+// or a placeholder copied verbatim from the prompt (<步骤号>). The last case
+// returns 0 so the cursor fallback can apply the status to the current step
+// instead of rejecting the call and teaching the model to repeat it.
+func planStepArgIndex(args map[string]any) int {
+	for _, key := range planStepIndexKeys {
+		if index := toolargs.Int(args, key, 0); index > 0 {
+			return index
+		}
+	}
+	for _, key := range planStepIndexKeys {
+		if index := firstIntToken(toolargs.String(args, key)); index > 0 {
+			return index
+		}
+	}
+	return 0
+}
+
+// firstIntToken pulls the first integer out of a label such as "T2",
+// "第2步" or "step 3". Callers only reach it after numeric strings failed.
+func firstIntToken(raw string) int {
+	start := -1
+	for i, r := range raw {
+		if r >= '0' && r <= '9' {
+			if start < 0 {
+				start = i
+			}
+			continue
+		}
+		if start >= 0 {
+			value, _ := strconv.Atoi(raw[start:i])
+			return value
+		}
+	}
+	if start >= 0 {
+		value, _ := strconv.Atoi(raw[start:])
+		return value
+	}
+	return 0
+}
+
+// planStepCursorIndex resolves a status-only call to the step the plan
+// cursor points at: the running row, else the first row still open. Reports
+// come in plan order, so a status with no step number can only mean the
+// cursor; the alternative is rejecting the call and watching the model
+// repeat it.
+func planStepCursorIndex(rec *planRecord) int {
+	if rec == nil {
+		return 0
+	}
+	for _, step := range rec.Steps {
+		if step.Status == "running" {
+			return step.Index
+		}
+	}
+	for _, step := range rec.Steps {
+		if step.Status == "pending" || step.Status == "failed" {
+			return step.Index
+		}
+	}
+	return 0
+}
+
+func planStepUsageHint(rec *planRecord) string {
+	if rec == nil || len(rec.Steps) == 0 {
+		return `请用 {"index":1,"status":"running"}，其中 index 是计划里的数字步骤号，status 用 running、passed、failed 或 skipped`
+	}
+	labels := make([]string, 0, len(rec.Steps))
+	for _, step := range rec.Steps {
+		labels = append(labels, fmt.Sprintf("T%d %s", step.Index, step.Title))
+	}
+	example := rec.Steps[0].Index
+	if example <= 0 {
+		example = 1
+	}
+	return fmt.Sprintf("请用数字步骤号指定要更新哪一步：%s；例如 {\"index\":%d,\"status\":\"running\"}，status 用 running、passed、failed 或 skipped",
+		strings.Join(labels, "；"), example)
+}
+
 func (rt *Runtime) execUpdatePlanStep(inst *instance, taskID, requestID, argsJSON string) (string, bool) {
-	var body struct {
-		Index   int    `json:"index"`
-		Status  string `json:"status"`
-		Summary string `json:"summary"`
-	}
-	if err := json.Unmarshal([]byte(argsJSON), &body); err != nil || body.Index <= 0 {
-		return `请用 {"index":<步骤号>,"status":"running|passed|failed|skipped"}`, true
-	}
-	status := normalizePlanStepStatus(body.Status)
-	if status == "" {
-		return "status 只能是 running、passed、failed 或 skipped", true
-	}
 	rec := inst.book.planLoadOrNil(taskID)
 	if rec == nil || rec.State != planStateRunning {
 		return "当前没有正在执行的计划", true
 	}
+	var args map[string]any
+	if err := json.Unmarshal([]byte(argsJSON), &args); err != nil || args == nil {
+		// The prompt names the argument format; a plain-text retry of the
+		// instruction (or a bare null) is not a step update.
+		return planStepUsageHint(rec), true
+	}
+	status := normalizePlanStepStatus(toolargs.String(args, "status"))
+	if status == "" {
+		return "status 只能是 running、passed、failed 或 skipped", true
+	}
+	index := planStepArgIndex(args)
+	if index <= 0 {
+		// The model named the status but not a usable step number. The plan
+		// has one cursor, so apply the status to it instead of rejecting the
+		// call: a rejected call only teaches a weak model to repeat the same
+		// invalid arguments.
+		index = planStepCursorIndex(rec)
+		if index > 0 {
+			// The call succeeded without naming a step. Keep the substitution
+			// visible in diagnostics: the raw args are the only record of the
+			// shape the model emitted.
+			slog.Debug("cloudagent plan step follows cursor",
+				slog.String("instance", inst.meta.ID),
+				slog.String("task", taskID),
+				slog.String("status", status),
+				slog.Int("index", index),
+				slog.String("args", collapseToolDetail(argsJSON)))
+		}
+	}
+	if index <= 0 {
+		return planStepUsageHint(rec), true
+	}
 	now := time.Now().Unix()
 	found := false
 	for i := range rec.Steps {
-		if rec.Steps[i].Index != body.Index {
+		if rec.Steps[i].Index != index {
 			continue
 		}
 		if status == "running" {
@@ -440,7 +550,7 @@ func (rt *Runtime) execUpdatePlanStep(inst *instance, taskID, requestID, argsJSO
 			}
 		}
 		rec.Steps[i].Status = status
-		if summary := strings.TrimSpace(body.Summary); summary != "" {
+		if summary := strings.TrimSpace(toolargs.String(args, "summary")); summary != "" {
 			rec.Steps[i].Summary = summary
 		}
 		rec.Steps[i].UpdatedUnix = now
@@ -448,14 +558,14 @@ func (rt *Runtime) execUpdatePlanStep(inst *instance, taskID, requestID, argsJSO
 		break
 	}
 	if !found {
-		return fmt.Sprintf("计划里没有 T%d", body.Index), true
+		return fmt.Sprintf("计划里没有 T%d。%s", index, planStepUsageHint(rec)), true
 	}
 	rec.Revision++
 	if err := inst.book.planSave(taskID, rec); err != nil {
 		return err.Error(), true
 	}
 	rt.publishWorkbench(inst, taskID, requestID, rec)
-	return fmt.Sprintf("已更新 T%d → %s", body.Index, status), false
+	return fmt.Sprintf("已更新 T%d → %s", index, status), false
 }
 
 // settlePlan closes the cursor the turn left: a successful reply passes the

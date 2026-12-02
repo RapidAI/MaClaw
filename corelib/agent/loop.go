@@ -1485,6 +1485,16 @@ func deliverableDisplayNames(names []string) []string {
 	return out
 }
 
+// AssistantResponseObserver is an optional host hook that observes each
+// committed model response before the loop decides whether it is a tool round
+// or a final answer. It is observational only: implementations must not mutate
+// the content or depend on provider-specific message shape. Workflow hosts use
+// it to accumulate the same no-tool phase output the legacy loop captured in
+// its post-turn dispatch.
+type AssistantResponseObserver interface {
+	OnAssistantResponse(content string, hasToolCalls bool, iteration int)
+}
+
 // EarlyStopper is an optional host callback for non-cancel stops (e.g. daily
 // LLM budget). Distinct from ShouldStop(), which maps to "cancelled".
 type EarlyStopper interface {
@@ -3874,6 +3884,9 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 		// an accepted interruption either forces regeneration or is rejected by
 		// the host and remains queued for the next normal turn.
 		hasToolCalls := len(choice.Message.ToolCalls) > 0
+		if observer, ok := cb.(AssistantResponseObserver); ok && observer != nil {
+			observer.OnAssistantResponse(content, hasToolCalls, iteration)
+		}
 		if !hasToolCalls {
 			if guard, ok := cb.(LLMFinalizationGuard); ok && !guard.TryFinalizeLLMResponse() {
 				disposeSurface(ToolSurfaceSteered)

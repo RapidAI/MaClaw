@@ -1714,7 +1714,7 @@ describe('cloud agent assistant', () => {
         });
     });
 
-    it('flips the repo banner the moment the connect call resolves, before the re-read', async () => {
+    it('flips the header repo chip the moment the connect call resolves, before the re-read', async () => {
         const op = vi.fn(async (_grant: string, name: string) => {
             if (name === 'cloud_list_tasks') return JSON.stringify({ tasks: [{ id: 'task-1' }] });
             if (name === 'cloud_get_task') return JSON.stringify({ messages: [] });
@@ -1732,8 +1732,8 @@ describe('cloud agent assistant', () => {
             expect(remoteAssistantSessionSnapshot()?.cloudGit).toEqual({ connected: false });
         });
         // The dialog calls this synchronously with the ConnectCloudAgentGit
-        // response; the 未连接代码库 hint must disappear without waiting for
-        // the slower GetCloudAgentGit round-trip.
+        // response; the header repo chip must flip without waiting for the
+        // slower GetCloudAgentGit round-trip.
         noteCloudGitConnected('cag_1', { repo: 'znsoft2/test-snake', service: 'gitlab', origin: 'https://gitlab.com' });
         expect(remoteAssistantSessionSnapshot()?.cloudGit).toEqual({
             connected: true,

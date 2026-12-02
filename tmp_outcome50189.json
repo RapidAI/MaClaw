@@ -1,0 +1,17 @@
+{
+  "blocker": "missing_info",
+  "evidence": "done: csdn https://blog.csdn.net/znsoft/article/details/171691215; xiaohongshu https://www.xiaohongshu.com/explore/6b0dfc02000000002003da10；not done: zhihu",
+  "model_text": "CSDN 和小红书都已发布成功；知乎草稿标题正文已填好，四张配图的上传请求被知乎全部拒掉。\n\n知乎那篇草稿的配图一直传不上去，剩下这块你想怎么处理？\n\n  A. 知乎就发纯文字版（不放图）\n  B. 你手动在草稿里补四张图，我再点发布\n  C. 先留着草稿，不用管了\n\n请输入：选项字母或内容",
+  "next_action": "ask_user",
+  "plan": "",
+  "results": [
+    "已发布《MultiVerse：给\"AI 替我干活\"立一把可复现的尺子》 https://blog.csdn.net/znsoft/article/details/171691215",
+    "已发布《AI替你干活 平均只成一半》 https://www.xiaohongshu.com/explore/6b0dfc02000000002003da10"
+  ],
+  "run_id": "run_50189c37-7fff-40e6-aa1d-dc02eb4f51c7",
+  "self_remediated": false,
+  "status": "failure",
+  "unblock_conditions": [
+    "知乎那篇草稿的配图一直传不上去，剩下这块你想怎么处理？"
+  ]
+}

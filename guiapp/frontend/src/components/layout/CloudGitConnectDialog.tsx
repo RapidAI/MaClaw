@@ -684,8 +684,8 @@ export function CloudGitConnectDialog({ lang, instanceId = '', projectPath = '',
             }
             onConnected?.(String(view?.repo || git.repo.trim()).trim(), view);
             if (!isTask) {
-                // Flip the open cloud task's repo banner immediately, then let
-                // the re-read reconcile service/origin and reload the history.
+                // Flip the open cloud task's header repo chip immediately, then
+                // let the re-read reconcile service/origin and reload the history.
                 noteCloudGitConnected(instanceId, {
                     repo: String(view?.repo || git.repo.trim()).trim(),
                     service: String(view?.service || git.service || '').trim(),
