@@ -73,6 +73,13 @@ type SharedAgentLoopStatus struct {
 	// PromptProfileEnv / PromptProfileForced surface MACLAW_PROMPT_PROFILE when set.
 	PromptProfileEnv    string `json:"prompt_profile_env,omitempty"`    // raw env value
 	PromptProfileForced string `json:"prompt_profile_forced,omitempty"` // light|full when override active
+	// Durable* sums shared_loop_outcomes.json across restarts/instances — the
+	// canary evidence that survives process reboots (process counters above do not).
+	DurableSharedTurns   int64            `json:"durable_shared_turns,omitempty"`
+	DurableSharedSuccess int64            `json:"durable_shared_success,omitempty"`
+	DurableSharedError   int64            `json:"durable_shared_error,omitempty"`
+	DurableLegacyTurns   int64            `json:"durable_legacy_turns,omitempty"`
+	DurableSkipByReason  map[string]int64 `json:"durable_skip_by_reason,omitempty"`
 	// PercentFromEnv / WorkflowFromEnv explain whether env overrode config.
 	PercentFromEnv  bool `json:"percent_from_env"`
 	WorkflowFromEnv bool `json:"workflow_from_env"`
@@ -169,6 +176,7 @@ func recordSharedAgentLoopTurn(success, cancelled, errored bool) {
 	case success:
 		processSharedLoopStats.sharedSuccess.Add(1)
 	}
+	scheduleSharedLoopOutcomePersist()
 }
 
 func recordLegacyAgentLoopTurn() {
@@ -176,6 +184,7 @@ func recordLegacyAgentLoopTurn() {
 	processSharedLoopStats.mu.Lock()
 	processSharedLoopStats.lastLegacyAt = time.Now().UTC()
 	processSharedLoopStats.mu.Unlock()
+	scheduleSharedLoopOutcomePersist()
 }
 
 // recordSharedLoopSkip records why a turn stayed on the legacy path while the
@@ -203,6 +212,7 @@ func recordSharedLoopSkip(kind, reason string) {
 	processSharedLoopStats.lastSkipReason = key
 	processSharedLoopStats.lastSkipAt = time.Now().UTC()
 	processSharedLoopStats.mu.Unlock()
+	scheduleSharedLoopOutcomePersist()
 }
 
 // recordLoopUsage folds turn-level token/cost into process-local doctor stats.
@@ -405,6 +415,12 @@ func (a *App) buildSharedAgentLoopStatus(cfg corelib.AppConfig) SharedAgentLoopS
 	if a != nil {
 		st.LastRoute = a.GetLastModelRoute()
 	}
+	fleet := LoadSharedLoopOutcomeFleet()
+	st.DurableSharedTurns = fleet.SharedTurns
+	st.DurableSharedSuccess = fleet.SharedSuccess
+	st.DurableSharedError = fleet.SharedError
+	st.DurableLegacyTurns = fleet.LegacyTurns
+	st.DurableSkipByReason = fleet.SkipByReason
 	processSharedLoopStats.mu.Lock()
 	if !processSharedLoopStats.lastSharedAt.IsZero() {
 		st.LastSharedAt = processSharedLoopStats.lastSharedAt.Format(time.RFC3339)
