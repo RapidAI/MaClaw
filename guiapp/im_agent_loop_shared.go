@@ -12677,6 +12677,18 @@ func fileDeliverableOpen(names []string, capability string) bool {
 // projection owns (see requiredEffectUnsettled). Optional selections never
 // block completion.
 func (c *sharedAgentLoopCallbacks) RequiredEffectUnsettled() bool {
+	if c != nil && c.codingWorkflowImplementationConstraintActive() && !c.codingWorkflowDelegateDone && !c.codingWorkflowDelegateFailed {
+		// The closed implementation contract admits exactly one required
+		// effect — the coding_workflow handoff — and the routed-work guard
+		// owns its corrective ladder. The generic unsettled guard is
+		// consulted before that ladder and continues the loop without
+		// injecting anything, so a model that never delegates would burn
+		// its prose stops in silence and hard-exit without ever seeing the
+		// delegate_task prompt. While the handoff has no terminal outcome
+		// the ladder drives the stop; once it fails, the unsettled guard
+		// correctly hard-exits the turn as a failed effect.
+		return false
+	}
 	return requiredEffectUnsettled(c.hopRunSnapshot())
 }
 

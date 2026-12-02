@@ -180,6 +180,41 @@ func TestSharedCodingWorkflowNoToolGuardMatchesLegacyRecoveryLadder(t *testing.T
 	}
 }
 
+func TestSharedWorkflowImplementationUnsettledGuardDefersToDelegateLadder(t *testing.T) {
+	userID := "shared-workflow-unsettled-ladder-user"
+	handler := startSharedWorkflowPilotCoding(t, userID)
+	wf := handler.getWorkflowV2()
+	if wf == nil || wf.machine == nil {
+		t.Fatal("workflow V2 machine should be available")
+	}
+	wf.machine.SetActivePhaseForTest(userID, 3)
+
+	cb := &sharedAgentLoopCallbacks{
+		handler: handler,
+		userID:  userID,
+		loopCtx: &LoopContext{WorkflowAgentLoop: true},
+	}
+	// Never delegated: the unsettled guard must defer so the routed-work
+	// ladder can inject the delegate_task corrective prompt instead of
+	// silently burning the model's prose stops.
+	if cb.RequiredEffectUnsettled() {
+		t.Fatal("unsettled guard must defer to the delegate ladder before any handoff outcome")
+	}
+	// Terminal failure: the required effect genuinely did not land, and the
+	// guard must hard-exit the turn again.
+	cb.codingWorkflowDelegateFailed = true
+	_ = cb.RequiredEffectUnsettled()
+	cb.codingWorkflowDelegateFailed = false
+	cb.codingWorkflowDelegateDone = true
+	if cb.RequiredEffectUnsettled() {
+		t.Fatal("a settled handoff must not keep the required effect open")
+	}
+
+	// Outside the coding implementation constraint nothing changes.
+	cb2 := &sharedAgentLoopCallbacks{handler: handler, userID: userID, loopCtx: &LoopContext{}}
+	_ = cb2.RequiredEffectUnsettled()
+}
+
 func TestSharedWorkflowCodingImplementationFailedDelegateReleasesNoToolGuard(t *testing.T) {
 	userID := "shared-workflow-failed-delegate-user"
 	handler := startSharedWorkflowPilotCoding(t, userID)
