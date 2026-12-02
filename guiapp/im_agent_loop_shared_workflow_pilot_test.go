@@ -3,8 +3,11 @@ package guiapp
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -574,5 +577,60 @@ func TestSharedWorkflowSemanticFailureReplanKeepsWorkflowOwner(t *testing.T) {
 	}
 	if selection, ok := semanticSelectionForCapability(cb.semanticSurface.plan, tool.CapabilityFSWriteLocal); ok {
 		t.Fatalf("failure replan re-admitted direct mutation through %s", selection.AdapterName)
+	}
+}
+
+// TestSharedWorkflowImplementationLoopLevelNeverDelegateEndsAsToolingError is
+// the loop-level integration counterpart of the callback-unit ladder tests:
+// the real corelib RunLoop sequences RequiredEffectGuard, deliverables,
+// checklist and the routed-work ladder, and that sequencing is where the
+// pilot regressions lived. A model that only ever answers with prose must be
+// nudged toward the coding_workflow handoff and must end as the workflow
+// tooling failure — never as a finalized implementation answer, and never as
+// a required_effect_unsettled hard exit.
+func TestSharedWorkflowImplementationLoopLevelNeverDelegateEndsAsToolingError(t *testing.T) {
+	userID := "shared-workflow-loop-level-user"
+	handler := startSharedWorkflowPilotCoding(t, userID)
+	wf := handler.getWorkflowV2()
+	if wf == nil || wf.machine == nil {
+		t.Fatal("workflow V2 machine should be available")
+	}
+	wf.machine.SetActivePhaseForTest(userID, 3)
+
+	var mu sync.Mutex
+	var sawActionPrompt bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		if strings.Contains(string(body), "delegate_task") {
+			sawActionPrompt = true
+		}
+		mu.Unlock()
+		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"I will start implementing the project now."},"finish_reason":"stop"}]}`)
+	}))
+	defer server.Close()
+
+	cb := &sharedAgentLoopCallbacks{
+		handler:      handler,
+		userID:       userID,
+		loopCtx:      &LoopContext{WorkflowAgentLoop: true},
+		llmCfg:       corelib.MaclawLLMConfig{URL: server.URL, Model: "test", Key: "k"},
+		maxIter:      30,
+		systemPrompt: "sys",
+	}
+	result := agent.RunLoop(cb, "implement the project", nil, server.Client())
+	if !result.HardExit {
+		t.Fatalf("never-delegated implementation turn must hard-exit, got %+v", result)
+	}
+	if !strings.Contains(result.Error, "Workflow tooling error") {
+		t.Fatalf("exit must be the workflow tooling failure, got error=%q text=%q", result.Error, result.Text)
+	}
+	if strings.Contains(result.Error, "required_effect_unsettled") {
+		t.Fatalf("the ladder owns implementation stops; required_effect_unsettled must not surface: %q", result.Error)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !sawActionPrompt {
+		t.Fatal("corelib must have injected the delegate_task corrective prompt into the conversation")
 	}
 }
