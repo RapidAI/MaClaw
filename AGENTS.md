@@ -63,6 +63,52 @@
   (short ifs join their condition line), which buries real changes under
   cosmetic churn in the vendored diff — do not restore the caret range.
 
+## Stuck startup splash「正在准备环境」(guiapp)
+
+- The compact card titled 正在准备环境 / 正在准备运行环境，请稍候 is
+  `frontendBootSplashInjectJS` (`guiapp/frontend_paint_watch.go`), NOT the
+  index.html splash (环境准备中 + mascot + runtime list) and not React's
+  EnvCheckSplash. It is injected only when the blank-recovery ladder runs
+  because index.html never arrived — when you see it, the WebView2 request
+  pipeline never delivered the document; do not debug React/env-check.
+- The recovery ladder used to end with ONE forced `location.replace` at ~4.5s
+  and then return. On slow machines (reported: an aging Windows 10 box)
+  WebView2 is still bringing its pipeline up at that moment, the navigation is
+  swallowed, and the splash stayed forever while kill+reopen loaded instantly.
+  `watchStuckFrontendStartup` now keeps watching click launches only:
+  asset-server silence for `stuckFrontendRetryGap` (20s) → re-inject splash +
+  navigate again; silence for `stuckFrontendRestartGap` (90s, at least
+  `stuckFrontendRestartMinAge` 45s after the watch starts, and only once
+  `startupConfigReady` — an interrupted data-dir migration is worse than a
+  stuck splash) → relaunch the process. A `stuckFrontendHardRestartAge`
+  (5min) ceiling escalates even when every retry serves one index.html
+  request but the boot ping never arrives, so the loop cannot retry forever.
+- Asset progress is the discriminator: a slow-but-live load increments
+  `frontendMainAssetRequests` (main-window requests only — the file companion
+  shares the asset server and must not mask a wedged main WebView), so the
+  load is never re-navigated under itself; only a request pipeline that never
+  reached the asset server stays silent.
+- The relaunch (Windows only) is the operator's proven kill-and-reopen,
+  automated: `frontend_startup_restart_windows.go` starts a detached
+  PowerShell helper that waits for this PID to exit (then 1.5s for WebView2's
+  msedgewebview2 children to release the user-data folder) before
+  `Start-Process` — launching immediately would race the single-instance lock
+  and the new process would hand off to the dying one and exit. A
+  `.maclaw-webview-startup-restart` marker in the WebView2 profile suppresses
+  a second relaunch for 10 minutes; it is cleared when `markFrontendReactReady`
+  runs. `MACLAW_STARTUP_RESTART=off` disables the relaunch. Relaunch is
+  withheld under `testing.Testing()` and when `a.ctx == nil`.
+- `noteWebviewGPUActive(!gpuDisabled)` in `main_wails3.go` is load-bearing
+  (v2 parity, lost in the wails3 migration and restored 2026-12-02): without
+  it `recordWebviewGPUFailure` is dead code. A launch where GPU was already
+  disabled by a remembered marker or RDP must not record another GPU failure.
+  The paint watch judges the zero-asset case at ~4.5s from
+  `frontendMainAssetRequests` (main-window requests only), so a
+  slow-but-eventually-healthy machine can be misattributed once; clear it
+  with `MACLAW_WEBVIEW_GPU=on`.
+- Tests: `TestFrontendStuckStartupAction`, `TestWebviewStartupRestartMarkerCooldown`,
+  `TestStuckFrontendWatch*` in `guiapp/frontend_startup_restart_test.go`.
+
 ## File-companion window
 
 - The companion is a singleton secondary Wails 3 window inside the main MaClaw
@@ -1830,10 +1876,12 @@
 - Known surface trap: existing vrepo tests assert credential names with
   `getByText('GitHub')` — the provider select's `<option>GitHub</option>`
   collides, so those queries are scoped with `{ selector: 'strong' }`.
-- The 未连接代码库 hint under the composer flips to hidden on connect through
-  TWO cooperating paths, and BOTH are load-bearing. (1) The connect dialog
+- The 未连接代码库 composer hint was REMOVED (2026-12-02, user call — the
+  header 关联代码库 chip is the only unbound-repo surface). Its two state
+  paths still matter for that chip and the connected repo chip, and BOTH are
+  load-bearing. (1) The connect dialog
   calls `noteCloudGitConnected(instanceId, view)` with the ConnectCloudAgentGit
-  response itself, so the hint dies the moment the connect resolves (no second
+  response itself, so the chip dies the moment the connect resolves (no second
   Hub round-trip); `refreshCloudGit` still runs after it to reconcile and
   reload history, and its catch keeps the optimistic state (only flips
   `checked`). (2) `sessionKey()` in remoteAssistantSession.ts INCLUDES
@@ -2207,4 +2255,36 @@
 
 文件族调查结论（2026-12-02）：文件操作比想象更接近——两侧核心操作已共享 corelib/coretool（EditTextFile/SplitTextLines 等），参数约定一致（offset=tail 语义、start_line/lines 窗口、line_numbers）。真正分歧只有两层：(1) 路径解析策略——GUI resolveFileToolPathForOwner 按 runtime-owner 绑工作目录（隔离 runtime 拒绝回落），srv resolveWorkspacePath 监禁 bot workspace；(2) 输出语言/格式——GUI 中文+owner 语义错误，srv 英文+host 审计哨兵错误码（host_file_read_*）。收敛设计建议：filetool 共享核心参数化 PathResolver deps（owner 解析 vs workspace 监禁两种实现注入），输出格式统一英文结构化（srv 契约更安全——哨兵错误码供 host 审计），GUI 的中文输出在薄层包装或放弃。注意 srv readFileDetailed 返回 (string, error) 双通道——error 是审计哨兵、string 是模型可见文本，迁移时必须保留这个区分。另：srv 执行器级 intArg 对 "12abc" 类输入行为与共享版不同（Sscanf 会吞前缀数字），统一执行器级助手时需先决断这个边缘语义。
 
+SSH 文件传输云端监禁不变量：MaClawSrv 侧任何新增的 coreAgentCallbacks 构造路径若接线 sshDeps，必须同时接线 ResolveLocalPath=cb.resolveWorkspacePath（参照 core_agent_executor.go 主构造点）。已审计：DescribeCapabilities 只读无 deps；coding_runtime_child 无 SSH 能力。credential_mount 仅限 GUI 桌面技能场景。平台威胁模型为协作模型护栏而非对抗边界（见 cloudagent jail 章），symlink 穿越与空 workspace fail-open 是全平台文件工具的既有一致姿态。
+
 待做：knowledge 其余工具机械迁移（image_search/context_pack/save_*/import_*/list_import_batches 等）→ 文件操作族（im_tools_local.go vs executor executeWriteFile 等）→ web 族 → turn 执行层。GUI 知识工具重逻辑已在 corelib/knowledge，两侧都只是薄适配层，迁移单位小但数量多（GUI 侧 ~80 个函数在 tools_knowledge.go）。
+
+## Turn 执行层收敛差距分析（2026-12-02 spike）
+
+Spike 结论：turn 层收敛**已在进行中且比预期深入**，不是从零开始的工程。
+
+### 现状架构
+- `corelib/agent/loop.go`（8266 行）是共享 RunLoop 引擎；srv `CoreAgentExecutor` 已全面
+  运行于其上（core_agent_executor.go RunLoop/agent.LoopResult），coding_runtime_child 同。
+- GUI 侧走 strangler-fig 迁移：`im_agent_loop_shared.go`（12k 行）提供 SharedLoop 适配层，
+  金丝雀基建齐备：`MACLAW_SHARED_AGENT_LOOP` 开关 / `shared_agent_loop_enabled` 配置 /
+  `sharedLoopPercent` 百分比灰度（FNV 哈希按 owner 分流）/ shadow 模式（只记录不分流）。
+- `LoopKind` 全枚举只有 Chat/Background 两种，**两者都已在 SharedLoop 资格内**——
+  "unsupported loop kind" 门近乎空置。
+
+### 剩余 legacy 阻挡项（eligibility gate 精确清单）
+1. `WorkflowDocPhase` —— 永留 legacy（文档捕获/AG-UI 文档相位）
+2. `WorkflowAgentLoop` —— 默认 legacy，`sharedLoopWorkflowPilotEnabled` 试点可开
+3. 超尺寸附件批次 —— `sharedLoopAttachmentsAllowed` 拒绝
+
+### 尚未回答的问题（下一阶段 spike/实施前需补齐）
+- legacy 33 个 im_agent_loop_*.go 文件（编排/恢复/迭代/轮次预备/提供者故障转移/预算等）
+  中哪些语义已被 corelib loop 覆盖、哪些是 GUI 前台特有渲染耦合必须保留在薄层
+- shadow 模式是否有 legacy/shared 输出 diff 比对基建（目前只记录 eligibility，未见逐条对比）
+- 生产金丝雀百分比现状与放量计划
+- srv 侧终端 GUI 未覆盖的 executor 特性（mailbox/steer/中断）在 SharedLoop 的对齐状态
+
+### 建议路径
+不要重起炉灶设计"统一 turn 引擎"——它已存在。正确姿势是**沿既有金丝雀基建收尾**：
+先补 shadow diff 比对 → 逐项消除 ineligible 类别（workflow pilot 先行）→ 百分比放量 →
+最终删除 legacy loop。每一项都是独立可部署的小切片，符合统一工程既有的闭环纪律。
