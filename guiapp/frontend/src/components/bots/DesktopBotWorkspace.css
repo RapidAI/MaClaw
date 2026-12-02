@@ -2110,6 +2110,52 @@
     30% { transform: translateY(-3px); opacity: 1; }
 }
 
+.android-qr-scan {
+    position: fixed;
+    inset: 0;
+    z-index: 80;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(8, 10, 14, 0.72);
+}
+.android-qr-scan-card {
+    width: min(640px, calc(100vw - 32px));
+    padding: 16px;
+    border-radius: 12px;
+    background: #16181d;
+    color: #f3f4f6;
+}
+.android-qr-scan-sources, .android-qr-scan-actions {
+    display: flex;
+    gap: 8px;
+    margin: 12px 0;
+}
+.android-qr-scan-stage, .android-qr-scan-screen, .android-qr-scan-video {
+    position: relative;
+    width: 100%;
+    height: 280px;
+    background: #0c0d10;
+    overflow: hidden;
+}
+.android-qr-scan-box {
+    position: absolute;
+    left: 24px;
+    top: 24px;
+    width: 180px;
+    height: 180px;
+    border: 2px solid #7dd3fc;
+    box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.35);
+    cursor: move;
+}
+.android-qr-scan-screen img, .android-qr-scan-video {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+}
+.android-qr-scan-error { color: #fca5a5; }
+.android-qr-scan-sources .is-on { outline: 2px solid #7dd3fc; }
+
 /* 桌面舞台：观看 / 接管共用的嵌入面板 */
 .desktop-bot-stage {
     position: relative;

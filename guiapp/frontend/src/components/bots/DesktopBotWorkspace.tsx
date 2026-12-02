@@ -46,6 +46,7 @@ import {
     LogFrontendDiagnostic,
     CreateDesktopBot,
     CreateDesktopBotWithComputer,
+    CreateDesktopBotWithKind,
     GetDesktopBotQuota,
     CancelDesktopBotRun,
     CancelDesktopBotCommitment,
@@ -1218,6 +1219,10 @@ function copy(lang: string) {
             ...desktopd,
             serverLegend: 'Which computer',
             serverMissing: 'Choose a local computer',
+            desktopTypeLegend: 'Desktop type',
+            linuxDesktop: 'Linux remote desktop',
+            androidTablet: 'Android tablet',
+            androidPhone: 'Android phone',
             quotaUsed: (used: number, limit: number) => `Using ${used} / ${limit}`,
             quotaOpen: (used: number) => `Using ${used}`,
             modeShared: 'Computer · shared',
@@ -1494,6 +1499,10 @@ function copy(lang: string) {
             ...desktopd,
             serverLegend: '用哪台電腦',
             serverMissing: '請選擇一台本地電腦',
+            desktopTypeLegend: '桌面類型',
+            linuxDesktop: 'Linux 遠端桌面',
+            androidTablet: 'Android 平板',
+            androidPhone: 'Android 手機',
             quotaUsed: (used: number, limit: number) => `已用 ${used} / ${limit}`,
             quotaOpen: (used: number) => `已用 ${used}`,
             modeShared: '電腦·共用',
@@ -1768,6 +1777,10 @@ function copy(lang: string) {
         ...desktopd,
         serverLegend: '用哪台电脑',
         serverMissing: '请选择一台本地电脑',
+        desktopTypeLegend: '桌面类型',
+        linuxDesktop: 'Linux 远程桌面',
+        androidTablet: 'Android 平板',
+        androidPhone: 'Android 手机',
         quotaUsed: (used: number, limit: number) => `已用 ${used} / ${limit}`,
         quotaOpen: (used: number) => `已用 ${used}`,
         modeShared: '电脑·共用',
@@ -4554,7 +4567,13 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                 if (panel !== 'auto' && panel !== 'user') return;
                 let userControl = view?.user_control === true;
                 let reason = String(view?.attention_reason || '');
-                // A reason this person already handed back must not be stamped
+                const scanReason = String(view?.scan_reason || '').trim();
+                const scanDirection = String(view?.scan_direction || '').trim();
+                if (scanReason && (scanDirection === 'to_android' || scanDirection === 'to_gui')) {
+                    window.dispatchEvent(new CustomEvent('maclaw-android-qr-scan', {
+                        detail: { id: `watch_${botId}_${scanDirection}`, bot_id: botId, reason: scanReason, direction: scanDirection },
+                    }));
+                }
                 // onto the new turn. Zeroing here is local: it is not the quiet
                 // report that ends the handoff.
                 if (suppressReturnedHandoff(botId, { reason, userControl, reported: true })) {
@@ -5835,7 +5854,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
         });
     };
 
-    const submitCreate = async (title: string, description: string, look: BotAppearance, needsComputer = true, nodeID?: string) => {
+    const submitCreate = async (title: string, description: string, look: BotAppearance, needsComputer = true, nodeID?: string, desktopType?: string) => {
         if (createSaving) return;
         const gen = loadGen.current;
         setListNotice('');
@@ -5847,9 +5866,13 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
             // No server argument means the list has not offered a choice, so a
             // computer bot follows the computer already in use. A chosen id,
             // or an explicit empty id, is that bot's own server.
-            created = needsComputer && nodeID === undefined
-                ? await CreateDesktopBot(title, desc, look.color, look.shape)
-                : await CreateDesktopBotWithComputer(title, desc, look.color, look.shape, needsComputer, nodeID || '');
+            if (needsComputer && nodeID === undefined && !desktopType) {
+                created = await CreateDesktopBot(title, desc, look.color, look.shape);
+            } else if (desktopType && desktopType !== 'linux') {
+                created = await CreateDesktopBotWithKind(title, desc, look.color, look.shape, needsComputer, nodeID || '', desktopType);
+            } else {
+                created = await CreateDesktopBotWithComputer(title, desc, look.color, look.shape, needsComputer, nodeID || '');
+            }
         } catch (error) {
             if (gen !== loadGen.current) return;
             const message = botCallMessage(error) || text.unavailable;
@@ -5878,6 +5901,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
             createdAt: createdMillis(created?.created_at),
             desktopMode: created?.desktop_mode || (needsComputer ? 'isolated' : 'none'),
             nodeId: !needsComputer ? '' : ((created?.node_id || '').trim() || (nodeID || '').trim()),
+            desktopType: (created as { desktop_type?: string })?.desktop_type || (desktopType === 'linux' ? '' : desktopType || ''),
         };
         // Hub already created the bot. A local badge copy must not paint that as a failed create.
         try {
@@ -9153,10 +9177,17 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                             localLabel: text.localComputer,
                             serverLegend: text.serverLegend,
                             serverMissing: text.serverMissing,
+                            desktopTypes: [
+                                { id: 'linux', label: text.linuxDesktop },
+                                { id: 'android_tablet', label: text.androidTablet },
+                                { id: 'android_phone', label: text.androidPhone },
+                            ],
+                            desktopType: 'linux',
+                            desktopTypeLegend: text.desktopTypeLegend,
                         };
                     })()}
                     onClose={() => setCreateOpen(false)}
-                    onSubmit={(title, description, look, needsComputer, server) => { void submitCreate(title, description, look, needsComputer !== false, server); }}
+                    onSubmit={(title, description, look, needsComputer, server, desktopType) => { void submitCreate(title, description, look, needsComputer !== false, server, desktopType); }}
                 />
             ) : null}
             {roomsOpen && collab.features.rooms ? <BotRoomsDialog bots={bots} lang={lang} onClose={() => setRoomsOpen(false)} /> : null}

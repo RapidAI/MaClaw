@@ -263,7 +263,7 @@ func (s *Service) CreateBotForUserDesktop(ctx context.Context, tenantID, userID,
 	if _, err := s.loadForUser(ctx, tenantID, userID); err != nil {
 		return Bot{}, err
 	}
-	bot, err := s.createBot(ctx, tenantID, userID, name, description, true, wantDesktop, nil)
+	bot, err := s.createBot(ctx, tenantID, userID, name, description, true, wantDesktop, nil, "")
 	if err != nil {
 		return Bot{}, err
 	}
@@ -277,7 +277,27 @@ func (s *Service) CreateBotForUserOnNode(ctx context.Context, tenantID, userID, 
 		return Bot{}, err
 	}
 	nodeID = strings.TrimSpace(nodeID)
-	bot, err := s.createBot(ctx, tenantID, userID, name, description, true, wantDesktop, &nodeID)
+	bot, err := s.createBot(ctx, tenantID, userID, name, description, true, wantDesktop, &nodeID, "")
+	if err != nil {
+		return Bot{}, err
+	}
+	return withDesktopModeView(bot), nil
+}
+
+// CreateBotForUserDesktopKind is CreateBotForUserOnNode plus the bound
+// desktopType is normalized; an unknown kind is invalid input. An Android
+// kind forces the isolated mode: a redroid container never shares the
+// owner's Linux screen.
+func (s *Service) CreateBotForUserDesktopKind(ctx context.Context, tenantID, userID, name, description string, wantDesktop *bool, nodeID, desktopType string) (Bot, error) {
+	if _, err := s.loadForUser(ctx, tenantID, userID); err != nil {
+		return Bot{}, err
+	}
+	desktopType, err := desktop.NormalizeDesktopType(desktopType)
+	if err != nil {
+		return Bot{}, err
+	}
+	nodeID = strings.TrimSpace(nodeID)
+	bot, err := s.createBot(ctx, tenantID, userID, name, description, true, wantDesktop, &nodeID, desktopType)
 	if err != nil {
 		return Bot{}, err
 	}
@@ -1505,6 +1525,18 @@ func (s *Service) desktopIdentityMetadata(ctx context.Context, rec *record, toke
 	} else {
 		delete(metadata, "hub_bot_desktop")
 	}
+	// The device class and the last rotation ride with the instance so a bot
+	// can read them, and a later redroid open reapplies the rotation.
+	if desktop.BotDesktopTypeIsAndroid(bot.DesktopType) {
+		metadata[desktop.BotDesktopTypeMetadataKey] = bot.DesktopType
+	} else {
+		delete(metadata, desktop.BotDesktopTypeMetadataKey)
+	}
+	if orient := strings.TrimSpace(bot.Orientation); orient != "" {
+		metadata[desktop.BotDesktopOrientationMetadataKey] = orient
+	} else {
+		delete(metadata, desktop.BotDesktopOrientationMetadataKey)
+	}
 	// Bot turns bill the MaClaw official group. A group copied from an older
 	// instance, including system-free, would skip that deduction channel.
 	metadata["llm_service_group_id"] = botLLMServiceGroupID
@@ -2036,7 +2068,7 @@ func (s *Service) clearDesktopHeld(tenantID, userID, botID string, turn ...strin
 	s.mu.Unlock()
 }
 
-func (s *Service) createBot(ctx context.Context, tenantID, ownerUserID, name, description string, requireOwner bool, wantDesktop *bool, nodeChoice *string) (Bot, error) {
+func (s *Service) createBot(ctx context.Context, tenantID, ownerUserID, name, description string, requireOwner bool, wantDesktop *bool, nodeChoice *string, desktopType string) (Bot, error) {
 	name = strings.TrimSpace(name)
 	description = strings.TrimSpace(description)
 	ownerUserID = strings.TrimSpace(ownerUserID)
@@ -2070,6 +2102,15 @@ func (s *Service) createBot(ctx context.Context, tenantID, ownerUserID, name, de
 		} else {
 			mode = desktop.BotDesktopModeNone
 		}
+	}
+	// An Android desktop is a per-bot redroid container. It cannot share the
+	// owner's Linux screen, so its mode is always isolated, and it still
+	// counts as a desktop bot for the grant. A no-desktop bot carries no
+	// desktop type.
+	if mode == desktop.BotDesktopModeNone {
+		desktopType = ""
+	} else if desktop.BotDesktopTypeIsAndroid(desktopType) {
+		mode = desktop.BotDesktopModeIsolated
 	}
 	nodeID := ownerNodeID(rec, ownerUserID)
 	if nodeChoice != nil {
@@ -2161,6 +2202,11 @@ func (s *Service) createBot(ctx context.Context, tenantID, ownerUserID, name, de
 	if mode == desktop.BotDesktopModeNone {
 		meta["hub_bot_desktop"] = desktop.BotDesktopModeNone
 	}
+	// The desktop kind rides on the instance so MaClawSrv and desktopd know
+	// to bring up a redroid container instead of a Linux X desktop.
+	if desktop.BotDesktopTypeIsAndroid(desktopType) {
+		meta[desktop.BotDesktopTypeMetadataKey] = desktopType
+	}
 	var created struct {
 		ID string `json:"id"`
 	}
@@ -2185,6 +2231,7 @@ func (s *Service) createBot(ctx context.Context, tenantID, ownerUserID, name, de
 		CreatedAt:   s.now().UTC().Format(time.RFC3339),
 		DesktopMode: mode,
 		NodeID:      nodeID,
+		DesktopType: desktopType,
 	}
 	rec.Bots = append(rec.Bots, bot)
 	if err := s.save(ctx, tenantID, rec); err != nil {
@@ -2217,6 +2264,12 @@ func (s *Service) openDesktop(ctx context.Context, tenantID, userID, instanceID,
 	if owner, _ := desktop.SplitDesktopUser(userID); strings.TrimSpace(botID) != "" {
 		if bot, ok := s.findOwnedBot(ctx, tenantID, owner, botID); ok {
 			ctx = desktoppool.WithComputer(ctx, s.desktopComputerFor(ctx, tenantID, owner, bot))
+			if desktop.BotDesktopTypeIsAndroid(bot.DesktopType) {
+				ctx = withDesktopKind(ctx, bot.DesktopType)
+			}
+			if orient := strings.TrimSpace(bot.Orientation); orient != "" {
+				ctx = withDesktopOrientation(ctx, orient)
+			}
 		}
 	}
 	novnc, err := s.Desktop.Open(ctx, tenantID, userID)
@@ -2237,7 +2290,9 @@ func (s *Service) openDesktop(ctx context.Context, tenantID, userID, instanceID,
 		return "", false, nil
 	}
 	novnc = strings.TrimSpace(novnc)
-	if novnc != "" {
+	// An Android open returns the adb serial, not a noVNC page. Storing that
+	// serial as the chat picture would point the Linux viewer at adb.
+	if novnc != "" && !desktop.BotDesktopTypeIsAndroid(DesktopKindFrom(ctx)) {
 		s.rememberDesktopView(tenantID, userID, novnc)
 	}
 	gate.Unlock()

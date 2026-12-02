@@ -88,9 +88,20 @@ func (c botDesktopControl) Open(ctx context.Context, tenantID, userID string) (s
 	if reason := botmgmtDesktopWakeReason(ctx); reason != "" {
 		ctx = desktoppool.WithWakeReason(ctx, reason)
 	}
+	if kind := botmgmtDesktopKind(ctx); kind != "" {
+		ctx = desktoppool.WithDesktopKind(ctx, kind)
+	}
+	if orient := botmgmtDesktopOrientation(ctx); orient != "" {
+		ctx = desktoppool.WithDesktopOrientation(ctx, orient)
+	}
 	session, err := c.pool.OpenDesktop(ctx, tenantID, userID)
 	if err != nil {
 		return "", err
+	}
+	// A tablet or phone has no noVNC page. The adb serial is the proof the
+	// isolated container is up; the Linux path still returns the page.
+	if desktop.BotDesktopTypeIsAndroid(botmgmtDesktopKind(ctx)) {
+		return session.Display, nil
 	}
 	return session.Novnc, nil
 }
@@ -135,6 +146,12 @@ func (c botDesktopControl) RunCommand(ctx context.Context, tenantID, userID, com
 func (c botDesktopControl) Ctl(ctx context.Context, tenantID, userID string, request map[string]any) (map[string]any, error) {
 	if c.pool == nil {
 		return nil, desktoppool.ErrNotAssigned
+	}
+	if kind := botmgmtDesktopKind(ctx); kind != "" {
+		ctx = desktoppool.WithDesktopKind(ctx, kind)
+	}
+	if orient := botmgmtDesktopOrientation(ctx); orient != "" {
+		ctx = desktoppool.WithDesktopOrientation(ctx, orient)
 	}
 	return c.pool.Ctl(ctx, tenantID, userID, "", request)
 }
@@ -1355,12 +1372,31 @@ func PostDesktopCtlHandler(pool *desktoppool.Pool, bots ...*botmgmt.Service) htt
 			writeError(w, http.StatusBadRequest, "INVALID_DESKTOP_SERVICE", "invalid desktop control request")
 			return
 		}
-		out, err := pool.Ctl(r.Context(), in.TenantID, in.UserID, in.Display, in.Request)
+		ctx := r.Context()
+		op, _ := in.Request["op"].(string)
+		if strings.TrimSpace(op) == desktop.CtlScreen && in.Request["orientation"] == nil {
+			for _, b := range bots {
+				kind, orient, ok := b.DesktopScreenIdentity(in.TenantID, in.UserID)
+				if !ok {
+					continue
+				}
+				if desktop.BotDesktopTypeIsAndroid(kind) {
+					ctx = desktoppool.WithDesktopKind(ctx, kind)
+				}
+				if orient != "" {
+					ctx = desktoppool.WithDesktopOrientation(ctx, orient)
+				}
+				break
+			}
+		}
+		out, err := pool.Ctl(ctx, in.TenantID, in.UserID, in.Display, in.Request)
 		if err != nil {
 			writeDesktopError(w, err)
 			return
 		}
 		noteDesktopScreenUse(r.Context(), pool, in.TenantID, in.UserID)
+		// A failed rotation returns above and is not stored. The bot's next
+		// read still sees the direction the device was already in.
 		for _, b := range bots {
 			b.NoteDesktopCtl(in.TenantID, in.UserID, in.Request)
 		}

@@ -262,6 +262,14 @@ func desktopCtlResultText(action string, out map[string]any, frame desktop.Shot)
 		w, _ := computeruse.Number(out["width"])
 		h, _ := computeruse.Number(out["height"])
 		text := fmt.Sprintf("Screen %dx%d.", int(w), int(h))
+		if device, _ := out["device_name"].(string); strings.TrimSpace(device) != "" {
+			orient, _ := out["orientation_name"].(string)
+			if strings.TrimSpace(orient) == "" {
+				text = device + ". " + text
+			} else {
+				text = device + "，" + orient + ". " + text
+			}
+		}
 		if frame.ScreenWidth > 0 {
 			text += fmt.Sprintf(" The last screenshot was %dx%d (scale %.4f); coordinates for actions use that image.", frame.ImageWidth, frame.ImageHeight, frame.Scale)
 		}
@@ -401,6 +409,14 @@ func operateDesktopCtl(ctx context.Context, scope agentruntime.Scope, display, a
 	if err != nil {
 		return "", err
 	}
+	if action == "screen_info" {
+		if kind := desktopTurnDeviceKind(scope); desktop.BotDesktopTypeIsAndroid(kind) {
+			request["desktop_type"] = kind
+		}
+		if orient := desktopTurnOrientation(scope); orient != "" && request["orientation"] == nil {
+			request["known_orientation"] = orient
+		}
+	}
 	out, err := computeruse.CtlOK(desktopCtlCall(ctx, scope, display, request))
 	if err != nil {
 		return "", fmt.Errorf("desktop %s: %w", action, err)
@@ -414,7 +430,37 @@ func operateDesktopCtl(ctx context.Context, scope agentruntime.Scope, display, a
 			}
 		}
 	}
+	if action == "screen_info" {
+		if orient, _ := out["orientation"].(string); strings.TrimSpace(orient) != "" {
+			desktopRememberOrientation(scope, orient)
+		}
+	}
 	return text, nil
+}
+
+func desktopTurnDeviceKind(scope agentruntime.Scope) string {
+	if value, ok := desktopDeviceByInstance.Load(strings.TrimSpace(scope.InstanceID)); ok {
+		kind, _ := value.(string)
+		return strings.TrimSpace(kind)
+	}
+	return ""
+}
+
+func desktopTurnOrientation(scope agentruntime.Scope) string {
+	if value, ok := desktopOrientationByInstance.Load(strings.TrimSpace(scope.InstanceID)); ok {
+		orient, _ := value.(string)
+		return strings.TrimSpace(orient)
+	}
+	return ""
+}
+
+func desktopRememberOrientation(scope agentruntime.Scope, orientation string) {
+	id := strings.TrimSpace(scope.InstanceID)
+	orientation = strings.TrimSpace(orientation)
+	if id == "" || orientation == "" {
+		return
+	}
+	desktopOrientationByInstance.Store(id, orientation)
 }
 
 // desktopComputerEnv connects the shared step runner to this turn: xdotool

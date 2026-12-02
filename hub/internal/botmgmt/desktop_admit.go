@@ -55,6 +55,10 @@ type desktopAdmitState struct {
 	// persisted: a restart learns it again from the next run read. Empty
 	// means the run has not named a step.
 	activity string
+	// scanReason and scanDirection are the pending GUI scan popup. Empty
+	// means the app is not asking the person to scan.
+	scanReason    string
+	scanDirection string
 	// statusLine is MaClawSrv's live status for the bot's status area (run
 	// id, step, latest progress, background job, next check). Not persisted.
 	statusLine string
@@ -193,6 +197,8 @@ type desktopRunView struct {
 	DesktopReady    bool     `json:"desktop_ready"`
 	DesktopHandoff  bool     `json:"desktop_handoff"`
 	AttentionReason string   `json:"attention_reason"`
+	ScanReason      string   `json:"scan_reason,omitempty"`
+	ScanDirection   string   `json:"scan_direction,omitempty"`
 	Activity        string   `json:"activity,omitempty"`
 	StatusLine      string   `json:"status_line,omitempty"`
 	Process         []string `json:"process,omitempty"`
@@ -804,6 +810,7 @@ func (s *Service) watchAdmittedDesktopRun(job admittedDesktopFollow, state *desk
 				firstTerminal = time.Time{}
 				s.noteDesktopRunSeen(state)
 				s.rememberDesktopRunActivity(state, view.Activity)
+				s.rememberDesktopScan(state, view.ScanReason, view.ScanDirection)
 				s.rememberDesktopRunStatusLine(state, view.StatusLine)
 				s.rememberDesktopRunProcess(state, view.Process)
 				s.rememberDesktopRunProgress(state, view)
@@ -975,6 +982,21 @@ func (s *Service) noteDesktopRunSeen(state *desktopAdmitState) {
 	state.mu.Unlock()
 }
 
+func (s *Service) rememberDesktopScan(state *desktopAdmitState, reason, direction string) {
+	if state == nil {
+		return
+	}
+	reason = strings.TrimSpace(reason)
+	direction = strings.TrimSpace(direction)
+	if direction != "to_android" && direction != "to_gui" {
+		reason, direction = "", ""
+	}
+	state.mu.Lock()
+	state.scanReason = reason
+	state.scanDirection = direction
+	state.mu.Unlock()
+}
+
 func (s *Service) rememberDesktopRunActivity(state *desktopAdmitState, activity string) {
 	if state == nil {
 		return
@@ -1079,6 +1101,22 @@ func (s *Service) DesktopRunActivity(tenantID, userID, botID, runID string) stri
 		return ""
 	}
 	return state.activity
+}
+
+// DesktopRunScan is the pending GUI scan popup for a run that is still going.
+func (s *Service) DesktopRunScan(tenantID, userID, botID, runID string) (string, string) {
+	if s == nil {
+		return "", ""
+	}
+	s.mu.Lock()
+	state := s.desktopAdmits[desktopAdmitKey(tenantID, userID, botID, runID)]
+	s.mu.Unlock()
+	if state == nil {
+		return "", ""
+	}
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	return strings.TrimSpace(state.scanReason), strings.TrimSpace(state.scanDirection)
 }
 
 func (s *Service) readAdmittedDesktopRun(job admittedDesktopFollow, path string) (desktopRunView, error) {

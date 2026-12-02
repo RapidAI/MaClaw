@@ -22,6 +22,13 @@ export type BotServerChoice = {
     label: string;
 };
 
+/** One desktop kind a computer bot can bind: the remote Linux desktop, or an
+ * Android tablet/phone container. The bot keeps the kind for its lifetime. */
+export type BotDesktopTypeChoice = {
+    id: string;
+    label: string;
+};
+
 /** Create-only: whether this bot should use a computer, plus the quota line. */
 export type BotComputerChoice = {
     label: string;
@@ -45,6 +52,13 @@ export type BotComputerChoice = {
     serverLegend?: string;
     /** Shown when local is selected but that server is no longer listed. */
     serverMissing?: string;
+    /** Desktop kinds the create dialog offers. Empty hides the kind picker. */
+    desktopTypes?: BotDesktopTypeChoice[];
+    /** Initially selected desktop kind. Empty is the first offered kind. */
+    desktopType?: string;
+    /** Legend for the desktop-kind radios. */
+    desktopTypeLegend?: string;
+
 };
 
 function initialComputerChoice(computer?: BotComputerChoice): { place: 'cloud' | 'local'; server: string } {
@@ -65,7 +79,7 @@ type BotEditDialogProps = {
     notice: string;
     saving: boolean;
     onClose: () => void;
-    onSubmit: (title: string, description: string, look: BotAppearance, needsComputer?: boolean, serverID?: string) => void;
+    onSubmit: (title: string, description: string, look: BotAppearance, needsComputer?: boolean, serverID?: string, desktopType?: string) => void;
     initialAppearance?: BotAppearance;
     /** Returns true when the name is already used by another bot. */
     isNameTaken?: (title: string) => boolean;
@@ -98,6 +112,15 @@ export function BotEditDialog({ initialTitle, initialDescription, labels, notice
     const openingChoice = initialComputerChoice(computer);
     const [place, setPlace] = useState<'cloud' | 'local'>(openingChoice.place);
     const [server, setServer] = useState(openingChoice.server);
+    const desktopTypes = computer?.desktopTypes ?? [];
+    const [desktopType, setDesktopType] = useState(() => {
+        const offered = desktopTypes.map(item => item.id);
+        const initial = (computer?.desktopType || '').trim();
+        return offered.includes(initial) ? initial : (offered[0] || '');
+    });
+    // An Android bot runs its own container: no shared screen, and no
+    // cloud/local computer pick, so the server block hides for these kinds.
+    const androidDesktop = desktopType.startsWith('android');
     const [choiceError, setChoiceError] = useState('');
     const choiceTouched = useRef(false);
     useEffect(() => {
@@ -146,6 +169,13 @@ export function BotEditDialog({ initialTitle, initialDescription, labels, notice
     const submit = () => {
         if (!canSave) return;
         const servers = computer?.servers ?? [];
+        // An Android bot binds its own container: the cloud/local computer
+        // pick does not apply, so the kind goes out with an empty server.
+        if (needsComputer && androidDesktop) {
+            setChoiceError('');
+            onSubmit(title.trim(), description.trim(), { color, shape }, true, '', desktopType);
+            return;
+        }
         if (needsComputer && servers.length > 0) {
             let picked = '';
             if (place === 'cloud' && computer?.cloudAvailable === false) {
@@ -161,11 +191,11 @@ export function BotEditDialog({ initialTitle, initialDescription, labels, notice
                 }
             }
             setChoiceError('');
-            onSubmit(title.trim(), description.trim(), { color, shape }, true, picked);
+            onSubmit(title.trim(), description.trim(), { color, shape }, true, picked, desktopType || undefined);
             return;
         }
         if (computer) {
-            onSubmit(title.trim(), description.trim(), { color, shape }, needsComputer);
+            onSubmit(title.trim(), description.trim(), { color, shape }, needsComputer, undefined, needsComputer ? (desktopType || undefined) : undefined);
             return;
         }
         onSubmit(title.trim(), description.trim(), { color, shape });
@@ -315,7 +345,27 @@ export function BotEditDialog({ initialTitle, initialDescription, labels, notice
                             </label>
                             {computer.quota ? <p className="bot-edit-dialog__quota" data-testid="bot-create-quota">{computer.quota}</p> : null}
                             {computer.cloudAvailable === false && computer.cloudHint ? <p className="bot-edit-dialog__quota" data-testid="bot-create-cloud-hint">{computer.cloudHint}</p> : null}
-                            {needsComputer && computer.servers && computer.servers.length > 0 ? (
+                            {needsComputer && desktopTypes.length > 0 ? (
+                                <div className="bot-edit-dialog__servers" data-testid="bot-create-desktop-types">
+                                    <div role="radiogroup" aria-label={computer.desktopTypeLegend || 'Desktop type'}>
+                                        <span className="form-label bot-edit-dialog__label">{computer.desktopTypeLegend || 'Desktop type'}</span>
+                                        {desktopTypes.map(item => (
+                                            <label key={item.id} className="bot-edit-dialog__computer">
+                                                <input
+                                                    type="radio"
+                                                    name="bot-create-desktop-type"
+                                                    data-testid={`bot-create-desktop-type-${item.id}`}
+                                                    checked={desktopType === item.id}
+                                                    disabled={saving}
+                                                    onChange={() => { choiceTouched.current = true; setChoiceError(''); setDesktopType(item.id); }}
+                                                />
+                                                <span>{item.label}</span>
+                                            </label>
+                                        ))}
+                                    </div>
+                                </div>
+                            ) : null}
+                            {needsComputer && !androidDesktop && computer.servers && computer.servers.length > 0 ? (
                                 <div className="bot-edit-dialog__servers" data-testid="bot-create-servers">
                                     <div role="radiogroup" aria-label={computer.serverLegend || 'Server'}>
                                         <span className="form-label bot-edit-dialog__label">{computer.serverLegend || 'Server'}</span>

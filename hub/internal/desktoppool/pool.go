@@ -91,6 +91,45 @@ func WithWakeReason(ctx context.Context, reason string) context.Context {
 
 type computerNodeKey struct{}
 
+type desktopKindKey struct{}
+
+// WithDesktopKind tells OpenDesktop which device to start. Empty is the
+// Linux remote desktop. android_tablet and android_phone start that bot's
+// own redroid container instead of the owner's CDP/noVNC screen.
+func WithDesktopKind(ctx context.Context, kind string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, desktopKindKey{}, strings.TrimSpace(kind))
+}
+
+func desktopKindOf(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	kind, _ := ctx.Value(desktopKindKey{}).(string)
+	return strings.TrimSpace(kind)
+}
+
+type desktopOrientationKey struct{}
+
+// WithDesktopOrientation tells OpenDesktop the last rotation to reapply.
+// Empty is the device's natural orientation.
+func WithDesktopOrientation(ctx context.Context, orientation string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, desktopOrientationKey{}, strings.TrimSpace(orientation))
+}
+
+func desktopOrientationOf(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	orient, _ := ctx.Value(desktopOrientationKey{}).(string)
+	return strings.TrimSpace(orient)
+}
+
 type computerNode struct {
 	id string
 	ok bool
@@ -768,8 +807,12 @@ func (p *Pool) OpenSession(ctx context.Context, tenantID, userID string) (string
 
 // OpenDesktop is OpenSession plus the noVNC page for a human login handoff.
 func (p *Pool) OpenDesktop(ctx context.Context, tenantID, userID string) (DesktopSession, error) {
-	if err := p.ensureOp(ctx, tenantID, userID, WakeSession); err != nil {
-		return DesktopSession{}, err
+	// ensureOp starts the owner's Linux container. A tablet or phone session
+	// is itself the create-or-start of that bot's redroid container.
+	if !desktop.BotDesktopTypeIsAndroid(desktopKindOf(ctx)) {
+		if err := p.ensureOp(ctx, tenantID, userID, WakeSession); err != nil {
+			return DesktopSession{}, err
+		}
 	}
 	server, err := p.resolve(ctx, tenantID, userID)
 	if err != nil {
@@ -793,6 +836,16 @@ func (p *Pool) OpenDesktop(ctx context.Context, tenantID, userID string) (Deskto
 		"shm_size":    server.ShmSize,
 		"wake_reason": reason,
 	}
+	// An Android kind must ride on the session call. Leaving it off makes
+	// desktopd open the owner's Linux screen on :20 / 6080 instead of this
+	// bot's redroid container. The Linux image is not a redroid image.
+	if kind := desktopKindOf(ctx); desktop.BotDesktopTypeIsAndroid(kind) {
+		body["desktop_type"] = kind
+		body["image"] = ""
+		if orient := desktopOrientationOf(ctx); orient != "" {
+			body["orientation"] = orient
+		}
+	}
 	if mode := p.desktopEgressMode(ctx, tenantID, userID, server); mode != "" {
 		body["proxy_mode"] = mode
 	}
@@ -802,7 +855,13 @@ func (p *Pool) OpenDesktop(ctx context.Context, tenantID, userID string) (Deskto
 	if err := p.callIdempotent(ctx, server, http.MethodPost, "/v1/desktops/session", body, &out); err != nil {
 		return DesktopSession{}, err
 	}
-	if !strings.HasPrefix(out.CDP, "http://") && !strings.HasPrefix(out.CDP, "https://") {
+	// A redroid session has no CDP. Its display is the adb serial. A Linux
+	// session still has to return an http(s) CDP URL.
+	if desktop.BotDesktopTypeIsAndroid(body["desktop_type"]) {
+		if !desktop.ValidRedroidADBSerial(out.Display) {
+			return DesktopSession{}, fmt.Errorf("%w: redroid adb serial is invalid", ErrService)
+		}
+	} else if !strings.HasPrefix(out.CDP, "http://") && !strings.HasPrefix(out.CDP, "https://") {
 		return DesktopSession{}, fmt.Errorf("%w: cdp url is invalid", ErrService)
 	}
 	return DesktopSession{
@@ -1448,6 +1507,16 @@ func (p *Pool) Ctl(ctx context.Context, tenantID, userID, display string, reques
 	if err != nil {
 		return nil, err
 	}
+	// A screen read with no remembered redroid display still needs the device
+	// class and the last rotation, or the bot would see a Linux screen.
+	if strings.TrimSpace(op) == desktop.CtlScreen && request["orientation"] == nil {
+		if kind := desktopKindOf(ctx); desktop.BotDesktopTypeIsAndroid(kind) {
+			request["desktop_type"] = kind
+		}
+		if orient := desktopOrientationOf(ctx); orient != "" {
+			request["known_orientation"] = orient
+		}
+	}
 	body := map[string]any{
 		"tenant_id": store.NormalizeTenantID(tenantID),
 		"user_id":   strings.TrimSpace(userID),
@@ -1502,6 +1571,10 @@ func (p *Pool) EnsureReason(ctx context.Context, tenantID, userID, reason string
 		"cpus":        server.CPUs,
 		"shm_size":    server.ShmSize,
 		"wake_reason": reason,
+	}
+	if kind := desktopKindOf(ctx); desktop.BotDesktopTypeIsAndroid(kind) {
+		body["desktop_type"] = kind
+		body["image"] = ""
 	}
 	var out struct {
 		Status string `json:"status"`

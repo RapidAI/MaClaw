@@ -122,4 +122,9 @@ const (
 	// EventDesktopStageClosed means the user closed the native desktop-stage
 	// window itself. Programmatic CloseDesktopStageWindow calls do not emit it.
 	EventDesktopStageClosed = "desktop-stage:closed"
+
+	// EventAndroidQRScan asks the desktop UI to open the Android scan popup.
+	// Payload: {id, bot_id, reason, direction}. direction is to_android
+	// (screenshot box or this computer's camera) or to_gui (show the bot screen).
+	EventAndroidQRScan = "android-qr-scan"
 )

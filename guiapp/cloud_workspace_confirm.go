@@ -13,6 +13,7 @@ var (
 	frontendConfirmMu      sync.Mutex
 	frontendConfirmWaiters = map[string]chan bool{}
 	frontendConfirmSeq     uint64
+	androidQRWaiters       = map[string]chan AndroidQRScanResult{}
 )
 
 func (a *App) askFrontendConfirm(title, message, confirmText, cancelText string, danger, defaultIfUnavailable bool) bool {

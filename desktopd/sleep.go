@@ -241,6 +241,15 @@ func (s *Service) Ensure(ctx context.Context, spec Spec) error {
 	if err != nil {
 		return err
 	}
+	// A tablet or phone is not the owner's Linux container. Ensure must not
+	// docker start that container or open its X screen.
+	if desktop.BotDesktopTypeIsAndroid(spec.DesktopType) {
+		if spec.BotID == "" {
+			return fmt.Errorf("%w: an Android desktop is always a per-bot container", ErrInvalid)
+		}
+		_, err := s.openRedroidSession(ctx, spec)
+		return err
+	}
 	// Announce before the user lock. Snapshot and Restore already run under
 	// that lock, and sleep holds it for the whole stop. An Ensure that waited
 	// to announce would be seen only after the machine had stopped. Waiters

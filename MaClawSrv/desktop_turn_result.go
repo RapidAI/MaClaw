@@ -16,12 +16,14 @@ import (
 // handoff cannot ride on that response. A later read of the run returns them.
 // The picture stays in memory: the stored message is text only.
 type desktopTurnResult struct {
-	Ready      bool
-	Handoff    bool
-	Attention  string
-	PersistErr string
-	Message    *agentservice.Message
-	StoredAt   time.Time
+	Ready         bool
+	Handoff       bool
+	Attention     string
+	ScanReason    string
+	ScanDirection string
+	PersistErr    string
+	Message       *agentservice.Message
+	StoredAt      time.Time
 }
 
 const desktopTurnResultTTL = 6 * time.Hour
@@ -51,12 +53,18 @@ func storeDesktopTurnResult(run *agentservice.Run, msg *agentservice.Message, ha
 		copied = &clone
 	}
 	clearDesktopActivity(run.ID)
+	scanReason, scanDirection := "", ""
+	if notice, found := peekDesktopScan(run.TenantID, run.UserID, run.InstanceID); found {
+		scanReason, scanDirection = notice.Reason, notice.Direction
+	}
 	desktopTurnResults.Store(run.ID, desktopTurnResult{
-		Ready:     true,
-		Handoff:   handoff,
-		Attention: attention,
-		Message:   copied,
-		StoredAt:  time.Now(),
+		Ready:         true,
+		Handoff:       handoff,
+		Attention:     attention,
+		ScanReason:    scanReason,
+		ScanDirection: scanDirection,
+		Message:       copied,
+		StoredAt:      time.Now(),
 	})
 	desktopTurnResultCleanupOnce.Do(func() {
 		go runDesktopTurnResultCleanup()
@@ -117,6 +125,8 @@ type desktopRunAPI struct {
 	DesktopReady    bool                  `json:"desktop_ready"`
 	DesktopHandoff  bool                  `json:"desktop_handoff"`
 	AttentionReason string                `json:"attention_reason,omitempty"`
+	ScanReason      string                `json:"scan_reason,omitempty"`
+	ScanDirection   string                `json:"scan_direction,omitempty"`
 	Message         *agentservice.Message `json:"message,omitempty"`
 	// Activity is the step this run is in right now. It is empty once the
 	// run has a finished reply. The words are a fixed phrase, never the
@@ -168,6 +178,10 @@ func desktopRunAPIBody(dataRoot string, run *agentservice.Run, stored *agentserv
 	}
 	if !ok && stored != nil && desktopTerminalRun(run.Status) && receiptOutcomesAgree(run, stored) {
 		body := desktopRunAPI{Run: sanitized, Activity: activity, ScreenQueue: queue, StatusLine: status, DesktopReady: true, Message: stored}
+		if notice, found := peekDesktopScan(run.TenantID, run.UserID, run.InstanceID); found {
+			body.ScanReason = notice.Reason
+			body.ScanDirection = notice.Direction
+		}
 		if hasProgress {
 			body.ProgressWhere = where
 			body.ProgressNext = next
@@ -177,9 +191,16 @@ func desktopRunAPIBody(dataRoot string, run *agentservice.Run, stored *agentserv
 		return body
 	}
 	if !ok && activity == "" && queue == "" && !hasProgress && status == "" {
+		if notice, found := peekDesktopScan(run.TenantID, run.UserID, run.InstanceID); found {
+			return desktopRunAPI{Run: sanitized, ScanReason: notice.Reason, ScanDirection: notice.Direction}
+		}
 		return sanitized
 	}
 	body := desktopRunAPI{Run: sanitized, Activity: activity, ScreenQueue: queue, StatusLine: status, Process: desktopProcessOf(run.ID)}
+	if notice, found := peekDesktopScan(run.TenantID, run.UserID, run.InstanceID); found {
+		body.ScanReason = notice.Reason
+		body.ScanDirection = notice.Direction
+	}
 	if hasProgress {
 		body.ProgressWhere = where
 		body.ProgressNext = next
@@ -189,12 +210,13 @@ func desktopRunAPIBody(dataRoot string, run *agentservice.Run, stored *agentserv
 	if !ok {
 		return body
 	}
-	if !receiptOutcomesAgree(run, result.Message) {
-		return body
-	}
 	body.DesktopReady = true
 	body.DesktopHandoff = result.Handoff
 	body.AttentionReason = result.Attention
+	if body.ScanReason == "" {
+		body.ScanReason = result.ScanReason
+		body.ScanDirection = result.ScanDirection
+	}
 	body.Message = result.Message
 	return body
 }

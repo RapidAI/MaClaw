@@ -77,6 +77,13 @@ fi
 IMAGE_SOURCE_GIVEN="${DESKTOPD_IMAGE_SOURCE+x}"
 PULL_TIMEOUT_GIVEN="${DESKTOPD_IMAGE_PULL_TIMEOUT+x}"
 : "${DESKTOPD_IMAGE_SOURCE:=ghcr.io/rapidai/maclaw-gui:2}"
+# Android/redroid is inventoried beside the Linux image. Empty uses the
+# public 64-bit Android 12 tag and stores it as maclaw-redroid:12. "off"
+# skips it. A present local image is not replaced; the previous generation
+# is maclaw-redroid:12-prev.
+: "${DESKTOPD_REDROID_IMAGE:=maclaw-redroid:12}"
+: "${DESKTOPD_REDROID_IMAGE_PREV:=maclaw-redroid:12-prev}"
+: "${DESKTOPD_REDROID_IMAGE_SOURCE:=redroid/redroid:12.0.0_64only-latest}"
 # coreutils timeout syntax: 30m, 1800s, 1h.
 : "${DESKTOPD_IMAGE_PULL_TIMEOUT:=30m}"
 
@@ -321,6 +328,66 @@ pull_desktop_image() {
   echo "[remote] Pulled $DESKTOPD_IMAGE from $src ($id)"
 }
 
+# keep_redroid_generation tags the pulled id as maclaw-redroid:12-<id12> and,
+# when the local name already exists and differs, moves that name to
+# maclaw-redroid:12-prev before tagging the new one. A failed pull never
+# reaches here, so the running Android image stays put.
+keep_redroid_generation() {
+  id="$1"
+  short=$(printf '%s' "$id" | sed 's/^sha256://' | cut -c1-12)
+  if [ -n "$short" ]; then
+    docker tag "$id" "${DESKTOPD_REDROID_IMAGE}-${short}" || return 1
+  fi
+  if docker image inspect "$DESKTOPD_REDROID_IMAGE" >/dev/null 2>&1; then
+    current="$(docker image inspect --format '{{.Id}}' "$DESKTOPD_REDROID_IMAGE" 2>/dev/null || true)"
+    if [ "$current" = "$id" ]; then
+      echo "[remote] $DESKTOPD_REDROID_IMAGE already is $id; previous generation kept"
+      return 0
+    fi
+    docker tag "$DESKTOPD_REDROID_IMAGE" "$DESKTOPD_REDROID_IMAGE_PREV" || return 1
+    docker rmi "$DESKTOPD_REDROID_IMAGE" >/dev/null 2>&1 || true
+    echo "[remote] Kept previous $DESKTOPD_REDROID_IMAGE as $DESKTOPD_REDROID_IMAGE_PREV"
+  fi
+  docker tag "$id" "$DESKTOPD_REDROID_IMAGE" || return 1
+}
+
+# pull_redroid_image inventories the Android image the same way
+# pull_desktop_image inventories maclaw-gui:2. The contract is Android init,
+# not the Linux desktop tools. Failure leaves both images unchanged.
+pull_redroid_image() {
+  src="$DESKTOPD_REDROID_IMAGE_SOURCE"
+  case "$src" in
+    ""|off|none) echo "[remote] DESKTOPD_REDROID_IMAGE_SOURCE is off; redroid image left unchanged"; return 0 ;;
+  esac
+  log="$DESKTOPD_DEPLOY_DIR/logs/redroid-image-pull.log"
+  echo "[remote] Pulling $src for $DESKTOPD_REDROID_IMAGE (timeout $DESKTOPD_IMAGE_PULL_TIMEOUT); log: $log"
+  if command -v timeout >/dev/null 2>&1; then
+    timeout "$DESKTOPD_IMAGE_PULL_TIMEOUT" docker pull "$src" > "$log" 2>&1 || {
+      tail -n 5 "$log" >&2 || true
+      echo "[remote] Pulling $src failed; $DESKTOPD_REDROID_IMAGE and $DESKTOPD_IMAGE left unchanged" >&2
+      return 1
+    }
+  else
+    docker pull "$src" > "$log" 2>&1 || {
+      tail -n 5 "$log" >&2 || true
+      echo "[remote] Pulling $src failed; $DESKTOPD_REDROID_IMAGE and $DESKTOPD_IMAGE left unchanged" >&2
+      return 1
+    }
+  fi
+  id="$(docker image inspect --format '{{.Id}}' "$src" 2>/dev/null)" || {
+    echo "[remote] Pull finished but $src is not local. $DESKTOPD_REDROID_IMAGE left unchanged." >&2
+    return 1
+  }
+  # redroid's entrypoint is Android init. Do not run it. A shell that can
+  # see /init and /system is enough; a missing shell is also a failure.
+  if ! docker run --rm --entrypoint sh "$id" -c 'test -x /init && test -d /system' >&2; then
+    echo "[remote] $src is not a redroid image; $DESKTOPD_REDROID_IMAGE left unchanged" >&2
+    return 1
+  fi
+  keep_redroid_generation "$id" || return 1
+  echo "[remote] Inventoried $DESKTOPD_REDROID_IMAGE from $src ($id)"
+}
+
 # provide_desktop_image applies DESKTOPD_SKIP_IMAGE_BUILD / DESKTOPD_IMAGE_FROM.
 provide_desktop_image() {
   if [ "$DESKTOPD_SKIP_IMAGE_BUILD" = "1" ]; then
@@ -482,6 +549,11 @@ install_supervisor() {
     maclaw-gui:1) update_legacy_image ;;
     *) provide_desktop_image ;;
   esac
+  # Android image inventory is independent of the Linux image. A pull failure
+  # is logged and does not roll back the desktop image just installed.
+  if ! pull_redroid_image; then
+    echo "[remote] redroid image was not updated; Linux image $DESKTOPD_IMAGE is unchanged by that failure" >&2
+  fi
   # Running desktops (v1 or v2) pick up the new supervisor on their next
   # start; it falls back to fluxbox where XFCE is not installed. desktopd
   # moves each user onto DESKTOPD_IMAGE the next time that user's desktop is

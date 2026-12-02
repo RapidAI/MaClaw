@@ -360,7 +360,13 @@ func CtlRequest(action string, args map[string]any, frame desktop.Shot) (map[str
 	case "window_list":
 		return map[string]any{"op": desktop.CtlWindows}, nil
 	case "screen_info":
-		return map[string]any{"op": desktop.CtlScreen}, nil
+		req := map[string]any{"op": desktop.CtlScreen}
+		// orientation rotates; a read leaves it off so the answer is the
+		// current device and direction, including one that just changed.
+		if orient := StringArg(args, "orientation", "rotate"); orient != "" {
+			req["orientation"] = orient
+		}
+		return req, nil
 	case "window":
 		do := strings.ToLower(StringArg(args, "do", "op", "window_action"))
 		request := map[string]any{"op": desktop.CtlWindow, "do": do, "id": StringArg(args, "window_id", "id"), "title": StringArg(args, "title", "name")}

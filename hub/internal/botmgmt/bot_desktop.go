@@ -113,6 +113,30 @@ func (s *Service) desktopUserOf(tenantID, userID, botID string) (string, error) 
 	return desktopUserForBot(userID, rec.Bots[index]), nil
 }
 
+// DesktopUserForScan is the isolated Android desktop user a QR frame is sent
+// to. A shared Linux desktop is refused so a scan cannot land on :20/:6081.
+func (s *Service) DesktopUserForScan(ctx context.Context, tenantID, userID, botID string) (string, error) {
+	if s == nil {
+		return "", ErrSettingsUnavailable
+	}
+	rec, err := s.load(ctx, tenantID)
+	if err != nil {
+		return "", err
+	}
+	index := indexOf(rec.Bots, botID)
+	if index < 0 {
+		return "", ErrNotFound
+	}
+	bot := rec.Bots[index]
+	if !desktop.BotDesktopTypeIsAndroid(bot.DesktopType) {
+		return "", fmt.Errorf("%w: qr scan is only for an android tablet or phone", ErrInvalidInput)
+	}
+	if strings.TrimSpace(bot.DesktopMode) != desktop.BotDesktopModeIsolated {
+		return "", fmt.Errorf("%w: qr scan requires an isolated android desktop", ErrInvalidInput)
+	}
+	return desktopUserForBot(userID, bot), nil
+}
+
 // NormalizeDesktopMode accepts "", "shared", "isolated", and "none".
 // "shared" and "" are stored empty. "none" is a bot with no cloud desktop.
 func NormalizeDesktopMode(mode string) (string, error) {
@@ -274,6 +298,13 @@ func (s *Service) BotHasNoDesktop(ctx context.Context, tenantID, userID, botID s
 	owner, _ := desktop.SplitDesktopUser(userID)
 	bot, ok := s.findOwnedBot(ctx, tenantID, owner, botID)
 	return ok && botNone(bot)
+}
+
+// DesktopScreenIdentity is the stored device class and last rotation of the
+// bot named by a desktop user. ok is false for the owner's own desktop or an
+// unknown bot. A screen read uses this when the container has no live display.
+func (s *Service) DesktopScreenIdentity(tenantID, desktopUser string) (string, string, bool) {
+	return s.desktopScreenIdentity(tenantID, desktopUser)
 }
 
 func (s *Service) findOwnedBot(ctx context.Context, tenantID, owner, botID string) (Bot, bool) {

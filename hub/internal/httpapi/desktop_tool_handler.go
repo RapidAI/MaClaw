@@ -11,6 +11,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
 	"github.com/RapidAI/CodeClaw/corelib/desktopbot"
+	"github.com/RapidAI/CodeClaw/hub/internal/botmgmt"
 	"github.com/RapidAI/CodeClaw/hub/internal/desktoppool"
 )
 
@@ -112,7 +113,7 @@ func parseDesktopToolCall(raw []byte) (desktopToolCall, error) {
 
 // PostDesktopToolHandler is the worker's one machine call. Hub forwards it
 // to desktopd's existing route. The container does not run a model.
-func PostDesktopToolHandler(pool *desktoppool.Pool) http.HandlerFunc {
+func PostDesktopToolHandler(pool *desktoppool.Pool, bots ...*botmgmt.Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if pool == nil {
 			writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "desktop service store is unavailable")
@@ -153,8 +154,21 @@ func PostDesktopToolHandler(pool *desktoppool.Pool) http.HandlerFunc {
 				return
 			}
 		}
-		text, attachmentID, err := dispatchDesktopTool(ctx, pool, call)
+		text, attachmentID, err := dispatchDesktopTool(ctx, pool, call, bots...)
 		noteDesktopToolUse(r.Context(), pool, call, err)
+		if err == nil && call.Action == "screen_info" {
+			// Store only a rotation that landed. A failed rotate must not
+			// become the orientation the next screen read reports.
+			rotated := toolArgString(call.Args, "orientation")
+			if rotated == "" {
+				rotated = toolArgString(call.Args, "rotate")
+			}
+			for _, b := range bots {
+				b.NoteDesktopCtl(call.Tenant, call.User, map[string]any{
+					"op": desktop.CtlScreen, "orientation": rotated,
+				})
+			}
+		}
 		var required *desktopbot.ScreenRequiredError
 		if errors.As(err, &required) {
 			writeJSON(w, http.StatusOK, map[string]any{
@@ -219,7 +233,7 @@ func noteDesktopScreenUse(ctx context.Context, pool *desktoppool.Pool, tenantID,
 	pool.NoteBotGUIUse(tenantID, userID, novnc)
 }
 
-func dispatchDesktopTool(ctx context.Context, pool *desktoppool.Pool, call desktopToolCall) (string, string, error) {
+func dispatchDesktopTool(ctx context.Context, pool *desktoppool.Pool, call desktopToolCall, bots ...*botmgmt.Service) (string, string, error) {
 	route, err := desktopToolRoute(call.Action)
 	if err != nil {
 		return "", "", err
@@ -287,10 +301,8 @@ func dispatchDesktopTool(ctx context.Context, pool *desktoppool.Pool, call deskt
 		}
 		return "stopped", "", nil
 	case "ctl":
-		out, err := pool.Ctl(ctx, call.Tenant, call.User, call.Display, map[string]any{
-			"action": call.Action,
-			"args":   call.Args,
-		})
+		request, ctx := desktopToolCtlRequest(ctx, call, bots)
+		out, err := pool.Ctl(ctx, call.Tenant, call.User, call.Display, request)
 		if err != nil {
 			return "", "", err
 		}
@@ -335,6 +347,38 @@ func toolArgStrings(args map[string]any, key string) []string {
 	default:
 		return nil
 	}
+}
+
+// desktopToolCtlRequest turns a worker ctl action into the supervisor op.
+// A screen read with no rotation carries the stored device and last
+// orientation, so a tablet or phone is not answered as a Linux desktop.
+func desktopToolCtlRequest(ctx context.Context, call desktopToolCall, bots []*botmgmt.Service) (map[string]any, context.Context) {
+	request := map[string]any{"action": call.Action, "args": call.Args}
+	if call.Action != "screen_info" {
+		return request, ctx
+	}
+	orient := toolArgString(call.Args, "orientation")
+	if orient == "" {
+		orient = toolArgString(call.Args, "rotate")
+	}
+	if orient != "" {
+		request["orientation"] = orient
+		return request, ctx
+	}
+	for _, b := range bots {
+		kind, known, ok := b.DesktopScreenIdentity(call.Tenant, call.User)
+		if !ok {
+			continue
+		}
+		if desktop.BotDesktopTypeIsAndroid(kind) {
+			ctx = desktoppool.WithDesktopKind(ctx, kind)
+		}
+		if known != "" {
+			ctx = desktoppool.WithDesktopOrientation(ctx, known)
+		}
+		break
+	}
+	return request, ctx
 }
 
 // desktopToolHasBatch reports a steps or actions list without plain args.

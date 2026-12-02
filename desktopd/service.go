@@ -52,9 +52,17 @@ type CommandRunner func(ctx context.Context, stdin io.Reader, args ...string) (o
 // separately serialize each user's complete apt/dpkg sequence.
 type Service struct {
 	// botOwners: see stopOwnerOnlyWhileBotsBusy.
-	botOwners     sync.Map
-	botShare      botShare
-	Run           Runner
+	botOwners sync.Map
+	botShare  botShare
+	// redroidDisplays is the device class and rotation each Android bot last
+	// opened or rotated to. screen_info reads it; a rotation writes it.
+	redroidMu       sync.Mutex
+	redroidDisplays map[string]redroidDisplay
+	Run             Runner
+	// RunHost runs a host binary such as adb. Nil uses defaultRunBinary.
+	// It is not Run: redroid adb must not be recorded as a docker argv, and
+	// Linux desktop tests that stub Run must not see adb.
+	RunHost       Runner
 	RunCommand    CommandRunner
 	AdvertiseHost string
 	// PublishBind is the host address docker uses for the CDP and noVNC
@@ -177,6 +185,13 @@ type Spec struct {
 	Memory  string
 	CPUs    string
 	ShmSize string
+	// DesktopType is empty for the Linux remote desktop. android_tablet and
+	// android_phone name a per-bot redroid container. They never share the
+	// owner's Linux container or its :20 / 6080 / 19020 ports.
+	DesktopType string
+	// Orientation is the requested redroid rotation. Empty is the device's
+	// natural orientation. Linux sessions ignore it.
+	Orientation string
 	// WakeReason must be bot-desktop or human-wake whenever this call would
 	// docker start or create the GUI container. Empty leaves a stopped
 	// desktop asleep (Ensure no-ops when already running).
@@ -481,6 +496,13 @@ func (s *Service) OpenSession(ctx context.Context, spec Spec) (Session, error) {
 	spec, err := normalize(spec)
 	if err != nil {
 		return Session{}, err
+	}
+	// A tablet or phone is its own redroid container. It must not enter the
+	// Linux Restore path, which publishes the owner's CDP and noVNC ports.
+	if desktop.BotDesktopTypeIsAndroid(spec.DesktopType) {
+		return s.flightSession(sessionFlightKey(spec), ctx, func(ctx context.Context) (Session, error) {
+			return s.openRedroidSession(ctx, spec)
+		})
 	}
 	// One screen, one Restore. A concurrent open of another screen waits, then
 	// runs its own Restore. That second call finds the container and does not
@@ -1415,10 +1437,17 @@ func (s *Service) docker(ctx context.Context, args ...string) (string, error) {
 }
 
 func defaultRun(ctx context.Context, args ...string) (string, error) {
+	return defaultRunBinary(ctx, "docker", args)
+}
+
+func defaultRunBinary(ctx context.Context, name string, args []string) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	cmd := exec.CommandContext(ctx, "docker", args...)
+	if strings.TrimSpace(name) == "" || strings.ContainsAny(name, " \t\r\n\x00") {
+		return "", fmt.Errorf("%w: host command is invalid", ErrInvalid)
+	}
+	cmd := exec.CommandContext(ctx, name, args...)
 	out := newDockerOutput(args)
 	cmd.Stdout, cmd.Stderr = out, out
 	err := cmd.Run()
@@ -1515,6 +1544,11 @@ func (s *Service) Ctl(ctx context.Context, tenantID, userID, display string, req
 	if err != nil {
 		return nil, err
 	}
+	// A tablet or phone has no X display. Answer screen_info and a rotation
+	// before specDisplay, which would otherwise require the Linux bot screen.
+	if answered, ok, screenErr := s.redroidScreenCtl(ctx, spec, request); ok || screenErr != nil {
+		return answered, screenErr
+	}
 	if display, err = s.specDisplay(ctx, spec, display); err != nil {
 		return nil, err
 	}
@@ -1589,5 +1623,39 @@ func (s *Service) Ctl(ctx context.Context, tenantID, userID, display string, req
 	if strings.TrimSpace(viewOp) == desktop.CtlBotState && viewHolds.active(viewKey) {
 		result["viewer"] = true
 	}
+	if strings.TrimSpace(viewOp) == desktop.CtlScreen {
+		annotateLinuxScreen(result)
+	}
 	return result, nil
+}
+
+// annotateLinuxScreen names a Linux computer desktop and its current
+// direction. A tablet or phone is answered earlier and already has these
+// fields; this only fills a supervisor answer that omitted them, including an
+// older image. Width and height still come from that display, so a rotation
+// the X server already applied is what the bot reads next.
+func annotateLinuxScreen(result map[string]any) {
+	if result == nil {
+		return
+	}
+	if name, _ := result["device_name"].(string); strings.TrimSpace(name) == "" {
+		result["desktop_type"] = desktop.BotDesktopTypeLinux
+		result["device"] = desktop.BotDesktopTypeLabel("")
+		result["device_name"] = desktop.BotDesktopTypeName("")
+	}
+	if name, _ := result["orientation_name"].(string); strings.TrimSpace(name) != "" {
+		return
+	}
+	orient, _ := result["orientation"].(string)
+	orient = strings.ToLower(strings.TrimSpace(orient))
+	if orient != "landscape" && orient != "portrait" {
+		w, _ := result["width"].(float64)
+		h, _ := result["height"].(float64)
+		orient = "portrait"
+		if w > h && h > 0 {
+			orient = "landscape"
+		}
+		result["orientation"] = orient
+	}
+	result["orientation_name"] = desktop.BotDesktopOrientationName("", orient)
 }

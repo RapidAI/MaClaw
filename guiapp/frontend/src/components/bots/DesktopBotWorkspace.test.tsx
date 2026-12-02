@@ -19,7 +19,7 @@ const classifyWorkStop = vi.hoisted(() => vi.fn<(...args: any[]) => any>());
 const armSchedule = vi.hoisted(() => vi.fn(async (_botId?: string, _name?: string, _rest?: unknown): Promise<string> => 'task-1'));
 const listSchedules = vi.hoisted(() => vi.fn(async (_botId?: string) => [] as Array<{ id: string; name: string; action: string; interval_minutes: number; hour: number; minute: number; day_of_week: number; next_run_at?: string; status?: string }>));
 const deleteSchedule = vi.hoisted(() => vi.fn(async (_botId?: string, _taskId?: string) => undefined));
-type WatchMock = { novnc_url: string; user_control: boolean; attention_reason?: string; desktop_mode?: string; desktop_state?: string; code?: string; input_granted?: boolean };
+type WatchMock = { novnc_url: string; user_control: boolean; attention_reason?: string; scan_reason?: string; scan_direction?: string; desktop_mode?: string; desktop_state?: string; code?: string; input_granted?: boolean };
 const wakeBot = vi.hoisted(() => vi.fn(async (_botId?: string, _epoch?: number): Promise<WatchMock | undefined> => ({ novnc_url: '', user_control: false })));
 const watchBot = vi.hoisted(() => vi.fn(async (_botId?: string, _epoch?: number): Promise<WatchMock | undefined> => ({ novnc_url: '', user_control: false })));
 const setDesktopControl = vi.hoisted(() => vi.fn(async (_botId?: string, _hold?: boolean) => ({ input_granted: true })));
@@ -6358,5 +6358,32 @@ describe('the page forwards words and renders the server decision', () => {
         fireEvent.click(screen.getByTestId('desktop-bot-routed-undo'));
         await waitFor(() => expect(continueSessionSent).toHaveBeenCalledWith('bot_1'));
         expect(screen.queryByTestId('desktop-bot-routed')).toBeNull();
+    });
+
+    it('opens the scan popup from a watch without sending a frame itself', async () => {
+        const seen: Array<Record<string, string>> = [];
+        const onScan = (event: Event) => {
+            seen.push((event as CustomEvent<Record<string, string>>).detail);
+        };
+        window.addEventListener('maclaw-android-qr-scan', onScan);
+        listBots.mockResolvedValue([{ id: 'bot_1', title: '值班', description: '晚上', instance_id: 'inst_1' }]);
+        watchBot.mockResolvedValue({
+            novnc_url: 'http://hub.example/api/v1/desktop-handoff/abc/vnc.html',
+            user_control: false,
+            scan_reason: '请扫登录码',
+            scan_direction: 'to_android',
+        });
+        vi.useFakeTimers();
+        try {
+            renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+            await act(async () => { await Promise.resolve(); });
+            fireEvent.click(screen.getByText('值班'));
+            fireEvent.click(screen.getByTestId('desktop-bot-open-desktop'));
+            await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+            expect(seen.some((item) => item.direction === 'to_android' && item.reason === '请扫登录码' && item.bot_id === 'bot_1')).toBe(true);
+        } finally {
+            vi.useRealTimers();
+            window.removeEventListener('maclaw-android-qr-scan', onScan);
+        }
     });
 });

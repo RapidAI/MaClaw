@@ -339,7 +339,7 @@ var tools = []tool{
 	{Name: "desktop_windows", ReadOnly: true, Description: "List top-level windows: id, title, class, pid, geometry (screen pixels), desktop, active/maximized/minimized.", Schema: obj(map[string]any{})},
 	{Name: "desktop_window", Control: true, Description: "Activate, maximize, minimize, restore, move, resize, move_resize, or close a window chosen by id (from desktop_windows) or title. x, y, width, height are pixels of the last screenshot.",
 		Schema: obj(map[string]any{"do": map[string]any{"type": "string", "enum": []string{"activate", "maximize", "minimize", "restore", "move", "resize", "move_resize", "close"}}, "window_id": prop("string", "Window id."), "title": prop("string", "Part of the title."), "x": prop("number", ""), "y": prop("number", ""), "width": prop("number", ""), "height": prop("number", "")}, "do")},
-	{Name: "desktop_screen_info", ReadOnly: true, Description: "Screen resolution, pointer position, and the scale of the last screenshot.", Schema: obj(map[string]any{})},
+	{Name: "desktop_screen_info", ReadOnly: true, Description: "Screen resolution, pointer position, the scale of the last screenshot, the device (Linux computer desktop, Android tablet, or phone), and the current orientation (landscape or portrait). After a rotation, call again; the answer is the new orientation.", Schema: obj(map[string]any{})},
 	{Name: "desktop_wait", ReadOnly: true, Description: "Wait until the screen changes (for=change) or a window whose title contains `title` appears (for=window; gone=true waits for it to close). timeout seconds, max 60.",
 		Schema: obj(map[string]any{"for": map[string]any{"type": "string", "enum": []string{"change", "window"}}, "title": prop("string", ""), "gone": prop("boolean", ""), "timeout": prop("number", "")})},
 	{Name: "desktop_app_open", Control: true, Description: "Start a GUI program in a window (not a shell), e.g. mousepad, thunar, xfce4-terminal.", Schema: obj(map[string]any{"program": prop("string", "Program name or absolute path."), "args": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}}, "program")},
@@ -565,6 +565,20 @@ func (s *Server) run(ctx context.Context, id Identity, name string, args map[str
 			}
 		case "screen_info":
 			out["last_screenshot"] = map[string]any{"image_width": shotFrame.ImageWidth, "image_height": shotFrame.ImageHeight, "scale": shotFrame.Scale}
+			if _, ok := out["device_name"]; !ok {
+				out["device"] = desktop.BotDesktopTypeLabel("")
+				out["device_name"] = desktop.BotDesktopTypeName("")
+			}
+			if _, ok := out["orientation_name"]; !ok {
+				w, _ := out["width"].(float64)
+				h, _ := out["height"].(float64)
+				orient := "portrait"
+				if w > h && h > 0 {
+					orient = "landscape"
+				}
+				out["orientation"] = orient
+				out["orientation_name"] = desktop.BotDesktopOrientationName("", orient)
+			}
 		}
 		raw, _ := json.Marshal(out)
 		return ok(textContent(string(raw)))

@@ -81,3 +81,90 @@ func TestHubResumesRunAfterAutoHandBack(t *testing.T) {
 	// The owner's own desktop has no takeover state: no watcher.
 	s.NoteDesktopCtl("t", "u1", map[string]any{"op": desktop.CtlTakeoverBegin})
 }
+
+type screenIdentitySettings struct {
+	value string
+}
+
+func (m *screenIdentitySettings) Get(context.Context, string) (string, error) {
+	if m.value == "" {
+		return "", context.Canceled
+	}
+	return m.value, nil
+}
+
+func (m *screenIdentitySettings) Set(_ context.Context, _, valueJSON string) error {
+	m.value = valueJSON
+	return nil
+}
+
+func TestDesktopScreenIdentityFeedsTheNextRead(t *testing.T) {
+	settings := &screenIdentitySettings{}
+	svc := NewService(settings)
+	bot := Bot{
+		ID: "bot_1", Name: "phone", InstanceID: "inst_1", OwnerUserID: "alice",
+		DesktopMode: desktop.BotDesktopModeIsolated, DesktopType: desktop.BotDesktopTypeAndroidPhone,
+	}
+	if err := svc.save(context.Background(), "tenant", record{Bots: []Bot{bot}}); err != nil {
+		t.Fatal(err)
+	}
+	user := desktop.BotDesktopUser("alice", "bot_1")
+	kind, orient, ok := svc.DesktopScreenIdentity("tenant", user)
+	if !ok || kind != desktop.BotDesktopTypeAndroidPhone || orient != "" {
+		t.Fatalf("before rotation kind=%q orient=%q ok=%v", kind, orient, ok)
+	}
+	svc.NoteDesktopCtl("tenant", user, map[string]any{"op": desktop.CtlScreen, "orientation": "landscape"})
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		kind, orient, ok = svc.DesktopScreenIdentity("tenant", user)
+		if ok && orient == "landscape" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("rotation was not stored kind=%q orient=%q ok=%v", kind, orient, ok)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if kind != desktop.BotDesktopTypeAndroidPhone {
+		t.Fatalf("device changed to %q", kind)
+	}
+	if _, _, ownerOK := svc.DesktopScreenIdentity("tenant", "alice"); ownerOK {
+		t.Fatal("owner desktop looked like a bot")
+	}
+}
+
+func TestDesktopScreenIdentityKeepsDeviceAfterRotateAlias(t *testing.T) {
+	settings := &screenIdentitySettings{}
+	svc := NewService(settings)
+	bot := Bot{
+		ID: "bot_1", Name: "tablet", InstanceID: "inst_1", OwnerUserID: "alice",
+		DesktopMode: desktop.BotDesktopModeIsolated, DesktopType: desktop.BotDesktopTypeAndroidTablet,
+	}
+	if err := svc.save(context.Background(), "tenant", record{Bots: []Bot{bot}}); err != nil {
+		t.Fatal(err)
+	}
+	user := desktop.BotDesktopUser("alice", "bot_1")
+	svc.NoteDesktopCtl("tenant", user, map[string]any{"op": desktop.CtlScreen, "orientation": "portrait"})
+	deadline := time.Now().Add(2 * time.Second)
+	var kind, orient string
+	var ok bool
+	for {
+		kind, orient, ok = svc.DesktopScreenIdentity("tenant", user)
+		if ok && orient == "portrait" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("portrait was not stored kind=%q orient=%q ok=%v", kind, orient, ok)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if kind != desktop.BotDesktopTypeAndroidTablet {
+		t.Fatalf("device changed to %q", kind)
+	}
+	svc.NoteDesktopCtl("tenant", user, map[string]any{"op": desktop.CtlScreen})
+	time.Sleep(50 * time.Millisecond)
+	kind, orient, ok = svc.DesktopScreenIdentity("tenant", user)
+	if !ok || kind != desktop.BotDesktopTypeAndroidTablet || orient != "portrait" {
+		t.Fatalf("a read cleared the rotation kind=%q orient=%q ok=%v", kind, orient, ok)
+	}
+}

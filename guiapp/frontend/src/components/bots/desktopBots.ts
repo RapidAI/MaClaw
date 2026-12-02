@@ -14,6 +14,9 @@ export interface DesktopBot {
     desktopMode?: string;
     // Local computer this bot uses. Empty is the cloud computer.
     nodeId?: string;
+    // Bound desktop kind: empty/linux for the remote Linux desktop, or
+    // android_tablet/android_phone for a redroid container. Fixed at create.
+    desktopType?: string;
 }
 
 export type BotPhase = 'plan' | 'execute';

@@ -24,6 +24,30 @@ func TestBotDesktopUserRoundTrip(t *testing.T) {
 	}
 }
 
+func TestBotDesktopTypeAndOrientationNames(t *testing.T) {
+	if BotDesktopTypeLabel("") != "linux" || BotDesktopTypeName("") != "Linux 电脑桌面" {
+		t.Fatal("linux label")
+	}
+	if BotDesktopTypeLabel(BotDesktopTypeAndroidTablet) != "tablet" || BotDesktopTypeName(BotDesktopTypeAndroidTablet) != "Android 平板" {
+		t.Fatal("tablet label")
+	}
+	if BotDesktopTypeLabel(BotDesktopTypeAndroidPhone) != "phone" || BotDesktopTypeName(BotDesktopTypeAndroidPhone) != "手机" {
+		t.Fatal("phone label")
+	}
+	if BotDesktopOrientationName(BotDesktopTypeAndroidTablet, "") != "横屏" {
+		t.Fatal("tablet natural is landscape")
+	}
+	if BotDesktopOrientationName(BotDesktopTypeAndroidPhone, "") != "竖屏" {
+		t.Fatal("phone natural is portrait")
+	}
+	if BotDesktopOrientationName(BotDesktopTypeAndroidTablet, "portrait") != "竖屏" {
+		t.Fatal("rotated tablet")
+	}
+	if BotDesktopOrientationName("", "landscape") != "横屏" {
+		t.Fatal("linux landscape")
+	}
+}
+
 func TestBotKeyBelongsToOwner(t *testing.T) {
 	owner, _ := UserKey("t", "alice")
 	key, err := BotKey("t", "alice", "bot-1")

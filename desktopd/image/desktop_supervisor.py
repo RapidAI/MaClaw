@@ -8443,8 +8443,13 @@ def ctl_screen(request):
     w, h = ctl_screen_size()
     code, out, _ = ctl_run(["xdotool", "getmouselocation", "--shell"], timeout=3)
     pos = dict(line.split("=", 1) for line in out.decode().splitlines() if "=" in line)
+    # This supervisor only runs inside the Linux desktop container. A tablet
+    # or phone is answered by desktopd over adb and never reaches here.
+    orient = "landscape" if w > h and h > 0 else "portrait"
     return {"ok": True, "width": w, "height": h, "scale": 1.0, "display": os.environ.get("DISPLAY", ""),
-            "cursor": [int(pos.get("X", 0)), int(pos.get("Y", 0))] if pos else None}
+            "cursor": [int(pos.get("X", 0)), int(pos.get("Y", 0))] if pos else None,
+            "desktop_type": "", "device": "linux", "device_name": "Linux 电脑桌面",
+            "orientation": orient, "orientation_name": "横屏" if orient == "landscape" else "竖屏"}
 
 
 def ctl_screen_hash():

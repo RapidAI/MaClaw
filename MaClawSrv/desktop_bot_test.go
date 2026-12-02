@@ -84,3 +84,43 @@ func TestDesktopBotYieldFollowsInputLease(t *testing.T) {
 		t.Fatal("bot kept acting while the person held the lease")
 	}
 }
+
+func TestRequestScanOpensGUIAndDoesNotWriteTheCamera(t *testing.T) {
+	var ops []string
+	old := desktopRemoteCtl
+	desktopRemoteCtl = func(_ context.Context, _, _, _ string, request map[string]any) (map[string]any, error) {
+		op, _ := request["op"].(string)
+		ops = append(ops, op)
+		return map[string]any{"ok": true}, nil
+	}
+	defer func() { desktopRemoteCtl = old }()
+	scope := agentruntime.Scope{TenantID: "t", UserID: desktop.BotDesktopUser("alice", "bot_1"), InstanceID: "inst-scan"}
+	text, err := requestDesktopQRScan(context.Background(), scope, "请扫登录码", "to_android")
+	if err != nil || !strings.Contains(text, "screenshot box") {
+		t.Fatalf("scan %v %q", err, text)
+	}
+	notice, ok := peekDesktopScan(scope.TenantID, scope.UserID, scope.InstanceID)
+	if !ok || notice.Direction != "to_android" || notice.Reason != "请扫登录码" {
+		t.Fatalf("notice %+v ok=%v", notice, ok)
+	}
+	if len(ops) != 0 {
+		t.Fatalf("android received a scan op before the GUI chose a frame: %v", ops)
+	}
+	taken, ok := takeDesktopScan(scope.TenantID, scope.UserID, scope.InstanceID)
+	if !ok || taken.Direction != "to_android" {
+		t.Fatalf("take %+v ok=%v", taken, ok)
+	}
+	if _, still := peekDesktopScan(scope.TenantID, scope.UserID, scope.InstanceID); still {
+		t.Fatal("scan request stayed after the GUI took it")
+	}
+	if _, err := requestDesktopQRScan(context.Background(), scope, "再扫一次", "sideways"); err == nil {
+		t.Fatal("bad direction accepted")
+	}
+	linux := agentruntime.Scope{TenantID: "t", UserID: "alice"}
+	if _, err := requestDesktopQRScan(context.Background(), linux, "扫码", "to_android"); err == nil {
+		t.Fatal("linux desktop opened a scan")
+	}
+	if len(ops) != 0 {
+		t.Fatalf("ctl ops=%v", ops)
+	}
+}

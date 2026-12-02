@@ -5531,6 +5531,10 @@ export function CreateDesktopBotWithComputer(arg1, arg2, arg3, arg4, arg5, arg6)
   return window['go']['main']['App']['CreateDesktopBotWithComputer'](arg1, arg2, arg3, arg4, arg5, arg6);
 }
 
+export function CreateDesktopBotWithKind(arg1, arg2, arg3, arg4, arg5, arg6, arg7) {
+  return window['go']['main']['App']['CreateDesktopBotWithKind'](arg1, arg2, arg3, arg4, arg5, arg6, arg7);
+}
+
 export function RenameDesktopBot(arg1, arg2, arg3, arg4, arg5) {
   return window['go']['main']['App']['RenameDesktopBot'](arg1, arg2, arg3, arg4, arg5);
 }
@@ -6781,6 +6785,18 @@ export function TokenBankWithdrawGift(arg1, arg2, arg3) {
 
 export function SetDesktopBotControl(arg1, arg2) {
   return window['go']['main']['App']['SetDesktopBotControl'](arg1, arg2);
+}
+
+export function ResolveAndroidQRScan(arg1, arg2, arg3) {
+  return window['go']['main']['App']['ResolveAndroidQRScan'](arg1, arg2, arg3);
+}
+
+export function SubmitAndroidQRFrame(arg1, arg2) {
+  return window['go']['main']['App']['SubmitAndroidQRFrame'](arg1, arg2);
+}
+
+export function FetchAndroidQRScreen(arg1) {
+  return window['go']['main']['App']['FetchAndroidQRScreen'](arg1);
 }
 
 export function WatchDesktopBot(arg1, arg2) {

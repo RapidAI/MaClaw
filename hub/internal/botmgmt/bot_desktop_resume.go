@@ -34,7 +34,6 @@ type desktopResumeWatch struct {
 	resumed map[string]time.Time // tenant/desktop user/since -> admitted
 }
 
-
 var desktopResumeWatches = desktopResumeWatch{running: map[string]bool{}, resumed: map[string]time.Time{}}
 
 // NoteDesktopCtl is told about each desktop control request Hub relayed
@@ -43,7 +42,12 @@ func (s *Service) NoteDesktopCtl(tenantID, desktopUser string, request map[strin
 	if s == nil {
 		return
 	}
-	if op, _ := request["op"].(string); strings.TrimSpace(op) != desktop.CtlTakeoverBegin {
+	op, _ := request["op"].(string)
+	op = strings.TrimSpace(op)
+	if op == desktop.CtlScreen {
+		s.rememberDesktopOrientation(tenantID, desktopUser, request)
+	}
+	if op != desktop.CtlTakeoverBegin {
 		return
 	}
 	_, bot := desktop.SplitDesktopUser(desktopUser)
@@ -52,6 +56,42 @@ func (s *Service) NoteDesktopCtl(tenantID, desktopUser string, request map[strin
 	}
 	s.openDesktopTakeover(tenantID, desktopUser, bot)
 	s.WatchDesktopTakeover(tenantID, desktopUser)
+}
+
+// desktopScreenIdentity is the device class and last rotation stored for this
+// desktop user. A screen read uses them when the container has not remembered
+// a live display yet. The owner's own desktop has no bot record.
+func (s *Service) desktopScreenIdentity(tenantID, desktopUser string) (kind, orientation string, ok bool) {
+	if s == nil {
+		return "", "", false
+	}
+	owner, botID := desktop.SplitDesktopUser(desktopUser)
+	if botID == "" {
+		return "", "", false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	bot, found := s.findOwnedBot(ctx, tenantID, owner, botID)
+	if !found {
+		return "", "", false
+	}
+	return strings.TrimSpace(bot.DesktopType), strings.TrimSpace(bot.Orientation), true
+}
+
+// rememberDesktopOrientation stores a rotation the bot just asked for, so the
+// next screen read and a later container open see the new orientation. A
+// screen_info with no orientation is a read and stores nothing.
+func (s *Service) rememberDesktopOrientation(tenantID, desktopUser string, request map[string]any) {
+	raw, _ := request["orientation"].(string)
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return
+	}
+	owner, botID := desktop.SplitDesktopUser(desktopUser)
+	if botID == "" {
+		return
+	}
+	go s.storeDesktopOrientation(tenantID, owner, botID, raw)
 }
 
 // WatchDesktopTakeover polls the bot display's takeover state (read-only
@@ -142,4 +182,51 @@ func (s *Service) resumeAfterHandBack(tenantID, desktopUser, key string, resume 
 	ctx = WithDesktopContinuation(withQueueSurface(ctx, desktopQueueSurfaceNeedsUser))
 	err := desktopResumeAdmit(s, ctx, tenantID, owner, botID, message, "execute", "handback-"+botID+"-"+since)
 	log.Printf("[bot-desktop] auto hand back (%s) resumed bot %s: err=%v", trigger, botID, err)
+}
+
+// storeDesktopOrientation writes the rotated orientation onto the bot and its
+// MaClawSrv instance. The next screen read and a later redroid open both see
+// it. A failed write is logged; the container already rotated.
+func (s *Service) storeDesktopOrientation(tenantID, owner, botID, raw string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	bot, ok := s.findOwnedBot(ctx, tenantID, owner, botID)
+	if !ok {
+		return
+	}
+	orient := strings.ToLower(strings.TrimSpace(raw))
+	if bot.DesktopType == "" {
+		if orient != "portrait" && orient != "landscape" {
+			return
+		}
+	} else if normalized, err := desktop.NormalizeRedroidOrientation(desktop.RedroidDeviceKindForStored(bot.DesktopType), orient); err != nil {
+		return
+	} else {
+		orient = string(normalized)
+	}
+	if strings.TrimSpace(bot.Orientation) == orient {
+		return
+	}
+	s.mu.Lock()
+	rec, err := s.load(ctx, tenantID)
+	if err != nil {
+		s.mu.Unlock()
+		log.Printf("[bot-desktop] orientation %s %s: %v", botID, orient, err)
+		return
+	}
+	index := indexOf(rec.Bots, bot.ID)
+	if index < 0 {
+		s.mu.Unlock()
+		return
+	}
+	rec.Bots[index].Orientation = orient
+	err = s.save(ctx, tenantID, rec)
+	s.mu.Unlock()
+	if err != nil {
+		log.Printf("[bot-desktop] orientation %s %s: %v", botID, orient, err)
+		return
+	}
+	if err := s.syncBotDesktopMetadata(ctx, tenantID, bot.ID); err != nil {
+		log.Printf("[bot-desktop] orientation metadata %s %s: %v", botID, orient, err)
+	}
 }

@@ -29,6 +29,95 @@ const (
 	BotDesktopModeNone = "none"
 )
 
+// Bot desktop kinds. A bot binds one kind at create time; it cannot change.
+//
+// The empty kind is the existing Linux remote desktop whose picture the
+// shared/isolated mode picks. The Android kinds run a redroid container
+// instead: a tablet or a phone. They always count as a desktop bot for the
+// grant, and they never share an owner's Linux screen, so their mode is
+// isolated.
+const (
+	// BotDesktopTypeLinux is the existing Linux remote desktop. Stored empty
+	// so bots saved before the field existed read as Linux.
+	BotDesktopTypeLinux         = ""
+	BotDesktopTypeAndroidTablet = "android_tablet"
+	BotDesktopTypeAndroidPhone  = "android_phone"
+)
+
+// BotDesktopTypeIsAndroid reports whether kind is one of the redroid kinds.
+func BotDesktopTypeIsAndroid(kind string) bool {
+	switch strings.TrimSpace(kind) {
+	case BotDesktopTypeAndroidTablet, BotDesktopTypeAndroidPhone:
+		return true
+	}
+	return false
+}
+
+// NormalizeDesktopType canonicalizes a stored or requested desktop kind.
+// Empty and "linux" both read as the Linux kind (empty). Anything else must
+// be a known Android kind.
+func NormalizeDesktopType(kind string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "", "linux":
+		return "", nil
+	case BotDesktopTypeAndroidTablet:
+		return BotDesktopTypeAndroidTablet, nil
+	case BotDesktopTypeAndroidPhone:
+		return BotDesktopTypeAndroidPhone, nil
+	}
+	return "", fmt.Errorf("%w: desktop_type must be linux, android_tablet, or android_phone", ErrInvalid)
+}
+
+// BotDesktopTypeMetadataKey is the instance metadata Hub writes so MaClawSrv
+// and desktopd can tell an Android container bot from a Linux desktop bot.
+const BotDesktopTypeMetadataKey = "hub_desktop_type"
+
+// BotDesktopOrientationMetadataKey is the instance metadata Hub writes after
+// a rotation so the next screen read sees the new orientation without asking
+// the container again. Empty means the device's natural orientation.
+const BotDesktopOrientationMetadataKey = "hub_desktop_orientation"
+
+// BotDesktopTypeLabel is the device class a bot can read: linux, tablet, or
+// phone. The stored desktop type stays empty for Linux; this label does not.
+func BotDesktopTypeLabel(kind string) string {
+	switch strings.TrimSpace(kind) {
+	case BotDesktopTypeAndroidTablet:
+		return "tablet"
+	case BotDesktopTypeAndroidPhone:
+		return "phone"
+	default:
+		return "linux"
+	}
+}
+
+// BotDesktopTypeName is the human name of a device class, in the language the
+// bot's screen answer uses: Linux 电脑桌面, Android 平板, or 手机.
+func BotDesktopTypeName(kind string) string {
+	switch strings.TrimSpace(kind) {
+	case BotDesktopTypeAndroidTablet:
+		return "Android 平板"
+	case BotDesktopTypeAndroidPhone:
+		return "手机"
+	default:
+		return "Linux 电脑桌面"
+	}
+}
+
+// BotDesktopOrientationName is 横屏 or 竖屏. An empty orientation is the
+// device's natural one: a tablet is wide, a phone and a Linux desktop are tall.
+func BotDesktopOrientationName(kind, orientation string) string {
+	switch strings.ToLower(strings.TrimSpace(orientation)) {
+	case "landscape":
+		return "横屏"
+	case "portrait":
+		return "竖屏"
+	}
+	if strings.TrimSpace(kind) == BotDesktopTypeAndroidTablet {
+		return "横屏"
+	}
+	return "竖屏"
+}
+
 var botIDPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,80}$`)
 
 // ValidBotID reports whether a bot id can be part of a desktop user.

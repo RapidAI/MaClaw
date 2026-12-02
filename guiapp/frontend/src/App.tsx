@@ -240,6 +240,7 @@ import {
 } from './utils/latexTemplates';
 import { openNewTaskWizard } from './components/ai/task-config/openNewTaskWizard';
 import { BotLocalAccessPrompt } from './components/bots/BotLocalAccessPrompt';
+import { AndroidQRScanDialog } from './components/bots/AndroidQRScanDialog';
 import type { PendingExpertOpen } from './components/ai/usePendingAssistantTabOpen';
 
 const APP_VERSION = appVersion
@@ -7613,6 +7614,7 @@ ${instruction}`;
             {showToast && (
                 <div key={toastKey} className="toast" style={{ animationDuration: `${toastDuration}ms` }}>{toastMessage}</div>
             )}
+            <AndroidQRScanDialog />
                 </div>
             </div>
         </div>

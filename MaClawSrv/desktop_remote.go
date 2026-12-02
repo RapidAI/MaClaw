@@ -750,6 +750,7 @@ var (
 	desktopReleasePlans  = map[string]desktopReleasePlan{}
 	desktopHandoff       sync.Map
 	desktopAttention     sync.Map
+	desktopScan          sync.Map
 	// desktopUserGates keep one user's stop and the next start apart.
 	// Stopping writes the website login. Starting during that write would
 	// open another browser and leave the login behind.
@@ -771,6 +772,14 @@ type desktopAccount struct {
 // its cloud desktop. hub_user_id and hub_tenant_id are that person. The
 // MaClawSrv connection token may belong to a different service tenant.
 var desktopUserByInstance sync.Map
+
+// desktopDeviceByInstance and desktopOrientationByInstance remember the
+// device class and last rotation Hub wrote on the instance, so screen_info
+// can name them before desktopd has a live redroid display.
+var (
+	desktopDeviceByInstance      sync.Map
+	desktopOrientationByInstance sync.Map
+)
 
 // desktopPrincipalByInstance maps an instance to the MaClawSrv principal
 // that owns its runs (the caller's own account, not the desktop's Hub
@@ -808,6 +817,12 @@ func rememberDesktopOwner(instanceID string, metadata map[string]string, fallbac
 	if metadata != nil {
 		if instanceID != "" {
 			desktopNoDesktopByInstance.Store(instanceID, strings.TrimSpace(metadata["hub_bot_desktop"]) == desktop.BotDesktopModeNone)
+			if kind := strings.TrimSpace(metadata[desktop.BotDesktopTypeMetadataKey]); desktop.BotDesktopTypeIsAndroid(kind) {
+				desktopDeviceByInstance.Store(instanceID, kind)
+			}
+			if orient := strings.TrimSpace(metadata[desktop.BotDesktopOrientationMetadataKey]); orient != "" {
+				desktopOrientationByInstance.Store(instanceID, orient)
+			}
 		}
 		if user := strings.TrimSpace(metadata["hub_user_id"]); desktop.ValidUserID(user) {
 			account.UserID = desktopBotUser(user, metadata)
@@ -879,6 +894,43 @@ func noteDesktopAttention(tenantID, userID, instanceID, reason string) {
 		return
 	}
 	desktopAttention.Store(desktopHandoffKey(tenantID, userID, instanceID), reason)
+}
+
+// desktopScanNotice is a pending GUI scan popup. Direction is to_android or
+// to_gui. The bot stores it; the GUI opens the dialog and then clears it.
+type desktopScanNotice struct {
+	Reason    string
+	Direction string
+}
+
+func noteDesktopScan(tenantID, userID, instanceID, reason, direction string) {
+	reason = strings.TrimSpace(reason)
+	direction = strings.TrimSpace(direction)
+	if reason == "" || (direction != "to_android" && direction != "to_gui") {
+		return
+	}
+	desktopScan.Store(desktopHandoffKey(tenantID, userID, instanceID), desktopScanNotice{Reason: reason, Direction: direction})
+}
+
+func peekDesktopScan(tenantID, userID, instanceID string) (desktopScanNotice, bool) {
+	value, ok := desktopScan.Load(desktopHandoffKey(tenantID, userID, instanceID))
+	if !ok {
+		return desktopScanNotice{}, false
+	}
+	notice, _ := value.(desktopScanNotice)
+	if notice.Reason == "" {
+		return desktopScanNotice{}, false
+	}
+	return notice, true
+}
+
+func takeDesktopScan(tenantID, userID, instanceID string) (desktopScanNotice, bool) {
+	value, ok := desktopScan.LoadAndDelete(desktopHandoffKey(tenantID, userID, instanceID))
+	if !ok {
+		return desktopScanNotice{}, false
+	}
+	notice, _ := value.(desktopScanNotice)
+	return notice, notice.Reason != ""
 }
 
 func takeDesktopTurn(tenantID, userID, instanceID string) (bool, string) {

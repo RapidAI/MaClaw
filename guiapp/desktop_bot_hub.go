@@ -229,6 +229,9 @@ type DesktopBotInfo struct {
 	DesktopMode string `json:"desktop_mode,omitempty"`
 	// NodeID is the local computer this bot uses. Empty is the cloud computer.
 	NodeID string `json:"node_id,omitempty"`
+	// DesktopType is the bound desktop kind: empty/linux for the remote Linux
+	// desktop, or android_tablet/android_phone. Fixed at create time.
+	DesktopType string `json:"desktop_type,omitempty"`
 }
 
 // DesktopBotWatch is one watch poll result: the live noVNC page for this
@@ -242,6 +245,8 @@ type DesktopBotWatch struct {
 	UserControl     bool   `json:"user_control"`
 	InputGranted    bool   `json:"input_granted"`
 	AttentionReason string `json:"attention_reason,omitempty"`
+	ScanReason      string `json:"scan_reason,omitempty"`
+	ScanDirection   string `json:"scan_direction,omitempty"`
 	DesktopMode     string `json:"desktop_mode,omitempty"`
 	DesktopState    string `json:"desktop_state,omitempty"`
 	Code            string `json:"code,omitempty"`
@@ -298,6 +303,104 @@ type DesktopBotHandBack struct {
 // every few seconds while a desktop panel is open; each call refreshes the
 // Hub-side view hold, so the desktop stays up while a human is watching or
 // taking over instead of going black the moment the last command finishes.
+// AndroidQRScanRequest is the popup payload. Direction to_android asks for a
+// screenshot box or this computer's camera. Direction to_gui shows the bot
+// screen so another device can scan it.
+type AndroidQRScanRequest struct {
+	ID        string `json:"id"`
+	BotID     string `json:"bot_id"`
+	Reason    string `json:"reason"`
+	Direction string `json:"direction"`
+}
+
+// AndroidQRScanResult is what the popup returns. Cancelled means the person
+// closed it. FrameJPEG is the chosen camera or region frame. ImageBase64 is
+// the bot screen when direction is to_gui.
+type AndroidQRScanResult struct {
+	Cancelled   bool   `json:"cancelled"`
+	Source      string `json:"source,omitempty"`
+	FrameJPEG   string `json:"frame_jpeg,omitempty"`
+	ImageBase64 string `json:"image_base64,omitempty"`
+	MIME        string `json:"mime,omitempty"`
+}
+
+func (a *App) askAndroidQRScan(botID, reason, direction string) (AndroidQRScanResult, error) {
+	if a == nil || !a.hasWailsEventsContext() {
+		return AndroidQRScanResult{}, fmt.Errorf("scan popup is unavailable")
+	}
+	frontendConfirmMu.Lock()
+	frontendConfirmSeq++
+	id := fmt.Sprintf("android_qr_%d", frontendConfirmSeq)
+	ch := make(chan AndroidQRScanResult, 1)
+	androidQRWaiters[id] = ch
+	frontendConfirmMu.Unlock()
+	defer func() {
+		frontendConfirmMu.Lock()
+		delete(androidQRWaiters, id)
+		frontendConfirmMu.Unlock()
+	}()
+	a.emitEvent(EventAndroidQRScan, AndroidQRScanRequest{
+		ID: id, BotID: strings.TrimSpace(botID), Reason: strings.TrimSpace(reason), Direction: direction,
+	})
+	select {
+	case got := <-ch:
+		return got, nil
+	case <-time.After(frontendConfirmTimeout):
+		return AndroidQRScanResult{Cancelled: true}, fmt.Errorf("scan popup timed out")
+	}
+}
+
+// ResolveAndroidQRScan delivers the popup answer. The frame itself is pushed
+// by SubmitAndroidQRFrame; this only records the choice or a cancel.
+func (a *App) ResolveAndroidQRScan(id, source string, cancelled bool) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return fmt.Errorf("scan id is required")
+	}
+	frontendConfirmMu.Lock()
+	ch, ok := androidQRWaiters[id]
+	frontendConfirmMu.Unlock()
+	if !ok {
+		return fmt.Errorf("scan expired or already handled")
+	}
+	select {
+	case ch <- AndroidQRScanResult{Cancelled: cancelled, Source: strings.TrimSpace(source)}:
+	default:
+	}
+	return nil
+}
+
+// SubmitAndroidQRFrame sends one JPEG from the screenshot box or this
+// computer's camera to the Android virtual camera. It does not open a Linux
+// desktop and does not touch :20 or :6081.
+func (a *App) SubmitAndroidQRFrame(botID, frameJPEG string) error {
+	botID = strings.TrimSpace(botID)
+	frameJPEG = strings.TrimSpace(frameJPEG)
+	if botID == "" || frameJPEG == "" {
+		return fmt.Errorf("bot id and frame are required")
+	}
+	return a.desktopBotCall(context.Background(), http.MethodPost, "/api/v1/bots/"+url.PathEscape(botID)+"/desktop/qr-scan", map[string]any{
+		"direction":  "to_android",
+		"frame_jpeg": frameJPEG,
+	}, nil, 30*time.Second)
+}
+
+// FetchAndroidQRScreen returns one bot-screen PNG so another device can scan
+// the QR the Android app is showing.
+func (a *App) FetchAndroidQRScreen(botID string) (*AndroidQRScanResult, error) {
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
+		return nil, fmt.Errorf("bot id is required")
+	}
+	var out AndroidQRScanResult
+	if err := a.desktopBotCall(context.Background(), http.MethodPost, "/api/v1/bots/"+url.PathEscape(botID)+"/desktop/qr-scan", map[string]any{
+		"direction": "to_gui",
+	}, &out, 30*time.Second); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 func (a *App) WatchDesktopBot(botID string, epoch int) (*DesktopBotWatch, error) {
 	return a.watchOrWakeDesktopBot(botID, epoch, false)
 }
@@ -514,6 +617,9 @@ type hubBot struct {
 	DesktopMode string `json:"desktop_mode,omitempty"`
 	// NodeID is the local computer this bot uses. Empty is the cloud computer.
 	NodeID string `json:"node_id,omitempty"`
+	// DesktopType is empty/linux for the remote Linux desktop, or
+	// android_tablet/android_phone for a redroid container.
+	DesktopType string `json:"desktop_type,omitempty"`
 }
 
 func (a *App) DesktopBotAccess() (*DesktopBotAccess, error) {
@@ -580,14 +686,14 @@ func desktopBotSettingsBody(name, description, color, shape string) map[string]s
 }
 
 func (a *App) CreateDesktopBot(name, description, color, shape string) (*DesktopBotInfo, error) {
-	return a.createDesktopBot(name, description, color, shape, true, "", false)
+	return a.createDesktopBot(name, description, color, shape, true, "", false, "")
 }
 
 // desktopBotCreateBody is the create payload. desktop is a bool, so it cannot
 // ride in the string map used for rename. nodeID is sent only when this bot
 // needs a computer and the dialog picked a server; empty then means the
 // cloud computer. A bot without a computer does not pick a server.
-func desktopBotCreateBody(name, description, color, shape string, needsComputer bool, nodeID string, chooseNode bool) map[string]any {
+func desktopBotCreateBody(name, description, color, shape string, needsComputer bool, nodeID string, chooseNode bool, desktopType string) map[string]any {
 	body := map[string]any{"name": name, "description": description, "desktop": needsComputer}
 	if c := strings.TrimSpace(color); c != "" {
 		body["color"] = c
@@ -598,12 +704,19 @@ func desktopBotCreateBody(name, description, color, shape string, needsComputer 
 	if chooseNode && needsComputer {
 		body["node_id"] = strings.TrimSpace(nodeID)
 	}
+	// The desktop kind only makes sense on a computer bot; Hub stores it and
+	// stamps it on the instance metadata for MaClawSrv/desktopd.
+	if needsComputer {
+		if dt := strings.TrimSpace(desktopType); dt != "" {
+			body["desktop_type"] = dt
+		}
+	}
 	return body
 }
 
-func (a *App) createDesktopBot(name, description, color, shape string, needsComputer bool, nodeID string, chooseNode bool) (*DesktopBotInfo, error) {
+func (a *App) createDesktopBot(name, description, color, shape string, needsComputer bool, nodeID string, chooseNode bool, desktopType string) (*DesktopBotInfo, error) {
 	var bot hubBot
-	err := a.desktopBotCall(context.Background(), http.MethodPost, "/api/v1/bots", desktopBotCreateBody(name, description, color, shape, needsComputer, nodeID, chooseNode), &bot, 30*time.Second)
+	err := a.desktopBotCall(context.Background(), http.MethodPost, "/api/v1/bots", desktopBotCreateBody(name, description, color, shape, needsComputer, nodeID, chooseNode, desktopType), &bot, 30*time.Second)
 	if err != nil {
 		return nil, err
 	}
@@ -615,7 +728,14 @@ func (a *App) createDesktopBot(name, description, color, shape string, needsComp
 // needsComputer is true, and a no-computer bot when it is false. nodeID
 // picks one of the caller's local servers. Empty is the cloud computer.
 func (a *App) CreateDesktopBotWithComputer(name, description, color, shape string, needsComputer bool, nodeID string) (*DesktopBotInfo, error) {
-	return a.createDesktopBot(name, description, color, shape, needsComputer, nodeID, true)
+	return a.createDesktopBot(name, description, color, shape, needsComputer, nodeID, true, "")
+}
+
+// CreateDesktopBotWithKind is CreateDesktopBotWithComputer plus the bound
+// desktop kind: empty/linux for the remote Linux desktop, or
+// android_tablet/android_phone for a redroid container.
+func (a *App) CreateDesktopBotWithKind(name, description, color, shape string, needsComputer bool, nodeID, desktopType string) (*DesktopBotInfo, error) {
+	return a.createDesktopBot(name, description, color, shape, needsComputer, nodeID, true, desktopType)
 }
 
 // RenameDesktopBot updates name/description and, when given, the badge look.
@@ -4089,6 +4209,7 @@ func desktopBotInfo(bot hubBot) DesktopBotInfo {
 		Shape:       strings.TrimSpace(bot.Shape),
 		DesktopMode: strings.TrimSpace(bot.DesktopMode),
 		NodeID:      strings.TrimSpace(bot.NodeID),
+		DesktopType: strings.TrimSpace(bot.DesktopType),
 	}
 }
 

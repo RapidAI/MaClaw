@@ -26,6 +26,9 @@ export const EVENT_TOKEN_BANK_CREDIT = "token-bank-credit";
 /** Backend asks the desktop UI to present a custom confirm dialog. */
 export const EVENT_SHOW_CONFIRM = "show-confirm";
 
+/** Android bot asked the desktop to scan a QR. Payload: {id, bot_id, reason, direction}. */
+export const EVENT_ANDROID_QR_SCAN = "android-qr-scan";
+
 /** Companion event emitted together with EVENT_PROJECT_INDEX_CHANGED. */
 export const EVENT_TASKS_CHANGED = "tasks:changed";
 

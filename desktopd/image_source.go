@@ -9,12 +9,19 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib/desktop"
 )
 
 // DefaultImageSource is the public build of desktopd/image/Dockerfile.v2
 // (.github/workflows/desktop-image.yml). When maclaw-gui:2 is missing on the
 // Docker host, desktopd pulls this reference and tags it maclaw-gui:2.
 const DefaultImageSource = "ghcr.io/rapidai/maclaw-gui:2"
+
+// DefaultRedroidImageSource is the public Android 12 image a missing
+// maclaw-redroid:12 is pulled from. It is inventoried beside the Linux
+// desktop source and is never used to start a Linux desktop.
+const DefaultRedroidImageSource = desktop.RedroidImageSource
 
 // DefaultImagePullTimeout bounds one source pull. The image is ~800 MB
 // compressed; slow uplinks (mainland China to ghcr.io) need the margin.
@@ -40,6 +47,12 @@ func imageContractScript(image string) string {
 	if image == "" {
 		image = DefaultImage
 	}
+	if image == desktop.RedroidImage {
+		// redroid's entrypoint is Android init, not a shell. The contract is
+		// the init binary and the adbd port the container always publishes.
+		// The Linux desktop tools must not be required here.
+		return `test -x /init && test -d /system && echo redroid-contract-ok`
+	}
 	return `test -f /desktop_supervisor.py && test -f /usr/share/novnc/vnc.html && ` +
 		`for tool in python3 Xvfb x11vnc websockify xdotool chromium startxfce4 dbus-launch import; do ` +
 		`command -v "$tool" >/dev/null || { echo "Image is missing $tool. This is not a desktop image. Change DESKTOPD_IMAGE_SOURCE and pull again. Do not tag it as ` + image + `."; exit 1; }; done`
@@ -47,9 +60,9 @@ func imageContractScript(image string) string {
 
 // ParseImageSources reads DESKTOPD_IMAGE_SOURCE:
 //
-//	""                         -> maclaw-gui:2 from DefaultImageSource
+//	""                         -> maclaw-gui:2 and maclaw-redroid:12 from their defaults
 //	"off" / "none" / "0"       -> no source pulls (build the image on the host)
-//	"<ref>"                    -> maclaw-gui:2 from <ref>
+//	"<ref>"                    -> maclaw-gui:2 from <ref>; redroid keeps its default
 //	"<local>=<ref>[,...]"      -> each local image name from its own ref
 //
 // A ref may pin a digest: ghcr.io/rapidai/maclaw-gui@sha256:<digest> (or
@@ -58,7 +71,7 @@ func ParseImageSources(raw string) (map[string]string, error) {
 	raw = strings.TrimSpace(raw)
 	switch strings.ToLower(raw) {
 	case "":
-		return map[string]string{DefaultImage: DefaultImageSource}, nil
+		return defaultImageSources(), nil
 	case "off", "none", "0", "false", "disabled":
 		return nil, nil
 	}
@@ -83,7 +96,19 @@ func ParseImageSources(raw string) (map[string]string, error) {
 	if len(out) == 0 {
 		return nil, nil
 	}
+	// A Linux-only override must not drop the Android image from the same
+	// inventory. An explicit maclaw-redroid entry still wins.
+	if _, ok := out[desktop.RedroidImage]; !ok {
+		out[desktop.RedroidImage] = DefaultRedroidImageSource
+	}
 	return out, nil
+}
+
+func defaultImageSources() map[string]string {
+	return map[string]string{
+		DefaultImage:         DefaultImageSource,
+		desktop.RedroidImage: DefaultRedroidImageSource,
+	}
 }
 
 // validImageRef rejects values docker would read as flags or that could not
@@ -283,11 +308,49 @@ func (s *Service) pullImageFromSource(image, source string) error {
 		log.Printf("[desktopd] image %s appeared while pulling %s; keeping the local image", image, source)
 		return nil
 	}
+	// Pin before the local name. A failed pin must leave the name missing so
+	// the next request retries it; a name that is already present is never
+	// pulled again.
+	if err := s.keepImageGeneration(ctx, image, id); err != nil {
+		return fail("retain", err)
+	}
 	if _, err := s.docker(ctx, "tag", id, image); err != nil {
 		return fail("tag", err)
 	}
 	log.Printf("[desktopd] image %s ready from %s (%s) in %s", image, source, id, time.Since(started).Round(time.Second))
 	return nil
+}
+
+// keepImageGeneration pins the pulled Android id as maclaw-redroid:12-<id>
+// before the local name is tagged. A present local image is never pulled
+// over, same as maclaw-gui:2, so this does not move that name aside.
+// Replacing an existing Android image, and keeping the old one as
+// maclaw-redroid:12-prev, is remote_deploy.sh. Linux pins stay in the image
+// workflow.
+func (s *Service) keepImageGeneration(ctx context.Context, image, id string) error {
+	pin := imageGenerationTag(image, id)
+	if pin == "" {
+		return nil
+	}
+	if _, err := s.docker(ctx, "tag", id, pin); err != nil {
+		return err
+	}
+	log.Printf("[desktopd] retained %s as %s", image, pin)
+	return nil
+}
+
+// imageGenerationTag is the retained pin for one pulled image id. Only the
+// Android image is pinned here; Linux pins are published by the image
+// workflow and must not gain a second local tag from a desktop request.
+func imageGenerationTag(image, id string) string {
+	if image != desktop.RedroidImage {
+		return ""
+	}
+	id = strings.TrimPrefix(strings.TrimSpace(id), "sha256:")
+	if len(id) < 12 {
+		return ""
+	}
+	return desktop.RedroidImage + "-" + id[:12]
 }
 
 // ImagePullStatuses reports each configured source for the admin panel.

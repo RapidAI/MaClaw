@@ -123,8 +123,10 @@ func Handler(svc *Service, token, stateDir string, proxyKeys *ProxyKeySource, eg
 			ShmSize  string `json:"shm_size"`
 			// ProxyMode is the Hub's effective mode for this user; it
 			// restores the mode after a host restart lost or never had it.
-			ProxyMode  string `json:"proxy_mode"`
-			WakeReason string `json:"wake_reason"`
+			ProxyMode   string `json:"proxy_mode"`
+			WakeReason  string `json:"wake_reason"`
+			DesktopType string `json:"desktop_type"`
+			Orientation string `json:"orientation"`
 		}
 		if !decodeBody(w, r, &in) {
 			return
@@ -135,7 +137,8 @@ func Handler(svc *Service, token, stateDir string, proxyKeys *ProxyKeySource, eg
 		session, err := svc.OpenSession(r.Context(), Spec{
 			TenantID: in.TenantID, UserID: in.UserID, Image: in.Image,
 			Memory: in.Memory, CPUs: in.CPUs, ShmSize: in.ShmSize,
-			WakeReason: in.WakeReason,
+			WakeReason: in.WakeReason, DesktopType: in.DesktopType,
+			Orientation: in.Orientation,
 		})
 		if err != nil {
 			writeServiceErr(w, err)
@@ -222,13 +225,15 @@ func Handler(svc *Service, token, stateDir string, proxyKeys *ProxyKeySource, eg
 			return
 		}
 		var in struct {
-			TenantID   string `json:"tenant_id"`
-			UserID     string `json:"user_id"`
-			Image      string `json:"image"`
-			Memory     string `json:"memory"`
-			CPUs       string `json:"cpus"`
-			ShmSize    string `json:"shm_size"`
-			WakeReason string `json:"wake_reason"`
+			TenantID    string `json:"tenant_id"`
+			UserID      string `json:"user_id"`
+			Image       string `json:"image"`
+			Memory      string `json:"memory"`
+			CPUs        string `json:"cpus"`
+			ShmSize     string `json:"shm_size"`
+			WakeReason  string `json:"wake_reason"`
+			DesktopType string `json:"desktop_type"`
+			Orientation string `json:"orientation"`
 		}
 		if !decodeBody(w, r, &in) {
 			return
@@ -236,7 +241,8 @@ func Handler(svc *Service, token, stateDir string, proxyKeys *ProxyKeySource, eg
 		err := svc.Ensure(r.Context(), Spec{
 			TenantID: in.TenantID, UserID: in.UserID, Image: in.Image,
 			Memory: in.Memory, CPUs: in.CPUs, ShmSize: in.ShmSize,
-			WakeReason: in.WakeReason,
+			WakeReason: in.WakeReason, DesktopType: in.DesktopType,
+			Orientation: in.Orientation,
 		})
 		if err != nil {
 			writeServiceErr(w, err)

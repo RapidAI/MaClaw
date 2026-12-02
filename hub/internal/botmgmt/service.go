@@ -129,6 +129,14 @@ type Bot struct {
 	// NodeID is the Bot node whose srv owns this bot. Empty keeps the
 	// tenant's public MaClawSrv connection.
 	NodeID string `json:"node_id,omitempty"`
+	// DesktopType is the desktop kind this bot was created with: empty for
+	// the Linux remote desktop, or android_tablet/android_phone for a redroid
+	// container. It is fixed at create time. See desktop.NormalizeDesktopType.
+	DesktopType string `json:"desktop_type,omitempty"`
+	// Orientation is the last rotation this bot applied: portrait or
+	// landscape. Empty is the device's natural orientation. A rotation
+	// updates it so the next screen read and the next container open agree.
+	Orientation string `json:"orientation,omitempty"`
 	// Color and Shape are the bot's badge look chosen in the GUI, stored
 	// here so it follows the account across computers. Empty is "not set";
 	// the GUI then derives a default. See bot_appearance.go.
@@ -595,7 +603,7 @@ func (s *Service) countInstances(ctx context.Context, rec record, bearer string)
 }
 
 func (s *Service) CreateBot(ctx context.Context, tenantID, name, description string) (Bot, error) {
-	return s.createBot(ctx, tenantID, "", name, description, false, nil, nil)
+	return s.createBot(ctx, tenantID, "", name, description, false, nil, nil, "")
 }
 
 func (s *Service) UpdateBot(ctx context.Context, tenantID, botID, name, description string) (Bot, error) {

@@ -148,7 +148,12 @@ func PostBotUserHandler(svc *botmgmt.Service, pool *desktoppool.Pool, reg *edgen
 			// Empty is the cloud computer. A local id must be one of the
 			// caller's own desktop servers that has MaClawSrv.
 			NodeID *string `json:"node_id"`
+			// DesktopType binds one desktop kind to this bot: linux (or absent)
+			// for the remote Linux desktop, android_tablet or android_phone for
+			// a redroid container. It applies only while a desktop is wanted.
+			DesktopType string `json:"desktop_type"`
 		}
+
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			writeError(w, http.StatusBadRequest, "INVALID_BOT_SETTINGS", "invalid bot settings")
 			return
@@ -163,17 +168,25 @@ func PostBotUserHandler(svc *botmgmt.Service, pool *desktoppool.Pool, reg *edgen
 		}
 		var bot botmgmt.Bot
 		var err error
-		// A bot without a computer does not choose a server. The pin, when
-		// there is one, still decides which srv creates the instance.
-		if in.NodeID != nil && wantDesktop {
-			nodeID := strings.TrimSpace(*in.NodeID)
-			if nodeID != "" {
-				if err := userOwnsDesktopNode(r.Context(), pool, reg, principal.TenantID, principal.UserID, nodeID); err != nil {
-					writeError(w, http.StatusBadRequest, "INVALID_BOT_SETTINGS", err.Error())
-					return
+		// A bot without a computer does not choose a server or a desktop kind.
+		// The pin, when there is one, still decides which srv creates the
+		// instance.
+		desktopType := ""
+		if wantDesktop {
+			desktopType = in.DesktopType
+		}
+		if (in.NodeID != nil || desktopType != "") && wantDesktop {
+			nodeID := ""
+			if in.NodeID != nil {
+				nodeID = strings.TrimSpace(*in.NodeID)
+				if nodeID != "" {
+					if err := userOwnsDesktopNode(r.Context(), pool, reg, principal.TenantID, principal.UserID, nodeID); err != nil {
+						writeError(w, http.StatusBadRequest, "INVALID_BOT_SETTINGS", err.Error())
+						return
+					}
 				}
 			}
-			bot, err = svc.CreateBotForUserOnNode(r.Context(), principal.TenantID, principal.UserID, in.Name, in.Description, &wantDesktop, nodeID)
+			bot, err = svc.CreateBotForUserDesktopKind(r.Context(), principal.TenantID, principal.UserID, in.Name, in.Description, &wantDesktop, nodeID, desktopType)
 		} else {
 			bot, err = svc.CreateBotForUserDesktop(r.Context(), principal.TenantID, principal.UserID, in.Name, in.Description, &wantDesktop)
 		}
@@ -503,6 +516,10 @@ func GetBotRunHandler(svc *botmgmt.Service, identity botAuthenticator) http.Hand
 			activity := svc.DesktopRunActivity(principal.TenantID, principal.UserID, r.PathValue("id"), r.PathValue("runID"))
 			if activity != "" {
 				running["activity"] = activity
+			}
+			if reason, direction := svc.DesktopRunScan(principal.TenantID, principal.UserID, r.PathValue("id"), r.PathValue("runID")); reason != "" && direction != "" {
+				running["scan_reason"] = reason
+				running["scan_direction"] = direction
 			}
 			if line := svc.DesktopRunStatusLine(principal.TenantID, principal.UserID, r.PathValue("id"), r.PathValue("runID")); line != "" {
 				running["status_line"] = line
@@ -847,6 +864,10 @@ func desktopWatchBody(r *http.Request, svc *botmgmt.Service, tenantID, userID, b
 		"input_granted":    svc.DesktopInputGranted(r.Context(), tenantID, userID, botID, machineID),
 		"attention_reason": svc.DesktopAttention(tenantID, userID, botID),
 		"desktop_mode":     botDesktopModeOf(r, svc, tenantID, userID, botID),
+	}
+	if reason, direction := svc.DesktopBotScan(tenantID, userID, botID); reason != "" && direction != "" {
+		body["scan_reason"] = reason
+		body["scan_direction"] = direction
 	}
 	pictureUser := userID
 	if desktopUser := svc.DesktopUserForBot(tenantID, userID, botID); desktopUser != "" {

@@ -61,3 +61,29 @@ func (s *Service) DesktopAttention(tenantID, userID, botID string) string {
 	}
 	return strings.TrimSpace(s.desktopAttention[desktopAttentionKey(tenantID, userID, botID)])
 }
+
+// DesktopBotScan is the pending GUI scan popup for this bot, if one is current.
+func (s *Service) DesktopBotScan(tenantID, userID, botID string) (string, string) {
+	if s == nil {
+		return "", ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, state := range s.desktopAdmits {
+		if state == nil || state.botID != strings.TrimSpace(botID) {
+			continue
+		}
+		state.mu.Lock()
+		reason, direction, done := state.scanReason, state.scanDirection, state.done
+		state.mu.Unlock()
+		if done {
+			continue
+		}
+		reason = strings.TrimSpace(reason)
+		direction = strings.TrimSpace(direction)
+		if reason != "" && (direction == "to_android" || direction == "to_gui") {
+			return reason, direction
+		}
+	}
+	return "", ""
+}

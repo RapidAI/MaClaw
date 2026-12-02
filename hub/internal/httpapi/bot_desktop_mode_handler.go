@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/RapidAI/CodeClaw/hub/internal/botmgmt"
+	"github.com/RapidAI/CodeClaw/hub/internal/desktoppool"
 )
 
 // PutBotDesktopModeAdminHandler PUT /api/admin/bots/{id}/desktop-mode
@@ -237,5 +238,44 @@ func PostBotDesktopMaterialHandler(svc *botmgmt.Service, identity botAuthenticat
 			return
 		}
 		writeJSON(w, http.StatusOK, up)
+	}
+}
+
+// PostBotDesktopQRScanHandler POST /api/v1/bots/{id}/desktop/qr-scan
+// direction=to_android writes frame_jpeg into the Android virtual camera.
+// direction=to_gui returns one bot-screen PNG for another device to scan.
+// Linux desktops are rejected here; they keep the noVNC takeover path.
+func PostBotDesktopQRScanHandler(pool *desktoppool.Pool, bots *botmgmt.Service, identity botAuthenticator) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		principal, ok := botMachine(w, r, identity)
+		if !ok || pool == nil || bots == nil {
+			if ok {
+				writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "desktop service store is unavailable")
+			}
+			return
+		}
+		var in struct {
+			Direction string `json:"direction"`
+			FrameJPEG string `json:"frame_jpeg"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, (2<<20)+64<<10)).Decode(&in); err != nil {
+			writeError(w, http.StatusBadRequest, "INVALID_DESKTOP_SERVICE", "invalid qr scan request")
+			return
+		}
+		desktopUser, err := bots.DesktopUserForScan(r.Context(), principal.TenantID, principal.UserID, r.PathValue("id"))
+		if err != nil {
+			writeBotUserError(w, r, principal, err, "")
+			return
+		}
+		out, err := pool.Ctl(r.Context(), principal.TenantID, desktopUser, "", map[string]any{
+			"op":         desktop.CtlQRScan,
+			"direction":  strings.TrimSpace(in.Direction),
+			"frame_jpeg": in.FrameJPEG,
+		})
+		if err != nil {
+			writeDesktopError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, out)
 	}
 }

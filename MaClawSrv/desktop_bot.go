@@ -96,6 +96,54 @@ func requestDesktopTakeover(ctx context.Context, scope agentruntime.Scope, reaso
 		". Do not use the desktop any more in this turn. End your turn now with one short, friendly sentence in your own voice telling them what to do. Do not tell them to press 交还: the desktop comes back to you by itself once they are signed in, have published, or stop touching it, and you continue then.", nil
 }
 
+// desktopQRScanAsker is the MaClaw GUI popup. Production leaves it nil and
+// records the request for the GUI poll. Tests set it so a scan request is
+// proven not to write a camera frame through desktopd.
+var desktopQRScanAsker func(ctx context.Context, scope agentruntime.Scope, reason, direction string) (string, error)
+
+// requestDesktopQRScan asks the MaClaw GUI to open the scan popup. It does
+// not write a frame and does not call the Android virtual camera. The person
+// chooses a movable screenshot box or this computer's camera; the GUI then
+// posts that JPEG. direction=to_gui only asks the GUI to show the bot screen.
+// Linux desktops keep request_takeover.
+func requestDesktopQRScan(ctx context.Context, scope agentruntime.Scope, reason, direction string) (string, error) {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		return "", fmt.Errorf("request_scan requires reason")
+	}
+	if !desktopIsolatedBot(scope) {
+		return "", fmt.Errorf("request_scan is only for an android tablet or phone; a linux desktop uses request_takeover")
+	}
+	direction = strings.TrimSpace(direction)
+	if direction == "" {
+		direction = "to_android"
+	}
+	if direction != "to_android" && direction != "to_gui" {
+		return "", fmt.Errorf("request_scan direction must be to_android or to_gui")
+	}
+	if desktopQRScanAsker != nil {
+		return desktopQRScanAsker(ctx, scope, reason, direction)
+	}
+	noteDesktopScan(scope.TenantID, scope.UserID, scope.InstanceID, reason, direction)
+	desktopEmitNote(scope, "qr_scan_request", "human", reason)
+	if direction == "to_gui" {
+		return "Scan popup opened in MaClaw. The bot screen is shown there so another device can scan it. Android is not choosing the source.", nil
+	}
+	return "Scan popup opened in MaClaw. The person chooses a movable screenshot box or this computer's camera. Only that chosen frame is sent to the Android virtual camera.", nil
+}
+
+func desktopCtlText(out map[string]any) string {
+	if out == nil {
+		return ""
+	}
+	for _, key := range []string{"message", "output", "error"} {
+		if text, ok := out[key].(string); ok && strings.TrimSpace(text) != "" {
+			return strings.TrimSpace(text)
+		}
+	}
+	return ""
+}
+
 // desktopBotYield stops an isolated bot's desktop action while the person
 // has its display: a takeover is open, or someone typed or clicked there in
 // the last seconds (auto-yield).

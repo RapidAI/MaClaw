@@ -37,3 +37,18 @@ func TestDesktopRunActivityKeepsOnlyAStepPhrase(t *testing.T) {
 		t.Fatal("a missing run returned a phrase")
 	}
 }
+
+func TestDesktopBotScanReturnsPendingPopup(t *testing.T) {
+	svc := &Service{desktopAdmits: map[string]*desktopAdmitState{}}
+	state := &desktopAdmitState{botID: "bot_1"}
+	svc.desktopAdmits[desktopAdmitKey("t", "u", "bot_1", "run_1")] = state
+	svc.rememberDesktopScan(state, "请扫登录码", "to_android")
+	reason, direction := svc.DesktopBotScan("t", "u", "bot_1")
+	if reason != "请扫登录码" || direction != "to_android" {
+		t.Fatalf("scan %q %q", reason, direction)
+	}
+	svc.rememberDesktopScan(state, "请扫登录码", "sideways")
+	if reason, direction = svc.DesktopBotScan("t", "u", "bot_1"); reason != "" || direction != "" {
+		t.Fatalf("bad direction stayed %q %q", reason, direction)
+	}
+}

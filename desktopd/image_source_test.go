@@ -6,6 +6,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib/desktop"
 )
 
 const testSource = "ghcr.io/rapidai/maclaw-gui:2"
@@ -73,6 +75,11 @@ func (f *pullDocker) run(ctx context.Context, args ...string) (string, error) {
 		f.local[args[2]] = true
 		f.mu.Unlock()
 		return "", nil
+	case args[0] == "rmi":
+		f.mu.Lock()
+		delete(f.local, args[len(args)-1])
+		f.mu.Unlock()
+		return "", nil
 	}
 	return "", nil
 }
@@ -104,14 +111,14 @@ func TestParseImageSources(t *testing.T) {
 		want map[string]string
 		bad  bool
 	}{
-		{"", map[string]string{"maclaw-gui:2": DefaultImageSource}, false},
+		{"", map[string]string{"maclaw-gui:2": DefaultImageSource, "maclaw-redroid:12": DefaultRedroidImageSource}, false},
 		{"off", nil, false},
 		{"OFF", nil, false},
 		{"none", nil, false},
-		{"registry.example.com/maclaw-gui:2", map[string]string{"maclaw-gui:2": "registry.example.com/maclaw-gui:2"}, false},
-		{"ghcr.io/rapidai/maclaw-gui@sha256:4078a47c", map[string]string{"maclaw-gui:2": "ghcr.io/rapidai/maclaw-gui@sha256:4078a47c"}, false},
+		{"registry.example.com/maclaw-gui:2", map[string]string{"maclaw-gui:2": "registry.example.com/maclaw-gui:2", "maclaw-redroid:12": DefaultRedroidImageSource}, false},
+		{"ghcr.io/rapidai/maclaw-gui@sha256:4078a47c", map[string]string{"maclaw-gui:2": "ghcr.io/rapidai/maclaw-gui@sha256:4078a47c", "maclaw-redroid:12": DefaultRedroidImageSource}, false},
 		{"maclaw-gui:2=ghcr.io/rapidai/maclaw-gui:2-cc24156, maclaw-gui:3=ghcr.io/rapidai/maclaw-gui:3",
-			map[string]string{"maclaw-gui:2": "ghcr.io/rapidai/maclaw-gui:2-cc24156", "maclaw-gui:3": "ghcr.io/rapidai/maclaw-gui:3"}, false},
+			map[string]string{"maclaw-gui:2": "ghcr.io/rapidai/maclaw-gui:2-cc24156", "maclaw-gui:3": "ghcr.io/rapidai/maclaw-gui:3", "maclaw-redroid:12": DefaultRedroidImageSource}, false},
 		{"--all-tags", nil, true},
 		{"maclaw-gui:2=-x", nil, true},
 		{"maclaw-gui:2=a b", nil, true},
@@ -340,5 +347,54 @@ func TestSourcePullFailureLeavesTheOldDesktopRunning(t *testing.T) {
 				t.Fatalf("old desktop was touched after a failed source pull: %s", line)
 			}
 		}
+	}
+}
+
+func TestRedroidImageIsInventoriedPulledAndPreviousKept(t *testing.T) {
+	f := newPullDocker(desktop.RedroidImage)
+	svc := &Service{Run: f.run, ImageSources: map[string]string{
+		desktop.RedroidImage: DefaultRedroidImageSource,
+	}, ImagePullTimeout: time.Minute}
+	// A present local image is inventoried and never replaced.
+	if err := svc.installImage(context.Background(), desktop.RedroidImage); err != nil {
+		t.Fatal(err)
+	}
+	if f.has("pull") || f.has("tag") {
+		t.Fatalf("present redroid image was replaced: %v", f.commands)
+	}
+
+	f = newPullDocker()
+	svc.Run = f.run
+	if err := svc.installImage(context.Background(), desktop.RedroidImage); err != nil {
+		t.Fatal(err)
+	}
+	if !f.has("pull "+DefaultRedroidImageSource) || !f.has("tag sha256:aaaaaaaaaaaa "+desktop.RedroidImage) {
+		t.Fatalf("commands = %v", f.commands)
+	}
+	joined := strings.Join(f.commands, "\n")
+	if strings.Contains(joined, "startxfce4") || strings.Contains(joined, "/desktop_supervisor.py") {
+		t.Fatalf("redroid pull used the Linux desktop contract: %s", joined)
+	}
+	if !strings.Contains(joined, "test -x /init") {
+		t.Fatalf("redroid contract missing: %s", joined)
+	}
+	if !f.has("tag sha256:aaaaaaaaaaaa maclaw-redroid:12-aaaaaaaaaaaa") {
+		t.Fatalf("pulled generation was not retained: %v", f.commands)
+	}
+	if f.has("rmi") || f.has("tag "+desktop.RedroidImage+" ") {
+		t.Fatalf("a first inventory must not retire a previous name: %v", f.commands)
+	}
+}
+
+func TestPresentRedroidImageIsNotReplaced(t *testing.T) {
+	f := newPullDocker(desktop.RedroidImage)
+	svc := &Service{Run: f.run, ImageSources: map[string]string{
+		desktop.RedroidImage: DefaultRedroidImageSource,
+	}, ImagePullTimeout: time.Minute}
+	if err := svc.installImage(context.Background(), desktop.RedroidImage); err != nil {
+		t.Fatal(err)
+	}
+	if f.has("pull") || f.has("tag") || f.has("rmi") {
+		t.Fatalf("present redroid image was replaced: %v", f.commands)
 	}
 }

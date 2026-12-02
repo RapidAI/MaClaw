@@ -2774,6 +2774,8 @@ export function CreateDesktopBot(arg1:string,arg2:string,arg3:string,arg4:string
 
 export function CreateDesktopBotWithComputer(arg1:string,arg2:string,arg3:string,arg4:string,arg5:boolean,arg6:string):Promise<{id:string,title:string,description:string,instance_id:string,created_at:string,primary?:boolean,color?:string,shape?:string,desktop_mode?:string,node_id?:string}>;
 
+export function CreateDesktopBotWithKind(arg1:string,arg2:string,arg3:string,arg4:string,arg5:boolean,arg6:string,arg7:string):Promise<{id:string,title:string,description:string,instance_id:string,created_at:string,primary?:boolean,color?:string,shape?:string,desktop_mode?:string,node_id?:string,desktop_type?:string}>;
+
 export function RenameDesktopBot(arg1:string,arg2:string,arg3:string,arg4:string,arg5:string):Promise<{id:string,title:string,description:string,instance_id:string,created_at:string,primary?:boolean,color?:string,shape?:string}>;
 
 export function SetDesktopBotAppearance(arg1:string,arg2:string,arg3:string):Promise<{id:string,title:string,description:string,instance_id:string,created_at:string,primary?:boolean,color?:string,shape?:string}>;
@@ -3378,6 +3380,9 @@ export function TokenBankClaimGiftLink(arg1:string):Promise<Record<string, any>>
 export function TokenBankWithdrawGift(arg1:string,arg2:string,arg3:number):Promise<Record<string, any>>;
 
 export function SetDesktopBotControl(arg1:string,arg2:boolean):Promise<{input_granted:boolean}>;
+export function ResolveAndroidQRScan(arg1:string,arg2:string,arg3:boolean):Promise<void>;
+export function SubmitAndroidQRFrame(arg1:string,arg2:string):Promise<void>;
+export function FetchAndroidQRScreen(arg1:string):Promise<{cancelled?:boolean,source?:string,frame_jpeg?:string,image_base64?:string,mime?:string,ImageBase64?:string}>;
 export function WatchDesktopBot(arg1:string,arg2:number):Promise<{novnc_url:string,direct_url?:string,user_control:boolean,input_granted?:boolean,attention_reason?:string,desktop_mode?:string,desktop_state?:string,code?:string}>;
 export function WakeDesktopBot(arg1:string,arg2:number):Promise<{novnc_url:string,direct_url?:string,user_control:boolean,input_granted?:boolean,attention_reason?:string,desktop_mode?:string,desktop_state?:string,code?:string}>;
 

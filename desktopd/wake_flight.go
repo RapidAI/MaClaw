@@ -38,7 +38,9 @@ func ensureFlightKey(spec Spec) string {
 }
 
 func sessionFlightKey(spec Spec) string {
-	return "session\x00" + spec.TenantID + "\x00" + spec.UserID + "\x00" + spec.BotID
+	// DesktopType keeps a tablet/phone open from joining a Linux screen
+	// flight of the same bot id. Empty stays the historical Linux key.
+	return "session\x00" + spec.TenantID + "\x00" + spec.UserID + "\x00" + spec.BotID + "\x00" + spec.DesktopType
 }
 
 func (s *Service) flightWaiting(key string) int {
