@@ -67,7 +67,10 @@ func SSHWaitTask(deps SSHToolDeps, args map[string]interface{}) string {
 			return "wait_task failed: empty task status"
 		}
 		formatted := formatSSHBackgroundTaskStatus(result)
-		if !result.Status.IsActive() {
+				// Only truly terminal states end the wait: "unknown" means the remote
+		// check itself failed (transient SSH trouble) while the process may still
+		// be running. Exiting there would defeat the blocking wait.
+if result.Status.IsCompleted() || result.Status.IsFailed() || result.Status.IsKilled() {
 			if deps.OnTaskTerminal != nil {
 				deps.OnTaskTerminal()
 			}

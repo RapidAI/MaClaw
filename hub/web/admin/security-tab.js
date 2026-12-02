@@ -1504,12 +1504,12 @@
     return null;
   }
 
-  /* The MBot quota card reads the MBot settings grants, same store the MBot
+  /* The bot quota card reads the bot settings grants, same store the bot
      tab edits. The fetch is cached per tab visit and dropped after a save. */
   async function loadBotView() {
     var sec = state();
     if (sec.botViewCache) return sec.botViewCache;
-    var view = await api('/api/admin/MBots/settings').catch(function() { return null; });
+    var view = await api('/api/admin/bots/settings').catch(function() { return null; });
     sec.botViewCache = view;
     return view;
   }
@@ -1586,19 +1586,19 @@
     var sec = state();
     try {
       if (scope === 'default') {
-        await api('/api/admin/MBots/settings', { method: 'PATCH', body: JSON.stringify({ default_desktop_bot_limit: limit }) });
+        await api('/api/admin/bots/settings', { method: 'PATCH', body: JSON.stringify({ default_desktop_bot_limit: limit }) });
       } else {
         var grant = botGrantFor(sec.botViewCache, scope, targetId);
         if (grant) {
-          await api('/api/admin/MBots/grants/' + encodeURIComponent(grant.id), { method: 'PATCH', body: JSON.stringify({ desktop_bot_limit: limit }) });
+          await api('/api/admin/bots/grants/' + encodeURIComponent(grant.id), { method: 'PATCH', body: JSON.stringify({ desktop_bot_limit: limit }) });
         } else {
           /* No grant yet: only a typed cap creates one, which also enables
-             MBots for this target — the card says so up front. */
+             bots for this target — the card says so up front. */
           if (limit == null) {
             showToast(st('botQuotaNoGrant'), 'info');
             return;
           }
-          await api('/api/admin/MBots/grants', { method: 'POST', body: JSON.stringify({ scope: scope, target_id: targetId, desktop_bot_limit: limit }) });
+          await api('/api/admin/bots/grants', { method: 'POST', body: JSON.stringify({ scope: scope, target_id: targetId, desktop_bot_limit: limit }) });
         }
       }
       sec.botViewCache = null;

@@ -2195,3 +2195,16 @@
   current id matches by alias, so a stale `m_*` sorts ahead of a legacy
   non-`ve_` VE id and would otherwise win the fallback slot (re-initiate then
   404s on a machine id — recovery dies again).
+
+## Agent 核心统一工程（guiapp ↔ MaClawSrv 收敛）
+
+目标：GUI 与 MaClawSrv 的 agent 只是同一核心逻辑的两种封装（srv = 无头 agent，GUI = server/client 壳）。分三阶段：工具层统一 → 逐族迁移 → turn 执行层收敛到 CoreAgentExecutor。
+
+已完成：
+- **ssh 族（模板）**：`corelib/agent/sshtool` 是唯一实现（13 action + wait_task 超集语义：owner 绑定、foreign 拒绝、base64 包装、capture_host_key、orphan 重发现）。srv/TUI 静态 owner 零回调；GUI 两侧（IMMessageHandler、SkillExecutor）经 SSHToolDeps 注入 runtime owner + 面板/mirror/后台 loop 回调。owner 语义：显式 scope 为空=拒绝；无 scope=legacy 精确匹配。
+- **knowledge 族（进行中）**：`corelib/agent/knowledgetool`。模式比 sshtool 进一步——核心返回结构化数据/选项，格式化留各表面。已统一 BuildSearchOptions/SearchJSONPayload/JSONPayload/BuildListSourcesOptions 及全部参数助手（StringArg/IntArg/BoolArg/StringSlice/SourceIDs——含 CJK 分隔符拆分、数组标量解包、扩展 bool token 的 GUI 超集语义；srv 的 buildSearchOptions/knowledgeListSourcesOptionsFromArgs 已删除，GUI 侧 6 个助手为薄委托，80 个函数的解析层一次收敛）（identity 调用方权威：srv 传 principal 强制覆盖 args，GUI 传空回落 args——单用户桌面语义）。srv knowledge 工具本就输出 JSON（knowledgeToolJSONResult），与 GUI 契约天然接近；knowledge_search 的 srv 文本输出（含图片标记/企业库合并/help 绑定）是有意差异，输出格式统一是独立行为变更，勿与结构迁移混在一起。
+
+
+文件族调查结论（2026-12-02）：文件操作比想象更接近——两侧核心操作已共享 corelib/coretool（EditTextFile/SplitTextLines 等），参数约定一致（offset=tail 语义、start_line/lines 窗口、line_numbers）。真正分歧只有两层：(1) 路径解析策略——GUI resolveFileToolPathForOwner 按 runtime-owner 绑工作目录（隔离 runtime 拒绝回落），srv resolveWorkspacePath 监禁 bot workspace；(2) 输出语言/格式——GUI 中文+owner 语义错误，srv 英文+host 审计哨兵错误码（host_file_read_*）。收敛设计建议：filetool 共享核心参数化 PathResolver deps（owner 解析 vs workspace 监禁两种实现注入），输出格式统一英文结构化（srv 契约更安全——哨兵错误码供 host 审计），GUI 的中文输出在薄层包装或放弃。注意 srv readFileDetailed 返回 (string, error) 双通道——error 是审计哨兵、string 是模型可见文本，迁移时必须保留这个区分。另：srv 执行器级 intArg 对 "12abc" 类输入行为与共享版不同（Sscanf 会吞前缀数字），统一执行器级助手时需先决断这个边缘语义。
+
+待做：knowledge 其余工具机械迁移（image_search/context_pack/save_*/import_*/list_import_batches 等）→ 文件操作族（im_tools_local.go vs executor executeWriteFile 等）→ web 族 → turn 执行层。GUI 知识工具重逻辑已在 corelib/knowledge，两侧都只是薄适配层，迁移单位小但数量多（GUI 侧 ~80 个函数在 tools_knowledge.go）。

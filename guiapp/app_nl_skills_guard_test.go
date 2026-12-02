@@ -1008,7 +1008,9 @@ func TestSkillExecutorExecuteStep_SSHWaitTaskIsRecognized(t *testing.T) {
 	if err != nil {
 		t.Fatalf("executeStep() error = %v", err)
 	}
-	if !strings.Contains(result, "background task manager is not initialized") {
+	// The shared core creates the background task manager lazily, so a
+	// missing task surfaces as a lookup failure rather than a nil manager.
+	if !strings.Contains(result, "bg_missing") {
 		t.Fatalf("wait_task did not route to SSH wait handler: %q", result)
 	}
 }

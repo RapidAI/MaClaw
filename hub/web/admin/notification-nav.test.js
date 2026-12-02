@@ -628,9 +628,9 @@ async function testFeatureLinksIncludeSettingsTabsAndCheckin() {
   w.notifShowCreate();
   const sel = w.document.getElementById('notifInputGuiNav');
   const values = Array.from(sel.options).map(function(option) { return option.value; });
-  assertEqual(values.length, 56, 'hub feature list has the blank choice plus every page');
+  assertEqual(values.length, 57, 'hub feature list has the blank choice plus every page');
   assert(values.indexOf('create-task') === values.indexOf('tasks') + 1, 'hub lists create-task directly after tasks');
-  ['settings-general', 'settings-llm', 'settings-llm-providers', 'settings-assets', 'checkin', 'companion', 'settings-pet-store', 'online-update'].forEach(function(id) {
+  ['settings-general', 'settings-llm', 'settings-llm-providers', 'settings-assets', 'checkin', 'companion', 'settings-pet-store', 'online-update', 'settings-bot-catalog', 'bots'].forEach(function(id) {
     assert(values.indexOf(id) >= 0, 'hub feature list includes ' + id);
   });
   const llm = values.indexOf('settings-llm');
@@ -662,7 +662,7 @@ async function testFeatureLinksIncludeSettingsTabsAndCheckin() {
   center.renderNotifCreate();
   const centerSel = center.document.getElementById('notifGuiNavSelect');
   const centerValues = Array.from(centerSel.options).map(function(option) { return option.value; });
-  assertEqual(centerValues.length, 56, 'center feature list has the blank choice plus every page');
+  assertEqual(centerValues.length, 57, 'center feature list has the blank choice plus every page');
   assert(centerValues.indexOf('create-task') === centerValues.indexOf('tasks') + 1, 'center lists create-task directly after tasks');
   assert(centerValues.indexOf('settings-llm-providers') === centerValues.indexOf('settings-llm') + 1, 'center lists provider management directly after LLM config');
   assert(centerValues.indexOf('companion') === centerValues.indexOf('knowledge') + 1, 'center lists the companion directly after knowledge');

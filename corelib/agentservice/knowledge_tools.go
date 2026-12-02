@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/RapidAI/CodeClaw/corelib/agent/knowledgetool"
 	"github.com/RapidAI/CodeClaw/corelib/knowledge"
 )
 
@@ -29,40 +30,11 @@ func knowledgeToolJSONResult(payload map[string]interface{}, err error) string {
 
 // knowledgeListSourcesOptionsFromArgs builds ListSourcesOptions from tool
 // arguments, injecting the caller's tenant/owner scope. maxLimit caps the
-// caller-supplied limit (500 for interactive lists, 5000 for bulk operations).
-func knowledgeListSourcesOptionsFromArgs(args map[string]interface{}, tenantID, ownerID string, defaultLimit, maxLimit int) knowledge.ListSourcesOptions {
-	limit := intArg(args, "limit", defaultLimit)
-	if limit <= 0 {
-		limit = defaultLimit
-	}
-	if limit > maxLimit {
-		limit = maxLimit
-	}
-	return knowledge.ListSourcesOptions{
-		TenantID:        tenantID,
-		OwnerID:         ownerID,
-		BatchID:         stringArg(args, "batch_id"),
-		ProjectPath:     stringArg(args, "project_path"),
-		SourceIDs:       toStringSlice(args["source_ids"]),
-		SourceID:        firstStringArg(args, "source_id", "id"),
-		Status:          stringArg(args, "status"),
-		IncludeDisabled: boolArg(args, "include_disabled", false),
-		Kind:            stringArg(args, "kind"),
-		SourceKinds:     toStringSlice(args["source_kinds"]),
-		Domain:          stringArg(args, "domain"),
-		Label:           stringArg(args, "label"),
-		Labels:          toStringSlice(args["labels"]),
-		Query:           stringArg(args, "query"),
-		CoverageFilter:  stringArg(args, "coverage_filter"),
-		Limit:           limit,
-	}
-}
-
 func (c *coreAgentCallbacks) executeKnowledgeListSources(args map[string]interface{}) string {
 	if c.knowledgeStore == nil {
 		return "Error: knowledge base is not configured"
 	}
-	opts := knowledgeListSourcesOptionsFromArgs(args, c.principal.TenantID, c.principal.UserID, 50, 500)
+	opts := knowledgetool.BuildListSourcesOptions(args, c.principal.TenantID, c.principal.UserID, 50, 500)
 	sources, err := c.knowledgeStore.ListSources(c.parentContext(), opts)
 	return knowledgeToolJSONResult(map[string]interface{}{"count": len(sources), "sources": sources}, err)
 }
@@ -138,7 +110,7 @@ func (c *coreAgentCallbacks) executeKnowledgeListSourceLabels(args map[string]in
 	if c.knowledgeStore == nil {
 		return "Error: knowledge base is not configured"
 	}
-	opts := knowledgeListSourcesOptionsFromArgs(args, c.principal.TenantID, c.principal.UserID, 1000, 5000)
+	opts := knowledgetool.BuildListSourcesOptions(args, c.principal.TenantID, c.principal.UserID, 1000, 5000)
 	labels, err := c.knowledgeStore.ListSourceLabels(c.parentContext(), opts)
 	return knowledgeToolJSONResult(map[string]interface{}{"count": len(labels), "labels": labels}, err)
 }
@@ -156,7 +128,7 @@ func (c *coreAgentCallbacks) executeKnowledgeUpdateSourceLabels(args map[string]
 	}
 	req := knowledge.SourceLabelUpdateRequest{
 		SourceIDs:     toStringSlice(args["source_ids"]),
-		Filter:        knowledgeListSourcesOptionsFromArgs(args, c.principal.TenantID, c.principal.UserID, limit, 5000),
+		Filter:        knowledgetool.BuildListSourcesOptions(args, c.principal.TenantID, c.principal.UserID, limit, 5000),
 		AddLabels:     toStringSlice(args["add_labels"]),
 		RemoveLabels:  toStringSlice(args["remove_labels"]),
 		ReplaceLabels: toStringSlice(args["replace_labels"]),

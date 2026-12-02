@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/RapidAI/CodeClaw/corelib/agent/knowledgetool"
 	"github.com/RapidAI/CodeClaw/corelib/knowledge"
 	"github.com/RapidAI/CodeClaw/corelib/tool"
 )
@@ -1960,45 +1961,20 @@ func registerKnowledgeTools(registry *ToolRegistry, app *App) {
 }
 
 func (a *App) toolKnowledgeSearch(args map[string]interface{}) string {
-	query := knowledgeToolStringArg(args, "query")
+	query := knowledgetool.StringArg(args, "query")
 	if query == "" {
-		return knowledgeToolJSON(nil, fmt.Errorf("missing query argument"))
+		return knowledgetool.JSONPayload(nil, fmt.Errorf("missing query argument"))
 	}
-	limit := knowledgeToolIntArg(args, "limit", 8)
-	if limit <= 0 {
-		limit = 8
-	}
-	if limit > 50 {
-		limit = 50
-	}
-	opts := knowledge.SearchOptions{
-		Query:           query,
-		Retrieval:       knowledgeToolStringArg(args, "retrieval"),
-		SearchScope:     knowledgeToolStringArg(args, "search_scope"),
-		ProjectPath:     knowledgeToolStringArg(args, "project_path"),
-		TopicHint:       knowledgeToolStringArg(args, "topic_hint"),
-		ContextTerms:    knowledgeToolStringSlice(args["context_terms"]),
-		ResultTypes:     knowledgeToolStringSlice(args["result_types"]),
-		SourceKinds:     knowledgeToolStringSlice(args["source_kinds"]),
-		SourceIDs:       knowledgeToolSourceIDs(args),
-		Labels:          knowledgeToolStringSlice(args["labels"]),
-		Domain:          knowledgeToolStringArg(args, "domain"),
-		Limit:           limit,
-		IncludeDisabled: knowledgeToolBoolArg(args, "include_disabled", false),
-	}
+	// Owner/tenant scoping is applied inside a.KnowledgeSearch; the shared
+	// builder receives empty identity here, matching the historical behavior.
+	opts := knowledgetool.BuildSearchOptions(args, "", "")
 	results, err := a.KnowledgeSearch(opts)
 	results = knowledge.ProjectImageSearchResultsForTool(results)
 
 	// General knowledge search may incidentally return image nodes, but it must
 	// not inject image bytes into the model context. Use knowledge_image_search
 	// when the user explicitly asks to find or display image evidence.
-	response := map[string]interface{}{"query": query, "count": len(results), "results": results}
-	if len(results) == 0 && err == nil {
-		response["guidance"] = knowledge.EmptySearchResultMessage
-	} else if len(results) > 0 {
-		response["guidance"] = knowledge.SearchResultsHeader
-	}
-	return knowledgeToolJSON(response, err)
+	return knowledgetool.SearchJSONPayload(query, results, err)
 }
 
 // toolKnowledgeImageSearch is the GUI agent's dedicated text-to-image route.
@@ -3941,44 +3917,7 @@ func (a *App) toolKnowledgeDeleteSource(args map[string]interface{}) string {
 }
 
 func knowledgeToolStringSlice(value interface{}) []string {
-	unique := func(items []string) []string {
-		result := make([]string, 0, len(items))
-		seen := map[string]struct{}{}
-		for _, item := range items {
-			for _, part := range strings.FieldsFunc(item, isKnowledgeToolListSeparator) {
-				part = strings.TrimSpace(part)
-				if part == "" {
-					continue
-				}
-				if _, ok := seen[part]; ok {
-					continue
-				}
-				seen[part] = struct{}{}
-				result = append(result, part)
-			}
-		}
-		return result
-	}
-	switch typed := value.(type) {
-	case []string:
-		return unique(typed)
-	case []interface{}:
-		items := make([]string, 0, len(typed))
-		for _, item := range typed {
-			if text, ok := item.(string); ok {
-				items = append(items, text)
-			}
-		}
-		return unique(items)
-	case string:
-		if strings.TrimSpace(typed) == "" {
-			return nil
-		}
-		parts := strings.FieldsFunc(typed, isKnowledgeToolListSeparator)
-		return unique(parts)
-	default:
-		return nil
-	}
+	return knowledgetool.StringSlice(value)
 }
 
 func isKnowledgeToolListSeparator(r rune) bool {
@@ -4064,7 +4003,7 @@ func knowledgeToolFirstString(args map[string]interface{}, keys ...string) strin
 }
 
 func knowledgeToolStringArg(args map[string]interface{}, key string) string {
-	return knowledgeToolFirstString(args, key)
+	return knowledgetool.StringArg(args, key)
 }
 
 func knowledgeToolFirstScalarValue(value interface{}) (interface{}, bool) {
@@ -4095,56 +4034,11 @@ func knowledgeToolFirstScalarValue(value interface{}) (interface{}, bool) {
 }
 
 func knowledgeToolBoolArg(args map[string]interface{}, key string, fallback bool) bool {
-	if args == nil {
-		return fallback
-	}
-	value, ok := knowledgeToolFirstScalarValue(args[key])
-	if !ok {
-		return fallback
-	}
-	switch typed := value.(type) {
-	case bool:
-		return typed
-	case string:
-		if value, ok := coerceToolBoolToken(typed); ok {
-			return value
-		}
-	}
-	return fallback
+	return knowledgetool.BoolArg(args, key, fallback)
 }
 
 func knowledgeToolIntArg(args map[string]interface{}, key string, fallback int) int {
-	if args == nil {
-		return fallback
-	}
-	value, ok := knowledgeToolFirstScalarValue(args[key])
-	if !ok {
-		return fallback
-	}
-	switch typed := value.(type) {
-	case int:
-		return typed
-	case int32:
-		return int(typed)
-	case int64:
-		return int(typed)
-	case float32:
-		return int(typed)
-	case float64:
-		return int(typed)
-	case json.Number:
-		if parsed, err := typed.Int64(); err == nil {
-			return int(parsed)
-		}
-		if parsed, err := typed.Float64(); err == nil {
-			return int(parsed)
-		}
-	case string:
-		if parsed, err := parseCraftInt(typed); err == nil {
-			return parsed
-		}
-	}
-	return fallback
+	return knowledgetool.IntArg(args, key, fallback)
 }
 
 func knowledgeToolURLList(value interface{}) []string {
@@ -4188,11 +4082,7 @@ func knowledgeToolUniqueStrings(values []string) []string {
 }
 
 func knowledgeToolSourceIDs(args map[string]interface{}) []string {
-	sourceIDs := knowledgeToolStringSlice(args["source_ids"])
-	if len(sourceIDs) == 0 {
-		sourceIDs = knowledgeToolStringSlice(args["ids"])
-	}
-	return sourceIDs
+	return knowledgetool.SourceIDs(args)
 }
 
 func knowledgeToolSourceFilterLimit(args map[string]interface{}, fallback int, max int, explicitSourceIDsMax int) int {
@@ -4296,27 +4186,11 @@ func mergeKnowledgeSchemas(base map[string]interface{}, extra map[string]interfa
 }
 
 func knowledgeToolListSourcesOptions(args map[string]interface{}, limit int) knowledge.ListSourcesOptions {
-	return knowledge.ListSourcesOptions{
-		OwnerID:         knowledgeToolStringArg(args, "owner_id"),
-		TenantID:        knowledgeToolStringArg(args, "tenant_id"),
-		SearchScope:     knowledgeToolStringArg(args, "search_scope"),
-		ProjectPath:     knowledgeToolStringArg(args, "project_path"),
-		SourceIDs:       knowledgeToolSourceIDs(args),
-		Status:          knowledgeToolStringArg(args, "status"),
-		IncludeDisabled: knowledgeToolBoolArg(args, "include_disabled", false),
-		Kind:            knowledgeToolStringArg(args, "kind"),
-		SourceKinds:     knowledgeToolStringSlice(args["source_kinds"]),
-		Domain:          knowledgeToolStringArg(args, "domain"),
-		Label:           knowledgeToolStringArg(args, "label"),
-		Labels:          knowledgeToolStringSlice(args["labels"]),
-		Query:           knowledgeToolStringArg(args, "query"),
-		CoverageFilter:  knowledgeToolStringArg(args, "coverage_filter"),
-		QualityGrade:    knowledgeToolStringArg(args, "quality_grade"),
-		QualityGrades:   knowledgeToolStringSlice(args["quality_grades"]),
-		MinQualityScore: knowledgeToolIntArg(args, "min_quality_score", 0),
-		MaxQualityScore: knowledgeToolIntArg(args, "max_quality_score", 0),
-		Limit:           limit,
-	}
+	// Shared-core parsing superset; identity stays argument-driven here because
+	// the desktop agent is single-user. The limit is pre-bounded by the caller.
+	opts := knowledgetool.BuildListSourcesOptions(args, "", "", limit, 0)
+	opts.Limit = limit
+	return opts
 }
 
 func hasKnowledgeSourceFilterArgs(args map[string]interface{}) bool {
@@ -4483,18 +4357,5 @@ func knowledgeToolFloatArg(args map[string]interface{}, key string, fallback flo
 }
 
 func knowledgeToolJSON(payload map[string]interface{}, err error) string {
-	if payload == nil {
-		payload = map[string]interface{}{}
-	}
-	if err != nil {
-		payload["ok"] = false
-		payload["error"] = err.Error()
-	} else {
-		payload["ok"] = true
-	}
-	data, marshalErr := json.MarshalIndent(payload, "", "  ")
-	if marshalErr != nil {
-		return fmt.Sprintf("{\"ok\":false,\"error\":%q}", marshalErr.Error())
-	}
-	return string(data)
+	return knowledgetool.JSONPayload(payload, err)
 }

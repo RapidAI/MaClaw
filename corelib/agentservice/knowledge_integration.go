@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/agent"
+	"github.com/RapidAI/CodeClaw/corelib/agent/knowledgetool"
 	"github.com/RapidAI/CodeClaw/corelib/enterpriseknowledge"
 	"github.com/RapidAI/CodeClaw/corelib/knowledge"
 	"github.com/RapidAI/CodeClaw/corelib/memory"
@@ -114,7 +115,7 @@ func (c *coreAgentCallbacks) executeKnowledgeSearch(args map[string]interface{})
 		}
 		opts = bound
 	} else {
-		opts = buildSearchOptions(args, c.principal.TenantID, c.principal.UserID)
+		opts = knowledgetool.BuildSearchOptions(args, c.principal.TenantID, c.principal.UserID)
 	}
 	ctx, cancel := context.WithTimeout(c.parentContext(), 10*time.Second)
 	defer cancel()
@@ -157,7 +158,7 @@ func (c *coreAgentCallbacks) executeKnowledgeImageSearch(args map[string]interfa
 	if c.knowledgeStore == nil {
 		return "Error: knowledge base is not configured"
 	}
-	opts := knowledge.ImageSearchOptions{SearchOptions: buildSearchOptions(args, c.principal.TenantID, c.principal.UserID)}
+	opts := knowledge.ImageSearchOptions{SearchOptions: knowledgetool.BuildSearchOptions(args, c.principal.TenantID, c.principal.UserID)}
 	ctx, cancel := context.WithTimeout(c.parentContext(), 10*time.Second)
 	defer cancel()
 	results, err := c.knowledgeStore.SearchImages(ctx, opts)
@@ -198,7 +199,7 @@ func (c *coreAgentCallbacks) executeKnowledgeContextPack(args map[string]interfa
 	if c.knowledgeStore == nil {
 		return "Error: knowledge base is not configured"
 	}
-	searchOpts := buildSearchOptions(args, c.principal.TenantID, c.principal.UserID)
+	searchOpts := knowledgetool.BuildSearchOptions(args, c.principal.TenantID, c.principal.UserID)
 	maxItems := intArg(args, "max_items", 10)
 	maxChars := intArg(args, "max_chars", 4000)
 
@@ -565,51 +566,6 @@ func formatDirectoryImportResult(prefix string, result knowledge.DirectoryImport
 }
 
 // --- Helpers ---
-
-func buildSearchOptions(args map[string]interface{}, tenantID, userID string) knowledge.SearchOptions {
-	opts := knowledge.SearchOptions{
-		Query:       stringArg(args, "query"),
-		OwnerID:     userID,
-		TenantID:    tenantID,
-		SearchScope: stringArg(args, "search_scope"),
-		TopicHint:   stringArg(args, "topic_hint"),
-		Domain:      stringArg(args, "domain"),
-		ProjectPath: stringArg(args, "project_path"),
-		Limit:       intArg(args, "limit", 8),
-	}
-	if opts.Limit > 50 {
-		opts.Limit = 50
-	}
-	if v, ok := args["context_terms"]; ok {
-		opts.ContextTerms = toStringSlice(v)
-	}
-	if v, ok := args["result_types"]; ok {
-		opts.ResultTypes = toStringSlice(v)
-	}
-	if v, ok := args["source_kinds"]; ok {
-		opts.SourceKinds = toStringSlice(v)
-	}
-	if v, ok := args["source_ids"]; ok {
-		opts.SourceIDs = toStringSlice(v)
-	}
-	if len(opts.SourceIDs) == 0 {
-		for _, key := range []string{"source_id", "id"} {
-			if v, ok := args[key]; ok {
-				opts.SourceIDs = toStringSlice(v)
-				break
-			}
-		}
-	}
-	if v, ok := args["labels"]; ok {
-		opts.Labels = toStringSlice(v)
-	}
-	if v, ok := args["include_disabled"]; ok {
-		if b, ok2 := v.(bool); ok2 {
-			opts.IncludeDisabled = b
-		}
-	}
-	return opts
-}
 
 func formatSearchResults(results []knowledge.SearchResult) string {
 	return knowledge.FormatSearchResultsForLLM(results)

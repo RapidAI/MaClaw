@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -340,7 +339,6 @@ func (h *IMMessageHandler) findRunningSSHSession(mgr interface {
 	return remote.SelectReusableSSHSession(mgr.List(), hostID, label, ownerID, requestedPin, capture)
 }
 
-
 // sshBoundSituationSessionIDs lists up to three live session ids this
 // principal would bind. The situation prompt and the catalog read the same
 // set: a dead session, an unowned session, and another conversation's
@@ -556,96 +554,6 @@ func (h *IMMessageHandler) sshWaitTask(args map[string]interface{}) string {
 	return sshtool.SSHWaitTask(h.sshToolDeps(ownerID, ownerPresent), args)
 }
 
-func waitSSHBackgroundTask(bgTaskMgr *remote.SSHBackgroundTaskManager, args map[string]interface{}, noManagerMsg, missingTaskMsg string, onStatusChange func()) string {
-	return waitSSHBackgroundTaskForOwner(bgTaskMgr, args, "", noManagerMsg, missingTaskMsg, onStatusChange)
-}
-
-func waitSSHBackgroundTaskForOwner(bgTaskMgr *remote.SSHBackgroundTaskManager, args map[string]interface{}, ownerID, noManagerMsg, missingTaskMsg string, onStatusChange func()) string {
-	if bgTaskMgr == nil {
-		return noManagerMsg
-	}
-	taskID, _ := args["task_id"].(string)
-	taskID = strings.TrimSpace(taskID)
-	if taskID == "" {
-		return missingTaskMsg
-	}
-	if err := authorizeSSHBackgroundTaskOwner(bgTaskMgr, taskID, ownerID); err != nil {
-		return fmt.Sprintf("wait_task failed: %v", err)
-	}
-	tailLines := boundedIntArg(args, "tail_lines", 50, 1, 1000)
-	timeout := boundedIntArg(args, "timeout", 60, 5, 600)
-	deadline := time.Now().Add(time.Duration(timeout) * time.Second)
-	for checks := 1; ; checks++ {
-		result, err := bgTaskMgr.CheckTaskForOwner(taskID, tailLines, ownerID)
-		if err != nil {
-			return fmt.Sprintf("wait_task failed: %v%s", err, sshBackgroundTaskSnapshotForOwner(bgTaskMgr, taskID, ownerID))
-		}
-		if result == nil {
-			return "wait_task failed: empty task status"
-		}
-		formatted := formatSSHBackgroundTaskStatus(result)
-		if !normalizeRuntimeTaskStatus(result.Status).IsActive() {
-			if onStatusChange != nil {
-				onStatusChange()
-			}
-			return fmt.Sprintf("wait_task reached terminal status %q after %d check(s).\n\n%s", result.Status, checks, formatted)
-		}
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			return fmt.Sprintf("wait_task timed out after %ds; task is still active.\n\n%s", timeout, formatted)
-		}
-		sleepFor := 5 * time.Second
-		if remaining < sleepFor {
-			sleepFor = remaining
-		}
-		time.Sleep(sleepFor)
-	}
-}
-
-func sshBackgroundTaskSnapshot(bgTaskMgr *remote.SSHBackgroundTaskManager, taskID string) string {
-	return sshBackgroundTaskSnapshotForOwner(bgTaskMgr, taskID, "")
-}
-
-func sshBackgroundTaskSnapshotForOwner(bgTaskMgr *remote.SSHBackgroundTaskManager, taskID, ownerID string) string {
-	if bgTaskMgr == nil {
-		return ""
-	}
-	taskID = strings.TrimSpace(taskID)
-	if taskID == "" {
-		return ""
-	}
-	if err := bgTaskMgr.AuthorizeTaskOwner(taskID, ownerID); err != nil {
-		return ""
-	}
-	for _, t := range bgTaskMgr.ListTasks() {
-		if strings.TrimSpace(t.TaskID) != taskID {
-			continue
-		}
-		elapsed := time.Since(t.StartedAt).Round(time.Second)
-		return fmt.Sprintf("\n\n--- last known task snapshot ---\ntask_id: %s\nstatus: %s\npid: %s\nelapsed: %s\ncommand: %s%s",
-			t.TaskID, t.Status, t.PID, elapsed, truncateRunesMiddle(t.Command, 1200, 1200), sshBackgroundTaskMirrorSnapshot(t.MirrorFile))
-	}
-	return "\n\n--- last known task snapshot ---\nnot found in SSH background task registry"
-}
-
-func sshBackgroundTaskMirrorSnapshot(mirrorFile string) string {
-	mirrorFile = strings.TrimSpace(mirrorFile)
-	if mirrorFile == "" {
-		return ""
-	}
-	data, err := os.ReadFile(mirrorFile)
-	if err != nil || len(data) == 0 {
-		return fmt.Sprintf("\nlocal_mirror: %s", mirrorFile)
-	}
-	// Keep the mirrored log intact. The tool-result projector spills anything
-	// past the terminal budget; cutting head/tail here dropped the middle.
-	return fmt.Sprintf("\nlocal_mirror: %s\n\n--- last local mirror ---\n%s", mirrorFile, string(data))
-}
-
-func authorizeSSHBackgroundTaskOwner(bgTaskMgr *remote.SSHBackgroundTaskManager, taskID, ownerID string) error {
-	return bgTaskMgr.AuthorizeTaskOwner(taskID, ownerID)
-}
-
 func boundedIntArg(args map[string]interface{}, key string, defaultValue, minValue, maxValue int) int {
 	value := defaultValue
 	switch raw := args[key].(type) {
@@ -676,36 +584,6 @@ func boundedIntArg(args map[string]interface{}, key string, defaultValue, minVal
 		return minValue
 	}
 	return value
-}
-
-func formatSSHBackgroundTaskStatus(result *remote.BackgroundTaskStatus) string {
-	if result == nil {
-		return ""
-	}
-	statusEmoji := "[running]"
-	switch normalizeRuntimeTaskStatus(result.Status) {
-	case runtimeTaskStatusCompleted:
-		statusEmoji = "[completed]"
-	case runtimeTaskStatusFailed:
-		statusEmoji = "[failed]"
-	case runtimeTaskStatusKilled:
-		statusEmoji = "[killed]"
-	case runtimeTaskStatusUnknown:
-		statusEmoji = "[unknown]"
-	}
-
-	logTail := result.LogTail
-	if logTail == "" {
-		logTail = "(no log output)"
-	}
-
-	exitCode := "unknown"
-	if result.ExitCodeKnown {
-		exitCode = fmt.Sprintf("%d", result.ExitCode)
-	}
-	return fmt.Sprintf("%s task %s\ncommand: %s\nstatus: %s\nexit_code: %s\nprocess_alive: %v\nelapsed: %s\nlocal_mirror: %s\n\n--- latest log ---\n%s",
-		statusEmoji, result.TaskID, result.Command, result.Status,
-		exitCode, result.IsAlive, result.Elapsed, result.MirrorFile, logTail)
 }
 
 func truncateRunesMiddle(s string, prefixRunes, suffixRunes int) string {
@@ -916,26 +794,3 @@ func sshStrArg(args map[string]interface{}, key string) string {
 // - Both single AND double quotes (nesting makes quoting impossible)
 // - Multi-line command with quotes (PTY sends line-by-line, shell may partially execute)
 // - Backticks (command substitution, interacts with PTY echo)
-func needsBase64Wrapping(command string) bool {
-	hasSingle := strings.Contains(command, "'")
-	hasDouble := strings.Contains(command, "\"")
-
-	// Both quote types present — high risk of nesting issues in PTY.
-	if hasSingle && hasDouble {
-		return true
-	}
-
-	// Multi-line command (>2 lines) with any quotes — PTY sends each line
-	// followed by \n which the shell interprets as "execute". Multi-line
-	// commands with quotes often break when split across PTY line boundaries.
-	if strings.Count(command, "\n") > 2 && (hasSingle || hasDouble) {
-		return true
-	}
-
-	// Backticks — command substitution that interacts poorly with PTY echo mode.
-	if strings.Contains(command, "`") && (hasSingle || hasDouble) {
-		return true
-	}
-
-	return false
-}

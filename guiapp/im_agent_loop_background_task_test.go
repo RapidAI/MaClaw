@@ -2,8 +2,6 @@ package guiapp
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -129,14 +127,6 @@ func TestSSHToolSchemaAdvertisesWaitTask(t *testing.T) {
 	}
 }
 
-func TestWaitSSHBackgroundTaskTrimsTaskID(t *testing.T) {
-	manager := remote.NewSSHBackgroundTaskManager(nil)
-	got := waitSSHBackgroundTask(manager, map[string]interface{}{"task_id": "   "}, "no manager", "missing task", nil)
-	if got != "missing task" {
-		t.Fatalf("blank task_id should be rejected before manager lookup, got %q", got)
-	}
-}
-
 func TestRegisterSSHBackgroundLoopIsIdempotent(t *testing.T) {
 	mgr := NewBackgroundLoopManager(nil)
 	h := &IMMessageHandler{bgManager: mgr}
@@ -161,76 +151,6 @@ func TestRegisterSSHBackgroundLoopIsIdempotent(t *testing.T) {
 	h.registerSSHBackgroundLoop(session, cfg)
 	if got := mgr.List()[0].LoopState(); got != LoopStateRunning {
 		t.Fatalf("existing SSH loop should be refreshed to running, got %s", got)
-	}
-}
-
-func TestFormatSSHBackgroundTaskStatusPreservesRunningState(t *testing.T) {
-	status := &remote.BackgroundTaskStatus{
-		TaskID:  "bg_1",
-		Command: "sleep 30",
-		Status:  remote.SSHBackgroundTaskStatusRunning,
-		IsAlive: true,
-		Elapsed: "5s",
-	}
-
-	formatted := formatSSHBackgroundTaskStatus(status)
-	if !strings.Contains(formatted, "[running]") || !strings.Contains(formatted, "status: running") {
-		t.Fatalf("formatted running status missing active markers: %q", formatted)
-	}
-}
-
-func TestSSHBackgroundTaskSnapshotIncludesLocalMirror(t *testing.T) {
-	mirrorFile := filepath.Join(t.TempDir(), "bg_1.log")
-	if err := os.WriteFile(mirrorFile, []byte("status: completed\n--- latest log ---\ndone\nEXIT: 0\n"), 0o600); err != nil {
-		t.Fatalf("write mirror: %v", err)
-	}
-
-	snapshot := sshBackgroundTaskMirrorSnapshot(mirrorFile)
-	if !strings.Contains(snapshot, "local_mirror: "+mirrorFile) || !strings.Contains(snapshot, "EXIT: 0") {
-		t.Fatalf("snapshot missing mirror content: %q", snapshot)
-	}
-}
-
-func TestSSHBackgroundTaskSnapshotForOwnerRejectsDifferentOwner(t *testing.T) {
-	dir := t.TempDir()
-	mirrorFile := filepath.Join(dir, "mirror.log")
-	if err := os.WriteFile(mirrorFile, []byte("secret build output"), 0o600); err != nil {
-		t.Fatalf("write mirror: %v", err)
-	}
-	registry := map[string]interface{}{
-		"updated_at": time.Now(),
-		"tasks": []map[string]interface{}{
-			{
-				"task_id":     "bg_secret",
-				"owner_id":    "owner-a",
-				"session_id":  "ssh_1",
-				"command":     "cat secret.txt",
-				"log_file":    "/tmp/bg_secret.log",
-				"pid_file":    "/tmp/bg_secret.pid",
-				"mirror_file": mirrorFile,
-				"status":      "running",
-				"pid":         "123",
-				"started_at":  time.Now(),
-			},
-		},
-	}
-	data, err := json.Marshal(registry)
-	if err != nil {
-		t.Fatalf("marshal registry: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "ssh_bg_tasks.json"), data, 0o600); err != nil {
-		t.Fatalf("write registry: %v", err)
-	}
-	mgr := remote.NewSSHBackgroundTaskManager(nil)
-	mgr.SetPersistDir(dir)
-
-	got := sshBackgroundTaskSnapshotForOwner(mgr, "bg_secret", "owner-b")
-	if got != "" {
-		t.Fatalf("cross-owner snapshot should be empty, got %q", got)
-	}
-	got = sshBackgroundTaskSnapshotForOwner(mgr, "bg_secret", "owner-a")
-	if !strings.Contains(got, "cat secret.txt") || !strings.Contains(got, "secret build output") {
-		t.Fatalf("same-owner snapshot should include evidence, got %q", got)
 	}
 }
 
@@ -304,37 +224,6 @@ func TestAsyncWaitListCountsFilteredOwnerTasks(t *testing.T) {
 	}
 	if rowCount != 1 {
 		t.Fatalf("filtered list should render one task row, rows=%d got %q", rowCount, got)
-	}
-}
-
-func TestFormatSSHBackgroundTaskStatusKeepsLogForProjection(t *testing.T) {
-	status := &remote.BackgroundTaskStatus{
-		TaskID:  "bg_utf8",
-		Command: "echo utf8",
-		Status:  remote.SSHBackgroundTaskStatusCompleted,
-		Elapsed: "1s",
-		LogTail: strings.Repeat("head\n", 2000) + "SENTINEL_LOG_MIDDLE\n" + strings.Repeat("\u754c", 2000),
-	}
-
-	formatted := formatSSHBackgroundTaskStatus(status)
-	if !strings.Contains(formatted, "SENTINEL_LOG_MIDDLE") {
-		t.Fatal("background log middle was dropped before projection")
-	}
-	if strings.ContainsRune(formatted, '\uFFFD') {
-		t.Fatal("formatted output contains a replacement rune")
-	}
-}
-
-func TestSSHBackgroundTaskMirrorSnapshotKeepsMiddle(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "mirror.log")
-	body := strings.Repeat("h\n", 3000) + "SENTINEL_MIRROR_MIDDLE\n" + strings.Repeat("t\n", 5000)
-	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	got := sshBackgroundTaskMirrorSnapshot(path)
-	if !strings.Contains(got, "SENTINEL_MIRROR_MIDDLE") {
-		t.Fatal("mirror middle was dropped before projection")
 	}
 }
 

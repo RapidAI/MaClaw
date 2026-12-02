@@ -24,6 +24,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/agent"
+	"github.com/RapidAI/CodeClaw/corelib/agent/knowledgetool"
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
 	"github.com/RapidAI/CodeClaw/corelib/codingruntime"
 	coreim "github.com/RapidAI/CodeClaw/corelib/im"
@@ -2811,7 +2812,7 @@ func TestBuildSearchOptionsAcceptsSourceIDAliases(t *testing.T) {
 		{name: "id", args: map[string]interface{}{"query": "needle", "id": "ksrc_two"}, want: []string{"ksrc_two"}},
 		{name: "source_ids_preferred", args: map[string]interface{}{"query": "needle", "source_ids": []interface{}{"ksrc_main"}, "source_id": "ksrc_alias"}, want: []string{"ksrc_main"}},
 	} {
-		opts := buildSearchOptions(tc.args, "tenant-a", "user-a")
+		opts := knowledgetool.BuildSearchOptions(tc.args, "tenant-a", "user-a")
 		if !reflect.DeepEqual(opts.SourceIDs, tc.want) {
 			t.Fatalf("%s SourceIDs = %#v, want %#v", tc.name, opts.SourceIDs, tc.want)
 		}

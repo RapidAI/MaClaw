@@ -841,7 +841,7 @@
     { id: 'settings-llm-cache', key: 'notifNavSettingsLlmCache', group: 'notifNavGroupSettingsAi' },
     { id: 'settings-embedding', key: 'notifNavSettingsEmbedding', group: 'notifNavGroupSettingsAi' },
     { id: 'settings-memory', key: 'notifNavSettingsMemory', group: 'notifNavGroupSettingsData' },
-    { id: 'settings-MBot-catalog', key: 'notifNavSettingsBotCatalog', group: 'notifNavGroupSettingsData' },
+    { id: 'settings-bot-catalog', key: 'notifNavSettingsBotCatalog', group: 'notifNavGroupSettingsData' },
     { id: 'settings-agent-group', key: 'notifNavSettingsAgentGroup', group: 'notifNavGroupSettingsData' },
     { id: 'settings-shared-pages', key: 'notifNavSettingsSharedPages', group: 'notifNavGroupSettingsData' },
     { id: 'settings-knowledge', key: 'notifNavSettingsKnowledge', group: 'notifNavGroupSettingsData' },
@@ -859,7 +859,7 @@
     { id: 'settings-system', key: 'notifNavSettingsSystem', group: 'notifNavGroupSettingsSystem' },
     { id: 'settings-assets', key: 'notifNavSettingsAssets', group: 'notifNavGroupSettingsSystem' },
     { id: 'checkin', key: 'notifNavCheckin' },
-    { id: 'MBots', key: 'notifNavBots' },
+    { id: 'bots', key: 'notifNavBots' },
     { id: 'about', key: 'notifNavAbout' },
     { id: 'online-update', key: 'notifNavOnlineUpdate' }
   ];
