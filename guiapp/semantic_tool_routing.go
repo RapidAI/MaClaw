@@ -3273,9 +3273,6 @@ func (h *IMMessageHandler) semanticPlanForTurnWithContextAndClassificationAndAtt
 		// Denominator for the ssh rescue-rate observability stream (§D1).
 		logSSHAvailabilityEvent("turn_total", "mode="+sshAvailabilityMode(h, userID))
 	}
-	if workflowCodingImplementation {
-		needs = workflowCodingImplementationSemanticNeeds()
-	}
 	if !managed || len(needs) == 0 {
 		// A governed family already passed coverage. Falling through to the
 		// legacy name-router here would re-open the workaround this migration
@@ -3387,6 +3384,9 @@ func (h *IMMessageHandler) semanticPlanForTurnWithContextAndClassificationAndAtt
 	// would otherwise put them back, and the expansion validator would
 	// reject the child.
 	needs = semanticNeedsForPetitionWhitelist(needs, requestCtx)
+	if workflowCodingImplementation && !semanticPetitionExpansion(requestCtx) {
+		needs = workflowCodingImplementationSemanticNeeds()
+	}
 	if len(needs) == 0 {
 		// The session ceiling is spent and no declared need remains. Stay on
 		// the closed semantic turn so the legacy catalog is not reopened.
