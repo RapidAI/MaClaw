@@ -12182,6 +12182,13 @@ describe('cloud task view in the main panel (local-task parity)', () => {
         expect(screen.queryByTestId('repo-wiki-btn')).toBeNull();
     });
 
+    it('normalizes cloud task kind before deciding Repo Wiki visibility', () => {
+        renderPanel({ lang: 'zh-Hans', state: { messages: [], sending: false, streaming: false, ready: true } });
+        openCloudView(async () => true, { cloudKind: 'SESSION' });
+        expect(screen.getByTestId('task-execution-task-kind').getAttribute('data-task-kind')).toBe('session');
+        expect(screen.queryByTestId('repo-wiki-btn')).toBeNull();
+    });
+
     function mockCloudJail(entries: { name: string; path: string; is_dir: boolean }[]) {
         const directory = GetCodingWorkbenchDirectory as unknown as ReturnType<typeof vi.fn>;
         directory.mockClear();
