@@ -4645,7 +4645,7 @@ describe('SidebarTaskManagement', () => {
         expect(workspaceEl.querySelector('[data-testid="workspace-badge-remote"] svg')?.getAttribute('width')).toBe('11');
     });
 
-    it('marks cloud workspace tasks with a dedicated icon and badge', () => {
+    it('marks cloud workspace tasks with the workspace badge, no trailing glyph', () => {
         renderTaskManagement({
             tasks: [{
                 ...baseProject,
@@ -4656,7 +4656,9 @@ describe('SidebarTaskManagement', () => {
             }],
         });
 
-        expect(screen.getByLabelText('Cloud workspace task')).toBeTruthy();
+        // No trailing glyph any more (2026-12-03): the badge under the title
+        // and the row's data-task-kind are the markers.
+        expect(screen.queryByLabelText('Cloud workspace task')).toBeNull();
         expect(screen.getByTestId('workspace-badge-cloud').textContent || '').toMatch(/Cloud|云端|雲端/);
         expect(screen.getByTestId('task-working-dir').textContent || '').not.toMatch(/Cloud workspace|云端工作区|雲端工作區/i);
         expect(screen.queryByTestId('task-cloud-workspace-badge')).toBeNull();

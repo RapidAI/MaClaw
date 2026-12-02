@@ -178,10 +178,11 @@ const taskHeaderActionButtonStyle = (busy = false): CSSProperties => ({
 
 const TASK_HEADER_ICON_STYLE: CSSProperties = { display: 'block', flexShrink: 0 };
 
-/** Primary list icon: cloud workspaces take priority so the environment stays visible. */
+/** Row kind for `data-task-kind` (and the pure-coding badge title): cloud
+ * workspaces take priority so the environment stays visible in the row data
+ * even when the row also carries coding/remote tags. Cloud rows draw no
+ * trailing glyph (2026-12-03) — the workspace badge under the title marks them. */
 const taskIconKindForProject = (proj: TaskManagementItem): TaskIconKind => {
-    // Cloud workspace tasks get a dedicated marker so they remain obvious in
-    // the list even when they also carry coding/remote tags.
     if (isCloudWorkspaceTask(proj)) return 'cloud_workspace';
     const mode = agentModeFromTaskTags(proj.tags);
     if (mode === 'remote_coding_dev') return 'remote_coding';
@@ -225,7 +226,9 @@ const taskIconLabel = (kind: TaskIconKind, lang: string, maintenance = false) =>
     if (kind === 'remote_coding') return maintenance
         ? textForLang(lang, 'Remote maintenance', '\u8fdc\u7a0b\u7ef4\u62a4', '\u9060\u7aef\u7dad\u8b77')
         : textForLang(lang, 'Remote pure coding environment', '\u8fdc\u7a0b\u7eaf\u7f16\u7a0b\u73af\u5883', '\u9060\u7aef\u7d14\u7a0b\u5f0f\u74b0\u5883');
-    if (kind === 'cloud_workspace') return textForLang(lang, 'Cloud workspace task', '\u4e91\u7aef\u5de5\u4f5c\u533a\u4efb\u52a1', '\u96f2\u7aef\u5de5\u4f5c\u5340\u4efb\u52d9');
+    // No cloud_workspace branch: since the trailing glyph went away
+    // (2026-12-03) the kind renders no text anywhere (badge title is
+    // suppressed on cloud rows), it only feeds `data-task-kind`.
     if (kind === 'coding') return textForLang(lang, 'Local pure coding environment', '\u672c\u5730\u7eaf\u7f16\u7a0b\u73af\u5883', '\u672c\u6a5f\u7d14\u7a0b\u5f0f\u74b0\u5883');
     return textForLang(lang, 'Task', '\u4efb\u52a1', '\u4efb\u52d9');
 };
