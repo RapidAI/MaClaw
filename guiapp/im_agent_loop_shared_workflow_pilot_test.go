@@ -180,6 +180,49 @@ func TestSharedCodingWorkflowNoToolGuardMatchesLegacyRecoveryLadder(t *testing.T
 	}
 }
 
+func TestSharedWorkflowCodingImplementationFailedDelegateReleasesNoToolGuard(t *testing.T) {
+	userID := "shared-workflow-failed-delegate-user"
+	handler := startSharedWorkflowPilotCoding(t, userID)
+	wf := handler.getWorkflowV2()
+	if wf == nil || wf.machine == nil {
+		t.Fatal("workflow V2 machine should be available")
+	}
+	wf.machine.SetActivePhaseForTest(userID, 3)
+
+	cb := &sharedAgentLoopCallbacks{
+		handler: handler,
+		userID:  userID,
+		loopCtx: &LoopContext{WorkflowAgentLoop: true},
+	}
+	// A policy rejection never reaches the execution hook: the guard stays armed.
+	if got := cb.RoutedWorkStopNudge(); got == "" {
+		t.Fatal("no-tool guard should be armed before any handoff attempt")
+	}
+	cb.codingWorkflowNoToolNudges = 0
+
+	// A terminally failed handoff is the phase's handoff attempt. Legacy lets
+	// the failure report finalize; the semantic grant is already consumed, so
+	// the guard must release instead of demanding an impossible retry.
+	cb.OnToolExecuted("delegate_task", `{"agent":"coding_workflow","request":"implement it"}`, "implementation incomplete: compile errors remain", false)
+	if got := cb.RoutedWorkStopNudge(); got != "" {
+		t.Fatalf("failed delegate must release the no-tool guard, got %q", got)
+	}
+	if got := cb.UnresolvedRoutedWork(); got != "" {
+		t.Fatalf("failed delegate must not end as a wrong tooling error, got %q", got)
+	}
+
+	// A wrong-agent failure is not the coding handoff and must not release it.
+	cb2 := &sharedAgentLoopCallbacks{
+		handler: handler,
+		userID:  userID,
+		loopCtx: &LoopContext{WorkflowAgentLoop: true},
+	}
+	cb2.OnToolExecuted("delegate_task", `{"agent":"help","request":"x"}`, "rejected", false)
+	if got := cb2.RoutedWorkStopNudge(); got == "" {
+		t.Fatal("wrong-agent delegate failure must not release the no-tool guard")
+	}
+}
+
 func TestSharedWorkflowObserverAccumulatesNoToolOutputLikeLegacy(t *testing.T) {
 	ctx := &LoopContext{WorkflowAgentLoop: true}
 	cb := &sharedAgentLoopCallbacks{loopCtx: ctx}

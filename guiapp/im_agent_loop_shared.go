@@ -2482,8 +2482,9 @@ type sharedAgentLoopCallbacks struct {
 	// Workflow pilot parity state. The coding implementation phase may finish
 	// only after a successful delegate_task(coding_workflow) handoff; the
 	// no-tool guard spends the same recovery prompts as the legacy loop.
-	codingWorkflowDelegateDone bool
-	codingWorkflowNoToolNudges int
+	codingWorkflowDelegateDone   bool
+	codingWorkflowDelegateFailed bool
+	codingWorkflowNoToolNudges   int
 	// workflowDocLast* is the latest doc-phase response observed by the core
 	// loop. The buffer alone cannot distinguish legacy convergence condition 1
 	// (one substantial complete response) from condition 2 (enough accumulated
@@ -12050,12 +12051,21 @@ func (c *sharedAgentLoopCallbacks) OnToolExecuted(name, argsJSON, result string,
 		return
 	}
 	c.toolCalls++
-	if c.codingWorkflowImplementationConstraintActive() && success && classifyAgentToolKind(name) == agentToolKindDelegateTask {
+	if c.codingWorkflowImplementationConstraintActive() && classifyAgentToolKind(name) == agentToolKindDelegateTask {
 		var args struct {
 			Agent string `json:"agent"`
 		}
 		if err := json.Unmarshal([]byte(argsJSON), &args); err == nil && strings.TrimSpace(args.Agent) == "coding_workflow" {
-			c.codingWorkflowDelegateDone = true
+			if success {
+				c.codingWorkflowDelegateDone = true
+			} else {
+				// A terminally failed handoff is still the handoff attempt this
+				// phase exists to make. Legacy lets the failure report finalize;
+				// the semantic one-shot grant is already consumed, so nudging
+				// the model to delegate again would demand an impossible call
+				// and replace the honest failure with a wrong tooling error.
+				c.codingWorkflowDelegateFailed = true
+			}
 		}
 	}
 	// Mirror processSkillPreferenceToolExecutions's release conditions on the
@@ -12559,7 +12569,7 @@ func (c *sharedAgentLoopCallbacks) codingWorkflowImplementationConstraintActive(
 // a coding executor: a tool-less close-out must first be redirected to the
 // internal CodingSubAgent handoff, matching the legacy no-tool recovery ladder.
 func (c *sharedAgentLoopCallbacks) RoutedWorkStopNudge() string {
-	if !c.codingWorkflowImplementationConstraintActive() || c.codingWorkflowDelegateDone {
+	if !c.codingWorkflowImplementationConstraintActive() || c.codingWorkflowDelegateDone || c.codingWorkflowDelegateFailed {
 		return ""
 	}
 	if c.codingWorkflowNoToolNudges >= maxConsecutiveNoTool {
@@ -12576,7 +12586,7 @@ func (c *sharedAgentLoopCallbacks) RoutedWorkStopNudge() string {
 // legacy-equivalent reminder budget is spent, the phase must end as a workflow
 // tooling error rather than as direct main-agent implementation prose.
 func (c *sharedAgentLoopCallbacks) UnresolvedRoutedWork() string {
-	if !c.codingWorkflowImplementationConstraintActive() || c.codingWorkflowDelegateDone || c.codingWorkflowNoToolNudges == 0 {
+	if !c.codingWorkflowImplementationConstraintActive() || c.codingWorkflowDelegateDone || c.codingWorkflowDelegateFailed || c.codingWorkflowNoToolNudges == 0 {
 		return ""
 	}
 	taskHint := ""
