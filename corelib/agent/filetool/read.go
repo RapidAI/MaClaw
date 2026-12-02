@@ -7,13 +7,12 @@ package filetool
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"os"
-	"strconv"
 	"strings"
 
 	"github.com/RapidAI/CodeClaw/corelib/agent"
+	"github.com/RapidAI/CodeClaw/corelib/agent/toolargs"
 	coretool "github.com/RapidAI/CodeClaw/corelib/tool"
 )
 
@@ -222,30 +221,10 @@ func ReadFile(deps ReadDeps, args map[string]interface{}) (string, error) {
 	return string(data), nil
 }
 
-// numberArg reads numeric args in the shapes models actually emit: float64
-// from JSON, ints in tests, json.Number, and numeric strings — the cloud
-// executor's historical intArg accepted those, so dropping them would be a
-// regression for models that emit numbers as strings.
+// numberArg reads numeric args in the shapes models actually emit; delegates
+// to the canonical toolargs parsing.
 func numberArg(args map[string]interface{}, key string) (float64, bool) {
-	switch v := args[key].(type) {
-	case float64:
-		return v, true
-	case float32:
-		return float64(v), true
-	case int:
-		return float64(v), true
-	case int64:
-		return float64(v), true
-	case json.Number:
-		if f, err := v.Float64(); err == nil {
-			return f, true
-		}
-	case string:
-		if f, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil {
-			return f, true
-		}
-	}
-	return 0, false
+	return toolargs.Float(args, key)
 }
 
 // ListDirectory executes one list_directory call with the same dual-language
