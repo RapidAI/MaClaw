@@ -618,7 +618,7 @@ func TestSharedWorkflowImplementationLoopLevelNeverDelegateEndsAsToolingError(t 
 		maxIter:      30,
 		systemPrompt: "sys",
 	}
-	result := agent.RunLoop(cb, "implement the project", nil, server.Client())
+	result := agent.RunLoop(cb, "implement the project", nil, server.Client(), cb)
 	if !result.HardExit {
 		t.Fatalf("never-delegated implementation turn must hard-exit, got %+v", result)
 	}
@@ -632,5 +632,68 @@ func TestSharedWorkflowImplementationLoopLevelNeverDelegateEndsAsToolingError(t 
 	defer mu.Unlock()
 	if !sawActionPrompt {
 		t.Fatal("corelib must have injected the delegate_task corrective prompt into the conversation")
+	}
+}
+
+// TestSharedWorkflowImplementationLoopLevelFailedDelegateReportFinalizes drives
+// the integration chain rounds two through five fixed piecemeal: a terminally
+// failed coding_workflow handoff must release the no-tool guard, the
+// structured failure must reach the outcome record, and the model's honest
+// failure report must finalize as the turn's answer — never swallowed into a
+// required_effect_unsettled hard exit nor rewritten as the wrong tooling
+// error.
+func TestSharedWorkflowImplementationLoopLevelFailedDelegateReportFinalizes(t *testing.T) {
+	userID := "shared-workflow-loop-failed-delegate-user"
+	handler := startSharedWorkflowPilotCoding(t, userID)
+	handler.app.unifiedClassifier = testHandlerWithDelegateGate(intent.LabelCoding, "coding").app.unifiedClassifier
+	wf := handler.getWorkflowV2()
+	if wf == nil || wf.machine == nil {
+		t.Fatal("workflow V2 machine should be available")
+	}
+	wf.machine.SetActivePhaseForTest(userID, 3)
+
+	original := runTaskWithSubAgent
+	defer func() { runTaskWithSubAgent = original }()
+	runTaskWithSubAgent = func(handler *IMMessageHandler, cfg corelib.MaclawLLMConfig, httpClient *http.Client, task *TaskItem, projectPath, reqCtx, designCtx string, prevOutputs []string, loopCtx *LoopContext, onToken func(string), onProgress func(string)) *CodingSubAgentResult {
+		return &CodingSubAgentResult{Status: TaskExecFailed, Summary: "implementation incomplete: compile errors remain"}
+	}
+
+	var requests sync.WaitGroup
+	_ = requests
+	var mu sync.Mutex
+	callCount := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		callCount++
+		n := callCount
+		mu.Unlock()
+		if n == 1 {
+			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"delegating","tool_calls":[{"id":"tc1","type":"function","function":{"name":"delegate_task","arguments":"{\"agent\":\"coding_workflow\",\"request\":\"implement it\"}"}}]},"finish_reason":"tool_calls"}]}`)
+			return
+		}
+		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"Implementation failed: the coding agent reported compile errors that remain unresolved."},"finish_reason":"stop"}]}`)
+	}))
+	defer server.Close()
+
+	cb := &sharedAgentLoopCallbacks{
+		handler:      handler,
+		userID:       userID,
+		loopCtx:      &LoopContext{WorkflowAgentLoop: true},
+		llmCfg:       corelib.MaclawLLMConfig{URL: server.URL, Model: "test", Key: "k"},
+		maxIter:      30,
+		systemPrompt: "sys",
+	}
+	result := agent.RunLoop(cb, "implement the project", nil, server.Client(), cb)
+	if strings.Contains(result.Error, "required_effect_unsettled") {
+		t.Fatalf("honest failure report must not hard-exit as required_effect_unsettled: %+v", result)
+	}
+	if strings.Contains(result.Error+result.Text, "Workflow tooling error") {
+		t.Fatalf("a delegated-then-failed turn must not end as the never-delegated tooling error: %+v", result)
+	}
+	if !cb.codingWorkflowDelegateFailed {
+		t.Fatal("structured failure outcome must reach the guard release")
+	}
+	if cb.codingWorkflowDelegateDone {
+		t.Fatal("a failed handoff must not read as a successful delegation")
 	}
 }
