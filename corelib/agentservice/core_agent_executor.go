@@ -917,6 +917,12 @@ func (e *CoreAgentExecutor) executeDirectWithRuntimeBinding(ctx context.Context,
 		adaptiveRetry:      agentruntime.NewAdaptiveRetry(nil),
 		runID:              req.RunID,
 	}
+	// Cloud jail for SSH file transfers: the local side of upload/download is
+	// THIS host's filesystem, so it must stay inside the bot workspace. Without
+	// this a prompt-injected model could exfiltrate service secrets (e.g. the
+	// deployment .env) to any SSH server. Desktop runtimes leave the resolver
+	// nil on purpose — the local machine there is the user's own.
+	cb.sshDeps.ResolveLocalPath = cb.resolveWorkspacePath
 	cb.adoptRestartTrajectory(req)
 	cb.bindRequestHostCapabilities()
 	cb.startDesktopDeliverables()

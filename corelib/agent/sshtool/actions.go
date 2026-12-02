@@ -589,6 +589,13 @@ func SSHUpload(deps SSHToolDeps, args map[string]interface{}) string {
 	if reason := foreignSessionReason(mgr, sessionID, ownerID); reason != "" {
 		return reason
 	}
+	if deps.ResolveLocalPath != nil {
+		resolved, rerr := deps.ResolveLocalPath(localPath)
+		if rerr != nil {
+			return "上传失败: " + rerr.Error()
+		}
+		localPath = resolved
+	}
 	result, err := mgr.SFTPTransfer(sessionID, "upload", localPath, remotePath)
 	if err != nil {
 		return fmt.Sprintf("上传失败: %v", err)
@@ -614,6 +621,13 @@ func SSHDownload(deps SSHToolDeps, args map[string]interface{}) string {
 	}
 	if reason := foreignSessionReason(mgr, sessionID, ownerID); reason != "" {
 		return reason
+	}
+	if deps.ResolveLocalPath != nil {
+		resolved, rerr := deps.ResolveLocalPath(localPath)
+		if rerr != nil {
+			return "下载失败: " + rerr.Error()
+		}
+		localPath = resolved
 	}
 	result, err := mgr.SFTPTransfer(sessionID, "download", localPath, remotePath)
 	if err != nil {

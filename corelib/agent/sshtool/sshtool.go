@@ -56,6 +56,14 @@ type SSHToolDeps struct {
 	// OnTaskTerminal is called when wait_task observes a terminal status.
 	// GUI uses this to refresh the background-loops panel. May be nil.
 	OnTaskTerminal func()
+
+	// ResolveLocalPath validates and resolves the LOCAL side of upload/
+	// download transfers. Nil means unrestricted — correct for the desktop
+	// agent, whose local machine is the user's own. Cloud executors MUST
+	// inject a workspace jail: without it a prompt-injected model can
+	// exfiltrate the host's files (e.g. the service's own .env) to any
+	// SSH server it controls.
+	ResolveLocalPath func(path string) (string, error)
 }
 
 // ToolSSH dispatches SSH tool calls by the "action" parameter.

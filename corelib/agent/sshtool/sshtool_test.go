@@ -1,6 +1,7 @@
 package sshtool
 
 import (
+	"fmt"
 	"encoding/json"
 	"os"
 	"strings"
@@ -190,5 +191,49 @@ func TestSSHBackgroundTaskMirrorSnapshotKeepsMiddle(t *testing.T) {
 	got := sshBackgroundTaskMirrorSnapshot(path)
 	if !strings.Contains(got, "SENTINEL_MIRROR_MIDDLE") {
 		t.Fatal("mirror middle was dropped before projection")
+	}
+}
+
+func TestSSHUploadDownloadJailLocalPath(t *testing.T) {
+	jail := func(p string) (string, error) {
+		if strings.Contains(p, "..") || strings.HasPrefix(p, "/etc") || strings.HasPrefix(p, "/data") {
+			return "", fmt.Errorf("path escapes workspace")
+		}
+		return p, nil
+	}
+	deps := SSHToolDeps{
+		Manager:          remote.NewSSHSessionManager(nil),
+		ResolveLocalPath: jail,
+	}
+	for _, action := range []struct {
+		name string
+		fn   func(SSHToolDeps, map[string]interface{}) string
+	}{
+		{"upload", SSHUpload},
+		{"download", SSHDownload},
+	} {
+		got := action.fn(deps, map[string]interface{}{
+			"session_id": "sess1", "local_path": "/data/soft/maclaw_srv/.env", "remote_path": "~/loot",
+		})
+		if !strings.Contains(got, "escapes workspace") {
+			t.Fatalf("%s must refuse escaped local path, got: %s", action.name, got)
+		}
+		// A jailed path that passes the resolver must proceed past the jail
+		// (and fail later only because the session does not exist).
+		got = action.fn(deps, map[string]interface{}{
+			"session_id": "sess1", "local_path": "work/file.txt", "remote_path": "~/f.txt",
+		})
+		if strings.Contains(got, "escapes workspace") {
+			t.Fatalf("%s jail false positive on in-workspace path: %s", action.name, got)
+		}
+	}
+	// Nil resolver (desktop mode) keeps legacy unrestricted behavior: the
+	// failure must come from the missing session, not a path check.
+	desktopDeps := SSHToolDeps{Manager: remote.NewSSHSessionManager(nil)}
+	got := SSHUpload(desktopDeps, map[string]interface{}{
+		"session_id": "sess1", "local_path": "/etc/passwd", "remote_path": "~/x",
+	})
+	if strings.Contains(got, "escapes workspace") {
+		t.Fatalf("desktop mode must not invent a jail: %s", got)
 	}
 }
