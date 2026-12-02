@@ -31,8 +31,9 @@ import (
 // RedroidImage is the local name desktopd runs, the same way the Linux
 // desktop runs maclaw-gui:2 rather than the registry ref it was pulled from.
 // A missing local image is pulled from RedroidImageSource and tagged with
-// this name. The previous local image, when one exists, is kept as
-// RedroidImagePrev for one generation and is never started automatically.
+// this name. A present local image is not pulled over. An explicit replace
+// keeps the previous local image as RedroidImagePrev for one generation and
+// also pins maclaw-redroid:12-<id12>. Neither pin is started automatically.
 const RedroidImage = "maclaw-redroid:12"
 
 // RedroidImageSource is the public 64-bit-only Android 12 image. It is the

@@ -63,9 +63,10 @@ func main() {
 		log.Printf("[desktopd] intranet desktop ignores DESKTOPD_PUBLIC_URL")
 	}
 	// DESKTOPD_IMAGE_SOURCE: where a missing maclaw-gui:2 comes from. Empty
-	// also inventories maclaw-redroid:12 from its public source. "off"
-	// disables pulls (the image is built on the host by remote_deploy.sh).
-	// A present local image is never pulled over or replaced.
+	// also inventories maclaw-redroid:12 from its public source. A deploy
+	// that pinned DESKTOPD_REDROID_IMAGE_SOURCE writes that pin into this
+	// same list. "off" disables pulls (the image is built on the host by
+	// remote_deploy.sh). A present local image is never pulled over.
 	sources, err := desktopd.ParseImageSources(os.Getenv("DESKTOPD_IMAGE_SOURCE"))
 	if err != nil {
 		log.Fatalf("DESKTOPD_IMAGE_SOURCE is invalid: %v", err)

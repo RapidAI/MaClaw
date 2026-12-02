@@ -257,9 +257,17 @@ func PostBotDesktopQRScanHandler(pool *desktoppool.Pool, bots *botmgmt.Service, 
 		var in struct {
 			Direction string `json:"direction"`
 			FrameJPEG string `json:"frame_jpeg"`
+			Ack       bool   `json:"ack"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, (2<<20)+64<<10)).Decode(&in); err != nil {
 			writeError(w, http.StatusBadRequest, "INVALID_DESKTOP_SERVICE", "invalid qr scan request")
+			return
+		}
+		// ack with no frame is the GUI closing the popup. It clears the
+		// pending request and does not write the Android camera.
+		if in.Ack && strings.TrimSpace(in.Direction) == "" && strings.TrimSpace(in.FrameJPEG) == "" {
+			bots.AckDesktopBotScan(principal.TenantID, principal.UserID, r.PathValue("id"))
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "acked": true})
 			return
 		}
 		desktopUser, err := bots.DesktopUserForScan(r.Context(), principal.TenantID, principal.UserID, r.PathValue("id"))
@@ -267,14 +275,20 @@ func PostBotDesktopQRScanHandler(pool *desktoppool.Pool, bots *botmgmt.Service, 
 			writeBotUserError(w, r, principal, err, "")
 			return
 		}
+		direction := strings.TrimSpace(in.Direction)
 		out, err := pool.Ctl(r.Context(), principal.TenantID, desktopUser, "", map[string]any{
 			"op":         desktop.CtlQRScan,
-			"direction":  strings.TrimSpace(in.Direction),
+			"direction":  direction,
 			"frame_jpeg": in.FrameJPEG,
 		})
 		if err != nil {
 			writeDesktopError(w, err)
 			return
+		}
+		// The GUI has taken the scan. Drop the pending popup so the next
+		// watch does not open it again. Android only received the frame.
+		if direction == "to_android" || direction == "to_gui" {
+			bots.AckDesktopBotScan(principal.TenantID, principal.UserID, r.PathValue("id"))
 		}
 		writeJSON(w, http.StatusOK, out)
 	}

@@ -65,6 +65,11 @@ func imageContractScript(image string) string {
 //	"<ref>"                    -> maclaw-gui:2 from <ref>; redroid keeps its default
 //	"<local>=<ref>[,...]"      -> each local image name from its own ref
 //
+// A present local image, Linux or Android, is never pulled over. The Android
+// pull also tags maclaw-redroid:12-<id12> before the local name. Replacing a
+// present Android image (maclaw-redroid:12-prev plus that pin) is
+// remote_deploy.sh with DESKTOPD_REDROID_IMAGE_REPLACE=1.
+//
 // A ref may pin a digest: ghcr.io/rapidai/maclaw-gui@sha256:<digest> (or
 // name:tag@sha256:<digest>); docker then verifies the content it pulls.
 func ParseImageSources(raw string) (map[string]string, error) {
@@ -323,9 +328,10 @@ func (s *Service) pullImageFromSource(image, source string) error {
 
 // keepImageGeneration pins the pulled Android id as maclaw-redroid:12-<id>
 // before the local name is tagged. A present local image is never pulled
-// over, same as maclaw-gui:2, so this does not move that name aside.
-// Replacing an existing Android image, and keeping the old one as
-// maclaw-redroid:12-prev, is remote_deploy.sh. Linux pins stay in the image
+// over, same as maclaw-gui:2, so this path only runs when the name is
+// missing and does not move an old name aside. Replacing an existing
+// Android image, and keeping the old one as maclaw-redroid:12-prev plus
+// its digest pin, is remote_deploy.sh. Linux pins stay in the image
 // workflow.
 func (s *Service) keepImageGeneration(ctx context.Context, image, id string) error {
 	pin := imageGenerationTag(image, id)

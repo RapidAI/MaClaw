@@ -75,12 +75,14 @@ fi
 # Remember whether the caller chose these, so only explicit values reach .env
 # (desktopd itself defaults to ghcr.io/rapidai/maclaw-gui:2 for a missing image).
 IMAGE_SOURCE_GIVEN="${DESKTOPD_IMAGE_SOURCE+x}"
+REDROID_SOURCE_GIVEN="${DESKTOPD_REDROID_IMAGE_SOURCE+x}"
 PULL_TIMEOUT_GIVEN="${DESKTOPD_IMAGE_PULL_TIMEOUT+x}"
 : "${DESKTOPD_IMAGE_SOURCE:=ghcr.io/rapidai/maclaw-gui:2}"
 # Android/redroid is inventoried beside the Linux image. Empty uses the
 # public 64-bit Android 12 tag and stores it as maclaw-redroid:12. "off"
-# skips it. A present local image is not replaced; the previous generation
-# is maclaw-redroid:12-prev.
+# skips it. A present local image is not replaced, the same rule as
+# maclaw-gui:2. Replacing a different local id keeps one generation as
+# maclaw-redroid:12-prev and also pins maclaw-redroid:12-<id12>.
 : "${DESKTOPD_REDROID_IMAGE:=maclaw-redroid:12}"
 : "${DESKTOPD_REDROID_IMAGE_PREV:=maclaw-redroid:12-prev}"
 : "${DESKTOPD_REDROID_IMAGE_SOURCE:=redroid/redroid:12.0.0_64only-latest}"
@@ -280,7 +282,33 @@ if [ "$DESKTOPD_INTRANET" = "1" ]; then
   set_env_key DESKTOPD_INTRANET 1
   chmod 600 "$DESKTOPD_DEPLOY_DIR/.env"
 fi
-if [ -n "$IMAGE_SOURCE_GIVEN" ]; then set_env_key DESKTOPD_IMAGE_SOURCE "$DESKTOPD_IMAGE_SOURCE"; fi
+if [ -n "$IMAGE_SOURCE_GIVEN" ] || [ -n "$REDROID_SOURCE_GIVEN" ]; then
+  # desktopd reads one inventory (DESKTOPD_IMAGE_SOURCE). A digest pin for
+  # either image has to land there, or the next missing-image pull uses the
+  # floating default and drops the version this deploy just kept.
+  inventory="$DESKTOPD_IMAGE_SOURCE"
+  case "$inventory" in
+    ""|off|none|0|false|disabled) inventory="" ;;
+  esac
+  case "$inventory" in
+    *=*) ;;
+    "") ;;
+    *) inventory="${DESKTOPD_IMAGE}=${inventory}" ;;
+  esac
+  case "$DESKTOPD_REDROID_IMAGE_SOURCE" in
+    ""|off|none) ;;
+    *)
+      case ",$inventory," in
+        *",$DESKTOPD_REDROID_IMAGE="*) ;;
+        *)
+          if [ -n "$inventory" ]; then inventory="$inventory,"; fi
+          inventory="${inventory}${DESKTOPD_REDROID_IMAGE}=$DESKTOPD_REDROID_IMAGE_SOURCE"
+          ;;
+      esac
+      ;;
+  esac
+  if [ -n "$inventory" ]; then set_env_key DESKTOPD_IMAGE_SOURCE "$inventory"; fi
+fi
 if [ -n "$PULL_TIMEOUT_GIVEN" ]; then set_env_key DESKTOPD_IMAGE_PULL_TIMEOUT "$DESKTOPD_IMAGE_PULL_TIMEOUT"; fi
 
 on_tencent_cloud() {
@@ -329,12 +357,15 @@ pull_desktop_image() {
 }
 
 # keep_redroid_generation tags the pulled id as maclaw-redroid:12-<id12> and,
-# when the local name already exists and differs, moves that name to
-# maclaw-redroid:12-prev before tagging the new one. A failed pull never
-# reaches here, so the running Android image stays put.
+# when the local name already exists and differs, also tags that name as
+# maclaw-redroid:12-prev before pointing the local name at the new id.
+# The previous id keeps its digest pin, so one rmi cannot drop it. A failed
+# pull never reaches here, so the running Android image stays put.
 keep_redroid_generation() {
   id="$1"
   short=$(printf '%s' "$id" | sed 's/^sha256://' | cut -c1-12)
+  # Pin the id before moving the local name. A failed pin must not retire
+  # the image containers are already created from.
   if [ -n "$short" ]; then
     docker tag "$id" "${DESKTOPD_REDROID_IMAGE}-${short}" || return 1
   fi
@@ -345,7 +376,6 @@ keep_redroid_generation() {
       return 0
     fi
     docker tag "$DESKTOPD_REDROID_IMAGE" "$DESKTOPD_REDROID_IMAGE_PREV" || return 1
-    docker rmi "$DESKTOPD_REDROID_IMAGE" >/dev/null 2>&1 || true
     echo "[remote] Kept previous $DESKTOPD_REDROID_IMAGE as $DESKTOPD_REDROID_IMAGE_PREV"
   fi
   docker tag "$id" "$DESKTOPD_REDROID_IMAGE" || return 1
@@ -359,6 +389,19 @@ pull_redroid_image() {
   case "$src" in
     ""|off|none) echo "[remote] DESKTOPD_REDROID_IMAGE_SOURCE is off; redroid image left unchanged"; return 0 ;;
   esac
+  # Same rule as a present maclaw-gui:2: do not pull over or retag it.
+  # Replacing it is an explicit operator action (remove the local name, or
+  # set DESKTOPD_REDROID_IMAGE_REPLACE=1). A failed pull never reaches the
+  # retag, so a running Android image stays put either way.
+  if docker image inspect "$DESKTOPD_REDROID_IMAGE" >/dev/null 2>&1; then
+    case "${DESKTOPD_REDROID_IMAGE_REPLACE:-}" in
+      1|true|yes) ;;
+      *)
+        echo "[remote] $DESKTOPD_REDROID_IMAGE is present; not pulling $src"
+        return 0
+        ;;
+    esac
+  fi
   log="$DESKTOPD_DEPLOY_DIR/logs/redroid-image-pull.log"
   echo "[remote] Pulling $src for $DESKTOPD_REDROID_IMAGE (timeout $DESKTOPD_IMAGE_PULL_TIMEOUT); log: $log"
   if command -v timeout >/dev/null 2>&1; then

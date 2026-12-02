@@ -1,6 +1,11 @@
 package botmgmt
 
-import "testing"
+import (
+	"context"
+	"testing"
+
+	"github.com/RapidAI/CodeClaw/corelib/desktop"
+)
 
 func TestDesktopRunActivityKeepsOnlyAStepPhrase(t *testing.T) {
 	if desktopRunActivityText("正在输入") != "正在输入" {
@@ -50,5 +55,30 @@ func TestDesktopBotScanReturnsPendingPopup(t *testing.T) {
 	svc.rememberDesktopScan(state, "请扫登录码", "sideways")
 	if reason, direction = svc.DesktopBotScan("t", "u", "bot_1"); reason != "" || direction != "" {
 		t.Fatalf("bad direction stayed %q %q", reason, direction)
+	}
+	svc.rememberDesktopScan(state, "请扫登录码", "to_android")
+	svc.AckDesktopBotScan("t", "u", "bot_1")
+	if reason, direction = svc.DesktopBotScan("t", "u", "bot_1"); reason != "" || direction != "" {
+		t.Fatalf("acked scan stayed %q %q", reason, direction)
+	}
+}
+
+func TestAckDesktopScanFillsInstanceFromTheBotRecord(t *testing.T) {
+	settings := &screenIdentitySettings{}
+	svc := NewService(settings)
+	bot := Bot{
+		ID: "bot_1", Name: "phone", InstanceID: "inst_1", OwnerUserID: "alice",
+		DesktopMode: desktop.BotDesktopModeIsolated, DesktopType: desktop.BotDesktopTypeAndroidPhone,
+	}
+	if err := svc.save(context.Background(), "tenant", record{Bots: []Bot{bot}}); err != nil {
+		t.Fatal(err)
+	}
+	state := &desktopAdmitState{botID: "bot_1", runID: "run_1"}
+	svc.desktopAdmits = map[string]*desktopAdmitState{
+		desktopAdmitKey("tenant", "alice", "bot_1", "run_1"): state,
+	}
+	svc.ackDesktopScanOnSrv("tenant", "alice", state)
+	if state.instanceID != "inst_1" {
+		t.Fatalf("ack left the instance empty: %q", state.instanceID)
 	}
 }

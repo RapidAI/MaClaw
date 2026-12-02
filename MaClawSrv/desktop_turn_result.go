@@ -21,6 +21,9 @@ type desktopTurnResult struct {
 	Attention     string
 	ScanReason    string
 	ScanDirection string
+	TenantID      string
+	UserID        string
+	InstanceID    string
 	PersistErr    string
 	Message       *agentservice.Message
 	StoredAt      time.Time
@@ -63,6 +66,9 @@ func storeDesktopTurnResult(run *agentservice.Run, msg *agentservice.Message, ha
 		Attention:     attention,
 		ScanReason:    scanReason,
 		ScanDirection: scanDirection,
+		TenantID:      run.TenantID,
+		UserID:        run.UserID,
+		InstanceID:    run.InstanceID,
 		Message:       copied,
 		StoredAt:      time.Now(),
 	})
@@ -213,12 +219,42 @@ func desktopRunAPIBody(dataRoot string, run *agentservice.Run, stored *agentserv
 	body.DesktopReady = true
 	body.DesktopHandoff = result.Handoff
 	body.AttentionReason = result.Attention
-	if body.ScanReason == "" {
+	// A stored result keeps the scan only until the GUI takes it. Filling it
+	// back in after ack would open the popup again on the next poll.
+	if body.ScanReason == "" && !scanAcked(run.TenantID, run.UserID, run.InstanceID) {
 		body.ScanReason = result.ScanReason
 		body.ScanDirection = result.ScanDirection
 	}
 	body.Message = result.Message
 	return body
+}
+
+// clearStoredDesktopScan drops a scan copied into a finished turn result.
+// The GUI ack already blocks that copy; a later request_scan has to be able
+// to publish a new popup without the old stored reason winning the poll.
+func clearStoredDesktopScan(tenantID, userID, instanceID string) {
+	tenantID = strings.TrimSpace(tenantID)
+	userID = strings.TrimSpace(userID)
+	instanceID = strings.TrimSpace(instanceID)
+	if instanceID == "" {
+		return
+	}
+	desktopTurnResults.Range(func(key, value any) bool {
+		item, _ := value.(desktopTurnResult)
+		if strings.TrimSpace(item.InstanceID) != instanceID {
+			return true
+		}
+		if tenantID != "" && strings.TrimSpace(item.TenantID) != "" && strings.TrimSpace(item.TenantID) != tenantID {
+			return true
+		}
+		if userID != "" && strings.TrimSpace(item.UserID) != "" && strings.TrimSpace(item.UserID) != userID {
+			return true
+		}
+		item.ScanReason = ""
+		item.ScanDirection = ""
+		desktopTurnResults.Store(key, item)
+		return true
+	})
 }
 
 // receiptOutcomesAgree reports whether the run row and the reply name the

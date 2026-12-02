@@ -370,6 +370,18 @@ func (a *App) ResolveAndroidQRScan(id, source string, cancelled bool) error {
 	return nil
 }
 
+// AckAndroidQRScan tells Hub the person closed the popup, so the next watch
+// does not open it again. Closing does not send a camera frame.
+func (a *App) AckAndroidQRScan(botID string) error {
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
+		return fmt.Errorf("bot id is required")
+	}
+	return a.desktopBotCall(context.Background(), http.MethodPost, "/api/v1/bots/"+url.PathEscape(botID)+"/desktop/qr-scan", map[string]any{
+		"ack": true,
+	}, nil, 15*time.Second)
+}
+
 // SubmitAndroidQRFrame sends one JPEG from the screenshot box or this
 // computer's camera to the Android virtual camera. It does not open a Linux
 // desktop and does not touch :20 or :6081.
@@ -382,6 +394,7 @@ func (a *App) SubmitAndroidQRFrame(botID, frameJPEG string) error {
 	return a.desktopBotCall(context.Background(), http.MethodPost, "/api/v1/bots/"+url.PathEscape(botID)+"/desktop/qr-scan", map[string]any{
 		"direction":  "to_android",
 		"frame_jpeg": frameJPEG,
+		"ack":        true,
 	}, nil, 30*time.Second)
 }
 
@@ -395,6 +408,7 @@ func (a *App) FetchAndroidQRScreen(botID string) (*AndroidQRScanResult, error) {
 	var out AndroidQRScanResult
 	if err := a.desktopBotCall(context.Background(), http.MethodPost, "/api/v1/bots/"+url.PathEscape(botID)+"/desktop/qr-scan", map[string]any{
 		"direction": "to_gui",
+		"ack":       true,
 	}, &out, 30*time.Second); err != nil {
 		return nil, err
 	}

@@ -3381,10 +3381,11 @@ export function TokenBankWithdrawGift(arg1:string,arg2:string,arg3:number):Promi
 
 export function SetDesktopBotControl(arg1:string,arg2:boolean):Promise<{input_granted:boolean}>;
 export function ResolveAndroidQRScan(arg1:string,arg2:string,arg3:boolean):Promise<void>;
+export function AckAndroidQRScan(arg1:string):Promise<void>;
 export function SubmitAndroidQRFrame(arg1:string,arg2:string):Promise<void>;
 export function FetchAndroidQRScreen(arg1:string):Promise<{cancelled?:boolean,source?:string,frame_jpeg?:string,image_base64?:string,mime?:string,ImageBase64?:string}>;
-export function WatchDesktopBot(arg1:string,arg2:number):Promise<{novnc_url:string,direct_url?:string,user_control:boolean,input_granted?:boolean,attention_reason?:string,desktop_mode?:string,desktop_state?:string,code?:string}>;
-export function WakeDesktopBot(arg1:string,arg2:number):Promise<{novnc_url:string,direct_url?:string,user_control:boolean,input_granted?:boolean,attention_reason?:string,desktop_mode?:string,desktop_state?:string,code?:string}>;
+export function WatchDesktopBot(arg1:string,arg2:number):Promise<{novnc_url:string,direct_url?:string,user_control:boolean,input_granted?:boolean,attention_reason?:string,scan_reason?:string,scan_direction?:string,desktop_mode?:string,desktop_state?:string,code?:string}>;
+export function WakeDesktopBot(arg1:string,arg2:number):Promise<{novnc_url:string,direct_url?:string,user_control:boolean,input_granted?:boolean,attention_reason?:string,scan_reason?:string,scan_direction?:string,desktop_mode?:string,desktop_state?:string,code?:string}>;
 
 export function GetDesktopBotScreen(arg1:string):Promise<{novnc_url:string,direct_url?:string,user_control:boolean,attention_reason?:string,desktop_mode:string}>;
 

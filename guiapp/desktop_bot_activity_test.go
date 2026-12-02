@@ -120,3 +120,21 @@ func TestPublishDesktopBotActivityIsNotABubble(t *testing.T) {
 		t.Fatalf("activity = %#v", activity)
 	}
 }
+
+func TestAckAndroidQRScanClearsWithoutAFrame(t *testing.T) {
+	var got map[string]any
+	desktopBotExchangeOverride = func(_ context.Context, method, path string, body any, _ any, _ time.Duration, _ map[string]string) (int, error) {
+		if method != http.MethodPost || !strings.HasSuffix(path, "/bots/bot_1/desktop/qr-scan") {
+			t.Fatalf("ack = %s %s", method, path)
+		}
+		got, _ = body.(map[string]any)
+		return http.StatusOK, nil
+	}
+	t.Cleanup(func() { desktopBotExchangeOverride = nil })
+	if err := (&App{}).AckAndroidQRScan("bot_1"); err != nil {
+		t.Fatal(err)
+	}
+	if got["ack"] != true || got["frame_jpeg"] != nil || got["direction"] != nil {
+		t.Fatalf("cancel sent a frame %#v", got)
+	}
+}

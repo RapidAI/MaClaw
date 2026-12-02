@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { EventsOn } from '../../../wailsjs/runtime';
 import { EVENT_ANDROID_QR_SCAN } from '../../constants/events';
 import {
+    AckAndroidQRScan,
     FetchAndroidQRScreen,
     ResolveAndroidQRScan,
     SubmitAndroidQRFrame,
@@ -107,6 +108,13 @@ export function AndroidQRScanDialog() {
             await ResolveAndroidQRScan(req.id || '', source, cancelled);
         } catch {
             // Expired or already handled.
+        }
+        if (cancelled && req.bot_id) {
+            try {
+                await AckAndroidQRScan(req.bot_id);
+            } catch {
+                // The next watch may open the popup once more.
+            }
         }
         streamRef.current?.getTracks().forEach((track) => track.stop());
         setReq(null);

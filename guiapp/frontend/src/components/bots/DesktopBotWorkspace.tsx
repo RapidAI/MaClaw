@@ -3230,6 +3230,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
     // without unmounting the player.
     const pictureSeq = useRef<Record<string, number>>({});
     const wakeArm = useRef<Record<string, number | undefined>>({});
+    const openedScan = useRef('');
     const watchKickRef = useRef<Record<string, () => void>>({});
     const frameBotRef = useRef('');
     const stageRef = useRef<HTMLDivElement>(null);
@@ -4570,9 +4571,15 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                 const scanReason = String(view?.scan_reason || '').trim();
                 const scanDirection = String(view?.scan_direction || '').trim();
                 if (scanReason && (scanDirection === 'to_android' || scanDirection === 'to_gui')) {
-                    window.dispatchEvent(new CustomEvent('maclaw-android-qr-scan', {
-                        detail: { id: `watch_${botId}_${scanDirection}`, bot_id: botId, reason: scanReason, direction: scanDirection },
-                    }));
+                    const scanID = `watch_${botId}_${scanDirection}_${scanReason}`;
+                    if (openedScan.current !== scanID) {
+                        openedScan.current = scanID;
+                        window.dispatchEvent(new CustomEvent('maclaw-android-qr-scan', {
+                            detail: { id: scanID, bot_id: botId, reason: scanReason, direction: scanDirection },
+                        }));
+                    }
+                } else {
+                    openedScan.current = '';
                 }
                 // onto the new turn. Zeroing here is local: it is not the quiet
                 // report that ends the handoff.
@@ -4747,6 +4754,17 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                 if (decision !== 'apply') return;
                 if (picture.state === 'running' && wakeArm.current[botId] === seq) delete wakeArm.current[botId];
                 const url = picture.state === 'running' ? picture.url : '';
+                const holdScanReason = String(view?.scan_reason || '').trim();
+                const holdScanDirection = String(view?.scan_direction || '').trim();
+                if (holdScanReason && (holdScanDirection === 'to_android' || holdScanDirection === 'to_gui')) {
+                    const scanID = `watch_${botId}_${holdScanDirection}_${holdScanReason}`;
+                    if (openedScan.current !== scanID) {
+                        openedScan.current = scanID;
+                        window.dispatchEvent(new CustomEvent('maclaw-android-qr-scan', {
+                            detail: { id: scanID, bot_id: botId, reason: holdScanReason, direction: holdScanDirection },
+                        }));
+                    }
+                }
                 const down = picture.state === 'asleep' || picture.state === 'display_stopped';
                 setAsleepByBot(prev => {
                     if (!!prev[botId] === down) return prev;

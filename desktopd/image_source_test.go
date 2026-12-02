@@ -384,6 +384,20 @@ func TestRedroidImageIsInventoriedPulledAndPreviousKept(t *testing.T) {
 	if f.has("rmi") || f.has("tag "+desktop.RedroidImage+" ") {
 		t.Fatalf("a first inventory must not retire a previous name: %v", f.commands)
 	}
+	// The digest pin is tagged before the local name, so a failed local tag
+	// still leaves the pulled generation inventoried.
+	pinAt, localAt := -1, -1
+	for i, line := range f.commands {
+		if strings.HasPrefix(line, "tag sha256:aaaaaaaaaaaa maclaw-redroid:12-aaaaaaaaaaaa") {
+			pinAt = i
+		}
+		if strings.HasPrefix(line, "tag sha256:aaaaaaaaaaaa "+desktop.RedroidImage) && !strings.Contains(line, desktop.RedroidImage+"-") {
+			localAt = i
+		}
+	}
+	if pinAt < 0 || localAt < 0 || pinAt > localAt {
+		t.Fatalf("generation pin must precede the local name: %v", f.commands)
+	}
 }
 
 func TestPresentRedroidImageIsNotReplaced(t *testing.T) {

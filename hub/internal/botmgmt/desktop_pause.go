@@ -53,6 +53,41 @@ func (s *Service) PauseDesktopRun(ctx context.Context, tenantID, userID, botID, 
 	return st, nil
 }
 
+// ackDesktopScanOnSrv tells MaClawSrv the GUI took this scan. The next run
+// read then omits scan_reason. A missing route on an older server is ignored:
+// Hub has already cleared its own copy.
+func (s *Service) ackDesktopScanOnSrv(tenantID, userID string, state *desktopAdmitState) {
+	if s == nil || state == nil {
+		return
+	}
+	state.mu.Lock()
+	instanceID := strings.TrimSpace(state.instanceID)
+	runID := strings.TrimSpace(state.runID)
+	if instanceID == "" && runID != "" {
+		// A follow that settled without a watcher never copied the instance.
+		// The bot record still has it. Without that id the ack never reaches
+		// MaClawSrv, and the next run read fills the popup back in.
+		if bot, ok := s.findOwnedBot(context.Background(), tenantID, userID, state.botID); ok {
+			instanceID = strings.TrimSpace(bot.InstanceID)
+			if instanceID != "" {
+				state.instanceID = instanceID
+			}
+		}
+	}
+	state.mu.Unlock()
+	if instanceID == "" || runID == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	fresh, token, err := s.tokenForBot(ctx, tenantID, userID, state.botID)
+	if err != nil {
+		return
+	}
+	path := "/api/v1/instances/" + url.PathEscape(instanceID) + "/runs/" + url.PathEscape(runID) + "/scan-ack"
+	_ = s.authAsOwner(ctx, tenantID, userID, &fresh, &token, http.MethodPost, path, map[string]any{}, nil)
+}
+
 // ResumeDesktopRun releases a paused run; the same run continues.
 func (s *Service) ResumeDesktopRun(ctx context.Context, tenantID, userID, botID, runID string) (*RunPauseState, error) {
 	st, bot, err := s.runPauseCall(ctx, tenantID, userID, botID, runID, "resume", map[string]any{})

@@ -175,7 +175,8 @@ func TestRedroidRotationFailureKeepsThePreviousDirection(t *testing.T) {
 	svc := &Service{
 		Run: func(_ context.Context, _ ...string) (string, error) { return "", nil },
 		RunHost: func(_ context.Context, args ...string) (string, error) {
-			if len(args) >= 5 && args[3] == "wm" && args[4] == "size" {
+			joined := strings.Join(args, " ")
+			if strings.Contains(joined, "wm size") {
 				return "", fmt.Errorf("wm size failed")
 			}
 			if len(args) >= 2 && args[1] == "connect" {
@@ -207,8 +208,11 @@ func TestRedroidRotationFailureKeepsThePreviousDirection(t *testing.T) {
 	if again["device"] != "tablet" || again["device_name"] != "Android 平板" || again["orientation"] != "portrait" || again["orientation_name"] != "竖屏" {
 		t.Fatalf("failed rotation changed the stored direction %#v", again)
 	}
-	if again["width"] != float64(1200) || again["height"] != float64(1920) {
+	if again["width"] != 1200 || again["height"] != 1920 {
 		t.Fatalf("failed rotation changed the frame %#v", again)
+	}
+	if again["desktop_type"] != desktop.BotDesktopTypeAndroidTablet {
+		t.Fatalf("failed rotation changed the device %#v", again)
 	}
 }
 

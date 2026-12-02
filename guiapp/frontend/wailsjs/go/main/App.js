@@ -6791,6 +6791,10 @@ export function ResolveAndroidQRScan(arg1, arg2, arg3) {
   return window['go']['main']['App']['ResolveAndroidQRScan'](arg1, arg2, arg3);
 }
 
+export function AckAndroidQRScan(arg1) {
+  return window['go']['main']['App']['AckAndroidQRScan'](arg1);
+}
+
 export function SubmitAndroidQRFrame(arg1, arg2) {
   return window['go']['main']['App']['SubmitAndroidQRFrame'](arg1, arg2);
 }

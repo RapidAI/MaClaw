@@ -170,6 +170,8 @@ docker build -f desktopd/image/Dockerfile.v2 \
   中断拉取,下次请求直接用拉好的镜像。
 - 顺序:`docker pull <source>` → 契约检查(与 `remote_deploy.sh` 相同的工具清单)→ 再确认本地仍没有
   `maclaw-gui:2`(期间有人构建了就保留本地的)→ `docker tag <镜像ID> maclaw-gui:2`。
+  `maclaw-redroid:12` 走同一顺序,契约是 `/init` 和 `/system` 而不是 Linux 桌面工具,并额外钉住
+  `maclaw-redroid:12-<镜像ID前12位>`。本地已有时不拉取、不改 tag。
 - 失败(网络不通、超时、契约不通过):不打 tag、不碰现有容器,迁移不会开始,用户的旧桌面保持原样;
   1 分钟内不重复拉取;日志提示改为在主机上构建。配置了来源的镜像不会再退回 `docker pull maclaw-gui:2`
   (那会去 Docker Hub)。没有配置来源的其他镜像名保持原来的直接 `docker pull`。
@@ -184,6 +186,10 @@ docker build -f desktopd/image/Dockerfile.v2 \
 | `DESKTOPD_IMAGE_SOURCE` | `ghcr.io/rapidai/maclaw-gui:2` | 同上;显式传入时同时写进主机 `.env`,desktopd 运行时也用它 |
 | `DESKTOPD_IMAGE_PULL_TIMEOUT` | `30m` | 脚本里用 coreutils `timeout`(`30m`、`1800s`);显式传入时写进 `.env` |
 | `DESKTOPD_SKIP_IMAGE_BUILD` | `0` | `1` = 不构建也不拉取,要求镜像已存在 |
+| `DESKTOPD_REDROID_IMAGE` | `maclaw-redroid:12` | Android 本地名,与 `maclaw-gui:2` 分开入库;已存在则不拉取、不改 tag |
+| `DESKTOPD_REDROID_IMAGE_SOURCE` | `redroid/redroid:12.0.0_64only-latest` | 本地名缺失时的来源;`off`/`none` 跳过。显式传入(含 digest)会并进 `.env` 的 `DESKTOPD_IMAGE_SOURCE`,desktopd 下次缺失时拉同一版本 |
+| `DESKTOPD_REDROID_IMAGE_PREV` | `maclaw-redroid:12-prev` | 显式替换时保留的上一版,不会被自动启动 |
+| `DESKTOPD_REDROID_IMAGE_REPLACE` | 空 | `1` 才允许在本地名已存在时拉取并替换;旧 id 先打成 prev,并保留 `maclaw-redroid:12-<id前12位>` |
 
 ```sh
 # 海外/能访问 ghcr 的主机:直接用公开镜像,按 digest 固定

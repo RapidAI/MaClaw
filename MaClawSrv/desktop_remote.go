@@ -751,6 +751,9 @@ var (
 	desktopHandoff       sync.Map
 	desktopAttention     sync.Map
 	desktopScan          sync.Map
+	// desktopScanAcked remembers a popup the GUI already took, so a stored
+	// turn result cannot put that scan_reason back on the next run read.
+	desktopScanAcked sync.Map
 	// desktopUserGates keep one user's stop and the next start apart.
 	// Stopping writes the website login. Starting during that write would
 	// open another browser and leave the login behind.
@@ -909,7 +912,11 @@ func noteDesktopScan(tenantID, userID, instanceID, reason, direction string) {
 	if reason == "" || (direction != "to_android" && direction != "to_gui") {
 		return
 	}
-	desktopScan.Store(desktopHandoffKey(tenantID, userID, instanceID), desktopScanNotice{Reason: reason, Direction: direction})
+	key := desktopHandoffKey(tenantID, userID, instanceID)
+	// A new request is a new popup. The previous ack must not hide it.
+	desktopScanAcked.Delete(key)
+	clearStoredDesktopScan(tenantID, userID, instanceID)
+	desktopScan.Store(key, desktopScanNotice{Reason: reason, Direction: direction})
 }
 
 func peekDesktopScan(tenantID, userID, instanceID string) (desktopScanNotice, bool) {
@@ -925,12 +932,21 @@ func peekDesktopScan(tenantID, userID, instanceID string) (desktopScanNotice, bo
 }
 
 func takeDesktopScan(tenantID, userID, instanceID string) (desktopScanNotice, bool) {
-	value, ok := desktopScan.LoadAndDelete(desktopHandoffKey(tenantID, userID, instanceID))
+	key := desktopHandoffKey(tenantID, userID, instanceID)
+	value, ok := desktopScan.LoadAndDelete(key)
+	// The ack itself is the fact. A second ack, or one that races a poll
+	// which already consumed the notice, still has to block the stored copy.
+	desktopScanAcked.Store(key, time.Now())
 	if !ok {
 		return desktopScanNotice{}, false
 	}
 	notice, _ := value.(desktopScanNotice)
 	return notice, notice.Reason != ""
+}
+
+func scanAcked(tenantID, userID, instanceID string) bool {
+	_, ok := desktopScanAcked.Load(desktopHandoffKey(tenantID, userID, instanceID))
+	return ok
 }
 
 func takeDesktopTurn(tenantID, userID, instanceID string) (bool, string) {

@@ -136,6 +136,7 @@ func (s *HTTPServer) registerUserAPIRoutes() {
 	s.mux.HandleFunc("POST /api/v1/instances/{instanceId}/sessions/{sessionId}/coding-runtime/{taskId}/recovery", s.withPrincipal(s.handleConfirmCodingRuntimeRecovery))
 	s.mux.HandleFunc("GET /api/v1/instances/{instanceId}/runs", s.withPrincipal(s.handleListRuns))
 	s.mux.HandleFunc("GET /api/v1/instances/{instanceId}/runs/{runId}", s.withPrincipal(s.handleGetRun))
+	s.mux.HandleFunc("POST /api/v1/instances/{instanceId}/runs/{runId}/scan-ack", s.withPrincipal(s.handleAckDesktopScan))
 	s.mux.HandleFunc("GET /api/v1/instances/{instanceId}/runs/{runId}/events", s.withPrincipal(s.handleStreamRunEvents))
 	s.mux.HandleFunc("POST /api/v1/instances/{instanceId}/runs/{runId}/cancel", s.withPrincipal(s.handleCancelRun))
 	s.mux.HandleFunc("POST /api/v1/instances/{instanceId}/runs/{runId}/supplement", s.withPrincipal(s.handleSupplementRun))

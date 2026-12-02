@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
+	"github.com/RapidAI/CodeClaw/corelib/agentservice"
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
 )
 
@@ -112,6 +114,41 @@ func TestRequestScanOpensGUIAndDoesNotWriteTheCamera(t *testing.T) {
 	}
 	if _, still := peekDesktopScan(scope.TenantID, scope.UserID, scope.InstanceID); still {
 		t.Fatal("scan request stayed after the GUI took it")
+	}
+	noteDesktopScan(scope.TenantID, scope.UserID, scope.InstanceID, "请扫登录码", "to_android")
+	if _, ok := takeDesktopScan(scope.TenantID, scope.UserID, scope.InstanceID); !ok {
+		t.Fatal("ack did not take the pending scan")
+	}
+	if _, still := peekDesktopScan(scope.TenantID, scope.UserID, scope.InstanceID); still {
+		t.Fatal("scan request returned after ack")
+	}
+	run := &agentservice.Run{ID: "run-scan-ack", TenantID: scope.TenantID, UserID: scope.UserID, InstanceID: scope.InstanceID, Status: agentservice.RunStatusRunning}
+	t.Cleanup(func() { desktopTurnResults.Delete(run.ID) })
+	noteDesktopScan(scope.TenantID, scope.UserID, scope.InstanceID, "请扫登录码", "to_android")
+	storeDesktopTurnResult(run, &agentservice.Message{Content: "请扫码"}, false, "")
+	if _, ok := takeDesktopScan(scope.TenantID, scope.UserID, scope.InstanceID); !ok {
+		t.Fatal("stored scan was not pending")
+	}
+	stored, err := json.Marshal(desktopRunAPIBody("", run, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(stored), "scan_reason") || strings.Contains(string(stored), "scan_direction") {
+		t.Fatalf("acked scan was written back from the stored turn: %s", stored)
+	}
+	again, err := requestDesktopQRScan(context.Background(), scope, "请再扫一次", "to_gui")
+	if err != nil || !strings.Contains(again, "another device") {
+		t.Fatalf("new scan %v %q", err, again)
+	}
+	againBody, err := json.Marshal(desktopRunAPIBody("", run, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(againBody), `"scan_reason":"请再扫一次"`) || !strings.Contains(string(againBody), `"scan_direction":"to_gui"`) {
+		t.Fatalf("a new scan stayed hidden: %s", againBody)
+	}
+	if _, ok := takeDesktopScan(scope.TenantID, scope.UserID, scope.InstanceID); !ok {
+		t.Fatal("new scan was not pending")
 	}
 	if _, err := requestDesktopQRScan(context.Background(), scope, "再扫一次", "sideways"); err == nil {
 		t.Fatal("bad direction accepted")

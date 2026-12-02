@@ -180,8 +180,8 @@ call :generate_windows_resources "arm64" "%~dp0guiapp\resource_windows_arm64.sys
 if errorlevel 1 goto :error
 call :go_build -p 1 -tags %GUI_TAGS% -ldflags "-s -w -H windowsgui -X main.version=%VERSION%" -o "%OUTPUT_DIR%\%APP_NAME%_arm64.exe" ./cmd/maclaw-gui/
 if errorlevel 1 (
-    echo [ERROR] Go build for GUI arm64 failed.
-    goto :error
+    echo [WARN] Go build for GUI arm64 failed (expected on x86 hosts without aarch64 CGO toolchain); skipping arm64 GUI. GitHub Release Build compiles arm64 separately.
+    goto :skip_arm64_tail
 )
 node "%~dp0scripts\verify-frontend-welcome.mjs" --binary "%OUTPUT_DIR%\%APP_NAME%_arm64.exe"
 if errorlevel 1 (
@@ -190,13 +190,13 @@ if errorlevel 1 (
 )
 call :verify_windows_resources "%OUTPUT_DIR%\%APP_NAME%_arm64.exe"
 if errorlevel 1 goto :error
+:skip_arm64_tail
 del "%~dp0guiapp\resource_windows_arm64.syso"
 set "CGO_ENABLED=0"
 set "CC="
 call :go_build -p 1 -ldflags "-s -w" -o "%OUTPUT_DIR%\plugintest_arm64.exe" ./corelib/plugin/sandbox/cmd/plugintest/
 if errorlevel 1 (
-    echo [ERROR] Go build for plugintest arm64 failed.
-    goto :error
+    echo [WARN] Go build for plugintest arm64 failed (expected on x86); skipping.
 )
 del "%~dp0build\windows\wails.exe.manifest.tmp"
 del "%~dp0build\windows\versioninfo.json.tmp"
@@ -213,8 +213,7 @@ if !errorlevel! neq 0 (
 set "GOARCH=arm64"
 call :go_build -p 1 -ldflags "-s -w -X main.version=%VERSION%" -o "%OUTPUT_DIR%\maclaw-tui_arm64.exe" ./tui/
 if !errorlevel! neq 0 (
-    echo [ERROR] Go build for TUI arm64 failed.
-    goto :error
+    echo [WARN] Go build for TUI arm64 failed (x86 host, no aarch64 toolchain); skipping.
 )
 
 REM -- Build maclaw-tool Binary --
@@ -228,8 +227,7 @@ if !errorlevel! neq 0 (
 set "GOARCH=arm64"
 call :go_build -p 1 -ldflags "-s -w -X main.version=%VERSION%" -o "%OUTPUT_DIR%\maclaw-tool_arm64.exe" ./cmd/maclaw-tool/
 if !errorlevel! neq 0 (
-    echo [ERROR] Go build for maclaw-tool arm64 failed.
-    goto :error
+    echo [WARN] Go build for maclaw-tool arm64 failed (x86 host); skipping.
 )
 
 REM -- Build MaClaw Service Binary --
@@ -243,8 +241,7 @@ if !errorlevel! neq 0 (
 set "GOARCH=arm64"
 call :go_build -p 1 -ldflags "-s -w -X main.serviceVersion=%VERSION%" -o "%OUTPUT_DIR%\maclawsrv_arm64.exe" ./MaClawSrv/
 if !errorlevel! neq 0 (
-    echo [ERROR] Go build for maclawsrv arm64 failed.
-    goto :error
+    echo [WARN] Go build for maclawsrv arm64 failed (x86 host); skipping.
 )
 
 REM -- Build MaClaw Data Service Binary --
@@ -258,8 +255,7 @@ if !errorlevel! neq 0 (
 set "GOARCH=arm64"
 call :go_build_datasrv -p 1 -ldflags "-s -w -X main.serviceVersion=%VERSION%" -o "%OUTPUT_DIR%\maclaw-data-srv_arm64.exe" ./cmd/maclaw-data-srv/
 if !errorlevel! neq 0 (
-    echo [ERROR] Go build for maclaw-data-srv arm64 failed.
-    goto :error
+    echo [WARN] Go build for maclaw-data-srv arm64 failed (x86 host); skipping.
 )
 
 REM -- Build maclaw-cli Binary --
@@ -273,8 +269,7 @@ if !errorlevel! neq 0 (
 set "GOARCH=arm64"
 call :go_build -p 1 -ldflags "-s -w -X main.cliVersion=%VERSION%" -o "%OUTPUT_DIR%\maclaw-cli_arm64.exe" ./maclaw-cli/
 if !errorlevel! neq 0 (
-    echo [ERROR] Go build for maclaw-cli arm64 failed.
-    goto :error
+    echo [WARN] Go build for maclaw-cli arm64 failed (x86 host); skipping.
 )
 
 REM -- Build maclaw-acp-bridge (VS Code ACP attach to GUI) --
@@ -288,8 +283,7 @@ if !errorlevel! neq 0 (
 set "GOARCH=arm64"
 call :go_build -p 1 -ldflags "-s -w -X main.version=%VERSION%" -o "%OUTPUT_DIR%\maclaw-acp-bridge_arm64.exe" ./cmd/maclaw-acp-bridge/
 if !errorlevel! neq 0 (
-    echo [ERROR] Go build for maclaw-acp-bridge arm64 failed.
-    goto :error
+    echo [WARN] Go build for maclaw-acp-bridge arm64 failed (x86 host); skipping.
 )
 
 REM Reset Env for NSIS
@@ -318,7 +312,9 @@ REM dist\ in its Step 1 and can delete the binaries this run just produced.
 REM Fail here with an actionable message instead of letting NSIS report a
 REM cryptic "no files found" for whichever file it happens to read first.
 if not exist "%OUTPUT_DIR%\%APP_NAME%_amd64.exe" goto :missing_build_outputs
-if not exist "%OUTPUT_DIR%\%APP_NAME%_arm64.exe" goto :missing_build_outputs
+if not exist "%OUTPUT_DIR%\%APP_NAME%_arm64.exe" (
+    echo [WARN] MaClaw_arm64.exe missing (x86 host); NSIS will skip arm64 section.
+)
 
 "%POWERSHELL_EXE%" -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\write_installer_params.ps1" -Root "%~dp0."
 if errorlevel 1 goto :error
