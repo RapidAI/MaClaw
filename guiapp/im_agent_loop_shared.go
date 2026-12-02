@@ -12677,16 +12677,20 @@ func fileDeliverableOpen(names []string, capability string) bool {
 // projection owns (see requiredEffectUnsettled). Optional selections never
 // block completion.
 func (c *sharedAgentLoopCallbacks) RequiredEffectUnsettled() bool {
-	if c != nil && c.codingWorkflowImplementationConstraintActive() && !c.codingWorkflowDelegateDone && !c.codingWorkflowDelegateFailed {
+	if c != nil && c.codingWorkflowImplementationConstraintActive() {
 		// The closed implementation contract admits exactly one required
-		// effect — the coding_workflow handoff — and the routed-work guard
-		// owns its corrective ladder. The generic unsettled guard is
-		// consulted before that ladder and continues the loop without
-		// injecting anything, so a model that never delegates would burn
-		// its prose stops in silence and hard-exit without ever seeing the
-		// delegate_task prompt. While the handoff has no terminal outcome
-		// the ladder drives the stop; once it fails, the unsettled guard
-		// correctly hard-exits the turn as a failed effect.
+		// effect — the coding_workflow handoff — and legacy owns its stop
+		// semantics end to end: the routed-work ladder corrects a model that
+		// never delegates, and a terminally failed handoff finalizes as the
+		// model's honest failure report (the failure itself is already
+		// durable in the outcome record and the DAG). The generic unsettled
+		// guard is consulted before that ladder and continues the loop
+		// without injecting anything: before delegation it would burn the
+		// model's prose stops in silence without ever delivering the
+		// delegate_task prompt, and after a terminal failure it would
+		// swallow the honest report twice and hard-exit with
+		// required_effect_unsettled — a deviation from legacy in both
+		// directions. Stop decisions in this phase belong to the ladder.
 		return false
 	}
 	return requiredEffectUnsettled(c.hopRunSnapshot())

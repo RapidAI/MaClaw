@@ -200,10 +200,13 @@ func TestSharedWorkflowImplementationUnsettledGuardDefersToDelegateLadder(t *tes
 	if cb.RequiredEffectUnsettled() {
 		t.Fatal("unsettled guard must defer to the delegate ladder before any handoff outcome")
 	}
-	// Terminal failure: the required effect genuinely did not land, and the
-	// guard must hard-exit the turn again.
+	// Terminal failure: legacy parity finalizes the model's honest failure
+	// report — the failure is already durable in the outcome record and the
+	// DAG — so the unsettled guard must not swallow it into a hard exit.
 	cb.codingWorkflowDelegateFailed = true
-	_ = cb.RequiredEffectUnsettled()
+	if cb.RequiredEffectUnsettled() {
+		t.Fatal("a terminally failed handoff must finalize through the failure report, not a hard exit")
+	}
 	cb.codingWorkflowDelegateFailed = false
 	cb.codingWorkflowDelegateDone = true
 	if cb.RequiredEffectUnsettled() {
