@@ -36,6 +36,8 @@ const recallSecret = vi.hoisted(() => vi.fn(async (_name?: string) => false));
 const fillSecret = vi.hoisted(() => vi.fn(async (_botId?: string, _name?: string) => ({ filled: 'SITE_PASSWORD' })));
 type HubDesktopBot = { id: string; title: string; description: string; instance_id: string; created_at?: string; primary?: boolean; color?: string; shape?: string; desktop_mode?: string; node_id?: string };
 const listBots = vi.hoisted(() => vi.fn(async (): Promise<HubDesktopBot[]> => []));
+const getDesktopComputer = vi.hoisted(() => vi.fn(async (): Promise<{ restart_allowed: boolean; reset_allowed: boolean; active_runs: number; intranet?: boolean }> => ({ restart_allowed: true, reset_allowed: true, active_runs: 0 })));
+const resetDesktopComputer = vi.hoisted(() => vi.fn(async (_force: boolean, _kind?: string) => ({ busy: false })));
 const listDesktopNodes = vi.hoisted(() => vi.fn(async () => ({ enabled: false, nodes: [] as Array<{ id: string; name: string; mode: string; host?: string; port?: number; user?: string; status: string; active?: boolean; node_id?: string; with_srv?: boolean; desktopd_url?: string; desktopd_addr?: string; desktopd_port?: number; online?: boolean }> })));
 const createBot = vi.hoisted(() => vi.fn(async (name: string, description: string, _nodeID?: string): Promise<HubDesktopBot> => ({ id: 'bot_1', title: name, description, instance_id: '' })));
 const setAppearance = vi.hoisted(() => vi.fn(async (_botId?: string, _color?: string, _shape?: string): Promise<{ color?: string; shape?: string }> => ({})));
@@ -214,8 +216,8 @@ vi.mock('../../../wailsjs/go/main/App', () => ({
     RouteDesktopBotFollowUp: (botId: string, content: string) => routeFollowUp(botId, content),
     GetDesktopProxyMode: async () => ({ mode: 'smart', locked: false }),
     SaveDesktopProxyMode: async (mode: string) => ({ mode: mode || 'smart', locked: false }),
-    GetDesktopComputer: async () => ({ restart_allowed: true, reset_allowed: true, active_runs: 0 }),
-    ResetDesktopComputer: async (_force: boolean, _kind?: string) => ({ busy: false }),
+    GetDesktopComputer: (...args: unknown[]) => getDesktopComputer(...args as []),
+    ResetDesktopComputer: (force: boolean, kind?: string) => resetDesktopComputer(force, kind),
     RestartDesktopComputer: async () => ({ busy: false }),
     LogFrontendDiagnostic: async () => undefined,
     UploadDesktopBotMaterialChunk: async (_botId: string, _uploadId: string, _name: string, _offset: number, total: number) => ({ received: total, done: true, path: '~/素材/bot_1/demo.png' }),
@@ -390,6 +392,10 @@ beforeEach(() => {
     vi.stubGlobal('WebSocket', FakeDesktopWebSocket);
     setAppearance.mockReset();
     setAppearance.mockResolvedValue({});
+    getDesktopComputer.mockReset();
+    getDesktopComputer.mockResolvedValue({ restart_allowed: true, reset_allowed: true, active_runs: 0 });
+    resetDesktopComputer.mockReset();
+    resetDesktopComputer.mockResolvedValue({ busy: false });
     // Most cases check the noVNC URL; the H.264 player has its own case.
     localStorage.setItem('maclaw.desktop.viewer', 'vnc');
     sendTask.mockReset();
@@ -6280,6 +6286,60 @@ describe('DesktopBotWorkspace', () => {
         expect(handoffSrc).toContain('view_only=0');
         expect(handoffSrc).not.toContain('view_only=1');
         view.unmount();
+    });
+
+    // The intranet desktop runs the same three-tier reset as the cloud one:
+    // software (default), system and factory. The confirm step must offer all
+    // three radios and forward the picked kind to the backend.
+    it('offers the three reset kinds on an intranet desktop and forwards the picked kind', async () => {
+        getDesktopComputer.mockResolvedValue({ restart_allowed: true, reset_allowed: true, active_runs: 0, intranet: true });
+        listBots.mockResolvedValue([{ id: 'bot_1', title: '值班', description: '晚上', instance_id: 'inst_1' }]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('值班'));
+        fireEvent.click(await screen.findByTestId('desktop-bot-llm'));
+        fireEvent.click(await screen.findByTestId('bot-settings-tab-computer'));
+        expect(await screen.findByTestId('bot-computer-dialog')).toBeTruthy();
+        fireEvent.click(screen.getByTestId('bot-computer-reset'));
+        const kinds = await screen.findByTestId('bot-computer-reset-kinds');
+        expect(kinds).toBeTruthy();
+        expect(screen.getByTestId('bot-computer-reset-kind-software')).toBeTruthy();
+        expect(screen.getByTestId('bot-computer-reset-kind-system')).toBeTruthy();
+        expect(screen.getByTestId('bot-computer-reset-kind-factory')).toBeTruthy();
+        // The default software kind has no acknowledgement gate.
+        expect(screen.queryByTestId('bot-computer-reset-ack')).toBeNull();
+        fireEvent.click(screen.getByTestId('bot-computer-confirm-reset-go'));
+        await waitFor(() => expect(resetDesktopComputer).toHaveBeenCalledWith(false, 'software'));
+    });
+
+    it('gates an intranet factory reset behind the acknowledgement checkbox', async () => {
+        getDesktopComputer.mockResolvedValue({ restart_allowed: true, reset_allowed: true, active_runs: 0, intranet: true });
+        listBots.mockResolvedValue([{ id: 'bot_1', title: '值班', description: '晚上', instance_id: 'inst_1' }]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('值班'));
+        fireEvent.click(await screen.findByTestId('desktop-bot-llm'));
+        fireEvent.click(await screen.findByTestId('bot-settings-tab-computer'));
+        fireEvent.click(await screen.findByTestId('bot-computer-reset'));
+        fireEvent.click(await screen.findByTestId('bot-computer-reset-kind-factory'));
+        expect(await screen.findByTestId('bot-computer-reset-ack')).toBeTruthy();
+        const go = screen.getByTestId('bot-computer-confirm-reset-go') as HTMLButtonElement;
+        expect(go.disabled).toBe(true);
+        fireEvent.click(screen.getByTestId('bot-computer-reset-ack'));
+        expect((screen.getByTestId('bot-computer-confirm-reset-go') as HTMLButtonElement).disabled).toBe(false);
+        fireEvent.click(screen.getByTestId('bot-computer-confirm-reset-go'));
+        await waitFor(() => expect(resetDesktopComputer).toHaveBeenCalledWith(false, 'factory'));
+    });
+
+    it('sends the system kind for an intranet system reset', async () => {
+        getDesktopComputer.mockResolvedValue({ restart_allowed: true, reset_allowed: true, active_runs: 0, intranet: true });
+        listBots.mockResolvedValue([{ id: 'bot_1', title: '值班', description: '晚上', instance_id: 'inst_1' }]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('值班'));
+        fireEvent.click(await screen.findByTestId('desktop-bot-llm'));
+        fireEvent.click(await screen.findByTestId('bot-settings-tab-computer'));
+        fireEvent.click(await screen.findByTestId('bot-computer-reset'));
+        fireEvent.click(await screen.findByTestId('bot-computer-reset-kind-system'));
+        fireEvent.click(screen.getByTestId('bot-computer-confirm-reset-go'));
+        await waitFor(() => expect(resetDesktopComputer).toHaveBeenCalledWith(false, 'system'));
     });
 
 });
