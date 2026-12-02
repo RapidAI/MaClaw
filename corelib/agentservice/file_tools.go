@@ -2,10 +2,10 @@ package agentservice
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/RapidAI/CodeClaw/corelib/agent/filetool"
 	coretool "github.com/RapidAI/CodeClaw/corelib/tool"
 )
 
@@ -27,66 +27,15 @@ func (c *coreAgentCallbacks) executeReadFile(args map[string]interface{}) string
 // happen to start that way. A caller that is able to report a failure must be
 // able to ask about one instead of parsing for it.
 func (c *coreAgentCallbacks) readFileDetailed(args map[string]interface{}) (string, error) {
-	p := stringArg(args, "path")
-	if p == "" {
-		return "Error: missing path parameter", fmt.Errorf("host_file_read_arguments_rejected")
-	}
-	absPath, err := c.resolveWorkspacePath(p)
-	if err != nil {
-		return "Error: " + err.Error(), fmt.Errorf("host_file_read_path_rejected")
-	}
-	info, err := os.Stat(absPath)
-	if err != nil {
-		return fmt.Sprintf("Error: file not found or inaccessible: %v", err), fmt.Errorf("host_file_read_not_found")
-	}
-	if info.IsDir() {
-		return fmt.Sprintf("Error: %s is a directory, use list_directory", absPath), fmt.Errorf("host_file_read_path_is_directory")
-	}
-	data, err := os.ReadFile(absPath)
-	if err != nil {
-		return fmt.Sprintf("Error: read failed: %v", err), fmt.Errorf("host_file_read_failed")
-	}
-	lines := coretool.SplitTextLines(string(data))
-	totalLines := len(lines)
-
-	// offset parameter: read last N lines (like tail -n)
-	if tailN := intArg(args, "offset", 0); tailN > 0 {
-		if tailN >= totalLines {
-			return string(data), nil
-		}
-		startIdx := totalLines - tailN
-		tailContent := strings.Join(lines[startIdx:], "")
-		return fmt.Sprintf("... (skipped first %d lines, showing last %d of %d total)\n%s", startIdx, tailN, totalLines, tailContent), nil
-	}
-
-	maxLines := srvReadFileMaxLines
-	if n := intArg(args, "lines", 0); n > 0 {
-		maxLines = n
-	}
-	startLine := 1
-	if n := intArg(args, "start_line", 1); n > 1 {
-		startLine = n
-	}
-
-	startIdx := startLine - 1
-	if startIdx >= totalLines {
-		return fmt.Sprintf("Error: start_line=%d exceeds total lines %d", startLine, totalLines), fmt.Errorf("host_file_read_range_rejected")
-	}
-	if startIdx < 0 {
-		startIdx = 0
-	}
-	remaining := lines[startIdx:]
-	if len(remaining) > maxLines {
-		chunk := remaining[:maxLines]
-		endLine := startLine + maxLines - 1
-		return strings.Join(chunk, "") + fmt.Sprintf(
-			"\n... (total %d lines, showing %d-%d. Next: start_line=%d)",
-			totalLines, startLine, endLine, endLine+1), nil
-	}
-	if startIdx > 0 {
-		return fmt.Sprintf("(lines %d-%d of %d)\n%s", startLine, totalLines, totalLines, strings.Join(remaining, "")), nil
-	}
-	return string(data), nil
+	// Shared filetool core: the cloud executor's contract is English output
+	// plus host_file_read_* audit sentinels. The unified implementation also
+	// gives the cloud agent the desktop superset — adaptive large-file
+	// summaries, line-numbered reads and binary rejection.
+	return filetool.ReadFile(filetool.ReadDeps{
+		ResolvePath: c.resolveWorkspacePath,
+		Lang:        "en",
+		MaxLines:    srvReadFileMaxLines,
+	}, args)
 }
 
 // executeWriteFile handles the write_file tool, scoped to the workspace.
@@ -152,44 +101,10 @@ func (c *coreAgentCallbacks) executeListDirectory(args map[string]interface{}) s
 // empty one are different answers, and prose cannot be trusted to separate
 // them.
 func (c *coreAgentCallbacks) listDirectoryDetailed(args map[string]interface{}) (string, error) {
-	p := stringArg(args, "path")
-	if p == "" {
-		p = "."
-	}
-	absPath, err := c.resolveWorkspacePath(p)
-	if err != nil {
-		return "Error: " + err.Error(), fmt.Errorf("host_file_read_path_rejected")
-	}
-	info, err := os.Stat(absPath)
-	if err != nil {
-		return fmt.Sprintf("Error: path not found: %v", err), fmt.Errorf("host_file_read_not_found")
-	}
-	if !info.IsDir() {
-		return fmt.Sprintf("Error: %s is not a directory", absPath), fmt.Errorf("host_file_read_path_is_not_directory")
-	}
-	entries, err := os.ReadDir(absPath)
-	if err != nil {
-		return fmt.Sprintf("Error: read directory failed: %v", err), fmt.Errorf("host_file_read_failed")
-	}
-	var b strings.Builder
-	b.WriteString(fmt.Sprintf("Directory: %s (%d items)\n", absPath, len(entries)))
-	shown := 0
-	for _, entry := range entries {
-		if shown >= 100 {
-			b.WriteString(fmt.Sprintf("... %d more items not shown\n", len(entries)-shown))
-			break
-		}
-		info, _ := entry.Info()
-		if entry.IsDir() {
-			b.WriteString(fmt.Sprintf("  %s/\n", entry.Name()))
-		} else if info != nil {
-			b.WriteString(fmt.Sprintf("  %s (%d bytes)\n", entry.Name(), info.Size()))
-		} else {
-			b.WriteString(fmt.Sprintf("  %s\n", entry.Name()))
-		}
-		shown++
-	}
-	return b.String(), nil
+	return filetool.ListDirectory(filetool.ReadDeps{
+		ResolvePath: c.resolveWorkspacePath,
+		Lang:        "en",
+	}, args)
 }
 
 // resolveWorkspacePath resolves a relative path within the workspace.

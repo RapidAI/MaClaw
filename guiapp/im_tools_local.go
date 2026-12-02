@@ -19,12 +19,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"sort"
 	"strings"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/agent"
+	"github.com/RapidAI/CodeClaw/corelib/agent/filetool"
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
 	"github.com/RapidAI/CodeClaw/corelib/archiveutil"
 	"github.com/RapidAI/CodeClaw/corelib/database"
@@ -894,144 +894,16 @@ func (h *IMMessageHandler) toolReadFile(args map[string]interface{}) string {
 	if hasRuntimeOwner && ownerID == "" {
 		return "read_file failed: runtime owner is missing; isolated runtime will not fall back to desktop working directory"
 	}
-	p, _ := args["path"].(string)
-	if p == "" {
-		return "缺少 path 参数"
-	}
-	absPath, err := h.resolveFileToolPathForOwner(p, ownerID)
-	if err != nil {
-		return err.Error()
-	}
-
-	info, err := os.Stat(absPath)
-	if err != nil {
-		return fmt.Sprintf("文件不存在或无法访问: %s", err.Error())
-	}
-	if info.IsDir() {
-		if ln, _ := args["line_numbers"].(bool); ln {
-			entries, rerr := os.ReadDir(absPath)
-			if rerr != nil {
-				return fmt.Sprintf("读取目录失败: %s", rerr.Error())
-			}
-			names := make([]string, 0, len(entries))
-			for _, e := range entries {
-				name := e.Name()
-				if e.IsDir() {
-					name += "/"
-				}
-				names = append(names, name)
-			}
-			sort.SliceStable(names, func(i, j int) bool {
-				iDir := strings.HasSuffix(names[i], "/")
-				jDir := strings.HasSuffix(names[j], "/")
-				if iDir != jDir {
-					return iDir
-				}
-				return names[i] < names[j]
-			})
-			startEntry := 1
-			if n, ok := args["start_line"].(float64); ok && n > 1 {
-				startEntry = int(n)
-			}
-			maxEntries := readFileMaxLines
-			if n, ok := args["lines"].(float64); ok && n > 0 && int(n) < maxEntries {
-				maxEntries = int(n)
-			}
-			return coretool.FormatNumberedReadDir(p, names, startEntry, maxEntries)
-		}
-		return fmt.Sprintf("%s 是目录，请使用 list_directory 工具", absPath)
-	}
-
-	maxLines := readFileMaxLines
-	explicitLines := false
-	if n, ok := args["lines"].(float64); ok && n > 0 {
-		maxLines = int(n)
-		explicitLines = true
-	}
-
-	startLine := 1
-	explicitStart := false
-	if n, ok := args["start_line"].(float64); ok && n > 1 {
-		startLine = int(n)
-		explicitStart = true
-	}
-	lineNumbers, _ := args["line_numbers"].(bool)
-
-	data, err := os.ReadFile(absPath)
-	if err != nil {
-		return fmt.Sprintf("读取失败: %s", err.Error())
-	}
-
-	lines := coretool.SplitTextLines(string(data))
-	totalLines := len(lines)
-
-	// offset 参数：从文件末尾倒数 N 行开始读取（类似 tail -n）
-	// 与 lines/start_line 互斥，优先使用 offset
-	if offset, ok := args["offset"].(float64); ok && offset > 0 {
-		tailN := int(offset)
-		if tailN >= totalLines {
-			return string(data)
-		}
-		startIdx := totalLines - tailN
-		tailContent := strings.Join(lines[startIdx:], "")
-		return fmt.Sprintf("... (跳过前 %d 行，显示最后 %d 行，共 %d 行)\n%s", startIdx, tailN, totalLines, tailContent)
-	}
-
-	if lineNumbers {
-		if bytes.IndexByte(data, 0) >= 0 {
-			return fmt.Sprintf("无法以文本读取二进制文件 %s", p)
-		}
-		startIdx := startLine - 1
-		if startIdx < 0 {
-			startIdx = 0
-		}
-		return coretool.FormatNumberedReadPage(p, lines, startIdx, maxLines)
-	}
-
-	// 自适应策略：LLM 未指定 start_line/lines 时，根据文件大小自动决定返回内容
-	// 小文件全量返回；大文件返回结构摘要+预览，LLM 再按需精准读取
-	if !explicitLines && !explicitStart && totalLines > readFileMaxLines {
-		return buildAdaptiveReadResult(lines, totalLines, absPath)
-	}
-
-	// 精准读取模式：LLM 显式指定了 start_line 或 lines
-	startIdx := startLine - 1
-	if startIdx >= totalLines {
-		return fmt.Sprintf("start_line=%d 超出文件总行数 %d", startLine, totalLines)
-	}
-	if startIdx < 0 {
-		startIdx = 0
-	}
-	remaining := lines[startIdx:]
-
-	if len(remaining) > maxLines {
-		chunk := remaining[:maxLines]
-		endLine := startLine + maxLines - 1
-		nextStart := endLine + 1
-		// Add line numbers when using precise read mode (start_line specified).
-		// This helps the LLM use edit_lines with correct line numbers.
-		if explicitStart {
-			var numbered strings.Builder
-			coretool.AppendNumberedTextLines(&numbered, chunk, startLine, false)
-			return numbered.String() + fmt.Sprintf(
-				"\n... (共 %d 行，显示第 %d-%d 行。下一段: start_line=%d)",
-				totalLines, startLine, endLine, nextStart)
-		}
-		return strings.Join(chunk, "") + fmt.Sprintf(
-			"\n... (共 %d 行，显示第 %d-%d 行。下一段: start_line=%d)",
-			totalLines, startLine, endLine, nextStart)
-	}
-
-	if startIdx > 0 {
-		// Add line numbers for precise reads.
-		if explicitStart {
-			var numbered strings.Builder
-			coretool.AppendNumberedTextLines(&numbered, remaining, startLine, false)
-			return fmt.Sprintf("(第 %d-%d 行，共 %d 行)\n%s", startLine, totalLines, totalLines, numbered.String())
-		}
-		return fmt.Sprintf("(第 %d-%d 行，共 %d 行)\n%s", startLine, totalLines, totalLines, strings.Join(remaining, ""))
-	}
-	return string(data)
+	// Shared filetool core; the desktop contract is Chinese output. Path
+	// resolution stays owner-scoped via the injected closure.
+	text, _ := filetool.ReadFile(filetool.ReadDeps{
+		ResolvePath: func(p string) (string, error) {
+			return h.resolveFileToolPathForOwner(p, ownerID)
+		},
+		Lang:     "zh",
+		MaxLines: readFileMaxLines,
+	}, args)
+	return text
 }
 
 func (h *IMMessageHandler) toolWriteFile(args map[string]interface{}) string {
@@ -1372,44 +1244,13 @@ func (h *IMMessageHandler) toolListDirectory(args map[string]interface{}) string
 	if hasRuntimeOwner && ownerID == "" {
 		return "list_directory failed: runtime owner is missing; isolated runtime will not fall back to desktop working directory"
 	}
-	p, _ := args["path"].(string)
-	absPath, err := h.resolveFileToolPathForOwner(p, ownerID)
-	if err != nil {
-		return err.Error()
-	}
-
-	info, err := os.Stat(absPath)
-	if err != nil {
-		return fmt.Sprintf("路径不存在或无法访问: %s", err.Error())
-	}
-	if !info.IsDir() {
-		return fmt.Sprintf("%s 不是目录", absPath)
-	}
-
-	entries, err := os.ReadDir(absPath)
-	if err != nil {
-		return fmt.Sprintf("读取目录失败: %s", err.Error())
-	}
-
-	var b strings.Builder
-	b.WriteString(fmt.Sprintf("目录: %s（共 %d 项）\n", absPath, len(entries)))
-	shown := 0
-	for _, entry := range entries {
-		if shown >= 100 {
-			b.WriteString(fmt.Sprintf("... 还有 %d 项未显示\n", len(entries)-shown))
-			break
-		}
-		info, _ := entry.Info()
-		if entry.IsDir() {
-			b.WriteString(fmt.Sprintf("  %s/\n", entry.Name()))
-		} else if info != nil {
-			b.WriteString(fmt.Sprintf("  %s (%d bytes)\n", entry.Name(), info.Size()))
-		} else {
-			b.WriteString(fmt.Sprintf("  %s\n", entry.Name()))
-		}
-		shown++
-	}
-	return b.String()
+	text, _ := filetool.ListDirectory(filetool.ReadDeps{
+		ResolvePath: func(p string) (string, error) {
+			return h.resolveFileToolPathForOwner(p, ownerID)
+		},
+		Lang: "zh",
+	}, args)
+	return text
 }
 
 const sendFileMaxSize = 200 << 20 // 200 MB — large files are handled by plugin-level fallback (temp URL)
