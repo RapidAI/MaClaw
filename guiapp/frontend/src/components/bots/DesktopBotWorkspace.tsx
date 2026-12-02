@@ -120,10 +120,11 @@ import { DESKTOP_BOT_LATE_ACK_BUDGET_MS, bindAckCommand, desktopBotAck, desktopB
 import { splitMaterials as splitAckMaterials } from './desktopBotMaterials';
 import { continueSessionForSend, desktopThreadOf, routedLine } from './desktopContinueSession';
 import { desktopModeOf, effectiveScreenPick, mineScreenURL, sameDesktopScreen, screenNeedsOwnHold, screenPictureFallback, shownScreenURL, withSavedScreenMode, type BotScreen } from './desktopScreens';
-import { applyWatchResult, disconnectBot, pictureFromWatch } from './desktopViewState';
+import { applyWatchResult, desktopDeviceTabOf, disconnectBot, isAndroidDesktopType, pictureFromWatch } from './desktopViewState';
 import { RETURNED_HANDOFF_GRACE_MS, handoffResultAsksAgain, isMachineAttention, returnedHandoffLive, returnedHandoffVerdict, visibleDesktopText, watchMayRevokeGrant, type HandoffReport, type ReturnedHandoff } from './desktopHandoff';
 import { desktopStreamWidthForSurface, desktopStreamWidthOverride, desktopViewerSrc, loadDesktopViewer, saveDesktopViewer, type DesktopViewer } from './desktopViewer';
 import { DesktopBotH264Player } from './DesktopBotH264Player';
+import { DesktopBotAndroidScreen } from './DesktopBotAndroidScreen';
 import { wakeFailureReason } from './desktopWake';
 import { subscribeTeammateWakeReplies, takeTeammateWakeReplies } from './teammateWakeInbox';
 import {
@@ -1518,6 +1519,13 @@ ${command}`,
             netIntranetHint: 'This is the desktopd you installed. Websites are reached from that machine. The cloud proxy does not apply.',
             netIntranet: 'This is your intranet desktop, so traffic leaves from that machine. The cloud proxy choices do not apply.',
             settingsTabComputer: 'Computer',
+            deviceTabPhone: 'Phone',
+            deviceTabTablet: 'Tablet',
+            androidFetching: 'Fetching the screen…',
+            androidStale: 'Frame is stale, retrying.',
+            androidControlling: 'Controlling',
+            androidBack: 'Back',
+            androidHome: 'Home',
             settingsTabDesktop: 'Desktops',
             settingsTabLocal: 'This computer',
             settingsTabTools: 'MCP & skills',
@@ -1845,6 +1853,13 @@ ${command}`,
             netIntranetHint: '這是你在「桌面」裡安裝的 desktopd。網站從那台機器直接存取，不走雲端代理。',
             netIntranet: '這是你的內網桌面，網路從那台機器直接出去，雲端代理選項不適用。',
             settingsTabComputer: '電腦',
+            deviceTabPhone: '手機',
+            deviceTabTablet: '平板',
+            androidFetching: '正在取得畫面…',
+            androidStale: '畫面暫時重新整理不了，稍候重試。',
+            androidControlling: '控制中',
+            androidBack: '返回',
+            androidHome: '主頁',
             settingsTabDesktop: '桌面',
             settingsTabLocal: '本地訪問',
             settingsTabTools: 'MCP 與技能',
@@ -1988,6 +2003,13 @@ ${command}`,
         makePrimary: '设为主 MBot',
         primaryNow: '已是主 MBot',
         computer: '电脑',
+        deviceTabPhone: '手机',
+        deviceTabTablet: '平板',
+        androidFetching: '正在取得画面…',
+        androidStale: '画面暂时刷新不了，稍候重试。',
+        androidControlling: '控制中',
+        androidBack: '返回',
+        androidHome: '主页',
         status: '状态',
         created: '创建时间',
         credits: '可用 Credits',
@@ -3898,6 +3920,11 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
     let panelSection: PanelSection = storedSection === 'details' || storedSection === 'schedules' || storedSection === 'tasks' || storedSection === 'artifacts' ? storedSection : 'computer';
     if (selectedNoComputer && panelSection === 'computer') panelSection = 'details';
     const retryForSelected = !!selected && retryByBot[selected.id] === true;
+    // A phone or tablet bot shows its own device: the 电脑 tab reads 手机/平板
+    // and the picture is a polled screencap, not the noVNC stage.
+    const selectedAndroid = isAndroidDesktopType(selected?.desktopType);
+    const selectedDeviceTab = desktopDeviceTabOf(selected?.desktopType);
+    const deviceTabLabel = selectedDeviceTab === 'phone' ? text.deviceTabPhone : selectedDeviceTab === 'tablet' ? text.deviceTabTablet : text.computer;
     // Asleep: hide the whole screen (no video, no viewer chrome). The wake
     // control is a line drawing of a sleeping computer.
     const selectedAsleep = !!selected && asleepByBot[selected.id] === true && !retryForSelected && (!screenPickNow || screenPickNow === selected.id || (screenPickNow === 'mine' && screensForMode[selected.id]?.mode !== 'isolated'));
@@ -4797,10 +4824,13 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                     });
                     return;
                 }
-                if (picture.state !== 'running' || !picture.url) {
+                if (picture.state !== 'running' || (!picture.url && !picture.android)) {
                     // A typed state that is not running has no frame. An old
                     // Hub omits desktop_state; pictureFromWatch already turned
-                    // its page into running. Do not start the desktop.
+                    // its page into running. A phone or tablet watch answers
+                    // running with no page by contract: its viewer polls
+                    // frames, so this must not blank the screen. Do not start
+                    // the desktop.
                     watchMisses.current[botId] = 0;
                     setRetryByBot(prev => prev[botId] ? { ...prev, [botId]: false } : prev);
                     setLiveDesktop(prev => {
@@ -5394,6 +5424,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                 primary: item.primary === true,
                 desktopMode: item.desktop_mode,
                 nodeId: (item.node_id || '').trim(),
+                desktopType: item.desktop_type,
             }));
             applyHubLooks(items || [], lookRevAtList);
             const merged = mergeListed(list);
@@ -8257,8 +8288,10 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
             if (panel !== 'auto' && panel !== 'user') return;
             const picture = pictureFromWatch(view);
             // Old Hub wake answers with a page and no desktop_state. That is
-            // running. A typed state that is not running did not come up.
-            if (picture.state !== 'running' || !picture.url) {
+            // running. A typed state that is not running did not come up. A
+            // phone or tablet answers running with no page: the container is
+            // up and the frame viewer starts on it.
+            if (picture.state !== 'running' || (!picture.url && !picture.android)) {
                 delete wakeArm.current[botId];
                 setAsleepByBot(prev => ({ ...prev, [botId]: true }));
                 setWakeByBot(prev => ({ ...prev, [botId]: { state: 'failed', reason: wakeFailureReason('') } }));
@@ -9140,7 +9173,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                         <button type="button" role="tab" id="desktop-bot-tab-schedules" aria-selected={panelSection === 'schedules'} aria-controls="desktop-bot-schedules" data-testid="desktop-bot-tab-schedules" onClick={() => setSectionByBot(prev => prev[selected.id] === 'schedules' ? prev : { ...prev, [selected.id]: 'schedules' })}>{text.schedules}</button>
                         <button type="button" role="tab" id="desktop-bot-tab-tasks" aria-selected={panelSection === 'tasks'} aria-controls="desktop-bot-tasks" data-testid="desktop-bot-tab-tasks" onClick={() => setSectionByBot(prev => prev[selected.id] === 'tasks' ? prev : { ...prev, [selected.id]: 'tasks' })}>{text.tasks}</button>
                         <button type="button" role="tab" id="desktop-bot-tab-artifacts" aria-selected={panelSection === 'artifacts'} aria-controls="desktop-bot-artifacts" data-testid="desktop-bot-tab-artifacts" onClick={() => setSectionByBot(prev => prev[selected.id] === 'artifacts' ? prev : { ...prev, [selected.id]: 'artifacts' })}>{text.artifacts}</button>
-                        {selectedNoComputer ? null : <button type="button" role="tab" id="desktop-bot-tab-computer" aria-selected={panelSection === 'computer'} aria-controls="desktop-bot-computer" data-testid="desktop-bot-tab-computer" onClick={() => showComputer(selected.id)}>{text.computer}</button>}
+                        {selectedNoComputer ? null : <button type="button" role="tab" id="desktop-bot-tab-computer" aria-selected={panelSection === 'computer'} aria-controls="desktop-bot-computer" data-testid="desktop-bot-tab-computer" onClick={() => showComputer(selected.id)}>{deviceTabLabel}</button>}
                     </div>
                     {panelSection === 'details' ? (
                         <div className="desktop-bot-panel__details" id="desktop-bot-details" data-testid="desktop-bot-details" role="tabpanel" aria-labelledby="desktop-bot-tab-details">
@@ -9389,7 +9422,8 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                         </div>
                     ) : (
                         <div className="desktop-bot-panel__computer" id="desktop-bot-computer" data-testid="desktop-bot-computer" role="tabpanel" aria-labelledby="desktop-bot-tab-computer">
-                            <div className="desktop-screen-switch" role="group" aria-label={text.screenSwitch} data-testid="desktop-screen-switch">
+                            {/* A phone or tablet only ever shows its own device frame; the pick chips would be dead controls. */}
+                            {!selectedAndroid && <div className="desktop-screen-switch" role="group" aria-label={text.screenSwitch} data-testid="desktop-screen-switch">
                                 <button
                                     type="button"
                                     aria-pressed={screenPickNow === 'mine'}
@@ -9413,7 +9447,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                                         </button>
                                     );
                                 })}
-                            </div>
+                            </div>}
                             {handBackError ? <p className="desktop-screen-switch__error" data-testid="desktop-bot-handback-error" role="status">{handBackError}</p> : null}
                             {selectedAsleep ? (
                                 <div className="desktop-bot-sleep" data-testid="desktop-bot-sleep">
@@ -9428,6 +9462,20 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                                         <p className="desktop-bot-sleep__error" data-testid="desktop-bot-wake-failed" role="alert">{text.wakeFailed}{wakeByBot[selected.id]?.reason}</p>
                                     ) : null}
                                 </div>
+                            ) : selectedAndroid ? (
+                                <DesktopBotAndroidScreen
+                                    botId={selected.id}
+                                    labels={{
+                                        fetching: text.androidFetching,
+                                        stale: text.androidStale,
+                                        deviceFallback: text.screenOf(selected.title),
+                                        viewOnly: text.viewOnly,
+                                        takeControl: text.takeControl,
+                                        controlling: text.androidControlling,
+                                        back: text.androidBack,
+                                        home: text.androidHome,
+                                    }}
+                                />
                             ) : !ownPictureDown && shownDesktopUrl ? (
                                 <div ref={stageRef} className={'desktop-bot-stage' + (stageInteractive ? ' is-user' : ' is-bot') + (stageFullscreen ? ' is-fullscreen' : '')} data-testid="desktop-bot-stage">
                                     <div className="desktop-bot-stage__bar">

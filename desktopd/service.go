@@ -490,6 +490,30 @@ type Session struct {
 	// picture unless it is running. Empty on session opens that did not
 	// look.
 	State string `json:"desktop_state,omitempty"`
+	// Device class of a redroid session: android_tablet or android_phone.
+	// A redroid screen has no browser page, so a running phone or tablet
+	// answers with these fields and an empty novnc_url; the viewer fetches
+	// frames over the screen ctl instead. Empty is the Linux desktop.
+	DesktopType     string `json:"desktop_type,omitempty"`
+	Device          string `json:"device,omitempty"`
+	DeviceName      string `json:"device_name,omitempty"`
+	Orientation     string `json:"orientation,omitempty"`
+	OrientationName string `json:"orientation_name,omitempty"`
+	Width           int    `json:"width,omitempty"`
+	Height          int    `json:"height,omitempty"`
+}
+
+// redroidSessionShape fills the device fields of an Android session view.
+func redroidSessionShape(session Session, view redroidDisplay) Session {
+	session.DesktopType = view.DesktopType
+	session.Device = desktop.BotDesktopTypeLabel(view.DesktopType)
+	session.DeviceName = desktop.BotDesktopTypeName(view.DesktopType)
+	session.Orientation = string(view.Orientation)
+	session.OrientationName = desktop.BotDesktopOrientationName(view.DesktopType, string(view.Orientation))
+	session.Width, session.Height = view.Width, view.Height
+	session.Display = view.Serial
+	session.Container = view.Container
+	return session
 }
 
 func (s *Service) OpenSession(ctx context.Context, spec Spec) (Session, error) {

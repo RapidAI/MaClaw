@@ -197,9 +197,8 @@ func desktopLedgerPendingCheck(entries []desktopLedgerEntry, host string, now ti
 // this desktop before it acts: recent posts and an unsettled publish.
 func desktopLedgerPromptText(scope agentruntime.Scope) string {
 	entries := desktopLedgerEntries(desktopLedgerKey(scope))
-	if len(entries) == 0 {
-		return ""
-	}
+	// The payment episode is a separate state file, not a ledger entry. It
+	// must still reach the prompt when the ordinary ledger is empty.
 	now := desktopLedgerNow()
 	var lines []string
 	for _, e := range entries {

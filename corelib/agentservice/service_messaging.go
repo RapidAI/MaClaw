@@ -312,7 +312,7 @@ func (s *Service) PostMessage(ctx context.Context, p Principal, instanceID, sess
 		return nil, nil, err
 	}
 	cfg.AppConfig = effectiveLLMFlatConfig(cfg.AppConfig)
-	content := strings.TrimSpace(in.Content)
+	content := redactChatSecretValues(strings.TrimSpace(in.Content))
 	if content == "" && len(in.Attachments) == 0 {
 		return nil, nil, fmt.Errorf("content is required")
 	}
@@ -352,7 +352,7 @@ func (s *Service) PostMessage(ctx context.Context, p Principal, instanceID, sess
 		// selector that the user chose alongside it.
 		return nil, nil, fmt.Errorf("task refinement requires continuation handle")
 	}
-	effectiveContent, pendingAskReq := buildEffectiveUserContent(sess, content)
+	effectiveContent, pendingAskReq, resolvedContent := buildEffectiveUserContent(sess, content)
 	if clarification := routeClarificationInstruction(in.Metadata); clarification != "" {
 		// An ambiguous continuation must ask before it acts. This block is host
 		// control-plane input only; the stored user message remains the original
@@ -513,6 +513,7 @@ func (s *Service) PostMessage(ctx context.Context, p Principal, instanceID, sess
 	}
 	history = s.withParentSessionHistory(p, instanceID, sess, history)
 	history = s.withTaskBoard(p, instanceID, sess, history)
+	history = redactMessageHistorySecrets(history)
 	execMsg := userMsg
 	execMsg.Content = effectiveContent
 	execCtx, cancelExec := context.WithCancel(ctx)
@@ -529,15 +530,17 @@ func (s *Service) PostMessage(ctx context.Context, p Principal, instanceID, sess
 		// Session or a loop identifier: doing so would attach one turn's state
 		// to another run. It is host-only (excluded from transport JSON) and
 		// set here, at the single place the run is created.
-		RunID:              run.ID,
-		Message:            execMsg,
-		History:            history,
-		DataDir:            inst.DataDir,
-		Config:             cfg.AppConfig,
-		ClientCapabilities: in.ClientCapabilities,
-		DatabaseApproval:   cloneDatabaseApproval(in.DatabaseApproval),
-		TaskRelation:       taskRelation,
-		ToolPolicy:         toolPolicyFromMetadata(userMsg.Metadata, sess.Metadata),
+		RunID:               run.ID,
+		Message:             execMsg,
+		RawUserContent:      content,
+		ResolvedUserContent: resolvedContent,
+		History:             history,
+		DataDir:             inst.DataDir,
+		Config:              cfg.AppConfig,
+		ClientCapabilities:  in.ClientCapabilities,
+		DatabaseApproval:    cloneDatabaseApproval(in.DatabaseApproval),
+		TaskRelation:        taskRelation,
+		ToolPolicy:          toolPolicyFromMetadata(userMsg.Metadata, sess.Metadata),
 		MutationScope: mutationScopeFromMetadata(
 			userMsg.Metadata,
 			sess.Metadata,

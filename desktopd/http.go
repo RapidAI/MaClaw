@@ -150,7 +150,8 @@ func Handler(svc *Service, token, stateDir string, proxyKeys *ProxyKeySource, eg
 	// already running. It never starts, restores, or refreshes last_activity.
 	// desktop_state is running, asleep, display_stopped, or unavailable.
 	// unavailable is a failed read and still answers 200: an empty novnc_url
-	// alone is a stopped screen, and the two must not be confused.
+	// alone is a stopped screen, and the two must not be confused. A redroid
+	// screen answers running with device fields and no novnc_url.
 	mux.HandleFunc("POST /v1/desktops/view", func(w http.ResponseWriter, r *http.Request) {
 		if !authOK(r) {
 			writeErr(w, http.StatusUnauthorized, "unauthorized")
@@ -159,11 +160,15 @@ func Handler(svc *Service, token, stateDir string, proxyKeys *ProxyKeySource, eg
 		var in struct {
 			TenantID string `json:"tenant_id"`
 			UserID   string `json:"user_id"`
+			// DesktopType is the caller's knowledge of the device class. It
+			// re-seeds the redroid record after a desktopd restart lost it,
+			// so a phone or tablet viewer never lands on the Linux branch.
+			DesktopType string `json:"desktop_type"`
 		}
 		if !decodeBody(w, r, &in) {
 			return
 		}
-		session, err := svc.ViewState(r.Context(), Spec{TenantID: in.TenantID, UserID: in.UserID})
+		session, err := svc.ViewState(r.Context(), Spec{TenantID: in.TenantID, UserID: in.UserID, DesktopType: in.DesktopType})
 		if err != nil {
 			writeServiceErr(w, err)
 			return

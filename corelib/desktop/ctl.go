@@ -63,13 +63,19 @@ const (
 	// comes back for another device to scan. It never reaches the Linux
 	// supervisor.
 	CtlQRScan = "qr_scan"
+
+	// CtlAndroidInput is one human touch on a phone or tablet bot's screen,
+	// injected over adb (tap, swipe, text, keyevent). desktopd answers it
+	// itself for a redroid container; it never reaches the Linux supervisor,
+	// and a bot never sends it — the human viewer routes do.
+	CtlAndroidInput = "android_input"
 )
 
 // IsCtlHubOnlyOp reports whether op may be sent only by the Hub, never by a
 // bot through MCP: the view hold ops and the demo recording ops.
 func IsCtlHubOnlyOp(op string) bool {
 	switch op {
-	case CtlViewHold, CtlViewRelease, CtlDemoBegin, CtlDemoNarrate, CtlDemoEnd, CtlDemoInputBegin, CtlDemoInputEnd, CtlDemoShot, CtlQRScan:
+	case CtlViewHold, CtlViewRelease, CtlDemoBegin, CtlDemoNarrate, CtlDemoEnd, CtlDemoInputBegin, CtlDemoInputEnd, CtlDemoShot, CtlQRScan, CtlAndroidInput:
 		return true
 	}
 	return false
@@ -80,7 +86,7 @@ func IsCtlHubOnlyOp(op string) bool {
 func IsCtlViewOp(op string) bool { return op == CtlViewHold || op == CtlViewRelease }
 
 // CtlBotOps are accepted only for a bot desktop (desktop_mode=isolated).
-var CtlBotOps = []string{CtlBotState, CtlTakeoverBegin, CtlTakeoverEnd, CtlViewHold, CtlViewRelease, CtlDemoBegin, CtlDemoNarrate, CtlDemoEnd, CtlDemoInputBegin, CtlDemoInputEnd, CtlDemoShot, CtlQRScan}
+var CtlBotOps = []string{CtlBotState, CtlTakeoverBegin, CtlTakeoverEnd, CtlViewHold, CtlViewRelease, CtlDemoBegin, CtlDemoNarrate, CtlDemoEnd, CtlDemoInputBegin, CtlDemoInputEnd, CtlDemoShot, CtlQRScan, CtlAndroidInput}
 
 // IsCtlBotOp reports whether op is one of CtlBotOps.
 func IsCtlBotOp(op string) bool {

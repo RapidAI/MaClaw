@@ -1018,12 +1018,14 @@
             <div class="oh-field-grid">
               <div><label id="onlineHelpServiceGroupLabel" for="onlineHelpServiceGroup">Service group</label><select id="onlineHelpServiceGroup"></select><div class="hint" id="onlineHelpServiceGroupHint"></div></div>
               <div><label id="onlineHelpDescriptionLabel" for="onlineHelpDescription">Description</label><input id="onlineHelpDescription" type="text"></div>
-              <div class="oh-span2"><label id="onlineHelpAvatarLabel" for="onlineHelpAvatar">Avatar data URL</label>
-                <div class="oh-avatar-row"><input id="onlineHelpAvatar" type="text"><div class="oh-avatar-preview" id="onlineHelpAvatarPreview" hidden></div></div>
+              <div class="oh-span2"><label id="onlineHelpAvatarLabel" for="onlineHelpAvatarFile">Avatar image</label>
+                <div class="oh-avatar-row"><input id="onlineHelpAvatarFile" type="file" accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"><div class="oh-avatar-preview" id="onlineHelpAvatarPreview" hidden></div></div>
+                <div class="oh-avatar-actions"><button class="btn-ghost" type="button" id="onlineHelpAvatarClear" onclick="clearOnlineHelpAvatar()">Clear avatar</button></div>
+                <div class="hint" id="onlineHelpAvatarHint"></div>
               </div>
               <div><label id="onlineHelpGitURLLabel" for="onlineHelpGitURL">Source repository</label><input id="onlineHelpGitURL" type="text"></div>
               <div><label id="onlineHelpGitBranchLabel" for="onlineHelpGitBranch">Branch</label><input id="onlineHelpGitBranch" type="text"></div>
-              <div class="oh-span2"><label id="onlineHelpGitTokenLabel" for="onlineHelpGitToken">Git token</label><input id="onlineHelpGitToken" type="password" autocomplete="off"><div class="hint" id="onlineHelpGitTokenState"></div>
+              <div class="oh-span2"><label id="onlineHelpGitTokenLabel" for="onlineHelpGitToken">Git token</label><input id="onlineHelpGitToken" type="password" autocomplete="off"><div class="hint" id="onlineHelpGitTokenHint"></div><div class="hint" id="onlineHelpGitTokenState"></div>
                 <label class="oh-check-row"><input type="checkbox" id="onlineHelpClearGitToken"> <span id="onlineHelpClearGitTokenLabel">Clear saved token</span></label>
               </div>
             </div>

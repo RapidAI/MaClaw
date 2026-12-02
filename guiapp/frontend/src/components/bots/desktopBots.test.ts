@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it } from 'vitest';
-import { addDesktopBot, desktopAckOwedOnDispatch, appendDesktopBotReport, botsForUser, botTaskText, botTranscriptGeneration, clearLiveBotTurn, clearedBotMessages, isDesktopBotClearCommand, confirmedWorkOrder, currentInProgressBotTasks, deleteDesktopBot, desktopBotAccountId, desktopBotActivityText, desktopBotAdmittingSentence, desktopBotAskingLabel, desktopBotCrossTargetText, desktopBotDestructive, desktopBotNoteConfirm, desktopBotOnboardingPhase, desktopBotWirePhase, desktopBotFiles, desktopBotImages, desktopBotLocalControl, desktopBotLocalPaths, desktopBotNoticeSeen, desktopBotRunningSentence, desktopBotStatusUnreachableSentence, desktopBotStopFailedSentence, desktopBotStopIdleSentence, desktopBotPauseAskSentence, desktopBotStopIntent, desktopBotStoppedSentence, desktopFalseStopClaim, desktopReplyClaimsStopped, desktopBotTaskHint, desktopBotTypedConfirmSentence, desktopBotWorkingLabel, desktopCreditReadout, desktopTaskStep, forgetDesktopBotOnboarding, inProgressBotTasks, markDesktopBotNotice, markDesktopBotOnboarding, messageNeedsComputerTakeover, messagesForBot, namesLaterTime, resetDesktopBotTranscriptMemoryForTest, noteLiveBotTurn, renameDesktopBot, saveBotMessages, settlePendingBotReply, userRequestBefore, BOT_PENDING_REPLY_WAIT_MS } from './desktopBots';
+import { beforeEach, describe, expect, it, onTestFinished } from 'vitest';
+import { addDesktopBot, desktopAckOwedOnDispatch, appendDesktopBotReport, botsForUser, botTaskText, botTranscriptGeneration, clearLiveBotTurn, clearedBotMessages, isDesktopBotClearCommand, confirmedWorkOrder, currentInProgressBotTasks, deleteDesktopBot, desktopBotAccountId, desktopBotActivityText, desktopBotAdmittingSentence, desktopBotAskingLabel, desktopBotCrossTargetText, desktopBotDestructive, desktopBotNoteConfirm, desktopBotOnboardingPhase, desktopBotWirePhase, desktopBotFiles, desktopBotImages, desktopBotLocalControl, desktopBotLocalPaths, desktopBotNoticeSeen, desktopBotRunningSentence, desktopBotStatusUnreachableSentence, desktopBotStopFailedSentence, desktopBotStopIdleSentence, desktopBotPauseAskSentence, desktopBotStopIntent, desktopBotStoppedSentence, desktopFalseStopClaim, desktopReplyClaimsStopped, desktopBotTaskHint, desktopBotTypedConfirmSentence, desktopBotWorkingLabel, desktopCreditReadout, desktopTaskStep, forgetDesktopBotOnboarding, inProgressBotTasks, markDesktopBotNotice, markDesktopBotOnboarding, messageNeedsComputerTakeover, messagesForBot, namesLaterTime, resetDesktopBotTranscriptMemoryForTest, resetStorageQuotaPressureReportForTest, noteLiveBotTurn, renameDesktopBot, saveBotMessages, settlePendingBotReply, userRequestBefore, BOT_PENDING_REPLY_WAIT_MS } from './desktopBots';
 import type { DesktopBotMessage } from './desktopBots';
 
 beforeEach(() => {
     localStorage.clear();
     resetDesktopBotTranscriptMemoryForTest();
+    resetStorageQuotaPressureReportForTest();
 });
 
 describe('desktop bots', () => {
@@ -555,6 +556,39 @@ describe('desktop bots', () => {
         deleteDesktopBot('alice', 'bot_gen');
         expect(botTranscriptGeneration()).toBe(before + 3);
         expect(messagesForBot('alice', 'bot_gen')).toEqual([]);
+    });
+
+    // 存储写满的静默降级要留下归因线索：本模块首个 quota 失败上报一次按 key 的
+    // 用量（只含 key 名和字符数，不含值），同一会话不重复。2026-12-03 引导卡
+    // 事故靠离线读压缩的 leveldb 才定位到存储写满，这条诊断就是为下一次准备的。
+    it('reports the per-key storage usage once on the first quota failure', async () => {
+        const calls: Array<Record<string, unknown>> = [];
+        const host = window as unknown as { go?: unknown };
+        host.go = { main: { App: { LogFrontendDiagnostic: (payload: Record<string, unknown>) => { calls.push(payload); return Promise.resolve(); } } } };
+        localStorage.setItem('maclaw.test.fat-key', 'x'.repeat(2048));
+        const proto = Object.getPrototypeOf(window.localStorage) as Storage;
+        const setItem = proto.setItem;
+        const quota = new DOMException('exceeded the quota', 'QuotaExceededError');
+        proto.setItem = () => { throw quota; };
+        onTestFinished(() => {
+            proto.setItem = setItem;
+            delete host.go;
+        });
+        saveBotMessages('alice', 'bot_quota', [
+            { id: 'm-1-user', role: 'user', content: '任务' },
+        ]);
+        expect(calls).toHaveLength(1);
+        expect(calls[0]['tag']).toBe('desktop-bot-storage');
+        expect(calls[0]['ev']).toBe('quota-pressure');
+        expect(calls[0]['context']).toBe('transcript-save');
+        expect(Number(calls[0]['total_chars'])).toBeGreaterThan(0);
+        const top = calls[0]['top_keys'] as Array<{ key: string; chars: number }>;
+        expect(top.some(entry => entry.key === 'maclaw.test.fat-key')).toBe(true);
+        // 同一会话的第二次失败不再重复上报。
+        saveBotMessages('alice', 'bot_quota_2', [
+            { id: 'm-2-user', role: 'user', content: '任务' },
+        ]);
+        expect(calls).toHaveLength(1);
     });
 
     it('reuses one in-progress snapshot until the transcript changes or the window expires', () => {

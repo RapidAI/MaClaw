@@ -1803,6 +1803,12 @@ func desktopTaskOutcomeMetadata(runID string, msg agentservice.Message) map[stri
 			out["outcome_record"] = fin.Record
 		}
 		out["send_to_user"] = fin.Sentence()
+		if fin.Next == "ask_user" && msg.Metadata != nil {
+			if question := desktopPlainResult(msg.Metadata["ask_user_question"]); question != "" {
+				out["send_to_user"] = question
+				out["send_to_user_kind"] = "ask"
+			}
+		}
 		if out["send_to_user_kind"] == "" {
 			out["send_to_user_kind"] = "report"
 		}

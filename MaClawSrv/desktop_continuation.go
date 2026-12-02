@@ -36,9 +36,23 @@ var desktopPublishIntentRe = desktopPublishAskRe
 func desktopTurnMessage(request agentruntime.TurnRequest) (string, map[string]string) {
 	switch input := request.Input.(type) {
 	case agentservice.ExecuteRequest:
+		// Host control-plane parsing reads the person's raw answer, not the
+		// prompt wrapper that carries the pending question for the model.
+		if answer := strings.TrimSpace(input.ResolvedUserContent); answer != "" {
+			return answer, input.Message.Metadata
+		}
+		if raw := strings.TrimSpace(input.RawUserContent); raw != "" {
+			return raw, input.Message.Metadata
+		}
 		return input.Message.Content, input.Message.Metadata
 	case *agentservice.ExecuteRequest:
 		if input != nil {
+			if answer := strings.TrimSpace(input.ResolvedUserContent); answer != "" {
+				return answer, input.Message.Metadata
+			}
+			if raw := strings.TrimSpace(input.RawUserContent); raw != "" {
+				return raw, input.Message.Metadata
+			}
 			return input.Message.Content, input.Message.Metadata
 		}
 	}

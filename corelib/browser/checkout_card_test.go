@@ -201,7 +201,7 @@ func TestCheckoutCardTimeoutClearsTheCard(t *testing.T) {
 	if len(kinds) < 2 || kinds[0] != "confirm" || kinds[len(kinds)-1] != "confirm_clear" {
 		t.Fatalf("kinds %v", kinds)
 	}
-	if err := consumeCheckoutConfirmation("alice", "应付总额 ¥9.98"); !isPolicyDenied(err) {
+	if err := spendUnboundCheckoutConfirmationForTest("alice", "应付总额 ¥9.98"); !isPolicyDenied(err) {
 		t.Fatalf("timeout stored a confirmation: %v", err)
 	}
 }
@@ -265,7 +265,7 @@ func TestOfferCheckoutCardRecordsOnlyAfterApprove(t *testing.T) {
 	if got.Kind != "confirm" || got.Amount != "9.98" || got.Item == "" {
 		t.Fatalf("notice %+v", got)
 	}
-	if _, ok := RecordCheckoutConfirmation("alice", "还没点确认"); ok {
+	if _, _, ok := recordCheckoutApprovalForTest("alice", "还没点确认", "应付总额 ¥9.98"); ok {
 		t.Fatal("a phrase without an amount must not record")
 	}
 	if err := ResolveCheckoutCard(true); err != nil {
@@ -279,8 +279,18 @@ func TestOfferCheckoutCardRecordsOnlyAfterApprove(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("offer did not return after confirm")
 	}
-	if err := consumeCheckoutConfirmation("alice", "应付总额 ¥9.98"); err != nil {
+	if _, ok := PendingCheckoutConfirmation("alice"); ok {
+		t.Fatal("card approval created an owner-wide reusable capability")
+	}
+	other := &BrowserAgentSession{ID: "browser-session-other", OwnerID: "alice", stopCh: make(chan struct{})}
+	if err := other.consumeCheckoutForExecution("应付总额 ¥9.98"); err == nil {
+		t.Fatal("card approval crossed into another browser session")
+	}
+	if err := sess.consumeCheckoutForExecution("应付总额 ¥9.98"); err != nil {
 		t.Fatal(err)
+	}
+	if err := sess.consumeCheckoutForExecution("应付总额 ¥9.98"); err == nil {
+		t.Fatal("card approval permit was not single-use")
 	}
 }
 
@@ -312,7 +322,7 @@ func TestOfferCheckoutCardCancelDoesNotRecord(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("offer did not return after cancel")
 	}
-	if err := consumeCheckoutConfirmation("alice", "应付总额 ¥9.98"); !isPolicyDenied(err) {
+	if err := spendUnboundCheckoutConfirmationForTest("alice", "应付总额 ¥9.98"); !isPolicyDenied(err) {
 		t.Fatalf("cancel stored a confirmation: %v", err)
 	}
 }
@@ -328,7 +338,6 @@ func TestCheckoutStopDoesNotDropAConfirmedCard(t *testing.T) {
 	for i := 0; i < 32; i++ {
 		w := &checkoutWait{
 			card:     CheckoutCard{Amount: "9.98"},
-			owner:    "alice",
 			done:     make(chan struct{}),
 			gen:      ^uint64(0),
 			closed:   true,
@@ -351,10 +360,9 @@ func TestCheckoutStopLeavesAnOpenCardStopped(t *testing.T) {
 	close(stop)
 	sess := &BrowserAgentSession{OwnerID: "alice", stopCh: stop}
 	w := &checkoutWait{
-		card:  CheckoutCard{Amount: "9.98"},
-		owner: "alice",
-		done:  make(chan struct{}),
-		gen:   ^uint64(0),
+		card: CheckoutCard{Amount: "9.98"},
+		done: make(chan struct{}),
+		gen:  ^uint64(0),
 	}
 	amount, err := waitCheckoutCard(sess, w)
 	if amount != "" || !errors.Is(err, errUserHoldStopped) {
@@ -376,7 +384,6 @@ func TestCheckoutApproveAfterCloseDoesNotRecord(t *testing.T) {
 	SetUserHoldsBrowser(false, "")
 	w := &checkoutWait{
 		card:   CheckoutCard{Amount: "9.98"},
-		owner:  "alice",
 		done:   make(chan struct{}),
 		closed: true,
 	}

@@ -145,6 +145,11 @@ func (c *coreAgentCallbacks) executeKnowledgeSearch(args map[string]interface{})
 		return fmt.Sprintf("Error: knowledge search failed: %v", personalErr)
 	}
 	if len(results) == 0 {
+		// Empty is the confusing case: the store initialized fine, so a zero
+		// result usually means THIS owner's library is empty (2026-12-03
+		// online-help turn) or the query missed. One line pins which, without
+		// logging the query text.
+		log.Printf("[knowledge_search] empty result tenant=%s user=%s query_len=%d help=%v", c.principal.TenantID, c.principal.UserID, len([]rune(opts.Query)), help)
 		return knowledge.EmptySearchResultMessage
 	}
 	return c.formatSearchResults(results, false)

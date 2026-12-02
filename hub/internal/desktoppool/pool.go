@@ -919,6 +919,12 @@ func (p *Pool) PeekDesktopView(ctx context.Context, tenantID, userID string) (st
 		"tenant_id": store.NormalizeTenantID(tenantID),
 		"user_id":   strings.TrimSpace(userID),
 	}
+	// A phone or tablet screen is a redroid container. Leaving the kind off
+	// would make desktopd answer from the owner's Linux container after its
+	// own restart lost the redroid record.
+	if kind := desktopKindOf(ctx); desktop.BotDesktopTypeIsAndroid(kind) {
+		body["desktop_type"] = kind
+	}
 	if err := p.call(ctx, server, http.MethodPost, "/v1/desktops/view", body, &out); err != nil {
 		// An older desktopd has no /view. That is "not running", not a
 		// failure: viewing must not start the desktop or fail the caller.
@@ -995,6 +1001,12 @@ func (p *Pool) DesktopViewState(ctx context.Context, tenantID, userID string) (s
 	body := map[string]string{
 		"tenant_id": store.NormalizeTenantID(tenantID),
 		"user_id":   strings.TrimSpace(userID),
+	}
+	// A phone or tablet screen is a redroid container: desktopd needs the
+	// kind to answer from the right container when its own record was lost
+	// in a restart. A running redroid answers with no page by contract.
+	if kind := desktopKindOf(ctx); desktop.BotDesktopTypeIsAndroid(kind) {
+		body["desktop_type"] = kind
 	}
 	if err := p.call(ctx, server, http.MethodPost, "/v1/desktops/view", body, &out); err != nil {
 		var statusErr *upstream.StatusError

@@ -28,6 +28,26 @@ func botNone(bot Bot) bool {
 	return strings.TrimSpace(bot.DesktopMode) == desktop.BotDesktopModeNone
 }
 
+// botDesktopIsAndroid reports whether this bot's screen is a redroid
+// container. A phone or tablet never shows the owner's Linux display.
+func botDesktopIsAndroid(bot Bot) bool {
+	return desktop.BotDesktopTypeIsAndroid(bot.DesktopType)
+}
+
+// withBotDesktopKind labels a desktop call with the bot's bound device class
+// and last rotation. A tablet or phone must reach its own redroid container;
+// without the kind the pool would ensure and open the owner's Linux screen.
+func withBotDesktopKind(ctx context.Context, bot Bot) context.Context {
+	if !botDesktopIsAndroid(bot) {
+		return ctx
+	}
+	ctx = withDesktopKind(ctx, bot.DesktopType)
+	if orient := strings.TrimSpace(bot.Orientation); orient != "" {
+		ctx = withDesktopOrientation(ctx, orient)
+	}
+	return ctx
+}
+
 // desktopUserForBot is the desktop user whose state this bot's commands use:
 // the owner for a shared bot, owner+bot for an isolated one.
 func desktopUserForBot(userID string, bot Bot) string {
@@ -128,6 +148,11 @@ func (s *Service) DesktopUserForScan(ctx context.Context, tenantID, userID, botI
 		return "", ErrNotFound
 	}
 	bot := rec.Bots[index]
+	// The scan writes this bot's virtual camera and reads its screen: the
+	// caller must own the bot, not merely share the tenant with its owner.
+	if bot.OwnerUserID != userID {
+		return "", ErrNotFound
+	}
 	if !desktop.BotDesktopTypeIsAndroid(bot.DesktopType) {
 		return "", fmt.Errorf("%w: qr scan is only for an android tablet or phone", ErrInvalidInput)
 	}
@@ -135,6 +160,56 @@ func (s *Service) DesktopUserForScan(ctx context.Context, tenantID, userID, botI
 		return "", fmt.Errorf("%w: qr scan requires an isolated android desktop", ErrInvalidInput)
 	}
 	return desktopUserForBot(userID, bot), nil
+}
+
+// DesktopUserForScreenView is the 电脑-tab frame reader of a tablet or phone:
+// the same ownership and android-only checks as DesktopUserForScan, plus the
+// bound kind and last rotation for the pool context.
+func (s *Service) DesktopUserForScreenView(ctx context.Context, tenantID, userID, botID string) (desktopUser, kind, orientation string, err error) {
+	if s == nil {
+		return "", "", "", ErrSettingsUnavailable
+	}
+	rec, err := s.load(ctx, tenantID)
+	if err != nil {
+		return "", "", "", err
+	}
+	index := indexOf(rec.Bots, botID)
+	if index < 0 {
+		return "", "", "", ErrNotFound
+	}
+	bot := rec.Bots[index]
+	if bot.OwnerUserID != userID {
+		return "", "", "", ErrNotFound
+	}
+	if !desktop.BotDesktopTypeIsAndroid(bot.DesktopType) {
+		return "", "", "", fmt.Errorf("%w: screen frames are only for an android tablet or phone", ErrInvalidInput)
+	}
+	if strings.TrimSpace(bot.DesktopMode) != desktop.BotDesktopModeIsolated {
+		return "", "", "", fmt.Errorf("%w: screen frames require an isolated android desktop", ErrInvalidInput)
+	}
+	return desktopUserForBot(userID, bot), bot.DesktopType, strings.TrimSpace(bot.Orientation), nil
+}
+
+// DesktopBotTypeFor is the bound device class of one owned bot: empty for
+// the Linux remote desktop, android_tablet/android_phone for a redroid
+// container. The watch body carries it so the GUI picks the right viewer.
+func (s *Service) DesktopBotTypeFor(ctx context.Context, tenantID, userID, botID string) string {
+	if s == nil {
+		return ""
+	}
+	rec, err := s.load(ctx, tenantID)
+	if err != nil {
+		return ""
+	}
+	index := indexOf(rec.Bots, botID)
+	if index < 0 {
+		return ""
+	}
+	bot := rec.Bots[index]
+	if bot.OwnerUserID != userID || !desktop.BotDesktopTypeIsAndroid(bot.DesktopType) {
+		return ""
+	}
+	return bot.DesktopType
 }
 
 // NormalizeDesktopMode accepts "", "shared", "isolated", and "none".

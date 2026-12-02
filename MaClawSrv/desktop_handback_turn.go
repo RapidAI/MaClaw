@@ -25,6 +25,18 @@ var (
 	desktopHandBackTurns  = map[string]time.Time{}
 )
 
+// desktopPaymentCancelOnTurn turns the person's exact negative checkout
+// answer into a host state transition before the model acts. The canonical
+// answer is used: a structured choice token means its host-stored label, and
+// the pending-question wrapper remains model context, not control input.
+func desktopPaymentCancelOnTurn(request agentruntime.TurnRequest, scope agentruntime.Scope) bool {
+	content, _ := desktopTurnMessage(request)
+	if !desktopPaymentCancelMessage(content) {
+		return false
+	}
+	return desktopCancelPaymentEpisode(scope)
+}
+
 // desktopHandBackOnDoneTurn ends an open takeover once per run when the
 // turn's message says the person is done. It reports whether it did.
 func desktopHandBackOnDoneTurn(ctx context.Context, request agentruntime.TurnRequest, scope agentruntime.Scope) bool {
@@ -42,9 +54,9 @@ func desktopHandBackOnDoneTurn(ctx context.Context, request agentruntime.TurnReq
 		// the person — and the person is no longer holding the display —
 		// is the hand-back even without the protocol label: an auto
 		// hand-back resume, a typed note, or a queued replay all land
-		// here. Marking it keeps the same payment step from being handed
-		// over again on every continuation.
-		if needsUser && desktopBotYield(ctx, scope) == nil {
+		// here. This inference applies only to a manual-payment episode;
+		// a typed authorization is not evidence that payment happened.
+		if desktopPaymentAwaitingManualAction(scope) && desktopBotYield(ctx, scope) == nil {
 			desktopMarkPaymentHandBack(scope)
 		}
 		return false

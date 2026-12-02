@@ -71,3 +71,53 @@ func TestQRScanAckClearsThePopupWithoutWritingTheCamera(t *testing.T) {
 		t.Fatalf("ack wrote the camera via %v", hits)
 	}
 }
+
+// A viewer of another user in the same tenant must not reach the bot's
+// camera or screen: the scan resolves the bot's OWNER first.
+func TestQRScanRefusesAnotherUsersBot(t *testing.T) {
+	var hits []string
+	docker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits = append(hits, r.URL.Path)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	t.Cleanup(docker.Close)
+
+	settings := newDesktopSettingsMem()
+	pool := desktoppool.New(settings, nil)
+	server, err := pool.CreateServer(t.Context(), "tenant-a", desktoppool.Server{
+		Name: "lab", BaseURL: docker.URL, AccessToken: "desk-key",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.CreateAssignment(t.Context(), "tenant-a", desktoppool.Assignment{Scope: desktoppool.ScopeGlobal, ServerID: server.ID}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(map[string]any{
+		"bots": []botmgmt.Bot{{
+			ID: "bot_1", Name: "tablet", InstanceID: "inst_1", OwnerUserID: "alice",
+			DesktopMode: desktop.BotDesktopModeIsolated, DesktopType: desktop.BotDesktopTypeAndroidTablet,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := settings.Set(t.Context(), "tenant:tenant-a:bot_management", string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	bots := botmgmt.NewService(settings)
+
+	authn := fakeVEMachineAuth{token: "viewer-token", viewer: &auth.ViewerPrincipal{TenantID: "tenant-a", UserID: "bob"}}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/bots/bot_1/desktop/qr-scan", strings.NewReader(`{"direction":"to_gui"}`))
+	req.SetPathValue("id", "bot_1")
+	req.Header.Set("Authorization", "Bearer viewer-token")
+	rec := httptest.NewRecorder()
+	PostBotDesktopQRScanHandler(pool, bots, authn).ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status %d %s", rec.Code, rec.Body.String())
+	}
+	if len(hits) != 0 {
+		t.Fatalf("another user's bot reached desktopd via %v", hits)
+	}
+}

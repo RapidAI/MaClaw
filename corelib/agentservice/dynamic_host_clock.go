@@ -22,7 +22,7 @@ type hostOwnedRuntimeBinding struct {
 }
 
 type reviewedHostKnowledgeSearcher interface {
-	SearchReviewedHostKnowledge(ctx context.Context, principal Principal, query string) (string, error)
+	SearchReviewedHostKnowledge(ctx context.Context, principal Principal, args map[string]interface{}) (string, error)
 }
 
 type reviewedHostAuditReader interface {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyWatchResult, disconnectBot, isH264Disconnect, pictureFromWatch, showsLiveFrame } from './desktopViewState';
+import { applyWatchResult, desktopDeviceTabOf, disconnectBot, isAndroidDesktopType, isH264Disconnect, pictureFromWatch, showsLiveFrame } from './desktopViewState';
 
 describe('desktop picture state', () => {
     it('uses the typed state and ignores a leftover page', () => {
@@ -25,6 +25,22 @@ describe('desktop picture state', () => {
         expect(pictureFromWatch({ novnc_url: '', desktop_state: 'running' })).toEqual({ state: 'running', url: '' });
         expect(showsLiveFrame('running', 'http://hub/live/vnc.html')).toBe(true);
         expect(showsLiveFrame('running', '')).toBe(false);
+    });
+
+    it('marks an android watch running with no page, without loosening the linux one', () => {
+        expect(pictureFromWatch({ desktop_type: 'android_phone', desktop_state: 'running', novnc_url: '' })).toEqual({ state: 'running', url: '', android: true });
+        expect(pictureFromWatch({ desktop_type: 'android_tablet', desktop_state: 'running', novnc_url: '' })).toEqual({ state: 'running', url: '', android: true });
+        expect(pictureFromWatch({ desktop_type: 'android_phone', desktop_state: 'asleep' })).toEqual({ state: 'asleep', url: '' });
+        // No desktop_type stays the linux picture exactly as before.
+        expect(pictureFromWatch({ desktop_state: 'running', novnc_url: '' })).toEqual({ state: 'running', url: '' });
+        expect(isAndroidDesktopType('android_phone')).toBe(true);
+        expect(isAndroidDesktopType('android_tablet')).toBe(true);
+        expect(isAndroidDesktopType('linux')).toBe(false);
+        expect(isAndroidDesktopType(undefined)).toBe(false);
+        expect(desktopDeviceTabOf('android_phone')).toBe('phone');
+        expect(desktopDeviceTabOf('android_tablet')).toBe('tablet');
+        expect(desktopDeviceTabOf('')).toBe('computer');
+        expect(desktopDeviceTabOf('linux')).toBe('computer');
     });
 
     it('reads DESKTOP_ASLEEP from the code field', () => {

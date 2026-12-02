@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/RapidAI/CodeClaw/corelib/agent/knowledgetool"
 	"github.com/RapidAI/CodeClaw/corelib/knowledge"
 	"github.com/RapidAI/CodeClaw/corelib/tooldef"
 )
@@ -171,6 +172,12 @@ func onlineHelpFixedRoot(base string) (string, error) {
 	return evaluated, nil
 }
 
+// onlineHelpKnowledgeSearchOptions binds the caller-pinned identity and the
+// declared read-shaping family. Ownership fields (search_scope, project_path)
+// are deliberately NOT read from arguments — the help user searches only its
+// own rows, and the governed schema does not declare them. The family parsing
+// delegates to the shared knowledgetool helpers so the help read and the
+// non-help governed read accept the identical argument shapes.
 func (c *coreAgentCallbacks) onlineHelpKnowledgeSearchOptions(args map[string]interface{}) (knowledge.SearchOptions, error) {
 	userID := strings.TrimSpace(c.principal.UserID)
 	tenantID := strings.TrimSpace(c.principal.TenantID)
@@ -185,9 +192,16 @@ func (c *coreAgentCallbacks) onlineHelpKnowledgeSearchOptions(args map[string]in
 		limit = 50
 	}
 	return knowledge.SearchOptions{
-		Query:    stringArg(args, "query"),
-		OwnerID:  userID,
-		TenantID: tenantID,
-		Limit:    limit,
+		Query:           stringArg(args, "query"),
+		OwnerID:         userID,
+		TenantID:        tenantID,
+		Limit:           limit,
+		ContextTerms:    knowledgetool.StringSlice(args["context_terms"]),
+		ResultTypes:     knowledgetool.StringSlice(args["result_types"]),
+		SourceKinds:     knowledgetool.StringSlice(args["source_kinds"]),
+		SourceIDs:       knowledgetool.SourceIDs(args),
+		Labels:          knowledgetool.StringSlice(args["labels"]),
+		IncludeDisabled: boolArg(args, "include_disabled", false),
+		Domain:          stringArg(args, "domain"),
 	}, nil
 }

@@ -524,6 +524,37 @@ class BotApi {
     return BotDesktop.fromJson(data);
   }
 
+  /// `POST .../desktop/frame` — one screencap of a phone/tablet bot's
+  /// redroid screen for the frame viewer. It never starts the container:
+  /// an asleep screen answers its typed state.
+  Future<Map<String, dynamic>> desktopFrame(String botId) async {
+    final data = await _client.guard(
+      () => _client.dio.post<Map<String, dynamic>>(
+        _botPath(botId, '/desktop/frame'),
+        data: const <String, dynamic>{},
+        options: _client.opts(headers: _machineHeaders),
+      ),
+    );
+    return data;
+  }
+
+  /// `POST .../desktop/input` — one human touch (tap/swipe/text/key) on a
+  /// phone/tablet bot, injected over adb. Coordinates are device pixels,
+  /// exactly as the frame answer reported them.
+  Future<Map<String, dynamic>> desktopInput(
+    String botId,
+    Map<String, dynamic> input,
+  ) async {
+    final data = await _client.guard(
+      () => _client.dio.post<Map<String, dynamic>>(
+        _botPath(botId, '/desktop/input'),
+        data: input,
+        options: _client.opts(headers: _machineHeaders),
+      ),
+    );
+    return data;
+  }
+
   /// `POST .../desktop/control {"hold":bool}` — claim or release the
   /// keyboard for this device. The hub answer says whether the claim won;
   /// another machine holding it (within its 20s TTL) refuses the takeover.

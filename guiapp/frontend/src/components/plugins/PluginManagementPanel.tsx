@@ -3,6 +3,7 @@ import { ConfirmGoPluginCatalog, ConfirmGoPluginTrust, DisableGoPlugin, EnableGo
 import { EventsOn } from '../../../wailsjs/runtime';
 import { useDialog } from '../CustomDialog';
 import { pluginCatalogControls, pluginCatalogHashMessage, pluginTrustMessage, type PluginCatalogRow } from './pluginCatalog';
+import './PluginManagementPanel.css';
 
 export interface GoPluginRow {
     name: string;
@@ -40,9 +41,45 @@ const STATUS_LABEL: Record<string, string> = {
     disabled: '已停用',
 };
 
+const STATUS_TONE: Record<string, 'neutral' | 'info' | 'success' | 'warning' | 'danger'> = {
+    empty: 'neutral',
+    untrusted: 'warning',
+    compiling: 'info',
+    build_failed: 'danger',
+    toolchain_missing: 'warning',
+    unsupported_platform: 'warning',
+    host_too_old: 'warning',
+    running: 'success',
+    unhealthy: 'danger',
+    disabled: 'neutral',
+};
+
 function statusLabel(status: string): string {
     return STATUS_LABEL[status] || status || '空';
 }
+
+function statusTone(status: string): string {
+    return STATUS_TONE[status] || 'neutral';
+}
+
+function pricingLabel(pricing: string): string {
+    if (pricing === 'free') return '免费';
+    if (pricing === 'paid') return '付费';
+    if (pricing === 'freemium') return '增值';
+    return pricing;
+}
+
+const SOURCE_PLACEHOLDER: Record<'dir' | 'git' | 'zip', string> = {
+    dir: '例如 D:\\plugins\\hello',
+    git: '例如 https://github.com/user/hello-plugin.git',
+    zip: '例如 D:\\downloads\\hello-plugin.zip',
+};
+
+const SOURCE_HINT: Record<'dir' | 'git' | 'zip', string> = {
+    dir: '指向本机上包含插件源码的目录，安装时会自动编译。',
+    git: '填写公开的 git 仓库地址，克隆后自动编译。',
+    zip: '选择已下载的插件 zip 压缩包。',
+};
 
 export function PluginManagementPanel({
     projectDir = '',
@@ -167,98 +204,187 @@ export function PluginManagementPanel({
     const busyName = rows.some(row => row.status === 'compiling');
 
     return (
-        <div data-testid="plugins-page">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
-                <h1 style={{ margin: 0, fontSize: 18 }}>插件</h1>
-                <button type="button" data-testid="plugins-install" onClick={() => setInstallOpen(true)}>安装</button>
-                <button type="button" className="btn-secondary" data-testid="plugins-open-user-dir" onClick={() => { void OpenGoPluginUserDir(); }}>打开用户插件目录</button>
-            </div>
-            {error ? <p role="alert">{error}</p> : null}
-            {rows.length === 0 ? (
-                <div data-testid="plugins-empty">
-                    <p>还没有插件。</p>
-                    <button type="button" onClick={() => setInstallOpen(true)}>安装</button>
+        <div data-testid="plugins-page" className="plg-panel">
+            <header className="plg-header">
+                <div className="plg-header__text">
+                    <h1 className="plg-header__title">插件</h1>
+                    <p className="plg-header__desc">安装本地 Go 插件，管理信任、运行状态与注册的工具。</p>
+                </div>
+                <div className="plg-header__actions">
+                    <button type="button" className="btn-secondary" data-testid="plugins-open-user-dir" onClick={() => { void OpenGoPluginUserDir(); }}>打开用户插件目录</button>
+                    <button type="button" className="btn-primary" data-testid="plugins-install" onClick={() => setInstallOpen(true)}>安装</button>
+                </div>
+            </header>
+            {error ? (
+                <div className="plg-alert" role="alert">
+                    <span className="plg-alert__title">出错了</span>
+                    <span className="plg-alert__text">{error}</span>
                 </div>
             ) : null}
-            <ul style={{ listStyle: 'none', padding: 0 }}>
-                {rows.map(row => (
-                    <li key={`${row.scope}:${row.name}`} data-testid={`plugins-row-${row.name}`} style={{ borderTop: '1px solid var(--theme-border)', padding: '8px 0' }}>
-                        <div>
-                            <strong>{row.name}</strong>
-                            <span> {row.version || ''}</span>
-                            <span> {row.scope === 'project' ? '项目' : '用户'}</span>
-                            <span data-testid={`plugins-status-${row.name}`}> {statusLabel(row.status)}</span>
-                            <span> 工具 {row.tool_count || 0}</span>
-                        </div>
-                        {row.shadowed ? <div>已被项目同名插件覆盖，未加载</div> : null}
-                        {row.last_error ? <div>{row.last_error}</div> : null}
-                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 6 }}>
-                            {row.status === 'untrusted' ? (
-                                <button type="button" data-testid={`plugins-trust-${row.name}`} onClick={() => {
-                                    if (row.channel === 'catalog') void acceptCatalog(row.name, row.scope, row.source_sha256 || '');
-                                    else void acceptTrust(row.name, row.scope, row.source_sha256 || '', row.permissions || []);
-                                }}>查看并信任</button>
-                            ) : null}
-                            <button type="button" data-testid={`plugins-enable-${row.name}`} disabled={row.status === 'compiling'} onClick={() => { void EnableGoPlugin(row.name, row.scope, projectDir).then(reload); }}>启用</button>
-                            <button type="button" data-testid={`plugins-disable-${row.name}`} onClick={() => { void DisableGoPlugin(row.name, row.scope, projectDir).then(reload); }}>停用</button>
-                            <button type="button" data-testid={`plugins-rebuild-${row.name}`} disabled={row.status === 'compiling'} onClick={() => { void RebuildGoPlugin(row.name, row.scope, projectDir).then(reload); }}>重建</button>
-                            <button type="button" data-testid={`plugins-remove-${row.name}`} onClick={() => { void RemoveGoPlugin(row.name, row.scope, projectDir).then(reload); }}>删除</button>
-                            <button type="button" data-testid={`plugins-open-dir-${row.name}`} onClick={() => { void OpenGoPluginDir(row.name, row.scope, projectDir); }}>打开源码目录</button>
-                            <button type="button" data-testid={`plugins-log-${row.name}`} onClick={() => { void TailGoPluginLog(row.name, row.scope, projectDir).then(text => { setDetail(row.name); setLogText(text || ''); }); }}>查看日志</button>
-                            {row.ui_enabled && row.status === 'running' ? (
-                                <button type="button" data-testid={`plugins-open-ui-${row.name}`} onClick={() => onOpenPluginUI?.(row.name)}>打开界面</button>
-                            ) : null}
-                            <button type="button" onClick={() => setDetail(detail === row.name ? '' : row.name)}>详情</button>
-                        </div>
-                        {detail === row.name ? (
-                            <div data-testid={`plugins-detail-${row.name}`}>
-                                <p>{row.description}</p>
-                                <p>module {row.module} entry {row.entry} sdk {row.sdk_api}</p>
-                                <p>哈希 {(row.source_sha256 || '').slice(0, 12)} pid {row.pid || 0} 编译 {row.compile_ms || 0}ms</p>
-                                <p>hook {(row.hooks || []).join(', ') || '无'}</p>
-                                <p>授权 {(row.advanced_grants || []).join(', ') || '无'} 来源 {row.channel === 'catalog' ? '目录' : '本地'}</p>
-                                {logText ? <pre>{logText}</pre> : null}
+            {installOpen ? (
+                <form data-testid="plugins-install-dialog" className="plg-installer" onSubmit={event => { event.preventDefault(); void submitInstall(); }}>
+                    <div className="plg-installer__head">
+                        <h2 className="plg-installer__title">安装插件</h2>
+                        <p className="plg-installer__desc">选择来源并指定安装范围，插件在编译成功后注册为可用工具。</p>
+                    </div>
+                    <div className="plg-installer__body">
+                        <div className="plg-field">
+                            <span className="plg-field__label">来源</span>
+                            <div className="plg-seg" role="radiogroup" aria-label="来源">
+                                <label className="plg-seg__item" data-active={kind === 'dir'}>
+                                    <input type="radio" name="plugin-kind" className="plg-seg__input" data-testid="plugins-source-dir" checked={kind === 'dir'} onChange={() => setKind('dir')} />
+                                    本地目录
+                                </label>
+                                <label className="plg-seg__item" data-active={kind === 'git'}>
+                                    <input type="radio" name="plugin-kind" className="plg-seg__input" data-testid="plugins-source-git" checked={kind === 'git'} onChange={() => setKind('git')} />
+                                    git URL
+                                </label>
+                                <label className="plg-seg__item" data-active={kind === 'zip'}>
+                                    <input type="radio" name="plugin-kind" className="plg-seg__input" data-testid="plugins-source-zip" checked={kind === 'zip'} onChange={() => setKind('zip')} />
+                                    zip 文件
+                                </label>
                             </div>
-                        ) : null}
-                    </li>
-                ))}
-            </ul>
+                        </div>
+                        <div className="plg-field">
+                            <label className="plg-field__label" htmlFor="plg-installer-source">路径 / 地址</label>
+                            <div className="plg-source-row">
+                                <input
+                                    id="plg-installer-source"
+                                    className="plg-source-row__input"
+                                    data-testid="plugins-source-path"
+                                    value={source}
+                                    placeholder={SOURCE_PLACEHOLDER[kind]}
+                                    spellCheck={false}
+                                    autoComplete="off"
+                                    autoFocus
+                                    onChange={event => setSource(event.target.value)}
+                                />
+                                {kind === 'dir' ? (
+                                    <button type="button" className="btn-secondary btn--sm" onClick={() => { void Promise.resolve(SelectProjectDir()).then(path => { if (path) setSource(path); }); }}>浏览</button>
+                                ) : null}
+                                {kind === 'zip' ? (
+                                    <button type="button" className="btn-secondary btn--sm" onClick={() => { void Promise.resolve(SelectGoPluginZip()).then(path => { if (path) setSource(path); }); }}>浏览</button>
+                                ) : null}
+                            </div>
+                            <p className="plg-field__hint">{SOURCE_HINT[kind]}</p>
+                        </div>
+                        <div className="plg-field">
+                            <span className="plg-field__label">范围</span>
+                            <div className="plg-seg" role="radiogroup" aria-label="范围">
+                                <label className="plg-seg__item" data-active={scope === 'user'}>
+                                    <input type="radio" name="plugin-scope" className="plg-seg__input" data-testid="plugins-scope-user" checked={scope === 'user'} onChange={() => setScope('user')} />
+                                    用户
+                                </label>
+                                <label className="plg-seg__item" data-active={scope === 'project'} data-disabled={!projectDir || busyName}>
+                                    <input type="radio" name="plugin-scope" className="plg-seg__input" data-testid="plugins-scope-project" checked={scope === 'project'} disabled={!projectDir || busyName} onChange={() => setScope('project')} />
+                                    当前项目
+                                </label>
+                            </div>
+                            <p className="plg-field__hint">
+                                {scope === 'project' && projectDir
+                                    ? `安装到当前项目：${projectDir}`
+                                    : projectDir
+                                        ? '所有项目都可以使用用户范围的插件。'
+                                        : '「当前项目」需要先打开一个项目；用户范围始终可用。'}
+                            </p>
+                        </div>
+                    </div>
+                    <footer className="plg-installer__foot">
+                        {busyName ? <span className="plg-installer__note">有插件正在编译，等待编译完成后再安装。</span> : null}
+                        <div className="plg-installer__actions">
+                            <button type="button" className="btn-secondary" onClick={() => setInstallOpen(false)}>取消</button>
+                            <button type="submit" className="btn-primary" data-testid="plugins-install-submit" disabled={busyName}>安装</button>
+                        </div>
+                    </footer>
+                </form>
+            ) : null}
+            {rows.length === 0 ? (
+                <div data-testid="plugins-empty" className="plg-empty">
+                    <div className="plg-empty__icon" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                            <path d="M12 3v3M12 18v3M3 12h3M18 12h3" />
+                            <rect x="7" y="7" width="10" height="10" rx="2.4" />
+                            <circle cx="12" cy="12" r="1.6" />
+                        </svg>
+                    </div>
+                    <p className="plg-empty__title">还没有插件。</p>
+                    <p className="plg-empty__hint">从本地目录、git 仓库或 zip 包安装插件，编译成功后会注册为助手可用的工具。</p>
+                    <button type="button" className="btn-primary" onClick={() => setInstallOpen(true)}>安装</button>
+                </div>
+            ) : (
+                <ul className="plg-list">
+                    {rows.map(row => (
+                        <li key={`${row.scope}:${row.name}`} data-testid={`plugins-row-${row.name}`} className="plg-card">
+                            <div className="plg-card__head">
+                                <span className="plg-card__name">{row.name}</span>
+                                {row.version ? <span className="plg-tag">v{row.version}</span> : null}
+                                <span className="plg-tag">{row.scope === 'project' ? '项目' : '用户'}</span>
+                                <span className="plg-tag">工具 {row.tool_count || 0}</span>
+                                <span className="plg-status" data-tone={statusTone(row.status)} data-testid={`plugins-status-${row.name}`}>
+                                    <span className="plg-status__dot" aria-hidden="true" />
+                                    {statusLabel(row.status)}
+                                </span>
+                            </div>
+                            {row.shadowed ? <p className="plg-note plg-note--warning">已被项目同名插件覆盖，未加载</p> : null}
+                            {row.last_error ? <p className="plg-note plg-note--danger">{row.last_error}</p> : null}
+                            <div className="plg-card__actions">
+                                {row.status === 'untrusted' ? (
+                                    <button type="button" className="btn-primary btn--xs" data-testid={`plugins-trust-${row.name}`} onClick={() => {
+                                        if (row.channel === 'catalog') void acceptCatalog(row.name, row.scope, row.source_sha256 || '');
+                                        else void acceptTrust(row.name, row.scope, row.source_sha256 || '', row.permissions || []);
+                                    }}>查看并信任</button>
+                                ) : null}
+                                {row.ui_enabled && row.status === 'running' ? (
+                                    <button type="button" className="btn-primary btn--xs" data-testid={`plugins-open-ui-${row.name}`} onClick={() => onOpenPluginUI?.(row.name)}>打开界面</button>
+                                ) : null}
+                                <button type="button" className="btn-secondary btn--xs" data-testid={`plugins-enable-${row.name}`} disabled={row.status === 'compiling'} onClick={() => { void EnableGoPlugin(row.name, row.scope, projectDir).then(reload); }}>启用</button>
+                                <button type="button" className="btn-secondary btn--xs" data-testid={`plugins-disable-${row.name}`} onClick={() => { void DisableGoPlugin(row.name, row.scope, projectDir).then(reload); }}>停用</button>
+                                <button type="button" className="btn-secondary btn--xs" data-testid={`plugins-rebuild-${row.name}`} disabled={row.status === 'compiling'} onClick={() => { void RebuildGoPlugin(row.name, row.scope, projectDir).then(reload); }}>重建</button>
+                                <button type="button" className="btn-secondary btn--xs btn-danger" data-testid={`plugins-remove-${row.name}`} onClick={() => { void RemoveGoPlugin(row.name, row.scope, projectDir).then(reload); }}>删除</button>
+                                <button type="button" className="btn-secondary btn--xs" data-testid={`plugins-open-dir-${row.name}`} onClick={() => { void OpenGoPluginDir(row.name, row.scope, projectDir); }}>打开源码目录</button>
+                                <button type="button" className="btn-secondary btn--xs" data-testid={`plugins-log-${row.name}`} onClick={() => { void TailGoPluginLog(row.name, row.scope, projectDir).then(text => { setDetail(row.name); setLogText(text || ''); }); }}>查看日志</button>
+                                <button type="button" className="btn-secondary btn--xs" data-active={detail === row.name} aria-expanded={detail === row.name} onClick={() => setDetail(detail === row.name ? '' : row.name)}>详情</button>
+                            </div>
+                            {detail === row.name ? (
+                                <div data-testid={`plugins-detail-${row.name}`} className="plg-detail">
+                                    {row.description ? <p className="plg-detail__desc">{row.description}</p> : null}
+                                    <dl className="plg-detail__meta">
+                                        <div><dt>module</dt><dd>{row.module}</dd></div>
+                                        <div><dt>entry</dt><dd>{row.entry}</dd></div>
+                                        <div><dt>sdk</dt><dd>{row.sdk_api}</dd></div>
+                                        <div><dt>哈希</dt><dd>{(row.source_sha256 || '').slice(0, 12)}</dd></div>
+                                        <div><dt>pid</dt><dd>{row.pid || 0}</dd></div>
+                                        <div><dt>编译</dt><dd>{row.compile_ms || 0}ms</dd></div>
+                                        <div><dt>hook</dt><dd>{(row.hooks || []).join(', ') || '无'}</dd></div>
+                                        <div><dt>授权</dt><dd>{(row.advanced_grants || []).join(', ') || '无'}</dd></div>
+                                        <div><dt>来源</dt><dd>{row.channel === 'catalog' ? '目录' : '本地'}</dd></div>
+                                    </dl>
+                                    {logText ? <pre className="plg-detail__log">{logText}</pre> : null}
+                                </div>
+                            ) : null}
+                        </li>
+                    ))}
+                </ul>
+            )}
             {catalog.length > 0 ? (
-                <section data-testid="plugins-catalog">
-                    <h2 style={{ fontSize: 16 }}>目录</h2>
-                    <ul style={{ listStyle: 'none', padding: 0 }}>
+                <section data-testid="plugins-catalog" className="plg-section">
+                    <h2 className="plg-section__title">目录</h2>
+                    <ul className="plg-catalog">
                         {catalog.map(row => {
                             const controls = pluginCatalogControls(row);
                             return (
-                                <li key={row.id} data-testid={`plugins-catalog-${row.id}`}>
-                                    <span>{row.name}</span>
-                                    {controls.buy ? <button type="button" data-testid={`plugins-catalog-buy-${row.id}`} onClick={() => { void purchaseCatalog(row.id); }}>购买</button> : null}
-                                    {controls.install ? <button type="button" data-testid={`plugins-catalog-install-${row.id}`} onClick={() => { void installCatalog(row.id); }}>从目录安装</button> : null}
+                                <li key={row.id} data-testid={`plugins-catalog-${row.id}`} className="plg-catalog__row">
+                                    <span className="plg-catalog__name">{row.name}</span>
+                                    <span className="plg-tag">{pricingLabel(row.pricing)}</span>
+                                    <div className="plg-catalog__actions">
+                                        {controls.buy ? <button type="button" className="btn-primary btn--xs" data-testid={`plugins-catalog-buy-${row.id}`} onClick={() => { void purchaseCatalog(row.id); }}>购买</button> : null}
+                                        {controls.install ? <button type="button" className="btn-secondary btn--xs" data-testid={`plugins-catalog-install-${row.id}`} onClick={() => { void installCatalog(row.id); }}>从目录安装</button> : null}
+                                    </div>
                                 </li>
                             );
                         })}
                     </ul>
                 </section>
-            ) : null}
-            {installOpen ? (
-                <form data-testid="plugins-install-dialog" onSubmit={event => { event.preventDefault(); void submitInstall(); }}>
-                    <fieldset>
-                        <legend>来源</legend>
-                        <label><input type="radio" name="plugin-kind" data-testid="plugins-source-dir" checked={kind === 'dir'} onChange={() => setKind('dir')} /> 本地目录</label>
-                        <label><input type="radio" name="plugin-kind" data-testid="plugins-source-git" checked={kind === 'git'} onChange={() => setKind('git')} /> git URL</label>
-                        <label><input type="radio" name="plugin-kind" data-testid="plugins-source-zip" checked={kind === 'zip'} onChange={() => setKind('zip')} /> zip 文件</label>
-                    </fieldset>
-                    <input data-testid="plugins-source-path" value={source} onChange={event => setSource(event.target.value)} />
-                    {kind === 'dir' ? <button type="button" onClick={() => { void Promise.resolve(SelectProjectDir()).then(path => { if (path) setSource(path); }); }}>浏览</button> : null}
-                    {kind === 'zip' ? <button type="button" onClick={() => { void Promise.resolve(SelectGoPluginZip()).then(path => { if (path) setSource(path); }); }}>浏览</button> : null}
-                    <fieldset>
-                        <legend>范围</legend>
-                        <label><input type="radio" name="plugin-scope" data-testid="plugins-scope-user" checked={scope === 'user'} onChange={() => setScope('user')} /> 用户</label>
-                        <label><input type="radio" name="plugin-scope" data-testid="plugins-scope-project" checked={scope === 'project'} disabled={!projectDir || busyName} onChange={() => setScope('project')} /> 当前项目</label>
-                    </fieldset>
-                    <button type="submit" data-testid="plugins-install-submit" disabled={busyName}>安装</button>
-                    <button type="button" onClick={() => setInstallOpen(false)}>取消</button>
-                </form>
             ) : null}
         </div>
     );

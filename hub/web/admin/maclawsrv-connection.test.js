@@ -154,6 +154,15 @@ async function main() {
   await context.testMaclawsrvConnection();
   assert(elements.maclawsrvConnectionStatus.textContent.indexOf('HTTP 404') !== -1, 'explains a wrong URL in Chinese');
 
+  // A 3xx on a write means the saved address is stale (an http:// URL behind
+  // a server that only answers on https://): point at the final address
+  // instead of echoing the redirect body.
+  state.testError = 'MaClawSrv rejected the instance request (HTTP 301; the service URL redirected, save the final address): <html><head><title>301 Moved Permanently</title></head></html>';
+  await context.testMaclawsrvConnection();
+  assert(elements.maclawsrvConnectionStatus.textContent.indexOf('HTTP 301') !== -1, 'names a redirect status');
+  assert(elements.maclawsrvConnectionStatus.textContent.indexOf('https://') !== -1, 'points at the final https address');
+  assert(elements.maclawsrvConnectionStatus.textContent.indexOf('<html>') === -1, 'does not echo the redirect page');
+
   const callsBeforeScope = calls.length;
   context.adminProfile = function () { return { scope: 'global' }; };
   await context.loadMaclawsrvConnection();

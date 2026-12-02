@@ -2,6 +2,7 @@ package agentservice
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"sort"
@@ -1169,23 +1170,35 @@ func (s *coreDynamicSemanticSurface) executeCoordinated(ctx context.Context, pri
 		return coretool.SelectionExecutionResult{Result: "[system rejected] semantic_execution_coordinator_unavailable", ReasonCode: "semantic_execution_coordinator_unavailable"}, true
 	}
 	if canonicalErr != nil {
-		result := "[system rejected] parameter_schema_invalid"
+		// The canonicalizer localizes the failure against the rendered schema
+		// (code + field path + hint). Emitting that detail instead of a bare
+		// code is what stops a model from guessing the wrong field to drop —
+		// the 2026-12-03 online-help turn burned four rejections and the whole
+		// one-shot knowledge read on the bare text. The reason code stays
+		// parameter_schema_invalid: that is the coordinator's closed vocabulary.
+		result := coretool.ParameterRejectionText(canonicalErr)
+		// The model-visible text is not the only consumer: the server log
+		// needs the same shape detail, or every schema rejection is a silent
+		// dead end that must be recovered from the execution store by hand.
+		toolName := coretool.RenderedSemanticFunctionName(grant.AdapterName, grant.Token)
+		var perr *coretool.ParameterError
+		if errors.As(canonicalErr, &perr) {
+			log.Printf("[semantic-routing] tool %s parameter rejection code=%s path=%q hint=%q", toolName, perr.Code, perr.Path, perr.Hint)
+		} else {
+			log.Printf("[semantic-routing] tool %s parameter rejection: %v", toolName, canonicalErr)
+		}
 		if _, err := s.routing.Issuer.ValidateWithCanonicalScope(grant, dynamicGrantValidateScope(s.scope, grant.Scope), s.plan, s.withTrustedFacts(s.completed)); err != nil {
 			return coretool.SelectionExecutionResult{Result: "[system rejected] " + err.Error(), ReasonCode: err.Error()}, true
 		}
-		admission := coretool.SemanticExecutionAdmission{Identity: identity, Grant: grant, RequestDigest: requestDigest, Scope: s.scope, Selection: selection, Now: time.Now().UTC()}
-		record, action, err := s.routing.Coordinator.Reject(admission, result, "parameter_schema_invalid")
-		if err != nil {
-			return coretool.SelectionExecutionResult{Result: "[system rejected] " + err.Error(), ReasonCode: err.Error()}, true
-		}
-		acquired := action
-		action = coretool.ResolveHostCallAcquireAction(action, record, requestDigest)
-		if result, done := coretool.HostCallAcquireTerminal(acquired, action, record, s.routing.ExecutionStore, s.scope, selection.ID); done {
-			return result, true
-		}
-		if err := s.retireAfterAttempt(grant); err != nil {
-			return coretool.SelectionExecutionResult{Result: "[system rejected] route_state_retire_failed", ReasonCode: "route_state_retire_failed"}, true
-		}
+		// A call that failed parameter validation executed NOTHING: no provider
+		// ran, no effect happened, and the identical request would
+		// deterministically re-reject. Spending the selection's one-shot
+		// attempt on it let a single stray argument permanently kill the tool
+		// for the rest of the turn (2026-12-03 online-help turns: limit, then
+		// result_types, each burning the whole knowledge read). Keep the grant
+		// live so a corrected retry — a fresh request on the same rendered
+		// surface — can succeed; the no-progress and same-tool-failure
+		// breakers bound a model that never corrects.
 		return coretool.SelectionExecutionResult{Result: result, ReasonCode: "parameter_schema_invalid"}, true
 	}
 	if _, err := s.routing.Issuer.ValidateWithCanonicalScope(grant, dynamicGrantValidateScope(s.scope, grant.Scope), s.plan, s.withTrustedFacts(s.completed)); err != nil {
@@ -1309,6 +1322,10 @@ func (s *coreDynamicSemanticSurface) retireGrant(grant coretool.InvocationGrant)
 	// stale model retry; recovery remains fail-closed because a later process
 	// will have to reconcile the durable state rather than dispatching again.
 	name := coretool.RenderedSemanticFunctionName(grant.AdapterName, grant.Token)
+	// One line per governed call: without it, "why did the tool stop being
+	// offered after round one" is only answerable from the execution store
+	// (2026-12-03 online-help turn — the retired grant was invisible in logs).
+	log.Printf("[semantic-routing] grant retired tool=%s selection=%s", name, grant.SelectionID)
 	return coretool.RetireConsumedGrant(s.grants, s.retiredGrants, name, grant, func() error {
 		_, err := s.routeState.RetireMaterialization(s.scope, s.plan.ID, grant.Token, time.Now().UTC())
 		return err

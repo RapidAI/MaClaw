@@ -13,12 +13,12 @@ var secretNamePattern = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
 
 // AskUserRequest represents a structured question from the agent to the user.
 type AskUserRequest struct {
-	Question   string   `json:"question"`
-	Options    []string `json:"options,omitempty"`
-	Context    string   `json:"context,omitempty"`
+	Question string   `json:"question"`
+	Options  []string `json:"options,omitempty"`
+	Context  string   `json:"context,omitempty"`
 	// InputType: text, choice (single), multi_choice (several), confirm, secret, secret_fill.
-	InputType  string   `json:"input_type,omitempty"`
-	SecretName string   `json:"secret_name,omitempty"`
+	InputType  string `json:"input_type,omitempty"`
+	SecretName string `json:"secret_name,omitempty"`
 	// Takeover marks a question that is really a desktop handoff: the next
 	// step happens on the computer screen, not in this chat. The display
 	// hint then points at the takeover button instead of a typed reply.
@@ -29,6 +29,26 @@ type AskUserRequest struct {
 // A secret value must never be passed here.
 func ValidSecretName(name string) bool {
 	return secretNamePattern.MatchString(strings.TrimSpace(name))
+}
+
+var paymentSecretAskRe = regexp.MustCompile(`(?i)(支付|付款|交易|银行卡|信用卡|payment|bank card|cvv|cvc).{0,24}(密码|口令|验证码|动态码|安全码|password|passcode|verification code|security code)|(密码|口令|验证码|动态码|安全码|password|passcode|verification code|security code).{0,24}(支付|付款|交易|银行卡|信用卡|payment|bank card|cvv|cvc)`)
+var paymentSecretStandaloneRe = regexp.MustCompile(`(?i)(^|[^a-z])(cvv|cvc|otp|one time code|sms code)([^a-z]|$)`)
+
+// PaymentSecretCollectionQuestion reports an attempt to collect a payment
+// authorization secret through chat. Such a secret is user-terminal-only:
+// even a redacting secret input would make the agent part of the payment
+// authentication path.
+func PaymentSecretCollectionQuestion(question string) bool {
+	// Secret names are machine-style constants (PAYMENT_PASSWORD,
+	// BANK_CARD_CVV). Normalize separators before matching so a safe-looking
+	// generic question cannot hide the payment secret inside secret_name.
+	q := strings.NewReplacer("_", " ", "-", " ").Replace(strings.TrimSpace(question))
+	if paymentSecretAskRe.MatchString(q) || paymentSecretStandaloneRe.MatchString(q) {
+		return true
+	}
+	// One-time codes are authentication factors regardless of whether the
+	// model remembered to write the word payment in its question.
+	return strings.Contains(q, "验证码") || strings.Contains(q, "动态码") || strings.Contains(strings.ToLower(q), "verification code") || strings.Contains(strings.ToLower(q), "security code")
 }
 
 // ToolAskUser handles the ask_user tool call. It formats the question as a
@@ -79,12 +99,19 @@ func ToolAskUser(args map[string]interface{}) string {
 	if secretName == "<nil>" {
 		secretName = ""
 	}
+	// The collection channel does not matter: a plain text question that asks
+	// the person to type a payment secret trains the same unsafe behavior as a
+	// secret input. Reject the question itself rather than relying only on
+	// downstream redaction.
+	if PaymentSecretCollectionQuestion(question) || ((inputType == "secret" || inputType == "secret_fill") && PaymentSecretCollectionQuestion(secretName)) {
+		return "错误: 支付、银行卡或交易密码/验证码不能通过聊天收集。让用户在支付终端或受信任桌面上亲自输入；不要把这些秘密作为任务参数传递。"
+	}
 	if inputType == "secret" || inputType == "secret_fill" {
-		if !ValidSecretName(secretName) {
-			return "错误: secret_name 无效"
-		}
 		if strings.TrimSpace(question) == "" {
 			question = secretName
+		}
+		if !ValidSecretName(secretName) {
+			return "错误: secret_name 无效"
 		}
 	}
 
@@ -198,15 +225,16 @@ func FormatPendingAskUserAnswerHint(question, answer, context string) string {
 // pending note; it is not part of the question the person or the model sees.
 func visibleAskUserContext(context string) string {
 	trimmed := strings.TrimSpace(context)
-	rest, found := strings.CutPrefix(trimmed, CommitApprovalContextPrefix)
-	if !found {
-		return trimmed
+	for _, prefix := range []string{CommitApprovalContextPrefix, "checkout-approval;"} {
+		if rest, found := strings.CutPrefix(trimmed, prefix); found {
+			_, after, found := strings.Cut(rest, ";")
+			if !found {
+				return ""
+			}
+			return strings.TrimSpace(after)
+		}
 	}
-	_, after, found := strings.Cut(rest, ";")
-	if !found {
-		return ""
-	}
-	return strings.TrimSpace(after)
+	return trimmed
 }
 
 // FormatAskUserForDisplay formats an AskUserRequest for text-based display
@@ -250,7 +278,6 @@ func FormatAskUserForDisplay(req *AskUserRequest) string {
 	}
 	return b.String()
 }
-
 
 // FormatAskUserSelectedReply turns one or more chosen option labels into the
 // natural reply the worker sees. Multi-select joins with a Chinese semicolon

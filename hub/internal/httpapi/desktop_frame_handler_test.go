@@ -1,0 +1,263 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/RapidAI/CodeClaw/corelib/desktop"
+	"github.com/RapidAI/CodeClaw/hub/internal/auth"
+	"github.com/RapidAI/CodeClaw/hub/internal/botmgmt"
+	"github.com/RapidAI/CodeClaw/hub/internal/desktoppool"
+)
+
+// desktopFrameFake answers desktopd's view and ctl routes. The view state
+// and the screen capture are set per test; every hit is recorded so a test
+// can prove the route never started the container.
+type desktopFrameFake struct {
+	mu       sync.Mutex
+	hits     []string
+	state    string
+	novnc    string
+	ctlBody  map[string]any
+	ctlCalls []map[string]any
+}
+
+func (f *desktopFrameFake) hit(path string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.hits = append(f.hits, path)
+}
+
+func (f *desktopFrameFake) handler(w http.ResponseWriter, r *http.Request) {
+	f.hit(r.URL.Path)
+	switch r.URL.Path {
+	case "/v1/desktops/view":
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"novnc_url":"` + f.novnc + `","desktop_state":"` + f.state + `"}`))
+	case "/v1/desktops/ctl":
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		f.mu.Lock()
+		f.ctlCalls = append(f.ctlCalls, body)
+		f.mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+		out, _ := json.Marshal(f.ctlBody)
+		_, _ = w.Write(out)
+	default:
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+func (f *desktopFrameFake) lastCtl() map[string]any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.ctlCalls) == 0 {
+		return nil
+	}
+	return f.ctlCalls[len(f.ctlCalls)-1]
+}
+
+func newDesktopFrameTestPool(t *testing.T, fake *desktopFrameFake) *desktoppool.Pool {
+	t.Helper()
+	settings := newDesktopSettingsMem()
+	pool := desktoppool.New(settings, nil)
+	dockerd := httptest.NewServer(http.HandlerFunc(fake.handler))
+	t.Cleanup(dockerd.Close)
+	server, err := pool.CreateServer(t.Context(), "tenant-a", desktoppool.Server{
+		Name: "lab", BaseURL: dockerd.URL, AccessToken: "desk-key",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.CreateAssignment(t.Context(), "tenant-a", desktoppool.Assignment{Scope: desktoppool.ScopeGlobal, ServerID: server.ID}); err != nil {
+		t.Fatal(err)
+	}
+	return pool
+}
+
+func newDesktopFrameBotService(t *testing.T, botID, desktopType string) *botmgmt.Service {
+	t.Helper()
+	raw, err := json.Marshal(map[string]any{
+		"bots": []botmgmt.Bot{{
+			ID: botID, Name: "phone", InstanceID: "inst_" + botID, OwnerUserID: "alice",
+			DesktopMode: desktop.BotDesktopModeIsolated, DesktopType: desktopType,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := newDesktopSettingsMem()
+	if err := settings.Set(t.Context(), "tenant:tenant-a:bot_management", string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	return botmgmt.NewService(settings)
+}
+
+func desktopFrameRequest(t *testing.T, pool *desktoppool.Pool, bots *botmgmt.Service, botID string) *httptest.ResponseRecorder {
+	t.Helper()
+	authn := fakeVEMachineAuth{token: "viewer-token", viewer: &auth.ViewerPrincipal{TenantID: "tenant-a", UserID: "alice"}}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/bots/"+botID+"/desktop/frame", strings.NewReader(`{}`))
+	req.SetPathValue("id", botID)
+	req.Header.Set("Authorization", "Bearer viewer-token")
+	rec := httptest.NewRecorder()
+	PostBotDesktopFrameHandler(pool, bots, authn).ServeHTTP(rec, req)
+	return rec
+}
+
+// Human input rides the same ownership and android-only checks as the
+// frame route; the request travels to desktopd as one ctl op.
+func TestDesktopInputRoutesTheTouchAndRefusesLinux(t *testing.T) {
+	fake := &desktopFrameFake{
+		state: "running",
+		ctlBody: map[string]any{"ok": true, "desktop_type": desktop.BotDesktopTypeAndroidPhone, "action": "tap"},
+	}
+	pool := newDesktopFrameTestPool(t, fake)
+	bots := newDesktopFrameBotService(t, "bot_phone", desktop.BotDesktopTypeAndroidPhone)
+
+	authn := fakeVEMachineAuth{token: "viewer-token", viewer: &auth.ViewerPrincipal{TenantID: "tenant-a", UserID: "alice"}}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/bots/bot_phone/desktop/input", strings.NewReader(`{"action":"tap","x":120,"y":300}`))
+	req.SetPathValue("id", "bot_phone")
+	req.Header.Set("Authorization", "Bearer viewer-token")
+	rec := httptest.NewRecorder()
+	PostBotDesktopInputHandler(pool, bots, authn).ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d %s", rec.Code, rec.Body.String())
+	}
+	var out map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out["ok"] != true || out["action"] != "tap" {
+		t.Fatalf("input answer %#v", out)
+	}
+
+	// A Linux bot has the noVNC takeover lane and is refused here.
+	fakeLinux := &desktopFrameFake{}
+	poolLinux := newDesktopFrameTestPool(t, fakeLinux)
+	botsLinux := newDesktopFrameBotService(t, "bot_linux", "")
+	req2 := httptest.NewRequest(http.MethodPost, "/api/v1/bots/bot_linux/desktop/input", strings.NewReader(`{"action":"tap","x":1,"y":2}`))
+	req2.SetPathValue("id", "bot_linux")
+	req2.Header.Set("Authorization", "Bearer viewer-token")
+	rec2 := httptest.NewRecorder()
+	PostBotDesktopInputHandler(poolLinux, botsLinux, authn).ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusBadRequest {
+		t.Fatalf("linux bot status %d %s", rec2.Code, rec2.Body.String())
+	}
+	if len(fakeLinux.hits) != 0 {
+		t.Fatalf("linux bot reached desktopd via %v", fakeLinux.hits)
+	}
+}
+
+// Keys a client smuggles into the input body never reach the desktop
+// service: the route keeps only the named action's own fields.
+func TestDesktopInputDropsSmuggledKeys(t *testing.T) {
+	fake := &desktopFrameFake{
+		state: "running",
+		ctlBody: map[string]any{"ok": true, "action": "tap"},
+	}
+	pool := newDesktopFrameTestPool(t, fake)
+	bots := newDesktopFrameBotService(t, "bot_phone", desktop.BotDesktopTypeAndroidPhone)
+
+	authn := fakeVEMachineAuth{token: "viewer-token", viewer: &auth.ViewerPrincipal{TenantID: "tenant-a", UserID: "alice"}}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/bots/bot_phone/desktop/input",
+		strings.NewReader(`{"action":"tap","x":120,"y":300,"orientation":"portrait","capture":true,"text":"evil"}`))
+	req.SetPathValue("id", "bot_phone")
+	req.Header.Set("Authorization", "Bearer viewer-token")
+	rec := httptest.NewRecorder()
+	PostBotDesktopInputHandler(pool, bots, authn).ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d %s", rec.Code, rec.Body.String())
+	}
+	// pool.Ctl wraps the request: the inner map is what desktopd's handler
+	// receives.
+	outer := fake.lastCtl()
+	if outer == nil {
+		t.Fatalf("desktopd saw no ctl call")
+	}
+	ctl, _ := outer["request"].(map[string]any)
+	if ctl == nil {
+		t.Fatalf("forwarded body has no request: %#v", outer)
+	}
+	for _, smuggled := range []string{"orientation", "capture", "text"} {
+		if _, exists := ctl[smuggled]; exists {
+			t.Fatalf("smuggled key %q reached desktopd: %#v", smuggled, ctl)
+		}
+	}
+	if ctl["op"] != desktop.CtlAndroidInput || ctl["action"] != "tap" {
+		t.Fatalf("forwarded request %#v", ctl)
+	}
+	x, _ := ctl["x"].(float64)
+	y, _ := ctl["y"].(float64)
+	if x != 120 || y != 300 {
+		t.Fatalf("tap coordinates lost: %#v", ctl)
+	}
+}
+
+// A Linux bot has the noVNC stage; the frame route refuses it outright.
+func TestDesktopFrameRefusesALinuxBot(t *testing.T) {
+	fake := &desktopFrameFake{}
+	pool := newDesktopFrameTestPool(t, fake)
+	bots := newDesktopFrameBotService(t, "bot_linux", "")
+	rec := desktopFrameRequest(t, pool, bots, "bot_linux")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status %d %s", rec.Code, rec.Body.String())
+	}
+	if len(fake.hits) != 0 {
+		t.Fatalf("linux bot reached desktopd via %v", fake.hits)
+	}
+}
+
+// An asleep container answers its typed state and never starts.
+func TestDesktopFrameAnswersAsleepWithoutStarting(t *testing.T) {
+	fake := &desktopFrameFake{state: "asleep"}
+	pool := newDesktopFrameTestPool(t, fake)
+	bots := newDesktopFrameBotService(t, "bot_phone", desktop.BotDesktopTypeAndroidPhone)
+	rec := desktopFrameRequest(t, pool, bots, "bot_phone")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d %s", rec.Code, rec.Body.String())
+	}
+	var out map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out["desktop_state"] != "asleep" || out["desktop_type"] != desktop.BotDesktopTypeAndroidPhone {
+		t.Fatalf("asleep body %#v", out)
+	}
+	for _, hit := range fake.hits {
+		if hit == "/v1/desktops/ctl" {
+			t.Fatalf("asleep read still captured: %v", fake.hits)
+		}
+	}
+}
+
+// A running redroid screen answers the screencap with the device facts.
+func TestDesktopFrameCarriesTheDeviceFacts(t *testing.T) {
+	fake := &desktopFrameFake{
+		state: "running",
+		ctlBody: map[string]any{
+			"ok": true, "desktop_type": desktop.BotDesktopTypeAndroidPhone,
+			"device": "phone", "device_name": "手机",
+			"orientation": "portrait", "orientation_name": "竖屏",
+			"width": 1080, "height": 2400, "scale": 1.0,
+			"display": "127.0.0.1:34567",
+			"mime":    "image/png", "image_base64": "aGVsbG8=",
+		},
+	}
+	pool := newDesktopFrameTestPool(t, fake)
+	bots := newDesktopFrameBotService(t, "bot_phone", desktop.BotDesktopTypeAndroidPhone)
+	rec := desktopFrameRequest(t, pool, bots, "bot_phone")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d %s", rec.Code, rec.Body.String())
+	}
+	var out map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out["image_base64"] != "aGVsbG8=" || out["desktop_state"] != "running" || out["width"] != float64(1080) {
+		t.Fatalf("frame body %#v", out)
+	}
+}

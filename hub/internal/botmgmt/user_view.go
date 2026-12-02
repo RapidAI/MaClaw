@@ -162,18 +162,27 @@ func (s *Service) HoldDesktopView(ctx context.Context, tenantID, userID, botID s
 		return "", false, ErrNoDesktop
 	}
 	owner := userID
-	userID = desktopUserForBot(userID, rec.Bots[index])
+	bot := rec.Bots[index]
+	android := botDesktopIsAndroid(bot)
+	userID = desktopUserForBot(userID, bot)
 	s.dropPictureFromAnotherComputer(tenantID, userID, botID)
 	if ctx != nil && ctx.Err() != nil {
 		return "", false, fmt.Errorf("%w: %s", ErrSrv, ctx.Err().Error())
 	}
 	_ = desktopWatchEpoch(ctx)
 	// A watch is how we notice the container has memory again. Parked runs
-	// start on that read; a still-high reading leaves them queued.
-	if !s.desktopMemoryPressured(desktoppool.WithComputer(ctx, s.desktopComputerFor(ctx, tenantID, owner, rec.Bots[index])), tenantID, owner) {
+	// start on that read; a still-high reading leaves them queued. A redroid
+	// container has no container-memory read on desktopd — the call would
+	// describe a Linux container that does not exist — so android skips the
+	// read but keeps the drain: its parked runs resume the same way.
+	if android {
+		s.drainDesktopQueue(tenantID, owner, botID)
+	} else if !s.desktopMemoryPressured(desktoppool.WithComputer(withBotDesktopKind(ctx, bot), s.desktopComputerFor(ctx, tenantID, owner, bot)), tenantID, owner) {
 		s.drainDesktopQueue(tenantID, owner, botID)
 	}
-	pictureCtx := desktoppool.WithComputer(ctx, s.desktopComputerFor(ctx, tenantID, owner, rec.Bots[index]))
+	// A phone or tablet reads its redroid container. Without the kind the
+	// pool would ask the owner's Linux container and answer asleep.
+	pictureCtx := desktoppool.WithComputer(withBotDesktopKind(ctx, bot), s.desktopComputerFor(ctx, tenantID, owner, bot))
 	// The same per-user gate as Wake. A poll must not read or drop the
 	// picture while a wake is still deciding whether the screen is up.
 	gate := s.desktopUserGate(tenantID, userID)
@@ -205,21 +214,20 @@ func (s *Service) HoldDesktopView(ctx context.Context, tenantID, userID, botID s
 		// A cached address is not proof the gate bearer is still the one
 		// inside the container. Refresh this same desktop user from the
 		// live page when desktopd still reports running.
-		if live, down := s.desktopPictureState(pictureCtx, tenantID, userID); live != "" {
+		if live, down := s.desktopPictureState(pictureCtx, tenantID, userID, android); live != "" {
 			s.rememberDesktopView(tenantID, userID, live)
 		} else if down && !s.desktopRecoverCooling(tenantID, userID) {
 			s.dropDesktopPicture(tenantID, userID)
 			s.noteDesktopRecover(tenantID, userID)
 			return "", false, nil
 		} else if s.desktopViewURL(tenantID, userID) == "" {
-			if raw == "" {
-				// A screen-touching step (screenshot, ctl, app, open) may
-				// have recorded use without a session wake, so the in-memory
-				// page is empty. Derive this bot's own running-screen URL
-				// without starting or pinning anything.
+			// A redroid screen has no page: the bot's screen step recorded
+			// an adb serial, and a serial must never become the cached
+			// picture. The typed view answers running without one.
+			if raw == "" && !android {
 				raw = s.peekDesktopView(pictureCtx, tenantID, userID)
 			}
-			if raw != "" {
+			if raw != "" && !android {
 				s.rememberDesktopView(tenantID, userID, raw)
 			}
 		}
@@ -239,7 +247,7 @@ func (s *Service) HoldDesktopView(ctx context.Context, tenantID, userID, botID s
 		// that is up, and must not open a second desktop over it. A look
 		// that failed is neither up nor down, so it must not start one either.
 		if _, canLook := s.Desktop.(DesktopViewPeek); canLook {
-			live, down := s.desktopPictureState(pictureCtx, tenantID, userID)
+			live, down := s.desktopPictureState(pictureCtx, tenantID, userID, android)
 			if live != "" {
 				s.rememberDesktopView(tenantID, userID, live)
 				novnc = s.desktopViewURL(tenantID, userID)
@@ -261,7 +269,7 @@ func (s *Service) HoldDesktopView(ctx context.Context, tenantID, userID, botID s
 		}
 		return "", false, nil
 	}
-	live, down := s.desktopPictureState(pictureCtx, tenantID, userID)
+	live, down := s.desktopPictureState(pictureCtx, tenantID, userID, android)
 	if live != "" {
 		// Running with a cached address still needs the live page. A
 		// container restart changes the gate bearer under the same key.
@@ -323,8 +331,10 @@ type DesktopViewNudge interface {
 // desktopPictureState is the screen that is actually up. live is its noVNC
 // page. down is true only when the look-up answered and the screen is not
 // running. A failed look-up is neither: a blink must not restart a desktop
-// the person is logging in on.
-func (s *Service) desktopPictureState(ctx context.Context, tenantID, userID string) (live string, down bool) {
+// the person is logging in on. android marks a redroid screen: it is up
+// with no page at all (the viewer polls frames), so running with an empty
+// page is not a stopped display.
+func (s *Service) desktopPictureState(ctx context.Context, tenantID, userID string, android bool) (live string, down bool) {
 	if s == nil || s.Desktop == nil {
 		return "", false
 	}
@@ -346,7 +356,7 @@ func (s *Service) desktopPictureState(ctx context.Context, tenantID, userID stri
 		case DesktopStateRunning:
 			novnc = strings.TrimSpace(novnc)
 			if novnc == "" {
-				return "", true
+				return "", !android
 			}
 			return novnc, false
 		case DesktopStateAsleep, DesktopStateDisplayStopped:
@@ -354,7 +364,7 @@ func (s *Service) desktopPictureState(ctx context.Context, tenantID, userID stri
 		default:
 			novnc = strings.TrimSpace(novnc)
 			if novnc == "" {
-				return "", true
+				return "", !android
 			}
 			return novnc, false
 		}
@@ -369,7 +379,7 @@ func (s *Service) desktopPictureState(ctx context.Context, tenantID, userID stri
 	}
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return "", true
+		return "", !android
 	}
 	return raw, false
 }
@@ -575,7 +585,9 @@ func (s *Service) WakeDesktopView(ctx context.Context, tenantID, userID, botID s
 		return "", false, ErrNoDesktop
 	}
 	owner := userID
-	userID = desktopUserForBot(userID, rec.Bots[index])
+	bot := rec.Bots[index]
+	android := botDesktopIsAndroid(bot)
+	userID = desktopUserForBot(userID, bot)
 	if ctx != nil && ctx.Err() != nil {
 		return "", false, fmt.Errorf("%w: %s", ErrSrv, ctx.Err().Error())
 	}
@@ -587,9 +599,11 @@ func (s *Service) WakeDesktopView(ctx context.Context, tenantID, userID, botID s
 	gate := s.desktopUserGate(tenantID, userID)
 	gate.Lock()
 	defer gate.Unlock()
-	pictureCtx := desktoppool.WithComputer(ctx, s.desktopComputerFor(ctx, tenantID, owner, rec.Bots[index]))
+	// The kind sends the wake to this bot's redroid container; leaving it
+	// off would start the owner's Linux screen on the person's 唤醒 click.
+	pictureCtx := desktoppool.WithComputer(withBotDesktopKind(ctx, bot), s.desktopComputerFor(ctx, tenantID, owner, bot))
 	if novnc := s.desktopViewURL(tenantID, userID); novnc != "" {
-		live, down := s.desktopPictureState(pictureCtx, tenantID, userID)
+		live, down := s.desktopPictureState(pictureCtx, tenantID, userID, android)
 		if live != "" {
 			// Same desktop user, new gate bearer: replace the cached page.
 			s.rememberDesktopView(tenantID, userID, live)
@@ -616,20 +630,23 @@ func (s *Service) WakeDesktopView(ctx context.Context, tenantID, userID, botID s
 		return "", false, nil
 	}
 	// Count the attempt before Open returns. A failure used to be followed
-	// by another Open on the next poll, a few seconds later, for as long
-	// as the login was still waiting.
+	// by another Open on the next poll, a few seconds later, for as long as
+	// the login was still waiting.
 	s.noteDesktopRecover(tenantID, userID)
 	openCtx, cancel := desktopViewOpenContext(ctx)
 	defer cancel()
 	openCtx = WithDesktopWakeReason(openCtx, DesktopWakeHuman)
-	openCtx = desktoppool.WithComputer(openCtx, s.desktopComputerFor(openCtx, tenantID, owner, rec.Bots[index]))
+	openCtx = desktoppool.WithComputer(withBotDesktopKind(openCtx, bot), s.desktopComputerFor(openCtx, tenantID, owner, bot))
 	novnc, openErr := s.Desktop.Open(openCtx, tenantID, userID)
 	if openErr != nil {
 		return "", false, explainDesktopErr(openErr)
 	}
-	if novnc = strings.TrimSpace(novnc); novnc != "" {
+	// An Android open returns the adb serial, not a page. Caching it would
+	// point the Linux viewer at adb; the typed picture below answers
+	// running without a URL and the GUI polls the frame route instead.
+	s.noteDesktopRecover(tenantID, userID)
+	if novnc = strings.TrimSpace(novnc); novnc != "" && !android {
 		s.rememberDesktopView(tenantID, userID, novnc)
-		s.noteDesktopRecover(tenantID, userID)
 	}
 	// No sendDesktopViewHold: 正在观看 must not block idle-sleep.
 	gated := s.desktopViewURL(tenantID, userID)

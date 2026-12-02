@@ -5,10 +5,19 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
+	"github.com/RapidAI/CodeClaw/corelib/agentservice"
 	"github.com/RapidAI/CodeClaw/corelib/browser"
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
 )
+
+func bindDesktopCheckoutApprovalForTest(scope agentruntime.Scope, question string) string {
+	desktopRestartPaymentEpisode(scope)
+	approvalID := browser.IssueCheckoutApprovalID(question)
+	desktopNotePaymentApproval(scope, question, approvalID)
+	return approvalID
+}
 
 func TestCheckoutGateStopsEveryActionUntilThePersonConfirms(t *testing.T) {
 	prevPage := desktopReadCheckoutPage
@@ -45,34 +54,62 @@ func TestCheckoutGateStopsEveryActionUntilThePersonConfirms(t *testing.T) {
 		{"app_run", map[string]any{"steps": []any{map[string]any{"action": "click", "x": 10, "y": 20}}}},
 		{"computer", map[string]any{"actions": []any{map[string]any{"type": "keypress", "keys": []any{"ENTER"}}}}},
 		{"task_run", map[string]any{"steps": []any{map[string]any{"action": "click", "params": map[string]string{"text": "立即支付"}}}}},
-		{"script", map[string]any{"script": `document.querySelector('button').innerText.includes('提交订单'); button.click()`}},
 		{"navigate", map[string]any{"url": "https://trade.jd.com/shopping-order/getOrderInfo.action"}},
 	}
 	for _, action := range actions {
 		ask, hold := desktopHoldCheckout(context.Background(), scope, nil, ":1", action.name, action.args)
-		if !hold || !strings.Contains(ask, "确认支付") || !strings.Contains(ask, "面包") || strings.Contains(ask, "牛奶") {
-			t.Fatalf("%s hold=%v ask=%q", action.name, hold, ask)
+		if !hold || !strings.Contains(ask.Question, "确认支付") || !strings.Contains(ask.Question, "面包") || strings.Contains(ask.Question, "牛奶") {
+			t.Fatalf("%s hold=%v ask=%#v", action.name, hold, ask)
+		}
+	}
+	composite := []struct {
+		name string
+		args map[string]any
+	}{
+		{"script", map[string]any{"script": `document.querySelector('button').innerText.includes('提交订单'); button.click()`}},
+		{"type", map[string]any{"text": "abc\n"}},
+		{"app_run", map[string]any{"steps": []any{
+			map[string]any{"action": "type", "text": "x"},
+			map[string]any{"action": "click", "x": 10, "y": 20},
+		}}},
+		{"task_run", map[string]any{"steps": []any{
+			map[string]any{"action": "type", "params": map[string]string{"text": "x"}},
+			map[string]any{"action": "click", "params": map[string]string{"text": "立即支付"}},
+		}}},
+	}
+	for _, action := range composite {
+		ask, hold := desktopHoldCheckout(context.Background(), scope, nil, ":1", action.name, action.args)
+		if !hold || ask.Refusal == nil || !strings.Contains(ask.Refusal.Error(), "单步") {
+			t.Fatalf("composite %s was not hard-refused: hold=%v ask=%#v", action.name, hold, ask)
+		}
+		if result, err := desktopCheckoutPause(scope, ask); err == nil || result != "" {
+			t.Fatalf("composite %s pause result=%q err=%v", action.name, result, err)
 		}
 	}
 	addAsk, addHold := desktopHoldCheckout(context.Background(), scope, nil, ":1", "click", map[string]any{"text": "加入购物车"})
-	if addHold || addAsk != "" {
-		t.Fatalf("add to cart held: %q", addAsk)
+	if addHold || addAsk.Question != "" {
+		t.Fatalf("add to cart held: %#v", addAsk)
 	}
 	navAsk, navHold := desktopHoldCheckout(context.Background(), scope, nil, ":1", "navigate", map[string]any{"url": "https://item.jd.com/100012043978.html"})
-	if navHold || navAsk != "" {
-		t.Fatalf("product-page navigate held: %q", navAsk)
+	if navHold || navAsk.Question != "" {
+		t.Fatalf("product-page navigate held: %#v", navAsk)
 	}
-	if _, ok := browser.RecordCheckoutConfirmation("tenant-a:alice", "确认支付 ¥88"); !ok {
+	approval, hold := desktopHoldCheckout(context.Background(), scope, nil, ":1", "click", map[string]any{"text": "提交订单"})
+	if !hold || approval.Question == "" {
+		t.Fatalf("unconfirmed commit was not held: %#v hold=%v", approval, hold)
+	}
+	approvalID := bindDesktopCheckoutApprovalForTest(scope, approval.Question)
+	if _, ok := browser.RecordCheckoutConfirmationForApproval("tenant-a:alice", "确认支付 ¥88", approval.Question, approvalID); !ok {
 		t.Fatal("record")
 	}
-	if ask, hold := desktopHoldCheckout(context.Background(), scope, nil, ":1", "click", map[string]any{"text": "提交订单"}); hold || ask != "" {
-		t.Fatalf("confirmed click still held: %q", ask)
-	}
-	if ask, hold := desktopHoldCheckout(context.Background(), scope, nil, ":1", "app_run", map[string]any{"steps": []any{map[string]any{"action": "click", "x": 3, "y": 4}}}); hold || ask != "" {
-		t.Fatalf("confirmed app click still held: %q", ask)
+	if ask, hold := desktopHoldCheckout(context.Background(), scope, nil, ":1", "click", map[string]any{"text": "提交订单"}); hold || ask.Question != "" {
+		t.Fatalf("confirmed click still held: %#v", ask)
 	}
 	if browser.CheckoutReady("tenant-a:alice", "应付 ¥88.00") {
-		t.Fatal("app_run left the confirmation unused")
+		t.Fatal("the gate left a spent confirmation reusable")
+	}
+	if ask, hold := desktopHoldCheckout(context.Background(), scope, nil, ":1", "app_run", map[string]any{"steps": []any{map[string]any{"action": "click", "x": 3, "y": 4}}}); !hold || !strings.Contains(ask.Question, "确认支付") {
+		t.Fatalf("second commit did not require a fresh confirmation: hold=%v ask=%#v", hold, ask)
 	}
 }
 
@@ -80,9 +117,16 @@ func TestCheckoutGateStopsEveryActionUntilThePersonConfirms(t *testing.T) {
 // bot's ::desk:: scope must resolve to the same owner or the confirmation can
 // never be spent (regression: hub bot kept re-asking 确认支付 forever).
 func TestCheckoutOwnerIgnoresDesktopBotSuffix(t *testing.T) {
-	scope := agentruntime.Scope{TenantID: "tenant-hub", UserID: desktop.BotDesktopUser("u_person", "bot_x")}
-	if got := desktopCheckoutOwner(scope); got != "tenant-hub:u_person" {
-		t.Fatalf("owner=%q", got)
+	scope := agentruntime.Scope{TenantID: "tenant-hub", UserID: desktop.BotDesktopUser("u_person", "bot_x"), InstanceID: "inst-bot-x"}
+	want := browser.CheckoutOwnerForInstance("tenant-hub:u_person", "inst-bot-x")
+	if got := desktopCheckoutOwner(scope); got != want {
+		t.Fatalf("owner=%q want %q", got, want)
+	}
+	other := scope
+	other.UserID = desktop.BotDesktopUser("u_person", "bot_y")
+	other.InstanceID = "inst-bot-y"
+	if desktopCheckoutOwner(other) == want {
+		t.Fatal("two isolated bots share one checkout capability owner")
 	}
 }
 
@@ -140,11 +184,16 @@ func TestCheckoutCommitScopesTheOrderSuccessEvidence(t *testing.T) {
 		t.Fatalf("order note on a non-success page: %q", plain)
 	}
 
-	if _, ok := browser.RecordCheckoutConfirmation("tenant-a:alice", "确认支付 ¥66"); !ok {
+	approval, hold := desktopHoldCheckout(context.Background(), scope, nil, ":1", "click", map[string]any{"text": "提交订单"})
+	if !hold || approval.Question == "" {
+		t.Fatalf("unconfirmed commit was not held: %#v hold=%v", approval, hold)
+	}
+	approvalID := bindDesktopCheckoutApprovalForTest(scope, approval.Question)
+	if _, ok := browser.RecordCheckoutConfirmationForApproval("tenant-a:alice", "确认支付 ¥66", approval.Question, approvalID); !ok {
 		t.Fatal("record")
 	}
-	if ask, hold := desktopHoldCheckout(context.Background(), scope, nil, ":1", "click", map[string]any{"text": "提交订单"}); hold || ask != "" {
-		t.Fatalf("confirmed click still held: %q", ask)
+	if ask, hold := desktopHoldCheckout(context.Background(), scope, nil, ":1", "click", map[string]any{"text": "提交订单"}); hold || ask.Question != "" {
+		t.Fatalf("confirmed click still held: %#v", ask)
 	}
 	if !browser.RunHasCheckoutCommit("run-evidence") {
 		t.Fatal("the confirmed commit did not mark the run")
@@ -157,5 +206,222 @@ func TestCheckoutCommitScopesTheOrderSuccessEvidence(t *testing.T) {
 	own := desktopAnnotateOrderEvidence(scope, "page; page flags: order_success")
 	if strings.Contains(own, "ORDER_EVIDENCE") {
 		t.Fatalf("this run's own success annotated as stale: %q", own)
+	}
+}
+
+func TestCheckoutAuthorizationPauseReservesDesktopWithoutHandoff(t *testing.T) {
+	oldLedger := desktopLedgerDir
+	ledgerDir := t.TempDir()
+	desktopLedgerDir = func() string { return ledgerDir }
+	scope := agentruntime.Scope{TenantID: "tenant-authz", UserID: "alice", InstanceID: "inst-authz", RunID: "run-authz"}
+	key := desktopRunKey(scope.TenantID, scope.UserID)
+	t.Cleanup(func() {
+		desktopLedgerDir = oldLedger
+		desktopHandoff.Delete(desktopHandoffKey(scope.TenantID, scope.UserID, scope.InstanceID))
+		desktopAttention.Delete(desktopHandoffKey(scope.TenantID, scope.UserID, scope.InstanceID))
+		desktopPersonInstance.Delete(key)
+		desktopResumeFocus.Delete(desktopResumeKey(scope))
+		desktopResumeUser.Delete(key)
+		desktopLoginDocument.Delete(key)
+		desktopClearRunFinishFacts(scope.RunID)
+		desktopRunsMu.Lock()
+		delete(desktopHolds, key)
+		desktopRunsMu.Unlock()
+	})
+
+	result, err := desktopCheckoutPause(scope, desktopCheckoutApproval{
+		Question: browser.CheckoutConfirmQuestionForPage("提交订单", nil, "应付总额 1.43"),
+		Options:  []string{"确认支付 1.43", "取消支付"},
+	})
+	if err != nil || !agent.IsAskUserResult(result) {
+		t.Fatalf("pause=%q err=%v", result, err)
+	}
+	asked, parsed := agent.ParseAskUserResult(result)
+	if !parsed || asked.InputType != "choice" || len(asked.Options) != 2 || asked.Options[0] != "确认支付 1.43" || asked.Options[1] != "取消支付" {
+		t.Fatalf("structured checkout approval=%#v parsed=%v", asked, parsed)
+	}
+	if _, handedOff := desktopHandoff.Load(desktopHandoffKey(scope.TenantID, scope.UserID, scope.InstanceID)); handedOff {
+		t.Fatal("typed payment authorization transferred keyboard control")
+	}
+	if attention, _ := desktopAttention.Load(desktopHandoffKey(scope.TenantID, scope.UserID, scope.InstanceID)); attention != nil {
+		t.Fatalf("typed payment authorization reused takeover attention: %v", attention)
+	}
+	desktopRunsMu.Lock()
+	holds := desktopHolds[key]
+	person, personHeld := desktopPersonInstance.Load(key)
+	desktopRunsMu.Unlock()
+	if holds != 1 || !personHeld || person != scope.InstanceID {
+		t.Fatalf("authorization did not reserve the desktop: holds=%d person=%v held=%v", holds, person, personHeld)
+	}
+	episode, ok := desktopPaymentEpisodeFor(scope)
+	if !ok || episode.State != desktopPaymentAwaitingUser || episode.OriginRunID != scope.RunID {
+		t.Fatalf("payment episode=%#v ok=%v", episode, ok)
+	}
+	kind, self := desktopBlockerKind("payment_authorization")
+	if kind != "payment_authorization" || self {
+		t.Fatalf("authorization blocker=%q self=%v", kind, self)
+	}
+}
+
+func TestCheckoutApprovalQuestionBindsDesktopSpend(t *testing.T) {
+	prevPage := desktopReadCheckoutPage
+	prevAt := desktopCheckoutElementAt
+	oldLedger := desktopLedgerDir
+	ledgerDir := t.TempDir()
+	desktopLedgerDir = func() string { return ledgerDir }
+	scope := agentruntime.Scope{TenantID: "tenant-bound", UserID: "alice", RunID: "run-bound-origin", InstanceID: "inst-bound"}
+	owner := "tenant-bound:alice"
+	key := desktopRunKey(scope.TenantID, scope.UserID)
+	t.Cleanup(func() {
+		desktopReadCheckoutPage = prevPage
+		desktopCheckoutElementAt = prevAt
+		desktopLedgerDir = oldLedger
+		browser.ClearCheckoutConfirmation(owner)
+		browser.ClearRunCheckoutCommit(scope.RunID)
+		desktopLedgerRunKeys.Delete(scope.RunID)
+		desktopHandoff.Delete(desktopHandoffKey(scope.TenantID, scope.UserID, scope.InstanceID))
+		desktopAttention.Delete(desktopHandoffKey(scope.TenantID, scope.UserID, scope.InstanceID))
+		desktopPersonInstance.Delete(key)
+		desktopResumeFocus.Delete(desktopResumeKey(scope))
+		desktopResumeUser.Delete(key)
+		desktopRunsMu.Lock()
+		delete(desktopHolds, key)
+		desktopRunsMu.Unlock()
+	})
+	pageText := "应付总额 ¥7.65\n收货地址"
+	desktopReadCheckoutPage = func(*browser.BrowserAgentSession) browser.CheckoutPage {
+		return browser.CheckoutPage{URL: "https://shop.example/checkout", Context: pageText, Focused: "提交订单"}
+	}
+	desktopCheckoutElementAt = func(context.Context, agentruntime.Scope, *browser.BrowserAgentSession, string, float64, float64) (string, string) {
+		return "提交订单", "提交订单"
+	}
+
+	approval, hold := desktopHoldCheckout(context.Background(), scope, nil, ":1", "click", map[string]any{"text": "提交订单"})
+	if !hold || approval.Question == "" {
+		t.Fatalf("initial commit was not held: %#v hold=%v", approval, hold)
+	}
+	result, err := desktopCheckoutPause(scope, approval)
+	if err != nil || !agent.IsAskUserResult(result) {
+		t.Fatalf("pause=%q err=%v", result, err)
+	}
+	asked, parsed := agent.ParseAskUserResult(result)
+	approvalID := browser.ParseCheckoutApprovalID(asked.Context)
+	if !parsed || approvalID == "" {
+		t.Fatalf("checkout approval ticket missing: %#v parsed=%v", asked, parsed)
+	}
+
+	wrongQuestion := browser.CheckoutConfirmQuestionForPage("立即支付", nil, pageText)
+	if wrongQuestion == approval.Question {
+		t.Fatal("test questions collided")
+	}
+	if _, ok := browser.RecordCheckoutConfirmationForApproval(owner, "确认支付 7.65", wrongQuestion, browser.IssueCheckoutApprovalID(wrongQuestion)); !ok {
+		t.Fatal("record wrong-question approval")
+	}
+	if again, held := desktopHoldCheckout(context.Background(), scope, nil, ":1", "click", map[string]any{"text": "提交订单"}); !held {
+		t.Fatalf("approval for another checkout question spent here: %#v", again)
+	}
+	if _, pending := browser.PendingCheckoutConfirmation(owner); !pending {
+		t.Fatal("mismatched approval was consumed")
+	}
+
+	if _, ok := browser.RecordCheckoutConfirmationForApproval(owner, "确认支付 7.65", approval.Question, approvalID); !ok {
+		t.Fatal("record exact approval")
+	}
+	if again, held := desktopHoldCheckout(context.Background(), scope, nil, ":1", "click", map[string]any{"text": "提交订单"}); held || again.Question != "" {
+		t.Fatalf("exact approval did not admit the commit: %#v hold=%v", again, held)
+	}
+	if _, pending := browser.PendingCheckoutConfirmation(owner); pending {
+		t.Fatal("exact approval remained reusable")
+	}
+	episode, ok := desktopPaymentEpisodeFor(scope)
+	if !ok || episode.State != desktopPaymentVerifying || episode.ApprovalHash == "" || episode.ApprovalID != approvalID {
+		t.Fatalf("bound approval did not open verification with its fingerprint: %#v", episode)
+	}
+}
+
+func TestPaymentCancelAnswerCancelsEpisodeAndBlocksCommit(t *testing.T) {
+	prevPage := desktopReadCheckoutPage
+	prevAt := desktopCheckoutElementAt
+	oldLedger := desktopLedgerDir
+	ledgerDir := t.TempDir()
+	desktopLedgerDir = func() string { return ledgerDir }
+	owner := "tenant-cancel:alice"
+	origin := agentruntime.Scope{TenantID: "tenant-cancel", UserID: "alice", InstanceID: "inst-cancel", RunID: "run-origin"}
+	continuation := origin
+	continuation.RunID = "run-cancel"
+	t.Cleanup(func() {
+		desktopReadCheckoutPage = prevPage
+		desktopCheckoutElementAt = prevAt
+		desktopLedgerDir = oldLedger
+		browser.ClearCheckoutConfirmation(owner)
+		browser.ClearRunCheckoutCommit(origin.RunID)
+		browser.ClearRunCheckoutCommit(continuation.RunID)
+		desktopLedgerRunKeys.Delete(origin.RunID)
+		desktopLedgerRunKeys.Delete(continuation.RunID)
+	})
+	desktopRestartPaymentEpisode(origin)
+	question := browser.CheckoutConfirmQuestionForPage("提交订单", nil, "应付总额 1.43")
+	if _, ok := browser.RecordCheckoutConfirmationForApproval(owner, "确认支付 1.43", question, browser.IssueCheckoutApprovalID(question)); !ok {
+		t.Fatal("record")
+	}
+	wrapped := agent.FormatPendingAskUserAnswerHint("当前页面识别到的应付金额是 1.43", "取消支付", "")
+	turn := agentruntime.TurnRequest{Input: agentservice.ExecuteRequest{
+		Message:             agentservice.Message{Content: wrapped},
+		RawUserContent:      "2",
+		ResolvedUserContent: "取消支付",
+	}}
+	if !desktopPaymentCancelOnTurn(turn, continuation) {
+		t.Fatal("exact cancellation answer did not cancel the payment episode")
+	}
+	episode, ok := desktopPaymentEpisodeFor(continuation)
+	if !ok || episode.State != desktopPaymentCanceled || episode.ContinuationRun != continuation.RunID {
+		t.Fatalf("canceled episode=%#v ok=%v", episode, ok)
+	}
+	if amount, pending := browser.PendingCheckoutConfirmation(owner); pending {
+		t.Fatalf("cancellation left a spendable amount confirmation %q", amount)
+	}
+
+	desktopReadCheckoutPage = func(*browser.BrowserAgentSession) browser.CheckoutPage {
+		return browser.CheckoutPage{URL: "https://shop.example/checkout", Context: "应付 ¥1.43\n收货地址", Focused: "提交订单"}
+	}
+	desktopCheckoutElementAt = func(context.Context, agentruntime.Scope, *browser.BrowserAgentSession, string, float64, float64) (string, string) {
+		return "提交订单", "提交订单"
+	}
+	approval, hold := desktopHoldCheckout(context.Background(), continuation, nil, ":1", "click", map[string]any{"text": "提交订单"})
+	if !hold {
+		t.Fatal("canceled payment commit was not intercepted")
+	}
+	if result, err := desktopCheckoutPause(continuation, approval); err == nil || !strings.Contains(err.Error(), "取消") || result != "" {
+		t.Fatalf("canceled checkout pause result=%q err=%v", result, err)
+	}
+	if kind, self := desktopBlockerKind("payment_canceled"); kind != "payment_canceled" || self {
+		t.Fatalf("cancellation blocker=%q self=%v", kind, self)
+	}
+	if lines := desktopRunMeasuredResults(continuation.RunID); len(lines) != 1 || lines[0] != "支付结果：用户已取消" {
+		t.Fatalf("cancellation measured results=%#v", lines)
+	}
+	episode, ok = desktopPaymentEpisodeFor(continuation)
+	if !ok || episode.State != desktopPaymentCanceled || episode.ContinuationRun != continuation.RunID {
+		t.Fatalf("canceled episode restarted: %#v ok=%v", episode, ok)
+	}
+	if refusal := desktopPaymentBuyRefusal(continuation); !strings.Contains(refusal, "canceled") {
+		t.Fatalf("cancellation did not mechanically refuse repurchase: %q", refusal)
+	}
+}
+
+func TestCanceledPaymentEpisodeReachesPromptWithoutOtherLedgerEntries(t *testing.T) {
+	oldLedger := desktopLedgerDir
+	ledgerDir := t.TempDir()
+	desktopLedgerDir = func() string { return ledgerDir }
+	t.Cleanup(func() { desktopLedgerDir = oldLedger })
+	scope := agentruntime.Scope{TenantID: "tenant-cancel-prompt", UserID: "alice", InstanceID: "inst-cancel-prompt", RunID: "run-cancel-prompt"}
+	desktopStorePaymentEpisode(scope, desktopPaymentEpisode{
+		State:           desktopPaymentCanceled,
+		ContinuationRun: scope.RunID,
+		Confirmation:    "person canceled payment",
+	})
+	prompt := desktopLedgerPromptText(scope)
+	if !strings.Contains(prompt, "explicitly canceled") || !strings.Contains(prompt, "PAYMENT STATE") {
+		t.Fatalf("canceled payment state missing from prompt: %q", prompt)
 	}
 }

@@ -20,6 +20,7 @@ import (
 // state. One desktop has one latest episode:
 //
 //	awaiting_user → verifying → succeeded | failed | unverified
+//	      └──────── explicit cancellation ───────→ canceled
 //	                     ↑________ explicit 核验支付结果 ________|
 //
 // awaiting_user is opened only by a payment/order commit decision. The
@@ -37,13 +38,29 @@ const (
 	desktopPaymentSucceeded    desktopPaymentEpisodeState = "succeeded"
 	desktopPaymentFailed       desktopPaymentEpisodeState = "failed"
 	desktopPaymentUnverified   desktopPaymentEpisodeState = "unverified"
+	desktopPaymentCanceled     desktopPaymentEpisodeState = "canceled"
+)
+
+type desktopPaymentUserStep string
+
+const (
+	// authorization means the person only has to approve the bot's commit in
+	// chat. No payment has happened merely because that answer arrived.
+	desktopPaymentStepAuthorization desktopPaymentUserStep = "authorization"
+	// manual means the person must perform the payment or verification on the
+	// desktop. Only an explicit hand-back, or evidence that the desktop is no
+	// longer human-held, may move this kind of episode into verification.
+	desktopPaymentStepManual desktopPaymentUserStep = "manual"
 )
 
 type desktopPaymentEpisode struct {
 	State           desktopPaymentEpisodeState `json:"state"`
+	UserStep        desktopPaymentUserStep     `json:"user_step,omitempty"`
 	OriginRunID     string                     `json:"origin_run_id,omitempty"`
 	ContinuationRun string                     `json:"continuation_run_id,omitempty"`
 	Confirmation    string                     `json:"confirmation,omitempty"`
+	ApprovalHash    string                     `json:"approval_hash,omitempty"`
+	ApprovalID      string                     `json:"approval_id,omitempty"`
 	Evidence        string                     `json:"evidence,omitempty"`
 	CreatedAt       time.Time                  `json:"created_at"`
 	UpdatedAt       time.Time                  `json:"updated_at"`
@@ -72,7 +89,7 @@ func desktopReadPaymentEpisode(key string) (desktopPaymentEpisode, bool) {
 		return desktopPaymentEpisode{}, false
 	}
 	switch episode.State {
-	case desktopPaymentAwaitingUser, desktopPaymentVerifying, desktopPaymentSucceeded, desktopPaymentFailed, desktopPaymentUnverified:
+	case desktopPaymentAwaitingUser, desktopPaymentVerifying, desktopPaymentSucceeded, desktopPaymentFailed, desktopPaymentUnverified, desktopPaymentCanceled:
 	default:
 		return desktopPaymentEpisode{}, false
 	}
@@ -162,8 +179,13 @@ func desktopWritePaymentEpisode(scope agentruntime.Scope, restart bool) {
 	if !restart && ok {
 		return
 	}
+	step := desktopPaymentStepManual
+	if restart {
+		step = desktopPaymentStepAuthorization
+	}
 	desktopStorePaymentEpisode(scope, desktopPaymentEpisode{
 		State:       desktopPaymentAwaitingUser,
+		UserStep:    step,
 		OriginRunID: runID,
 	})
 }
@@ -178,6 +200,88 @@ func desktopPaymentRecheckMessage(content string) bool {
 	content = strings.TrimSpace(content)
 	content = strings.TrimRight(content, "。.!！")
 	return content == desktopPaymentRecheckCommand
+}
+
+// desktopPaymentCancelMessage is the explicit negative checkout answer. It is
+// deliberately exact or tightly prefixed: a sentence that merely mentions a
+// cancellation ("看看能不能取消") is not a control event.
+func desktopPaymentCancelMessage(content string) bool {
+	content = strings.ToLower(strings.TrimSpace(content))
+	content = strings.TrimRight(content, "。.!！")
+	content = strings.Join(strings.Fields(content), " ")
+	switch content {
+	case "取消", "取消支付", "取消付款", "取消下单", "取消订单", "不买了", "cancel", "cancel payment", "cancel order":
+		return true
+	}
+	for _, prefix := range []string{"取消支付，", "取消支付,", "取消付款，", "取消付款,", "取消下单，", "取消下单,", "不买了，", "不买了,"} {
+		if strings.HasPrefix(content, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// desktopCancelPaymentEpisode is the awaiting_user → canceled transition.
+// It clears any unconsumed amount confirmation so cancel cannot leave a live
+// spending capability behind for a later page. The cancellation run owns the
+// terminal episode only for that turn; a genuinely new purchase in a later
+// turn can still start a fresh episode.
+func desktopCancelPaymentEpisode(scope agentruntime.Scope) bool {
+	desktopPaymentEpisodeMu.Lock()
+	defer desktopPaymentEpisodeMu.Unlock()
+	episode, ok := desktopPaymentEpisodeFor(scope)
+	runID := strings.TrimSpace(scope.RunID)
+	if !ok || episode.State != desktopPaymentAwaitingUser || runID == "" {
+		return false
+	}
+	episode.State = desktopPaymentCanceled
+	episode.UserStep = ""
+	episode.ContinuationRun = runID
+	episode.Confirmation = "person canceled payment"
+	episode.Evidence = ""
+	browser.ClearCheckoutConfirmation(desktopCheckoutOwner(scope))
+	desktopStorePaymentEpisode(scope, episode)
+	return true
+}
+
+func desktopPaymentCommitCanceled(scope agentruntime.Scope) bool {
+	episode, ok := desktopPaymentEpisodeFor(scope)
+	return ok && episode.State == desktopPaymentCanceled && episode.ContinuationRun == strings.TrimSpace(scope.RunID)
+}
+
+// desktopNotePaymentApproval pins the exact informed checkout question and
+// its one-time ticket to the awaiting episode. The later amount confirmation
+// is spendable only against both bindings.
+func desktopNotePaymentApproval(scope agentruntime.Scope, question, approvalID string) {
+	hash := browser.CheckoutQuestionFingerprint(question)
+	if hash == "" && strings.TrimSpace(approvalID) == "" {
+		return
+	}
+	desktopPaymentEpisodeMu.Lock()
+	defer desktopPaymentEpisodeMu.Unlock()
+	episode, ok := desktopPaymentEpisodeFor(scope)
+	if !ok || episode.State != desktopPaymentAwaitingUser || episode.OriginRunID != strings.TrimSpace(scope.RunID) {
+		return
+	}
+	episode.ApprovalHash = hash
+	episode.ApprovalID = strings.TrimSpace(approvalID)
+	desktopStorePaymentEpisode(scope, episode)
+}
+
+func desktopPaymentApprovalHash(scope agentruntime.Scope) string {
+	episode, ok := desktopPaymentEpisodeFor(scope)
+	if !ok || episode.State != desktopPaymentAwaitingUser {
+		return ""
+	}
+	return strings.TrimSpace(episode.ApprovalHash)
+}
+
+func desktopPaymentApprovalID(scope agentruntime.Scope) string {
+	episode, ok := desktopPaymentEpisodeFor(scope)
+	if !ok || episode.State != desktopPaymentAwaitingUser {
+		return ""
+	}
+	return strings.TrimSpace(episode.ApprovalID)
 }
 
 // desktopMarkPaymentRecheck is the explicit unverified → verifying transition.
@@ -265,6 +369,15 @@ func desktopAdoptPaymentVerification(scope agentruntime.Scope) bool {
 	browser.NoteRunCheckoutCommit(runID)
 	desktopStorePaymentEpisode(scope, episode)
 	return true
+}
+
+// desktopPaymentAwaitingManualAction reports an awaiting episode whose user
+// step is a manual desktop payment/verification. Episodes written before the
+// user-step split have no mode; treating them as manual is conservative
+// because they can only move forward on explicit completion evidence.
+func desktopPaymentAwaitingManualAction(scope agentruntime.Scope) bool {
+	episode, ok := desktopPaymentEpisodeFor(scope)
+	return ok && episode.State == desktopPaymentAwaitingUser && episode.UserStep != desktopPaymentStepAuthorization
 }
 
 // desktopPaymentNeedsUser reports that the desktop's latest episode is still
@@ -371,7 +484,9 @@ func desktopPaymentBuyRefusal(scope agentruntime.Scope) string {
 	}
 	runID := strings.TrimSpace(scope.RunID)
 	switch {
-	case episode.ContinuationRun != "" && episode.ContinuationRun == runID:
+	case episode.State == desktopPaymentCanceled && episode.ContinuationRun == runID:
+		return "The person explicitly canceled this payment. Do not submit the order, pay, or pick another product in this run; finish by reporting that the purchase was canceled."
+	case episode.State != desktopPaymentCanceled && episode.ContinuationRun != "" && episode.ContinuationRun == runID:
 		return "This run is the verification phase of a payment the person already confirmed. Do not buy again and do not pick another product: read the order page or call action=shop_readback, then finish with the explicit 购物成功/购物失败/支付结果未能核验 report. A second order is not a substitute for verification."
 	case episode.State == desktopPaymentAwaitingUser && episode.OriginRunID == runID:
 		return "The order commit is already awaiting the person's payment confirmation. Do not click the buy bar again: that would start a second order. End this turn waiting for their hand-back."
@@ -402,6 +517,11 @@ func desktopPaymentEpisodePrompt(scope agentruntime.Scope) string {
 		return "PAYMENT STATE (kept outside the desktop): the latest payment episode is closed as failed. A retry must be a new order/payment confirmation episode. "
 	case desktopPaymentUnverified:
 		return "PAYMENT STATE (kept outside the desktop): the latest payment episode is closed as unverified. Do not claim it succeeded without fresh mechanical evidence. Only the person's explicit 「核验支付结果」 request reopens verification; a retry must be a new confirmation episode. "
+	case desktopPaymentCanceled:
+		if episode.ContinuationRun == runID {
+			return "PAYMENT STATE (kept outside the desktop): the person explicitly canceled this payment episode. Do not submit, pay, or restart the purchase in this cancellation run; finish by reporting the cancellation. "
+		}
+		return "PAYMENT STATE (kept outside the desktop): the latest payment episode was canceled by the person. A new purchase must be a fresh user request and a fresh confirmation episode. "
 	}
 	return ""
 }

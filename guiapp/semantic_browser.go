@@ -127,7 +127,7 @@ func semanticTrustedBrowserDefinition() map[string]interface{} {
 			// The actions are named here because the enum alone does not say
 			// which of them needs a url, and a model that guesses "open" from
 			// an unlabelled string wastes the turn on a rejection (2026-10-10).
-			"description": "Drive the MaClaw preview browser. navigate opens a url. snapshot and probe read the page. click, type, press, and scroll operate it. submit_secret collects a password or one-time code on the card; do not pass the secret. request_takeover hands over a captcha, QR sign-in, or passkey. confirm_order shows the payable total before pay. Cookies and login state cannot be injected. The host binds the session.",
+			"description": "Drive the MaClaw preview browser. navigate opens a url. snapshot and probe read the page. click, type, press, and scroll operate it. submit_secret collects an ordinary login password or one-time code on the card; do not pass the secret. request_takeover hands over a captcha, QR sign-in, passkey, or payment/bank authentication secret. confirm_order shows the payable total before pay. Cookies and login state cannot be injected. The host binds the session.",
 			"parameters":  semanticTrustedBrowserInvocationSchema(),
 		},
 	}
@@ -146,7 +146,7 @@ func semanticTrustedBrowserInvocationSchema() map[string]interface{} {
 			"action": map[string]interface{}{
 				"type":        "string",
 				"enum":        semanticBrowserActions(),
-				"description": "navigate opens url. snapshot reads the page. probe lists interactive refs. click and type use ref from probe; type the account name yourself. press sends key (Enter, Tab, Escape). scroll uses delta_y. submit_secret: method is password, otp, or authenticator, ref is the field, submission is fill, enter, or click (click also needs submit_ref). Never pass the secret. request_takeover: reason is captcha, qr, or passkey. confirm_order: item, shop, address, amount are the payable total the person reviews.",
+				"description": "navigate opens url. snapshot reads the page. probe lists interactive refs. click and type use ref from probe; type the account name yourself. press sends key (Enter, Tab, Escape). scroll uses delta_y. submit_secret: method is password, otp, or authenticator, ref is the field, submission is fill, enter, or click (click also needs submit_ref). Never pass the secret. Payment/bank authentication secrets are not submit_secret input. request_takeover: reason is captcha, qr, passkey, or payment. confirm_order: item, shop, address, amount are the payable total the person reviews.",
 			},
 			"url":        map[string]interface{}{"type": "string", "description": "Page URL for navigate."},
 			"ref":        map[string]interface{}{"type": "string", "description": "Element ref from probe. submit_secret points it at the password or code field."},

@@ -393,17 +393,16 @@ const TaskFolderIcon = ({ open }: { open: boolean }) => (
     </svg>
 );
 
-// Plain chat ('task') and local coding ('coding') rows draw NO trailing glyph
-// (removed 2026-11-30: every ordinary row carried one, pure noise). The kinds
-// stay meaningful as row data (`data-task-kind`) and the coding/remote badge
-// below the title keeps marking those rows; pin/reference/remote/cloud keep
+// Plain chat ('task'), local coding ('coding'), and cloud-workspace rows draw
+// NO trailing glyph ('task'/'coding' removed 2026-11-30: every ordinary row
+// carried one, pure noise; 'cloud_workspace' removed 2026-12-03: the workspace
+// badge under the title already names 云端 + the workspace). The kinds stay
+// meaningful as row data (`data-task-kind`) and the coding/remote/workspace
+// badge below the title keeps marking those rows; pin/reference/remote keep
 // their markers.
 const TaskTypeIcon = ({ kind, lang, maintenance = false }: { kind: TaskIconKind; lang: string; maintenance?: boolean }) => {
-    if (kind === 'task' || kind === 'coding') return null;
+    if (kind === 'task' || kind === 'coding' || kind === 'cloud_workspace') return null;
     const label = taskIconLabel(kind, lang, maintenance);
-    const iconColor = kind === 'cloud_workspace'
-        ? 'color-mix(in srgb, var(--theme-primary-strong) 78%, var(--theme-text-primary))'
-        : 'var(--theme-text-muted)';
 
     return (
         <span
@@ -414,8 +413,7 @@ const TaskTypeIcon = ({ kind, lang, maintenance = false }: { kind: TaskIconKind;
             role="img"
             aria-label={label}
             title={label}
-            data-testid={kind === 'cloud_workspace' ? 'task-cloud-workspace-icon' : undefined}
-            style={{ flexShrink: 0, width: '16px', height: '16px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', color: iconColor, opacity: 0.92, alignSelf: 'center' }}
+            style={{ flexShrink: 0, width: '16px', height: '16px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', color: 'var(--theme-text-muted)', opacity: 0.92, alignSelf: 'center' }}
         >
             <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" focusable="false" className="stsm-svg-block">
                 {kind === 'pin' && (
@@ -440,13 +438,6 @@ const TaskTypeIcon = ({ kind, lang, maintenance = false }: { kind: TaskIconKind;
                         <rect {...TASK_ICON_PROPS} x="3" y="5" width="18" height="12" rx="2" />
                         <path {...TASK_ICON_PROPS} d="M8 9h3M8 12h5" />
                         <path {...TASK_ICON_PROPS} d="m15 9 2 1.5L15 12" />
-                    </>
-                )}
-                {kind === 'cloud_workspace' && (
-                    <>
-                        <path {...TASK_ICON_PROPS} d="M7.5 18.5h10a4 4 0 1 0-.35-7.98A6 6 0 1 0 7.5 18.5z" />
-                        <path {...TASK_ICON_PROPS} d="M12 13v5" />
-                        <path {...TASK_ICON_PROPS} d="m9.5 15.5 2.5 2.5 2.5-2.5" />
                     </>
                 )}
             </svg>

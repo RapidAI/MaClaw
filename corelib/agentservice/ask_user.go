@@ -11,21 +11,22 @@ import (
 const (
 	sessionMetaPendingAskUser                = "pending_ask_user"
 	sessionMetaPendingAskUserQuestion        = "pending_ask_user_question"
+	sessionMetaPendingAskUserContext         = "pending_ask_user_context"
 	sessionMetaPendingAskUserInputType       = "pending_ask_user_input_type"
 	sessionMetaPendingAskUserOptions         = "pending_ask_user_options_json"
 	sessionMetaPendingRouteClarification     = "pending_route_clarification"
 	sessionMetaPendingRouteClarificationJSON = "pending_route_candidates_json"
 )
 
-func buildEffectiveUserContent(sess Session, raw string) (string, *agent.AskUserRequest) {
+func buildEffectiveUserContent(sess Session, raw string) (string, *agent.AskUserRequest, string) {
 	if sess.Metadata == nil || sess.Metadata[sessionMetaPendingAskUser] != "true" {
-		return raw, nil
+		return raw, nil, raw
 	}
 	question := strings.TrimSpace(sess.Metadata[sessionMetaPendingAskUserQuestion])
 	inputType := strings.TrimSpace(sess.Metadata[sessionMetaPendingAskUserInputType])
 	options := parsePendingAskUserOptions(sess.Metadata[sessionMetaPendingAskUserOptions])
 	answer := resolveAskUserAnswer(raw, options)
-	req := &agent.AskUserRequest{Question: question, InputType: inputType, Options: options}
+	req := &agent.AskUserRequest{Question: question, Context: strings.TrimSpace(sess.Metadata[sessionMetaPendingAskUserContext]), InputType: inputType, Options: options}
 	text := agent.FormatPendingAskUserAnswerHint(question, answer, "")
 	if strings.TrimSpace(sess.Metadata[sessionMetaPendingRouteClarification]) == "1" {
 		if clarification := routeClarificationAnswerInstruction(sess.Metadata[sessionMetaPendingRouteClarificationJSON]); clarification != "" {
@@ -35,7 +36,7 @@ func buildEffectiveUserContent(sess Session, raw string) (string, *agent.AskUser
 	if strings.Contains(question, "登录状态会留在这个浏览器里") {
 		text += "\nContinue the original task in that same browser. If this site opens a window, continue there; the website login stays in this browser. Do not open another site, profile, or browser."
 	}
-	return text, req
+	return text, req, answer
 }
 
 func parsePendingAskUserOptions(raw string) []string {
@@ -123,6 +124,7 @@ func clearPendingAskUserMetadata(metadata map[string]string) map[string]string {
 	next := cloneMap(metadata)
 	delete(next, sessionMetaPendingAskUser)
 	delete(next, sessionMetaPendingAskUserQuestion)
+	delete(next, sessionMetaPendingAskUserContext)
 	delete(next, sessionMetaPendingAskUserInputType)
 	delete(next, sessionMetaPendingAskUserOptions)
 	delete(next, sessionMetaPendingRouteClarification)
@@ -137,6 +139,9 @@ func setPendingAskUserMetadata(metadata map[string]string, values map[string]str
 	}
 	next[sessionMetaPendingAskUser] = "true"
 	next[sessionMetaPendingAskUserQuestion] = values[metaAskUserQuestion]
+	if context := strings.TrimSpace(values[metaAskUserContext]); context != "" {
+		next[sessionMetaPendingAskUserContext] = context
+	}
 	next[sessionMetaPendingAskUserInputType] = values[metaAskUserInputType]
 	if options := values[metaAskUserOptionsJSON]; strings.TrimSpace(options) != "" {
 		next[sessionMetaPendingAskUserOptions] = options

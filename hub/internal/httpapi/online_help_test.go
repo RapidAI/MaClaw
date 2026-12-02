@@ -38,6 +38,18 @@ func TestOnlineHelpSyncClassPrefersConnectionReset(t *testing.T) {
 	}
 }
 
+// TestOnlineHelpSaveRejectsOversizedBody pins the PUT body budget: the
+// avatar data URL is bounded, and a runaway client cannot stream an
+// unbounded JSON document into the decoder.
+func TestOnlineHelpSaveRejectsOversizedBody(t *testing.T) {
+	repo := &testSystemSettingsRepo{}
+	huge := strings.Repeat("x", int(veSettingsBodyMaxBytes)+4096)
+	rr := doTenantAdminJSON(t, PutOnlineHelpAdminHandler(repo, nil, nil), http.MethodPut, "/api/admin/online-help", "tenant-a", map[string]any{"description": huge})
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", rr.Code)
+	}
+}
+
 func TestOnlineHelpSaveKeepsClearedKnowledgeDetached(t *testing.T) {
 	repo := &testSystemSettingsRepo{}
 	ctx := context.Background()

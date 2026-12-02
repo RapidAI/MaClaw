@@ -77,6 +77,29 @@ func paymentFinishEpisode(t *testing.T, run, evidence string) agentruntime.Scope
 	return continuation
 }
 
+func TestRunFinishAskUsesQuestionAsUserFacingSentence(t *testing.T) {
+	run := "run-finish-ask-sentence"
+	finishRunSteps(t, run)
+	question := "这一步会提交订单或付款（页面脚本）。请核对商品、数量、收货地址和应付总额后，回复「确认支付 金额」。"
+	msg := agentservice.Message{
+		Content: question,
+		Metadata: map[string]string{
+			"response_source":   "ask_user",
+			"ask_user_question": question,
+		},
+	}
+	out := desktopTaskOutcomeMetadata(run, msg)
+	if out[agentservice.TaskOutcomeKey] != agentservice.TaskOutcomeAwaitingUser {
+		t.Fatalf("outcome %q", out[agentservice.TaskOutcomeKey])
+	}
+	if out["send_to_user"] != question || out["send_to_user_kind"] != "ask" {
+		t.Fatalf("user-facing ask = %q kind %q", out["send_to_user"], out["send_to_user_kind"])
+	}
+	if strings.Contains(out["send_to_user"], "这一步没能做成") {
+		t.Fatalf("failure report leaked into ask: %q", out["send_to_user"])
+	}
+}
+
 func TestRunFinishPaymentSuccessReportsMechanicalOrderSummary(t *testing.T) {
 	run := "run-finish-payment-success"
 	finishRunSteps(t, run)

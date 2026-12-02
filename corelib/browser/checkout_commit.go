@@ -293,13 +293,39 @@ func CheckoutReady(owner, pageText string) bool {
 	return pageAmounts(pageText)[c.amount]
 }
 
-// TakeCheckoutConfirmation spends a matching confirmation.
-func TakeCheckoutConfirmation(owner, pageText string) error {
-	return consumeCheckoutConfirmation(owner, pageText)
+func checkoutConfirmAmount(pageText string) string {
+	amount := payableAmount(pageText)
+	if amount == "" {
+		if amounts := monetaryAmounts(pageText); len(amounts) == 1 {
+			amount = amounts[0]
+		}
+	}
+	return amount
+}
+
+// CheckoutConfirmOptions is the structured answer set for a checkout approval
+// when the host can read one payable amount. The positive option is the exact
+// user text the confirmation rail accepts; the negative option is an explicit
+// cancellation, not merely silence.
+func CheckoutConfirmOptions(pageText string) []string {
+	amount := checkoutConfirmAmount(pageText)
+	if amount == "" {
+		return nil
+	}
+	return []string{"确认支付 " + amount, "取消支付"}
 }
 
 // CheckoutConfirmQuestion is the sentence the person sees before the click.
 func CheckoutConfirmQuestion(control string, preselected []string) string {
+	return CheckoutConfirmQuestionForPage(control, preselected, "")
+}
+
+// CheckoutConfirmQuestionForPage makes the approval an informed answer about
+// this checkout, not a generic instruction to invent an amount. When the page
+// exposes a payable total, the question quotes that host-read total and the
+// exact reply that would authorize it. The click still re-reads the page and
+// fails closed if the payable amount changed.
+func CheckoutConfirmQuestionForPage(control string, preselected []string, pageText string) string {
 	control = strings.TrimSpace(control)
 	if control == "" {
 		control = "提交订单或付款"
@@ -311,7 +337,12 @@ func CheckoutConfirmQuestion(control string, preselected []string) string {
 	if len(preselected) > 0 {
 		q += "购物车里有这次没有加入的商品：" + strings.Join(preselected, "、") + "。请确认是否一起下单。"
 	}
-	q += "请核对商品、数量、收货地址和应付总额后，回复「确认支付 金额」，例如「确认支付 ¥128.50」。"
+	amount := checkoutConfirmAmount(pageText)
+	if amount != "" {
+		q += "当前页面识别到的应付金额是 " + amount + "。请核对商品、数量、收货地址和金额；确认无误就原样回复「确认支付 " + amount + "」，否则回复「取消」。"
+	} else {
+		q += "请核对商品、数量、收货地址和应付总额后，回复「确认支付」加页面实际应付金额。"
+	}
 	return q
 }
 

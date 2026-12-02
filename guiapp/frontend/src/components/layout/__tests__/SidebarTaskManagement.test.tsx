@@ -718,24 +718,26 @@ describe('SidebarTaskManagement', () => {
         renderTaskManagement({ showCloudWorkspaceManagement: false, tasks: [cloudTask] });
 
         expect(screen.getByText('Cloud workspace task')).toBeTruthy();
-        expect(screen.getByTestId('task-cloud-workspace-icon')).toBeTruthy();
+        // The trailing kind glyph is gone (2026-12-03): the workspace badge
+        // under the title is the marker that stays.
+        expect(screen.queryByTestId('task-cloud-workspace-icon')).toBeNull();
         expect(screen.getByTestId('workspace-badge-cloud').textContent || '').toMatch(/Cloud|云端|雲端/);
         expect(screen.queryByTestId('task-cloud-workspace-badge')).toBeNull();
         expect(screen.queryByTestId('task-cloud-overview')).toBeNull();
         expect(screen.queryByTestId('task-cloud-workspace-list')).toBeNull();
     });
     it('renders the task type glyph after the title, still labelled for screen readers', async () => {
-        const cloudTask = {
+        // A remote-coding row: one of the kinds that still carries a trailing
+        // glyph (plain/coding/cloud-workspace rows draw none now).
+        const remoteTask = {
             ...baseProject,
-            id: 'cloud-task-order',
-            name: 'Ordered cloud task',
-            project_path: 'C:/Users/me/.maclaw/data/cloud-workspaces/tenant/cws_a',
-            working_dir: 'C:/Users/me/.maclaw/data/cloud-workspaces/tenant/cws_a',
-            tags: ['task_management', 'cloud_workspace:cws_a'],
+            id: 'remote-task-order',
+            name: 'Ordered remote task',
+            tags: ['task_management', 'remote_coding_dev', 'remote_host:10.0.0.8'],
         };
         let view!: ReturnType<typeof renderTaskManagement>;
         // Mounting kicks off async state updates; act keeps them flushed.
-        await act(async () => { view = renderTaskManagement({ tasks: [cloudTask] }); });
+        await act(async () => { view = renderTaskManagement({ tasks: [remoteTask] }); });
         const container = view.container;
 
         const titleRow = container.querySelector('.mc-sidebar-task-title-row');
@@ -1514,13 +1516,16 @@ describe('SidebarTaskManagement', () => {
         const recentCloudTime = within(recent).getByTestId('cloud-agent-task-row').querySelector('time');
         expect(recentCloudTime?.textContent ?? '').not.toContain('会话');
         expect(screen.getAllByTestId('cloud-agent-task-row')).toHaveLength(1);
-        for (const icon of screen.getAllByTestId('task-cloud-workspace-icon')) {
-            expect(icon.closest('[data-testid="task-folder-cloud"]')).toBeNull();
-        }
+        // The trailing cloud-workspace glyph is gone (2026-12-03) — nothing
+        // left to mis-file into the cloud-agent folder grouping.
+        expect(screen.queryAllByTestId('task-cloud-workspace-icon')).toHaveLength(0);
         fireEvent.click(screen.getByTestId('task-machine-tab-cloud'));
         const cloudFolder = await screen.findByTestId('task-folder-cloud');
         expect(cloudFolder.textContent).toContain('云端');
         expect(within(cloudFolder).getByText('云端演示')).toBeTruthy();
+        // The local cloud-WORKSPACE task (工作区) stays out of the cloud-agent
+        // folder — the check the removed glyph used to carry.
+        expect(within(cloudFolder).queryByText('工作区')).toBeNull();
         expect(within(cloudFolder).queryByTestId('task-place-icon-cloud')).toBeNull();
         expect(within(cloudFolder).getAllByTestId('task-status-mark').length).toBeGreaterThan(0);
         // No kind line under the rows — the folder already says 会话, and an

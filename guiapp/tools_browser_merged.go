@@ -39,7 +39,7 @@ Batch:
 - script: one page script after probe. click("保存") or click("button.primary") clicks. type("#q", "weather") types. select("状态", "完成") chooses an option. press("Enter"), scroll(600), and waitFor("下一步", 3000) stay in that same script. Optional name, kebab-case such as save-draft, stores a script that finishes. skill_list shows saved scripts. skill_run repeats one on the same site without another probe. The script must not read cookies, storage, or passwords, and must not type into a password or card field.
 - task_run, task_status, task_verify, list_flows; task_run runs a short ref sequence in one call, skips a full observe between steps, and returns one snapshot at the end. It stops early on navigate, submit, dialog, a URL change, a same-URL view change, or an unchanged submit. Do not observe again before the next batch; probe. Type steps support focused editable input after click, plus params.content_format="markdown" or top-level content_format="markdown"
 
-All page actions require session_id. First call browser(action="session_start") or browser(action="connect"). Same-page work is probe once, then one script. task_run remains for a short ref sequence. A single click or type still observes. Use persistent for normal work; isolated is clean debug only. Browser process lifetime is managed by the app, not by tool calls. eval, click_at, and screenshots are not part of the stable path. action=script is the sandboxed batch. The page stays in the MaClaw preview, not a separate window. Before paying, call browser(action="confirm_order", item, shop, address, amount) and wait; do not click pay and do not write the confirmation yourself. A password or one-time code uses submit_secret. Captcha, QR sign-in, and passkeys use request_takeover. Do not ask for the secret in chat. After the person finishes, probe before the next action.`
+All page actions require session_id. First call browser(action="session_start") or browser(action="connect"). Same-page work is probe once, then one script. task_run remains for a short ref sequence. A single click or type still observes. Use persistent for normal work; isolated is clean debug only. Browser process lifetime is managed by the app, not by tool calls. eval, click_at, and screenshots are not part of the stable path. action=script is the sandboxed batch. The page stays in the MaClaw preview, not a separate window. Before paying, call browser(action="confirm_order", item, shop, address, amount) and wait; do not click pay and do not write the confirmation yourself. An ordinary login password or one-time code uses submit_secret. Captcha, QR sign-in, passkeys, and payment/bank authentication secrets use request_takeover. Do not ask for the secret in chat. After the person finishes, probe before the next action.`
 
 var mergedBrowserInputSchema = map[string]interface{}{
 	"action":         map[string]string{"type": "string", "description": "Action name"},
@@ -81,12 +81,12 @@ var mergedBrowserInputSchema = map[string]interface{}{
 	"address":          map[string]string{"type": "string", "description": "confirm_order: ship-to address already on the page"},
 	"amount":           map[string]string{"type": "string", "description": "confirm_order: payable total including shipping, such as 9.98"},
 	"detail":           map[string]string{"type": "string", "description": "confirm_order: short non-secret note, such as shipping time. Never a password."},
-	"snapshot_id":     map[string]string{"type": "string", "description": "Snapshot id from probe. submit_secret uses it to find ref."},
-	"method":          map[string]string{"type": "string", "description": "submit_secret: password, otp, or authenticator. Never put the secret in this field."},
-	"digits":          map[string]string{"type": "number", "description": "submit_secret: code length from 4 to 12. Omit it for a password, or when the page does not show a length."},
-	"submission":      map[string]string{"type": "string", "description": "submit_secret: fill (default), enter, or click. click also needs submit_ref."},
-	"submit_ref":      map[string]string{"type": "string", "description": "submit_secret: the login, continue, or verify button when submission is click."},
-	"reason":          map[string]string{"type": "string", "description": "request_takeover: captcha, qr, passkey, or login."},
+	"snapshot_id":      map[string]string{"type": "string", "description": "Snapshot id from probe. submit_secret uses it to find ref."},
+	"method":           map[string]string{"type": "string", "description": "submit_secret: password, otp, or authenticator. Never put the secret in this field."},
+	"digits":           map[string]string{"type": "number", "description": "submit_secret: code length from 4 to 12. Omit it for a password, or when the page does not show a length."},
+	"submission":       map[string]string{"type": "string", "description": "submit_secret: fill (default), enter, or click. click also needs submit_ref."},
+	"submit_ref":       map[string]string{"type": "string", "description": "submit_secret: the login, continue, or verify button when submission is click."},
+	"reason":           map[string]string{"type": "string", "description": "request_takeover: captcha, qr, passkey, or login."},
 }
 
 func dispatchMergedBrowser(registry *ToolRegistry, args map[string]interface{}) string {

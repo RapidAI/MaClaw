@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/RapidAI/CodeClaw/corelib/desktop"
 	"io"
 	"net/http"
 	"strings"
+
+	"github.com/RapidAI/CodeClaw/corelib/desktop"
+	"github.com/RapidAI/CodeClaw/corelib/desktopbot"
 
 	"github.com/RapidAI/CodeClaw/hub/internal/botmgmt"
 	"github.com/RapidAI/CodeClaw/hub/internal/desktoppool"
@@ -289,6 +291,150 @@ func PostBotDesktopQRScanHandler(pool *desktoppool.Pool, bots *botmgmt.Service, 
 		// watch does not open it again. Android only received the frame.
 		if direction == "to_android" || direction == "to_gui" {
 			bots.AckDesktopBotScan(principal.TenantID, principal.UserID, r.PathValue("id"))
+		}
+		writeJSON(w, http.StatusOK, out)
+	}
+}
+
+// PostBotDesktopFrameHandler POST /api/v1/bots/{id}/desktop/frame
+// One screencap of a tablet or phone bot's redroid screen for the 电脑-tab
+// viewer, which has no browser page to stream. It never starts the
+// container: an asleep screen answers its typed state so the page can offer
+// 唤醒. Linux desktops keep the noVNC/h264 stage and are rejected here.
+func PostBotDesktopFrameHandler(pool *desktoppool.Pool, bots *botmgmt.Service, identity botAuthenticator) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		principal, ok := botMachine(w, r, identity)
+		if !ok || pool == nil || bots == nil {
+			if ok {
+				writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "bot settings store is unavailable")
+			}
+			return
+		}
+		botID := r.PathValue("id")
+		desktopUser, kind, orientation, err := bots.DesktopUserForScreenView(r.Context(), principal.TenantID, principal.UserID, botID)
+		if err != nil {
+			writeBotUserError(w, r, principal, err, "")
+			return
+		}
+		ctx := r.Context()
+		if kind != "" {
+			ctx = desktoppool.WithDesktopKind(ctx, kind)
+		}
+		if orientation != "" {
+			ctx = desktoppool.WithDesktopOrientation(ctx, orientation)
+		}
+		state, _, err := pool.DesktopViewState(ctx, principal.TenantID, desktopUser)
+		if err != nil {
+			writeDesktopError(w, err)
+			return
+		}
+		body := map[string]any{"desktop_state": state, "desktop_type": kind}
+		if state != botmgmt.DesktopStateRunning {
+			writeJSON(w, http.StatusOK, body)
+			return
+		}
+		out, err := pool.Ctl(ctx, principal.TenantID, desktopUser, "", map[string]any{
+			"op":      desktop.CtlScreen,
+			"capture": true,
+		})
+		if err != nil {
+			// The container was up but the frame read failed. A typed
+			// asleep beats a 5xx: the screen may have just gone down, and
+			// the viewer keeps its last frame either way.
+			if desktopbot.IsDesktopAsleep(err) {
+				body["desktop_state"] = botmgmt.DesktopStateAsleep
+				writeJSON(w, http.StatusOK, body)
+				return
+			}
+			writeDesktopError(w, err)
+			return
+		}
+		for key, value := range out {
+			if _, exists := body[key]; !exists {
+				body[key] = value
+			}
+		}
+		body["desktop_state"] = botmgmt.DesktopStateRunning
+		writeJSON(w, http.StatusOK, body)
+	}
+}
+
+// desktopInputRequest keeps only the keys the named action carries. The
+// route passes the map straight to the desktop service, and stray keys a
+// client smuggles in (`orientation`, `capture`, …) must never reach it —
+// desktopd ignores them today, but the whitelist keeps that true even if
+// the service grows new request fields.
+func desktopInputRequest(in map[string]any) map[string]any {
+	action, _ := in["action"].(string)
+	var keep []string
+	switch action {
+	case "tap":
+		keep = []string{"x", "y"}
+	case "swipe":
+		keep = []string{"x1", "y1", "x2", "y2", "duration_ms"}
+	case "text":
+		keep = []string{"text"}
+	case "key":
+		keep = []string{"code"}
+	default:
+		// Unknown action: forward untouched so the desktop service answers
+		// its own typed refusal.
+		return in
+	}
+	out := make(map[string]any, len(keep)+1)
+	out["action"] = action
+	for _, key := range keep {
+		if value, exists := in[key]; exists {
+			out[key] = value
+		}
+	}
+	return out
+}
+
+// PostBotDesktopInputHandler POST /api/v1/bots/{id}/desktop/input
+// One human touch (tap/swipe/text/key) on a tablet or phone bot's screen,
+// injected over adb. Linux desktops are rejected here: they keep the
+// noVNC/h264 input lane and its keyboard-claim machinery. The viewer sends
+// device coordinates read from the frame answer, so none are rescaled.
+func PostBotDesktopInputHandler(pool *desktoppool.Pool, bots *botmgmt.Service, identity botAuthenticator) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		principal, ok := botMachine(w, r, identity)
+		if !ok || pool == nil || bots == nil {
+			if ok {
+				writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "bot settings store is unavailable")
+			}
+			return
+		}
+		var in map[string]any
+		if err := json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&in); err != nil || in == nil {
+			writeError(w, http.StatusBadRequest, "INVALID_DESKTOP_SERVICE", "invalid android input request")
+			return
+		}
+		botID := r.PathValue("id")
+		desktopUser, kind, orientation, err := bots.DesktopUserForScreenView(r.Context(), principal.TenantID, principal.UserID, botID)
+		if err != nil {
+			writeBotUserError(w, r, principal, err, "")
+			return
+		}
+		ctx := r.Context()
+		if kind != "" {
+			ctx = desktoppool.WithDesktopKind(ctx, kind)
+		}
+		if orientation != "" {
+			ctx = desktoppool.WithDesktopOrientation(ctx, orientation)
+		}
+		in = desktopInputRequest(in)
+		in["op"] = desktop.CtlAndroidInput
+		out, err := pool.Ctl(ctx, principal.TenantID, desktopUser, "", in)
+		if err != nil {
+			// A screen that just went down reports typed asleep; everything
+			// else keeps the route's own message shape.
+			if desktopbot.IsDesktopAsleep(err) {
+				writeJSON(w, http.StatusOK, map[string]any{"ok": false, "desktop_state": botmgmt.DesktopStateAsleep})
+				return
+			}
+			writeDesktopError(w, err)
+			return
 		}
 		writeJSON(w, http.StatusOK, out)
 	}

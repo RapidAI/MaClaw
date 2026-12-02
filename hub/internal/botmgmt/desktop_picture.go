@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/RapidAI/CodeClaw/corelib/desktop"
 	"github.com/RapidAI/CodeClaw/corelib/desktopbot"
 	"github.com/RapidAI/CodeClaw/hub/internal/upstream"
 )
@@ -67,9 +68,28 @@ func liveDesktopPicture(url, state string) (string, string) {
 // running, and the typed state otherwise. wake is the human 唤醒 control
 // (wake reason human-wake). A watch that is not a wake never starts the
 // desktop. A remembered page is dropped when the screen is asleep or the
-// display has stopped, so the viewer cannot keep a black frame.
+// display has stopped, so the viewer cannot keep a black frame. A phone or
+// tablet answers running with no page: its viewer polls the frame route.
 func (s *Service) DesktopPicture(ctx context.Context, tenantID, userID, botID string, wake bool) (string, bool, string, error) {
 	ctx = withViewMemo(ctx)
+	desktopUser, botKind, botOrientation := s.botDesktopBindingFor(ctx, tenantID, userID, botID)
+	android := desktop.BotDesktopTypeIsAndroid(botKind)
+	if android {
+		if botKind != "" {
+			ctx = withDesktopKind(ctx, botKind)
+		}
+		if botOrientation != "" {
+			ctx = withDesktopOrientation(ctx, botOrientation)
+		}
+	}
+	// Fast wake path: a phone that is already up needs no session open. A
+	// repeated 唤醒 click (or the poll racing it) pays one typed view read
+	// instead of a full redroid open with its adb connect.
+	if wake && android {
+		if state, _, known := s.askDesktopViewState(ctx, tenantID, desktopUser); known && state == DesktopStateRunning {
+			return "", false, DesktopStateRunning, nil
+		}
+	}
 	var url string
 	var control bool
 	var err error
@@ -88,13 +108,21 @@ func (s *Service) DesktopPicture(ctx context.Context, tenantID, userID, botID st
 	// (or found it already running). Trust that page. Asking again can
 	// still see the display coming up and would throw the new page away.
 	if wake {
+		if android {
+			// The wake started (or found) this bot's redroid container.
+			// There is no page to hand out — an adb serial must never
+			// travel as novnc_url; the GUI starts its frame polling.
+			return "", false, DesktopStateRunning, nil
+		}
 		url, state := liveDesktopPicture(url, DesktopStateRunning)
 		return url, control && url != "", state, nil
 	}
-	desktopUser := s.desktopUserForWatch(ctx, tenantID, userID, botID)
 	// Hold already dropped a rejected gate and is waiting out the recover
-	// gap. Asking again here would retry on every poll.
-	if strings.TrimSpace(url) == "" && s.desktopRecoverCooling(tenantID, desktopUser) {
+	// gap. Asking again here would retry on every poll. A redroid read has
+	// no gate to reject — it is one container inspect — and a wake of the
+	// phone just marked its own attempt, so the gap must not turn the
+	// first hold after 唤醒 into unavailable.
+	if !android && strings.TrimSpace(url) == "" && s.desktopRecoverCooling(tenantID, desktopUser) {
 		return "", false, DesktopStateUnavailable, nil
 	}
 	reported, live, known := s.askDesktopViewState(ctx, tenantID, desktopUser)
@@ -116,23 +144,37 @@ func (s *Service) DesktopPicture(ctx context.Context, tenantID, userID, botID st
 	} else if reported != DesktopStateRunning {
 		url = ""
 	}
+	if android && reported == DesktopStateRunning {
+		// A redroid screen is up with no page. This is the state the GUI's
+		// frame viewer reads, not a blanked picture.
+		return "", false, DesktopStateRunning, nil
+	}
 	url, state := liveDesktopPicture(url, reported)
 	return url, control && url != "", state, nil
 }
 
-func (s *Service) desktopUserForWatch(ctx context.Context, tenantID, userID, botID string) string {
+// botDesktopBindingFor resolves, in one record read, the desktop user whose
+// state this bot's picture belongs to, its bound device class
+// (android_tablet/android_phone, empty for the shared Linux desktop) and the
+// last rotation.
+func (s *Service) botDesktopBindingFor(ctx context.Context, tenantID, userID, botID string) (string, string, string) {
 	if s == nil {
-		return userID
+		return userID, "", ""
 	}
 	rec, err := s.load(ctx, tenantID)
 	if err != nil {
-		return userID
+		return userID, "", ""
 	}
 	index := indexOf(rec.Bots, botID)
 	if index < 0 {
-		return userID
+		return userID, "", ""
 	}
-	return desktopUserForBot(userID, rec.Bots[index])
+	bot := rec.Bots[index]
+	desktopUser := desktopUserForBot(userID, bot)
+	if !botDesktopIsAndroid(bot) {
+		return desktopUser, "", ""
+	}
+	return desktopUser, bot.DesktopType, strings.TrimSpace(bot.Orientation)
 }
 
 func (s *Service) askDesktopViewState(ctx context.Context, tenantID, desktopUser string) (string, string, bool) {

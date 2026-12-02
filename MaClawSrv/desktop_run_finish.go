@@ -109,6 +109,10 @@ func desktopBlockerKind(class string) (kind string, self bool) {
 		return "login", false
 	case "payment_confirm":
 		return "payment", false
+	case "payment_authorization":
+		return "payment_authorization", false
+	case "payment_canceled":
+		return "payment_canceled", false
 	case "publish_needs_confirmation":
 		return "permission", false
 	case "desktop_unavailable":
@@ -130,6 +134,8 @@ func desktopBlockerWords(kind string) string {
 		return "账号不对"
 	case "payment":
 		return "支付确认"
+	case "payment_authorization":
+		return "支付授权"
 	case "permission":
 		return "需要你确认"
 	case "computer":
@@ -147,6 +153,8 @@ func desktopUnblockFor(kind string, self bool, ask string) string {
 		return "你在这个桌面完成登录或验证"
 	case "payment":
 		return "你在这个桌面的浏览器里完成支付"
+	case "payment_authorization":
+		return "你核对订单、地址和金额后回复确认"
 	case "permission":
 		return "你确认这一步"
 	case "missing_info":
@@ -311,6 +319,9 @@ func desktopRunMeasuredResultsAndFacts(runID string) ([]string, []agentservice.V
 		case desktopPaymentUnverified:
 			line = "支付结果：未能机械核验"
 			commitReceipt = false
+		case desktopPaymentCanceled:
+			line = "支付结果：用户已取消"
+			commitReceipt = false
 		}
 		if line != "" {
 			out = append(out, line)
@@ -438,6 +449,8 @@ func desktopRunFailureSentence(f desktopRunFinish) string {
 		return "购物失败：页面证据显示支付失败或订单已取消。你可以更换支付方式后让我重新下单。"
 	case "payment_unverified":
 		return "你确认过支付后，我没能从页面机械核验这次支付结果。请先在购物网站的「我的订单」里核对订单号、商品、地址与金额；如果要我在这个桌面继续打开订单页核对，请回复「核验支付结果」。"
+	case "payment_canceled":
+		return "这笔支付已按你的取消停止，没有继续提交订单或付款。"
 	case "login":
 		return "这一步没能做成，卡在登录/验证这一关。你在这个桌面完成登录或验证，我就从这一页接着做。"
 	case "payment":

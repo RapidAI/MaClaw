@@ -498,7 +498,7 @@ func TestSecretCommitDoesNotPayWithoutConfirmation(t *testing.T) {
 		t.Fatal("a pay selector must wait for confirmation")
 	}
 	sess := &BrowserAgentSession{OwnerID: "desktop-user"}
-	if _, ok := RecordCheckoutConfirmation("desktop-user", "确认支付 ¥9.98"); !ok {
+	if _, _, ok := recordCheckoutApprovalForTest("desktop-user", "确认支付 ¥9.98", "应付总额 9.98"); !ok {
 		t.Fatal("confirmation was not recorded")
 	}
 	if err := sess.gateSecretCommit("click", pay, "", ""); !errors.Is(err, errSecretPayHeld) {
@@ -595,5 +595,34 @@ func TestQRPageHandsThePreviewOver(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("qr handoff did not return")
+	}
+}
+
+func TestSecretCardRefusesPaymentTerminalSecrets(t *testing.T) {
+	sess := &BrowserAgentSession{ID: "secret-payment-boundary", stopCh: make(chan struct{})}
+	for _, card := range []SecretCard{
+		{Method: "支付密码", Ref: "@e1"},
+		{Method: "password", Selector: ".cvv"},
+		{Method: "otp", Ref: "@e1", PageURL: "https://pay.weixin.qq.com/cashier"},
+	} {
+		if _, err := sess.OfferSecretCard(card); !errors.Is(err, errSecretPaymentTerminal) {
+			t.Fatalf("payment secret card %+v err=%v", card, err)
+		}
+	}
+}
+
+func TestSecretCardInspectsOpaqueRefBeforeCollection(t *testing.T) {
+	sess := &BrowserAgentSession{
+		ID:     "secret-payment-ref-boundary",
+		stopCh: make(chan struct{}),
+		snapshots: map[string]*BrowserSnapshot{"snap-pay": {
+			SnapshotID: "snap-pay",
+			Refs:       []BrowserElementRef{{Ref: "@e1", Name: "支付密码", Visible: true}},
+		}},
+		lastSnapshotID: "snap-pay",
+	}
+	_, err := sess.OfferSecretCard(SecretCard{Method: "password", Ref: "@e1", SnapshotID: "snap-pay"})
+	if !errors.Is(err, errSecretPaymentTerminal) {
+		t.Fatalf("opaque payment-password ref reached collection: %v", err)
 	}
 }

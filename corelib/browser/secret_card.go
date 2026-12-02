@@ -14,7 +14,7 @@ import (
 // stay on request_takeover.
 
 var (
-	errUseSubmitSecret          = errors.New("不要把密码或验证码交给 type。调用 browser(action=\"submit_secret\", method, ref)，由用户在密钥卡上填写。看不清方式、验证码组件、扫码或通行密钥则调用 browser(action=\"request_takeover\")。不要在对话里索要。")
+	errUseSubmitSecret          = errors.New("不要把密码或验证码交给 type。普通登录密码或验证码调用 browser(action=\"submit_secret\", method, ref)，由用户在密钥卡上填写。支付/银行卡秘密、看不清方式、验证码组件、扫码或通行密钥则调用 browser(action=\"request_takeover\")。不要在对话里索要。")
 	errSecretCancelled          = errors.New("用户取消了密钥卡。不要重试刚才的输入，也不要在对话里索要密码或验证码。")
 	errSecretMethod             = errors.New("看不清是密码、短信验证码还是验证器动态码。改调用 browser(action=\"request_takeover\")。不要在对话里索要。")
 	errSecretTarget             = errors.New("submit_secret 需要 probe 给出的 ref，指向密码框或验证码框。")
@@ -28,6 +28,7 @@ var (
 	errSecretHandoffOff         = errors.New("密钥卡只在助手预览里打开。不要在对话里索要密码或验证码。")
 	errSecretBusy               = errors.New("预览里已经有一张卡在等用户。先完成或取消它。")
 	errSecretNone               = errors.New("没有待填写的密钥卡")
+	errSecretPaymentTerminal    = errors.New("支付、银行卡或交易密码/验证码必须由用户在支付终端或受信任桌面上亲自输入。调用 request_takeover；不要通过密钥卡收集或代填。")
 )
 
 // SecretCard is the field the person is asked to fill. It never holds the secret.
@@ -108,9 +109,57 @@ func normalizeTakeoverReason(reason string) string {
 	}
 }
 
+// paymentSecretSurface reports authentication data belonging to the payment
+// terminal rather than to the agent-hosted secret-fill path. CVV/CVC are
+// payment secrets by definition; other secrets need payment context.
+func paymentSecretSurface(text string) bool {
+	text = strings.ToLower(strings.NewReplacer("_", " ", "-", " ").Replace(text))
+	for _, standalone := range []string{"cvv", "cvc"} {
+		for _, part := range strings.FieldsFunc(text, func(r rune) bool { return r < 'a' || r > 'z' }) {
+			if part == standalone {
+				return true
+			}
+		}
+	}
+	payment := strings.Contains(text, "支付") || strings.Contains(text, "付款") || strings.Contains(text, "交易") || strings.Contains(text, "银行卡") || strings.Contains(text, "信用卡") || strings.Contains(text, "payment") || strings.Contains(text, "bank card")
+	secret := strings.Contains(text, "密码") || strings.Contains(text, "口令") || strings.Contains(text, "验证码") || strings.Contains(text, "动态码") || strings.Contains(text, "安全码") || strings.Contains(text, "password") || strings.Contains(text, "passcode") || strings.Contains(text, "verification code") || strings.Contains(text, "security code")
+	return payment && secret
+}
+
+func paymentSecretSurfaceContext(card SecretCard, pageURL string) bool {
+	if paymentSecretSurface(card.Method) || paymentSecretSurface(card.Selector) || paymentSecretSurface(card.SubmitSelector) {
+		return true
+	}
+	return IsCashierURL(pageURL)
+}
+
+func (s *BrowserAgentSession) paymentSecretContext(card SecretCard, pageURL string) bool {
+	if paymentSecretSurfaceContext(card, pageURL) {
+		return true
+	}
+	if s == nil || strings.TrimSpace(card.Ref) == "" {
+		return false
+	}
+	// The ref itself is opaque, but the probe snapshot carries its accessible
+	// name. Inspect it before the person types: after the secret is in the
+	// field it is too late to enforce the payment-terminal boundary.
+	if _, resolved, err := s.locatorCandidates(card.SnapshotID, card.Ref, card.Selector); err == nil && resolved != nil {
+		text := strings.Join([]string{resolved.Name, resolved.Text, resolved.Selector, strings.Join(resolved.SelectorCandidates, " ")}, " ")
+		return paymentSecretSurface(text)
+	}
+	return false
+}
+
 // OfferSecretCard shows the card and, once the person submits, fills the field.
 // The returned text never contains the secret.
 func (s *BrowserAgentSession) OfferSecretCard(card SecretCard) (string, error) {
+	pageURL := strings.TrimSpace(card.PageURL)
+	if pageURL == "" && s != nil {
+		pageURL = s.CurrentURL()
+	}
+	if s.paymentSecretContext(card, pageURL) {
+		return "", errSecretPaymentTerminal
+	}
 	card, err := normalizeSecretCard(card)
 	if err != nil {
 		return "", err
@@ -549,7 +598,7 @@ func (s *BrowserAgentSession) gateSecretCommit(kind string, ref *BrowserElementR
 	if !secretCommitNeedsPay(kind, page, onCashier, ref, selector, text) {
 		return nil
 	}
-	if err := consumeCheckoutConfirmation(s.ownerKey(), s.checkoutPageText()); err != nil {
+	if err := s.consumeCheckoutForExecution(s.checkoutPageText()); err != nil {
 		return errSecretPayHeld
 	}
 	return nil

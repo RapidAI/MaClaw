@@ -6811,6 +6811,14 @@ export function FetchAndroidQRScreen(arg1) {
   return window['go']['main']['App']['FetchAndroidQRScreen'](arg1);
 }
 
+export function DesktopBotDesktopFrame(arg1) {
+  return window['go']['main']['App']['DesktopBotDesktopFrame'](arg1);
+}
+
+export function DesktopBotAndroidInput(arg1, arg2) {
+  return window['go']['main']['App']['DesktopBotAndroidInput'](arg1, arg2);
+}
+
 export function WatchDesktopBot(arg1, arg2) {
   return window['go']['main']['App']['WatchDesktopBot'](arg1, arg2);
 }

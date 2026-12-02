@@ -609,3 +609,75 @@ func TestCreateBotMintsFromConnectionCredential(t *testing.T) {
 		t.Fatalf("bot = %+v instanceCreated = %v", bot, instanceCreated)
 	}
 }
+
+// TestClientRefusesMethodChangingRedirect pins the 2026-12-03 production
+// failure: a MaClawSrv base URL saved as http:// behind a server that
+// redirects to https://. net/http rewrites a POST into a GET across a 301,
+// so the credential POST landed on its GET list endpoint, answered 200 with
+// an empty list, and the admin secret bootstrap died as a bogus 401. The
+// client must stop at the redirect and surface the 3xx.
+func TestClientRefusesMethodChangingRedirect(t *testing.T) {
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.Method+" "+r.URL.Path)
+		if r.URL.Path != "/api/v1/admin/tenants/t1/users/u1/credentials" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if r.Method == http.MethodPost {
+			// Same host, so only the method-change rule can stop this.
+			http.Redirect(w, r, "http://"+r.Host+r.URL.Path, http.StatusMovedPermanently)
+			return
+		}
+		// What the followed redirect used to reach: the GET list endpoint
+		// answered 200, which read as a credential with no api key.
+		_, _ = w.Write([]byte(`{"has_more":false,"items":[]}`))
+	}))
+	defer srv.Close()
+
+	svc := NewService(&memSettings{})
+	rec := record{BaseURL: srv.URL, AdminSecret: "admin-key"}
+	var dest struct {
+		ID string `json:"id"`
+	}
+	err := svc.call(context.Background(), rec, "", rec.AdminSecret, http.MethodPost,
+		"/api/v1/admin/tenants/t1/users/u1/credentials", map[string]string{"name": "hub-connection"}, &dest)
+	var statusErr *upstream.StatusError
+	if !errors.As(err, &statusErr) || statusErr.Status != http.StatusMovedPermanently {
+		t.Fatalf("err = %v, want a 301 status error", err)
+	}
+	if len(seen) != 1 || seen[0] != "POST /api/v1/admin/tenants/t1/users/u1/credentials" {
+		t.Fatalf("server saw %v, want only the POST", seen)
+	}
+}
+
+// TestClientFollowsIdempotentRedirect keeps the existing behavior for reads:
+// a GET may cross a same-host redirect (the common http->https upgrade).
+func TestClientFollowsIdempotentRedirect(t *testing.T) {
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.Method+" "+r.URL.Path)
+		switch r.URL.Path {
+		case "/api/v1/instances":
+			http.Redirect(w, r, "http://"+r.Host+"/moved/instances", http.StatusMovedPermanently)
+		case "/moved/instances":
+			_, _ = w.Write([]byte(`{"items":[{"id":"inst_1"}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	svc := NewService(&memSettings{})
+	rec := record{BaseURL: srv.URL, AdminSecret: "admin-key"}
+	var page instancePage
+	if err := svc.call(context.Background(), rec, "", "", http.MethodGet, "/api/v1/instances", nil, &page); err != nil {
+		t.Fatalf("GET redirect: %v", err)
+	}
+	if len(page.Items) != 1 {
+		t.Fatalf("items = %d want 1", len(page.Items))
+	}
+	if len(seen) != 2 {
+		t.Fatalf("server saw %v, want two GETs", seen)
+	}
+}
