@@ -88,9 +88,17 @@
   shares the asset server and must not mask a wedged main WebView), so the
   load is never re-navigated under itself; only a request pipeline that never
   reached the asset server stays silent.
+- `firstPaintMark` is process-global and the companion runs the same bundle:
+  perf milestones carry `window` (`file-companion` vs `main`) and
+  `noteFrontendPerfStage` drops companion reports, so a companion paint can
+  never satisfy the main-window watchdog. Untagged reports keep main meaning
+  (pre-tag bundles). The binding-reported `html-ready` also calls
+  `markFrontendHTMLReady` (CAS-guarded): the boot ping has been observed not
+  to arrive, and readiness gates the environment check — a lost ping must not
+  leave the main window on the index.html splash.
 - The relaunch (Windows only) is the operator's proven kill-and-reopen,
   automated: `frontend_startup_restart_windows.go` starts a detached
-  PowerShell helper that waits for this PID to exit (then 1.5s for WebView2's
+  PowerShell helper that waits for this PID to exit (then 2s for WebView2's
   msedgewebview2 children to release the user-data folder) before
   `Start-Process` — launching immediately would race the single-instance lock
   and the new process would hand off to the dying one and exit. A
@@ -2283,6 +2291,30 @@ Spike 结论：turn 层收敛**已在进行中且比预期深入**，不是从�
 - shadow 模式是否有 legacy/shared 输出 diff 比对基建（目前只记录 eligibility，未见逐条对比）
 - 生产金丝雀百分比现状与放量计划
 - srv 侧终端 GUI 未覆盖的 executor 特性（mailbox/steer/中断）在 SharedLoop 的对齐状态
+
+### Workflow pilot 覆盖审计（2026-12-02 补充）
+
+对 workflow loop 上 SharedLoop 的覆盖审计结论（grep 级证据）：
+
+**已覆盖**：
+- replan revision 检测/transform 消费/finalization 拒绝迟到的 replan
+  （TestSharedAgentLoopCallbacks_Detects/Replan/Transform/Finalization 系列）
+- goal-plan 相位丢弃 mutation 工具（TestSharedLoopGoalPlanPhaseDropsMutationTools）
+- workflow policy owner 解析（workflowPolicyOwnerID 在 shared 回调中接线）
+
+**未覆盖缺口（`im_agent_loop_shared.go` 零引用，legacy 特有）**：
+1. workflow-v2 相位工具过滤——legacy 按相位裁剪工具集，shared 适配层无对应逻辑
+2. `WorkflowReviewPending` 门禁——shared 零引用
+3. `shouldConstrainCodingWorkflowImplementationMainLoop` 的 no-tool finalize 约束——
+   shared 零引用（legacy im_agent_loop_no_tool_finalize.go:621）
+4. 相位转换事件发射——shared 零引用
+
+**含义**：`sharedLoopWorkflowPilotEnabled` 开关虽已存在，但打开后 workflow loop 会
+丢失上述 4 类相位语义——pilot 目前不具备安全放量条件。正确顺序：先将 1-4 移植到
+shared 适配层（或确认由 corelib loop 钩子承载），每项配对照测试，再谈放量。
+
+**碰撞警告**：`goal_continuation.go`/`semantic_tool_routing.go`/`im_entry_execution.go`
+是用户活跃 WIP（IDE 打开+测试在改），移植前需与用户确认分工。
 
 ### 建议路径
 不要重起炉灶设计"统一 turn 引擎"——它已存在。正确姿势是**沿既有金丝雀基建收尾**：
