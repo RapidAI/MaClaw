@@ -2468,6 +2468,12 @@ type sharedAgentLoopCallbacks struct {
 	// no-tool guard spends the same recovery prompts as the legacy loop.
 	codingWorkflowDelegateDone bool
 	codingWorkflowNoToolNudges int
+	// workflowDocLast* is the latest doc-phase response observed by the core
+	// loop. The buffer alone cannot distinguish legacy convergence condition 1
+	// (one substantial complete response) from condition 2 (enough accumulated
+	// output across iterations).
+	workflowDocLastLen      int
+	workflowDocLastComplete bool
 	// moaPreset is set for the duration of one agent loop after /moa or auto arming.
 	moaPreset *moa.ResolvedPreset
 	moaAuto   bool
@@ -4070,18 +4076,6 @@ func (c *sharedAgentLoopCallbacks) BuildTools(userText string) []map[string]inte
 	return c.tools
 }
 
-// BuildToolsForModelRequest makes the shared legacy path obey the same
-// request-bound replacement rule as every other RunLoop callback. startState
-// computes the inbound turn's routing decision, but the resulting definitions
-// are only a preparation snapshot for prompt/trajectory diagnostics. The
-// executable surface is rebuilt here, immediately after RunLoop has created
-// the request epoch and immediately before the final wire receipt is made.
-//
-// A managed semantic surface remains closed over its durable grants: this
-// method reads only its current visible closure and never refreshes, issues, or
-// revives a grant. A legacy surface is rerouted from the current host registry
-// under the fixed inbound posture, then atomically replaces the callback's
-
 // applyWorkflowPolicyToVisibleTools aligns the model-visible shared surface
 // with the execution-time workflow gate. Legacy builds apply the phase policy
 // before host controls are appended; this helper therefore filters work tools
@@ -4103,6 +4097,9 @@ func (c *sharedAgentLoopCallbacks) applyWorkflowPolicyToVisibleTools() {
 			filtered = append(filtered, def)
 		}
 	}
+	if c.codingWorkflowImplementationConstraintActive() {
+		filtered = specializeCodingWorkflowImplementationMainLoopTools(filtered)
+	}
 	c.tools = filtered
 	if c.semanticSurface != nil && c.semanticSurface.rendered != nil {
 		for name := range c.semanticSurface.rendered {
@@ -4116,6 +4113,17 @@ func (c *sharedAgentLoopCallbacks) applyWorkflowPolicyToVisibleTools() {
 	}
 }
 
+// BuildToolsForModelRequest makes the shared legacy path obey the same
+// request-bound replacement rule as every other RunLoop callback. startState
+// computes the inbound turn's routing decision, but the resulting definitions
+// are only a preparation snapshot for prompt/trajectory diagnostics. The
+// executable surface is rebuilt here, immediately after RunLoop has created
+// the request epoch and immediately before the final wire receipt is made.
+//
+// A managed semantic surface remains closed over its durable grants: this
+// method reads only its current visible closure and never refreshes, issues, or
+// revives a grant. A legacy surface is rerouted from the current host registry
+// under the fixed inbound posture, then atomically replaces the callback's
 // execution snapshot with the exact definitions that will be serialized.
 func (c *sharedAgentLoopCallbacks) BuildToolsForModelRequest(userText string, iteration int) []map[string]interface{} {
 	_ = iteration
@@ -4215,8 +4223,9 @@ func (c *sharedAgentLoopCallbacks) BuildToolsForModelRequest(userText string, it
 			c.publishReadyInstalledMCPTools()
 		}
 		c.publishAdmittedSkillTools(userText)
-		// The loop filters this list, then SyncDirectoryToRenderedTools
+		// The workflow filter closes this list, then SyncDirectoryToRenderedTools
 		// rewrites the directory from the slice that will be sent.
+		c.applyWorkflowPolicyToVisibleTools()
 		c.projectSemanticDirectoryPrompt()
 		c.publishRequestSurface()
 		return c.tools
@@ -11793,7 +11802,9 @@ func (c *sharedAgentLoopCallbacks) OnAssistantResponse(content string, hasToolCa
 	cleaned := stripThinkingTags(content)
 	if c.loopCtx.WorkflowDocPhase {
 		cleaned = v2.SanitizePhaseOutput(c.loopCtx.WorkflowPhaseID, content)
-		if !workflowDocTextLooksComplete(c.loopCtx.WorkflowPhaseID, cleaned) {
+		c.workflowDocLastLen = len([]rune(strings.TrimSpace(cleaned)))
+		c.workflowDocLastComplete = workflowDocTextLooksComplete(c.loopCtx.WorkflowPhaseID, strings.TrimSpace(cleaned))
+		if !c.workflowDocLastComplete {
 			cleaned = ""
 		}
 	}
@@ -12506,6 +12517,20 @@ func (c *sharedAgentLoopCallbacks) EarlyStop() (stop bool, errCode, userText str
 	blocked, msg := c.handler.checkDailyBudgetGate()
 	if blocked {
 		return true, "daily_llm_budget_exceeded", msg
+	}
+	// Workflow doc phases converge on document output, not on another tool
+	// round. The observer above has captured the last committed response; stop
+	// before paying for one more LLM request under the same two legacy
+	// convergence conditions. Post-loop capture then records the accumulated
+	// buffer and the workflow machine emits its normal phase transition events.
+	if c.loopCtx != nil && c.loopCtx.WorkflowAgentLoop && c.loopCtx.WorkflowDocPhase {
+		bufferText := strings.TrimSpace(c.loopCtx.WorkflowDocBuffer.String())
+		bufferLen := len([]rune(bufferText))
+		currentComplete := c.workflowDocLastLen >= 200 && c.workflowDocLastComplete
+		accumulatedComplete := bufferLen >= 500 && workflowDocTextLooksComplete(c.loopCtx.WorkflowPhaseID, bufferText)
+		if (currentComplete || accumulatedComplete) && bufferText != "" {
+			return true, "", bufferText
+		}
 	}
 	// A workflow review barrier is entry routing in the normal path, but the
 	// state can also become WaitingConfirm while an already-running workflow

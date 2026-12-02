@@ -11835,3 +11835,43 @@ func TestRunLoop_RoutedWorkStopEmptyDoesNotAcceptTheAnnouncement(t *testing.T) {
 		t.Fatalf("requests=%d", n.Load())
 	}
 }
+
+type assistantResponseObserverTestCallbacks struct {
+	mockCallbacks
+	contents   []string
+	toolRounds []bool
+	iterations []int
+}
+
+func (m *assistantResponseObserverTestCallbacks) OnAssistantResponse(content string, hasToolCalls bool, iteration int) {
+	m.contents = append(m.contents, content)
+	m.toolRounds = append(m.toolRounds, hasToolCalls)
+	m.iterations = append(m.iterations, iteration)
+}
+
+func TestRunLoopNotifiesAssistantResponseObserver(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) == 1 {
+			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"working","tool_calls":[{"id":"tc1","type":"function","function":{"name":"echo","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`)
+			return
+		}
+		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}]}`)
+	}))
+	defer server.Close()
+
+	cb := &assistantResponseObserverTestCallbacks{mockCallbacks: mockCallbacks{
+		config:     corelib.MaclawLLMConfig{URL: server.URL, Model: "test", Key: "k"},
+		maxIter:    3,
+		sysPrompt:  "sys",
+		tools:      []map[string]interface{}{tooldef.BuildToolDef("echo", "Echo", map[string]interface{}{"type": "object"})},
+		toolResult: "ok",
+	}}
+	result := RunLoop(cb, "test", nil, server.Client())
+	if result.Error != "" || result.Text != "done" {
+		t.Fatalf("result=%+v", result)
+	}
+	if len(cb.contents) != 2 || cb.contents[0] != "working" || !cb.toolRounds[0] || cb.contents[1] != "done" || cb.toolRounds[1] {
+		t.Fatalf("observer calls contents=%q toolRounds=%v iterations=%v", cb.contents, cb.toolRounds, cb.iterations)
+	}
+}
