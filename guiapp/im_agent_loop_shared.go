@@ -12586,7 +12586,13 @@ func (c *sharedAgentLoopCallbacks) RoutedWorkStopNudge() string {
 // legacy-equivalent reminder budget is spent, the phase must end as a workflow
 // tooling error rather than as direct main-agent implementation prose.
 func (c *sharedAgentLoopCallbacks) UnresolvedRoutedWork() string {
-	if !c.codingWorkflowImplementationConstraintActive() || c.codingWorkflowDelegateDone || c.codingWorkflowDelegateFailed || c.codingWorkflowNoToolNudges == 0 {
+	// The nudge count is deliberately not a precondition. corelib stops
+	// consulting the guard once the iteration or loop-nudge budget is spent,
+	// so a turn that burned its iterations on read-only exploration and then
+	// closed with prose reaches this outcome with zero nudges injected. That
+	// turn still never delegated, and ending it as ordinary implementation
+	// prose is exactly the false close-out this guard exists to reject.
+	if !c.codingWorkflowImplementationConstraintActive() || c.codingWorkflowDelegateDone || c.codingWorkflowDelegateFailed {
 		return ""
 	}
 	taskHint := ""

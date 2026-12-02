@@ -180,6 +180,32 @@ func TestSharedCodingWorkflowNoToolGuardMatchesLegacyRecoveryLadder(t *testing.T
 	}
 }
 
+func TestSharedWorkflowImplementationUnresolvedWithoutNudgesAtIterationEnd(t *testing.T) {
+	userID := "shared-workflow-iteration-end-user"
+	handler := startSharedWorkflowPilotCoding(t, userID)
+	wf := handler.getWorkflowV2()
+	if wf == nil || wf.machine == nil {
+		t.Fatal("workflow V2 machine should be available")
+	}
+	wf.machine.SetActivePhaseForTest(userID, 3)
+
+	// corelib stops consulting the nudge once the iteration budget is spent,
+	// so a turn that never delegated can reach the outcome with zero injected
+	// reminders. It must still end as the workflow tooling failure, never as
+	// ordinary implementation prose.
+	cb := &sharedAgentLoopCallbacks{
+		handler: handler,
+		userID:  userID,
+		loopCtx: &LoopContext{WorkflowAgentLoop: true},
+	}
+	if cb.codingWorkflowNoToolNudges != 0 {
+		t.Fatal("test requires zero injected nudges")
+	}
+	if got := cb.UnresolvedRoutedWork(); !strings.Contains(got, "Workflow tooling error") {
+		t.Fatalf("never-delegated implementation turn must end as a tooling failure even without nudges, got %q", got)
+	}
+}
+
 func TestSharedWorkflowImplementationUnsettledGuardDefersToDelegateLadder(t *testing.T) {
 	userID := "shared-workflow-unsettled-ladder-user"
 	handler := startSharedWorkflowPilotCoding(t, userID)
