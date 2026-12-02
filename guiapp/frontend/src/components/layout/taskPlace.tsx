@@ -418,9 +418,10 @@ const ICON_PROPS = {
 };
 
 /**
- * Place mark for 最近任务.
- * Local is a laptop. Cloud is a cloud outline with no download arrow —
- * the arrow belongs to 云端工作区.
+ * Place mark for 最近任务: WHERE the task runs.
+ * Local is a laptop — a cloud-workspace task is still local, only its storage
+ * is remote (the 云端 badge under the title names that). Cloud is a cloud
+ * outline, used only by cloud-agent rows (CloudAgentListRow showPlace).
  */
 export function TaskPlaceIcon({ place, lang }: { place: TaskPlace; lang: string }) {
     const label = place === 'cloud'

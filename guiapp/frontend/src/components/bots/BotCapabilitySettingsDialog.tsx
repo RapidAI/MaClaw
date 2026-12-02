@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { useSafeBackdropDismiss } from '../../hooks/useSafeBackdropDismiss';
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import { localizeText } from '../../i18n';
@@ -55,6 +55,11 @@ type MCPCatalogRow = {
     secretSet?: boolean;
     localDisabled?: boolean;
 };
+
+/** The two sections of this dialog, picked on the left rail. Both panels stay
+ * mounted (inactive one is `hidden`), so a form the operator is typing in
+ * survives tab switches just like it survives a checkbox toggle. */
+type CapabilityTab = 'mcp' | 'skills';
 
 function words(lang: string) {
     const L = (en: string, zh: string, hant?: string) => localizeText(lang, en, zh, hant);
@@ -174,6 +179,25 @@ function buildMCPCatalog(
     return catalog;
 }
 
+/** Vertical-rail icons, the same 16px stroke language as BotSettingsTabs. */
+function MCPTabIcon() {
+    return (
+        <svg className="bot-cap__tab-icon" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M6 1.8v2.4M10 1.8v2.4" />
+            <path d="M4 4.2h8v2.6a4 4 0 0 1-8 0z" />
+            <path d="M8 10.8v3.4" />
+        </svg>
+    );
+}
+
+function SkillTabIcon() {
+    return (
+        <svg className="bot-cap__tab-icon" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M8 1.8 9.5 6.1 13.8 7.6 9.5 9.1 8 13.4 6.5 9.1 2.2 7.6 6.5 6.1z" />
+        </svg>
+    );
+}
+
 /** MCP and skills for every desktop bot of this account, picked from what
  * this MaClaw has installed. The 安装 buttons open the matching management
  * page; coming back to the Bot tab reopens this dialog. */
@@ -191,7 +215,9 @@ export function BotCapabilitySettingsDialog({ heading, tabs, lang, onClose }: Pr
     const [skillName, setSkillName] = useState('');
     const [skillDesc, setSkillDesc] = useState('');
     const [skillBody, setSkillBody] = useState('');
+    const [activeTab, setActiveTab] = useState<CapabilityTab>('mcp');
     const dialogRef = useRef<HTMLDivElement | null>(null);
+    const railRef = useRef<HTMLDivElement | null>(null);
     const { backdropProps, dialogProps } = useSafeBackdropDismiss(onClose, { enabled: !busy });
     const { onKeyDown } = useModalFocusTrap(dialogRef, { onEscape: () => { if (!busy) onClose(); } });
 
@@ -264,9 +290,20 @@ export function BotCapabilitySettingsDialog({ heading, tabs, lang, onClose }: Pr
         openBotCapabilityManager(target);
     };
 
+    /** ARIA tabs pattern for the two-button rail: arrows flip the tab and the
+     * focus follows, so Tab keeps a single stop for the whole tablist. */
+    const onRailKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+        if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+        event.preventDefault();
+        const next: CapabilityTab = activeTab === 'mcp' ? 'skills' : 'mcp';
+        setActiveTab(next);
+        const index = next === 'mcp' ? 0 : 1;
+        railRef.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[index]?.focus();
+    };
+
     return (
         <div className="modal-backdrop custom-dialog-backdrop bot-llm-dialog-backdrop" {...backdropProps} onKeyDown={onKeyDown}>
-            <div className="modal-content custom-dialog bot-llm-dialog" ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId} data-testid="bot-capability-dialog" tabIndex={-1} {...dialogProps}>
+            <div className="modal-content custom-dialog bot-llm-dialog bot-llm-dialog--cap" ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId} data-testid="bot-capability-dialog" tabIndex={-1} {...dialogProps}>
                 <div className="bot-llm-dialog__head">
                     <div className="modal-header custom-dialog__header">
                         <div className="custom-dialog__heading">
@@ -280,91 +317,149 @@ export function BotCapabilitySettingsDialog({ heading, tabs, lang, onClose }: Pr
                     <p className="bot-llm-dialog__hint">{w.hint}</p>
                     {notice ? <p className="bot-llm-dialog__hint" data-testid="bot-capability-notice" role="status">{notice}</p> : null}
                     {!page ? <p className="bot-llm-dialog__hint">{w.loading}</p> : null}
-                    <section className="bot-llm-dialog__section">
-                        <h4 className="bot-cap__title">{w.mcp}</h4>
-                        <div className="bot-cap__actions">
-                            <button type="button" data-testid="bot-capability-install-mcp" disabled={busy} onClick={() => openManager('mcp')}>{w.installMCP}</button>
-                            <button type="button" data-testid="bot-capability-add-json" disabled={busy} onClick={() => setJsonOpen(v => !v)}>{w.add}</button>
+                    <div className="bot-cap__layout">
+                        <div className="bot-cap__rail" ref={railRef} role="tablist" aria-orientation="vertical" aria-label={w.title} onKeyDown={onRailKeyDown}>
+                            <button
+                                type="button"
+                                role="tab"
+                                id="bot-cap-tab-mcp"
+                                data-testid="bot-capability-tab-mcp"
+                                className="bot-cap__tab"
+                                aria-selected={activeTab === 'mcp'}
+                                aria-controls="bot-cap-panel-mcp"
+                                data-active={activeTab === 'mcp' || undefined}
+                                onClick={() => setActiveTab('mcp')}
+                            >
+                                <MCPTabIcon />
+                                <span className="bot-cap__tab-label">{w.mcp}</span>
+                                {page ? <span className="bot-cap__tab-count">{catalog.length}</span> : null}
+                            </button>
+                            <button
+                                type="button"
+                                role="tab"
+                                id="bot-cap-tab-skills"
+                                data-testid="bot-capability-tab-skills"
+                                className="bot-cap__tab"
+                                aria-selected={activeTab === 'skills'}
+                                aria-controls="bot-cap-panel-skills"
+                                data-active={activeTab === 'skills' || undefined}
+                                onClick={() => setActiveTab('skills')}
+                            >
+                                <SkillTabIcon />
+                                <span className="bot-cap__tab-label">{w.skills}</span>
+                                {page ? <span className="bot-cap__tab-count">{skills.length}</span> : null}
+                            </button>
                         </div>
-                        {jsonOpen ? (
-                            <div className="bot-cap__form">
-                                <p className="bot-llm-dialog__hint">{w.addHint}</p>
-                                <textarea data-testid="bot-capability-json" value={jsonText} onChange={e => setJsonText(e.target.value)} rows={6} spellCheck={false} />
-                                <button type="button" data-testid="bot-capability-json-save" disabled={busy || !jsonText.trim()} onClick={() => { void run(() => ImportDesktopBotMCP(jsonText), 'json'); }}>{w.saveJSON}</button>
-                            </div>
-                        ) : null}
-                        {page && catalog.length === 0 ? <p className="bot-llm-dialog__hint">{w.emptyMCP}</p> : null}
-                        {catalog.length > 0 ? <p className="bot-llm-dialog__hint">{w.mcpPickHint}</p> : null}
-                        <ul className="bot-cap__list">
-                            {catalog.map(row => (
-                                <li key={row.id} data-testid={`bot-capability-mcp-${row.id}`} data-installed={row.installed ? '1' : undefined}>
-                                    <label>
-                                        <input
-                                            type="checkbox"
-                                            data-testid={`bot-capability-mcp-toggle-${row.id}`}
-                                            checked={row.installed}
-                                            disabled={busy}
-                                            onChange={() => toggleCatalogRow(row)}
-                                        />
-                                            <span>
-                                                <strong>{row.name}</strong>
-                                                <span className="bot-cap__meta">{row.detail || (row.transport === 'stdio' ? w.stdio : row.transport)}{row.secretSet ? ` · ${w.secret}` : ''}{row.localDisabled ? ` · ${w.localDisabled}` : ''}</span>
-                                            </span>
-                                    </label>
-                                    <div className="bot-cap__actions">
-                                        {row.installed ? (
-                                            <>
-                                                <span className="bot-cap__meta">{w.installed}</span>
-                                                <button type="button" data-testid={`bot-capability-mcp-disable-${row.id}`} disabled={busy} onClick={() => { void run(() => UpdateDesktopBotCapabilities({ set_disabled: { [row.id]: !row.disabled } })); }}>{row.disabled ? w.on : w.off}</button>
-                                            </>
-                                        ) : null}
+                        <div className="bot-cap__panels">
+                            <section
+                                id="bot-cap-panel-mcp"
+                                role="tabpanel"
+                                aria-labelledby="bot-cap-tab-mcp"
+                                className="bot-cap__section"
+                                data-testid="bot-capability-panel-mcp"
+                                hidden={activeTab !== 'mcp'}
+                            >
+                                <div className="bot-cap__panel-head">
+                                    <div className="bot-cap__panel-intro">
+                                        <h4 className="bot-cap__title">{w.mcp}</h4>
+                                        <p className="bot-cap__subhint">{w.mcpPickHint}</p>
                                     </div>
-                                </li>
-                            ))}
-                        </ul>
-                    </section>
-                    <section className="bot-llm-dialog__section">
-                        <h4 className="bot-cap__title">{w.skills}</h4>
-                        <div className="bot-cap__actions">
-                            <button type="button" data-testid="bot-capability-install-skill" disabled={busy} onClick={() => openManager('skills')}>{w.installSkill}</button>
-                            <button type="button" data-testid="bot-capability-new-skill" disabled={busy} onClick={() => setSkillOpen(v => !v)}>{w.newSkill}</button>
+                                    <div className="bot-cap__actions">
+                                        <button type="button" data-testid="bot-capability-install-mcp" disabled={busy} onClick={() => openManager('mcp')}>{w.installMCP}</button>
+                                        <button type="button" data-testid="bot-capability-add-json" disabled={busy} onClick={() => setJsonOpen(v => !v)}>{w.add}</button>
+                                    </div>
+                                </div>
+                                {jsonOpen ? (
+                                    <div className="bot-cap__form">
+                                        <p className="bot-llm-dialog__hint">{w.addHint}</p>
+                                        <textarea data-testid="bot-capability-json" value={jsonText} onChange={e => setJsonText(e.target.value)} rows={6} spellCheck={false} />
+                                        <button type="button" data-testid="bot-capability-json-save" disabled={busy || !jsonText.trim()} onClick={() => { void run(() => ImportDesktopBotMCP(jsonText), 'json'); }}>{w.saveJSON}</button>
+                                    </div>
+                                ) : null}
+                                {page && catalog.length === 0 ? <p className="bot-cap__empty" data-testid="bot-capability-empty-mcp">{w.emptyMCP}</p> : null}
+                                <ul className="bot-cap__list">
+                                    {catalog.map(row => (
+                                        <li key={row.id} data-testid={`bot-capability-mcp-${row.id}`} data-installed={row.installed ? '1' : undefined}>
+                                            <label>
+                                                <input
+                                                    type="checkbox"
+                                                    data-testid={`bot-capability-mcp-toggle-${row.id}`}
+                                                    checked={row.installed}
+                                                    disabled={busy}
+                                                    onChange={() => toggleCatalogRow(row)}
+                                                />
+                                                <span>
+                                                    <strong>{row.name}</strong>
+                                                    <span className="bot-cap__meta">{row.detail || (row.transport === 'stdio' ? w.stdio : row.transport)}{row.secretSet ? ` · ${w.secret}` : ''}{row.localDisabled ? ` · ${w.localDisabled}` : ''}</span>
+                                                </span>
+                                            </label>
+                                            <div className="bot-cap__actions">
+                                                {row.installed ? (
+                                                    <>
+                                                        <span className="bot-cap__meta">{w.installed}</span>
+                                                        <button type="button" data-testid={`bot-capability-mcp-disable-${row.id}`} disabled={busy} onClick={() => { void run(() => UpdateDesktopBotCapabilities({ set_disabled: { [row.id]: !row.disabled } })); }}>{row.disabled ? w.on : w.off}</button>
+                                                    </>
+                                                ) : null}
+                                            </div>
+                                        </li>
+                                    ))}
+                                </ul>
+                            </section>
+                            <section
+                                id="bot-cap-panel-skills"
+                                role="tabpanel"
+                                aria-labelledby="bot-cap-tab-skills"
+                                className="bot-cap__section"
+                                data-testid="bot-capability-panel-skills"
+                                hidden={activeTab !== 'skills'}
+                            >
+                                <div className="bot-cap__panel-head">
+                                    <div className="bot-cap__panel-intro">
+                                        <h4 className="bot-cap__title">{w.skills}</h4>
+                                        <p className="bot-cap__subhint">{w.skillPickHint}</p>
+                                    </div>
+                                    <div className="bot-cap__actions">
+                                        <button type="button" data-testid="bot-capability-install-skill" disabled={busy} onClick={() => openManager('skills')}>{w.installSkill}</button>
+                                        <button type="button" data-testid="bot-capability-new-skill" disabled={busy} onClick={() => setSkillOpen(v => !v)}>{w.newSkill}</button>
+                                    </div>
+                                </div>
+                                {skillOpen ? (
+                                    <div className="bot-cap__form">
+                                        <label>{w.skillName}<input data-testid="bot-capability-skill-name" value={skillName} onChange={e => setSkillName(e.target.value)} /></label>
+                                        <label>{w.skillDesc}<input data-testid="bot-capability-skill-desc" value={skillDesc} onChange={e => setSkillDesc(e.target.value)} /></label>
+                                        <label>{w.skillBody}<textarea data-testid="bot-capability-skill-body" value={skillBody} onChange={e => setSkillBody(e.target.value)} rows={6} /></label>
+                                        <button type="button" data-testid="bot-capability-skill-save" disabled={busy || !skillName.trim() || !skillBody.trim()} onClick={() => { void run(() => UpdateDesktopBotCapabilities({ add_skills: [{ name: skillName.trim(), description: skillDesc.trim(), body: skillBody }] }), 'skill'); }}>{w.installBody}</button>
+                                    </div>
+                                ) : null}
+                                {page && skills.length === 0 ? <p className="bot-cap__empty" data-testid="bot-capability-empty-skills">{w.emptySkills}</p> : null}
+                                <ul className="bot-cap__list">
+                                    {skills.map(row => (
+                                        <li key={row.name} data-testid={`bot-capability-skill-${row.name}`}>
+                                            <label>
+                                                <input
+                                                    type="checkbox"
+                                                    data-testid={`bot-capability-skill-toggle-${row.name}`}
+                                                    checked={!!row.enabled}
+                                                    disabled={busy || (!row.local && !row.enabled)}
+                                                    onChange={() => {
+                                                        void run(() => UpdateDesktopBotCapabilities(row.enabled
+                                                            ? { remove_skills: [row.name] }
+                                                            : { enable_skills: [row.name] }));
+                                                    }}
+                                                />
+                                                <span>
+                                                    <strong>{row.name}</strong>
+                                                    {row.description ? <span className="bot-cap__meta">{row.description}</span> : null}
+                                                    {!row.local && row.on_server ? <span className="bot-cap__meta">{w.serverOnly}</span> : null}
+                                                </span>
+                                            </label>
+                                            <span className="bot-cap__meta">{row.enabled ? w.use : ''}</span>
+                                        </li>
+                                    ))}
+                                </ul>
+                            </section>
                         </div>
-                        {skillOpen ? (
-                            <div className="bot-cap__form">
-                                <label>{w.skillName}<input data-testid="bot-capability-skill-name" value={skillName} onChange={e => setSkillName(e.target.value)} /></label>
-                                <label>{w.skillDesc}<input data-testid="bot-capability-skill-desc" value={skillDesc} onChange={e => setSkillDesc(e.target.value)} /></label>
-                                <label>{w.skillBody}<textarea data-testid="bot-capability-skill-body" value={skillBody} onChange={e => setSkillBody(e.target.value)} rows={6} /></label>
-                                <button type="button" data-testid="bot-capability-skill-save" disabled={busy || !skillName.trim() || !skillBody.trim()} onClick={() => { void run(() => UpdateDesktopBotCapabilities({ add_skills: [{ name: skillName.trim(), description: skillDesc.trim(), body: skillBody }] }), 'skill'); }}>{w.installBody}</button>
-                            </div>
-                        ) : null}
-                        {page && skills.length === 0 ? <p className="bot-llm-dialog__hint">{w.emptySkills}</p> : null}
-                        {skills.length > 0 ? <p className="bot-llm-dialog__hint">{w.skillPickHint}</p> : null}
-                        <ul className="bot-cap__list">
-                            {skills.map(row => (
-                                <li key={row.name} data-testid={`bot-capability-skill-${row.name}`}>
-                                    <label>
-                                        <input
-                                            type="checkbox"
-                                            data-testid={`bot-capability-skill-toggle-${row.name}`}
-                                            checked={!!row.enabled}
-                                            disabled={busy || (!row.local && !row.enabled)}
-                                            onChange={() => {
-                                                void run(() => UpdateDesktopBotCapabilities(row.enabled
-                                                    ? { remove_skills: [row.name] }
-                                                    : { enable_skills: [row.name] }));
-                                            }}
-                                        />
-                                        <span>
-                                            <strong>{row.name}</strong>
-                                            {row.description ? <span className="bot-cap__meta">{row.description}</span> : null}
-                                            {!row.local && row.on_server ? <span className="bot-cap__meta">{w.serverOnly}</span> : null}
-                                        </span>
-                                    </label>
-                                    <span className="bot-cap__meta">{row.enabled ? w.use : ''}</span>
-                                </li>
-                            ))}
-                        </ul>
-                    </section>
+                    </div>
                 </div>
             </div>
         </div>

@@ -1507,8 +1507,11 @@ describe('SidebarTaskManagement', () => {
         const localPlace = screen.getByTestId('task-place-local');
         expect(localPlace.textContent).toContain('本地');
         const recent = screen.getByTestId('task-folder-recent');
-        expect(within(recent).getAllByTestId('task-place-icon-local').length).toBeGreaterThan(0);
-        expect(within(recent).getAllByTestId('task-place-icon-cloud').length).toBeGreaterThan(0);
+        // The place mark says where the task runs: both local rows (本地演示
+        // and the cloud-WORKSPACE 工作区) wear the laptop, and only the
+        // cloud-agent row wears the cloud outline.
+        expect(within(recent).getAllByTestId('task-place-icon-local')).toHaveLength(2);
+        expect(within(recent).getAllByTestId('task-place-icon-cloud')).toHaveLength(1);
         expect(within(recent).queryByTestId('cloud-agent-kind')).toBeNull();
         expect(within(recent).queryByTestId('workspace-badge-local')).toBeNull();
         // The cloud row's time line stays bare: idle adds no word, and the

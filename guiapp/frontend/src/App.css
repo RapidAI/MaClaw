@@ -14890,12 +14890,19 @@ button.knowledge-chip:disabled {
    The input itself is the track; the thumb lives on ::after. Unscoped on the
    dedicated class so it also styles switches outside a panel wrapper
    (LaTeX renders one section directly) — its specificity still sits above
-   the generic checkbox rule, so the two never fight. */
+   the generic checkbox rule, so the two never fight.
+   appearance:none is REQUIRED here, not just inside the panel :where() rule:
+   outside a .model-config-panel/.model-config-section there is no fallback,
+   and without it the native checkbox paints through the 36×20 track (blue
+   checked box + detached white thumb — seen in the bot create dialog). */
 input[type='checkbox'].model-config-switch__input {
     position: relative;
+    appearance: none;
     width: 36px;
     height: 20px;
+    margin: 0;
     padding: 0;
+    flex: 0 0 auto;
     border: 1px solid var(--theme-border);
     border-radius: var(--radius-pill);
     background: var(--theme-switch-track-off);

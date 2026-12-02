@@ -89,6 +89,26 @@ describe('BotCapabilitySettingsDialog', () => {
         expect((screen.getByTestId('bot-capability-json') as HTMLTextAreaElement).value).toBe('{"x":1}');
     });
 
+    it('switches the rail between MCP and skills, keeping mounted forms alive', async () => {
+        render(<BotCapabilitySettingsDialog heading="设置" lang="zh" onClose={() => {}} />);
+        await screen.findByTestId('bot-capability-panel-mcp');
+        expect(screen.getByTestId('bot-capability-tab-mcp').textContent).toContain('3');
+        expect(screen.getByTestId('bot-capability-tab-skills').textContent).toContain('1');
+        expect(screen.getByTestId('bot-capability-panel-mcp').hidden).toBe(false);
+        expect(screen.getByTestId('bot-capability-panel-skills').hidden).toBe(true);
+
+        // A form opened on the MCP side survives a round trip to the skills
+        // tab: both panels stay mounted, the inactive one is only hidden.
+        fireEvent.click(screen.getByTestId('bot-capability-add-json'));
+        fireEvent.change(screen.getByTestId('bot-capability-json'), { target: { value: '{"x":1}' } });
+        fireEvent.click(screen.getByTestId('bot-capability-tab-skills'));
+        expect(screen.getByTestId('bot-capability-panel-mcp').hidden).toBe(true);
+        expect(screen.getByTestId('bot-capability-panel-skills').hidden).toBe(false);
+        fireEvent.click(screen.getByTestId('bot-capability-tab-mcp'));
+        expect(screen.getByTestId('bot-capability-panel-mcp').hidden).toBe(false);
+        expect((screen.getByTestId('bot-capability-json') as HTMLTextAreaElement).value).toBe('{"x":1}');
+    });
+
     it('installs a new skill from text', async () => {
         render(<BotCapabilitySettingsDialog heading="设置" lang="zh" onClose={() => {}} />);
         await screen.findByTestId('bot-capability-mcp-search');

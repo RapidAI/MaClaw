@@ -4212,6 +4212,13 @@ button.desktop-bot-feed__file {
     width: min(680px, calc(100vw - 40px));
 }
 
+/* MCP 与技能页签是左右布局：左侧垂直页签轨道 + 右侧列表面板，长描述
+   要有地方展开。与 --nodes 同一档宽度，修饰类只加在
+   BotCapabilitySettingsDialog 根元素上。 */
+.modal-content.custom-dialog.bot-llm-dialog--cap {
+    width: min(720px, calc(100vw - 40px));
+}
+
 /* 标题栏和标签条合成一块头部：一条分隔线落在标签下面，正文从干净的区域开始。
    否则标题栏自带的边线会把标签挤进正文，看起来像挂在标题下的两个按钮。 */
 .bot-llm-dialog__head {
@@ -5615,18 +5622,167 @@ button.desktop-bot-feed__file {
     opacity: 0.75;
 }
 
+/* ── MCP 与技能：左侧垂直页签 + 右侧面板 ─────────────────────────────
+   之前两个 section 直接堆在正文里，又误用了 .bot-llm-dialog__section
+   （那是别页「标题行」的 flex-row 规则），标题/按钮/说明被压成一列竖排。
+   现在弹窗分两栏：左轨道只管切换（sticky 跟随正文滚动），右面板承载
+   标题、说明、操作按钮和列表。两个面板都保持挂载，切换只翻 hidden，
+   操作员正在填的表单不会因为切页签丢掉。 */
+.bot-cap__layout {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    min-width: 0;
+}
+
+.bot-cap__rail {
+    position: sticky;
+    top: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    flex: 0 0 148px;
+    min-width: 0;
+}
+
+.bot-cap__tab {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 9px 12px;
+    border: 1px solid var(--theme-border-subtle, #dde9fa);
+    border-radius: 10px;
+    background: var(--theme-surface, #fff);
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1.2;
+    color: var(--theme-text-secondary, #475467);
+    cursor: pointer;
+    transition: border-color var(--transition-fast, 120ms ease), background var(--transition-fast, 120ms ease), box-shadow var(--transition-fast, 120ms ease), color var(--transition-fast, 120ms ease);
+}
+
+.bot-cap__tab:hover:not([data-active]) {
+    border-color: color-mix(in srgb, var(--theme-primary, #2e75cb) 38%, var(--theme-border-subtle, #dde9fa));
+    color: var(--theme-text-primary, #101828);
+}
+
+/* 选中态与 .bot-llm-dialog__option.is-selected 同一套语言：主题色描边 +
+   淡底，两个页签看起来和弹窗里其他可选项是同一族控件。 */
+.bot-cap__tab[data-active] {
+    border-color: color-mix(in srgb, var(--theme-primary, #2e75cb) 52%, transparent);
+    background: color-mix(in srgb, var(--theme-primary, #2e75cb) 4%, var(--theme-surface, #fff));
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--theme-primary, #2e75cb) 16%, transparent);
+    color: var(--theme-primary, #2e75cb);
+    font-weight: 600;
+}
+
+.bot-cap__tab:focus-visible {
+    outline: 2px solid var(--theme-primary, #2e75cb);
+    outline-offset: 1px;
+}
+
+.bot-cap__tab-icon {
+    flex: 0 0 auto;
+    width: 14px;
+    height: 14px;
+}
+
+.bot-cap__tab-label {
+    flex: 1 1 auto;
+    min-width: 0;
+    text-align: left;
+    white-space: nowrap;
+}
+
+.bot-cap__tab-count {
+    flex: 0 0 auto;
+    min-width: 20px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--theme-text-muted, #667085) 10%, transparent);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+    line-height: 1.5;
+    text-align: center;
+    color: var(--theme-text-muted, #667085);
+}
+
+.bot-cap__tab[data-active] .bot-cap__tab-count {
+    background: color-mix(in srgb, var(--theme-primary, #2e75cb) 12%, transparent);
+    color: var(--theme-primary, #2e75cb);
+}
+
+.bot-cap__panels {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+/* 两个面板常驻挂载，非当前页签整块隐藏；下面的类 display 规则会盖过
+   UA 样式表的 [hidden]，要显式压回 display:none。 */
+.bot-cap__section {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+}
+
+.bot-cap__section[hidden] {
+    display: none;
+}
+
+.bot-cap__panel-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+}
+
+.bot-cap__panel-intro {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+}
+
 .bot-cap__title {
-    margin: 0 0 8px;
+    margin: 0;
     font-size: 14px;
     font-weight: 600;
+    line-height: 1.4;
     color: var(--theme-text-primary, #101828);
+}
+
+.bot-cap__subhint {
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.55;
+    color: var(--theme-text-muted, #667085);
+}
+
+.bot-cap__empty {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin: 0;
+    padding: 24px 14px;
+    border: 1px dashed color-mix(in srgb, var(--theme-border, #d5e0ef) 80%, transparent);
+    border-radius: 10px;
+    font-size: 12.5px;
+    text-align: center;
+    color: var(--theme-text-muted, #667085);
 }
 
 .bot-cap__actions {
     display: flex;
     flex-wrap: wrap;
+    align-items: center;
     gap: 8px;
-    margin: 8px 0;
+    margin: 0;
 }
 
 /* MCP 与技能页的行内按钮统一成次级按钮观感，替代浏览器默认灰按钮。 */
@@ -5709,7 +5865,16 @@ button.desktop-bot-feed__file {
 .bot-cap__meta {
     display: block;
     font-size: 12px;
-    opacity: 0.75;
+    line-height: 1.5;
+    color: var(--theme-text-muted, #667085);
+    /* 技能描述是长英文/URL，必须能收进卡片宽度换行，否则把面板撑出
+       横向滚动条（弹窗底部那条横滚杠就是它撑出来的）。 */
+    overflow-wrap: anywhere;
+}
+
+/* 行尾的「已给 MBot 安装 + 停用」一簇不参与收缩，否则长名称会把按钮挤扁。 */
+.bot-cap__list .bot-cap__actions {
+    flex: 0 0 auto;
 }
 
 .bot-cap__form {
