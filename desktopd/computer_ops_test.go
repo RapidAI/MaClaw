@@ -186,6 +186,171 @@ func TestResetBacksUpLayerDropsStateAndRecreatesWithVolumes(t *testing.T) {
 	if !strings.Contains(runLine, " "+DefaultImage+" ") {
 		t.Fatalf("reset did not run the clean image: %s", runLine)
 	}
+	assertSoftwareResetKeepsPackageMounts(t, f)
+}
+
+func TestSoftwareResetIsTheDefaultAndKeepsPackageMounts(t *testing.T) {
+	f := newFakeComputer(t)
+	svc := &Service{Run: f.run, ComputerDir: t.TempDir()}
+	out, err := svc.ResetMode(context.Background(), Spec{TenantID: "tenant", UserID: "alice"}, false, "  software  ")
+	if err != nil || out.Action != "reset" || out.Backup == "" {
+		t.Fatalf("out=%+v err=%v", out, err)
+	}
+	assertResetVolumes(t, f, ResetSoftware)
+}
+
+// removedTargets maps every mount target whose volume was removed to whether
+// its "-prev" backup copy ran first.
+func removedTargets(t *testing.T, f *fakeComputer) map[string]bool {
+	t.Helper()
+	mounts, err := desktop.UserMounts("tenant", "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]bool{}
+	for _, m := range mounts {
+		copyAt := f.has("run --rm --network none --entrypoint sh --volume " + m.Volume + ":/from:ro --volume " + m.Volume + ResetBackupSuffix + ":/to")
+		removeAt := f.has("volume rm " + m.Volume)
+		// "volume rm -f <backup>" is the stale backup clean-up, not a removal.
+		if removeAt >= 0 {
+			out[m.Target] = copyAt >= 0 && copyAt < removeAt
+		} else if copyAt >= 0 {
+			t.Fatalf("%s copied but not removed: %v", m.Volume, f.calls)
+		}
+	}
+	return out
+}
+
+func assertResetVolumes(t *testing.T, f *fakeComputer, mode string) {
+	t.Helper()
+	want := map[string]bool{"/opt": true, "/usr/local": true}
+	if mode == ResetSystem || mode == ResetFactory {
+		for _, target := range []string{"/usr", "/etc", "/var/lib/dpkg", "/var/lib/apt"} {
+			want[target] = true
+		}
+	}
+	if mode == ResetFactory {
+		want["/desktops"], want["/home/desktop"] = true, true
+	}
+	got := removedTargets(t, f)
+	if len(got) != len(want) {
+		t.Fatalf("%s reset removed %v, want %v", mode, got, want)
+	}
+	for target := range want {
+		if !got[target] {
+			t.Fatalf("%s reset: %s not backed up then removed: %v", mode, target, f.calls)
+		}
+	}
+	run := f.has("run -d")
+	for _, m := range mustUserMounts(t) {
+		if rm := f.has("volume rm " + m.Volume); rm > run {
+			t.Fatalf("%s removed after the new container started", m.Volume)
+		}
+	}
+}
+
+func mustUserMounts(t *testing.T) []desktop.Mount {
+	t.Helper()
+	mounts, err := desktop.UserMounts("tenant", "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return mounts
+}
+
+func TestSystemResetRestoresPackageMountsAndKeepsLoginsAndHome(t *testing.T) {
+	f := newFakeComputer(t)
+	svc := &Service{Run: f.run, ComputerDir: t.TempDir()}
+	out, err := svc.ResetMode(context.Background(), Spec{TenantID: "tenant", UserID: "alice"}, false, ResetSystem)
+	if err != nil || out.Action != "reset" || out.Backup == "" {
+		t.Fatalf("out=%+v err=%v", out, err)
+	}
+	assertResetVolumes(t, f, ResetSystem)
+	if f.has("rm -f maclaw-work") < 0 && f.has("rm -f "+workspaceName("tenant", "alice")) < 0 {
+		t.Fatalf("workspace container was not removed before its volumes: %v", f.calls)
+	}
+}
+
+func TestFactoryResetRemovesLoginsHomeAndNeverMountsOldOnesBack(t *testing.T) {
+	f := newFakeComputer(t)
+	svc := &Service{Run: f.run, ComputerDir: t.TempDir()}
+	out, err := svc.ResetMode(context.Background(), Spec{TenantID: "tenant", UserID: "alice"}, false, ResetFactory)
+	if err != nil || out.Action != "reset" || out.Backup == "" {
+		t.Fatalf("out=%+v err=%v", out, err)
+	}
+	assertResetVolumes(t, f, ResetFactory)
+	run := f.has("run -d")
+	if run < 0 {
+		t.Fatalf("no new container: %v", f.calls)
+	}
+	for _, call := range f.calls {
+		if strings.Contains(call, "run -d") && strings.Contains(call, ResetBackupSuffix+":") {
+			t.Fatalf("a -prev backup was mounted into the new container: %s", call)
+		}
+		if strings.Contains(call, "maclaw-migrate-") {
+			t.Fatalf("factory reset copied old files back into volumes: %s", call)
+		}
+	}
+}
+
+func TestFactoryResetDoesNotMigrateLiveFilesIntoRemovedVolumes(t *testing.T) {
+	f := newFakeComputer(t)
+	f.mounts = "" // legacy container with no private volumes mounted
+	svc := &Service{Run: f.run, ComputerDir: t.TempDir()}
+	if _, err := svc.ResetMode(context.Background(), Spec{TenantID: "tenant", UserID: "alice"}, false, ResetFactory); err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range f.calls {
+		if strings.Contains(call, "maclaw-migrate-") {
+			t.Fatalf("factory reset migrated live files: %s", call)
+		}
+	}
+}
+
+func TestResetModeRejectsUnknownKind(t *testing.T) {
+	f := newFakeComputer(t)
+	svc := &Service{Run: f.run, ComputerDir: t.TempDir()}
+	for _, kind := range []string{"hard", "SYSTEM", "all"} {
+		if _, err := svc.ResetMode(context.Background(), Spec{TenantID: "tenant", UserID: "alice"}, false, kind); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("kind %q err=%v", kind, err)
+		}
+	}
+	if f.has("stop ") >= 0 || f.has("rm ") >= 0 {
+		t.Fatalf("an invalid kind touched the container: %v", f.calls)
+	}
+}
+
+func assertSoftwareResetKeepsPackageMounts(t *testing.T, f *fakeComputer) {
+	t.Helper()
+	pkgs, err := desktop.PackageMounts("tenant", "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range pkgs {
+		for _, call := range f.calls {
+			// Recreate may ensure the package volume still exists. That is
+			// not a reset: no backup copy and no removal.
+			if strings.HasPrefix(call, "volume rm") && strings.Contains(call, m.Volume) || strings.Contains(call, "--volume "+m.Volume+":/from") || strings.Contains(call, "--volume "+m.Volume+ResetBackupSuffix) {
+				t.Fatalf("software reset must not back up or remove package volume %s (%s): %s", m.Volume, m.Target, call)
+			}
+		}
+	}
+	priv, err := desktop.PrivateMounts("tenant", "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range priv {
+		backedUp := false
+		for _, call := range f.calls {
+			if strings.Contains(call, "volume rm "+m.Volume) || strings.Contains(call, "--volume "+m.Volume+":/from") {
+				backedUp = true
+			}
+		}
+		want := m.Target == "/opt" || m.Target == "/usr/local"
+		if backedUp != want {
+			t.Fatalf("volume %s target %s backedUp=%v want %v", m.Volume, m.Target, backedUp, want)
+		}
+	}
 }
 
 func TestComputerEndpointsAuthAndStatus(t *testing.T) {
@@ -210,5 +375,30 @@ func TestComputerEndpointsAuthAndStatus(t *testing.T) {
 	}
 	if c := do("/v1/desktops/reset", "secret", `{"tenant_id":"tenant","user_id":"alice","force":true}`); c != http.StatusOK {
 		t.Fatalf("reset: %d", c)
+	}
+}
+
+func TestResetEndpointKind(t *testing.T) {
+	post := func(f *fakeComputer, body string) int {
+		svc := &Service{Run: f.run, ComputerDir: t.TempDir()}
+		req := httptest.NewRequest(http.MethodPost, "/v1/desktops/reset", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer secret")
+		rec := httptest.NewRecorder()
+		Handler(svc, "secret", t.TempDir(), nil, nil).ServeHTTP(rec, req)
+		return rec.Code
+	}
+	f := newFakeComputer(t)
+	if c := post(f, `{"tenant_id":"tenant","user_id":"alice","kind":"nope"}`); c != http.StatusBadRequest {
+		t.Fatalf("invalid kind: %d", c)
+	}
+	if f.has("stop ") >= 0 || f.has("rm ") >= 0 {
+		t.Fatalf("invalid kind touched the container: %v", f.calls)
+	}
+	for kind, want := range map[string]string{"": ResetSoftware, "software": ResetSoftware, "system": ResetSystem, "factory": ResetFactory} {
+		f := newFakeComputer(t)
+		if c := post(f, `{"tenant_id":"tenant","user_id":"alice","force":true,"kind":"`+kind+`"}`); c != http.StatusOK {
+			t.Fatalf("kind %q: %d", kind, c)
+		}
+		assertResetVolumes(t, f, want)
 	}
 }

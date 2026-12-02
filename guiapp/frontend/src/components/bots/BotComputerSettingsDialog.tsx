@@ -4,6 +4,11 @@ import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 
 export type DesktopComputerAction = 'restart' | 'reset';
 
+/** Which kind of reset to run. Mirrors the desktopd reset kinds. */
+export type DesktopComputerResetKind = 'software' | 'system' | 'factory';
+
+export const RESET_KINDS: DesktopComputerResetKind[] = ['software', 'system', 'factory'];
+
 export type DesktopComputerState = {
     restart_allowed: boolean;
     reset_allowed: boolean;
@@ -29,6 +34,17 @@ export type BotComputerSettingsLabels = {
         forceButton: string;
         working: string;
     }>;
+    /** Per-kind copy for the reset type choice, shown when reset is confirmed. */
+    resetKinds?: Partial<Record<DesktopComputerResetKind, {
+        name: string;
+        /** Plain-language keeps/clears explanation, shown as the radio description. */
+        description: string[];
+        /** Full wording for the confirm step's action button. */
+        button?: string;
+        /** The acknowledgement sentence behind the checkbox; only required for factory. */
+        ack?: string;
+        working?: string;
+    }>>;
     resetDisabled: string;
     activeRuns: (count: number) => string;
     busy: string;
@@ -48,7 +64,7 @@ type Props = {
     noticeTone?: 'success' | 'error';
     tabs?: ReactNode;
     onClose: () => void;
-    onRun: (action: DesktopComputerAction, force: boolean) => void;
+    onRun: (action: DesktopComputerAction, force: boolean, kind?: DesktopComputerResetKind) => void;
     /** Leaves the confirm step (clears a busy refusal). */
     onCancelConfirm: () => void;
 };
@@ -71,6 +87,9 @@ export function BotComputerSettingsDialog({ labels, state, working, busy, notice
     const titleId = useId();
     const [confirm, setConfirm] = useState<DesktopComputerAction | null>(null);
     const [ack, setAck] = useState(false);
+    // Which reset kind the confirm step is asking about. "software" is also
+    // the fallback when no per-kind copy was provided.
+    const [resetKind, setResetKind] = useState<DesktopComputerResetKind>('software');
     const running = working !== null;
     const dialogRef = useRef<HTMLDivElement | null>(null);
     const { backdropProps, dialogProps } = useSafeBackdropDismiss(onClose, { enabled: !running });
@@ -137,7 +156,11 @@ export function BotComputerSettingsDialog({ labels, state, working, busy, notice
     }, [view, showConfirm, running, notice, noticeTone, dialogRef]);
 
     const action = pending ? labels.actions[pending] : null;
-    const canConfirm = !running && (pending !== 'reset' || ack);
+    // Per-kind copy replaces the reset card's generic text on the confirm
+    // step, so the keeps/clears wording matches what will actually run.
+    const kindCopy = pending === 'reset' ? (labels.resetKinds?.[resetKind] ?? labels.resetKinds?.software) : undefined;
+    const kindNeedsAck = pending === 'reset' && !!kindCopy?.ack;
+    const canConfirm = !running && (pending !== 'reset' || !kindNeedsAck || ack) && (pending !== 'reset' || !labels.resetKinds || !!kindCopy);
 
     return (
         <div className="modal-backdrop custom-dialog-backdrop bot-llm-dialog-backdrop" {...backdropProps} onKeyDown={onKeyDown}>
@@ -174,13 +197,39 @@ export function BotComputerSettingsDialog({ labels, state, working, busy, notice
                             <p className="bot-computer__shared">{labels.shared}</p>
                             {state.active_runs > 0 ? <p className="bot-computer__progress" role="status">{labels.activeRuns(state.active_runs)}</p> : null}
                             {busy === pending && !running ? <p className="bot-computer__warn" role="alert" data-testid="bot-computer-busy">{labels.busy}</p> : null}
+                            {pending === 'reset' && labels.resetKinds ? (
+                                <fieldset className="bot-computer__kinds" data-testid="bot-computer-reset-kinds">
+                                    {RESET_KINDS.map(item => {
+                                        const copy = labels.resetKinds?.[item];
+                                        if (!copy) return null;
+                                        return (
+                                            <label
+                                                className={`bot-llm-dialog__radio bot-computer__kind${item === 'factory' ? ' is-danger' : ''}`}
+                                                key={item}
+                                            >
+                                                <input
+                                                    type="radio"
+                                                    name={`bot-computer-reset-kind-${titleId}`}
+                                                    value={item}
+                                                    checked={resetKind === item}
+                                                    disabled={running}
+                                                    onChange={() => { setResetKind(item); setAck(false); }}
+                                                    data-testid={`bot-computer-reset-kind-${item}`}
+                                                />
+                                                <span>{copy.name}</span>
+                                                <Description lines={copy.description} />
+                                            </label>
+                                        );
+                                    })}
+                                </fieldset>
+                            ) : null}
                             {pending === 'reset' && !running ? (
                                 <label className="bot-llm-dialog__radio bot-computer__ack">
                                     <input type="checkbox" checked={ack} onChange={e => setAck(e.target.checked)} data-testid="bot-computer-reset-ack" />
-                                    <span>{action.confirmButton}</span>
+                                    <span>{kindNeedsAck && kindCopy?.ack ? kindCopy.ack : action.confirmButton}</span>
                                 </label>
                             ) : null}
-                            {running ? <p className="bot-computer__progress" role="status" data-testid="bot-computer-working">{action.working}</p> : null}
+                            {running ? <p className="bot-computer__progress" role="status" data-testid="bot-computer-working">{kindCopy?.working ?? action.working}</p> : null}
                         </div>
                         <div className="modal-footer custom-dialog__footer">
                             <button type="button" className="btn-secondary" disabled={running} onClick={() => { setConfirm(null); setAck(false); onCancelConfirm(); }}>{labels.cancel}</button>
@@ -189,9 +238,9 @@ export function BotComputerSettingsDialog({ labels, state, working, busy, notice
                                 className={pending === 'reset' ? 'btn-secondary btn-danger' : 'btn-primary'}
                                 data-testid={`bot-computer-confirm-${pending}-go`}
                                 disabled={!canConfirm}
-                                onClick={() => { if (canConfirm) { setConfirm(null); onRun(pending, busy === pending); } }}
+                                onClick={() => { if (canConfirm) { setConfirm(null); onRun(pending, busy === pending, pending === 'reset' && kindCopy ? resetKind : undefined); } }}
                             >
-                                {busy === pending ? action.forceButton : action.button}
+                                {busy === pending ? action.forceButton : (kindCopy?.button ?? action.button)}
                             </button>
                         </div>
                     </>

@@ -560,6 +560,9 @@ func Handler(svc *Service, token, stateDir string, proxyKeys *ProxyKeySource, eg
 				CPUs     string `json:"cpus"`
 				ShmSize  string `json:"shm_size"`
 				Force    bool   `json:"force"`
+				// Kind is the reset kind: software (default), system or
+				// factory. An unknown kind is a 400. Restart ignores it.
+				Kind string `json:"kind"`
 			}
 			if !decodeBody(w, r, &in) {
 				return
@@ -571,7 +574,7 @@ func Handler(svc *Service, token, stateDir string, proxyKeys *ProxyKeySource, eg
 				err error
 			)
 			if action == "reset" {
-				out, err = svc.Reset(r.Context(), spec, in.Force)
+				out, err = svc.ResetMode(r.Context(), spec, in.Force, in.Kind)
 			} else {
 				out, err = svc.Restart(r.Context(), spec, in.Force)
 			}

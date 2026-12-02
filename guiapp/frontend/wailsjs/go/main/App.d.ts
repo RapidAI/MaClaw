@@ -2836,7 +2836,7 @@ export function UseCloudDesktop():Promise<void>;
 
 export function RestartDesktopComputer(arg1:boolean):Promise<{ ok: boolean; busy: boolean; action?: string; status?: string; backup?: string; message?: string }>;
 
-export function ResetDesktopComputer(arg1:boolean):Promise<{ ok: boolean; busy: boolean; action?: string; status?: string; backup?: string; message?: string }>;
+export function ResetDesktopComputer(arg1:boolean, arg2:string):Promise<{ ok: boolean; busy: boolean; action?: string; status?: string; backup?: string; message?: string }>;
 
 export function GetDesktopProxyMode():Promise<{ mode: string; user_mode: string; tenant_default: string; locked: boolean; applied: boolean; warning?: string; intranet?: boolean }>;
 
