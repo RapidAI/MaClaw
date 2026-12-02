@@ -21,6 +21,12 @@ func SSHConnect(deps SSHToolDeps, args map[string]interface{}) string {
 		return scopeErr.Error()
 	}
 
+	// Work on a shallow copy: label resolution back-fills port/auth_method/
+	// key_path/fingerprint into the map, and the caller's args are the model's
+	// original tool call — audit logs and replays must see the model's intent,
+	// not the resolved values.
+	args = shallowCopyStringInterfaceMap(args)
+
 	host := strArg(args, "host")
 	user := strArg(args, "user")
 	label := strArg(args, "label")
@@ -351,6 +357,18 @@ func SSHExec(deps SSHToolDeps, args map[string]interface{}) string {
 	}
 
 	return fmt.Sprintf("%s[%s] 状态: %s\n$ %s\n%s", reconnectNote, sessionID, string(status), command, output)
+}
+
+// shallowCopyStringInterfaceMap copies the top level of a tool-args map.
+func shallowCopyStringInterfaceMap(args map[string]interface{}) map[string]interface{} {
+	if args == nil {
+		return map[string]interface{}{}
+	}
+	out := make(map[string]interface{}, len(args)+4)
+	for k, v := range args {
+		out[k] = v
+	}
+	return out
 }
 
 // needsBase64Wrapping reports whether a command is likely to break under
