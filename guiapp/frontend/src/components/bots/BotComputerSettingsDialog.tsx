@@ -118,6 +118,9 @@ export function BotComputerSettingsDialog({ labels, state, working, busy, notice
     const ask = (action: DesktopComputerAction) => {
         askedFromRef.current = action;
         setAck(false);
+        // Reset the kind too: re-opening the question must start from the
+        // default, otherwise a cancelled factory choice would still be armed.
+        setResetKind('software');
         setConfirm(action);
     };
 
@@ -138,9 +141,12 @@ export function BotComputerSettingsDialog({ labels, state, working, busy, notice
         if (showConfirm) {
             // Running disables every control, so the container is the only
             // thing left to hold focus until the action reports back.
-            const target = dialog.querySelector<HTMLElement>(
-                '[data-testid="bot-computer-reset-ack"], [data-testid^="bot-computer-confirm-"][data-testid$="-go"]',
-            );
+            // Priority, not document order: the factory acknowledgement is the
+            // thing the user must read first; without it the selected kind
+            // radio is the natural landing spot, then the confirm button.
+            const target = dialog.querySelector<HTMLElement>('[data-testid="bot-computer-reset-ack"]')
+                ?? dialog.querySelector<HTMLElement>('[data-testid^="bot-computer-reset-kind-"]:checked')
+                ?? dialog.querySelector<HTMLElement>('[data-testid^="bot-computer-confirm-"][data-testid$="-go"]');
             (running || !target ? dialog : target).focus({ preventScroll: true });
             return;
         }
@@ -223,10 +229,10 @@ export function BotComputerSettingsDialog({ labels, state, working, busy, notice
                                     })}
                                 </fieldset>
                             ) : null}
-                            {pending === 'reset' && !running ? (
+                            {pending === 'reset' && !running && kindNeedsAck ? (
                                 <label className="bot-llm-dialog__radio bot-computer__ack">
                                     <input type="checkbox" checked={ack} onChange={e => setAck(e.target.checked)} data-testid="bot-computer-reset-ack" />
-                                    <span>{kindNeedsAck && kindCopy?.ack ? kindCopy.ack : action.confirmButton}</span>
+                                    <span>{kindCopy?.ack}</span>
                                 </label>
                             ) : null}
                             {running ? <p className="bot-computer__progress" role="status" data-testid="bot-computer-working">{kindCopy?.working ?? action.working}</p> : null}

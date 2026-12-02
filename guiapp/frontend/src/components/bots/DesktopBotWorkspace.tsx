@@ -1544,31 +1544,28 @@ ${command}`,
             pcReset: 'Reset computer',
             pcResetShort: 'Reset',
             pcResetDesc: [
-                'Like installing a fresh computer with the latest system, then moving your data back.',
-                'Kept: website logins and browser data (yours and your MBots\'), and the files in your home folder.',
-                'Not kept: all software you installed yourself and all system settings. The computer returns to its factory state. (The administrator keeps one backup of the old software.)',
+                'Rebuilds part or all of this computer from the current system image; you choose how much is kept below.',
                 'Open windows close, and tasks MBots are running on this computer are interrupted.',
                 'Takes about 1–3 minutes (longer if a new system has to be downloaded).',
                 'Use this only when restarting does not fix the problem.',
             ],
             pcResetConfirm: 'Reset the cloud computer?',
-            pcResetAck: 'I understand all software I installed and system settings will be removed (factory state)',
             pcResetForce: 'Interrupt and reset',
-            pcResetWorking: 'Resetting… saving website logins, restoring factory state and moving your data back. Please keep this window open.',
-            pcResetDone: 'Reset finished. Website logins and home-folder files are in place; the computer is back to factory state.',
+            pcResetWorking: 'Resetting software… keeping website logins and your files, clearing changes written outside the data volumes and rebuilding /opt and /usr/local from the current image. Please keep this window open.',
             pcResetSoftware: 'Software reset (default)',
             pcResetSoftwareDesc: [
-                'Kept: website logins and browser data (yours and your bots\'), the files in your home folder, and the system packages.',
-                'Cleared: all software you installed yourself and all system settings. (The administrator keeps one backup of the old software.)',
+                'Kept: website logins and browser data (yours and your bots\'), the files in your home folder, apt-installed software and system settings.',
+                'Cleared: software you installed outside apt (in /opt and /usr/local), plus changes written into the system outside the data volumes. (The administrator keeps one backup.)',
             ],
             pcResetSoftwareGo: 'Software reset',
+            pcResetSoftwareDone: 'Software reset finished. Website logins, home-folder files, apt-installed software and system settings are in place; software installed outside apt (/opt and /usr/local) and system changes written outside the data volumes were rebuilt from the current image.',
             pcResetSystem: 'System reset',
             pcResetSystemDesc: [
                 'Kept: website logins and browser data (yours and your bots\'), and the files in your home folder.',
-                'Cleared: all software you installed, all system settings, and the system-level changes (/usr, /etc, installed packages, apt state). Everything returns to the current desktop image. (The administrator keeps one backup.)',
+                'Cleared: everything a software reset clears, plus apt-installed software and system settings (/usr, /etc, dpkg and apt state). Everything returns to the current desktop image. (The administrator keeps one backup.)',
             ],
             pcResetSystemGo: 'System reset',
-            pcResetSystemWorking: 'Resetting the system… saving website logins, then rebuilding the system from the current image. Please keep this window open.',
+            pcResetSystemWorking: 'Resetting the system… keeping website logins and your files, then rebuilding the system from the current image. Please keep this window open.',
             pcResetSystemDone: 'System reset finished. Website logins and home-folder files are in place; the system matches the current image.',
             pcResetFactory: 'Restore factory settings',
             pcResetFactoryDesc: [
@@ -1874,35 +1871,32 @@ ${command}`,
             pcReset: '重設電腦',
             pcResetShort: '重設',
             pcResetDesc: [
-                '像用最新的系統重新裝一台電腦，再把你的資料搬回去。',
-                '保留：網站登入和瀏覽器資料（含所有 MBot 的）、主資料夾檔案。',
-                '不保留：所有自己安裝的軟體和系統設定，恢復成出廠狀態（管理員會保留一份舊軟體的備份）。',
+                '按目前系統映像重建這台電腦的一部分或全部，保留多少由你在下方選擇。',
                 '打開的視窗會關閉，這台電腦上 MBot 正在執行的任務會中斷。',
                 '約需 1–3 分鐘（若需下載新系統會更久）。',
                 '重新啟動解決不了問題時再用。',
             ],
             pcResetConfirm: '確定重設雲端電腦？',
-            pcResetAck: '我知道所有自己安裝的軟體和系統設定都會清除，恢復成出廠狀態',
             pcResetForce: '中斷任務並重設',
-            pcResetWorking: '正在重設…先儲存網站登入，再安裝新系統並搬回你的資料，請勿關閉視窗。',
-            pcResetDone: '重設完成，網站登入和主資料夾檔案已保留，電腦已恢復出廠狀態。',
+            pcResetWorking: '正在軟體重設…保留網站登入和你的檔案，清除寫在資料卷之外的系統改動，並按目前映像重建 /opt 和 /usr/local，請勿關閉視窗。',
             pcResetSoftware: '軟體重設（預設）',
             pcResetSoftwareDesc: [
-                '保留：網站登入和瀏覽器資料（含所有 Bot 的）、主資料夾檔案、系統套件。',
-                '清除：所有自己安裝的軟體和系統設定（管理員會保留一份舊軟體的備份）。',
+                '保留：網站登入和瀏覽器資料（含所有 Bot 的）、主資料夾檔案、apt 安裝的軟體和系統設定。',
+                '清除：在 apt 以外自己安裝的軟體（/opt 和 /usr/local），以及寫在資料卷之外的系統改動（管理員會保留一份備份）。',
             ],
             pcResetSoftwareGo: '軟體重設',
+            pcResetSoftwareDone: '軟體重設完成，網站登入、主資料夾檔案、apt 安裝的軟體和系統設定都已保留；apt 以外安裝的軟體（/opt 和 /usr/local）和寫在資料卷之外的系統改動已按目前映像重建。',
             pcResetSystem: '系統重設',
             pcResetSystemDesc: [
                 '保留：網站登入和瀏覽器資料（含所有 Bot 的）、主資料夾檔案。',
-                '清除：所有自己安裝的軟體、系統設定，以及系統層面的變更（/usr、/etc、已安裝套件、apt 記錄），全部恢復成目前桌面映像的樣子（管理員會保留一份備份）。',
+                '清除：軟體重設會清除的全部內容，以及 apt 安裝的軟體和系統設定（/usr、/etc、dpkg 與 apt 記錄），全部恢復成目前桌面映像的樣子（管理員會保留一份備份）。',
             ],
             pcResetSystemGo: '系統重設',
-            pcResetSystemWorking: '正在系統重設…先儲存網站登入，再按目前映像重建系統，請勿關閉視窗。',
+            pcResetSystemWorking: '正在系統重設…保留網站登入和你的檔案，再按目前映像重建系統，請勿關閉視窗。',
             pcResetSystemDone: '系統重設完成，網站登入和主資料夾檔案已保留，系統已恢復成目前映像的樣子。',
             pcResetFactory: '恢復出廠',
             pcResetFactoryDesc: [
-                '清除：所有自己安裝的軟體、系統設定、系統層面的變更，以及網站登入、瀏覽器資料和主資料夾檔案——全部恢復成目前桌面映像的出廠狀態（管理員會保留一份備份）。',
+                '清除：系統重設會清除的全部內容，以及網站登入、瀏覽器資料和主資料夾檔案——整台電腦恢復成目前桌面映像的出廠狀態（管理員會保留一份備份）。',
                 '之後你和 Bot 都要重新登入每個網站。',
             ],
             pcResetFactoryGo: '恢復出廠',
@@ -2202,35 +2196,32 @@ ${command}`,
         pcReset: '重置电脑',
         pcResetShort: '重置',
         pcResetDesc: [
-            '像用最新的系统重新装一台电脑，再把你的数据搬回去。',
-            '保留：网站登录和浏览器资料（包括所有 MBot 的）、主目录文件。',
-            '不保留：所有自己安装的软件和系统设置，恢复成出厂状态（管理员会保留一份旧软件的备份）。',
+            '按当前系统镜像重建这台电脑的一部分或全部，保留多少由你在下方选择。',
             '打开的窗口会关闭，这台电脑上 MBot 正在跑的任务会中断。',
             '约需 1–3 分钟（如需下载新系统会更久）。',
             '重启解决不了问题时再用。',
         ],
         pcResetConfirm: '确定重置云电脑？',
-        pcResetAck: '我知道所有自己安装的软件和系统设置都会清除，恢复成出厂状态',
         pcResetForce: '中断任务并重置',
-        pcResetWorking: '正在重置…先保存网站登录，再装好新系统并搬回你的数据，请不要关闭窗口。',
-        pcResetDone: '重置完成，网站登录和主目录文件已保留，电脑已恢复出厂状态。',
+        pcResetWorking: '正在软件重置…保留网站登录和你的文件，清除写在数据卷之外的系统改动，并按当前镜像重建 /opt 和 /usr/local，请不要关闭窗口。',
         pcResetSoftware: '软件重置（默认）',
         pcResetSoftwareDesc: [
-            '保留：网站登录和浏览器资料（包括所有 Bot 的）、主目录文件、系统软件包。',
-            '清除：所有自己安装的软件和系统设置（管理员会保留一份旧软件的备份）。',
+            '保留：网站登录和浏览器资料（包括所有 Bot 的）、主目录文件、apt 安装的软件和系统设置。',
+            '清除：在 apt 以外自己安装的软件（/opt 和 /usr/local），以及写在数据卷之外的系统改动（管理员会保留一份备份）。',
         ],
         pcResetSoftwareGo: '软件重置',
+        pcResetSoftwareDone: '软件重置完成，网站登录、主目录文件、apt 安装的软件和系统设置都已保留；apt 以外安装的软件（/opt 和 /usr/local）和写在数据卷之外的系统改动已按当前镜像重建。',
         pcResetSystem: '系统重置',
         pcResetSystemDesc: [
             '保留：网站登录和浏览器资料（包括所有 Bot 的）、主目录文件。',
-            '清除：所有自己安装的软件、系统设置，以及系统层面的变更（/usr、/etc、已安装软件包、apt 记录），全部恢复成当前桌面镜像的样子（管理员会保留一份备份）。',
+            '清除：软件重置会清除的全部内容，以及 apt 安装的软件和系统设置（/usr、/etc、dpkg 与 apt 记录），全部恢复成当前桌面镜像的样子（管理员会保留一份备份）。',
         ],
         pcResetSystemGo: '系统重置',
-        pcResetSystemWorking: '正在系统重置…先保存网站登录，再按当前镜像重建系统，请不要关闭窗口。',
+        pcResetSystemWorking: '正在系统重置…保留网站登录和你的文件，再按当前镜像重建系统，请不要关闭窗口。',
         pcResetSystemDone: '系统重置完成，网站登录和主目录文件已保留，系统已恢复成当前镜像的样子。',
         pcResetFactory: '恢复出厂',
         pcResetFactoryDesc: [
-            '清除：所有自己安装的软件、系统设置、系统层面的变更，以及网站登录、浏览器资料和主目录文件——全部恢复成当前桌面镜像的出厂状态（管理员会保留一份备份）。',
+            '清除：系统重置会清除的全部内容，以及网站登录、浏览器资料和主目录文件——整台电脑恢复成当前桌面镜像的出厂状态（管理员会保留一份备份）。',
             '之后你和 Bot 都要重新登录每个网站。',
         ],
         pcResetFactoryGo: '恢复出厂',
@@ -6456,7 +6447,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                 return;
             }
             setPcNoticeTone('success');
-            setPcNotice(action === 'reset' ? (kind === 'factory' ? text.pcResetFactoryDone : kind === 'system' ? text.pcResetSystemDone : text.pcResetDone) : text.pcRestartDone);
+            setPcNotice(action === 'reset' ? (kind === 'factory' ? text.pcResetFactoryDone : kind === 'system' ? text.pcResetSystemDone : text.pcResetSoftwareDone) : text.pcRestartDone);
         } catch (error) {
             if (gen !== loadGen.current) return;
             setPcNoticeTone('error');
@@ -9823,12 +9814,12 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                             },
                             reset: {
                                 name: text.pcReset, button: text.pcReset, short: text.pcResetShort, description: text.pcResetDesc,
-                                confirmTitle: pcState.intranet ? text.pcIntranetResetConfirm : text.pcResetConfirm, confirmButton: text.pcResetAck, forceButton: text.pcResetForce,
+                                confirmTitle: pcState.intranet ? text.pcIntranetResetConfirm : text.pcResetConfirm, confirmButton: text.pcReset, forceButton: text.pcResetForce,
                                 working: text.pcResetWorking,
                             },
                         },
                         resetDisabled: text.pcResetDisabled,
-                        resetKinds: pcState.intranet ? undefined : {
+                        resetKinds: {
                             software: {
                                 name: text.pcResetSoftware,
                                 description: text.pcResetSoftwareDesc,
@@ -9862,7 +9853,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                     tabs={<BotSettingsTabs active="computer" labels={settingsTabLabels} disabled={pcWorking !== null} onSelect={switchSettingsTab} />}
                     onClose={() => { if (!pcWorking) { setPcOpen(false); setPcBusy(null); } }}
                     onCancelConfirm={() => setPcBusy(null)}
-                    onRun={(action, force) => { void runComputerAction(action, force); }}
+                    onRun={(action, force, kind) => { void runComputerAction(action, force, kind); }}
                 />
             ) : null}
         </section>

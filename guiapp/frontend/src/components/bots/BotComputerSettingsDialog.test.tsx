@@ -99,6 +99,20 @@ describe('BotComputerSettingsDialog', () => {
         expect(onRun).toHaveBeenCalledWith('reset', false, 'factory');
     });
 
+    // Re-opening the confirm step must start from the default kind. A
+    // cancelled factory choice that stayed armed would be one click away from
+    // wiping the machine.
+    it('resets the kind back to software when the question is asked again', () => {
+        renderDialog();
+        fireEvent.click(screen.getByTestId('bot-computer-reset'));
+        fireEvent.click(screen.getByTestId('bot-computer-reset-kind-factory'));
+        expect((screen.getByTestId('bot-computer-reset-kind-factory') as HTMLInputElement).checked).toBe(true);
+        fireEvent.click(screen.getByText('取消'));
+        fireEvent.click(screen.getByTestId('bot-computer-reset'));
+        expect((screen.getByTestId('bot-computer-reset-kind-software') as HTMLInputElement).checked).toBe(true);
+        expect((screen.getByTestId('bot-computer-reset-kind-factory') as HTMLInputElement).checked).toBe(false);
+    });
+
     // Restart never carries a kind, even though the type allows it.
     it('restart confirm does not show the reset kind choice', () => {
         const { onRun } = renderDialog();
@@ -246,7 +260,11 @@ describe('BotComputerSettingsDialog', () => {
         cleanup();
         renderDialog();
         fireEvent.click(screen.getByTestId('bot-computer-reset'));
-        expect(document.activeElement).toBe(screen.getByTestId('bot-computer-reset-ack'));
+        // Software (the default kind) has no acknowledgement checkbox, so the
+        // focus lands on the first kind choice instead.
+        expect(document.activeElement).toBe(screen.getByTestId('bot-computer-reset-kind-software'));
+        fireEvent.click(screen.getByTestId('bot-computer-reset-kind-factory'));
+        expect(screen.getByTestId('bot-computer-reset-ack')).toBeTruthy();
     });
 
     it('gives focus back to the button that asked when the question is dismissed', () => {
