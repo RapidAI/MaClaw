@@ -563,11 +563,9 @@ func SSHSudoPrepare(deps SSHToolDeps, args map[string]interface{}) string {
 		return reason
 	}
 
-	ok, msg := deps.BGTaskMgr.EnsureSudoToken(sessionID)
-	if ok {
-		return fmt.Sprintf("%s", msg)
-	}
-	return fmt.Sprintf("%s", msg)
+	// EnsureSudoToken's message already carries the success/failure detail.
+	_, msg := deps.BGTaskMgr.EnsureSudoToken(sessionID)
+	return msg
 }
 
 // SSHUpload uploads a local file/directory to the remote server via SFTP.
