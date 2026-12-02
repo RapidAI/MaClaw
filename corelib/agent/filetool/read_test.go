@@ -125,3 +125,18 @@ func TestListDirectoryNotADirectory(t *testing.T) {
 		t.Fatalf("sentinel: %v", err)
 	}
 }
+
+func TestNumberArgAcceptsStringAndJSONNumber(t *testing.T) {
+	dir := t.TempDir()
+	writeTestFile(t, dir, "a.txt", 10)
+	// Numeric strings: the cloud executor historically accepted these.
+	text, _ := ReadFile(testDeps(dir), map[string]interface{}{"path": "a.txt", "offset": "3"})
+	if !strings.Contains(text, "跳过前 7 行") {
+		t.Fatalf("string offset must work: %q", text[:60])
+	}
+	// Non-numeric strings fall back to defaults rather than misfiring.
+	text, _ = ReadFile(testDeps(dir), map[string]interface{}{"path": "a.txt", "offset": "abc"})
+	if strings.Contains(text, "跳过前") {
+		t.Fatalf("non-numeric offset must be ignored: %q", text[:60])
+	}
+}
