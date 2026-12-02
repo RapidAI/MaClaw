@@ -775,3 +775,217 @@ func TestSharedWorkflowImplementationLoopLevelSuccessfulDelegateFinalizes(t *tes
 		t.Fatalf("exactly one delegate execution expected, got %d", result.ToolCalls)
 	}
 }
+
+// sharedWorkflowImplementationSemanticSurface harnesses the production
+// semantic planning path for a coding-workflow implementation turn: real
+// classification, real owner context, real grant issuance. The visible
+// closure must be the closed contract — delegate handoff plus read access,
+// nothing else.
+func sharedWorkflowImplementationSemanticSurface(t *testing.T, handler *IMMessageHandler, ownerID, turnID string) (*semanticCallSurface, []map[string]interface{}) {
+	t.Helper()
+	defs, surface, handled, err := handler.semanticCallSurfaceForSharedTurnWithContextAndIdentityAndClassificationAndAttachments(
+		withSemanticWorkflowPolicyOwner(withSemanticWorkflowLoop(context.Background(), true), ownerID),
+		ownerID, "实现当前任务", "desktop", "root-"+turnID, turnID,
+		ptrClassification(workflowPhaseClassification(intent.LabelWorkflowTask, intent.LabelCoding)), nil,
+	)
+	if err != nil || !handled || surface == nil {
+		t.Fatalf("implementation semantic surface: handled=%v surface=%v err=%v", handled, surface != nil, err)
+	}
+	names := map[string]bool{}
+	for _, d := range defs {
+		if fn, ok := d["function"].(map[string]interface{}); ok {
+			names[fn["name"].(string)] = true
+		}
+	}
+	if !names["delegate_task"] || !names["read_file"] || len(names) != 2 {
+		t.Fatalf("implementation visible closure = %v, want exactly delegate_task+read_file", names)
+	}
+	return surface, defs
+}
+
+// TestSharedWorkflowSemanticLoopSuccessfulDelegateFinalizes is the
+// production-primary-path counterpart of the legacy-surface trilogy: a
+// semantic-managed implementation turn (the path live in production
+// regardless of the pilot flag) delegates through the governed grant, the
+// structured success retires the DAG selection, and the summary finalizes
+// clean.
+func TestSharedWorkflowSemanticLoopSuccessfulDelegateFinalizes(t *testing.T) {
+	userID := "shared-workflow-semantic-loop-success-user"
+	handler := startSharedWorkflowPilotCoding(t, userID)
+	handler.app.unifiedClassifier = testHandlerWithDelegateGate(intent.LabelCoding, "coding").app.unifiedClassifier
+	handler.registry = NewToolRegistry()
+	registerBuiltinTools(handler.registry, handler)
+	registerNonCodeTools(handler.registry, &App{testHomeDir: t.TempDir()})
+	wf := handler.getWorkflowV2()
+	if wf == nil || wf.machine == nil {
+		t.Fatal("workflow V2 machine should be available")
+	}
+	wf.machine.SetActivePhaseForTest(userID, 3)
+
+	original := runTaskWithSubAgent
+	defer func() { runTaskWithSubAgent = original }()
+	stubInvoked := false
+	runTaskWithSubAgent = func(handler *IMMessageHandler, cfg corelib.MaclawLLMConfig, httpClient *http.Client, task *TaskItem, projectPath, reqCtx, designCtx string, prevOutputs []string, loopCtx *LoopContext, onToken func(string), onProgress func(string)) *CodingSubAgentResult {
+		stubInvoked = true
+		return &CodingSubAgentResult{Status: TaskExecPassed, Summary: "implementation complete: all tasks pass verification"}
+	}
+
+	var mu sync.Mutex
+	callCount := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		callCount++
+		n := callCount
+		mu.Unlock()
+		if n == 1 {
+			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"delegating","tool_calls":[{"id":"tc1","type":"function","function":{"name":"delegate_task","arguments":"{\"agent\":\"coding_workflow\",\"request\":\"implement it\"}"}}]},"finish_reason":"tool_calls"}]}`)
+			return
+		}
+		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"Implementation complete: the coding agent finished all approved tasks."},"finish_reason":"stop"}]}`)
+	}))
+	defer server.Close()
+
+	surface, defs := sharedWorkflowImplementationSemanticSurface(t, handler, userID, "turn-semantic-success")
+	cb := &sharedAgentLoopCallbacks{
+		handler:         handler,
+		userID:          userID,
+		loopCtx:         &LoopContext{WorkflowAgentLoop: true},
+		llmCfg:          corelib.MaclawLLMConfig{URL: server.URL, Model: "test", Key: "k"},
+		maxIter:         30,
+		systemPrompt:    "sys",
+		tools:           defs,
+		semanticSurface: surface,
+	}
+	result := agent.RunLoop(cb, "implement the project", nil, server.Client(), cb)
+	if result.HardExit || result.Error != "" {
+		t.Fatalf("semantic success path must finalize cleanly, got %+v", result)
+	}
+	if !strings.Contains(result.Text, "Implementation complete") {
+		t.Fatalf("summary must be the answer, got %q", result.Text)
+	}
+	if !cb.codingWorkflowDelegateDone || cb.codingWorkflowDelegateFailed {
+		t.Fatalf("guard state done=%v failed=%v", cb.codingWorkflowDelegateDone, cb.codingWorkflowDelegateFailed)
+	}
+	if !stubInvoked {
+		t.Fatal("delegate must execute through the CodingSubAgent seam inside the semantic surface")
+	}
+}
+
+// TestSharedWorkflowSemanticLoopNeverDelegateEndsAsToolingError exercises the
+// exact seam rounds four through six fixed: in the semantic path the closed
+// contract's one required effect is the handoff itself, and the routed-work
+// ladder — not the generic unsettled-effect guard — must own every stop.
+func TestSharedWorkflowSemanticLoopNeverDelegateEndsAsToolingError(t *testing.T) {
+	userID := "shared-workflow-semantic-loop-never-user"
+	handler := startSharedWorkflowPilotCoding(t, userID)
+	handler.registry = NewToolRegistry()
+	registerBuiltinTools(handler.registry, handler)
+	registerNonCodeTools(handler.registry, &App{testHomeDir: t.TempDir()})
+	wf := handler.getWorkflowV2()
+	if wf == nil || wf.machine == nil {
+		t.Fatal("workflow V2 machine should be available")
+	}
+	wf.machine.SetActivePhaseForTest(userID, 3)
+
+	var mu sync.Mutex
+	sawActionPrompt := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		if strings.Contains(string(body), "delegate_task(agent=") {
+			sawActionPrompt = true
+		}
+		mu.Unlock()
+		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"I will start implementing the project now."},"finish_reason":"stop"}]}`)
+	}))
+	defer server.Close()
+
+	surface, defs := sharedWorkflowImplementationSemanticSurface(t, handler, userID, "turn-semantic-never")
+	cb := &sharedAgentLoopCallbacks{
+		handler:         handler,
+		userID:          userID,
+		loopCtx:         &LoopContext{WorkflowAgentLoop: true},
+		llmCfg:          corelib.MaclawLLMConfig{URL: server.URL, Model: "test", Key: "k"},
+		maxIter:         30,
+		systemPrompt:    "sys",
+		tools:           defs,
+		semanticSurface: surface,
+	}
+	result := agent.RunLoop(cb, "implement the project", nil, server.Client(), cb)
+	if !result.HardExit || !strings.Contains(result.Error, "Workflow tooling error") {
+		t.Fatalf("semantic never-delegate must hard-exit as the tooling failure, got %+v", result)
+	}
+	if strings.Contains(result.Error, "required_effect_unsettled") {
+		t.Fatalf("the ladder owns implementation stops in the semantic path: %q", result.Error)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !sawActionPrompt {
+		t.Fatal("the delegate_task corrective prompt must reach the conversation in the semantic path")
+	}
+}
+
+// TestSharedWorkflowSemanticLoopFailedDelegateReportFinalizes drives the
+// semantic-path failure chain: the DAG records the structured failure, the
+// grant retires, the guard releases, and the honest report finalizes.
+func TestSharedWorkflowSemanticLoopFailedDelegateReportFinalizes(t *testing.T) {
+	userID := "shared-workflow-semantic-loop-failed-user"
+	handler := startSharedWorkflowPilotCoding(t, userID)
+	handler.app.unifiedClassifier = testHandlerWithDelegateGate(intent.LabelCoding, "coding").app.unifiedClassifier
+	handler.registry = NewToolRegistry()
+	registerBuiltinTools(handler.registry, handler)
+	registerNonCodeTools(handler.registry, &App{testHomeDir: t.TempDir()})
+	wf := handler.getWorkflowV2()
+	if wf == nil || wf.machine == nil {
+		t.Fatal("workflow V2 machine should be available")
+	}
+	wf.machine.SetActivePhaseForTest(userID, 3)
+
+	original := runTaskWithSubAgent
+	defer func() { runTaskWithSubAgent = original }()
+	stubInvoked := false
+	runTaskWithSubAgent = func(handler *IMMessageHandler, cfg corelib.MaclawLLMConfig, httpClient *http.Client, task *TaskItem, projectPath, reqCtx, designCtx string, prevOutputs []string, loopCtx *LoopContext, onToken func(string), onProgress func(string)) *CodingSubAgentResult {
+		stubInvoked = true
+		return &CodingSubAgentResult{Status: TaskExecFailed, Summary: "implementation incomplete: compile errors remain"}
+	}
+
+	var mu sync.Mutex
+	callCount := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		callCount++
+		n := callCount
+		mu.Unlock()
+		if n == 1 {
+			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"delegating","tool_calls":[{"id":"tc1","type":"function","function":{"name":"delegate_task","arguments":"{\"agent\":\"coding_workflow\",\"request\":\"implement it\"}"}}]},"finish_reason":"tool_calls"}]}`)
+			return
+		}
+		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"Implementation failed: the coding agent reported compile errors that remain unresolved."},"finish_reason":"stop"}]}`)
+	}))
+	defer server.Close()
+
+	surface, defs := sharedWorkflowImplementationSemanticSurface(t, handler, userID, "turn-semantic-failed")
+	cb := &sharedAgentLoopCallbacks{
+		handler:         handler,
+		userID:          userID,
+		loopCtx:         &LoopContext{WorkflowAgentLoop: true},
+		llmCfg:          corelib.MaclawLLMConfig{URL: server.URL, Model: "test", Key: "k"},
+		maxIter:         30,
+		systemPrompt:    "sys",
+		tools:           defs,
+		semanticSurface: surface,
+	}
+	result := agent.RunLoop(cb, "implement the project", nil, server.Client(), cb)
+	if strings.Contains(result.Error, "required_effect_unsettled") {
+		t.Fatalf("honest failure report must not hard-exit in the semantic path: %+v", result)
+	}
+	if strings.Contains(result.Error+result.Text, "Workflow tooling error") {
+		t.Fatalf("delegated-then-failed must not end as the never-delegated error: %+v", result)
+	}
+	if !cb.codingWorkflowDelegateFailed || cb.codingWorkflowDelegateDone {
+		t.Fatalf("guard state done=%v failed=%v", cb.codingWorkflowDelegateDone, cb.codingWorkflowDelegateFailed)
+	}
+	if !stubInvoked {
+		t.Fatal("delegate must execute through the CodingSubAgent seam inside the semantic surface")
+	}
+}
