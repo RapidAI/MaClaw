@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/RapidAI/CodeClaw/corelib/agentservice"
 	"github.com/RapidAI/CodeClaw/corelib/intent"
 	"github.com/RapidAI/CodeClaw/corelib/tool"
 	v2 "github.com/RapidAI/CodeClaw/corelib/workflow/v2"
@@ -688,9 +689,18 @@ func TestWorkflowCodingImplementationSemanticPlanDelegatesThroughLegacyHandoff(t
 	if !h.shouldConstrainCodingWorkflowImplementationMainLoop(ownerID) {
 		t.Fatal("setup: implementation phase should activate the coding main-loop constraint")
 	}
+	prevPluginSource := installedPluginCatalogSource
+	t.Cleanup(func() { installedPluginCatalogSource = prevPluginSource })
+	pluginContract, err := agentservice.NewPluginToolContract("hello", "echo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	installedPluginCatalogSource = func() ([]agentservice.PluginToolEntry, agentservice.PluginToolCaller) {
+		return []agentservice.PluginToolEntry{{PluginID: "hello", ToolName: "echo", Contract: pluginContract, InputSchema: map[string]interface{}{"type": "object", "properties": map[string]interface{}{}, "additionalProperties": false}}}, nil
+	}
 
 	prepared, handled, err := h.semanticPlanForTurnWithContextAndClassificationAndAttachments(
-		withSemanticWorkflowPolicyOwner(withSemanticWorkflowLoop(context.Background(), true), ownerID), "semantic-workflow-implementation-caller", "实现当前任务", "desktop", "root-workflow-implementation", "turn-workflow-implementation",
+		withSemanticWorkflowPolicyOwner(withSemanticWorkflowLoop(context.Background(), true), ownerID), "semantic-workflow-implementation-caller", "实现当前任务 echo", "desktop", "root-workflow-implementation", "turn-workflow-implementation",
 		ptrClassification(workflowPhaseClassification(intent.LabelWorkflowTask, intent.LabelCoding)), nil,
 	)
 	if err != nil || !handled || prepared == nil {
@@ -708,6 +718,11 @@ func TestWorkflowCodingImplementationSemanticPlanDelegatesThroughLegacyHandoff(t
 	}
 	if _, ok := semanticSelectionForCapability(prepared.plan, tool.CapabilityFSReadLocal); !ok {
 		t.Fatal("implementation plan cannot read project files for coordination")
+	}
+	for _, selection := range prepared.plan.Selections {
+		if strings.EqualFold(strings.TrimSpace(selection.Provider.Kind), "plugin") {
+			t.Fatalf("implementation plan admitted dynamic plugin provider %+v beside the coding handoff", selection.Provider)
+		}
 	}
 	for _, capability := range []tool.CapabilityID{
 		tool.CapabilityFSWriteLocal,

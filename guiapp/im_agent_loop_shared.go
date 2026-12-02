@@ -2133,6 +2133,12 @@ func soleLiveSemanticGrantByAdapter(surface *semanticCallSurface, adapter string
 }
 
 // sharedAgentLoopCallbacks adapts IMMessageHandler to agent.LoopCallbacks.
+type sharedLegacyToolExecutionOutcome struct {
+	name    string
+	outcome toolOutcome
+	text    string
+}
+
 type sharedAgentLoopCallbacks struct {
 	handler  *IMMessageHandler
 	loopCtx  *LoopContext
@@ -2300,6 +2306,16 @@ type sharedAgentLoopCallbacks struct {
 	// to the model. It is never rebuilt from the registry, history, pins or
 	// BaseTools, so a stale legacy response cannot execute a hidden function.
 	legacySurface legacyToolSurface
+	// legacyToolOutcome carries the structured outcome observed inside
+	// executeToolWithoutSemanticSurface back to the outer executor. The shared
+	// loop otherwise has only the rendered text, and successful-looking failure
+	// prose (notably a CodingSubAgent failure report) is not authority that the
+	// tool succeeded. Uncertain stays uncaptured authority: interactive pauses
+	// and receipt-shaped results still use their existing text protocol. Tool
+	// execution is synchronous on this callback, so the single-slot outcome is
+	// consumed immediately by that call's outer result.
+	legacyToolOutcomeMu sync.Mutex
+	legacyToolOutcome   *sharedLegacyToolExecutionOutcome
 	// skipHostAutoFileDelivery is set for ask_user / record_audio pauses so a
 	// published PDF is not sent while the turn is still waiting on the user.
 	skipHostAutoFileDelivery bool
@@ -5848,6 +5864,7 @@ func (c *sharedAgentLoopCallbacks) executeToolCallWithExecutionContext(name, arg
 		}
 	}
 	result = attachPendingComputerUseModelImage(result)
+	result = c.applyLegacyToolExecutionOutcome(name, result)
 	c.noteLegacySQLDataRead(name, argsJSON, result)
 	return c.finishVisualPreview(name, argsJSON, result)
 }
@@ -6928,6 +6945,7 @@ func (c *sharedAgentLoopCallbacks) executeToolWithoutSemanticSurface(name, argsJ
 	if c == nil || c.handler == nil {
 		return "handler unavailable"
 	}
+	c.clearLegacyToolExecutionOutcome()
 	if rejection := computerUseExecutionRejection(c.loopCtx, c.userText, name); rejection != "" {
 		return rejection
 	}
@@ -7060,6 +7078,7 @@ func (c *sharedAgentLoopCallbacks) executeToolWithoutSemanticSurface(name, argsJ
 		exec.Outcome = toolOutcomeFailed
 		exec.FailureKind = toolFailureHandlerReported
 	}
+	c.noteLegacyToolExecutionOutcome(name, exec.Outcome, exec.Text)
 	if modelDiscoveryExtensionName(name) {
 		c.extensionHostSeen = true
 		c.extensionHostOK = !exec.IsFailure()
@@ -7682,6 +7701,9 @@ func (c *sharedAgentLoopCallbacks) executeDiscoveryExtension(functionName, argsJ
 	if c == nil || !semanticSurfaceIsModelDiscovery(c.semanticSurface) || !modelDiscoveryExtensionName(functionName) {
 		return "", false
 	}
+	if rejected := c.workflowSemanticExecutionRejection(functionName, argsJSON); rejected != "" {
+		return rejected, true
+	}
 	c.extensionHostSeen = false
 	c.extensionHostOK = false
 	result := c.executeToolWithoutSemanticSurface(functionName, argsJSON)
@@ -7709,6 +7731,9 @@ func (c *sharedAgentLoopCallbacks) executeSemanticTool(functionName, argsJSON st
 		return rejected
 	}
 	if c != nil && c.chatTaskHostTool(functionName) {
+		if rejected := c.workflowSemanticExecutionRejection(functionName, argsJSON); rejected != "" {
+			return rejected
+		}
 		return c.executeToolWithoutSemanticSurface(functionName, argsJSON)
 	}
 	if c == nil || c.handler == nil || c.semanticSurface == nil || c.semanticSurface.issuer == nil || c.semanticSurface.executor == nil {
@@ -7857,6 +7882,9 @@ func (c *sharedAgentLoopCallbacks) executeSemanticToolCallWithEpoch(functionName
 		return rejected
 	}
 	if c != nil && c.chatTaskHostTool(functionName) {
+		if rejected := c.workflowSemanticExecutionRejection(functionName, argsJSON); rejected != "" {
+			return rejected
+		}
 		return c.executeToolWithoutSemanticSurface(functionName, argsJSON)
 	}
 	if c == nil || c.handler == nil || c.semanticSurface == nil || c.semanticSurface.issuer == nil || c.semanticSurface.executor == nil || c.semanticSurface.hostCalls == nil {
@@ -7876,6 +7904,9 @@ func (c *sharedAgentLoopCallbacks) executeSemanticToolCallWithEpoch(functionName
 	}
 	if !ok {
 		return semanticGrantRejectMessage("selection_not_authorized")
+	}
+	if rejected := c.workflowSemanticExecutionRejection(functionName, argsJSON); rejected != "" {
+		return rejected
 	}
 	if reason := c.semanticIntakeRejectReason(functionName, argsJSON); reason != "" {
 		return "[system rejected] " + reason
@@ -8193,7 +8224,12 @@ func (c *sharedAgentLoopCallbacks) replanAfterSemanticLifecycleFailure(reasonCod
 	if c == nil || c.handler == nil || c.semanticSurface == nil || !semanticReplanFailureEligible(reasonCode) {
 		return false
 	}
-	ctx, cancel := c.semanticDynamicExecutionContext()
+	// A failure replan is planning, not dynamic dispatch: it must inherit the
+	// same trusted routing facts as the parent turn. In particular the workflow
+	// bit and policy owner decide whether a coding implementation child remains
+	// delegate-only; the bare cancellation context drops both and the subset
+	// validator then either fails closed or, worse, plans against the wrong owner.
+	ctx, cancel := semanticRoutingContext(c.loopCtx)
 	defer cancel()
 	child, definitions, err := c.handler.replanSemanticCallSurfaceWithContext(ctx, c.semanticSurface, reasonCode)
 	if err != nil {
@@ -10976,6 +11012,65 @@ func (c *sharedAgentLoopCallbacks) executeLegacyBoundAdapter(name, argsJSON stri
 	return c.executeToolWithoutSemanticSurface(name, argsJSON)
 }
 
+func (c *sharedAgentLoopCallbacks) clearLegacyToolExecutionOutcome() {
+	if c == nil {
+		return
+	}
+	c.legacyToolOutcomeMu.Lock()
+	c.legacyToolOutcome = nil
+	c.legacyToolOutcomeMu.Unlock()
+}
+
+func (c *sharedAgentLoopCallbacks) noteLegacyToolExecutionOutcome(name string, outcome toolOutcome, text string) {
+	if c == nil {
+		return
+	}
+	c.legacyToolOutcomeMu.Lock()
+	c.legacyToolOutcome = &sharedLegacyToolExecutionOutcome{name: strings.TrimSpace(name), outcome: outcome, text: text}
+	c.legacyToolOutcomeMu.Unlock()
+}
+
+func (c *sharedAgentLoopCallbacks) takeLegacyToolExecutionOutcome(name string) (outcome toolOutcome, text string, captured bool) {
+	if c == nil {
+		return toolOutcomeUncertain, "", false
+	}
+	c.legacyToolOutcomeMu.Lock()
+	defer c.legacyToolOutcomeMu.Unlock()
+	if c.legacyToolOutcome == nil || c.legacyToolOutcome.name != strings.TrimSpace(name) {
+		return toolOutcomeUncertain, "", false
+	}
+	outcome = c.legacyToolOutcome.outcome
+	text = c.legacyToolOutcome.text
+	c.legacyToolOutcome = nil
+	return outcome, text, true
+}
+
+// applyLegacyToolExecutionOutcome restores the structured success bit that the
+// legacy executor already computed but the string-only tool boundary drops.
+// Text classification remains the fallback for host tools that never reached
+// that executor. An exact success may quote failure wording; an exact failure
+// may be phrased as a helpful report. Neither prose shape is the authority.
+func (c *sharedAgentLoopCallbacks) applyLegacyToolExecutionOutcome(name string, result agent.ToolExecutionResult) agent.ToolExecutionResult {
+	outcome, executedText, captured := c.takeLegacyToolExecutionOutcome(name)
+	if !captured {
+		return result
+	}
+	switch outcome {
+	case toolOutcomeSucceeded:
+		// A success bit belongs to the executor's own return text. Artifact
+		// materialization or interactive-marker rewriting can replace that text
+		// with a delivery failure; do not let the original success erase it.
+		if result.Result == executedText {
+			result.Outcome = agent.ToolExecutionOutcomeOK
+		}
+	case toolOutcomeFailed:
+		if result.Outcome == "" || result.Outcome == agent.ToolExecutionOutcomeOK {
+			result.Outcome = agent.ToolExecutionOutcomeError
+		}
+	}
+	return result
+}
+
 // finishSharedToolExecution emits the ACP end event for every post-execution
 // return path. Keeping this centralized prevents artifact shortcuts (notably
 // screenshots) from leaving ACP tool chips permanently in progress.
@@ -11634,7 +11729,8 @@ func (c *sharedAgentLoopCallbacks) ExecuteToolStructured(name, argsJSON string) 
 		defer popComputerUseCallOwner()
 	}
 	text := c.ExecuteTool(name, argsJSON)
-	return attachPendingComputerUseModelImage(classifySharedLoopToolResult(name, text))
+	result := attachPendingComputerUseModelImage(classifySharedLoopToolResult(name, text))
+	return c.applyLegacyToolExecutionOutcome(name, result)
 }
 
 func classifySharedLoopToolText(text string) agent.ToolExecutionResult {

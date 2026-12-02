@@ -1,12 +1,37 @@
 package guiapp
 
 import (
+	"context"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib"
+	"github.com/RapidAI/CodeClaw/corelib/agent"
+	"github.com/RapidAI/CodeClaw/corelib/intent"
+	"github.com/RapidAI/CodeClaw/corelib/tool"
 	workflow "github.com/RapidAI/CodeClaw/corelib/workflow/v2"
 )
+
+type workflowPilotHostCallJournal struct{}
+
+func (workflowPilotHostCallJournal) Acquire(identity tool.HostCallIdentity, grantFingerprint, requestDigest string, now time.Time) (tool.HostCallRecord, tool.HostCallAcquireAction, error) {
+	return tool.HostCallRecord{}, tool.HostCallAcquireConflict, fmt.Errorf("unexpected acquire")
+}
+func (workflowPilotHostCallJournal) MarkAdmitted(identity tool.HostCallIdentity, grantFingerprint, requestDigest string, now time.Time) (tool.HostCallRecord, error) {
+	return tool.HostCallRecord{}, fmt.Errorf("unexpected mark admitted")
+}
+func (workflowPilotHostCallJournal) Complete(identity tool.HostCallIdentity, grantFingerprint, requestDigest, result string, now time.Time) (tool.HostCallRecord, error) {
+	return tool.HostCallRecord{}, fmt.Errorf("unexpected complete")
+}
+func (workflowPilotHostCallJournal) MarkUnknown(identity tool.HostCallIdentity, grantFingerprint, requestDigest string, now time.Time) (tool.HostCallRecord, error) {
+	return tool.HostCallRecord{}, fmt.Errorf("unexpected unknown")
+}
+func (workflowPilotHostCallJournal) ReconcileStale(now time.Time, maxAge time.Duration) (int, error) {
+	return 0, nil
+}
 
 func sharedWorkflowPilotToolCatalog() []map[string]interface{} {
 	return []map[string]interface{}{
@@ -228,5 +253,178 @@ func TestSharedWorkflowSemanticExecutionGateValidatesImplementationArgs(t *testi
 	}
 	if got := cb.workflowSemanticExecutionRejection("delegate_task", `{"agent":"coding_workflow","request":"implement it"}`); got != "" {
 		t.Fatalf("coding_workflow handoff should pass semantic workflow gate, got %q", got)
+	}
+}
+
+func TestSharedWorkflowSemanticJournalPathAppliesExecutionGate(t *testing.T) {
+	userID := "shared-workflow-semantic-journal-gate-user"
+	handler := startSharedWorkflowPilotCoding(t, userID)
+	wf := handler.getWorkflowV2()
+	if wf == nil || wf.machine == nil {
+		t.Fatal("workflow V2 machine should be available")
+	}
+	wf.machine.SetActivePhaseForTest(userID, 3)
+	cb := &sharedAgentLoopCallbacks{
+		handler: handler,
+		userID:  userID,
+		loopCtx: &LoopContext{WorkflowAgentLoop: true},
+		semanticSurface: &semanticCallSurface{
+			issuer:    &tool.InvocationIssuer{},
+			executor:  &tool.PlanExecutor{},
+			hostCalls: workflowPilotHostCallJournal{},
+			grants:    map[string]tool.InvocationGrant{"write_file": {}},
+		},
+	}
+	got := cb.executeSemanticToolCallWithEpoch("write_file", `{"path":"main.go","content":"x"}`, "call-write", "epoch-1")
+	if !strings.Contains(got, "main agent cannot run local project mutation tools") {
+		t.Fatalf("journal semantic path bypassed workflow gate: %q", got)
+	}
+}
+
+func TestSharedWorkflowSemanticPolicyConstraintsUseRuntimeOwner(t *testing.T) {
+	workflowOwner := "shared-workflow-policy-owner-user"
+	handler := startSharedWorkflowPilotCoding(t, workflowOwner)
+	wf := handler.getWorkflowV2()
+	if wf == nil || wf.machine == nil {
+		t.Fatal("workflow V2 machine should be available")
+	}
+	wf.machine.SetActivePhaseForTest(workflowOwner, 3)
+
+	requestCtx := withSemanticWorkflowPolicyOwner(context.Background(), workflowOwner)
+	constraints, err := handler.semanticCapabilityPolicyConstraintsForRequest(requestCtx, "unrelated-principal")
+	if err != nil {
+		t.Fatalf("semanticCapabilityPolicyConstraintsForRequest failed: %v", err)
+	}
+	denied := false
+	for _, constraint := range constraints {
+		if constraint.Effect == "deny" && constraint.Capability == tool.CapabilityBrowserControlWeb {
+			denied = true
+			break
+		}
+	}
+	if !denied {
+		t.Fatalf("runtime-owner full workflow phase must project execution deny constraints, got %+v", constraints)
+	}
+
+	constraints, err = handler.semanticCapabilityPolicyConstraintsForRequest(context.Background(), "unrelated-principal")
+	if err != nil {
+		t.Fatalf("ownerless semanticCapabilityPolicyConstraintsForRequest failed: %v", err)
+	}
+	for _, constraint := range constraints {
+		if constraint.Effect == "deny" && constraint.Capability == tool.CapabilityBrowserControlWeb {
+			t.Fatalf("ownerless principal must not inherit workflow constraints: %+v", constraints)
+		}
+	}
+}
+
+func TestSharedWorkflowLegacyOutcomeOverridesSuccessfulLookingFailureProse(t *testing.T) {
+	cb := &sharedAgentLoopCallbacks{}
+	text := "The step did not finish."
+	cb.noteLegacyToolExecutionOutcome("delegate_task", toolOutcomeFailed, text)
+
+	result := cb.applyLegacyToolExecutionOutcome("delegate_task", agent.ToolExecutionResult{Result: text, Outcome: agent.ToolExecutionOutcomeOK})
+	if result.Outcome != agent.ToolExecutionOutcomeError {
+		t.Fatalf("failed delegate outcome = %q, want error", result.Outcome)
+	}
+	if _, _, captured := cb.takeLegacyToolExecutionOutcome("delegate_task"); captured {
+		t.Fatal("legacy outcome should be consumed by the outer execution result")
+	}
+
+	cb.noteLegacyToolExecutionOutcome("delegate_task", toolOutcomeSucceeded, "finished but quoted 失败 in evidence")
+	result = cb.applyLegacyToolExecutionOutcome("delegate_task", agent.ToolExecutionResult{Result: "finished but quoted 失败 in evidence", Outcome: agent.ToolExecutionOutcomeError})
+	if result.Outcome != agent.ToolExecutionOutcomeOK {
+		t.Fatalf("successful delegate outcome = %q, want ok", result.Outcome)
+	}
+
+	cb.noteLegacyToolExecutionOutcome("send_file", toolOutcomeSucceeded, "file payload ready")
+	result = cb.applyLegacyToolExecutionOutcome("send_file", agent.ToolExecutionResult{Result: "file payload ready but forwarding failed", Outcome: agent.ToolExecutionOutcomeError})
+	if result.Outcome != agent.ToolExecutionOutcomeError {
+		t.Fatalf("post-processed delivery failure was erased by executor success: %q", result.Outcome)
+	}
+}
+
+func TestSharedWorkflowLegacyOutcomePropagatesDelegateFailureThroughExecution(t *testing.T) {
+	original := runTaskWithSubAgent
+	t.Cleanup(func() { runTaskWithSubAgent = original })
+	runTaskWithSubAgent = func(handler *IMMessageHandler, cfg corelib.MaclawLLMConfig, httpClient *http.Client, task *TaskItem, projectPath, reqCtx, designCtx string, prevOutputs []string, loopCtx *LoopContext, onToken func(string), onProgress func(string)) *CodingSubAgentResult {
+		return &CodingSubAgentResult{Status: TaskExecFailed, Summary: "Implementation complete; project files are ready."}
+	}
+
+	userID := "shared-workflow-legacy-delegate-outcome-user"
+	handler := testHandlerWithDelegateGate(intent.LabelCoding, "coding")
+	handler.registry = NewToolRegistry()
+	registerBuiltinTools(handler.registry, handler)
+	cb := &sharedAgentLoopCallbacks{
+		handler: handler,
+		userID:  userID,
+		loopCtx: &LoopContext{UserID: userID},
+	}
+
+	result := cb.executeToolCallWithExecutionContext("delegate_task", `{"agent":"coding_workflow","request":"create app in the current project"}`, "call-delegate", agent.ToolCallExecutionContext{})
+	if !strings.Contains(result.Result, "Implementation complete") {
+		t.Fatalf("delegate result lost the child report: %q", result.Result)
+	}
+	if result.Outcome != agent.ToolExecutionOutcomeError {
+		t.Fatalf("successful-looking failed delegate outcome = %q, want error", result.Outcome)
+	}
+}
+
+func TestSharedWorkflowSemanticHostDispatchCannotBypassExecutionGate(t *testing.T) {
+	userID := "shared-workflow-semantic-host-dispatch-user"
+	handler := startSharedWorkflowPilotCoding(t, userID)
+	wf := handler.getWorkflowV2()
+	if wf == nil || wf.machine == nil {
+		t.Fatal("workflow V2 machine should be available")
+	}
+	wf.machine.SetActivePhaseForTest(userID, 3)
+	cb := &sharedAgentLoopCallbacks{
+		handler: handler,
+		userID:  userID,
+		loopCtx: &LoopContext{WorkflowAgentLoop: true, OfferChatTaskDispatch: true},
+	}
+	got := cb.executeSemanticToolCallWithEpoch(chatTaskToolDispatch, `{"request":"implement directly"}`, "call-dispatch", "epoch-1")
+	if !strings.HasPrefix(strings.TrimSpace(got), "[system rejected]") {
+		t.Fatalf("chat-task host dispatch bypassed workflow gate: %q", got)
+	}
+}
+
+func TestSharedWorkflowSemanticFailureReplanKeepsWorkflowOwner(t *testing.T) {
+	ownerID := "shared-workflow-semantic-replan-owner"
+	callerID := ownerID + "-semantic-caller"
+	handler := startSharedWorkflowPilotCoding(t, ownerID)
+	handler.registry = NewToolRegistry()
+	registerBuiltinTools(handler.registry, handler)
+	registerNonCodeTools(handler.registry, &App{testHomeDir: t.TempDir()})
+	wf := handler.getWorkflowV2()
+	if wf == nil || wf.machine == nil {
+		t.Fatal("workflow V2 machine should be available")
+	}
+	wf.machine.SetActivePhaseForTest(ownerID, 3)
+
+	requestCtx := withSemanticWorkflowPolicyOwner(withSemanticWorkflowLoop(context.Background(), true), ownerID)
+	classification := workflowPhaseClassification(intent.LabelWorkflowTask, intent.LabelCoding)
+	_, parent, handled, err := handler.semanticCallSurfaceForSharedTurnWithContextAndIdentityAndClassificationAndAttachments(
+		requestCtx, callerID, "实现当前任务", "desktop", "root-workflow-replan", "turn-workflow-replan", &classification, nil,
+	)
+	if err != nil || !handled || parent == nil {
+		t.Fatalf("implementation parent surface handled=%v surface=%v err=%v", handled, parent != nil, err)
+	}
+	cb := &sharedAgentLoopCallbacks{
+		handler:         handler,
+		userID:          callerID,
+		loopCtx:         &LoopContext{UserID: callerID, WorkflowAgentLoop: true, Runtime: RuntimeContext{PolicyOwnerID: ownerID}},
+		semanticSurface: parent,
+	}
+	if !cb.replanAfterSemanticLifecycleFailure("dynamic_binding_stale") {
+		t.Fatal("implementation failure replan lost the workflow semantic contract")
+	}
+	if cb.semanticSurface == nil || cb.semanticSurface == parent {
+		t.Fatalf("failure replan did not publish a child surface: %#v", cb.semanticSurface)
+	}
+	if _, ok := semanticSelectionForCapability(cb.semanticSurface.plan, tool.CapabilityAgentDelegateSubtask); !ok {
+		t.Fatal("failure replan dropped the coding workflow delegate")
+	}
+	if selection, ok := semanticSelectionForCapability(cb.semanticSurface.plan, tool.CapabilityFSWriteLocal); ok {
+		t.Fatalf("failure replan re-admitted direct mutation through %s", selection.AdapterName)
 	}
 }

@@ -4018,7 +4018,7 @@ func (h *IMMessageHandler) semanticPlanForTurnWithContextAndClassificationAndAtt
 		})
 	}
 	facts = append(facts, semanticTrustedAudioFacts(audioInputs)...)
-	policyConstraints, err := h.semanticCapabilityPolicyConstraints(userID)
+	policyConstraints, err := h.semanticCapabilityPolicyConstraintsForRequest(requestCtx, userID)
 	if err != nil {
 		return nil, true, fmt.Errorf("resolve IM semantic capability policy: %w", err)
 	}
@@ -4059,6 +4059,16 @@ func (h *IMMessageHandler) semanticPlanForTurnWithContextAndClassificationAndAtt
 	// finished provider list and therefore runs here; it changes the needs the
 	// planner sees, so it must run before Plan.
 	needs = semanticNeedsWithContractOnlyGraft(needs, providers, providerPins, registry)
+	if workflowCodingImplementation && !semanticPetitionExpansion(requestCtx) {
+		// Provider discovery, named MCP/plugin pins, and contract-only grafts are
+		// all need mutations too. The implementation contract is closed after
+		// them as well: none of those generic expansion mechanisms may re-add a
+		// direct mutation or arbitrary dynamic provider beside the coding
+		// handoff. Petition expansions keep their own validated whitelist; the
+		// execution gate remains the final argument-level boundary.
+		needs = workflowCodingImplementationSemanticNeeds()
+		providerPins = nil
+	}
 	plan, err := tool.NewToolPlanner(registry).Plan(tool.RouteRequest{
 		RootTaskID: rootTaskID, SessionID: sessionID, TurnID: turnID, ChannelScope: semanticChannelScope(channel), Snapshot: snapshot, Needs: needs, Facts: facts, Constraints: policyConstraints,
 		Pins:                              providerPins,
