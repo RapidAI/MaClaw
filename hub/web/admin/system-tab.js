@@ -1363,6 +1363,7 @@ const MACLAWSRV_I18N = {
     tokenRejected: 'MaClawSrv rejected the credential (HTTP 401). Save the admin secret, then test again to renew it',
     tokenForbidden: 'The credential cannot perform this operation (HTTP 403). Check the admin secret',
     notFound: 'Instance or API not found (HTTP 404). Check that the address forwards /api',
+    redirected: 'MaClawSrv redirected the request (HTTP {code}). Save the final address (usually https://) and test again',
     needUrl: 'Enter the maclawsrv URL',
     needConfig: 'Save the maclawsrv URL and admin secret first',
     badUrl: 'The URL must start with http:// or https:// and must not include a username',
@@ -1406,6 +1407,7 @@ const MACLAWSRV_I18N = {
     tokenRejected: '\u51ed\u8bc1\u88ab MaClawSrv \u62d2\u7edd\uff08HTTP 401\uff09\u3002\u4fdd\u5b58\u7ba1\u7406\u5bc6\u94a5\u540e\u6d4b\u8bd5\u8fde\u63a5\u53ef\u81ea\u52a8\u7eed\u671f',
     tokenForbidden: '\u51ed\u8bc1\u65e0\u6743\u6267\u884c\u8be5\u64cd\u4f5c\uff08HTTP 403\uff09\uff0c\u8bf7\u68c0\u67e5\u7ba1\u7406\u5bc6\u94a5\u662f\u5426\u6b63\u786e',
     notFound: '\u627e\u4e0d\u5230\u5b9e\u4f8b\u6216\u63a5\u53e3\uff08HTTP 404\uff09\uff0c\u8bf7\u68c0\u67e5\u5730\u5740\u662f\u5426\u6b63\u786e\u8f6c\u53d1 /api',
+    redirected: 'MaClawSrv \u5c06\u8bf7\u6c42\u91cd\u5b9a\u5411\u5230\u4e86\u5176\u5b83\u5730\u5740\uff08HTTP {code}\uff09\uff0c\u8bf7\u628a\u5730\u5740\u6539\u4e3a\u6700\u7ec8\u5730\u5740\uff08\u901a\u5e38\u662f https://\uff09\u540e\u4fdd\u5b58\u5e76\u91cd\u65b0\u6d4b\u8bd5',
     needUrl: '\u8bf7\u586b\u5199 maclawsrv \u5730\u5740',
     needConfig: '\u8bf7\u5148\u4fdd\u5b58 maclawsrv \u5730\u5740\u548c\u7ba1\u7406\u5bc6\u94a5',
     badUrl: '\u5730\u5740\u9700\u8981\u4ee5 http:// \u6216 https:// \u5f00\u5934\uff0c\u4e14\u4e0d\u80fd\u5e26\u8d26\u53f7',
@@ -1554,6 +1556,10 @@ function maclawsrvTestMessage(raw) {
   if (text.indexOf('HTTP 401') !== -1) return t.tokenRejected + maclawsrvReason(text);
   if (text.indexOf('HTTP 403') !== -1) return t.tokenForbidden + maclawsrvReason(text);
   if (text.indexOf('HTTP 404') !== -1 || text.indexOf('check the MaClawSrv URL') !== -1) return t.notFound + maclawsrvReason(text);
+  // A 3xx on a write means the saved address is stale (net/http will not
+  // resend a POST across a 301/302/303), so name that instead of the body.
+  var redirected = text.match(/HTTP (301|302|303|307|308)\b/);
+  if (redirected) return t.redirected.replace('{code}', redirected[1]);
   if (text.indexOf('MaClawSrv rejected the instance request') !== -1) return t.rejected + maclawsrvReason(text);
   return text || t.saveFailed.replace('{error}', '');
 }

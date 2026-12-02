@@ -34,6 +34,11 @@ class Bot {
   final String description;
   final String instanceId;
   final String desktopMode;
+
+  /// The bound device class: empty/linux for the remote Linux desktop, or
+  /// android_tablet/android_phone for a redroid container. Absent from an
+  /// older Hub, which kept every bot on the Linux screen.
+  final String desktopType;
   final String color;
   final String shape;
   final bool primary;
@@ -45,6 +50,7 @@ class Bot {
     this.description = '',
     this.instanceId = '',
     this.desktopMode = '',
+    this.desktopType = '',
     this.color = '',
     this.shape = '',
     this.primary = false,
@@ -76,6 +82,7 @@ class Bot {
     description: syncText(json['description']).trim(),
     instanceId: syncText(json['instance_id']).trim(),
     desktopMode: syncText(json['desktop_mode']).trim(),
+    desktopType: syncText(json['desktop_type']).trim(),
     color: syncText(json['color']).trim(),
     shape: syncText(json['shape']).trim(),
     primary: json['primary'] == true,
@@ -149,6 +156,14 @@ class DesktopBotQuota {
       lanDesktop: lanRaw is bool ? lanRaw : null,
     );
   }
+}
+
+/// True when this bot's screen is a redroid container (android_tablet or
+/// android_phone). Such a watch answers with no noVNC page at all — the
+/// picture is a polled frame instead of the h264/noVNC stage.
+bool isAndroidDesktopType(String? desktopType) {
+  final kind = desktopType?.trim().toLowerCase() ?? '';
+  return kind == 'android_tablet' || kind == 'android_phone';
 }
 
 /// List mark. An empty mode is the shared computer, matching the desktop client.
@@ -481,6 +496,8 @@ class BotDesktop {
   final bool inputGranted;
   final String attentionReason;
   final String desktopMode;
+  final String desktopType;
+  final String desktopState;
   final bool released;
 
   const BotDesktop({
@@ -489,10 +506,18 @@ class BotDesktop {
     this.inputGranted = false,
     this.attentionReason = '',
     this.desktopMode = '',
+    this.desktopType = '',
+    this.desktopState = '',
     this.released = false,
   });
 
-  bool get isRunning => novncUrl.trim().isNotEmpty;
+  /// A phone or tablet watch answers running with NO page at all: the typed
+  /// state is the authority there. An old Hub omits desktop_state, and a
+  /// page stays the Linux running mark.
+  bool get isRunning =>
+      desktopState.trim() == 'running' || novncUrl.trim().isNotEmpty;
+
+  bool get isAndroid => isAndroidDesktopType(desktopType);
 
   factory BotDesktop.fromJson(Map<String, dynamic> json) => BotDesktop(
     novncUrl: syncText(json['novnc_url']).trim(),
@@ -500,6 +525,8 @@ class BotDesktop {
     inputGranted: json['input_granted'] == true,
     attentionReason: syncText(json['attention_reason']).trim(),
     desktopMode: syncText(json['desktop_mode']).trim(),
+    desktopType: syncText(json['desktop_type']).trim(),
+    desktopState: syncText(json['desktop_state']).trim(),
     released: json['released'] == true,
   );
 }

@@ -1,6 +1,8 @@
 package guiapp
 
 import (
+	"context"
+
 	"github.com/RapidAI/CodeClaw/corelib/agentservice"
 	"github.com/RapidAI/CodeClaw/corelib/tool"
 	v2 "github.com/RapidAI/CodeClaw/corelib/workflow/v2"
@@ -193,10 +195,18 @@ func imSemanticWorkflowPolicyState(policy v2.ToolFilterPolicy, apply bool) strin
 // execution-time legacy workflow gate still applies unchanged underneath, so
 // a planning-context approximation can only tighten a turn, never widen it.
 func (h *IMMessageHandler) semanticCapabilityPolicyConstraints(userID string) ([]tool.RoutingConstraint, error) {
+	return h.semanticCapabilityPolicyConstraintsForRequest(nil, userID)
+}
+
+func (h *IMMessageHandler) semanticCapabilityPolicyConstraintsForRequest(requestCtx context.Context, userID string) ([]tool.RoutingConstraint, error) {
 	if h == nil {
 		return nil, nil
 	}
-	_, policy, apply := h.workflowToolFilterOwnerPolicyAndDecision(userID, nil)
+	workflowOwnerID := semanticWorkflowPolicyOwner(requestCtx)
+	if workflowOwnerID == "" {
+		workflowOwnerID = userID
+	}
+	_, policy, apply := h.workflowToolFilterOwnerPolicyAndDecision(workflowOwnerID, nil)
 	state := imSemanticWorkflowPolicyState(policy, apply)
 	var constraints []tool.RoutingConstraint
 	if state != "" {

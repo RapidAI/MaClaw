@@ -2754,7 +2754,7 @@ export function DeleteDesktopBotSchedule(arg1:string,arg2:string):Promise<void>;
 
 export function DesktopBotAccess():Promise<{enabled:boolean,message?:string}>;
 
-export function ListDesktopBots():Promise<Array<{id:string,title:string,description:string,instance_id:string,created_at:string,primary?:boolean,color?:string,shape?:string,desktop_mode?:string,node_id?:string}>>;
+export function ListDesktopBots():Promise<Array<{id:string,title:string,description:string,instance_id:string,created_at:string,primary?:boolean,color?:string,shape?:string,desktop_mode?:string,node_id?:string,desktop_type?:string}>>;
 
 export function GetDesktopBotQuota():Promise<{limit?:number | null,used:number,cloud_desktop?:boolean | null}>;
 
@@ -3388,8 +3388,10 @@ export function ResolveAndroidQRScan(arg1:string,arg2:string,arg3:boolean):Promi
 export function AckAndroidQRScan(arg1:string):Promise<void>;
 export function SubmitAndroidQRFrame(arg1:string,arg2:string):Promise<void>;
 export function FetchAndroidQRScreen(arg1:string):Promise<{cancelled?:boolean,source?:string,frame_jpeg?:string,image_base64?:string,mime?:string,ImageBase64?:string}>;
-export function WatchDesktopBot(arg1:string,arg2:number):Promise<{novnc_url:string,direct_url?:string,user_control:boolean,input_granted?:boolean,attention_reason?:string,scan_reason?:string,scan_direction?:string,desktop_mode?:string,desktop_state?:string,code?:string}>;
-export function WakeDesktopBot(arg1:string,arg2:number):Promise<{novnc_url:string,direct_url?:string,user_control:boolean,input_granted?:boolean,attention_reason?:string,scan_reason?:string,scan_direction?:string,desktop_mode?:string,desktop_state?:string,code?:string}>;
+export function WatchDesktopBot(arg1:string,arg2:number):Promise<{novnc_url:string,direct_url?:string,user_control:boolean,input_granted?:boolean,attention_reason?:string,scan_reason?:string,scan_direction?:string,desktop_mode?:string,desktop_state?:string,desktop_type?:string,code?:string}>;
+export function WakeDesktopBot(arg1:string,arg2:number):Promise<{novnc_url:string,direct_url?:string,user_control:boolean,input_granted?:boolean,attention_reason?:string,scan_reason?:string,scan_direction?:string,desktop_mode?:string,desktop_state?:string,desktop_type?:string,code?:string}>;
+export function DesktopBotDesktopFrame(arg1:string):Promise<{desktop_state?:string,desktop_type?:string,device_name?:string,orientation_name?:string,width?:number,height?:number,image_base64?:string,mime?:string}>;
+export function DesktopBotAndroidInput(arg1:string,arg2:{[key:string]:any}):Promise<{[key:string]:any}>;
 
 export function GetDesktopBotScreen(arg1:string):Promise<{novnc_url:string,direct_url?:string,user_control:boolean,attention_reason?:string,desktop_mode:string}>;
 

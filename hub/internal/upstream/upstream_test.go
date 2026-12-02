@@ -40,6 +40,10 @@ func TestMessageUsesStatusHintsAndKeepsTransportReason(t *testing.T) {
 	if !strings.Contains(msg, "HTTP 403") || !strings.Contains(msg, "permission") {
 		t.Fatalf("403 message = %q", msg)
 	}
+	msg = Message(NewStatusError(errors.New("x"), http.StatusMovedPermanently, nil), base)
+	if !strings.Contains(msg, "HTTP 301") || !strings.Contains(msg, "redirected") {
+		t.Fatalf("301 message = %q", msg)
+	}
 	msg = Message(errors.New("dial tcp 10.0.0.1:443: connect: connection refused"), base)
 	if !strings.Contains(msg, "connection refused") {
 		t.Fatalf("transport message = %q", msg)

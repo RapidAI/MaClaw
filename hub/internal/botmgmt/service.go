@@ -1370,8 +1370,23 @@ func newBotID() string {
 }
 
 func refuseCrossHostRedirect(req *http.Request, via []*http.Request) error {
-	if len(via) > 0 && req.URL.Host != via[0].URL.Host {
-		return http.ErrUseLastResponse
+	if len(via) > 0 {
+		first := via[0]
+		if req.URL.Host != first.URL.Host {
+			return http.ErrUseLastResponse
+		}
+		// 301/302/303 make net/http rewrite the method to GET and drop the
+		// body. Following that would silently turn an admin write into a read
+		// of the same path: a base URL saved as http:// behind a server that
+		// redirects to https:// made the credential POST land on its GET list
+		// endpoint, which answered 200 and then read as "credential missing"
+		// — and TestConnection surfaced that as a bogus 401 from the expired
+		// token. Stop at the redirect so the caller reports the 3xx and the
+		// admin can save the final address. 307/308 keep method and body, so
+		// those still follow.
+		if first.Method != http.MethodGet && first.Method != http.MethodHead && req.Method != first.Method {
+			return http.ErrUseLastResponse
+		}
 	}
 	if len(via) >= 3 {
 		return http.ErrUseLastResponse

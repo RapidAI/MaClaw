@@ -48,6 +48,7 @@ import (
 const (
 	metaResponseSource     = "response_source"
 	metaAskUserQuestion    = "ask_user_question"
+	metaAskUserContext     = "ask_user_context"
 	metaAskUserInputType   = "ask_user_input_type"
 	metaAskUserOptionsJSON = "ask_user_options_json"
 	metaAskUserSecretName  = "ask_user_secret_name"
@@ -1033,6 +1034,9 @@ func (e *CoreAgentExecutor) executeDirectWithRuntimeBinding(ctx context.Context,
 	if askUserAddressesPerson(result.AskUser) {
 		metadata[metaResponseSource] = string(responseSourceAskUser)
 		metadata[metaAskUserQuestion] = result.AskUser.Question
+		if context := strings.TrimSpace(result.AskUser.Context); context != "" {
+			metadata[metaAskUserContext] = context
+		}
 		metadata[metaAskUserInputType] = result.AskUser.InputType
 		if len(result.AskUser.Options) > 0 {
 			if data, err := json.Marshal(result.AskUser.Options); err == nil {
@@ -2823,11 +2827,23 @@ func (c *coreAgentCallbacks) clearSideEffect(callID string) {
 
 // executeToolCallLegacy is the full legacy entry point. ExecuteToolCall
 // delegates here, and the Phase 2 ToolDispatcher pilot handlers call here too,
-// so a dispatched name runs byte-identical logic to the legacy chain —
+// so a dispatched call runs byte-identical logic to the legacy chain —
 // CanonicalizeToolCallJSON, the runtime-tool invoker branch, the managed
 // semantic surface (callID-bound replay, governed marking, replan recovery),
 // and the ExecuteToolStructured preamble guards all stay on the path.
-func (c *coreAgentCallbacks) executeToolCallLegacy(name, argsJSON, callID string) agent.ToolExecutionResult {
+func (c *coreAgentCallbacks) executeToolCallLegacy(name, argsJSON, callID string) (result agent.ToolExecutionResult) {
+	// Governed semantic surfaces, runtime tools, and policy gates each fail
+	// with their own rejection text and no other trace; a silent run of
+	// "[system rejected]" tool results is undiagnosable from the log alone
+	// (2026-12-03 online-help turn: four schema rejections were only visible
+	// in the semantic execution store). One failure line per call closes that
+	// gap. Result TEXT is never logged — it carries user content; outcome and
+	// length are the diagnostic signal, same convention as content_chars.
+	defer func() {
+		if result.Outcome != "" && result.Outcome != agent.ToolExecutionOutcomeOK {
+			log.Printf("[tool-call] fail name=%q outcome=%s bytes=%d", name, result.Outcome, len(result.Result))
+		}
+	}()
 	name, argsJSON, _ = agentruntime.CanonicalizeToolCallJSON(name, argsJSON)
 	if text, ok := c.replayDoneDesktopStep(name, argsJSON, callID); ok {
 		return agent.ToolExecutionResult{Result: text, Outcome: agent.ToolExecutionOutcomeOK}

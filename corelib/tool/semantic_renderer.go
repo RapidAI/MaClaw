@@ -146,6 +146,8 @@ func (r *CatalogRenderer) renderDefinition(selection PlannedSelection, functionN
 		} else {
 			description += " It takes no arguments: content and destination are bound by the host. Call it with an empty arguments object; any field (for example path) is rejected."
 		}
+	} else {
+		description += semanticClosedSchemaFieldCue(params)
 	}
 	return map[string]interface{}{
 		"type": "function",
@@ -172,7 +174,7 @@ func semanticBrowserAndDesktopSchemaCue(id CapabilityID, params map[string]inter
 		if !schemaEnumContains(params, "submit_secret") {
 			return ""
 		}
-		return " Passwords and one-time codes use submit_secret with method and ref; do not pass the secret. Captcha, QR, and passkeys use request_takeover. Before pay, confirm_order with the payable total. Type the account name yourself."
+		return " Ordinary login passwords and one-time codes use submit_secret with method and ref; do not pass the secret. Captcha, QR, passkeys, and payment/bank authentication secrets use request_takeover. Before pay, confirm_order with the payable total. Type the account name yourself."
 	case CapabilityComputerControlDesktop:
 		if !schemaEnumContains(params, "type") {
 			return ""
@@ -377,6 +379,48 @@ func semanticSchemaAdmitsNoArguments(params map[string]interface{}) bool {
 	}
 	additional, declared := params["additionalProperties"].(bool)
 	return declared && !additional
+}
+
+// semanticClosedSchemaFieldCue teaches a closed schema that has real
+// properties, the same lesson the empty-schema cue gives bound deliver tools.
+// additionalProperties is invisible to a model that carries legacy-tool
+// habits: the 2026-12-03 online-help turn sent limit to the rendered
+// knowledge search, admission rejected the unknown field, and the one-shot
+// read was spent on the rejection before the model could name the real
+// failure. Only field names the schema itself publishes are listed.
+func semanticClosedSchemaFieldCue(params map[string]interface{}) string {
+	additional, declared := params["additionalProperties"].(bool)
+	if !declared || additional {
+		return ""
+	}
+	props, _ := params["properties"].(map[string]interface{})
+	if len(props) == 0 {
+		return "" // empty schemas carry their own bound-value teaching text
+	}
+	names := make([]string, 0, len(props))
+	for name := range props {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var b strings.Builder
+	if len(names) == 1 {
+		b.WriteString(" It accepts only the field ")
+		b.WriteString(names[0])
+		b.WriteString("; any other field is rejected.")
+		return b.String()
+	}
+	b.WriteString(" It accepts only the fields ")
+	if len(names) == 2 {
+		b.WriteString(names[0])
+		b.WriteString(" and ")
+		b.WriteString(names[1])
+	} else {
+		b.WriteString(strings.Join(names[:len(names)-1], ", "))
+		b.WriteString(", and ")
+		b.WriteString(names[len(names)-1])
+	}
+	b.WriteString("; any other field is rejected.")
+	return b.String()
 }
 
 func validRenderedFunctionName(name string) bool {

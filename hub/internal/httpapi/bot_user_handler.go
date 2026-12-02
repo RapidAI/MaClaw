@@ -865,6 +865,12 @@ func desktopWatchBody(r *http.Request, svc *botmgmt.Service, tenantID, userID, b
 		"attention_reason": svc.DesktopAttention(tenantID, userID, botID),
 		"desktop_mode":     botDesktopModeOf(r, svc, tenantID, userID, botID),
 	}
+	// A phone or tablet screen has no page at all: desktop_type tells the
+	// GUI to read the typed state with its frame viewer instead of the
+	// noVNC/h264 stage.
+	if kind := svc.DesktopBotTypeFor(r.Context(), tenantID, userID, botID); kind != "" {
+		body["desktop_type"] = kind
+	}
 	if reason, direction := svc.DesktopBotScan(tenantID, userID, botID); reason != "" && direction != "" {
 		body["scan_reason"] = reason
 		body["scan_direction"] = direction

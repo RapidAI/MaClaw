@@ -962,21 +962,29 @@ func takeDesktopAttention(tenantID, userID, instanceID string) string {
 	return strings.TrimSpace(reason)
 }
 
-func noteDesktopHandoff(tenantID, userID, instanceID string) {
-	desktopHandoff.Store(desktopHandoffKey(tenantID, userID, instanceID), true)
+// noteDesktopHold reserves the desktop for one business transaction without
+// transferring its keyboard. A payment-approval question is such a hold: the
+// person answers in chat while the bot retains control. A login, captcha, or
+// manual payment is different; only those use noteDesktopHandoff.
+func noteDesktopHold(tenantID, userID, instanceID string) {
 	key := desktopRunKey(tenantID, userID)
 	desktopRunsMu.Lock()
 	desktopHolds[key]++
-	// This open is handing off again. A finished login set aside for it
-	// no longer needs to be put back.
+	// This open is reserving the desktop again. A finished login set aside
+	// for it no longer needs to be put back.
 	delete(desktopRetiredLogins, key)
-	// The reply has not been sent yet. Another bot of this user can still
-	// reach the browser until the run ends. Mark the login now so that bot
-	// cannot switch the page the person is about to use.
+	// Another bot of this user must not switch the page while this transaction
+	// is waiting. desktopPersonInstance is an ownership pin, not evidence that
+	// the person has keyboard control.
 	if id := strings.TrimSpace(instanceID); id != "" && !desktopUnattended(id) {
 		desktopPersonInstance.Store(key, id)
 	}
 	desktopRunsMu.Unlock()
+}
+
+func noteDesktopHandoff(tenantID, userID, instanceID string) {
+	desktopHandoff.Store(desktopHandoffKey(tenantID, userID, instanceID), true)
+	noteDesktopHold(tenantID, userID, instanceID)
 	notifyDesktopHeld(tenantID, userID, instanceID)
 }
 

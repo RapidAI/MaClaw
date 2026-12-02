@@ -1,0 +1,601 @@
+/* Plugins management page (扩展 tab). The shell card frame comes from
+   `.secondary-page-shell` in src/App.css; this file owns the page's inner
+   rhythm and the `plg-*` component classes rendered by PluginManagementPanel.
+   All colors read the --theme-* token system, so both schemes follow for
+   free; sizes use the shared ramp from 00-tokens.css. */
+
+.plugins-page {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 14px;
+    min-height: 0;
+    overflow: auto;
+    padding: 18px clamp(18px, 3vw, 30px) 28px;
+    text-align: left;
+    scrollbar-gutter: stable;
+}
+
+.plg-panel {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+}
+
+/* Header ---------------------------------------------------------------- */
+
+.plg-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px;
+    padding-bottom: 14px;
+    border-bottom: 1px solid var(--theme-border-subtle);
+}
+
+.plg-header__text {
+    min-width: 0;
+}
+
+.plg-header__title {
+    margin: 0;
+    font-size: var(--font-size-display);
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    color: var(--theme-text-primary);
+}
+
+.plg-header__desc {
+    margin: 3px 0 0;
+    font-size: var(--font-size-sm);
+    color: var(--theme-text-muted);
+}
+
+.plg-header__actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+}
+
+/* Error alert ------------------------------------------------------------ */
+
+.plg-alert {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 10px 14px;
+    border: 1px solid color-mix(in srgb, var(--theme-danger) 42%, var(--theme-border));
+    border-radius: var(--radius-md);
+    background: var(--theme-danger-bg);
+}
+
+.plg-alert__title {
+    font-size: var(--font-size-sm);
+    font-weight: 600;
+    color: var(--theme-danger);
+}
+
+.plg-alert__text {
+    font-size: var(--font-size-sm);
+    color: var(--theme-text-primary);
+    overflow-wrap: anywhere;
+}
+
+/* Install sheet ---------------------------------------------------------- */
+
+.plg-installer {
+    display: flex;
+    flex-direction: column;
+    padding: 16px 18px 14px;
+    border: 1px solid color-mix(in srgb, var(--theme-primary) 26%, var(--theme-border));
+    border-radius: var(--radius-lg);
+    background: color-mix(in srgb, var(--theme-primary) 4%, var(--theme-surface));
+    box-shadow: var(--shadow-md);
+    animation: slideUp var(--dur-fast) var(--ease-out);
+}
+
+.plg-installer__head {
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--theme-border-subtle);
+}
+
+.plg-installer__title {
+    margin: 0;
+    font-size: var(--font-size-lg);
+    font-weight: 600;
+    color: var(--theme-text-primary);
+}
+
+.plg-installer__desc {
+    margin: 3px 0 0;
+    font-size: var(--font-size-sm);
+    color: var(--theme-text-muted);
+}
+
+.plg-installer__body {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 14px 0;
+}
+
+.plg-installer__foot {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding-top: 12px;
+    border-top: 1px solid var(--theme-border-subtle);
+}
+
+.plg-installer__note {
+    font-size: var(--font-size-xs);
+    color: var(--theme-warning);
+}
+
+.plg-installer__actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-left: auto;
+}
+
+/* Fields + segmented radio control --------------------------------------- */
+
+.plg-field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+}
+
+.plg-field__label {
+    font-size: var(--font-size-sm);
+    font-weight: 600;
+    color: var(--theme-text-secondary);
+}
+
+.plg-field__hint {
+    margin: 0;
+    font-size: var(--font-size-xs);
+    color: var(--theme-text-muted);
+    overflow-wrap: anywhere;
+}
+
+.plg-seg {
+    display: inline-flex;
+    align-self: flex-start;
+    max-width: 100%;
+    padding: 3px;
+    gap: 2px;
+    background: var(--theme-surface-muted);
+    border: 1px solid var(--theme-border);
+    border-radius: var(--radius-md);
+}
+
+.plg-seg__item {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    padding: 4px 14px;
+    border-radius: var(--radius-sm);
+    font-size: var(--font-size-sm);
+    color: var(--theme-text-secondary);
+    cursor: pointer;
+    user-select: none;
+    white-space: nowrap;
+    transition: background-color var(--transition-fast), color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.plg-seg__item:hover {
+    color: var(--theme-text-primary);
+}
+
+.plg-seg__item[data-active='true'] {
+    background: var(--theme-surface);
+    color: var(--theme-primary-strong);
+    font-weight: 600;
+    box-shadow: inset 0 0 0 1px var(--theme-border), var(--shadow-sm);
+}
+
+.plg-seg__item[data-disabled='true'] {
+    opacity: 0.55;
+    cursor: not-allowed;
+}
+
+.plg-seg__item[data-disabled='true'] .plg-seg__input {
+    cursor: not-allowed;
+}
+
+.plg-seg__item[data-disabled='true']:hover {
+    color: var(--theme-text-secondary);
+}
+
+/* The real radio stretches over its label invisibly, so native label and
+   direct-input clicks (and test fireEvent) both keep working. */
+.plg-seg__input {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    opacity: 0;
+    cursor: pointer;
+}
+
+.plg-seg__item:focus-within {
+    outline: 2px solid color-mix(in srgb, var(--theme-primary) 42%, transparent);
+    outline-offset: 2px;
+}
+
+.plg-source-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.plg-source-row__input {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 32px;
+    padding: 0 10px;
+    font-size: var(--font-size-md);
+    font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+    color: var(--theme-text-primary);
+    background: var(--theme-surface);
+    border: 1px solid var(--theme-border);
+    border-radius: var(--radius-md);
+}
+
+.plg-source-row__input::placeholder {
+    color: var(--theme-text-tertiary);
+}
+
+.plg-source-row__input:focus-visible {
+    border-color: var(--theme-primary);
+    outline: 2px solid color-mix(in srgb, var(--theme-primary) 22%, transparent);
+    outline-offset: 1px;
+}
+
+/* Empty state ------------------------------------------------------------ */
+
+.plg-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 48px 20px;
+    border: 1px dashed var(--theme-border);
+    border-radius: var(--radius-lg);
+    background: color-mix(in srgb, var(--theme-surface-muted) 55%, var(--theme-surface));
+    text-align: center;
+}
+
+.plg-empty__icon {
+    display: grid;
+    place-items: center;
+    width: 52px;
+    height: 52px;
+    margin-bottom: 6px;
+    border-radius: var(--radius-lg);
+    background: var(--theme-primary-soft);
+    color: var(--theme-primary-strong);
+}
+
+.plg-empty__title {
+    margin: 0;
+    font-size: var(--font-size-lg);
+    font-weight: 600;
+    color: var(--theme-text-primary);
+}
+
+.plg-empty__hint {
+    margin: 0 0 10px;
+    max-width: 420px;
+    font-size: var(--font-size-sm);
+    line-height: 1.55;
+    color: var(--theme-text-muted);
+}
+
+/* Installed-plugin cards -------------------------------------------------- */
+
+.plg-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.plg-card {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px 14px;
+    border: 1px solid var(--theme-border);
+    border-radius: var(--radius-md);
+    background: var(--theme-surface);
+    box-shadow: var(--shadow-sm);
+}
+
+.plg-card__head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    min-width: 0;
+}
+
+.plg-card__name {
+    font-size: var(--font-size-md);
+    font-weight: 600;
+    color: var(--theme-text-primary);
+}
+
+.plg-tag {
+    flex-shrink: 0;
+    padding: 1px 8px;
+    border: 1px solid var(--theme-border-subtle);
+    border-radius: var(--radius-pill);
+    background: var(--theme-surface-muted);
+    color: var(--theme-text-muted);
+    font-size: var(--font-size-2xs);
+}
+
+.plg-card__actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+/* Disabled secondary buttons have no light-mode rule in App.css; compiling
+   rows keep 启用/重建 clickable-looking without this. */
+.plg-panel .btn-secondary:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+}
+
+/* The 详情 toggle stays highlighted while its detail well is open. */
+.plg-card__actions .btn-secondary[data-active='true'] {
+    background-color: var(--theme-primary-soft);
+    border-color: color-mix(in srgb, var(--theme-primary) 36%, var(--theme-border));
+    color: var(--theme-primary-strong);
+}
+
+.plg-note {
+    margin: 0;
+    padding: 6px 10px;
+    border-radius: var(--radius-sm);
+    font-size: var(--font-size-sm);
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+}
+
+.plg-note--warning {
+    border: 1px solid color-mix(in srgb, var(--theme-warning) 34%, var(--theme-border));
+    background: var(--theme-warning-bg);
+    color: var(--theme-text-primary);
+}
+
+.plg-note--danger {
+    border: 1px solid color-mix(in srgb, var(--theme-danger) 38%, var(--theme-border));
+    background: var(--theme-danger-bg);
+    color: var(--theme-text-primary);
+}
+
+/* Status pill: tone via data-tone, pulsing dot while compiling. */
+
+.plg-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex-shrink: 0;
+    margin-left: auto;
+    padding: 2px 9px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-pill);
+    font-size: var(--font-size-2xs);
+    font-weight: 600;
+}
+
+.plg-status__dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+}
+
+.plg-status[data-tone='neutral'] {
+    color: var(--theme-text-muted);
+    background: var(--theme-surface-muted);
+    border-color: var(--theme-border-subtle);
+}
+
+.plg-status[data-tone='info'] {
+    color: var(--theme-primary-strong);
+    background: var(--theme-primary-soft);
+    border-color: color-mix(in srgb, var(--theme-primary) 30%, transparent);
+}
+
+.plg-status[data-tone='success'] {
+    color: var(--theme-success);
+    background: var(--theme-success-bg);
+    border-color: color-mix(in srgb, var(--theme-success) 30%, transparent);
+}
+
+.plg-status[data-tone='warning'] {
+    color: var(--theme-warning);
+    background: var(--theme-warning-bg);
+    border-color: color-mix(in srgb, var(--theme-warning) 30%, transparent);
+}
+
+.plg-status[data-tone='danger'] {
+    color: var(--theme-danger);
+    background: var(--theme-danger-bg);
+    border-color: color-mix(in srgb, var(--theme-danger) 30%, transparent);
+}
+
+.plg-status[data-tone='info'] .plg-status__dot {
+    animation: plgStatusPulse 1.3s ease-in-out infinite;
+}
+
+@keyframes plgStatusPulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.35; }
+}
+
+/* Detail well (详情) ------------------------------------------------------ */
+
+.plg-detail {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px;
+    border: 1px solid var(--theme-border-subtle);
+    border-radius: var(--radius-sm);
+    background: var(--theme-surface-muted);
+}
+
+.plg-detail__desc {
+    margin: 0;
+    font-size: var(--font-size-sm);
+    line-height: 1.5;
+    color: var(--theme-text-secondary);
+}
+
+.plg-detail__meta {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+    gap: 6px 18px;
+    margin: 0;
+}
+
+.plg-detail__meta > div {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+}
+
+.plg-detail__meta dt {
+    font-size: var(--font-size-2xs);
+    color: var(--theme-text-muted);
+}
+
+.plg-detail__meta dd {
+    margin: 0;
+    font-size: var(--font-size-xs);
+    font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+    color: var(--theme-text-primary);
+    overflow-wrap: anywhere;
+}
+
+.plg-detail__log {
+    margin: 0;
+    max-height: 220px;
+    overflow: auto;
+    padding: 10px 12px;
+    border: 1px solid var(--theme-border);
+    border-radius: var(--radius-sm);
+    background: var(--theme-surface);
+    font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+    font-size: var(--font-size-2xs);
+    line-height: 1.5;
+    color: var(--theme-text-secondary);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+/* Catalog section --------------------------------------------------------- */
+
+.plg-section {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-top: 4px;
+}
+
+.plg-section__title {
+    margin: 0;
+    font-size: var(--font-size-md);
+    font-weight: 600;
+    color: var(--theme-text-primary);
+}
+
+.plg-catalog {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.plg-catalog__row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 12px;
+    border: 1px solid var(--theme-border);
+    border-radius: var(--radius-md);
+    background: var(--theme-surface);
+    box-shadow: var(--shadow-sm);
+}
+
+.plg-catalog__name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--font-size-md);
+    font-weight: 600;
+    color: var(--theme-text-primary);
+}
+
+.plg-catalog__actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-left: auto;
+    flex-shrink: 0;
+}
+
+/* Narrow windows ----------------------------------------------------------- */
+
+@media (max-width: 640px) {
+    .plugins-page {
+        padding: 14px;
+    }
+
+    .plg-header {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .plg-header__actions {
+        justify-content: flex-end;
+    }
+
+    .plg-installer {
+        padding: 14px;
+    }
+
+    .plg-installer__foot {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .plg-installer__actions {
+        justify-content: flex-end;
+    }
+
+    .plg-status {
+        margin-left: 0;
+    }
+}

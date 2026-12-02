@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -366,8 +367,11 @@ func (s *Service) redroidScreenCtl(ctx context.Context, spec Spec, request map[s
 		return nil, false, nil
 	}
 	op, _ := request["op"].(string)
-	if strings.TrimSpace(op) == desktop.CtlQRScan {
+	switch strings.TrimSpace(op) {
+	case desktop.CtlQRScan:
 		return s.redroidQRScan(ctx, spec, request)
+	case desktop.CtlAndroidInput:
+		return s.redroidInputCtl(ctx, spec, request)
 	}
 	if strings.TrimSpace(op) != desktop.CtlScreen {
 		return nil, false, nil
@@ -400,14 +404,14 @@ func (s *Service) redroidScreenCtl(ctx context.Context, spec Spec, request map[s
 	}
 	want := strings.TrimSpace(fmt.Sprint(request["orientation"]))
 	if want == "" || want == "<nil>" {
-		return s.redroidScreenResult(view), true, nil
+		return s.redroidScreenAnswer(ctx, view, request)
 	}
 	orient, err := desktop.NormalizeRedroidOrientation(view.Kind, want)
 	if err != nil {
 		return nil, true, err
 	}
 	if orient == view.Orientation {
-		return s.redroidScreenResult(view), true, nil
+		return s.redroidScreenAnswer(ctx, view, request)
 	}
 	resolved, err := desktop.NormalizeRedroidSpec(desktop.RedroidSpec{
 		TenantID: spec.TenantID, DesktopUser: desktopUser,
@@ -429,7 +433,124 @@ func (s *Service) redroidScreenCtl(ctx context.Context, spec Spec, request map[s
 	}
 	s.rememberRedroidDisplay(spec, resolved)
 	view, _ = s.redroidDisplayOf(spec.TenantID, desktopUser)
-	return s.redroidScreenResult(view), true, nil
+	return s.redroidScreenAnswer(ctx, view, request)
+}
+
+// redroidScreenAnswer is the op=screen answer for one redroid display. A
+// request with capture asks for the current frame too: the human viewer of a
+// phone or tablet has no browser page, so it polls this instead. A failed
+// capture is the caller's error even though the device facts are known —
+// the viewer must not keep showing a stale frame as if it were live.
+func (s *Service) redroidScreenAnswer(ctx context.Context, view redroidDisplay, request map[string]any) (map[string]any, bool, error) {
+	result := s.redroidScreenResult(view)
+	capture, _ := request["capture"].(bool)
+	if !capture {
+		return result, true, nil
+	}
+	png, err := s.captureRedroidScreen(ctx, view.ADBPort)
+	if err != nil {
+		return nil, true, err
+	}
+	result["mime"] = "image/png"
+	result["image_base64"] = base64.StdEncoding.EncodeToString(png)
+	return result, true, nil
+}
+
+// androidInputTextPattern is what `adb shell input text` accepts without
+// the device shell parsing anything: adb joins the argv with spaces and the
+// Android shell re-parses the line, so every shell metacharacter (`; | & '
+// ( ) < > [ ] { } * ? ~ ^ ! # $ " \`) is rejected outright — a semicolon
+// would run a second command inside the bot's container, and a lone quote
+// breaks the line. What survives is letters, digits and inert punctuation:
+// enough for passwords, usernames and plain text. A space travels as %s,
+// the one escape `input text` itself defines. CJK and other non-ASCII text
+// cannot ride this channel — the ADBKeyboard IME route is a different
+// feature.
+const androidInputTextPattern = `^[A-Za-z0-9.,:_@%+=-]+$`
+
+var androidInputTextRE = regexp.MustCompile(androidInputTextPattern)
+
+// androidInputKeyMax bounds a keyevent code. The public framework range
+// starts at 0 (KEYCODE_UNKNOWN) and tops out well below this.
+const androidInputKeyMax = 500
+
+// redroidInputCtl injects one human touch (tap, swipe, text, keyevent) into
+// a phone or tablet bot over adb. The viewer sends device coordinates it
+// read from the frame answer, so none are rescaled here. A stopped screen
+// fails the adb call like any other host command.
+func (s *Service) redroidInputCtl(ctx context.Context, spec Spec, request map[string]any) (map[string]any, bool, error) {
+	desktopUser := desktop.BotDesktopUser(spec.UserID, spec.BotID)
+	view, ok := s.redroidDisplayOf(spec.TenantID, desktopUser)
+	if !ok || !desktop.BotDesktopTypeIsAndroid(view.DesktopType) {
+		return nil, false, nil
+	}
+	action, _ := request["action"].(string)
+	var adbArgs []string
+	switch strings.TrimSpace(action) {
+	case "tap":
+		x, err1 := androidInputCoord(request["x"])
+		y, err2 := androidInputCoord(request["y"])
+		if err1 != nil || err2 != nil {
+			return nil, true, fmt.Errorf("%w: tap needs integer x and y", ErrInvalid)
+		}
+		adbArgs = desktop.RedroidADBArgs(view.ADBPort, "shell", "input", "tap",
+			strconv.Itoa(x), strconv.Itoa(y))
+	case "swipe":
+		x1, err1 := androidInputCoord(request["x1"])
+		y1, err2 := androidInputCoord(request["y1"])
+		x2, err3 := androidInputCoord(request["x2"])
+		y2, err4 := androidInputCoord(request["y2"])
+		if err1 != nil || err2 != nil || err3 != nil || err4 != nil {
+			return nil, true, fmt.Errorf("%w: swipe needs integer x1 y1 x2 y2", ErrInvalid)
+		}
+		duration := 300
+		if d, ok := request["duration_ms"].(float64); ok && d >= 0 && d <= 10000 {
+			duration = int(d)
+		}
+		adbArgs = desktop.RedroidADBArgs(view.ADBPort, "shell", "input", "swipe",
+			strconv.Itoa(x1), strconv.Itoa(y1), strconv.Itoa(x2), strconv.Itoa(y2), strconv.Itoa(duration))
+	case "text":
+		text, _ := request["text"].(string)
+		// A space travels as %s, the one escape `input text` defines; the
+		// pattern then validates the escaped form.
+		text = strings.ReplaceAll(text, " ", "%s")
+		if text == "" || len(text) > 200 || !androidInputTextRE.MatchString(text) {
+			return nil, true, fmt.Errorf("%w: text must be ASCII input-text safe, at most 200 characters", ErrInvalid)
+		}
+		adbArgs = desktop.RedroidADBArgs(view.ADBPort, "shell", "input", "text", text)
+	case "key":
+		code, err := androidInputCoord(request["code"])
+		if err != nil || code > androidInputKeyMax {
+			return nil, true, fmt.Errorf("%w: key needs a keyevent code in [0, %d]", ErrInvalid, androidInputKeyMax)
+		}
+		adbArgs = desktop.RedroidADBArgs(view.ADBPort, "shell", "input", "keyevent",
+			strconv.Itoa(code))
+	default:
+		return nil, true, fmt.Errorf("%w: android input action must be tap, swipe, text or key", ErrInvalid)
+	}
+	if _, err := s.hostCommand(ctx, adbArgs...); err != nil {
+		return nil, true, err
+	}
+	return map[string]any{"ok": true, "desktop_type": view.DesktopType, "action": strings.TrimSpace(action)}, true, nil
+}
+
+// androidInputCoord reads one integer screen coordinate. JSON numbers
+// arrive as float64; a coordinate the viewer computed is an exact pixel.
+func androidInputCoord(value any) (int, error) {
+	switch v := value.(type) {
+	case float64:
+		if v < 0 || v != float64(int(v)) || v > 1<<31-1 {
+			return 0, fmt.Errorf("%w: coordinate must be a whole pixel", ErrInvalid)
+		}
+		return int(v), nil
+	case string:
+		n, err := strconv.Atoi(strings.TrimSpace(v))
+		if err != nil || n < 0 {
+			return 0, fmt.Errorf("%w: coordinate must be a whole pixel", ErrInvalid)
+		}
+		return n, nil
+	}
+	return 0, fmt.Errorf("%w: coordinate must be a whole pixel", ErrInvalid)
 }
 
 // redroidQRScan answers an Android scan request without touching the Linux

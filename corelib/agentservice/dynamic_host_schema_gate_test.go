@@ -90,6 +90,13 @@ var reviewedHostSchemaGateBaseline = map[string]map[string]string{
 	"filewrite":      {"path": reasonHostWorkspaceConfinedLocation},
 	"officewrite":    {"path": reasonHostWorkspaceConfinedLocation},
 	"knowledgeadmin": {"id": reasonHostPrincipalScopedRecordID},
+	// The knowledge read filters by source id inside the caller's own store;
+	// the ownership pin survives, so an id outside the caller's library
+	// matches nothing rather than selecting someone else's rows.
+	"knowledge": {
+		"id":        reasonHostPrincipalScopedRecordID,
+		"source_id": reasonHostPrincipalScopedRecordID,
+	},
 	"memory":         {"id": reasonHostPrincipalScopedRecordID},
 	"schedule":       {"id": reasonHostPrincipalScopedRecordID},
 	"session":        {"id": reasonHostPrincipalScopedRecordID},

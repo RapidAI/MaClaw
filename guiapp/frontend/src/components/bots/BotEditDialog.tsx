@@ -312,7 +312,7 @@ export function BotEditDialog({ initialTitle, initialDescription, labels, notice
                                         aria-label={c}
                                         data-testid={'bot-edit-color-' + c.slice(1)}
                                         className={'bot-edit-dialog__swatch' + (c === color ? ' is-selected' : '')}
-                                        style={{ background: c }}
+                                        style={{ background: c, '--bot-swatch-color': c } as CSSProperties}
                                         disabled={saving}
                                         onClick={() => setColor(c)}
                                     />
@@ -342,7 +342,15 @@ export function BotEditDialog({ initialTitle, initialDescription, labels, notice
                     </section>
                     {computer ? (
                         <section className="bot-edit-dialog__section">
-                            {labels.computerTitle ? <p className="bot-edit-dialog__section-title">{labels.computerTitle}</p> : null}
+                            {/* 卡片标题行：标题居左，配额胶囊居右。 */}
+                            {labels.computerTitle || computer.quota ? (
+                                <div className="bot-edit-dialog__section-head">
+                                    {labels.computerTitle ? <p className="bot-edit-dialog__section-title">{labels.computerTitle}</p> : null}
+                                    {!computer.unavailable && computer.quota ? (
+                                        <span className="bot-edit-dialog__quota bot-edit-dialog__quota--chip" data-testid="bot-create-quota">{computer.quota}</span>
+                                    ) : null}
+                                </div>
+                            ) : null}
                             {computer.unavailable ? (
                                 <p className="bot-edit-dialog__quota" data-testid="bot-create-no-computer">{computer.unavailableText || computer.label}</p>
                             ) : (
@@ -361,10 +369,13 @@ export function BotEditDialog({ initialTitle, initialDescription, labels, notice
                                     />
                                     <span>{computer.label}</span>
                                 </label>
-                                {computer.quota ? <span className="bot-edit-dialog__quota bot-edit-dialog__quota--chip" data-testid="bot-create-quota">{computer.quota}</span> : null}
                             </div>
                             {computer.cloudAvailable === false && computer.cloudHint ? <p className="bot-edit-dialog__quota" data-testid="bot-create-cloud-hint">{computer.cloudHint}</p> : null}
-                            {needsComputer && desktopTypes.length > 0 ? (
+                            {/* 开关打开后的具体配置（桌面类型 / 用哪台电脑）收进同一块
+                                软底子面板，层级跟随开关，视觉上不再和标题挤在一起。 */}
+                            {needsComputer && ((desktopTypes.length > 0) || (!!computer.servers && computer.servers.length > 0)) ? (
+                            <div className="bot-edit-dialog__config">
+                            {desktopTypes.length > 0 ? (
                                 <div className="bot-edit-dialog__servers" data-testid="bot-create-desktop-types">
                                     <div role="radiogroup" aria-label={computer.desktopTypeLegend || 'Desktop type'}>
                                         <span className="form-label bot-edit-dialog__label">{computer.desktopTypeLegend || 'Desktop type'}</span>
@@ -384,7 +395,7 @@ export function BotEditDialog({ initialTitle, initialDescription, labels, notice
                                     </div>
                                 </div>
                             ) : null}
-                            {needsComputer && !androidDesktop && computer.servers && computer.servers.length > 0 ? (
+                            {!androidDesktop && computer.servers && computer.servers.length > 0 ? (
                                 <div className="bot-edit-dialog__servers" data-testid="bot-create-servers">
                                     <div className="bot-edit-dialog__server-group" role="radiogroup" aria-label={computer.serverLegend || 'Server'}>
                                         <span className="form-label bot-edit-dialog__label">{computer.serverLegend || 'Server'}</span>
@@ -440,6 +451,8 @@ export function BotEditDialog({ initialTitle, initialDescription, labels, notice
                                     ) : null}
                                     {choiceError ? <p className="bot-edit-dialog__notice" role="alert" data-testid="bot-create-server-missing">{choiceError}</p> : null}
                                 </div>
+                            ) : null}
+                            </div>
                             ) : null}
                             </>
                             )}

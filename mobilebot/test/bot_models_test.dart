@@ -299,6 +299,38 @@ void main() {
       expect(d.inputGranted, isFalse);
       expect(d.userControl, isFalse);
     });
+
+    test('an android watch answers running with no page', () {
+      final d = BotDesktop.fromJson({
+        'novnc_url': '',
+        'desktop_state': 'running',
+        'desktop_type': 'android_phone',
+        'desktop_mode': 'isolated',
+      });
+      expect(d.isRunning, isTrue);
+      expect(d.isAndroid, isTrue);
+      expect(d.novncUrl, isEmpty);
+    });
+
+    test('an old hub without desktop_state keeps the page-as-running mark', () {
+      final d = BotDesktop.fromJson({'novnc_url': '/vnc.html?x=1'});
+      expect(d.isRunning, isTrue);
+      expect(d.isAndroid, isFalse);
+      final asleep = BotDesktop.fromJson({'desktop_state': 'asleep'});
+      expect(asleep.isRunning, isFalse);
+      expect(asleep.isAndroid, isFalse);
+    });
+  });
+
+  group('isAndroidDesktopType', () {
+    test('accepts only the two redroid kinds', () {
+      expect(isAndroidDesktopType('android_phone'), isTrue);
+      expect(isAndroidDesktopType('android_tablet'), isTrue);
+      expect(isAndroidDesktopType('Android_Phone'), isTrue);
+      expect(isAndroidDesktopType('linux'), isFalse);
+      expect(isAndroidDesktopType(''), isFalse);
+      expect(isAndroidDesktopType(null), isFalse);
+    });
   });
 
   group('isDesktopHandoffAsk', () {

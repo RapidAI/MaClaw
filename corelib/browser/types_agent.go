@@ -243,11 +243,15 @@ type BrowserAgentSession struct {
 	// checkoutOwner is the person whose message may confirm a purchase.
 	// The desktop session id is not that person.
 	checkoutOwner string
-	Addr          string
-	TargetID      string
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
-	Policy        BrowserPolicy
+	// checkoutPermit is the one-commit execution token derived from a
+	// person's confirmation by the desktop gate. It is session-bound so a
+	// sibling browser cannot spend the same authorization.
+	checkoutPermit *checkoutExecutionPermit
+	Addr           string
+	TargetID       string
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+	Policy         BrowserPolicy
 
 	// Mode records how this session was connected (persistent/connect_user/isolated).
 	Mode SessionMode

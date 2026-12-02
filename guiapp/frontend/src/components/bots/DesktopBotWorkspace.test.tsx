@@ -20,9 +20,10 @@ const classifyWorkStop = vi.hoisted(() => vi.fn<(...args: any[]) => any>());
 const armSchedule = vi.hoisted(() => vi.fn(async (_botId?: string, _name?: string, _rest?: unknown): Promise<string> => 'task-1'));
 const listSchedules = vi.hoisted(() => vi.fn(async (_botId?: string) => [] as Array<{ id: string; name: string; action: string; interval_minutes: number; hour: number; minute: number; day_of_week: number; next_run_at?: string; status?: string }>));
 const deleteSchedule = vi.hoisted(() => vi.fn(async (_botId?: string, _taskId?: string) => undefined));
-type WatchMock = { novnc_url: string; user_control: boolean; attention_reason?: string; scan_reason?: string; scan_direction?: string; desktop_mode?: string; desktop_state?: string; code?: string; input_granted?: boolean };
+type WatchMock = { novnc_url: string; user_control: boolean; attention_reason?: string; scan_reason?: string; scan_direction?: string; desktop_mode?: string; desktop_state?: string; desktop_type?: string; code?: string; input_granted?: boolean };
 const wakeBot = vi.hoisted(() => vi.fn(async (_botId?: string, _epoch?: number): Promise<WatchMock | undefined> => ({ novnc_url: '', user_control: false })));
 const watchBot = vi.hoisted(() => vi.fn(async (_botId?: string, _epoch?: number): Promise<WatchMock | undefined> => ({ novnc_url: '', user_control: false })));
+const androidFrame = vi.hoisted(() => vi.fn(async (_botId?: string): Promise<{ desktop_state?: string; desktop_type?: string; device_name?: string; orientation_name?: string; width?: number; height?: number; image_base64?: string; mime?: string }> => ({ desktop_state: 'asleep', desktop_type: 'android_phone' })));
 const setDesktopControl = vi.hoisted(() => vi.fn(async (_botId?: string, _hold?: boolean) => ({ input_granted: true })));
 const getScreen = vi.hoisted(() => vi.fn(async (_botId?: string): Promise<{ novnc_url: string; user_control: boolean; attention_reason?: string; desktop_mode: string }> => ({ novnc_url: '', user_control: false, desktop_mode: 'shared' })));
 const hubLink = vi.hoisted(() => vi.fn(async () => ({ state: 'connected' }) as Record<string, unknown> | null));
@@ -34,7 +35,7 @@ const releaseWatch = vi.hoisted(() => vi.fn(async (_botId?: string, _epoch?: num
 const saveSecret = vi.hoisted(() => vi.fn(async (_name?: string, _value?: string) => undefined));
 const recallSecret = vi.hoisted(() => vi.fn(async (_name?: string) => false));
 const fillSecret = vi.hoisted(() => vi.fn(async (_botId?: string, _name?: string) => ({ filled: 'SITE_PASSWORD' })));
-type HubDesktopBot = { id: string; title: string; description: string; instance_id: string; created_at?: string; primary?: boolean; color?: string; shape?: string; desktop_mode?: string; node_id?: string };
+type HubDesktopBot = { id: string; title: string; description: string; instance_id: string; created_at?: string; primary?: boolean; color?: string; shape?: string; desktop_mode?: string; node_id?: string; desktop_type?: string };
 const listBots = vi.hoisted(() => vi.fn(async (): Promise<HubDesktopBot[]> => []));
 const getDesktopComputer = vi.hoisted(() => vi.fn(async (): Promise<{ restart_allowed: boolean; reset_allowed: boolean; active_runs: number; intranet?: boolean }> => ({ restart_allowed: true, reset_allowed: true, active_runs: 0 })));
 const resetDesktopComputer = vi.hoisted(() => vi.fn(async (_force: boolean, _kind?: string) => ({ busy: false })));
@@ -140,6 +141,8 @@ vi.mock('../../../wailsjs/go/main/App', () => ({
     KillDesktopBotSSHBackgroundTask: (botId: string, taskId: string) => killSSHTask(botId, taskId),
     DeleteDesktopBotSchedule: (botId: string, taskId: string) => deleteSchedule(botId, taskId),
     WatchDesktopBot: (arg: string, epoch?: number) => watchBot(arg, epoch),
+    DesktopBotDesktopFrame: (arg: string) => androidFrame(arg),
+    DesktopBotAndroidInput: vi.fn(async () => ({ ok: true })),
     SetDesktopBotControl: (botId: string, hold: boolean) => setDesktopControl(botId, hold),
     WakeDesktopBot: (arg: string, epoch?: number) => wakeBot(arg, epoch),
     ReleaseDesktopBotWatch: (arg: string, epoch?: number) => releaseWatch(arg, epoch),
@@ -769,6 +772,28 @@ describe('DesktopBotWorkspace', () => {
         expect(await screen.findByTestId('desktop-bot-welcome-greeting')).toBeTruthy();
         expect(screen.queryByTestId('desktop-bot-onboarding')).toBeNull();
         expect(sendTask).not.toHaveBeenCalled();
+    });
+
+    // 回答引导卡先写 localStorage（记录已答）。存储写满时这次写入会抛
+    // QuotaExceededError——线上真实发生过：异常吞掉 onClick，点击看起来毫无反应，
+    // 第一条任务也从未发出。写入必须静默失败，选项照常作为第一条任务发送。
+    it('still sends the picked onboarding option when localStorage quota is exceeded', async () => {
+        listBots.mockResolvedValue([{ id: 'bot_1', title: '值班', description: '共用桌面', instance_id: 'inst_1' }]);
+        sendTask.mockResolvedValue({ request_id: 'req-onb', deferred: true });
+        const realSetItem = Storage.prototype.setItem;
+        const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key: string, value: string) {
+            if (key === 'maclaw.desktopBotOnboarding.v1') {
+                throw new DOMException('Failed to execute \'setItem\' on \'Storage\': Setting the value of \'maclaw.desktopBotOnboarding.v1\' exceeded the quota.', 'QuotaExceededError');
+            }
+            return realSetItem.call(this, key, value);
+        });
+        onTestFinished(() => spy.mockRestore());
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('值班'));
+        await screen.findByTestId('desktop-bot-onboarding');
+        fireEvent.click(screen.getAllByTestId('desktop-bot-onboarding-option')[0]);
+        await waitFor(() => expect(screen.queryByTestId('desktop-bot-welcome')).toBeNull());
+        expect(sendTask.mock.calls.some(call => call[1] === '帮我操作电脑完成任务（网页、文件、资料整理都行）')).toBe(true);
     });
 
     it('stays silent for a bot whose onboarding already finished', async () => {
@@ -4443,6 +4468,33 @@ describe('DesktopBotWorkspace', () => {
         expect(screen.queryByTestId('desktop-bot-tab-computer')).toBeNull();
     });
 
+    it('reads 手机 for an android bot and shows its polled frame instead of the linux stage', async () => {
+        listBots.mockResolvedValue([
+            { id: 'bot_linux', title: 'LinuxBot', description: '', instance_id: 'inst_l' },
+            { id: 'bot_phone', title: '手机Bot', description: '', instance_id: 'inst_p', desktop_mode: 'isolated', desktop_type: 'android_phone' },
+        ]);
+        watchBot.mockResolvedValue({ novnc_url: '', user_control: false, desktop_mode: 'isolated', desktop_state: 'running', desktop_type: 'android_phone' });
+        androidFrame.mockResolvedValue({ desktop_state: 'running', desktop_type: 'android_phone', device_name: '手机', orientation_name: '竖屏', width: 1080, height: 2400, image_base64: 'aGVsbG8=', mime: 'image/png' });
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('LinuxBot'));
+        fireEvent.click(await screen.findByTestId('desktop-bot-open-desktop'));
+        expect(screen.getByTestId('desktop-bot-tab-computer').textContent).toBe('电脑');
+        fireEvent.click(screen.getByTestId('desktop-bot-bot_phone').querySelector('button.desktop-bot-workspace__open') as HTMLButtonElement);
+        fireEvent.click(await screen.findByTestId('desktop-bot-open-desktop'));
+        expect(screen.getByTestId('desktop-bot-tab-computer').textContent).toBe('手机');
+        fireEvent.click(screen.getByTestId('desktop-bot-tab-computer'));
+        // A phone or tablet shows only its own frame — the desktop pick
+        // chips would be dead controls on this panel.
+        expect(screen.queryByTestId('desktop-screen-switch')).toBeNull();
+        await waitFor(() => expect(screen.getByTestId('desktop-bot-android-frame')).toBeTruthy());
+        const img = screen.getByTestId('desktop-bot-android-frame') as HTMLImageElement;
+        expect(img.src).toContain('data:image/png;base64,aGVsbG8=');
+        expect(screen.queryByTestId('desktop-bot-stage')).toBeNull();
+        expect(androidFrame).toHaveBeenCalledWith('bot_phone');
+        expect(screen.getByText('1080×2400')).toBeTruthy();
+        expect(document.querySelector('.desktop-bot-android__chip')?.textContent).toBe('手机');
+    });
+
     it('does not offer to take over the computer of a bot that has none', async () => {
         localStorage.setItem('maclaw.desktopBotMessages.v1', JSON.stringify({
             alice: {
@@ -4894,7 +4946,7 @@ describe('DesktopBotWorkspace', () => {
         expect(css).toMatch(/\.desktop-bot-workspace__more\s*\{[^}]*margin:\s*0 6px 0 0/);
         expect(css).toMatch(/\.desktop-bot-workspace__row\.is-selected \.desktop-bot-workspace__more[^{]*\{[^}]*visibility:\s*visible/);
         expect(css).toMatch(/\.desktop-bot-workspace__row-menuitem\.is-danger\s*\{[^}]*var\(--theme-danger/);
-        expect(css).toMatch(/\.bot-edit-dialog__input\s*\{[^}]*border-radius:\s*8px/);
+        expect(css).toMatch(/\.bot-edit-dialog__input\s*\{[^}]*border-radius:\s*10px/);
         expect(css).toMatch(/\.bot-edit-dialog__notice\s*\{[^}]*var\(--theme-danger/);
         expect(css).toMatch(/\.desktop-bot-workspace__more\s*\{[^}]*width:\s*30px/);
         expect(css).toMatch(/\.desktop-bot-workspace__more\s*\{[^}]*height:\s*30px/);

@@ -2,13 +2,17 @@ package browser
 
 // Checkout hard stop. Clicking an order-submit or payment control, pressing
 // Enter or Space that would submit one, opening a cashier page, or running a
-// page script that names one is refused unless the
-// user explicitly confirmed this purchase in their own message, with the
-// amount. The confirmation is bound to that amount (it must be visible on the
-// page at click time), is single-use and expires. Nothing the model writes can
-// create one: only the host records it from the user's message text.
+// page script that names one is refused unless the user explicitly confirmed
+// this purchase in their own message, with the amount. The confirmation is
+// bound to the host-issued checkout question, its one-time approval ticket,
+// and the amount visible at commit time; it is single-use and expires. Nothing
+// the model writes can create one: only the host records it from the user's
+// answer to that approval object.
 
 import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -22,7 +26,7 @@ import (
 const CheckoutConfirmTTL = 10 * time.Minute
 
 // MsgCheckoutBlocked is the refusal the model sees. It must ask the user.
-const MsgCheckoutBlocked = "已在下单/支付前停下：这一步会提交订单或付款，必须由用户本人确认。请把商品、数量、收货地址和应付总额（含运费）告诉用户，并请用户回复「确认支付 金额」（例如「确认支付 ¥128.50」）。不要自己点击，也不要换一种方式绕过。"
+const MsgCheckoutBlocked = "已在下单/支付前停下：这一步会提交订单或付款，必须由用户本人确认。请把商品、数量、收货地址和应付总额（含运费）告诉用户，并请用户回复「确认支付」加页面实际应付金额。不要自己点击，也不要换一种方式绕过。"
 
 // checkoutNeedsPersonMessage is the refusal while the preview can show a card.
 // The chat phrase remains the path when there is no preview.
@@ -211,20 +215,147 @@ func normalizeCheckoutText(s string) string {
 
 // --- confirmations ---
 
-type checkoutConfirmation struct {
-	amount  string // canonical, e.g. "128.50"
+type checkoutExecutionPermit struct {
+	amount  string
 	expires time.Time
+}
+
+const checkoutExecutionPermitTTL = 30 * time.Second
+
+// A confirmation-card approval authorizes the next commit in the browser
+// session whose card the person approved. It keeps the user's approval TTL,
+// but unlike the legacy owner-wide grant it cannot cross to another browser
+// session or bot instance and is still consumed by the first commit.
+const checkoutCardApprovalPermitTTL = CheckoutConfirmTTL
+
+func (s *BrowserAgentSession) grantCheckoutExecutionPermit(amount string, ttl time.Duration) {
+	if s == nil {
+		return
+	}
+	amount = strings.TrimSpace(amount)
+	if amount == "" || ttl <= 0 {
+		return
+	}
+	s.mu.Lock()
+	s.checkoutPermit = &checkoutExecutionPermit{amount: amount, expires: checkoutNow().Add(ttl)}
+	s.mu.Unlock()
+}
+
+type checkoutConfirmation struct {
+	amount       string // canonical, e.g. "128.50"
+	questionHash string // exact informed-checkout question this approval answered
+	approvalID   string // single checkout approval ticket carried in host metadata
+	expires      time.Time
+}
+
+type checkoutApprovalIssue struct {
+	questionHash string
+	expires      time.Time
+}
+
+// Checkout approval tickets travel in hidden ask-user metadata. The person
+// and the model see the amount question; the random ticket binds the answer
+// to that one approval object instead of to reusable text.
+const CheckoutApprovalContextPrefix = "checkout-approval;"
+
+func newCheckoutApprovalID() string {
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(raw[:])
+}
+
+// IssueCheckoutApprovalID mints and registers the one host-issued ticket for
+// one exact informed checkout question. Registration is the security boundary:
+// a model-generated ask_user context can copy the prefix, but it cannot put a
+// ticket into this host-side issuance ledger.
+func IssueCheckoutApprovalID(question string) string {
+	if !InformedCheckoutQuestion(question) {
+		return ""
+	}
+	id := newCheckoutApprovalID()
+	if id == "" {
+		return ""
+	}
+	expires := checkoutNow().Add(CheckoutConfirmTTL)
+	checkoutMu.Lock()
+	checkoutIssuedApprovalIDs[id] = checkoutApprovalIssue{questionHash: CheckoutQuestionFingerprint(question), expires: expires}
+	pruneCheckoutApprovalIDsLocked(checkoutNow())
+	checkoutMu.Unlock()
+	return id
+}
+
+func pruneCheckoutApprovalIDsLocked(now time.Time) {
+	for id, issue := range checkoutIssuedApprovalIDs {
+		if now.After(issue.expires) {
+			delete(checkoutIssuedApprovalIDs, id)
+		}
+	}
+	for id, expiry := range checkoutUsedApprovalIDs {
+		if now.After(expiry) {
+			delete(checkoutUsedApprovalIDs, id)
+		}
+	}
+}
+
+func CheckoutApprovalContext(id string) string {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return ""
+	}
+	return CheckoutApprovalContextPrefix + id + ";"
+}
+
+func ParseCheckoutApprovalID(context string) string {
+	rest, ok := strings.CutPrefix(strings.TrimSpace(context), CheckoutApprovalContextPrefix)
+	if !ok {
+		return ""
+	}
+	id, _, _ := strings.Cut(rest, ";")
+	return strings.TrimSpace(id)
+}
+
+// CheckoutQuestionFingerprint binds a typed approval to the exact checkout
+// question the host asked. The question carries the host-read amount and
+// control snapshot; a same-looking amount in another conversation is not the
+// same capability.
+func CheckoutQuestionFingerprint(question string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(question)))
+	return hex.EncodeToString(sum[:])
+}
+
+// InformedCheckoutQuestion reports whether question is the host-generated
+// payment-authorization snapshot. Typed confirmations are only meaningful as
+// answers to such a question; unsolicited "confirm amount" text is not an
+// informed capability grant.
+func InformedCheckoutQuestion(question string) bool {
+	q := strings.TrimSpace(question)
+	if !strings.Contains(q, "确认支付") {
+		return false
+	}
+	return strings.Contains(q, "应付金额") || strings.Contains(q, "提交订单或付款")
 }
 
 var (
 	checkoutMu    sync.Mutex
 	checkoutStore = map[string]checkoutConfirmation{}
-	checkoutNow   = time.Now
+	// A ticket is burned when it first mints a capability, not only when that
+	// capability is spent. Otherwise a duplicated answer to the still-open
+	// ask could re-record the same approval after the first spend and replay
+	// a supposedly single-use ticket.
+	checkoutUsedApprovalIDs = map[string]time.Time{}
+	// checkoutIssuedApprovalIDs is the host-side minting ledger. A ticket is a
+	// capability only because the host issued it here for one exact question;
+	// the same opaque string invented in model-controlled ask metadata is just
+	// text and must never record an approval.
+	checkoutIssuedApprovalIDs = map[string]checkoutApprovalIssue{}
+	checkoutNow               = time.Now
 )
 
 var (
 	checkoutApproveRe = regexp.MustCompile(`(?i)(确认支付|确认付款|确认下单|同意支付|confirm\s*(?:payment|purchase|order|pay))`)
-	checkoutAmountRe  = regexp.MustCompile(`(?:[¥￥$€£]|rmb|cny|usd|元)?\s*(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?\s*(?:元|rmb|cny|usd)?`)
+	checkoutAmountRe  = regexp.MustCompile(`(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?`)
 )
 
 // canonicalAmount turns "1,299" / "1299.5" / "¥1299.50" into "1299.50".
@@ -240,23 +371,72 @@ func canonicalAmount(intPart, frac string) string {
 	return intPart + "." + frac
 }
 
+// monetaryAmounts extracts numbers that are monetary in their own right:
+// currency-marked or unit-marked numbers, plus bare decimals such as 1.43.
+// Bare integers are deliberately not money. Order ids, quantities, years, and
+// verification codes are integers too, and treating them as amounts makes the
+// confirmation bind to the wrong number.
+func monetaryAmounts(text string) []string {
+	matches := checkoutAmountRe.FindAllStringSubmatchIndex(text, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(matches))
+	for _, idx := range matches {
+		if len(idx) < 6 || idx[2] < 0 {
+			continue
+		}
+		intPart := text[idx[2]:idx[3]]
+		frac := ""
+		if idx[4] >= 0 {
+			frac = text[idx[4]:idx[5]]
+		}
+		if frac == "" && !monetaryContext(text, idx[0], idx[1]) {
+			continue
+		}
+		amount := canonicalAmount(intPart, frac)
+		if amount != "0.00" {
+			out = append(out, amount)
+		}
+	}
+	return out
+}
+
+func monetaryContext(text string, start, end int) bool {
+	before := strings.TrimSpace(text[:start])
+	after := strings.TrimSpace(text[end:])
+	lowerBefore := strings.ToLower(before)
+	lowerAfter := strings.ToLower(after)
+	for _, symbol := range []string{"¥", "￥", "$", "€", "£", "元"} {
+		if strings.HasSuffix(before, symbol) || strings.HasPrefix(after, symbol) {
+			return true
+		}
+	}
+	for _, unit := range []string{"rmb", "cny", "usd"} {
+		if strings.HasSuffix(lowerBefore, unit) || strings.HasPrefix(lowerAfter, unit) {
+			return true
+		}
+	}
+	return false
+}
+
+func firstMonetaryAmount(text string) (string, bool) {
+	amounts := monetaryAmounts(text)
+	if len(amounts) == 0 {
+		return "", false
+	}
+	return amounts[0], true
+}
+
 func checkoutConfirmationAmount(userText string) (string, bool) {
 	loc := checkoutApproveRe.FindStringIndex(userText)
 	if loc == nil {
 		return "", false
 	}
-	m := checkoutAmountRe.FindStringSubmatch(userText[loc[1]:])
-	if m == nil {
-		m = checkoutAmountRe.FindStringSubmatch(userText[:loc[0]])
+	if amount, ok := firstMonetaryAmount(userText[loc[1]:]); ok {
+		return amount, true
 	}
-	if m == nil {
-		return "", false
-	}
-	amount := canonicalAmount(m[1], m[2])
-	if amount == "0.00" {
-		return "", false
-	}
-	return amount, true
+	return firstMonetaryAmount(userText[:loc[0]])
 }
 
 // CheckoutConfirmationMessage reports whether userText is an explicit
@@ -266,17 +446,53 @@ func CheckoutConfirmationMessage(userText string) bool {
 	return ok
 }
 
-// RecordCheckoutConfirmation stores a purchase confirmation when userText is
-// the user's own explicit approval with an amount ("确认支付 ¥128.50",
-// "confirm payment 59.99"). Only host code that holds the user's message may
-// call it. Returns the canonical amount when one was recorded.
-func RecordCheckoutConfirmation(owner, userText string) (string, bool) {
+// CheckoutOwnerForInstance binds a confirmation capability to one runtime
+// instance when the caller is a multi-bot desktop. The printable key stays in
+// the existing owner map; it is not a wire protocol or user-visible identity.
+func CheckoutOwnerForInstance(owner, instanceID string) string {
+	owner = strings.TrimSpace(owner)
+	instanceID = strings.TrimSpace(instanceID)
+	if owner == "" || instanceID == "" {
+		return owner
+	}
+	return owner + "::instance::" + instanceID
+}
+
+// RecordCheckoutConfirmationForApproval records the answer to one host-issued
+// approval object. There is deliberately no unbound recording entry point: an
+// amount sentence outside the exact informed question and its one-time ticket
+// is text, not a payment capability.
+func RecordCheckoutConfirmationForApproval(owner, userText, question, approvalID string) (string, bool) {
+	if strings.TrimSpace(owner) == "" || !InformedCheckoutQuestion(question) {
+		return "", false
+	}
+	approvalID = strings.TrimSpace(approvalID)
+	if approvalID == "" {
+		return "", false
+	}
 	amount, ok := checkoutConfirmationAmount(userText)
 	if !ok {
 		return "", false
 	}
+	questionHash := CheckoutQuestionFingerprint(question)
+	expires := checkoutNow().Add(CheckoutConfirmTTL)
 	checkoutMu.Lock()
-	checkoutStore[strings.TrimSpace(owner)] = checkoutConfirmation{amount: amount, expires: checkoutNow().Add(CheckoutConfirmTTL)}
+	now := checkoutNow()
+	pruneCheckoutApprovalIDsLocked(now)
+	issue, issued := checkoutIssuedApprovalIDs[approvalID]
+	if !issued || now.After(issue.expires) || issue.questionHash != questionHash {
+		checkoutMu.Unlock()
+		return "", false
+	}
+	// The ticket is burned when it first mints a capability. A duplicated answer
+	// to the still-open ask cannot replay it after the capability is spent.
+	delete(checkoutIssuedApprovalIDs, approvalID)
+	if _, used := checkoutUsedApprovalIDs[approvalID]; used {
+		checkoutMu.Unlock()
+		return "", false
+	}
+	checkoutUsedApprovalIDs[approvalID] = expires
+	checkoutStore[strings.TrimSpace(owner)] = checkoutConfirmation{amount: amount, questionHash: questionHash, approvalID: approvalID, expires: expires}
 	checkoutMu.Unlock()
 	return amount, true
 }
@@ -288,41 +504,147 @@ func ClearCheckoutConfirmation(owner string) {
 	checkoutMu.Unlock()
 }
 
-// pageAmounts returns every canonical amount in the page text.
+// pageAmounts returns every canonical monetary amount in the page text. A
+// payable marker supplies its own monetary context, so a labelled integer
+// total such as “合计 20” is still an amount even though a bare integer elsewhere
+// is not.
 func pageAmounts(text string) map[string]bool {
 	out := map[string]bool{}
-	for _, m := range checkoutAmountRe.FindAllStringSubmatch(text, -1) {
-		out[canonicalAmount(m[1], m[2])] = true
+	for _, amount := range monetaryAmounts(text) {
+		out[amount] = true
+	}
+	if payable := payableAmount(text); payable != "" {
+		out[payable] = true
 	}
 	return out
 }
 
-// consumeCheckoutConfirmation spends the owner's confirmation if it is live
-// and its amount is on the page. A mismatch keeps it (the user may still be
-// on the cart page) but refuses this click.
-func consumeCheckoutConfirmation(owner, pageText string) error {
+func validateCheckoutAmount(amount, pageText string) error {
+	// A strikethrough price or a shipping fee is also on the page. The
+	// confirmation has to be the payable total, or a smaller number that
+	// happens to be visible would approve the whole order.
+	if payable := payableAmount(pageText); payable != "" && payable != amount {
+		return policyDenied("%s", fmt.Sprintf("已在下单/支付前停下：用户确认的金额 %s 不是页面应付总额 %s。请按应付总额重新确认。", amount, payable))
+	}
+	if !pageAmounts(pageText)[amount] {
+		return policyDenied("%s", fmt.Sprintf("已在下单/支付前停下：用户确认的金额 %s 不在当前页面上，页面金额可能已变化。请把页面上的实际应付总额告诉用户并重新确认。", amount))
+	}
+	return nil
+}
+
+// spendCheckoutConfirmation spends the owner's confirmation if it is live and
+// its amount is the page's payable amount. A mismatch keeps it (the user may
+// still be on the cart page) but refuses this click.
+func spendCheckoutConfirmation(owner, pageText, questionHash, approvalID string) (string, error) {
 	owner = strings.TrimSpace(owner)
+	if owner == "" {
+		return "", policyDenied("%s", MsgCheckoutBlocked+"（缺少支付授权归属，已拒绝）")
+	}
 	checkoutMu.Lock()
 	defer checkoutMu.Unlock()
 	c, ok := checkoutStore[owner]
 	if !ok {
-		return policyDenied("%s", MsgCheckoutBlocked)
+		return "", policyDenied("%s", MsgCheckoutBlocked)
 	}
 	if checkoutNow().After(c.expires) {
 		delete(checkoutStore, owner)
-		return policyDenied("%s", MsgCheckoutBlocked+"（之前的确认已过期）")
+		return "", policyDenied("%s", MsgCheckoutBlocked+"（之前的确认已过期）")
 	}
-	// A strikethrough price or a shipping fee is also on the page. The
-	// confirmation has to be the payable total, or a smaller number that
-	// happens to be visible would approve the whole order.
-	if payable := payableAmount(pageText); payable != "" && payable != c.amount {
-		return policyDenied("%s", fmt.Sprintf("已在下单/支付前停下：用户确认的金额 %s 不是页面应付总额 %s。请按应付总额重新确认。", c.amount, payable))
+	expectedHash := strings.TrimSpace(questionHash)
+	if expectedHash != "" && c.questionHash != expectedHash {
+		return "", policyDenied("%s", MsgCheckoutBlocked+"（这笔确认不是当前支付问题的授权）")
 	}
-	if !pageAmounts(pageText)[c.amount] {
-		return policyDenied("%s", fmt.Sprintf("已在下单/支付前停下：用户确认的金额 %s 不在当前页面上，页面金额可能已变化。请把页面上的实际应付总额告诉用户并重新确认。", c.amount))
+	if expectedHash == "" && c.questionHash != "" {
+		return "", policyDenied("%s", MsgCheckoutBlocked+"（这笔确认只能用于它对应的支付问题）")
+	}
+	expectedID := strings.TrimSpace(approvalID)
+	if expectedID != "" && c.approvalID != expectedID {
+		return "", policyDenied("%s", MsgCheckoutBlocked+"（这笔确认不是当前支付票据的授权）")
+	}
+	if expectedID == "" && c.approvalID != "" {
+		return "", policyDenied("%s", MsgCheckoutBlocked+"（这笔确认只能用于它对应的支付票据）")
+	}
+	if err := validateCheckoutAmount(c.amount, pageText); err != nil {
+		return "", err
 	}
 	delete(checkoutStore, owner)
+	return c.amount, nil
+}
+
+// TakeCheckoutConfirmationForApproval spends a confirmation only when it was
+// recorded against the same informed checkout question fingerprint.
+func TakeCheckoutConfirmationForApproval(owner, pageText, questionHash string, approvalID ...string) error {
+	expectedID := ""
+	if len(approvalID) > 0 {
+		expectedID = approvalID[0]
+	}
+	if strings.TrimSpace(questionHash) == "" || strings.TrimSpace(expectedID) == "" {
+		return policyDenied("%s", MsgCheckoutBlocked+"（缺少当前支付问题的授权票据）")
+	}
+	_, err := spendCheckoutConfirmation(owner, pageText, questionHash, expectedID)
+	return err
+}
+
+// TakeCheckoutConfirmationForExecution spends the person's confirmation and
+// leaves a short-lived, session-bound permit for the one browser action that
+// the desktop gate has just authorized. This makes the desktop gate the single
+// spending authority while the browser's own guard remains fail-closed.
+func (s *BrowserAgentSession) TakeCheckoutConfirmationForExecution(pageText string, approvalKey ...string) error {
+	expectedHash, expectedID := "", ""
+	if len(approvalKey) > 0 {
+		expectedHash = approvalKey[0]
+	}
+	if len(approvalKey) > 1 {
+		expectedID = approvalKey[1]
+	}
+	if strings.TrimSpace(expectedHash) == "" || strings.TrimSpace(expectedID) == "" {
+		return policyDenied("%s", MsgCheckoutBlocked+"（缺少当前支付问题的授权票据）")
+	}
+	amount, err := spendCheckoutConfirmation(s.ownerKey(), pageText, expectedHash, expectedID)
+	if err != nil {
+		return err
+	}
+	s.grantCheckoutExecutionPermit(amount, checkoutExecutionPermitTTL)
 	return nil
+}
+
+func (s *BrowserAgentSession) consumeCheckoutForExecution(pageText string) error {
+	if s != nil {
+		s.mu.Lock()
+		permit := s.checkoutPermit
+		if permit != nil && checkoutNow().After(permit.expires) {
+			s.checkoutPermit = nil
+			permit = nil
+		}
+		if permit != nil {
+			err := validateCheckoutAmount(permit.amount, pageText)
+			if err == nil {
+				s.checkoutPermit = nil
+			}
+			s.mu.Unlock()
+			return err
+		}
+		s.mu.Unlock()
+	}
+	// The browser guard is not a second spending authority. A person-facing
+	// approval is spent only by the desktop/confirmation gate, which then
+	// mints the session-bound permit consumed above. Falling back to the
+	// owner-wide staging record here would let a browser action bypass that
+	// gate and its approval-ticket binding.
+	return policyDenied("%s", MsgCheckoutBlocked+"（缺少这次浏览器会话的一次性支付执行许可）")
+}
+
+// invalidateCheckoutExecutionPermit drops a still-unspent permit when the
+// model performs any other mutation first. The approval authorizes the next
+// commit as presented, not an edit-then-pay sequence after the person has
+// already reviewed the order snapshot.
+func (s *BrowserAgentSession) invalidateCheckoutExecutionPermit() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.checkoutPermit = nil
+	s.mu.Unlock()
 }
 
 // checkoutPageText reads the visible page text for amount binding.
@@ -376,7 +698,7 @@ func (s *BrowserAgentSession) guardCheckoutClick(ref *BrowserElementRef, selecto
 	if !IsCheckoutControl(label, selector) && !(onCashier && label != "") {
 		return nil
 	}
-	return s.stopForCheckout(consumeCheckoutConfirmation(s.ownerKey(), s.checkoutPageText()))
+	return s.stopForCheckout(s.consumeCheckoutForExecution(s.checkoutPageText()))
 }
 
 // guardCheckoutNavigate refuses opening a cashier page without confirmation.
@@ -384,7 +706,7 @@ func (s *BrowserAgentSession) guardCheckoutNavigate(target string) error {
 	if !IsCashierURL(target) {
 		return nil
 	}
-	return s.stopForCheckout(consumeCheckoutConfirmation(s.ownerKey(), s.checkoutPageText()))
+	return s.stopForCheckout(s.consumeCheckoutForExecution(s.checkoutPageText()))
 }
 
 // guardCheckoutPress refuses Enter or Space that would submit the order.
@@ -397,24 +719,49 @@ func (s *BrowserAgentSession) guardCheckoutPress(key string) error {
 	if !checkoutPressWouldCommit(key, s.ReadCheckoutPage()) {
 		return nil
 	}
-	return s.stopForCheckout(consumeCheckoutConfirmation(s.ownerKey(), s.checkoutPageText()))
+	return s.stopForCheckout(s.consumeCheckoutForExecution(s.checkoutPageText()))
 }
 
 // guardCheckoutScript refuses a script that names a checkout control, runs
 // on a cashier page, or presses Enter or Space on the order.
 func (s *BrowserAgentSession) guardCheckoutScript(script string) error {
 	onCashier := false
+	page := CheckoutPage{}
 	if s != nil && s.session != nil {
 		if info, err := s.session.Info(); err == nil && info != nil {
 			onCashier = IsCashierURL(info.URL)
 		}
+		page = s.ReadCheckoutPage()
 	}
-	if !pageScriptNamesCheckout(script) && !onCashier {
-		if s == nil || s.session == nil || !scriptPressCommits(script, s.ReadCheckoutPage()) {
-			return nil
-		}
+	if !checkoutScriptPaymentRisk(script, page, onCashier, s != nil && s.session != nil) {
+		return nil
 	}
-	return s.stopForCheckout(consumeCheckoutConfirmation(s.ownerKey(), s.checkoutPageText()))
+	// A page script is Turing-complete: even when its visible purpose is one
+	// pay click, the same evaluation can mutate the order before that click.
+	// Aliasing the button into a variable must not launder the click either;
+	// on an order page any activation hidden in a script is uninspectable.
+	// Payment must be executed as one inspectable click/key press action
+	// after the person confirms.
+	return policyDenied("%s", "已在下单/支付前停下：不能用页面脚本提交订单或付款。请先完成其他页面修改并重新核对，再用单独的 click 或 press 执行支付提交。")
+}
+
+func checkoutScriptPaymentRisk(script string, page CheckoutPage, onCashier, pageReadable bool) bool {
+	if pageScriptNamesCheckout(script) || onCashier {
+		return true
+	}
+	if !pageReadable {
+		return false
+	}
+	if scriptPressCommits(script, page) {
+		return true
+	}
+	checkoutContext := checkoutOrderContext(page.Context) || checkoutCommitURL(page.URL)
+	return checkoutContext && pageScriptActivatesControl(script)
+}
+
+func pageScriptActivatesControl(script string) bool {
+	lower := strings.ToLower(script)
+	return strings.Contains(lower, ".click") || strings.Contains(lower, "click(") || strings.Contains(lower, ".submit") || strings.Contains(lower, "requestsubmit")
 }
 
 // scriptPressCommits reports a page-script press() that would submit the order.

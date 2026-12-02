@@ -618,11 +618,11 @@
 }
 
 /* 编辑/新建 Bot 弹窗（分区卡片式）：身份区（实时头像 + 名称/描述）、
-   外观卡片（颜色/形状）、运行电脑卡片（仅创建）。骨架复用 custom-dialog。
-   容器类 bot-edit-dialog 被 BotStyleDialog/BotRoomsDialog 共享，
-   宽度等新规则一律挂在 bot-edit-form 修饰类上，互不影响。 */
+   外观卡片（颜色/形状）、运行电脑卡片（仅创建，开关打开后配置收进子面板）。
+   骨架复用 custom-dialog。容器类 bot-edit-dialog 被 BotStyleDialog/BotRoomsDialog
+   共享，宽度等新规则一律挂在 bot-edit-form 修饰类上，互不影响。 */
 .modal-content.custom-dialog.bot-edit-dialog.bot-edit-form {
-    width: min(520px, calc(100vw - 40px));
+    width: min(560px, calc(100vw - 40px));
 }
 
 .bot-edit-dialog__body {
@@ -630,10 +630,10 @@
     flex-direction: column;
 }
 
-/* 身份区：64px 光环内的实时头像随选中色变化，右侧为名称/描述。 */
+/* 身份区：72px 光环内的实时头像随选中色变化，右侧为名称/描述。 */
 .bot-edit-dialog__identity {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     gap: 16px;
 }
 
@@ -662,7 +662,7 @@
 }
 
 .bot-edit-dialog__field + .bot-edit-dialog__field {
-    margin-top: 12px;
+    margin-top: 14px;
 }
 
 .bot-edit-dialog__label {
@@ -673,10 +673,11 @@
 }
 
 .bot-edit-dialog__input {
-    min-height: 38px;
+    min-height: 40px;
     padding: 8px 12px;
-    border-radius: 8px;
+    border-radius: 10px;
     font-size: 0.875rem;
+    background: var(--theme-surface, #fff);
     transition: border-color 120ms ease, box-shadow 120ms ease;
 }
 
@@ -685,21 +686,33 @@
     box-shadow: 0 0 0 3px color-mix(in srgb, var(--theme-primary, #2f6fbc) 16%, transparent);
 }
 
-/* 分区卡片：外观与运行电脑各一张圆角卡。 */
+/* 分区卡片：浅底圆角卡，标题行可在右侧携带配额胶囊。 */
 .bot-edit-dialog__section {
-    margin-top: 14px;
-    padding: 12px 14px 14px;
+    margin-top: 16px;
+    padding: 14px 16px 16px;
     border: 1px solid var(--theme-border-subtle, #e2e9f3);
-    border-radius: 10px;
-    background: var(--theme-surface, #fff);
+    border-radius: 12px;
+    background: color-mix(in srgb, var(--theme-surface-muted, #f4f6f8) 50%, var(--theme-surface, #fff));
+}
+
+.bot-edit-dialog__section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 10px;
 }
 
 .bot-edit-dialog__section-title {
     margin: 0 0 10px;
-    font-size: 12px;
+    font-size: 13px;
     font-weight: 600;
-    letter-spacing: 0.02em;
-    color: var(--theme-text-secondary, #475467);
+    letter-spacing: 0.01em;
+    color: var(--theme-text-primary, #1d2939);
+}
+
+.bot-edit-dialog__section-head .bot-edit-dialog__section-title {
+    margin: 0;
 }
 
 /* 「需要电脑」开关复用房式 model-config-switch__input（iOS chrome，见
@@ -720,9 +733,9 @@
     gap: 12px;
 }
 
-/* 配额/提示：独立行用弱化文字，行内配额用圆角胶囊。 */
+/* 配额/提示：独立行用弱化文字，标题行内的配额用描边胶囊（浅底卡片上仍可读）。 */
 .bot-edit-dialog__quota {
-    margin: 6px 0 0;
+    margin: 8px 0 0;
     font-size: 12px;
     color: var(--mc-text-secondary, #5c6b7a);
 }
@@ -732,25 +745,48 @@
     align-items: center;
     flex-shrink: 0;
     margin: 0;
-    padding: 2px 9px;
+    padding: 3px 10px;
+    border: 1px solid var(--theme-border-subtle, #e2e9f3);
     border-radius: 999px;
-    background: var(--theme-surface-muted, #f1f6fc);
+    background: var(--theme-surface, #fff);
     color: var(--theme-text-secondary, #475467);
     font-variant-numeric: tabular-nums;
 }
 
+/* 开关打开后的配置子面板：比分区卡更深一档的内凹底，白卡浮在其上；
+   桌面类型与「用哪台电脑」两组之间用细分隔线分开。 */
+.bot-edit-dialog__config {
+    margin-top: 12px;
+    padding: 12px;
+    border: 1px solid color-mix(in srgb, var(--theme-border-subtle, #e2e9f3) 72%, transparent);
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--theme-surface-muted, #f4f6f8) 60%, transparent);
+}
+
+.bot-edit-dialog__config > .bot-edit-dialog__servers + .bot-edit-dialog__servers {
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid color-mix(in srgb, var(--theme-border-subtle, #e2e9f3) 72%, transparent);
+}
+
 /* 云端/本地与服务器列表：可选卡片，原生 radio 保留并用 accent-color 着色。 */
 .bot-edit-dialog__servers {
-    margin-top: 10px;
+    margin-top: 0;
+    min-width: 0;
 }
 
 .bot-edit-dialog__server-group {
     min-width: 0;
 }
 
+/* 与桌面类型组同一节奏：图例不带自身下边距，间距交给卡片的 margin-top。 */
+.bot-edit-dialog__server-group > .bot-edit-dialog__label {
+    margin-bottom: 0;
+}
+
 .bot-edit-dialog__cards {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
     gap: 8px;
     margin-top: 8px;
 }
@@ -760,7 +796,7 @@
 }
 
 .bot-edit-dialog__card {
-    padding: 9px 12px;
+    padding: 10px 12px;
     border: 1px solid var(--theme-border, #e4e7ec);
     border-radius: 10px;
     background: var(--theme-surface, #fff);
@@ -781,20 +817,22 @@
 }
 
 /* 桌面类型单选（Linux/Android，并行功能）：与云端/本地同一套卡片观感，
-   只按 testid 作用，不改其标记。图例行占满一行，卡片其后换行排布。 */
+   只按 testid 作用，不改其标记。图例行占满一行，三张卡片网格均分，
+   窄窗时自动减列，不再出现 2+1 的参差换行。 */
 [data-testid='bot-create-desktop-types'] [role='radiogroup'] {
-    display: flex;
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
     gap: 8px;
     margin-top: 2px;
 }
 
 [data-testid='bot-create-desktop-types'] [role='radiogroup'] > .bot-edit-dialog__label {
-    flex-basis: 100%;
+    grid-column: 1 / -1;
+    margin-bottom: 0;
 }
 
 [data-testid='bot-create-desktop-types'] .bot-edit-dialog__computer {
-    padding: 9px 12px;
+    padding: 10px 12px;
     border: 1px solid var(--theme-border, #e4e7ec);
     border-radius: 10px;
     background: var(--theme-surface, #fff);
@@ -4011,19 +4049,20 @@
     height: 100%;
 }
 
-/* 外观卡片：色板为 28px 色点（选中双层环 + 白色对勾），形状为 44px 软底卡片。 */
+/* 外观卡片：色板为 30px 色点（选中环走色点自己的颜色，与实时预览一致），
+   形状为 46px 白底卡片。 */
 .bot-edit-dialog__swatches,
 .bot-edit-dialog__shapes {
     display: flex;
     flex-wrap: wrap;
-    gap: 8px;
-    margin-top: 2px;
+    gap: 10px;
+    margin-top: 4px;
 }
 
 .bot-edit-dialog__swatch {
     position: relative;
-    width: 28px;
-    height: 28px;
+    width: 30px;
+    height: 30px;
     padding: 0;
     border: none;
     border-radius: 50%;
@@ -4036,10 +4075,16 @@
     transform: scale(1.08);
 }
 
+.bot-edit-dialog__swatch:focus-visible {
+    outline: 2px solid var(--theme-primary, #2f6fbc);
+    outline-offset: 2px;
+}
+
 .bot-edit-dialog__swatch.is-selected {
     box-shadow:
+        inset 0 0 0 1px rgba(16, 24, 40, 0.12),
         0 0 0 2px var(--theme-surface, #fff),
-        0 0 0 4px var(--theme-primary, #2f6fbc);
+        0 0 0 4px var(--bot-swatch-color, var(--theme-primary, #2f6fbc));
 }
 
 .bot-edit-dialog__swatch.is-selected::after {
@@ -4055,18 +4100,24 @@
 }
 
 .bot-edit-dialog__shape {
-    width: 44px;
-    height: 44px;
-    padding: 6px;
+    width: 46px;
+    height: 46px;
+    padding: 7px;
     border: 1px solid var(--theme-border, #e4e7ec);
-    border-radius: 10px;
-    background: var(--theme-surface-muted, #f1f6fc);
+    border-radius: 12px;
+    background: var(--theme-surface, #fff);
     cursor: pointer;
-    transition: border-color 120ms ease, background 120ms ease;
+    transition: border-color 120ms ease, background 120ms ease, transform 120ms ease;
 }
 
 .bot-edit-dialog__shape:hover {
     border-color: color-mix(in srgb, var(--theme-primary, #2f6fbc) 45%, transparent);
+    transform: translateY(-1px);
+}
+
+.bot-edit-dialog__shape:focus-visible {
+    outline: 2px solid var(--theme-primary, #2f6fbc);
+    outline-offset: 2px;
 }
 
 .bot-edit-dialog__shape.is-selected {
@@ -6429,4 +6480,112 @@ button.desktop-bot-feed__file {
     .desktop-bot-ssh-row__btn {
         transition: none;
     }
+}
+
+/* Android 手机/平板 screen: polled adb screencap frames from the redroid
+   container. The stage keeps a phone-ish aspect via the frame's own size;
+   the shell only centers it like the sleep card does. */
+.desktop-bot-android {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    flex: 1 1 auto;
+    align-items: center;
+    justify-content: center;
+    min-height: 180px;
+    padding: 16px;
+}
+
+.desktop-bot-android__stage {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    max-width: 100%;
+    flex: 1 1 auto;
+    overflow: hidden;
+    border-radius: 12px;
+    background: var(--theme-surface-veil, rgba(0, 0, 0, 0.04));
+}
+
+.desktop-bot-android__frame {
+    display: block;
+    max-width: 100%;
+    max-height: min(64vh, 560px);
+    object-fit: contain;
+}
+
+.desktop-bot-android__loading {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 24px 16px;
+    font-size: 13px;
+    color: var(--theme-text-secondary, #6b7a8c);
+}
+
+.desktop-bot-android__meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+    justify-content: center;
+}
+
+.desktop-bot-android__chip {
+    padding: 2px 10px;
+    border-radius: 999px;
+    background: var(--mc-wait-bg, rgba(47, 111, 188, 0.08));
+    border: 1px solid var(--mc-wait-border, rgba(47, 111, 188, 0.24));
+    color: var(--mc-muted, var(--theme-text-secondary, #6b7a8c));
+    font-size: 12px;
+    line-height: 1.6;
+}
+
+.desktop-bot-android__chip.is-stale {
+    color: var(--mc-danger, #c0392b);
+    border-color: var(--mc-danger, #c0392b);
+}
+
+/* Android touch control dock: the 仅观看/取得控制权 pair mirrors the Linux
+   stage's mode buttons, at the viewer's own smaller scale. */
+.desktop-bot-android__dock {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    justify-content: center;
+}
+
+.desktop-bot-android__mode-btn {
+    padding: 4px 14px;
+    border-radius: 999px;
+    border: 1px solid var(--mc-wait-border, rgba(47, 111, 188, 0.24));
+    background: var(--mc-wait-bg, rgba(47, 111, 188, 0.08));
+    color: var(--mc-muted, var(--theme-text-secondary, #6b7a8c));
+    font-size: 13px;
+    line-height: 1.6;
+    cursor: pointer;
+}
+
+.desktop-bot-android__mode-btn[aria-pressed='true'] {
+    background: var(--mc-accent, #2f6fbc);
+    border-color: var(--mc-accent, #2f6fbc);
+    color: #fff;
+}
+
+.desktop-bot-android__mode-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.desktop-bot-android__keys {
+    display: inline-flex;
+    gap: 6px;
+}
+
+.desktop-bot-android__frame.is-controlling {
+    cursor: pointer;
+    /* Press-and-drag is an adb swipe, not a browser pan gesture. */
+    touch-action: none;
+    user-select: none;
 }

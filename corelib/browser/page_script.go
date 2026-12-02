@@ -105,6 +105,7 @@ func (s *BrowserAgentSession) RunPageScriptForSite(script, siteHost string) (*Br
 	if err := s.guardCheckoutScript(script); err != nil {
 		return policyBlockResult(s, "browser_script", err)
 	}
+	s.invalidateCheckoutExecutionPermit()
 	if held := s.challengeMutationResult("script"); held != nil {
 		return held, nil
 	}

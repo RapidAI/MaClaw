@@ -109,6 +109,13 @@ func (s *Service) NudgeSession(ctx context.Context, spec Spec) error {
 	if ctx != nil && ctx.Err() != nil {
 		return ctx.Err()
 	}
+	// A redroid screen has no X display to blank and no xset inside the
+	// container. "Not up" is the answer that makes the caller record
+	// nothing, which is the right bookkeeping for a screen that cannot
+	// blank itself.
+	if _, ok := s.redroidDisplayOf(spec.TenantID, desktop.BotDesktopUser(spec.UserID, spec.BotID)); ok {
+		return errScreenNotUp
+	}
 	live, err := s.screenLive(ctx, spec)
 	if err != nil {
 		return err
@@ -272,7 +279,9 @@ const (
 
 // ViewState is the typed picture for a viewer. It never starts the desktop.
 // A docker failure is unavailable, a stopped container is asleep, and a
-// container whose display is not running is display_stopped.
+// container whose display is not running is display_stopped. A tablet or
+// phone answers from its redroid container instead: running with no page,
+// because the human viewer fetches its frames over the screen ctl.
 func (s *Service) ViewState(ctx context.Context, spec Spec) (Session, error) {
 	spec, err := normalize(spec)
 	if err != nil {
@@ -280,6 +289,9 @@ func (s *Service) ViewState(ctx context.Context, spec Spec) (Session, error) {
 	}
 	if ctx != nil && ctx.Err() != nil {
 		return Session{}, ctx.Err()
+	}
+	if view, ok := s.redroidViewOf(ctx, spec); ok {
+		return s.redroidViewState(ctx, spec, view)
 	}
 	name := containerName(spec.TenantID, spec.UserID)
 	up, err := s.containerRunning(ctx, name)
@@ -305,6 +317,76 @@ func (s *Service) ViewState(ctx context.Context, spec Spec) (Session, error) {
 	session.State = classifyDesktopView(up, live, page)
 	if session.State != DesktopRunning {
 		session.Novnc = ""
+	}
+	return session, nil
+}
+
+// redroidViewOf resolves this desktop user's redroid display record when the
+// screen is a tablet or phone. The remembered record from the last session
+// open is the authority; an explicit android desktop_type on the request
+// reconstructs the record after a desktopd restart lost it, so a viewer of a
+// phone never falls through to the owner's Linux screen. A Linux desktop
+// user has neither and reports false.
+func (s *Service) redroidViewOf(ctx context.Context, spec Spec) (redroidDisplay, bool) {
+	desktopUser := desktop.BotDesktopUser(spec.UserID, spec.BotID)
+	if view, ok := s.redroidDisplayOf(spec.TenantID, desktopUser); ok && desktop.BotDesktopTypeIsAndroid(view.DesktopType) {
+		return view, true
+	}
+	if !desktop.BotDesktopTypeIsAndroid(spec.DesktopType) {
+		return redroidDisplay{}, false
+	}
+	device, deviceOK := desktop.RedroidDeviceKindForDesktopType(spec.DesktopType)
+	if !deviceOK {
+		return redroidDisplay{}, false
+	}
+	orient, err := desktop.NormalizeRedroidOrientation(device, "")
+	if err != nil {
+		return redroidDisplay{}, false
+	}
+	resolved, err := desktop.NormalizeRedroidSpec(desktop.RedroidSpec{
+		TenantID:    spec.TenantID,
+		DesktopUser: desktopUser,
+		DesktopType: spec.DesktopType,
+		Orientation: string(orient),
+	})
+	if err != nil {
+		return redroidDisplay{}, false
+	}
+	// Only a container that is really there may re-seed the memory, and its
+	// own labels are the writer of record for the true rotation — the
+	// natural-orientation fallback above would lie about a rotated device.
+	current, err := s.inspectRedroid(ctx, resolved.Container)
+	if err != nil || !current.Exists || !current.Running {
+		return redroidDisplay{}, false
+	}
+	if orient, err := desktop.NormalizeRedroidOrientation(device, current.Orientation); err == nil && orient != resolved.Orient {
+		if rotated, err := desktop.NormalizeRedroidSpec(desktop.RedroidSpec{
+			TenantID:    spec.TenantID,
+			DesktopUser: desktopUser,
+			DesktopType: spec.DesktopType,
+			Orientation: string(orient),
+		}); err == nil {
+			resolved = rotated
+		}
+	}
+	s.rememberRedroidDisplay(Spec{TenantID: spec.TenantID, UserID: spec.UserID, BotID: spec.BotID}, resolved)
+	view, _ := s.redroidDisplayOf(spec.TenantID, desktopUser)
+	return view, true
+}
+
+// redroidViewState is the typed state of one bot's redroid container. There
+// is no X display to blank, so the only states are running and asleep; the
+// frame fetch reports its own failures. A docker failure is unavailable.
+func (s *Service) redroidViewState(ctx context.Context, spec Spec, view redroidDisplay) (Session, error) {
+	running, err := s.containerRunning(ctx, view.Container)
+	if err != nil {
+		return Session{State: DesktopUnavailable}, nil
+	}
+	session := Session{State: DesktopAsleep}
+	if running {
+		// Running with no page is the contract for an Android screen; Hub
+		// must not treat the empty novnc_url as a stopped display.
+		session = redroidSessionShape(Session{State: DesktopRunning}, view)
 	}
 	return session, nil
 }

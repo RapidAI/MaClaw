@@ -999,6 +999,8 @@ button{white-space:nowrap}
 #tab-onlinehelp .oh-avatar-preview{flex:0 0 40px;width:40px;height:40px;border-radius:10px;border:1px solid #dbe7ff;background:#f8fbff;overflow:hidden}
 #tab-onlinehelp .oh-avatar-preview img{width:100%;height:100%;object-fit:cover;display:block}
 #tab-onlinehelp .oh-avatar-preview[hidden]{display:none}
+#tab-onlinehelp .oh-avatar-actions{margin-top:2px}
+#tab-onlinehelp .oh-avatar-actions button{height:32px;min-height:32px;padding:0 14px;font-size:12px}
 #tab-onlinehelp .oh-check-row{display:flex;align-items:center;gap:8px;margin:9px 0 0;font-size:12px;font-weight:650;color:#30364a;cursor:pointer}
 #tab-onlinehelp .oh-check-row input{width:15px;height:15px;min-height:15px;margin:0;accent-color:#2563eb}
 

@@ -3,6 +3,7 @@ package tool
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"math/big"
 	"sort"
@@ -66,6 +67,39 @@ type ParameterError struct {
 }
 
 func (e *ParameterError) Error() string { return e.Code }
+
+// ParameterRejectionText renders one canonicalization failure as the
+// model-visible rejection. Error() alone is the bare code; withholding the
+// localized shape detail forced blind argument guessing in production — the
+// 2026-08-27 birthday-deck turn and again the 2026-12-03 online-help turn,
+// where four knowledge_search rejections left the model describing a vague
+// 调用异常 instead of dropping the undeclared field. Path and Hint describe
+// only what the rendered schema already declares, so naming them is not an
+// oracle leak; authorization-closure codes keep both empty and stay bare.
+func ParameterRejectionText(err error) string {
+	var perr *ParameterError
+	if errors.As(err, &perr) {
+		text := "[system rejected] " + perr.Code
+		detail := ""
+		if perr.Path != "" {
+			detail = perr.Path
+		}
+		if perr.Hint != "" {
+			if detail != "" {
+				text += " (" + detail + ": " + perr.Hint + ")"
+			} else {
+				text += " (" + perr.Hint + ")"
+			}
+		} else if detail != "" {
+			text += " (" + detail + ")"
+		}
+		return text
+	}
+	if err != nil && strings.TrimSpace(err.Error()) != "" {
+		return "[system rejected] " + err.Error()
+	}
+	return "[system rejected] parameter_schema_invalid"
+}
 
 func parameterError(code string) error { return &ParameterError{Code: code} }
 

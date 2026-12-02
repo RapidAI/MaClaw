@@ -518,7 +518,7 @@ func (h *IMMessageHandler) semanticSurfaceForDiscoveredMCP(ctx context.Context, 
 	if len(namedNeeds) != len(wanted) {
 		return nil, nil, fmt.Errorf("discovered MCP bind did not mint an x:mcp need")
 	}
-	policyConstraints, err := h.semanticCapabilityPolicyConstraints(userID)
+	policyConstraints, err := h.semanticCapabilityPolicyConstraintsForRequest(ctx, userID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("resolve IM semantic capability policy: %w", err)
 	}

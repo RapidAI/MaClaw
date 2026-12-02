@@ -10,8 +10,8 @@ import (
 
 // Checkout confirmation card. The person reviews goods, address, and the
 // amount in the preview, then confirms. The model cannot approve the card.
-// A confirmed card records the same one-use amount the checkout guard already
-// requires. It does not itself click pay.
+// A confirmed card leaves a single-use permit only in the browser session
+// that presented the card. It does not itself click pay.
 
 var (
 	errCheckoutConfirmed  = errors.New("用户已在预览的确认卡上确认这笔支付。这次点击没有发出。先 probe，核对页面上的应付总额仍是确认过的金额，再点击一次支付。不要自己再写确认。")
@@ -34,7 +34,7 @@ type CheckoutCard struct {
 
 type checkoutWait struct {
 	card     CheckoutCard
-	owner    string
+	session  *BrowserAgentSession
 	done     chan struct{}
 	holdCh   chan struct{}
 	gen      uint64
@@ -86,10 +86,7 @@ func (s *BrowserAgentSession) OfferCheckoutCard(card CheckoutCard) (string, erro
 		return waitCheckoutCard(s, w)
 	}
 	checkoutCardGen++
-	w := &checkoutWait{card: card, owner: "", done: make(chan struct{}), gen: checkoutCardGen}
-	if s != nil {
-		w.owner = s.ownerKey()
-	}
+	w := &checkoutWait{card: card, session: s, done: make(chan struct{}), gen: checkoutCardGen}
 	checkoutWaitCurrent = w
 	if lease := browserUserHold.set(true, "confirm", false); lease != nil {
 		w.holdCh = lease.ch
@@ -172,9 +169,11 @@ func finishCheckoutWait(w *checkoutWait, approved bool, err error) bool {
 		return false
 	}
 	if approved {
-		if _, ok := RecordCheckoutConfirmation(w.owner, "确认支付 ¥"+w.card.Amount); !ok {
-			return false
-		}
+		// The card decision is not an owner-wide reusable amount grant. It
+		// authorizes only the browser session that presented this card; the
+		// next commit still re-validates the live payable amount and consumes
+		// that one permit.
+		w.session.grantCheckoutExecutionPermit(w.card.Amount, checkoutCardApprovalPermitTTL)
 	}
 	w.closed = true
 	w.approved = approved
@@ -191,9 +190,9 @@ func finishCheckoutWait(w *checkoutWait, approved bool, err error) bool {
 	return true
 }
 
-// ResolveCheckoutCard records the person's decision. Approve stores the
+// ResolveCheckoutCard records the person's decision. Approve permits the
 // amount from the card the GUI showed, not from anything the model wrote.
-// The store happens only when this call is the one that closes the card.
+// The permit happens only when this call is the one that closes the card.
 func ResolveCheckoutCard(approve bool) error {
 	checkoutWaitMu.Lock()
 	w := checkoutWaitCurrent

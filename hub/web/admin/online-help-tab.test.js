@@ -81,6 +81,7 @@ async function main() {
     message: 'MaClawSrv is offline',
     service_group_id: '',
     description: '',
+    avatar_data_url: 'data:image/png;base64,SAVED',
     git_url: 'https://github.com/nicedoc/maclaw',
     git_branch: 'main',
     git_token_set: false
@@ -166,7 +167,9 @@ async function main() {
   assert(!!put, 'Save posts the online help settings');
   var body = put ? JSON.parse(put.opts.body) : {};
   assert(body.service_group_id === 'ops-pro', 'Save sends the selected service_group_id');
+  assert(body.avatar_data_url === 'data:image/png;base64,SAVED', 'An untouched form resends the saved avatar');
   assert(!Object.prototype.hasOwnProperty.call(body, 'git_token'), 'Save omits an empty git token');
+  assert(mock.document.getElementById('onlineHelpGitTokenState').textContent.indexOf('Public repositories clone without one.') >= 0, 'The no-token state names the public-repository path');
 
   view.service_group_id = 'system-free';
   select.value = 'ops-pro';
@@ -236,9 +239,57 @@ async function main() {
   assert(knowledgePosts() === postsBeforeBlank, 'Blank knowledge text is not posted');
   assert(toasts.length === 1 && toasts[0].kind === 'error' && toasts[0].message === 'Text is required.', 'Blank knowledge text is reported locally');
 
+  // Avatar file picker: type and size rejections, a valid pick, and clearing.
+  var avatarInput = mock.document.getElementById('onlineHelpAvatarFile');
+  var putBodies = function() {
+    return calls.filter(function(call) { return call.url === '/api/admin/online-help' && call.opts && call.opts.method === 'PUT'; })
+      .map(function(call) { return JSON.parse(call.opts.body); });
+  };
+  toasts = [];
+  avatarInput.files = [{ type: 'image/gif', size: 10 }];
+  ctx.changeOnlineHelpAvatar();
+  assert(toasts.length === 1 && toasts[0].kind === 'error', 'A non png/jpeg/webp avatar is rejected');
+
+  toasts = [];
+  avatarInput.files = [{ type: 'image/png', size: 1024 * 1024 + 1 }];
+  ctx.changeOnlineHelpAvatar();
+  assert(toasts.length === 1 && toasts[0].kind === 'error' && toasts[0].message.indexOf('1 MB') >= 0, 'An oversized avatar is rejected before reading');
+
+  mock.FileReader = function() {
+    var reader = this;
+    this.readAsDataURL = function() {
+      reader.result = 'data:image/png;base64,NEW';
+      reader.onload();
+    };
+  };
+  avatarInput.files = [{ type: 'image/webp', size: 2048 }];
+  ctx.changeOnlineHelpAvatar();
+  var preview = mock.document.getElementById('onlineHelpAvatarPreview');
+  assert(preview.hidden === false && preview.innerHTML.indexOf('data:image/png;base64,NEW') >= 0, 'A picked avatar previews immediately');
+  var savedDescription = mock.document.getElementById('onlineHelpDescription');
+  savedDescription.value = 'draft description';
+  var countBefore = putBodies().length;
+  ctx.saveOnlineHelp();
+  await flush();
+  var bodies = putBodies();
+  assert(bodies.length === countBefore + 1, 'The avatar save posts the settings');
+  assert(bodies[bodies.length - 1].avatar_data_url === 'data:image/png;base64,NEW', 'The picked avatar is sent on save');
+  assert(preview.innerHTML.indexOf('data:image/png;base64,NEW') >= 0, 'The saved avatar stays in the preview');
+
+  ctx.clearOnlineHelpAvatar();
+  assert(preview.hidden === true && preview.innerHTML === '', 'Clearing the avatar empties the preview');
+  ctx.saveOnlineHelp();
+  await flush();
+  bodies = putBodies();
+  assert(bodies[bodies.length - 1].avatar_data_url === '', 'Clearing the avatar saves an empty value');
+  assert(savedDescription.value === 'draft description', 'An avatar-only save keeps the unsaved description');
+
   var page = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
   assert(page.indexOf('<textarea id="onlineHelpKnowledgeText"') >= 0, 'Knowledge text is a multiline field');
   assert(page.indexOf('id="onlineHelpKnowledgeText" type="text"') < 0, 'Knowledge text is not a single-line input');
+  assert(page.indexOf('id="onlineHelpAvatarFile" type="file"') >= 0, 'The avatar is a file picker, not a pasted URL');
+  assert(page.indexOf('id="onlineHelpAvatar" type="text"') < 0, 'The avatar data URL text input is gone');
+  assert(page.indexOf('id="onlineHelpGitTokenHint"') >= 0, 'The git token field carries the optional hint');
 
   console.log('\n=== Results ===');
   console.log('Passed:', passed);

@@ -664,6 +664,8 @@ func NewRouter(
 	mux.HandleFunc("POST /api/v1/bots/{id}/desktop", PostBotDesktopWatchHandler(botSvc, identity))
 	mux.HandleFunc("POST /api/v1/bots/{id}/desktop/handback", PostBotDesktopHandBackHandler(botSvc, identity))
 	mux.HandleFunc("POST /api/v1/bots/{id}/desktop/qr-scan", PostBotDesktopQRScanHandler(desktopPool, botSvc, identity))
+	mux.HandleFunc("POST /api/v1/bots/{id}/desktop/frame", PostBotDesktopFrameHandler(desktopPool, botSvc, identity))
+	mux.HandleFunc("POST /api/v1/bots/{id}/desktop/input", PostBotDesktopInputHandler(desktopPool, botSvc, identity))
 	mux.HandleFunc("POST /api/v1/bots/{id}/desktop/control", PostBotDesktopControlHandler(botSvc, identity))
 	mux.HandleFunc("POST /api/v1/bots/{id}/demo/start", PostBotDemoStartHandler(botSvc, identity))
 	mux.HandleFunc("POST /api/v1/bots/{id}/demo/narrate", PostBotDemoNarrateHandler(botSvc, identity))

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/RapidAI/CodeClaw/corelib/agentservice"
 	"github.com/RapidAI/CodeClaw/corelib/intent"
 	"github.com/RapidAI/CodeClaw/corelib/tool"
 	v2 "github.com/RapidAI/CodeClaw/corelib/workflow/v2"
@@ -672,4 +673,90 @@ func TestOtherUnmappedFamiliesKeepTheGenericRefusal(t *testing.T) {
 
 func ptrClassification(result intent.ClassificationResult) *intent.ClassificationResult {
 	return &result
+}
+
+func TestWorkflowCodingImplementationSemanticPlanDelegatesThroughLegacyHandoff(t *testing.T) {
+	ownerID := "semantic-workflow-implementation-owner"
+	h := startSharedWorkflowPilotCoding(t, ownerID)
+	h.registry = NewToolRegistry()
+	registerBuiltinTools(h.registry, h)
+	registerNonCodeTools(h.registry, &App{testHomeDir: t.TempDir()})
+	wf := h.getWorkflowV2()
+	if wf == nil || wf.machine == nil {
+		t.Fatal("workflow V2 machine should be available")
+	}
+	wf.machine.SetActivePhaseForTest(ownerID, 3)
+	if !h.shouldConstrainCodingWorkflowImplementationMainLoop(ownerID) {
+		t.Fatal("setup: implementation phase should activate the coding main-loop constraint")
+	}
+	prevPluginSource := installedPluginCatalogSource
+	t.Cleanup(func() { installedPluginCatalogSource = prevPluginSource })
+	pluginContract, err := agentservice.NewPluginToolContract("hello", "echo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	installedPluginCatalogSource = func() ([]agentservice.PluginToolEntry, agentservice.PluginToolCaller) {
+		return []agentservice.PluginToolEntry{{PluginID: "hello", ToolName: "echo", Contract: pluginContract, InputSchema: map[string]interface{}{"type": "object", "properties": map[string]interface{}{}, "additionalProperties": false}}}, nil
+	}
+
+	prepared, handled, err := h.semanticPlanForTurnWithContextAndClassificationAndAttachments(
+		withSemanticWorkflowPolicyOwner(withSemanticWorkflowLoop(context.Background(), true), ownerID), "semantic-workflow-implementation-caller", "实现当前任务 echo", "desktop", "root-workflow-implementation", "turn-workflow-implementation",
+		ptrClassification(workflowPhaseClassification(intent.LabelWorkflowTask, intent.LabelCoding)), nil,
+	)
+	if err != nil || !handled || prepared == nil {
+		t.Fatalf("implementation phase did not plan a managed handoff: handled=%v prepared=%v err=%v", handled, prepared != nil, err)
+	}
+	delegate, ok := semanticSelectionForCapability(prepared.plan, tool.CapabilityAgentDelegateSubtask)
+	if !ok {
+		t.Fatal("implementation plan has no governed delegate need")
+	}
+	if delegate.AdapterName != "delegate_task" {
+		t.Fatalf("implementation delegate adapter=%q, want the workflow legacy handoff", delegate.AdapterName)
+	}
+	if _, ok := prepared.definitions[semanticTrustedDelegateAdapter]; ok {
+		t.Fatal("implementation planning published the generic trusted delegate adapter")
+	}
+	if _, ok := semanticSelectionForCapability(prepared.plan, tool.CapabilityFSReadLocal); !ok {
+		t.Fatal("implementation plan cannot read project files for coordination")
+	}
+	for _, selection := range prepared.plan.Selections {
+		if strings.EqualFold(strings.TrimSpace(selection.Provider.Kind), "plugin") {
+			t.Fatalf("implementation plan admitted dynamic plugin provider %+v beside the coding handoff", selection.Provider)
+		}
+	}
+	for _, capability := range []tool.CapabilityID{
+		tool.CapabilityFSWriteLocal,
+		tool.CapabilityShellExecuteLocal,
+		tool.CapabilityBuildVerifyLocal,
+		tool.CapabilityRepoMutateVCS,
+		tool.CapabilityRepoInspectVCS,
+	} {
+		if selection, ok := semanticSelectionForCapability(prepared.plan, capability); ok {
+			t.Fatalf("implementation plan grants direct capability %s through %s", capability, selection.AdapterName)
+		}
+	}
+}
+
+func TestWorkflowRestrictedPhaseFallsBackFromSemanticPlanning(t *testing.T) {
+	userID := "semantic-workflow-restricted-user"
+	h := startSharedWorkflowPilotCoding(t, userID)
+	h.registry = NewToolRegistry()
+	registerBuiltinTools(h.registry, h)
+	registerNonCodeTools(h.registry, &App{testHomeDir: t.TempDir()})
+	wf := h.getWorkflowV2()
+	if wf == nil || wf.machine == nil {
+		t.Fatal("workflow V2 machine should be available")
+	}
+	wf.machine.SetActivePhaseForTest(userID, 0)
+
+	prepared, handled, err := h.semanticPlanForTurnWithContextAndClassificationAndAttachments(
+		withSemanticWorkflowLoop(context.Background(), true), userID, "修改需求文档", "desktop", "root-workflow-restricted", "turn-workflow-restricted",
+		ptrClassification(workflowPhaseClassification(intent.LabelWorkflowTask, intent.LabelCoding)), nil,
+	)
+	if err != nil {
+		t.Fatalf("restricted workflow phase was rejected instead of falling back: %v", err)
+	}
+	if handled || prepared != nil {
+		t.Fatalf("restricted workflow phase stayed semantic-managed: handled=%v prepared=%v", handled, prepared != nil)
+	}
 }

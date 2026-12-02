@@ -19,6 +19,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/agentservice"
 	"github.com/RapidAI/CodeClaw/corelib/intent"
 	"github.com/RapidAI/CodeClaw/corelib/tool"
+	v2 "github.com/RapidAI/CodeClaw/corelib/workflow/v2"
 )
 
 // semanticCallSurface is a turn-local, immutable binding between the
@@ -3165,7 +3166,21 @@ func (h *IMMessageHandler) semanticPlanForTurnWithContextAndClassificationAndAtt
 	if !semanticPetitionExpansion(requestCtx) && classificationHasLabel(classification, intent.LabelAttachmentDelivery) && classificationHasLabel(classification, intent.LabelDocumentGenerate) {
 		return nil, true, errSemanticGenerateDeliveryConflict
 	}
-	if !imSemanticIntentIsManagedForLoop(semanticWorkflowAgentLoop(requestCtx), classification) {
+	workflowAgentLoop := semanticWorkflowAgentLoop(requestCtx)
+	workflowCodingImplementation := false
+	if workflowAgentLoop {
+		policyOwnerID := semanticWorkflowPolicyOwner(requestCtx)
+		if policyOwnerID == "" {
+			policyOwnerID = h.workflowPolicyOwnerID(userID, nil)
+		}
+		workflowCodingImplementation = h.shouldConstrainCodingWorkflowImplementationMainLoop(policyOwnerID)
+		if !workflowCodingImplementation {
+			if _, policy, applies := h.workflowToolFilterOwnerPolicyAndDecision(policyOwnerID, nil); applies && policy != v2.ToolFilterFull {
+				return nil, false, nil
+			}
+		}
+	}
+	if !imSemanticIntentIsManagedForLoop(workflowAgentLoop, classification) {
 		return nil, false, nil
 	}
 	if configErr != nil {
@@ -3369,6 +3384,9 @@ func (h *IMMessageHandler) semanticPlanForTurnWithContextAndClassificationAndAtt
 	// would otherwise put them back, and the expansion validator would
 	// reject the child.
 	needs = semanticNeedsForPetitionWhitelist(needs, requestCtx)
+	if workflowCodingImplementation && !semanticPetitionExpansion(requestCtx) {
+		needs = workflowCodingImplementationSemanticNeeds()
+	}
 	if len(needs) == 0 {
 		// The session ceiling is spent and no declared need remains. Stay on
 		// the closed semantic turn so the legacy catalog is not reopened.
@@ -3839,7 +3857,7 @@ func (h *IMMessageHandler) semanticPlanForTurnWithContextAndClassificationAndAtt
 		Provides:               []tool.CapabilityProvision{{Capability: tool.CapabilityScheduleAdministerLocal, Quality: 2}},
 		Effects:                []tool.EffectClass{tool.EffectLocalMutation}, Ready: true, ChannelScopes: semanticChannelScopes(channel),
 	})
-	if err := appendClosedHostSemanticProviders(&providers, defsByName, semanticSchemas, channel, h, userID); err != nil {
+	if err := appendClosedHostSemanticProviders(&providers, defsByName, semanticSchemas, channel, h, userID, workflowCodingImplementation); err != nil {
 		return nil, true, err
 	}
 	defsByName["semantic_deliver_current_image"] = semanticCurrentImageDeliveryDefinition()
@@ -4000,7 +4018,7 @@ func (h *IMMessageHandler) semanticPlanForTurnWithContextAndClassificationAndAtt
 		})
 	}
 	facts = append(facts, semanticTrustedAudioFacts(audioInputs)...)
-	policyConstraints, err := h.semanticCapabilityPolicyConstraints(userID)
+	policyConstraints, err := h.semanticCapabilityPolicyConstraintsForRequest(requestCtx, userID)
 	if err != nil {
 		return nil, true, fmt.Errorf("resolve IM semantic capability policy: %w", err)
 	}
@@ -4041,6 +4059,16 @@ func (h *IMMessageHandler) semanticPlanForTurnWithContextAndClassificationAndAtt
 	// finished provider list and therefore runs here; it changes the needs the
 	// planner sees, so it must run before Plan.
 	needs = semanticNeedsWithContractOnlyGraft(needs, providers, providerPins, registry)
+	if workflowCodingImplementation && !semanticPetitionExpansion(requestCtx) {
+		// Provider discovery, named MCP/plugin pins, and contract-only grafts are
+		// all need mutations too. The implementation contract is closed after
+		// them as well: none of those generic expansion mechanisms may re-add a
+		// direct mutation or arbitrary dynamic provider beside the coding
+		// handoff. Petition expansions keep their own validated whitelist; the
+		// execution gate remains the final argument-level boundary.
+		needs = workflowCodingImplementationSemanticNeeds()
+		providerPins = nil
+	}
 	plan, err := tool.NewToolPlanner(registry).Plan(tool.RouteRequest{
 		RootTaskID: rootTaskID, SessionID: sessionID, TurnID: turnID, ChannelScope: semanticChannelScope(channel), Snapshot: snapshot, Needs: needs, Facts: facts, Constraints: policyConstraints,
 		Pins:                              providerPins,
@@ -5035,6 +5063,7 @@ func semanticNoWorkflowInterception(ctx context.Context) bool {
 }
 
 type semanticPlanningBudgetKey struct{}
+type semanticWorkflowPolicyOwnerKey struct{}
 type semanticDestinationKey struct{}
 type semanticParentContinuationKey struct{}
 type semanticExecutionLayerKey struct{}
@@ -5058,6 +5087,25 @@ func semanticWorkflowAgentLoop(ctx context.Context) bool {
 	}
 	value, _ := ctx.Value(semanticWorkflowLoopKey{}).(bool)
 	return value
+}
+
+func withSemanticWorkflowPolicyOwner(ctx context.Context, owner string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	owner = strings.TrimSpace(owner)
+	if owner == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, semanticWorkflowPolicyOwnerKey{}, owner)
+}
+
+func semanticWorkflowPolicyOwner(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	value, _ := ctx.Value(semanticWorkflowPolicyOwnerKey{}).(string)
+	return strings.TrimSpace(value)
 }
 
 func withSemanticPlanningBudget(ctx context.Context, maxSelections int) context.Context {
@@ -5331,6 +5379,7 @@ func semanticRoutingContext(loop *LoopContext) (context.Context, context.CancelF
 	if loop != nil {
 		ctx, cancel := loop.Context()
 		ctx = withSemanticWorkflowLoop(ctx, loop.WorkflowAgentLoop)
+		ctx = withSemanticWorkflowPolicyOwner(ctx, loop.Runtime.PolicyOwnerID)
 		ctx = withSemanticNoWorkflowInterception(ctx, loop.NoWorkflowInterception)
 		ctx = withSemanticDestination(ctx, sessionGovernedDestination(loop))
 		ctx = withSemanticPlanningBudget(ctx, loop.Runtime.Execution.ToolBudget)
@@ -6019,7 +6068,7 @@ func canonicalToolDefinitionBytes(definition map[string]interface{}) []byte {
 	return encoded
 }
 
-func appendClosedHostSemanticProviders(providers *[]tool.ProviderSpec, defsByName, schemas map[string]map[string]interface{}, channel string, h *IMMessageHandler, principalID string) error {
+func appendClosedHostSemanticProviders(providers *[]tool.ProviderSpec, defsByName, schemas map[string]map[string]interface{}, channel string, h *IMMessageHandler, principalID string, workflowCodingImplementation bool) error {
 	type hostProvider struct {
 		adapter, implementation string
 		definition, schema      map[string]interface{}
@@ -6039,7 +6088,9 @@ func appendClosedHostSemanticProviders(providers *[]tool.ProviderSpec, defsByNam
 		{semanticTrustedBuildVerifyAdapter, semanticTrustedBuildVerifyImplementation, semanticTrustedBuildVerifyDefinition(), semanticTrustedBuildVerifyInvocationSchema(), tool.CapabilityBuildVerifyLocal, nil, []tool.EffectClass{tool.EffectSensitive}, true},
 		{semanticTrustedAcquireRemoteAdapter, semanticTrustedAcquireRemoteImplementation, semanticTrustedAcquireRemoteDefinition(), semanticTrustedAcquireRemoteInvocationSchema(), tool.CapabilityArtifactAcquireRemote, nil, []tool.EffectClass{tool.EffectSensitive}, true},
 	}
-	if semanticTrustedDelegatePublished(h) {
+	if workflowCodingImplementation {
+		items = append(items, hostProvider{"delegate_task", "workflow-coding-delegate-v1", semanticWorkflowCodingDelegateDefinition(), semanticWorkflowCodingDelegateInvocationSchema(), tool.CapabilityAgentDelegateSubtask, nil, []tool.EffectClass{tool.EffectSensitive}, true})
+	} else if semanticTrustedDelegatePublished(h) {
 		items = append(items, hostProvider{semanticTrustedDelegateAdapter, semanticTrustedDelegateImplementation, semanticTrustedDelegateDefinition(), semanticTrustedDelegateInvocationSchema(), tool.CapabilityAgentDelegateSubtask, nil, []tool.EffectClass{tool.EffectSensitive}, true})
 	}
 	// One session list decides the mode and, for select, the ids the schema

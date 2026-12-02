@@ -2,6 +2,7 @@ import type { BotFeedMeta } from './botFeedLine';
 import { normalizeLang } from '../../i18n/langSelect';
 import { visibleActivityPhrase } from './visibleDesktopTurn';
 import { nextBotTitle } from './botAppearance';
+import { LogFrontendDiagnostic } from '../../../wailsjs/go/main/App';
 
 export interface DesktopBot {
     id: string;
@@ -1088,6 +1089,48 @@ function storage(): Storage | null {
     }
 }
 
+// When the WebView's origin store sits at its ~5MB quota, every silent
+// degradation in this module shares one root cause nobody can see: WHICH key
+// ate the space. The 2026-12-03 onboarding incident was diagnosed only by
+// reading compressed leveldb files because nothing reported usage. The first
+// quota failure in this module reports the per-key breakdown once, so
+// maclaw.log names the fat key. Key NAMES and sizes only — never values.
+let quotaPressureReported = false;
+
+function reportStorageQuotaPressure(context: string) {
+    if (quotaPressureReported) return;
+    quotaPressureReported = true;
+    try {
+        const store = storage();
+        const entries: Array<{ key: string; chars: number }> = [];
+        let total = 0;
+        if (store) {
+            for (let i = 0; i < store.length; i++) {
+                const key = store.key(i);
+                if (!key) continue;
+                const chars = key.length + (store.getItem(key) || '').length;
+                total += chars;
+                entries.push({ key, chars });
+            }
+            entries.sort((a, b) => b.chars - a.chars);
+        }
+        void Promise.resolve(LogFrontendDiagnostic({
+            tag: 'desktop-bot-storage',
+            ev: 'quota-pressure',
+            context,
+            total_chars: total,
+            key_count: store ? store.length : 0,
+            top_keys: entries.slice(0, 12),
+        })).catch(() => undefined);
+    } catch {
+        // Reporting must never add a failure on top of the one it reports.
+    }
+}
+
+export function resetStorageQuotaPressureReportForTest() {
+    quotaPressureReported = false;
+}
+
 function readAll(): StoredBots {
     const store = storage();
     if (!store) return {};
@@ -1100,7 +1143,13 @@ function readAll(): StoredBots {
 }
 
 function writeAll(value: StoredBots) {
-    storage()?.setItem(STORAGE_KEY, JSON.stringify(value));
+    // Hub is the authority for the bot list; a full/unavailable store must not
+    // break whatever click triggered the save.
+    try {
+        storage()?.setItem(STORAGE_KEY, JSON.stringify(value));
+    } catch {
+        reportStorageQuotaPressure('bots-cache');
+    }
 }
 
 export function desktopUserKey(userId: string): string {
@@ -1124,7 +1173,13 @@ function readPersonas(): StoredPersonas {
 }
 
 function writePersonas(value: StoredPersonas) {
-    storage()?.setItem(PERSONA_KEY, JSON.stringify(value));
+    // Personas are a local cache; a failed write must not break the send/click
+    // that triggered it.
+    try {
+        storage()?.setItem(PERSONA_KEY, JSON.stringify(value));
+    } catch {
+        reportStorageQuotaPressure('persona-cache');
+    }
 }
 
 // personasForUser is the identity each bot keeps for this account. The
@@ -1180,7 +1235,16 @@ function readOnboarding(): StoredOnboarding {
 }
 
 function writeOnboarding(value: StoredOnboarding) {
-    storage()?.setItem(ONBOARDING_KEY, JSON.stringify(value));
+    // The onboarding phase is written from the welcome card's own onClick
+    // (markDesktopBotOnboarding runs first there). An unguarded throw — the
+    // store being at quota — used to kill the handler before the picked
+    // answer was sent, so clicking an option looked completely dead.
+    // The phase is cosmetic: setOnboardingByBot holds the live-session state.
+    try {
+        storage()?.setItem(ONBOARDING_KEY, JSON.stringify(value));
+    } catch {
+        reportStorageQuotaPressure('onboarding');
+    }
 }
 
 // '' means the onboarding card should still be offered; 'skipped' keeps the
@@ -1464,6 +1528,7 @@ export function saveBotMessages(userId: string, botId: string, messages: Desktop
                 // still this process's truth, and Hub is the durable copy.
             }
         }
+        if (!persisted) reportStorageQuotaPressure('transcript-save');
     }
     if (persisted) failedTranscriptMemory.delete(memoryKey);
     // The transcript changed even when the cache write failed. Sync must not
@@ -1800,7 +1865,14 @@ function clearBotMessages(userId: string, botId: string) {
     const all = readMessages();
     if (!all[key]) return;
     delete all[key][botId];
-    store.setItem(MESSAGE_KEY, JSON.stringify(all));
+    // The payload only shrinks here, so this write normally frees quota —
+    // but the store can already be over budget from other keys. The in-memory
+    // transcript is cleared either way; Hub holds the durable copy.
+    try {
+        store.setItem(MESSAGE_KEY, JSON.stringify(all));
+    } catch {
+        reportStorageQuotaPressure('transcript-clear');
+    }
     noteTranscriptWrite(userId, botId);
 }
 

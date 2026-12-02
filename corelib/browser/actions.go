@@ -114,6 +114,10 @@ func (s *BrowserAgentSession) navigate(url string) (*BrowserActionResult, error)
 	if err := s.guardCheckoutNavigate(url); err != nil {
 		return policyBlockResult(s, "browser_navigate", err)
 	}
+	// A cashier navigate that was just approved has already consumed its
+	// permit inside the guard. Any other navigation is a deviation from the
+	// reviewed checkout snapshot and burns the still-unused permit.
+	s.invalidateCheckoutExecutionPermit()
 	if err := validateNavigationPolicy(s.loggedInNavigationPolicy(url), url, currentDomainFromSession(s)); err != nil && !isCrossOriginDenied(err) {
 		return policyBlockResult(s, "browser_navigate", err)
 	}
@@ -594,6 +598,7 @@ func (s *BrowserAgentSession) Click(snapshotID, ref, selector string) (*BrowserA
 	if err := s.guardCheckoutClick(resolvedRef, selector, ""); err != nil {
 		return policyBlockResult(s, "browser_click", err)
 	}
+	s.invalidateCheckoutExecutionPermit()
 	if msg := s.frequencyReloadClickBlocked(resolvedRef, ""); msg != "" {
 		return s.frequencyHoldResult("browser_click", msg), nil
 	}
@@ -662,6 +667,7 @@ func (s *BrowserAgentSession) ClickText(snapshotID, text string) (*BrowserAction
 	if err := s.guardCheckoutClick(resolvedRef, "", text); err != nil {
 		return policyBlockResult(s, "browser_click", err)
 	}
+	s.invalidateCheckoutExecutionPermit()
 	if msg := s.frequencyReloadClickBlocked(resolvedRef, text); msg != "" {
 		return s.frequencyHoldResult("browser_click", msg), nil
 	}
@@ -722,6 +728,9 @@ func (s *BrowserAgentSession) TypeContentAppend(snapshotID, ref, selector, text,
 	if !s.IsTargetAlive() {
 		return nil, fmt.Errorf("browser target is gone (destroyed or detached); retry the operation — session will auto-recover")
 	}
+	// Typing mutates the reviewed checkout snapshot. A commit approved by the
+	// person must be the next action, not a type-then-pay sequence.
+	s.invalidateCheckoutExecutionPermit()
 	ref = strings.TrimSpace(ref)
 	selector = strings.TrimSpace(selector)
 	contentFormat = normalizeBrowserContentFormat(contentFormat)
@@ -928,6 +937,9 @@ func (s *BrowserAgentSession) Back() (*BrowserActionResult, error) {
 	}
 	target, historyErr := s.session.historyEntryURL(-1)
 	if historyErr == nil && target != "" {
+		if err := s.guardCheckoutNavigate(target); err != nil {
+			return policyBlockResult(s, "browser_back", err)
+		}
 		if msg := s.frequencyNavigationBlocked(target); msg != "" {
 			return s.frequencyHoldResult("browser_back", msg), nil
 		}
@@ -942,6 +954,7 @@ func (s *BrowserAgentSession) Back() (*BrowserActionResult, error) {
 			return s.documentChallengeResult("back", held), nil
 		}
 	}
+	s.invalidateCheckoutExecutionPermit()
 	if err := s.session.Back(); err != nil {
 		return nil, err
 	}
@@ -1364,6 +1377,7 @@ func (s *BrowserAgentSession) Press(key string) (*BrowserActionResult, error) {
 	if err := s.guardCheckoutPress(key); err != nil {
 		return policyBlockResult(s, "browser_press", err)
 	}
+	s.invalidateCheckoutExecutionPermit()
 	// Enter, Space, and a reload key send another request to the site that
 	// already refused this browser. A letter does not.
 	if frequencyPressHitsSite(key) {
@@ -1423,6 +1437,7 @@ func (s *BrowserAgentSession) SelectOption(snapshotID, ref, selector, value stri
 	if err := s.requireLiveSession(); err != nil {
 		return nil, err
 	}
+	s.invalidateCheckoutExecutionPermit()
 	candidates, resolved, err := s.selectorCandidatesForAction(snapshotID, ref, selector)
 	if err != nil {
 		return nil, err
@@ -1548,6 +1563,7 @@ func (s *BrowserAgentSession) SetFilesOn(snapshotID, ref, selector string, files
 	if err := validateUploadPolicy(s.Policy); err != nil {
 		return policyBlockResult(s, "browser_set_files", err)
 	}
+	s.invalidateCheckoutExecutionPermit()
 	if len(files) == 0 {
 		return nil, fmt.Errorf("missing files")
 	}

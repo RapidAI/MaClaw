@@ -12,6 +12,7 @@ import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
 
 import 'bot_api.dart';
+import 'bot_desktop_android.dart';
 import '../../core/locale.dart';
 import '../../core/theme.dart';
 import '../../core/ui_kit.dart' show BrandMark, EmptyState;
@@ -78,15 +79,29 @@ class _BotDesktopScreenState extends ConsumerState<BotDesktopScreen>
 
   bool get _noComputer => widget.bot.desktopMode == 'none';
 
+  /// A phone or tablet bot shows its own polled frame and injects touches
+  /// over adb — no noVNC stage, no keyboard claim.
+  bool _isAndroidOf(BotDesktop desktop) =>
+      desktop.isAndroid || isAndroidDesktopType(widget.bot.desktopType);
+
+  bool get _isAndroid => _isAndroidOf(_desktop);
+
   @override
   void initState() {
     super.initState();
     if (_noComputer) return;
     // 电脑画面横屏看 — desktop aspect ratios waste portrait; restore on exit.
-    SystemChrome.setPreferredOrientations([
-      DeviceOrientation.landscapeLeft,
-      DeviceOrientation.landscapeRight,
-    ]);
+    // An Android phone bot shows a portrait frame: landscape would letterbox
+    // it into a sliver, so that one keeps the natural portrait. The bot list
+    // carries the type; an old Hub leaves every bot on the landscape lock.
+    final phoneBot = isAndroidDesktopType(widget.bot.desktopType) &&
+        widget.bot.desktopType.trim() == 'android_phone';
+    if (!phoneBot) {
+      SystemChrome.setPreferredOrientations([
+        DeviceOrientation.landscapeLeft,
+        DeviceOrientation.landscapeRight,
+      ]);
+    }
     // 全屏画面：系统状态栏也收起，sticky 让首次触摸后自动恢复隐藏。
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     _takeoverPending = widget.takeover;
@@ -106,7 +121,7 @@ class _BotDesktopScreenState extends ConsumerState<BotDesktopScreen>
       _claimTimer?.cancel();
       // Let the desktop idle-sleep once nobody is watching.
       unawaited(_release());
-      if (_controlling) unawaited(_releaseControl());
+      if (_controlling && !_isAndroid) unawaited(_releaseControl());
     }
     super.dispose();
   }
@@ -126,7 +141,7 @@ class _BotDesktopScreenState extends ConsumerState<BotDesktopScreen>
         state == AppLifecycleState.detached) {
       _holdTimer?.cancel();
       _claimTimer?.cancel();
-      if (_controlling) {
+      if (_controlling && !_isAndroid) {
         _pausedWithControl = true;
         // Drop the keyboard hold right away instead of letting another
         // device wait out the 20s TTL; on resume _hold() re-claims.
@@ -178,13 +193,23 @@ class _BotDesktopScreenState extends ConsumerState<BotDesktopScreen>
         _loadedOnce = true;
         _waking = false;
         _error = '';
-        if (!desktop.userControl) _controlling = false;
+        // An Android bot has no keyboard claim to lose: the toggle stays
+        // where the person put it across the 45s hold refreshes.
+        if (!_isAndroidOf(desktop) && !desktop.userControl) {
+          _controlling = false;
+        }
         if (urlChanged) _reloadTick++;
       });
-      _reconcileControl(desktop.inputGranted);
-      if (_takeoverPending && desktop.isRunning && desktop.userControl) {
+      // No keyboard reconcile on the android lane: adb input needs no
+      // grant, and the claim endpoints belong to the Linux stage.
+      if (!_isAndroidOf(desktop)) _reconcileControl(desktop.inputGranted);
+      if (_takeoverPending && desktop.isRunning) {
         _takeoverPending = false;
-        unawaited(_setControlling(true));
+        if (_isAndroidOf(desktop)) {
+          if (mounted) setState(() => _controlling = true);
+        } else if (desktop.userControl) {
+          unawaited(_setControlling(true));
+        }
       }
       _scheduleHold();
     } on Object catch (error) {
@@ -236,10 +261,16 @@ class _BotDesktopScreenState extends ConsumerState<BotDesktopScreen>
   }
 
   /// The takeover switch is a claim, not a local flag: ask the hub for the
-  /// keyboard and only flip on when this device actually got it.
+  /// keyboard and only flip on when this device actually got it. A phone or
+  /// tablet has no claim lane — adb input needs no grant, so the switch is
+  /// a plain local toggle.
   Future<void> _setControlling(bool value) async {
     final api = _api;
     if (api == null || _claiming) return;
+    if (_isAndroid) {
+      setState(() => _controlling = value);
+      return;
+    }
     if (!value) {
       _claimTimer?.cancel();
       _pausedWithControl = false;
@@ -701,7 +732,9 @@ class _BotDesktopScreenState extends ConsumerState<BotDesktopScreen>
                         : context.S.dtWatching,
                     active: _controlling,
                     onPressed:
-                        _desktop.isRunning && _desktop.userControl && !_claiming
+                        _desktop.isRunning &&
+                            (_isAndroid || _desktop.userControl) &&
+                            !_claiming
                         ? () => _setControlling(!_controlling)
                         : null,
                   ),
@@ -718,6 +751,8 @@ class _BotDesktopScreenState extends ConsumerState<BotDesktopScreen>
                           case 'refresh':
                             _hold();
                           case 'viewer':
+                            // An Android screen has neither viewer; the
+                            // menu item itself is hidden below.
                             final next = _viewer == 'h264' ? 'vnc' : 'h264';
                             setState(() {
                               _viewer = next;
@@ -746,14 +781,17 @@ class _BotDesktopScreenState extends ConsumerState<BotDesktopScreen>
                           value: 'refresh',
                           child: Text(context.S.refresh),
                         ),
-                        PopupMenuItem(
-                          value: 'viewer',
-                          child: Text(
-                            _viewer == 'h264'
-                                ? context.S.dtSwitchToVnc
-                                : context.S.dtSwitchToH264,
+                        // An Android screen has neither viewer; its
+                        // picture is always the polled frame.
+                        if (!_isAndroid)
+                          PopupMenuItem(
+                            value: 'viewer',
+                            child: Text(
+                              _viewer == 'h264'
+                                  ? context.S.dtSwitchToVnc
+                                  : context.S.dtSwitchToH264,
+                            ),
                           ),
-                        ),
                         PopupMenuItem(
                           value: 'handback',
                           child: Text(context.S.dtHandback),
@@ -794,6 +832,17 @@ class _BotDesktopScreenState extends ConsumerState<BotDesktopScreen>
   }
 
   Widget _buildBody(String url, ThemeData theme) {
+    final api = _api;
+    if (_isAndroid && api != null) {
+      // A redroid screen has no page at all: the picture is the polled
+      // frame, never the noVNC stage — not even a URL the watch returned.
+      return AndroidDesktopBody(
+        key: ValueKey('android#${widget.bot.id}#_controlling'),
+        api: api,
+        botId: widget.bot.id,
+        controlling: _controlling,
+      );
+    }
     if (_desktop.isRunning && url.isNotEmpty) {
       // Keyed so toggling view/control or the player reloads the page.
       return DesktopWebView(

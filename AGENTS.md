@@ -1295,6 +1295,56 @@
   (`DesktopBotH264Player` `onStopped` → `asleepByBot`), so opening a
   sleeping desktop no longer flashes a black "not running" pane first.
 
+## WebView localStorage quota (frontend)
+
+- 2026-12-03 incident: after creating a desktop bot, clicking an option on
+  the welcome/onboarding card did NOTHING — no bubble, no send, no card
+  dismissal. Root cause was NOT the card: the machine's WebView2 origin
+  store (`%APPDATA%\<exe>\EBWebView\Default\Local Storage\leveldb`, 5.5MB
+  observed against the ~5MB per-origin quota) was FULL, and the click's
+  first statement `markDesktopBotOnboarding` → `writeOnboarding` →
+  `localStorage.setItem('maclaw.desktopBotOnboarding.v1', …)` threw an
+  uncaught `QuotaExceededError` that killed the onClick before `send()`.
+  The bot list cache, personas, and `clearBotMessages` writers in
+  `desktopBots.ts` were the only unguarded `setItem`s in the frontend
+  (reads were always guarded); all four are try/catch guarded now, and a
+  regression test pins "picked option still sends when quota throws"
+  (`DesktopBotWorkspace.test.tsx`, `Storage.prototype.setItem` spy).
+- Diagnostics discriminator: a click that never reached `send()` logs NO
+  `desktop-bot-send` `async_enter` frontend-diagnostic, while the thrown
+  errors DO land as `[frontend-diagnostic] tag=frontend-issue
+  area=window-error` lines in maclaw.log (15 of them = 15 clicks). Check
+  those two signals BEFORE debugging the send pipeline on a "dead click"
+  report. Typed composer sends skip the onboarding write entirely — the
+  working user workaround on a quota-full machine.
+- Accepted degradation, do not "fix": on a quota-full machine the
+  onboarding answer and skip intentionally fail to persist. That does not
+  re-offer the card after an app restart in the normal case — desktop-bot
+  transcripts DO rehydrate from Hub's journal on startup
+  (`desktopBotSync.startDesktopBotConversationSync` → `applyDesktopBotSync`
+  → `saveBotMessages`, whose failed persist is held in
+  `failedTranscriptMemory` and still served by `messagesForBot`), so
+  `messages.length > 0` and the welcome never renders. The card can only
+  re-offer when Hub is ALSO unreachable at that restart (empty transcript
+  + empty phase); a re-click then sends the first task again as a
+  follow-up. The remedy for the machine itself is freeing the store (close
+  the app, delete the Local Storage folder), not more code.
+- Open follow-up (quota pressure): the attribution now arrives by itself —
+  the first quota failure in `desktopBots.ts` (bots cache, persona,
+  onboarding, transcript save/clear) reports once per session to
+  `[frontend-diagnostic] tag=desktop-bot-storage ev=quota-pressure` in
+  maclaw.log with `total_chars`, `key_count` and the top-12 keys by
+  size (names+counts only, never values;
+  `resetStorageQuotaPressureReportForTest` re-arms it in tests). Still
+  open: deciding the rebalance once a real breakdown lands — the
+  desktop-bot transcript store budgets `MESSAGE_BUDGET = 3_500_000` of
+  the ~5MB origin quota and its eviction path only drops screenshots,
+  not text (`withoutImageBytes` already stripped them at persist time);
+  `ai_assistant_project_tab_histories` persists per open tab (50KB+,
+  uncapped entry count, 10 orphans). Value sizes are snappy-compressed
+  in the leveldb, so `strings` on the ldb files cannot attribute the
+  fat key — that is what the quota-pressure report replaces.
+
 ## MCP host LAN access (guiapp)
 
 - The tools-page MCP server is loopback-only by default. `mcp_host_lan_enabled`
@@ -1383,6 +1433,49 @@
   `[file-companion]` = companion-side; `[exit-lifecycle]` = shutdown lifecycle;
   `[boot]` = early startup markers.
 - `~/.maclaw/logs/pet-companion.log`, `registration.log` for those subsystems.
+- maclawsrv governed-tool diagnostics (added 2026-12-03 after the online-help
+  knowledge_search incident): every failed tool call logs
+  `[tool-call] fail name=… outcome=… bytes=…` from the `executeToolCallLegacy`
+  deferred logger (covers governed surfaces, runtime tools, and policy gates —
+  result TEXT is never logged, only outcome+length, same convention as
+  `content_chars`); a governed parameter rejection logs
+  `[semantic-routing] tool … parameter rejection code=… path=… hint=…`;
+  one-shot grant consumption logs `[semantic-routing] grant retired tool=…
+  selection=…` (answers "why did the tool stop being offered after round
+  one"); an empty knowledge_search logs `[knowledge_search] empty result
+  tenant=… user=… query_len=… help=…` (store initialized fine ⇒ this owner's
+  library is empty or the query missed). The durable authority for governed
+  rejections remains `data/semantic-routing/semantic-execution.db`
+  (`semantic_host_calls.result`, `semantic_plan_executions.reason_code`).
+- A canonical parameter rejection does NOT spend the selection's one-shot
+  attempt (2026-12-03, `executeCoordinated`): nothing executed, so the grant
+  stays live and the tool keeps being rendered — a corrected retry on the same
+  surface succeeds, and the no-progress/same-tool breakers bound a model that
+  never corrects. No failed execution record is written for a pure
+  canonicalization rejection; `Coordinator.Reject` remains only for outcomes
+  after admission. Pinned by
+  `TestPluginSchemaRejectionKeepsTheGrantRetryable`.
+- The governed `knowledge.read.local` projection mirrors the LEGACY
+  knowledge_search read-shaping family (query required + limit, context_terms,
+  result_types, source_kinds, source_ids/source_id/id, labels,
+  include_disabled, domain) and passes the whole arg map to
+  `SearchReviewedHostKnowledge`; the store read stays pinned to the caller
+  principal, so none of those fields widen ownership. `search_scope` and
+  `project_path` stay undeclared on purpose (they select whose rows are
+  eligible). Declaring only `{query}` burned the one-shot read on
+  undeclared-limit then undeclared-result_types rejections across the
+  2026-12-03 online-help turns. If a NEW stray field appears, add it to
+  `reviewedHostKnowledgeInvocationSchema` AND honor it in
+  `onlineHelpKnowledgeSearchOptions` — never declare a field the options
+  builder ignores.
+- Server-side rotation: every MaClaw service appends to its log file for the
+  process lifetime (main.go: "no rotation support yet"), so rotation is
+  EXTERNAL logrotate with `copytruncate` — the writer never reopens the file
+  after a rename. `deploy/tools/logrotate/` ships `maclaw-hub.conf` +
+  `maclaw-srv.conf` and `install-logrotate.sh` installs both to
+  `/etc/logrotate.d/` with a dry-run gate. srv main log: daily/rotate
+  7/maxsize 256M; bot logs (hub + srv `.maclaw/logs/bots/`): weekly/rotate
+  4/maxsize 128M; all compress+delaycompress+copytruncate.
 
 ## CJK font detection & self-repair (corelib/docgen)
 
@@ -2315,6 +2408,45 @@ shared 适配层（或确认由 corelib loop 钩子承载），每项配对照�
 
 **碰撞警告**：`goal_continuation.go`/`semantic_tool_routing.go`/`im_entry_execution.go`
 是用户活跃 WIP（IDE 打开+测试在改），移植前需与用户确认分工。
+
+**移植与复审闭环（2026-12-03，commits 29f03c92..41d53cf1）**：
+
+四类缺口已全部移植到 shared 适配层/corelib 钩子并配对照测试
+（`guiapp/im_agent_loop_shared_workflow_pilot_test.go`）。随后六轮静态 review
+实锤并修复的深层缺口，按类别归档：
+
+- **outcome 错分类**：semantic DAG 投影对 prose 文本分类而非用 executor 结构化
+  outcome（假成功两个方向）；`delegate_task` 经 string-only adapter 丢失结构化
+  outcome。修复：detailed execution boundary 保留结构化 outcome，DAG 投影在文本
+  未被后处理改写时以结构化 outcome 为权威。
+- **owner/contract 泄漏**：failure replan 丢失 workflow owner；need mutation
+  链（named pins/contract graft/provider discovery）在 residue clamp 后重开
+  mutation need——closed contract 必须在所有 mutation 之后终态重置。
+- **执行门禁绕过**：semantic trusted adapter/discovery extension/chat-task host
+  dispatch/非 epoch grant/journaled 路径均绕过参数级 workflow gate——全部补齐到
+  grant consume 之前。
+- **停机决策归属**（最难审清的区域，连续两轮自我修正）：
+  1. corelib prose-stop 顺序 RequiredEffectGuard→deliverables→checklist→routed-work，
+     implementation 的 closed contract 唯一 required need 就是 delegate 本身——
+     模型不委派则 RequiredEffectGuard 静默 continue 两次硬退，纠偏阶梯成死代码；
+  2. 终结失败后硬退会吞噬诚实失败报告——legacy 语义是 finalize（失败已持久化在
+     outcome record/DAG）。结论：implementation 相位的 stop 决策端到端归
+     routed-work 阶梯，RequiredEffectUnsettled 在该相位整体让位；
+  3. 迭代预算耗尽+零 nudge 边缘：`UnresolvedRoutedWork` 不得以 nudge 计数为前置，
+     否则从未委派的 turn 以普通 prose 假闭环。
+- **确认的有意偏差（非缺口）**：shared 对 complete-分类 prose 不豁免阶梯
+  （legacy line 317 的启发式完成绕过是假成功通道）；delegate grant one-shot
+  不可重试（legacy 静态 surface 允许重试）——重试应是新 turn 拿新 grant，
+  失败由相位机/verification 兜底。这两项列入 canary 观察项。
+
+**放量结论**：仍不建议 broad rollout，但静态 review 已饱和（近两轮缺口类别从
+安全绕过降级为停机边缘，且趋零）。继续静态审计边际价值耗尽，下一步必须是
+真实模型 canary，关键观察项：
+1. implementation 中模型真实调用 `delegate_task(agent="coding_workflow")`；
+2. 模型不委派时纠偏 prompt 到达且最终产出 tooling error（非 `required_effect_unsettled`）；
+3. delegate 失败后诚实报告原样交付、无二次吞噬；
+4. 无 direct mutation、无假完成、review barrier/相位转换/outcome counters 正常；
+5. one-shot 不可重试是否造成真实恢复力损失（若是，评估重试语义产品决策）。
 
 ### 建议路径
 不要重起炉灶设计"统一 turn 引擎"——它已存在。正确姿势是**沿既有金丝雀基建收尾**：

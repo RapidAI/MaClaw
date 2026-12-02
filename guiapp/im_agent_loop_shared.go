@@ -2133,6 +2133,12 @@ func soleLiveSemanticGrantByAdapter(surface *semanticCallSurface, adapter string
 }
 
 // sharedAgentLoopCallbacks adapts IMMessageHandler to agent.LoopCallbacks.
+type sharedLegacyToolExecutionOutcome struct {
+	name    string
+	outcome toolOutcome
+	text    string
+}
+
 type sharedAgentLoopCallbacks struct {
 	handler  *IMMessageHandler
 	loopCtx  *LoopContext
@@ -2300,6 +2306,16 @@ type sharedAgentLoopCallbacks struct {
 	// to the model. It is never rebuilt from the registry, history, pins or
 	// BaseTools, so a stale legacy response cannot execute a hidden function.
 	legacySurface legacyToolSurface
+	// legacyToolOutcome carries the structured outcome observed inside
+	// executeToolWithoutSemanticSurface back to the outer executor. The shared
+	// loop otherwise has only the rendered text, and successful-looking failure
+	// prose (notably a CodingSubAgent failure report) is not authority that the
+	// tool succeeded. Uncertain stays uncaptured authority: interactive pauses
+	// and receipt-shaped results still use their existing text protocol. Tool
+	// execution is synchronous on this callback, so the single-slot outcome is
+	// consumed immediately by that call's outer result.
+	legacyToolOutcomeMu sync.Mutex
+	legacyToolOutcome   *sharedLegacyToolExecutionOutcome
 	// skipHostAutoFileDelivery is set for ask_user / record_audio pauses so a
 	// published PDF is not sent while the turn is still waiting on the user.
 	skipHostAutoFileDelivery bool
@@ -2466,8 +2482,15 @@ type sharedAgentLoopCallbacks struct {
 	// Workflow pilot parity state. The coding implementation phase may finish
 	// only after a successful delegate_task(coding_workflow) handoff; the
 	// no-tool guard spends the same recovery prompts as the legacy loop.
-	codingWorkflowDelegateDone bool
-	codingWorkflowNoToolNudges int
+	codingWorkflowDelegateDone   bool
+	codingWorkflowDelegateFailed bool
+	codingWorkflowNoToolNudges   int
+	// workflowDocLast* is the latest doc-phase response observed by the core
+	// loop. The buffer alone cannot distinguish legacy convergence condition 1
+	// (one substantial complete response) from condition 2 (enough accumulated
+	// output across iterations).
+	workflowDocLastLen      int
+	workflowDocLastComplete bool
 	// moaPreset is set for the duration of one agent loop after /moa or auto arming.
 	moaPreset *moa.ResolvedPreset
 	moaAuto   bool
@@ -4070,17 +4093,35 @@ func (c *sharedAgentLoopCallbacks) BuildTools(userText string) []map[string]inte
 	return c.tools
 }
 
-// BuildToolsForModelRequest makes the shared legacy path obey the same
-// request-bound replacement rule as every other RunLoop callback. startState
-// computes the inbound turn's routing decision, but the resulting definitions
-// are only a preparation snapshot for prompt/trajectory diagnostics. The
-// executable surface is rebuilt here, immediately after RunLoop has created
-// the request epoch and immediately before the final wire receipt is made.
-//
-// A managed semantic surface remains closed over its durable grants: this
-// method reads only its current visible closure and never refreshes, issues, or
-// revives a grant. A legacy surface is rerouted from the current host registry
-// under the fixed inbound posture, then atomically replaces the callback's
+func (c *sharedAgentLoopCallbacks) workflowSemanticExecutionRejection(name, argsJSON string) string {
+	if c == nil || c.handler == nil {
+		return ""
+	}
+	owner := c.handler.workflowPolicyOwnerID(c.userID, c.loopCtx)
+	allowed, reason := c.handler.isWorkflowToolCallAllowedForOwner(owner, name, argsJSON)
+	if allowed {
+		return ""
+	}
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		return workflowPolicyToolRejectedText(name)
+	}
+	if strings.HasPrefix(reason, "[system rejected]") {
+		return reason
+	}
+	return "[system rejected] " + reason
+}
+
+func (c *sharedAgentLoopCallbacks) workflowVisiblePolicyAdmits(name string) bool {
+	if c == nil || c.handler == nil || c.loopCtx == nil || !c.loopCtx.WorkflowAgentLoop {
+		return true
+	}
+	owner := c.handler.workflowPolicyOwnerID(c.userID, c.loopCtx)
+	if owner == "" {
+		owner = c.userID
+	}
+	return c.handler.isWorkflowToolAllowedForOwner(owner, strings.TrimSpace(name))
+}
 
 // applyWorkflowPolicyToVisibleTools aligns the model-visible shared surface
 // with the execution-time workflow gate. Legacy builds apply the phase policy
@@ -4103,6 +4144,9 @@ func (c *sharedAgentLoopCallbacks) applyWorkflowPolicyToVisibleTools() {
 			filtered = append(filtered, def)
 		}
 	}
+	if c.codingWorkflowImplementationConstraintActive() {
+		filtered = specializeCodingWorkflowImplementationMainLoopTools(filtered)
+	}
 	c.tools = filtered
 	if c.semanticSurface != nil && c.semanticSurface.rendered != nil {
 		for name := range c.semanticSurface.rendered {
@@ -4116,6 +4160,17 @@ func (c *sharedAgentLoopCallbacks) applyWorkflowPolicyToVisibleTools() {
 	}
 }
 
+// BuildToolsForModelRequest makes the shared legacy path obey the same
+// request-bound replacement rule as every other RunLoop callback. startState
+// computes the inbound turn's routing decision, but the resulting definitions
+// are only a preparation snapshot for prompt/trajectory diagnostics. The
+// executable surface is rebuilt here, immediately after RunLoop has created
+// the request epoch and immediately before the final wire receipt is made.
+//
+// A managed semantic surface remains closed over its durable grants: this
+// method reads only its current visible closure and never refreshes, issues, or
+// revives a grant. A legacy surface is rerouted from the current host registry
+// under the fixed inbound posture, then atomically replaces the callback's
 // execution snapshot with the exact definitions that will be serialized.
 func (c *sharedAgentLoopCallbacks) BuildToolsForModelRequest(userText string, iteration int) []map[string]interface{} {
 	_ = iteration
@@ -4215,8 +4270,9 @@ func (c *sharedAgentLoopCallbacks) BuildToolsForModelRequest(userText string, it
 			c.publishReadyInstalledMCPTools()
 		}
 		c.publishAdmittedSkillTools(userText)
-		// The loop filters this list, then SyncDirectoryToRenderedTools
+		// The workflow filter closes this list, then SyncDirectoryToRenderedTools
 		// rewrites the directory from the slice that will be sent.
+		c.applyWorkflowPolicyToVisibleTools()
 		c.projectSemanticDirectoryPrompt()
 		c.publishRequestSurface()
 		return c.tools
@@ -4342,6 +4398,9 @@ func (c *sharedAgentLoopCallbacks) PetitionToolCall(name string) (bool, string) 
 			message = call
 		}
 		return false, message
+	}
+	if !c.workflowVisiblePolicyAdmits(name) {
+		return false, workflowPolicyToolRejectedText(name)
 	}
 	if blocked, message := c.discoveryPetitionBlocked(name); blocked {
 		return false, message
@@ -5806,6 +5865,7 @@ func (c *sharedAgentLoopCallbacks) executeToolCallWithExecutionContext(name, arg
 		}
 	}
 	result = attachPendingComputerUseModelImage(result)
+	result = c.applyLegacyToolExecutionOutcome(name, result)
 	c.noteLegacySQLDataRead(name, argsJSON, result)
 	return c.finishVisualPreview(name, argsJSON, result)
 }
@@ -6886,6 +6946,7 @@ func (c *sharedAgentLoopCallbacks) executeToolWithoutSemanticSurface(name, argsJ
 	if c == nil || c.handler == nil {
 		return "handler unavailable"
 	}
+	c.clearLegacyToolExecutionOutcome()
 	if rejection := computerUseExecutionRejection(c.loopCtx, c.userText, name); rejection != "" {
 		return rejection
 	}
@@ -7018,6 +7079,7 @@ func (c *sharedAgentLoopCallbacks) executeToolWithoutSemanticSurface(name, argsJ
 		exec.Outcome = toolOutcomeFailed
 		exec.FailureKind = toolFailureHandlerReported
 	}
+	c.noteLegacyToolExecutionOutcome(name, exec.Outcome, exec.Text)
 	if modelDiscoveryExtensionName(name) {
 		c.extensionHostSeen = true
 		c.extensionHostOK = !exec.IsFailure()
@@ -7498,6 +7560,9 @@ func (c *sharedAgentLoopCallbacks) discoverySearchNeedLoadable(name string) bool
 	if c == nil || name == "" || modelDiscoveryHidesGrant(name) || name == semanticToolsSearchName || modelDiscoveryExtensionName(name) {
 		return false
 	}
+	if !c.workflowVisiblePolicyAdmits(name) {
+		return false
+	}
 	if blocked, _ := c.discoveryPetitionBlocked(name); blocked {
 		return false
 	}
@@ -7637,6 +7702,9 @@ func (c *sharedAgentLoopCallbacks) executeDiscoveryExtension(functionName, argsJ
 	if c == nil || !semanticSurfaceIsModelDiscovery(c.semanticSurface) || !modelDiscoveryExtensionName(functionName) {
 		return "", false
 	}
+	if rejected := c.workflowSemanticExecutionRejection(functionName, argsJSON); rejected != "" {
+		return rejected, true
+	}
 	c.extensionHostSeen = false
 	c.extensionHostOK = false
 	result := c.executeToolWithoutSemanticSurface(functionName, argsJSON)
@@ -7664,6 +7732,9 @@ func (c *sharedAgentLoopCallbacks) executeSemanticTool(functionName, argsJSON st
 		return rejected
 	}
 	if c != nil && c.chatTaskHostTool(functionName) {
+		if rejected := c.workflowSemanticExecutionRejection(functionName, argsJSON); rejected != "" {
+			return rejected
+		}
 		return c.executeToolWithoutSemanticSurface(functionName, argsJSON)
 	}
 	if c == nil || c.handler == nil || c.semanticSurface == nil || c.semanticSurface.issuer == nil || c.semanticSurface.executor == nil {
@@ -7683,6 +7754,9 @@ func (c *sharedAgentLoopCallbacks) executeSemanticTool(functionName, argsJSON st
 	}
 	if !ok {
 		return semanticGrantRejectMessage("selection_not_authorized")
+	}
+	if rejected := c.workflowSemanticExecutionRejection(functionName, argsJSON); rejected != "" {
+		return rejected
 	}
 	if reason := c.semanticIntakeRejectReason(functionName, argsJSON); reason != "" {
 		return "[system rejected] " + reason
@@ -7809,6 +7883,9 @@ func (c *sharedAgentLoopCallbacks) executeSemanticToolCallWithEpoch(functionName
 		return rejected
 	}
 	if c != nil && c.chatTaskHostTool(functionName) {
+		if rejected := c.workflowSemanticExecutionRejection(functionName, argsJSON); rejected != "" {
+			return rejected
+		}
 		return c.executeToolWithoutSemanticSurface(functionName, argsJSON)
 	}
 	if c == nil || c.handler == nil || c.semanticSurface == nil || c.semanticSurface.issuer == nil || c.semanticSurface.executor == nil || c.semanticSurface.hostCalls == nil {
@@ -7828,6 +7905,9 @@ func (c *sharedAgentLoopCallbacks) executeSemanticToolCallWithEpoch(functionName
 	}
 	if !ok {
 		return semanticGrantRejectMessage("selection_not_authorized")
+	}
+	if rejected := c.workflowSemanticExecutionRejection(functionName, argsJSON); rejected != "" {
+		return rejected
 	}
 	if reason := c.semanticIntakeRejectReason(functionName, argsJSON); reason != "" {
 		return "[system rejected] " + reason
@@ -8145,7 +8225,12 @@ func (c *sharedAgentLoopCallbacks) replanAfterSemanticLifecycleFailure(reasonCod
 	if c == nil || c.handler == nil || c.semanticSurface == nil || !semanticReplanFailureEligible(reasonCode) {
 		return false
 	}
-	ctx, cancel := c.semanticDynamicExecutionContext()
+	// A failure replan is planning, not dynamic dispatch: it must inherit the
+	// same trusted routing facts as the parent turn. In particular the workflow
+	// bit and policy owner decide whether a coding implementation child remains
+	// delegate-only; the bare cancellation context drops both and the subset
+	// validator then either fails closed or, worse, plans against the wrong owner.
+	ctx, cancel := semanticRoutingContext(c.loopCtx)
 	defer cancel()
 	child, definitions, err := c.handler.replanSemanticCallSurfaceWithContext(ctx, c.semanticSurface, reasonCode)
 	if err != nil {
@@ -9037,14 +9122,28 @@ func (c *sharedAgentLoopCallbacks) executeBoundSemanticSelectionCanonicalWithCon
 	// suppresses its own copy so generate_pdf is not announced twice.
 	c.emitSemanticSelectionProgress(selection, string(canonicalArgs.CanonicalJSON))
 	result := c.executeBoundSemanticAdapterCanonical(selection, canonicalArgs, coordinated)
-	if semanticSelectionFailed(result) {
+	// A legacy-bound adapter already produced a structured executor outcome
+	// inside executeToolWithoutSemanticSurface; the string-only boundary
+	// drops it. When the projected text is still the executor's own return,
+	// that outcome is the authority over prose classification: a failed
+	// delegate whose child report reads like success must not complete the
+	// mutation need, and a succeeded executor quoting failure wording must
+	// not burn the grant as a failure. Post-processed text (artifact
+	// materialization, delivery rewriting) keeps the text classifier because
+	// the executor's bit no longer describes it.
+	executorOutcome, executorText, outcomeCaptured := c.peekLegacyToolExecutionOutcome(selection.AdapterName)
+	structured := outcomeCaptured && result == executorText
+	if structured && executorOutcome == toolOutcomeFailed {
+		return tool.SelectionExecutionResult{Result: result, Succeeded: false, ReasonCode: "selection_execution_failed"}
+	}
+	if !(structured && executorOutcome == toolOutcomeSucceeded) && semanticSelectionFailed(result) {
 		return tool.SelectionExecutionResult{Result: result, Succeeded: false, ReasonCode: "selection_execution_failed"}
 	}
 	// Checked before the awaiting-receipt branch on purpose: an adapter that
 	// reports an indeterminate outcome must not have that answer upgraded into
 	// "a receipt is still coming", which would leave the plan waiting for
 	// evidence no one is going to produce.
-	if semanticSelectionOutcomeUnknown(result) {
+	if !(structured && executorOutcome == toolOutcomeSucceeded) && semanticSelectionOutcomeUnknown(result) {
 		return tool.SelectionExecutionResult{Result: result, Succeeded: false, Unknown: true, ReasonCode: "selection_execution_unknown"}
 	}
 	if semanticSelectionAwaitsReceipt(selection) || semanticSpecifiedTargetAwaitsGateway(selection, c.effectivePlatform()) {
@@ -10928,6 +11027,81 @@ func (c *sharedAgentLoopCallbacks) executeLegacyBoundAdapter(name, argsJSON stri
 	return c.executeToolWithoutSemanticSurface(name, argsJSON)
 }
 
+func (c *sharedAgentLoopCallbacks) clearLegacyToolExecutionOutcome() {
+	if c == nil {
+		return
+	}
+	c.legacyToolOutcomeMu.Lock()
+	c.legacyToolOutcome = nil
+	c.legacyToolOutcomeMu.Unlock()
+}
+
+func (c *sharedAgentLoopCallbacks) noteLegacyToolExecutionOutcome(name string, outcome toolOutcome, text string) {
+	if c == nil {
+		return
+	}
+	c.legacyToolOutcomeMu.Lock()
+	c.legacyToolOutcome = &sharedLegacyToolExecutionOutcome{name: strings.TrimSpace(name), outcome: outcome, text: text}
+	c.legacyToolOutcomeMu.Unlock()
+}
+
+func (c *sharedAgentLoopCallbacks) takeLegacyToolExecutionOutcome(name string) (outcome toolOutcome, text string, captured bool) {
+	if c == nil {
+		return toolOutcomeUncertain, "", false
+	}
+	c.legacyToolOutcomeMu.Lock()
+	defer c.legacyToolOutcomeMu.Unlock()
+	if c.legacyToolOutcome == nil || c.legacyToolOutcome.name != strings.TrimSpace(name) {
+		return toolOutcomeUncertain, "", false
+	}
+	outcome = c.legacyToolOutcome.outcome
+	text = c.legacyToolOutcome.text
+	c.legacyToolOutcome = nil
+	return outcome, text, true
+}
+
+// peekLegacyToolExecutionOutcome reads the captured executor outcome without
+// consuming it. The semantic DAG projection uses it to agree with the
+// loop-level outcome on the same execution; the outer execution boundary
+// still consumes the capture for its own override.
+func (c *sharedAgentLoopCallbacks) peekLegacyToolExecutionOutcome(name string) (outcome toolOutcome, text string, captured bool) {
+	if c == nil {
+		return toolOutcomeUncertain, "", false
+	}
+	c.legacyToolOutcomeMu.Lock()
+	defer c.legacyToolOutcomeMu.Unlock()
+	if c.legacyToolOutcome == nil || c.legacyToolOutcome.name != strings.TrimSpace(name) {
+		return toolOutcomeUncertain, "", false
+	}
+	return c.legacyToolOutcome.outcome, c.legacyToolOutcome.text, true
+}
+
+// applyLegacyToolExecutionOutcome restores the structured success bit that the
+// legacy executor already computed but the string-only tool boundary drops.
+// Text classification remains the fallback for host tools that never reached
+// that executor. An exact success may quote failure wording; an exact failure
+// may be phrased as a helpful report. Neither prose shape is the authority.
+func (c *sharedAgentLoopCallbacks) applyLegacyToolExecutionOutcome(name string, result agent.ToolExecutionResult) agent.ToolExecutionResult {
+	outcome, executedText, captured := c.takeLegacyToolExecutionOutcome(name)
+	if !captured {
+		return result
+	}
+	switch outcome {
+	case toolOutcomeSucceeded:
+		// A success bit belongs to the executor's own return text. Artifact
+		// materialization or interactive-marker rewriting can replace that text
+		// with a delivery failure; do not let the original success erase it.
+		if result.Result == executedText {
+			result.Outcome = agent.ToolExecutionOutcomeOK
+		}
+	case toolOutcomeFailed:
+		if result.Outcome == "" || result.Outcome == agent.ToolExecutionOutcomeOK {
+			result.Outcome = agent.ToolExecutionOutcomeError
+		}
+	}
+	return result
+}
+
 // finishSharedToolExecution emits the ACP end event for every post-execution
 // return path. Keeping this centralized prevents artifact shortcuts (notably
 // screenshots) from leaving ACP tool chips permanently in progress.
@@ -11586,7 +11760,8 @@ func (c *sharedAgentLoopCallbacks) ExecuteToolStructured(name, argsJSON string) 
 		defer popComputerUseCallOwner()
 	}
 	text := c.ExecuteTool(name, argsJSON)
-	return attachPendingComputerUseModelImage(classifySharedLoopToolResult(name, text))
+	result := attachPendingComputerUseModelImage(classifySharedLoopToolResult(name, text))
+	return c.applyLegacyToolExecutionOutcome(name, result)
 }
 
 func classifySharedLoopToolText(text string) agent.ToolExecutionResult {
@@ -11793,7 +11968,9 @@ func (c *sharedAgentLoopCallbacks) OnAssistantResponse(content string, hasToolCa
 	cleaned := stripThinkingTags(content)
 	if c.loopCtx.WorkflowDocPhase {
 		cleaned = v2.SanitizePhaseOutput(c.loopCtx.WorkflowPhaseID, content)
-		if !workflowDocTextLooksComplete(c.loopCtx.WorkflowPhaseID, cleaned) {
+		c.workflowDocLastLen = len([]rune(strings.TrimSpace(cleaned)))
+		c.workflowDocLastComplete = workflowDocTextLooksComplete(c.loopCtx.WorkflowPhaseID, strings.TrimSpace(cleaned))
+		if !c.workflowDocLastComplete {
 			cleaned = ""
 		}
 	}
@@ -11874,12 +12051,21 @@ func (c *sharedAgentLoopCallbacks) OnToolExecuted(name, argsJSON, result string,
 		return
 	}
 	c.toolCalls++
-	if c.codingWorkflowImplementationConstraintActive() && success && classifyAgentToolKind(name) == agentToolKindDelegateTask {
+	if c.codingWorkflowImplementationConstraintActive() && classifyAgentToolKind(name) == agentToolKindDelegateTask {
 		var args struct {
 			Agent string `json:"agent"`
 		}
 		if err := json.Unmarshal([]byte(argsJSON), &args); err == nil && strings.TrimSpace(args.Agent) == "coding_workflow" {
-			c.codingWorkflowDelegateDone = true
+			if success {
+				c.codingWorkflowDelegateDone = true
+			} else {
+				// A terminally failed handoff is still the handoff attempt this
+				// phase exists to make. Legacy lets the failure report finalize;
+				// the semantic one-shot grant is already consumed, so nudging
+				// the model to delegate again would demand an impossible call
+				// and replace the honest failure with a wrong tooling error.
+				c.codingWorkflowDelegateFailed = true
+			}
 		}
 	}
 	// Mirror processSkillPreferenceToolExecutions's release conditions on the
@@ -12383,7 +12569,7 @@ func (c *sharedAgentLoopCallbacks) codingWorkflowImplementationConstraintActive(
 // a coding executor: a tool-less close-out must first be redirected to the
 // internal CodingSubAgent handoff, matching the legacy no-tool recovery ladder.
 func (c *sharedAgentLoopCallbacks) RoutedWorkStopNudge() string {
-	if !c.codingWorkflowImplementationConstraintActive() || c.codingWorkflowDelegateDone {
+	if !c.codingWorkflowImplementationConstraintActive() || c.codingWorkflowDelegateDone || c.codingWorkflowDelegateFailed {
 		return ""
 	}
 	if c.codingWorkflowNoToolNudges >= maxConsecutiveNoTool {
@@ -12400,7 +12586,13 @@ func (c *sharedAgentLoopCallbacks) RoutedWorkStopNudge() string {
 // legacy-equivalent reminder budget is spent, the phase must end as a workflow
 // tooling error rather than as direct main-agent implementation prose.
 func (c *sharedAgentLoopCallbacks) UnresolvedRoutedWork() string {
-	if !c.codingWorkflowImplementationConstraintActive() || c.codingWorkflowDelegateDone || c.codingWorkflowNoToolNudges == 0 {
+	// The nudge count is deliberately not a precondition. corelib stops
+	// consulting the guard once the iteration or loop-nudge budget is spent,
+	// so a turn that burned its iterations on read-only exploration and then
+	// closed with prose reaches this outcome with zero nudges injected. That
+	// turn still never delegated, and ending it as ordinary implementation
+	// prose is exactly the false close-out this guard exists to reject.
+	if !c.codingWorkflowImplementationConstraintActive() || c.codingWorkflowDelegateDone || c.codingWorkflowDelegateFailed {
 		return ""
 	}
 	taskHint := ""
@@ -12491,6 +12683,22 @@ func fileDeliverableOpen(names []string, capability string) bool {
 // projection owns (see requiredEffectUnsettled). Optional selections never
 // block completion.
 func (c *sharedAgentLoopCallbacks) RequiredEffectUnsettled() bool {
+	if c != nil && c.codingWorkflowImplementationConstraintActive() {
+		// The closed implementation contract admits exactly one required
+		// effect — the coding_workflow handoff — and legacy owns its stop
+		// semantics end to end: the routed-work ladder corrects a model that
+		// never delegates, and a terminally failed handoff finalizes as the
+		// model's honest failure report (the failure itself is already
+		// durable in the outcome record and the DAG). The generic unsettled
+		// guard is consulted before that ladder and continues the loop
+		// without injecting anything: before delegation it would burn the
+		// model's prose stops in silence without ever delivering the
+		// delegate_task prompt, and after a terminal failure it would
+		// swallow the honest report twice and hard-exit with
+		// required_effect_unsettled — a deviation from legacy in both
+		// directions. Stop decisions in this phase belong to the ladder.
+		return false
+	}
 	return requiredEffectUnsettled(c.hopRunSnapshot())
 }
 
@@ -12506,6 +12714,20 @@ func (c *sharedAgentLoopCallbacks) EarlyStop() (stop bool, errCode, userText str
 	blocked, msg := c.handler.checkDailyBudgetGate()
 	if blocked {
 		return true, "daily_llm_budget_exceeded", msg
+	}
+	// Workflow doc phases converge on document output, not on another tool
+	// round. The observer above has captured the last committed response; stop
+	// before paying for one more LLM request under the same two legacy
+	// convergence conditions. Post-loop capture then records the accumulated
+	// buffer and the workflow machine emits its normal phase transition events.
+	if c.loopCtx != nil && c.loopCtx.WorkflowAgentLoop && c.loopCtx.WorkflowDocPhase {
+		bufferText := strings.TrimSpace(c.loopCtx.WorkflowDocBuffer.String())
+		bufferLen := len([]rune(bufferText))
+		currentComplete := c.workflowDocLastLen >= 200 && c.workflowDocLastComplete
+		accumulatedComplete := bufferLen >= 500 && workflowDocTextLooksComplete(c.loopCtx.WorkflowPhaseID, bufferText)
+		if (currentComplete || accumulatedComplete) && bufferText != "" {
+			return true, "", bufferText
+		}
 	}
 	// A workflow review barrier is entry routing in the normal path, but the
 	// state can also become WaitingConfirm while an already-running workflow

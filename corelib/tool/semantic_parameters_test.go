@@ -206,6 +206,39 @@ func TestCanonicalizeInvocationArgumentsLocalizesShapeErrors(t *testing.T) {
 
 // Authorization-closure failures stay detail-free: the allowlists are
 // server-side and must not leak into model-facing refusals.
+func TestParameterRejectionTextCarriesShapeDetail(t *testing.T) {
+	// The 2026-12-03 online-help turn: the model saw the bare hardcoded
+	// "[system rejected] parameter_schema_invalid" four times, guessed the
+	// wrong field to drop, and reported a vague 调用异常. The rendered text
+	// must name the offending field and the remedy instead.
+	_, err := CanonicalizeInvocationArguments(`{"query":"添加服务商","limit":5}`, map[string]interface{}{
+		"type": "object",
+		"properties": map[string]interface{}{
+			"query": map[string]interface{}{"type": "string"},
+		},
+		"required":             []string{"query"},
+		"additionalProperties": false,
+	})
+	if err == nil {
+		t.Fatal("expected a rejection")
+	}
+	got := ParameterRejectionText(err)
+	if !strings.Contains(got, "[system rejected] parameter_unknown_field") ||
+		!strings.Contains(got, "limit") ||
+		!strings.Contains(got, "remove it or check the spelling") {
+		t.Fatalf("shape rejection text = %q", got)
+	}
+	// A non-parameter error keeps the generic prefix without inventing detail.
+	if got := ParameterRejectionText(errors.New("connection refused")); got != "[system rejected] connection refused" {
+		t.Fatalf("plain error text = %q", got)
+	}
+	if got := ParameterRejectionText(nil); got != "[system rejected] parameter_schema_invalid" {
+		t.Fatalf("nil error text = %q", got)
+	}
+}
+
+// Authorization-closure failures stay detail-free: the allowlists are
+// server-side and must not leak into model-facing refusals.
 func TestCanonicalizeAuthorizedInvocationArgumentsKeepsClosureErrorsGeneric(t *testing.T) {
 	schema := map[string]interface{}{
 		"type": "object",

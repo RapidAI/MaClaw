@@ -127,6 +127,34 @@ func TestPluginSchemaRejectionDoesNotCallTheSidecar(t *testing.T) {
 	}
 }
 
+// A parameter rejection never executed the provider, so it must not spend the
+// selection's one-shot attempt: a corrected retry on the same rendered surface
+// succeeds. The 2026-12-03 online-help turns lost the whole knowledge read to
+// one stray argument because the rejection retired the grant.
+func TestPluginSchemaRejectionKeepsTheGrantRetryable(t *testing.T) {
+	caller := &pluginCallerStub{result: PluginCallResult{OK: true, Text: "echo"}}
+	schema := map[string]interface{}{
+		"type": "object",
+		"properties": map[string]interface{}{
+			"text": map[string]interface{}{"type": "string"},
+		},
+		"required":             []interface{}{"text"},
+		"additionalProperties": false,
+	}
+	surface, coordinator, plan, scope, principal, name, _ := newInstalledPluginObservationSurface(t, schema, caller)
+	bad, handled := surface.Execute(context.Background(), principal, nil, nil, name, `{"text":"hi","extra":1}`, "call-bad")
+	if !handled || bad.Succeeded || bad.ReasonCode != "parameter_schema_invalid" || caller.calls != 0 {
+		t.Fatalf("bad call=%#v handled=%v calls=%d", bad, handled, caller.calls)
+	}
+	if record, err := coordinator.Executions.Execution(scope, plan.Selections[0].ID); err == nil && record.State == coretool.PlanExecutionFailed {
+		t.Fatalf("a canonical rejection must not write a failed execution record: %#v", record)
+	}
+	good, handled := surface.Execute(context.Background(), principal, nil, nil, name, `{"text":"hello"}`, "call-good")
+	if !handled || !good.Succeeded || good.Result != "echo" || caller.calls != 1 {
+		t.Fatalf("corrected retry=%#v handled=%v calls=%d", good, handled, caller.calls)
+	}
+}
+
 func TestPluginWrongIdentityIsBindingStale(t *testing.T) {
 	caller := &pluginCallerStub{result: PluginCallResult{OK: true, Text: "echo"}}
 	surface, _, plan, scope, principal, _, catalog := newInstalledPluginObservationSurface(t, emptyPluginSchema(), caller)

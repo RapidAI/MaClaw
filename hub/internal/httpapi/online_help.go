@@ -557,6 +557,9 @@ func PutOnlineHelpAdminHandler(system store.SystemSettingsRepository, sender veM
 			return
 		}
 		var in onlineHelpPutRequest
+		// The avatar data URL is the payload heavyweight here; the same budget
+		// as the VE settings body bounds a malicious or runaway client.
+		r.Body = http.MaxBytesReader(w, r.Body, veSettingsBodyMaxBytes)
 		decoder := json.NewDecoder(r.Body)
 		if err := decoder.Decode(&in); err != nil {
 			writeError(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
@@ -1466,6 +1469,8 @@ func decodeOptionalJSONObject(w http.ResponseWriter, r *http.Request) bool {
 	if r.Body == nil {
 		return true
 	}
+	// Enable posts an empty object; the cap only bounds a runaway client.
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
 	decoder := json.NewDecoder(r.Body)
 	var raw map[string]json.RawMessage
 	if err := decoder.Decode(&raw); err != nil {

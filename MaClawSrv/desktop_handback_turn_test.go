@@ -195,3 +195,35 @@ func TestDoneMessageMovesPaymentEpisodeToVerification(t *testing.T) {
 		t.Fatal("verification run did not inherit the checkout commitment")
 	}
 }
+
+func TestAuthorizationEpisodeDoesNotInferPaymentFromOrdinaryContinuation(t *testing.T) {
+	prev := desktopRemoteCtl
+	oldLedger := desktopLedgerDir
+	ledgerDir := t.TempDir()
+	desktopLedgerDir = func() string { return ledgerDir }
+	defer func() { desktopRemoteCtl, desktopLedgerDir = prev, oldLedger }()
+	desktopRemoteCtl = func(_ context.Context, _, _, _ string, req map[string]any) (map[string]any, error) {
+		return map[string]any{"ok": true}, nil
+	}
+	user := desktop.BotDesktopUser("u_authz", "bot_authz")
+	origin := agentruntime.Scope{TenantID: "t", UserID: user, InstanceID: "bot_authz", RunID: "run_authz_origin"}
+	continuation := origin
+	continuation.RunID = "run_authz_cont"
+	t.Cleanup(func() {
+		desktopLedgerRunKeys.Delete(origin.RunID)
+		desktopLedgerRunKeys.Delete(continuation.RunID)
+		browser.ClearRunCheckoutCommit(continuation.RunID)
+	})
+	desktopRestartPaymentEpisode(origin)
+	turn := agentruntime.TurnRequest{Input: agentservice.ExecuteRequest{Message: agentservice.Message{Content: "等一下，我先看看"}}}
+	if desktopHandBackOnDoneTurn(context.Background(), turn, continuation) {
+		t.Fatal("ordinary continuation ended a takeover")
+	}
+	episode, ok := desktopPaymentEpisodeFor(continuation)
+	if !ok || episode.State != desktopPaymentAwaitingUser || episode.UserStep != desktopPaymentStepAuthorization {
+		t.Fatalf("ordinary continuation moved an authorization episode: %#v", episode)
+	}
+	if browser.RunHasCheckoutCommit(continuation.RunID) {
+		t.Fatal("ordinary continuation inherited a payment commit")
+	}
+}

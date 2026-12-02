@@ -76,3 +76,66 @@ func TestFormatAskUserTakeoverHint(t *testing.T) {
 		t.Fatalf("marker lost takeover: %q", raw)
 	}
 }
+
+func TestCheckoutApprovalTicketIsHiddenFromAskDisplay(t *testing.T) {
+	ask := &AskUserRequest{
+		Question: "这一步会提交订单或付款。确认无误就回复确认支付 1.43。",
+		Context:  "checkout-approval;0123456789abcdef;",
+	}
+	shown := FormatAskUserForDisplay(ask)
+	if strings.Contains(shown, "checkout-approval") || strings.Contains(shown, "0123456789abcdef") {
+		t.Fatalf("display leaked the checkout approval ticket: %s", shown)
+	}
+	if history := FormatAskedUserHistoryResult(ask); strings.Contains(history, "0123456789abcdef") {
+		t.Fatalf("history leaked the checkout approval ticket: %s", history)
+	}
+}
+
+func TestAskUserRefusesPaymentSecretCollection(t *testing.T) {
+	for _, question := range []string{
+		"请输入支付密码",
+		"请提供银行卡验证码",
+		"请输入收到的短信验证码",
+		"payment password required",
+	} {
+		raw := ToolAskUser(map[string]interface{}{
+			"question":    question,
+			"input_type":  "secret_fill",
+			"secret_name": "PAYMENT_PASSWORD",
+		})
+		if IsAskUserResult(raw) || !strings.Contains(raw, "不能通过聊天收集") {
+			t.Fatalf("payment secret collection was not refused for %q: %s", question, raw)
+		}
+	}
+	raw := ToolAskUser(map[string]interface{}{
+		"question":    "请输入这个普通站点登录密码",
+		"input_type":  "secret_fill",
+		"secret_name": "SITE_PASSWORD",
+	})
+	if !IsAskUserResult(raw) {
+		t.Fatalf("ordinary login secret_fill rejected: %s", raw)
+	}
+}
+
+func TestAskUserRefusesPaymentSecretCollectionInPlainText(t *testing.T) {
+	raw := ToolAskUser(map[string]interface{}{
+		"question":   "请直接在聊天里输入支付密码",
+		"input_type": "text",
+	})
+	if IsAskUserResult(raw) || !strings.Contains(raw, "不能通过聊天收集") {
+		t.Fatalf("plain-text payment secret collection was not refused: %s", raw)
+	}
+}
+
+func TestAskUserPaymentSecretNameCannotBypassQuestionCheck(t *testing.T) {
+	for _, name := range []string{"PAYMENT_PASSWORD", "BANK_CARD_CVV", "PAYMENT_OTP", "SMS_CODE", "ONE_TIME_CODE"} {
+		raw := ToolAskUser(map[string]interface{}{
+			"question":    "请输入所需信息",
+			"input_type":  "secret_fill",
+			"secret_name": name,
+		})
+		if IsAskUserResult(raw) || !strings.Contains(raw, "不能通过聊天收集") {
+			t.Fatalf("payment secret_name %s bypassed the collection gate: %s", name, raw)
+		}
+	}
+}

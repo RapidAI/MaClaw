@@ -32,39 +32,53 @@ var desktopCheckoutElementAt = func(ctx context.Context, scope agentruntime.Scop
 	return desktopCheckoutOCR(ctx, scope, display, x, y)
 }
 
-// desktopCheckoutOwner is the confirmation's owner key. The confirmation is
-// recorded from the person's own message, so the key is the person — an
-// isolated bot's ::desk::bot suffix or the MaClaw service account must not
-// make it a different owner, or a hub bot's 确认支付 can never be spent.
+// desktopCheckoutOwner is the confirmation capability owner. It is the
+// person rather than the bot's ::desk::bot suffix, but an isolated bot also
+// binds the capability to its own instance: two bots for the same person must
+// not be able to spend one another's payment approval.
 func desktopCheckoutOwner(scope agentruntime.Scope) string {
 	tenantID := strings.TrimSpace(scope.TenantID)
 	userID := desktopOwnerUserID(scope.UserID)
+	owner := ""
 	switch {
 	case tenantID == "" && userID == "":
 		return ""
 	case tenantID == "":
-		return userID
+		owner = userID
 	case userID == "":
-		return tenantID
+		owner = tenantID
 	default:
-		return tenantID + ":" + userID
+		owner = tenantID + ":" + userID
 	}
+	if desktopIsolatedBot(scope) {
+		return browser.CheckoutOwnerForInstance(owner, scope.InstanceID)
+	}
+	return owner
 }
 
 // desktopHoldCheckout stops a click, an Enter, or an app step whose target
 // is an order-submit or payment commit until the person has confirmed.
 // The same decision covers every action type, so picking app_run instead of
 // click does not skip it.
-func desktopHoldCheckout(ctx context.Context, scope agentruntime.Scope, session *browser.BrowserAgentSession, display, action string, args map[string]any) (string, bool) {
+func desktopHoldCheckout(ctx context.Context, scope agentruntime.Scope, session *browser.BrowserAgentSession, display, action string, args map[string]any) (desktopCheckoutApproval, bool) {
+	return desktopHoldCheckoutForExecution(ctx, scope, session, display, action, args, true)
+}
+
+// desktopHoldCheckoutForExecution is the checkout gate. browserExecution is
+// true only when the action will be executed through BrowserAgentSession's
+// own guarded methods; OS-level desktop input must not leave a live browser
+// permit behind after the gate spends the person's approval.
+func desktopHoldCheckoutForExecution(ctx context.Context, scope agentruntime.Scope, session *browser.BrowserAgentSession, display, action string, args map[string]any, browserExecution bool) (desktopCheckoutApproval, bool) {
 	page := desktopReadCheckoutPage(session)
 	targets := desktopCheckoutTargets(ctx, scope, session, display, action, args, page)
 	if len(targets) == 0 {
-		return "", false
+		return desktopCheckoutApproval{}, false
 	}
 	pre := browser.PreselectedCartItems(scope.RunID, page.Selected)
 	owner := desktopCheckoutOwner(scope)
-	pageText := page.Context + "\n" + page.URL + "\n" + page.Focused
-	spend := action == "app_run" || action == "computer"
+	// Amount binding uses visible page text only. URLs and focused-control
+	// names carry ids and versions that are numbers but not prices.
+	pageText := strings.TrimSpace(page.Context)
 	for _, target := range targets {
 		if browser.IsCartAdd(target.Name, target.Text) {
 			browser.NoteRunCartAdd(scope.RunID, browser.CartItemFrom(page.Context, firstCheckoutLabel(target)))
@@ -72,11 +86,29 @@ func desktopHoldCheckout(ctx context.Context, scope agentruntime.Scope, session 
 		if !target.Commits() {
 			continue
 		}
+		if desktopPaymentCommitCanceled(scope) {
+			return newDesktopCheckoutApproval(target, pre, pageText), true
+		}
+		if err := desktopCompositeCheckoutRefusal(action, args); err != nil {
+			return desktopCheckoutApproval{Refusal: err}, true
+		}
 		if browser.CheckoutReady(owner, pageText) {
-			if spend {
-				if err := browser.TakeCheckoutConfirmation(owner, pageText); err != nil {
-					return browser.CheckoutConfirmQuestion(firstCheckoutLabel(target), pre), true
-				}
+			approvalHash := desktopPaymentApprovalHash(scope)
+			approvalID := desktopPaymentApprovalID(scope)
+			if approvalHash == "" || approvalID == "" {
+				// A confirmation without this episode's question fingerprint and
+				// one-time ticket is legacy ambiguity, not a payment capability.
+				// Do not spend it; ask a fresh informed question instead.
+				return newDesktopCheckoutApproval(target, pre, pageText), true
+			}
+			var err error
+			if session != nil && browserExecution {
+				err = session.TakeCheckoutConfirmationForExecution(pageText, approvalHash, approvalID)
+			} else {
+				err = browser.TakeCheckoutConfirmationForApproval(owner, pageText, approvalHash, approvalID)
+			}
+			if err != nil {
+				return newDesktopCheckoutApproval(target, pre, pageText), true
 			}
 			// The commit goes through in this run: an order-success page from
 			// here on can be this run's own evidence instead of history it
@@ -84,11 +116,11 @@ func desktopHoldCheckout(ctx context.Context, scope agentruntime.Scope, session 
 			// payment episode's transition into verification.
 			browser.NoteRunCheckoutCommit(scope.RunID)
 			desktopMarkPaymentCommitAuthorized(scope)
-			return "", false
+			return desktopCheckoutApproval{}, false
 		}
-		return browser.CheckoutConfirmQuestion(firstCheckoutLabel(target), pre), true
+		return newDesktopCheckoutApproval(target, pre, pageText), true
 	}
-	return "", false
+	return desktopCheckoutApproval{}, false
 }
 
 func firstCheckoutLabel(target browser.CheckoutTarget) string {
@@ -99,17 +131,51 @@ func firstCheckoutLabel(target browser.CheckoutTarget) string {
 	return label
 }
 
-func desktopCheckoutPause(scope agentruntime.Scope, question string) (string, error) {
+type desktopCheckoutApproval struct {
+	Question string
+	Options  []string
+	Refusal  error
+}
+
+func newDesktopCheckoutApproval(target browser.CheckoutTarget, preselected []string, pageText string) desktopCheckoutApproval {
+	return desktopCheckoutApproval{
+		Question: browser.CheckoutConfirmQuestionForPage(firstCheckoutLabel(target), preselected, pageText),
+		Options:  browser.CheckoutConfirmOptions(pageText),
+	}
+}
+
+func desktopCheckoutPause(scope agentruntime.Scope, approval desktopCheckoutApproval) (string, error) {
+	if approval.Refusal != nil {
+		return "", approval.Refusal
+	}
+	if desktopPaymentCommitCanceled(scope) {
+		desktopNoteRunBlocker(scope.RunID, "payment_canceled")
+		return "", errDesktopCheckoutCanceled
+	}
 	if desktopUnattended(scope.InstanceID) {
 		return "", errDesktopCheckoutUnattended
 	}
+	approvalID := browser.IssueCheckoutApprovalID(approval.Question)
+	if approvalID == "" {
+		return "", errDesktopCheckoutApprovalUnavailable
+	}
 	desktopRestartPaymentEpisode(scope)
-	noteDesktopHandoff(scope.TenantID, scope.UserID, scope.InstanceID)
-	noteDesktopAttention(scope.TenantID, scope.UserID, scope.InstanceID, "payment_confirm")
+	desktopNotePaymentApproval(scope, approval.Question, approvalID)
+	// A typed amount confirmation is not a desktop takeover. Reserve the page
+	// so no sibling bot can switch it, but leave keyboard control with the bot;
+	// the person is only answering the authorization question in chat.
+	noteDesktopHold(scope.TenantID, scope.UserID, scope.InstanceID)
 	noteDesktopResume(scope)
+	desktopNoteRunBlocker(scope.RunID, "payment_authorization")
+	inputType := "text"
+	if len(approval.Options) > 0 {
+		inputType = "choice"
+	}
 	return agent.AskUserResultMarker(&agent.AskUserRequest{
-		Question:  question,
-		InputType: "text",
+		Question:  approval.Question,
+		Context:   browser.CheckoutApprovalContext(approvalID),
+		InputType: inputType,
+		Options:   approval.Options,
 	}), nil
 }
 
@@ -117,7 +183,58 @@ type checkoutErr string
 
 func (e checkoutErr) Error() string { return string(e) }
 
+var errDesktopCheckoutApprovalUnavailable = checkoutErr("支付确认票据生成失败，已停止。请重试；系统不会在没有一次性票据时降级成裸金额授权。")
+
 var errDesktopCheckoutUnattended = checkoutErr("这次是自动任务，没有人在对话里确认下单或付款。")
+var errDesktopCheckoutCanceled = checkoutErr("用户已经明确取消这笔支付。不要继续提交订单或付款，直接报告已取消。")
+var errDesktopCheckoutComposite = checkoutErr("已在下单/支付前停下：支付提交必须是一个可核验的单步动作。请把脚本或批量步骤拆开，先完成其他页面修改并重新核对，最后用单独的 click 或 keypress 提交。")
+
+// desktopCompositeCheckoutRefusal refuses a payment commit hidden inside a
+// composite action. A batch can mutate the order before the pay click, while a
+// page script is arbitrary code; neither is the single inspectable action the
+// person approved. Read-only verification can still be batched after the
+// commit in a later, separate action.
+func desktopCompositeCheckoutRefusal(action string, args map[string]any) error {
+	switch strings.ToLower(strings.TrimSpace(action)) {
+	case "type":
+		raw, _ := args["text"].(string)
+		if strings.Trim(raw, "\r\n") != "" {
+			return errDesktopCheckoutComposite
+		}
+		return nil
+	case "script", "skill_run":
+		return errDesktopCheckoutComposite
+	case "task_run":
+		steps, err := desktopBrowserSteps(args["steps"])
+		if err != nil || len(steps) != 1 {
+			return errDesktopCheckoutComposite
+		}
+		switch strings.ToLower(strings.TrimSpace(steps[0].Action)) {
+		case "click", "press":
+			return nil
+		}
+		return errDesktopCheckoutComposite
+	case "app_run", "computer":
+		raw := args["steps"]
+		if strings.EqualFold(action, "computer") {
+			raw = desktopComputerActions(args)
+		}
+		steps, err := computeruse.ParseSteps(raw)
+		if err != nil || len(steps) != 1 {
+			return errDesktopCheckoutComposite
+		}
+		switch steps[0].Kind {
+		case "click", "mouse_down":
+			return nil
+		case "key", "hold_key":
+			if len(steps[0].Keys) == 1 {
+				return nil
+			}
+		}
+		return errDesktopCheckoutComposite
+	}
+	return nil
+}
 
 func desktopCheckoutTargets(ctx context.Context, scope agentruntime.Scope, session *browser.BrowserAgentSession, display, action string, args map[string]any, page browser.CheckoutPage) []browser.CheckoutTarget {
 	action = strings.ToLower(strings.TrimSpace(action))

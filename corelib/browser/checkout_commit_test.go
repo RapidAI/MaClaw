@@ -78,13 +78,14 @@ func TestCheckoutReadyDoesNotSpendTheConfirmation(t *testing.T) {
 	if CheckoutReady(owner, "应付 ¥20.00") {
 		t.Fatal("ready without a confirmation")
 	}
-	if _, ok := RecordCheckoutConfirmation(owner, "确认支付 ¥20"); !ok {
+	approvalHash, approvalID, ok := recordCheckoutApprovalForTest(owner, "确认支付 ¥20", "应付 ¥20.00")
+	if !ok {
 		t.Fatal("record")
 	}
 	if !CheckoutReady(owner, "应付 ¥20.00") || !CheckoutReady(owner, "应付 ¥20.00") {
 		t.Fatal("reading the confirmation spent it")
 	}
-	if err := TakeCheckoutConfirmation(owner, "应付 ¥20.00"); err != nil {
+	if err := TakeCheckoutConfirmationForApproval(owner, "应付 ¥20.00", approvalHash, approvalID); err != nil {
 		t.Fatal(err)
 	}
 	if CheckoutReady(owner, "应付 ¥20.00") {
@@ -166,5 +167,25 @@ func TestParseCheckoutPageAndElement(t *testing.T) {
 	}
 	if !strings.Contains(CheckoutElementExpr(12, 34), "elementFromPoint") {
 		t.Fatal("element expression")
+	}
+}
+
+func TestCheckoutConfirmQuestionQuotesHostReadPayableAmount(t *testing.T) {
+	q := CheckoutConfirmQuestionForPage("提交订单", nil, "商品 蓝莓汁\n应付总额 ¥1.43\n收货地址 北京")
+	if !strings.Contains(q, "应付金额是 1.43") || !strings.Contains(q, "确认支付 1.43") {
+		t.Fatalf("question did not quote the payable amount: %q", q)
+	}
+	if strings.Contains(q, "128.50") {
+		t.Fatalf("question contains an unrelated example amount: %q", q)
+	}
+}
+
+func TestCheckoutConfirmOptionsUseTheVisiblePayableAmount(t *testing.T) {
+	options := CheckoutConfirmOptions("商品 测试\n应付总额 ¥1.43\n提交订单")
+	if len(options) != 2 || options[0] != "确认支付 1.43" || options[1] != "取消支付" {
+		t.Fatalf("options=%#v", options)
+	}
+	if got := CheckoutConfirmOptions("商品 测试\n没有可读金额"); got != nil {
+		t.Fatalf("unknown amount produced structured approval options: %#v", got)
 	}
 }

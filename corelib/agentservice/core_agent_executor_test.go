@@ -611,7 +611,7 @@ func TestCoreAgentExecutorSupportsAskUserFlow(t *testing.T) {
 							"type": "function",
 							"function": map[string]interface{}{
 								"name":      "ask_user",
-								"arguments": `{"question":"Choose one","options":["A","B"],"input_type":"choice"}`,
+								"arguments": `{"question":"Choose one","context":"checkout-approval;abc123;","options":["A","B"],"input_type":"choice"}`,
 							},
 						}},
 					},
@@ -680,6 +680,9 @@ func TestCoreAgentExecutorSupportsAskUserFlow(t *testing.T) {
 	if sess.Metadata[sessionMetaPendingAskUser] != "true" {
 		t.Fatalf("expected pending ask_user metadata, got %#v", sess.Metadata)
 	}
+	if sess.Metadata[sessionMetaPendingAskUserContext] != "checkout-approval;abc123;" {
+		t.Fatalf("pending approval context lost: %#v", sess.Metadata)
+	}
 	if !sess.WaitingForUser || sess.PendingAsk == nil || sess.PendingAsk.Question != "Choose one" || len(sess.PendingAsk.Options) != 2 {
 		t.Fatalf("expected enriched pending ask state, got %#v", sess)
 	}
@@ -695,7 +698,7 @@ func TestCoreAgentExecutorSupportsAskUserFlow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetSession after answer: %v", err)
 	}
-	if sess.Metadata[sessionMetaPendingAskUser] != "" {
+	if sess.Metadata[sessionMetaPendingAskUser] != "" || sess.Metadata[sessionMetaPendingAskUserContext] != "" {
 		t.Fatalf("expected pending ask_user metadata to clear, got %#v", sess.Metadata)
 	}
 }

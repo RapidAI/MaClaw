@@ -242,8 +242,10 @@ type DesktopBotInfo struct {
 // DesktopBotWatch is one watch poll result: the live noVNC page for this
 // user's desktop and whether a bot handed that keyboard to the person.
 // DesktopState is running, asleep, display_stopped, or unavailable.
-// Code is a typed Hub error code such as DESKTOP_ASLEEP; the message text
-// is not a signal.
+// DesktopType is the bound device class: android_tablet or android_phone
+// for a redroid screen, which answers running with no URL at all — the GUI
+// then polls DesktopBotDesktopFrame for pictures. Code is a typed Hub error
+// code such as DESKTOP_ASLEEP; the message text is not a signal.
 type DesktopBotWatch struct {
 	NovncURL        string `json:"novnc_url"`
 	DirectURL       string `json:"direct_url,omitempty"`
@@ -254,6 +256,7 @@ type DesktopBotWatch struct {
 	ScanDirection   string `json:"scan_direction,omitempty"`
 	DesktopMode     string `json:"desktop_mode,omitempty"`
 	DesktopState    string `json:"desktop_state,omitempty"`
+	DesktopType     string `json:"desktop_type,omitempty"`
 	Code            string `json:"code,omitempty"`
 }
 
@@ -443,6 +446,7 @@ func (a *App) watchOrWakeDesktopBot(botID string, epoch int, wake bool) (*Deskto
 		AttentionReason string `json:"attention_reason"`
 		DesktopMode     string `json:"desktop_mode"`
 		DesktopState    string `json:"desktop_state"`
+		DesktopType     string `json:"desktop_type"`
 		Code            string `json:"code"`
 	}
 	body := map[string]any{}
@@ -478,8 +482,60 @@ func (a *App) watchOrWakeDesktopBot(botID string, epoch int, wake bool) (*Deskto
 		AttentionReason: strings.TrimSpace(out.AttentionReason),
 		DesktopMode:     desktopModeLabel(out.DesktopMode),
 		DesktopState:    state,
+		DesktopType:     strings.TrimSpace(out.DesktopType),
 		Code:            code,
 	}, nil
+}
+
+// DesktopBotDesktopFrame is one screencap of a phone or tablet bot's
+// redroid screen for the 电脑-tab viewer, which has no browser page to
+// stream. It never starts the container: an asleep screen answers its typed
+// state, and the GUI offers 唤醒 instead of a picture.
+type DesktopBotDesktopFrame struct {
+	State           string `json:"desktop_state,omitempty"`
+	DesktopType     string `json:"desktop_type,omitempty"`
+	DeviceName      string `json:"device_name,omitempty"`
+	OrientationName string `json:"orientation_name,omitempty"`
+	Width           int    `json:"width,omitempty"`
+	Height          int    `json:"height,omitempty"`
+	ImageBase64     string `json:"image_base64,omitempty"`
+	MIME            string `json:"mime,omitempty"`
+}
+
+// DesktopBotAndroidInput injects one human touch (tap/swipe/text/key) into a
+// phone or tablet bot's redroid screen. input carries the action and its
+// coordinates in device pixels, exactly as the frame answer reported them.
+// A Linux bot is refused by the route; its takeover stays on the noVNC lane.
+func (a *App) DesktopBotAndroidInput(botID string, input map[string]any) (map[string]any, error) {
+	botID = strings.TrimSpace(botID)
+	if botID == "" || input == nil {
+		return nil, fmt.Errorf("bot id and input are required")
+	}
+	var out map[string]any
+	err := a.desktopBotCall(context.Background(), http.MethodPost, "/api/v1/bots/"+url.PathEscape(botID)+"/desktop/input", input, &out, 15*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// DesktopBotDesktopFrame reads POST /api/v1/bots/{id}/desktop/frame.
+func (a *App) DesktopBotDesktopFrame(botID string) (*DesktopBotDesktopFrame, error) {
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
+		return nil, fmt.Errorf("bot id is required")
+	}
+	var out DesktopBotDesktopFrame
+	if err := a.desktopBotCall(context.Background(), http.MethodPost, "/api/v1/bots/"+url.PathEscape(botID)+"/desktop/frame", map[string]any{}, &out, 30*time.Second); err != nil {
+		return nil, err
+	}
+	if out.State == "" && out.ImageBase64 == "" {
+		// An older Hub has no frame route; the call fails above. A Hub that
+		// answers without a state still carries a device read, so only a
+		// fully empty body means the screen state is unknown.
+		out.State = "unavailable"
+	}
+	return &out, nil
 }
 
 func absoluteDirect(a *App, raw string) string {

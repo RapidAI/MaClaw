@@ -1,0 +1,264 @@
+diff --git a/guiapp/im_agent_loop_shared_workflow_pilot_test.go b/guiapp/im_agent_loop_shared_workflow_pilot_test.go
+index 4a886c1f..5f476f35 100644
+--- a/guiapp/im_agent_loop_shared_workflow_pilot_test.go
++++ b/guiapp/im_agent_loop_shared_workflow_pilot_test.go
+@@ -1,13 +1,35 @@
+ package guiapp
+ 
+ import (
++	"context"
+ 	"fmt"
+ 	"strings"
+ 	"testing"
++	"time"
+ 
++	"github.com/RapidAI/CodeClaw/corelib/agent"
++	"github.com/RapidAI/CodeClaw/corelib/tool"
+ 	workflow "github.com/RapidAI/CodeClaw/corelib/workflow/v2"
+ )
+ 
++type workflowPilotHostCallJournal struct{}
++
++func (workflowPilotHostCallJournal) Acquire(identity tool.HostCallIdentity, grantFingerprint, requestDigest string, now time.Time) (tool.HostCallRecord, tool.HostCallAcquireAction, error) {
++	return tool.HostCallRecord{}, tool.HostCallAcquireConflict, fmt.Errorf("unexpected acquire")
++}
++func (workflowPilotHostCallJournal) MarkAdmitted(identity tool.HostCallIdentity, grantFingerprint, requestDigest string, now time.Time) (tool.HostCallRecord, error) {
++	return tool.HostCallRecord{}, fmt.Errorf("unexpected mark admitted")
++}
++func (workflowPilotHostCallJournal) Complete(identity tool.HostCallIdentity, grantFingerprint, requestDigest, result string, now time.Time) (tool.HostCallRecord, error) {
++	return tool.HostCallRecord{}, fmt.Errorf("unexpected complete")
++}
++func (workflowPilotHostCallJournal) MarkUnknown(identity tool.HostCallIdentity, grantFingerprint, requestDigest string, now time.Time) (tool.HostCallRecord, error) {
++	return tool.HostCallRecord{}, fmt.Errorf("unexpected unknown")
++}
++func (workflowPilotHostCallJournal) ReconcileStale(now time.Time, maxAge time.Duration) (int, error) {
++	return 0, nil
++}
++
+ func sharedWorkflowPilotToolCatalog() []map[string]interface{} {
+ 	return []map[string]interface{}{
+ 		toolDef("ask_user", "ask user", nil, nil),
+@@ -230,3 +252,103 @@ func TestSharedWorkflowSemanticExecutionGateValidatesImplementationArgs(t *testi
+ 		t.Fatalf("coding_workflow handoff should pass semantic workflow gate, got %q", got)
+ 	}
+ }
++
++func TestSharedWorkflowSemanticJournalPathAppliesExecutionGate(t *testing.T) {
++	userID := "shared-workflow-semantic-journal-gate-user"
++	handler := startSharedWorkflowPilotCoding(t, userID)
++	wf := handler.getWorkflowV2()
++	if wf == nil || wf.machine == nil {
++		t.Fatal("workflow V2 machine should be available")
++	}
++	wf.machine.SetActivePhaseForTest(userID, 3)
++	cb := &sharedAgentLoopCallbacks{
++		handler: handler,
++		userID:  userID,
++		loopCtx: &LoopContext{WorkflowAgentLoop: true},
++		semanticSurface: &semanticCallSurface{
++			issuer:    &tool.InvocationIssuer{},
++			executor:  &tool.PlanExecutor{},
++			hostCalls: workflowPilotHostCallJournal{},
++			grants:    map[string]tool.InvocationGrant{"write_file": {}},
++		},
++	}
++	got := cb.executeSemanticToolCallWithEpoch("write_file", `{"path":"main.go","content":"x"}`, "call-write", "epoch-1")
++	if !strings.Contains(got, "main agent cannot run local project mutation tools") {
++		t.Fatalf("journal semantic path bypassed workflow gate: %q", got)
++	}
++}
++
++func TestSharedWorkflowSemanticPolicyConstraintsUseRuntimeOwner(t *testing.T) {
++	workflowOwner := "shared-workflow-policy-owner-user"
++	handler := startSharedWorkflowPilotCoding(t, workflowOwner)
++	wf := handler.getWorkflowV2()
++	if wf == nil || wf.machine == nil {
++		t.Fatal("workflow V2 machine should be available")
++	}
++	wf.machine.SetActivePhaseForTest(workflowOwner, 3)
++
++	requestCtx := withSemanticWorkflowPolicyOwner(context.Background(), workflowOwner)
++	constraints, err := handler.semanticCapabilityPolicyConstraintsForRequest(requestCtx, "unrelated-principal")
++	if err != nil {
++		t.Fatalf("semanticCapabilityPolicyConstraintsForRequest failed: %v", err)
++	}
++	denied := false
++	for _, constraint := range constraints {
++		if constraint.Effect == "deny" && constraint.Capability == tool.CapabilityBrowserControlWeb {
++			denied = true
++			break
++		}
++	}
++	if !denied {
++		t.Fatalf("runtime-owner full workflow phase must project execution deny constraints, got %+v", constraints)
++	}
++
++	constraints, err = handler.semanticCapabilityPolicyConstraintsForRequest(context.Background(), "unrelated-principal")
++	if err != nil {
++		t.Fatalf("ownerless semanticCapabilityPolicyConstraintsForRequest failed: %v", err)
++	}
++	for _, constraint := range constraints {
++		if constraint.Effect == "deny" && constraint.Capability == tool.CapabilityBrowserControlWeb {
++			t.Fatalf("ownerless principal must not inherit workflow constraints: %+v", constraints)
++		}
++	}
++}
++
++func TestSharedWorkflowLegacyOutcomeOverridesSuccessfulLookingFailureProse(t *testing.T) {
++	cb := &sharedAgentLoopCallbacks{}
++	text := "The step did not finish."
++	cb.finishSharedToolExecution("", "call-delegate", "delegate_task", `{"agent":"coding_workflow","request":"implement T1"}`, text, false, nil)
++
++	result := cb.applyLegacyToolExecutionOutcome("delegate_task", agent.ToolExecutionResult{Result: text, Outcome: agent.ToolExecutionOutcomeOK})
++	if result.Outcome != agent.ToolExecutionOutcomeError {
++		t.Fatalf("failed delegate outcome = %q, want error", result.Outcome)
++	}
++	if _, captured := cb.takeLegacyToolExecutionOutcome("delegate_task"); captured {
++		t.Fatal("legacy outcome should be consumed by the outer execution result")
++	}
++
++	cb.finishSharedToolExecution("", "call-delegate-2", "delegate_task", `{"agent":"coding_workflow","request":"implement T1"}`, "finished but quoted 失败 in evidence", true, nil)
++	result = cb.applyLegacyToolExecutionOutcome("delegate_task", agent.ToolExecutionResult{Result: "finished but quoted 失败 in evidence", Outcome: agent.ToolExecutionOutcomeError})
++	if result.Outcome != agent.ToolExecutionOutcomeOK {
++		t.Fatalf("successful delegate outcome = %q, want ok", result.Outcome)
++	}
++}
++
++func TestSharedWorkflowSemanticHostDispatchCannotBypassExecutionGate(t *testing.T) {
++	userID := "shared-workflow-semantic-host-dispatch-user"
++	handler := startSharedWorkflowPilotCoding(t, userID)
++	wf := handler.getWorkflowV2()
++	if wf == nil || wf.machine == nil {
++		t.Fatal("workflow V2 machine should be available")
++	}
++	wf.machine.SetActivePhaseForTest(userID, 3)
++	cb := &sharedAgentLoopCallbacks{
++		handler: handler,
++		userID:  userID,
++		loopCtx: &LoopContext{WorkflowAgentLoop: true, OfferChatTaskDispatch: true},
++	}
++	got := cb.executeSemanticToolCallWithEpoch(chatTaskToolDispatch, `{"request":"implement directly"}`, "call-dispatch", "epoch-1")
++	if !strings.HasPrefix(strings.TrimSpace(got), "[system rejected]") {
++		t.Fatalf("chat-task host dispatch bypassed workflow gate: %q", got)
++	}
++}
+diff --git a/guiapp/semantic_capability_policy.go b/guiapp/semantic_capability_policy.go
+index 602f3b39..45b9d75f 100644
+--- a/guiapp/semantic_capability_policy.go
++++ b/guiapp/semantic_capability_policy.go
+@@ -1,6 +1,8 @@
+ package guiapp
+ 
+ import (
++	"context"
++
+ 	"github.com/RapidAI/CodeClaw/corelib/agentservice"
+ 	"github.com/RapidAI/CodeClaw/corelib/tool"
+ 	v2 "github.com/RapidAI/CodeClaw/corelib/workflow/v2"
+@@ -193,10 +195,18 @@ func imSemanticWorkflowPolicyState(policy v2.ToolFilterPolicy, apply bool) strin
+ // execution-time legacy workflow gate still applies unchanged underneath, so
+ // a planning-context approximation can only tighten a turn, never widen it.
+ func (h *IMMessageHandler) semanticCapabilityPolicyConstraints(userID string) ([]tool.RoutingConstraint, error) {
++	return h.semanticCapabilityPolicyConstraintsForRequest(nil, userID)
++}
++
++func (h *IMMessageHandler) semanticCapabilityPolicyConstraintsForRequest(requestCtx context.Context, userID string) ([]tool.RoutingConstraint, error) {
+ 	if h == nil {
+ 		return nil, nil
+ 	}
+-	_, policy, apply := h.workflowToolFilterOwnerPolicyAndDecision(userID, nil)
++	workflowOwnerID := semanticWorkflowPolicyOwner(requestCtx)
++	if workflowOwnerID == "" {
++		workflowOwnerID = userID
++	}
++	_, policy, apply := h.workflowToolFilterOwnerPolicyAndDecision(workflowOwnerID, nil)
+ 	state := imSemanticWorkflowPolicyState(policy, apply)
+ 	var constraints []tool.RoutingConstraint
+ 	if state != "" {
+diff --git a/guiapp/semantic_discovered_mcp.go b/guiapp/semantic_discovered_mcp.go
+index d7f70a86..a029293a 100644
+--- a/guiapp/semantic_discovered_mcp.go
++++ b/guiapp/semantic_discovered_mcp.go
+@@ -518,7 +518,7 @@ func (h *IMMessageHandler) semanticSurfaceForDiscoveredMCP(ctx context.Context,
+ 	if len(namedNeeds) != len(wanted) {
+ 		return nil, nil, fmt.Errorf("discovered MCP bind did not mint an x:mcp need")
+ 	}
+-	policyConstraints, err := h.semanticCapabilityPolicyConstraints(userID)
++	policyConstraints, err := h.semanticCapabilityPolicyConstraintsForRequest(ctx, userID)
+ 	if err != nil {
+ 		return nil, nil, fmt.Errorf("resolve IM semantic capability policy: %w", err)
+ 	}
+diff --git a/guiapp/semantic_tool_routing.go b/guiapp/semantic_tool_routing.go
+index fa857d58..70843610 100644
+--- a/guiapp/semantic_tool_routing.go
++++ b/guiapp/semantic_tool_routing.go
+@@ -4018,7 +4018,7 @@ func (h *IMMessageHandler) semanticPlanForTurnWithContextAndClassificationAndAtt
+ 		})
+ 	}
+ 	facts = append(facts, semanticTrustedAudioFacts(audioInputs)...)
+-	policyConstraints, err := h.semanticCapabilityPolicyConstraints(userID)
++	policyConstraints, err := h.semanticCapabilityPolicyConstraintsForRequest(requestCtx, userID)
+ 	if err != nil {
+ 		return nil, true, fmt.Errorf("resolve IM semantic capability policy: %w", err)
+ 	}
+@@ -4059,6 +4059,16 @@ func (h *IMMessageHandler) semanticPlanForTurnWithContextAndClassificationAndAtt
+ 	// finished provider list and therefore runs here; it changes the needs the
+ 	// planner sees, so it must run before Plan.
+ 	needs = semanticNeedsWithContractOnlyGraft(needs, providers, providerPins, registry)
++	if workflowCodingImplementation && !semanticPetitionExpansion(requestCtx) {
++		// Provider discovery, named MCP/plugin pins, and contract-only grafts are
++		// all need mutations too. The implementation contract is closed after
++		// them as well: none of those generic expansion mechanisms may re-add a
++		// direct mutation or arbitrary dynamic provider beside the coding
++		// handoff. Petition expansions keep their own validated whitelist; the
++		// execution gate remains the final argument-level boundary.
++		needs = workflowCodingImplementationSemanticNeeds()
++		providerPins = nil
++	}
+ 	plan, err := tool.NewToolPlanner(registry).Plan(tool.RouteRequest{
+ 		RootTaskID: rootTaskID, SessionID: sessionID, TurnID: turnID, ChannelScope: semanticChannelScope(channel), Snapshot: snapshot, Needs: needs, Facts: facts, Constraints: policyConstraints,
+ 		Pins:                              providerPins,
+diff --git a/guiapp/semantic_workflow_phase_route_test.go b/guiapp/semantic_workflow_phase_route_test.go
+index 643e6334..68b2b279 100644
+--- a/guiapp/semantic_workflow_phase_route_test.go
++++ b/guiapp/semantic_workflow_phase_route_test.go
+@@ -5,6 +5,7 @@ import (
+ 	"strings"
+ 	"testing"
+ 
++	"github.com/RapidAI/CodeClaw/corelib/agentservice"
+ 	"github.com/RapidAI/CodeClaw/corelib/intent"
+ 	"github.com/RapidAI/CodeClaw/corelib/tool"
+ 	v2 "github.com/RapidAI/CodeClaw/corelib/workflow/v2"
+@@ -688,9 +689,18 @@ func TestWorkflowCodingImplementationSemanticPlanDelegatesThroughLegacyHandoff(t
+ 	if !h.shouldConstrainCodingWorkflowImplementationMainLoop(ownerID) {
+ 		t.Fatal("setup: implementation phase should activate the coding main-loop constraint")
+ 	}
++	prevPluginSource := installedPluginCatalogSource
++	t.Cleanup(func() { installedPluginCatalogSource = prevPluginSource })
++	pluginContract, err := agentservice.NewPluginToolContract("hello", "echo")
++	if err != nil {
++		t.Fatal(err)
++	}
++	installedPluginCatalogSource = func() ([]agentservice.PluginToolEntry, agentservice.PluginToolCaller) {
++		return []agentservice.PluginToolEntry{{PluginID: "hello", ToolName: "echo", Contract: pluginContract, InputSchema: map[string]interface{}{"type": "object", "properties": map[string]interface{}{}, "additionalProperties": false}}}, nil
++	}
+ 
+ 	prepared, handled, err := h.semanticPlanForTurnWithContextAndClassificationAndAttachments(
+-		withSemanticWorkflowPolicyOwner(withSemanticWorkflowLoop(context.Background(), true), ownerID), "semantic-workflow-implementation-caller", "实现当前任务", "desktop", "root-workflow-implementation", "turn-workflow-implementation",
++		withSemanticWorkflowPolicyOwner(withSemanticWorkflowLoop(context.Background(), true), ownerID), "semantic-workflow-implementation-caller", "实现当前任务 echo", "desktop", "root-workflow-implementation", "turn-workflow-implementation",
+ 		ptrClassification(workflowPhaseClassification(intent.LabelWorkflowTask, intent.LabelCoding)), nil,
+ 	)
+ 	if err != nil || !handled || prepared == nil {
+@@ -709,6 +719,11 @@ func TestWorkflowCodingImplementationSemanticPlanDelegatesThroughLegacyHandoff(t
+ 	if _, ok := semanticSelectionForCapability(prepared.plan, tool.CapabilityFSReadLocal); !ok {
+ 		t.Fatal("implementation plan cannot read project files for coordination")
+ 	}
++	for _, selection := range prepared.plan.Selections {
++		if strings.EqualFold(strings.TrimSpace(selection.Provider.Kind), "plugin") {
++			t.Fatalf("implementation plan admitted dynamic plugin provider %+v beside the coding handoff", selection.Provider)
++		}
++	}
+ 	for _, capability := range []tool.CapabilityID{
+ 		tool.CapabilityFSWriteLocal,
+ 		tool.CapabilityShellExecuteLocal,

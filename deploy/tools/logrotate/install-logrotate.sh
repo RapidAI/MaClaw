@@ -1,5 +1,7 @@
 #!/bin/sh
-# Install the MaClaw hub/hubcenter logrotate config on a deploy node.
+# Install the MaClaw logrotate configs (hub/hubcenter + maclawsrv) on a deploy
+# node. Every MaClaw service keeps its log file open for the process lifetime,
+# so all stanzas use copytruncate and never rename a live file.
 # Usage: ssh root@<node> 'sh -s' < deploy/tools/logrotate/install-logrotate.sh
 #    or: sh install-logrotate.sh   (run as root on the node)
 set -eu
@@ -14,19 +16,25 @@ if ! command -v logrotate >/dev/null 2>&1; then
 fi
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-CONF_SRC="$SCRIPT_DIR/maclaw-hub.conf"
 
-cat > /etc/logrotate.d/maclaw-hub <"$CONF_SRC"
-chmod 644 /etc/logrotate.d/maclaw-hub
+install_conf() {
+    name="$1"
+    src="$SCRIPT_DIR/$name.conf"
+    dest="/etc/logrotate.d/$name"
+    cat > "$dest" <"$src"
+    chmod 644 "$dest"
+    if ! logrotate -d "$dest" >/dev/null 2>&1; then
+        logrotate -d "$dest" >&2 || true
+        echo "logrotate rejected $dest. Fix the paths in deploy/tools/logrotate/$name.conf and rerun this script. The dry-run output is above." >&2
+        exit 1
+    fi
+    echo "Installed $dest"
+    echo "Dry-run check ($name):"
+    logrotate -d "$dest" 2>&1 | grep -E "considering|log needs|does not need" | sed 's/^/  /'
+    echo
+}
 
-if ! logrotate -d /etc/logrotate.d/maclaw-hub >/dev/null 2>&1; then
-  logrotate -d /etc/logrotate.d/maclaw-hub >&2 || true
-  echo "logrotate rejected /etc/logrotate.d/maclaw-hub. Fix the paths in deploy/tools/logrotate/maclaw-hub.conf and rerun this script. The dry-run output is above." >&2
-  exit 1
-fi
+install_conf maclaw-hub
+install_conf maclaw-srv
 
-echo "Installed /etc/logrotate.d/maclaw-hub"
-echo "Dry-run check:"
-logrotate -d /etc/logrotate.d/maclaw-hub 2>&1 | grep -E "considering|log needs|does not need" | sed 's/^/  /'
-echo
 echo "Logrotate runs daily via /etc/cron.daily/logrotate (ensure cron is active)."

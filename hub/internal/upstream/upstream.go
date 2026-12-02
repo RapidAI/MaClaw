@@ -52,6 +52,12 @@ func Message(err error, base string) string {
 			hint = "; the token lacks permission for this operation"
 		case http.StatusNotFound:
 			hint = "; endpoint not found, check the service URL"
+		case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther,
+			http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+			// A write cannot cross a 301/302/303: net/http would resend it
+			// as a GET. The saved address is stale, usually http:// for a
+			// server that only answers on https://.
+			hint = "; the service URL redirected, save the final address"
 		}
 		msg := fmt.Sprintf("%s (HTTP %d%s)", base, statusErr.Status, hint)
 		if statusErr.Detail != "" {

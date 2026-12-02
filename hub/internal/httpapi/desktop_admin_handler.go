@@ -80,11 +80,12 @@ func (c botDesktopControl) EffectiveComputerNode(ctx context.Context, tenantID, 
 	return c.pool.EffectiveComputerNode(ctx, tenantID, userID, homeNodeID)
 }
 
-func (c botDesktopControl) Open(ctx context.Context, tenantID, userID string) (string, error) {
-	if c.pool == nil {
-		return "", desktoppool.ErrNotAssigned
-	}
-	// botmgmt.WithDesktopWakeReason carries human-wake or bot-desktop.
+// withPoolDesktopLabels copies botmgmt's context labels onto the desktop
+// pool's own keys. botmgmt sets wake reason, device kind and rotation with
+// its local setters and the pool reads its own, so every pool call from
+// this adapter needs the translation or an Android bot would land on the
+// owner's Linux screen.
+func withPoolDesktopLabels(ctx context.Context) context.Context {
 	if reason := botmgmtDesktopWakeReason(ctx); reason != "" {
 		ctx = desktoppool.WithWakeReason(ctx, reason)
 	}
@@ -94,6 +95,15 @@ func (c botDesktopControl) Open(ctx context.Context, tenantID, userID string) (s
 	if orient := botmgmtDesktopOrientation(ctx); orient != "" {
 		ctx = desktoppool.WithDesktopOrientation(ctx, orient)
 	}
+	return ctx
+}
+
+func (c botDesktopControl) Open(ctx context.Context, tenantID, userID string) (string, error) {
+	if c.pool == nil {
+		return "", desktoppool.ErrNotAssigned
+	}
+	// botmgmt.WithDesktopWakeReason carries human-wake or bot-desktop.
+	ctx = withPoolDesktopLabels(ctx)
 	session, err := c.pool.OpenDesktop(ctx, tenantID, userID)
 	if err != nil {
 		return "", err
@@ -147,12 +157,7 @@ func (c botDesktopControl) Ctl(ctx context.Context, tenantID, userID string, req
 	if c.pool == nil {
 		return nil, desktoppool.ErrNotAssigned
 	}
-	if kind := botmgmtDesktopKind(ctx); kind != "" {
-		ctx = desktoppool.WithDesktopKind(ctx, kind)
-	}
-	if orient := botmgmtDesktopOrientation(ctx); orient != "" {
-		ctx = desktoppool.WithDesktopOrientation(ctx, orient)
-	}
+	ctx = withPoolDesktopLabels(ctx)
 	return c.pool.Ctl(ctx, tenantID, userID, "", request)
 }
 
@@ -171,7 +176,9 @@ func (c botDesktopControl) DesktopViewState(ctx context.Context, tenantID, userI
 	if c.pool == nil {
 		return "", "", desktoppool.ErrDesktopViewUnavailable
 	}
-	return c.pool.DesktopViewState(ctx, tenantID, userID)
+	// A phone or tablet screen lives in a redroid container; without the
+	// kind the pool's read would describe the owner's Linux container.
+	return c.pool.DesktopViewState(withPoolDesktopLabels(ctx), tenantID, userID)
 }
 
 // PeekDesktopView is the already-running noVNC page for this desktop user
@@ -180,7 +187,7 @@ func (c botDesktopControl) PeekDesktopView(ctx context.Context, tenantID, userID
 	if c.pool == nil {
 		return "", nil
 	}
-	return c.pool.PeekDesktopView(ctx, tenantID, userID)
+	return c.pool.PeekDesktopView(withPoolDesktopLabels(ctx), tenantID, userID)
 }
 
 // ReleaseBotDesktop and PruneBotDesktops implement botmgmt.DesktopBotReleaser.

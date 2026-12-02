@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/RapidAI/CodeClaw/corelib/intent"
+	"github.com/RapidAI/CodeClaw/corelib/tool"
 	v2 "github.com/RapidAI/CodeClaw/corelib/workflow/v2"
 )
 
@@ -34,6 +35,18 @@ import (
 // phase that was nothing but workflow_task falls through to the legacy pipeline,
 // which is where document_generate phases already go
 // (imSemanticIntentIsManagedForLoop).
+
+// workflowCodingImplementationSemanticNeeds is the capability projection of
+// the coding-workflow implementation handoff. The generic coding rule grants
+// the direct implementation tools (write/bash/build); the workflow main loop
+// is deliberately not that executor. Its one mutation path is the governed
+// coding sub-agent handoff, with read access retained for coordination.
+func workflowCodingImplementationSemanticNeeds() []tool.CapabilityNeed {
+	return []tool.CapabilityNeed{
+		{ID: "workflow_coding_delegate", Capability: tool.CapabilityAgentDelegateSubtask, Required: true, Confidence: 1},
+		{ID: "workflow_coding_read", Capability: tool.CapabilityFSReadLocal, Required: false, Confidence: 1},
+	}
+}
 
 // semanticClassificationForWorkflowLoop removes the redundant workflow_task
 // label from a phase turn's classification. Non-workflow turns and turns

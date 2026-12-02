@@ -10,14 +10,16 @@ import (
 
 type fakeHostKnowledgeSearcher struct {
 	query     string
+	args      map[string]interface{}
 	principal Principal
 	result    string
 	err       error
 }
 
-func (f *fakeHostKnowledgeSearcher) SearchReviewedHostKnowledge(_ context.Context, principal Principal, query string) (string, error) {
+func (f *fakeHostKnowledgeSearcher) SearchReviewedHostKnowledge(_ context.Context, principal Principal, args map[string]interface{}) (string, error) {
 	f.principal = principal
-	f.query = query
+	f.args = args
+	f.query, _ = args["query"].(string)
 	return f.result, f.err
 }
 
@@ -54,9 +56,25 @@ func TestReviewedHostKnowledgeExecutesQueryAndRejectsLookupMapping(t *testing.T)
 	if searcher.query != "project notes" || searcher.principal.TenantID != principal.TenantID || searcher.principal.UserID != principal.UserID {
 		t.Fatalf("searcher=%#v", searcher)
 	}
+	// The declared legacy read-shaping family must pass the canonicalizer and
+	// reach the searcher whole: the 2026-12-03 turns died on limit, then on
+	// result_types, because the projection declared only query.
+	*searcher = fakeHostKnowledgeSearcher{result: "note: shaped hit"}
+	shaped := catalog.ExecuteSelection(context.Background(), principal, nil, nil, plan.Selections[0], `{"query":"project notes","limit":5,"result_types":["card"],"source_kinds":["pdf"],"context_terms":["notes"]}`)
+	if !shaped.Succeeded || shaped.Result != "note: shaped hit" {
+		t.Fatalf("declared read-shaping family must pass, result=%#v", shaped)
+	}
+	if searcher.query != "project notes" || searcher.args["limit"] == nil || searcher.args["result_types"] == nil {
+		t.Fatalf("searcher=%+v", searcher.args)
+	}
+	// Ownership selectors stay undeclared and fail closed.
 	rejected := catalog.ExecuteSelection(context.Background(), principal, nil, nil, plan.Selections[0], `{"query":"x","channel":"lansenger"}`)
 	if rejected.Succeeded || rejected.Unknown {
 		t.Fatalf("channel args must fail closed, result=%#v", rejected)
+	}
+	scopeRejected := catalog.ExecuteSelection(context.Background(), principal, nil, nil, plan.Selections[0], `{"query":"x","search_scope":"all"}`)
+	if scopeRejected.Succeeded || scopeRejected.Unknown {
+		t.Fatalf("search_scope must stay undeclared, result=%#v", scopeRejected)
 	}
 
 	lookupPlan, err := coretool.NewToolPlanner(registry).Plan(coretool.RouteRequest{
@@ -111,10 +129,16 @@ func TestProjectReviewedHostKnowledgeRejectsChannelFields(t *testing.T) {
 	fn, _ := definition["function"].(map[string]interface{})
 	params, _ := fn["parameters"].(map[string]interface{})
 	props, _ := params["properties"].(map[string]interface{})
-	if _, ok := props["query"]; !ok || len(props) != 1 {
+	if _, ok := props["query"]; !ok || len(props) != 11 {
 		t.Fatalf("knowledge schema=%#v", props)
 	}
-	for _, key := range []string{"channel", "destination", "group_name", "path", "source_ids"} {
+	for _, key := range []string{"limit", "result_types", "source_kinds", "source_ids", "labels"} {
+		if _, ok := props[key]; !ok {
+			t.Fatalf("knowledge schema must declare the legacy read-shaping field %s", key)
+		}
+	}
+	// Ownership selectors must never be model-declarable.
+	for _, key := range []string{"channel", "destination", "group_name", "path", "search_scope", "project_path", "topic_hint", "tenant_id", "owner_id"} {
 		if _, ok := props[key]; ok {
 			t.Fatalf("knowledge schema leaked %s", key)
 		}

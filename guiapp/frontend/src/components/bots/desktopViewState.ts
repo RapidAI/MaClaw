@@ -10,27 +10,51 @@ export const DESKTOP_ASLEEP = 'DESKTOP_ASLEEP';
 
 export type DesktopWatchView = {
     desktop_state?: string;
+    desktop_type?: string;
     novnc_url?: string;
     code?: string;
 };
+
+// isAndroidDesktopType reports whether this bot's screen is a redroid
+// container. A phone or tablet watch answers running with no page at all;
+// its viewer polls frames instead of the noVNC/h264 stage.
+export function isAndroidDesktopType(desktopType?: string | null): boolean {
+    const kind = String(desktopType || '').trim().toLowerCase();
+    return kind === 'android_tablet' || kind === 'android_phone';
+}
+
+// desktopDeviceTabOf is the 电脑-tab word for the bot's bound device class:
+// Linux desktop stays 电脑, a phone reads 手机 and a tablet 平板.
+export type DesktopDeviceTab = 'computer' | 'phone' | 'tablet';
+
+export function desktopDeviceTabOf(desktopType?: string | null): DesktopDeviceTab {
+    const kind = String(desktopType || '').trim().toLowerCase();
+    if (kind === 'android_phone') return 'phone';
+    if (kind === 'android_tablet') return 'tablet';
+    return 'computer';
+}
 
 function desktopStateField(view?: DesktopWatchView | null): string | undefined {
     if (!view || !Object.prototype.hasOwnProperty.call(view, 'desktop_state')) return undefined;
     return String(view.desktop_state ?? '').trim();
 }
 
-export function pictureFromWatch(view?: DesktopWatchView | null): { state: DesktopRunState | ''; url: string } {
+export function pictureFromWatch(view?: DesktopWatchView | null): { state: DesktopRunState | ''; url: string; android?: boolean } {
     // The code is a field on the watch result. The message text is not a signal.
     if (String(view?.code || '').trim() === DESKTOP_ASLEEP) return { state: 'asleep', url: '' };
     const url = String(view?.novnc_url || '').trim();
     const raw = desktopStateField(view);
+    const android = isAndroidDesktopType(view?.desktop_type);
     // An old Hub omits desktop_state. Its page is the picture: a URL is
     // running, and no URL is asleep. A present field is never inferred
     // from that URL.
     if (raw === undefined) return url ? { state: 'running', url } : { state: 'asleep', url: '' };
     switch (raw) {
         case 'running':
-            return { state: 'running', url };
+            // A phone or tablet screen is up with no page by contract; the
+            // android mark keeps the consumer from reading that as blanked.
+            // It is only ever true — absent stays the Linux picture.
+            return android ? { state: 'running', url, android: true } : { state: 'running', url };
         case 'asleep':
             return { state: 'asleep', url: '' };
         case 'display_stopped':

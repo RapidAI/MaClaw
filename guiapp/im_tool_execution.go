@@ -1230,6 +1230,24 @@ func (h *IMMessageHandler) executeToolDetailedWithRuntimeContextAndContextTokens
 				}
 				return toolExecutionResult{Text: text, Outcome: toolOutcomeSucceeded}
 			}
+			if name == "delegate_task" {
+				// delegate_task has a structured child-execution outcome inside
+				// executeCodingWorkflowDelegateArgs. The registry adapter is string-only,
+				// so routing through it here would reclassify a successful-looking failure
+				// report from its prose. Keep the authoritative outcome at the detailed
+				// execution boundary; the model-visible text remains unchanged.
+				delegateUserID := strings.TrimSpace(policyUserID)
+				if delegateUserID == "" {
+					delegateUserID, _ = h.consumeRuntimePolicyOwnerIDFromToolArgsOrCurrentState(args)
+				}
+				if delegateResult, handled := h.executeCodingWorkflowDelegateArgs(args, agentLoopToolExecutionOptions{
+					UserID:     delegateUserID,
+					UserText:   userText,
+					OnProgress: onProgress,
+				}); handled {
+					return delegateResult
+				}
+			}
 			if tool.HandlerCtx != nil {
 				text := tool.HandlerCtx(execCtx, args, onProgress)
 				result := registeredToolExecutionResultForContext(text, execCtx)

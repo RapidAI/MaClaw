@@ -6,6 +6,59 @@ import (
 	"time"
 )
 
+func TestClosedSchemaFieldCueTeachesAcceptedFields(t *testing.T) {
+	// 2026-12-03 online-help miss: the model sent limit to the rendered
+	// knowledge_search, whose closed {query} schema rejects it. The cue must
+	// name the accepted fields so the model does not have to guess the shape
+	// before the one-shot read is spent on a rejection.
+	one := semanticClosedSchemaFieldCue(map[string]interface{}{
+		"type":                 "object",
+		"properties":           map[string]interface{}{"query": map[string]interface{}{"type": "string"}},
+		"required":             []string{"query"},
+		"additionalProperties": false,
+	})
+	if !strings.Contains(one, "only the field query") || !strings.Contains(one, "any other field is rejected") {
+		t.Fatalf("one-field closed cue = %q", one)
+	}
+	multi := semanticClosedSchemaFieldCue(map[string]interface{}{
+		"type": "object",
+		"properties": map[string]interface{}{
+			"query": map[string]interface{}{"type": "string"},
+			"limit": map[string]interface{}{"type": "integer"},
+		},
+		"additionalProperties": false,
+	})
+	if !strings.Contains(multi, "only the fields limit and query") || !strings.Contains(multi, "any other field is rejected") {
+		t.Fatalf("two-field closed cue = %q", multi)
+	}
+	triple := semanticClosedSchemaFieldCue(map[string]interface{}{
+		"type": "object",
+		"properties": map[string]interface{}{
+			"query": map[string]interface{}{"type": "string"},
+			"limit": map[string]interface{}{"type": "integer"},
+			"rank":  map[string]interface{}{"type": "integer"},
+		},
+		"additionalProperties": false,
+	})
+	if !strings.Contains(triple, "only the fields limit, query, and rank") || !strings.Contains(triple, "any other field is rejected") {
+		t.Fatalf("three-field closed cue = %q", triple)
+	}
+	// Open schemas and empty closed schemas (the bound deliver tools) must not
+	// gain this cue: they have their own or none.
+	if got := semanticClosedSchemaFieldCue(map[string]interface{}{
+		"type":       "object",
+		"properties": map[string]interface{}{"path": map[string]interface{}{"type": "string"}},
+	}); got != "" {
+		t.Fatalf("open schema must stay cue-free: %q", got)
+	}
+	if got := semanticClosedSchemaFieldCue(map[string]interface{}{
+		"type":                 "object",
+		"additionalProperties": false,
+	}); got != "" {
+		t.Fatalf("empty closed schema keeps its bound-value text instead: %q", got)
+	}
+}
+
 func TestMailboxSendReuseCuePassesTheNamedWorkspacePath(t *testing.T) {
 	cue := semanticRenderedReuseCue(CapabilityMessageSendMailbox, PlannedSelection{})
 	if strings.Contains(cue, "new attachment") {

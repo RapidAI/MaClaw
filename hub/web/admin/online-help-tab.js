@@ -9,7 +9,12 @@
     items: [],
     painting: false,
     request: 0,
-    painted: {}
+    painted: {},
+    // pendingAvatar is the data URL of a file chosen since the last save;
+    // avatarCleared marks an unsaved removal. A settings reload keeps both,
+    // the same way a failed save keeps the draft description.
+    pendingAvatar: null,
+    avatarCleared: false
   };
 
   function zh(en, cn) {
@@ -65,10 +70,13 @@
     setText('onlineHelpOpenSystem', zh('Open system settings', '\u6253\u5f00\u7cfb\u7edf\u8bbe\u7f6e'));
     setText('onlineHelpServiceGroupLabel', zh('Service group', '\u670d\u52a1\u7ec4'));
     setText('onlineHelpDescriptionLabel', zh('Description', '\u8bf4\u660e'));
-    setText('onlineHelpAvatarLabel', zh('Avatar data URL', '\u5934\u50cf data URL'));
+    setText('onlineHelpAvatarLabel', zh('Avatar image', '\u5934\u50cf\u56fe\u7247'));
+    setText('onlineHelpAvatarClear', zh('Clear avatar', '\u6e05\u9664\u5934\u50cf'));
+    setText('onlineHelpAvatarHint', zh('PNG, JPEG, or WebP, up to 1 MB.', '\u652f\u6301 PNG\u3001JPEG\u3001WebP\uff0c\u6700\u5927 1 MB\u3002'));
     setText('onlineHelpGitURLLabel', zh('Source repository', '\u6e90\u7801\u4ed3\u5e93'));
     setText('onlineHelpGitBranchLabel', zh('Branch', '\u5206\u652f'));
     setText('onlineHelpGitTokenLabel', zh('Git token', 'Git \u4ee4\u724c'));
+    setText('onlineHelpGitTokenHint', zh('Optional. Only a private repository needs one; a public GitHub repository clones without a token.', '\u53ef\u9009\u3002\u4ec5\u79c1\u6709\u4ed3\u5e93\u9700\u8981\uff1b\u516c\u5f00\u7684 GitHub \u4ed3\u5e93\u514b\u9686\u65e0\u9900\u4ee4\u724c\u3002'));
     setText('onlineHelpClearGitTokenLabel', zh('Clear saved token', '\u6e05\u9664\u5df2\u4fdd\u5b58\u7684\u4ee4\u724c'));
     setText('onlineHelpSave', zh('Save', '\u4fdd\u5b58'));
     setText('onlineHelpSync', zh('Sync now', '\u7acb\u5373\u540c\u6b65'));
@@ -171,10 +179,11 @@
       else gate.textContent = String(view.message || '');
     }
     paintValue($id('onlineHelpDescription'), 'description', view.description, forceFields);
-    paintValue($id('onlineHelpAvatar'), 'avatar_data_url', view.avatar_data_url, forceFields);
     paintValue($id('onlineHelpGitURL'), 'git_url', view.git_url, forceFields);
     paintValue($id('onlineHelpGitBranch'), 'git_branch', view.git_branch, forceFields);
-    setText('onlineHelpGitTokenState', view.git_token_set ? zh('A token is saved.', '\u5df2\u4fdd\u5b58\u4ee4\u724c\u3002') : zh('No token saved.', '\u8fd8\u6ca1\u6709\u4ee4\u724c\u3002'));
+    // A missing token is normal for a public repository, so the empty state
+    // says so instead of implying a required field.
+    setText('onlineHelpGitTokenState', view.git_token_set ? zh('A token is saved.', '\u5df2\u4fdd\u5b58\u4ee4\u724c\u3002') : zh('No token saved. Public repositories clone without one.', '\u8fd8\u6ca1\u6709\u4ee4\u724c\u3002\u516c\u5f00\u4ed3\u5e93\u65e0\u9900\u4ee4\u724c\u5373\u53ef\u514b\u9686\u3002'));
     var notice = $id('onlineHelpKnowledgeNotice');
     if (notice) {
       notice.textContent = view.knowledge_detached
@@ -197,18 +206,20 @@
       else if (view.enabled && view.tools_ready && view.mirror_ready) tone += ' is-ok';
       status.className = tone;
     }
-    renderAvatarPreview(view);
+    renderAvatarPreview();
     renderGroups(force === true || force === 'group');
     renderKnowledge();
   }
 
-  function renderAvatarPreview(view) {
+  // The preview shows the pending file first, then a removal as nothing,
+  // then the saved avatar. Only a data URL the backend itself accepts is
+  // painted back, so a draft string never becomes a tag.
+  function renderAvatarPreview() {
     var preview = $id('onlineHelpAvatarPreview');
     if (!preview) return;
-    var avatar = String(view && view.avatar_data_url || '').trim();
-    // Only a data URL the backend itself accepts is painted back. Anything
-    // else leaves the preview empty so a draft string never becomes a tag.
-    if (avatar.indexOf('data:image/') === 0) {
+    var avatar = state.pendingAvatar;
+    if (!avatar && !state.avatarCleared && state.view) avatar = String(state.view.avatar_data_url || '').trim();
+    if (avatar && avatar.indexOf('data:image/') === 0) {
       preview.innerHTML = '<img src="' + esc(avatar) + '" alt="">';
       preview.hidden = false;
     } else {
@@ -217,13 +228,57 @@
     }
   }
 
-  // Live preview while the admin pastes or edits the data URL. The mock DOM
-  // in the tests has no addEventListener, so the wiring stays test-safe.
-  var avatarInput = $id('onlineHelpAvatar');
-  if (avatarInput && typeof avatarInput.addEventListener === 'function') {
-    avatarInput.addEventListener('input', function() {
-      renderAvatarPreview({ avatar_data_url: avatarInput.value });
-    });
+  var onlineHelpAvatarMaxBytes = 1024 * 1024;
+
+  // global.changeOnlineHelpAvatar reads the picked file into a data URL. The
+  // type and size checks run before any async read, so the mock DOM in the
+  // tests (no FileReader) still exercises the rejection paths.
+  global.changeOnlineHelpAvatar = function() {
+    var input = $id('onlineHelpAvatarFile');
+    var file = input && input.files && input.files[0];
+    if (!file) return;
+    var kind = String(file.type || '').toLowerCase();
+    if (kind !== 'image/png' && kind !== 'image/jpeg' && kind !== 'image/jpg' && kind !== 'image/webp') {
+      notify(zh('The avatar must be a PNG, JPEG, or WebP image.', '\u5934\u50cf\u56fe\u7247\u5fc5\u987b\u662f PNG\u3001JPEG \u6216 WebP\u3002'), 'error');
+      input.value = '';
+      return;
+    }
+    if (Number(file.size) > onlineHelpAvatarMaxBytes) {
+      notify(zh('The avatar image is limited to 1 MB.', '\u5934\u50cf\u56fe\u7247\u6700\u5927 1 MB\u3002'), 'error');
+      input.value = '';
+      return;
+    }
+    if (typeof FileReader !== 'function') return;
+    var reader = new FileReader();
+    reader.onload = function() {
+      var url = String(reader.result || '');
+      if (url.indexOf('data:image/') !== 0) {
+        notify(zh('The avatar could not be read.', '\u5934\u50cf\u8bfb\u53d6\u5931\u8d25\u3002'), 'error');
+        return;
+      }
+      state.pendingAvatar = url;
+      state.avatarCleared = false;
+      renderAvatarPreview();
+    };
+    reader.onerror = function() {
+      notify(zh('The avatar could not be read.', '\u5934\u50cf\u8bfb\u53d6\u5931\u8d25\u3002'), 'error');
+    };
+    reader.readAsDataURL(file);
+  };
+
+  global.clearOnlineHelpAvatar = function() {
+    state.pendingAvatar = null;
+    state.avatarCleared = true;
+    var input = $id('onlineHelpAvatarFile');
+    if (input) input.value = '';
+    renderAvatarPreview();
+  };
+
+  // The mock DOM in the tests has no addEventListener, so the wiring stays
+  // test-safe.
+  var avatarFileInput = $id('onlineHelpAvatarFile');
+  if (avatarFileInput && typeof avatarFileInput.addEventListener === 'function') {
+    avatarFileInput.addEventListener('change', function() { global.changeOnlineHelpAvatar(); });
   }
 
   function shortRevision(value) {
@@ -311,9 +366,15 @@
   }
 
   function savePayload() {
+    // Cleared wins over a pending file, a pending file wins over the saved
+    // avatar, and an untouched form resends the saved value so the save
+    // never drops the stored image.
+    var avatar = String((state.view && state.view.avatar_data_url) || '').trim();
+    if (state.pendingAvatar) avatar = state.pendingAvatar;
+    if (state.avatarCleared) avatar = '';
     var payload = {
       description: valueOf('onlineHelpDescription').trim(),
-      avatar_data_url: valueOf('onlineHelpAvatar').trim(),
+      avatar_data_url: avatar,
       git_url: valueOf('onlineHelpGitURL').trim(),
       git_branch: valueOf('onlineHelpGitBranch').trim(),
       service_group_id: valueOf('onlineHelpServiceGroup').trim() || 'system-free'
@@ -344,6 +405,9 @@
   global.saveOnlineHelp = function() {
     setBusy('onlineHelpSave', true);
     api('/api/admin/online-help', { method: 'PUT', body: JSON.stringify(savePayload()) }).then(function(data) {
+      state.pendingAvatar = null;
+      state.avatarCleared = false;
+      var file = $id('onlineHelpAvatarFile'); if (file) file.value = '';
       applyView(data, true);
       var token = $id('onlineHelpGitToken'); if (token) token.value = '';
       var clear = $id('onlineHelpClearGitToken'); if (clear) clear.checked = false;

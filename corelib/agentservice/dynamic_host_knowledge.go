@@ -14,11 +14,34 @@ const (
 	reviewedHostKnowledgeAdapterName    = "host_knowledge_read_local"
 )
 
+// reviewedHostKnowledgeInvocationSchema declares the read-shaping family the
+// legacy knowledge_search tool publishes (corelib/agent/tool_register_core.go).
+// Models copy that contract from habit, so the governed projection must accept
+// it or every call burns the one-shot read on an undeclared-field rejection:
+// the 2026-12-03 online-help turns died on limit, then again on result_types.
+// Everything declared here is result SHAPING inside the caller's own library —
+// the store read stays pinned to the caller principal, so none of these fields
+// can widen ownership. search_scope and project_path are deliberately NOT
+// declared: they select whose rows are eligible, and the governed read never
+// lets model arguments widen that.
 func reviewedHostKnowledgeInvocationSchema() map[string]interface{} {
+	stringArray := func(description string) map[string]interface{} {
+		return map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}, "description": description}
+	}
 	return map[string]interface{}{
 		"type": "object",
 		"properties": map[string]interface{}{
-			"query": map[string]interface{}{"type": "string"},
+			"query":            map[string]interface{}{"type": "string", "description": "Search query"},
+			"limit":            map[string]interface{}{"type": "integer", "description": "Max results, default 8, max 50"},
+			"context_terms":    stringArray("Extra terms used only for ranking, not as hard filters"),
+			"result_types":     stringArray("Result kinds to return, e.g. card | fact | source"),
+			"source_kinds":     stringArray("Source kinds to restrict the search to"),
+			"source_ids":       stringArray("Restrict results to these source IDs"),
+			"source_id":        map[string]interface{}{"type": "string", "description": "Alias for a single source_ids item."},
+			"id":               map[string]interface{}{"type": "string", "description": "Alias for a single source_ids item."},
+			"labels":           stringArray("Restrict results to sources carrying these labels"),
+			"include_disabled": map[string]interface{}{"type": "boolean", "description": "Include disabled/summarized sources. Default false."},
+			"domain":           map[string]interface{}{"type": "string", "description": "Restrict results to a source domain"},
 		},
 		"required":             []string{"query"},
 		"additionalProperties": false,
@@ -31,7 +54,8 @@ func reviewedHostKnowledgeContractDigest() string {
 
 // ProjectReviewedHostKnowledgeProvider projects the host-owned knowledge-store
 // read. It is not a Skill/MCP discovery entry and must not import the GUI
-// knowledge write/admin catalog. The closed schema accepts only query.
+// knowledge write/admin catalog. The closed schema mirrors the legacy
+// knowledge_search read-shaping arguments; ownership stays caller-pinned.
 func ProjectReviewedHostKnowledgeProvider(searcher reviewedHostKnowledgeSearcher) (coretool.ProviderSpec, map[string]interface{}, hostOwnedRuntimeBinding, error) {
 	if searcher == nil {
 		return coretool.ProviderSpec{}, nil, hostOwnedRuntimeBinding{}, fmt.Errorf("host knowledge searcher is unavailable")
@@ -100,10 +124,10 @@ func executeReviewedHostKnowledge(searcher reviewedHostKnowledgeSearcher) func(c
 		if query == "" {
 			return "", fmt.Errorf("host_knowledge_query_required")
 		}
-		if len(args) != 1 {
-			return "", fmt.Errorf("host_knowledge_arguments_rejected")
-		}
-		return searcher.SearchReviewedHostKnowledge(ctx, principal, query)
+		// The canonicalizer already closed the field set against the rendered
+		// schema, so the whole map can go through. Every declared field is
+		// result shaping; identity stays caller-pinned inside the store read.
+		return searcher.SearchReviewedHostKnowledge(ctx, principal, args)
 	}
 }
 
@@ -208,7 +232,7 @@ func (c *coreAgentCallbacks) reviewedHostOwnedServices() reviewedHostOwnedServic
 	return out
 }
 
-func (c *coreAgentCallbacks) SearchReviewedHostKnowledge(ctx context.Context, principal Principal, query string) (string, error) {
+func (c *coreAgentCallbacks) SearchReviewedHostKnowledge(ctx context.Context, principal Principal, args map[string]interface{}) (string, error) {
 	if c == nil {
 		return "", fmt.Errorf("host_knowledge_unavailable")
 	}
@@ -216,6 +240,7 @@ func (c *coreAgentCallbacks) SearchReviewedHostKnowledge(ctx context.Context, pr
 		strings.TrimSpace(principal.UserID) != strings.TrimSpace(c.principal.UserID) {
 		return "", fmt.Errorf("host_knowledge_principal_mismatch")
 	}
+	query, _ := args["query"].(string)
 	query = strings.TrimSpace(query)
 	if query == "" {
 		return "", fmt.Errorf("host_knowledge_query_required")
@@ -227,5 +252,5 @@ func (c *coreAgentCallbacks) SearchReviewedHostKnowledge(ctx context.Context, pr
 		default:
 		}
 	}
-	return c.executeKnowledgeSearch(map[string]interface{}{"query": query}), nil
+	return c.executeKnowledgeSearch(args), nil
 }
