@@ -1687,9 +1687,20 @@ def keep_website_login(profile, bot=False):
     session = data.get("session")
     if not isinstance(session, dict):
         session = {}
-    # 1 continues the last session. 5 opens a new tab and does not restore
-    # tabs. Only a bot screen uses 5; the owner's screen still continues.
-    session["restore_on_startup"] = 5 if bot else 1
+    # 5 opens a new tab and does not restore tabs. Only a bot screen uses it.
+    # The owner's saved mode stays: writing 1 here would cover "open a new
+    # tab" the same way a managed RestoreOnStartup covered "continue".
+    if bot:
+        session["restore_on_startup"] = 5
+    elif "restore_on_startup" not in session:
+        session["restore_on_startup"] = 1
+    # Debian Chromium's new tab and first run open Google. A bot always
+    # starts on a new tab (restore 5), and an owner with nothing to restore
+    # does too. Pin that tab, and a fresh homepage, to a blank page. An
+    # owner's saved URLs stay: only an empty list is filled.
+    urls = session.get("startup_urls")
+    if not isinstance(urls, list) or not urls:
+        session["startup_urls"] = ["about:blank"]
     data["session"] = session
     # A login often finishes on another site and stores the session there.
     # Blocking those cookies, or keeping them only until exit, leaves this
@@ -3508,6 +3519,14 @@ AGENT_BROWSER_POLICY = json.dumps({
     "DefaultNotificationsSetting": 2,
     "DefaultBrowserSettingEnabled": False,
     "PromotionalTabsEnabled": False,
+    # Debian Chromium opens Google for a new tab and the homepage. The
+    # supervised start passes no URL, so those defaults are the page a
+    # fresh desktop lands on. A blank page is not a site. Do not set
+    # RestoreOnStartup here: a managed value overrides the owner's
+    # "continue last session" preference.
+    "NewTabPageLocation": "about:blank",
+    "HomepageLocation": "about:blank",
+    "HomepageIsNewTabPage": False,
 }, indent=2, sort_keys=True) + "\n"
 
 # xfce4-notifyd draws popups over the screen the agent reads. It is not
@@ -3584,6 +3603,143 @@ def set_ini_value(path, section, key, value):
     return write_if_changed(path, "\n".join(out) + "\n", 0o644)
 
 
+# Bottom dock only: browser, terminal, files, home. Writer and Mousepad stay
+# installed and in the menu; they are not pinned. The home item opens the
+# desktop user's folder, not a copied website or a second file manager.
+CLEAN_DOCK_ITEMS = ("maclaw-browser.dockitem", "xfce4-terminal.dockitem", "thunar.dockitem", "home.dockitem")
+HOME_LAUNCHER = """[Desktop Entry]
+Type=Application
+Name=主目录
+Icon=user-home
+Exec=thunar /home/desktop
+StartupWMClass=Thunar
+Terminal=false
+"""
+
+
+# Same file the image copies to /etc/xdg/picom.conf. ensure() writes it again
+# so a container from an older image gets the 12px clip without a rebuild.
+# corner-radius only clips the composited picture; the excludes keep a
+# maximized window, a fullscreen window, the dock and menus square.
+PICOM_CONF = """# maclaw-gui:2: CPU-only compositor (Xvfb has no GPU).
+# corner-radius is picom 9.1 (Debian bookworm). It only clips the
+# composited window; maximized windows are excluded so they still fill
+# the work area above the dock.
+backend = "xrender";
+corner-radius = 12;
+rounded-corners-exclude = [
+  "window_type = 'dock'",
+  "window_type = 'desktop'",
+  "window_type = 'dnd'",
+  "window_type = 'tooltip'",
+  "window_type = 'popup_menu'",
+  "window_type = 'dropdown_menu'",
+  "class_g = 'Plank'",
+  "_NET_WM_STATE@:32a *= '_NET_WM_STATE_MAXIMIZED_VERT'",
+  "_NET_WM_STATE@:32a *= '_NET_WM_STATE_FULLSCREEN'"
+];
+vsync = false;
+use-damage = true;
+shadow = true;
+shadow-radius = 14;
+shadow-opacity = 0.28;
+shadow-offset-x = -12;
+shadow-offset-y = -10;
+shadow-exclude = [
+  "class_g = 'Plank'",
+  "class_g = 'fcitx'",
+  "window_type = 'desktop'",
+  "window_type = 'dock'",
+  "window_type = 'dnd'",
+  "_GTK_FRAME_EXTENTS@:c",
+  "_NET_WM_STATE@:32a *= '_NET_WM_STATE_MAXIMIZED_VERT'"
+];
+# Short fades so screenshots settle quickly.
+fading = true;
+fade-in-step = 0.12;
+fade-out-step = 0.12;
+fade-delta = 8;
+no-fading-openclose = false;
+inactive-opacity = 1.0;
+active-opacity = 1.0;
+frame-opacity = 1.0;
+detect-client-opacity = true;
+detect-transient = true;
+mark-wmwin-focused = true;
+mark-ovredir-focused = true;
+unredir-if-possible = false;
+wintypes: {
+  tooltip = { fade = true; shadow = false; };
+  popup_menu = { shadow = true; };
+  dropdown_menu = { shadow = true; };
+  dock = { shadow = false; };
+};
+"""
+
+
+def install_clean_dock(root=Path("/")):
+    """Pin the four bottom icons for a new image and an already running one.
+
+    dconf's system db is the default only until the user database has the
+    key. ensure() therefore also rewrites a text user dock list: Writer and
+    Mousepad come off, and a person's own extra icons stay.
+    """
+    root = Path(root)
+    system = root / "etc/dconf/db/local.d/10-maclaw-plank"
+    if system.exists():
+        set_ini_value(system, "net/launchpad/plank/docks/dock1", "dock-items", "[%s]" % ", ".join("'%s'" % item for item in CLEAN_DOCK_ITEMS))
+    for home in (root / "etc/skel", root / "home/desktop"):
+        apps = home / ".local/share/applications"
+        launchers = home / ".config/plank/dock1/launchers"
+        if not launchers.is_dir() and not (home / ".config").is_dir():
+            continue
+        write_if_changed(apps / "maclaw-home.desktop", HOME_LAUNCHER, 0o644)
+        write_if_changed(launchers / "home.dockitem", "[PlankDockItemPreferences]\nLauncher=file:///home/desktop/.local/share/applications/maclaw-home.desktop\n", 0o644)
+        for stale in ("libreoffice-writer.dockitem", "org.xfce.mousepad.dockitem"):
+            try:
+                (launchers / stale).unlink()
+            except OSError:
+                pass
+        user_db = home / ".config/dconf/user"
+        if user_db.is_file():
+            set_user_dock_items(user_db)
+    return True
+
+
+def clean_dock_list(value):
+    """The four pinned icons, plus anything the person added themselves.
+
+    Writer and Mousepad were the old image default. They come off the bar.
+    An icon the person pinned later stays, in the same order.
+    """
+    found = re.findall(r"'([^']+)'", value or "")
+    dropped = {"libreoffice-writer.dockitem", "org.xfce.mousepad.dockitem"}
+    kept = [item for item in found if item not in dropped and item not in CLEAN_DOCK_ITEMS]
+    return "[%s]" % ", ".join("'%s'" % item for item in list(CLEAN_DOCK_ITEMS) + kept)
+
+
+def set_user_dock_items(path):
+    """Apply clean_dock_list to a text dconf dump.
+
+    A binary user db is left alone: rewriting it needs the session dconf
+    service, which a desktop start does not have yet. The system default
+    and the launcher files still apply until that db has the key.
+    """
+    path = Path(path)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return False
+    if "dock-items" not in text or text.startswith("GVariant") or "\x00" in text:
+        return False
+    out = []
+    for line in text.splitlines():
+        if line.startswith("dock-items="):
+            line = "dock-items=" + clean_dock_list(line.split("=", 1)[1])
+        out.append(line)
+    return write_if_changed(path, "\n".join(out) + "\n", 0o600)
+
+
 def install_browser_integration(root=Path("/")):
     """Make the desktop's browser entries open the supervised browser.
 
@@ -3592,6 +3748,10 @@ def install_browser_integration(root=Path("/")):
     supervisor copy. maclaw-gui:1 has no XFCE; the XFCE parts are skipped.
     """
     root = Path(root)
+    install_clean_dock(root)
+    # v1 has no compositor. Only rewrite picom when this image already has one.
+    if (root / "etc/xdg/picom.conf").exists() or (root / "usr/bin/picom").exists():
+        write_if_changed(root / "etc/xdg/picom.conf", PICOM_CONF, 0o644)
     write_if_changed(root / "usr/bin/maclaw-browser", SHARED_BROWSER_WRAPPER, 0o755)
     if (root / "etc/chromium.d").is_dir() or (root / "usr/bin/chromium").exists():
         write_if_changed(root / "etc/chromium.d/zz-maclaw-shared-browser", CHROMIUM_HOOK, 0o644)

@@ -1,6 +1,7 @@
 package desktopd
 
 import (
+	"os"
 	"runtime"
 	"strings"
 	"testing"
@@ -147,7 +148,66 @@ sup.keep_website_login(prof)
 d = json.loads((prof / "Default" / "Preferences").read_text())
 print(d["signin"]["allowed"], d["signin"]["allowed_on_next_startup"], d["session"]["restore_on_startup"])
 `)
-	if out != "False False 1" {
+	if out != "False False 4" {
 		t.Fatalf("got %q", out)
 	}
 }
+
+func TestBrowserStartDoesNotLandOnGoogle(t *testing.T) {
+	out := runSupervisorPython(t, `
+prof = tmp / "profile"
+(prof / "Default").mkdir(parents=True)
+sup.keep_website_login(prof)
+fresh = json.loads((prof / "Default" / "Preferences").read_text())["session"]
+sup.keep_website_login(prof, bot=True)
+bot = json.loads((prof / "Default" / "Preferences").read_text())["session"]
+(prof / "Default" / "Preferences").write_text(json.dumps({"session": {"restore_on_startup": 4, "startup_urls": ["https://example.com/kept"]}}))
+sup.keep_website_login(prof)
+kept = json.loads((prof / "Default" / "Preferences").read_text())["session"]
+print(fresh["restore_on_startup"], fresh["startup_urls"], bot["restore_on_startup"])
+print(kept["startup_urls"], kept["restore_on_startup"])
+policy = json.loads(sup.AGENT_BROWSER_POLICY)
+print(policy["NewTabPageLocation"], policy["HomepageLocation"], "RestoreOnStartup" in policy, "google.com" in sup.AGENT_BROWSER_POLICY)
+`)
+	if out != "1 ['about:blank'] 5\n['https://example.com/kept'] 4\nabout:blank about:blank False False" {
+		t.Fatalf("got %q", out)
+	}
+}
+
+func TestCleanDockKeepsOnlyChromeIcons(t *testing.T) {
+	out := runSupervisorPython(t, `
+root = tmp / "rootfs"
+home = root / "home/desktop"
+(home / ".config/plank/dock1/launchers").mkdir(parents=True)
+(home / ".config/plank/dock1/launchers/libreoffice-writer.dockitem").write_text("old\n")
+(home / ".config/dconf").mkdir(parents=True)
+(home / ".config/dconf/user").write_text("dock-items=['maclaw-browser.dockitem', 'libreoffice-writer.dockitem', 'my-app.dockitem']\n")
+(root / "etc/dconf/db/local.d").mkdir(parents=True)
+(root / "etc/dconf/db/local.d/10-maclaw-plank").write_text("[net/launchpad/plank/docks/dock1]\ndock-items=['old.dockitem']\n")
+sup.install_clean_dock(root)
+print((home / ".local/share/applications/maclaw-home.desktop").read_text().splitlines()[2])
+print((launchers_gone := not (home / ".config/plank/dock1/launchers/libreoffice-writer.dockitem").exists()))
+print((home / ".config/dconf/user").read_text().strip())
+print((root / "etc/dconf/db/local.d/10-maclaw-plank").read_text().strip().splitlines()[-1])
+print("google.com" in (home / ".local/share/applications/maclaw-home.desktop").read_text())
+(root / "etc/xdg").mkdir(parents=True)
+(root / "etc/xdg/picom.conf").write_text("corner-radius = 0;\n")
+sup.install_browser_integration(root)
+written = (root / "etc/xdg/picom.conf").read_text()
+print("corner-radius = 12;" in written, "window_type = 'popup_menu'" in written, "_NET_WM_STATE_MAXIMIZED_VERT" in written)
+`)
+	want := "Name=主目录\nTrue\ndock-items=['maclaw-browser.dockitem', 'xfce4-terminal.dockitem', 'thunar.dockitem', 'home.dockitem', 'my-app.dockitem']\ndock-items=['maclaw-browser.dockitem', 'xfce4-terminal.dockitem', 'thunar.dockitem', 'home.dockitem']\nFalse\nTrue True True"
+	if out != want {
+		t.Fatalf("got %q", out)
+	}
+	picom, err := os.ReadFile("image/theme/picom.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"corner-radius = 12;", "window_type = 'dock'", "_NET_WM_STATE_FULLSCREEN"} {
+		if !strings.Contains(string(picom), want) {
+			t.Errorf("picom.conf lacks %q", want)
+		}
+	}
+}
+
