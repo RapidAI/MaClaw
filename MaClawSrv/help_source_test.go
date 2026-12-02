@@ -1,0 +1,906 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib/agentservice"
+)
+
+const helpSourceTestToken = "help-token-do-not-leak"
+
+const (
+	helpGitBlockHelperEnv  = "MACLAW_HELP_GIT_BLOCK_HELPER"
+	helpGitBlockReleaseEnv = "MACLAW_HELP_GIT_RELEASE"
+	helpGitBlockStartedEnv = "MACLAW_HELP_GIT_BLOCKED"
+	helpGitBlockTreeEnv    = "MACLAW_HELP_GIT_TREE"
+	helpGitBlockLogEnv     = "MACLAW_HELP_GIT_LOG"
+	helpGitBlockHEAD       = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+)
+
+func restoreHelpSeams(t *testing.T) {
+	t.Helper()
+	look := helpGitLookPath
+	disk := helpDiskAvailable
+	observe := helpGitObserveArgs
+	StopHelpSchedules()
+	t.Cleanup(func() {
+		helpGitLookPath = look
+		helpDiskAvailable = disk
+		helpGitObserveArgs = observe
+		StopHelpSchedules()
+	})
+}
+
+func TestHelpSyncClassPrefersConnectionReset(t *testing.T) {
+	if got := helpSyncClass("read tcp: connection reset by peer"); got != "srv_unreachable" {
+		t.Fatalf("connection reset class = %s", got)
+	}
+	if got := helpSyncClass("fatal: Could not reset index file to revision 'origin/main'"); got != "reset_rollback" {
+		t.Fatalf("git reset class = %s", got)
+	}
+	if got := helpSyncClass("同步未能开始: free disk is below 2GB"); got != "disk" {
+		t.Fatalf("disk class = %s", got)
+	}
+}
+
+func TestHelpSourceGitArgsDisableHooks(t *testing.T) {
+	args := helpGitArgs("status")
+	if len(args) < 5 || args[0] != "-c" || args[1] != "core.hooksPath="+os.DevNull {
+		t.Fatalf("git args = %#v", args)
+	}
+	if args[2] != "-c" || args[3] != "credential.helper=" || args[4] != "-c" || args[5] != "core.longpaths=true" || args[6] != "-c" || args[7] != "core.autocrlf=false" || args[8] != "status" {
+		t.Fatalf("git args = %#v", args)
+	}
+}
+
+func TestHelpSourceReportIncludesHelpEmployee(t *testing.T) {
+	help := agentservice.Instance{Metadata: map[string]string{
+		"ve_employee_id":   helpSourceEmployeeID,
+		"ve_hub_tenant_id": "tenant-a",
+	}}
+	if !platformRuntimeReportIncludesInstance(help, "tenant-a") {
+		t.Fatal("matching hub tenant excluded maclaw-help")
+	}
+	if platformRuntimeReportIncludesInstance(help, "tenant-b") {
+		t.Fatal("other hub tenant included maclaw-help")
+	}
+	if !platformRuntimeReportIncludesInstance(help, "") {
+		t.Fatal("unscoped report excluded maclaw-help")
+	}
+	if !platformRuntimeReportIncludesInstance(help, "TENANT-A") {
+		t.Fatal("tenant match is case-sensitive")
+	}
+	other := agentservice.Instance{Metadata: map[string]string{
+		"ve_employee_id":   "someone-else",
+		"ve_hub_tenant_id": "tenant-a",
+	}}
+	if !platformRuntimeReportIncludesInstance(other, "tenant-a") {
+		t.Fatal("other employee excluded from its tenant")
+	}
+	if platformRuntimeReportIncludesInstance(other, "tenant-b") {
+		t.Fatal("other employee included in the wrong tenant")
+	}
+}
+
+func TestHelpSourceReloadArmsWithoutHub(t *testing.T) {
+	restoreHelpSeams(t)
+	dataRoot := t.TempDir()
+	svc, err := agentservice.NewService(agentservice.Config{
+		DataRoot:    dataRoot,
+		TokenSecret: "test-token-secret-0123456789012345",
+	}, agentservice.NewMemoryStore(), agentservice.EchoExecutor{})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	server := NewHTTPServer(svc, "admin-secret", nil)
+	if server == nil {
+		t.Fatal("nil HTTP server")
+	}
+	writeHelpScheduleFixture(t, dataRoot, "alpha", "tenant-a", true)
+	writeHelpScheduleFixture(t, dataRoot, "beta", "tenant-b", true)
+	writeHelpScheduleFixture(t, dataRoot, "gamma", "tenant-c", false)
+
+	ReloadHelpSchedules(dataRoot)
+	assertHelpTimer(t, "tenant-a", true)
+	assertHelpTimer(t, "tenant-b", true)
+	if HelpScheduleTimerArmed("tenant-c") {
+		t.Fatal("a disarmed file was armed on reload")
+	}
+
+	rec := helpAdminDo(t, server, http.MethodDelete, "/api/v1/admin/help-source/schedules/tenant-a", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	if HelpScheduleTimerArmed("tenant-a") {
+		t.Fatal("deleted tenant timer still armed")
+	}
+	assertHelpTimer(t, "tenant-b", true)
+	if st := readHelpScheduleFixture(t, dataRoot, "alpha"); st.Armed {
+		t.Fatal("deleted schedule file stayed armed")
+	}
+	if st := readHelpScheduleFixture(t, dataRoot, "beta"); !st.Armed {
+		t.Fatal("the other tenant was disarmed")
+	}
+
+	ReloadHelpSchedules(dataRoot)
+	if HelpScheduleTimerArmed("tenant-a") {
+		t.Fatal("reload armed a schedule that disable had stopped")
+	}
+	assertHelpTimer(t, "tenant-b", true)
+
+	if err := os.Remove(helpScheduleFixturePath(dataRoot, "beta")); err != nil {
+		t.Fatal(err)
+	}
+	ReloadHelpSchedules(dataRoot)
+	if HelpScheduleTimerArmed("tenant-b") {
+		t.Fatal("reload kept a timer whose file was gone")
+	}
+}
+
+func TestHelpScheduleApplySkipsFetch(t *testing.T) {
+	restoreHelpSeams(t)
+	server, _, inst := newHelpSourceServer(t)
+	var observed [][]string
+	helpGitObserveArgs = func(args []string) {
+		observed = append(observed, append([]string(nil), args...))
+	}
+	const remote = "https://example.com/help.git"
+	rec := helpAdminDo(t, server, http.MethodPut, "/api/v1/admin/help-source/schedules/tenant-apply", map[string]any{
+		"instance_id": inst.ID,
+		"git_url":     remote,
+		"git_branch":  "main",
+		"git_token":   helpSourceTestToken,
+		"sync":        false,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("put status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), helpSourceTestToken) {
+		t.Fatal("put response contained the git token")
+	}
+	var state helpScheduleFile
+	if err := json.Unmarshal(rec.Body.Bytes(), &state); err != nil {
+		t.Fatalf("decode put: %v body = %s", err, rec.Body.String())
+	}
+	if state.GitURL != remote || state.GitBranch != "main" || !state.Armed || !state.GitTokenSet || state.MirrorReady || state.SyncPending || state.OK {
+		t.Fatalf("put state = %+v", state)
+	}
+	if state.IntervalSec < 86400 || state.IntervalSec > 88200 {
+		t.Fatalf("interval = %d", state.IntervalSec)
+	}
+	if len(observed) != 0 {
+		t.Fatalf("skip-sync invoked git: %#v", observed)
+	}
+	mirror := filepath.Join(inst.RuntimeDir, helpMirrorDirName)
+	if _, err := os.Stat(mirror); !os.IsNotExist(err) {
+		t.Fatalf("skip-sync published a mirror: %v", err)
+	}
+	schedPath := filepath.Join(inst.RuntimeDir, helpScheduleFileName)
+	saved := readHelpScheduleAt(t, schedPath)
+	if saved.GitURL != remote || saved.IntervalSec < 86400 || saved.IntervalSec > 88200 || !saved.Armed || saved.SyncPending {
+		t.Fatalf("saved schedule = %+v", saved)
+	}
+	if strings.Contains(string(mustRead(t, schedPath)), helpSourceTestToken) {
+		t.Fatal("schedule file contained the git token")
+	}
+	tokenPath := filepath.Join(inst.RuntimeDir, helpTokenFileName)
+	tokenRaw := mustRead(t, tokenPath)
+	if strings.TrimSpace(string(tokenRaw)) != helpSourceTestToken {
+		t.Fatalf("token file = %q", tokenRaw)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(tokenPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Fatalf("token mode = %o", info.Mode().Perm())
+		}
+	}
+	assertHelpTimer(t, "tenant-apply", true)
+	nextFire, ok := HelpScheduleNextFire("tenant-apply")
+	if !ok {
+		t.Fatal("timer has no next fire")
+	}
+	cleared := helpAdminDo(t, server, http.MethodPut, "/api/v1/admin/help-source/schedules/tenant-apply", map[string]any{
+		"instance_id": inst.ID,
+		"git_url":     remote,
+		"git_branch":  "main",
+		"git_token":   "",
+		"sync":        false,
+	})
+	if cleared.Code != http.StatusOK {
+		t.Fatalf("clear status = %d body = %s", cleared.Code, cleared.Body.String())
+	}
+	if _, err := os.Stat(tokenPath); !os.IsNotExist(err) {
+		t.Fatalf("empty token left the file: %v", err)
+	}
+	clearedState := readHelpScheduleAt(t, schedPath)
+	if clearedState.GitTokenSet || clearedState.GitURL != remote || clearedState.SyncPending || !clearedState.Armed {
+		t.Fatalf("schedule after clear = %+v", clearedState)
+	}
+	again, ok := HelpScheduleNextFire("tenant-apply")
+	if !ok || !again.Equal(nextFire) {
+		t.Fatalf("skip-sync reset the timer %s -> %s", nextFire, again)
+	}
+	if len(observed) != 0 {
+		t.Fatalf("clear invoked git: %#v", observed)
+	}
+}
+
+func TestHelpSourceFetchKeepsLastTree(t *testing.T) {
+	restoreHelpSeams(t)
+	remote := seedHelpOrigin(t)
+	server, svc, inst := newHelpSourceServer(t)
+	var observed [][]string
+	helpGitObserveArgs = func(args []string) {
+		observed = append(observed, append([]string(nil), args...))
+	}
+	rec := helpAdminDo(t, server, http.MethodPut, "/api/v1/admin/help-source/schedules/tenant-a", map[string]any{
+		"instance_id": inst.ID,
+		"git_url":     remote,
+		"git_branch":  "main",
+		"armed":       true,
+		"git_token":   helpSourceTestToken,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("put status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	var state helpScheduleFile
+	if err := json.Unmarshal(rec.Body.Bytes(), &state); err != nil {
+		t.Fatalf("decode put: %v body = %s", err, rec.Body.String())
+	}
+	if !state.OK || !state.MirrorReady || state.SyncPending || state.LastError != "" || !state.Armed {
+		t.Fatalf("put state = %+v", state)
+	}
+	if strings.Contains(rec.Body.String(), helpSourceTestToken) {
+		t.Fatal("put response contained the git token")
+	}
+	mirror := filepath.Join(inst.RuntimeDir, helpMirrorDirName)
+	workspace := filepath.Join(inst.RuntimeDir, "workspace")
+	if filepath.Clean(inst.Workspace) != filepath.Clean(workspace) {
+		t.Fatalf("workspace = %s, runtime workspace = %s", inst.Workspace, workspace)
+	}
+	rel, err := filepath.Rel(workspace, mirror)
+	if err != nil || !strings.HasPrefix(rel, "..") {
+		t.Fatalf("mirror %s is inside workspace %s (%s)", mirror, workspace, rel)
+	}
+	got, err := os.ReadFile(filepath.Join(mirror, "hello.txt"))
+	if err != nil {
+		t.Fatalf("read published tree: %v", err)
+	}
+	if string(got) != "two\n" {
+		t.Fatalf("published hello.txt = %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(workspace, "hello.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("workspace contains the mirror file: %v", err)
+	}
+	if count := helpMirrorGit(t, mirror, "rev-list", "--count", "HEAD"); count != "1" {
+		t.Fatalf("shallow commit count = %q", count)
+	}
+	assertHelpGitObserved(t, observed, helpSourceTestToken)
+	assertHelpTokenHidden(t, inst.RuntimeDir, mirror)
+	published := helpMirrorGit(t, mirror, "rev-parse", "HEAD")
+	if published != state.LastSuccessRevision {
+		t.Fatalf("revision file %s != response %s", published, state.LastSuccessRevision)
+	}
+
+	origDisk := helpDiskAvailable
+	helpDiskAvailable = func(string) (int64, error) { return 1, nil }
+	low := helpAdminDo(t, server, http.MethodPost, "/api/v1/admin/help-source/schedules/tenant-a/sync", map[string]any{})
+	helpDiskAvailable = origDisk
+	if low.Code != http.StatusOK {
+		t.Fatalf("low-disk fetch of a published tree status = %d body = %s", low.Code, low.Body.String())
+	}
+	var lowState helpScheduleFile
+	if err := json.Unmarshal(low.Body.Bytes(), &lowState); err != nil {
+		t.Fatal(err)
+	}
+	if !lowState.OK || !lowState.MirrorReady || !lowState.Armed {
+		t.Fatalf("published tree was blocked by low disk: %+v", lowState)
+	}
+
+	schedPath := filepath.Join(inst.RuntimeDir, helpScheduleFileName)
+	st := readHelpScheduleAt(t, schedPath)
+	st.GitURL = "http://127.0.0.1:1/missing.git"
+	if err := saveHelpSchedule(schedPath, st); err != nil {
+		t.Fatal(err)
+	}
+	failed, err := RunHelpSync(context.Background(), svc.DataRoot(), "tenant-a")
+	if err != nil {
+		t.Fatalf("failed fetch returned %v", err)
+	}
+	if failed == nil || failed.OK || !failed.KeptPreviousTree || !failed.MirrorReady || !failed.Armed {
+		t.Fatalf("failed fetch state = %+v", failed)
+	}
+	if failed.LastSuccessRevision != published {
+		t.Fatalf("revision changed from %s to %s", published, failed.LastSuccessRevision)
+	}
+	if failed.LastError == "" {
+		t.Fatal("failed fetch cleared last_error")
+	}
+	again, err := os.ReadFile(filepath.Join(mirror, "hello.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(again) != "two\n" {
+		t.Fatalf("published tree changed to %q", again)
+	}
+	if !HelpScheduleTimerArmed("tenant-a") {
+		t.Fatal("failed fetch disarmed the tenant")
+	}
+
+	post := helpAdminDo(t, server, http.MethodPost, "/api/v1/admin/help-source/schedules/tenant-a/sync", map[string]any{})
+	if post.Code != http.StatusOK {
+		t.Fatalf("post sync status = %d body = %s", post.Code, post.Body.String())
+	}
+	var postState helpScheduleFile
+	if err := json.Unmarshal(post.Body.Bytes(), &postState); err != nil {
+		t.Fatal(err)
+	}
+	if postState.OK || !postState.KeptPreviousTree || !postState.MirrorReady || !postState.Armed {
+		t.Fatalf("post sync state = %+v", postState)
+	}
+	final, err := os.ReadFile(filepath.Join(mirror, "hello.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(final) != "two\n" {
+		t.Fatalf("post sync changed the tree to %q", final)
+	}
+}
+
+func TestHelpSourceNeverStartedKeepsArmed(t *testing.T) {
+	restoreHelpSeams(t)
+	server, svc, inst := newHelpSourceServer(t)
+	readyReq := httptest.NewRequest(http.MethodGet, "/api/v1/admin/help-source/ready", nil)
+	readyRec := httptest.NewRecorder()
+	server.Handler().ServeHTTP(readyRec, readyReq)
+	if readyRec.Code != http.StatusUnauthorized {
+		t.Fatalf("ready without secret = %d", readyRec.Code)
+	}
+	ready := helpAdminDo(t, server, http.MethodGet, "/api/v1/admin/help-source/ready", nil)
+	if ready.Code != http.StatusOK || !strings.Contains(ready.Body.String(), `"tools_ready":true`) || !strings.Contains(ready.Body.String(), `"worker":true`) {
+		t.Fatalf("ready = %d %s", ready.Code, ready.Body.String())
+	}
+
+	schedPath := filepath.Join(inst.RuntimeDir, helpScheduleFileName)
+	if err := saveHelpSchedule(schedPath, &helpScheduleFile{
+		HubTenantID: "tenant-a",
+		InstanceID:  inst.ID,
+		GitURL:      "https://help-mirror.invalid/maclaw.git",
+		GitBranch:   "main",
+		Armed:       true,
+		MirrorReady: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	armHelpScheduleTimer(svc.DataRoot(), "tenant-a")
+
+	helpGitLookPath = func(string) (string, error) { return "", errors.New("missing") }
+	missing := helpAdminDo(t, server, http.MethodPost, "/api/v1/admin/help-source/schedules/tenant-a/sync", map[string]any{})
+	if missing.Code != http.StatusBadGateway {
+		t.Fatalf("git missing status = %d body = %s", missing.Code, missing.Body.String())
+	}
+	if !strings.Contains(missing.Body.String(), "git not found") || !strings.Contains(missing.Body.String(), "同步未能开始") || !strings.Contains(missing.Body.String(), "mirror_sync_failed") {
+		t.Fatalf("git missing body = %s", missing.Body.String())
+	}
+	if strings.Contains(missing.Body.String(), `"mirror_ready":false`) {
+		t.Fatalf("git missing cleared mirror_ready: %s", missing.Body.String())
+	}
+	if st := readHelpScheduleAt(t, schedPath); !st.MirrorReady || !st.Armed {
+		t.Fatalf("git missing file = %+v", st)
+	}
+
+	helpGitLookPath = exec.LookPath
+	helpDiskAvailable = func(string) (int64, error) { return 1 << 30, nil }
+	low := helpAdminDo(t, server, http.MethodPost, "/api/v1/admin/help-source/schedules/tenant-a/sync", map[string]any{})
+	if low.Code != http.StatusBadGateway || !strings.Contains(low.Body.String(), "2GB") {
+		t.Fatalf("low disk status = %d body = %s", low.Code, low.Body.String())
+	}
+	if st := readHelpScheduleAt(t, schedPath); !st.MirrorReady || !st.Armed || !strings.Contains(st.LastError, "2GB") {
+		t.Fatalf("low disk file = %+v", st)
+	}
+
+	put := helpAdminDo(t, server, http.MethodPut, "/api/v1/admin/help-source/schedules/tenant-a", map[string]any{
+		"instance_id": inst.ID,
+		"git_url":     "https://user:secret@help-mirror.invalid/maclaw.git",
+		"git_branch":  "main",
+		"armed":       true,
+	})
+	if put.Code != http.StatusBadRequest {
+		t.Fatalf("userinfo remote status = %d body = %s", put.Code, put.Body.String())
+	}
+	if st := readHelpScheduleAt(t, schedPath); st.GitURL != "https://help-mirror.invalid/maclaw.git" {
+		t.Fatalf("invalid remote was stored: %+v", st)
+	}
+
+	put = helpAdminDo(t, server, http.MethodPut, "/api/v1/admin/help-source/schedules/tenant-a", map[string]any{
+		"instance_id": inst.ID,
+		"git_url":     "https://help-mirror.invalid/maclaw.git",
+		"git_branch":  "main",
+		"armed":       true,
+		"git_token":   helpSourceTestToken,
+	})
+	if put.Code != http.StatusOK {
+		t.Fatalf("put during low disk status = %d body = %s", put.Code, put.Body.String())
+	}
+	if strings.Contains(put.Body.String(), helpSourceTestToken) || !strings.Contains(put.Body.String(), "2GB") {
+		t.Fatalf("put body = %s", put.Body.String())
+	}
+	st := readHelpScheduleAt(t, schedPath)
+	if !st.Armed || !st.MirrorReady || !strings.Contains(st.LastError, "2GB") {
+		t.Fatalf("put file = %+v", st)
+	}
+	if strings.Contains(string(mustRead(t, schedPath)), helpSourceTestToken) {
+		t.Fatal("schedule file contained the git token")
+	}
+	if !HelpScheduleTimerArmed("tenant-a") {
+		t.Fatal("low disk put disarmed the tenant")
+	}
+}
+
+func TestHelpSourceDeleteDuringGitDropsPublish(t *testing.T) {
+	restoreHelpSeams(t)
+	server, svc, inst := newHelpSourceServer(t)
+	mirror := filepath.Join(inst.RuntimeDir, helpMirrorDirName)
+	if err := os.MkdirAll(filepath.Join(mirror, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const previousTree = "keep-me\n"
+	hello := filepath.Join(mirror, "hello.txt")
+	if err := os.WriteFile(hello, []byte(previousTree), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	const previousRev = "previous-rev"
+	schedPath := filepath.Join(inst.RuntimeDir, helpScheduleFileName)
+	if err := saveHelpSchedule(schedPath, &helpScheduleFile{
+		HubTenantID:         "tenant-block",
+		InstanceID:          inst.ID,
+		GitURL:              "https://help-mirror.invalid/maclaw.git",
+		GitBranch:           "main",
+		Armed:               true,
+		MirrorReady:         true,
+		OK:                  true,
+		LastSuccessRevision: previousRev,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	armHelpScheduleTimer(svc.DataRoot(), "tenant-block")
+	if !HelpScheduleTimerArmed("tenant-block") {
+		t.Fatal("timer was not armed")
+	}
+
+	blockDir := t.TempDir()
+	release := filepath.Join(blockDir, "release")
+	blocked := filepath.Join(blockDir, "blocked")
+	logPath := filepath.Join(blockDir, "git.log")
+	t.Setenv(helpGitBlockHelperEnv, "1")
+	t.Setenv(helpGitBlockReleaseEnv, release)
+	t.Setenv(helpGitBlockStartedEnv, blocked)
+	t.Setenv(helpGitBlockTreeEnv, hello)
+	t.Setenv(helpGitBlockLogEnv, logPath)
+	helpGitLookPath = func(string) (string, error) { return os.Args[0], nil }
+
+	syncDone := make(chan struct{})
+	var syncSt *helpScheduleFile
+	var syncErr error
+	started := false
+	t.Cleanup(func() {
+		_ = os.WriteFile(release, []byte("1"), 0o644)
+		if !started {
+			return
+		}
+		select {
+		case <-syncDone:
+		case <-time.After(30 * time.Second):
+		}
+	})
+	started = true
+	go func() {
+		defer close(syncDone)
+		syncSt, syncErr = RunHelpSync(context.Background(), svc.DataRoot(), "tenant-block")
+	}()
+
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		if _, err := os.Stat(blocked); err == nil {
+			break
+		}
+		select {
+		case <-syncDone:
+			t.Fatalf("sync finished before git blocked: %v %+v", syncErr, syncSt)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("git did not block")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !HelpScheduleTimerArmed("tenant-block") {
+		t.Fatal("timer dropped before delete")
+	}
+
+	type deleteResult struct {
+		rec     *httptest.ResponseRecorder
+		elapsed time.Duration
+	}
+	delDone := make(chan deleteResult, 1)
+	go func() {
+		start := time.Now()
+		req := httptest.NewRequest(http.MethodDelete, "/api/v1/admin/help-source/schedules/tenant-block", nil)
+		req.Header.Set("X-MaClaw-Admin-Secret", "admin-secret")
+		rec := httptest.NewRecorder()
+		server.Handler().ServeHTTP(rec, req)
+		delDone <- deleteResult{rec, time.Since(start)}
+	}()
+	var deleted deleteResult
+	select {
+	case deleted = <-delDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("DELETE waited on git")
+	}
+	if deleted.elapsed > 3*time.Second {
+		t.Fatalf("DELETE waited %s on git", deleted.elapsed)
+	}
+	if deleted.rec.Code != http.StatusOK {
+		t.Fatalf("delete status = %d body = %s", deleted.rec.Code, deleted.rec.Body.String())
+	}
+	var deleteState helpScheduleFile
+	if err := json.Unmarshal(deleted.rec.Body.Bytes(), &deleteState); err != nil {
+		t.Fatalf("decode delete: %v body = %s", err, deleted.rec.Body.String())
+	}
+	if deleteState.Armed || deleteState.SyncPending {
+		t.Fatalf("delete response = %+v", deleteState)
+	}
+	if HelpScheduleTimerArmed("tenant-block") {
+		t.Fatal("timer still armed while git is blocked")
+	}
+	during, err := os.ReadFile(hello)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(during) != previousTree {
+		t.Fatalf("tree changed while git was blocked: %q", during)
+	}
+
+	if err := os.WriteFile(release, []byte("1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-syncDone:
+	case <-time.After(20 * time.Second):
+		t.Fatal("sync did not finish after git was released")
+	}
+	if syncErr != nil {
+		t.Fatalf("sync after delete: %v", syncErr)
+	}
+	if syncSt == nil || syncSt.Armed || syncSt.LastSuccessRevision != previousRev {
+		t.Fatalf("sync state = %+v", syncSt)
+	}
+	final, err := os.ReadFile(hello)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(final) != previousTree {
+		t.Fatalf("published tree changed to %q", final)
+	}
+	saved := readHelpScheduleAt(t, schedPath)
+	if saved.Armed || saved.SyncPending || !saved.MirrorReady || saved.LastSuccessRevision != previousRev {
+		t.Fatalf("schedule after delete = %+v", saved)
+	}
+	if HelpScheduleTimerArmed("tenant-block") {
+		t.Fatal("finished sync rearmed the timer")
+	}
+	logText := string(mustRead(t, logPath))
+	if !strings.Contains(logText, "fetch\n") || strings.Contains(logText, "reset\n") || strings.Contains(logText, "clone\n") {
+		t.Fatalf("git log = %q", logText)
+	}
+}
+
+func newHelpSourceServer(t *testing.T) (*HTTPServer, *agentservice.Service, agentservice.Instance) {
+	t.Helper()
+	root, err := os.MkdirTemp(os.TempDir(), "hs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	svc, err := agentservice.NewService(agentservice.Config{
+		DataRoot:    root,
+		TokenSecret: "test-token-secret-0123456789012345",
+	}, agentservice.NewMemoryStore(), agentservice.EchoExecutor{})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	ctx := context.Background()
+	tenant, err := svc.CreateTenant(ctx, agentservice.CreateTenantInput{Name: "help"})
+	if err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	user, err := svc.CreateUser(ctx, agentservice.CreateUserInput{TenantID: tenant.ID, Name: "MaClaw Help", Email: "maclaw-help+tenant-a@help.invalid"})
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	inst, err := svc.CreateInstance(ctx, agentservice.Principal{TenantID: tenant.ID, UserID: user.ID}, agentservice.CreateInstanceInput{
+		Name:               "maclaw-help",
+		Description:        "MaClaw Help read-only source mirror",
+		AllowInvalidConfig: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateInstance: %v", err)
+	}
+	server := NewHTTPServer(svc, "admin-secret", nil)
+	if server == nil {
+		t.Fatal("nil HTTP server")
+	}
+	return server, svc, *inst
+}
+
+func helpAdminDo(t *testing.T, server *HTTPServer, method, path string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	var reader *bytes.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reader = bytes.NewReader(raw)
+	} else {
+		reader = bytes.NewReader(nil)
+	}
+	req := httptest.NewRequest(method, path, reader)
+	req.Header.Set("X-MaClaw-Admin-Secret", "admin-secret")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	rec := httptest.NewRecorder()
+	server.Handler().ServeHTTP(rec, req)
+	return rec
+}
+
+func seedHelpOrigin(t *testing.T) string {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Fatal("git is not installed")
+	}
+	bare := filepath.Join(t.TempDir(), "origin.git")
+	work := filepath.Join(t.TempDir(), "seed")
+	run := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		if dir != "" {
+			cmd.Dir = dir
+		}
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Seed",
+			"GIT_AUTHOR_EMAIL=seed@example.com",
+			"GIT_COMMITTER_NAME=Seed",
+			"GIT_COMMITTER_EMAIL=seed@example.com",
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %s: %v %s", strings.Join(args, " "), err, out)
+		}
+	}
+	run("", "init", "--bare", bare)
+	run("", "init", "-b", "main", work)
+	if err := os.WriteFile(filepath.Join(work, "hello.txt"), []byte("one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(work, "add", "hello.txt")
+	run(work, "commit", "-m", "one")
+	if err := os.WriteFile(filepath.Join(work, "hello.txt"), []byte("two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(work, "add", "hello.txt")
+	run(work, "commit", "-m", "two")
+	run(work, "remote", "add", "origin", bare)
+	run(work, "push", "-u", "origin", "main")
+	run("", "--git-dir", bare, "symbolic-ref", "HEAD", "refs/heads/main")
+	const remote = "https://help-mirror.invalid/maclaw.git"
+	slash := filepath.ToSlash(bare)
+	if !strings.HasPrefix(slash, "/") {
+		slash = "/" + slash
+	}
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_KEY_0", "url.file://"+slash+".insteadof")
+	t.Setenv("GIT_CONFIG_VALUE_0", remote)
+	return remote
+}
+
+func helpMirrorGit(t *testing.T, mirror string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-c", "core.longpaths=true", "-C", mirror}, args...)...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %s: %v %s", strings.Join(args, " "), err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func assertHelpGitObserved(t *testing.T, observed [][]string, token string) {
+	t.Helper()
+	if len(observed) == 0 {
+		t.Fatal("git was not invoked")
+	}
+	sawClone := false
+	for _, args := range observed {
+		if len(args) < 2 || args[0] != "-c" || args[1] != "core.hooksPath="+os.DevNull {
+			t.Fatalf("git invocation missing hooks prefix: %#v", args)
+		}
+		joined := strings.Join(args, "\x00")
+		if strings.Contains(joined, token) {
+			t.Fatalf("git argv contained the token: %#v", args)
+		}
+		for _, arg := range args {
+			if arg == "commit" || arg == "push" {
+				t.Fatalf("git argv used %s: %#v", arg, args)
+			}
+		}
+		if helpGitSubcommand(args) == "clone" {
+			sawClone = true
+			if !containsArg(args, "--depth") || !containsArg(args, "1") {
+				t.Fatalf("clone was not shallow: %#v", args)
+			}
+		}
+	}
+	if !sawClone {
+		t.Fatalf("no clone invocation: %#v", observed)
+	}
+}
+
+func helpGitSubcommand(args []string) string {
+	for i := 0; i < len(args); i++ {
+		if args[i] == "-c" {
+			i++
+			continue
+		}
+		if strings.HasPrefix(args[i], "-") {
+			continue
+		}
+		return args[i]
+	}
+	return ""
+}
+
+func assertHelpTokenHidden(t *testing.T, runtimeDir, mirror string) {
+	t.Helper()
+	gitDir, err := helpGitDir(mirror)
+	if err != nil {
+		t.Fatalf("git dir: %v", err)
+	}
+	paths := []string{
+		filepath.Join(runtimeDir, helpScheduleFileName),
+		filepath.Join(gitDir, "config"),
+		filepath.Join(runtimeDir, helpAskpassName),
+	}
+	if info, statErr := os.Lstat(filepath.Join(mirror, ".git")); statErr == nil && !info.IsDir() {
+		paths = append(paths, filepath.Join(mirror, ".git"))
+	}
+	for _, path := range paths {
+		raw := mustRead(t, path)
+		if strings.Contains(string(raw), helpSourceTestToken) {
+			t.Fatalf("%s contained the git token", path)
+		}
+	}
+	tokenRaw := mustRead(t, filepath.Join(runtimeDir, helpTokenFileName))
+	if strings.TrimSpace(string(tokenRaw)) != helpSourceTestToken {
+		t.Fatalf("token file = %q", tokenRaw)
+	}
+}
+
+func mustRead(t *testing.T, path string) []byte {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	return raw
+}
+
+func assertHelpTimer(t *testing.T, id string, armed bool) {
+	t.Helper()
+	if HelpScheduleTimerArmed(id) != armed {
+		t.Fatalf("timer %s armed = %v", id, !armed)
+	}
+	if !armed {
+		return
+	}
+	next, ok := HelpScheduleNextFire(id)
+	if !ok {
+		t.Fatalf("timer %s has no next fire", id)
+	}
+	delay := time.Until(next)
+	if delay < 24*time.Hour-time.Second || delay > 24*time.Hour+30*time.Minute+time.Second {
+		t.Fatalf("timer %s delay = %s", id, delay)
+	}
+}
+
+func helpScheduleFixturePath(dataRoot, name string) string {
+	return filepath.Join(dataRoot, "tenants", name, "users", "u", "instances", "i", helpScheduleFileName)
+}
+
+func writeHelpScheduleFixture(t *testing.T, dataRoot, name, hubTenantID string, armed bool) {
+	t.Helper()
+	if err := saveHelpSchedule(helpScheduleFixturePath(dataRoot, name), &helpScheduleFile{
+		HubTenantID: hubTenantID,
+		InstanceID:  "inst-" + name,
+		GitURL:      "https://help-mirror.invalid/maclaw.git",
+		GitBranch:   "main",
+		Armed:       armed,
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readHelpScheduleFixture(t *testing.T, dataRoot, name string) *helpScheduleFile {
+	t.Helper()
+	return readHelpScheduleAt(t, helpScheduleFixturePath(dataRoot, name))
+}
+
+func readHelpScheduleAt(t *testing.T, path string) *helpScheduleFile {
+	t.Helper()
+	st, err := readHelpSchedule(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+func runHelpGitBlockHelper() int {
+	sub := helpGitSubcommand(os.Args[1:])
+	helpGitBlockNote(sub)
+	switch sub {
+	case "rev-parse":
+		_, _ = os.Stdout.WriteString(helpGitBlockHEAD + "\n")
+		return 0
+	case "fetch", "clone":
+		if blocked := os.Getenv(helpGitBlockStartedEnv); blocked != "" {
+			_ = os.WriteFile(blocked, []byte(sub), 0o644)
+		}
+		release := os.Getenv(helpGitBlockReleaseEnv)
+		deadline := time.Now().Add(60 * time.Second)
+		for time.Now().Before(deadline) {
+			if release != "" {
+				if _, err := os.Stat(release); err == nil {
+					return 0
+				}
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		_, _ = os.Stderr.WriteString("help git block timed out\n")
+		return 2
+	case "reset":
+		if tree := os.Getenv(helpGitBlockTreeEnv); tree != "" {
+			_ = os.WriteFile(tree, []byte("published-over\n"), 0o644)
+		}
+		return 0
+	default:
+		return 0
+	}
+}
+
+func helpGitBlockNote(sub string) {
+	logPath := os.Getenv(helpGitBlockLogEnv)
+	if logPath == "" || sub == "" {
+		return
+	}
+	f, err := os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return
+	}
+	_, _ = f.WriteString(sub + "\n")
+	_ = f.Close()
+}
