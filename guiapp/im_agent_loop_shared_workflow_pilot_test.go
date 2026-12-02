@@ -182,3 +182,51 @@ func TestSharedWorkflowDocPhaseEarlyStopUsesLegacyConvergence(t *testing.T) {
 		t.Fatalf("doc convergence text = %q, want accumulated buffer %q", text, ctx.WorkflowDocBuffer.String())
 	}
 }
+
+func TestSharedWorkflowImplementationPetitionCannotReopenMutationTools(t *testing.T) {
+	userID := "shared-workflow-implementation-petition-user"
+	handler := startSharedWorkflowPilotCoding(t, userID)
+	wf := handler.getWorkflowV2()
+	if wf == nil || wf.machine == nil {
+		t.Fatal("workflow V2 machine should be available")
+	}
+	wf.machine.SetActivePhaseForTest(userID, 3)
+	cb := &sharedAgentLoopCallbacks{
+		handler: handler,
+		userID:  userID,
+		loopCtx: &LoopContext{WorkflowAgentLoop: true},
+	}
+	for _, name := range []string{"bash", "write_file", "edit_file"} {
+		granted, message := cb.PetitionToolCall(name)
+		if granted || !strings.Contains(message, "not allowed by the current workflow tool policy") {
+			t.Fatalf("%s petition = (%v,%q), want workflow-policy denial", name, granted, message)
+		}
+		if cb.discoverySearchNeedLoadable(name) {
+			t.Fatalf("%s stayed loadable through tools_search during implementation", name)
+		}
+	}
+}
+
+func TestSharedWorkflowSemanticExecutionGateValidatesImplementationArgs(t *testing.T) {
+	userID := "shared-workflow-semantic-exec-gate-user"
+	handler := startSharedWorkflowPilotCoding(t, userID)
+	wf := handler.getWorkflowV2()
+	if wf == nil || wf.machine == nil {
+		t.Fatal("workflow V2 machine should be available")
+	}
+	wf.machine.SetActivePhaseForTest(userID, 3)
+	cb := &sharedAgentLoopCallbacks{
+		handler: handler,
+		userID:  userID,
+		loopCtx: &LoopContext{WorkflowAgentLoop: true},
+	}
+	if got := cb.workflowSemanticExecutionRejection("write_file", `{"path":"main.go","content":"x"}`); !strings.Contains(got, "main agent cannot run local project mutation tools") {
+		t.Fatalf("write_file semantic rejection = %q", got)
+	}
+	if got := cb.workflowSemanticExecutionRejection("delegate_task", `{"agent":"help","request":"x"}`); !strings.Contains(got, "coding_workflow") {
+		t.Fatalf("wrong delegate agent semantic rejection = %q", got)
+	}
+	if got := cb.workflowSemanticExecutionRejection("delegate_task", `{"agent":"coding_workflow","request":"implement it"}`); got != "" {
+		t.Fatalf("coding_workflow handoff should pass semantic workflow gate, got %q", got)
+	}
+}

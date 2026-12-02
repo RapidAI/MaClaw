@@ -4076,6 +4076,36 @@ func (c *sharedAgentLoopCallbacks) BuildTools(userText string) []map[string]inte
 	return c.tools
 }
 
+func (c *sharedAgentLoopCallbacks) workflowSemanticExecutionRejection(name, argsJSON string) string {
+	if c == nil || c.handler == nil {
+		return ""
+	}
+	owner := c.handler.workflowPolicyOwnerID(c.userID, c.loopCtx)
+	allowed, reason := c.handler.isWorkflowToolCallAllowedForOwner(owner, name, argsJSON)
+	if allowed {
+		return ""
+	}
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		return workflowPolicyToolRejectedText(name)
+	}
+	if strings.HasPrefix(reason, "[system rejected]") {
+		return reason
+	}
+	return "[system rejected] " + reason
+}
+
+func (c *sharedAgentLoopCallbacks) workflowVisiblePolicyAdmits(name string) bool {
+	if c == nil || c.handler == nil || c.loopCtx == nil || !c.loopCtx.WorkflowAgentLoop {
+		return true
+	}
+	owner := c.handler.workflowPolicyOwnerID(c.userID, c.loopCtx)
+	if owner == "" {
+		owner = c.userID
+	}
+	return c.handler.isWorkflowToolAllowedForOwner(owner, strings.TrimSpace(name))
+}
+
 // applyWorkflowPolicyToVisibleTools aligns the model-visible shared surface
 // with the execution-time workflow gate. Legacy builds apply the phase policy
 // before host controls are appended; this helper therefore filters work tools
@@ -4351,6 +4381,9 @@ func (c *sharedAgentLoopCallbacks) PetitionToolCall(name string) (bool, string) 
 			message = call
 		}
 		return false, message
+	}
+	if !c.workflowVisiblePolicyAdmits(name) {
+		return false, workflowPolicyToolRejectedText(name)
 	}
 	if blocked, message := c.discoveryPetitionBlocked(name); blocked {
 		return false, message
@@ -7507,6 +7540,9 @@ func (c *sharedAgentLoopCallbacks) discoverySearchNeedLoadable(name string) bool
 	if c == nil || name == "" || modelDiscoveryHidesGrant(name) || name == semanticToolsSearchName || modelDiscoveryExtensionName(name) {
 		return false
 	}
+	if !c.workflowVisiblePolicyAdmits(name) {
+		return false
+	}
 	if blocked, _ := c.discoveryPetitionBlocked(name); blocked {
 		return false
 	}
@@ -7692,6 +7728,9 @@ func (c *sharedAgentLoopCallbacks) executeSemanticTool(functionName, argsJSON st
 	}
 	if !ok {
 		return semanticGrantRejectMessage("selection_not_authorized")
+	}
+	if rejected := c.workflowSemanticExecutionRejection(functionName, argsJSON); rejected != "" {
+		return rejected
 	}
 	if reason := c.semanticIntakeRejectReason(functionName, argsJSON); reason != "" {
 		return "[system rejected] " + reason

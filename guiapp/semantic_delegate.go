@@ -55,6 +55,35 @@ func semanticTrustedDelegateInvocationSchema() map[string]interface{} {
 	}
 }
 
+func semanticWorkflowCodingDelegateDefinition() map[string]interface{} {
+	definition := map[string]interface{}{
+		"type": "function",
+		"function": map[string]interface{}{
+			"name":        "delegate_task",
+			"description": "Delegate one coding implementation task to the bound coding workflow agent.",
+			"parameters": map[string]interface{}{
+				"type": "object",
+				"properties": map[string]interface{}{
+					"agent":        map[string]interface{}{"type": "string"},
+					"request":      map[string]interface{}{"type": "string"},
+					"task":         map[string]interface{}{"type": "string"},
+					"project_path": map[string]interface{}{"type": "string"},
+				},
+				"additionalProperties": false,
+			},
+		},
+	}
+	specializeCodingWorkflowDelegateTool(definition)
+	return definition
+}
+
+func semanticWorkflowCodingDelegateInvocationSchema() map[string]interface{} {
+	definition := semanticWorkflowCodingDelegateDefinition()
+	fn, _ := definition["function"].(map[string]interface{})
+	schema, _ := fn["parameters"].(map[string]interface{})
+	return schema
+}
+
 func semanticTrustedDelegateArgsAllowed(args map[string]interface{}) (task string, err error) {
 	if len(args) > 1 {
 		return "", fmt.Errorf("trusted_delegate_arguments_rejected")
