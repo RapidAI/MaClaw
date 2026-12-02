@@ -32,9 +32,21 @@ func toolArgumentTextLikelyContainsLargePayload(rawArgs string) bool {
 }
 
 func (k toolArgumentErrorKind) Hint() string {
+	return k.hintFor("")
+}
+
+// hintFor is the recovery sentence for this failure. A truncated edit is
+// incomplete JSON, not a size rejection: the executor applies any complete
+// replacement, so the write_file chunking sentence must not be attached.
+func (k toolArgumentErrorKind) hintFor(name string) string {
 	switch k {
 	case toolArgumentErrorTruncatedJSON:
-		return "The argument JSON appears truncated. Split large write_file content across smaller calls."
+		switch strings.TrimSpace(name) {
+		case "edit_file", "edit_lines":
+			return "The argument JSON appears truncated."
+		default:
+			return "The argument JSON appears truncated. Split large write_file content across smaller calls."
+		}
 	default:
 		return ""
 	}

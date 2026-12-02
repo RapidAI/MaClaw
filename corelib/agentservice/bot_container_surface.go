@@ -301,7 +301,7 @@ func botScheduleToolDefinition() map[string]interface{} {
 // until the user confirms.
 func botSSHPlanAction(action string) bool {
 	switch strings.TrimSpace(action) {
-	case "list", "list_tasks", "check_task":
+	case "list", "list_tasks", "check_task", "wait_task":
 		return true
 	default:
 		return false

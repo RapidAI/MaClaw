@@ -772,7 +772,7 @@ export function RemoteSessionList(props: Props) {
                         onKeyDown={(event) => handleSessionTabKeyDown(event, "bot")}
                         style={tabButtonStyle(shownTab === "bot")}
                     >
-                        {localizeText("Bot tasks", "Bot任务", "Bot任務")}
+                        {localizeText("MBot tasks", "MBot任务", "MBot任務")}
                         {botTasks.length > 0 && (
                             <span style={{ marginLeft: "6px", fontSize: "0.68rem", background: colors.surfaceMuted, color: colors.primaryDark, padding: "1px 6px", borderRadius: "999px" }}>
                                 {botTasks.length}

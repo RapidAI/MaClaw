@@ -32,6 +32,8 @@
       employeeType: 'Employee Type',
       employeeTypeVirtual: 'Virtual Employee',
       employeeTypePhysical: 'Physical Employee',
+      builtinEmployee: 'Built-in',
+      editOnlineHelp: 'Edit in online help',
       skillDesc: 'Skill Description',
       accessPolicy: 'Access Policy',
       visibleDepartments: 'Visible Departments',
@@ -129,6 +131,8 @@
       employeeType: '\u6570\u5b57\u5458\u5de5\u7c7b\u578b',
       employeeTypeVirtual: '\u865a\u62df\u5458\u5de5',
       employeeTypePhysical: '\u7269\u7406\u5458\u5de5',
+      builtinEmployee: '\u5185\u5efa',
+      editOnlineHelp: '\u5728\u8054\u673a\u5e2e\u52a9\u4e2d\u7f16\u8f91',
       skillDesc: '\u6280\u80fd\u63cf\u8ff0',
       accessPolicy: '\u8bbf\u95ee\u7b56\u7565',
       visibleDepartments: '\u53ef\u89c1\u90e8\u95e8',
@@ -250,7 +254,14 @@
     return 'physical';
   }
 
+  function isOnlineHelpEmployee(ve) {
+    return String(ve && ve.id || '').trim().toLowerCase() === 'maclaw-help';
+  }
+
   function formatEmployeeType(ve) {
+    if (isOnlineHelpEmployee(ve)) {
+      return '<span class="badge info" data-online-help="builtin" title="' + escapeHtml(vt('employeeType')) + '">' + escapeHtml(vt('builtinEmployee')) + '</span>';
+    }
     var type = inferEmployeeType(ve);
     var label = type === 'virtual' ? vt('employeeTypeVirtual') : vt('employeeTypePhysical');
     var cls = type === 'virtual' ? 'badge info' : 'badge warn';
@@ -401,7 +412,7 @@
   function renderVERow(ve, actionButtons) {
     var veIDExpr = JSON.stringify(ve.id || '');
     var historyBtn = actionBtn(vt('openHistory'), 'btn-ghost', 'veLoadHistory(' + veIDExpr + ')');
-    var visibilityBtn = actionBtn(vt('editVisibility'), 'btn-secondary', 'veOpenVisibilityEditor(' + veIDExpr + ')');
+    var visibilityBtn = isOnlineHelpEmployee(ve) ? '' : actionBtn(vt('editVisibility'), 'btn-secondary', 'veOpenVisibilityEditor(' + veIDExpr + ')');
     var ownerText = ve.owner_email || ve.owner_user_id || '';
     var visibleText = formatVisibleDepartments(ve);
     return '<div class="row" style="grid-template-columns:' + veListGridTemplate() + '">' +
@@ -434,6 +445,7 @@
     }
 
     container.innerHTML = header + pending.map(function(ve) {
+      if (isOnlineHelpEmployee(ve)) return renderVERow(ve, '');
       var veIDExpr = JSON.stringify(ve.id || '');
       var approveBtn = actionBtn(vt('approve'), 'btn-primary', 'veApprove(' + veIDExpr + ')');
       var rejectBtn = actionBtn(vt('reject'), 'btn-danger', 'veReject(' + veIDExpr + ')');
@@ -453,6 +465,9 @@
     }
 
     container.innerHTML = header + active.map(function(ve) {
+      if (isOnlineHelpEmployee(ve)) {
+        return renderVERow(ve, actionBtn(vt('editOnlineHelp'), 'btn-secondary', "openTab('onlinehelp')"));
+      }
       var veIDExpr = JSON.stringify(ve.id || '');
       var residentBtn = actionBtn(ve.resident ? vt('clearResident') : vt('setResident'), ve.resident ? 'btn-secondary' : 'btn-primary', 'veSetResident(' + veIDExpr + ',' + (ve.resident ? 'false' : 'true') + ')');
       var disableBtn = actionBtn(vt('disable'), 'btn-danger', 'veDisable(' + veIDExpr + ')');
@@ -461,6 +476,7 @@
   }
 
   function isDeletedVEWithHistory(ve) {
+    if (isOnlineHelpEmployee(ve)) return false;
     return !!(ve && (ve.runtime_missing || ve.history_retained));
   }
 
@@ -484,7 +500,7 @@
   }
 
   function renderInactiveList(employees) {
-    var inactive = employees.filter(function(e) { return e.status !== 'active' && e.status !== 'pending' && !isDeletedVEWithHistory(e); });
+    var inactive = employees.filter(function(e) { return e.status !== 'active' && e.status !== 'pending' && !isDeletedVEWithHistory(e) && !isOnlineHelpEmployee(e); });
     var container = document.getElementById('veInactiveList');
     if (!container) return;
 

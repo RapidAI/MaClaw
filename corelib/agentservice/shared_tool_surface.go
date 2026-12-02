@@ -497,7 +497,13 @@ func (c *coreAgentCallbacks) executeScopedAgentFileTool(args map[string]interfac
 func (c *coreAgentCallbacks) executeScopedSearchTool(args map[string]interface{}, fn func(map[string]interface{}) agent.SearchToolResult) agent.ToolExecutionResult {
 	scoped := cloneToolArgs(args)
 	rawPath := firstNonEmpty(stringArg(args, "path"), stringArg(args, "file_path"))
-	if rawPath == "" {
+	if rawPath == "" && c.onlineHelpEmployee() {
+		absPath, err := c.resolveOnlineHelpMirrorPath(".")
+		if err != nil {
+			return agent.ToolExecutionResult{Result: "Error: " + err.Error(), Outcome: agent.ToolExecutionOutcomeError}
+		}
+		scoped["path"] = absPath
+	} else if rawPath == "" {
 		if strings.TrimSpace(c.workspace) == "" {
 			return agent.ToolExecutionResult{Result: "Error: no workspace configured for this instance", Outcome: agent.ToolExecutionOutcomeError}
 		}

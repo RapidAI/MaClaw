@@ -257,3 +257,59 @@ func (a *App) taskBoundLLMConfigFromPin(role, providerID, model string, pinned b
 	}
 	return cfg, true
 }
+
+// mcpProviderIDForName resolves the provider a caller named by id OR display
+// name to the stable ID the task pin stores. The MCP catalog resolves the
+// same way, so any pair create_task/send_command accepted round-trips here.
+func (a *App) mcpProviderIDForName(provider string) string {
+	provider = strings.TrimSpace(provider)
+	if a == nil || provider == "" {
+		return ""
+	}
+	state := a.GetMaclawLLMProviders()
+	for _, candidate := range state.Providers {
+		if strings.EqualFold(strings.TrimSpace(candidate.Name), provider) {
+			return maclawLLMProviderIDForRead(candidate)
+		}
+		if strings.EqualFold(maclawLLMProviderIDForRead(candidate), provider) {
+			return maclawLLMProviderIDForRead(candidate)
+		}
+	}
+	return ""
+}
+
+// mcpSyncTaskLLMPin persists the pair MCP just resolved as this task's pin,
+// so GetTaskLLMChoice (the composer chip) names the model the session really
+// runs — the in-memory MCP pin and the live round are invisible to it. A pair
+// equal to the live assignment is stored as "follow". A store failure is a
+// log only: the turn itself still carries the model. An empty half or an
+// unresolvable provider leaves the stored pin untouched.
+//
+// The write goes through an already-open store only. The MCP command path
+// must not cold-initialize the memory store (the readTaskLLMPinIfStoreOpen
+// trap: ensureMemoryStore re-enters path-bound locks during startup, and a
+// bare never-started store cannot Stop safely). While the store is closed the
+// in-memory MCP pin still governs the run; the chip catches up on the next
+// sync once the store is open, which in a booted app is always.
+func (a *App) mcpSyncTaskLLMPin(projectPath, providerName, model string) {
+	projectPath = normalizeProjectSessionPath(projectPath)
+	providerName = strings.TrimSpace(providerName)
+	model = strings.TrimSpace(model)
+	if a == nil || projectPath == "" || providerName == "" || model == "" {
+		return
+	}
+	if a.memoryStore == nil || a.memoryStore.ProjectIndex() == nil {
+		log.Printf("[task-llm] mcp pin sync skipped (store closed) path=%q", projectPath)
+		return
+	}
+	providerID := a.mcpProviderIDForName(providerName)
+	if providerID == "" {
+		log.Printf("[task-llm] mcp pin sync skipped: provider %q not found", providerName)
+		return
+	}
+	if err := a.writeTaskLLMChoice(projectPath, providerID, model, ""); err != nil {
+		log.Printf("[task-llm] mcp pin sync failed path=%q: %v", projectPath, err)
+		return
+	}
+	a.emitEvent("task-llm-changed", map[string]string{"projectPath": projectPath})
+}

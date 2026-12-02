@@ -46,8 +46,8 @@ const nowrapActionStyle: CSSProperties = { flexShrink: 0, whiteSpace: 'nowrap' }
 
 /** Chinese and English both need Enter to submit, but a live IME must not. */
 const isImeComposing = (event: KeyboardEvent | ReactKeyboardEvent) =>
-    ('nativeEvent' in event ? event.nativeEvent.isComposing : event.isComposing) ||
-    ('keyCode' in event && event.keyCode === 229);
+    ('isComposing' in event ? event.isComposing : false)
+    || ('keyCode' in event && event.keyCode === 229);
 
 /**
  * Modal for converting a local task and a cloud Agent.

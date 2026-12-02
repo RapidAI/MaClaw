@@ -1,5 +1,6 @@
 import { describeAIAssistantError, localizeAIAssistantError } from "./aiAssistantI18n";
 import { normalizeLang } from "../../i18n";
+import { isTeammateWakeRequestID } from "../bots/teammateWakeInbox";
 
 /** Text of a settled Agent reply that the header switch should speak.
  * Empty means "do not speak". The Wails event is the JSON string emitted by
@@ -19,6 +20,10 @@ export function agentVoiceSummary(payload: unknown, enabled: boolean, lang?: str
     if (!row) return { text: "", requestID: "" };
     const requestID = String(row.request_id ?? row.RequestID ?? "");
     const silent = { text: "", requestID };
+    // The main bot's reply to a teammate belongs in the bot chat, not the
+    // assistant readback. The local response event still has to fire so that
+    // chat can store the text.
+    if (isTeammateWakeRequestID(requestID)) return silent;
     if (row.deferred === true || row.Deferred === true) return silent;
     const session = String(row.session_key ?? row.SessionKey ?? "").trim();
     if (session.startsWith("file-companion:")) return silent;

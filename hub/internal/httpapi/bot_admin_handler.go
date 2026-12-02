@@ -40,7 +40,7 @@ func botTenantID(r *http.Request) string {
 func writeBotError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, botmgmt.ErrSettingsUnavailable):
-		writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "bot settings store is unavailable")
+		writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "MBot settings store is unavailable")
 	case errors.Is(err, botmgmt.ErrAdminSecretMissing):
 		writeError(w, http.StatusConflict, "MACLAWSRV_NOT_CONFIGURED", botmgmt.AdminSecretHint)
 	case errors.Is(err, botmgmt.ErrNotConfigured):
@@ -48,7 +48,7 @@ func writeBotError(w http.ResponseWriter, err error) {
 	case errors.Is(err, botmgmt.ErrNameTaken):
 		writeError(w, http.StatusConflict, "BOT_NAME_TAKEN", err.Error())
 	case errors.Is(err, botmgmt.ErrNotFound):
-		writeError(w, http.StatusNotFound, "BOT_NOT_FOUND", "bot not found")
+		writeError(w, http.StatusNotFound, "BOT_NOT_FOUND", "MBot not found")
 	case errors.Is(err, botmgmt.ErrInvalidInput):
 		writeError(w, http.StatusBadRequest, "INVALID_BOT_SETTINGS", err.Error())
 	case errors.Is(err, botmgmt.ErrDisabled):
@@ -88,7 +88,7 @@ func writeBotUserError(w http.ResponseWriter, r *http.Request, principal *auth.M
 			"client_message_id", clientMessageID,
 		)
 	}
-	status, code, message := http.StatusBadGateway, "MACLAWSRV_REQUEST_FAILED", "bot service is unavailable, contact the administrator"
+	status, code, message := http.StatusBadGateway, "MACLAWSRV_REQUEST_FAILED", "MBot service is unavailable, contact the administrator"
 	switch {
 	case desktopbot.IsDesktopAsleep(err):
 		status, code, message = http.StatusConflict, desktopbot.CodeDesktopAsleep, "桌面在休眠"
@@ -105,9 +105,9 @@ func writeBotUserError(w http.ResponseWriter, r *http.Request, principal *auth.M
 		errors.Is(err, botmgmt.ErrSrvNotFound):
 		// 502: the turn may or may not have reached MaClawSrv.
 	case errors.Is(err, botmgmt.ErrNotFound):
-		status, code, message = http.StatusNotFound, "BOT_NOT_FOUND", "bot not found"
+		status, code, message = http.StatusNotFound, "BOT_NOT_FOUND", "MBot not found"
 	case errors.Is(err, botmgmt.ErrInvalidInput):
-		status, code, message = http.StatusBadRequest, "INVALID_BOT_SETTINGS", "invalid bot settings"
+		status, code, message = http.StatusBadRequest, "INVALID_BOT_SETTINGS", "invalid MBot settings"
 	case errors.Is(err, botmgmt.ErrDisabled):
 		status, code, message = http.StatusForbidden, "BOT_DISABLED", botmgmt.DisabledMessage
 	case errors.Is(err, botmgmt.ErrRunNotRunning):
@@ -156,7 +156,7 @@ func writeBotUserError(w http.ResponseWriter, r *http.Request, principal *auth.M
 func GetBotSettingsAdminHandler(svc *botmgmt.Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if svc == nil {
-			writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "bot settings store is unavailable")
+			writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "MBot settings store is unavailable")
 			return
 		}
 		view, err := svc.View(r.Context(), botTenantID(r))
@@ -172,7 +172,7 @@ func GetBotSettingsAdminHandler(svc *botmgmt.Service) http.HandlerFunc {
 func PutBotSettingsAdminHandler(svc *botmgmt.Service, audit store.AdminAuditRepository) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if svc == nil {
-			writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "bot settings store is unavailable")
+			writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "MBot settings store is unavailable")
 			return
 		}
 		var in struct {
@@ -181,7 +181,7 @@ func PutBotSettingsAdminHandler(svc *botmgmt.Service, audit store.AdminAuditRepo
 			AdminSecret *string `json:"admin_secret"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-			writeError(w, http.StatusBadRequest, "INVALID_BOT_SETTINGS", "invalid bot settings")
+			writeError(w, http.StatusBadRequest, "INVALID_BOT_SETTINGS", "invalid MBot settings")
 			return
 		}
 		token := ""
@@ -230,12 +230,12 @@ func writeBotSettings(w http.ResponseWriter, r *http.Request, svc *botmgmt.Servi
 func PatchBotSettingsAdminHandler(svc *botmgmt.Service, audit store.AdminAuditRepository) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if svc == nil {
-			writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "bot settings store is unavailable")
+			writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "MBot settings store is unavailable")
 			return
 		}
 		raw, err := io.ReadAll(io.LimitReader(r.Body, 4096))
 		if err != nil {
-			writeError(w, http.StatusBadRequest, "INVALID_BOT_SETTINGS", "invalid bot settings")
+			writeError(w, http.StatusBadRequest, "INVALID_BOT_SETTINGS", "invalid MBot settings")
 			return
 		}
 		limit, err := optionalLimitPatch(raw, "default_desktop_bot_limit")
@@ -262,7 +262,7 @@ func PatchBotSettingsAdminHandler(svc *botmgmt.Service, audit store.AdminAuditRe
 func PutBotSrvLinkAdminHandler(svc *botmgmt.Service, audit store.AdminAuditRepository) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if svc == nil {
-			writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "bot settings store is unavailable")
+			writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "MBot settings store is unavailable")
 			return
 		}
 		var in botmgmt.SrvLinkInput
@@ -293,7 +293,7 @@ func PutBotSrvLinkAdminHandler(svc *botmgmt.Service, audit store.AdminAuditRepos
 func DeleteBotSrvLinkAdminHandler(svc *botmgmt.Service, audit store.AdminAuditRepository) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if svc == nil {
-			writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "bot settings store is unavailable")
+			writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "MBot settings store is unavailable")
 			return
 		}
 		id := strings.TrimSpace(r.PathValue("id"))
@@ -312,7 +312,7 @@ func DeleteBotSrvLinkAdminHandler(svc *botmgmt.Service, audit store.AdminAuditRe
 func PutBotLLMSettingsAdminHandler(svc *botmgmt.Service, audit store.AdminAuditRepository) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if svc == nil {
-			writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "bot settings store is unavailable")
+			writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "MBot settings store is unavailable")
 			return
 		}
 		var in struct {
@@ -322,7 +322,7 @@ func PutBotLLMSettingsAdminHandler(svc *botmgmt.Service, audit store.AdminAuditR
 			Roles                  *botmgmt.LLMRoles          `json:"roles"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-			writeError(w, http.StatusBadRequest, "INVALID_BOT_SETTINGS", "invalid bot settings")
+			writeError(w, http.StatusBadRequest, "INVALID_BOT_SETTINGS", "invalid MBot settings")
 			return
 		}
 		view, err := svc.SaveLLMSettings(r.Context(), botTenantID(r), in.Current, in.Providers, in.SystemFreeCreditsLimit, in.Roles)
@@ -356,7 +356,7 @@ func PutBotLLMSettingsAdminHandler(svc *botmgmt.Service, audit store.AdminAuditR
 func PostBotLLMVisionAdminHandler(svc *botmgmt.Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if svc == nil {
-			writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "bot settings store is unavailable")
+			writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "MBot settings store is unavailable")
 			return
 		}
 		var in struct {
@@ -386,7 +386,7 @@ func PostBotLLMVisionAdminHandler(svc *botmgmt.Service) http.HandlerFunc {
 func PostBotLLMModelsAdminHandler(svc *botmgmt.Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if svc == nil {
-			writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "bot settings store is unavailable")
+			writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "MBot settings store is unavailable")
 			return
 		}
 		var in botmgmt.LLMModelsInput
@@ -398,7 +398,7 @@ func PostBotLLMModelsAdminHandler(svc *botmgmt.Service) http.HandlerFunc {
 		if err != nil {
 			switch {
 			case errors.Is(err, botmgmt.ErrSettingsUnavailable):
-				writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "bot settings store is unavailable")
+				writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "MBot settings store is unavailable")
 			case errors.Is(err, botmgmt.ErrInvalidInput):
 				writeError(w, http.StatusBadRequest, "INVALID_BOT_SETTINGS", err.Error())
 			default:
@@ -418,7 +418,7 @@ func PostBotLLMModelsAdminHandler(svc *botmgmt.Service) http.HandlerFunc {
 func TestBotConnectionAdminHandler(svc *botmgmt.Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if svc == nil {
-			writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "bot settings store is unavailable")
+			writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "MBot settings store is unavailable")
 			return
 		}
 		count, err := svc.TestConnection(r.Context(), botTenantID(r))
@@ -434,12 +434,12 @@ func TestBotConnectionAdminHandler(svc *botmgmt.Service) http.HandlerFunc {
 func PostBotGrantAdminHandler(svc *botmgmt.Service, audit store.AdminAuditRepository) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if svc == nil {
-			writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "bot settings store is unavailable")
+			writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "MBot settings store is unavailable")
 			return
 		}
 		var in botmgmt.Grant
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-			writeError(w, http.StatusBadRequest, "INVALID_BOT_SETTINGS", "invalid bot settings")
+			writeError(w, http.StatusBadRequest, "INVALID_BOT_SETTINGS", "invalid MBot settings")
 			return
 		}
 		grant, err := svc.CreateGrant(r.Context(), botTenantID(r), in)
@@ -464,12 +464,12 @@ func PostBotGrantAdminHandler(svc *botmgmt.Service, audit store.AdminAuditReposi
 func PatchBotGrantAdminHandler(svc *botmgmt.Service, audit store.AdminAuditRepository) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if svc == nil {
-			writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "bot settings store is unavailable")
+			writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "MBot settings store is unavailable")
 			return
 		}
 		raw, err := io.ReadAll(io.LimitReader(r.Body, 4096))
 		if err != nil {
-			writeError(w, http.StatusBadRequest, "INVALID_BOT_SETTINGS", "invalid bot settings")
+			writeError(w, http.StatusBadRequest, "INVALID_BOT_SETTINGS", "invalid MBot settings")
 			return
 		}
 		limit, err := desktopBotLimitPatch(raw)
@@ -525,7 +525,7 @@ func optionalLimitPatch(raw []byte, field string) (*int, error) {
 func ForceDeleteBotAdminHandler(svc *botmgmt.Service, audit store.AdminAuditRepository) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if svc == nil {
-			writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "bot settings store is unavailable")
+			writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "MBot settings store is unavailable")
 			return
 		}
 		id := strings.TrimSpace(r.PathValue("id"))
@@ -556,7 +556,7 @@ func ForceDeleteBotAdminHandler(svc *botmgmt.Service, audit store.AdminAuditRepo
 func DeleteBotGrantAdminHandler(svc *botmgmt.Service, audit store.AdminAuditRepository) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if svc == nil {
-			writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "bot settings store is unavailable")
+			writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "MBot settings store is unavailable")
 			return
 		}
 		grantID := r.PathValue("id")

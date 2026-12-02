@@ -31,7 +31,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/desktopbot"
 )
 
-const desktopBotDisabledMessage = "服务器没有开通bot功能"
+const desktopBotDisabledMessage = "服务器没有开通MBot功能"
 
 // desktopBotRelayResult is one Hub reply for a bot message.
 // A desktop address is not a handoff unless the person has the keyboard
@@ -80,6 +80,11 @@ type desktopBotRelayResult struct {
 	TaskOutcome string
 	// Session is the srv conversation Hub admitted this turn into.
 	Session string
+	// DeliveryID is the ack key for a terminal outcome that never became a
+	// desktop run, such as a queued intent that expired before dispatch. Hub's
+	// queue outcome is keyed by the client message id, while real runs use
+	// their run id and leave this empty.
+	DeliveryID string
 	// RoutedVia/RoutedTitle are the server's routing decision when the page
 	// named no conversation ("sticky" or "content", and the task's title).
 	// The page only shows them.
@@ -1191,15 +1196,39 @@ const desktopRunSeparator = "\x00"
 var (
 	activeDesktopRunsMu sync.Mutex
 	activeDesktopRuns   = make(map[string]*ActiveDesktopRun)
-	// shownDesktopRuns is a run this process has already put on screen. The
-	// next pull must not append it again. It is not an ack: a crash before
-	// the ack still leaves the result for the next time this GUI starts.
-	shownDesktopRuns = map[string]struct{}{}
+	// shownDesktopRuns is a delivery currently inside the frontend-confirm
+	// window. It is not an ack: only the frontend may ack after writing the
+	// result into the transcript. If that confirmation never arrives the mark
+	// ages out and a later pull offers the result again.
+	shownDesktopRuns = map[string]time.Time{}
 	ackedDesktopRuns = map[string]struct{}{}
+	// shownDesktopDeliveryPayloads is the exact event payload prepared for an
+	// unacked delivery. Re-emission must reuse it: the first preparation may
+	// already have written attachment bytes to disk, and preparing copies on
+	// every retry would fill the bot-files folder while the frontend is still
+	// unable to confirm persistence.
+	shownDesktopDeliveryPayloads = map[string]shownDesktopDeliveryPayload{}
 )
 
 func desktopRunKey(botID, runID string) string {
 	return strings.TrimSpace(botID) + desktopRunSeparator + strings.TrimSpace(runID)
+}
+
+type shownDesktopDeliveryPayload struct {
+	Fingerprint string
+	Payload     string
+}
+
+// desktopDeliveryFingerprint separates two different terminal payloads that
+// happen to share a run id in tests or in a rebuilt Hub. The owner is part of
+// it because the session key in the prepared event is owner-specific.
+func desktopDeliveryFingerprint(owner string, item desktopBotDelivery) string {
+	raw, err := json.Marshal(item)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(append([]byte(strings.TrimSpace(owner)+desktopRunSeparator), raw...))
+	return hex.EncodeToString(sum[:])
 }
 
 // registerActiveDesktopRun records a turn that has been sent and accepted.
@@ -1854,24 +1883,23 @@ func (a *App) finishDesktopBotTask(requestID, sessionKey, botID, text, phase str
 	if desktopBotResultSink != nil {
 		desktopBotResultSink(resp)
 	}
-	// Show the reply, then ack. Acking first drops the result if this process
-	// dies between the two: the next start would see it as already delivered
-	// and never push it. The run stays in the active map until this function
-	// returns, so a pull already in flight skips it; noting it shown covers
-	// the pull that starts after this returns and before the ack lands. A
-	// transport failure is not acked.
+	// Show the reply, but do not ack here. EventsEmit is only a one-way handoff
+	// to the page; Hub's delivered mark is reserved for the frontend callback
+	// after the transcript write. If the listener is absent or the page is
+	// reloading, the run stays pending and a later pull offers it again.
 	resp.trayTaskName = trayTaskLabelFromCommand(text)
 	// The page keeps the run id on the settled bubble, so another client's
 	// copy of the same result (delivery or sync) is recognised as this one.
-	resp.RunID = strings.TrimSpace(run.RunID)
+	deliveryID := strings.TrimSpace(run.RunID)
+	if deliveryID == "" {
+		deliveryID = strings.TrimSpace(result.DeliveryID)
+	}
+	resp.RunID = deliveryID
 	resp.Conversation = strings.TrimSpace(result.Session)
 	resp.RoutedVia, resp.RoutedTitle = result.RoutedVia, result.RoutedTitle
-	a.emitAIAssistantResponse(requestID, resp)
-	if err == nil && strings.TrimSpace(run.RunID) != "" {
-		noteDesktopRunShown(botID, run.RunID)
-		if a.ackDesktopBotDelivery(botID, run.RunID) {
-			noteDesktopRunAcked(botID, run.RunID)
-		}
+	emitted := a.emitAIAssistantResponse(requestID, resp)
+	if err == nil && emitted && deliveryID != "" {
+		noteDesktopRunShown(botID, deliveryID)
 	}
 	// The run is terminal now, so the server has already reaped its supplements
 	// and their states are final. A turn that ended to ask a question is not:
@@ -2108,6 +2136,16 @@ func (a *App) pollDesktopBotQueue(ctx context.Context, botID, clientMessageID st
 	}
 }
 
+// desktopQueueOutcomeResult turns a queued intent's give-up into the same
+// kind of visible terminal turn a run would have produced. The outcome must
+// be send_to_user, not prose: prose-only text is intentionally invisible and
+// would consume the person's message without telling them it did not run.
+func (a *App) desktopQueueOutcomeResult(outcome, requestID string) (desktopBotRelayResult, error) {
+	result, err := a.desktopRelayFromWire("", outcome, "", "", "", "", "", "", false, nil, nil, "", "awaiting_user")
+	result.DeliveryID = strings.TrimSpace(requestID)
+	return result, err
+}
+
 func (a *App) relayDesktopBot(ctx context.Context, botID, text, phase, requestID string) (desktopBotRelayResult, error) {
 	if desktopBotRelayOverride != nil {
 		return desktopBotRelayOverride(ctx, botID, text, phase)
@@ -2274,7 +2312,7 @@ func (a *App) relayDesktopBot(ctx context.Context, botID, text, phase, requestID
 			return desktopBotRelayResult{}, pollErr
 		}
 		if outcome != "" {
-			result, wireErr := a.desktopRelayFromWire(outcome, "", "", "", "", "", "", "", false, nil, nil, "", "")
+			result, wireErr := a.desktopQueueOutcomeResult(outcome, requestID)
 			return result, wireErr
 		}
 		if runID == "" {

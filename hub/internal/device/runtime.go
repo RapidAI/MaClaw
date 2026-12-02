@@ -535,6 +535,36 @@ func (s *Service) SendToMachine(machineID string, msg any) error {
 	return nil
 }
 
+// FanoutControlEvent delivers one control message to every live desktop in
+// the tenant. MaClaw Help has no machine id, so a list update cannot go
+// through SendToMachine(""). The connection ids are copied under the read
+// lock and sent after it is released.
+func (s *Service) FanoutControlEvent(tenantID string, msg any) error {
+	if s == nil || s.runtime == nil {
+		return nil
+	}
+	tenantID = store.NormalizeTenantID(tenantID)
+	s.runtime.mu.RLock()
+	ids := make([]string, 0)
+	for id, conn := range s.runtime.desktopsByMachine {
+		if conn == nil || conn.Conn == nil {
+			continue
+		}
+		if store.NormalizeTenantID(conn.TenantID) != tenantID {
+			continue
+		}
+		ids = append(ids, id)
+	}
+	s.runtime.mu.RUnlock()
+	var first error
+	for _, id := range ids {
+		if err := s.SendToMachine(id, msg); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
+}
+
 // DrainPendingMessages delivers all buffered messages for a machine that
 // were queued while it was offline. Called after MarkOnline to ensure the
 // machine receives messages sent during Hub redeployment.

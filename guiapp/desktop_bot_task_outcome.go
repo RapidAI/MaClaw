@@ -25,5 +25,5 @@ func desktopTaskOutcomeNotDone(outcome string) bool {
 // not a handed-off job the watcher still owns.
 func desktopTaskOutcomeNeedsReport(outcome string) bool {
 	o := desktopTaskOutcomeOf(outcome)
-	return o != "done" && o != "running"
+	return o != "" && o != "done" && o != "running"
 }

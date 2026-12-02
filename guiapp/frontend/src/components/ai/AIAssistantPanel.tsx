@@ -2914,12 +2914,15 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
         }
         prevCodingInterruptRef.current = { key: codingInterruptScopeKey, pending, conflicts, reconnect };
     }, [isPureCodingEnvironment, codingInterruptScopeKey, codingPendingApproval, codingConflictCount, remoteCodingNeedsReconnect]);
-    const showChatUI = isLocalTabActive || isProjectTabActive || isExpertTabActive;
     // A mirrored remote/cloud session covers whatever local tab is active, so
     // the type-ahead queue key follows it — entries typed while a cloud task
     // runs belong to that task, the same way local entries belong to the
     // active tab's session.
     const remoteChat = useRemoteAssistantSession();
+    // The cover must also cover VE/group tabs: the chat column is the only
+    // place the remote view renders, and a VE active tab would otherwise keep
+    // it hidden (the task-list cloud row then opens "nothing").
+    const showChatUI = !!remoteChat || isLocalTabActive || isProjectTabActive || isExpertTabActive;
     const remoteQueueSessionKey = remoteChat ? `remote-control:${remoteChat.grantId}:${remoteChat.projectPath}` : '';
     const activeSessionKey = isProjectTabActive && activeTab.projectPath
         ? (activeTab.sessionKey || expertSessionForProjectTask(taskListProp, activeTab.projectPath) || `desktop-user:${activeTab.projectPath}`)
@@ -5896,18 +5899,14 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
     // Keep active workflow and preview surfaces out of the welcome landing.
     const workflowExecutionActive = workflowState.active || workflowCurrentPhaseRunning || workflowState.splitMode || codePreviewState.active || showAgentView || codingConflictOpen;
     const landing = canShowWorkbenchLanding({ enabled: startOnWorkbenchHome, requested: workbenchHomeRequested, local: isLocalTabActive, coding: isPureCodingEnvironment, activeTask: !!activeAssistantTaskProp, progress: displayProgressMessages.length, thinking: showThinkingState, processing: showProcessingState, preparing: activeProjectPreparing, form: workflowAwaitingForm, generating: workflowFormGeneratingDocument, review: workflowAwaitingReview, starting: !!workflowStartingLabel, queue: queue.length, editing: queueEditDraftActive, interacted: queueInteractionStarted, workflowActive: workflowExecutionActive });
-    // The local tab is the new-task guide, not a task page. A leftover local
-    // transcript stays off screen until a turn is running, or a card still
-    // needs a reply (resume, recover, or confirm).
-    const localNeedsReply = displayMessages.some((message: ChatMessage) =>
-        (message.unfinishedSlot?.actions?.length ?? 0) > 0
-        || (message.recoverableSession?.actions?.length ?? 0) > 0
-        || (!!message.confirmation && message.confirmation.status !== "confirmed" && message.confirmation.status !== "cancelled"));
-    const localIdleGuide = isLocalTabActive && !recordingActive && !liveWorkActive && !showThinkingState && !showProcessingState && !localNeedsReply;
+    // The local tab is the new-task wizard, not a task. Stored recovery
+    // cards and leftover transcripts do not turn it into an execution page.
+    // A live turn still paints so it can be stopped.
+    const localIdleGuide = isLocalTabActive && !recordingActive && !liveWorkActive && !showThinkingState && !showProcessingState;
     const showWelcomeViewBase = ready && !onboardingIncomplete && !activeAssistantTaskProp && !workflowExecutionActive && (localIdleGuide || (conversationArchive.earlierCount === 0 && (landing || (otherMessages.length === 0 && displayProgressMessages.length === 0 && !showThinkingState && !showProcessingState && !activeProjectPreparing && !workflowAwaitingForm && !workflowFormGeneratingDocument && !workflowAwaitingReview && !workflowStartingLabel && queue.length === 0 && !queueEditDraftActive && !queueInteractionStarted && (isLocalTabActive || (isProjectTabActive && !isPureCodingEnvironment))))));
     const taskCreatedTimestamp = displayMessages.find((message: ChatMessage) => message.role === "user")?.timestamp ?? displayMessages[0]?.timestamp;
     const taskCreatedLabel = formatTaskCreatedAt(taskCreatedTimestamp, lang);
-    const pendingUnfinishedStatus = latestPendingUnfinishedStatus(displayMessages);
+    const pendingUnfinishedStatus = isLocalTabActive ? "" : latestPendingUnfinishedStatus(displayMessages);
     const assistantTurnIncomplete = latestAssistantTurnIncomplete(displayMessages);
     const taskExecutionStatus = useMemo(() => resolveTaskExecutionStatus({
         lang,
@@ -6627,6 +6626,13 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
     codingGateHoldRef.current = !!wizardScreen;
     const newTaskHome = showWelcomeView || wizardScreen;
     const separateGuide = wizardScreen && !isLocalTabActive;
+    // The chat column must also paint while a cover is up over a VE/group
+    // tab: the column is the only place the mirrored remote view and the
+    // wizard render, and a VE active tab would otherwise keep both hidden
+    // (a task-list cloud row or 新建任务 would then visibly do nothing).
+    const showChatColumn = showChatUI || wizardScreen;
+    // The same covers hide the VE/group panes (they stay mounted underneath).
+    const conversationPanesCovered = !!remoteChat || separateGuide;
     const warmupChrome = !ready && !onboardingIncomplete && !showWelcomeView;
     const startupWarmup = warmupChrome && isLocalTabActive;
     const separateGuideWasRef = useRef(false);
@@ -7570,7 +7576,7 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
             }} lang={lang} recordingTabId={skillRecordingTabId} />
             </div>
             {tabLimitError && <div data-testid="ai-tab-limit-error" style={{ padding: "6px 12px", fontSize: 12, color: t.errorText, background: t.errorBg, borderBottom: `1px solid ${t.errorBorder}`, textAlign: "center" }}>{tabLimitError}</div>}
-            {showChatUI && (
+            {showChatColumn && (
             <div className="aap-chat-column" data-testid="ai-chat-column" data-search-open={projectSearch.open ? "true" : undefined}>
                 {!remoteChat && isPureCodingEnvironment && (
                     <CodingWorkbenchControlPanel
@@ -8350,7 +8356,7 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                 ) : undefined} updateInputValue={updateInputValue} voiceInput={voiceInput} />}
             </div>
             )}
-            <AssistantActiveTabContent activeTab={activeTab} tabs={tabState.tabs} isLocalTabActive={isLocalTabActive} isProjectTabActive={isProjectTabActive} lang={lang} theme={t} getTabState={getTabState} saveTabState={saveTabState} onAddParticipantToTab={addParticipantToTab} conversationChrome={conversationChrome} />
+            <AssistantActiveTabContent activeTab={activeTab} tabs={tabState.tabs} isLocalTabActive={isLocalTabActive} isProjectTabActive={isProjectTabActive} coverActive={conversationPanesCovered} lang={lang} theme={t} getTabState={getTabState} saveTabState={saveTabState} onAddParticipantToTab={addParticipantToTab} conversationChrome={conversationChrome} />
             {cloudGitConnectOpen && remoteChat?.cloudGit ? (
                 <CloudGitConnectDialog lang={lang} instanceId={cloudAssistantInstanceId()} onClose={() => setCloudGitConnectOpen(false)} />
             ) : null}

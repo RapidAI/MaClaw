@@ -1,5 +1,5 @@
 import { EventsOn } from '../../../wailsjs/runtime';
-import { PostDesktopBotCross, SpeakDesktopBotReply } from '../../../wailsjs/go/main/App';
+import { AckDesktopBotDelivery, PostDesktopBotCross, SpeakDesktopBotReply } from '../../../wailsjs/go/main/App';
 import { desktopBotLine } from './desktopBotAck';
 import { startDesktopBotSync } from './desktopBotSync';
 import { desktopTurnFromPayload, isDesktopBotFiller } from './visibleDesktopTurn';
@@ -14,6 +14,7 @@ import {
     markDesktopBotNotice,
     messagesForBot,
     notePendingBotDesktop,
+    persistedBotMessages,
     personaForBot,
     saveBotMessages,
     settlePendingBotReply,
@@ -114,6 +115,62 @@ export function askFrom(data: Record<string, unknown>): DesktopBotAsk | undefine
     return { inputType, secretName, question, options };
 }
 
+
+const desktopDeliveryAcked = new Set<string>();
+const desktopDeliveryAcking = new Set<string>();
+
+function desktopDeliveryAckKey(userId: string, botId: string, runId: string): string {
+    return `${userId.trim()}\0${botId.trim()}\0${runId.trim()}`;
+}
+
+export function clientMessageIDFrom(data: Record<string, unknown>): string {
+    return String(data.client_message_id || data.ClientMessageID || '').trim();
+}
+
+export function runIDFrom(data: Record<string, unknown>): string {
+    return String(data.run_id || data.RunID || '').trim();
+}
+
+// The backend event is only a transport. Hub's delivered mark is written
+// after this transcript write, so a reload before the listener runs cannot
+// make Hub forget a result nobody saw.
+export function confirmDesktopBotDelivery(botId: string, runId: string, userId = '') {
+    botId = (botId || '').trim();
+    runId = (runId || '').trim();
+    if (!botId || !runId) return;
+    const key = desktopDeliveryAckKey(userId, botId, runId);
+    if (desktopDeliveryAcked.has(key) || desktopDeliveryAcking.has(key)) return;
+    desktopDeliveryAcking.add(key);
+    void AckDesktopBotDelivery(botId, runId)
+        .then(() => { desktopDeliveryAcked.add(key); })
+        .catch(() => undefined)
+        .finally(() => { desktopDeliveryAcking.delete(key); });
+}
+
+export function desktopBotRunPersisted(userId: string, botId: string, requestId: string, runId: string): boolean {
+    const request = (requestId || '').trim();
+    const run = (runId || '').trim();
+    if (!run) return false;
+    // The pending intake row often already carries requestId before the run
+    // finishes. That is not the result. Ack only once the durable transcript
+    // has a settled row carrying this delivery's run/result key.
+    return persistedBotMessages(userId, botId).some(item => {
+        if (item.pending === true) return false;
+        // Run id is the strongest key once present. A result written by an
+        // older build may predate runId on transcript rows; its exact client
+        // message id is still enough to recognise the durable copy and avoid
+        // re-answering it forever after upgrade.
+        if (item.runId === run) return true;
+        return !!request && !item.runId && item.requestId === request;
+    });
+}
+
+export function confirmDesktopBotDeliveryIfPersisted(userId: string, botId: string, requestId: string, runId: string, allowInvisible = false) {
+    if (!runId) return;
+    if (!allowInvisible && !desktopBotRunPersisted(userId, botId, requestId, runId)) return;
+    confirmDesktopBotDelivery(botId, runId, userId);
+}
+
 let desktopBotResultBound = false;
 
 export function bindDesktopBotResultStore() {
@@ -197,8 +254,13 @@ export function handleDesktopBotResult(payload: unknown) {
     const shotPaths = result.failed ? undefined : shotPathsFrom(data);
     const attachmentIds = result.failed ? undefined : attachmentIdsFrom(data);
     const ask = askFrom(data);
+    const correlationId = clientMessageIDFrom(data) || requestId;
+    const runId = runIDFrom(data);
     if (!turnHasVisibleResult(result, ask, images, shotPaths, attached, attachmentIds)) {
-        dropPendingBotReply(resultUser, resultBot, requestId);
+        dropPendingBotReply(resultUser, resultBot, correlationId);
+        // An intentionally silent terminal turn is still consumed. There is no
+        // user-visible result to lose, so it can be acked without a transcript row.
+        confirmDesktopBotDeliveryIfPersisted(resultUser, resultBot, correlationId, runId, true);
         return;
     }
     const shown = sentenceForTurn(result, ask);
@@ -209,15 +271,26 @@ export function handleDesktopBotResult(payload: unknown) {
         userControl: screen.userControl,
         attentionReason: screen.reason,
         askUser: ask,
-        requestId,
+        requestId: correlationId,
         images,
         shotPaths,
         attachmentIds,
         files: attached.files,
         localPaths: attached.localPaths,
-        runId: String(data.run_id || data.RunID || '').trim() || undefined,
+        runId: runId || undefined,
         conversation: conversationFrom(data),
     });
+    // The workspace may have won the same event and already written this row.
+    // Either way, acknowledgement happens only after the shared transcript
+    // contains the result (settlePendingBotReply is synchronous). A failed
+    // turn is special: the workspace may replace the raw failure with a
+    // persona-written line after all listeners run. Defer that recheck to the
+    // next task so an overwritten still-pending row is not acked as visible.
+    if (result.failed && !ask && typeof window !== 'undefined') {
+        window.setTimeout(() => confirmDesktopBotDeliveryIfPersisted(resultUser, resultBot, correlationId, runId), 0);
+    } else {
+        confirmDesktopBotDeliveryIfPersisted(resultUser, resultBot, correlationId, runId);
+    }
     // Voice readback: the backend speaks `spoken` only when
     // bot_voice_readback_enabled + tts_enabled are both on, so calling here
     // unconditionally costs one no-op binding call when it is off. Option
@@ -253,27 +326,40 @@ export function handleDesktopBotReport(payload: unknown) {
     const shotPaths = result.failed ? undefined : shotPathsFrom(data);
     const attachmentIds = result.failed ? undefined : attachmentIdsFrom(data);
     const ask = askFrom(data);
-    if (!turnHasVisibleResult(result, ask, images, shotPaths, attached, attachmentIds)) return;
     const reportUser = sessionKey.slice(0, split);
     const reportBot = sessionKey.slice(split + 1);
+    const correlationId = delivery ? clientMessageIDFrom(data) : '';
+    const resultRequestId = correlationId || requestId;
+    const runId = runIDFrom(data);
+    if (!turnHasVisibleResult(result, ask, images, shotPaths, attached, attachmentIds)) {
+        if (delivery) confirmDesktopBotDeliveryIfPersisted(reportUser, reportBot, resultRequestId, runId, true);
+        return;
+    }
     const sentence = sentenceForTurn(result, ask);
-    appendDesktopBotReport(reportUser, reportBot, {
+    const patch = {
         content: delivery ? deliveryAnswering(sentence, String(data.task || data.Task || ''), messagesForBot(reportUser, reportBot)) : sentence,
         failed: result.failed,
         handoffUrl: screen.userControl || screen.reason ? screen.url : '',
         userControl: screen.userControl,
         attentionReason: screen.reason,
         askUser: ask,
-        requestId,
+        requestId: resultRequestId,
         images,
         shotPaths,
         attachmentIds,
         files: attached.files,
         localPaths: attached.localPaths,
         phase: reportedTurnPhase(data),
-        runId: String(data.run_id || data.RunID || '').trim() || undefined,
+        runId: runId || undefined,
         conversation: conversationFrom(data),
-    });
+    };
+    // A pulled delivery can belong to a pending bubble this page wrote before
+    // a reload. The original client message id is exact correlation; only when
+    // no such pending row exists is this an out-of-band report appended as a
+    // new assistant message.
+    const settled = correlationId ? settlePendingBotReply(reportUser, reportBot, { ...patch, content: sentence }) : '';
+    if (!settled) appendDesktopBotReport(reportUser, reportBot, patch);
+    if (delivery) confirmDesktopBotDeliveryIfPersisted(reportUser, reportBot, resultRequestId, runId);
 }
 
 export function imagesFrom(data: Record<string, unknown>) {

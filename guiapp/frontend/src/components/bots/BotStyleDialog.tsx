@@ -50,10 +50,10 @@ function labelsFor(lang: string) {
 const PART_NAMES: Record<string, [string, string]> = {
     facts: ['Facts', '事实'],
     honesty: ['Honesty', '诚实'],
-    mainbot_lead: ['Main-bot lead', '主 Bot 开场'],
+    mainbot_lead: ['Main MBot lead', '主 MBot 开场'],
     progress: ['Progress updates', '进度播报'],
     quiet: ['Quiet mode', '安静模式'],
-    subbot_speech: ['Sub-bot speech', '子 Bot 说话'],
+    subbot_speech: ['Sub MBot speech', '子 MBot 说话'],
     voice: ['Voice', '语气'],
 };
 

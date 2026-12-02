@@ -126,7 +126,7 @@ func (s *Service) pushOwnerCapabilities(ctx context.Context, tenantID, hubUserID
 	principal := findPrincipal(rec.Principals, hubUserID)
 	s.mu.Unlock()
 	if principal == nil || strings.TrimSpace(principal.UserID) == "" || strings.TrimSpace(principal.TenantID) == "" {
-		return fmt.Errorf("bot account is not provisioned yet; the choice is saved and applies on the next bot open")
+		return fmt.Errorf("MBot account is not provisioned yet; the choice is saved and applies on the next MBot open")
 	}
 	path := "/api/v1/admin/tenants/" + url.PathEscape(principal.TenantID) + "/users/" + url.PathEscape(principal.UserID) + "/config"
 	var current struct {

@@ -7,6 +7,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/goal"
 	"github.com/RapidAI/CodeClaw/corelib/llm"
+	"github.com/RapidAI/CodeClaw/corelib/tool"
 	workflow "github.com/RapidAI/CodeClaw/corelib/workflow/v2"
 )
 
@@ -273,6 +274,102 @@ func TestNoToolBranchRecoversTruncatedWriteFileBeforeFinalize(t *testing.T) {
 	systemMsg, ok := result.Conversation[len(result.Conversation)-1].(map[string]string)
 	if !ok || systemMsg["role"] != "system" || !strings.Contains(systemMsg["content"], "write_file") {
 		t.Fatalf("last message = %#v, want write_file recovery system hint", result.Conversation[len(result.Conversation)-1])
+	}
+}
+
+func TestNoToolBranchDoesNotResumePartialEditAfterRecoveryStops(t *testing.T) {
+	h := &IMMessageHandler{}
+	phase := &agentLoopPhase{TruncationRetries: maxTruncationRetries}
+	conversation := []interface{}{
+		map[string]string{"role": "user", "content": "ship the parser"},
+	}
+	message := "已完成，以下是总结：已处理。"
+	buf := &strings.Builder{}
+
+	result := h.handleAgentLoopNoToolBranch(agentLoopNoToolBranchOptions{
+		UserText:       "ship the parser",
+		MessageContent: message,
+		Choice: llm.Choice{
+			FinishReason:       "length",
+			TruncatedToolNames: []string{"edit_file"},
+			Message:            llm.Message{Role: "assistant", Content: message},
+		},
+		Phase:                    phase,
+		Conversation:             conversation,
+		Tools:                    []map[string]interface{}{toolDef("edit_file", "edit", nil, nil)},
+		LengthContinuationBuffer: buf,
+		RecordSystemMessages:     func(int, []interface{}) {},
+	})
+
+	if result.ContinueLoop {
+		t.Fatal("exhausted edit truncation must not continue from the cutoff")
+	}
+	if !result.ReadyToFinalize {
+		t.Fatal("expected the turn to finish without a prose continuation")
+	}
+	if phase.LengthContinuations != 0 || buf.Len() != 0 {
+		t.Fatalf("text continuation ran: continuations=%d buf=%q", phase.LengthContinuations, buf.String())
+	}
+	if len(result.Conversation) != len(conversation) {
+		t.Fatalf("conversation = %#v, want no continuation hint", result.Conversation)
+	}
+	for _, row := range result.Conversation {
+		msg, _ := row.(map[string]string)
+		if strings.Contains(msg["content"], "Continue from the cutoff") || strings.Contains(strings.ToLower(msg["content"]), "split") {
+			t.Fatalf("edit stop told the model to resume or split: %#v", msg)
+		}
+	}
+	if phase.TruncationBlockedTools["edit_file"] {
+		t.Fatal("edit_file was blocked after recovery stopped")
+	}
+	kept := map[string]bool{}
+	for _, td := range result.Tools {
+		kept[tool.ExtractToolName(td)] = true
+	}
+	if !kept["edit_file"] {
+		t.Fatalf("edit_file left the tool list: %v", kept)
+	}
+}
+
+func TestNoToolBranchStillContinuesTruncatedWriteFileProse(t *testing.T) {
+	h := &IMMessageHandler{}
+	phase := &agentLoopPhase{
+		EssentialTruncationHints:   maxEssentialTruncationHints,
+		TruncationBlockedTools:     map[string]bool{"write_file": true},
+		TruncationBlockedReminders: 2,
+	}
+	conversation := []interface{}{
+		map[string]string{"role": "user", "content": "write a script"},
+	}
+	recorded := false
+
+	result := h.handleAgentLoopNoToolBranch(agentLoopNoToolBranchOptions{
+		UserText:       "write a script",
+		MessageContent: "I'll write the script now:",
+		Choice: llm.Choice{
+			FinishReason:       "length",
+			TruncatedToolNames: []string{"write_file"},
+			Message:            llm.Message{Role: "assistant", Content: "I'll write the script now:"},
+		},
+		Phase:                    phase,
+		Conversation:             conversation,
+		Tools:                    []map[string]interface{}{toolDef("write_file", "write", nil, nil)},
+		LengthContinuationBuffer: &strings.Builder{},
+		RecordSystemMessages:     func(int, []interface{}) { recorded = true },
+	})
+
+	if !result.ContinueLoop {
+		t.Fatal("truncated write_file prose should still continue")
+	}
+	if phase.LengthContinuations != 1 {
+		t.Fatalf("LengthContinuations = %d, want 1", phase.LengthContinuations)
+	}
+	if !recorded || len(result.Conversation) != len(conversation)+1 {
+		t.Fatalf("recorded=%v conversation=%#v", recorded, result.Conversation)
+	}
+	systemMsg, ok := result.Conversation[len(result.Conversation)-1].(map[string]string)
+	if !ok || !strings.Contains(systemMsg["content"], "Continue from the cutoff point") {
+		t.Fatalf("last message = %#v, want prose continuation", result.Conversation[len(result.Conversation)-1])
 	}
 }
 

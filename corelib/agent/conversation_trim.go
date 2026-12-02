@@ -416,24 +416,22 @@ func TrimConversation(msgs []interface{}, tokenLimit int, toolsTokens int, summa
 }
 
 // TruncateToolContentPreservingHandle truncates tool-result content to a
-// head/tail rune window, but keeps a trailing toolresult.HandleFooterMarker
-// footer intact. Cutting the footer would orphan the spilled full result:
-// the model could no longer read it back with read_tool_result. The footer
-// takes the tail budget; it is kept whole even if it alone exceeds the
-// window, because an oversized-but-readable handle beats a lost one.
+// head/tail rune window, but keeps the trailing run of toolresult spill
+// footers intact. A result can carry its own spill and, after it, the spill
+// of an oversized argument body. Keeping only the last footer orphans the
+// earlier one. A footer-shaped quote inside the result is body text: the
+// hits after it are still the result. The host footers sit outside the
+// window, so the tail is still the end of the result body. Footers stay
+// whole even when they exceed the window, because an oversized-but-readable
+// handle beats a lost one.
 func TruncateToolContentPreservingHandle(content string, headRunes, tailRunes int) string {
 	runes := []rune(content)
 	if len(runes) <= headRunes+tailRunes {
 		return content
 	}
 	const sep = "\n…(截断)…\n"
-	if idx := strings.LastIndex(content, toolresult.HandleFooterMarker); idx >= 0 {
-		body := []rune(content[:idx])
-		head := headRunes
-		if head > len(body) {
-			head = len(body)
-		}
-		return string(body[:head]) + sep + content[idx:]
+	if kept, ok := toolresult.PreserveHandleFooters(content, headRunes, tailRunes, sep); ok {
+		return kept
 	}
 	return string(runes[:headRunes]) + sep + string(runes[len(runes)-tailRunes:])
 }

@@ -94,7 +94,7 @@ func newMultiBot(hub multiBotHub, artifactDir string, emit func(string, ...inter
 	reg.SetSelf(multiBotSelfID)
 	reg.Upsert(botregistry.Bot{
 		ID:           multiBotSelfID,
-		Name:         "主 Bot",
+		Name:         "主 MBot",
 		Primary:      true,
 		Location:     botregistry.LocationLocal,
 		Capabilities: append(botregistry.LocalCapabilities(), botregistry.CapCoordinator),
@@ -218,7 +218,7 @@ func (mb *multiBot) hubRelay(ctx context.Context) (string, error) {
 			return strings.TrimSpace(e.ID), nil
 		}
 	}
-	return "", fmt.Errorf("no primary desktop bot is set on this account; mark one as primary in Bot 管理 so the main bot can hand work to the others")
+	return "", fmt.Errorf("no primary desktop bot is set on this account; mark one as primary in MBot管理 so the main bot can hand work to the others")
 }
 
 // ensureWatch starts the background watcher once. It polls fast while any

@@ -366,7 +366,7 @@ func (h *IMMessageHandler) prepareAgentLoopStartState(opts agentLoopStartOptions
 		turnSemantic = ctx.Runtime.SemanticIntent
 		planClosed = ctx.semanticPriorPlanClosed
 	}
-	conversationStart := h.buildAgentLoopConversationStart(loopID, opts.UserID, userText, systemPrompt, opts.Platform, attachments, cfg, opts.History, opts.PriorReplanCount, recorderBundle.Recorder, tools, opts.SendProgress, allowLocalAttachmentStaging, turnSemantic, planClosed)
+	conversationStart := h.buildAgentLoopConversationStart(loopID, opts.UserID, userText, systemPrompt, opts.Platform, attachments, cfg, opts.History, opts.PriorReplanCount, recorderBundle.Recorder, tools, opts.SendProgress, allowLocalAttachmentStaging, turnSemantic, planClosed, ctx)
 	if telemetry != nil {
 		telemetry.PreLLMConversationElapsed = conversationStart.Elapsed
 	}

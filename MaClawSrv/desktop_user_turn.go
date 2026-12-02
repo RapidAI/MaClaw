@@ -155,7 +155,7 @@ func desktopTakeMetaSecrets(meta map[string]string) map[string]string {
 func desktopResumeText(goal, name, said string) string {
 	text := "继续原来的任务，不要另起一件。\n原来的任务：\n" + goal +
 		"\n用户已经把 " + name + " 保存在这台电脑上。它在环境变量 " + name +
-		" 里。用 $" + name + "，不要打印它的值，不要在磁盘或其他机器人的目录里寻找它，也不要再向用户索要。"
+		" 里。用 $" + name + "，不要打印它的值，不要在磁盘或其他 MBot 的目录里寻找它，也不要再向用户索要。"
 	if said = strings.TrimSpace(said); said != "" {
 		text += "\n用户这次说：" + said
 	}

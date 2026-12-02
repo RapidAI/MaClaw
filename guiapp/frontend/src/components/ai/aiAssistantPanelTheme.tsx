@@ -157,7 +157,9 @@ export type AssistantInputIconName =
     | "alertCircle"
     | "terminal"
     | "globe"
-    | "folder";
+    | "folder"
+    | "play"
+    | "pause";
 
 export function AssistantInputIcon({ name, size = 17 }: { name: AssistantInputIconName; size?: number }) {
     const common = {
@@ -324,6 +326,17 @@ export function AssistantInputIcon({ name, size = 17 }: { name: AssistantInputIc
             {name === "folder" && (
                 <>
                     <path {...common} d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z" />
+                </>
+            )}
+            {/* 立即运行 — 实心三角（fill 提高辨识度） */}
+            {name === "play" && (
+                <path d="M8 5.5v13a1 1 0 0 0 1.53.85l10.2-6.5a1 1 0 0 0 0-1.7L9.53 4.65A1 1 0 0 0 8 5.5Z" fill="currentColor" stroke="none" />
+            )}
+            {/* 暂停 — 双竖条 */}
+            {name === "pause" && (
+                <>
+                    <rect {...common} x="7" y="5" width="3.4" height="14" rx="1.2" />
+                    <rect {...common} x="13.6" y="5" width="3.4" height="14" rx="1.2" />
                 </>
             )}
         </svg>

@@ -71,16 +71,18 @@ func (h *IMMessageHandler) createMaxRoundsUnfinishedSlot(userID string, history 
 	if originalTask == "" {
 		return
 	}
+	projectPath := h.effectiveWorkingDirForUser(userID)
+	owner := unfinishedSlotOwnerForGuide(userID, projectPath)
 	slotID := fmt.Sprintf("maxround-%d", time.Now().UnixMilli())
-	h.memory.UpsertUnfinishedSlot(userID, &agent.UnfinishedTaskSlot{
+	h.memory.UpsertUnfinishedSlot(owner, &agent.UnfinishedTaskSlot{
 		SlotID:       slotID,
-		UserID:       userID,
-		ProjectPath:  h.effectiveWorkingDirForUser(userID),
+		UserID:       owner,
+		ProjectPath:  projectPath,
 		Status:       agent.UnfinishedTaskSlotStatusMaxRoundsReached,
 		LastTask:     originalTask,
 		Summary:      extractProgressSummary(history),
 		ResumePrompt: "The user sent 'continue' to resume this task. Continue from completed work in the conversation history and avoid repeating completed steps.\n",
 		Source:       agent.UnfinishedTaskSlotSourceMaxRounds,
 	})
-	log.Printf("[MaxRounds] created unfinished slot %s for user %s, task=%q", slotID, userID, truncateRunes(originalTask, 80))
+	log.Printf("[MaxRounds] created unfinished slot %s for user %s, task=%q", slotID, owner, truncateRunes(originalTask, 80))
 }

@@ -237,7 +237,7 @@ func shortConsentContinuesHere(current *intent.ClassificationResult, history []a
 	return "[系统] 用户这句是同意在当前对话里把未做完的事做完，不是同意开启新对话。不要让用户另开对话。当前列出的工具可以用；需要 bash 时直接调用。"
 }
 
-func (h *IMMessageHandler) buildAgentLoopConversationStart(loopID, userID, userText, systemPrompt, platform string, attachments []MessageAttachment, cfg corelib.MaclawLLMConfig, history []agent.ConversationEntry, priorReplanCount int, recorder *TrajectoryRecorder, tools []map[string]interface{}, onProgress func(string), allowLocalAttachmentStaging bool, semantic *intent.ClassificationResult, planClosed bool) agentLoopConversationStart {
+func (h *IMMessageHandler) buildAgentLoopConversationStart(loopID, userID, userText, systemPrompt, platform string, attachments []MessageAttachment, cfg corelib.MaclawLLMConfig, history []agent.ConversationEntry, priorReplanCount int, recorder *TrajectoryRecorder, tools []map[string]interface{}, onProgress func(string), allowLocalAttachmentStaging bool, semantic *intent.ClassificationResult, planClosed bool, ctx *LoopContext) agentLoopConversationStart {
 	startedAt := time.Now()
 	// Capture identity/source before historical attachment stripping and before
 	// any compaction can discard the document body.
@@ -265,6 +265,9 @@ func (h *IMMessageHandler) buildAgentLoopConversationStart(loopID, userID, userT
 			}
 		}
 	}
+	// A projection stored in function.arguments is not the tool call. Heal it
+	// before this request, or the model copies the projection into the next call.
+	repairHistoryToolCallArguments(history, h.workflowPolicyOwnerID(userID, ctx), userID)
 	for i, entry := range history {
 		if i == lastAssistant {
 			entry = rewriteClosedPlanAssistant(entry)

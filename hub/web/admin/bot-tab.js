@@ -3,9 +3,9 @@
 
   var copy = {
     zh: {
-      title: 'Bot \u7ba1\u7406',
-      subtitle: '\u8bbe\u7f6e Bot \u4f7f\u7528\u7684 Docker \u670d\u52a1\u4e0e LLM\uff0c\u5e76\u6309\u90e8\u95e8\u6216\u7528\u6237\u5f00\u901a\u3002MaClawSrv \u63a5\u5165\u5728\u7cfb\u7edf\u8bbe\u7f6e\u3002Bot \u7531\u7528\u6237\u5728 MaClaw \u5ba2\u6237\u7aef\u521b\u5efa\u3002',
-      nav: 'Bot \u7ba1\u7406',
+      title: 'MBot\u7ba1\u7406',
+      subtitle: '\u8bbe\u7f6e MBot \u4f7f\u7528\u7684 Docker \u670d\u52a1\u4e0e LLM\uff0c\u5e76\u6309\u90e8\u95e8\u6216\u7528\u6237\u5f00\u901a\u3002MaClawSrv \u63a5\u5165\u5728\u7cfb\u7edf\u8bbe\u7f6e\u3002MBot \u7531\u7528\u6237\u5728 MaClaw \u5ba2\u6237\u7aef\u521b\u5efa\u3002',
+      nav: 'MBot\u7ba1\u7406',
       navDesc: 'Docker \u670d\u52a1\u3001LLM \u4e0e\u5f00\u901a\u8303\u56f4',
       connection: '\u5bf9\u63a5 MaClawSrv',
       url: 'MaClawSrv \u5730\u5740',
@@ -24,9 +24,9 @@
       srvTokenRejected: '\u51ed\u8bc1\u88ab MaClawSrv \u62d2\u7edd\uff08HTTP 401\uff09\u3002\u4fdd\u5b58\u7ba1\u7406\u5bc6\u94a5\u540e\u6d4b\u8bd5\u8fde\u63a5\u53ef\u81ea\u52a8\u7eed\u671f',
       srvTokenForbidden: '\u51ed\u8bc1\u65e0\u6743\u6267\u884c\u8be5\u64cd\u4f5c\uff08HTTP 403\uff09\uff0c\u8bf7\u68c0\u67e5\u7ba1\u7406\u5bc6\u94a5\u662f\u5426\u6b63\u786e',
       srvNotFound: '\u627e\u4e0d\u5230\u5b9e\u4f8b\u6216\u63a5\u53e3\uff08HTTP 404\uff09\uff0c\u8bf7\u68c0\u67e5\u5730\u5740\u662f\u5426\u6b63\u786e\u8f6c\u53d1 /api',
-      bots: '\u7528\u6237\u521b\u5efa\u7684 Bot',
-      botsHint: '\u5728 MaClaw \u5ba2\u6237\u7aef\u7684 Bot \u7ba1\u7406\u91cc\u521b\u5efa\u3002\u5f3a\u5236\u5220\u9664\u4f1a\u540c\u65f6\u6e05\u6389\u8fd9\u4e2a Bot \u7684\u5b9e\u4f8b\u548c\u5173\u8054\u6570\u636e\u3002',
-      empty: '\u8fd8\u6ca1\u6709 Bot\u3002\u7528\u6237\u5728 MaClaw \u5ba2\u6237\u7aef\u7684 Bot \u7ba1\u7406\u91cc\u521b\u5efa\u3002',
+      MBots: '\u7528\u6237\u521b\u5efa\u7684 MBot',
+      botsHint: '\u5728 MaClaw \u5ba2\u6237\u7aef\u7684 MBot\u7ba1\u7406\u91cc\u521b\u5efa\u3002\u5f3a\u5236\u5220\u9664\u4f1a\u540c\u65f6\u6e05\u6389\u8fd9\u4e2a MBot \u7684\u5b9e\u4f8b\u548c\u5173\u8054\u6570\u636e\u3002',
+      empty: '\u8fd8\u6ca1\u6709 MBot\u3002\u7528\u6237\u5728 MaClaw \u5ba2\u6237\u7aef\u7684 MBot\u7ba1\u7406\u91cc\u521b\u5efa\u3002',
       needUrl: '\u8bf7\u586b\u5199 MaClawSrv \u5730\u5740',
       badUrl: 'MaClawSrv \u5730\u5740\u9700\u8981\u4ee5 http:// \u6216 https:// \u5f00\u5934',
       owner: '\u7528\u6237',
@@ -39,7 +39,7 @@
       statConn: 'MaClawSrv',
       statLLM: 'LLM \u670d\u52a1\u5546',
       statAccess: '\u5f00\u901a\u8303\u56f4',
-      statBots: 'Bot \u5b9e\u4f8b',
+      statBots: 'MBot \u5b9e\u4f8b',
       statLLMEmpty: '\u672a\u8bbe\u7f6e',
       statWithDesktop: '{n} \u53f0\u6709\u7535\u8111',
       global: '\u5168\u5c40\u5f00\u901a',
@@ -71,12 +71,12 @@
       unconfigured: '\u672a\u914d\u7f6e',
       online: '\u5df2\u8fde\u901a',
       connectionHint: 'MaClawSrv \u63a5\u5165\u5728\u7cfb\u7edf\u8bbe\u7f6e\u91cc\u4fee\u6539\u3002\u8fd9\u91cc\u53ea\u663e\u793a\u662f\u5426\u5df2\u914d\u7f6e\u3002',
-      globalHint: '\u5168\u4f53\u6210\u5458\u90fd\u80fd\u4f7f\u7528 Bot',
+      globalHint: '\u5168\u4f53\u6210\u5458\u90fd\u80fd\u4f7f\u7528 MBot',
       enableList: '\u5f00\u901a\u6e05\u5355',
       everyoneNote: '\u5df2\u5bf9\u5168\u4f53\u6210\u5458\u5f00\u653e\u3002\u5173\u95ed\u4e0a\u65b9\u5f00\u5173\uff0c\u5373\u53ef\u6309\u90e8\u95e8\u6216\u7528\u6237\u5f00\u901a\u3002',
       countUnit: '\u9879',
       created: '\u521b\u5efa\u65f6\u95f4',
-      desktopBots: '\u53ef\u7528\u7535\u8111\u7684 bot \u6570',
+      desktopBots: '\u53ef\u7528\u7535\u8111\u7684 MBot \u6570',
       desktopBotsShort: '\u7535\u8111\u6570',
       desktopUnlimited: '\u4e0d\u9650',
       desktopShared: '\u5171\u7528',
@@ -91,10 +91,10 @@
       desktopDefaultOf: '\u9ed8\u8ba4 {n}',
       forceDelete: '\u5f3a\u5236\u5220\u9664',
       forceDeleteConfirm: '\u5c06\u5f3a\u5236\u5220\u9664\u300c{name}\u300d\u53ca\u5176\u5173\u8054\u6570\u636e\uff0c\u5305\u62ec MaClawSrv \u5b9e\u4f8b\u3001\u5bf9\u8bdd\u8bb0\u5f55\u3001\u89d2\u8272\u8bbe\u5b9a\u3001\u7fa4\u804a\u6210\u5458\u3001\u5b9a\u65f6\u4efb\u52a1\u548c\u684c\u9762\u6570\u636e\u3002\u6b64\u64cd\u4f5c\u4e0d\u80fd\u6062\u590d\u3002',
-      forceDeleteDone: '\u5df2\u5f3a\u5236\u5220\u9664\u8fd9\u4e2a Bot \u53ca\u5176\u5173\u8054\u6570\u636e\u3002',
-      forceDeleteInstanceLeft: 'Bot \u5df2\u4ece Hub \u5220\u9664\u3002\u8fdc\u7aef\u5b9e\u4f8b\u6ca1\u80fd\u5220\u6389\uff0c\u8bf7\u5230 MaClawSrv \u6838\u5bf9\u662f\u5426\u8fd8\u5728\u3002',
+      forceDeleteDone: '\u5df2\u5f3a\u5236\u5220\u9664\u8fd9\u4e2a MBot \u53ca\u5176\u5173\u8054\u6570\u636e\u3002',
+      forceDeleteInstanceLeft: 'MBot \u5df2\u4ece Hub \u5220\u9664\u3002\u8fdc\u7aef\u5b9e\u4f8b\u6ca1\u80fd\u5220\u6389\uff0c\u8bf7\u5230 MaClawSrv \u6838\u5bf9\u662f\u5426\u8fd8\u5728\u3002',
       listFilter: '\u6309\u7528\u6237\u7b5b\u9009\uff08\u90ae\u7bb1\u6216\u624b\u673a\u53f7\uff09',
-      listFilterNone: '\u6ca1\u6709\u5339\u914d\u8fd9\u4e2a\u7528\u6237\u7684 Bot\u3002',
+      listFilterNone: '\u6ca1\u6709\u5339\u914d\u8fd9\u4e2a\u7528\u6237\u7684 MBot\u3002',
       listCount: '\u5171 {n} \u4e2a',
       pagePrev: '\u4e0a\u4e00\u9875',
       pageNext: '\u4e0b\u4e00\u9875',
@@ -102,7 +102,7 @@
       remove: '\u5220\u9664',
       failed: '\u64cd\u4f5c\u5931\u8d25',
       llmTitle: 'LLM \u8bbe\u7f6e',
-      llmHint: '\u5148\u6dfb\u52a0 OpenAI \u6216 Anthropic \u534f\u8bae\u7684\u670d\u52a1\u5546\uff0c\u518d\u4e3a\u524d\u53f0\u4ea4\u4e92\u3001\u540e\u53f0\u6267\u884c\u3001\u7535\u8111\u64cd\u4f5c\u548c\u5b9a\u4f4d\u6a21\u578b\u5206\u522b\u6307\u5b9a\u670d\u52a1\u5546\u4e0e\u6a21\u578b\u3002\u524d\u53f0\u4ea4\u4e92\u9ed8\u8ba4\u4f7f\u7528 MaClaw \u5b98\u65b9\u670d\u52a1\u7ec4\uff0c\u6309\u5173\u8054\u7528\u6237\u5728\u670d\u52a1\u5151\u6362\u4e2d\u7684\u989d\u5ea6\u6263\u8d39\uff1b\u5176\u4f59\u89d2\u8272\u9ed8\u8ba4\u8ddf\u968f\u524d\u53f0\uff0c\u6a21\u578b\u7559\u7a7a\u5219\u4f7f\u7528\u670d\u52a1\u5546\u9ed8\u8ba4\u6a21\u578b\u3002\u4fdd\u5b58\u540e\uff0c\u4e0b\u4e00\u6b21 Bot \u64cd\u4f5c\u4f1a\u5199\u5165 MaClawSrv\u3002',
+      llmHint: '\u5148\u6dfb\u52a0 OpenAI \u6216 Anthropic \u534f\u8bae\u7684\u670d\u52a1\u5546\uff0c\u518d\u4e3a\u524d\u53f0\u4ea4\u4e92\u3001\u540e\u53f0\u6267\u884c\u3001\u7535\u8111\u64cd\u4f5c\u548c\u5b9a\u4f4d\u6a21\u578b\u5206\u522b\u6307\u5b9a\u670d\u52a1\u5546\u4e0e\u6a21\u578b\u3002\u524d\u53f0\u4ea4\u4e92\u9ed8\u8ba4\u4f7f\u7528 MaClaw \u5b98\u65b9\u670d\u52a1\u7ec4\uff0c\u6309\u5173\u8054\u7528\u6237\u5728\u670d\u52a1\u5151\u6362\u4e2d\u7684\u989d\u5ea6\u6263\u8d39\uff1b\u5176\u4f59\u89d2\u8272\u9ed8\u8ba4\u8ddf\u968f\u524d\u53f0\uff0c\u6a21\u578b\u7559\u7a7a\u5219\u4f7f\u7528\u670d\u52a1\u5546\u9ed8\u8ba4\u6a21\u578b\u3002\u4fdd\u5b58\u540e\uff0c\u4e0b\u4e00\u6b21 MBot \u64cd\u4f5c\u4f1a\u5199\u5165 MaClawSrv\u3002',
       llmDefaultNote: '\u524d\u53f0\u4ea4\u4e92\u672a\u9009\u5176\u5b83\u670d\u52a1\u5546\u65f6\uff0c\u4f7f\u7528 MaClaw \u5b98\u65b9\u670d\u52a1\u7ec4\uff08\u6309\u5173\u8054\u7528\u6237\u5728\u670d\u52a1\u5151\u6362\u4e2d\u7684\u989d\u5ea6\u6263\u8d39\uff09\u3002',
       llmOfficialName: 'MaClaw \u5b98\u65b9\u670d\u52a1\u7ec4',
       llmAdd: '\u6dfb\u52a0\u670d\u52a1\u5546',
@@ -164,9 +164,9 @@
       llmRolesColProvider: '\u670d\u52a1\u5546'
     },
     en: {
-      title: 'Bot management',
-      subtitle: 'Set the Docker service and LLM bots use, and who can use them. The MaClawSrv connection is in System settings. Users create bots in the MaClaw app.',
-      nav: 'Bot management',
+      title: 'MBot management',
+      subtitle: 'Set the Docker service and LLM MBots use, and who can use them. The MaClawSrv connection is in System settings. Users create MBots in the MaClaw app.',
+      nav: 'MBot management',
       navDesc: 'Docker service, LLM, and access',
       connection: 'MaClawSrv connection',
       url: 'MaClawSrv URL',
@@ -185,13 +185,13 @@
       srvTokenRejected: 'MaClawSrv rejected the credential (HTTP 401). Keep the admin secret saved and test again to renew automatically',
       srvTokenForbidden: 'The credential lacks permission (HTTP 403); check the admin secret',
       srvNotFound: 'Instance or endpoint not found (HTTP 404); check that the URL forwards /api',
-      bots: 'Bots created by users',
-      botsHint: 'Created in the MaClaw app. Force delete also removes this bot\'s instance and associated data.',
-      empty: 'No bots yet. Users create them in the MaClaw app.',
+      MBots: 'MBots created by users',
+      botsHint: 'Created in the MaClaw app. Force delete also removes this MBot\'s instance and associated data.',
+      empty: 'No MBots yet. Users create them in the MaClaw app.',
       needUrl: 'Enter the MaClawSrv URL',
       badUrl: 'The MaClawSrv URL must start with http:// or https://',
       owner: 'User',
-      access: 'Who can use bots',
+      access: 'Who can use MBots',
       accessHint: 'On for everyone by default. Turn the switch off and add departments or users to restrict access.',
       groupRuntime: 'Service',
       groupAccess: 'Access & quotas',
@@ -200,7 +200,7 @@
       statConn: 'MaClawSrv',
       statLLM: 'LLM providers',
       statAccess: 'Access',
-      statBots: 'Bot instances',
+      statBots: 'MBot instances',
       statLLMEmpty: 'Not set',
       statWithDesktop: '{n} with a computer',
       global: 'Everyone',
@@ -226,18 +226,18 @@
       orgSearching: 'Searching...',
       orgMatchUsers: 'Matching accounts',
       orgMatchLimited: 'Showing the first 50 accounts. Type a few more letters.',
-      grantEmpty: 'No restrictions: everyone can use bots by default.',
+      grantEmpty: 'No restrictions: everyone can use MBots by default.',
       instance: 'Instance',
       configured: 'Configured',
       unconfigured: 'Not configured',
       online: 'Connected',
       connectionHint: 'Edit the MaClawSrv connection in System settings. This page only shows whether it is configured.',
-      globalHint: 'Everyone in this tenant can use bots',
+      globalHint: 'Everyone in this tenant can use MBots',
       enableList: 'Enabled',
       everyoneNote: 'Everyone already has access. Turn the switch off to enable specific departments or users.',
       countUnit: 'entries',
       created: 'Created',
-      desktopBots: 'Desktop bots allowed',
+      desktopBots: 'Desktop MBots allowed',
       desktopBotsShort: 'Desktops',
       desktopUnlimited: 'Unlimited',
       desktopShared: 'Shared',
@@ -252,18 +252,18 @@
       desktopDefaultOf: 'Default {n}',
       forceDelete: 'Force delete',
       forceDeleteConfirm: 'Force delete "{name}" and its associated data, including the MaClawSrv instance, chat history, style, room membership, schedules, and desktop data. This cannot be undone.',
-      forceDeleteDone: 'This bot and its associated data were force-deleted.',
-      forceDeleteInstanceLeft: 'The bot was removed from Hub. The remote instance could not be deleted. Check MaClawSrv to see whether it is still there.',
+      forceDeleteDone: 'This MBot and its associated data were force-deleted.',
+      forceDeleteInstanceLeft: 'The MBot was removed from Hub. The remote instance could not be deleted. Check MaClawSrv to see whether it is still there.',
       listFilter: 'Filter by user (email or phone)',
-      listFilterNone: 'No bots match this user.',
-      listCount: '{n} bots',
+      listFilterNone: 'No MBots match this user.',
+      listCount: '{n} MBots',
       pagePrev: 'Previous',
       pageNext: 'Next',
       pageInfo: 'Page {page} of {pages}',
       remove: 'Delete',
       failed: 'Request failed',
       llmTitle: 'LLM settings',
-      llmHint: 'Add an OpenAI or Anthropic provider, then set the provider and model for each of the four roles: chat, background jobs, computer use, and the grounding model. The foreground role defaults to the MaClaw official service group, which deducts the associated user redeemed allowance; the other roles follow the foreground by default, and an empty model keeps the provider default. The next bot action writes the saved settings.',
+      llmHint: 'Add an OpenAI or Anthropic provider, then set the provider and model for each of the four roles: chat, background jobs, computer use, and the grounding model. The foreground role defaults to the MaClaw official service group, which deducts the associated user redeemed allowance; the other roles follow the foreground by default, and an empty model keeps the provider default. The next MBot action writes the saved settings.',
       llmOfficialName: 'MaClaw official service group',
       llmAdd: 'Add provider',
       llmEdit: 'Edit',
@@ -313,7 +313,7 @@
       llmVisionDetect: 'Detect',
       llmVisionProbing: 'Probing...',
       llmVisionInconclusive: 'Could not tell whether this model accepts images; check the endpoint or retry later',
-      llmDefaultNote: 'When no other provider is pinned for the foreground role, bots use the MaClaw official service group and deduct the associated user official allowance.',
+      llmDefaultNote: 'When no other provider is pinned for the foreground role, MBots use the MaClaw official service group and deduct the associated user official allowance.',
       llmFetchModels: 'Fetch models',
       llmFetching: 'Fetching...',
       llmModelsLoaded: '{n} models fetched; click the input to pick one',
@@ -389,14 +389,14 @@
     conn: '<path d="M9 7V3.5M15 7V3.5M7 7h10v3.5a5 5 0 01-10 0V7zm5 9.5v4.5"/>',
     llm: '<path d="M12 3l1.7 4.6L18.5 9l-4.8 1.4L12 15l-1.7-4.6L5.5 9l4.8-1.4z"/><path d="M18 15l.9 2.1L21 18l-2.1.9L18 21l-.9-2.1L15 18l2.1-.9z"/>',
     access: '<path d="M12 3l7 2.6v5.1c0 4.6-3 8.6-7 10.3-4-1.7-7-5.7-7-10.3V5.6z"/><path d="M9.5 11.5l1.8 1.8 3.4-3.4"/>',
-    bots: '<rect x="4" y="8" width="16" height="11" rx="3"/><path d="M12 8V4.5"/><circle cx="9" cy="12.5" r=".9" fill="currentColor" stroke="none"/><circle cx="15" cy="12.5" r=".9" fill="currentColor" stroke="none"/><path d="M9.5 16h5"/>',
+    MBots: '<rect x="4" y="8" width="16" height="11" rx="3"/><path d="M12 8V4.5"/><circle cx="9" cy="12.5" r=".9" fill="currentColor" stroke="none"/><circle cx="15" cy="12.5" r=".9" fill="currentColor" stroke="none"/><path d="M9.5 16h5"/>',
     nodes: '<circle cx="12" cy="5" r="2.4"/><circle cx="5" cy="18" r="2.4"/><circle cx="19" cy="18" r="2.4"/><path d="M12 7.4L5.6 15.9M12 7.4l6.4 8.5M7.4 18h9.2"/>',
     services: '<rect x="4" y="4" width="16" height="6" rx="2"/><rect x="4" y="14" width="16" height="6" rx="2"/><path d="M8 7h.01M8 17h.01"/>',
     assign: '<circle cx="9" cy="8" r="3"/><path d="M4 19c0-3 2.2-5 5-5s5 2 5 5"/><path d="M16 8.5a3 3 0 010 5.5M17.5 14.5c2 .7 3.2 2.4 3.2 4.5"/>',
     run: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M10 8.5l4.5 3.5-4.5 3.5z"/><path d="M9 20h6"/>'
   };
   function secIcon(name) {
-    return '<span class="bot-sec-icon"><svg viewBox="0 0 24 24" aria-hidden="true">' + (secIcons[name] || '') + '</svg></span>';
+    return '<span class="MBot-sec-icon"><svg viewBox="0 0 24 24" aria-hidden="true">' + (secIcons[name] || '') + '</svg></span>';
   }
   global.botSecIcon = secIcon;
 
@@ -406,7 +406,7 @@
     var desc = byID('navBotsDesc');
     if (nav) nav.textContent = t.nav;
     if (desc) desc.textContent = t.navDesc;
-    var panel = byID('tab-bots');
+    var panel = byID('tab-MBots');
     if (!panel || panel.dataset.ready !== '1') return;
     setLabel('botLLMTitle', t.llmTitle);
     setLabel('botLLMHint', t.llmHint);
@@ -439,7 +439,7 @@
       orgFilter.placeholder = t.orgSearch;
       if (orgFilter.setAttribute) orgFilter.setAttribute('aria-label', t.orgSearch);
     }
-    setLabel('botListTitle', t.bots);
+    setLabel('botListTitle', t.MBots);
     setLabel('botListHint', t.botsHint);
     var listFilter = byID('botListFilter');
     if (listFilter) {
@@ -457,302 +457,302 @@
   }
 
   function mount() {
-    var panel = byID('tab-bots');
+    var panel = byID('tab-MBots');
     if (!panel || panel.dataset.ready === '1') return;
     panel.dataset.ready = '1';
     panel.innerHTML = ''
       + '<style>'
-      + '#tab-bots [hidden]{display:none !important}'
-      + '#tab-bots .bot-page{display:grid;gap:14px}'
+      + '#tab-MBots [hidden]{display:none !important}'
+      + '#tab-MBots .MBot-page{display:grid;gap:14px}'
       /* One card per task, each with a title, a hint, and a live status badge. */
-      + '#tab-bots .bot-section{display:grid;gap:12px;align-content:start;padding:15px 17px;border:1px solid #e4e9f2;border-radius:10px;background:#fff;box-shadow:0 6px 18px rgba(23,34,54,.035)}'
-      + '#tab-bots .bot-section > .item-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin:0;padding:0 0 11px;border-bottom:1px solid #eef2f7}'
-      + '#tab-bots .bot-section .item-title{margin:0;font-size:14px;font-weight:650;color:#172033}'
-      + '#tab-bots .bot-section .item-meta{margin:3px 0 0;font-size:11px;line-height:1.5;color:#64748b;max-width:720px}'
-      + '#tab-bots .bot-section > .item-head > .badge{flex:0 0 auto;margin-top:1px}'
-      + '#tab-bots .badge:empty,#tab-bots .bot-status:empty{display:none}'
+      + '#tab-MBots .MBot-section{display:grid;gap:12px;align-content:start;padding:15px 17px;border:1px solid #e4e9f2;border-radius:10px;background:#fff;box-shadow:0 6px 18px rgba(23,34,54,.035)}'
+      + '#tab-MBots .MBot-section > .item-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin:0;padding:0 0 11px;border-bottom:1px solid #eef2f7}'
+      + '#tab-MBots .MBot-section .item-title{margin:0;font-size:14px;font-weight:650;color:#172033}'
+      + '#tab-MBots .MBot-section .item-meta{margin:3px 0 0;font-size:11px;line-height:1.5;color:#64748b;max-width:720px}'
+      + '#tab-MBots .MBot-section > .item-head > .badge{flex:0 0 auto;margin-top:1px}'
+      + '#tab-MBots .badge:empty,#tab-MBots .MBot-status:empty{display:none}'
       /* Form layout: full-width row, then a two-up row. */
-      + '#tab-bots .bot-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}'
-      + '#tab-bots .bot-field,.bot-modal .bot-field{min-width:0}'
-      + '#tab-bots .bot-field-wide,.bot-modal .bot-field-wide{grid-column:1 / -1}'
-      + '#tab-bots .bot-field-head,.bot-modal .bot-field-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:5px}'
-      + '#tab-bots .bot-field-head label,.bot-modal .bot-field-head label{margin-bottom:0}'
-      + '#tab-bots label,.bot-modal label{display:block;margin:0 0 5px;font-size:11px;font-weight:650;letter-spacing:.04em;text-transform:uppercase;color:#64748b}'
-      + '#tab-bots input:not([type=checkbox]):not([type=radio]),#tab-bots select,.bot-modal input:not([type=checkbox]):not([type=radio]),.bot-modal select{display:block;width:100%;height:36px;margin:0}'
-      + '#tab-bots input[type=radio]{width:16px;height:16px;min-height:16px;margin:2px 0 0;flex:0 0 auto;accent-color:#2563eb}'
-      + '#tab-bots .bot-llm-list{display:grid;gap:8px}'
+      + '#tab-MBots .MBot-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}'
+      + '#tab-MBots .MBot-field,.MBot-modal .MBot-field{min-width:0}'
+      + '#tab-MBots .MBot-field-wide,.MBot-modal .MBot-field-wide{grid-column:1 / -1}'
+      + '#tab-MBots .MBot-field-head,.MBot-modal .MBot-field-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:5px}'
+      + '#tab-MBots .MBot-field-head label,.MBot-modal .MBot-field-head label{margin-bottom:0}'
+      + '#tab-MBots label,.MBot-modal label{display:block;margin:0 0 5px;font-size:11px;font-weight:650;letter-spacing:.04em;text-transform:uppercase;color:#64748b}'
+      + '#tab-MBots input:not([type=checkbox]):not([type=radio]),#tab-MBots select,.MBot-modal input:not([type=checkbox]):not([type=radio]),.MBot-modal select{display:block;width:100%;height:36px;margin:0}'
+      + '#tab-MBots input[type=radio]{width:16px;height:16px;min-height:16px;margin:2px 0 0;flex:0 0 auto;accent-color:#2563eb}'
+      + '#tab-MBots .MBot-llm-list{display:grid;gap:8px}'
       /* Provider cards: identity block, state pills, then the row actions. */
-      + '#tab-bots .bot-llm-row{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;gap:6px 14px;align-items:center;padding:10px 12px;border:1px solid #e4e9f2;border-radius:10px;background:#fff;transition:border-color .15s ease,box-shadow .15s ease}'
-      + '#tab-bots .bot-llm-row:hover{border-color:#c9d5e8;box-shadow:0 3px 10px rgba(23,34,54,.06)}'
-      + '#tab-bots .bot-llm-row-active{border-color:#c7dbfb;background:linear-gradient(180deg,#fdfeff,#f8fbff)}'
-      + '#tab-bots .bot-llm-avatar{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;flex:0 0 32px;border-radius:9px;font-size:12px;font-weight:800;letter-spacing:.02em;background:#eef5ff;border:1px solid #dbe7ff;color:#1d4ed8}'
-      + '#tab-bots .bot-llm-avatar[data-protocol="anthropic"]{background:#fff4e0;border-color:#f3ddba;color:#9a5b00}'
-      + '#tab-bots .bot-llm-row-main{display:grid;gap:2px;min-width:0}'
-      + '#tab-bots .bot-llm-row-name{min-width:0;font-size:13px;font-weight:650;color:#172033;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
-      + '#tab-bots .bot-llm-row-url{min-width:0;font-size:11px;color:#64748b;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
-      + '#tab-bots .bot-llm-row-actions{display:flex;gap:6px;flex:0 0 auto}'
-      + '#tab-bots .bot-llm-row-actions .btn-secondary,#tab-bots .bot-llm-row-actions .btn-danger{height:28px;min-height:28px;padding:0 10px;font-size:12px;box-shadow:none}'
-      + '#tab-bots .bot-llm-tags{display:flex;gap:6px;flex:0 0 auto;margin-left:auto}'
-      + '#tab-bots .bot-llm-tag{padding:2px 9px;border-radius:999px;background:#f1f5f9;color:#475569;font-size:10px;font-weight:700;letter-spacing:.02em;white-space:nowrap}'
-      + '#tab-bots .bot-llm-tag-ok{background:#e8f7ef;color:#15803d}'
-      + '#tab-bots .bot-llm-tag-use{background:#2563eb;color:#fff}'
+      + '#tab-MBots .MBot-llm-row{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;gap:6px 14px;align-items:center;padding:10px 12px;border:1px solid #e4e9f2;border-radius:10px;background:#fff;transition:border-color .15s ease,box-shadow .15s ease}'
+      + '#tab-MBots .MBot-llm-row:hover{border-color:#c9d5e8;box-shadow:0 3px 10px rgba(23,34,54,.06)}'
+      + '#tab-MBots .MBot-llm-row-active{border-color:#c7dbfb;background:linear-gradient(180deg,#fdfeff,#f8fbff)}'
+      + '#tab-MBots .MBot-llm-avatar{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;flex:0 0 32px;border-radius:9px;font-size:12px;font-weight:800;letter-spacing:.02em;background:#eef5ff;border:1px solid #dbe7ff;color:#1d4ed8}'
+      + '#tab-MBots .MBot-llm-avatar[data-protocol="anthropic"]{background:#fff4e0;border-color:#f3ddba;color:#9a5b00}'
+      + '#tab-MBots .MBot-llm-row-main{display:grid;gap:2px;min-width:0}'
+      + '#tab-MBots .MBot-llm-row-name{min-width:0;font-size:13px;font-weight:650;color:#172033;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
+      + '#tab-MBots .MBot-llm-row-url{min-width:0;font-size:11px;color:#64748b;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
+      + '#tab-MBots .MBot-llm-row-actions{display:flex;gap:6px;flex:0 0 auto}'
+      + '#tab-MBots .MBot-llm-row-actions .btn-secondary,#tab-MBots .MBot-llm-row-actions .btn-danger{height:28px;min-height:28px;padding:0 10px;font-size:12px;box-shadow:none}'
+      + '#tab-MBots .MBot-llm-tags{display:flex;gap:6px;flex:0 0 auto;margin-left:auto}'
+      + '#tab-MBots .MBot-llm-tag{padding:2px 9px;border-radius:999px;background:#f1f5f9;color:#475569;font-size:10px;font-weight:700;letter-spacing:.02em;white-space:nowrap}'
+      + '#tab-MBots .MBot-llm-tag-ok{background:#e8f7ef;color:#15803d}'
+      + '#tab-MBots .MBot-llm-tag-use{background:#2563eb;color:#fff}'
       /* Role table: one shared grid for the header and the four role rows. */
-      + '#tab-bots .bot-llm-roles{display:grid;margin-top:2px;padding:0;border:1px solid #e4e9f2;border-radius:10px;background:#fff;overflow:hidden}'
-      + '#tab-bots .bot-llm-roles-title{margin:0;padding:11px 13px 3px;font-size:13px;font-weight:650;color:#172033}'
-      + '#tab-bots .bot-llm-roles-hint{margin:0;padding:0 13px 10px;font-size:11px;line-height:1.5;color:#64748b;border-bottom:1px solid #eef2f7}'
-      + '#tab-bots .bot-llm-roles-head,#tab-bots .bot-llm-role{display:grid;grid-template-columns:minmax(6.5em,.6fr) minmax(0,.9fr) minmax(0,1.2fr) minmax(0,1.15fr);gap:6px 12px;align-items:center}'
-      + '#tab-bots .bot-llm-roles-head{padding:6px 13px;background:#f8fafc;border-bottom:1px solid #eef2f7;font-size:10px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:#64748b}'
-      + '#tab-bots .bot-llm-roles-head span:last-child{text-align:right}'
-      + '#tab-bots .bot-llm-role{padding:8px 13px;border-bottom:1px solid #f1f5f9;transition:background .12s ease}'
-      + '#tab-bots .bot-llm-role:last-child{border-bottom:0}'
-      + '#tab-bots .bot-llm-role:hover{background:#fafcff}'
-      + '#tab-bots .bot-llm-role-name{display:flex;align-items:center;gap:7px;margin:0;min-width:0;text-transform:none;letter-spacing:0;font-size:13px;font-weight:600;color:#172033}'
-      + '#tab-bots .bot-llm-role-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
-      + '#tab-bots .bot-llm-role-dot{width:7px;height:7px;border-radius:999px;flex:0 0 auto;background:#94a3b8}'
-      + '#tab-bots .bot-llm-role-dot[data-role="foreground"]{background:#2563eb}'
-      + '#tab-bots .bot-llm-role-dot[data-role="background"]{background:#0f9f8f}'
-      + '#tab-bots .bot-llm-role-dot[data-role="computer_use"]{background:#8b5cf6}'
-      + '#tab-bots .bot-llm-role-dot[data-role="grounder"]{background:#d99012}'
-      + '#tab-bots .bot-llm-role select,#tab-bots .bot-llm-role-model input{height:34px;min-height:34px}'
-      + '#tab-bots .bot-llm-role-model{display:flex;gap:6px;align-items:center;min-width:0}'
-      + '#tab-bots .bot-llm-role-model input{min-width:0;flex:1 1 auto}'
-      + '#tab-bots .bot-llm-role-model input:disabled{background:#f4f6fa;color:#94a3b8;cursor:default}'
-      + '#tab-bots .bot-llm-role-blank{color:#cbd5e1;font-size:12px;user-select:none}'
-      + '#tab-bots .bot-llm-role-vision{display:flex;gap:6px;align-items:center;justify-content:flex-end;min-width:0;flex-wrap:nowrap}'
-      + '#tab-bots .bot-llm-role-vision select{width:auto;min-width:78px;height:30px;min-height:30px;font-size:12px;flex:0 0 auto}'
-      + '#tab-bots .bot-llm-vision-chip{display:inline-flex;align-items:center;gap:5px;max-width:100%;min-width:0;height:24px;padding:0 9px;border-radius:999px;font-size:11px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}'
-      + '#tab-bots .bot-llm-vision-chip::before{content:"";width:6px;height:6px;border-radius:999px;background:currentColor;opacity:.75;flex:0 0 auto}'
-      + '#tab-bots .bot-llm-vision-unknown{background:#f1f5f9;color:#64748b}'
-      + '#tab-bots .bot-llm-vision-yes{background:#e8f7ef;color:#15803d}'
-      + '#tab-bots .bot-llm-vision-no{background:#fff7e6;color:#9a6700}'
-      + '#tab-bots .bot-llm-vision-detect{height:30px;min-height:30px;padding:0 10px;font-size:12px;box-shadow:none;flex:0 0 auto}'
-      + '#tab-bots .bot-llm-default-note{margin:0;padding:9px 12px;border:1px dashed #d7e3f8;border-radius:10px;background:#f8fbff;color:#475569;font-size:11px;line-height:1.5}'
-      + '#tab-bots .bot-llm-fetch,.bot-modal .bot-llm-fetch{height:26px;min-height:26px;padding:0 10px;font-size:11px;border-radius:8px;background:#fff;color:#3b414d;border:1px solid #d9e1ec;box-shadow:none;white-space:nowrap}'
-      + '#tab-bots .bot-llm-fetch:disabled,#tab-bots .bot-llm-fetch:disabled:hover,.bot-modal .bot-llm-fetch:disabled,.bot-modal .bot-llm-fetch:disabled:hover{opacity:.55;cursor:default;transform:none}'
+      + '#tab-MBots .MBot-llm-roles{display:grid;margin-top:2px;padding:0;border:1px solid #e4e9f2;border-radius:10px;background:#fff;overflow:hidden}'
+      + '#tab-MBots .MBot-llm-roles-title{margin:0;padding:11px 13px 3px;font-size:13px;font-weight:650;color:#172033}'
+      + '#tab-MBots .MBot-llm-roles-hint{margin:0;padding:0 13px 10px;font-size:11px;line-height:1.5;color:#64748b;border-bottom:1px solid #eef2f7}'
+      + '#tab-MBots .MBot-llm-roles-head,#tab-MBots .MBot-llm-role{display:grid;grid-template-columns:minmax(6.5em,.6fr) minmax(0,.9fr) minmax(0,1.2fr) minmax(0,1.15fr);gap:6px 12px;align-items:center}'
+      + '#tab-MBots .MBot-llm-roles-head{padding:6px 13px;background:#f8fafc;border-bottom:1px solid #eef2f7;font-size:10px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:#64748b}'
+      + '#tab-MBots .MBot-llm-roles-head span:last-child{text-align:right}'
+      + '#tab-MBots .MBot-llm-role{padding:8px 13px;border-bottom:1px solid #f1f5f9;transition:background .12s ease}'
+      + '#tab-MBots .MBot-llm-role:last-child{border-bottom:0}'
+      + '#tab-MBots .MBot-llm-role:hover{background:#fafcff}'
+      + '#tab-MBots .MBot-llm-role-name{display:flex;align-items:center;gap:7px;margin:0;min-width:0;text-transform:none;letter-spacing:0;font-size:13px;font-weight:600;color:#172033}'
+      + '#tab-MBots .MBot-llm-role-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
+      + '#tab-MBots .MBot-llm-role-dot{width:7px;height:7px;border-radius:999px;flex:0 0 auto;background:#94a3b8}'
+      + '#tab-MBots .MBot-llm-role-dot[data-role="foreground"]{background:#2563eb}'
+      + '#tab-MBots .MBot-llm-role-dot[data-role="background"]{background:#0f9f8f}'
+      + '#tab-MBots .MBot-llm-role-dot[data-role="computer_use"]{background:#8b5cf6}'
+      + '#tab-MBots .MBot-llm-role-dot[data-role="grounder"]{background:#d99012}'
+      + '#tab-MBots .MBot-llm-role select,#tab-MBots .MBot-llm-role-model input{height:34px;min-height:34px}'
+      + '#tab-MBots .MBot-llm-role-model{display:flex;gap:6px;align-items:center;min-width:0}'
+      + '#tab-MBots .MBot-llm-role-model input{min-width:0;flex:1 1 auto}'
+      + '#tab-MBots .MBot-llm-role-model input:disabled{background:#f4f6fa;color:#94a3b8;cursor:default}'
+      + '#tab-MBots .MBot-llm-role-blank{color:#cbd5e1;font-size:12px;user-select:none}'
+      + '#tab-MBots .MBot-llm-role-vision{display:flex;gap:6px;align-items:center;justify-content:flex-end;min-width:0;flex-wrap:nowrap}'
+      + '#tab-MBots .MBot-llm-role-vision select{width:auto;min-width:78px;height:30px;min-height:30px;font-size:12px;flex:0 0 auto}'
+      + '#tab-MBots .MBot-llm-vision-chip{display:inline-flex;align-items:center;gap:5px;max-width:100%;min-width:0;height:24px;padding:0 9px;border-radius:999px;font-size:11px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}'
+      + '#tab-MBots .MBot-llm-vision-chip::before{content:"";width:6px;height:6px;border-radius:999px;background:currentColor;opacity:.75;flex:0 0 auto}'
+      + '#tab-MBots .MBot-llm-vision-unknown{background:#f1f5f9;color:#64748b}'
+      + '#tab-MBots .MBot-llm-vision-yes{background:#e8f7ef;color:#15803d}'
+      + '#tab-MBots .MBot-llm-vision-no{background:#fff7e6;color:#9a6700}'
+      + '#tab-MBots .MBot-llm-vision-detect{height:30px;min-height:30px;padding:0 10px;font-size:12px;box-shadow:none;flex:0 0 auto}'
+      + '#tab-MBots .MBot-llm-default-note{margin:0;padding:9px 12px;border:1px dashed #d7e3f8;border-radius:10px;background:#f8fbff;color:#475569;font-size:11px;line-height:1.5}'
+      + '#tab-MBots .MBot-llm-fetch,.MBot-modal .MBot-llm-fetch{height:26px;min-height:26px;padding:0 10px;font-size:11px;border-radius:8px;background:#fff;color:#3b414d;border:1px solid #d9e1ec;box-shadow:none;white-space:nowrap}'
+      + '#tab-MBots .MBot-llm-fetch:disabled,#tab-MBots .MBot-llm-fetch:disabled:hover,.MBot-modal .MBot-llm-fetch:disabled,.MBot-modal .MBot-llm-fetch:disabled:hover{opacity:.55;cursor:default;transform:none}'
       /* Modal chrome is unscoped: the overlay is reparented to <body> at mount
-         (it must escape #tab-bots' stacking context, see mount()). */
-      + '.bot-modal-overlay{position:fixed;inset:0;z-index:60;display:flex;align-items:flex-start;justify-content:center;padding:8vh 16px 16px;background:rgba(15,23,42,.42)}'
-      + '.bot-modal-overlay[hidden]{display:none}'
+         (it must escape #tab-MBots' stacking context, see mount()). */
+      + '.MBot-modal-overlay{position:fixed;inset:0;z-index:60;display:flex;align-items:flex-start;justify-content:center;padding:8vh 16px 16px;background:rgba(15,23,42,.42)}'
+      + '.MBot-modal-overlay[hidden]{display:none}'
       /* Safety net: the overlay lives on <body> now, so #appView hiding it on
-         logout no longer applies. :has() is already a dependency (bot-toggle). */
-      + 'body:has(#appView.hidden) .bot-modal-overlay{display:none !important}'
-      + '.bot-modal{display:grid;gap:12px;width:min(680px,100%);max-height:82vh;overflow:auto;padding:16px 18px;border-radius:14px;background:#fff;box-shadow:0 24px 60px rgba(15,23,42,.25)}'
-      + '.bot-modal-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding-bottom:10px;border-bottom:1px solid #eef2f7}'
-      + '.bot-modal-head h4{margin:0;font-size:14px;font-weight:700;color:#172033}'
-      + '.bot-modal-close{width:30px;height:30px;min-height:30px;padding:0;border:0;border-radius:8px;background:transparent;color:#64748b;font-size:16px;cursor:pointer}'
-      + '.bot-modal-close:hover{background:#eef2f7;color:#172033}'
-      + '.bot-modal-body{display:grid;gap:10px}'
-      + '.bot-modal-foot{display:flex;justify-content:flex-end;gap:8px;padding-top:10px;border-top:1px solid #eef2f7}'
-      + '.bot-modal .bot-llm-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 12px;align-items:end}'
-      + '.bot-modal .bot-field-note{margin:6px 0 0;font-size:11px;line-height:1.5;color:#64748b}'
-      + '#tab-bots .bot-status{margin:0;font-size:12px;line-height:1.45;color:#64748b}'
-      + '#tab-bots .bot-foot{display:flex;align-items:center;gap:12px;flex-wrap:wrap}'
-      + '#tab-bots .bot-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}'
-      + '#tab-bots .bot-actions button{height:34px;min-height:34px;padding:0 12px;font-size:12px}'
-      + '#tab-bots button:disabled,#tab-bots button:disabled:hover{opacity:.55;cursor:default;transform:none}'
+         logout no longer applies. :has() is already a dependency (MBot-toggle). */
+      + 'body:has(#appView.hidden) .MBot-modal-overlay{display:none !important}'
+      + '.MBot-modal{display:grid;gap:12px;width:min(680px,100%);max-height:82vh;overflow:auto;padding:16px 18px;border-radius:14px;background:#fff;box-shadow:0 24px 60px rgba(15,23,42,.25)}'
+      + '.MBot-modal-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding-bottom:10px;border-bottom:1px solid #eef2f7}'
+      + '.MBot-modal-head h4{margin:0;font-size:14px;font-weight:700;color:#172033}'
+      + '.MBot-modal-close{width:30px;height:30px;min-height:30px;padding:0;border:0;border-radius:8px;background:transparent;color:#64748b;font-size:16px;cursor:pointer}'
+      + '.MBot-modal-close:hover{background:#eef2f7;color:#172033}'
+      + '.MBot-modal-body{display:grid;gap:10px}'
+      + '.MBot-modal-foot{display:flex;justify-content:flex-end;gap:8px;padding-top:10px;border-top:1px solid #eef2f7}'
+      + '.MBot-modal .MBot-llm-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 12px;align-items:end}'
+      + '.MBot-modal .MBot-field-note{margin:6px 0 0;font-size:11px;line-height:1.5;color:#64748b}'
+      + '#tab-MBots .MBot-status{margin:0;font-size:12px;line-height:1.45;color:#64748b}'
+      + '#tab-MBots .MBot-foot{display:flex;align-items:center;gap:12px;flex-wrap:wrap}'
+      + '#tab-MBots .MBot-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}'
+      + '#tab-MBots .MBot-actions button{height:34px;min-height:34px;padding:0 12px;font-size:12px}'
+      + '#tab-MBots button:disabled,#tab-MBots button:disabled:hover{opacity:.55;cursor:default;transform:none}'
       /* Everyone switch. */
-      + '#tab-bots label.bot-toggle{display:flex;align-items:center;justify-content:space-between;gap:14px;margin:0;padding:11px 13px;border:1px solid #dbe7ff;border-radius:10px;background:#f8fbff;cursor:pointer;text-transform:none;letter-spacing:0;font-size:13px;font-weight:400;color:inherit}'
-      + '#tab-bots .bot-toggle-copy{display:grid;gap:3px;min-width:0}'
-      + '#tab-bots .bot-toggle-title{font-size:13px;font-weight:650;color:#172033}'
-      + '#tab-bots .bot-toggle-desc{font-size:11px;line-height:1.5;color:#64748b}'
-      + '#tab-bots input[type=checkbox]{width:38px;height:22px;min-height:22px;flex:0 0 auto;margin:0;padding:0;border:0;border-radius:999px;appearance:none;background:#d7dee9;position:relative;cursor:pointer;transition:background .16s ease}'
-      + '#tab-bots input[type=checkbox]::after{content:"";position:absolute;left:2px;top:2px;width:18px;height:18px;border-radius:999px;background:#fff;box-shadow:0 1px 3px rgba(15,23,42,.2);transition:transform .16s ease}'
-      + '#tab-bots input[type=checkbox]:checked{background:#2563eb}'
-      + '#tab-bots input[type=checkbox]:checked::after{transform:translateX(16px)}'
-      + '#tab-bots input[type=checkbox]:disabled{cursor:default;opacity:.55}'
-      + '#tab-bots label.bot-toggle:has(input:disabled){cursor:default}'
+      + '#tab-MBots label.MBot-toggle{display:flex;align-items:center;justify-content:space-between;gap:14px;margin:0;padding:11px 13px;border:1px solid #dbe7ff;border-radius:10px;background:#f8fbff;cursor:pointer;text-transform:none;letter-spacing:0;font-size:13px;font-weight:400;color:inherit}'
+      + '#tab-MBots .MBot-toggle-copy{display:grid;gap:3px;min-width:0}'
+      + '#tab-MBots .MBot-toggle-title{font-size:13px;font-weight:650;color:#172033}'
+      + '#tab-MBots .MBot-toggle-desc{font-size:11px;line-height:1.5;color:#64748b}'
+      + '#tab-MBots input[type=checkbox]{width:38px;height:22px;min-height:22px;flex:0 0 auto;margin:0;padding:0;border:0;border-radius:999px;appearance:none;background:#d7dee9;position:relative;cursor:pointer;transition:background .16s ease}'
+      + '#tab-MBots input[type=checkbox]::after{content:"";position:absolute;left:2px;top:2px;width:18px;height:18px;border-radius:999px;background:#fff;box-shadow:0 1px 3px rgba(15,23,42,.2);transition:transform .16s ease}'
+      + '#tab-MBots input[type=checkbox]:checked{background:#2563eb}'
+      + '#tab-MBots input[type=checkbox]:checked::after{transform:translateX(16px)}'
+      + '#tab-MBots input[type=checkbox]:disabled{cursor:default;opacity:.55}'
+      + '#tab-MBots label.MBot-toggle:has(input:disabled){cursor:default}'
       /* Access: pick on the left, review what is enabled on the right. */
-      + '#tab-bots .bot-split{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;align-items:start}'
-      + '#tab-bots .bot-pane{display:grid;gap:8px;align-content:start;min-width:0}'
-      + '#tab-bots .bot-pane-title{font-size:10px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:#64748b}'
-      + '#tab-bots .bot-pane-desc{margin:0;font-size:11px;line-height:1.5;color:#64748b}'
-      + '#tab-bots .bot-hint{margin:0;padding:10px 12px;border:1px solid #e4e9f2;border-radius:10px;background:#fbfcfe;color:#64748b;font-size:11px;line-height:1.5}'
-      + '#tab-bots .bot-empty{margin:0;padding:14px;border:1px dashed #dbe3ee;border-radius:10px;background:#fbfcfe;color:#64748b;font-size:11px;line-height:1.5;text-align:center}'
-      + '#tab-bots .bot-grant-list{display:grid;gap:6px}'
-      + '#tab-bots .bot-grant{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:8px 8px 8px 11px;border:1px solid #e4e9f2;border-radius:9px;background:#fff}'
-      + '#tab-bots .bot-grant-kind{flex:0 0 auto;padding:2px 7px;border-radius:999px;background:#eef5ff;color:#1d4ed8;font-size:10px;font-weight:800;letter-spacing:.03em}'
-      + '#tab-bots .bot-grant-name{min-width:0;flex:1;font-size:12px;color:#243244;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
-      + '#tab-bots .bot-grant-limit{display:flex;align-items:center;gap:6px;flex:0 0 auto;font-size:11px;color:#64748b}'
-      + '#tab-bots .bot-limit-hint{font-size:10px;color:#94a3b8}'
-      + '#tab-bots .bot-grant-limit input,#tab-bots .bot-global-limit input{width:88px;height:28px;min-height:28px;margin:0;padding:0 8px}'
-      + '#tab-bots .bot-global-limit{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:8px 0 0;padding:8px 13px;border:1px solid #e4e9f2;border-radius:9px;background:#fff;font-size:12px;color:#475569}'
-      + '#tab-bots .bot-global-limit[hidden]{display:none}'
+      + '#tab-MBots .MBot-split{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;align-items:start}'
+      + '#tab-MBots .MBot-pane{display:grid;gap:8px;align-content:start;min-width:0}'
+      + '#tab-MBots .MBot-pane-title{font-size:10px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:#64748b}'
+      + '#tab-MBots .MBot-pane-desc{margin:0;font-size:11px;line-height:1.5;color:#64748b}'
+      + '#tab-MBots .MBot-hint{margin:0;padding:10px 12px;border:1px solid #e4e9f2;border-radius:10px;background:#fbfcfe;color:#64748b;font-size:11px;line-height:1.5}'
+      + '#tab-MBots .MBot-empty{margin:0;padding:14px;border:1px dashed #dbe3ee;border-radius:10px;background:#fbfcfe;color:#64748b;font-size:11px;line-height:1.5;text-align:center}'
+      + '#tab-MBots .MBot-grant-list{display:grid;gap:6px}'
+      + '#tab-MBots .MBot-grant{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:8px 8px 8px 11px;border:1px solid #e4e9f2;border-radius:9px;background:#fff}'
+      + '#tab-MBots .MBot-grant-kind{flex:0 0 auto;padding:2px 7px;border-radius:999px;background:#eef5ff;color:#1d4ed8;font-size:10px;font-weight:800;letter-spacing:.03em}'
+      + '#tab-MBots .MBot-grant-name{min-width:0;flex:1;font-size:12px;color:#243244;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
+      + '#tab-MBots .MBot-grant-limit{display:flex;align-items:center;gap:6px;flex:0 0 auto;font-size:11px;color:#64748b}'
+      + '#tab-MBots .MBot-limit-hint{font-size:10px;color:#94a3b8}'
+      + '#tab-MBots .MBot-grant-limit input,#tab-MBots .MBot-global-limit input{width:88px;height:28px;min-height:28px;margin:0;padding:0 8px}'
+      + '#tab-MBots .MBot-global-limit{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:8px 0 0;padding:8px 13px;border:1px solid #e4e9f2;border-radius:9px;background:#fff;font-size:12px;color:#475569}'
+      + '#tab-MBots .MBot-global-limit[hidden]{display:none}'
       /* Organization tree. */
-      + '#tab-bots .bot-org-tree{max-height:340px;overflow:auto;border:1px solid #e4e9f2;border-radius:10px;padding:6px;background:#fbfcfe}'
-      + '#tab-bots .bot-org-row{display:flex;align-items:center;gap:8px;min-height:32px;padding:3px 8px;border-radius:8px;cursor:pointer}'
-      + '#tab-bots .bot-org-row:hover{background:#eef5ff}'
-      + '#tab-bots .bot-org-toggle{width:22px;min-width:22px;height:22px;min-height:22px;padding:0;border:0;background:transparent;box-shadow:none;color:#64748b;font-size:10px}'
-      + '#tab-bots .bot-org-toggle:hover{transform:none;background:#e2e8f0}'
-      + '#tab-bots .bot-org-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}'
+      + '#tab-MBots .MBot-org-tree{max-height:340px;overflow:auto;border:1px solid #e4e9f2;border-radius:10px;padding:6px;background:#fbfcfe}'
+      + '#tab-MBots .MBot-org-row{display:flex;align-items:center;gap:8px;min-height:32px;padding:3px 8px;border-radius:8px;cursor:pointer}'
+      + '#tab-MBots .MBot-org-row:hover{background:#eef5ff}'
+      + '#tab-MBots .MBot-org-toggle{width:22px;min-width:22px;height:22px;min-height:22px;padding:0;border:0;background:transparent;box-shadow:none;color:#64748b;font-size:10px}'
+      + '#tab-MBots .MBot-org-toggle:hover{transform:none;background:#e2e8f0}'
+      + '#tab-MBots .MBot-org-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}'
       /* Member rows sit under a department: recede them so the hierarchy reads at a glance. */
-      + '#tab-bots .bot-org-user .bot-org-name{color:#64748b;font-size:12px}'
-      + '#tab-bots .bot-org-meta,#tab-bots .bot-org-status{color:#64748b;font-size:12px}'
+      + '#tab-MBots .MBot-org-user .MBot-org-name{color:#64748b;font-size:12px}'
+      + '#tab-MBots .MBot-org-meta,#tab-MBots .MBot-org-status{color:#64748b;font-size:12px}'
       /* Status lines sit both alone and between rows, so keep the spacing symmetric and small. */
-      + '#tab-bots .bot-org-status{margin:4px 2px}'
-      + '#tab-bots .bot-org-add{height:28px;min-height:28px;padding:0 10px;font-size:12px;box-shadow:none}'
-      /* Bot list cards: two per row, a user filter, and a pager. */
-      + '#tab-bots .bot-list-toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 8px}'
+      + '#tab-MBots .MBot-org-status{margin:4px 2px}'
+      + '#tab-MBots .MBot-org-add{height:28px;min-height:28px;padding:0 10px;font-size:12px;box-shadow:none}'
+      /* MBot list cards: two per row, a user filter, and a pager. */
+      + '#tab-MBots .MBot-list-toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 8px}'
       /* Same :not() chain as the global input rule: equal specificity, later
          in the cascade, or width:100%/height:36px would win. */
-      + '#tab-bots .bot-list-toolbar input:not([type=checkbox]):not([type=radio]){width:min(320px,100%);height:30px;min-height:30px;font-size:12px}'
-      + '#tab-bots .bot-list-count{font-size:11px;color:#64748b;white-space:nowrap}'
-      + '#tab-bots .bot-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}'
-      + '#tab-bots .bot-cards .bot-empty{grid-column:1 / -1}'
-      + '#tab-bots .bot-card{display:grid;gap:7px;padding:8px 11px;border:1px solid #e4e9f2;border-radius:10px;background:#fff;transition:border-color .15s ease,box-shadow .15s ease}'
-      + '#tab-bots .bot-card:hover{border-color:#c9d5e8;box-shadow:0 3px 10px rgba(23,34,54,.06)}'
-      + '#tab-bots .bot-card-head{display:flex;align-items:center;gap:8px;min-width:0}'
-      + '#tab-bots .bot-card-avatar{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;flex:0 0 28px;border-radius:8px;background:#eef5ff;border:1px solid #dbe7ff;color:#1d4ed8;font-size:11px;font-weight:800;text-transform:uppercase}'
-      + '#tab-bots .bot-card-title{min-width:0;flex:1 1 auto}'
-      + '#tab-bots .bot-card-title strong{display:block;font-size:12.5px;font-weight:650;color:#172033;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
-      + '#tab-bots .bot-card-title small{display:block;color:#64748b;font-size:10.5px;line-height:1.35;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
-      + '#tab-bots .bot-card-chip{flex:0 0 auto;padding:2px 8px;border-radius:999px;font-size:10px;font-weight:700;letter-spacing:.02em;white-space:nowrap;background:#f1f5f9;color:#475569}'
-      + '#tab-bots .bot-card-chip-isolated{background:#eef5ff;color:#1d4ed8}'
-      + '#tab-bots .bot-card-chip-none{background:#f1f5f9;color:#94a3b8}'
-      + '#tab-bots .bot-card-chip-over{background:#fff7e6;color:#9a6700}'
-      + '#tab-bots .bot-card-delete{flex:0 0 auto;height:24px;min-height:24px;padding:0 9px;font-size:11px;white-space:nowrap}'
-      + '#tab-bots .bot-card-meta{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 14px;padding-top:7px;border-top:1px solid #eef2f7}'
-      + '#tab-bots .bot-card-meta-item{display:flex;align-items:baseline;gap:6px;min-width:0}'
-      + '#tab-bots .bot-card-instance{grid-column:1 / -1}'
-      + '#tab-bots .bot-card-meta-label{flex:0 0 auto;font-size:9.5px;font-weight:800;letter-spacing:.05em;text-transform:uppercase;color:#94a3b8}'
-      + '#tab-bots .bot-card-meta-value{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;color:#334155}'
-      + '#tab-bots .bot-card-instance .bot-card-meta-value{font-family:ui-monospace,SFMono-Regular,Consolas,"Courier New",monospace;font-size:10.5px;color:#475569}'
-      + '@media (max-width:1000px){#tab-bots .bot-cards{grid-template-columns:1fr}}'
-      + '#tab-bots .bot-pager{display:flex;align-items:center;justify-content:flex-end;gap:10px;margin-top:6px;grid-column:1 / -1}'
-      + '#tab-bots .bot-pager .btn-ghost{height:26px;min-height:26px;padding:0 10px;font-size:11px;box-shadow:none}'
-      + '#tab-bots .bot-page-info{font-size:11px;color:#64748b;white-space:nowrap}'
+      + '#tab-MBots .MBot-list-toolbar input:not([type=checkbox]):not([type=radio]){width:min(320px,100%);height:30px;min-height:30px;font-size:12px}'
+      + '#tab-MBots .MBot-list-count{font-size:11px;color:#64748b;white-space:nowrap}'
+      + '#tab-MBots .MBot-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}'
+      + '#tab-MBots .MBot-cards .MBot-empty{grid-column:1 / -1}'
+      + '#tab-MBots .MBot-card{display:grid;gap:7px;padding:8px 11px;border:1px solid #e4e9f2;border-radius:10px;background:#fff;transition:border-color .15s ease,box-shadow .15s ease}'
+      + '#tab-MBots .MBot-card:hover{border-color:#c9d5e8;box-shadow:0 3px 10px rgba(23,34,54,.06)}'
+      + '#tab-MBots .MBot-card-head{display:flex;align-items:center;gap:8px;min-width:0}'
+      + '#tab-MBots .MBot-card-avatar{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;flex:0 0 28px;border-radius:8px;background:#eef5ff;border:1px solid #dbe7ff;color:#1d4ed8;font-size:11px;font-weight:800;text-transform:uppercase}'
+      + '#tab-MBots .MBot-card-title{min-width:0;flex:1 1 auto}'
+      + '#tab-MBots .MBot-card-title strong{display:block;font-size:12.5px;font-weight:650;color:#172033;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
+      + '#tab-MBots .MBot-card-title small{display:block;color:#64748b;font-size:10.5px;line-height:1.35;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
+      + '#tab-MBots .MBot-card-chip{flex:0 0 auto;padding:2px 8px;border-radius:999px;font-size:10px;font-weight:700;letter-spacing:.02em;white-space:nowrap;background:#f1f5f9;color:#475569}'
+      + '#tab-MBots .MBot-card-chip-isolated{background:#eef5ff;color:#1d4ed8}'
+      + '#tab-MBots .MBot-card-chip-none{background:#f1f5f9;color:#94a3b8}'
+      + '#tab-MBots .MBot-card-chip-over{background:#fff7e6;color:#9a6700}'
+      + '#tab-MBots .MBot-card-delete{flex:0 0 auto;height:24px;min-height:24px;padding:0 9px;font-size:11px;white-space:nowrap}'
+      + '#tab-MBots .MBot-card-meta{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 14px;padding-top:7px;border-top:1px solid #eef2f7}'
+      + '#tab-MBots .MBot-card-meta-item{display:flex;align-items:baseline;gap:6px;min-width:0}'
+      + '#tab-MBots .MBot-card-instance{grid-column:1 / -1}'
+      + '#tab-MBots .MBot-card-meta-label{flex:0 0 auto;font-size:9.5px;font-weight:800;letter-spacing:.05em;text-transform:uppercase;color:#94a3b8}'
+      + '#tab-MBots .MBot-card-meta-value{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;color:#334155}'
+      + '#tab-MBots .MBot-card-instance .MBot-card-meta-value{font-family:ui-monospace,SFMono-Regular,Consolas,"Courier New",monospace;font-size:10.5px;color:#475569}'
+      + '@media (max-width:1000px){#tab-MBots .MBot-cards{grid-template-columns:1fr}}'
+      + '#tab-MBots .MBot-pager{display:flex;align-items:center;justify-content:flex-end;gap:10px;margin-top:6px;grid-column:1 / -1}'
+      + '#tab-MBots .MBot-pager .btn-ghost{height:26px;min-height:26px;padding:0 10px;font-size:11px;box-shadow:none}'
+      + '#tab-MBots .MBot-page-info{font-size:11px;color:#64748b;white-space:nowrap}'
       /* Shared legacy hooks still used by the Docker service module. */
-      + '#tab-bots .bot-row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 0;border-top:1px solid #eef2f7}'
-      + '#tab-bots .bot-row:first-child{border-top:0}'
-      + '#tab-bots .bot-row > div{min-width:0}'
-      + '#tab-bots .bot-row small{display:block;color:#64748b;font-size:11px}'
-      + '#tab-bots .bot-fields{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:0 0 12px}'
-      + '#tab-bots .bot-fields input{width:100%;margin:0}'
-      /* Intranet Bot nodes: one card row per node. */
-      + '#tab-bots .bot-node-list{display:grid;gap:8px}'
-      + '#tab-bots .bot-node-row{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:6px 12px;align-items:center;padding:10px 12px;border:1px solid #e4e9f2;border-radius:10px;background:#fff;transition:border-color .15s ease,box-shadow .15s ease}'
-      + '#tab-bots .bot-node-row:hover{border-color:#c9d5e8;box-shadow:0 3px 10px rgba(23,34,54,.06)}'
-      + '#tab-bots .bot-node-row[data-online="1"]{border-color:#d8ecdf;background:linear-gradient(180deg,#fdfffe,#f6fbf9)}'
-      + '#tab-bots .bot-node-avatar{position:relative;display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;flex:0 0 34px;border-radius:10px;background:#f1f5f9;border:1px solid #e2e8f0;color:#64748b;font-size:13px;font-weight:800;letter-spacing:.02em;text-transform:uppercase}'
-      + '#tab-bots .bot-node-avatar::after{content:"";position:absolute;right:-2px;bottom:-2px;width:9px;height:9px;border-radius:999px;background:#94a3b8;border:2px solid #fff}'
-      + '#tab-bots .bot-node-row[data-online="1"] .bot-node-avatar{background:#e8f7ef;border-color:#c9eadb;color:#15803d}'
-      + '#tab-bots .bot-node-row[data-online="1"] .bot-node-avatar::after{background:#22b573}'
-      + '#tab-bots .bot-node-main{display:grid;gap:3px;min-width:0}'
-      + '#tab-bots .bot-node-title{display:flex;align-items:center;gap:7px;min-width:0;flex-wrap:wrap}'
-      + '#tab-bots .bot-node-name{min-width:0;font-size:13px;font-weight:650;color:#172033;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
-      + '#tab-bots .bot-node-state{display:inline-flex;align-items:center;gap:5px;padding:1px 9px;border-radius:999px;background:#f1f5f9;color:#64748b;font-size:10px;font-weight:800;letter-spacing:.03em;white-space:nowrap}'
-      + '#tab-bots .bot-node-state::before{content:"";width:6px;height:6px;border-radius:999px;background:currentColor}'
-      + '#tab-bots .bot-node-state-on{background:#e8f7ef;color:#15803d}'
-      + '#tab-bots .bot-node-tag{padding:1px 8px;border-radius:6px;background:#eef5ff;color:#1d4ed8;font-size:10px;font-weight:700;letter-spacing:.02em;white-space:nowrap}'
-      + '#tab-bots .bot-node-tag-own{background:#fff2e4;color:#9a5b00}'
-      + '#tab-bots .bot-node-tag-dim{background:#f1f5f9;color:#475569}'
-      + '#tab-bots .bot-node-sub{display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap;font-size:11px;line-height:1.5;color:#64748b}'
-      + '#tab-bots .bot-node-sub strong{font-weight:650;color:#243244}'
-      + '#tab-bots .bot-node-sep{color:#cbd5e1}'
-      + '#tab-bots .bot-node-enroll{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center}'
-      + '#tab-bots .bot-node-enroll button{height:36px;min-height:36px;padding:0 14px;font-size:12px;white-space:nowrap}'
-      + '#tab-bots #desktopNodeCodeOut code{padding:2px 8px;border-radius:6px;background:#eef5ff;color:#1d4ed8;font:700 13px/1.4 Consolas,monospace;letter-spacing:.08em;user-select:all}'
+      + '#tab-MBots .MBot-row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 0;border-top:1px solid #eef2f7}'
+      + '#tab-MBots .MBot-row:first-child{border-top:0}'
+      + '#tab-MBots .MBot-row > div{min-width:0}'
+      + '#tab-MBots .MBot-row small{display:block;color:#64748b;font-size:11px}'
+      + '#tab-MBots .MBot-fields{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:0 0 12px}'
+      + '#tab-MBots .MBot-fields input{width:100%;margin:0}'
+      /* Intranet MBot nodes: one card row per node. */
+      + '#tab-MBots .MBot-node-list{display:grid;gap:8px}'
+      + '#tab-MBots .MBot-node-row{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:6px 12px;align-items:center;padding:10px 12px;border:1px solid #e4e9f2;border-radius:10px;background:#fff;transition:border-color .15s ease,box-shadow .15s ease}'
+      + '#tab-MBots .MBot-node-row:hover{border-color:#c9d5e8;box-shadow:0 3px 10px rgba(23,34,54,.06)}'
+      + '#tab-MBots .MBot-node-row[data-online="1"]{border-color:#d8ecdf;background:linear-gradient(180deg,#fdfffe,#f6fbf9)}'
+      + '#tab-MBots .MBot-node-avatar{position:relative;display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;flex:0 0 34px;border-radius:10px;background:#f1f5f9;border:1px solid #e2e8f0;color:#64748b;font-size:13px;font-weight:800;letter-spacing:.02em;text-transform:uppercase}'
+      + '#tab-MBots .MBot-node-avatar::after{content:"";position:absolute;right:-2px;bottom:-2px;width:9px;height:9px;border-radius:999px;background:#94a3b8;border:2px solid #fff}'
+      + '#tab-MBots .MBot-node-row[data-online="1"] .MBot-node-avatar{background:#e8f7ef;border-color:#c9eadb;color:#15803d}'
+      + '#tab-MBots .MBot-node-row[data-online="1"] .MBot-node-avatar::after{background:#22b573}'
+      + '#tab-MBots .MBot-node-main{display:grid;gap:3px;min-width:0}'
+      + '#tab-MBots .MBot-node-title{display:flex;align-items:center;gap:7px;min-width:0;flex-wrap:wrap}'
+      + '#tab-MBots .MBot-node-name{min-width:0;font-size:13px;font-weight:650;color:#172033;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
+      + '#tab-MBots .MBot-node-state{display:inline-flex;align-items:center;gap:5px;padding:1px 9px;border-radius:999px;background:#f1f5f9;color:#64748b;font-size:10px;font-weight:800;letter-spacing:.03em;white-space:nowrap}'
+      + '#tab-MBots .MBot-node-state::before{content:"";width:6px;height:6px;border-radius:999px;background:currentColor}'
+      + '#tab-MBots .MBot-node-state-on{background:#e8f7ef;color:#15803d}'
+      + '#tab-MBots .MBot-node-tag{padding:1px 8px;border-radius:6px;background:#eef5ff;color:#1d4ed8;font-size:10px;font-weight:700;letter-spacing:.02em;white-space:nowrap}'
+      + '#tab-MBots .MBot-node-tag-own{background:#fff2e4;color:#9a5b00}'
+      + '#tab-MBots .MBot-node-tag-dim{background:#f1f5f9;color:#475569}'
+      + '#tab-MBots .MBot-node-sub{display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap;font-size:11px;line-height:1.5;color:#64748b}'
+      + '#tab-MBots .MBot-node-sub strong{font-weight:650;color:#243244}'
+      + '#tab-MBots .MBot-node-sep{color:#cbd5e1}'
+      + '#tab-MBots .MBot-node-enroll{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center}'
+      + '#tab-MBots .MBot-node-enroll button{height:36px;min-height:36px;padding:0 14px;font-size:12px;white-space:nowrap}'
+      + '#tab-MBots #desktopNodeCodeOut code{padding:2px 8px;border-radius:6px;background:#eef5ff;color:#1d4ed8;font:700 13px/1.4 Consolas,monospace;letter-spacing:.08em;user-select:all}'
       /* Docker service sections mount here as cards that match the rest of the page. */
-      + '#tab-bots #botDesktopHost{display:grid;gap:14px}'
-      + '#tab-bots #botDesktopHost > section{display:grid;gap:12px;align-content:start;padding:15px 17px;border:1px solid #e4e9f2;border-radius:10px;background:#fff;box-shadow:0 6px 18px rgba(23,34,54,.035)}'
-      + '#tab-bots #botDesktopHost > section > h3{margin:0;padding:0;font-size:14px;font-weight:650;color:#172033;line-height:1.3}'
-      + '#tab-bots #botDesktopHost > section > h3::before{content:"";display:inline-block;width:6px;height:6px;margin-right:7px;border-radius:999px;background:#2563eb;vertical-align:middle}'
-      + '#tab-bots #botDesktopHost > section > h3 + p{padding-bottom:11px;border-bottom:1px solid #eef2f7}'
-      + '#tab-bots #desktopHint,#tab-bots #desktopAssignHint,#tab-bots #desktopRunHint{margin:0;font-size:11px;line-height:1.5;color:#64748b}'
+      + '#tab-MBots #botDesktopHost{display:grid;gap:14px}'
+      + '#tab-MBots #botDesktopHost > section{display:grid;gap:12px;align-content:start;padding:15px 17px;border:1px solid #e4e9f2;border-radius:10px;background:#fff;box-shadow:0 6px 18px rgba(23,34,54,.035)}'
+      + '#tab-MBots #botDesktopHost > section > h3{margin:0;padding:0;font-size:14px;font-weight:650;color:#172033;line-height:1.3}'
+      + '#tab-MBots #botDesktopHost > section > h3::before{content:"";display:inline-block;width:6px;height:6px;margin-right:7px;border-radius:999px;background:#2563eb;vertical-align:middle}'
+      + '#tab-MBots #botDesktopHost > section > h3 + p{padding-bottom:11px;border-bottom:1px solid #eef2f7}'
+      + '#tab-MBots #desktopHint,#tab-MBots #desktopAssignHint,#tab-MBots #desktopRunHint{margin:0;font-size:11px;line-height:1.5;color:#64748b}'
       /* Status strip: the four numbers an admin checks first. */
-      + '#tab-bots .bot-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}'
-      + '#tab-bots .bot-stat{display:grid;gap:2px;align-content:start;min-width:0;padding:11px 13px;border:1px solid #e4e9f2;border-radius:10px;background:linear-gradient(180deg,#fff,#fbfcfe)}'
-      + '#tab-bots .bot-stat-label{font-size:10px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:#64748b}'
-      + '#tab-bots .bot-stat-value{min-height:1.3em;font-size:15px;font-weight:700;color:#172033;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
-      + '#tab-bots .bot-stat-value.bot-stat-ok{color:#15803d}'
-      + '#tab-bots .bot-stat-value.bot-stat-warn{color:#9a6700}'
-      + '#tab-bots .bot-stat-value.bot-stat-info{color:#1d4ed8}'
-      + '#tab-bots .bot-stat-sub{font-size:10px;color:#94a3b8;min-height:1.2em}'
+      + '#tab-MBots .MBot-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}'
+      + '#tab-MBots .MBot-stat{display:grid;gap:2px;align-content:start;min-width:0;padding:11px 13px;border:1px solid #e4e9f2;border-radius:10px;background:linear-gradient(180deg,#fff,#fbfcfe)}'
+      + '#tab-MBots .MBot-stat-label{font-size:10px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:#64748b}'
+      + '#tab-MBots .MBot-stat-value{min-height:1.3em;font-size:15px;font-weight:700;color:#172033;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
+      + '#tab-MBots .MBot-stat-value.MBot-stat-ok{color:#15803d}'
+      + '#tab-MBots .MBot-stat-value.MBot-stat-warn{color:#9a6700}'
+      + '#tab-MBots .MBot-stat-value.MBot-stat-info{color:#1d4ed8}'
+      + '#tab-MBots .MBot-stat-sub{font-size:10px;color:#94a3b8;min-height:1.2em}'
       /* Section groups and the icon that leads each card head. */
-      + '#tab-bots .bot-group{margin:4px 2px -4px;font-size:10px;font-weight:800;letter-spacing:.1em;text-transform:uppercase;color:#94a3b8}'
-      + '#tab-bots .bot-sec-icon{display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;flex:0 0 30px;border-radius:9px;background:#eef5ff;border:1px solid #dbe7ff;color:#1d4ed8}'
-      + '#tab-bots .bot-sec-icon svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}'
-      + '#tab-bots .bot-section > .item-head{align-items:center}'
-      + '#tab-bots .bot-section > .item-head > div{min-width:0;flex:1}'
-      + '#tab-bots .bot-form-3{grid-template-columns:repeat(3,minmax(0,1fr))}'
-      + '@media (max-width:1080px){#tab-bots .bot-llm-roles-head,#tab-bots .bot-llm-role{grid-template-columns:minmax(6em,.7fr) minmax(0,1fr) minmax(0,1.3fr)}#tab-bots .bot-llm-roles-head span:last-child{display:none}#tab-bots .bot-llm-role .bot-llm-role-blank{display:none}#tab-bots .bot-llm-role .bot-llm-role-vision{grid-column:1/-1;grid-row:2;justify-content:flex-start}}'
-      + '@media (max-width:860px){#tab-bots .bot-stats{grid-template-columns:repeat(2,minmax(0,1fr))}#tab-bots .bot-form-3{grid-template-columns:1fr}#tab-bots .bot-form,#tab-bots .bot-split,#tab-bots .bot-llm-grid,.bot-modal .bot-llm-grid,#tab-bots .bot-llm-role{grid-template-columns:1fr}#tab-bots .bot-fields{grid-template-columns:1fr 1fr}#tab-bots .bot-llm-roles-head{display:none}#tab-bots .bot-llm-role .bot-llm-role-name{grid-column:1/-1}#tab-bots .bot-llm-role .bot-llm-role-vision{grid-column:1/-1;grid-row:auto;justify-content:flex-start}#tab-bots .bot-llm-row{grid-template-columns:auto minmax(0,1fr) auto}#tab-bots .bot-llm-tags{grid-column:2;grid-row:2;margin-left:0;flex-wrap:wrap}}'
-      + '@media (max-width:760px){#tab-bots .bot-card-meta{grid-template-columns:minmax(0,1fr)}#tab-bots .bot-card-instance{grid-column:auto}#tab-bots .bot-fields{grid-template-columns:1fr}#tab-bots .bot-node-row{grid-template-columns:auto minmax(0,1fr)}#tab-bots .bot-node-row>.bot-actions{grid-column:2;justify-content:flex-start}#tab-bots .bot-node-enroll{grid-template-columns:1fr}#tab-bots .bot-node-enroll button{justify-self:start}}'
+      + '#tab-MBots .MBot-group{margin:4px 2px -4px;font-size:10px;font-weight:800;letter-spacing:.1em;text-transform:uppercase;color:#94a3b8}'
+      + '#tab-MBots .MBot-sec-icon{display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;flex:0 0 30px;border-radius:9px;background:#eef5ff;border:1px solid #dbe7ff;color:#1d4ed8}'
+      + '#tab-MBots .MBot-sec-icon svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}'
+      + '#tab-MBots .MBot-section > .item-head{align-items:center}'
+      + '#tab-MBots .MBot-section > .item-head > div{min-width:0;flex:1}'
+      + '#tab-MBots .MBot-form-3{grid-template-columns:repeat(3,minmax(0,1fr))}'
+      + '@media (max-width:1080px){#tab-MBots .MBot-llm-roles-head,#tab-MBots .MBot-llm-role{grid-template-columns:minmax(6em,.7fr) minmax(0,1fr) minmax(0,1.3fr)}#tab-MBots .MBot-llm-roles-head span:last-child{display:none}#tab-MBots .MBot-llm-role .MBot-llm-role-blank{display:none}#tab-MBots .MBot-llm-role .MBot-llm-role-vision{grid-column:1/-1;grid-row:2;justify-content:flex-start}}'
+      + '@media (max-width:860px){#tab-MBots .MBot-stats{grid-template-columns:repeat(2,minmax(0,1fr))}#tab-MBots .MBot-form-3{grid-template-columns:1fr}#tab-MBots .MBot-form,#tab-MBots .MBot-split,#tab-MBots .MBot-llm-grid,.MBot-modal .MBot-llm-grid,#tab-MBots .MBot-llm-role{grid-template-columns:1fr}#tab-MBots .MBot-fields{grid-template-columns:1fr 1fr}#tab-MBots .MBot-llm-roles-head{display:none}#tab-MBots .MBot-llm-role .MBot-llm-role-name{grid-column:1/-1}#tab-MBots .MBot-llm-role .MBot-llm-role-vision{grid-column:1/-1;grid-row:auto;justify-content:flex-start}#tab-MBots .MBot-llm-row{grid-template-columns:auto minmax(0,1fr) auto}#tab-MBots .MBot-llm-tags{grid-column:2;grid-row:2;margin-left:0;flex-wrap:wrap}}'
+      + '@media (max-width:760px){#tab-MBots .MBot-card-meta{grid-template-columns:minmax(0,1fr)}#tab-MBots .MBot-card-instance{grid-column:auto}#tab-MBots .MBot-fields{grid-template-columns:1fr}#tab-MBots .MBot-node-row{grid-template-columns:auto minmax(0,1fr)}#tab-MBots .MBot-node-row>.MBot-actions{grid-column:2;justify-content:flex-start}#tab-MBots .MBot-node-enroll{grid-template-columns:1fr}#tab-MBots .MBot-node-enroll button{justify-self:start}}'
       + '</style>'
-      + '<div class="bot-page">'
-      + '<div class="bot-stats">'
-      + '<div class="bot-stat"><span class="bot-stat-label" id="botStatConnLabel"></span><span class="bot-stat-value" id="botStatConn"></span></div>'
-      + '<div class="bot-stat"><span class="bot-stat-label" id="botStatLLMLabel"></span><span class="bot-stat-value" id="botStatLLM"></span></div>'
-      + '<div class="bot-stat"><span class="bot-stat-label" id="botStatAccessLabel"></span><span class="bot-stat-value" id="botStatAccess"></span></div>'
-      + '<div class="bot-stat"><span class="bot-stat-label" id="botStatBotsLabel"></span><span class="bot-stat-value" id="botStatBots"></span><span class="bot-stat-sub" id="botStatBotsSub"></span></div>'
+      + '<div class="MBot-page">'
+      + '<div class="MBot-stats">'
+      + '<div class="MBot-stat"><span class="MBot-stat-label" id="botStatConnLabel"></span><span class="MBot-stat-value" id="botStatConn"></span></div>'
+      + '<div class="MBot-stat"><span class="MBot-stat-label" id="botStatLLMLabel"></span><span class="MBot-stat-value" id="botStatLLM"></span></div>'
+      + '<div class="MBot-stat"><span class="MBot-stat-label" id="botStatAccessLabel"></span><span class="MBot-stat-value" id="botStatAccess"></span></div>'
+      + '<div class="MBot-stat"><span class="MBot-stat-label" id="botStatBotsLabel"></span><span class="MBot-stat-value" id="botStatBots"></span><span class="MBot-stat-sub" id="botStatBotsSub"></span></div>'
       + '</div>'
-      + '<p class="bot-group" id="botGroupRuntime"></p>'
-      + '<section class="item bot-section">'
+      + '<p class="MBot-group" id="botGroupRuntime"></p>'
+      + '<section class="item MBot-section">'
       + '<div class="item-head">' + secIcon('llm') + '<div><h3 class="item-title" id="botLLMTitle"></h3>'
       + '<p class="item-meta" id="botLLMHint"></p></div><span class="badge" id="botLLMBadge"></span></div>'
-      + '<div id="botLLMList" class="bot-llm-list"></div>'
-      + '<div id="botLLMRoles" class="bot-llm-roles"></div>'
-      + '<div id="botLLMPModal" class="bot-modal-overlay" hidden>'
-      + '<div class="bot-modal" role="dialog" aria-modal="true" aria-labelledby="botLLMPModalTitle">'
-      + '<div class="bot-modal-head"><h4 id="botLLMPModalTitle"></h4>'
-      + '<button type="button" class="bot-modal-close" id="botLLMPClose" aria-label="close">\u00d7</button></div>'
-      + '<div class="bot-modal-body"><div class="bot-llm-grid">'
-      + '<div class="bot-field"><label id="botLLMPNameLabel" for="botLLMPName"></label><input id="botLLMPName" autocomplete="off"></div>'
-      + '<div class="bot-field"><label id="botLLMPProtocolLabel" for="botLLMPProtocol"></label><select id="botLLMPProtocol">'
+      + '<div id="botLLMList" class="MBot-llm-list"></div>'
+      + '<div id="botLLMRoles" class="MBot-llm-roles"></div>'
+      + '<div id="botLLMPModal" class="MBot-modal-overlay" hidden>'
+      + '<div class="MBot-modal" role="dialog" aria-modal="true" aria-labelledby="botLLMPModalTitle">'
+      + '<div class="MBot-modal-head"><h4 id="botLLMPModalTitle"></h4>'
+      + '<button type="button" class="MBot-modal-close" id="botLLMPClose" aria-label="close">\u00d7</button></div>'
+      + '<div class="MBot-modal-body"><div class="MBot-llm-grid">'
+      + '<div class="MBot-field"><label id="botLLMPNameLabel" for="botLLMPName"></label><input id="botLLMPName" autocomplete="off"></div>'
+      + '<div class="MBot-field"><label id="botLLMPProtocolLabel" for="botLLMPProtocol"></label><select id="botLLMPProtocol">'
       + '<option value="openai">OpenAI</option><option value="anthropic">Anthropic</option></select></div>'
-      + '<div class="bot-field bot-field-wide"><label id="botLLMPUrlLabel" for="botLLMPUrl"></label><input id="botLLMPUrl" autocomplete="off" spellcheck="false"></div>'
-      + '<div class="bot-field"><div class="bot-field-head"><label id="botLLMPModelLabel" for="botLLMPModel"></label>'
-      + '<button type="button" class="bot-llm-fetch" id="botLLMPFetch"></button></div>'
+      + '<div class="MBot-field MBot-field-wide"><label id="botLLMPUrlLabel" for="botLLMPUrl"></label><input id="botLLMPUrl" autocomplete="off" spellcheck="false"></div>'
+      + '<div class="MBot-field"><div class="MBot-field-head"><label id="botLLMPModelLabel" for="botLLMPModel"></label>'
+      + '<button type="button" class="MBot-llm-fetch" id="botLLMPFetch"></button></div>'
       + '<input id="botLLMPModel" list="botLLMPModelList" autocomplete="off" spellcheck="false">'
       + '<datalist id="botLLMPModelList"></datalist>'
-      + '<p class="bot-field-note" id="botLLMPModelsStatus"></p></div>'
-      + '<div class="bot-field"><label id="botLLMPKeyLabel" for="botLLMPKey"></label><input id="botLLMPKey" type="password" autocomplete="new-password">'
-      + '<p class="bot-field-note" id="botLLMPKeyHint"></p></div>'
+      + '<p class="MBot-field-note" id="botLLMPModelsStatus"></p></div>'
+      + '<div class="MBot-field"><label id="botLLMPKeyLabel" for="botLLMPKey"></label><input id="botLLMPKey" type="password" autocomplete="new-password">'
+      + '<p class="MBot-field-note" id="botLLMPKeyHint"></p></div>'
       + '</div></div>'
-      + '<div class="bot-modal-foot">'
+      + '<div class="MBot-modal-foot">'
       + '<button type="button" class="btn-secondary" id="botLLMPCancel"></button>'
       + '<button type="button" class="btn-primary" id="botLLMPSave"></button></div>'
       + '</div></div>'
-      + '<div class="bot-foot"><div class="bot-actions">'
+      + '<div class="MBot-foot"><div class="MBot-actions">'
       + '<button type="button" class="btn-secondary" id="botLLMAdd"></button>'
       + '<button type="button" class="btn-primary" id="botLLMSave"></button></div>'
-      + '<p class="bot-status" id="botLLMStatus"></p></div>'
+      + '<p class="MBot-status" id="botLLMStatus"></p></div>'
       + '</section>'
-      + '<p class="bot-group" id="botGroupAccess"></p>'
-      + '<section class="item bot-section">'
+      + '<p class="MBot-group" id="botGroupAccess"></p>'
+      + '<section class="item MBot-section">'
       + '<div class="item-head">' + secIcon('access') + '<div><h3 class="item-title" id="botAccessTitle"></h3>'
       + '<p class="item-meta" id="botAccessHint"></p></div><span class="badge" id="botAccessBadge"></span></div>'
-      + '<label class="bot-toggle" for="botGlobal"><span class="bot-toggle-copy">'
-      + '<span class="bot-toggle-title" id="botGlobalLabel"></span>'
-      + '<span class="bot-toggle-desc" id="botGlobalHint"></span></span>'
+      + '<label class="MBot-toggle" for="botGlobal"><span class="MBot-toggle-copy">'
+      + '<span class="MBot-toggle-title" id="botGlobalLabel"></span>'
+      + '<span class="MBot-toggle-desc" id="botGlobalHint"></span></span>'
       + '<input id="botGlobal" type="checkbox"></label>'
-      + '<div class="bot-global-limit" id="botGlobalLimitRow" hidden>'
+      + '<div class="MBot-global-limit" id="botGlobalLimitRow" hidden>'
       + '<label id="botGlobalLimitLabel" for="botGlobalLimit"></label>'
       + '<input id="botGlobalLimit" type="number" min="0" step="1" inputmode="numeric"></div>'
-      + '<div class="bot-global-limit" id="botDefaultLimitRow">'
+      + '<div class="MBot-global-limit" id="botDefaultLimitRow">'
       + '<label id="botDefaultLimitLabel" for="botDefaultLimit"></label>'
       + '<input id="botDefaultLimit" type="number" min="0" step="1" inputmode="numeric">'
-      + '<span class="bot-limit-hint" id="botDefaultLimitHint"></span></div>'
-      + '<p class="bot-hint" id="botGlobalOn" hidden></p>'
-      + '<div class="bot-split" id="botAccessBody">'
-      + '<div class="bot-pane" id="botOrgPane"><span class="bot-pane-title" id="botOrgTitle"></span>'
-      + '<p class="bot-pane-desc" id="botOrgHint"></p>'
+      + '<span class="MBot-limit-hint" id="botDefaultLimitHint"></span></div>'
+      + '<p class="MBot-hint" id="botGlobalOn" hidden></p>'
+      + '<div class="MBot-split" id="botAccessBody">'
+      + '<div class="MBot-pane" id="botOrgPane"><span class="MBot-pane-title" id="botOrgTitle"></span>'
+      + '<p class="MBot-pane-desc" id="botOrgHint"></p>'
       + '<input id="botOrgFilter" type="search" autocomplete="off">'
-      + '<div id="botOrgTree" class="bot-org-tree" role="tree"></div></div>'
-      + '<div class="bot-pane"><span class="bot-pane-title" id="botGrantsTitle"></span>'
-      + '<p class="bot-pane-desc" id="botGrantsHint"></p>'
-      + '<div id="botGrants" class="bot-grant-list"></div></div>'
+      + '<div id="botOrgTree" class="MBot-org-tree" role="tree"></div></div>'
+      + '<div class="MBot-pane"><span class="MBot-pane-title" id="botGrantsTitle"></span>'
+      + '<p class="MBot-pane-desc" id="botGrantsHint"></p>'
+      + '<div id="botGrants" class="MBot-grant-list"></div></div>'
       + '</div></section>'
-      + '<p class="bot-group" id="botGroupDesktop"></p>'
+      + '<p class="MBot-group" id="botGroupDesktop"></p>'
       + '<div id="botDesktopHost"></div>'
-      + '<p class="bot-group" id="botGroupBots"></p>'
-      + '<section class="item bot-section">'
-      + '<div class="item-head">' + secIcon('bots') + '<div><h3 class="item-title" id="botListTitle"></h3>'
+      + '<p class="MBot-group" id="botGroupBots"></p>'
+      + '<section class="item MBot-section">'
+      + '<div class="item-head">' + secIcon('MBots') + '<div><h3 class="item-title" id="botListTitle"></h3>'
       + '<p class="item-meta" id="botListHint"></p></div><span class="badge" id="botListBadge"></span></div>'
-      + '<div class="bot-list-toolbar"><input id="botListFilter" type="search" autocomplete="off" spellcheck="false">'
-      + '<span class="bot-list-count" id="botListCount"></span></div>'
-      + '<div id="botList" class="bot-cards"></div></section>'
+      + '<div class="MBot-list-toolbar"><input id="botListFilter" type="search" autocomplete="off" spellcheck="false">'
+      + '<span class="MBot-list-count" id="botListCount"></span></div>'
+      + '<div id="botList" class="MBot-cards"></div></section>'
       + '</div>';
-    // Fixed overlays must live outside #tab-bots. The panel is a z-index:1
+    // Fixed overlays must live outside #tab-MBots. The panel is a z-index:1
     // stacking context, so this z-60 overlay is trapped under the sticky
     // .top header (z-index:40) and the header paints over the dialog,
     // hiding its title row. Reparenting to <body> lets the overlay compete
@@ -803,7 +803,7 @@
     mount();
     if (typeof global.loadBotDesktop === 'function') global.loadBotDesktop();
     var directory = orgState().loaded ? Promise.resolve() : loadDirectory('');
-    var settings = api('/api/admin/bots/settings').then(function (view) {
+    var settings = api('/api/admin/MBots/settings').then(function (view) {
       render(view || {});
     }).catch(function (err) {
       showToast(messageOf(err), 'error');
@@ -819,7 +819,7 @@
   }
 
   function render(view) {
-    var panel = byID('tab-bots');
+    var panel = byID('tab-MBots');
     if (panel) panel._botView = view;
     setCredState(byID('botAdminState'), !!view.admin_secret_set, text().adminSet, text().adminMissing);
     var access = grantSummary(view);
@@ -851,7 +851,7 @@
   function effectiveEveryone(view) {
     var summary = grantSummary(view || {});
     if (summary.everyone) return true;
-    var panel = byID('tab-bots');
+    var panel = byID('tab-MBots');
     if (panel && panel._botEveryoneOff) return false;
     return summary.grants.length === 0;
   }
@@ -860,7 +860,7 @@
     var v = view || {};
     var base = String(v.base_url || '').trim();
     if (!base || !(v.token_set || v.admin_secret_set)) return { level: 'warn', label: text().unconfigured };
-    var panel = byID('tab-bots');
+    var panel = byID('tab-MBots');
     if (panel && panel._botConnOk) return { level: 'ok', label: text().online };
     return { level: 'info', label: text().configured };
   }
@@ -893,19 +893,19 @@
       everyone ? 'ok' : 'info');
   }
 
-  /* The strip up top: connection, providers, access scope, bot count. */
+  /* The strip up top: connection, providers, access scope, MBot count. */
   function renderSummary(view) {
     var conn = connState(view);
     var connEl = byID('botStatConn');
-    if (connEl) { connEl.textContent = conn.label; connEl.className = 'bot-stat-value bot-stat-' + conn.level; }
+    if (connEl) { connEl.textContent = conn.label; connEl.className = 'MBot-stat-value MBot-stat-' + conn.level; }
     var providers = view && view.llm && Array.isArray(view.llm.providers) ? view.llm.providers.length : 0;
     setLabel('botStatLLM', providers ? String(providers) : text().statLLMEmpty);
     var specific = grantSummary(view).specific;
     setLabel('botStatAccess', effectiveEveryone(view) ? text().global : specific.length + ' ' + text().countUnit);
-    var bots = view && Array.isArray(view.bots) ? view.bots : [];
-    setLabel('botStatBots', String(bots.length));
+    var MBots = view && Array.isArray(view.MBots) ? view.MBots : [];
+    setLabel('botStatBots', String(MBots.length));
     var withDesktop = 0;
-    bots.forEach(function (bot) { if (String(bot.desktop_mode || '') !== 'none') withDesktop += 1; });
+    MBots.forEach(function (MBot) { if (String(MBot.desktop_mode || '') !== 'none') withDesktop += 1; });
     setLabel('botStatBotsSub', text().statWithDesktop.replace('{n}', String(withDesktop)));
   }
 
@@ -915,7 +915,7 @@
 
   function grantLimitInput(item) {
     var value = item.desktop_bot_limit == null || item.desktop_bot_limit === '' ? '' : String(item.desktop_bot_limit);
-    return '<label class="bot-grant-limit" title="' + escapeHtml(text().desktopCascade) + '"><span>' + escapeHtml(text().desktopBotsShort) + '</span>'
+    return '<label class="MBot-grant-limit" title="' + escapeHtml(text().desktopCascade) + '"><span>' + escapeHtml(text().desktopBotsShort) + '</span>'
       + '<input type="number" min="0" step="1" inputmode="numeric" data-grant-limit="' + escapeHtml(item.id) + '"'
       + ' placeholder="' + escapeHtml(text().desktopInherit) + '"'
       + (value !== '' ? ' value="' + escapeHtml(value) + '"' : '')
@@ -946,7 +946,7 @@
     var id = String(input.getAttribute('data-grant-limit') || '').trim();
     if (!id) return;
     var raw = String(input.value || '').trim();
-    var panel = byID('tab-bots');
+    var panel = byID('tab-MBots');
     var view = panel && panel._botView;
     var current = null;
     (view && Array.isArray(view.grants) ? view.grants : []).forEach(function (item) {
@@ -970,7 +970,7 @@
     var previousLimit = current ? current.desktop_bot_limit : null;
     if (current) current.desktop_bot_limit = body.desktop_bot_limit;
     setGrantBusy(true);
-    return api('/api/admin/bots/grants/' + encodeURIComponent(id), {
+    return api('/api/admin/MBots/grants/' + encodeURIComponent(id), {
       method: 'PATCH',
       body: JSON.stringify(body)
     }).then(function () {
@@ -996,7 +996,7 @@
   function saveDefaultLimit(input) {
     if (!input || grantLocked()) return;
     var raw = String(input.value || '').trim();
-    var panel = byID('tab-bots');
+    var panel = byID('tab-MBots');
     var view = panel && panel._botView;
     var prev = view && view.default_desktop_bot_limit != null && view.default_desktop_bot_limit !== '' ? String(view.default_desktop_bot_limit) : '';
     var body;
@@ -1014,7 +1014,7 @@
     var previousLimit = view ? view.default_desktop_bot_limit : null;
     if (view) view.default_desktop_bot_limit = body.default_desktop_bot_limit;
     setGrantBusy(true);
-    return api('/api/admin/bots/settings', {
+    return api('/api/admin/MBots/settings', {
       method: 'PATCH',
       body: JSON.stringify(body)
     }).then(function () {
@@ -1036,13 +1036,13 @@
     if (globalBox && !grantLocked()) globalBox.checked = effectiveEveryone(view);
     if (!list) return;
     if (!summary.specific.length) {
-      list.innerHTML = summary.grants.length ? '' : '<p class="bot-empty">' + escapeHtml(text().grantEmpty) + '</p>';
+      list.innerHTML = summary.grants.length ? '' : '<p class="MBot-empty">' + escapeHtml(text().grantEmpty) + '</p>';
       return;
     }
     list.innerHTML = summary.specific.map(function (item) {
-      return '<div class="bot-grant">'
-        + '<span class="bot-grant-kind">' + escapeHtml(item.scope === 'user' ? text().user : text().department) + '</span>'
-        + '<span class="bot-grant-name">' + escapeHtml(grantTargetLabel(item)) + '</span>'
+      return '<div class="MBot-grant">'
+        + '<span class="MBot-grant-kind">' + escapeHtml(item.scope === 'user' ? text().user : text().department) + '</span>'
+        + '<span class="MBot-grant-name">' + escapeHtml(grantTargetLabel(item)) + '</span>'
         + grantLimitInput(item)
         + '<button type="button" class="btn-danger" data-grant-delete="' + escapeHtml(item.id) + '"' + (grantLocked() ? ' disabled' : '') + '>'
         + escapeHtml(text().remove) + '</button></div>';
@@ -1060,7 +1060,7 @@
   }
 
   function setGrantBusy(busy) {
-    var panel = byID('tab-bots');
+    var panel = byID('tab-MBots');
     if (panel) panel._botGrantBusy = !!busy;
     var globalBox = byID('botGlobal');
     if (globalBox) globalBox.disabled = !!busy;
@@ -1070,14 +1070,14 @@
   }
 
   function grantLocked() {
-    var panel = byID('tab-bots');
+    var panel = byID('tab-MBots');
     return !!(panel && panel._botGrantBusy);
   }
 
   function toggleGlobal() {
     var box = byID('botGlobal');
     if (!box || grantLocked()) return;
-    var panel = byID('tab-bots');
+    var panel = byID('tab-MBots');
     var view = panel && panel._botView;
     var grants = view && Array.isArray(view.grants) ? view.grants : [];
     var current = null;
@@ -1090,7 +1090,7 @@
         return;
       }
       setGrantBusy(true);
-      return api('/api/admin/bots/grants', { method: 'POST', body: JSON.stringify({ scope: 'global' }) }).then(load).catch(function (err) {
+      return api('/api/admin/MBots/grants', { method: 'POST', body: JSON.stringify({ scope: 'global' }) }).then(load).catch(function (err) {
         box.checked = false;
         showToast(messageOf(err), 'error');
       }).then(function () { setGrantBusy(false); });
@@ -1103,7 +1103,7 @@
       return;
     }
     setGrantBusy(true);
-    return api('/api/admin/bots/grants/' + encodeURIComponent(current.id), { method: 'DELETE' }).then(load).catch(function (err) {
+    return api('/api/admin/MBots/grants/' + encodeURIComponent(current.id), { method: 'DELETE' }).then(load).catch(function (err) {
       if (panel) panel._botEveryoneOff = false;
       box.checked = true;
       showToast(messageOf(err), 'error');
@@ -1111,7 +1111,7 @@
   }
 
   function orgState() {
-    var panel = byID('tab-bots');
+    var panel = byID('tab-MBots');
     if (!panel._org) {
       panel._org = {
         seq: 0,
@@ -1221,7 +1221,7 @@
   };
 
   function grantFor(scope, targetId) {
-    var panel = byID('tab-bots');
+    var panel = byID('tab-MBots');
     var grants = panel && panel._botView && Array.isArray(panel._botView.grants) ? panel._botView.grants : [];
     var want = String(targetId || '');
     for (var i = 0; i < grants.length; i += 1) {
@@ -1288,7 +1288,7 @@
       org.loading = false;
       renderOrgTree();
       notifyDirectory();
-      var panel = byID('tab-bots');
+      var panel = byID('tab-MBots');
       if (panel && panel._botView) {
         renderGrants(panel._botView);
         renderBots(panel._botView);
@@ -1571,9 +1571,9 @@
     });
     if (!hits.length) return '';
     var more = hits.length > 50;
-    return '<div class="bot-org-status">' + escapeHtml(text().orgMatchUsers) + '</div>'
+    return '<div class="MBot-org-status">' + escapeHtml(text().orgMatchUsers) + '</div>'
       + hits.slice(0, 50).map(function (member) { return renderUserRow(member, 0); }).join('')
-      + (more ? '<div class="bot-org-status">' + escapeHtml(text().orgMatchLimited) + '</div>' : '');
+      + (more ? '<div class="MBot-org-status">' + escapeHtml(text().orgMatchLimited) + '</div>' : '');
   }
 
   function nodeMatches(node, query) {
@@ -1587,7 +1587,7 @@
   function orgAddButton(attr, id, label, granted, title) {
     var caption = granted ? text().orgAdded : label;
     var aria = title ? caption + ' ' + title : caption;
-    return '<button type="button" class="btn-secondary bot-org-add" ' + attr + '="' + escapeHtml(id) + '" aria-label="' + escapeHtml(aria) + '"'
+    return '<button type="button" class="btn-secondary MBot-org-add" ' + attr + '="' + escapeHtml(id) + '" aria-label="' + escapeHtml(aria) + '"'
       + ((granted || grantLocked()) ? ' disabled' : '') + '>' + escapeHtml(caption) + '</button>';
   }
 
@@ -1595,9 +1595,9 @@
     var grant = member.userId ? grantFor('user', member.userId) : null;
     var action = member.userId
       ? orgAddButton('data-org-add-user', member.userId, text().orgAddUser, !!grant, member.label)
-      : '<span class="bot-org-meta">' + escapeHtml(text().orgNoAccount) + '</span>';
-    return '<div class="bot-org-row bot-org-user" role="treeitem" style="padding-left:' + String(30 + pad) + 'px">'
-      + '<span class="bot-org-name">' + escapeHtml(member.label) + '</span>' + (grant ? grantLimitInput(grant) : '') + action + '</div>';
+      : '<span class="MBot-org-meta">' + escapeHtml(text().orgNoAccount) + '</span>';
+    return '<div class="MBot-org-row MBot-org-user" role="treeitem" style="padding-left:' + String(30 + pad) + 'px">'
+      + '<span class="MBot-org-name">' + escapeHtml(member.label) + '</span>' + (grant ? grantLimitInput(grant) : '') + action + '</div>';
   }
 
   function revealForFilter() {
@@ -1635,27 +1635,27 @@
     var pad = depth * 16;
     var nameMatches = named;
     var deptGrant = grantFor('department', node.id);
-    var html = '<div class="bot-org-row" role="treeitem" data-org-toggle="' + escapeHtml(node.id) + '" aria-expanded="' + (expanded ? 'true' : 'false') + '" style="padding-left:' + String(8 + pad) + 'px">'
-      + '<button type="button" class="bot-org-toggle" data-org-toggle="' + escapeHtml(node.id) + '" aria-label="' + escapeHtml(node.name || node.id) + '">'
+    var html = '<div class="MBot-org-row" role="treeitem" data-org-toggle="' + escapeHtml(node.id) + '" aria-expanded="' + (expanded ? 'true' : 'false') + '" style="padding-left:' + String(8 + pad) + 'px">'
+      + '<button type="button" class="MBot-org-toggle" data-org-toggle="' + escapeHtml(node.id) + '" aria-label="' + escapeHtml(node.name || node.id) + '">'
       + (expanded ? '\u25bc' : '\u25b6') + '</button>'
-      + '<span class="bot-org-name">' + escapeHtml(node.name || node.id) + '</span>'
+      + '<span class="MBot-org-name">' + escapeHtml(node.name || node.id) + '</span>'
       + (deptGrant ? grantLimitInput(deptGrant) : '')
       + orgAddButton('data-org-add-dept', node.id, text().orgAddDepartment, !!deptGrant, node.name || node.id)
       + '</div>';
     if (!expanded) return html;
     if (org.loadingMembers[node.id] && !org.members[node.id]) {
-      html += '<div class="bot-org-status" style="padding-left:' + String(36 + pad) + 'px">' + escapeHtml(text().orgMembersLoading) + '</div>';
+      html += '<div class="MBot-org-status" style="padding-left:' + String(36 + pad) + 'px">' + escapeHtml(text().orgMembersLoading) + '</div>';
     } else if (org.memberFailed[node.id] && !org.members[node.id]) {
-      html += '<div class="bot-org-status" style="padding-left:' + String(36 + pad) + 'px">' + escapeHtml(text().orgMembersFailed) + '</div>';
+      html += '<div class="MBot-org-status" style="padding-left:' + String(36 + pad) + 'px">' + escapeHtml(text().orgMembersFailed) + '</div>';
     } else if (org.searching && !org.members[node.id]) {
-      html += '<div class="bot-org-status" style="padding-left:' + String(36 + pad) + 'px">' + escapeHtml(text().orgMembersLoading) + '</div>';
+      html += '<div class="MBot-org-status" style="padding-left:' + String(36 + pad) + 'px">' + escapeHtml(text().orgMembersLoading) + '</div>';
     } else {
       var members = (org.members[node.id] || []).filter(function (member) {
         return nameMatches || memberMatches(member, query);
       });
       html += members.map(function (member) { return renderUserRow(member, pad + 16); }).join('');
       if (org.members[node.id] && !members.length && !(node.children && node.children.length) && !query) {
-        html += '<div class="bot-org-status" style="padding-left:' + String(36 + pad) + 'px">' + escapeHtml(text().orgNoMembers) + '</div>';
+        html += '<div class="MBot-org-status" style="padding-left:' + String(36 + pad) + 'px">' + escapeHtml(text().orgNoMembers) + '</div>';
       }
     }
     html += renderOrgNodes(node.children || [], depth + 1, nameMatches ? '' : query, nameMatches);
@@ -1683,17 +1683,17 @@
     var org = orgState();
     var t = text();
     if (!org.loaded && org.loading) {
-      drawOrg(host, '<p class="bot-org-status">' + escapeHtml(t.orgLoading) + '</p>');
+      drawOrg(host, '<p class="MBot-org-status">' + escapeHtml(t.orgLoading) + '</p>');
       return;
     }
     if (org.error && !(org.tree && org.tree.length)) {
-      drawOrg(host, '<p class="bot-org-status">' + escapeHtml(org.error || t.orgFailed) + '</p>'
-        + '<button type="button" class="btn-secondary bot-org-add" id="botOrgReload">' + escapeHtml(t.orgReload) + '</button>');
+      drawOrg(host, '<p class="MBot-org-status">' + escapeHtml(org.error || t.orgFailed) + '</p>'
+        + '<button type="button" class="btn-secondary MBot-org-add" id="botOrgReload">' + escapeHtml(t.orgReload) + '</button>');
       return;
     }
     if (!org.tree || !org.tree.length) {
-      drawOrg(host, '<p class="bot-org-status">' + escapeHtml(t.orgEmpty) + '</p>'
-        + '<button type="button" class="btn-secondary bot-org-add" id="botOrgReload">' + escapeHtml(t.orgReload) + '</button>');
+      drawOrg(host, '<p class="MBot-org-status">' + escapeHtml(t.orgEmpty) + '</p>'
+        + '<button type="button" class="btn-secondary MBot-org-add" id="botOrgReload">' + escapeHtml(t.orgReload) + '</button>');
       return;
     }
     revealForFilter();
@@ -1702,9 +1702,9 @@
     html = renderDirectoryHits(query, html) + html;
     if (!html) {
       var empty = org.searching ? t.orgSearching : (org.searchLimited ? t.orgSearchLimited : t.orgSearchEmpty);
-      html = '<p class="bot-org-status">' + escapeHtml(empty) + '</p>';
+      html = '<p class="MBot-org-status">' + escapeHtml(empty) + '</p>';
     } else if (org.searchLimited) {
-      html += '<p class="bot-org-status">' + escapeHtml(t.orgSearchLimited) + '</p>';
+      html += '<p class="MBot-org-status">' + escapeHtml(t.orgSearchLimited) + '</p>';
     }
     drawOrg(host, html);
   }
@@ -1717,7 +1717,7 @@
     while (node && node !== tree) {
       /* The per-grant cap input lives inside the toggle row; typing in it
          must not collapse the department. */
-      if (node.tagName === 'INPUT' || (node.classList && node.classList.contains('bot-grant-limit'))) return;
+      if (node.tagName === 'INPUT' || (node.classList && node.classList.contains('MBot-grant-limit'))) return;
       if (node.getAttribute) {
         if (node.getAttribute('data-org-add-dept')) { action = node; kind = 'dept'; break; }
         if (node.getAttribute('data-org-add-user')) { action = node; kind = 'user'; break; }
@@ -1752,7 +1752,7 @@
     var target = String(targetId || '').trim();
     if (!target || grantFor(scope, target)) return;
     setGrantBusy(true);
-    return api('/api/admin/bots/grants', { method: 'POST', body: JSON.stringify({ scope: scope, target_id: target }) }).then(function () {
+    return api('/api/admin/MBots/grants', { method: 'POST', body: JSON.stringify({ scope: scope, target_id: target }) }).then(function () {
       return load();
     }).catch(function (err) {
       showToast(messageOf(err), 'error');
@@ -1762,7 +1762,7 @@
   function deleteGrant(id) {
     if (grantLocked()) return;
     setGrantBusy(true);
-    return api('/api/admin/bots/grants/' + encodeURIComponent(id), { method: 'DELETE' }).then(load).catch(function (err) {
+    return api('/api/admin/MBots/grants/' + encodeURIComponent(id), { method: 'DELETE' }).then(load).catch(function (err) {
       showToast(messageOf(err), 'error');
     }).then(function () { setGrantBusy(false); });
   }
@@ -1772,7 +1772,7 @@
   /* Filter + page survive re-renders on the panel, so a force-delete refresh
      or a language switch does not jump the admin back to page one. */
   function botListState() {
-    var panel = byID('tab-bots');
+    var panel = byID('tab-MBots');
     if (!panel) return { query: '', page: 1 };
     if (!panel._botListState) panel._botListState = { query: '', page: 1 };
     return panel._botListState;
@@ -1780,70 +1780,70 @@
 
   /* A user filter matches the raw owner id (an email, or phone:... for phone
      registrations) plus the directory email that may replace it on screen. */
-  function botMatchesUser(bot, query) {
+  function botMatchesUser(MBot, query) {
     if (!query) return true;
-    var owner = String(bot && bot.owner_user_id || '').toLowerCase();
+    var owner = String(MBot && MBot.owner_user_id || '').toLowerCase();
     if (owner.indexOf(query) !== -1) return true;
-    var label = String(userLabel(bot && bot.owner_user_id) || '').toLowerCase();
+    var label = String(userLabel(MBot && MBot.owner_user_id) || '').toLowerCase();
     return label.indexOf(query) !== -1;
   }
 
   function botPagerHTML(t, page, pages) {
-    return '<div class="bot-pager">'
-      + '<button type="button" class="btn-ghost" data-bot-page="prev"' + (page <= 1 ? ' disabled' : '') + '>'
+    return '<div class="MBot-pager">'
+      + '<button type="button" class="btn-ghost" data-MBot-page="prev"' + (page <= 1 ? ' disabled' : '') + '>'
       + escapeHtml(t.pagePrev) + '</button>'
-      + '<span class="bot-page-info">' + escapeHtml(String(t.pageInfo || '')
+      + '<span class="MBot-page-info">' + escapeHtml(String(t.pageInfo || '')
         .replace('{page}', page).replace('{pages}', pages)) + '</span>'
-      + '<button type="button" class="btn-ghost" data-bot-page="next"' + (page >= pages ? ' disabled' : '') + '>'
+      + '<button type="button" class="btn-ghost" data-MBot-page="next"' + (page >= pages ? ' disabled' : '') + '>'
       + escapeHtml(t.pageNext) + '</button>'
       + '</div>';
   }
 
-  function botForceDeleteButton(bot) {
-    var id = String(bot && bot.id || '').trim();
+  function botForceDeleteButton(MBot) {
+    var id = String(MBot && MBot.id || '').trim();
     if (!id) return '';
-    var panel = byID('tab-bots');
+    var panel = byID('tab-MBots');
     // One delete at a time. Every button shows that, so a click on another
     // card is not a silent no-op while the first confirm or request is open.
     var busy = !!(panel && panel._botForceDelete);
-    return '<button type="button" class="btn-danger bot-card-delete" data-bot-force-delete="'
+    return '<button type="button" class="btn-danger MBot-card-delete" data-MBot-force-delete="'
       + escapeHtml(id) + '"' + (busy ? ' disabled' : '') + '>' + escapeHtml(text().forceDelete) + '</button>';
   }
 
   /* Desktop mode rides the card head as a colored chip; the over-quota mark
-     turns it amber so an exceeded bot reads at a glance. */
-  function botDesktopChip(bot) {
-    var mode = String(bot && bot.desktop_mode || 'shared');
+     turns it amber so an exceeded MBot reads at a glance. */
+  function botDesktopChip(MBot) {
+    var mode = String(MBot && MBot.desktop_mode || 'shared');
     var kind = mode === 'isolated' ? 'isolated' : mode === 'none' ? 'none' : 'shared';
-    var over = !!(bot && bot.desktop_over) && mode !== 'none';
-    return '<span class="bot-card-chip bot-card-chip-' + kind + (over ? ' bot-card-chip-over' : '') + '">'
-      + escapeHtml(desktopModeLabel(bot)) + '</span>';
+    var over = !!(MBot && MBot.desktop_over) && mode !== 'none';
+    return '<span class="MBot-card-chip MBot-card-chip-' + kind + (over ? ' MBot-card-chip-over' : '') + '">'
+      + escapeHtml(desktopModeLabel(MBot)) + '</span>';
   }
 
   /* One labelled meta line inside a card; the value keeps a hover title so a
      truncated email or instance id is still readable in full. */
   function botCardMeta(label, value, extraClass) {
     var safe = escapeHtml(value);
-    return '<div class="bot-card-meta-item' + (extraClass ? ' ' + extraClass : '') + '">'
-      + '<span class="bot-card-meta-label">' + escapeHtml(label) + '</span>'
-      + '<span class="bot-card-meta-value"' + (value ? ' title="' + safe + '"' : '') + '>' + safe + '</span></div>';
+    return '<div class="MBot-card-meta-item' + (extraClass ? ' ' + extraClass : '') + '">'
+      + '<span class="MBot-card-meta-label">' + escapeHtml(label) + '</span>'
+      + '<span class="MBot-card-meta-value"' + (value ? ' title="' + safe + '"' : '') + '>' + safe + '</span></div>';
   }
 
   function renderBots(view) {
     var list = byID('botList');
     if (!list) return;
-    var bots = view && Array.isArray(view.bots) ? view.bots : [];
+    var MBots = view && Array.isArray(view.MBots) ? view.MBots : [];
     var state = botListState();
     var count = byID('botListCount');
     if (count) count.textContent = '';
-    if (!bots.length) {
-      list.innerHTML = '<p class="bot-empty">' + escapeHtml(text().empty) + '</p>';
+    if (!MBots.length) {
+      list.innerHTML = '<p class="MBot-empty">' + escapeHtml(text().empty) + '</p>';
       return;
     }
     var t = text();
-    var shown = bots.filter(function (bot) { return botMatchesUser(bot, state.query); });
+    var shown = MBots.filter(function (MBot) { return botMatchesUser(MBot, state.query); });
     if (!shown.length) {
-      list.innerHTML = '<p class="bot-empty">' + escapeHtml(t.listFilterNone) + '</p>';
+      list.innerHTML = '<p class="MBot-empty">' + escapeHtml(t.listFilterNone) + '</p>';
       return;
     }
     var pages = Math.max(1, Math.ceil(shown.length / botListPageSize));
@@ -1851,23 +1851,23 @@
     var start = (state.page - 1) * botListPageSize;
     var rows = shown.slice(start, start + botListPageSize);
     if (count) count.textContent = String(t.listCount || '').replace('{n}', shown.length);
-    list.innerHTML = rows.map(function (bot) {
-      var name = String(bot.name || '');
+    list.innerHTML = rows.map(function (MBot) {
+      var name = String(MBot.name || '');
       /* Array.from keeps a full code point: charAt(0) would split an emoji
          name into a lone surrogate and paint tofu in the avatar. */
       var initial = Array.from(name.trim())[0] || 'B';
-      return '<div class="bot-card">'
-        + '<div class="bot-card-head">'
-        + '<span class="bot-card-avatar" aria-hidden="true">' + escapeHtml(initial) + '</span>'
-        + '<div class="bot-card-title"><strong>' + escapeHtml(name) + '</strong>'
-        + (bot.description ? '<small>' + escapeHtml(bot.description) + '</small>' : '') + '</div>'
-        + botDesktopChip(bot)
-        + botForceDeleteButton(bot)
+      return '<div class="MBot-card">'
+        + '<div class="MBot-card-head">'
+        + '<span class="MBot-card-avatar" aria-hidden="true">' + escapeHtml(initial) + '</span>'
+        + '<div class="MBot-card-title"><strong>' + escapeHtml(name) + '</strong>'
+        + (MBot.description ? '<small>' + escapeHtml(MBot.description) + '</small>' : '') + '</div>'
+        + botDesktopChip(MBot)
+        + botForceDeleteButton(MBot)
         + '</div>'
-        + '<div class="bot-card-meta">'
-        + botCardMeta(t.owner, userLabel(bot.owner_user_id) || bot.owner_user_id || '', 'bot-card-owner')
-        + botCardMeta(t.created, shortTime(bot.created_at), 'bot-card-created')
-        + botCardMeta(t.instance, bot.instance_id || '', 'bot-card-instance')
+        + '<div class="MBot-card-meta">'
+        + botCardMeta(t.owner, userLabel(MBot.owner_user_id) || MBot.owner_user_id || '', 'MBot-card-owner')
+        + botCardMeta(t.created, shortTime(MBot.created_at), 'MBot-card-created')
+        + botCardMeta(t.instance, MBot.instance_id || '', 'MBot-card-instance')
         + '</div>'
         + '</div>';
     }).join('')
@@ -1879,14 +1879,14 @@
     var state = botListState();
     state.query = String(input && input.value || '').trim().toLowerCase();
     state.page = 1;
-    var panel = byID('tab-bots');
+    var panel = byID('tab-MBots');
     if (panel && panel._botView) renderBots(panel._botView);
   }
 
   function turnBotPage(direction) {
     var state = botListState();
     state.page += direction === 'prev' ? -1 : 1;
-    var panel = byID('tab-bots');
+    var panel = byID('tab-MBots');
     if (panel && panel._botView) renderBots(panel._botView);
   }
 
@@ -1895,8 +1895,8 @@
     var id = '';
     var page = '';
     while (node && node.getAttribute) {
-      page = node.getAttribute('data-bot-page') || '';
-      id = node.getAttribute('data-bot-force-delete') || '';
+      page = node.getAttribute('data-MBot-page') || '';
+      id = node.getAttribute('data-MBot-force-delete') || '';
       if (id || page) break;
       node = node.parentElement;
     }
@@ -1906,14 +1906,14 @@
 
   function forceDeleteBot(id) {
     id = String(id || '').trim();
-    var panel = byID('tab-bots');
+    var panel = byID('tab-MBots');
     if (!id || (panel && panel._botForceDelete)) return Promise.resolve();
     var view = panel && panel._botView;
-    var bots = view && Array.isArray(view.bots) ? view.bots : [];
+    var MBots = view && Array.isArray(view.MBots) ? view.MBots : [];
     var name = id;
-    for (var i = 0; i < bots.length; i += 1) {
-      if (bots[i] && bots[i].id === id && bots[i].name) {
-        name = bots[i].name;
+    for (var i = 0; i < MBots.length; i += 1) {
+      if (MBots[i] && MBots[i].id === id && MBots[i].name) {
+        name = MBots[i].name;
         break;
       }
     }
@@ -1931,7 +1931,7 @@
       danger: true
     })).then(function (ok) {
       if (!ok) return;
-      return api('/api/admin/bots/' + encodeURIComponent(id) + '/force-delete', { method: 'POST', body: '{}' }).then(function (res) {
+      return api('/api/admin/MBots/' + encodeURIComponent(id) + '/force-delete', { method: 'POST', body: '{}' }).then(function (res) {
         var left = res && res.instance_removed === false;
         return load().then(function () {
           showToast(left ? t.forceDeleteInstanceLeft : t.forceDeleteDone, left ? 'info' : 'success');
@@ -1947,11 +1947,11 @@
     });
   }
 
-  function desktopModeLabel(bot) {
-    var mode = String(bot && bot.desktop_mode || 'shared');
+  function desktopModeLabel(MBot) {
+    var mode = String(MBot && MBot.desktop_mode || 'shared');
     var t = text();
     var label = mode === 'isolated' ? t.desktopIsolated : mode === 'none' ? t.desktopNone : t.desktopShared;
-    if (bot && bot.desktop_over && mode !== 'none') label += ' \u00b7 ' + t.desktopOver;
+    if (MBot && MBot.desktop_over && mode !== 'none') label += ' \u00b7 ' + t.desktopOver;
     return label;
   }
 
@@ -1970,7 +1970,7 @@
   }
 
   function llmDraft() {
-    var panel = byID('tab-bots');
+    var panel = byID('tab-MBots');
     if (!panel._llmDraft) panel._llmDraft = { current: botOfficialGroup, providers: [], roles: defaultLLMRoles() };
     return panel._llmDraft;
   }
@@ -2110,11 +2110,11 @@
       var protocol = item.protocol === 'anthropic' ? 'anthropic' : 'openai';
       var inUse = foreground === item.id;
       if (tags) {
-        tags.innerHTML = (inUse ? '<span class="bot-llm-tag bot-llm-tag-use">' + escapeHtml(t.llmTagInUse) + '</span>' : '')
-          + '<span class="bot-llm-tag">' + (protocol === 'anthropic' ? 'Anthropic' : 'OpenAI') + '</span>'
-          + (item.key_set ? '<span class="bot-llm-tag bot-llm-tag-ok">' + escapeHtml(t.llmKeySet) + '</span>' : '');
+        tags.innerHTML = (inUse ? '<span class="MBot-llm-tag MBot-llm-tag-use">' + escapeHtml(t.llmTagInUse) + '</span>' : '')
+          + '<span class="MBot-llm-tag">' + (protocol === 'anthropic' ? 'Anthropic' : 'OpenAI') + '</span>'
+          + (item.key_set ? '<span class="MBot-llm-tag MBot-llm-tag-ok">' + escapeHtml(t.llmKeySet) + '</span>' : '');
       }
-      if (row) row.className = 'bot-llm-row' + (inUse ? ' bot-llm-row-active' : '');
+      if (row) row.className = 'MBot-llm-row' + (inUse ? ' MBot-llm-row-active' : '');
     });
   }
 
@@ -2134,7 +2134,7 @@
   }
 
   function renderLLM(view) {
-    var panel = byID('tab-bots');
+    var panel = byID('tab-MBots');
     if (!panel || !byID('botLLMList')) return;
     // The live inputs already hold a newer edit. Rebuilding the list would
     // drop focus and replace those fields, even though the draft kept the values.
@@ -2155,22 +2155,22 @@
       // The foreground route is the one chat actually uses; surface it so the
       // administrator can tell a parked provider from the active one.
       var inUse = draft.current === item.id;
-      return '<div class="bot-llm-row' + (inUse ? ' bot-llm-row-active' : '') + '" id="botLLMRow_' + id + '">'
-        + '<span class="bot-llm-avatar" data-protocol="' + protocol + '" aria-hidden="true">' + (protocol === 'anthropic' ? 'A' : 'O') + '</span>'
-        + '<span class="bot-llm-row-main">'
-        + '<strong class="bot-llm-row-name" id="botLLMUse_' + id + '">' + escapeHtml(item.name || t.llmName) + '</strong>'
-        + '<span class="bot-llm-row-url">' + escapeHtml(item.url) + '</span>'
+      return '<div class="MBot-llm-row' + (inUse ? ' MBot-llm-row-active' : '') + '" id="botLLMRow_' + id + '">'
+        + '<span class="MBot-llm-avatar" data-protocol="' + protocol + '" aria-hidden="true">' + (protocol === 'anthropic' ? 'A' : 'O') + '</span>'
+        + '<span class="MBot-llm-row-main">'
+        + '<strong class="MBot-llm-row-name" id="botLLMUse_' + id + '">' + escapeHtml(item.name || t.llmName) + '</strong>'
+        + '<span class="MBot-llm-row-url">' + escapeHtml(item.url) + '</span>'
         + '</span>'
-        + '<span class="bot-llm-tags" id="botLLMTags_' + id + '">'
-        + (inUse ? '<span class="bot-llm-tag bot-llm-tag-use">' + escapeHtml(t.llmTagInUse) + '</span>' : '')
-        + '<span class="bot-llm-tag">' + (protocol === 'anthropic' ? 'Anthropic' : 'OpenAI') + '</span>'
-        + (item.key_set ? '<span class="bot-llm-tag bot-llm-tag-ok">' + escapeHtml(t.llmKeySet) + '</span>' : '') + '</span>'
-        + '<span class="bot-llm-row-actions">'
+        + '<span class="MBot-llm-tags" id="botLLMTags_' + id + '">'
+        + (inUse ? '<span class="MBot-llm-tag MBot-llm-tag-use">' + escapeHtml(t.llmTagInUse) + '</span>' : '')
+        + '<span class="MBot-llm-tag">' + (protocol === 'anthropic' ? 'Anthropic' : 'OpenAI') + '</span>'
+        + (item.key_set ? '<span class="MBot-llm-tag MBot-llm-tag-ok">' + escapeHtml(t.llmKeySet) + '</span>' : '') + '</span>'
+        + '<span class="MBot-llm-row-actions">'
         + '<button type="button" class="btn-secondary" id="botLLMEdit_' + id + '">' + escapeHtml(t.llmEdit) + '</button>'
         + '<button type="button" class="btn-danger" id="botLLMRemove_' + id + '">' + escapeHtml(t.llmRemove) + '</button>'
         + '</span></div>';
     }).join('');
-    list.innerHTML = '<p class="bot-empty bot-llm-default-note">' + escapeHtml(t.llmDefaultNote) + '</p>' + rows;
+    list.innerHTML = '<p class="MBot-empty MBot-llm-default-note">' + escapeHtml(t.llmDefaultNote) + '</p>' + rows;
     paintLLMRoles();
     syncLLMBadge();
   }
@@ -2192,14 +2192,14 @@
   }
 
   function llmModelCacheStore(id, cache) {
-    var panel = byID('tab-bots');
+    var panel = byID('tab-MBots');
     if (!panel) return;
     panel._llmModels = panel._llmModels || {};
     panel._llmModels[id] = cache;
   }
 
   function llmModelCacheOf(id) {
-    var panel = byID('tab-bots');
+    var panel = byID('tab-MBots');
     if (!panel || !panel._llmModels) return null;
     return panel._llmModels[id] || null;
   }
@@ -2209,7 +2209,7 @@
   // answer would describe the old endpoint; role pickers referencing the
   // provider lose their catalog with it.
   function clearLLMModelsFor(id) {
-    var panel = byID('tab-bots');
+    var panel = byID('tab-MBots');
     if (!panel) return;
     if (panel._llmModels) delete panel._llmModels[id];
     if (panel._llmFetchSeq) panel._llmFetchSeq[id] = (panel._llmFetchSeq[id] || 0) + 1;
@@ -2250,7 +2250,7 @@
   // reuses the saved credential. Never paints the cache from a response
   // older than the latest click (the seq guard).
   function fetchLLMModelsFor(id) {
-    var panel = byID('tab-bots');
+    var panel = byID('tab-MBots');
     var item = llmProviderFromID(id);
     if (!panel || !item) return;
     if (panel._llmFetchBusy && panel._llmFetchBusy[id]) return;
@@ -2276,7 +2276,7 @@
     panel._llmFetchSeq[id] = seq;
     panel._llmFetchBusy[id] = true;
     setLLMFetchBusy(id, true);
-    return api('/api/admin/bots/llm/models', { method: 'POST', body: JSON.stringify(body) }).then(function (result) {
+    return api('/api/admin/MBots/llm/models', { method: 'POST', body: JSON.stringify(body) }).then(function (result) {
       if (panel._llmFetchSeq[id] !== seq) return;
       var models = result && Array.isArray(result.models) ? result.models : [];
       var cache = models.length ? { models: models, error: '' } : { models: null, error: text().llmModelsEmpty };
@@ -2347,9 +2347,9 @@
     var options = llmModelOptionsHTML(provider && (llmModelCacheOf(provider.id) || {}).models);
     var fetch = '';
     if (!state.official && provider) {
-      fetch = '<button type="button" class="bot-llm-fetch" id="botLLMRoleFetch_' + key + '">' + escapeHtml(text().llmFetchModels) + '</button>';
+      fetch = '<button type="button" class="MBot-llm-fetch" id="botLLMRoleFetch_' + key + '">' + escapeHtml(text().llmFetchModels) + '</button>';
     }
-    return '<div class="bot-llm-role-model">'
+    return '<div class="MBot-llm-role-model">'
       + '<input id="botLLMRoleModel_' + key + '" list="botLLMRoleModelList_' + key + '" value="' + value + '" placeholder="' + escapeHtml(placeholder) + '" autocomplete="off" spellcheck="false"' + disabled + '>'
       + '<datalist id="botLLMRoleModelList_' + key + '">' + options + '</datalist>'
       + fetch
@@ -2410,14 +2410,14 @@
     var override = record && (record.override === 'on' || record.override === 'off') ? record.override : 'auto';
     var t = text();
     var status = llmVisionStatus(record);
-    return '<div class="bot-llm-role-vision">'
+    return '<div class="MBot-llm-role-vision">'
       + '<select id="botLLMRoleVision_' + key + '" aria-label="' + escapeHtml(t.llmVision) + '">'
       + '<option value="auto"' + (override === 'auto' ? ' selected' : '') + '>' + escapeHtml(t.llmVisionAuto) + '</option>'
       + '<option value="on"' + (override === 'on' ? ' selected' : '') + '>' + escapeHtml(t.llmVisionOn) + '</option>'
       + '<option value="off"' + (override === 'off' ? ' selected' : '') + '>' + escapeHtml(t.llmVisionOff) + '</option>'
       + '</select>'
-      + '<span class="bot-llm-vision-chip bot-llm-vision-' + llmVisionState(record) + '" id="botLLMRoleVisionStatus_' + key + '" role="status" title="' + escapeHtml(llmVisionTitle(record)) + '">' + escapeHtml(status) + '</span>'
-      + '<button type="button" class="btn-secondary bot-llm-vision-detect" id="botLLMRoleVisionDetect_' + key + '">' + escapeHtml(t.llmVisionDetect) + '</button>'
+      + '<span class="MBot-llm-vision-chip MBot-llm-vision-' + llmVisionState(record) + '" id="botLLMRoleVisionStatus_' + key + '" role="status" title="' + escapeHtml(llmVisionTitle(record)) + '">' + escapeHtml(status) + '</span>'
+      + '<button type="button" class="btn-secondary MBot-llm-vision-detect" id="botLLMRoleVisionDetect_' + key + '">' + escapeHtml(t.llmVisionDetect) + '</button>'
       + '</div>';
   }
 
@@ -2443,7 +2443,7 @@
     var t = text();
     var draft = llmDraft();
     coerceDraftRoles(draft);
-    var head = '<div class="bot-llm-roles-head" id="botLLMRolesHead">'
+    var head = '<div class="MBot-llm-roles-head" id="botLLMRolesHead">'
       + '<span>' + escapeHtml(t.llmRolesColRole) + '</span>'
       + '<span>' + escapeHtml(t.llmRolesColProvider) + '</span>'
       + '<span>' + escapeHtml(t.llmModel) + '</span>'
@@ -2458,15 +2458,15 @@
       var selected = roleSelectValue(draft, row.key, row.grounder);
       var modelCell = roleModelFieldHTML(draft, row.key, row.grounder);
       var visionCell = roleVisionHTML(draft, row.key, false);
-      return '<div class="bot-llm-role">'
-        + '<label class="bot-llm-role-name" for="botLLMRole_' + row.key + '"><span class="bot-llm-role-dot" data-role="' + row.key + '" aria-hidden="true"></span><span class="bot-llm-role-label">' + escapeHtml(row.label) + '</span></label>'
+      return '<div class="MBot-llm-role">'
+        + '<label class="MBot-llm-role-name" for="botLLMRole_' + row.key + '"><span class="MBot-llm-role-dot" data-role="' + row.key + '" aria-hidden="true"></span><span class="MBot-llm-role-label">' + escapeHtml(row.label) + '</span></label>'
         + '<select id="botLLMRole_' + row.key + '">' + llmRoleOptions(draft, row.key, row.grounder, selected) + '</select>'
-        + (modelCell || '<span class="bot-llm-role-blank" aria-hidden="true">\u2014</span>')
-        + (visionCell || '<span class="bot-llm-role-blank" aria-hidden="true">\u2014</span>')
+        + (modelCell || '<span class="MBot-llm-role-blank" aria-hidden="true">\u2014</span>')
+        + (visionCell || '<span class="MBot-llm-role-blank" aria-hidden="true">\u2014</span>')
         + '</div>';
     }).join('');
-    root.innerHTML = '<div class="bot-llm-roles-title" id="botLLMRolesTitle">' + escapeHtml(t.llmRolesTitle) + '</div>'
-      + '<p class="bot-llm-roles-hint" id="botLLMRolesHint">' + escapeHtml(t.llmRolesHint) + '</p>'
+    root.innerHTML = '<div class="MBot-llm-roles-title" id="botLLMRolesTitle">' + escapeHtml(t.llmRolesTitle) + '</div>'
+      + '<p class="MBot-llm-roles-hint" id="botLLMRolesHint">' + escapeHtml(t.llmRolesHint) + '</p>'
       + head + rows;
   }
 
@@ -2484,7 +2484,7 @@
     var draft = llmDraft();
     if (!draft.roles) draft.roles = defaultLLMRoles();
     draft.roles[key] = roleFromSelect(target.value, key, grounder);
-    var panel = byID('tab-bots');
+    var panel = byID('tab-MBots');
     if (panel) panel._llmDirty = true;
     // The model field belongs to the previous provider: repaint the role
     // block so the input resets and the datalist follows the new provider.
@@ -2499,7 +2499,7 @@
     var draft = llmDraft();
     if (!draft.roles || !draft.roles[key]) return;
     draft.roles[key].model = String(target.value || '').trim();
-    var panel = byID('tab-bots');
+    var panel = byID('tab-MBots');
     if (panel) panel._llmDirty = true;
     refreshRoleVision(key);
   }
@@ -2513,7 +2513,7 @@
     var model = roleEffectiveModel(draft, key);
     if (!provider || !model) return;
     ensureVisionRecord(provider, model, target.value === 'on' || target.value === 'off' ? target.value : 'auto');
-    var panel = byID('tab-bots');
+    var panel = byID('tab-MBots');
     if (panel) panel._llmDirty = true;
   }
 
@@ -2528,7 +2528,7 @@
     var record = visionRecord(provider, model);
     if (status) {
       status.textContent = llmVisionStatus(record);
-      status.className = 'bot-llm-vision-chip bot-llm-vision-' + llmVisionState(record);
+      status.className = 'MBot-llm-vision-chip MBot-llm-vision-' + llmVisionState(record);
       status.title = llmVisionTitle(record);
     }
     if (select && document.activeElement !== select) {
@@ -2583,7 +2583,7 @@
     draft.providers = draft.providers.filter(function (item) { return item.id !== id; });
     if (draft.current === id) draft.current = botOfficialGroup;
     coerceDraftRoles(draft);
-    var panel = byID('tab-bots');
+    var panel = byID('tab-MBots');
     if (panel) panel._llmDirty = true;
     // Roles pinned to the removed provider were coerced above; the catalog
     // cache and any role picker still pointing at it go with the row.
@@ -2613,7 +2613,7 @@
   }
 
   function openLLMProviderDialog(mode, providerId) {
-    var panel = byID('tab-bots');
+    var panel = byID('tab-MBots');
     var modal = byID('botLLMPModal');
     if (!panel || !modal) return;
     if (mode === 'edit' && !providerId) return;
@@ -2645,7 +2645,7 @@
   function closeLLMProviderDialog() {
     var modal = byID('botLLMPModal');
     if (modal) modal.hidden = true;
-    var panel = byID('tab-bots');
+    var panel = byID('tab-MBots');
     if (panel) panel._llmDialog = null;
   }
 
@@ -2666,7 +2666,7 @@
     var target = event && event.target;
     if (!target || !target.id) return;
     if (target.id !== 'botLLMPUrl' && target.id !== 'botLLMPProtocol' && target.id !== 'botLLMPKey') return;
-    var panel = byID('tab-bots');
+    var panel = byID('tab-MBots');
     var dialog = panel && panel._llmDialog;
     if (!dialog) return;
     dialog.seq = (dialog.seq || 0) + 1;
@@ -2701,7 +2701,7 @@
   }
 
   function saveLLMProviderDialog() {
-    var panel = byID('tab-bots');
+    var panel = byID('tab-MBots');
     var modal = byID('botLLMPModal');
     if (!panel || !modal || modal.hidden) return;
     var dialog = panel._llmDialog || { mode: 'create' };
@@ -2745,7 +2745,7 @@
   // provider id so the hub can fall back to the stored key; the answer fills
   // the dialog datalist and, for an edit, every role picker on that provider.
   function fetchLLMDialogModels() {
-    var panel = byID('tab-bots');
+    var panel = byID('tab-MBots');
     var modal = byID('botLLMPModal');
     if (!panel || !modal || modal.hidden) return;
     var dialog = panel._llmDialog || { mode: 'create' };
@@ -2772,7 +2772,7 @@
       fetch.disabled = true;
       fetch.textContent = text().llmFetching;
     }
-    api('/api/admin/bots/llm/models', { method: 'POST', body: JSON.stringify(body) }).then(function (result) {
+    api('/api/admin/MBots/llm/models', { method: 'POST', body: JSON.stringify(body) }).then(function (result) {
       if (!panel._llmDialog || panel._llmDialog.seq !== seq) return;
       var models = result && Array.isArray(result.models) ? result.models : [];
       var cache = models.length ? { models: models, error: '' } : { models: null, error: text().llmModelsEmpty };
@@ -2905,7 +2905,7 @@
       showToast(text().llmNeedKey, 'error');
       return;
     }
-    var panel = byID('tab-bots');
+    var panel = byID('tab-MBots');
     var wanted = String(model).trim();
     var busyKey = provider.id + '|' + wanted;
     if (panel) {
@@ -2937,7 +2937,7 @@
         button.textContent = t.llmVisionDetect;
       });
     };
-    return api('/api/admin/bots/llm/vision', { method: 'POST', body: JSON.stringify({ id: provider.id, model: model }) }).then(function (view) {
+    return api('/api/admin/MBots/llm/vision', { method: 'POST', body: JSON.stringify({ id: provider.id, model: model }) }).then(function (view) {
       var providers = view && view.llm && view.llm.providers || [];
       var fresh = null;
       for (var i = 0; i < providers.length; i += 1) {
@@ -2994,7 +2994,7 @@
   }
 
   function saveLLM() {
-    var panel = byID('tab-bots');
+    var panel = byID('tab-MBots');
     if (panel && panel._llmSaving) return;
     var draft = llmDraft();
     var error = llmDraftError(draft);
@@ -3006,7 +3006,7 @@
     if (panel) panel._llmSaving = true;
     var button = byID('botLLMSave');
     if (button) button.disabled = true;
-    return api('/api/admin/bots/llm', { method: 'PUT', body: sent }).then(function (view) {
+    return api('/api/admin/MBots/llm', { method: 'PUT', body: sent }).then(function (view) {
       // The request stored one draft. A keystroke after it left is another
       // draft, so the success line must not say the form now on screen is saved.
       var same = !!(panel && JSON.stringify(llmRequestBody(llmDraft())) === sent);
@@ -3032,7 +3032,7 @@
 
   if (global.AdminTabRegistry && typeof global.AdminTabRegistry.registerTab === 'function') {
     global.AdminTabRegistry.registerTab({
-      id: 'bots',
+      id: 'MBots',
       title: function () { return text().title; },
       subtitle: function () { return text().subtitle; },
       onOpen: openBotTab

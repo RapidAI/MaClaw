@@ -108,7 +108,7 @@ export function SharedPagesPanel({ lang }: { lang: string }) {
             <div style={{ color: colors.textSecondary, fontSize: 13 }}>
                 {t(
                     "Versioned documents that bots in a group and you can co-edit by section. Bots get read/append/edit tools.",
-                    "版本化文档，编组内机器人与用户可按章节共写。机器人可调用读取/追加/编辑工具。",
+                    "版本化文档，编组内 MBot 与用户可按章节共写。MBot 可调用读取/追加/编辑工具。",
                 )}
             </div>
             <div style={{ display: "flex", gap: 8 }}>

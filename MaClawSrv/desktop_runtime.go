@@ -1505,7 +1505,7 @@ func operateDesktopBody(ctx context.Context, scope agentruntime.Scope, args map[
 // finishDesktopAction stops the turn when the desktop is waiting for a person.
 // The agent loop treats the ask-user marker as a pause, so it does not keep
 // clicking. The same instance continues when the user sends the next command.
-const desktopLoginQuestion = "这一步需要你在当前桌面的浏览器里完成登录或验证。登录状态会留在这个浏览器里，完成后这个 bot 会接着操作。"
+const desktopLoginQuestion = "这一步需要你在当前桌面的浏览器里完成登录或验证。登录状态会留在这个浏览器里，完成后这个 MBot 会接着操作。"
 
 func finishDesktopAction(scope agentruntime.Scope, text string, err error) (string, error) {
 	return finishDesktopActionPhase(scope, text, err, "execute")
@@ -1566,7 +1566,7 @@ func finishDesktopActionPhase(scope agentruntime.Scope, text string, err error, 
 	noteDesktopResume(scope)
 	question := desktopLoginQuestion
 	if reason == "payment_confirm" {
-		question = "这一步是支付。请先点「接管电脑」，在当前桌面的浏览器里核对订单和金额并完成支付；支付后再点「完成，继续」，bot 会接着核验结果。"
+		question = "这一步是支付。请先点「接管电脑」，在当前桌面的浏览器里核对订单和金额并完成支付；支付后再点「完成，继续」，MBot 会接着核验结果。"
 	}
 	return agent.AskUserResultMarker(&agent.AskUserRequest{
 		Question:  question,

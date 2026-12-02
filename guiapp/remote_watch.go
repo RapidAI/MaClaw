@@ -46,7 +46,12 @@ const (
 // chatTaskRemoteWatch is the host-side poll for one background chat task.
 // It is in memory only. A restart already marks the task interrupted.
 type chatTaskRemoteWatch struct {
-	Principal  string
+	Principal string
+	// SessionID is the SSH session this watch checks. Empty means the
+	// principal has one live session and the single-session executor is
+	// enough. Select mode has several, so the id is the only session the
+	// check may use.
+	SessionID  string
 	Check      string
 	Interval   time.Duration
 	LastOutput string
@@ -893,10 +898,19 @@ func (r *chatTaskRegistry) armRemoteWatch(id string, next chatTaskRemoteWatch) {
 	now := time.Now()
 	next.armed = true
 	next.ArmedAt = now
-	if prev := task.remoteWatch; prev != nil && prev.armed && prev.Check == next.Check && prev.Interval == next.Interval && !prev.ArmedAt.IsZero() {
+	// A different session is a different host. The ceiling starts over so a
+	// select-mode switch does not inherit the previous session's park.
+	if prev := task.remoteWatch; prev != nil && prev.armed && !prev.ArmedAt.IsZero() && remoteWatchSameTarget(prev, &next) {
 		next.ArmedAt = prev.ArmedAt
 	}
 	task.remoteWatch = &next
+}
+
+func remoteWatchSameTarget(prev, next *chatTaskRemoteWatch) bool {
+	if prev == nil || next == nil {
+		return false
+	}
+	return prev.Check == next.Check && prev.Interval == next.Interval && strings.TrimSpace(prev.SessionID) == strings.TrimSpace(next.SessionID)
 }
 
 func (r *chatTaskRegistry) disarmRemoteWatch(id string) {
@@ -947,7 +961,7 @@ func (r *chatTaskRegistry) recordRemoteWatchResult(id, output string, execErr er
 	task.remoteWatch.LastError = ""
 }
 
-func (r *chatTaskRegistry) noteRemoteWatchCheck(id, check, output string) {
+func (r *chatTaskRegistry) noteRemoteWatchCheck(id, sessionID, check, output string, execErr error) {
 	if r == nil {
 		return
 	}
@@ -960,11 +974,28 @@ func (r *chatTaskRegistry) noteRemoteWatchCheck(id, check, output string) {
 	if strings.TrimSpace(check) != "" {
 		task.remoteWatch.Check = strings.TrimSpace(check)
 	}
+	// The sample belongs to the session that just ran. Select mode has
+	// several, so a check on a different id must not leave the park on the
+	// previous host. An empty id is the single-session executor. A started
+	// failure is still that session's sample. The ceiling stays only when
+	// the id does not change.
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID != strings.TrimSpace(task.remoteWatch.SessionID) {
+		task.remoteWatch.SessionID = sessionID
+		task.remoteWatch.ArmedAt = time.Now()
+		if execErr != nil {
+			task.remoteWatch.LastOutput = ""
+		}
+	}
+	task.remoteWatch.CheckedAt = time.Now()
+	task.remoteWatch.LastStarted = sshEffectStarted(execErr)
+	task.remoteWatch.Shown = remoteWatchShown(output, execErr, remoteWatchCheckTimeout)
+	if execErr != nil {
+		task.remoteWatch.LastError = execErr.Error()
+		return
+	}
 	task.remoteWatch.LastOutput = output
 	task.remoteWatch.LastError = ""
-	task.remoteWatch.LastStarted = true
-	task.remoteWatch.Shown = trustedSSHCommandResult(output, nil, remoteWatchCheckTimeout)
-	task.remoteWatch.CheckedAt = time.Now()
 }
 
 func (c *sharedAgentLoopCallbacks) isChatTaskLoop() bool {
@@ -981,24 +1012,28 @@ func (c *sharedAgentLoopCallbacks) trustedSSHPrincipal() string {
 	return chatTaskParentPrincipal(id)
 }
 
-func (c *sharedAgentLoopCallbacks) maybeHostRemoteSleepPoll(principal, command string, timeout time.Duration) (string, bool) {
+func (c *sharedAgentLoopCallbacks) maybeHostRemoteSleepPoll(principal, sessionID, command string, timeout time.Duration) (string, bool) {
 	if !c.isChatTaskLoop() {
 		return "", false
 	}
 	pollWait, check, ok := parseRemoteSleepPoll(command)
 	if ok {
-		return c.runChatTaskSleepPoll(principal, pollWait, check, timeout), true
+		return c.runChatTaskSleepPoll(principal, sessionID, pollWait, check, timeout), true
 	}
 	if commandFollowsForever(command) {
 		log.Printf("[remote-watch] follow check refused task=%s", chatTaskIDOf(c))
 		msg := semanticUnexecutedRejection(fmt.Errorf("remote_watch_check_must_exit: use a check that exits, such as tail -n"))
-		if extra, ok := c.armedWatchReply(); ok {
-			msg += "\n" + extra
+		// The parked sample belongs to the watched session. A follow on
+		// another session is still refused, without that sample.
+		if c.remoteWatchSampleIsThisSession(sessionID) {
+			if extra, ok := c.armedWatchReply(); ok {
+				msg += "\n" + extra
+			}
 		}
 		return msg, true
 	}
 	if _, bare := parseBareSleep(command); bare {
-		if body, ok := c.answerArmedBareSleep(principal); ok {
+		if body, ok := c.answerArmedBareSleep(principal, sessionID); ok {
 			return body, true
 		}
 	}
@@ -1025,10 +1060,20 @@ func (c *sharedAgentLoopCallbacks) copyOwnRemoteWatch() (chatTaskRemoteWatch, bo
 
 // answerArmedBareSleep keeps a bare sleep off the parent SSH session.
 // The host already waits between checks. A due sample is checked now.
-func (c *sharedAgentLoopCallbacks) answerArmedBareSleep(principal string) (string, bool) {
+// A sleep that names another session is refused before it is written, and
+// the parked sample stays on the watched session.
+func (c *sharedAgentLoopCallbacks) answerArmedBareSleep(principal, sessionID string) (string, bool) {
 	watch, ok := c.copyOwnRemoteWatch()
 	if !ok {
 		return "", false
+	}
+	if strings.TrimSpace(watch.SessionID) != strings.TrimSpace(sessionID) {
+		watched := strings.TrimSpace(watch.SessionID)
+		if watched == "" {
+			watched = "the single session"
+		}
+		log.Printf("[remote-watch] bare sleep refused for other session task=%s", chatTaskIDOf(c))
+		return semanticUnexecutedRejection(fmt.Errorf("remote_watch_other_session: the host is already watching %s; this sleep was not written", watched)), true
 	}
 	log.Printf("[remote-watch] bare sleep kept on host task=%s", chatTaskIDOf(c))
 	// A sample that was written is reused, including a started failure.
@@ -1039,7 +1084,15 @@ func (c *sharedAgentLoopCallbacks) answerArmedBareSleep(principal string) (strin
 		c.emitRemoteWatchProgress(remoteWatchProgressLine(remain, watch.Check))
 		return remoteWatchToolBody(watch.Shown, watch.Interval), true
 	}
-	return c.runChatTaskSleepPoll(principal, watch.Interval, watch.Check, remoteWatchCheckTimeout), true
+	return c.runChatTaskSleepPoll(principal, watch.SessionID, watch.Interval, watch.Check, remoteWatchCheckTimeout), true
+}
+
+func (c *sharedAgentLoopCallbacks) remoteWatchSampleIsThisSession(sessionID string) bool {
+	watch, ok := c.copyOwnRemoteWatch()
+	if !ok {
+		return false
+	}
+	return strings.TrimSpace(watch.SessionID) == strings.TrimSpace(sessionID)
 }
 
 func (c *sharedAgentLoopCallbacks) armedWatchReply() (string, bool) {
@@ -1054,12 +1107,12 @@ func (c *sharedAgentLoopCallbacks) armedWatchReply() (string, bool) {
 	return remoteWatchToolBody(shown, watch.Interval), true
 }
 
-func (c *sharedAgentLoopCallbacks) runChatTaskSleepPoll(principal string, wait time.Duration, check string, timeout time.Duration) string {
+func (c *sharedAgentLoopCallbacks) runChatTaskSleepPoll(principal, sessionID string, wait time.Duration, check string, timeout time.Duration) string {
 	taskID := ""
 	if c != nil && c.loopCtx != nil {
 		taskID = strings.TrimSpace(c.loopCtx.ChatTaskID)
 	}
-	if body, remain, ok := c.freshRemoteWatchBody(principal, check, wait); ok {
+	if body, remain, ok := c.freshRemoteWatchBody(principal, sessionID, check, wait); ok {
 		log.Printf("[remote-watch] fresh check reused task=%s", taskID)
 		c.emitRemoteWatchProgress(remoteWatchProgressLine(remain, check))
 		return body
@@ -1070,18 +1123,36 @@ func (c *sharedAgentLoopCallbacks) runChatTaskSleepPoll(principal string, wait t
 	}
 	log.Printf("[remote-watch] check now task=%s", taskID)
 	c.emitRemoteWatchProgress(remoteWatchProgressLine(wait, check))
-	text, err := c.handler.executeTrustedSSH(principal, check, checkTimeout)
+	text, err := c.handler.executeTrustedSSHChecked(principal, sessionID, check, checkTimeout)
 	text, err = remoteWatchNormalizeEmpty(text, err)
-	c.armOwnRemoteWatch(principal, check, wait, text, err, checkTimeout)
+	// A check that never started did not run on this session. Replacing an
+	// armed watch would abandon the host that is still being parked.
+	if !sshEffectStarted(err) && c.remoteWatchStaysOnAnotherSession(sessionID) {
+		log.Printf("[remote-watch] unstarted check left the parked session task=%s", taskID)
+		return remoteWatchShown(text, err, checkTimeout)
+	}
+	c.armOwnRemoteWatch(principal, sessionID, check, wait, text, err, checkTimeout)
 	return remoteWatchToolBody(remoteWatchShown(text, err, checkTimeout), wait)
 }
 
+// remoteWatchStaysOnAnotherSession reports an armed watch whose session is
+// not the one this check just named. An empty id is its own value.
+func (c *sharedAgentLoopCallbacks) remoteWatchStaysOnAnotherSession(sessionID string) bool {
+	watch, ok := c.copyOwnRemoteWatch()
+	if !ok {
+		return false
+	}
+	return strings.TrimSpace(watch.SessionID) != strings.TrimSpace(sessionID)
+}
+
 // freshRemoteWatchBody returns the last result when this same check was
-// already written inside the interval. A started failure is that result:
-// running it again would interrupt the shared shell. A check that was not
-// started is run again, so a reconnect is not answered with the old error.
-// The tool must not sleep and must not open SSH for a fresh sample.
-func (c *sharedAgentLoopCallbacks) freshRemoteWatchBody(principal, check string, wait time.Duration) (string, time.Duration, bool) {
+// already written inside the interval on the same session. A started
+// failure is that result: running it again would interrupt the shared
+// shell. A check that was not started is run again, so a reconnect is not
+// answered with the old error. Another session's sample is not this
+// session's sample. The tool must not sleep and must not open SSH for a
+// fresh sample.
+func (c *sharedAgentLoopCallbacks) freshRemoteWatchBody(principal, sessionID, check string, wait time.Duration) (string, time.Duration, bool) {
 	if c == nil || c.handler == nil || c.loopCtx == nil || wait <= 0 {
 		return "", 0, false
 	}
@@ -1094,6 +1165,9 @@ func (c *sharedAgentLoopCallbacks) freshRemoteWatchBody(principal, check string,
 		return "", 0, false
 	}
 	if p := strings.TrimSpace(watch.Principal); p != "" && p != principal {
+		return "", 0, false
+	}
+	if strings.TrimSpace(watch.SessionID) != strings.TrimSpace(sessionID) {
 		return "", 0, false
 	}
 	if watch.CheckedAt.IsZero() || strings.TrimSpace(watch.Shown) == "" || (watch.LastError != "" && !watch.LastStarted) {
@@ -1113,7 +1187,7 @@ func (c *sharedAgentLoopCallbacks) emitRemoteWatchProgress(line string) {
 	c.onProgress(line)
 }
 
-func (c *sharedAgentLoopCallbacks) armOwnRemoteWatch(principal, check string, wait time.Duration, output string, execErr error, timeout time.Duration) {
+func (c *sharedAgentLoopCallbacks) armOwnRemoteWatch(principal, sessionID, check string, wait time.Duration, output string, execErr error, timeout time.Duration) {
 	if c == nil || c.handler == nil || c.loopCtx == nil {
 		return
 	}
@@ -1123,6 +1197,7 @@ func (c *sharedAgentLoopCallbacks) armOwnRemoteWatch(principal, check string, wa
 	}
 	next := chatTaskRemoteWatch{
 		Principal:   principal,
+		SessionID:   strings.TrimSpace(sessionID),
 		Check:       check,
 		Interval:    wait,
 		CheckedAt:   time.Now(),
@@ -1147,36 +1222,58 @@ func (c *sharedAgentLoopCallbacks) disarmOwnRemoteWatch() {
 }
 
 // noteOrDisarmRemoteWatch keeps a status check on the open watch and drops
-// the watch only after some other command was written. A not-started error
-// leaves the watch armed.
-func (c *sharedAgentLoopCallbacks) noteOrDisarmRemoteWatch(command, text string, err error) {
+// the watch only after some other command was written on that same session.
+// Select mode has several sessions, so work on another host leaves the park
+// armed. A check that was written, including a timeout, retargets the watch
+// to that session. A refusal that never started leaves the watch where it was.
+func (c *sharedAgentLoopCallbacks) noteOrDisarmRemoteWatch(sessionID, command, text string, err error) {
 	if !c.isChatTaskLoop() {
 		return
 	}
 	if remoteCommandIsStatusCheck(command) {
-		if err == nil {
-			c.noteChatTaskRemoteWatchOutput(command, text)
+		if sshEffectStarted(err) {
+			c.noteChatTaskRemoteWatchOutput(sessionID, command, text, err)
 		}
 		return
 	}
-	if sshEffectStarted(err) {
+	if sshEffectStarted(err) && c.remoteWatchOwnsSession(sessionID) {
 		c.disarmOwnRemoteWatch()
 	}
 }
 
+// remoteWatchOwnsSession reports that this command is the session the park
+// checks. An empty id on either side is the single-session executor, which
+// is that one host.
+func (c *sharedAgentLoopCallbacks) remoteWatchOwnsSession(sessionID string) bool {
+	watch, ok := c.copyOwnRemoteWatch()
+	if !ok {
+		return false
+	}
+	watched := strings.TrimSpace(watch.SessionID)
+	sessionID = strings.TrimSpace(sessionID)
+	if watched == "" || sessionID == "" {
+		return true
+	}
+	return watched == sessionID
+}
+
 // disarmOwnRemoteWatchAfterEffect drops the watch when a download got past
-// argument refusal. A path check that never copied leaves the watch armed.
-func (c *sharedAgentLoopCallbacks) disarmOwnRemoteWatchAfterEffect(result string) {
+// argument refusal on the watched session. A path check that never copied
+// leaves the watch armed. A copy on another session leaves it armed too.
+func (c *sharedAgentLoopCallbacks) disarmOwnRemoteWatchAfterEffect(sessionID, result string) {
 	if !c.isChatTaskLoop() {
 		return
 	}
 	if tool.ArgumentRejectionWithoutEffect(tool.SelectionExecutionResult{Result: result}) {
 		return
 	}
+	if !c.remoteWatchOwnsSession(sessionID) {
+		return
+	}
 	c.disarmOwnRemoteWatch()
 }
 
-func (c *sharedAgentLoopCallbacks) noteChatTaskRemoteWatchOutput(check, output string) {
+func (c *sharedAgentLoopCallbacks) noteChatTaskRemoteWatchOutput(sessionID, check, output string, execErr error) {
 	if !c.isChatTaskLoop() || c.handler == nil {
 		return
 	}
@@ -1184,7 +1281,7 @@ func (c *sharedAgentLoopCallbacks) noteChatTaskRemoteWatchOutput(check, output s
 	if reg == nil {
 		return
 	}
-	reg.noteRemoteWatchCheck(c.loopCtx.ChatTaskID, check, output)
+	reg.noteRemoteWatchCheck(c.loopCtx.ChatTaskID, sessionID, check, output, execErr)
 }
 
 func (h *IMMessageHandler) driveChatTaskWaves(task *chatTaskRecord, run chatTaskWaveRunner) chatTaskRunResult {
@@ -1362,7 +1459,7 @@ func (h *IMMessageHandler) recheckChatTaskRemoteWatch(task *chatTaskRecord) (boo
 	if principal == "" {
 		principal = chatTaskParentPrincipal(task.MemoryKey)
 	}
-	text, err := h.executeTrustedSSH(principal, watch.Check, remoteWatchCheckTimeout)
+	text, err := h.executeTrustedSSHChecked(principal, watch.SessionID, watch.Check, remoteWatchCheckTimeout)
 	text, err = remoteWatchNormalizeEmpty(text, err)
 	reg := h.ensureChatTasks()
 	if err != nil {

@@ -33,8 +33,6 @@ const baseContentProps = {
     config: null,
     setConfig: vi.fn(),
     onLanguageChange: vi.fn(),
-    envCheckInterval: 0,
-    setEnvCheckInterval: vi.fn(),
     isWindows: false,
     patchConfigFields: vi.fn(async () => ({})),
     onLLMStatusChange: vi.fn(),

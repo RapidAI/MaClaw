@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef, type CSSProperties } from "react";
 import {
     ListScheduledTasks,
+    ListScheduledTaskRunStates,
     ListRunWindowTasks,
     CreateScheduledTask,
     UpdateScheduledTask,
@@ -16,7 +17,7 @@ import { EventsOn, EventsOff } from "../../../wailsjs/runtime";
 import { colors, radius, remoteActionButtonStyle, remoteDangerActionButtonStyle, remotePrimaryActionButtonStyle } from "./styles";
 import { useSafeBackdropDismiss } from "../../hooks/useSafeBackdropDismiss";
 import { formatRunWindowInstant, runWindowStatusLabel, toDatetimeLocalValue, type RunWindowTaskRecord } from "../ai/task-config/runWindow";
-import { AssistantInputIcon } from "../ai/aiAssistantPanelTheme";
+import { AssistantInputIcon, type AssistantInputIconName } from "../ai/aiAssistantPanelTheme";
 import { intlLocale, localizeText, normalizeLang } from "../../i18n";
 import { chromeText } from "../../i18n/chromeText";
 import { tailText } from "../../i18n/mnTail";
@@ -320,11 +321,46 @@ function scheduleDesc(t: ScheduledTask, lang: string): string {
     return desc;
 }
 
-const STATUS_COLORS: Record<string, string> = {
-    active: "var(--theme-success)",
-    paused: "var(--theme-primary)",
-    expired: "var(--theme-text-muted)",
-};
+/**
+ * Soft-tinted pill tones for a task's persisted status. Active is green,
+ * paused is the accent (the resume action brings it back), anything else
+ * (expired) falls back to muted.
+ */
+function scheduledStatusTone(status: string): { fg: string; bg: string } {
+    switch (status) {
+        case "active": return { fg: "var(--theme-success)", bg: "var(--theme-success-bg)" };
+        case "paused": return { fg: colors.primaryDark, bg: colors.primaryLight };
+        default: return { fg: colors.textMuted, bg: colors.surfaceMuted };
+    }
+}
+
+function scheduledStatusLabel(status: string, t: (en: string, zhHans: string, zhHant?: string) => string): string {
+    switch (status) {
+        case "active": return t("Active", "启用", "啟用");
+        case "paused": return t("Paused", "已暂停", "已暫停");
+        case "expired": return t("Expired", "已过期", "已過期");
+        default: return status;
+    }
+}
+
+/** Run-window status pill tones (pending/running/completed/missed/failed/stopped). */
+function runWindowStatusTone(status: string): { fg: string; bg: string } {
+    switch (status) {
+        case "completed": return { fg: "var(--theme-success)", bg: "var(--theme-success-bg)" };
+        case "running": return { fg: colors.primaryDark, bg: colors.primaryLight };
+        case "failed": return { fg: colors.danger, bg: colors.dangerBg };
+        case "missed": return { fg: "var(--theme-warning)", bg: "var(--theme-warning-bg)" };
+        default: return { fg: colors.textMuted, bg: colors.surfaceMuted };
+    }
+}
+
+function statusPillStyle(tone: { fg: string; bg: string }): CSSProperties {
+    return {
+        color: tone.fg,
+        background: tone.bg,
+        border: `1px solid color-mix(in srgb, ${tone.fg} 32%, transparent)`,
+    };
+}
 
 /**
  * Table-like meta block: fixed left label column + value column.
@@ -392,13 +428,17 @@ const taskMetaValueStyleAt = (index: number): CSSProperties => (
     index % 2 === 0 ? taskMetaValueStyleEven : taskMetaValueStyleOdd
 );
 
-const taskActionBtnBase: CSSProperties = {
-    padding: "3px 8px",
-    fontSize: "0.7rem",
-    cursor: "pointer",
-    background: "none",
-    border: `1px solid ${colors.border}`,
-    borderRadius: radius.sm,
+/** Soft-tinted badge shared by status/type/delivery/running pills. */
+const taskBadgeBase: CSSProperties = {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: 4,
+    fontSize: "0.64rem",
+    fontWeight: 600,
+    padding: "1px 8px",
+    borderRadius: radius.pill,
+    whiteSpace: "nowrap",
+    lineHeight: 1.6,
 };
 
 const taskIconBtnBase: CSSProperties = {
@@ -424,19 +464,28 @@ function taskIconLabel(action: string, name: string): string {
     return `${action}${sep}${trimmed}`;
 }
 
-function TaskIconAction({ label, icon, danger, onClick }: {
+/**
+ * 28×28 icon button with a tooltip. `tone` picks the hover wash family:
+ * default (neutral), primary (run/resume), danger (delete). Disabled keeps
+ * the tooltip so an operator can see WHY the run button is unavailable.
+ */
+function TaskIconAction({ label, icon, tone = "default", disabled, onClick }: {
     label: string;
-    icon: "edit" | "trash";
-    danger?: boolean;
+    icon: AssistantInputIconName;
+    tone?: "default" | "primary" | "danger";
+    disabled?: boolean;
     onClick: () => void;
 }) {
     const [hot, setHot] = useState(false);
     const [focused, setFocused] = useState(false);
-    const wash = danger ? colors.dangerBg : colors.surfaceMuted;
+    const toneColor = tone === "danger" ? colors.danger : tone === "primary" ? colors.primaryDark : colors.textSecondary;
+    const wash = tone === "danger" ? colors.dangerBg : tone === "primary" ? colors.primaryLight : colors.surfaceMuted;
+    const engaged = (hot || focused) && !disabled;
     return (
         <button
             type="button"
             onClick={onClick}
+            disabled={disabled}
             title={label}
             aria-label={label}
             onMouseEnter={() => setHot(true)}
@@ -445,10 +494,12 @@ function TaskIconAction({ label, icon, danger, onClick }: {
             onBlur={() => setFocused(false)}
             style={{
                 ...taskIconBtnBase,
-                color: danger ? colors.danger : colors.textSecondary,
-                background: hot || focused ? wash : "none",
-                borderColor: hot || focused ? (danger ? colors.danger : colors.border) : colors.border,
-                boxShadow: focused ? `0 0 0 2px ${wash}` : undefined,
+                color: toneColor,
+                background: engaged ? wash : "none",
+                borderColor: engaged && tone !== "default" ? toneColor : colors.border,
+                boxShadow: focused && !disabled ? `0 0 0 2px ${wash}` : undefined,
+                opacity: disabled ? 0.45 : 1,
+                cursor: disabled ? "default" : "pointer",
             }}
         >
             <AssistantInputIcon name={icon} size={14} />
@@ -480,6 +531,9 @@ export function ScheduledTasksPanel({ lang, refreshKey }: Props) {
 
     const [tasks, setTasks] = useState<ScheduledTask[]>([]);
     const [runWindows, setRunWindows] = useState<RunWindowTaskRecord[]>([]);
+    // IDs with a live execution lease — exactly the set TriggerNow rejects.
+    // RUN stays disabled for these rows.
+    const [runningIds, setRunningIds] = useState<Set<string>>(new Set());
     const [windowEdit, setWindowEdit] = useState<RunWindowTaskRecord | null>(null);
     const [windowStart, setWindowStart] = useState("");
     const [windowEnd, setWindowEnd] = useState("");
@@ -536,8 +590,13 @@ export function ScheduledTasksPanel({ lang, refreshKey }: Props) {
         const requestSeq = ++loadRequestSeq.current;
         setLoading(true); setError("");
         try {
-            const list = await ListScheduledTasks();
-            const windowList = typeof ListRunWindowTasks === "function" ? await ListRunWindowTasks() : [];
+            // One round trip: task rows, run windows, and the run-state
+            // snapshot arrive together so the panel paints in a single pass.
+            const [list, windowList, running] = await Promise.all([
+                ListScheduledTasks(),
+                typeof ListRunWindowTasks === "function" ? ListRunWindowTasks() : Promise.resolve([]),
+                typeof ListScheduledTaskRunStates === "function" ? ListScheduledTaskRunStates() : Promise.resolve([]),
+            ]);
             // Go emits interval_minutes/start_date/end_date/... with omitempty;
             // the local interface treats them as always present.
             const all = (Array.isArray(list) ? list : []) as unknown as ScheduledTask[];
@@ -547,6 +606,7 @@ export function ScheduledTasksPanel({ lang, refreshKey }: Props) {
             if (mountedRef.current && requestSeq === loadRequestSeq.current) {
                 setTasks(all.filter((t: ScheduledTask) => t.status !== "expired"));
                 setRunWindows(windows);
+                setRunningIds(new Set(Array.isArray(running) ? running.map(String) : []));
             }
         } catch (e) {
             if (mountedRef.current && requestSeq === loadRequestSeq.current) setError(String(e));
@@ -827,15 +887,18 @@ export function ScheduledTasksPanel({ lang, refreshKey }: Props) {
                 <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                     {runWindows.map((task) => {
                         const endText = task.endAt ? formatRunWindowInstant(task.endAt) : t("Until the work finishes", "任务完成即结束");
+                        const tone = runWindowStatusTone(task.status);
                         return (
-                            <div key={task.id} style={{ border: `1px solid ${colors.border}`, borderRadius: radius.md, padding: "10px 12px", background: colors.surface }}>
+                            <div key={task.id} data-status={task.status} style={{ border: `1px solid ${colors.border}`, borderRadius: radius.md, padding: "10px 14px", background: colors.surface }}>
                                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10 }}>
                                     <div style={{ flex: 1, minWidth: 0 }}>
-                                        <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 6, marginBottom: 6 }}>
-                                            <span style={{ fontSize: "0.66rem", fontWeight: 600, padding: "1px 6px", borderRadius: radius.sm, color: "#fff", background: task.status === "completed" ? colors.success : colors.primary }}>
+                                        <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 6, marginBottom: 4 }}>
+                                            <span style={{ ...taskBadgeBase, ...statusPillStyle(tone) }}>
                                                 {runWindowStatusLabel(task.status, isZhWindow)}
                                             </span>
-                                            <span style={{ fontSize: "0.8rem", fontWeight: 600, color: colors.text }}>{task.name}</span>
+                                        </div>
+                                        <div style={{ fontSize: "0.82rem", fontWeight: 600, color: colors.text, lineHeight: 1.4, overflowWrap: "anywhere", marginBottom: 6 }}>
+                                            {task.name}
                                         </div>
                                         <div style={{ fontSize: "0.72rem", color: colors.textSecondary, lineHeight: 1.5 }}>
                                             <div>{t("Start", "开始")} {formatRunWindowInstant(task.startAt)}</div>
@@ -847,7 +910,7 @@ export function ScheduledTasksPanel({ lang, refreshKey }: Props) {
                                         {windowEditable(task.status) && (
                                             <TaskIconAction icon="edit" label={taskIconLabel(t("Edit start and end", "编辑开始和结束时间", "編輯開始和結束時間"), task.name)} onClick={() => openWindowEdit(task)} />
                                         )}
-                                        <TaskIconAction icon="trash" danger label={taskIconLabel(t("Delete", "删除", "刪除"), task.name)} onClick={() => setWindowDelete(task.id)} />
+                                        <TaskIconAction icon="trash" tone="danger" label={taskIconLabel(t("Delete", "删除", "刪除"), task.name)} onClick={() => setWindowDelete(task.id)} />
                                     </div>
                                 </div>
                             </div>
@@ -870,38 +933,58 @@ export function ScheduledTasksPanel({ lang, refreshKey }: Props) {
                     const deliveryColor = deliverySt === "none" ? "" : deliveryStatusColor(deliverySt);
                     const lastResult = task.last_result ? String(task.last_result) : "";
                     const lastResultPreview = lastResult.length > 400 ? `${lastResult.slice(0, 400)}…` : lastResult;
+                    // Live lease (backend) or the just-clicked window — either
+                    // way a second run must be refused by the UI.
+                    const taskRunning = runningIds.has(task.id);
+                    const runBlocked = taskRunning || triggering === task.id;
+                    const statusTone = scheduledStatusTone(task.status);
 
                     return (
-                    <div key={task.id} style={{
+                    <div key={task.id} data-status={task.status} style={{
                         border: `1px solid ${colors.border}`,
                         borderRadius: radius.md,
-                        padding: "10px 12px",
+                        padding: "10px 14px",
                         background: colors.surface,
                     }}>
                         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10 }}>
                             <div style={{ flex: 1, minWidth: 0 }}>
-                                <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 6, marginBottom: 8 }}>
-                                    <span style={{
-                                        fontSize: "0.66rem", fontWeight: 600, padding: "1px 6px",
-                                        borderRadius: radius.sm, color: "#fff",
-                                        background: STATUS_COLORS[task.status] || colors.textMuted,
-                                    }}>{task.status}</span>
+                                <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 6, marginBottom: 5 }}>
+                                    <span style={{ ...taskBadgeBase, ...statusPillStyle(statusTone) }}>
+                                        {scheduledStatusLabel(task.status, t)}
+                                    </span>
                                     {task.task_type === "process" && (
                                         <span style={{
-                                            fontSize: "0.62rem", fontWeight: 500, padding: "1px 5px",
-                                            borderRadius: radius.sm, color: colors.primary,
-                                            border: `1px solid ${colors.primary}`,
+                                            ...taskBadgeBase,
+                                            color: colors.primaryDark,
+                                            border: `1px solid color-mix(in srgb, ${colors.primary} 40%, transparent)`,
                                         }}>{t("process", "处理型")}</span>
                                     )}
                                     {deliverySt !== "none" && (
                                         <span title={deliveryText || undefined} style={{
-                                            fontSize: "0.62rem", fontWeight: 600, padding: "1px 5px",
-                                            borderRadius: radius.sm, color: deliveryColor,
-                                            border: `1px solid ${deliveryColor}`,
+                                            ...taskBadgeBase,
+                                            color: deliveryColor,
+                                            border: `1px solid color-mix(in srgb, ${deliveryColor} 40%, transparent)`,
                                         }}>{deliveryStatusLabel(deliverySt, lang)}</span>
                                     )}
-                                    <span style={{ fontSize: "0.8rem", fontWeight: 600, color: colors.text }}>{task.name}</span>
+                                    {taskRunning && (
+                                        <span style={{
+                                            ...taskBadgeBase,
+                                            color: colors.primaryDark,
+                                            background: colors.primaryLight,
+                                            border: `1px solid color-mix(in srgb, ${colors.primary} 35%, transparent)`,
+                                        }}>
+                                            <span style={{
+                                                width: 6, height: 6, borderRadius: "50%",
+                                                background: colors.primary, flexShrink: 0,
+                                            }} />
+                                            {t("Running", "运行中", "執行中")}
+                                        </span>
+                                    )}
                                 </div>
+                                <div style={{
+                                    fontSize: "0.82rem", fontWeight: 600, color: colors.text,
+                                    lineHeight: 1.4, overflowWrap: "anywhere", marginBottom: 8,
+                                }}>{task.name}</div>
                                 <div
                                     role="table"
                                     aria-label={t("Task details", "任务详情")}
@@ -953,25 +1036,31 @@ export function ScheduledTasksPanel({ lang, refreshKey }: Props) {
                                     ) : null}
                                 </div>
                             </div>
-                            <div style={{ display: "flex", gap: 4, flexShrink: 0, flexWrap: "wrap", justifyContent: "flex-end", alignItems: "center" }}>
+                            <div style={{ display: "flex", gap: 4, flexShrink: 0, alignItems: "center" }}>
                                 {task.status === "active" && (
-                                    <button type="button" onClick={() => void handleTrigger(task.id)}
-                                        disabled={triggering === task.id}
-                                        title={t("Run Now", "立即运行")}
-                                        style={{ ...taskActionBtnBase, color: colors.primary, opacity: triggering === task.id ? 0.5 : 1 }}>
-                                        {triggering === task.id ? "..." : "RUN"}
-                                    </button>
+                                    <TaskIconAction
+                                        icon="play"
+                                        tone="primary"
+                                        disabled={runBlocked}
+                                        label={runBlocked
+                                            ? taskIconLabel(t("Task is running — cannot start again", "正在运行中，不能重复运行", "正在執行中，不能重複執行"), task.name)
+                                            : taskIconLabel(t("Run Now", "立即运行"), task.name)}
+                                        onClick={() => void handleTrigger(task.id)}
+                                    />
                                 )}
                                 {task.status !== "expired" && (
-                                    <button type="button" onClick={() => void handleTogglePause(task)}
+                                    <TaskIconAction
+                                        icon={task.status === "active" ? "pause" : "play"}
                                         disabled={triggering === task.id}
-                                        title={task.status === "active" ? t("Pause", "暂停") : t("Resume", "恢复")}
-                                        style={{ ...taskActionBtnBase, color: colors.textSecondary, opacity: triggering === task.id ? 0.5 : 1 }}>
-                                        {task.status === "active" ? "PAUSE" : "RESUME"}
-                                    </button>
+                                        label={taskIconLabel(
+                                            task.status === "active" ? t("Pause", "暂停") : t("Resume", "恢复"),
+                                            task.name,
+                                        )}
+                                        onClick={() => void handleTogglePause(task)}
+                                    />
                                 )}
                                 <TaskIconAction icon="edit" label={taskIconLabel(t("Edit", "编辑", "編輯"), task.name)} onClick={() => openEdit(task)} />
-                                <TaskIconAction icon="trash" danger label={taskIconLabel(t("Delete", "删除", "刪除"), task.name)} onClick={() => setDeleteTarget(task.id)} />
+                                <TaskIconAction icon="trash" tone="danger" label={taskIconLabel(t("Delete", "删除", "刪除"), task.name)} onClick={() => setDeleteTarget(task.id)} />
                             </div>
                         </div>
                     </div>

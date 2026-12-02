@@ -531,6 +531,58 @@ describe('VirtualEmployeeTab', () => {
             expect(listFn).toHaveBeenCalledTimes(3);
         });
 
+        it('pins an offline MaClaw Help row ahead of other online employees', async () => {
+            const { onSetFavorite } = renderVETab({}, [
+                sampleVEs[0],
+                {
+                    id: "maclaw-help",
+                    name: "MaClaw Help",
+                    skill_description: "Customer help",
+                    access_policy: "public",
+                    status: "active",
+                    online_status: "offline",
+                },
+                sampleVEs[3],
+            ]);
+            await act(async () => { await Promise.resolve(); });
+
+            const helpRow = screen.getByTestId("ve-item-maclaw-help");
+            const translatorRow = screen.getByTestId("ve-item-ve-1");
+            expect(helpRow.compareDocumentPosition(translatorRow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+            expect(screen.queryByTestId("ve-item-ve-4")).toBeNull();
+            expect(onSetFavorite).not.toHaveBeenCalled();
+        });
+
+        it('renders nothing for maclaw-help when that employee is absent', async () => {
+            renderVETab();
+            await act(async () => { await Promise.resolve(); });
+            expect(screen.queryByTestId("ve-item-maclaw-help")).toBeNull();
+        });
+
+        it('drops the module list cache on ve:list_update before the next mount', async () => {
+            const first = renderVETab();
+            await act(async () => { await Promise.resolve(); });
+            expect(screen.getByTestId("ve-item-ve-1").textContent).toContain("Translator");
+
+            first.listFn.mockImplementation(() => new Promise<VirtualEmployeeEntry[]>(() => {}));
+            act(() => { eventHandlers.get("ve:list_update")?.(); });
+            first.unmount();
+
+            const hangingList = vi.fn(() => new Promise<VirtualEmployeeEntry[]>(() => {}));
+            render(
+                <VirtualEmployeeTab
+                    onStartConversation={vi.fn()}
+                    theme={mockTheme}
+                    lang="zh"
+                    listVirtualEmployees={hangingList}
+                />
+            );
+            await act(async () => { await Promise.resolve(); });
+
+            expect(screen.queryByText("Translator")).toBeNull();
+            expect(screen.getByTestId("ve-loading")).toBeTruthy();
+        });
+
         it('refreshes on ve:status_change event', async () => {
             const { listFn } = renderVETab();
             await act(async () => { await Promise.resolve(); });

@@ -425,4 +425,34 @@ describe("AssistantActiveTabContent", () => {
         expect(panes.map((pane) => pane.getAttribute("aria-hidden")).sort()).toEqual(["false", "true"]);
         expect(panes.every((pane) => pane.querySelector(".mc-ve-conversation"))).toBe(true);
     });
+
+    it("hides every conversation pane while a full-panel cover is active", () => {
+        // A cover (mirrored remote/cloud session, or the new-task wizard off
+        // the local tab) keeps activeTabId underneath untouched. A VE active
+        // tab must not keep painting under it — or opening a cloud task from
+        // the task list would leave the digital-employee chat on screen.
+        // Panes stay mounted (display: none), so the conversation state
+        // survives the cover.
+        const veTab: AITab = { id: "ve-cover", type: "ve", title: "Agent A", veId: "ve-a", closable: true };
+
+        render(
+            <AssistantActiveTabContent
+                activeTab={veTab}
+                tabs={[LOCAL_TAB, veTab]}
+                isLocalTabActive={false}
+                isProjectTabActive={false}
+                coverActive={true}
+                lang="en"
+                theme={theme}
+                getTabState={() => ({ sessionId: "session-1", history: [], inputText: "", scrollTop: 0 })}
+                saveTabState={vi.fn()}
+            />
+        );
+
+        const views = screen.getAllByTestId("ve-conversation-view");
+        expect(views).toHaveLength(1);
+        const pane = views[0].closest("[aria-hidden]") as HTMLElement;
+        expect(pane.getAttribute("aria-hidden")).toBe("true");
+        expect(pane.style.display).toBe("none");
+    });
 });

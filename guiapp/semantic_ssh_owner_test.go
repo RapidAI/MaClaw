@@ -68,7 +68,7 @@ func TestAnotherPrincipalsSSHSessionDoesNotBindThisTurn(t *testing.T) {
 	}
 }
 
-func TestTwoLiveSessionsOfOnePrincipalPublishNeitherMode(t *testing.T) {
+func TestTwoLiveSessionsOfOnePrincipalPublishSelectMode(t *testing.T) {
 	sessions := []*remote.SSHManagedSession{
 		{ID: "ssh_1", OwnerID: "principal-a"},
 		{ID: "ssh_2", OwnerID: "principal-a"},
@@ -78,8 +78,8 @@ func TestTwoLiveSessionsOfOnePrincipalPublishNeitherMode(t *testing.T) {
 	if len(bound) != 2 {
 		t.Fatalf("principal-a live sessions = %d, want 2", len(bound))
 	}
-	if mode := semanticSSHPublicationMode(len(bound), false); mode != "none" {
-		t.Fatalf("several live sessions of one principal publish %s, want none", mode)
+	if mode := semanticSSHPublicationMode(len(bound), false); mode != "select" {
+		t.Fatalf("several live sessions of one principal publish %s, want select", mode)
 	}
 	if mode := semanticSSHPublicationMode(len(bound), true); mode != "exec" {
 		t.Fatalf("a runtime hook publishes %s, want exec", mode)
@@ -206,7 +206,7 @@ func TestSSHForeignSessionReasonLeavesAMissingSessionToTheCaller(t *testing.T) {
 }
 
 func TestSemanticSSHPublicationForASessionlessPrincipal(t *testing.T) {
-	if semanticSSHPublicationMode(0, false) != "connect" || semanticSSHPublicationMode(1, false) != "exec" || semanticSSHPublicationMode(2, false) != "none" {
+	if semanticSSHPublicationMode(0, false) != "connect" || semanticSSHPublicationMode(1, false) != "exec" || semanticSSHPublicationMode(2, false) != "select" {
 		t.Fatal("publication mode must follow this principal's live-session count")
 	}
 	h := &IMMessageHandler{}

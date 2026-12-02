@@ -98,7 +98,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('无电脑'), findsOneWidget);
-    expect(find.text('这个 Bot 不使用电脑'), findsOneWidget);
+    expect(find.text('这个 MBot 不使用电脑'), findsOneWidget);
     expect(find.text('演示录制'), findsNothing);
   });
 

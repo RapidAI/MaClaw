@@ -157,7 +157,7 @@ func desktopUnblockFor(kind string, self bool, ask string) string {
 	case "account":
 		return "你指定要用的账号"
 	case "computer":
-		return "把这个 Bot 换到有桌面服务的节点，或改用云端电脑"
+		return "把这个 MBot 换到有桌面服务的节点，或改用云端电脑"
 	case "resource":
 		if self {
 			return "我换一种做法再试"
@@ -495,7 +495,7 @@ func desktopFinishSuggestion(f desktopRunFinish) string {
 	case "account":
 		return "你指定账号之后，我继续"
 	case "computer":
-		return "把这个 Bot 重新创建到有桌面服务的节点，或改用云端电脑后再试"
+		return "把这个 MBot 重新创建到有桌面服务的节点，或改用云端电脑后再试"
 	case "resource":
 		if desktopImprovementReady(f.Blocker, true, f.Remediated) {
 			return "这一步我可以自己换做法，我接着做"

@@ -82,6 +82,6 @@ void main() {
     }
     final err2 = tester.takeException();
     expect(err2, isNull, reason: '$err2');
-    expect(find.text('给 Bot 下达任务…'), findsOneWidget);
+    expect(find.text('给 MBot 下达任务…'), findsOneWidget);
   });
 }

@@ -13,7 +13,7 @@ describe('bot feed line', () => {
     it('shows a delegate as 交代任务 with a short summary and the raw prompt behind the click', () => {
         const prompt = 'Please open the browser, log in to the dashboard and export the full quarterly report as CSV for every region';
         const line = botFeedLineOf(desktopBotCrossTargetText('delegate', prompt), 'mybod')!;
-        expect(line).toMatchObject({ from: '主 Bot', to: 'mybod', kind: '交代任务', alert: false });
+        expect(line).toMatchObject({ from: '主 MBot', to: 'mybod', kind: '交代任务', alert: false });
         expect(line.summary).not.toContain('Please');
         expect(line.full).toContain(prompt);
     });

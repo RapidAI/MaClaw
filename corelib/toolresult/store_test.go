@@ -3,6 +3,7 @@ package toolresult
 import (
 	"bytes"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -829,6 +830,191 @@ func TestProjectEqualPreviewOverLimitTruncatesOnce(t *testing.T) {
 	if !strings.Contains(proj.Preview, fmt.Sprintf("共 %d 字节", len(content))) {
 		t.Fatalf("marker should cite original size:\n%s", proj.Preview)
 	}
+}
+
+func TestCopyHandlePublishWorksWithoutHardLinks(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "id.enc")
+	restore := stubLinkNewStoreFile(t, func(string, string) error {
+		return errors.New("no hard links")
+	})
+	defer restore()
+	if err := writeNewStoreFile(dest, []byte("payload")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(dest)
+	if err != nil || string(got) != "payload" {
+		t.Fatalf("published %q err=%v", got, err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "id.enc" {
+		t.Fatalf("directory after publish: %v", entryNames(entries))
+	}
+}
+
+func TestCopyHandlePublishCollisionRequiresRegularFile(t *testing.T) {
+	root := t.TempDir()
+	src, err := Spill(SpillOptions{
+		ToolName:   ArgumentsSpillTool,
+		SessionKey: "desktop-user",
+		Content:    `{"pattern":"desktop_type"}`,
+		Root:       root,
+		Encrypt:    true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	restore := stubLinkNewStoreFile(t, func(_, dest string) error {
+		if err := os.Mkdir(dest, 0o755); err != nil {
+			return err
+		}
+		return os.ErrExist
+	})
+	defer restore()
+	if err := CopyHandleToSession(src.ID, "desktop-user", "reader-owner", root); err == nil {
+		t.Fatal("non-regular occupant was treated as a published spill")
+	}
+	dest := filepath.Join(root, SessionDirectoryName("reader-owner"), src.ID+encryptedSuffix)
+	info, err := os.Lstat(dest)
+	if err != nil || !info.IsDir() {
+		t.Fatalf("occupant = %v err=%v", info, err)
+	}
+}
+
+func TestCopyHandlePublishRefusesToReplace(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "id.enc")
+	if err := os.WriteFile(dest, []byte("different"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	restore := stubLinkNewStoreFile(t, func(string, string) error {
+		return errors.New("no hard links")
+	})
+	defer restore()
+	err := writeNewStoreFile(dest, []byte("replacement"))
+	if !os.IsExist(err) {
+		t.Fatalf("publish err = %v", err)
+	}
+	got, err := os.ReadFile(dest)
+	if err != nil || string(got) != "different" {
+		t.Fatalf("existing file = %q err=%v", got, err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("directory after refused publish: %v", entryNames(entries))
+	}
+}
+
+func TestCopyHandleRejectsSiblingSuffixThatHidesTheCopy(t *testing.T) {
+	root := t.TempDir()
+	const content = `{"pattern":"desktop_type"}`
+	src, err := Spill(SpillOptions{
+		ToolName:   ArgumentsSpillTool,
+		SessionKey: "desktop-user",
+		Content:    content,
+		Root:       root,
+		Encrypt:    true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	destDir := filepath.Join(root, SessionDirectoryName("reader-owner"))
+	if err := os.MkdirAll(destDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sibling := filepath.Join(destDir, src.ID+".txt")
+	if err := os.WriteFile(sibling, []byte("not-the-pattern"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := CopyHandleToSession(src.ID, "desktop-user", "reader-owner", root); err == nil {
+		t.Fatal("copy reported success while id.txt wins Resolve")
+	}
+	enc := filepath.Join(destDir, src.ID+encryptedSuffix)
+	if _, err := os.Lstat(enc); !os.IsNotExist(err) {
+		t.Fatalf("shadowed copy was published: %v", err)
+	}
+	got, err := Read(ReadOptions{ID: src.ID, SessionKey: "reader-owner", Root: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Content != "not-the-pattern" {
+		t.Fatalf("read = %q", got.Content)
+	}
+
+	keptDir := filepath.Join(root, SessionDirectoryName("kept-owner"))
+	if err := os.MkdirAll(keptDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	keptEnc := filepath.Join(keptDir, src.ID+encryptedSuffix)
+	if err := os.WriteFile(keptEnc, []byte("already-copied"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(keptDir, src.ID+".txt"), []byte("other-body"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := CopyHandleToSession(src.ID, "desktop-user", "kept-owner", root); err == nil {
+		t.Fatal("existing encrypted copy is hidden by id.txt")
+	}
+	keptRaw, err := os.ReadFile(keptEnc)
+	if err != nil || string(keptRaw) != "already-copied" {
+		t.Fatalf("existing copy = %q err=%v", keptRaw, err)
+	}
+
+	plain, err := Spill(SpillOptions{
+		ToolName:   ArgumentsSpillTool,
+		SessionKey: "desktop-user",
+		Content:    content,
+		Root:       root,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plainDir := filepath.Join(root, SessionDirectoryName("plain-owner"))
+	if err := os.MkdirAll(plainDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(plainDir, plain.ID+encryptedSuffix), []byte("ciphertext-occupant"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := CopyHandleToSession(plain.ID, "desktop-user", "plain-owner", root); err == nil {
+		t.Fatal("publishing id.txt would hide the existing id.enc")
+	}
+	if _, err := os.Lstat(filepath.Join(plainDir, plain.ID+".txt")); !os.IsNotExist(err) {
+		t.Fatalf("plaintext copy was published over another suffix: %v", err)
+	}
+
+	dirSibling := filepath.Join(root, SessionDirectoryName("dir-owner"))
+	if err := os.MkdirAll(filepath.Join(dirSibling, src.ID+".txt"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := CopyHandleToSession(src.ID, "desktop-user", "dir-owner", root); err != nil {
+		t.Fatal(err)
+	}
+	visible, err := Read(ReadOptions{ID: src.ID, SessionKey: "dir-owner", Root: root})
+	if err != nil || visible.Content != content {
+		t.Fatalf("directory sibling hid the copy: %q err=%v", visible.Content, err)
+	}
+}
+
+func stubLinkNewStoreFile(t *testing.T, link func(string, string) error) func() {
+	t.Helper()
+	prev := linkNewStoreFile
+	linkNewStoreFile = link
+	return func() { linkNewStoreFile = prev }
+}
+
+func entryNames(entries []os.DirEntry) []string {
+	names := make([]string, len(entries))
+	for i, entry := range entries {
+		names[i] = entry.Name()
+	}
+	return names
 }
 
 func min(a, b int) int {

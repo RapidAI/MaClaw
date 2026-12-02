@@ -2116,6 +2116,17 @@ func (a *App) ListScheduledTasks() []scheduler.ScheduledTask {
 	return localPlanTasks(a.scheduledTaskManager.List())
 }
 
+// ListScheduledTaskRunStates returns the IDs of tasks with a live execution
+// lease (in-flight run or external hold) — exactly the IDs TriggerNow
+// rejects with "is already running". The UI disables the run button for them.
+func (a *App) ListScheduledTaskRunStates() []string {
+	a.ensureScheduledTaskManager()
+	if a.scheduledTaskManager == nil {
+		return nil
+	}
+	return a.scheduledTaskManager.RunningIDs()
+}
+
 func localPlanTasks(tasks []scheduler.ScheduledTask) []scheduler.ScheduledTask {
 	out := make([]scheduler.ScheduledTask, 0, len(tasks))
 	for _, task := range tasks {
@@ -2948,16 +2959,39 @@ func desktopBotLocalSessionKey(userID, instanceID string) string {
 	return userID + ":" + instanceID
 }
 
+// desktopBotClientRequestID accepts the page's per-turn key when it is safe
+// to use in durable maps and URL paths. Otherwise the backend mints the same
+// shape older builds used.
+func desktopBotClientRequestID(requestID string) string {
+	requestID = strings.TrimSpace(requestID)
+	if len(requestID) >= 12 && len(requestID) <= 120 && strings.HasPrefix(requestID, "desktop-bot-") {
+		valid := true
+		for _, r := range requestID {
+			if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' || r == '.' {
+				continue
+			}
+			valid = false
+			break
+		}
+		if valid {
+			return requestID
+		}
+	}
+	return fmt.Sprintf("desktop-bot-%d", time.Now().UnixNano())
+}
+
 // SendDesktopBotTask sends the command to that bot's MaClawSrv instance through Hub.
 // The GUI does not run the agent. The instance drives the user's cloud desktop.
 func (a *App) SendDesktopBotTask(botID, text, phase string) (*IMAgentResponse, error) {
-	return a.SendDesktopBotTaskTo(botID, text, phase, "", "")
+	return a.SendDesktopBotTaskTo(botID, text, phase, "", "", "")
 }
 
 // SendDesktopBotTaskTo is SendDesktopBotTask with the srv conversation the
 // person is following up in (or the bot id for a new, independent message).
 // askRun, when set, is the run id of the plan-phase ask_user this message answers.
-func (a *App) SendDesktopBotTaskTo(botID, text, phase, continueSession, askRun string) (*IMAgentResponse, error) {
+// requestID is the caller-generated turn key. The page chooses it before the
+// admission starts so a reload during admission can still match the result.
+func (a *App) SendDesktopBotTaskTo(botID, text, phase, continueSession, askRun, requestID string) (*IMAgentResponse, error) {
 	if a == nil {
 		return nil, fmt.Errorf("AI assistant backend is unavailable")
 	}
@@ -2971,7 +3005,7 @@ func (a *App) SendDesktopBotTaskTo(botID, text, phase, continueSession, askRun s
 		return nil, fmt.Errorf("message text is required")
 	}
 	phase = strings.TrimSpace(phase)
-	requestID := fmt.Sprintf("desktop-bot-%d", time.Now().UnixNano())
+	requestID = desktopBotClientRequestID(requestID)
 	setDesktopContinueSession(requestID, continueSession)
 	setDesktopAskRun(requestID, askRun)
 	log.Printf("[desktop bot] enqueue request_id=%s user=%q instance=%q phase=%s text_len=%d", requestID, userID, instanceID, phase, len(text))
@@ -3352,13 +3386,21 @@ func (a *App) runAIAssistantMessageAsyncForUser(req AIAssistantSendRequest, hubC
 			text = remoteAttachmentTurnPrompt(remoteAttachments, cleaned)
 		}
 	}
-	if req.RemoteControl {
+	// A teammate wake is the main bot answering another bot. It is not a
+	// workbench round, so it does not announce a foreground round or stream
+	// tokens onto the new-task page. The settled reply still emits locally
+	// so the primary bot chat can show it.
+	wakeTurn := isTeammateWakeRequest(requestID)
+	if !wakeTurn && req.RemoteControl {
 		a.emitAIAssistantForegroundRoundStarted(requestID, userID, text, remoteControlTurnDisplayText(remoteControlDisplayWithAttachments(text, remoteAttachments)))
-	} else if display := strings.TrimSpace(req.BackendDisplayText); display != "" {
+	} else if display := strings.TrimSpace(req.BackendDisplayText); !wakeTurn && display != "" {
 		a.emitAIAssistantForegroundRoundStarted(requestID, userID, text, display)
 	}
 	streamEvents = newAIAssistantStreamEventEmitter(a, requestID, userID)
 	emitEvent := func(name, value string) {
+		if wakeTurn {
+			return
+		}
 		streamEvents.emit(name, value)
 	}
 	onProgress := func(progressText string) {

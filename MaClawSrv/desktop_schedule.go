@@ -355,7 +355,7 @@ func desktopBotTimerLeftRunning() string {
 }
 
 func desktopBotTimerRunsItself() string {
-	return "这条定时任务由这个 bot 自己执行。到点的那一轮自己把结果发出去，不另建推送。同名的 create 改这一条。"
+	return "这条定时任务由这个 MBot 自己执行。到点的那一轮自己把结果发出去，不另建推送。同名的 create 改这一条。"
 }
 
 func desktopBotTimerStaysOpen() string {
@@ -444,7 +444,7 @@ func desktopBotScheduleTool(mgr *scheduler.Manager, p agentservice.Principal, in
 	instanceID = strings.TrimSpace(instanceID)
 	botID = strings.TrimSpace(botID)
 	if botID == "" || instanceID == "" {
-		return "这一轮没有桌面 bot，不能登记定时任务"
+		return "这一轮没有桌面 MBot，不能登记定时任务"
 	}
 	action := strings.ToLower(strings.TrimSpace(scheduleArgString(args, "action")))
 	if action == "" {

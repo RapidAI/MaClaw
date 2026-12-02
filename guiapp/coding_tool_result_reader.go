@@ -3,11 +3,40 @@ package guiapp
 import (
 	"encoding/json"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/toolresult"
 )
+
+// argumentSpillNotes holds the tool-result note for an oversized argument
+// body, keyed by tool-call id. The note is not the call's arguments.
+type argumentSpillNotes struct {
+	mu    sync.Mutex
+	notes map[string]string
+}
+
+func (n *argumentSpillNotes) remember(id, note string) {
+	if n == nil || id == "" || note == "" {
+		return
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.notes == nil {
+		n.notes = map[string]string{}
+	}
+	n.notes[id] = note
+}
+
+func (n *argumentSpillNotes) get(id string) string {
+	if n == nil || id == "" {
+		return ""
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.notes[id]
+}
 
 // noteSpilledCodingToolResult remembers that this turn spilled a full tool
 // result. The next model request lists read_tool_result so the omitted middle

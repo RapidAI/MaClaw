@@ -552,7 +552,7 @@ func (m *srvWeixinGatewayManager) SendProactiveTextAny(text string) (peer string
 	}
 	m.mu.Unlock()
 	if len(cands) == 0 {
-		return "", fmt.Errorf("no active weixin session (先用微信私聊机器人一次)")
+		return "", fmt.Errorf("no active weixin session (先用微信私聊 MBot 一次)")
 	}
 	var lastErr error
 	for _, c := range cands {

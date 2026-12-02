@@ -42,8 +42,8 @@ describe('getHeaderTitle', () => {
     });
 
     it('names the bot workspace', () => {
-        expect(getHeaderTitle('bots', 'zh-Hans', t)).toBe('Bot 管理');
-        expect(getHeaderTitle('bots', 'en', t)).toBe('Bot management');
+        expect(getHeaderTitle('bots', 'zh-Hans', t)).toBe('MBot管理');
+        expect(getHeaderTitle('bots', 'en', t)).toBe('MBot management');
     });
 
     it('names the cloud drive on the files tab', () => {

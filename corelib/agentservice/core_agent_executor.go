@@ -1630,10 +1630,32 @@ func convertHistoryToEntries(history []Message, currentID string) []agent.Conver
 const hubBotLLMMarker = "hub-bot"
 
 func applyHubBotLLMServiceGroup(cfg corelib.MaclawLLMConfig, metadata map[string]string) corelib.MaclawLLMConfig {
-	if strings.TrimSpace(metadata["hub_bot"]) != "1" {
+	if strings.TrimSpace(metadata["hub_bot"]) == "1" {
+		return PinHubBotLLMServiceGroup(cfg)
+	}
+	if group := onlineHelpServiceGroupID(metadata); group != "" {
+		cfg.ServiceGroupID = group
 		return cfg
 	}
-	return PinHubBotLLMServiceGroup(cfg)
+	return cfg
+}
+
+// onlineHelpDefaultServiceGroupID matches Hub's reserved free group. The
+// agent package must not import Hub to learn that name.
+const onlineHelpDefaultServiceGroupID = "system-free"
+
+// onlineHelpServiceGroupID is the group a MaClaw Help turn spends. A desktop
+// bot (hub_bot=1) is handled before this and keeps an empty header. Help's
+// own hub_bot value is the employee id, so this pin is what selects the group.
+func onlineHelpServiceGroupID(metadata map[string]string) string {
+	if metadata == nil || !strings.EqualFold(strings.TrimSpace(metadata["ve_employee_id"]), OnlineHelpEmployeeID) {
+		return ""
+	}
+	id := strings.TrimSpace(metadata["llm_service_group_id"])
+	if id == "" || strings.EqualFold(id, "ve-service") || strings.EqualFold(id, onlineHelpDefaultServiceGroupID) {
+		return onlineHelpDefaultServiceGroupID
+	}
+	return id
 }
 
 // PinHubBotLLMServiceGroup drops any service-group pin. Hub already stored
@@ -1668,11 +1690,38 @@ func HubBotLLMGroup(ctx context.Context) bool {
 	return strings.TrimSpace(group) == hubBotLLMMarker
 }
 
-func contextWithHubBotLLMGroup(ctx context.Context, metadata map[string]string) context.Context {
-	if strings.TrimSpace(metadata["hub_bot"]) != "1" {
+type onlineHelpLLMGroupKey struct{}
+
+// WithOnlineHelpLLMGroup records the service group for a MaClaw Help turn's
+// side calls. It is a real group id, unlike the hub-bot marker.
+func WithOnlineHelpLLMGroup(ctx context.Context, groupID string) context.Context {
+	groupID = strings.TrimSpace(groupID)
+	if groupID == "" {
 		return ctx
 	}
-	return WithHubBotLLMGroup(ctx)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, onlineHelpLLMGroupKey{}, groupID)
+}
+
+// OnlineHelpLLMGroup returns the group stored by WithOnlineHelpLLMGroup.
+func OnlineHelpLLMGroup(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	group, _ := ctx.Value(onlineHelpLLMGroupKey{}).(string)
+	return strings.TrimSpace(group)
+}
+
+func contextWithHubBotLLMGroup(ctx context.Context, metadata map[string]string) context.Context {
+	if strings.TrimSpace(metadata["hub_bot"]) == "1" {
+		return WithHubBotLLMGroup(ctx)
+	}
+	if group := onlineHelpServiceGroupID(metadata); group != "" {
+		return WithOnlineHelpLLMGroup(ctx, group)
+	}
+	return ctx
 }
 
 func (c *coreAgentCallbacks) GetLLMConfig() corelib.MaclawLLMConfig { return c.llmCfg }
@@ -1894,7 +1943,11 @@ Specified IM file delivery:
 		prompt = desktopbot.PinWorthSayingFor(prompt, c.botHasNoDesktop())
 		prompt = desktopbot.PinRecurringWork(prompt)
 	}
-	return c.pinDesktopSystemPrompt(prompt)
+	prompt = c.pinDesktopSystemPrompt(prompt)
+	if section := c.onlineHelpPromptSection(); section != "" {
+		prompt = strings.TrimSpace(prompt + "\n\n" + section)
+	}
+	return prompt
 }
 
 // pinDesktopSystemPrompt freezes the system segment, the memory snapshot, and
@@ -1991,6 +2044,9 @@ func (c *coreAgentCallbacks) desktopMemoryCall(name string, args map[string]inte
 // send the tool JSON pinned at the first request. A mid-conversation MCP
 // change is reported and does not replace that JSON.
 func (c *coreAgentCallbacks) PinModelTools(tools []map[string]interface{}) []map[string]interface{} {
+	if c.onlineHelpEmployee() {
+		tools = filterOnlineHelpToolDefinitions(tools)
+	}
 	if !c.promptPrefixActive() {
 		return tools
 	}
@@ -2002,6 +2058,9 @@ func (c *coreAgentCallbacks) PinModelTools(tools []map[string]interface{}) []map
 	pinned, err := agent.ToolsFromCanonicalJSON(decision.Send.Tools)
 	if err != nil {
 		return tools
+	}
+	if c.onlineHelpEmployee() {
+		return filterOnlineHelpToolDefinitions(pinned)
 	}
 	return pinned
 }
@@ -2451,6 +2510,9 @@ func (c *coreAgentCallbacks) DesktopFinishArmed() (bool, string) {
 }
 
 func (c *coreAgentCallbacks) BuildTools(userText string) []map[string]interface{} {
+	if c.onlineHelpEmployee() {
+		return c.onlineHelpToolDefinitions()
+	}
 	specs := c.coreToolSpecs()
 	tools := make([]map[string]interface{}, 0, len(specs))
 	for _, spec := range specs {
@@ -3033,6 +3095,11 @@ func dynamicOperationReplayResult(record DynamicOperationRecord) string {
 }
 
 func (c *coreAgentCallbacks) IsToolAllowed(name string) bool {
+	// MaClaw Help ignores signed grants. A grant name is chosen by the model
+	// plan, and returning true here would bypass the read-only profile.
+	if c.onlineHelpEmployee() {
+		return onlineHelpToolAllowed(name)
+	}
 	// Semantic dynamic definitions are opaque signed grants rather than static
 	// tool names. Their policy/effect/qualifier admission occurred in the
 	// ToolPlan; execution still validates the grant and durable plan state.
@@ -3061,6 +3128,9 @@ func (c *coreAgentCallbacks) IsToolAllowed(name string) bool {
 // for CatalogRenderer's opaque dynamic invocation grants. The token is used
 // only to find the signed selection; its name is never an authorization rule.
 func (c *coreAgentCallbacks) IsToolAllowedForPromptProfile(name string, profile agent.PromptProfile) bool {
+	if c.onlineHelpEmployee() {
+		return onlineHelpToolAllowed(name)
+	}
 	if !profile.IsLight() {
 		return true
 	}
@@ -3153,6 +3223,9 @@ func (c *coreAgentCallbacks) hardwareExpertAdapterToolAllowed(name string, allow
 }
 
 func (c *coreAgentCallbacks) IsToolCallAllowed(name, argsJSON string) (bool, string) {
+	if c.onlineHelpEmployee() && !onlineHelpToolAllowed(name) {
+		return false, strings.TrimSpace(name) + onlineHelpToolDenied
+	}
 	if c != nil && c.hubBotDropsInProcessDelegate(name) {
 		return false, "这个 bot 不在本机另开一个子任务"
 	}
@@ -3403,6 +3476,12 @@ func (c *coreAgentCallbacks) ExecuteToolStructured(name, argsJSON string) agent.
 }
 
 func (c *coreAgentCallbacks) executeToolStructuredUnguarded(name, argsJSON string) agent.ToolExecutionResult {
+	if c.onlineHelpEmployee() && !onlineHelpToolAllowed(name) {
+		return agent.ToolExecutionResult{
+			Result:  "Error: " + strings.TrimSpace(name) + onlineHelpToolDenied,
+			Outcome: agent.ToolExecutionOutcomeError,
+		}
+	}
 	args, err := parseCoreAgentToolArguments(argsJSON)
 	if err != nil {
 		return agent.ToolExecutionResult{
@@ -3867,7 +3946,7 @@ func bashToolDescription(tenantID, userID string) string {
 	return base + fmt.Sprintf(" Restricted to tenant=%s user=%s and trusted single-user deployments.", tenantID, userID)
 }
 func sshAllowedActions(allowFileTransfer bool) []string {
-	actions := []string{"connect", "exec", "exec_background", "check_task", "list_tasks", "kill_task", "sudo_prepare", "list", "close", "close_all"}
+	actions := []string{"connect", "exec", "exec_background", "check_task", "wait_task", "list_tasks", "kill_task", "sudo_prepare", "list", "close", "close_all"}
 	if allowFileTransfer {
 		actions = append(actions, "upload", "download")
 	}

@@ -195,7 +195,7 @@ func executeCodingBashWithContext(parent context.Context, args map[string]interf
 		shellArgs = []string{"-c", command}
 	}
 
-	cmd := exec.Command(shellName, shellArgs...)
+	cmd := newCodingShellCommand(shellName, shellArgs)
 	cmd.Dir = workDir
 	// codingCommandEnv's first call probes vcvars/MSVC and can take tens of
 	// seconds. Resolve it before starting the command timer, otherwise that

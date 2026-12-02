@@ -52,7 +52,6 @@ import {
 import type { AssistantDarkSchemeId } from '../ai/assistantDarkSchemes';
 import type { AssistantLightSchemeId } from '../ai/assistantLightSchemes';
 import type { VirtualEmployeeEntry } from '../ai/VirtualEmployeeTab';
-import { GeneralAdvancedSettingsPanel } from './GeneralAdvancedSettingsPanel';
 import { GeneralSettingsPanel } from './GeneralSettingsPanel';
 import type { IMSubTab } from './IMSubTabs';
 import { SettingsPanelErrorBoundary } from './SettingsPanelErrorBoundary';
@@ -78,8 +77,6 @@ export type SettingsActiveContentProps = {
     config: corelib.AppConfig | null;
     setConfig: Dispatch<SetStateAction<corelib.AppConfig | null>>;
     onLanguageChange: (event: ChangeEvent<HTMLSelectElement>) => void;
-    envCheckInterval: number;
-    setEnvCheckInterval: Dispatch<SetStateAction<number>>;
     isWindows: boolean;
     patchConfigFields: (patch: Record<string, any>) => Promise<any>;
     onLLMStatusChange: (online: boolean, configured: boolean) => void;
@@ -202,8 +199,6 @@ export function SettingsActiveContent(props: SettingsActiveContentProps) {
         config,
         setConfig,
         onLanguageChange,
-        envCheckInterval,
-        setEnvCheckInterval,
         isWindows,
         patchConfigFields,
         onLLMStatusChange,
@@ -385,23 +380,13 @@ export function SettingsActiveContent(props: SettingsActiveContentProps) {
     }, [activeTab, setConfig, tabCacheEpoch]); // eslint-disable-line react-hooks/exhaustive-deps -- tab change or cache invalidate
 
     const renderGeneral = () => wrapPanel('settings-content settings-content--stacked', (
-        <>
-                <GeneralSettingsPanel
-                config={config}
-                setConfig={setConfig}
-                lang={lang}
-                t={t}
-                onLanguageChange={onLanguageChange}
-            />
-            <GeneralAdvancedSettingsPanel
-                config={config}
-                setConfig={setConfig}
-                lang={lang}
-                t={t}
-                envCheckInterval={envCheckInterval}
-                setEnvCheckInterval={setEnvCheckInterval}
-            />
-        </>
+        <GeneralSettingsPanel
+            config={config}
+            setConfig={setConfig}
+            lang={lang}
+            t={t}
+            onLanguageChange={onLanguageChange}
+        />
     ));
 
     // Never mount config-backed panels without a config object (pet uses config!).

@@ -51,7 +51,7 @@ func TestSemanticShellInvocationArgsWashesTimeoutShapes(t *testing.T) {
 // error. Keys that would change execution semantics pass through for
 // canonicalization to reject.
 func TestSemanticSSHInvocationArgsWashesLegacyShapes(t *testing.T) {
-	washed, err := semanticSSHInvocationArgs(`{"action":"exec","command":"df -h","session_id":"ssh_root@host:22_1"}`, false)
+	washed, err := semanticSSHInvocationArgs(`{"action":"exec","command":"df -h","session_id":"ssh_root@host:22_1"}`, false, false)
 	if err != nil {
 		t.Fatalf("exec-shaped wash must not error: %v", err)
 	}
@@ -66,20 +66,20 @@ func TestSemanticSSHInvocationArgsWashesLegacyShapes(t *testing.T) {
 		t.Fatalf("host-bound action must be dropped: %#v", got)
 	}
 
-	washed, err = semanticSSHInvocationArgs(`{"action":"connect","host":"h","user":"root","password":"s3cret","label":"驱网"}`, false)
+	washed, err = semanticSSHInvocationArgs(`{"action":"connect","host":"h","user":"root","password":"s3cret","label":"驱网"}`, false, false)
 	if err == nil || !strings.Contains(err.Error(), "trusted_ssh_session_already_bound") {
 		t.Fatalf("exec-mode connect shape must be rejected as already bound, got washed=%q err=%v", washed, err)
 	}
 
 	// Bare command passes through untouched.
 	bare := `{"command":"df -h"}`
-	if washed, err = semanticSSHInvocationArgs(bare, false); err != nil || washed != bare {
+	if washed, err = semanticSSHInvocationArgs(bare, false, false); err != nil || washed != bare {
 		t.Fatalf("bare command must pass through: washed=%q err=%v", washed, err)
 	}
 	// The same timeout shapes the local shell accepts must wash here too.
 	// Otherwise apt-get upgrade and "sleep 45" stay capped at 30s and the
 	// host sends Ctrl+C (production 2026-09-27 api2 upgrade).
-	washed, err = semanticSSHInvocationArgs(`{"command":"apt-get upgrade -y","timeout_seconds":"600"}`, false)
+	washed, err = semanticSSHInvocationArgs(`{"command":"apt-get upgrade -y","timeout_seconds":"600"}`, false, false)
 	if err != nil {
 		t.Fatalf("timeout wash: %v", err)
 	}
@@ -87,7 +87,7 @@ func TestSemanticSSHInvocationArgsWashesLegacyShapes(t *testing.T) {
 	if got["timeout_seconds"] != float64(600) {
 		t.Fatalf("string timeout_seconds not normalized: %#v", got)
 	}
-	washed, err = semanticSSHInvocationArgs(`{"command":"sleep 45","timeout":90,"session_id":"ssh_1"}`, false)
+	washed, err = semanticSSHInvocationArgs(`{"command":"sleep 45","timeout":90,"session_id":"ssh_1"}`, false, false)
 	if err != nil {
 		t.Fatalf("timeout alias wash: %v", err)
 	}
@@ -101,16 +101,16 @@ func TestSemanticSSHInvocationArgsWashesLegacyShapes(t *testing.T) {
 	// Execution-affecting keys are not decoration: they survive the wash so
 	// canonicalization rejects them instead of silently ignoring them.
 	mixed := `{"command":"df -h","wait_seconds":120}`
-	if washed, err = semanticSSHInvocationArgs(mixed, false); err != nil || washed != mixed {
+	if washed, err = semanticSSHInvocationArgs(mixed, false, false); err != nil || washed != mixed {
 		t.Fatalf("execution-affecting key must pass through: washed=%q err=%v", washed, err)
 	}
 	// Garbage passes through.
 	garbage := `not json`
-	if washed, err = semanticSSHInvocationArgs(garbage, false); err != nil || washed != garbage {
+	if washed, err = semanticSSHInvocationArgs(garbage, false, false); err != nil || washed != garbage {
 		t.Fatalf("garbage must pass through: washed=%q err=%v", washed, err)
 	}
 
-	washed, err = semanticSSHInvocationArgs(`{"action":"download","session_id":"ssh_1","source_path":"/home/gpu84/out/a.pdf","local_path":"D:\\out\\a.pdf"}`, false)
+	washed, err = semanticSSHInvocationArgs(`{"action":"download","session_id":"ssh_1","source_path":"/home/gpu84/out/a.pdf","local_path":"D:\\out\\a.pdf"}`, false, false)
 	if err != nil {
 		t.Fatalf("download-shaped wash must not error: %v", err)
 	}
@@ -121,13 +121,13 @@ func TestSemanticSSHInvocationArgsWashesLegacyShapes(t *testing.T) {
 	if _, ok := got["source_path"]; ok || got["action"] != nil || got["session_id"] != nil {
 		t.Fatalf("legacy download decoration must be gone: %#v", got)
 	}
-	if _, err = semanticSSHInvocationArgs(`{"source_path":"/home/gpu84/out/a.pdf"}`, false); err == nil || !strings.Contains(err.Error(), "trusted_ssh_download_paths_required") || !strings.Contains(err.Error(), "tool remains available") {
+	if _, err = semanticSSHInvocationArgs(`{"source_path":"/home/gpu84/out/a.pdf"}`, false, false); err == nil || !strings.Contains(err.Error(), "trusted_ssh_download_paths_required") || !strings.Contains(err.Error(), "tool remains available") {
 		t.Fatalf("one-sided source_path must name both paths before execution: %v", err)
 	}
-	if _, err = semanticSSHInvocationArgs(`{"command":"cat /tmp/a","remote_path":"/tmp/a","local_path":"a"}`, false); err == nil || !strings.Contains(err.Error(), "trusted_ssh_conflicting_fields") {
+	if _, err = semanticSSHInvocationArgs(`{"command":"cat /tmp/a","remote_path":"/tmp/a","local_path":"a"}`, false, false); err == nil || !strings.Contains(err.Error(), "trusted_ssh_conflicting_fields") {
 		t.Fatalf("command mixed with a copy must be refused before execution: %v", err)
 	}
-	washed, err = semanticSSHInvocationArgs(`{"remote_path":"/home/gpu84/out/../out/a.pdf","local_path":"D:\\out\\a.pdf"}`, false)
+	washed, err = semanticSSHInvocationArgs(`{"remote_path":"/home/gpu84/out/../out/a.pdf","local_path":"D:\\out\\a.pdf"}`, false, false)
 	if err != nil {
 		t.Fatalf("cleanable remote path must wash: %v", err)
 	}
@@ -135,10 +135,10 @@ func TestSemanticSSHInvocationArgsWashesLegacyShapes(t *testing.T) {
 	if got["remote_path"] != "/home/gpu84/out/a.pdf" {
 		t.Fatalf("remote path must be cleaned before execution: %#v", got)
 	}
-	if _, err = semanticSSHInvocationArgs("{\"remote_path\":\"/tmp/a\\nb\",\"local_path\":\"C:\\\\x\"}", false); err == nil || !strings.Contains(err.Error(), "trusted_ssh_remote_path_required") || !strings.Contains(err.Error(), "tool remains available") {
+	if _, err = semanticSSHInvocationArgs("{\"remote_path\":\"/tmp/a\\nb\",\"local_path\":\"C:\\\\x\"}", false, false); err == nil || !strings.Contains(err.Error(), "trusted_ssh_remote_path_required") || !strings.Contains(err.Error(), "tool remains available") {
 		t.Fatalf("a broken remote path must be refused before execution: %v", err)
 	}
-	washed, err = semanticSSHInvocationArgs(`{"remote_path":"~/out/a.pdf","local_path":"D:\\out\\a.pdf"}`, false)
+	washed, err = semanticSSHInvocationArgs(`{"remote_path":"~/out/a.pdf","local_path":"D:\\out\\a.pdf"}`, false, false)
 	if err != nil {
 		t.Fatalf("login-home download must wash: %v", err)
 	}
@@ -146,7 +146,7 @@ func TestSemanticSSHInvocationArgsWashesLegacyShapes(t *testing.T) {
 	if got["remote_path"] != "~/out/a.pdf" {
 		t.Fatalf("~/ must stay a login-home path: %#v", got)
 	}
-	washed, err = semanticSSHInvocationArgs(`{"remote_path":"~/foo/../../etc/passwd","local_path":"D:\\out\\passwd"}`, false)
+	washed, err = semanticSSHInvocationArgs(`{"remote_path":"~/foo/../../etc/passwd","local_path":"D:\\out\\passwd"}`, false, false)
 	if err != nil {
 		t.Fatalf("home-relative parent must wash: %v", err)
 	}
@@ -154,7 +154,7 @@ func TestSemanticSSHInvocationArgsWashesLegacyShapes(t *testing.T) {
 	if got["remote_path"] != "~/../etc/passwd" {
 		t.Fatalf("~/../ must keep the home anchor: %#v", got)
 	}
-	if _, err = semanticSSHInvocationArgs(`{"remote_path":"~gpu84/out/a.pdf","local_path":"D:\\out"}`, false); err == nil || !strings.Contains(err.Error(), "tool remains available") || !strings.Contains(err.Error(), "absolute") {
+	if _, err = semanticSSHInvocationArgs(`{"remote_path":"~gpu84/out/a.pdf","local_path":"D:\\out"}`, false, false); err == nil || !strings.Contains(err.Error(), "tool remains available") || !strings.Contains(err.Error(), "absolute") {
 		t.Fatalf("~otheruser must be refused before execution: %v", err)
 	}
 }
@@ -165,7 +165,7 @@ func TestSemanticSSHInvocationArgsWashesLegacyShapes(t *testing.T) {
 // {"action":"connect","host":…,"password":…}. Rejecting it on the action
 // field would burn an iteration for nothing.
 func TestSemanticSSHInvocationArgsConnectModeAbsorbsAction(t *testing.T) {
-	washed, err := semanticSSHInvocationArgs(`{"action":"connect","host":"h","user":"root","password":"s3cret","label":"驱网","session_id":"ssh_x_1"}`, true)
+	washed, err := semanticSSHInvocationArgs(`{"action":"connect","host":"h","user":"root","password":"s3cret","label":"驱网","session_id":"ssh_x_1"}`, true, false)
 	if err != nil {
 		t.Fatalf("connect-shaped wash must not error: %v", err)
 	}
@@ -181,18 +181,18 @@ func TestSemanticSSHInvocationArgsConnectModeAbsorbsAction(t *testing.T) {
 	}
 	// Clean connect args pass through untouched.
 	bare := `{"host":"h","user":"root"}`
-	if washed, err = semanticSSHInvocationArgs(bare, true); err != nil || washed != bare {
+	if washed, err = semanticSSHInvocationArgs(bare, true, false); err != nil || washed != bare {
 		t.Fatalf("bare connect args must pass through: washed=%q err=%v", washed, err)
 	}
 	// Unknown / execution-affecting keys stay for canonicalization to reject.
 	mixed := `{"host":"h","user":"root","wait_seconds":30}`
-	if washed, err = semanticSSHInvocationArgs(mixed, true); err != nil || washed != mixed {
+	if washed, err = semanticSSHInvocationArgs(mixed, true, false); err != nil || washed != mixed {
 		t.Fatalf("unknown key must pass through in connect mode: washed=%q err=%v", washed, err)
 	}
 	// The optional post-connect command is a declared connect-schema field and
 	// must survive the wash so the adapter can run it after connecting.
 	withCommand := `{"host":"h","user":"root","password":"x","command":"uptime"}`
-	washed, err = semanticSSHInvocationArgs(withCommand, true)
+	washed, err = semanticSSHInvocationArgs(withCommand, true, false)
 	if err != nil {
 		t.Fatalf("connect+command wash must not error: %v", err)
 	}

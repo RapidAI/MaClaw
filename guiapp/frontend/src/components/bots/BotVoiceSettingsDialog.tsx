@@ -23,8 +23,8 @@ function words(lang: string) {
             '語音由這台電腦上的本機 Kokoro 模型合成，音色與桌寵、助手共用。'),
         speak: L('Speak bot replies aloud', '语音播报', '語音播報'),
         speakHint: L('Master switch for voice playback on this computer.', '这台电脑上所有语音播放的总开关。', '這台電腦上所有語音播放的總開關。'),
-        readback: L('Read new bot replies aloud', '自动朗读 Bot 回复', '自動朗讀 Bot 回覆'),
-        readbackHint: L('When a reply lands, this computer reads the bubble text aloud.', '收到 Bot 回复时，朗读气泡里的文字。', '收到 Bot 回覆時，朗讀氣泡裡的文字。'),
+        readback: L('Read new MBot replies aloud', '自动朗读 MBot 回复', '自動朗讀 MBot 回覆'),
+        readbackHint: L('When a reply lands, this computer reads the bubble text aloud.', '收到 MBot 回复时，朗读气泡里的文字。', '收到 MBot 回覆時，朗讀氣泡裡的文字。'),
         voice: L('Voice', '音色', '音色'),
         preview: L('Preview', '试听', '試聽'),
         previewing: L('Generating…', '生成中…', '生成中…'),
@@ -43,7 +43,7 @@ type Props = {
 };
 
 /**
- * The 语音 tab of the Bot 管理 Settings dialog. Everything applies at once —
+ * The 语音 tab of the MBot管理 Settings dialog. Everything applies at once —
  * the toggles and the voice id are desktop config, saved by the backend the
  * moment they change.
  */

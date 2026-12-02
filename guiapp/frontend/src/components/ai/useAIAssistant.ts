@@ -20,6 +20,7 @@ import { goalStageCommandFromRound, goalStageHasReport } from "./goalStagePresen
 import { capReasoningForDisplay, cleanReasoningTrailForBody, parkReplacedStreamInReasoning } from "./assistantReasoningBody";
 import { answerDesktopChatTask, appendChatTaskResultMessage, cancelDesktopChatTask, chatTaskCardMessage, chatTaskEventName, chatTasksToRestore, dispatchDesktopChatTask, isChatTaskResultResponse, listDesktopChatTasks, parseChatTaskEvent, resumeDesktopChatTask, steerDesktopChatTask, upsertChatTaskCard, upsertChatTaskList, type ChatTaskView } from "./chatTaskModel";
 import { takeAssistantStreamToken } from "../bots/visibleDesktopTurn";
+import { createTeammateWakeRequestID, isTeammateWakeRequestID, publishTeammateWakeReply } from "../bots/teammateWakeInbox";
 import { codingThoughtDeltaIsChrome, codingThoughtHasOpenFence, codingThoughtTextIsBlank } from "./assistantLiveActivity";
 import { createStreamCoalescer } from "./streamCoalescer";
 import { conversationViewCut } from "./conversationViewWindow";
@@ -6674,12 +6675,16 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
     useEffect(() => {
         const foregroundRoundStartedHandler = (payload: unknown) => {
             const event = normalizeStreamEvent(payload);
-            if (!event.request_id) return;
+            // A teammate wake is the main bot answering another bot. It must
+            // not open a workbench round on the new-task guide, even if a
+            // later sender announces one.
+            if (!event.request_id || isTeammateWakeRequestID(event.request_id)) return;
             startEventDrivenForegroundRound(event);
         };
 
         const tokenHandler = (payload: unknown) => {
             const event = normalizeStreamEvent(payload);
+            if (isTeammateWakeRequestID(event.request_id)) return;
             touchOffscreenLiveRound(event.request_id);
             const pieces = event.deltas && event.deltas.length > 0 ? event.deltas : (event.text ? [event.text] : []);
             const loggedText = event.text || pieces.join('');
@@ -6727,6 +6732,7 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
 
         const newRoundHandler = (payload: unknown) => {
             const event = normalizeStreamEvent(payload);
+            if (isTeammateWakeRequestID(event.request_id)) return;
             if (markOffscreenLiveRoundBoundary(event.request_id)) return;
             touchOffscreenLiveRound(event.request_id);
             let currentRound = activeRoundRef.current;
@@ -6766,6 +6772,7 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
 
         const streamDoneHandler = (payload: unknown) => {
             const event = normalizeStreamEvent(payload);
+            if (isTeammateWakeRequestID(event.request_id)) return;
             touchOffscreenLiveRound(event.request_id);
             let currentRound = activeRoundRef.current;
             const recoveredRound = recoverGoalContinuationRound(event);
@@ -6835,6 +6842,13 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
             // permanently locking the input box.
             const normalized = normalizeSendResponse(resp, preferences);
             const responseRequestId = resolveSendRequestID(normalized) || '';
+            if (isTeammateWakeRequestID(responseRequestId)) {
+                const text = String(normalized.text || '').trim();
+                if (text && normalized.deferred !== true) {
+                    publishTeammateWakeReply({ requestId: responseRequestId, text });
+                }
+                return;
+            }
             const quietContinuation = responseIsQuietContinuation(normalized);
             const hidden = offscreenLiveRoundsByRequestRef.current.get(responseRequestId);
             // A hidden handoff has no transcript round. Keep the sidebar row
@@ -7522,17 +7536,17 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
         return run;
     }, [optionsForActiveSession, sendMessageNow]);
 
-    // Teammate bots report (done / blocked / question / file) through the Go
-    // multibot inbox; an idle main bot is woken with one synthetic turn. The
-    // person sees the short display line, the model sees the framed prompt.
-    const sendMessageForWakeRef = useRef(sendMessage);
-    sendMessageForWakeRef.current = sendMessage;
+    // Teammate bots report through the Go multibot inbox. An idle main bot
+    // still answers, but that turn is not a workbench send: no transcript
+    // row, no local round, and no recent_messages from the guide. The person
+    // reads the report in the primary bot chat.
     useEffect(() => {
         const off = subscribeEvent('multibot-wake', (payload: unknown) => {
-            const wake = (payload || {}) as { prompt?: string; display?: string };
+            const wake = (payload || {}) as { prompt?: string };
             const prompt = typeof wake.prompt === 'string' ? wake.prompt.trim() : '';
             if (!prompt) return;
-            void sendMessageForWakeRef.current(prompt, { displayText: wake.display || prompt });
+            const requestId = createTeammateWakeRequestID();
+            void SendAIAssistantMessage({ text: prompt, request_id: requestId } as main.AIAssistantSendRequest).catch(() => {});
         });
         return off;
     }, []);
@@ -7997,6 +8011,7 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
     useEffect(() => {
         const handler = (payload: unknown) => {
             const event = normalizeStreamEvent(payload);
+            if (isTeammateWakeRequestID(event.request_id)) return;
             touchOffscreenLiveRound(event.request_id);
             let currentRound = activeRoundRef.current;
             const recoveredRound = recoverGoalContinuationRound(event);

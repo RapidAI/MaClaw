@@ -163,9 +163,29 @@ export function useOpenTaskModelChoice(args: {
         } catch {
             off = undefined;
         }
+        // An MCP create_task/send_command that pins this task's model lands
+        // here: without the event an open composer chip keeps the old pair
+        // until the next tab switch. The Go payload carries the Go-normalized
+        // path (backslashes on Windows), so both sides go through this
+        // module's normalizer before comparing — a raw string compare never
+        // matches across the separator styles.
+        let offTaskLLM: unknown;
+        try {
+            offTaskLLM = EventsOn("task-llm-changed", (payload?: { projectPath?: string } | string) => {
+                const raw = typeof payload === "string"
+                    ? payload
+                    : String(payload?.projectPath ?? "");
+                const changed = normalizeProjectSessionPath(raw);
+                if (changed && changed !== pathRef.current) return;
+                void reload(pathRef.current);
+            });
+        } catch {
+            offTaskLLM = undefined;
+        }
         return () => {
             alive = false;
             if (typeof off === "function") (off as () => void)();
+            if (typeof offTaskLLM === "function") (offTaskLLM as () => void)();
         };
     }, [path, reload]);
 

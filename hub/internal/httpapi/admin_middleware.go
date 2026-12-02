@@ -192,3 +192,17 @@ func RequestTenantID(r *http.Request) string {
 func WithRequestTenant(ctx context.Context, tenantID string) context.Context {
 	return context.WithValue(ctx, requestTenantContextKey{}, strings.TrimSpace(tenantID))
 }
+
+// WithTenantAdmin marks ctx as a tenant admin for tenantID. Tests that call
+// a tenant-admin handler directly use it. A request that already went through
+// RequireAdmin does not need it.
+func WithTenantAdmin(ctx context.Context, tenantID string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, adminUserContextKey, &store.AdminUser{
+		ID:       "tenant-admin",
+		Scope:    "tenant",
+		TenantID: strings.TrimSpace(tenantID),
+	})
+}

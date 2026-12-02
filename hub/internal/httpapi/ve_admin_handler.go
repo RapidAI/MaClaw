@@ -292,13 +292,20 @@ func VEAdminListHandler(system store.SystemSettingsRepository, presenceGetter ve
 		for i := range employees {
 			employees[i] = publicDigitalEmployeeEntry(applyVEDiscoverablePresence(r.Context(), employees[i], presenceGetter, runtimePresence))
 		}
+		helpOn := onlineHelpEnabled(r.Context(), system)
+		if !helpOn {
+			employees = omitOnlineHelp(employees)
+		}
 		sort.SliceStable(employees, func(i, j int) bool {
 			return employees[i].RegisteredAt > employees[j].RegisteredAt
 		})
+		if helpOn {
+			employees = pinOnlineHelpFirst(employees)
+		}
 		authz := loadVEDigitalEmployeeAuthorization(r.Context(), system)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"employees":     employees,
-			"active_count":  countVEByStatus(employees, veStatusActive),
+			"active_count":  countVEActiveForQuota(employees),
 			"quota":         veAuthorizedQuota(authz),
 			"authorization": authz,
 			"group_config":  cfg,
@@ -679,7 +686,9 @@ func VEDiscoverableHandler(system store.SystemSettingsRepository, authenticator 
 		baseSystem := globalSystemSettings(system)
 		system := veSystemSettingsForMachine(system, principal)
 		cfg := loadVEGroupConfig(r.Context(), system)
-		if !veAuthorizationActive(loadVEDigitalEmployeeAuthorization(r.Context(), system)) {
+		helpOn := onlineHelpEnabled(r.Context(), system)
+		authOn := veAuthorizationActive(loadVEDigitalEmployeeAuthorization(r.Context(), system))
+		if !authOn && !helpOn {
 			notModified, _, _, err := writeVEConditionalJSON(w, r, map[string]any{
 				"employees":              []digitalEmployeeEntry{},
 				"max_group_participants": cfg.MaxGroupParticipants,
@@ -695,7 +704,7 @@ func VEDiscoverableHandler(system store.SystemSettingsRepository, authenticator 
 			}
 			return
 		}
-		cacheKey := strings.ToLower(fmt.Sprintf("%s|%s|%s", strings.TrimSpace(principal.TenantID), strings.TrimSpace(principal.UserID), strings.TrimSpace(principal.MachineID)))
+		cacheKey := strings.ToLower(fmt.Sprintf("%s|%s|%s|h:%t|a:%t", strings.TrimSpace(principal.TenantID), strings.TrimSpace(principal.UserID), strings.TrimSpace(principal.MachineID), helpOn, authOn))
 		if entry, ok := getVEDiscoverableCache(cacheKey, time.Now()); ok {
 			observeVEDiscoverableCache(true)
 			w.Header().Set("X-VE-Cache", "hit")
@@ -737,6 +746,13 @@ func VEDiscoverableHandler(system store.SystemSettingsRepository, authenticator 
 				runtimePresence = loadMacLawSrvRuntimePresence(r.Context(), baseSystem, principal.TenantID)
 			}
 			for _, entry := range registry.Employees {
+				helpRow := isOnlineHelpEmployeeID(entry.ID)
+				if helpRow && !helpOn {
+					continue
+				}
+				if !helpRow && !authOn {
+					continue
+				}
 				if entry.Status != veStatusActive || groupDiscussionParticipantIdentityMatches(entry.MachineID, principal.MachineID) {
 					continue
 				}
@@ -753,6 +769,7 @@ func VEDiscoverableHandler(system store.SystemSettingsRepository, authenticator 
 				employees = append(employees, publicDigitalEmployeeEntry(entry))
 			}
 			sort.SliceStable(employees, func(i, j int) bool { return employees[i].Name < employees[j].Name })
+			employees = pinOnlineHelpFirst(employees)
 			data, err := json.Marshal(map[string]any{
 				"employees":              employees,
 				"max_group_participants": cfg.MaxGroupParticipants,
@@ -1069,6 +1086,12 @@ func fetchMacLawSrvRuntimeReport(ctx context.Context, runtime macLawSrvRuntimeEn
 }
 
 func applyVEDiscoverablePresence(ctx context.Context, entry digitalEmployeeEntry, getter veMachinePresenceGetter, runtimePresence macLawSrvRuntimePresence) digitalEmployeeEntry {
+	if isOnlineHelpEmployeeID(entry.ID) {
+		entry.OnlineStatus = veOnlineStatusOnline
+		entry.RuntimeMissing = false
+		entry.HistoryRetained = false
+		return entry
+	}
 	if isMacLawSrvRuntimeEmployee(entry) {
 		entry.OnlineStatus = veOnlineStatusOffline
 		reported, ready := macLawSrvRuntimePresenceState(entry, runtimePresence)
@@ -1112,6 +1135,12 @@ func macLawSrvRuntimePresenceState(entry digitalEmployeeEntry, runtimePresence m
 }
 
 func verifyMacLawSrvRuntimeReadyForActivation(ctx context.Context, system store.SystemSettingsRepository, tenantID string, entry digitalEmployeeEntry) (digitalEmployeeEntry, bool, string, string) {
+	if isOnlineHelpEmployeeID(entry.ID) {
+		entry.OnlineStatus = veOnlineStatusOnline
+		entry.RuntimeMissing = false
+		entry.HistoryRetained = false
+		return entry, true, "", ""
+	}
 	if !isMacLawSrvRuntimeEmployee(entry) {
 		return entry, true, "", ""
 	}
@@ -1132,6 +1161,9 @@ func verifyMacLawSrvRuntimeReadyForActivation(ctx context.Context, system store.
 }
 
 func macLawSrvRuntimeMissingForPurge(ctx context.Context, system store.SystemSettingsRepository, tenantID string, entry digitalEmployeeEntry) bool {
+	if isOnlineHelpEmployeeID(entry.ID) {
+		return false
+	}
 	if !isMacLawSrvRuntimeEmployee(entry) {
 		return false
 	}
@@ -1188,11 +1220,16 @@ func VEInitiateHandler(system store.SystemSettingsRepository, groupSvc *GroupDis
 		}
 		baseSystem := globalSystemSettings(system)
 		system := veSystemSettingsForMachine(system, principal)
-		if !requireVEDigitalEmployeeAuthorization(w, r, system) {
+		veID := strings.TrimSpace(r.PathValue("id"))
+		if isOnlineHelpEmployeeID(veID) {
+			if refuseOnlineHelpChat(w, r, system, baseSystem, principal.TenantID) {
+				outcome = "online_help_refused"
+				return
+			}
+		} else if !requireVEDigitalEmployeeAuthorization(w, r, system) {
 			outcome = "authorization_failed"
 			return
 		}
-		veID := strings.TrimSpace(r.PathValue("id"))
 		if veID == "" {
 			outcome = "invalid_input"
 			writeError(w, http.StatusBadRequest, "INVALID_INPUT", "id is required")
@@ -1289,7 +1326,8 @@ func VEInitiateHandler(system store.SystemSettingsRepository, groupSvc *GroupDis
 		if topic == "" {
 			topic = "Digital employee conversation"
 		}
-		if session := findReusableVEDirectSession(groupSvc, store.NormalizeTenantID(principal.TenantID), principal.MachineID, target.MachineID); session != nil {
+		speakID := onlineHelpSpeakID(target)
+		if session := findReusableVEDirectSession(groupSvc, store.NormalizeTenantID(principal.TenantID), principal.MachineID, speakID); session != nil {
 			if allowOnceRequestIndex >= 0 {
 				markVEAccessRequestUsed(accessRequests, allowOnceRequestIndex, time.Now().UTC())
 				if err := saveVEAccessRequests(r.Context(), system, *accessRequests); err != nil {
@@ -1314,7 +1352,7 @@ func VEInitiateHandler(system store.SystemSettingsRepository, groupSvc *GroupDis
 			Goal:  "Direct discussion with " + topic,
 			Participants: []coreliba2a.Participant{
 				{ID: strings.TrimSpace(principal.MachineID), RoleCode: "initiator"},
-				{ID: strings.TrimSpace(target.MachineID), RoleCode: "speak", Name: target.Name},
+				{ID: speakID, RoleCode: "speak", Name: target.Name},
 			},
 			DecisionPolicy: coreliba2a.PolicyMajority,
 		})
@@ -1547,6 +1585,10 @@ func VEAdminActionHandler(system store.SystemSettingsRepository, action string, 
 			return
 		}
 		entry := registry.Employees[idx]
+		if isOnlineHelpEmployeeID(entry.ID) && (action == "disable" || action == "delete" || action == "reject") {
+			writeOnlineHelpLocked(w)
+			return
+		}
 		now := time.Now().UTC().Format(time.RFC3339)
 		switch action {
 		case "approve":
@@ -1564,7 +1606,7 @@ func VEAdminActionHandler(system store.SystemSettingsRepository, action string, 
 				entry = checked
 			}
 			quota := veAuthorizedQuota(authz)
-			if countVEByStatus(registry.Employees, veStatusActive) >= quota && entry.Status != veStatusActive {
+			if !isOnlineHelpEmployeeID(entry.ID) && countVEActiveForQuota(registry.Employees) >= quota && entry.Status != veStatusActive {
 				writeError(w, http.StatusConflict, "VE_QUOTA_EXCEEDED", "digital employee quota exceeded")
 				return
 			}
@@ -1660,6 +1702,10 @@ func VEAdminForceDeleteHandler(system store.SystemSettingsRepository, groupSvc *
 			writeError(w, http.StatusNotFound, "VE_NOT_FOUND", "digital employee not found")
 			return
 		}
+		if isOnlineHelpEmployeeID(registry.Employees[idx].ID) {
+			writeOnlineHelpLocked(w)
+			return
+		}
 		removed := registry.Employees[idx]
 		participantIDs := []string{removed.MachineID, removed.ID, removed.PlatformEmployeeID}
 		deletedHistory := 0
@@ -1715,6 +1761,10 @@ func VEAdminResidentHandler(system store.SystemSettingsRepository) http.HandlerF
 			return
 		}
 		entry := registry.Employees[idx]
+		if isOnlineHelpEmployeeID(entry.ID) && *req.Resident {
+			writeOnlineHelpLocked(w)
+			return
+		}
 		if *req.Resident && entry.Status != veStatusActive {
 			writeError(w, http.StatusConflict, "VE_NOT_ACTIVE", "only active digital employee can be resident")
 			return
@@ -2245,7 +2295,7 @@ func veRegistrationStatus(autoApprove bool, authz *corelib.DigitalEmployeeAuthor
 	if !autoApprove || !veAuthorizationActive(authz) {
 		return veStatusPending
 	}
-	if previousStatus == veStatusActive || countVEByStatus(employees, veStatusActive) < veAuthorizedQuota(authz) {
+	if previousStatus == veStatusActive || countVEActiveForQuota(employees) < veAuthorizedQuota(authz) {
 		return veStatusActive
 	}
 	return veStatusPending
@@ -2257,16 +2307,17 @@ func autoApprovePendingVERegistrations(ctx context.Context, system, baseSystem s
 		return nil, nil
 	}
 	registry := loadVERegistry(ctx, system)
-	activeCount := countVEByStatus(registry.Employees, veStatusActive)
+	activeCount := countVEActiveForQuota(registry.Employees)
 	quota := veAuthorizedQuota(authz)
 	approved := make([]digitalEmployeeEntry, 0)
 	changed := false
 	now := time.Now().UTC().Format(time.RFC3339)
 	for i := range registry.Employees {
-		if activeCount >= quota {
-			break
-		}
 		if registry.Employees[i].Status != veStatusPending {
+			continue
+		}
+		helpRow := isOnlineHelpEmployeeID(registry.Employees[i].ID)
+		if !helpRow && activeCount >= quota {
 			continue
 		}
 		if checked, ok, _, _ := verifyMacLawSrvRuntimeReadyForActivation(ctx, baseSystem, tenantID, registry.Employees[i]); !ok {
@@ -2281,7 +2332,9 @@ func autoApprovePendingVERegistrations(ctx context.Context, system, baseSystem s
 		registry.Employees[i].RejectReason = ""
 		registry.Employees[i].RejectedAt = ""
 		approved = append(approved, registry.Employees[i])
-		activeCount++
+		if !isOnlineHelpEmployeeID(registry.Employees[i].ID) {
+			activeCount++
+		}
 		changed = true
 	}
 	if !changed {

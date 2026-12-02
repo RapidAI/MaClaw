@@ -16,7 +16,7 @@
   var copy = {
     zh: {
       servers: 'Docker \u670d\u52a1',
-      hint: 'Bot \u9700\u8981\u4e91\u684c\u9762\u65f6\uff0cHub \u6309\u7528\u6237\u3001\u90e8\u95e8\u6216\u5168\u5c40\u9009\u62e9\u8fd9\u91cc\u7684 Docker \u670d\u52a1\u3002',
+      hint: 'MBot \u9700\u8981\u4e91\u684c\u9762\u65f6\uff0cHub \u6309\u7528\u6237\u3001\u90e8\u95e8\u6216\u5168\u5c40\u9009\u62e9\u8fd9\u91cc\u7684 Docker \u670d\u52a1\u3002',
       name: '\u540d\u79f0',
       url: '\u670d\u52a1\u5730\u5740',
       token: '\u8bbf\u95ee\u4ee4\u724c',
@@ -81,7 +81,7 @@
       needNodeName: '\u8bf7\u586b\u5199\u8282\u70b9\u540d\u79f0',
       nodeCode: '\u751f\u6210\u5185\u7f51\u6ce8\u518c\u7801',
       nodeCodeReady: '\u628a\u6ce8\u518c\u7801\u4ea4\u7ed9\u5185\u7f51 agent\uff0c3 \u5c0f\u65f6\u5185\u6709\u6548\uff0c\u53ea\u80fd\u7528\u4e00\u6b21\uff1a',
-      nodesTitle: 'Bot \u8282\u70b9',
+      nodesTitle: 'MBot \u8282\u70b9',
       nodesHint: '\u516c\u7f51\u8282\u70b9\u7528\u4e0b\u9762\u7684\u670d\u52a1\u5730\u5740\u6dfb\u52a0\u3002\u5185\u7f51\u8282\u70b9\u53ea\u53d1\u6ce8\u518c\u7801\u3002',
       nodeEmpty: '\u8fd8\u6ca1\u6709\u5185\u7f51\u8282\u70b9\u3002',
       nodeOnline: '\u5728\u7ebf',
@@ -96,7 +96,7 @@
       nodeLastSeen: '\u6700\u8fd1\u5728\u7ebf',
       nodeDirect: '\u76f4\u8fde',
       nodeDirectBase: '\u5185\u7f51\u76f4\u8fde\u5730\u5740',
-      confirmDeleteNode: '\u5220\u9664\u8fd9\u4e2a Bot \u8282\u70b9\uff1f',
+      confirmDeleteNode: '\u5220\u9664\u8fd9\u4e2a MBot \u8282\u70b9\uff1f',
       nodeSettings: '\u8bbe\u7f6e',
       nodeOwnerScope: '\u4f7f\u7528\u8303\u56f4',
       nodeOwnerShared: '\u5171\u4eab\uff08\u5206\u914d\u7ed9\u4efb\u4f55\u5e10\u6237\uff09',
@@ -107,7 +107,7 @@
     },
     en: {
       servers: 'Docker services',
-      hint: 'When a bot needs a cloud desktop, Hub picks a Docker service here by user, department, or everyone.',
+      hint: 'When an MBot needs a cloud desktop, Hub picks a Docker service here by user, department, or everyone.',
       name: 'Name',
       url: 'Service URL',
       token: 'Access token',
@@ -132,12 +132,12 @@
       target: 'Department or user',
       targetPick: 'Choose',
       targetEmpty: 'Available after the organization loads',
-      userEmpty: 'No one to check yet. Enable a user or department under Who can use bots, and assign a Docker service above',
+      userEmpty: 'No one to check yet. Enable a user or department under Who can use MBots, and assign a Docker service above',
       server: 'Docker service',
       assign: 'Save assignment',
       relayDelay: 'This pairing goes through the Hub, so it is slower',
       desktop: 'Check a desktop',
-      desktopHint: 'Starts or stops a desktop using the service assigned to this user. Only users enabled under Who can use bots who also have a Docker service are listed.',
+      desktopHint: 'Starts or stops a desktop using the service assigned to this user. Only users enabled under Who can use MBots who also have a Docker service are listed.',
       userId: 'User',
       start: 'Create desktop',
       stop: 'Stop desktop',
@@ -172,7 +172,7 @@
       needNodeName: 'Enter a node name',
       nodeCode: 'Issue an intranet code',
       nodeCodeReady: 'Give this code to the intranet agent. It works once, for 3 hours:',
-      nodesTitle: 'Bot nodes',
+      nodesTitle: 'MBot nodes',
       nodesHint: 'Add a public node with the service address below. An intranet node only gets a code. Give that code to the agent; do not type it into a service URL.',
       nodeEmpty: 'No intranet nodes yet.',
       nodeOnline: 'Online',
@@ -187,7 +187,7 @@
       nodeLastSeen: 'Last seen',
       nodeDirect: 'Direct',
       nodeDirectBase: 'Intranet direct URL',
-      confirmDeleteNode: 'Delete this Bot node? Cancel its assignment first.',
+      confirmDeleteNode: 'Delete this MBot node? Cancel its assignment first.',
       nodeSettings: 'Settings',
       nodeOwnerScope: 'Who can use it',
       nodeOwnerShared: 'Shared \u2014 assigned accounts',
@@ -292,44 +292,44 @@
     if (!panel || panel.dataset.ready === '1') return;
     panel.dataset.ready = '1';
     panel.innerHTML = ''
-      + '<section id="desktopNodeBox" class="item bot-section" hidden>'
+      + '<section id="desktopNodeBox" class="item MBot-section" hidden>'
       + '<div class="item-head">' + (global.botSecIcon ? global.botSecIcon('nodes') : '') + '<div><h3 class="item-title" id="desktopNodesTitle"></h3><p class="item-meta" id="desktopNodesHint"></p></div></div>'
-      + '<p class="bot-hint"><span id="desktopNodeDocLabel"></span> <a id="desktopNodeDoc" href="/docs/botnode" target="_blank" rel="noopener">/docs/botnode</a></p>'
-      + '<div class="bot-field"><label id="desktopNodeNameLabel" for="desktopNodeName"></label>'
-      + '<div class="bot-node-enroll"><input id="desktopNodeName" maxlength="80" autocomplete="off">'
+      + '<p class="MBot-hint"><span id="desktopNodeDocLabel"></span> <a id="desktopNodeDoc" href="/docs/botnode" target="_blank" rel="noopener">/docs/botnode</a></p>'
+      + '<div class="MBot-field"><label id="desktopNodeNameLabel" for="desktopNodeName"></label>'
+      + '<div class="MBot-node-enroll"><input id="desktopNodeName" maxlength="80" autocomplete="off">'
       + '<button type="button" class="btn-secondary" id="desktopNodeCode"></button></div></div>'
-      + '<p class="bot-hint" id="desktopNodeCodeOut" hidden></p>'
+      + '<p class="MBot-hint" id="desktopNodeCodeOut" hidden></p>'
       + '<div id="desktopNodeList"></div></section>'
-      + '<section class="item bot-section">'
+      + '<section class="item MBot-section">'
       + '<div class="item-head">' + (global.botSecIcon ? global.botSecIcon('services') : '') + '<div><h3 class="item-title" id="desktopServersTitle"></h3><p class="item-meta" id="desktopHint"></p></div></div>'
-      + '<div class="bot-form">'
-      + '<div class="bot-field"><label id="desktopNameLabel" for="desktopName"></label><input id="desktopName" maxlength="80" autocomplete="off"></div>'
-      + '<div class="bot-field"><label id="desktopUrlLabel" for="desktopUrl"></label><input id="desktopUrl" placeholder="http://docker-host:18081" autocomplete="off" spellcheck="false"></div>'
-      + '<div class="bot-field bot-field-wide"><label id="desktopTokenLabel" for="desktopToken"></label><input id="desktopToken" type="password" autocomplete="new-password">'
-      + '<p class="bot-field-note" id="desktopTokenHint"></p></div>'
+      + '<div class="MBot-form">'
+      + '<div class="MBot-field"><label id="desktopNameLabel" for="desktopName"></label><input id="desktopName" maxlength="80" autocomplete="off"></div>'
+      + '<div class="MBot-field"><label id="desktopUrlLabel" for="desktopUrl"></label><input id="desktopUrl" placeholder="http://docker-host:18081" autocomplete="off" spellcheck="false"></div>'
+      + '<div class="MBot-field MBot-field-wide"><label id="desktopTokenLabel" for="desktopToken"></label><input id="desktopToken" type="password" autocomplete="new-password">'
+      + '<p class="MBot-field-note" id="desktopTokenHint"></p></div>'
       + '</div>'
-      + '<div class="bot-fields">'
+      + '<div class="MBot-fields">'
       + '<div><label id="desktopImageLabel" for="desktopImage"></label><input id="desktopImage" autocomplete="off"></div>'
       + '<div><label id="desktopMemoryLabel" for="desktopMemory"></label><input id="desktopMemory" autocomplete="off"></div>'
       + '<div><label id="desktopCpusLabel" for="desktopCpus"></label><input id="desktopCpus" autocomplete="off"></div>'
       + '<div><label id="desktopShmLabel" for="desktopShm"></label><input id="desktopShm" autocomplete="off"></div>'
       + '</div>'
-      + '<div class="bot-actions"><button type="button" class="btn-primary" id="desktopAdd"></button>'
+      + '<div class="MBot-actions"><button type="button" class="btn-primary" id="desktopAdd"></button>'
       + '<button type="button" class="btn-secondary" id="desktopCancel" hidden></button></div>'
       + '<div id="desktopServerList"></div></section>'
-      + '<section class="item bot-section">'
+      + '<section class="item MBot-section">'
       + '<div class="item-head">' + (global.botSecIcon ? global.botSecIcon('assign') : '') + '<div><h3 class="item-title" id="desktopAssignTitle"></h3><p class="item-meta" id="desktopAssignHint"></p></div></div>'
-      + '<div class="bot-form bot-form-3">'
-      + '<div class="bot-field"><label id="desktopScopeLabel" for="desktopScope"></label><select id="desktopScope"><option value="global"></option><option value="department"></option><option value="user"></option></select></div>'
-      + '<div class="bot-field"><label id="desktopTargetLabel" for="desktopTarget"></label><select id="desktopTarget"></select></div>'
-      + '<div class="bot-field"><label id="desktopServerLabel" for="desktopServer"></label><select id="desktopServer"></select></div>'
+      + '<div class="MBot-form MBot-form-3">'
+      + '<div class="MBot-field"><label id="desktopScopeLabel" for="desktopScope"></label><select id="desktopScope"><option value="global"></option><option value="department"></option><option value="user"></option></select></div>'
+      + '<div class="MBot-field"><label id="desktopTargetLabel" for="desktopTarget"></label><select id="desktopTarget"></select></div>'
+      + '<div class="MBot-field"><label id="desktopServerLabel" for="desktopServer"></label><select id="desktopServer"></select></div>'
       + '</div>'
-      + '<p class="bot-hint" id="desktopRelayHint"></p>'
-      + '<div class="bot-actions"><button type="button" class="btn-primary" id="desktopAssign"></button></div><div id="desktopAssignList"></div></section>'
-      + '<section class="item bot-section">'
+      + '<p class="MBot-hint" id="desktopRelayHint"></p>'
+      + '<div class="MBot-actions"><button type="button" class="btn-primary" id="desktopAssign"></button></div><div id="desktopAssignList"></div></section>'
+      + '<section class="item MBot-section">'
       + '<div class="item-head">' + (global.botSecIcon ? global.botSecIcon('run') : '') + '<div><h3 class="item-title" id="desktopRunTitle"></h3><p class="item-meta" id="desktopRunHint"></p></div></div>'
-      + '<div class="bot-form"><div class="bot-field"><label id="desktopUserLabel" for="desktopUser"></label><select id="desktopUser"></select></div></div>'
-      + '<div class="bot-actions"><button type="button" class="btn-secondary" id="desktopStart"></button><button type="button" class="btn-secondary" id="desktopStop"></button><button type="button" class="btn-secondary" id="desktopView"></button></div><p id="desktopRunStatus"></p></section>';
+      + '<div class="MBot-form"><div class="MBot-field"><label id="desktopUserLabel" for="desktopUser"></label><select id="desktopUser"></select></div></div>'
+      + '<div class="MBot-actions"><button type="button" class="btn-secondary" id="desktopStart"></button><button type="button" class="btn-secondary" id="desktopStop"></button><button type="button" class="btn-secondary" id="desktopView"></button></div><p id="desktopRunStatus"></p></section>';
     byID('desktopImage').value = defaults.image;
     byID('desktopMemory').value = defaults.memory;
     byID('desktopCpus').value = defaults.cpus;
@@ -503,7 +503,7 @@
   }
 
   function loadNodes() {
-    return api('/api/admin/bots/nodes').then(function (view) {
+    return api('/api/admin/MBots/nodes').then(function (view) {
       showNodeBox(true);
       renderNodes(view || {});
       relayHint();
@@ -538,18 +538,18 @@
     var nodes = Array.isArray(view && view.nodes) ? view.nodes : [];
     var t = text();
     if (!nodes.length) {
-      list.innerHTML = '<p class="bot-empty">' + escapeHtml(t.nodeEmpty) + '</p>';
+      list.innerHTML = '<p class="MBot-empty">' + escapeHtml(t.nodeEmpty) + '</p>';
       return;
     }
     var users = orgChoices().users || [];
-    list.innerHTML = '<div class="bot-node-list">' + nodes.map(function (node) {
+    list.innerHTML = '<div class="MBot-node-list">' + nodes.map(function (node) {
       node = node || {};
       var online = !!node.online;
       var tags = [];
-      if (node.owner_user_id) tags.push('<span class="bot-node-tag bot-node-tag-own">' + escapeHtml(t.nodePersonal) + '</span>');
-      if (node.has_desktopd) tags.push('<span class="bot-node-tag">' + escapeHtml(t.nodeDesktop) + '</span>');
-      if (node.has_srv) tags.push('<span class="bot-node-tag">' + escapeHtml(t.nodeSrv) + '</span>');
-      if (node.version) tags.push('<span class="bot-node-tag bot-node-tag-dim">' + escapeHtml(t.nodeVersion + ' ' + node.version) + '</span>');
+      if (node.owner_user_id) tags.push('<span class="MBot-node-tag MBot-node-tag-own">' + escapeHtml(t.nodePersonal) + '</span>');
+      if (node.has_desktopd) tags.push('<span class="MBot-node-tag">' + escapeHtml(t.nodeDesktop) + '</span>');
+      if (node.has_srv) tags.push('<span class="MBot-node-tag">' + escapeHtml(t.nodeSrv) + '</span>');
+      if (node.version) tags.push('<span class="MBot-node-tag MBot-node-tag-dim">' + escapeHtml(t.nodeVersion + ' ' + node.version) + '</span>');
       var owner = nodeOwnerLabel(node, users);
       var sub = [];
       if (owner) sub.push('<span>' + escapeHtml(t.nodeOwner) + ' <strong>' + escapeHtml(owner) + '</strong></span>');
@@ -560,16 +560,16 @@
       if (seen) sub.push('<span>' + escapeHtml(t.nodeLastSeen) + ' ' + escapeHtml(seen) + '</span>');
       if (node.direct_base) sub.push('<span>' + escapeHtml(t.nodeDirect) + ' ' + escapeHtml(node.direct_base) + '</span>');
       var letter = String(node.name || node.id || '?').trim().charAt(0).toUpperCase() || '?';
-      return '<div class="bot-node-row"' + (online ? ' data-online="1"' : '') + '>'
-        + '<span class="bot-node-avatar" aria-hidden="true">' + escapeHtml(letter) + '</span>'
-        + '<div class="bot-node-main"><div class="bot-node-title">'
-        + '<span class="bot-node-name" title="' + escapeHtml(node.id || '') + '">' + escapeHtml(node.name || node.id) + '</span>'
-        + '<span class="bot-node-state' + (online ? ' bot-node-state-on' : '') + '">' + escapeHtml(online ? t.nodeOnline : t.nodeOffline) + '</span>'
+      return '<div class="MBot-node-row"' + (online ? ' data-online="1"' : '') + '>'
+        + '<span class="MBot-node-avatar" aria-hidden="true">' + escapeHtml(letter) + '</span>'
+        + '<div class="MBot-node-main"><div class="MBot-node-title">'
+        + '<span class="MBot-node-name" title="' + escapeHtml(node.id || '') + '">' + escapeHtml(node.name || node.id) + '</span>'
+        + '<span class="MBot-node-state' + (online ? ' MBot-node-state-on' : '') + '">' + escapeHtml(online ? t.nodeOnline : t.nodeOffline) + '</span>'
         + tags.join('')
         + '</div>'
-        + (sub.length ? '<div class="bot-node-sub">' + sub.join('<span class="bot-node-sep">\u00b7</span>') + '</div>' : '')
+        + (sub.length ? '<div class="MBot-node-sub">' + sub.join('<span class="MBot-node-sep">\u00b7</span>') + '</div>' : '')
         + '</div>'
-        + '<div class="bot-actions">'
+        + '<div class="MBot-actions">'
         + '<button type="button" class="btn-ghost" data-node-settings="' + escapeHtml(node.id) + '">' + escapeHtml(t.nodeSettings) + '</button>'
         + '<button type="button" class="btn-ghost" data-node-rotate="' + escapeHtml(node.id) + '">' + escapeHtml(t.nodeRotate) + '</button>'
         + '<button type="button" class="btn-danger" data-node-delete="' + escapeHtml(node.id) + '">' + escapeHtml(t.remove) + '</button></div></div>';
@@ -598,15 +598,15 @@
     overlay.className = 'session-modal-overlay';
     overlay.innerHTML = '<div class="session-modal" role="dialog" aria-modal="true" aria-labelledby="desktopNodeSettingsTitle" style="' + nodeSettingsPanelStyle() + '">'
       + '<div class="item-title" id="desktopNodeSettingsTitle" style="margin-bottom:12px"></div>'
-      // The .bot-form/.bot-actions spacing rules live under #tab-bots, which a
+      // The .MBot-form/.MBot-actions spacing rules live under #tab-MBots, which a
       // body-level dialog never matches, so the field grid and button row carry
       // their layout inline.
       + '<div style="display:grid;gap:12px">'
-      + '<div class="bot-field"><label id="desktopNodeEditNameLabel" for="desktopNodeEditName"></label><input id="desktopNodeEditName" maxlength="80" autocomplete="off"></div>'
-      + '<div class="bot-field"><label id="desktopNodeEditOwnerLabel" for="desktopNodeEditOwner"></label><select id="desktopNodeEditOwner"></select></div>'
-      + '<div class="bot-field"><label id="desktopNodeEditDirectLabel" for="desktopNodeEditDirect"></label><input id="desktopNodeEditDirect" maxlength="300" autocomplete="off" placeholder="http://192.168.1.20:18081"></div>'
+      + '<div class="MBot-field"><label id="desktopNodeEditNameLabel" for="desktopNodeEditName"></label><input id="desktopNodeEditName" maxlength="80" autocomplete="off"></div>'
+      + '<div class="MBot-field"><label id="desktopNodeEditOwnerLabel" for="desktopNodeEditOwner"></label><select id="desktopNodeEditOwner"></select></div>'
+      + '<div class="MBot-field"><label id="desktopNodeEditDirectLabel" for="desktopNodeEditDirect"></label><input id="desktopNodeEditDirect" maxlength="300" autocomplete="off" placeholder="http://192.168.1.20:18081"></div>'
       + '</div>'
-      + '<div class="bot-actions" style="display:flex;gap:8px;align-items:center;justify-content:flex-end;flex-wrap:wrap;margin-top:14px">'
+      + '<div class="MBot-actions" style="display:flex;gap:8px;align-items:center;justify-content:flex-end;flex-wrap:wrap;margin-top:14px">'
       + '<button type="button" class="btn-primary" id="desktopNodeEditSave"></button>'
       + '<button type="button" class="btn-secondary" id="desktopNodeEditCancel"></button></div>'
       + '</div>';
@@ -767,7 +767,7 @@
     var button = byID('desktopNodeEditSave');
     if (panel) panel._savingNodeSettings = true;
     if (button) button.disabled = true;
-    api('/api/admin/bots/nodes/' + encodeURIComponent(id) + '/settings', {
+    api('/api/admin/MBots/nodes/' + encodeURIComponent(id) + '/settings', {
       method: 'POST',
       body: JSON.stringify({ name: name, owner_user_id: owner, direct_base: direct })
     }).then(function () {
@@ -788,7 +788,7 @@
     }
     var rotate = button && button.getAttribute && button.getAttribute('data-node-rotate');
     if (rotate) {
-      api('/api/admin/bots/nodes/' + encodeURIComponent(rotate) + '/code', { method: 'POST', body: '{}' }).then(function (out) {
+      api('/api/admin/MBots/nodes/' + encodeURIComponent(rotate) + '/code', { method: 'POST', body: '{}' }).then(function (out) {
         var el = byID('desktopNodeCodeOut');
         if (!el) return;
         el.hidden = false;
@@ -800,7 +800,7 @@
     if (!id) return;
     var ask = global.confirm;
     if (typeof ask === 'function' && !ask(text().confirmDeleteNode)) return;
-    api('/api/admin/bots/nodes/' + encodeURIComponent(id), { method: 'DELETE' }).then(function () {
+    api('/api/admin/MBots/nodes/' + encodeURIComponent(id), { method: 'DELETE' }).then(function () {
       return loadNodes();
     }).catch(function (err) { showToast(messageOf(err), 'error'); });
   }
@@ -837,14 +837,14 @@
           ? text().serverPersonal + ' ' + nodeOwnerLabel(server, orgUsers)
           : text().serverShared;
         var nodeState = server.node_id
-          ? ' <span class="bot-node-tag' + (server.node_online ? '' : ' bot-node-tag-own') + '">' + escapeHtml(text().nodeDesktop + ' ' + (server.node_online ? text().nodeOnline : text().nodeOffline)) + '</span>'
+          ? ' <span class="MBot-node-tag' + (server.node_online ? '' : ' MBot-node-tag-own') + '">' + escapeHtml(text().nodeDesktop + ' ' + (server.node_online ? text().nodeOnline : text().nodeOffline)) + '</span>'
           : '';
-        return '<div class="bot-row"><div><strong>' + escapeHtml(server.name) + '</strong>'
-          + ' <span class="bot-node-tag' + (server.owner_user_id ? ' bot-node-tag-own' : '') + '">' + escapeHtml(ownTag) + '</span>'
+        return '<div class="MBot-row"><div><strong>' + escapeHtml(server.name) + '</strong>'
+          + ' <span class="MBot-node-tag' + (server.owner_user_id ? ' MBot-node-tag-own' : '') + '">' + escapeHtml(ownTag) + '</span>'
           + nodeState
           + '<div>' + escapeHtml(server.base_url) + '</div>'
           + '<small>' + escapeHtml(server.image) + ' / ' + escapeHtml(server.memory) + ' / ' + escapeHtml(server.cpus) + ' CPU / shm ' + escapeHtml(server.shm_size) + ' / ' + escapeHtml(token) + '</small></div>'
-          + '<div class="bot-actions"><button type="button" class="btn-secondary" data-desktop-edit="' + escapeHtml(server.id) + '">' + escapeHtml(text().edit) + '</button>'
+          + '<div class="MBot-actions"><button type="button" class="btn-secondary" data-desktop-edit="' + escapeHtml(server.id) + '">' + escapeHtml(text().edit) + '</button>'
           + '<button type="button" class="btn-danger" data-desktop-delete="' + escapeHtml(server.id) + '"'
           + (inUse ? ' disabled title="' + escapeHtml(text().assignedDelete) + '"' : '') + '>' + escapeHtml(text().remove) + '</button></div></div>';
       }).join('') : '<p>' + escapeHtml(text().empty) + '</p>';
@@ -883,9 +883,9 @@
       hint.textContent = '';
       return;
     }
-    // Only a user assignment moves that user's bots onto the node's srv.
+    // Only a user assignment moves that user's MBots onto the node's srv.
     // Everyone and department assignments keep the public connection, so
-    // the desktop and the bots stay on different networks.
+    // the desktop and the MBots stay on different networks.
     var scope = byID('desktopScope') && byID('desktopScope').value;
     var local = false;
     if (scope === 'user') {
@@ -905,7 +905,7 @@
       var who = scopeLabel(item.scope);
       var named = targetLabel(item.scope, item.target_id);
       if (named) who += ' ' + named;
-      return '<div class="bot-row"><span>' + escapeHtml(who) + ' \u2192 ' + escapeHtml(names[item.server_id] || item.server_id) + '</span>'
+      return '<div class="MBot-row"><span>' + escapeHtml(who) + ' \u2192 ' + escapeHtml(names[item.server_id] || item.server_id) + '</span>'
         + '<button type="button" class="btn-danger" data-assign-delete="' + escapeHtml(item.id) + '">' + escapeHtml(text().remove) + '</button></div>';
     }).join('');
     assignments.querySelectorAll('[data-assign-delete]').forEach(function (button) {
@@ -933,7 +933,7 @@
     }
     var button = byID('desktopNodeCode');
     if (button) button.disabled = true;
-    api('/api/admin/bots/nodes/codes', { method: 'POST', body: JSON.stringify({ name: name }) }).then(function (out) {
+    api('/api/admin/MBots/nodes/codes', { method: 'POST', body: JSON.stringify({ name: name }) }).then(function (out) {
       var el = byID('desktopNodeCodeOut');
       if (!el) return;
       el.hidden = false;

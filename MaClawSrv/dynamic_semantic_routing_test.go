@@ -94,8 +94,8 @@ func TestSrvLateTreeKeepsPrincipalAndRefusesATie(t *testing.T) {
 	}
 
 	other := newSrvPrincipalIntentClassifier(nil)
-	other.rememberPrincipal(agentservice.Principal{TenantID: "tenant-a", UserID: "user-a"}, "北京天气", false)
-	other.rememberPrincipal(agentservice.Principal{TenantID: "tenant-b", UserID: "user-b"}, "北京天气", false)
+	other.rememberPrincipal(agentservice.Principal{TenantID: "tenant-a", UserID: "user-a"}, "北京天气", false, "")
+	other.rememberPrincipal(agentservice.Principal{TenantID: "tenant-b", UserID: "user-b"}, "北京天气", false, "")
 	if _, ok := other.principalForLateTree("北京天气"); ok {
 		t.Fatal("two tenants saying the same thing must not share a model")
 	}
@@ -125,7 +125,7 @@ func TestSrvIntentLLMConfigLeavesHubBotOnViewerPath(t *testing.T) {
 	if pinned.ServiceGroupID != "" || pinned.TaskTypeHint != string(llm.TaskIntent) || !pinned.HubManaged {
 		t.Fatalf("hub bot classify = %+v", pinned)
 	}
-	c.rememberPrincipal(p, "hi", true)
+	c.rememberPrincipal(p, "hi", true, "")
 	late := c.hubBotLLMConfig(context.Background(), context.Background(), p, "hi", corelib.MaclawLLMConfig{Model: "auto", ServiceGroupID: "system-free"})
 	if late.ServiceGroupID != "" {
 		t.Fatalf("late tree kept a group pin: %+v", late)
@@ -134,10 +134,35 @@ func TestSrvIntentLLMConfigLeavesHubBotOnViewerPath(t *testing.T) {
 	if otherText.ServiceGroupID != "keep" {
 		t.Fatalf("another utterance lost its own group: %+v", otherText)
 	}
-	c.rememberPrincipal(p, "hi", false)
+	c.rememberPrincipal(p, "hi", false, "")
 	kept := c.hubBotLLMConfig(context.Background(), context.Background(), p, "hi", corelib.MaclawLLMConfig{Model: "auto", ServiceGroupID: "maclaw_official_group"})
 	if kept.ServiceGroupID != "" {
 		t.Fatalf("a later non-bot remember restored a pin: %+v", kept)
+	}
+}
+
+func TestSrvIntentLLMConfigPinsOnlineHelpGroup(t *testing.T) {
+	c := newSrvPrincipalIntentClassifier(nil)
+	p := agentservice.Principal{TenantID: "tenant-a", UserID: "user-a"}
+	ctx := agentservice.WithOnlineHelpLLMGroup(context.Background(), "ops-pro")
+	pinned := c.hubBotLLMConfig(ctx, context.Background(), p, "hi", corelib.MaclawLLMConfig{Model: "auto", ServiceGroupID: "keep"})
+	if pinned.ServiceGroupID != "ops-pro" {
+		t.Fatalf("help context group = %q", pinned.ServiceGroupID)
+	}
+	c.rememberPrincipal(p, "hi", false, "ops-pro")
+	late := c.hubBotLLMConfig(context.Background(), context.Background(), p, "hi", corelib.MaclawLLMConfig{Model: "auto"})
+	if late.ServiceGroupID != "ops-pro" {
+		t.Fatalf("late help tree group = %q", late.ServiceGroupID)
+	}
+	c.rememberPrincipal(p, "hi", false, "")
+	kept := c.hubBotLLMConfig(context.Background(), context.Background(), p, "hi", corelib.MaclawLLMConfig{Model: "auto", ServiceGroupID: "other"})
+	if kept.ServiceGroupID != "ops-pro" {
+		t.Fatalf("empty remember cleared the help group: %+v", kept)
+	}
+	bot := agentservice.WithHubBotLLMGroup(ctx)
+	cleared := c.hubBotLLMConfig(bot, context.Background(), p, "hi", corelib.MaclawLLMConfig{Model: "auto", ServiceGroupID: "ops-pro"})
+	if cleared.ServiceGroupID != "" {
+		t.Fatalf("hub bot lost the viewer path: %+v", cleared)
 	}
 }
 
@@ -202,9 +227,9 @@ func TestSrvLateTreeTombstoneBlocksTheNextTenant(t *testing.T) {
 	now := start
 	c.clock = func() time.Time { return now }
 
-	c.rememberPrincipal(agentservice.Principal{TenantID: "tenant-a", UserID: "user-a"}, "北京天气", false)
+	c.rememberPrincipal(agentservice.Principal{TenantID: "tenant-a", UserID: "user-a"}, "北京天气", false, "")
 	now = start.Add(srvIntentLeaseTTL + time.Second)
-	c.rememberPrincipal(agentservice.Principal{TenantID: "tenant-b", UserID: "user-b"}, "北京天气", false)
+	c.rememberPrincipal(agentservice.Principal{TenantID: "tenant-b", UserID: "user-b"}, "北京天气", false, "")
 	if _, ok := c.principalForLateTree("北京天气"); ok {
 		t.Fatal("an expired tenant must keep the phrase tombstoned so the next tenant is not billed")
 	}

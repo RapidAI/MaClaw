@@ -257,20 +257,20 @@ export const getSettingsTabOptions = (lang: string, options: SettingsTabVisibili
         },
         {
             id: 'botCatalog' as const,
-            label: textForLang(lang, 'Bot Catalog', '机器人技能目录', '機器人技能目錄'),
-            desc: textForLang(lang, 'Browse and one-click install Skills/MCP per bot', '按机器人浏览并一键安装/卸载 Skills 与 MCP', '按機器人瀏覽並一鍵安裝/卸載 Skills 與 MCP'),
+            label: textForLang(lang, 'MBot Catalog', 'MBot 技能目录', 'MBot 技能目錄'),
+            desc: textForLang(lang, 'Browse and one-click install Skills/MCP per bot', '按 MBot 浏览并一键安装/卸载 Skills 与 MCP', '按 MBot 瀏覽並一鍵安裝/卸載 Skills 與 MCP'),
             icon: settingsTabIcons.botCatalog,
         },
         {
             id: 'agentGroup' as const,
             label: textForLang(lang, 'Agent Groups', '智能体编组', '智慧體編組'),
-            desc: textForLang(lang, 'Router plans sub-tasks and teams worker bots by capability', '路由拆分子任务并按能力编组工人机器人', '路由拆分子任務並按能力編組工人機器人'),
+            desc: textForLang(lang, 'Router plans sub-tasks and teams worker bots by capability', '路由拆分子任务并按能力编组工人 MBot', '路由拆分子任務並按能力編組工人 MBot'),
             icon: settingsTabIcons.agentGroup,
         },
         {
             id: 'sharedPages' as const,
             label: textForLang(lang, 'Shared Pages', '共享产出页', '共享產出頁'),
-            desc: textForLang(lang, 'Versioned co-editable pages for bot groups and you', '编组机器人与用户共写的版本化产出页', '編組機器人與用戶共寫的版本化產出頁'),
+            desc: textForLang(lang, 'Versioned co-editable pages for bot groups and you', '编组 MBot 与用户共写的版本化产出页', '編組 MBot 與用戶共寫的版本化產出頁'),
             icon: settingsTabIcons.sharedPages,
         },
 

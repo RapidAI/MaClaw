@@ -919,7 +919,7 @@ func (h *IMMessageHandler) executeToolDetailedWithRuntimeContextAndContextTokens
 			parsed, err := parseAgentToolArgumentsObject(cleaned)
 			if err != nil {
 				errMsg := fmt.Sprintf("Tool %s arguments must be a complete valid JSON object. Parse error: %s. Please regenerate the same tool call with all required fields.", name, err.Error())
-				if hint := classifyToolArgumentError(err, argsJSON).Hint(); hint != "" {
+				if hint := classifyToolArgumentError(err, argsJSON).hintFor(name); hint != "" {
 					errMsg += " " + hint
 				}
 				return toolExecutionResult{Text: errMsg, Outcome: toolOutcomeFailed, FailureKind: toolFailureArgumentParse}
@@ -1681,7 +1681,7 @@ func preCheckAgentLoopInvalidToolArguments(name, argsJSON string, iteration int)
 		return nil
 	}
 	if _, err := parseAgentToolArgumentsObject(cleaned); err != nil {
-		hint := classifyToolArgumentError(err, cleaned).Hint()
+		hint := classifyToolArgumentError(err, cleaned).hintFor(name)
 		msg := fmt.Sprintf("Tool %s arguments must be a complete valid JSON object. Parse error: %s. Please regenerate the same tool call with all required fields.", name, err.Error())
 		if hint != "" {
 			msg += " " + hint
@@ -1720,7 +1720,7 @@ func (h *IMMessageHandler) preCheckToolArgsForAgentLoop(name, argsJSON string, i
 		parsed, err := parseAgentToolArgumentsObject(cleaned)
 		if err != nil {
 			msg := fmt.Sprintf("Tool %s arguments must be a complete valid JSON object. Parse error: %s. Please correct and retry.", name, err.Error())
-			if hint := classifyToolArgumentError(err, cleaned).Hint(); hint != "" {
+			if hint := classifyToolArgumentError(err, cleaned).hintFor(name); hint != "" {
 				msg += " " + hint
 			}
 			log.Printf("[agent-loop] tool %s argument parse failed (iter=%d): %v", name, iteration, err)

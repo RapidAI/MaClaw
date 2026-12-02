@@ -12,22 +12,40 @@ import (
 
 // A bot's waiting messages. The GUI used to keep this queue. Hub keeps it
 // so a full bot, or a person who still has the keyboard, does not lose the
-// next message. At most desktopQueueMax items, dropped after desktopQueueTTL.
+// next message. At most desktopQueueMax items. Waiting intent expires into a
+// visible gave_up outcome instead of executing after it has gone stale.
 
 const (
 	desktopQueueMax = 20
+	// desktopQueueTTL is the backstop for server-started work. A person's
+	// interactive instruction has the shorter interactive TTL below: executing
+	// it many hours later is not reliability, it is a stale side effect.
 	desktopQueueTTL = 6 * time.Hour
 	// desktopQueueWaitMemory marks a message parked because the container
 	// was over the memory line. It is not inferred from the ack text.
 	desktopQueueWaitMemory = "memory"
 )
 
-// desktopMemoryQueueMax is how long a memory-parked message stays queued.
-// Past it the person gets an outcome and the message is not started.
-var desktopMemoryQueueMax = 2 * time.Minute
+// desktopInteractiveQueueTTL bounds a chat-initiated queued instruction. It
+// is deliberately longer than normal busy/memory waits but short enough that
+// the page, login, and user intent are still plausibly current when execution
+// starts. desktopQueueOutcomeKeep keeps the terminal outcome retrievable after
+// expiry so a closed GUI can still learn that the instruction did not run.
+var (
+	desktopInteractiveQueueTTL = time.Hour
+	desktopQueueOutcomeKeep    = 24 * time.Hour
+	// desktopQueueDrainEvery is the background reconciliation interval. It is
+	// a var so tests can shrink the restart-recovery loop.
+	desktopQueueDrainEvery = 30 * time.Second
+	// desktopMemoryQueueMax is how long a memory-parked message stays queued.
+	// Past it the person gets an outcome and the message is not started.
+	desktopMemoryQueueMax = 2 * time.Minute
+)
+
+const desktopQueueExpiredOutcome = "排队时间太久，这条消息没有执行。请确认现在仍需要后再发一次。"
 
 // ErrDesktopQueueFull means this bot already has desktopQueueMax messages waiting.
-var ErrDesktopQueueFull = errors.New("这个机器人排队的事已经满了。")
+var ErrDesktopQueueFull = errors.New("这个 MBot 排队的事已经满了。")
 
 type desktopQueueItem struct {
 	ClientMessageID string `json:"client_message_id"`
@@ -56,8 +74,8 @@ type desktopQueueItem struct {
 	// WaitSince is when the wait became a memory wait. The memory ceiling
 	// is measured from here, not from the earlier busy-queue time.
 	WaitSince time.Time `json:"wait_since,omitempty"`
-	// Surface is who must hear a give-up. desktopQueueSurfaceNeedsUser is
-	// an automatic resume that has no chat poll of its own.
+	// Surface is who must hear a give-up. desktopQueueSurfaceNeedsUser means
+	// the outcome must remain retrievable even if the original relay is gone.
 	Surface string `json:"surface,omitempty"`
 	// Outcome is the sentence once a memory wait has given up.
 	Outcome string `json:"outcome,omitempty"`
@@ -114,7 +132,7 @@ func (s *Service) ensureQueueDrainLoop() {
 }
 
 func (s *Service) desktopQueueLoop() {
-	t := time.NewTicker(30 * time.Second)
+	t := time.NewTicker(desktopQueueDrainEvery)
 	defer t.Stop()
 	for range t.C {
 		s.drainAllDesktopQueues()
@@ -197,10 +215,13 @@ func (s *Service) enqueueDesktopMessage(tenantID, userID, botID string, item des
 		return 0, ErrNotFound
 	}
 	s.ensureDesktopHydrated(tenantID)
-	s.dropExpiredQueueLocked(key)
+	expiredChanged := s.dropExpiredQueueLocked(key)
 	items := s.desktopQueues[key]
 	for i, existing := range items {
 		if existing != nil && existing.ClientMessageID == item.ClientMessageID && (existing.State == "queued" || existing.State == "held") {
+			if expiredChanged {
+				s.persistDesktopState(tenantID)
+			}
 			return i + 1, nil
 		}
 	}
@@ -223,16 +244,77 @@ func (s *Service) enqueueDesktopMessage(tenantID, userID, botID string, item des
 	return waiting + 1, nil
 }
 
-func (s *Service) dropExpiredQueueLocked(key string) {
+// desktopQueuePersistedAlive is the storage retention rule. Active intent may
+// stay for the server-side backstop; once it has become a terminal outcome it
+// stays only for the delivery window. The shorter interactive expiry is a
+// state transition, not a reason to erase evidence of that outcome.
+func desktopQueuePersistedAlive(item *desktopQueueItem, now time.Time) bool {
+	if item == nil {
+		return false
+	}
+	age := now.Sub(item.EnqueuedAt)
+	state := strings.TrimSpace(item.State)
+	if state == "gave_up" || state == "done" {
+		return age <= desktopQueueOutcomeKeep
+	}
+	return age <= desktopQueueTTL
+}
+
+func desktopQueueItemTTL(item *desktopQueueItem) time.Duration {
+	if item == nil {
+		return desktopQueueTTL
+	}
+	// Server-started delegates/wakes are continuation machinery rather than a
+	// person's typed instruction. They keep the older long backstop because
+	// the mailbox flow owns their user-visible outcome separately.
+	if hubStartedTurn(item.ClientMessageID) || len(item.NoteIDs) > 0 {
+		return desktopQueueTTL
+	}
+	return desktopInteractiveQueueTTL
+}
+
+// dropExpiredQueueLocked retires stale waiting intent instead of executing it
+// much later. The outcome stays in the queue for a bounded delivery window:
+// an actively polling GUI reads gave_up, while a GUI that was closed can pick
+// the same outcome through pending deliveries after it returns. Only outcomes
+// already delivered (or too old to be meaningful) are physically dropped.
+// Callers hold s.mu; the return says the persisted queue changed.
+func (s *Service) dropExpiredQueueLocked(key string) bool {
 	items := s.desktopQueues[key]
 	if len(items) == 0 {
-		return
+		return false
 	}
 	now := s.now()
+	changed := false
 	kept := items[:0]
 	for _, item := range items {
-		if item == nil || now.Sub(item.EnqueuedAt) > desktopQueueTTL {
+		if item == nil {
+			changed = true
 			continue
+		}
+		age := now.Sub(item.EnqueuedAt)
+		state := strings.TrimSpace(item.State)
+		if state == "" {
+			state = "queued"
+		}
+		if state == "gave_up" || state == "done" {
+			if item.Delivered || age > desktopQueueOutcomeKeep {
+				changed = true
+				continue
+			}
+			kept = append(kept, item)
+			continue
+		}
+		// Only waiting intent expires. A running row is just the queue's
+		// record of a turn that already started; ageing it into gave_up would
+		// falsely tell the caller the started work never ran.
+		if (state == "queued" || state == "held") && age > desktopQueueItemTTL(item) {
+			item.State = "gave_up"
+			item.Outcome = desktopQueueExpiredOutcome
+			if item.Surface == "" {
+				item.Surface = desktopQueueSurfaceNeedsUser
+			}
+			changed = true
 		}
 		kept = append(kept, item)
 	}
@@ -240,6 +322,7 @@ func (s *Service) dropExpiredQueueLocked(key string) {
 		s.desktopQueues = map[string][]*desktopQueueItem{}
 	}
 	s.desktopQueues[key] = kept
+	return changed
 }
 
 // DesktopQueueStatus reports one parked or recently started message.
@@ -252,8 +335,8 @@ func (s *Service) DesktopQueueStatus(tenantID, userID, botID, clientMessageID st
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.ensureDesktopHydrated(tenantID)
-	s.dropExpiredQueueLocked(key)
-	if s.expireMemoryQueueLocked(key) {
+	expiredChanged := s.dropExpiredQueueLocked(key)
+	if expiredChanged || s.expireMemoryQueueLocked(key) {
 		s.persistDesktopState(tenantID)
 	}
 	pos := 0
@@ -271,7 +354,14 @@ func (s *Service) DesktopQueueStatus(tenantID, userID, botID, clientMessageID st
 		if state == "" {
 			state = "queued"
 		}
-		return DesktopQueueView{State: state, RunID: item.RunID, Held: item.Held || state == "held", Position: pos, Outcome: item.Outcome}
+		viewState := state
+		if state == "starting" {
+			// Admission is in flight. Before the durable starting row existed
+			// the item was already out of the queue at this point and the poll
+			// called it running; keep that client-visible meaning.
+			viewState = "running"
+		}
+		return DesktopQueueView{State: viewState, RunID: item.RunID, Held: item.Held || state == "held", Position: pos, Outcome: item.Outcome}
 	}
 	if item := s.desktopStarting[desktopStartingKey(tenantID, userID, botID, clientMessageID)]; item != nil {
 		return DesktopQueueView{State: "running", RunID: item.RunID}
@@ -301,7 +391,7 @@ func (s *Service) CancelDesktopQueueItem(tenantID, userID, botID, clientMessageI
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.ensureDesktopHydrated(tenantID)
-	s.dropExpiredQueueLocked(key)
+	expiredChanged := s.dropExpiredQueueLocked(key)
 	items := s.desktopQueues[key]
 	for i, item := range items {
 		if item == nil || item.ClientMessageID != clientMessageID {
@@ -328,6 +418,9 @@ func (s *Service) CancelDesktopQueueItem(tenantID, userID, botID, clientMessageI
 	if item := s.desktopStarting[desktopStartingKey(tenantID, userID, botID, clientMessageID)]; item != nil {
 		return ErrDesktopBusy
 	}
+	if expiredChanged {
+		s.persistDesktopState(tenantID)
+	}
 	return ErrNotFound
 }
 
@@ -349,6 +442,23 @@ func (s *Service) queueAdmitLocked(tenantID, userID, botID, clientMessageID stri
 	return "", false
 }
 
+// expireDesktopQueue advances waiting intent whose lifetime has ended even
+// when dispatch cannot currently be attempted (for example because the node
+// or memory check returns before popDesktopQueue). Expiry is a state
+// transition of its own; it must not depend on a free desktop.
+func (s *Service) expireDesktopQueue(tenantID, userID, botID string) {
+	if s == nil {
+		return
+	}
+	key := desktopQueueKey(tenantID, userID, botID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ensureDesktopHydrated(tenantID)
+	if s.dropExpiredQueueLocked(key) {
+		s.persistDesktopState(tenantID)
+	}
+}
+
 // drainDesktopQueue starts parked messages whose bot has a free slot and
 // whose person does not still have the keyboard. It is safe to call often.
 func (s *Service) drainDesktopQueue(tenantID, userID, botID string) {
@@ -356,6 +466,7 @@ func (s *Service) drainDesktopQueue(tenantID, userID, botID string) {
 		return
 	}
 	key := desktopQueueKey(tenantID, userID, botID)
+	s.expireDesktopQueue(tenantID, userID, botID)
 	s.mu.Lock()
 	if s.queueDraining == nil {
 		s.queueDraining = map[string]bool{}
@@ -403,11 +514,12 @@ func (s *Service) drainDesktopQueue(tenantID, userID, botID string) {
 			if err == ErrDesktopMemory {
 				s.markItemMemoryWait(item)
 			}
-			// A message waiting on a node stays queued when the srv record is
-			// gone. Dropping it would leave the person with no answer.
-			if turnBusy(err) || err == ErrDesktopMemory || nodeLinkOffline(err) || nodeWaitKept(item, err) {
-				s.pushFrontDesktopQueue(tenantID, userID, botID, item)
-			}
+			// A queued replay is durable intent, not a best-effort callback.
+			// Even an unclassified admission failure goes back to the front:
+			// the turn key makes a retry idempotent, and the queue TTL is the
+			// bounded terminal path. Dropping it here made the original chat
+			// message vanish without either a run or a visible outcome.
+			s.pushFrontDesktopQueue(tenantID, userID, botID, item)
 			return
 		}
 	}
@@ -449,6 +561,9 @@ func (s *Service) expireNodeQueue(tenantID, userID, botID string) {
 		}
 		item.State = "gave_up"
 		item.Outcome = nodeOfflineOutcome
+		if item.Surface == "" && !hubStartedTurn(item.ClientMessageID) {
+			item.Surface = desktopQueueSurfaceNeedsUser
+		}
 		changed = true
 		if id := strings.TrimSpace(item.ClientMessageID); strings.HasPrefix(id, "xdel-") || strings.HasPrefix(id, "xwake-") {
 			stalled = append(stalled, *item)
@@ -496,6 +611,9 @@ func (s *Service) expireMemoryQueueLocked(key string) bool {
 		item.Outcome = desktop.MemoryBusyOutcome
 		if item.Surface == desktopQueueSurfaceNeedsUser {
 			item.Outcome = desktop.MemoryResumeOutcome
+		}
+		if item.Surface == "" {
+			item.Surface = desktopQueueSurfaceNeedsUser
 		}
 		changed = true
 	}
@@ -545,9 +663,11 @@ func (s *Service) markMemoryWaitLocked(item *desktopQueueItem) bool {
 	return true
 }
 
-// memoryGiveUpDeliveriesLocked lists automatic resumes that gave up because
-// memory stayed full. The caller holds s.mu. The run id is the client
-// message id so an ack can retire the same row.
+// memoryGiveUpDeliveriesLocked lists queued intent outcomes that must remain
+// retrievable after the original relay is gone: memory wait give-ups, expired
+// interactive instructions, and automatic resumes explicitly marked for the
+// person. The caller holds s.mu. The run id is the client message id so an
+// ack can retire the same row.
 func (s *Service) memoryGiveUpDeliveriesLocked(tenantID, userID string) []DesktopTaskDelivery {
 	var out []DesktopTaskDelivery
 	for key, items := range s.desktopQueues {
@@ -560,11 +680,13 @@ func (s *Service) memoryGiveUpDeliveriesLocked(tenantID, userID string) []Deskto
 				continue
 			}
 			out = append(out, DesktopTaskDelivery{
-				BotID:        parts[2],
-				RunID:        item.ClientMessageID,
-				Task:         item.Content,
-				Status:       "failed",
-				Continuation: item.Continuation,
+				BotID:           parts[2],
+				RunID:           item.ClientMessageID,
+				Task:            item.Content,
+				Status:          "failed",
+				ClientMessageID: item.ClientMessageID,
+				Session:         item.ContinueSession,
+				Continuation:    item.Continuation,
 				Reply: Reply{
 					Text:        item.Outcome,
 					SendToUser:  item.Outcome,
@@ -597,7 +719,7 @@ func (s *Service) popDesktopQueue(tenantID, userID, botID string) *desktopQueueI
 	keyboard := s.personHasBotKeyboard(tenantID, userID, botID)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.dropExpiredQueueLocked(key)
+	expiredChanged := s.dropExpiredQueueLocked(key)
 	items := s.desktopQueues[key]
 	var item *desktopQueueItem
 	passed := 0
@@ -610,7 +732,7 @@ func (s *Service) popDesktopQueue(tenantID, userID, botID string) *desktopQueueI
 		if head == nil || head.State == "running" || head.State == "done" {
 			continue
 		}
-		if head.State == "gave_up" {
+		if head.State == "gave_up" || head.State == "starting" {
 			items = append(items, head)
 			passed++
 			continue
@@ -626,6 +748,11 @@ func (s *Service) popDesktopQueue(tenantID, userID, botID string) *desktopQueueI
 			s.desktopQueues[key] = items
 			return nil
 		}
+		// Keep the intent in the durable queue while admission is in flight.
+		// Removing it here used to make a Hub crash in the small pop→POST
+		// window erase the user's message before MaClawSrv had any run for it.
+		head.State = "starting"
+		items = append([]*desktopQueueItem{head}, items...)
 		item = head
 		break
 	}
@@ -642,6 +769,8 @@ func (s *Service) popDesktopQueue(tenantID, userID, botID string) *desktopQueueI
 		item.queueEpoch = s.desktopQueueEpoch[desktopQueueKey(tenantID, userID, botID)]
 		s.desktopStarting[desktopStartingKey(tenantID, userID, botID, item.ClientMessageID)] = item
 		s.persistDesktopState(tenantID)
+	} else if expiredChanged {
+		s.persistDesktopState(tenantID)
 	}
 	return item
 }
@@ -656,8 +785,19 @@ func (s *Service) pushFrontDesktopQueue(tenantID, userID, botID string, item *de
 	if !s.queueItemCurrent(key, item) {
 		return
 	}
+	if item.Held {
+		item.State = "held"
+	} else {
+		item.State = "queued"
+	}
 	if s.desktopQueues == nil {
 		s.desktopQueues = map[string][]*desktopQueueItem{}
+	}
+	for _, existing := range s.desktopQueues[key] {
+		if existing == item {
+			s.persistDesktopState(tenantID)
+			return
+		}
 	}
 	s.desktopQueues[key] = append([]*desktopQueueItem{item}, s.desktopQueues[key]...)
 	s.persistDesktopState(tenantID)
@@ -965,22 +1105,31 @@ func (s *Service) finishQueued(tenantID, userID, botID string, item *desktopQueu
 	if item == nil {
 		return
 	}
-	item.State = state
-	if runID != "" {
-		item.RunID = runID
-	}
-	item.Held = false
 	key := desktopQueueKey(tenantID, userID, botID)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.queueItemCurrent(key, item) {
 		return
 	}
+	item.State = state
+	if runID != "" {
+		item.RunID = runID
+	}
+	item.Held = false
 	if s.desktopQueues == nil {
 		s.desktopQueues = map[string][]*desktopQueueItem{}
 	}
+	found := false
+	for _, existing := range s.desktopQueues[key] {
+		if existing == item {
+			found = true
+			break
+		}
+	}
 	// Keep a short record so a poll after the pop still sees running or done.
-	s.desktopQueues[key] = append(s.desktopQueues[key], item)
+	if !found {
+		s.desktopQueues[key] = append(s.desktopQueues[key], item)
+	}
 	s.persistDesktopState(tenantID)
 }
 

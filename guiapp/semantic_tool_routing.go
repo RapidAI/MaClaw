@@ -1393,23 +1393,37 @@ func semanticMarkdownFileWritePlanningClassification(result intent.Classificatio
 }
 
 // semanticSSHDegradedPlanningClassification projects a degraded
-// classification that carries an ssh signal into one that may resolve needs
-// during a petition re-plan: ssh itself plus the governed read-only families
-// (the same set the below-floor lookup gate admits) survive; every other
-// mutating capability label is dropped, so a classifier-timeout guess still
-// cannot mint bash or file writes through this exemption. Degraded is cleared
-// and the confidence is raised to the resolver floor, exactly like the lookup
-// projection — the authorization evidence here is the petition itself
-// (model-named tool, effectful budget spent, provider mode bounding the
-// surface), not the classifier score.
+// classification that carries an ssh signal into one that may resolve needs.
+// ssh itself plus the governed read-only families (the same set the
+// below-floor lookup gate admits) survive; every other mutating capability
+// label is dropped, so a classifier-timeout guess still cannot mint bash or
+// file writes through this exemption. Degraded is cleared and the confidence
+// is raised to the resolver floor, exactly like the lookup projection. The
+// authorization is the ssh signal plus a published provider. The catalog
+// mode bounds the surface (connect, exec, or select). This projection runs
+// on the initial plan, before a petition spends its effectful budget.
+//
+// Needs are minted from the primary label only. The ssh signal is this
+// exemption's authorization, so it becomes the primary. Leaving it secondary
+// planned no ssh need and HostRejected the turn (2026-09-18 11:04, "SSH
+// 工具不在可用工具列表"). A read-only primary stays secondary, where the
+// directory can still offer it.
 func semanticSSHDegradedPlanningClassification(result intent.ClassificationResult) intent.ClassificationResult {
 	out := semanticLookupClassificationForPlanning(result)
-	if !out.Primary.IsNonCapabilityLabel() && out.Primary != intent.LabelSSH && !semanticReadOnlyGovernedLabel(out.Primary) {
-		out.Primary = intent.LabelUnknown
+	if out.Primary != intent.LabelSSH {
+		if semanticReadOnlyGovernedLabel(out.Primary) {
+			out.Secondary = append([]intent.IntentLabel{out.Primary}, out.Secondary...)
+		}
+		out.Primary = intent.LabelSSH
 	}
 	kept := make([]intent.IntentLabel, 0, len(out.Secondary))
+	seen := map[intent.IntentLabel]bool{intent.LabelSSH: true}
 	for _, label := range out.Secondary {
-		if label == intent.LabelSSH || label.IsNonCapabilityLabel() || semanticReadOnlyGovernedLabel(label) {
+		if seen[label] {
+			continue
+		}
+		if label.IsNonCapabilityLabel() || semanticReadOnlyGovernedLabel(label) {
+			seen[label] = true
 			kept = append(kept, label)
 		}
 	}
@@ -3123,14 +3137,15 @@ func (h *IMMessageHandler) semanticPlanForTurnWithContextAndClassificationAndAtt
 		return nil, false, nil
 	}
 	// Managed SSH publishes exactly one mode per catalog build, scoped to this
-	// principal: the exec adapter when this conversation owns one live
-	// session, or the connect adapter when it owns none. Another
-	// conversation's session is not this turn's session. Only when NEITHER
-	// mode is published (this principal has several live sessions and no
-	// runtime binding) does a declared SSH turn miss to leftover, where the
-	// builtin ssh tool lives. Planning the other family first HostRejects
-	// the whole turn as unmet.
-	if classificationHasLabel(classification, intent.LabelSSH) && !semanticTrustedSSHPublished(h, userID) && !semanticTrustedSSHConnectPublished(h, userID) {
+	// principal: exec when this conversation owns one live session, connect
+	// when it owns none, and select when it owns several. Select is a governed
+	// provider: session_id runs on that session, host opens another. Another
+	// conversation's session is not this turn's session. A nil handler
+	// publishes nothing, and a declared SSH turn then misses to leftover.
+	// Planning proceeds for every published mode, including select. Missing
+	// only when nothing is published used to drop an already-managed petition
+	// as "no governed candidate" (production 2026-12-02 05:00).
+	if classificationHasLabel(classification, intent.LabelSSH) && !semanticTrustedSSHAnyPublished(h, userID) {
 		return nil, false, nil
 	}
 	// Rewrite before coverage gates: a bare "继续" arrives as
@@ -3165,9 +3180,10 @@ func (h *IMMessageHandler) semanticPlanForTurnWithContextAndClassificationAndAtt
 	// stay a miss so leftover cannot mint bash from a timeout guess. Weak L2
 	// generate stays a miss. ssh is the one reviewed exception below: the
 	// published adapter mode bounds the surface (connect needs real
-	// credentials, exec needs a live bound session), so a degraded or
-	// sub-floor ssh label still plans instead of losing the only connect
-	// path to a classifier outage (production 2026-09-18 11:04).
+	// credentials, one live session is command-only, several sessions name
+	// a session or open another), so a degraded or sub-floor ssh label
+	// still plans instead of losing that path to a classifier outage
+	// (production 2026-09-18 11:04).
 	// Markdown-file queries are rewritten above and therefore meet the floor.
 	declaredManaged, unmapped := imSemanticIntentCoverage(classification)
 	planning := classification
@@ -3177,8 +3193,9 @@ func (h *IMMessageHandler) semanticPlanForTurnWithContextAndClassificationAndAtt
 			// timeout guess — with one reviewed exception: a declared or
 			// petitioned ssh label while an ssh provider is published. The
 			// published mode bounds what the surface can do (connect needs
-			// real credentials; exec needs a live bound session), and
-			// without this the connect path dies with the classifier: no
+			// real credentials; one live session is command-only; several
+			// sessions name a session or open another), and
+			// without this that path dies with the classifier: no
 			// plan, no leftover keep (degraded drops it), and the petition
 			// re-plan dies right here (production 2026-09-18 11:04:
 			// "连接驱网服务器，查看状态" answered "SSH 工具不在可用工具列表"
@@ -6025,15 +6042,19 @@ func appendClosedHostSemanticProviders(providers *[]tool.ProviderSpec, defsByNam
 	if semanticTrustedDelegatePublished(h) {
 		items = append(items, hostProvider{semanticTrustedDelegateAdapter, semanticTrustedDelegateImplementation, semanticTrustedDelegateDefinition(), semanticTrustedDelegateInvocationSchema(), tool.CapabilityAgentDelegateSubtask, nil, []tool.EffectClass{tool.EffectSensitive}, true})
 	}
-	if semanticTrustedSSHPublished(h, principalID) {
+	// One session list decides the mode and, for select, the ids the schema
+	// names. Exec, connect, and select never coexist in one catalog build.
+	switch mode, ids := semanticSSHCatalogDecision(h, principalID); mode {
+	case "exec":
 		items = append(items, hostProvider{semanticTrustedSSHAdapter, semanticTrustedSSHImplementation, semanticTrustedSSHDefinition(), semanticTrustedSSHInvocationSchema(), tool.CapabilityShellExecuteRemoteHost, nil, []tool.EffectClass{tool.EffectExternalEffect}, true})
-	} else if semanticTrustedSSHConnectPublished(h, principalID) {
+	case "connect":
 		// Session-less turns still need a connect path: petitions and planned
 		// ssh surfaces would otherwise have no provider to resolve against
 		// (production 2026-09-18 08:26: "密码是 …" turn could not connect at
-		// all). The same adapter name carries the connect schema for this
-		// catalog build; exec and connect modes never coexist in one build.
+		// all). The same adapter name carries the connect schema.
 		items = append(items, hostProvider{semanticTrustedSSHAdapter, semanticTrustedSSHConnectImplementation, semanticTrustedSSHConnectDefinition(), semanticTrustedSSHConnectSchema(), tool.CapabilityShellExecuteRemoteHost, nil, []tool.EffectClass{tool.EffectExternalEffect}, true})
+	case "select":
+		items = append(items, hostProvider{semanticTrustedSSHAdapter, semanticTrustedSSHSelectImplementation, semanticTrustedSSHSelectDefinition(ids), semanticTrustedSSHSelectSchema(ids), tool.CapabilityShellExecuteRemoteHost, nil, []tool.EffectClass{tool.EffectExternalEffect}, true})
 	}
 	if semanticTrustedBrowserPublished(h) {
 		items = append(items, hostProvider{semanticTrustedBrowserAdapter, semanticTrustedBrowserImplementation, semanticTrustedBrowserDefinition(), semanticTrustedBrowserInvocationSchema(), tool.CapabilityBrowserControlWeb, nil, []tool.EffectClass{tool.EffectExternalEffect}, true})

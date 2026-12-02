@@ -2137,6 +2137,8 @@ type sharedAgentLoopCallbacks struct {
 	loopCtx  *LoopContext
 	userID   string
 	userText string
+	// argumentSpills carries oversized tool-call bodies onto the tool result.
+	argumentSpills argumentSpillNotes
 	// contextMeter keeps the host's outbound estimate authoritative for this
 	// request when the provider reports only a partial input count.
 	contextMeter outboundContextMeter
@@ -5281,8 +5283,17 @@ func (c *sharedAgentLoopCallbacks) noteDiscoveryWorkSurface() {
 // authority the turn would not otherwise have had. The same effectful-petition
 // budget and group-policy gate as managed petitions apply.
 func (c *sharedAgentLoopCallbacks) grantLegacySSHPetition(name string) (bool, string) {
+	return c.overlayLegacySSHTool(name, "legacy_overlay", true)
+}
+
+// overlayLegacySSHTool puts the builtin ssh tool on a turn that has no
+// managed surface. The schema is the full action=connect/exec tool.
+// consumeBudget is true for that surface-less rescue. The
+// [ssh-rescue:...] token is the trajectory marker for the layer.
+func (c *sharedAgentLoopCallbacks) overlayLegacySSHTool(name, layer string, consumeBudget bool) (bool, string) {
 	name = strings.TrimSpace(name)
-	if name != "ssh" {
+	layer = strings.TrimSpace(layer)
+	if name != "ssh" || layer == "" {
 		return false, ""
 	}
 	if c == nil || c.handler == nil || c.handler.registry == nil {
@@ -5291,27 +5302,28 @@ func (c *sharedAgentLoopCallbacks) grantLegacySSHPetition(name string) (bool, st
 	if c.groupPolicy() != nil {
 		return false, ""
 	}
-	if c.semanticEffectfulPetitionConsumed {
+	if consumeBudget && c.semanticEffectfulPetitionConsumed {
 		return false, ""
 	}
 	if _, ok := c.handler.registry.Get("ssh"); !ok {
 		return false, ""
 	}
-	c.semanticEffectfulPetitionConsumed = true
+	if consumeBudget {
+		c.semanticEffectfulPetitionConsumed = true
+	}
 	if c.legacyPetitionTools == nil {
 		c.legacyPetitionTools = map[string]bool{}
 	}
 	c.legacyPetitionTools[name] = true
 	c.tools = c.appendLegacyPetitionedDatabaseTools(c.tools)
-	logSSHAvailabilityEvent("rescue", "layer=legacy_overlay")
-	log.Printf("[semantic-routing] tool petition %q granted via live legacy ssh tool (no managed surface)", name)
+	logSSHAvailabilityEvent("rescue", "layer="+layer)
+	log.Printf("[semantic-routing] tool petition %q granted via live legacy ssh tool (%s)", name, layer)
 	// The generic message says "re-issue with unchanged arguments", but the
 	// legacy ssh schema requires action=connect/exec/... — name the shape so
 	// the model does not burn an iteration discovering it (production
 	// 2026-09-18 14:41: the re-issued connect-shaped call was refused for a
-	// missing action parameter). The [ssh-rescue:...] token is the
-	// §B4 trajectory marker for the rescuing layer.
-	return true, fmt.Sprintf("工具 ssh 已由主机授权并加入当前工具面，请立即重新发起调用：这是完整的 ssh 工具，必须带 action 参数（如 {\"action\":\"connect\",\"host\":...,\"user\":...,\"password\":...}，或 action=exec 加 session_id 和 command）。[ssh-rescue:legacy_overlay]")
+	// missing action parameter).
+	return true, fmt.Sprintf("工具 ssh 已由主机授权并加入当前工具面，请立即重新发起调用：这是完整的 ssh 工具，必须带 action 参数（如 {\"action\":\"connect\",\"host\":...,\"user\":...,\"password\":...}，或 action=exec 加 session_id 和 command）。[ssh-rescue:%s]", layer)
 }
 
 // grantVisionFallthroughPetition admits one governed tool on a closed
@@ -10386,14 +10398,34 @@ func (c *sharedAgentLoopCallbacks) executeTrustedSSH(_ tool.PlannedSelection, ca
 	if err := json.Unmarshal(canonicalArgs.CanonicalJSON, &args); err != nil {
 		return "[system rejected] canonical_ssh_arguments_invalid"
 	}
-	// Connect mode (session-less catalog): the same adapter name carries a
-	// host/user/password schema and opens (or reuses) a session via the legacy
-	// connect path. A failed connect stays a rejection so the grant survives
-	// for a corrected retry within the turn's sibling budget. An optional
-	// command runs on the session right after connecting — the catalog is
-	// bound for the whole turn, so this is the only way to execute within the
-	// same turn as the connect.
+	// Select mode names one of several live sessions. The id is not a field
+	// on the exec or connect schemas; those washes remove it before this runs.
+	if sessionID := strings.TrimSpace(sshStringArg(args, "session_id")); sessionID != "" {
+		return c.executeTrustedSSHNamedSession(args, sessionID)
+	}
+	// Connect mode (session-less catalog) and a select host call share this
+	// branch. The same adapter name carries host and opens or reuses a
+	// session via the legacy connect path. A failed connect stays a rejection
+	// so the grant survives for a corrected retry within the turn's sibling
+	// budget. An optional command runs on the session the banner names.
+	// Select already has other live sessions, so that command cannot use the
+	// single-session executor. The catalog is bound for the whole turn, so
+	// this follow-up is the only way to execute within the same turn as the
+	// connect.
 	if _, isConnect := args["host"]; isConnect {
+		command, _ := args["command"].(string)
+		command = strings.TrimSpace(command)
+		timeout := semanticTrustedSSHCommandTimeout
+		if command != "" {
+			// Reject a bad wait before the dial. The select schema advertises
+			// timeout_seconds on a host command; leaving it unread used the
+			// safety cap for every new session.
+			var terr error
+			timeout, terr = semanticSSHCommandTimeout(args)
+			if terr != nil {
+				return semanticUnexecutedRejection(terr)
+			}
+		}
 		connectArgs, err := semanticTrustedSSHConnectArgsAllowed(args)
 		if err != nil {
 			return semanticUnexecutedRejection(err)
@@ -10419,25 +10451,14 @@ func (c *sharedAgentLoopCallbacks) executeTrustedSSH(_ tool.PlannedSelection, ca
 					// The copy never started, so an open remote watch stays.
 					download = recordedSSHRefusalAfterEffect(download)
 				} else {
-					c.disarmOwnRemoteWatchAfterEffect(download)
+					c.disarmOwnRemoteWatchAfterEffect(sessionID, download)
 				}
 				return semanticSSHConnectDownloadResult(result, download)
 			}
-			if command, _ := args["command"].(string); strings.TrimSpace(command) != "" {
-				if body, handled := c.maybeHostRemoteSleepPoll(principalID, command, semanticTrustedSSHCommandTimeout); handled {
-					return semanticSSHConnectCommandFollowUp(result, body)
-				}
-				out, err := c.handler.executeTrustedSSH(principalID, command, semanticTrustedSSHCommandTimeout)
-				c.noteOrDisarmRemoteWatch(command, out, err)
-				// Same classifier as a command on an already-bound session.
-				// A timeout stays a settled failure. Output that is a reconnect
-				// or a delivery token, and a lost session, stay unknown, so
-				// the next command is not listed. A normal result keeps the
-				// banner ahead of the output so the login preview stays out
-				// of the model-facing budget.
-				return semanticSSHConnectCommandFollowUp(result, trustedSSHCommandResult(out, err, semanticTrustedSSHCommandTimeout))
+			if command != "" {
+				return c.runTrustedSSHConnectCommand(principalID, result, command, timeout)
 			}
-			return result
+			return semanticSSHGovernedConnectResult(result)
 		}
 		// The dial did not leave a session. Completing the rejection would
 		// consume the grant, so a corrected host or password could not connect.
@@ -10459,14 +10480,79 @@ func (c *sharedAgentLoopCallbacks) executeTrustedSSH(_ tool.PlannedSelection, ca
 			return semanticUnexecutedRejection(fmt.Errorf("trusted_ssh_session_unavailable"))
 		}
 		download := c.trustedSSHDownload(session.ID, remotePath, localPath)
-		c.disarmOwnRemoteWatchAfterEffect(download)
+		c.disarmOwnRemoteWatchAfterEffect(session.ID, download)
 		return download
 	}
-	if body, handled := c.maybeHostRemoteSleepPoll(principalID, command, timeout); handled {
+	if body, handled := c.maybeHostRemoteSleepPoll(principalID, "", command, timeout); handled {
 		return body
 	}
 	text, err := c.handler.executeTrustedSSH(principalID, command, timeout)
-	c.noteOrDisarmRemoteWatch(command, text, err)
+	c.noteOrDisarmRemoteWatch("", command, text, err)
+	return trustedSSHCommandResult(text, err, timeout)
+}
+
+// runTrustedSSHConnectCommand runs the command on the session the connect
+// banner just named. Select mode has several live sessions, so the
+// single-session executor would miss and the command would never reach the
+// host that just connected. A banner with no id keeps that executor: it is
+// the one-session connect path.
+func (c *sharedAgentLoopCallbacks) runTrustedSSHConnectCommand(principalID, connectResult, command string, timeout time.Duration) string {
+	if c == nil || c.handler == nil {
+		return "[system rejected] semantic tool surface is unavailable"
+	}
+	if sessionID := sshSessionIDFromConnectResult(connectResult); sessionID != "" {
+		session, err := c.handler.trustedSSHSessionByID(principalID, sessionID)
+		if err != nil {
+			return semanticSSHConnectCommandFollowUp(connectResult, trustedSSHCommandResult("", err, timeout))
+		}
+		if body, handled := c.maybeHostRemoteSleepPoll(principalID, session.ID, command, timeout); handled {
+			return semanticSSHConnectCommandFollowUp(connectResult, body)
+		}
+		out, err := c.handler.executeTrustedSSHOnSession(principalID, session, command, timeout)
+		c.noteOrDisarmRemoteWatch(session.ID, command, out, err)
+		return semanticSSHConnectCommandFollowUp(connectResult, trustedSSHCommandResult(out, err, timeout))
+	}
+	if body, handled := c.maybeHostRemoteSleepPoll(principalID, "", command, timeout); handled {
+		return semanticSSHConnectCommandFollowUp(connectResult, body)
+	}
+	out, err := c.handler.executeTrustedSSH(principalID, command, timeout)
+	c.noteOrDisarmRemoteWatch("", command, out, err)
+	// Same classifier as a command on an already-bound session.
+	// A timeout stays a settled failure. Output that is a reconnect
+	// or a delivery token, and a lost session, stay unknown, so
+	// the next command is not listed. A normal result keeps the
+	// banner ahead of the output so the login preview stays out
+	// of the model-facing budget.
+	return semanticSSHConnectCommandFollowUp(connectResult, trustedSSHCommandResult(out, err, timeout))
+}
+
+func (c *sharedAgentLoopCallbacks) executeTrustedSSHNamedSession(args map[string]interface{}, sessionID string) string {
+	if strings.TrimSpace(sshStringArg(args, "host")) != "" {
+		return semanticUnexecutedRejection(fmt.Errorf("trusted_ssh_select_conflict: pass session_id to use a live session, or host to open another one, not both"))
+	}
+	delete(args, "session_id")
+	command, timeout, remotePath, localPath, err := semanticTrustedSSHArgsAllowed(args)
+	if err != nil {
+		return semanticUnexecutedRejection(err)
+	}
+	if c == nil || c.handler == nil {
+		return "[system rejected] semantic tool surface is unavailable"
+	}
+	principalID := c.trustedSSHPrincipal()
+	session, err := c.handler.trustedSSHSessionByID(principalID, sessionID)
+	if err != nil {
+		return trustedSSHCommandResult("", err, timeout)
+	}
+	if remotePath != "" || localPath != "" {
+		download := c.trustedSSHDownload(session.ID, remotePath, localPath)
+		c.disarmOwnRemoteWatchAfterEffect(session.ID, download)
+		return download
+	}
+	if body, handled := c.maybeHostRemoteSleepPoll(principalID, session.ID, command, timeout); handled {
+		return body
+	}
+	text, err := c.handler.executeTrustedSSHOnSession(principalID, session, command, timeout)
+	c.noteOrDisarmRemoteWatch(session.ID, command, text, err)
 	return trustedSSHCommandResult(text, err, timeout)
 }
 
@@ -10670,7 +10756,13 @@ func (c *sharedAgentLoopCallbacks) semanticCanonicalArguments(selection tool.Pla
 		argsJSON = semanticShellInvocationArgs(argsJSON)
 	case tool.CapabilityShellExecuteRemoteHost:
 		var err error
-		argsJSON, err = semanticSSHInvocationArgs(argsJSON, semanticSSHSchemaIsConnectMode(schema))
+		mode := semanticSSHSchemaMode(schema)
+		// The exec schema stays published for the whole turn. Once its session
+		// is gone, a host on this call is the reconnect, not decoration.
+		if mode == "exec" && semanticSSHExecBindingReleased(c) {
+			mode = "exec_released"
+		}
+		argsJSON, err = semanticSSHInvocationArgsMode(argsJSON, mode)
 		if err != nil {
 			return tool.CanonicalRequest{}, err
 		}
@@ -11480,11 +11572,45 @@ func classifySharedLoopToolResult(name, text string) agent.ToolExecutionResult {
 	return agentruntime.ToolTextResult(text)
 }
 
+func (c *sharedAgentLoopCallbacks) RepairStoredToolCallArguments(argsJSON string) (string, string, bool) {
+	if c == nil {
+		return "", "", false
+	}
+	reader, legacy := c.argumentSpillSessions()
+	return recoverStoredArgumentHandle(argsJSON, reader, legacy)
+}
+
+// argumentSpillSessions is the directory read_tool_result opens, then the
+// conversation user id. Result spills already use the policy owner. Argument
+// spills written before that alignment used the user id.
+func (c *sharedAgentLoopCallbacks) argumentSpillSessions() (reader, legacy string) {
+	if c == nil {
+		return "", ""
+	}
+	legacy = c.userID
+	reader = c.userID
+	if c.handler != nil {
+		reader = c.handler.workflowPolicyOwnerID(c.userID, c.loopCtx)
+	}
+	return reader, legacy
+}
+
+func (c *sharedAgentLoopCallbacks) ToolCallArgumentNote(callID string) string {
+	if c == nil {
+		return ""
+	}
+	return c.argumentSpills.get(callID)
+}
+
 func (c *sharedAgentLoopCallbacks) ProjectToolCallArguments(conversation []interface{}, history []agent.ConversationEntry, call llm.ToolCall) ([]interface{}, []agent.ConversationEntry) {
 	if c == nil || c.handler == nil {
 		return conversation, history
 	}
-	return c.handler.projectOversizedToolCallArguments(conversation, history, call, c.userID, call.ID, nil)
+	var note string
+	reader, legacy := c.argumentSpillSessions()
+	conversation, history, note = c.handler.projectOversizedToolCallArguments(conversation, history, call, reader, legacy, call.ID, nil)
+	c.argumentSpills.remember(call.ID, note)
+	return conversation, history
 }
 
 // ProjectToolResult implements agent.ToolResultProjector. It deliberately uses

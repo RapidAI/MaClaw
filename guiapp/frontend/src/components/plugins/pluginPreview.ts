@@ -43,8 +43,8 @@ export function pluginPreviewURL(port: number): string {
 
 export const OPEN_PLUGIN_PREVIEW_EVENT = 'maclaw:open-plugin-preview';
 
-// useRunningPluginPreviews reads the installed list. A closed feature flag
-// returns no rows, so the preview mode stays absent.
+// useRunningPluginPreviews reads the installed list. No installs means no
+// preview pages, so the preview mode stays absent.
 export function useRunningPluginPreviews(projectDir: string): PluginPreviewPage[] {
     const [pages, setPages] = useState<PluginPreviewPage[]>([]);
     useEffect(() => {

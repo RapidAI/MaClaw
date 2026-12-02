@@ -20,7 +20,7 @@ import (
 )
 
 // The local relay lets the person's cloud bots reach this computer: files in
-// folders allowed in Bot 管理 → 设置 → 本地访问, and hosts on this computer's
+// folders allowed in MBot管理 → 设置 → 本地访问, and hosts on this computer's
 // network. This file keeps the outbound link to Hub, stores the policy on
 // this computer, and shows the questions. corelib/localrelay does the rest.
 
@@ -436,5 +436,5 @@ func (a *App) PickBotLocalAccessFolder() (string, error) {
 	if a == nil || a.ctx == nil {
 		return "", fmt.Errorf("window is not ready")
 	}
-	return runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{Title: "选择允许 Bot 访问的文件夹", DefaultDirectory: localRelayHome()})
+	return runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{Title: "选择允许 MBot 访问的文件夹", DefaultDirectory: localRelayHome()})
 }

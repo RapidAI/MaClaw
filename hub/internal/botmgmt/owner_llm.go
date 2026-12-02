@@ -45,7 +45,7 @@ func (s *Service) writeBotOwnerLLM(ctx context.Context, tenantID string, rec rec
 	}
 	principal := findPrincipal(rec.Principals, hubUserID)
 	if principal == nil || strings.TrimSpace(principal.UserID) == "" || strings.TrimSpace(principal.TenantID) == "" {
-		return fmt.Errorf("%w: bot owner is not provisioned", ErrSrv)
+		return fmt.Errorf("%w: MBot owner is not provisioned", ErrSrv)
 	}
 	endpoint := strings.TrimSpace(s.OwnerLLM.PublicLLMBaseURL(ctx))
 	if endpoint == "" {
@@ -208,7 +208,7 @@ func (s *Service) ownerLLMViewerToken(ctx context.Context, tenantID, hubUserID, 
 	// The public principal keeps the token when this user has a cloud srv.
 	// A node-only account stores it on that node, which is the srv that calls Hub.
 	if !storeOwnerLLMToken(&fresh, hubUserID, nodeID, token, s.now().UTC().Format(time.RFC3339)) {
-		return "", false, fmt.Errorf("%w: bot owner is not provisioned", ErrSrv)
+		return "", false, fmt.Errorf("%w: MBot owner is not provisioned", ErrSrv)
 	}
 	if err := s.save(ctx, tenantID, fresh); err != nil {
 		return "", false, err

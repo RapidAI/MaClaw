@@ -135,9 +135,10 @@ func (a *App) ReprioritizeDesktopBotCommitment(botID, commitmentID string, prior
 }
 
 // PullDesktopBotDeliveries pushes finished runs the GUI missed while it was
-// offline. A run this process is still waiting on is left for that wait, which
-// acks it when the reply is shown. Each pushed run is acked so the next pull
-// does not show it again.
+// offline. A run this process is still waiting on is left for that wait. The
+// pull itself never acks: Hub's delivered mark means the frontend received
+// the event and wrote the transcript, so the acknowledgement is sent by the
+// frontend after that write. Until then the item remains pending on Hub.
 func (a *App) PullDesktopBotDeliveries() error {
 	if a == nil {
 		return fmt.Errorf("AI assistant backend is unavailable")
@@ -156,24 +157,24 @@ func (a *App) PullDesktopBotDeliveries() error {
 			continue
 		}
 		if !claimDesktopRunShow(botID, runID) {
-			if desktopRunAwaitingAck(botID, runID) && a.ackDesktopBotDelivery(botID, runID) {
-				noteDesktopRunAcked(botID, runID)
-			}
 			continue
 		}
 		if !a.emitDesktopBotDelivery(owner, item) {
 			forgetDesktopRunShown(botID, runID)
 			continue
 		}
-		if a.ackDesktopBotDelivery(botID, runID) {
-			noteDesktopRunAcked(botID, runID)
-		}
 	}
 	return nil
 }
 
-// claimDesktopRunShow reserves one run so two pulls cannot both append it.
-// A run this process is still waiting on is left for that wait.
+// desktopDeliveryReemitAfter bounds the frontend confirmation window. It is
+// deliberately short: a duplicate event is harmless because the transcript is
+// keyed by run id/request id, while a lost event must not become a lost result.
+var desktopDeliveryReemitAfter = 45 * time.Second
+
+// claimDesktopRunShow reserves one run so concurrent pulls do not emit it at
+// the same time. The reservation expires instead of becoming permanent: only
+// a successful frontend ack retires the Hub delivery.
 func claimDesktopRunShow(botID, runID string) bool {
 	runID = strings.TrimSpace(runID)
 	if runID == "" {
@@ -185,10 +186,13 @@ func claimDesktopRunShow(botID, runID string) bool {
 	if _, ok := activeDesktopRuns[key]; ok {
 		return false
 	}
-	if _, shown := shownDesktopRuns[key]; shown {
+	if _, acked := ackedDesktopRuns[key]; acked {
 		return false
 	}
-	shownDesktopRuns[key] = struct{}{}
+	if shown, ok := shownDesktopRuns[key]; ok && time.Since(shown) < desktopDeliveryReemitAfter {
+		return false
+	}
+	shownDesktopRuns[key] = time.Now()
 	return true
 }
 
@@ -206,24 +210,11 @@ func noteDesktopRunAcked(botID, runID string) {
 		return
 	}
 	activeDesktopRunsMu.Lock()
-	ackedDesktopRuns[desktopRunKey(botID, runID)] = struct{}{}
-	activeDesktopRunsMu.Unlock()
-}
-
-// desktopRunAwaitingAck is a result this process already showed whose ack
-// did not land. A later pull retries the ack and does not append it again.
-func desktopRunAwaitingAck(botID, runID string) bool {
-	activeDesktopRunsMu.Lock()
-	defer activeDesktopRunsMu.Unlock()
 	key := desktopRunKey(botID, runID)
-	if _, ok := activeDesktopRuns[key]; ok {
-		return false
-	}
-	if _, ok := shownDesktopRuns[key]; !ok {
-		return false
-	}
-	_, acked := ackedDesktopRuns[key]
-	return !acked
+	ackedDesktopRuns[key] = struct{}{}
+	delete(shownDesktopRuns, key)
+	delete(shownDesktopDeliveryPayloads, key)
+	activeDesktopRunsMu.Unlock()
 }
 
 func noteDesktopRunShown(botID, runID string) {
@@ -232,8 +223,27 @@ func noteDesktopRunShown(botID, runID string) {
 		return
 	}
 	activeDesktopRunsMu.Lock()
-	shownDesktopRuns[desktopRunKey(botID, runID)] = struct{}{}
+	shownDesktopRuns[desktopRunKey(botID, runID)] = time.Now()
 	activeDesktopRunsMu.Unlock()
+}
+
+// AckDesktopBotDelivery is the frontend confirmation that a run result has
+// been written into the visible transcript. It is intentionally exported to
+// the page: EventsEmit only means the backend queued an event, not that any
+// listener received or persisted it.
+func (a *App) AckDesktopBotDelivery(botID, runID string) error {
+	botID = strings.TrimSpace(botID)
+	runID = strings.TrimSpace(runID)
+	if botID == "" || runID == "" {
+		return fmt.Errorf("bot id and run id are required")
+	}
+	if !a.ackDesktopBotDelivery(botID, runID) {
+		forgetDesktopRunShown(botID, runID)
+		return fmt.Errorf("desktop result acknowledgement did not reach Hub")
+	}
+	noteDesktopRunShown(botID, runID)
+	noteDesktopRunAcked(botID, runID)
+	return nil
 }
 
 func (a *App) ackDesktopBotDelivery(botID, runID string) bool {
@@ -262,6 +272,11 @@ type desktopBotDelivery struct {
 	Task   string `json:"task"`
 	Status string `json:"status"`
 	Phase  string `json:"phase"`
+	// ClientMessageID is the original turn key chosen before admission. It is
+	// the only stable correlation a restarted GUI can have before it learns
+	// the run id.
+	ClientMessageID string `json:"client_message_id"`
+	Session         string `json:"session"`
 	// Continuation is Hub's mark that Task holds control text (a hand-back
 	// or resume instruction), not the person's request.
 	Continuation bool `json:"continuation"`
@@ -291,6 +306,24 @@ func (a *App) emitDesktopBotDelivery(owner string, item desktopBotDelivery) bool
 	if owner == "" {
 		owner = "local"
 	}
+	cacheKey := ""
+	if botID != "" && strings.TrimSpace(item.RunID) != "" {
+		cacheKey = desktopRunKey(botID, item.RunID)
+	}
+	fingerprint := ""
+	if cacheKey != "" {
+		fingerprint = desktopDeliveryFingerprint(owner, item)
+		activeDesktopRunsMu.Lock()
+		cached := shownDesktopDeliveryPayloads[cacheKey]
+		activeDesktopRunsMu.Unlock()
+		if cached.Payload != "" && cached.Fingerprint == fingerprint {
+			if desktopBotReportSink != nil {
+				desktopBotReportSink(cached.Payload)
+			}
+			a.emitEvent("desktop-bot-report", cached.Payload)
+			return true
+		}
+	}
 	failed := item.Status == "failed" || item.Status == "cancelled"
 	visible := desktopbot.Visible(desktopbot.Turn{
 		Prose:      item.Reply.Text,
@@ -308,6 +341,12 @@ func (a *App) emitDesktopBotDelivery(owner string, item desktopBotDelivery) bool
 		"owner_id":        owner,
 		"run_id":          strings.TrimSpace(item.RunID),
 		"delivery_report": true,
+	}
+	if clientMessageID := strings.TrimSpace(item.ClientMessageID); clientMessageID != "" {
+		payload["client_message_id"] = clientMessageID
+	}
+	if session := strings.TrimSpace(item.Session); session != "" {
+		payload["conversation"] = session
 	}
 	// The run's own request travels with its result. A delivery arrives out of
 	// band — a run started elsewhere, or one this window missed — so without
@@ -359,6 +398,11 @@ func (a *App) emitDesktopBotDelivery(owner string, item desktopBotDelivery) bool
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return false
+	}
+	if cacheKey != "" {
+		activeDesktopRunsMu.Lock()
+		shownDesktopDeliveryPayloads[cacheKey] = shownDesktopDeliveryPayload{Fingerprint: fingerprint, Payload: string(raw)}
+		activeDesktopRunsMu.Unlock()
 	}
 	if desktopBotReportSink != nil {
 		desktopBotReportSink(string(raw))

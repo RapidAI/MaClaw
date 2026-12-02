@@ -33,6 +33,10 @@ func (a *App) notifyTaskResponseTray(resp *IMAgentResponse) {
 	if resp == nil || ShowNotification == nil {
 		return
 	}
+	// The main bot answering a teammate is not a task the person started.
+	if isTeammateWakeRequest(resp.RequestID) {
+		return
+	}
 	// A quiet iteration-cap handoff already queued the next round. An empty
 	// reply must not balloon "任务完成了". A handoff that also carries a real
 	// failure still has to say so, or a hidden window looks finished.

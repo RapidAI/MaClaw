@@ -50,15 +50,32 @@ func TestSSHConnectOpenSSHAliasDoesNotRequireUser(t *testing.T) {
 	}
 }
 
-func TestBackgroundTaskActionsRequirePolicyOwner(t *testing.T) {
-	deps := SSHToolDeps{BGTaskMgr: remote.NewSSHBackgroundTaskManager(nil)}
+func TestBackgroundTaskActionsFailClosedForIsolatedRuntime(t *testing.T) {
+	// An explicitly scoped but empty owner means an isolated runtime: every
+	// background-task action must fail closed rather than fall back to
+	// ownerless access.
+	deps := SSHToolDeps{BGTaskMgr: remote.NewSSHBackgroundTaskManager(nil), OwnerPresent: true}
 	for name, got := range map[string]string{
 		"list":  SSHListTasks(deps),
 		"check": SSHCheckTask(deps, map[string]interface{}{"task_id": "bg_1"}),
 		"kill":  SSHKillTask(deps, map[string]interface{}{"task_id": "bg_1"}),
 	} {
 		if !strings.Contains(got, "runtime owner is missing") {
-			t.Fatalf("%s should fail closed without PolicyOwnerID, got %q", name, got)
+			t.Fatalf("%s should fail closed for an isolated runtime, got %q", name, got)
 		}
+	}
+}
+
+func TestBackgroundTaskActionsOwnerlessExactMatch(t *testing.T) {
+	// Legacy unscoped callers (no owner bound at all) keep ownerless access:
+	// ownerless tasks exact-match ownerless callers, and foreign-owned tasks
+	// stay invisible because the match is exact.
+	deps := SSHToolDeps{BGTaskMgr: remote.NewSSHBackgroundTaskManager(nil)}
+	got := SSHCheckTask(deps, map[string]interface{}{"task_id": "bg_missing"})
+	if strings.Contains(got, "runtime owner is missing") {
+		t.Fatalf("ownerless legacy caller should not fail closed, got %q", got)
+	}
+	if !strings.Contains(got, "not found") {
+		t.Fatalf("missing task should report not found, got %q", got)
 	}
 }

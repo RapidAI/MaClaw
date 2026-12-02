@@ -105,6 +105,10 @@ describe('SidebarAiPane digital employee tabs', () => {
         expect(shouldShowDigitalEmployeeMiddleTabs({ visible: true, actual_count: 1, authorization: { active: true, quota: 1, expires_at: 'not-a-date' } }, Date.parse('2026-05-16T00:00:00Z'))).toBe(false);
 
         expect(shouldShowDigitalEmployeeMiddleTabs({ visible: true, actual_count: 1, authorization: { active: true, quota: 1 } })).toBe(false);
+        const hidden = { visible: false, actual_count: 0, authorization: { active: false, quota: 0 } };
+        expect(shouldShowDigitalEmployeeMiddleTabs(hidden, Date.parse('2026-05-16T00:00:00Z'), [{ id: 'maclaw-help' }])).toBe(true);
+        expect(shouldShowDigitalEmployeeMiddleTabs({ ...hidden, employees: [{ ID: 'MaClaw-Help' }] })).toBe(true);
+        expect(shouldShowDigitalEmployeeMiddleTabs(hidden, Date.parse('2026-05-16T00:00:00Z'), [{ id: 've-1' }])).toBe(false);
 
         renderPane({ visible: true, actual_count: 1, authorization: { active: false, quota: 1 } });
         expect(screen.queryByText('Digital')).toBeNull();

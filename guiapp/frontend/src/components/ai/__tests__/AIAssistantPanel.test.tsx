@@ -251,6 +251,7 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     KnowledgeSearch: vi.fn().mockResolvedValue([]),
     LocalSearch: vi.fn().mockResolvedValue({ hits: [] }),
     ListExperts: vi.fn().mockResolvedValue('[]'),
+    ListGoPlugins: vi.fn().mockResolvedValue([]),
     ListManagedIndustryExperts: listManagedIndustryExpertsMock,
     ListPendingScopeApprovals: listPendingScopeApprovalsMock,
     ResumeTask: vi.fn(),
@@ -625,6 +626,63 @@ describe('AIAssistantPanel property tests', () => {
         expect(queryByTestId('save-current-task-btn')).toBeNull();
         expect(queryByTestId('task-execution-header')).toBeNull();
         expect(queryByText('Working on the deck.')).toBeNull();
+    });
+
+    it('keeps the new-task guide when a leftover card belongs to another task', () => {
+        const { getByTestId, queryByTestId } = renderPanel({
+            lang: 'zh-Hans',
+            activeAssistantTask: null,
+            state: {
+                messages: [
+                    makeMsg({
+                        id: 'foreign-slot',
+                        role: 'user',
+                        content: 'Bot 1 stuck',
+                        sessionKey: 'desktop-user',
+                        unfinishedSlot: {
+                            slotID: 'foreign',
+                            status: 'interrupted',
+                            projectPath: 'D:/work/project',
+                            actions: [
+                                { label: '继续上次任务', command: '__resume_unfinished__ foreign', style: 'default' },
+                            ],
+                        },
+                    }),
+                ],
+                ready: true,
+            },
+        });
+        expect(getByTestId('ai-welcome-container')).toBeTruthy();
+        expect(getByTestId('ai-panel-root').getAttribute('data-ai-view')).toBe('welcome');
+        expect(queryByTestId('task-execution-header')).toBeNull();
+    });
+
+    it('keeps the new-task wizard when a local recovery card is still stored', () => {
+        const { getByTestId, queryByTestId } = renderPanel({
+            lang: 'zh-Hans',
+            activeAssistantTask: null,
+            state: {
+                messages: [
+                    makeMsg({
+                        id: 'local-slot',
+                        role: 'assistant',
+                        content: '检测到未完成任务：本地',
+                        sessionKey: 'desktop-user',
+                        unfinishedSlot: {
+                            slotID: 'local',
+                            status: 'interrupted',
+                            actions: [
+                                { label: '继续上次任务', command: '__resume_unfinished__ local', style: 'default' },
+                            ],
+                        },
+                    }),
+                ],
+                ready: true,
+            },
+        });
+        expect(getByTestId('ai-welcome-container')).toBeTruthy();
+        expect(getByTestId('ai-panel-root').getAttribute('data-ai-view')).toBe('welcome');
+        expect(queryByTestId('task-execution-header')).toBeNull();
     });
 
     it('binds workflow review confirmation to the input area when the current phase waits for review', async () => {
@@ -12273,6 +12331,86 @@ describe('cloud task view in the main panel (local-task parity)', () => {
         await waitFor(() => {
             expect(screen.getByTestId('ai-panel-root').getAttribute('data-ai-view')).toBe('execution');
         });
+    });
+
+    it('a cloud task opened over a digital-employee tab covers it instead of being swallowed', async () => {
+        // Regression: with a VE conversation as the active tab, showChatUI was
+        // false, so the chat column — the only place the mirrored cloud view
+        // renders — stayed hidden. Clicking a cloud row in the task list set
+        // the session but the screen kept showing the digital employee.
+        const handled = vi.fn();
+        renderPanel({
+            lang: 'zh-Hans',
+            window: { inline: true },
+            state: { messages: [], sending: false, streaming: false, ready: true },
+            pendingVEOpen: { id: 've-emp-anny', name: '码卡龙安妮' } as any,
+            onPendingVEOpenHandled: handled,
+        });
+        await waitFor(() => {
+            expect(handled).toHaveBeenCalled();
+        });
+        // The digital-employee conversation is the active surface.
+        expect(screen.getByTestId('ve-conversation-view')).toBeTruthy();
+        expect(screen.queryByTestId('task-execution-header')).toBeNull();
+
+        // The task-list cloud row opens the instance: the cover paints and the
+        // VE pane hides (it stays mounted underneath).
+        openCloudView();
+        await waitFor(() => {
+            expect(screen.getByTestId('task-execution-header')).toBeTruthy();
+        });
+        expect(screen.getByText('已经为你创建了一份完整的演唱会策划书。')).toBeTruthy();
+        const pane = screen.getByTestId('ve-conversation-view').closest('[aria-hidden]') as HTMLElement;
+        expect(pane.getAttribute('aria-hidden')).toBe('true');
+        expect(pane.style.display).toBe('none');
+
+        // Clicking the digital-employee tab retires the cover (activateSwitchingTab).
+        const tabBarTab = Array.from(document.querySelectorAll<HTMLElement>('[data-testid^="ai-tab-"][role="tab"]'))
+            .find(el => el.textContent?.includes('码卡龙安妮'));
+        expect(tabBarTab).toBeTruthy();
+        fireEvent.click(tabBarTab!);
+        await waitFor(() => {
+            expect(screen.queryByText('已经为你创建了一份完整的演唱会策划书。')).toBeNull();
+        });
+        const restored = screen.getByTestId('ve-conversation-view').closest('[aria-hidden]') as HTMLElement;
+        expect(restored.getAttribute('aria-hidden')).toBe('false');
+    });
+
+    it('the new-task wizard opened over a digital-employee tab paints instead of being swallowed', async () => {
+        // openNewTaskWizard keeps the active tab when it is not local (the
+        // separate-guide path), so with a VE tab active the wizard must still
+        // paint: the chat column is the only place it renders.
+        const handled = vi.fn();
+        renderPanel({
+            lang: 'zh-Hans',
+            window: { inline: true },
+            state: { messages: [], sending: false, streaming: false, ready: true },
+            pendingVEOpen: { id: 've-emp-anny', name: '码卡龙安妮' } as any,
+            onPendingVEOpenHandled: handled,
+        });
+        await waitFor(() => {
+            expect(handled).toHaveBeenCalled();
+        });
+        expect(screen.getByTestId('ve-conversation-view')).toBeTruthy();
+
+        act(() => {
+            window.dispatchEvent(new CustomEvent(EVENT_OPEN_NEW_TASK_WIZARD));
+        });
+        await waitFor(() => {
+            expect(screen.getByTestId('welcome-task-config')).toBeTruthy();
+        });
+        // The wizard covers the digital-employee conversation without
+        // unmounting it (separate-guide semantics).
+        const pane = screen.getByTestId('ve-conversation-view').closest('[aria-hidden]') as HTMLElement;
+        expect(pane.getAttribute('aria-hidden')).toBe('true');
+
+        // Back dismisses the wizard and restores the conversation.
+        fireEvent.click(screen.getByTestId('new-task-wizard-back'));
+        await waitFor(() => {
+            expect(screen.queryByTestId('welcome-task-config')).toBeNull();
+        });
+        const restoredPane = screen.getByTestId('ve-conversation-view').closest('[aria-hidden]') as HTMLElement;
+        expect(restoredPane.getAttribute('aria-hidden')).toBe('false');
     });
 
     it('a busy cloud round turns the send button into the remote stop button', async () => {

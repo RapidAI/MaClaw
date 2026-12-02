@@ -58,6 +58,12 @@ const (
 
 const DefaultMaxFileBytes int64 = 100 * 1024 * 1024
 
+// DefaultMaxUploadBytes is the HTTP ingest cap when
+// MACLAW_KNOWLEDGE_MAX_FILE_SIZE is unset. Directory scans use
+// DefaultMaxFileBytes instead. Hub online-help uploads share this cap so a
+// help PDF is not rejected before MaClawSrv's importer sees it.
+const DefaultMaxUploadBytes int64 = 50 << 20
+
 var DefaultIncludeExts = []string{".docx", ".pdf", ".ppt", ".pptx", ".xlsx", ".csv", ".md", ".txt", ".doc", ".xls"}
 
 // ImageIncludeExts are image file extensions supported for knowledge import.

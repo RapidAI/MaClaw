@@ -953,7 +953,7 @@ export interface DesktopBotMessage {
     crossNoteId?: string;
     // Bot-to-bot traffic received from another bot: shown as one compact line.
     feed?: BotFeedMeta;
-    // Small faces beside 「已发消息给 N 个 Bot」.
+    // Small faces beside 「已发消息给 N 个 MBot」.
     noticeBots?: DesktopBotNoticeBot[];
     // This turn has no reading, so the person's own words are parked on the
     // bubble: one control sends exactly those words, the other reads again.
@@ -1161,6 +1161,61 @@ export function forgetBotPersona(userId: string, botId: string) {
     saveBotPersona(userId, botId, '');
 }
 
+// Post-creation onboarding is a local welcome state: a fresh bot with no
+// transcript greets the person and asks what they want to start with. The
+// phase only records dismissals — an empty transcript already means "show it".
+const ONBOARDING_KEY = 'maclaw.desktopBotOnboarding.v1';
+
+type StoredOnboarding = Record<string, Record<string, string>>;
+
+function readOnboarding(): StoredOnboarding {
+    const store = storage();
+    if (!store) return {};
+    try {
+        const parsed = JSON.parse(store.getItem(ONBOARDING_KEY) || '{}') as StoredOnboarding;
+        return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+        return {};
+    }
+}
+
+function writeOnboarding(value: StoredOnboarding) {
+    storage()?.setItem(ONBOARDING_KEY, JSON.stringify(value));
+}
+
+// '' means the onboarding card should still be offered; 'skipped' keeps the
+// greeting bubble but drops the card; 'done' ends the welcome state entirely.
+export type DesktopBotOnboardingPhase = '' | 'skipped' | 'done';
+
+export function desktopBotOnboardingPhase(userId: string, botId: string): DesktopBotOnboardingPhase {
+    const mine = readOnboarding()[desktopUserKey(userId)];
+    const phase = mine && typeof mine === 'object' ? String(mine[botId.trim()] || '') : '';
+    return phase === 'skipped' || phase === 'done' ? phase : '';
+}
+
+export function markDesktopBotOnboarding(userId: string, botId: string, phase: 'skipped' | 'done') {
+    const id = botId.trim();
+    if (!id) return;
+    const key = desktopUserKey(userId);
+    const all = readOnboarding();
+    const mine = { ...(all[key] && typeof all[key] === 'object' ? all[key] : {}) };
+    mine[id] = phase;
+    all[key] = mine;
+    writeOnboarding(all);
+}
+
+export function forgetDesktopBotOnboarding(userId: string, botId: string) {
+    const id = botId.trim();
+    if (!id) return;
+    const key = desktopUserKey(userId);
+    const all = readOnboarding();
+    const mine = all[key] && typeof all[key] === 'object' ? { ...all[key] } : {};
+    if (!mine[id]) return;
+    delete mine[id];
+    all[key] = mine;
+    writeOnboarding(all);
+}
+
 export function botsForUser(userId: string): DesktopBot[] {
     const items = readAll()[desktopUserKey(userId)];
     if (!Array.isArray(items)) return [];
@@ -1251,6 +1306,14 @@ export function isDesktopBotClearCommand(text: string): boolean {
 
 export function clearedBotMessages(messages: DesktopBotMessage[]): DesktopBotMessage[] {
     return messages.filter(message => message.pending || message.queued);
+}
+
+// persistedBotMessages reads only the durable local transcript. The memory
+// fallback keeps a quota-failed session usable, but it disappears on reload;
+// delivery acknowledgement must not treat that fallback as persistence.
+export function persistedBotMessages(userId: string, botId: string): DesktopBotMessage[] {
+    const items = readMessages()[desktopUserKey(userId)]?.[botId];
+    return Array.isArray(items) ? items : [];
 }
 
 export function messagesForBot(userId: string, botId: string): DesktopBotMessage[] {
@@ -1417,8 +1480,10 @@ function pendingBotIndex(current: DesktopBotMessage[], requestId: string): numbe
             const item = current[i];
             if (item.role === 'assistant' && item.pending && item.requestId === requestId) return i;
         }
-        // This request already belongs to an earlier message in the same browser.
-        if (current.some(item => item.requestId === requestId)) return -1;
+        // A named result must never inherit an unrelated unbound pending row.
+        // Legacy unbound rows are only a fallback for results that carry no
+        // correlation key at all.
+        return -1;
     }
     for (let i = current.length - 1; i >= 0; i--) {
         const item = current[i];
@@ -1547,15 +1612,15 @@ export function applySupplementOutcomes(userId: string, botId: string, runId: st
 // or wipes still waits for the one button. An execute turn is already that button.
 const DESKTOP_BOT_INSTALL_WORD = /(?:^|[^a-z])install(?:[^a-z]|$)/i;
 
-export const DESKTOP_BOT_NOT_PRIMARY = '我不能去叫别的 Bot。你跟主 Bot 说，或者直接打开那个 Bot。';
+export const DESKTOP_BOT_NOT_PRIMARY = '我不能去叫别的 MBot。你跟主 MBot 说，或者直接打开那个 MBot。';
 
 // The line a target bot's chat shows when Hub (not this window) started a
 // delegated order: it runs on the server and finishes with MaClaw closed.
 export function desktopBotHubStartedText(runId: string): string {
     const run = (runId || '').trim();
     return run
-        ? `已在服务器上开始做这件（${run}），关掉 MaClaw 也会继续，做完结果会交回主 Bot。`
-        : '已在服务器上开始做这件，关掉 MaClaw 也会继续，做完结果会交回主 Bot。';
+        ? `已在服务器上开始做这件（${run}），关掉 MaClaw 也会继续，做完结果会交回主 MBot。`
+        : '已在服务器上开始做这件，关掉 MaClaw 也会继续，做完结果会交回主 MBot。';
 }
 
 export type DesktopBotConfirm = 'install' | 'confirm' | 'none';
@@ -1608,15 +1673,15 @@ export function desktopBotWorkingLabel(asking: string, activity: string): string
 export function desktopBotAskingLabel(target: string, bots: Array<{ id: string; title: string }>): string {
     const raw = (target || '').trim();
     const lower = raw.toLowerCase();
-    if (!raw || lower === 'all' || raw === '*' || raw === '所有' || lower === '所有bot' || raw === '所有的bot') return '这些 Bot';
+    if (!raw || lower === 'all' || raw === '*' || raw === '所有' || lower === '所有bot' || raw === '所有的bot') return '这些 MBot';
     const named = bots.find(bot => bot.id === raw);
-    return (named?.title || raw).trim() || '这些 Bot';
+    return (named?.title || raw).trim() || '这些 MBot';
 }
 
 export function desktopBotCrossTargetText(kind: string, text: string): string {
     const body = (text || '').trim();
-    if (kind === 'notify') return `主 Bot 说：${body}`;
-    return `主 Bot 交代：${body}`;
+    if (kind === 'notify') return `主 MBot 说：${body}`;
+    return `主 MBot 交代：${body}`;
 }
 
 const NOTICE_KEY = 'maclaw.desktopBotNotices.v1';

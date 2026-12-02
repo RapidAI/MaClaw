@@ -18,6 +18,16 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/tool"
 )
 
+func TestTrustedSSHUnobservedReconnectFailureNamesSSH(t *testing.T) {
+	err := trustedSSHUnobservedError(nil, nil, nil)
+	if err == nil || strings.Contains(err.Error(), "ssh_connect") || strings.Contains(err.Error(), "action=") || strings.Contains(err.Error(), "force_new") {
+		t.Fatalf("reconnect failure = %v", err)
+	}
+	if !strings.Contains(err.Error(), "trusted_ssh_outcome_unobserved") || !strings.Contains(err.Error(), "ssh") || !strings.Contains(err.Error(), "host") {
+		t.Fatalf("reconnect failure = %v", err)
+	}
+}
+
 func TestTrustedSSHWaitResultKeepsFinishedOutput(t *testing.T) {
 	got, err := trustedSSHWaitResult([]string{"ok", "root@host:~#"}, remote.SessionRunning, context.DeadlineExceeded, "")
 	if err != nil || got != "ok\nroot@host:~#" {

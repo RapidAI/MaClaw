@@ -27,7 +27,6 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/remote"
 )
 
-const defaultMaxFileSize int64 = 50 << 20 // 50MB
 const maxReadableKnowledgeSourcesPerScope = 5000
 const maxKnowledgeArchiveFiles = 2000
 const maxKnowledgeUploadFiles = 20
@@ -44,7 +43,7 @@ func resolveKnowledgeMaxFileSize() int64 {
 			return n
 		}
 	}
-	return defaultMaxFileSize
+	return knowledge.DefaultMaxUploadBytes
 }
 
 // knowledgeMaxUploadSize is resolved once at init time.
@@ -182,7 +181,7 @@ func knowledgeMultipartRequestLimit(fileLimit int64) int64 {
 
 func knowledgeMultipartRequestLimitForFiles(fileLimit int64, fileCount int) int64 {
 	if fileLimit <= 0 {
-		fileLimit = defaultMaxFileSize
+		fileLimit = knowledge.DefaultMaxUploadBytes
 	}
 	if fileCount <= 0 {
 		fileCount = 1
@@ -361,6 +360,7 @@ func (s *HTTPServer) handleKnowledgeImportText(w http.ResponseWriter, r *http.Re
 		Title     string `json:"title"`
 		TopicHint string `json:"topic_hint"`
 		Labels    string `json:"labels"`
+		Kind      string `json:"kind"`
 	}
 	if err := readJSONBody(r, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactSupportBundleText(s.svc.DataRoot(), err.Error())})
@@ -378,6 +378,7 @@ func (s *HTTPServer) handleKnowledgeImportText(w http.ResponseWriter, r *http.Re
 	source, err := store.SaveText(ctx, knowledge.TextSaveRequest{
 		Text:      req.Text,
 		Title:     req.Title,
+		Kind:      req.Kind,
 		OwnerID:   p.UserID,
 		TenantID:  p.TenantID,
 		TopicHint: req.TopicHint,
@@ -430,7 +431,7 @@ func saveKnowledgeMultipartFile(tmpDir, patternPrefix string, header *multipart.
 		return uploadedKnowledgeFile{}, fmt.Errorf("file field is required")
 	}
 	if maxFileSize <= 0 {
-		maxFileSize = defaultMaxFileSize
+		maxFileSize = knowledge.DefaultMaxUploadBytes
 	}
 	if header.Size > maxFileSize {
 		return uploadedKnowledgeFile{}, fmt.Errorf("file too large: maximum is %d bytes", maxFileSize)

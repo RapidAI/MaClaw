@@ -483,6 +483,7 @@ func (a *App) mcpCreateTaskBody(ctx context.Context, args mcpCreateArgs, prompt 
 	}
 	if providerName != "" {
 		a.mcpRememberPin(created.ProjectPath, providerName, model)
+		a.mcpSyncTaskLLMPin(created.ProjectPath, providerName, model)
 	}
 	if prompt == "" {
 		mark := a.mcpConversationMark(view.ProjectPath)
@@ -552,6 +553,7 @@ func (a *App) mcpCreateRemoteTask(ctx context.Context, args mcpCreateArgs, promp
 	}
 	if providerName != "" {
 		a.mcpRememberPin(created.ProjectPath, providerName, model)
+		a.mcpSyncTaskLLMPin(created.ProjectPath, providerName, model)
 	}
 	a.recordMCPAccess(ctx, "create_task", view.Name, created.ProjectPath)
 	if accept != nil {
@@ -574,7 +576,14 @@ func (a *App) mcpCreateCloudDirectoryTask(ctx context.Context, args mcpCreateArg
 	id := strings.TrimSpace(args.CloudWorkspaceID)
 	opts := TaskCreateOptions{Name: name, Mode: "cloud", CloudWorkspaceID: id}
 	if providerName != "" && model != "" {
-		opts.LLMProviderID = providerName
+		// CreateTaskUnified validates the pair by provider ID, but the MCP
+		// resolution hands back the display name — mapping it first, or every
+		// named-provider create fails 找不到这个服务商. A failed mapping keeps
+		// the name so the validation error still names the provider.
+		opts.LLMProviderID = a.mcpProviderIDForName(providerName)
+		if opts.LLMProviderID == "" {
+			opts.LLMProviderID = providerName
+		}
 		opts.LLMModel = model
 	}
 	created, err := a.mcpCreateCloudWorkspace(opts)
@@ -603,6 +612,7 @@ func (a *App) mcpCreateCloudDirectoryTask(ctx context.Context, args mcpCreateArg
 	}
 	if providerName != "" {
 		a.mcpRememberPin(created.ProjectPath, providerName, model)
+		a.mcpSyncTaskLLMPin(created.ProjectPath, providerName, model)
 	}
 	a.recordMCPAccess(ctx, "create_task", view.Name, created.ProjectPath)
 	if accept != nil {
@@ -1547,6 +1557,9 @@ func (a *App) mcpSendCommand(ctx context.Context, projectPath, command, confirma
 			return mcpTaskView{}, err
 		}
 		view = mcpStampCommandModel(view, name, chosen)
+		// The chip reads the stored task pin, not the round, so the model
+		// change must land there too or the composer keeps the old name.
+		a.mcpSyncTaskLLMPin(view.ProjectPath, name, chosen)
 	}
 	return a.mcpStartPrompt(ctx, view, command, wait, false, func(path string) {
 		accept(path)

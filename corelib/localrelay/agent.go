@@ -248,8 +248,8 @@ func firstNonEmpty(v ...string) string {
 	return ""
 }
 
-var errFilesOff = &Err{Code: CodeDisabled, Message: "bots may not use files on this computer: it is turned off in Bot 管理 → 设置 → 本地访问"}
-var errNetOff = &Err{Code: CodeDisabled, Message: "bots may not reach this computer's network: it is turned off in Bot 管理 → 设置 → 本地访问"}
+var errFilesOff = &Err{Code: CodeDisabled, Message: "bots may not use files on this computer: it is turned off in MBot管理 → 设置 → 本地访问"}
+var errNetOff = &Err{Code: CodeDisabled, Message: "bots may not reach this computer's network: it is turned off in MBot管理 → 设置 → 本地访问"}
 
 func (a *Agent) handle(ctx context.Context, stream net.Conn, req Request) error {
 	s := a.settings()
@@ -412,7 +412,7 @@ func (a *Agent) writeFolder(s Settings, req Request) (string, error) {
 	botFolder := s.BotFolder(req.BotName, req.BotID)
 	if folder == "" {
 		if botFolder == "" {
-			return "", &Err{Code: CodeDenied, Message: "no writable folder is allowed on this computer; add one in Bot 管理 → 设置 → 本地访问"}
+			return "", &Err{Code: CodeDenied, Message: "no writable folder is allowed on this computer; add one in MBot管理 → 设置 → 本地访问"}
 		}
 		folder = botFolder
 	}

@@ -26,7 +26,7 @@ export class BotsPageErrorBoundary extends Component<Props, State> {
         const lang = this.props.lang;
         return (
             <div className="desktop-bot-workspace__crash" data-testid="bots-page-crash" role="alert" style={{ padding: 24 }}>
-                <p>{localizeText(lang, 'The Bot page hit an error and was stopped.', 'Bot 页面出错了，已停下。')}</p>
+                <p>{localizeText(lang, 'The MBot page hit an error and was stopped.', 'MBot 页面出错了，已停下。')}</p>
                 <button type="button" onClick={() => this.setState(prev => ({ error: null, retry: prev.retry + 1 }))}>{localizeText(lang, 'Try again', '重试')}</button>
             </div>
         );

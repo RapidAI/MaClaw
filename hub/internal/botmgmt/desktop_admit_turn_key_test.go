@@ -25,6 +25,7 @@ type turnKeySrv struct {
 	// message — media MaClawSrv still holds after the ledger forgot it.
 	attachments string
 	blinks      int
+	postBlinks  int
 	// runReads counts every read of this bot's run. Two watchers polling
 	// the same run double this number, which is how a doubled settle is
 	// observed without reaching into the service.
@@ -70,8 +71,19 @@ func (s *turnKeySrv) handler(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/messages"):
 		raw, _ := io.ReadAll(r.Body)
 		s.mu.Lock()
-		s.messages = append(s.messages, string(raw))
+		blink := s.postBlinks > 0
+		if blink {
+			s.postBlinks--
+		}
+		if !blink {
+			s.messages = append(s.messages, string(raw))
+		}
 		s.mu.Unlock()
+		if blink {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(`{"message":"message gateway blink"}`))
+			return
+		}
 		w.WriteHeader(http.StatusAccepted)
 		_, _ = w.Write([]byte(`{"async":true,"run":{"id":"run_turn","status":"running"}}`))
 	default:

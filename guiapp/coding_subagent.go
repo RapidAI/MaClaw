@@ -57,6 +57,7 @@ import (
 	corememory "github.com/RapidAI/CodeClaw/corelib/memory"
 	"github.com/RapidAI/CodeClaw/corelib/textutil"
 	"github.com/RapidAI/CodeClaw/corelib/tool"
+	"github.com/RapidAI/CodeClaw/corelib/toolresult"
 	v2 "github.com/RapidAI/CodeClaw/corelib/workflow/v2"
 )
 
@@ -480,8 +481,6 @@ const (
 	codingToolOutcomeBlocked codingToolOutcome = "blocked"
 	codingToolOutcomeTimeout codingToolOutcome = "timeout"
 )
-
-const codingSubAgentInlineContentLimit = 1800
 
 type codingToolExecutionResult struct {
 	Text                          string
@@ -1285,6 +1284,7 @@ type codingSubAgentCallbacks struct {
 	// spilled. The next request renders read_tool_result so the model can page
 	// the original.
 	spilledToolResultReader atomic.Bool
+	argumentSpills          argumentSpillNotes
 
 	// qualityGateEnabled is resolved once per task. Nil means the prompt and
 	// audit read the current setting; a set pointer keeps them in agreement.
@@ -2702,13 +2702,30 @@ func (c *codingSubAgentCallbacks) executeToolStructuredCanonical(name, argsJSON 
 	return agent.ToolExecutionResult{Result: result.Text, Outcome: outcome}
 }
 
+func (c *codingSubAgentCallbacks) RepairStoredToolCallArguments(argsJSON string) (string, string, bool) {
+	if c == nil || c.subagent == nil || c.subagent.handler == nil {
+		return "", "", false
+	}
+	sessionKey := c.subagent.handler.currentRuntimeOrLegacyPolicyOwnerID()
+	return toolresult.RecoverProjectedArgumentHandle(argsJSON, sessionKey, "")
+}
+
+func (c *codingSubAgentCallbacks) ToolCallArgumentNote(callID string) string {
+	if c == nil {
+		return ""
+	}
+	return c.argumentSpills.get(callID)
+}
+
 func (c *codingSubAgentCallbacks) ProjectToolCallArguments(conversation []interface{}, history []agent.ConversationEntry, call llm.ToolCall) ([]interface{}, []agent.ConversationEntry) {
 	if c == nil || c.subagent == nil || c.subagent.handler == nil {
 		return conversation, history
 	}
 	handler := c.subagent.handler
-	conversation, history = handler.projectOversizedToolCallArguments(conversation, history, call, handler.currentRuntimeOrLegacyPolicyOwnerID(), call.ID, nil)
-	noteSpilledCodingToolResult(&c.spilledToolResultReader, projectedToolCallArguments(history, call.ID))
+	var note string
+	conversation, history, note = handler.projectOversizedToolCallArguments(conversation, history, call, handler.currentRuntimeOrLegacyPolicyOwnerID(), "", call.ID, nil)
+	c.argumentSpills.remember(call.ID, note)
+	noteSpilledCodingToolResult(&c.spilledToolResultReader, note)
 	return conversation, history
 }
 
@@ -3741,7 +3758,7 @@ func rejectInvalidCodingSubAgentToolArguments(name, argsJSON string) (codingTool
 	}
 	err := json.Unmarshal([]byte(args), &map[string]interface{}{})
 	result := invalidCodingSubAgentToolArgumentsResult(name, args, err)
-	log.Printf("[coding-subagent] rejected invalid tool arguments tool=%q args_len=%d hint=%q", strings.TrimSpace(name), len(args), codingSubAgentToolArgumentHint(err, args))
+	log.Printf("[coding-subagent] rejected invalid tool arguments tool=%q args_len=%d hint=%q", strings.TrimSpace(name), len(args), codingSubAgentToolArgumentHint(name, err, args))
 	return result, true
 }
 
@@ -3752,7 +3769,7 @@ func codingSubAgentToolArgumentsAreObject(args string) bool {
 
 func invalidCodingSubAgentToolArgumentsResult(name, argsJSON string, err error) codingToolExecutionResult {
 	args := strings.TrimSpace(argsJSON)
-	hint := codingSubAgentToolArgumentHint(err, args)
+	hint := codingSubAgentToolArgumentHint(name, err, args)
 	text := fmt.Sprintf("Error: tool call %q has invalid JSON object arguments. The tool was not executed. Regenerate the same tool call with complete valid JSON object arguments.", name)
 	if err != nil {
 		text += fmt.Sprintf(" Parse error: %s.", err.Error())
@@ -3760,9 +3777,25 @@ func invalidCodingSubAgentToolArgumentsResult(name, argsJSON string, err error) 
 	if hint != "" {
 		text += " " + hint
 	}
-	text += fmt.Sprintf(" If the content is large, split it into smaller chunks: write_file uses mode=\"overwrite\" for the first chunk and mode=\"append\" for later chunks; edit_file/edit_lines content fields must stay under %d characters per call.", codingSubAgentInlineContentLimit)
+	text += codingSubAgentInvalidJSONSizeHint(name)
 	text = appendCodingSubAgentArgumentExample(text, name)
 	return codingToolExecutionResult{Text: text, Outcome: codingToolOutcomeFailed}
+}
+
+// codingSubAgentInvalidJSONSizeHint tells a truncated write how to stay
+// inside the model's output window. A parsed edit has no content cap, so an
+// invalid edit is told to resend the whole call. Telling it to stay under a
+// character budget makes the model split a replacement the executor would
+// have applied.
+func codingSubAgentInvalidJSONSizeHint(name string) string {
+	switch canonicalCodingSubAgentToolName(name) {
+	case "write_file":
+		return " If the content is large, split it into smaller chunks: write_file uses mode=\"overwrite\" for the first chunk and mode=\"append\" for later chunks."
+	case "edit_file", "edit_lines":
+		return " edit_file and edit_lines have no content-length limit. Regenerate this edit as one complete JSON object."
+	default:
+		return ""
+	}
 }
 
 func appendCodingSubAgentArgumentExample(text, name string) string {
@@ -3839,12 +3872,11 @@ func codingSubAgentToolArgumentAliasHint(name string) string {
 	}
 }
 
-func codingSubAgentToolArgumentHint(err error, args string) string {
-	hint := ""
-	if err != nil {
-		hint = classifyToolArgumentError(err, args).Hint()
+func codingSubAgentToolArgumentHint(name string, err error, args string) string {
+	if err == nil {
+		return ""
 	}
-	return hint
+	return classifyToolArgumentError(err, args).hintFor(canonicalCodingSubAgentToolName(name))
 }
 
 func normalizeCodingSubAgentToolArguments(argsJSON string) string {
@@ -19468,6 +19500,7 @@ func buildCodingSubAgentSystemPrompt(task *TaskItem, projectPath, reqCtx, design
 
 ## Tool-call JSON reliability
 - Keep every tool_call arguments JSON complete and valid. If write_file content exceeds about 6000 chars, split it into chunks: first mode="overwrite", then mode="append".
+- edit_file and edit_lines have no content-length limit. Pass the complete replacement in one call. If that JSON is incomplete, regenerate the same edit as one complete JSON object.
 - Prefer edit_file or edit_lines for existing files. Use write_file only for new files, or TEST_REPORT.md append entries when the user or repo workflow explicitly asks for a report.
 - If write_file JSON was invalid/incomplete, retry smaller chunks. Treat tool error text as authoritative recovery guidance; do not repeat an identical failed tool call or command. If the same target fails, change the approach before retrying.
 
@@ -20377,13 +20410,17 @@ func applyCodingSubAgentToolHints(fn map[string]interface{}) {
 		// Do NOT set maxLength for write_file — it causes models to avoid calling the tool for long content.
 		setCodingSubAgentToolPropDescription(props, "mode", "Write mode: overwrite for first chunk, append for later chunks.")
 	case "edit_file":
-		setCodingSubAgentToolPropDescription(props, "old_string", fmt.Sprintf("Exact passage to replace, including indentation. CR, LF, and CRLF match as the same line break; the file's newline convention is preserved. Keep under %d characters; use edit_lines for large edits.", codingSubAgentInlineContentLimit))
-		setCodingSubAgentToolPropMaxLength(props, "old_string", codingSubAgentInlineContentLimit)
-		setCodingSubAgentToolPropDescription(props, "new_string", fmt.Sprintf("Replacement text. Keep under %d characters; split large edits into multiple small calls.", codingSubAgentInlineContentLimit))
-		setCodingSubAgentToolPropMaxLength(props, "new_string", codingSubAgentInlineContentLimit)
+		// Do NOT set maxLength. A schema cap makes models refuse a complete
+		// edit and split or switch tools, while the executor applies any
+		// parsed replacement. Truncated JSON is recovered at the stream
+		// layer. Clear a cap copied from the core registry.
+		setCodingSubAgentToolPropDescription(props, "old_string", "Exact passage to replace, including indentation. CR, LF, and CRLF match as the same line break; the file's newline convention is preserved. No length limit.")
+		clearCodingSubAgentToolPropMaxLength(props, "old_string")
+		setCodingSubAgentToolPropDescription(props, "new_string", "Replacement text. No length limit; pass the complete replacement in one call.")
+		clearCodingSubAgentToolPropMaxLength(props, "new_string")
 	case "edit_lines":
-		setCodingSubAgentToolPropDescription(props, "content", fmt.Sprintf("New content for replace/insert. Keep under %d characters; split large edits into multiple small calls.", codingSubAgentInlineContentLimit))
-		setCodingSubAgentToolPropMaxLength(props, "content", codingSubAgentInlineContentLimit)
+		setCodingSubAgentToolPropDescription(props, "content", "New content for replace/insert. No length limit.")
+		clearCodingSubAgentToolPropMaxLength(props, "content")
 	case "ocr_recognize":
 		fn["description"] = "Recognize text in an image with the built-in local PP-OCRv6 engine (offline). Use it for screenshots, diagnostic images, scanned image pages, or mode=formula for one printed formula image; do not install or invoke Python OCR. Provide image_path (project-relative accepted) or image_base64. A scanned PDF requires output_path in a writable turn and is processed in batches; continue at the start_page named in each result. Use output_path only for large/PDF transcripts."
 	}
@@ -20427,21 +20464,15 @@ func setCodingSubAgentToolPropDescription(props map[string]interface{}, propName
 	}
 }
 
-func setCodingSubAgentToolPropMaxLength(props map[string]interface{}, propName string, maxLength int) {
+func clearCodingSubAgentToolPropMaxLength(props map[string]interface{}, propName string) {
 	if props == nil {
 		return
 	}
-	switch prop := props[propName].(type) {
-	case map[string]interface{}:
-		prop["maxLength"] = maxLength
-	case map[string]string:
-		next := make(map[string]interface{}, len(prop)+1)
-		for key, value := range prop {
-			next[key] = value
-		}
-		next["maxLength"] = maxLength
-		props[propName] = next
+	prop, ok := props[propName].(map[string]interface{})
+	if !ok {
+		return
 	}
+	delete(prop, "maxLength")
 }
 
 func keepCodingSubAgentToolPropertyDescription(toolName, propName string) bool {

@@ -144,6 +144,9 @@ func TestBuildCodingSubAgentSystemPrompt_Minimal(t *testing.T) {
 	if !strings.Contains(prompt, "Tool-call JSON reliability") || !strings.Contains(prompt, "split it into chunks") || !strings.Contains(prompt, `mode="append"`) {
 		t.Error("prompt should instruct subagent to keep tool-call JSON valid and split large write_file content")
 	}
+	if !strings.Contains(prompt, "edit_file and edit_lines have no content-length limit") || !strings.Contains(prompt, "one complete JSON object") {
+		t.Error("prompt should tell the subagent an edit is one complete call")
+	}
 	if !strings.Contains(prompt, "tool error text as authoritative recovery guidance") || !strings.Contains(prompt, "do not repeat an identical failed tool call or command") || !strings.Contains(prompt, "change the approach before retrying") {
 		t.Error("prompt should instruct subagent to recover from tool errors instead of repeating failed calls")
 	}
@@ -1635,7 +1638,7 @@ func TestBuildCodingToolDefinitions_OnlyCodingTools(t *testing.T) {
 func TestBuildCodingToolDefinitions_WriteFileKeepsChunkingHints(t *testing.T) {
 	tools := buildCodingToolDefinitionsFallback()
 	assertCodingWriteFileKeepsChunkingHints(t, tools)
-	assertCodingEditToolsKeepChunkingHints(t, tools)
+	assertCodingEditToolsHaveNoContentCap(t, tools)
 }
 func TestBuildCodingToolDefinitions_BashDescribesSubAgentGuardrails(t *testing.T) {
 	for name, tools := range map[string][]map[string]interface{}{
@@ -1688,6 +1691,7 @@ func TestBuildCodingToolDefinitions_ReadFileExposesLineRangeHints(t *testing.T) 
 func TestBuildCodingToolDefinitionsFromRegistry_WriteFileKeepsChunkingHints(t *testing.T) {
 	tools := buildCodingToolDefinitionsFromRegistry(&IMMessageHandler{})
 	assertCodingWriteFileKeepsChunkingHints(t, tools)
+	assertCodingEditToolsHaveNoContentCap(t, tools)
 }
 
 func TestLoopCycleBuildTools_WriteFileKeepsChunkingHints(t *testing.T) {
@@ -1704,8 +1708,23 @@ func TestLoopCycleBuildTools_WriteFileKeepsChunkingHints(t *testing.T) {
 	}
 
 	prompt := cb.BuildSystemPrompt("fix", true)
-	if !strings.Contains(prompt, "1800") || !strings.Contains(prompt, "overwrite + append") {
-		t.Fatalf("loop cycle prompt should include write_file chunking hint, got %q", prompt)
+	if strings.Contains(prompt, "1800") {
+		t.Fatalf("loop cycle prompt must not cap edit size, got %q", prompt)
+	}
+	if !strings.Contains(prompt, "overwrite + append") || !strings.Contains(prompt, "no length limit") {
+		t.Fatalf("loop cycle prompt should keep the write_file chunk hint and an uncapped edit, got %q", prompt)
+	}
+	edit := codingToolDefinitionForTest(t, tools, "edit_file")
+	editParams, _ := edit["parameters"].(map[string]interface{})
+	editProps, _ := editParams["properties"].(map[string]interface{})
+	for _, propName := range []string{"old_content", "new_content"} {
+		desc := codingToolPropDescriptionForTest(editProps[propName])
+		if strings.Contains(desc, "1800") || strings.Contains(strings.ToLower(desc), "split") || !strings.Contains(desc, "No length limit") {
+			t.Fatalf("loop cycle edit_file %s description = %q", propName, desc)
+		}
+		if got := codingToolPropMaxLengthForTest(editProps[propName]); got != 0 {
+			t.Fatalf("loop cycle edit_file %s maxLength = %d, want none", propName, got)
+		}
 	}
 }
 
@@ -1740,7 +1759,7 @@ func assertCodingWriteFileKeepsChunkingHints(t *testing.T, tools []map[string]in
 	}
 }
 
-func assertCodingEditToolsKeepChunkingHints(t *testing.T, tools []map[string]interface{}) {
+func assertCodingEditToolsHaveNoContentCap(t *testing.T, tools []map[string]interface{}) {
 	t.Helper()
 	byName := map[string]map[string]interface{}{}
 	for _, tool := range tools {
@@ -1753,16 +1772,26 @@ func assertCodingEditToolsKeepChunkingHints(t *testing.T, tools []map[string]int
 	if editFile == nil {
 		t.Fatal("missing edit_file tool")
 	}
+	editDesc, _ := editFile["description"].(string)
+	if strings.Contains(editDesc, "1800") || strings.Contains(strings.ToLower(editDesc), "split") {
+		t.Fatalf("edit_file description must not cap or split a complete edit, got %q", editDesc)
+	}
 	editFileParams, _ := editFile["parameters"].(map[string]interface{})
 	editFileProps, _ := editFileParams["properties"].(map[string]interface{})
 	for _, propName := range []string{"old_string", "new_string"} {
 		desc := codingToolPropDescriptionForTest(editFileProps[propName])
-		if !strings.Contains(desc, "1800") {
-			t.Fatalf("edit_file %s description should keep chunking hint, got %q", propName, desc)
+		if strings.Contains(desc, "1800") || strings.Contains(strings.ToLower(desc), "split") {
+			t.Fatalf("edit_file %s description must not cap or split a complete edit, got %q", propName, desc)
 		}
-		if got := codingToolPropMaxLengthForTest(editFileProps[propName]); got != codingSubAgentInlineContentLimit {
-			t.Fatalf("edit_file %s maxLength = %d, want %d", propName, got, codingSubAgentInlineContentLimit)
+		if !strings.Contains(desc, "No length limit") {
+			t.Fatalf("edit_file %s description = %q", propName, desc)
 		}
+		if got := codingToolPropMaxLengthForTest(editFileProps[propName]); got != 0 {
+			t.Fatalf("edit_file %s maxLength = %d, want none", propName, got)
+		}
+	}
+	if !strings.Contains(codingToolPropDescriptionForTest(editFileProps["old_string"]), "CR, LF, and CRLF") {
+		t.Fatal("edit_file old_string must keep newline equivalence")
 	}
 	editLines := byName["edit_lines"]
 	if editLines == nil {
@@ -1771,11 +1800,11 @@ func assertCodingEditToolsKeepChunkingHints(t *testing.T, tools []map[string]int
 	editLinesParams, _ := editLines["parameters"].(map[string]interface{})
 	editLinesProps, _ := editLinesParams["properties"].(map[string]interface{})
 	desc := codingToolPropDescriptionForTest(editLinesProps["content"])
-	if !strings.Contains(desc, "1800") || !strings.Contains(desc, "split") {
-		t.Fatalf("edit_lines content description should keep chunking hint, got %q", desc)
+	if strings.Contains(desc, "1800") || strings.Contains(strings.ToLower(desc), "split") || !strings.Contains(desc, "No length limit") {
+		t.Fatalf("edit_lines content description = %q", desc)
 	}
-	if got := codingToolPropMaxLengthForTest(editLinesProps["content"]); got != codingSubAgentInlineContentLimit {
-		t.Fatalf("edit_lines content maxLength = %d, want %d", got, codingSubAgentInlineContentLimit)
+	if got := codingToolPropMaxLengthForTest(editLinesProps["content"]); got != 0 {
+		t.Fatalf("edit_lines content maxLength = %d, want none", got)
 	}
 }
 
@@ -1850,8 +1879,11 @@ func TestRejectInvalidCodingSubAgentToolArgumentsDetectsContentPayloadTruncation
 	if !rejected {
 		t.Fatal("expected content-bearing truncated JSON arguments to be rejected")
 	}
-	if !strings.Contains(result.Text, "appears truncated") || !strings.Contains(result.Text, "edit_file/edit_lines") {
+	if !strings.Contains(result.Text, "appears truncated") || !strings.Contains(result.Text, "no content-length limit") {
 		t.Fatalf("result should include truncated edit guidance: %q", result.Text)
+	}
+	if strings.Contains(result.Text, "1800") || strings.Contains(result.Text, "split it into smaller chunks") || strings.Contains(result.Text, "Split large write_file") {
+		t.Fatalf("a truncated edit must not be told to shrink or split: %q", result.Text)
 	}
 }
 
@@ -7417,6 +7449,42 @@ func TestHasUnquotedWindowsCmdSyntax(t *testing.T) {
 		if got := hasUnquotedWindowsCmdSyntax(tc.command); got != tc.want {
 			t.Fatalf("hasUnquotedWindowsCmdSyntax(%q) = %v, want %v", tc.command, got, tc.want)
 		}
+	}
+}
+
+func TestExecuteCodingBashWindowsKeepsQuotesOnCmdContinuation(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("cmd.exe quote handling is Windows-specific")
+	}
+
+	quoted := executeCodingBash(map[string]interface{}{
+		"command": `echo "hello world" || echo fallback-ran`,
+	}, nil)
+	if quoted.Kind != codingCommandResultOK {
+		t.Fatalf("quoted cmd echo should succeed, got %#v", quoted)
+	}
+	if strings.Contains(quoted.Text, `\"`) || strings.Contains(quoted.Text, "fallback-ran") || !strings.Contains(quoted.Text, "hello world") {
+		t.Fatalf("quoted cmd echo lost its quotes or ran the fallback: %q", quoted.Text)
+	}
+
+	continued := executeCodingBash(map[string]interface{}{
+		"command": "echo \"hello world\" ^\r\n|| echo fallback-ran",
+	}, nil)
+	if continued.Kind != codingCommandResultOK {
+		t.Fatalf("continued quoted cmd echo should succeed, got %#v", continued)
+	}
+	if strings.Contains(continued.Text, `\"`) || strings.Contains(continued.Text, "fallback-ran") || !strings.Contains(continued.Text, "hello world") {
+		t.Fatalf("continued quoted cmd echo lost its quotes or ran the fallback: %q", continued.Text)
+	}
+
+	pathCmd := executeCodingBash(map[string]interface{}{
+		"command": `"C:\Windows\System32\cmd.exe" /c echo quoted-path || echo fallback-ran`,
+	}, nil)
+	if pathCmd.Kind != codingCommandResultOK {
+		t.Fatalf("quoted cmd path should succeed, got %#v", pathCmd)
+	}
+	if strings.Contains(pathCmd.Text, "not recognized") || strings.Contains(pathCmd.Text, "fallback-ran") || !strings.Contains(pathCmd.Text, "quoted-path") {
+		t.Fatalf("quoted cmd path was not executed: %q", pathCmd.Text)
 	}
 }
 

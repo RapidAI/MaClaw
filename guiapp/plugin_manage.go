@@ -166,12 +166,8 @@ func (a *App) pluginSupervisor() *plugin.GoModuleSupervisor {
 	return a.goModule.supervisor
 }
 
-// ListGoPlugins lists installed go_module trees. The switch hides the page,
-// and a closed switch returns an empty list without scanning.
+// ListGoPlugins lists installed go_module trees.
 func (a *App) ListGoPlugins(projectDir string) ([]GoPluginInfo, error) {
-	if !pluginsFeatureEnabled(ptrConfig(pluginHostConfig(a))) {
-		return []GoPluginInfo{}, nil
-	}
 	userRoot, projectRoot := goModuleInstallRoots(projectDir)
 	rows := plugin.ScanInstalled(userRoot, projectRoot, a.pluginTrust())
 	out := make([]GoPluginInfo, 0, len(rows))
@@ -208,19 +204,13 @@ type GoPluginCatalogInstallRequest struct {
 // It does not download a zip and it does not call the admin catalog.
 func (a *App) ListGoPluginCatalog() ([]GoPluginCatalogRow, error) {
 	cfg := pluginHostConfig(a)
-	if !pluginsFeatureEnabled(&cfg) {
-		return []GoPluginCatalogRow{}, nil
-	}
 	return listGoPluginCatalogRows(cfg)
 }
 
 // InstallGoPlugin copies a local source and stops when the hash is untrusted.
-// Enterprise policy runs first. A closed switch does not copy or compile.
+// Enterprise policy runs first.
 func (a *App) InstallGoPlugin(req GoPluginInstallRequest) (GoPluginInstallResult, error) {
 	cfg := pluginHostConfig(a)
-	if !pluginsFeatureEnabled(&cfg) {
-		return GoPluginInstallResult{Error: "plugins_disabled"}, nil
-	}
 	if reason, blocked := cfg.CapabilityMarketPolicy.RejectNonEnterpriseInstall("local", cfg.RemoteHubURL); blocked {
 		return GoPluginInstallResult{Error: reason}, nil
 	}
@@ -255,10 +245,6 @@ func (a *App) InstallGoPlugin(req GoPluginInstallRequest) (GoPluginInstallResult
 
 // ConfirmGoPluginTrust grants the declared advanced names, then compiles.
 func (a *App) ConfirmGoPluginTrust(name, scope, sourceSHA256, projectDir string) (GoPluginInstallResult, error) {
-	cfg := pluginHostConfig(a)
-	if !pluginsFeatureEnabled(&cfg) {
-		return GoPluginInstallResult{Error: "plugins_disabled"}, nil
-	}
 	root, err := a.goPluginRoot(name, scope, projectDir)
 	if err != nil {
 		return GoPluginInstallResult{Error: err.Error()}, nil
@@ -282,10 +268,6 @@ func (a *App) DisableGoPlugin(name, scope, projectDir string) (GoPluginInstallRe
 }
 
 func (a *App) changeGoPluginEnabled(name, scope, projectDir string, enabled bool) (GoPluginInstallResult, error) {
-	cfg := pluginHostConfig(a)
-	if !pluginsFeatureEnabled(&cfg) {
-		return GoPluginInstallResult{Error: "plugins_disabled"}, nil
-	}
 	root, err := a.goPluginRoot(name, scope, projectDir)
 	if err != nil {
 		return GoPluginInstallResult{Error: err.Error()}, nil
@@ -311,10 +293,6 @@ func (a *App) changeGoPluginEnabled(name, scope, projectDir string, enabled bool
 
 // RebuildGoPlugin forces a compile of a trusted tree.
 func (a *App) RebuildGoPlugin(name, scope, projectDir string) (GoPluginInstallResult, error) {
-	cfg := pluginHostConfig(a)
-	if !pluginsFeatureEnabled(&cfg) {
-		return GoPluginInstallResult{Error: "plugins_disabled"}, nil
-	}
 	root, err := a.goPluginRoot(name, scope, projectDir)
 	if err != nil {
 		return GoPluginInstallResult{Error: err.Error()}, nil
@@ -332,10 +310,6 @@ func (a *App) RebuildGoPlugin(name, scope, projectDir string) (GoPluginInstallRe
 
 // RemoveGoPlugin stops the sidecar, drops the trust record, and deletes the install root.
 func (a *App) RemoveGoPlugin(name, scope, projectDir string) error {
-	cfg := pluginHostConfig(a)
-	if !pluginsFeatureEnabled(&cfg) {
-		return errPlugin("plugins_disabled")
-	}
 	root, err := a.goPluginRoot(name, scope, projectDir)
 	if err != nil {
 		return err
@@ -352,9 +326,6 @@ func (a *App) RemoveGoPlugin(name, scope, projectDir string) error {
 
 // TailGoPluginLog returns the install log tail.
 func (a *App) TailGoPluginLog(name, scope, projectDir string) (string, error) {
-	if !pluginsFeatureEnabled(ptrConfig(pluginHostConfig(a))) {
-		return "", errPlugin("plugins_disabled")
-	}
 	root, err := a.goPluginRoot(name, scope, projectDir)
 	if err != nil {
 		return "", err
@@ -364,9 +335,6 @@ func (a *App) TailGoPluginLog(name, scope, projectDir string) (string, error) {
 
 // OpenGoPluginDir reveals the install root. It does not open a plugin UI window.
 func (a *App) OpenGoPluginDir(name, scope, projectDir string) error {
-	if !pluginsFeatureEnabled(ptrConfig(pluginHostConfig(a))) {
-		return errPlugin("plugins_disabled")
-	}
 	root, err := a.goPluginRoot(name, scope, projectDir)
 	if err != nil {
 		return err
@@ -376,9 +344,6 @@ func (a *App) OpenGoPluginDir(name, scope, projectDir string) error {
 
 // OpenGoPluginUserDir reveals the user plugin directory.
 func (a *App) OpenGoPluginUserDir() error {
-	if !pluginsFeatureEnabled(ptrConfig(pluginHostConfig(a))) {
-		return errPlugin("plugins_disabled")
-	}
 	userRoot, _ := goModuleInstallRoots("")
 	return a.ShowItemInFolder(userRoot)
 }
@@ -414,12 +379,9 @@ func goModuleProjectPath(cfg *corelib.AppConfig) string {
 }
 
 // syncInstalledGoModules starts enabled user plugins and the one current
-// project. A closed switch or a missing supervisor does not scan.
+// project. A missing supervisor does not scan.
 func (a *App) syncInstalledGoModules(projectDir string) {
 	if a == nil || a.pluginSupervisor() == nil {
-		return
-	}
-	if !pluginsFeatureEnabled(ptrConfig(pluginHostConfig(a))) {
 		return
 	}
 	sup := a.pluginSupervisor()
@@ -489,10 +451,6 @@ func goPluginInfoFrom(row plugin.InstalledPlugin) GoPluginInfo {
 		UITitle:        row.UITitle,
 		Shadowed:       row.Shadowed,
 	}
-}
-
-func ptrConfig(cfg corelib.AppConfig) *corelib.AppConfig {
-	return &cfg
 }
 
 type pluginCallError string

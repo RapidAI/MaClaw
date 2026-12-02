@@ -473,6 +473,101 @@ func TestSaveConnectionReprovisionsOnURLChange(t *testing.T) {
 	}
 }
 
+func TestSaveConnectionDropsSrvTenantOnURLChange(t *testing.T) {
+	var credPath string
+	newSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-MaClaw-Admin-Secret") != "admin-key" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/admin/tenants":
+			_, _ = w.Write([]byte(`{"items":[{"id":"new-tenant"}]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/admin/tenants/new-tenant/users":
+			_, _ = w.Write([]byte(`{"items":[]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/admin/tenants/new-tenant/users":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id":"u_new"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/admin/tenants/new-tenant/users/u_new/credentials":
+			credPath = r.URL.Path
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id":"cred_new","api_key":"ak_new","api_secret":"sk_new"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer newSrv.Close()
+	oldSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("old server was called: %s %s", r.Method, r.URL.Path)
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer oldSrv.Close()
+	svc, settings := newStubService(newSrv)
+	seedRecord(t, settings, "tenant-a", record{
+		BaseURL:        oldSrv.URL,
+		AdminSecret:    "admin-key",
+		MaClawTenantID: "old-tenant",
+		Connection: &connectionCredential{
+			ID: "cred_old", TenantID: "old-tenant", UserID: "u_old", APIKey: "ak_old", APISecret: "sk_old",
+		},
+	})
+
+	if _, err := svc.SaveConnection(context.Background(), "tenant-a", newSrv.URL, "", false); err != nil {
+		t.Fatalf("SaveConnection: %v", err)
+	}
+	stored := storedRecord(t, settings, "tenant-a")
+	if stored.MaClawTenantID != "new-tenant" || stored.Connection == nil || stored.Connection.TenantID != "new-tenant" {
+		t.Fatalf("stored = %+v credential=%+v path=%s", stored, stored.Connection, credPath)
+	}
+	if !strings.Contains(credPath, "/new-tenant/") || strings.Contains(credPath, "old-tenant") {
+		t.Fatalf("credential path = %q", credPath)
+	}
+}
+
+func TestSaveConnectionHealsTenantMissingOnTheServer(t *testing.T) {
+	var credPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-MaClaw-Admin-Secret") != "admin-key" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/admin/tenants":
+			_, _ = w.Write([]byte(`{"items":[{"id":"new-tenant"}]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/admin/tenants/old-tenant/users":
+			w.WriteHeader(http.StatusNotFound)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/admin/tenants/new-tenant/users":
+			_, _ = w.Write([]byte(`{"items":[]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/admin/tenants/new-tenant/users":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id":"u_new"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/admin/tenants/new-tenant/users/u_new/credentials":
+			credPath = r.URL.Path
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id":"cred_new","api_key":"ak_new","api_secret":"sk_new"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	svc, settings := newStubService(srv)
+	seedRecord(t, settings, "tenant-a", record{
+		BaseURL:        srv.URL,
+		AdminSecret:    "admin-key",
+		MaClawTenantID: "old-tenant",
+	})
+	if _, err := svc.SaveConnection(context.Background(), "tenant-a", srv.URL, "", false); err != nil {
+		t.Fatalf("SaveConnection: %v", err)
+	}
+	stored := storedRecord(t, settings, "tenant-a")
+	if stored.MaClawTenantID != "new-tenant" || stored.Connection == nil || stored.Connection.TenantID != "new-tenant" {
+		t.Fatalf("stored = %+v credential=%+v path=%s", stored, stored.Connection, credPath)
+	}
+	if strings.Contains(credPath, "old-tenant") {
+		t.Fatalf("credential path = %q", credPath)
+	}
+}
+
 func TestCreateBotMintsFromConnectionCredential(t *testing.T) {
 	created, revoked := 0, 0
 	srv := renewalStub(&created, &revoked)

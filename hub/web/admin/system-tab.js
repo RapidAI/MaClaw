@@ -1349,7 +1349,7 @@ async function updateAdminProfile() { const email = document.getElementById('adm
 const MACLAWSRV_I18N = {
   en: {
     title: 'maclawsrv connection',
-    hint: 'Bots and cloud tasks share this maclawsrv. Cloud tasks have no host unless the address is loopback (127.0.0.1 or ::1) and the admin secret is set.',
+    hint: 'MBots and cloud tasks share this maclawsrv. Cloud tasks have no host unless the address is loopback (127.0.0.1 or ::1) and the admin secret is set.',
     url: 'maclawsrv URL',
     admin: 'Admin secret',
     adminHint: 'Paste the MaClawSrv Root Admin API Secret. Saving it provisions the connection account automatically. Leave blank to keep the saved secret.',
@@ -1392,7 +1392,7 @@ const MACLAWSRV_I18N = {
   },
   zh: {
     title: 'maclawsrv \u63a5\u5165',
-    hint: 'Bot \u548c\u4e91\u7aef\u4efb\u52a1\u5171\u7528\u8fd9\u4e00\u4efd\u914d\u7f6e\u3002\u4e91\u7aef\u4efb\u52a1\u53ea\u6709\u5728\u5730\u5740\u662f\u672c\u673a\u56de\u73af\uff08127.0.0.1 \u6216 ::1\uff09\u5e76\u4e14\u4fdd\u5b58\u4e86\u7ba1\u7406\u5bc6\u94a5\u65f6\u624d\u6709\u4efb\u52a1\u5bbf\u4e3b\u3002',
+    hint: 'MBot \u548c\u4e91\u7aef\u4efb\u52a1\u5171\u7528\u8fd9\u4e00\u4efd\u914d\u7f6e\u3002\u4e91\u7aef\u4efb\u52a1\u53ea\u6709\u5728\u5730\u5740\u662f\u672c\u673a\u56de\u73af\uff08127.0.0.1 \u6216 ::1\uff09\u5e76\u4e14\u4fdd\u5b58\u4e86\u7ba1\u7406\u5bc6\u94a5\u65f6\u624d\u6709\u4efb\u52a1\u5bbf\u4e3b\u3002',
     url: 'maclawsrv \u5730\u5740',
     admin: '\u7ba1\u7406\u5bc6\u94a5',
     adminHint: '\u7c98\u8d34 MaClawSrv \u7684 Root Admin API Secret\uff0c\u4fdd\u5b58\u540e\u81ea\u52a8\u521b\u5efa\u8fde\u63a5\u8d26\u53f7\u3002\u7559\u7a7a\u5219\u4e0d\u4fee\u6539\u3002',
@@ -1440,7 +1440,7 @@ function maclawsrvText() {
   return MACLAWSRV_I18N[lang] || MACLAWSRV_I18N.zh;
 }
 
-// Bot settings are tenant-admin routes. A missing profile helper means this
+// MBot settings are tenant-admin routes. A missing profile helper means this
 // file is running outside the admin page, so keep the call working.
 function canManageMaclawsrv() {
   if (typeof adminProfile !== 'function') return true;
@@ -1477,7 +1477,7 @@ async function loadMaclawsrvConnection() {
   applyMaclawsrvI18n();
   const status = document.getElementById('maclawsrvConnectionStatus');
   try {
-    const data = await api('/api/admin/bots/settings');
+    const data = await api('/api/admin/MBots/settings');
     const url = document.getElementById('maclawsrvBaseUrl');
     if (url) {
       url.value = data && data.base_url || '';
@@ -1516,7 +1516,7 @@ async function saveMaclawsrvConnection() {
   const button = document.getElementById('maclawsrvConnectionSaveBtn');
   if (button) button.disabled = true;
   try {
-    await api('/api/admin/bots/settings', { method: 'PUT', body: JSON.stringify(body) });
+    await api('/api/admin/MBots/settings', { method: 'PUT', body: JSON.stringify(body) });
     await loadMaclawsrvConnection();
     if (typeof showToast === 'function') showToast(t.saved, 'success');
   } catch (err) {
@@ -1548,7 +1548,7 @@ function maclawsrvReason(raw) {
 function maclawsrvTestMessage(raw) {
   const text = String(raw || '');
   const t = maclawsrvText();
-  // The same not-configured errors are also shown on the bot page, where they
+  // The same not-configured errors are also shown on the MBot page, where they
   // name this page. Here the admin is already on it, so say what to save.
   if (text.indexOf('save the MaClawSrv URL') !== -1 || text.indexOf('\u8bf7\u5148\u5728\u7cfb\u7edf\u8bbe\u7f6e\u91cc\u4fdd\u5b58') !== -1) return t.needConfig;
   if (text.indexOf('HTTP 401') !== -1) return t.tokenRejected + maclawsrvReason(text);
@@ -1571,7 +1571,7 @@ async function testMaclawsrvConnection() {
   if (button) button.disabled = true;
   if (status) status.textContent = t.testing;
   try {
-    const result = await api('/api/admin/bots/connection/test', { method: 'POST', body: '{}' });
+    const result = await api('/api/admin/MBots/connection/test', { method: 'POST', body: '{}' });
     const count = result && result.instance_count != null ? result.instance_count : 0;
     const msg = t.connected.replace('{count}', String(count));
     if (status) status.textContent = msg;
@@ -1696,7 +1696,7 @@ async function saveMaclawsrvLink() {
   const button = document.getElementById('maclawsrvLinkSaveBtn');
   if (button) button.disabled = true;
   try {
-    await api('/api/admin/bots/srv-links', { method: 'PUT', body: JSON.stringify(body) });
+    await api('/api/admin/MBots/srv-links', { method: 'PUT', body: JSON.stringify(body) });
     cancelMaclawsrvLinkEdit();
     await loadMaclawsrvConnection();
     if (typeof showToast === 'function') showToast(t.linksSaved, 'success');
@@ -1714,7 +1714,7 @@ async function deleteMaclawsrvLink(id) {
   const link = (maclawsrvLinkList || []).filter(function(item) { return item && item.id === id; })[0];
   if (!confirm(t.linksConfirmDelete.replace('{name}', maclawsrvLinkNameOf(link || { id: id })))) return;
   try {
-    await api('/api/admin/bots/srv-links/' + encodeURIComponent(id), { method: 'DELETE' });
+    await api('/api/admin/MBots/srv-links/' + encodeURIComponent(id), { method: 'DELETE' });
     if (maclawsrvLinkEditID === id) cancelMaclawsrvLinkEdit();
     await loadMaclawsrvConnection();
     if (typeof showToast === 'function') showToast(t.linksDeleted, 'success');

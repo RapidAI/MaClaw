@@ -24,8 +24,6 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/toolresult"
 )
 
-const coreInlineToolPayloadMaxLength = 1800
-
 // CoreToolDeps holds the dependencies needed by core tool handlers.
 // All fields are optional. Nil fields cause the corresponding tools
 // to return a friendly "not initialized" style message.
@@ -282,11 +280,11 @@ func RegisterCoreTools(r *CoreToolRegistry, deps CoreToolDeps) {
 
 	r.Register(ToolEntry{
 		Name:        "edit_file",
-		Description: "Edit a file by replacing old_string with new_string. Keep old_string and new_string under 1800 characters; split large edits into smaller exact replacements to avoid truncated tool-call JSON.",
+		Description: "Edit a file by replacing old_string with new_string. old_string and new_string have no length limit; pass the complete replacement in one call.",
 		Properties: map[string]interface{}{
 			"path":           map[string]string{"type": "string", "description": "File path"},
-			"old_string":     map[string]interface{}{"type": "string", "description": "Text to search for. Keep under 1800 characters; split large edits into smaller exact replacements.", "maxLength": coreInlineToolPayloadMaxLength},
-			"new_string":     map[string]interface{}{"type": "string", "description": "Replacement text. Keep under 1800 characters; split large edits into smaller exact replacements.", "maxLength": coreInlineToolPayloadMaxLength},
+			"old_string":     map[string]interface{}{"type": "string", "description": "Text to search for. No length limit."},
+			"new_string":     map[string]interface{}{"type": "string", "description": "Replacement text. No length limit."},
 			"replace_all":    map[string]string{"type": "boolean", "description": "Whether to replace all matches, default false"},
 			"require_unique": map[string]string{"type": "boolean", "description": "When true and replace_all is false, fail if old_string matches more than once instead of editing the first match"},
 		},

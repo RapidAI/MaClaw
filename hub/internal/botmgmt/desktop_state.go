@@ -184,20 +184,37 @@ func (s *Service) restoreDesktopQueues(tenantID string, queues map[string][]*des
 	if s.desktopQueues == nil {
 		s.desktopQueues = map[string][]*desktopQueueItem{}
 	}
+	restored := false
 	for key, items := range queues {
 		if !strings.HasPrefix(key, prefix) {
 			continue
 		}
 		var kept []*desktopQueueItem
 		for _, item := range items {
-			if item == nil || item.ClientMessageID == "" || now.Sub(item.EnqueuedAt) > desktopQueueTTL {
+			if item == nil || item.ClientMessageID == "" || !desktopQueuePersistedAlive(item, now) {
 				continue
+			}
+			if item.State == "starting" {
+				// The process that was admitting it is gone. The turn key makes
+				// replay idempotent, so the durable intent becomes queued again.
+				if item.Held {
+					item.State = "held"
+				} else {
+					item.State = "queued"
+				}
 			}
 			kept = append(kept, item)
 		}
 		if len(kept) > 0 {
 			s.desktopQueues[key] = kept
+			restored = true
 		}
+	}
+	if restored {
+		// The loop is process-local. Without re-arming it here, a queue that
+		// survived a Hub restart would wait for some unrelated desktop event
+		// before it could drain or expire.
+		s.ensureQueueDrainLoop()
 	}
 }
 
@@ -523,7 +540,7 @@ func (s *Service) desktopQueuePins(tenantID string) map[string][]*desktopQueueIt
 		}
 		var kept []*desktopQueueItem
 		for _, item := range items {
-			if item == nil || now.Sub(item.EnqueuedAt) > desktopQueueTTL {
+			if item == nil || !desktopQueuePersistedAlive(item, now) {
 				continue
 			}
 			kept = append(kept, item)

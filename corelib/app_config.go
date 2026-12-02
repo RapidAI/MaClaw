@@ -273,9 +273,6 @@ type AppConfig struct {
 	// (same default-on contract as show_workflow_entry / show_utilities_entry).
 	ShowAppEntry       *bool `json:"show_app_entry,omitempty"`
 	ShowWorkflowEntry  *bool `json:"show_workflow_entry,omitempty"`
-	// PluginsEnabled is the desktop go_module sidecar switch. Nil and false
-	// are off. This is the opposite of ShowWorkflowEntry, where nil means on.
-	PluginsEnabled *bool `json:"plugins_enabled,omitempty"`
 	ShowUtilitiesEntry *bool `json:"show_utilities_entry,omitempty"`
 	SurveyEnabled      *bool `json:"survey_enabled,omitempty"`
 	// RecentTaskCount caps the sidebar "最近任务" band. Nil uses the frontend

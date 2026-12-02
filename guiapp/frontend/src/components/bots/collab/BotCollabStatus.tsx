@@ -23,7 +23,7 @@ export function BotCollabStatus({ assignments, bots, lang = 'zh-Hans', busy = []
             })}
             <button type="button" className="bot-collab__row" data-testid="bot-collab-row" aria-expanded={open} onClick={() => setOpen(v => !v)}>
                 <i className={line ? 'is-working' : ''} aria-hidden="true" />
-                <span>{line || tailText(lang, 'No bots are busy', '没有机器人在忙')}</span>
+                <span>{line || tailText(lang, 'No MBots are busy', '没有 MBot 在忙')}</span>
                 <small>{open ? tailText(lang, 'Hide tasks', '收起任务') : tailText(lang, `${assignments.length} tasks`, `任务 ${assignments.length}`)}</small>
             </button>
             {open ? (

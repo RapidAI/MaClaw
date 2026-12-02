@@ -40,8 +40,8 @@ const middlePaneStyle: CSSProperties = {
     boxSizing: 'border-box',
 };
 
-export function shouldShowDigitalEmployeeMiddleTabs(status: any, nowMs = Date.now()): boolean {
-    return shouldShowDigitalEmployeeFeatureTabs(status, nowMs);
+export function shouldShowDigitalEmployeeMiddleTabs(status: any, nowMs = Date.now(), employees?: unknown): boolean {
+    return shouldShowDigitalEmployeeFeatureTabs(status, nowMs, employees);
 }
 
 type SidebarAiPaneProps = SidebarCreditDisplayFormatters & {

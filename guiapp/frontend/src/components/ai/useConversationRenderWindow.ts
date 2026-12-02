@@ -110,7 +110,7 @@ interface ConversationRenderWindowOptions<T extends ConversationRenderWindowMess
  */
 type SpacerCorrection =
     | { kind: "trim"; contentPx: number; previousStartId: string | null }
-    | { kind: "load"; contentPx: number }
+    | { kind: "load"; contentPx: number; mountedIds: string[] }
     | { kind: "trim-pin" };
 
 export interface ConversationRenderWindow<T extends ConversationRenderWindowMessage> {
@@ -189,16 +189,33 @@ function borderSpanCssPx(first: HTMLElement, last: HTMLElement): number {
     return visual * cssPerVisualPx(first);
 }
 
+export interface PrefixMeasure {
+    /** Total CSS-pixel height the unmounted prefix owned. */
+    totalPx: number;
+    /**
+     * Per-row shares, keyed by message id. The shares always sum to totalPx:
+     * rows are settled when they unmount (images decoded, diagrams rendered),
+     * so these are the FINAL heights the rows grow back to when remounted.
+     * The spacer shrink on load is therefore exact instead of a measurement
+     * taken before async content has re-laid out — the open-loop error that
+     * left a phantom blank band in the spacer (white screen on scroll-up).
+     */
+    rowPx: Map<string, number>;
+}
+
 /**
- * CSS-pixel height of the prefix a trim is about to unmount, or 0 when a row
- * has no layout. 0 sends the caller down the scrollHeight-delta path.
+ * CSS-pixel height of the prefix a trim is about to unmount, or null when a
+ * row has no layout. null sends the caller down the scrollHeight-delta path.
+ * Per-row shares use consecutive offsetTop deltas, which price collapsed
+ * margins exactly; without layout the total is split proportionally so the
+ * shares still sum to the total.
  */
-function measuredPrefixPx(body: Element, messages: ConversationRenderWindowMessage[], from: number, to: number): number {
-    if (to <= from) return 0;
+function measurePrefixRows(body: Element, messages: ConversationRenderWindowMessage[], from: number, to: number): PrefixMeasure | null {
+    if (to <= from) return null;
     const ids: string[] = [];
     for (let i = from; i < to; i += 1) {
         const id = messages[i]?.id;
-        if (!id) return 0;
+        if (!id) return null;
         ids.push(id);
     }
     const childOf = new Map<string, HTMLElement>();
@@ -222,10 +239,10 @@ function measuredPrefixPx(body: Element, messages: ConversationRenderWindowMessa
     for (const id of ids) {
         const row = childOf.get(id);
         // A missing row, or two ids climbing to one element, would skip height.
-        if (!row || seen.has(row)) return 0;
+        if (!row || seen.has(row)) return null;
         if (!(row.offsetHeight > 0)) {
             const rect = row.getBoundingClientRect();
-            if (!(rect.bottom > rect.top)) return 0;
+            if (!(rect.bottom > rect.top)) return null;
         }
         seen.add(row);
         rows.push(row);
@@ -238,9 +255,42 @@ function measuredPrefixPx(body: Element, messages: ConversationRenderWindowMessa
         if (last.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING) last = row;
     }
     const span = borderSpanCssPx(first, last);
-    if (!(span > 0)) return 0;
+    if (!(span > 0)) return null;
     const cssPx = span + outsideMarginPx(first, last);
-    return cssPx > 0 ? Math.round(cssPx) : 0;
+    const totalPx = cssPx > 0 ? Math.round(cssPx) : 0;
+    if (!(totalPx > 0)) return null;
+    // Per-row shares. The document-order walk pairs each row with the next
+    // row's top; that delta prices the row's box plus the collapsed margin
+    // below it exactly, so boundaries that split a batch stay consistent.
+    const ordered = rows
+        .map((row, index) => ({ row, id: ids[index] }))
+        .sort((a, b) => {
+            const position = a.row.compareDocumentPosition(b.row);
+            if (position & Node.DOCUMENT_POSITION_PRECEDING) return 1;
+            if (position & Node.DOCUMENT_POSITION_FOLLOWING) return -1;
+            return 0;
+        });
+    const canUseTops = ordered.length > 1 && ordered.every((entry) => entry.row.offsetParent !== null);
+    const raw: number[] = ordered.map((entry, i) => {
+        if (canUseTops && i < ordered.length - 1) {
+            const delta = ordered[i + 1].row.offsetTop - entry.row.offsetTop;
+            if (delta > 0) return delta;
+        }
+        return Math.max(1, entry.row.offsetHeight || 0);
+    });
+    const rawTotal = raw.reduce((sum, value) => sum + value, 0);
+    // Scale the shares onto the measured total and let the last row absorb
+    // rounding, so the entries always sum to exactly totalPx.
+    const shares = new Map<string, number>();
+    let assigned = 0;
+    for (let i = 0; i < ordered.length; i += 1) {
+        const share = i === ordered.length - 1
+            ? totalPx - assigned
+            : Math.max(0, Math.round((raw[i] / rawTotal) * totalPx));
+        shares.set(ordered[i].id, share);
+        assigned += share;
+    }
+    return { totalPx, rowPx: shares };
 }
 
 export function useConversationRenderWindow<T extends ConversationRenderWindowMessage>({
@@ -294,6 +344,23 @@ export function useConversationRenderWindow<T extends ConversationRenderWindowMe
     // A trim whose measured prefix is corrupt geometry. Holding stops the
     // layout effect from scheduling the same trim again on the revert render.
     const geometryHoldRef = useRef(false);
+    // Per-row heights measured when rows unmount. Rows are settled then, so
+    // these are the final heights they grow back to on remount; the load
+    // correction shrinks the spacer by these exact amounts instead of a
+    // mount-time measurement taken before images and diagrams have re-laid
+    // out. The mount-time delta under-measures systematically, and each
+    // batch left the shortfall in the spacer as a phantom blank band — the
+    // white screen scroll-up walked into.
+    const ledgerRef = useRef(new Map<string, number>());
+    // Scroll compensation for window mutations while the reader is away.
+    // Rows insert above the viewport across two correction commits (mount,
+    // then spacer shrink); the spacer is never exact in flight, so the
+    // content the reader is looking at would jump by each commit's height
+    // delta. Every change is above the viewport, so the scrollHeight delta
+    // of a correction commit IS the displacement of the kept rows: adding it
+    // back to scrollTop in the same layout pass keeps the viewport exactly
+    // stable, independent of measurement exactness or native anchoring.
+    const compBaseRef = useRef<{ scrollHeight: number; active: boolean }>({ scrollHeight: 0, active: false });
 
     // Before paint: a switched conversation must never inherit the previous
     // spacer height for a frame.
@@ -306,6 +373,8 @@ export function useConversationRenderWindow<T extends ConversationRenderWindowMe
         observedScrollTopRef.current = 0;
         observedMessageCountRef.current = -1;
         geometryHoldRef.current = false;
+        ledgerRef.current.clear();
+        compBaseRef.current = { scrollHeight: 0, active: false };
         containerRef.current?.removeAttribute(TRANSCRIPT_WINDOW_ADJUSTING_ATTR);
         setStartId(null);
         setSpacerPx(0);
@@ -324,6 +393,8 @@ export function useConversationRenderWindow<T extends ConversationRenderWindowMe
         pendingRef.current = null;
         deferEvaluateRef.current = false;
         spacerBottomRef.current = 0;
+        ledgerRef.current.clear();
+        compBaseRef.current = { scrollHeight: 0, active: false };
         containerRef.current?.removeAttribute(TRANSCRIPT_WINDOW_ADJUSTING_ATTR);
         setStartId(null);
         setSpacerPx(0);
@@ -364,7 +435,13 @@ export function useConversationRenderWindow<T extends ConversationRenderWindowMe
             // attribute until that layout, or the clamp looks like a return
             // to the tail and the follow latch drops.
             holdWindow();
+            ledgerRef.current.clear();
             container.setAttribute(TRANSCRIPT_WINDOW_ADJUSTING_ATTR, "");
+            // The leftover vanishes in one commit above the reader — every
+            // mounted row shifts up by that much. Arm the same compensation
+            // the load corrections use, or the backstop visibly jumps the
+            // transcript it is cleaning up.
+            compBaseRef.current = { scrollHeight: container.scrollHeight, active: true };
             setSpacerPx(0);
             return;
         }
@@ -425,7 +502,8 @@ export function useConversationRenderWindow<T extends ConversationRenderWindowMe
                 // would leave them staring at the spacer, so put the rest back.
                 holdWindow();
                 container.setAttribute(TRANSCRIPT_WINDOW_ADJUSTING_ATTR, "");
-                pendingRef.current = { kind: "load", contentPx: scrollHeight };
+                compBaseRef.current = { scrollHeight, active: true };
+                pendingRef.current = { kind: "load", contentPx: scrollHeight, mountedIds: list.slice(0, currentStart).map((message) => message.id) };
                 setSpacerPx(0);
                 setStartId(null);
                 return;
@@ -441,7 +519,8 @@ export function useConversationRenderWindow<T extends ConversationRenderWindowMe
             }
             holdWindow();
             container.setAttribute(TRANSCRIPT_WINDOW_ADJUSTING_ATTR, "");
-            pendingRef.current = { kind: "load", contentPx: scrollHeight };
+            compBaseRef.current = { scrollHeight, active: true };
+            pendingRef.current = { kind: "load", contentPx: scrollHeight, mountedIds: list.slice(loaded, currentStart).map((message) => message.id) };
             setStartId(loaded === 0 ? null : list[loaded].id);
         };
 
@@ -458,20 +537,21 @@ export function useConversationRenderWindow<T extends ConversationRenderWindowMe
                 if (spacerPxRef.current > 0 && spacerBottomRef.current === 0) rememberSpacerBottom(measureOffset());
                 return;
             }
-            const measured = measuredPrefixPx(body, list, currentStart, next);
-            if (measured > ceiling) {
+            const measured = measurePrefixRows(body, list, currentStart, next);
+            if (measured && measured.totalPx > ceiling) {
                 geometryHoldRef.current = true;
                 return;
             }
             holdWindow();
-            if (measured > 0) {
+            if (measured) {
                 // The spacer grows in the same commit as the unmount, so
                 // scrollHeight should not collapse. The attribute still covers
                 // that commit: a clamp before the next layout looks pinned and
                 // would clear the follow latch. The layout that sees the new
                 // spacer clears the attribute.
+                for (const [id, px] of measured.rowPx) ledgerRef.current.set(id, px);
                 container.setAttribute(TRANSCRIPT_WINDOW_ADJUSTING_ATTR, "");
-                setSpacerPx((prev) => prev + measured);
+                setSpacerPx((prev) => prev + measured.totalPx);
                 setStartId(list[next].id);
                 return;
             }
@@ -494,6 +574,34 @@ export function useConversationRenderWindow<T extends ConversationRenderWindowMe
     useLayoutEffect(() => {
         const container = containerRef.current;
         if (!container) return;
+        // Scroll compensation for in-flight load corrections. Rows mount
+        // above the viewport in one commit and the spacer shrinks in the
+        // next; both mutations displace every kept row by exactly the
+        // commit's scrollHeight delta. Native anchoring is suppressed by the
+        // adjusting attribute, and the spacer swap is never exact in flight
+        // (async images/diagrams re-lay out after the measurement), so
+        // without this write each batch visibly jumps the transcript — and a
+        // jump big enough parks the reader inside the spacer, the white
+        // screen. The write is the exact displacement itself, so it stays
+        // correct no matter how wrong the in-flight measurements are.
+        const comp = compBaseRef.current;
+        // The guard matters when a cover opens mid-correction or the pane is
+        // hidden: scrollHeight collapses there, and compensating off the
+        // collapse would yank the reader's scrollTop.
+        if (comp.active && enabledRef.current && !suspendedRef?.current) {
+            const nowPx = container.scrollHeight;
+            const delta = nowPx - comp.scrollHeight;
+            comp.scrollHeight = nowPx;
+            // The delta is exact for the window mutations, which are all
+            // above the viewport. A streaming token landing mid-sequence adds
+            // its tail growth to one commit — a small downward drift the
+            // scroll hook's anchor restore takes back out on the next commit.
+            if (delta !== 0 && readerAwayRef.current) {
+                container.scrollTop += delta;
+            }
+        } else if (comp.active) {
+            comp.scrollHeight = container.scrollHeight;
+        }
         const pending = pendingRef.current;
         if (pending) {
             pendingRef.current = null;
@@ -553,9 +661,30 @@ export function useConversationRenderWindow<T extends ConversationRenderWindowMe
                 evaluateRef.current();
                 return;
             }
-            const added = contentPx - pending.contentPx;
-            if (added > 0) {
-                const nextPx = Math.max(0, spacerPxRef.current - added);
+            // The mounted rows leave the ledger: they own real height again.
+            // The spacer shrinks by their ledger sum — the heights measured
+            // when they unmounted, settled — not by what they measure right
+            // now, before images and diagrams have re-laid out. The rows
+            // regrow into exactly the height the spacer released, so no
+            // phantom blank band survives in the spacer. Rows without a
+            // ledger entry (a trim that fell back to the scrollHeight delta)
+            // keep the measured-shrink behavior.
+            const ledger = ledgerRef.current;
+            let shrink = 0;
+            let exact = pending.mountedIds.length > 0;
+            for (const id of pending.mountedIds) {
+                const px = ledger.get(id);
+                if (px === undefined) {
+                    exact = false;
+                    break;
+                }
+                shrink += px;
+            }
+            if (!exact) shrink = contentPx - pending.contentPx;
+            for (const id of pending.mountedIds) ledger.delete(id);
+            if (indexOfRow(messagesRef.current, startIdRef.current) <= 0) ledger.clear();
+            if (shrink > 0) {
+                const nextPx = Math.max(0, spacerPxRef.current - shrink);
                 if (nextPx !== spacerPxRef.current) {
                     // The shrink commits next. Leave the adjusting attribute
                     // up so a clamp on that commit cannot clear the follow latch.
@@ -567,11 +696,13 @@ export function useConversationRenderWindow<T extends ConversationRenderWindowMe
             // up. A no-op setter would not commit, and leaving the guard up
             // would ignore every scroll until some unrelated render. Decide
             // from this layout.
+            compBaseRef.current = { scrollHeight: 0, active: false };
             container.removeAttribute(TRANSCRIPT_WINDOW_ADJUSTING_ATTR);
             deferEvaluateRef.current = false;
         } else if (deferEvaluateRef.current) {
             // The spacer update scheduled last layout has committed.
             deferEvaluateRef.current = false;
+            compBaseRef.current = { scrollHeight: 0, active: false };
             container.removeAttribute(TRANSCRIPT_WINDOW_ADJUSTING_ATTR);
         }
         evaluateRef.current();
@@ -666,12 +797,28 @@ export function useConversationRenderWindow<T extends ConversationRenderWindowMe
         // is. Cover that commit; the layout that sees it clears the attribute.
         containerRef.current?.setAttribute(TRANSCRIPT_WINDOW_ADJUSTING_ATTR, "");
         trimHoldUntilRef.current = Date.now() + 1500;
-        // The rows above the revealed turn stay unmounted. Scale their spacer
-        // by the remaining row share (rows are roughly uniform) instead of
-        // zeroing it, so the scrollbar still shows that history exists.
-        const keptPx = currentStart > 0
-            ? Math.round(spacerPxRef.current * (turnStart / currentStart))
-            : 0;
+        // The rows above the revealed turn stay unmounted. Their spacer is
+        // the exact ledger sum when every row was measured on unmount; the
+        // proportional row share is the fallback for rows that went through
+        // the scrollHeight-delta trim.
+        let keptPx = 0;
+        let exact = turnStart > 0;
+        if (exact) {
+            for (let i = 0; i < turnStart; i += 1) {
+                const px = ledgerRef.current.get(list[i]?.id || "");
+                if (px === undefined) {
+                    exact = false;
+                    break;
+                }
+                keptPx += px;
+            }
+        }
+        if (!exact) {
+            keptPx = currentStart > 0
+                ? Math.round(spacerPxRef.current * (turnStart / currentStart))
+                : 0;
+        }
+        for (let i = turnStart; i < currentStart; i += 1) ledgerRef.current.delete(list[i]?.id || "");
         setStartId(turnStart === 0 ? null : list[turnStart].id);
         setSpacerPx(Math.max(0, keptPx));
         return true;

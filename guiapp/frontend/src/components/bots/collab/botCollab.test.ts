@@ -9,7 +9,7 @@ const said = (id: string, from: string, kind = 'say', target = 'human'): SaidIte
 describe('botCollab helpers', () => {
     it('status row caps at three bots and counts the rest', () => {
         const row = statusRowText([asg('1', 'a', 'progress', { last_report: '查资料' }), asg('2', 'b', 'running'), asg('3', 'c', 'queued'), asg('4', 'd', 'progress'), asg('5', 'a', 'completed')], bots);
-        expect(row).toBe('小A 正在做：查资料；小B 在想：写一篇文章；小C 排队中：写一篇文章；还有 1 个机器人在忙');
+        expect(row).toBe('小A 正在做：查资料；小B 在想：写一篇文章；小C 排队中：写一篇文章；还有 1 个 MBot 在忙');
         expect(statusRowText([asg('1', 'a', 'completed')], bots)).toBe('');
         expect(statusRowText([asg('9', 'bot_ef9689c26eda5fa', 'running', { last_report: '训练' })], bots)).toBe('');
     });

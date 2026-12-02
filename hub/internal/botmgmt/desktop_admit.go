@@ -15,6 +15,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
 	"github.com/RapidAI/CodeClaw/corelib/desktopbot"
+	"github.com/RapidAI/CodeClaw/hub/internal/upstream"
 )
 
 // desktopAdmitState is one accepted desktop command whose reply is not the
@@ -232,12 +233,14 @@ func desktopReserveKey(tenantID, userID, botID, clientMessageID string) string {
 }
 
 // defaultBotParallelRuns is how many runs one bot may have going at once.
-// MaClawSrv gives each run its own scratch folder and hands the screen to one
-// run at a time (66a5049f), so parallel runs do not trample each other.
-const defaultBotParallelRuns = 3
+// Screen work is one shared browser/session even though the screen lease
+// prevents simultaneous clicks: interleaving two tasks on that browser is a
+// major source of nondeterministic failure. Operators can still opt into
+// parallel runs explicitly with Service.BotParallelRuns or the env var.
+const defaultBotParallelRuns = 1
 
 // botParallelRuns is the per-bot cap: Service.BotParallelRuns, else
-// MACLAW_BOT_PARALLEL_RUNS, else 3. 1 restores one run per bot.
+// MACLAW_BOT_PARALLEL_RUNS, else the conservative desktop-safe default.
 func (s *Service) botParallelRuns() int {
 	if s != nil && s.BotParallelRuns > 0 {
 		return s.BotParallelRuns
@@ -592,6 +595,45 @@ func (s *Service) admitUnreadyWait(view desktopRunView) time.Duration {
 	return wait
 }
 
+// desktopRunUnseenFailAfter is the backstop for a watcher that can no longer
+// read a run at all. It is intentionally much longer than an ordinary proxy
+// or deploy interruption, but it is still finite: without it one missing
+// instance/token can keep the bot's admit capacity occupied forever.
+var desktopRunUnseenFailAfter = 2 * time.Hour
+
+func desktopRunReadPermanent(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrSrvNotFound) {
+		return true
+	}
+	var statusErr *upstream.StatusError
+	if errors.As(err, &statusErr) {
+		switch statusErr.Status {
+		case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusGone:
+			return true
+		}
+	}
+	return false
+}
+
+func desktopRunUnreadableOutcome(err error) string {
+	if errors.Is(err, ErrSrvNotFound) {
+		return "桌面服务上的运行记录已经不存在，任务结果无法恢复"
+	}
+	var statusErr *upstream.StatusError
+	if errors.As(err, &statusErr) {
+		switch statusErr.Status {
+		case http.StatusUnauthorized, http.StatusForbidden:
+			return "桌面服务拒绝了任务状态读取授权，任务结果无法恢复"
+		case http.StatusNotFound, http.StatusGone:
+			return "桌面服务上的运行记录已经不存在，任务结果无法恢复"
+		}
+	}
+	return "桌面服务长时间不可达，任务状态无法确认"
+}
+
 func desktopRunTerminal(status string) bool {
 	switch strings.TrimSpace(status) {
 	// paused is terminal on MaClawSrv (the run stopped to wait for the
@@ -784,6 +826,7 @@ func (s *Service) watchAdmittedDesktopRun(job admittedDesktopFollow, state *desk
 	// started anchors the poll backoff: the gap stretches with how long this
 	// run has been running, not with how many times we have asked.
 	started := time.Now()
+	lastSeen := started
 	// WriteOnce ignores the fields, so a running line hides the later
 	// waiting line for the whole repeat window. A changed state is written
 	// immediately. An unchanged state stays one line per window.
@@ -805,6 +848,27 @@ func (s *Service) watchAdmittedDesktopRun(job admittedDesktopFollow, state *desk
 		}
 		polls++
 		view, err := s.readAdmittedDesktopRun(job, path)
+		if err == nil {
+			lastSeen = time.Now()
+		}
+		if err != nil {
+			permanent := desktopRunReadPermanent(err)
+			unseen := time.Since(lastSeen) >= desktopRunUnseenFailAfter
+			if permanent || unseen {
+				// A missing run/instance/token is not a retryable read. Settle
+				// through the normal terminal path so the keyboard, capacity,
+				// continuation bookkeeping, and queued messages are released
+				// exactly once instead of being held by an endless watcher.
+				writePoll("lost", err,
+					"instance", job.InstanceID,
+					"run", job.RunID,
+					"permanent", traceYes(permanent),
+					"polls", strconv.Itoa(polls),
+				)
+				view = desktopRunView{Status: "failed", Error: desktopRunUnreadableOutcome(err), DesktopReady: true}
+				err = nil
+			}
+		}
 		if err != nil || !desktopRunTerminal(view.Status) {
 			if err == nil {
 				firstTerminal = time.Time{}

@@ -1,6 +1,7 @@
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { DesktopBotOptionChips } from './DesktopBotOptionChips';
 import { DesktopBotInquiryCard, askUserAllowsMultiple } from './DesktopBotInquiryCard';
+import { DesktopBotOnboardingCard } from './DesktopBotOnboardingCard';
 import { DesktopBotMaterialChips, DesktopBotMaterialStrip } from './DesktopBotMaterialStrip';
 import { materialTooLarge, materialUploadId, splitMaterials, uploadMaterial, withMaterials, type MaterialItem } from './desktopBotMaterials';
 import { createPortal } from 'react-dom';
@@ -13,6 +14,8 @@ import {
     askKeepsTurn,
     attachedFiles,
     bindDesktopBotResultStore,
+    clientMessageIDFrom,
+    confirmDesktopBotDeliveryIfPersisted,
     desktopBotRecentChat,
     handleDesktopBotReport,
     handleDesktopBotResult,
@@ -21,6 +24,7 @@ import {
     imagesFrom,
     reportDesktopBotCrossResult,
     responseText,
+    runIDFrom,
     runWasInterrupted,
     screenOf,
     sentenceForTurn,
@@ -81,6 +85,9 @@ import {
     ListDesktopBotSchedules,
     ListDesktopBotTasks,
     ListDesktopBotActiveRuns,
+    ListDesktopBotSSHState,
+    CloseDesktopBotSSHSession,
+    KillDesktopBotSSHBackgroundTask,
     PostDesktopBotCross,
     PullDesktopBotCrossNotes,
     PullDesktopBotFeed,
@@ -118,6 +125,7 @@ import { RETURNED_HANDOFF_GRACE_MS, handoffResultAsksAgain, isMachineAttention, 
 import { desktopStreamWidthForSurface, desktopStreamWidthOverride, desktopViewerSrc, loadDesktopViewer, saveDesktopViewer, type DesktopViewer } from './desktopViewer';
 import { DesktopBotH264Player } from './DesktopBotH264Player';
 import { wakeFailureReason } from './desktopWake';
+import { subscribeTeammateWakeReplies, takeTeammateWakeReplies } from './teammateWakeInbox';
 import {
     appendDesktopBotReport,
     DESKTOP_BOT_NOT_PRIMARY,
@@ -154,10 +162,14 @@ import {
     messagesForBot,
     isDesktopBotClearCommand,
     clearedBotMessages,
+    desktopBotOnboardingPhase,
     desktopCreditReadout,
     formatDesktopCredit,
     messageNeedsComputerTakeover,
     type DesktopCreditReadout,
+    type DesktopBotOnboardingPhase,
+    forgetDesktopBotOnboarding,
+    markDesktopBotOnboarding,
     noteLiveBotTurn,
     personaForBot,
     personasForUser,
@@ -267,6 +279,29 @@ function ScreenControlIcon() {
     return (
         <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
             <path fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" d="M6.5 3.8 18.6 12.2l-6.5.9-2.9 6.2Z" />
+        </svg>
+    );
+}
+
+function SSHServerIcon() {
+    return (
+        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+            <g fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
+                <rect x="2" y="2.5" width="12" height="4.6" rx="1.2" />
+                <rect x="2" y="8.9" width="12" height="4.6" rx="1.2" />
+                <path d="M4.4 4.8h.01M4.4 11.2h.01" strokeWidth="1.7" />
+            </g>
+        </svg>
+    );
+}
+
+function SSHTerminalIcon() {
+    return (
+        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+            <g fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
+                <rect x="1.8" y="2.5" width="12.4" height="11" rx="1.6" />
+                <path d="m4.6 6 2.2 2-2.2 2M8.6 10.2h2.8" />
+            </g>
         </svg>
     );
 }
@@ -966,6 +1001,33 @@ function scheduleWhen(task: DesktopBotScheduleInfo, lang: string): string {
     return `${name} ${clock}`;
 }
 
+type DesktopBotSSHSessionRow = {
+    session_id: string;
+    host_id: string;
+    host_label?: string;
+    status: string;
+    last_output?: string;
+    created_at?: string;
+    updated_at?: number;
+};
+
+type DesktopBotSSHBackgroundTaskRow = {
+    task_id: string;
+    session_id: string;
+    command: string;
+    task_role?: string;
+    status: string;
+    pid?: string;
+    started_at?: string;
+    last_check?: string;
+};
+
+type DesktopBotSSHStateRow = {
+    scope?: string;
+    sessions?: DesktopBotSSHSessionRow[];
+    background_tasks?: DesktopBotSSHBackgroundTaskRow[];
+};
+
 type DesktopBotActiveRunRow = {
     run_id: string;
     bot_id: string;
@@ -1031,6 +1093,28 @@ export function taskStartedStamp(iso: string): string {
 export function shortRunId(id: string): string {
     const body = (id || '').replace(/^run_/, '');
     return body.length > 8 ? body.slice(0, 8) : body;
+}
+
+// SSH sessions and remote background tasks share one status pill: live
+// (green, pulsing), working (amber), or settled (muted). The raw hub word
+// stays in the tooltip so an unmapped status is never hidden.
+export function sshStatusTone(status: string): string {
+    const flat = (status || '').trim().toLowerCase();
+    if (flat === 'running' || flat === 'connected' || flat === 'active') return 'is-live';
+    if (flat === 'pending' || flat === 'unknown' || flat === 'connecting') return 'is-working';
+    return 'is-off';
+}
+
+export function sshStatusLabel(status: string, lang: string): string {
+    const flat = (status || '').trim().toLowerCase();
+    if (flat === 'running') return localizeText(lang, 'Running', '运行中', '執行中');
+    if (flat === 'pending') return localizeText(lang, 'Pending', '等待中', '等待中');
+    if (flat === 'unknown') return localizeText(lang, 'Unknown', '状态未知', '狀態未知');
+    if (flat === 'exit' || flat === 'exited') return localizeText(lang, 'Exited', '已退出', '已退出');
+    if (flat === 'failed' || flat === 'error') return localizeText(lang, 'Failed', '已失败', '已失敗');
+    if (flat === 'killed') return localizeText(lang, 'Killed', '已终止', '已終止');
+    if (flat === 'done' || flat === 'completed') return localizeText(lang, 'Done', '已完成', '已完成');
+    return status;
 }
 
 export function isBareContinue(text: string): boolean {
@@ -1186,29 +1270,31 @@ function copy(lang: string) {
     const desktopd = desktopdWords(lang);
     if (!isChineseLang(lang)) {
         const english = {
-            listTitle: 'Bots',
-            shared: 'A bot is a digital assistant stationed on the remote computer around the clock.',
-            empty: 'No bots yet.',
+            listTitle: 'MBots',
+            shared: 'An MBot is a digital assistant stationed on the remote computer around the clock.',
+            empty: 'No MBots yet.',
             create: 'New',
-            rowActions: 'Bot actions',
+            rowActions: 'MBot actions',
             editInfo: 'Edit info',
             styleInfo: 'Character and voice',
-            editTitle: 'Edit bot info',
+            editTitle: 'Edit MBot info',
             close: 'Close',
             save: 'Save',
             cancel: 'Cancel',
             remove: 'Delete',
-            removeTitle: 'Delete bot',
-            removeAsk: (name: string) => `Delete bot "${name}"? This cannot be undone.`,
-            removeAskRunning: (name: string) => `Delete bot "${name}"? This bot has a running task. Deleting it will stop that task. This cannot be undone.`,
-            removeFailedTitle: 'Could not delete bot',
-            removeFailedBusy: 'This bot has a running task, and it could not be stopped. Stop the task and try again.',
+            removeTitle: 'Delete MBot',
+            removeAsk: (name: string) => `Delete MBot "${name}"? This cannot be undone.`,
+            removeAskRunning: (name: string) => `Delete MBot "${name}"? This MBot has a running task. Deleting it will stop that task. This cannot be undone.`,
+            removeFailedTitle: 'Could not delete MBot',
+            removeFailedBusy: 'This MBot has a running task, and it could not be stopped. Stop the task and try again.',
             name: 'Name',
             color: 'Color',
             shape: 'Shape',
-            nameTaken: 'Another bot already has this name',
-            createTitle: 'New bot',
-            needsComputer: 'This bot needs a computer',
+            nameTaken: 'Another MBot already has this name',
+            createTitle: 'New MBot',
+            look: 'Appearance',
+            computerTitle: 'Computer',
+            needsComputer: 'This MBot needs a computer',
             cloudComputer: 'Cloud computer',
             localComputer: 'Local computer',
             computerUnavailable: 'No computer available',
@@ -1232,13 +1318,23 @@ function copy(lang: string) {
             persona: 'Persona',
             personaEmpty: 'No persona yet.',
             defaultDescription: 'A 24/7 digital assistant on the remote computer.',
-            pick: 'Select a bot to send a task.',
+            pick: 'Select an MBot to send a task.',
             pickEmpty: 'No conversation yet — send the first task below.',
-            messageTo: (name: string) => `Message ${name}`,
+            welcomeGreeting: (name: string) => `Hi, I'm ${name}. Tell me what you'd like done and we'll start with step one.`,
+            onboardingQuestion: 'What would you like me to help with first?',
+            onboardingOptions: [
+                'Run a computer task for me (web, files, organizing documents)',
+                'Set up a scheduled automatic task',
+                'Introduce what you can do',
+                'Just chat for now',
+            ],
+            onboardingOther: 'Type your own answer',
+            onboardingSkip: 'Skip',
+            messageTo: (name: string) => `What should ${name} handle?`,
             details: 'Details',
             primaryMark: 'Primary',
-            makePrimary: 'Set as primary bot',
-            primaryNow: 'Already the primary bot',
+            makePrimary: 'Set as primary MBot',
+            primaryNow: 'Already the primary MBot',
             computer: 'Computer',
             status: 'Status',
             created: 'Created',
@@ -1270,7 +1366,7 @@ function copy(lang: string) {
             secretCancel: 'Cancel',
             retryConnect: 'Retry connection',
             desktopDown: 'The desktop picture did not connect. Retry the connection — the task is not sent again.',
-            fillMiss: 'That password field cannot be filled from here. Open this bot’s computer and type it yourself.',
+            fillMiss: 'That password field cannot be filled from here. Open this MBot’s computer and type it yourself.',
             secretStoreFailed: 'The password was not saved on this computer.',
             ops: 'Actions',
             hideDesktop: 'Hide desktop',
@@ -1290,9 +1386,9 @@ function copy(lang: string) {
             demoNarratePlaceholder: 'What this step is doing',
             demoNotesPlaceholder: 'Notes (optional)',
             demoBusy: 'Working…',
-            takeoverHint: 'Fullscreen the desktop and take the keyboard from the bot.',
-            takeoverBusyHint: 'This bot is using its desktop. Take over to stop it and take the keyboard.',
-            botDrivingNote: 'The bot is using the desktop. Stop it first if you need the computer.',
+            takeoverHint: 'Fullscreen the desktop and take the keyboard from the MBot.',
+            takeoverBusyHint: 'This MBot is using its desktop. Take over to stop it and take the keyboard.',
+            botDrivingNote: 'The MBot is using the desktop. Stop it first if you need the computer.',
             stopBot: 'Stop',
             stopWork: 'Stop',
             takeoverActive: 'You have the desktop. Release it to hand the keyboard back.',
@@ -1300,18 +1396,18 @@ function copy(lang: string) {
             myDesktop: 'My desktop',
             sharedScreen: 'Shared',
             screenSwitch: 'Desktops',
-            handBack: 'Hand back to the bot',
+            handBack: 'Hand back to the MBot',
             handBackBusy: 'Handing the desktop back…',
             handoffFallback: 'I need a hand on my desktop — tap here.',
             handoffNoticeClose: 'Close',
             handBackFailed: 'The desktop was not handed back.',
-            noSharedDesktop: 'No bot is sharing your desktop.',
+            noSharedDesktop: 'No MBot is sharing your desktop.',
             isolatedDesktop: 'Own desktop',
-            isolatedDesktopHint: 'This bot uses its own virtual desktop. Off means it shares yours.',
+            isolatedDesktopHint: 'This MBot uses its own virtual desktop. Off means it shares yours.',
             desktopModeFailed: 'The desktop mode was not changed.',
             watching: 'Watching the desktop.',
             asleepTitle: 'Desktop is asleep',
-            desktopAsleep: 'Desktop is asleep. It wakes when the bot needs it, or when you click Wake.',
+            desktopAsleep: 'Desktop is asleep. It wakes when the MBot needs it, or when you click Wake.',
             wakeDesktop: 'Wake',
             wakingDesktop: 'Waking the computer…',
             wakeFailed: 'The computer did not wake: ',
@@ -1321,24 +1417,24 @@ function copy(lang: string) {
             viewerH264: 'H.264',
             viewerVnc: 'VNC',
             viewerHint: 'Switch the desktop player: H.264 (smooth, low latency) or VNC (fallback).',
-            watchLockedHint: 'The bot handed you the keyboard — finish the login, then press "Login done, continue".',
+            watchLockedHint: 'The MBot handed you the keyboard — finish the login, then press "Login done, continue".',
             expandScreen: 'Expand',
             restoreScreen: 'Restore',
             connectingDesktop: 'Starting the desktop…',
             composerHint: 'Enter to send, Shift+Enter for a new line, ↑↓ for history.',
-            resizeList: 'Resize bot list',
+            resizeList: 'Resize MBot list',
             resizeListHint: 'Drag to resize. Double-click to reset.',
             moveIdentity: 'Drag to move. Click to open the desktop.',
-            botControl: 'The bot is using the desktop.',
-            stillThere: 'The website login is still in this browser. Send another message and this bot continues there.',
-            userControl: 'Finish the login or verification in this browser. The login stays here for the bot.',
+            botControl: 'The MBot is using the desktop.',
+            stillThere: 'The website login is still in this browser. Send another message and this MBot continues there.',
+            userControl: 'Finish the login or verification in this browser. The login stays here for the MBot.',
             userControlCaptcha: 'Finish the check on this screen — drag the slider or complete the puzzle. Then press Verified, continue.',
             returnControl: 'Login done, continue',
             returnControlPublish: 'Published, continue',
             returnControlCaptcha: 'Verified, continue',
             returnControlOther: 'Done, continue',
-            userControlPublish: 'The bot asked you to press Publish on this page. Press it, then continue.',
-            userControlOther: 'The bot asked you to do one step on this desktop (see its message). When done, continue.',
+            userControlPublish: 'The MBot asked you to press Publish on this page. Press it, then continue.',
+            userControlOther: 'The MBot asked you to do one step on this desktop (see its message). When done, continue.',
             returnCommand: RETURN_COMMAND,
             unavailable: 'The backend agent is unavailable.',
             orderMissing: 'That message did not become an order, so it was not sent.',
@@ -1352,6 +1448,21 @@ function copy(lang: string) {
             scheduleStopped: 'The schedule is stopped.',
             schedules: 'Schedules',
             tasks: 'Tasks',
+            sshTitle: 'SSH',
+            sshSharedHint: 'SSH connections are shared by the MBots on this account.',
+            sshSessions: 'Connections',
+            sshTasks: 'Remote background tasks',
+            sshEmpty: 'No SSH connections or remote background tasks.',
+            sshDisconnect: 'Disconnect',
+            sshKill: 'Kill',
+            sshCloseTitle: 'Disconnect SSH',
+            sshCloseAsk: (host: string) => `Disconnect ${host}? Background tasks keep running.`,
+            sshKillTitle: 'Kill remote task',
+            sshKillAsk: (command: string) => `Kill this remote background task?
+
+${command}`,
+            sshClosed: 'SSH disconnected.',
+            sshKilled: 'Remote task killed.',
             artifacts: 'Artifacts',
             artifactsEmpty: 'No documents yet.',
             artifactName: 'Name',
@@ -1369,7 +1480,7 @@ function copy(lang: string) {
             taskPause: 'Pause',
             taskResume: 'Resume',
             taskAnswer: 'Answer',
-            taskAnswerTitle: 'Answer the bot',
+            taskAnswerTitle: 'Answer the MBot',
             taskPriority: 'Priority',
             taskPriorityTitle: 'Set priority',
             taskPriorityHint: (current: number) => `Current priority: ${current}. Enter -100 to 100; larger means sooner.`,
@@ -1389,7 +1500,7 @@ function copy(lang: string) {
             schedulePaused: 'Paused',
             accountChanged: 'This message was not sent. The account changed before it went out.',
             llmSettings: 'Settings',
-            llmSettingsHint: 'Model and network settings for these bots',
+            llmSettingsHint: 'Model and network settings for these MBots',
             settingsTitle: 'Settings',
             settingsTabModel: 'Model',
             settingsTabNetwork: 'Network',
@@ -1413,15 +1524,15 @@ function copy(lang: string) {
             settingsTabVoice: 'Voice',
             pcTitle: 'Cloud computer',
             pcIntranetTitle: 'Intranet desktop',
-            pcIntranetShared: 'This is the intranet desktopd you installed under Desktops. Bots created on this machine use it. Cloud bots stay on the cloud computer. Restarting or resetting affects only the bots on this machine.',
+            pcIntranetShared: 'This is the intranet desktopd you installed under Desktops. MBots created on this machine use it. Cloud MBots stay on the cloud computer. Restarting or resetting affects only the MBots on this machine.',
             pcIntranetRestartConfirm: 'Restart this intranet desktop?',
             pcIntranetResetConfirm: 'Reset this intranet desktop?',
-            pcShared: 'Bots created on the cloud share this computer. A bot created on a machine you installed stays on that machine. Restarting or resetting affects only the bots on this computer.',
+            pcShared: 'MBots created on the cloud share this computer. An MBot created on a machine you installed stays on that machine. Restarting or resetting affects only the MBots on this computer.',
             pcRestart: 'Restart computer',
             pcRestartShort: 'Restart',
             pcRestartDesc: [
                 'Like turning a computer off and on again.',
-                'Open windows close, and tasks bots are running on this computer are interrupted.',
+                'Open windows close, and tasks MBots are running on this computer are interrupted.',
                 'Your files, installed software and website logins are all kept (logins are saved before shutting down).',
                 'Takes about 1 minute.',
                 'Try this first when the computer is slow or the browser misbehaves.',
@@ -1429,14 +1540,14 @@ function copy(lang: string) {
             pcRestartConfirm: 'Restart the cloud computer?',
             pcRestartForce: 'Interrupt and restart',
             pcRestartWorking: 'Restarting… saving website logins, then starting again. Please keep this window open.',
-            pcRestartDone: 'Restarted. The browser opens again the next time you or a bot uses the computer.',
+            pcRestartDone: 'Restarted. The browser opens again the next time you or an MBot uses the computer.',
             pcReset: 'Reset computer',
             pcResetShort: 'Reset',
             pcResetDesc: [
                 'Like installing a fresh computer with the latest system, then moving your data back.',
-                'Kept: website logins and browser data (yours and your bots\'), and the files in your home folder.',
+                'Kept: website logins and browser data (yours and your MBots\'), and the files in your home folder.',
                 'Not kept: all software you installed yourself and all system settings. The computer returns to its factory state. (The administrator keeps one backup of the old software.)',
-                'Open windows close, and tasks bots are running on this computer are interrupted.',
+                'Open windows close, and tasks MBots are running on this computer are interrupted.',
                 'Takes about 1–3 minutes (longer if a new system has to be downloaded).',
                 'Use this only when restarting does not fix the problem.',
             ],
@@ -1446,49 +1557,51 @@ function copy(lang: string) {
             pcResetWorking: 'Resetting… saving website logins, restoring factory state and moving your data back. Please keep this window open.',
             pcResetDone: 'Reset finished. Website logins and home-folder files are in place; the computer is back to factory state.',
             pcResetDisabled: 'Your administrator has turned off reset for this organization.',
-            pcActiveRuns: (count: number) => `${count} bot task(s) are running on this computer. Continuing will interrupt them.`,
-            pcBusy: 'A bot is using the computer for a task right now. Continuing will interrupt that task.',
-            llmTitle: 'Model for your bots',
-            llmSharedHint: 'Every bot on this account shares these models. A change here applies to all of them.',
+            pcActiveRuns: (count: number) => `${count} MBot task(s) are running on this computer. Continuing will interrupt them.`,
+            pcBusy: 'An MBot is using the computer for a task right now. Continuing will interrupt that task.',
+            llmTitle: 'Model for your MBots',
+            llmSharedHint: 'Every MBot on this account shares these models. A change here applies to all of them.',
             llmUseDefault: 'Default',
-            llmDefaultHint: 'Cloud bots only. The service decides every role — your Hub route, or the provider an administrator picked.',
+            llmDefaultHint: 'Cloud MBots only. The service decides every role — your Hub route, or the provider an administrator picked.',
             llmUseCustom: 'Custom',
-            llmCustomHint: 'Cloud bots only. Choose a provider and model for each role on this computer.',
+            llmCustomHint: 'Cloud MBots only. Choose a provider and model for each role on this computer.',
             llmProviderLabel: 'Provider',
             llmModelLabel: 'Model',
             llmModelLoading: 'Loading the model list…',
             llmModelEmpty: 'This provider has no models to pick from yet.',
             llmNoProviders: 'No provider on this computer has a key yet. Add one under Settings → Providers first.',
-            llmRoleSaveHint: 'Some roles are still only on this computer. Save once to apply them to your bots.',
+            llmRoleSaveHint: 'Some roles are still only on this computer. Save once to apply them to your MBots.',
             llmCustomMark: (detail: string) => detail ? `Using your own model: ${detail}` : 'Using your own model',
         };
         return (normalizeLang(lang) === 'mn' ? localizeBotCopy(lang, english) : english) as typeof english;
     }
     if (isTraditionalLang(lang)) {
         return {
-            listTitle: 'Bot',
-            shared: 'Bot為24小時駐守遠端電腦上的數位助理。',
-            empty: '還沒有 Bot。',
+            listTitle: 'MBot',
+            shared: 'MBot為24小時駐守遠端電腦上的數位助理。',
+            empty: '還沒有 MBot。',
             create: '新建',
             rowActions: '更多操作',
             editInfo: '編輯資訊',
             styleInfo: '性格與說話風格',
-            editTitle: '編輯 Bot 資訊',
+            editTitle: '編輯 MBot 資訊',
             close: '關閉',
             save: '儲存',
             cancel: '取消',
             remove: '刪除',
-            removeTitle: '刪除 Bot',
-            removeAsk: (name: string) => `確定刪除 Bot「${name}」？此操作不可撤銷。`,
-            removeAskRunning: (name: string) => `確定刪除 Bot「${name}」？它有正在執行的任務，刪除將停止該任務。此操作不可撤銷。`,
-            removeFailedTitle: '無法刪除 Bot',
-            removeFailedBusy: '這個 Bot 有正在執行的任務，而且沒能停下來。請先停止任務，再刪除。',
+            removeTitle: '刪除 MBot',
+            removeAsk: (name: string) => `確定刪除 MBot「${name}」？此操作不可撤銷。`,
+            removeAskRunning: (name: string) => `確定刪除 MBot「${name}」？它有正在執行的任務，刪除將停止該任務。此操作不可撤銷。`,
+            removeFailedTitle: '無法刪除 MBot',
+            removeFailedBusy: '這個 MBot 有正在執行的任務，而且沒能停下來。請先停止任務，再刪除。',
             name: '名稱',
             color: '顏色',
             shape: '形狀',
-            nameTaken: '已有同名 Bot',
-            createTitle: '新建 Bot',
-            needsComputer: '這個 bot 需要電腦',
+            nameTaken: '已有同名 MBot',
+            createTitle: '新建 MBot',
+            look: '外觀',
+            computerTitle: '執行電腦',
+            needsComputer: '這個 MBot 需要電腦',
             cloudComputer: '雲端電腦',
             localComputer: '本地電腦',
             computerUnavailable: '無可用電腦',
@@ -1512,13 +1625,23 @@ function copy(lang: string) {
             persona: '人設',
             personaEmpty: '還沒有人設。',
             defaultDescription: '遠端電腦上的7x24小時數位助理。',
-            pick: '選擇一個 Bot 後發送任務。',
+            pick: '選擇一個 MBot 後發送任務。',
             pickEmpty: '還沒有對話，在下面安排第一件事吧。',
-            messageTo: (name: string) => `給 ${name} 發消息`,
+            welcomeGreeting: (name: string) => `Hi，我是「${name}」。告訴我你想完成什麼，我們從第一步開始。`,
+            onboardingQuestion: '你最想先讓我幫你做什麼？',
+            onboardingOptions: [
+                '幫我操作電腦完成任務（網頁、文件、資料整理都行）',
+                '幫我設定一個定時自動任務',
+                '介紹一下你能幫我做什麼',
+                '先隨便聊聊',
+            ],
+            onboardingOther: '輸入其他答案',
+            onboardingSkip: '跳過',
+            messageTo: (name: string) => `有什麼想交給 ${name}？`,
             details: '詳情',
             primaryMark: '主',
-            makePrimary: '設為主 Bot',
-            primaryNow: '已是主 Bot',
+            makePrimary: '設為主 MBot',
+            primaryNow: '已是主 MBot',
             computer: '電腦',
             status: '狀態',
             created: '建立時間',
@@ -1550,7 +1673,7 @@ function copy(lang: string) {
             secretCancel: '取消',
             retryConnect: '重試連接',
             desktopDown: '桌面畫面連不上。可以重試連接，不用重發任務。',
-            fillMiss: '這個密碼框在當前頁面填不了。請打開這個 Bot 的電腦自己輸入。',
+            fillMiss: '這個密碼框在當前頁面填不了。請打開這個 MBot 的電腦自己輸入。',
             secretStoreFailed: '密碼沒有保存到本機。',
             ops: '操作',
             hideDesktop: '收起桌面',
@@ -1571,27 +1694,27 @@ function copy(lang: string) {
             demoNotesPlaceholder: '備註（可選）',
             demoBusy: '處理中…',
             takeoverHint: '全螢幕顯示桌面，並把鍵盤交給你。',
-            takeoverBusyHint: '這個 Bot 正在操作桌面。接管會先停下它。',
-            botDrivingNote: 'Bot 正在操作桌面，需要的話可以先停止它。',
+            takeoverBusyHint: '這個 MBot 正在操作桌面。接管會先停下它。',
+            botDrivingNote: 'MBot 正在操作桌面，需要的話可以先停止它。',
             stopBot: '停止',
             stopWork: '停下',
-            takeoverActive: '你已接管桌面。完成後退出鍵盤控制；若要 Bot 繼續任務，請按「交還給 bot」。',
+            takeoverActive: '你已接管桌面。完成後退出鍵盤控制；若要 MBot 繼續任務，請按「交還給 MBot」。',
             controlHeldElsewhere: '另一台裝置正在操作這塊螢幕，這裡只能看。',
             myDesktop: '我的桌面',
             sharedScreen: '共享',
             screenSwitch: '桌面',
-            handBack: '交還給 Bot',
+            handBack: '交還給 MBot',
             handBackBusy: '正在交還桌面…',
             handoffFallback: '我這邊卡住了，要你幫我在桌面上弄一下，點這裡過來。',
             handoffNoticeClose: '關閉',
-            handBackFailed: '桌面沒有交還給 Bot。',
-            noSharedDesktop: '沒有 Bot 在共用你的桌面。',
+            handBackFailed: '桌面沒有交還給 MBot。',
+            noSharedDesktop: '沒有 MBot 在共用你的桌面。',
             isolatedDesktop: '獨立桌面',
-            isolatedDesktopHint: '這個 Bot 使用自己的虛擬桌面。關閉後改回共用你的桌面。',
+            isolatedDesktopHint: '這個 MBot 使用自己的虛擬桌面。關閉後改回共用你的桌面。',
             desktopModeFailed: '桌面模式沒有改成。',
             watching: '正在觀看桌面。',
             asleepTitle: '桌面在休眠',
-            desktopAsleep: '桌面在休眠。Bot 需要桌面步驟時會喚醒，或你點「喚醒」。',
+            desktopAsleep: '桌面在休眠。MBot 需要桌面步驟時會喚醒，或你點「喚醒」。',
             wakeDesktop: '喚醒',
             wakingDesktop: '正在喚醒電腦…',
             wakeFailed: '電腦喚醒失敗：',
@@ -1601,24 +1724,24 @@ function copy(lang: string) {
             viewerH264: 'H.264',
             viewerVnc: 'VNC',
             viewerHint: '切換桌面播放器：H.264（流暢、低延遲）或 VNC（備用）。',
-            watchLockedHint: 'Bot 已把鍵盤交給你，完成登入後點「登入完成，繼續」。',
+            watchLockedHint: 'MBot 已把鍵盤交給你，完成登入後點「登入完成，繼續」。',
             expandScreen: '放大',
             restoreScreen: '恢復',
             connectingDesktop: '正在連接桌面…',
             composerHint: 'Enter 傳送，Shift+Enter 換行，↑↓ 翻看歷史。',
-            resizeList: '調整 Bot 列表寬度',
+            resizeList: '調整 MBot 列表寬度',
             resizeListHint: '拖動調整寬度，雙擊恢復預設。',
             moveIdentity: '拖動可移動。點擊打開桌面。',
-            botControl: 'Bot 正在操作桌面。',
-            stillThere: '網站登入還在這個瀏覽器裡。再發一條訊息，這個 bot 會接著操作。',
+            botControl: 'MBot 正在操作桌面。',
+            stillThere: '網站登入還在這個瀏覽器裡。再發一條訊息，這個 MBot 會接著操作。',
             userControl: '請在這個桌面的瀏覽器裡完成登入或驗證。登入會留在這個瀏覽器裡，完成後交還。',
             userControlCaptcha: '請直接在這個畫面裡完成驗證（拖動滑塊或拼圖）。完成後點「驗證完成，繼續」。',
             returnControl: '登入完成，繼續',
             returnControlPublish: '已發布，繼續',
             returnControlCaptcha: '驗證完成，繼續',
             returnControlOther: '完成，繼續',
-            userControlPublish: 'Bot 請你在這個頁面按「發布」，按完後繼續。',
-            userControlOther: 'Bot 請你在這個桌面完成一步操作（見它的訊息），完成後繼續。',
+            userControlPublish: 'MBot 請你在這個頁面按「發布」，按完後繼續。',
+            userControlOther: 'MBot 請你在這個桌面完成一步操作（見它的訊息），完成後繼續。',
             returnCommand: RETURN_COMMAND,
             unavailable: '後台 agent 不可用。',
             orderMissing: '這句沒整理成可執行的安排，沒有發出。',
@@ -1632,6 +1755,21 @@ function copy(lang: string) {
             scheduleStopped: '定時安排已停止。',
             schedules: '定時任務',
             tasks: '任務',
+            sshTitle: 'SSH',
+            sshSharedHint: '此帳號的 MBot 共用這些 SSH 連線。',
+            sshSessions: '連線',
+            sshTasks: '遠端背景任務',
+            sshEmpty: '沒有 SSH 連線或遠端背景任務。',
+            sshDisconnect: '斷開',
+            sshKill: '終止',
+            sshCloseTitle: '斷開 SSH',
+            sshCloseAsk: (host: string) => `確定斷開 ${host}？背景任務仍會繼續執行。`,
+            sshKillTitle: '終止遠端任務',
+            sshKillAsk: (command: string) => `確定終止這個遠端背景任務？
+
+${command}`,
+            sshClosed: 'SSH 已斷開。',
+            sshKilled: '遠端任務已終止。',
             artifacts: '產出物',
             artifactsEmpty: '還沒有產出物。',
             artifactName: '名稱',
@@ -1649,7 +1787,7 @@ function copy(lang: string) {
             taskPause: '暫停',
             taskResume: '繼續',
             taskAnswer: '回覆',
-            taskAnswerTitle: '回覆 Bot',
+            taskAnswerTitle: '回覆 MBot',
             taskPriority: '優先級',
             taskPriorityTitle: '設定優先級',
             taskPriorityHint: (current: number) => `目前優先級：${current}。輸入 -100 到 100，數字越大越優先。`,
@@ -1669,7 +1807,7 @@ function copy(lang: string) {
             schedulePaused: '已暫停',
             accountChanged: '這條沒有發出。發出前帳號已經切換。',
             llmSettings: '設定',
-            llmSettingsHint: 'Bot 的模型與網路設定',
+            llmSettingsHint: 'MBot 的模型與網路設定',
             settingsTitle: '設定',
             settingsTabModel: '模型',
             settingsTabNetwork: '網路',
@@ -1693,15 +1831,15 @@ function copy(lang: string) {
             settingsTabVoice: '語音',
             pcTitle: '雲端電腦',
             pcIntranetTitle: '內網桌面',
-            pcIntranetShared: '這是你在「桌面」裡安裝的內網桌面。在這台機器上建立的 Bot 使用它，雲端 Bot 仍在雲端電腦。重新啟動或重設只影響這台機器上的 Bot。',
+            pcIntranetShared: '這是你在「桌面」裡安裝的內網桌面。在這台機器上建立的 MBot 使用它，雲端 MBot 仍在雲端電腦。重新啟動或重設只影響這台機器上的 MBot。',
             pcIntranetRestartConfirm: '確定重新啟動這台內網桌面？',
             pcIntranetResetConfirm: '確定重設這台內網桌面？',
-            pcShared: '在雲端建立的 Bot 共用這台電腦。在你安裝的機器上建立的 Bot 留在那台機器。重新啟動或重設只影響這台電腦上的 Bot。',
+            pcShared: '在雲端建立的 MBot 共用這台電腦。在你安裝的機器上建立的 MBot 留在那台機器。重新啟動或重設只影響這台電腦上的 MBot。',
             pcRestart: '重新啟動電腦',
             pcRestartShort: '重新啟動',
             pcRestartDesc: [
                 '像給電腦關機再開機。',
-                '打開的視窗會關閉，這台電腦上 Bot 正在執行的任務會中斷。',
+                '打開的視窗會關閉，這台電腦上 MBot 正在執行的任務會中斷。',
                 '檔案、安裝的軟體、網站登入都會保留（關機前會先儲存登入狀態）。',
                 '約需 1 分鐘。',
                 '電腦卡頓或瀏覽器異常時，先試這個。',
@@ -1709,14 +1847,14 @@ function copy(lang: string) {
             pcRestartConfirm: '確定重新啟動雲端電腦？',
             pcRestartForce: '中斷任務並重新啟動',
             pcRestartWorking: '正在重新啟動…先儲存網站登入，再重新開機，請勿關閉視窗。',
-            pcRestartDone: '已重新啟動。下次你或 Bot 使用電腦時，瀏覽器會自動打開。',
+            pcRestartDone: '已重新啟動。下次你或 MBot 使用電腦時，瀏覽器會自動打開。',
             pcReset: '重設電腦',
             pcResetShort: '重設',
             pcResetDesc: [
                 '像用最新的系統重新裝一台電腦，再把你的資料搬回去。',
-                '保留：網站登入和瀏覽器資料（含所有 Bot 的）、主資料夾檔案。',
+                '保留：網站登入和瀏覽器資料（含所有 MBot 的）、主資料夾檔案。',
                 '不保留：所有自己安裝的軟體和系統設定，恢復成出廠狀態（管理員會保留一份舊軟體的備份）。',
-                '打開的視窗會關閉，這台電腦上 Bot 正在執行的任務會中斷。',
+                '打開的視窗會關閉，這台電腦上 MBot 正在執行的任務會中斷。',
                 '約需 1–3 分鐘（若需下載新系統會更久）。',
                 '重新啟動解決不了問題時再用。',
             ],
@@ -1726,47 +1864,49 @@ function copy(lang: string) {
             pcResetWorking: '正在重設…先儲存網站登入，再安裝新系統並搬回你的資料，請勿關閉視窗。',
             pcResetDone: '重設完成，網站登入和主資料夾檔案已保留，電腦已恢復出廠狀態。',
             pcResetDisabled: '管理員已關閉重設功能。',
-            pcActiveRuns: (count: number) => `目前有 ${count} 個 Bot 任務在這台電腦上執行，繼續會中斷它們。`,
-            pcBusy: '有 Bot 正在用這台電腦執行任務，繼續會中斷該任務。',
-            llmTitle: 'Bot 用的模型',
-            llmSharedHint: '這個帳號底下的所有 Bot 共用這裡的模型，改了一起生效。',
+            pcActiveRuns: (count: number) => `目前有 ${count} 個 MBot 任務在這台電腦上執行，繼續會中斷它們。`,
+            pcBusy: '有 MBot 正在用這台電腦執行任務，繼續會中斷該任務。',
+            llmTitle: 'MBot 用的模型',
+            llmSharedHint: '這個帳號底下的所有 MBot 共用這裡的模型，改了一起生效。',
             llmUseDefault: '預設',
-            llmDefaultHint: '只影響雲端 bot。前台、後台、電腦操作和定位都跟著 Hub 或管理員的預設。',
+            llmDefaultHint: '只影響雲端 MBot。前台、後台、電腦操作和定位都跟著 Hub 或管理員的預設。',
             llmUseCustom: '自訂',
-            llmCustomHint: '只影響雲端 bot。在這台電腦上為每個角色指定服務商和模型。',
+            llmCustomHint: '只影響雲端 MBot。在這台電腦上為每個角色指定服務商和模型。',
             llmProviderLabel: '服務商',
             llmModelLabel: '模型',
             llmModelLoading: '正在取得模型清單…',
             llmModelEmpty: '這個服務商暫時沒有可選模型。',
             llmNoProviders: '這台電腦還沒有填好 key 的服務商。先到設定 → 服務商新增一個。',
-            llmRoleSaveHint: '有些角色還只在這台電腦上。儲存一次後才會交給 Bot。',
+            llmRoleSaveHint: '有些角色還只在這台電腦上。儲存一次後才會交給 MBot。',
             llmCustomMark: (detail: string) => detail ? `正在使用自訂模型：${detail}` : '正在使用自訂模型',
         };
     }
     return {
-        listTitle: 'Bot',
-        shared: 'Bot为24小时驻守远程电脑上的数字助理。',
-        empty: '还没有 Bot。',
+        listTitle: 'MBot',
+        shared: 'MBot为24小时驻守远程电脑上的数字助理。',
+        empty: '还没有 MBot。',
         create: '新建',
         rowActions: '更多操作',
         editInfo: '编辑信息',
         styleInfo: '性格与说话风格',
-        editTitle: '编辑 Bot 信息',
+        editTitle: '编辑 MBot 信息',
         close: '关闭',
         save: '保存',
         cancel: '取消',
         remove: '删除',
-        removeTitle: '删除 Bot',
-        removeAsk: (name: string) => `确定删除 Bot「${name}」？此操作不可撤销。`,
-        removeAskRunning: (name: string) => `确定删除 Bot「${name}」？它有正在运行的任务，删除将停止该任务。此操作不可撤销。`,
-        removeFailedTitle: '无法删除 Bot',
-        removeFailedBusy: '这个 Bot 有正在运行的任务，而且没能停下来。请先停止任务，再删除。',
+        removeTitle: '删除 MBot',
+        removeAsk: (name: string) => `确定删除 MBot「${name}」？此操作不可撤销。`,
+        removeAskRunning: (name: string) => `确定删除 MBot「${name}」？它有正在运行的任务，删除将停止该任务。此操作不可撤销。`,
+        removeFailedTitle: '无法删除 MBot',
+        removeFailedBusy: '这个 MBot 有正在运行的任务，而且没能停下来。请先停止任务，再删除。',
         name: '名称',
         color: '颜色',
         shape: '形状',
-        nameTaken: '已有同名 Bot',
-        createTitle: '新建 Bot',
-        needsComputer: '这个 bot 需要电脑',
+        nameTaken: '已有同名 MBot',
+        createTitle: '新建 MBot',
+        look: '外观',
+        computerTitle: '运行电脑',
+        needsComputer: '这个 MBot 需要电脑',
         cloudComputer: '云端电脑',
         localComputer: '本地电脑',
         computerUnavailable: '无可用电脑',
@@ -1790,13 +1930,23 @@ function copy(lang: string) {
         persona: '人设',
         personaEmpty: '还没有人设。',
         defaultDescription: '远程电脑上的7x24小时数字助理。',
-        pick: '选择一个 Bot 后发送任务。',
+        pick: '选择一个 MBot 后发送任务。',
         pickEmpty: '还没有对话，在下面安排第一件事吧。',
-        messageTo: (name: string) => `给 ${name} 发消息`,
+        welcomeGreeting: (name: string) => `Hi，我是「${name}」。告诉我你想完成什么，我们从第一步开始。`,
+        onboardingQuestion: '你最想先让我帮你做什么？',
+        onboardingOptions: [
+            '帮我操作电脑完成任务（网页、文件、资料整理都行）',
+            '帮我设置一个定时自动任务',
+            '介绍一下你能帮我做什么',
+            '先随便聊聊',
+        ],
+        onboardingOther: '输入其他答案',
+        onboardingSkip: '跳过',
+        messageTo: (name: string) => `有什么想交给 ${name}？`,
         details: '详情',
         primaryMark: '主',
-        makePrimary: '设为主 Bot',
-        primaryNow: '已是主 Bot',
+        makePrimary: '设为主 MBot',
+        primaryNow: '已是主 MBot',
         computer: '电脑',
         status: '状态',
         created: '创建时间',
@@ -1828,7 +1978,7 @@ function copy(lang: string) {
         secretCancel: '取消',
         retryConnect: '重试连接',
         desktopDown: '桌面画面连不上。可以重试连接，不用重发任务。',
-        fillMiss: '这个密码框在当前页面填不了。请打开这个 Bot 的电脑自己输入。',
+        fillMiss: '这个密码框在当前页面填不了。请打开这个 MBot 的电脑自己输入。',
         secretStoreFailed: '密码没有保存到本机。',
         ops: '操作',
         hideDesktop: '收起桌面',
@@ -1849,27 +1999,27 @@ function copy(lang: string) {
         demoNotesPlaceholder: '备注（可选）',
         demoBusy: '处理中…',
         takeoverHint: '全屏显示桌面，并把键盘交给你。',
-        takeoverBusyHint: '这个 Bot 正在操作桌面。接管会先停下它。',
-        botDrivingNote: 'Bot 正在操作桌面，需要的话可以先停止它。',
+        takeoverBusyHint: '这个 MBot 正在操作桌面。接管会先停下它。',
+        botDrivingNote: 'MBot 正在操作桌面，需要的话可以先停止它。',
         stopBot: '停止',
         stopWork: '停下',
-            takeoverActive: '你已接管桌面。完成后退出键盘控制；若要 Bot 继续任务，请点“交还给 bot”。',
+            takeoverActive: '你已接管桌面。完成后退出键盘控制；若要 MBot 继续任务，请点“交还给 MBot”。',
             controlHeldElsewhere: '另一台设备正在操作这块屏幕，这里只能看。',
         myDesktop: '我的桌面',
         sharedScreen: '共享',
         screenSwitch: '桌面',
-        handBack: '交还给 bot',
+        handBack: '交还给 MBot',
         handBackBusy: '正在交还桌面…',
         handoffFallback: '我这边卡住了，要你帮我在桌面上弄一下，点这里过来。',
         handoffNoticeClose: '关闭',
-        handBackFailed: '桌面没有交还给 bot。',
-        noSharedDesktop: '没有 bot 在共用你的桌面。',
+        handBackFailed: '桌面没有交还给 MBot。',
+        noSharedDesktop: '没有 MBot 在共用你的桌面。',
         isolatedDesktop: '独立桌面',
-        isolatedDesktopHint: '这个 bot 使用自己的虚拟桌面。关闭后改回共用你的桌面。',
+        isolatedDesktopHint: '这个 MBot 使用自己的虚拟桌面。关闭后改回共用你的桌面。',
         desktopModeFailed: '桌面模式没有改成。',
         watching: '正在观看桌面。',
         asleepTitle: '桌面在休眠',
-        desktopAsleep: '桌面在休眠。Bot 需要桌面步骤时会唤醒，或你点「唤醒」。',
+        desktopAsleep: '桌面在休眠。MBot 需要桌面步骤时会唤醒，或你点「唤醒」。',
         wakeDesktop: '唤醒',
         wakingDesktop: '正在唤醒电脑…',
         wakeFailed: '电脑唤醒失败：',
@@ -1879,24 +2029,24 @@ function copy(lang: string) {
         viewerH264: 'H.264',
         viewerVnc: 'VNC',
         viewerHint: '切换桌面播放器：H.264（流畅、低延迟）或 VNC（备用）。',
-        watchLockedHint: 'Bot 已把键盘交给你，完成登录后点“登录完成，继续”。',
+        watchLockedHint: 'MBot 已把键盘交给你，完成登录后点“登录完成，继续”。',
         expandScreen: '放大',
         restoreScreen: '恢复',
         connectingDesktop: '正在连接桌面…',
         composerHint: 'Enter 发送，Shift+Enter 换行，↑↓ 翻看历史。',
-        resizeList: '调整 Bot 列表宽度',
+        resizeList: '调整 MBot 列表宽度',
         resizeListHint: '拖动调整宽度，双击恢复默认。',
         moveIdentity: '拖动可移动。点击打开桌面。',
-        botControl: 'Bot 正在操作桌面。',
-        stillThere: '网站登录还在这个浏览器里。再发一条消息，这个 bot 会接着操作。',
+        botControl: 'MBot 正在操作桌面。',
+        stillThere: '网站登录还在这个浏览器里。再发一条消息，这个 MBot 会接着操作。',
         userControl: '请在这个桌面的浏览器里完成登录或验证。登录会留在这个浏览器里，完成后交还。',
         userControlCaptcha: '请直接在这个画面里完成验证（拖动滑块或拼图）。完成后点「验证完成，继续」。',
         returnControl: '登录完成，继续',
         returnControlPublish: '已发布，继续',
         returnControlCaptcha: '验证完成，继续',
         returnControlOther: '完成，继续',
-        userControlPublish: 'Bot 请你在这个页面点「发布」，点完后继续。',
-        userControlOther: 'Bot 请你在这个桌面完成一步操作（见它的消息），完成后继续。',
+        userControlPublish: 'MBot 请你在这个页面点「发布」，点完后继续。',
+        userControlOther: 'MBot 请你在这个桌面完成一步操作（见它的消息），完成后继续。',
         returnCommand: RETURN_COMMAND,
         unavailable: '后台 agent 不可用。',
             orderMissing: '这句没整理成可执行的安排，没有发出。',
@@ -1910,6 +2060,21 @@ function copy(lang: string) {
         scheduleStopped: '定时安排已停止。',
         schedules: '定时任务',
         tasks: '任务',
+        sshTitle: 'SSH',
+        sshSharedHint: '此账号的 MBot 共用这些 SSH 连接。',
+        sshSessions: '连接',
+        sshTasks: '远程后台任务',
+        sshEmpty: '没有 SSH 连接或远程后台任务。',
+        sshDisconnect: '断开',
+        sshKill: '终止',
+        sshCloseTitle: '断开 SSH',
+        sshCloseAsk: (host: string) => `确定断开 ${host}？后台任务仍会继续运行。`,
+        sshKillTitle: '终止远程任务',
+        sshKillAsk: (command: string) => `确定终止这个远程后台任务？
+
+${command}`,
+        sshClosed: 'SSH 已断开。',
+        sshKilled: '远程任务已终止。',
         artifacts: '产出物',
         artifactsEmpty: '还没有产出物。',
         artifactName: '名称',
@@ -1927,7 +2092,7 @@ function copy(lang: string) {
         taskPause: '暂停',
         taskResume: '继续',
         taskAnswer: '回复',
-        taskAnswerTitle: '回复 Bot',
+        taskAnswerTitle: '回复 MBot',
         taskPriority: '优先级',
         taskPriorityTitle: '设置优先级',
         taskPriorityHint: (current: number) => `当前优先级：${current}。输入 -100 到 100，数字越大越优先。`,
@@ -1947,7 +2112,7 @@ function copy(lang: string) {
         schedulePaused: '已暂停',
         accountChanged: '这条没有发出。发出前账号已经切换。',
         llmSettings: '设置',
-        llmSettingsHint: 'Bot 的模型与网络设置',
+        llmSettingsHint: 'MBot 的模型与网络设置',
         settingsTitle: '设置',
         settingsTabModel: '模型',
         settingsTabNetwork: '网络',
@@ -1971,15 +2136,15 @@ function copy(lang: string) {
         settingsTabVoice: '语音',
         pcTitle: '云电脑',
         pcIntranetTitle: '内网桌面',
-        pcIntranetShared: '这是你在「桌面」里安装的内网桌面。在这台机器上创建的 Bot 使用它，云端 Bot 仍在云电脑。重启或重置只影响这台机器上的 Bot。',
+        pcIntranetShared: '这是你在「桌面」里安装的内网桌面。在这台机器上创建的 MBot 使用它，云端 MBot 仍在云电脑。重启或重置只影响这台机器上的 MBot。',
         pcIntranetRestartConfirm: '确定重启这台内网桌面？',
         pcIntranetResetConfirm: '确定重置这台内网桌面？',
-        pcShared: '在云端创建的 Bot 共用这台电脑。在你安装的机器上创建的 Bot 留在那台机器。重启或重置只影响这台电脑上的 Bot。',
+        pcShared: '在云端创建的 MBot 共用这台电脑。在你安装的机器上创建的 MBot 留在那台机器。重启或重置只影响这台电脑上的 MBot。',
         pcRestart: '重启电脑',
         pcRestartShort: '重启',
         pcRestartDesc: [
             '像给电脑关机再开机。',
-            '打开的窗口会关闭，这台电脑上 Bot 正在跑的任务会中断。',
+            '打开的窗口会关闭，这台电脑上 MBot 正在跑的任务会中断。',
             '文件、安装的软件、网站登录都保留（关机前会先保存登录状态）。',
             '约需 1 分钟。',
             '电脑卡顿或浏览器异常时，先试这个。',
@@ -1987,14 +2152,14 @@ function copy(lang: string) {
         pcRestartConfirm: '确定重启云电脑？',
         pcRestartForce: '中断任务并重启',
         pcRestartWorking: '正在重启…先保存网站登录，再重新开机，请不要关闭窗口。',
-        pcRestartDone: '已重启。下次你或 Bot 使用电脑时，浏览器会自动打开。',
+        pcRestartDone: '已重启。下次你或 MBot 使用电脑时，浏览器会自动打开。',
         pcReset: '重置电脑',
         pcResetShort: '重置',
         pcResetDesc: [
             '像用最新的系统重新装一台电脑，再把你的数据搬回去。',
-            '保留：网站登录和浏览器资料（包括所有 Bot 的）、主目录文件。',
+            '保留：网站登录和浏览器资料（包括所有 MBot 的）、主目录文件。',
             '不保留：所有自己安装的软件和系统设置，恢复成出厂状态（管理员会保留一份旧软件的备份）。',
-            '打开的窗口会关闭，这台电脑上 Bot 正在跑的任务会中断。',
+            '打开的窗口会关闭，这台电脑上 MBot 正在跑的任务会中断。',
             '约需 1–3 分钟（如需下载新系统会更久）。',
             '重启解决不了问题时再用。',
         ],
@@ -2004,20 +2169,20 @@ function copy(lang: string) {
         pcResetWorking: '正在重置…先保存网站登录，再装好新系统并搬回你的数据，请不要关闭窗口。',
         pcResetDone: '重置完成，网站登录和主目录文件已保留，电脑已恢复出厂状态。',
         pcResetDisabled: '管理员已关闭重置功能。',
-        pcActiveRuns: (count: number) => `当前有 ${count} 个 Bot 任务在这台电脑上运行，继续会中断它们。`,
-        pcBusy: '有 Bot 正在用这台电脑执行任务，继续会中断该任务。',
-        llmTitle: 'Bot 用的模型',
-        llmSharedHint: '这个账号下的所有 Bot 共用这里的模型，改了一起生效。',
+        pcActiveRuns: (count: number) => `当前有 ${count} 个 MBot 任务在这台电脑上运行，继续会中断它们。`,
+        pcBusy: '有 MBot 正在用这台电脑执行任务，继续会中断该任务。',
+        llmTitle: 'MBot 用的模型',
+        llmSharedHint: '这个账号下的所有 MBot 共用这里的模型，改了一起生效。',
         llmUseDefault: '默认',
-        llmDefaultHint: '只影响云端 bot。前台、后台、电脑操作和定位都跟着 Hub 或管理员的默认。',
+        llmDefaultHint: '只影响云端 MBot。前台、后台、电脑操作和定位都跟着 Hub 或管理员的默认。',
         llmUseCustom: '自定义',
-        llmCustomHint: '只影响云端 bot。在这台电脑上为每个角色指定服务商和模型。',
+        llmCustomHint: '只影响云端 MBot。在这台电脑上为每个角色指定服务商和模型。',
         llmProviderLabel: '服务商',
         llmModelLabel: '模型',
         llmModelLoading: '正在获取模型列表…',
         llmModelEmpty: '这个服务商暂时没有可选模型。',
         llmNoProviders: '这台电脑还没有填好 key 的服务商。先到设置 → 服务商添加一个。',
-        llmRoleSaveHint: '有些角色还只在这台电脑上。保存一次后才会交给 Bot。',
+        llmRoleSaveHint: '有些角色还只在这台电脑上。保存一次后才会交给 MBot。',
         llmCustomMark: (detail: string) => detail ? `正在使用自定义模型：${detail}` : '正在使用自定义模型',
     };
 }
@@ -2037,10 +2202,10 @@ function friendlyFailure(raw: string, lang: string): string {
         return localizeText(lang, 'This task took too long and timed out on my side. The desktop is untouched — please send it again in a bit.', '这个任务等了太久，我这边超时了。稍后再发一次试试。', '這個任務等了太久，我這邊逾時了。稍後再發一次試試。');
     }
     if (/bot system-free credits limit is exhausted|selected model grant credits are exhausted|requires a grant-backed service group|LLM_SERVICE_CREDITS_EXHAUSTED|LLM_SERVICE_CREDITS_REQUIRED/i.test(detail)) {
-        return localizeText(lang, 'Your credits are used up. Top up, or switch this bot to your own model.', '你的 Credits 已经用完。请充值，或把这个 Bot 改成自己的模型。', '你的 Credits 已經用完。請充值，或把這個 Bot 改成自己的模型。');
+        return localizeText(lang, 'Your credits are used up. Top up, or switch this MBot to your own model.', '你的 Credits 已经用完。请充值，或把这个 MBot 改成自己的模型。', '你的 Credits 已經用完。請充值，或把這個 MBot 改成自己的模型。');
     }
     if (/LLM_SERVICE_GRANT_EXPIRED|grant has expired/i.test(detail)) {
-        return localizeText(lang, 'Your credits have expired. Top up, or switch this bot to your own model.', '你的 Credits 已过期。请充值，或把这个 Bot 改成自己的模型。', '你的 Credits 已過期。請充值，或把這個 Bot 改成自己的模型。');
+        return localizeText(lang, 'Your credits have expired. Top up, or switch this MBot to your own model.', '你的 Credits 已过期。请充值，或把这个 MBot 改成自己的模型。', '你的 Credits 已過期。請充值，或把這個 MBot 改成自己的模型。');
     }
     if (/interrupted: service restarted|service restarted while the run|run interrupted/i.test(detail)) {
         return localizeText(lang, 'My server restarted while I was on this, so it stopped partway. Ask me again if you still need it.', '刚才服务器重启，这个任务做到一半停了。还需要的话跟我说一声，我再做一次。', '剛才伺服器重啟，這個任務做到一半停了。還需要的話跟我說一聲，我再做一次。');
@@ -2397,12 +2562,26 @@ function saveDesktopFile(file: DesktopBotFile) {
 
 type PendingSend = { botId: string; messageId: string; settled: boolean; admitted: boolean };
 
-// Hub's default per-bot cap on concurrent runs (MACLAW_BOT_PARALLEL_RUNS). A
-// send over Hub's real cap is refused and waits like before.
-let DESKTOP_BOT_PARALLEL_RUNS = 3;
+// The page chooses the durable turn key before admission starts. A reload in
+// the admission window can then still match Hub's delivery exactly; waiting
+// for Go to return a generated id left that window uncorrelatable.
+let desktopBotTurnRequestSeq = 0;
+function newDesktopBotTurnRequestID(): string {
+    desktopBotTurnRequestSeq = (desktopBotTurnRequestSeq + 1) % 46656; // 36^3
+    const seq = desktopBotTurnRequestSeq.toString(36).padStart(3, '0');
+    const random = globalThis.crypto?.randomUUID
+        ? globalThis.crypto.randomUUID().replace(/-/g, '').slice(0, 12)
+        : `${Math.random().toString(36).slice(2, 10)}${seq}`;
+    return `desktop-bot-${Date.now().toString(36)}-${random}`;
+}
+
+// Hub's default per-bot cap on concurrent runs (MACLAW_BOT_PARALLEL_RUNS).
+// Screen work defaults to one run because parallel runs share one browser
+// session; an operator can still raise Hub's cap explicitly.
+let DESKTOP_BOT_PARALLEL_RUNS = 1;
 
 export function setDesktopBotParallelRuns(n: number) {
-    DESKTOP_BOT_PARALLEL_RUNS = Number.isFinite(n) && n >= 1 ? Math.floor(n) : 3;
+    DESKTOP_BOT_PARALLEL_RUNS = Number.isFinite(n) && n >= 1 ? Math.floor(n) : 1;
 }
 
 // The desktop panel follows the user's intent. 'auto' is set by live events
@@ -3048,15 +3227,26 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
     const [artifactNoticeError, setArtifactNoticeError] = useState(false);
     const [pathSizes, setPathSizes] = useState<Record<string, number>>({});
     const [activeRunsByBot, setActiveRunsByBot] = useState<Record<string, DesktopBotActiveRunRow[]>>({});
+    const [sshStateByBot, setSSHStateByBot] = useState<Record<string, DesktopBotSSHStateRow>>({});
+    const [sshNotice, setSSHNotice] = useState<{ text: string; error: boolean } | null>(null);
     // true: the last ListDesktopBotActiveRuns succeeded. false: it failed.
     // Absent: this page has not heard from Hub yet, so the clock still applies.
     const [hubReachableByBot, setHubReachableByBot] = useState<Record<string, boolean>>({});
     const [taskNotice, setTaskNotice] = useState('');
     const [taskBusy, setTaskBusy] = useState<Record<string, boolean>>({});
     const taskLoadGen = useRef(0);
+    const sshLoadGen = useRef(0);
     const stopInFlightRef = useRef<Set<string>>(new Set());
     const taskReload = useRef<() => void>(() => {});
+    const sshReload = useRef<() => void>(() => {});
     const [personaByBot, setPersonaByBot] = useState<Record<string, string>>({});
+    // Read-through cache over the persisted onboarding phase: localStorage is
+    // the source of truth, this only makes skip/answer re-render the welcome.
+    const [onboardingByBot, setOnboardingByBot] = useState<Record<string, DesktopBotOnboardingPhase>>({});
+    // The onboarding card is local chrome, not a server ask. Defined early so
+    // the render's single welcomePhase read below can use it.
+    const onboardingPhaseOf = (botId: string): DesktopBotOnboardingPhase =>
+        onboardingByBot[botId] ?? desktopBotOnboardingPhase(userId, botId);
     const [liveDesktop, setLiveDesktop] = useState<Record<string, LiveDesktop | undefined>>({});
     const [screenByBot, setScreenByBot] = useState<Record<string, BotScreen>>({});
     const [screenPick, setScreenPick] = useState('mine');
@@ -3273,6 +3463,9 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
     const knownPathSizes = useRef<Record<string, number>>({});
     const selected = bots.find(bot => bot.id === selectedId) || null;
     const messages = (selected && messagesByBot[selected.id]) || NO_BOT_MESSAGES;
+    // Read once per render, and only while it can show: the greeting and its
+    // card live entirely in the empty-transcript state.
+    const welcomePhase = selected && messages.length === 0 ? onboardingPhaseOf(selected.id) : '';
     // 群聊按钮现在住在应用顶栏（MainTopHeader）。顶栏读不到这里的选中态，
     // 把可见性与打开回调登记进 desktopBotHeaderBridge：与旧悬浮标题条一致，
     // 只在选中了 Bot 且 hub 侧开了群聊时出现；卸载撤销登记。依赖收窄到可用
@@ -4228,7 +4421,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
             const status = { ...(await statusFor(botId, said)), ...facts };
             const recent = recentChat(ownerId, botId).filter((_, index, all) => index < all.length - 1 || !all[index].startsWith('我: '));
             return desktopBotLine(kind, { lang: langRef.current, message: said, persona: personaForBot(ownerId, botId), running_task: status.active_run, status, recent }, fallback);
-        })().then(line => {
+        })().catch(() => fallback).then(line => {
             if (userIdRef.current !== ownerId) return;
             const text = String(line || '').trim() || fallback;
             const stored = transcriptForBot(ownerId, botId);
@@ -4236,7 +4429,15 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                 commit(botId, [...stored, { id: messageId, role: 'assistant', content: text, ack: true }]);
                 return;
             }
-            commit(botId, stored.map(item => item.id === messageId && item.content !== text ? { ...item, content: text, pending: false } : item));
+            const next = stored.map(item => item.id === messageId && (item.content !== text || item.pending) ? { ...item, content: text, pending: false } : item);
+            commit(botId, next);
+            // A failed run first stays pending while its persona line is written.
+            // Once that line lands in the durable transcript the delivery really
+            // is visible, so this is the point where Hub may retire it.
+            const settled = next.find(item => item.id === messageId);
+            if (settled?.runId && settled.pending !== true) {
+                confirmDesktopBotDeliveryIfPersisted(ownerId, botId, settled.requestId || '', settled.runId);
+            }
         });
     };
     noteQueuedRef.current = (botId: string) => {
@@ -5088,6 +5289,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
         setEditNotice('');
         updateMessagesByBot({});
         setPersonaByBot(personasForUser(userId));
+        setOnboardingByBot({});
         setCommand('');
         setDesktopPanels({});
         setSectionByBot({});
@@ -5186,35 +5388,14 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
         return true;
     };
 
-    // The bubble can be settled by a result only after SendDesktopBotTask.
-    // Until then it is local. A late result from another run must not take it,
-    // or the order for this message is never sent.
+    // Results are correlated only by the durable client message id. Guessing
+    // the sole live job was a pre-correlation fallback: with parallel runs it
+    // can attach one run's result to another run's bubble, which is worse than
+    // leaving the result for the shared store/report path.
     const claimLivePending = (requestId: string, sessionKey: string) => {
         const known = requestOwnsStoredMessage(userId, sessionKey, requestId);
-        let pending: PendingSend | undefined = requestId ? pendingRef.current.get(requestId) : undefined;
-        let pendingKey = requestId;
-        if (pending || known || !sessionKey) return { pending, pendingKey, unsent: false };
-        const split = sessionKey.lastIndexOf(':');
-        const botId = split >= 0 ? sessionKey.slice(split + 1) : sessionKey;
-        let unsent = false;
-        // One live job still accepts a result whose id it has not stored yet:
-        // a desktop event often carries a different id than the chat turn.
-        // Two live jobs do not share that guess. A result then belongs only
-        // to the send that has not stored its id, never to the other job.
-        const admitted: Array<{ key: string; value: PendingSend }> = [];
-        const unbound: Array<{ key: string; value: PendingSend }> = [];
-        for (const [key, value] of pendingRef.current) {
-            if (value.botId !== botId || value.settled) continue;
-            if (!value.admitted) {
-                unsent = true;
-                continue;
-            }
-            admitted.push({ key, value });
-            if (key.startsWith('local:')) unbound.push({ key, value });
-        }
-        if (admitted.length === 1) return { pending: admitted[0].value, pendingKey: admitted[0].key, unsent: false };
-        if (unbound.length === 1) return { pending: unbound[0].value, pendingKey: unbound[0].key, unsent: false };
-        return { pending: undefined, pendingKey, unsent: admitted.length === 0 && unsent };
+        const pending: PendingSend | undefined = requestId ? pendingRef.current.get(requestId) : undefined;
+        return { pending, pendingKey: requestId, unsent: false, known };
     };
 
     // One finished turn spends the allowance once. A repeated delivery of the
@@ -5229,7 +5410,8 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
     useEffect(() => {
         const handler = (payload: unknown) => {
             const data = (typeof payload === 'string' ? JSON.parse(payload) : payload) as Record<string, unknown>;
-            const requestId = String(data.request_id || data.RequestID || '');
+            const rawRequestId = String(data.request_id || data.RequestID || '');
+            const requestId = clientMessageIDFrom(data) || rawRequestId;
             const sessionKey = String(data.session_key || data.SessionKey || '');
             const { pending, pendingKey, unsent } = claimLivePending(requestId, sessionKey);
             if (unsent) return;
@@ -5256,9 +5438,13 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                 // carries the captcha the person just finished is not.
                 const said = sentenceForTurn(result, ask);
                 heldScreen = suppressReturnedHandoff(botId, { reason: screen.reason || '', userControl: screen.userControl, reported: screen.reported, turnStartedAt: botMessageStartedAt(pending.messageId), settled: true, asksAgain: handoffResultAsksAgain(said, screen.reason || '', screen.userControl || screen.reason !== '') });
+                const deliveryRunId = runIDFrom(data);
                 if (!turnHasVisibleResult(result, ask, images, shots, attached, attachmentIds)) {
                     clearLiveBotTurn(userId, botId, pending.messageId);
                     commit(botId, stored.filter(item => item.id !== pending.messageId));
+                    // A deliberately silent terminal turn has no transcript row
+                    // to lose; consuming it is the confirmation.
+                    confirmDesktopBotDeliveryIfPersisted(userId, botId, requestId, deliveryRunId, true);
                 } else {
                 const attention = !heldScreen && (screen.userControl || screen.reason !== '');
                 const personaLine = result.failed && !ask;
@@ -5282,6 +5468,9 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                         conversationAt: String(data.conversation || data.Conversation || item.conversation || '').trim() ? Date.now() : item.conversationAt,
                     } : item);
                     commit(botId, foldPlanConfirmation(next, next.findIndex(item => item.id === pending.messageId)));
+                    // commit writes the transcript synchronously. Only after
+                    // that write may Hub retire this delivery.
+                    confirmDesktopBotDeliveryIfPersisted(userId, botId, requestId, deliveryRunId);
                     markRoutedTurn(botId, requestId, String(data.conversation || ''), String(data.routed_title || ''), String(data.routed_via || ''), pending.messageId);
                     if (!result.silent) reportDesktopBotCrossResult(userId, botId, result.content);
                     // A failed run reads as the runtime wrote it; say it in the persona.
@@ -5494,14 +5683,39 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                 setTaskNotice(error instanceof Error && error.message ? error.message : text.unavailable);
             });
         };
+        const loadSSH = () => {
+            const gen = ++sshLoadGen.current;
+            void (ListDesktopBotSSHState(botId) as Promise<DesktopBotSSHStateRow>).then(state => {
+                if (!live || gen !== sshLoadGen.current) return;
+                setSSHStateByBot(prev => ({ ...prev, [botId]: state || { sessions: [], background_tasks: [] } }));
+                // A recovered load retires only load errors. A success or
+                // failure message from a close/kill action stays until the
+                // next action instead of being wiped by the background poll.
+                setSSHNotice(prev => prev && prev.error ? null : prev);
+            }).catch((error: unknown) => {
+                if (!live || gen !== sshLoadGen.current) return;
+                setSSHNotice({ text: error instanceof Error && error.message ? error.message : text.unavailable, error: true });
+            });
+        };
         taskReload.current = load;
+        sshReload.current = loadSSH;
         load();
-        const timer = window.setInterval(load, 5000);
+        loadSSH();
+        const refresh = () => {
+            if (typeof document !== 'undefined' && document.hidden) return;
+            load();
+            loadSSH();
+        };
+        const timer = window.setInterval(refresh, 5000);
+        const onVisible = () => refresh();
+        document.addEventListener('visibilitychange', onVisible);
         const off = EventsOn('desktop-bot-report', load);
         return () => {
             live = false;
             taskReload.current = () => {};
+            sshReload.current = () => {};
             window.clearInterval(timer);
+            document.removeEventListener('visibilitychange', onVisible);
             if (typeof off === 'function') off();
         };
     }, [selectedId, panelSection, showDesktop, text.unavailable]);
@@ -5648,6 +5862,47 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
             return;
         }
         await runCommitmentCommand(botId, row, () => ReprioritizeDesktopBotCommitment(botId, row.commitment_id || '', priority), text.taskPrioritySaved);
+    };
+
+    const runSSHCommand = async (botId: string, key: string, action: () => Promise<void>, notice: string) => {
+        if (taskBusy[key]) return;
+        setTaskBusy(prev => ({ ...prev, [key]: true }));
+        try {
+            await action();
+            if (userIdRef.current === userId) setSSHNotice({ text: notice, error: false });
+        } catch (error) {
+            if (userIdRef.current === userId) setSSHNotice({ text: friendlyFailure(failureMessage(error), lang) || text.unavailable, error: true });
+        } finally {
+            setTaskBusy(prev => {
+                const next = { ...prev };
+                delete next[key];
+                return next;
+            });
+            sshReload.current();
+        }
+    };
+
+    const closeSSHSession = async (botId: string, row: DesktopBotSSHSessionRow) => {
+        const key = `ssh-session:${row.session_id}`;
+        const host = row.host_label || row.host_id || row.session_id;
+        const confirmed = await showConfirm(text.sshCloseAsk(host), text.sshCloseTitle, {
+            confirmText: text.sshDisconnect,
+            cancelText: text.cancel,
+            confirmVariant: 'danger',
+        });
+        if (!confirmed || userIdRef.current !== userId) return;
+        await runSSHCommand(botId, key, () => CloseDesktopBotSSHSession(botId, row.session_id), text.sshClosed);
+    };
+
+    const killSSHTask = async (botId: string, row: DesktopBotSSHBackgroundTaskRow) => {
+        const key = `ssh-task:${row.task_id}`;
+        const confirmed = await showConfirm(text.sshKillAsk(taskExcerpt(row.command, 200) || row.task_id), text.sshKillTitle, {
+            confirmText: text.sshKill,
+            cancelText: text.cancel,
+            confirmVariant: 'danger',
+        });
+        if (!confirmed || userIdRef.current !== userId) return;
+        await runSSHCommand(botId, key, () => KillDesktopBotSSHBackgroundTask(botId, row.task_id), text.sshKilled);
     };
 
     const removeSchedule = async (botId: string, task: DesktopBotScheduleInfo) => {
@@ -6314,6 +6569,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
             // not: after an account switch it belongs to whoever is on screen.
             saveBotMessages(ownerId, botId, []);
             forgetBotPersona(ownerId, botId);
+            forgetDesktopBotOnboarding(ownerId, botId);
             saveBotAppearance(ownerId, botId, null);
             localOnlyBots.current.delete(botId);
             if (userIdRef.current === ownerId) {
@@ -6706,7 +6962,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
             if (!self?.primary) return { content: DESKTOP_BOT_NOT_PRIMARY, ask: false, noticeBots: undefined as DesktopBotNoticeBot[] | undefined };
             const posted = await PostDesktopBotCross(botId, cross.kind, cross.target, cross.text, cross.order, '');
             if (!posted || posted.ask || !posted.posted) {
-                return { content: String(posted?.ask || '').trim() || '你要跟哪一个 Bot 说，说什么？', ask: true, noticeBots: undefined as DesktopBotNoticeBot[] | undefined };
+                return { content: String(posted?.ask || '').trim() || '你要跟哪一个 MBot 说，说什么？', ask: true, noticeBots: undefined as DesktopBotNoticeBot[] | undefined };
             }
             for (const note of posted.notes || []) {
                 const id = String(note?.id || '').trim();
@@ -6783,10 +7039,11 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
         });
         const earlier = earlierUserAsks(prior, content, mode);
         const assistantId = messageID();
-        // A local id keeps this bubble off the result store until the send
-        // admits it. A late result must not settle the first pending message
-        // that has no request id, or this order is never sent.
-        const assistantMessage: DesktopBotMessage = { id: assistantId, role: 'assistant', content: '', pending: true, phase: turnPhase, requestId: `local:${assistantId}` };
+        const turnRequestId = newDesktopBotTurnRequestID();
+        // The durable turn key is on the bubble before the network call starts.
+        // Unlike a local placeholder, it survives a reload in the admission
+        // window and is the same client_message_id Hub/MaClawSrv idempotency uses.
+        const assistantMessage: DesktopBotMessage = { id: assistantId, role: 'assistant', content: '', pending: true, phase: turnPhase, requestId: turnRequestId };
         const userMessage: DesktopBotMessage = { id: messageID(), role: 'user', content, phase: turnPhase };
         const next = mode === 'now' ? [...prior, userMessage, assistantMessage] : [...prior, assistantMessage];
         rememberMessages(botId, next);
@@ -7098,26 +7355,35 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                 // A nil Go struct serializes to null; treat it as an empty result
                 // instead of crashing the send path reading fields off it.
                 sendDiag('send_invoke', { phase: sendPhase || phase, instruction_len: instruction.length });
-                const response = (await SendDesktopBotTaskTo(botId, instruction, sendPhase, continueSession, askRun) ?? {}) as { request_id?: string; RequestID?: string; deferred?: boolean; Deferred?: boolean; text?: string; Text?: string; error?: string; Error?: string; send_to_user?: string; SendToUser?: string };
+                const response = (await SendDesktopBotTaskTo(botId, instruction, sendPhase, continueSession, askRun, turnRequestId) ?? {}) as { request_id?: string; RequestID?: string; run_id?: string; RunID?: string; deferred?: boolean; Deferred?: boolean; text?: string; Text?: string; error?: string; Error?: string; send_to_user?: string; SendToUser?: string };
                 sendDiag('send_returned');
+                const requestId = String(response?.request_id || response?.RequestID || '');
+                const deferred = response?.deferred === true || response?.Deferred === true;
+                const inline = response as Record<string, unknown>;
+                const inlineRunId = runIDFrom(inline);
+                const confirmInlineDelivery = (allowInvisible = false) => {
+                    // Deferred turns are confirmed by their terminal event. This
+                    // synchronous fallback is for old/direct relay paths that
+                    // return the final response on the promise itself.
+                    if (!deferred) confirmDesktopBotDeliveryIfPersisted(ownerId, botId, requestId || turnRequestId, inlineRunId, allowInvisible);
+                };
+                const ask = askFrom(inline);
                 if (ownerLeft()) {
                     pending.settled = true;
                     pendingRef.current.delete(ticket);
-                    const requestId = String(response?.request_id || response?.RequestID || '');
-                    const deferred = response?.deferred === true || response?.Deferred === true;
                     const stored = transcriptForBot(ownerId, botId);
-                    const inline = response as Record<string, unknown>;
-                    const ask = askFrom(inline);
                     if (!deferred && (response?.text || response?.Text || response?.error || response?.Error || response?.send_to_user || response?.SendToUser || askKeepsTurn(ask))) {
                         const result = responseText(inline);
                         if (!turnHasVisibleResult(result, ask, undefined, undefined, {})) {
                             saveBotMessages(ownerId, botId, stored.filter(item => item.id !== assistantMessage.id));
                             clearLiveBotTurn(ownerId, botId, assistantMessage.id);
+                            confirmInlineDelivery(true);
                             return;
                         }
-                        const settled = stored.map(item => item.id === assistantMessage.id ? { ...item, content: sentenceForTurn(result, ask), pending: false, failed: result.failed, requestId: requestId || item.requestId, askUser: ask || item.askUser } : item);
+                        const settled = stored.map(item => item.id === assistantMessage.id ? { ...item, content: sentenceForTurn(result, ask), pending: false, failed: result.failed, requestId: requestId || item.requestId, runId: inlineRunId || item.runId, askUser: ask || item.askUser } : item);
                         saveBotMessages(ownerId, botId, foldPlanConfirmation(settled, settled.findIndex(item => item.id === assistantMessage.id)));
                         clearLiveBotTurn(ownerId, botId, assistantMessage.id);
+                        confirmInlineDelivery();
                         return;
                     }
                     if (requestId) {
@@ -7128,10 +7394,6 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                     return;
                 }
                 if (pending.settled) return;
-                const requestId = String(response?.request_id || response?.RequestID || '');
-                const deferred = response?.deferred === true || response?.Deferred === true;
-                const inline = response as Record<string, unknown>;
-                const ask = askFrom(inline);
                 if (!deferred && (response?.text || response?.Text || response?.error || response?.Error || response?.send_to_user || response?.SendToUser || askKeepsTurn(ask))) {
                     pending.settled = true;
                     pendingRef.current.delete(ticket);
@@ -7140,6 +7402,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                     const stored = transcriptForBot(userId, botId);
                     if (!turnHasVisibleResult(result, ask, undefined, undefined, {})) {
                         commit(botId, stored.filter(item => item.id !== assistantMessage.id));
+                        confirmInlineDelivery(true);
                         drainIfIdle(botId);
                         return;
                     }
@@ -7156,8 +7419,10 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                         userControl: attention ? screen.userControl : false,
                         attentionReason: attention ? screen.reason : '',
                         askUser: ask || item.askUser,
+                        runId: inlineRunId || item.runId,
                     } : item);
                     commit(botId, foldPlanConfirmation(settled, settled.findIndex(item => item.id === assistantMessage.id)));
+                    confirmInlineDelivery();
                     if (attention) applyScreen(botId, screen, requestId, assistantMessage.id);
                     else if (result.failed) dropAutoPanel(botId);
                     drainIfIdle(botId);
@@ -7165,6 +7430,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                 }
                 if (requestId) {
                     bindAckCommand(ackCommandsRef.current, botId, [assistantMessage.id, ticket, requestId]);
+                    pending.admitted = true;
                     pendingRef.current.delete(ticket);
                     pendingRef.current.set(requestId, pending);
                     const stored = transcriptForBot(userId, botId);
@@ -7425,10 +7691,9 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                 // A message between bots is shown to the person whether or not
                 // an agent (GUI or a server-side wake) already took it.
                 const content = desktopBotReportFeedText(note, bots);
-                // A report to the primary that no server wake took is delivered
-                // by this GUI into the main chat (multibot-wake); not twice.
-                const primary = bots.find(bot => bot.id === target)?.primary === true;
-                if (!(primary && !wakeRun) && target && known.has(target) && !desktopBotNoticeSeen(userId, `${id}:target`)) {
+                // The workbench no longer paints this report. The primary bot
+                // chat is the person's copy, including when no server wake ran.
+                if (target && known.has(target) && !desktopBotNoticeSeen(userId, `${id}:target`)) {
                     appendDesktopBotReport(userId, target, { content: content.received, failed: false, requestId: `${id}:target`, chat: true, feed: content.feed });
                     markDesktopBotNotice(userId, `${id}:target`);
                     show(target);
@@ -7559,6 +7824,26 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
             if (timer !== null) window.clearTimeout(timer);
         };
     }, [userId]);
+    const primaryBotId = bots.find(bot => bot.primary)?.id || '';
+    useEffect(() => {
+        if (!userId || !primaryBotId) return;
+        const landReplies = () => {
+            const replies = takeTeammateWakeReplies();
+            if (replies.length === 0) return;
+            for (const item of replies) {
+                appendDesktopBotReport(userId, primaryBotId, {
+                    content: item.text,
+                    failed: false,
+                    requestId: `teammate-wake:${item.requestId}`,
+                    chat: true,
+                });
+            }
+            updateMessagesByBot(prev => ({ ...prev, [primaryBotId]: messagesForBot(userId, primaryBotId) }));
+        };
+        const unsubscribe = subscribeTeammateWakeReplies(landReplies);
+        landReplies();
+        return unsubscribe;
+    }, [userId, primaryBotId]);
     useEffect(() => {
         const timer = window.setInterval(() => {
             const queuedIds = [...queueRef.current.entries()].filter(([, items]) => items.length > 0).map(([id]) => id);
@@ -7715,6 +8000,19 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
     const markAskResolved = (botId: string, messageId: string) => {
         const stored = transcriptForBot(userId, botId);
         commit(botId, stored.map(item => item.id === messageId ? { ...item, askResolved: true } : item));
+    };
+
+    // The onboarding card is local chrome, not a server ask: answering it just
+    // sends the chosen line as the bot's first real task and ends the welcome.
+    const answerDesktopBotOnboarding = (botId: string, firstMessage: string) => {
+        markDesktopBotOnboarding(userId, botId, 'done');
+        setOnboardingByBot(current => ({ ...current, [botId]: 'done' }));
+        void send(firstMessage);
+    };
+
+    const skipDesktopBotOnboarding = (botId: string) => {
+        markDesktopBotOnboarding(userId, botId, 'skipped');
+        setOnboardingByBot(current => ({ ...current, [botId]: 'skipped' }));
     };
 
     // A parked sentence offers one choice each. Taking one takes the buttons
@@ -8474,7 +8772,26 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                         >
                             <BotChipContext.Provider value={{ openLink: botChipOpenLink, openPath: (event, path) => { void openBotFile(event, path, selected.id); }, openDesktopPath: (event, path) => openDesktopContainerFile(selected.id, event, path), pathKind: (path) => classifyBotPath(path, { guiPaths: guiPathsFromMessages(messages) }) }}>
                             <div ref={logBodyRef} className="desktop-bot-chat__log-body">
-                            {messages.length === 0 ? (
+                            {messages.length === 0 && welcomePhase !== 'done' ? (
+                                <div key={selected.id} className="desktop-bot-chat__welcome" data-testid="desktop-bot-welcome">
+                                    <div className="desktop-bot-chat__entry desktop-bot-chat__entry--assistant" data-message-role="assistant">
+                                        <div className="desktop-bot-chat__bubble desktop-bot-chat__bubble--assistant is-plain" data-testid="desktop-bot-welcome-greeting">
+                                            {text.welcomeGreeting(selected.title)}
+                                        </div>
+                                    </div>
+                                    {welcomePhase !== 'skipped' ? (
+                                        <DesktopBotOnboardingCard
+                                            question={text.onboardingQuestion}
+                                            options={text.onboardingOptions}
+                                            otherPlaceholder={text.onboardingOther}
+                                            skipLabel={text.onboardingSkip}
+                                            onPick={option => answerDesktopBotOnboarding(selected.id, option)}
+                                            onOther={typed => answerDesktopBotOnboarding(selected.id, typed)}
+                                            onSkip={() => skipDesktopBotOnboarding(selected.id)}
+                                        />
+                                    ) : null}
+                                </div>
+                            ) : messages.length === 0 ? (
                                 <p className="desktop-bot-chat__pick" data-testid="desktop-bot-pick">{text.pickEmpty}</p>
                             ) : null}
                             {messages.filter(message => !message.pending).map(message => {
@@ -8879,6 +9196,98 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                                     })}
                                 </ul>
                             )}
+                            {(() => {
+                                const sshLoaded = Object.prototype.hasOwnProperty.call(sshStateByBot, selected.id);
+                                const sshState = sshStateByBot[selected.id] || { sessions: [], background_tasks: [] };
+                                const sessions = Array.isArray(sshState.sessions) ? sshState.sessions : [];
+                                const sshTasks = Array.isArray(sshState.background_tasks) ? sshState.background_tasks : [];
+                                const sshIsEmpty = sessions.length === 0 && sshTasks.length === 0;
+                                return (
+                                    <section className="desktop-bot-ssh-panel" data-testid="desktop-bot-ssh-panel" aria-label={text.sshTitle}>
+                                        <div className="desktop-bot-ssh-panel__head">
+                                            <span className="desktop-bot-ssh-panel__glyph" aria-hidden="true"><SSHTerminalIcon /></span>
+                                            <h3 className="desktop-bot-ssh-panel__title">{text.sshTitle}</h3>
+                                            {!sshIsEmpty ? <span className="desktop-bot-ssh-panel__count" aria-hidden="true">{sessions.length + sshTasks.length}</span> : null}
+                                        </div>
+                                        <p className="desktop-bot-ssh-panel__hint">{text.sshSharedHint}</p>
+                                        {sshNotice ? <p className={'desktop-bot-ssh-panel__notice' + (sshNotice.error ? ' is-error' : '')} data-testid="desktop-bot-ssh-notice" role="status">{sshNotice.text}</p> : null}
+                                        {sshIsEmpty ? (
+                                            sshNotice || !sshLoaded ? null : (
+                                                <div className="desktop-bot-ssh-panel__vacant" data-testid="desktop-bot-ssh-empty">
+                                                    <SSHTerminalIcon />
+                                                    <p>{text.sshEmpty}</p>
+                                                </div>
+                                            )
+                                        ) : (
+                                            <>
+                                                {sessions.length > 0 ? (
+                                                    <>
+                                                        <h4 className="desktop-bot-ssh-panel__heading">{text.sshSessions}<span className="desktop-bot-ssh-panel__count">{sessions.length}</span></h4>
+                                                        <ul className="desktop-bot-ssh-rows">
+                                                            {sessions.map(row => {
+                                                                const key = `ssh-session:${row.session_id}`;
+                                                                const host = row.host_label || row.host_id || row.session_id;
+                                                                const started = taskStartedStamp(row.created_at || '');
+                                                                return (
+                                                                    <li key={row.session_id} className="desktop-bot-ssh-row" data-testid="desktop-bot-ssh-session-row">
+                                                                        <span className="desktop-bot-ssh-row__glyph" aria-hidden="true"><SSHServerIcon /></span>
+                                                                        <div className="desktop-bot-ssh-row__body">
+                                                                            <div className="desktop-bot-ssh-row__top">
+                                                                                <span className="desktop-bot-ssh-row__name" title={host}>{host}</span>
+                                                                                {row.status ? <span className={`desktop-bot-ssh-status ${sshStatusTone(row.status)}`} title={row.status}><i />{sshStatusLabel(row.status, lang)}</span> : null}
+                                                                            </div>
+                                                                            <div className="desktop-bot-ssh-row__meta">
+                                                                                {started ? <span>{text.taskStarted} {started}</span> : null}
+                                                                                <span className="desktop-bot-ssh-row__id" title={row.session_id}>{shortRunId(row.session_id)}</span>
+                                                                            </div>
+                                                                            {row.last_output ? <div className="desktop-bot-ssh-panel__output" data-testid={`desktop-bot-ssh-output-${row.session_id}`} title={row.last_output}>{taskExcerpt(row.last_output, 160)}</div> : null}
+                                                                        </div>
+                                                                        <div className="desktop-bot-ssh-row__actions">
+                                                                            <button type="button" className="desktop-bot-ssh-row__btn" disabled={!!taskBusy[key]} data-testid={`desktop-bot-ssh-close-${row.session_id}`} onClick={() => { void closeSSHSession(selected.id, row); }}>{text.sshDisconnect}</button>
+                                                                        </div>
+                                                                    </li>
+                                                                );
+                                                            })}
+                                                        </ul>
+                                                    </>
+                                                ) : null}
+                                                {sshTasks.length > 0 ? (
+                                                    <>
+                                                        <h4 className="desktop-bot-ssh-panel__heading">{text.sshTasks}<span className="desktop-bot-ssh-panel__count">{sshTasks.length}</span></h4>
+                                                        <ul className="desktop-bot-ssh-rows">
+                                                            {sshTasks.map(row => {
+                                                                const key = `ssh-task:${row.task_id}`;
+                                                                const started = taskStartedStamp(row.started_at || '');
+                                                                const active = row.status === 'pending' || row.status === 'running' || row.status === 'unknown';
+                                                                return (
+                                                                    <li key={row.task_id} className={'desktop-bot-ssh-row' + (active ? '' : ' desktop-bot-ssh-row--plain')} data-testid="desktop-bot-ssh-task-row">
+                                                                        <span className="desktop-bot-ssh-row__glyph" aria-hidden="true"><SSHTerminalIcon /></span>
+                                                                        <div className="desktop-bot-ssh-row__body">
+                                                                            <div className="desktop-bot-ssh-row__top">
+                                                                                <span className="desktop-bot-ssh-row__name desktop-bot-ssh-row__cmd" title={row.command}>{taskExcerpt(row.command, 120) || row.task_id}</span>
+                                                                                {row.status ? <span className={`desktop-bot-ssh-status ${sshStatusTone(row.status)}`} title={row.status}><i />{sshStatusLabel(row.status, lang)}</span> : null}
+                                                                            </div>
+                                                                            <div className="desktop-bot-ssh-row__meta">
+                                                                                {row.pid ? <span>PID {row.pid}</span> : null}
+                                                                                {started ? <span>{text.taskStarted} {started}</span> : null}
+                                                                            </div>
+                                                                        </div>
+                                                                        {active ? (
+                                                                            <div className="desktop-bot-ssh-row__actions">
+                                                                                <button type="button" className="desktop-bot-ssh-row__btn" disabled={!!taskBusy[key]} data-testid={`desktop-bot-ssh-kill-${row.task_id}`} onClick={() => { void killSSHTask(selected.id, row); }}>{text.sshKill}</button>
+                                                                            </div>
+                                                                        ) : null}
+                                                                    </li>
+                                                                );
+                                                            })}
+                                                        </ul>
+                                                    </>
+                                                ) : null}
+                                            </>
+                                        )}
+                                    </section>
+                                );
+                            })()}
                         </div>
                     ) : panelSection === 'schedules' ? (
                         <div className="desktop-bot-panel__schedules" id="desktop-bot-schedules" data-testid="desktop-bot-schedules" role="tabpanel" aria-labelledby="desktop-bot-tab-schedules">
@@ -9168,6 +9577,8 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                         color: text.color,
                         shape: text.shape,
                         nameTaken: text.nameTaken,
+                        look: text.look,
+                        computerTitle: text.computerTitle,
                         save: text.create,
                         cancel: text.cancel,
                         close: text.close,
@@ -9222,6 +9633,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                         color: text.color,
                         shape: text.shape,
                         nameTaken: text.nameTaken,
+                        look: text.look,
                         name: text.name,
                         description: text.description,
                         save: text.save,

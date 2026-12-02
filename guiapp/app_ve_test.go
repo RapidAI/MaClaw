@@ -1846,6 +1846,7 @@ func TestIsVESessionRecoveryError(t *testing.T) {
 	for _, input := range []string{
 		"discussion is closed",
 		"participant m_123 is not in discussion",
+		"hub returned 404: session not found: a2a_gone",
 	} {
 		if !isVESessionRecoveryError(fmt.Errorf("%s", input)) {
 			t.Fatalf("isVESessionRecoveryError(%q) = false, want true", input)
@@ -1856,6 +1857,70 @@ func TestIsVESessionRecoveryError(t *testing.T) {
 	}
 }
 
+func TestSendVEMessageRecoversMembershipViaHubParticipantList(t *testing.T) {
+	// The stale session is absent from every local cache (fresh restart, the
+	// summary store never saw it) — recovery must resolve the remote VE from
+	// the Hub's own participant list, which stays available while the
+	// membership 400 proves the discussion still exists there.
+	var newMessageID string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/a2a/consultations/session-stale/messages":
+			http.Error(w, "participant m_machine-1 is not in discussion", http.StatusBadRequest)
+		case "/api/a2a/consultations/session-stale":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"discussion": map[string]any{
+					"id":              "session-stale",
+					"participant_ids": []string{"m_machine-1-old", "employee-1"},
+				},
+			})
+		case "/api/ve/employee-1/initiate":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"session_id": "session-new",
+				"ve_id":      "employee-1",
+			})
+		case "/api/a2a/consultations/session-new/messages":
+			var msg a2a.GroupDiscussionMessage
+			if err := json.NewDecoder(r.Body).Decode(&msg); err != nil {
+				t.Errorf("decode recovered-session message: %v", err)
+				return
+			}
+			newMessageID = msg.ID
+			w.WriteHeader(http.StatusNoContent)
+		case "/api/a2a/consultations/session-new/detail":
+			_ = json.NewEncoder(w).Encode(map[string]any{"discussion": map[string]any{"id": "session-new"}})
+		case "/api/ve/discoverable":
+			_ = json.NewEncoder(w).Encode(map[string]any{"employees": []any{}})
+		default:
+			t.Errorf("unexpected path: %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	app := &App{testHomeDir: t.TempDir()}
+	if err := app.SaveConfig(corelib.AppConfig{
+		RemoteHubURL:       server.URL,
+		RemoteMachineID:    "m_machine-1",
+		RemoteMachineToken: "token-1",
+		GroupDiscussion:    corelib.GroupDiscussionConfig{Enabled: true},
+	}); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+	// Deliberately no cacheVESession / responder binding: the stale session
+	// must be recoverable from the Hub payload alone.
+
+	if err := app.SendVEMessage("session-stale", "hello after restart"); err != nil {
+		t.Fatalf("SendVEMessage: %v", err)
+	}
+	if newMessageID == "" {
+		t.Fatal("recovered session never received the message")
+	}
+	if got := app.resolveRenewedVESession("session-stale"); got != "session-new" {
+		t.Fatalf("renewed session = %q, want session-new", got)
+	}
+}
+
 func TestPreferredRemoteVEParticipantIDPrefersVEOverStaleLocalMachine(t *testing.T) {
 	got := preferredRemoteVEParticipantID(
 		[]string{"m_previous_local", "ve_emp_07e98aa8525d9a9d"},
@@ -1863,6 +1928,15 @@ func TestPreferredRemoteVEParticipantIDPrefersVEOverStaleLocalMachine(t *testing
 	)
 	if got != "ve_emp_07e98aa8525d9a9d" {
 		t.Fatalf("preferred remote VE = %q, want generated VE ID", got)
+	}
+	// A stale device enrollment sorts ahead of a legacy VE id and must not
+	// win the fallback slot: the direct chat's remote party is a VE.
+	got = preferredRemoteVEParticipantID(
+		[]string{"m_previous_local", "employee-1"},
+		"m_current_local",
+	)
+	if got != "employee-1" {
+		t.Fatalf("preferred remote VE = %q, want legacy VE id over stale device enrollment", got)
 	}
 }
 

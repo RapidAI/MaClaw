@@ -35,7 +35,7 @@ export function BotLocalAccessPrompt({ lang }: { lang: string }) {
     const p = queue[0];
     if (!p) return null;
     const L = (en: string, zh: string, hant?: string) => localizeText(lang, en, zh, hant);
-    const who = p.bot_name || 'Bot';
+    const who = p.bot_name || 'MBot';
     const action = p.kind === 'network'
         ? L(`${who} wants to connect to ${p.target} through this computer`, `${who} 想经由这台电脑连接 ${p.target}`, `${who} 想經由這台電腦連線 ${p.target}`)
         : p.kind === 'write'

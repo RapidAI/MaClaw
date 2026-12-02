@@ -9,33 +9,13 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/plugin"
 )
 
-func TestInstallGoPluginFlagOffDoesNotCopyOrCompile(t *testing.T) {
-	app, roots := newPluginPageTest(t, false)
-	src := writeHelloSource(t, "hello", "tool.deny")
-	var compiles int
-	goModuleCompileHook = func(string, string, bool) { compiles++ }
-	t.Cleanup(func() { goModuleCompileHook = nil })
-	got, err := app.InstallGoPlugin(GoPluginInstallRequest{Kind: "dir", Source: src, Scope: "user"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Error != "plugins_disabled" || compiles != 0 {
-		t.Fatalf("result %+v compiles %d", got, compiles)
-	}
-	entries, _ := os.ReadDir(roots.user)
-	if len(entries) != 0 {
-		t.Fatalf("copied while disabled: %d", len(entries))
-	}
-}
-
 func TestInstallGoPluginEnterprisePolicyBeforeCopy(t *testing.T) {
-	app, roots := newPluginPageTest(t, true)
+	app, roots := newPluginPageTest(t)
 	src := writeHelloSource(t, "hello", "tool.deny")
 	on := true
 	pluginHostConfigFn = func(*App) corelib.AppConfig {
 		return corelib.AppConfig{
-			PluginsEnabled: &on,
-			RemoteHubURL:   "https://hub.example",
+			RemoteHubURL: "https://hub.example",
 			CapabilityMarketPolicy: corelib.CapabilityMarketPolicy{
 				EnterpriseOnlyInstall: &on,
 			},
@@ -57,7 +37,7 @@ func TestInstallGoPluginEnterprisePolicyBeforeCopy(t *testing.T) {
 }
 
 func TestInstallGoPluginTrustRequiredDoesNotCompile(t *testing.T) {
-	app, _ := newPluginPageTest(t, true)
+	app, _ := newPluginPageTest(t)
 	src := writeHelloSource(t, "hello", "tool.deny")
 	var compiles int
 	goModuleCompileHook = func(string, string, bool) { compiles++ }
@@ -92,7 +72,7 @@ func TestInstallGoPluginTrustRequiredDoesNotCompile(t *testing.T) {
 }
 
 func TestListGoPluginUIPortOnlyWhileATrustedUIIsRunning(t *testing.T) {
-	app, _ := newPluginPageTest(t, true)
+	app, _ := newPluginPageTest(t)
 	src := writeHelloSource(t, "hello", "")
 	blob, err := os.ReadFile(filepath.Join(src, "plugin.yaml"))
 	if err != nil {
@@ -163,7 +143,7 @@ func pluginRowByName(t *testing.T, rows []GoPluginInfo, name string) GoPluginInf
 }
 
 func TestEnableUntrustedGoPluginDoesNotCompile(t *testing.T) {
-	app, _ := newPluginPageTest(t, true)
+	app, _ := newPluginPageTest(t)
 	src := writeHelloSource(t, "hello", "")
 	var compiles int
 	goModuleCompileHook = func(string, string, bool) { compiles++ }
@@ -184,7 +164,7 @@ type pluginPageRoots struct {
 	project string
 }
 
-func newPluginPageTest(t *testing.T, enabled bool) (*App, pluginPageRoots) {
+func newPluginPageTest(t *testing.T) (*App, pluginPageRoots) {
 	t.Helper()
 	roots := pluginPageRoots{user: t.TempDir(), project: t.TempDir()}
 	prevRoots := goModuleInstallRoots
@@ -196,12 +176,7 @@ func newPluginPageTest(t *testing.T, enabled bool) (*App, pluginPageRoots) {
 		}
 		return roots.user, roots.project
 	}
-	on := enabled
-	var cfg corelib.AppConfig
-	if enabled {
-		cfg.PluginsEnabled = &on
-	}
-	pluginHostConfigFn = func(*App) corelib.AppConfig { return cfg }
+	pluginHostConfigFn = func(*App) corelib.AppConfig { return corelib.AppConfig{} }
 	goModuleCompileHook = nil
 	trust := plugin.OpenTrustFile(filepath.Join(t.TempDir(), "trusted_plugins.json"))
 	app := &App{goModule: &goModuleRuntime{

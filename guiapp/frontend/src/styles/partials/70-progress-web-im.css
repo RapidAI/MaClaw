@@ -2235,8 +2235,7 @@
     }
 }
 
-.general-settings-panel,
-.general-advanced-settings {
+.general-settings-panel {
     display: grid;
     gap: 14px;
 }

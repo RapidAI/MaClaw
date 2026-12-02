@@ -393,18 +393,21 @@ func TestIMSemanticSSHUnboundPlansConnectSurface(t *testing.T) {
 	assertSurfaceRendersSSHConnectSchema(t, defs)
 }
 
-func TestIMSemanticMixedSSHUnboundPlansConnectSurface(t *testing.T) {
+func TestIMSemanticMixedSSHUnboundKeepsTheSearchWave(t *testing.T) {
+	// The first grant wave is the primary label. Secondary ssh stays out of
+	// that wave, and the directory admits ssh only when it is the primary, so
+	// a confident search+ssh turn plans search and does not HostReject.
 	h := &IMMessageHandler{registry: NewToolRegistry(), unifiedClassifier: semanticClassifierForLabel(t, intent.LabelSSH)}
 	registerBuiltinTools(h.registry, h)
-	defs, surface, handled, err := h.semanticCallSurfaceForSharedTurnWithIdentityAndClassification(
+	_, surface, handled, err := h.semanticCallSurfaceForSharedTurnWithIdentityAndClassification(
 		"user-1", "do it", "lansenger", "root-ssh-mixed-unbound", "turn-ssh-mixed-unbound",
 		&intent.ClassificationResult{Primary: intent.LabelSearch, Secondary: []intent.IntentLabel{intent.LabelSSH}, Confidence: .98},
 	)
 	if err != nil || !handled || surface == nil {
-		t.Fatalf("mixed unbound ssh must plan the connect surface handled=%v err=%v", handled, err)
+		t.Fatalf("mixed unbound ssh must keep the search surface handled=%v err=%v", handled, err)
 	}
-	assertPlanHasSSHConnectSelection(t, surface.plan)
-	assertSurfaceRendersSSHConnectSchema(t, defs)
+	assertPlanHasCapability(t, surface.plan, "information.search.web")
+	assertPlanOmitsCapability(t, surface.plan, tool.CapabilityShellExecuteRemoteHost)
 }
 
 // assertSurfaceRendersSSHConnectSchema pins that the model-visible ssh tool

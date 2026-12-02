@@ -726,11 +726,32 @@ type ToolResultProjector interface {
 	ProjectToolResult(name string, result ToolExecutionResult) string
 }
 
-// ToolCallArgumentsProjector lets a host replace large model-generated arguments
-// with a recoverable preview in both the live request and durable history. The
-// original call remains the execution input; only its context representation changes.
+// ToolCallArgumentsProjector lets a host spill large model-generated arguments
+// before the tool result is committed. function.arguments stays the tool
+// parameter object in both the live request and durable history: a context
+// projection is a different type, and writing it there makes the next request
+// present that projection as the call the model copies. The spilled body is
+// attached to the tool result through ToolCallArgumentNoteSource. The original
+// call remains the execution input; ProjectToolCallArguments must copy the
+// slice before it changes any stored view.
 type ToolCallArgumentsProjector interface {
 	ProjectToolCallArguments(conversation []interface{}, history []ConversationEntry, call llm.ToolCall) ([]interface{}, []ConversationEntry)
+}
+
+// ToolCallArgumentNoteSource is the handle footer of an oversized argument
+// body. RunLoop appends it to the tool result. The parameter object stays in
+// function.arguments, so the note does not repeat that object.
+type ToolCallArgumentNoteSource interface {
+	ToolCallArgumentNote(callID string) string
+}
+
+// StoredToolCallArgumentRepairer heals a persisted function.arguments value
+// that was rewritten into a context projection. payload is the spilled
+// parameter object. spillID is the spill that stores that object; nested
+// wrappers resolve to the root spill. ok is false for a real parameter
+// object and for a projection whose spill cannot be read.
+type StoredToolCallArgumentRepairer interface {
+	RepairStoredToolCallArguments(argsJSON string) (payload, spillID string, ok bool)
 }
 
 // ToolExecutionEscalator lets a host replace a lightweight turn route after a
@@ -1795,7 +1816,10 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 	// only as local context for recovery text until that request is terminal.
 	var tools []map[string]interface{}
 
-	// Build conversation from history + current message.
+	// Build conversation from history + current message. A projection stored
+	// in function.arguments is not a tool call; heal it before the model sees
+	// the transcript and copies it.
+	repairStoredHistoryToolArguments(cb, history)
 	var conversation []interface{}
 	conversation = append(conversation, map[string]string{"role": "system", "content": systemPrompt})
 	for _, entry := range history {
@@ -3415,6 +3439,10 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 			}
 			if recoveryPrompt == "" {
 				recoveryPrompt = buildToolCallTruncationRecovery(choice.TruncatedToolNames, tools, userText)
+			} else {
+				// The partial-write prompt only continues that file. A cut
+				// edit in the same response still has to be one complete call.
+				recoveryPrompt = AppendTruncatedEditResend(recoveryPrompt, choice.TruncatedToolNames)
 			}
 
 			if strings.TrimSpace(content) != "" || reasoningContent != "" {
@@ -4781,7 +4809,12 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 			// Project exactly once, after every runtime consumer has observed the
 			// complete result and immediately before model/history commit. The
 			// projection carries a lossless handle to the persisted raw payload.
+			// An oversized argument body is a second note on this same tool
+			// result. It does not replace function.arguments.
 			result = projectLoopToolResult(cb, tc.Function.Name, execResult)
+			if notes, ok := cb.(ToolCallArgumentNoteSource); ok && notes != nil {
+				result = toolresult.AppendSpillNote(result, notes.ToolCallArgumentNote(tc.ID))
+			}
 
 			conversation = append(conversation, map[string]interface{}{
 				"role":         "tool",
@@ -5736,6 +5769,18 @@ func projectLoopToolCallArguments(cb LoopCallbacks, conversation []interface{}, 
 		conversation, history = projector.ProjectToolCallArguments(conversation, history, call)
 	}
 	return conversation, history
+}
+
+// repairStoredHistoryToolArguments turns a context projection that was stored
+// in function.arguments back into the spilled parameter object before that
+// transcript is sent to the model. The model copies function.arguments; a
+// projection there is replayed as the next call.
+func repairStoredHistoryToolArguments(cb LoopCallbacks, history []ConversationEntry) {
+	repairer, ok := cb.(StoredToolCallArgumentRepairer)
+	if !ok || repairer == nil {
+		return
+	}
+	HealProjectedToolCallArguments(history, repairer.RepairStoredToolCallArguments)
 }
 
 func projectLoopToolResult(cb LoopCallbacks, name string, result ToolExecutionResult) string {
@@ -7635,11 +7680,23 @@ func buildToolCallTruncationRecovery(names []string, tools []map[string]interfac
 			available[name] = true
 		}
 	}
+	editTruncated, otherTruncated := truncationRecoveryEditSplit(names)
 	var sb strings.Builder
-	sb.WriteString("[system] Previous tool call arguments were incomplete or invalid JSON, likely because output was truncated. Do not repeat the same oversized call. Regenerate complete valid JSON.")
+	if editTruncated && !otherTruncated {
+		// An edit has no content cap. Calling the incomplete JSON "oversized"
+		// is what makes the model split the replacement or switch tools.
+		sb.WriteString("[system] Previous edit_file/edit_lines arguments were incomplete or invalid JSON. These tools have no content-length limit. Regenerate that edit as one complete JSON object.")
+	} else if editTruncated {
+		sb.WriteString("[system] Previous tool call arguments were incomplete or invalid JSON, likely because output was truncated. Regenerate complete valid JSON.")
+	} else {
+		sb.WriteString("[system] Previous tool call arguments were incomplete or invalid JSON, likely because output was truncated. Do not repeat the same oversized call. Regenerate complete valid JSON.")
+	}
 	if len(names) > 0 {
 		sb.WriteString("\nTruncated tools: ")
 		sb.WriteString(strings.Join(names, ", "))
+	}
+	if editTruncated && otherTruncated {
+		sb.WriteString("\nFor edit_file and edit_lines: there is no content-length limit. Regenerate that edit as one complete JSON object.")
 	}
 	if containsToolName(names, "write_file") && available["write_file"] {
 		sb.WriteString("\nFor write_file: no per-call content length limit. For very large content (>6000 chars), split into overwrite + append chunks to avoid model output truncation. Prefer edit_file or edit_lines for existing files.")
@@ -7655,6 +7712,30 @@ func buildToolCallTruncationRecovery(names []string, tools []map[string]interfac
 		sb.WriteString(truncateRunesPrefix(userGoal, 240))
 	}
 	return sb.String()
+}
+
+// AppendTruncatedEditResend keeps a saved write_file partial from being
+// the only instruction. The partial prompt still says how to append that
+// file. A cut edit in the same response is resent as one complete call.
+func AppendTruncatedEditResend(prompt string, names []string) string {
+	edit, _ := truncationRecoveryEditSplit(names)
+	if !edit || strings.TrimSpace(prompt) == "" {
+		return prompt
+	}
+	return prompt + "\nedit_file and edit_lines in the same response were also incomplete JSON. Those tools have no content-length limit. Regenerate that edit as one complete JSON object."
+}
+
+func truncationRecoveryEditSplit(names []string) (edit, other bool) {
+	for _, name := range names {
+		switch strings.TrimSpace(name) {
+		case "":
+		case "edit_file", "edit_lines":
+			edit = true
+		default:
+			other = true
+		}
+	}
+	return edit, other
 }
 
 func containsToolName(items []string, target string) bool {

@@ -416,3 +416,4 @@ describe('aiAssistantProjectTabState', () => {
         expect(collapsed.map(message => message.id)).toEqual(['reply']);
     });
 });
+

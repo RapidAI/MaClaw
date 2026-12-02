@@ -1,6 +1,7 @@
 package guiapp
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -237,4 +238,76 @@ func newTaskLLMTestApp(t *testing.T) *App {
 		t.Fatal("memory store was not initialized")
 	}
 	return app
+}
+
+func TestMCPSyncTaskLLMPinFeedsTheChip(t *testing.T) {
+	app := newTaskLLMTestApp(t)
+
+	created, err := app.CreateTaskUnified(TaskCreateOptions{Name: "mcp 任务"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := created.ProjectPath
+	if id, model := app.memoryStore.ProjectIndex().TaskLLM(path); id != "" || model != "" {
+		t.Fatalf("fresh task stored %q %q", id, model)
+	}
+
+	// MCP names the provider the way the catalog does — by display name. The
+	// pin has to resolve so GetTaskLLMChoice (the composer chip) can show it.
+	app.mcpSyncTaskLLMPin(path, "Local", "mcp-chip-model")
+	pinned, err := app.GetTaskLLMChoice(path)
+	if err != nil || pinned.FollowsAssignment || pinned.ProviderID != "local" || pinned.ProviderName != "Local" || pinned.Model != "mcp-chip-model" {
+		t.Fatalf("pinned choice = %+v err %v", pinned, err)
+	}
+
+	// The same pair as the live assignment is stored as follow, like a chip
+	// write would.
+	app.mcpSyncTaskLLMPin(path, "Local", "assistant-model")
+	if id, model := app.memoryStore.ProjectIndex().TaskLLM(path); id != "" || model != "" {
+		t.Fatalf("assignment pair stored as pin: %q %q", id, model)
+	}
+	followed, err := app.GetTaskLLMChoice(path)
+	if err != nil || !followed.FollowsAssignment || followed.Model != "assistant-model" {
+		t.Fatalf("followed = %+v err %v", followed, err)
+	}
+
+	// A half-filled pair or an unknown provider leaves the pin untouched.
+	app.mcpSyncTaskLLMPin(path, "Local", "")
+	app.mcpSyncTaskLLMPin(path, "没有这家", "x-model")
+	app.mcpSyncTaskLLMPin("", "Local", "x-model")
+	still, err := app.GetTaskLLMChoice(path)
+	if err != nil || !still.FollowsAssignment || still.Model != "assistant-model" {
+		t.Fatalf("no-op syncs changed the choice: %+v err %v", still, err)
+	}
+
+	// By provider id works too — send_command callers may pass either.
+	app.mcpSyncTaskLLMPin(path, "local", "again-model")
+	kept, err := app.GetTaskLLMChoice(path)
+	if err != nil || kept.FollowsAssignment || kept.Model != "again-model" {
+		t.Fatalf("id sync = %+v err %v", kept, err)
+	}
+}
+
+func TestMCPCloudDirectoryCreateMapsProviderNameToID(t *testing.T) {
+	app := newTaskLLMTestApp(t)
+	prevDir := mcpCloudCreateFunc
+	t.Cleanup(func() { mcpCloudCreateFunc = prevDir })
+	var got TaskCreateOptions
+	mcpCloudCreateFunc = func(a *App, opts TaskCreateOptions) (UnifiedTaskCreateResult, error) {
+		got = opts
+		return UnifiedTaskCreateResult{ProjectPath: `D:\tasks\cloud-dir`}, nil
+	}
+
+	view, err := app.mcpCreateCloudDirectoryTask(context.Background(), mcpCreateArgs{CloudWorkspaceID: "cws_1"}, "", "云目录任务", "Local", "mcp-chip-model", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// CreateTaskUnified validates the pair by ID: a display name here used to
+	// fail the whole create with 找不到这个服务商.
+	if got.LLMProviderID != "local" || got.LLMModel != "mcp-chip-model" {
+		t.Fatalf("create opts = %q %q", got.LLMProviderID, got.LLMModel)
+	}
+	if id, model := app.memoryStore.ProjectIndex().TaskLLM(view.ProjectPath); id != "local" || model != "mcp-chip-model" {
+		t.Fatalf("stored pin = %q %q", id, model)
+	}
 }

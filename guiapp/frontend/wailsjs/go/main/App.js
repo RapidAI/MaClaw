@@ -4068,6 +4068,10 @@ export function ListScheduledTasks() {
   return window['go']['main']['App']['ListScheduledTasks']();
 }
 
+export function ListScheduledTaskRunStates() {
+  return window['go']['main']['App']['ListScheduledTaskRunStates']();
+}
+
 export function ListRunWindowTasks() {
   return window['go']['main']['App']['ListRunWindowTasks']();
 }
@@ -5383,8 +5387,8 @@ export function SendDesktopBotTask(arg1, arg2, arg3) {
   return window['go']['main']['App']['SendDesktopBotTask'](arg1, arg2, arg3);
 }
 
-export function SendDesktopBotTaskTo(arg1, arg2, arg3, arg4, arg5) {
-  return window['go']['main']['App']['SendDesktopBotTaskTo'](arg1, arg2, arg3, arg4, arg5);
+export function SendDesktopBotTaskTo(arg1, arg2, arg3, arg4, arg5, arg6) {
+  return window['go']['main']['App']['SendDesktopBotTaskTo'](arg1, arg2, arg3, arg4, arg5, arg6);
 }
 
 export function UploadDesktopBotMaterialChunk(arg1, arg2, arg3, arg4, arg5, arg6) {
@@ -5417,6 +5421,10 @@ export function QueryDesktopBotTaskStatus(arg1, arg2, arg3) {
 
 export function CancelDesktopBotRun(arg1, arg2) {
   return window['go']['main']['App']['CancelDesktopBotRun'](arg1, arg2);
+}
+
+export function AckDesktopBotDelivery(arg1, arg2) {
+  return window['go']['main']['App']['AckDesktopBotDelivery'](arg1, arg2);
 }
 
 export function CancelDesktopBotCommitment(arg1, arg2) {
@@ -7149,4 +7157,16 @@ export function CopyChatMediaToClipboard(arg1, arg2) {
 
 export function SaveChatMediaAs(arg1, arg2, arg3, arg4) {
   return window['go']['main']['App']['SaveChatMediaAs'](arg1, arg2, arg3, arg4);
+}
+
+export function ListDesktopBotSSHState(arg1) {
+  return window['go']['main']['App']['ListDesktopBotSSHState'](arg1);
+}
+
+export function CloseDesktopBotSSHSession(arg1, arg2) {
+  return window['go']['main']['App']['CloseDesktopBotSSHSession'](arg1, arg2);
+}
+
+export function KillDesktopBotSSHBackgroundTask(arg1, arg2) {
+  return window['go']['main']['App']['KillDesktopBotSSHBackgroundTask'](arg1, arg2);
 }

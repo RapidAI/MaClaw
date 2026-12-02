@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/llm"
 	"github.com/RapidAI/CodeClaw/corelib/tool"
 )
@@ -90,7 +91,7 @@ func (h *IMMessageHandler) handleAgentLoopTruncatedToolCalls(
 		if pw := attemptPartialWriteFile(rawArgs, workingDir); pw != nil {
 			phase.ConsecutiveNoTool = 0
 			phase.TruncationRetries = 0 // reset — we made progress
-			hint := buildPartialWriteHint(pw)
+			hint := partialWriteTruncationHint(pw, choice.TruncatedToolNames)
 			systemMessagesStart := len(conversation)
 			conversation = append(conversation, map[string]string{
 				"role":    "system",
@@ -104,6 +105,12 @@ func (h *IMMessageHandler) handleAgentLoopTruncatedToolCalls(
 		}
 	}
 
+	// A cut edit is incomplete JSON. The executor applies any complete
+	// replacement, so this recovery must resend that edit and must not
+	// take the path that removes the tool after a few retries.
+	if essentialTruncationIsEditOnly(choice.TruncatedToolNames) {
+		return recoverTruncatedEditCall(iteration, phase, conversation, tools, recordSystemMessages)
+	}
 	if allTruncatedToolsPreservedAfterTruncation(choice.TruncatedToolNames) {
 		return h.handleAgentLoopEssentialTruncatedToolCalls(iteration, choice, phase, conversation, tools, recordSystemMessages)
 	}
@@ -129,7 +136,7 @@ func (h *IMMessageHandler) handleAgentLoopTruncatedToolCalls(
 	}
 	var newlyBlocked []string
 	for _, tn := range choice.TruncatedToolNames {
-		if classifyAgentToolKind(tn).PreserveAfterTruncation() {
+		if truncationKeepsTool(tn) {
 			log.Printf("[agent-loop] skipping truncation block for essential tool %q (iter=%d)", tn, iteration)
 			continue
 		}
@@ -282,8 +289,16 @@ func buildEssentialTruncationRecoveryHint(toolNames []string) string {
 	truncatedList := strings.Join(toolNames, ", ")
 	parts := []string{
 		fmt.Sprintf("[system hint] Tool call arguments were truncated for essential tool(s): %s.", truncatedList),
-		"Keep those tools available, but do not send oversized inline payloads.",
-		agentLoopInlinePayloadLimitInstruction(),
+	}
+	// An edit has no content cap. The first recovery must not call that
+	// incomplete JSON oversized, or the model splits the replacement.
+	if essentialTruncationIsEditOnly(toolNames) {
+		parts = append(parts, "edit_file and edit_lines have no content-length limit. Regenerate that edit as one complete JSON object.")
+	} else {
+		parts = append(parts,
+			"Keep those tools available, but do not send oversized inline payloads.",
+			agentLoopInlinePayloadLimitInstruction(),
+		)
 	}
 	if containsToolName(toolNames, "delegate_task") {
 		parts = append(parts, "For delegate_task, keep request concise: reference the approved workflow task IDs and existing context instead of embedding long documents or file contents.")
@@ -295,6 +310,73 @@ func buildEssentialTruncationRecoveryHint(toolNames []string) string {
 		parts = append(parts, "For write_file, keep the tool available and regenerate a complete JSON object; if the content is very large, split it across overwrite/append calls so the model can finish each argument. Alternatively, use edit_lines for targeted insertions/replacements (no content size limit).")
 	}
 	return strings.Join(parts, " ")
+}
+
+// recoverTruncatedEditCall tells the model to resend the same edit. It
+// does not remove edit_file or edit_lines, and it does not offer another
+// tool. After the shared retry budget the turn stops instead of switching.
+func recoverTruncatedEditCall(
+	iteration int,
+	phase *agentLoopPhase,
+	conversation []interface{},
+	tools []map[string]interface{},
+	recordSystemMessages func(int, []interface{}),
+) agentLoopTruncationRecoveryResult {
+	result := agentLoopTruncationRecoveryResult{Conversation: conversation, Tools: tools, ContinueLoop: true}
+	if phase.TruncationRetries >= maxTruncationRetries {
+		log.Printf("[agent-loop] edit truncation retries exhausted; keeping edit_file/edit_lines available (iter=%d)", iteration)
+		result.ContinueLoop = false
+		return result
+	}
+	phase.TruncationRetries++
+	phase.ConsecutiveNoTool = 0
+	hint := "[system hint] edit_file and edit_lines arguments were incomplete JSON. These tools have no content-length limit. Regenerate that edit as one complete JSON object."
+	systemMessagesStart := len(conversation)
+	conversation = append(conversation, map[string]string{
+		"role":    "system",
+		"content": hint,
+	})
+	recordSystemMessages(systemMessagesStart, conversation)
+	result.Conversation = conversation
+	log.Printf("[agent-loop] edit truncation recovery (retry %d/%d, iter=%d)", phase.TruncationRetries, maxTruncationRetries, iteration)
+	return result
+}
+
+// truncationKeepsTool reports a tool that stays callable after truncated
+// arguments. edit_file and edit_lines are not in PreserveAfterTruncation:
+// that path blocks the tool after one hint and tells the model to use a
+// shell script. An edit has no content cap, so it stays without that hint.
+func truncationKeepsTool(name string) bool {
+	if classifyAgentToolKind(name).PreserveAfterTruncation() {
+		return true
+	}
+	switch strings.TrimSpace(name) {
+	case "edit_file", "edit_lines":
+		return true
+	default:
+		return false
+	}
+}
+
+// truncatedEditOwnsTheCut reports a turn whose cut output includes
+// edit_file or edit_lines. That length stop is incomplete tool JSON, so
+// the prose continuation prompt must not run after edit recovery stops.
+func truncatedEditOwnsTheCut(names []string) bool {
+	return containsToolName(names, "edit_file") || containsToolName(names, "edit_lines")
+}
+
+func essentialTruncationIsEditOnly(names []string) bool {
+	edit := false
+	for _, name := range names {
+		switch strings.TrimSpace(name) {
+		case "":
+		case "edit_file", "edit_lines":
+			edit = true
+		default:
+			return false
+		}
+	}
+	return edit
 }
 
 func containsToolName(names []string, want string) bool {
@@ -442,7 +524,7 @@ func buildTruncationRetryHint(truncatedList string, tools []map[string]interface
 }
 
 func agentLoopInlinePayloadLimitInstruction() string {
-	return fmt.Sprintf("Respect inline payload limits: bash.command <= %d runes per call. write_file has no backend content limit; write_file/edit_file/edit_lines have no content size limit, but their JSON arguments must still be complete within the model's output token budget; for very large content, split across multiple calls.", maxAgentLoopInlineBashCommandRunes)
+	return fmt.Sprintf("Respect inline payload limits: bash.command <= %d runes per call. write_file has no backend content limit; for very large new-file content, split write_file across overwrite and append calls. edit_file and edit_lines have no content-length limit; regenerate an incomplete edit as one complete JSON object.", maxAgentLoopInlineBashCommandRunes)
 }
 
 func buildTruncationBlockAlternativeInstructions(blocked []string, availableTools []map[string]interface{}) string {
@@ -802,4 +884,12 @@ func buildPartialWriteHint(result *truncationPartialWriteResult) string {
 			"Keep each content chunk under about 3000 characters; multiple append calls are fine.",
 		result.Path)
 	return hint
+}
+
+// partialWriteTruncationHint is the follow-up after a saved write_file
+// fragment. The append instruction stays. A cut edit in the same response
+// is named as one complete call, because this hint replaces the normal
+// truncation recovery.
+func partialWriteTruncationHint(result *truncationPartialWriteResult, names []string) string {
+	return agent.AppendTruncatedEditResend(buildPartialWriteHint(result), names)
 }

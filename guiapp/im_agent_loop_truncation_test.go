@@ -11,6 +11,25 @@ import (
 	workflow "github.com/RapidAI/CodeClaw/corelib/workflow/v2"
 )
 
+func TestPartialWriteTruncationHintKeepsEditWhole(t *testing.T) {
+	pw := &truncationPartialWriteResult{Path: "out.txt", BytesWritten: 40, RuneCount: 40, Tail: "tail"}
+	writeOnly := partialWriteTruncationHint(pw, []string{"write_file"})
+	if !strings.Contains(writeOnly, "3000") || !strings.Contains(writeOnly, `mode="append"`) {
+		t.Fatalf("write partial hint = %q", writeOnly)
+	}
+	if strings.Contains(writeOnly, "one complete JSON object") {
+		t.Fatalf("write-only hint mentioned an edit: %q", writeOnly)
+	}
+	mixed := partialWriteTruncationHint(pw, []string{"write_file", "edit_file"})
+	if !strings.Contains(mixed, "3000") || !strings.Contains(mixed, `mode="append"`) || !strings.Contains(mixed, "no content-length limit") || !strings.Contains(mixed, "one complete JSON object") {
+		t.Fatalf("mixed partial hint = %q", mixed)
+	}
+	clause := strings.TrimPrefix(mixed, writeOnly)
+	if strings.Contains(strings.ToLower(clause), "split") || strings.Contains(clause, "oversized") {
+		t.Fatalf("edit clause = %q", clause)
+	}
+}
+
 func TestAttemptPartialWriteFileWritesInsideWorkingDir(t *testing.T) {
 	dir := t.TempDir()
 	raw := "{\n  \"path\" : \"nested/out.txt\",\n  \"content\" : \"hello\\npartial"
@@ -469,6 +488,93 @@ func TestWriteFileTruncationKeepsWriteFileAvailableAndAddsRecoveryHint(t *testin
 	hint, _ := result.Conversation[0].(map[string]string)
 	if !containsText(hint["content"], "complete JSON object") || !containsText(hint["content"], "overwrite/append") {
 		t.Fatalf("write_file hint should guide complete/chunked JSON, got %#v", hint)
+	}
+}
+
+func TestTruncatedEditStaysAvailableAndResendsWhole(t *testing.T) {
+	phase := &agentLoopPhase{}
+	tools := []map[string]interface{}{
+		toolDef("edit_file", "edit", nil, nil),
+		toolDef("write_file", "write", nil, nil),
+		toolDef("bash", "shell", nil, nil),
+		toolDef("craft_tool", "craft", nil, nil),
+	}
+	h := &IMMessageHandler{}
+	var hint string
+	for i := 0; i < maxTruncationRetries; i++ {
+		var conv []interface{}
+		result := h.handleAgentLoopTruncatedToolCalls(
+			3,
+			llm.Choice{TruncatedToolNames: []string{"edit_file"}},
+			phase,
+			nil,
+			tools,
+			tools,
+			func(_ int, next []interface{}) { conv = next },
+		)
+		if !result.ContinueLoop {
+			t.Fatalf("retry %d stopped the loop", i+1)
+		}
+		if len(conv) != 1 {
+			t.Fatalf("retry %d conversation = %#v", i+1, conv)
+		}
+		row, _ := conv[0].(map[string]string)
+		hint = row["content"]
+		if strings.Contains(strings.ToLower(hint), "split") || strings.Contains(strings.ToLower(hint), "oversized") || strings.Contains(hint, "craft_tool") || strings.Contains(hint, "mode=append") {
+			t.Fatalf("edit recovery told the model to shrink or switch tools: %q", hint)
+		}
+		if !strings.Contains(hint, "no content-length limit") || !strings.Contains(hint, "one complete JSON object") {
+			t.Fatalf("edit recovery = %q", hint)
+		}
+	}
+	names := map[string]bool{}
+	for _, td := range tools {
+		names[tool.ExtractToolName(td)] = true
+	}
+	if !names["edit_file"] {
+		t.Fatal("edit_file was removed while retries remained")
+	}
+	stopped := h.handleAgentLoopTruncatedToolCalls(
+		4,
+		llm.Choice{TruncatedToolNames: []string{"edit_lines"}},
+		phase,
+		nil,
+		tools,
+		tools,
+		func(int, []interface{}) {},
+	)
+	if stopped.ContinueLoop {
+		t.Fatal("exhausted edit truncation should stop this recovery")
+	}
+	if phase.TruncationBlockedTools["edit_file"] || phase.TruncationBlockedTools["edit_lines"] {
+		t.Fatalf("edit tools were blocked: %#v", phase.TruncationBlockedTools)
+	}
+	kept := map[string]bool{}
+	for _, td := range stopped.Tools {
+		kept[tool.ExtractToolName(td)] = true
+	}
+	if !kept["edit_file"] {
+		t.Fatalf("exhausted recovery removed edit_file: %v", kept)
+	}
+}
+
+func TestEssentialEditTruncationDoesNotCallTheEditOversized(t *testing.T) {
+	got := buildEssentialTruncationRecoveryHint([]string{"edit_file"})
+	if strings.Contains(strings.ToLower(got), "oversized") || strings.Contains(strings.ToLower(got), "split") {
+		t.Fatalf("edit hint told the model to shrink or split: %q", got)
+	}
+	if !strings.Contains(got, "no content-length limit") || !strings.Contains(got, "one complete JSON object") {
+		t.Fatalf("edit hint = %q", got)
+	}
+
+	lines := buildEssentialTruncationRecoveryHint([]string{"edit_lines"})
+	if strings.Contains(strings.ToLower(lines), "oversized") || !strings.Contains(lines, "no content-length limit") {
+		t.Fatalf("edit_lines hint = %q", lines)
+	}
+
+	write := buildEssentialTruncationRecoveryHint([]string{"write_file"})
+	if !strings.Contains(write, "overwrite/append") || !strings.Contains(write, "complete JSON object") {
+		t.Fatalf("write_file hint = %q", write)
 	}
 }
 

@@ -51,6 +51,7 @@ type desktopTaskPin struct {
 	Started            string `json:"started,omitempty"`
 	Finished           string `json:"finished,omitempty"`
 	ClientMessageID    string `json:"client_message_id,omitempty"`
+	Session            string `json:"session,omitempty"`
 	DesktopUser        string `json:"desktop_user,omitempty"`
 	TaskOutcome        string `json:"task_outcome,omitempty"`
 	Continuation       bool   `json:"continuation,omitempty"`
@@ -83,6 +84,15 @@ type DesktopTaskDelivery struct {
 	Phase  string `json:"phase,omitempty"`
 	Reply  Reply  `json:"reply"`
 	Error  string `json:"error,omitempty"`
+	// ClientMessageID is the original turn key the caller chose before the
+	// admission began. Delivery has to carry it separately from RunID: the GUI
+	// may have restarted before it ever learned that run id, but its pending
+	// transcript is keyed by this client id.
+	ClientMessageID string `json:"client_message_id,omitempty"`
+	// Session is the srv conversation this turn was routed into. It lets the
+	// receiving client attach the result to the same thread rather than only
+	// to the bot's flat transcript.
+	Session string `json:"session,omitempty"`
 	// Continuation marks a hand-back or resume turn: Task holds the control
 	// instruction, not the person's request, so it is not worth quoting.
 	Continuation bool `json:"continuation,omitempty"`
@@ -164,6 +174,7 @@ func (st *desktopAdmitState) pinLocked() *desktopTaskPin {
 		Attention:          strings.TrimSpace(st.reply.AttentionReason),
 		Delivered:          st.delivered,
 		ClientMessageID:    strings.TrimSpace(st.clientMessageID),
+		Session:            strings.TrimSpace(st.session),
 		DesktopUser:        strings.TrimSpace(st.desktopUser),
 		TaskOutcome:        desktopTaskOutcome(st.reply.TaskOutcome),
 		Continuation:       st.continuation,
@@ -234,6 +245,7 @@ func (s *Service) restoreDesktopTasks(tenantID string, tasks map[string]*desktop
 			phase:           pin.Phase,
 			delivered:       pin.Delivered,
 			clientMessageID: strings.TrimSpace(pin.ClientMessageID),
+			session:         strings.TrimSpace(pin.Session),
 			desktopUser:     strings.TrimSpace(pin.DesktopUser),
 			continuation:    pin.Continuation,
 			reply: Reply{
@@ -269,16 +281,18 @@ func (s *Service) restoreDesktopTasks(tenantID string, tasks map[string]*desktop
 		s.desktopAdmits[key] = state
 		if running && state.instanceID != "" && state.runID != "" {
 			job := admittedDesktopFollow{
-				TenantID:     tenantID,
-				UserID:       state.userID,
-				BotID:        state.botID,
-				InstanceID:   state.instanceID,
-				RunID:        state.runID,
-				Phase:        state.phase,
-				Task:         state.task,
-				Started:      state.started,
-				DesktopUser:  state.desktopUser,
-				Continuation: pin.Continuation,
+				TenantID:        tenantID,
+				UserID:          state.userID,
+				BotID:           state.botID,
+				InstanceID:      state.instanceID,
+				RunID:           state.runID,
+				Phase:           state.phase,
+				Task:            state.task,
+				Started:         state.started,
+				ClientMessageID: state.clientMessageID,
+				Session:         state.session,
+				DesktopUser:     state.desktopUser,
+				Continuation:    pin.Continuation,
 			}
 			go s.watchAdmittedDesktopRun(job, state)
 		}
@@ -398,7 +412,16 @@ func (s *Service) PendingDesktopDeliveries(ctx context.Context, tenantID, userID
 			needs = append(needs, pendingMedia{state: state, instanceID: instanceID, runID: item.RunID, index: len(out) - 1})
 		}
 	}
+	queueExpired := false
+	for key := range s.desktopQueues {
+		if strings.HasPrefix(key, prefix) && s.dropExpiredQueueLocked(key) {
+			queueExpired = true
+		}
+	}
 	out = append(out, s.memoryGiveUpDeliveriesLocked(tenantID, userID)...)
+	if queueExpired {
+		s.persistDesktopState(tenantID)
+	}
 	s.mu.Unlock()
 	s.fillPendingMedia(ctx, tenantID, userID, needs, out)
 	sortDesktopDeliveries(out)
@@ -703,14 +726,16 @@ func deliveryFromState(state *desktopAdmitState) DesktopTaskDelivery {
 		phase = ""
 	}
 	return DesktopTaskDelivery{
-		BotID:        view.BotID,
-		RunID:        view.RunID,
-		Task:         view.Task,
-		Status:       view.Status,
-		Phase:        phase,
-		Reply:        reply,
-		Error:        view.Error,
-		Continuation: state.continuation,
+		BotID:           view.BotID,
+		RunID:           view.RunID,
+		Task:            view.Task,
+		Status:          view.Status,
+		Phase:           phase,
+		Reply:           reply,
+		Error:           view.Error,
+		ClientMessageID: strings.TrimSpace(state.clientMessageID),
+		Session:         strings.TrimSpace(state.session),
+		Continuation:    state.continuation,
 	}
 }
 

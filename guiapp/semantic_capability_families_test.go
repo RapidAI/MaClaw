@@ -239,10 +239,12 @@ func TestSemanticExternalEffectFamiliesCatalogRegisteredButUnmanaged(t *testing.
 	}
 }
 
-// TestSemanticExternalEffectMixedRequestFailsClosed: unbound SSH on a mixed
-// turn must plan the connect surface, not HostReject the other family as
-// unmet. Browser/CU still fail closed without a bound runtime.
-func TestSemanticExternalEffectMixedRequestPlansConnectSurface(t *testing.T) {
+// TestSemanticExternalEffectMixedRequestKeepsTheSearchWave: a confident
+// search primary with a secondary ssh label plans the search wave. Secondary
+// ssh is not a first-wave need, so a missing ssh runtime cannot HostReject
+// the search. Browser and computer use without a bound runtime still fail
+// closed on their own turns.
+func TestSemanticExternalEffectMixedRequestKeepsTheSearchWave(t *testing.T) {
 	h := &IMMessageHandler{registry: NewToolRegistry()}
 	registerBuiltinTools(h.registry, h)
 	classification := &intent.ClassificationResult{
@@ -250,9 +252,10 @@ func TestSemanticExternalEffectMixedRequestPlansConnectSurface(t *testing.T) {
 	}
 	prepared, handled, err := h.semanticPlanForTurnWithClassification("user", "search and restart the server", "lansenger", "root", "turn", classification)
 	if err != nil || !handled || prepared == nil {
-		t.Fatalf("search+ssh without ssh runtime must plan the connect surface handled=%v err=%v prepared=%#v", handled, err, prepared)
+		t.Fatalf("search+ssh must keep the search surface handled=%v err=%v prepared=%#v", handled, err, prepared)
 	}
-	assertPlanHasSSHConnectSelection(t, prepared.plan)
+	assertPlanHasCapability(t, prepared.plan, agentservice.CapabilityInformationSearchWeb)
+	assertPlanOmitsCapability(t, prepared.plan, tool.CapabilityShellExecuteRemoteHost)
 }
 
 // TestSemanticBuiltinExternalEffectStillFailsClosedWithoutReceipt pins the

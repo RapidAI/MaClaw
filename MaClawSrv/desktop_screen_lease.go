@@ -57,7 +57,7 @@ const desktopScreenWaitPhrase = "正在等待屏幕"
 
 // desktopScreenQueueSentence is the queued state a person and Hub can read.
 // It is not a timeout to lengthen.
-const desktopScreenQueueSentence = "正在等待屏幕，这个 bot 的另一个任务正在用"
+const desktopScreenQueueSentence = "正在等待屏幕，这个 MBot 的另一个任务正在用"
 
 type desktopCommitmentControlHooks struct {
 	priorityForRun     func(runID string) int

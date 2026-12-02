@@ -12,7 +12,11 @@ import (
 )
 
 type agentLoopToolCommitOptions struct {
-	UserID                     string
+	UserID string
+	// ArgumentSession is the directory read_tool_result opens. Empty uses UserID.
+	// UserID remains the legacy directory for argument spills written before
+	// the two were the same.
+	ArgumentSession            string
 	ToolCall                   llm.ToolCall
 	TruncatedResult            string
 	Execution                  toolExecutionResult
@@ -77,7 +81,13 @@ func (h *IMMessageHandler) commitAgentLoopToolResult(opts agentLoopToolCommitOpt
 		opts.InFlightLifecycle.SetOnce()
 	}
 
-	conversation, history = h.projectOversizedToolCallArguments(conversation, history, tc, opts.UserID, recordToolResultID, opts.Recorder)
+	var argumentNote string
+	argumentSession := strings.TrimSpace(opts.ArgumentSession)
+	if argumentSession == "" {
+		argumentSession = opts.UserID
+	}
+	conversation, history, argumentNote = h.projectOversizedToolCallArguments(conversation, history, tc, argumentSession, opts.UserID, recordToolResultID, opts.Recorder)
+	conversation, history = appendArgumentSpillNote(conversation, history, recordToolResultID, argumentNote)
 	writeHintStart := len(conversation)
 	conversation = updateWriteFileRecoveryHint(conversation, opts.Execution, opts.ConsecutiveWriteFileErrors)
 	if len(conversation) > writeHintStart && opts.RecordSystemMessages != nil {

@@ -28,7 +28,7 @@ describe('bot and MaClawSrv install', () => {
     it('asks for the Hub and can register a public node', async () => {
         render(<UtilitiesPage lang="zh" mode="tools" active />);
         fireEvent.click(screen.getByTestId('utilities-bot-node-card'));
-        expect(screen.getByRole('heading', { name: 'bot及MaClawSrv安装' })).toBeTruthy();
+        expect(screen.getByRole('heading', { name: 'MBot及MaClawSrv安装' })).toBeTruthy();
         const hub = await screen.findByPlaceholderText('https://hub.example.com');
         await waitFor(() => expect((hub as HTMLInputElement).value).toBe('https://connected.example'));
         fireEvent.change(hub, { target: { value: 'https://new-hub.example' } });

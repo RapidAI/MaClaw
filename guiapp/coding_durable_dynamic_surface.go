@@ -433,7 +433,7 @@ func (s *codingDurableDynamicSurface) ExecuteBoundSelection(ctx context.Context,
 			if definition, ok := definitions[selection.AdapterName]; ok {
 				if function, ok := definition["function"].(map[string]interface{}); ok {
 					if params, ok := function["parameters"].(map[string]interface{}); ok {
-						washed, washErr := semanticSSHInvocationArgs(argsJSON, semanticSSHSchemaIsConnectMode(params))
+						washed, washErr := semanticSSHInvocationArgsMode(argsJSON, semanticSSHSchemaMode(params))
 						if washErr != nil {
 							admission := tool.SemanticExecutionAdmission{
 								Identity: tool.HostCallIdentity{Protocol: protocol, ConnectionID: connectionID, CallID: toolCallID, SurfaceEpoch: s.epoch},

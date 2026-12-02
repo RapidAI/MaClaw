@@ -51,6 +51,14 @@ func TestNotifyTaskResponseTrayRouting(t *testing.T) {
 		}
 	})
 
+	t.Run("teammate wake stays quiet", func(t *testing.T) {
+		reset()
+		a.notifyTaskResponseTray(&IMAgentResponse{RequestID: "teammate-wake-1", Error: "boom", Text: "主控回了"})
+		if len(*notifs) != 0 || *flashes != 0 {
+			t.Fatalf("teammate wake notified: %+v flashes=%d", *notifs, *flashes)
+		}
+	})
+
 	t.Run("confirmation", func(t *testing.T) {
 		reset()
 		a.notifyTaskResponseTray(&IMAgentResponse{Confirmation: &IMResponseConfirmation{Summary: "确认删除？"}})

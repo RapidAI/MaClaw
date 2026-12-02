@@ -81,7 +81,7 @@ func TestResolveDesktopBotTarget(t *testing.T) {
 	}
 	miss := &DesktopBotUnderstanding{Told: "好", Pace: "direct", Cross: &DesktopBotCross{Kind: "delegate", Target: "不存在", Text: "装这个", Order: "安装这个"}}
 	finishDesktopBotCross(miss, &desktopBotRoster{Self: "bot_1", Bots: bots})
-	if miss.Cross != nil || miss.Pace != "ask" || !strings.Contains(miss.Told, "没有这个 Bot") {
+	if miss.Cross != nil || miss.Pace != "ask" || !strings.Contains(miss.Told, "没有这个 MBot") {
 		t.Fatalf("ambiguous reading = %+v", miss)
 	}
 	other := &DesktopBotUnderstanding{Told: "好", Instruction: "去叫", Pace: "direct", Cross: &DesktopBotCross{Kind: "notify", Target: "bot_1", Text: "看一下"}}
@@ -144,7 +144,7 @@ func TestPostDesktopBotCrossRefusesANonPrimaryAndFansOut(t *testing.T) {
 		t.Fatalf("non-primary err=%v posts=%#v", err, posts)
 	}
 	asked, err := app.PostDesktopBotCross("bot_1", "notify", "没有的", "看一下", "", "")
-	if err != nil || asked.Posted || !strings.Contains(asked.Ask, "没有这个 Bot") || len(posts) != 0 {
+	if err != nil || asked.Posted || !strings.Contains(asked.Ask, "没有这个 MBot") || len(posts) != 0 {
 		t.Fatalf("ask = %+v err=%v posts=%d", asked, err, len(posts))
 	}
 	sent, err := app.PostDesktopBotCross("bot_1", "notify", "all", "先别装。", "", "")

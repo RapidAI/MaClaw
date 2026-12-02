@@ -1,4 +1,4 @@
-﻿// @vitest-environment jsdom
+// @vitest-environment jsdom
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -12,6 +12,7 @@ import { EVENT_DESKTOP_STAGE_CLOSED } from '../../constants/events';
 // strict parameter list type-checks for all call sites.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const sendTask = vi.hoisted(() => vi.fn<(...args: any[]) => any>());
+const sentTurnRequestIds = vi.hoisted(() => [] as string[]);
 const continueSessionSent = vi.hoisted(() => vi.fn<(session: string) => void>());
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const understandTask = vi.hoisted(() => vi.fn<(...args: any[]) => any>());
@@ -66,6 +67,9 @@ const persistPreference = vi.hoisted(() => vi.fn(async (_botId?: string, _person
 const queryTaskStatus = vi.hoisted(() => vi.fn(async (_botId?: string, _hint?: string, _lang?: string) => '「下载报表」还在进行。'));
 const listBotTasks = vi.hoisted(() => vi.fn(async (_botId?: string) => [] as Array<{ run_id?: string; bot_id?: string; status?: string; task?: string }>));
 const listActiveRuns = vi.hoisted(() => vi.fn(async (_botId?: string): Promise<Array<Record<string, unknown>>> => []));
+const listSSHState = vi.hoisted(() => vi.fn(async (_botId?: string): Promise<Record<string, unknown>> => ({ scope: 'owner', sessions: [], background_tasks: [] })));
+const closeSSHSession = vi.hoisted(() => vi.fn(async (_botId?: string, _sessionId?: string) => undefined));
+const killSSHTask = vi.hoisted(() => vi.fn(async (_botId?: string, _taskId?: string) => undefined));
 const listTaskRuns = vi.hoisted(() => vi.fn(async (_botId?: string) => [] as Array<Record<string, unknown>>));
 const cancelRun = vi.hoisted(() => vi.fn(async (_botId?: string, _runId?: string) => undefined));
 const cancelCommitment = vi.hoisted(() => vi.fn(async (_botId?: string, _commitmentId?: string) => undefined));
@@ -119,8 +123,9 @@ const syncLiveWatchView = (payload: unknown) => {
 
 vi.mock('../../../wailsjs/go/main/App', () => ({
     SendDesktopBotTask: (...args: unknown[]) => sendTask(...args),
-    SendDesktopBotTaskTo: (botId: string, text: string, phase: string, continueSession?: string, askRun?: string) => {
+    SendDesktopBotTaskTo: (botId: string, text: string, phase: string, continueSession?: string, askRun?: string, requestId?: string) => {
         continueSessionSent(String(continueSession || ''));
+        sentTurnRequestIds.push(String(requestId || ''));
         return askRun ? sendTask(botId, text, phase, askRun) : sendTask(botId, text, phase);
     },
     UnderstandDesktopBotTask: (content: string, phase: string, lang: string, earlier?: string[], persona?: string, catalog?: string) => understandTask(content, phase, lang, earlier || [], persona || '', catalog || ''),
@@ -128,6 +133,9 @@ vi.mock('../../../wailsjs/go/main/App', () => ({
     ArmDesktopBotSchedule: (...args: unknown[]) => armSchedule(...(args as [])) || 'task-1',
     ListDesktopBotSchedules: (botId: string) => listSchedules(botId),
     ListDesktopBotActiveRuns: (botId: string) => listTaskRuns(botId),
+    ListDesktopBotSSHState: (botId: string) => listSSHState(botId),
+    CloseDesktopBotSSHSession: (botId: string, sessionId: string) => closeSSHSession(botId, sessionId),
+    KillDesktopBotSSHBackgroundTask: (botId: string, taskId: string) => killSSHTask(botId, taskId),
     DeleteDesktopBotSchedule: (botId: string, taskId: string) => deleteSchedule(botId, taskId),
     WatchDesktopBot: (arg: string, epoch?: number) => watchBot(arg, epoch),
     SetDesktopBotControl: (botId: string, hold: boolean) => setDesktopControl(botId, hold),
@@ -178,6 +186,7 @@ vi.mock('../../../wailsjs/go/main/App', () => ({
     QueryDesktopBotTaskStatus: (botId: string, hint: string, lang: string) => queryTaskStatus(botId, hint, lang),
     ListDesktopBotTasks: (botId: string) => listBotTasks(botId),
     CancelDesktopBotRun: (botId: string, runId: string) => cancelRun(botId, runId),
+    AckDesktopBotDelivery: async () => undefined,
     CancelDesktopBotCommitment: (botId: string, commitmentId: string) => cancelCommitment(botId, commitmentId),
     CancelDesktopBotQueueItem: (botId: string, clientMessageId: string) => cancelQueueItem(botId, clientMessageId),
     PauseDesktopBotCommitment: (botId: string, commitmentId: string) => pauseCommitment(botId, commitmentId),
@@ -249,7 +258,7 @@ vi.mock('../../../wailsjs/runtime', () => ({
     },
 }));
 
-import { DesktopBotWorkspace, setDesktopBotParallelRuns, formatCreated, handleDesktopBotReport as persistDesktopBotReport, handleDesktopBotResult as persistDesktopBotResult, handleDesktopBotSupplementState, handleDesktopBotView as persistDesktopBotView } from './DesktopBotWorkspace';
+import { DesktopBotWorkspace, setDesktopBotParallelRuns, formatCreated, handleDesktopBotReport as persistDesktopBotReport, handleDesktopBotResult as persistDesktopBotResult, handleDesktopBotSupplementState, handleDesktopBotView as persistDesktopBotView, sshStatusLabel, sshStatusTone } from './DesktopBotWorkspace';
 
 // Direct store-level calls describe the same desktop the GUI's own watch
 // later reports, so they update liveWatchView exactly like the events do.
@@ -384,6 +393,7 @@ beforeEach(() => {
     // Most cases check the noVNC URL; the H.264 player has its own case.
     localStorage.setItem('maclaw.desktop.viewer', 'vnc');
     sendTask.mockReset();
+    sentTurnRequestIds.length = 0;
     continueSessionSent.mockReset();
     getSupplements.mockReset();
     getSupplements.mockResolvedValue([]);
@@ -665,7 +675,7 @@ describe('DesktopBotWorkspace', () => {
     it('lists a bot with its description and opens the chat on the right', async () => {
         renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
 
-        const lede = screen.getByText('Bot为24小时驻守远程电脑上的数字助理。').closest('.desktop-bot-workspace__lede');
+        const lede = screen.getByText('MBot为24小时驻守远程电脑上的数字助理。').closest('.desktop-bot-workspace__lede');
         expect(lede).toBeTruthy();
         expect(lede?.closest('.desktop-bot-workspace__bar-head')).toBeNull();
         const topUp = lede?.querySelector('[data-testid="desktop-bot-list-topup"]');
@@ -679,14 +689,14 @@ describe('DesktopBotWorkspace', () => {
         expect(titleIcon.tagName).toBe('svg');
         expect(titleIcon.getAttribute('width')).toBe('20');
         expect(heading?.firstElementChild).toBe(titleIcon);
-        expect(heading?.textContent).toBe('Bot');
+        expect(heading?.textContent).toBe('MBot');
         expect(screen.queryByTestId('sidebar-bot-icon')).toBeNull();
-        expect(screen.getByTestId('desktop-bot-pick').textContent).toContain('选择一个 Bot');
+        expect(screen.getByTestId('desktop-bot-pick').textContent).toContain('选择一个 MBot');
 
         fireEvent.click(screen.getByTestId('desktop-bot-create'));
         fireEvent.click(await screen.findByTestId('bot-edit-save'));
         expect((await screen.findAllByText('Bot 1')).length).toBeGreaterThan(0);
-        const list = screen.getByLabelText('Bot');
+        const list = screen.getByLabelText('MBot');
         expect(list.textContent).toContain('远程电脑上的7x24小时数字助理。');
         expect(screen.getByTestId('desktop-bot-command')).toBeTruthy();
 
@@ -706,7 +716,7 @@ describe('DesktopBotWorkspace', () => {
         expect(remove.textContent).toBe('删除');
         expect(remove.querySelector('svg')).toBeTruthy();
         const dialog = await screen.findByRole('dialog');
-        expect(dialog.textContent).toContain('确定删除 Bot');
+        expect(dialog.textContent).toContain('确定删除 MBot');
         expect(dialog.textContent).toContain('值班');
         expect(dialog.textContent).toContain('此操作不可撤销');
         expect(within(dialog).queryByRole('button', { name: '确认' })).toBeNull();
@@ -719,6 +729,64 @@ describe('DesktopBotWorkspace', () => {
         expect(await screen.findByTestId('desktop-bot-empty')).toBeTruthy();
         expect(screen.queryByText('晚上值守')).toBeNull();
         expect(screen.getByTestId('desktop-bot-pick')).toBeTruthy();
+    });
+
+    // 创建后的欢迎态：空会话先问候并给引导卡；回答即第一条真实消息，跳过只收卡片。
+    it('greets a fresh bot with the onboarding card and sends the picked first task', async () => {
+        listBots.mockResolvedValue([{ id: 'bot_1', title: '值班', description: '共用桌面', instance_id: 'inst_1' }]);
+        sendTask.mockResolvedValue({ request_id: 'req-onb', deferred: true });
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('值班'));
+        const greeting = await screen.findByTestId('desktop-bot-welcome-greeting');
+        expect(greeting.textContent).toBe('Hi，我是「值班」。告诉我你想完成什么，我们从第一步开始。');
+        const options = screen.getAllByTestId('desktop-bot-onboarding-option');
+        expect(options).toHaveLength(4);
+        fireEvent.click(options[0]);
+        await waitFor(() => expect(screen.queryByTestId('desktop-bot-welcome')).toBeNull());
+        expect(sendTask.mock.calls.some(call => call[1] === '帮我操作电脑完成任务（网页、文件、资料整理都行）')).toBe(true);
+        expect(screen.getByTestId('desktop-bot-command')).toBeTruthy();
+    });
+
+    it('keeps only the greeting after skipping the onboarding card and does not send', async () => {
+        listBots.mockResolvedValue([{ id: 'bot_1', title: '值班', description: '共用桌面', instance_id: 'inst_1' }]);
+        const view = renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('值班'));
+        await screen.findByTestId('desktop-bot-onboarding');
+        fireEvent.click(screen.getByTestId('desktop-bot-onboarding-skip'));
+        expect(screen.queryByTestId('desktop-bot-onboarding')).toBeNull();
+        expect(screen.getByTestId('desktop-bot-welcome-greeting')).toBeTruthy();
+        expect(sendTask).not.toHaveBeenCalled();
+        // 跳过被持久化：重挂载后仍是只有问候、没有卡片。
+        view.unmount();
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('值班'));
+        expect(await screen.findByTestId('desktop-bot-welcome-greeting')).toBeTruthy();
+        expect(screen.queryByTestId('desktop-bot-onboarding')).toBeNull();
+        expect(sendTask).not.toHaveBeenCalled();
+    });
+
+    it('stays silent for a bot whose onboarding already finished', async () => {
+        localStorage.setItem('maclaw.desktopBotOnboarding.v1', JSON.stringify({ alice: { bot_1: 'done' } }));
+        listBots.mockResolvedValue([{ id: 'bot_1', title: '值班', description: '共用桌面', instance_id: 'inst_1' }]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('值班'));
+        await screen.findByTestId('desktop-bot-chat');
+        expect(screen.queryByTestId('desktop-bot-welcome')).toBeNull();
+        expect(screen.getByTestId('desktop-bot-pick').textContent).toContain('还没有对话');
+    });
+
+    it('does not leak the onboarding cache across accounts', async () => {
+        listBots.mockResolvedValue([{ id: 'bot_1', title: '值班', description: '共用桌面', instance_id: 'inst_1' }]);
+        const alice = renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('值班'));
+        await screen.findByTestId('desktop-bot-onboarding');
+        fireEvent.click(screen.getByTestId('desktop-bot-onboarding-skip'));
+        expect(screen.queryByTestId('desktop-bot-onboarding')).toBeNull();
+        alice.unmount();
+        // 另一个账户的同一 bot 没有跳过记录，引导卡必须重新出现。
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="bob" />);
+        fireEvent.click(await screen.findByText('值班'));
+        expect(await screen.findByTestId('desktop-bot-onboarding')).toBeTruthy();
     });
 
     // The reading of a message is a helper for the turn. When the helper
@@ -1000,7 +1068,7 @@ describe('DesktopBotWorkspace', () => {
         expect((await screen.findByTestId('desktop-bot-credits-total')).textContent).toBe('100');
         expect(screen.getByTestId('desktop-bot-credits-left').textContent).toBe('20');
         fireEvent.click(screen.getByTestId('desktop-bot-credit-settings'));
-        expect(await screen.findByText('Bot 用的模型')).toBeTruthy();
+        expect(await screen.findByText('MBot 用的模型')).toBeTruthy();
     });
 
     it('keeps an unlimited account balance quiet', async () => {
@@ -1079,7 +1147,7 @@ describe('DesktopBotWorkspace', () => {
         fireEvent.click(screen.getByTestId('desktop-bot-open-desktop'));
         await screen.findByTestId('desktop-bot-panel-stop');
         expectStopOnly();
-        expect(screen.getByTestId('desktop-bot-ops').textContent).toContain('Bot 正在操作桌面，需要的话可以先停止它');
+        expect(screen.getByTestId('desktop-bot-ops').textContent).toContain('MBot 正在操作桌面，需要的话可以先停止它');
         const chatWhileDriving = screen.getByTestId('desktop-bot-chat');
         const panelWhileDriving = screen.getByTestId('desktop-bot-panel');
         const drivingSrc = (await screen.findByTestId('desktop-bot-handoff')).getAttribute('src') || '';
@@ -1158,7 +1226,7 @@ describe('DesktopBotWorkspace', () => {
         });
         fireEvent.click(screen.getByTestId('desktop-bot-open-desktop'));
         await screen.findByTestId('desktop-bot-panel-stop'); expectStopOnly();
-        expect(screen.getByTestId('desktop-bot-ops').textContent).toContain('Bot 正在操作桌面，需要的话可以先停止它');
+        expect(screen.getByTestId('desktop-bot-ops').textContent).toContain('MBot 正在操作桌面，需要的话可以先停止它');
 
         openRow('bot_2');
         fireEvent.click(screen.getByTestId('desktop-bot-open-desktop'));
@@ -1242,7 +1310,7 @@ describe('DesktopBotWorkspace', () => {
         });
         expectStopOnly();
         expect(screen.getByTestId('desktop-bot-handoff').getAttribute('src') || '').toContain('view_only=1');
-        expect(screen.getByTestId('desktop-bot-ops').textContent).toContain('Bot 正在操作桌面，需要的话可以先停止它');
+        expect(screen.getByTestId('desktop-bot-ops').textContent).toContain('MBot 正在操作桌面，需要的话可以先停止它');
 
         await act(async () => {
             responseListeners.byEvent['desktop-bot-busy']?.({ bot_id: 'bot_2', busy: false });
@@ -1402,7 +1470,7 @@ describe('DesktopBotWorkspace', () => {
             responseListeners.byEvent['desktop-bot-busy']?.({ bot_id: 'bot_1', owner_id: 'alice', busy: true });
         });
         expectStopOnly();
-        expect(screen.getByTestId('desktop-bot-ops').textContent).toContain('Bot 正在操作桌面，需要的话可以先停止它');
+        expect(screen.getByTestId('desktop-bot-ops').textContent).toContain('MBot 正在操作桌面，需要的话可以先停止它');
     });
 
     it('keeps a login handoff when another bot is using its own desktop', async () => {
@@ -2662,10 +2730,10 @@ describe('DesktopBotWorkspace', () => {
         expect(screen.queryByRole('dialog')).toBeNull();
         expect(deleteBot).toHaveBeenCalledTimes(1);
         fireEvent.click(screen.getByText('日报'));
-        expect((screen.getByTestId('desktop-bot-command') as HTMLTextAreaElement).placeholder).toBe('给 日报 发消息');
+        expect((screen.getByTestId('desktop-bot-command') as HTMLTextAreaElement).placeholder).toBe('有什么想交给 日报？');
         await act(async () => { release(); });
         expect(screen.queryByTestId('desktop-bot-bot_1')).toBeNull();
-        expect((screen.getByTestId('desktop-bot-command') as HTMLTextAreaElement).placeholder).toBe('给 日报 发消息');
+        expect((screen.getByTestId('desktop-bot-command') as HTMLTextAreaElement).placeholder).toBe('有什么想交给 日报？');
     });
 
     it('keeps the bot when delete fails and allows another try', async () => {
@@ -2676,7 +2744,7 @@ describe('DesktopBotWorkspace', () => {
         clickBotAction('bot_1', 'delete');
         await confirmBotDelete();
         const alert = await screen.findByRole('dialog');
-        expect(alert.textContent).toContain('无法删除 Bot');
+        expect(alert.textContent).toContain('无法删除 MBot');
         expect(alert.textContent).toContain('MaClawSrv 不可达');
         fireEvent.click(within(alert).getByRole('button', { name: /OK|确定/ }));
         expect((await screen.findByTestId('desktop-bot-list-error')).textContent).toBe('MaClawSrv 不可达');
@@ -2695,7 +2763,7 @@ describe('DesktopBotWorkspace', () => {
         fireEvent.click(await screen.findByText('值班'));
         clickBotAction('bot_1', 'delete');
         const dialog = await screen.findByRole('dialog');
-        expect(dialog.textContent).toContain('确定删除 Bot');
+        expect(dialog.textContent).toContain('确定删除 MBot');
         expect(dialog.textContent).toContain('值班');
         expect(dialog.textContent).toContain('正在运行的任务');
         expect(dialog.textContent).toContain('删除将停止该任务');
@@ -2713,7 +2781,7 @@ describe('DesktopBotWorkspace', () => {
         clickBotAction('bot_1', 'delete');
         await confirmBotDelete();
         const alert = await screen.findByRole('dialog');
-        expect(alert.textContent).toContain('无法删除 Bot');
+        expect(alert.textContent).toContain('无法删除 MBot');
         expect(alert.textContent).toContain('有正在运行的任务');
         expect(alert.textContent).toContain('没能停下来');
         fireEvent.click(within(alert).getByRole('button', { name: /OK|确定/ }));
@@ -3356,7 +3424,7 @@ describe('DesktopBotWorkspace', () => {
             session_key: 'alice:bot_1',
             error: 'selected model grant credits are exhausted',
         });
-        expect(await screen.findByText('你的 Credits 已经用完。请充值，或把这个 Bot 改成自己的模型。')).toBeTruthy();
+        expect(await screen.findByText('你的 Credits 已经用完。请充值，或把这个 MBot 改成自己的模型。')).toBeTruthy();
         expect(screen.queryByText('selected model grant credits are exhausted')).toBeNull();
     });
 
@@ -3546,6 +3614,67 @@ describe('DesktopBotWorkspace', () => {
         expect(listTaskRuns).toHaveBeenCalledWith('bot_1');
     });
 
+    it('lists and manages SSH connections and remote background tasks', async () => {
+        listBots.mockResolvedValue([{ id: 'bot_1', title: 'Bot 2', description: '共用桌面', instance_id: 'inst_1' }]);
+        listTaskRuns.mockResolvedValue([]);
+        listSSHState.mockResolvedValue({
+            scope: 'owner',
+            sessions: [{ session_id: 'ssh-1', host_id: 'root@gpu.example:22', host_label: 'gpu', status: 'running', created_at: '2026-10-22T07:05:00Z', last_output: 'train epoch 3 loss=0.42' }],
+            background_tasks: [{ task_id: 'task-1', session_id: 'ssh-1', command: 'python train.py', status: 'running', pid: '42', started_at: '2026-10-22T07:10:00Z' }],
+        });
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('Bot 2'));
+        fireEvent.click(screen.getByTestId('desktop-bot-open-desktop'));
+        fireEvent.click(await screen.findByTestId('desktop-bot-tab-tasks'));
+
+        expect(await screen.findByTestId('desktop-bot-ssh-panel')).toBeTruthy();
+        expect(screen.getByText('gpu')).toBeTruthy();
+        expect(screen.getByText('python train.py')).toBeTruthy();
+        expect(screen.getByTestId('desktop-bot-ssh-output-ssh-1').textContent).toContain('train epoch 3');
+        expect(listSSHState).toHaveBeenCalledWith('bot_1');
+
+        fireEvent.click(screen.getByTestId('desktop-bot-ssh-close-ssh-1'));
+        await confirmBotDelete('断开');
+        await waitFor(() => expect(closeSSHSession).toHaveBeenCalledWith('bot_1', 'ssh-1'));
+        await waitFor(() => expect(screen.getByTestId('desktop-bot-ssh-notice').textContent).toBe('SSH 已断开。'));
+        fireEvent.click(screen.getByTestId('desktop-bot-ssh-kill-task-1'));
+        await confirmBotDelete('终止');
+        await waitFor(() => expect(killSSHTask).toHaveBeenCalledWith('bot_1', 'task-1'));
+    });
+
+    it('renders the SSH vacant card when no connections or background tasks exist', async () => {
+        listBots.mockResolvedValue([{ id: 'bot_1', title: 'Bot 3', description: '共用桌面', instance_id: 'inst_1' }]);
+        listTaskRuns.mockResolvedValue([]);
+        listSSHState.mockResolvedValue({ scope: 'owner', sessions: [], background_tasks: [] });
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('Bot 3'));
+        fireEvent.click(screen.getByTestId('desktop-bot-open-desktop'));
+        fireEvent.click(await screen.findByTestId('desktop-bot-tab-tasks'));
+
+        expect(await screen.findByTestId('desktop-bot-ssh-empty').then(node => node.textContent)).toBe('没有 SSH 连接或远程后台任务。');
+        expect(screen.queryByTestId('desktop-bot-ssh-session-row')).toBeNull();
+        expect(screen.queryByTestId('desktop-bot-ssh-task-row')).toBeNull();
+    });
+
+    it('keeps settled SSH background tasks read-only with a localized pill', async () => {
+        listBots.mockResolvedValue([{ id: 'bot_1', title: 'Bot 4', description: '共用桌面', instance_id: 'inst_1' }]);
+        listTaskRuns.mockResolvedValue([]);
+        listSSHState.mockResolvedValue({
+            scope: 'owner',
+            sessions: [],
+            background_tasks: [{ task_id: 'task-done', command: 'tail -f app.log', status: 'done', started_at: '2026-10-22T07:10:00Z' }],
+        });
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('Bot 4'));
+        fireEvent.click(screen.getByTestId('desktop-bot-open-desktop'));
+        fireEvent.click(await screen.findByTestId('desktop-bot-tab-tasks'));
+
+        expect(await screen.findByTestId('desktop-bot-ssh-task-row')).toBeTruthy();
+        expect(screen.getByText('已完成')).toBeTruthy();
+        expect(screen.queryByTestId('desktop-bot-ssh-kill-task-done')).toBeNull();
+        expect(screen.queryByTestId('desktop-bot-ssh-empty')).toBeNull();
+    });
+
     it('shows the durable commitment projection for active and waiting tasks', async () => {
         listBots.mockResolvedValue([{ id: 'bot_1', title: 'Bot 2', description: '共用桌面', instance_id: 'inst_1' }]);
         listTaskRuns.mockResolvedValue([
@@ -3638,7 +3767,7 @@ describe('DesktopBotWorkspace', () => {
         let counter = 0;
         sendTask.mockImplementation(async (botId: string) => {
             counter += 1;
-            const requestId = `desktop-bot-cross${counter}`;
+            const requestId = sentTurnRequestIds[counter - 1] || `desktop-bot-cross${counter}`;
             if (counter === 2) {
                 responseListeners.byEvent['ai-assistant-response']?.({
                     request_id: requestId,
@@ -3653,14 +3782,14 @@ describe('DesktopBotWorkspace', () => {
         fireEvent.click(await screen.findByText('值班'));
         fireEvent.change(await screen.findByTestId('desktop-bot-command'), { target: { value: '打开示例网站' } });
         fireEvent.click(screen.getByTestId('desktop-bot-send'));
-        await waitFor(() => expect(messagesForBot('alice', 'bot_1').some(item => item.requestId === 'desktop-bot-cross1')).toBe(true));
+        await waitFor(() => expect(messagesForBot('alice', 'bot_1').some(item => item.requestId === sentTurnRequestIds[0])).toBe(true));
         fireEvent.change(screen.getByTestId('desktop-bot-command'), { target: { value: '顺便截一张桌面' } });
         fireEvent.click(screen.getByTestId('desktop-bot-send'));
         expect(await screen.findByText('第二件做完了')).toBeTruthy();
         await waitFor(() => expect(sendTask).toHaveBeenCalledTimes(2));
         const stored = messagesForBot('alice', 'bot_1');
-        expect(stored.some(item => item.pending && item.requestId === 'desktop-bot-cross1')).toBe(true);
-        expect(stored.some(item => item.content === '第二件做完了' && item.requestId === 'desktop-bot-cross2' && !item.pending)).toBe(true);
+        expect(stored.some(item => item.pending && item.requestId === sentTurnRequestIds[0])).toBe(true);
+        expect(stored.some(item => item.content === '第二件做完了' && item.requestId === sentTurnRequestIds[1] && !item.pending)).toBe(true);
     });
 
 
@@ -3733,7 +3862,7 @@ describe('DesktopBotWorkspace', () => {
         listBots.mockResolvedValue([{ id: 'bot_1', title: 'Duty', description: 'Shared desk', instance_id: 'inst_1' }]);
         const english = renderBots(<DesktopBotWorkspace lang="en" userId="alice" />);
         fireEvent.click(await screen.findByText('Duty'));
-        expect((await screen.findByTestId('desktop-bot-command') as HTMLTextAreaElement).placeholder).toBe('Message Duty');
+        expect((await screen.findByTestId('desktop-bot-command') as HTMLTextAreaElement).placeholder).toBe('What should Duty handle?');
         expect(screen.getByTestId('desktop-bot-status').textContent).toContain('Idle');
         fireEvent.click(screen.getByTestId('desktop-bot-open-desktop'));
         expect(screen.getByRole('tab', { name: 'Details' })).toBeTruthy();
@@ -3746,13 +3875,13 @@ describe('DesktopBotWorkspace', () => {
         expect(details.textContent).toContain('Description');
         expect(details.textContent).toContain('Shared desk');
         expect(details.textContent).toContain('Created');
-        expect(details.textContent).toContain('A bot is a digital assistant stationed on the remote computer around the clock.');
+        expect(details.textContent).toContain('An MBot is a digital assistant stationed on the remote computer around the clock.');
         english.unmount();
 
         listBots.mockResolvedValue([{ id: 'bot_1', title: '值班', description: '共用桌面', instance_id: 'inst_1' }]);
         renderBots(<DesktopBotWorkspace lang="zh-Hant" userId="alice" />);
         fireEvent.click(await screen.findByText('值班'));
-        expect((await screen.findByTestId('desktop-bot-command') as HTMLTextAreaElement).placeholder).toBe('給 值班 發消息');
+        expect((await screen.findByTestId('desktop-bot-command') as HTMLTextAreaElement).placeholder).toBe('有什麼想交給 值班？');
         fireEvent.click(screen.getByTestId('desktop-bot-open-desktop'));
         expect(screen.getByRole('tab', { name: '詳情' })).toBeTruthy();
         expect(screen.getByRole('tab', { name: '電腦' })).toBeTruthy();
@@ -4136,7 +4265,7 @@ describe('DesktopBotWorkspace', () => {
         // The login ask is still unanswered: keyboard back does not wipe the
         // pending card — its prompt and the hand-back offer stay pinned.
         expect(screen.getByTestId('desktop-bot-stage').textContent).toContain('请在这个桌面的浏览器里完成登录或验证');
-        expect(screen.getByTestId('desktop-bot-stage').textContent).toContain('交还给 bot');
+        expect(screen.getByTestId('desktop-bot-stage').textContent).toContain('交还给 MBot');
     });
 
     it('keeps a latched login when the watch poll reports the keyboard back', async () => {
@@ -5596,7 +5725,7 @@ describe('DesktopBotWorkspace', () => {
         fireEvent.click(screen.getByTestId('desktop-bot-open-desktop'));
         fireEvent.click(screen.getByTestId('desktop-bot-tab-details'));
         const current = screen.getByTestId('desktop-bot-set-primary');
-        expect(current.textContent).toBe('已是主 Bot');
+        expect(current.textContent).toBe('已是主 MBot');
         expect(current.hasAttribute('disabled')).toBe(true);
         openBotRowMenu('bot_1');
         expect(screen.getByTestId('desktop-bot-edit-bot_1')).toBeTruthy();
@@ -5605,13 +5734,13 @@ describe('DesktopBotWorkspace', () => {
         fireEvent.click(screen.getByTestId('desktop-bot-open-desktop'));
         fireEvent.click(screen.getByTestId('desktop-bot-tab-details'));
         const next = screen.getByTestId('desktop-bot-set-primary');
-        expect(next.textContent).toBe('设为主 Bot');
+        expect(next.textContent).toBe('设为主 MBot');
         expect(next.hasAttribute('disabled')).toBe(false);
         fireEvent.click(next);
         await waitFor(() => expect(setPrimary).toHaveBeenCalledWith('bot_6'));
         expect(await screen.findByTestId('desktop-bot-primary-bot_6')).toBeTruthy();
         expect(screen.queryByTestId('desktop-bot-primary-bot_1')).toBeNull();
-        expect(screen.getByTestId('desktop-bot-set-primary').textContent).toBe('已是主 Bot');
+        expect(screen.getByTestId('desktop-bot-set-primary').textContent).toBe('已是主 MBot');
     });
 
 
@@ -5628,7 +5757,7 @@ describe('DesktopBotWorkspace', () => {
         sendTask.mockResolvedValue({ request_id: 'desktop-bot-cross', deferred: true, session_key: 'alice:bot_6' });
         renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
         fireEvent.click(await screen.findByText('Bot 6'));
-        expect(await screen.findByText('主 Bot 交代：装一下')).toBeTruthy();
+        expect(await screen.findByText('主 MBot 交代：装一下')).toBeTruthy();
         expect(screen.queryByTestId('desktop-bot-confirm')).toBeNull();
         await waitFor(() => expect(sendTask).toHaveBeenCalledWith('bot_6', '安装一个pdf阅读器', 'execute'));
         expect(claimCross).toHaveBeenCalledWith('bot_6', 'n1');
@@ -5875,7 +6004,7 @@ describe('DesktopBotWorkspace', () => {
         await waitFor(() => expect(screen.getByTestId('desktop-bot-handoff').getAttribute('src') || '').toContain('bot-b'));
         fireEvent.click(screen.getByTestId('desktop-bot-handback'));
         await waitFor(() => expect(handBack).toHaveBeenCalledWith('bot_2'));
-        expect(await screen.findByText('桌面没有交还给 bot。')).toBeTruthy();
+        expect(await screen.findByText('桌面没有交还给 MBot。')).toBeTruthy();
         expect(screen.queryByTestId('desktop-bot-handback-error')).toBeNull();
         expect(screen.queryByText(/rpc error/)).toBeNull();
     });
@@ -5937,7 +6066,7 @@ describe('DesktopBotWorkspace', () => {
         await waitFor(() => expect(listTaskRuns).toHaveBeenCalled());
         await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
         expect(screen.queryByTestId('desktop-bot-handback-error')).toBeNull();
-        expect(screen.queryByText('桌面没有交还给 bot。')).toBeNull();
+        expect(screen.queryByText('桌面没有交还给 MBot。')).toBeNull();
     });
 
     it('shows a joined hand-back as one line, with no bubble waiting on a run it does not own', async () => {
@@ -6046,7 +6175,7 @@ describe('DesktopBotWorkspace', () => {
         openRow('bot_1');
         sendTask.mockResolvedValue({ request_id: 'desktop-bot-1', deferred: true, session_key: 'alice:bot_1' });
         const box = await screen.findByTestId('desktop-bot-command') as HTMLTextAreaElement;
-        expect(box.placeholder).toBe('给 值班 发消息');
+        expect(box.placeholder).toBe('有什么想交给 值班？');
         expect(screen.queryByTestId('desktop-bot-panel')).toBeNull();
         expect(screen.queryByTestId('desktop-bot-stage')).toBeNull();
         expect(screen.queryByRole('button', { name: '查看桌面' })).toBeNull();
@@ -6057,7 +6186,7 @@ describe('DesktopBotWorkspace', () => {
         expect(form).toBeTruthy();
         expect(log.parentElement).toBe(form?.parentElement);
         expect(log.nextElementSibling).toBe(form);
-        expect(screen.getByLabelText('Bot').contains(screen.getByTestId('desktop-bot-bot_1'))).toBe(true);
+        expect(screen.getByLabelText('MBot').contains(screen.getByTestId('desktop-bot-bot_1'))).toBe(true);
         const botRow = screen.getByTestId('desktop-bot-bot_1');
         expect(within(botRow).getByTestId('desktop-bot-more-bot_1').querySelector('svg')).toBeTruthy();
         openBotRowMenu('bot_1');
@@ -6115,10 +6244,10 @@ describe('DesktopBotWorkspace', () => {
         expect(details.textContent).toContain('创建时间');
         expect(details.textContent).toContain(formatCreated(Date.parse(listedAt)));
         expect(details.textContent).not.toContain(formatCreated(Date.now()));
-        expect(details.textContent).toContain('Bot为24小时驻守远程电脑上的数字助理。');
+        expect(details.textContent).toContain('MBot为24小时驻守远程电脑上的数字助理。');
         expect(details.querySelector('.desktop-bot-panel__sheet')).toBeTruthy();
         expect(details.querySelector('.desktop-bot-panel__badge')?.textContent).toContain('工作中');
-        expect(details.querySelector('.desktop-bot-panel__note')?.textContent).toContain('Bot为24小时驻守远程电脑上的数字助理。');
+        expect(details.querySelector('.desktop-bot-panel__note')?.textContent).toContain('MBot为24小时驻守远程电脑上的数字助理。');
         expect(screen.queryByTestId('desktop-bot-computer')).toBeNull();
         expect(screen.queryByTestId('desktop-bot-stage')).toBeNull();
 
@@ -6131,7 +6260,7 @@ describe('DesktopBotWorkspace', () => {
 
         openRow('bot_2');
         expect(screen.queryByTestId('desktop-bot-panel')).toBeNull();
-        expect((screen.getByTestId('desktop-bot-command') as HTMLTextAreaElement).placeholder).toBe('给 日报 发消息');
+        expect((screen.getByTestId('desktop-bot-command') as HTMLTextAreaElement).placeholder).toBe('有什么想交给 日报？');
         openRow('bot_1');
         expect(screen.getByTestId('desktop-bot-panel').textContent).toContain('值班');
         expect(screen.getByTestId('desktop-bot-details')).toBeTruthy();
@@ -6385,5 +6514,32 @@ describe('the page forwards words and renders the server decision', () => {
             vi.useRealTimers();
             window.removeEventListener('maclaw-android-qr-scan', onScan);
         }
+    });
+});
+
+describe('ssh status pills', () => {
+    it('maps hub status words to pill tones', () => {
+        expect(sshStatusTone('running')).toBe('is-live');
+        expect(sshStatusTone('connected')).toBe('is-live');
+        expect(sshStatusTone('active')).toBe('is-live');
+        expect(sshStatusTone('  Running ')).toBe('is-live');
+        expect(sshStatusTone('pending')).toBe('is-working');
+        expect(sshStatusTone('unknown')).toBe('is-working');
+        expect(sshStatusTone('connecting')).toBe('is-working');
+        expect(sshStatusTone('exit')).toBe('is-off');
+        expect(sshStatusTone('failed')).toBe('is-off');
+        expect(sshStatusTone('killed')).toBe('is-off');
+        expect(sshStatusTone('done')).toBe('is-off');
+        expect(sshStatusTone('')).toBe('is-off');
+    });
+
+    it('localizes known status words and keeps unmapped ones raw', () => {
+        expect(sshStatusLabel('running', 'en')).toBe('Running');
+        expect(sshStatusLabel('running', 'zh-Hans')).toBe('运行中');
+        expect(sshStatusLabel('running', 'zh-Hant')).toBe('執行中');
+        expect(sshStatusLabel('killed', 'zh-Hans')).toBe('已终止');
+        expect(sshStatusLabel('unknown', 'zh-Hant')).toBe('狀態未知');
+        expect(sshStatusLabel('weird-status', 'zh-Hans')).toBe('weird-status');
+        expect(sshStatusLabel('', 'en')).toBe('');
     });
 });

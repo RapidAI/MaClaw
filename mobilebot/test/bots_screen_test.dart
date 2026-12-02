@@ -62,11 +62,11 @@ void main() {
     await tester.pumpAndSettle();
 
     // 顶栏现在只写 tab 名，主页标题交给渐变主视觉。
-    expect(find.text('Bot'), findsWidgets);
+    expect(find.text('MBot'), findsWidgets);
     expect(find.text('小助'), findsOneWidget);
     expect(find.text('帮我干活'), findsOneWidget);
     expect(find.text('主'), findsOneWidget);
-    expect(find.text('新建 Bot'), findsOneWidget);
+    expect(find.text('新建 MBot'), findsOneWidget);
   });
 
   testWidgets('shows the disabled-access empty state', (tester) async {
@@ -84,12 +84,12 @@ void main() {
     await tester.pumpWidget(_app(api));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('新建 Bot'));
+    await tester.tap(find.text('新建 MBot'));
     await tester.pumpAndSettle();
 
     expect(find.text('名称'), findsOneWidget);
     expect(find.text('简介（可选）'), findsOneWidget);
-    expect(find.text('这个 bot 需要电脑'), findsOneWidget);
+    expect(find.text('这个 MBot 需要电脑'), findsOneWidget);
   });
 
   testWidgets('a no-computer bot hides the screen button', (tester) async {
@@ -108,7 +108,7 @@ void main() {
     await tester.pumpWidget(_app(api));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('新建 Bot'));
+    await tester.tap(find.text('新建 MBot'));
     await tester.pumpAndSettle();
 
     expect(find.text('已用 1 / 1'), findsOneWidget);

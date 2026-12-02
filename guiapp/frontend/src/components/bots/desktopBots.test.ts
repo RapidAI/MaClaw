@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from 'vitest';
-import { addDesktopBot, desktopAckOwedOnDispatch, appendDesktopBotReport, botsForUser, botTaskText, botTranscriptGeneration, clearLiveBotTurn, clearedBotMessages, isDesktopBotClearCommand, confirmedWorkOrder, currentInProgressBotTasks, deleteDesktopBot, desktopBotAccountId, desktopBotActivityText, desktopBotAdmittingSentence, desktopBotAskingLabel, desktopBotCrossTargetText, desktopBotDestructive, desktopBotNoteConfirm, desktopBotWirePhase, desktopBotFiles, desktopBotImages, desktopBotLocalControl, desktopBotLocalPaths, desktopBotNoticeSeen, desktopBotRunningSentence, desktopBotStatusUnreachableSentence, desktopBotStopFailedSentence, desktopBotStopIdleSentence, desktopBotPauseAskSentence, desktopBotStopIntent, desktopBotStoppedSentence, desktopFalseStopClaim, desktopReplyClaimsStopped, desktopBotTaskHint, desktopBotTypedConfirmSentence, desktopBotWorkingLabel, desktopCreditReadout, desktopTaskStep, inProgressBotTasks, markDesktopBotNotice, messageNeedsComputerTakeover, messagesForBot, namesLaterTime, resetDesktopBotTranscriptMemoryForTest, noteLiveBotTurn, renameDesktopBot, saveBotMessages, settlePendingBotReply, userRequestBefore, BOT_PENDING_REPLY_WAIT_MS } from './desktopBots';
+import { addDesktopBot, desktopAckOwedOnDispatch, appendDesktopBotReport, botsForUser, botTaskText, botTranscriptGeneration, clearLiveBotTurn, clearedBotMessages, isDesktopBotClearCommand, confirmedWorkOrder, currentInProgressBotTasks, deleteDesktopBot, desktopBotAccountId, desktopBotActivityText, desktopBotAdmittingSentence, desktopBotAskingLabel, desktopBotCrossTargetText, desktopBotDestructive, desktopBotNoteConfirm, desktopBotOnboardingPhase, desktopBotWirePhase, desktopBotFiles, desktopBotImages, desktopBotLocalControl, desktopBotLocalPaths, desktopBotNoticeSeen, desktopBotRunningSentence, desktopBotStatusUnreachableSentence, desktopBotStopFailedSentence, desktopBotStopIdleSentence, desktopBotPauseAskSentence, desktopBotStopIntent, desktopBotStoppedSentence, desktopFalseStopClaim, desktopReplyClaimsStopped, desktopBotTaskHint, desktopBotTypedConfirmSentence, desktopBotWorkingLabel, desktopCreditReadout, desktopTaskStep, forgetDesktopBotOnboarding, inProgressBotTasks, markDesktopBotNotice, markDesktopBotOnboarding, messageNeedsComputerTakeover, messagesForBot, namesLaterTime, resetDesktopBotTranscriptMemoryForTest, noteLiveBotTurn, renameDesktopBot, saveBotMessages, settlePendingBotReply, userRequestBefore, BOT_PENDING_REPLY_WAIT_MS } from './desktopBots';
 import type { DesktopBotMessage } from './desktopBots';
 
 beforeEach(() => {
@@ -711,9 +711,9 @@ describe('desktop bots', () => {
         expect(desktopBotWirePhase('execute')).toBe('execute');
         expect(desktopBotWirePhase('plan')).toBe('plan');
         expect(desktopBotDestructive('安装包的说明')).toBe(true);
-        expect(desktopBotCrossTargetText('notify', '到了')).toBe('主 Bot 说：到了');
-        expect(desktopBotCrossTargetText('delegate', '装一下')).toBe('主 Bot 交代：装一下');
-        expect(desktopBotAskingLabel('all', [])).toBe('这些 Bot');
+        expect(desktopBotCrossTargetText('notify', '到了')).toBe('主 MBot 说：到了');
+        expect(desktopBotCrossTargetText('delegate', '装一下')).toBe('主 MBot 交代：装一下');
+        expect(desktopBotAskingLabel('all', [])).toBe('这些 MBot');
         expect(desktopBotAskingLabel('bot_6', [{ id: 'bot_6', title: 'Bot 6' }])).toBe('Bot 6');
         expect(desktopBotActivityText('正在输入')).toBe('正在输入');
         expect(desktopBotActivityText('正在点击')).toBe('正在点击');
@@ -722,7 +722,7 @@ describe('desktop bots', () => {
         expect(desktopBotActivityText('正在输入 hello')).toBe('');
         expect(desktopBotWorkingLabel('', '')).toBe('正在一点点推进');
         expect(desktopBotWorkingLabel('', '正在输入')).toBe('正在输入');
-        expect(desktopBotWorkingLabel('这些 Bot', '正在输入')).toBe('正在询问 这些 Bot');
+        expect(desktopBotWorkingLabel('这些 MBot', '正在输入')).toBe('正在询问 这些 MBot');
         expect(desktopBotWorkingLabel('', '正在处理')).toBe('正在一点点推进');
         appendDesktopBotReport('alice', 'bot_6', {
             content: '主 Bot 交代：装一下',
@@ -780,5 +780,45 @@ describe('desktopAckOwedOnDispatch', () => {
         expect(desktopAckOwedOnDispatch({ sentence: '好的', verbatim: false, phase: 'execute', earlyAckPosted: false })).toBe(false);
         expect(desktopAckOwedOnDispatch({ sentence: '', verbatim: false, phase: 'execute', earlyAckPosted: true })).toBe(false);
         expect(desktopAckOwedOnDispatch({ sentence: '', verbatim: true, phase: 'execute', earlyAckPosted: false })).toBe(false);
+    });
+});
+
+describe('desktop bot onboarding phase', () => {
+    it('defaults to unsettled for a bot nothing was recorded for', () => {
+        expect(desktopBotOnboardingPhase('alice', 'bot_1')).toBe('');
+    });
+
+    it('keeps skipped and done per account and bot', () => {
+        markDesktopBotOnboarding('alice', 'bot_1', 'skipped');
+        markDesktopBotOnboarding('alice', 'bot_2', 'done');
+        expect(desktopBotOnboardingPhase('alice', 'bot_1')).toBe('skipped');
+        expect(desktopBotOnboardingPhase('alice', 'bot_2')).toBe('done');
+        // 另一账户没有记录，同一 bot id 必须重新引导。
+        expect(desktopBotOnboardingPhase('bob', 'bot_1')).toBe('');
+    });
+
+    it('upgrade to done wins over an earlier skip', () => {
+        markDesktopBotOnboarding('alice', 'bot_1', 'skipped');
+        markDesktopBotOnboarding('alice', 'bot_1', 'done');
+        expect(desktopBotOnboardingPhase('alice', 'bot_1')).toBe('done');
+    });
+
+    it('forgets only the one bot asked about', () => {
+        markDesktopBotOnboarding('alice', 'bot_1', 'done');
+        markDesktopBotOnboarding('alice', 'bot_2', 'skipped');
+        forgetDesktopBotOnboarding('alice', 'bot_1');
+        expect(desktopBotOnboardingPhase('alice', 'bot_1')).toBe('');
+        expect(desktopBotOnboardingPhase('alice', 'bot_2')).toBe('skipped');
+        // 重复 forget 与未知 bot 都是静默无操作。
+        forgetDesktopBotOnboarding('alice', 'bot_1');
+        forgetDesktopBotOnboarding('alice', '  ');
+        expect(desktopBotOnboardingPhase('alice', 'bot_2')).toBe('skipped');
+    });
+
+    it('tolerates a corrupted record', () => {
+        localStorage.setItem('maclaw.desktopBotOnboarding.v1', '{not json');
+        expect(desktopBotOnboardingPhase('alice', 'bot_1')).toBe('');
+        markDesktopBotOnboarding('alice', 'bot_1', 'done');
+        expect(desktopBotOnboardingPhase('alice', 'bot_1')).toBe('done');
     });
 });

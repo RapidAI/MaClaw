@@ -222,10 +222,10 @@ func (m stickyCodingWorkbenchMemory) prevOutputs() []string {
 	if m.TurnCount > 0 {
 		out = append(out, fmt.Sprintf("Session continuity: this is turn %d in the same full coding workbench session.", m.TurnCount+1))
 	}
-	if s := codingPromptChannelText(m.SessionPlan, codingSessionPlanMaxRunes); s != "" {
+	if s := codingPromptChannelText(codingExecutionUnderstanding(m.SessionPlan), codingSessionPlanMaxRunes); s != "" {
 		out = append(out, codingSessionPlanPrefix+s)
 	}
-	if s := codingPromptChannelText(m.RequirementRestatement, 400); s != "" {
+	if s := codingPromptChannelText(codingExecutionUnderstanding(m.RequirementRestatement), 400); s != "" {
 		out = append(out, codingCurrentRequestUnderstandingPrefix+s)
 	}
 	if s := strings.TrimSpace(m.ExecutionPlan); s != "" {

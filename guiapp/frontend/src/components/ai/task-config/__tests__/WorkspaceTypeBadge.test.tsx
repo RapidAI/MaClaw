@@ -42,4 +42,13 @@ describe('WorkspaceTypeBadge', () => {
         expect(cloud).toMatch(/var\(\s*--theme-success\b/);
         expect(remote).toMatch(/rgba\(\s*124\s*,\s*58\s*,\s*237\s*,\s*0?\.18\s*\)/);
     });
+
+    it('defaults the icon to 11px and honors an explicit iconSize override', () => {
+        const { getByTestId, unmount } = render(<WorkspaceTypeBadge kind="cloud" label="云端" />);
+        const defaultSvg = getByTestId('workspace-badge-cloud').querySelector('svg');
+        expect(defaultSvg?.getAttribute('width')).toBe('11');
+        unmount();
+        const { getByTestId: getByTestIdSmaller } = render(<WorkspaceTypeBadge kind="cloud" label="云端" iconSize={10} />);
+        expect(getByTestIdSmaller('workspace-badge-cloud').querySelector('svg')?.getAttribute('width')).toBe('10');
+    });
 });

@@ -217,6 +217,7 @@ func runServer(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("create HTTP server: %w", err)
 	}
+	server.SetCoreAgentExecutor(executor)
 	server.StartCloudAgents(context.Background())
 	server.enterpriseSync = enterpriseSync
 	// Wire the admin database profile configuration API to the runtime executor
@@ -312,6 +313,10 @@ func runServer(ctx context.Context) error {
 	}
 
 	startMemWatchdog(filepath.Join(svc.DataRoot(), "profiles"))
+	// Online-help mirrors are timed by this process. A restart reads
+	// help-sync.json and arms those tenants again; Hub does not own the clock.
+	ReloadHelpSchedules(svc.DataRoot())
+	defer StopHelpSchedules()
 	errCh := make(chan error, 1)
 	go func() {
 		srvLog().Info("maclawsrv listening", slog.String("addr", addr), slog.String("data_root", svc.DataRoot()), slog.String("version", serviceVersion), slog.String("commit", serviceCommit), slog.Int("protocol", versioncheck.ProtocolVersion))

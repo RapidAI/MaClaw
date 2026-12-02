@@ -527,7 +527,6 @@ function App() {
     }, []);
     const showAppEntryEnabled = config?.show_app_entry !== false;
     const showWorkflowEntryEnabled = config?.show_workflow_entry !== false;
-    const pluginsEnabled = (config as any)?.plugins_enabled === true;
 	const showUtilitiesEntryEnabled = (config as any)?.show_utilities_entry !== false;
     const showToolsEntryEnabled = (config as any)?.show_tools_entry !== false;
     useEffect(() => {
@@ -543,9 +542,6 @@ function App() {
     useEffect(() => {
         if (!showWorkflowEntryEnabled && navTab === 'workflows') setNavTabNow('ai');
     }, [navTab, setNavTabNow, showWorkflowEntryEnabled]);
-    useEffect(() => {
-        if (!pluginsEnabled && navTab === 'plugins') setNavTabNow('ai');
-    }, [navTab, setNavTabNow, pluginsEnabled]);
 	useEffect(() => {
 		if (!showUtilitiesEntryEnabled && navTab === 'utilities') setNavTabNow('ai');
 	}, [navTab, setNavTabNow, showUtilitiesEntryEnabled]);
@@ -753,7 +749,6 @@ function App() {
     const [referralHandoff, setReferralHandoff] = useState<{ handoff: string; hubUrl: string } | null>(null);
     const [hubAuthRejectedPrompt, setHubAuthRejectedPrompt] = useState(false);
     const [pythonEnvironments, setPythonEnvironments] = useState<any[]>([]);
-    const [envCheckInterval, setEnvCheckInterval] = useState<number>(7);
     const [uiZoom, setUiZoom] = useState<number>(1);
     const [uiZoomAuto, setUiZoomAuto] = useState<boolean>(true);
     const [chatFontSize, setChatFontSize] = useState<number>(14);
@@ -1268,7 +1263,7 @@ function App() {
     // when Hub configuration, cached employees, or favorites already prove the feature is reachable.
     const digitalEmployeeAuthorizationUsable = isDigitalEmployeeAuthorizationUsable(digitalEmployeeFeatureStatus?.authorization);
     const hasDigitalEmployeeHubConfig = Boolean(config?.remote_hub_url && config?.remote_machine_id);
-    const veNavigationAvailable = shouldShowDigitalEmployeeFeatureTabs(digitalEmployeeFeatureStatus)
+    const veNavigationAvailable = shouldShowDigitalEmployeeFeatureTabs(digitalEmployeeFeatureStatus, Date.now(), veList)
         || digitalEmployeeAuthorizationUsable
         || hasDigitalEmployeeHubConfig
         || veList.length > 0
@@ -2935,7 +2930,7 @@ function App() {
                 if (request !== botOpenEpochRef.current) return;
                 const decision = botOpenDecision(botOpenEpochRef.current, request, enabled, navTabRef.current);
                 if (decision.toast) {
-                    showToastMessage(message || localizeText('Bot is not enabled on this Hub', '服务器没有开通bot功能', '伺服器沒有開通 bot 功能'));
+                    showToastMessage(message || localizeText('MBot is not enabled on this Hub', '服务器没有开通MBot功能', '伺服器沒有開通 MBot 功能'));
                 }
                 if (decision.leave) {
                     setNavTabNow('ai');
@@ -2977,7 +2972,7 @@ function App() {
                 if (settled) return;
                 settled = true;
                 if (grantedBefore) finishBotOpen(true);
-                else showToastMessage(localizeText('Could not reach the server. Try Bot again in a moment.', '暂时连不上服务器，请稍后再点 Bot。', '暫時連不上伺服器，請稍後再點 Bot。'));
+                else showToastMessage(localizeText('Could not reach the server. Try MBot again in a moment.', '暂时连不上服务器，请稍后再点 MBot。', '暫時連不上伺服器，請稍後再點 MBot。'));
             });
             return;
         }
@@ -6536,7 +6531,7 @@ ${instruction}`;
                     onToggleRail={toggleNavRailCollapsed}
                 />}
                 {navTab !== 'ai' && navTab !== 'utilities' && navTab !== 'tools' && <div className="main-content elegant-scrollbar app-main-content" data-nav-tab={navTab} style={navTab === 'skills' || navTab === 'bots' || navTab === 'plugins' ? { display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden' } : undefined}>
-                {navTab === 'bots' && <BotsPageErrorBoundary lang={lang}><Suspense fallback={<div role="status">{localizeText('Loading bots…', '正在加载 Bot…', '正在載入 Bot…')}</div>}><DesktopBotWorkspace lang={lang} userId={desktopBotAccountId(config)} /></Suspense></BotsPageErrorBoundary>}
+                {navTab === 'bots' && <BotsPageErrorBoundary lang={lang}><Suspense fallback={<div role="status">{localizeText('Loading MBots…', '正在加载 MBot…', '正在載入 MBot…')}</div>}><DesktopBotWorkspace lang={lang} userId={desktopBotAccountId(config)} /></Suspense></BotsPageErrorBoundary>}
                 {/* Settings is outside page Suspense. General panels are eager so the default
                     open path never depends on a lazy chunk (OEM intermittent blank fix). */}
                 {navTab === 'settings' ? (
@@ -6551,8 +6546,6 @@ ${instruction}`;
                             config={config}
                             setConfig={setConfig}
                             onLanguageChange={handleLangChange}
-                            envCheckInterval={envCheckInterval}
-                            setEnvCheckInterval={setEnvCheckInterval}
                             isWindows={isWindows}
                             patchConfigFields={patchConfigFieldsForSettings}
                             onLLMStatusChange={handleSettingsLLMStatusChange}
@@ -6761,7 +6754,7 @@ ${instruction}`;
                         <MCPPage translate={translate} />
                     )}
 
-                    {pluginsEnabled && navTab === 'plugins' && (
+                    {navTab === 'plugins' && (
                         <PluginsPage projectDir={resolvedLaunchProject?.path || ''} onOpenPluginUI={(name) => {
                             switchTool('ai');
                             window.dispatchEvent(new CustomEvent('maclaw:open-plugin-preview', { detail: name }));

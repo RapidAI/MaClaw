@@ -127,7 +127,7 @@ export function statusRowText(assignments: Assignment[], bots: BotRef[], max = 3
     const sep = zh ? '；' : '; ';
     const joined = parts.join(sep);
     if (more <= 0) return joined;
-    return `${joined}${sep}${tailText(lang, `${more} more bots are busy`, `还有 ${more} 个机器人在忙`)}`;
+    return `${joined}${sep}${tailText(lang, `${more} more MBots are busy`, `还有 ${more} 个 MBot 在忙`)}`;
 }
 
 export function shorten(text: string, n: number): string {
@@ -151,8 +151,8 @@ export function humanPrompt(a: Assignment, bots: BotRef[], lang = 'zh-Hans'): { 
                 title: tailText(lang, `${who} needs you to sign in`, `${who} 需要你登录`),
                 body: tailText(
                     lang,
-                    `The site asks you to sign in${detailEn}. Open ${who}'s desktop, sign in yourself, then say you are signed in. The bot will not type your password.`,
-                    `网站要求登录${detailZh}。请打开 ${who} 的桌面，自己完成登录，然后在对话里告诉它“登好了”。机器人不会替你输入密码。`,
+                    `The site asks you to sign in${detailEn}. Open ${who}'s desktop, sign in yourself, then say you are signed in. The MBot will not type your password.`,
+                    `网站要求登录${detailZh}。请打开 ${who} 的桌面，自己完成登录，然后在对话里告诉它“登好了”。MBot 不会替你输入密码。`,
                 ),
             };
         }

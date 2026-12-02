@@ -40,20 +40,20 @@ export function BotTasksPanel({ tasks, names, localizeText }: Props) {
     return (
         <div>
             <div style={{ fontSize: "0.86rem", fontWeight: 700, color: colors.text }}>
-                {localizeText("Bot tasks", "Bot任务", "Bot任務")}
+                {localizeText("MBot tasks", "MBot任务", "MBot任務")}
             </div>
             <div style={{ marginTop: 3, marginBottom: 8, color: colors.textSecondary, fontSize: "0.72rem", lineHeight: 1.45 }}>
                 {localizeText(
-                    "Tasks this account's bots are still working on, plus desktop installs and updates on this computer. Those rows are marked (Local management). A finished task leaves this list.",
-                    "当前账号的 Bot 还在处理的任务，以及这台电脑上的安装和更新。安装和更新标成（本地管理）。做完后会从这里消失。",
-                    "目前帳號的 Bot 還在處理的任務，以及這台電腦上的安裝和更新。安裝和更新標成（本地管理）。做完後會從這裡消失。",
+                    "Tasks this account's MBots are still working on, plus desktop installs and updates on this computer. Those rows are marked (Local management). A finished task leaves this list.",
+                    "当前账号的 MBot 还在处理的任务，以及这台电脑上的安装和更新。安装和更新标成（本地管理）。做完后会从这里消失。",
+                    "目前帳號的 MBot 還在處理的任務，以及這台電腦上的安裝和更新。安裝和更新標成（本地管理）。做完後會從這裡消失。",
                 )}
             </div>
             <div style={remoteTableContainerStyle}>
                 <table style={{ width: "100%", borderCollapse: "collapse" }}>
                     <thead>
                         <tr style={remoteTableHeaderRowStyle}>
-                            <th style={remoteTableHeaderCellStyle}>{localizeText("Bot", "Bot", "Bot")}</th>
+                            <th style={remoteTableHeaderCellStyle}>{localizeText("MBot", "MBot", "MBot")}</th>
                             <th style={remoteTableHeaderCellStyle}>{localizeText("Task", "任务", "任務")}</th>
                             <th style={remoteTableHeaderCellStyle}>{localizeText("Phase", "阶段", "階段")}</th>
                             <th style={remoteTableHeaderCellStyle}>{localizeText("Started", "开始", "開始")}</th>
@@ -64,7 +64,7 @@ export function BotTasksPanel({ tasks, names, localizeText }: Props) {
                         {tasks.length === 0 ? (
                             <tr>
                                 <td colSpan={5} style={remoteEmptyStateStyle}>
-                                    {localizeText("No bot tasks in progress.", "暂无进行中的 Bot 任务。", "暫無進行中的 Bot 任務。")}
+                                    {localizeText("No MBot tasks in progress.", "暂无进行中的 MBot 任务。", "暫無進行中的 MBot 任務。")}
                                 </td>
                             </tr>
                         ) : tasks.map((task) => {

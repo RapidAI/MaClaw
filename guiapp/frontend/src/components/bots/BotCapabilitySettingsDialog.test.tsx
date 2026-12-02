@@ -55,7 +55,7 @@ describe('BotCapabilitySettingsDialog', () => {
         const row = await screen.findByTestId('bot-capability-mcp-search');
         expect(row.textContent).toContain('https://mcp.example/mcp');
         expect(row.getAttribute('data-installed')).toBe('1');
-        expect(row.textContent).toContain('已给 Bot 安装');
+        expect(row.textContent).toContain('已给 MBot 安装');
 
         // A local-only server appears unchecked and shows its command line;
         // checking installs it for bots.

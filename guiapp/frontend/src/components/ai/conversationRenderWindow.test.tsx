@@ -1145,4 +1145,342 @@ describe("useConversationRenderWindow", () => {
         expect(screen.getByTestId("row-m0")).toBeTruthy();
         expect(screen.getByTestId("row-m39")).toBeTruthy();
     });
+
+    /**
+     * Harness for rows whose async content (images, diagrams) has not
+     * re-laid out yet when a load correction measures them: 100px while
+     * settled, 30px right after a remount. Geometry lives on prototype
+     * getters so remounted rows carry it without per-node re-stubbing.
+     */
+    function installAsyncRowGeometry(options: {
+        shrunk: { current: boolean };
+        shrunkHeight?: number;
+        settledHeight?: number;
+        shouldShrink?: (index: number) => boolean;
+    }) {
+        const settled = options.settledHeight ?? 100;
+        const shrunk = options.shrunkHeight ?? 30;
+        const shouldShrink = options.shouldShrink ?? ((index: number) => index >= 10 && index < 25);
+        const rowIndex = (el: HTMLElement): number => {
+            const testId = el.getAttribute?.("data-testid") || "";
+            const match = /^assistant-chat-user-m(\d+)$/.exec(testId);
+            return match ? Number(match[1]) : -1;
+        };
+        const heightFor = (el: HTMLElement): number => {
+            const index = rowIndex(el);
+            if (index < 0) return 0;
+            if (options.shrunk.current && shouldShrink(index)) return shrunk;
+            return settled;
+        };
+        const sentinelParent = {};
+        const descriptors: Array<[string, PropertyDescriptor | undefined]> = [];
+        const override = (name: string, getter: (el: HTMLElement) => unknown) => {
+            descriptors.push([name, Object.getOwnPropertyDescriptor(HTMLElement.prototype, name)]);
+            Object.defineProperty(HTMLElement.prototype, name, {
+                configurable: true,
+                get(this: HTMLElement) {
+                    return getter(this);
+                },
+            });
+        };
+        override("offsetHeight", (el) => heightFor(el));
+        override("offsetTop", (el) => {
+            const index = rowIndex(el);
+            return index < 0 ? 0 : index * settled;
+        });
+        override("offsetParent", (el) => (rowIndex(el) < 0 ? null : sentinelParent));
+        return () => {
+            for (const [name, descriptor] of descriptors) {
+                if (descriptor) Object.defineProperty(HTMLElement.prototype, name, descriptor);
+                else delete (HTMLElement.prototype as unknown as Record<string, unknown>)[name];
+            }
+        };
+    }
+
+    it("shrinks the spacer by the settled trim-time heights, not the remount measurement", async () => {
+        const shrunk = { current: false };
+        const restore = installAsyncRowGeometry({ shrunk });
+        try {
+            const messages = userRows(40);
+            function AsyncProbe({ rows }: { rows: Row[] }) {
+                const containerRef = useRef<HTMLDivElement | null>(null);
+                const window = useConversationRenderWindow({
+                    containerRef,
+                    messages: rows,
+                    conversationKey: "probe",
+                    enabled: true,
+                });
+                return (
+                    <div ref={containerRef} data-testid="scroll">
+                        <div ref={window.spacerRef} style={{ height: window.spacerPx }} data-testid="spacer" />
+                        <div className="mc-conversation-body">
+                            {rows.slice(window.windowStart).map((message) => (
+                                <div key={message.id} data-testid={`assistant-chat-user-${message.id}`}>{message.content}</div>
+                            ))}
+                        </div>
+                        <span data-testid="start">{window.windowStart}</span>
+                    </div>
+                );
+            }
+            const view = render(<AsyncProbe rows={messages} />);
+            const container = screen.getByTestId("scroll");
+            mockPaneLayout(container);
+            Object.defineProperty(container, "scrollHeight", {
+                configurable: true,
+                get: () => {
+                    let sum = parseFloat((container.querySelector('[data-testid="spacer"]') as HTMLElement).style.height) || 0;
+                    container.querySelectorAll('[data-testid^="assistant-chat-user-"]').forEach((row) => {
+                        sum += (row as HTMLElement).offsetHeight;
+                    });
+                    return sum;
+                },
+            });
+            const body = container.querySelector(".mc-conversation-body") as HTMLElement;
+
+            view.rerender(<AsyncProbe rows={[...messages]} />);
+            await waitFor(() => expect(screen.getByTestId("start").textContent).toBe("25"));
+            expect(screen.getByTestId("spacer").style.height).toBe("2500px");
+
+            // Rows re-mount at their pre-layout height: images and diagrams
+            // have not decoded yet. The trim-time ledger still owes the
+            // spacer their settled 100px each.
+            shrunk.current = true;
+            body.getBoundingClientRect = () => {
+                const start = Number(container.querySelector('[data-testid="start"]')?.textContent || "0");
+                const top = start >= 25 ? -100 : -2000;
+                return { top, bottom: top + 4000, left: 0, right: 0, width: 0, height: 4000, x: 0, y: top, toJSON: () => ({}) };
+            };
+            container.scrollTop = 2000;
+            fireEvent.scroll(container);
+
+            await waitFor(() => expect(screen.getByTestId("start").textContent).toBe("10"));
+            // 15 rows mounted measuring 30px each (450px). The spacer must
+            // release their settled heights — 1500px — not the 450px the
+            // mount-time measurement sees. The measured-shrink behavior
+            // leaves 1050px of phantom blank in the spacer: the white band a
+            // scroll-up walks into.
+            await waitFor(() => expect(screen.getByTestId("spacer").style.height).toBe("1000px"));
+        } finally {
+            restore();
+        }
+    });
+
+    it("keeps the spacer exactly at the ledger sum across chained scroll-up batches", async () => {
+        const shrunk = { current: false };
+        const restore = installAsyncRowGeometry({ shrunk, shouldShrink: (index) => index < 45 });
+        try {
+            const messages = userRows(60);
+            function ChainProbe({ rows }: { rows: Row[] }) {
+                const containerRef = useRef<HTMLDivElement | null>(null);
+                const window = useConversationRenderWindow({
+                    containerRef,
+                    messages: rows,
+                    conversationKey: "probe",
+                    enabled: true,
+                });
+                return (
+                    <div ref={containerRef} data-testid="scroll">
+                        <div ref={window.spacerRef} style={{ height: window.spacerPx }} data-testid="spacer" />
+                        <div className="mc-conversation-body">
+                            {rows.slice(window.windowStart).map((message) => (
+                                <div key={message.id} data-testid={`assistant-chat-user-${message.id}`}>{message.content}</div>
+                            ))}
+                        </div>
+                        <span data-testid="start">{window.windowStart}</span>
+                    </div>
+                );
+            }
+            const view = render(<ChainProbe rows={messages} />);
+            const container = screen.getByTestId("scroll");
+            mockPaneLayout(container);
+            Object.defineProperty(container, "scrollHeight", {
+                configurable: true,
+                get: () => {
+                    let sum = parseFloat((container.querySelector('[data-testid="spacer"]') as HTMLElement).style.height) || 0;
+                    container.querySelectorAll('[data-testid^="assistant-chat-user-"]').forEach((row) => {
+                        sum += (row as HTMLElement).offsetHeight;
+                    });
+                    return sum;
+                },
+            });
+            const body = container.querySelector(".mc-conversation-body") as HTMLElement;
+            // The band is one viewport deep: as soon as a batch lands the mock
+            // parks the body a full screen below it, so each scroll round
+            // mounts exactly one batch and the intermediate state is visible.
+            let stopAt = 45;
+            body.getBoundingClientRect = () => {
+                const start = Number(container.querySelector('[data-testid="start"]')?.textContent || "0");
+                const top = start >= stopAt ? -100 : -2000;
+                return { top, bottom: top + 4000, left: 0, right: 0, width: 0, height: 4000, x: 0, y: top, toJSON: () => ({}) };
+            };
+            const startNow = () => Number(screen.getByTestId("start").textContent);
+            const spacerNow = () => parseFloat(screen.getByTestId("spacer").style.height) || 0;
+
+            view.rerender(<ChainProbe rows={[...messages]} />);
+            await waitFor(() => expect(startNow()).toBe(45));
+            expect(spacerNow()).toBe(4500);
+
+            // Rows remount at 30px before their async content re-lays out, so
+            // batch sizes vary with the mixed mounted heights. The invariant
+            // does not depend on the batching: after EVERY round the spacer is
+            // exactly 100px per unmounted row — the settled trim-time heights —
+            // never the mount-time 30px measurement. The pre-fix behavior left
+            // the 70px-per-row shortfall in the spacer as phantom blank.
+            shrunk.current = true;
+            for (let round = 0; round < 8 && startNow() > 0; round += 1) {
+                stopAt = startNow() - 1;
+                // Park low in the transcript: jsdom does not clamp scrollTop,
+                // so a high park overshoots the short shrunk-transcript tail,
+                // reads as pinned, and trims the rows back off — impossible in
+                // a real browser. Low stays away from the tail across rounds.
+                container.scrollTop = 100 + round;
+                fireEvent.scroll(container);
+                const before = stopAt + 1;
+                await waitFor(() => expect(startNow()).toBeLessThan(before));
+                expect(spacerNow()).toBe(startNow() * 100);
+            }
+            expect(startNow()).toBe(0);
+            await waitFor(() => expect(spacerNow()).toBe(0));
+            expect(screen.getByTestId("assistant-chat-user-m0")).toBeTruthy();
+        } finally {
+            restore();
+        }
+    });
+
+    it("zeroes folded-row dead shares at the transcript head with scroll compensation", async () => {
+        const shrunk = { current: false };
+        const restore = installAsyncRowGeometry({ shrunk, shouldShrink: () => false });
+        try {
+            const messages = userRows(40);
+            function FoldProbe({ rows }: { rows: Row[] }) {
+                const containerRef = useRef<HTMLDivElement | null>(null);
+                const window = useConversationRenderWindow({
+                    containerRef,
+                    messages: rows,
+                    conversationKey: "probe",
+                    enabled: true,
+                });
+                return (
+                    <div ref={containerRef} data-testid="scroll">
+                        <div ref={window.spacerRef} style={{ height: window.spacerPx }} data-testid="spacer" />
+                        <div className="mc-conversation-body">
+                            {rows.slice(window.windowStart).map((message) => (
+                                <div key={message.id} data-testid={`assistant-chat-user-${message.id}`}>{message.content}</div>
+                            ))}
+                        </div>
+                        <span data-testid="start">{window.windowStart}</span>
+                    </div>
+                );
+            }
+            const view = render(<FoldProbe rows={messages} />);
+            const container = screen.getByTestId("scroll");
+            mockPaneLayout(container);
+            Object.defineProperty(container, "scrollHeight", {
+                configurable: true,
+                get: () => {
+                    let sum = parseFloat((container.querySelector('[data-testid="spacer"]') as HTMLElement).style.height) || 0;
+                    container.querySelectorAll('[data-testid^="assistant-chat-user-"]').forEach((row) => {
+                        sum += (row as HTMLElement).offsetHeight;
+                    });
+                    return sum;
+                },
+            });
+            const body = container.querySelector(".mc-conversation-body") as HTMLElement;
+
+            view.rerender(<FoldProbe rows={[...messages]} />);
+            await waitFor(() => expect(screen.getByTestId("start").textContent).toBe("25"));
+            expect(screen.getByTestId("spacer").style.height).toBe("2500px");
+
+            // The archive fold drops rows m0-m9 out of the live array while
+            // they are unmounted. Their 1000px of ledger shares stay in the
+            // spacer — correctly, since they are still transcript above the
+            // window — but no load can ever remount them.
+            view.rerender(<FoldProbe rows={messages.slice(10)} />);
+            await waitFor(() => expect(screen.getByTestId("start").textContent).toBe("15"));
+            expect(screen.getByTestId("spacer").style.height).toBe("2500px");
+
+            // One scroll mounts the rest of the live array in a single batch.
+            // Rows measure their settled 100px at mount time here, so the
+            // mount/shrink compensation cancels exactly; the only net
+            // scrollTop movement is the zeroing of the 1000px dead shares.
+            body.getBoundingClientRect = () => ({ top: -100, bottom: 3900, left: 0, right: 0, width: 0, height: 4000, x: 0, y: -100, toJSON: () => ({}) });
+            container.scrollTop = 1200;
+            fireEvent.scroll(container);
+
+            await waitFor(() => expect(screen.getByTestId("start").textContent).toBe("0"));
+            // Ledger shrink releases 1500px (m10-m24); the 1000px dead share
+            // remainder is the nothing-unmounted leftover, zeroed by the
+            // invariant — never a permanent blank band above the banner.
+            await waitFor(() => expect(screen.getByTestId("spacer").style.height).toBe("0px"));
+            // The zeroing is a one-commit 1000px collapse above the reader.
+            // Compensation writes it back in the same pass: 1200 - 1000.
+            await waitFor(() => expect(container.scrollTop).toBe(200));
+        } finally {
+            restore();
+        }
+    });
+
+    it("compensates scrollTop by each correction commit's height delta during a load", async () => {
+        const shrunk = { current: false };
+        const restore = installAsyncRowGeometry({ shrunk });
+        try {
+            const messages = userRows(40);
+            function CompProbe({ rows }: { rows: Row[] }) {
+                const containerRef = useRef<HTMLDivElement | null>(null);
+                const window = useConversationRenderWindow({
+                    containerRef,
+                    messages: rows,
+                    conversationKey: "probe",
+                    enabled: true,
+                });
+                return (
+                    <div ref={containerRef} data-testid="scroll">
+                        <div ref={window.spacerRef} style={{ height: window.spacerPx }} data-testid="spacer" />
+                        <div className="mc-conversation-body">
+                            {rows.slice(window.windowStart).map((message) => (
+                                <div key={message.id} data-testid={`assistant-chat-user-${message.id}`}>{message.content}</div>
+                            ))}
+                        </div>
+                        <span data-testid="start">{window.windowStart}</span>
+                    </div>
+                );
+            }
+            const view = render(<CompProbe rows={messages} />);
+            const container = screen.getByTestId("scroll");
+            mockPaneLayout(container);
+            Object.defineProperty(container, "scrollHeight", {
+                configurable: true,
+                get: () => {
+                    let sum = parseFloat((container.querySelector('[data-testid="spacer"]') as HTMLElement).style.height) || 0;
+                    container.querySelectorAll('[data-testid^="assistant-chat-user-"]').forEach((row) => {
+                        sum += (row as HTMLElement).offsetHeight;
+                    });
+                    return sum;
+                },
+            });
+            const body = container.querySelector(".mc-conversation-body") as HTMLElement;
+
+            view.rerender(<CompProbe rows={[...messages]} />);
+            await waitFor(() => expect(screen.getByTestId("start").textContent).toBe("25"));
+
+            shrunk.current = true;
+            body.getBoundingClientRect = () => {
+                const start = Number(container.querySelector('[data-testid="start"]')?.textContent || "0");
+                const top = start >= 25 ? -100 : -2000;
+                return { top, bottom: top + 4000, left: 0, right: 0, width: 0, height: 4000, x: 0, y: top, toJSON: () => ({}) };
+            };
+            container.scrollTop = 2000;
+            fireEvent.scroll(container);
+
+            await waitFor(() => expect(screen.getByTestId("spacer").style.height).toBe("1000px"));
+            // Mount commit inserted 450px (+450), the spacer shrink removed
+            // 1500px (-1500): the kept rows end up 1050px higher, so the
+            // viewport follows them up by exactly that. When the rows finish
+            // re-laying out they grow back by the same 1050px above the
+            // reader, restoring the positions — stable at every step.
+            expect(container.scrollTop).toBe(950);
+        } finally {
+            restore();
+        }
+    });
 });

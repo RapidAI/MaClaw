@@ -1722,6 +1722,16 @@ func (s *HTTPServer) handlePlatformRuntimeReport(w http.ResponseWriter, r *http.
 }
 
 func platformRuntimeReportIncludesInstance(inst agentservice.Instance, hubTenantID string) bool {
+	// maclaw-help is the source mirror, not a registrar-backed runtime user.
+	// Match its tenant here so a later "platform registrar only" filter
+	// cannot drop it from an unscoped or same-tenant report.
+	if strings.TrimSpace(inst.Metadata["ve_employee_id"]) == helpSourceEmployeeID {
+		return platformRuntimeHubTenantMatches(inst, hubTenantID)
+	}
+	return platformRuntimeHubTenantMatches(inst, hubTenantID)
+}
+
+func platformRuntimeHubTenantMatches(inst agentservice.Instance, hubTenantID string) bool {
 	hubTenantID = strings.TrimSpace(hubTenantID)
 	if hubTenantID == "" {
 		return true

@@ -275,16 +275,22 @@ func TestCoreEditFileToolGuidesSmallExactReplacements(t *testing.T) {
 	if entry == nil {
 		t.Fatal("edit_file is not registered")
 	}
-	if !containsAllSubstrings(entry.Description, []string{"1800", "split large edits", "truncated tool-call JSON"}) {
-		t.Fatalf("edit_file description should guide small edits: %q", entry.Description)
+	if strings.Contains(entry.Description, "1800") || strings.Contains(entry.Description, "split") {
+		t.Fatalf("edit_file description must not cap or split a complete edit: %q", entry.Description)
+	}
+	if !containsAllSubstrings(entry.Description, []string{"no length limit", "one call"}) {
+		t.Fatalf("edit_file description = %q", entry.Description)
 	}
 	for _, propName := range []string{"old_string", "new_string"} {
 		prop, _ := entry.Properties[propName].(map[string]interface{})
-		if !containsAllSubstrings(asString(prop["description"]), []string{"under 1800", "split large edits"}) {
-			t.Fatalf("edit_file %s description should guide small edits: %#v", propName, entry.Properties[propName])
+		if strings.Contains(asString(prop["description"]), "1800") || strings.Contains(asString(prop["description"]), "split") {
+			t.Fatalf("edit_file %s description must not cap or split a complete edit: %#v", propName, entry.Properties[propName])
 		}
-		if got := prop["maxLength"]; got != coreInlineToolPayloadMaxLength {
-			t.Fatalf("edit_file %s maxLength = %#v, want %d", propName, got, coreInlineToolPayloadMaxLength)
+		if !containsAllSubstrings(asString(prop["description"]), []string{"No length limit"}) {
+			t.Fatalf("edit_file %s description = %#v", propName, entry.Properties[propName])
+		}
+		if got := prop["maxLength"]; got != nil {
+			t.Fatalf("edit_file %s maxLength = %#v, want none", propName, got)
 		}
 	}
 }

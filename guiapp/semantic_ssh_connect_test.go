@@ -92,6 +92,23 @@ func TestSSHConnectResultForFollowUpCommandDropsLoginPreview(t *testing.T) {
 	}
 }
 
+func TestSSHConnectResultDropsTheLegacyCloseHint(t *testing.T) {
+	banner := "复用已有 SSH 会话\n会话 ID: ssh_1\n主机: root@h:22\n状态: running" + semanticSSHLegacyReuseHint
+	got := semanticSSHGovernedConnectResult(banner)
+	if strings.Contains(got, "action=close") || strings.Contains(got, "force_new") || !strings.Contains(got, "会话 ID: ssh_1") {
+		t.Fatalf("governed banner = %q", got)
+	}
+	withOutput := "复用已有 SSH 会话\n会话 ID: ssh_1\n主机: root@h:22\n状态: running\n\n最近输出: hi" + semanticSSHLegacyReuseHint
+	got = semanticSSHGovernedConnectResult(withOutput)
+	if strings.Contains(got, "action=close") || strings.Contains(got, "force_new") || !strings.Contains(got, "最近输出: hi") || !strings.Contains(got, "ssh_1") {
+		t.Fatalf("governed banner with output = %q", got)
+	}
+	followed := semanticSSHConnectCommandFollowUp(banner, "uptime ok")
+	if strings.Contains(followed, "action=close") || strings.Contains(followed, "force_new") || !strings.Contains(followed, "ssh_1") || !strings.Contains(followed, "uptime ok") {
+		t.Fatalf("follow-up = %q", followed)
+	}
+}
+
 func TestSemanticSSHConnectDownloadResultLeadsWithTheCopy(t *testing.T) {
 	connect := "SSH 连接成功\n会话 ID: ssh_1\n主机: gpu84\n状态: running\n\n--- 初始输出 ---\nMOTD"
 	fail := "下载失败: stat remote /home/gpu84/out/a.pdf: no such file\nremote_path=/home/gpu84/out/a.pdf\nlocal_path=D:\\out\\a.pdf"
@@ -176,6 +193,12 @@ func TestSemanticSSHSchemaModeDetection(t *testing.T) {
 	}
 	if semanticSSHSchemaIsConnectMode(nil) {
 		t.Fatal("nil schema must report exec mode (wash stays conservative)")
+	}
+	if semanticSSHSchemaMode(semanticTrustedSSHSelectSchema(nil)) != "select" {
+		t.Fatal("select schema must keep session_id and host together")
+	}
+	if semanticSSHSchemaIsConnectMode(semanticTrustedSSHSelectSchema([]string{"ssh_1", "ssh_2"})) {
+		t.Fatal("select schema must not use the connect wash")
 	}
 }
 
@@ -633,6 +656,286 @@ func TestSemanticToolCallPetitionRescuesDegradedTurnSSH(t *testing.T) {
 	}
 }
 
+// TestDiscoverySSHPetitionWithSeveralLiveSessionsPlansSelect is the
+// 2026-12-02 router-root failure: a discovery turn already owns a managed
+// surface, and this principal has several live sessions. The catalog publishes
+// the select provider, so the petition plans it instead of dying as
+// "no governed candidate".
+func TestDiscoverySSHPetitionWithSeveralLiveSessionsPlansSelect(t *testing.T) {
+	discovery := intent.ModelDiscoveryClassification()
+	_, _, cb := turnDirectoryPlannedSurface(t, "连上那台机器", discovery)
+	cb.userID = "user-several"
+	cb.handler.sshCatalogBoundCount = func(string) int { return 2 }
+	if mode := semanticSSHCatalogMode(cb.handler, "user-1"); mode != "select" {
+		t.Fatalf("catalog mode = %s, want select", mode)
+	}
+	notes, admitted, _, _ := cb.admitDiscoverySearchNeeds([]string{"ssh"})
+	if !admitted || strings.Contains(notes, "未装载") || !strings.Contains(notes, "[ssh-rescue:petition_expand]") {
+		t.Fatalf("sole ssh did not load the select provider: admitted=%v notes=%q", admitted, notes)
+	}
+	if strings.Contains(notes, "multi_session") || strings.Contains(notes, "legacy_overlay") {
+		t.Fatalf("several sessions must stay on the managed provider: %q", notes)
+	}
+	if cb.semanticEffectfulPetitionConsumed {
+		t.Fatal("discovery must not spend the effectful petition budget")
+	}
+	next := cb.BuildToolsForModelRequest("连上", 2)
+	props := sshToolParameterProperties(t, next)
+	if _, ok := props["session_id"]; !ok {
+		t.Fatalf("select schema = %v", props)
+	}
+	if _, ok := props["host"]; !ok {
+		t.Fatalf("select schema must admit host: %v", props)
+	}
+	if _, ok := props["action"]; ok {
+		t.Fatalf("select schema must not be the builtin action tool: %v", props)
+	}
+	if !cb.IsToolAllowed("ssh") {
+		t.Fatal("select ssh must be callable")
+	}
+	if status := semanticToolsSearchStatus(cb, "ssh"); status != "[已在当前工具面]" {
+		t.Fatalf("status=%s", status)
+	}
+	if granted, message := cb.PetitionToolCall("bash"); !granted {
+		t.Fatalf("bash after the ssh petition granted=%v message=%q", granted, message)
+	}
+}
+
+func TestSeveralLiveSessionsPlanSelectSSH(t *testing.T) {
+	h := &IMMessageHandler{registry: NewToolRegistry(), unifiedClassifier: semanticClassifierForLabel(t, intent.LabelSSH)}
+	registerBuiltinTools(h.registry, h)
+	h.sshCatalogBoundCount = func(string) int { return 2 }
+	defs, surface, handled, err := h.semanticCallSurfaceForSharedTurnWithIdentityAndClassification(
+		"user-1", "连上那台机器", "desktop", "root-ssh-select", "turn-ssh-select",
+		&intent.ClassificationResult{Primary: intent.LabelSSH, Confidence: .98, ToolNames: []string{"ssh"}},
+	)
+	if err != nil || !handled || surface == nil {
+		t.Fatalf("several live sessions must plan select handled=%v err=%v", handled, err)
+	}
+	found := false
+	for _, selection := range surface.plan.Selections {
+		if selection.FitProof.MatchedCapability != tool.CapabilityShellExecuteRemoteHost {
+			continue
+		}
+		found = true
+		if selection.Provider.ImplementationID != semanticTrustedSSHSelectImplementation {
+			t.Fatalf("implementation=%q, want %s", selection.Provider.ImplementationID, semanticTrustedSSHSelectImplementation)
+		}
+	}
+	if !found {
+		t.Fatal("plan must include the shell.execute.remote_host selection")
+	}
+	props := sshToolParameterProperties(t, defs)
+	if _, ok := props["session_id"]; !ok || props["host"] == nil {
+		t.Fatalf("select schema = %v", props)
+	}
+	if _, ok := props["action"]; ok {
+		t.Fatalf("select schema must not be the builtin action tool: %v", props)
+	}
+}
+
+func TestSemanticSSHSelectWashKeepsTheNamedSession(t *testing.T) {
+	washed, err := semanticSSHInvocationArgsMode(`{"action":"exec","session_id":"ssh_1","command":"uptime"}`, "select")
+	if err != nil {
+		t.Fatalf("named exec wash: %v", err)
+	}
+	got := parseWashedArgs(t, washed)
+	if got["session_id"] != "ssh_1" || got["command"] != "uptime" {
+		t.Fatalf("select wash = %#v", got)
+	}
+	if _, ok := got["action"]; ok {
+		t.Fatalf("action must be dropped: %#v", got)
+	}
+	washed, err = semanticSSHInvocationArgsMode(`{"action":"connect","host":"192.168.1.1","user":"root","password":"x"}`, "select")
+	if err != nil {
+		t.Fatalf("select connect wash: %v", err)
+	}
+	got = parseWashedArgs(t, washed)
+	if got["host"] != "192.168.1.1" || got["user"] != "root" || got["password"] != "x" {
+		t.Fatalf("select connect wash = %#v", got)
+	}
+	if _, ok := got["action"]; ok {
+		t.Fatalf("action must be dropped: %#v", got)
+	}
+	if _, err = semanticSSHInvocationArgsMode(`{"session_id":"ssh_1","host":"h","command":"uptime"}`, "select"); err == nil || !strings.Contains(err.Error(), "trusted_ssh_select_conflict") {
+		t.Fatalf("both targets must be refused: %v", err)
+	}
+	if _, err = semanticSSHInvocationArgsMode(`{"command":"uptime"}`, "select"); err == nil || !strings.Contains(err.Error(), "trusted_ssh_select_target_required") {
+		t.Fatalf("neither target must be refused: %v", err)
+	}
+	if _, err = semanticSSHInvocationArgsMode(`{"session_id":"ssh_1"}`, "select"); err == nil || !strings.Contains(err.Error(), "trusted_ssh_call_shape") {
+		t.Fatalf("session without a command must be refused: %v", err)
+	}
+	// The schema lists password because a host call needs it. A session_id
+	// call cannot use it, and the exec checker rejects leftover keys after
+	// the schema has accepted them. The wash drops them first.
+	legacy := `{"session_id":"ssh_1","command":"uptime","password":"x","user":"root","port":22,"force_new":true}`
+	washed, err = semanticSSHInvocationArgsMode(legacy, "select")
+	if err != nil {
+		t.Fatalf("named session with connect decoration: %v", err)
+	}
+	got = parseWashedArgs(t, washed)
+	if got["session_id"] != "ssh_1" || got["command"] != "uptime" {
+		t.Fatalf("decoration wash = %#v", got)
+	}
+	for _, key := range []string{"password", "user", "port", "force_new", "host"} {
+		if _, ok := got[key]; ok {
+			t.Fatalf("select session call kept %s: %#v", key, got)
+		}
+	}
+	authorization, err := tool.NewParameterAuthorization(semanticTrustedSSHSelectSchema(nil))
+	if err != nil {
+		t.Fatalf("authorize select schema: %v", err)
+	}
+	selection := tool.PlannedSelection{
+		ID:                     "sel-ssh-select",
+		AdapterName:            semanticTrustedSSHAdapter,
+		FitProof:               tool.FitProof{MatchedCapability: tool.CapabilityShellExecuteRemoteHost},
+		ParameterAuthorization: authorization,
+	}
+	cb := &sharedAgentLoopCallbacks{semanticSurface: &semanticCallSurface{
+		parameterSchemas: map[string]map[string]interface{}{semanticTrustedSSHAdapter: semanticTrustedSSHSelectSchema(nil)},
+	}}
+	canonical, err := cb.semanticCanonicalArguments(selection, legacy)
+	if err != nil {
+		t.Fatalf("named session must canonicalize after the wash: %v", err)
+	}
+	admitted := map[string]interface{}{}
+	if err := json.Unmarshal(canonical.CanonicalJSON, &admitted); err != nil {
+		t.Fatalf("canonical json: %v", err)
+	}
+	if admitted["session_id"] != "ssh_1" || admitted["command"] != "uptime" || admitted["password"] != nil {
+		t.Fatalf("canonical select args = %#v", admitted)
+	}
+}
+
+func TestTrustedSSHOwnedSessionRejectsAForeignID(t *testing.T) {
+	mine := &remote.SSHManagedSession{ID: "ssh_1", OwnerID: "principal-a"}
+	got, err := trustedSSHOwnedSession(mine, true, "principal-a", "ssh_1")
+	if err != nil || got != mine {
+		t.Fatalf("owned session = %v err=%v", got, err)
+	}
+	if _, err = trustedSSHOwnedSession(mine, true, "principal-b", "ssh_1"); err == nil || !strings.Contains(err.Error(), "trusted_ssh_session_unavailable") {
+		t.Fatalf("foreign session err=%v", err)
+	}
+	if _, err = trustedSSHOwnedSession(mine, true, "principal-a", "ssh_2"); err == nil {
+		t.Fatal("a different id must not resolve")
+	}
+	if _, err = trustedSSHOwnedSession(nil, false, "principal-a", "ssh_1"); err == nil {
+		t.Fatal("a missing session must not resolve")
+	}
+}
+
+// One live session still publishes the command-only exec adapter. Select
+// mode must not replace that path.
+func TestDiscoverySSHPetitionWithOneLiveSessionStaysManagedExec(t *testing.T) {
+	discovery := intent.ModelDiscoveryClassification()
+	_, _, cb := turnDirectoryPlannedSurface(t, "连上那台机器", discovery)
+	cb.handler.sshCatalogBoundCount = func(string) int { return 1 }
+	notes, admitted, _, _ := cb.admitDiscoverySearchNeeds([]string{"ssh"})
+	if !admitted || strings.Contains(notes, "未装载") || !strings.Contains(notes, "[ssh-rescue:petition_expand]") {
+		t.Fatalf("admitted=%v notes=%q", admitted, notes)
+	}
+	if strings.Contains(notes, "multi_session") || strings.Contains(notes, "legacy_overlay") {
+		t.Fatalf("one session must stay on the managed adapter: %q", notes)
+	}
+	next := cb.BuildToolsForModelRequest("连上", 2)
+	props := sshToolParameterProperties(t, next)
+	if _, ok := props["command"]; !ok {
+		t.Fatalf("exec schema = %v", props)
+	}
+	if _, ok := props["action"]; ok {
+		t.Fatalf("exec schema must not be the builtin action tool: %v", props)
+	}
+	if _, ok := props["host"]; !ok {
+		t.Fatalf("exec schema must keep host for a released session: %v", props)
+	}
+	for _, definition := range next {
+		function, _ := definition["function"].(map[string]interface{})
+		if function["name"] != "ssh" {
+			continue
+		}
+		params, _ := function["parameters"].(map[string]interface{})
+		if semanticSSHSchemaRequires(params, "host") || semanticSSHSchemaMode(params) != "exec" {
+			t.Fatalf("one live session must stay exec, not connect: %v", params)
+		}
+		description, _ := function["description"].(string)
+		if !strings.Contains(description, "released") || strings.Contains(description, "Host is required") {
+			t.Fatalf("exec cue = %q", description)
+		}
+	}
+}
+
+func TestSemanticSSHExecWashKeepsHostAfterTheBindingIsReleased(t *testing.T) {
+	schema := semanticTrustedSSHInvocationSchema()
+	if semanticSSHSchemaMode(schema) != "exec" {
+		t.Fatal("optional host must stay on the exec wash")
+	}
+	authorization, err := tool.NewParameterAuthorization(schema)
+	if err != nil {
+		t.Fatalf("authorize schema: %v", err)
+	}
+	selection := tool.PlannedSelection{
+		ID:                     "sel-ssh",
+		AdapterName:            semanticTrustedSSHAdapter,
+		FitProof:               tool.FitProof{MatchedCapability: tool.CapabilityShellExecuteRemoteHost},
+		ParameterAuthorization: authorization,
+	}
+	cb := &sharedAgentLoopCallbacks{
+		handler: &IMMessageHandler{sshMgr: remote.NewSSHSessionManager(nil)},
+		userID:  "principal-a",
+		semanticSurface: &semanticCallSurface{
+			parameterSchemas: map[string]map[string]interface{}{semanticTrustedSSHAdapter: schema},
+		},
+	}
+	canonical, err := cb.semanticCanonicalArguments(selection, `{"action":"connect","host":"192.168.1.1","user":"root","password":"x","command":"uptime","force_new":true,"session_id":"ssh_old"}`)
+	if err != nil {
+		t.Fatalf("released binding must admit host: %v", err)
+	}
+	admitted := map[string]interface{}{}
+	if err := json.Unmarshal(canonical.CanonicalJSON, &admitted); err != nil {
+		t.Fatal(err)
+	}
+	if admitted["host"] != "192.168.1.1" || admitted["user"] != "root" || admitted["command"] != "uptime" || admitted["password"] != "x" {
+		t.Fatalf("released connect fields = %#v", admitted)
+	}
+	for _, key := range []string{"action", "force_new", "session_id"} {
+		if _, ok := admitted[key]; ok {
+			t.Fatalf("released call kept %s: %#v", key, admitted)
+		}
+	}
+	if _, err := cb.semanticCanonicalArguments(selection, `{"action":"connect"}`); err == nil || !strings.Contains(err.Error(), "trusted_ssh_connect_host_required") || strings.Contains(err.Error(), "already_bound") {
+		t.Fatalf("connect without host after release = %v", err)
+	}
+
+	cb.handler.semanticTrustedSSH = func(string, string) (string, error) { return "", nil }
+	bound, err := cb.semanticCanonicalArguments(selection, `{"host":"192.168.1.1","user":"root","password":"x","command":"uptime"}`)
+	if err != nil {
+		t.Fatalf("bound session must still wash: %v", err)
+	}
+	if got := string(bound.CanonicalJSON); strings.Contains(got, "host") || strings.Contains(got, "192.168.1.1") || strings.Contains(got, "password") || !strings.Contains(got, "uptime") {
+		t.Fatalf("bound exec must strip host: %s", got)
+	}
+}
+
+func sshToolParameterProperties(t *testing.T, defs []map[string]interface{}) map[string]interface{} {
+	t.Helper()
+	for _, definition := range defs {
+		function, _ := definition["function"].(map[string]interface{})
+		if function["name"] != "ssh" {
+			continue
+		}
+		params, _ := function["parameters"].(map[string]interface{})
+		props, _ := params["properties"].(map[string]interface{})
+		if props == nil {
+			t.Fatalf("ssh parameters = %v", params)
+		}
+		return props
+	}
+	t.Fatalf("ssh definition missing from %v", turnDirectoryNames(defs))
+	return nil
+}
+
 // Surface-level integration for the 11:04 scenario: a degraded turn whose
 // classification carries an ssh signal must render the ssh tool (connect
 // schema) in the initial model-facing surface, not just plan it.
@@ -654,6 +957,47 @@ func TestIMSemanticDegradedSSHSurfaceRendersConnectTool(t *testing.T) {
 	}
 	assertPlanHasSSHConnectSelection(t, surface.plan)
 	assertSurfaceRendersSSHConnectSchema(t, defs)
+}
+
+// A degraded ssh signal follows the same catalog mode as a confident one.
+// Several live sessions plan select. The exemption must not force connect.
+func TestIMSemanticDegradedSSHWithSeveralSessionsPlansSelect(t *testing.T) {
+	h := &IMMessageHandler{registry: NewToolRegistry(), unifiedClassifier: semanticClassifierForLabel(t, intent.LabelSSH)}
+	registerBuiltinTools(h.registry, h)
+	h.sshCatalogBoundCount = func(string) int { return 2 }
+	defs, surface, handled, err := h.semanticCallSurfaceForSharedTurnWithIdentityAndClassification(
+		"user-1", "连接驱网服务器，查看状态", "desktop", "root-ssh-degraded-select", "turn-ssh-degraded-select",
+		&intent.ClassificationResult{
+			Primary:    intent.LabelUnknown,
+			Confidence: 0.30,
+			Degraded:   true,
+			Reason:     "tree classification unavailable (l2=ssh conf=0.79)",
+			Secondary:  []intent.IntentLabel{intent.LabelSSH},
+		},
+	)
+	if err != nil || !handled || surface == nil {
+		t.Fatalf("degraded ssh with several sessions must plan select handled=%v err=%v", handled, err)
+	}
+	found := false
+	for _, selection := range surface.plan.Selections {
+		if selection.FitProof.MatchedCapability != tool.CapabilityShellExecuteRemoteHost {
+			continue
+		}
+		found = true
+		if selection.Provider.ImplementationID != semanticTrustedSSHSelectImplementation {
+			t.Fatalf("implementation=%q, want %s", selection.Provider.ImplementationID, semanticTrustedSSHSelectImplementation)
+		}
+	}
+	if !found {
+		t.Fatal("plan must include the shell.execute.remote_host selection")
+	}
+	props := sshToolParameterProperties(t, defs)
+	if _, ok := props["session_id"]; !ok || props["host"] == nil {
+		t.Fatalf("select schema = %v", props)
+	}
+	if _, ok := props["action"]; ok {
+		t.Fatalf("select schema must not be the builtin action tool: %v", props)
+	}
 }
 
 // The 17:42 production incident: the tree timed out and the classifier's
@@ -726,5 +1070,76 @@ func TestSemanticSSHConnectDispatchFailureStaysRejected(t *testing.T) {
 	}
 	if !strings.Contains(got, "SSH 连接失败") {
 		t.Fatalf("rejection must carry the connect failure: %q", got)
+	}
+}
+
+func TestSemanticSSHCommandTimeoutHonorsAShorterWait(t *testing.T) {
+	got, err := semanticSSHCommandTimeout(map[string]interface{}{})
+	if err != nil || got != semanticTrustedSSHCommandTimeout {
+		t.Fatalf("absent timeout = %s err=%v", got, err)
+	}
+	got, err = semanticSSHCommandTimeout(map[string]interface{}{"timeout_seconds": float64(30)})
+	if err != nil || got != 30*time.Second {
+		t.Fatalf("short timeout = %s err=%v", got, err)
+	}
+	got, err = semanticSSHCommandTimeout(map[string]interface{}{"timeout_seconds": float64(99999)})
+	if err != nil || got != semanticTrustedShellMaxTimeout {
+		t.Fatalf("over-max timeout = %s err=%v", got, err)
+	}
+	if _, err = semanticSSHCommandTimeout(map[string]interface{}{"timeout_seconds": float64(0)}); err == nil || !strings.Contains(err.Error(), "trusted_ssh_arguments_rejected") {
+		t.Fatalf("zero timeout err=%v", err)
+	}
+}
+
+func TestSelectHostCommandRejectsABadTimeoutBeforeDial(t *testing.T) {
+	h := &IMMessageHandler{registry: NewToolRegistry()}
+	callbacks := &sharedAgentLoopCallbacks{handler: h, userID: "user-1"}
+	got := callbacks.executeTrustedSSH(tool.PlannedSelection{}, tool.CanonicalRequest{
+		CanonicalJSON: []byte(`{"host":"127.0.0.1","command":"uptime","timeout_seconds":0}`),
+	})
+	if !strings.Contains(got, "trusted_ssh_arguments_rejected") || strings.Contains(got, "SSH 连接") {
+		t.Fatalf("bad timeout must be refused before a dial: %q", got)
+	}
+	if !tool.ArgumentRejectionWithoutEffect(tool.SelectionExecutionResult{Result: got}) {
+		t.Fatalf("bad timeout must leave the grant: %q", got)
+	}
+}
+
+func TestSelectHostCommandFollowUpStaysOnTheNamedSession(t *testing.T) {
+	h := &IMMessageHandler{registry: NewToolRegistry()}
+	h.sshMgr = remote.NewSSHSessionManager(nil)
+	called := false
+	h.semanticTrustedSSH = func(string, string) (string, error) {
+		called = true
+		return "ran on the single session", nil
+	}
+	callbacks := &sharedAgentLoopCallbacks{handler: h, userID: "user-1"}
+	banner := "SSH 连接成功\n会话 ID: ssh_new\n主机: root@192.168.1.1:22\n状态: running"
+	got := callbacks.runTrustedSSHConnectCommand("principal-a", banner, "uptime", 30*time.Second)
+	if called {
+		t.Fatal("a named connect must not run the command through the single-session executor")
+	}
+	if !strings.Contains(got, "trusted_ssh_session_unavailable") || !strings.Contains(got, "ssh_new") || !strings.Contains(got, "SSH 连接成功") {
+		t.Fatalf("named follow-up = %q", got)
+	}
+	if !tool.ArgumentRejectionWithoutEffect(tool.SelectionExecutionResult{Result: got}) {
+		t.Fatalf("the command was not written, so the grant must stay: %q", got)
+	}
+}
+
+func TestConnectFollowUpWithoutASessionIDUsesTheSingleBinding(t *testing.T) {
+	h := &IMMessageHandler{registry: NewToolRegistry()}
+	called := false
+	h.semanticTrustedSSH = func(_, command string) (string, error) {
+		called = true
+		if command != "uptime" {
+			t.Fatalf("command = %q", command)
+		}
+		return "up 1 day", nil
+	}
+	callbacks := &sharedAgentLoopCallbacks{handler: h, userID: "user-1"}
+	got := callbacks.runTrustedSSHConnectCommand("principal-a", "SSH 连接成功\n主机: h\n状态: running", "uptime", time.Minute)
+	if !called || !strings.Contains(got, "up 1 day") || !strings.Contains(got, "SSH 连接成功") {
+		t.Fatalf("called=%v got=%q", called, got)
 	}
 }

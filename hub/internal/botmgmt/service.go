@@ -27,10 +27,10 @@ import (
 const SettingsKey = "bot_management"
 
 var (
-	ErrInvalidInput        = errors.New("invalid bot settings")
-	ErrSettingsUnavailable = errors.New("bot settings store is unavailable")
+	ErrInvalidInput        = errors.New("invalid MBot settings")
+	ErrSettingsUnavailable = errors.New("MBot settings store is unavailable")
 	ErrNotConfigured       = errors.New("maclawsrv connection is not configured")
-	ErrNotFound            = errors.New("bot not found")
+	ErrNotFound            = errors.New("MBot not found")
 	ErrSrv                 = errors.New("maclawsrv request failed")
 	// ErrSrvNotFound is a 404 from MaClawSrv: the instance, or the endpoint
 	// itself, is not there. It is not wrapped in ErrSrv, because callers such
@@ -39,45 +39,45 @@ var (
 	// ErrBotBusy is a bot that still has a running task after Hub asked
 	// MaClawSrv to stop it. The GUI must show this reason; a generic 502
 	// looks like the delete never happened.
-	ErrBotBusy  = errors.New("this bot has a running task")
-	ErrDisabled = errors.New("bot feature is disabled")
+	ErrBotBusy  = errors.New("this MBot has a running task")
+	ErrDisabled = errors.New("MBot feature is disabled")
 	// ErrDesktopBusy is one cloud desktop already running a command for this
 	// user. A second execute is refused. The same client message is not a
 	// second execute: MaClawSrv replays that key.
 	ErrDesktopBusy = errors.New("这台云桌面还有一件在做。")
 	// ErrDesktopNotRunning: the bot's own display is asleep, so a demo
 	// recording would capture nothing.
-	ErrDesktopNotRunning = errors.New("这个 Bot 的桌面现在没有运行，先打开它的桌面，再开始录制。")
+	ErrDesktopNotRunning = errors.New("这个 MBot 的桌面现在没有运行，先打开它的桌面，再开始录制。")
 	// ErrNoDesktop is a wake or watch of a bot that was created without a
 	// cloud desktop. Callers must not start a container for it.
-	ErrNoDesktop = errors.New("这个 bot 没有电脑")
+	ErrNoDesktop = errors.New("这个 MBot 没有电脑")
 	// ErrNoDesktopTurn is a second message to a bot with no computer while
 	// its previous answer is still running. It is not parked on the desktop
 	// queue and it does not say the cloud desktop is busy.
-	ErrNoDesktopTurn = errors.New("这个 bot 还在回答上一条。")
+	ErrNoDesktopTurn = errors.New("这个 MBot 还在回答上一条。")
 	// ErrDesktopQuota is a desktop bot past the grant's desktop-bot limit.
-	ErrDesktopQuota = errors.New("电脑额度已用完，请在新版客户端里创建无电脑 bot")
+	ErrDesktopQuota = errors.New("电脑额度已用完，请在新版客户端里创建无电脑 MBot")
 	// ErrCloudDesktopUnassigned is a computer request from an account with
 	// no assigned cloud desktop and no usable LAN node. Clients surface it so
 	// the person picks a no-desktop bot or installs a LAN node.
-	ErrCloudDesktopUnassigned = errors.New("你的账号还没有分配云端电脑，只能创建无电脑的 bot")
+	ErrCloudDesktopUnassigned = errors.New("你的账号还没有分配云端电脑，只能创建无电脑的 MBot")
 	// ErrNodeDesktopUnavailable is a computer request explicitly pinned to a
 	// node that carries srv but no registered desktopd. Such a node can host
 	// cloud agents and no-computer bots; it cannot be a bot's computer.
-	ErrNodeDesktopUnavailable = errors.New("这个节点没有装好桌面服务，不能创建需要电脑的 bot")
+	ErrNodeDesktopUnavailable = errors.New("这个节点没有装好桌面服务，不能创建需要电脑的 MBot")
 	// ErrBotComputerUnavailable is an existing desktop bot whose node pin no
 	// longer names a usable computer. Refusing the turn before it reaches the
 	// model is cheaper and clearer than letting every desktop tool call fail.
-	ErrBotComputerUnavailable = errors.New("这个 Bot 绑定的节点没有可用的电脑。请把它重新创建在有桌面服务的节点，或改用云端电脑。")
+	ErrBotComputerUnavailable = errors.New("这个 MBot 绑定的节点没有可用的电脑。请把它重新创建在有桌面服务的节点，或改用云端电脑。")
 	// ErrNotPrimary is a bot other than this account's primary trying to
 	// notify or hand work to another bot.
-	ErrNotPrimary = errors.New("我不能去叫别的 Bot。你跟主 Bot 说，或者直接打开那个 Bot。")
+	ErrNotPrimary = errors.New("我不能去叫别的 MBot。你跟主 MBot 说，或者直接打开那个 MBot。")
 	// ErrNoSuchBot is a cross-talk target that is not one of this user's bots.
-	ErrNoSuchBot = errors.New("没有这个 Bot。")
+	ErrNoSuchBot = errors.New("没有这个 MBot。")
 	// ErrRateLimited is a bot sending more reports than the hourly cap.
-	ErrRateLimited = errors.New("too many reports from this bot; wait a little")
+	ErrRateLimited = errors.New("too many reports from this MBot; wait a little")
 	// ErrHopLimit stops a chain of bot messages that went too deep.
-	ErrHopLimit = errors.New("this conversation between bots is too long; tell the person instead")
+	ErrHopLimit = errors.New("this conversation between MBots is too long; tell the person instead")
 	// ErrAdminSecretMissing is ErrNotConfigured for the MaClawSrv admin secret.
 	// It is a separate sentinel so callers do not have to match on the message
 	// text to explain what is missing.
@@ -384,7 +384,7 @@ type Service struct {
 	// count and before that stop takes the user's gate.
 	beforeDesktopStop func()
 	// BotParallelRuns caps how many runs one bot may have going at once
-	// (0: MACLAW_BOT_PARALLEL_RUNS or 3; see botParallelRuns).
+	// (0: MACLAW_BOT_PARALLEL_RUNS or the desktop-safe default; see botParallelRuns).
 	BotParallelRuns int
 	// admitPollInterval, admitReadyGrace, and admitReceiptGrace shorten the
 	// background run follow-up in tests. Production waits one second between
@@ -478,8 +478,14 @@ func (s *Service) SaveConnection(ctx context.Context, tenantID, baseURL, token s
 	// a changed principal orphans the credential on the MaClawSrv side — by
 	// then it answers for an account this connection no longer uses, and
 	// revoking it there is the other system's admin job.
+	// The stored MaClawSrv tenant came from that same server. Leaving it set
+	// makes the next provision skip tenant discovery and create the help
+	// user on a tenant the new server does not have.
 	if urlChanged || (tokenProvided && !connectionMatchesToken(rec)) {
 		rec.Connection = nil
+	}
+	if urlChanged {
+		rec.MaClawTenantID = ""
 	}
 	if err := s.save(ctx, tenantID, rec); err != nil {
 		s.mu.Unlock()
@@ -1115,11 +1121,30 @@ func botmgmtCallIsIdempotent(method, path string) bool {
 }
 
 func (s *Service) call(ctx context.Context, rec record, bearer, adminSecret, method, path string, body any, dest any) error {
+	if body == nil {
+		return s.callReader(ctx, rec, bearer, adminSecret, method, path, nil, 0, "", dest)
+	}
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	return s.callReader(ctx, rec, bearer, adminSecret, method, path, bytes.NewReader(encoded), int64(len(encoded)), "application/json", dest)
+}
+
+// callReader sends one already-encoded body. call uses it for JSON. The help
+// knowledge upload uses it for multipart so the body is not JSON-marshaled.
+// A nil reader is an empty body. The bytes are buffered so a retried read can
+// start again.
+func (s *Service) callReader(ctx context.Context, rec record, bearer, adminSecret, method, path string, body io.Reader, size int64, contentType string, dest any) error {
 	var raw []byte
 	if body != nil {
-		encoded, err := json.Marshal(body)
+		limited := body
+		if size > 0 {
+			limited = io.LimitReader(body, size)
+		}
+		encoded, err := io.ReadAll(limited)
 		if err != nil {
-			return err
+			return fmt.Errorf("%w: %s", ErrSrv, err.Error())
 		}
 		raw = encoded
 	}
@@ -1143,8 +1168,8 @@ func (s *Service) call(ctx context.Context, rec record, bearer, adminSecret, met
 		if strings.TrimSpace(adminSecret) != "" {
 			req.Header.Set("X-MaClaw-Admin-Secret", adminSecret)
 		}
-		if body != nil {
-			req.Header.Set("Content-Type", "application/json")
+		if contentType != "" {
+			req.Header.Set("Content-Type", contentType)
 		}
 		if ctx != nil {
 			if prefer, _ := ctx.Value(asyncPreferKey{}).(bool); prefer {
@@ -1160,7 +1185,13 @@ func (s *Service) call(ctx context.Context, rec record, bearer, adminSecret, met
 			resp.Body.Close()
 			switch {
 			case resp.StatusCode == http.StatusNotFound:
-				err = ErrSrvNotFound
+				// Wrap rather than assign the bare sentinel: errors.Is still
+				// matches ErrSrvNotFound for every existing caller, but the
+				// upstream detail (whose 404 this is — a missing instance, a
+				// missing SSH session, an outdated route) survives for the
+				// surfaces that can show it. As a side effect the retry
+				// classifier no longer retries a deterministic 404.
+				err = upstream.NewStatusError(ErrSrvNotFound, resp.StatusCode, payload)
 			case resp.StatusCode < 200 || resp.StatusCode >= 300:
 				err = upstream.NewStatusError(ErrSrv, resp.StatusCode, payload)
 			case dest == nil || len(bytes.TrimSpace(payload)) == 0:

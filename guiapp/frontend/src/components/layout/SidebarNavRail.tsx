@@ -128,7 +128,7 @@ export const SidebarNavRail = ({
     const extensionsLabel = text('Extensions', '扩展', '擴展');
     const inviteLabel = text('Referral', '推荐', '推薦');
     const inviteTitle = text('Refer friends', '推荐好友注册', '推薦好友註冊');
-    const botTitle = text('A bot is a digital assistant stationed on the remote computer around the clock.', 'Bot为24小时驻守远程电脑上的数字助理。', 'Bot為24小時駐守遠端電腦上的數位助理。');
+    const botTitle = text('An MBot is a digital assistant stationed on the remote computer around the clock.', 'MBot为24小时驻守远程电脑上的数字助理。', 'MBot為24小時駐守遠端電腦上的數位助理。');
     const connectorsLabel = text('Connectors', '连接器', '連接器');
     const pluginsLabel = text('Plugins', '插件', '插件');
     const connectLabel = text('Connect', '连接', '連接');
@@ -146,7 +146,6 @@ export const SidebarNavRail = ({
     const latexTemplatesActive = navTab === LATEX_TEMPLATES_NAV_TAB;
     const systemPageActive = navTab === 'about' || (navTab === 'gossip' && gossipAllowed);
     const systemActiveId = systemPageActive ? navTab : undefined;
-    const pluginsEnabled = config?.plugins_enabled === true;
     const extensionsActiveId = navTab === 'skills' || navTab === 'mcp' || navTab === 'plugins' ? navTab : undefined;
     const libraryActiveId = navTab === 'files' ? 'documents' : knowledgeActive ? 'knowledge' : latexTemplatesActive ? LATEX_TEMPLATES_NAV_TAB : undefined;
     const systemMenuItems: SystemMenuItem[] = [
@@ -164,7 +163,7 @@ export const SidebarNavRail = ({
     const extensionsMenuItems: SystemMenuItem[] = [
         { id: 'skills', icon: <SkillsIcon />, label: t('skills'), visible: true },
         { id: 'mcp', icon: <MCPIcon />, label: connectorsLabel, visible: true },
-        { id: 'plugins', icon: <PluginRailIcon />, label: pluginsLabel, visible: pluginsEnabled },
+        { id: 'plugins', icon: <PluginRailIcon />, label: pluginsLabel, visible: true },
     ];
     const libraryMenuItems: SystemMenuItem[] = [
         { id: 'documents', icon: <MobileDocsIcon />, label: mobileDocsLabel, visible: true },
@@ -245,13 +244,13 @@ export const SidebarNavRail = ({
                         type="button"
                         className={'sidebar-item left-nav-item left-nav-item--bot' + (navTab === 'bots' ? ' active' : '')}
                         data-testid="sidebar-bot-nav"
-                        aria-label="Bot"
+                        aria-label="MBot"
                         aria-current={navTab === 'bots' ? 'page' : undefined}
                         title={botTitle}
                         onClick={openBots}
                     >
                         <span className="sidebar-icon"><span className="bot-nav-icon-badge"><BotRailIcon /></span></span>
-                        <span className="bot-nav-label">Bot</span>
+                        <span className="bot-nav-label">MBot</span>
                     </button>
                 )}
                 {invitationEnabled && (

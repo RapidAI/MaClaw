@@ -109,8 +109,19 @@ func (s *Service) issueConnectionCredential(ctx context.Context, rec record) (co
 		target.TenantID = tenantID
 	}
 	if target.TenantID == "" || target.UserID == "" {
+		// A tenant id left over from the previous MaClawSrv 404s here. Drop
+		// it and read this server's tenant list once. An empty id that
+		// already failed is the list itself, so it is not tried again.
+		remembered := strings.TrimSpace(target.TenantID)
 		if err := s.provisionConnectionUser(ctx, rec, &target); err != nil {
-			return connectionCredential{}, err
+			if remembered == "" || !errors.Is(err, ErrSrvNotFound) {
+				return connectionCredential{}, err
+			}
+			target.TenantID = ""
+			target.UserID = ""
+			if err := s.provisionConnectionUser(ctx, rec, &target); err != nil {
+				return connectionCredential{}, err
+			}
 		}
 	}
 	var issued struct {
@@ -250,8 +261,10 @@ func (s *Service) mergeConnection(ctx context.Context, tenantID string, cred con
 		return err
 	}
 	fresh.Connection = &cred
-	if strings.TrimSpace(fresh.MaClawTenantID) == "" {
-		fresh.MaClawTenantID = cred.TenantID
+	// The credential was just issued on this server, so its tenant replaces
+	// a stale id instead of leaving the next call on the old server.
+	if id := strings.TrimSpace(cred.TenantID); id != "" {
+		fresh.MaClawTenantID = id
 	}
 	return s.save(ctx, tenantID, fresh)
 }

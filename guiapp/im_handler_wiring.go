@@ -194,6 +194,10 @@ type IMMessageHandler struct {
 	semanticTrustedShell       func(userID, command string, timeout time.Duration) (string, error)
 	semanticTrustedDelegate    func(userID, task string) (string, error)
 	semanticTrustedSSH         func(userID, command string) (string, error)
+	// sshCatalogBoundCount, when set, replaces the live-session count in
+	// semanticSSHCatalogMode. Tests use it because a catalog-alive PTY needs
+	// a real SSH client. Nil counts the sessions this principal opened.
+	sshCatalogBoundCount       func(principalID string) int
 	semanticTrustedBrowser     func(userID, action, url string) (string, error)
 	semanticTrustedComputerUse func(userID, action string) (string, error)
 	semanticTrustedRepoMutate  func(userID, action, message string) (string, error)

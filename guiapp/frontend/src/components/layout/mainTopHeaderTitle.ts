@@ -49,7 +49,7 @@ export const getHeaderTitle = (navTab: string, lang: string, t: (key: string) =>
                     navTab === 'tutorial' ? t('tutorial') :
                         navTab === 'gossip' ? t('gossip') :
                             navTab === 'remote' ? localizeText(lang, 'Task Monitor', zhHans.taskManagement, zhHant.taskManagement) :
-                                navTab === 'bots' ? localizeText(lang, 'Bot management', 'Bot 管理') :
+                                navTab === 'bots' ? localizeText(lang, 'MBot management', 'MBot管理') :
                             navTab === 'files' ? localizeText(lang, 'Cloud drive', '云盘', '雲端硬碟') :
                                 navTab === 'api-store' ? t('apiStore') :
                                     navTab === 'mcp' ? 'MCP' :

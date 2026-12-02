@@ -143,7 +143,7 @@ export function BotRoomsDialog({ bots, onClose, api = defaultCollabApi, pollMs =
         : tailText(lang, 'Group settings', '群设置'))
         : open ? open.name
             : tailText(lang, 'Group chats', '群聊');
-    const subtitle = editing === 'new' ? tailText(lang, 'Pick the bots and how closely they listen', '选择成员，以及它们听得多仔细')
+    const subtitle = editing === 'new' ? tailText(lang, 'Pick the MBots and how closely they listen', '选择成员，以及它们听得多仔细')
         : editing ? editing.name
             : open ? tailText(lang, `${open.members.length} members`, `${open.members.length} 名成员`)
                 : rooms.length ? tailText(lang, `${rooms.length} group chat${rooms.length > 1 ? 's' : ''}`, `${rooms.length} 个群聊`)
@@ -178,7 +178,7 @@ export function BotRoomsDialog({ bots, onClose, api = defaultCollabApi, pollMs =
                                 <div className="bot-rooms__empty" data-testid="bot-rooms-empty">
                                     <span className="bot-rooms__empty-icon" aria-hidden="true"><IconUsers size={24} /></span>
                                     <p className="bot-rooms__empty-title">{tailText(lang, 'No group chats yet', '还没有群聊')}</p>
-                                    <p className="bot-rooms__empty-hint">{tailText(lang, 'Create one and bring a few bots in to talk together.', '建一个群，把几个机器人拉进来一起讨论。')}</p>
+                                    <p className="bot-rooms__empty-hint">{tailText(lang, 'Create one and bring a few MBots in to talk together.', '建一个群，把几个 MBot 拉进来一起讨论。')}</p>
                                     <button type="button" className="btn-primary bot-rooms__empty-cta" data-testid="bot-room-empty-new" onClick={() => setEditing('new')}>
                                         <IconPlus />{tailText(lang, 'New group chat', '新建群聊')}
                                     </button>
@@ -251,7 +251,7 @@ function RoomEditor({ room, bots, api, onDone, lang }: { room: Room | null; bots
     const [busy, setBusy] = useState(false);
     const [notice, setNotice] = useState('');
     const save = async () => {
-        if (!members.length) { setNotice(tailText(lang, 'Select at least one bot', '至少选一个机器人')); return; }
+        if (!members.length) { setNotice(tailText(lang, 'Select at least one MBot', '至少选一个 MBot')); return; }
         setBusy(true);
         try {
             const att: Record<string, string> = {};
@@ -390,7 +390,7 @@ function RoomChat({ room, bots, api, pollMs, lang }: { room: Room; bots: BotRef[
                     const el = e.currentTarget;
                     stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
                 }}>
-                {items.length === 0 ? <p className="bot-room-chat__log-empty">{tailText(lang, 'No messages yet. Use @name to call a bot.', '还没有消息。用 @名字 点名某个机器人。')}</p> : null}
+                {items.length === 0 ? <p className="bot-room-chat__log-empty">{tailText(lang, 'No messages yet. Use @name to call an MBot.', '还没有消息。用 @名字 点名某个 MBot。')}</p> : null}
                 {items.map(it => {
                     const me = it.from === 'human';
                     const name = botName(bots, it.from, lang);
@@ -426,7 +426,7 @@ function RoomChat({ room, bots, api, pollMs, lang }: { room: Room; bots: BotRef[
                 </ul>
             ) : null}
             <div className="bot-room-chat__form">
-                <textarea ref={inputRef} data-testid="bot-room-input" rows={2} value={draft} placeholder={tailText(lang, 'Say something. @ calls a bot.', '说点什么，@ 可以点名机器人')}
+                <textarea ref={inputRef} data-testid="bot-room-input" rows={2} value={draft} placeholder={tailText(lang, 'Say something. @ calls an MBot.', '说点什么，@ 可以点名 MBot')}
                     onChange={e => { setDraft(e.target.value); setCaret(e.target.selectionStart ?? e.target.value.length); autoGrow(); }}
                     onSelect={e => setCaret((e.target as HTMLTextAreaElement).selectionStart ?? 0)}
                     onKeyDown={e => {

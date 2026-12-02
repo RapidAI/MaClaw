@@ -10,32 +10,32 @@ function words(lang: string) {
     return {
         title: L('Access to this computer', '本地访问'),
         hint: L(
-            'Bots run in the cloud. Through this app they can read and save files on this computer and reach hosts on its network (for example an intranet GPU server). Permission below chooses whether that asks you first. Existing files are never overwritten.',
-            'Bot 在云端运行。经由本机 MaClaw 中转，它们可以读写这台电脑上的文件，也可以访问这台电脑所在网络里的机器（例如内网 GPU 服务器）。下面的权限决定要不要先询问。已有文件不会被覆盖。',
-            'Bot 在雲端執行。經由本機 MaClaw 中轉，它們可以讀寫這台電腦上的檔案，也可以存取這台電腦所在網路裡的機器（例如內網 GPU 伺服器）。下面的權限決定要不要先詢問。已有檔案不會被覆蓋。'),
+            'MBots run in the cloud. Through this app they can read and save files on this computer and reach hosts on its network (for example an intranet GPU server). Permission below chooses whether that asks you first. Existing files are never overwritten.',
+            'MBot 在云端运行。经由本机 MaClaw 中转，它们可以读写这台电脑上的文件，也可以访问这台电脑所在网络里的机器（例如内网 GPU 服务器）。下面的权限决定要不要先询问。已有文件不会被覆盖。',
+            'MBot 在雲端執行。經由本機 MaClaw 中轉，它們可以讀寫這台電腦上的檔案，也可以存取這台電腦所在網路裡的機器（例如內網 GPU 伺服器）。下面的權限決定要不要先詢問。已有檔案不會被覆蓋。'),
         permission: L('Permission', '权限', '權限'),
         ask: L('Ask', '询问', '詢問'),
         askHint: L(
-            'Ask before a bot writes a file here or reaches a new folder or host. This is the default.',
+            'Ask before an MBot writes a file here or reaches a new folder or host. This is the default.',
             '写入本地文件，或访问新的文件夹和主机之前先询问。这是默认。',
             '寫入本機檔案，或存取新的資料夾和主機之前先詢問。這是預設。',
         ),
         full: L('Full access', '完全权限', '完全權限'),
         fullHint: L(
-            'Do not ask. Bots can write files on this computer and reach its files and network directly. The size limit still applies, and existing files are still never overwritten.',
-            '不再询问。Bot 可以直接写入本地文件，并访问这台电脑上的文件和网络。单个文件上限仍然有效，已有文件仍不会被覆盖。',
-            '不再詢問。Bot 可以直接寫入本機檔案，並存取這台電腦上的檔案和網路。單一檔案上限仍然有效，已有檔案仍不會被覆蓋。',
+            'Do not ask. MBots can write files on this computer and reach its files and network directly. The size limit still applies, and existing files are still never overwritten.',
+            '不再询问。MBot 可以直接写入本地文件，并访问这台电脑上的文件和网络。单个文件上限仍然有效，已有文件仍不会被覆盖。',
+            '不再詢問。MBot 可以直接寫入本機檔案，並存取這台電腦上的檔案和網路。單一檔案上限仍然有效，已有檔案仍不會被覆蓋。',
         ),
-        linkOn: L('Connected: bots can reach this computer now.', '已连接：Bot 现在可以经由本机中转。', '已連線：Bot 現在可以經由本機中轉。'),
+        linkOn: L('Connected: MBots can reach this computer now.', '已连接：MBot 现在可以经由本机中转。', '已連線：MBot 現在可以經由本機中轉。'),
         linkOff: L('Not connected to the server yet.', '尚未连上服务器。', '尚未連上伺服器。'),
-        files: L('Allow bots to use files on this computer', '允许 Bot 使用本机文件', '允許 Bot 使用本機檔案'),
+        files: L('Allow MBots to use files on this computer', '允许 MBot 使用本机文件', '允許 MBot 使用本機檔案'),
         folders: L('Allowed folders', '允许的文件夹', '允許的資料夾'),
-        foldersHint: L('Unchecked folders are not the default place to write. Bots save into MaClaw/<bot name>. Ask confirms every other place; Full access writes there without asking.', '未勾选「可写」的不是默认写入位置。Bot 默认保存到 MaClaw/<Bot 名称>。询问时，其他位置会先问你；完全权限则直接写入。', '未勾選「可寫」的不是預設寫入位置。Bot 預設儲存到 MaClaw/<Bot 名稱>。詢問時，其他位置會先問你；完全權限則直接寫入。'),
+        foldersHint: L('Unchecked folders are not the default place to write. MBots save into MaClaw/<bot name>. Ask confirms every other place; Full access writes there without asking.', '未勾选「可写」的不是默认写入位置。MBot 默认保存到 MaClaw/<MBot 名称>。询问时，其他位置会先问你；完全权限则直接写入。', '未勾選「可寫」的不是預設寫入位置。MBot 預設儲存到 MaClaw/<MBot 名稱>。詢問時，其他位置會先問你；完全權限則直接寫入。'),
         write: L('write', '可写', '可寫'),
         remove: L('Remove', '移除', '移除'),
         add: L('Add folder…', '添加文件夹…', '新增資料夾…'),
         maxSize: L('Max file size (MB)', '单个文件上限（MB）', '單一檔案上限（MB）'),
-        network: L('Allow bots to reach this computer’s network', '允许 Bot 经本机访问内网', '允許 Bot 經本機存取內網'),
+        network: L('Allow MBots to reach this computer’s network', '允许 MBot 经本机访问内网', '允許 MBot 經本機存取內網'),
         netAllow: L('Pre-approved hosts (one per line)', '预先允许的主机（每行一个）', '預先允許的主機（每行一個）'),
         netHint: L('e.g. 192.168.1.0/24, 10.0.0.5:22, gpu.lab:22,8888. Ask confirms a host that is not listed. Full access connects without asking.', '例如 192.168.1.0/24、10.0.0.5:22、gpu.lab:22,8888。询问时，未列出的主机会先问你；完全权限则直接连接。', '例如 192.168.1.0/24、10.0.0.5:22、gpu.lab:22,8888。詢問時，未列出的主機會先問你；完全權限則直接連線。'),
         idle: L('Close idle tunnels after (minutes)', '隧道空闲多久后关闭（分钟）', '通道閒置多久後關閉（分鐘）'),
@@ -56,7 +56,7 @@ type Props = {
     onClose: () => void;
 };
 
-/** The 本地访问 tab of the Bot 管理 Settings dialog. The policy lives on this computer. */
+/** The 本地访问 tab of the MBot管理 Settings dialog. The policy lives on this computer. */
 export function BotLocalAccessSettingsDialog({ heading, tabs, lang, onClose }: Props) {
     const w = words(lang);
     const titleId = useId();

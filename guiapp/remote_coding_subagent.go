@@ -40,6 +40,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/llm"
 	corememory "github.com/RapidAI/CodeClaw/corelib/memory"
 	"github.com/RapidAI/CodeClaw/corelib/tool"
+	"github.com/RapidAI/CodeClaw/corelib/toolresult"
 	v2 "github.com/RapidAI/CodeClaw/corelib/workflow/v2"
 )
 
@@ -2550,6 +2551,7 @@ type remoteCodingCallbacks struct {
 	// spilled. The next request renders read_tool_result so the model can page
 	// the original.
 	spilledToolResultReader atomic.Bool
+	argumentSpills          argumentSpillNotes
 	compactor               *SubAgentCompactor
 
 	// Remote maintains a separate S0 compatibility belt: SSH/workdir names
@@ -3202,13 +3204,30 @@ func (c *remoteCodingCallbacks) ContainToolSurfaceAmbiguousDelivery() bool {
 	return true
 }
 
+func (c *remoteCodingCallbacks) RepairStoredToolCallArguments(argsJSON string) (string, string, bool) {
+	if c == nil || c.agent == nil || c.agent.handler == nil {
+		return "", "", false
+	}
+	sessionKey := c.agent.handler.currentRuntimeOrLegacyPolicyOwnerID()
+	return toolresult.RecoverProjectedArgumentHandle(argsJSON, sessionKey, "")
+}
+
+func (c *remoteCodingCallbacks) ToolCallArgumentNote(callID string) string {
+	if c == nil {
+		return ""
+	}
+	return c.argumentSpills.get(callID)
+}
+
 func (c *remoteCodingCallbacks) ProjectToolCallArguments(conversation []interface{}, history []agent.ConversationEntry, call llm.ToolCall) ([]interface{}, []agent.ConversationEntry) {
 	if c == nil || c.agent == nil || c.agent.handler == nil {
 		return conversation, history
 	}
 	handler := c.agent.handler
-	conversation, history = handler.projectOversizedToolCallArguments(conversation, history, call, handler.currentRuntimeOrLegacyPolicyOwnerID(), call.ID, nil)
-	noteSpilledCodingToolResult(&c.spilledToolResultReader, projectedToolCallArguments(history, call.ID))
+	var note string
+	conversation, history, note = handler.projectOversizedToolCallArguments(conversation, history, call, handler.currentRuntimeOrLegacyPolicyOwnerID(), "", call.ID, nil)
+	c.argumentSpills.remember(call.ID, note)
+	noteSpilledCodingToolResult(&c.spilledToolResultReader, note)
 	return conversation, history
 }
 

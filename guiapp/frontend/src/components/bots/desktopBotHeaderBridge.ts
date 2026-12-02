@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 
-// 群聊按钮从桌面 Bot 聊天的悬浮标题条移到了应用顶栏（MainTopHeader，bots
+// 群聊按钮从 MBot 聊天的悬浮标题条移到了应用顶栏（MainTopHeader，bots
 // 页签）。顶栏拿不到 workspace 内部的 selected / collab.features.rooms 状态，
 // 这里用最小模块桥接：DesktopBotWorkspace 挂载时登记群聊入口与回调，卸载
 // 时撤销；登记只发生在 bots 页签，所以 MainTopHeader 以「有登记」为开关，

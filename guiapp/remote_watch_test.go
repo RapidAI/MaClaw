@@ -176,6 +176,33 @@ func TestRemoteWatchForegroundStillWritesSleep(t *testing.T) {
 	}
 }
 
+func TestRemoteWatchOtherSessionKeepsTheWatch(t *testing.T) {
+	h, _ := testChatTaskHandler(t)
+	const taskID = "ct-other"
+	insertRemoteWatchTask(t, h, taskID, "desktop-user", "desktop-user:task:"+taskID)
+	h.ensureChatTasks().armRemoteWatch(taskID, chatTaskRemoteWatch{
+		Principal: "desktop-user", SessionID: "ssh_a", Check: "tail -n 1 /tmp/log",
+		Interval: time.Minute, LastOutput: "from a", LastStarted: true,
+	})
+	callbacks := &sharedAgentLoopCallbacks{
+		handler: h,
+		loopCtx: &LoopContext{ChatTaskID: taskID},
+	}
+	callbacks.noteOrDisarmRemoteWatch("ssh_b", "mkdir -p /data/models", "ok", nil)
+	watch, armed := h.copyChatTaskRemoteWatch(taskID)
+	if !armed || watch.SessionID != "ssh_a" || watch.LastOutput != "from a" {
+		t.Fatalf("other session dropped the watch: %+v armed=%v", watch, armed)
+	}
+	callbacks.disarmOwnRemoteWatchAfterEffect("ssh_b", "已下载 remote_path=/a local_path=/b")
+	if _, armed = h.copyChatTaskRemoteWatch(taskID); !armed {
+		t.Fatal("a download on another session dropped the watch")
+	}
+	callbacks.noteOrDisarmRemoteWatch("ssh_a", "mkdir -p /data/models", "ok", nil)
+	if _, armed = h.copyChatTaskRemoteWatch(taskID); armed {
+		t.Fatal("a command on the watched session left the watch armed")
+	}
+}
+
 func TestRemoteWatchNonPollDisarms(t *testing.T) {
 	h, _ := testChatTaskHandler(t)
 	const taskID = "ct-arm"
@@ -512,6 +539,213 @@ func TestRemoteWatchRearmKeepsTheCeiling(t *testing.T) {
 	}
 }
 
+func TestRemoteWatchSelectSleepPollUsesTheNamedSession(t *testing.T) {
+	h, _ := testChatTaskHandler(t)
+	const taskID = "ct-select-poll"
+	insertRemoteWatchTask(t, h, taskID, "desktop-user", "desktop-user:task:"+taskID)
+	called := false
+	h.semanticTrustedSSH = func(string, string) (string, error) {
+		called = true
+		return "ran on the single session", nil
+	}
+	callbacks := &sharedAgentLoopCallbacks{
+		handler: h,
+		loopCtx: &LoopContext{ChatTaskID: taskID},
+	}
+	const command = "sleep 5 && ps aux | grep strata"
+	body, handled := callbacks.maybeHostRemoteSleepPoll("desktop-user", "ssh_new", command, time.Minute)
+	if !handled || called {
+		t.Fatalf("handled=%v called=%v body=%q", handled, called, body)
+	}
+	if !strings.Contains(body, "trusted_ssh_session_unavailable") {
+		t.Fatalf("body = %q", body)
+	}
+	watch, ok := h.copyChatTaskRemoteWatch(taskID)
+	if !ok || watch.SessionID != "ssh_new" || watch.Check != "ps aux | grep strata" {
+		t.Fatalf("watch = %+v ok=%v", watch, ok)
+	}
+}
+
+func TestRemoteWatchSelectSleepPollDoesNotReuseAnotherSessionsSample(t *testing.T) {
+	h, _ := testChatTaskHandler(t)
+	const taskID = "ct-select-fresh"
+	insertRemoteWatchTask(t, h, taskID, "desktop-user", "desktop-user:task:"+taskID)
+	calls := 0
+	h.semanticTrustedSSH = func(_, command string) (string, error) {
+		calls++
+		if strings.Contains(command, "sleep") {
+			t.Fatalf("wrote sleep: %q", command)
+		}
+		return "size 10", nil
+	}
+	callbacks := &sharedAgentLoopCallbacks{
+		handler: h,
+		loopCtx: &LoopContext{ChatTaskID: taskID},
+	}
+	const command = "sleep 5 && ps aux | grep strata"
+	first, handled := callbacks.maybeHostRemoteSleepPoll("desktop-user", "", command, time.Minute)
+	if !handled || calls != 1 || !strings.Contains(first, "size 10") {
+		t.Fatalf("first handled=%v calls=%d body=%q", handled, calls, first)
+	}
+	second, handled := callbacks.maybeHostRemoteSleepPoll("desktop-user", "ssh_new", command, time.Minute)
+	if !handled || calls != 1 || !strings.Contains(second, "trusted_ssh_session_unavailable") || strings.Contains(second, "size 10") {
+		t.Fatalf("second handled=%v calls=%d body=%q", handled, calls, second)
+	}
+	watch, ok := h.copyChatTaskRemoteWatch(taskID)
+	if !ok || watch.SessionID != "" || strings.TrimSpace(watch.LastOutput) != "size 10" {
+		t.Fatalf("unstarted check replaced the watch: %+v ok=%v", watch, ok)
+	}
+}
+
+func TestRemoteWatchUnstartedPollKeepsTheOtherSession(t *testing.T) {
+	h, _ := testChatTaskHandler(t)
+	const taskID = "ct-select-unstarted"
+	insertRemoteWatchTask(t, h, taskID, "desktop-user", "desktop-user:task:"+taskID)
+	h.ensureChatTasks().armRemoteWatch(taskID, chatTaskRemoteWatch{
+		Principal: "desktop-user", SessionID: "ssh_a", Check: "tail -n 1 /tmp/log",
+		Interval: time.Minute, LastOutput: "from a", Shown: "from a", LastStarted: true,
+	})
+	h.semanticTrustedSSH = func(string, string) (string, error) {
+		t.Fatal("unstarted poll used the single-session executor")
+		return "", nil
+	}
+	callbacks := &sharedAgentLoopCallbacks{
+		handler: h,
+		loopCtx: &LoopContext{ChatTaskID: taskID},
+	}
+	body, handled := callbacks.maybeHostRemoteSleepPoll("desktop-user", "ssh_b", "sleep 5 && ps aux | grep strata", time.Minute)
+	if !handled || !strings.Contains(body, "trusted_ssh_session_unavailable") || strings.Contains(body, "from a") || strings.Contains(body, "did not write sleep") {
+		t.Fatalf("body=%q handled=%v", body, handled)
+	}
+	watch, ok := h.copyChatTaskRemoteWatch(taskID)
+	if !ok || watch.SessionID != "ssh_a" || watch.Check != "tail -n 1 /tmp/log" || watch.LastOutput != "from a" {
+		t.Fatalf("watch = %+v ok=%v", watch, ok)
+	}
+}
+
+func TestRemoteWatchRecheckUsesTheNamedSession(t *testing.T) {
+	h, _ := testChatTaskHandler(t)
+	const taskID = "ct-select-recheck"
+	task := insertRemoteWatchTask(t, h, taskID, "desktop-user", "desktop-user:task:"+taskID)
+	h.ensureChatTasks().armRemoteWatch(taskID, chatTaskRemoteWatch{
+		Principal:   "desktop-user",
+		SessionID:   "ssh_new",
+		Check:       "ps aux | grep strata",
+		Interval:    time.Minute,
+		LastOutput:  "old line",
+		Shown:       "old line",
+		LastStarted: true,
+	})
+	called := false
+	h.semanticTrustedSSH = func(string, string) (string, error) {
+		called = true
+		return "single", nil
+	}
+	changed, prompt := h.recheckChatTaskRemoteWatch(task)
+	if called {
+		t.Fatal("recheck used the single-session executor")
+	}
+	if !changed || !strings.Contains(prompt, "trusted_ssh_session_unavailable") {
+		t.Fatalf("changed=%v prompt=%q", changed, prompt)
+	}
+	watch, ok := h.copyChatTaskRemoteWatch(taskID)
+	if !ok || watch.SessionID != "ssh_new" {
+		t.Fatalf("session lost: %+v ok=%v", watch, ok)
+	}
+
+	h.ensureChatTasks().armRemoteWatch(taskID, chatTaskRemoteWatch{
+		Principal:   "desktop-user",
+		Check:       "ps aux | grep strata",
+		Interval:    time.Minute,
+		LastOutput:  "old line",
+		Shown:       "old line",
+		LastStarted: true,
+	})
+	changed, prompt = h.recheckChatTaskRemoteWatch(task)
+	if !called || !changed || !strings.Contains(prompt, "single") {
+		t.Fatalf("empty id changed=%v called=%v prompt=%q", changed, called, prompt)
+	}
+}
+
+func TestRemoteWatchSessionChangeResetsTheCeiling(t *testing.T) {
+	h, _ := testChatTaskHandler(t)
+	const id = "ct-select-ceiling"
+	insertRemoteWatchTask(t, h, id, "desktop-user", "desktop-user:task:"+id)
+	reg := h.ensureChatTasks()
+	const check = "tail -n 1 /tmp/log"
+	reg.armRemoteWatch(id, chatTaskRemoteWatch{SessionID: "ssh_a", Check: check, Interval: time.Minute, LastOutput: "a"})
+	started := time.Now().Add(-time.Hour)
+	reg.mu.Lock()
+	reg.tasks[id].remoteWatch.ArmedAt = started
+	reg.mu.Unlock()
+	reg.armRemoteWatch(id, chatTaskRemoteWatch{SessionID: "ssh_a", Check: check, Interval: time.Minute, LastOutput: "a"})
+	watch, ok := reg.copyRemoteWatch(id)
+	if !ok || !watch.ArmedAt.Equal(started) || watch.SessionID != "ssh_a" {
+		t.Fatalf("same session reset the ceiling: %+v ok=%v", watch, ok)
+	}
+	reg.armRemoteWatch(id, chatTaskRemoteWatch{SessionID: "ssh_b", Check: check, Interval: time.Minute, LastOutput: "b"})
+	watch, ok = reg.copyRemoteWatch(id)
+	if !ok || watch.ArmedAt.Equal(started) || watch.SessionID != "ssh_b" {
+		t.Fatalf("a new session kept the old ceiling: %+v ok=%v", watch, ok)
+	}
+}
+
+func TestRemoteWatchStatusCheckRetargetsTheNamedSession(t *testing.T) {
+	h, _ := testChatTaskHandler(t)
+	const taskID = "ct-retarget"
+	insertRemoteWatchTask(t, h, taskID, "desktop-user", "desktop-user:task:"+taskID)
+	const check = "ps aux | grep strata"
+	h.ensureChatTasks().armRemoteWatch(taskID, chatTaskRemoteWatch{
+		Principal: "desktop-user", SessionID: "ssh_a", Check: check,
+		Interval: time.Minute, LastOutput: "from a", Shown: "from a", LastStarted: true,
+	})
+	started := time.Now().Add(-time.Hour)
+	reg := h.ensureChatTasks()
+	reg.mu.Lock()
+	reg.tasks[taskID].remoteWatch.ArmedAt = started
+	reg.mu.Unlock()
+	callbacks := &sharedAgentLoopCallbacks{
+		handler: h,
+		loopCtx: &LoopContext{ChatTaskID: taskID},
+	}
+	callbacks.noteOrDisarmRemoteWatch("ssh_a", check, "still a", nil)
+	watch, ok := h.copyChatTaskRemoteWatch(taskID)
+	if !ok || watch.SessionID != "ssh_a" || !watch.ArmedAt.Equal(started) || watch.LastOutput != "still a" {
+		t.Fatalf("same session = %+v ok=%v", watch, ok)
+	}
+	callbacks.noteOrDisarmRemoteWatch("ssh_b", check, "from b", nil)
+	watch, ok = h.copyChatTaskRemoteWatch(taskID)
+	if !ok || watch.SessionID != "ssh_b" || watch.ArmedAt.Equal(started) || watch.LastOutput != "from b" {
+		t.Fatalf("retarget = %+v ok=%v", watch, ok)
+	}
+	callbacks.noteOrDisarmRemoteWatch("ssh_a", check, "ignored", effectNotStarted(fmt.Errorf("trusted_ssh_session_unavailable")))
+	watch, ok = h.copyChatTaskRemoteWatch(taskID)
+	if !ok || watch.SessionID != "ssh_b" || watch.LastOutput != "from b" || watch.LastError != "" {
+		t.Fatalf("not-started check moved the watch: %+v ok=%v", watch, ok)
+	}
+	reg.mu.Lock()
+	reg.tasks[taskID].remoteWatch.ArmedAt = started
+	reg.mu.Unlock()
+	callbacks.noteOrDisarmRemoteWatch("ssh_b", check, "partial", fmt.Errorf("trusted_ssh_timeout"))
+	watch, ok = h.copyChatTaskRemoteWatch(taskID)
+	if !ok || watch.SessionID != "ssh_b" || !watch.ArmedAt.Equal(started) || watch.LastOutput != "from b" || !watch.LastStarted || !strings.Contains(watch.LastError, "trusted_ssh_timeout") || strings.Contains(watch.Shown, "from b") || !strings.Contains(watch.Shown, "trusted_ssh_timeout") {
+		t.Fatalf("same-session timeout = %+v ok=%v", watch, ok)
+	}
+	callbacks.noteOrDisarmRemoteWatch("ssh_a", check, "partial a", fmt.Errorf("trusted_ssh_timeout"))
+	watch, ok = h.copyChatTaskRemoteWatch(taskID)
+	if !ok || watch.SessionID != "ssh_a" || watch.ArmedAt.Equal(started) || watch.LastOutput != "" || !watch.LastStarted || !strings.Contains(watch.LastError, "trusted_ssh_timeout") || strings.Contains(watch.Shown, "from b") || !strings.Contains(watch.Shown, "trusted_ssh_timeout") {
+		t.Fatalf("timeout retarget = %+v ok=%v", watch, ok)
+	}
+	reg.mu.Lock()
+	reg.tasks[taskID].remoteWatch.ArmedAt = started
+	reg.mu.Unlock()
+	callbacks.noteOrDisarmRemoteWatch("", check, "", fmt.Errorf("trusted_ssh_timeout"))
+	watch, ok = h.copyChatTaskRemoteWatch(taskID)
+	if !ok || watch.SessionID != "" || watch.ArmedAt.Equal(started) || watch.LastOutput != "" || !strings.Contains(watch.LastError, "trusted_ssh_timeout") {
+		t.Fatalf("timeout back to the single session = %+v ok=%v", watch, ok)
+	}
+}
+
 func TestRemoteWatchFreshPollSkipsSSH(t *testing.T) {
 	h, _ := testChatTaskHandler(t)
 	const taskID = "ct-fresh"
@@ -588,11 +822,11 @@ func TestRemoteWatchDownloadRefusalKeepsTheWatch(t *testing.T) {
 		handler: h,
 		loopCtx: &LoopContext{ChatTaskID: taskID, CancelC: make(chan struct{})},
 	}
-	callbacks.disarmOwnRemoteWatchAfterEffect(semanticUnexecutedRejection(fmt.Errorf("trusted_ssh_remote_path_required")))
+	callbacks.disarmOwnRemoteWatchAfterEffect("", semanticUnexecutedRejection(fmt.Errorf("trusted_ssh_remote_path_required")))
 	if _, armed := h.copyChatTaskRemoteWatch(taskID); !armed {
 		t.Fatal("a refused download dropped the watch")
 	}
-	callbacks.disarmOwnRemoteWatchAfterEffect("下载失败: boom\nremote_path=/a\nlocal_path=/b")
+	callbacks.disarmOwnRemoteWatchAfterEffect("", "下载失败: boom\nremote_path=/a\nlocal_path=/b")
 	if _, armed := h.copyChatTaskRemoteWatch(taskID); armed {
 		t.Fatal("a started download left the watch armed")
 	}
@@ -741,6 +975,44 @@ func TestRemoteWatchBareSleepKeepsTheWatch(t *testing.T) {
 	}
 	if len(progress) == 0 || strings.Contains(progress[0], "sleep") || !strings.Contains(progress[0], "再次查看") {
 		t.Fatalf("card progress = %#v", progress)
+	}
+}
+
+func TestRemoteWatchBareSleepOnAnotherSessionIsRefused(t *testing.T) {
+	h, _ := testChatTaskHandler(t)
+	const taskID = "ct-bare-other"
+	insertRemoteWatchTask(t, h, taskID, "desktop-user", "desktop-user:task:"+taskID)
+	h.ensureChatTasks().armRemoteWatch(taskID, chatTaskRemoteWatch{
+		Principal: "desktop-user", SessionID: "ssh_a", Check: "tail -n 1 /tmp/log",
+		Interval: time.Minute, LastOutput: "size 10", Shown: "size 10", LastStarted: true,
+	})
+	reg := h.ensureChatTasks()
+	reg.mu.Lock()
+	reg.tasks[taskID].remoteWatch.CheckedAt = time.Now()
+	reg.mu.Unlock()
+	h.semanticTrustedSSH = func(string, string) (string, error) {
+		t.Fatal("bare sleep on another session reached SSH")
+		return "", nil
+	}
+	callbacks := &sharedAgentLoopCallbacks{
+		handler: h,
+		loopCtx: &LoopContext{ChatTaskID: taskID, CancelC: make(chan struct{})},
+	}
+	got, handled := callbacks.maybeHostRemoteSleepPoll("desktop-user", "ssh_b", "sleep 300", time.Minute)
+	if !handled || !strings.Contains(got, "remote_watch_other_session") || !strings.Contains(got, "ssh_a") || strings.Contains(got, "size 10") {
+		t.Fatalf("other sleep = %q handled=%v", got, handled)
+	}
+	watch, armed := h.copyChatTaskRemoteWatch(taskID)
+	if !armed || watch.SessionID != "ssh_a" || watch.LastOutput != "size 10" {
+		t.Fatalf("watch moved: %+v armed=%v", watch, armed)
+	}
+	follow, handled := callbacks.maybeHostRemoteSleepPoll("desktop-user", "ssh_b", "tail -f /tmp/log", time.Minute)
+	if !handled || !strings.Contains(follow, "remote_watch_check_must_exit") || strings.Contains(follow, "size 10") {
+		t.Fatalf("other follow = %q handled=%v", follow, handled)
+	}
+	same, handled := callbacks.maybeHostRemoteSleepPoll("desktop-user", "ssh_a", "sleep 300", time.Minute)
+	if !handled || !strings.Contains(same, "size 10") || strings.Contains(same, "remote_watch_other_session") {
+		t.Fatalf("same session sleep = %q handled=%v", same, handled)
 	}
 }
 

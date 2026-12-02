@@ -24,8 +24,8 @@ type DesktopBotCross struct {
 }
 
 const (
-	desktopBotNotPrimarySentence = "我不能去叫别的 Bot。你跟主 Bot 说，或者直接打开那个 Bot。"
-	desktopBotNoSuchBotSentence  = "没有这个 Bot。"
+	desktopBotNotPrimarySentence = "我不能去叫别的 MBot。你跟主 MBot 说，或者直接打开那个 MBot。"
+	desktopBotNoSuchBotSentence  = "没有这个 MBot。"
 
 	desktopBotCrossSystem = `This bot is the primary bot for the account. You may tell another bot, or hand it work. When the latest message does that, add one object field cross. kind is notify or delegate. target is that bot's id from the list below, or its name. text is the short sentence that bot should see. For delegate, order is the work that bot will carry out. Leave instruction empty when the only work is this handoff. Do not add cross for any other reason. Do not target this bot. If you cannot tell which bots, or what to tell them, pace is ask, told asks which bots and what to say, and omit cross. When they mean every other bot, target is all. The message does not interrupt another bot's current turn. They see it at the start of their next turn.`
 )
@@ -136,7 +136,7 @@ func finishDesktopBotCross(understood *DesktopBotUnderstanding, roster *desktopB
 func desktopBotCrossAsk(target string, bots []desktopBotRosterEntry) string {
 	target = strings.TrimSpace(target)
 	if target == "" || desktopBotCrossAll(target) {
-		return "你要跟哪一个 Bot 说，说什么？"
+		return "你要跟哪一个 MBot 说，说什么？"
 	}
 	name := strings.TrimSpace(target)
 	same := 0

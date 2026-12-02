@@ -590,6 +590,7 @@ func (h *IMMessageHandler) executeAgentLoopToolCalls(opts agentLoopToolCallsOpti
 		stageStartedAt = time.Now()
 		commitResult := h.commitAgentLoopToolResult(agentLoopToolCommitOptions{
 			UserID:                     opts.UserID,
+			ArgumentSession:            projectionOwnerID,
 			ToolCall:                   tc,
 			TruncatedResult:            truncated,
 			Execution:                  execResult,

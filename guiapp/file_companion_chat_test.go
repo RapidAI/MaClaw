@@ -252,7 +252,7 @@ func TestFileCompanionConversationKeepsAFileThatFitsTheTokenBudget(t *testing.T)
 	h := &IMMessageHandler{app: &App{testHomeDir: t.TempDir()}}
 	turn := fileCompanionUserTurn(path, "文件是什么？", "")
 	cfg := corelib.MaclawLLMConfig{ContextLength: 110_000}
-	started := h.buildAgentLoopConversationStart("chat", "file-companion:s", turn, "system", desktopLaunchFileCompanion, nil, cfg, nil, 0, nil, nil, nil, true, nil, false)
+	started := h.buildAgentLoopConversationStart("chat", "file-companion:s", turn, "system", desktopLaunchFileCompanion, nil, cfg, nil, 0, nil, nil, nil, true, nil, false, nil)
 	text, _ := started.UserContent.(string)
 	if !strings.Contains(text, "truncated=false ---") {
 		t.Fatalf("companion truncated a fitting file: %s", trimForTest(text))

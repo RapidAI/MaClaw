@@ -195,6 +195,9 @@ func (c *coreAgentCallbacks) listDirectoryDetailed(args map[string]interface{}) 
 // resolveWorkspacePath resolves a relative path within the workspace.
 // Returns error if the path escapes the workspace boundary.
 func (c *coreAgentCallbacks) resolveWorkspacePath(p string) (string, error) {
+	if c.onlineHelpEmployee() {
+		return c.resolveOnlineHelpMirrorPath(p)
+	}
 	p = strings.TrimSpace(p)
 	if p == "" {
 		return "", fmt.Errorf("empty path")

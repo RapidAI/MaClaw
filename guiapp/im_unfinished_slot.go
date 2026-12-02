@@ -144,9 +144,13 @@ func (h *IMMessageHandler) recoverInterruptedTaskSlot(userID string, entries []a
 	}
 	now := time.Now()
 	slotID := fmt.Sprintf("interrupted-%d", now.UnixMilli())
+	// A turn that ran as the guide can still name another task's directory.
+	// File the slot on that task. The guide is the new-task wizard and
+	// must not become the owner of the interrupted work.
+	owner := unfinishedSlotOwnerForGuide(userID, recovered.ProjectPath)
 	slot := &agent.UnfinishedTaskSlot{
 		SlotID:                   slotID,
-		UserID:                   userID,
+		UserID:                   owner,
 		ProjectPath:              recovered.ProjectPath,
 		Status:                   agent.UnfinishedTaskSlotStatusInterrupted,
 		LastTask:                 recovered.Task,
@@ -171,8 +175,8 @@ func (h *IMMessageHandler) recoverInterruptedTaskSlot(userID string, entries []a
 		log.Printf("[InFlightRecovery] skipped mailbox review slot user=%s tool=%s", userID, recovered.LastToolName)
 		return nil
 	}
-	h.memory.UpsertUnfinishedSlot(userID, slot)
-	log.Printf("[InFlightRecovery] recovered interrupted task for user %s: %q (project=%q)", userID, truncateRunes(recovered.Task, 80), recovered.ProjectPath)
+	h.memory.UpsertUnfinishedSlot(owner, slot)
+	log.Printf("[InFlightRecovery] recovered interrupted task for user %s: %q (project=%q)", owner, truncateRunes(recovered.Task, 80), recovered.ProjectPath)
 	return slot
 }
 
@@ -426,15 +430,149 @@ func localizedPreviousTaskDismissedMessage(lang string) string {
 	return pickUI(lang, "Previous task dismissed. Tell me the new task.", "已忽略上次未完成任务。请告诉我新的任务。", "已忽略上次未完成任務。請告訴我新的任務。")
 }
 
+// releaseGuideForeignSlots files every guide-owned slot whose directory names
+// a task onto that task, then returns the slot the guide still holds. Queued
+// records move in the same pass. A pointer that still names another task is
+// dropped, so the caller judges only what belongs on the guide. An unreviewed
+// external send with no task directory stays for that caller to review or drop.
+func (h *IMMessageHandler) releaseGuideForeignSlots(userID string, slot *agent.UnfinishedTaskSlot) *agent.UnfinishedTaskSlot {
+	if strings.TrimSpace(userID) != desktopUserID {
+		return slot
+	}
+	passed := slot
+	if h != nil && h.memory != nil && adoptForeignRecoverySlots(h.memory) {
+		slot = h.memory.GetUnfinishedSlot(userID)
+	}
+	if slot != nil && unfinishedSlotOwnerForGuide(userID, slot.ProjectPath) != desktopUserID {
+		slot = nil
+	}
+	// A send the caller is holding was never stored, or adopt replaced the
+	// pointer with whatever the guide still has current. That send still
+	// belongs on the guide when its directory names no task.
+	if !unreviewedExternalDeliverySlot(slot) && guideOwnedUnreviewedSend(passed) {
+		return passed
+	}
+	return slot
+}
+
+func guideOwnedUnreviewedSend(slot *agent.UnfinishedTaskSlot) bool {
+	if !unreviewedExternalDeliverySlot(slot) {
+		return false
+	}
+	owner := strings.TrimSpace(slot.UserID)
+	if owner == "" {
+		owner = desktopUserID
+	}
+	if owner != desktopUserID {
+		return false
+	}
+	return recoveryProjectSessionOwner(slot.ProjectPath) == ""
+}
+
+// guideOwnedUnreviewedSends is every uncertain send the guide still holds:
+// the pointers the caller is judging, then the stored queue. A scratch or
+// session-exit record in front does not hide one queued behind it.
+func guideOwnedUnreviewedSends(h *IMMessageHandler, pointers ...*agent.UnfinishedTaskSlot) []*agent.UnfinishedTaskSlot {
+	var out []*agent.UnfinishedTaskSlot
+	seen := map[string]struct{}{}
+	add := func(slot *agent.UnfinishedTaskSlot) {
+		if !guideOwnedUnreviewedSend(slot) {
+			return
+		}
+		id := strings.TrimSpace(slot.SlotID)
+		if id != "" {
+			if _, ok := seen[id]; ok {
+				return
+			}
+			seen[id] = struct{}{}
+		}
+		out = append(out, slot)
+	}
+	for _, slot := range pointers {
+		add(slot)
+	}
+	if h != nil && h.memory != nil {
+		for _, slot := range h.memory.UnfinishedSlots() {
+			add(slot)
+		}
+	}
+	return out
+}
+
+// settleGuideOwnedSends files every slot whose directory names another task,
+// then applies the uncertain-send rule to what the guide still holds. A
+// continuation reviews the first matching send and leaves that record. A new
+// request drops every guide-owned uncertain send, so the turn runs and the
+// send is never retried. A send whose directory names another task is filed,
+// not dropped and not reviewed here. Any other user is unchanged.
+func (h *IMMessageHandler) settleGuideOwnedSends(msg IMUserMessage, text string, slot *agent.UnfinishedTaskSlot) (*agent.UnfinishedTaskSlot, *IMAgentResponse, bool) {
+	if strings.TrimSpace(msg.UserID) != desktopUserID {
+		return slot, nil, false
+	}
+	passed := slot
+	slot = h.releaseGuideForeignSlots(msg.UserID, slot)
+	// A teammate report is not the person. Another task's record was filed
+	// above. Reviewing or dropping the guide's own send would either answer
+	// the bot with the delivery review or retire a send the person has not
+	// moved on from.
+	if turnIsTeammateWake(msg, text) {
+		return slot, nil, false
+	}
+	sends := guideOwnedUnreviewedSends(h, slot, passed)
+	for _, send := range sends {
+		if turnContinuesTheUnreviewedSend(text, send) {
+			return slot, h.returnExternalDeliveryReview(msg, send), true
+		}
+	}
+	if len(sends) == 0 {
+		return slot, nil, false
+	}
+	dropped := make(map[string]struct{}, len(sends))
+	for _, send := range sends {
+		id := strings.TrimSpace(send.SlotID)
+		if id != "" {
+			dropped[id] = struct{}{}
+		}
+		h.dropUnreviewedSendSlot(msg.UserID, send)
+	}
+	if h != nil && h.memory != nil {
+		slot = h.memory.GetUnfinishedSlot(msg.UserID)
+	}
+	if slot != nil {
+		if _, ok := dropped[strings.TrimSpace(slot.SlotID)]; ok {
+			slot = nil
+		}
+	}
+	return slot, nil, false
+}
+
 func (h *IMMessageHandler) maybeReturnUnfinishedSlotHint(msg IMUserMessage, trimmed string, freshTask bool, decision explicitTaskSlotDecision, unfinishedSlot *agent.UnfinishedTaskSlot) (*IMAgentResponse, bool) {
+	// The guide settles before the generic hint. A continuation of its own
+	// uncertain send is the review. A new request has already retired that
+	// send, and another task's record has already been filed on that task.
+	if strings.TrimSpace(msg.UserID) == desktopUserID && !msg.IsBackground && !freshTask && !isSlotActionCommand(trimmed) && !decision.StartNewTask && decision.ResumeSlotID == "" {
+		var resp *IMAgentResponse
+		var handled bool
+		unfinishedSlot, resp, handled = h.settleGuideOwnedSends(msg, trimmed, unfinishedSlot)
+		if handled {
+			return resp, true
+		}
+	} else {
+		unfinishedSlot = h.releaseGuideForeignSlots(msg.UserID, unfinishedSlot)
+	}
 	if unfinishedSlot == nil || !unfinishedSlotNeedsDecision(unfinishedSlot) || unfinishedSlot.Source.IsSessionExit() || unfinishedSlot.Source.IsAppExit() || msg.IsBackground || freshTask || isSlotActionCommand(trimmed) || decision.StartNewTask || decision.ResumeSlotID != "" {
 		return nil, false
 	}
-
 	// An uncertain external send is not workspace-local. A different working
 	// directory must not drop this block and let the turn plan another send.
-	if unreviewedExternalDeliverySlot(unfinishedSlot) {
+	if unreviewedExternalDeliverySlot(unfinishedSlot) && !turnIsTeammateWake(msg, trimmed) {
 		return h.returnExternalDeliveryReview(msg, unfinishedSlot), true
+	}
+	// A slot with no task directory has nowhere to show a resume card, so it
+	// must not swallow the guide's turn. An unreviewed external send already
+	// returned above.
+	if strings.TrimSpace(msg.UserID) == desktopUserID && recoveryProjectSessionOwner(unfinishedSlot.ProjectPath) == "" {
+		return nil, false
 	}
 
 	// The recorded directory and the directory tools would use can disagree

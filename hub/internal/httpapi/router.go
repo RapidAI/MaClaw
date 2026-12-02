@@ -162,6 +162,7 @@ func NewRouter(
 	groupDiscussionSvc := NewGroupDiscussionService(hubDB)
 	groupDiscussionSender := platformAwareMachineSender{fallback: deviceSvc, system: system, tenants: tenantRepo, groupSvc: groupDiscussionSvc}
 	groupDiscussionHandler := NewGroupDiscussionHandler(groupDiscussionSvc, groupDiscussionSender)
+	groupDiscussionHandler.SetOnlineHelpSystem(system)
 	runtimeDataDir := resolveHubRuntimeDataDir(hubCfg, configPath)
 	// Mobile documents / employees / push devices+pending (default path under runtime).
 	InitMobileStatePersistence(runtimeDataDir)
@@ -417,8 +418,10 @@ func NewRouter(
 			botSvc.ResumeBotDispatch(ctx)
 		}()
 	}
+	var helpLLM onlineHelpLLMIssuer
 	if identity != nil {
 		botSvc.OwnerLLM = botOwnerLLM{identity: identity, center: centerSvc}
+		helpLLM = newOnlineHelpLLMIssuer(identity, centerSvc, system)
 	}
 	mux.HandleFunc("GET /api/admin/bots/settings", requireTenantAdmin(GetBotSettingsAdminHandler(botSvc)))
 	mux.HandleFunc("PUT /api/admin/bots/settings", requireTenantAdmin(PutBotSettingsAdminHandler(botSvc, adminAudit)))
@@ -434,6 +437,14 @@ func NewRouter(
 	mux.HandleFunc("PUT /api/admin/bots/{id}/desktop-mode", requireTenantAdmin(PutBotDesktopModeAdminHandler(botSvc)))
 	mux.HandleFunc("POST /api/admin/bots/{id}/force-delete", requireTenantAdmin(ForceDeleteBotAdminHandler(botSvc, adminAudit)))
 	mux.HandleFunc("DELETE /api/admin/bots/grants/{id}", requireTenantAdmin(DeleteBotGrantAdminHandler(botSvc, adminAudit)))
+	mux.HandleFunc("GET /api/admin/online-help", requireTenantAdmin(GetOnlineHelpAdminHandler(system)))
+	mux.HandleFunc("PUT /api/admin/online-help", requireTenantAdmin(PutOnlineHelpAdminHandler(system, deviceSvc, helpLLM)))
+	mux.HandleFunc("POST /api/admin/online-help/enable", requireTenantAdmin(PostOnlineHelpEnableHandler(system, deviceSvc, helpLLM)))
+	mux.HandleFunc("POST /api/admin/online-help/disable", requireTenantAdmin(PostOnlineHelpDisableHandler(system, deviceSvc)))
+	mux.HandleFunc("POST /api/admin/online-help/sync", requireTenantAdmin(PostOnlineHelpSyncHandler(system, helpLLM)))
+	mux.HandleFunc("GET /api/admin/online-help/knowledge", requireTenantAdmin(GetOnlineHelpKnowledgeHandler(system)))
+	mux.HandleFunc("POST /api/admin/online-help/knowledge", requireTenantAdmin(PostOnlineHelpKnowledgeHandler(system)))
+	mux.HandleFunc("DELETE /api/admin/online-help/knowledge/{id}", requireTenantAdmin(DeleteOnlineHelpKnowledgeHandler(system)))
 	var desktopDirectory desktoppool.Directory
 	if platformUsers != nil && securitySvc != nil {
 		directory := securityDirectory{users: platformUsers, sec: securitySvc}
@@ -643,6 +654,9 @@ func NewRouter(
 	mux.HandleFunc("GET /api/v1/bots/{id}/tasks", GetBotTasksHandler(botSvc, identity))
 	mux.HandleFunc("GET /api/v1/bots/{id}/runs/active", GetBotActiveRunsHandler(botSvc, identity))
 	mux.HandleFunc("GET /api/v1/bots/{id}/schedules", GetBotSchedulesHandler(botSvc, identity))
+	mux.HandleFunc("GET /api/v1/bots/{id}/ssh/state", GetBotSSHStateHandler(botSvc, identity))
+	mux.HandleFunc("POST /api/v1/bots/{id}/ssh/sessions/{sessionID}/close", PostBotSSHSessionCloseHandler(botSvc, identity))
+	mux.HandleFunc("POST /api/v1/bots/{id}/ssh/background-tasks/{taskID}/kill", PostBotSSHBackgroundTaskKillHandler(botSvc, identity))
 	mux.HandleFunc("DELETE /api/v1/bots/{id}/schedules/{taskID}", DeleteBotScheduleHandler(botSvc, identity))
 	mux.HandleFunc("POST /api/v1/bots/{id}/runs/{runID}/ack", PostBotRunAckHandler(botSvc, identity))
 	mux.HandleFunc("POST /api/v1/bots/{id}/secret-fill", PostBotSecretFillHandler(botSvc, identity))

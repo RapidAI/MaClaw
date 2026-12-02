@@ -66,8 +66,12 @@ func TestUnfinishedSlotHintStaysWhenWorkingDirDiffers(t *testing.T) {
 		Status:      agent.UnfinishedTaskSlotStatusInterrupted,
 		LastTask:    "把演讲稿做成 PPT",
 	}
+	// The task session keeps the card when its live directory fell back to
+	// the process default. Dropping it would let the text into the tool loop,
+	// and the pending slot would refuse the next checkpoint.
+	owner := projectSessionOwnerID(slot.ProjectPath)
 	resp, handled := h.maybeReturnUnfinishedSlotHint(
-		IMUserMessage{UserID: "desktop-user", Text: "继续"},
+		IMUserMessage{UserID: owner, Text: "继续"},
 		"继续",
 		false,
 		explicitTaskSlotDecision{},
@@ -75,6 +79,19 @@ func TestUnfinishedSlotHintStaysWhenWorkingDirDiffers(t *testing.T) {
 	)
 	if !handled || resp == nil || resp.UnfinishedTask == nil {
 		t.Fatalf("directory mismatch dropped the recovery choice: handled=%v resp=%#v", handled, resp)
+	}
+	// The same slot on the guide names another directory. The wizard does not
+	// show that card. With no memory there is nowhere to file it, and the
+	// pointer is not turned into a guide task.
+	resp, handled = h.maybeReturnUnfinishedSlotHint(
+		IMUserMessage{UserID: desktopUserID, Text: "继续"},
+		"继续",
+		false,
+		explicitTaskSlotDecision{},
+		slot,
+	)
+	if handled || resp != nil {
+		t.Fatalf("guide hinted for another directory: handled=%v resp=%#v", handled, resp)
 	}
 }
 
@@ -168,8 +185,492 @@ func TestRecoverInterruptedTaskCreatesPendingSlotWithoutBindingIt(t *testing.T) 
 	if slot == nil || slot.Status != agent.UnfinishedTaskSlotStatusInterrupted {
 		t.Fatalf("recovered slot = %#v, want interrupted pending slot", slot)
 	}
-	if active := memory.ActiveUnfinishedSlot("desktop-user"); active != nil {
+	owner := projectSessionOwnerID("D:/work/project")
+	if slot.UserID != owner {
+		t.Fatalf("recovered owner = %q, want %s", slot.UserID, owner)
+	}
+	if got := memory.GetUnfinishedSlot("desktop-user"); got != nil {
+		t.Fatalf("guide kept another task's slot: %#v", got)
+	}
+	if got := memory.GetUnfinishedSlot(owner); got == nil || got.SlotID != slot.SlotID {
+		t.Fatalf("task slot = %#v, want %s", got, slot.SlotID)
+	}
+	if active := memory.ActiveUnfinishedSlot(owner); active != nil {
 		t.Fatalf("recovery bound slot before user confirmation: %#v", active)
+	}
+}
+
+func TestGuideDoesNotHintForASlotWithNoTask(t *testing.T) {
+	h := &IMMessageHandler{}
+	local := &agent.UnfinishedTaskSlot{
+		SlotID:      "local",
+		Status:      agent.UnfinishedTaskSlotStatusInterrupted,
+		Source:      agent.UnfinishedTaskSlotSourceInFlightRecovery,
+		LastTask:    "scratch",
+		ProjectPath: corelib.EffectiveWorkspaceDir(),
+	}
+	resp, handled := h.maybeReturnUnfinishedSlotHint(IMUserMessage{UserID: desktopUserID, Text: "hello"}, "hello", false, explicitTaskSlotDecision{}, local)
+	if handled || resp != nil {
+		t.Fatalf("guide hinted for a slot with no task: handled=%v resp=%#v", handled, resp)
+	}
+	owner := projectSessionOwnerID(`D:\tasks\lanxin`)
+	task := &agent.UnfinishedTaskSlot{
+		SlotID:      "task",
+		Status:      agent.UnfinishedTaskSlotStatusInterrupted,
+		Source:      agent.UnfinishedTaskSlotSourceInFlightRecovery,
+		LastTask:    "给蓝信发消息",
+		ProjectPath: `D:\tasks\lanxin`,
+	}
+	resp, handled = h.maybeReturnUnfinishedSlotHint(IMUserMessage{UserID: owner, Text: "继续"}, "继续", false, explicitTaskSlotDecision{}, task)
+	if !handled || resp == nil || strings.TrimSpace(resp.Text) == "" {
+		t.Fatalf("task session lost its resume choice: handled=%v resp=%#v", handled, resp)
+	}
+}
+
+func TestGuideHandsAForeignSlotToItsTask(t *testing.T) {
+	memory := agent.NewConversationMemory()
+	t.Cleanup(memory.Stop)
+	h := &IMMessageHandler{memory: memory}
+	taskPath := `D:\tasks\lanxin`
+	owner := projectSessionOwnerID(taskPath)
+	foreign := &agent.UnfinishedTaskSlot{
+		SlotID:          "foreign",
+		UserID:          desktopUserID,
+		Status:          agent.UnfinishedTaskSlotStatusInterrupted,
+		Source:          agent.UnfinishedTaskSlotSourceInFlightRecovery,
+		LastTask:        "给蓝信发消息",
+		ProjectPath:     taskPath,
+		LastToolName:    "im_message",
+		SideEffectState: "external_uncertain",
+		RecoveryMode:    "requires_review",
+	}
+	localSend := &agent.UnfinishedTaskSlot{
+		SlotID:          "local-send",
+		UserID:          desktopUserID,
+		Status:          agent.UnfinishedTaskSlotStatusInterrupted,
+		Source:          agent.UnfinishedTaskSlotSourceInFlightRecovery,
+		LastTask:        "发送邮件",
+		LastToolName:    "mailbox_send",
+		SideEffectState: "external_uncertain",
+		RecoveryMode:    "requires_review",
+	}
+	// The foreign slot is current. The guide's own unreviewed send sits behind
+	// it. Continuing that send files every foreign slot and still reviews it.
+	memory.UpsertUnfinishedSlot(desktopUserID, localSend)
+	memory.UpsertUnfinishedSlot(desktopUserID, foreign)
+	queued := *foreign
+	queued.SlotID = "foreign-queued"
+	memory.UpsertUnfinishedSlot(desktopUserID, &queued)
+	resp, handled := h.maybeReturnUnfinishedSlotHint(IMUserMessage{UserID: desktopUserID, Text: "继续"}, "继续", false, explicitTaskSlotDecision{}, memory.GetUnfinishedSlot(desktopUserID))
+	if !handled || resp == nil || strings.TrimSpace(resp.Text) == "" {
+		t.Fatalf("guide dropped its own unreviewed send behind a foreign slot: handled=%v resp=%#v", handled, resp)
+	}
+	if got := memory.GetUnfinishedSlot(desktopUserID); got == nil || got.SlotID != "local-send" {
+		t.Fatalf("guide slot = %#v, want the unreviewed send", got)
+	}
+	assertGuideFiledForeignSlots(t, memory, owner)
+
+	// A new request files the same foreign slots and retires the guide's send.
+	// The send is not retried, and the turn is not the review.
+	memory = agent.NewConversationMemory()
+	t.Cleanup(memory.Stop)
+	h.memory = memory
+	memory.UpsertUnfinishedSlot(desktopUserID, localSend)
+	memory.UpsertUnfinishedSlot(desktopUserID, foreign)
+	queued = *foreign
+	queued.SlotID = "foreign-queued"
+	memory.UpsertUnfinishedSlot(desktopUserID, &queued)
+	resp, handled = h.maybeReturnUnfinishedSlotHint(IMUserMessage{UserID: desktopUserID, Text: "hello"}, "hello", false, explicitTaskSlotDecision{}, memory.GetUnfinishedSlot(desktopUserID))
+	if handled || resp != nil {
+		t.Fatalf("new request reviewed the guide send: handled=%v resp=%#v", handled, resp)
+	}
+	if guideHoldsSlot(memory, "local-send") {
+		t.Fatal("new request kept the guide send")
+	}
+	assertGuideFiledForeignSlots(t, memory, owner)
+
+	// A pointer that was never stored is reviewed when the text continues it,
+	// and it is not written over the slot the guide already holds.
+	memory = agent.NewConversationMemory()
+	t.Cleanup(memory.Stop)
+	h.memory = memory
+	memory.UpsertUnfinishedSlot(desktopUserID, localSend)
+	bare := &agent.UnfinishedTaskSlot{
+		SlotID:          "unstored-send",
+		UserID:          desktopUserID,
+		Status:          agent.UnfinishedTaskSlotStatusInterrupted,
+		Source:          agent.UnfinishedTaskSlotSourceInFlightRecovery,
+		LastTask:        "发送邮件",
+		LastToolName:    "mailbox_send",
+		SideEffectState: "external_uncertain",
+		RecoveryMode:    "requires_review",
+	}
+	resp, handled = h.maybeReturnUnfinishedSlotHint(IMUserMessage{UserID: desktopUserID, Text: "继续"}, "继续", false, explicitTaskSlotDecision{}, bare)
+	if !handled || resp == nil || strings.TrimSpace(resp.Text) == "" {
+		t.Fatalf("guide dropped a continuation of an unstored unreviewed send: handled=%v resp=%#v", handled, resp)
+	}
+	if got := memory.GetUnfinishedSlot(desktopUserID); got == nil || got.SlotID != "local-send" {
+		t.Fatalf("unstored pointer replaced the guide slot: %#v", got)
+	}
+
+	// A new request does not save that unstored pointer, and it retires the
+	// stored guide send so a later turn cannot deliver it.
+	resp, handled = h.maybeReturnUnfinishedSlotHint(IMUserMessage{UserID: desktopUserID, Text: "hello"}, "hello", false, explicitTaskSlotDecision{}, bare)
+	if handled || resp != nil {
+		t.Fatalf("new request reviewed an unstored send: handled=%v resp=%#v", handled, resp)
+	}
+	if got := memory.GetUnfinishedSlot(desktopUserID); got != nil && got.SlotID == "unstored-send" {
+		t.Fatalf("unstored pointer was saved: %#v", got)
+	}
+	if guideHoldsSlot(memory, "local-send") {
+		t.Fatal("new request kept the stored guide send")
+	}
+}
+
+func TestGuideReviewsASendQueuedBehindALocalSlot(t *testing.T) {
+	memory := agent.NewConversationMemory()
+	t.Cleanup(memory.Stop)
+	h := &IMMessageHandler{memory: memory}
+	taskPath := `D:\tasks\lanxin`
+	owner := projectSessionOwnerID(taskPath)
+	send := &agent.UnfinishedTaskSlot{
+		SlotID:          "local-send",
+		UserID:          desktopUserID,
+		Status:          agent.UnfinishedTaskSlotStatusInterrupted,
+		Source:          agent.UnfinishedTaskSlotSourceInFlightRecovery,
+		LastTask:        "发送邮件",
+		LastToolName:    "mailbox_send",
+		SideEffectState: "external_uncertain",
+		RecoveryMode:    "requires_review",
+	}
+	scratch := &agent.UnfinishedTaskSlot{
+		SlotID:      "scratch",
+		UserID:      desktopUserID,
+		Status:      agent.UnfinishedTaskSlotStatusInterrupted,
+		Source:      agent.UnfinishedTaskSlotSourceInFlightRecovery,
+		LastTask:    "scratch",
+		ProjectPath: corelib.EffectiveWorkspaceDir(),
+	}
+	foreign := &agent.UnfinishedTaskSlot{
+		SlotID:      "foreign",
+		UserID:      desktopUserID,
+		Status:      agent.UnfinishedTaskSlotStatusInterrupted,
+		Source:      agent.UnfinishedTaskSlotSourceInFlightRecovery,
+		LastTask:    "给蓝信发消息",
+		ProjectPath: taskPath,
+	}
+	// A scratch slot is current and hides the guide's own send. A new request
+	// files the foreign slot, drops the send, and does not stop for review.
+	memory.UpsertUnfinishedSlot(desktopUserID, send)
+	memory.UpsertUnfinishedSlot(desktopUserID, scratch)
+	memory.UpsertUnfinishedSlot(desktopUserID, foreign)
+	resp, handled := h.maybeReturnUnfinishedSlotHint(IMUserMessage{UserID: desktopUserID, Text: "模型有多大？"}, "模型有多大？", false, explicitTaskSlotDecision{}, memory.GetUnfinishedSlot(desktopUserID))
+	if handled || resp != nil {
+		t.Fatalf("new request reviewed the queued send: handled=%v resp=%#v", handled, resp)
+	}
+	if got := memory.GetUnfinishedSlot(desktopUserID); got == nil || got.SlotID != "scratch" {
+		t.Fatalf("guide current = %#v, want the scratch slot", got)
+	}
+	if got := memory.GetUnfinishedSlot(owner); got == nil || got.SlotID != "foreign" || got.UserID != owner {
+		t.Fatalf("task slot = %#v, want foreign owned by %s", got, owner)
+	}
+	if guideHoldsSlot(memory, "local-send") {
+		t.Fatal("new request kept the queued send")
+	}
+	if guideHoldsSlot(memory, "foreign") {
+		t.Fatal("guide kept the foreign slot")
+	}
+
+	// Continuing that send still reviews it and leaves the record.
+	memory = agent.NewConversationMemory()
+	t.Cleanup(memory.Stop)
+	h.memory = memory
+	memory.UpsertUnfinishedSlot(desktopUserID, send)
+	memory.UpsertUnfinishedSlot(desktopUserID, scratch)
+	memory.UpsertUnfinishedSlot(desktopUserID, foreign)
+	resp, handled = h.maybeReturnUnfinishedSlotHint(IMUserMessage{UserID: desktopUserID, Text: "继续"}, "继续", false, explicitTaskSlotDecision{}, memory.GetUnfinishedSlot(desktopUserID))
+	if !handled || resp == nil || strings.TrimSpace(resp.Text) == "" {
+		t.Fatalf("scratch slot hid the queued send: handled=%v resp=%#v", handled, resp)
+	}
+	if got := memory.GetUnfinishedSlot(desktopUserID); got == nil || got.SlotID != "scratch" {
+		t.Fatalf("guide current = %#v, want the scratch slot", got)
+	}
+	if !guideHoldsSlot(memory, "local-send") {
+		t.Fatal("continuation retired the queued send")
+	}
+	if guideHoldsSlot(memory, "foreign") {
+		t.Fatal("guide kept the foreign slot")
+	}
+	if got := memory.GetUnfinishedSlot(owner); got == nil || got.UserID != owner {
+		t.Fatalf("task slot = %#v, want foreign owned by %s", got, owner)
+	}
+}
+
+func TestGuideEntrySettlesUnreviewedSends(t *testing.T) {
+	taskPath := `D:\tasks\lanxin`
+	owner := projectSessionOwnerID(taskPath)
+	newMemory := func() (*agent.ConversationMemory, *IMMessageHandler) {
+		t.Helper()
+		memory := agent.NewConversationMemory()
+		t.Cleanup(memory.Stop)
+		return memory, &IMMessageHandler{memory: memory}
+	}
+	foreignSend := func() *agent.UnfinishedTaskSlot {
+		return &agent.UnfinishedTaskSlot{
+			SlotID:          "foreign",
+			UserID:          desktopUserID,
+			Status:          agent.UnfinishedTaskSlotStatusInterrupted,
+			Source:          agent.UnfinishedTaskSlotSourceInFlightRecovery,
+			LastTask:        "给蓝信发消息",
+			ProjectPath:     taskPath,
+			LastToolName:    "im_message",
+			SideEffectState: "external_uncertain",
+			RecoveryMode:    "requires_review",
+		}
+	}
+	guideSend := func() *agent.UnfinishedTaskSlot {
+		return &agent.UnfinishedTaskSlot{
+			SlotID:          "local-send",
+			UserID:          desktopUserID,
+			Status:          agent.UnfinishedTaskSlotStatusInterrupted,
+			Source:          agent.UnfinishedTaskSlotSourceInFlightRecovery,
+			LastTask:        "把报告发到邮箱",
+			LastToolName:    "mailbox_send",
+			SideEffectState: "external_uncertain",
+			RecoveryMode:    "requires_review",
+		}
+	}
+	scratch := func() *agent.UnfinishedTaskSlot {
+		return &agent.UnfinishedTaskSlot{
+			SlotID:      "scratch",
+			UserID:      desktopUserID,
+			Status:      agent.UnfinishedTaskSlotStatusInterrupted,
+			Source:      agent.UnfinishedTaskSlotSourceInFlightRecovery,
+			LastTask:    "scratch",
+			ProjectPath: corelib.EffectiveWorkspaceDir(),
+		}
+	}
+	enter := func(h *IMMessageHandler, memory *agent.ConversationMemory, text string) imEntryContextResult {
+		t.Helper()
+		msg := &IMUserMessage{UserID: desktopUserID, Platform: "desktop", Lang: "zh", Text: text}
+		return h.resolveIMEntryContext(imEntryContextOptions{
+			Message:        msg,
+			Trimmed:        &text,
+			UnfinishedSlot: memory.GetUnfinishedSlot(desktopUserID),
+		})
+	}
+
+	t.Run("new request files a foreign send", func(t *testing.T) {
+		memory, h := newMemory()
+		memory.UpsertUnfinishedSlot(desktopUserID, foreignSend())
+		result := enter(h, memory, "hello")
+		if result.Handled {
+			t.Fatalf("foreign send blocked the guide: %#v", result.Response)
+		}
+		if guideHoldsSlot(memory, "foreign") {
+			t.Fatal("guide still holds the foreign send")
+		}
+		if got := memory.GetUnfinishedSlot(owner); got == nil || got.UserID != owner || got.SlotID != "foreign" {
+			t.Fatalf("task slot = %#v", got)
+		}
+		resp, handled := h.maybeReturnUnfinishedSlotHint(IMUserMessage{UserID: desktopUserID, Text: "hello"}, "hello", result.FreshTask, result.Decision, result.UnfinishedSlot)
+		if handled || resp != nil {
+			t.Fatalf("hint reopened a send entry already filed: handled=%v resp=%#v", handled, resp)
+		}
+	})
+
+	t.Run("continuation does not review a foreign send", func(t *testing.T) {
+		memory, h := newMemory()
+		memory.UpsertUnfinishedSlot(desktopUserID, foreignSend())
+		result := enter(h, memory, "继续")
+		if result.Handled {
+			t.Fatalf("foreign send blocked the guide: %#v", result.Response)
+		}
+		if guideHoldsSlot(memory, "foreign") {
+			t.Fatal("guide still holds the foreign send")
+		}
+		if got := memory.GetUnfinishedSlot(owner); got == nil || got.UserID != owner {
+			t.Fatalf("task slot = %#v", got)
+		}
+	})
+
+	t.Run("new request drops a queued guide send", func(t *testing.T) {
+		memory, h := newMemory()
+		memory.UpsertUnfinishedSlot(desktopUserID, guideSend())
+		memory.UpsertUnfinishedSlot(desktopUserID, scratch())
+		result := enter(h, memory, "模型有多大？")
+		if result.Handled {
+			t.Fatalf("queued send blocked a new request: %#v", result.Response)
+		}
+		if guideHoldsSlot(memory, "local-send") {
+			t.Fatal("new request kept the queued send")
+		}
+		if got := memory.GetUnfinishedSlot(desktopUserID); got == nil || got.SlotID != "scratch" {
+			t.Fatalf("guide current = %#v, want scratch", got)
+		}
+		if active := memory.ActiveUnfinishedSlot(desktopUserID); active != nil {
+			t.Fatalf("guide bound a slot with no task directory: %#v", active)
+		}
+	})
+
+	t.Run("continuation reviews a queued guide send", func(t *testing.T) {
+		memory, h := newMemory()
+		memory.UpsertUnfinishedSlot(desktopUserID, guideSend())
+		memory.UpsertUnfinishedSlot(desktopUserID, scratch())
+		result := enter(h, memory, "把上次没发完的发出去")
+		if !result.Handled || result.Response == nil || result.Response.Error != "semantic_external_delivery_review_required" {
+			t.Fatalf("handled=%v resp=%#v", result.Handled, result.Response)
+		}
+		if !guideHoldsSlot(memory, "local-send") {
+			t.Fatal("continuation retired the queued send")
+		}
+		if got := memory.GetUnfinishedSlot(desktopUserID); got == nil || got.SlotID != "scratch" {
+			t.Fatalf("guide current = %#v, want scratch", got)
+		}
+	})
+}
+
+func TestGuideWakeLeavesThePersonsSend(t *testing.T) {
+	taskPath := `D:\tasks\lanxin`
+	owner := projectSessionOwnerID(taskPath)
+	wakeText := "[队友消息 / teammate messages — not from the person]\n- id=1 from=Bot 1 kind=blocked: 继续重试京东下单"
+	send := func() *agent.UnfinishedTaskSlot {
+		return &agent.UnfinishedTaskSlot{
+			SlotID:          "local-send",
+			UserID:          desktopUserID,
+			Status:          agent.UnfinishedTaskSlotStatusInterrupted,
+			Source:          agent.UnfinishedTaskSlotSourceInFlightRecovery,
+			LastTask:        "把报告发到邮箱",
+			LastToolName:    "mailbox_send",
+			SideEffectState: "external_uncertain",
+			RecoveryMode:    "requires_review",
+		}
+	}
+	newMemory := func() (*agent.ConversationMemory, *IMMessageHandler) {
+		t.Helper()
+		memory := agent.NewConversationMemory()
+		t.Cleanup(memory.Stop)
+		return memory, &IMMessageHandler{memory: memory}
+	}
+
+	t.Run("wake does not review or drop", func(t *testing.T) {
+		memory, h := newMemory()
+		memory.UpsertUnfinishedSlot(desktopUserID, send())
+		msg := &IMUserMessage{UserID: desktopUserID, Platform: "desktop", Lang: "zh", Text: wakeText, RequestID: "teammate-wake-1"}
+		result := h.resolveIMEntryContext(imEntryContextOptions{
+			Message:        msg,
+			Trimmed:        &wakeText,
+			UnfinishedSlot: memory.GetUnfinishedSlot(desktopUserID),
+		})
+		if result.Handled {
+			t.Fatalf("wake was answered with the delivery review: %#v", result.Response)
+		}
+		if !guideHoldsSlot(memory, "local-send") {
+			t.Fatal("wake retired the person's send")
+		}
+		resp, handled := h.maybeReturnUnfinishedSlotHint(*msg, wakeText, result.FreshTask, result.Decision, result.UnfinishedSlot)
+		if handled || resp != nil {
+			t.Fatalf("hint reviewed a teammate wake: handled=%v resp=%#v", handled, resp)
+		}
+		if !guideHoldsSlot(memory, "local-send") {
+			t.Fatal("hint retired the person's send")
+		}
+	})
+
+	t.Run("request id alone is enough", func(t *testing.T) {
+		memory, h := newMemory()
+		memory.UpsertUnfinishedSlot(desktopUserID, send())
+		text := "继续"
+		msg := &IMUserMessage{UserID: desktopUserID, Platform: "desktop", Text: text, RequestID: "teammate-wake-2"}
+		result := h.resolveIMEntryContext(imEntryContextOptions{
+			Message:        msg,
+			Trimmed:        &text,
+			UnfinishedSlot: memory.GetUnfinishedSlot(desktopUserID),
+		})
+		if result.Handled || !guideHoldsSlot(memory, "local-send") {
+			t.Fatalf("handled=%v send held=%v resp=%#v", result.Handled, guideHoldsSlot(memory, "local-send"), result.Response)
+		}
+	})
+
+	t.Run("wake files a foreign send", func(t *testing.T) {
+		memory, h := newMemory()
+		memory.UpsertUnfinishedSlot(desktopUserID, &agent.UnfinishedTaskSlot{
+			SlotID:          "foreign",
+			UserID:          desktopUserID,
+			Status:          agent.UnfinishedTaskSlotStatusInterrupted,
+			Source:          agent.UnfinishedTaskSlotSourceInFlightRecovery,
+			LastTask:        "给蓝信发消息",
+			ProjectPath:     taskPath,
+			LastToolName:    "im_message",
+			SideEffectState: "external_uncertain",
+			RecoveryMode:    "requires_review",
+		})
+		msg := &IMUserMessage{UserID: desktopUserID, Platform: "desktop", Text: wakeText, RequestID: "teammate-wake-3"}
+		result := h.resolveIMEntryContext(imEntryContextOptions{
+			Message:        msg,
+			Trimmed:        &wakeText,
+			UnfinishedSlot: memory.GetUnfinishedSlot(desktopUserID),
+		})
+		if result.Handled {
+			t.Fatalf("foreign send blocked the wake: %#v", result.Response)
+		}
+		if guideHoldsSlot(memory, "foreign") {
+			t.Fatal("guide kept the foreign send")
+		}
+		if got := memory.GetUnfinishedSlot(owner); got == nil || got.UserID != owner {
+			t.Fatalf("task slot = %#v", got)
+		}
+	})
+
+	t.Run("bound send stays through a wake", func(t *testing.T) {
+		memory, h := newMemory()
+		memory.UpsertUnfinishedSlot(desktopUserID, send())
+		if !memory.BindUnfinishedSlot(desktopUserID, "local-send") {
+			t.Fatal("bind failed")
+		}
+		loop := NewLoopContext("chat", 1, nil)
+		loop.Cancel()
+		resp := h.executePreparedIMEntry(preparedIMEntryExecutionOptions{
+			Message:             IMUserMessage{UserID: desktopUserID, Platform: "desktop", Text: "继续", RequestID: "teammate-wake-4"},
+			Trimmed:             "继续",
+			ProvidedLoopContext: loop,
+		})
+		if resp != nil && resp.Error == "semantic_external_delivery_review_required" {
+			t.Fatalf("wake was stopped by the bound send: %#v", resp)
+		}
+		got := memory.GetUnfinishedSlot(desktopUserID)
+		if got == nil || got.SlotID != "local-send" || got.Status != agent.UnfinishedTaskSlotStatusResumed {
+			t.Fatalf("wake changed the bound send: %#v", got)
+		}
+	})
+}
+
+func guideHoldsSlot(memory *agent.ConversationMemory, id string) bool {
+	for _, slot := range memory.UnfinishedSlots() {
+		if slot != nil && slot.UserID == desktopUserID && slot.SlotID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func assertGuideFiledForeignSlots(t *testing.T, memory *agent.ConversationMemory, owner string) {
+	t.Helper()
+	found := map[string]bool{}
+	for _, slot := range memory.UnfinishedSlots() {
+		if slot == nil || (slot.SlotID != "foreign" && slot.SlotID != "foreign-queued") {
+			continue
+		}
+		if slot.UserID == desktopUserID {
+			t.Fatalf("guide kept %s", slot.SlotID)
+		}
+		if slot.UserID != owner {
+			t.Fatalf("%s owner = %s, want %s", slot.SlotID, slot.UserID, owner)
+		}
+		found[slot.SlotID] = true
+	}
+	if !found["foreign"] || !found["foreign-queued"] {
+		t.Fatalf("task is missing a filed slot: %#v", found)
 	}
 }
 

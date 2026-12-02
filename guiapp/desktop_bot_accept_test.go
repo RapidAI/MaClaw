@@ -75,6 +75,7 @@ func TestWriteDesktopBotAckRetriesOnFallbackAndRejectsEcho(t *testing.T) {
 		desktopBotUnderstandLLM, desktopBotAckAttempts, desktopBotAckModels = prev, prevAttempts, prevModels
 	}()
 	desktopBotAckModels = func(*App) (corelib.MaclawLLMConfig, *corelib.MaclawLLMConfig) { return corelib.MaclawLLMConfig{}, nil }
+	app := newRoleTestApp(t, corelib.AppConfig{})
 	var mu sync.Mutex
 	var seen []desktopBotUnderstandRequest
 	// Every quick attempt parrots the message; only the person's model asked
@@ -88,7 +89,7 @@ func TestWriteDesktopBotAckRetriesOnFallbackAndRejectsEcho(t *testing.T) {
 		}
 		return "附件是文档。", nil
 	}
-	line, err := (&App{}).WriteDesktopBotAck(DesktopBotAckRequest{Kind: "accept", Message: ackPDF, Lang: "zh-Hans", Goal: "写知乎摘要", Persona: "码卡龙"})
+	line, err := app.WriteDesktopBotAck(DesktopBotAckRequest{Kind: "accept", Message: ackPDF, Lang: "zh-Hans", Goal: "写知乎摘要", Persona: "码卡龙"})
 	if err != nil || line != "收到《2608.06216-回答.pdf》，拿来写知乎摘要。" {
 		t.Fatalf("line %q err %v", line, err)
 	}
@@ -115,7 +116,7 @@ func TestWriteDesktopBotAckRetriesOnFallbackAndRejectsEcho(t *testing.T) {
 		mu.Unlock()
 		return "", errors.New("timeout")
 	}
-	if _, err := (&App{}).WriteDesktopBotAck(DesktopBotAckRequest{Kind: "supplement", Message: "x"}); err == nil {
+	if _, err := app.WriteDesktopBotAck(DesktopBotAckRequest{Kind: "supplement", Message: "x"}); err == nil {
 		t.Fatal("all-failed ack returned no error")
 	}
 	if len(tries) < 3 || !tries[len(tries)-1].hub {

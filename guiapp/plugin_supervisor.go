@@ -21,13 +21,8 @@ type goModuleRuntime struct {
 	trust      *plugin.TrustStore
 }
 
-// pluginsFeatureEnabled reports the go_module switch. Nil and false are off.
-func pluginsFeatureEnabled(cfg *corelib.AppConfig) bool {
-	return cfg != nil && cfg.PluginsEnabled != nil && *cfg.PluginsEnabled
-}
-
 // installedPluginCatalogSource is the live tool list the semantic catalog
-// attaches. Tests set it. Startup clears it while the switch is off.
+// attaches. Tests set it.
 var installedPluginCatalogSource func() ([]agentservice.PluginToolEntry, agentservice.PluginToolCaller)
 
 // pluginObserverNotify fires when an admitted host call is about to run.
@@ -39,15 +34,6 @@ var pluginObserverNotify func(phase, toolName, outcome string) bool
 // Each sidecar still has its own request timeout; this bound stops the
 // fan-out from waiting for them one after another.
 const pluginObserverFanout = 2 * time.Second
-
-func clearGoModuleHooks() {
-	installedPluginCatalogSource = nil
-	pluginObserverNotify = nil
-	pluginGrantTransport = nil
-	pluginPromptAsk = nil
-	pluginPromptHolders = nil
-	codingPluginGrants = nil
-}
 
 func (a *App) attachGoModuleRuntime(supervisor *plugin.GoModuleSupervisor) {
 	if supervisor == nil {
@@ -75,35 +61,10 @@ func (a *App) attachGoModuleRuntime(supervisor *plugin.GoModuleSupervisor) {
 	codingPluginGrants = supervisor.Grants
 }
 
-// applyGoModuleSwitch follows a live change of plugins_enabled.
-// Off stops every sidecar, drops kind=plugin catalog hooks, and asks the
-// preview to unload. On starts by the hash rule. Install directories stay.
-func (a *App) applyGoModuleSwitch(cfg *corelib.AppConfig) {
-	if !pluginsFeatureEnabled(cfg) {
-		clearGoModuleHooks()
-		if a != nil {
-			if sup := a.pluginSupervisor(); sup != nil {
-				sup.ReleaseInstalled()
-			}
-			a.emitGoPluginState("", "", "disabled")
-		}
-		return
-	}
-	if a == nil || a.pluginSupervisor() == nil {
-		if a != nil {
-			a.startGoModuleSupervisor(cfg)
-		}
-		return
-	}
-	a.attachGoModuleRuntime(a.pluginSupervisor())
-	a.syncInstalledGoModules(goModuleProjectPath(cfg))
-}
-
+// startGoModuleSupervisor boots the go_module sidecar supervisor and attaches
+// the catalog, observer, grant, and prompt hooks. It runs at startup; plugins
+// are always available. A project change re-syncs through syncInstalledGoModules.
 func (a *App) startGoModuleSupervisor(cfg *corelib.AppConfig) {
-	if !pluginsFeatureEnabled(cfg) {
-		clearGoModuleHooks()
-		return
-	}
 	// Tests install the catalog source themselves. Opening the user trust
 	// file here would write the real desktop store.
 	if testing.Testing() {

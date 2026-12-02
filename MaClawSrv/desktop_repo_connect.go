@@ -246,7 +246,7 @@ func desktopRepoAdmit(scope agentruntime.Scope, repo gitforge.Repo) error {
 			if turn.repoAll[repo.Service] || turn.repoPaths[repo.Service][strings.ToLower(repo.Path)] {
 				return nil
 			}
-			return fmt.Errorf("仓库 %s 不在这个 bot 的授权范围里", repo.Path)
+			return fmt.Errorf("仓库 %s 不在这个 MBot 的授权范围里", repo.Path)
 		}
 		return nil
 	}
@@ -256,7 +256,7 @@ func desktopRepoAdmit(scope agentruntime.Scope, repo gitforge.Repo) error {
 	if len(turn.repoPaths[repo.Service]) == 0 && !turn.repoAll[repo.Service] {
 		return fmt.Errorf("授权还没有选定仓库。先把 action=repos 的清单给这个人，他选定后用 action=grant，repos 填 owner/name，多个用逗号，或 * 表示这次授权能看到的全部")
 	}
-	return fmt.Errorf("仓库 %s 不在这个 bot 的授权范围里", repo.Path)
+	return fmt.Errorf("仓库 %s 不在这个 MBot 的授权范围里", repo.Path)
 }
 
 func desktopRepoAuthNote(bot, service string) string {

@@ -2,7 +2,6 @@ package guiapp
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -12,6 +11,7 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib"
+	"github.com/RapidAI/CodeClaw/corelib/agent/sshtool"
 	"github.com/RapidAI/CodeClaw/corelib/codingruntime"
 	"github.com/RapidAI/CodeClaw/corelib/remote"
 )
@@ -246,6 +246,48 @@ func (h *IMMessageHandler) ensureSSHManager() *remote.SSHSessionManager {
 }
 
 // toolSSH is the unified SSH tool entry point, dispatching by action.
+// sshToolDeps builds the shared-core dependency set for one GUI SSH tool
+// call. GUI-specific wiring is injected through the callbacks: background
+// loop registration, mirror watchers and panel refresh events. The action
+// implementations themselves live in corelib/agent/sshtool and are shared
+// with MaClawSrv and the TUI.
+func (h *IMMessageHandler) sshToolDeps(ownerID string, ownerPresent bool) sshtool.SSHToolDeps {
+	return sshtool.SSHToolDeps{
+		Manager:       h.ensureSSHManager(),
+		BGTaskMgr:     h.ensureSSHBGTaskMgr(),
+		PolicyOwnerID: ownerID,
+		OwnerPresent:  ownerPresent,
+		HostLoader:    h.loadSSHHosts,
+		OnConnected: func(session *remote.SSHManagedSession, cfg remote.SSHHostConfig) {
+			h.registerSSHBackgroundLoop(session, cfg)
+		},
+		OnClosed:        h.completeSSHBackgroundLoop,
+		OnExecIteration: h.bumpSSHLoopIteration,
+		OnBackgroundTaskSubmitted: func(taskID, owner string) {
+			h.emitAppEvent("background-loops-changed")
+			h.startSSHBackgroundTaskMirrorWatcher(taskID, owner)
+		},
+		OnTasksChanged: func() { h.emitAppEvent("background-loops-changed") },
+		OnTaskTerminal: func() { h.emitAppEvent("background-loops-changed") },
+	}
+}
+
+// ensureSSHBGTaskMgr lazily creates the background task manager with the
+// GUI mirror/persist directories, mirroring the original exec_background
+// lazy init.
+func (h *IMMessageHandler) ensureSSHBGTaskMgr() *remote.SSHBackgroundTaskManager {
+	if h.bgTaskMgr == nil {
+		h.bgTaskMgr = remote.NewSSHBackgroundTaskManager(h.ensureSSHManager())
+		if h.app != nil {
+			if persistDir := h.app.GetDataDir(); persistDir != "" {
+				h.bgTaskMgr.SetMirrorDir(filepath.Join(persistDir, "ssh_bg_task_mirrors"))
+				h.bgTaskMgr.SetPersistDir(persistDir)
+			}
+		}
+	}
+	return h.bgTaskMgr
+}
+
 func (h *IMMessageHandler) toolSSH(args map[string]interface{}) string {
 	actionText, _ := args["action"].(string)
 	action := classifySSHToolAction(actionText)
@@ -282,196 +324,13 @@ func (h *IMMessageHandler) toolSSH(args map[string]interface{}) string {
 }
 
 func (h *IMMessageHandler) sshConnect(args map[string]interface{}) string {
-	mgr := h.ensureSSHManager()
-	ownerID, hasRuntimeOwner := consumeRuntimePolicyOwnerIDFromToolArgsWithPresence(args)
-	if reason := sshMissingRuntimeOwnerReason(hasRuntimeOwner, ownerID); reason != "" {
-		return reason
-	}
-
-	host, _ := args["host"].(string)
-	user, _ := args["user"].(string)
-	label, _ := args["label"].(string)
-	password := sshStrArg(args, "password")
-
-	// Resolve pre-configured host by label.
-	if (host == "" || user == "") && label != "" {
-		if entry := h.resolveSSHHostByLabel(label); entry != nil {
-			host = entry.Host
-			user = entry.User
-			// The entry's secret is applied here and never written back into
-			// args: those are the model's tool call and may be replayed.
-			if password == "" {
-				password = entry.Password
-			}
-			if args["port"] == nil && entry.Port > 0 {
-				args["port"] = float64(entry.Port)
-			}
-			if s, _ := args["auth_method"].(string); s == "" && entry.AuthMethod != "" {
-				args["auth_method"] = entry.AuthMethod
-			}
-			if s, _ := args["key_path"].(string); s == "" && entry.KeyPath != "" {
-				args["key_path"] = entry.KeyPath
-			}
-			label = entry.Label
-		}
-	}
-
-	port := sshToolPort(args)
-	cfg := remote.SSHHostConfig{
-		Host:               host,
-		User:               user,
-		Port:               port,
-		AuthMethod:         sshStrArg(args, "auth_method"),
-		KeyPath:            sshStrArg(args, "key_path"),
-		Password:           password,
-		Label:              label,
-		HostKeyFingerprint: sshStrArg(args, "host_key_fingerprint"),
-	}
-	resolved, resolveErr := remote.ApplyOpenSSHClientConfig(cfg)
-	if resolveErr != nil {
-		return "SSH 连接失败: " + resolveErr.Error()
-	}
-	cfg = resolved
-	cfg.Defaults()
-	host, user = cfg.Host, cfg.User
-	if host == "" || user == "" {
-		return "错误: connect 需要 host 和 user 参数（或通过 label 引用已配置主机）"
-	}
-	captureHostKey, _ := args["capture_host_key"].(bool)
-	if captureHostKey && cfg.HostKeyFingerprint == "" {
-		// SSHSessionManager resolves this marker during the same authenticated
-		// handshake, then replaces it with the captured pin before it creates
-		// the session or enters the connection in the pool.
-		cfg.HostKeyFingerprintCapture = func(string) {}
-	}
-
-	// One connect decides and dials. The flight covers this endpoint, its
-	// configured label, and the open session those would attach, so a
-	// host-only connect and a label connect cannot both reconnect it.
-	// The label is the one left after alias resolution.
-	// force_new is the only request that skips the open session.
-	targetID := cfg.SSHHostID()
-	label = cfg.Label
-	forceNew, _ := args["force_new"].(bool)
-	capturing := captureHostKey && strings.TrimSpace(cfg.HostKeyFingerprint) == ""
-	var result string
-	mgr.DoExclusiveConnect(ownerID, targetID, label, cfg.HostKeyFingerprint, capturing, func() {
-		if !forceNew {
-			existing, reconnected, retiredID := mgr.AttachOpenSession(targetID, label, ownerID, cfg.HostKeyFingerprint, capturing)
-			if retiredID != "" {
-				h.completeSSHBackgroundLoop(retiredID)
-			}
-			if existing != nil {
-				h.registerSSHBackgroundLoop(existing, existing.HostConfig())
-				if !reconnected {
-					summary := existing.GetSummary()
-					result = fmt.Sprintf("复用已有 SSH 会话\n会话 ID: %s\n主机: %s\n状态: %s",
-						existing.ID, summary.HostID, summary.Status)
-					if summary.LastOutput != "" {
-						result += "\n\n最近输出: " + summary.LastOutput
-					}
-					result += "\n\n如该会话 exec 持续无响应：ssh(action=close, session_id=该会话) 后重新 connect，或 connect 传 force_new=true 强制新建"
-					return
-				}
-				time.Sleep(2 * time.Second)
-				if h.bgTaskMgr != nil {
-					h.bgTaskMgr.RediscoverOrphanTasksForOwner(existing.ID, ownerID)
-				}
-				preview := strings.Join(existing.PreviewTail(10), "\n")
-				result = fmt.Sprintf("复用已有 SSH 会话（已自动重连）\n会话 ID: %s\n主机: %s\n状态: running",
-					existing.ID, targetID)
-				if preview != "" {
-					result += "\n\n--- 重连后输出 ---\n" + preview
-				}
-				return
-			}
-		}
-		result = h.sshDialNewSession(mgr, cfg, args, ownerID, captureHostKey)
-	})
-	return result
-}
-
-func (h *IMMessageHandler) sshDialNewSession(mgr *remote.SSHSessionManager, cfg remote.SSHHostConfig, args map[string]interface{}, ownerID string, captureHostKey bool) string {
-	spec := remote.SSHSessionSpec{
-		HostConfig:     cfg,
-		InitialCommand: sshStrArg(args, "initial_command"),
-		Cols:           120,
-		Rows:           40,
-		OwnerID:        ownerID,
-	}
-
-	session, err := mgr.Create(spec)
-	if err != nil {
-		errMsg := fmt.Sprintf("SSH 连接失败: %v", err)
-		if classifySSHError(err) == sshErrorAuthentication {
-			if cfg.Password == "" {
-				errMsg += "\n\nSSH password was not provided; retry with password or key_path/auth_method."
-			} else {
-				errMsg += "\n\npassword was provided but authentication still failed; check that the password is correct"
-				if cfg.User == "root" {
-					// 2026-09-18 production: a "PasswordAuthentication yes" server
-					// still refused root password auth — PermitRootLogin governs
-					// root separately, and auth.log names the exact refusal.
-					errMsg += "\n\nfor root logins also check the SERVER side: PermitRootLogin / AllowUsers in sshd_config, and the exact refusal reason in /var/log/auth.log (Failed password = wrong password; not allowed = policy blocks root password login)"
-				}
-			}
-		}
-		return errMsg
-	}
-	if captureHostKey && cfg.HostKeyFingerprint == "" {
-		// Create resolves the capture before starting the PTY. The background
-		// loop must release and reconnect with that same pin.
-		cfg = session.HostConfig()
-		if cfg.HostKeyFingerprint == "" {
-			mgr.RemoveSession(session.ID)
-			return "SSH 连接失败：未能确认服务器主机标识"
-		}
-	}
-
-	// Register as a background task for GUI monitoring.
-	h.registerSSHBackgroundLoop(session, cfg)
-
-	// Wait for shell init.
-	time.Sleep(2 * time.Second)
-
-	// Layer 2: 在 SSH 连接成功后，扫描远程服务器上的 orphan 后台任务。
-	// 将仍在运行但本地注册表中没有的任务重新注册，避免 LLM 创建重复任务。
-	// 同步执行（在 shell init 后、返回结果前）避免与后续 exec 命令竞争 PTY。
-	activeTasks := 0
-	if h.bgTaskMgr != nil {
-		h.bgTaskMgr.RediscoverOrphanTasksForOwner(session.ID, ownerID)
-		// 统计当前 running 的后台任务数
-		for _, t := range h.bgTaskMgr.ListTasksForOwner(ownerID) {
-			if t.Status.IsActive() {
-				activeTasks++
-			}
-		}
-	}
-
-	preview := strings.Join(session.PreviewTail(20), "\n")
-
-	result := fmt.Sprintf("SSH 连接成功\n会话 ID: %s\n主机: %s\n状态: running",
-		session.ID, cfg.SSHHostID())
-	if activeTasks > 0 {
-		result += fmt.Sprintf("\n\n该服务器有 %d 个后台任务仍在运行，请先用 list_tasks 查看再决定是否需要新建任务。", activeTasks)
-	}
-	if preview != "" {
-		result += "\n\n--- 初始输出 ---\n" + preview
-	}
-	return result
+	ownerID, ownerPresent := consumeRuntimePolicyOwnerIDFromToolArgsWithPresence(args)
+	return sshtool.SSHConnect(h.sshToolDeps(ownerID, ownerPresent), args)
 }
 
 // findRunningSSHSession admits the session this owner, endpoint, and
 // host-key policy already has. An open PTY wins. A terminal session still
 // in the manager is that same id when nothing open matches. It does not dial.
-func (h *IMMessageHandler) findRunningSSHSession(mgr interface {
-	List() []*remote.SSHManagedSession
-}, hostID, label, ownerID, requestedPin string, capture bool) *remote.SSHManagedSession {
-	if mgr == nil {
-		return nil
-	}
-	return remote.SelectReusableSSHSession(mgr.List(), hostID, label, ownerID, requestedPin, capture)
-}
 
 // sshBoundSituationSessionIDs lists up to three live session ids this
 // principal would bind. The situation prompt and the catalog read the same
@@ -596,216 +455,14 @@ func sshForeignSessionReason(h *IMMessageHandler, sessionID, ownerID string, has
 }
 
 func (h *IMMessageHandler) sshExec(args map[string]interface{}) string {
-	ownerID, hasOwner := consumeRuntimePolicyOwnerIDFromToolArgsWithPresence(args)
-	if reason := sshMissingRuntimeOwnerReason(hasOwner, ownerID); reason != "" {
-		return reason
-	}
-	mgr := h.ensureSSHManager()
-
-	sessionID, _ := args["session_id"].(string)
-	command, _ := args["command"].(string)
-	if sessionID == "" || command == "" {
-		return "错误: exec 需要 session_id 和 command 参数"
-	}
-	if reason := sshForeignSessionReason(h, sessionID, ownerID, hasOwner); reason != "" {
-		return reason
-	}
-
-	// If the command contains characters that are likely to cause shell escaping
-	// issues in PTY mode (nested quotes, backslash sequences, heredoc markers),
-	// automatically wrap it in a base64-decoded eval to bypass escaping entirely.
-	actualCommand := command
-	if needsBase64Wrapping(command) {
-		b64 := base64.StdEncoding.EncodeToString([]byte(command))
-		actualCommand = fmt.Sprintf("eval \"$(echo '%s' | base64 -d)\"", b64)
-	}
-
-	// 自动升级：长时间命令且 wait_seconds 未显式设置大值时，自动转为后台模式
-	waitSec := 15
-	if w, ok := args["wait_seconds"].(float64); ok && w > 0 {
-		waitSec = int(w)
-	}
-	if remote.IsLongRunningCommand(command) && waitSec <= 30 {
-		// sshExec already consumed the owner. Put it back so the background
-		// task is recorded for the same principal that owns the session.
-		if hasOwner {
-			args[registeredToolPolicyOwnerIDField] = ownerID
-		}
-		return h.sshExecBackground(args)
-	}
-
-	session, ok := mgr.Get(sessionID)
-	if !ok {
-		return fmt.Sprintf("错误: SSH 会话 %s 不存在", sessionID)
-	}
-
-	reconnectNote := ""
-
-	// 检查会话是否已断开，如果是则自动重连
-	status, _ := mgr.GetSessionStatus(sessionID)
-	sessionDead := status == remote.SessionExited || status == remote.SessionError
-
-	if sessionDead {
-		if err := mgr.ReconnectByID(sessionID); err != nil {
-			return fmt.Sprintf("SSH 会话已断开，自动重连失败: %v\n\n建议使用 ssh(action=close, session_id=%s) 关闭此会话，然后重新 connect", err, sessionID)
-		}
-		reconnectNote = "连接已断开并自动重连\n"
-		time.Sleep(2 * time.Second)
-	}
-
-	h.registerSSHBackgroundLoop(session, session.Spec.HostConfig)
-	handleBefore := session.PTY()
-	linesBefore := session.LineCount()
-
-	if sessionDead {
-		if err := mgr.WriteInput(sessionID, actualCommand); err != nil {
-			return fmt.Sprintf("%s发送命令失败: %v", reconnectNote, err)
-		}
-	} else {
-		reconnected, err := mgr.WriteInputChecked(sessionID, actualCommand)
-		if err != nil {
-			return fmt.Sprintf("发送命令失败: %v", err)
-		}
-		if reconnected {
-			reconnectNote = "连接已断开并自动重连\n"
-			time.Sleep(2 * time.Second)
-		}
-	}
-	// A swapped PTY restarted the preview buffer at zero; a stale absolute
-	// baseline would silently hide the reply.
-	if session.PTY() != handleBefore {
-		linesBefore = session.LineCount()
-	}
-
-	if waitSec > 600 {
-		waitSec = 600
-	}
-	maxWait := time.Duration(waitSec) * time.Second
-
-	newLines, status := mgr.WaitForOutput(sessionID, linesBefore, maxWait)
-
-	output := strings.Join(newLines, "\n")
-
-	// 判断 exec 是否有效产出（排除 maclaw 系统消息）
-	hasOutput := false
-	for _, line := range newLines {
-		trimmed := strings.TrimSpace(line)
-		if trimmed != "" && !strings.HasPrefix(trimmed, "[maclaw]") {
-			hasOutput = true
-			break
-		}
-	}
-	if hasOutput {
-		mgr.RecordExecSuccess(sessionID)
-	} else {
-		failCount := mgr.RecordExecFailure(sessionID)
-		// 连续 3 次无输出，shell 可能被锁住。
-		// 尝试发送 Ctrl+C 中断 + 验证 shell 响应性。
-		if failCount >= 3 {
-			responsive := mgr.CheckShellResponsive(sessionID)
-			if !responsive {
-				// Shell 无响应，自动关闭并提示重建
-				mgr.RemoveSession(sessionID)
-				h.completeSSHBackgroundLoop(sessionID)
-				return fmt.Sprintf("SSH 会话 %s 连续 %d 次执行无响应，shell 可能被挂起的进程锁住。\n"+
-					"已自动关闭此会话。请使用 ssh(action=connect, ...) 重新建立连接。\n\n"+
-					"如果远程服务器上有挂起的进程（如 sqlite3），重连后可用 `kill` 命令清理",
-					sessionID, failCount)
-			}
-			// Ctrl+C 恢复了 shell，重置计数
-			mgr.RecordExecSuccess(sessionID)
-			output = "(前几次命令无响应，已发送 Ctrl+C 恢复 shell。请重新执行命令)"
-		}
-	}
-
-	if output == "" {
-		output = "(无新输出)"
-	} else {
-		// Keep the captured text intact. The tool-result projector spills
-		// anything past the terminal budget and can page it back; cutting
-		// head/tail here dropped the middle (uptime, disk, memory) for good.
-		output = stripLeadingCommandEcho(compactSSHPtyOutput(output), actualCommand)
-		if output == "" {
-			output = "(无新输出)"
-		}
-	}
-
-	// Update background loop iteration count.
-	h.registerSSHBackgroundLoop(session, session.Spec.HostConfig)
-	h.bumpSSHLoopIteration(sessionID)
-
-	return fmt.Sprintf("%s[%s] 状态: %s\n$ %s\n%s", reconnectNote, sessionID, string(status), command, output)
+	ownerID, ownerPresent := consumeRuntimePolicyOwnerIDFromToolArgsWithPresence(args)
+	return sshtool.SSHExec(h.sshToolDeps(ownerID, ownerPresent), args)
 }
 
 // sshExecBackground runs a long-running command in the background via nohup.
 func (h *IMMessageHandler) sshExecBackground(args map[string]interface{}) string {
-	ownerID, hasRuntimeOwner := consumeRuntimePolicyOwnerIDFromToolArgsWithPresence(args)
-	if reason := sshMissingRuntimeOwnerReason(hasRuntimeOwner, ownerID); reason != "" {
-		return reason
-	}
-	mgr := h.ensureSSHManager()
-	if h.bgTaskMgr == nil {
-		h.bgTaskMgr = remote.NewSSHBackgroundTaskManager(mgr)
-		if h.app != nil {
-			if persistDir := h.app.GetDataDir(); persistDir != "" {
-				h.bgTaskMgr.SetMirrorDir(filepath.Join(persistDir, "ssh_bg_task_mirrors"))
-				h.bgTaskMgr.SetPersistDir(persistDir)
-			}
-		}
-	}
-
-	sessionID, _ := args["session_id"].(string)
-	command, _ := args["command"].(string)
-	taskRole, _ := args["task_role"].(string)
-	if sessionID == "" || command == "" {
-		return "错误: exec_background 需要 session_id 和 command 参数"
-	}
-	if reason := sshForeignSessionReason(h, sessionID, ownerID, hasRuntimeOwner); reason != "" {
-		return reason
-	}
-
-	// Auto-reconnect if needed.
-	status, _ := mgr.GetSessionStatus(sessionID)
-	if status == remote.SessionExited || status == remote.SessionError {
-		if err := mgr.ReconnectByID(sessionID); err != nil {
-			return fmt.Sprintf("SSH 会话已断开，自动重连失败: %v", err)
-		}
-		time.Sleep(2 * time.Second)
-	}
-
-	if session, ok := mgr.Get(sessionID); ok {
-		h.registerSSHBackgroundLoop(session, session.Spec.HostConfig)
-	}
-
-	task, err := h.bgTaskMgr.SubmitWithOwner(sessionID, command, taskRole, ownerID)
-	if err != nil {
-		return fmt.Sprintf("提交后台任务失败: %v", err)
-	}
-
-	h.emitAppEvent("background-loops-changed")
-	h.bumpSSHLoopIteration(sessionID)
-	h.startSSHBackgroundTaskMirrorWatcher(task.TaskID, ownerID)
-
-	if task.Reused {
-		elapsed := time.Since(task.StartedAt).Round(time.Second)
-		return fmt.Sprintf("检测到相同命令的任务已在运行，复用已有任务（避免重复创建）\n"+
-			"任务 ID: %s\n"+
-			"命令: %s\n"+
-			"PID: %s\n"+
-			"已运行: %s\n\n"+
-			"使用 check_task (task_id=%s) 查看进度",
-			task.TaskID, task.Command, task.PID, elapsed, task.TaskID)
-	}
-
-	return fmt.Sprintf("后台任务已提交\n"+
-		"任务 ID: %s\n"+
-		"命令: %s\n"+
-		"日志文件: %s\n"+
-		"PID: %s\n"+
-		"状态: running\n\n"+
-		"使用 check_task (task_id=%s) 查看进度\n"+
-		"SSH 断连不影响任务执行，重连后可继续查看",
-		task.TaskID, task.Command, task.LogFile, task.PID, task.TaskID)
+	ownerID, ownerPresent := consumeRuntimePolicyOwnerIDFromToolArgsWithPresence(args)
+	return sshtool.SSHExecBackground(h.sshToolDeps(ownerID, ownerPresent), args)
 }
 
 func (h *IMMessageHandler) startSSHBackgroundTaskMirrorWatcher(taskID, ownerID string) {
@@ -880,45 +537,14 @@ func (h *IMMessageHandler) unregisterSSHBackgroundTaskMirrorWatcher(taskID strin
 
 // sshCheckTask checks the status and latest log output of a background task.
 func (h *IMMessageHandler) sshCheckTask(args map[string]interface{}) string {
-	if h.bgTaskMgr == nil {
-		return "错误: 无后台任务"
-	}
-	ownerID, hasRuntimeOwner := consumeRuntimePolicyOwnerIDFromToolArgsWithPresence(args)
-	if reason := sshMissingRuntimeOwnerReason(hasRuntimeOwner, ownerID); reason != "" {
-		return reason
-	}
-
-	taskID, _ := args["task_id"].(string)
-	if taskID == "" {
-		return "错误: check_task 需要 task_id 参数"
-	}
-	if err := authorizeSSHBackgroundTaskOwner(h.bgTaskMgr, taskID, ownerID); err != nil {
-		return fmt.Sprintf("check_task failed: %v", err)
-	}
-
-	tailLines := 50
-	if t, ok := args["tail_lines"].(float64); ok && t > 0 {
-		tailLines = int(t)
-	}
-
-	result, err := h.bgTaskMgr.CheckTaskForOwner(taskID, tailLines, ownerID)
-	if err != nil {
-		return fmt.Sprintf("check_task failed: %v%s", err, sshBackgroundTaskSnapshotForOwner(h.bgTaskMgr, taskID, ownerID))
-	}
-
-	h.emitAppEvent("background-loops-changed")
-	return formatSSHBackgroundTaskStatus(result)
+	ownerID, ownerPresent := consumeRuntimePolicyOwnerIDFromToolArgsWithPresence(args)
+	return sshtool.SSHCheckTask(h.sshToolDeps(ownerID, ownerPresent), args)
 }
 
 // sshWaitTask polls a background task until it reaches a terminal state or timeout.
 func (h *IMMessageHandler) sshWaitTask(args map[string]interface{}) string {
-	ownerID, hasRuntimeOwner := consumeRuntimePolicyOwnerIDFromToolArgsWithPresence(args)
-	if reason := sshMissingRuntimeOwnerReason(hasRuntimeOwner, ownerID); reason != "" {
-		return reason
-	}
-	return waitSSHBackgroundTaskForOwner(h.bgTaskMgr, args, ownerID, "error: no SSH background task manager", "error: wait_task requires task_id", func() {
-		h.emitAppEvent("background-loops-changed")
-	})
+	ownerID, ownerPresent := consumeRuntimePolicyOwnerIDFromToolArgsWithPresence(args)
+	return sshtool.SSHWaitTask(h.sshToolDeps(ownerID, ownerPresent), args)
 }
 
 func waitSSHBackgroundTask(bgTaskMgr *remote.SSHBackgroundTaskManager, args map[string]interface{}, noManagerMsg, missingTaskMsg string, onStatusChange func()) string {
@@ -1089,254 +715,48 @@ func truncateRunesMiddle(s string, prefixRunes, suffixRunes int) string {
 
 // sshListTasks lists all background tasks.
 func (h *IMMessageHandler) sshListTasks(args map[string]interface{}) string {
-	if h.bgTaskMgr == nil {
-		return "当前无后台任务"
-	}
-
-	ownerID, hasRuntimeOwner := consumeRuntimePolicyOwnerIDFromToolArgsWithPresence(args)
-	if reason := sshMissingRuntimeOwnerReason(hasRuntimeOwner, ownerID); reason != "" {
-		return reason
-	}
-
-	tasks := h.bgTaskMgr.ListTasksForOwner(ownerID)
-	if len(tasks) == 0 {
-		return "当前无后台任务"
-	}
-
-	rows := make([]string, 0, len(tasks))
-	for _, t := range tasks {
-		elapsed := time.Since(t.StartedAt).Round(time.Second)
-		statusStr := string(t.Status)
-		// 对于从磁盘恢复且超过 2 分钟未验证的 running 任务，标注状态待验证
-		if t.Status.IsActive() && !t.LastCheck.IsZero() && time.Since(t.LastCheck) > 2*time.Minute {
-			statusStr += " (状态待验证，请用 check_task 确认)"
-		}
-		var row strings.Builder
-		fmt.Fprintf(&row, "  - %s | PID: %s | 状态: %s | 已运行: %s\n    命令: %s\n",
-			t.TaskID, t.PID, statusStr, elapsed, t.Command)
-		if strings.TrimSpace(t.MirrorFile) != "" {
-			fmt.Fprintf(&row, "    local_mirror: %s\n", t.MirrorFile)
-		}
-		rows = append(rows, row.String())
-	}
-	if len(rows) == 0 {
-		return "当前无后台任务"
-	}
-	var sb strings.Builder
-	fmt.Fprintf(&sb, "后台任务（%d 个）:\n", len(rows))
-	for _, row := range rows {
-		sb.WriteString(row)
-	}
-	return sb.String()
+	ownerID, ownerPresent := consumeRuntimePolicyOwnerIDFromToolArgsWithPresence(args)
+	return sshtool.SSHListTasks(h.sshToolDeps(ownerID, ownerPresent))
 }
 
 // sshKillTask terminates a background task.
 func (h *IMMessageHandler) sshKillTask(args map[string]interface{}) string {
-	if h.bgTaskMgr == nil {
-		return "错误: 无后台任务"
-	}
-	ownerID, hasRuntimeOwner := consumeRuntimePolicyOwnerIDFromToolArgsWithPresence(args)
-	if reason := sshMissingRuntimeOwnerReason(hasRuntimeOwner, ownerID); reason != "" {
-		return reason
-	}
-
-	taskID, _ := args["task_id"].(string)
-	if taskID == "" {
-		return "错误: kill_task 需要 task_id 参数"
-	}
-	if err := authorizeSSHBackgroundTaskOwner(h.bgTaskMgr, taskID, ownerID); err != nil {
-		return fmt.Sprintf("终止任务失败: %v", err)
-	}
-
-	if err := h.bgTaskMgr.KillTaskForOwner(taskID, ownerID); err != nil {
-		return fmt.Sprintf("终止任务失败: %v", err)
-	}
-	h.emitAppEvent("background-loops-changed")
-	return fmt.Sprintf("后台任务 %s 已终止", taskID)
+	ownerID, ownerPresent := consumeRuntimePolicyOwnerIDFromToolArgsWithPresence(args)
+	return sshtool.SSHKillTask(h.sshToolDeps(ownerID, ownerPresent), args)
 }
 
 // sshSudoPrepare 预先获取 sudo token，使后续后台任务可以使用 sudo。
 func (h *IMMessageHandler) sshSudoPrepare(args map[string]interface{}) string {
-	if h.bgTaskMgr == nil {
-		return "错误: 后台任务管理器未初始化"
-	}
-
-	sessionID, _ := args["session_id"].(string)
-	if sessionID == "" {
-		return "错误: sudo_prepare 需要 session_id 参数"
-	}
-	ownerID, hasOwner := consumeRuntimePolicyOwnerIDFromToolArgsWithPresence(args)
-	if reason := sshMissingRuntimeOwnerReason(hasOwner, ownerID); reason != "" {
-		return reason
-	}
-	if reason := sshForeignSessionReason(h, sessionID, ownerID, hasOwner); reason != "" {
-		return reason
-	}
-
-	ok, msg := h.bgTaskMgr.EnsureSudoToken(sessionID)
-	if ok {
-		return fmt.Sprintf("%s", msg)
-	}
-	return fmt.Sprintf("%s", msg)
+	ownerID, ownerPresent := consumeRuntimePolicyOwnerIDFromToolArgsWithPresence(args)
+	return sshtool.SSHSudoPrepare(h.sshToolDeps(ownerID, ownerPresent), args)
 }
 
 // sshUpload uploads a local file/directory to the remote server via SFTP.
 func (h *IMMessageHandler) sshUpload(args map[string]interface{}) string {
-	mgr := h.ensureSSHManager()
-	sessionID, _ := args["session_id"].(string)
-	localPath, _ := args["local_path"].(string)
-	remotePath, _ := args["remote_path"].(string)
-	if sessionID == "" || localPath == "" || remotePath == "" {
-		return "错误: upload 需要 session_id、local_path 和 remote_path 参数"
-	}
-	ownerID, hasOwner := consumeRuntimePolicyOwnerIDFromToolArgsWithPresence(args)
-	if reason := sshMissingRuntimeOwnerReason(hasOwner, ownerID); reason != "" {
-		return reason
-	}
-	if reason := sshForeignSessionReason(h, sessionID, ownerID, hasOwner); reason != "" {
-		return reason
-	}
-	result, err := mgr.SFTPTransfer(sessionID, "upload", localPath, remotePath)
-	if err != nil {
-		return fmt.Sprintf("上传失败: %v", err)
-	}
-	return fmt.Sprintf("上传完成: %s → %s\n%s", localPath, remotePath, result)
+	ownerID, ownerPresent := consumeRuntimePolicyOwnerIDFromToolArgsWithPresence(args)
+	return sshtool.SSHUpload(h.sshToolDeps(ownerID, ownerPresent), args)
 }
 
 // sshDownload downloads a remote file/directory to local via SFTP.
 func (h *IMMessageHandler) sshDownload(args map[string]interface{}) string {
-	mgr := h.ensureSSHManager()
-	sessionID, _ := args["session_id"].(string)
-	localPath, _ := args["local_path"].(string)
-	remotePath, _ := args["remote_path"].(string)
-	if sessionID == "" || localPath == "" || remotePath == "" {
-		return "错误: download 需要 session_id、local_path 和 remote_path 参数"
-	}
-	ownerID, hasOwner := consumeRuntimePolicyOwnerIDFromToolArgsWithPresence(args)
-	if reason := sshMissingRuntimeOwnerReason(hasOwner, ownerID); reason != "" {
-		return reason
-	}
-	if reason := sshForeignSessionReason(h, sessionID, ownerID, hasOwner); reason != "" {
-		return reason
-	}
-	result, err := mgr.SFTPTransfer(sessionID, "download", localPath, remotePath)
-	if err != nil {
-		return fmt.Sprintf("下载失败: %v", err)
-	}
-	return fmt.Sprintf("下载完成: %s → %s\n%s", remotePath, localPath, result)
+	ownerID, ownerPresent := consumeRuntimePolicyOwnerIDFromToolArgsWithPresence(args)
+	return sshtool.SSHDownload(h.sshToolDeps(ownerID, ownerPresent), args)
 }
 
 func (h *IMMessageHandler) sshList(args map[string]interface{}) string {
-	if h.sshMgr == nil {
-		return "当前无活跃 SSH 会话"
-	}
-	ownerID, hasOwner := consumeRuntimePolicyOwnerIDFromToolArgsWithPresence(args)
-	if reason := sshMissingRuntimeOwnerReason(hasOwner, ownerID); reason != "" {
-		return reason
-	}
-
-	sessions := h.sshMgr.List()
-	var visible []*remote.SSHManagedSession
-	for _, s := range sessions {
-		if s == nil || (hasOwner && !remote.SSHSessionOwnerMatches(s.OwnerID, ownerID)) {
-			continue
-		}
-		visible = append(visible, s)
-	}
-	if len(visible) == 0 {
-		return "当前无活跃 SSH 会话"
-	}
-
-	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("SSH 会话（%d 个）:\n", len(visible)))
-	for _, s := range visible {
-		summary := s.GetSummary()
-		sb.WriteString(fmt.Sprintf("  - %s | %s | 状态: %s\n",
-			s.ID, summary.HostLabel, summary.Status))
-	}
-
-	poolStats := h.sshMgr.Pool().Stats()
-	if hasOwner {
-		visibleHosts := make(map[string]struct{}, len(visible))
-		for _, s := range visible {
-			if hostID := s.GetSummary().HostID; hostID != "" {
-				visibleHosts[hostID] = struct{}{}
-			}
-		}
-		for hostID := range poolStats {
-			if _, ok := visibleHosts[hostID]; !ok {
-				delete(poolStats, hostID)
-			}
-		}
-	}
-	if len(poolStats) > 0 {
-		sb.WriteString("连接池:\n")
-		for hostID, ref := range poolStats {
-			sb.WriteString(fmt.Sprintf("  - %s (引用: %d)\n", hostID, ref))
-		}
-	}
-	return sb.String()
+	ownerID, ownerPresent := consumeRuntimePolicyOwnerIDFromToolArgsWithPresence(args)
+	return sshtool.SSHList(h.sshToolDeps(ownerID, ownerPresent))
 }
 
 func (h *IMMessageHandler) sshClose(args map[string]interface{}) string {
-	if h.sshMgr == nil {
-		return "错误: SSH 会话管理器未初始化"
-	}
-
-	sessionID, _ := args["session_id"].(string)
-	if sessionID == "" {
-		return "错误: close 需要 session_id 参数"
-	}
-	ownerID, hasOwner := consumeRuntimePolicyOwnerIDFromToolArgsWithPresence(args)
-	if reason := sshMissingRuntimeOwnerReason(hasOwner, ownerID); reason != "" {
-		return reason
-	}
-	if reason := sshForeignSessionReason(h, sessionID, ownerID, hasOwner); reason != "" {
-		return reason
-	}
-
-	// 先尝试发送 SIGKILL 终止远程进程（忽略错误，会话可能已断开）
-	_ = h.sshMgr.Kill(sessionID)
-
-	// 从 sessions map 中移除会话并关闭 handle，
-	// 确保后续 sshConnect 不会复用这个已关闭的会话。
-	h.sshMgr.RemoveSession(sessionID)
-
-	// Complete the corresponding background loop.
-	h.completeSSHBackgroundLoop(sessionID)
-
-	return fmt.Sprintf("SSH 会话 %s 已关闭", sessionID)
+	ownerID, ownerPresent := consumeRuntimePolicyOwnerIDFromToolArgsWithPresence(args)
+	return sshtool.SSHClose(h.sshToolDeps(ownerID, ownerPresent), args)
 }
 
 // sshCloseAll closes all running SSH sessions.
 func (h *IMMessageHandler) sshCloseAll(args map[string]interface{}) string {
-	if h.sshMgr == nil {
-		return "当前无 SSH 会话"
-	}
-	ownerID, hasOwner := consumeRuntimePolicyOwnerIDFromToolArgsWithPresence(args)
-	if reason := sshMissingRuntimeOwnerReason(hasOwner, ownerID); reason != "" {
-		return reason
-	}
-	sessions := h.sshMgr.List()
-	running := make([]*remote.SSHManagedSession, 0, len(sessions))
-	for _, s := range sessions {
-		if s == nil || (hasOwner && !remote.SSHSessionOwnerMatches(s.OwnerID, ownerID)) {
-			continue
-		}
-		summary := s.GetSummary()
-		if sshSessionStatusOpen(remote.SessionStatus(summary.Status)) {
-			running = append(running, s)
-		}
-	}
-	if len(running) == 0 {
-		return "当前无运行中的 SSH 会话"
-	}
-	for _, s := range running {
-		_ = h.sshMgr.Kill(s.ID)
-		h.sshMgr.RemoveSession(s.ID)
-		h.completeSSHBackgroundLoop(s.ID)
-	}
-	return fmt.Sprintf("已关闭 %d 个 SSH 会话", len(running))
+	ownerID, ownerPresent := consumeRuntimePolicyOwnerIDFromToolArgsWithPresence(args)
+	return sshtool.SSHCloseAll(h.sshToolDeps(ownerID, ownerPresent))
 }
 
 // ---------------------------------------------------------------------------

@@ -11,6 +11,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/llm"
 	"github.com/RapidAI/CodeClaw/corelib/tooldef"
+	"github.com/RapidAI/CodeClaw/corelib/toolresult"
 )
 
 type toolArgumentProjectingCallbacks struct {
@@ -139,5 +140,82 @@ func TestRunLoopProjectsArgumentsWithoutChangingExecutionInput(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("history delta omitted the projected tool call")
+	}
+}
+
+func TestRepairToolCallArgumentsRestoresOnlyProjectedValues(t *testing.T) {
+	const original = `{"pattern":"desktop_type"}`
+	const wrapper = `{"_context_compressed":true,"preview":"wrapped"}`
+	repair := func(args string) (string, bool) {
+		if args == wrapper {
+			return original, true
+		}
+		return "", false
+	}
+	calls := []llm.ToolCall{{
+		ID:       "call-1",
+		Function: llm.ToolCallFunction{Name: "ripgrep", Arguments: wrapper},
+	}, {
+		ID:       "call-2",
+		Function: llm.ToolCallFunction{Name: "read_file", Arguments: `{"path":"a.go"}`},
+	}}
+	got := RepairToolCallArguments(calls, repair).([]llm.ToolCall)
+	if got[0].Function.Arguments != original {
+		t.Fatalf("projected arguments = %s", got[0].Function.Arguments)
+	}
+	if got[1].Function.Arguments != `{"path":"a.go"}` {
+		t.Fatalf("real arguments changed: %s", got[1].Function.Arguments)
+	}
+	if calls[0].Function.Arguments != wrapper {
+		t.Fatal("repair mutated the input slice")
+	}
+
+	asMaps := []interface{}{map[string]interface{}{
+		"id": "call-1",
+		"function": map[string]interface{}{
+			"name":      "ripgrep",
+			"arguments": wrapper,
+		},
+	}}
+	repaired := RepairToolCallArguments(asMaps, repair).([]interface{})
+	fn := repaired[0].(map[string]interface{})["function"].(map[string]interface{})
+	if fn["arguments"] != original {
+		t.Fatalf("map arguments = %#v", fn["arguments"])
+	}
+	if asMaps[0].(map[string]interface{})["function"].(map[string]interface{})["arguments"] != wrapper {
+		t.Fatal("repair mutated the input map")
+	}
+}
+
+func TestHealProjectedToolCallArgumentsKeepsTheSpillFooter(t *testing.T) {
+	const original = `{"pattern":"desktop_type"}`
+	const wrapper = `{"_context_compressed":true,"preview":"wrapped"}`
+	calls := []llm.ToolCall{{
+		ID:       "call-1",
+		Function: llm.ToolCallFunction{Name: "ripgrep", Arguments: wrapper},
+	}}
+	history := []ConversationEntry{
+		{Role: "assistant", ToolCalls: calls},
+		{Role: "tool", ToolCallID: "call-1", Content: "missing pattern"},
+		{Role: "tool", ToolCallID: "call-2", Content: "ok"},
+	}
+	HealProjectedToolCallArguments(history, func(args string) (string, string, bool) {
+		if args == wrapper {
+			return original, "spill-1", true
+		}
+		return "", "", false
+	})
+	if got := history[0].ToolCalls.([]llm.ToolCall)[0].Function.Arguments; got != original {
+		t.Fatalf("arguments = %s", got)
+	}
+	if calls[0].Function.Arguments != wrapper {
+		t.Fatal("heal mutated the input slice")
+	}
+	content, _ := history[1].Content.(string)
+	if !strings.Contains(content, "missing pattern") || !strings.Contains(content, "id: spill-1") || !strings.Contains(content, toolresult.HandleFooterMarker) {
+		t.Fatalf("tool result = %q", content)
+	}
+	if history[2].Content != "ok" {
+		t.Fatalf("unrelated tool result changed: %#v", history[2].Content)
 	}
 }

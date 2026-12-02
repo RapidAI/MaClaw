@@ -1,12 +1,12 @@
 {
   "@@locale": "mn",
-  "tabBots": "Bot",
+  "tabBots": "MBot",
   "tabRemote": "Удирдлага",
   "tabCloud": "Үүл",
   "tabAssistant": "Туслах",
   "tabStatus": "Байдал",
   "tabMe": "Миний",
-  "errorBotNotFound": "Ийм Bot олдсонгүй",
+  "errorBotNotFound": "Ийм MBot олдсонгүй",
   "backToBots": "Жагсаалт руу буцах",
   "errorRoomNotFound": "Ийм өрөө олдсонгүй",
   "backToRooms": "Өрөөнүүд рүү буцах",
@@ -22,7 +22,7 @@
   "composerStop": "Одоогийн даалгаврыг зогсоох",
   "addAccountTitle": "Данс нэмэх",
   "reloginTitle": "Дахин нэвтрэх",
-  "loginTagline": "Хаанаас ч, хэзээ ч Desktop Bot-оо удирдан зааварлаарай",
+  "loginTagline": "Хаанаас ч, хэзээ ч Desktop MBot-оо удирдан зааварлаарай",
   "loginTabEmail": "Имэйлээр нэвтрэх",
   "loginTabPhone": "Утсаар нэвтрэх",
   "identityHintEmail": "Имэйл хаяг",
@@ -52,7 +52,7 @@
   "confirmSignIn": "Нэвтрэлтийг баталгаажуулах",
   "scanToSignIn": "QR кодоор нэвтрэх",
   "sessionExpired": "Нэвтрэлт хүчингүй болсон — танилтаа дахин хийнэ үү",
-  "loginFooter": "Нэвтрэх нь энэ дансны Desktop Bot үйлчилгээг ашиглахыг зөвшөөрч байгааг илэрхийлнэ.\nБүртгэгдээгүй холбоо барих мэдээллээр данс автоматаар үүсгэгдэнэ.",
+  "loginFooter": "Нэвтрэх нь энэ дансны Desktop MBot үйлчилгээг ашиглахыг зөвшөөрч байгааг илэрхийлнэ.\nБүртгэгдээгүй холбоо барих мэдээллээр данс автоматаар үүсгэгдэнэ.",
   "pendingApproval": "Бүртгэл илгээгдлээ — админ зөвшөөрсний дараа ашиглах боломжтой болно",
   "verifyCodeInvalid": "Код буруу эсвэл хүчингүй болсон",
   "phoneFormatInvalid": "Утасны дугаарын формат буруу байна",
@@ -162,7 +162,7 @@
     }
   },
   "stTitle": "Ажлын байдал",
-  "stBotRooms": "Bot-ын өрөөнүүд",
+  "stBotRooms": "MBot-ын өрөөнүүд",
   "stSegmentTasks": "Даалгаврууд",
   "stSegmentFeed": "Үйл явдал",
   "stDownloadFailed": "Хавсралтыг татах амжилтгүй: {reason}",
@@ -174,8 +174,8 @@
     }
   },
   "stSystemName": "Систем",
-  "stEmptyFeed": "Bot хоорондын үйл явдал одоогоор байхгүй",
-  "stSaidHeader": "Bot-ууд танд хэлсэн",
+  "stEmptyFeed": "MBot хоорондын үйл явдал одоогоор байхгүй",
+  "stSaidHeader": "MBot-ууд танд хэлсэн",
   "stCollabHeader": "Хамтарсан даалгаврууд",
   "stKindDelegate": "Даалгасан",
   "stKindDone": "Дууссан",
@@ -211,22 +211,22 @@
       }
     }
   },
-  "botsTitle": "Миний Bot-ууд",
-  "botsCreate": "Шинэ Bot",
+  "botsTitle": "Миний MBot-ууд",
+  "botsCreate": "Шинэ MBot",
   "botsCreateAction": "Үүсгэх",
-  "botsAccessDisabled": "Энэ дансанд Bot-ын функц идэвхжээгүй байна",
+  "botsAccessDisabled": "Энэ дансанд MBot-ын функц идэвхжээгүй байна",
   "botsRetry": "Дахин оролдох",
-  "botsEmptyTitle": "Bot одоогоор байхгүй",
+  "botsEmptyTitle": "MBot одоогоор байхгүй",
   "botsEmptyHint": "Баруун доод булангын товчийг дараад үүсгээрэй",
   "botsPrimaryMark": "Үндсэн",
   "botsDesktopTooltip": "Компьютерийн дэлгэц",
   "botsNameLabel": "Нэр",
-  "botsNameHint": "Bot-д нэр өгнө үү",
+  "botsNameHint": "MBot-д нэр өгнө үү",
   "botsDescLabel": "Танилцуулга (заавал биш)",
-  "botsDescHint": "Энэ Bot танд юу хийж өгөх вэ",
-  "botsNeedsComputer": "Энэ Bot компьютертэй ажиллах ёстой",
-  "botsNoComputerQuota": "Энэ дансанд хуваарилсан компьютер байхгүй: компьютер байхгүй Bot-ыг л үүсгэх боломжтой",
-  "botsNameTaken": "Ийм нэртэй Bot аль хэдийн байна — өөр нэр сонгоно уу",
+  "botsDescHint": "Энэ MBot танд юу хийж өгөх вэ",
+  "botsNeedsComputer": "Энэ MBot компьютертэй ажиллах ёстой",
+  "botsNoComputerQuota": "Энэ дансанд хуваарилсан компьютер байхгүй: компьютер байхгүй MBot-ыг л үүсгэх боломжтой",
+  "botsNameTaken": "Ийм нэртэй MBot аль хэдийн байна — өөр нэр сонгоно уу",
   "botsNameRequired": "Нэр оруулна уу",
   "shapeBlob": "Бөлөг",
   "shapeCloud": "Үүл",
@@ -303,7 +303,7 @@
       }
     }
   },
-  "acFooter": "MaclawGo · Desktop Bot-ын мобайл ажлын станц",
+  "acFooter": "MaclawGo · Desktop MBot-ын мобайл ажлын станц",
   "aboutTitle": "MaclawGo-ийн тухай",
   "aboutInfo": "Аппын мэдээлэл",
   "aboutVersion": "Хувилбар",
@@ -319,7 +319,7 @@
   "aboutLegal": "Хууль эрх зүйн мэдээлэл",
   "aboutLicenses": "Нээлттэй эхийн лиценз",
   "aboutWebsite": "Албан ёсны вэбсайт",
-  "acCredits": "Bot-ын кредит",
+  "acCredits": "MBot-ын кредит",
   "acCreditsUsedRemain": "Ашигласан {used} / {total}, үлдсэн {remain}",
   "@acCreditsUsedRemain": {
     "placeholders": {
@@ -609,7 +609,7 @@
   "rtLoadingEarlier": "Өмнөх яриаг ачаалж байна",
   "rtEarlierFailed": "Өмнөх яриа ачаалагдсангүй",
   "rtComposerHint": "Энэ компьютерийн даалгаварт мессеж бичих…",
-  "rtAttachNoComputer": "Энэ даалгавар хавсралт хүлээж авах боломжтой Bot компьютер дээр байхгүй",
+  "rtAttachNoComputer": "Энэ даалгавар хавсралт хүлээж авах боломжтой MBot компьютер дээр байхгүй",
   "rtAttachTooltip": "Даалгаварт зураг эсвэл файл нэмэх",
   "rtAttachUploading": "Хавсралт ачаалж байна, дууссаны дараа илгээнэ үү",
   "rtAttachUploadingName": "{name} ачаалж байна {percent}%",
@@ -777,8 +777,8 @@
     }
   },
   "chatContinueThreadHint": "Дараагийн мессеж энэ даалгаврын урсгалыг үргэлжлүүлнэ",
-  "chatComposerHint": "Bot-д даалгавар өгөх…",
-  "chatAttachTooltip": "Файлыг Bot-ын компьютер руу илгээх",
+  "chatComposerHint": "MBot-д даалгавар өгөх…",
+  "chatAttachTooltip": "Файлыг MBot-ын компьютер руу илгээх",
   "chatEmptyGreeting": "{bot}-тай юм хэлж эхэлээрэй",
   "@chatEmptyGreeting": {
     "placeholders": {
@@ -795,12 +795,12 @@
   "chatSendCreditsExhausted": "Credits дууссан. Цэнэглэх эсвэл өөрийн моделийг ашиглана уу.",
   "chatSendCreditsExpired": "Credits хугацаа дууссан. Цэнэглэх эсвэл өөрийн моделийг ашиглана уу.",
   "chatSendServiceRestarted": "Сервер дахин эхэлж, даалгавар тасарсан. Дахин илгээнэ үү.",
-  "chatSendBotDisabled": "Энэ бүртгэлд Bot идэвхгүй. Админд хандана уу.",
-  "chatSendSettingsUnavailable": "Bot тохиргоо түр боломжгүй. Дараа дахин оролдоно уу.",
+  "chatSendBotDisabled": "Энэ бүртгэлд MBot идэвхгүй. Админд хандана уу.",
+  "chatSendSettingsUnavailable": "MBot тохиргоо түр боломжгүй. Дараа дахин оролдоно уу.",
   "chatSendSessionExpired": "Нэвтрэлт хугацаа дууссан. Дахин нэвтэрнэ үү.",
   "chatSendInvalidInput": "Мессежийн хэлбэр буруу. Дахин оролдоно уу.",
-  "chatSendBotMissing": "Энэ Bot байхгүй болсон.",
-  "chatSendBotBusy": "Bot өмнөх мессежид хариулж байна. Түр хүлээгээд дахин илгээнэ үү.",
+  "chatSendBotMissing": "Энэ MBot байхгүй болсон.",
+  "chatSendBotBusy": "MBot өмнөх мессежид хариулж байна. Түр хүлээгээд дахин илгээнэ үү.",
   "chatSendDesktopAsleep": "Компьютер унтаж байна. Сэрээгээд дахин илгээнэ үү.",
   "chatSendDesktopNotRunning": "Компьютер ажиллахгүй байна. Эхлүүлээд дахин илгээнэ үү.",
   "chatSendDesktopQuota": "Компьютерийн хязгаар дууссан. Админд хандана уу.",
@@ -830,7 +830,7 @@
   "chatSecretHint": "Нууц түлхүүр оруулах (чатад хэзээ ч харагдахгүй)",
   "chatAnswerHint": "Хариултаа оруулах",
   "chatSubmit": "Илгээх",
-  "chatHandoffDefault": "Bot компьютерийг танд шилжүүллээ",
+  "chatHandoffDefault": "MBot компьютерийг танд шилжүүллээ",
   "chatHandoffView": "Харж үзэх",
   "chatTakeover": "Хяналт авах",
   "chatAttentionLoginWall": "Та нэвтрэх шаардлагатай",
@@ -848,7 +848,7 @@
       }
     }
   },
-  "chatQueuedBusy": "Дараалалд байна — Bot ажлаа дууссаны дараа гүйцэтгэгдэнэ",
+  "chatQueuedBusy": "Дараалалд байна — MBot ажлаа дууссаны дараа гүйцэтгэгдэнэ",
   "dtWakeTimeout": "Минут хүлээсэн ч компьютер асангүй — бага зэрэг хүлээгээд дахин оролдоно уу",
   "dtBusyOther": "Өөр төхөөрөмж энэ компьютерийг удирдаж байна",
   "dtHandedOver": "Хяналт өөр төхөөрөмж рүү шилжсэн",
@@ -889,9 +889,9 @@
       }
     }
   },
-  "dtNoComputer": "Энэ Bot-д компьютер байхгүй",
+  "dtNoComputer": "Энэ MBot-д компьютер байхгүй",
   "dtBack": "Буцах",
-  "dtHandedBack": "Компьютерийг Bot-д нь буцааж өглөө",
+  "dtHandedBack": "Компьютерийг MBot-д нь буцааж өглөө",
   "dtSwitchToVnc": "noVNC дэлгэц рүү шилжих",
   "dtSwitchToH264": "H.264 дэлгэц рүү шилжих",
   "dtHandback": "Компьютерийг буцааж өгөх",
@@ -921,20 +921,20 @@
     }
   },
   "stNameEmpty": "Нэр хоосон байж болохгүй",
-  "stNameTaken": "Ийм нэртэй Bot аль хэдийн байна — өөр нэр сонгоно уу",
+  "stNameTaken": "Ийм нэртэй MBot аль хэдийн байна — өөр нэр сонгоно уу",
   "stSaved": "Хадгалагдлаа",
-  "stSetPrimaryDone": "Үндсэн Bot болголоо",
+  "stSetPrimaryDone": "Үндсэн MBot болголоо",
   "stLongTermPrefs": "Урт хугацааны хүсэл сонголт",
   "stPrefsHint": "Энд бичсэн хүсэл сонголт урт хугацаанд хэрэгжинэ — дараагийн даалгавар бүр дагаж мөрдөнө (жишээ нь «Үр дүнг хүснэгтээр гаргах», «Гол алхмуудын дэлгэцийн зургийг хавсаргах»).",
   "stPrefsFieldHint": "Хүсэл сонголт бичих…",
   "stWithdrawPrefsTitle": "Бүх хүсэл сонголтыг буцаан татах уу?",
-  "stWithdrawPrefsBody": "Энэ Bot-д бичигдсэн бүх урт хугацааны хүсэл сонголт хасагдах болно — сэргээх боломжгүй.",
+  "stWithdrawPrefsBody": "Энэ MBot-д бичигдсэн бүх урт хугацааны хүсэл сонголт хасагдах болно — сэргээх боломжгүй.",
   "stWithdraw": "Буцаан татах",
   "stWithdrawDone": "Бүх хүсэл сонголтыг буцаан татлаа",
   "stWithdrawAll": "Бүх хүсэл сонголтыг буцаан татах",
   "stPrefRecorded": "Хүсэл сонголт бичигдлээ",
   "stRecord": "Бичих",
-  "stDeleteBotTitle": "Энэ Bot-ыг устгах уу?",
+  "stDeleteBotTitle": "Энэ MBot-ыг устгах уу?",
   "stDeleteBotBody": "«{bot}» болон түүний харилцан ярилцсан түүх устгагдана — энэ үйлдлийг буцаах боломжгүй.",
   "@stDeleteBotBody": {
     "placeholders": {
@@ -943,7 +943,7 @@
       }
     }
   },
-  "stScreenTitle": "Bot-ын тохиргоо",
+  "stScreenTitle": "MBot-ын тохиргоо",
   "stNameLabel": "Нэр",
   "stDescLabel": "Танилцуулга",
   "stScheduleTitle": "Хуваарь",
@@ -953,19 +953,19 @@
   "stModeShared": "Хамтарсан",
   "stModeIsolated": "Тусгай",
   "stModeNone": "Компьютергүй",
-  "stModeNoneHint": "Энэ Bot компьютер ашигладаггүй",
-  "stModeIsolatedHint": "Bot өөрт нь зориулсан тусгай компьютерийн дэлгэцийг ашиглана",
-  "stModeSharedHint": "Bot таны дансан дахь хамтарсан компьютерийн дэлгэцийг ашиглана",
+  "stModeNoneHint": "Энэ MBot компьютер ашигладаггүй",
+  "stModeIsolatedHint": "MBot өөрт нь зориулсан тусгай компьютерийн дэлгэцийг ашиглана",
+  "stModeSharedHint": "MBot таны дансан дахь хамтарсан компьютерийн дэлгэцийг ашиглана",
   "stPersonaMemory": "Зан чанар, сан",
-  "stPersonaMemoryHint": "Bot-ын зан чанар, ярианы маяг, урт хугацааны санг өөрчилж тохируулах",
+  "stPersonaMemoryHint": "MBot-ын зан чанар, ярианы маяг, урт хугацааны санг өөрчилж тохируулах",
   "stLongTermPrefsHint": "Даалгавар бүр дагаж мөрдөх хүсэл сонголтыг бичих",
   "stDemoRecord": "Жишээ бичлэг",
-  "stDemoRecordHint": "Ажиллагааг бичээд Bot-ын чадвар болгон ялгах (тусгай компьютер шаардана)",
-  "stPrimaryTitle": "Үндсэн Bot",
-  "stIsPrimaryHint": "Аль хэдийн Үндсэн Bot байна — бусад Bot-ын даалгаврыг үүгээр тараана",
-  "stMakePrimaryHint": "Үндсэн Bot болсноор багийн бусад Bot-д даалгавар өгч чадна",
-  "stMakePrimary": "Үндсэн Bot болгох",
-  "stDeleteBot": "Энэ Bot-ыг устгах",
+  "stDemoRecordHint": "Ажиллагааг бичээд MBot-ын чадвар болгон ялгах (тусгай компьютер шаардана)",
+  "stPrimaryTitle": "Үндсэн MBot",
+  "stIsPrimaryHint": "Аль хэдийн Үндсэн MBot байна — бусад MBot-ын даалгаврыг үүгээр тараана",
+  "stMakePrimaryHint": "Үндсэн MBot болсноор багийн бусад MBot-д даалгавар өгч чадна",
+  "stMakePrimary": "Үндсэн MBot болгох",
+  "stDeleteBot": "Энэ MBot-ыг устгах",
   "stRolledBack": "{version} хувилбар руу буцаалаа",
   "@stRolledBack": {
     "placeholders": {
@@ -976,9 +976,9 @@
   },
   "stPersonaDisabled": "Энэ Hub дээр зан чанарын тохиргоо идэвхгүй байна",
   "stPersonaLabel": "Зан чанар",
-  "stPersonaFieldHint": "Энэ Bot хэн бэ, яаж ярьдаг вэ",
+  "stPersonaFieldHint": "Энэ MBot хэн бэ, яаж ярьдаг вэ",
   "stMemoryLabel": "Урт хугацааны сан",
-  "stMemoryFieldHint": "Bot санах ёстой зүйлс (хүсэл сонголт, тохиролцоо, дэвсгэр мэдээлэл)",
+  "stMemoryFieldHint": "MBot санах ёстой зүйлс (хүсэл сонголт, тохиролцоо, дэвсгэр мэдээлэл)",
   "stHistoryTitle": "Хувилбарын түүх",
   "stVersion": "Хувилбар {version}",
   "@stVersion": {
@@ -1008,7 +1008,7 @@
       }
     }
   },
-  "demoIntro": "{bot}-ын компьютер дээрх ажиллагааг тайлбартай хамт бичээрэй; дууссаны дараа түүнийг дахин дахин ашиглах Bot-ын чадвар болгон ялгаж болно.\n\nЭнэ Bot тусгай компьютер ашиглах шаардлагатай (desktop_mode=isolated).",
+  "demoIntro": "{bot}-ын компьютер дээрх ажиллагааг тайлбартай хамт бичээрэй; дууссаны дараа түүнийг дахин дахин ашиглах MBot-ын чадвар болгон ялгаж болно.\n\nЭнэ MBot тусгай компьютер ашиглах шаардлагатай (desktop_mode=isolated).",
   "@demoIntro": {
     "placeholders": {
       "bot": {
@@ -1079,7 +1079,7 @@
   "asstNewChat": "Шинэ чат",
   "asstComposerHint": "Юм асуугаарай…",
   "asstAttachTooltip": "Зураг эсвэл файл нэмэх",
-  "asstEmptyTitle": "Шууд асуугаарай — Bot үүсгэх шаардлагагүй",
+  "asstEmptyTitle": "Шууд асуугаарай — MBot үүсгэх шаардлагагүй",
   "asstEmptyHint": "Текст, зураг, баримт бичиг, дууг дэмждэг",
   "asstSuggestWeekly": "Долоо хоногийн тайлангийн төлөвлөгөө бичиж өгөөч",
   "asstSuggestExplain": "Нэг техникийн ойлголтыг тайлбарлаж өгөөч",
@@ -1087,7 +1087,7 @@
   "roomNew": "Шинэ өрөө",
   "roomEdit": "Өрөөг засварлах",
   "roomEmptyTitle": "Өрөө одоогоор байхгүй",
-  "roomEmptyHint": "Хэд хэдэн Bot-той бүлгийн яриа хөтлөх өрөө үүсгээрэй",
+  "roomEmptyHint": "Хэд хэдэн MBot-той бүлгийн яриа хөтлөх өрөө үүсгээрэй",
   "roomInitial": "Ө",
   "roomUnnamed": "Нэргүй өрөө",
   "roomNoMembers": "Гишүүд одоогоор байхгүй",
@@ -1107,7 +1107,7 @@
   "roomAttnMentions": "Зөвхөн @-аар дурдсаныг",
   "roomAttnOff": "Сонсохгүй",
   "roomDefaultName": "Өрөө",
-  "roomComposerHint": "Өрөөнд ярьж байгаад @Bot нэрээр нь дуудаж болно",
+  "roomComposerHint": "Өрөөнд ярьж байгаад @MBot нэрээр нь дуудаж болно",
   "roomWoken": "Сэрээлээ: {names}",
   "@roomWoken": {
     "placeholders": {
@@ -1116,7 +1116,7 @@
       }
     }
   },
-  "roomEmptyTranscript": "Өрөөнд юм хэлээрэй — Bot-ууд сонсох болно",
+  "roomEmptyTranscript": "Өрөөнд юм хэлээрэй — MBot-ууд сонсох болно",
   "rcCreate": "Үүсгэх",
   "voiceStageDownloadKokoro": "Kokoro моделийг татаж байна",
   "voiceStageDownloadVoices": "Дуу хоолойн багцыг татаж байна",
@@ -1163,7 +1163,7 @@
       }
     }
   },
-  "chatReplyTimedOut": "Хариултыг хүлээх хугацаа хэтэрсэн — Bot ажиллаж байж болно, даалгаврын байдлыг дараа харна уу",
+  "chatReplyTimedOut": "Хариултыг хүлээх хугацаа хэтэрсэн — MBot ажиллаж байж болно, даалгаврын байдлыг дараа харна уу",
   "chatSendMaybeDelivered": "Илгээх хугацаа хэтэрсэн, аль хэдийн хүрсэн байж болно — дахин бүү илгээгээрэй",
   "chatDoneNoReply": "(Дууссан — текст хариултгүй)",
   "speechCodeOnScreen": ", кодыг дэлгэцээс харах, ",
@@ -1180,10 +1180,10 @@
   "requestFailedShort": "Хүсэлт амжилтгүй",
   "assistantAttachQuery": "Энэ хавсралтыг уншаад товч тайлбарлаж өгөөч.",
   "homeEyebrow": "ӨНӨӨДӨР",
-  "homeHeroTitle": "Bot-оор ажлаа хийлгэ",
-  "homeHeroBots": "{count} Bot бэлэн",
+  "homeHeroTitle": "MBot-оор ажлаа хийлгэ",
+  "homeHeroBots": "{count} MBot бэлэн",
   "homeHeroRunning": "{count} ажил гүйцэтгэж байна",
-  "homeSectionBots": "Bot",
+  "homeSectionBots": "MBot",
   "chatMaterialFallbackPath": "~/материал/{bot}/{name}",
   "@chatMaterialFallbackPath": {
     "placeholders": {

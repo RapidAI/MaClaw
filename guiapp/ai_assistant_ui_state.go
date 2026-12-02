@@ -64,7 +64,7 @@ func (a *App) LoadAIAssistantUIState() (AIAssistantUIState, error) {
 	}
 	// Bootstrapping conversation memory can apply a data-directory change.
 	// Keep that work outside aiAssistantUIStateMu, which the reset path also uses.
-	a.injectStartupRecoveryCard(&state)
+	recoveryChanged := a.injectStartupRecoveryCard(&state)
 	aiAssistantUIStateMu.Lock()
 	if currentPath := a.aiAssistantUIStateDBPath(); currentPath != path {
 		aiAssistantUIStateMu.Unlock()
@@ -73,6 +73,21 @@ func (a *App) LoadAIAssistantUIState() (AIAssistantUIState, error) {
 	if err := a.windowAIAssistantUIStateLocked(&state, false); err != nil {
 		aiAssistantUIStateMu.Unlock()
 		return AIAssistantUIState{Messages: []map[string]interface{}{}, Prompts: []string{}, StoragePath: path}, err
+	}
+	// Windowing merges the archive back in. A foreign slot copied there
+	// would pin the local guide again, so strip after the merge. The
+	// returned transcript is what the guide renders.
+	if retargetForeignUnfinishedSlots(&state) {
+		recoveryChanged = true
+	}
+	if recoveryChanged {
+		storedPath := state.StoragePath
+		state.StoragePath = ""
+		state.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+		if err := a.saveAIAssistantUIStateLocked(state); err != nil {
+			log.Printf("[paths] ai_assistant_ui_state retarget save: %v", err)
+		}
+		state.StoragePath = storedPath
 	}
 	state.StoragePath = path
 	log.Printf("[paths] ai_assistant_ui_state load path=%q messages=%d archived=%d prompts=%d boundary=%q", path, len(state.Messages), state.ArchivedCount, len(state.Prompts), state.ContextBoundaryMessageID)
@@ -83,13 +98,24 @@ func (a *App) LoadAIAssistantUIState() (AIAssistantUIState, error) {
 // injectStartupRecoveryCard projects a durable crash-recovery slot into the
 // existing unfinished-task card UI. It never sends an LLM request and never
 // replays a tool call; the user must explicitly choose a card action.
-func (a *App) injectStartupRecoveryCard(state *AIAssistantUIState) {
+func (a *App) injectStartupRecoveryCard(state *AIAssistantUIState) bool {
 	if a == nil || state == nil {
-		return
+		return false
 	}
+	// A slot recorded for the local owner can still name another task.
+	// Strip it off the local transcript before the "already projected"
+	// scan, or the wake bubble keeps the card and the real task never
+	// receives one.
+	changed := retargetForeignUnfinishedSlots(state)
 	mem := a.ensureConversationMemory()
 	if mem == nil {
-		return
+		return changed
+	}
+	// The card's session and the slot's owner have to be the same session.
+	// A resume on the task looks the slot up there; leaving it on the guide
+	// makes that click a no-op and blocks the guide's own turns.
+	if adoptForeignRecoverySlots(mem) {
+		changed = true
 	}
 	slots := make([]*agent.UnfinishedTaskSlot, 0)
 	for _, candidate := range mem.UnfinishedSlots() {
@@ -103,7 +129,7 @@ func (a *App) injectStartupRecoveryCard(state *AIAssistantUIState) {
 		slots = append(slots, candidate)
 	}
 	if len(slots) == 0 {
-		return
+		return changed
 	}
 	// UnfinishedSlots traverses sharded maps, so impose a stable order before
 	// projecting cards into the persisted UI timeline.
@@ -133,12 +159,170 @@ func (a *App) injectStartupRecoveryCard(state *AIAssistantUIState) {
 			"id":             "startup-recovery-" + slot.SlotID,
 			"role":           "assistant",
 			"content":        buildUnfinishedSlotHint(slot),
-			"sessionKey":     strings.TrimSpace(slot.UserID),
+			"sessionKey":     startupRecoverySessionKey(slot),
 			"unfinishedSlot": payload,
 			"timestamp":      time.Now().UnixMilli(),
 		})
+		changed = true
 	}
 	normalizeAIAssistantUIState(state)
+	return changed
+}
+
+// startupRecoverySessionKey is the transcript that should show the card.
+// A slot already filed under a project owner stays there. A local owner
+// with another task's directory is filed on that task. The process
+// default workspace, and a slot with no directory, stay on the local guide.
+func startupRecoverySessionKey(slot *agent.UnfinishedTaskSlot) string {
+	if slot == nil {
+		return desktopUserID
+	}
+	userID := strings.TrimSpace(slot.UserID)
+	if userID == "" {
+		userID = desktopUserID
+	}
+	if userID != desktopUserID {
+		return userID
+	}
+	return unfinishedSlotOwnerForGuide(userID, slot.ProjectPath)
+}
+
+// unfinishedSlotOwnerForGuide is the session that owns a recovery record.
+// A guide turn that names another task's directory files the slot there.
+// The process default workspace, and a slot with no directory, stay on the guide.
+func unfinishedSlotOwnerForGuide(userID, projectPath string) string {
+	owner := strings.TrimSpace(userID)
+	if owner == "" {
+		owner = desktopUserID
+	}
+	if owner != desktopUserID {
+		return owner
+	}
+	if projectOwner := recoveryProjectSessionOwner(projectPath); projectOwner != "" && projectOwner != owner {
+		return projectOwner
+	}
+	return owner
+}
+
+// recoveryProjectSessionOwner is the project session for a slot directory.
+// Empty, and the process default workspace, are local work. A managed
+// task's workspace sandbox belongs to the task directory above it.
+func recoveryProjectSessionOwner(projectPath string) string {
+	path := normalizeProjectSessionPath(projectPath)
+	if path == "" || isProcessDefaultWorkspacePath(path) {
+		return ""
+	}
+	if strings.EqualFold(filepath.Base(path), "workspace") {
+		parent := normalizeProjectSessionPath(filepath.Dir(path))
+		if parent != "" && parent != "." && !isProcessDefaultWorkspacePath(parent) && !strings.EqualFold(filepath.Base(parent), "workspace") {
+			path = parent
+		}
+	}
+	if path == "" || isProcessDefaultWorkspacePath(path) {
+		return ""
+	}
+	return projectSessionOwnerID(path)
+}
+
+// adoptForeignRecoverySlots files a guide-owned slot onto the task its
+// directory names. The guide is the new-task wizard, so it does not keep
+// another task's recovery record. A slot with no task directory stays.
+func adoptForeignRecoverySlots(mem *agent.ConversationMemory) bool {
+	if mem == nil {
+		return false
+	}
+	changed := false
+	for _, slot := range mem.UnfinishedSlots() {
+		if slot == nil || strings.TrimSpace(slot.SlotID) == "" {
+			continue
+		}
+		from := strings.TrimSpace(slot.UserID)
+		if from == "" {
+			from = desktopUserID
+		}
+		if from != desktopUserID {
+			continue
+		}
+		owner := unfinishedSlotOwnerForGuide(from, slot.ProjectPath)
+		if owner == "" || owner == from {
+			continue
+		}
+		slot.UserID = owner
+		mem.UpsertUnfinishedSlot(owner, slot)
+		mem.DismissUnfinishedSlot(from, slot.SlotID)
+		log.Printf("[UnfinishedSlot] filed guide slot %s on %s (project=%q)", slot.SlotID, owner, slot.ProjectPath)
+		changed = true
+	}
+	return changed
+}
+
+// retargetForeignUnfinishedSlots keeps another task's recovery card off
+// the local guide. A dedicated recovery notice moves to that task. Any
+// other local message, including a teammate-wake bubble, only loses the
+// slot field so the bubble stays where it was written. Returns whether a
+// message changed.
+func retargetForeignUnfinishedSlots(state *AIAssistantUIState) bool {
+	if state == nil {
+		return false
+	}
+	changed := false
+	for _, message := range state.Messages {
+		if message == nil {
+			continue
+		}
+		sessionKey, _ := message["sessionKey"].(string)
+		sessionKey = strings.TrimSpace(sessionKey)
+		if sessionKey != "" && sessionKey != desktopUserID {
+			continue
+		}
+		raw, ok := message["unfinishedSlot"].(map[string]interface{})
+		if !ok || raw == nil {
+			continue
+		}
+		owner := recoveryProjectSessionOwner(unfinishedSlotProjectPath(raw))
+		if owner == "" {
+			continue
+		}
+		if dedicatedRecoveryCard(message) {
+			if sessionKey != owner {
+				message["sessionKey"] = owner
+				changed = true
+			}
+			continue
+		}
+		delete(message, "unfinishedSlot")
+		changed = true
+	}
+	return changed
+}
+
+func unfinishedSlotProjectPath(raw map[string]interface{}) string {
+	if path, ok := raw["projectPath"].(string); ok && strings.TrimSpace(path) != "" {
+		return path
+	}
+	if path, ok := raw["project_path"].(string); ok {
+		return path
+	}
+	return ""
+}
+
+func dedicatedRecoveryCard(message map[string]interface{}) bool {
+	id, _ := message["id"].(string)
+	if strings.HasPrefix(strings.TrimSpace(id), "startup-recovery-") {
+		return true
+	}
+	role, _ := message["role"].(string)
+	if strings.TrimSpace(role) != "assistant" {
+		return false
+	}
+	content, _ := message["content"].(string)
+	content = strings.TrimSpace(content)
+	// A blank assistant bubble is not a recovery card. Moving it would take
+	// a placeholder, or a tool-only reply, off the transcript that wrote it.
+	// The slot field is stripped by the caller; only the hint sentence moves.
+	return strings.HasPrefix(content, "检测到未完成任务") ||
+		strings.HasPrefix(content, "偵測到未完成任務") ||
+		strings.HasPrefix(content, "Detected an unfinished task")
 }
 
 func startupRecoverySlotPayload(slot *agent.UnfinishedTaskSlot) map[string]interface{} {

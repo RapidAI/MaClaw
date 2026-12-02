@@ -581,6 +581,7 @@ button:active{transform:scale(.985)}
   --icon-monitor:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='4' y='5' width='16' height='11' rx='2'/%3E%3Cpath d='M8 19h8'/%3E%3Cpath d='M12 16v3'/%3E%3C/svg%3E");
   --icon-console:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='4' y='5' width='16' height='14' rx='2'/%3E%3Cpath d='m8 9 3 3-3 3'/%3E%3Cpath d='M13 15h3'/%3E%3C/svg%3E");
   --icon-book:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 5h9l5 5v9H5z'/%3E%3Cpath d='M14 5v5h5'/%3E%3Cpath d='M8 13h8'/%3E%3Cpath d='M8 16h5'/%3E%3C/svg%3E");
+  --icon-help:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M9.1 9a3 3 0 0 1 5.8 1c0 2-3 2-3 4'/%3E%3Cpath d='M12 18h.01'/%3E%3C/svg%3E");
   --feature-icon:var(--icon-spark);
   --tab-icon:var(--icon-home);
 }
@@ -639,6 +640,7 @@ button:active{transform:scale(.985)}
 [data-icon="monitor"]{--feature-icon:var(--icon-monitor)}
 [data-icon="console"]{--feature-icon:var(--icon-console)}
 [data-icon="book"]{--feature-icon:var(--icon-book)}
+[data-icon="help"]{--feature-icon:var(--icon-help)}
 .item-title[data-icon]{position:relative;min-height:28px;padding-left:38px;display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0}
 .item-title[data-icon]::before{content:"";position:absolute;left:0;top:50%;transform:translateY(-50%);width:28px;height:28px;margin:0;border-radius:8px;background-color:#eef5ff;background-image:var(--feature-icon);background-repeat:no-repeat;background-position:center;background-size:16px 16px;border:1px solid #dbe7ff;box-shadow:none;opacity:1;display:block;pointer-events:none}
 .item-title[data-icon]::after{content:none;display:none}
@@ -942,3 +944,86 @@ button{white-space:nowrap}
   #tab-notifications .notif-field-grid,#tab-notifications .notif-language-options{grid-template-columns:minmax(0,1fr)}
   #tab-notifications .notif-editor-header{align-items:flex-start;flex-direction:column}
 }
+
+/* ==========================================================================
+   Online help admin tab: hero runtime card, two-column configuration and
+   knowledge workspace. Presentation only; every control keeps its id and
+   handler so the tab contract is unchanged.
+   ========================================================================== */
+.main[data-active-tab="onlinehelp"],#tab-onlinehelp{--tab-icon:var(--icon-help)}
+/* The base theme pins --tab-icon on .head h3 itself; re-pin it here or the panel keeps the fallback chart glyph. */
+#tab-onlinehelp .head h3{--tab-icon:var(--icon-help)}
+#tab-onlinehelp>.head .desc{max-width:760px;line-height:1.55}
+/* An empty hint is an absent message: no leftover boxes on the page. */
+#tab-onlinehelp .hint:empty{display:none}
+/* In-flight controls (enable/sync can wait on the mirror fetch for tens of seconds). */
+#tab-onlinehelp .is-busy{opacity:.62;cursor:progress}
+#tab-onlinehelp input,#tab-onlinehelp select{height:36px;font-size:13px}
+#tab-onlinehelp textarea{font-size:12.5px;line-height:1.6;resize:vertical}
+
+/* Runtime card: enable switch, gate callout, and a labelled status block. */
+#tab-onlinehelp .oh-runtime{gap:12px;padding:15px 17px;border-radius:10px;background:linear-gradient(180deg,#fff 0%,#fbfdff 100%)}
+#tab-onlinehelp .oh-runtime-row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+#tab-onlinehelp .oh-switch-row{display:inline-flex;align-items:center;gap:12px;margin:0;cursor:pointer}
+#tab-onlinehelp .oh-switch-row input[type="checkbox"]{position:relative;flex:0 0 auto;width:38px;height:22px;margin:0;min-height:22px;border:0;border-radius:999px;appearance:none;-webkit-appearance:none;background:#cbd5e1;cursor:pointer;transition:background-color .16s ease}
+#tab-onlinehelp .oh-switch-row input[type="checkbox"]::after{content:"";position:absolute;top:2px;left:2px;width:18px;height:18px;border-radius:999px;background:#fff;box-shadow:0 1px 3px rgba(15,23,42,.22);transition:transform .16s ease}
+#tab-onlinehelp .oh-switch-row input[type="checkbox"]:checked{background:#2563eb}
+#tab-onlinehelp .oh-switch-row input[type="checkbox"]:checked::after{transform:translateX(16px)}
+#tab-onlinehelp .oh-switch-row input[type="checkbox"]:disabled{opacity:.5;cursor:not-allowed}
+#tab-onlinehelp .oh-switch-copy{display:grid;gap:2px;min-width:0}
+#tab-onlinehelp .oh-switch-copy span{font-size:13.5px;font-weight:750;color:#243244;line-height:1.3}
+#tab-onlinehelp .oh-switch-copy small{font-size:11px;font-weight:500;line-height:1.45;color:#64748b}
+#tab-onlinehelp .oh-runtime-actions .btn-ghost{height:32px;min-height:32px;padding:0 12px;font-size:12px}
+#tab-onlinehelp .oh-gate{margin-top:2px;padding:10px 13px;border:1px solid #f2d3a6;border-radius:9px;background:#fff8e8;color:#8a5b13;font-size:12px;line-height:1.55}
+#tab-onlinehelp .oh-status-block{display:grid;gap:6px;margin-top:2px;padding:12px 14px;border:1px solid #e3e8f0;border-radius:10px;background:#f8fafc}
+#tab-onlinehelp .oh-status-label{font-size:10px;font-weight:800;letter-spacing:.07em;text-transform:uppercase;color:#64748b}
+#tab-onlinehelp .oh-status-line{font-size:12px;line-height:1.6;color:#475569;overflow-wrap:anywhere}
+#tab-onlinehelp .oh-status-line::before{content:"";display:inline-block;width:8px;height:8px;margin-right:8px;border-radius:999px;background:#94a3b8;vertical-align:1px}
+#tab-onlinehelp .oh-status-line.is-ok{color:#334155}
+#tab-onlinehelp .oh-status-line.is-ok::before{background:#16a34a;box-shadow:0 0 0 3px rgba(22,163,74,.14)}
+#tab-onlinehelp .oh-status-line.is-error{color:#b42318}
+#tab-onlinehelp .oh-status-line.is-error::before{background:#dc2626;box-shadow:0 0 0 3px rgba(220,38,38,.13)}
+
+/* Workspace: configuration on the left, knowledge on the right. */
+#tab-onlinehelp .oh-grid{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(320px,.95fr);gap:13px;margin-top:12px;align-items:start}
+#tab-onlinehelp .oh-settings,#tab-onlinehelp .oh-knowledge{gap:10px;padding:15px 17px;border-radius:10px}
+#tab-onlinehelp .oh-section-head{margin-bottom:2px;padding-bottom:11px;border-bottom:1px solid var(--line)}
+#tab-onlinehelp .oh-field-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:11px 12px}
+#tab-onlinehelp .oh-span2{grid-column:1 / -1}
+#tab-onlinehelp .oh-field-grid label{margin-bottom:5px;font-size:11px}
+#tab-onlinehelp .oh-field-grid .hint{padding:8px 10px;font-size:11px;line-height:1.5;border-radius:8px;margin-top:6px}
+#tab-onlinehelp .oh-actions{margin-top:2px}
+#tab-onlinehelp .oh-actions .btn-primary{height:36px;min-height:36px;padding:0 18px;font-size:13px}
+#tab-onlinehelp .oh-avatar-row{display:flex;align-items:center;gap:9px}
+#tab-onlinehelp .oh-avatar-row input{flex:1;min-width:0}
+#tab-onlinehelp .oh-avatar-preview{flex:0 0 40px;width:40px;height:40px;border-radius:10px;border:1px solid #dbe7ff;background:#f8fbff;overflow:hidden}
+#tab-onlinehelp .oh-avatar-preview img{width:100%;height:100%;object-fit:cover;display:block}
+#tab-onlinehelp .oh-avatar-preview[hidden]{display:none}
+#tab-onlinehelp .oh-check-row{display:flex;align-items:center;gap:8px;margin:9px 0 0;font-size:12px;font-weight:650;color:#30364a;cursor:pointer}
+#tab-onlinehelp .oh-check-row input{width:15px;height:15px;min-height:15px;margin:0;accent-color:#2563eb}
+
+/* Knowledge column: add-form inset and rich source rows. */
+#tab-onlinehelp .oh-add-panel{display:grid;gap:10px;margin-top:2px;padding:13px 14px;border:1px solid #e1e8f1;border-radius:10px;background:#f8fafc}
+#tab-onlinehelp .oh-add-panel label{margin-bottom:5px;font-size:11px}
+#tab-onlinehelp .oh-add-panel .hint{margin-top:2px;padding:8px 10px;font-size:11px;line-height:1.5;border-radius:8px}
+#tab-onlinehelp .oh-add-panel textarea{min-height:96px}
+#tab-onlinehelp .oh-add-panel .actions{margin-top:0;gap:8px}
+#tab-onlinehelp .oh-add-panel .actions button{height:33px;min-height:33px;padding:0 14px;font-size:12px}
+#tab-onlinehelp .oh-add-divider{height:1px;margin:1px 0;background:#e1e8f1}
+#tab-onlinehelp .oh-knowledge-list{display:grid;gap:8px;margin-top:2px}
+#tab-onlinehelp .oh-knowledge-item{display:flex;align-items:center;gap:11px;padding:11px 12px;border:1px solid #e1e8f1;border-radius:10px;background:#fff;transition:border-color .15s ease,box-shadow .15s ease}
+#tab-onlinehelp .oh-knowledge-item:hover{border-color:#c6d4e8;box-shadow:0 4px 12px rgba(23,34,54,.05)}
+#tab-onlinehelp .oh-kind{flex:0 0 34px;width:34px;height:34px;border-radius:9px;display:grid;place-items:center;background:#eef5ff;border:1px solid #dbe7ff;color:#1d4ed8}
+#tab-onlinehelp .oh-kind::before{content:"";width:16px;height:16px;background-color:currentColor;-webkit-mask-image:var(--icon-clipboard);mask-image:var(--icon-clipboard);-webkit-mask-repeat:no-repeat;mask-repeat:no-repeat;-webkit-mask-position:center;mask-position:center;-webkit-mask-size:16px 16px;mask-size:16px 16px}
+#tab-onlinehelp .oh-kind.is-file{background:#f1f5f9;border-color:#e2e8f0;color:#475569}
+#tab-onlinehelp .oh-kind.is-file::before{-webkit-mask-image:var(--icon-file);mask-image:var(--icon-file)}
+#tab-onlinehelp .oh-knowledge-main{min-width:0;flex:1;display:grid;gap:3px}
+#tab-onlinehelp .oh-knowledge-row{display:flex;align-items:center;gap:7px;min-width:0}
+#tab-onlinehelp .oh-knowledge-row strong{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:700;color:#243244}
+#tab-onlinehelp .oh-knowledge-row .badge{flex:0 0 auto;padding:2px 8px;font-size:10px}
+#tab-onlinehelp .oh-knowledge-meta{font-size:11px;color:#64748b;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#tab-onlinehelp .oh-delete{flex:0 0 auto;height:30px;min-height:30px;padding:0 10px;font-size:12px}
+#tab-onlinehelp .oh-empty{padding:24px 14px;border:1px dashed #cbd5e1;border-radius:10px;background:#f8fafc;color:#64748b;font-size:12.5px;line-height:1.55;text-align:center}
+@media (max-width:1100px){#tab-onlinehelp .oh-grid{grid-template-columns:1fr}}
+@media (max-width:680px){#tab-onlinehelp .oh-field-grid{grid-template-columns:1fr}#tab-onlinehelp .oh-runtime-row{align-items:flex-start;flex-direction:column}}
+@media (prefers-reduced-motion:reduce){#tab-onlinehelp .oh-knowledge-item,#tab-onlinehelp .oh-switch-row input[type="checkbox"]{transition:none}}

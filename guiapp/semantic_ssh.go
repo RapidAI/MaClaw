@@ -29,6 +29,11 @@ const (
 	// same adapter: the schema admits host/credentials so the model can open a
 	// session (or reuse the live one) instead of executing a command.
 	semanticTrustedSSHConnectImplementation = "trusted-ssh-connect-v1"
+	// semanticTrustedSSHSelectImplementation is the several-session variant.
+	// The model names one live session, or passes host to open another.
+	// Exec and connect stay one-session catalogs; select is the third mode,
+	// never combined with them in one catalog build.
+	semanticTrustedSSHSelectImplementation = "trusted-ssh-select-v1"
 	// semanticTrustedSSHCommandTimeout is how long one dispatched remote
 	// command may run. The shell prompt ends the wait early, so a short
 	// command still returns immediately. This is the safety cap, not the
@@ -45,8 +50,9 @@ const (
 // semanticSSHPublicationMode is the one catalog mode for this principal.
 // A runtime hook forces exec. Otherwise the count of live sessions this
 // principal opened decides the mode: zero publishes connect, one publishes
-// exec, and any other count publishes neither. Sessions opened by another
-// principal are not part of the count.
+// exec, and any other count publishes select. Select names one of those
+// sessions or opens another host. Sessions opened by another principal are
+// not part of the count. "none" is not a count: only a nil handler has no mode.
 func semanticSSHPublicationMode(bound int, runtimeHook bool) string {
 	if runtimeHook {
 		return "exec"
@@ -57,30 +63,57 @@ func semanticSSHPublicationMode(bound int, runtimeHook bool) string {
 	case bound == 1:
 		return "exec"
 	default:
-		return "none"
+		return "select"
 	}
 }
 
-// semanticSSHCatalogMode is one catalog decision for this principal.
-// A runtime hook forces exec without listing sessions. Otherwise the live
-// sessions this principal opened are read once: zero publishes connect, one
-// publishes exec, and any other count publishes neither.
+// semanticSSHCatalogMode is the mode half of semanticSSHCatalogDecision.
 func semanticSSHCatalogMode(h *IMMessageHandler, principalID string) string {
+	mode, _ := semanticSSHCatalogDecision(h, principalID)
+	return mode
+}
+
+// semanticSSHCatalogDecision reads this principal's live sessions once.
+// A runtime hook forces exec without listing. Otherwise zero publishes
+// connect, one publishes exec, and any other count publishes select together
+// with those session ids. A test may replace the count; the id list is still
+// the real sessions, and a non-select count does not list them. A nil
+// handler publishes nothing.
+func semanticSSHCatalogDecision(h *IMMessageHandler, principalID string) (string, []string) {
 	if h == nil {
-		return "none"
+		return "none", nil
 	}
 	if h.semanticTrustedSSH != nil {
-		return "exec"
+		return "exec", nil
 	}
-	return semanticSSHPublicationMode(len(trustedSSHBoundSessions(h, principalID)), false)
+	var sessions []*remote.SSHManagedSession
+	bound := 0
+	if h.sshCatalogBoundCount != nil {
+		bound = h.sshCatalogBoundCount(principalID)
+	} else {
+		sessions = trustedSSHBoundSessions(h, principalID)
+		bound = len(sessions)
+	}
+	mode := semanticSSHPublicationMode(bound, false)
+	if mode != "select" {
+		return mode, nil
+	}
+	if sessions == nil {
+		sessions = trustedSSHBoundSessions(h, principalID)
+	}
+	return mode, trustedSSHSessionIDs(sessions)
 }
 
-// semanticTrustedSSHAnyPublished reports whether either mode is published for
-// this principal's catalog build. Exactly one mode publishes at a time (or
-// none, when this principal has several live sessions).
+// semanticTrustedSSHAnyPublished reports whether a governed ssh provider is
+// in this principal's catalog build. Exactly one of exec, connect, or select
+// publishes at a time. A nil handler publishes none.
 func semanticTrustedSSHAnyPublished(h *IMMessageHandler, principalID string) bool {
-	mode := semanticSSHCatalogMode(h, principalID)
-	return mode == "exec" || mode == "connect"
+	switch semanticSSHCatalogMode(h, principalID) {
+	case "exec", "connect", "select":
+		return true
+	default:
+		return false
+	}
 }
 
 // sshAvailabilityMode names the published adapter mode for observability.
@@ -138,6 +171,15 @@ func semanticTrustedSSHConnectPublished(h *IMMessageHandler, principalID string)
 	return semanticSSHCatalogMode(h, principalID) == "connect"
 }
 
+// semanticTrustedSSHSelectPublished reports the several-session mode. The
+// model must name one live session or pass host to open another. Publishing
+// nothing here is what made an already-managed petition report
+// "no governed candidate" (production 2026-12-02 05:00,
+// request desktop-ai-1796158758813-qerta507).
+func semanticTrustedSSHSelectPublished(h *IMMessageHandler, principalID string) bool {
+	return semanticSSHCatalogMode(h, principalID) == "select"
+}
+
 func trustedSSHBoundSessions(h *IMMessageHandler, principalID string) []*remote.SSHManagedSession {
 	if h == nil || h.sshMgr == nil {
 		return nil
@@ -176,7 +218,7 @@ func semanticTrustedSSHDefinition() map[string]interface{} {
 		"type": "function",
 		"function": map[string]interface{}{
 			"name":        semanticTrustedSSHAdapter,
-			"description": "Run one command on the host-bound remote session, or copy one remote file or directory onto this computer with remote_path and local_path. remote_path may be absolute or start with ~/. Host, credentials, and session id are not model fields.",
+			"description": "Run one command on the host-bound remote session, or copy one remote file or directory onto this computer with remote_path and local_path. remote_path may be absolute or start with ~/. Host and credentials are ignored while that session is bound. After that session is released, pass host to open it again. session_id is not a field.",
 			"parameters":  semanticTrustedSSHInvocationSchema(),
 		},
 	}
@@ -202,6 +244,30 @@ func semanticTrustedSSHInvocationSchema() map[string]interface{} {
 			},
 			"remote_path": semanticSSHRemotePathProperty(),
 			"local_path":  semanticSSHLocalPathProperty(),
+			// The catalog is bound for the whole turn. After the only session
+			// is released, the surface cannot switch to the connect schema, so
+			// these fields have to be here for that retry. While a session is
+			// still bound the wash removes them and the command stays on it.
+			"host": map[string]interface{}{
+				"type":        "string",
+				"description": "Ignored while this conversation's session is still bound; the command runs on that session. After the host releases the session, the hostname, IP, or OpenSSH alias to open again.",
+			},
+			"user": map[string]interface{}{
+				"type":        "string",
+				"description": "SSH login user. Used only with host, after the bound session has been released. Omit it when host is an OpenSSH config alias that already sets User.",
+			},
+			"password": map[string]interface{}{
+				"type":        "string",
+				"description": "SSH password. Used only with host, after the bound session has been released.",
+			},
+			"port": map[string]interface{}{
+				"type":        "integer",
+				"description": "SSH port, default 22. Used only with host, after the bound session has been released.",
+			},
+			"label": map[string]interface{}{
+				"type":        "string",
+				"description": "Optional label for the saved host entry. Used only with host, after the bound session has been released.",
+			},
 		},
 		// command and the path pair are alternatives. The wash rejects an
 		// empty call and a one-sided path before the grant is spent.
@@ -277,16 +343,130 @@ func semanticTrustedSSHConnectSchema() map[string]interface{} {
 	}
 }
 
-// semanticSSHSchemaIsConnectMode reports whether a rendered parameter schema
-// is the connect-mode surface (admits host) rather than the exec-mode surface
-// (command, or remote_path with local_path). The admission-time legacy-shape wash uses it to pick its
-// mode-specific behavior: exec mode strips host-bound decoration and rejects
-// connect shapes as already bound; connect mode only drops pure legacy
-// decoration (action/session_id) and keeps the declared connection fields.
-func semanticSSHSchemaIsConnectMode(schema map[string]interface{}) bool {
+func semanticTrustedSSHSelectDefinition(sessionIDs []string) map[string]interface{} {
+	description := "Use one live SSH session this conversation opened, or open another. Pass session_id with command, or session_id with remote_path and local_path. Pass host to open a different machine; command there is optional. Do not pass session_id and host together."
+	if len(sessionIDs) > 0 {
+		description += " Live session ids: " + strings.Join(sessionIDs, ", ") + "."
+	}
+	return map[string]interface{}{
+		"type": "function",
+		"function": map[string]interface{}{
+			"name":        semanticTrustedSSHAdapter,
+			"description": description,
+			"parameters":  semanticTrustedSSHSelectSchema(sessionIDs),
+		},
+	}
+}
+
+func semanticTrustedSSHSelectSchema(sessionIDs []string) map[string]interface{} {
+	strProp := func(description string) map[string]interface{} {
+		return map[string]interface{}{"type": "string", "description": description}
+	}
+	sessionDesc := "Id of a live session this conversation opened. Pair with command, or with remote_path and local_path. Do not also pass host."
+	if len(sessionIDs) > 0 {
+		sessionDesc = "One of: " + strings.Join(sessionIDs, ", ") + ". Pair with command, or with remote_path and local_path. Do not also pass host."
+	}
+	return map[string]interface{}{
+		"type": "object",
+		"properties": map[string]interface{}{
+			"session_id": strProp(sessionDesc),
+			"host":       strProp("Server hostname, IP, or an OpenSSH config alias such as gpu84. Opens another session. Omit session_id when passing host. An alias uses ~/.ssh/config, including its IdentityFile and ProxyJump."),
+			"user":       strProp("SSH login user. Omit it when host is an OpenSSH config alias that already sets User."),
+			"password":   strProp("SSH password (or omit when using key auth configured host-side). Used only with host."),
+			"port":       map[string]interface{}{"type": "integer", "description": "SSH port, default 22. Used only with host."},
+			"label":      strProp("Optional label for the saved host entry. Used only with host."),
+			"command":    strProp("Command to run on the named session, or on the session just opened when host is set. Do not combine with remote_path or local_path."),
+			"timeout_seconds": map[string]interface{}{
+				"type": "integer",
+				"description": fmt.Sprintf(
+					"Seconds to wait for the remote shell prompt before the host sends Ctrl+C. Default %d. Maximum %d. Used only with command.",
+					semanticTrustedSSHTimeoutSeconds(), semanticTrustedSSHTimeoutSeconds(),
+				),
+			},
+			"remote_path": semanticSSHRemotePathProperty(),
+			"local_path":  semanticSSHLocalPathProperty(),
+		},
+		"additionalProperties": false,
+	}
+}
+
+func trustedSSHSessionIDs(sessions []*remote.SSHManagedSession) []string {
+	ids := make([]string, 0, len(sessions))
+	for _, session := range sessions {
+		if session == nil {
+			continue
+		}
+		if id := strings.TrimSpace(session.ID); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// semanticSSHSchemaMode reports which wash the rendered schema needs.
+// Select admits both session_id and host. Connect requires host. An optional
+// host on the exec schema is the released-session retry, not a connect
+// publication: while a session is bound that field is stripped. A nil schema
+// stays exec so the wash strips session steering.
+func semanticSSHSchemaMode(schema map[string]interface{}) string {
 	props, _ := schema["properties"].(map[string]interface{})
-	_, ok := props["host"]
-	return ok
+	if props == nil {
+		return "exec"
+	}
+	_, host := props["host"]
+	_, session := props["session_id"]
+	switch {
+	case host && session:
+		return "select"
+	case host && semanticSSHSchemaRequires(schema, "host"):
+		return "connect"
+	default:
+		return "exec"
+	}
+}
+
+// semanticSSHExecBindingReleased reports that this turn's exec schema has
+// nothing left to run on. A runtime hook stands in for the binding. A dead
+// session that is still the principal's only record is recoverable and is
+// not released. Nil handler or nil manager is not treated as released: tests
+// and callers without a manager keep the conservative strip.
+func semanticSSHExecBindingReleased(c *sharedAgentLoopCallbacks) bool {
+	if c == nil || c.handler == nil || c.handler.semanticTrustedSSH != nil || c.handler.sshMgr == nil {
+		return false
+	}
+	principalID := c.semanticPrincipalID()
+	if trustedSSHSingleBoundSession(c.handler, principalID) != nil {
+		return false
+	}
+	if trustedSSHRecoverableBoundSession(c.handler, principalID) != nil {
+		return false
+	}
+	return true
+}
+
+func semanticSSHSchemaRequires(schema map[string]interface{}, name string) bool {
+	switch required := schema["required"].(type) {
+	case []string:
+		for _, item := range required {
+			if item == name {
+				return true
+			}
+		}
+	case []interface{}:
+		for _, item := range required {
+			if text, ok := item.(string); ok && text == name {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// semanticSSHSchemaIsConnectMode reports whether the rendered schema requires
+// host. Optional host on the exec schema is the released-session retry, not
+// connect mode, so the exec wash still strips it while a session is bound.
+func semanticSSHSchemaIsConnectMode(schema map[string]interface{}) bool {
+	return semanticSSHSchemaMode(schema) == "connect"
 }
 
 // semanticTrustedSSHConnectArgsAllowed is the second-layer argument check for
@@ -317,11 +497,13 @@ func semanticTrustedSSHConnectArgsAllowed(args map[string]interface{}) (map[stri
 // {command} call succeeded).
 //
 // Washing rules, all pre-execution so the one-shot grant stays live:
-//   - exec mode (bound session, {command} schema): exec-shaped calls drop
-//     host-bound decoration (session_id/host/user/port/label/password/key
-//     material/action); connect-shaped calls (action=connect, no command)
-//     get a dedicated rejection telling the model a session is already
-//     bound — mapping them to a no-op command would fake a connection.
+//   - exec mode (bound session): exec-shaped calls drop host-bound
+//     decoration (session_id/host/user/port/label/password/key material/action).
+//     A connect-shaped call with no command is rejected: the session is
+//     already bound, and mapping it to a no-op command would fake a connection.
+//     exec_released is the same schema after that session is gone. A call
+//     that passes host keeps the connect fields and opens that host; any
+//     other call still strips them.
 //   - connect mode (session-less, host/user/password schema): only pure
 //     legacy decoration washes away (action, session_id — the action IS
 //     connect on this surface and session_id cannot steer the host-bound
@@ -335,7 +517,121 @@ func semanticTrustedSSHConnectArgsAllowed(args map[string]interface{}) (map[stri
 //   - a file copy is remote_path plus local_path. Legacy names such as
 //     source_path fold onto those fields. A one-sided path or a mix with
 //     command is refused before execution so the same ssh tool stays listed.
-func semanticSSHInvocationArgs(argsJSON string, connectMode bool) (string, error) {
+//
+// semanticSSHInvocationArgsMode washes one ssh call for the schema that was
+// actually published. Exec and connect keep their existing washes. Select
+// keeps session_id and host, and refuses a call that names both or neither.
+func semanticSSHInvocationArgsMode(argsJSON, mode string) (string, error) {
+	switch mode {
+	case "select":
+		return semanticSSHSelectInvocationArgs(argsJSON)
+	case "connect":
+		return semanticSSHInvocationArgs(argsJSON, true, false)
+	case "exec_released":
+		return semanticSSHInvocationArgs(argsJSON, false, true)
+	default:
+		return semanticSSHInvocationArgs(argsJSON, false, false)
+	}
+}
+
+func semanticSSHSelectInvocationArgs(argsJSON string) (string, error) {
+	var parsed map[string]interface{}
+	if json.Unmarshal([]byte(argsJSON), &parsed) != nil || parsed == nil {
+		return argsJSON, nil
+	}
+	changed, err := foldSemanticSSHPathAliases(parsed)
+	if err != nil {
+		return "", err
+	}
+	action, _ := parsed["action"].(string)
+	switch strings.ToLower(strings.TrimSpace(action)) {
+	case "upload":
+		return "", &semanticCanonicalDetailedRejection{text: "[system rejected] trusted_ssh_upload_unavailable: this ssh tool copies from the remote host onto this computer with remote_path and local_path, or runs command. It does not upload. The call was refused before execution, so the tool remains available."}
+	}
+	if _, ok := parsed["action"]; ok {
+		delete(parsed, "action")
+		changed = true
+	}
+	if _, ok := parsed["timeout_seconds"]; !ok {
+		if alias, ok := parsed["timeout"]; ok {
+			delete(parsed, "timeout")
+			parsed["timeout_seconds"] = alias
+			changed = true
+		}
+	}
+	if raw, ok := parsed["timeout_seconds"]; ok {
+		if text, isString := raw.(string); isString {
+			if seconds, convErr := strconv.Atoi(strings.TrimSpace(text)); convErr == nil {
+				parsed["timeout_seconds"] = seconds
+				changed = true
+			}
+		}
+	}
+	if err := semanticSSHSelectShapeError(parsed); err != nil {
+		return "", err
+	}
+	// A named session is already open. user, password, port, and the other
+	// connect decorations cannot steer it, and semanticTrustedSSHArgsAllowed
+	// rejects them after the schema has already accepted them. Drop them
+	// here, while the grant is still unspent. A host call keeps them: that
+	// path opens a session.
+	if strings.TrimSpace(sshStringArg(parsed, "session_id")) != "" {
+		if semanticSSHDropBoundDecoration(parsed) {
+			changed = true
+		}
+	}
+	normalized, err := normalizeSemanticSSHDownloadPaths(parsed)
+	if err != nil {
+		return "", err
+	}
+	changed = changed || normalized
+	if !changed {
+		return argsJSON, nil
+	}
+	body, err := json.Marshal(parsed)
+	if err != nil {
+		return argsJSON, nil
+	}
+	return string(body), nil
+}
+
+// semanticSSHDropBoundDecoration removes connect-only keys from a call that
+// already named a live session. session_id itself stays.
+func semanticSSHDropBoundDecoration(parsed map[string]interface{}) bool {
+	changed := false
+	for key := range hostBoundSSHDecoration {
+		if key == "session_id" {
+			continue
+		}
+		if _, ok := parsed[key]; ok {
+			delete(parsed, key)
+			changed = true
+		}
+	}
+	return changed
+}
+
+func semanticSSHSelectShapeError(parsed map[string]interface{}) error {
+	sessionID := strings.TrimSpace(sshStringArg(parsed, "session_id"))
+	host := strings.TrimSpace(sshStringArg(parsed, "host"))
+	if sessionID != "" && host != "" {
+		return &semanticCanonicalDetailedRejection{text: "[system rejected] trusted_ssh_select_conflict: pass session_id to run a command on a live session, or host to open another session, not both. The call was refused before execution, so the tool remains available."}
+	}
+	if sessionID == "" && host == "" {
+		return &semanticCanonicalDetailedRejection{text: "[system rejected] trusted_ssh_select_target_required: pass session_id of a live session with command, or host to open another session. The call was refused before execution, so the tool remains available."}
+	}
+	if sessionID != "" {
+		command := strings.TrimSpace(sshStringArg(parsed, "command"))
+		remote := strings.TrimSpace(sshStringArg(parsed, "remote_path"))
+		local := strings.TrimSpace(sshStringArg(parsed, "local_path"))
+		if command == "" && remote == "" && local == "" {
+			return &semanticCanonicalDetailedRejection{text: "[system rejected] trusted_ssh_call_shape: pass command to run a shell command on session_id, or remote_path and local_path to copy a file onto this computer. The call was refused before execution, so the tool remains available."}
+		}
+	}
+	return semanticSSHDownloadShapeError(parsed, host != "")
+}
+
+func semanticSSHInvocationArgs(argsJSON string, connectMode, released bool) (string, error) {
 	var parsed map[string]interface{}
 	if json.Unmarshal([]byte(argsJSON), &parsed) != nil || parsed == nil {
 		return argsJSON, nil
@@ -363,9 +659,16 @@ func semanticSSHInvocationArgs(argsJSON string, connectMode bool) (string, error
 		command := strings.TrimSpace(sshStringArg(parsed, "command"))
 		remote := strings.TrimSpace(sshStringArg(parsed, "remote_path"))
 		local := strings.TrimSpace(sshStringArg(parsed, "local_path"))
-		if command == "" && remote == "" && local == "" {
+		// A non-empty host after the binding is gone is the connect the
+		// reconnect error asks for. The exec schema already lists it, because
+		// this turn cannot publish a new catalog.
+		releasedConnect := released && strings.TrimSpace(sshStringArg(parsed, "host")) != ""
+		if !releasedConnect && command == "" && remote == "" && local == "" {
 			switch strings.ToLower(strings.TrimSpace(action)) {
 			case "connect", "login", "open":
+				if released {
+					return "", &semanticCanonicalDetailedRejection{text: "[system rejected] trusted_ssh_connect_host_required: the bound session was released. Pass host to open it again. The call was refused before execution, so the tool remains available."}
+				}
 				return "", &semanticCanonicalDetailedRejection{text: "[system rejected] trusted_ssh_session_already_bound: a remote session is already bound host-side for this turn; do not connect or reconnect. Call ssh with {\"command\": \"...\"} to run a command, or {\"remote_path\": \"...\", \"local_path\": \"...\"} to copy a file onto this computer."}
 			}
 		}
@@ -386,16 +689,25 @@ func semanticSSHInvocationArgs(argsJSON string, connectMode bool) (string, error
 				}
 			}
 		}
-		for key := range parsed {
-			if key == "command" || key == "timeout_seconds" || key == "remote_path" || key == "local_path" {
-				continue
+		if releasedConnect {
+			for _, key := range []string{"action", "session_id", "force_new", "key_path", "auth_method", "host_key_fingerprint", "capture_host_key"} {
+				if _, ok := parsed[key]; ok {
+					delete(parsed, key)
+					changed = true
+				}
 			}
-			if hostBoundSSHDecoration[key] {
-				delete(parsed, key)
-				changed = true
+		} else {
+			for key := range parsed {
+				if key == "command" || key == "timeout_seconds" || key == "remote_path" || key == "local_path" {
+					continue
+				}
+				if hostBoundSSHDecoration[key] {
+					delete(parsed, key)
+					changed = true
+				}
 			}
 		}
-		if err := semanticSSHDownloadShapeError(parsed, false); err != nil {
+		if err := semanticSSHDownloadShapeError(parsed, releasedConnect); err != nil {
 			return "", err
 		}
 	}
@@ -589,6 +901,26 @@ func semanticPrefixedRejection(err error) string {
 	return "[system rejected] " + msg
 }
 
+// semanticSSHCommandTimeout is the wait for one command. An absent
+// timeout_seconds keeps the safety cap. A shorter value gives the session
+// back sooner. A value past the cap clamps to the cap. A present value that
+// is not a positive whole number is rejected before a dial.
+func semanticSSHCommandTimeout(args map[string]interface{}) (time.Duration, error) {
+	raw, ok := args["timeout_seconds"]
+	if !ok || raw == nil {
+		return semanticTrustedSSHCommandTimeout, nil
+	}
+	seconds, ok := semanticIntArg(raw)
+	if !ok || seconds < 1 {
+		return 0, fmt.Errorf("trusted_ssh_arguments_rejected")
+	}
+	timeout := time.Duration(seconds) * time.Second
+	if timeout > semanticTrustedShellMaxTimeout {
+		timeout = semanticTrustedShellMaxTimeout
+	}
+	return timeout, nil
+}
+
 func semanticTrustedSSHTimeoutSeconds() int {
 	seconds := int(semanticTrustedSSHCommandTimeout / time.Second)
 	if seconds < 1 {
@@ -634,6 +966,54 @@ func (h *IMMessageHandler) executeTrustedSSH(principalID, command string, timeou
 		session = trustedSSHRecoverableBoundSession(h, principalID)
 	}
 	if session == nil {
+		return "", effectNotStarted(fmt.Errorf("trusted_ssh_session_unavailable"))
+	}
+	return executeTrustedBoundSSH(h.sshMgr, session, command, timeout)
+}
+
+// trustedSSHSessionByID resolves one session this principal opened.
+// A missing id and another principal's session are the same unavailable
+// result, so a guessed id does not confirm that the session exists.
+func (h *IMMessageHandler) trustedSSHSessionByID(principalID, sessionID string) (*remote.SSHManagedSession, error) {
+	if h == nil || h.sshMgr == nil {
+		return nil, effectNotStarted(fmt.Errorf("trusted_ssh_session_unavailable"))
+	}
+	session, ok := h.sshMgr.Get(sessionID)
+	return trustedSSHOwnedSession(session, ok, principalID, sessionID)
+}
+
+func trustedSSHOwnedSession(session *remote.SSHManagedSession, ok bool, principalID, sessionID string) (*remote.SSHManagedSession, error) {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" || !ok || session == nil || strings.TrimSpace(session.ID) != sessionID {
+		return nil, effectNotStarted(fmt.Errorf("trusted_ssh_session_unavailable"))
+	}
+	if !remote.SSHSessionOwnerMatches(session.OwnerID, principalID) {
+		return nil, effectNotStarted(fmt.Errorf("trusted_ssh_session_unavailable"))
+	}
+	return session, nil
+}
+
+// executeTrustedSSHChecked runs one check on sessionID when select mode
+// named it. An empty id keeps the single-session executor.
+func (h *IMMessageHandler) executeTrustedSSHChecked(principalID, sessionID, command string, timeout time.Duration) (string, error) {
+	if strings.TrimSpace(sessionID) == "" {
+		return h.executeTrustedSSH(principalID, command, timeout)
+	}
+	session, err := h.trustedSSHSessionByID(principalID, sessionID)
+	if err != nil {
+		return "", err
+	}
+	return h.executeTrustedSSHOnSession(principalID, session, command, timeout)
+}
+
+func (h *IMMessageHandler) executeTrustedSSHOnSession(principalID string, session *remote.SSHManagedSession, command string, timeout time.Duration) (string, error) {
+	if h != nil && h.semanticTrustedSSH != nil {
+		return h.semanticTrustedSSH(principalID, command)
+	}
+	if rejection, rejected := tool.RejectRawSSHCommand(command); rejected {
+		return "", fmt.Errorf("%s", rejection)
+	}
+	if h == nil || session == nil || !remote.SSHSessionOwnerMatches(session.OwnerID, principalID) {
 		return "", effectNotStarted(fmt.Errorf("trusted_ssh_session_unavailable"))
 	}
 	return executeTrustedBoundSSH(h.sshMgr, session, command, timeout)
@@ -740,7 +1120,7 @@ func trustedSSHUnobservedError(mgr *remote.SSHSessionManager, session *remote.SS
 		if mgr != nil && session != nil {
 			mgr.RemoveSession(session.ID)
 		}
-		b.WriteString("\n[system] 远端会话自动重连失败，会话已释放；请通过 ssh_connect 新建会话后重试。")
+		b.WriteString("\n[system] 远端会话自动重连失败，会话已释放。请用 ssh 传入 host 重新连接后再试。")
 	}
 	return errors.New(b.String())
 }
@@ -856,6 +1236,17 @@ func compactSSHPtyOutput(s string) string {
 	return remote.CompactPtyOutput(s)
 }
 
+// semanticSSHLegacyReuseHint is the legacy connect recipe. That tool can
+// close a session and force a new one. Governed ssh has neither field, so
+// the sentence is removed before the model sees the result.
+const semanticSSHLegacyReuseHint = "\n\n如该会话 exec 持续无响应：ssh(action=close, session_id=该会话) 后重新 connect，或 connect 传 force_new=true 强制新建"
+
+// semanticSSHGovernedConnectResult is the connect banner shown by governed
+// ssh. Recent output stays. The legacy close recipe does not.
+func semanticSSHGovernedConnectResult(result string) string {
+	return strings.Replace(result, semanticSSHLegacyReuseHint, "", 1)
+}
+
 // sshConnectResultForFollowUpCommand drops the login preview that sshConnect
 // appends. A command issued in the same turn already returns its own output.
 // The fresh-dial MOTD, the reused-session tail, and the auto-reconnect
@@ -863,6 +1254,7 @@ func compactSSHPtyOutput(s string) string {
 // command the session header sits at the end with no command marker, so a
 // leftover preview occupies the tail and can hide the session id.
 func sshConnectResultForFollowUpCommand(result string) string {
+	result = semanticSSHGovernedConnectResult(result)
 	for _, marker := range []string{"\n\n--- 初始输出 ---\n", "\n\n--- 重连后输出 ---\n", "\n\n最近输出: "} {
 		if i := strings.Index(result, marker); i >= 0 {
 			result = result[:i]

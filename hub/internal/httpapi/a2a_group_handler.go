@@ -31,8 +31,9 @@ type asyncGroupDiscussionMessageDelivery interface {
 }
 
 type GroupDiscussionHandler struct {
-	svc    *GroupDiscussionService
-	sender groupDiscussionMachineSender
+	svc        *GroupDiscussionService
+	sender     groupDiscussionMachineSender
+	helpSystem store.SystemSettingsRepository
 }
 
 func NewGroupDiscussionHandler(svc *GroupDiscussionService, senders ...groupDiscussionMachineSender) *GroupDiscussionHandler {
@@ -44,6 +45,23 @@ func NewGroupDiscussionHandler(svc *GroupDiscussionService, senders ...groupDisc
 		}
 	}
 	return &GroupDiscussionHandler{svc: svc, sender: sender}
+}
+
+// SetOnlineHelpSystem lets consultation messages see the tenant online-help
+// switch. Nil leaves existing sessions alone.
+func (h *GroupDiscussionHandler) SetOnlineHelpSystem(system store.SystemSettingsRepository) {
+	if h == nil {
+		return
+	}
+	h.helpSystem = system
+}
+
+func (h *GroupDiscussionHandler) refuseHelpParticipant(w http.ResponseWriter, r *http.Request, tenantID string, session *corea2a.Session) bool {
+	if h == nil || h.helpSystem == nil || session == nil || !discussionSessionHasParticipant(session, onlineHelpEmployeeID) {
+		return false
+	}
+	scoped := scopedSystemSettingsForTenant(tenantID, h.helpSystem)
+	return refuseOnlineHelpChat(w, r, scoped, globalSystemSettings(h.helpSystem), tenantID)
 }
 
 func (h *GroupDiscussionHandler) RegisterRuntimeRoutes(mux *http.ServeMux) {
@@ -355,6 +373,9 @@ func (h *GroupDiscussionHandler) handleHubConsultationAction(w http.ResponseWrit
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 			return
 		}
+		if peeked, peekErr := h.svc.GetSession(tid, id); peekErr == nil && h.refuseHelpParticipant(w, r, tid, peeked) {
+			return
+		}
 		duplicate := h.svc.HasDiscussionMessage(tid, id, msg.ID)
 		session, err := h.svc.AddDiscussionMessage(tid, id, msg)
 		if err != nil {
@@ -585,6 +606,9 @@ func (h *GroupDiscussionHandler) handleSessionAction(w http.ResponseWriter, r *h
 	case "messages":
 		var req AddMessageRequest
 		if decodeJSON(w, r, &req) {
+			if peeked, peekErr := h.svc.GetSession(tid, id); peekErr == nil && h.refuseHelpParticipant(w, r, tid, peeked) {
+				return
+			}
 			session, err = h.svc.AddMessage(tid, id, req)
 		}
 	case "proposals":

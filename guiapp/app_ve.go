@@ -365,12 +365,25 @@ func (a *App) ListVirtualEmployees() ([]VirtualEmployeeEntry, error) {
 
 func filterOnlineVirtualEmployees(employees []VirtualEmployeeEntry) []VirtualEmployeeEntry {
 	out := make([]VirtualEmployeeEntry, 0, len(employees))
+	var help *VirtualEmployeeEntry
 	for _, employee := range employees {
+		if strings.EqualFold(strings.TrimSpace(employee.ID), "maclaw-help") {
+			if help == nil {
+				copy := employee
+				help = &copy
+			}
+			continue
+		}
 		if strings.EqualFold(strings.TrimSpace(employee.OnlineStatus), "online") {
 			out = append(out, employee)
 		}
 	}
-	return out
+	if help == nil {
+		return out
+	}
+	pinned := make([]VirtualEmployeeEntry, 0, len(out)+1)
+	pinned = append(pinned, *help)
+	return append(pinned, out...)
 }
 
 // InitiateVEConversation starts or resumes a conversation with a digital employee.
@@ -1204,7 +1217,7 @@ func (a *App) sendVEA2AMessage(sessionID string, msg a2a.GroupDiscussionMessage)
 		// mean this locally cached 1:1 session can no longer accept a message.
 		// Recover once by creating a fresh session for the same VE.
 		if isVESessionRecoveryError(err) {
-			if newSessionID := a.recoverUnusableVESession(effectiveSessionID); newSessionID != "" {
+			if newSessionID := a.recoverUnusableVESession(effectiveSessionID, client); newSessionID != "" {
 				log.Printf("[ve] session %s is unusable, recovered to new session %s", effectiveSessionID, newSessionID)
 				msg.ID = fmt.Sprintf("ve-msg-%d", time.Now().UnixNano())
 				retryCtx, retryCancel := groupDiscussionContext()
@@ -1235,8 +1248,10 @@ func (a *App) sendVEA2AMessage(sessionID string, msg a2a.GroupDiscussionMessage)
 
 // isVESessionRecoveryError reports whether a cached direct-VE session can no
 // longer accept messages. Hub can retain a discussion while dropping a
-// participant after a restart or membership reconciliation, so membership loss
-// must take the same recovery path as a closed session.
+// participant after a restart or membership reconciliation, or lose the
+// discussion outright (retention, hub-side data loss) — membership loss and a
+// missing session both take the same recovery path: create a fresh session
+// for the same VE.
 func isVESessionRecoveryError(err error) bool {
 	if err == nil {
 		return false
@@ -1244,7 +1259,8 @@ func isVESessionRecoveryError(err error) bool {
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "is closed") || strings.Contains(msg, "is archived") ||
 		strings.Contains(msg, "is cancelled") || strings.Contains(msg, "is completed") ||
-		(strings.Contains(msg, "participant") && strings.Contains(msg, "is not in discussion"))
+		(strings.Contains(msg, "participant") && strings.Contains(msg, "is not in discussion")) ||
+		strings.Contains(msg, "session not found")
 }
 
 // resolveRenewedVESession returns the new session ID if the given session was
@@ -1289,7 +1305,7 @@ const veSessionRenewalMaxAge = 30 * time.Minute
 // identifies the remote VE participant, re-initiates a new session, and emits
 // a frontend event so the UI updates the session binding.
 // Thread-safe: uses sync.Map CAS to ensure only one goroutine recovers a given session.
-func (a *App) recoverUnusableVESession(closedSessionID string) string {
+func (a *App) recoverUnusableVESession(closedSessionID string, client *a2a.HubClient) string {
 	// Guard against concurrent recovery of the same session.
 	entry := &veSessionRenewalEntry{done: make(chan struct{}), createdAt: time.Now()}
 	if existing, loaded := a.veSessionRenewalMap.LoadOrStore(closedSessionID, entry); loaded {
@@ -1309,7 +1325,7 @@ func (a *App) recoverUnusableVESession(closedSessionID string) string {
 	defer close(entry.done)
 
 	// 1. Find the remote VE participant ID from the closed session.
-	veID := a.findRemoteVEParticipantForSession(closedSessionID)
+	veID := a.findRemoteVEParticipantForSession(closedSessionID, client)
 	if veID == "" {
 		log.Printf("[ve] recoverUnusableVESession: cannot find remote VE for session %s", closedSessionID)
 		a.veSessionRenewalMap.Delete(closedSessionID) // allow future retry
@@ -1368,9 +1384,13 @@ func (a *App) invalidateVESessionCaches(sessionID string) {
 }
 
 // findRemoteVEParticipantForSession returns the remote VE participant ID from
-// the given session. It checks the SQLite history store first, then falls back
-// to the in-memory veSessionCache reverse lookup.
-func (a *App) findRemoteVEParticipantForSession(sessionID string) string {
+// the given session. It checks the SQLite history store first, then the
+// in-memory veSessionCache reverse lookup, and finally asks the Hub: a
+// membership 400 proves the Hub still holds the discussion, so its
+// participant list stays authoritative even when every local cache is empty
+// (fresh restart, pruned store, or a session the member-filtered list no
+// longer returns — which is exactly the session that needs recovery).
+func (a *App) findRemoteVEParticipantForSession(sessionID string, client *a2a.HubClient) string {
 	cfg, err := a.LoadConfig()
 	if err != nil {
 		return ""
@@ -1405,13 +1425,35 @@ func (a *App) findRemoteVEParticipantForSession(sessionID string) string {
 		}
 		return true
 	})
-	return foundVEID
+	if foundVEID != "" {
+		return foundVEID
+	}
+
+	// Last resort: the Hub's own participant list.
+	if client == nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	summary, err := client.GetConsultation(ctx, sessionID)
+	if err != nil {
+		log.Printf("[ve] findRemoteVEParticipantForSession: hub lookup failed for session %s: %v", sessionID, err)
+		return ""
+	}
+	veID := preferredRemoteVEParticipantID(summary.ParticipantIDs, localID)
+	if veID == "" {
+		log.Printf("[ve] findRemoteVEParticipantForSession: hub list for session %s names no remote VE (participants=%v)", sessionID, summary.ParticipantIDs)
+	}
+	return veID
 }
 
 // preferredRemoteVEParticipantID selects the VE from a persisted direct-chat
 // membership list. A device can be re-enrolled with a new machine ID, leaving
-// the old local machine ID in history ahead of the actual VE. Generated VE IDs
-// are unambiguous and must therefore win over a generic non-local fallback.
+// old machine IDs in history ahead of the actual VE: only the current local
+// identity matches by alias, so every other device enrollment (hub-issued
+// m_* ids) must be skipped too — the remote party of a direct chat is a
+// digital employee, never a device. Generated VE IDs are unambiguous and must
+// therefore win over a generic non-local fallback.
 func preferredRemoteVEParticipantID(participantIDs []string, localID string) string {
 	localVEID := virtualEmployeeIDForMachine(localID)
 	fallback := ""
@@ -1424,6 +1466,10 @@ func preferredRemoteVEParticipantID(participantIDs []string, localID string) str
 		}
 		if strings.HasPrefix(strings.ToLower(participantID), "ve_") {
 			return participantID
+		}
+		// A hub device enrollment (m_*), old or new, is never the remote VE.
+		if strings.HasPrefix(strings.ToLower(participantID), "m_") {
+			continue
 		}
 		if fallback == "" {
 			fallback = participantID

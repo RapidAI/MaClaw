@@ -82,7 +82,7 @@ func TestDesktopRepoGrantLimitsTheBotToChosenRepos(t *testing.T) {
 	if err := desktopRepoAdmit(scope, allowed); err != nil {
 		t.Fatal(err)
 	}
-	if err := desktopRepoAdmit(scope, denied); err == nil || !strings.Contains(err.Error(), "不在这个 bot 的授权范围里") {
+	if err := desktopRepoAdmit(scope, denied); err == nil || !strings.Contains(err.Error(), "不在这个 MBot 的授权范围里") {
 		t.Fatalf("denied: %v", err)
 	}
 }

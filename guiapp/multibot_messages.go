@@ -12,7 +12,7 @@ package guiapp
 // was closed is delivered on reconnect; a message is acked on the read
 // after it was handed to the main bot (at-least-once; the Bus dedupes a
 // replay by note id). Delivery: idle main bot → one synthetic turn
-// ("multibot-wake", sent by the frontend into the main chat); busy → queued
+// ("multibot-wake", run on the main bot without a workbench turn); busy → queued
 // until its turn ends. The main bot answers with send_to_bot(reply_to=...),
 // which posts a report into the teammate's mailbox.
 
@@ -51,6 +51,20 @@ type MultiBotWake struct {
 
 func isTeammateWake(text string) bool {
 	return strings.HasPrefix(strings.TrimSpace(text), "[队友消息")
+}
+
+// isTeammateWakeRequest marks the main bot's answer to a teammate report.
+// That turn is not a workbench round: it must not open the new-task page,
+// mirror to a phone watching the desktop assistant, or announce a finished task.
+func isTeammateWakeRequest(requestID string) bool {
+	return strings.HasPrefix(strings.TrimSpace(requestID), "teammate-wake-")
+}
+
+// turnIsTeammateWake reports a main-bot turn that carries a teammate report.
+// The request id is the authority. The prompt prefix covers a wake whose id
+// was not copied onto the message. Either one means the person did not speak.
+func turnIsTeammateWake(msg IMUserMessage, text string) bool {
+	return isTeammateWakeRequest(msg.RequestID) || isTeammateWake(text) || isTeammateWake(msg.Text)
 }
 
 func (mb *multiBot) initMessages() {

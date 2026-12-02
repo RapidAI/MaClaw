@@ -177,6 +177,9 @@ func TestMain(m *testing.M) {
 	if os.Getenv(desktopKill9HelperEnv) == "1" {
 		os.Exit(runDesktopKill9Helper())
 	}
+	if os.Getenv(helpGitBlockHelperEnv) == "1" {
+		os.Exit(runHelpGitBlockHelper())
+	}
 	os.Exit(m.Run())
 }
 

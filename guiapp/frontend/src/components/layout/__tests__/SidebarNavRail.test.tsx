@@ -646,7 +646,7 @@ describe('SidebarNavRail favorite employees', () => {
     });
 
     it('hides the bot entry and its denial notice when Bot is off', async () => {
-        vi.mocked(DesktopBotAccess).mockResolvedValue({ enabled: false, message: '服务器没有开通bot功能' });
+        vi.mocked(DesktopBotAccess).mockResolvedValue({ enabled: false, message: '服务器没有开通MBot功能' });
         renderRail({ lang: 'zh-Hans', remoteActivationStatus: { activated: true } });
 
         await waitFor(() => expect(DesktopBotAccess).toHaveBeenCalled());
@@ -776,7 +776,7 @@ describe('SidebarNavRail favorite employees', () => {
         expect(screen.queryByTestId('extensions-popup-menu')).toBeNull();
     });
 
-    it('keeps skills and MCP on the extensions menu, and leaves Token Bank off it', () => {
+    it('keeps skills, MCP and Plugins on the extensions menu, and leaves Token Bank off it', () => {
         renderRail({ lang: 'zh-Hans', gossipAllowed: false, config: {} });
 
         fireEvent.click(screen.getByTestId('system-menu-trigger'));
@@ -787,22 +787,14 @@ describe('SidebarNavRail favorite employees', () => {
         expect(screen.getAllByRole('menuitem').map(item => item.getAttribute('data-testid'))).toEqual([
             'extensions-menu-skills',
             'extensions-menu-mcp',
+            'extensions-menu-plugins',
         ]);
-        expect(screen.queryByTestId('extensions-menu-plugins')).toBeNull();
         expect(screen.queryByTestId('extensions-menu-tokenbank')).toBeNull();
         expect(screen.getByTestId('extensions-popup-menu').textContent).not.toContain('Token');
     });
 
-    it('hides Plugins when the feature flag is off', () => {
-        renderRail({ lang: 'zh-Hans', config: { plugins_enabled: false } });
-        fireEvent.click(screen.getByTestId('sidebar-extensions-nav'));
-        expect(screen.queryByTestId('extensions-menu-plugins')).toBeNull();
-        expect(screen.getByTestId('extensions-menu-skills')).toBeTruthy();
-        expect(screen.getByTestId('extensions-menu-mcp')).toBeTruthy();
-    });
-
-    it('opens the Plugins page from the extensions menu when the flag is on', () => {
-        const props = renderRail({ lang: 'zh-Hans', config: { plugins_enabled: true } });
+    it('opens the Plugins page from the extensions menu', () => {
+        const props = renderRail({ lang: 'zh-Hans' });
         fireEvent.click(screen.getByTestId('sidebar-extensions-nav'));
         expect(screen.getAllByRole('menuitem').map(item => item.getAttribute('data-testid'))).toEqual([
             'extensions-menu-skills',
@@ -816,7 +808,7 @@ describe('SidebarNavRail favorite employees', () => {
     });
 
     it('marks the 扩展 entry active on the plugins page', () => {
-        renderRail({ lang: 'zh-Hans', navTab: 'plugins', config: { plugins_enabled: true } });
+        renderRail({ lang: 'zh-Hans', navTab: 'plugins' });
         expect(screen.getByTestId('sidebar-extensions-nav').classList.contains('active')).toBe(true);
         fireEvent.click(screen.getByTestId('sidebar-extensions-nav'));
         expect(screen.getByTestId('extensions-menu-plugins').getAttribute('aria-current')).toBe('page');

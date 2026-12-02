@@ -278,7 +278,7 @@ func desktopOutageCause(err error) string {
 }
 
 const (
-	desktopOutageCauseCold = "这台 bot 的电脑屏幕一直没能打开"
+	desktopOutageCauseCold = "这台 MBot 的电脑屏幕一直没能打开"
 	desktopOutageCauseHub  = "电脑服务（Hub）重启或断开，等了一阵仍连不上"
 )
 
@@ -323,7 +323,7 @@ func desktopRunNeverWorked(runID string) (string, bool) {
 		return "", false
 	}
 	if desktopOutageErrRe.MatchString(last) || strings.Contains(strings.ToLower(last), "desktop service is unreachable") {
-		return "电脑服务一直连不上（Hub 重启或这台 bot 的屏幕没打开），一步实际工作都没做成", true
+		return "电脑服务一直连不上（Hub 重启或这台 MBot 的屏幕没打开），一步实际工作都没做成", true
 	}
 	if last == "" {
 		return "一步实际工作都没做成", true

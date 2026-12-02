@@ -121,8 +121,9 @@ export function botFeedLineOf(content: string, self: string, opts: { feed?: BotF
         const parts = splitFiles(stripWoken(body));
         return done(opts.feed.from, opts.feed.to || me, WORD_KIND[word] || '消息', parts.text, parts.files);
     }
-    let m = raw.match(/^主 Bot (交代|说)：([\s\S]*)$/);
-    if (m) return done('主 Bot', me, m[1] === '交代' ? '交代任务' : '消息', m[2]);
+    // 主 Bot is the pre-MBot brand; old persisted notices still carry it.
+    let m = raw.match(/^(主 MBot|主 Bot) (交代|说)：([\s\S]*)$/);
+    if (m) return done(m[1], me, m[2] === '交代' ? '交代任务' : '消息', m[3]);
     if (raw.startsWith('已在服务器上开始做这件')) return done(me, '服务器', '开始执行', '在服务器上执行，关掉 MaClaw 也会继续');
     m = raw.match(/^发给 (.+?)（(.+?)）：([\s\S]*)$/);
     if (m) {
@@ -161,7 +162,7 @@ export function botFeedFileOpenable(line: BotFeedLineData, name: string): boolea
     return !line.stored || line.stored.includes(name);
 }
 
-export const BOT_FEED_FILE_MISSING = '这个文件只在机器人的桌面上，没有传到 Hub，这里打不开';
+export const BOT_FEED_FILE_MISSING = '这个文件只在 MBot 的桌面上，没有传到 Hub，这里打不开';
 
 function BotFeedFile({ line, name, onOpenFile }: { line: BotFeedLineData; name: string; onOpenFile?: (noteId: string, name: string) => Promise<void> }) {
     const [error, setError] = useState('');

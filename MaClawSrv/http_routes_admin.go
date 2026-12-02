@@ -176,4 +176,10 @@ func (s *HTTPServer) registerAdminRoutes() {
 	s.mux.HandleFunc("PUT /api/v1/admin/skill-sources/tenants/{tenantId}/users/{userId}", s.withAdmin(s.handleSkillSourcesSetTenantUser))
 	s.mux.HandleFunc("DELETE /api/v1/admin/skill-sources/tenants/{tenantId}/users/{userId}", s.withAdmin(s.handleSkillSourcesDeleteTenantUser))
 	s.mux.HandleFunc("GET /api/v1/admin/skill-sources/tenants/{tenantId}/users/{userId}/resolve", s.withAdmin(s.handleSkillSourcesResolveTenantUser))
+
+	s.mux.HandleFunc("GET /api/v1/admin/help-source/ready", s.withAdmin(s.handleHelpSourceReady))
+	s.mux.HandleFunc("PUT /api/v1/admin/help-source/schedules/{hubTenantID}", s.withAdmin(s.handleHelpSchedulePut))
+	s.mux.HandleFunc("GET /api/v1/admin/help-source/schedules/{hubTenantID}", s.withAdmin(s.handleHelpScheduleGet))
+	s.mux.HandleFunc("DELETE /api/v1/admin/help-source/schedules/{hubTenantID}", s.withAdmin(s.handleHelpScheduleDelete))
+	s.mux.HandleFunc("POST /api/v1/admin/help-source/schedules/{hubTenantID}/sync", s.withAdmin(s.handleHelpScheduleSync))
 }

@@ -131,7 +131,8 @@ function createMockDOM() {
   };
 }
 
-function createMockGlobal() {
+function createMockGlobal(options) {
+  options = options || {};
   var apiCalls = [];
   var toasts = [];
   var outputs = [];
@@ -154,6 +155,14 @@ function createMockGlobal() {
     api: async function(url, opts) {
       apiCalls.push({ url: url, opts: opts || {} });
       if (url === '/api/ve/list') {
+        if (options.employees) {
+          return {
+            employees: options.employees,
+            group_config: { max_group_participants: 5, auto_approve: true },
+            quota: 10,
+            active_count: options.employees.length
+          };
+        }
         return {
           employees: [
             { id: 've-001', name: 'Test VE 1', employee_type: 'physical', avatar_data_url: 'data:image/png;base64,iVBORw0KGgo=', skill_description: 'Python expert', access_policy: 'public', online_status: 'online', status: 'pending', registered_at: '2024-01-15T10:30:00Z' },
@@ -926,6 +935,47 @@ async function runTests() {
     assertIncludes(overlay.innerHTML, 'evil.pdf', 'Preview should show external attachment label for audit context');
     assertNotIncludes(overlay.innerHTML, 'https://evil.example/api/ve/files/doc-2', 'Preview should not link external attachment URLs');
   }
+  // Test: MaClaw Help is a built-in row and cannot be deleted or disabled here
+  {
+    console.log('  Test: MaClaw Help renders as a built-in row without destructive actions');
+    var g = createMockGlobal({ employees: [
+      { id: 'maclaw-help', name: 'MaClaw Help', employee_type: 'virtual', skill_description: 'Customer help', access_policy: 'public', online_status: 'online', status: 'active', registered_at: '2024-01-15T10:30:00Z' }
+    ] });
+    var ctx = loadVETab(g);
+    await ctx.loadVEList();
+    var active = g.document.elements['veActiveList'].innerHTML;
+    assertIncludes(active, 'MaClaw Help', 'Active list should show MaClaw Help');
+    assertIncludes(active, '\u5185\u5efa', 'Built-in badge should use the Chinese label when the admin language is zh');
+    assertIncludes(active, 'data-online-help="builtin"', 'Built-in badge should be marked by employee id');
+    assertIncludes(active, 'openTab(&#39;onlinehelp&#39;)', 'Edit action should open the online help tab');
+    assertIncludes(active, 'veLoadHistory', 'Built-in row should keep history');
+    assertNotIncludes(active, 'veDisable', 'Built-in row should not offer disable');
+    assertNotIncludes(active, 'vePurge', 'Built-in row should not offer purge');
+    assertNotIncludes(active, 'veForcePurge', 'Built-in row should not offer force purge');
+    assertNotIncludes(active, 'veSetResident', 'Built-in row should not offer resident toggle');
+    assertNotIncludes(active, 'veOpenVisibilityEditor', 'Built-in row should not offer access visibility');
+
+    var retired = createMockGlobal({ employees: [
+      { id: 'maclaw-help', name: 'MaClaw Help', employee_type: 'virtual', skill_description: 'Customer help', access_policy: 'public', online_status: 'offline', status: 'disabled', runtime_missing: true, history_retained: true, registered_at: '2024-01-15T10:30:00Z' }
+    ] });
+    var retiredCtx = loadVETab(retired);
+    await retiredCtx.loadVEList();
+    var deleted = retired.document.elements['veDeletedList'].innerHTML;
+    var inactive = retired.document.elements['veInactiveList'].innerHTML;
+    var pending = retired.document.elements['vePendingList'].innerHTML;
+    assertNotIncludes(deleted, 'maclaw-help', 'A retired help row should not enter the deleted list');
+    assertNotIncludes(deleted, 'vePurge', 'Deleted list should not offer purge for help');
+    assertNotIncludes(inactive, 'maclaw-help', 'A disabled help row should not enter the inactive list');
+    assertNotIncludes(inactive, 'vePurge', 'Inactive list should not offer purge for help');
+    assertNotIncludes(pending, 'veApprove', 'Pending list should not approve a help-only payload');
+
+    var stock = createMockGlobal();
+    var stockCtx = loadVETab(stock);
+    await stockCtx.loadVEList();
+    var stockHtml = stock.document.elements['veActiveList'].innerHTML + stock.document.elements['vePendingList'].innerHTML;
+    assertNotIncludes(stockHtml, 'maclaw-help', 'The default fixture should not render maclaw-help');
+  }
+
   // --- Summary ---
   console.log('\n=== Results ===');
   console.log('Passed:', passed);

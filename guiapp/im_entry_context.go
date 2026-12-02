@@ -119,6 +119,27 @@ func (h *IMMessageHandler) resolveIMEntryContext(opts imEntryContextOptions) imE
 	slotActionElapsed = time.Since(lastPhaseAt)
 	lastPhaseAt = time.Now()
 
+	// The guide is the new-task wizard. Another task's record, including an
+	// uncertain send, is filed on that task before this turn can drop it or
+	// answer with its review. A send that still belongs on the guide is
+	// reviewed only when this turn continues it; any other request retires
+	// it. A teammate wake files those records and leaves the guide's send.
+	// Resume, start-new, and an explicit slot action already decided.
+	guideSettled := false
+	if !result.FreshTask && !msg.IsBackground && !h.isPureCodingWorkbenchSession(msg.UserID) &&
+		result.Decision.ResumeSlotID == "" && !result.Decision.StartNewTask &&
+		!isSlotActionCommand(h.trimmedOrEmpty(opts.Trimmed)) &&
+		strings.TrimSpace(msg.UserID) == desktopUserID {
+		guideSettled = true
+		slot, resp, handled := h.settleGuideOwnedSends(*msg, h.trimmedOrEmpty(opts.Trimmed), result.UnfinishedSlot)
+		result.UnfinishedSlot = slot
+		if handled {
+			result.Handled = true
+			result.Response = resp
+			return result
+		}
+	}
+
 	// Later routing can still plan a delivery from this turn's own words.
 	// It must not be handed the uncertain send. A continuation keeps the
 	// record and stops here. Any other request retires the record first.
@@ -127,8 +148,9 @@ func (h *IMMessageHandler) resolveIMEntryContext(opts imEntryContextOptions) imE
 	// second delivery; it must not swallow an unrelated new request in the same
 	// session, which used to answer every follow-up with "上一次外部发送的结果还
 	// 不能确定" and left the person stuck with one button
-	// (BR-20261120-06EAE6635C0F).
-	if !result.FreshTask && !msg.IsBackground && !h.isPureCodingWorkbenchSession(msg.UserID) &&
+	// (BR-20261120-06EAE6635C0F). The guide already settled its own queue above,
+	// including a teammate wake that must not retire the person's send.
+	if !guideSettled && !result.FreshTask && !msg.IsBackground && !h.isPureCodingWorkbenchSession(msg.UserID) &&
 		unreviewedExternalDeliverySlot(result.UnfinishedSlot) {
 		if turnContinuesTheUnreviewedSend(h.trimmedOrEmpty(opts.Trimmed), result.UnfinishedSlot) {
 			result.Handled = true

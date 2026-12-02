@@ -1787,6 +1787,20 @@ func (a *App) isCurrentMemoryPipelineSchedule(seq uint64) bool {
 	return a.memoryPipelineScheduleSeq == seq
 }
 
+// wireScheduledTaskChangeEvents points a task manager's change/run-start
+// callbacks at the frontend refresh event. onChange covers persisted task
+// state (completion, expire, edits); onRunStart covers the execution lease
+// claim, so the UI can disable a running task's run button while it executes
+// instead of learning the run happened only at completion.
+func (a *App) wireScheduledTaskChangeEvents(m *scheduler.Manager) {
+	m.SetOnChange(func() {
+		a.emitEvent("scheduled-tasks-changed")
+	})
+	m.SetOnRunStart(func() {
+		a.emitEvent("scheduled-tasks-changed")
+	})
+}
+
 func (a *App) ensureScheduledTaskManager() {
 	a.ensureRunWindowManager()
 	a.scheduledTaskManagerMu.Lock()
@@ -1800,10 +1814,9 @@ func (a *App) ensureScheduledTaskManager() {
 	stm, err := scheduler.NewManager(filepath.Join(baseDir, "scheduled_tasks.json"))
 	if err == nil {
 		a.scheduledTaskManager = stm
-		// Notify frontend when task state changes (fire/expire/create/delete).
-		a.scheduledTaskManager.SetOnChange(func() {
-			a.emitEvent("scheduled-tasks-changed")
-		})
+		// Notify frontend when task state changes (fire/expire/create/delete)
+		// and when a run claims its lease.
+		a.wireScheduledTaskChangeEvents(a.scheduledTaskManager)
 		// Bot timers belong on the server clock. Copies saved into this
 		// manager showed up under 计划任务 and counted a run every tick.
 		if n := dropLocalDesktopBotScheduleRows(a.scheduledTaskManager); n > 0 {
@@ -2664,9 +2677,7 @@ func (a *App) createAndWireHubClient() *RemoteHubClient {
 	// to a Hub-aware version that also pushes results to IM channels.
 	if a.scheduledTaskManager != nil {
 		a.scheduledTaskManager.SetExecutor(a.buildHubScheduledTaskExecutor(hubClient))
-		a.scheduledTaskManager.SetOnChange(func() {
-			a.emitEvent("scheduled-tasks-changed")
-		})
+		a.wireScheduledTaskChangeEvents(a.scheduledTaskManager)
 	}
 	// Pre-initialize the IM handler before exposing AI assistant readiness so the
 	// first chat request does not pay handler construction/configuration cost.
@@ -2720,9 +2731,7 @@ func (a *App) prepareHubClientSync() {
 	// agent loop via the IM handler, making scheduled tasks actually fire.
 	if a.scheduledTaskManager != nil {
 		a.scheduledTaskManager.SetExecutor(a.buildHubScheduledTaskExecutor(hubClient))
-		a.scheduledTaskManager.SetOnChange(func() {
-			a.emitEvent("scheduled-tasks-changed")
-		})
+		a.wireScheduledTaskChangeEvents(a.scheduledTaskManager)
 	}
 	// Pre-initialize the IM handler so the first chat request does not pay
 	// handler construction/configuration cost.
@@ -9642,18 +9651,6 @@ func (a *App) PatchConfigFields(patch map[string]interface{}) (corelib.AppConfig
 				return corelib.AppConfig{}, err
 			}
 			cfg.ShowWorkflowEntry = &v
-		case "plugins_enabled":
-			// Nil deletes the field and is off, the same as false. This is
-			// not ShowWorkflowEntry: a missing plugins_enabled stays off.
-			if value == nil {
-				cfg.PluginsEnabled = nil
-				break
-			}
-			v, err := boolField(key, value)
-			if err != nil {
-				return corelib.AppConfig{}, err
-			}
-			cfg.PluginsEnabled = &v
 		case "show_utilities_entry":
 			v, err := boolField(key, value)
 			if err != nil {
@@ -10532,9 +10529,6 @@ func (a *App) PatchConfigFields(patch map[string]interface{}) (corelib.AppConfig
 	}
 	if fullControl, ok := patch["subagent_full_access"].(bool); ok {
 		recordSubAgentPermissionModeAudit(a, fullControl)
-	}
-	if pluginsFeatureEnabled(&cfg) != pluginsFeatureEnabled(&current) {
-		a.applyGoModuleSwitch(&cfg)
 	}
 	if currentProjectChanged {
 		a.syncInstalledGoModules(goModuleProjectPath(&cfg))

@@ -617,9 +617,52 @@
     }
 }
 
-/* 编辑 Bot 信息弹窗：表单字段与提示，骨架复用 custom-dialog 样式。 */
+/* 编辑/新建 Bot 弹窗（分区卡片式）：身份区（实时头像 + 名称/描述）、
+   外观卡片（颜色/形状）、运行电脑卡片（仅创建）。骨架复用 custom-dialog。
+   容器类 bot-edit-dialog 被 BotStyleDialog/BotRoomsDialog 共享，
+   宽度等新规则一律挂在 bot-edit-form 修饰类上，互不影响。 */
+.modal-content.custom-dialog.bot-edit-dialog.bot-edit-form {
+    width: min(520px, calc(100vw - 40px));
+}
+
+.bot-edit-dialog__body {
+    display: flex;
+    flex-direction: column;
+}
+
+/* 身份区：64px 光环内的实时头像随选中色变化，右侧为名称/描述。 */
+.bot-edit-dialog__identity {
+    display: flex;
+    align-items: flex-start;
+    gap: 16px;
+}
+
+.bot-edit-dialog__preview-wrap {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 72px;
+    height: 72px;
+    border-radius: 50%;
+    background: color-mix(in srgb, var(--bot-sel-color, #16a34a) 12%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--bot-sel-color, #16a34a) 28%, transparent);
+}
+
+.bot-edit-dialog__preview {
+    width: 56px;
+    height: 56px;
+}
+
+.bot-edit-dialog__fields {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+}
+
 .bot-edit-dialog__field + .bot-edit-dialog__field {
-    margin-top: 14px;
+    margin-top: 12px;
 }
 
 .bot-edit-dialog__label {
@@ -634,33 +677,158 @@
     padding: 8px 12px;
     border-radius: 8px;
     font-size: 0.875rem;
+    transition: border-color 120ms ease, box-shadow 120ms ease;
 }
 
+.bot-edit-dialog__input:focus {
+    border-color: var(--theme-primary, #2f6fbc);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--theme-primary, #2f6fbc) 16%, transparent);
+}
+
+/* 分区卡片：外观与运行电脑各一张圆角卡。 */
+.bot-edit-dialog__section {
+    margin-top: 14px;
+    padding: 12px 14px 14px;
+    border: 1px solid var(--theme-border-subtle, #e2e9f3);
+    border-radius: 10px;
+    background: var(--theme-surface, #fff);
+}
+
+.bot-edit-dialog__section-title {
+    margin: 0 0 10px;
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    color: var(--theme-text-secondary, #475467);
+}
+
+/* 「需要电脑」开关复用房式 model-config-switch__input（iOS chrome，见
+   60-hub-updates-models.css，token 随主题自动翻转）；radio 不受影响。 */
 .bot-edit-dialog__computer {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 10px;
     font-size: 13px;
+    color: var(--theme-text-primary, #1d2939);
+    cursor: pointer;
 }
 
+.bot-edit-dialog__computer-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+/* 配额/提示：独立行用弱化文字，行内配额用圆角胶囊。 */
 .bot-edit-dialog__quota {
-    margin: 4px 0 0;
+    margin: 6px 0 0;
     font-size: 12px;
     color: var(--mc-text-secondary, #5c6b7a);
 }
 
+.bot-edit-dialog__quota--chip {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    margin: 0;
+    padding: 2px 9px;
+    border-radius: 999px;
+    background: var(--theme-surface-muted, #f1f6fc);
+    color: var(--theme-text-secondary, #475467);
+    font-variant-numeric: tabular-nums;
+}
+
+/* 云端/本地与服务器列表：可选卡片，原生 radio 保留并用 accent-color 着色。 */
 .bot-edit-dialog__servers {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
+    margin-top: 10px;
+}
+
+.bot-edit-dialog__server-group {
+    min-width: 0;
+}
+
+.bot-edit-dialog__cards {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
     margin-top: 8px;
 }
 
+.bot-edit-dialog__cards--stack {
+    grid-template-columns: 1fr;
+}
+
+.bot-edit-dialog__card {
+    padding: 9px 12px;
+    border: 1px solid var(--theme-border, #e4e7ec);
+    border-radius: 10px;
+    background: var(--theme-surface, #fff);
+    transition: border-color 120ms ease, background 120ms ease;
+}
+
+.bot-edit-dialog__card:hover {
+    border-color: color-mix(in srgb, var(--theme-primary, #2f6fbc) 45%, transparent);
+}
+
+.bot-edit-dialog__card:has(input:checked) {
+    border-color: var(--theme-primary, #2f6fbc);
+    background: var(--theme-primary-soft, rgba(47, 120, 208, 0.1));
+}
+
+.bot-edit-dialog__card input[type='radio'] {
+    accent-color: var(--theme-primary, #2f6fbc);
+}
+
+/* 桌面类型单选（Linux/Android，并行功能）：与云端/本地同一套卡片观感，
+   只按 testid 作用，不改其标记。图例行占满一行，卡片其后换行排布。 */
+[data-testid='bot-create-desktop-types'] [role='radiogroup'] {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 2px;
+}
+
+[data-testid='bot-create-desktop-types'] [role='radiogroup'] > .bot-edit-dialog__label {
+    flex-basis: 100%;
+}
+
+[data-testid='bot-create-desktop-types'] .bot-edit-dialog__computer {
+    padding: 9px 12px;
+    border: 1px solid var(--theme-border, #e4e7ec);
+    border-radius: 10px;
+    background: var(--theme-surface, #fff);
+    transition: border-color 120ms ease, background 120ms ease;
+}
+
+[data-testid='bot-create-desktop-types'] .bot-edit-dialog__computer:hover {
+    border-color: color-mix(in srgb, var(--theme-primary, #2f6fbc) 45%, transparent);
+}
+
+[data-testid='bot-create-desktop-types'] .bot-edit-dialog__computer:has(input:checked) {
+    border-color: var(--theme-primary, #2f6fbc);
+    background: var(--theme-primary-soft, rgba(47, 120, 208, 0.1));
+}
+
+[data-testid='bot-create-desktop-types'] input[type='radio'] {
+    accent-color: var(--theme-primary, #2f6fbc);
+}
+
 .bot-edit-dialog__notice {
-    margin: 14px 0 0;
+    margin: 12px 0 0;
     font-size: 12.5px;
     line-height: 1.5;
     color: var(--theme-danger, #d92d20);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .bot-edit-dialog__swatch,
+    .bot-edit-dialog__shape,
+    .bot-edit-dialog__card,
+    [data-testid='bot-create-desktop-types'] .bot-edit-dialog__computer,
+    .bot-edit-dialog__input {
+        transition: none;
+    }
 }
 
 /* 「性格与说话风格」弹窗：SOUL / MEMORY / 分段规则按字段块垂直排布，
@@ -1924,6 +2092,131 @@
 .desktop-bot-chat__inquiry-submit:disabled {
     opacity: 0.45;
     cursor: not-allowed;
+}
+
+/* Post-creation welcome: greeting bubble above the onboarding card. */
+.desktop-bot-chat__welcome {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+    width: min(560px, 100%);
+}
+
+.desktop-bot-chat__onboarding {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    width: 100%;
+    max-width: 560px;
+    padding: 14px;
+    border: 1px solid var(--theme-border, #e4e7ec);
+    border-radius: 16px;
+    background: var(--theme-surface, #fff);
+    color: inherit;
+}
+
+.desktop-bot-chat__onboarding-prompt {
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 1.4;
+    color: var(--theme-text-primary, #101828);
+}
+
+.desktop-bot-chat__onboarding-options {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.desktop-bot-chat__onboarding-option {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    border: 0;
+    border-radius: 12px;
+    background: transparent;
+    color: inherit;
+    padding: 8px 10px;
+    text-align: left;
+    cursor: pointer;
+    font: inherit;
+    font-size: 13.5px;
+}
+
+.desktop-bot-chat__onboarding-option:hover {
+    background: color-mix(in srgb, var(--theme-surface-muted, #eef1f6) 70%, transparent);
+}
+
+.desktop-bot-chat__onboarding-num {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    border: 1px solid var(--theme-border, #e4e7ec);
+    background: var(--theme-surface-muted, #eef1f6);
+    font-size: 12px;
+    color: var(--theme-text-secondary, #475467);
+}
+
+.desktop-bot-chat__onboarding-footer {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 2px;
+    padding-top: 10px;
+    border-top: 1px dashed var(--theme-border, #e4e7ec);
+}
+
+.desktop-bot-chat__onboarding-pen {
+    display: inline-flex;
+    flex: 0 0 auto;
+    width: 16px;
+    height: 16px;
+    color: var(--theme-text-tertiary, #98a2b3);
+}
+
+.desktop-bot-chat__onboarding-pen svg {
+    width: 100%;
+    height: 100%;
+}
+
+.desktop-bot-chat__onboarding-other {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    border-bottom: 1px dashed var(--theme-border, #e4e7ec);
+    background: transparent;
+    color: inherit;
+    padding: 6px 2px;
+    font: inherit;
+    font-size: 13px;
+    outline: none;
+}
+
+.desktop-bot-chat__onboarding-other:focus {
+    border-bottom-color: var(--mc-accent, #2f6fbc);
+}
+
+.desktop-bot-chat__onboarding-skip {
+    flex: 0 0 auto;
+    appearance: none;
+    border: 1px solid var(--theme-border, #e4e7ec);
+    border-radius: 10px;
+    background: var(--theme-surface-muted, #eef1f6);
+    color: var(--theme-text-secondary, #475467);
+    padding: 6px 14px;
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.desktop-bot-chat__onboarding-skip:hover {
+    color: var(--theme-text-primary, #101828);
 }
 
 .desktop-bot-chat__choices {
@@ -3718,46 +4011,67 @@
     height: 100%;
 }
 
-.bot-edit-dialog__look {
-    display: flex;
-    justify-content: center;
-}
-
-.bot-edit-dialog__preview {
-    width: 56px;
-    height: 56px;
-}
-
+/* 外观卡片：色板为 28px 色点（选中双层环 + 白色对勾），形状为 44px 软底卡片。 */
 .bot-edit-dialog__swatches,
 .bot-edit-dialog__shapes {
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
-    margin-top: 6px;
+    margin-top: 2px;
 }
 
 .bot-edit-dialog__swatch {
-    width: 24px;
-    height: 24px;
+    position: relative;
+    width: 28px;
+    height: 28px;
     padding: 0;
+    border: none;
     border-radius: 50%;
-    border: 2px solid transparent;
     cursor: pointer;
+    box-shadow: inset 0 0 0 1px rgba(16, 24, 40, 0.12);
+    transition: transform 120ms ease, box-shadow 120ms ease;
+}
+
+.bot-edit-dialog__swatch:hover {
+    transform: scale(1.08);
+}
+
+.bot-edit-dialog__swatch.is-selected {
+    box-shadow:
+        0 0 0 2px var(--theme-surface, #fff),
+        0 0 0 4px var(--theme-primary, #2f6fbc);
+}
+
+.bot-edit-dialog__swatch.is-selected::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    margin: auto;
+    width: 10px;
+    height: 5px;
+    border-left: 2px solid #fff;
+    border-bottom: 2px solid #fff;
+    transform: translateY(-1px) rotate(-45deg);
 }
 
 .bot-edit-dialog__shape {
-    width: 40px;
-    height: 40px;
-    padding: 4px;
-    border-radius: 8px;
-    border: 2px solid transparent;
-    background: transparent;
+    width: 44px;
+    height: 44px;
+    padding: 6px;
+    border: 1px solid var(--theme-border, #e4e7ec);
+    border-radius: 10px;
+    background: var(--theme-surface-muted, #f1f6fc);
     cursor: pointer;
+    transition: border-color 120ms ease, background 120ms ease;
 }
 
-.bot-edit-dialog__swatch.is-selected,
+.bot-edit-dialog__shape:hover {
+    border-color: color-mix(in srgb, var(--theme-primary, #2f6fbc) 45%, transparent);
+}
+
 .bot-edit-dialog__shape.is-selected {
-    border-color: var(--text-primary, #111);
+    border-color: var(--theme-primary, #2f6fbc);
+    background: var(--theme-primary-soft, rgba(47, 120, 208, 0.1));
 }
 
 .bot-edit-dialog__shape .bot-avatar {
@@ -5782,4 +6096,301 @@ button.desktop-bot-feed__file {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
     gap: 10px;
+}
+
+/* SSH management card: soft accent-washed section with an icon header,
+   count chips, status pills, mono id chips, terminal-style output, and
+   ghost danger buttons. Lives at the end of the tasks tabpanel. */
+.desktop-bot-ssh-panel {
+    margin-top: 14px;
+    padding: 12px 14px 14px;
+    border: 1px solid color-mix(in srgb, var(--mc-accent, #2f6fbc) 16%, var(--theme-border, #d9e1ec));
+    border-radius: 14px;
+    background: color-mix(in srgb, var(--mc-accent, #2f6fbc) 4%, var(--theme-surface, #fff));
+}
+
+.desktop-bot-ssh-panel__head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.desktop-bot-ssh-panel__glyph {
+    display: grid;
+    place-items: center;
+    flex: 0 0 auto;
+    width: 26px;
+    height: 26px;
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--mc-accent, #2f6fbc) 12%, transparent);
+    color: var(--mc-accent, #2f6fbc);
+}
+
+.desktop-bot-ssh-panel__title {
+    margin: 0;
+    color: var(--theme-text-primary, #101828);
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+}
+
+.desktop-bot-ssh-panel__hint {
+    margin: 6px 0 12px 34px;
+    color: var(--theme-text-muted, #657384);
+    font-size: 12px;
+    line-height: 1.45;
+}
+
+.desktop-bot-ssh-panel__heading {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0 0 8px;
+    color: var(--theme-text-secondary, #546479);
+    font-size: 12px;
+    font-weight: 700;
+}
+
+.desktop-bot-ssh-panel__count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px;
+    height: 16px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--mc-accent, #2f6fbc) 12%, var(--theme-surface, #fff));
+    color: var(--mc-accent, #2f6fbc);
+    font-size: 11px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+}
+
+.desktop-bot-ssh-rows {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.desktop-bot-ssh-row {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 10px;
+    align-items: start;
+    margin: 0;
+    padding: 10px 12px;
+    border: 1px solid var(--theme-border, #d9e1ec);
+    border-radius: 12px;
+    background: var(--theme-surface, #fff);
+}
+
+/* Rows with no action column drop the third track, or the inter-track
+   gap would leave a phantom 10px inset on the right edge. */
+.desktop-bot-ssh-row--plain {
+    grid-template-columns: auto minmax(0, 1fr);
+}
+
+.desktop-bot-ssh-row__glyph {
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    margin-top: 1px;
+    border: 1px solid color-mix(in srgb, var(--mc-accent, #2f6fbc) 18%, transparent);
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--mc-accent, #2f6fbc) 8%, transparent);
+    color: var(--mc-accent, #2f6fbc);
+}
+
+.desktop-bot-ssh-row__body {
+    min-width: 0;
+}
+
+.desktop-bot-ssh-row__top {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.desktop-bot-ssh-row__name {
+    color: var(--theme-text-primary, #101828);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+}
+
+.desktop-bot-ssh-row__cmd {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px;
+}
+
+.desktop-bot-ssh-row__meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-top: 3px;
+    color: var(--theme-text-muted, #657384);
+    font-size: 12px;
+    line-height: 1.4;
+    font-variant-numeric: tabular-nums;
+}
+
+/* Pseudo-element separators do not reach textContent, so query/text
+   assertions on the meta line stay clean. */
+.desktop-bot-ssh-row__meta > span + span::before {
+    content: '·';
+    opacity: 0.7;
+}
+
+.desktop-bot-ssh-row__id {
+    padding: 0 5px;
+    border-radius: 5px;
+    background: color-mix(in srgb, var(--theme-text-muted, #657384) 12%, transparent);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11px;
+}
+
+.desktop-bot-ssh-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex: 0 0 auto;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.4;
+    white-space: nowrap;
+}
+
+.desktop-bot-ssh-status i {
+    flex: 0 0 auto;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: currentColor;
+}
+
+.desktop-bot-ssh-status.is-live {
+    background: color-mix(in srgb, var(--theme-success, #12b76a) 14%, var(--theme-surface, #fff));
+    color: var(--theme-success, #067647);
+}
+
+.desktop-bot-ssh-status.is-live i {
+    animation: desktop-bot-pulse 1.4s ease-in-out infinite;
+}
+
+.desktop-bot-ssh-status.is-working {
+    background: color-mix(in srgb, var(--theme-warning, #b45309) 14%, var(--theme-surface, #fff));
+    color: var(--theme-warning, #b45309);
+}
+
+.desktop-bot-ssh-status.is-off {
+    background: color-mix(in srgb, var(--theme-text-muted, #657384) 12%, var(--theme-surface, #fff));
+    color: var(--theme-text-muted, #657384);
+}
+
+.desktop-bot-ssh-panel__output {
+    margin-top: 7px;
+    padding: 6px 9px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 8px;
+    background: #101828;
+    color: #c7d7e8;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11px;
+    line-height: 1.45;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.desktop-bot-ssh-row__actions {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    align-items: flex-end;
+}
+
+.desktop-bot-ssh-row__btn {
+    border: 1px solid color-mix(in srgb, var(--theme-danger, #d92d20) 32%, transparent);
+    border-radius: 8px;
+    background: transparent;
+    padding: 3px 10px;
+    color: var(--theme-danger, #b42318);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.4;
+    cursor: pointer;
+    transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.desktop-bot-ssh-row__btn:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--theme-danger, #d92d20) 10%, transparent);
+    border-color: color-mix(in srgb, var(--theme-danger, #d92d20) 48%, transparent);
+}
+
+.desktop-bot-ssh-row__btn:disabled {
+    cursor: default;
+    opacity: 0.55;
+}
+
+.desktop-bot-ssh-row__btn:focus-visible {
+    outline: 2px solid var(--mc-accent, #2f6fbc);
+    outline-offset: 2px;
+}
+
+.desktop-bot-ssh-panel__vacant {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    margin-top: 2px;
+    padding: 18px 12px;
+    border: 1px dashed color-mix(in srgb, var(--mc-accent, #2f6fbc) 24%, var(--theme-border, #d9e1ec));
+    border-radius: 12px;
+    color: var(--theme-text-muted, #657384);
+}
+
+.desktop-bot-ssh-panel__vacant svg {
+    opacity: 0.6;
+}
+
+.desktop-bot-ssh-panel__vacant p {
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.45;
+    text-align: center;
+}
+
+.desktop-bot-ssh-panel__notice {
+    margin: 0 0 10px;
+    padding: 7px 10px;
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--theme-success, #12b76a) 10%, var(--theme-surface, #fff));
+    color: var(--theme-success, #067647);
+    font-size: 12px;
+    line-height: 1.45;
+}
+
+.desktop-bot-ssh-panel__notice.is-error {
+    background: color-mix(in srgb, var(--theme-danger, #d92d20) 10%, var(--theme-surface, #fff));
+    color: var(--theme-danger, #b42318);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .desktop-bot-ssh-status.is-live i {
+        animation: none;
+    }
+
+    .desktop-bot-ssh-row__btn {
+        transition: none;
+    }
 }

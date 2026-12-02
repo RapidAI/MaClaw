@@ -27,6 +27,7 @@ describe("agentVoiceSummaryText", () => {
         expect(agentVoiceSummaryText({ session_key: "desktop-user", text: "接着做。", response_source: "session_round_continuation" }, true)).toBe("");
         expect(agentVoiceSummaryText({ session_key: "desktop-user", text: "Continuing." }, true)).toBe("");
         expect(agentVoiceSummaryText({ session_key: "desktop-user", text: "还没结束", deferred: true }, true)).toBe("");
+        expect(agentVoiceSummaryText({ session_key: "desktop-user", request_id: "teammate-wake-1", text: "Bot 1 还在重试" }, true)).toBe("");
         expect(agentVoiceSummaryText({ session_key: "desktop-user", text: "\u0001先想一下" }, true)).toBe("");
         expect(agentVoiceSummaryText({ session_key: "desktop-user", text: "", error: "no_progress" }, true)).toBe("");
         expect(agentVoiceSummaryText("not-json", true)).toBe("");

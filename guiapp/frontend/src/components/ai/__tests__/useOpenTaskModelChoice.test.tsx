@@ -744,4 +744,47 @@ describe('useOpenTaskModelChoice', () => {
         await act(async () => { releaseFetch([]); });
         expect(SetTaskLLMChoice).toHaveBeenCalledTimes(1);
     });
+
+    it('reloads when MCP changes the task model behind the chip', async () => {
+        const listeners = new Map<string, (...args: unknown[]) => void>();
+        vi.mocked(EventsOn).mockImplementation((event: string, cb: (...args: unknown[]) => void) => {
+            listeners.set(event, cb);
+            return () => {};
+        });
+        vi.mocked(GetTaskLLMChoice)
+            .mockResolvedValueOnce({
+                providerId: 'devin',
+                providerName: 'Devin',
+                model: 'swe-2-max',
+                followsAssignment: true,
+            })
+            .mockResolvedValue({
+                providerId: 'local',
+                providerName: 'Local',
+                model: 'mcp-chip-model',
+                followsAssignment: false,
+            });
+        const { result } = renderHook(() => useOpenTaskModelChoice({
+            projectPath: 'D:/tasks/one',
+            providers,
+            lang: 'zh',
+        }));
+        await waitFor(() => expect(result.current?.currentModel).toBe('swe-2-max'));
+
+        // The Go side emits its own normalized path (backslashes on Windows);
+        // the chip must fold the separator style before comparing.
+        await act(async () => {
+            listeners.get('task-llm-changed')?.({ projectPath: 'D:\\tasks\\one' });
+        });
+        await waitFor(() => expect(result.current?.currentModel).toBe('mcp-chip-model'));
+        expect(result.current?.followsAssignment).toBe(false);
+        expect(result.current?.providerName).toBe('Local');
+
+        // A foreign path must not clobber this chip.
+        await act(async () => {
+            listeners.get('task-llm-changed')?.({ projectPath: 'D:\\tasks\\other' });
+        });
+        expect(result.current?.currentModel).toBe('mcp-chip-model');
+        vi.mocked(EventsOn).mockImplementation(() => () => {});
+    });
 });

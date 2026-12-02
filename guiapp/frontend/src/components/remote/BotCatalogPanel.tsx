@@ -89,10 +89,10 @@ export function BotCatalogPanel({ lang }: { lang: string }) {
                     data-testid="bot-catalog-bot"
                     value={botID}
                     onChange={(e) => setBotID(e.target.value)}
-                    aria-label={t("Bot", "机器人")}
+                    aria-label={t("MBot", "MBot")}
                     style={{ minWidth: 160, padding: "6px 8px", borderRadius: radius.md, border: `1px solid ${colors.border}`, background: colors.surface, color: colors.text }}
                 >
-                    {bots.length === 0 ? <option value="">{t("No bots", "暂无机器人")}</option> : null}
+                    {bots.length === 0 ? <option value="">{t("No MBots", "暂无 MBot")}</option> : null}
                     {bots.map((b) => <option key={b.id} value={b.id}>{b.title || b.id}</option>)}
                 </select>
                 <input

@@ -212,7 +212,7 @@ func PostLocalRelayHandler(bots *botmgmt.Service) http.HandlerFunc {
 				return
 			}
 			if !sum.NetworkEnabled {
-				writeRelayFailure(w, &localrelay.Err{Code: localrelay.CodeDisabled, Message: "the person turned off network access for bots on their computer (Bot 管理 → 设置 → 本地访问)"})
+				writeRelayFailure(w, &localrelay.Err{Code: localrelay.CodeDisabled, Message: "the person turned off network access for bots on their computer (MBot管理 → 设置 → 本地访问)"})
 				return
 			}
 			g := localrelay.Grant{Key: key, BotID: botID, BotName: botName, RunID: base.RunID, Kind: localrelay.KindSocks, Idle: time.Duration(sum.TunnelIdleMinutes) * time.Minute}

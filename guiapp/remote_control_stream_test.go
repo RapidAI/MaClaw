@@ -327,6 +327,34 @@ func TestRemoteStreamRejectSuffixDropsInteriorSentinel(t *testing.T) {
 	}
 }
 
+func TestRemoteStreamRelaySkipsTeammateWake(t *testing.T) {
+	app := &App{}
+	reg := app.ensureRemoteWatchRegistry()
+	cap := &remoteStreamCapture{}
+	reg.sink = cap.sink
+	reg.watch("g1", "desktop-user")
+
+	app.relayRemoteStreamEvent("ai-assistant-token", AIAssistantStreamEvent{
+		SessionKey: "desktop-user", RequestID: "teammate-wake-1", Text: "内部回复",
+	})
+	app.relayRemoteStreamEvent("ai-assistant-progress", AIAssistantStreamEvent{
+		SessionKey: "desktop-user", RequestID: "teammate-wake-1", Text: "正在处理",
+	})
+	app.relayRemoteAssistantResponse("teammate-wake-1", &IMAgentResponse{
+		SessionKey: "desktop-user", Text: "Bot 1 还在重试",
+	})
+	app.relayRemoteStreamEvent("ai-assistant-progress", AIAssistantStreamEvent{
+		SessionKey: "desktop-user", RequestID: "person-1", Text: "用户这一轮",
+	})
+	payloads := cap.waitN(1, 2*time.Second)
+	if len(payloads) != 1 || payloads[0]["event"] != "progress" || payloads[0]["text"] != "用户这一轮" {
+		t.Fatalf("person progress = %v", payloads)
+	}
+	if n := len(cap.snapshot()); n != 1 {
+		t.Fatalf("teammate wake mirrored, snapshot len=%d", n)
+	}
+}
+
 func TestRemoteStreamRelayIgnoresUnwatchedSessions(t *testing.T) {
 	app := &App{}
 	reg := app.ensureRemoteWatchRegistry()

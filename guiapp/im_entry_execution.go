@@ -104,7 +104,7 @@ func (h *IMMessageHandler) executePreparedIMEntry(opts preparedIMEntryExecutionO
 		// A slot already marked resumed is still unreviewed when the last
 		// tool was an external send. Read that record before classification
 		// can merge the turn into another delivery plan.
-		if !opts.FreshTask && h.memory != nil {
+		if !opts.FreshTask && h.memory != nil && !turnIsTeammateWake(msg, opts.Trimmed) {
 			if active := h.memory.ActiveUnfinishedSlot(msg.UserID); unreviewedExternalDeliverySlot(active) {
 				if turnContinuesTheUnreviewedSend(opts.Trimmed, active) {
 					return h.returnExternalDeliveryReview(msg, active)

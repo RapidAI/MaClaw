@@ -177,8 +177,9 @@ func TestSemanticS2b2FamiliesFailClosedOnMixedUnmappedLabels(t *testing.T) {
 
 // TestSemanticS2b2CatalogOnlyFamiliesStayUnmanaged pins the remaining
 // catalog-only capabilities: they have no intent rule. schedule_manage is
-// now mapped to schedule.administer.local. Mixed file_read+ssh without a
-// bound session misses to leftover so builtin ssh can run.
+// now mapped to schedule.administer.local. Mixed file_read+ssh plans the
+// file-read wave. Secondary ssh is not a first-wave need, so the turn is
+// not HostRejected and does not grant ssh.
 func TestSemanticS2b2CatalogOnlyFamiliesStayUnmanaged(t *testing.T) {
 	for _, capability := range semanticS2b2CatalogOnlyCapabilities() {
 		for label, templates := range imSemanticIntentRuleSet {
@@ -200,9 +201,29 @@ func TestSemanticS2b2CatalogOnlyFamiliesStayUnmanaged(t *testing.T) {
 	}
 	prepared, handled, err := h.semanticPlanForTurnWithClassification("user", "read a file and restart the server", "lansenger", "root", "turn", mixed)
 	if err != nil || !handled || prepared == nil {
-		t.Fatalf("file_read+ssh without ssh runtime must plan the connect surface handled=%v err=%v prepared=%#v", handled, err, prepared)
+		t.Fatalf("file_read+ssh must keep the file-read surface handled=%v err=%v prepared=%#v", handled, err, prepared)
 	}
-	assertPlanHasSSHConnectSelection(t, prepared.plan)
+	assertPlanHasCapability(t, prepared.plan, tool.CapabilityFSReadLocal)
+	assertPlanOmitsCapability(t, prepared.plan, tool.CapabilityShellExecuteRemoteHost)
+}
+
+func assertPlanHasCapability(t *testing.T, plan tool.ToolPlan, capability tool.CapabilityID) {
+	t.Helper()
+	for _, selection := range plan.Selections {
+		if selection.FitProof.MatchedCapability == capability {
+			return
+		}
+	}
+	t.Fatalf("plan must include %s", capability)
+}
+
+func assertPlanOmitsCapability(t *testing.T, plan tool.ToolPlan, capability tool.CapabilityID) {
+	t.Helper()
+	for _, selection := range plan.Selections {
+		if selection.FitProof.MatchedCapability == capability {
+			t.Fatalf("plan must not include %s: %#v", capability, plan.Selections)
+		}
+	}
 }
 
 // assertPlanHasSSHConnectSelection pins the session-less ssh mechanism: an

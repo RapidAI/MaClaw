@@ -24,7 +24,7 @@ func TestPullDesktopBotDeliveriesSkipsTheRunThisProcessIsWaitingOn(t *testing.T)
 			fillDesktopBotDest(t, dest, map[string]any{
 				"items": []map[string]any{
 					{"bot_id": "bot_1", "run_id": "run_live", "task": "还在这台机器上等", "status": "succeeded", "reply": map[string]any{"text": "不该再推一次"}},
-					{"bot_id": "bot_1", "run_id": "run_done", "task": "下载报表", "status": "succeeded", "reply": map[string]any{"text": "下载过程写在这里", "send_to_user": "报表已下载"}},
+					{"bot_id": "bot_1", "run_id": "run_done", "task": "下载报表", "status": "succeeded", "client_message_id": "desktop-bot-turn-done", "session": "bot_1", "reply": map[string]any{"text": "下载过程写在这里", "send_to_user": "报表已下载"}},
 				},
 			})
 			return http.StatusOK, nil
@@ -55,17 +55,40 @@ func TestPullDesktopBotDeliveriesSkipsTheRunThisProcessIsWaitingOn(t *testing.T)
 	if len(payloads) != 1 || !strings.Contains(payloads[0], `"delivery_report":true`) || !strings.Contains(payloads[0], `"send_to_user":"报表已下载"`) || strings.Contains(payloads[0], "不该再推一次") || strings.Contains(payloads[0], "下载过程") || strings.Contains(payloads[0], `"text"`) {
 		t.Fatalf("payloads = %#v", payloads)
 	}
-	if !strings.Contains(payloads[0], `"request_id":"desktop-bot-deliver-run_done"`) {
+	if !strings.Contains(payloads[0], `"request_id":"desktop-bot-deliver-run_done"`) || !strings.Contains(payloads[0], `"client_message_id":"desktop-bot-turn-done"`) || !strings.Contains(payloads[0], `"conversation":"bot_1"`) {
 		t.Fatalf("payload = %s", payloads[0])
 	}
-	if len(acks) != 1 || !strings.Contains(acks[0], "/bots/bot_1/runs/run_done/ack") {
-		t.Fatalf("acks = %#v", acks)
+	if len(acks) != 0 {
+		t.Fatalf("pull acked before frontend confirmation: %#v", acks)
 	}
 	if err := app.PullDesktopBotDeliveries(); err != nil {
 		t.Fatal(err)
 	}
-	if len(payloads) != 1 || len(acks) != 1 {
-		t.Fatalf("second pull repeated a shown run: payloads=%d acks=%#v", len(payloads), acks)
+	if len(payloads) != 1 || len(acks) != 0 {
+		t.Fatalf("unconfirmed pull repeated a shown run: payloads=%d acks=%#v", len(payloads), acks)
+	}
+	// The reservation is a confirmation window, not consumption. Once it ages
+	// out the same Hub pending item is offered again until the frontend acks.
+	activeDesktopRunsMu.Lock()
+	shownDesktopRuns[desktopRunKey("bot_1", "run_done")] = time.Now().Add(-desktopDeliveryReemitAfter - time.Second)
+	activeDesktopRunsMu.Unlock()
+	if err := app.PullDesktopBotDeliveries(); err != nil {
+		t.Fatal(err)
+	}
+	if len(payloads) != 2 || len(acks) != 0 {
+		t.Fatalf("expired unconfirmed pull was not re-emitted: payloads=%d acks=%#v", len(payloads), acks)
+	}
+	if err := app.AckDesktopBotDelivery("bot_1", "run_done"); err != nil {
+		t.Fatal(err)
+	}
+	if len(acks) != 1 || !strings.Contains(acks[0], "/bots/bot_1/runs/run_done/ack") {
+		t.Fatalf("frontend confirmation acks = %#v", acks)
+	}
+	if err := app.PullDesktopBotDeliveries(); err != nil {
+		t.Fatal(err)
+	}
+	if len(payloads) != 2 || len(acks) != 1 {
+		t.Fatalf("acked pull repeated a run: payloads=%d acks=%#v", len(payloads), acks)
 	}
 }
 

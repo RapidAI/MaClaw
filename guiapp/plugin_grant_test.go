@@ -534,7 +534,7 @@ func TestGoModuleCatalogConfirmGrantsIntersection(t *testing.T) {
 }
 
 func TestGoModuleLocalZipStaysLocal(t *testing.T) {
-	app, _ := newPluginPageTest(t, true)
+	app, _ := newPluginPageTest(t)
 	compiled := 0
 	goModuleCompileHook = func(string, string, bool) { compiled++ }
 	path := filepath.Join(t.TempDir(), "hello.zip")
@@ -565,10 +565,8 @@ func TestGoModuleEnterpriseLookupErrorDoesNotPurchase(t *testing.T) {
 		}
 		return nil, errors.New("enterprise lookup failed")
 	}
-	on := true
 	pluginHostConfigFn = func(*App) corelib.AppConfig {
 		return corelib.AppConfig{
-			PluginsEnabled:            &on,
 			RemoteHubURL:              "https://hub.example",
 			RemoteViewerToken:         "viewer-token",
 			SkillMarketSessionBaseURL: "https://center.example",
@@ -591,11 +589,9 @@ func TestGoModuleEnterprisePolicyBlocksHubCenter(t *testing.T) {
 		_, _ = w.Write([]byte(`{"items":[]}`))
 	})
 	only := true
-	on := true
 	pluginHostConfigFn = func(*App) corelib.AppConfig {
 		return corelib.AppConfig{
-			PluginsEnabled: &on,
-			RemoteHubURL:   hits.URL,
+			RemoteHubURL: hits.URL,
 			CapabilityMarketPolicy: corelib.CapabilityMarketPolicy{
 				EnterpriseOnlyInstall: &only,
 			},
@@ -640,9 +636,8 @@ func TestGoModuleEnterpriseZipUsesVersionFields(t *testing.T) {
 			_, _ = w.Write([]byte(`{"items":[{"id":"plug-1","display_name":"Hello","current_version_key":"1"}]}`))
 		}
 	})
-	on := true
 	pluginHostConfigFn = func(*App) corelib.AppConfig {
-		return corelib.AppConfig{PluginsEnabled: &on, RemoteHubURL: srv.URL, RemoteViewerToken: "viewer-token"}
+		return corelib.AppConfig{RemoteHubURL: srv.URL, RemoteViewerToken: "viewer-token"}
 	}
 	result, err := app.InstallGoPluginFromCatalog(GoPluginCatalogInstallRequest{ID: "plug-1"})
 	if err != nil || !strings.Contains(result.Error, "plugin package checksum is missing") || shaCalls != 0 || downloads != 1 {
@@ -660,7 +655,7 @@ func TestGoModuleEnterpriseZipUsesVersionFields(t *testing.T) {
 		_, _ = w.Write([]byte(`{"items":[{"id":"plug-1","display_name":"Hello","current_version_key":"1"}]}`))
 	})
 	pluginHostConfigFn = func(*App) corelib.AppConfig {
-		return corelib.AppConfig{PluginsEnabled: &on, RemoteHubURL: bad.URL, RemoteViewerToken: "viewer-token"}
+		return corelib.AppConfig{RemoteHubURL: bad.URL, RemoteViewerToken: "viewer-token"}
 	}
 	result, err = app.InstallGoPluginFromCatalog(GoPluginCatalogInstallRequest{ID: "plug-1"})
 	if err != nil || !strings.Contains(result.Error, "not the enterprise download") {
@@ -682,7 +677,7 @@ func TestGoModuleCatalogRedirectIsRefused(t *testing.T) {
 
 func catalogInstallApp(t *testing.T, project string) *App {
 	t.Helper()
-	app, _ := newPluginPageTest(t, true)
+	app, _ := newPluginPageTest(t)
 	prevSHA, prevSig := verifyPluginSHA256Fn, verifyPluginSignatureFn
 	verifyPluginSHA256Fn = func([]byte, string) error { return nil }
 	verifyPluginSignatureFn = func([]byte, string, []string) error { return nil }
@@ -696,7 +691,6 @@ func catalogInstallApp(t *testing.T, project string) *App {
 
 func installCatalogConfig(t *testing.T, base string, enterpriseOnly bool) {
 	t.Helper()
-	on := true
 	var only *bool
 	if enterpriseOnly {
 		value := true
@@ -704,7 +698,6 @@ func installCatalogConfig(t *testing.T, base string, enterpriseOnly bool) {
 	}
 	pluginHostConfigFn = func(*App) corelib.AppConfig {
 		return corelib.AppConfig{
-			PluginsEnabled:                     &on,
 			SkillMarketSessionBaseURL:          base,
 			SkillMarketSessionToken:            "skill-token",
 			TrustedSkillPackageKeyFingerprints: []string{"sha256:" + strings.Repeat("ab", 32)},

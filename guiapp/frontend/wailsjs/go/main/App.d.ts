@@ -2044,6 +2044,8 @@ export function ListSSHBackgroundTasks():Promise<Array<main.SSHBackgroundTaskVie
 
 export function ListScheduledTasks():Promise<Array<scheduler.ScheduledTask>>;
 
+export function ListScheduledTaskRunStates():Promise<Array<string>>;
+
 export function ListRunWindowTasks():Promise<Array<Record<string, any>>>;
 
 export function ListSessionHistory(arg1:number):Promise<Array<session.SessionSummary>>;
@@ -2699,7 +2701,7 @@ export function SendAIAssistantMessage(arg1:main.AIAssistantSendRequest):Promise
 export function SendBtwQuery(arg1:string,arg2:string):Promise<main.IMAgentResponse>;
 
 export function SendDesktopBotTask(arg1:string,arg2:string,arg3:string):Promise<main.IMAgentResponse>;
-export function SendDesktopBotTaskTo(arg1:string,arg2:string,arg3:string,arg4:string,arg5:string):Promise<main.IMAgentResponse>;
+export function SendDesktopBotTaskTo(arg1:string,arg2:string,arg3:string,arg4:string,arg5:string,arg6:string):Promise<main.IMAgentResponse>;
 
 
 export function UploadDesktopBotMaterialChunk(arg1:string,arg2:string,arg3:string,arg4:number,arg5:number,arg6:string):Promise<{upload_id:string,name:string,received:number,total:number,done:boolean,path?:string}>;
@@ -2717,6 +2719,8 @@ export function PersistDesktopBotPreference(arg1:string,arg2:string):Promise<voi
 export function QueryDesktopBotTaskStatus(arg1:string,arg2:string,arg3:string):Promise<string>;
 
 export function CancelDesktopBotRun(arg1:string,arg2:string):Promise<void>;
+
+export function AckDesktopBotDelivery(arg1:string,arg2:string):Promise<void>;
 
 export function CancelDesktopBotCommitment(arg1:string,arg2:string):Promise<void>;
 
@@ -3547,3 +3551,7 @@ export function UploadDirectoryToCloudAgent(arg1:string):Promise<{ files: number
 export function CopyChatMediaToClipboard(arg1:string, arg2:string):Promise<void>;
 
 export function SaveChatMediaAs(arg1:string, arg2:string, arg3:string, arg4:string):Promise<string>;
+
+export function ListDesktopBotSSHState(arg1:string):Promise<{scope:string,sessions:Array<{session_id:string,host_id:string,host_label?:string,status:string,last_output?:string,created_at?:string,updated_at?:number}>,background_tasks:Array<{task_id:string,session_id:string,command:string,task_role?:string,status:string,pid?:string,started_at?:string,last_check?:string}>}>;
+export function CloseDesktopBotSSHSession(arg1:string,arg2:string):Promise<void>;
+export function KillDesktopBotSSHBackgroundTask(arg1:string,arg2:string):Promise<void>;

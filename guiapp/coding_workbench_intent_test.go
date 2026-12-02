@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	corelib "github.com/RapidAI/CodeClaw/corelib"
+	v2 "github.com/RapidAI/CodeClaw/corelib/workflow/v2"
 )
 
 func TestFormatCodingRequestUnderstandingTextIsPlainProse(t *testing.T) {
@@ -96,6 +97,31 @@ func TestResolveCodingWorkbenchTasksPlansGUIRewriteFollowUp(t *testing.T) {
 	}
 	if !strings.Contains(md, "\u63a7\u5236\u53f0") && !strings.Contains(md, "\u56fe\u5f62\u754c\u9762") {
 		t.Fatalf("plan goal should be a restatement, markdown=%q", md)
+	}
+}
+
+func TestNeedsPlanFollowUpIsPlannedEvenWhenTheSentenceIsShort(t *testing.T) {
+	h := &IMMessageHandler{}
+	const ask = "实现macmini上neon/metal gpu的完整执行"
+	mem := stickyCodingWorkbenchMemory{
+		TurnCount:   1,
+		SessionPlan: "优化 neon以及metal GPU上的推理性能",
+	}
+	tasks, _, planned := h.resolveCodingWorkbenchTasksWithDecision(
+		stickyTestUserID(t), ask, "D:/repo", mem,
+		codingRequestDecision{Kind: codingRequestImplementation},
+		nil, nil,
+	)
+	if planned || len(tasks) != 1 {
+		t.Fatalf("without NeedsPlan the same sentence stays one task, planned=%v steps=%d", planned, len(tasks))
+	}
+	tasks, _, planned = h.resolveCodingWorkbenchTasksWithDecision(
+		stickyTestUserID(t), ask, "D:/repo", mem,
+		codingRequestDecision{Kind: codingRequestImplementation, NeedsPlan: true},
+		nil, nil,
+	)
+	if !planned || len(tasks) < 2 {
+		t.Fatalf("a short follow-up the classifier marked for a plan must stay planned, planned=%v steps=%d", planned, len(tasks))
 	}
 }
 
@@ -299,6 +325,322 @@ func TestPublishFollowUpShowsTheModelsOwnUnderstanding(t *testing.T) {
 	missed := h.publishCodingRequestUnderstanding(userID, ask, mem, impl, nil)
 	if calls != 1 || !strings.Contains(missed, "其它先不动") {
 		t.Fatalf("an empty model result must not be retried: calls=%d got=%q", calls, missed)
+	}
+}
+
+func TestFollowUpKeepsAnAccountThatNamesTheRequest(t *testing.T) {
+	prev := codingUnderstandingLLM
+	t.Cleanup(func() { codingUnderstandingLLM = prev })
+
+	const ask = "实现macmini上neon/metal gpu的完整执行"
+	mem := stickyCodingWorkbenchMemory{
+		SessionPlan:   "优化 neon以及metal GPU上的推理性能",
+		FilesModified: []string{"src/infer/dispatch.cpp"},
+		TurnCount:     2,
+	}
+	wrapped := "你想要" + ask + "。我将改完再核对。"
+	if codingFollowUpUnderstandingUsable(wrapped, ask, mem) {
+		t.Fatal("a short wrapper around the command is still a paste")
+	}
+	echo := "你想要在「优化 neon以及metal GPU上的推理性能」里" + ask + "，其它先不动。我将按这个范围修改并验证。"
+	if codingFollowUpUnderstandingUsable(echo, ask, mem) {
+		t.Fatal("the host echo must not pass as an understanding")
+	}
+	padded := "你想要" + ask + "。" + ask + "。我将改完再核对。"
+	if codingFollowUpUnderstandingUsable(padded, ask, mem) || codingReplyAddsOwnAccount(padded, ask) {
+		t.Fatal("repeating the command is not an account of the outcome")
+	}
+	name := codingRequestWorkName(mem, ask)
+	if name == "" {
+		t.Fatal("the stored plan should be the work name")
+	}
+	titled := "你想要在「" + name + "」里" + ask + "。我将改完再核对。"
+	if codingFollowUpUnderstandingUsable(titled, ask, mem) || codingReplyAddsOwnAccount(titled, ask, name) || !codingFollowUpUnderstandingNeedsRewrite(titled, ask, mem) {
+		t.Fatal("wrapping the command in the task title is not an account of the outcome")
+	}
+	planned := "你想要" + ask + "。我将先对照当前项目整理开发计划，只做提到的事，确认前不改文件。"
+	if codingFollowUpUnderstandingUsable(planned, ask, mem) || codingReplyAddsOwnAccount(planned, ask, name) {
+		t.Fatal("the host plan sentence is not an account of the outcome")
+	}
+	continued := "你想要" + ask + "。我将先看清当前项目里相关的实现和约束，再按你这次的要求修改并验证。"
+	if codingFollowUpUnderstandingUsable(continued, ask, mem) || codingReplyAddsOwnAccount(continued, ask, name) {
+		t.Fatal("the host continue sentence is not an account of the outcome")
+	}
+	account := "你想要" + ask + "，也就是把推理从算子基准接到能在这台机器上跑通的整条链路。我将先核对现有 dispatch 和 metal 后端缺了哪一段，再补上那段执行并验证。"
+	if !codingFollowUpUnderstandingUsable(account, ask, mem) || !codingReplyAddsOwnAccount(account, ask, name) {
+		t.Fatal("an account of the outcome must survive naming the request")
+	}
+	named := "你想要" + ask + "，把「" + name + "」从算子基准接到能在这台机器上跑通的整条链路。我将先核对现有 dispatch 和 metal 后端缺了哪一段，再补上那段执行并验证。"
+	if !codingFollowUpUnderstandingUsable(named, ask, mem) || !codingReplyAddsOwnAccount(named, ask, name) {
+		t.Fatal("a real account may still name the task")
+	}
+	if !codingUnderstandingCopiesClause(account, ask) || codingFollowUpUnderstandingNeedsRewrite(account, ask, mem) {
+		t.Fatal("an account that names the request must be kept without another model call")
+	}
+	if got := codingFollowUpUnderstandingText(`{"restatement":"`+wrapped+`","reading":"`+account+`"}`, ask, mem); got != "" {
+		t.Fatalf("a sibling field replaced the unusable restatement: %q", got)
+	}
+	if got := codingFollowUpUnderstandingText(`{"restatement":"`+account+`"}`, ask, mem); got != account {
+		t.Fatalf("the account was dropped: %q", got)
+	}
+
+	calls := 0
+	codingUnderstandingLLM = func(_ corelib.MaclawLLMConfig, _, userText string, _ int) string {
+		calls++
+		if strings.Contains(userText, "previous reply") {
+			t.Errorf("an account must not be asked again: %q", userText)
+		}
+		return `{"restatement":"` + account + `"}`
+	}
+	h := &IMMessageHandler{}
+	published := h.publishCodingRequestUnderstanding(stickyTestUserID(t), ask, mem, codingRequestDecision{Kind: codingRequestImplementation}, nil)
+	if calls != 1 || published != account || strings.Contains(published, "其它先不动") {
+		t.Fatalf("calls=%d published=%q", calls, published)
+	}
+
+	calls = 0
+	near := "你想要实现macmini上neon/metal gpu的完整运行。我将补上缺的执行段并核对。"
+	if !codingFollowUpUnderstandingUsable(near, ask, mem) || !codingFollowUpUnderstandingNeedsRewrite(near, ask, mem) {
+		t.Fatal("a one-character edit must be asked again")
+	}
+	codingUnderstandingLLM = func(_ corelib.MaclawLLMConfig, _, userText string, _ int) string {
+		calls++
+		if calls == 1 {
+			return `{"restatement":"` + near + `"}`
+		}
+		if !strings.Contains(userText, "previous reply") {
+			t.Errorf("the corrective ask was not marked: %q", userText)
+		}
+		return `{"restatement":"` + account + `"}`
+	}
+	retried := h.publishCodingRequestUnderstanding(stickyTestUserID(t), ask, mem, codingRequestDecision{Kind: codingRequestImplementation}, nil)
+	if calls != 2 || retried != account {
+		t.Fatalf("a rewrite that names the request and adds an account must replace the near-copy: calls=%d got=%q", calls, retried)
+	}
+}
+
+func TestNeedsPlanFollowUpStandsInForAPlanWhenTheModelIsEmpty(t *testing.T) {
+	prev := codingUnderstandingLLM
+	t.Cleanup(func() { codingUnderstandingLLM = prev })
+
+	const ask = "实现macmini上neon/metal gpu的完整执行"
+	mem := stickyCodingWorkbenchMemory{
+		SessionPlan:   "优化 neon以及metal GPU上的推理性能",
+		FilesModified: []string{"src/infer/dispatch.cpp"},
+		TurnCount:     2,
+	}
+	decision := codingRequestDecision{Kind: codingRequestImplementation, NeedsPlan: true}
+	plain := fallbackCodingRequestRestatementFor(ask, mem, codingRequestDecision{Kind: codingRequestImplementation})
+	if !strings.Contains(plain, "其它先不动") || !strings.Contains(plain, "按这个范围修改并验证") {
+		t.Fatalf("a short edit without a plan still echoes: %q", plain)
+	}
+	calls := 0
+	codingUnderstandingLLM = func(_ corelib.MaclawLLMConfig, _, _ string, _ int) string {
+		calls++
+		return ""
+	}
+	h := &IMMessageHandler{}
+	published := h.publishCodingRequestUnderstanding(stickyTestUserID(t), ask, mem, decision, nil)
+	if calls != 1 || strings.Contains(published, "其它先不动") || strings.Contains(published, "按这个范围修改并验证") {
+		t.Fatalf("empty model must not retry or echo: calls=%d got=%q", calls, published)
+	}
+	if !strings.Contains(published, "「优化 neon以及metal GPU上的推理性能」") || !strings.Contains(published, ask) || !strings.Contains(published, "开发计划") || !strings.Contains(published, "确认前不改文件") || !strings.Contains(published, "你想要") || !strings.Contains(published, "我将") {
+		t.Fatalf("plan stand-in: %q", published)
+	}
+	account := "你想要" + ask + "，也就是把推理从算子基准接到能在这台机器上跑通的整条链路。我将先核对现有 dispatch 和 metal 后端缺了哪一段，再补上那段执行并验证。"
+	calls = 0
+	codingUnderstandingLLM = func(_ corelib.MaclawLLMConfig, _, _ string, _ int) string {
+		calls++
+		return `{"restatement":"` + account + `"}`
+	}
+	published = h.publishCodingRequestUnderstanding(stickyTestUserID(t), ask, mem, decision, nil)
+	if calls != 1 || published != account || strings.Contains(published, "开发计划") {
+		t.Fatalf("a model account still wins: calls=%d got=%q", calls, published)
+	}
+}
+
+func TestNeedsPlanLongFollowUpUsesThePlanBeat(t *testing.T) {
+	const ask = "实现macmini上neon以及metal gpu的完整执行，把现有算子接到这台机器能跑通的调度上并核对结果"
+	if utf8.RuneCountInString(ask) <= 48 {
+		t.Fatalf("fixture must stay past the short-edit gate: %d", utf8.RuneCountInString(ask))
+	}
+	mem := stickyCodingWorkbenchMemory{
+		SessionPlan: "优化 neon以及metal GPU上的推理性能",
+		TurnCount:   2,
+	}
+	plain := fallbackCodingRequestRestatementFor(ask, mem, codingRequestDecision{Kind: codingRequestImplementation})
+	if !strings.Contains(plain, "其余要求") || !strings.Contains(plain, "按这些要求修改并验证") || strings.Contains(plain, "确认前不改文件") {
+		t.Fatalf("a long edit without a plan keeps the headline: %q", plain)
+	}
+	got := fallbackCodingRequestRestatementFor(ask, mem, codingRequestDecision{Kind: codingRequestImplementation, NeedsPlan: true})
+	if !strings.Contains(got, "其余要求") || !strings.Contains(got, "开发计划") || !strings.Contains(got, "确认前不改文件") || strings.Contains(got, "按这些要求修改并验证") || strings.Contains(got, "其它先不动") {
+		t.Fatalf("a long follow-up that needs a plan must say the plan comes next: %q", got)
+	}
+}
+
+func TestNeedsPlanPlanBriefDropsHostProcess(t *testing.T) {
+	const ask = "实现macmini上neon/metal gpu的完整执行"
+	standIn := "你想要在「优化 neon以及metal GPU上的推理性能」里" + ask + "。我将先对照当前项目整理开发计划，只做提到的事，确认前不改文件。"
+	tasks := defaultModerateCodingPlan(ask, standIn)
+	if len(tasks) < 2 {
+		t.Fatalf("steps=%d", len(tasks))
+	}
+	if strings.Contains(tasks[1].Description, "确认前不改文件") || strings.Contains(tasks[1].Description, "整理开发计划") || !strings.Contains(tasks[1].Description, ask) {
+		t.Fatalf("plan brief quoted the process beat: %q", tasks[1].Description)
+	}
+	echo := "你想要在「优化 neon以及metal GPU上的推理性能」里" + ask + "，其它先不动。我将按这个范围修改并验证。"
+	tasks = defaultModerateCodingPlan(ask, echo)
+	if strings.Contains(tasks[1].Description, "其它先不动") || strings.Contains(tasks[1].Description, "按这个范围修改并验证") || !strings.Contains(tasks[1].Description, ask) {
+		t.Fatalf("plan brief quoted the local-edit echo: %q", tasks[1].Description)
+	}
+	account := "你想要把推理从算子基准接到能在这台机器上跑通的整条链路。我将先核对现有 dispatch 再补上缺的执行段并验证。"
+	tasks = defaultModerateCodingPlan(ask, account)
+	if !strings.Contains(tasks[1].Description, "整条链路") || !strings.Contains(tasks[1].Description, "dispatch") {
+		t.Fatalf("a real account must stay the plan brief: %q", tasks[1].Description)
+	}
+	tailed := account + codingPlanNextBeat
+	tasks = defaultModerateCodingPlan(ask, tailed)
+	if !strings.Contains(tasks[1].Description, "整条链路") || !strings.Contains(tasks[1].Description, "dispatch") || strings.Contains(tasks[1].Description, "确认前不改文件") || strings.Contains(tasks[1].Description, "整理开发计划") {
+		t.Fatalf("appending the host beat must not drop the account: %q", tasks[1].Description)
+	}
+}
+
+func TestNeedsPlanGoalDropsHostProcess(t *testing.T) {
+	const ask = "实现macmini上neon/metal gpu的完整执行"
+	const name = "优化 neon以及metal GPU上的推理性能"
+	standIn := codingDescribePlannedFollowUp(name, ask)
+	want := "在「" + name + "」里" + ask
+	if got := codingPlanGoalText(ask, standIn); got != want || strings.Contains(got, "确认前不改文件") || strings.Contains(got, "整理开发计划") {
+		t.Fatalf("goal = %q", got)
+	}
+	h := &IMMessageHandler{}
+	userID := stickyTestUserID(t)
+	_, md, planned := h.resolveCodingWorkbenchTasksWithDecision(
+		userID, ask, "D:/repo",
+		stickyCodingWorkbenchMemory{TurnCount: 1, RequirementRestatement: standIn},
+		codingRequestDecision{Kind: codingRequestImplementation, NeedsPlan: true},
+		nil, nil,
+	)
+	if !planned {
+		t.Fatal("a follow-up that needs a plan must stay planned")
+	}
+	if goal := extractCodingPlanGoal(md); goal != want || strings.Contains(md, "确认前不改文件") || strings.Contains(md, "整理开发计划") {
+		t.Fatalf("card goal = %q\n%s", goal, md)
+	}
+	if seed := h.getStickyCodingWorkbenchMemory(userID).SessionPlan; seed != want || strings.Contains(seed, "确认前不改文件") {
+		t.Fatalf("session seed = %q", seed)
+	}
+}
+
+func TestExecutionUnderstandingDropsThePlanBeat(t *testing.T) {
+	const ask = "实现macmini上neon/metal gpu的完整执行"
+	const name = "优化 neon以及metal GPU上的推理性能"
+	standIn := codingDescribePlannedFollowUp(name, ask)
+	out := strings.Join((stickyCodingWorkbenchMemory{TurnCount: 1, RequirementRestatement: standIn}).prevOutputs(), "\n")
+	if !strings.Contains(out, ask) || strings.Contains(out, "确认前不改文件") || strings.Contains(out, "整理开发计划") {
+		t.Fatalf("prompt understanding = %q", out)
+	}
+	echo := codingDescribeNewAsk(name, ask)
+	echoOut := strings.Join((stickyCodingWorkbenchMemory{RequirementRestatement: echo}).prevOutputs(), "\n")
+	if !strings.Contains(echoOut, "其它先不动") || !strings.Contains(echoOut, ask) {
+		t.Fatalf("short-edit scope left the prompt: %q", echoOut)
+	}
+	if ctx := codingUnplannedReqCtx(1, standIn); strings.Contains(ctx, "确认前不改文件") || !strings.Contains(ctx, ask) {
+		t.Fatalf("unplanned contract = %q", ctx)
+	}
+	peeled := codingDescribePeeledOpening("完整执行", "", "", false, false, codingAttachedInput{})
+	if goal := codingPlanGoalText("完整执行", peeled); !strings.Contains(goal, "完整执行") || strings.Contains(goal, "确认前不改文件") || strings.Contains(goal, "整理成开发计划") {
+		t.Fatalf("peeled opening goal = %q\nfrom %q", goal, peeled)
+	}
+	account := "你想要把推理从算子基准接到能在这台机器上跑通的整条链路。我将对照调度整理开发计划里还没落地的执行段，并在确认前不改文件名和公开接口的前提下补齐实现，再核对能在 macmini 上跑通。"
+	if goal := codingPlanGoalText(ask, account); !strings.Contains(goal, "跑通") || !strings.Contains(goal, "公开接口") {
+		t.Fatalf("a real sentence that mentions the plan words was dropped: %q", goal)
+	}
+	h := &IMMessageHandler{}
+	userID := stickyTestUserID(t)
+	h.storeStickyPendingCodingPlan(userID, ask, "plan", []*v2.TaskItem{
+		{Index: 1, Title: "读现有调度"},
+		{Index: 2, Title: "补上 metal"},
+	})
+	h.setStickyCodingRequirementRestatement(userID, standIn)
+	updated, err := h.replaceStickyPendingCodingPlanMarkdown(userID, "1. 读现有调度\n2. 补上 metal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if goal := extractCodingPlanGoal(updated.Markdown); !strings.Contains(goal, ask) || strings.Contains(updated.Markdown, "确认前不改文件") {
+		t.Fatalf("edited plan goal = %q\n%s", goal, updated.Markdown)
+	}
+
+	analysis := "你想要一个用 C++ 编写的俄罗斯方块，完成后能在本地编译运行。我将只做这个游戏本身，不另加模式，确认前不改文件。"
+	if !codingOpeningAnalysisUsable(analysis, "开发c++版本的俄罗斯广场") || !strings.Contains(analysis, "确认前不改文件") {
+		t.Fatal("the chat sentence must keep the closer")
+	}
+	for _, got := range []string{
+		codingPlanGoalText("开发c++版本的俄罗斯广场", analysis),
+		codingExecutionUnderstanding(analysis),
+	} {
+		if strings.Contains(got, "确认前不改文件") || !strings.Contains(got, "只做这个游戏本身") || !strings.Contains(got, "不另加模式") {
+			t.Fatalf("real action lost its scope or kept the closer: %q", got)
+		}
+	}
+	en := "You want a local Tetris game. I will draft the plan, 确认前不改文件."
+	if got := codingExecutionUnderstanding(en); strings.Contains(got, "确认前不改文件") || !strings.Contains(got, "draft the plan") {
+		t.Fatalf("english closer stayed: %q", got)
+	}
+	nameLock := "在确认前不改文件名的前提下补齐公开接口。"
+	if got := codingExecutionUnderstanding(nameLock); got != nameLock {
+		t.Fatalf("filename lock was treated as the approval closer: %q", got)
+	}
+	if got := codingExecutionUnderstanding(codingPlanNextBeat); got != "" {
+		t.Fatalf("a bare plan beat is not work: %q", got)
+	}
+
+	want := "在「" + name + "」里" + ask
+	remote := prependCodingRequestUnderstanding("follow up task", standIn)
+	if !strings.Contains(remote, ask) || strings.Contains(remote, "确认前不改文件") || strings.Contains(remote, "整理开发计划") {
+		t.Fatalf("remote understanding = %q", remote)
+	}
+	if echoRemote := prependCodingRequestUnderstanding("follow up task", echo); !strings.Contains(echoRemote, "其它先不动") || !strings.Contains(echoRemote, ask) {
+		t.Fatalf("remote short-edit scope = %q", echoRemote)
+	}
+	if prependCodingRequestUnderstanding("follow up task", codingPlanNextBeat) != "follow up task" {
+		t.Fatal("a bare plan beat must not replace the task")
+	}
+	if got := codingPlanResumeGoal("继续", stickyCodingWorkbenchMemory{RequirementRestatement: standIn}); got != want || strings.Contains(got, "确认前不改文件") {
+		t.Fatalf("resume goal = %q", got)
+	}
+	storedPlan := "你想要「开发c++版本的俄罗斯广场」。我将先对照当前项目整理开发计划，确认前不改文件。"
+	if got := codingPlanResumeGoal("继续", stickyCodingWorkbenchMemory{SessionPlan: storedPlan}); got != "开发c++版本的俄罗斯广场" || strings.Contains(got, "确认前不改文件") {
+		t.Fatalf("resume stored plan = %q", got)
+	}
+	planOut := strings.Join((stickyCodingWorkbenchMemory{TurnCount: 1, SessionPlan: standIn}).prevOutputs(), "\n")
+	if strings.Contains(planOut, "确认前不改文件") || strings.Contains(planOut, "整理开发计划") || !strings.Contains(planOut, ask) {
+		t.Fatalf("session plan prompt = %q", planOut)
+	}
+	remotePlan := buildRemoteCodingPlanStepText(nil, 1, 1, false, "follow up", nil, 1, standIn, "", nil, nil)
+	if strings.Contains(remotePlan, "确认前不改文件") || strings.Contains(remotePlan, "整理开发计划") || !strings.Contains(remotePlan, ask) {
+		t.Fatalf("remote session plan = %q", remotePlan)
+	}
+}
+
+func TestCodingEnsurePlanFloorKeepsOnePlannerStep(t *testing.T) {
+	const ask = "实现macmini上neon/metal gpu的完整执行"
+	floor := codingEnsurePlanFloor(nil, ask, "")
+	if len(floor) != 2 || floor[1] == nil || floor[1].Title != "按已理解需求实现并验证" {
+		t.Fatalf("empty plan = %#v", floor)
+	}
+	one := &v2.TaskItem{Title: "补上 metal 调度", Description: "把现有算子接到 metal 后端"}
+	got := codingEnsurePlanFloor([]*v2.TaskItem{one, nil, {Title: "  "}}, ask, "")
+	if len(got) != 2 || got[0] == nil || got[0].Title != "阅读现有实现并确认改动范围" {
+		t.Fatalf("read step = %#v", got[0])
+	}
+	if got[1] == nil || got[1] == one || got[1].Title != one.Title || got[1].Description != one.Description || got[1].Index != 2 || len(got[1].DependsOn) != 1 || got[1].DependsOn[0] != 1 {
+		t.Fatalf("kept step = %#v", got[1])
+	}
+	two := []*v2.TaskItem{{Title: "读现有调度"}, {Description: "把算子接到 metal"}}
+	kept := codingEnsurePlanFloor(two, ask, "")
+	if len(kept) != 2 || kept[0] != two[0] || kept[1] != two[1] {
+		t.Fatal("two planner steps must stay as the planner wrote them")
 	}
 }
 

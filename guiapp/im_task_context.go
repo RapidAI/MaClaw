@@ -203,6 +203,11 @@ func (h *IMMessageHandler) bindSemanticContinuationSlot(userID string, unfinishe
 	if (*unfinishedSlot).Source.IsSessionExit() {
 		return
 	}
+	// The guide is the new-task wizard. A slot with no task directory stays
+	// stored and does not become this turn's resume contract.
+	if strings.TrimSpace(userID) == desktopUserID && recoveryProjectSessionOwner((*unfinishedSlot).ProjectPath) == "" {
+		return
+	}
 	if !recoveredSlotMatchesSession(userID, *unfinishedSlot, h.effectiveWorkingDirForUser(userID)) {
 		log.Printf("[TaskContext] skipped unfinished slot %s for semantic continuation: project mismatch", (*unfinishedSlot).SlotID)
 		return

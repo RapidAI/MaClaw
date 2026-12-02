@@ -697,7 +697,7 @@ function MemoryEditTab({ t, lang, revision, onCountChange, createRef }: EditTabP
             {/* Filters */}
             <fieldset disabled={deleting} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
             <div style={{ display: "flex", gap: 8, marginBottom: 10, flexWrap: "wrap" }}>
-                <select value={filterBot} onChange={e => { setFilterBot(e.target.value); setSelectedIDs(new Set()); }} aria-label={t("Filter by bot", "按机器人筛选")} data-testid="memory-bot-filter" style={{ ...inputStyle, width: "auto", minWidth: 140, padding: "4px 8px", fontSize: "0.76rem" }}>
+                <select value={filterBot} onChange={e => { setFilterBot(e.target.value); setSelectedIDs(new Set()); }} aria-label={t("Filter by MBot", "按 MBot 筛选")} data-testid="memory-bot-filter" style={{ ...inputStyle, width: "auto", minWidth: 140, padding: "4px 8px", fontSize: "0.76rem" }}>
                     <option value="">{t("Shared and projects", "共享与项目")}</option>
                     {bots.map(b => (<option key={b.id} value={b.id}>{b.title || b.id}</option>))}
                 </select>

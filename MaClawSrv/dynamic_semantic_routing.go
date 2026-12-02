@@ -84,10 +84,12 @@ type srvIntentLeaseBook struct {
 
 // srvIntentLease is one principal's claim on an utterance. hubBot remembers
 // that the turn was a hub bot, because a late tree retries on a background
-// context that no longer carries the request marker.
+// context that no longer carries the request marker. helpGroup is the same
+// kind of sticky pin for MaClaw Help: an empty later remember does not clear it.
 type srvIntentLease struct {
-	until  time.Time
-	hubBot bool
+	until     time.Time
+	hubBot    bool
+	helpGroup string
 }
 
 // srvDynamicIntentClassifier is the process classifier so the embedding model
@@ -167,7 +169,7 @@ func (c *srvPrincipalIntentClassifier) ClassifyDynamicIntent(ctx context.Context
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	c.rememberPrincipal(p, userText, agentservice.HubBotLLMGroup(ctx))
+	c.rememberPrincipal(p, userText, agentservice.HubBotLLMGroup(ctx), agentservice.OnlineHelpLLMGroup(ctx))
 	ctx = context.WithValue(ctx, srvIntentPrincipalContextKey{}, p)
 	result := c.uic.ClassifyContext(ctx, intent.MessageContext{Text: userText, UserID: p.UserID})
 	return projectSrvReadOnlyLookupForPlanning(result), nil
@@ -180,7 +182,7 @@ func (c *srvPrincipalIntentClassifier) timeNow() time.Time {
 	return time.Now()
 }
 
-func (c *srvPrincipalIntentClassifier) rememberPrincipal(p agentservice.Principal, text string, hubBot bool) {
+func (c *srvPrincipalIntentClassifier) rememberPrincipal(p agentservice.Principal, text string, hubBot bool, helpGroup string) {
 	if c == nil || strings.TrimSpace(text) == "" || (p.TenantID == "" && p.UserID == "") {
 		return
 	}
@@ -202,6 +204,10 @@ func (c *srvPrincipalIntentClassifier) rememberPrincipal(p agentservice.Principa
 	// same principal must not clear it while the late tree can still run.
 	if hubBot {
 		lease.hubBot = true
+	}
+	// An empty group is "this call did not name one", not "clear the pin".
+	if group := strings.TrimSpace(helpGroup); group != "" {
+		lease.helpGroup = group
 	}
 	lease.until = now.Add(srvIntentLeaseTTL)
 	bucket[id] = lease
@@ -319,6 +325,16 @@ func (c *srvPrincipalIntentClassifier) hubBotLLMConfig(ctx, parentCtx context.Co
 	if agentservice.HubBotLLMGroup(ctx) || agentservice.HubBotLLMGroup(parentCtx) || c.leaseHubBot(p, userText) {
 		return agentservice.PinHubBotLLMServiceGroup(cfg)
 	}
+	group := strings.TrimSpace(agentservice.OnlineHelpLLMGroup(ctx))
+	if group == "" {
+		group = strings.TrimSpace(agentservice.OnlineHelpLLMGroup(parentCtx))
+	}
+	if group == "" {
+		group = c.leaseHelpGroup(p, userText)
+	}
+	if group != "" {
+		cfg.ServiceGroupID = group
+	}
 	return cfg
 }
 
@@ -335,6 +351,21 @@ func (c *srvPrincipalIntentClassifier) leaseHubBot(p agentservice.Principal, tex
 		return false
 	}
 	return lease.hubBot
+}
+
+func (c *srvPrincipalIntentClassifier) leaseHelpGroup(p agentservice.Principal, text string) string {
+	if c == nil || strings.TrimSpace(text) == "" {
+		return ""
+	}
+	now := c.timeNow()
+	c.leases.mu.Lock()
+	defer c.leases.mu.Unlock()
+	bucket := c.leases.items[text]
+	lease, ok := bucket[srvIntentPrincipalID{tenantID: p.TenantID, userID: p.UserID}]
+	if !ok || !now.Before(lease.until) {
+		return ""
+	}
+	return strings.TrimSpace(lease.helpGroup)
 }
 
 func srvIntentLLMConfig(cfg corelib.MaclawLLMConfig) corelib.MaclawLLMConfig {

@@ -9094,6 +9094,9 @@ func MobileDigitalEmployeesHandler(identity *auth.IdentityService, system store.
 		for i := range employees {
 			employees[i] = applyVEDiscoverablePresence(r.Context(), employees[i], presenceGetter, runtimePresence)
 		}
+		if !onlineHelpEnabled(r.Context(), tenantSystem) {
+			employees = omitOnlineHelp(employees)
+		}
 		employees = appendMobileMachineDigitalEmployees(employees, machineEmployees)
 		sort.SliceStable(employees, func(i, j int) bool {
 			if employees[i].OnlineStatus != employees[j].OnlineStatus {

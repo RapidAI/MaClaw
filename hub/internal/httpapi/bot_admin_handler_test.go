@@ -45,7 +45,7 @@ func TestBotAccessIsOpenByDefault(t *testing.T) {
 	req.Header.Set("X-Machine-ID", "machine-1")
 	rec := httptest.NewRecorder()
 	GetBotAccessHandler(svc, authn).ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"enabled":true`) || strings.Contains(rec.Body.String(), "服务器没有开通bot功能") {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"enabled":true`) || strings.Contains(rec.Body.String(), "服务器没有开通MBot功能") {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
 }
@@ -330,7 +330,7 @@ func TestAdminBotErrorShowsUpstreamStatusButUserErrorDoesNot(t *testing.T) {
 	writeBotUserError(turn, req, &auth.MachinePrincipal{TenantID: "t_demo", UserID: "u_demo"}, botmgmt.ErrNoDesktopTurn, "turn-2")
 	if turn.Code != http.StatusConflict ||
 		!strings.Contains(turn.Body.String(), "BOT_TURN_BUSY") ||
-		!strings.Contains(turn.Body.String(), "这个 bot 还在回答上一条。") ||
+		!strings.Contains(turn.Body.String(), "这个 MBot 还在回答上一条。") ||
 		strings.Contains(turn.Body.String(), "DESKTOP_BUSY") ||
 		strings.Contains(turn.Body.String(), "这台云桌面还有一件在做。") {
 		t.Fatalf("no-desktop turn status=%d body=%s", turn.Code, turn.Body.String())
@@ -365,7 +365,7 @@ func TestAdminBotErrorShowsUpstreamStatusButUserErrorDoesNot(t *testing.T) {
 	writeBotUserError(task, req, &auth.MachinePrincipal{TenantID: "t_demo", UserID: "u_demo"}, botmgmt.ErrBotBusy, "")
 	if task.Code != http.StatusConflict ||
 		!strings.Contains(task.Body.String(), "BOT_HAS_RUNNING_TASK") ||
-		!strings.Contains(task.Body.String(), "this bot has a running task") ||
+		!strings.Contains(task.Body.String(), "this MBot has a running task") ||
 		strings.Contains(task.Body.String(), "MACLAWSRV_REQUEST_FAILED") {
 		t.Fatalf("running-task status=%d body=%s", task.Code, task.Body.String())
 	}

@@ -126,7 +126,7 @@ void main() {
     expect(find.text('小助'), findsOneWidget);
     expect(find.text('做个表格'), findsOneWidget);
     expect(find.text('好了'), findsOneWidget);
-    expect(find.text('给 Bot 下达任务…'), findsOneWidget);
+    expect(find.text('给 MBot 下达任务…'), findsOneWidget);
   });
 
   testWidgets('shows the queue tag on a queued user bubble', (tester) async {
@@ -140,7 +140,7 @@ void main() {
     await tester.pumpWidget(_app(api));
     await tester.pumpAndSettle();
 
-    expect(find.text('排队中，Bot 忙完后处理'), findsOneWidget);
+    expect(find.text('排队中，MBot 忙完后处理'), findsOneWidget);
   });
 
   testWidgets('failed user bubble shows the reason under resend', (
@@ -163,7 +163,7 @@ void main() {
 
     expect(find.text('发送失败'), findsOneWidget);
     expect(find.text('重发'), findsOneWidget);
-    expect(find.text('当前账号未开通 Bot，请联系管理员'), findsOneWidget);
+    expect(find.text('当前账号未开通 MBot，请联系管理员'), findsOneWidget);
   });
 
   testWidgets('a send that never reaches the server stays above the composer', (

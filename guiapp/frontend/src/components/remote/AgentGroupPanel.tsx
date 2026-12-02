@@ -69,7 +69,7 @@ export function AgentGroupPanel({ lang }: { lang: string }) {
             <div style={{ color: colors.textSecondary, fontSize: 13 }}>
                 {t(
                     "Router plans sub-tasks, picks workers by capability, runs in parallel, and returns one summary. Workers never talk to you directly.",
-                    "路由将任务拆成子任务，按能力挑选工人机器人并行执行，再汇总成一条回复。工人机器人不直接对用户说话。",
+                    "路由将任务拆成子任务，按能力挑选工人 MBot 并行执行，再汇总成一条回复。工人 MBot 不直接对用户说话。",
                 )}
             </div>
             <textarea

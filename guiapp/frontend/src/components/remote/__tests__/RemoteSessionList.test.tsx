@@ -153,7 +153,7 @@ describe('RemoteSessionList initial tab', () => {
         };
         render(<DialogProvider><RemoteSessionList {...props} /></DialogProvider>);
 
-        const botTab = await screen.findByRole('tab', { name: /Bot任务/ });
+        const botTab = await screen.findByRole('tab', { name: /MBot任务/ });
         expect(screen.getAllByRole('tab')).toHaveLength(4);
         expect(vi.mocked(ListDesktopBots)).not.toHaveBeenCalled();
         fireEvent.click(botTab);
@@ -169,7 +169,7 @@ describe('RemoteSessionList initial tab', () => {
 
         fireEvent.keyDown(botTab, { key: 'ArrowLeft' });
         expect(screen.getByRole('tab', { name: '直通任务' }).getAttribute('aria-selected')).toBe('true');
-        expect(screen.getByRole('tab', { name: /Bot任务/ })).toBeTruthy();
+        expect(screen.getByRole('tab', { name: /MBot任务/ })).toBeTruthy();
     });
 
     it('shows a local install when hub has not granted bots', async () => {
@@ -188,7 +188,7 @@ describe('RemoteSessionList initial tab', () => {
             localizeText: (en: string, zhHans: string) => zhHans || en,
         };
         render(<DialogProvider><RemoteSessionList {...props} /></DialogProvider>);
-        const botTab = await screen.findByRole('tab', { name: /Bot任务/ });
+        const botTab = await screen.findByRole('tab', { name: /MBot任务/ });
         fireEvent.click(botTab);
         expect(await screen.findByText('（本地管理）')).toBeTruthy();
         expect(screen.getByText('更新 desktopd · znsoft@192.168.1.49')).toBeTruthy();

@@ -61,8 +61,6 @@ const baseProps = {
     config: { language: 'en' } as any,
     setConfig: vi.fn(),
     onLanguageChange: vi.fn(),
-    envCheckInterval: 0,
-    setEnvCheckInterval: vi.fn(),
     isWindows: false,
     patchConfigFields: vi.fn(async () => ({})),
     onLLMStatusChange: vi.fn(),

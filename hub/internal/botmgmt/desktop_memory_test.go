@@ -100,6 +100,16 @@ func TestMemoryParkedMessageGivesUp(t *testing.T) {
 	if view.State != "gave_up" || view.Outcome != desktop.MemoryBusyOutcome {
 		t.Fatalf("view = %+v", view)
 	}
+	pending, err := svc.PendingDesktopDeliveries(context.Background(), "tenant-a", "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 1 || pending[0].ClientMessageID != "turn-mem-wait" || pending[0].Reply.SendToUser != desktop.MemoryBusyOutcome {
+		t.Fatalf("memory outcome missing from deliveries: %#v", pending)
+	}
+	if err := svc.AckDesktopTask(context.Background(), "tenant-a", "alice", "bot_alice", pending[0].RunID); err != nil {
+		t.Fatal(err)
+	}
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
 	if len(fake.posts) != 0 {

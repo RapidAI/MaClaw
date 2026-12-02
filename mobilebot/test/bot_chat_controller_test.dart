@@ -851,7 +851,7 @@ void main() {
   test('send failure copy maps codes and stays one line', () {
     expect(
       userFacingSendFailure(code: 'BOT_DISABLED', message: '服务器没有开通bot功能'),
-      '当前账号未开通 Bot，请联系管理员',
+      '当前账号未开通 MBot，请联系管理员',
     );
     expect(
       userFacingSendFailure(message: 'bot service is unavailable'),
@@ -909,7 +909,7 @@ void main() {
     );
     expect(
       userFacingSendFailure(message: '等待回复超时'),
-      '等待回复超时，Bot 可能仍在处理，可稍后查看任务状态',
+      '等待回复超时，MBot 可能仍在处理，可稍后查看任务状态',
     );
     expect(
       userFacingSendFailure(message: 'credits limit is exhausted'),
@@ -948,7 +948,7 @@ void main() {
     );
     expect(
       failureMessage(const HubApiException('BOT_NOT_FOUND', 'gone', statusCode: 404)),
-      '该 Bot 不存在或已被删除',
+      '该 MBot 不存在或已被删除',
     );
   });
 

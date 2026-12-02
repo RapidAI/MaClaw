@@ -442,18 +442,28 @@
   `codingOpeningTaskUnderstandingSystemPrompt`. A later implementation or
   host command uses `codingRequestUnderstandingSystemPrompt`
   (`codingFollowUpNeedsModelUnderstanding`); the visible sentence is that
-  model's own reading of what will change. The call is one lightweight
-  attempt. A reply that pastes the whole command, uses 其它先不动 / 按这个范围修改并验证 / 按这些要求修改并验证, or calls a
+  model's own reading of what will change. A follow-up that already adds
+  its own account is not asked again. A reply that only wraps the command, uses 其它先不动 / 按这个范围修改并验证 / 按这些要求修改并验证, or calls a
   session that already wrote files read-only is discarded
-  (`codingFollowUpUnderstandingUsable`; 不改文件名 and 不改源代码路径 are a scope, not that
-  sentence). A bare two-beat reply with no JSON wrapper is kept
+  (`codingFollowUpUnderstandingUsable`). Naming the command is kept when what
+  remains after the quoted command, the 你想要 / 我将 frame, the stored
+  work name, and the host's own process sentences is at least 20 runes
+  (`codingReplyAddsOwnAccount`). The work name is the 「title」 already
+  inserted by the host echo. The process sentences are the plan beat
+  (先对照当前项目整理开发计划 / 确认前不改文件) and the continue beat
+  (先看清当前项目里相关的实现和约束 / 再按你这次的要求修改并验证).
+  Repeating any of those is not an account. Repeating the command does not
+  pass that bar. 不改文件名 and 不改源代码路径 are a scope, not a
+  read-only sentence. An unusable `restatement` is not replaced by another
+  field in the same document. A bare two-beat reply with no JSON wrapper is kept
   (`codingUnderstandingProse`), including one that names a brace such as
   `{0}`. A JSON object is not shown with its braces. When `restatement` is
   missing, or the document has a raw newline or a trailing comma, the
   two-beat sentence inside it is kept (`codingUnderstandingInsideJSON`).
   A reply whose opening shares 24 normalized
   runes with the command, judged on the first 80, is asked once more
-  (`codingUnderstandingCopiesClause`); the host sentence is used only when
+  (`codingUnderstandingCopiesClause`) unless that reply already adds its own
+  account (`codingFollowUpUnderstandingNeedsRewrite`). The host sentence is used only when
   both replies are unusable. The host stand-in for a
   long opening command is `codingDescribeOpeningCommand`
   (`codingDescribePeeledOpening` when the title is the leading clause,
@@ -462,7 +472,7 @@
   Every visible reply is two beats: 你想要 names the goal, then 我将 names the next action. A model reply that skips that order is discarded (`codingUnderstandingVoiceFor`). 你想要 / "you want" and 我将 / "I will" both have to stand outside quotes and not glued to the previous word, so 「你想要…我将…」 and 是你想要的 do not count; the same boundary keeps "you wanted" and "I willfully" from counting. Language follows the typed request. An English "You want / I will" reply still counts when it also says 确认前不改文件. A Chinese path does not choose the language, including when the user typed no words. Continue takes the goal as the span after that want and peels a trailing action with the same token, including a comma-joined "天气，我将…" (`codingContinueStoredGoal`). A preamble before the want, such as 好的，你想要, is not part of the goal. An empty remainder uses the same sentence as a continue with nothing stored.
   That paragraph is what the chat shows, and it stays in front of the
   plan-approval text. A later short edit (≤48 runes) keeps
-  `codingDescribeNewAsk` ("你想要在「name」里<ask>，其它先不动。我将按这个范围修改并验证。") only as the stand-in when the model does not return a usable understanding. The host does not insert 这次; that word stays only when the user wrote it. Inquiry uses `codingDescribeQuestion`
+  `codingDescribeNewAsk` ("你想要在「name」里<ask>，其它先不动。我将按这个范围修改并验证。") only as the stand-in when the model does not return a usable understanding and the decision does not already need a plan. When `NeedsPlan` is set, a short follow-up uses `codingDescribePlannedFollowUp` ("你想要在「name」里<ask>。我将先对照当前项目整理开发计划，只做提到的事，确认前不改文件。"). A longer one keeps the headline, and the second beat is that same plan sentence instead of 按这些要求修改并验证. The planner honors `NeedsPlan`: a short sentence does not drop the plan, and a planner miss still uses `defaultModerateCodingPlan`. One usable returned step is kept as step 2 (`codingEnsurePlanFloor`); a blank slot does not count, and that floored plan is not self-reviewed. The confirm-card goal, the empty session seed, and that step's brief use `codingPlanWorkBrief` / `codingPlanGoalText`, dropping only a trailing host action that ends on its closer (including 整理成开发计划), so the confirmed card does not tell the agent to implement 确认前不改文件. A running step's prompt uses `codingExecutionUnderstanding` (`prevOutputs`, the session-plan channel, `codingUnplannedReqCtx`, and remote `prependCodingRequestUnderstanding`): the plan beat is removed, a trailing `，确认前不改文件` clause is removed even when the action is real, and a short edit's 其它先不动 scope stays. A restatement that is only the plan beat is dropped. `codingPlanResumeGoal` uses the same strip, so a continue does not resume the approval closer. The chat sentence is unchanged. 确认前不改文件名 is not that closer. The host does not insert 这次; that word stays only when the user wrote it. Inquiry uses `codingDescribeQuestion`
   ("你想要对照当前实现，回答「q」。我将先看清相关代码再作答，这一步只读不改文件。"); a session that already
   wrote files drops 不改文件 ("你想要对照现有实现，回答「q」。我将先看清相关代码再作答。"). An operational
   launch (acceptance empty or launch, not command) says
@@ -626,6 +636,18 @@
   the cover ("点了没反应"). A cloud→cloud handoff (the wizard creating the
   next cloud task) publishes a new session without touching tabs, so it is
   unaffected.
+- "Whatever tab is active" INCLUDES VE/group tabs (数字员工 chat). The
+  mirrored remote view and the new-task wizard both render ONLY inside
+  `aap-chat-column`, whose gate was tab-type-based — with a VE tab active it
+  stayed hidden, so clicking a cloud task row (or 新建任务) visibly did
+  nothing while the session state was already set. The gates are now
+  cover-aware: `showChatUI` includes `!!remoteChat`, the column gate is
+  `showChatColumn = showChatUI || wizardScreen` (the wizard is the other
+  cover — `openNewTaskWizard` keeps a non-local tab active via
+  `separateGuide`), and `AssistantActiveTabContent` takes `coverActive`
+  (`!!remoteChat || separateGuide`) so VE panes go `display:none` but stay
+  mounted (conversation state survives; `activateSwitchingTab` still retires
+  the cover on any tab click). Do NOT re-narrow these gates to tab type.
 - The task header's remote branch is `[暂停任务] [TaskTabSwitcher]
   [BugReportButton]` — same cluster as the local header, NO standalone 关闭
   (`remote-task-chat-close` removed 2026-11-25; do not re-add it — the
@@ -2104,3 +2126,72 @@
     playbook-only profile 无发布流水线字段也合法，必须给 id+hosts）
   - 通用注入首句 "observe once → ONE action=batch → read-back" 只对表
     单类成立；有 playbook 的站点 playbook 负责纠偏，勿删该默认
+
+## Transcript render window: spacer ledger + scroll compensation (guiapp/frontend)
+
+- `useConversationRenderWindow` unmounts history rows above a screen-based
+  window and stands a spacer in for their height. The spacer's correctness is
+  NOT measurable at load time: remounted rows re-render async content (images,
+  mermaid, KaTeX), so any height measured in the mount commit is a pre-layout
+  underestimate. The old open-loop shrink (scrollHeight delta at mount time)
+  left the shortfall in the spacer as a phantom blank band per batch — the
+  white screen scrolling up through history, gone only after reaching the top
+  (the mount-everything branch) because the band then no longer existed.
+- Mechanism fix, two parts (do not regress either):
+  1. **Per-row height ledger**: a trim measures each unmounted row's exact
+     share (consecutive offsetTop deltas price collapsed margins exactly;
+     shares are scaled so they always sum to the measured total). Rows are
+     settled at trim time, so these are the FINAL heights they regrow to.
+     The load correction shrinks the spacer by the ledger sum of the
+     remounted rows — exact by construction, immune to async re-layout.
+     Rows remount short and regrow into exactly the height the spacer
+     released; geometry converges exactly, no phantom can accumulate.
+  2. **Scroll compensation**: during a load correction every mutation is
+     above the viewport, so each correction commit's scrollHeight delta IS
+     the displacement of the kept rows. The layout effect adds it back to
+     scrollTop in the same pass. Native anchoring is suppressed by the
+     adjusting attribute during those commits, so without this write each
+     batch visibly jumps the transcript by the insert/shrink mismatch.
+- Compensation also arms for the nothing-unmounted backstop (windowStart 0
+  with a spacer leftover): zeroing that leftover is a one-commit scrollHeight
+  collapse above the reader, so it needs the same per-commit write or the
+  cleanup itself visibly jumps the transcript.
+- Fallbacks kept on purpose: trims that cannot measure rows still use the
+  scrollHeight-delta path (those rows have no ledger entries, and a load
+  covering them falls back to the measured shrink); `revealMessage` uses
+  the exact ledger sum when complete, else the proportional estimate.
+- Error-direction argument: rows retrimmed before their async content settles
+  record undersized ledger entries, which makes the spacer too SMALL — a
+  benign displacement native anchoring absorbs once the attribute clears.
+  The blank direction (spacer too big) requires rows to shrink after remount,
+  which settled deterministic content does not do.
+- Regression tests: `conversationRenderWindow.test.tsx` "shrinks the spacer
+  by the settled trim-time heights, not the remount measurement",
+  "compensates scrollTop by each correction commit's height delta during a
+  load", and "keeps the spacer exactly at the ledger sum across chained
+  scroll-up batches" — rows mocked at 100px settled / 30px just-remounted.
+  jsdom test-artifact warnings: it does not clamp scrollTop (a high park
+  overshoots the tail, reads as pinned, and trims rows back off — impossible
+  in a real browser), and a static in-band body rect cascades all batches in
+  one scroll event, hiding intermediate states.
+
+## VE 1:1 session recovery (guiapp/app_ve.go)
+
+- A stale direct-VE session (Hub dropped the machine from the discussion, or
+  lost the discussion outright) sends fail with
+  `hub returned 400: participant m_* is not in discussion` (or 404 `session
+  not found`) on EVERY send. Recovery (`recoverUnusableVESession`) rebuilds a
+  fresh session for the same VE and retries the send once, transparently
+  renewing via `veSessionRenewalMap` + `ve:session_renewed`.
+- The VE lookup has THREE sources, in order: SQLite summary store →
+  in-memory `veSessionCache` → **the Hub's own participant list
+  (`GetConsultation`)**. The Hub fallback (2026-12-02) is load-bearing: a
+  membership-broken session is exactly one the local caches can never hold —
+  `ListDiscussionsForAgent` filters by membership, so the broken session is
+  absent from every list refresh, and the summary store on real machines can
+  be empty for months. Do NOT "simplify" recovery back to local caches only.
+- `preferredRemoteVEParticipantID` must skip OTHER device enrollments too
+  (`m_*` ids, old or new), not just the current local identity: only the
+  current id matches by alias, so a stale `m_*` sorts ahead of a legacy
+  non-`ve_` VE id and would otherwise win the fallback slot (re-initiate then
+  404s on a machine id — recovery dies again).

@@ -90,7 +90,7 @@ func TestNodeOfflineMessageWaitsThenStops(t *testing.T) {
 	svc.Now = func() time.Time { return time.Date(2026, 11, 15, 0, 3, 0, 0, time.UTC) }
 	svc.expireNodeQueue("tenant-a", "alice", "bot-1")
 	item := svc.desktopQueues[key][0]
-	if item.State != "gave_up" || item.Outcome != nodeOfflineOutcome {
+	if item.State != "gave_up" || item.Outcome != nodeOfflineOutcome || item.Surface != desktopQueueSurfaceNeedsUser {
 		t.Fatalf("expired item = %+v", item)
 	}
 }
@@ -740,6 +740,9 @@ func TestNodeWakeSpendsItsSlotWhenItActuallyStarts(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(srvSvc.handler))
 	defer srv.Close()
 	svc := newTurnKeyService(t, srv)
+	// This case needs the node-waiting wake to start beside the ordinary busy
+	// wake; the production desktop-safe default is deliberately one run.
+	svc.BotParallelRuns = 2
 	svc.queueDrainOff = true
 	if _, err := svc.enqueueDesktopMessage("tenant-a", "alice", "bot_alice", desktopQueueItem{
 		ClientMessageID: "xwake-note_busy", Content: "有一条新消息", Kind: "new",

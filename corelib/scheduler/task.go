@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -117,6 +118,14 @@ type Manager struct {
 	// every due row. TriggerNow is not filtered: an operator can still run
 	// one row by hand. The function must not lock the manager.
 	eligible func(*ScheduledTask) bool
+
+	// onRunStart, when set, fires when a row claims its execution lease
+	// (manual trigger or due fire). Unlike onChange it reports a RUN-STATE
+	// change, not a persisted-task change: a claim writes no task field, so
+	// listeners that project task rows (e.g. MaClawSrv commitment sync) must
+	// not be triggered by it. The GUI subscribes here to refresh "running"
+	// badges while a task executes.
+	onRunStart func()
 }
 
 // NewManager creates a manager that stores tasks in SQLite next to path.
@@ -297,6 +306,15 @@ func (m *Manager) SetOnChange(fn func()) {
 	m.onChange = fn
 }
 
+// SetOnRunStart sets an optional callback invoked when a run claims its
+// lease (see the onRunStart field comment). Callers that only need persisted
+// task changes should keep using SetOnChange.
+func (m *Manager) SetOnRunStart(fn func()) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.onRunStart = fn
+}
+
 // Start begins the background scheduler (checks every 30s).
 func (m *Manager) Start() {
 	m.mu.Lock()
@@ -363,6 +381,26 @@ func (m *Manager) Inflight() int {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return len(m.runningTasks)
+}
+
+// RunningIDs lists the task IDs that cannot start a new run right now:
+// in-flight executor goroutines plus external holds (schedule turns continued
+// after a restart). TriggerNow rejects exactly these IDs. The list is a
+// snapshot for UI state (e.g. disabling a run button), sorted for stable output.
+func (m *Manager) RunningIDs() []string {
+	m.mu.RLock()
+	ids := make([]string, 0, len(m.runningTasks)+len(m.externalHold))
+	for id := range m.runningTasks {
+		ids = append(ids, id)
+	}
+	for id := range m.externalHold {
+		if _, dup := m.runningTasks[id]; !dup {
+			ids = append(ids, id)
+		}
+	}
+	m.mu.RUnlock()
+	sort.Strings(ids)
+	return ids
 }
 
 // dueTaskIDs is the ticker's selection. A row fires only when it is active,
@@ -516,15 +554,24 @@ func (m *Manager) fireByID(id string, executor TaskExecutor, now time.Time) {
 	// Register before releasing the task lock, closing the window where a
 	// manual run or another due tick could start the same task concurrently.
 	m.runningTasks[id] = cancel
+	cb := m.onRunStart
 	m.mu.Unlock()
 
-	// Ensure cleanup of the running task entry and context.
+	// Ensure cleanup of the running task entry and context. Registered before
+	// the start notification: a panicking listener unwinds through this defer,
+	// so the lease is always released.
 	defer func() {
 		cancel()
 		m.mu.Lock()
 		delete(m.runningTasks, id)
 		m.mu.Unlock()
 	}()
+
+	// Same start notification as TriggerNow: the lease is live, so listeners
+	// refreshing run state see this row as running before the executor returns.
+	if cb != nil {
+		cb()
+	}
 
 	// Execute outside lock (with panic recovery).
 	var result, errStr string
@@ -578,7 +625,7 @@ func (m *Manager) fireByID(id string, executor TaskExecutor, now time.Time) {
 	if err := m.save(); err != nil {
 		m.tasks = prev
 	}
-	cb := m.onChange
+	cb = m.onChange
 	m.mu.Unlock()
 
 	if cb != nil {
@@ -1126,10 +1173,17 @@ func (m *Manager) TriggerNow(id string) error {
 	// Claim before starting the goroutine. A second IM command can arrive before
 	// the first goroutine begins, so registering inside fireManual is too late.
 	m.runningTasks[id] = cancel
+	cb := m.onRunStart
 	m.mu.Unlock()
 
-	// Fire asynchronously so the UI gets an immediate response.
+	// Fire asynchronously so the UI gets an immediate response. Started BEFORE
+	// the notification: fireManual owns the lease cleanup, so a panicking
+	// listener cannot strand the lease and lock the task forever.
 	go m.fireManual(taskCopy, executor, ctx, cancel)
+
+	if cb != nil {
+		cb()
+	}
 	return nil
 }
 

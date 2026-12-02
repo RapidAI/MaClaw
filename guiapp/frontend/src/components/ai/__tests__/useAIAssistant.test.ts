@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { takeTeammateWakeReplies } from '../../bots/teammateWakeInbox';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import * as fc from 'fast-check';
 import { corelib, main } from '../../../../wailsjs/go/models';
@@ -2774,6 +2775,38 @@ describe('useAIAssistant property tests', () => {
         expect(parseSentRequest(0).text).toBe('换一个新的命令');
         expect(result.current.messages.filter(message => message.role === 'user' && message.content === '换一个新的命令')).toHaveLength(1);
         expect(assistantMessages(result.current.messages).at(-1)?.content).toBe('好的。');
+    });
+
+    it('does not open a workbench round for a teammate wake', async () => {
+        const { result } = renderAssistantHook();
+        const requestId = 'teammate-wake-1700000000000';
+
+        await act(async () => {
+            emitRuntimeEvent('ai-assistant-foreground-round-started', {
+                request_id: requestId,
+                session_key: 'desktop-user',
+                text: '[队友消息] Bot 1 stuck',
+                display_text: '📨 Bot 1',
+            });
+            emitRuntimeEvent('ai-assistant-new-round', { request_id: requestId, session_key: 'desktop-user', text: '' });
+            emitRuntimeEvent('ai-assistant-token', { request_id: requestId, session_key: 'desktop-user', text: '京东这组有重复任务' });
+            emitRuntimeEvent('ai-assistant-progress', { request_id: requestId, session_key: 'desktop-user', text: '收到，正在处理' });
+            emitRuntimeEvent('ai-assistant-stream-done', { request_id: requestId, session_key: 'desktop-user', text: '' });
+            emitRuntimeEvent('ai-assistant-response', {
+                request_id: requestId,
+                session_key: 'desktop-user',
+                text: '京东这组有重复任务',
+                error: '',
+                fields: null,
+                actions: null,
+            });
+        });
+
+        expect(result.current.messages).toHaveLength(0);
+        expect(result.current.busySessionKeys).toEqual([]);
+        expect(result.current.sending).toBe(false);
+        expect(result.current.offscreenLiveSessionKeys).toEqual([]);
+        expect(takeTeammateWakeReplies()).toEqual([{ requestId, text: '京东这组有重复任务' }]);
     });
 
     it('tracks a backend continuation of a task that is not the visible tab', async () => {

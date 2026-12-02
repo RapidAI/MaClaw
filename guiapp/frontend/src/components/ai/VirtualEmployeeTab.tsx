@@ -7,6 +7,7 @@ import { participantIdentityMatches, participantNameForIdentity } from "./partic
 export { safeAvatarDataURL } from "./virtualEmployeeAvatar";
 import { safeAvatarDataURL } from "./virtualEmployeeAvatar";
 import { isVirtualEmployeeOnline } from "./virtualEmployeeStatus";
+import { filterOnlineVirtualEmployees } from "../../utils/virtualEmployeeEvents";
 import { VEStatusDot } from "./VEStatusDot";
 import { TitleBarToolIcon } from "./AssistantTitleBarIcons";
 import { getWailsAppModule } from "../../utils/wailsAppModule";
@@ -355,7 +356,11 @@ export function VirtualEmployeeTab({ onStartConversation, theme, lang, listVirtu
     // WebSocket event listeners
     useEffect(() => {
         mountedRef.current = true;
-        const unsub1 = EventsOn("ve:list_update", () => throttledRefresh({ force: true }));
+        const unsub1 = EventsOn("ve:list_update", () => {
+            _cachedEmployees = null;
+            _cachedEmployeesFetchedAt = 0;
+            throttledRefresh({ force: true });
+        });
         const unsub2 = EventsOn("ve:status_change", () => throttledRefresh({ force: true }));
         scheduleNextPoll();
         return () => {
@@ -457,7 +462,7 @@ export function VirtualEmployeeTab({ onStartConversation, theme, lang, listVirtu
 
     // --- Render ---
 
-    const onlineEmployees = employees.filter(isVirtualEmployeeOnline);
+    const onlineEmployees = filterOnlineVirtualEmployees(employees);
     const normalizedQuery = query.trim().toLowerCase();
     const visibleEmployees = normalizedQuery
         ? onlineEmployees.filter((employee, index) => {

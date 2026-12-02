@@ -18,13 +18,14 @@ type pluginGrantSender interface {
 	RewriteResult(ctx context.Context, id, toolName, text string) (string, error)
 }
 
-// pluginGrantTransport is set when the plugin switch is on.
-// Tests install a fake. Startup under test does not clear a value they set,
-// and the off switch sets this to nil.
+// pluginGrantTransport is attached with the go_module runtime at startup.
+// Tests install a fake. Startup under testing.Testing skips the attach, so a
+// value a test installed stays in place. Nil (before startup) means no
+// plugin observes or rewrites admitted calls.
 var pluginGrantTransport pluginGrantSender
 
 // codingPluginGrants lists one plugin's advanced grants for the coding catalog.
-// Nil means the switch is off and coding needs stay on the reviewed policy.
+// Nil (runtime not attached) means coding needs stay on the reviewed policy.
 var codingPluginGrants func(pluginID string) []string
 
 type goModuleGrantAdapter struct {

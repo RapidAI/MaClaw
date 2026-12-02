@@ -5,8 +5,10 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
+	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/agent"
 )
 
@@ -127,6 +129,151 @@ func TestAIAssistantUIStateInjectsEveryPendingStartupRecoveryCard(t *testing.T) 
 	}
 	if got["desktop-recovery"] != desktopUserID || got["project-recovery"] != desktopUserID+":project" {
 		t.Fatalf("recovery cards were not projected to their sessions: %#v", got)
+	}
+}
+
+func TestAIAssistantUIStateFilesForeignRecoveryOffLocalGuide(t *testing.T) {
+	app := &App{testHomeDir: t.TempDir()}
+	mem := agent.NewConversationMemory()
+	defer mem.Stop()
+	app.aiConversationMemory = mem
+
+	task := `D:\tasks\lanxin-report`
+	sandbox := task + `\workspace`
+	wantSession := projectSessionOwnerID(task)
+	mem.UpsertUnfinishedSlot(desktopUserID, &agent.UnfinishedTaskSlot{
+		SlotID:      "foreign-recovery",
+		UserID:      desktopUserID,
+		Status:      agent.UnfinishedTaskSlotStatusInterrupted,
+		Source:      agent.UnfinishedTaskSlotSourceInFlightRecovery,
+		ProjectPath: sandbox,
+		LastTask:    "给蓝信发消息",
+	})
+	defaultDir := corelib.EffectiveWorkspaceDir()
+	if strings.TrimSpace(defaultDir) == "" {
+		t.Fatal("EffectiveWorkspaceDir() is empty")
+	}
+	mem.UpsertUnfinishedSlot(desktopUserID, &agent.UnfinishedTaskSlot{
+		SlotID:      "default-workspace-recovery",
+		UserID:      desktopUserID,
+		Status:      agent.UnfinishedTaskSlotStatusInterrupted,
+		Source:      agent.UnfinishedTaskSlotSourceInFlightRecovery,
+		ProjectPath: defaultDir,
+		LastTask:    "local scratch",
+	})
+
+	if err := app.SaveAIAssistantUIState(AIAssistantUIState{
+		Messages: []map[string]interface{}{
+			{
+				"id":         "wake-1",
+				"role":       "user",
+				"content":    "Bot 1 stuck",
+				"sessionKey": desktopUserID,
+				"unfinishedSlot": map[string]interface{}{
+					"slotID":      "foreign-recovery",
+					"projectPath": sandbox,
+					"status":      "interrupted",
+					"actions":     []interface{}{map[string]interface{}{"label": "继续上次任务"}},
+				},
+			},
+			{
+				"id":         "startup-recovery-moved",
+				"role":       "assistant",
+				"content":    "检测到未完成任务：给蓝信发消息",
+				"sessionKey": desktopUserID,
+				"unfinishedSlot": map[string]interface{}{
+					"slotID":      "dedicated-foreign",
+					"projectPath": task,
+					"status":      "interrupted",
+				},
+			},
+			{
+				"id":         "blank-assistant",
+				"role":       "assistant",
+				"content":    "",
+				"sessionKey": desktopUserID,
+				"unfinishedSlot": map[string]interface{}{
+					"slotID":      "blank-foreign",
+					"projectPath": sandbox,
+					"status":      "interrupted",
+				},
+			},
+			{
+				"id":         "local-slot",
+				"role":       "assistant",
+				"content":    "检测到未完成任务：本地",
+				"sessionKey": desktopUserID,
+				"unfinishedSlot": map[string]interface{}{
+					"slotID":      "local-empty",
+					"projectPath": "",
+					"status":      "interrupted",
+				},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("SaveAIAssistantUIState() error = %v", err)
+	}
+
+	loaded, err := app.LoadAIAssistantUIState()
+	if err != nil {
+		t.Fatalf("LoadAIAssistantUIState() error = %v", err)
+	}
+	byID := map[string]map[string]interface{}{}
+	for _, message := range loaded.Messages {
+		id, _ := message["id"].(string)
+		byID[id] = message
+	}
+	blank := byID["blank-assistant"]
+	if blank == nil || blank["sessionKey"] != desktopUserID {
+		t.Fatalf("blank assistant = %#v, want it to stay on the guide", blank)
+	}
+	if _, still := blank["unfinishedSlot"]; still {
+		t.Fatalf("blank assistant kept a foreign slot: %#v", blank["unfinishedSlot"])
+	}
+	wake := byID["wake-1"]
+	if wake == nil {
+		t.Fatalf("wake message missing: %#v", loaded.Messages)
+	}
+	if wake["sessionKey"] != desktopUserID {
+		t.Fatalf("wake session = %#v, want local", wake["sessionKey"])
+	}
+	if _, still := wake["unfinishedSlot"]; still {
+		t.Fatalf("wake kept a foreign slot: %#v", wake["unfinishedSlot"])
+	}
+	moved := byID["startup-recovery-moved"]
+	if moved == nil || moved["sessionKey"] != wantSession {
+		t.Fatalf("dedicated card = %#v, want session %s", moved, wantSession)
+	}
+	if _, ok := moved["unfinishedSlot"].(map[string]interface{}); !ok {
+		t.Fatalf("dedicated card lost its slot: %#v", moved)
+	}
+	local := byID["local-slot"]
+	if local == nil || local["sessionKey"] != desktopUserID {
+		t.Fatalf("empty-path card = %#v", local)
+	}
+	if _, ok := local["unfinishedSlot"].(map[string]interface{}); !ok {
+		t.Fatalf("empty-path card lost its slot: %#v", local)
+	}
+	foreign := byID["startup-recovery-foreign-recovery"]
+	if foreign == nil || foreign["sessionKey"] != wantSession {
+		t.Fatalf("injected foreign card = %#v, want session %s", foreign, wantSession)
+	}
+	localRecovery := byID["startup-recovery-default-workspace-recovery"]
+	if localRecovery == nil || localRecovery["sessionKey"] != desktopUserID {
+		t.Fatalf("default-workspace card = %#v, want %s", localRecovery, desktopUserID)
+	}
+	movedSlot := mem.GetUnfinishedSlot(wantSession)
+	if movedSlot == nil || movedSlot.SlotID != "foreign-recovery" || movedSlot.UserID != wantSession {
+		t.Fatalf("task slot = %#v, want foreign-recovery owned by %s", movedSlot, wantSession)
+	}
+	guideSlot := mem.GetUnfinishedSlot(desktopUserID)
+	if guideSlot == nil || guideSlot.SlotID != "default-workspace-recovery" {
+		t.Fatalf("guide slot = %#v, want the default-workspace recovery", guideSlot)
+	}
+	for _, slot := range mem.UnfinishedSlots() {
+		if slot != nil && slot.SlotID == "foreign-recovery" && strings.TrimSpace(slot.UserID) == desktopUserID {
+			t.Fatalf("guide still owns the foreign slot: %#v", slot)
+		}
 	}
 }
 

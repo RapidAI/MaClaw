@@ -389,14 +389,16 @@ func TestBuildToolDefinitionsCapInlinePayloads(t *testing.T) {
 	}
 
 	editProps := toolDefinitionProperties(t, defs, "edit_file")
-	// edit_file advertises the shared core maxLength so the model splits large
-	// replacements; runtime still auto-passes oversized payloads.
+	// edit_file has no maxLength. A schema cap makes the model split a
+	// replacement the executor would apply in one call.
 	for _, propName := range []string{"old_string", "new_string"} {
-		if _, exists := editProps[propName]; !exists {
+		raw, exists := editProps[propName]
+		if !exists {
 			t.Fatalf("edit_file missing property %s", propName)
 		}
-		if got := toolSchemaMaxLength(t, editProps, propName); got != 1800 {
-			t.Fatalf("edit_file %s maxLength = %v, want 1800", propName, got)
+		schema, _ := raw.(map[string]interface{})
+		if _, hasMaxLen := schema["maxLength"]; hasMaxLen {
+			t.Fatalf("edit_file %s should not have maxLength, got %v", propName, schema["maxLength"])
 		}
 	}
 
@@ -436,8 +438,9 @@ func TestBuiltinRegistryCapsInlinePayloads(t *testing.T) {
 	}
 	regEditProps := registeredToolSchemaProperties(edit.InputSchema)
 	for _, propName := range []string{"old_string", "new_string"} {
-		if got := registeredToolSchemaMaxLength(t, regEditProps, propName); got != 1800 {
-			t.Fatalf("registry edit_file %s maxLength = %v, want 1800", propName, got)
+		prop := regEditProps[propName]
+		if _, hasMaxLen := prop["maxLength"]; hasMaxLen {
+			t.Fatalf("registry edit_file %s should not have maxLength, got %v", propName, prop["maxLength"])
 		}
 	}
 

@@ -224,9 +224,6 @@ func pluginCatalogRequest(method, rawURL, token string, payload []byte) (*http.R
 
 func (a *App) PurchaseGoPlugin(id string) (GoPluginInstallResult, error) {
 	cfg := pluginHostConfig(a)
-	if !pluginsFeatureEnabled(&cfg) {
-		return GoPluginInstallResult{Error: "plugins_disabled"}, nil
-	}
 	if reason, blocked := cfg.CapabilityMarketPolicy.RejectNonEnterpriseInstall("hubcenter", cfg.RemoteHubURL); blocked {
 		return GoPluginInstallResult{Error: reason}, nil
 	}
@@ -248,9 +245,6 @@ func (a *App) PurchaseGoPlugin(id string) (GoPluginInstallResult, error) {
 
 func (a *App) InstallGoPluginFromCatalog(req GoPluginCatalogInstallRequest) (GoPluginInstallResult, error) {
 	cfg := pluginHostConfig(a)
-	if !pluginsFeatureEnabled(&cfg) {
-		return GoPluginInstallResult{Error: "plugins_disabled"}, nil
-	}
 	id := strings.TrimSpace(req.ID)
 	reason, blocked := cfg.CapabilityMarketPolicy.RejectNonEnterpriseInstall("hubcenter", cfg.RemoteHubURL)
 	var ent enterprisePluginVersion
@@ -437,10 +431,6 @@ func (a *App) stageCatalogPlugin(req GoPluginCatalogInstallRequest, zipBytes []b
 // ConfirmGoPluginCatalog checks the tree hash and grants the frozen intersection.
 // It does not ask the person to approve advanced permissions again.
 func (a *App) ConfirmGoPluginCatalog(name, scope, sourceSHA256, projectDir string) (GoPluginInstallResult, error) {
-	cfg := pluginHostConfig(a)
-	if !pluginsFeatureEnabled(&cfg) {
-		return GoPluginInstallResult{Error: "plugins_disabled"}, nil
-	}
 	root, err := a.goPluginRoot(name, scope, projectDir)
 	if err != nil {
 		return GoPluginInstallResult{Error: err.Error()}, nil

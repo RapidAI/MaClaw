@@ -3510,7 +3510,7 @@ func formatTaskListBriefWithCurrent(tasks []*v2.TaskItem, currentIdx int) string
 // turn. It replaces the generic continue line, which tells the executor to
 // keep changing the previous task.
 func codingUnplannedReqCtx(turnCount int, restatement string) string {
-	if s := strings.TrimSpace(restatement); s != "" {
+	if s := codingExecutionUnderstanding(restatement); s != "" {
 		return s
 	}
 	if turnCount > 0 {
@@ -3522,7 +3522,7 @@ func codingUnplannedReqCtx(turnCount int, restatement string) string {
 // prependCodingRequestUnderstanding puts the host restatement in front of an
 // unplanned prompt. The restatement is the contract already shown to the user.
 func prependCodingRequestUnderstanding(text, restatement string) string {
-	restatement = codingStripOneRecoveryMarker(restatement)
+	restatement = codingExecutionUnderstanding(codingStripOneRecoveryMarker(restatement))
 	if restatement == "" || restatement == strings.TrimSpace(text) {
 		return text
 	}
@@ -4742,7 +4742,7 @@ func buildRemoteCodingPlanStepText(
 			cont.WriteString("\nPlan outline (titles only; later steps are separate remote tasks — do not execute them now):\n")
 			cont.WriteString(outline)
 		}
-	} else if plan := codingPromptChannelText(sessionPlan, codingSessionPlanMaxRunes); plan != "" {
+	} else if plan := codingPromptChannelText(codingExecutionUnderstanding(sessionPlan), codingSessionPlanMaxRunes); plan != "" {
 		cont.WriteString("\n")
 		cont.WriteString(codingSessionPlanPrefix)
 		cont.WriteString(plan)

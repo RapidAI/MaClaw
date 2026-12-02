@@ -298,11 +298,16 @@ func (h *IMMessageHandler) handleAgentLoopNoToolBranch(opts agentLoopNoToolBranc
 		return result
 	}
 
-	textContinuation := handleAgentLoopTextContinuation(opts.Iteration, opts.Choice.FinishReason, result.MessageContent, phase, opts.LengthContinuationBuffer, result.Conversation, opts.RecordSystemMessages)
-	result.Conversation = textContinuation.Conversation
-	if textContinuation.ContinueLoop {
-		result.ContinueLoop = true
-		return result
+	// A cut edit's finish_reason=length is the incomplete tool JSON.
+	// Text continuation would resume that partial edit. The edit
+	// recovery already stopped without switching tools.
+	if !truncatedEditOwnsTheCut(opts.Choice.TruncatedToolNames) {
+		textContinuation := handleAgentLoopTextContinuation(opts.Iteration, opts.Choice.FinishReason, result.MessageContent, phase, opts.LengthContinuationBuffer, result.Conversation, opts.RecordSystemMessages)
+		result.Conversation = textContinuation.Conversation
+		if textContinuation.ContinueLoop {
+			result.ContinueLoop = true
+			return result
+		}
 	}
 	if held, ok := h.continueOpenGoalContinuation(opts, result.Conversation); ok {
 		held.Tools = result.Tools

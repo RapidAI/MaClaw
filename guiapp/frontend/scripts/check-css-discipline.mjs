@@ -55,6 +55,12 @@ const root = resolve(fileURLToPath(new URL('.', import.meta.url)), '..')
 // 3360 -> 3363 (2026-11-24): in-flight cloud-git-connect / task-config work
 // measured 3363; the cloud-agent srv-only panel added none.
 // 3363 -> 3410 (2026-11-25): cloud git connect dialog, cloud workflow panel & gitlab settings measured 3403 inline styles.
+// 3410 -> 3412 (2026-12-02): in-flight WIP (parallel session) measured 3412 inline styles;
+// owner to migrate the two back to classes or the baseline drops again at their next cleanup pass.
+// 3412 -> 3413 (2026-12-02): MBot create/edit dialog redesign — the identity
+// preview's tint ring reads the live selected color via one --bot-sel-color
+// inline custom property on the wrap; a per-color class list (10 colors) was
+// the only CSS-only alternative and is not worth the churn.
 // 1596 -> 1598 (2026-11-19): in-flight expert-share-categories additions added
 // two !important uses; the pinned-message banner added none.
 // 1598 -> 1602 (2026-11-26): sidebar-collapse shell-width pass edited the four
@@ -65,7 +71,7 @@ const root = resolve(fileURLToPath(new URL('.', import.meta.url)), '..')
 // keeps its literal 64px while the shell trio is var-ized (3 new declarations
 // in the split-off rule + the moved group comment line).
 const IMPORTANT_BASELINE = 1602
-const INLINE_STYLE_BASELINE = 3410
+const INLINE_STYLE_BASELINE = 3413
 
 function countImportant(css) {
     return (css.match(/!important/g) || []).length

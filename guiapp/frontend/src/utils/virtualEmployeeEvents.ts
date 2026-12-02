@@ -49,7 +49,18 @@ export function favoriteEmployeeIDInAliasSet(id: string, aliases: Set<string>): 
 }
 
 export function filterOnlineVirtualEmployees(list: VirtualEmployeeEntry[]): VirtualEmployeeEntry[] {
-    return Array.isArray(list) ? list.filter(isVirtualEmployeeOnline) : [];
+    if (!Array.isArray(list)) return [];
+    const rest: VirtualEmployeeEntry[] = [];
+    let help: VirtualEmployeeEntry | undefined;
+    for (const employee of list) {
+        const id = String(employee?.id || "").trim().toLowerCase();
+        if (id === "maclaw-help") {
+            if (!help) help = employee;
+            continue;
+        }
+        if (isVirtualEmployeeOnline(employee)) rest.push(employee);
+    }
+    return help ? [help, ...rest] : rest;
 }
 
 function readStringField(source: Record<string, any>, ...keys: string[]): string | undefined {

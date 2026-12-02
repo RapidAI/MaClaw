@@ -1,0 +1,440 @@
+/*
+ * Online help admin tab. ASCII only; Chinese is represented through
+ * Unicode escapes because the admin static bundle enforces ASCII source.
+ */
+(function(global) {
+  var state = {
+    view: null,
+    groups: [{ id: 'system-free', name: '' }],
+    items: [],
+    painting: false,
+    request: 0,
+    painted: {}
+  };
+
+  function zh(en, cn) {
+    if (global.hubLine) return global.hubLine('ONLINE_HELP', cn, en);
+    return String(global.currentLang || 'en') === 'zh' ? cn : en;
+  }
+  function $id(id) { return document.getElementById(id); }
+  function esc(v) { return typeof global.escapeHtml === 'function' ? global.escapeHtml(v || '') : String(v || ''); }
+  function jsArg(v) { return esc(JSON.stringify(String(v || ''))); }
+  function api(path, opts) { return global.api(path, opts); }
+  function notify(message, kind) {
+    if (!message) return;
+    if (typeof global.showToast === 'function') global.showToast(message, kind || 'info');
+    else if (typeof global.setOutput === 'function') global.setOutput(message);
+  }
+  function setText(id, text) { var el = $id(id); if (el) el.textContent = text; }
+  function valueOf(id) { var el = $id(id); return el ? String(el.value || '') : ''; }
+  function isSystemFree(id) { return String(id || '').trim().toLowerCase() === 'system-free'; }
+
+  // Enable and sync can legitimately take tens of seconds (the Hub waits for
+  // the mirror fetch). The busy mark disables the control and appends
+  // is-busy, so a double-click cannot fire a second POST while one runs.
+  // Only className/disabled property writes are used; the base class is kept
+  // so a forced settings repaint or language switch never loses it.
+  var busyClasses = {};
+  function setBusy(id, busy) {
+    var el = $id(id);
+    if (!el) return;
+    if (busy) {
+      if (!(id in busyClasses)) {
+        busyClasses[id] = String(el.className || '');
+        el.disabled = true;
+        el.className = (busyClasses[id] ? busyClasses[id] + ' ' : '') + 'is-busy';
+      }
+    } else if (id in busyClasses) {
+      el.disabled = false;
+      el.className = busyClasses[id];
+      delete busyClasses[id];
+    }
+  }
+  // Two-arg release: the trailing reload of a failed action can reject too,
+  // and a one-arg then would leave the button disabled forever.
+  function busyCleared(id) {
+    return function() { setBusy(id, false); };
+  }
+
+  function applyText() {
+    setText('navOnlineHelp', zh('Online help', '\u8054\u673a\u5e2e\u52a9'));
+    setText('navOnlineHelpDesc', zh('Customer help and knowledge', '\u5ba2\u670d\u4e0e\u77e5\u8bc6\u5e93'));
+    setText('onlineHelpTitle', zh('Online help', '\u8054\u673a\u5e2e\u52a9'));
+    setText('onlineHelpSubtitle', zh('MaClaw Help answers from its own knowledge and the read-only source mirror.', '\u7531 MaClaw Help \u6839\u636e\u672c\u5458\u5de5\u77e5\u8bc6\u5e93\u548c\u53ea\u8bfb\u6e90\u7801\u955c\u50cf\u56de\u7b54\u3002'));
+    setText('onlineHelpEnabledLabel', zh('Enable online help', '\u5f00\u542f\u8054\u673a\u5e2e\u52a9'));
+    setText('onlineHelpOpenSystem', zh('Open system settings', '\u6253\u5f00\u7cfb\u7edf\u8bbe\u7f6e'));
+    setText('onlineHelpServiceGroupLabel', zh('Service group', '\u670d\u52a1\u7ec4'));
+    setText('onlineHelpDescriptionLabel', zh('Description', '\u8bf4\u660e'));
+    setText('onlineHelpAvatarLabel', zh('Avatar data URL', '\u5934\u50cf data URL'));
+    setText('onlineHelpGitURLLabel', zh('Source repository', '\u6e90\u7801\u4ed3\u5e93'));
+    setText('onlineHelpGitBranchLabel', zh('Branch', '\u5206\u652f'));
+    setText('onlineHelpGitTokenLabel', zh('Git token', 'Git \u4ee4\u724c'));
+    setText('onlineHelpClearGitTokenLabel', zh('Clear saved token', '\u6e05\u9664\u5df2\u4fdd\u5b58\u7684\u4ee4\u724c'));
+    setText('onlineHelpSave', zh('Save', '\u4fdd\u5b58'));
+    setText('onlineHelpSync', zh('Sync now', '\u7acb\u5373\u540c\u6b65'));
+    setText('onlineHelpKnowledgeTitle', zh('Knowledge', '\u77e5\u8bc6\u5e93'));
+    setText('onlineHelpKnowledgeTextLabel', zh('Title', '\u6807\u9898'));
+    setText('onlineHelpKnowledgeBodyLabel', zh('Text', '\u6b63\u6587'));
+    setText('onlineHelpAddText', zh('Add text', '\u6dfb\u52a0\u6587\u672c'));
+    setText('onlineHelpKnowledgeFileLabel', zh('File', '\u6587\u4ef6'));
+    setText('onlineHelpUploadFile', zh('Upload file', '\u4e0a\u4f20\u6587\u4ef6'));
+    setText('onlineHelpStatusLabel', zh('Runtime status', '\u8fd0\u884c\u72b6\u6001'));
+    setText('onlineHelpEnabledHint', zh('MaClaw Help answers customer questions from the knowledge base while enabled.', '\u5f00\u542f\u540e\uff0cMaClaw Help \u4f9d\u636e\u77e5\u8bc6\u5e93\u56de\u7b54\u5ba2\u6237\u54a8\u8be2\u3002'));
+    setText('onlineHelpConfigTitle', zh('Configuration', '\u670d\u52a1\u914d\u7f6e'));
+    setText('onlineHelpConfigDesc', zh('Identity shown to customers, the model service group, and the read-only source mirror.', '\u5ba2\u6237\u53ef\u89c1\u7684\u8eab\u4efd\u4fe1\u606f\u3001\u6a21\u578b\u670d\u52a1\u7ec4\u4e0e\u53ea\u8bfb\u6e90\u7801\u955c\u50cf\u3002'));
+    setText('onlineHelpKnowledgeDesc', zh('Text notes and documents MaClaw Help answers from.', 'MaClaw Help \u56de\u7b54\u65f6\u4f9d\u636e\u7684\u6587\u672c\u4e0e\u6587\u6863\u3002'));
+    setText('onlineHelpUploadHint', zh('Formats from the knowledge ingest whitelist, up to 50 MB per file.', '\u652f\u6301\u77e5\u8bc6\u5165\u5e93\u767d\u540d\u5355\u7684\u6587\u6863\u683c\u5f0f\uff0c\u5355\u4e2a\u6587\u4ef6\u6700\u5927 50 MB\u3002'));
+    renderView();
+  }
+
+  function groupLabel(group) {
+    var id = String(group && group.id || '').trim();
+    if (isSystemFree(id)) return zh('System free LLM (system-free)', '\u7cfb\u7edf\u514d\u8d39 LLM (system-free)');
+    var name = String(group && group.name || '').trim();
+    return name && name !== id ? name + ' (' + id + ')' : id;
+  }
+
+  function normalizeGroups(data) {
+    var rows = (data && data.model_service_groups) || [];
+    var out = [];
+    var seen = {};
+    function add(group) {
+      var id = String(group && group.id || '').trim();
+      if (!id) return;
+      var key = id.toLowerCase();
+      if (seen[key]) return;
+      seen[key] = true;
+      out.push({ id: id, name: String(group && group.name || '').trim() });
+    }
+    var preset = null;
+    rows.forEach(function(group) {
+      if (isSystemFree(group && group.id)) preset = group;
+    });
+    add(preset || { id: 'system-free', name: '' });
+    rows.forEach(add);
+    return out;
+  }
+
+  function paintValue(el, key, next, force) {
+    // A settings reload paints the notice and status. Fields the admin has
+    // edited since the last paint stay as typed until a forced paint. A
+    // failed save forces only the service group; the text the admin was
+    // editing is still what they will retry.
+    if (!el) return;
+    var value = next || '';
+    var baseline = state.painted[key];
+    var dirty = baseline !== undefined && String(el.value || '') !== String(baseline);
+    if (!force && (document.activeElement === el || dirty)) return;
+    el.value = value;
+    state.painted[key] = value;
+  }
+
+  function renderGroups(force) {
+    var select = $id('onlineHelpServiceGroup');
+    if (!select) return;
+    var selected = String((state.view && state.view.service_group_id) || 'system-free').trim() || 'system-free';
+    var baseline = state.painted.service_group_id;
+    var dirty = baseline !== undefined && String(select.value || '') !== String(baseline);
+    var keep = !force && (document.activeElement === select || dirty);
+    var shown = keep ? (String(select.value || '').trim() || selected) : selected;
+    var groups = state.groups && state.groups.length ? state.groups : [{ id: 'system-free', name: '' }];
+    var known = groups.some(function(group) { return String(group.id || '') === shown; });
+    var options = groups.map(function(group) {
+      return '<option value="' + esc(group.id) + '">' + esc(groupLabel(group)) + '</option>';
+    });
+    if (!known) options.unshift('<option value="' + esc(shown) + '">' + esc(shown) + '</option>');
+    state.painting = true;
+    select.innerHTML = options.join('');
+    select.value = shown;
+    state.painting = false;
+    if (!keep) state.painted.service_group_id = shown;
+    var hint = $id('onlineHelpServiceGroupHint');
+    if (hint) hint.textContent = zh('MaClaw Help uses this group. system-free is the default and cannot be deleted or recharged here.', 'MaClaw Help \u4f7f\u7528\u8fd9\u4e2a\u670d\u52a1\u7ec4\u3002\u9ed8\u8ba4\u662f system-free\uff0c\u6b64\u9875\u4e0d\u80fd\u5220\u9664\u6216\u5145\u503c\u8be5\u7ec4\u3002');
+  }
+
+  function renderView(force) {
+    var view = state.view || {};
+    var box = $id('onlineHelpEnabled');
+    var forceFields = force === true;
+    state.painting = true;
+    if (box) {
+      box.checked = !!view.enabled;
+      box.disabled = !view.maclawsrv_ready;
+    }
+    // A disabled feature cannot sync: the server would answer 409.
+    var syncBtn = $id('onlineHelpSync');
+    if (syncBtn) syncBtn.disabled = !view.enabled;
+    state.painting = false;
+    var gate = $id('onlineHelpGateMessage');
+    if (gate) {
+      if (view.maclawsrv_ready) gate.textContent = '';
+      else gate.textContent = String(view.message || '');
+    }
+    paintValue($id('onlineHelpDescription'), 'description', view.description, forceFields);
+    paintValue($id('onlineHelpAvatar'), 'avatar_data_url', view.avatar_data_url, forceFields);
+    paintValue($id('onlineHelpGitURL'), 'git_url', view.git_url, forceFields);
+    paintValue($id('onlineHelpGitBranch'), 'git_branch', view.git_branch, forceFields);
+    setText('onlineHelpGitTokenState', view.git_token_set ? zh('A token is saved.', '\u5df2\u4fdd\u5b58\u4ee4\u724c\u3002') : zh('No token saved.', '\u8fd8\u6ca1\u6709\u4ee4\u724c\u3002'));
+    var notice = $id('onlineHelpKnowledgeNotice');
+    if (notice) {
+      notice.textContent = view.knowledge_detached
+        ? zh('The previous help user is gone, so that knowledge did not move. Upload it again.', '\u4e0a\u4e00\u4f4d\u5e2e\u52a9\u7528\u6237\u5df2\u7ecf\u4e0d\u5728\uff0c\u77e5\u8bc6\u4e0d\u4f1a\u8ddf\u8fc7\u6765\u3002\u8bf7\u91cd\u65b0\u4e0a\u4f20\u3002')
+        : '';
+    }
+    var status = $id('onlineHelpStatus');
+    if (status) {
+      var parts = [];
+      parts.push(view.tools_ready ? zh('Help tools are ready.', '\u5e2e\u52a9\u5de5\u5177\u5df2\u5c31\u7eea\u3002') : zh('Help tools are not ready.', '\u5e2e\u52a9\u5de5\u5177\u8fd8\u6ca1\u5c31\u7eea\u3002'));
+      parts.push(view.mirror_ready ? zh('Mirror is published.', '\u6e90\u7801\u955c\u50cf\u5df2\u53d1\u5e03\u3002') : zh('Mirror is not published.', '\u6e90\u7801\u955c\u50cf\u8fd8\u6ca1\u6709\u53d1\u5e03\u3002'));
+      if (view.last_sync_at) parts.push(String(view.last_sync_at));
+      if (view.last_success_revision) parts.push(shortRevision(view.last_success_revision));
+      if (view.last_error) parts.push(String(view.last_error));
+      status.textContent = parts.join(' ');
+      // The dot tone mirrors the run state: error wins, then a fully live
+      // service. Everything else keeps the neutral dot.
+      var tone = 'oh-status-line';
+      if (view.last_error) tone += ' is-error';
+      else if (view.enabled && view.tools_ready && view.mirror_ready) tone += ' is-ok';
+      status.className = tone;
+    }
+    renderAvatarPreview(view);
+    renderGroups(force === true || force === 'group');
+    renderKnowledge();
+  }
+
+  function renderAvatarPreview(view) {
+    var preview = $id('onlineHelpAvatarPreview');
+    if (!preview) return;
+    var avatar = String(view && view.avatar_data_url || '').trim();
+    // Only a data URL the backend itself accepts is painted back. Anything
+    // else leaves the preview empty so a draft string never becomes a tag.
+    if (avatar.indexOf('data:image/') === 0) {
+      preview.innerHTML = '<img src="' + esc(avatar) + '" alt="">';
+      preview.hidden = false;
+    } else {
+      preview.innerHTML = '';
+      preview.hidden = true;
+    }
+  }
+
+  // Live preview while the admin pastes or edits the data URL. The mock DOM
+  // in the tests has no addEventListener, so the wiring stays test-safe.
+  var avatarInput = $id('onlineHelpAvatar');
+  if (avatarInput && typeof avatarInput.addEventListener === 'function') {
+    avatarInput.addEventListener('input', function() {
+      renderAvatarPreview({ avatar_data_url: avatarInput.value });
+    });
+  }
+
+  function shortRevision(value) {
+    var text = String(value || '').trim();
+    if (text.length <= 12) return text;
+    return text.slice(0, 12);
+  }
+
+  function kindLabel(kind) {
+    return String(kind || '') === 'file' ? zh('File', '\u6587\u4ef6') : zh('Text', '\u6587\u672c');
+  }
+
+  function formatBytes(n) {
+    var bytes = Number(n || 0);
+    if (!(bytes > 0)) return '';
+    if (bytes < 1024) return bytes + ' B';
+    if (bytes < 1048576) return (bytes / 1024).toFixed(1) + ' KB';
+    return (bytes / 1048576).toFixed(1) + ' MB';
+  }
+
+  function formatTime(v) {
+    return String(v || '').trim().replace('T', ' ').slice(0, 16);
+  }
+
+  function renderKnowledge() {
+    var root = $id('onlineHelpKnowledgeList');
+    if (!root) return;
+    var items = state.items || [];
+    if (!items.length) {
+      root.innerHTML = '<div class="oh-empty">' + esc(zh('No knowledge yet. Add a text note or upload a document.', '\u8fd8\u6ca1\u6709\u77e5\u8bc6\u6761\u76ee\u3002\u53ef\u4ee5\u6dfb\u52a0\u6587\u672c\u6216\u4e0a\u4f20\u6587\u6863\u3002')) + '</div>';
+      return;
+    }
+    root.innerHTML = items.map(function(item) {
+      var id = String(item && item.id || '');
+      var title = String(item && item.title || id || '');
+      var isFile = String(item && item.kind || '') === 'file';
+      var meta = [];
+      var filename = String(item && item.filename || '').trim();
+      if (filename) meta.push(filename);
+      var size = formatBytes(item && item.bytes);
+      if (size) meta.push(size);
+      var updated = formatTime(item && item.updated_at);
+      if (updated) meta.push(updated);
+      var main = '<div class="oh-knowledge-main"><div class="oh-knowledge-row"><strong>' + esc(title) + '</strong><span class="badge info">' + esc(kindLabel(item && item.kind)) + '</span></div>';
+      if (meta.length) main += '<div class="oh-knowledge-meta">' + esc(meta.join(' \u00b7 ')) + '</div>';
+      main += '</div>';
+      return '<article class="oh-knowledge-item"><span class="oh-kind' + (isFile ? ' is-file' : '') + '" aria-hidden="true"></span>' + main
+        + '<button class="btn-ghost oh-delete" type="button" onclick="deleteOnlineHelpKnowledge(' + jsArg(id) + ')">' + esc(zh('Delete', '\u5220\u9664')) + '</button></article>';
+    }).join('');
+  }
+
+  function applyView(data, force) {
+    state.view = data || {};
+    if (!state.view.service_group_id) state.view.service_group_id = 'system-free';
+    renderView(force);
+  }
+
+  function loadSettings(force) {
+    var request = ++state.request;
+    return api('/api/admin/online-help').then(function(data) {
+      if (request !== state.request) return;
+      applyView(data, force);
+    });
+  }
+
+  function loadServiceGroups() {
+    return api('/api/admin/llm/services?include_cards=false').then(function(data) {
+      state.groups = normalizeGroups(data);
+      renderGroups();
+    }).catch(function() {
+      state.groups = normalizeGroups(null);
+      renderGroups();
+    });
+  }
+
+  function loadKnowledge() {
+    return api('/api/admin/online-help/knowledge').then(function(data) {
+      state.items = (data && data.items) || [];
+      renderKnowledge();
+    }).catch(function(err) {
+      state.items = [];
+      renderKnowledge();
+      notify(err && err.message, 'error');
+    });
+  }
+
+  function savePayload() {
+    var payload = {
+      description: valueOf('onlineHelpDescription').trim(),
+      avatar_data_url: valueOf('onlineHelpAvatar').trim(),
+      git_url: valueOf('onlineHelpGitURL').trim(),
+      git_branch: valueOf('onlineHelpGitBranch').trim(),
+      service_group_id: valueOf('onlineHelpServiceGroup').trim() || 'system-free'
+    };
+    var clear = $id('onlineHelpClearGitToken');
+    var token = valueOf('onlineHelpGitToken').trim();
+    if (clear && clear.checked) payload.git_token = '';
+    else if (token) payload.git_token = token;
+    return payload;
+  }
+
+  global.toggleOnlineHelp = function() {
+    if (state.painting) return;
+    var box = $id('onlineHelpEnabled');
+    if (!box || box.disabled) return;
+    var path = box.checked ? '/api/admin/online-help/enable' : '/api/admin/online-help/disable';
+    // Hold the switch while the request runs; renderView restores the
+    // disabled state from maclawsrv_ready on the reload below.
+    box.disabled = true;
+    api(path, { method: 'POST', body: '{}' }).then(function() {
+      return loadSettings();
+    }).catch(function(err) {
+      notify(err && err.message, 'error');
+      return loadSettings();
+    });
+  };
+
+  global.saveOnlineHelp = function() {
+    setBusy('onlineHelpSave', true);
+    api('/api/admin/online-help', { method: 'PUT', body: JSON.stringify(savePayload()) }).then(function(data) {
+      applyView(data, true);
+      var token = $id('onlineHelpGitToken'); if (token) token.value = '';
+      var clear = $id('onlineHelpClearGitToken'); if (clear) clear.checked = false;
+      notify(zh('Online help saved.', '\u8054\u673a\u5e2e\u52a9\u5df2\u4fdd\u5b58\u3002'), 'success');
+    }).catch(function(err) {
+      notify(err && err.message, 'error');
+      return loadSettings('group');
+    }).then(busyCleared('onlineHelpSave'), busyCleared('onlineHelpSave'));
+  };
+
+  global.syncOnlineHelp = function() {
+    setBusy('onlineHelpSync', true);
+    api('/api/admin/online-help/sync', { method: 'POST', body: '{}' }).then(function(data) {
+      // A fetch that ran and failed is HTTP 200 with ok:false. The status
+      // line still reloads; the toast has to use that result or it says the
+      // sync succeeded.
+      if (data && data.ok === false) {
+        notify(String(data.last_error || zh('Sync did not finish.', '\u540c\u6b65\u6ca1\u6709\u5b8c\u6210\u3002')), 'error');
+      } else {
+        notify(zh('Sync requested.', '\u5df2\u8bf7\u6c42\u540c\u6b65\u3002'), 'success');
+      }
+      return loadSettings();
+    }).catch(function(err) {
+      notify(err && err.message, 'error');
+      return loadSettings();
+    }).then(busyCleared('onlineHelpSync'), busyCleared('onlineHelpSync'));
+  };
+
+  function reloadHelpLibrary() {
+    // The detached-user notice lives on the settings view. A successful
+    // upload clears that flag, so the list and the settings must both reload.
+    return Promise.all([loadKnowledge(), loadSettings()]);
+  }
+
+  global.addOnlineHelpText = function() {
+    var title = valueOf('onlineHelpKnowledgeTextTitle').trim();
+    var text = valueOf('onlineHelpKnowledgeText').trim();
+    if (!text) {
+      notify(zh('Text is required.', '\u6b63\u6587\u4e0d\u80fd\u4e3a\u7a7a\u3002'), 'error');
+      return;
+    }
+    setBusy('onlineHelpAddText', true);
+    api('/api/admin/online-help/knowledge', { method: 'POST', body: JSON.stringify({ title: title, text: text }) }).then(function() {
+      var body = $id('onlineHelpKnowledgeText'); if (body) body.value = '';
+      return reloadHelpLibrary();
+    }).catch(function(err) { notify(err && err.message, 'error'); }).then(busyCleared('onlineHelpAddText'), busyCleared('onlineHelpAddText'));
+  };
+
+  global.uploadOnlineHelpFile = function() {
+    var input = $id('onlineHelpKnowledgeFile');
+    var file = input && input.files && input.files[0];
+    if (!file) {
+      notify(zh('Choose a file first.', '\u8bf7\u5148\u9009\u62e9\u6587\u4ef6\u3002'), 'error');
+      return;
+    }
+    var body = new FormData();
+    body.append('file', file);
+    setBusy('onlineHelpUploadFile', true);
+    api('/api/admin/online-help/knowledge', { method: 'POST', body: body }).then(function() {
+      if (input) input.value = '';
+      return reloadHelpLibrary();
+    }).catch(function(err) { notify(err && err.message, 'error'); }).then(busyCleared('onlineHelpUploadFile'), busyCleared('onlineHelpUploadFile'));
+  };
+
+  global.deleteOnlineHelpKnowledge = function(id) {
+    api('/api/admin/online-help/knowledge/' + encodeURIComponent(id), { method: 'DELETE' }).then(function() {
+      return loadKnowledge();
+    }).catch(function(err) { notify(err && err.message, 'error'); });
+  };
+
+  global.loadOnlineHelpTab = function() {
+    applyText();
+    // Knowledge may retire a mirror that belonged to the previous MaClawSrv.
+    // Settings have to load after that write or the first paint still says
+    // the mirror is published.
+    return Promise.all([
+      loadKnowledge().then(function() { return loadSettings(); }),
+      loadServiceGroups()
+    ]).catch(function(err) {
+      notify(err && err.message, 'error');
+    });
+  };
+
+  if (global.AdminTabRegistry) {
+    global.AdminTabRegistry.registerTab({
+      id: 'onlinehelp',
+      title: function() { return zh('Online help', '\u8054\u673a\u5e2e\u52a9'); },
+      subtitle: function() { return zh('Customer help, knowledge, and the source mirror', '\u5ba2\u670d\u3001\u77e5\u8bc6\u5e93\u4e0e\u6e90\u7801\u955c\u50cf'); },
+      onOpen: global.loadOnlineHelpTab
+    });
+    global.AdminTabRegistry.onLanguageChange(applyText);
+  }
+  applyText();
+})(window);

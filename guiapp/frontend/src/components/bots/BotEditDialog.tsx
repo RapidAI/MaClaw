@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useSafeBackdropDismiss } from '../../hooks/useSafeBackdropDismiss';
 import { BotAvatar } from './BotAvatar';
 import { BOT_COLORS, BOT_SHAPES, type BotAppearance, type BotShape } from './botAppearance';
@@ -14,6 +14,10 @@ export type BotEditDialogLabels = {
     shape?: string;
     /** Shown when another bot already uses the name. */
     nameTaken?: string;
+    /** Optional section header above the color/shape rows. */
+    look?: string;
+    /** Optional section header above the computer choice (create only). */
+    computerTitle?: string;
 };
 
 /** One local server the new bot can run on. */
@@ -236,7 +240,7 @@ export function BotEditDialog({ initialTitle, initialDescription, labels, notice
     return (
         <div className="modal-backdrop custom-dialog-backdrop bot-edit-dialog-backdrop" {...backdropProps} onKeyDown={onKeyDown}>
             <div
-                className="modal-content custom-dialog bot-edit-dialog"
+                className="modal-content custom-dialog bot-edit-dialog bot-edit-form"
                 ref={dialogRef}
                 role="dialog"
                 aria-modal="true"
@@ -254,96 +258,111 @@ export function BotEditDialog({ initialTitle, initialDescription, labels, notice
                         </svg>
                     </button>
                 </div>
-                <div className="modal-body custom-dialog__body">
-                    <div className="bot-edit-dialog__field">
-                        <label className="form-label bot-edit-dialog__label" htmlFor={nameId}>{labels.name}</label>
-                        <input
-                            id={nameId}
-                            ref={titleRef}
-                            className="form-input bot-edit-dialog__input"
-                            type="text"
-                            value={title}
-                            maxLength={TITLE_MAX}
-                            onChange={event => setTitle(event.target.value)}
-                            autoComplete="off"
-                            spellCheck={false}
-                            disabled={saving}
-                        />
-                    </div>
-                    <div className="bot-edit-dialog__field">
-                        <label className="form-label bot-edit-dialog__label" htmlFor={descriptionId}>{labels.description}</label>
-                        <input
-                            id={descriptionId}
-                            className="form-input bot-edit-dialog__input"
-                            type="text"
-                            value={description}
-                            maxLength={DESCRIPTION_MAX}
-                            onChange={event => setDescription(event.target.value)}
-                            autoComplete="off"
-                            spellCheck={false}
-                            disabled={saving}
-                        />
-                    </div>
-                    {taken ? <p className="bot-edit-dialog__notice" role="alert" data-testid="bot-edit-name-taken">{labels.nameTaken || 'Name already used'}</p> : null}
-                    <div className="bot-edit-dialog__field bot-edit-dialog__look">
-                        <BotAvatar color={color} shape={shape} className="bot-edit-dialog__preview" testId="bot-edit-preview" />
-                    </div>
-                    <div className="bot-edit-dialog__field" role="radiogroup" aria-label={labels.color || 'Color'}>
-                        <span className="form-label bot-edit-dialog__label">{labels.color || 'Color'}</span>
-                        <div className="bot-edit-dialog__swatches">
-                            {BOT_COLORS.map(c => (
-                                <button
-                                    key={c}
-                                    type="button"
-                                    role="radio"
-                                    aria-checked={c === color}
-                                    aria-label={c}
-                                    data-testid={'bot-edit-color-' + c.slice(1)}
-                                    className={'bot-edit-dialog__swatch' + (c === color ? ' is-selected' : '')}
-                                    style={{ background: c }}
+                <div className="modal-body custom-dialog__body bot-edit-dialog__body">
+                    {/* 身份区：实时头像预览 + 名称/描述。 */}
+                    <div className="bot-edit-dialog__identity">
+                        <span className="bot-edit-dialog__preview-wrap" style={{ '--bot-sel-color': color } as CSSProperties}>
+                            <BotAvatar color={color} shape={shape} className="bot-edit-dialog__preview" testId="bot-edit-preview" />
+                        </span>
+                        <div className="bot-edit-dialog__fields">
+                            <div className="bot-edit-dialog__field">
+                                <label className="form-label bot-edit-dialog__label" htmlFor={nameId}>{labels.name}</label>
+                                <input
+                                    id={nameId}
+                                    ref={titleRef}
+                                    className="form-input bot-edit-dialog__input"
+                                    type="text"
+                                    value={title}
+                                    maxLength={TITLE_MAX}
+                                    onChange={event => setTitle(event.target.value)}
+                                    autoComplete="off"
+                                    spellCheck={false}
                                     disabled={saving}
-                                    onClick={() => setColor(c)}
                                 />
-                            ))}
-                        </div>
-                    </div>
-                    <div className="bot-edit-dialog__field" role="radiogroup" aria-label={labels.shape || 'Shape'}>
-                        <span className="form-label bot-edit-dialog__label">{labels.shape || 'Shape'}</span>
-                        <div className="bot-edit-dialog__shapes">
-                            {BOT_SHAPES.map(sh => (
-                                <button
-                                    key={sh}
-                                    type="button"
-                                    role="radio"
-                                    aria-checked={sh === shape}
-                                    aria-label={sh}
-                                    data-testid={'bot-edit-shape-' + sh}
-                                    className={'bot-edit-dialog__shape' + (sh === shape ? ' is-selected' : '')}
+                            </div>
+                            <div className="bot-edit-dialog__field">
+                                <label className="form-label bot-edit-dialog__label" htmlFor={descriptionId}>{labels.description}</label>
+                                <input
+                                    id={descriptionId}
+                                    className="form-input bot-edit-dialog__input"
+                                    type="text"
+                                    value={description}
+                                    maxLength={DESCRIPTION_MAX}
+                                    onChange={event => setDescription(event.target.value)}
+                                    autoComplete="off"
+                                    spellCheck={false}
                                     disabled={saving}
-                                    onClick={() => setShape(sh)}
-                                >
-                                    <BotAvatar color={color} shape={sh} />
-                                </button>
-                            ))}
+                                />
+                            </div>
+                            {taken ? <p className="bot-edit-dialog__notice" role="alert" data-testid="bot-edit-name-taken">{labels.nameTaken || 'Name already used'}</p> : null}
                         </div>
                     </div>
+                    {/* 外观卡片：颜色 + 形状。 */}
+                    <section className="bot-edit-dialog__section">
+                        {labels.look ? <p className="bot-edit-dialog__section-title">{labels.look}</p> : null}
+                        <div className="bot-edit-dialog__field" role="radiogroup" aria-label={labels.color || 'Color'}>
+                            <span className="form-label bot-edit-dialog__label">{labels.color || 'Color'}</span>
+                            <div className="bot-edit-dialog__swatches">
+                                {BOT_COLORS.map(c => (
+                                    <button
+                                        key={c}
+                                        type="button"
+                                        role="radio"
+                                        aria-checked={c === color}
+                                        aria-label={c}
+                                        data-testid={'bot-edit-color-' + c.slice(1)}
+                                        className={'bot-edit-dialog__swatch' + (c === color ? ' is-selected' : '')}
+                                        style={{ background: c }}
+                                        disabled={saving}
+                                        onClick={() => setColor(c)}
+                                    />
+                                ))}
+                            </div>
+                        </div>
+                        <div className="bot-edit-dialog__field" role="radiogroup" aria-label={labels.shape || 'Shape'}>
+                            <span className="form-label bot-edit-dialog__label">{labels.shape || 'Shape'}</span>
+                            <div className="bot-edit-dialog__shapes">
+                                {BOT_SHAPES.map(sh => (
+                                    <button
+                                        key={sh}
+                                        type="button"
+                                        role="radio"
+                                        aria-checked={sh === shape}
+                                        aria-label={sh}
+                                        data-testid={'bot-edit-shape-' + sh}
+                                        className={'bot-edit-dialog__shape' + (sh === shape ? ' is-selected' : '')}
+                                        disabled={saving}
+                                        onClick={() => setShape(sh)}
+                                    >
+                                        <BotAvatar color={color} shape={sh} />
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+                    </section>
                     {computer ? (
-                        <div className="bot-edit-dialog__field">
+                        <section className="bot-edit-dialog__section">
+                            {labels.computerTitle ? <p className="bot-edit-dialog__section-title">{labels.computerTitle}</p> : null}
                             {computer.unavailable ? (
                                 <p className="bot-edit-dialog__quota" data-testid="bot-create-no-computer">{computer.unavailableText || computer.label}</p>
                             ) : (
                             <>
-                            <label className="bot-edit-dialog__computer">
-                                <input
-                                    type="checkbox"
-                                    data-testid="bot-create-needs-computer"
-                                    checked={needsComputer}
-                                    disabled={saving || computer.locked}
-                                    onChange={event => setNeedsComputer(event.target.checked)}
-                                />
-                                <span>{computer.label}</span>
-                            </label>
-                            {computer.quota ? <p className="bot-edit-dialog__quota" data-testid="bot-create-quota">{computer.quota}</p> : null}
+                            <div className="bot-edit-dialog__computer-row">
+                                <label className="bot-edit-dialog__computer">
+                                    {/* 房式 iOS 开关：60-hub-updates-models.css 的无作用域共享 chrome。 */}
+                                    <input
+                                        type="checkbox"
+                                        role="switch"
+                                        className="model-config-switch__input"
+                                        data-testid="bot-create-needs-computer"
+                                        checked={needsComputer}
+                                        disabled={saving || computer.locked}
+                                        onChange={event => setNeedsComputer(event.target.checked)}
+                                    />
+                                    <span>{computer.label}</span>
+                                </label>
+                                {computer.quota ? <span className="bot-edit-dialog__quota bot-edit-dialog__quota--chip" data-testid="bot-create-quota">{computer.quota}</span> : null}
+                            </div>
                             {computer.cloudAvailable === false && computer.cloudHint ? <p className="bot-edit-dialog__quota" data-testid="bot-create-cloud-hint">{computer.cloudHint}</p> : null}
                             {needsComputer && desktopTypes.length > 0 ? (
                                 <div className="bot-edit-dialog__servers" data-testid="bot-create-desktop-types">
@@ -367,43 +386,45 @@ export function BotEditDialog({ initialTitle, initialDescription, labels, notice
                             ) : null}
                             {needsComputer && !androidDesktop && computer.servers && computer.servers.length > 0 ? (
                                 <div className="bot-edit-dialog__servers" data-testid="bot-create-servers">
-                                    <div role="radiogroup" aria-label={computer.serverLegend || 'Server'}>
+                                    <div className="bot-edit-dialog__server-group" role="radiogroup" aria-label={computer.serverLegend || 'Server'}>
                                         <span className="form-label bot-edit-dialog__label">{computer.serverLegend || 'Server'}</span>
-                                        {computer.cloudAvailable !== false ? (
-                                            <label className="bot-edit-dialog__computer">
+                                        <div className="bot-edit-dialog__cards">
+                                            {computer.cloudAvailable !== false ? (
+                                                <label className="bot-edit-dialog__computer bot-edit-dialog__card">
+                                                    <input
+                                                        type="radio"
+                                                        name="bot-create-place"
+                                                        data-testid="bot-create-place-cloud"
+                                                        checked={place === 'cloud'}
+                                                        disabled={saving}
+                                                        onChange={() => { choiceTouched.current = true; setChoiceError(''); setPlace('cloud'); }}
+                                                    />
+                                                    <span>{computer.cloudLabel || 'Cloud computer'}</span>
+                                                </label>
+                                            ) : null}
+                                            <label className="bot-edit-dialog__computer bot-edit-dialog__card">
                                                 <input
                                                     type="radio"
                                                     name="bot-create-place"
-                                                    data-testid="bot-create-place-cloud"
-                                                    checked={place === 'cloud'}
+                                                    data-testid="bot-create-place-local"
+                                                    checked={place === 'local'}
                                                     disabled={saving}
-                                                    onChange={() => { choiceTouched.current = true; setChoiceError(''); setPlace('cloud'); }}
+                                                    onChange={() => {
+                                                        choiceTouched.current = true;
+                                                        setChoiceError('');
+                                                        setPlace('local');
+                                                        if (!(computer.servers ?? []).some(item => item.id === server)) setServer(computer.servers?.[0]?.id || '');
+                                                    }}
                                                 />
-                                                <span>{computer.cloudLabel || 'Cloud computer'}</span>
+                                                <span>{computer.localLabel || 'Local computer'}{computer.servers.length === 1 ? ' · ' : ''}</span>
+                                                {computer.servers.length === 1 ? <span data-testid="bot-create-local-only">{computer.servers[0].label}</span> : null}
                                             </label>
-                                        ) : null}
-                                        <label className="bot-edit-dialog__computer">
-                                            <input
-                                                type="radio"
-                                                name="bot-create-place"
-                                                data-testid="bot-create-place-local"
-                                                checked={place === 'local'}
-                                                disabled={saving}
-                                                onChange={() => {
-                                                    choiceTouched.current = true;
-                                                    setChoiceError('');
-                                                    setPlace('local');
-                                                    if (!(computer.servers ?? []).some(item => item.id === server)) setServer(computer.servers?.[0]?.id || '');
-                                                }}
-                                            />
-                                            <span>{computer.localLabel || 'Local computer'}</span>
-                                            {computer.servers.length === 1 ? <span>{' · '}<span data-testid="bot-create-local-only">{computer.servers[0].label}</span></span> : null}
-                                        </label>
+                                        </div>
                                     </div>
                                     {place === 'local' && computer.servers.length > 1 ? (
-                                        <div className="bot-edit-dialog__servers" role="radiogroup" aria-label={computer.localLabel || 'Local computer'} data-testid="bot-create-local-servers">
+                                        <div className="bot-edit-dialog__cards bot-edit-dialog__cards--stack" role="radiogroup" aria-label={computer.localLabel || 'Local computer'} data-testid="bot-create-local-servers">
                                             {computer.servers.map(item => (
-                                                <label key={item.id} className="bot-edit-dialog__computer">
+                                                <label key={item.id} className="bot-edit-dialog__computer bot-edit-dialog__card">
                                                     <input
                                                         type="radio"
                                                         name="bot-create-server"
@@ -422,7 +443,7 @@ export function BotEditDialog({ initialTitle, initialDescription, labels, notice
                             ) : null}
                             </>
                             )}
-                        </div>
+                        </section>
                     ) : null}
                     {notice ? <p className="bot-edit-dialog__notice" role="status">{notice}</p> : null}
                 </div>

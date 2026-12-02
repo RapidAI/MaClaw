@@ -354,7 +354,7 @@ func (h *IMMessageHandler) replaceStickyPendingCodingPlanMarkdown(userID, markdo
 	}
 	goal := pending.UserText
 	if mem := h.getStickyCodingWorkbenchMemory(userID); strings.TrimSpace(mem.RequirementRestatement) != "" {
-		goal = mem.RequirementRestatement
+		goal = codingPlanGoalText(pending.UserText, mem.RequirementRestatement)
 	}
 	md := formatCodingWorkbenchPlanMarkdown(goal, tasks)
 	if strings.TrimSpace(md) == "" {

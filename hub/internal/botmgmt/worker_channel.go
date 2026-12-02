@@ -52,5 +52,5 @@ var workerSayPhrase = regexp.MustCompile(`(?i)[^。.;；\n]*(action\s*=\s*say|de
 func workerBrief(body, assignmentID string) string {
 	body = strings.TrimSpace(workerSayPhrase.ReplaceAllString(body, ""))
 	body = strings.TrimRight(strings.TrimSpace(body), "，,")
-	return body + "\n\n（你是这件事的执行者：不要用 action=say，也不要直接和主人说话。做完、卡住或需要主人确认，都用 action=report reply_to=" + assignmentID + "（state=completed / blocked / waiting_human）交回派活的机器人，由它告诉主人。）"
+	return body + "\n\n（你是这件事的执行者：不要用 action=say，也不要直接和主人说话。做完、卡住或需要主人确认，都用 action=report reply_to=" + assignmentID + "（state=completed / blocked / waiting_human）交回派活的 MBot，由它告诉主人。）"
 }

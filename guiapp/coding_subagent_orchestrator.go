@@ -889,6 +889,23 @@ func retryTaskArtifactOutputs(t *TaskItem) []string {
 	return outputs
 }
 
+// subAgentTruncationRecoveryHint is the next-attempt instruction after a
+// cut tool call. A parsed edit has no content cap, so the retry must resend
+// that edit whole. Only a new file that did not fit in one write_file call
+// is split.
+func subAgentTruncationRecoveryHint(normalized string) string {
+	edit := strings.Contains(normalized, "edit_file") || strings.Contains(normalized, "edit_lines")
+	write := strings.Contains(normalized, "write_file")
+	switch {
+	case edit && !write:
+		return "The previous edit_file/edit_lines arguments were truncated or incomplete. These tools have no content-length limit. Retry that edit as one complete JSON object."
+	case write && !edit:
+		return "The previous write_file arguments were truncated or incomplete. Retry with valid complete JSON. For a very large new file, split write_file into mode=\"overwrite\" then mode=\"append\" chunks."
+	default:
+		return "The previous tool call arguments were truncated or incomplete. Retry with one valid complete JSON object. edit_file and edit_lines have no content-length limit; resend that edit whole. For a very large new file, split write_file into overwrite then append chunks."
+	}
+}
+
 func subAgentRetryRecoveryHint(errSummary string) string {
 	normalized := strings.ToLower(strings.TrimSpace(errSummary))
 	if normalized == "" {
@@ -911,7 +928,7 @@ func subAgentRetryRecoveryHint(errSummary string) string {
 		strings.Contains(normalized, "incomplete json") ||
 		strings.Contains(normalized, "unexpected end of json") ||
 		strings.Contains(normalized, "unterminated string"):
-		return "The previous tool call arguments were truncated or incomplete. Retry with valid complete JSON, reduce large content/query payloads, and split big write_file/edit payloads into smaller focused calls instead of resending one oversized tool call."
+		return subAgentTruncationRecoveryHint(normalized)
 	case strings.Contains(normalized, "连续返回空响应") ||
 		strings.Contains(normalized, "empty response") ||
 		strings.Contains(normalized, "hard exit"):

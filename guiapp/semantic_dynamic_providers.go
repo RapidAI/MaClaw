@@ -71,10 +71,8 @@ func (h *IMMessageHandler) semanticDynamicInventoryFamilies(ctx context.Context,
 		skillEntries, skillCoverage = h.semanticSkillInventory(ctx, principal, resolver)
 		families = append(families, skillCoverage)
 	}
-	pluginEntries, pluginCoverage, includePlugin := h.semanticPluginInventory()
-	if includePlugin {
-		families = append(families, pluginCoverage)
-	}
+	pluginEntries, pluginCoverage := h.semanticPluginInventory()
+	families = append(families, pluginCoverage)
 	return semanticDynamicInventory{
 		mcpEntries: mcpEntries, skillEntries: skillEntries, pluginEntries: pluginEntries,
 		coverage: tool.CatalogCoverage{State: tool.CatalogCoverageComplete, Families: families},
@@ -99,34 +97,33 @@ func (h *IMMessageHandler) semanticDynamicInventoryForPrincipal(ctx context.Cont
 	mcpEntries, mcpCoverage := h.semanticMCPInventory(ctx, principal, resolver)
 	skillEntries, skillCoverage := h.semanticSkillInventory(ctx, principal, resolver)
 	families := []tool.CatalogCoverageFamily{mcpCoverage, skillCoverage}
-	pluginEntries, pluginCoverage, includePlugin := h.semanticPluginInventory()
-	if includePlugin {
-		families = append(families, pluginCoverage)
-	}
+	pluginEntries, pluginCoverage := h.semanticPluginInventory()
+	families = append(families, pluginCoverage)
 	return semanticDynamicInventory{
 		mcpEntries: mcpEntries, skillEntries: skillEntries, pluginEntries: pluginEntries,
 		coverage: tool.CatalogCoverage{State: tool.CatalogCoverageComplete, Families: families},
 	}, nil
 }
 
-// semanticPluginInventory is the go_module coverage family. The switch hides
-// the family entirely, and that absence must not mark the rest of the catalog
-// incomplete. A tree whose state file says compiling keeps only this family
-// at provider_not_ready. Live tools stay listed so a sibling call can proceed.
-func (h *IMMessageHandler) semanticPluginInventory() ([]agentservice.PluginToolEntry, tool.CatalogCoverageFamily, bool) {
-	if h == nil || !pluginsFeatureEnabled(ptrConfig(pluginHostConfig(h.app))) {
-		return nil, tool.CatalogCoverageFamily{}, false
-	}
+// semanticPluginInventory is the go_module coverage family. A tree whose
+// state file says compiling keeps only this family at provider_not_ready.
+// Live tools stay listed so a sibling call can proceed. The compile-state
+// probe resolves the install roots of the RUNNING supervisor, so it only
+// runs once the runtime hooks are attached (startup); without them — early
+// startup or a unit test — the family reports complete and the desktop
+// install roots stay unread.
+func (h *IMMessageHandler) semanticPluginInventory() ([]agentservice.PluginToolEntry, tool.CatalogCoverageFamily) {
 	var entries []agentservice.PluginToolEntry
-	if installedPluginCatalogSource != nil {
-		entries, _ = installedPluginCatalogSource()
+	if installedPluginCatalogSource == nil {
+		return entries, semanticCoverageFamily("plugin", tool.CatalogCoverageComplete, "")
 	}
+	entries, _ = installedPluginCatalogSource()
 	cfg := pluginHostConfig(h.app)
 	userRoot, projectRoot := goModuleInstallRoots(goModuleProjectPath(&cfg))
 	if goModuleInstallCompiling(userRoot, projectRoot) {
-		return entries, semanticCoverageFamily("plugin", tool.CatalogCoverageIncomplete, tool.CatalogCoverageReasonNotReady), true
+		return entries, semanticCoverageFamily("plugin", tool.CatalogCoverageIncomplete, tool.CatalogCoverageReasonNotReady)
 	}
-	return entries, semanticCoverageFamily("plugin", tool.CatalogCoverageComplete, ""), true
+	return entries, semanticCoverageFamily("plugin", tool.CatalogCoverageComplete, "")
 }
 
 func semanticDesktopTenantID() string { return "desktop" }
@@ -542,10 +539,11 @@ func (c *sharedAgentLoopCallbacks) executeSemanticDynamicProviderWithContext(exe
 	// was admitted under; the session principal is kept only as the call
 	// owner for the eventual bound dispatch.
 	inventory, err := c.handler.semanticDynamicInventoryForPrincipal(ctx, semanticDesktopContractPrincipal())
-	// The plugin family is present only while the switch is on. That call
-	// then uses its own watermark, so an MCP family that is still opening
-	// does not reject it. With the family absent, a nil contract store is
-	// not rewritten into a complete catalog and does not block the call.
+	// A plugin-kind call is checked only when the plugin family is present;
+	// a nil contract store returns before the plugin inventory, so that call
+	// is not rewritten into a mcp/skill rejection. The plugin family then
+	// uses its own watermark, so an MCP family that is still opening does
+	// not reject it.
 	if kind != "plugin" || semanticCoverageIncludesKind(inventory.coverage, "plugin") {
 		if rejected, ok := semanticDynamicCatalogRejectionForSelection(inventory, err, selection); ok {
 			return rejected, true

@@ -514,18 +514,18 @@
     snapshotCopyFailed: { zh: '\u590d\u5236\u5931\u8d25: ', en: 'Copy failed: ' },
     snapshotRegistryCount: { zh: '\u5171 {count} \u6761\u5bfc\u51fa\u8bb0\u5f55', en: '{count} export records' },
     snapshotIdShort: { zh: '\u5feb\u7167 ID: {id}', en: 'Snapshot ID: {id}' },
-    botQuotaTitle: { zh: 'Bot \u7535\u8111\u6570\u9650\u989d', en: 'Bot desktop quota' },
-    botQuotaHint: { zh: '\u8be5\u8303\u56f4\u5185\u6bcf\u4e2a\u7528\u6237\u53ef\u62e5\u6709\u7684\u5e26\u7535\u8111 bot \u4e0a\u9650\uff1b\u7559\u7a7a\u8868\u793a\u8ddf\u968f\u4e0a\u4e00\u7ea7', en: 'Max desktop bots per user in this scope; blank inherits the next level' },
-    botQuotaDefaultTitle: { zh: 'Bot \u9ed8\u8ba4\u7535\u8111\u6570', en: 'Default bot desktops' },
+    botQuotaTitle: { zh: 'MBot \u7535\u8111\u6570\u9650\u989d', en: 'MBot desktop quota' },
+    botQuotaHint: { zh: '\u8be5\u8303\u56f4\u5185\u6bcf\u4e2a\u7528\u6237\u53ef\u62e5\u6709\u7684\u5e26\u7535\u8111 MBot \u4e0a\u9650\uff1b\u7559\u7a7a\u8868\u793a\u8ddf\u968f\u4e0a\u4e00\u7ea7', en: 'Max desktop MBots per user in this scope; blank inherits the next level' },
+    botQuotaDefaultTitle: { zh: 'MBot \u9ed8\u8ba4\u7535\u8111\u6570', en: 'Default MBot desktops' },
     botQuotaDefaultHint: { zh: '\u5404\u5c42\u90fd\u6ca1\u586b\u9650\u989d\u65f6\u7528\u5b83\u515c\u5e95\uff1b\u7559\u7a7a\u8868\u793a\u4e0d\u9650', en: 'Fallback when every level is blank; empty means unlimited' },
     botQuotaEffective: { zh: '\u5f53\u524d\u751f\u6548\uff1a{v}', en: 'Effective: {v}' },
     botQuotaUnlimited: { zh: '\u4e0d\u9650', en: 'Unlimited' },
     botQuotaInherit: { zh: '\u8ddf\u968f\u4e0a\u7ea7', en: 'Inherit' },
-    botQuotaNoGrant: { zh: '\u672a\u5728 Bot \u5f00\u901a\u8303\u56f4\uff1b\u4fdd\u5b58\u9650\u989d\u4f1a\u540c\u65f6\u5f00\u901a Bot', en: 'Not in bot access; saving a cap also enables bots' },
+    botQuotaNoGrant: { zh: '\u672a\u5728 MBot \u5f00\u901a\u8303\u56f4\uff1b\u4fdd\u5b58\u9650\u989d\u4f1a\u540c\u65f6\u5f00\u901a MBot', en: 'Not in MBot access; saving a cap also enables MBots' },
     botQuotaNoUser: { zh: '\u627e\u4e0d\u5230\u8be5\u7528\u6237\u7684\u8d26\u53f7 ID\uff0c\u65e0\u6cd5\u8bbe\u7f6e\u9650\u989d', en: 'No account id found for this user; cannot set a quota' },
     botQuotaBad: { zh: '\u8bf7\u586b\u5199\u4e0d\u5c0f\u4e8e 0 \u7684\u6574\u6570\uff0c\u6216\u7559\u7a7a\u8868\u793a\u8ddf\u968f\u4e0a\u4e00\u7ea7', en: 'Enter a whole number, or leave blank to inherit' },
-    botQuotaSaved: { zh: 'Bot \u9650\u989d\u5df2\u4fdd\u5b58', en: 'Bot quota saved' },
-    botQuotaSaveFailed: { zh: 'Bot \u9650\u989d\u4fdd\u5b58\u5931\u8d25: ', en: 'Save bot quota failed: ' }
+    botQuotaSaved: { zh: 'MBot \u9650\u989d\u5df2\u4fdd\u5b58', en: 'MBot quota saved' },
+    botQuotaSaveFailed: { zh: 'MBot \u9650\u989d\u4fdd\u5b58\u5931\u8d25: ', en: 'Save MBot quota failed: ' }
   };
 
   function st(key, vars) {
@@ -1504,12 +1504,12 @@
     return null;
   }
 
-  /* The bot quota card reads the bot settings grants, same store the Bot
+  /* The MBot quota card reads the MBot settings grants, same store the MBot
      tab edits. The fetch is cached per tab visit and dropped after a save. */
   async function loadBotView() {
     var sec = state();
     if (sec.botViewCache) return sec.botViewCache;
-    var view = await api('/api/admin/bots/settings').catch(function() { return null; });
+    var view = await api('/api/admin/MBots/settings').catch(function() { return null; });
     sec.botViewCache = view;
     return view;
   }
@@ -1586,19 +1586,19 @@
     var sec = state();
     try {
       if (scope === 'default') {
-        await api('/api/admin/bots/settings', { method: 'PATCH', body: JSON.stringify({ default_desktop_bot_limit: limit }) });
+        await api('/api/admin/MBots/settings', { method: 'PATCH', body: JSON.stringify({ default_desktop_bot_limit: limit }) });
       } else {
         var grant = botGrantFor(sec.botViewCache, scope, targetId);
         if (grant) {
-          await api('/api/admin/bots/grants/' + encodeURIComponent(grant.id), { method: 'PATCH', body: JSON.stringify({ desktop_bot_limit: limit }) });
+          await api('/api/admin/MBots/grants/' + encodeURIComponent(grant.id), { method: 'PATCH', body: JSON.stringify({ desktop_bot_limit: limit }) });
         } else {
           /* No grant yet: only a typed cap creates one, which also enables
-             bots for this target — the card says so up front. */
+             MBots for this target — the card says so up front. */
           if (limit == null) {
             showToast(st('botQuotaNoGrant'), 'info');
             return;
           }
-          await api('/api/admin/bots/grants', { method: 'POST', body: JSON.stringify({ scope: scope, target_id: targetId, desktop_bot_limit: limit }) });
+          await api('/api/admin/MBots/grants', { method: 'POST', body: JSON.stringify({ scope: scope, target_id: targetId, desktop_bot_limit: limit }) });
         }
       }
       sec.botViewCache = null;

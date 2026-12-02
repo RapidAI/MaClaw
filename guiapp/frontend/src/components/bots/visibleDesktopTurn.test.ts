@@ -7,6 +7,7 @@ vi.mock('../../../wailsjs/go/main/App', () => ({
     // Named bindings the workspace's voice input and voice settings modules
     // import at module level; never called while these tests run.
     SpeakDesktopBotReply: vi.fn(async () => undefined),
+    AckDesktopBotDelivery: vi.fn(async () => undefined),
     SpeakPlainText: vi.fn(async () => undefined),
     LoadConfig: vi.fn(async () => ({})),
     PatchConfigFields: vi.fn(async (patch: Record<string, unknown>) => patch),

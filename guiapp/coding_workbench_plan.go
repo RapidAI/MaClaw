@@ -2938,6 +2938,13 @@ func codingPlanResumeGoal(userText string, mem stickyCodingWorkbenchMemory) stri
 		if candidate == "" || codingWorkbenchContinueCue(candidate) || codingGenericContinueRestatement(candidate) {
 			continue
 		}
+		// A stored stand-in still says the plan has not been approved.
+		// Resume runs the work that sentence named.
+		if understood := codingExecutionUnderstanding(candidate); understood != "" {
+			candidate = understood
+		} else if codingPlanBeatWords(candidate) || strings.Contains(candidate, "确认前不改文件") {
+			continue
+		}
 		return candidate
 	}
 	return strings.TrimSpace(userText)
@@ -3323,11 +3330,8 @@ func (h *IMMessageHandler) resolveCodingWorkbenchTasksWithDecision(
 	if !decision.NeedsPlan {
 		return fallbackSingle("")
 	}
-	// Short follow-ups in an ongoing session usually mean "continue/fix", not replan.
-	// A short rewrite ("改为图形界面版") is still a new product-level change.
-	if sessionMem.TurnCount > 0 && utf8.RuneCountInString(requestText) < 80 && numberedStepCount(requestText) < 2 && !codingRequestLooksModeratelyComplex(requestText) {
-		return fallbackSingle("short follow-up")
-	}
+	// NeedsPlan is the classifier's judgment. A short sentence does not
+	// cancel it. Continue and a host session wave already returned above.
 
 	// Prefer steps already written by the user (numbered / T1 list) — no LLM needed.
 	modelPlan := false
@@ -3336,12 +3340,16 @@ func (h *IMMessageHandler) resolveCodingWorkbenchTasksWithDecision(
 		log.Printf("[coding-plan] using user-provided steps user=%s steps=%d", userID, len(tasks))
 	} else {
 		if onProgress != nil {
-			onProgress("复杂编程任务：正在自动规划步骤…")
+			onProgress("正在整理执行步骤…")
 		}
 		_, tasks = h.planCodingWorkbenchTasks(userID, requestText, projectPath, sessionMem)
-		modelPlan = len(tasks) >= codingWorkbenchPlanMinTasks
-		if len(tasks) < codingWorkbenchPlanMinTasks && codingRequestLooksModeratelyComplex(requestText) {
-			tasks = defaultModerateCodingPlan(requestText, sessionMem.RequirementRestatement)
+		// Count steps finalize would keep. A blank companion slot must not
+		// look like a finished two-step plan and then collapse to one task.
+		modelPlan = codingUsablePlanCount(tasks) >= codingWorkbenchPlanMinTasks
+		if !modelPlan {
+			// The planner missed, or there is no planner. One returned step
+			// stays. The user still confirms this plan before any edit.
+			tasks = codingEnsurePlanFloor(tasks, requestText, sessionMem.RequirementRestatement)
 			log.Printf("[coding-plan] host fallback moderate plan user=%s steps=%d", userID, len(tasks))
 		}
 		if len(tasks) < codingWorkbenchPlanMinTasks {
@@ -3382,7 +3390,7 @@ func (h *IMMessageHandler) resolveCodingWorkbenchTasksWithDecision(
 	if userID != "" {
 		sessionSeed := ""
 		if strings.TrimSpace(sessionMem.SessionPlan) == "" {
-			sessionSeed = strings.TrimSpace(sessionMem.RequirementRestatement)
+			sessionSeed = strings.TrimSpace(codingPlanWorkBrief(requestText, sessionMem.RequirementRestatement))
 			if codingSessionContextLooksGeneric(sessionSeed) {
 				sessionSeed = ""
 			}

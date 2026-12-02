@@ -1,6 +1,7 @@
 package sshtool
 
 import (
+	"encoding/base64"
 	"fmt"
 	"strings"
 	"time"
@@ -15,10 +16,16 @@ func SSHConnect(deps SSHToolDeps, args map[string]interface{}) string {
 	if mgr == nil {
 		return "错误: SSH 会话管理器未初始化"
 	}
+	ownerID, scopeErr := ownerScope(deps)
+	if scopeErr != nil {
+		return scopeErr.Error()
+	}
 
 	host := strArg(args, "host")
 	user := strArg(args, "user")
 	label := strArg(args, "label")
+	password := strArg(args, "password")
+	passphrase := strArg(args, "passphrase")
 
 	// Resolve pre-configured host by label.
 	if (host == "" || user == "") && label != "" {
@@ -29,6 +36,15 @@ func SSHConnect(deps SSHToolDeps, args map[string]interface{}) string {
 		if entry := ResolveSSHHostByLabel(hosts, label); entry != nil {
 			host = entry.Host
 			user = entry.User
+			// The entry's secrets are applied to local variables and never
+			// written back into args: those are the model's tool call and
+			// may be replayed or logged.
+			if password == "" {
+				password = entry.Password
+			}
+			if passphrase == "" {
+				passphrase = entry.Passphrase
+			}
 			if args["port"] == nil && entry.Port > 0 {
 				args["port"] = float64(entry.Port)
 			}
@@ -37,13 +53,6 @@ func SSHConnect(deps SSHToolDeps, args map[string]interface{}) string {
 			}
 			if strArg(args, "key_path") == "" && entry.KeyPath != "" {
 				args["key_path"] = entry.KeyPath
-			}
-			// Secrets stay server-side on the configured entry (never required in tool args).
-			if strArg(args, "password") == "" && entry.Password != "" {
-				args["password"] = entry.Password
-			}
-			if strArg(args, "passphrase") == "" && entry.Passphrase != "" {
-				args["passphrase"] = entry.Passphrase
 			}
 			if strArg(args, "host_key_fingerprint") == "" && entry.HostKeyFingerprint != "" {
 				args["host_key_fingerprint"] = entry.HostKeyFingerprint
@@ -62,8 +71,8 @@ func SSHConnect(deps SSHToolDeps, args map[string]interface{}) string {
 		Port:               port,
 		AuthMethod:         strArg(args, "auth_method"),
 		KeyPath:            strArg(args, "key_path"),
-		Password:           strArg(args, "password"),
-		Passphrase:         strArg(args, "passphrase"),
+		Password:           password,
+		Passphrase:         passphrase,
 		Label:              label,
 		HostKeyFingerprint: strArg(args, "host_key_fingerprint"),
 	}
@@ -78,20 +87,33 @@ func SSHConnect(deps SSHToolDeps, args map[string]interface{}) string {
 		return "错误: connect 需要 host 和 user 参数（或通过 label 引用已配置主机）"
 	}
 
-	// Same admission as the GUI connect, including the one-dial gate.
-	// The label is the one left after alias resolution.
+	captureHostKey, _ := args["capture_host_key"].(bool)
+	if captureHostKey && cfg.HostKeyFingerprint == "" {
+		// SSHSessionManager resolves this marker during the same authenticated
+		// handshake, then replaces it with the captured pin before it creates
+		// the session or enters the connection in the pool.
+		cfg.HostKeyFingerprintCapture = func(string) {}
+	}
+
+	// One connect decides and dials. The flight covers this endpoint, its
+	// configured label, and the open session those would attach, so a
+	// host-only connect and a label connect cannot both reconnect it.
 	// force_new is the only request that skips the open session.
 	targetID := cfg.SSHHostID()
 	label = cfg.Label
 	forceNew, _ := args["force_new"].(bool)
+	capturing := captureHostKey && strings.TrimSpace(cfg.HostKeyFingerprint) == ""
 	var result string
-	mgr.DoExclusiveConnect("", targetID, label, cfg.HostKeyFingerprint, false, func() {
+	mgr.DoExclusiveConnect(ownerID, targetID, label, cfg.HostKeyFingerprint, capturing, func() {
 		if !forceNew {
-			existing, reconnected, retiredID := mgr.AttachOpenSession(targetID, label, "", cfg.HostKeyFingerprint, false)
+			existing, reconnected, retiredID := mgr.AttachOpenSession(targetID, label, ownerID, cfg.HostKeyFingerprint, capturing)
 			if retiredID != "" && deps.OnClosed != nil {
 				deps.OnClosed(retiredID)
 			}
 			if existing != nil {
+				if deps.OnConnected != nil {
+					deps.OnConnected(existing, existing.HostConfig())
+				}
 				if !reconnected {
 					summary := existing.GetSummary()
 					result = fmt.Sprintf("复用已有 SSH 会话（无需重连）\n会话 ID: %s\n主机: %s\n状态: %s\n\n"+
@@ -103,6 +125,9 @@ func SSHConnect(deps SSHToolDeps, args map[string]interface{}) string {
 					return
 				}
 				time.Sleep(2 * time.Second)
+				if deps.BGTaskMgr != nil {
+					deps.BGTaskMgr.RediscoverOrphanTasksForOwner(existing.ID, ownerID)
+				}
 				preview := strings.Join(existing.PreviewTail(10), "\n")
 				result = fmt.Sprintf("复用已有 SSH 会话（已自动重连）\n会话 ID: %s\n主机: %s\n状态: %s",
 					existing.ID, targetID, runningSessionStatusLabel())
@@ -112,17 +137,18 @@ func SSHConnect(deps SSHToolDeps, args map[string]interface{}) string {
 				return
 			}
 		}
-		result = sshDialNewSession(deps, mgr, cfg, args)
+		result = sshDialNewSession(deps, mgr, cfg, args, ownerID, captureHostKey)
 	})
 	return result
 }
 
-func sshDialNewSession(deps SSHToolDeps, mgr *remote.SSHSessionManager, cfg remote.SSHHostConfig, args map[string]interface{}) string {
+func sshDialNewSession(deps SSHToolDeps, mgr *remote.SSHSessionManager, cfg remote.SSHHostConfig, args map[string]interface{}, ownerID string, captureHostKey bool) string {
 	spec := remote.SSHSessionSpec{
 		HostConfig:     cfg,
 		InitialCommand: strArg(args, "initial_command"),
 		Cols:           120,
 		Rows:           40,
+		OwnerID:        ownerID,
 	}
 
 	session, err := mgr.Create(spec)
@@ -133,9 +159,24 @@ func sshDialNewSession(deps SSHToolDeps, mgr *remote.SSHSessionManager, cfg remo
 				errMsg += "\n\n认证失败且未提供密码。请使用 password 参数重试，例如：\nssh connect host=... user=... port=... password=<密码> auth_method=password"
 			} else {
 				errMsg += "\n\n已提供密码但认证仍失败，请检查密码是否正确"
+				if cfg.User == "root" {
+					// Production incident: a "PasswordAuthentication yes" server
+					// still refused root password auth — PermitRootLogin governs
+					// root separately, and auth.log names the exact refusal.
+					errMsg += "\n\nroot 登录还需检查服务端：sshd_config 的 PermitRootLogin / AllowUsers，以及 /var/log/auth.log 中的确切拒绝原因（Failed password = 密码错误；not allowed = 策略禁止 root 密码登录）"
+				}
 			}
 		}
 		return errMsg
+	}
+	if captureHostKey && cfg.HostKeyFingerprint == "" {
+		// Create resolves the capture before starting the PTY. The background
+		// loop must release and reconnect with that same pin.
+		cfg = session.HostConfig()
+		if cfg.HostKeyFingerprint == "" {
+			mgr.RemoveSession(session.ID)
+			return "SSH 连接失败：未能确认服务器主机标识"
+		}
 	}
 
 	if deps.OnConnected != nil {
@@ -145,15 +186,31 @@ func sshDialNewSession(deps SSHToolDeps, mgr *remote.SSHSessionManager, cfg remo
 	// Wait for shell init.
 	time.Sleep(2 * time.Second)
 
+	// Scan the remote server for orphan background tasks: ones still running
+	// but missing from the local registry. Runs synchronously after shell
+	// init so it cannot race the next exec on the PTY.
+	activeTasks := 0
+	if deps.BGTaskMgr != nil {
+		deps.BGTaskMgr.RediscoverOrphanTasksForOwner(session.ID, ownerID)
+		for _, t := range deps.BGTaskMgr.ListTasksForOwner(ownerID) {
+			if t.Status.IsActive() {
+				activeTasks++
+			}
+		}
+	}
+
 	preview := strings.Join(session.PreviewTail(20), "\n")
 
 	result := fmt.Sprintf("SSH 连接成功\n会话 ID: %s\n主机: %s\n状态: %s\n\n"+
-		"会话管理（与桌面 GUI 相同内核）:\n"+
+		"会话管理:\n"+
 		"- 后续命令请用 exec，session_id=%s（不要再次 connect）\n"+
 		"- 下方「初始输出」仅为 shell 横幅/预览（最多约 20 行），不是命令完整结果；不完整也禁止重连\n"+
 		"- 查状态示例: ssh(action=exec, session_id=%s, command=\"uptime; free -h; df -h /\" , wait_seconds=15)\n"+
 		"- 需要多个检查时复用同一 session_id；结束后 close",
 		session.ID, cfg.SSHHostID(), runningSessionStatusLabel(), session.ID, session.ID)
+	if activeTasks > 0 {
+		result += fmt.Sprintf("\n\n该服务器有 %d 个后台任务仍在运行，请先用 list_tasks 查看再决定是否需要新建任务。", activeTasks)
+	}
 	if preview != "" {
 		result += "\n\n--- 初始输出（预览，可忽略不全）---\n" + preview
 	}
@@ -166,14 +223,33 @@ func SSHExec(deps SSHToolDeps, args map[string]interface{}) string {
 	if mgr == nil {
 		return "错误: SSH 会话管理器未初始化"
 	}
+	ownerID, scopeErr := ownerScope(deps)
+	if scopeErr != nil {
+		return scopeErr.Error()
+	}
 
 	sessionID := strArg(args, "session_id")
 	command := strArg(args, "command")
 	if sessionID == "" || command == "" {
 		return "错误: exec 需要 session_id 和 command 参数"
 	}
+	if reason := foreignSessionReason(mgr, sessionID, ownerID); reason != "" {
+		return reason
+	}
 
-	waitSec := intArg(args, "wait_seconds", 5)
+	// Commands with nested quotes, heredoc markers or backticks tend to break
+	// under PTY line-by-line transmission; wrap them in a base64 eval so no
+	// shell escaping is involved at all.
+	actualCommand := command
+	if needsBase64Wrapping(command) {
+		b64 := base64.StdEncoding.EncodeToString([]byte(command))
+		actualCommand = fmt.Sprintf("eval \"$(echo '%s' | base64 -d)\"", b64)
+	}
+
+	waitSec := 15
+	if w := intArg(args, "wait_seconds", 0); w > 0 {
+		waitSec = w
+	}
 	if remote.IsLongRunningCommand(command) && waitSec <= 30 && deps.BGTaskMgr != nil {
 		return SSHExecBackground(deps, args)
 	}
@@ -196,15 +272,18 @@ func SSHExec(deps SSHToolDeps, args map[string]interface{}) string {
 		time.Sleep(2 * time.Second)
 	}
 
+	if deps.OnConnected != nil {
+		deps.OnConnected(session, session.HostConfig())
+	}
 	handleBefore := session.PTY()
 	linesBefore := session.LineCount()
 
 	if sessionDead {
-		if err := mgr.WriteInput(sessionID, command); err != nil {
+		if err := mgr.WriteInput(sessionID, actualCommand); err != nil {
 			return fmt.Sprintf("%s发送命令失败: %v", reconnectNote, err)
 		}
 	} else {
-		reconnected, err := mgr.WriteInputChecked(sessionID, command)
+		reconnected, err := mgr.WriteInputChecked(sessionID, actualCommand)
 		if err != nil {
 			return fmt.Sprintf("发送命令失败: %v", err)
 		}
@@ -219,9 +298,6 @@ func SSHExec(deps SSHToolDeps, args map[string]interface{}) string {
 		linesBefore = session.LineCount()
 	}
 
-	if waitSec <= 0 {
-		waitSec = 5
-	}
 	if waitSec > 600 {
 		waitSec = 600
 	}
@@ -264,7 +340,7 @@ func SSHExec(deps SSHToolDeps, args map[string]interface{}) string {
 	} else {
 		// The agent projector owns the size bound and can spill the original.
 		// Cutting head/tail here dropped the middle and could split a rune.
-		output = remote.StripLeadingCommandEcho(remote.CompactPtyOutput(output), command)
+		output = remote.StripLeadingCommandEcho(remote.CompactPtyOutput(output), actualCommand)
 		if output == "" {
 			output = "(无新输出)"
 		}
@@ -277,6 +353,27 @@ func SSHExec(deps SSHToolDeps, args map[string]interface{}) string {
 	return fmt.Sprintf("%s[%s] 状态: %s\n$ %s\n%s", reconnectNote, sessionID, string(status), command, output)
 }
 
+// needsBase64Wrapping reports whether a command is likely to break under
+// PTY line-by-line transmission:
+// - Both single AND double quotes (nesting makes quoting impossible)
+// - Multi-line command with quotes (PTY sends line-by-line, shell may partially execute)
+// - Backticks (command substitution, interacts with PTY echo)
+func needsBase64Wrapping(command string) bool {
+	hasSingle := strings.Contains(command, "'")
+	hasDouble := strings.Contains(command, "\"")
+
+	if hasSingle && hasDouble {
+		return true
+	}
+	if strings.Count(command, "\n") > 2 && (hasSingle || hasDouble) {
+		return true
+	}
+	if strings.Contains(command, "`") && (hasSingle || hasDouble) {
+		return true
+	}
+	return false
+}
+
 // SSHExecBackground runs a long-running command in the background via nohup.
 func SSHExecBackground(deps SSHToolDeps, args map[string]interface{}) string {
 	mgr := deps.Manager
@@ -284,11 +381,18 @@ func SSHExecBackground(deps SSHToolDeps, args map[string]interface{}) string {
 	if mgr == nil || bgMgr == nil {
 		return "错误: SSH 会话管理器未初始化"
 	}
+	ownerID, scopeErr := ownerScope(deps)
+	if scopeErr != nil {
+		return scopeErr.Error()
+	}
 
 	sessionID := strArg(args, "session_id")
 	command := strArg(args, "command")
 	if sessionID == "" || command == "" {
 		return "错误: exec_background 需要 session_id 和 command 参数"
+	}
+	if reason := foreignSessionReason(mgr, sessionID, ownerID); reason != "" {
+		return reason
 	}
 
 	status, _ := mgr.GetSessionStatus(sessionID)
@@ -299,17 +403,20 @@ func SSHExecBackground(deps SSHToolDeps, args map[string]interface{}) string {
 		time.Sleep(2 * time.Second)
 	}
 
-	if err := requireBackgroundTaskPolicyOwner(deps); err != nil {
-		return fmt.Sprintf("ssh exec_background failed: %v", err)
+	if session, ok := mgr.Get(sessionID); ok && deps.OnConnected != nil {
+		deps.OnConnected(session, session.HostConfig())
 	}
 
-	task, err := bgMgr.SubmitWithOwner(sessionID, command, strArg(args, "task_role"), deps.PolicyOwnerID)
+	task, err := bgMgr.SubmitWithOwner(sessionID, command, strArg(args, "task_role"), ownerID)
 	if err != nil {
 		return fmt.Sprintf("提交后台任务失败: %v", err)
 	}
 
 	if deps.OnExecIteration != nil {
 		deps.OnExecIteration(sessionID)
+	}
+	if deps.OnBackgroundTaskSubmitted != nil {
+		deps.OnBackgroundTaskSubmitted(task.TaskID, ownerID)
 	}
 
 	if task.Reused {
@@ -335,21 +442,14 @@ func SSHExecBackground(deps SSHToolDeps, args map[string]interface{}) string {
 		task.TaskID, task.Command, task.LogFile, task.PID, task.TaskID, task.TaskID)
 }
 
-func requireBackgroundTaskPolicyOwner(deps SSHToolDeps) error {
-	if strings.TrimSpace(deps.PolicyOwnerID) == "" {
-		return fmt.Errorf("runtime owner is missing; background task access is isolated")
-	}
-	return nil
-}
-
 // SSHCheckTask checks the status and latest log output of a background task.
 func SSHCheckTask(deps SSHToolDeps, args map[string]interface{}) string {
 	if deps.BGTaskMgr == nil {
 		return "错误: 无后台任务"
 	}
-
-	if err := requireBackgroundTaskPolicyOwner(deps); err != nil {
-		return fmt.Sprintf("check_task failed: %v", err)
+	ownerID, scopeErr := ownerScope(deps)
+	if scopeErr != nil {
+		return scopeErr.Error()
 	}
 
 	taskID := strArg(args, "task_id")
@@ -359,24 +459,15 @@ func SSHCheckTask(deps SSHToolDeps, args map[string]interface{}) string {
 
 	tailLines := intArg(args, "tail_lines", 50)
 
-	result, err := deps.BGTaskMgr.CheckTaskForOwner(taskID, tailLines, deps.PolicyOwnerID)
+	result, err := deps.BGTaskMgr.CheckTaskForOwner(taskID, tailLines, ownerID)
 	if err != nil {
-		return fmt.Sprintf("检查任务失败: %v", err)
+		return fmt.Sprintf("check_task failed: %v%s", err, sshBackgroundTaskSnapshot(deps.BGTaskMgr, taskID, ownerID))
 	}
 
-	statusEmoji := backgroundTaskStatusIcon(result.Status)
-
-	logTail := result.LogTail
-	if logTail == "" {
-		logTail = "(无日志输出)"
+	if deps.OnTasksChanged != nil {
+		deps.OnTasksChanged()
 	}
-	if len(logTail) > 6000 {
-		logTail = logTail[:3000] + "\n... (截断) ...\n" + logTail[len(logTail)-3000:]
-	}
-
-	return fmt.Sprintf("%s 任务 %s\n命令: %s\n状态: %s\n进程存活: %v\n已运行: %s\n\n--- 最新日志 ---\n%s",
-		statusEmoji, result.TaskID, result.Command, result.Status.String(),
-		result.IsAlive, result.Elapsed, logTail)
+	return formatSSHBackgroundTaskStatus(result)
 }
 
 // SSHListTasks lists all background tasks.
@@ -384,12 +475,12 @@ func SSHListTasks(deps SSHToolDeps) string {
 	if deps.BGTaskMgr == nil {
 		return "当前无后台任务"
 	}
-
-	if err := requireBackgroundTaskPolicyOwner(deps); err != nil {
-		return fmt.Sprintf("list_tasks failed: %v", err)
+	ownerID, scopeErr := ownerScope(deps)
+	if scopeErr != nil {
+		return scopeErr.Error()
 	}
 
-	tasks := deps.BGTaskMgr.ListTasksForOwner(deps.PolicyOwnerID)
+	tasks := deps.BGTaskMgr.ListTasksForOwner(ownerID)
 	if len(tasks) == 0 {
 		return "当前无后台任务"
 	}
@@ -405,6 +496,9 @@ func SSHListTasks(deps SSHToolDeps) string {
 		}
 		sb.WriteString(fmt.Sprintf("  - %s | PID: %s | 状态: %s | 已运行: %s\n    命令: %s\n",
 			t.TaskID, t.PID, statusStr, elapsed, t.Command))
+		if strings.TrimSpace(t.MirrorFile) != "" {
+			sb.WriteString(fmt.Sprintf("    local_mirror: %s\n", t.MirrorFile))
+		}
 	}
 	return sb.String()
 }
@@ -414,9 +508,9 @@ func SSHKillTask(deps SSHToolDeps, args map[string]interface{}) string {
 	if deps.BGTaskMgr == nil {
 		return "错误: 无后台任务"
 	}
-
-	if err := requireBackgroundTaskPolicyOwner(deps); err != nil {
-		return fmt.Sprintf("kill_task failed: %v", err)
+	ownerID, scopeErr := ownerScope(deps)
+	if scopeErr != nil {
+		return scopeErr.Error()
 	}
 
 	taskID := strArg(args, "task_id")
@@ -424,8 +518,11 @@ func SSHKillTask(deps SSHToolDeps, args map[string]interface{}) string {
 		return "错误: kill_task 需要 task_id 参数"
 	}
 
-	if err := deps.BGTaskMgr.KillTaskForOwner(taskID, deps.PolicyOwnerID); err != nil {
+	if err := deps.BGTaskMgr.KillTaskForOwner(taskID, ownerID); err != nil {
 		return fmt.Sprintf("终止任务失败: %v", err)
+	}
+	if deps.OnTasksChanged != nil {
+		deps.OnTasksChanged()
 	}
 	return fmt.Sprintf("后台任务 %s 已终止", taskID)
 }
@@ -435,10 +532,17 @@ func SSHSudoPrepare(deps SSHToolDeps, args map[string]interface{}) string {
 	if deps.BGTaskMgr == nil {
 		return "错误: 后台任务管理器未初始化"
 	}
+	ownerID, scopeErr := ownerScope(deps)
+	if scopeErr != nil {
+		return scopeErr.Error()
+	}
 
 	sessionID := strArg(args, "session_id")
 	if sessionID == "" {
 		return "错误: sudo_prepare 需要 session_id 参数"
+	}
+	if reason := foreignSessionReason(deps.Manager, sessionID, ownerID); reason != "" {
+		return reason
 	}
 
 	ok, msg := deps.BGTaskMgr.EnsureSudoToken(sessionID)
@@ -454,11 +558,18 @@ func SSHUpload(deps SSHToolDeps, args map[string]interface{}) string {
 	if mgr == nil {
 		return "错误: SSH 会话管理器未初始化"
 	}
+	ownerID, scopeErr := ownerScope(deps)
+	if scopeErr != nil {
+		return scopeErr.Error()
+	}
 	sessionID := strArg(args, "session_id")
 	localPath := strArg(args, "local_path")
 	remotePath := strArg(args, "remote_path")
 	if sessionID == "" || localPath == "" || remotePath == "" {
 		return "错误: upload 需要 session_id、local_path 和 remote_path 参数"
+	}
+	if reason := foreignSessionReason(mgr, sessionID, ownerID); reason != "" {
+		return reason
 	}
 	result, err := mgr.SFTPTransfer(sessionID, "upload", localPath, remotePath)
 	if err != nil {
@@ -473,11 +584,18 @@ func SSHDownload(deps SSHToolDeps, args map[string]interface{}) string {
 	if mgr == nil {
 		return "错误: SSH 会话管理器未初始化"
 	}
+	ownerID, scopeErr := ownerScope(deps)
+	if scopeErr != nil {
+		return scopeErr.Error()
+	}
 	sessionID := strArg(args, "session_id")
 	localPath := strArg(args, "local_path")
 	remotePath := strArg(args, "remote_path")
 	if sessionID == "" || localPath == "" || remotePath == "" {
 		return "错误: download 需要 session_id、local_path 和 remote_path 参数"
+	}
+	if reason := foreignSessionReason(mgr, sessionID, ownerID); reason != "" {
+		return reason
 	}
 	result, err := mgr.SFTPTransfer(sessionID, "download", localPath, remotePath)
 	if err != nil {
@@ -486,27 +604,52 @@ func SSHDownload(deps SSHToolDeps, args map[string]interface{}) string {
 	return fmt.Sprintf("下载完成: %s → %s\n%s", remotePath, localPath, result)
 }
 
-// SSHList lists all active SSH sessions.
+// SSHList lists all active SSH sessions visible to this owner.
 func SSHList(deps SSHToolDeps) string {
 	mgr := deps.Manager
 	if mgr == nil {
 		return "当前无活跃 SSH 会话"
 	}
+	ownerID, scopeErr := ownerScope(deps)
+	if scopeErr != nil {
+		return scopeErr.Error()
+	}
+	scoped := strings.TrimSpace(ownerID) != ""
 
 	sessions := mgr.List()
-	if len(sessions) == 0 {
+	var visible []*remote.SSHManagedSession
+	for _, s := range sessions {
+		if s == nil || (scoped && !remote.SSHSessionOwnerMatches(s.OwnerID, ownerID)) {
+			continue
+		}
+		visible = append(visible, s)
+	}
+	if len(visible) == 0 {
 		return "当前无活跃 SSH 会话"
 	}
 
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("SSH 会话（%d 个）:\n", len(sessions)))
-	for _, s := range sessions {
+	sb.WriteString(fmt.Sprintf("SSH 会话（%d 个）:\n", len(visible)))
+	for _, s := range visible {
 		summary := s.GetSummary()
 		sb.WriteString(fmt.Sprintf("  - %s | %s | 状态: %s\n",
 			s.ID, summary.HostLabel, summary.Status))
 	}
 
 	poolStats := mgr.Pool().Stats()
+	if scoped {
+		visibleHosts := make(map[string]struct{}, len(visible))
+		for _, s := range visible {
+			if hostID := s.GetSummary().HostID; hostID != "" {
+				visibleHosts[hostID] = struct{}{}
+			}
+		}
+		for hostID := range poolStats {
+			if _, ok := visibleHosts[hostID]; !ok {
+				delete(poolStats, hostID)
+			}
+		}
+	}
 	if len(poolStats) > 0 {
 		sb.WriteString("连接池:\n")
 		for hostID, ref := range poolStats {
@@ -522,10 +665,17 @@ func SSHClose(deps SSHToolDeps, args map[string]interface{}) string {
 	if mgr == nil {
 		return "错误: SSH 会话管理器未初始化"
 	}
+	ownerID, scopeErr := ownerScope(deps)
+	if scopeErr != nil {
+		return scopeErr.Error()
+	}
 
 	sessionID := strArg(args, "session_id")
 	if sessionID == "" {
 		return "错误: close 需要 session_id 参数"
+	}
+	if reason := foreignSessionReason(mgr, sessionID, ownerID); reason != "" {
+		return reason
 	}
 
 	_ = mgr.Kill(sessionID)
@@ -538,15 +688,24 @@ func SSHClose(deps SSHToolDeps, args map[string]interface{}) string {
 	return fmt.Sprintf("SSH 会话 %s 已关闭", sessionID)
 }
 
-// SSHCloseAll closes all running SSH sessions.
+// SSHCloseAll closes all running SSH sessions visible to this owner.
 func SSHCloseAll(deps SSHToolDeps) string {
 	mgr := deps.Manager
 	if mgr == nil {
 		return "当前无 SSH 会话"
 	}
+	ownerID, scopeErr := ownerScope(deps)
+	if scopeErr != nil {
+		return scopeErr.Error()
+	}
+	scoped := strings.TrimSpace(ownerID) != ""
+
 	sessions := mgr.List()
 	running := make([]*remote.SSHManagedSession, 0, len(sessions))
 	for _, s := range sessions {
+		if s == nil || (scoped && !remote.SSHSessionOwnerMatches(s.OwnerID, ownerID)) {
+			continue
+		}
 		summary := s.GetSummary()
 		if isRunningSessionStatus(summary.Status) {
 			running = append(running, s)

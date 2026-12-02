@@ -105,7 +105,17 @@ func (c *coreAgentCallbacks) parentContext() context.Context {
 // --- Knowledge tool execution ---
 
 func (c *coreAgentCallbacks) executeKnowledgeSearch(args map[string]interface{}) string {
-	opts := buildSearchOptions(args, c.principal.TenantID, c.principal.UserID)
+	help := c.onlineHelpEmployee()
+	var opts knowledge.SearchOptions
+	if help {
+		bound, err := c.onlineHelpKnowledgeSearchOptions(args)
+		if err != nil {
+			return "Error: " + err.Error()
+		}
+		opts = bound
+	} else {
+		opts = buildSearchOptions(args, c.principal.TenantID, c.principal.UserID)
+	}
 	ctx, cancel := context.WithTimeout(c.parentContext(), 10*time.Second)
 	defer cancel()
 
@@ -118,10 +128,13 @@ func (c *coreAgentCallbacks) executeKnowledgeSearch(args map[string]interface{})
 		}
 	}
 
-	// Merge enterprise digital-asset hits (active libraries only) from user dataDir.
-	entHits := c.searchEnterpriseKnowledge(ctx, opts.Query)
-	if len(entHits) > 0 {
-		results = enterpriseknowledge.MergeSearchResults(results, entHits, opts.Limit, true)
+	// MaClaw Help searches only the help user's own rows. Enterprise libraries
+	// and a model-supplied scope would widen that to other owners.
+	if !help {
+		entHits := onlineHelpEnterpriseSearch(c, ctx, opts.Query)
+		if len(entHits) > 0 {
+			results = enterpriseknowledge.MergeSearchResults(results, entHits, opts.Limit, true)
+		}
 	}
 
 	if c.knowledgeStore == nil && strings.TrimSpace(c.dataDir) == "" {
@@ -155,6 +168,12 @@ func (c *coreAgentCallbacks) executeKnowledgeImageSearch(args map[string]interfa
 		return knowledge.EmptySearchResultMessage
 	}
 	return c.formatSearchResults(results, true)
+}
+
+// onlineHelpEnterpriseSearch is the enterprise merge used by knowledge_search.
+// MaClaw Help does not call it. Tests replace it to prove that skip.
+var onlineHelpEnterpriseSearch = func(c *coreAgentCallbacks, ctx context.Context, query string) []knowledge.SearchResult {
+	return c.searchEnterpriseKnowledge(ctx, query)
 }
 
 // searchEnterpriseKnowledge returns active-library enterprise hits for the tool surface.

@@ -14,6 +14,8 @@ type AssistantActiveTabContentProps = {
     tabs?: AITab[];
     isLocalTabActive: boolean;
     isProjectTabActive: boolean;
+    /** A full-panel cover (mirrored remote/cloud session, or the new-task wizard off the local tab) hides the conversation panes while they stay mounted. */
+    coverActive?: boolean;
     lang: string;
     theme: Theme;
     /** Get saved state for a tab (from useAITabManager) */
@@ -33,7 +35,7 @@ type AssistantActiveTabContentProps = {
  * (sharing the same AssistantConversationBody + AssistantInputStack layout but
  * with independent state). This component only handles VE and group tab types.
  */
-export const AssistantActiveTabContent = memo(function AssistantActiveTabContent({ activeTab, tabs, isLocalTabActive, isProjectTabActive, lang, theme, getTabState, saveTabState, onAddParticipantToTab, conversationChrome }: AssistantActiveTabContentProps) {
+export const AssistantActiveTabContent = memo(function AssistantActiveTabContent({ activeTab, tabs, isLocalTabActive, isProjectTabActive, coverActive, lang, theme, getTabState, saveTabState, onAddParticipantToTab, conversationChrome }: AssistantActiveTabContentProps) {
     const contentTabs = useMemo(() => {
         const sourceTabs = tabs && tabs.length > 0 ? tabs : [activeTab];
         return sourceTabs.filter(tab =>
@@ -48,7 +50,7 @@ export const AssistantActiveTabContent = memo(function AssistantActiveTabContent
                 <AssistantTabContentPane
                     key={tab.id}
                     tab={tab}
-                    active={tab.id === activeTab.id && !isLocalTabActive && !isProjectTabActive}
+                    active={tab.id === activeTab.id && !isLocalTabActive && !isProjectTabActive && !coverActive}
                     lang={lang}
                     theme={theme}
                     getTabState={getTabState}

@@ -257,7 +257,7 @@ func (a *App) listLocalBotNodeJobs() []LocalDesktopJob {
 		}
 		out = append(out, LocalDesktopJob{
 			ID:        rec.ID,
-			Title:     "部署 Bot 节点 · " + rec.User + "@" + rec.Host,
+			Title:     "部署 MBot 节点 · " + rec.User + "@" + rec.Host,
 			Status:    rec.Status,
 			StartedAt: started,
 		})
@@ -656,7 +656,7 @@ func (a *App) runBotNode(rec BotNodeRecord, password string, privilege desktopNo
 	display := botNodeDisplay(rec.User, rec.Host)
 	var registeredID string
 	_, err := RunOpsAgent(a, OpsAgentJob{
-		Name:    "部署 Bot 节点 · " + rec.User + "@" + rec.Host,
+		Name:    "部署 MBot 节点 · " + rec.User + "@" + rec.Host,
 		Display: display,
 		Prompt:  botNodePrompt(rec, password, privilege, code, enrollOnly),
 		Marker:  "BOTNODE_INSTALL",

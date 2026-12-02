@@ -38,6 +38,24 @@ type SSHToolDeps struct {
 	// OnExecIteration is called after each exec / exec_background to bump
 	// the background-loop iteration counter. May be nil.
 	OnExecIteration func(sessionID string)
+
+	// OwnerPresent is true when the calling runtime explicitly scoped this
+	// call to an owner — including an empty one, which means an isolated
+	// runtime that must fail closed rather than fall back to ownerless
+	// access. Runtimes that never scope calls (TUI, single-owner services)
+	// leave this false.
+	OwnerPresent bool
+
+	// OnBackgroundTaskSubmitted is called after exec_background accepts a
+	// task. GUI uses this to start mirror watchers and refresh the panel.
+	OnBackgroundTaskSubmitted func(taskID, ownerID string)
+
+	// OnTasksChanged is called after kill_task succeeds. May be nil.
+	OnTasksChanged func()
+
+	// OnTaskTerminal is called when wait_task observes a terminal status.
+	// GUI uses this to refresh the background-loops panel. May be nil.
+	OnTaskTerminal func()
 }
 
 // ToolSSH dispatches SSH tool calls by the "action" parameter.
@@ -50,6 +68,8 @@ func ToolSSH(deps SSHToolDeps, args map[string]interface{}) string {
 		return SSHExec(deps, args)
 	case "exec_background":
 		return SSHExecBackground(deps, args)
+	case "wait_task":
+		return SSHWaitTask(deps, args)
 	case "check_task":
 		return SSHCheckTask(deps, args)
 	case "list_tasks":
@@ -69,7 +89,7 @@ func ToolSSH(deps SSHToolDeps, args map[string]interface{}) string {
 	case "close_all":
 		return SSHCloseAll(deps)
 	default:
-		return fmt.Sprintf("未知 SSH 操作: %s（支持: connect/exec/exec_background/check_task/list_tasks/kill_task/sudo_prepare/upload/download/list/close/close_all）", action)
+		return fmt.Sprintf("未知 SSH 操作: %s（支持: connect/exec/exec_background/check_task/wait_task/list_tasks/kill_task/sudo_prepare/upload/download/list/close/close_all）", action)
 	}
 }
 

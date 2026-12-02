@@ -15,6 +15,11 @@ import (
 
 const codingRequestUnderstandingMaxRunes = 240
 
+// codingPlanNextBeat is the second sentence whenever the next thing the user
+// sees is a plan they must confirm. Opening analysis, a planned follow-up,
+// and a long headline share it so the wording cannot drift.
+const codingPlanNextBeat = "我将先对照当前项目整理开发计划，只做提到的事，确认前不改文件。"
+
 const codingRequestUnderstandingSystemPrompt = `Restate the user's coding-workbench request as the system's understood goal. Return JSON only.
 
 Schema: {"restatement":"..."}
@@ -29,7 +34,7 @@ Rules:
 - 2 sentences. A third only when a real constraint would otherwise be dropped.
 - The user reads this sentence. After 你想要, say what will be different when the work is done, in your own words. Do not paste the user's sentence into that beat.
 - Read an obvious slip as the intent the surrounding words make clear. Do not repeat the slip.
-- If the request is a follow-up, name the current software from the session goal and say what will change. One change leaves the rest of the project out of scope; say that in your own words.
+- If the request is a follow-up, name the current work and say what will be different when the request is done. A small change leaves the rest of the project as it is. A request to finish a path, a pipeline, or a feature is that whole piece of work; do not shrink it into a one-line edit.
 - Do not use 其它先不动, 按这个范围修改并验证, or 按这些要求修改并验证.
 - Do not quote a file path, a pasted document, or an OCR body.
 - If the session record says project files were already written, the workspace is not read-only. Do not describe it as unable to change files.
@@ -891,16 +896,20 @@ func fallbackCodingRequestRestatementFor(userText string, mem stickyCodingWorkbe
 			if codingRequirementGoalCut(ask) >= 0 {
 				// A list-style ask names its goal or items, not the markers.
 				if head, more := codingRequestHeadline(ask); head != "" {
-					return codingDescribeHeadline(prior, head, more)
+					return codingDescribeHeadline(prior, head, more, decision.NeedsPlan)
 				}
 			}
 			// The first command of a new task is an analysis of that command.
-			// A later short edit still echoes itself so the scope stays put.
+			// A later short edit echoes itself. A follow-up the classifier
+			// already marked for a plan says that a plan comes next.
 			if codingOpeningTaskCommand(userText, mem) {
 				if sentence := codingDescribeOpeningCommand(userText, mem); sentence != "" {
 					return sentence
 				}
 				return codingDescribeOpeningTask(ask)
+			}
+			if decision.NeedsPlan {
+				return codingDescribePlannedFollowUp(prior, ask)
 			}
 			return codingDescribeNewAsk(prior, ask)
 		}
@@ -912,6 +921,9 @@ func fallbackCodingRequestRestatementFor(userText string, mem stickyCodingWorkbe
 				}
 			}
 			if label := codingAttachedAsk(userText); label != "" {
+				if decision.NeedsPlan {
+					return codingDescribePlannedFollowUp(prior, label)
+				}
 				return codingDescribeNewAsk(prior, label)
 			}
 		}
@@ -926,9 +938,18 @@ func fallbackCodingRequestRestatementFor(userText string, mem stickyCodingWorkbe
 	if !continueCue {
 		if head, more := codingRequestHeadline(typed); head != "" {
 			// A long follow-up still leads with its own first requirement
-			// instead of a process description.
-			return codingDescribeHeadline(prior, head, more)
+			// instead of a process description. A request that already needs
+			// a plan says the plan comes next, in the same second beat as a
+			// short one.
+			return codingDescribeHeadline(prior, head, more, decision.NeedsPlan)
 		}
+	}
+	if !continueCue && decision.NeedsPlan {
+		line := "按这次的要求修改当前项目"
+		if prior != "" {
+			line = "在" + codingQuoteWorkName(prior) + "里，" + line
+		}
+		return "你想要" + line + "。" + codingPlanNextBeat
 	}
 	return "你想要按这次的要求修改当前项目。我将先看清当前项目里相关的实现和约束，再修改并验证。"
 }
@@ -1353,19 +1374,24 @@ func codingDescribeLongOpeningAnalysis(head string, more bool) string {
 	} else {
 		s += "。"
 	}
-	s += "我将先对照当前项目整理开发计划，只做提到的事，确认前不改文件。"
+	s += codingPlanNextBeat
 	return s
 }
 
 // codingDescribeHeadline renders a named lead requirement. more keeps the
 // parts past the head acknowledged instead of claiming them out of scope.
-func codingDescribeHeadline(prior, head string, more bool) string {
+// planNext is the classifier's NeedsPlan: the next thing the user sees is
+// a plan, so the second beat must not read as an immediate edit.
+func codingDescribeHeadline(prior, head string, more bool, planNext bool) string {
 	line := "先处理「" + head + "」"
 	if more {
 		line += "，其余要求一并处理"
 	}
 	if prior != "" {
 		line = "在" + codingQuoteWorkName(prior) + "里，" + line
+	}
+	if planNext {
+		return "你想要" + line + "。" + codingPlanNextBeat
 	}
 	return "你想要" + line + "。我将按这些要求修改并验证。"
 }
@@ -1738,7 +1764,7 @@ func codingDescribeOpeningTask(ask string) string {
 	if ask == "" {
 		return ""
 	}
-	return "你想要「" + ask + "」。我将先对照当前项目整理开发计划，只做提到的事，确认前不改文件。"
+	return "你想要「" + ask + "」。" + codingPlanNextBeat
 }
 
 // codingNoStoredGoalContinue is the continue reply when the session has no
@@ -1965,7 +1991,9 @@ func codingOpeningAnalysisUsable(got, userText string) bool {
 	}
 	command := normalizeCodingRestatementKey(instruction)
 	body := normalizeCodingRestatementKey(got)
-	if command != "" && strings.Contains(body, command) && utf8.RuneCountInString(got) < utf8.RuneCountInString(instruction)+20 {
+	// Quoting the command is fine when the reply adds its own account of the
+	// outcome. A near-copy that only wraps the command is not an analysis.
+	if command != "" && strings.Contains(body, command) && !codingReplyAddsOwnAccount(got, instruction) {
 		return false
 	}
 	if codingAnalysisQuotesSuppliedBody(got, userText) {
@@ -2216,7 +2244,23 @@ func codingDescribeNewAsk(name, ask string) string {
 	if codingAskAlreadyCoversTheRest(ask) {
 		tail = ""
 	}
-	line := ask + tail
+	return "你想要" + codingDescribeNamedLine(name, ask+tail) + "。我将按这个范围修改并验证。"
+}
+
+// codingDescribePlannedFollowUp is the stand-in when the classifier already
+// said this follow-up needs a plan and the understanding model returned
+// nothing. The next thing the user sees is that plan, so the sentence does
+// not shrink the request into a one-line local edit.
+func codingDescribePlannedFollowUp(name, ask string) string {
+	ask = strings.TrimSpace(strings.TrimRight(strings.TrimSpace(ask), "。！？!?"))
+	if ask == "" {
+		return ""
+	}
+	return "你想要" + codingDescribeNamedLine(name, ask) + "。" + codingPlanNextBeat
+}
+
+func codingDescribeNamedLine(name, ask string) string {
+	line := ask
 	if name = strings.TrimSpace(name); name != "" {
 		sep := ""
 		switch {
@@ -2227,7 +2271,7 @@ func codingDescribeNewAsk(name, ask string) string {
 		}
 		line = "在" + codingQuoteWorkName(name) + "里" + sep + line
 	}
-	return "你想要" + line + "。我将按这个范围修改并验证。"
+	return line
 }
 
 func codingAskAlreadyCoversTheRest(ask string) bool {
@@ -2458,7 +2502,10 @@ func codingFollowUpUnderstandingUsable(got, userText string, mem stickyCodingWor
 	command := normalizeCodingRestatementKey(instruction)
 	body := normalizeCodingRestatementKey(got)
 	// Twelve runes is a whole clause. A shorter ask can stay as the noun.
-	if utf8.RuneCountInString(command) >= 12 && command != "" && strings.Contains(body, command) {
+	// A longer ask can be named too, when the reply adds its own account of
+	// what will change. A wrapper that only repeats the command, or the
+	// stored work name around it, is the host echo.
+	if utf8.RuneCountInString(command) >= 12 && command != "" && strings.Contains(body, command) && !codingReplyAddsOwnAccount(got, instruction, codingRequestWorkName(mem, instruction)) {
 		return false
 	}
 	if codingAnalysisQuotesSuppliedBody(got, userText) {
@@ -2516,23 +2563,100 @@ func (h *IMMessageHandler) llmCodingRequestRestatement(userID, userText string, 
 	prompt := buildCodingUnderstandingUserPrompt(userText, mem)
 	firstRaw := h.callCodingUnderstandingLLM(cfg, codingRequestUnderstandingSystemPrompt, prompt, 20)
 	first := codingFollowUpUnderstandingText(firstRaw, userText, mem)
-	if first != "" && !codingUnderstandingCopiesClause(first, userText) {
+	if first != "" && !codingFollowUpUnderstandingNeedsRewrite(first, userText, mem) {
 		return first
 	}
 	// An empty transport result has nothing to correct. A copied or unusable
 	// reply gets one more ask, then the host sentence if that also fails.
+	// A reply that already says what will change is not asked again: naming
+	// a long request shares a clause with it by itself.
 	if strings.TrimSpace(firstRaw) == "" {
 		return ""
 	}
 	secondRaw := h.callCodingUnderstandingLLM(cfg, codingRequestUnderstandingSystemPrompt, prompt+"\n\nThe previous reply was rejected. It copied the user's sentence or a stock ending. Say the outcome in your own words. Keep the 你想要 then 我将 shape.", 20)
 	second := codingFollowUpUnderstandingText(secondRaw, userText, mem)
-	if second != "" && !codingUnderstandingCopiesClause(second, userText) {
+	if second != "" && !codingFollowUpUnderstandingNeedsRewrite(second, userText, mem) {
 		return second
 	}
 	if first != "" {
 		return first
 	}
 	return second
+}
+
+// codingUnderstandingAddedRunes is how much must remain after the quoted
+// command, the 你想要 / 我将 frame, the stored work name, and the host's
+// own process sentences are removed. Repeating the command, the task
+// title, or a sentence the host would have written is not an account of
+// the outcome. Opening analysis uses the same bar and passes no stored name.
+const codingUnderstandingAddedRunes = 20
+
+// codingUnderstandingKnownRunes is the shortest stored title removed from
+// the surplus. A shorter name cannot fill the bar on its own, and stripping
+// it would eat the same word inside the account.
+const codingUnderstandingKnownRunes = 8
+
+var codingUnderstandingVoiceFrames = []string{"你想要", "我将", "youwant", "iwill"}
+
+// codingUnderstandingHostClauses are the fixed beats the host already says.
+// Longer clauses come first so a shorter clause inside one is not left behind.
+// They are not a list of user intents.
+var codingUnderstandingHostClauses = []string{
+	"先对照当前项目整理开发计划",
+	"先看清当前项目里相关的实现和约束",
+	"再按你这次的要求修改并验证",
+	"按你这次的要求修改并验证",
+	"按这些要求修改并验证",
+	"按这个范围修改并验证",
+	"从上次停下的地方接着做",
+	"先看清相关代码再作答",
+	"这一步只读不改文件",
+	"确认前不改文件",
+	"这一步不改源代码",
+	"先启动它核对结果",
+	"其余要求一并处理",
+	"只做提到的事",
+	"其它先不动",
+}
+
+func codingReplyAddsOwnAccount(got, instruction string, known ...string) bool {
+	command := normalizeCodingRestatementKey(instruction)
+	body := normalizeCodingRestatementKey(got)
+	if command == "" || !strings.Contains(body, command) {
+		return false
+	}
+	// The command goes first. A stored title that sits inside the command
+	// must not be cut out of it, or the leftover pieces of the command
+	// would count as the account.
+	body = strings.ReplaceAll(body, command, "")
+	for _, frame := range codingUnderstandingVoiceFrames {
+		body = strings.ReplaceAll(body, frame, "")
+	}
+	for _, phrase := range known {
+		phrase = normalizeCodingRestatementKey(phrase)
+		if phrase == "" || phrase == command || utf8.RuneCountInString(phrase) < codingUnderstandingKnownRunes {
+			continue
+		}
+		body = strings.ReplaceAll(body, phrase, "")
+	}
+	for _, clause := range codingUnderstandingHostClauses {
+		body = strings.ReplaceAll(body, normalizeCodingRestatementKey(clause), "")
+	}
+	return utf8.RuneCountInString(body) >= codingUnderstandingAddedRunes
+}
+
+// codingFollowUpUnderstandingNeedsRewrite is the second model call. A shared
+// clause is rewritten only when the reply has not already said what will
+// change. A lightly edited paste, and a paste wrapped in the task title, still is.
+func codingFollowUpUnderstandingNeedsRewrite(reply, userText string, mem stickyCodingWorkbenchMemory) bool {
+	if !codingUnderstandingCopiesClause(reply, userText) {
+		return false
+	}
+	instruction := strings.TrimSpace(codingTypedRequest(userText))
+	if instruction == "" {
+		instruction = strings.TrimSpace(userText)
+	}
+	return !codingReplyAddsOwnAccount(reply, instruction, codingRequestWorkName(mem, instruction))
 }
 
 func codingFollowUpUnderstandingText(raw, userText string, mem stickyCodingWorkbenchMemory) string {
@@ -2543,7 +2667,8 @@ func codingFollowUpUnderstandingText(raw, userText string, mem stickyCodingWorkb
 	}
 	if got == "" {
 		// The sentence is in the document, but the document is not strict JSON:
-		// another field name, a raw newline, or a trailing comma.
+		// another field name, a raw newline, or a trailing comma. A present
+		// restatement that fails the check is not replaced by a sibling field.
 		got = codingUnderstandingInsideJSON(raw)
 	}
 	if !codingFollowUpUnderstandingUsable(got, userText, mem) {
@@ -2586,8 +2711,19 @@ func codingUnderstandingProse(raw string) string {
 // codingUnderstandingInsideJSON reads a two-beat sentence out of a JSON
 // document the strict parser rejected. The bubble is that sentence.
 func codingUnderstandingInsideJSON(raw string) string {
+	sentences := codingUnderstandingJSONSentences(raw)
+	if len(sentences) == 0 {
+		return ""
+	}
+	return sentences[0]
+}
+
+// codingUnderstandingJSONSentences lists two-beat sentences in a loose JSON
+// document. A restatement value comes first. Inside-JSON keeps that first
+// sentence, so a sibling field cannot replace an unusable restatement.
+func codingUnderstandingJSONSentences(raw string) []string {
 	strs := codingScanJSONStrings(raw)
-	fallback := ""
+	var restatement, others []string
 	for i, s := range strs {
 		if s.key {
 			continue
@@ -2597,13 +2733,12 @@ func codingUnderstandingInsideJSON(raw string) string {
 			continue
 		}
 		if i > 0 && strs[i-1].key && strings.EqualFold(strings.TrimSpace(strs[i-1].text), "restatement") {
-			return sentence
+			restatement = append(restatement, sentence)
+			continue
 		}
-		if fallback == "" {
-			fallback = sentence
-		}
+		others = append(others, sentence)
 	}
-	return fallback
+	return append(restatement, others...)
 }
 
 func codingBareUnderstandingSentence(s string) string {
@@ -2845,9 +2980,7 @@ func joinCodingUnderstandingAndBody(understanding, body string) string {
 }
 
 func defaultModerateCodingPlan(userText, restatement string) []*v2.TaskItem {
-	if strings.TrimSpace(restatement) == "" {
-		restatement = strings.TrimSpace(userText)
-	}
+	brief := codingPlanWorkBrief(userText, restatement)
 	return []*v2.TaskItem{
 		{
 			Index:       1,
@@ -2857,10 +2990,185 @@ func defaultModerateCodingPlan(userText, restatement string) []*v2.TaskItem {
 		{
 			Index:       2,
 			Title:       "按已理解需求实现并验证",
-			Description: "按已向用户复述的需求改写：" + truncateRunesV2(restatement, 160) + "。构建并确认可运行，不扩大范围。",
+			Description: "按已向用户复述的需求改写：" + truncateRunesV2(brief, 160) + "。构建并确认可运行，不扩大范围。",
 			DependsOn:   []int{1},
 		},
 	}
+}
+
+// codingPlanWorkBrief is what the confirmed plan tells the agent to change.
+// A host stand-in ends with the planning process (整理开发计划 / 其它先不动).
+// That beat is not the work. Keep the want, or the user's own request.
+func codingPlanWorkBrief(userText, restatement string) string {
+	brief := codingDropTrailingHostAction(restatement, codingHostActionTail)
+	if brief == "" || codingShortHostProcess(brief) {
+		brief = strings.TrimSpace(userText)
+	}
+	return brief
+}
+
+// codingExecutionUnderstanding is the restatement a running step implements.
+// The plan beat is what the user saw before approval. After the step starts,
+// that beat is not the work. A short edit still keeps 其它先不动.
+func codingExecutionUnderstanding(restatement string) string {
+	brief := codingDropTrailingHostAction(restatement, codingPlanBeatTail)
+	if brief == "" || codingPlanBeatTail(brief) || codingShortPlanBeat(brief) {
+		return ""
+	}
+	return brief
+}
+
+// codingDropTrailingHostAction removes the last host action sentence. The
+// cut is the last "。我将", and only when that sentence ends on a host closer,
+// so an earlier real "我将" and a long account that merely mentions the same
+// words both stay.
+func codingDropTrailingHostAction(restatement string, drop func(string) bool) string {
+	brief := strings.TrimSpace(restatement)
+	if drop == nil {
+		return brief
+	}
+	// A restatement that is only the host action has no want in front of it.
+	// A comma-joined "，我将" still has that want, so it is trimmed below
+	// instead of being discarded.
+	if drop(brief) && !strings.Contains(brief, "。我将") && !strings.Contains(brief, "，我将") {
+		return ""
+	}
+	if i := strings.LastIndex(brief, "。我将"); i >= 0 && drop(brief[i:]) {
+		brief = strings.TrimSpace(brief[:i])
+		brief = strings.TrimPrefix(brief, "你想要")
+		brief = strings.Trim(brief, "。 ")
+		brief = strings.TrimSpace(brief)
+		// Only a remainder that is itself one quoted ask loses the quotes.
+		// Trimming every 「」 would open the quote on the next sentence.
+		if strings.HasPrefix(brief, "「") && strings.HasSuffix(brief, "」") && strings.Count(brief, "「") == 1 && strings.Count(brief, "」") == 1 {
+			brief = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(brief, "「"), "」"))
+		}
+		brief = strings.TrimSuffix(brief, "，其它先不动")
+		brief = strings.TrimSpace(brief)
+	}
+	// A real action may still end with the approval closer. That closer is
+	// not the work. A sentence ending in 确认前不改文件名 does not match.
+	return codingTrimConfirmedNoEditClause(brief)
+}
+
+func codingTrimConfirmedNoEditClause(s string) string {
+	s = strings.TrimSpace(s)
+	for _, suffix := range []string{
+		"，确认前不改文件。",
+		"，确认前不改文件.",
+		"，确认前不改文件",
+		", 确认前不改文件。",
+		", 确认前不改文件.",
+		", 确认前不改文件",
+		"确认前不改文件。",
+		"确认前不改文件.",
+	} {
+		if strings.HasSuffix(s, suffix) {
+			s = strings.TrimSpace(strings.TrimSuffix(s, suffix))
+			break
+		}
+	}
+	if s == "确认前不改文件" {
+		return ""
+	}
+	return s
+}
+
+// codingPlanStepUsable is a step the planner actually returned. A nil slot
+// or a blank title and description does not count, matching the later
+// finalize drop. A description with no title still counts.
+func codingPlanStepUsable(task *v2.TaskItem) bool {
+	return task != nil && (strings.TrimSpace(task.Title) != "" || strings.TrimSpace(task.Description) != "")
+}
+
+func codingUsablePlanCount(tasks []*v2.TaskItem) int {
+	n := 0
+	for _, task := range tasks {
+		if codingPlanStepUsable(task) {
+			n++
+		}
+	}
+	return n
+}
+
+// codingEnsurePlanFloor is the plan the user confirms when the planner
+// returned fewer than two steps. One real step stays as the implementation
+// step. An empty result uses both host steps.
+func codingEnsurePlanFloor(tasks []*v2.TaskItem, userText, restatement string) []*v2.TaskItem {
+	var kept *v2.TaskItem
+	n := 0
+	for _, task := range tasks {
+		if !codingPlanStepUsable(task) {
+			continue
+		}
+		n++
+		if kept == nil {
+			kept = task
+		}
+	}
+	if n >= codingWorkbenchPlanMinTasks {
+		return tasks
+	}
+	floor := defaultModerateCodingPlan(userText, restatement)
+	if n == 1 {
+		step := *kept
+		step.Index = 2
+		step.DependsOn = []int{1}
+		floor[1] = &step
+	}
+	return floor
+}
+
+func codingRestatementIsHostProcess(s string) bool {
+	if strings.Contains(s, "其它先不动") || strings.Contains(s, "按这个范围修改并验证") || strings.Contains(s, "按这些要求修改并验证") {
+		return true
+	}
+	return codingPlanBeatWords(s)
+}
+
+func codingPlanBeatWords(s string) bool {
+	if !strings.Contains(s, "确认前不改文件") {
+		return false
+	}
+	return strings.Contains(s, "整理开发计划") || strings.Contains(s, "整理成开发计划")
+}
+
+func codingTailEndsHostCloser(tail string) bool {
+	t := strings.TrimSpace(tail)
+	switch {
+	case strings.HasSuffix(t, "确认前不改文件。"), strings.HasSuffix(t, "确认前不改文件"):
+		return codingPlanBeatWords(t)
+	case strings.HasSuffix(t, "按这个范围修改并验证。"), strings.HasSuffix(t, "按这些要求修改并验证。"),
+		strings.HasSuffix(t, "其它先不动。"), strings.HasSuffix(t, "，其它先不动"):
+		return true
+	default:
+		return false
+	}
+}
+
+// codingHostActionTail is the plan beat or the short-edit echo. It must end
+// on that closer. Words in the middle of a real action are not a beat.
+func codingHostActionTail(tail string) bool {
+	return codingTailEndsHostCloser(tail) && codingRestatementIsHostProcess(tail)
+}
+
+// codingPlanBeatTail is only the "confirm before editing" sentence.
+func codingPlanBeatTail(tail string) bool {
+	t := strings.TrimSpace(tail)
+	if !strings.HasSuffix(t, "确认前不改文件。") && !strings.HasSuffix(t, "确认前不改文件") {
+		return false
+	}
+	return codingPlanBeatWords(t)
+}
+
+func codingShortHostProcess(s string) bool {
+	s = strings.TrimSpace(s)
+	return s != "" && utf8.RuneCountInString(s) <= 48 && codingRestatementIsHostProcess(s)
+}
+
+func codingShortPlanBeat(s string) bool {
+	s = strings.TrimSpace(s)
+	return s != "" && utf8.RuneCountInString(s) <= 48 && codingPlanBeatWords(s)
 }
 
 func extractCodingPlanGoal(markdown string) string {
@@ -2874,8 +3182,5 @@ func extractCodingPlanGoal(markdown string) string {
 }
 
 func codingPlanGoalText(userText, restatement string) string {
-	if s := strings.TrimSpace(restatement); s != "" {
-		return s
-	}
-	return strings.TrimSpace(userText)
+	return strings.TrimSpace(codingPlanWorkBrief(userText, restatement))
 }

@@ -83,7 +83,7 @@ export const MainTopHeader = ({
     const safeActiveTool = normalizeToolTab(activeTool);
     const toolOptions = getAllToolOptions();
     const showToolSwitcher = isToolTab(navTab);
-    // bots 页签把 群聊/故障报告 从桌面 Bot 悬浮标题条移到了这里：群聊按钮
+    // bots 页签把 群聊/故障报告 从 MBot 悬浮标题条移到了这里：群聊按钮
     // 由 DesktopBotWorkspace 经 desktopBotHeaderBridge 登记（只在选中 Bot 且
     // hub 开了群聊时出现），故障报告是窗口级控件，bots 页签常驻。hook 必须
     // 无条件调用，可见性再与 navTab 合取。

@@ -96,7 +96,7 @@ func TestTaskIdentityAnchorIsAddedToConversationAfterHistoricalAttachmentsAreStr
 		Content: "原始材料\n[用户选择的本地文件路径]\n" + source +
 			"\n--- auto_extract: begin path=\"" + source + "\" format=\"pdf\" ---\n马勇的完整正文\n--- auto_extract: end path=\"" + source + "\" ---",
 	}}
-	started := h.buildAgentLoopConversationStart("chat", owner, "浓缩为300字", "system", "desktop", nil, corelib.MaclawLLMConfig{}, history, 0, nil, nil, nil, true, nil, false)
+	started := h.buildAgentLoopConversationStart("chat", owner, "浓缩为300字", "system", "desktop", nil, corelib.MaclawLLMConfig{}, history, 0, nil, nil, nil, true, nil, false, nil)
 
 	if len(started.Conversation) < 2 {
 		t.Fatalf("conversation unexpectedly short: %d", len(started.Conversation))
@@ -314,7 +314,7 @@ func TestTaskIdentityAnchorPPTCharterIsInjectedWithoutPersonSubject(t *testing.T
 	h := NewIMMessageHandlerStandalone(StandaloneConfig{})
 	const owner = "desktop-user:maclaw-ppt-prompt"
 	original := "码卡龙平台仓库： github.com/rapidia/maclaw 编写一个介绍AI Native组织的驱动系统的介绍PPT"
-	started := h.buildAgentLoopConversationStart("chat", owner, original, "system", "desktop", nil, corelib.MaclawLLMConfig{}, nil, 0, nil, nil, nil, true, nil, false)
+	started := h.buildAgentLoopConversationStart("chat", owner, original, "system", "desktop", nil, corelib.MaclawLLMConfig{}, nil, 0, nil, nil, nil, true, nil, false, nil)
 	anchorSeen := false
 	for _, raw := range started.Conversation {
 		message, ok := raw.(map[string]string)

@@ -239,7 +239,6 @@ const patchConfigFieldsDynamicAllowedSnippets = [
   ['guiapp/frontend/src/components/remote/useRemotePanel.ts', 'PatchConfigFields(patchWithLaunchMode as Record<string, any>)', 'remote quick-start augments a locally built patch with default_launch_mode'],
   ['guiapp/frontend/src/components/settings/GeneralSettingsPanel.tsx', 'PatchConfigFields(patch)).then((saved)', 'general settings helper receives patches from same-file controls only'],
   ['guiapp/frontend/src/components/ai/AssistantQuickSettingsBar.tsx', 'PatchConfigFields({ [field]: next } as Record<string, any>)', 'quick settings toggles choose from a closed workstation/log-detail field union'],
-  ['guiapp/frontend/src/components/settings/GeneralAdvancedSettingsPanel.tsx', 'PatchConfigFields(patch).then((saved)', 'advanced settings helper receives patches from same-file controls only'],
   ['guiapp/frontend/src/components/settings/programmingToolsConfig.ts', 'PatchConfigFields(patch).then((saved)', 'shared programming tools patch helper receives patches from panel controls only'],
   ['guiapp/remote_activation.go', 'a.PatchConfigFields(patch)', 'remote registration persists a closed patch map containing only normalized remote_email or remote_mobile'],
   ['guiapp/frontend/src/components/settings/ModelRoutesSettingsSection.tsx', 'PatchConfigFields({ model_routes })', 'model routes panel persists its closed model_routes patch'],
@@ -446,7 +445,6 @@ requireFile('guiapp/frontend/src/components/settings/CodingKnowledgeSection.tsx'
 requireFile('guiapp/frontend/src/components/settings/codingKnowledgeHelpers.ts');
 requireFile('guiapp/frontend/src/components/settings/CodingKnowledgeDialogs.tsx');
 requireFile('guiapp/frontend/src/components/settings/ProgrammingToolsSettingsPanel.tsx');
-requireFile('guiapp/frontend/src/components/settings/GeneralAdvancedSettingsPanel.tsx');
 requireFile('guiapp/frontend/src/components/settings/SystemSettingsPanel.tsx');
 requireFile('guiapp/frontend/src/components/settings/systemSettingsDiagnostics.ts');
 requireFile('guiapp/frontend/src/components/settings/SystemDiagnosticsTable.tsx');
@@ -969,7 +967,9 @@ const criticalMarkers = [
   ['guiapp/frontend/src/components/settings/SettingsPage.tsx', 'SettingsTabsRail', 'settings tabs rail'],
   ['guiapp/frontend/src/components/settings/SettingsActiveContent.tsx', 'GeneralSettingsPanel', 'general settings panel'],
   ['guiapp/frontend/src/components/settings/SettingsActiveContent.tsx', 'UISettingsPanel', 'UI settings panel'],
-  ['guiapp/frontend/src/components/settings/SettingsActiveContent.tsx', 'GeneralAdvancedSettingsPanel', 'advanced general settings panel'],
+  // 2026-12-02: dropped the GeneralAdvancedSettingsPanel marker — the in-flight
+  // panel removal (parallel session) deleted the file and its SettingsActiveContent
+  // wiring; restore this row if the panel comes back.
   ['guiapp/frontend/src/components/settings/SettingsActiveContent.tsx', 'SystemSettingsPanel', 'system settings panel'],
   ['guiapp/frontend/src/components/settings/SettingsActiveContent.tsx', 'ProxySettingsPanel', 'proxy settings panel'],
   ['guiapp/frontend/src/components/settings/SettingsActiveContent.tsx', 'IMSettingsPanel', 'IM settings panel'],
@@ -1023,10 +1023,11 @@ requireIncludes('guiapp/frontend/src/components/settings/useChatFontSizeCommit.t
 requireExcludes('guiapp/frontend/src/App.tsx', 'ListToolProviders', 'removed default programming provider list wiring');
 requireExcludes('guiapp/frontend/wailsjs/go/main/App.d.ts', 'ListToolProviders', 'removed default programming provider binding');
 requireExcludes('guiapp/frontend/wailsjs/go/main/App.js', 'ListToolProviders', 'removed default programming provider binding');
-requireIncludes('guiapp/frontend/src/components/settings/GeneralAdvancedSettingsPanel.tsx', 'export const GeneralAdvancedSettingsPanel', 'advanced general settings export');
-requireIncludes('guiapp/frontend/src/components/settings/GeneralAdvancedSettingsPanel.tsx', 'show_ai_trace_entry', 'AI trace entry toggle');
-requireIncludes('guiapp/frontend/src/components/settings/GeneralAdvancedSettingsPanel.tsx', 'SetEnvCheckInterval', 'environment check interval wiring');
-requireExcludes('guiapp/frontend/src/components/settings/GeneralAdvancedSettingsPanel.tsx', 'use_windows_terminal', 'retired Windows Terminal toggle');
+// 2026-12-02: dropped the four GeneralAdvancedSettingsPanel requires (export /
+// show_ai_trace_entry / SetEnvCheckInterval / use_windows_terminal) — the
+// in-flight panel removal (parallel session) deleted the file, and the
+// requireExcludes helper read()s it without an exists() check, so the last
+// line hard-crashed the gate. Restore these lines if the panel comes back.
 requireExcludes('guiapp/frontend/wailsjs/go/main/App.d.ts', 'IsWindowsTerminalAvailable', 'retired Windows Terminal binding');
 requireIncludes('guiapp/frontend/src/components/settings/SystemSettingsPanel.tsx', 'export const SystemSettingsPanel', 'system settings export');
 requireIncludes('guiapp/frontend/src/components/settings/SystemSettingsPanel.tsx', 'remote_heartbeat_sec', 'system heartbeat setting');

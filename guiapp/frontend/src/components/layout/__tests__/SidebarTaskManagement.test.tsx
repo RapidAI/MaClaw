@@ -4605,6 +4605,13 @@ describe('SidebarTaskManagement', () => {
         // 字体/图标与时间（10px）一致：徽标文字由 stsm-time-line 规则收至 10px，图标随 iconSize 传 10。
         expect(workspaceEl.style.fontSize).toBe('10px');
         expect(workspaceEl.querySelector('[data-testid="workspace-badge-cloud"] svg')?.getAttribute('width')).toBe('10');
+        // 合并行徽标降到 muted 色阶（中性 wash），不再用 success 绿。
+        const shellCss = readFileSync(join(process.cwd(), 'src/styles/partials/110-mc-app-shell.css'), 'utf8');
+        const mergedBadge = shellCss.match(/\.mc-task-pane \.stsm-time-line \.mc-workspace-kind \{[\s\S]*?\n\}/)?.[0] ?? '';
+        expect(mergedBadge).toContain('font-size: 10px');
+        expect(mergedBadge).toContain('var(--theme-text-muted)');
+        expect(mergedBadge).toContain('var(--theme-text-secondary)');
+        expect(mergedBadge).not.toContain('var(--theme-success)');
     });
 
     it('keeps the remote workspace line stacked under the time line (no merge)', () => {

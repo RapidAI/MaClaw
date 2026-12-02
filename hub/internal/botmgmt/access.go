@@ -85,7 +85,7 @@ const (
 	ScopeUser       = "user"
 
 	// DisabledMessage is what the Maclaw GUI shows when the bot feature is off.
-	DisabledMessage = "服务器没有开通bot功能"
+	DisabledMessage = "服务器没有开通MBot功能"
 )
 
 // Grant turns the bot feature on for everyone, one department, or one user.
@@ -2754,7 +2754,7 @@ func normalizeGrant(in Grant, existing []Grant) (Grant, error) {
 		return Grant{}, fmt.Errorf("%w: scope must be global, department, or user", ErrInvalidInput)
 	}
 	if in.DesktopBotLimit != nil && *in.DesktopBotLimit < 0 {
-		return Grant{}, fmt.Errorf("%w: desktop bot limit must be zero or more", ErrInvalidInput)
+		return Grant{}, fmt.Errorf("%w: desktop MBot limit must be zero or more", ErrInvalidInput)
 	}
 	return in, nil
 }

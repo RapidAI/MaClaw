@@ -90,7 +90,7 @@ func unfetchedAttachmentNote(reply Reply) (string, bool) {
 	if len(names) == 0 {
 		return "", false
 	}
-	return "（这条结果带有附件：" + strings.Join(names, "、") + "。这里只能显示文字；附件会在这个 bot 的对话重新取回结果时出现。）", true
+	return "（这条结果带有附件：" + strings.Join(names, "、") + "。这里只能显示文字；附件会在这个 MBot 的对话重新取回结果时出现。）", true
 }
 
 // storeReplyFiles keeps a result's files and pictures as mail files for the

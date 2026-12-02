@@ -176,7 +176,7 @@ func (c *loopCycleCallbacks) BuildSystemPrompt(userText string, isFirstTurn bool
 	sb.WriteString("## Available Tools\n\n")
 	sb.WriteString("- `read_file`: Read file contents\n")
 	sb.WriteString("- `write_file`: Create or overwrite a file; no content length limit. For very large content (>6000 chars), consider splitting into overwrite + append chunks\n")
-	sb.WriteString("- `edit_file`: Make targeted edits to an existing file; keep old/new inline content under 1800 characters and split larger edits\n")
+	sb.WriteString("- `edit_file`: Make targeted edits to an existing file. old_content and new_content have no length limit; send the complete edit in one call\n")
 	sb.WriteString("- `bash`: Run shell commands (for exploration, NOT for running the verify command)\n")
 	sb.WriteString("- `list_directory`: List directory contents\n")
 	sb.WriteString("- `search_files`: Search for files by name pattern\n")
@@ -215,8 +215,8 @@ func (c *loopCycleCallbacks) BuildTools(userText string) []map[string]interface{
 			"type": "object",
 			"properties": map[string]interface{}{
 				"path":        map[string]interface{}{"type": "string", "description": "File path to edit"},
-				"old_content": map[string]interface{}{"type": "string", "description": "Exact text to find. Keep under 1800 characters; split large edits into smaller calls.", "maxLength": codingSubAgentInlineContentLimit},
-				"new_content": map[string]interface{}{"type": "string", "description": "Replacement text. Keep under 1800 characters; split large edits into smaller calls.", "maxLength": codingSubAgentInlineContentLimit},
+				"old_content": map[string]interface{}{"type": "string", "description": "Exact text to find. No length limit."},
+				"new_content": map[string]interface{}{"type": "string", "description": "Replacement text. No length limit."},
 			},
 			"required": []string{"path", "old_content", "new_content"},
 		}),
