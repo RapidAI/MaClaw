@@ -2355,6 +2355,27 @@ shared 适配层（或确认由 corelib loop 钩子承载），每项配对照�
 4. 无 direct mutation、无假完成、review barrier/相位转换/outcome counters 正常；
 5. one-shot 不可重试是否造成真实恢复力损失（若是，评估重试语义产品决策）。
 
+**放量模型修正（2026-12-03 第七轮 review 关键发现）**：
+
+`sharedLoopWorkflowPilotEnabled` 的管控范围比此前评估描述的更窄。dispatcher
+（im_agent_loop_dispatcher.go:55-67）对 **semantic-managed turn 完全绕过
+strangler 开关**——因为只有 shared loop 有 grant-bound executor，选 legacy 会丢弃
+SemanticSurface。而 `intent.LabelCoding` 在 owner-reviewed 规则表中
+（agentservice/intent_capability_rules.go:225），即 coding workflow implementation
+相位文本分类为 coding 时，**该 turn 在生产中已是 semantic-managed shared loop，
+与 pilot 开关无关**。含义：
+
+1. 第 2-5 轮修复的 semantic 缺口（closed contract、owner 传播、DAG outcome 投影、
+   停机决策归属）不是"pilot 预备工作"，而是**现役生产路径的加固**——其 blast
+   radius 本来就是全部 coding workflow 用户，随桌面端发布生效；
+2. pilot 开关实际管控的仅是：非 semantic-managed 的 workflow turn（DocOnly/
+   Planning 受限相位 fallthrough 后的 legacy-pipeline turn、未达 managed 置信
+   阈值的分类）走 shared 还是 legacy；
+3. 因此"放量"的正确理解是**扩大非语义 workflow turn 的 shared 覆盖**；
+   semantic 主路径不存在放量决策，只有正确性决策——这正是六轮审计交付的内容；
+4. canary 观察清单不变，但应明确区分两条路径的日志特征（semantic managed
+   turn 有 `[agent-loop] semantic managed turn bypasses legacy strangler` 日志）。
+
 ### 建议路径
 不要重起炉灶设计"统一 turn 引擎"——它已存在。正确姿势是**沿既有金丝雀基建收尾**：
 先补 shadow diff 比对 → 逐项消除 ineligible 类别（workflow pilot 先行）→ 百分比放量 →
