@@ -208,7 +208,7 @@ import { BotEditDialog } from './BotEditDialog';
 import { BotAvatar } from './BotAvatar';
 import { appearancesForUser, botNameTaken, captureBotLookRevisions, defaultAppearance, hubAppearance, hydrateBotLooks, looksToMigrate, markLookMigrated, mergeLooks, nextAppearance, nextBotTitle, saveBotAppearance, storeHubLooks, type BotAppearance } from './botAppearance';
 import { BotLLMSettingsDialog, type BotLLMProviderOption, type BotLLMRolesSetting, type BotLLMRoleSetting, type BotLLMSettingsSubmit } from './BotLLMSettingsDialog';
-import { BotComputerSettingsDialog, type DesktopComputerAction, type DesktopComputerState } from './BotComputerSettingsDialog';
+import { BotComputerSettingsDialog, type DesktopComputerAction, type DesktopComputerResetKind, type DesktopComputerState } from './BotComputerSettingsDialog';
 import { BotDesktopNodesDialog } from './BotDesktopNodesDialog';
 import { BotStyleDialog } from './BotStyleDialog';
 import { BotLocalAccessSettingsDialog } from './BotLocalAccessSettingsDialog';
@@ -1556,6 +1556,29 @@ ${command}`,
             pcResetForce: 'Interrupt and reset',
             pcResetWorking: 'Resetting… saving website logins, restoring factory state and moving your data back. Please keep this window open.',
             pcResetDone: 'Reset finished. Website logins and home-folder files are in place; the computer is back to factory state.',
+            pcResetSoftware: 'Software reset (default)',
+            pcResetSoftwareDesc: [
+                'Kept: website logins and browser data (yours and your bots\'), the files in your home folder, and the system packages.',
+                'Cleared: all software you installed yourself and all system settings. (The administrator keeps one backup of the old software.)',
+            ],
+            pcResetSoftwareGo: 'Software reset',
+            pcResetSystem: 'System reset',
+            pcResetSystemDesc: [
+                'Kept: website logins and browser data (yours and your bots\'), and the files in your home folder.',
+                'Cleared: all software you installed, all system settings, and the system-level changes (/usr, /etc, installed packages, apt state). Everything returns to the current desktop image. (The administrator keeps one backup.)',
+            ],
+            pcResetSystemGo: 'System reset',
+            pcResetSystemWorking: 'Resetting the system… saving website logins, then rebuilding the system from the current image. Please keep this window open.',
+            pcResetSystemDone: 'System reset finished. Website logins and home-folder files are in place; the system matches the current image.',
+            pcResetFactory: 'Restore factory settings',
+            pcResetFactoryDesc: [
+                'Cleared: everything a system reset clears, plus the website logins, browser data, and the files in your home folder. The whole computer returns to its factory state from the current desktop image. (The administrator keeps one backup.)',
+                'Afterwards you and your bots have to sign in to every website again.',
+            ],
+            pcResetFactoryGo: 'Restore factory settings',
+            pcResetFactoryAck: 'I understand the website logins, browser data and home-folder files will be removed and cannot be recovered by me',
+            pcResetFactoryWorking: 'Restoring factory settings… rebuilding the whole computer from the current image. Please keep this window open.',
+            pcResetFactoryDone: 'Factory restore finished. Website logins and home-folder files were removed; you will need to sign in to every website again.',
             pcResetDisabled: 'Your administrator has turned off reset for this organization.',
             pcActiveRuns: (count: number) => `${count} MBot task(s) are running on this computer. Continuing will interrupt them.`,
             pcBusy: 'An MBot is using the computer for a task right now. Continuing will interrupt that task.',
@@ -1863,6 +1886,29 @@ ${command}`,
             pcResetForce: '中斷任務並重設',
             pcResetWorking: '正在重設…先儲存網站登入，再安裝新系統並搬回你的資料，請勿關閉視窗。',
             pcResetDone: '重設完成，網站登入和主資料夾檔案已保留，電腦已恢復出廠狀態。',
+            pcResetSoftware: '軟體重設（預設）',
+            pcResetSoftwareDesc: [
+                '保留：網站登入和瀏覽器資料（含所有 Bot 的）、主資料夾檔案、系統套件。',
+                '清除：所有自己安裝的軟體和系統設定（管理員會保留一份舊軟體的備份）。',
+            ],
+            pcResetSoftwareGo: '軟體重設',
+            pcResetSystem: '系統重設',
+            pcResetSystemDesc: [
+                '保留：網站登入和瀏覽器資料（含所有 Bot 的）、主資料夾檔案。',
+                '清除：所有自己安裝的軟體、系統設定，以及系統層面的變更（/usr、/etc、已安裝套件、apt 記錄），全部恢復成目前桌面映像的樣子（管理員會保留一份備份）。',
+            ],
+            pcResetSystemGo: '系統重設',
+            pcResetSystemWorking: '正在系統重設…先儲存網站登入，再按目前映像重建系統，請勿關閉視窗。',
+            pcResetSystemDone: '系統重設完成，網站登入和主資料夾檔案已保留，系統已恢復成目前映像的樣子。',
+            pcResetFactory: '恢復出廠',
+            pcResetFactoryDesc: [
+                '清除：所有自己安裝的軟體、系統設定、系統層面的變更，以及網站登入、瀏覽器資料和主資料夾檔案——全部恢復成目前桌面映像的出廠狀態（管理員會保留一份備份）。',
+                '之後你和 Bot 都要重新登入每個網站。',
+            ],
+            pcResetFactoryGo: '恢復出廠',
+            pcResetFactoryAck: '我知道網站登入、瀏覽器資料和主資料夾檔案都會清除，無法自行取回',
+            pcResetFactoryWorking: '正在恢復出廠…按目前映像重建整台電腦，請勿關閉視窗。',
+            pcResetFactoryDone: '已恢復出廠。網站登入和主資料夾檔案已清除，你需要重新登入每個網站。',
             pcResetDisabled: '管理員已關閉重設功能。',
             pcActiveRuns: (count: number) => `目前有 ${count} 個 MBot 任務在這台電腦上執行，繼續會中斷它們。`,
             pcBusy: '有 MBot 正在用這台電腦執行任務，繼續會中斷該任務。',
@@ -2168,6 +2214,29 @@ ${command}`,
         pcResetForce: '中断任务并重置',
         pcResetWorking: '正在重置…先保存网站登录，再装好新系统并搬回你的数据，请不要关闭窗口。',
         pcResetDone: '重置完成，网站登录和主目录文件已保留，电脑已恢复出厂状态。',
+        pcResetSoftware: '软件重置（默认）',
+        pcResetSoftwareDesc: [
+            '保留：网站登录和浏览器资料（包括所有 Bot 的）、主目录文件、系统软件包。',
+            '清除：所有自己安装的软件和系统设置（管理员会保留一份旧软件的备份）。',
+        ],
+        pcResetSoftwareGo: '软件重置',
+        pcResetSystem: '系统重置',
+        pcResetSystemDesc: [
+            '保留：网站登录和浏览器资料（包括所有 Bot 的）、主目录文件。',
+            '清除：所有自己安装的软件、系统设置，以及系统层面的变更（/usr、/etc、已安装软件包、apt 记录），全部恢复成当前桌面镜像的样子（管理员会保留一份备份）。',
+        ],
+        pcResetSystemGo: '系统重置',
+        pcResetSystemWorking: '正在系统重置…先保存网站登录，再按当前镜像重建系统，请不要关闭窗口。',
+        pcResetSystemDone: '系统重置完成，网站登录和主目录文件已保留，系统已恢复成当前镜像的样子。',
+        pcResetFactory: '恢复出厂',
+        pcResetFactoryDesc: [
+            '清除：所有自己安装的软件、系统设置、系统层面的变更，以及网站登录、浏览器资料和主目录文件——全部恢复成当前桌面镜像的出厂状态（管理员会保留一份备份）。',
+            '之后你和 Bot 都要重新登录每个网站。',
+        ],
+        pcResetFactoryGo: '恢复出厂',
+        pcResetFactoryAck: '我知道网站登录、浏览器资料和主目录文件都会清除，无法自行找回',
+        pcResetFactoryWorking: '正在恢复出厂…按当前镜像重建整台电脑，请不要关闭窗口。',
+        pcResetFactoryDone: '已恢复出厂。网站登录和主目录文件已清除，你需要重新登录每个网站。',
         pcResetDisabled: '管理员已关闭重置功能。',
         pcActiveRuns: (count: number) => `当前有 ${count} 个 MBot 任务在这台电脑上运行，继续会中断它们。`,
         pcBusy: '有 MBot 正在用这台电脑执行任务，继续会中断该任务。',
@@ -6373,21 +6442,21 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
         }
     };
 
-    const runComputerAction = async (action: DesktopComputerAction, force: boolean) => {
+    const runComputerAction = async (action: DesktopComputerAction, force: boolean, kind?: DesktopComputerResetKind) => {
         if (pcWorking) return;
         const gen = loadGen.current;
         setPcWorking(action);
         setPcBusy(null);
         setPcNotice('');
         try {
-            const result = action === 'reset' ? await ResetDesktopComputer(force) : await RestartDesktopComputer(force);
+            const result = action === 'reset' ? await ResetDesktopComputer(force, kind ?? 'software') : await RestartDesktopComputer(force);
             if (gen !== loadGen.current) return;
             if (result?.busy) {
                 setPcBusy(action);
                 return;
             }
             setPcNoticeTone('success');
-            setPcNotice(action === 'reset' ? text.pcResetDone : text.pcRestartDone);
+            setPcNotice(action === 'reset' ? (kind === 'factory' ? text.pcResetFactoryDone : kind === 'system' ? text.pcResetSystemDone : text.pcResetDone) : text.pcRestartDone);
         } catch (error) {
             if (gen !== loadGen.current) return;
             setPcNoticeTone('error');
@@ -9759,6 +9828,27 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                             },
                         },
                         resetDisabled: text.pcResetDisabled,
+                        resetKinds: pcState.intranet ? undefined : {
+                            software: {
+                                name: text.pcResetSoftware,
+                                description: text.pcResetSoftwareDesc,
+                                button: text.pcResetSoftwareGo,
+                                working: text.pcResetWorking,
+                            },
+                            system: {
+                                name: text.pcResetSystem,
+                                description: text.pcResetSystemDesc,
+                                button: text.pcResetSystemGo,
+                                working: text.pcResetSystemWorking,
+                            },
+                            factory: {
+                                name: text.pcResetFactory,
+                                description: text.pcResetFactoryDesc,
+                                button: text.pcResetFactoryGo,
+                                ack: text.pcResetFactoryAck,
+                                working: text.pcResetFactoryWorking,
+                            },
+                        },
                         activeRuns: text.pcActiveRuns,
                         busy: text.pcBusy,
                         close: text.close,

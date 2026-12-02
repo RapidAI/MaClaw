@@ -5655,8 +5655,8 @@ export function RestartDesktopComputer(arg1) {
   return window['go']['main']['App']['RestartDesktopComputer'](arg1);
 }
 
-export function ResetDesktopComputer(arg1) {
-  return window['go']['main']['App']['ResetDesktopComputer'](arg1);
+export function ResetDesktopComputer(arg1, arg2) {
+  return window['go']['main']['App']['ResetDesktopComputer'](arg1, arg2);
 }
 
 export function GetDesktopProxyMode() {

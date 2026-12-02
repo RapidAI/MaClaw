@@ -4823,6 +4823,42 @@ button.desktop-bot-feed__file {
     margin-top: 2px;
 }
 
+/* 重置类型（软件/系统/恢复出厂）：三档是互斥的单选项，radio 圆圈比
+   "在卡片里挑一个按钮"更能说明"只会跑其中一档"。说明挂在选项文字下，
+   和模型页的 subhint 对齐。 */
+.bot-computer__kinds {
+    margin: 0;
+    padding: 4px 0 0;
+    border: none;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.bot-computer__kind {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+    font-size: 0.875rem;
+    cursor: pointer;
+}
+
+.bot-computer__kind .bot-computer__desc {
+    padding-left: 25px;
+    font-weight: 400;
+}
+
+/* 恢复出厂这一档连登录和主目录都清，标签用危险色把"这档不一样"说出来。 */
+.bot-computer__kind.is-danger {
+    color: var(--theme-danger, #d92d20);
+}
+
+.bot-computer__kind.is-danger .bot-computer__desc {
+    color: color-mix(in srgb, var(--theme-danger, #d92d20) 80%, var(--theme-text-secondary, #475467));
+}
+
+
 /* 进行中与"有任务在跑"都是中性信息，红框留给真正的失败。 */
 .bot-computer__progress {
     margin: 0;

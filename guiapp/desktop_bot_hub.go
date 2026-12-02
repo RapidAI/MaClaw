@@ -1141,19 +1141,26 @@ func (a *App) GetDesktopComputer() (*DesktopComputerInfo, error) {
 // RestartDesktopComputer restarts this user's cloud computer (the container
 // shared by the owner and all of their bots). Logins are written back first.
 func (a *App) RestartDesktopComputer(force bool) (*DesktopComputerResult, error) {
-	return a.desktopComputerOp("restart", force)
+	return a.desktopComputerOp("restart", force, "")
 }
 
 // ResetDesktopComputer recreates this user's cloud computer from the current
-// system image in factory state: website logins/browser data and the home
-// folder are kept; self-installed software and system settings are not.
-func (a *App) ResetDesktopComputer(force bool) (*DesktopComputerResult, error) {
-	return a.desktopComputerOp("reset", force)
+// system image. kind selects how much is kept: "software" (default) keeps
+// website logins/browser data and the home folder and only drops
+// self-installed software and system settings; "system" also restores the
+// package mounts (/usr, /etc, dpkg, apt) to the image; "factory" also removes
+// the website logins and the home folder. An empty kind is software.
+func (a *App) ResetDesktopComputer(force bool, kind string) (*DesktopComputerResult, error) {
+	return a.desktopComputerOp("reset", force, kind)
 }
 
-func (a *App) desktopComputerOp(action string, force bool) (*DesktopComputerResult, error) {
+func (a *App) desktopComputerOp(action string, force bool, kind string) (*DesktopComputerResult, error) {
 	var out DesktopComputerResult
-	status, err := a.desktopBotExchange(context.Background(), http.MethodPost, "/api/v1/bots/desktop-computer/"+action, map[string]bool{"force": force}, &out, 11*time.Minute, nil)
+	body := map[string]any{"force": force}
+	if action == "reset" {
+		body["kind"] = kind
+	}
+	status, err := a.desktopBotExchange(context.Background(), http.MethodPost, "/api/v1/bots/desktop-computer/"+action, body, &out, 11*time.Minute, nil)
 	if status == http.StatusConflict {
 		return &DesktopComputerResult{Busy: true, Action: action}, nil
 	}

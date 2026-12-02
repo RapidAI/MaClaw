@@ -19,6 +19,10 @@ func writeComputerError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, desktoppool.ErrComputerResetDisabled):
 		writeError(w, http.StatusForbidden, "DESKTOP_RESET_DISABLED", err.Error())
+	case errors.Is(err, desktoppool.ErrComputerInvalidKind):
+		writeError(w, http.StatusBadRequest, "INVALID_DESKTOP_SERVICE", err.Error())
+	case errors.Is(err, desktoppool.ErrComputerKindUnsupported):
+		writeError(w, http.StatusBadGateway, "DESKTOP_RESET_KIND_UNSUPPORTED", err.Error())
 	case errors.Is(err, desktoppool.ErrComputerBusy):
 		writeError(w, http.StatusConflict, "DESKTOP_BUSY", err.Error())
 	case errors.Is(err, desktoppool.ErrComputerMissing):
@@ -65,8 +69,9 @@ func GetUserDesktopComputerHandler(pool *desktoppool.Pool, identity botAuthentic
 }
 
 // PostUserDesktopComputerHandler POST /api/v1/bots/desktop-computer/{restart|reset}
-// {"force":false}. Always the caller's own desktop: tenant and user come from
-// the authenticated principal, never from the body.
+// {"force":false,"kind":"software|system|factory"}. kind only applies to
+// reset; empty means software. Always the caller's own desktop: tenant and
+// user come from the authenticated principal, never from the body.
 func PostUserDesktopComputerHandler(pool *desktoppool.Pool, identity botAuthenticator, views desktopViewForgetter, action string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		principal, ok := botMachine(w, r, identity)
@@ -78,7 +83,8 @@ func PostUserDesktopComputerHandler(pool *desktoppool.Pool, identity botAuthenti
 			return
 		}
 		var in struct {
-			Force bool `json:"force"`
+			Force bool   `json:"force"`
+			Kind  string `json:"kind"`
 		}
 		if r.Body != nil {
 			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&in); err != nil && !strings.Contains(err.Error(), "EOF") {
@@ -90,12 +96,20 @@ func PostUserDesktopComputerHandler(pool *desktoppool.Pool, identity botAuthenti
 			out desktoppool.ComputerResult
 			err error
 		)
+		auditAction := action
 		if action == "reset" {
-			out, err = pool.ResetDesktop(r.Context(), principal.TenantID, principal.UserID, in.Force)
+			kind, kindErr := desktoppool.NormalizeResetKind(in.Kind)
+			if kindErr != nil {
+				writeComputerError(w, kindErr)
+				return
+			}
+			auditAction = "reset." + kind
+			out, err = pool.ResetDesktop(r.Context(), principal.TenantID, principal.UserID, in.Force, kind)
 		} else {
 			out, err = pool.RestartDesktop(r.Context(), principal.TenantID, principal.UserID, in.Force)
 		}
-		auditComputer(action, principal.TenantID, principal.UserID, in.Force, out, err)
+		auditComputer(auditAction, principal.TenantID, principal.UserID, in.Force, out, err)
+
 		if err != nil {
 			writeComputerError(w, err)
 			return

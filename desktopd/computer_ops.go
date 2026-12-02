@@ -26,6 +26,10 @@ type ComputerResult struct {
 	// Backup is the image the old container layer was committed to by a
 	// reset (operator recovery only). Empty for restart.
 	Backup string `json:"backup,omitempty"`
+	// Kind is the reset kind that actually ran (software, system or
+	// factory). Empty for restart and from desktopd builds before kinds
+	// existed, which is how Hub notices it was not honored.
+	Kind string `json:"kind,omitempty"`
 }
 
 // Restart is "docker restart" for the user's whole computer: every screen's
@@ -37,18 +41,35 @@ func (s *Service) Restart(ctx context.Context, spec Spec, force bool) (ComputerR
 	return s.computerOp(ctx, spec, force, "restart")
 }
 
-// Reset returns the computer to factory state from the requested image.
-// Kept: /desktops (browser profiles and website logins) and /home/desktop.
-// Not kept: every self-installed piece of software and system setting — the
-// container layer (committed to this user's :prev image as a backup, :state
-// dropped) and the /opt and /usr/local volumes (copied to "<volume>-prev"
-// backups, then recreated empty so docker fills them from the image).
-// Backups keep one generation and are only recovered by an operator.
+// Reset is the default computer reset: software reset. Callers that only
+// send force keep today's behavior.
 func (s *Service) Reset(ctx context.Context, spec Spec, force bool) (ComputerResult, error) {
-	return s.computerOp(ctx, spec, force, "reset")
+	return s.ResetMode(ctx, spec, force, ResetSoftware)
+}
+
+// ResetMode runs one named reset. Software drops the writable layer and
+// rebuilds /opt and /usr/local. System does that and also restores
+// PackageMounts from the current desktop image. Factory does that and also
+// removes /desktops and /home/desktop, so no old login or home file returns.
+// Every removed volume keeps one "-prev" backup for an operator.
+func (s *Service) ResetMode(ctx context.Context, spec Spec, force bool, mode string) (ComputerResult, error) {
+	switch resetMode(mode) {
+	case ResetSoftware, ResetSystem, ResetFactory:
+		return s.computerReset(ctx, spec, force, resetMode(mode))
+	default:
+		return ComputerResult{}, fmt.Errorf("%w: reset mode %q", ErrInvalid, strings.TrimSpace(mode))
+	}
+}
+
+func (s *Service) computerReset(ctx context.Context, spec Spec, force bool, mode string) (ComputerResult, error) {
+	return s.computerAct(ctx, spec, force, "reset", mode)
 }
 
 func (s *Service) computerOp(ctx context.Context, spec Spec, force bool, action string) (ComputerResult, error) {
+	return s.computerAct(ctx, spec, force, action, ResetSoftware)
+}
+
+func (s *Service) computerAct(ctx context.Context, spec Spec, force bool, action, mode string) (ComputerResult, error) {
 	spec, err := normalize(spec)
 	if err != nil {
 		return ComputerResult{}, err
@@ -63,7 +84,7 @@ func (s *Service) computerOp(ctx context.Context, spec Spec, force bool, action 
 	err = s.withUserContext(ctx, spec.TenantID, spec.UserID, func() error {
 		var opErr error
 		if action == "reset" {
-			out, opErr = s.resetUnlocked(ctx, spec, force)
+			out, opErr = s.resetUnlocked(ctx, spec, force, mode)
 		} else {
 			out, opErr = s.restartUnlocked(ctx, spec, force)
 		}
@@ -173,7 +194,8 @@ func (s *Service) restartUnlocked(ctx context.Context, spec Spec, force bool) (C
 	return ComputerResult{Desktop: desktopOf(running, name, "running"), Action: "restart"}, nil
 }
 
-func (s *Service) resetUnlocked(ctx context.Context, spec Spec, force bool) (ComputerResult, error) {
+func (s *Service) resetUnlocked(ctx context.Context, spec Spec, force bool, mode string) (ComputerResult, error) {
+	mode = resetMode(mode)
 	name := containerName(spec.TenantID, spec.UserID)
 	current, err := s.inspect(ctx, name)
 	if err != nil {
@@ -199,7 +221,9 @@ func (s *Service) resetUnlocked(ctx context.Context, spec Spec, force bool) (Com
 			return ComputerResult{}, err
 		}
 		backup = prev
-		if !privateMountsReady(current.Mounts, spec) {
+		// Factory reset removes /desktops and /home/desktop next, so the
+		// live files must not be copied into the volumes first.
+		if mode != ResetFactory && !privateMountsReady(current.Mounts, spec) {
 			if err := s.migrateLiveFiles(ctx, name, spec); err != nil {
 				return ComputerResult{}, err
 			}
@@ -208,10 +232,17 @@ func (s *Service) resetUnlocked(ctx context.Context, spec Spec, force bool) (Com
 			return ComputerResult{}, err
 		}
 	}
-	// Software volumes go back to factory content: the old ones are copied
-	// to one-generation "-prev" backups and removed, so docker fills the
-	// new empty volumes from the image on the next run.
-	if err := s.resetSoftwareVolumes(ctx, spec); err != nil {
+	// The headless workspace mounts the same volumes; a container (even a
+	// stopped one) keeps them in use, so it goes before any volume does.
+	if work := workspaceName(spec.TenantID, spec.UserID); work != "" {
+		if _, err := s.docker(ctx, "rm", "-f", work); err != nil && !missingObject(err) {
+			return ComputerResult{}, err
+		}
+	}
+	// The mode picks which volumes go back to the current image; each old
+	// one is copied to a one-generation "-prev" backup and removed, so
+	// docker (and seedPackageVolumes) fill the new empty ones from the image.
+	if err := s.resetModeVolumes(ctx, spec, mode); err != nil {
 		return ComputerResult{}, err
 	}
 	// Without :state the new container starts from the clean requested image.
@@ -224,28 +255,73 @@ func (s *Service) resetUnlocked(ctx context.Context, spec Spec, force bool) (Com
 	if _, err := s.runtime().Restore(ctx, spec); err != nil {
 		return ComputerResult{}, err
 	}
-	return ComputerResult{Desktop: desktopOf(spec, name, "running"), Action: "reset", Backup: backup}, nil
+	return ComputerResult{Desktop: desktopOf(spec, name, "running"), Action: "reset", Backup: backup, Kind: mode}, nil
 }
 
-// resetVolumeTargets are the private volumes a reset returns to factory
-// content. /desktops (browser profiles and logins) and /home/desktop are kept.
-var resetVolumeTargets = map[string]bool{"/opt": true, "/usr/local": true}
+// Reset modes. Empty means software, which is today's Reset.
+const (
+	ResetSoftware = "software"
+	ResetSystem   = "system"
+	ResetFactory  = "factory"
+)
+
+func resetMode(mode string) string {
+	switch strings.TrimSpace(mode) {
+	case "", ResetSoftware:
+		return ResetSoftware
+	default:
+		return strings.TrimSpace(mode)
+	}
+}
+
+// softwareResetTargets are the private volumes software reset rebuilds from
+// the current desktop image. /desktops (owner and every bot's browser
+// profiles and website logins) and /home/desktop are kept, and so are
+// PackageMounts.
+var softwareResetTargets = map[string]bool{"/opt": true, "/usr/local": true}
+
+// factoryResetTargets are the private volumes only factory reset removes:
+// website logins and the home directory.
+var factoryResetTargets = map[string]bool{"/desktops": true, "/home/desktop": true}
 
 // ResetBackupSuffix names the one-generation backup of a reset volume.
 const ResetBackupSuffix = "-prev"
 
-// resetSoftwareVolumes backs up and removes /opt and /usr/local. The backup
-// copy runs in a throwaway container of the requested image (it has sh and
-// cp); cp -a keeps owners and modes. A missing volume is skipped.
-func (s *Service) resetSoftwareVolumes(ctx context.Context, spec Spec) error {
-	mounts, err := desktop.PrivateMounts(spec.TenantID, spec.UserID)
+// resetVolumes lists the volumes one reset mode backs up and removes.
+//   - software: /opt and /usr/local.
+//   - system: software, plus PackageMounts (/usr, /etc, dpkg, apt).
+//   - factory: system, plus /desktops and /home/desktop (every login and file).
+func resetVolumes(spec Spec, mode string) ([]desktop.Mount, error) {
+	private, err := desktop.PrivateMounts(spec.TenantID, spec.UserID)
+	if err != nil {
+		return nil, err
+	}
+	var out []desktop.Mount
+	for _, mount := range private {
+		if softwareResetTargets[mount.Target] || (mode == ResetFactory && factoryResetTargets[mount.Target]) {
+			out = append(out, mount)
+		}
+	}
+	if mode == ResetSystem || mode == ResetFactory {
+		pkgs, err := desktop.PackageMounts(spec.TenantID, spec.UserID)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, pkgs...)
+	}
+	return out, nil
+}
+
+// resetModeVolumes backs up and removes the volumes of one reset mode. The
+// backup copy runs in a throwaway container of the requested image (it has
+// sh and cp); cp -a keeps owners and modes. A missing volume is skipped.
+// Each backup keeps one generation for an operator; it is never mounted back.
+func (s *Service) resetModeVolumes(ctx context.Context, spec Spec, mode string) error {
+	mounts, err := resetVolumes(spec, mode)
 	if err != nil {
 		return err
 	}
 	for _, mount := range mounts {
-		if !resetVolumeTargets[mount.Target] {
-			continue
-		}
 		if _, err := s.docker(ctx, "volume", "inspect", mount.Volume); err != nil {
 			if missingObject(err) {
 				continue
@@ -267,7 +343,7 @@ func (s *Service) resetSoftwareVolumes(ctx context.Context, spec Spec) error {
 		if _, err := s.docker(ctx, "volume", "rm", mount.Volume); err != nil {
 			return err
 		}
-		log.Printf("desktopd: reset: %s backed up to %s and removed", mount.Volume, backup)
+		log.Printf("desktopd: reset(%s): %s backed up to %s and removed", mode, mount.Volume, backup)
 	}
 	return nil
 }

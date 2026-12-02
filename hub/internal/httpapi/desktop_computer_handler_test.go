@@ -43,7 +43,8 @@ func TestUserDesktopComputerHandlersAreScopedToCaller(t *testing.T) {
 			_, _ = w.Write([]byte(`{"error":"desktop is busy"}`))
 			return
 		}
-		_, _ = w.Write([]byte(`{"action":"x","container":"c","status":"running"}`))
+		kind, _ := body["kind"].(string)
+		_, _ = w.Write([]byte(`{"action":"x","container":"c","status":"running","kind":"` + kind + `"}`))
 	}))
 	defer host.Close()
 	ctx := context.Background()
@@ -84,11 +85,26 @@ func TestUserDesktopComputerHandlersAreScopedToCaller(t *testing.T) {
 	if rec := call(reset, http.MethodPost, "tok", ``); rec.Code != http.StatusOK || path != "/v1/desktops/reset" {
 		t.Fatalf("reset = %d path=%s", rec.Code, path)
 	}
+	if body["kind"] != "software" {
+		t.Fatalf("omitted kind must reach desktopd as software: %v", body)
+	}
+	for _, kind := range []string{"software", "system", "factory"} {
+		body = nil
+		if rec := call(reset, http.MethodPost, "tok", `{"kind":"`+kind+`"}`); rec.Code != http.StatusOK || body["kind"] != kind {
+			t.Fatalf("kind %s = %d body=%v", kind, rec.Code, body)
+		}
+	}
+	path = ""
+	if rec := call(reset, http.MethodPost, "tok", `{"kind":"hard"}`); rec.Code != http.StatusBadRequest || path != "" {
+		t.Fatalf("invalid kind = %d path=%q", rec.Code, path)
+	}
 	if _, err := pool.SetTenantComputerPolicy(ctx, "tenant-a", desktoppool.ComputerPolicy{ResetDisabled: true}); err != nil {
 		t.Fatal(err)
 	}
-	if rec := call(reset, http.MethodPost, "tok", `{}`); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "DESKTOP_RESET_DISABLED") {
-		t.Fatalf("disabled reset = %d %s", rec.Code, rec.Body.String())
+	for _, kind := range []string{"", "software", "system", "factory"} {
+		if rec := call(reset, http.MethodPost, "tok", `{"kind":"`+kind+`"}`); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "DESKTOP_RESET_DISABLED") {
+			t.Fatalf("disabled reset kind %q = %d %s", kind, rec.Code, rec.Body.String())
+		}
 	}
 	rec := call(GetUserDesktopComputerHandler(pool, identity), http.MethodGet, "tok", "")
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"reset_allowed":false`) {

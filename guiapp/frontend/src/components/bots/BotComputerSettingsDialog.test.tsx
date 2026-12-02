@@ -15,6 +15,11 @@ const action = (name: string, short: string) => ({
 const labels: BotComputerSettingsLabels = {
     heading: '设置', title: '云电脑', shared: '所有 Bot 共用',
     actions: { restart: action('重启电脑', '重启'), reset: action('重置电脑', '重置') },
+    resetKinds: {
+        software: { name: '软件重置', description: ['软件重置说明'], button: '软件重置', working: '正在软件重置…' },
+        system: { name: '系统重置', description: ['系统重置说明'], button: '系统重置', working: '正在系统重置…' },
+        factory: { name: '恢复出厂', description: ['恢复出厂说明'], button: '恢复出厂', ack: '我知道登录和主目录都会清除', working: '正在恢复出厂…' },
+    },
     resetDisabled: '管理员已关闭重置功能。',
     activeRuns: (n: number) => `${n} 个任务在运行`,
     busy: '有 Bot 正在执行任务', close: '关闭', cancel: '取消',
@@ -52,7 +57,7 @@ describe('BotComputerSettingsDialog', () => {
         expect(screen.getByTestId('bot-computer-confirm-restart')).toBeTruthy();
         expect(screen.getByText('重启电脑说明一')).toBeTruthy();
         fireEvent.click(screen.getByTestId('bot-computer-confirm-restart-go'));
-        expect(onRun).toHaveBeenCalledWith('restart', false);
+        expect(onRun).toHaveBeenCalledWith('restart', false, undefined);
     });
 
     it('reset needs the acknowledgement and is danger-styled', () => {
@@ -61,11 +66,46 @@ describe('BotComputerSettingsDialog', () => {
         fireEvent.click(screen.getByTestId('bot-computer-reset'));
         expect(screen.getByText('2 个任务在运行')).toBeTruthy();
         const go = screen.getByTestId('bot-computer-confirm-reset-go') as HTMLButtonElement;
+        // Software is the default kind and needs no extra acknowledgement.
+        expect(go.disabled).toBe(false);
+        fireEvent.click(go);
+        expect(onRun).toHaveBeenCalledWith('reset', false, 'software');
+    });
+
+    // The three reset kinds are a mutually exclusive choice on the confirm
+    // step; only factory needs the explicit acknowledgement checkbox, and
+    // switching kinds drops a stale acknowledgement.
+    it('offers the three reset kinds and runs the selected one', () => {
+        const { onRun } = renderDialog();
+        fireEvent.click(screen.getByTestId('bot-computer-reset'));
+        expect(screen.getByTestId('bot-computer-reset-kinds')).toBeTruthy();
+        expect(screen.getByTestId('bot-computer-confirm-reset-go').textContent).toBe('软件重置');
+
+        // System: one click, no acknowledgement needed.
+        fireEvent.click(screen.getByTestId('bot-computer-reset-kind-system'));
+        expect(screen.getByText('系统重置说明')).toBeTruthy();
+        fireEvent.click(screen.getByTestId('bot-computer-confirm-reset-go'));
+        expect(onRun).toHaveBeenCalledWith('reset', false, 'system');
+
+        // Factory: the checkbox gates the button and its text warns.
+        fireEvent.click(screen.getByTestId('bot-computer-reset'));
+        fireEvent.click(screen.getByTestId('bot-computer-reset-kind-factory'));
+        const go = screen.getByTestId('bot-computer-confirm-reset-go') as HTMLButtonElement;
         expect(go.disabled).toBe(true);
+        expect(screen.getByTestId('bot-computer-reset-ack').nextElementSibling?.textContent).toBe('我知道登录和主目录都会清除');
         fireEvent.click(screen.getByTestId('bot-computer-reset-ack'));
         expect(go.disabled).toBe(false);
         fireEvent.click(go);
-        expect(onRun).toHaveBeenCalledWith('reset', false);
+        expect(onRun).toHaveBeenCalledWith('reset', false, 'factory');
+    });
+
+    // Restart never carries a kind, even though the type allows it.
+    it('restart confirm does not show the reset kind choice', () => {
+        const { onRun } = renderDialog();
+        fireEvent.click(screen.getByTestId('bot-computer-restart'));
+        expect(screen.queryByTestId('bot-computer-reset-kinds')).toBeNull();
+        fireEvent.click(screen.getByTestId('bot-computer-confirm-restart-go'));
+        expect(onRun).toHaveBeenCalledWith('restart', false, undefined);
     });
 
     // The result banner belongs to the action that just finished. Asking a new
@@ -98,7 +138,7 @@ describe('BotComputerSettingsDialog', () => {
         const { onRun, rerender } = renderDialog({ busy: 'restart' });
         expect(screen.getByTestId('bot-computer-busy')).toBeTruthy();
         fireEvent.click(screen.getByText('中断任务并重启电脑'));
-        expect(onRun).toHaveBeenCalledWith('restart', true);
+        expect(onRun).toHaveBeenCalledWith('restart', true, undefined);
         rerender(
             <BotComputerSettingsDialog labels={labels} state={{ ...base, reset_allowed: false }} working={null} busy={null} notice="" onClose={() => {}} onRun={onRun} onCancelConfirm={() => {}} />,
         );
