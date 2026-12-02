@@ -2316,6 +2316,45 @@ shared 适配层（或确认由 corelib loop 钩子承载），每项配对照�
 **碰撞警告**：`goal_continuation.go`/`semantic_tool_routing.go`/`im_entry_execution.go`
 是用户活跃 WIP（IDE 打开+测试在改），移植前需与用户确认分工。
 
+**移植与复审闭环（2026-12-03，commits 29f03c92..41d53cf1）**：
+
+四类缺口已全部移植到 shared 适配层/corelib 钩子并配对照测试
+（`guiapp/im_agent_loop_shared_workflow_pilot_test.go`）。随后六轮静态 review
+实锤并修复的深层缺口，按类别归档：
+
+- **outcome 错分类**：semantic DAG 投影对 prose 文本分类而非用 executor 结构化
+  outcome（假成功两个方向）；`delegate_task` 经 string-only adapter 丢失结构化
+  outcome。修复：detailed execution boundary 保留结构化 outcome，DAG 投影在文本
+  未被后处理改写时以结构化 outcome 为权威。
+- **owner/contract 泄漏**：failure replan 丢失 workflow owner；need mutation
+  链（named pins/contract graft/provider discovery）在 residue clamp 后重开
+  mutation need——closed contract 必须在所有 mutation 之后终态重置。
+- **执行门禁绕过**：semantic trusted adapter/discovery extension/chat-task host
+  dispatch/非 epoch grant/journaled 路径均绕过参数级 workflow gate——全部补齐到
+  grant consume 之前。
+- **停机决策归属**（最难审清的区域，连续两轮自我修正）：
+  1. corelib prose-stop 顺序 RequiredEffectGuard→deliverables→checklist→routed-work，
+     implementation 的 closed contract 唯一 required need 就是 delegate 本身——
+     模型不委派则 RequiredEffectGuard 静默 continue 两次硬退，纠偏阶梯成死代码；
+  2. 终结失败后硬退会吞噬诚实失败报告——legacy 语义是 finalize（失败已持久化在
+     outcome record/DAG）。结论：implementation 相位的 stop 决策端到端归
+     routed-work 阶梯，RequiredEffectUnsettled 在该相位整体让位；
+  3. 迭代预算耗尽+零 nudge 边缘：`UnresolvedRoutedWork` 不得以 nudge 计数为前置，
+     否则从未委派的 turn 以普通 prose 假闭环。
+- **确认的有意偏差（非缺口）**：shared 对 complete-分类 prose 不豁免阶梯
+  （legacy line 317 的启发式完成绕过是假成功通道）；delegate grant one-shot
+  不可重试（legacy 静态 surface 允许重试）——重试应是新 turn 拿新 grant，
+  失败由相位机/verification 兜底。这两项列入 canary 观察项。
+
+**放量结论**：仍不建议 broad rollout，但静态 review 已饱和（近两轮缺口类别从
+安全绕过降级为停机边缘，且趋零）。继续静态审计边际价值耗尽，下一步必须是
+真实模型 canary，关键观察项：
+1. implementation 中模型真实调用 `delegate_task(agent="coding_workflow")`；
+2. 模型不委派时纠偏 prompt 到达且最终产出 tooling error（非 `required_effect_unsettled`）；
+3. delegate 失败后诚实报告原样交付、无二次吞噬；
+4. 无 direct mutation、无假完成、review barrier/相位转换/outcome counters 正常；
+5. one-shot 不可重试是否造成真实恢复力损失（若是，评估重试语义产品决策）。
+
 ### 建议路径
 不要重起炉灶设计"统一 turn 引擎"——它已存在。正确姿势是**沿既有金丝雀基建收尾**：
 先补 shadow diff 比对 → 逐项消除 ineligible 类别（workflow pilot 先行）→ 百分比放量 →
