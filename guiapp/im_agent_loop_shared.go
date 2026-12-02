@@ -9121,14 +9121,28 @@ func (c *sharedAgentLoopCallbacks) executeBoundSemanticSelectionCanonicalWithCon
 	// suppresses its own copy so generate_pdf is not announced twice.
 	c.emitSemanticSelectionProgress(selection, string(canonicalArgs.CanonicalJSON))
 	result := c.executeBoundSemanticAdapterCanonical(selection, canonicalArgs, coordinated)
-	if semanticSelectionFailed(result) {
+	// A legacy-bound adapter already produced a structured executor outcome
+	// inside executeToolWithoutSemanticSurface; the string-only boundary
+	// drops it. When the projected text is still the executor's own return,
+	// that outcome is the authority over prose classification: a failed
+	// delegate whose child report reads like success must not complete the
+	// mutation need, and a succeeded executor quoting failure wording must
+	// not burn the grant as a failure. Post-processed text (artifact
+	// materialization, delivery rewriting) keeps the text classifier because
+	// the executor's bit no longer describes it.
+	executorOutcome, executorText, outcomeCaptured := c.peekLegacyToolExecutionOutcome(selection.AdapterName)
+	structured := outcomeCaptured && result == executorText
+	if structured && executorOutcome == toolOutcomeFailed {
+		return tool.SelectionExecutionResult{Result: result, Succeeded: false, ReasonCode: "selection_execution_failed"}
+	}
+	if !(structured && executorOutcome == toolOutcomeSucceeded) && semanticSelectionFailed(result) {
 		return tool.SelectionExecutionResult{Result: result, Succeeded: false, ReasonCode: "selection_execution_failed"}
 	}
 	// Checked before the awaiting-receipt branch on purpose: an adapter that
 	// reports an indeterminate outcome must not have that answer upgraded into
 	// "a receipt is still coming", which would leave the plan waiting for
 	// evidence no one is going to produce.
-	if semanticSelectionOutcomeUnknown(result) {
+	if !(structured && executorOutcome == toolOutcomeSucceeded) && semanticSelectionOutcomeUnknown(result) {
 		return tool.SelectionExecutionResult{Result: result, Succeeded: false, Unknown: true, ReasonCode: "selection_execution_unknown"}
 	}
 	if semanticSelectionAwaitsReceipt(selection) || semanticSpecifiedTargetAwaitsGateway(selection, c.effectivePlatform()) {
@@ -11043,6 +11057,22 @@ func (c *sharedAgentLoopCallbacks) takeLegacyToolExecutionOutcome(name string) (
 	text = c.legacyToolOutcome.text
 	c.legacyToolOutcome = nil
 	return outcome, text, true
+}
+
+// peekLegacyToolExecutionOutcome reads the captured executor outcome without
+// consuming it. The semantic DAG projection uses it to agree with the
+// loop-level outcome on the same execution; the outer execution boundary
+// still consumes the capture for its own override.
+func (c *sharedAgentLoopCallbacks) peekLegacyToolExecutionOutcome(name string) (outcome toolOutcome, text string, captured bool) {
+	if c == nil {
+		return toolOutcomeUncertain, "", false
+	}
+	c.legacyToolOutcomeMu.Lock()
+	defer c.legacyToolOutcomeMu.Unlock()
+	if c.legacyToolOutcome == nil || c.legacyToolOutcome.name != strings.TrimSpace(name) {
+		return toolOutcomeUncertain, "", false
+	}
+	return c.legacyToolOutcome.outcome, c.legacyToolOutcome.text, true
 }
 
 // applyLegacyToolExecutionOutcome restores the structured success bit that the

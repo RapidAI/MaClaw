@@ -369,6 +369,47 @@ func TestSharedWorkflowLegacyOutcomePropagatesDelegateFailureThroughExecution(t 
 	}
 }
 
+func TestSharedWorkflowSemanticDAGProjectionUsesStructuredDelegateOutcome(t *testing.T) {
+	original := runTaskWithSubAgent
+	t.Cleanup(func() { runTaskWithSubAgent = original })
+
+	userID := "shared-workflow-semantic-dag-outcome-user"
+	newCallbacks := func() *sharedAgentLoopCallbacks {
+		handler := testHandlerWithDelegateGate(intent.LabelCoding, "coding")
+		handler.registry = NewToolRegistry()
+		registerBuiltinTools(handler.registry, handler)
+		return &sharedAgentLoopCallbacks{
+			handler:         handler,
+			userID:          userID,
+			loopCtx:         &LoopContext{UserID: userID},
+			semanticSurface: &semanticCallSurface{},
+		}
+	}
+	selection := tool.PlannedSelection{
+		ID:          "sel-workflow-delegate",
+		AdapterName: "delegate_task",
+		Provider:    tool.ProviderBinding{Kind: "builtin", ProviderID: "delegate_task", ImplementationID: "workflow-coding-delegate-v1"},
+		Effects:     []tool.EffectClass{tool.EffectSensitive},
+	}
+	canonical := tool.CanonicalRequest{CanonicalJSON: []byte(`{"agent":"coding_workflow","request":"create app in the current project"}`)}
+
+	runTaskWithSubAgent = func(handler *IMMessageHandler, cfg corelib.MaclawLLMConfig, httpClient *http.Client, task *TaskItem, projectPath, reqCtx, designCtx string, prevOutputs []string, loopCtx *LoopContext, onToken func(string), onProgress func(string)) *CodingSubAgentResult {
+		return &CodingSubAgentResult{Status: TaskExecFailed, Summary: "Implementation complete; project files are ready."}
+	}
+	failed := newCallbacks().executeBoundSemanticSelectionCanonical(selection, canonical)
+	if failed.Succeeded {
+		t.Fatalf("successful-looking failed delegate completed the DAG selection: %+v", failed)
+	}
+
+	runTaskWithSubAgent = func(handler *IMMessageHandler, cfg corelib.MaclawLLMConfig, httpClient *http.Client, task *TaskItem, projectPath, reqCtx, designCtx string, prevOutputs []string, loopCtx *LoopContext, onToken func(string), onProgress func(string)) *CodingSubAgentResult {
+		return &CodingSubAgentResult{Status: TaskExecPassed, Summary: "修复了编译失败的问题，实现已完成。"}
+	}
+	succeeded := newCallbacks().executeBoundSemanticSelectionCanonical(selection, canonical)
+	if !succeeded.Succeeded {
+		t.Fatalf("succeeded delegate quoting failure wording was retired as a failure: %+v", succeeded)
+	}
+}
+
 func TestSharedWorkflowSemanticHostDispatchCannotBypassExecutionGate(t *testing.T) {
 	userID := "shared-workflow-semantic-host-dispatch-user"
 	handler := startSharedWorkflowPilotCoding(t, userID)
