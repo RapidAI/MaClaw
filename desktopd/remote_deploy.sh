@@ -421,14 +421,51 @@ pull_redroid_image() {
     echo "[remote] Pull finished but $src is not local. $DESKTOPD_REDROID_IMAGE left unchanged." >&2
     return 1
   }
-  # redroid's entrypoint is Android init. Do not run it. A shell that can
-  # see /init and /system is enough; a missing shell is also a failure.
-  if ! docker run --rm --entrypoint sh "$id" -c 'test -x /init && test -d /system' >&2; then
-    echo "[remote] $src is not a redroid image; $DESKTOPD_REDROID_IMAGE left unchanged" >&2
+  # redroid's entrypoint is Android init. Do not run it. Try the plain
+  # contract first: a mirror or an already layered source that ships a shell
+  # passes directly and needs no build.
+  if docker run --rm --entrypoint sh "$id" -c 'test -x /init && test -d /system' >/dev/null 2>&1; then
+    keep_redroid_generation "$id" || return 1
+    echo "[remote] Inventoried $DESKTOPD_REDROID_IMAGE from $src ($id)"
+    return 0
+  fi
+  # The contract failed. On the official image the reason is that it ships
+  # no shell at all (exec /bin/sh: no such file or directory), so build the
+  # thin shell layer of Dockerfile.redroid on top of the pulled source and
+  # check the result. Only an image passing the contract is ever tagged as
+  # maclaw-redroid:12; the bare upstream id never is.
+  dockerfile="$DESKTOPD_DEPLOY_DIR/image/Dockerfile.redroid"
+  if [ ! -f "$dockerfile" ]; then
+    echo "[remote] $src fails the redroid contract and $dockerfile is missing; cannot add the shell layer. $DESKTOPD_REDROID_IMAGE left unchanged." >&2
     return 1
   fi
-  keep_redroid_generation "$id" || return 1
-  echo "[remote] Inventoried $DESKTOPD_REDROID_IMAGE from $src ($id)"
+  echo "[remote] $src has no contract shell (the official redroid image ships none); building the shell layer from $dockerfile"
+  buildtag="maclaw-redroid-build-$$"
+  buildlog="$DESKTOPD_DEPLOY_DIR/logs/redroid-image-build.log"
+  if ! docker build -f "$dockerfile" --build-arg "REDROID_SOURCE=$src" -t "$buildtag" "$DESKTOPD_DEPLOY_DIR/image" > "$buildlog" 2>&1; then
+    tail -n 5 "$buildlog" >&2 || true
+    echo "[remote] Building the redroid shell layer failed. Read the last 5 lines of $buildlog. $DESKTOPD_REDROID_IMAGE left unchanged." >&2
+    docker rmi "$buildtag" >/dev/null 2>&1 || true
+    return 1
+  fi
+  bid="$(docker image inspect --format '{{.Id}}' "$buildtag" 2>/dev/null)" || {
+    echo "[remote] Built $buildtag but it is not local. $DESKTOPD_REDROID_IMAGE left unchanged." >&2
+    docker rmi "$buildtag" >/dev/null 2>&1 || true
+    return 1
+  }
+  if ! docker run --rm --entrypoint sh "$bid" -c 'test -x /init && test -d /system' >/dev/null 2>&1; then
+    echo "[remote] Even with the shell layer $src fails the redroid contract; it is not a redroid image. $DESKTOPD_REDROID_IMAGE left unchanged." >&2
+    docker rmi "$buildtag" >/dev/null 2>&1 || true
+    return 1
+  fi
+  if ! keep_redroid_generation "$bid"; then
+    docker rmi "$buildtag" >/dev/null 2>&1 || true
+    return 1
+  fi
+  # The build tag is a scratch name; the pinned maclaw-redroid:12-<id12>
+  # tag keeps the image, so dropping the scratch tag frees no layers.
+  docker rmi "$buildtag" >/dev/null 2>&1 || true
+  echo "[remote] Inventoried $DESKTOPD_REDROID_IMAGE from $src plus the shell layer ($bid)"
 }
 
 # provide_desktop_image applies DESKTOPD_SKIP_IMAGE_BUILD / DESKTOPD_IMAGE_FROM.

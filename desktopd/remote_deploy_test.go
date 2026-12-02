@@ -47,3 +47,47 @@ func TestRemoteDeployKeepsPresentRedroidImage(t *testing.T) {
 		t.Fatal("explicit redroid source is not inventoried into DESKTOPD_IMAGE_SOURCE")
 	}
 }
+
+// The official redroid image has no shell, so its contract check cannot
+// even start. pull_redroid_image must try the contract first, then build
+// the shell thin layer and re-check; an upstream that never passes the
+// contract must never be tagged as maclaw-redroid:12.
+func TestRemoteDeployBuildsShellLayerForShellLessUpstream(t *testing.T) {
+	raw, err := os.ReadFile("remote_deploy.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	start := strings.Index(text, "pull_redroid_image() {")
+	end := strings.Index(text, "provide_desktop_image() {")
+	if start < 0 || end < start {
+		t.Fatal("pull_redroid_image is missing")
+	}
+	body := text[start:end]
+	check := strings.Index(body, `docker run --rm --entrypoint sh "$id" -c 'test -x /init && test -d /system'`)
+	build := strings.Index(body, `docker build`)
+	df := strings.Index(body, `Dockerfile.redroid`)
+	if check < 0 {
+		t.Fatal("the direct contract check on the pulled id is missing")
+	}
+	if build < 0 || df < 0 || df > build {
+		t.Fatal("the shell thin layer build of Dockerfile.redroid is missing")
+	}
+	if check > build {
+		t.Fatal("the contract must be tried on the pulled image before building the thin layer")
+	}
+	if !strings.Contains(body, `REDROID_SOURCE="$src"`) && !strings.Contains(body, `"REDROID_SOURCE=$src"`) {
+		t.Fatal("the thin layer build must use the pulled source as its base")
+	}
+	// The local name is only ever tagged inside keep_redroid_generation,
+	// which runs after a passed contract check. There must be no second,
+	// unchecked tagging of the bare upstream id.
+	if strings.Contains(body, `docker tag "$id" "$DESKTOPD_REDROID_IMAGE"`) {
+		t.Fatal("pull_redroid_image must not tag the local name itself; only the contract-passed generation is tagged")
+	}
+	// Every failure path returns before a tag: the bare upstream id must
+	// not become maclaw-redroid:12 when the contract or the build fails.
+	if !strings.Contains(body, "left unchanged") {
+		t.Fatal("failure paths must leave the existing image unchanged")
+	}
+}

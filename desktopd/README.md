@@ -44,7 +44,7 @@ Linux/macOS 上用 `deploy/linux/rollout_desktop_gui2.sh`(编译、打包、断�
 | `DESKTOPD_UPSTREAM_PROXY_APPLY` | `1` 时写 dockerd 的 systemd drop-in 并重启 docker；只影响构建参数与桌面容器时不需要设置 |
 | `DESKTOPD_UPSTREAM_PROXY_NO_PROXY` | 覆盖默认 no-proxy 列表 |
 | `DESKTOPD_DESKTOP_PROXY_URL` | 消费端：注入桌面容器的代理 URL（`http://<网桥网关>:<端口>`，如 `http://172.17.0.1:18083`）；desktopd 据此在本机网桥地址上开免鉴权监听 |
-| `DESKTOPD_IMAGE_SOURCE` | 本机缺少 `maclaw-gui:2` 时拉取的公开镜像,默认 `ghcr.io/rapidai/maclaw-gui:2`;可写 `@sha256:` digest;`off` 关闭。已有的本地镜像从不被拉取覆盖 |
+| `DESKTOPD_IMAGE_SOURCE` | 本机缺少 `maclaw-gui:2` 时拉取的公开镜像,默认 `ghcr.io/rapidai/maclaw-gui:2`;可写 `@sha256:` digest;`off` 关闭。已有的本地镜像从不被拉取覆盖。`maclaw-redroid:12` 在同一份清单里登记自己的源(默认上游 redroid Android 12 镜像),见下文「Android 镜像 maclaw-redroid:12」 |
 | `DESKTOPD_IMAGE_PULL_TIMEOUT` | 上面那次拉取的超时,默认 `30m` |
 
 全部变量的示例见 [`deploy/desktopd.env.example`](deploy/desktopd.env.example)。
@@ -100,6 +100,37 @@ systemd 单元、默认构建镜像，并把 supervisor 拷进每个 `maclaw-des
 - `close_range_shim.c` 是 LD_PRELOAD 垫片:Docker 20.10 + 旧 libseccomp 对
   `close_range` 返回 EPERM,GLib 2.74 因此无法启动子进程(XFCE 起不来);垫片把
   EPERM 改成 ENOSYS 让 GLib 走回退路径。升级 Docker/libseccomp 后可去掉。
+
+## Android 镜像 maclaw-redroid:12
+
+Android 桌面(redroid Android 12 容器)用的本地镜像是 `maclaw-redroid:12`,它的
+契约与 Linux 桌面完全不同:entrypoint 是 Android `/init`,检查只要求 `/init` 可执行
+且 `/system` 存在(`test -x /init && test -d /system`),不要求任何 Linux 桌面工具。
+
+**上游官方 redroid 镜像没有任何 shell**——`/bin/sh` 不存在,契约检查的
+`docker run --entrypoint sh` 根本无法启动。因此安装/预取走三段式:
+
+1. 先对拉下来的上游 id 直接跑契约检查。自带 shell 的镜像源(mirror 或已经补过层的
+   源)直接通过,不需要构建。
+2. 失败(官方镜像的失因就是缺 shell)则用 `desktopd/image/Dockerfile.redroid` 在
+   拉下来的源之上构建一层薄薄的 busybox shell 层(只放 `/bin/sh` 与 `/usr/bin/env`,
+   Android 自身的 `/system/bin/sh` 与 entrypoint 都不受影响),对薄层新 id 再跑一次
+   同一契约检查。
+3. 只有通过契约的 id 才被 pin 成 `maclaw-redroid:12-<id12>` 并打上本地名
+   `maclaw-redroid:12`;构建失败或契约失败的裸上游 id 永远不会被 tag,现有镜像
+   原样保留。已存在的本地 `maclaw-redroid:12` 从不被拉取覆盖。
+
+这条兜底在两处对称实现:`remote_deploy.sh` 的 `pull_redroid_image`(部署目录里带
+`image/Dockerfile.redroid` 时用它构建),以及 desktopd 二进制的运行时预取
+(`pullImageFromSource`)。后者优先用工作目录下的 `image/Dockerfile.redroid`;部署目录
+没有该文件时,会把嵌入二进制的同内容 Dockerfile 写进临时目录再构建——**只部署
+desktopd 二进制的主机也能自动完成预取**。
+
+手工构建薄层(可选;base 用 `--build-arg` 覆盖):
+
+```sh
+docker build -f desktopd/image/Dockerfile.redroid -t maclaw-redroid:12 desktopd/image
+```
 
 ### 从 maclaw-gui:1 迁移
 

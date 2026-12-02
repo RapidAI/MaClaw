@@ -17,6 +17,9 @@ type pullDocker struct {
 	mu        sync.Mutex
 	commands  []string
 	local     map[string]bool // local image names that exist
+	ids       map[string]string
+	noShell   map[string]bool // image ids whose /bin/sh is missing (contract cannot run)
+	buildErr  error
 	pullErr   error
 	contract  error
 	pullGate  chan struct{} // when set, pull blocks until it is closed
@@ -43,6 +46,9 @@ func (f *pullDocker) run(ctx context.Context, args ...string) (string, error) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		if f.local[image] {
+			if id := f.ids[image]; id != "" {
+				return id, nil
+			}
 			return "sha256:" + strings.Repeat("a", 12), nil
 		}
 		return "", errString("Error: No such image: " + image)
@@ -69,10 +75,41 @@ func (f *pullDocker) run(ctx context.Context, args ...string) (string, error) {
 		}
 		return "", nil
 	case args[0] == "run":
+		// run --rm --entrypoint sh <id> -c <script>: a shell-less image id
+		// cannot even start the entrypoint, like the official redroid image.
+		f.mu.Lock()
+		shellLess := len(args) > 4 && f.noShell[args[4]]
+		f.mu.Unlock()
+		if shellLess {
+			return "", errString(`docker: Error response from daemon: failed to create task: exec: "sh": executable file not found in $PATH`)
+		}
 		return "missing startxfce4", f.contract
+	case args[0] == "build":
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.buildErr != nil {
+			return "build output", f.buildErr
+		}
+		tag := args[len(args)-2]
+		for i, a := range args {
+			if a == "-t" && i+1 < len(args) {
+				tag = args[i+1]
+			}
+		}
+		f.local[tag] = true
+		if f.ids == nil {
+			f.ids = map[string]string{}
+		}
+		f.ids[tag] = "sha256:" + strings.Repeat("b", 12)
+		return "", nil
 	case args[0] == "tag":
 		f.mu.Lock()
 		f.local[args[2]] = true
+		if f.ids != nil {
+			if id := f.ids[args[1]]; id != "" {
+				f.ids[args[2]] = id
+			}
+		}
 		f.mu.Unlock()
 		return "", nil
 	case args[0] == "rmi":
@@ -410,5 +447,94 @@ func TestPresentRedroidImageIsNotReplaced(t *testing.T) {
 	}
 	if f.has("pull") || f.has("tag") || f.has("rmi") {
 		t.Fatalf("present redroid image was replaced: %v", f.commands)
+	}
+}
+
+func redroidService(f *pullDocker) *Service {
+	return &Service{Run: f.run, ImageSources: map[string]string{
+		desktop.RedroidImage: DefaultRedroidImageSource,
+	}, ImagePullTimeout: time.Minute}
+}
+
+func TestShellLessUpstreamIsNeverTaggedAsRedroid(t *testing.T) {
+	f := newPullDocker()
+	// The official redroid image has no /bin/sh at all: the contract check
+	// cannot even start on the pulled upstream id.
+	f.noShell = map[string]bool{"sha256:" + strings.Repeat("a", 12): true}
+	f.buildErr = errString("build failed")
+	err := redroidService(f).installImage(context.Background(), desktop.RedroidImage)
+	if err == nil {
+		t.Fatal("a shell-less upstream whose layer build fails was accepted")
+	}
+	for _, line := range f.commands {
+		if strings.HasPrefix(line, "tag ") && strings.Contains(line, desktop.RedroidImage) {
+			t.Fatalf("shell-less upstream was tagged as %s: %v", desktop.RedroidImage, f.commands)
+		}
+	}
+	if !f.has("build") {
+		t.Fatalf("the shell thin layer was never built: %v", f.commands)
+	}
+}
+
+func TestShellLayerBuildPassesContractAndIsTagged(t *testing.T) {
+	f := newPullDocker()
+	f.noShell = map[string]bool{"sha256:" + strings.Repeat("a", 12): true}
+	if err := redroidService(f).installImage(context.Background(), desktop.RedroidImage); err != nil {
+		t.Fatal(err)
+	}
+	layer := "sha256:" + strings.Repeat("b", 12)
+	// The thin-layer build must use the pulled source as its base and the
+	// new id must pass the redroid contract before any tag.
+	if !f.has("build -f ") {
+		t.Fatalf("shell thin layer was not built: %v", f.commands)
+	}
+	joined := strings.Join(f.commands, "\n")
+	if !strings.Contains(joined, "REDROID_SOURCE="+DefaultRedroidImageSource) {
+		t.Fatalf("thin layer was not based on the pulled source: %s", joined)
+	}
+	if !f.has("run --rm --entrypoint sh " + layer) {
+		t.Fatalf("thin-layer id was never contract-checked: %v", f.commands)
+	}
+	// Only the thin-layer id may be tagged, never the shell-less upstream.
+	if f.has("tag sha256:"+strings.Repeat("a", 12)) {
+		t.Fatalf("the bare shell-less upstream id was tagged: %v", f.commands)
+	}
+	if !f.has("tag "+layer+" maclaw-redroid:12-"+strings.Repeat("b", 12)) {
+		t.Fatalf("thin-layer generation was not pinned: %v", f.commands)
+	}
+	if !f.has("tag " + layer + " " + desktop.RedroidImage) {
+		t.Fatalf("thin-layer id was not tagged as the local name: %v", f.commands)
+	}
+	// Pin before the local name, same order as the direct pull path.
+	pinAt, localAt := -1, -1
+	for i, line := range f.commands {
+		if strings.HasPrefix(line, "tag "+layer+" maclaw-redroid:12-") {
+			pinAt = i
+		}
+		if line == "tag "+layer+" "+desktop.RedroidImage {
+			localAt = i
+		}
+	}
+	if pinAt < 0 || localAt < 0 || pinAt > localAt {
+		t.Fatalf("generation pin must precede the local name: %v", f.commands)
+	}
+	// The temporary build tag is dropped afterwards.
+	if !f.has("rmi maclaw-redroid-build:") {
+		t.Fatalf("temporary build tag was not removed: %v", f.commands)
+	}
+}
+
+func TestShellLayerFailingTheContractIsNotTagged(t *testing.T) {
+	f := newPullDocker()
+	f.noShell = map[string]bool{"sha256:" + strings.Repeat("a", 12): true}
+	// The thin layer builds, but its own contract check fails: not a redroid
+	// base at all. Nothing may be tagged.
+	f.contract = errString("exit status 1")
+	err := redroidService(f).installImage(context.Background(), desktop.RedroidImage)
+	if err == nil || !strings.Contains(err.Error(), "contract") {
+		t.Fatalf("err = %v", err)
+	}
+	if f.has("tag") {
+		t.Fatalf("a thin layer failing the contract was tagged: %v", f.commands)
 	}
 }
