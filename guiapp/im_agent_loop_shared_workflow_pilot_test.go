@@ -654,7 +654,9 @@ func TestSharedWorkflowImplementationLoopLevelFailedDelegateReportFinalizes(t *t
 
 	original := runTaskWithSubAgent
 	defer func() { runTaskWithSubAgent = original }()
+	stubInvoked := false
 	runTaskWithSubAgent = func(handler *IMMessageHandler, cfg corelib.MaclawLLMConfig, httpClient *http.Client, task *TaskItem, projectPath, reqCtx, designCtx string, prevOutputs []string, loopCtx *LoopContext, onToken func(string), onProgress func(string)) *CodingSubAgentResult {
+		stubInvoked = true
 		return &CodingSubAgentResult{Status: TaskExecFailed, Summary: "implementation incomplete: compile errors remain"}
 	}
 
@@ -675,6 +677,8 @@ func TestSharedWorkflowImplementationLoopLevelFailedDelegateReportFinalizes(t *t
 	}))
 	defer server.Close()
 
+	handler.registry = NewToolRegistry()
+	registerBuiltinTools(handler.registry, handler)
 	cb := &sharedAgentLoopCallbacks{
 		handler:      handler,
 		userID:       userID,
@@ -682,7 +686,10 @@ func TestSharedWorkflowImplementationLoopLevelFailedDelegateReportFinalizes(t *t
 		llmCfg:       corelib.MaclawLLMConfig{URL: server.URL, Model: "test", Key: "k"},
 		maxIter:      30,
 		systemPrompt: "sys",
+		tools:        sharedWorkflowPilotToolCatalog(),
 	}
+	cb.applyWorkflowPolicyToVisibleTools()
+	cb.legacySurface = newLegacyToolSurfaceWithClientTools(cb.tools, nil)
 	result := agent.RunLoop(cb, "implement the project", nil, server.Client(), cb)
 	if strings.Contains(result.Error, "required_effect_unsettled") {
 		t.Fatalf("honest failure report must not hard-exit as required_effect_unsettled: %+v", result)
@@ -695,5 +702,76 @@ func TestSharedWorkflowImplementationLoopLevelFailedDelegateReportFinalizes(t *t
 	}
 	if cb.codingWorkflowDelegateDone {
 		t.Fatal("a failed handoff must not read as a successful delegation")
+	}
+	if !stubInvoked {
+		t.Fatal("the delegate must genuinely execute through the CodingSubAgent seam, not fail as an unknown tool")
+	}
+}
+
+// TestSharedWorkflowImplementationLoopLevelSuccessfulDelegateFinalizes is the
+// canary happy path at loop level: the model delegates, the handoff succeeds,
+// and the implementation summary must finalize without the ladder, the
+// unsettled guard, or any deliverable/checklist guard interfering. A
+// regression here is the worst kind — the correct workflow behaving as a
+// failure.
+func TestSharedWorkflowImplementationLoopLevelSuccessfulDelegateFinalizes(t *testing.T) {
+	userID := "shared-workflow-loop-success-delegate-user"
+	handler := startSharedWorkflowPilotCoding(t, userID)
+	handler.app.unifiedClassifier = testHandlerWithDelegateGate(intent.LabelCoding, "coding").app.unifiedClassifier
+	wf := handler.getWorkflowV2()
+	if wf == nil || wf.machine == nil {
+		t.Fatal("workflow V2 machine should be available")
+	}
+	wf.machine.SetActivePhaseForTest(userID, 3)
+
+	original := runTaskWithSubAgent
+	defer func() { runTaskWithSubAgent = original }()
+	runTaskWithSubAgent = func(handler *IMMessageHandler, cfg corelib.MaclawLLMConfig, httpClient *http.Client, task *TaskItem, projectPath, reqCtx, designCtx string, prevOutputs []string, loopCtx *LoopContext, onToken func(string), onProgress func(string)) *CodingSubAgentResult {
+		return &CodingSubAgentResult{Status: TaskExecPassed, Summary: "implementation complete: all tasks pass verification"}
+	}
+
+	var mu sync.Mutex
+	callCount := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		callCount++
+		n := callCount
+		mu.Unlock()
+		if n == 1 {
+			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"delegating","tool_calls":[{"id":"tc1","type":"function","function":{"name":"delegate_task","arguments":"{\"agent\":\"coding_workflow\",\"request\":\"implement it\"}"}}]},"finish_reason":"tool_calls"}]}`)
+			return
+		}
+		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"Implementation complete: the coding agent finished all approved tasks and verification passes."},"finish_reason":"stop"}]}`)
+	}))
+	defer server.Close()
+
+	handler.registry = NewToolRegistry()
+	registerBuiltinTools(handler.registry, handler)
+	cb := &sharedAgentLoopCallbacks{
+		handler:      handler,
+		userID:       userID,
+		loopCtx:      &LoopContext{WorkflowAgentLoop: true},
+		llmCfg:       corelib.MaclawLLMConfig{URL: server.URL, Model: "test", Key: "k"},
+		maxIter:      30,
+		systemPrompt: "sys",
+		tools:        sharedWorkflowPilotToolCatalog(),
+	}
+	cb.applyWorkflowPolicyToVisibleTools()
+	cb.legacySurface = newLegacyToolSurfaceWithClientTools(cb.tools, nil)
+	result := agent.RunLoop(cb, "implement the project", nil, server.Client(), cb)
+	if result.HardExit || result.Error != "" {
+		t.Fatalf("a successful implementation turn must finalize cleanly, got %+v", result)
+	}
+	if !strings.Contains(result.Text, "Implementation complete") {
+		t.Fatalf("the implementation summary must be the turn answer, got %q", result.Text)
+	}
+	if !cb.codingWorkflowDelegateDone {
+		t.Fatal("successful handoff must reach the guard release")
+	}
+	if cb.codingWorkflowDelegateFailed {
+		t.Fatal("a successful handoff must not read as failed")
+	}
+	if result.ToolCalls != 1 {
+		t.Fatalf("exactly one delegate execution expected, got %d", result.ToolCalls)
 	}
 }
