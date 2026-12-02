@@ -331,6 +331,15 @@ func (h *IMMessageHandler) sshConnect(args map[string]interface{}) string {
 // findRunningSSHSession admits the session this owner, endpoint, and
 // host-key policy already has. An open PTY wins. A terminal session still
 // in the manager is that same id when nothing open matches. It does not dial.
+func (h *IMMessageHandler) findRunningSSHSession(mgr interface {
+	List() []*remote.SSHManagedSession
+}, hostID, label, ownerID, requestedPin string, capture bool) *remote.SSHManagedSession {
+	if mgr == nil {
+		return nil
+	}
+	return remote.SelectReusableSSHSession(mgr.List(), hostID, label, ownerID, requestedPin, capture)
+}
+
 
 // sshBoundSituationSessionIDs lists up to three live session ids this
 // principal would bind. The situation prompt and the catalog read the same

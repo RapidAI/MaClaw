@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib"
+	"github.com/RapidAI/CodeClaw/corelib/agent/sshtool"
 	"github.com/RapidAI/CodeClaw/corelib/agentservice"
 	"github.com/RapidAI/CodeClaw/corelib/configfile"
 	"github.com/RapidAI/CodeClaw/corelib/remote"
@@ -3260,6 +3261,32 @@ func (e *SkillExecutor) ensureSSHManager() *remote.SSHSessionManager {
 	return e.sshMgr
 }
 
+// sshToolDeps builds the shared-core dependency set for skill-runner SSH
+// steps. The action implementations live in corelib/agent/sshtool, shared
+// with the IM agent loop, MaClawSrv and the TUI; the skill executor only
+// wires its owner scope and panel refresh events.
+func (e *SkillExecutor) sshToolDeps(ownerID string) sshtool.SSHToolDeps {
+	refresh := func() {
+		if e.app != nil {
+			e.app.emitEvent("background-loops-changed")
+		}
+	}
+	return sshtool.SSHToolDeps{
+		Manager:       e.ensureSSHManager(),
+		BGTaskMgr:     e.bgTaskMgr,
+		PolicyOwnerID: ownerID,
+		OnBackgroundTaskSubmitted: func(taskID, owner string) {
+			refresh()
+		},
+		OnTasksChanged: refresh,
+		OnTaskTerminal: refresh,
+	}
+}
+
+func (e *SkillExecutor) sshOwnerScope(args map[string]interface{}) (string, error) {
+	return skillSSHRuntimeOwner(args)
+}
+
 func (e *SkillExecutor) executeSSHStep(args map[string]interface{}) (string, error) {
 	actionText, _ := args["action"].(string)
 	action := classifySSHToolAction(actionText)
@@ -3292,94 +3319,26 @@ func (e *SkillExecutor) executeSSHStep(args map[string]interface{}) (string, err
 }
 
 func (e *SkillExecutor) sshConnect(args map[string]interface{}) string {
-	mgr := e.ensureSSHManager()
-	host, _ := args["host"].(string)
-	user, _ := args["user"].(string)
-	label, _ := args["label"].(string)
-	if host == "" || user == "" {
-		return "ssh connect requires host and user"
+	ownerID, ownerErr := e.sshOwnerScope(args)
+	if ownerErr != nil {
+		return fmt.Sprintf("ssh connect failed: %v", ownerErr)
 	}
-	port := 22
-	if p, ok := args["port"].(float64); ok && p > 0 {
-		port = int(p)
+	// The skill schema aliases private_key_path for key_path; translate once
+	// so the shared core only needs the canonical spelling.
+	if sshSkillStrArg(args, "key_path") == "" {
+		if pk := sshSkillStrArg(args, "private_key_path"); pk != "" {
+			args["key_path"] = pk
+		}
 	}
-	password, _ := args["password"].(string)
-	keyPath, _ := args["key_path"].(string)
-	if keyPath == "" {
-		keyPath, _ = args["private_key_path"].(string)
-	}
-	cfg := remote.SSHHostConfig{Host: host, Port: port, User: user, Password: password, KeyPath: keyPath, Label: label}
-	spec := remote.SSHSessionSpec{HostConfig: cfg, InitialCommand: sshSkillStrArg(args, "initial_command"), Cols: 120, Rows: 40}
-	session, err := mgr.Create(spec)
-	if err != nil {
-		return fmt.Sprintf("ssh connect failed: %v", err)
-	}
-	return fmt.Sprintf("ssh connected: session_id=%s host=%s", session.ID, session.GetSummary().HostLabel)
+	return sshtool.SSHConnect(e.sshToolDeps(ownerID), args)
 }
 
 func (e *SkillExecutor) sshExec(args map[string]interface{}) string {
-	mgr := e.ensureSSHManager()
-	sessionID, _ := args["session_id"].(string)
-	command, _ := args["command"].(string)
-	if sessionID == "" || command == "" {
-		return "ssh exec requires session_id and command"
+	ownerID, ownerErr := e.sshOwnerScope(args)
+	if ownerErr != nil {
+		return fmt.Sprintf("ssh exec failed: %v", ownerErr)
 	}
-	waitSec := 5
-	if w, ok := args["wait_seconds"].(float64); ok && w > 0 {
-		waitSec = int(w)
-	}
-	if remote.IsLongRunningCommand(command) && waitSec <= 30 {
-		return e.sshExecBackground(args)
-	}
-	session, ok := mgr.Get(sessionID)
-	if !ok {
-		return fmt.Sprintf("ssh session %s not found", sessionID)
-	}
-	reconnectNote := ""
-	status, _ := mgr.GetSessionStatus(sessionID)
-	sessionDead := status == remote.SessionExited || status == remote.SessionError
-	if sessionDead {
-		if err := mgr.ReconnectByID(sessionID); err != nil {
-			return fmt.Sprintf("ssh reconnect failed: %v", err)
-		}
-		reconnectNote = "reconnected; "
-		time.Sleep(2 * time.Second)
-	}
-	linesBefore := session.LineCount()
-	handleBefore := session.PTY()
-	if sessionDead {
-		if err := mgr.WriteInput(sessionID, command); err != nil {
-			return fmt.Sprintf("%sssh write failed: %v", reconnectNote, err)
-		}
-	} else {
-		reconnected, err := mgr.WriteInputChecked(sessionID, command)
-		if err != nil {
-			return fmt.Sprintf("ssh write failed: %v", err)
-		}
-		if reconnected {
-			reconnectNote = "reconnected; "
-			time.Sleep(2 * time.Second)
-		}
-	}
-	if session.PTY() != handleBefore {
-		// A reconnect — inside WriteInputChecked or a concurrent one — swapped
-		// the PTY and cleared the preview. The captured baseline is stale.
-		linesBefore = session.LineCount()
-	}
-	if waitSec > 600 {
-		waitSec = 600
-	}
-	newLines, status := mgr.WaitForOutput(sessionID, linesBefore, time.Duration(waitSec)*time.Second)
-	output := strings.Join(newLines, "\n")
-	if output == "" {
-		output = "(no output)"
-	} else {
-		output = remote.StripLeadingCommandEcho(remote.CompactPtyOutput(output), command)
-		if output == "" {
-			output = "(no output)"
-		}
-	}
-	return projectSkillSSHResult(fmt.Sprintf("%s[%s] status: %s\n$ %s\n%s", reconnectNote, sessionID, string(status), command, output), skillRunOwnerIDFromArgs(args), "")
+	return sshtool.SSHExec(e.sshToolDeps(ownerID), args)
 }
 
 // projectSkillSSHResult keeps a short terminal preview inside the skill
@@ -3406,197 +3365,71 @@ func projectSkillSSHResult(formatted, owner, root string) string {
 }
 
 func (e *SkillExecutor) sshExecBackground(args map[string]interface{}) string {
-	mgr := e.ensureSSHManager()
-	ownerID, err := skillSSHRuntimeOwner(args)
-	if err != nil {
-		return fmt.Sprintf("ssh exec_background failed: %v", err)
+	ownerID, ownerErr := e.sshOwnerScope(args)
+	if ownerErr != nil {
+		return fmt.Sprintf("ssh exec_background failed: %v", ownerErr)
 	}
-	sessionID, _ := args["session_id"].(string)
-	command, _ := args["command"].(string)
-	taskRole, _ := args["task_role"].(string)
-	if sessionID == "" || command == "" {
-		return "ssh exec_background requires session_id and command"
-	}
-	status, _ := mgr.GetSessionStatus(sessionID)
-	if status == remote.SessionExited || status == remote.SessionError {
-		if err := mgr.ReconnectByID(sessionID); err != nil {
-			return fmt.Sprintf("ssh reconnect failed: %v", err)
-		}
-		time.Sleep(2 * time.Second)
-	}
-	task, err := e.bgTaskMgr.SubmitWithOwner(sessionID, command, taskRole, ownerID)
-	if err != nil {
-		return fmt.Sprintf("background task submit failed: %v", err)
-	}
-	if e.app != nil {
-		e.app.emitEvent("background-loops-changed")
-	}
-	return fmt.Sprintf("background task started\ntask_id: %s\nrole: %s\ncommand: %s\nlog_file: %s\npid: %s\nstatus: running", task.TaskID, task.TaskRole, task.Command, task.LogFile, task.PID)
+	return sshtool.SSHExecBackground(e.sshToolDeps(ownerID), args)
 }
 
 func (e *SkillExecutor) sshCheckTask(args map[string]interface{}) string {
-	if e.bgTaskMgr == nil {
-		return "background task manager is not initialized"
-	}
-	ownerID, ownerErr := skillSSHRuntimeOwner(args)
+	ownerID, ownerErr := e.sshOwnerScope(args)
 	if ownerErr != nil {
 		return fmt.Sprintf("check task failed: %v", ownerErr)
 	}
-	taskID, _ := args["task_id"].(string)
-	if taskID == "" {
-		return "ssh check_task requires task_id"
-	}
-	if err := authorizeSSHBackgroundTaskOwner(e.bgTaskMgr, taskID, ownerID); err != nil {
-		return fmt.Sprintf("check task failed: %v", err)
-	}
-	tailLines := 50
-	if t, ok := args["tail_lines"].(float64); ok && t > 0 {
-		tailLines = int(t)
-	}
-	result, err := e.bgTaskMgr.CheckTaskForOwner(taskID, tailLines, ownerID)
-	if err != nil {
-		return fmt.Sprintf("check task failed: %v", err)
-	}
-	if e.app != nil {
-		e.app.emitEvent("background-loops-changed")
-	}
-	return formatSSHBackgroundTaskStatus(result)
+	return sshtool.SSHCheckTask(e.sshToolDeps(ownerID), args)
 }
 
 func (e *SkillExecutor) sshWaitTask(args map[string]interface{}) string {
-	ownerID, err := skillSSHRuntimeOwner(args)
-	if err != nil {
-		return fmt.Sprintf("wait_task failed: %v", err)
+	ownerID, ownerErr := e.sshOwnerScope(args)
+	if ownerErr != nil {
+		return fmt.Sprintf("wait_task failed: %v", ownerErr)
 	}
-	return waitSSHBackgroundTaskForOwner(e.bgTaskMgr, args, ownerID, "background task manager is not initialized", "ssh wait_task requires task_id", func() {
-		if e.app != nil {
-			e.app.emitEvent("background-loops-changed")
-		}
-	})
+	return sshtool.SSHWaitTask(e.sshToolDeps(ownerID), args)
 }
 
 func (e *SkillExecutor) sshListTasks(args map[string]interface{}) string {
-	if e.bgTaskMgr == nil {
-		return "当前无后台任务"
+	ownerID, ownerErr := e.sshOwnerScope(args)
+	if ownerErr != nil {
+		return fmt.Sprintf("list tasks failed: %v", ownerErr)
 	}
-	ownerID, err := skillSSHRuntimeOwner(args)
-	if err != nil {
-		return fmt.Sprintf("list tasks failed: %v", err)
-	}
-	tasks := e.bgTaskMgr.ListTasksForOwner(ownerID)
-	if len(tasks) == 0 {
-		return "当前无后台任务"
-	}
-	rows := make([]string, 0, len(tasks))
-	for _, t := range tasks {
-		elapsed := time.Since(t.StartedAt).Round(time.Second)
-		role := strings.TrimSpace(t.TaskRole)
-		if role == "" {
-			role = "command"
-		}
-		rows = append(rows, fmt.Sprintf("  - %s | PID: %s | role: %s | status: %s | elapsed: %s\n    command: %s\n", t.TaskID, t.PID, role, t.Status, elapsed, t.Command))
-	}
-	if len(rows) == 0 {
-		return "当前无后台任务"
-	}
-	var sb strings.Builder
-	fmt.Fprintf(&sb, "background tasks: %d\n", len(rows))
-	for _, row := range rows {
-		sb.WriteString(row)
-	}
-	return sb.String()
+	return sshtool.SSHListTasks(e.sshToolDeps(ownerID))
 }
 
 func (e *SkillExecutor) sshKillTask(args map[string]interface{}) string {
-	if e.bgTaskMgr == nil {
-		return "background task manager is not initialized"
-	}
-	ownerID, ownerErr := skillSSHRuntimeOwner(args)
+	ownerID, ownerErr := e.sshOwnerScope(args)
 	if ownerErr != nil {
 		return fmt.Sprintf("kill task failed: %v", ownerErr)
 	}
-	taskID, _ := args["task_id"].(string)
-	if taskID == "" {
-		return "ssh kill_task requires task_id"
-	}
-	if err := authorizeSSHBackgroundTaskOwner(e.bgTaskMgr, taskID, ownerID); err != nil {
-		return fmt.Sprintf("kill task failed: %v", err)
-	}
-	if err := e.bgTaskMgr.KillTaskForOwner(taskID, ownerID); err != nil {
-		return fmt.Sprintf("kill task failed: %v", err)
-	}
-	if e.app != nil {
-		e.app.emitEvent("background-loops-changed")
-	}
-	return fmt.Sprintf("background task %s killed", taskID)
+	return sshtool.SSHKillTask(e.sshToolDeps(ownerID), args)
 }
 
 func (e *SkillExecutor) sshUpload(args map[string]interface{}) string {
-	mgr := e.ensureSSHManager()
-	sessionID, _ := args["session_id"].(string)
-	localPath, _ := args["local_path"].(string)
-	remotePath, _ := args["remote_path"].(string)
-	if sessionID == "" || localPath == "" || remotePath == "" {
-		return "ssh upload requires session_id, local_path, and remote_path"
+	ownerID, ownerErr := e.sshOwnerScope(args)
+	if ownerErr != nil {
+		return fmt.Sprintf("upload failed: %v", ownerErr)
 	}
-	result, err := mgr.SFTPTransfer(sessionID, "upload", localPath, remotePath)
-	if err != nil {
-		return fmt.Sprintf("upload failed: %v", err)
-	}
-	return fmt.Sprintf("uploaded %s -> %s\n%s", localPath, remotePath, result)
+	return sshtool.SSHUpload(e.sshToolDeps(ownerID), args)
 }
 
 func (e *SkillExecutor) sshDownload(args map[string]interface{}) string {
-	mgr := e.ensureSSHManager()
-	sessionID, _ := args["session_id"].(string)
-	localPath, _ := args["local_path"].(string)
-	remotePath, _ := args["remote_path"].(string)
-	if sessionID == "" || localPath == "" || remotePath == "" {
-		return "ssh download requires session_id, local_path, and remote_path"
+	ownerID, ownerErr := e.sshOwnerScope(args)
+	if ownerErr != nil {
+		return fmt.Sprintf("download failed: %v", ownerErr)
 	}
-	result, err := mgr.SFTPTransfer(sessionID, "download", localPath, remotePath)
-	if err != nil {
-		return fmt.Sprintf("download failed: %v", err)
-	}
-	return fmt.Sprintf("downloaded %s -> %s\n%s", remotePath, localPath, result)
+	return sshtool.SSHDownload(e.sshToolDeps(ownerID), args)
 }
 
 func (e *SkillExecutor) sshList() string {
-	if e.sshMgr == nil {
-		return "当前无活跃 SSH 会话"
-	}
-	sessions := e.sshMgr.List()
-	if len(sessions) == 0 {
-		return "当前无活跃 SSH 会话"
-	}
-	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("ssh sessions: %d\n", len(sessions)))
-	for _, s := range sessions {
-		summary := s.GetSummary()
-		sb.WriteString(fmt.Sprintf("  - %s | %s | status: %s\n", s.ID, summary.HostLabel, summary.Status))
-	}
-	poolStats := e.sshMgr.Pool().Stats()
-	if len(poolStats) > 0 {
-		sb.WriteString("connection pool:\n")
-		for hostID, ref := range poolStats {
-			sb.WriteString(fmt.Sprintf("  - %s (refs: %d)\n", hostID, ref))
-		}
-	}
-	return sb.String()
+	return sshtool.SSHList(e.sshToolDeps(""))
 }
 
 func (e *SkillExecutor) sshClose(args map[string]interface{}) string {
-	if e.sshMgr == nil {
-		return "ssh manager is not initialized"
+	ownerID, ownerErr := e.sshOwnerScope(args)
+	if ownerErr != nil {
+		return fmt.Sprintf("close ssh session failed: %v", ownerErr)
 	}
-	sessionID, _ := args["session_id"].(string)
-	if sessionID == "" {
-		return "ssh close requires session_id"
-	}
-	if err := e.sshMgr.Kill(sessionID); err != nil {
-		return fmt.Sprintf("close ssh session failed: %v", err)
-	}
-	return fmt.Sprintf("ssh session %s closed", sessionID)
+	return sshtool.SSHClose(e.sshToolDeps(ownerID), args)
 }
 func sshSkillStrArg(args map[string]interface{}, key string) string {
 	s, _ := args[key].(string)
