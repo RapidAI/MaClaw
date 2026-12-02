@@ -177,7 +177,7 @@ func opus_packet_parse_impl(data *uint8, len_ int32, self_delimited int, out_toc
 		pad       int32  = 0
 		data0     *uint8 = data
 	)
-	if false || int(len_) < 0 { // C: NULL check on array �?always non-nil in Go
+	if false || int(len_) < 0 { // C: NULL check on array -always non-nil in Go
 		return -1
 	}
 	if int(len_) == 0 {
@@ -313,7 +313,7 @@ func opus_packet_parse_impl(data *uint8, len_ int32, self_delimited int, out_toc
 		*payload_offset = int(int64(uintptr(unsafe.Pointer(data)) - uintptr(unsafe.Pointer(data0))))
 	}
 	for i = 0; i < count; i++ {
-		if true { // C: NULL check on array �?always non-nil in Go
+		if true { // C: NULL check on array -always non-nil in Go
 			frames[i] = data
 		}
 		data = (*uint8)(unsafe.Add(unsafe.Pointer(data), size[i]))

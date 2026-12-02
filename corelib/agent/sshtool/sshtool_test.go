@@ -175,7 +175,7 @@ func TestFormatSSHBackgroundTaskStatusKeepsLogForProjection(t *testing.T) {
 	if !strings.Contains(formatted, "SENTINEL_LOG_MIDDLE") {
 		t.Fatal("background log middle was dropped before projection")
 	}
-	if strings.ContainsRune(formatted, '�') {
+	if strings.ContainsRune(formatted, '\uFFFD') {
 		t.Fatal("formatted output contains a replacement rune")
 	}
 }
