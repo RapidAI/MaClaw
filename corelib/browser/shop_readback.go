@@ -133,6 +133,15 @@ func shopStripFilterTabs(text string) string {
 	return shopTabClusterRe.ReplaceAllString(text, " ")
 }
 
+// shopPaymentPendingRe mirrors the page-flag scanner's paymentPendingText:
+// cashier chrome (payment-method offers, countdowns, pay verbs) means money
+// has not moved yet, however celebratory the submit banner reads. A cashier
+// page often carries 订单提交成功 next to 微信支付 without the literal 待付款
+// (JD bot1 review, 2026-12-03): without this guard the readback evidence
+// closes the payment episode as succeeded while the person is still looking
+// at the payment options.
+var shopPaymentPendingRe = regexp.MustCompile(`(?i)待付款|等待付款|去支付|去付款|立即付款|立即支付|扫码付款|扫码支付|微信支付|支付宝支付|请支付|剩余支付时间|收银台|awaiting payment|complete (your )?payment|pay now`)
+
 func shopPaymentStatus(text string) string {
 	switch {
 	case strings.Contains(text, "支付失败") || strings.Contains(text, "付款失败"):
@@ -143,7 +152,7 @@ func shopPaymentStatus(text string) string {
 		return "支付成功"
 	case strings.Contains(text, "等待发货") || strings.Contains(text, "待发货"):
 		return "待发货"
-	case strings.Contains(text, "待付款") || strings.Contains(text, "等待付款"):
+	case shopPaymentPendingRe.MatchString(text):
 		// Payment pending outranks bare submit success: “订单提交成功” only
 		// means the order was created, and pay-after-submit pages say it next
 		// to 待付款 before anything was paid.

@@ -358,11 +358,20 @@ func desktopAttachedBrowserSession(scope agentruntime.Scope) *browser.BrowserAge
 // episode owning it hands the desktop over; a review page the model dwells
 // on without submitting escalates to the typed confirmation question.
 func desktopProactivePaymentHold(ctx context.Context, scope agentruntime.Scope) (desktopCheckoutApproval, bool) {
-	if !desktopPaymentEpisodeQuiet(scope) {
-		return desktopCheckoutApproval{}, false
-	}
 	page := desktopReadCheckoutPage(desktopAttachedBrowserSession(scope))
 	if strings.TrimSpace(page.Context) == "" {
+		return desktopCheckoutApproval{}, false
+	}
+	// Mechanical terminal evidence closes the episode whichever run observes
+	// it and whether or not the model ever calls shop_readback: the person
+	// pays with their own hands on their own channels, so host perception of
+	// the outcome must not depend on the model choosing the verification
+	// action. This runs before the quiet check because awaiting/verifying
+	// episodes are exactly the ones the evidence closes.
+	if status := browser.ParseShopPage(page.URL, page.Context).PaymentStatus; status != "" {
+		desktopClosePaymentEpisode(scope, desktopPaymentReadbackEvidence(browser.ShopReadback{PaymentStatus: status}), "proactive page scan payment_status")
+	}
+	if !desktopPaymentEpisodeQuiet(scope) {
 		return desktopCheckoutApproval{}, false
 	}
 	if desktopPaymentBoundaryAwaiting(page) {

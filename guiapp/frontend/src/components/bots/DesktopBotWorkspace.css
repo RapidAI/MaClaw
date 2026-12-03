@@ -3317,22 +3317,38 @@
 .desktop-bot-schedule-list {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 10px;
     margin: 0;
     padding: 0;
     list-style: none;
 }
 
+/* Shared card shell for the 任务 and 定时任务 tabs: a quiet elevated card
+   that lifts on hover. Rows are `minmax(0,1fr) auto` (body + actions); the
+   task variant below regrids to tile + body. */
 .desktop-bot-schedule {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
     gap: 8px;
     align-items: start;
     margin: 0;
-    padding: 10px 12px;
-    border: 1px solid var(--theme-border, #d9e1ec);
-    border-radius: 12px;
+    padding: 12px 14px;
+    border: 1px solid color-mix(in srgb, var(--theme-border, #d9e1ec) 85%, transparent);
+    border-radius: 14px;
     background: var(--theme-surface, #fff);
+    box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04);
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.desktop-bot-schedule:hover {
+    border-color: color-mix(in srgb, var(--mc-accent, #2f6fbc) 26%, var(--theme-border, #d9e1ec));
+    box-shadow: 0 3px 10px rgba(16, 24, 40, 0.07);
+}
+
+/* Grid items default to min-width:auto; without this a long unbreakable
+   token in the title would push past the minmax(0,1fr) track. */
+.desktop-bot-schedule__body {
+    min-width: 0;
 }
 
 .desktop-bot-schedule__name {
@@ -3344,7 +3360,7 @@
 }
 
 .desktop-bot-schedule__when {
-    margin-top: 2px;
+    margin-top: 3px;
     color: var(--theme-text-muted, #657384);
     font-size: 12px;
     line-height: 1.4;
@@ -3353,7 +3369,7 @@
 
 .desktop-bot-schedule__action {
     display: -webkit-box;
-    margin: 4px 0 0;
+    margin: 5px 0 0;
     overflow: hidden;
     color: var(--theme-text-secondary, #546479);
     font-size: 12px;
@@ -3363,43 +3379,215 @@
     -webkit-line-clamp: 3;
 }
 
-.desktop-bot-schedule__actions {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    align-items: flex-end;
-}
-
-.desktop-bot-schedule__command,
+/* Quiet danger button for the schedules tab (删除) and other text actions. */
 .desktop-bot-schedule__delete {
-    border: 0;
+    border: 1px solid color-mix(in srgb, var(--theme-danger, #b42318) 28%, transparent);
+    border-radius: 999px;
     background: transparent;
-    padding: 2px 0;
+    padding: 3px 12px;
     font: inherit;
     font-size: 12px;
     font-weight: 600;
+    color: var(--theme-danger, #b42318);
     cursor: pointer;
+    transition: background-color 0.12s ease;
 }
 
-.desktop-bot-schedule__command {
-    color: var(--mc-accent, #2f6fbc);
+.desktop-bot-schedule__delete:hover {
+    background: color-mix(in srgb, var(--theme-danger, #b42318) 9%, transparent);
 }
 
-.desktop-bot-schedule__command:disabled,
 .desktop-bot-schedule__delete:disabled {
     cursor: default;
-    opacity: 0.55;
+    opacity: 0.5;
 }
 
-.desktop-bot-schedule__delete {
+.desktop-bot-schedule__delete:focus-visible {
+    outline: 2px solid var(--theme-danger, #b42318);
+    outline-offset: 2px;
+}
+
+/* --- Task card (任务 tab): status tile + body + icon controls ---------- */
+
+.desktop-bot-task {
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 10px 12px;
+}
+
+.desktop-bot-task__tile {
+    display: grid;
+    place-items: center;
+    width: 34px;
+    height: 34px;
+    margin-top: 1px;
+    border-radius: 10px;
+    border: 1px solid color-mix(in srgb, var(--task-tone, var(--mc-accent, #2f6fbc)) 20%, transparent);
+    background: color-mix(in srgb, var(--task-tone, var(--mc-accent, #2f6fbc)) 9%, transparent);
+    color: var(--task-tone, var(--mc-accent, #2f6fbc));
+}
+
+/* Tone palette shared by the tile and the status pill: each tone tints
+   both from one custom-property pair, so a state never drifts apart. */
+.desktop-bot-task__tile.is-live,
+.desktop-bot-task__state.is-live {
+    --task-tone: var(--theme-success, #12b76a);
+}
+
+.desktop-bot-task__tile.is-working,
+.desktop-bot-task__state.is-working {
+    --task-tone: var(--mc-accent, #2f6fbc);
+}
+
+.desktop-bot-task__tile.is-attention,
+.desktop-bot-task__state.is-attention {
+    --task-tone: var(--theme-warning, #b45309);
+}
+
+.desktop-bot-task__tile.is-waiting,
+.desktop-bot-task__state.is-waiting {
+    --task-tone: color-mix(in srgb, var(--mc-accent, #2f6fbc) 62%, var(--theme-text-muted, #657384));
+}
+
+.desktop-bot-task__tile.is-muted,
+.desktop-bot-task__tile.is-off,
+.desktop-bot-task__state.is-muted,
+.desktop-bot-task__state.is-off {
+    --task-tone: var(--theme-text-muted, #657384);
+}
+
+.desktop-bot-task__tile.is-stale,
+.desktop-bot-task__state.is-stale {
+    --task-tone: var(--theme-danger, #b42318);
+}
+
+.desktop-bot-task__head {
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+}
+
+.desktop-bot-task__head .desktop-bot-schedule__name {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.desktop-bot-task__controls {
+    display: flex;
+    gap: 2px;
+    align-items: center;
+    flex: 0 0 auto;
+    margin: -2px -4px -2px 0;
+}
+
+/* Icon action buttons (pause/resume/priority/stop). The visible glyph
+   carries the meaning; title + aria-label + an sr-only span name it for
+   pointers, screen readers, and tests alike. */
+.desktop-bot-task__btn {
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--theme-text-secondary, #546479);
+    cursor: pointer;
+    transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.desktop-bot-task__btn:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--theme-text-muted, #657384) 12%, transparent);
+    color: var(--theme-text-primary, #101828);
+}
+
+.desktop-bot-task__btn.is-danger {
     color: var(--theme-danger, #b42318);
 }
 
-.desktop-bot-schedule__command:focus-visible,
-.desktop-bot-schedule__delete:focus-visible {
+.desktop-bot-task__btn.is-danger:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--theme-danger, #b42318) 10%, transparent);
+    color: var(--theme-danger, #b42318);
+}
+
+.desktop-bot-task__btn:disabled {
+    cursor: default;
+    opacity: 0.45;
+}
+
+.desktop-bot-task__btn:focus-visible,
+.desktop-bot-task__answer:focus-visible {
     outline: 2px solid var(--mc-accent, #2f6fbc);
-    outline-offset: 2px;
-    border-radius: 4px;
+    outline-offset: 1px;
+}
+
+/* The one text CTA (回答) stays a word: it asks a question only the user
+   can answer, so an icon alone would hide it. */
+.desktop-bot-task__answer {
+    padding: 3px 12px;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--mc-accent, #2f6fbc) 28%, transparent);
+    background: color-mix(in srgb, var(--mc-accent, #2f6fbc) 10%, transparent);
+    color: var(--mc-accent, #2f6fbc);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.4;
+    cursor: pointer;
+    transition: background-color 0.12s ease;
+}
+
+.desktop-bot-task__answer:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--mc-accent, #2f6fbc) 17%, transparent);
+}
+
+.desktop-bot-task__answer:disabled {
+    cursor: default;
+    opacity: 0.5;
+}
+
+.desktop-bot-task .desktop-bot-schedule__when {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    align-items: center;
+    margin-top: 5px;
+}
+
+.desktop-bot-task__state {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex: 0 0 auto;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--task-tone, var(--theme-text-muted, #657384)) 13%, var(--theme-surface, #fff));
+    color: var(--task-tone, var(--theme-text-muted, #657384));
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.4;
+    white-space: nowrap;
+}
+
+.desktop-bot-task__state i {
+    flex: 0 0 auto;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: currentColor;
+}
+
+.desktop-bot-task__state.is-live i,
+.desktop-bot-task__state.is-working i {
+    animation: desktop-bot-pulse 1.4s ease-in-out infinite;
+}
+
+.desktop-bot-task__meta {
+    color: var(--theme-text-muted, #657384);
+    font-size: 12px;
+    line-height: 1.4;
+    min-width: 0;
+    overflow-wrap: anywhere;
 }
 
 .desktop-bot-panel__sheet {
@@ -4016,7 +4204,12 @@
 }
 
 .desktop-bot-task__run {
+    padding: 1px 6px;
+    border-radius: 5px;
+    background: color-mix(in srgb, var(--theme-text-muted, #657384) 12%, transparent);
+    color: var(--theme-text-muted, #657384);
     font-family: var(--mc-font-mono, ui-monospace, monospace);
+    font-size: 11px;
     white-space: nowrap;
 }
 
@@ -6642,11 +6835,17 @@ button.desktop-bot-feed__file {
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .desktop-bot-ssh-status.is-live i {
+    .desktop-bot-ssh-status.is-live i,
+    .desktop-bot-task__state.is-live i,
+    .desktop-bot-task__state.is-working i {
         animation: none;
     }
 
-    .desktop-bot-ssh-row__btn {
+    .desktop-bot-ssh-row__btn,
+    .desktop-bot-schedule,
+    .desktop-bot-schedule__delete,
+    .desktop-bot-task__btn,
+    .desktop-bot-task__answer {
         transition: none;
     }
 }

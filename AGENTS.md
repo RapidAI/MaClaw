@@ -2525,6 +2525,27 @@ shared 适配层（或确认由 corelib loop 钩子承载），每项配对照�
   (desktop offline). Instance selection is the Hub row's `llm_mode=custom` +
   `llm_label=Kimi Code`; deliveries are deduped per instance by access token.
 
+## Desktop payment verification: evidence over protocol (v12793, 2026-12-03)
+
+- Read-only observational actions (the desktopPlanActions vocabulary: probe,
+  shop_readback, screenshot, window_list, file_read …) NEVER wait for or yield
+  to a person on the display. CDP eval and screen reads do not disturb the
+  operator; gating them behind desktopWaitForPerson/desktopBotYield deadlocked
+  payment verification whenever the takeover flag outlived the payment (JD bot1
+  run_83dbd165: person paid and handed back, takeover never cleared, every
+  action paused forever, bot re-asked for takeover instead of reporting).
+- desktopClosePaymentEpisode now accepts mechanical terminal evidence
+  (shop_readback payment_status / order-success page flag) for an episode
+  still in awaiting_user, not only for the verifying continuation run. The
+  hand-back protocol chain (button label match, CtlTakeoverEnd reaching the
+  display, desktop no longer held) is fragile exactly when the person pays on
+  a phone or hands back by typing chat text; the success page in the bot's own
+  active tab is stronger evidence than any control event. Terminal episodes
+  are still never rewritten by later familiar page text.
+- Symptom for regression hunts: repeated "pause for person reason=takeover"
+  with no "resume after" lines, plus desktop actions hitting the 90s hard
+  step timeout — the timeout was the pause, not the page probe.
+
 ## Desktop shopping boundary additions (v12787, 2026-12-03)
 
 - Shell input injection (xdotool key/click/type, ydotool, wtype, xte, xdo)

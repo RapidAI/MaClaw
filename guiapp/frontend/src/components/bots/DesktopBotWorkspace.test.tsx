@@ -3648,11 +3648,19 @@ describe('DesktopBotWorkspace', () => {
         fireEvent.click(await screen.findByText('Bot 2'));
         fireEvent.click(screen.getByTestId('desktop-bot-open-desktop'));
         fireEvent.click(await screen.findByTestId('desktop-bot-tab-tasks'));
-        expect(await screen.findByText('打开知乎发文章')).toBeTruthy();
-        expect(screen.getByText('正在打开网页')).toBeTruthy();
-        expect(screen.getByText(/进行中 · 开始 10-22 15:05/)).toBeTruthy();
-        expect(screen.getByTitle('run_a').textContent).toBe('a');
-        expect(screen.getByText(/可能已中断 · 开始 10-22 09:00/)).toBeTruthy();
+        // Status words and stamps now live in per-row pills and meta spans,
+        // so assert them inside their own row: bare-text queries collide
+        // with sibling suites that render the same stamps.
+        const taskRows = await screen.findAllByTestId('desktop-bot-task-row');
+        expect(taskRows).toHaveLength(4);
+        expect(within(taskRows[0]).getByText('打开知乎发文章')).toBeTruthy();
+        expect(within(taskRows[0]).getByText('正在打开网页')).toBeTruthy();
+        expect(within(taskRows[0]).getByText('进行中')).toBeTruthy();
+        expect(within(taskRows[0]).getByText(/开始 10-22 15:05/)).toBeTruthy();
+        expect(within(taskRows[0]).getByTitle('run_a').textContent).toBe('a');
+        expect(within(taskRows[1]).getByText('可能已中断').className).toContain('is-stale');
+        expect(within(taskRows[1]).getByText(/开始 10-22 09:00/)).toBeTruthy();
+        expect(within(taskRows[2]).getByText(/排队中/).className).toContain('is-off');
         expect(screen.getAllByText(/排队中/)).toHaveLength(2);
         expect(screen.getByTestId('desktop-bot-task-stop-run_a').textContent).toBe('停止');
         expect(screen.getByTestId('desktop-bot-task-stop-run_old').textContent).toBe('取消');
@@ -3769,13 +3777,18 @@ describe('DesktopBotWorkspace', () => {
         fireEvent.click(screen.getByTestId('desktop-bot-open-desktop'));
         fireEvent.click(await screen.findByTestId('desktop-bot-tab-tasks'));
 
-        expect(await screen.findByText('打开知乎发文章')).toBeTruthy();
-        expect(screen.getByText(/进行中 · 优先级 10 · 开始 10-22 15:05/)).toBeTruthy();
-        expect(screen.getByText('继续整理正文')).toBeTruthy();
+        const taskRows = await screen.findAllByTestId('desktop-bot-task-row');
+        expect(taskRows).toHaveLength(6);
+        expect(within(taskRows[0]).getByText('进行中').className).toContain('is-live');
+        expect(within(taskRows[0]).getByText(/优先级 10 · 开始 10-22 15:05/)).toBeTruthy();
+        expect(within(taskRows[0]).getByText('继续整理正文')).toBeTruthy();
         expect(screen.getByText('发布知乎文章')).toBeTruthy();
-        expect(screen.getByText(/等待回复 · 开始 10-22 15:10/)).toBeTruthy();
+        expect(within(taskRows[1]).getByText('等待回复').className).toContain('is-attention');
+        expect(within(taskRows[1]).getByText(/开始 10-22 15:10/)).toBeTruthy();
         expect(screen.getAllByText('现在发布，还是先保存草稿？').length).toBeGreaterThan(0);
-        expect(screen.getByText(/等待定时唤醒 · 开始 11-14 21:32 · 下次唤醒 11-15 09:00/)).toBeTruthy();
+        expect(within(taskRows[3]).getByText('已暂停').className).toContain('is-muted');
+        expect(within(taskRows[5]).getByText('等待定时唤醒').className).toContain('is-waiting');
+        expect(within(taskRows[5]).getByText(/开始 11-14 21:32 · 下次唤醒 11-15 09:00/)).toBeTruthy();
 
         fireEvent.click(screen.getByTestId('desktop-bot-task-pause-cmt_run'));
         await waitFor(() => expect(pauseCommitment).toHaveBeenCalledWith('bot_1', 'cmt_run'));

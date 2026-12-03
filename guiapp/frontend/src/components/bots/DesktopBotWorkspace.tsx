@@ -307,6 +307,84 @@ function SSHTerminalIcon() {
     );
 }
 
+// Status glyph set for the task card: the leading tile and the icon action
+// buttons share the same 16×16 line style as the SSH icons above.
+const TASK_ICON_PROPS = {
+    fill: 'none',
+    stroke: 'currentColor',
+    strokeWidth: 1.3,
+    strokeLinecap: 'round' as const,
+    strokeLinejoin: 'round' as const,
+};
+
+function TaskPlayIcon() {
+    return (
+        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
+            <path {...TASK_ICON_PROPS} d="M5.4 3.6c0-.5.55-.8.97-.53l7.06 4.4a.63.63 0 0 1 0 1.06l-7.06 4.4a.63.63 0 0 1-.97-.53V3.6Z" />
+        </svg>
+    );
+}
+
+function TaskPauseIcon() {
+    return (
+        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
+            <path {...TASK_ICON_PROPS} d="M5.4 3.4v9.2M10.6 3.4v9.2" strokeWidth="1.6" />
+        </svg>
+    );
+}
+
+function TaskStopIcon() {
+    return (
+        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
+            <rect x="3.6" y="3.6" width="8.8" height="8.8" rx="1.6" {...TASK_ICON_PROPS} />
+        </svg>
+    );
+}
+
+function TaskPriorityIcon() {
+    return (
+        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
+            <g {...TASK_ICON_PROPS}>
+                <path d="M8 13.2V3.2m0 0L4.8 6.4M8 3.2l3.2 3.2" />
+                <path d="M3 13.2h10" strokeWidth="1.1" opacity="0.55" />
+            </g>
+        </svg>
+    );
+}
+
+function TaskClockIcon() {
+    return (
+        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
+            <g {...TASK_ICON_PROPS}>
+                <circle cx="8" cy="8" r="5.6" />
+                <path d="M8 5.2V8l2.2 1.6" />
+            </g>
+        </svg>
+    );
+}
+
+function TaskAlertIcon() {
+    return (
+        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
+            <g {...TASK_ICON_PROPS}>
+                <path d="M6.9 2.8a1.26 1.26 0 0 1 2.2 0l4.5 8.5A1.2 1.2 0 0 1 12.6 13H3.4a1.2 1.2 0 0 1-1-1.7l4.5-8.5Z" />
+                <path d="M8 5.8v3M8 10.6h.01" strokeWidth="1.5" />
+            </g>
+        </svg>
+    );
+}
+
+function TaskAnswerIcon() {
+    return (
+        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
+            <g {...TASK_ICON_PROPS}>
+                <path d="M2.6 8a5.4 5.4 0 1 1 2.3 4.42L2.7 13.2l.83-2.34A5.37 5.37 0 0 1 2.6 8Z" />
+                <path d="M5.6 7h4.8M5.6 9.2h2.8" strokeWidth="1.1" opacity="0.65" />
+            </g>
+        </svg>
+    );
+}
+
 // Line drawing of a sleeping device: a computer, a tablet, or a phone. The
 // screen stroke draws and fades; the Z marks draw on and drift up. Clicking
 // it wakes the device. Z lengths are 52, 39, and 26 (3-4-5 strokes). The
@@ -1188,6 +1266,60 @@ function commitmentTaskState(row: DesktopBotActiveRunRow, fallback: string, lang
     if (status === 'verifying') return localizeText(lang, 'Verifying result', '核对结果', '核對結果');
     if (status === 'open') return localizeText(lang, 'Accepted', '已接单', '已接單');
     return fallback;
+}
+
+// Tone for the task status pill and the leading tile, decided from the same
+// inputs the row already computes. live = work in flight (green pulse),
+// attention = the bot needs the user's answer (amber), waiting = a wait the
+// bot cannot control (accent blue), muted = paused/queued, stale = a
+// possibly-dead run (danger), working = verifying its result (accent pulse).
+function commitmentTaskTone(row: DesktopBotActiveRunRow, opts: { queued: boolean; userPaused: boolean; needsAnswer: boolean }): string {
+    if (row.stale) return 'is-stale';
+    if (opts.needsAnswer) return 'is-attention';
+    if (opts.queued) return 'is-off';
+    if (opts.userPaused) return 'is-muted';
+    const status = (row.commitment_status || '').trim();
+    const wait = (row.commitment_wait_reason || '').trim();
+    if (status === 'waiting') return wait === 'external_job' || wait === 'timer' || wait === 'resource' ? 'is-waiting' : 'is-muted';
+    if (status === 'verifying') return 'is-working';
+    return 'is-live';
+}
+
+function commitmentTaskGlyph(row: DesktopBotActiveRunRow, opts: { queued: boolean; userPaused: boolean; needsAnswer: boolean }) {
+    if (row.stale) return <TaskAlertIcon />;
+    if (opts.needsAnswer) return <TaskAnswerIcon />;
+    if (opts.queued) return <TaskClockIcon />;
+    if (opts.userPaused) return <TaskPauseIcon />;
+    const status = (row.commitment_status || '').trim();
+    if (status === 'waiting') return <TaskClockIcon />;
+    return <TaskPlayIcon />;
+}
+
+// Icon-only task action (pause/resume/priority/stop). title + aria-label
+// name it for pointers and screen readers; the sr-only span keeps the word
+// in textContent for tests and is the same string, so nothing drifts.
+function TaskIconButton(props: {
+    testId: string;
+    label: string;
+    danger?: boolean;
+    disabled: boolean;
+    onClick: () => void;
+    children: ReactNode;
+}) {
+    return (
+        <button
+            type="button"
+            className={'desktop-bot-task__btn' + (props.danger ? ' is-danger' : '')}
+            disabled={props.disabled}
+            data-testid={props.testId}
+            title={props.label}
+            aria-label={props.label}
+            onClick={props.onClick}
+        >
+            {props.children}
+            <span className="sr-only">{props.label}</span>
+        </button>
+    );
 }
 
 // Started time is always shown in Asia/Shanghai, the owner's zone.
@@ -9416,22 +9548,52 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                                         const controlPausable = row.commitment_status === 'open' || (row.commitment_status === 'waiting' && (waitReason === 'external_job' || waitReason === 'timer' || waitReason === 'user_input' || waitReason === 'manual_review'));
                                         const canPause = !!row.commitment_id && !row.stale && !userPaused && ((!!row.run_id && row.status === 'running') || controlPausable);
                                         const canResume = !!row.commitment_id && userPaused;
+                                        const rowFlags = { queued, userPaused, needsAnswer };
+                                        const tone = commitmentTaskTone(row, rowFlags);
+                                        const glyph = commitmentTaskGlyph(row, rowFlags);
+                                        const stopLabel = queued || row.stale ? text.taskCancel : text.taskStop;
+                                        const metaBits = [
+                                            priority !== 0 ? text.taskPriorityShown(priority) : '',
+                                            started ? `${text.taskStarted} ${started}` : '',
+                                            nextWake ? `${text.taskNextWake} ${nextWake}` : '',
+                                        ].filter(Boolean);
                                         return (
-                                            <li key={key} className="desktop-bot-schedule" data-testid="desktop-bot-task-row">
+                                            <li key={key} className="desktop-bot-schedule desktop-bot-task" data-testid="desktop-bot-task-row">
+                                                <span className={`desktop-bot-task__tile ${tone}`} aria-hidden="true">{glyph}</span>
                                                 <div className="desktop-bot-schedule__body">
-                                                    <div className="desktop-bot-schedule__name" title={row.task || row.run_id}>{title}</div>
-                                                    <div className="desktop-bot-schedule__when">{state}{priority !== 0 ? ` · ${text.taskPriorityShown(priority)}` : ''}{started ? ` · ${text.taskStarted} ${started}` : ''}{nextWake ? ` · ${text.taskNextWake} ${nextWake}` : ''}{row.run_id ? <> · <span className="desktop-bot-task__run" title={row.run_id}>{shortRunId(row.run_id)}</span></> : null}</div>
+                                                    <div className="desktop-bot-task__head">
+                                                        <div className="desktop-bot-schedule__name" title={row.task || row.run_id}>{title}</div>
+                                                        <div className="desktop-bot-task__controls">
+                                                            {needsAnswer ? <button type="button" className="desktop-bot-task__answer" disabled={!!taskBusy[key]} data-testid={`desktop-bot-task-answer-${row.commitment_id}`} onClick={() => { void answerCommitment(selected.id, row); }}>{text.taskAnswer}</button> : null}
+                                                            {canPause ? (
+                                                                <TaskIconButton testId={`desktop-bot-task-pause-${row.commitment_id}`} label={text.taskPause} disabled={!!taskBusy[key]} onClick={() => { void pauseActiveRun(selected.id, row); }}>
+                                                                    <TaskPauseIcon />
+                                                                </TaskIconButton>
+                                                            ) : null}
+                                                            {canResume ? (
+                                                                <TaskIconButton testId={`desktop-bot-task-resume-${row.commitment_id}`} label={text.taskResume} disabled={!!taskBusy[key]} onClick={() => { void resumeActiveRun(selected.id, row); }}>
+                                                                    <TaskPlayIcon />
+                                                                </TaskIconButton>
+                                                            ) : null}
+                                                            {row.commitment_id ? (
+                                                                <TaskIconButton testId={`desktop-bot-task-priority-${row.commitment_id}`} label={text.taskPriority} disabled={!!taskBusy[key]} onClick={() => { void reprioritizeCommitment(selected.id, row); }}>
+                                                                    <TaskPriorityIcon />
+                                                                </TaskIconButton>
+                                                            ) : null}
+                                                            <TaskIconButton testId={`desktop-bot-task-stop-${stopKey}`} label={stopLabel} danger disabled={!!taskBusy[key]} onClick={() => { void stopActiveRun(selected.id, row); }}>
+                                                                <TaskStopIcon />
+                                                            </TaskIconButton>
+                                                        </div>
+                                                    </div>
+                                                    <div className="desktop-bot-schedule__when">
+                                                        <span className={`desktop-bot-task__state ${tone}`}><i aria-hidden="true" />{state}</span>
+                                                        {metaBits.length > 0 ? <span className="desktop-bot-task__meta">{metaBits.join(' · ')}</span> : null}
+                                                        {row.run_id ? <span className="desktop-bot-task__run" title={row.run_id}>{shortRunId(row.run_id)}</span> : null}
+                                                    </div>
                                                     {step ? <p className="desktop-bot-schedule__action">{step}</p> : null}
                                                     {question ? <p className="desktop-bot-schedule__action" data-testid="desktop-bot-task-question">{question}</p> : null}
                                                     {blocker ? <p className="desktop-bot-schedule__action" data-testid="desktop-bot-task-blocker">{blocker}</p> : null}
                                                     {row.stale ? <p className="desktop-bot-schedule__action">{text.taskStaleHint}</p> : null}
-                                                </div>
-                                                <div className="desktop-bot-schedule__actions">
-                                                    {needsAnswer ? <button type="button" className="desktop-bot-schedule__command" disabled={!!taskBusy[key]} data-testid={`desktop-bot-task-answer-${row.commitment_id}`} onClick={() => { void answerCommitment(selected.id, row); }}>{text.taskAnswer}</button> : null}
-                                                    {canPause ? <button type="button" className="desktop-bot-schedule__command" disabled={!!taskBusy[key]} data-testid={`desktop-bot-task-pause-${row.commitment_id}`} onClick={() => { void pauseActiveRun(selected.id, row); }}>{text.taskPause}</button> : null}
-                                                    {canResume ? <button type="button" className="desktop-bot-schedule__command" disabled={!!taskBusy[key]} data-testid={`desktop-bot-task-resume-${row.commitment_id}`} onClick={() => { void resumeActiveRun(selected.id, row); }}>{text.taskResume}</button> : null}
-                                                    {row.commitment_id ? <button type="button" className="desktop-bot-schedule__command" disabled={!!taskBusy[key]} data-testid={`desktop-bot-task-priority-${row.commitment_id}`} onClick={() => { void reprioritizeCommitment(selected.id, row); }}>{text.taskPriority}</button> : null}
-                                                    <button type="button" className="desktop-bot-schedule__delete" disabled={!!taskBusy[key]} data-testid={`desktop-bot-task-stop-${stopKey}`} onClick={() => { void stopActiveRun(selected.id, row); }}>{queued || row.stale ? text.taskCancel : text.taskStop}</button>
                                                 </div>
                                             </li>
                                         );

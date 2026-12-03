@@ -792,3 +792,56 @@ func TestPaymentEvidenceDoesNotRewriteTerminalEpisode(t *testing.T) {
 		t.Fatalf("terminal episode rewritten by later evidence: %#v", episode)
 	}
 }
+
+// The cashier page carries a celebratory 订单提交成功 banner next to the
+// payment-method offers. That banner only means the order was created: with
+// 微信支付/收银台 chrome on the page no money has moved, and the episode must
+// stay open. (Review finding, JD bot1, 2026-12-03.)
+func TestPaymentEvidenceIgnoresCashierSubmitBanner(t *testing.T) {
+	oldLedger := desktopLedgerDir
+	ledgerDir := t.TempDir()
+	desktopLedgerDir = func() string { return ledgerDir }
+	t.Cleanup(func() { desktopLedgerDir = oldLedger })
+	scope := agentruntime.Scope{TenantID: "tenant-a", UserID: "alice", RunID: "run-cashier-banner", InstanceID: "inst-cashier"}
+	desktopBeginManualPaymentEpisode(scope)
+	text := "订单提交成功，请尽快付款\n收银台\n微信支付\n支付宝支付\n剩余支付时间 23:59\n应付金额 ¥5.90"
+	rb := browser.ParseShopPage("https://pay.jd.com/cashier", text)
+	if rb.PaymentStatus == "下单成功" || rb.PaymentStatus == "支付成功" {
+		t.Fatalf("cashier banner misread as success: %q", rb.PaymentStatus)
+	}
+	desktopObservePaymentReadback(scope, rb)
+	episode, ok := desktopPaymentEpisodeFor(scope)
+	if !ok || episode.State != desktopPaymentAwaitingUser {
+		t.Fatalf("cashier banner closed the episode: %#v", episode)
+	}
+}
+
+// The proactive round scan is the host's own eyes: an awaiting episode closes
+// on the success page even when the model never calls shop_readback.
+func TestProactiveScanClosesAwaitingEpisodeOnSuccessPage(t *testing.T) {
+	prevPage := desktopReadCheckoutPage
+	oldLedger := desktopLedgerDir
+	ledgerDir := t.TempDir()
+	desktopLedgerDir = func() string { return ledgerDir }
+	t.Cleanup(func() {
+		desktopReadCheckoutPage = prevPage
+		desktopLedgerDir = oldLedger
+		desktopLedgerRunKeys.Delete("run-proactive-close")
+		desktopReviewDwell.Delete("run-proactive-close")
+	})
+	desktopReadCheckoutPage = func(*browser.BrowserAgentSession) browser.CheckoutPage {
+		return browser.CheckoutPage{
+			URL:     "https://success.jd.com/paySuccess.action",
+			Context: "支付成功\n订单号:12345678901\n应付金额 ¥5.90\n查看订单",
+		}
+	}
+	scope := agentruntime.Scope{TenantID: "tenant-a", UserID: "alice", RunID: "run-proactive-close", InstanceID: "inst-proactive-close"}
+	desktopBeginManualPaymentEpisode(scope)
+	if _, hold := desktopProactivePaymentHold(context.Background(), scope); hold {
+		t.Fatalf("success page held as a payment boundary")
+	}
+	episode, ok := desktopPaymentEpisodeFor(scope)
+	if !ok || episode.State != desktopPaymentSucceeded {
+		t.Fatalf("proactive scan did not close the awaiting episode: %#v", episode)
+	}
+}
