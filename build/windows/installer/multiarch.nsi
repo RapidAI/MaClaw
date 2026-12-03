@@ -476,7 +476,16 @@ Section
     # Architecture detection and file installation
     ${If} ${IsNativeARM64}
         DetailPrint "Detected ARM64 Architecture"
+        ; The ARM64 MaClaw binary is embedded at compile time. A build on an x86
+        ; host cannot produce it (no aarch64 CGO toolchain), so the installer
+        ; params then define BUILD_SKIP_ARM64_GUI: the ARM64 install stops with
+        ; a clear message instead of shipping a broken install.
+!ifdef BUILD_SKIP_ARM64_GUI
+        MessageBox MB_OK|MB_ICONSTOP "This installer was built without the ARM64 MaClaw binary." /SD IDOK
+        Abort
+!else
         File "/oname=${PRODUCT_EXECUTABLE}" "${ARG_WAILS_ARM64_BINARY}"
+!endif
         File "/oname=${CLI_EXECUTABLE}" "${ARG_MACLAWCLI_ARM64_BINARY}"
         # Required by the bundled MaClaw VS Code ACP integration.  Do not let
         # NSIS quietly produce a broken installer when this build artifact is absent.

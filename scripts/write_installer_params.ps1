@@ -26,5 +26,10 @@ $lines = @(
     "!define ARG_ACPBRIDGE_AMD64_BINARY `"$OutputDir\maclaw-acp-bridge`_amd64.exe`""
     "!define ARG_ACPBRIDGE_ARM64_BINARY `"$OutputDir\maclaw-acp-bridge`_arm64.exe`""
 )
+# The ARM64 MaClaw binary needs an aarch64 CGO toolchain, so a build on an x86 host cannot produce it.
+# The installer then skips the ARM64 payload instead of failing on the missing file.
+if (-not (Test-Path (Join-Path $OutputDir "$AppName`_arm64.exe"))) {
+    $lines += '!define BUILD_SKIP_ARM64_GUI'
+}
 $out = Join-Path $Root 'build\windows\installer\build_params.nsh.tmp'
 [IO.File]::WriteAllText($out, ($lines -join [Environment]::NewLine), [Text.UTF8Encoding]::new($false))
