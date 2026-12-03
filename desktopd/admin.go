@@ -1070,6 +1070,7 @@ func (a *adminServer) handleEgressProxy(w http.ResponseWriter, r *http.Request) 
 			writeErr(w, http.StatusInternalServerError, err.Error())
 			return
 		}
+		a.refreshRedroidProxiesAsync()
 		out := map[string]any{"ok": true}
 		if in.SyncDocker {
 			restarted, err := applyDockerProxy(cfg.Upstream, dockerProxyNoProxyDefault)
@@ -1088,6 +1089,7 @@ func (a *adminServer) handleEgressProxy(w http.ResponseWriter, r *http.Request) 
 			writeErr(w, http.StatusInternalServerError, err.Error())
 			return
 		}
+		a.refreshRedroidProxiesAsync()
 		// Restoring the env state also restores the dockerd drop-in, so the
 		// pull path follows the same fallback as the chain and the desktops.
 		envFallback, _, err := a.egress.Get()
@@ -1103,6 +1105,19 @@ func (a *adminServer) handleEgressProxy(w http.ResponseWriter, r *http.Request) 
 	default:
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
+}
+
+// refreshRedroidProxiesAsync pushes the just-written egress config into every
+// remembered redroid container in the background: adb writes take seconds and
+// the panel save must not block on them, while the writeMu lock is already
+// released by the time the goroutine reads the config. The refresh itself is
+// idempotent — the same settings rows the boot path writes — so a double save
+// or a save racing a session open converges rather than conflicts.
+func (a *adminServer) refreshRedroidProxiesAsync() {
+	if a.svc == nil {
+		return
+	}
+	go a.svc.refreshRedroidProxies()
 }
 
 // redactEgressMessage keeps the apikey out of panel-visible errors: the

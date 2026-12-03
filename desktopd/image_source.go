@@ -2,9 +2,12 @@ package desktopd
 
 import (
 	"context"
+	_ "embed"
 	"errors"
 	"fmt"
 	"log"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -12,6 +15,15 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
 )
+
+// redroidShellDockerfile is desktopd/image/Dockerfile.redroid, embedded so a
+// host that only carries the desktopd binary (no image/ directory) can still
+// build the shell thin layer during a source prefetch. When image/
+// Dockerfile.redroid exists under the working directory it is used instead,
+// so operators can patch the layer without rebuilding desktopd.
+//
+//go:embed image/Dockerfile.redroid
+var redroidShellDockerfile []byte
 
 // DefaultImageSource is the public build of desktopd/image/Dockerfile.v2
 // (.github/workflows/desktop-image.yml). When maclaw-gui:2 is missing on the
@@ -302,10 +314,28 @@ func (s *Service) pullImageFromSource(image, source string) error {
 	}
 	id = strings.TrimSpace(id)
 	if out, err := s.docker(ctx, "run", "--rm", "--entrypoint", "sh", id, "-c", imageContractScript(image)); err != nil {
-		if strings.TrimSpace(out) != "" {
-			err = fmt.Errorf("%v (%s)", err, strings.TrimSpace(out))
+		// The official redroid image ships no shell at all, so its contract
+		// check can never even start. Build the shell thin layer of
+		// image/Dockerfile.redroid over the pulled source and check that
+		// instead. Only an id that passes the contract is ever tagged as the
+		// local image; the bare upstream id is not.
+		if image != desktop.RedroidImage {
+			if strings.TrimSpace(out) != "" {
+				err = fmt.Errorf("%v (%s)", err, strings.TrimSpace(out))
+			}
+			return fail("contract check", err)
 		}
-		return fail("contract check", err)
+		log.Printf("[desktopd] %s has no usable shell (%v); building the shell thin layer over it", source, err)
+		id, err = s.buildRedroidShellLayer(ctx, source)
+		if err != nil {
+			return fail("shell layer build", err)
+		}
+		if out, err := s.docker(ctx, "run", "--rm", "--entrypoint", "sh", id, "-c", imageContractScript(image)); err != nil {
+			if strings.TrimSpace(out) != "" {
+				err = fmt.Errorf("%v (%s)", err, strings.TrimSpace(out))
+			}
+			return fail("contract check", err)
+		}
 	}
 	// Someone may have built or loaded the image while this pull ran. Never
 	// replace a local image: the operator's copy wins.
@@ -324,6 +354,66 @@ func (s *Service) pullImageFromSource(image, source string) error {
 	}
 	log.Printf("[desktopd] image %s ready from %s (%s) in %s", image, source, id, time.Since(started).Round(time.Second))
 	return nil
+}
+
+// buildRedroidShellLayer builds the shell-only thin layer of
+// image/Dockerfile.redroid over the pulled redroid source and returns the
+// new image id. The Dockerfile under the working directory is used when
+// present; otherwise the embedded copy is written to a temp dir, so a host
+// that only carries the desktopd binary can still finish the prefetch. The
+// build's temporary tag is removed before returning; a build failure never
+// touches any existing image.
+func (s *Service) buildRedroidShellLayer(ctx context.Context, source string) (string, error) {
+	dir, err := os.MkdirTemp("", "maclaw-redroid-build")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(dir)
+	dockerfile := filepath.Join("image", "Dockerfile.redroid")
+	if _, err := os.Stat(dockerfile); err != nil {
+		dockerfile = filepath.Join(dir, "Dockerfile.redroid")
+		if err := os.WriteFile(dockerfile, redroidShellDockerfile, 0o644); err != nil {
+			return "", err
+		}
+	}
+	tag := fmt.Sprintf("maclaw-redroid-build:%d", os.Getpid())
+	if out, err := s.docker(ctx, "build", "-f", dockerfile,
+		"--build-arg", "REDROID_SOURCE="+source,
+		"-t", tag, dir); err != nil {
+		if strings.TrimSpace(out) != "" {
+			err = fmt.Errorf("%v (%s)", err, lastLines(out, 5))
+		}
+		return "", err
+	}
+	id, err := s.docker(ctx, "image", "inspect", "--format", "{{.Id}}", tag)
+	// The temporary tag only names the build result; the caller tags the id
+	// under its real names. Dropping it must not fail the inventory.
+	if _, rerr := s.docker(ctx, "rmi", tag); rerr != nil {
+		log.Printf("[desktopd] removing temporary build tag %s failed: %v", tag, rerr)
+	}
+	if err != nil || strings.TrimSpace(id) == "" {
+		if err == nil {
+			err = errors.New("built image has no id")
+		}
+		return "", err
+	}
+	return strings.TrimSpace(id), nil
+}
+
+// lastLines returns the last n non-empty lines of build output, so a build
+// failure message stays readable in the log without the full layer trace.
+func lastLines(out string, n int) string {
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	kept := lines[:0]
+	for _, line := range lines {
+		if strings.TrimSpace(line) != "" {
+			kept = append(kept, strings.TrimSpace(line))
+		}
+	}
+	if len(kept) > n {
+		kept = kept[len(kept)-n:]
+	}
+	return strings.Join(kept, " | ")
 }
 
 // keepImageGeneration pins the pulled Android id as maclaw-redroid:12-<id>

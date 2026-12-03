@@ -421,14 +421,51 @@ pull_redroid_image() {
     echo "[remote] Pull finished but $src is not local. $DESKTOPD_REDROID_IMAGE left unchanged." >&2
     return 1
   }
-  # redroid's entrypoint is Android init. Do not run it. A shell that can
-  # see /init and /system is enough; a missing shell is also a failure.
-  if ! docker run --rm --entrypoint sh "$id" -c 'test -x /init && test -d /system' >&2; then
-    echo "[remote] $src is not a redroid image; $DESKTOPD_REDROID_IMAGE left unchanged" >&2
+  # redroid's entrypoint is Android init. Do not run it. Try the plain
+  # contract first: a mirror or an already layered source that ships a shell
+  # passes directly and needs no build.
+  if docker run --rm --entrypoint sh "$id" -c 'test -x /init && test -d /system' >/dev/null 2>&1; then
+    keep_redroid_generation "$id" || return 1
+    echo "[remote] Inventoried $DESKTOPD_REDROID_IMAGE from $src ($id)"
+    return 0
+  fi
+  # The contract failed. On the official image the reason is that it ships
+  # no shell at all (exec /bin/sh: no such file or directory), so build the
+  # thin shell layer of Dockerfile.redroid on top of the pulled source and
+  # check the result. Only an image passing the contract is ever tagged as
+  # maclaw-redroid:12; the bare upstream id never is.
+  dockerfile="$DESKTOPD_DEPLOY_DIR/image/Dockerfile.redroid"
+  if [ ! -f "$dockerfile" ]; then
+    echo "[remote] $src fails the redroid contract and $dockerfile is missing; cannot add the shell layer. $DESKTOPD_REDROID_IMAGE left unchanged." >&2
     return 1
   fi
-  keep_redroid_generation "$id" || return 1
-  echo "[remote] Inventoried $DESKTOPD_REDROID_IMAGE from $src ($id)"
+  echo "[remote] $src has no contract shell (the official redroid image ships none); building the shell layer from $dockerfile"
+  buildtag="maclaw-redroid-build-$$"
+  buildlog="$DESKTOPD_DEPLOY_DIR/logs/redroid-image-build.log"
+  if ! docker build -f "$dockerfile" --build-arg "REDROID_SOURCE=$src" -t "$buildtag" "$DESKTOPD_DEPLOY_DIR/image" > "$buildlog" 2>&1; then
+    tail -n 5 "$buildlog" >&2 || true
+    echo "[remote] Building the redroid shell layer failed. Read the last 5 lines of $buildlog. $DESKTOPD_REDROID_IMAGE left unchanged." >&2
+    docker rmi "$buildtag" >/dev/null 2>&1 || true
+    return 1
+  fi
+  bid="$(docker image inspect --format '{{.Id}}' "$buildtag" 2>/dev/null)" || {
+    echo "[remote] Built $buildtag but it is not local. $DESKTOPD_REDROID_IMAGE left unchanged." >&2
+    docker rmi "$buildtag" >/dev/null 2>&1 || true
+    return 1
+  }
+  if ! docker run --rm --entrypoint sh "$bid" -c 'test -x /init && test -d /system' >/dev/null 2>&1; then
+    echo "[remote] Even with the shell layer $src fails the redroid contract; it is not a redroid image. $DESKTOPD_REDROID_IMAGE left unchanged." >&2
+    docker rmi "$buildtag" >/dev/null 2>&1 || true
+    return 1
+  fi
+  if ! keep_redroid_generation "$bid"; then
+    docker rmi "$buildtag" >/dev/null 2>&1 || true
+    return 1
+  fi
+  # The build tag is a scratch name; the pinned maclaw-redroid:12-<id12>
+  # tag keeps the image, so dropping the scratch tag frees no layers.
+  docker rmi "$buildtag" >/dev/null 2>&1 || true
+  echo "[remote] Inventoried $DESKTOPD_REDROID_IMAGE from $src plus the shell layer ($bid)"
 }
 
 # provide_desktop_image applies DESKTOPD_SKIP_IMAGE_BUILD / DESKTOPD_IMAGE_FROM.
@@ -582,6 +619,142 @@ update_legacy_image() {
   fi
 }
 
+# adb on the host drives the redroid Android containers. A working adb is
+# left alone; otherwise the distribution package is preferred because it
+# tracks the host's openssl and libc. Ubuntu 18.04 ships android-tools-adb
+# 1:8.1.0+r23-5~18.04, whose binary lives at
+# /usr/lib/android-sdk/platform-tools/adb with /usr/bin/adb as the link, so
+# the package lands on PATH without extra symlinks.
+# adb must be visible to the desktopd service, whose systemd unit pins
+# PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin.
+# If the working adb lives outside those directories (typical: a manual
+# platform-tools install in $HOME or /opt), expose it through
+# /usr/local/bin/adb without touching the unit's PATH: changing the unit
+# would require a daemon-reload plus a restart of the already running
+# desktopd, which this deploy must not trigger.
+ensure_adb_on_systemd_path() {
+  adb_bin="$1"
+  case "$adb_bin" in
+    /usr/local/sbin/*|/usr/local/bin/*|/usr/sbin/*|/usr/bin/*|/sbin/*|/bin/*)
+      return 0 ;;
+  esac
+  if [ -d /usr/local/bin ] && [ -w /usr/local/bin ]; then
+    ln -sf "$adb_bin" /usr/local/bin/adb \
+      && echo "[remote] adb linked to /usr/local/bin/adb so desktopd can see it"
+  else
+    echo "[remote] /usr/local/bin is not writable; adb at $adb_bin may be invisible to desktopd" >&2
+  fi
+}
+
+install_host_adb() {
+  if command -v adb >/dev/null 2>&1 && adb version >/dev/null 2>&1; then
+    adb_bin="$(command -v adb)"
+    echo "[remote] adb is already available: $adb_bin"
+    ensure_adb_on_systemd_path "$adb_bin"
+    return 0
+  fi
+  if command -v apt-get >/dev/null 2>&1; then
+    echo "[remote] Installing android-tools-adb with apt-get (noninteractive)"
+    # apt-get update is best effort: a stale index still installs when the
+    # package list is present, and a failing mirror must not abort the deploy.
+    DEBIAN_FRONTEND=noninteractive apt-get update -y >/dev/null 2>&1 || true
+    if DEBIAN_FRONTEND=noninteractive apt-get install -y android-tools-adb; then
+      if command -v adb >/dev/null 2>&1 && adb version >/dev/null 2>&1; then
+        adb_bin="$(command -v adb)"
+        echo "[remote] adb installed from the distribution package: $adb_bin"
+        ensure_adb_on_systemd_path "$adb_bin"
+        return 0
+      fi
+      # Ubuntu 18.04 keeps the real binary under /usr/lib/android-sdk with
+      # /usr/bin/adb as the link; a missing link is cheap to repair.
+      if [ -x /usr/lib/android-sdk/platform-tools/adb ]; then
+        ln -sf /usr/lib/android-sdk/platform-tools/adb /usr/local/bin/adb
+        if adb version >/dev/null 2>&1; then
+          echo "[remote] adb installed from the distribution package: /usr/local/bin/adb"
+          return 0
+        fi
+      fi
+    fi
+    echo "[remote] android-tools-adb did not yield a working adb; trying the official platform-tools" >&2
+  else
+    echo "[remote] apt-get is not available; trying the official platform-tools" >&2
+  fi
+  install_platform_tools_adb
+}
+
+# install_platform_tools_adb is the fallback when the distribution package
+# is unavailable or broken. It downloads Google's official Linux
+# platform-tools zip, extracts the adb binary, and installs it where
+# desktopd's systemd PATH can see it: /usr/local/bin/adb is preferred
+# (the service unit sets PATH=/usr/local/bin:...), $DESKTOPD_DEPLOY_DIR/bin
+# is the fallback root-writable install root, still linked into
+# /usr/local/bin when possible. No credential of any kind is needed: the
+# download is a public, unauthenticated Google artifact.
+install_platform_tools_adb() {
+  url="https://dl.google.com/android/repository/platform-tools-latest-linux.zip"
+  zip="$REMOTE_TMP_DIR/platform-tools-linux.zip"
+  out="$REMOTE_TMP_DIR/platform-tools-extract"
+  rm -rf "$out" "$zip"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL -o "$zip" "$url" || {
+      echo "[remote] platform-tools download failed with curl; adb stays missing" >&2
+      return 1
+    }
+  elif command -v wget >/dev/null 2>&1; then
+    wget -q -O "$zip" "$url" || {
+      echo "[remote] platform-tools download failed with wget; adb stays missing" >&2
+      return 1
+    }
+  else
+    echo "[remote] neither curl nor wget is available; cannot download platform-tools" >&2
+    return 1
+  fi
+  mkdir -p "$out"
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -q -o "$zip" -d "$out" || {
+      echo "[remote] unzip of platform-tools failed; adb stays missing" >&2
+      return 1
+    }
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 - "$zip" "$out" <<'PYEOF' || {
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as z:
+    z.extractall(sys.argv[2])
+PYEOF
+      echo "[remote] python3 unzip of platform-tools failed; adb stays missing" >&2
+      return 1
+    }
+  else
+    echo "[remote] neither unzip nor python3 is available; cannot extract platform-tools" >&2
+    return 1
+  fi
+  if [ ! -x "$out/platform-tools/adb" ]; then
+    echo "[remote] the downloaded platform-tools has no executable adb; adb stays missing" >&2
+    return 1
+  fi
+  dest=""
+  if [ -d /usr/local/bin ] && [ -w /usr/local/bin ]; then
+    cp "$out/platform-tools/adb" /usr/local/bin/adb
+    chmod 755 /usr/local/bin/adb
+    dest="/usr/local/bin/adb"
+  else
+    mkdir -p "$DESKTOPD_DEPLOY_DIR/bin"
+    cp "$out/platform-tools/adb" "$DESKTOPD_DEPLOY_DIR/bin/adb"
+    chmod 755 "$DESKTOPD_DEPLOY_DIR/bin/adb"
+    # desktopd runs with /usr/local/bin on PATH; link there when the deploy
+    # user can write it, otherwise the absolute path is still usable.
+    ln -sf "$DESKTOPD_DEPLOY_DIR/bin/adb" /usr/local/bin/adb 2>/dev/null || true
+    dest="$DESKTOPD_DEPLOY_DIR/bin/adb"
+  fi
+  rm -rf "$out" "$zip"
+  if adb version >/dev/null 2>&1 || "$dest" version >/dev/null 2>&1; then
+    echo "[remote] adb installed from the official platform-tools: $dest"
+    return 0
+  fi
+  echo "[remote] the platform-tools adb does not run on this host; adb stays missing" >&2
+  return 1
+}
+
 install_supervisor() {
   script="$DESKTOPD_DEPLOY_DIR/image/desktop_supervisor.py"
   if ! command -v docker >/dev/null 2>&1; then
@@ -610,6 +783,12 @@ install_supervisor() {
 }
 configure_docker_proxy
 install_supervisor
+# adb provisioning must never abort the deploy: the desktop image is already
+# in place at this point, and a missing adb only limits redroid control. The
+# explicit log line records the failure instead of rolling anything back.
+if ! install_host_adb; then
+  echo "[remote] WARNING: host adb provisioning failed; redroid control will be unavailable but the desktop deployment is unaffected" >&2
+fi
 
 # desktopd appends to $DESKTOPD_DEPLOY_DIR/logs/desktopd.log itself.
 # systemd 237 (Ubuntu 18.04) cannot parse StandardOutput=append: and would

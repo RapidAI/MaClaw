@@ -172,7 +172,16 @@ docker build -f desktopd/image/Dockerfile.v2 \
 - 顺序:`docker pull <source>` → 契约检查(与 `remote_deploy.sh` 相同的工具清单)→ 再确认本地仍没有
   `maclaw-gui:2`(期间有人构建了就保留本地的)→ `docker tag <镜像ID> maclaw-gui:2`。
   `maclaw-redroid:12` 走同一顺序,契约是 `/init` 和 `/system` 而不是 Linux 桌面工具,并额外钉住
-  `maclaw-redroid:12-<镜像ID前12位>`。本地已有时不拉取、不改 tag。
+  `maclaw-redroid:12-<镜像ID前12位>`。本地已有时不拉取、不改 tag。上游官方 redroid 镜像没有
+  `/bin/sh`,契约检查无法启动:此时 desktopd 自动用嵌入二进制的 `Dockerfile.redroid` 内容(工作目录
+  下有 `image/Dockerfile.redroid` 时优先用磁盘版,便于运维改层)在拉下来的源之上构建补 shell
+  薄层,对薄层新 id 再查契约,通过才钉 pin 与标本地名;仅部署二进制、没有 image/ 目录的主机也能
+  完成预取。契约或构建失败的裸上游 id 永远不会被标为 `maclaw-redroid:12`。
+  **上游官方 redroid 镜像没有 `/bin/sh`**,契约检查根本无法启动:此时 desktopd 自动用
+  `image/Dockerfile.redroid` 在拉下来的源之上构建补 shell 薄层(优先用工作目录下的文件;
+  部署目录没有该文件时写入与二进制内嵌内容相同的临时 Dockerfile,仅部署二进制也能完成),
+  对薄层新 id 再跑一次同一契约,**通过才打 pin 与本地名**;缺 sh 的裸上游 id 永远不会被直接标为
+  `maclaw-redroid:12`。构建失败或薄层仍不过契约时现有镜像一概不动。
 - 失败(网络不通、超时、契约不通过):不打 tag、不碰现有容器,迁移不会开始,用户的旧桌面保持原样;
   1 分钟内不重复拉取;日志提示改为在主机上构建。配置了来源的镜像不会再退回 `docker pull maclaw-gui:2`
   (那会去 Docker Hub)。没有配置来源的其他镜像名保持原来的直接 `docker pull`。
@@ -191,6 +200,20 @@ docker build -f desktopd/image/Dockerfile.v2 \
 | `DESKTOPD_REDROID_IMAGE_SOURCE` | `redroid/redroid:12.0.0_64only-latest` | 本地名缺失时的来源;`off`/`none` 跳过。显式传入(含 digest)会并进 `.env` 的 `DESKTOPD_IMAGE_SOURCE`,desktopd 下次缺失时拉同一版本 |
 | `DESKTOPD_REDROID_IMAGE_PREV` | `maclaw-redroid:12-prev` | 显式替换时保留的上一版,不会被自动启动 |
 | `DESKTOPD_REDROID_IMAGE_REPLACE` | 空 | `1` 才允许在本地名已存在时拉取并替换;旧 id 先打成 prev,并保留 `maclaw-redroid:12-<id前12位>` |
+
+`pull_redroid_image` 与 desktopd 预取走同一兜底:先对拉下来的源直接跑契约检查(自带 shell
+的 mirror/薄层源直接通过),失败(官方镜像缺 `/bin/sh`)则用随部署一起上传的
+`image/Dockerfile.redroid` 构建补 shell 薄层、对薄层 id 再查契约,通过才进入 pin/prev/本地名
+三步 tag;契约或构建任何一步失败都 `return 1`,现有镜像保持不变,缺 sh 的裸上游 id 永远不会被
+标为 `maclaw-redroid:12`。
+
+**主机 adb 自动备装**:Android 平板/手机的画面采集走主机 adb(`adb exec-out screencap`),
+因此 `remote_deploy.sh` 在安装 desktopd 时会自动备好主机 adb——已有可用 adb 直接跳过
+(不在 systemd 单元 PATH 目录里时补 `/usr/local/bin/adb` 软链,不改单元、不重启 desktopd);
+否则用 `apt-get` 非交互安装 `android-tools-adb`;apt 不可用或失败时回退 Google 官方
+platform-tools zip,落盘 `/usr/local/bin` 或 `$DESKTOPD_DEPLOY_DIR/bin` 并复验 `adb version`。
+备装失败只记 WARNING 日志,不中止部署:Linux 桌面部署照常收尾,仅 Android 画面功能不可用。
+详见 [desktopd/README.md](../desktopd/README.md#主机-adb自动备装)。
 
 ```sh
 # 海外/能访问 ghcr 的主机:直接用公开镜像,按 digest 固定

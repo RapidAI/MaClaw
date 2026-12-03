@@ -434,3 +434,15 @@ tools/cursorverify/*.exe
 /maclawsrv-linux*
 build/deploytmp/
 build/xhsinspect/
+# Local dev/debug artifacts (CI encoding check)
+BR-7888/
+BR-*/
+bash.exe.stackdump
+tmp-diag/
+tmp-review-wrapper.txt
+.deploy-tools/
+.git-index-br20
+.r4-review/
+.repowiki/
+.build_win_lock/
+.maclaw-tmp/

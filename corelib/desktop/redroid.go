@@ -505,6 +505,37 @@ func RedroidOrientationADBArgs(hostPort int) []string {
 	return RedroidADBArgs(hostPort, "shell", "settings", "get", "system", "user_rotation")
 }
 
+// RedroidProxyNoProxy mirrors desktopd's desktopProxyNoProxy for the Android
+// global proxy exclusion list. Container-local traffic must stay off the
+// egress proxy; the constant lives here so both sides read one contract.
+const RedroidProxyNoProxy = "localhost,127.0.0.1,::1"
+
+// RedroidSetProxyADBArgs is the ordered adb argv list that points a booted
+// redroid container at the desktop egress proxy, or clears it when hostport
+// is empty:
+//
+//  1. settings put global http_proxy host:port — Android's global proxy the
+//     system browser and most apps honor. The documented way to clear it is
+//     the magic value ":0"; settings delete would also remove the row, but
+//     ":0" is what Google's adb documentation prescribes and what a
+//     provisioned device resets to.
+//  2. settings put global global_http_proxy_exclusion_list <list> — the
+//     comma-separated bypass Android applies before dialing the proxy. It is
+//     written on both paths so a stale exclusion never survives a reconfigure.
+//
+// hostport must already be bare host:port (no scheme, no userinfo); the
+// caller strips those. An empty hostport selects the clearing form.
+func RedroidSetProxyADBArgs(hostPort int, hostport string) [][]string {
+	proxy := strings.TrimSpace(hostport)
+	if proxy == "" {
+		proxy = ":0"
+	}
+	return [][]string{
+		RedroidADBArgs(hostPort, "shell", "settings", "put", "global", "http_proxy", proxy),
+		RedroidADBArgs(hostPort, "shell", "settings", "put", "global", "global_http_proxy_exclusion_list", RedroidProxyNoProxy),
+	}
+}
+
 // RedroidDisplaySizeADBArgs reads the logical display size Android is using.
 // "Physical size: WxH" is the boot frame; "Override size: WxH" is what a
 // rotation set. Callers prefer the override when it is present.
