@@ -320,6 +320,18 @@ func TestCodingTodoCASFollowsResumedTranscript(t *testing.T) {
 	if rev, ver := fresh.todos.revisionVersion(); rev != 0 || ver != 0 {
 		t.Fatalf("unrestored callback token = %d/%d", rev, ver)
 	}
+	// A turn that forgets to install the loaded token renders 1/0. The
+	// receipt the model still holds (2/5) is then control_plane_stale.
+	unwired := fresh.BuildToolsForModelRequest("fix the call chain", 0)
+	assertCodingTodoDefinitionTokenForTest(t, unwired, 1, 0)
+	if got := fresh.executeTodoWrite(`{
+		"expected_revision":2,
+		"expected_version":5,
+		"merge":false,
+		"todos":[{"id":"1","content":"inspect","status":"in_progress"}]
+	}`); got.Outcome == codingToolOutcomeSuccess || !strings.Contains(got.Text, "control_plane_stale") {
+		t.Fatalf("uninstalled resume token must fail, got %#v", got)
+	}
 }
 
 func assertCodingTodoBaseDefinitionDoesNotTeachANewToken(t *testing.T) {

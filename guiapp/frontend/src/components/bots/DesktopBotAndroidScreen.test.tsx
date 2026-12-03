@@ -242,7 +242,7 @@ describe('DesktopBotAndroidScreen', () => {
             fireEvent.pointerUp(img, { isPrimary: true, pointerId: 1, button: 0, clientX: 12, clientY: 22 });
             expect(img.getAttribute('src')).toContain('c2Vjb25k');
             expect(screen.getByText('乙')).toBeTruthy();
-            await waitFor(() => expect(vi.mocked(DesktopBotAndroidInput)).toHaveBeenCalledTimes(1));
+            expect(vi.mocked(DesktopBotAndroidInput)).toHaveBeenCalledTimes(1);
             expect(vi.mocked(DesktopBotAndroidInput)).toHaveBeenCalledWith('bot_1', { action: 'tap', x: 24, y: 44 });
         } finally {
             release(frame());

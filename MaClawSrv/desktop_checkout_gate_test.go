@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
@@ -863,5 +864,40 @@ func TestDesktopWindowLooksLikeBrowser(t *testing.T) {
 		if got := desktopWindowLooksLikeBrowser(c.title, c.class); got != c.want {
 			t.Errorf("title=%q class=%q: got %v want %v", c.title, c.class, got, c.want)
 		}
+	}
+}
+
+// A takeover the person walks away from must not suppress the boundary
+// forever: past the verification grace the proactive scan re-fires the
+// handoff, inside the grace the honest verify path is undisturbed.
+// (bot2 2026-12-03: takeover 13:48, person left unpaid, resume 13:51, the
+// 立即支付 page never re-asked while the bot kept working it.)
+func TestAbandonedManualTakeoverRearmsAfterGrace(t *testing.T) {
+	oldLedger := desktopLedgerDir
+	ledgerDir := t.TempDir()
+	desktopLedgerDir = func() string { return ledgerDir }
+	t.Cleanup(func() { desktopLedgerDir = oldLedger })
+	scope := agentruntime.Scope{TenantID: "tenant-a", UserID: "alice", RunID: "run-rearm", InstanceID: "inst-rearm"}
+	desktopBeginManualPaymentEpisode(scope)
+	if desktopAbandonedManualTakeover(scope) {
+		t.Fatal("fresh episode must stay inside the verification grace")
+	}
+	// Age the episode past the grace by rewriting its timestamps.
+	episode, ok := desktopPaymentEpisodeFor(scope)
+	if !ok {
+		t.Fatal("episode missing")
+	}
+	episode.UpdatedAt = time.Now().Add(-(desktopTakeoverRearmGrace + time.Minute))
+	episode.CreatedAt = episode.UpdatedAt
+	desktopStorePaymentEpisode(scope, episode)
+	if !desktopAbandonedManualTakeover(scope) {
+		t.Fatal("stale awaiting-manual episode should re-arm")
+	}
+	// Authorization (typed-confirmation) episodes never re-arm as takeover:
+	// their surface is the typed answer, not the person's hands.
+	episode.UserStep = desktopPaymentStepAuthorization
+	desktopStorePaymentEpisode(scope, episode)
+	if desktopAbandonedManualTakeover(scope) {
+		t.Fatal("authorization episode must not re-arm as a manual takeover")
 	}
 }

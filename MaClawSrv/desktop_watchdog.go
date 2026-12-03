@@ -785,7 +785,11 @@ func desktopVisibleAnswerForRun(runID string, msg *agentservice.Message) string 
 	if text := strings.TrimSpace(finishText); text != "" {
 		return text
 	}
-	return strings.TrimSpace(msg.Content)
+	// Assistant prose is deliberately not visible by itself (see
+	// desktopbot.Visible). It only counts through the rescue path above when
+	// the finish declaration degenerated; otherwise hidden prose would again
+	// prove a delivery the person never received.
+	return ""
 }
 
 // desktopVisibleTextDeliverable reports whether a visible answer can satisfy

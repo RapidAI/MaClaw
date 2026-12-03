@@ -730,6 +730,9 @@ func (s *CodingSubAgent) ExecuteTask(task *TaskItem, reqCtx, designCtx string, p
 	}
 	resume, resumeCoding := codingAgentResumeForTurn(s.loopCtx, s.nestDepth, s.horizonPosture, userID, s.projectPath)
 	if resumeCoding {
+		// Before the first model render. Otherwise that render mints checklist
+		// 1/0 while the restored transcript still shows the previous receipt.
+		cb.restoreResumedControlPlaneToken(resume.ChecklistRevision, resume.ChecklistVersion)
 		restoredSnaps := cb.installRestoredReadSnapshots(s.projectPath, resume.Snapshots)
 		if len(resume.History) > 0 || restoredSnaps > 0 {
 			log.Printf("[coding-env] restored coding agent state user=%s history=%d snapshots=%d", userID, len(resume.History), restoredSnaps)

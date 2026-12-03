@@ -67,6 +67,18 @@ func FailReceiptWhy(errText string) string {
 		return ""
 	}
 	switch {
+	case strings.Contains(t, "LLM call failed:"):
+		// llm.UserFacingError already wrote this half for people — no
+		// transport internals, no secrets — but it carries "(HTTP 401)"
+		// style jargon the generic filter below would reject the whole
+		// line for. Name the real cause (auth/quota/timeout/upstream) so a
+		// provider outage reads as provider trouble, not as the bot being
+		// dumb: run_021377e2 died in 1.3s on an expired API key and the
+		// person only heard 中途出了问题.
+		// The prefix owns the verdict either way: an empty or body-laden
+		// detail must NOT fall through to the generic short-line filter,
+		// which would happily echo the bare "LLM call failed:" prefix.
+		return llmFailReceiptWhy(t)
 	case strings.Contains(t, "相同参数"):
 		return "同样的操作刚才已经成功过了，系统拦下了重复执行；要改结果得换个说法"
 	case strings.Contains(t, "cancelled during LLM retry"),
@@ -82,6 +94,37 @@ func FailReceiptWhy(errText string) string {
 	}
 	return ""
 }
+
+// llmFailReceiptWhy renders the user-facing half of an "LLM call failed:"
+// error for the receipt. The parenthesized HTTP status is jargon next to the
+// plain-language cause, so it is dropped; anything overlong, multi-line or
+// brace-laden (an upstream raw body that slipped through) falls back to ""
+// and keeps the generic wording.
+func llmFailReceiptWhy(errText string) string {
+	// The error may arrive wrapped ("run ended: LLM call failed: …"), so
+	// cut at the marker wherever it sits instead of only at the head.
+	idx := strings.Index(errText, "LLM call failed:")
+	if idx < 0 {
+		return ""
+	}
+	msg := strings.TrimSpace(errText[idx+len("LLM call failed:"):])
+	if msg == "" {
+		return ""
+	}
+	msg = strings.Join(strings.Fields(msg), " ")
+	msg = httpStatusSuffixRe.ReplaceAllString(msg, "")
+	msg = strings.TrimSpace(strings.TrimRight(msg, " ，,。"))
+	if msg == "" || strings.ContainsAny(msg, "{}\n") {
+		return ""
+	}
+	msg = ScrubSecrets(msg)
+	if runes := []rune(msg); len(runes) > 90 {
+		msg = string(runes[:90]) + "…"
+	}
+	return msg
+}
+
+var httpStatusSuffixRe = regexp.MustCompile(`\s*\(HTTP\s*\d{3}\)\s*`)
 
 var (
 	bearerScrub = regexp.MustCompile(`(?i)bearer\s+\S+`)
