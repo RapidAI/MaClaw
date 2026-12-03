@@ -2692,3 +2692,27 @@ shared 适配层（或确认由 corelib loop 钩子承载），每项配对照�
   (added-only), then deploy. The first hot-patch used the repo file and had
   to be corrected in place; the correct patched base is sha256 cba0ead6…
   and runs in both maclaw-work-af24af109248707f and maclaw-gui.
+
+## v12797 additions (2026-12-03)
+
+- Abandoned-takeover re-arm: `desktopAbandonedManualTakeover` — an
+  awaiting-manual episode older than `desktopTakeoverRearmGrace` (3min) with
+  the payment boundary still up and no success evidence RE-FIRES the takeover
+  handoff in the proactive scan. Closes the suppression hole where the person
+  took over, left without paying, and the resumed bot worked the 立即支付
+  page unchallenged (bot2 run_6834e6e1 13:48-13:55). The AskUser suspension
+  means executing rounds imply the person is gone, so no presence probe is
+  needed; the grace protects honest verification. Episode store stamps
+  UpdatedAt=now on every write — tests that age episodes must write the file
+  directly (writePaymentEpisodeAged).
+- LLM failure surfaced to the user: FailReceiptWhy maps "LLM call failed:"
+  errors to the llm.UserFacingError cause (HTTP parenthetical dropped,
+  secrets scrubbed, 90-rune cap, raw bodies fall back to generic). An
+  expired API key killed run_021377e2 in 1.3s and the person only heard
+  中途出了问题; now they hear 模型服务认证失败，API Key 无效或已过期.
+- localRelayReuseForwardTunnel/localRelayForwardTunnelText implementations
+  were MISSING from the sync commit (calls present, definitions absent) —
+  implemented to unblock the build: reuse matches forward grants by
+  case-insensitive host + port, requires the helper state listening and a
+  matching local_port when one was requested; text follows the socks branch
+  style (ssh/scp/curl examples + tunnel_close hint).

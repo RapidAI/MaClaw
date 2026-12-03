@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -882,14 +885,15 @@ func TestAbandonedManualTakeoverRearmsAfterGrace(t *testing.T) {
 	if desktopAbandonedManualTakeover(scope) {
 		t.Fatal("fresh episode must stay inside the verification grace")
 	}
-	// Age the episode past the grace by rewriting its timestamps.
+	// Age the episode past the grace. The store layer stamps UpdatedAt=now on
+	// every write, so the aging goes into the file directly.
 	episode, ok := desktopPaymentEpisodeFor(scope)
 	if !ok {
 		t.Fatal("episode missing")
 	}
 	episode.UpdatedAt = time.Now().Add(-(desktopTakeoverRearmGrace + time.Minute))
 	episode.CreatedAt = episode.UpdatedAt
-	desktopStorePaymentEpisode(scope, episode)
+	writePaymentEpisodeAged(t, scope, episode)
 	if !desktopAbandonedManualTakeover(scope) {
 		t.Fatal("stale awaiting-manual episode should re-arm")
 	}
@@ -899,5 +903,22 @@ func TestAbandonedManualTakeoverRearmsAfterGrace(t *testing.T) {
 	desktopStorePaymentEpisode(scope, episode)
 	if desktopAbandonedManualTakeover(scope) {
 		t.Fatal("authorization episode must not re-arm as a manual takeover")
+	}
+}
+
+// writePaymentEpisodeAged writes the episode file without the store layer's
+// UpdatedAt refresh, so a test can age an episode past the rearm grace.
+func writePaymentEpisodeAged(t *testing.T, scope agentruntime.Scope, episode desktopPaymentEpisode) {
+	t.Helper()
+	body, err := json.Marshal(episode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := desktopPaymentEpisodePath(desktopLedgerKey(scope))
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, body, 0o600); err != nil {
+		t.Fatal(err)
 	}
 }

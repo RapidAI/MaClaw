@@ -751,6 +751,57 @@ func localRelayErrNote(st localRelayState) string {
 	return " Last connection error: " + st.Error
 }
 
+// localRelayReuseForwardTunnel reports the already-open forward tunnel to the
+// same host:port instead of minting a duplicate. A grant whose helper never
+// came up (or died) does not count — the caller then opens a fresh one. An
+// explicit local_port the existing listener does not match cannot be
+// satisfied by reuse either.
+func localRelayReuseForwardTunnel(ctx context.Context, scope agentruntime.Scope, host string, port, localPort int) (string, bool) {
+	r, err := localRelayCall(ctx, scope, "grants", nil)
+	if err != nil {
+		return "", false
+	}
+	wantHost := strings.ToLower(strings.TrimSpace(host))
+	for _, g := range r.Grants {
+		if g.Kind != localrelay.KindForward || g.Port != port {
+			continue
+		}
+		if strings.ToLower(strings.TrimSpace(g.Host)) != wantHost {
+			continue
+		}
+		st, serr := localRelayReadState(ctx, scope, g.ID)
+		if serr != nil || st.State != "listening" || st.Port == 0 {
+			continue
+		}
+		if localPort > 0 && st.Port != localPort {
+			continue
+		}
+		idle := ""
+		if g.IdleMin > 0 {
+			idle = fmt.Sprintf(" It closes after %d idle minutes.", g.IdleMin)
+		}
+		target := fmt.Sprintf("%s:%d", host, port)
+		return localRelayForwardTunnelText(g.ID, st, target, host, r.Addr, idle, true), true
+	}
+	return "", false
+}
+
+// localRelayForwardTunnelText is the user-facing instruction for one forward
+// tunnel, fresh or reused: how to reach the person's network host through
+// 127.0.0.1 in this desktop, and how to close it.
+func localRelayForwardTunnelText(id string, st localRelayState, target, host, addr, idle string, reused bool) string {
+	lead := fmt.Sprintf("Tunnel %s open", id)
+	if reused {
+		lead = fmt.Sprintf("Tunnel %s is already open", id)
+	}
+	_ = addr // connections stay inside the desktop; the hub address never enters the instructions
+	return fmt.Sprintf("%s: 127.0.0.1:%d in this cloud desktop reaches %s on the person's network (each new connection may ask them once).%s\n"+
+		"ssh -p %d USER@127.0.0.1 ; scp -P %d file USER@127.0.0.1: ; curl http://127.0.0.1:%d/\n"+
+		"Close it with action=tunnel_close id=%s when done.",
+		lead, st.Port, firstDesktopText(target, host), idle, st.Port, st.Port, st.Port, id)
+}
+
+
 func localRelayTunnel(ctx context.Context, scope agentruntime.Scope, kind, host string, port, localPort int) (string, error) {
 	if localPort < 0 || localPort > 65535 {
 		return "", fmt.Errorf("local_port is out of range")

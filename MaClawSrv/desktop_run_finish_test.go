@@ -464,6 +464,50 @@ func TestRunFinishFailureNamesTheUnblockCondition(t *testing.T) {
 	}
 }
 
+func TestRunFinishFailureCarriesTheModelsDiagnosis(t *testing.T) {
+	run := "run-finish-diagnosis"
+	finishRunSteps(t, run)
+	diagnosis := `Mac mini 的状态检查这次没能完成：我能连上的那台装了 MaClaw 的电脑是一台 Windows 机器，不是 Mac mini，探测它的 22 端口也没有 SSH 服务。
+
+要查 Mac mini，需要你帮一件事（任选其一）：
+1. 在 Mac mini 上装好并登录 MaClaw 应用；
+2. 或者告诉我 Mac mini 的局域网 IP 并开启远程登录。你选哪种方式，我马上继续。`
+	if _, err := desktopFinishTurn(agentruntime.Scope{RunID: run}, map[string]any{"outcome": "failed", "text": diagnosis}); err != nil {
+		t.Fatal(err)
+	}
+	md := desktopTaskOutcomeMetadata(run, agentservice.Message{Content: diagnosis})
+	got := md["send_to_user"]
+	if !strings.HasPrefix(got, "这一步没能做成") {
+		t.Fatalf("missing status lead: %q", got)
+	}
+	if !strings.Contains(got, "Windows 机器") || !strings.Contains(got, "22 端口") || !strings.Contains(got, "局域网 IP") {
+		t.Fatalf("model diagnosis dropped: %q", got)
+	}
+	if strings.Contains(got, "你告诉我卡在哪一步") {
+		t.Fatalf("contentless tail survived next to a real diagnosis: %q", got)
+	}
+	stored, ok := desktopLoadStoredRunFinish(run)
+	if !ok || !strings.Contains(stored.Report, "Windows 机器") || !strings.Contains(desktopRunFinishSentence(stored), "局域网 IP") {
+		t.Fatalf("stored finish lost the report: %+v ok=%v", stored, ok)
+	}
+}
+
+func TestRunFinishFailureDropsBareFailureDeclarations(t *testing.T) {
+	run := "run-finish-bare-failure"
+	finishRunSteps(t, run)
+	if _, err := desktopFinishTurn(agentruntime.Scope{RunID: run}, map[string]any{"outcome": "failed", "text": "还是不行"}); err != nil {
+		t.Fatal(err)
+	}
+	md := desktopTaskOutcomeMetadata(run, agentservice.Message{Content: `{"still":"down"}`})
+	got := md["send_to_user"]
+	if strings.Contains(got, "还是不行") {
+		t.Fatalf("bare failure declaration echoed as a report: %q", got)
+	}
+	if strings.Contains(got, "still") || strings.Contains(got, "{") {
+		t.Fatalf("raw leaked %q", got)
+	}
+}
+
 func TestRunFinishPaymentNamesThePaymentStep(t *testing.T) {
 	run := "run-finish-payment"
 	finishRunSteps(t, run)

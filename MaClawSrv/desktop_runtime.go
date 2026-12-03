@@ -1804,7 +1804,16 @@ func desktopReplyNeedsComputer(text string) string {
 	if qrAsk && asks && !succeeded {
 		return "login_wall"
 	}
-	if asks && !succeeded && (strings.Contains(text, "登录") || strings.Contains(text, "验证码") || strings.Contains(text, "人机验证")) {
+	// The takeover button opens THIS desktop's screen, so a prose-inferred
+	// wall only makes sense when the login is something a person can do on
+	// that screen — a web page, the browser, the desktop itself. A reply
+	// about logging into a remote machine's SSH, an app on another computer,
+	// or a LAN device (run_c95d2b44: 「登录 MaClaw 应用」「远程登录 SSH」 for
+	// a Mac mini) has nothing to take over: the cloud desktop shows no such
+	// login page and the button is a dead end.
+	onThisDesktop := strings.Contains(text, "桌面") || strings.Contains(text, "浏览器") ||
+		strings.Contains(text, "页面") || strings.Contains(text, "网页") || strings.Contains(text, "网站")
+	if asks && !succeeded && onThisDesktop && (strings.Contains(text, "登录") || strings.Contains(text, "验证码") || strings.Contains(text, "人机验证")) {
 		return "login_wall"
 	}
 	return ""
