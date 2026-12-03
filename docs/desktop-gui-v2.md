@@ -184,7 +184,7 @@ docker build -f desktopd/image/Dockerfile.v2 \
   `maclaw-redroid:12`。构建失败或薄层仍不过契约时现有镜像一概不动。
 手机/平板在 ADB 就绪后自动安装官方 F-Droid
 (`https://f-droid.org/F-Droid.apk`,SHA256
-`dac55a0d17b1edf7e7286b48cfbd70c7c52fbb32a00af062c68830a437c47959`)。校验失败则不装,安装失败不挡住打开。
+`dac55a0d17b1edf7e7286b48cfbd70c7c52fbb32a00af062c68830a437c47959`)。校验失败则不装;下载或安装失败只记日志,不挡住打开,下次 open 重试。
 - 失败(网络不通、超时、契约不通过):不打 tag、不碰现有容器,迁移不会开始,用户的旧桌面保持原样;
   1 分钟内不重复拉取;日志提示改为在主机上构建。配置了来源的镜像不会再退回 `docker pull maclaw-gui:2`
   (那会去 Docker Hub)。没有配置来源的其他镜像名保持原来的直接 `docker pull`。

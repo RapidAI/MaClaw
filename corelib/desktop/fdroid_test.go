@@ -41,6 +41,12 @@ func TestFDroidInstallADBArgsRejectsDangerousPath(t *testing.T) {
 	if _, err := FDroidInstallADBArgs(23456, `C:\Program Data\F-Droid.apk`); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := FDroidInstallADBArgs(23456, `C:relative\F-Droid.apk`); err == nil {
+		t.Fatal("drive-relative path accepted")
+	}
+	if _, err := FDroidInstallADBArgs(23456, `C:\cache\..\evil.apk`); err == nil {
+		t.Fatal("unclean path accepted")
+	}
 }
 
 func TestParseFDroidPackagePresent(t *testing.T) {

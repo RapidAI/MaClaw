@@ -60,6 +60,14 @@ func ValidFDroidAPKPath(apkPath string) error {
 	if !filepath.IsAbs(apkPath) {
 		return fmt.Errorf("%w: fdroid apk path must be absolute", ErrInvalid)
 	}
+	// "C:foo" is not absolute on Windows and would be read relative to adb's
+	// cwd. A cleaned ".." must not escape the cache directory we hashed.
+	if vol := filepath.VolumeName(apkPath); vol != "" && !strings.HasPrefix(apkPath, vol+string(filepath.Separator)) {
+		return fmt.Errorf("%w: fdroid apk path must be absolute", ErrInvalid)
+	}
+	if apkPath != filepath.Clean(apkPath) {
+		return fmt.Errorf("%w: fdroid apk path is not clean", ErrInvalid)
+	}
 	return nil
 }
 

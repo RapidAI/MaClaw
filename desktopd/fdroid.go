@@ -20,6 +20,9 @@ import (
 
 const (
 	fdroidDownloadTimeout = 2 * time.Minute
+	// adb install of the ~12 MiB client. Kept off the caller's boot deadline
+	// so a slow install cannot fail the desktop open that triggered it.
+	fdroidInstallTimeout = 3 * time.Minute
 	// Official APK is about 12 MiB. 32 MiB leaves headroom and still rejects
 	// a truncated or swapped multi-hundred-megabyte payload.
 	fdroidMaxAPKBytes = 32 << 20
@@ -51,7 +54,8 @@ func fdroidCheckRedirect(req *http.Request, via []*http.Request) error {
 	if req.URL == nil || req.URL.Scheme != "https" {
 		return errors.New("refusing non-https redirect")
 	}
-	host := req.URL.Hostname()
+	host := strings.ToLower(req.URL.Hostname())
+	// A bare suffix would accept evil-f-droid.org. Require the dot boundary.
 	if host != "f-droid.org" && !strings.HasSuffix(host, ".f-droid.org") {
 		return fmt.Errorf("refusing redirect host %s", host)
 	}
@@ -75,16 +79,23 @@ func (s *Service) ensureRedroidFDroid(ctx context.Context, adbPort int) error {
 	installed, code, err := s.fdroidInstalledVersion(ctx, adbPort)
 	if err != nil {
 		if ctx.Err() != nil {
+			// The open was cancelled during the probe. Do not start a
+			// download on a deadline that has already fired.
 			return nil
 		}
 		log.Printf("[desktopd] redroid fdroid: %s version query failed, will try install: %v", serial, err)
 	} else if installed && code >= desktop.FDroidMinVersionCode {
 		return nil
 	}
+	// The probe honored ctx. Fetch and install must not: OpenSession and
+	// rotation share a boot deadline, and exhausting it here would block the
+	// desktop the design says a failed install must not block.
+	workCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fdroidInstallTimeout)
+	defer cancel()
 
 	fdroidCacheMu.Lock()
 	defer fdroidCacheMu.Unlock()
-	apk, err := s.fdroidVerifiedAPK(ctx)
+	apk, err := s.fdroidVerifiedAPK(workCtx)
 	if err != nil {
 		return err
 	}
@@ -102,7 +113,7 @@ func (s *Service) ensureRedroidFDroid(ctx context.Context, adbPort int) error {
 	if err != nil {
 		return err
 	}
-	out, err := s.hostCommand(ctx, install...)
+	out, err := s.hostCommand(workCtx, install...)
 	if err != nil || !fdroidInstallOK(out) {
 		if err == nil {
 			err = fmt.Errorf("adb install: %s", fdroidClip(out))
@@ -151,12 +162,16 @@ func (s *Service) fdroidVerifiedAPK(ctx context.Context) (string, error) {
 func (s *Service) fdroidCachePath() (string, error) {
 	dir := "data"
 	if s != nil && strings.TrimSpace(s.FDroidCacheDir) != "" {
-		dir = s.FDroidCacheDir
+		dir = strings.TrimSpace(s.FDroidCacheDir)
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(absDir, 0o755); err != nil {
 		return "", fmt.Errorf("fdroid cache dir: %w", err)
 	}
-	path, err := filepath.Abs(filepath.Join(dir, fdroidCacheName))
+	path, err := filepath.Abs(filepath.Join(absDir, fdroidCacheName))
 	if err != nil {
 		return "", err
 	}

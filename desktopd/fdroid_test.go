@@ -225,6 +225,33 @@ func TestInstallFailureDoesNotFailSessionOpen(t *testing.T) {
 	}
 }
 
+func TestExpiredBootDeadlineDoesNotBlockInstall(t *testing.T) {
+	body := []byte("official-after-boot-deadline")
+	withPin(t, shaOf(body))
+	h := &hostLog{install: "Success"}
+	svc := &Service{
+		RunHost:        h.run,
+		FDroidCacheDir: t.TempDir(),
+		FDroidHTTP: func(context.Context, string) (*http.Response, error) {
+			return httpResp(http.StatusOK, body), nil
+		},
+	}
+	// Probe sees a missing package before the open deadline fires. Fetch and
+	// install must still finish; that deadline must not fail the desktop.
+	ctx, cancel := context.WithCancel(context.Background())
+	svc.RunHost = func(runCtx context.Context, args ...string) (string, error) {
+		line := strings.Join(args, " ")
+		if strings.Contains(line, "pm path") {
+			cancel()
+		}
+		return h.run(runCtx, args...)
+	}
+	svc.connectRedroidFDroid(ctx, 23456)
+	if !h.installed() {
+		t.Fatalf("expired caller deadline must not skip install: %v", h.calls)
+	}
+}
+
 func TestRedirectMustStayOnOfficialHost(t *testing.T) {
 	req, err := http.NewRequest(http.MethodGet, "https://evil.example/F-Droid.apk", nil)
 	if err != nil {
@@ -246,6 +273,20 @@ func TestRedirectMustStayOnOfficialHost(t *testing.T) {
 	}
 	if err := fdroidCheckRedirect(httpReq, nil); err == nil {
 		t.Fatal("http redirect accepted")
+	}
+	spoof, err := http.NewRequest(http.MethodGet, "https://evil-f-droid.org/F-Droid.apk", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fdroidCheckRedirect(spoof, nil); err == nil {
+		t.Fatal("suffix-spoofed host accepted")
+	}
+	sub, err := http.NewRequest(http.MethodGet, "https://mirror.f-droid.org/F-Droid.apk", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fdroidCheckRedirect(sub, nil); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -270,6 +311,35 @@ func TestLowerVersionCodeReinstalls(t *testing.T) {
 	if !h.installed() {
 		t.Fatal("older versionCode must be replaced")
 	}
+}
+
+func TestCachePathIsAbsoluteEvenWhenConfiguredRelative(t *testing.T) {
+	dir := t.TempDir()
+	rel, err := filepath.Rel(mustGetwd(t), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := &Service{FDroidCacheDir: rel}
+	got, err := svc.fdroidCachePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !filepath.IsAbs(got) {
+		t.Fatalf("cache path %q is not absolute", got)
+	}
+	want := filepath.Join(dir, fdroidCacheName)
+	if filepath.Clean(got) != filepath.Clean(want) {
+		t.Fatalf("cache path %q, want %q", got, want)
+	}
+}
+
+func mustGetwd(t *testing.T) string {
+	t.Helper()
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return wd
 }
 
 func TestProductionDigestRejectsNonPinnedBytes(t *testing.T) {
