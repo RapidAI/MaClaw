@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net/http"
 	"os"
 	"os/exec"
 	"path"
@@ -68,6 +69,12 @@ type Service struct {
 	// It is not Run: redroid adb must not be recorded as a docker argv, and
 	// Linux desktop tests that stub Run must not see adb.
 	RunHost       Runner
+	// FDroidCacheDir holds the verified official F-Droid APK. Empty uses
+	// "data". The APK is never committed; a cache hit is hashed again.
+	FDroidCacheDir string
+	// FDroidHTTP replaces the official APK GET in tests. Nil uses the
+	// package client, which refuses redirects off f-droid.org.
+	FDroidHTTP func(ctx context.Context, url string) (*http.Response, error)
 	RunCommand    CommandRunner
 	AdvertiseHost string
 	// PublishBind is the host address docker uses for the CDP and noVNC

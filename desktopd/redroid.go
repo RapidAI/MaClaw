@@ -307,6 +307,9 @@ func (s *Service) connectRedroidADB(ctx context.Context, resolved desktop.Redroi
 	if err := s.applyRedroidProxy(bootCtx, resolved.ADBPort); err != nil {
 		return fmt.Errorf("%w: redroid proxy: %w", ErrDocker, err)
 	}
+	// Official F-Droid is best-effort. A failed install must not block the
+	// Android desktop; the next open retries. Digest mismatch never installs.
+	s.connectRedroidFDroid(bootCtx, resolved.ADBPort)
 	return nil
 }
 

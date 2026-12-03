@@ -87,6 +87,9 @@ func main() {
 	if stateDir == "" {
 		stateDir = "data"
 	}
+	if !adminDisabled {
+		svc.FDroidCacheDir = stateDir
+	}
 	// Restart always would undo an explicit docker stop. Refuse it at start.
 	if err := desktopd.RejectRestartAlways(desktopd.RestartPolicy()); err != nil {
 		log.Fatalf("[desktopd] %v", err)

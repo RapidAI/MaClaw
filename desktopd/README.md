@@ -151,6 +151,11 @@ desktopd 二进制的主机也能自动完成预取**。
 docker build -f desktopd/image/Dockerfile.redroid -t maclaw-redroid:12 desktopd/image
 ```
 
+新起的手机/平板在 ADB 就绪、方向和全局代理写完后,会自动安装官方 F-Droid
+(`https://f-droid.org/F-Droid.apk`,SHA256
+`dac55a0d17b1edf7e7286b48cfbd70c7c52fbb32a00af062c68830a437c47959`)。这不是镜像层。
+校验失败则不装;下载或安装失败只记日志,不挡住桌面打开,下次 open 重试。
+
 ### 从 maclaw-gui:1 迁移
 
 desktopd 在容器上记录 `maclaw.image` 标签(请求的镜像名)。打开桌面时:
