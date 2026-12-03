@@ -76,7 +76,7 @@
     setText('onlineHelpGitURLLabel', zh('Source repository', '\u6e90\u7801\u4ed3\u5e93'));
     setText('onlineHelpGitBranchLabel', zh('Branch', '\u5206\u652f'));
     setText('onlineHelpGitTokenLabel', zh('Git token', 'Git \u4ee4\u724c'));
-    setText('onlineHelpGitTokenHint', zh('Optional. Only a private repository needs one; a public GitHub repository clones without a token.', '\u53ef\u9009\u3002\u4ec5\u79c1\u6709\u4ed3\u5e93\u9700\u8981\uff1b\u516c\u5f00\u7684 GitHub \u4ed3\u5e93\u514b\u9686\u65e0\u9900\u4ee4\u724c\u3002'));
+    setText('onlineHelpGitTokenHint', zh('Optional. Only a private repository needs one; a public GitHub repository clones without a token.', '\u53ef\u9009\u3002\u4ec5\u79c1\u6709\u4ed3\u5e93\u9700\u8981\uff1b\u516c\u5f00\u7684 GitHub \u4ed3\u5e93\u514b\u9686\u65e0\u9700\u4ee4\u724c\u3002'));
     setText('onlineHelpClearGitTokenLabel', zh('Clear saved token', '\u6e05\u9664\u5df2\u4fdd\u5b58\u7684\u4ee4\u724c'));
     setText('onlineHelpSave', zh('Save', '\u4fdd\u5b58'));
     setText('onlineHelpSync', zh('Sync now', '\u7acb\u5373\u540c\u6b65'));
@@ -183,7 +183,7 @@
     paintValue($id('onlineHelpGitBranch'), 'git_branch', view.git_branch, forceFields);
     // A missing token is normal for a public repository, so the empty state
     // says so instead of implying a required field.
-    setText('onlineHelpGitTokenState', view.git_token_set ? zh('A token is saved.', '\u5df2\u4fdd\u5b58\u4ee4\u724c\u3002') : zh('No token saved. Public repositories clone without one.', '\u8fd8\u6ca1\u6709\u4ee4\u724c\u3002\u516c\u5f00\u4ed3\u5e93\u65e0\u9900\u4ee4\u724c\u5373\u53ef\u514b\u9686\u3002'));
+    setText('onlineHelpGitTokenState', view.git_token_set ? zh('A token is saved.', '\u5df2\u4fdd\u5b58\u4ee4\u724c\u3002') : zh('No token saved. Public repositories clone without one.', '\u8fd8\u6ca1\u6709\u4ee4\u724c\u3002\u516c\u5f00\u4ed3\u5e93\u65e0\u9700\u4ee4\u724c\u5373\u53ef\u514b\u9686\u3002'));
     var notice = $id('onlineHelpKnowledgeNotice');
     if (notice) {
       notice.textContent = view.knowledge_detached
