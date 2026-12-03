@@ -1,0 +1,157 @@
+package desktopenv
+
+import (
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestWindowsHomeQueuesEvenWithExtraSessions(t *testing.T) {
+	p := PlatformPolicy{OS: "windows", Edition: "Home", InteractiveSessions: 4}
+	if p.ParallelSessions() || p.Mode() != ModeQueue {
+		t.Fatalf("home should queue, mode=%s parallel=%v", p.Mode(), p.ParallelSessions())
+	}
+}
+
+func TestWindowsProParallelOnlyWhenOSAllows(t *testing.T) {
+	single := PlatformPolicy{OS: "windows", Edition: "Pro", InteractiveSessions: 1}
+	if single.ParallelSessions() {
+		t.Fatal("one foreground session must queue")
+	}
+	multi := PlatformPolicy{OS: "windows", Edition: "Enterprise", InteractiveSessions: 2}
+	if !multi.ParallelSessions() || multi.Mode() != ModeParallel {
+		t.Fatalf("enterprise multi = parallel %v mode %s", multi.ParallelSessions(), multi.Mode())
+	}
+}
+
+func TestSameSessionNeverShared(t *testing.T) {
+	lock := NewLocker(PlatformPolicy{OS: "linux", InteractiveSessions: 4})
+	hold, granted, err := lock.Acquire("alice", "user-a", "seat-1", "bot-1")
+	if err != nil || !granted || hold.BotID != "bot-1" {
+		t.Fatalf("first acquire %+v granted %v err %v", hold, granted, err)
+	}
+	again, granted, err := lock.Acquire("alice", "user-a", "seat-1", "bot-1")
+	if err != nil || !granted || again.Since != hold.Since {
+		t.Fatalf("idempotent acquire %+v %v %v", again, granted, err)
+	}
+	queued, granted, err := lock.Acquire("alice", "user-a", "seat-1", "bot-2")
+	if err != nil || granted || queued.BotID != "" {
+		t.Fatalf("second bot must queue, got %+v granted %v err %v", queued, granted, err)
+	}
+	if depth := lock.QueueDepth("alice", "user-a", "seat-1"); depth != 1 {
+		t.Fatalf("queue depth %d", depth)
+	}
+	released, ok := lock.Release("bot-1")
+	if !ok || released.BotID != "bot-1" {
+		t.Fatalf("release %+v %v", released, ok)
+	}
+	holder, ok := lock.Holder("alice", "user-a", "seat-1")
+	if !ok || holder.BotID != "bot-2" {
+		t.Fatalf("promoted holder %+v %v", holder, ok)
+	}
+}
+
+func TestSameAccountQueuesOnOneUserAndParallelsOnTwo(t *testing.T) {
+	lock := NewLocker(PlatformPolicy{OS: "darwin", InteractiveSessions: 2})
+	if _, granted, err := lock.Acquire("alice", "user-a", "seat-1", "bot-1"); err != nil || !granted {
+		t.Fatal(err, granted)
+	}
+	_, granted, err := lock.Acquire("alice", "user-b", "seat-2", "bot-2")
+	if err != nil || !granted {
+		t.Fatalf("different system users should run together: granted %v err %v", granted, err)
+	}
+	home := NewLocker(PlatformPolicy{OS: "windows", Edition: "Home", InteractiveSessions: 1})
+	if _, granted, err := home.Acquire("alice", "console", "seat-1", "bot-1"); err != nil || !granted {
+		t.Fatal(err)
+	}
+	if _, granted, err := home.Acquire("alice", "console", "seat-2", "bot-2"); err != nil || granted {
+		t.Fatalf("home must queue a second bot, granted %v err %v", granted, err)
+	}
+}
+
+func TestReleaseAllClearsHoldsAndQueue(t *testing.T) {
+	lock := NewLocker(PlatformPolicy{OS: "windows", Edition: "Home", InteractiveSessions: 1})
+	_, _, _ = lock.Acquire("alice", "console", "seat-1", "bot-1")
+	_, _, _ = lock.Acquire("alice", "console", "seat-1", "bot-2")
+	if got := lock.ReleaseAll(); len(got) != 1 {
+		t.Fatalf("released %d", len(got))
+	}
+	if lock.Occupied() || lock.QueueDepth("alice", "console", "seat-1") != 0 {
+		t.Fatal("tool off must drop occupancy")
+	}
+}
+
+func TestConcurrentAcquireDoesNotDoubleGrant(t *testing.T) {
+	lock := NewLocker(PlatformPolicy{OS: "linux", InteractiveSessions: 2})
+	var wg sync.WaitGroup
+	grantedN := 0
+	var mu sync.Mutex
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(n int) {
+			defer wg.Done()
+			_, granted, err := lock.Acquire("alice", "user-a", "seat-1", "bot-"+string(rune('a'+n)))
+			if err != nil {
+				t.Errorf("acquire: %v", err)
+				return
+			}
+			if granted {
+				mu.Lock()
+				grantedN++
+				mu.Unlock()
+			}
+		}(i)
+	}
+	wg.Wait()
+	if grantedN != 1 {
+		t.Fatalf("granted %d, want 1", grantedN)
+	}
+}
+
+func TestCodeSpendsOnceAndBindsAccount(t *testing.T) {
+	book := NewCodeBook()
+	now := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
+	book.SetNow(func() time.Time { return now })
+	issued, err := book.Issue("alice@example.com")
+	if err != nil || len(issued.Code) != 16 {
+		t.Fatalf("issue %+v %v", issued, err)
+	}
+	if _, err := book.Spend(issued.Code, "bob@example.com"); err != ErrCodeAccount {
+		t.Fatalf("other account: %v", err)
+	}
+	if _, err := book.Spend(issued.Code, "alice@example.com"); err != ErrCodeUsed {
+		t.Fatalf("wrong-account attempt must spend the code: %v", err)
+	}
+	fresh, err := book.Issue("alice@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	issued = fresh
+	spent, err := book.Spend(stringsLower(issued.Code), "alice@example.com")
+	if err != nil || spent.Account == "" {
+		t.Fatalf("spend %+v %v", spent, err)
+	}
+	if _, err := book.Spend(issued.Code, "alice@example.com"); err != ErrCodeUsed {
+		t.Fatalf("second spend: %v", err)
+	}
+	late, err := book.Issue("alice@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	book.SetNow(func() time.Time { return now.Add(CodeTTL + time.Minute) })
+	if _, err := book.Spend(late.Code, "alice@example.com"); err != ErrCodeExpired {
+		t.Fatalf("expired: %v", err)
+	}
+}
+
+func stringsLower(s string) string {
+	out := make([]byte, len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		out[i] = c
+	}
+	return string(out)
+}

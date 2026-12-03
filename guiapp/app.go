@@ -114,6 +114,8 @@ type App struct {
 	// botLLMCacheMu guards botLLMChoice only. It is never held across Hub I/O,
 	// so a role lookup is not stuck behind a settings sync.
 	botLLMCacheMu sync.RWMutex
+	desktopEnvOnce sync.Once
+	desktopEnvSvc  *desktopEnvService
 	botLLMChoice  map[string]DesktopBotLLM
 	// botLLMSyncMu keeps two migrations from uploading the same pins.
 	botLLMSyncMu sync.Mutex

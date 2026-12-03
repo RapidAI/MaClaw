@@ -52,12 +52,13 @@ import type { CodingTaskLaunch } from '../ai/codingTaskLaunch';
 import { DEFAULT_EXPERT_ICON, expertDefinitionFromInstallResult, expertPageForIndex, overlayInstalledItems, parseExpertListJSON, withInstalledExpert } from '../ai/expertTypes';
 import { VirtualRepositoryWorkspace } from './VirtualRepositoryWorkspace';
 import { MCPServerPanel } from './MCPServerPanel';
+import { DesktopEnvPanel } from './DesktopEnvPanel';
 import { GitHubRepoMaintWorkspace } from './GitHubRepoMaintWorkspace';
 import { tailText } from '../../i18n/mnTail'
 
 export { parseWailsJSON, mapLansengerGroupsForSurveyBind } from './utilitiesParse';
 
-type View = 'home' | 'survey-list' | 'survey-edit' | 'survey-results' | 'virtual-repository' | 'browser-extension' | 'hub-deploy' | 'bot-node' | 'mcp-server' | 'github-repo-maint';
+type View = 'home' | 'survey-list' | 'survey-edit' | 'survey-results' | 'virtual-repository' | 'browser-extension' | 'hub-deploy' | 'bot-node' | 'mcp-server' | 'desktop-env' | 'github-repo-maint';
 
 type HubDeployRow = {
     id: string;
@@ -239,7 +240,7 @@ function getApp(): Promise<any | null> {
 }
 
 /** Stroke icons for home tool cards — same conventions as the AppsPage icon set. */
-const ToolCardIcon = ({ kind }: { kind: 'survey' | 'meeting' | 'vscode' | 'repository' | 'extension' | 'hub' | 'node' | 'mcp' }) => {
+const ToolCardIcon = ({ kind }: { kind: 'survey' | 'meeting' | 'vscode' | 'repository' | 'extension' | 'hub' | 'node' | 'mcp' | 'desktop' }) => {
     const common = {
         viewBox: '0 0 24 24',
         fill: 'none',
@@ -309,6 +310,13 @@ const ToolCardIcon = ({ kind }: { kind: 'survey' | 'meeting' | 'vscode' | 'repos
                     <rect x="3" y="4" width="18" height="6" rx="1.5" />
                     <path d="M7 7h.01M12 7h5" />
                     <path d="M8 14h8M10 14v4M14 14v4" />
+                </svg>
+            );
+        case 'desktop':
+            return (
+                <svg {...common}>
+                    <rect x="3" y="4" width="18" height="12" rx="1.5" />
+                    <path d="M8 20h8M12 16v4" />
                 </svg>
             );
     }
@@ -1440,6 +1448,8 @@ export const UtilitiesPage = ({
         hubDeployWorking: tailText(lang ?? "", 'Installing…', '正在安装…'),
         hubDeployEmpty: tailText(lang ?? "", 'No Hub installs yet', '还没有部署记录'),
         mcpServerCard: tailText(lang ?? "", 'MCP server', 'MCP服务器'),
+        desktopEnvCard: tailText(lang ?? "", 'Desktop environment', '桌面环境服务'),
+        desktopEnvDesc: tailText(lang ?? "", 'Register this computer with Hub so a bot can watch the screen and take the pointer', '把这台电脑注册到 Hub，让 Bot 在电脑区看到画面并接管键鼠'),
         mcpServerDesc: tailText(lang ?? "", 'Let Cursor, Claude, and Codex create tasks on this computer and read the results', '让 Cursor、Claude、Codex 在这台电脑上创建任务并取回结果'),
         botNodeCard: tailText(lang ?? "", 'MBot and MaClawSrv install', 'MBot及MaClawSrv安装'),
         botNodeDesc: tailText(lang ?? "", 'Install desktopd and an MBot node, optionally MaClawSrv, and register them into a tenant on the Hub you name', '安装 desktopd 与 MBot 节点，可选 MaClawSrv，用注册码注册到指定 Hub 的租户'),
@@ -3040,10 +3050,14 @@ export const UtilitiesPage = ({
         return <MCPServerPanel lang={lang ?? ''} onBack={() => setView('home')} />;
     }
 
+    if (view === 'desktop-env') {
+        return <DesktopEnvPanel lang={lang ?? ''} onBack={() => setView('home')} />;
+    }
+
     if (view === 'home') {
         const toolCards: Array<{
             key: string;
-            icon: 'survey' | 'meeting' | 'vscode' | 'repository' | 'extension' | 'hub' | 'node' | 'mcp';
+            icon: 'survey' | 'meeting' | 'vscode' | 'repository' | 'extension' | 'hub' | 'node' | 'mcp' | 'desktop';
             title: string;
             desc: string;
             cta: string;
@@ -3058,6 +3072,14 @@ export const UtilitiesPage = ({
                 desc: t.mcpServerDesc,
                 cta: t.open,
                 onClick: () => setView('mcp-server'),
+            },
+            {
+                key: 'desktop-env',
+                icon: 'desktop',
+                title: t.desktopEnvCard,
+                desc: t.desktopEnvDesc,
+                cta: t.open,
+                onClick: () => setView('desktop-env'),
             },
             {
                 key: 'hub-deploy',

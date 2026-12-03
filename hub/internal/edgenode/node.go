@@ -81,6 +81,11 @@ type Node struct {
 	// OwnerUserID is set on a node one user registered from the GUI for
 	// their own desktop. Such a node serves only that user.
 	OwnerUserID string `json:"owner_user_id,omitempty"`
+	// BoundAccount is the MaClaw account a GUI desktop environment is
+	// mapped to. Bots of that account share the occupancy rules.
+	BoundAccount string `json:"bound_account,omitempty"`
+	// HostKind is "gui" for the built-in desktopd. Empty is a container node.
+	HostKind string `json:"host_kind,omitempty"`
 	// IssuedBy is the account that generated the enrollment code: an admin
 	// for a shared node, the user themself for a personal desktop node.
 	IssuedBy  string    `json:"issued_by,omitempty"`
@@ -102,6 +107,12 @@ type Code struct {
 	Until    time.Time
 	// Rotate replaces the secret of NodeID. It does not create a node.
 	Rotate bool
+	// BoundAccount is the MaClaw account a desktop-environment code is
+	// locked to. Empty keeps the older node enroll path, which has no
+	// account check beyond the tenant.
+	BoundAccount string
+	// HostKind marks a GUI-hosted desktop ("gui") versus a container node.
+	HostKind string
 }
 
 // Registry stores nodes per tenant and answers tunnel auth.
@@ -274,6 +285,28 @@ func (r *Registry) issue(ctx context.Context, tenantID, name, owner, issuer stri
 	return code, nil
 }
 
+// IssueDesktopEnvCode starts a one-time code bound to one MaClaw account.
+// The code lasts codeTTL, is spent on the first enroll attempt, and cannot
+// be reused by another account.
+func (r *Registry) IssueDesktopEnvCode(ctx context.Context, tenantID, account, name string) (Code, error) {
+	account = strings.TrimSpace(account)
+	if account == "" {
+		return Code{}, errors.New("account is required")
+	}
+	code, err := r.IssueOwnedCode(ctx, tenantID, account, name)
+	if err != nil {
+		return Code{}, err
+	}
+	r.mu.Lock()
+	stored := r.codes[code.Code]
+	stored.BoundAccount = account
+	stored.HostKind = "gui"
+	r.codes[code.Code] = stored
+	code = stored
+	r.mu.Unlock()
+	return code, nil
+}
+
 // IssueRotateCode is a one-time code for a node that is already registered.
 // Spending it replaces that node's secret and hub token. The old secret stops
 // working. The node id, tenant, and owner stay, and the node cap is not used.
@@ -370,7 +403,13 @@ func (r *Registry) Enroll(ctx context.Context, code, desktopdKey, srvAdmin, vers
 		AdvertiseURL: strings.TrimSpace(advertise),
 		OwnerUserID:  item.OwnerUserID,
 		IssuedBy:     item.IssuedBy,
+		BoundAccount: item.BoundAccount,
+		HostKind:     item.HostKind,
 		CreatedAt:    r.now(),
+	}
+	if item.BoundAccount != "" && !strings.EqualFold(item.BoundAccount, item.OwnerUserID) && item.OwnerUserID != "" {
+		r.restoreCode(item)
+		return EnrollResult{}, errors.New("enrollment code is bound to another account")
 	}
 	// A personal code registers a node for the issuing user. desktopd rides
 	// the code by default, but a srv-only node (botnode tunnel straight to

@@ -685,6 +685,9 @@ func NewRouter(
 	if edgenode.Enabled() {
 		mux.HandleFunc("GET /api/v1/bots/desktop-node", GetSelfDesktopNodesHandler(desktopPool, edgeRegistry, edgeBroker, identity))
 		mux.HandleFunc("POST /api/v1/bots/desktop-node/code", PostSelfDesktopCodeHandler(edgeRegistry, identity))
+		mux.HandleFunc("POST /api/v1/bots/desktop-env/code", PostDesktopEnvCodeHandler(identity))
+		mux.HandleFunc("POST /api/v1/edge/desktop-env/enroll", PostDesktopEnvEnrollHandler(edgeRegistry, desktopPool, botSvc))
+		mux.HandleFunc("DELETE /api/v1/self-desktop-env/{node_id}", DeleteDesktopEnvHandler(edgeRegistry, edgeBroker, desktopPool, botSvc, identity))
 		mux.HandleFunc("PUT /api/v1/bots/desktop-node/cloud", PutCloudDesktopHandler(desktopPool, edgeRegistry, edgeBroker, botSvc, identity))
 		mux.HandleFunc("PUT /api/v1/bots/desktop-node/{server_id}/active", PutSelfDesktopActiveHandler(desktopPool, edgeRegistry, edgeBroker, botSvc, identity))
 		mux.HandleFunc("PUT /api/v1/bots/desktop-node/{server_id}/reach", PutSelfDesktopReachHandler(desktopPool, edgeRegistry, edgeBroker, identity))
