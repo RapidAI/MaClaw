@@ -15,7 +15,7 @@ describe('desktop handoff', () => {
         expect(isMachineAttention('payment_confirm')).toBe(true);
         expect(visibleDesktopText('payment_confirm', 'zh-Hans')).toContain('先点「人类接管」');
         expect(visibleDesktopText('payment_confirm', 'zh-Hans')).toContain('支付后再点「交还给 MBot」');
-        expect(visibleDesktopText('payment_confirm', 'zh-Hant')).toContain('接管電腦');
+        expect(visibleDesktopText('payment_confirm', 'zh-Hant')).toContain('人類接管');
         expect(visibleDesktopText('payment_confirm', 'en')).toContain('Take control first');
     });
 

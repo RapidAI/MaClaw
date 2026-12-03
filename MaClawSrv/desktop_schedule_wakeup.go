@@ -241,7 +241,11 @@ func admitDesktopScheduleOccurrenceImpl(ctx context.Context, svc *agentservice.S
 	if principal.TenantID == "" {
 		principal.TenantID = "system"
 	}
-	in := desktopBotScheduleMessageMode(&effectiveTask, scheduleTurnHasNoDesktop(ctx, svc, principal, instanceID))
+	noDesktop := scheduleTurnHasNoDesktop(ctx, svc, principal, instanceID)
+	in := desktopBotScheduleMessageMode(&effectiveTask, noDesktop)
+	// The wakeup turn ends like an HTTP turn: one receipt, one ledger entry
+	// and one trace (desktop_turn_settle.go).
+	in.FinishExecution = desktopTurnSettleFinishHook(svc, desktopTurnSettleScope(principal.TenantID, principal.UserID, instanceID), desktopTurnSettleBotID(instanceID, effectiveTask.DesktopBotID), desktopTurnSettleKindWakeup, noDesktop)
 	_, run, err := svc.SendMessageAsync(ctx, principal, instanceID, in)
 	if err != nil {
 		return fmt.Errorf("admit scheduled bot message: %w", err)

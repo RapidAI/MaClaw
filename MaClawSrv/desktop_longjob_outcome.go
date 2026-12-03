@@ -243,6 +243,9 @@ func desktopLongJobOutcomeSendDefault(ctx context.Context, j *desktopLongJob, pr
 	}
 	files := &desktopWatchFiles{}
 	in.PrepareExecution = files.prepare
+	// The summary turn ends like an HTTP turn: one receipt, one ledger
+	// entry and one trace (desktop_turn_settle.go).
+	in.FinishExecution = desktopTurnSettleFinishHook(svc, desktopTurnSettleScope(principal.TenantID, principal.UserID, j.InstanceID), desktopTurnSettleBotID(j.InstanceID, j.BotID), desktopTurnSettleKindLongJob, desktopLongJobInstanceHasNoDesktop(j))
 	_, run, err := svc.SendMessageAsync(context.WithoutCancel(ctx), principal, j.InstanceID, in)
 	if err != nil {
 		return "", desktopLongJobPermanent(err)

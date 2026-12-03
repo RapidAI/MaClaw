@@ -214,6 +214,11 @@ export function DesktopBotAndroidScreen({ botId, labels }: Props) {
             /* capture already gone */
         }
     };
+    // The poll effect stays up across renders. It has to call the latest
+    // release: a hidden document never delivers the lift, and a stale copy
+    // would leave the press down.
+    const releaseHeldPressRef = useRef(releaseHeldPress);
+    releaseHeldPressRef.current = releaseHeldPress;
 
     const enlarge = () => {
         pendingFocus.current = 'restore';
@@ -273,11 +278,13 @@ export function DesktopBotAndroidScreen({ botId, labels }: Props) {
                 const sameAsHeld = held != null && held.b64 === b64 && held.size === size;
                 const sameAsShown = shownRef.current === b64 && shownSizeRef.current === size;
                 // Same bytes as the latest confirmed frame: do not decode
-                // again. A phone that has not moved stays fresh. If the new
-                // bytes match the bitmap already on screen, a frame held for
-                // the current touch is older — drop it so the lift cannot
-                // paint that older screencap back.
-                if (sameAsHeld || sameAsShown) {
+                // again. A phone that has not moved stays fresh. Matching
+                // the hold only counts while the finger is still down. Once
+                // that press is gone, those bytes are the frame to show.
+                // Matching the bitmap already on screen drops a held copy
+                // so the lift cannot paint that older screencap back.
+                const fingerDown = pressRef.current != null;
+                if ((sameAsHeld && fingerDown) || sameAsShown) {
                     if (sameAsShown) heldRef.current = null;
                     shownAtRef.current = Date.now();
                     missRef.current = 0;
@@ -321,7 +328,16 @@ export function DesktopBotAndroidScreen({ botId, labels }: Props) {
         };
         void tick();
         const timer = window.setInterval(() => { void tick(); }, ANDROID_FRAME_POLL_MS);
-        const onVisible = () => { if (!document.hidden) void tick(); };
+        const onVisible = () => {
+            if (document.hidden) {
+                // Polling is stopped, and the browser does not deliver the
+                // lift to a hidden document. End the press or every later
+                // screencap stays in the hold.
+                releaseHeldPressRef.current();
+                return;
+            }
+            void tick();
+        };
         document.addEventListener('visibilitychange', onVisible);
         return () => {
             alive = false;
@@ -418,11 +434,12 @@ export function DesktopBotAndroidScreen({ botId, labels }: Props) {
         if (!controlling || !ev.isPrimary || ev.button !== 0) return;
         const img = imgRef.current;
         const size = img ? shownFrameSize(img, info) : { w: 0, h: 0 };
-        const press = devicePoint(ev, false, size);
-        pressRef.current = press
-            ? { ...press, ...size, pointerId: ev.pointerId, clientX: ev.clientX, clientY: ev.clientY }
-            : null;
-        if (!press) return;
+        const point = devicePoint(ev, false, size);
+        // A miss on the black bars starts nothing. It must not clear a
+        // press that is already down: that would drop the hold without
+        // painting it.
+        if (!point) return;
+        pressRef.current = { ...point, ...size, pointerId: ev.pointerId, clientX: ev.clientX, clientY: ev.clientY };
         ev.preventDefault();
         // Capture only a press that landed on the bitmap. A press on the
         // black bars must not steal the pointer from 恢复.

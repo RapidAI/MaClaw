@@ -44,7 +44,10 @@ type FrameAwait = Awaited<ReturnType<typeof DesktopBotDesktopFrame>>;
 // jsdom omits setPointerCapture / hasPointerCapture. `held` is whether the
 // installed capture reports the pointer as captured.
 function installPointerCapture(held: boolean): () => void {
-    const proto = HTMLElement.prototype as HTMLElement & {
+    // Omit first: the DOM methods are required on HTMLElement, and the
+    // intersection would keep them required, so `delete` on them would not
+    // type-check. The props below are the optional overrides.
+    const proto = HTMLElement.prototype as Omit<HTMLElement, 'setPointerCapture' | 'hasPointerCapture'> & {
         setPointerCapture?: (pointerId: number) => void;
         hasPointerCapture?: (pointerId: number) => boolean;
     };
@@ -452,6 +455,80 @@ describe('DesktopBotAndroidScreen', () => {
             expect(img.getAttribute('src')).toContain('dGhpcmQ=');
         } finally {
             restoreCapture();
+            rectSpy.mockRestore();
+            vi.useRealTimers();
+        }
+    });
+
+    it('shows the screencap a touch was holding when the window is hidden', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'setInterval', 'clearTimeout', 'clearInterval'] });
+        vi.mocked(DesktopBotDesktopFrame)
+            .mockResolvedValueOnce(frame({ image_base64: 'Zmlyc3Q=', device_name: '甲' }))
+            .mockResolvedValueOnce(frame({ image_base64: 'c2Vjb25k', device_name: '乙' }))
+            .mockResolvedValue(frame({ image_base64: 'dGhpcmQ=', device_name: '丙' }));
+        const rectSpy = vi.spyOn(HTMLImageElement.prototype, 'getBoundingClientRect').mockReturnValue({
+            width: 540, height: 1200, left: 0, top: 0, right: 540, bottom: 1200, x: 0, y: 0, toJSON: () => ({}),
+        } as DOMRect);
+        const hidden = vi.spyOn(Document.prototype, 'hidden', 'get').mockReturnValue(false);
+        try {
+            render(<DesktopBotAndroidScreen botId="bot_1" labels={labels} />);
+            await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+            const img = screen.getByTestId('desktop-bot-android-frame');
+            fireEvent.click(screen.getByTestId('desktop-bot-android-take-control'));
+            fireEvent.pointerDown(img, { isPrimary: true, pointerId: 1, button: 0, clientX: 10, clientY: 20 });
+            await act(async () => { await vi.advanceTimersByTimeAsync(ANDROID_FRAME_POLL_MS); });
+            expect(img.getAttribute('src')).toContain('Zmlyc3Q=');
+
+            hidden.mockReturnValue(true);
+            await act(async () => {
+                document.dispatchEvent(new Event('visibilitychange'));
+            });
+            expect(img.getAttribute('src')).toContain('c2Vjb25k');
+            expect(screen.getByText('乙')).toBeTruthy();
+            expect(vi.mocked(DesktopBotAndroidInput)).not.toHaveBeenCalled();
+
+            hidden.mockReturnValue(false);
+            await act(async () => {
+                document.dispatchEvent(new Event('visibilitychange'));
+                await vi.advanceTimersByTimeAsync(0);
+            });
+            expect(img.getAttribute('src')).toContain('dGhpcmQ=');
+            expect(screen.getByText('丙')).toBeTruthy();
+            fireEvent.pointerUp(img, { isPrimary: true, pointerId: 1, button: 0, clientX: 80, clientY: 80 });
+            expect(vi.mocked(DesktopBotAndroidInput)).not.toHaveBeenCalled();
+        } finally {
+            hidden.mockRestore();
+            rectSpy.mockRestore();
+            vi.useRealTimers();
+        }
+    });
+
+    it('a press on the black bars does not drop a touch already holding the picture', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'setInterval', 'clearTimeout', 'clearInterval'] });
+        vi.mocked(DesktopBotDesktopFrame)
+            .mockResolvedValueOnce(frame({ image_base64: 'Zmlyc3Q=', device_name: '甲' }))
+            .mockResolvedValue(frame({ image_base64: 'c2Vjb25k', device_name: '乙' }));
+        // 600×500 showing 1080×2400 letterboxes on the left. x=10 is the bar.
+        const rectSpy = vi.spyOn(HTMLImageElement.prototype, 'getBoundingClientRect').mockReturnValue({
+            width: 600, height: 500, left: 0, top: 0, right: 600, bottom: 500, x: 0, y: 0, toJSON: () => ({}),
+        } as DOMRect);
+        try {
+            render(<DesktopBotAndroidScreen botId="bot_1" labels={labels} />);
+            await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+            const img = screen.getByTestId('desktop-bot-android-frame');
+            fireEvent.click(screen.getByTestId('desktop-bot-android-take-control'));
+            fireEvent.pointerDown(img, { isPrimary: true, pointerId: 1, button: 0, clientX: 300, clientY: 250 });
+            await act(async () => { await vi.advanceTimersByTimeAsync(ANDROID_FRAME_POLL_MS); });
+            expect(img.getAttribute('src')).toContain('Zmlyc3Q=');
+
+            fireEvent.pointerDown(img, { isPrimary: true, pointerId: 1, button: 0, clientX: 10, clientY: 250 });
+            expect(img.getAttribute('src')).toContain('Zmlyc3Q=');
+            expect(vi.mocked(DesktopBotAndroidInput)).not.toHaveBeenCalled();
+
+            fireEvent.pointerUp(img, { isPrimary: true, pointerId: 1, button: 0, clientX: 300, clientY: 250 });
+            expect(img.getAttribute('src')).toContain('c2Vjb25k');
+            expect(screen.getByText('乙')).toBeTruthy();
+        } finally {
             rectSpy.mockRestore();
             vi.useRealTimers();
         }

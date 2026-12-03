@@ -168,6 +168,9 @@ func TestUnconfirmedNegativeCheckSettlesAndAllowsOneRetry(t *testing.T) {
 	if !r.UnconfirmedListChecked || !r.settled() {
 		t.Fatalf("negative list check did not close the unconfirmed site: %+v", r)
 	}
+	if desktopPublishListMayResolve(r, map[string]any{"retry_unconfirmed": true, "title": "renamed post"}) {
+		t.Fatal("a negative check for one title authorized a renamed retry")
+	}
 	if !desktopPublishListMayResolve(r, map[string]any{"retry_unconfirmed": true}) {
 		t.Fatal("retry refused after a negative post-list check")
 	}

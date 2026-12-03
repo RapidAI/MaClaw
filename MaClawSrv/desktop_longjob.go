@@ -1458,6 +1458,9 @@ func desktopLongJobResumeAs(ctx context.Context, j *desktopLongJob, dec desktopL
 	// follower says the files with the turn's reply (desktop_longjob_files.go).
 	files := &desktopWatchFiles{}
 	in.PrepareExecution = files.prepare
+	// The watch turn ends like an HTTP turn: one receipt, one ledger entry
+	// and one trace (desktop_turn_settle.go).
+	in.FinishExecution = desktopTurnSettleFinishHook(svc, desktopTurnSettleScope(principal.TenantID, principal.UserID, j.InstanceID), desktopTurnSettleBotID(j.InstanceID, j.BotID), desktopTurnSettleKindLongJob, desktopLongJobInstanceHasNoDesktop(j))
 	_, run, err := svc.SendMessageAsync(context.WithoutCancel(ctx), principal, j.InstanceID, in)
 	if err != nil {
 		log.Printf("[desktop-longjob] job=%s follow-up skipped: %v", j.ID, err)

@@ -418,9 +418,16 @@ func desktopPublishListMayResolve(r desktopPublishRecord, args map[string]any) b
 		return true
 	}
 	// A retry is not the model's bare preference: the mechanical precondition
-	// is a completed negative post-list check. The flag is consumed before the
-	// attempt, so every further retry needs a fresh read-only check.
-	return desktopArgBool(args, "retry_unconfirmed") && r.UnconfirmedListChecked
+	// is a completed negative post-list check for the same title. The flag is
+	// consumed before the attempt, so every further retry needs a fresh
+	// read-only check.
+	if !desktopArgBool(args, "retry_unconfirmed") || !r.UnconfirmedListChecked {
+		return false
+	}
+	if title := desktopArg(args, "title"); title != "" && r.Title != "" && !desktopSameTitle(r.Title, title) {
+		return false
+	}
+	return true
 }
 
 func desktopArgBool(args map[string]any, key string) bool {

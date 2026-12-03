@@ -423,7 +423,9 @@ func (s *HTTPServer) decorateAssistantMessageMetadata(ctx context.Context, p age
 		if plan == "" {
 			plan = out["outcome_unblock"]
 		}
-		if err := desktopRunContinueSend(ctx, s.svc, p, inst.ID, sess.ID, run.ID, out["outcome_status"], out["outcome_blocker"], plan); err != nil {
+		// The improvement round is started without a finish slot, so it is
+		// settled here when it ends (desktop_turn_settle.go).
+		if err := desktopTurnSettleContinueSend(ctx, s.svc, p, inst.ID, sess.ID, run.ID, out["outcome_status"], out["outcome_blocker"], plan); err != nil {
 			out["outcome_next"] = "ask_user"
 			out["outcome_remediated"] = "true"
 			list := func(v string) []string {

@@ -35,11 +35,20 @@ type desktopRunFinish struct {
 	// 卡在哪一步」 while the model had already written exactly where it was
 	// stuck and what it needed (run_c95d2b44: the Mac mini SSH diagnosis).
 	Report string
+	// Handoff marks a failure that was handed to a person instead of being
+	// retried again: the same blocker kept coming back and the bot could not
+	// clear it by itself. The receipt says so, and the run carries the
+	// takeover flags.
+	Handoff bool
 }
 
 type desktopRunFact struct {
 	classes []string
 	heals   int
+	// hits counts every time a class was recorded for this run, including
+	// the repeats that classes itself keeps to one entry. A blocker that
+	// comes back is the proof that the mechanical loop is stuck.
+	hits map[string]int
 }
 
 var desktopRunFactMu sync.Mutex
@@ -61,6 +70,10 @@ func desktopNoteRunBlocker(runID, class string) {
 		f = &desktopRunFact{}
 		desktopRunFacts[runID] = f
 	}
+	if f.hits == nil {
+		f.hits = map[string]int{}
+	}
+	f.hits[class]++
 	for _, have := range f.classes {
 		if have == class {
 			return
@@ -92,6 +105,12 @@ func desktopRunFactOf(runID string) desktopRunFact {
 		return desktopRunFact{}
 	}
 	out := desktopRunFact{heals: f.heals, classes: append([]string(nil), f.classes...)}
+	if len(f.hits) > 0 {
+		out.hits = make(map[string]int, len(f.hits))
+		for class, n := range f.hits {
+			out.hits[class] = n
+		}
+	}
 	return out
 }
 
@@ -104,6 +123,7 @@ func desktopClearRunFinishFacts(runID string) {
 	delete(desktopRunFacts, runID)
 	desktopRunFactMu.Unlock()
 	desktopContinueTried.Delete(runID)
+	desktopPersonEscalated.Delete(runID)
 }
 
 // desktopBlockerKind maps a recorded failure class to a blocker the person
@@ -324,6 +344,10 @@ func desktopComposeRunFinish(runID string, msg agentservice.Message, outcome, wh
 	}
 	fact := desktopRunFactOf(runID)
 	var kind string
+	// kindClass is the class this blocker came from. The takeover decision
+	// reads the class, not the kind: a payment blocker and a login blocker
+	// are both person work, but only one of them is the checkout gate's.
+	kindClass := ""
 	self := false
 	for _, class := range fact.classes {
 		k, can := desktopBlockerKind(class)
@@ -331,6 +355,7 @@ func desktopComposeRunFinish(runID string, msg agentservice.Message, outcome, wh
 			continue
 		}
 		kind, self = k, can
+		kindClass = class
 		if !can {
 			break
 		}
@@ -340,15 +365,17 @@ func desktopComposeRunFinish(runID string, msg agentservice.Message, outcome, wh
 		ask = desktopPlainResult(msg.Metadata["ask_user_question"])
 		if msg.Metadata["ask_user_secret_name"] != "" && kind != "login" {
 			kind, self = "missing_info", false
+			kindClass = ""
 		} else if ask != "" && kind == "" {
 			kind, self = "missing_info", false
+			kindClass = ""
 		}
 	}
 	fin := desktopRunFinish{Status: "failure", Next: "ask_user"}
 	if outcome == agentservice.TaskOutcomeDone {
 		fin.Status = "success"
 		fin.Next = "none"
-		kind, self = "", false
+		kind, self, kindClass = "", false, ""
 	}
 	if paymentBlocker != "" {
 		// Mechanical payment evidence outranks the model's finish prose. A
@@ -357,7 +384,7 @@ func desktopComposeRunFinish(runID string, msg agentservice.Message, outcome, wh
 		fin.Status = "failure"
 		fin.Next = "ask_user"
 		fin.Blocker = paymentBlocker
-		kind, self = "", false
+		kind, self, kindClass = "", false, ""
 	}
 	fin.Results = desktopRunMeasuredResults(runID)
 	plainSentence := ""
@@ -395,6 +422,19 @@ func desktopComposeRunFinish(runID string, msg agentservice.Message, outcome, wh
 		}
 		if desktopImprovementReady(kind, self, continued) {
 			fin.Next = "improve"
+		}
+		// A blocker only a person can clear, that this run hit again or that
+		// the bot already tried and failed to clear, is handed over instead
+		// of being worked on again. The flags are written for this run, so
+		// the reply that carries the takeover is this run's reply.
+		if pb, ok := desktopPersonBlockerAssess(runID, fact, kindClass, msg); ok {
+			if scope, ok := desktopPersonBlockerScope(runID, msg); ok && !desktopUnattended(scope.InstanceID) {
+				desktopPersonBlockerHandoff(scope, pb)
+				fin.Handoff = true
+				fin.Next = "ask_user"
+				fin.Detail = pb.Detail
+				desktopPersonBlockerApplyAsk(&msg, pb)
+			}
 		}
 	}
 	if fin.Status == "success" {
@@ -551,6 +591,16 @@ func desktopRunFailureSentence(f desktopRunFinish) string {
 	return desktopAppendFailureReport(desktopRunFailureLead(f), f.Report)
 }
 
+// desktopHandoffDetail is the cause the receipt names when the failure was
+// handed to a person: the blocker kept coming back and the bot could not
+// clear it by itself.
+func desktopHandoffDetail(f desktopRunFinish) string {
+	if detail := strings.TrimSpace(f.Detail); detail != "" {
+		return detail
+	}
+	return "同一个卡点反复出现"
+}
+
 func desktopRunFailureLead(f desktopRunFinish) string {
 	// One flowing sentence per blocker kind — the person reads what
 	// happened and what (if anything) they need to do, not a form with
@@ -564,6 +614,9 @@ func desktopRunFailureLead(f desktopRunFinish) string {
 	case "payment_canceled":
 		return "这笔支付已按你的取消停止，没有继续提交订单或付款。"
 	case "login":
+		if f.Handoff {
+			return "这一步没能做成：" + desktopHandoffDetail(f) + "，我自己试过也过不去，需要你接手。你在这个桌面完成登录或验证，我就从这一页接着做。"
+		}
 		return "这一步没能做成，卡在登录/验证这一关。你在这个桌面完成登录或验证，我就从这一页接着做。"
 	case "payment":
 		return "支付这一步还没有完成。请先点「人类接管」，在这个桌面的浏览器里核对订单和金额并完成支付；支付后再点「交还给 MBot」。我会核对订单和支付结果，再继续后面的步骤。"
@@ -577,6 +630,9 @@ func desktopRunFailureLead(f desktopRunFinish) string {
 	case "account":
 		return "这一步没能做成，是账号的问题。你告诉我用哪个账号，我再继续。"
 	case "computer":
+		if f.Handoff {
+			return "这一步没能做成：" + desktopHandoffDetail(f) + "，我换过做法还是不行，需要你接手。把它换到有桌面服务的节点，或改用云端电脑后再试。"
+		}
 		if f.Detail != "" {
 			return "这一步没能做成，这台 Bot 的电脑没能打开：" + f.Detail + "。如果它刚才在重启，等一两分钟发「继续」我就接着做；一直这样就重启这台电脑，或把它换到有桌面服务的节点、改用云端电脑。"
 		}
@@ -699,6 +755,7 @@ func desktopStoreRunFinish(runID, modelText, why string, fin desktopRunFinish) b
 		"next_action": fin.Next, "plan": fin.Plan, "self_remediated": fin.Remediated,
 		"detail":     fin.Detail,
 		"report":     fin.Report,
+		"handoff":    fin.Handoff,
 		"model_text": modelText, "evidence": why,
 	}
 	raw, err := json.MarshalIndent(rec, "", "  ")
@@ -737,6 +794,7 @@ func desktopLoadStoredRunFinish(runID string) (desktopRunFinish, bool) {
 		Remediated bool     `json:"self_remediated"`
 		Detail     string   `json:"detail"`
 		Report     string   `json:"report"`
+		Handoff    bool     `json:"handoff"`
 	}
 	if err := json.Unmarshal(raw, &rec); err != nil || strings.TrimSpace(rec.Status) == "" {
 		return desktopRunFinish{}, false
@@ -744,7 +802,7 @@ func desktopLoadStoredRunFinish(runID string) (desktopRunFinish, bool) {
 	return desktopRunFinish{
 		Status: rec.Status, Results: rec.Results, Blocker: rec.Blocker,
 		Unblock: rec.Unblock, Next: rec.Next, Plan: rec.Plan, Remediated: rec.Remediated,
-		Detail: rec.Detail, Report: rec.Report,
+		Detail: rec.Detail, Report: rec.Report, Handoff: rec.Handoff,
 	}, true
 }
 

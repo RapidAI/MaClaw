@@ -244,7 +244,7 @@ func desktopOrderPaymentBoundary(page browser.CheckoutPage) bool {
 		// cashier page are not what distinguishes it.
 		return false
 	}
-	return desktopPaymentBoundaryRule(page.Context)
+	return desktopPaymentBoundaryRule(page.URL, page.Context)
 }
 
 // desktopPaymentVerbPresent reports a control on the page that moves money.
@@ -270,7 +270,7 @@ func desktopPaymentVerbPresent(text string) bool {
 // actually looking at (JD bot5 run_bce35ab2: the scan read 待付款 +
 // 立即支付 off the screen, yet the boundary was judged false and the first
 // handoff never fired). One rule, one verdict, for the same text.
-func desktopPaymentBoundaryRule(text string) bool {
+func desktopPaymentBoundaryRule(pageURL, text string) bool {
 	text = strings.TrimSpace(text)
 	if text == "" || !desktopPaymentPendingText(text) {
 		return false
@@ -278,16 +278,19 @@ func desktopPaymentBoundaryRule(text string) bool {
 	if !desktopPaymentVerbPresent(text) {
 		return false
 	}
-	// The money fact is any visible amount: a cashier panel may show a bare
-	// ¥3.50 with no label next to it, and a labelled total is a subset of
-	// the same fact.
-	if !desktopScreenAmountRe.MatchString(text) {
+	rb := browser.ParseShopPage(pageURL, text)
+	// The money fact is any of the three ways a page states it: a visible
+	// currency amount (a cashier panel may show a bare ¥3.50 with no label
+	// next to it), a labelled payable total, or a shipping-address block.
+	// Dropping any of them would judge a real payment page as "not a
+	// boundary" and let the bot work the cashier unattended.
+	if !desktopScreenAmountRe.MatchString(text) && rb.PayableTotal == "" && rb.Address == "" {
 		return false
 	}
 	// An order-LIST page is excluded: its rows carry 去支付 too, but paying
 	// there is not this run's pending boundary (several order numbers, no
 	// single payable total or address block).
-	return len(browser.ParseShopPage("", text).OrderIDs) < 2
+	return len(rb.OrderIDs) < 2
 }
 
 // desktopPaymentBoundaryAwaiting is the proactive handoff surface: a real
@@ -310,7 +313,7 @@ var desktopScreenAmountRe = regexp.MustCompile(`[¥￥]\s?\d+(?:\.\d{1,2})?`)
 // screen is what the person is looking at, so one text must produce one
 // verdict, whichever probe read it.
 func desktopScreenPaymentBoundary(text string) bool {
-	return desktopPaymentBoundaryRule(text)
+	return desktopPaymentBoundaryRule("", text)
 }
 
 // desktopReviewDwellRounds is how many consecutive action rounds the model

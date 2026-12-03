@@ -817,8 +817,12 @@ func runDesktopBotScheduledTask(ctx context.Context, svc *agentservice.Service, 
 	if principal.TenantID == "" {
 		principal.TenantID = "system"
 	}
-	in := desktopBotScheduleMessageMode(&effectiveTask, scheduleTurnHasNoDesktop(ctx, svc, principal, instanceID))
-	_, _, msg, err := svc.SendMessage(ctx, principal, instanceID, in)
+	noDesktop := scheduleTurnHasNoDesktop(ctx, svc, principal, instanceID)
+	in := desktopBotScheduleMessageMode(&effectiveTask, noDesktop)
+	_, run, msg, err := svc.SendMessage(ctx, principal, instanceID, in)
+	// The synchronous turn has no finish slot, so it ends here. It ends
+	// like an HTTP turn all the same (desktop_turn_settle.go).
+	desktopTurnSettleFinish(svc, desktopTurnSettleScope(principal.TenantID, principal.UserID, instanceID), desktopTurnSettleBotID(instanceID, effectiveTask.DesktopBotID), desktopTurnSettleKindWakeup, run, msg, err, noDesktop)
 	if err != nil {
 		return "", scheduler.AnnotateRunErrWithContext(ctx, fmt.Errorf("post scheduled bot message: %w", err))
 	}
