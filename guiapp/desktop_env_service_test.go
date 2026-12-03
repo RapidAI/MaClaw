@@ -63,6 +63,44 @@ func TestDesktopEnvDisableClearsCredentialsAndReleases(t *testing.T) {
 	}
 }
 
+func TestDesktopEnvStatusExplainsMissingSimulator(t *testing.T) {
+	app := &App{testHomeDir: t.TempDir(), configCacheValid: true, configCache: corelib.AppConfig{RemoteUserID: "alice"}}
+	svc := app.desktopEnv()
+	svc.mu.Lock()
+	svc.simGOOS = "windows"
+	svc.simRun = func(context.Context, string, ...string) ([]byte, error) {
+		t.Fatal("non-macOS status must not call simctl")
+		return nil, nil
+	}
+	svc.mu.Unlock()
+	snap := svc.snapshot()
+	if snap.SimulatorOK || !strings.Contains(snap.SimulatorReason, "macOS") {
+		t.Fatalf("non-macOS status %+v", snap)
+	}
+
+	svc.mu.Lock()
+	svc.simGOOS = "darwin"
+	svc.simRun = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		if len(args) >= 2 && args[1] == "help" {
+			return nil, context.DeadlineExceeded
+		}
+		t.Fatalf("unexpected %v", args)
+		return nil, nil
+	}
+	svc.mu.Unlock()
+	snap = svc.snapshot()
+	if snap.SimulatorOK || !strings.Contains(snap.SimulatorReason, "xcrun simctl") {
+		t.Fatalf("missing tools status %+v", snap)
+	}
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "simulator_reason") {
+		t.Fatalf("status omitted the GUI hint: %s", raw)
+	}
+}
+
 func TestDesktopEnvStatusHidesSecrets(t *testing.T) {
 	app := &App{testHomeDir: t.TempDir(), configCacheValid: true, configCache: corelib.AppConfig{
 		RemoteHubURL: "https://hub.example",

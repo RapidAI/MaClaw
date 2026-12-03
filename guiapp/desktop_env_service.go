@@ -43,6 +43,19 @@ type DesktopEnvStatus struct {
 	SessionID   string `json:"session_id,omitempty"`
 	AttachMode  string `json:"attach_mode,omitempty"`
 	QueueReason string `json:"queue_reason,omitempty"`
+	// Simulator fields describe a booted iOS Simulator on this Mac. They are
+	// empty of secrets. Reason is the tools-page explanation when the target
+	// cannot be used. sim_* names are what the computer tab already reads.
+	Simulator        string `json:"simulator,omitempty"`
+	SimUDID          string `json:"sim_udid,omitempty"`
+	SimReady         bool   `json:"sim_ready"`
+	SimReason        string `json:"sim_reason,omitempty"`
+	SimulatorOK      bool   `json:"simulator_ok"`
+	SimulatorUDID    string `json:"simulator_udid,omitempty"`
+	SimulatorName    string `json:"simulator_name,omitempty"`
+	SimulatorRuntime string `json:"simulator_runtime,omitempty"`
+	SimulatorReason  string `json:"simulator_reason,omitempty"`
+	SimulatorGesture bool   `json:"simulator_gesture"`
 }
 
 type desktopEnvPrefs struct {
@@ -62,6 +75,8 @@ type desktopEnvService struct {
 	sessions *desktopSessionBook
 	policy   desktopenv.PlatformPolicy
 	input    guiautomation.InputSimulator
+	simRun   iosSimRunner
+	simGOOS  string
 	token    string
 	tickets  map[string]frameTicket
 	creds    edgelink.Credentials
@@ -69,10 +84,6 @@ type desktopEnvService struct {
 	status   string
 	errText  string
 	since    time.Time
-	sim      iosSimRunner
-	simHost  iosSimRunner
-	simAt    time.Time
-	simCache iosSimCheck
 }
 
 func (a *App) desktopEnv() *desktopEnvService {
@@ -99,7 +110,13 @@ func (a *App) desktopEnv() *desktopEnvService {
 func (a *App) GetDesktopEnvStatus() DesktopEnvStatus {
 	svc := a.desktopEnv()
 	if svc == nil {
-		return DesktopEnvStatus{Status: desktopenv.StatusOffline, Mode: desktopenv.ModeQueue, OS: runtime.GOOS}
+		sim := inspectIOSSimulator(context.Background(), runtime.GOOS, nil)
+		return DesktopEnvStatus{
+			Status:          desktopenv.StatusOffline,
+			Mode:            desktopenv.ModeQueue,
+			OS:              runtime.GOOS,
+			SimulatorReason: simulatorNote(sim),
+		}
 	}
 	return svc.snapshot()
 }
@@ -134,6 +151,7 @@ func (s *desktopEnvService) snapshot() DesktopEnvStatus {
 	if s.sessions != nil {
 		seat, mode, reason, seated = s.sessions.status()
 	}
+	sim := s.iosSim()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	hub := strings.TrimSpace(s.prefs.HubURL)
@@ -155,12 +173,22 @@ func (s *desktopEnvService) snapshot() DesktopEnvStatus {
 		OS:         s.policy.OS,
 		Edition:    s.policy.Edition,
 		Sessions:   s.policy.InteractiveSessions,
-		Error:       s.errText,
-		Gap:         desktopEnvGap(s.policy, seated && seat.ID != "", mode, reason),
-		SessionUser: seat.User,
-		SessionID:   seat.ID,
-		AttachMode:  mode,
-		QueueReason: reason,
+		Error:            s.errText,
+		Gap:              desktopEnvGap(s.policy, seated && seat.ID != "", mode, reason),
+		SessionUser:      seat.User,
+		SessionID:        seat.ID,
+		AttachMode:       mode,
+		QueueReason:      reason,
+		Simulator:        sim.Name,
+		SimUDID:          sim.UDID,
+		SimReady:         sim.Available,
+		SimReason:        simulatorNote(sim),
+		SimulatorOK:      sim.Available,
+		SimulatorUDID:    sim.UDID,
+		SimulatorName:    sim.Name,
+		SimulatorRuntime: sim.Runtime,
+		SimulatorReason:  simulatorNote(sim),
+		SimulatorGesture: sim.Gesture,
 	}
 	if s.link != nil && s.link.online() && s.lock.Occupied() {
 		out.Status = desktopenv.StatusOccupied
@@ -195,6 +223,7 @@ func (s *desktopEnvService) account() string {
 	}
 	return strings.TrimSpace(cfg.RemoteEmail)
 }
+
 
 func (s *desktopEnvService) statePath() string {
 	base := ""

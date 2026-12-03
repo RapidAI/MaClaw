@@ -545,10 +545,10 @@ func (a *App) DesktopBotIOSSimulatorFrame(botID string) (*DesktopBotDesktopFrame
 	sim := svc.refreshSimCheck()
 	out := &DesktopBotDesktopFrame{
 		State:       "unavailable",
-		DesktopType: iosSimTarget,
+		DesktopType: iosSimTargetKind,
 		DeviceName:  sim.Name,
 	}
-	if !sim.Ready {
+	if !sim.Available {
 		out.State = "not_ready"
 		if sim.Reason != "" {
 			return out, fmt.Errorf("%s", sim.Reason)
@@ -559,7 +559,7 @@ func (a *App) DesktopBotIOSSimulatorFrame(botID string) (*DesktopBotDesktopFrame
 	if _, granted, err := svc.holdSimulator(account, botID, sim.UDID); err != nil {
 		return out, err
 	} else if !granted {
-		holder, _ := svc.lock.Holder(account, "simulator", "ios-sim:"+sim.UDID)
+		holder, _ := svc.lock.Holder(account, iosSimSessionUser, iosSimSessionID(sim.UDID))
 		out.State = "occupied"
 		return out, fmt.Errorf("iOS Simulator is already held by %s", holder.BotID)
 	}
@@ -591,7 +591,7 @@ func (a *App) DesktopBotIOSSimulatorInput(botID string, input map[string]any) (m
 		return nil, fmt.Errorf("desktop environment is unavailable")
 	}
 	sim := svc.refreshSimCheck()
-	if !sim.Ready {
+	if !sim.Available {
 		if sim.Reason != "" {
 			return nil, fmt.Errorf("%s", sim.Reason)
 		}

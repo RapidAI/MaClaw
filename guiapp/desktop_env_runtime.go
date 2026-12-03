@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -20,6 +21,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/desktopenv"
 	"github.com/RapidAI/CodeClaw/corelib/edgelink"
 	"github.com/RapidAI/CodeClaw/corelib/guiautomation"
+	"github.com/RapidAI/CodeClaw/corelib/remote"
 )
 
 func detectDesktopEnvPolicy() desktopenv.PlatformPolicy {
@@ -357,9 +359,14 @@ func (s *desktopEnvService) handleSession(w http.ResponseWriter, r *http.Request
 		TenantID string `json:"tenant_id"`
 		UserID   string `json:"user_id"`
 		BotID    string `json:"bot_id"`
+		Target   string `json:"target"`
 	}
 	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&in)
 	account, botID := s.sessionIdentity(firstNonEmpty(in.UserID, r.URL.Query().Get("user_id")), firstNonEmpty(in.BotID, r.URL.Query().Get("bot_id")), r.Header.Get("X-Bot-Id"))
+	if desktopEnvTarget(in.Target, r) == iosSimTargetKind {
+		s.writeIOSSimSession(w, account, botID)
+		return
+	}
 	if botID == "" {
 		botID = "viewer"
 	}
@@ -369,6 +376,11 @@ func (s *desktopEnvService) handleSession(w http.ResponseWriter, r *http.Request
 		return
 	}
 	session := interactiveSession{User: attach.Session.User, ID: attach.Session.ID}
+	if !granted {
+		if current, ok := s.lock.Holder(account, session.User, session.ID); ok {
+			hold = current
+		}
+	}
 	s.mu.Lock()
 	addr := ""
 	if s.ln != nil {
@@ -401,9 +413,14 @@ func (s *desktopEnvService) handleView(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		UserID string `json:"user_id"`
 		BotID  string `json:"bot_id"`
+		Target string `json:"target"`
 	}
 	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&in)
 	account, botID := s.sessionIdentity(firstNonEmpty(in.UserID, r.URL.Query().Get("user_id")), firstNonEmpty(in.BotID, r.URL.Query().Get("bot_id")), r.Header.Get("X-Bot-Id"))
+	if desktopEnvTarget(in.Target, r) == iosSimTargetKind {
+		s.writeIOSSimView(w, account, botID)
+		return
+	}
 	session := s.heldSession(account, botID)
 	holder, held := s.lock.Holder(account, session.User, session.ID)
 	s.mu.Lock()
@@ -430,13 +447,22 @@ func (s *desktopEnvService) handleView(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *desktopEnvService) handleScreenshot(w http.ResponseWriter, r *http.Request) {
+	if desktopEnvTarget(r.URL.Query().Get("target"), r) == iosSimTargetKind {
+		s.writeIOSSimPNG(w, r, "")
+		return
+	}
 	if !s.screenshotAllowed(r) {
 		http.Error(w, "interactive session is not held by this bot", http.StatusConflict)
 		return
 	}
-	raw, err := s.captureHeldScreen()
+	png, err := remote.NativeScreenshot()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	raw, err := base64.StdEncoding.DecodeString(png)
+	if err != nil {
+		http.Error(w, "screenshot decode failed", http.StatusBadGateway)
 		return
 	}
 	w.Header().Set("Content-Type", "image/png")
@@ -453,19 +479,24 @@ func (s *desktopEnvService) handleApp(w http.ResponseWriter, r *http.Request) {
 		Args   []string `json:"args"`
 		UserID string   `json:"user_id"`
 		BotID  string   `json:"bot_id"`
+		Target string   `json:"target"`
 	}
 	if json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&in) != nil {
 		http.Error(w, "invalid app request", http.StatusBadRequest)
 		return
 	}
 	account, botID := s.sessionIdentity(firstNonEmpty(in.UserID, r.URL.Query().Get("user_id")), firstNonEmpty(in.BotID, r.URL.Query().Get("bot_id")), r.Header.Get("X-Bot-Id"))
+	if desktopEnvTarget(in.Target, r) == iosSimTargetKind {
+		s.writeIOSSimGesture(w, r, account, botID, in.Args)
+		return
+	}
 	session := s.heldSession(account, botID)
 	holder, held := s.lock.Holder(account, session.User, session.ID)
 	if !held || holder.BotID != botID {
 		http.Error(w, "interactive session is not held by this bot", http.StatusConflict)
 		return
 	}
-	if err := s.applyHeldInput(in.Args); err != nil {
+	if err := applyDesktopInput(s.input, in.Args); err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
@@ -603,8 +634,10 @@ func (s *desktopEnvService) handleCtl(w http.ResponseWriter, r *http.Request) {
 }
 
 type frameTicket struct {
-	Until time.Time
-	BotID string
+	Until  time.Time
+	BotID  string
+	Target string
+	UDID   string
 }
 
 func (s *desktopEnvService) mintFrameTicket() string {
@@ -613,19 +646,45 @@ func (s *desktopEnvService) mintFrameTicket() string {
 		return ""
 	}
 	ticket := hex.EncodeToString(buf[:])
+	s.rememberFrameTicket(ticket, frameTicket{})
+	return ticket
+}
+
+func (s *desktopEnvService) rememberFrameTicket(ticket string, item frameTicket) {
+	if s == nil || ticket == "" {
+		return
+	}
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.tickets == nil {
 		s.tickets = map[string]frameTicket{}
 	}
 	now := time.Now()
-	for key, ticket := range s.tickets {
-		if !now.Before(ticket.Until) {
+	for key, existing := range s.tickets {
+		if !now.Before(existing.Until) {
 			delete(s.tickets, key)
 		}
 	}
-	holder, _ := s.lock.HolderOf()
-	s.tickets[ticket] = frameTicket{Until: now.Add(2 * time.Minute), BotID: holder.BotID}
-	s.mu.Unlock()
+	if item.Until.IsZero() {
+		item.Until = now.Add(2 * time.Minute)
+	}
+	if item.BotID == "" && item.Target == "" {
+		holder, held := s.lock.Holder(s.account(), "", "")
+		if !held {
+			holder, _ = s.lock.HolderOf()
+		}
+		item.BotID = holder.BotID
+	}
+	s.tickets[ticket] = item
+}
+
+func (s *desktopEnvService) mintFrameTicketFor(target, udid, botID string) string {
+	var buf [16]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return ""
+	}
+	ticket := hex.EncodeToString(buf[:])
+	s.rememberFrameTicket(ticket, frameTicket{BotID: strings.TrimSpace(botID), Target: target, UDID: udid})
 	return ticket
 }
 
@@ -642,6 +701,9 @@ func (s *desktopEnvService) frameTicketHolds(r *http.Request) bool {
 	s.mu.Unlock()
 	if !ok || !time.Now().Before(item.Until) || item.BotID == "" {
 		return false
+	}
+	if item.Target == iosSimTargetKind {
+		return s.simHeldBot(item.BotID, item.UDID)
 	}
 	holder, held := s.lock.HolderOf()
 	return held && holder.BotID == item.BotID
@@ -660,6 +722,20 @@ func (s *desktopEnvService) frameTicketOK(r *http.Request) bool {
 }
 
 func (s *desktopEnvService) handleFrameTicket(w http.ResponseWriter, r *http.Request) {
+	item, ok := s.frameTicketItem(r)
+	if ok && item.Target == iosSimTargetKind {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/input"):
+			s.writeIOSSimTicketInput(w, r, item)
+		case strings.HasSuffix(r.URL.Path, "vnc.html"):
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-store")
+			_, _ = w.Write([]byte(iosSimViewerHTML()))
+		default:
+			s.writeIOSSimPNG(w, r, item.UDID)
+		}
+		return
+	}
 	s.handleScreenshot(w, r)
 }
 
@@ -695,6 +771,7 @@ func writeDesktopJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(v)
 }
+
 
 func stateOf(granted bool) string {
 	if granted {

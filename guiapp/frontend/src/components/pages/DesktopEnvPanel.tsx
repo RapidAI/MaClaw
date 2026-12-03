@@ -26,7 +26,42 @@ type DesktopEnvStatus = {
     session_id?: string;
     attach_mode?: string;
     queue_reason?: string;
+    simulator_ok?: boolean;
+    simulator_name?: string;
+    simulator_runtime?: string;
+    simulator_reason?: string;
+    simulator_gesture?: boolean;
 };
+
+function simulatorLine(lang: string, status: DesktopEnvStatus): string {
+    if (status.simulator_ok) {
+        const name = [status.simulator_name, status.simulator_runtime].filter(Boolean).join(' ');
+        const gesture = status.simulator_gesture
+            ? ''
+            : ` ${tailText(lang, 'Screenshot only; this simctl cannot inject gestures.', '只能截屏；当前 simctl 不能注入手势。')}`;
+        return `${tailText(lang, 'iOS Simulator', 'iOS 模拟器')} ${name}${gesture}`.trim();
+    }
+    return simulatorReasonText(lang, status.simulator_reason);
+}
+
+function simulatorReasonText(lang: string, reason: string | undefined): string {
+    switch ((reason || '').trim()) {
+        case '':
+            return tailText(lang, 'iOS Simulator status is unavailable', '还没有 iOS 模拟器状态');
+        case 'iOS Simulator is only available on macOS':
+            return tailText(lang, reason, 'iOS 模拟器只在 macOS 上可用');
+        case 'Xcode command line tools are missing (xcrun simctl)':
+            return tailText(lang, reason, '缺少 Xcode 命令行工具（xcrun simctl）');
+        case 'cannot list booted iOS Simulators':
+            return tailText(lang, reason, '无法列出已启动的 iOS 模拟器');
+        case 'no booted iOS Simulator; start one in Simulator.app':
+            return tailText(lang, reason, '没有已启动的 iOS 模拟器；请先在 Simulator.app 中启动');
+        case 'Screenshot only; this simctl cannot inject gestures.':
+            return tailText(lang, reason, '只能截屏；当前 simctl 不能注入手势。');
+        default:
+            return reason || '';
+    }
+}
 
 type DesktopEnvApp = {
     GetDesktopEnvStatus?: () => Promise<DesktopEnvStatus>;
@@ -191,9 +226,7 @@ export function DesktopEnvPanel({ lang, onBack }: { lang: string; onBack: () => 
                 ) : null}
                 {status.gap ? <p className="utilities-page__subtitle" data-testid="desktop-env-gap">{status.gap}</p> : null}
                 <p className="utilities-page__subtitle" data-testid="desktop-env-simulator">
-                    {status.sim_ready
-                        ? `${tailText(lang, 'iOS Simulator', 'iOS 模拟器')} ${status.simulator || status.sim_udid || ''}`
-                        : (status.sim_reason || tailText(lang, 'iOS Simulator is not ready. Install Xcode, then open Simulator and boot a device.', 'iOS 模拟器还不可用。请安装 Xcode，打开 Simulator 并启动一台设备。'))}
+{simulatorLine(lang, status)}
                 </p>
             </section>
         </div>
