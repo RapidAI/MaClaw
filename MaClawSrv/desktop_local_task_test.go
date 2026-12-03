@@ -1356,4 +1356,9 @@ func TestLocalTaskHiddenFromDigitalEmployees(t *testing.T) {
 	if err != nil || !strings.Contains(prompt, "intranet") || !strings.Contains(prompt, "outbound") {
 		t.Fatalf("prompt=%q err=%v", prompt, err)
 	}
+	for _, want := range []string{"tunnel_open", "tunnel_list", "Never upload private keys", "local_knowledge_search"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("LAN guidance missing %q: %s", want, prompt)
+		}
+	}
 }

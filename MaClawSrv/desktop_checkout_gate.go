@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
@@ -372,6 +373,18 @@ func desktopProactivePaymentHold(ctx context.Context, scope agentruntime.Scope) 
 		desktopClosePaymentEpisode(scope, desktopPaymentReadbackEvidence(browser.ShopReadback{PaymentStatus: status}), "proactive page scan payment_status")
 	}
 	if !desktopPaymentEpisodeQuiet(scope) {
+		// The awaiting-manual suppression covers a person MID-takeover. When
+		// they leave without paying — no success evidence above, the boundary
+		// still up — the episode is stale: the run resumed and every round
+		// the bot works the payment page freely while never re-prompting
+		// (bot2 2026-12-03 13:48 takeover → user fiddled and left → 13:51
+		// resume → the 立即支付 ¥54.92 page never re-asked). Re-arm the
+		// handoff once the episode is past the verification grace and the
+		// person is demonstrably gone.
+		if desktopPaymentBoundaryAwaiting(page) && desktopAbandonedManualTakeover(scope) {
+			desktopResetReviewDwell(scope.RunID)
+			return desktopCheckoutApproval{Takeover: true}, true
+		}
 		return desktopCheckoutApproval{}, false
 	}
 	if desktopPaymentBoundaryAwaiting(page) {
@@ -397,6 +410,31 @@ func desktopProactivePaymentHold(ctx context.Context, scope agentruntime.Scope) 
 // the cashier surface: not awaiting the person's hand-back, not being
 // verified, and not canceled. Firing again in those states would either
 // duplicate the open handoff or steal the verification continuation's page.
+// desktopTakeoverRearmGrace is how long an awaiting-manual episode must sit
+// before an abandoned takeover may re-prompt. The successful path — pay, hand
+// back, verify — reaches its evidence scan within a minute or two of the
+// handoff, so a re-prompt inside the grace would interrupt honest
+// verification; past it, a still-open boundary means the payment simply did
+// not happen. The episode's UpdatedAt refreshes on every re-prompt, so the
+// cadence is at most one prompt per grace window.
+const desktopTakeoverRearmGrace = 3 * time.Minute
+
+// desktopAbandonedManualTakeover reports an awaiting-manual episode whose
+// takeover never happened: the episode is past the verification grace. The
+// person-presence question does not need answering — while the takeover ask
+// is open the run is suspended, so the mere fact that this round executes
+// means the person answered or auto-resumed by leaving; either way the bot
+// is active again and must not work the payment page unchallenged. The grace
+// protects the honest path: pay, hand back, verify — the success evidence
+// scan closes the episode long before it expires.
+func desktopAbandonedManualTakeover(scope agentruntime.Scope) bool {
+	episode, ok := desktopPaymentEpisodeFor(scope)
+	if !ok || episode.State != desktopPaymentAwaitingUser || episode.UserStep != desktopPaymentStepManual {
+		return false
+	}
+	return time.Since(episode.UpdatedAt) >= desktopTakeoverRearmGrace
+}
+
 func desktopPaymentEpisodeQuiet(scope agentruntime.Scope) bool {
 	if desktopPaymentVerificationOpen(scope) || desktopPaymentCommitCanceled(scope) {
 		return false

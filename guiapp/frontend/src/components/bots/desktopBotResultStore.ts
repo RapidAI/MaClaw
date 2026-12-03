@@ -30,6 +30,29 @@ function oneLine(text: string): string {
     return chars.slice(0, 80).join('');
 }
 
+// noteDeliveryPipeline reports one delivery-chain decision to the per-bot
+// pipeline log through the diagnostic bridge. The ack chain's decisive steps
+// happen here in the renderer; without them the per-bot log showed Hub's
+// safeguard say with no trace of why the ack never left the page. Content is
+// never included — run/request ids and reasons only.
+const deliveryPipelineNoted = new Set<string>();
+
+export function noteDeliveryPipeline(botId: string, stage: string, fields: { run?: string; request?: string; reason?: string; detail?: string }, once = true) {
+    const key = [botId, stage, fields.run || '', fields.reason || ''].join('\0');
+    if (once) {
+        if (deliveryPipelineNoted.has(key)) return;
+        deliveryPipelineNoted.add(key);
+        if (deliveryPipelineNoted.size > 400) deliveryPipelineNoted.clear();
+    }
+    const log = (window as unknown as { go?: { main?: { App?: { LogFrontendDiagnostic?: (payload: Record<string, string>) => void } } } })?.go?.main?.App?.LogFrontendDiagnostic;
+    if (typeof log !== 'function') return;
+    try {
+        void Promise.resolve(log({ tag: 'bot-pipeline', bot: botId, stage, run: fields.run || '', request: fields.request || '', reason: fields.reason || '', detail: fields.detail || '' })).catch(() => undefined);
+    } catch {
+        // Logging never breaks the delivery path it observes.
+    }
+}
+
 function reportedTurnPhase(data: Record<string, unknown>): BotPhase | undefined {
     const phase = String(data.phase || data.Phase || '').trim();
     if (phase === 'execute' || phase === 'plan') return phase;
@@ -141,9 +164,12 @@ export function confirmDesktopBotDelivery(botId: string, runId: string, userId =
     const key = desktopDeliveryAckKey(userId, botId, runId);
     if (desktopDeliveryAcked.has(key) || desktopDeliveryAcking.has(key)) return;
     desktopDeliveryAcking.add(key);
+    noteDeliveryPipeline(botId, 'delivery_ack_send', { run: runId });
     void AckDesktopBotDelivery(botId, runId)
         .then(() => { desktopDeliveryAcked.add(key); })
-        .catch(() => undefined)
+        .catch(err => {
+            noteDeliveryPipeline(botId, 'delivery_ack_send', { run: runId, reason: 'binding_failed', detail: String(err || '').slice(0, 120) }, false);
+        })
         .finally(() => { desktopDeliveryAcking.delete(key); });
 }
 
@@ -167,7 +193,14 @@ export function desktopBotRunPersisted(userId: string, botId: string, requestId:
 
 export function confirmDesktopBotDeliveryIfPersisted(userId: string, botId: string, requestId: string, runId: string, allowInvisible = false) {
     if (!runId) return;
-    if (!allowInvisible && !desktopBotRunPersisted(userId, botId, requestId, runId)) return;
+    if (!allowInvisible && !desktopBotRunPersisted(userId, botId, requestId, runId)) {
+        // THE ack-loss signature: the result is on screen, yet the persisted
+        // check cannot see it (memory-only transcript after a quota failure,
+        // or a row written without this run id), so Hub never learns the
+        // delivery and its safeguard says the result again two minutes on.
+        noteDeliveryPipeline(botId, 'delivery_ack_skip', { run: runId, request: requestId, reason: 'not_persisted' }, false);
+        return;
+    }
     confirmDesktopBotDelivery(botId, runId, userId);
 }
 
@@ -264,7 +297,7 @@ export function handleDesktopBotResult(payload: unknown) {
         return;
     }
     const shown = sentenceForTurn(result, ask);
-    const settledId = settlePendingBotReply(resultUser, resultBot, {
+    let settledId = settlePendingBotReply(resultUser, resultBot, {
         content: shown,
         failed: result.failed,
         handoffUrl: screen.userControl || screen.reason ? screen.url : '',
@@ -280,6 +313,33 @@ export function handleDesktopBotResult(payload: unknown) {
         runId: runId || undefined,
         conversation: conversationFrom(data),
     });
+    if (!settledId) {
+        // No pending row owns this result: a continuation's turn settles the
+        // moment the run resumes, so its later pause/finish arrives with
+        // nothing pending. Dropping it here lost both the payment handoff's
+        // metadata (no takeover button, 2026-12-04) and the final shopping
+        // summary after hand-back. Append it as a new row instead; the
+        // append dedupes on requestId/runId, so a doubly-delivered result
+        // still lands once.
+        appendDesktopBotReport(resultUser, resultBot, {
+            content: shown,
+            failed: result.failed,
+            handoffUrl: screen.userControl || screen.reason ? screen.url : '',
+            userControl: screen.userControl,
+            attentionReason: screen.reason,
+            askUser: ask,
+            requestId: correlationId,
+            images,
+            shotPaths,
+            attachmentIds,
+            files: attached.files,
+            localPaths: attached.localPaths,
+            phase: 'execute',
+            runId: runId || undefined,
+            conversation: conversationFrom(data),
+        });
+        settledId = 'appended';
+    }
     // The workspace may have won the same event and already written this row.
     // Either way, acknowledgement happens only after the shared transcript
     // contains the result (settlePendingBotReply is synchronous). A failed

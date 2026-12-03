@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"log"
 	"strings"
+
+	"github.com/RapidAI/CodeClaw/corelib/botlog"
 )
 
 // LogFrontendDiagnostic lets narrowly-scoped frontend diagnostics reach the
@@ -25,6 +27,13 @@ func (a *App) LogFrontendDiagnostic(payload map[string]interface{}) {
 		if tag, _ := payload["tag"].(string); tag == "startup-trace" {
 			a.noteFrontendPerfStage(stage, payload)
 		}
+	}
+	// A bot-pipeline report joins the per-bot pipeline file instead of only
+	// the shared log: the delivery chain's ack decisions happen in the
+	// renderer, and without them the per-bot log shows a Hub say with no
+	// trace of why the ack never left the page.
+	if tag, _ := payload["tag"].(string); tag == "bot-pipeline" {
+		writeFrontendBotPipeline(payload)
 	}
 	encoded, err := json.Marshal(sanitizeFrontendDiagnosticPayload(payload))
 	if err != nil {
@@ -111,4 +120,22 @@ func truncateFrontendDiagnosticString(value string, maxRunes int) string {
 		return value
 	}
 	return string(runes[:maxRunes]) + "...[truncated]"
+}
+
+// writeFrontendBotPipeline mirrors one renderer pipeline step into the
+// per-bot log. Only short operational fields are copied — never message
+// content — matching what the backend writes for the same chain.
+func writeFrontendBotPipeline(payload map[string]interface{}) {
+	bot, _ := payload["bot"].(string)
+	stage, _ := payload["stage"].(string)
+	if bot == "" || stage == "" {
+		return
+	}
+	fields := make([]string, 0, 8)
+	for _, key := range []string{"run", "request", "reason", "detail"} {
+		if value, _ := payload[key].(string); value != "" {
+			fields = append(fields, key, value)
+		}
+	}
+	botlog.Write(bot, "gui.fe_"+stage, nil, fields...)
 }

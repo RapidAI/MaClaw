@@ -1163,26 +1163,26 @@ func (s *HTTPServer) handleHelpSchedulePut(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, current)
 }
 
-func (s *HTTPServer) handleHelpScheduleSync(w http.ResponseWriter, r *http.Request) {
-	id := strings.TrimSpace(r.PathValue("hubTenantID"))
-	if id == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "hub tenant id is required"})
-		return
-	}
-	if !decodeEmptyObject(w, r) {
-		return
-	}
-	st, err := RunHelpSync(r.Context(), s.svc.DataRoot(), id)
-	if errors.Is(err, errHelpScheduleNotFound) {
+// helpSyncOutcome carries the detached fetch result back to the sync handler.
+type helpSyncOutcome struct {
+	st  *helpScheduleFile
+	err error
+}
+
+// writeHelpSyncOutcome answers with the finished sync under the same contract
+// the synchronous handler used to have.
+func writeHelpSyncOutcome(w http.ResponseWriter, out helpSyncOutcome) {
+	st := out.st
+	if errors.Is(out.err, errHelpScheduleNotFound) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "schedule not found"})
 		return
 	}
-	if errors.Is(err, errHelpScheduleNotArmed) {
+	if errors.Is(out.err, errHelpScheduleNotArmed) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "schedule is not armed"})
 		return
 	}
-	if errors.Is(err, errHelpSyncNeverStarted) {
-		msg := err.Error()
+	if errors.Is(out.err, errHelpSyncNeverStarted) {
+		msg := out.err.Error()
 		ready := false
 		rev := ""
 		kept := false
@@ -1205,15 +1205,72 @@ func (s *HTTPServer) handleHelpScheduleSync(w http.ResponseWriter, r *http.Reque
 		})
 		return
 	}
-	if err != nil {
+	if out.err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{
 			"ok":    false,
 			"code":  "mirror_sync_failed",
-			"error": scrubHelpSecret(err.Error(), ""),
+			"error": scrubHelpSecret(out.err.Error(), ""),
 		})
 		return
 	}
 	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *HTTPServer) handleHelpScheduleSync(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("hubTenantID"))
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "hub tenant id is required"})
+		return
+	}
+	if !decodeEmptyObject(w, r) {
+		return
+	}
+	dataRoot := s.svc.DataRoot()
+	// A missing or disarmed schedule answers now: Hub rearms on the 404.
+	path, snapshot, snapErr := findHelpSchedule(dataRoot, id)
+	if snapErr != nil || snapshot == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "schedule not found"})
+		return
+	}
+	if !snapshot.Armed {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "schedule is not armed"})
+		return
+	}
+	// The fetch runs detached from this request: a first clone takes minutes,
+	// and the Hub client used to cut off both the response and — through
+	// r.Context() — the clone itself. helpPutSyncWait still answers fast syncs
+	// with their final state; a slower one reports sync_pending and the Hub
+	// polls the schedule GET (same shape as the PUT handler).
+	snapshot.SyncPending = true
+	snapshot.OK = false
+	_ = saveHelpSchedule(path, snapshot)
+	done := make(chan helpSyncOutcome, 1)
+	go func() {
+		syncCtx, cancel := helpSyncContext()
+		defer cancel()
+		st, err := RunHelpSync(syncCtx, dataRoot, id)
+		done <- helpSyncOutcome{st: st, err: err}
+	}()
+	select {
+	case out := <-done:
+		writeHelpSyncOutcome(w, out)
+	case <-time.After(helpPutSyncWait):
+		_, current, readErr := findHelpSchedule(dataRoot, id)
+		if readErr != nil || current == nil {
+			writeJSON(w, http.StatusOK, snapshot)
+			return
+		}
+		writeJSON(w, http.StatusOK, current)
+	case <-r.Context().Done():
+		// The caller gave up; the detached fetch keeps running. A last read
+		// still serves whatever state the file holds.
+		_, current, readErr := findHelpSchedule(dataRoot, id)
+		if readErr != nil || current == nil {
+			writeJSON(w, http.StatusOK, snapshot)
+			return
+		}
+		writeJSON(w, http.StatusOK, current)
+	}
 }
 
 func decodeEmptyObject(w http.ResponseWriter, r *http.Request) bool {

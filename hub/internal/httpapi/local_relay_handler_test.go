@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/localrelay"
+	"github.com/RapidAI/CodeClaw/hub/internal/botmgmt"
 )
 
 func postRelay(t *testing.T, h http.HandlerFunc, body map[string]any) map[string]any {
@@ -88,5 +89,31 @@ func TestLocalRelayHandlerOfflineAndOnline(t *testing.T) {
 	out = postRelay(t, h, map[string]any{"tenant_id": "t1", "user_id": "u2", "instance_id": "bot-a", "op": "list", "path": dir})
 	if out["code"] != localrelay.CodeOffline {
 		t.Fatalf("other user: %v", out)
+	}
+}
+
+func TestWireLocalRelaySSHProjectsAndClosesPort22Forward(t *testing.T) {
+	old := localRelay
+	localRelay = &localrelay.Broker{}
+	defer func() { localRelay = old }()
+	svc := &botmgmt.Service{}
+	wireLocalRelaySSH(svc)
+	grant := localRelay.Mint(localrelay.Grant{
+		Key: localRelayKey("t1", "u1"), BotID: "bot_4", BotName: "Bot 4",
+		Kind: localrelay.KindForward, Host: "192.168.1.155", Port: 22,
+	})
+	rows := svc.LocalRelaySSHState("t1", "u1", "bot_4")
+	if len(rows) != 1 {
+		t.Fatalf("rows=%v", rows)
+	}
+	row := rows[0]
+	if row.SessionID != "relay:"+grant.ID || row.HostID != "192.168.1.155:22" || row.Status != "connected" || row.HostLabel == "" || row.LastOutput == "" {
+		t.Fatalf("row=%+v", row)
+	}
+	if err := svc.CloseLocalRelaySSH("t1", "u1", "bot_4", row.SessionID); err != nil {
+		t.Fatalf("close relay: %v", err)
+	}
+	if rows := svc.LocalRelaySSHState("t1", "u1", "bot_4"); len(rows) != 0 {
+		t.Fatalf("relay still listed: %v", rows)
 	}
 }

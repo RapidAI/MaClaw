@@ -174,7 +174,7 @@ func (desktopRuntimeModule) Tools(_ context.Context, request agentruntime.TurnRe
 				"url":                map[string]any{"type": "string", "description": "URL for navigate"},
 				"ref":                map[string]any{"type": "string", "description": "Element ref from probe, such as e3"},
 				"snapshot_id":        map[string]any{"type": "string", "description": "snapshot_id returned with the ref"},
-				"text":               map[string]any{"type": "string", "description": "Text for type, or visible text for click when ref is empty. action=finish: the one sentence the person sees."},
+				"text":               map[string]any{"type": "string", "description": "Text for type, or visible text for click when ref is empty. action=finish: the person-facing result or report; include every fact the user explicitly asked for."},
 				"replace":            map[string]any{"type": "boolean", "description": "rich_fill: select all in the editor first so the text replaces it"},
 				"selector":           map[string]any{"type": "string", "description": "rich_fill: CSS selector of the field to fill when it is not the page's main editor, e.g. the title input (input/textarea/contenteditable)"},
 				"key":                map[string]any{"type": "string", "description": "Key for press"},
@@ -1804,7 +1804,16 @@ func desktopReplyNeedsComputer(text string) string {
 	if qrAsk && asks && !succeeded {
 		return "login_wall"
 	}
-	if asks && !succeeded && (strings.Contains(text, "登录") || strings.Contains(text, "验证码") || strings.Contains(text, "人机验证")) {
+	// The takeover button opens THIS desktop's screen, so a prose-inferred
+	// wall only makes sense when the login is something a person can do on
+	// that screen — a web page, the browser, the desktop itself. A reply
+	// about logging into a remote machine's SSH, an app on another computer,
+	// or a LAN device (run_c95d2b44: 「登录 MaClaw 应用」「远程登录 SSH」 for
+	// a Mac mini) has nothing to take over: the cloud desktop shows no such
+	// login page and the button is a dead end.
+	onThisDesktop := strings.Contains(text, "桌面") || strings.Contains(text, "浏览器") ||
+		strings.Contains(text, "页面") || strings.Contains(text, "网页") || strings.Contains(text, "网站")
+	if asks && !succeeded && onThisDesktop && (strings.Contains(text, "登录") || strings.Contains(text, "验证码") || strings.Contains(text, "人机验证")) {
 		return "login_wall"
 	}
 	return ""
@@ -1968,7 +1977,7 @@ const desktopReplyShape = "Start with the conclusion in one sentence; then, only
 	"When the reply has separate things to say (a result, then a caveat, then a question), put each in its own short message by separating them with a line that contains only ---; never more than four. " +
 	"Write links, commit ids and file paths plainly (a bare URL, a short commit hash, an absolute path), not inside prose like 点这里; the chat turns them into clickable cards. " +
 	"When you need the person to choose, call ask_user with the question and two to four short options instead of writing a long question; their tap comes back as their reply. Never say you already asked, notified, or confirmed with the person unless that real prompt or reply exists in the task; if the choice is still needed, ask now instead of narrating that you asked. " +
-	"End the turn with action=finish: outcome is done, ask_user, or failed. text is the only sentence the person sees. note is for you and is never shown. outcome=ask_user counts only when this turn called the ask_user tool. A turn that stops without finish outcome=done is not done. " +
+	"End the turn with action=finish: outcome is done, ask_user, or failed. text is the person-facing result or report: concise, but complete for every explicit question; compact Markdown is allowed when reporting several facts. note is for you and is never shown. outcome=ask_user counts only when this turn called the ask_user tool. A turn that stops without finish outcome=done is not done. " +
 	"Say a file is attached only when action=deliver succeeded in this turn; otherwise give its path. "
 
 // desktopVoiceHint: the bot talks like a person (Daniel 10-31: "bot的消息比较

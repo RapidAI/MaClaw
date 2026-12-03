@@ -29,6 +29,10 @@ type BotSaidItem struct {
 	MessageKind string `json:"message_kind,omitempty"`
 	Text        string `json:"text"`
 	CreatedAt   string `json:"created_at"`
+	// Key is the sender's idempotency key. A run-result say names its run
+	// (run-result:<id>), which the chat reads to drop the copy of a result
+	// already visible in the transcript.
+	Key string `json:"key,omitempty"`
 	// Files a server-started turn (background-job check or resume) said
 	// with this message; fetch with FetchDesktopBotMailFile(id, name).
 	Files []DesktopBotMailFile `json:"files,omitempty"`

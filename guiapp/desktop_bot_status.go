@@ -163,6 +163,7 @@ func (a *App) PullDesktopBotDeliveries() error {
 			forgetDesktopRunShown(botID, runID)
 			continue
 		}
+		botlog.Write(botID, "gui.delivery_emit", nil, "run", runID, "status", strings.TrimSpace(item.Status))
 	}
 	return nil
 }
@@ -263,6 +264,7 @@ func (a *App) ackDesktopBotDelivery(botID, runID string) bool {
 		botlog.Write(botID, "gui.delivery_ack_failed", err, "run", runID)
 		return false
 	}
+	botlog.Write(botID, "gui.delivery_ack", nil, "run", runID)
 	return true
 }
 

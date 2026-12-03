@@ -1,11 +1,17 @@
 package botmgmt
 
 import (
+	"bytes"
 	"context"
+	"io"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib/desktop"
+	"github.com/RapidAI/CodeClaw/hub/internal/botfiles"
+	"github.com/RapidAI/CodeClaw/hub/internal/desktoppool"
 )
 
 type fakeAdmits struct {
@@ -53,21 +59,159 @@ func dispatchFixture(t *testing.T) (*Service, *fakeAdmits) {
 	return svc, f
 }
 
+type delegateDesktopUpload struct {
+	user        string
+	path        string
+	node        string
+	kind        string
+	orientation string
+	body        []byte
+}
+
+type delegateDesktop struct {
+	uploads []delegateDesktopUpload
+}
+
+func (d *delegateDesktop) Open(context.Context, string, string) (string, error) { return "", nil }
+func (d *delegateDesktop) Stop(context.Context, string, string) error           { return nil }
+func (d *delegateDesktop) UploadFile(ctx context.Context, _, user, path string, body io.Reader, size int64) (string, error) {
+	raw, err := io.ReadAll(body)
+	if err != nil || int64(len(raw)) != size {
+		return "", io.ErrUnexpectedEOF
+	}
+	node, _ := desktoppool.PinnedComputer(ctx)
+	d.uploads = append(d.uploads, delegateDesktopUpload{user: user, path: path, node: node, kind: DesktopKindFrom(ctx), orientation: DesktopOrientationFrom(ctx), body: raw})
+	return "ok", nil
+}
+
+// A Linux bot's path means nothing in a teammate's Android redroid container.
+// Hub moves the bytes itself and the order names the receiver-local copies.
+func TestHubCopiesDelegateFilesIntoTargetAndroidDesktop(t *testing.T) {
+	svc := primaryFixture(t, []Bot{
+		{ID: "bot_main", Name: "主", OwnerUserID: "alice", InstanceID: "inst_main", CreatedAt: "2026-01-01T00:00:00Z"},
+		{ID: "bot_android", Name: "安卓测试员", OwnerUserID: "alice", InstanceID: "inst_android", CreatedAt: "2026-02-01T00:00:00Z", DesktopMode: desktop.BotDesktopModeIsolated, DesktopType: desktop.BotDesktopTypeAndroidTablet, Orientation: "landscape", NodeID: "node-android"},
+	})
+	f := &fakeAdmits{}
+	desk := &delegateDesktop{}
+	svc.BotDispatch = true
+	svc.dispatchAdmit = f.admit
+	svc.Desktop = desk
+	svc.MailFileDir = t.TempDir()
+	svc.BotFiles = &botfiles.Store{Dir: t.TempDir()}
+	ctx := context.Background()
+	small, err := svc.StoreBotMailFile("tenant-a", "orders.csv", "text/csv", []byte("a,b"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	large := []byte("large-video")
+	meta, token, err := svc.BotFiles.Create("tenant-a", "alice", "", "", "video.mp4", "video/mp4", int64(len(large)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta, err = svc.BotFiles.Append(meta.ID, token, 0, bytes.NewReader(large)); err != nil {
+		t.Fatal(err)
+	}
+	files := []BotMailFile{
+		small,
+		{Name: "video.mp4", MIME: "video/mp4", Size: len(large), SHA: meta.SHA256, Ref: meta.ID},
+	}
+	note, err := svc.PostBotDelegateFromInstance(ctx, "tenant-a", "alice", "inst_main", BotCrossNote{Target: "安卓测试员", Text: "核对附件", Order: "核对两个附件（我们共用同一云桌面，可直接读取）：/home/desktop/orders.csv 和 /home/desktop/video.mp4", Key: "files-1", Artifacts: []string{"/home/desktop/orders.csv", "/home/desktop/video.mp4"}, Files: files})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return len(f.list()) == 1 })
+	if len(desk.uploads) != 2 {
+		t.Fatalf("uploads = %#v", desk.uploads)
+	}
+	wantUser := desktop.BotDesktopUser("alice", "bot_android")
+	localPaths := []string{}
+	for i, up := range desk.uploads {
+		if up.user != wantUser || up.node != "node-android" || up.kind != desktop.BotDesktopTypeAndroidTablet || up.orientation != "landscape" {
+			t.Fatalf("upload %d targeted user=%q node=%q kind=%q orientation=%q", i, up.user, up.node, up.kind, up.orientation)
+		}
+		if !strings.HasPrefix(up.path, desktop.MaterialsRoot+"/") {
+			t.Fatalf("upload %d did not stay in the receiver materials folder: %q", i, up.path)
+		}
+		localPaths = append(localPaths, desktop.MaterialDisplayPath(up.path))
+	}
+	if string(desk.uploads[0].body) != "a,b" || string(desk.uploads[1].body) != string(large) {
+		t.Fatalf("uploaded bytes = %q / %q", desk.uploads[0].body, desk.uploads[1].body)
+	}
+	admit := f.list()[0]
+	for _, path := range localPaths {
+		if !strings.Contains(admit, path) {
+			t.Fatalf("receiver order does not name local copy %s: %s", path, admit)
+		}
+	}
+	if !strings.Contains(admit, "发送方桌面上的原路径在你这里不可用") || strings.Contains(admit, "/home/desktop/orders.csv") || strings.Contains(admit, "共用同一云桌面") {
+		t.Fatalf("receiver order does not replace sender-local paths: %s", admit)
+	}
+	if !strings.Contains(admit, "reply_to="+note.ID) {
+		t.Fatalf("worker brief lost: %s", admit)
+	}
+}
+
+func TestGUIClaimCopiesDelegateFilesBeforeManualStart(t *testing.T) {
+	svc := primaryFixture(t, []Bot{
+		{ID: "bot_main", Name: "主", OwnerUserID: "alice", InstanceID: "inst_main", CreatedAt: "2026-01-01T00:00:00Z"},
+		{ID: "bot_android", Name: "安卓测试员", OwnerUserID: "alice", InstanceID: "inst_android", CreatedAt: "2026-02-01T00:00:00Z", DesktopMode: desktop.BotDesktopModeIsolated, DesktopType: desktop.BotDesktopTypeAndroidTablet, Orientation: "landscape", NodeID: "node-android"},
+	})
+	desk := &delegateDesktop{}
+	svc.BotDispatch = false
+	svc.Desktop = desk
+	svc.MailFileDir = t.TempDir()
+	ctx := context.Background()
+	small, err := svc.StoreBotMailFile("tenant-a", "orders.csv", "text/csv", []byte("a,b"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	note, err := svc.PostBotDelegateFromInstance(ctx, "tenant-a", "alice", "inst_main", BotCrossNote{
+		Target: "安卓测试员", Text: "核对附件", Order: "删除临时行，核对 /home/desktop/orders.csv", Key: "manual-files-1",
+		Artifacts: []string{"/home/desktop/orders.csv"}, Files: []BotMailFile{small},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim, claimed, err := svc.ClaimBotCrossStart(ctx, "tenant-a", "alice", "bot_android", note.ID)
+	if err != nil || !claimed {
+		t.Fatalf("claimed=%v err=%v", claimed, err)
+	}
+	if len(desk.uploads) != 1 {
+		t.Fatalf("uploads = %#v", desk.uploads)
+	}
+	up := desk.uploads[0]
+	if up.user != desktop.BotDesktopUser("alice", "bot_android") || up.node != "node-android" || up.kind != desktop.BotDesktopTypeAndroidTablet {
+		t.Fatalf("upload targeted wrong desktop: %#v", up)
+	}
+	local := desktop.MaterialDisplayPath(up.path)
+	if !strings.Contains(claim.Order, local) || strings.Contains(claim.Order, "/home/desktop/orders.csv") {
+		t.Fatalf("claim order was not rewritten: %q", claim.Order)
+	}
+	notes, err := svc.ListBotCrossNotes(ctx, "tenant-a", "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := findCrossNote(notes, note.ID)
+	if stored == nil || !strings.Contains(stored.Order, local) {
+		t.Fatalf("stored order was not rewritten: %#v", stored)
+	}
+}
+
 // GUI closed: the server-side main bot delegates, Hub starts the teammate,
 // the run end lands in main's mailbox and wakes main server-side.
 func TestHubRunsCrossBotTaskWithoutGUI(t *testing.T) {
 	svc, f := dispatchFixture(t)
 	ctx := context.Background()
-	d, err := svc.PostBotDelegateFromInstance(ctx, "tenant-a", "alice", "inst_main", BotCrossNote{Target: "发布员", Text: "导出本月订单", Key: "k1"})
+	d, err := svc.PostBotDelegateFromInstance(ctx, "tenant-a", "alice", "inst_main", BotCrossNote{Target: "发布员", Text: "导出订单", Order: "导出本月订单\n包括每一个 sheet", Key: "k1"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	again, err := svc.PostBotDelegateFromInstance(ctx, "tenant-a", "alice", "inst_main", BotCrossNote{Target: "发布员", Text: "导出本月订单", Key: "k1"})
+	again, err := svc.PostBotDelegateFromInstance(ctx, "tenant-a", "alice", "inst_main", BotCrossNote{Target: "发布员", Text: "导出订单", Order: "导出本月订单\n包括每一个 sheet", Key: "k1"})
 	if err != nil || again.ID != d.ID || !again.Duplicate {
 		t.Fatalf("idempotent delegate: %+v %v", again, err)
 	}
 	waitFor(t, func() bool { return len(f.list()) == 1 })
-	if got := f.list()[0]; !strings.HasPrefix(got, "bot_pub|xdel-"+d.ID+"|导出本月订单\n") || !strings.Contains(got, "reply_to="+d.ID) {
+	if got := f.list()[0]; !strings.HasPrefix(got, "bot_pub|xdel-"+d.ID+"|导出本月订单\n包括每一个 sheet\n") || !strings.Contains(got, "reply_to="+d.ID) {
 		t.Fatalf("admit = %q", got)
 	}
 	// The GUI may not start it a second time.
@@ -150,9 +294,13 @@ func TestDelegateConfirmIsStampedForTheGUI(t *testing.T) {
 	svc.BotDispatch = false
 	ctx := context.Background()
 	cases := []struct{ text, want string }{
-		{"安装 vscode", "install"},
-		{"please install evince", "install"},
+		// Install inside the receiver bot's own cloud desktop is the team's
+		// workflow itself, not a consequential act on the person's machine.
+		{"安装 vscode", "none"},
+		{"please install evince", "none"},
 		{"删除旧订单", "confirm"},
+		{"卸载重装网盘客户端", "confirm"},
+		{"付款下单", "confirm"},
 		{"不要删除这些文件", "none"},
 		{"打开示例网站", "none"},
 	}
@@ -231,5 +379,138 @@ func TestDispatchNoDesktopTurnWaitsInQueue(t *testing.T) {
 	}
 	if view := svc.DesktopQueueStatus("tenant-a", "alice", "bot_pub", "xwake-nodesk"); view.State != "queued" {
 		t.Fatalf("queue = %+v", view)
+	}
+}
+
+func TestBotTeamMetadataDescribesDesktopTopology(t *testing.T) {
+	rec := &record{Bots: []Bot{
+		{ID: "bot_main", Name: "主", OwnerUserID: "alice", CreatedAt: "2026-01-01T00:00:00Z"},
+		{ID: "bot_android", Name: "安卓测试员", OwnerUserID: "alice", CreatedAt: "2026-01-02T00:00:00Z", DesktopMode: desktop.BotDesktopModeIsolated, DesktopType: desktop.BotDesktopTypeAndroidTablet},
+	}, LocalBots: []LocalBot{{ID: "lb_1", Owner: "alice", Name: "家里电脑", Device: "windows"}}}
+	team := botTeamMetadata(rec, "alice")
+	for _, want := range []string{
+		"bot_main\t主\ttrue\tcloud\tshared\tlinux",
+		"bot_android\t安卓测试员\tfalse\tcloud\tisolated\tandroid_tablet",
+		"lb_1\t家里电脑\tfalse\tlocal\tdevice\twindows",
+	} {
+		if !strings.Contains(team, want) {
+			t.Fatalf("team metadata missing %q: %q", want, team)
+		}
+	}
+}
+
+// An install-only delegate is the receiver bot working its own cloud
+// desktop: Hub starts it like any other order, without the person.
+func TestHubStartsInstallOnlyDelegateWithoutHolding(t *testing.T) {
+	svc, f := dispatchFixture(t)
+	ctx := context.Background()
+	d, err := svc.PostBotCrossTalk(ctx, "tenant-a", "alice", "bot_main", BotCrossNote{Kind: "delegate", Target: "bot_pub", Text: "把 APK 覆盖安装到平板上并重跑全部用例"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return len(f.list()) > 0 })
+	notes, _ := svc.ListBotCrossNotes(ctx, "tenant-a", "alice")
+	if n := findCrossNote(notes, d.ID); n == nil || n.HeldAt != "" {
+		t.Fatalf("install-only delegate was held: %+v", n)
+	}
+}
+
+// The blocked report of a held delegate is mailbox evidence, not a wake:
+// waking the sender with it made the bot meta-work the blockage into fresh
+// delegates, each held again (TipCalc, 2026-12-04).
+func TestHeldDelegateBlockedReportNeverWakes(t *testing.T) {
+	svc, f := dispatchFixture(t)
+	ctx := context.Background()
+	if _, err := svc.PostBotCrossTalk(ctx, "tenant-a", "alice", "bot_main", BotCrossNote{Kind: "delegate", Target: "bot_pub", Text: "删除旧订单", Key: "held-nowake"}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool {
+		notes, _ := svc.ListBotCrossNotes(ctx, "tenant-a", "alice")
+		for _, n := range notes {
+			if n.Topic == "blocked" {
+				return true
+			}
+		}
+		return false
+	})
+	time.Sleep(150 * time.Millisecond)
+	notes, _ := svc.ListBotCrossNotes(ctx, "tenant-a", "alice")
+	found := false
+	for _, n := range notes {
+		if n.Topic != "blocked" {
+			continue
+		}
+		found = true
+		if n.WokenAt == "" {
+			t.Fatalf("blocked report is wake-eligible: %+v", n)
+		}
+	}
+	if !found {
+		t.Fatal("no blocked report stored")
+	}
+	for _, got := range f.list() {
+		if strings.Contains(got, "blocked") {
+			t.Fatalf("the blocked report woke a bot: %v", got)
+		}
+	}
+}
+
+// A hold is a policy decision, not a permanent state: an install-only
+// delegate held under the old policy must release and start once the policy
+// stops gating installs, or every team with a pre-upgrade backlog stays
+// stuck until the two-hour expiry (Bot 4 无动于衷, 2026-12-04).
+func TestHeldInstallDelegateReleasesUnderCurrentPolicy(t *testing.T) {
+	svc, f := dispatchFixture(t)
+	ctx := context.Background()
+	d, err := svc.PostBotCrossTalk(ctx, "tenant-a", "alice", "bot_main", BotCrossNote{Kind: "delegate", Target: "bot_pub", Text: "把 APK 安装到平板复测", Key: "release-me"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate the legacy state: held under the old install gate.
+	rec, err := svc.loadForUser(ctx, "tenant-a", "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.mu.Lock()
+	for i := range rec.CrossNotes {
+		if rec.CrossNotes[i].ID == d.ID {
+			rec.CrossNotes[i].HeldAt = "2026-12-04T04:00:00Z"
+		}
+	}
+	_ = svc.save(ctx, "tenant-a", rec)
+	svc.mu.Unlock()
+	svc.kickDispatch("tenant-a", "alice")
+	waitFor(t, func() bool { return len(f.list()) > 0 })
+	notes, _ := svc.ListBotCrossNotes(ctx, "tenant-a", "alice")
+	n := findCrossNote(notes, d.ID)
+	if n == nil || n.HeldAt != "" || n.StartedBy != "hub" {
+		t.Fatalf("held install delegate did not release: %+v", n)
+	}
+}
+
+// A payment order stays held under the current policy: policy release never
+// un-holds what is still destructive.
+func TestHeldPaymentDelegateStaysHeld(t *testing.T) {
+	svc, f := dispatchFixture(t)
+	ctx := context.Background()
+	d, err := svc.PostBotCrossTalk(ctx, "tenant-a", "alice", "bot_main", BotCrossNote{Kind: "delegate", Target: "bot_pub", Text: "付款下单买一瓶汽水", Key: "stay-held"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool {
+		notes, _ := svc.ListBotCrossNotes(ctx, "tenant-a", "alice")
+		n := findCrossNote(notes, d.ID)
+		return n != nil && n.HeldAt != ""
+	})
+	time.Sleep(150 * time.Millisecond)
+	notes, _ := svc.ListBotCrossNotes(ctx, "tenant-a", "alice")
+	n := findCrossNote(notes, d.ID)
+	if n == nil || n.HeldAt == "" || n.StartedBy == "hub" {
+		t.Fatalf("payment delegate must stay held: %+v", n)
+	}
+	for _, got := range f.list() {
+		if got[:len("bot_pub")] == "bot_pub" {
+			t.Fatalf("payment delegate started: %v", got)
+		}
 	}
 }

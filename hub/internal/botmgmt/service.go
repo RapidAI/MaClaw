@@ -19,6 +19,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/botcapability"
+	"github.com/RapidAI/CodeClaw/hub/internal/botfiles"
 	"github.com/RapidAI/CodeClaw/hub/internal/desktoppool"
 	"github.com/RapidAI/CodeClaw/hub/internal/store"
 	"github.com/RapidAI/CodeClaw/hub/internal/upstream"
@@ -164,6 +165,12 @@ type record struct {
 	// bots per user, applied when no covering grant sets a limit. Nil is
 	// unlimited, matching records saved before the field existed.
 	DefaultDesktopBotLimit *int                `json:"default_desktop_bot_limit,omitempty"`
+	// DesktopKeepaliveMinutes is how long a pending handoff (takeover,
+	// payment, captcha) keeps the cloud desktop awake before the reaper may
+	// sleep it. Nil means MaClawSrv's compiled-in default; zero disables the
+	// keepalive. Written to MaClawSrv on save — the runtime consumer is the
+	// keepalive loop there, this record is the operator-visible truth.
+	DesktopKeepaliveMinutes *int               `json:"desktop_keepalive_minutes,omitempty"`
 	Desktop                *desktopStateRecord `json:"desktop,omitempty"`
 	LLM                    llmSettings         `json:"llm,omitempty"`
 	// SystemFreeCreditsUsed is the credits each bot owner has spent on
@@ -229,6 +236,7 @@ type SettingsView struct {
 	Bots                   []Bot           `json:"bots"`
 	Grants                 []Grant         `json:"grants"`
 	DefaultDesktopBotLimit *int            `json:"default_desktop_bot_limit,omitempty"`
+	DesktopKeepaliveMinutes *int           `json:"desktop_keepalive_minutes,omitempty"`
 	LLM                    LLMSettingsView `json:"llm"`
 	// SrvLinks is the registered extra maclawsrv list for the settings
 	// page. Secrets stay in the store; the view only reports they are set.
@@ -252,9 +260,12 @@ type Service struct {
 	NodeHTTP func(nodeID string) *http.Client
 	// MaterialStageDir holds partial material uploads; empty is a temp dir.
 	MaterialStageDir string
-	// MailFileDir keeps files shared in bot messages; empty is a temp dir.
+	// MailFileDir keeps small files shared in bot messages; empty is a temp dir.
 	MailFileDir string
-	HTTP        *http.Client
+	// BotFiles is Hub's large-file store. Delegate delivery reads a bf_…
+	// reference from here when it copies a file onto the receiver's desktop.
+	BotFiles *botfiles.Store
+	HTTP     *http.Client
 	Now         func() time.Time
 	// messageTimeout overrides the wait for one bot command. Tests use it.
 	// A timed-out command must not stop the desktop: the instance may already
@@ -276,6 +287,13 @@ type Service struct {
 	// of this tenant carrying both MaClawSrv and a registered desktopd — i.e.
 	// a usable LAN computer. A nil hook reports no LAN desktop.
 	LanDesktopAvailable func(ctx context.Context, tenantID, nodeID string) bool
+	// LocalRelaySSHState projects live LAN relay grants into the owner-visible
+	// SSH panel. They are not sshtool sessions, but for a person the important
+	// fact is the same: this bot is reaching a host through a controlled path.
+	// Nil means the Hub build has no local relay.
+	LocalRelaySSHState func(tenantID, userID, botID string) []SSHSessionView
+	// CloseLocalRelaySSH closes one synthetic relay:… row. Nil refuses it.
+	CloseLocalRelaySSH func(tenantID, userID, botID, sessionID string) error
 
 	mu       sync.RWMutex
 	bearerMu sync.Mutex
@@ -536,6 +554,37 @@ func (s *Service) SaveDefaultDesktopBotLimit(ctx context.Context, tenantID strin
 	if err := s.save(ctx, tenantID, rec); err != nil {
 		return SettingsView{}, err
 	}
+	return viewOf(rec), nil
+}
+
+// SaveDesktopKeepaliveMinutes stores how long a pending handoff keeps the
+// cloud desktop awake, and pushes the value to MaClawSrv whose keepalive
+// loop consumes it. Nil clears back to the compiled-in default. Zero
+// disables the keepalive. The push is best effort: the record is the truth
+// the next save re-pushes, and MaClawSrv keeps the last value it received.
+func (s *Service) SaveDesktopKeepaliveMinutes(ctx context.Context, tenantID string, minutes *int) (SettingsView, error) {
+	if minutes != nil && *minutes != 0 && (*minutes < 10 || *minutes > 7*24*60) {
+		return SettingsView{}, fmt.Errorf("%w: desktop_keepalive_minutes must be 0 (disabled) or 10..10080", ErrInvalidInput)
+	}
+	s.mu.Lock()
+	rec, err := s.load(ctx, tenantID)
+	if err != nil {
+		s.mu.Unlock()
+		return SettingsView{}, err
+	}
+	rec.DesktopKeepaliveMinutes = minutes
+	if err := s.save(ctx, tenantID, rec); err != nil {
+		s.mu.Unlock()
+		return SettingsView{}, err
+	}
+	s.mu.Unlock()
+	// Push outside the lock. A nil record means "back to the compiled-in
+	// default", which is 120 minutes on MaClawSrv's side.
+	push := 120
+	if minutes != nil {
+		push = *minutes
+	}
+	_ = s.doAdmin(ctx, rec, "PUT", "/api/v1/admin/desktop/keepalive", map[string]any{"minutes": push}, nil)
 	return viewOf(rec), nil
 }
 
@@ -1315,6 +1364,7 @@ func viewOf(rec record) SettingsView {
 		Bots:                   bots,
 		Grants:                 grants,
 		DefaultDesktopBotLimit: rec.DefaultDesktopBotLimit,
+		DesktopKeepaliveMinutes: rec.DesktopKeepaliveMinutes,
 		LLM:                    llmView(rec.LLM),
 		SrvLinks:               srvLinkViews(rec.SrvLinks),
 	}

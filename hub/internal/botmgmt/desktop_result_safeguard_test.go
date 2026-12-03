@@ -1,7 +1,9 @@
 package botmgmt
 
 import (
+	"context"
 	"encoding/base64"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -54,5 +56,116 @@ func TestUnfetchedResultFilesRideOnTheSaidNote(t *testing.T) {
 	}
 	if f, ok := s.storeReplyFiles("t", Reply{}); !ok || f != nil {
 		t.Fatal("no files")
+	}
+}
+
+func safeguardService(t *testing.T) (*Service, *memSettings) {
+	t.Helper()
+	settings := &memSettings{}
+	seedRecord(t, settings, "t", record{
+		Bots:   []Bot{{ID: "bot_a", Name: "a", InstanceID: "i", OwnerUserID: "alice"}},
+		Grants: []Grant{{ID: "g1", Scope: ScopeUser, TargetID: "alice"}},
+	})
+	svc := NewService(settings)
+	if svc.desktopAdmits == nil {
+		svc.desktopAdmits = map[string]*desktopAdmitState{}
+	}
+	return svc, settings
+}
+
+func admitFinished(svc *Service, userID, botID, runID string) {
+	key := desktopAdmitKey("t", userID, botID, runID)
+	svc.desktopAdmits[key] = &desktopAdmitState{done: true, finished: time.Now(), userID: userID, botID: botID, runID: runID}
+}
+
+func crossSayTexts(t *testing.T, settings *memSettings) []string {
+	t.Helper()
+	rec := storedRecord(t, settings, "t")
+	out := []string{}
+	for _, n := range rec.CrossNotes {
+		if n.Kind == "say" {
+			out = append(out, n.Text)
+		}
+	}
+	return out
+}
+
+func waitForCondition(t *testing.T, what string, f func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if f() {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
+
+// papers 2026-12-03: every bot's progress line showed twice — once as the
+// transcript bubble the GUI wrote, once as the safeguard say two minutes
+// later, because the ack never landed. The synced transcript row is the
+// stronger delivery proof: the say must not repeat what is already visible.
+func TestSayUnfetchedResultSkipsWhenTranscriptAlreadyHasTheRun(t *testing.T) {
+	svc, settings := safeguardService(t)
+	old := desktopResultFetchWait
+	desktopResultFetchWait = 30 * time.Millisecond
+	defer func() { desktopResultFetchWait = old }()
+
+	ctx := context.Background()
+	if _, err := svc.WriteConversation(ctx, "t", "alice", "A", []ConversationWrite{
+		convMsg("bot_a", "m-result", `{"role":"assistant","content":"进展：已实测可连通","runId":"run_x"}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	admitFinished(svc, "alice", "bot_a", "run_x")
+	svc.sayUnfetchedResultLater("t", "alice", "bot_a", "run_x", Reply{SendToUser: "进展：已实测可连通"})
+
+	waitForCondition(t, "admit settled without a say", func() bool {
+		svc.mu.Lock()
+		_, stillThere := svc.desktopAdmits[desktopAdmitKey("t", "alice", "bot_a", "run_x")]
+		svc.mu.Unlock()
+		return !stillThere
+	})
+	if says := crossSayTexts(t, settings); len(says) != 0 {
+		t.Fatalf("transcript-visible result was said again: %#v", says)
+	}
+}
+
+// The control case: no transcript row carries the run, so the safeguard say
+// still fires and settles the admit.
+func TestSayUnfetchedResultStillSaysWhenTranscriptLacksTheRun(t *testing.T) {
+	svc, settings := safeguardService(t)
+	old := desktopResultFetchWait
+	desktopResultFetchWait = 30 * time.Millisecond
+	defer func() { desktopResultFetchWait = old }()
+
+	admitFinished(svc, "alice", "bot_a", "run_y")
+	svc.sayUnfetchedResultLater("t", "alice", "bot_a", "run_y", Reply{SendToUser: "后台任务还在跑"})
+
+	waitForCondition(t, "safeguard say", func() bool {
+		return len(crossSayTexts(t, settings)) == 1
+	})
+	says := crossSayTexts(t, settings)
+	if says[0] != "后台任务还在跑" {
+		t.Fatalf("say text %q", says[0])
+	}
+}
+
+func TestConvEntryCarriesRun(t *testing.T) {
+	if !convEntryCarriesRun(json.RawMessage(`{"runId":"run_1"}`), "run_1") {
+		t.Fatal("camelCase runId")
+	}
+	if !convEntryCarriesRun(json.RawMessage(`{"run_id":"run_1"}`), "run_1") {
+		t.Fatal("snake_case run_id")
+	}
+	if convEntryCarriesRun(json.RawMessage(`{"runId":"run_2"}`), "run_1") {
+		t.Fatal("other run matched")
+	}
+	if convEntryCarriesRun(json.RawMessage(`{"content":"run_1"}`), "run_1") {
+		t.Fatal("prose mention matched")
+	}
+	if convEntryCarriesRun(nil, "run_1") || convEntryCarriesRun(json.RawMessage(`not-json`), "run_1") {
+		t.Fatal("empty/invalid matched")
 	}
 }

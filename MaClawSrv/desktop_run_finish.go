@@ -30,6 +30,11 @@ type desktopRunFinish struct {
 	// Detail is the concrete cause behind a blocker like "computer" — the
 	// person reads why the computer did not open, not only that it did not.
 	Detail string
+	// Report is the model's own failure explanation (sanitized finish text).
+	// A failure receipt without it degenerated to 「这一步没能做成。你告诉我
+	// 卡在哪一步」 while the model had already written exactly where it was
+	// stuck and what it needed (run_c95d2b44: the Mac mini SSH diagnosis).
+	Report string
 }
 
 type desktopRunFact struct {
@@ -187,6 +192,107 @@ func desktopPlainResult(s string) string {
 	return s
 }
 
+// desktopUserReportMaxRunes bounds a chat result report. It is deliberately
+// far above the receipt-status length: when the requested deliverable is
+// itself text (a status report, a comparison, a summary), that text is the
+// deliverable rather than model prose to be hidden.
+const desktopUserReportMaxRunes = 4000
+
+// desktopUserReportText keeps user-facing report text intact while refusing
+// machine payloads that sometimes appear as the final assistant body. The
+// finish action's text is the person-facing deliverable, so a fixed short
+// length cap here is wrong: it silently turns a real report into the bare
+// status sentence 「做成了。」.
+func desktopUserReportText(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	// Raw JSON/array output is machine state, not a report. Markdown links may
+	// contain square brackets and are fine; a payload is identified by where
+	// it starts, not by punctuation anywhere in the body.
+	if strings.HasPrefix(s, "{") || strings.HasPrefix(s, "[") {
+		return ""
+	}
+	// Terminal/control bytes do not belong in a chat report. Keep ordinary
+	// newlines and tabs used by compact Markdown tables.
+	for _, r := range s {
+		if r < 32 && r != '\n' && r != '\t' && r != '\r' {
+			return ""
+		}
+	}
+	return desktopRuneHead(s, desktopUserReportMaxRunes)
+}
+
+var desktopCompletionNoise = strings.NewReplacer(
+	" ", "", "\t", "", "\n", "", "\r", "",
+	"。", "", "！", "", "？", "", ".", "", "!", "", "?", "",
+	"啦", "", "了啦", "了",
+)
+
+func desktopCompletionNoiseKey(s string) string {
+	return strings.ToLower(desktopCompletionNoise.Replace(strings.TrimSpace(s)))
+}
+
+// desktopGenericCompletionText is a bare status sentence with no result
+// content. It is valid as a receipt prefix, but it is not a text deliverable.
+func desktopGenericCompletionText(s string) bool {
+	switch desktopCompletionNoiseKey(s) {
+	case "做成了", "完成了", "做好了", "已做成", "已完成", "已做好", "办好了", "搞定了",
+		"done", "finished", "complete", "completed", "success", "successful", "ok":
+		return true
+	}
+	return false
+}
+
+// desktopGenericFailureText is a bare failure declaration with no diagnosis
+// content — the failure analogue of a bare completion. It carries no
+// information the receipt template does not already have, so it is not a
+// report worth appending.
+func desktopGenericFailureText(s string) bool {
+	switch desktopCompletionNoiseKey(s) {
+	case "没做成", "没能做成", "没有做成", "没完成", "没能完成", "没有完成", "没做完", "没能做完",
+		"还是不行", "不行", "做不了", "做不到", "失败了", "失败", "搞不定", "办不到",
+		"failed", "failure", "fail", "cannot", "cant", "coudnot", "couldnot":
+		return true
+	}
+	return false
+}
+
+// desktopStripLeadingCompletion removes a duplicated bare success line at
+// the top of a report. The receipt already carries the status line; keeping
+// both would show 「做成了。」 twice.
+func desktopStripLeadingCompletion(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	lines := strings.Split(s, "\n")
+	if len(lines) < 2 || !desktopGenericCompletionText(lines[0]) {
+		return s
+	}
+	rest := strings.TrimSpace(strings.Join(lines[1:], "\n"))
+	if rest == "" {
+		return strings.TrimSpace(lines[0])
+	}
+	return rest
+}
+
+// desktopSelectUserReport chooses the text deliverable carried by this run.
+// finish.text is authoritative because the desktop contract defines it as
+// person-facing. When the model wrote only a bare completion there but its
+// final answer carries the actual report, use that answer rather than letting
+// the receipt devolve to a contentless success claim.
+func desktopSelectUserReport(finishText, assistantText string) string {
+	if text := desktopUserReportText(finishText); text != "" && !desktopGenericCompletionText(text) {
+		return desktopStripLeadingCompletion(text)
+	}
+	if text := desktopUserReportText(assistantText); text != "" && !desktopGenericCompletionText(text) {
+		return desktopStripLeadingCompletion(text)
+	}
+	return ""
+}
+
 // desktopSettlePaymentEpisodeForOutcome closes a verification run only when
 // the verification itself has ended. awaiting_user is a pause inside that
 // verification (for example a login or missing input), not evidence that the
@@ -256,13 +362,15 @@ func desktopComposeRunFinish(runID string, msg agentservice.Message, outcome, wh
 	fin.Results = desktopRunMeasuredResults(runID)
 	plainSentence := ""
 	if sentence, ok := desktopFinishSentence(runID); ok {
-		plainSentence = desktopPlainResult(sentence)
-	}
-	if plainSentence == "" {
-		plainSentence = desktopPlainResult(msg.Content)
+		plainSentence = desktopSelectUserReport(sentence, msg.Content)
+	} else {
+		plainSentence = desktopSelectUserReport("", msg.Content)
 	}
 	if plainSentence != "" && fin.Status == "success" {
 		fin.Results = append(fin.Results, plainSentence)
+	}
+	if plainSentence != "" && fin.Status == "failure" && !desktopGenericFailureText(plainSentence) {
+		fin.Report = plainSentence
 	}
 	if fin.Status == "failure" {
 		if fin.Blocker == "" {
@@ -440,6 +548,10 @@ func desktopResultsPaymentSuccess(results []string) bool {
 }
 
 func desktopRunFailureSentence(f desktopRunFinish) string {
+	return desktopAppendFailureReport(desktopRunFailureLead(f), f.Report)
+}
+
+func desktopRunFailureLead(f desktopRunFinish) string {
 	// One flowing sentence per blocker kind — the person reads what
 	// happened and what (if anything) they need to do, not a form with
 	// 卡在/要继续需要/建议 labels. Kinds the bot can remove itself say so
@@ -489,10 +601,29 @@ func desktopRunFailureSentence(f desktopRunFinish) string {
 	if f.Remediated {
 		b.WriteString("我自己试过处理，没能解决。")
 	}
-	if suggestion := desktopFinishSuggestion(f); suggestion != "" && f.Blocker == "" {
+	if suggestion := desktopFinishSuggestion(f); suggestion != "" && f.Blocker == "" && strings.TrimSpace(f.Report) == "" {
 		b.WriteString(suggestion + "。")
 	}
 	return b.String()
+}
+
+// desktopAppendFailureReport carries the model's own diagnosis under the
+// receipt's status lead. The template sentence names the blocker kind; the
+// report says concretely what was tried, where it stopped and what the
+// person can do — without it a failure receipt is a contentless 「没能做成」
+// that asks the person what the bot itself already knew.
+func desktopAppendFailureReport(s, report string) string {
+	report = strings.TrimSpace(report)
+	if report == "" {
+		return s
+	}
+	if strings.Contains(s, report) {
+		return s
+	}
+	if strings.TrimSpace(s) == "" {
+		return report
+	}
+	return strings.TrimSpace(s) + "\n" + report
 }
 
 func desktopFinishSuggestion(f desktopRunFinish) string {
@@ -567,6 +698,7 @@ func desktopStoreRunFinish(runID, modelText, why string, fin desktopRunFinish) b
 		"blocker": fin.Blocker, "unblock_conditions": fin.Unblock,
 		"next_action": fin.Next, "plan": fin.Plan, "self_remediated": fin.Remediated,
 		"detail":     fin.Detail,
+		"report":     fin.Report,
 		"model_text": modelText, "evidence": why,
 	}
 	raw, err := json.MarshalIndent(rec, "", "  ")
@@ -604,6 +736,7 @@ func desktopLoadStoredRunFinish(runID string) (desktopRunFinish, bool) {
 		Plan       string   `json:"plan"`
 		Remediated bool     `json:"self_remediated"`
 		Detail     string   `json:"detail"`
+		Report     string   `json:"report"`
 	}
 	if err := json.Unmarshal(raw, &rec); err != nil || strings.TrimSpace(rec.Status) == "" {
 		return desktopRunFinish{}, false
@@ -611,7 +744,7 @@ func desktopLoadStoredRunFinish(runID string) (desktopRunFinish, bool) {
 	return desktopRunFinish{
 		Status: rec.Status, Results: rec.Results, Blocker: rec.Blocker,
 		Unblock: rec.Unblock, Next: rec.Next, Plan: rec.Plan, Remediated: rec.Remediated,
-		Detail: rec.Detail,
+		Detail: rec.Detail, Report: rec.Report,
 	}, true
 }
 

@@ -578,6 +578,10 @@ func (s *Service) AckDesktopTask(ctx context.Context, tenantID, userID, botID, r
 		if s.ackMemoryGiveUpLocked(tenantID, userID, botID, runID) {
 			s.persistDesktopState(tenantID)
 		}
+		// A late or repeated ack is normal (the GUI retries after a restart),
+		// but it is also what a lost first ack looks like, so the pipeline log
+		// keeps it distinct from one that settles a live admit.
+		traceBot(botID, "delivery_ack", nil, "run", runID, "admit", "gone")
 		return nil
 	}
 	state.mu.Lock()
@@ -587,6 +591,7 @@ func (s *Service) AckDesktopTask(ctx context.Context, tenantID, userID, botID, r
 	// old six-hour window.
 	delete(s.desktopAdmits, desktopAdmitKey(tenantID, userID, botID, runID))
 	s.persistDesktopState(tenantID)
+	traceBot(botID, "delivery_ack", nil, "run", runID, "admit", "live")
 	return nil
 }
 

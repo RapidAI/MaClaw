@@ -464,6 +464,50 @@ func TestRunFinishFailureNamesTheUnblockCondition(t *testing.T) {
 	}
 }
 
+func TestRunFinishFailureCarriesTheModelsDiagnosis(t *testing.T) {
+	run := "run-finish-diagnosis"
+	finishRunSteps(t, run)
+	diagnosis := `Mac mini 的状态检查这次没能完成：我能连上的那台装了 MaClaw 的电脑是一台 Windows 机器，不是 Mac mini，探测它的 22 端口也没有 SSH 服务。
+
+要查 Mac mini，需要你帮一件事（任选其一）：
+1. 在 Mac mini 上装好并登录 MaClaw 应用；
+2. 或者告诉我 Mac mini 的局域网 IP 并开启远程登录。你选哪种方式，我马上继续。`
+	if _, err := desktopFinishTurn(agentruntime.Scope{RunID: run}, map[string]any{"outcome": "failed", "text": diagnosis}); err != nil {
+		t.Fatal(err)
+	}
+	md := desktopTaskOutcomeMetadata(run, agentservice.Message{Content: diagnosis})
+	got := md["send_to_user"]
+	if !strings.HasPrefix(got, "这一步没能做成") {
+		t.Fatalf("missing status lead: %q", got)
+	}
+	if !strings.Contains(got, "Windows 机器") || !strings.Contains(got, "22 端口") || !strings.Contains(got, "局域网 IP") {
+		t.Fatalf("model diagnosis dropped: %q", got)
+	}
+	if strings.Contains(got, "你告诉我卡在哪一步") {
+		t.Fatalf("contentless tail survived next to a real diagnosis: %q", got)
+	}
+	stored, ok := desktopLoadStoredRunFinish(run)
+	if !ok || !strings.Contains(stored.Report, "Windows 机器") || !strings.Contains(desktopRunFinishSentence(stored), "局域网 IP") {
+		t.Fatalf("stored finish lost the report: %+v ok=%v", stored, ok)
+	}
+}
+
+func TestRunFinishFailureDropsBareFailureDeclarations(t *testing.T) {
+	run := "run-finish-bare-failure"
+	finishRunSteps(t, run)
+	if _, err := desktopFinishTurn(agentruntime.Scope{RunID: run}, map[string]any{"outcome": "failed", "text": "还是不行"}); err != nil {
+		t.Fatal(err)
+	}
+	md := desktopTaskOutcomeMetadata(run, agentservice.Message{Content: `{"still":"down"}`})
+	got := md["send_to_user"]
+	if strings.Contains(got, "还是不行") {
+		t.Fatalf("bare failure declaration echoed as a report: %q", got)
+	}
+	if strings.Contains(got, "still") || strings.Contains(got, "{") {
+		t.Fatalf("raw leaked %q", got)
+	}
+}
+
 func TestRunFinishPaymentNamesThePaymentStep(t *testing.T) {
 	run := "run-finish-payment"
 	finishRunSteps(t, run)
@@ -618,5 +662,60 @@ func TestRunFinishSuccessNamesAndStartsAnImprovement(t *testing.T) {
 	stopped := desktopTaskOutcomeMetadata(blocked, agentservice.Message{Content: "done"})
 	if stopped["outcome_next"] != "none" || strings.Contains(stopped["send_to_user"], "接下来我继续改进") {
 		t.Fatalf("preconditions not met but it improved: %v", stopped)
+	}
+}
+
+func TestRunFinishLongTextReportIsNotDiscarded(t *testing.T) {
+	d100Env(t)
+	run := "run-finish-long-report"
+	finishRunSteps(t, run)
+	report := "Mac mini 在线且运行正常（znsoft@192.168.1.155）。\n\n" +
+		"**负载**\n- Load average 1.77 / 1.56 / 1.53，CPU 空闲约 88%。\n\n" +
+		"**内存**\n- 16 GB 中已用 15 GB，但 swap 为 0。\n\n" +
+		"**磁盘**\n- 1.8 TB 已用 407 GB（23%），剩余 1.4 TB。\n\n" +
+		"总体：机器状态良好，唯一要留意的是内存偏紧。"
+	if len([]rune(report)) <= 160 {
+		t.Fatalf("test report must exceed the old receipt cap, len=%d", len([]rune(report)))
+	}
+	if _, err := desktopFinishTurn(agentruntime.Scope{RunID: run}, map[string]any{"outcome": "done", "text": report}); err != nil {
+		t.Fatal(err)
+	}
+	md := desktopTaskOutcomeMetadata(run, agentservice.Message{Content: report})
+	got := md["send_to_user"]
+	for _, want := range []string{"Load average 1.77", "swap 为 0", "剩余 1.4 TB", "内存偏紧"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("visible report lost %q: %q", want, got)
+		}
+	}
+	if !strings.Contains(md["outcome_results"], "Load average 1.77") {
+		t.Fatalf("outcome results lost the report: %q", md["outcome_results"])
+	}
+}
+
+func TestRunFinishGenericCompletionFallsBackToDetailedAnswer(t *testing.T) {
+	d100Env(t)
+	run := "run-finish-generic-detailed"
+	finishRunSteps(t, run)
+	report := "Mac mini 状态良好：CPU 空闲约 88%，swap 为 0，磁盘剩余 1.4 TB；内存偏紧但没有换页压力。"
+	if _, err := desktopFinishTurn(agentruntime.Scope{RunID: run}, map[string]any{"outcome": "done", "text": "做成了。"}); err != nil {
+		t.Fatal(err)
+	}
+	md := desktopTaskOutcomeMetadata(run, agentservice.Message{Content: report})
+	got := md["send_to_user"]
+	if !strings.Contains(got, "CPU 空闲约 88%") || !strings.Contains(got, "磁盘剩余 1.4 TB") {
+		t.Fatalf("generic completion hid the detailed answer: %q", got)
+	}
+}
+
+func TestBareCompletionIsNotATextDeliverable(t *testing.T) {
+	d100Env(t)
+	run := "run-finish-bare-completion"
+	finishRunSteps(t, run)
+	if _, err := desktopFinishTurn(agentruntime.Scope{RunID: run}, map[string]any{"outcome": "done", "text": "做成了。"}); err != nil {
+		t.Fatal(err)
+	}
+	msg := agentservice.Message{Content: "做成了。"}
+	if desktopVisibleTextDeliverable(run, &msg) {
+		t.Fatal("a bare completion status must not satisfy a requested text report")
 	}
 }

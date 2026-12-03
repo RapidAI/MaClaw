@@ -1071,6 +1071,116 @@
   `executor.SetKnowledgeStore(knowledgeMgr.AgentStore())` and bots run with the
   owner principal, so per-owner and access-service shared scopes are already
   owner-wide across all bots (verified by TestKnowledgeManagerAgentStore*).
+- `mcpKnowledgeSearch` also merges LONG-TERM MEMORY recall into the payload
+  (`memory_recall` key, guiapp/mcp_knowledge.go): one local_knowledge_search
+  covers knowledge.db AND memory.db, so cloud bots reuse operational facts
+  (machine addresses, login paths) without reading memory files directly —
+  reading `.maclaw` memory files is relay-blocked. The recall is hardcoded
+  action=recall with StrictOwner (no pagination/exhaustive/themes), scoped to
+  desktopUserID, capped at 4 entries / 2400 runes (long session-summary
+  task_artifacts dominate recall ranking and would otherwise flood the cloud
+  model context), and fenced with WrapUntrustedRecall because it travels into
+  cloud model context. The cap truncates the LEAST relevant tail — recall
+  output is relevance-ordered.
+- Windows c: full + go test link failures: cmd/link writes its go.o to
+  `os.MkdirTemp` (%TMP%), NOT GOTMPDIR — set TEMP+TMP+GOTMPDIR together to a
+  drive with space (D:\gotmp) or the guiapp test binary link dies with
+  "resize output file failed ... not enough space" even when GOTMPDIR is set.
+  Also: `go build -o maclawsrv ./MaClawSrv` on the case-insensitive Windows
+  filesystem collapses onto the MaClawSrv/ DIRECTORY — the binary lands inside
+  it as MaClawSrv/maclawsrv; check there, not the repo root.
+
+## Bot 间直通与文件传输架构定案 (2026-12-03, user-decided)
+
+Decisions:
+- bot<->bot messaging AND files: go through the cloud directly (Hub mailbox
+  + bot file store). Bots are cloud entities; no LAN shortcut applies.
+- LAN machine <-> MaClaw GUI machine file transfer: MUST use the LAN directly,
+  never hairpin bytes through the cloud (a Mac-mini-to-Windows copy currently
+  crosses the internet twice: tunnel up, file-store down).
+
+Existing base (verified):
+- `notify_main` (MaClawSrv/desktop_notify.go) already supports target=<peer
+  bot>, artifacts/files carried as bytes with the message, reply_to,
+  expects_reply, deliver_if_direct. Hub stores report notes in the target
+  bot's durable mailbox; the target's own MaClawSrv run acks/wakes.
+- What is missing / TODO (implementation blueprint):
+  1. Peer delegation rights: non-main bots report "cannot delegate, must ask
+     main bot" (desktop_assign.go). Allow direct peer assignment scoped to the
+     owner's bots; main bot becomes organizer/reviewer only, not a relay.
+  2. Large files should travel as bot-file references (bf_ id), not inline
+     mailbox bytes — reuse desktopSayFileRef/botFileStoreFromDesktop.
+  3. GUI: inter-bot traffic must collapse into one "协作动态" row, not occupy
+     the user conversation transcript; forwarding requests must not need the
+     main bot to be mid-turn (a restart of the main bot's run currently kills
+     the forwarding chain — observed 2026-12-03 15:02).
+  4. LAN direct copy: new relay op (e.g. action=lan_copy / extend fetch) so
+     the GUI machine pulls a file straight from a LAN host (scp/smb/http)
+     instead of cloud hairpin. Must stay constrained (no arbitrary shell):
+     fixed scp/http GET semantics, same approval flow as check_write. Prompt
+     should teach the model: if source and destination share one relay
+     machine's LAN, prefer lan_copy over download/upload.
+Implementation detail for the two remaining items (designed 2026-12-03):
+
+A. GUI 协作消息折叠 (guiapp + guiapp/frontend):
+   - Inter-bot traffic is already typed: hub BotCrossNote kinds
+     notify/delegate/result with From+Target both bots (hub/internal/botmgmt/
+     desktop_primary.go PostBotCrossTalk, reportLocked). The wake/report path
+     is PostBotReportFromInstance.
+   - These notes surface in the user's per-bot chat transcript today (e.g. a
+     "Bot 4 -> Bot 1 求助" card inside Bot 1's conversation). Locate the
+     render path: guiapp bot transcript assembly (search for cross note /
+     mailbox / 求助 rendering in guiapp, likely near bot message sync from hub
+     mail) and guiapp/frontend bot chat components.
+   - Design: messages where BOTH From and Target are bots collapse into ONE
+     expandable "协作动态 (N 条)" row per conversation segment, newest state
+     visible (e.g. "Bot 4 委托 Bot 2 测试 APK · 进行中"); expand shows the
+     individual briefs. Messages to/from the user (target empty or user)
+     never collapse. Files attached to bot messages keep their download
+     affordance inside the collapsed row. Must not break wake/ack semantics —
+     this is display-only filtering, no protocol change.
+
+B. lan_copy 内网直拷 (corelib/localrelay + hub + MaClawSrv + guiapp):
+   - Goal: when file source is a LAN host behind the same relay machine and
+     the destination is that machine, bytes never enter the cloud. Today they
+     hairpin: tunnel up to cloud desktop, file store down (2x internet).
+   - Protocol: new relay op (suggest OpLanCopy "lan_copy") in
+     corelib/localrelay/protocol.go; agent.go handler mirrors fetch.go's
+     write-side: SafeName, size cap (Settings.MaxBytes), CheckPath approval
+     via a.approve (same as OpCheckWrite/OpFetch), transfer events for GUI
+     progress, unique-name no-overwrite.
+   - Transfer engine: SCP-like pull. guiapp already vendors
+     golang.org/x/crypto/ssh (SSH sessions exist) — implement a constrained
+     scp/ssh cat pull in Go: fixed argv, host/user/port + password or key
+     passed through the relay call (the relay is the existing trusted,
+     consent-enveloped channel; never persist creds), strict shell quoting of
+     remote path, no arbitrary command. Refuse links to non-LAN targets?
+     Actually allow any host the machine can dial — the point is bytes stay
+     off the cloud; CheckNet/approval governs.
+   - Hub plumbing: local_relay_handler.go case "lan_copy" -> localRelay.Call
+     like OpFetch but synchronous-progressive; MaClawSrv desktop_local_relay.go
+     adds local_computer action=lan_copy with args host/port/user/password/
+     remote_path/local_folder; prompt teaches: when the source machine and
+     the destination are the same relay machine's LAN (e.g. copying from a
+     home machine to the person's computer), use lan_copy instead of
+     tunnel+download; keep tunnel+download as fallback.
+   - Rate/resume: v1 can be single-pass scp; note resumable fetch as v2.
+   - Tests: corelib/localrelay round-trip with a fake ssh server or a
+     loopback scp mock; hub handler routing test; MaClawSrv prompt/tool
+     schema test. Follow existing fetch_test.go patterns.
+
+- Delegate notes are two-layer (2026-12-03): `text` is the short human-facing
+  brief shown in the collaboration row; `order` is the complete instruction the
+  receiving bot executes. MaClawSrv wire posts keep `text` as the full order for
+  older hubs and add `brief` for the display line; new hubs store brief in
+  `text` + full instruction in `order`. GUI execution must use `order` (fallback
+  `text`) while the collapsed row shows only the brief; the full order may stay
+  behind the row expansion as `workOrder` detail.
+- Root-caused & fixed this session (v12801): desktop tool journal dedup keyed
+  on run+tool_call_id replayed the first relay bash sub-call's output for all
+  later sub-calls in one model tool call (stat output masqueraded as the
+  helper result; helper never ran; every cloud->local download failed).
+  Fix: localRelayBashCtx derives a unique tool call id per relay sub-exec.
 
 ## Desktop bot capability picker: MCP/skill selection (guiapp)
 
@@ -2637,3 +2747,82 @@ shared 适配层（或确认由 corelib loop 钩子承载），每项配对照�
   directly (`TestCodegraphBackgroundInstall*`,
   `TestEnsureLocalCodegraphBinaryStartsInstallWithoutBlocking`,
   `TestLocalNavigationUsesInProcessCodeSearchWithoutRipgrep`).
+
+## Desktop shopping hardening additions (v12795, 2026-12-03)
+
+- xdg-open modal governance: shopping pages auto-fire `openapp.jdmobile://`/
+  `taobao://` etc.; Chromium's modal "Open xdg-open?" confirmation eats every
+  click and an unattended bot cannot answer it (bot5 run_da707b87 root cause).
+  `EnsureManagedProfilePrefs` (corelib/browser/profile_prefs.go) merges
+  `protocol_handler.excluded_schemes` into the managed profile's
+  `Default/Preferences` before every launch (launchDebugBrowserCtx, persistent
+  + isolated-debug profiles only); excluded=true suppresses the dialog
+  entirely. Only applies at browser LAUNCH — long-running browsers keep the
+  old behavior until the browser restarts.
+- Window-close guard: `action=window do=close` resolving (via window_list ctl
+  lookup) to a browser-class window (chromium/chrome/firefox/edge/brave class
+  or "- Chromium" style title suffix) is REFUSED with teaching text — closing
+  the managed browser white-screens the desktop and loses the page (bot5
+  closed its own browser at 12:10:37 and went blind). In-page popups are not
+  windows and can never be fixed by closing windows.
+- shop_pick data-sku fallback filter: `[data-sku]` also sits on non-product
+  widgets (collapse control 「收起」, recommendation chrome); candidates whose
+  best title is < 8 chars are skipped — real product cards carry real titles.
+  The firstLine fallback previously accepted any-length first line.
+
+## Review hardening additions (v12796, 2026-12-03)
+
+- bash window-close bypass closed: `desktopWindowCloseShellRe` refuses
+  `xdotool windowclose/windowkill`, `wmctrl -c/-ic` (incl. split flags like
+  `-i -c`) and `xkill` — all routed to the guarded `action=window do=close`.
+  Without it the v12795 browser-close guard was theater: bot5's exact white
+  -screen vector (`wmctrl`/`xdotool` in bash) walked around it. Listing and
+  activation (`wmctrl -l`, `wmctrl -a`, `xdotool search`) stay free.
+- Verified facts: Go `os.Rename` overwrites existing files on Windows (so
+  EnsureManagedProfilePrefs tmp+rename is portable; python must use
+  `Path.replace`, not `os.rename`). desktopd window ids are hex strings
+  (`"0x%08x"`), never JSON numbers. ctl_window destructive surface is close
+  only (activate/minimize/maximize/restore/move/resize are benign).
+- Container image gap: `desktopd/image/Dockerfile` COPYs the patched
+  desktop_supervisor.py at build time, so the source fix reaches new
+  containers only on the next image rebuild; running containers were
+  hot-patched with docker cp (the supervisor is re-read on every docker
+  exec). If desktops are reprovisioned before a rebuild, re-apply the
+  hot-patch: docker cp the repo's desktop_supervisor.py to
+  `/desktop_supervisor.py` and run the excluded-schemes merge over
+  `/desktops/**/Default/Preferences`.
+- HOT-PATCH DRIFT INCIDENT (2026-12-03, fixed): the repo's
+  desktopd/image/desktop_supervisor.py diverges significantly from the
+  supervisor actually baked into running container images (~800 lines both
+  directions — repo carries unreleased WIP; images carry VNC-gate/token-auth
+  work absent from the repo copy). Never hot-patch a running container with
+  the repo file blindly: diff against the container's own lower-layer/original
+  first (docker cp only shadows the upper layer — originals survive in
+  overlay2 lowerdirs), patch THAT base, verify the diff is exactly your patch
+  (added-only), then deploy. The first hot-patch used the repo file and had
+  to be corrected in place; the correct patched base is sha256 cba0ead6…
+  and runs in both maclaw-work-af24af109248707f and maclaw-gui.
+
+## v12797 additions (2026-12-03)
+
+- Abandoned-takeover re-arm: `desktopAbandonedManualTakeover` — an
+  awaiting-manual episode older than `desktopTakeoverRearmGrace` (3min) with
+  the payment boundary still up and no success evidence RE-FIRES the takeover
+  handoff in the proactive scan. Closes the suppression hole where the person
+  took over, left without paying, and the resumed bot worked the 立即支付
+  page unchallenged (bot2 run_6834e6e1 13:48-13:55). The AskUser suspension
+  means executing rounds imply the person is gone, so no presence probe is
+  needed; the grace protects honest verification. Episode store stamps
+  UpdatedAt=now on every write — tests that age episodes must write the file
+  directly (writePaymentEpisodeAged).
+- LLM failure surfaced to the user: FailReceiptWhy maps "LLM call failed:"
+  errors to the llm.UserFacingError cause (HTTP parenthetical dropped,
+  secrets scrubbed, 90-rune cap, raw bodies fall back to generic). An
+  expired API key killed run_021377e2 in 1.3s and the person only heard
+  中途出了问题; now they hear 模型服务认证失败，API Key 无效或已过期.
+- localRelayReuseForwardTunnel/localRelayForwardTunnelText implementations
+  were MISSING from the sync commit (calls present, definitions absent) —
+  implemented to unblock the build: reuse matches forward grants by
+  case-insensitive host + port, requires the helper state listening and a
+  matching local_port when one was requested; text follows the socks branch
+  style (ssh/scp/curl examples + tunnel_close hint).

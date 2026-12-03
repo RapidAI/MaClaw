@@ -958,6 +958,11 @@ button{white-space:nowrap}
 #tab-onlinehelp .hint:empty{display:none}
 /* In-flight controls (enable/sync can wait on the mirror fetch for tens of seconds). */
 #tab-onlinehelp .is-busy{opacity:.62;cursor:progress}
+/* The sync button spins while its POST runs or the poll waits out the fetch.
+   overview-spin is defined with the other motion-safe keyframes above. */
+#tab-onlinehelp #onlineHelpSync.is-busy{position:relative;padding-right:36px}
+#tab-onlinehelp #onlineHelpSync.is-busy::after{content:"";position:absolute;right:13px;top:50%;margin-top:-8px;width:16px;height:16px;border:2px solid rgba(37,99,235,.3);border-top-color:#2563eb;border-radius:50%;animation:overview-spin .7s linear infinite}
+@media (prefers-reduced-motion:reduce){#tab-onlinehelp #onlineHelpSync.is-busy::after{display:none}}
 #tab-onlinehelp input,#tab-onlinehelp select{height:36px;font-size:13px}
 #tab-onlinehelp textarea{font-size:12.5px;line-height:1.6;resize:vertical}
 
@@ -981,6 +986,10 @@ button{white-space:nowrap}
 #tab-onlinehelp .oh-status-line::before{content:"";display:inline-block;width:8px;height:8px;margin-right:8px;border-radius:999px;background:#94a3b8;vertical-align:1px}
 #tab-onlinehelp .oh-status-line.is-ok{color:#334155}
 #tab-onlinehelp .oh-status-line.is-ok::before{background:#16a34a;box-shadow:0 0 0 3px rgba(22,163,74,.14)}
+/* In-flight mirror fetch: the dot pulses while the clone runs on MaClawSrv. */
+#tab-onlinehelp .oh-status-line.is-syncing{color:#334155}
+#tab-onlinehelp .oh-status-line.is-syncing::before{background:#2563eb;box-shadow:0 0 0 3px rgba(37,99,235,.14);animation:oh-status-pulse 1s ease-in-out infinite}
+@media (prefers-reduced-motion:no-preference){@keyframes oh-status-pulse{0%,100%{opacity:1}50%{opacity:.35}}}
 #tab-onlinehelp .oh-status-line.is-error{color:#b42318}
 #tab-onlinehelp .oh-status-line.is-error::before{background:#dc2626;box-shadow:0 0 0 3px rgba(220,38,38,.13)}
 

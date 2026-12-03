@@ -407,6 +407,7 @@ func NewRouter(
 	// an operator sets MACLAW_HUB_BOT_DISPATCH=off.
 	botSvc.MailFileDir = strings.TrimSpace(os.Getenv("MACLAW_HUB_BOT_MAIL_DIR"))
 	botFiles = newBotFileStore(botSvc.MailFileDir, runtimeDataDir)
+	botSvc.BotFiles = botFiles
 	botSvc.BotDispatch = !strings.EqualFold(strings.TrimSpace(os.Getenv("MACLAW_HUB_BOT_DISPATCH")), "off")
 	if botSvc.BotDispatch {
 		// Boot scan: resume pending cross-bot work for every tenant once the
@@ -564,6 +565,7 @@ func NewRouter(
 	mux.HandleFunc("POST /api/v1/desktop-services/assignments", PostDesktopAssignmentsHandler(botSvc))
 	mux.HandleFunc("POST /api/v1/desktop-services/assignment-review", PostDesktopAssignmentReviewHandler(botSvc))
 	mux.HandleFunc("POST /api/v1/desktop-services/say", PostDesktopSayHandler(botSvc))
+	mux.HandleFunc("POST /api/v1/desktop-services/capabilities", PostDesktopCapabilitiesHandler(botSvc))
 	mux.HandleFunc("POST /api/v1/desktop-services/files", PostBotFileCreateHandler(botSvc))
 	mux.HandleFunc("PUT /api/v1/desktop-services/files/{id}/data", PutBotFileDataHandler())
 	mux.HandleFunc("GET /api/v1/desktop-services/files/{id}/status", GetBotFileStatusHandler())
@@ -579,6 +581,7 @@ func NewRouter(
 	mux.HandleFunc("POST /api/v1/desktop-services/screenshot", PostDesktopScreenshotHandler(desktopPool))
 	mux.HandleFunc("POST /api/v1/desktop-services/ctl", PostDesktopCtlHandler(desktopPool, botSvc))
 	mux.HandleFunc("POST /api/v1/desktop-services/tool", PostDesktopToolHandler(desktopPool, botSvc))
+	wireLocalRelaySSH(botSvc)
 	mux.HandleFunc("POST /api/v1/desktop-services/relay", PostLocalRelayHandler(botSvc))
 	mux.HandleFunc("GET "+localrelay.ConnectPath, LocalRelayConnectHandler())
 	mux.HandleFunc("POST /api/v1/desktop-services/proxy-mode", PostDesktopProxyModeHandler(desktopPool))
@@ -685,9 +688,6 @@ func NewRouter(
 	if edgenode.Enabled() {
 		mux.HandleFunc("GET /api/v1/bots/desktop-node", GetSelfDesktopNodesHandler(desktopPool, edgeRegistry, edgeBroker, identity))
 		mux.HandleFunc("POST /api/v1/bots/desktop-node/code", PostSelfDesktopCodeHandler(edgeRegistry, identity))
-		mux.HandleFunc("POST /api/v1/bots/desktop-env/code", PostDesktopEnvCodeHandler(identity))
-		mux.HandleFunc("POST /api/v1/edge/desktop-env/enroll", PostDesktopEnvEnrollHandler(edgeRegistry, desktopPool, botSvc))
-		mux.HandleFunc("DELETE /api/v1/self-desktop-env/{node_id}", DeleteDesktopEnvHandler(edgeRegistry, edgeBroker, desktopPool, botSvc, identity))
 		mux.HandleFunc("PUT /api/v1/bots/desktop-node/cloud", PutCloudDesktopHandler(desktopPool, edgeRegistry, edgeBroker, botSvc, identity))
 		mux.HandleFunc("PUT /api/v1/bots/desktop-node/{server_id}/active", PutSelfDesktopActiveHandler(desktopPool, edgeRegistry, edgeBroker, botSvc, identity))
 		mux.HandleFunc("PUT /api/v1/bots/desktop-node/{server_id}/reach", PutSelfDesktopReachHandler(desktopPool, edgeRegistry, edgeBroker, identity))

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"strings"
@@ -29,6 +30,60 @@ var localRelayUpgrader = websocket.Upgrader{
 func localRelayKey(tenantID, userID string) string {
 	owner, _ := desktop.SplitDesktopUser(strings.TrimSpace(userID))
 	return localrelay.UserKey(store.NormalizeTenantID(tenantID), owner)
+}
+
+// wireLocalRelaySSH projects port-22 LAN relays into the bot SSH panel owned
+// by botmgmt. The sshtool panel otherwise says "no SSH" while the bot is in
+// fact reaching a LAN machine through the person's computer, which was both
+// invisible and misleading. The row is synthetic (session id relay:<grant>);
+// closing it revokes the Hub grant so the cloud-side listener can no longer
+// use it.
+func wireLocalRelaySSH(svc *botmgmt.Service) {
+	if svc == nil {
+		return
+	}
+	svc.LocalRelaySSHState = func(tenantID, userID, _ string) []botmgmt.SSHSessionView {
+		// The panel is owner-scoped like the real SSH pool. Include relays of
+		// every bot and name the bot in the detail line; hiding Bot 3's relay
+		// while viewing Bot 4 would recreate the same false empty state.
+		grants := localRelay.List(localRelayKey(tenantID, userID), "")
+		out := make([]botmgmt.SSHSessionView, 0, len(grants))
+		for _, g := range grants {
+			if g.Kind != localrelay.KindForward || g.Port != 22 {
+				continue
+			}
+			status := "connected"
+			if g.Active > 0 {
+				status = "active"
+			}
+			target := fmt.Sprintf("%s:%d", strings.TrimSpace(g.Host), g.Port)
+			botName := strings.TrimSpace(g.BotName)
+			if botName == "" {
+				botName = strings.TrimSpace(g.BotID)
+			}
+			detail := fmt.Sprintf("本机网络中继到 %s；已承载 %d 次连接（%s 出 / %s 入）", target, g.Uses, localrelay.HumanSize(g.BytesUp), localrelay.HumanSize(g.BytesDown))
+			if botName != "" {
+				detail += "；" + botName + " 使用"
+			}
+			out = append(out, botmgmt.SSHSessionView{
+				SessionID:  "relay:" + g.ID,
+				HostID:     target,
+				HostLabel:  strings.TrimSpace(g.Host) + "（本机中继）",
+				Status:     status,
+				LastOutput: detail,
+				CreatedAt:  g.Created.Format(time.RFC3339),
+				UpdatedAt:  g.LastUsed.Unix(),
+			})
+		}
+		return out
+	}
+	svc.CloseLocalRelaySSH = func(tenantID, userID, _ string, sessionID string) error {
+		id := strings.TrimPrefix(strings.TrimSpace(sessionID), "relay:")
+		if id == "" || !localRelay.Revoke(localRelayKey(tenantID, userID), id) {
+			return botmgmt.ErrNotFound
+		}
+		return nil
+	}
 }
 
 // GetLocalRelayLinkHandler is the GUI's outbound link. The person's machine

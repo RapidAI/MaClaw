@@ -278,11 +278,24 @@ func desktopRefuseWindowPixmap(command string) error {
 // the same capability WITH the gates, so the shell path is pure bypass.
 var desktopInputInjectionRe = regexp.MustCompile(`(?i)(?:^|[;&|\n(])\s*(?:sudo\s+)?(?:xdotool\s+(?:key|click|mousedown|mouseup|type)\b|ydotool\s+(?:key|click|type)\b|wtype\b|xte\b|xdo\b)`)
 
+// desktopWindowCloseShellRe matches shell window-close commands. They bypass
+// the action=window close guard that refuses to close the browser — and the
+// browser is exactly what a frustrated model closes (bot5 white-screened its
+// desktop with wmctrl after fighting an in-page popup). xdotool windowclose,
+// wmctrl -c/-ic and xkill have no legitimate use the guarded action does not
+// cover. Listing/querying (wmctrl -l, xdotool search, getactivewindow) stays
+// free: observation never harms.
+var desktopWindowCloseShellRe = regexp.MustCompile(`(?i)(?:^|[;&|\n(])\s*(?:sudo\s+)?(?:xdotool\s+window(?:close|kill)\b|wmctrl\s+(?:-\w+\s+)*-\w*c\w*(?:\s|$)|xkill\b)`)
+
 // desktopRefuseInputInjection rejects shell keystroke/mouse injection. The
 // error teaches the gated equivalent so the model loses no capability.
 func desktopRefuseInputInjection(command string) error {
-	if desktopInputInjectionRe.MatchString(stripShellHeredocs(command)) {
+	cleaned := stripShellHeredocs(command)
+	if desktopInputInjectionRe.MatchString(cleaned) {
 		return fmt.Errorf("shell input injection bypasses every gate including the payment permit — use the desktop's own actions instead: action=click/keypress/type (or computer/app_run steps), which inspect their target first")
+	}
+	if desktopWindowCloseShellRe.MatchString(cleaned) {
+		return fmt.Errorf("shell window-close bypasses the browser-window guard — use action=window do=close, which refuses to close the browser (closing it white-screens the desktop and loses the page). If you are fighting an in-page popup, take action=screenshot and click the page's own close control; a verification wall calls for action=request_scan")
 	}
 	return nil
 }

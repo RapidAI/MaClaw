@@ -121,7 +121,7 @@ func (c botDesktopControl) UploadFile(ctx context.Context, tenantID, userID, fil
 	if c.pool == nil {
 		return "", desktoppool.ErrNotAssigned
 	}
-	return c.pool.UploadFile(ctx, tenantID, userID, filePath, body, size)
+	return c.pool.UploadFile(withPoolDesktopLabels(ctx), tenantID, userID, filePath, body, size)
 }
 
 // WriteFile writes one small file into the owner's desktop container, used
@@ -130,7 +130,7 @@ func (c botDesktopControl) WriteFile(ctx context.Context, tenantID, userID, file
 	if c.pool == nil {
 		return "", desktoppool.ErrNotAssigned
 	}
-	return c.pool.WriteFile(ctx, tenantID, userID, filePath, content)
+	return c.pool.WriteFile(withPoolDesktopLabels(ctx), tenantID, userID, filePath, content)
 }
 
 // ReadFile reads one small text file back out of the owner's desktop
@@ -139,7 +139,7 @@ func (c botDesktopControl) ReadFile(ctx context.Context, tenantID, userID, fileP
 	if c.pool == nil {
 		return "", desktoppool.ErrNotAssigned
 	}
-	return c.pool.ReadFile(ctx, tenantID, userID, filePath)
+	return c.pool.ReadFile(withPoolDesktopLabels(ctx), tenantID, userID, filePath)
 }
 
 // RunCommand runs one short command in the owner's desktop container, for
@@ -148,7 +148,7 @@ func (c botDesktopControl) RunCommand(ctx context.Context, tenantID, userID, com
 	if c.pool == nil {
 		return "", desktoppool.ErrNotAssigned
 	}
-	return c.pool.RunCommand(ctx, tenantID, userID, command)
+	return c.pool.RunCommand(withPoolDesktopLabels(ctx), tenantID, userID, command)
 }
 
 // Ctl runs one supervisor control op on the desktop user's display (an
@@ -1430,15 +1430,70 @@ func PostDesktopDelegateHandler(bots *botmgmt.Service) http.HandlerFunc {
 			InstanceID string `json:"instance_id"`
 			Target     string `json:"target"`
 			Text       string `json:"text"`
+			Brief      string `json:"brief"`
+			Order      string `json:"order"`
 			Key        string `json:"key"`
 			ParentID   string `json:"parent_id"`
 			Reviewer   string `json:"reviewer"`
+			// Artifacts are the sender-side desktop paths, in the same order
+			// as Files. Hub rewrites them to the receiver-local copies.
+			Artifacts []string `json:"artifacts"`
+			// Files are the bytes of shared paths, base64; at most 3 x 8 MB.
+			Files []struct {
+				Name string `json:"name"`
+				MIME string `json:"mime"`
+				Data string `json:"data"`
+				// Ref: a file already in the bot file store (large files);
+				// it must belong to this user.
+				Ref string `json:"ref"`
+			} `json:"files"`
 		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 36<<20)).Decode(&in); err != nil {
 			writeError(w, http.StatusBadRequest, "INVALID_DESKTOP_SERVICE", "invalid delegate request")
 			return
 		}
-		note, err := bots.PostBotDelegateFromInstance(r.Context(), in.TenantID, in.UserID, in.InstanceID, botmgmt.BotCrossNote{Target: in.Target, Text: in.Text, Order: in.Text, Key: in.Key, ParentID: in.ParentID, Reviewer: in.Reviewer})
+		var files []botmgmt.BotMailFile
+		usedArtifacts := []string{}
+		artifactAt := func(i int) string {
+			if i >= 0 && i < len(in.Artifacts) {
+				return strings.TrimSpace(in.Artifacts[i])
+			}
+			return ""
+		}
+		for i, f := range in.Files {
+			if len(files) >= 3 {
+				break
+			}
+			if ref := strings.TrimSpace(f.Ref); ref != "" {
+				if botFiles == nil {
+					continue
+				}
+				tenant, owner := botFileOwner(in.TenantID, in.UserID)
+				m, err := botFiles.Get(tenant, owner, ref)
+				if err != nil {
+					writeError(w, http.StatusBadRequest, "BOT_FILE_NOT_FOUND", "the stored file "+ref+" is not available: "+err.Error())
+					return
+				}
+				name := strings.TrimSpace(f.Name)
+				if name == "" {
+					name = m.Name
+				}
+				files = append(files, botmgmt.BotMailFile{Name: name, MIME: m.MIME, Size: int(m.Size), SHA: m.SHA256, Ref: m.ID})
+				usedArtifacts = append(usedArtifacts, artifactAt(i))
+				continue
+			}
+			raw, err := base64.StdEncoding.DecodeString(f.Data)
+			if err != nil {
+				continue
+			}
+			// Stored before the order, so Hub can copy it onto the receiver's
+			// desktop before that bot starts.
+			if stored, err := bots.StoreBotMailFile(in.TenantID, f.Name, f.MIME, raw); err == nil {
+				files = append(files, stored)
+				usedArtifacts = append(usedArtifacts, artifactAt(i))
+			}
+		}
+		note, err := bots.PostBotDelegateFromInstance(r.Context(), in.TenantID, in.UserID, in.InstanceID, botmgmt.BotCrossNote{Target: in.Target, Text: firstNonEmptyString(in.Brief, in.Text), Order: firstNonEmptyString(in.Order, in.Text), Key: in.Key, ParentID: in.ParentID, Reviewer: in.Reviewer, Artifacts: usedArtifacts, Files: files})
 		if err != nil {
 			team, _ := bots.BotTeam(r.Context(), in.TenantID, in.UserID)
 			names := []string{}

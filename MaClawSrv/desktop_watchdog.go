@@ -759,6 +759,47 @@ func desktopVisibleAnswer(msg *agentservice.Message) string {
 	return strings.TrimSpace(msg.Metadata["send_to_user"])
 }
 
+// desktopVisibleAnswerForRun is the report text the run's own receipt logic
+// can truthfully show. The desktop transcript does not treat assistant prose
+// as the delivered answer by itself: finish.text is the declared delivery,
+// with assistant prose only as a rescue when the declaration degenerated to a
+// bare completion. This keeps output-contract checking and the final receipt
+// on the same evidence path instead of letting hidden prose prove a visible
+// delivery.
+func desktopVisibleAnswerForRun(runID string, msg *agentservice.Message) string {
+	if msg == nil {
+		return ""
+	}
+	finishText := ""
+	if sentence, ok := desktopFinishSentence(runID); ok {
+		finishText = sentence
+	}
+	if report := desktopSelectUserReport(finishText, msg.Content); report != "" {
+		return report
+	}
+	if msg.Metadata != nil {
+		if text := strings.TrimSpace(msg.Metadata["send_to_user"]); text != "" {
+			return text
+		}
+	}
+	if text := strings.TrimSpace(finishText); text != "" {
+		return text
+	}
+	// Assistant prose is deliberately not visible by itself (see
+	// desktopbot.Visible). It only counts through the rescue path above when
+	// the finish declaration degenerated; otherwise hidden prose would again
+	// prove a delivery the person never received.
+	return ""
+}
+
+// desktopVisibleTextDeliverable reports whether a visible answer can satisfy
+// a requested text deliverable. A bare 「做成了。」 is a status receipt, not
+// the information the person asked to receive.
+func desktopVisibleTextDeliverable(runID string, msg *agentservice.Message) bool {
+	text := strings.TrimSpace(desktopVisibleAnswerForRun(runID, msg))
+	return text != "" && !desktopGenericCompletionText(text)
+}
+
 // desktopReconcileDelivery turns tool and contract records into an outcome.
 // A text answer completes a turn that asked for no artifact. An open output
 // contract or an unposted publish stays unverified, whatever the prose says.
@@ -820,7 +861,7 @@ func desktopReconcileDelivery(run *agentservice.Run, msg *agentservice.Message, 
 		return agentservice.TaskOutcomeUnverified, "deliverable extraction unfinished"
 	}
 	if desktopPlanTurn(run) {
-		answered := desktopVisibleAnswer(msg) != ""
+		answered := desktopVisibleTextDeliverable(run.ID, msg)
 		noteDeliveredFiles(run.ID, msg, files)
 		if answered {
 			return agentservice.TaskOutcomeDone, "text answer"
@@ -1231,10 +1272,10 @@ func desktopAttributedVerdict(runID string, msg *agentservice.Message, items []a
 			satisfied[onlyFile] = true
 		}
 	}
-	if textItems == 1 && desktopVisibleAnswer(msg) != "" {
+	if textItems == 1 && desktopVisibleTextDeliverable(runID, msg) {
 		satisfied[onlyText] = true
 	}
-	if desktopVisibleAnswer(msg) != "" {
+	if desktopVisibleTextDeliverable(runID, msg) {
 		for _, id := range desktopTextClaims(runID) {
 			item, ok := byID[id]
 			if ok && item.Kind == desktopContractText {

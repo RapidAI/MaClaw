@@ -169,9 +169,11 @@
       box.checked = !!view.enabled;
       box.disabled = !view.maclawsrv_ready;
     }
-    // A disabled feature cannot sync: the server would answer 409.
+    // A disabled feature cannot sync: the server would answer 409. An
+    // in-flight fetch cannot sync again either — every repaint during the
+    // poll would otherwise re-enable the button mid-clone.
     var syncBtn = $id('onlineHelpSync');
-    if (syncBtn) syncBtn.disabled = !view.enabled;
+    if (syncBtn) syncBtn.disabled = !view.enabled || !!view.sync_pending;
     state.painting = false;
     var gate = $id('onlineHelpGateMessage');
     if (gate) {
@@ -194,17 +196,24 @@
     if (status) {
       var parts = [];
       parts.push(view.tools_ready ? zh('Help tools are ready.', '\u5e2e\u52a9\u5de5\u5177\u5df2\u5c31\u7eea\u3002') : zh('Help tools are not ready.', '\u5e2e\u52a9\u5de5\u5177\u8fd8\u6ca1\u5c31\u7eea\u3002'));
+      if (view.sync_pending) parts.push(zh('Mirror fetch is running.', '\u6e90\u7801\u955c\u50cf\u6293\u53d6\u8fdb\u884c\u4e2d\u2026'));
       parts.push(view.mirror_ready ? zh('Mirror is published.', '\u6e90\u7801\u955c\u50cf\u5df2\u53d1\u5e03\u3002') : zh('Mirror is not published.', '\u6e90\u7801\u955c\u50cf\u8fd8\u6ca1\u6709\u53d1\u5e03\u3002'));
       if (view.last_sync_at) parts.push(String(view.last_sync_at));
       if (view.last_success_revision) parts.push(shortRevision(view.last_success_revision));
       if (view.last_error) parts.push(String(view.last_error));
       status.textContent = parts.join(' ');
-      // The dot tone mirrors the run state: error wins, then a fully live
-      // service. Everything else keeps the neutral dot.
+      // The dot tone mirrors the run state: an in-flight fetch wins (the old
+      // error text below it belongs to the previous run), then error, then a
+      // fully live service. Everything else keeps the neutral dot.
       var tone = 'oh-status-line';
-      if (view.last_error) tone += ' is-error';
+      if (view.sync_pending) tone += ' is-syncing';
+      else if (view.last_error) tone += ' is-error';
       else if (view.enabled && view.tools_ready && view.mirror_ready) tone += ' is-ok';
       status.className = tone;
+      // A repaint that still reports an in-flight fetch re-arms the poll when
+      // no poll is running (page revisited in the middle of a long clone).
+      // The running poller owns completion: it stops itself and toasts.
+      if (view.sync_pending && view.enabled && !onlineHelpSyncPollTimer) startOnlineHelpSyncPoll();
     }
     renderAvatarPreview();
     renderGroups(force === true || force === 'group');
@@ -418,22 +427,83 @@
     }).then(busyCleared('onlineHelpSave'), busyCleared('onlineHelpSave'));
   };
 
+  // The mirror fetch runs on MaClawSrv after the sync POST returns, so a
+  // sync_pending answer starts a poll of the settings view (the backend
+  // merges the live schedule status) until the fetch settles. The sync
+  // button keeps its busy mark — spinner included — the whole time.
+  var ONLINE_HELP_SYNC_POLL_MS = 4000;
+  var ONLINE_HELP_SYNC_POLL_CAP = 15 * 60 * 1000;
+  var onlineHelpSyncPollTimer = null;
+  var onlineHelpSyncPollDeadline = 0;
+
+  function stopOnlineHelpSyncPoll() {
+    if (onlineHelpSyncPollTimer) {
+      clearTimeout(onlineHelpSyncPollTimer);
+      onlineHelpSyncPollTimer = null;
+      setBusy('onlineHelpSync', false);
+    }
+  }
+
+  function pollOnlineHelpSyncOnce() {
+    if (!onlineHelpSyncPollTimer) return;
+    if (Date.now() >= onlineHelpSyncPollDeadline) {
+      stopOnlineHelpSyncPoll();
+      return;
+    }
+    var refresh = loadSettings();
+    if (!refresh || typeof refresh.then !== 'function') refresh = Promise.resolve();
+    refresh.then(function() {
+      if (!onlineHelpSyncPollTimer) return;
+      var view = state.view || {};
+      if (view.sync_pending) {
+        onlineHelpSyncPollTimer = setTimeout(pollOnlineHelpSyncOnce, ONLINE_HELP_SYNC_POLL_MS);
+        return;
+      }
+      stopOnlineHelpSyncPoll();
+      if (view.last_error) notify(String(view.last_error), 'error');
+      else if (view.mirror_ready) notify(zh('Mirror is published.', '\u6e90\u7801\u955c\u50cf\u5df2\u53d1\u5e03\u3002'), 'success');
+    }).catch(function() {
+      // A failed reload keeps the poll alive; the next tick retries.
+      if (onlineHelpSyncPollTimer) {
+        onlineHelpSyncPollTimer = setTimeout(pollOnlineHelpSyncOnce, ONLINE_HELP_SYNC_POLL_MS);
+      }
+    });
+  }
+
+  function startOnlineHelpSyncPoll() {
+    setBusy('onlineHelpSync', true);
+    if (onlineHelpSyncPollTimer) clearTimeout(onlineHelpSyncPollTimer);
+    onlineHelpSyncPollDeadline = Date.now() + ONLINE_HELP_SYNC_POLL_CAP;
+    onlineHelpSyncPollTimer = setTimeout(pollOnlineHelpSyncOnce, ONLINE_HELP_SYNC_POLL_MS);
+  }
+
   global.syncOnlineHelp = function() {
     setBusy('onlineHelpSync', true);
     api('/api/admin/online-help/sync', { method: 'POST', body: '{}' }).then(function(data) {
       // A fetch that ran and failed is HTTP 200 with ok:false. The status
       // line still reloads; the toast has to use that result or it says the
-      // sync succeeded.
+      // sync succeeded. A sync_pending answer means the fetch is still
+      // running on MaClawSrv: keep the busy mark and poll until it settles.
       if (data && data.ok === false) {
         notify(String(data.last_error || zh('Sync did not finish.', '\u540c\u6b65\u6ca1\u6709\u5b8c\u6210\u3002')), 'error');
-      } else {
-        notify(zh('Sync requested.', '\u5df2\u8bf7\u6c42\u540c\u6b65\u3002'), 'success');
+        return loadSettings();
       }
+      if (data && data.sync_pending) {
+        notify(zh('Sync requested. The fetch keeps running in the background; the status below refreshes itself.', '\u5df2\u8bf7\u6c42\u540c\u6b65\u3002\u6293\u53d6\u4ecd\u5728\u540e\u53f0\u8fdb\u884c\uff0c\u4e0b\u65b9\u72b6\u6001\u4f1a\u81ea\u52a8\u5237\u65b0\u3002'), 'success');
+        startOnlineHelpSyncPoll();
+        return loadSettings();
+      }
+      notify(zh('Sync requested.', '\u5df2\u8bf7\u6c42\u540c\u6b65\u3002'), 'success');
       return loadSettings();
     }).catch(function(err) {
       notify(err && err.message, 'error');
+      stopOnlineHelpSyncPoll();
       return loadSettings();
-    }).then(busyCleared('onlineHelpSync'), busyCleared('onlineHelpSync'));
+    }).then(function() {
+      if (!onlineHelpSyncPollTimer) setBusy('onlineHelpSync', false);
+    }, function() {
+      if (!onlineHelpSyncPollTimer) setBusy('onlineHelpSync', false);
+    });
   };
 
   function reloadHelpLibrary() {

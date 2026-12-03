@@ -432,6 +432,7 @@ func onlineHelpView(ctx context.Context, system store.SystemSettingsRepository, 
 		"last_success_revision": settings.LastSuccessRevision,
 		"last_error":            settings.LastError,
 		"mirror_ready":          settings.MirrorReady,
+		"sync_pending":          false,
 		"help_user_id":          settings.HelpUserID,
 		"help_instance_id":      settings.HelpInstanceID,
 		"help_base_url":         settings.HelpBaseURL,
@@ -522,7 +523,8 @@ func GetOnlineHelpAdminHandler(system store.SystemSettingsRepository) http.Handl
 		settings := loadOnlineHelpSettings(r.Context(), scoped)
 		ready := false
 		message := ""
-		err := onlineHelpBotService(system).GateOnlineHelp(r.Context(), botTenantID(r))
+		svc := onlineHelpBotService(system)
+		err := svc.GateOnlineHelp(r.Context(), botTenantID(r))
 		if err == nil {
 			ready = true
 		} else if !writeOnlineHelpGateErrorWouldHide(err) {
@@ -537,7 +539,45 @@ func GetOnlineHelpAdminHandler(system store.SystemSettingsRepository) http.Handl
 				message = gate.Error()
 			}
 		}
-		writeJSON(w, http.StatusOK, onlineHelpView(r.Context(), scoped, settings, ready, message, onlineHelpToolsReady(r.Context(), system, botTenantID(r), ready)))
+		view := onlineHelpView(r.Context(), scoped, settings, ready, message, onlineHelpToolsReady(r.Context(), system, botTenantID(r), ready))
+		if ready && settings.Enabled && strings.TrimSpace(settings.HelpInstanceID) != "" {
+			mergeOnlineHelpLiveState(r.Context(), svc, botTenantID(r), settings, view)
+		}
+		writeJSON(w, http.StatusOK, view)
+	}
+}
+
+// mergeOnlineHelpLiveState overlays MaClawSrv's live mirror status onto the
+// stored view. A detached sync that finished (or started) after the last
+// admin action would otherwise leave the page reporting a stale failure
+// until the next sync or enable. Read-only: nothing is persisted here, the
+// stored settings converge on the next admin action.
+func mergeOnlineHelpLiveState(ctx context.Context, svc *botmgmt.Service, tenantID string, settings onlineHelpSettings, view map[string]any) {
+	live, err := svc.GetHelpSync(ctx, tenantID)
+	if err != nil {
+		return
+	}
+	view["sync_pending"] = live.SyncPending
+	if live.OK {
+		view["mirror_ready"] = true
+		// A background sync that finished after the last admin action also
+		// carries the fresh stamp and revision; the stored row still has the
+		// previous ones until the next admin action converges it.
+		if syncedAt := strings.TrimSpace(live.LastSyncAt); syncedAt != "" {
+			view["last_sync_at"] = syncedAt
+		}
+		if revision := strings.TrimSpace(live.LastSuccessRevision); revision != "" {
+			view["last_success_revision"] = revision
+		}
+		if text, _ := view["last_error"].(string); text != onlineHelpLLMApplyError {
+			// A finished sync clears a stored sync failure from the display.
+			// The LLM-bind sentence is not a sync failure; it stays.
+			view["last_error"] = ""
+		}
+		return
+	}
+	if !live.SyncPending && strings.TrimSpace(live.LastError) != "" {
+		view["last_error"] = live.LastError
 	}
 }
 
@@ -1085,6 +1125,13 @@ func PostOnlineHelpSyncHandler(system store.SystemSettingsRepository, issuer onl
 		if err == nil {
 			state, err = svc.SyncHelpMirror(r.Context(), tenantID)
 		}
+		if err == nil && state.SyncPending {
+			// MaClawSrv answers a long fetch (a first clone takes minutes)
+			// before it finishes. The wait below still lands the fast case;
+			// a sync still running is reported as accepted and the page
+			// polls the live view instead of seeing a failure.
+			state = awaitOnlineHelpSync(r.Context(), svc, tenantID, state)
+		}
 		if errors.Is(err, botmgmt.ErrSrvNotFound) {
 			// The schedule file lives on the connected MaClawSrv. After the
 			// Hub URL changes, this server has none, so sync has to arm it
@@ -1151,6 +1198,22 @@ func PostOnlineHelpSyncHandler(system store.SystemSettingsRepository, issuer onl
 			}
 		}
 		_ = saveOnlineHelpSettings(r.Context(), scoped, &settings)
+		if state.SyncPending {
+			// Still fetching on MaClawSrv. ok:true with sync_pending tells the
+			// admin page to poll; reporting mirror_sync_failed here would
+			// brand a healthy clone as broken. The stored last_error belongs
+			// to the previous run, so the class is just "pending".
+			logOnlineHelpAction(tenantID, srvTenantID, "sync_pending", "pending", settings.LastSuccessRevision, syncElapsed)
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":                    true,
+				"sync_pending":          true,
+				"mirror_ready":          settings.MirrorReady,
+				"kept_previous_tree":    state.KeptPreviousTree,
+				"last_success_revision": settings.LastSuccessRevision,
+				"last_sync_at":          settings.LastSyncAt,
+			})
+			return
+		}
 		if !state.OK {
 			logOnlineHelpAction(tenantID, srvTenantID, "sync_fail", onlineHelpSyncClass(settings.LastError), settings.LastSuccessRevision, syncElapsed)
 			writeJSON(w, http.StatusOK, map[string]any{

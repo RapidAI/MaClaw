@@ -1419,12 +1419,71 @@ def browser_proxy_flags():
     return ["--proxy-server=http://%s" % host, "--proxy-bypass-list=%s" % ";".join(rules)]
 
 
+
+# External-protocol schemes the desktop browser must never hand to the OS.
+# Shopping pages auto-fire openapp.jdmobile:// and friends to pull the user
+# into the native app; without an exclusion Chromium shows a modal
+# "Open xdg-open?" confirmation that eats every click on the page, and an
+# unattended bot cannot answer it (bot5 run_da707b87 root cause).
+# excluded=true blocks the handoff silently -- no dialog at all.
+BROWSER_EXCLUDED_SCHEMES = (
+    "jdmobile", "openapp.jdmobile", "jd", "jdcaller",
+    "taobao", "tbopen", "tmall", "alipay", "alipays", "alipayqr",
+    "pinduoduo", "dewu", "poizon", "suning", "vip", "kaola",
+    "weixin", "wechat", "mqq", "qq", "tim", "dingtalk", "wxwork",
+    "snssdk1128", "snssdk2329", "douyin", "iesdouyin", "kuaishou", "xhsdiscover",
+    "meituan", "meituanwaimai", "eleme", "dianping", "imeituan",
+    "baiduboxapp", "baidumap", "zhihu", "bilibili", "youku", "iqiyi", "kuaikan",
+    "amap", "qqmap", "ctrip", "qunar", "didi", "neteasemusic", "qqmusic",
+    "intent", "market",
+)
+
+
+def write_browser_prefs(profile):
+    """Merge the excluded-schemes pref into the profile before launch.
+
+    Preferences is a JSON document; every existing key is preserved. Written
+    before every start so a profile created by an older image gains the keys
+    on its next browser start.
+    """
+    prefs_path = Path(profile) / "Default" / "Preferences"
+    try:
+        prefs = json.loads(prefs_path.read_text(encoding="utf-8"))
+        if not isinstance(prefs, dict):
+            prefs = {}
+    except (OSError, ValueError):
+        prefs = {}
+    handler = prefs.get("protocol_handler")
+    if not isinstance(handler, dict):
+        handler = {}
+    excluded = handler.get("excluded_schemes")
+    if not isinstance(excluded, dict):
+        excluded = {}
+    changed = False
+    for scheme in BROWSER_EXCLUDED_SCHEMES:
+        if excluded.get(scheme) is not True:
+            excluded[scheme] = True
+            changed = True
+    if not changed:
+        return
+    handler["excluded_schemes"] = excluded
+    prefs["protocol_handler"] = handler
+    try:
+        prefs_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = prefs_path.with_name("Preferences.maclaw-tmp")
+        tmp.write_text(json.dumps(prefs), encoding="utf-8")
+        tmp.replace(prefs_path)
+    except OSError:
+        pass
+
+
 def start_browser(key, profile, env, log, chrome_port, bot=False):
     env = dict(env)
     # /etc/chromium.d/zz-maclaw-shared-browser sends every other chromium
     # start to open_shared_browser. This is the start it must let through.
     env[SUPERVISED_BROWSER_ENV] = "1"
     log_signin(key, "start: before browser", browser=False)
+    write_browser_prefs(profile)
     spawn(browser_argv(profile, chrome_port, bot), env, log)
     # The launcher pid can exit. Only the process that still has this profile
     # open is the browser with the website login.

@@ -89,6 +89,14 @@ async function main() {
   var groups = { model_service_groups: [{ id: 'ops-pro', name: 'Ops' }] };
   var failPut = false;
   var syncResult = { ok: true };
+  // Manual timers: the sync poll schedules real timeouts in the module; the
+  // test fires them explicitly so no 4s wall clock is involved.
+  var timers = [];
+  var nowMs = 0;
+  function fireTimers() {
+    var due = timers.filter(function(t) { return !t.fired; });
+    due.forEach(function(t) { t.fired = true; t.fn(); });
+  }
   var mock = {
     currentLang: 'en',
     document: createDOM(),
@@ -97,6 +105,9 @@ async function main() {
     Promise: Promise,
     Number: Number,
     String: String,
+    Date: { now: function() { return nowMs; } },
+    setTimeout: function(fn, ms) { var t = { fn: fn, fired: false }; timers.push(t); return t; },
+    clearTimeout: function(t) { if (t) t.fired = true; },
     encodeURIComponent: encodeURIComponent,
     escapeHtml: function(str) { return String(str || ''); },
     setOutput: function() {},
@@ -225,6 +236,29 @@ async function main() {
   ctx.syncOnlineHelp();
   await flush();
   assert(toasts.length === 1 && toasts[0].kind === 'success' && toasts[0].message === 'Sync requested.', 'A finished sync stays a success when only the service-group sentence remains');
+
+  // A sync MaClawSrv is still running reports accepted and keeps the button
+  // busy (spinner class) while the poll refreshes the status line; the
+  // settled fetch toasts the published state and releases the button.
+  toasts = [];
+  syncResult = { ok: true, sync_pending: true };
+  view.sync_pending = true;
+  view.mirror_ready = false;
+  view.last_error = '';
+  ctx.syncOnlineHelp();
+  await flush();
+  await flush();
+  assert(toasts.length === 1 && toasts[0].kind === 'success' && toasts[0].message.indexOf('background') >= 0, 'A running sync reports the background fetch instead of a failure');
+  assertIncludes(mock.document.getElementById('onlineHelpStatus').textContent, 'Mirror fetch is running.', 'An in-flight fetch names itself in the status line');
+  var syncBtn = mock.document.getElementById('onlineHelpSync');
+  assert(syncBtn.disabled === true && syncBtn.className.indexOf('is-busy') >= 0, 'The sync button stays busy while the fetch runs');
+  view.sync_pending = false;
+  view.mirror_ready = true;
+  fireTimers();
+  await flush();
+  await flush();
+  assert(toasts.some(function(t) { return t.kind === 'success' && t.message.indexOf('published') >= 0; }), 'A settled fetch toasts the published state');
+  assert(syncBtn.disabled === false && syncBtn.className.indexOf('is-busy') < 0, 'The sync button is usable again after the fetch settles');
 
   toasts = [];
   mock.document.getElementById('onlineHelpKnowledgeText').value = '   ';

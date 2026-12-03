@@ -67,6 +67,16 @@ if /I "%~1"=="--skip-targets" (
   shift
   goto parse_args
 )
+if /I "%~1"=="--skip-maclawsrv" (
+  set "PS_ARGS=%PS_ARGS% -SkipMaclawSrv"
+  shift
+  goto parse_args
+)
+if /I "%~1"=="--skip-desktopd" (
+  set "PS_ARGS=%PS_ARGS% -SkipDesktoPD"
+  shift
+  goto parse_args
+)
 echo [ERROR] Unknown argument: %~1
 exit /b 1
 
@@ -92,9 +102,11 @@ exit /b %EXIT_CODE%
 
 :usage
 echo Usage:
-echo   deploy_all.cmd [full^|hubcenter-only^|hub-only] [--no-check] [--clean-hubcenter-db] [--brand rapidai^|tigerclaw] [--skip-targets hc-3,hubs2.maclaw.top,hub2.maclaw.top]
+echo   deploy_all.cmd [full^|hubcenter-only^|hub-only] [--no-check] [--clean-hubcenter-db] [--brand rapidai^|tigerclaw] [--skip-targets hc-3,hubs2.maclaw.top,hub2.maclaw.top] [--skip-maclawsrv] [--skip-desktopd]
 echo.
 echo   HUB_EDGE_NODES defaults to on for this deploy. Set HUB_EDGE_NODES=off to leave the intranet node routes unregistered.
 echo.
 echo   --clean-hubcenter-db  Backup and rebuild remote HubCenter SQLite DB without ha_sync_ops/ha_applied_ops.
+echo   --skip-maclawsrv      Skip MaClawSrv on this run (full scope deploys it to hc-1/hc-2 by default).
+echo   --skip-desktopd       Skip desktopd on this run (full scope deploys it to hc-1/hc-2 by default).
 exit /b 0

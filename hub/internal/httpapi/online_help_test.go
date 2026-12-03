@@ -680,15 +680,21 @@ type helpFake struct {
 	missSchedule  bool
 	scheduleArmed bool
 	failSkipSync  bool
-	mu            sync.Mutex
-	calls         []helpFakeCall
-	users         map[string]helpFakeUser
-	instances     map[string]string
-	configs       map[string]string
-	keyOwner      map[string]string
-	userN         int
-	credN         int
-	instN         int
+	// pendingSync makes the sync POST answer sync_pending, the way MaClawSrv
+	// answers while a first clone still runs detached.
+	pendingSync bool
+	// scheduleGETAnswer, when set, replaces the schedule GET answer so a test
+	// can script MaClawSrv's live mirror status.
+	scheduleGETAnswer string
+	mu                sync.Mutex
+	calls             []helpFakeCall
+	users             map[string]helpFakeUser
+	instances         map[string]string
+	configs           map[string]string
+	keyOwner          map[string]string
+	userN             int
+	credN             int
+	instN             int
 }
 
 func newHelpFake(t *testing.T, failProbe bool) (*helpFake, *httptest.Server) {
@@ -771,6 +777,9 @@ func (f *helpFake) answerLocked(r *http.Request, call helpFakeCall) (int, []byte
 		if r.Method == http.MethodDelete {
 			return http.StatusOK, []byte(`{}`)
 		}
+		if r.Method == http.MethodGet && f.scheduleGETAnswer != "" {
+			return http.StatusOK, []byte(f.scheduleGETAnswer)
+		}
 		// A sync refreshes the schedule before it fetches. On a moved server
 		// that put still names the previous instance, and it must not arm the
 		// missing schedule or the following sync would look successful.
@@ -790,6 +799,9 @@ func (f *helpFake) answerLocked(r *http.Request, call helpFakeCall) (int, []byte
 		}
 		if f.missSchedule && r.Method == http.MethodPost && strings.HasSuffix(path, "/sync") && !f.scheduleArmed {
 			return http.StatusNotFound, []byte(`{"error":"schedule not found"}`)
+		}
+		if f.pendingSync && r.Method == http.MethodPost && strings.HasSuffix(path, "/sync") {
+			return http.StatusOK, []byte(`{"ok":false,"mirror_ready":false,"sync_pending":true,"last_error":""}`)
 		}
 		if f.missSchedule && r.Method == http.MethodPut {
 			f.scheduleArmed = true
@@ -1178,6 +1190,113 @@ func TestOnlineHelpSyncKeepsLLMBindError(t *testing.T) {
 	got = loadHelpSettings(settings, "tenant-a")
 	if got.LastError != "" || got.Description != "kept" {
 		t.Fatalf("success left the mirror error: %+v", got)
+	}
+}
+
+// TestOnlineHelpSyncReportsPendingWhileFetchRuns pins the accepted answer for
+// a sync MaClawSrv is still running: ok:true with sync_pending, never
+// mirror_sync_failed — a healthy first clone must not read as broken.
+func TestOnlineHelpSyncReportsPendingWhileFetchRuns(t *testing.T) {
+	zeroOnlineHelpSyncWait(t)
+	settings := &testSystemSettingsRepo{}
+	fake, srv := newHelpFake(t, false)
+	seedBotRecord(t, settings, "tenant-a", srv.URL, onlineHelpTestAdminSecret)
+	enable := doTenantAdminJSON(t, PostOnlineHelpEnableHandler(settings, nil, nil), http.MethodPost, "/api/admin/online-help/enable", "tenant-a", map[string]any{})
+	if enable.Code != http.StatusOK {
+		t.Fatalf("enable: %d %s", enable.Code, enable.Body.String())
+	}
+	fake.mu.Lock()
+	fake.pendingSync = true
+	fake.mu.Unlock()
+
+	synced := doTenantAdminJSON(t, PostOnlineHelpSyncHandler(settings, nil), http.MethodPost, "/api/admin/online-help/sync", "tenant-a", map[string]any{})
+	if synced.Code != http.StatusOK {
+		t.Fatalf("sync: %d %s", synced.Code, synced.Body.String())
+	}
+	var reported struct {
+		OK          bool   `json:"ok"`
+		SyncPending bool   `json:"sync_pending"`
+		Code        string `json:"code"`
+		LastError   string `json:"last_error"`
+	}
+	if json.Unmarshal(synced.Body.Bytes(), &reported) != nil {
+		t.Fatalf("decode sync: %s", synced.Body.String())
+	}
+	if !reported.OK || !reported.SyncPending || reported.Code != "" || reported.LastError != "" {
+		t.Fatalf("pending sync response: %s", synced.Body.String())
+	}
+	assertNoOnlineHelpSecrets(t, synced.Body.String())
+}
+
+// TestOnlineHelpViewMergesLiveMirrorState pins the settings GET overlay: a
+// detached sync that finished (or started, or failed) after the last admin
+// action must show on the page instead of a stale stored row.
+func TestOnlineHelpViewMergesLiveMirrorState(t *testing.T) {
+	zeroOnlineHelpSyncWait(t)
+	settings := &testSystemSettingsRepo{}
+	fake, srv := newHelpFake(t, false)
+	seedBotRecord(t, settings, "tenant-a", srv.URL, onlineHelpTestAdminSecret)
+	enable := doTenantAdminJSON(t, PostOnlineHelpEnableHandler(settings, nil, nil), http.MethodPost, "/api/admin/online-help/enable", "tenant-a", map[string]any{})
+	if enable.Code != http.StatusOK {
+		t.Fatalf("enable: %d %s", enable.Code, enable.Body.String())
+	}
+	type viewRow struct {
+		MirrorReady bool   `json:"mirror_ready"`
+		SyncPending bool   `json:"sync_pending"`
+		LastError   string `json:"last_error"`
+		LastSyncAt  string `json:"last_sync_at"`
+		Revision    string `json:"last_success_revision"`
+	}
+	decode := func(t *testing.T, rr *httptest.ResponseRecorder) viewRow {
+		t.Helper()
+		var view viewRow
+		if json.Unmarshal(rr.Body.Bytes(), &view) != nil {
+			t.Fatalf("decode view: %s", rr.Body.String())
+		}
+		return view
+	}
+
+	fake.mu.Lock()
+	fake.scheduleGETAnswer = `{"ok":true,"mirror_ready":true,"sync_pending":false,"last_success_revision":"rev-live","last_sync_at":"2026-12-03T00:00:00Z"}`
+	fake.mu.Unlock()
+	view := decode(t, doTenantAdminJSON(t, GetOnlineHelpAdminHandler(settings), http.MethodGet, "/api/admin/online-help", "tenant-a", nil))
+	if !view.MirrorReady || view.SyncPending || view.LastError != "" {
+		t.Fatalf("finished live sync did not clear the view: %+v", view)
+	}
+	if view.LastSyncAt != "2026-12-03T00:00:00Z" || view.Revision != "rev-live" {
+		t.Fatalf("live stamp and revision did not reach the view: %+v", view)
+	}
+
+	fake.mu.Lock()
+	fake.scheduleGETAnswer = `{"ok":false,"mirror_ready":false,"sync_pending":true,"last_error":""}`
+	fake.mu.Unlock()
+	view = decode(t, doTenantAdminJSON(t, GetOnlineHelpAdminHandler(settings), http.MethodGet, "/api/admin/online-help", "tenant-a", nil))
+	if !view.SyncPending {
+		t.Fatalf("running live sync did not reach the view: %+v", view)
+	}
+
+	fake.mu.Lock()
+	fake.scheduleGETAnswer = `{"ok":false,"mirror_ready":false,"sync_pending":false,"last_error":"git fetch failed"}`
+	fake.mu.Unlock()
+	view = decode(t, doTenantAdminJSON(t, GetOnlineHelpAdminHandler(settings), http.MethodGet, "/api/admin/online-help", "tenant-a", nil))
+	if view.LastError != "git fetch failed" {
+		t.Fatalf("live failure did not reach the view: %+v", view)
+	}
+
+	// The LLM-bind sentence is not a sync failure: a finished mirror keeps it.
+	scoped := scopedSystemSettingsForTenant("tenant-a", settings)
+	stored := loadHelpSettings(settings, "tenant-a")
+	stored.LastError = onlineHelpLLMApplyError
+	stored.touch(onlineHelpTouchLastError)
+	if err := saveOnlineHelpSettings(context.Background(), scoped, &stored); err != nil {
+		t.Fatalf("seed llm error: %v", err)
+	}
+	fake.mu.Lock()
+	fake.scheduleGETAnswer = `{"ok":true,"mirror_ready":true,"sync_pending":false,"last_success_revision":"rev-live"}`
+	fake.mu.Unlock()
+	view = decode(t, doTenantAdminJSON(t, GetOnlineHelpAdminHandler(settings), http.MethodGet, "/api/admin/online-help", "tenant-a", nil))
+	if !view.MirrorReady || view.LastError != onlineHelpLLMApplyError {
+		t.Fatalf("llm bind sentence was cleared by a live sync: %+v", view)
 	}
 }
 

@@ -391,6 +391,14 @@ func launchDebugBrowserCtx(ctx context.Context, bi *browserInfo, userDataDir str
 		}
 		port = freePort
 	}
+	switch browserProfileKind(userDataDir) {
+	case "persistent managed profile", "isolated debug profile":
+		// Shopping pages auto-fire openapp.jdmobile:// and friends; the
+		// excluded-schemes pref blocks the handoff before Chromium can show
+		// the modal "Open xdg-open?" confirmation an unattended bot cannot
+		// answer. Merged before every launch so the keys survive restarts.
+		EnsureManagedProfilePrefs(userDataDir)
+	}
 	args := managedLaunchArgs(port, userDataDir)
 	cmd := exec.Command(bi.path, args...)
 	var stderr bytes.Buffer

@@ -100,7 +100,7 @@ function stripWoken(body: string): string {
 
 // botFeedLineOf reads a stored chat message. It returns null for anything
 // that is not bot-to-bot traffic, so normal chat keeps its bubble.
-export function botFeedLineOf(content: string, self: string, opts: { feed?: BotFeedMeta; failed?: boolean; fileNames?: string[]; requestId?: string } = {}): BotFeedLineData | null {
+export function botFeedLineOf(content: string, self: string, opts: { feed?: BotFeedMeta; failed?: boolean; fileNames?: string[]; requestId?: string; detail?: string } = {}): BotFeedLineData | null {
     const raw = (content || '').trim();
     if (!raw) return null;
     const me = (self || '').trim() || '我';
@@ -112,7 +112,9 @@ export function botFeedLineOf(content: string, self: string, opts: { feed?: BotF
         if (!opts.failed && summary === '审核通过') k = '完成';
         const all = [...files, ...extra];
         const noteId = all.length ? botFeedNoteId(opts.feed, opts.requestId) : undefined;
-        return { from, to, kind: k, summary, full: raw, files: all, alert: k === '求助' || k === '出错', noteId, stored: noteId ? opts.feed?.stored : undefined };
+        const detail = (opts.detail || '').trim();
+        const full = detail && !raw.includes(detail) ? `${raw}\n\n详细任务：\n${detail}` : raw;
+        return { from, to, kind: k, summary, full, files: all, alert: k === '求助' || k === '出错', noteId, stored: noteId ? opts.feed?.stored : undefined };
     };
     if (opts.feed?.from) {
         const word = opts.feed.word || '说';
@@ -162,6 +164,66 @@ export function botFeedFileOpenable(line: BotFeedLineData, name: string): boolea
     return !line.stored || line.stored.includes(name);
 }
 
+// botFeedLineIsInterBot separates bot↔bot notes from server status lines.
+// In this per-bot transcript the endpoints named here are bots; the person’s
+// own messages never parse as feed lines. Server-execution notices are not
+// collaboration traffic and keep their individual row.
+export function botFeedLineIsInterBot(line: BotFeedLineData): boolean {
+    const endpoint = (v: string) => {
+        const x = (v || '').trim().toLowerCase();
+        return !!x && x !== '服务器' && x !== 'server';
+    };
+    return endpoint(line.from) && endpoint(line.to);
+}
+
+export interface BotFeedTranscriptMessage {
+    id: string;
+    role: 'user' | 'assistant';
+    content: string;
+    pending?: boolean;
+    failed?: boolean;
+    askUser?: unknown;
+    phase?: string;
+    localPaths?: readonly unknown[];
+    files?: readonly unknown[];
+    feed?: BotFeedMeta;
+    requestId?: string;
+    chat?: boolean;
+    crossNoteId?: string;
+    workOrder?: string;
+}
+
+export type BotTranscriptRenderItem<T extends BotFeedTranscriptMessage> =
+    | { type: 'message'; message: T }
+    | { type: 'feedGroup'; id: string; entries: Array<{ message: T; line: BotFeedLineData }> };
+
+// groupBotFeedTranscript folds consecutive inter-bot notes into one segment
+// row. A normal user/assistant bubble breaks the segment; this is display-only
+// and never touches the stored transcript, wake, ack, or request ids.
+export function groupBotFeedTranscript<T extends BotFeedTranscriptMessage>(messages: T[], self: string): Array<BotTranscriptRenderItem<T>> {
+    const out: Array<BotTranscriptRenderItem<T>> = [];
+    let group: Array<{ message: T; line: BotFeedLineData }> = [];
+    const flush = () => {
+        if (!group.length) return;
+        out.push({ type: 'feedGroup', id: `feed-group:${group[0].message.id}`, entries: group });
+        group = [];
+    };
+    for (const message of messages) {
+        if (message.pending) continue;
+        const line = message.role === 'assistant' && (message.chat || message.crossNoteId) && !message.askUser && !message.localPaths?.length && !message.files?.length
+            ? botFeedLineOf(message.content || '', self, { feed: message.feed, failed: message.failed, requestId: message.requestId, detail: message.workOrder })
+            : null;
+        if (line && botFeedLineIsInterBot(line)) {
+            group.push({ message, line });
+            continue;
+        }
+        flush();
+        out.push({ type: 'message', message });
+    }
+    flush();
+    return out;
+}
+
 export const BOT_FEED_FILE_MISSING = '这个文件只在 MBot 的桌面上，没有传到 Hub，这里打不开';
 
 function BotFeedFile({ line, name, onOpenFile }: { line: BotFeedLineData; name: string; onOpenFile?: (noteId: string, name: string) => Promise<void> }) {
@@ -201,7 +263,7 @@ function BotFeedFile({ line, name, onOpenFile }: { line: BotFeedLineData; name: 
 export function BotFeedLine({ line, onOpenFile }: { line: BotFeedLineData; onOpenFile?: (noteId: string, name: string) => Promise<void> }) {
     return (
         <details className={'desktop-bot-feed' + (line.alert ? ' is-alert' : '')} data-testid="desktop-bot-feed" data-kind={line.kind}>
-            <summary className="desktop-bot-feed__row">
+            <summary className="desktop-bot-feed__row" onClick={event => event.stopPropagation()}>
                 <span className="desktop-bot-feed__icon" aria-hidden="true">{KIND_ICON[line.kind]}</span>
                 <span className="desktop-bot-feed__dir">{line.from} → {line.to}</span>
                 <span className="desktop-bot-feed__kind">{line.kind}</span>
@@ -209,6 +271,33 @@ export function BotFeedLine({ line, onOpenFile }: { line: BotFeedLineData; onOpe
                 {line.files.map(name => <BotFeedFile key={name} line={line} name={name} onOpenFile={onOpenFile} />)}
             </summary>
             <div className="desktop-bot-feed__full" data-testid="desktop-bot-feed-full">{botMessageIsStructured(line.full) ? <BotMessageBody text={line.full} /> : line.full}</div>
+        </details>
+    );
+}
+
+// BotFeedGroup is the single collapsed row for one conversation segment of
+// bot-to-bot traffic. The newest brief stays visible in the summary; opening
+// the row reveals the individual briefs and their file download chips.
+export function BotFeedGroup({ lines, onOpenFile }: { lines: BotFeedLineData[]; onOpenFile?: (noteId: string, name: string) => Promise<void> }) {
+    if (!lines.length) return null;
+    const newest = lines[lines.length - 1];
+    const alert = lines.some(line => line.alert);
+    const files = lines.reduce((n, line) => n + line.files.length, 0);
+    // The sender-side persisted line starts with "发给 X（…）："; the group
+    // row already shows from → to, so the visible newest state is the brief.
+    const brief = newest.summary.replace(/^发给\s+.+?（.+?）：/, '');
+    return (
+        <details className={'desktop-bot-feed desktop-bot-feed-group' + (alert ? ' is-alert' : '')} data-testid="desktop-bot-feed-group" data-kind={newest.kind}>
+            <summary className="desktop-bot-feed__row desktop-bot-feed-group__row">
+                <span className="desktop-bot-feed__icon" aria-hidden="true">🤝</span>
+                <span className="desktop-bot-feed-group__label" data-testid="desktop-bot-feed-group-label">协作动态（{lines.length} 条）</span>
+                <span className="desktop-bot-feed__kind">{newest.kind}</span>
+                <span className="desktop-bot-feed__summary" data-testid="desktop-bot-feed-group-summary">{newest.from} → {newest.to} · {brief}</span>
+                {files ? <span className="desktop-bot-feed-group__files" data-testid="desktop-bot-feed-group-files">📄 {files}</span> : null}
+            </summary>
+            <div className="desktop-bot-feed-group__items" data-testid="desktop-bot-feed-group-items">
+                {lines.map((line, index) => <BotFeedLine key={`${line.from}-${line.to}-${index}`} line={line} onOpenFile={onOpenFile} />)}
+            </div>
         </details>
     );
 }

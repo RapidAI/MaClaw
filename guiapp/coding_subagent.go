@@ -730,6 +730,9 @@ func (s *CodingSubAgent) ExecuteTask(task *TaskItem, reqCtx, designCtx string, p
 	}
 	resume, resumeCoding := codingAgentResumeForTurn(s.loopCtx, s.nestDepth, s.horizonPosture, userID, s.projectPath)
 	if resumeCoding {
+		// Before the first model render. Otherwise that render mints checklist
+		// 1/0 while the restored transcript still shows the previous receipt.
+		cb.restoreResumedControlPlaneToken(resume.ChecklistRevision, resume.ChecklistVersion)
 		restoredSnaps := cb.installRestoredReadSnapshots(s.projectPath, resume.Snapshots)
 		if len(resume.History) > 0 || restoredSnaps > 0 {
 			log.Printf("[coding-env] restored coding agent state user=%s history=%d snapshots=%d", userID, len(resume.History), restoredSnaps)
@@ -2295,9 +2298,9 @@ func (c *codingSubAgentCallbacks) setStaticCompatibilitySurface(definitions []ma
 	// counter: identical name sets keep the current grant so a report accepted
 	// on this turn can authorize the following turn's edit.
 	revision := replaceCodingStaticCompatibilitySurface(&c.staticCompatibilitySurfaceMu, &c.staticCompatibilitySurface, &c.staticCompatibilityRevision, definitions)
-	// Control-plane checklist mutations are revision/version CAS-protected.
-	// This local fence neither publishes authority nor identifies a provider
-	// response; it just makes a replacement reject stale model todo payloads.
+	// Checklist CAS is not that fence. bind adopts a revision only while the
+	// checklist has never been bound, so a later tool-name change cannot
+	// retire the token the last todo_write result already showed the model.
 	c.todos.bindControlPlaneRevision(revision)
 	return revision
 }
@@ -2435,7 +2438,7 @@ func (c *codingSubAgentCallbacks) quarantineStaticCompatibilitySurface() {
 	// localization evidence cannot authorize an edit if a later path forgets
 	// the quarantine admission check.
 	revision := quarantineCodingStaticCompatibilitySurface(&c.staticCompatibilitySurfaceMu, &c.staticCompatibilityQuarantined, &c.staticCompatibilityEpoch, &c.staticCompatibilityRevision, &c.staticCompatibilitySurface)
-	c.todos.bindControlPlaneRevision(revision)
+	c.todos.retireControlPlaneForQuarantine(revision)
 }
 
 func filterCodingToolsForRole(tools []map[string]interface{}, sa *CodingSubAgent) []map[string]interface{} {
@@ -3265,13 +3268,15 @@ func (c *codingSubAgentCallbacks) executeTodoWrite(argsJSON string) codingToolEx
 	if c.subagent != nil {
 		handler = c.subagent.handler
 	}
-	revision := c.currentControlPlaneRevision()
+	// A rendered surface means the model must present the checklist token.
+	// That token is read from the checklist itself, not from the tool-name revision.
+	surfaceRevision := c.currentControlPlaneRevision()
 	restoreCodingAgentTodosFromSticky(&c.todos, handler, userID, argsJSON)
 	text, outcome := executeCodingAgentTodoWriteForControlPlane(&c.todos, argsJSON, wrapTodoProgressForOrchestratedPlan(handler, userID, onProgress), func(items []codingAgentTodoItem) {
 		if handler != nil && userID != "" {
 			publishCodingAgentTodosToUI(handler, userID, items)
 		}
-	}, revision, revision != 0)
+	}, surfaceRevision != 0)
 	if outcome == codingToolOutcomeSuccess {
 		text = annotateTodoChecklistForOrchestratedPlan(handler, userID, text)
 	}

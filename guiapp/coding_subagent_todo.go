@@ -44,6 +44,10 @@ type codingAgentTodoState struct {
 	items    []codingAgentTodoItem
 	revision uint64
 	version  uint64
+	// quarantineRetired makes a repeated terminal notification a no-op.
+	// The transport reports the ambiguous delivery and then that same
+	// attempt's cancellation; each call used to burn another token.
+	quarantineRetired bool
 }
 
 type codingAgentTodoSnapshot struct {
@@ -52,26 +56,60 @@ type codingAgentTodoSnapshot struct {
 	Items    []codingAgentTodoItem
 }
 
-// bindControlPlaneRevision advances the callback-local generation while
-// preserving the checklist. Initializing revision one is not a replacement;
-// a later different name-set invalidates the prior version so an old model
-// payload cannot mutate a freshly rendered control-plane surface. Re-rendering
-// the same names keeps the current tokens. It is a local fence, not a durable
-// task revision: callers must not persist or derive it from request/runtime IDs.
-// A token restored with the transcript is already that generation. The first
-// render of the resumed surface must bind the same revision, or the model
-// writes the token it was shown and the turn dies as control_plane_stale
-// (BR-20261123-9BDD354BCE62).
+// bindControlPlaneRevision adopts a generation only while this checklist has
+// never been bound. The static tool-name revision is a different fence
+// (localization evidence, request epoch). A later name-set change — a spill
+// reader, a filter, one extra tool — must not retire the token the last
+// todo_write result already showed the model. That coupling rejected a
+// faithful 1/1 update after the surface moved to 2/2
+// (control_plane_stale, the F-Droid merge report). Re-rendering the same
+// names is already a no-op at the surface layer. A restored transcript token
+// is left in place: overwriting it with a freshly minted revision is how
+// BR-20261123-9BDD354BCE62 went stale. Quarantine is the only later
+// retirement; it uses retireControlPlaneForQuarantine.
 func (s *codingAgentTodoState) bindControlPlaneRevision(revision uint64) {
+	if s == nil || revision == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.revision != 0 {
+		return
+	}
+	s.revision = revision
+}
+
+// retireControlPlaneForQuarantine invalidates a token the model may already
+// hold. The rendered surface is gone, so a payload from it must not apply
+// if a later path forgets the admission check. An unbound checklist has
+// issued nothing and only records the dead generation.
+func (s *codingAgentTodoState) retireControlPlaneForQuarantine(revision uint64) {
 	if s == nil {
 		return
 	}
 	s.mu.Lock()
-	if s.revision != 0 && s.revision != revision {
-		s.version++
+	defer s.mu.Unlock()
+	if s.quarantineRetired {
+		return
 	}
+	s.quarantineRetired = true
+	issued := s.revision != 0 || s.version != 0 || len(s.items) > 0
+	if !issued {
+		if revision != 0 {
+			s.revision = revision
+		}
+		return
+	}
+	// A quarantine generation that collides with the checklist token still
+	// has to move both halves, or the payload the model already holds applies.
+	if revision == 0 || revision == s.revision {
+		revision = s.revision + 1
+		if revision == 0 {
+			revision = 1
+		}
+	}
+	s.version++
 	s.revision = revision
-	s.mu.Unlock()
 }
 
 // restoreControlPlaneToken installs the CAS token the resumed transcript
@@ -396,10 +434,10 @@ func openCodingAgentChecklistNudge(state *codingAgentTodoState) string {
 	if unresolved == "" {
 		return ""
 	}
-	// Tokens are request-scoped. The next model request re-renders the
-	// todo_write definition and may advance the version, so a number captured
-	// here would be rejected as stale.
-	return fmt.Sprintf("[系统] 本轮步骤清单还有未关闭项，不能用文字结束。\n%s\n请立刻调用 todo_write，merge=true，只按上面的 id 更新：已做完的标 completed，失败或放弃的标 cancelled；若还有未做的步骤，先做完再勾选。不要新开一条步骤，也不要把未勾选的步骤写成已完成。expected_revision 和 expected_version 必须从本轮 todo_write 的 definition 原样带回，不要沿用上一轮的数字。勾完后保留你已经写好的结论作为最终回复。", unresolved)
+	// Do not embed the numbers. The next request reprints the checklist token
+	// on the todo_write definition; a tool-name change does not move it. A
+	// number frozen here would be stale only if a write landed first.
+	return fmt.Sprintf("[系统] 本轮步骤清单还有未关闭项，不能用文字结束。\n%s\n请立刻调用 todo_write，merge=true，只按上面的 id 更新：已做完的标 completed，失败或放弃的标 cancelled；若还有未做的步骤，先做完再勾选。不要新开一条步骤，也不要把未勾选的步骤写成已完成。expected_revision 和 expected_version 从本轮 todo_write 的 definition 原样带回，这对数字与上一次成功结果相同，其它工具变化不会改它。勾完后保留你已经写好的结论作为最终回复。", unresolved)
 }
 
 func (c *codingSubAgentCallbacks) OpenChecklistNudge() string {
@@ -489,7 +527,7 @@ func buildCodingAgentTodoToolDefinition() map[string]interface{} {
 				"复杂需求应先拆成 2-8 个有序步骤再动手改代码；每完成一步立即勾选。" +
 				"同一时间最多一个 in_progress。" +
 				"merge=true 时按 id 合并更新（可只传 id+status）；merge=false 时整表替换。" +
-				"模型请求必须回传本轮 definition 标明的 expected_revision 与 expected_version；版本不匹配会被拒绝。",
+				"模型请求必须原样回传 definition 标明的 expected_revision 与 expected_version；不匹配会被拒绝。",
 			"parameters": map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
@@ -519,11 +557,11 @@ func buildCodingAgentTodoToolDefinition() map[string]interface{} {
 					},
 					"expected_revision": map[string]interface{}{
 						"type":        "integer",
-						"description": "本次请求的 callback-local control-plane revision（由 definition 给出）",
+						"description": "原样传回 definition 标明的 revision。其它工具变化不会改这个数",
 					},
 					"expected_version": map[string]interface{}{
 						"type":        "integer",
-						"description": "本次请求的 checklist version（由 definition 给出；成功后递增）",
+						"description": "原样传回 definition 标明的 version。其它工具变化不会改这个数",
 					},
 				},
 			},
@@ -531,9 +569,12 @@ func buildCodingAgentTodoToolDefinition() map[string]interface{} {
 	}
 }
 
-// annotateCodingTodoDefinitionForControlPlane exposes the callback-local CAS
-// values only in the rendered definition for this request. They are not
-// aliases, grants, durable revisions, or values derived from model input.
+// annotateCodingTodoDefinitionForControlPlane prints the checklist CAS pair
+// into this request's definition. The sentence must be a copy instruction:
+// "add one" or "same as the previous success" sits next to the number the
+// model has to send back, so it transmits version+1 (or invents a token on
+// the first request, where no success exists yet) and the faithful update
+// is rejected as control_plane_stale.
 func annotateCodingTodoDefinitionForControlPlane(tools []map[string]interface{}, revision, version uint64) []map[string]interface{} {
 	for _, tool := range tools {
 		fn, _ := tool["function"].(map[string]interface{})
@@ -546,10 +587,10 @@ func annotateCodingTodoDefinitionForControlPlane(tools []map[string]interface{},
 			continue
 		}
 		if field, ok := properties["expected_revision"].(map[string]interface{}); ok {
-			field["description"] = fmt.Sprintf("必须传回本次 request 的 control-plane revision：%d", revision)
+			field["description"] = fmt.Sprintf("原样传回 revision=%d。其它工具变化不会改这个数", revision)
 		}
 		if field, ok := properties["expected_version"].(map[string]interface{}); ok {
-			field["description"] = fmt.Sprintf("必须传回本次 request 的 checklist version：%d", version)
+			field["description"] = fmt.Sprintf("原样传回 version=%d。其它工具变化不会改这个数", version)
 		}
 		break
 	}
@@ -571,9 +612,9 @@ const codingAgentTodoPromptSection = `
 
 const codingAgentTodoControlPlanePromptSection = `
 ## todo_write 并发令牌
-在一次真实模型请求中，todo_write 的 definition 会提供 expected_revision 与 expected_version。
-每次调用必须原样带回这两个值；成功结果会返回新的 version，下一次调用使用它。
-不要从任务文本、路径、request/loop/runtime ID 猜测 token；版本不匹配时读取返回的 current 值后重新规划。
+todo_write 的 definition 给出这一份清单的 expected_revision 与 expected_version。调用时原样传回这两个数。
+一次写入成功之后，结果里的 control_plane_revision 与 control_plane_version 才是下一次调用要传的那一对；下一轮 definition 也会给出同一对。其它工具的变化不会改它。
+不要从任务文本、路径、request/loop/runtime ID 猜测。失配时用返回里的 current 值重试。
 `
 
 func parseCodingAgentTodoWriteArgs(argsJSON string) (items []codingAgentTodoItem, merge bool, mergeSet bool, expectedRevision, expectedVersion uint64, expectedSet bool, err error) {
@@ -722,19 +763,19 @@ func executeCodingAgentTodoWrite(
 	onProgress func(string),
 	onEmit func([]codingAgentTodoItem),
 ) (resultText string, outcome codingToolOutcome) {
-	return executeCodingAgentTodoWriteForControlPlane(state, argsJSON, onProgress, onEmit, 0, false)
+	return executeCodingAgentTodoWriteForControlPlane(state, argsJSON, onProgress, onEmit, false)
 }
 
 // executeCodingAgentTodoWriteForControlPlane applies a direct-host write when
 // requireCurrentRevision is false, and a revision/version CAS model call when
 // it is true. The latter is the only path used after a static request surface
-// has been rendered.
+// has been rendered. The required token is the checklist generation, read
+// under the state lock; callers must not pass the tool-surface revision here.
 func executeCodingAgentTodoWriteForControlPlane(
 	state *codingAgentTodoState,
 	argsJSON string,
 	onProgress func(string),
 	onEmit func([]codingAgentTodoItem),
-	currentRevision uint64,
 	requireCurrentRevision bool,
 ) (resultText string, outcome codingToolOutcome) {
 	if state == nil {
@@ -746,7 +787,7 @@ func executeCodingAgentTodoWriteForControlPlane(
 	}
 	if requireCurrentRevision && !expectedSet {
 		revision, version := state.revisionVersion()
-		return fmt.Sprintf("control_plane_stale: todo_write requires expected_revision=%d and expected_version=%d; current revision=%d version=%d", currentRevision, version, revision, version), codingToolOutcomeFailed
+		return fmt.Sprintf("control_plane_stale: todo_write requires expected_revision=%d and expected_version=%d; current revision=%d version=%d", revision, version, revision, version), codingToolOutcomeFailed
 	}
 
 	// Default merge / clear rules.

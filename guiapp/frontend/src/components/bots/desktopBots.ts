@@ -730,8 +730,8 @@ export function messageNeedsComputerTakeover(message: Pick<DesktopBotMessage, 'c
     // mentions 登录 or 需要你 (a question, a plan) is not a takeover.
     const text = message.content || '';
     if (!text.trim()) return false;
-    if (/已登录|登录成功|扫码成功/.test(text) && !/尚未登录|未登录/.test(text) && !/接管电脑|请接管|需要你接管/.test(text)) return false;
-    if (/接管电脑|请接管|需要你接管/.test(text)) return true;
+    if (/已登录|登录成功|扫码成功/.test(text) && !/尚未登录|未登录/.test(text) && !/接管电脑|请接管|需要你接管|人类接管/.test(text)) return false;
+    if (/接管电脑|请接管|需要你接管|人类接管/.test(text)) return true;
     return /(请|需要你|缺少)[^。！？\n]{0,12}(扫码|扫描二维码)/.test(text);
 }
 

@@ -13,7 +13,12 @@ export function DesktopBotLocalTransfers({ botId, lang }: { botId: string; lang:
         });
         return () => off();
     }, []);
-    const mine = items.filter(item => item.bot_id === botId && item.direction !== 'tunnel');
+    // Upload chips are progress while bytes are moving, not a permanent
+    // transfer history under the composer. A finished download stays because
+    // it is the deliverable the person may need to open; a finished upload has
+    // no next action and otherwise accumulates as noise. Failed uploads stay
+    // visible because their error is the actionable state.
+    const mine = items.filter(item => item.bot_id === botId && item.direction !== 'tunnel' && !(item.direction === 'to_cloud' && item.state === 'done'));
     if (mine.length === 0) return null;
     const L = (en: string, zh: string, hant?: string) => localizeText(lang, en, zh, hant);
     return (

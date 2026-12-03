@@ -301,6 +301,60 @@ func localRelayIntArg(args map[string]any, key string) int {
 	return 0
 }
 
+// localRelayProtectedLocalPath names local material that must never be
+// copied into a cloud desktop by the bot-facing relay tool. The relay is for
+// user documents, not for duplicating the app's operational database or
+// private keys onto a server. Knowledge and task facts have structured tools;
+// SSH private keys should remain on the person's computer.
+func localRelayProtectedLocalPath(p string) string {
+	lower := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(p), `\`, "/"))
+	if lower == "" {
+		return ""
+	}
+	parts := strings.FieldsFunc(lower, func(r rune) bool { return r == '/' || r == 92 })
+	if len(parts) == 0 {
+		return ""
+	}
+	base := parts[len(parts)-1]
+	switch base {
+	case "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa":
+		return "an SSH private key"
+	case ".netrc", ".git-credentials":
+		return "stored login credentials"
+	}
+	inSSH := false
+	for i, part := range parts {
+		if part == ".maclaw" && i+1 < len(parts) && parts[i+1] == "data" {
+			return "MaClaw's internal application data"
+		}
+		if part == ".gnupg" && i+1 < len(parts) && parts[i+1] == "private-keys-v1.d" {
+			return "GPG private-key material"
+		}
+		if part == ".ssh" {
+			inSSH = true
+		}
+		if part == ".aws" && base == "credentials" {
+			return "cloud credentials"
+		}
+		if part == ".kube" && base == "config" {
+			return "Kubernetes credentials"
+		}
+		if part == ".docker" && base == "config.json" {
+			return "registry credentials"
+		}
+	}
+	if inSSH {
+		// Private keys often have custom names. The safe public artifacts are
+		// the explicit allowlist; everything else in ~/.ssh stays local.
+		switch {
+		case strings.HasSuffix(base, ".pub"), base == "config", base == "known_hosts", base == "known_hosts2", base == "authorized_keys":
+		default:
+			return "SSH private-key material"
+		}
+	}
+	return ""
+}
+
 func localRelayRun(ctx context.Context, scope agentruntime.Scope, action string, args map[string]any) (string, error) {
 	switch action {
 	case "status":
@@ -519,6 +573,9 @@ func localRelayUpload(ctx context.Context, scope agentruntime.Scope, local, remo
 	if strings.TrimSpace(local) == "" {
 		return "", fmt.Errorf("local_path is required: the file on the person's computer")
 	}
+	if what := localRelayProtectedLocalPath(local); what != "" {
+		return "", fmt.Errorf("refusing to copy %s into the cloud desktop; use local_knowledge_search/local_task for MaClaw data, or a managed SSH/session mechanism instead of copying private keys", what)
+	}
 	dest, err := localRelayRemotePath(scope, remote)
 	if err != nil {
 		return "", err
@@ -622,6 +679,54 @@ func localRelayReadState(ctx context.Context, scope agentruntime.Scope, id strin
 	return st, nil
 }
 
+type localRelayStateWithID struct {
+	localRelayState
+	ID string `json:"id"`
+}
+
+// localRelayReadStates reads the helper state files for several relay ids in
+// one desktop bash call. It is deliberately best-effort: Hub still knows
+// about a grant after the cloud-side listener has died, and callers need the
+// grant list even when a state file is absent or unreadable.
+func localRelayReadStates(ctx context.Context, scope agentruntime.Scope, ids []string) map[string]localRelayState {
+	out := make(map[string]localRelayState, len(ids))
+	if len(ids) == 0 {
+		return out
+	}
+	paths := make([]string, 0, len(ids))
+	seen := map[string]bool{}
+	for _, id := range ids {
+		if !localRelayIDRe.MatchString(id) || seen[id] {
+			continue
+		}
+		seen[id] = true
+		paths = append(paths, localRelayStateFile(id))
+	}
+	if len(paths) == 0 {
+		return out
+	}
+	rawPaths, _ := json.Marshal(paths)
+	cmd := fmt.Sprintf("printf 'MACLAW_RELAY_RESULT '; python3 - <<'PY'\nimport json, os\nout = []\nfor p in %s:\n    try:\n        with open(p) as f:\n            d = json.load(f)\n        d['id'] = os.path.basename(p)[:-5]\n        out.append(d)\n    except Exception:\n        pass\nprint(json.dumps({'states': out}, separators=(',', ':')))\nPY\n", rawPaths)
+	text, err := localRelayBash(ctx, scope, cmd)
+	m := localRelayResultRe.FindAllStringSubmatch(text, -1)
+	if len(m) == 0 {
+		_ = err
+		return out
+	}
+	var payload struct {
+		States []localRelayStateWithID `json:"states"`
+	}
+	if json.Unmarshal([]byte(m[len(m)-1][1]), &payload) != nil {
+		return out
+	}
+	for _, st := range payload.States {
+		if st.ID != "" {
+			out[st.ID] = st.localRelayState
+		}
+	}
+	return out
+}
+
 func localRelayTransferStatus(ctx context.Context, scope agentruntime.Scope, id string) (string, error) {
 	st, err := localRelayReadState(ctx, scope, id)
 	if err != nil {
@@ -646,18 +751,73 @@ func localRelayErrNote(st localRelayState) string {
 	return " Last connection error: " + st.Error
 }
 
+// localRelayReuseForwardTunnel reports the already-open forward tunnel to the
+// same host:port instead of minting a duplicate. A grant whose helper never
+// came up (or died) does not count — the caller then opens a fresh one. An
+// explicit local_port the existing listener does not match cannot be
+// satisfied by reuse either.
+func localRelayReuseForwardTunnel(ctx context.Context, scope agentruntime.Scope, host string, port, localPort int) (string, bool) {
+	r, err := localRelayCall(ctx, scope, "grants", nil)
+	if err != nil {
+		return "", false
+	}
+	wantHost := strings.ToLower(strings.TrimSpace(host))
+	for _, g := range r.Grants {
+		if g.Kind != localrelay.KindForward || g.Port != port {
+			continue
+		}
+		if strings.ToLower(strings.TrimSpace(g.Host)) != wantHost {
+			continue
+		}
+		st, serr := localRelayReadState(ctx, scope, g.ID)
+		if serr != nil || st.State != "listening" || st.Port == 0 {
+			continue
+		}
+		if localPort > 0 && st.Port != localPort {
+			continue
+		}
+		idle := ""
+		if g.IdleMin > 0 {
+			idle = fmt.Sprintf(" It closes after %d idle minutes.", g.IdleMin)
+		}
+		target := fmt.Sprintf("%s:%d", host, port)
+		return localRelayForwardTunnelText(g.ID, st, target, host, r.Addr, idle, true), true
+	}
+	return "", false
+}
+
+// localRelayForwardTunnelText is the user-facing instruction for one forward
+// tunnel, fresh or reused: how to reach the person's network host through
+// 127.0.0.1 in this desktop, and how to close it.
+func localRelayForwardTunnelText(id string, st localRelayState, target, host, addr, idle string, reused bool) string {
+	lead := fmt.Sprintf("Tunnel %s open", id)
+	if reused {
+		lead = fmt.Sprintf("Tunnel %s is already open", id)
+	}
+	_ = addr // connections stay inside the desktop; the hub address never enters the instructions
+	return fmt.Sprintf("%s: 127.0.0.1:%d in this cloud desktop reaches %s on the person's network (each new connection may ask them once).%s\n"+
+		"ssh -p %d USER@127.0.0.1 ; scp -P %d file USER@127.0.0.1: ; curl http://127.0.0.1:%d/\n"+
+		"Close it with action=tunnel_close id=%s when done.",
+		lead, st.Port, firstDesktopText(target, host), idle, st.Port, st.Port, st.Port, id)
+}
+
+
 func localRelayTunnel(ctx context.Context, scope agentruntime.Scope, kind, host string, port, localPort int) (string, error) {
 	if localPort < 0 || localPort > 65535 {
 		return "", fmt.Errorf("local_port is out of range")
 	}
+	host = strings.TrimSpace(host)
 	op := "grant_socks"
 	extra := map[string]any{}
 	if kind == localrelay.KindForward {
-		if strings.TrimSpace(host) == "" || port <= 0 || port > 65535 {
+		if host == "" || port <= 0 || port > 65535 {
 			return "", fmt.Errorf("host and port are required (for ssh, port=22)")
 		}
+		if reused, ok := localRelayReuseForwardTunnel(ctx, scope, host, port, localPort); ok {
+			return reused, nil
+		}
 		op = "grant_forward"
-		extra["host"], extra["port"] = strings.TrimSpace(host), port
+		extra["host"], extra["port"] = host, port
 	}
 	r, err := localRelayCall(ctx, scope, op, extra)
 	if err != nil {
@@ -682,11 +842,8 @@ func localRelayTunnel(ctx context.Context, scope agentruntime.Scope, kind, host 
 		idle = fmt.Sprintf(" It closes after %d idle minutes.", r.IdleMin)
 	}
 	if kind == localrelay.KindForward {
-		target := fmt.Sprintf("%s:%d", strings.TrimSpace(host), port)
-		return fmt.Sprintf("Tunnel %s open: 127.0.0.1:%d in this cloud desktop reaches %s on the person's network (through their MaClaw app, resolved there as %s).%s\n"+
-			"ssh -p %d -o HostKeyAlias=%s USER@127.0.0.1 ; scp -P %d FILE USER@127.0.0.1:PATH ; rsync -e 'ssh -p %d' ... ; curl --noproxy '*' http://127.0.0.1:%d/\n"+
-			"Use action=bash for these (long jobs with background=true). Close it with action=tunnel_close id=%s when done.",
-			r.ID, st.Port, target, r.Addr, idle, st.Port, strings.TrimSpace(host), st.Port, st.Port, st.Port, r.ID), nil
+		target := fmt.Sprintf("%s:%d", host, port)
+		return localRelayForwardTunnelText(r.ID, st, target, host, r.Addr, idle, false), nil
 	}
 	return fmt.Sprintf("SOCKS5 proxy %s open on 127.0.0.1:%d in this cloud desktop; connections go out from the person's computer (each new host asks them once).%s\n"+
 		"curl --socks5-hostname 127.0.0.1:%d http://HOST:PORT/ ; ssh -o ProxyCommand=\"python3 %s stdio %%h %%p --url %s --token-file %s\" USER@HOST\n"+

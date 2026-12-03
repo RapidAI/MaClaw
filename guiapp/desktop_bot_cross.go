@@ -27,7 +27,7 @@ const (
 	desktopBotNotPrimarySentence = "我不能去叫别的 MBot。你跟主 MBot 说，或者直接打开那个 MBot。"
 	desktopBotNoSuchBotSentence  = "没有这个 MBot。"
 
-	desktopBotCrossSystem = `This bot is the primary bot for the account. You may tell another bot, or hand it work. When the latest message does that, add one object field cross. kind is notify or delegate. target is that bot's id from the list below, or its name. text is the short sentence that bot should see. For delegate, order is the work that bot will carry out. Leave instruction empty when the only work is this handoff. Do not add cross for any other reason. Do not target this bot. If you cannot tell which bots, or what to tell them, pace is ask, told asks which bots and what to say, and omit cross. When they mean every other bot, target is all. The message does not interrupt another bot's current turn. They see it at the start of their next turn.`
+	desktopBotCrossSystem = `This bot is the primary bot for the account. You may tell another bot, or hand it work. When the latest message does that, add one object field cross. kind is notify or delegate. target is that bot's id from the list below, or its name. text is one short human-facing sentence for the conversation. For delegate, order is the complete detailed work instruction that bot will carry out; never put the whole order in text. Leave instruction empty when the only work is this handoff. Do not add cross for any other reason. Do not target this bot. If you cannot tell which bots, or what to tell them, pace is ask, told asks which bots and what to say, and omit cross. When they mean every other bot, target is all. The message does not interrupt another bot's current turn. They see it at the start of their next turn.`
 )
 
 var desktopBotInstallWord = regexp.MustCompile(`(?:^|[^a-z])install(?:[^a-z]|$)`)
@@ -596,7 +596,10 @@ func (a *App) ClaimDesktopBotCrossStart(botID, noteID string) (*DesktopBotCrossC
 	}
 	var claim DesktopBotCrossClaim
 	path := "/api/v1/bots/" + url.PathEscape(botID) + "/cross-notes/" + url.PathEscape(noteID) + "/start"
-	if err := a.desktopBotCall(context.Background(), http.MethodPost, path, nil, &claim, 20*time.Second); err != nil {
+	// A claimed delegate may first copy large attachments onto the receiver's
+	// own desktop. Keep this claim open for the desktop upload budget instead
+	// of letting the GUI retry while the bytes are still moving.
+	if err := a.desktopBotCall(context.Background(), http.MethodPost, path, nil, &claim, 10*time.Minute); err != nil {
 		return nil, err
 	}
 	return &claim, nil

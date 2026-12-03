@@ -9,7 +9,15 @@ param(
 
     [switch]$CleanHubCenterDB,
 
-    [switch]$NoCheck
+    [switch]$NoCheck,
+
+    # Full-scope runs also deploy MaClawSrv + desktopd on the hosts that run
+    # them (hc-1/hc-2 today; hc-3 has neither installed). Both switches skip
+    # one component for this run, e.g. --skip-desktopd when only the Go
+    # binaries changed and the Docker image build is not wanted.
+    [switch]$SkipMaclawSrv,
+
+    [switch]$SkipDesktoPD
 )
 
 $ErrorActionPreference = 'Stop'
@@ -569,7 +577,9 @@ function Build-LocalBinaries {
         [string]$MeetingASRWorkerBinaryName,
         [string]$BrandBuildTag,
         [bool]$BuildHub,
-        [bool]$BuildHubCenter
+        [bool]$BuildHubCenter,
+        [bool]$BuildMaclawSrv = $false,
+        [bool]$BuildDesktoPD = $false
     )
 
     $goExe = Require-Tool 'go.exe'
@@ -641,21 +651,36 @@ function Build-LocalBinaries {
         Invoke-GoBuildCmd -OutputPath (Join-Path $binDirForGo $HubCenterBinaryName) -PackagePath './hubcenter/cmd/hubcenter' -Label 'hubcenter'
     }
 
-    if ($BuildHub) {
-        Write-Host '  - building hub locally...'
-        $hubVersion = 'dev'
+    if ($BuildHub -or $BuildMaclawSrv -or $BuildDesktoPD) {
+        # One shared version triple for every service binary: build_number +
+        # HEAD sha + build time, the protocol corelib/versioncheck compares.
+        $svcVersion = 'dev'
         $buildNumberPath = Join-Path $SourceRoot 'build_number'
         if (Test-Path $buildNumberPath) {
-            $hubVersion = (Get-Content $buildNumberPath -Raw).Trim() -replace '[^0-9]', ''
-            if ([string]::IsNullOrWhiteSpace($hubVersion)) { $hubVersion = 'dev' }
+            $svcVersion = (Get-Content $buildNumberPath -Raw).Trim() -replace '[^0-9]', ''
+            if ([string]::IsNullOrWhiteSpace($svcVersion)) { $svcVersion = 'dev' }
         }
-        $hubCommit = ''
-        try { $hubCommit = (& git -C $SourceRoot rev-parse --short HEAD 2>$null) } catch {}
-        $hubBuilt = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
-        $hubLdFlags = "-s -w -X main.serviceVersion=$hubVersion -X main.serviceCommit=$hubCommit -X main.serviceBuiltAt=$hubBuilt"
-        Invoke-GoBuildCmd -OutputPath (Join-Path $binDirForGo $HubBinaryName) -PackagePath './hub/cmd/hub' -Label 'hub' -LdFlags $hubLdFlags
+        $svcCommit = ''
+        try { $svcCommit = (& git -C $SourceRoot rev-parse --short HEAD 2>$null) } catch {}
+        $svcBuilt = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+        $svcLdFlags = "-s -w -X main.serviceVersion=$svcVersion -X main.serviceCommit=$svcCommit -X main.serviceBuiltAt=$svcBuilt"
+    }
+
+    if ($BuildHub) {
+        Write-Host '  - building hub locally...'
+        Invoke-GoBuildCmd -OutputPath (Join-Path $binDirForGo $HubBinaryName) -PackagePath './hub/cmd/hub' -Label 'hub' -LdFlags $svcLdFlags
         Write-Host '  - building mobile meeting ASR worker locally...'
         Invoke-GoBuildCmd -OutputPath (Join-Path $binDirForGo $MeetingASRWorkerBinaryName) -PackagePath './hub/cmd/meeting_asr_worker' -Label 'mobile meeting ASR worker'
+    }
+
+    if ($BuildMaclawSrv) {
+        Write-Host '  - building maclawsrv locally...'
+        Invoke-GoBuildCmd -OutputPath (Join-Path $binDirForGo 'maclawsrv') -PackagePath './MaClawSrv' -Label 'maclawsrv' -LdFlags $svcLdFlags
+    }
+
+    if ($BuildDesktoPD) {
+        Write-Host '  - building desktopd locally...'
+        Invoke-GoBuildCmd -OutputPath (Join-Path $binDirForGo 'desktopd') -PackagePath './desktopd/cmd/desktopd' -Label 'desktopd' -LdFlags $svcLdFlags
     }
 }
 function Write-InventoryFile {
@@ -776,6 +801,18 @@ function Write-RemoteScript {
         ': "${HUB_BINARY_NAME:=maclaw-hub}"',
         ': "${HUBCENTER_BINARY_NAME:=maclaw-hubcenter}"',
         ': "${MEETING_ASR_WORKER_BINARY_NAME:=meeting_asr_worker}"',
+        ': "${DEPLOY_MACLAWSRV:=0}"',
+        ': "${MACLAWSRV_DIR:=/data/soft/maclaw_srv}"',
+        ': "${MACLAWSRV_BIND_ADDR:=:18080}"',
+        ': "${MACLAWSRV_PORT:=18080}"',
+        ': "${DEPLOY_DESKTOPD:=0}"',
+        ': "${DESKTOPD_DEPLOY_DIR:=/data/soft/maclaw_desktopd}"',
+        ': "${DESKTOPD_BIND_ADDR:=127.0.0.1:18081}"',
+        ': "${DESKTOPD_PORT:=18081}"',
+        ': "${DESKTOPD_ADVERTISE_HOST:=}"',
+        ': "${DESKTOPD_IMAGE:=maclaw-gui:2}"',
+        ': "${DESKTOPD_SKIP_IMAGE_BUILD:=0}"',
+        ': "${DESKTOPD_IMAGE_FROM:=build}"',
         ': "${CLEAN_HUBCENTER_DB:=0}"',
         ': "${HUBCENTER_DB_PATH:=./data/codeclaw-hubcenter.db}"',
         '',
@@ -1173,6 +1210,153 @@ function Write-RemoteScript {
         '    || echo "[WARN] logrotate config failed validation: /etc/logrotate.d/maclaw-hub"',
         '}',
         '',
+        'rand_secret() {',
+        '  if command -v openssl >/dev/null 2>&1; then',
+        '    openssl rand -base64 48 | tr -d ''\n''',
+        '  else',
+        '    dd if=/dev/urandom bs=48 count=1 2>/dev/null | base64 | tr -d ''\n''',
+        '  fi',
+        '}',
+        '',
+        'deploy_maclawsrv() {',
+        '  if [ ! -f "$SRC_ROOT/bin/maclawsrv" ]; then',
+        '    echo "[ERROR] Missing maclawsrv binary: $SRC_ROOT/bin/maclawsrv" >&2',
+        '    exit 1',
+        '  fi',
+        '  echo "[remote] Deploying maclawsrv..."',
+        '  mkdir -p "$MACLAWSRV_DIR/bin" "$MACLAWSRV_DIR/data" "$MACLAWSRV_DIR/logs"',
+        '  if [ -f "$MACLAWSRV_DIR/bin/maclawsrv" ]; then',
+        '    cp -f "$MACLAWSRV_DIR/bin/maclawsrv" "$MACLAWSRV_DIR/bin/maclawsrv.previous"',
+        '  fi',
+        '  cp -f "$SRC_ROOT/bin/maclawsrv" "$MACLAWSRV_DIR/bin/maclawsrv"',
+        '  chmod +x "$MACLAWSRV_DIR/bin/maclawsrv"',
+        '  if [ ! -f "$MACLAWSRV_DIR/.env" ]; then',
+        '    admin_secret=$(rand_secret)',
+        '    token_secret=$(rand_secret)',
+        '    cat > "$MACLAWSRV_DIR/.env" <<ENVEOF',
+        'MACLAW_DATA_ROOT=$MACLAWSRV_DIR/data',
+        'MACLAW_HTTP_ADDR=$MACLAWSRV_BIND_ADDR',
+        'MACLAW_ALLOW_INSECURE_HTTP=true',
+        'MACLAW_ADMIN_SECRET=$admin_secret',
+        'MACLAW_TOKEN_SECRET=$token_secret',
+        'MACLAW_ADMIN_WEB_DEFAULT_LOCALE=zh-CN',
+        'MACLAW_ENABLE_SCHEDULER=true',
+        'ENVEOF',
+        '    chmod 600 "$MACLAWSRV_DIR/.env"',
+        '    echo "[remote] Created $MACLAWSRV_DIR/.env with generated secrets."',
+        '  else',
+        '    grep -q ''^MACLAW_DATA_ROOT='' "$MACLAWSRV_DIR/.env" || echo "MACLAW_DATA_ROOT=$MACLAWSRV_DIR/data" >> "$MACLAWSRV_DIR/.env"',
+        '    grep -q ''^MACLAW_HTTP_ADDR='' "$MACLAWSRV_DIR/.env" || echo "MACLAW_HTTP_ADDR=$MACLAWSRV_BIND_ADDR" >> "$MACLAWSRV_DIR/.env"',
+        '    grep -q ''^MACLAW_ALLOW_INSECURE_HTTP='' "$MACLAWSRV_DIR/.env" || echo "MACLAW_ALLOW_INSECURE_HTTP=true" >> "$MACLAWSRV_DIR/.env"',
+        '    grep -q ''^MACLAW_ADMIN_WEB_DEFAULT_LOCALE='' "$MACLAWSRV_DIR/.env" || echo "MACLAW_ADMIN_WEB_DEFAULT_LOCALE=zh-CN" >> "$MACLAWSRV_DIR/.env"',
+        '    grep -q ''^MACLAW_ENABLE_SCHEDULER='' "$MACLAWSRV_DIR/.env" || echo "MACLAW_ENABLE_SCHEDULER=true" >> "$MACLAWSRV_DIR/.env"',
+        '  fi',
+        '  cat > "$MACLAWSRV_DIR/start.sh" <<''STARTEOF''',
+        '#!/bin/sh',
+        'set -eu',
+        'cd "$(dirname "$0")"',
+        'set -a',
+        '. ./.env',
+        'set +a',
+        'pkill -f "bin/maclawsrv" 2>/dev/null || true',
+        'sleep 1',
+        'nohup ./bin/maclawsrv > ./logs/maclawsrv.log 2>&1 &',
+        'echo "MaClawSrv started (PID: $!)"',
+        'STARTEOF',
+        '  chmod +x "$MACLAWSRV_DIR/start.sh"',
+        '  restart_maclawsrv() {',
+        '    if command -v systemctl >/dev/null 2>&1; then',
+        '      cat > /etc/systemd/system/maclawsrv.service <<SERVICEEOF',
+        '[Unit]',
+        'Description=MaClawSrv REST service',
+        'After=network.target',
+        '',
+        '[Service]',
+        'Type=simple',
+        'WorkingDirectory=$MACLAWSRV_DIR',
+        'EnvironmentFile=$MACLAWSRV_DIR/.env',
+        'ExecStart=$MACLAWSRV_DIR/bin/maclawsrv',
+        'Restart=always',
+        'RestartSec=3',
+        'StandardOutput=append:$MACLAWSRV_DIR/logs/maclawsrv.log',
+        'StandardError=append:$MACLAWSRV_DIR/logs/maclawsrv.err.log',
+        '',
+        '[Install]',
+        'WantedBy=multi-user.target',
+        'SERVICEEOF',
+        '      systemctl daemon-reload || return 1',
+        '      systemctl enable maclawsrv.service >/dev/null 2>&1 || true',
+        '      systemctl restart maclawsrv.service || return 1',
+        '      return 0',
+        '    fi',
+        '    ( cd "$MACLAWSRV_DIR" && ./start.sh ) || return 1',
+        '    return 0',
+        '  }',
+        '  health_maclawsrv() {',
+        '    if command -v curl >/dev/null 2>&1; then',
+        '      curl -fsS -m 3 "http://127.0.0.1:$MACLAWSRV_PORT/version" >/dev/null 2>&1',
+        '      return $?',
+        '    fi',
+        '    return 0',
+        '  }',
+        '  if ! restart_maclawsrv; then',
+        '    echo "[ERROR] maclawsrv restart failed" >&2',
+        '    exit 1',
+        '  fi',
+        '  ok=0',
+        '  i=0',
+        '  while [ "$i" -lt 30 ]; do',
+        '    if health_maclawsrv; then ok=1; break; fi',
+        '    i=$((i + 1))',
+        '    sleep 2',
+        '  done',
+        '  if [ "$ok" != "1" ]; then',
+        '    echo "[ERROR] maclawsrv health check failed; rolling back to the previous binary" >&2',
+        '    if [ -f "$MACLAWSRV_DIR/bin/maclawsrv.previous" ]; then',
+        '      cp -f "$MACLAWSRV_DIR/bin/maclawsrv.previous" "$MACLAWSRV_DIR/bin/maclawsrv"',
+        '      chmod +x "$MACLAWSRV_DIR/bin/maclawsrv"',
+        '      restart_maclawsrv || true',
+        '    fi',
+        '    exit 1',
+        '  fi',
+        '  echo "[remote] maclawsrv deployed and healthy."',
+        '}',
+        '',
+        'deploy_desktopd() {',
+        '  echo "[remote] Deploying desktopd..."',
+        '  if [ ! -f "$SRC_ROOT/bin/desktopd" ]; then',
+        '    echo "[ERROR] Missing desktopd binary: $SRC_ROOT/bin/desktopd" >&2',
+        '    exit 1',
+        '  fi',
+        '  if [ ! -f "$SRC_ROOT/desktopd/remote_deploy.sh" ]; then',
+        '    echo "[ERROR] Missing desktopd remote deploy script" >&2',
+        '    exit 1',
+        '  fi',
+        '  if [ ! -d "$SRC_ROOT/desktopd/image" ]; then',
+        '    echo "[ERROR] Missing desktopd image build context" >&2',
+        '    exit 1',
+        '  fi',
+        '  ddir="$REMOTE_TMP_DIR/desktopd_deploy"',
+        '  rm -rf "$ddir"',
+        '  mkdir -p "$ddir/stage/bin" "$ddir/stage/image"',
+        '  cp -f "$SRC_ROOT/bin/desktopd" "$ddir/stage/bin/desktopd"',
+        '  cp -R "$SRC_ROOT/desktopd/image/." "$ddir/stage/image/"',
+        '  tar -czf "$ddir/desktopd-deploy.tar.gz" -C "$ddir/stage" .',
+        '  cp -f "$SRC_ROOT/desktopd/remote_deploy.sh" "$ddir/remote_deploy.sh"',
+        '  sed -i ''s/\r$//'' "$ddir/remote_deploy.sh"',
+        '  REMOTE_TMP_DIR="$ddir" \',
+        '  DESKTOPD_DEPLOY_DIR="$DESKTOPD_DEPLOY_DIR" \',
+        '  DESKTOPD_BIND_ADDR="$DESKTOPD_BIND_ADDR" \',
+        '  DESKTOPD_PORT="$DESKTOPD_PORT" \',
+        '  DESKTOPD_ADVERTISE_HOST="$DESKTOPD_ADVERTISE_HOST" \',
+        '  DESKTOPD_IMAGE="$DESKTOPD_IMAGE" \',
+        '  DESKTOPD_SKIP_IMAGE_BUILD="$DESKTOPD_SKIP_IMAGE_BUILD" \',
+        '  DESKTOPD_IMAGE_FROM="$DESKTOPD_IMAGE_FROM" \',
+        '  sh "$ddir/remote_deploy.sh"',
+        '  rm -rf "$ddir"',
+        '  echo "[remote] desktopd deployed."',
+        '}',
+        '',
         'if [ "$DEPLOY_HUBCENTER" = "1" ]; then',
         '  echo "[remote] Deploying hubcenter files..."',
         '  deploy_hubcenter',
@@ -1203,9 +1387,18 @@ function Write-RemoteScript {
         '  fi',
         'fi',
         '',
+        'if [ "$DEPLOY_MACLAWSRV" = "1" ]; then',
+        '  deploy_maclawsrv',
+        'fi',
+        '',
+        'if [ "$DEPLOY_DESKTOPD" = "1" ]; then',
+        '  deploy_desktopd',
+        'fi',
+        '',
         'install_logrotate_config',
         '',
         'rm -rf "$SRC_ROOT"',
+        'rm -rf "$REMOTE_TMP_DIR/desktopd_deploy"',
         'rm -f "$ARCHIVE_PATH" "$REMOTE_TMP_DIR/remote_deploy.sh"',
         'if [ -n "$HUBCENTER_CONFIG_BASENAME" ]; then',
         '  rm -f "$REMOTE_TMP_DIR/$HUBCENTER_CONFIG_BASENAME"',
@@ -1905,6 +2098,12 @@ function Invoke-RemotePrecheck {
     if ($Target.DeployHubCenter) {
         $mkdirDirs += $Target.RemoteHubCenterDir
     }
+    if ($Target.DeployMaclawSrv) {
+        $mkdirDirs += $Target.MaclawSrvDir
+    }
+    if ($Target.DeployDesktoPD) {
+        $mkdirDirs += $Target.DesktoPDDir
+    }
     $mkdirArgs = ($mkdirDirs | ForEach-Object { '"{0}"' -f $_ }) -join ' '
 
     $checks = @(
@@ -1921,6 +2120,14 @@ function Invoke-RemotePrecheck {
     if ($Target.DeployHub) {
         $checks += ('[ -w "{0}" ] || {{ echo "not-writable:{0}"; exit 1; }}' -f $Target.RemoteHubDir)
         $checks += '(command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1) || { echo "missing:curl-or-wget"; exit 1; }'
+    }
+    if ($Target.DeployMaclawSrv) {
+        $checks += ('[ -w "{0}" ] || {{ echo "not-writable:{0}"; exit 1; }}' -f $Target.MaclawSrvDir)
+    }
+    if ($Target.DeployDesktoPD) {
+        $checks += ('[ -w "{0}" ] || {{ echo "not-writable:{0}"; exit 1; }}' -f $Target.DesktoPDDir)
+        $checks += 'command -v docker >/dev/null 2>&1 || { echo "missing:docker"; exit 1; }'
+        $checks += 'command -v tar >/dev/null 2>&1 || { echo "missing:tar"; exit 1; }'
     }
     $checks += 'echo "precheck:ok"'
     $command = ($checks -join ' && ')
@@ -1979,6 +2186,16 @@ $targets = @(
         DeployHub = $true
         HubConfig = 'hub-mypapers.yaml'
         HubPublicUrl = 'https://hub.mypapers.top'
+        # MaClawSrv + desktopd run on this host; both deploy with the hub.
+        DeployMaclawSrv = (Get-TargetSetting 'DEPLOY_MACLAWSRV' 'hc-1' '1') -ne '0'
+        MaclawSrvDir = Get-TargetSetting 'MACLAWSRV_DIR' 'hc-1' '/data/soft/maclaw_srv'
+        MaclawSrvBindAddr = Get-TargetSetting 'MACLAWSRV_BIND_ADDR' 'hc-1' ':18080'
+        MaclawSrvPort = Get-TargetSetting 'MACLAWSRV_PORT' 'hc-1' '18080'
+        DeployDesktoPD = (Get-TargetSetting 'DEPLOY_DESKTOPD' 'hc-1' '1') -ne '0'
+        DesktoPDDir = Get-TargetSetting 'DESKTOPD_DEPLOY_DIR' 'hc-1' '/data/soft/maclaw_desktopd'
+        DesktoPDBindAddr = Get-TargetSetting 'DESKTOPD_BIND_ADDR' 'hc-1' '127.0.0.1:18081'
+        DesktoPDPort = Get-TargetSetting 'DESKTOPD_PORT' 'hc-1' '18081'
+        DesktoPDAdvertiseHost = Get-TargetSetting 'DESKTOPD_ADVERTISE_HOST' 'hc-1' 'maclawsrv.mypapers.top'
     },
     [pscustomobject]@{
         Name = 'hc-2'
@@ -1996,6 +2213,16 @@ $targets = @(
         NginxConfigPath = '/etc/nginx/conf.d/maclaw.top.conf'
         NginxHubServerName = 'hub.maclaw.top'
         NginxHubProxyPort = '9399'
+        # MaClawSrv + desktopd run on this host; both deploy with the hub.
+        DeployMaclawSrv = (Get-TargetSetting 'DEPLOY_MACLAWSRV' 'hc-2' '1') -ne '0'
+        MaclawSrvDir = Get-TargetSetting 'MACLAWSRV_DIR' 'hc-2' '/data/soft/maclaw_srv'
+        MaclawSrvBindAddr = Get-TargetSetting 'MACLAWSRV_BIND_ADDR' 'hc-2' ':18080'
+        MaclawSrvPort = Get-TargetSetting 'MACLAWSRV_PORT' 'hc-2' '18080'
+        DeployDesktoPD = (Get-TargetSetting 'DEPLOY_DESKTOPD' 'hc-2' '1') -ne '0'
+        DesktoPDDir = Get-TargetSetting 'DESKTOPD_DEPLOY_DIR' 'hc-2' '/data/soft/maclaw_desktopd'
+        DesktoPDBindAddr = Get-TargetSetting 'DESKTOPD_BIND_ADDR' 'hc-2' '127.0.0.1:18081'
+        DesktoPDPort = Get-TargetSetting 'DESKTOPD_PORT' 'hc-2' '18081'
+        DesktoPDAdvertiseHost = Get-TargetSetting 'DESKTOPD_ADVERTISE_HOST' 'hc-2' 'maclawsrv.maclaw.top'
     },
     [pscustomobject]@{
         Name = 'hc-3'
@@ -2010,6 +2237,17 @@ $targets = @(
         DeployHub = $true
         HubConfig = 'hub2-maclaw.yaml'
         HubPublicUrl = 'https://hub2.maclaw.top'
+        # hc-3 has no MaClawSrv/desktopd install today; env overrides can
+        # still opt in per host.
+        DeployMaclawSrv = (Get-TargetSetting 'DEPLOY_MACLAWSRV' 'hc-3' '0') -ne '0'
+        MaclawSrvDir = Get-TargetSetting 'MACLAWSRV_DIR' 'hc-3' '/data/soft/maclaw_srv'
+        MaclawSrvBindAddr = Get-TargetSetting 'MACLAWSRV_BIND_ADDR' 'hc-3' ':18080'
+        MaclawSrvPort = Get-TargetSetting 'MACLAWSRV_PORT' 'hc-3' '18080'
+        DeployDesktoPD = (Get-TargetSetting 'DEPLOY_DESKTOPD' 'hc-3' '0') -ne '0'
+        DesktoPDDir = Get-TargetSetting 'DESKTOPD_DEPLOY_DIR' 'hc-3' '/data/soft/maclaw_desktopd'
+        DesktoPDBindAddr = Get-TargetSetting 'DESKTOPD_BIND_ADDR' 'hc-3' '127.0.0.1:18081'
+        DesktoPDPort = Get-TargetSetting 'DESKTOPD_PORT' 'hc-3' '18081'
+        DesktoPDAdvertiseHost = Get-TargetSetting 'DESKTOPD_ADVERTISE_HOST' 'hc-3' 'maclawsrv.maclaw.top'
     }
 )
 
@@ -2049,6 +2287,22 @@ elseif ($Scope -eq 'hub-only') {
     }
 }
 
+# maclawsrv/desktopd only ride a full deploy; hubcenter-only/hub-only keep
+# their narrow meaning. Explicit switches/env opt-outs win over the target
+# defaults.
+if ($Scope -ne 'full') {
+    foreach ($target in $targets) {
+        $target.DeployMaclawSrv = $false
+        $target.DeployDesktoPD = $false
+    }
+}
+if ($SkipMaclawSrv -or (Get-EnvOrDefault 'DEPLOY_SKIP_MACLAWSRV' '0') -eq '1') {
+    foreach ($target in $targets) { $target.DeployMaclawSrv = $false }
+}
+if ($SkipDesktoPD -or (Get-EnvOrDefault 'DEPLOY_SKIP_DESKTOPD' '0') -eq '1') {
+    foreach ($target in $targets) { $target.DeployDesktoPD = $false }
+}
+
 $passwordFile = Join-Path $env:TEMP ("deploy_all_password_{0}_{1}.txt" -f (Get-Random), (Get-Random))
 $buildBaseRoot = Join-Path $rootDir 'build\deploy-ha'
 $runStamp = Get-Date -Format 'yyyyMMdd-HHmmss'
@@ -2079,14 +2333,16 @@ try {
     Write-Host ''
     Write-DeployStage '[1/9] Deployment topology'
     foreach ($target in $targets) {
-        if ($target.DeployHubCenter -and $target.DeployHub) {
-            Write-Host ("  - {0}: hubcenter[{1}] + hub[{2}]" -f $target.Host, $target.RemoteHubCenterDir, $target.RemoteHubDir)
-        }
-        elseif ($target.DeployHubCenter) {
-            Write-Host ("  - {0}: hubcenter[{1}] only" -f $target.Host, $target.RemoteHubCenterDir)
+        $components = @()
+        if ($target.DeployHubCenter) { $components += ("hubcenter[{0}]" -f $target.RemoteHubCenterDir) }
+        if ($target.DeployHub) { $components += ("hub[{0}]" -f $target.RemoteHubDir) }
+        if ($target.DeployMaclawSrv) { $components += ("maclawsrv[{0}]" -f $target.MaclawSrvDir) }
+        if ($target.DeployDesktoPD) { $components += ("desktopd[{0}]" -f $target.DesktoPDDir) }
+        if ($components.Count -eq 0) {
+            Write-Host ("  - {0}: (nothing selected for this scope)" -f $target.Host)
         }
         else {
-            Write-Host ("  - {0}: hub[{1}] only" -f $target.Host, $target.RemoteHubDir)
+            Write-Host ("  - {0}: {1}" -f $target.Host, ($components -join ' + '))
         }
     }
     Write-Host ("  Shared cluster secret: {0}" -f $secretSource)
@@ -2114,8 +2370,39 @@ try {
     Write-DeployStage '[5/9] Building local Linux binaries and staging deploy assets...'
     $shouldBuildHub = @($targets | Where-Object { $_.DeployHub }).Count -gt 0
     $shouldBuildHubCenter = @($targets | Where-Object { $_.DeployHubCenter }).Count -gt 0
-    Build-LocalBinaries -SourceRoot $rootDir -OutputRoot $stageRoot -HubBinaryName $hubBinaryName -HubCenterBinaryName $hubCenterBinaryName -MeetingASRWorkerBinaryName $meetingASRWorkerBinaryName -BrandBuildTag $brandBuildTag -BuildHub $shouldBuildHub -BuildHubCenter $shouldBuildHubCenter
+    $shouldBuildMaclawSrv = @($targets | Where-Object { $_.DeployMaclawSrv }).Count -gt 0
+    $shouldBuildDesktoPD = @($targets | Where-Object { $_.DeployDesktoPD }).Count -gt 0
+    Build-LocalBinaries -SourceRoot $rootDir -OutputRoot $stageRoot -HubBinaryName $hubBinaryName -HubCenterBinaryName $hubCenterBinaryName -MeetingASRWorkerBinaryName $meetingASRWorkerBinaryName -BrandBuildTag $brandBuildTag -BuildHub $shouldBuildHub -BuildHubCenter $shouldBuildHubCenter -BuildMaclawSrv $shouldBuildMaclawSrv -BuildDesktoPD $shouldBuildDesktoPD
     Stage-DeployAssets -SourceRoot $rootDir -StageRoot $stageRoot
+    if ($shouldBuildMaclawSrv) {
+        Assert-DeployFileExists -Path (Join-Path $stageRoot 'bin\maclawsrv') -Label 'maclawsrv Linux binary'
+    }
+    if ($shouldBuildDesktoPD) {
+        # desktopd/remote_deploy.sh builds maclaw-gui:2 from this context on
+        # the Docker host, so the whole image dir (Dockerfile.v2, supervisor,
+        # theme/) must ride the archive. __pycache__ is host noise.
+        Write-Host '  - staging desktopd image build context...'
+        $desktoPDImageSrc = Join-Path $rootDir 'desktopd\image'
+        $desktoPDImageDst = Join-Path $stageRoot 'desktopd\image'
+        Assert-DeployDirectoryHasFiles -Path $desktoPDImageSrc -Label 'desktopd image build context'
+        New-Item -ItemType Directory -Path $desktoPDImageDst -Force | Out-Null
+        Get-ChildItem -LiteralPath $desktoPDImageSrc -Recurse -File -Force | ForEach-Object {
+            $relative = $_.FullName.Substring($desktoPDImageSrc.Length).TrimStart('\')
+            if ($relative -match '(^|\\)__pycache__(\\|$)') { return }
+            $destination = Join-Path $desktoPDImageDst $relative
+            $destinationParent = Split-Path -Parent $destination
+            if (-not [string]::IsNullOrWhiteSpace($destinationParent)) {
+                New-Item -ItemType Directory -Path $destinationParent -Force | Out-Null
+            }
+            Copy-Item -LiteralPath $_.FullName -Destination $destination -Force
+        }
+        Assert-DeployFileExists -Path (Join-Path $stageRoot 'desktopd\image\Dockerfile.v2') -Label 'desktopd image Dockerfile.v2'
+        Assert-DeployFileExists -Path (Join-Path $stageRoot 'desktopd\image\desktop_supervisor.py') -Label 'desktopd image supervisor'
+        $desktoPDRemoteScript = Join-Path $rootDir 'desktopd\remote_deploy.sh'
+        Assert-DeployFileExists -Path $desktoPDRemoteScript -Label 'desktopd remote deploy script'
+        Copy-Item -LiteralPath $desktoPDRemoteScript -Destination (Join-Path $stageRoot 'desktopd\remote_deploy.sh') -Force
+        Assert-DeployFileExists -Path (Join-Path $stageRoot 'bin\desktopd') -Label 'desktopd Linux binary'
+    }
     $expectedHubCenterProblemReportsScriptSrc = Get-HubCenterProblemReportsScriptSrc -AdminIndexPath (Join-Path $stageRoot 'hubcenter\web\admin\index.html')
     $expectedHubCenterPetStoreAssetSources = Get-HubCenterPetStoreAdminAssetSources -AdminIndexPath (Join-Path $stageRoot 'hubcenter\web\admin\index.html')
     Write-Host ("  - HubCenter problem reports script: {0}" -f $expectedHubCenterProblemReportsScriptSrc)
@@ -2205,6 +2492,41 @@ try {
         if ($target.DeployHub) {
             $envParts += ("export HUB_CONFIG_BASENAME={0}" -f (Quote-ShellEnvValue $target.HubConfig))
         }
+        if ($target.DeployMaclawSrv) {
+            $envParts += @(
+                ('export DEPLOY_MACLAWSRV=1'),
+                ("export MACLAWSRV_DIR={0}" -f (Quote-ShellEnvValue $target.MaclawSrvDir)),
+                ("export MACLAWSRV_BIND_ADDR={0}" -f (Quote-ShellEnvValue $target.MaclawSrvBindAddr)),
+                ("export MACLAWSRV_PORT={0}" -f (Quote-ShellEnvValue $target.MaclawSrvPort))
+            )
+        }
+        if ($target.DeployDesktoPD) {
+            $envParts += @(
+                ('export DEPLOY_DESKTOPD=1'),
+                ("export DESKTOPD_DEPLOY_DIR={0}" -f (Quote-ShellEnvValue $target.DesktoPDDir)),
+                ("export DESKTOPD_BIND_ADDR={0}" -f (Quote-ShellEnvValue $target.DesktoPDBindAddr)),
+                ("export DESKTOPD_PORT={0}" -f (Quote-ShellEnvValue $target.DesktoPDPort)),
+                ("export DESKTOPD_ADVERTISE_HOST={0}" -f (Quote-ShellEnvValue $target.DesktoPDAdvertiseHost))
+            )
+            # Provider-specific desktopd knobs pass through only when set, so
+            # the remote script keeps its own defaults (image tag, build vs
+            # pull, proxy wiring) for an unset variable.
+            $desktoPDEnvPassthrough = @(
+                'DESKTOPD_IMAGE', 'DESKTOPD_SKIP_IMAGE_BUILD', 'DESKTOPD_IMAGE_FROM',
+                'DESKTOPD_IMAGE_SOURCE', 'DESKTOPD_IMAGE_PULL_TIMEOUT', 'DESKTOPD_BASE_IMAGE',
+                'DESKTOPD_APT_MIRROR', 'DESKTOPD_PROXY', 'DESKTOPD_PROXY_ADDR',
+                'DESKTOPD_PROXY_TOKEN', 'DESKTOPD_PROXY_TLS_CERT', 'DESKTOPD_PROXY_TLS_KEY',
+                'DESKTOPD_UPSTREAM_PROXY', 'DESKTOPD_UPSTREAM_PROXY_APPLY',
+                'DESKTOPD_UPSTREAM_PROXY_NO_PROXY', 'DESKTOPD_DESKTOP_PROXY_URL',
+                'DESKTOPD_REDROID_IMAGE_SOURCE', 'DESKTOPD_INTRANET'
+            )
+            foreach ($envName in $desktoPDEnvPassthrough) {
+                $envValue = Get-EnvOrDefault $envName ''
+                if (-not [string]::IsNullOrWhiteSpace($envValue)) {
+                    $envParts += ("export {0}={1}" -f $envName, (Quote-ShellEnvValue $envValue))
+                }
+            }
+        }
 
         $remoteCommand = "sed -i 's/\r$//' $($target.RemoteTmpDir)/remote_deploy.sh && chmod +x $($target.RemoteTmpDir)/remote_deploy.sh && {0} && $($target.RemoteTmpDir)/remote_deploy.sh" -f ($envParts -join ' && ')
 
@@ -2230,15 +2552,12 @@ try {
     Write-Host ("Rendered configs: {0}" -f $renderedDir)
     Write-Host 'Services deployed:'
     foreach ($target in $targets) {
-        if ($target.DeployHubCenter -and $target.DeployHub) {
-            Write-Host ("  - {0}: hubcenter + {1}" -f $target.Host, $target.HubPublicUrl)
-        }
-        elseif ($target.DeployHubCenter) {
-            Write-Host ("  - {0}: hubcenter" -f $target.Host)
-        }
-        else {
-            Write-Host ("  - {0}: {1}" -f $target.Host, $target.HubPublicUrl)
-        }
+        $components = @()
+        if ($target.DeployHubCenter) { $components += 'hubcenter' }
+        if ($target.DeployHub) { $components += ("hub {0}" -f $target.HubPublicUrl) }
+        if ($target.DeployMaclawSrv) { $components += ("maclawsrv {0}" -f $target.MaclawSrvDir) }
+        if ($target.DeployDesktoPD) { $components += ("desktopd {0}" -f $target.DesktoPDDir) }
+        Write-Host ("  - {0}: {1}" -f $target.Host, ($components -join ' + '))
     }
     if ($modelStatuses.Count -gt 0) {
         Write-Host 'Hub model status:'

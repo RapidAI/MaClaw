@@ -3,6 +3,7 @@ package botmgmt
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -34,13 +35,36 @@ func (s *Service) sayUnfetchedResultLater(tenantID, userID, botID, runID string,
 	// brings the files when it next runs.
 	note, hasFiles := unfetchedAttachmentNote(reply)
 	wait := desktopResultFetchWait
+	// Arming the timer is part of the chain's evidence: post_end plus this
+	// line, then exactly one of result_skip (fetched / already_in_transcript)
+	// or result_said must follow about `wait` later. A missing outcome line
+	// means the process died or the goroutine never ran — not a quiet finish.
+	traceBot(botID, "result_watch", nil, "run", runID, "wait_ms", traceMS(wait))
 	go func() {
 		time.Sleep(wait)
 		if !s.desktopResultUnfetched(tenantID, userID, botID, runID) {
+			// The healthy path is worth one line too: an ack that arrives in
+			// time is the proof the delivery chain works, and its absence
+			// from the log next to a visible reply is how a broken ack chain
+			// is recognised.
+			traceBot(botID, "result_skip", nil, "run", runID, "reason", "fetched")
 			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
+		// The ack is only the transport receipt; the transcript row is what
+		// the person actually sees. A client that already wrote this run's
+		// result into the synced journal has shown it — whatever happened to
+		// its ack afterwards (a lost event, a quota-failed cache, a closing
+		// window) — so saying it here would repeat a bubble already on
+		// screen (papers 2026-12-03: every bot's 进展 line appeared twice).
+		// The visible row is the stronger delivery proof; settle the admit
+		// instead of speaking.
+		if s.desktopResultInJournal(ctx, tenantID, userID, botID, runID) {
+			traceBot(botID, "result_skip", nil, "run", runID, "reason", "already_in_transcript")
+			_ = s.AckDesktopTask(ctx, tenantID, userID, botID, runID)
+			return
+		}
 		// The said note carries the files itself (as a server-started turn's
 		// say does), so the person sees them now; only when they cannot all
 		// be stored does the note name them and the result stay unacked.
@@ -71,6 +95,51 @@ func (s *Service) desktopResultUnfetched(tenantID, userID, botID, runID string) 
 	state.mu.Lock()
 	defer state.mu.Unlock()
 	return state.done && !state.delivered
+}
+
+// desktopResultInJournal reports whether the person's synced conversation
+// journal already has a message carrying this run id: some client wrote the
+// result into the visible transcript. The journal is authoritative for what
+// the person can see — it survives a closed GUI and syncs to every client —
+// while the ack is only the transport's receipt and is exactly the piece a
+// crash, a lost frontend event or a quota-failed cache write drops.
+func (s *Service) desktopResultInJournal(ctx context.Context, tenantID, userID, botID, runID string) bool {
+	if s == nil || strings.TrimSpace(runID) == "" {
+		return false
+	}
+	h := s.conv()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	lg, err := s.convLogLocked(ctx, h, tenantID, userID)
+	if err != nil {
+		return false
+	}
+	for _, e := range lg.entries {
+		if e.BotID != botID || e.Kind != convKindMessage {
+			continue
+		}
+		if convEntryCarriesRun(e.Data, runID) {
+			return true
+		}
+	}
+	return false
+}
+
+// convEntryCarriesRun reads the run id a client stamped on a transcript row.
+// The GUI writes runId; run_id is accepted so another client spelling the
+// same fact in snake case is recognised too.
+func convEntryCarriesRun(data json.RawMessage, runID string) bool {
+	if len(data) == 0 {
+		return false
+	}
+	var row struct {
+		RunID      string `json:"runId"`
+		RunIDSnake string `json:"run_id"`
+	}
+	if err := json.Unmarshal(data, &row); err != nil {
+		return false
+	}
+	return row.RunID == runID || row.RunIDSnake == runID
 }
 
 // unfetchedAttachmentNote names the result's pictures and files that a said

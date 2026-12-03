@@ -1474,10 +1474,19 @@ func desktopSentenceReply(body desktopCommandBody) Reply {
 // desktopFailureLine is the one line a failed run shows when it produced no
 // sentence of its own. It keeps the upstream reason, clipped so a long
 // provider message does not fill the bubble.
+//
+// FailReceiptWhy runs first: an internal error string is not a sentence for a
+// person. A run interrupted by a restart used to say "interrupted by restart"
+// straight to the reader (2026-12-04) while the same cause already had a
+// plain wording ("它中途被打断了（服务或电脑刚重启过）") in the router's
+// failed receipt. Both paths now share one wording.
 func desktopFailureLine(cause error) string {
 	reason := ""
 	if cause != nil {
 		reason = clipDesktopRunes(strings.TrimSpace(cause.Error()), 120)
+	}
+	if why := desktopbot.FailReceiptWhy(reason); why != "" {
+		reason = why
 	}
 	if reason == "" {
 		return "这条没做成，中途出了点问题。你说一声我再试一次。"
@@ -1509,8 +1518,14 @@ func (s *Service) desktopIdentityMetadata(ctx context.Context, rec *record, toke
 		metadata[key] = value
 	}
 	metadata["hub_bot"] = "1"
+	metadata["hub_bot_id"] = bot.ID
 	metadata["hub_user_id"] = userID
 	metadata["hub_tenant_id"] = tenantID
+	if team := botTeamMetadata(rec, userID); team != "" {
+		metadata[desktopBotTeamMetadataKey] = team
+	} else {
+		delete(metadata, desktopBotTeamMetadataKey)
+	}
 	// The bot's materials folder (~/素材/<folder>) is decided here, the same
 	// way uploads pick it, so MaClawSrv files run trajectories next to them.
 	var peers []desktop.MaterialPeer

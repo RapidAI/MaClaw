@@ -1282,13 +1282,14 @@ const ErrNoProgress = "no_progress"
 
 // checklistStillOpenNudge is the reminder after the first open-checklist stop.
 // Later stops must not repeat the full id list.
-const checklistStillOpenNudge = "[系统] 清单仍未关闭。请马上用 todo_write，merge=true，按上一条列出的 id 把每一项标成 completed 或 cancelled。expected_revision 和 expected_version 从本轮 todo_write 的 definition 原样带回。然后保留已写好的结论。"
+const checklistStillOpenNudge = "[系统] 清单仍未关闭。请马上用 todo_write，merge=true，按上一条列出的 id 把每一项标成 completed 或 cancelled。expected_revision 和 expected_version 从本轮 todo_write 的 definition 原样带回，这对数字与上一次成功结果相同。然后保留已写好的结论。"
 
 // ChecklistSettlementGuard is an optional host callback. A tool-less stop is
 // not completion while the agent has published a checklist that still has
 // pending or in-progress items. OpenChecklistNudge returns the continuation
 // text; an empty string means there is no open checklist. The nudge must not
-// embed request-scoped call tokens, because the next request re-renders them.
+// embed the checklist token. The next definition reprints it; a tool-name
+// change does not move it, and a number frozen here goes stale if a write lands first.
 // A prose stop gets one more look. An empty stop uses the empty-response
 // bound. A nameless tool call whose report was already streamed is a prose
 // stop, not a successful finish. Exhaustion is ErrChecklistUnsettled,

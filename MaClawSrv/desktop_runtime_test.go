@@ -441,6 +441,9 @@ func TestReplyThatNeedsAPersonHandsOverTheComputer(t *testing.T) {
 	if got := desktopReplyNeedsComputer("请在这个桌面的浏览器里完成登录。"); got != "login_wall" {
 		t.Fatalf("desktop login ask = %q", got)
 	}
+	if got := desktopReplyNeedsComputer("要查 Mac mini，需要你帮一件事：在 Mac mini 上装好并登录 MaClaw 应用，或告诉我它的局域网 IP 并开启「远程登录」（SSH）。"); got != "" {
+		t.Fatalf("remote machine ssh/app login is not a desktop takeover: %q", got)
+	}
 	if got := desktopReplyNeedsComputer("缺少用户扫描二维码登录小红书，笔记尚未发布。"); got != "login_wall" {
 		t.Fatalf("qr login reply = %q", got)
 	}

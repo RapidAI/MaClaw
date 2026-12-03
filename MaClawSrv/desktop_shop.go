@@ -126,11 +126,21 @@ func desktopShopBuyText(buy browser.ShopBuyResult) string {
 	if buy.Clicked != "" {
 		b.WriteString("clicked: " + buy.Clicked)
 	}
-	if buy.LandedURL != "" && buy.LandedURL != buy.PageURL {
+	landed := buy.LandedURL != "" && buy.LandedURL != buy.PageURL
+	if landed {
 		b.WriteString("\nlanded: " + buy.LandedURL)
 	}
 	if buy.Note != "" {
 		b.WriteString("\n" + buy.Note)
+	}
+	if buy.Clicked != "" && !landed && buy.Note == "" {
+		// Without this line the output reads exactly like a successful buy,
+		// and the model retries the same click forever while the page sits
+		// still (JD bot5 run_da707b87, 2026-12-03: three buy retries, then
+		// re-picking other products, then closing the browser window in
+		// frustration). A motionless click on JD is usually a slider
+		// verification overlay or a variant toast the scan did not parse.
+		b.WriteString("\nTHE CLICK DID NOT CHANGE THE PAGE — the buy did not happen. Do not retry shop_buy blindly: screenshot once and look for a slider/captcha overlay (then use request_scan) or a variant/toast prompt; if a variant must be chosen, click one option text on the page first.")
 	}
 	if buy.Clicked == "" && len(buy.Found) > 0 {
 		if b.Len() > 0 {

@@ -8,14 +8,22 @@ import { DesktopBotAndroidInput, DesktopBotDesktopFrame } from '../../../wailsjs
 // large for this lane. A failed read keeps the last frame. The red chip
 // waits for two misses in a row, same as the workspace watch
 // (watchMisses < 2): one misread must not flash over a frame that is still
-// good. A successful read clears that count and the chip. The watch state
-// (asleep, 唤醒) stays with the workspace above this component.
+// good. A successful read clears that count and the chip. Switching bots
+// drops the previous picture before paint. The watch state (asleep, 唤醒)
+// stays with the workspace above this component.
 //
-// 取得控制权 injects touches over adb: taps and drags map from the shown
-// image onto the device pixels the frame answer reported. There is no
-// keyboard-claim gate on this lane — the bot's own adb input interleaves
-// with the person's, and it never blocks on a takeover file like the Linux
-// stage does.
+// 取得控制权 injects touches over adb. A tap is a press that barely moved
+// on the glass; the pixels sent are the screencap's own, which is the box
+// object-fit actually drew. There is no keyboard-claim gate on this lane —
+// the bot's own adb input interleaves with the person's, and it never
+// blocks on a takeover file like the Linux stage does.
+//
+// The picture starts as the panel thumbnail. 放大 and 取得控制权 both open
+// the same window-filling layer the Linux stage uses for 放大 / 接管: the
+// frame keeps its own aspect (a 1080×2400 phone stays portrait, a tablet
+// stays whatever the frame reported) and letterboxes in the dark stage.
+// 恢复 and Escape return to the thumbnail. 仅观看 only drops touch input;
+// it leaves an enlarged picture enlarged.
 export type AndroidScreenLabels = {
     fetching: string;
     stale: string;
@@ -25,6 +33,8 @@ export type AndroidScreenLabels = {
     controlling: string;
     back: string;
     home: string;
+    expand: string;
+    restore: string;
 };
 
 // Faster than the old 1500ms PNG poll. 250ms is the DES-11 live-view pace:
@@ -35,9 +45,51 @@ export const ANDROID_FRAME_POLL_MS = 250;
 // One is inside the 2–3 miss bar; three would hold a dead picture too long.
 export const ANDROID_FRAME_MISS_BEFORE_STALE = 2;
 
-// A press that moved less than this many device pixels is a tap; anything
-// more becomes a swipe from start to end.
-const ANDROID_TAP_SLOP_PX = 12;
+// A healthy adb screencap lasts about one poll (the interval is that budget;
+// shortening it piles full PNGs onto adb and the GUI). The picture is stale
+// when the bytes on screen were last confirmed more than three polls ago: a
+// hung screencap (client timeout 30s) still in flight, or a window that
+// stopped polling while it was hidden. A capture that merely used its budget
+// is still fresh, and a short alt-tab is too.
+export const ANDROID_FRAME_SLOW_MS = ANDROID_FRAME_POLL_MS * 3;
+
+// Decode the next screencap before pointing the visible <img> at it, so a
+// new frame replaces the old one instead of flashing blank. A runtime that
+// does not decode (or an image that already has) must not wait. A stuck
+// decode must not hold the poll either: give up and show the bytes anyway.
+function preloadFrame(url: string): Promise<void> {
+    const pre = new Image();
+    pre.src = url;
+    if (pre.complete || typeof pre.decode !== 'function') return Promise.resolve();
+    return new Promise(resolve => {
+        let settled = false;
+        const finish = () => {
+            if (settled) return;
+            settled = true;
+            window.clearTimeout(timer);
+            resolve();
+        };
+        const timer = window.setTimeout(finish, 500);
+        pre.decode().then(finish, finish);
+    });
+}
+
+// A press that moved less than this on the glass is a tap. The threshold is
+// CSS pixels, not device pixels: a 2400-tall phone letterboxed into the
+// panel makes 12 device pixels only a few screen pixels, so an ordinary
+// click was injected as a swipe.
+const ANDROID_TAP_SLOP_CSS = 10;
+
+// The bitmap object-fit drew is the screencap. Its pixel size is the adb
+// coordinate space. The frame answer's width and height are the profile
+// remembered for that orientation, which can lag a rotation; use them only
+// when the image has not decoded (natural size is then 0).
+function shownFrameSize(img: { naturalWidth: number; naturalHeight: number }, reported: { width: number; height: number }): { w: number; h: number } {
+    const w = img.naturalWidth;
+    const h = img.naturalHeight;
+    if (w > 0 && h > 0) return { w, h };
+    return { w: reported.width, h: reported.height };
+}
 
 type Props = {
     botId: string;
@@ -50,22 +102,105 @@ type FrameInfo = {
     height: number;
 };
 
-type PointerSample = { x: number; y: number; at: number };
+type DevicePoint = { x: number; y: number; at: number };
+type FrameSize = { w: number; h: number };
+type PointerSample = DevicePoint & FrameSize & { pointerId: number; clientX: number; clientY: number };
+// A screencap that arrived while a finger was down. Painting it immediately
+// changes the letterbox under that finger, so the lift is mapped with the
+// press's pixel size onto a different bitmap.
+type HeldFrame = { url: string; b64: string; size: string; info: FrameInfo };
+
+function AndroidExpandIcon() {
+    return (
+        <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+            <path fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" d="M9 4H4v5M15 4h5v5M20 15v5h-5M4 15v5h5" />
+        </svg>
+    );
+}
+
+function AndroidRestoreIcon() {
+    return (
+        <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+            <path fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" d="M9 4v5H4M15 4v5h5M20 15h-5v5M4 15h5v5" />
+        </svg>
+    );
+}
 
 export function DesktopBotAndroidScreen({ botId, labels }: Props) {
     const [frame, setFrame] = useState('');
     const [info, setInfo] = useState<FrameInfo>({ deviceName: '', width: 0, height: 0 });
     const [stale, setStale] = useState(false);
     const [controlling, setControlling] = useState(false);
+    const [expanded, setExpanded] = useState(false);
     const imgRef = useRef<HTMLImageElement | null>(null);
+    const rootRef = useRef<HTMLDivElement | null>(null);
+    const expandRef = useRef<HTMLButtonElement | null>(null);
+    const restoreRef = useRef<HTMLButtonElement | null>(null);
     const pressRef = useRef<PointerSample | null>(null);
+    const pendingFocus = useRef<'expand' | 'restore' | null>(null);
+    const shownRef = useRef('');
+    const shownSizeRef = useRef('');
+    // When those bytes were last confirmed. Polling does not run while the
+    // document is hidden, so the in-flight timer never starts for that gap;
+    // this clock is what ages the picture across it.
+    const shownAtRef = useRef(0);
+    const heldRef = useRef<HeldFrame | null>(null);
     const genRef = useRef(0);
     const missRef = useRef(0);
+    // Which bot the picture, the enlarge layer, and the touch mode belong to.
+    // Compared during render so a switch drops the previous phone before paint.
+    // The poll generation bumps here too: an in-flight screencap resumes as a
+    // microtask, and the effect cleanup that used to be the only fence runs
+    // after that microtask. Without this bump the previous phone paints once
+    // on the bot just selected.
+    const [pictureBot, setPictureBot] = useState(botId);
+    if (botId !== pictureBot) {
+        setPictureBot(botId);
+        genRef.current += 1;
+        shownRef.current = '';
+        shownSizeRef.current = '';
+        shownAtRef.current = 0;
+        missRef.current = 0;
+        heldRef.current = null;
+        pressRef.current = null;
+        pendingFocus.current = null;
+        setExpanded(false);
+        setControlling(false);
+        setFrame('');
+        setInfo({ deviceName: '', width: 0, height: 0 });
+        setStale(false);
+    }
+
+    // Paint a screencap that waited out a touch. shownRef stays on the
+    // bitmap actually on screen until then, so a missed lift retries on the
+    // next poll instead of sticking the old picture forever.
+    const paintHeld = () => {
+        const held = heldRef.current;
+        if (!held) return;
+        heldRef.current = null;
+        shownRef.current = held.b64;
+        shownSizeRef.current = held.size;
+        shownAtRef.current = Date.now();
+        setStale(false);
+        setFrame(held.url);
+        setInfo(held.info);
+    };
+
+    const enlarge = () => {
+        pendingFocus.current = 'restore';
+        setExpanded(true);
+    };
+
+    const restore = () => {
+        pendingFocus.current = 'expand';
+        setExpanded(false);
+    };
 
     useEffect(() => {
         if (!botId) return;
         let alive = true;
         let pending = false;
+        let slow = 0;
         const gen = ++genRef.current;
         missRef.current = 0;
         const noteMiss = () => {
@@ -78,6 +213,21 @@ export function DesktopBotAndroidScreen({ botId, labels }: Props) {
         const tick = async () => {
             if (pending || document.hidden) return;
             pending = true;
+            // Arm only while a bitmap is up. The timer lives on this effect
+            // so a bot switch or unmount cannot mark the next picture stale.
+            window.clearTimeout(slow);
+            slow = 0;
+            if (shownRef.current) {
+                // Hidden ticks return above, so this runs on the first look
+                // after polling stopped. A picture already older than a
+                // healthy capture is stale before the next PNG arrives.
+                if (Date.now() - shownAtRef.current >= ANDROID_FRAME_SLOW_MS) {
+                    setStale(true);
+                }
+                slow = window.setTimeout(() => {
+                    if (alive && gen === genRef.current) setStale(true);
+                }, ANDROID_FRAME_SLOW_MS);
+            }
             try {
                 const out = await DesktopBotDesktopFrame(botId);
                 if (!alive || gen !== genRef.current) return;
@@ -88,17 +238,43 @@ export function DesktopBotAndroidScreen({ botId, labels }: Props) {
                     noteMiss();
                     return;
                 }
+                const b64 = String(out.image_base64);
+                const size = `${Number(out.width || 0)}x${Number(out.height || 0)}|${String(out.device_name || '')}`;
+                // A still screen comes back as the same bytes. Skipping the
+                // swap keeps the <img> from decoding and flashing again.
+                if (shownRef.current === b64 && shownSizeRef.current === size) {
+                    // A confirmed still screen is fresh. Leaving the clock at
+                    // the first frame would age a phone that has not moved.
+                    shownAtRef.current = Date.now();
+                    missRef.current = 0;
+                    setStale(prev => prev ? false : prev);
+                    return;
+                }
+                const url = `data:${out.mime || 'image/jpeg'};base64,${b64}`;
+                await preloadFrame(url);
+                if (!alive || gen !== genRef.current) return;
                 missRef.current = 0;
-                setStale(false);
-                setFrame(`data:${out.mime || 'image/jpeg'};base64,${out.image_base64}`);
-                setInfo({
+                const nextInfo = {
                     deviceName: String(out.device_name || ''),
                     width: Number(out.width || 0),
                     height: Number(out.height || 0),
-                });
+                };
+                if (pressRef.current) {
+                    heldRef.current = { url, b64, size, info: nextInfo };
+                    return;
+                }
+                heldRef.current = null;
+                shownRef.current = b64;
+                shownSizeRef.current = size;
+                shownAtRef.current = Date.now();
+                setStale(false);
+                setFrame(url);
+                setInfo(nextInfo);
             } catch {
                 noteMiss();
             } finally {
+                window.clearTimeout(slow);
+                slow = 0;
                 pending = false;
             }
         };
@@ -109,25 +285,81 @@ export function DesktopBotAndroidScreen({ botId, labels }: Props) {
         return () => {
             alive = false;
             genRef.current += 1;
+            window.clearTimeout(slow);
+            slow = 0;
             window.clearInterval(timer);
             document.removeEventListener('visibilitychange', onVisible);
         };
     }, [botId]);
 
+    // Same cover as the Linux stage: the picture fills the window, so the
+    // chat and the rest of the panel leave the tab order until it returns.
+    useEffect(() => {
+        const root = rootRef.current;
+        if (!expanded || !root) return;
+        const touched: HTMLElement[] = [];
+        let node: HTMLElement | null = root;
+        while (node && node !== document.body) {
+            const parent: HTMLElement | null = node.parentElement;
+            if (!parent) break;
+            for (const sibling of parent.children) {
+                if (sibling === node || !(sibling instanceof HTMLElement) || sibling.inert) continue;
+                sibling.inert = true;
+                touched.push(sibling);
+            }
+            node = parent;
+        }
+        return () => {
+            for (const element of touched) element.inert = false;
+        };
+    }, [expanded]);
+
+    useEffect(() => {
+        if (!expanded) return;
+        const onKey = (event: KeyboardEvent) => {
+            if (event.key !== 'Escape' || event.defaultPrevented) return;
+            const target = event.target;
+            // A dialog or a text field above this layer owns Escape.
+            if (target instanceof HTMLElement && target.closest('input, textarea, [contenteditable="true"], dialog, [role="dialog"]')) return;
+            event.preventDefault();
+            pendingFocus.current = 'expand';
+            setExpanded(false);
+        };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+    }, [expanded]);
+
+    useEffect(() => {
+        const which = pendingFocus.current;
+        if (!which) return;
+        pendingFocus.current = null;
+        const node = which === 'restore' ? restoreRef.current : expandRef.current;
+        node?.focus({ preventScroll: true });
+    }, [expanded]);
+
     // Client point → device pixel. The frame is drawn object-fit:contain, so
-    // the letterbox offsets count in: a click on black sends nothing.
-    const devicePoint = (ev: { clientX: number; clientY: number }): PointerSample | null => {
+    // the letterbox offsets count in. A press on the black bars starts
+    // nothing. A drag that runs off the bitmap clamps to the edge: the
+    // enlarged phone has wide bars, and dropping that swipe would eat the
+    // gesture the person just finished. size is fixed for the whole gesture
+    // so a decode finishing between press and release cannot mix two spaces.
+    const devicePoint = (ev: { clientX: number; clientY: number }, clamp: boolean, size: FrameSize): DevicePoint | null => {
         const img = imgRef.current;
-        const w = info.width;
-        const h = info.height;
+        const { w, h } = size;
         if (!img || w <= 0 || h <= 0) return null;
         const rect = img.getBoundingClientRect();
         const scale = Math.min(rect.width / w, rect.height / h);
+        if (scale <= 0) return null;
         const drawnW = w * scale;
         const drawnH = h * scale;
-        const x = (ev.clientX - rect.left - (rect.width - drawnW) / 2) / scale;
-        const y = (ev.clientY - rect.top - (rect.height - drawnH) / 2) / scale;
-        if (x < 0 || y < 0 || x >= w || y >= h) return null;
+        let x = (ev.clientX - rect.left - (rect.width - drawnW) / 2) / scale;
+        let y = (ev.clientY - rect.top - (rect.height - drawnH) / 2) / scale;
+        if (clamp) {
+            x = Math.min(w - 1, Math.max(0, x));
+            y = Math.min(h - 1, Math.max(0, y));
+        } else if (x < 0 || y < 0 || x >= w || y >= h) {
+            return null;
+        }
         return { x: Math.floor(x), y: Math.floor(y), at: Date.now() };
     };
 
@@ -140,56 +372,112 @@ export function DesktopBotAndroidScreen({ botId, labels }: Props) {
     };
 
     const onPointerDown = (ev: React.PointerEvent<HTMLImageElement>) => {
-        if (!controlling || !ev.isPrimary) return;
+        // button 0 is the primary button and every touch. A right-click is
+        // not a tap on the phone.
+        if (!controlling || !ev.isPrimary || ev.button !== 0) return;
+        const img = imgRef.current;
+        const size = img ? shownFrameSize(img, info) : { w: 0, h: 0 };
+        const press = devicePoint(ev, false, size);
+        pressRef.current = press
+            ? { ...press, ...size, pointerId: ev.pointerId, clientX: ev.clientX, clientY: ev.clientY }
+            : null;
+        if (!press) return;
         ev.preventDefault();
-        // Capture the pointer: a drag that leaves the image still ends on
-        // it, so the swipe commits and the press ref never leaks.
+        // Capture only a press that landed on the bitmap. A press on the
+        // black bars must not steal the pointer from 恢复.
         try {
             ev.currentTarget.setPointerCapture(ev.pointerId);
         } catch {
             /* the gesture still works inside the image */
         }
-        pressRef.current = devicePoint(ev);
     };
 
     const onPointerUp = (ev: React.PointerEvent<HTMLImageElement>) => {
-        if (!controlling || !ev.isPrimary) return;
+        if (!controlling || ev.button !== 0) return;
         const press = pressRef.current;
+        if (!press || press.pointerId !== ev.pointerId) return;
         pressRef.current = null;
-        if (!press) return;
-        const end = devicePoint(ev);
-        if (!end) return;
-        const dx = end.x - press.x;
-        const dy = end.y - press.y;
-        if (Math.abs(dx) < ANDROID_TAP_SLOP_PX && Math.abs(dy) < ANDROID_TAP_SLOP_PX) {
-            void send({ action: 'tap', x: end.x, y: end.y });
-            return;
+        const end = devicePoint(ev, true, press);
+        if (end) {
+            const dx = ev.clientX - press.clientX;
+            const dy = ev.clientY - press.clientY;
+            if (Math.hypot(dx, dy) < ANDROID_TAP_SLOP_CSS) {
+                void send({ action: 'tap', x: end.x, y: end.y });
+            } else {
+                // Long drags as swipes: the slower the gesture, the longer the
+                // injection, so fling-like flicks stay flicks.
+                const duration = Math.min(2000, Math.max(120, end.at - press.at));
+                void send({ action: 'swipe', x1: press.x, y1: press.y, x2: end.x, y2: end.y, duration_ms: duration });
+            }
         }
-        // Long drags as swipes: the slower the gesture, the longer the
-        // injection, so fling-like flicks stay flicks.
-        const duration = Math.min(2000, Math.max(120, end.at - press.at));
-        void send({ action: 'swipe', x1: press.x, y1: press.y, x2: end.x, y2: end.y, duration_ms: duration });
+        paintHeld();
     };
 
+    const fitButton = expanded ? (
+        <button
+            type="button"
+            ref={restoreRef}
+            className="desktop-bot-android__fit is-restore"
+            data-testid="desktop-bot-android-restore"
+            aria-keyshortcuts="Escape"
+            onClick={restore}
+        >
+            <AndroidRestoreIcon />
+            {labels.restore}
+        </button>
+    ) : (
+        <button
+            type="button"
+            ref={expandRef}
+            className="desktop-bot-android__fit"
+            data-testid="desktop-bot-android-expand"
+            aria-label={labels.expand}
+            title={labels.expand}
+            onClick={enlarge}
+        >
+            <AndroidExpandIcon />
+        </button>
+    );
+
     return (
-        <div className="desktop-bot-android" data-testid="desktop-bot-android-screen">
+        <div ref={rootRef} className={'desktop-bot-android' + (expanded ? ' is-expanded' : '')} data-testid="desktop-bot-android-screen">
             <div className="desktop-bot-android__stage">
                 {frame ? (
-                    <img
-                        ref={imgRef}
-                        className={'desktop-bot-android__frame' + (controlling ? ' is-controlling' : '')}
-                        data-testid="desktop-bot-android-frame"
-                        src={frame}
-                        alt={labels.deviceFallback}
-                        onPointerDown={onPointerDown}
-                        onPointerUp={onPointerUp}
-                        onPointerCancel={() => { pressRef.current = null; }}
-                        draggable={false}
-                    />
+                    <div className={'desktop-bot-android__picture' + (stale ? ' is-stale' : '')}>
+                        <img
+                            ref={imgRef}
+                            className={'desktop-bot-android__frame' + (controlling ? ' is-controlling' : '')}
+                            data-testid="desktop-bot-android-frame"
+                            src={frame}
+                            alt={labels.deviceFallback}
+                            onPointerDown={onPointerDown}
+                            onPointerUp={onPointerUp}
+                            onPointerCancel={ev => {
+                                if (pressRef.current?.pointerId !== ev.pointerId) return;
+                                pressRef.current = null;
+                                paintHeld();
+                            }}
+                            onContextMenu={ev => {
+                                // Watch mode is a picture. While controlling, the
+                                // bitmap is a touch surface: the browser image
+                                // menu cancels the gesture that is still down.
+                                if (controlling) ev.preventDefault();
+                            }}
+                            draggable={false}
+                        />
+                        {fitButton}
+                    </div>
                 ) : (
-                    <div className="desktop-bot-android__loading" data-testid="desktop-bot-android-loading">
-                        <span className="desktop-bot-stage__loading-dot" aria-hidden="true" />
-                        {labels.fetching}
+                    <div className={'desktop-bot-android__picture is-empty' + (stale ? ' is-stale' : '')}>
+                        <div
+                            className="desktop-bot-android__loading"
+                            data-testid={stale ? 'desktop-bot-android-stale' : 'desktop-bot-android-loading'}
+                            role={stale ? 'status' : undefined}
+                        >
+                            {stale ? null : <span className="desktop-bot-stage__loading-dot" aria-hidden="true" />}
+                            {stale ? labels.stale : labels.fetching}
+                        </div>
+                        {expanded ? fitButton : null}
                     </div>
                 )}
             </div>
@@ -210,7 +498,10 @@ export function DesktopBotAndroidScreen({ botId, labels }: Props) {
                     aria-pressed={controlling}
                     disabled={stale && !frame}
                     title={controlling ? labels.controlling : labels.takeControl}
-                    onClick={() => setControlling(true)}
+                    onClick={() => {
+                        setControlling(true);
+                        if (!expanded) enlarge();
+                    }}
                 >
                     {controlling ? labels.controlling : labels.takeControl}
                 </button>
@@ -226,7 +517,7 @@ export function DesktopBotAndroidScreen({ botId, labels }: Props) {
                 {info.width > 0 && info.height > 0 ? (
                     <span className="desktop-bot-android__chip">{info.width}×{info.height}</span>
                 ) : null}
-                {stale ? (
+                {stale && frame ? (
                     <span className="desktop-bot-android__chip is-stale" data-testid="desktop-bot-android-stale" role="status">{labels.stale}</span>
                 ) : null}
             </div>

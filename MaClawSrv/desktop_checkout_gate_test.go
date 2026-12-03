@@ -2,8 +2,12 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
@@ -843,5 +847,78 @@ func TestProactiveScanClosesAwaitingEpisodeOnSuccessPage(t *testing.T) {
 	episode, ok := desktopPaymentEpisodeFor(scope)
 	if !ok || episode.State != desktopPaymentSucceeded {
 		t.Fatalf("proactive scan did not close the awaiting episode: %#v", episode)
+	}
+}
+
+func TestDesktopWindowLooksLikeBrowser(t *testing.T) {
+	cases := []struct {
+		title, class string
+		want         bool
+	}{
+		{"猕猴桃汁 - 京东", "chromium", true},
+		{"可口可乐 - item.jd.com - Chromium", "chromium-browser", true},
+		{"京东收银台 - Google Chrome", "google-chrome", true},
+		{"Mozilla Firefox", "firefox", true},
+		{"终端", "gnome-terminal", false},
+		{"文件管理器", "nautilus", false},
+		{"京东JD.COM官网 - Microsoft Edge", "msedge", true},
+	}
+	for _, c := range cases {
+		if got := desktopWindowLooksLikeBrowser(c.title, c.class); got != c.want {
+			t.Errorf("title=%q class=%q: got %v want %v", c.title, c.class, got, c.want)
+		}
+	}
+}
+
+// A takeover the person walks away from must not suppress the boundary
+// forever: past the verification grace the proactive scan re-fires the
+// handoff, inside the grace the honest verify path is undisturbed.
+// (bot2 2026-12-03: takeover 13:48, person left unpaid, resume 13:51, the
+// 立即支付 page never re-asked while the bot kept working it.)
+func TestAbandonedManualTakeoverRearmsAfterGrace(t *testing.T) {
+	oldLedger := desktopLedgerDir
+	ledgerDir := t.TempDir()
+	desktopLedgerDir = func() string { return ledgerDir }
+	t.Cleanup(func() { desktopLedgerDir = oldLedger })
+	scope := agentruntime.Scope{TenantID: "tenant-a", UserID: "alice", RunID: "run-rearm", InstanceID: "inst-rearm"}
+	desktopBeginManualPaymentEpisode(scope)
+	if desktopAbandonedManualTakeover(scope) {
+		t.Fatal("fresh episode must stay inside the verification grace")
+	}
+	// Age the episode past the grace. The store layer stamps UpdatedAt=now on
+	// every write, so the aging goes into the file directly.
+	episode, ok := desktopPaymentEpisodeFor(scope)
+	if !ok {
+		t.Fatal("episode missing")
+	}
+	episode.UpdatedAt = time.Now().Add(-(desktopTakeoverRearmGrace + time.Minute))
+	episode.CreatedAt = episode.UpdatedAt
+	writePaymentEpisodeAged(t, scope, episode)
+	if !desktopAbandonedManualTakeover(scope) {
+		t.Fatal("stale awaiting-manual episode should re-arm")
+	}
+	// Authorization (typed-confirmation) episodes never re-arm as takeover:
+	// their surface is the typed answer, not the person's hands.
+	episode.UserStep = desktopPaymentStepAuthorization
+	desktopStorePaymentEpisode(scope, episode)
+	if desktopAbandonedManualTakeover(scope) {
+		t.Fatal("authorization episode must not re-arm as a manual takeover")
+	}
+}
+
+// writePaymentEpisodeAged writes the episode file without the store layer's
+// UpdatedAt refresh, so a test can age an episode past the rearm grace.
+func writePaymentEpisodeAged(t *testing.T, scope agentruntime.Scope, episode desktopPaymentEpisode) {
+	t.Helper()
+	body, err := json.Marshal(episode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := desktopPaymentEpisodePath(desktopLedgerKey(scope))
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, body, 0o600); err != nil {
+		t.Fatal(err)
 	}
 }

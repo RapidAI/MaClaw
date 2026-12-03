@@ -215,11 +215,19 @@ function routineReask(text: string): boolean {
  * bubble sit after the bubble that was already on screen; only a newer say
  * stays under the transcript. A newer say that asks the person to choose
  * again is left out — they already answered in the chat.
+ * A run-result say whose run already has a transcript row is left out too:
+ * it is the same result the bubble shows, repeated (papers 2026-12-03).
  */
-export function placeChatSays(items: SaidItem[], botId: string, isPrimary: boolean, messages: Array<{ id: string; role: string; content?: string }>, ownChats?: string[], liveBots?: string[]): PlacedSays {
+export function placeChatSays(items: SaidItem[], botId: string, isPrimary: boolean, messages: Array<{ id: string; role: string; content?: string; runId?: string }>, ownChats?: string[], liveBots?: string[]): PlacedSays {
     const after = new Map<string, SaidItem[]>();
     const trailing: SaidItem[] = [];
+    const shownRuns = new Set(messages.map(message => (message.runId || '').trim()).filter(Boolean));
     const mine = saidForChat(items, botId, isPrimary, 0, ownChats, liveBots)
+        .filter(say => {
+            const key = String((say as { key?: string }).key || '');
+            if (!key.startsWith('run-result:')) return true;
+            return !shownRuns.has(key.slice('run-result:'.length).trim());
+        })
         .slice()
         .sort((a, b) => Date.parse(String(a.created_at || '')) - Date.parse(String(b.created_at || '')));
     const anchors = messages

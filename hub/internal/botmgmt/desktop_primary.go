@@ -19,6 +19,20 @@ type BotListItem struct {
 }
 
 // BotCrossNote is one message between bots of the same account. It is not a run.
+// cleanCrossArtifacts bounds sender-side path metadata carried by a note.
+func cleanCrossArtifacts(in []string) []string {
+	out := make([]string, 0, len(in))
+	for _, a := range in {
+		if a = strings.TrimSpace(a); a != "" && len(out) < 10 {
+			out = append(out, a)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 type BotCrossNote struct {
 	ID     string `json:"id"`
 	Owner  string `json:"owner"`
@@ -241,9 +255,10 @@ func (s *Service) PostBotCrossTalk(ctx context.Context, tenantID, userID, fromBo
 		if !botOwned(rec.Bots, userID, fromBotID) {
 			return BotCrossNote{}, ErrNotFound
 		}
-		if primaryBotID(rec, userID) != fromBotID {
-			return BotCrossNote{}, ErrNotPrimary
-		}
+		// Any of the owner's bots may hand work to a teammate or message it;
+		// the main bot organizes and reviews but is no longer a relay. The
+		// target is validated as a bot of the same owner below, and the
+		// assignment hop limit keeps delegation chains from looping.
 		target, rerr := resolveParticipantErr(rec, userID, in.Target)
 		if rerr != nil {
 			return BotCrossNote{}, rerr
@@ -255,7 +270,7 @@ func (s *Service) PostBotCrossTalk(ctx context.Context, tenantID, userID, fromBo
 			if kind == "delegate" {
 				topic = "task"
 			}
-			note, changed, err := s.reportLocked(&rec, userID, fromBotID, BotCrossNote{Target: target, Topic: topic, Text: firstNonEmptyString(strings.TrimSpace(in.Order), strings.TrimSpace(in.Text)), Key: in.Key})
+			note, changed, err := s.reportLocked(&rec, userID, fromBotID, BotCrossNote{Target: target, Topic: topic, Text: firstNonEmptyString(strings.TrimSpace(in.Order), strings.TrimSpace(in.Text)), Key: in.Key, Artifacts: in.Artifacts, Files: in.Files})
 			if err != nil || !changed {
 				return note, err
 			}
@@ -281,6 +296,8 @@ func (s *Service) PostBotCrossTalk(ctx context.Context, tenantID, userID, fromBo
 			Kind:      kind,
 			Text:      strings.TrimSpace(in.Text),
 			Order:     strings.TrimSpace(in.Order),
+			Artifacts: cleanCrossArtifacts(in.Artifacts),
+			Files:     cleanMailFiles(in.Files),
 			CreatedAt: s.now().UTC().Format(time.RFC3339),
 		}
 		proto, err := assignmentProtocol(rec.CrossNotes, BotCrossNote{ParentID: in.ParentID, ReplyTo: in.ReplyTo})
@@ -534,26 +551,94 @@ func (s *Service) ClaimBotCrossStart(ctx context.Context, tenantID, userID, botI
 	botID = strings.TrimSpace(botID)
 	noteID = strings.TrimSpace(noteID)
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	rec, err := s.loadForUser(ctx, tenantID, userID)
 	if err != nil {
+		s.mu.Unlock()
 		return BotCrossNote{}, false, err
 	}
 	note := findCrossNote(rec.CrossNotes, noteID)
 	if note == nil || note.Owner != userID || note.Kind != "delegate" || note.Target != botID {
+		s.mu.Unlock()
 		return BotCrossNote{}, false, ErrNotFound
 	}
 	now := s.now()
 	// Hub's dispatcher started it (bot_dispatch.go): the client only views.
 	if strings.TrimSpace(note.RunID) != "" || note.StartedBy == "hub" || crossClaimFresh(note.StartedAt, now) {
-		return *note, false, nil
+		out := *note
+		s.mu.Unlock()
+		return out, false, nil
 	}
-	note.StartedAt = now.UTC().Format(time.RFC3339)
+	stamp := now.UTC().Format(time.RFC3339)
+	note.StartedAt = stamp
 	note.RunID = ""
 	if err := s.save(ctx, tenantID, rec); err != nil {
+		s.mu.Unlock()
 		return BotCrossNote{}, false, err
 	}
-	return *note, true, nil
+	claimed := *note
+	bots := append([]Bot(nil), rec.Bots...)
+	s.mu.Unlock()
+
+	// A person-confirmed delegate does not pass through Hub's dispatcher, so
+	// this claim is the last point that can still make the receiver's files
+	// local. Copy them before the GUI admits the order; otherwise an Android
+	// or isolated bot would try to open a path from the sender's desktop.
+	if len(claimed.Files) > 0 {
+		var target Bot
+		for _, bot := range bots {
+			if bot.ID == claimed.Target && bot.OwnerUserID == userID {
+				target = bot
+				break
+			}
+		}
+		if target.ID == "" {
+			s.clearBotCrossClaim(tenantID, userID, botID, noteID, stamp)
+			return claimed, false, ErrNotFound
+		}
+		files, prepErr := s.prepareDelegateFiles(ctx, tenantID, userID, target, claimed)
+		if prepErr != nil {
+			s.clearBotCrossClaim(tenantID, userID, botID, noteID, stamp)
+			return claimed, false, fmt.Errorf("delegated files were not copied to the receiver desktop: %w", prepErr)
+		}
+		body := delegateSharedDesktopCleanup(strings.TrimSpace(firstNonEmptyString(claimed.Order, claimed.Text)))
+		rewritten := delegateFilesBrief(body, files, claimed.Artifacts)
+		if strings.TrimSpace(claimed.Order) != "" {
+			claimed.Order = rewritten
+		} else {
+			claimed.Text = rewritten
+		}
+		s.mu.Lock()
+		if rec, err := s.loadForUser(ctx, tenantID, userID); err == nil {
+			if stored := findCrossNote(rec.CrossNotes, noteID); stored != nil && stored.Target == botID && stored.StartedAt == stamp && strings.TrimSpace(stored.RunID) == "" {
+				if strings.TrimSpace(stored.Order) != "" {
+					stored.Order = rewritten
+				} else {
+					stored.Text = rewritten
+				}
+				_ = s.save(ctx, tenantID, rec)
+			}
+		}
+		s.mu.Unlock()
+	}
+	return claimed, true, nil
+}
+
+// clearBotCrossClaim releases a GUI claim when file preparation failed before
+// any run started. Without this the freshness window would make the person
+// wait minutes before retrying a fixed transfer.
+func (s *Service) clearBotCrossClaim(tenantID, userID, botID, noteID, stamp string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, err := s.loadForUser(ctx, tenantID, userID)
+	if err != nil {
+		return
+	}
+	if note := findCrossNote(rec.CrossNotes, noteID); note != nil && note.Target == botID && note.StartedAt == stamp && strings.TrimSpace(note.RunID) == "" {
+		note.StartedAt = ""
+		_ = s.save(ctx, tenantID, rec)
+	}
 }
 
 // NoteBotCrossRun stores the admitted run on a claim this target already won.
