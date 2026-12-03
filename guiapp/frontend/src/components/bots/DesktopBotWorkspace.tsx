@@ -113,6 +113,9 @@ import {
     SendDesktopBotTaskTo,
     ShowItemInFolder,
     SetDesktopBotControl,
+    GetDesktopEnvStatus,
+    DesktopBotIOSSimulatorFrame,
+    DesktopBotIOSSimulatorInput,
     WatchDesktopBot,
     WakeDesktopBot,
 } from '../../../wailsjs/go/main/App';
@@ -4193,6 +4196,23 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
     // A phone or tablet bot shows its own device: the 电脑 tab reads 手机/平板
     // and the picture is a polled screencap, not the noVNC stage.
     const selectedAndroid = isAndroidDesktopType(selected?.desktopType);
+    const [iosSimReason, setIosSimReason] = useState('');
+    useEffect(() => {
+        if (screenPickNow !== 'ios-simulator') return;
+        let alive = true;
+        void GetDesktopEnvStatus().then(status => {
+            if (!alive) return;
+            const reason = String(status?.sim_reason || '');
+            if (status?.os && status.os !== 'darwin') {
+                setIosSimReason(reason || 'iOS Simulator is a macOS-only desktop environment target.');
+                return;
+            }
+            setIosSimReason(status?.sim_ready ? '' : (reason || 'iOS Simulator is not ready. Install Xcode and boot a device.'));
+        }).catch(err => {
+            if (alive) setIosSimReason(err instanceof Error ? err.message : String(err));
+        });
+        return () => { alive = false; };
+    }, [screenPickNow]);
     const selectedDeviceTab = desktopDeviceTabOf(selected?.desktopType);
     const deviceTabLabel = deviceWordOf(selected, text);
     // The workspace lede names the device the MBots live on. When every bot
@@ -9749,6 +9769,13 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                                     className={screenPickNow === 'mine' ? 'is-selected' : ''}
                                     onClick={() => chooseScreen('mine')}
                                 >{text.myDesktop}</button>
+                                <button
+                                    type="button"
+                                    aria-pressed={screenPickNow === 'ios-simulator'}
+                                    data-testid="desktop-screen-ios-simulator"
+                                    className={screenPickNow === 'ios-simulator' ? 'is-selected' : ''}
+                                    onClick={() => chooseScreen('ios-simulator')}
+                                >iOS Simulator</button>
                                 {bots.filter(bot => desktopModeOf(bot.desktopMode) !== 'none').map(bot => {
                                     const shared = screensForMode[bot.id]?.mode !== 'isolated';
                                     return (
@@ -9780,6 +9807,23 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                                         <p className="desktop-bot-sleep__error" data-testid="desktop-bot-wake-failed" role="alert">{text.wakeFailed(deviceTabLabel)}{wakeByBot[selected.id]?.reason}</p>
                                     ) : null}
                                 </div>
+                            ) : screenPickNow === 'ios-simulator' && selected ? (
+                                <DesktopBotAndroidScreen
+                                    botId={selected.id}
+                                    reason={iosSimReason}
+                                    loadFrame={DesktopBotIOSSimulatorFrame}
+                                    sendInput={DesktopBotIOSSimulatorInput}
+                                    labels={{
+                                        fetching: text.androidFetching,
+                                        stale: text.androidStale,
+                                        deviceFallback: 'iOS Simulator',
+                                        viewOnly: text.viewOnly,
+                                        takeControl: text.takeControl,
+                                        controlling: text.androidControlling,
+                                        back: text.androidBack,
+                                        home: text.androidHome,
+                                    }}
+                                />
                             ) : selectedAndroid ? (
                                 <DesktopBotAndroidScreen
                                     botId={selected.id}

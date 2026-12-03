@@ -170,6 +170,24 @@ func TestCodeSpendsOnceAndBindsAccount(t *testing.T) {
 	}
 }
 
+func TestEnqueueDoesNotTakeAFreeSeat(t *testing.T) {
+	lock := NewLocker(PlatformPolicy{OS: "linux", InteractiveSessions: 2})
+	hold, err := lock.Enqueue("alice", "carol", "foreground", "bot-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hold.BotID != "" || lock.Occupied() {
+		t.Fatalf("refused launch must not occupy, hold %+v occupied %v", hold, lock.Occupied())
+	}
+	if depth := lock.QueueDepth("alice", "carol", "foreground"); depth != 1 {
+		t.Fatalf("waiter missing, depth %d", depth)
+	}
+	taken, granted, err := lock.Acquire("alice", "console", "1", "bot-2")
+	if err != nil || !granted || taken.BotID != "bot-2" {
+		t.Fatalf("free console must still attach, %+v granted %v err %v", taken, granted, err)
+	}
+}
+
 func stringsLower(s string) string {
 	out := make([]byte, len(s))
 	for i := 0; i < len(s); i++ {

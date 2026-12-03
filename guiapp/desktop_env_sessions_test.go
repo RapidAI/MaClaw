@@ -2,17 +2,21 @@ package guiapp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/RapidAI/CodeClaw/corelib/desktopenv"
 )
 
 type fakeSessionHost struct {
-	seats    []osSession
-	launched []string
-	attached []string
-	can      bool
+	seats     []osSession
+	launched  []string
+	attached  []string
+	can       bool
 	launchErr error
 }
 
@@ -39,7 +43,7 @@ func (h *fakeSessionHost) CanLaunchSeparateUsers() bool { return h.can }
 
 func TestPrepareAttachesExistingSession(t *testing.T) {
 	host := &fakeSessionHost{
-		can: true,
+		can:   true,
 		seats: []osSession{{ID: "7", User: "alice", State: "active", Graphical: true, Current: true}},
 	}
 	app := &App{}
@@ -210,3 +214,189 @@ func TestLaunchFailureQueues(t *testing.T) {
 		t.Fatalf("failed launch should queue %+v granted %v err %v", attach, granted, err)
 	}
 }
+
+func TestHubAccountIsNotAnOSUser(t *testing.T) {
+	host := &fakeSessionHost{
+		can:   true,
+		seats: []osSession{{ID: "1", User: "console", State: "active", Graphical: true, Current: true}},
+	}
+	app := &App{}
+	svc := app.desktopEnv()
+	svc.lock = desktopenv.NewLocker(desktopenv.PlatformPolicy{OS: "linux", InteractiveSessions: 2})
+	svc.sessions = newDesktopSessionBook(host)
+	body := strings.NewReader(`{"user_id":"alice@example.com","bot_id":"bot-1"}`)
+	req := httptest.NewRequest(http.MethodPost, "/v1/desktops/session", body)
+	rec := httptest.NewRecorder()
+
+	svc.handleSession(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
+	}
+	var out map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out["attach_mode"] != attachModeAttached || out["os_user"] != "console" || out["os_session"] != "1" {
+		t.Fatalf("hub account must attach the console, got %s", rec.Body.String())
+	}
+	if len(host.launched) != 0 {
+		t.Fatalf("must not launch the MaClaw account as an OS user, launched %v", host.launched)
+	}
+}
+
+func TestReleaseFreesAttachedSeat(t *testing.T) {
+	host := &fakeSessionHost{
+		seats: []osSession{{ID: "1", User: "alice", State: "active", Graphical: true, Current: true}},
+	}
+	app := &App{}
+	svc := app.desktopEnv()
+	svc.lock = desktopenv.NewLocker(desktopenv.PlatformPolicy{OS: "windows", Edition: "Home", InteractiveSessions: 1})
+	svc.sessions = newDesktopSessionBook(host)
+	if _, _, granted, err := svc.prepare(context.Background(), "acct", "alice", "bot-1"); err != nil || !granted {
+		t.Fatal(err, granted)
+	}
+	queued, _, granted, err := svc.prepare(context.Background(), "acct", "alice", "bot-2")
+	if err != nil || granted || queued.Mode != attachModeQueued {
+		t.Fatalf("second bot should queue before release %+v granted %v err %v", queued, granted, err)
+	}
+	if _, released := svc.releaseBot("bot-1"); !released {
+		t.Fatal("bot-1 was not released")
+	}
+	again, _, granted, err := svc.prepare(context.Background(), "acct", "alice", "bot-2")
+	if err != nil || !granted || again.Mode != attachModeAttached {
+		t.Fatalf("released seat must attach again %+v granted %v err %v", again, granted, err)
+	}
+}
+
+func TestSnapshotReportsAttachedSeat(t *testing.T) {
+	host := &fakeSessionHost{
+		can:   true,
+		seats: []osSession{{ID: "7", User: "alice", State: "active", Graphical: true, Current: true}},
+	}
+	app := &App{}
+	svc := app.desktopEnv()
+	svc.lock = desktopenv.NewLocker(desktopenv.PlatformPolicy{OS: "linux", InteractiveSessions: 2})
+	svc.sessions = newDesktopSessionBook(host)
+	if _, _, granted, err := svc.prepare(context.Background(), "acct", "alice", "bot-1"); err != nil || !granted {
+		t.Fatal(err, granted)
+	}
+
+	snap := svc.snapshot()
+	if snap.SessionUser != "alice" || snap.SessionID != "7" || snap.AttachMode != attachModeAttached {
+		t.Fatalf("tools page must show the attached seat, got %+v", snap)
+	}
+	if snap.QueueReason != "" {
+		t.Fatalf("attached seat must not carry a queue reason, got %q", snap.QueueReason)
+	}
+}
+
+func TestFailedLaunchDoesNotOccupyConsole(t *testing.T) {
+	host := &fakeSessionHost{
+		can:       true,
+		launchErr: errors.New("user is not logged on"),
+		seats:     []osSession{{ID: "1", User: "alice", State: "active", Graphical: true, Current: true}},
+	}
+	app := &App{}
+	svc := app.desktopEnv()
+	svc.lock = desktopenv.NewLocker(desktopenv.PlatformPolicy{OS: "linux", InteractiveSessions: 2})
+	svc.sessions = newDesktopSessionBook(host)
+
+	queued, _, granted, err := svc.prepare(context.Background(), "acct", "carol", "bot-1")
+	if err != nil || granted || queued.Mode != attachModeQueued {
+		t.Fatalf("carol %+v granted %v err %v", queued, granted, err)
+	}
+	if svc.lock.Occupied() {
+		t.Fatal("queued launch occupied a seat")
+	}
+	attached, _, granted, err := svc.prepare(context.Background(), "acct", "alice", "bot-2")
+	if err != nil || !granted || attached.Mode != attachModeAttached || attached.Session.ID != "1" {
+		t.Fatalf("console must stay attachable %+v granted %v err %v", attached, granted, err)
+	}
+}
+
+func TestHomeDoesNotGiveForeignUserTheFreeConsole(t *testing.T) {
+	host := &fakeSessionHost{
+		can:   false,
+		seats: []osSession{{ID: "1", User: "alice", State: "active", Graphical: true, Current: true}},
+	}
+	app := &App{}
+	svc := app.desktopEnv()
+	svc.lock = desktopenv.NewLocker(desktopenv.PlatformPolicy{OS: "windows", Edition: "Home", InteractiveSessions: 1})
+	svc.sessions = newDesktopSessionBook(host)
+
+	queued, _, granted, err := svc.prepare(context.Background(), "acct", "bob", "bot-2")
+	if err != nil || granted || queued.Mode != attachModeQueued {
+		t.Fatalf("foreign %+v granted %v err %v", queued, granted, err)
+	}
+	if svc.lock.Occupied() {
+		t.Fatal("foreign queue occupied the console")
+	}
+	owner, _, granted, err := svc.prepare(context.Background(), "acct", "alice", "bot-1")
+	if err != nil || !granted || owner.Mode != attachModeAttached || owner.Session.ID != "1" {
+		t.Fatalf("owner console must attach %+v granted %v err %v", owner, granted, err)
+	}
+}
+
+func TestSnapshotReportsQueueReason(t *testing.T) {
+	host := &fakeSessionHost{can: true, launchErr: errors.New("user is not logged on")}
+	app := &App{}
+	svc := app.desktopEnv()
+	svc.lock = desktopenv.NewLocker(desktopenv.PlatformPolicy{OS: "linux", InteractiveSessions: 2})
+	svc.sessions = newDesktopSessionBook(host)
+	if _, _, granted, err := svc.prepare(context.Background(), "acct", "carol", "bot-1"); err != nil || granted {
+		t.Fatal(err, granted)
+	}
+
+	snap := svc.snapshot()
+	if snap.AttachMode != attachModeQueued || snap.QueueReason == "" || snap.SessionUser != "carol" {
+		t.Fatalf("queued launch must stay visible, got %+v", snap)
+	}
+}
+
+func TestQueueNoteDoesNotReplaceHeldSeat(t *testing.T) {
+	host := &fakeSessionHost{
+		can:       true,
+		launchErr: errors.New("user is not logged on"),
+		seats:     []osSession{{ID: "1", User: "alice", State: "active", Graphical: true, Current: true}},
+	}
+	app := &App{}
+	svc := app.desktopEnv()
+	svc.lock = desktopenv.NewLocker(desktopenv.PlatformPolicy{OS: "linux", InteractiveSessions: 2})
+	svc.sessions = newDesktopSessionBook(host)
+
+	if _, _, granted, err := svc.prepare(context.Background(), "acct", "alice", "bot-1"); err != nil || !granted {
+		t.Fatal(err, granted)
+	}
+	queued, _, granted, err := svc.prepare(context.Background(), "acct", "carol", "bot-2")
+	if err != nil || granted || queued.Mode != attachModeQueued {
+		t.Fatalf("carol %+v granted %v err %v", queued, granted, err)
+	}
+	seat, mode, reason, ok := svc.sessions.status()
+	if !ok || seat.User != "alice" || seat.ID != "1" || mode != attachModeAttached {
+		t.Fatalf("held seat overwritten by queue, got %+v mode %q ok %v", seat, mode, ok)
+	}
+	if reason == "" {
+		t.Fatal("queue reason should stay visible beside the held seat")
+	}
+	got := svc.heldSession("acct", "bot-2")
+	if got.User == "carol" || got.ID == "foreground" {
+		t.Fatalf("waiter must not receive the frame session, got %+v", got)
+	}
+}
+
+func TestParseShowSessionIgnoresListColumnShift(t *testing.T) {
+	// list-sessions field 3 is the UID, not the user. show-session Name= is the user.
+	raw := "Id=c2\nName=alice\nState=active\nType=wayland\nDisplay=:0\n"
+	seat := parseShowSession("c2", raw, "c2")
+	if seat.User != "alice" || seat.ID != "c2" || !seat.Graphical || !seat.Current || seat.State != "active" {
+		t.Fatalf("show-session %+v", seat)
+	}
+	if !sessionIDToken("c2") || sessionIDToken("1000") == false || sessionIDToken("alice") {
+		t.Fatal("session id token")
+	}
+	if got := parseShowSession("1", "Id=1\nName=\nState=active\n", ""); got.ID != "" {
+		t.Fatalf("missing name must not invent a user, got %+v", got)
+	}
+}
+

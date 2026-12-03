@@ -18,6 +18,10 @@ type DesktopEnvStatus = {
     sessions?: number;
     error?: string;
     gap?: string;
+    simulator?: string;
+    sim_udid?: string;
+    sim_ready?: boolean;
+    sim_reason?: string;
     session_user?: string;
     session_id?: string;
     attach_mode?: string;
@@ -177,7 +181,7 @@ export function DesktopEnvPanel({ lang, onBack }: { lang: string; onBack: () => 
                     {status.occupied ? ` ${tailText(lang, 'Held by', '占用者')} ${status.holder || '—'}` : ''}
                     {status.queue ? ` ${tailText(lang, 'Waiting', '排队')} ${status.queue}` : ''}
                 </p>
-                {status.occupied || status.queue || status.attach_mode === 'queued' ? (
+                {status.occupied || status.queue || status.attach_mode ? (
                     <p className="utilities-page__subtitle" data-testid="desktop-env-session">
                         {status.session_user ? `${tailText(lang, 'System user', '系统用户')} ${status.session_user}` : ''}
                         {status.session_id ? ` ${tailText(lang, 'Session', '会话')} ${status.session_id}` : ''}
@@ -186,6 +190,11 @@ export function DesktopEnvPanel({ lang, onBack }: { lang: string; onBack: () => 
                     </p>
                 ) : null}
                 {status.gap ? <p className="utilities-page__subtitle" data-testid="desktop-env-gap">{status.gap}</p> : null}
+                <p className="utilities-page__subtitle" data-testid="desktop-env-simulator">
+                    {status.sim_ready
+                        ? `${tailText(lang, 'iOS Simulator', 'iOS 模拟器')} ${status.simulator || status.sim_udid || ''}`
+                        : (status.sim_reason || tailText(lang, 'iOS Simulator is not ready. Install Xcode, then open Simulator and boot a device.', 'iOS 模拟器还不可用。请安装 Xcode，打开 Simulator 并启动一台设备。'))}
+                </p>
             </section>
         </div>
     );

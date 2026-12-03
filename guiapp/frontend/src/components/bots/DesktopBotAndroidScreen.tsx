@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { DesktopBotAndroidInput, DesktopBotDesktopFrame } from '../../../wailsjs/go/main/App';
+import { DesktopBotAndroidInput, DesktopBotDesktopFrame, DesktopBotIOSSimulatorFrame, DesktopBotIOSSimulatorInput } from '../../../wailsjs/go/main/App';
 
 // DesktopBotAndroidScreen is the 电脑-tab viewer of a phone or tablet bot.
 // A redroid container has no browser page to stream (no noVNC, no h264), so
@@ -39,9 +39,15 @@ export const ANDROID_FRAME_MISS_BEFORE_STALE = 2;
 // more becomes a swipe from start to end.
 const ANDROID_TAP_SLOP_PX = 12;
 
+type FrameSource = (botId: string) => Promise<{ desktop_state?: string; image_base64?: string; mime?: string; device_name?: string; width?: number; height?: number }>;
+type InputSource = (botId: string, input: Record<string, unknown>) => Promise<unknown>;
+
 type Props = {
     botId: string;
     labels: AndroidScreenLabels;
+    loadFrame?: FrameSource;
+    sendInput?: InputSource;
+    reason?: string;
 };
 
 type FrameInfo = {
@@ -52,7 +58,9 @@ type FrameInfo = {
 
 type PointerSample = { x: number; y: number; at: number };
 
-export function DesktopBotAndroidScreen({ botId, labels }: Props) {
+export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, reason }: Props) {
+    const readFrame = loadFrame || DesktopBotDesktopFrame;
+    const writeInput = sendInput || DesktopBotAndroidInput;
     const [frame, setFrame] = useState('');
     const [info, setInfo] = useState<FrameInfo>({ deviceName: '', width: 0, height: 0 });
     const [stale, setStale] = useState(false);
@@ -79,7 +87,7 @@ export function DesktopBotAndroidScreen({ botId, labels }: Props) {
             if (pending || document.hidden) return;
             pending = true;
             try {
-                const out = await DesktopBotDesktopFrame(botId);
+                const out = await readFrame(botId);
                 if (!alive || gen !== genRef.current) return;
                 if (String(out?.desktop_state || '') !== 'running' || !out?.image_base64) {
                     // asleep keeps the workspace's sleep card; an empty body
@@ -112,7 +120,7 @@ export function DesktopBotAndroidScreen({ botId, labels }: Props) {
             window.clearInterval(timer);
             document.removeEventListener('visibilitychange', onVisible);
         };
-    }, [botId]);
+    }, [botId, readFrame]);
 
     // Client point → device pixel. The frame is drawn object-fit:contain, so
     // the letterbox offsets count in: a click on black sends nothing.
@@ -133,7 +141,7 @@ export function DesktopBotAndroidScreen({ botId, labels }: Props) {
 
     const send = async (input: Record<string, unknown>) => {
         try {
-            await DesktopBotAndroidInput(botId, input);
+            await writeInput(botId, input);
         } catch {
             // One lost touch is not a state change; the next one retries.
         }
@@ -189,7 +197,7 @@ export function DesktopBotAndroidScreen({ botId, labels }: Props) {
                 ) : (
                     <div className="desktop-bot-android__loading" data-testid="desktop-bot-android-loading">
                         <span className="desktop-bot-stage__loading-dot" aria-hidden="true" />
-                        {labels.fetching}
+                        {reason || labels.fetching}
                     </div>
                 )}
             </div>

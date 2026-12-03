@@ -72,6 +72,8 @@ func listUnixSessions(ctx context.Context) ([]osSession, error) {
 }
 
 func listLoginctlSessions(ctx context.Context) ([]osSession, error) {
+	// list-sessions is not a stable column layout: UID sits where a parser
+	// would read the user name. show-session is the machine-readable form.
 	cmd := exec.CommandContext(ctx, "loginctl", "list-sessions", "--no-legend")
 	out, err := cmd.Output()
 	if err != nil {
@@ -80,12 +82,12 @@ func listLoginctlSessions(ctx context.Context) ([]osSession, error) {
 	var seats []osSession
 	for _, line := range strings.Split(string(out), "\n") {
 		fields := strings.Fields(line)
-		if len(fields) < 3 {
+		if len(fields) < 1 || !sessionIDToken(fields[0]) {
 			continue
 		}
-		seat := osSession{ID: fields[0], User: fields[2], State: "active", Graphical: true}
-		if len(fields) >= 4 {
-			seat.State = strings.ToLower(fields[3])
+		seat := showUnixSession(ctx, fields[0])
+		if seat.ID == "" {
+			continue
 		}
 		seats = append(seats, seat)
 	}
@@ -93,6 +95,15 @@ func listLoginctlSessions(ctx context.Context) ([]osSession, error) {
 		return listUnixFallback()
 	}
 	return seats, nil
+}
+
+func showUnixSession(ctx context.Context, id string) osSession {
+	cmd := exec.CommandContext(ctx, "loginctl", "show-session", id, "-p", "Id", "-p", "Name", "-p", "State", "-p", "Type", "-p", "Display")
+	out, err := cmd.Output()
+	if err != nil {
+		return osSession{}
+	}
+	return parseShowSession(id, string(out), os.Getenv("XDG_SESSION_ID"))
 }
 
 func listUnixFallback() ([]osSession, error) {
