@@ -90,6 +90,9 @@ func (s *desktopEnvService) disable(ctx context.Context) error {
 	link := s.link
 	s.link = nil
 	holds := s.lock.ReleaseAll()
+	if s.sessions != nil {
+		s.sessions.clear()
+	}
 	s.mu.Unlock()
 	if link != nil {
 		link.stop()
@@ -365,13 +368,18 @@ func (s *desktopEnvService) handleSession(w http.ResponseWriter, r *http.Request
 	if account == "" {
 		account = strings.TrimSpace(in.UserID)
 	}
-	session := currentInteractiveSession()
-	s.mu.Lock()
-	hold, granted, err := s.lock.Acquire(account, session.User, session.ID, botID)
-	s.mu.Unlock()
+	wantUser := strings.TrimSpace(in.UserID)
+	attach, hold, granted, err := s.prepare(r.Context(), account, wantUser, botID)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusConflict)
 		return
+	}
+	session := interactiveSession{User: attach.Session.User, ID: attach.Session.ID}
+	if session.User == "" {
+		session.User = hold.User
+	}
+	if session.ID == "" {
+		session.ID = hold.Session
 	}
 	s.mu.Lock()
 	addr := ""
@@ -395,6 +403,12 @@ func (s *desktopEnvService) handleSession(w http.ResponseWriter, r *http.Request
 		"occupied":       !granted,
 		"holder":         hold.BotID,
 		"queue":          s.lock.QueueDepth(account, session.User, session.ID),
+		"os_user":        session.User,
+		"os_session":     session.ID,
+		"attach_mode":    attach.Mode,
+		"queue_reason":   attach.Reason,
+		"browser_use":    "computer-use",
+		"computer_use":   true,
 	})
 }
 

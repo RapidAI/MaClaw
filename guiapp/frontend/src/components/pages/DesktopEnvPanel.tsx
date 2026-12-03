@@ -18,6 +18,10 @@ type DesktopEnvStatus = {
     sessions?: number;
     error?: string;
     gap?: string;
+    session_user?: string;
+    session_id?: string;
+    attach_mode?: string;
+    queue_reason?: string;
 };
 
 type DesktopEnvApp = {
@@ -173,6 +177,14 @@ export function DesktopEnvPanel({ lang, onBack }: { lang: string; onBack: () => 
                     {status.occupied ? ` ${tailText(lang, 'Held by', '占用者')} ${status.holder || '—'}` : ''}
                     {status.queue ? ` ${tailText(lang, 'Waiting', '排队')} ${status.queue}` : ''}
                 </p>
+                {status.occupied || status.queue || status.attach_mode === 'queued' ? (
+                    <p className="utilities-page__subtitle" data-testid="desktop-env-session">
+                        {status.session_user ? `${tailText(lang, 'System user', '系统用户')} ${status.session_user}` : ''}
+                        {status.session_id ? ` ${tailText(lang, 'Session', '会话')} ${status.session_id}` : ''}
+                        {status.attach_mode ? ` ${status.attach_mode}` : ''}
+                        {status.queue_reason ? ` ${status.queue_reason}` : ''}
+                    </p>
+                ) : null}
                 {status.gap ? <p className="utilities-page__subtitle" data-testid="desktop-env-gap">{status.gap}</p> : null}
             </section>
         </div>

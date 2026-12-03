@@ -39,6 +39,10 @@ type DesktopEnvStatus struct {
 	Error       string `json:"error,omitempty"`
 	FrameURL    string `json:"frame_url,omitempty"`
 	Gap         string `json:"gap,omitempty"`
+	SessionUser string `json:"session_user,omitempty"`
+	SessionID   string `json:"session_id,omitempty"`
+	AttachMode  string `json:"attach_mode,omitempty"`
+	QueueReason string `json:"queue_reason,omitempty"`
 }
 
 type desktopEnvPrefs struct {
@@ -54,9 +58,10 @@ type desktopEnvService struct {
 	ln     net.Listener
 	server *http.Server
 	link   *edgelinkRunner
-	lock   *desktopenv.Locker
-	policy desktopenv.PlatformPolicy
-	input  guiautomation.InputSimulator
+	lock     *desktopenv.Locker
+	policy   desktopenv.PlatformPolicy
+	sessions *desktopSessionBook
+	input    guiautomation.InputSimulator
 	token   string
 	tickets map[string]time.Time
 	creds   edgelink.Credentials
@@ -73,11 +78,12 @@ func (a *App) desktopEnv() *desktopEnvService {
 	a.desktopEnvOnce.Do(func() {
 		policy := detectDesktopEnvPolicy()
 		svc := &desktopEnvService{
-			app:    a,
-			lock:   desktopenv.NewLocker(policy),
-			policy: policy,
-			input:  guiautomation.NewInputSimulator(),
-			status: desktopenv.StatusOffline,
+			app:      a,
+			lock:     desktopenv.NewLocker(policy),
+			policy:   policy,
+			sessions: newDesktopSessionBook(platformSessionHost()),
+			input:    guiautomation.NewInputSimulator(),
+			status:   desktopenv.StatusOffline,
 		}
 		svc.load()
 		a.desktopEnvSvc = svc
@@ -113,6 +119,17 @@ func (a *App) SetDesktopEnvEnabled(enabled bool, hubURL, code string) (DesktopEn
 	return svc.snapshot(), nil
 }
 
+func firstHoldBot(lock *desktopenv.Locker) string {
+	if lock == nil {
+		return ""
+	}
+	holds := lock.Holds()
+	if len(holds) == 0 {
+		return ""
+	}
+	return holds[0].BotID
+}
+
 func (s *desktopEnvService) snapshot() DesktopEnvStatus {
 	if s == nil {
 		return DesktopEnvStatus{Status: desktopenv.StatusOffline}
@@ -132,12 +149,24 @@ func (s *desktopEnvService) snapshot() DesktopEnvStatus {
 		NodeID:     s.creds.NodeID,
 		Online:     s.link != nil && s.link.online(),
 		Occupied:   s.lock.Occupied(),
+		Holder:     firstHoldBot(s.lock),
+		Queue:      s.lock.Waiting(),
 		Mode:       s.policy.Mode(),
 		OS:         s.policy.OS,
 		Edition:    s.policy.Edition,
 		Sessions:   s.policy.InteractiveSessions,
 		Error:      s.errText,
-		Gap:        "OS session launch is not implemented; occupancy queues on one interactive session.",
+	}
+	if s.sessions != nil {
+		if seat, mode, reason, ok := s.sessions.status(); ok {
+			out.SessionUser = seat.User
+			out.SessionID = seat.ID
+			out.AttachMode = mode
+			out.QueueReason = reason
+			if reason != "" && !s.policy.ParallelSessions() {
+				out.Gap = reason
+			}
+		}
 	}
 	if s.link != nil && s.link.online() && s.lock.Occupied() {
 		out.Status = desktopenv.StatusOccupied
