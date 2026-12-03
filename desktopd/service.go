@@ -5,6 +5,7 @@
 package desktopd
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -69,6 +70,14 @@ type Service struct {
 	// It is not Run: redroid adb must not be recorded as a docker argv, and
 	// Linux desktop tests that stub Run must not see adb.
 	RunHost Runner
+	// RunHostBytes runs a host binary and returns stdout only. Nil uses
+	// defaultRunBinaryBytes. Screencap must use this: RunHost is text, and
+	// defaultRunBinary merges stderr then TrimSpace, which corrupts a PNG.
+	RunHostBytes func(ctx context.Context, args ...string) ([]byte, string, error)
+	// adbSerialMu guards adbSerials. One mutex per adb serial keeps a GUI
+	// screencap from overlapping a Computer Use screencap on that device.
+	adbSerialMu sync.Mutex
+	adbSerials  map[string]*sync.Mutex
 	// FDroidCacheDir holds the verified official F-Droid APK. Empty uses
 	// "data". The APK is never committed; a cache hit is hashed again.
 	FDroidCacheDir string
@@ -871,6 +880,11 @@ func (s *Service) CaptureShot(ctx context.Context, tenantID, userID, display, na
 	if err != nil {
 		return desktop.Shot{}, "", err
 	}
+	// A phone or tablet has no X display. Computer Use and the GUI poll
+	// both screencap this serial; the lock is inside the capture.
+	if shot, ok, shotErr := s.captureAndroidShot(ctx, spec, opts); ok || shotErr != nil {
+		return shot, "", shotErr
+	}
 	if display, err = s.specDisplay(ctx, spec, display); err != nil {
 		return desktop.Shot{}, "", err
 	}
@@ -1506,6 +1520,35 @@ func defaultRunBinary(ctx context.Context, name string, args []string) (string, 
 		return text, fmt.Errorf("%w: %s", ErrDocker, text)
 	}
 	return text, nil
+}
+
+// defaultRunBinaryBytes keeps stdout in its own buffer. stderr is text for
+// the error and is never appended to stdout. The bytes are not TrimSpace'd:
+// a PNG or JPEG may legally end in 0x09/0x0a/0x0d/0x20.
+func defaultRunBinaryBytes(ctx context.Context, name string, args []string) ([]byte, string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if strings.TrimSpace(name) == "" || strings.ContainsAny(name, " \t\r\n\x00") {
+		return nil, "", fmt.Errorf("%w: host command is invalid", ErrInvalid)
+	}
+	cmd := exec.CommandContext(ctx, name, args...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	raw := append([]byte(nil), stdout.Bytes()...)
+	errText := strings.TrimSpace(stderr.String())
+	if ctx.Err() != nil {
+		return nil, errText, fmt.Errorf("%w: %w", ErrDocker, ctx.Err())
+	}
+	if err != nil {
+		if errText == "" {
+			errText = err.Error()
+		}
+		return nil, errText, fmt.Errorf("%w: %s", ErrDocker, errText)
+	}
+	return raw, errText, nil
 }
 
 func normalize(spec Spec) (Spec, error) {

@@ -2043,6 +2043,42 @@ func desktopPoolCallWorthRetry(err error) bool {
 	return true
 }
 
+// desktopPoolFrameResponseLimit matches the GUI /desktop/frame budget: one
+// mebibyte of envelope plus at most 1_200_000 base64 characters of the JPEG.
+const desktopPoolFrameResponseLimit = 1<<20 + 1_200_000
+
+// desktopPoolResponseLimit is how many bytes Hub reads back from desktopd.
+// A screen ctl (the body behind /desktop/frame) may carry that JPEG. Every
+// other path stays at 1 MiB. A non-2xx frame still uses the wider read so a
+// truncated error JSON is not mistaken for a picture; callers log counts,
+// not that body.
+func desktopPoolResponseLimit(path string, raw []byte) int64 {
+	if strings.Contains(path, "/desktop/frame") || desktopPoolScreenCtl(path, raw) {
+		return desktopPoolFrameResponseLimit
+	}
+	return 1 << 20
+}
+
+func desktopPoolScreenCtl(path string, raw []byte) bool {
+	if !strings.Contains(path, "/desktops/ctl") || len(raw) == 0 {
+		return false
+	}
+	var body struct {
+		Request struct {
+			Op string `json:"op"`
+		} `json:"request"`
+		Op string `json:"op"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return false
+	}
+	op := body.Request.Op
+	if op == "" {
+		op = body.Op
+	}
+	return strings.TrimSpace(op) == desktop.CtlScreen
+}
+
 func (p *Pool) callClient(ctx context.Context, client *http.Client, server Server, method, path string, body any, dest any) error {
 	if client == nil {
 		client = p.client()
@@ -2051,6 +2087,7 @@ func (p *Pool) callClient(ctx context.Context, client *http.Client, server Serve
 	if err != nil {
 		return err
 	}
+	limit := desktopPoolResponseLimit(path, raw)
 	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(server.BaseURL, "/")+path, bytes.NewReader(raw))
 	if err != nil {
 		return fmt.Errorf("%w: %s", ErrService, err.Error())
@@ -2062,7 +2099,7 @@ func (p *Pool) callClient(ctx context.Context, client *http.Client, server Serve
 		return fmt.Errorf("%w: %s", ErrService, err.Error())
 	}
 	defer resp.Body.Close()
-	payload, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	payload, _ := io.ReadAll(io.LimitReader(resp.Body, limit))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return upstream.NewStatusError(ErrService, resp.StatusCode, payload)
 	}

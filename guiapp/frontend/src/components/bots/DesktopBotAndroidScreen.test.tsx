@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { DesktopBotAndroidScreen } from './DesktopBotAndroidScreen';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { ANDROID_FRAME_MISS_BEFORE_STALE, ANDROID_FRAME_POLL_MS, DesktopBotAndroidScreen } from './DesktopBotAndroidScreen';
 import { DesktopBotAndroidInput, DesktopBotDesktopFrame } from '../../../wailsjs/go/main/App';
 
 vi.mock('../../../wailsjs/go/main/App', () => ({
@@ -27,7 +27,7 @@ const frame = (over: Partial<Awaited<ReturnType<typeof DesktopBotDesktopFrame>>>
     width: 1080,
     height: 2400,
     image_base64: 'aGVsbG8=',
-    mime: 'image/png',
+    mime: 'image/jpeg',
     ...over,
 });
 
@@ -47,20 +47,66 @@ describe('DesktopBotAndroidScreen', () => {
         render(<DesktopBotAndroidScreen botId="bot_1" labels={labels} />);
         await waitFor(() => expect(screen.getByTestId('desktop-bot-android-frame')).toBeTruthy());
         const img = screen.getByTestId('desktop-bot-android-frame') as HTMLImageElement;
-        expect(img.src).toContain('data:image/png;base64,aGVsbG8=');
+        expect(img.src).toContain('data:image/jpeg;base64,aGVsbG8=');
+        expect(ANDROID_FRAME_POLL_MS).toBeLessThan(1500);
+        expect(ANDROID_FRAME_POLL_MS).toBeGreaterThanOrEqual(200);
+        expect(ANDROID_FRAME_POLL_MS).toBeLessThanOrEqual(300);
         expect(screen.getByText('手机')).toBeTruthy();
         expect(screen.getByText('1080×2400')).toBeTruthy();
     });
 
-    it('keeps the last frame and marks it stale when a read fails', async () => {
+    it('polls again well before the old 1500ms PNG interval', async () => {
+        vi.useFakeTimers();
+        vi.mocked(DesktopBotDesktopFrame).mockResolvedValue(frame());
+        render(<DesktopBotAndroidScreen botId="bot_1" labels={labels} />);
+        await act(async () => { await Promise.resolve(); });
+        expect(vi.mocked(DesktopBotDesktopFrame)).toHaveBeenCalledTimes(1);
+        await act(async () => { await vi.advanceTimersByTimeAsync(ANDROID_FRAME_POLL_MS * 2); });
+        expect(vi.mocked(DesktopBotDesktopFrame).mock.calls.length).toBeGreaterThanOrEqual(2);
+    });
+
+    it('keeps the last frame and does not show stale after one failed read', async () => {
+        vi.useFakeTimers();
+        expect(ANDROID_FRAME_MISS_BEFORE_STALE).toBeGreaterThanOrEqual(2);
+        expect(ANDROID_FRAME_MISS_BEFORE_STALE).toBeLessThanOrEqual(3);
         vi.mocked(DesktopBotDesktopFrame)
             .mockResolvedValueOnce(frame())
-            .mockRejectedValueOnce(new Error('down'));
+            .mockRejectedValueOnce(new Error('down'))
+            .mockResolvedValue(frame());
         render(<DesktopBotAndroidScreen botId="bot_1" labels={labels} />);
-        await waitFor(() => expect(screen.getByTestId('desktop-bot-android-frame')).toBeTruthy());
-        await waitFor(() => expect(screen.getByTestId('desktop-bot-android-stale')).toBeTruthy(), { timeout: 2500 });
-        // The stale mark sits beside the old picture; the image never blanks.
+        await act(async () => { await vi.advanceTimersByTimeAsync(0); });
         expect(screen.getByTestId('desktop-bot-android-frame')).toBeTruthy();
+        await act(async () => { await vi.advanceTimersByTimeAsync(ANDROID_FRAME_POLL_MS); });
+        // One misread keeps the picture and does not flash the red chip.
+        expect(screen.getByTestId('desktop-bot-android-frame')).toBeTruthy();
+        expect(screen.queryByTestId('desktop-bot-android-stale')).toBeNull();
+    });
+
+    it('shows stale only after consecutive failed reads, and a good read clears it', async () => {
+        vi.useFakeTimers();
+        vi.mocked(DesktopBotDesktopFrame)
+            .mockResolvedValueOnce(frame())
+            .mockRejectedValueOnce(new Error('down'))
+            .mockRejectedValueOnce(new Error('down again'))
+            .mockResolvedValueOnce(frame({ image_base64: 'bmV4dA==' }))
+            .mockRejectedValueOnce(new Error('one more'));
+        render(<DesktopBotAndroidScreen botId="bot_1" labels={labels} />);
+        await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+        const img = screen.getByTestId('desktop-bot-android-frame') as HTMLImageElement;
+        expect(img.src).toContain('aGVsbG8=');
+        await act(async () => { await vi.advanceTimersByTimeAsync(ANDROID_FRAME_POLL_MS); });
+        expect(screen.queryByTestId('desktop-bot-android-stale')).toBeNull();
+        expect(img.src).toContain('aGVsbG8=');
+        await act(async () => { await vi.advanceTimersByTimeAsync(ANDROID_FRAME_POLL_MS); });
+        expect(screen.getByTestId('desktop-bot-android-stale')).toBeTruthy();
+        expect(screen.getByTestId('desktop-bot-android-frame')).toBeTruthy();
+        await act(async () => { await vi.advanceTimersByTimeAsync(ANDROID_FRAME_POLL_MS); });
+        expect(screen.queryByTestId('desktop-bot-android-stale')).toBeNull();
+        expect((screen.getByTestId('desktop-bot-android-frame') as HTMLImageElement).src).toContain('bmV4dA==');
+        // The good read cleared the miss count, so one more failure stays quiet.
+        await act(async () => { await vi.advanceTimersByTimeAsync(ANDROID_FRAME_POLL_MS); });
+        expect(screen.queryByTestId('desktop-bot-android-stale')).toBeNull();
+        expect((screen.getByTestId('desktop-bot-android-frame') as HTMLImageElement).src).toContain('bmV4dA==');
     });
 
     it('shows the fetching placeholder while no frame has arrived', () => {

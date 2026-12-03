@@ -3,10 +3,13 @@ import { DesktopBotAndroidInput, DesktopBotDesktopFrame } from '../../../wailsjs
 
 // DesktopBotAndroidScreen is the 电脑-tab viewer of a phone or tablet bot.
 // A redroid container has no browser page to stream (no noVNC, no h264), so
-// the picture is an adb screencap polled from Hub's frame route — about one
-// frame per poll, only while the tab is visible. A failed read keeps the
-// last frame and says so instead of flashing blank; the watch state (asleep,
-// 唤醒) stays with the workspace above this component.
+// the picture is a medium JPEG polled from Hub's frame route — about one
+// frame per poll, only while the tab is visible. A 1920×1200 PNG is too
+// large for this lane. A failed read keeps the last frame. The red chip
+// waits for two misses in a row, same as the workspace watch
+// (watchMisses < 2): one misread must not flash over a frame that is still
+// good. A successful read clears that count and the chip. The watch state
+// (asleep, 唤醒) stays with the workspace above this component.
 //
 // 取得控制权 injects touches over adb: taps and drags map from the shown
 // image onto the device pixels the frame answer reported. There is no
@@ -24,7 +27,13 @@ export type AndroidScreenLabels = {
     home: string;
 };
 
-const ANDROID_FRAME_POLL_MS = 1500;
+// Faster than the old 1500ms PNG poll. 250ms is the DES-11 live-view pace:
+// a 1920×1200 tablet JPEG can refresh without looking like a slideshow.
+export const ANDROID_FRAME_POLL_MS = 250;
+
+// Two failed reads in a row, matching the workspace watch (watchMisses < 2).
+// One is inside the 2–3 miss bar; three would hold a dead picture too long.
+export const ANDROID_FRAME_MISS_BEFORE_STALE = 2;
 
 // A press that moved less than this many device pixels is a tap; anything
 // more becomes a swipe from start to end.
@@ -51,12 +60,21 @@ export function DesktopBotAndroidScreen({ botId, labels }: Props) {
     const imgRef = useRef<HTMLImageElement | null>(null);
     const pressRef = useRef<PointerSample | null>(null);
     const genRef = useRef(0);
+    const missRef = useRef(0);
 
     useEffect(() => {
         if (!botId) return;
         let alive = true;
         let pending = false;
         const gen = ++genRef.current;
+        missRef.current = 0;
+        const noteMiss = () => {
+            if (!alive || gen !== genRef.current) return;
+            const misses = missRef.current + 1;
+            missRef.current = misses;
+            if (misses < ANDROID_FRAME_MISS_BEFORE_STALE) return;
+            setStale(true);
+        };
         const tick = async () => {
             if (pending || document.hidden) return;
             pending = true;
@@ -65,19 +83,21 @@ export function DesktopBotAndroidScreen({ botId, labels }: Props) {
                 if (!alive || gen !== genRef.current) return;
                 if (String(out?.desktop_state || '') !== 'running' || !out?.image_base64) {
                     // asleep keeps the workspace's sleep card; an empty body
-                    // is an unknown state, not a picture to swap in.
-                    setStale(true);
+                    // is an unknown state, not a picture to swap in. Either
+                    // still counts as a miss so one bad answer cannot flash.
+                    noteMiss();
                     return;
                 }
+                missRef.current = 0;
                 setStale(false);
-                setFrame(`data:${out.mime || 'image/png'};base64,${out.image_base64}`);
+                setFrame(`data:${out.mime || 'image/jpeg'};base64,${out.image_base64}`);
                 setInfo({
                     deviceName: String(out.device_name || ''),
                     width: Number(out.width || 0),
                     height: Number(out.height || 0),
                 });
             } catch {
-                if (alive && gen === genRef.current) setStale(true);
+                noteMiss();
             } finally {
                 pending = false;
             }

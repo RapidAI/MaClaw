@@ -4070,6 +4070,12 @@ func desktopBotResponseLimit(path string) int64 {
 		// the JSON and the bubble loses both.
 		return 1<<20 + 1_200_000 + int64(desktop.FileDeliverBase64Max)*4
 	}
+	// /desktop/frame carries the same screenshot a /messages reply does:
+	// at most 1_200_000 base64 characters, plus the state envelope. A shorter
+	// read cuts the JSON and the tablet viewer loses the picture.
+	if strings.Contains(path, "/desktop/frame") {
+		return 1<<20 + 1_200_000
+	}
 	return 1 << 20
 }
 

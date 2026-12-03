@@ -6,9 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib/botlog"
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
 	"github.com/RapidAI/CodeClaw/corelib/desktopbot"
 
@@ -312,8 +316,10 @@ func PostBotDesktopFrameHandler(pool *desktoppool.Pool, bots *botmgmt.Service, i
 			return
 		}
 		botID := r.PathValue("id")
+		started := time.Now()
 		desktopUser, kind, orientation, err := bots.DesktopUserForScreenView(r.Context(), principal.TenantID, principal.UserID, botID)
 		if err != nil {
+			logDesktopFrameFailure(botID, started, 0, 0, err)
 			writeBotUserError(w, r, principal, err, "")
 			return
 		}
@@ -326,7 +332,7 @@ func PostBotDesktopFrameHandler(pool *desktoppool.Pool, bots *botmgmt.Service, i
 		}
 		state, _, err := pool.DesktopViewState(ctx, principal.TenantID, desktopUser)
 		if err != nil {
-			writeDesktopError(w, err)
+			failDesktopFrame(w, botID, started, err)
 			return
 		}
 		body := map[string]any{"desktop_state": state, "desktop_type": kind}
@@ -345,7 +351,7 @@ func PostBotDesktopFrameHandler(pool *desktoppool.Pool, bots *botmgmt.Service, i
 					writeJSON(w, http.StatusOK, body)
 					return
 				}
-				writeDesktopError(w, err)
+				failDesktopFrame(w, botID, started, err)
 				return
 			}
 			state = botmgmt.DesktopStateRunning
@@ -358,6 +364,10 @@ func PostBotDesktopFrameHandler(pool *desktoppool.Pool, bots *botmgmt.Service, i
 		out, err := pool.Ctl(ctx, principal.TenantID, desktopUser, "", map[string]any{
 			"op":      desktop.CtlScreen,
 			"capture": true,
+			// desktopd encodes the viewer frame as JPEG quality 70–80.
+			// The mime field on the ctl answer is what this route returns.
+			"format":  "jpeg",
+			"quality": 75,
 		})
 		if err != nil {
 			// The container was up but the frame read failed. A typed
@@ -368,7 +378,7 @@ func PostBotDesktopFrameHandler(pool *desktoppool.Pool, bots *botmgmt.Service, i
 				writeJSON(w, http.StatusOK, body)
 				return
 			}
-			writeDesktopError(w, err)
+			failDesktopFrame(w, botID, started, err)
 			return
 		}
 		for key, value := range out {
@@ -379,6 +389,103 @@ func PostBotDesktopFrameHandler(pool *desktoppool.Pool, bots *botmgmt.Service, i
 		body["desktop_state"] = botmgmt.DesktopStateRunning
 		writeJSON(w, http.StatusOK, body)
 	}
+}
+
+// desktopFrameResponseLimit is how many bytes Hub will read back for one
+// /desktop/frame. It matches the GUI budget for the same path: one mebibyte
+// of envelope plus at most 1_200_000 base64 characters of the JPEG. A shorter
+// read cuts the JSON and the tablet viewer loses the picture. The log records
+// this cap next to the bytes actually seen; it never records the picture.
+const desktopFrameResponseLimit = 1<<20 + 1_200_000
+
+// failDesktopFrame writes the route's error and one diagnostic line. The
+// line names the bot, the status Hub answered, how long the call took, and
+// the byte count against the response cap. It does not name a token or copy
+// the image.
+func failDesktopFrame(w http.ResponseWriter, botID string, started time.Time, err error) {
+	rec := &statusCapture{ResponseWriter: w, status: http.StatusOK}
+	writeDesktopError(rec, err)
+	logDesktopFrameFailure(botID, started, rec.status, rec.bytes, err)
+}
+
+func logDesktopFrameFailure(botID string, started time.Time, status, nbytes int, err error) {
+	if strings.TrimSpace(botID) == "" || err == nil {
+		return
+	}
+	if status == 0 {
+		status = desktopFrameFailureStatus(err)
+	}
+	dur := time.Since(started)
+	// Counts only. A bearer, an access token, or image_base64 must not land
+	// in this line even when the upstream error quotes them.
+	log.Printf("[desktop-frame] failed bot=%s status=%d dur_ms=%d bytes=%d limit=%d",
+		botID, status, dur.Milliseconds(), nbytes, desktopFrameResponseLimit)
+	botlog.Write(botID, "hub.desktop_frame", desktopFrameLogErr(err),
+		"status", strconv.Itoa(status),
+		"dur_ms", strconv.FormatInt(dur.Milliseconds(), 10),
+		"bytes", strconv.Itoa(nbytes),
+		"limit", strconv.Itoa(desktopFrameResponseLimit),
+	)
+}
+
+// desktopFrameLogErr keeps a short class of the failure. The raw error can
+// quote a bearer or a base64 picture; neither belongs in the bot log.
+func desktopFrameLogErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	switch {
+	case errors.Is(err, desktoppool.ErrSettingsUnavailable):
+		return errors.New("desktop service store is unavailable")
+	case errors.Is(err, desktoppool.ErrNotFound):
+		return errors.New("docker service not found")
+	case errors.Is(err, desktoppool.ErrNotAssigned):
+		return errors.New("no docker service is assigned")
+	case errors.Is(err, desktoppool.ErrInvalidInput):
+		return errors.New("invalid desktop request")
+	case errors.Is(err, desktoppool.ErrNodeOffline) || (errors.Is(err, desktoppool.ErrService) && strings.Contains(err.Error(), "node is offline")):
+		return errors.New("node is offline")
+	case desktoppool.IsDesktopWake(err):
+		return errors.New("desktop is waking")
+	case desktopbot.IsDesktopAsleep(err):
+		return errors.New("desktop is asleep")
+	case errors.Is(err, desktoppool.ErrService):
+		return errors.New("docker service rejected the desktop request")
+	default:
+		return errors.New("desktop frame failed")
+	}
+}
+
+func desktopFrameFailureStatus(err error) int {
+	switch {
+	case errors.Is(err, desktoppool.ErrSettingsUnavailable), desktoppool.IsDesktopWake(err):
+		return http.StatusServiceUnavailable
+	case errors.Is(err, desktoppool.ErrNotFound):
+		return http.StatusNotFound
+	case errors.Is(err, desktoppool.ErrNotAssigned), desktopbot.IsDesktopAsleep(err):
+		return http.StatusConflict
+	case errors.Is(err, desktoppool.ErrInvalidInput):
+		return http.StatusBadRequest
+	default:
+		return http.StatusBadGateway
+	}
+}
+
+type statusCapture struct {
+	http.ResponseWriter
+	status int
+	bytes  int
+}
+
+func (s *statusCapture) WriteHeader(code int) {
+	s.status = code
+	s.ResponseWriter.WriteHeader(code)
+}
+
+func (s *statusCapture) Write(p []byte) (int, error) {
+	n, err := s.ResponseWriter.Write(p)
+	s.bytes += n
+	return n, err
 }
 
 // desktopInputRequest keeps only the keys the named action carries. The

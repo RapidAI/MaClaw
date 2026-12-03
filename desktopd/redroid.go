@@ -1,10 +1,14 @@
 package desktopd
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"image"
+	"image/jpeg"
+	"image/png"
 	"log"
 	"net"
 	"net/url"
@@ -13,6 +17,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
@@ -676,8 +681,19 @@ func (s *Service) redroidScreenAnswer(ctx context.Context, view redroidDisplay, 
 	if err != nil {
 		return nil, true, err
 	}
-	result["mime"] = "image/png"
-	result["image_base64"] = base64.StdEncoding.EncodeToString(png)
+	quality, err := redroidViewerJPEGQualityOf(request)
+	if err != nil {
+		return nil, true, err
+	}
+	// A 1920×1200 tablet PNG is too large to poll as a live view. The
+	// viewer frame is a medium JPEG; the raw PNG check stays in the
+	// capture so a bad screencap never becomes a picture.
+	frame, err := redroidViewerJPEG(png, quality)
+	if err != nil {
+		return nil, true, err
+	}
+	result["mime"] = "image/jpeg"
+	result["image_base64"] = base64.StdEncoding.EncodeToString(frame)
 	return result, true, nil
 }
 
@@ -757,6 +773,75 @@ func (s *Service) redroidInputCtl(ctx context.Context, spec Spec, request map[st
 		return nil, true, err
 	}
 	return map[string]any{"ok": true, "desktop_type": view.DesktopType, "action": strings.TrimSpace(action)}, true, nil
+}
+
+// captureAndroidShot is the Computer Use screenshot of a phone or tablet.
+// It uses the same per-serial screencap as the GUI poll, so the two cannot
+// overlap on one adb device. A Linux desktop is not answered here.
+func (s *Service) captureAndroidShot(ctx context.Context, spec Spec, opts desktop.ShotOptions) (desktop.Shot, bool, error) {
+	if spec.BotID == "" {
+		return desktop.Shot{}, false, nil
+	}
+	desktopUser := desktop.BotDesktopUser(spec.UserID, spec.BotID)
+	view, ok := s.redroidDisplayOf(spec.TenantID, desktopUser)
+	if !ok || !desktop.BotDesktopTypeIsAndroid(view.DesktopType) {
+		return desktop.Shot{}, false, nil
+	}
+	if !s.redroidADBReady(spec, view) {
+		retry := spec
+		if retry.DesktopType == "" {
+			retry.DesktopType = view.DesktopType
+		}
+		if retry.Orientation == "" {
+			retry.Orientation = string(view.Orientation)
+		}
+		if err := s.ensureRedroidADB(ctx, retry); err != nil {
+			return desktop.Shot{}, true, err
+		}
+		view, ok = s.redroidDisplayOf(spec.TenantID, desktopUser)
+		if !ok {
+			return desktop.Shot{}, true, fmt.Errorf("%w: android adb is not ready", ErrInvalid)
+		}
+	}
+	png, err := s.captureRedroidScreen(ctx, view.ADBPort)
+	if err != nil {
+		return desktop.Shot{}, true, err
+	}
+	// Computer Use and the GUI poll share one screencap. Keep the PNG so a
+	// later JPEG encode cannot TrimSpace or mix stderr into these bytes.
+	// A caller that asked for jpeg still gets a medium JPEG in the 70–80 band.
+	frame := png
+	mime := "image/png"
+	if opts.Format == "jpeg" || opts.Format == "jpg" {
+		quality := opts.Quality
+		if quality == 0 {
+			quality = redroidViewerJPEGQuality
+		}
+		encoded, encErr := redroidViewerJPEG(png, quality)
+		if encErr != nil {
+			return desktop.Shot{}, true, encErr
+		}
+		frame, mime = encoded, "image/jpeg"
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(frame))
+	if err != nil {
+		return desktop.Shot{}, true, fmt.Errorf("%w: android screencap: %v", ErrDocker, err)
+	}
+	s.noteComputerActivity(spec.TenantID, spec.UserID)
+	regionW, regionH := view.Width, view.Height
+	if regionW <= 0 {
+		regionW = cfg.Width
+	}
+	if regionH <= 0 {
+		regionH = cfg.Height
+	}
+	return desktop.Shot{
+		Data: frame, MIME: mime,
+		ScreenWidth: view.Width, ScreenHeight: view.Height,
+		ImageWidth: cfg.Width, ImageHeight: cfg.Height,
+		Region: desktop.ShotRegion{Width: regionW, Height: regionH},
+		Scale:  1,
+	}, true, nil
 }
 
 // androidInputCoord reads one integer screen coordinate. JSON numbers
@@ -848,15 +933,97 @@ func (s *Service) pushRedroidCameraFrame(ctx context.Context, container string, 
 }
 
 func (s *Service) captureRedroidScreen(ctx context.Context, hostPort int) ([]byte, error) {
-	out, err := s.hostCommand(ctx, desktop.RedroidScreencapArgs(hostPort)...)
+	if hostPort <= 0 {
+		return nil, fmt.Errorf("%w: android adb port is missing", ErrInvalid)
+	}
+	serial := desktop.RedroidADBSerial(hostPort)
+	// One screencap at a time per serial. The GUI poll and a Computer Use
+	// shot both land here; overlapping exec-out on one adb device splits
+	// the PNG.
+	unlock, err := s.lockADBSerial(ctx, serial)
 	if err != nil {
 		return nil, err
 	}
-	raw := []byte(out)
-	if len(raw) < 8 || string(raw[:8]) != "\x89PNG\r\n\x1a\n" {
+	defer unlock()
+	raw, stderr, err := s.hostCommandBytes(ctx, desktop.RedroidScreencapArgs(hostPort)...)
+	if err != nil {
+		return nil, err
+	}
+	// stderr never joins the picture. Trailing whitespace is a legal PNG
+	// byte, so this buffer is not TrimSpace'd.
+	if !desktop.IsPNG(raw) {
+		note := strings.TrimSpace(stderr)
+		if note != "" && len(note) > 180 {
+			note = note[:180]
+		}
+		if note != "" {
+			return nil, fmt.Errorf("%w: android screencap is not a PNG: %s", ErrDocker, note)
+		}
 		return nil, fmt.Errorf("%w: android screencap is not a PNG", ErrDocker)
 	}
 	return raw, nil
+}
+
+// redroidViewerJPEGQuality is the live-view JPEG quality when the caller
+// omits one. 75 sits in the 70–80 band: small enough to poll a 1920×1200
+// tablet, sharp enough to tap.
+const redroidViewerJPEGQuality = 75
+
+// redroidViewerJPEGQualityOf reads the Hub frame request. An omitted
+// format is jpeg; an omitted quality is redroidViewerJPEGQuality. A
+// quality outside 70–80, or a format other than jpeg, is refused so the
+// viewer cannot fall back to a 1920×1200 PNG.
+func redroidViewerJPEGQualityOf(request map[string]any) (int, error) {
+	format := ""
+	if request != nil {
+		format, _ = request["format"].(string)
+	}
+	format = strings.ToLower(strings.TrimSpace(format))
+	if format == "jpg" {
+		format = "jpeg"
+	}
+	if format != "" && format != "jpeg" {
+		return 0, fmt.Errorf("%w: viewer frame format must be jpeg", ErrInvalid)
+	}
+	if request == nil || request["quality"] == nil {
+		return redroidViewerJPEGQuality, nil
+	}
+	var quality int
+	switch q := request["quality"].(type) {
+	case float64:
+		quality = int(q)
+	case int:
+		quality = q
+	case int64:
+		quality = int(q)
+	default:
+		return 0, fmt.Errorf("%w: viewer jpeg quality must be 70-80", ErrInvalid)
+	}
+	if quality < 70 || quality > 80 {
+		return 0, fmt.Errorf("%w: viewer jpeg quality must be 70-80", ErrInvalid)
+	}
+	return quality, nil
+}
+
+// redroidViewerJPEG turns a verified screencap PNG into the frame the
+// 电脑-tab polls. The PNG signature is checked again here so a caller
+// that skipped capture cannot emit a JPEG from arbitrary bytes.
+func redroidViewerJPEG(raw []byte, quality int) ([]byte, error) {
+	if len(raw) < 8 || string(raw[:8]) != "\x89PNG\r\n\x1a\n" {
+		return nil, fmt.Errorf("%w: android screencap is not a PNG", ErrDocker)
+	}
+	if quality < 70 || quality > 80 {
+		return nil, fmt.Errorf("%w: viewer jpeg quality must be 70-80", ErrInvalid)
+	}
+	img, err := png.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return nil, fmt.Errorf("%w: android screencap png: %v", ErrDocker, err)
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: quality}); err != nil {
+		return nil, fmt.Errorf("%w: android viewer jpeg: %v", ErrDocker, err)
+	}
+	return buf.Bytes(), nil
 }
 
 func (s *Service) redroidScreenResult(view redroidDisplay) map[string]any {
@@ -876,6 +1043,8 @@ func (s *Service) redroidScreenResult(view redroidDisplay) map[string]any {
 
 // hostCommand runs a host binary (adb). It is not docker: Run stays the
 // docker runner so Linux desktop tests keep seeing only docker argv.
+// Text only. A PNG or JPEG must use hostCommandBytes: this path may
+// merge stderr and TrimSpace.
 func (s *Service) hostCommand(ctx context.Context, args ...string) (string, error) {
 	if len(args) == 0 {
 		return "", fmt.Errorf("%w: host command is empty", ErrInvalid)
@@ -884,4 +1053,56 @@ func (s *Service) hostCommand(ctx context.Context, args ...string) (string, erro
 		return s.RunHost(ctx, args...)
 	}
 	return defaultRunBinary(ctx, args[0], args[1:])
+}
+
+// hostCommandBytes runs a host binary and returns stdout untouched.
+// stderr is the second result and is never appended to stdout.
+func (s *Service) hostCommandBytes(ctx context.Context, args ...string) ([]byte, string, error) {
+	if len(args) == 0 {
+		return nil, "", fmt.Errorf("%w: host command is empty", ErrInvalid)
+	}
+	if s != nil && s.RunHostBytes != nil {
+		return s.RunHostBytes(ctx, args...)
+	}
+	// A test that only stubs the text runner still has to supply the
+	// picture. Those bytes are not TrimSpace'd here. Production leaves
+	// both hooks nil and uses the binary runner.
+	if s != nil && s.RunHost != nil {
+		text, err := s.RunHost(ctx, args...)
+		return []byte(text), "", err
+	}
+	return defaultRunBinaryBytes(ctx, args[0], args[1:])
+}
+
+// lockADBSerial serializes host adb work for one device. GUI frame polls
+// and Computer Use screenshots share the serial, so they must not exec-out
+// screencap at the same time. A different serial is not blocked.
+func (s *Service) lockADBSerial(ctx context.Context, serial string) (func(), error) {
+	serial = strings.TrimSpace(serial)
+	if serial == "" {
+		return nil, fmt.Errorf("%w: android adb serial is missing", ErrInvalid)
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if s == nil {
+		return func() {}, nil
+	}
+	s.adbSerialMu.Lock()
+	if s.adbSerials == nil {
+		s.adbSerials = map[string]*sync.Mutex{}
+	}
+	lock := s.adbSerials[serial]
+	if lock == nil {
+		lock = &sync.Mutex{}
+		s.adbSerials[serial] = lock
+	}
+	s.adbSerialMu.Unlock()
+	if err := lockMutexContext(ctx, lock); err != nil {
+		return nil, err
+	}
+	return lock.Unlock, nil
 }

@@ -465,6 +465,9 @@ func TestDesktopBotMessageResponseHasRoomForAScreenshot(t *testing.T) {
 	if desktopBotResponseLimit("/api/v1/bots/bot_1/runs/run_1") < 1<<20+1_200_000 {
 		t.Fatal("admitted run response cannot carry a screenshot")
 	}
+	if desktopBotResponseLimit("/api/v1/bots/bot_1/desktop/frame") < 1<<20+1_200_000 {
+		t.Fatal("desktop frame response cannot carry a screenshot")
+	}
 	if desktopBotResponseLimit("/api/v1/bots/bot_1") != 1<<20 {
 		t.Fatal("non-message response limit changed")
 	}

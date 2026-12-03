@@ -3,14 +3,19 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib/botlog"
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
+	"github.com/RapidAI/CodeClaw/hub/internal/upstream"
 	"github.com/RapidAI/CodeClaw/hub/internal/auth"
 	"github.com/RapidAI/CodeClaw/hub/internal/botmgmt"
 	"github.com/RapidAI/CodeClaw/hub/internal/desktoppool"
@@ -25,6 +30,7 @@ type desktopFrameFake struct {
 	state          string
 	novnc          string
 	ctlBody        map[string]any
+	ctlStatus      int
 	ctlCalls       []map[string]any
 	holdSession    chan struct{}
 	sessionStarted chan struct{}
@@ -69,9 +75,14 @@ func (f *desktopFrameFake) handler(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		f.mu.Lock()
 		f.ctlCalls = append(f.ctlCalls, body)
+		status := f.ctlStatus
+		ctlBody := f.ctlBody
 		f.mu.Unlock()
-		w.WriteHeader(http.StatusOK)
-		out, _ := json.Marshal(f.ctlBody)
+		if status == 0 {
+			status = http.StatusOK
+		}
+		w.WriteHeader(status)
+		out, _ := json.Marshal(ctlBody)
 		_, _ = w.Write(out)
 	default:
 		w.WriteHeader(http.StatusNotFound)
@@ -244,7 +255,7 @@ func TestDesktopFrameRetriesOpenWhenADBNotReady(t *testing.T) {
 	fake := &desktopFrameFake{
 		state: "adb_not_ready",
 		ctlBody: map[string]any{
-			"ok": true, "mime": "image/png", "image_base64": "aGVsbG8=",
+			"ok": true, "mime": "image/jpeg", "image_base64": "aGVsbG8=",
 			"width": 1080, "height": 2400,
 		},
 	}
@@ -258,8 +269,12 @@ func TestDesktopFrameRetriesOpenWhenADBNotReady(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		t.Fatal(err)
 	}
-	if out["desktop_state"] != "running" || out["image_base64"] != "aGVsbG8=" {
+	if out["desktop_state"] != "running" || out["image_base64"] != "aGVsbG8=" || out["mime"] != "image/jpeg" {
 		t.Fatalf("frame body %#v", out)
+	}
+	ctl, _ := fake.lastCtl()["request"].(map[string]any)
+	if ctl["format"] != "jpeg" || ctl["quality"] != float64(75) {
+		t.Fatalf("viewer frame request %#v", ctl)
 	}
 	joined := strings.Join(fake.hits, " ")
 	if !strings.Contains(joined, "/v1/desktops/session") || !strings.Contains(joined, "/v1/desktops/ctl") {
@@ -340,7 +355,7 @@ func TestDesktopFrameCarriesTheDeviceFacts(t *testing.T) {
 			"orientation": "portrait", "orientation_name": "竖屏",
 			"width": 1080, "height": 2400, "scale": 1.0,
 			"display": "127.0.0.1:34567",
-			"mime":    "image/png", "image_base64": "aGVsbG8=",
+			"mime":    "image/jpeg", "image_base64": "aGVsbG8=",
 		},
 	}
 	pool := newDesktopFrameTestPool(t, fake)
@@ -353,7 +368,74 @@ func TestDesktopFrameCarriesTheDeviceFacts(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		t.Fatal(err)
 	}
-	if out["image_base64"] != "aGVsbG8=" || out["desktop_state"] != "running" || out["width"] != float64(1080) {
+	if out["image_base64"] != "aGVsbG8=" || out["mime"] != "image/jpeg" || out["desktop_state"] != "running" || out["width"] != float64(1080) {
 		t.Fatalf("frame body %#v", out)
 	}
+}
+
+// A failed /desktop/frame names the bot, the status Hub answered, how long
+// it took, and the bytes against the response cap. The picture and any
+// token the upstream error quotes stay out of that line.
+func TestDesktopFrameFailureLogsStatusDurationAndBytes(t *testing.T) {
+	secret := "sk-frame-test-secret"
+	picture := "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB"
+	fake := &desktopFrameFake{
+		state:     "running",
+		ctlStatus: http.StatusBadGateway,
+		ctlBody: map[string]any{
+			"error":        "screencap failed token=" + secret,
+			"image_base64": picture,
+		},
+	}
+	pool := newDesktopFrameTestPool(t, fake)
+	bots := newDesktopFrameBotService(t, "bot_tablet", desktop.BotDesktopTypeAndroidTablet)
+	dir := t.TempDir()
+	t.Setenv("MACLAW_BOT_LOG_DIR", dir)
+
+	rec := desktopFrameRequest(t, pool, bots, "bot_tablet")
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("status %d %s", rec.Code, rec.Body.String())
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "bot_tablet.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := string(raw)
+	for _, want := range []string{
+		"stage=hub.desktop_frame",
+		"bot=bot_tablet",
+		"status=" + fmt.Sprint(http.StatusBadGateway),
+		"dur_ms=",
+		"bytes=" + fmt.Sprint(rec.Body.Len()),
+		"limit=" + fmt.Sprint(desktopFrameResponseLimit),
+	} {
+		if !strings.Contains(line, want) {
+			t.Fatalf("log %q missing %q", line, want)
+		}
+	}
+	if strings.Contains(line, secret) || strings.Contains(line, picture) || strings.Contains(line, "image_base64") || strings.Contains(line, "Bearer") {
+		t.Fatalf("log leaked a secret or the picture: %s", line)
+	}
+	if desktopFrameResponseLimit < 1<<20+1_200_000 {
+		t.Fatalf("frame response limit %d", desktopFrameResponseLimit)
+	}
+	// A success does not append another failure line.
+	okFake := &desktopFrameFake{state: "running", ctlBody: map[string]any{"ok": true, "mime": "image/jpeg", "image_base64": "aGVsbG8="}}
+	okPool := newDesktopFrameTestPool(t, okFake)
+	okBots := newDesktopFrameBotService(t, "bot_tablet_ok", desktop.BotDesktopTypeAndroidTablet)
+	if rec := desktopFrameRequest(t, okPool, okBots, "bot_tablet_ok"); rec.Code != http.StatusOK {
+		t.Fatalf("success status %d %s", rec.Code, rec.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(dir, "bot_tablet_ok.log")); !os.IsNotExist(err) {
+		t.Fatalf("success wrote a frame log: %v", err)
+	}
+}
+
+func TestDesktopFrameLogErrDropsSecrets(t *testing.T) {
+	err := upstream.NewStatusError(desktoppool.ErrService, http.StatusBadGateway, []byte(`{"error":"Bearer sk-live image_base64=AAAA"}`))
+	got := desktopFrameLogErr(err)
+	if got == nil || strings.Contains(got.Error(), "sk-live") || strings.Contains(got.Error(), "AAAA") || strings.Contains(got.Error(), "Bearer") {
+		t.Fatalf("log err %v", got)
+	}
+	_ = botlog.Host("http://hub.example")
 }

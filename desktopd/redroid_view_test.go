@@ -1,14 +1,26 @@
 package desktopd
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"fmt"
+	"image"
+	"image/png"
 	"strings"
 	"testing"
 
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
 )
+
+func redroidTestPNG() string {
+	img := image.NewNRGBA(image.Rect(0, 0, 2, 2))
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		panic(err)
+	}
+	return buf.String()
+}
 
 func newRedroidViewService() *Service {
 	return &Service{
@@ -28,7 +40,7 @@ func newRedroidViewService() *Service {
 			if len(args) >= 2 && args[0] == "adb" {
 				for _, arg := range args {
 					if arg == "screencap" {
-						return "\x89PNG\r\n\x1a\nframe-bytes", nil
+						return redroidTestPNG(), nil
 					}
 				}
 				return "connected to " + args[len(args)-1], nil
@@ -70,11 +82,32 @@ func TestRedroidScreenCtlCaptureReturnsTheFrame(t *testing.T) {
 		t.Fatalf("device facts %#v", out)
 	}
 	raw, _ := out["image_base64"].(string)
-	if got, _ := base64.StdEncoding.DecodeString(raw); string(got) != "\x89PNG\r\n\x1a\nframe-bytes" {
-		t.Fatalf("frame base64 %q", raw)
+	got, decErr := base64.StdEncoding.DecodeString(raw)
+	if decErr != nil || desktop.SniffImageMIME(got) != "image/jpeg" {
+		t.Fatalf("viewer frame %q", raw)
 	}
-	if out["mime"] != "image/png" {
+	if out["mime"] != "image/jpeg" {
 		t.Fatalf("mime %#v", out["mime"])
+	}
+	if redroidViewerJPEGQuality < 70 || redroidViewerJPEGQuality > 80 {
+		t.Fatalf("viewer jpeg quality %d", redroidViewerJPEGQuality)
+	}
+	if _, err := redroidViewerJPEG([]byte("\x89PNG\r\n\x1a\nnot-a-png"), redroidViewerJPEGQuality); err == nil {
+		t.Fatal("png magic without a png body became a jpeg")
+	}
+	if _, err := redroidViewerJPEG([]byte("\xff\xd8\xffnot-a-png"), redroidViewerJPEGQuality); err == nil {
+		t.Fatal("jpeg bytes skipped the png signature check")
+	}
+	out, err = svc.Ctl(context.Background(), "tenant-a", perBotUser, "", map[string]any{
+		"op": desktop.CtlScreen, "capture": true, "format": "jpeg", "quality": 75.0,
+	})
+	if err != nil || out["mime"] != "image/jpeg" {
+		t.Fatalf("hub jpeg request err=%v mime=%#v", err, out["mime"])
+	}
+	if _, err := svc.Ctl(context.Background(), "tenant-a", perBotUser, "", map[string]any{
+		"op": desktop.CtlScreen, "capture": true, "format": "png",
+	}); err == nil {
+		t.Fatal("viewer accepted a png frame")
 	}
 
 	// The plain screen read stays an info read.
@@ -207,7 +240,7 @@ func TestRedroidScreenCtlCaptureRetriesADBWhenNotReady(t *testing.T) {
 		line := strings.Join(args, " ")
 		hostCalls = append(hostCalls, line)
 		if strings.Contains(line, "screencap") {
-			return "\x89PNG\r\n\x1a\nframe-bytes", nil
+			return redroidTestPNG(), nil
 		}
 		if strings.Contains(line, "connect") {
 			return "connected to " + args[len(args)-1], nil
@@ -224,7 +257,7 @@ func TestRedroidScreenCtlCaptureRetriesADBWhenNotReady(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out["mime"] != "image/png" {
+	if out["mime"] != "image/jpeg" {
 		t.Fatalf("frame %#v", out["mime"])
 	}
 	joined := strings.Join(hostCalls, "\n")
@@ -345,6 +378,32 @@ func TestRedroidInputCtlInjectsTouches(t *testing.T) {
 		"op": desktop.CtlAndroidInput, "action": "tap", "x": 1.0, "y": 2.0,
 	}); err == nil {
 		t.Fatalf("linux desktop answered an android input")
+	}
+}
+
+// to_gui stays a PNG. The live viewer JPEG must not replace the scan frame.
+func TestRedroidQRScanToGUIStaysPNG(t *testing.T) {
+	svc := newRedroidViewService()
+	rememberPhoneDisplay(t, svc)
+	svc.RunHostBytes = func(_ context.Context, args ...string) ([]byte, string, error) {
+		if !strings.Contains(strings.Join(args, " "), "exec-out screencap -p") {
+			t.Fatalf("argv %v", args)
+		}
+		return []byte(redroidTestPNG()), "stderr stays out", nil
+	}
+	perBotUser := desktop.BotDesktopUser("alice", "bot_1")
+	out, err := svc.Ctl(context.Background(), "tenant-a", perBotUser, "", map[string]any{
+		"op": desktop.CtlQRScan, "direction": "to_gui",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out["mime"] != "image/png" {
+		t.Fatalf("scan mime %v", out["mime"])
+	}
+	raw, err := base64.StdEncoding.DecodeString(fmt.Sprint(out["image_base64"]))
+	if err != nil || string(raw) != redroidTestPNG() {
+		t.Fatalf("scan frame mutated err=%v len=%d", err, len(raw))
 	}
 }
 

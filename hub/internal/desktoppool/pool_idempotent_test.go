@@ -134,6 +134,58 @@ func TestOfflineNodeSessionIsNotRetried(t *testing.T) {
 	}
 }
 
+func TestDesktopPoolCallReadsAScreenFramePastOneMiB(t *testing.T) {
+	picture := strings.Repeat("A", 1<<20+100)
+	var saw int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		saw++
+		_, _ = w.Write([]byte(`{"ok":true,"mime":"image/jpeg","image_base64":"` + picture + `"}`))
+	}))
+	defer server.Close()
+	pool := &Pool{}
+	var out map[string]any
+	err := pool.call(context.Background(), Server{BaseURL: server.URL, AccessToken: "frame-token"}, http.MethodPost, "/v1/desktops/ctl", map[string]any{
+		"request": map[string]any{"op": "screen", "capture": true},
+	}, &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := out["image_base64"].(string)
+	if got != picture || saw != 1 {
+		t.Fatalf("frame bytes %d calls %d", len(got), saw)
+	}
+	if desktopPoolResponseLimit("/api/v1/bots/bot_1/desktop/frame", nil) != desktopPoolFrameResponseLimit {
+		t.Fatal("frame path limit")
+	}
+	if desktopPoolResponseLimit("/v1/desktops/session", []byte(`{"request":{"op":"screen"}}`)) != 1<<20 {
+		t.Fatal("non-ctl path must stay at 1 MiB")
+	}
+	if desktopPoolResponseLimit("/v1/desktops/ctl", []byte(`{"request":{"op":"click"}}`)) != 1<<20 {
+		t.Fatal("non-screen ctl must stay at 1 MiB")
+	}
+}
+
+func TestDesktopPoolCallKeepsNonFrameAtOneMiB(t *testing.T) {
+	body := strings.Repeat("B", 1<<20+80)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"output":"` + body + `"}`))
+	}))
+	defer server.Close()
+	pool := &Pool{}
+	var out map[string]any
+	err := pool.call(context.Background(), Server{BaseURL: server.URL}, http.MethodPost, "/v1/desktops/bash", map[string]any{"cmd": "echo"}, &out)
+	if err == nil {
+		t.Fatal("a non-frame body past 1 MiB must not decode")
+	}
+	got, _ := out["output"].(string)
+	if len(got) >= len(body) {
+		t.Fatalf("non-frame read %d of %d", len(got), len(body))
+	}
+	if desktopPoolResponseLimit("/v1/desktops/bash", nil) != 1<<20 {
+		t.Fatal("bash path limit")
+	}
+}
+
 func errServiceProbe(message string) error {
 	return &serviceErrProbe{message: message}
 }
