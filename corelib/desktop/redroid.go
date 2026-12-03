@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Redroid Android desktops.
@@ -239,6 +240,15 @@ func RedroidADBHostPort(tenantID, desktopUser string) (int, error) {
 func RedroidADBSerial(hostPort int) string {
 	return "127.0.0.1:" + strconv.Itoa(hostPort)
 }
+
+// RedroidFirstBootWait is how long a first redroid start may spend in adb
+// connect and boot_completed. desktopd's redroidBootWait matches this value.
+const RedroidFirstBootWait = 3 * time.Minute
+
+// RedroidOpenBudget is how long Hub, the GUI, and MaClawSrv wait on one open.
+// It is the boot wait plus slack, so a caller does not cancel adb connect in
+// the last moments of boot_completed and start the container again.
+const RedroidOpenBudget = RedroidFirstBootWait + time.Minute
 
 // RedroidSpec describes one redroid container a desktopd worker brings up.
 // Fields match Spec for the Linux path where they overlap so the same

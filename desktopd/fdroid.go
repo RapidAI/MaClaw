@@ -87,9 +87,9 @@ func (s *Service) ensureRedroidFDroid(ctx context.Context, adbPort int) error {
 	} else if installed && code >= desktop.FDroidMinVersionCode {
 		return nil
 	}
-	// The probe honored ctx. Fetch and install must not: OpenSession and
-	// rotation share a boot deadline, and exhausting it here would block the
-	// desktop the design says a failed install must not block.
+	// The probe honored ctx. Fetch and install must not share that deadline:
+	// a slow official APK fetch must not fail the desktop the caller already
+	// returned, and a rotation that still calls this directly must not either.
 	workCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fdroidInstallTimeout)
 	defer cancel()
 

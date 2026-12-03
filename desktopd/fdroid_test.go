@@ -5,12 +5,16 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
 )
@@ -206,6 +210,123 @@ func TestStaleCacheIsDroppedAndRedownloaded(t *testing.T) {
 	if string(cached) != string(good) {
 		t.Fatalf("cache not replaced: %q", cached)
 	}
+}
+
+func TestOpenSessionDoesNotWaitForFDroid(t *testing.T) {
+	started := make(chan int, 1)
+	release := make(chan struct{})
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	})
+	var dockerCalls []string
+	var hostCalls []string
+	svc := &Service{
+		AdvertiseHost: "docker.example",
+		Run: func(_ context.Context, args ...string) (string, error) {
+			line := strings.Join(args, " ")
+			dockerCalls = append(dockerCalls, line)
+			switch args[0] {
+			case "image":
+				return "sha256:redroid", nil
+			case "inspect":
+				return "", fmt.Errorf("%w: no such container", ErrDocker)
+			case "volume":
+				if len(args) > 1 && args[1] == "inspect" {
+					return "", fmt.Errorf("%w: no such volume", ErrDocker)
+				}
+				return args[len(args)-1], nil
+			case "run":
+				return "redroid-id", nil
+			}
+			return "", nil
+		},
+		RunHost: func(_ context.Context, args ...string) (string, error) {
+			line := strings.Join(args, " ")
+			hostCalls = append(hostCalls, line)
+			if len(args) >= 2 && args[0] == "adb" && args[1] == "connect" {
+				return "connected to " + args[2], nil
+			}
+			return "", nil
+		},
+		FDroidCacheDir: t.TempDir(),
+		FDroidHTTP: func(context.Context, string) (*http.Response, error) {
+			select {
+			case started <- 1:
+			default:
+			}
+			<-release
+			return nil, errors.New("stopped")
+		},
+	}
+	body := `{"tenant_id":"tenant","user_id":"alice","bot_id":"bot_1","desktop_type":"android_tablet","orientation":"portrait"}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/desktops/session", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer tok")
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		Handler(svc, "tok", "", nil, nil).ServeHTTP(rec, req)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("OpenSession waited for the F-Droid install")
+	}
+	if rec.Code != 200 {
+		t.Fatalf("status %d %s", rec.Code, rec.Body.String())
+	}
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("F-Droid install was not scheduled after redroid ready")
+	}
+	close(release)
+	joined := strings.Join(dockerCalls, "\n")
+	if strings.Contains(joined, "maclaw-desktop-") || redroidDockerTouchedLinux(joined) {
+		t.Fatalf("fdroid schedule touched the Linux desktop path:\n%s", joined)
+	}
+	if !strings.Contains(strings.Join(hostCalls, "\n"), "adb connect ") {
+		t.Fatal("session returned before adb connect")
+	}
+}
+
+func TestScheduleRedroidFDroidDoesNotStackInstalls(t *testing.T) {
+	var mu sync.Mutex
+	var starts int
+	release := make(chan struct{})
+	svc := &Service{fdroidHook: func(int) {
+		mu.Lock()
+		starts++
+		mu.Unlock()
+		<-release
+	}}
+	svc.scheduleRedroidFDroid(23456)
+	svc.scheduleRedroidFDroid(23456)
+	time.Sleep(20 * time.Millisecond)
+	close(release)
+	time.Sleep(20 * time.Millisecond)
+	mu.Lock()
+	got := starts
+	mu.Unlock()
+	if got != 1 {
+		t.Fatalf("stacked installs=%d, want 1", got)
+	}
+	svc.scheduleRedroidFDroid(23456)
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		got = starts
+		mu.Unlock()
+		if got == 2 {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("retry after the in-flight install starts=%d, want 2", got)
 }
 
 func TestInstallFailureDoesNotFailSessionOpen(t *testing.T) {

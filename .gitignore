@@ -189,6 +189,10 @@ corelib/intent/testdata/rapid/
 corelib/oauth/testdata/rapid/
 guiapp/testdata/rapid/
 
+# Official F-Droid APK cache. desktopd downloads and verifies it at runtime.
+# The pinned digest lives in corelib/desktop; the APK itself must not be committed.
+desktopd/data/
+
 # Local test and generated artifacts
 .testhome/
 __pycache__/

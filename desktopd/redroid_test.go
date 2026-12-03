@@ -44,6 +44,7 @@ func TestRedroidSessionStartsIsolatedContainerAndConnectsADB(t *testing.T) {
 			}
 			return "", nil
 		},
+		fdroidHook: func(int) {},
 	}
 	h := Handler(svc, "tok", "", nil, nil)
 	body := `{"tenant_id":"tenant","user_id":"alice","bot_id":"bot_1","desktop_type":"android_tablet","orientation":"portrait","image":"redroid/redroid:12.0.0_64only-latest","memory":"3g","cpus":"1.5","shm_size":"1g"}`
@@ -118,6 +119,7 @@ func TestRedroidScreenInfoReadsDeviceAndSyncedRotation(t *testing.T) {
 			}
 			return "", nil
 		},
+		fdroidHook: func(int) {},
 	}
 	user := desktop.BotDesktopUser("alice", "bot_1")
 	resolved, err := desktop.NormalizeRedroidSpec(desktop.RedroidSpec{
@@ -184,6 +186,7 @@ func TestRedroidRotationFailureKeepsThePreviousDirection(t *testing.T) {
 			}
 			return "", nil
 		},
+		fdroidHook: func(int) {},
 	}
 	user := desktop.BotDesktopUser("alice", "bot_1")
 	resolved, err := desktop.NormalizeRedroidSpec(desktop.RedroidSpec{

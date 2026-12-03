@@ -8572,7 +8572,14 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
             // Old Hub wake answers with a page and no desktop_state. That is
             // running. A typed state that is not running did not come up. A
             // phone or tablet answers running with no page: the container is
-            // up and the frame viewer starts on it.
+            // up and the frame viewer starts on it. adb_not_ready means the
+            // container is already up and connect is still retrying; that is
+            // not a failed wake.
+            if (picture.state === 'adb_not_ready') {
+                setAsleepByBot(prev => prev[botId] ? { ...prev, [botId]: false } : prev);
+                setWakeByBot(prev => ({ ...prev, [botId]: { state: 'waking' } }));
+                return;
+            }
             if (picture.state !== 'running' || (!picture.url && !picture.android)) {
                 delete wakeArm.current[botId];
                 setAsleepByBot(prev => ({ ...prev, [botId]: true }));

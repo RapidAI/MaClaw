@@ -275,6 +275,10 @@ const (
 	DesktopAsleep         = "asleep"
 	DesktopDisplayStopped = "display_stopped"
 	DesktopUnavailable    = "unavailable"
+	// DesktopADBNotReady is a redroid container that is up while adb is not.
+	// It is not running: Hub fast-wake and the frame route must retry
+	// OpenSession instead of skipping it. A stopped container stays asleep.
+	DesktopADBNotReady = "adb_not_ready"
 )
 
 // ViewState is the typed picture for a viewer. It never starts the desktop.
@@ -369,7 +373,12 @@ func (s *Service) redroidViewOf(ctx context.Context, spec Spec) (redroidDisplay,
 			resolved = rotated
 		}
 	}
-	s.rememberRedroidDisplay(Spec{TenantID: spec.TenantID, UserID: spec.UserID, BotID: spec.BotID}, resolved)
+	seed := Spec{TenantID: spec.TenantID, UserID: spec.UserID, BotID: spec.BotID}
+	s.rememberRedroidDisplay(seed, resolved)
+	// Re-seeding from a live container is not a finished adb connect. A
+	// restart, or a connect that failed before anything was remembered,
+	// must not look running or Hub will skip OpenSession.
+	s.noteRedroidADBNotReady(seed)
 	view, _ := s.redroidDisplayOf(spec.TenantID, desktopUser)
 	return view, true
 }
@@ -377,18 +386,40 @@ func (s *Service) redroidViewOf(ctx context.Context, spec Spec) (redroidDisplay,
 // redroidViewState is the typed state of one bot's redroid container. There
 // is no X display to blank, so the only states are running and asleep; the
 // frame fetch reports its own failures. A docker failure is unavailable.
+// A container that is up is not running until connectRedroidADB has
+// finished: Hub's fast-wake must retry OpenSession instead of skipping it.
 func (s *Service) redroidViewState(ctx context.Context, spec Spec, view redroidDisplay) (Session, error) {
 	running, err := s.containerRunning(ctx, view.Container)
 	if err != nil {
 		return Session{State: DesktopUnavailable}, nil
 	}
 	session := Session{State: DesktopAsleep}
-	if running {
-		// Running with no page is the contract for an Android screen; Hub
-		// must not treat the empty novnc_url as a stopped display.
-		session = redroidSessionShape(Session{State: DesktopRunning}, view)
+	if !running {
+		return session, nil
 	}
+	// Device fields stay on a live container so the viewer does not fall
+	// through to the owner's Linux screen. running is only an adb session
+	// that connectRedroidADB has finished. A container that is merely up
+	// is adb_not_ready, not asleep and not running.
+	session = redroidSessionShape(session, view)
+	if s.redroidADBReady(spec, view) {
+		session.State = DesktopRunning
+		return session, nil
+	}
+	session.State = DesktopADBNotReady
 	return session, nil
+}
+
+// redroidADBReady reports whether the last connectRedroidADB for this
+// display finished. A record re-seeded from a live container, or cleared
+// after a failed or cancelled connect, is not ready.
+func (s *Service) redroidADBReady(spec Spec, view redroidDisplay) bool {
+	if !view.ADBReady {
+		return false
+	}
+	desktopUser := desktop.BotDesktopUser(spec.UserID, spec.BotID)
+	remembered, ok := s.redroidDisplayOf(spec.TenantID, desktopUser)
+	return ok && remembered.ADBReady && remembered.Container == view.Container
 }
 
 func classifyDesktopView(containerUp, displayLive bool, page string) string {

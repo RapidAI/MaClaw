@@ -171,8 +171,10 @@ func ensureBotScreen(ctx context.Context, scope agentruntime.Scope, force bool) 
 
 // botScreenOpenBudget bounds one shared open. It is not tied to the first
 // caller's cancel, so one stopped step does not abort the open another bot
-// step is waiting on.
-const botScreenOpenBudget = 60 * time.Second
+// step is waiting on. A redroid first boot may take RedroidFirstBootWait;
+// the budget is that wait plus slack so adb connect is not cancelled in the
+// last moments of boot.
+const botScreenOpenBudget = desktop.RedroidOpenBudget
 
 func doBotScreen(ctx context.Context, key string, fn func(context.Context) error) error {
 	fresh := &botScreenCall{done: make(chan struct{})}

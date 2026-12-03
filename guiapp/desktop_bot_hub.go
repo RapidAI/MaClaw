@@ -33,6 +33,12 @@ import (
 
 const desktopBotDisabledMessage = "服务器没有开通MBot功能"
 
+// desktopBotHTTP is the Hub client for bot desktop calls. http.DefaultClient
+// times out at 2 minutes, which cancels a first open while adb connect is
+// still inside redroidBootWait. The per-call context remains the tighter bound
+// for polls and releases.
+var desktopBotHTTP = &http.Client{Timeout: desktop.RedroidOpenBudget}
+
 // desktopBotRelayResult is one Hub reply for a bot message.
 // A desktop address is not a handoff unless the person has the keyboard
 // or Hub named an attention reason.
@@ -460,8 +466,9 @@ func (a *App) watchOrWakeDesktopBot(botID string, epoch int, wake bool) (*Deskto
 	if len(body) > 0 {
 		payload = body
 	}
-	// 60s matches the Hub watch-open budget. Wake may cold-start the container.
-	err := a.desktopBotCallRetryingGateway(context.Background(), http.MethodPost, "/api/v1/bots/"+url.PathEscape(botID)+"/desktop", payload, &out, 60*time.Second)
+	// Matches Hub desktopViewOpenTimeout: one redroid first boot plus slack.
+	// A shorter poll cancels adb connect and the next poll starts again.
+	err := a.desktopBotCallRetryingGateway(context.Background(), http.MethodPost, "/api/v1/bots/"+url.PathEscape(botID)+"/desktop", payload, &out, desktop.RedroidOpenBudget)
 	if err != nil {
 		var coded *desktopCodedError
 		if errors.As(err, &coded) && coded.Code == desktopbot.CodeDesktopAsleep {
@@ -4211,7 +4218,10 @@ func desktopBotDo(ctx context.Context, req *http.Request) (*http.Response, error
 	var resp *http.Response
 	var err error
 	go func() {
-		resp, err = http.DefaultClient.Do(req)
+		// DefaultClient is 2 minutes. A first redroid boot may take
+		// RedroidFirstBootWait, and the request context already carries
+		// RedroidOpenBudget. The client timeout must not fire first.
+		resp, err = desktopBotHTTP.Do(req)
 		close(done)
 	}()
 	select {

@@ -19,9 +19,10 @@ import (
 )
 
 // redroidBootWait is how long adb connect and boot_completed may take after
-// docker start. redroid's first boot is slower than a later start; the
-// caller context can still cancel earlier.
-const redroidBootWait = 3 * time.Minute
+// docker start. It is the shared first-boot budget: Hub, the GUI, and
+// MaClawSrv wait at least this long, so a first open is not cancelled while
+// boot_completed is still coming up.
+const redroidBootWait = desktop.RedroidFirstBootWait
 
 // redroidADBConnectTries is how many times adb connect is retried while
 // adbd is still coming up. Connect is idempotent.
@@ -116,6 +117,10 @@ func (s *Service) openRedroidUnlocked(ctx context.Context, spec Spec, resolved d
 		}
 	}
 	if err := s.connectRedroidADB(ctx, resolved); err != nil {
+		// The container may already be running. Do not remember an ADB-ready
+		// display: ViewState must not report running until the next open
+		// finishes connectRedroidADB.
+		s.noteRedroidADBNotReady(spec)
 		return Session{}, err
 	}
 	s.noteBotOwner(spec)
@@ -307,9 +312,11 @@ func (s *Service) connectRedroidADB(ctx context.Context, resolved desktop.Redroi
 	if err := s.applyRedroidProxy(bootCtx, resolved.ADBPort); err != nil {
 		return fmt.Errorf("%w: redroid proxy: %w", ErrDocker, err)
 	}
-	// Official F-Droid is best-effort. A failed install must not block the
-	// Android desktop; the next open retries. Digest mismatch never installs.
-	s.connectRedroidFDroid(bootCtx, resolved.ADBPort)
+	// Official F-Droid is best-effort and must not sit on this return. A dial
+	// timeout to f-droid.org is about 30s and would eat the caller's open
+	// budget before redroid ready is logged. The install starts after the
+	// caller is released; digest mismatch still never installs.
+	s.scheduleRedroidFDroid(resolved.ADBPort)
 	return nil
 }
 
@@ -453,6 +460,9 @@ type redroidDisplay struct {
 	Serial      string
 	Container   string
 	ADBPort     int
+	// ADBReady is set only after connectRedroidADB finishes. A running
+	// container whose adb connect failed or was cancelled is not a session.
+	ADBReady bool
 }
 
 func redroidDisplayKey(tenantID, desktopUser string) string {
@@ -477,8 +487,70 @@ func (s *Service) rememberRedroidDisplay(spec Spec, resolved desktop.RedroidReso
 		Serial:      desktop.RedroidADBSerial(resolved.ADBPort),
 		Container:   resolved.Container,
 		ADBPort:     resolved.ADBPort,
+		ADBReady:    true,
 	}
 	s.redroidMu.Unlock()
+}
+
+// ensureRedroidADB retries connectRedroidADB when a frame finds the
+// container up but the last connect failed or was cancelled. A stopped
+// container is left for OpenSession. Success remembers the display so the
+// next ViewState can report running.
+func (s *Service) ensureRedroidADB(ctx context.Context, spec Spec) error {
+	if s == nil {
+		return fmt.Errorf("%w: desktop service is missing", ErrInvalid)
+	}
+	spec, err := normalize(spec)
+	if err != nil {
+		return err
+	}
+	if !desktop.BotDesktopTypeIsAndroid(spec.DesktopType) && spec.BotID == "" {
+		return fmt.Errorf("%w: adb retry is only for a phone or tablet", ErrInvalid)
+	}
+	resolved, err := desktop.NormalizeRedroidSpec(redroidSpecOf(spec))
+	if err != nil {
+		return err
+	}
+	current, err := s.inspectRedroid(ctx, resolved.Container)
+	if err != nil {
+		return err
+	}
+	if !current.Exists || !current.Running {
+		return ErrDesktopAsleep
+	}
+	if orient, orientErr := desktop.NormalizeRedroidOrientation(resolved.Kind, current.Orientation); orientErr == nil {
+		if rotated, rotateErr := desktop.NormalizeRedroidSpec(desktop.RedroidSpec{
+			TenantID: spec.TenantID, DesktopUser: desktop.BotDesktopUser(spec.UserID, spec.BotID),
+			DesktopType: resolved.Spec.DesktopType, Orientation: string(orient),
+		}); rotateErr == nil {
+			resolved = rotated
+		}
+	}
+	if err := s.connectRedroidADB(ctx, resolved); err != nil {
+		s.noteRedroidADBNotReady(spec)
+		return err
+	}
+	s.noteBotOwner(spec)
+	s.rememberRedroidDisplay(spec, resolved)
+	return nil
+}
+
+// noteRedroidADBNotReady clears the ready bit after connectRedroidADB fails
+// or is cancelled. A later ViewState of the still-running container must
+// not look like a session Hub can skip opening.
+func (s *Service) noteRedroidADBNotReady(spec Spec) {
+	if s == nil {
+		return
+	}
+	key := redroidDisplayKey(spec.TenantID, desktop.BotDesktopUser(spec.UserID, spec.BotID))
+	s.redroidMu.Lock()
+	defer s.redroidMu.Unlock()
+	view, ok := s.redroidDisplays[key]
+	if !ok {
+		return
+	}
+	view.ADBReady = false
+	s.redroidDisplays[key] = view
 }
 
 func (s *Service) redroidDisplayOf(tenantID, desktopUser string) (redroidDisplay, bool) {
@@ -532,7 +604,28 @@ func (s *Service) redroidScreenCtl(ctx context.Context, spec Spec, request map[s
 			return nil, true, err
 		}
 		s.rememberRedroidDisplay(spec, resolved)
+		// Geometry recovered from the request is not an adb session.
+		s.noteRedroidADBNotReady(spec)
 		view, _ = s.redroidDisplayOf(spec.TenantID, desktopUser)
+	}
+	// A frame of a container that is up but whose adb connect failed must
+	// retry the connect. Skipping here leaves the viewer on a stale picture.
+	// An info read stays local. A stopped container is not started here.
+	if !s.redroidADBReady(spec, view) {
+		capture, _ := request["capture"].(bool)
+		if capture {
+			retry := spec
+			if retry.DesktopType == "" {
+				retry.DesktopType = view.DesktopType
+			}
+			if retry.Orientation == "" {
+				retry.Orientation = string(view.Orientation)
+			}
+			if err := s.ensureRedroidADB(ctx, retry); err != nil {
+				return nil, true, err
+			}
+			view, _ = s.redroidDisplayOf(spec.TenantID, desktopUser)
+		}
 	}
 	want := strings.TrimSpace(fmt.Sprint(request["orientation"]))
 	if want == "" || want == "<nil>" {

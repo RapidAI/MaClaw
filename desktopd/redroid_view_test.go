@@ -134,11 +134,14 @@ func TestViewStateReSeedsRedroidAfterRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if session.State != DesktopRunning || session.DesktopType != desktop.BotDesktopTypeAndroidPhone {
-		t.Fatalf("re-seeded view state=%q kind=%q", session.State, session.DesktopType)
+	// The container is up, but this process never finished connectRedroidADB.
+	// running here would let Hub's fast-wake skip OpenSession.
+	if session.State != DesktopADBNotReady || session.DesktopType != desktop.BotDesktopTypeAndroidPhone || session.Novnc != "" {
+		t.Fatalf("re-seeded view state=%q kind=%q novnc=%q", session.State, session.DesktopType, session.Novnc)
 	}
-	if _, ok := svc.redroidDisplayOf("tenant-a", perBotUser); !ok {
-		t.Fatalf("redroid record was not re-seeded")
+	remembered, ok := svc.redroidDisplayOf("tenant-a", perBotUser)
+	if !ok || remembered.ADBReady {
+		t.Fatalf("re-seeded record ok=%v adbReady=%v", ok, remembered.ADBReady)
 	}
 
 	// Without the kind and without a record there is nothing redroid here:
@@ -150,6 +153,90 @@ func TestViewStateReSeedsRedroidAfterRestart(t *testing.T) {
 	}
 	if session.State != DesktopAsleep {
 		t.Fatalf("unknown user state=%q", session.State)
+	}
+}
+
+// A running container whose adb connect failed or was cancelled is not a
+// session. ViewState must not report running, or the next wake skips
+// OpenSession and frame capture stays closed.
+func TestViewStateRunningContainerWithoutADBIsNotRunning(t *testing.T) {
+	svc := newRedroidViewService()
+	rememberPhoneDisplay(t, svc)
+	perBotUser := desktop.BotDesktopUser("alice", "bot_1")
+	svc.noteRedroidADBNotReady(Spec{TenantID: "tenant-a", UserID: "alice", BotID: "bot_1"})
+
+	session, err := svc.ViewState(context.Background(), Spec{TenantID: "tenant-a", UserID: perBotUser})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if session.State != DesktopADBNotReady || session.DesktopType != desktop.BotDesktopTypeAndroidPhone || session.Novnc != "" {
+		t.Fatalf("adb-not-ready view state=%q kind=%q novnc=%q", session.State, session.DesktopType, session.Novnc)
+	}
+	view, ok := svc.redroidDisplayOf("tenant-a", perBotUser)
+	if !ok || view.ADBReady {
+		t.Fatalf("ready bit ok=%v adbReady=%v", ok, view.ADBReady)
+	}
+
+	// The next open that finishes connectRedroidADB may report running again.
+	rememberPhoneDisplay(t, svc)
+	session, err = svc.ViewState(context.Background(), Spec{TenantID: "tenant-a", UserID: perBotUser})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if session.State != DesktopRunning || session.Novnc != "" {
+		t.Fatalf("adb-ready view state=%q novnc=%q", session.State, session.Novnc)
+	}
+}
+
+// A frame of a running container whose adb connect has not finished must
+// retry that connect. It must not capture against a serial that was never
+// paired, and it must not docker start a container that is already up.
+func TestRedroidScreenCtlCaptureRetriesADBWhenNotReady(t *testing.T) {
+	var hostCalls []string
+	var dockerCalls []string
+	svc := newRedroidViewService()
+	svc.fdroidHook = func(int) {}
+	svc.Run = func(_ context.Context, args ...string) (string, error) {
+		dockerCalls = append(dockerCalls, strings.Join(args, " "))
+		if len(args) > 0 && args[0] == "inspect" && strings.Contains(args[len(args)-1], "redroid") {
+			return "true", nil
+		}
+		return "", fmt.Errorf("%w: unexpected docker %v", ErrDocker, args)
+	}
+	svc.RunHost = func(_ context.Context, args ...string) (string, error) {
+		line := strings.Join(args, " ")
+		hostCalls = append(hostCalls, line)
+		if strings.Contains(line, "screencap") {
+			return "\x89PNG\r\n\x1a\nframe-bytes", nil
+		}
+		if strings.Contains(line, "connect") {
+			return "connected to " + args[len(args)-1], nil
+		}
+		return "", nil
+	}
+	rememberPhoneDisplay(t, svc)
+	perBotUser := desktop.BotDesktopUser("alice", "bot_1")
+	svc.noteRedroidADBNotReady(Spec{TenantID: "tenant-a", UserID: "alice", BotID: "bot_1"})
+
+	out, err := svc.Ctl(context.Background(), "tenant-a", perBotUser, "", map[string]any{
+		"op": desktop.CtlScreen, "capture": true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out["mime"] != "image/png" {
+		t.Fatalf("frame %#v", out["mime"])
+	}
+	joined := strings.Join(hostCalls, "\n")
+	if !strings.Contains(joined, "adb connect") {
+		t.Fatalf("capture skipped adb connect: %v", hostCalls)
+	}
+	if strings.Contains(strings.Join(dockerCalls, "\n"), " start ") {
+		t.Fatalf("capture started a container that was already up: %v", dockerCalls)
+	}
+	view, ok := svc.redroidDisplayOf("tenant-a", perBotUser)
+	if !ok || !view.ADBReady {
+		t.Fatalf("ready after retry ok=%v adbReady=%v", ok, view.ADBReady)
 	}
 }
 

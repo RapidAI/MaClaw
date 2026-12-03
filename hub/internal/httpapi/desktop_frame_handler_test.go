@@ -1,12 +1,14 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
 	"github.com/RapidAI/CodeClaw/hub/internal/auth"
@@ -18,12 +20,15 @@ import (
 // and the screen capture are set per test; every hit is recorded so a test
 // can prove the route never started the container.
 type desktopFrameFake struct {
-	mu       sync.Mutex
-	hits     []string
-	state    string
-	novnc    string
-	ctlBody  map[string]any
-	ctlCalls []map[string]any
+	mu             sync.Mutex
+	hits           []string
+	state          string
+	novnc          string
+	ctlBody        map[string]any
+	ctlCalls       []map[string]any
+	holdSession    chan struct{}
+	sessionStarted chan struct{}
+	sessionCanceled chan struct{}
 }
 
 func (f *desktopFrameFake) hit(path string) {
@@ -35,6 +40,27 @@ func (f *desktopFrameFake) hit(path string) {
 func (f *desktopFrameFake) handler(w http.ResponseWriter, r *http.Request) {
 	f.hit(r.URL.Path)
 	switch r.URL.Path {
+	case "/v1/desktops/session":
+		if f.sessionStarted != nil {
+			select {
+			case <-f.sessionStarted:
+			default:
+				close(f.sessionStarted)
+			}
+		}
+		if f.holdSession != nil {
+			select {
+			case <-f.holdSession:
+			case <-r.Context().Done():
+				if f.sessionCanceled != nil {
+					close(f.sessionCanceled)
+				}
+				http.Error(w, "canceled", http.StatusGatewayTimeout)
+				return
+			}
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"display":"127.0.0.1:34567","desktop_state":"running"}`))
 	case "/v1/desktops/view":
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"novnc_url":"` + f.novnc + `","desktop_state":"` + f.state + `"}`))
@@ -112,7 +138,7 @@ func desktopFrameRequest(t *testing.T, pool *desktoppool.Pool, bots *botmgmt.Ser
 // frame route; the request travels to desktopd as one ctl op.
 func TestDesktopInputRoutesTheTouchAndRefusesLinux(t *testing.T) {
 	fake := &desktopFrameFake{
-		state: "running",
+		state:   "running",
 		ctlBody: map[string]any{"ok": true, "desktop_type": desktop.BotDesktopTypeAndroidPhone, "action": "tap"},
 	}
 	pool := newDesktopFrameTestPool(t, fake)
@@ -156,7 +182,7 @@ func TestDesktopInputRoutesTheTouchAndRefusesLinux(t *testing.T) {
 // service: the route keeps only the named action's own fields.
 func TestDesktopInputDropsSmuggledKeys(t *testing.T) {
 	fake := &desktopFrameFake{
-		state: "running",
+		state:   "running",
 		ctlBody: map[string]any{"ok": true, "action": "tap"},
 	}
 	pool := newDesktopFrameTestPool(t, fake)
@@ -208,6 +234,76 @@ func TestDesktopFrameRefusesALinuxBot(t *testing.T) {
 	}
 	if len(fake.hits) != 0 {
 		t.Fatalf("linux bot reached desktopd via %v", fake.hits)
+	}
+}
+
+// adb_not_ready is a container that is already up. The frame route must
+// retry OpenSession and then capture. A stopped container stays asleep
+// and must not open a session.
+func TestDesktopFrameRetriesOpenWhenADBNotReady(t *testing.T) {
+	fake := &desktopFrameFake{
+		state: "adb_not_ready",
+		ctlBody: map[string]any{
+			"ok": true, "mime": "image/png", "image_base64": "aGVsbG8=",
+			"width": 1080, "height": 2400,
+		},
+	}
+	pool := newDesktopFrameTestPool(t, fake)
+	bots := newDesktopFrameBotService(t, "bot_phone", desktop.BotDesktopTypeAndroidPhone)
+	rec := desktopFrameRequest(t, pool, bots, "bot_phone")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d %s", rec.Code, rec.Body.String())
+	}
+	var out map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out["desktop_state"] != "running" || out["image_base64"] != "aGVsbG8=" {
+		t.Fatalf("frame body %#v", out)
+	}
+	joined := strings.Join(fake.hits, " ")
+	if !strings.Contains(joined, "/v1/desktops/session") || !strings.Contains(joined, "/v1/desktops/ctl") {
+		t.Fatalf("adb-not-ready frame hits %v", fake.hits)
+	}
+}
+
+// The frame poll's own deadline must not cancel the open. A first boot can
+// outlive that 30s call; the retry has to find the session already up.
+func TestDesktopFrameOpenOutlivesThePoll(t *testing.T) {
+	fake := &desktopFrameFake{
+		state:           "adb_not_ready",
+		holdSession:     make(chan struct{}),
+		sessionStarted:  make(chan struct{}),
+		sessionCanceled: make(chan struct{}),
+	}
+	pool := newDesktopFrameTestPool(t, fake)
+	bots := newDesktopFrameBotService(t, "bot_phone", desktop.BotDesktopTypeAndroidPhone)
+	authn := fakeVEMachineAuth{token: "viewer-token", viewer: &auth.ViewerPrincipal{TenantID: "tenant-a", UserID: "alice"}}
+	ctx, cancel := context.WithCancel(context.Background())
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/bots/bot_phone/desktop/frame", strings.NewReader(`{}`)).WithContext(ctx)
+	req.SetPathValue("id", "bot_phone")
+	req.Header.Set("Authorization", "Bearer viewer-token")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		PostBotDesktopFrameHandler(pool, bots, authn).ServeHTTP(httptest.NewRecorder(), req)
+	}()
+	select {
+	case <-fake.sessionStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("frame route did not open a session")
+	}
+	cancel()
+	select {
+	case <-fake.sessionCanceled:
+		t.Fatal("poll cancel aborted the adb retry")
+	case <-time.After(150 * time.Millisecond):
+	}
+	close(fake.holdSession)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("frame route did not finish after the open")
 	}
 }
 

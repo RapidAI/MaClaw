@@ -4,7 +4,7 @@
 // idle-stopped the display. unavailable: the state read failed (inspect
 // or transport); that is not a stopped desktop.
 
-export type DesktopRunState = 'running' | 'asleep' | 'display_stopped' | 'unavailable';
+export type DesktopRunState = 'running' | 'asleep' | 'display_stopped' | 'unavailable' | 'adb_not_ready';
 
 export const DESKTOP_ASLEEP = 'DESKTOP_ASLEEP';
 
@@ -61,6 +61,11 @@ export function pictureFromWatch(view?: DesktopWatchView | null): { state: Deskt
             return { state: 'display_stopped', url: '' };
         case 'unavailable':
             return { state: 'unavailable', url: '' };
+        case 'adb_not_ready':
+            // The container is up and adb is not. It is not asleep and not a
+            // picture to skip: Hub retries OpenSession, and the GUI must keep
+            // polling instead of painting a failed wake.
+            return { state: 'adb_not_ready', url: '' };
         default:
             return { state: '', url: '' };
     }
@@ -77,6 +82,10 @@ export function showsLiveFrame(state: DesktopRunState | '', url: string): boolea
 export function applyWatchResult(pollSeq: number, currentSeq: number, state: DesktopRunState | '', wakeArm: number | undefined): 'ignore' | 'starting' | 'apply' {
     if (pollSeq !== currentSeq) return 'ignore';
     if (state === 'display_stopped' && wakeArm !== undefined && wakeArm === currentSeq) return 'starting';
+    // adb_not_ready is a live container whose connect has not finished. It
+    // stays starting even after the wake generation moves on, so a later
+    // poll cannot paint the phone asleep while OpenSession is retrying.
+    if (state === 'adb_not_ready') return 'starting';
     return 'apply';
 }
 

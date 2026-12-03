@@ -64,19 +64,27 @@ type Service struct {
 	// goroutines. redroidRefreshPending marks a save that arrived mid-pass.
 	redroidRefreshMu      sync.Mutex
 	redroidRefreshPending bool
-	Run             Runner
+	Run                   Runner
 	// RunHost runs a host binary such as adb. Nil uses defaultRunBinary.
 	// It is not Run: redroid adb must not be recorded as a docker argv, and
 	// Linux desktop tests that stub Run must not see adb.
-	RunHost       Runner
+	RunHost Runner
 	// FDroidCacheDir holds the verified official F-Droid APK. Empty uses
 	// "data". The APK is never committed; a cache hit is hashed again.
 	FDroidCacheDir string
 	// FDroidHTTP replaces the official APK GET in tests. Nil uses the
 	// package client, which refuses redirects off f-droid.org.
 	FDroidHTTP func(ctx context.Context, url string) (*http.Response, error)
-	RunCommand    CommandRunner
-	AdvertiseHost string
+	// fdroidHook replaces the background install in tests. Nil starts
+	// connectRedroidFDroid after OpenSession returns. Production must
+	// leave it nil: the SHA256 gate and official URL stay in that path.
+	fdroidHook func(adbPort int)
+	// fdroidInstalling is the set of adb ports with an install in flight.
+	// A second open of the same port does not start another download.
+	fdroidMu         sync.Mutex
+	fdroidInstalling map[int]struct{}
+	RunCommand       CommandRunner
+	AdvertiseHost    string
 	// PublishBind is the host address docker uses for the CDP and noVNC
 	// ports. Empty means 127.0.0.1. Production sets it from
 	// DESKTOPD_PUBLISH_BIND. It is not a recreate reason: a container that

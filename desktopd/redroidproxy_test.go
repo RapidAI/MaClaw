@@ -43,6 +43,7 @@ func redroidProxyFixture(t *testing.T, proxyURL string) ([]string, int) {
 			}
 			return "", nil
 		},
+		fdroidHook: func(int) {},
 	}
 	spec := Spec{
 		TenantID: "tenant", UserID: "alice", BotID: "bot_1",
@@ -151,6 +152,7 @@ func TestRedroidProxyDoesNotRecreateContainer(t *testing.T) {
 			}
 			return "", nil
 		},
+		fdroidHook: func(int) {},
 	}
 	if _, err := svc.openRedroidSession(context.Background(), spec); err != nil {
 		t.Fatalf("openRedroidSession: %v", err)
@@ -271,8 +273,8 @@ func TestRedroidProxyHostPortParse(t *testing.T) {
 		{"http://user:pass@10.0.0.5:8080", "10.0.0.5:8080"},
 		{"https://10.0.0.5:8443/path?q=1", "10.0.0.5:8443"},
 		{"172.17.0.1:18083", "172.17.0.1:18083"}, // bare host:port accepted like Linux/curl
-		{"http://172.17.0.1", ""}, // missing port: cannot express host:port
-		{"not a url", ""},         // unparseable
+		{"http://172.17.0.1", ""},                // missing port: cannot express host:port
+		{"not a url", ""},                        // unparseable
 		{"http://[fd00::1]:18083", "[fd00::1]:18083"},
 	}
 	for _, tc := range cases {

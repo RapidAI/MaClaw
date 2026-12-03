@@ -21,6 +21,9 @@ const (
 	// DesktopStateUnavailable is a failed state read. It is not asleep and
 	// not a stopped display.
 	DesktopStateUnavailable = "unavailable"
+	// DesktopStateADBNotReady is a redroid container that is up while adb
+	// is not. It is not a session Hub may skip opening.
+	DesktopStateADBNotReady = "adb_not_ready"
 )
 
 type viewMemoKey struct{}
@@ -51,7 +54,7 @@ type DesktopViewState interface {
 func liveDesktopPicture(url, state string) (string, string) {
 	url = strings.TrimSpace(url)
 	switch state {
-	case DesktopStateAsleep, DesktopStateDisplayStopped, DesktopStateUnavailable:
+	case DesktopStateAsleep, DesktopStateDisplayStopped, DesktopStateUnavailable, DesktopStateADBNotReady:
 		return "", state
 	case DesktopStateRunning:
 		if url == "" {
@@ -82,9 +85,12 @@ func (s *Service) DesktopPicture(ctx context.Context, tenantID, userID, botID st
 			ctx = withDesktopOrientation(ctx, botOrientation)
 		}
 	}
-	// Fast wake path: a phone that is already up needs no session open. A
-	// repeated 唤醒 click (or the poll racing it) pays one typed view read
-	// instead of a full redroid open with its adb connect.
+	// Fast wake path: a phone whose adb session is already up needs no
+	// session open. A repeated 唤醒 click (or the poll racing it) pays one
+	// typed view read instead of a full redroid open with its adb connect.
+	// running here means connectRedroidADB finished. A container that is
+	// merely up is not running, so a failed or cancelled connect retries
+	// OpenSession instead of skipping it.
 	if wake && android {
 		if state, _, known := s.askDesktopViewState(ctx, tenantID, desktopUser); known && state == DesktopStateRunning {
 			return "", false, DesktopStateRunning, nil

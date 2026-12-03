@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -329,6 +330,27 @@ func PostBotDesktopFrameHandler(pool *desktoppool.Pool, bots *botmgmt.Service, i
 			return
 		}
 		body := map[string]any{"desktop_state": state, "desktop_type": kind}
+		// asleep is a stopped container: do not start it. adb_not_ready is a
+		// container that is already up. Fast-wake and this frame must retry
+		// OpenSession instead of treating that as a picture to skip.
+		if state == botmgmt.DesktopStateADBNotReady {
+			// The frame poll is 30s. Its cancel must not abort adb connect.
+			// The open keeps the same budget as a wake, then the next poll
+			// takes the session that already came up.
+			openCtx, openCancel := context.WithTimeout(context.WithoutCancel(ctx), desktop.RedroidOpenBudget)
+			defer openCancel()
+			if _, _, err := pool.OpenSession(openCtx, principal.TenantID, desktopUser); err != nil {
+				if desktopbot.IsDesktopAsleep(err) || desktoppool.IsDesktopWake(err) {
+					body["desktop_state"] = botmgmt.DesktopStateAsleep
+					writeJSON(w, http.StatusOK, body)
+					return
+				}
+				writeDesktopError(w, err)
+				return
+			}
+			state = botmgmt.DesktopStateRunning
+			body["desktop_state"] = state
+		}
 		if state != botmgmt.DesktopStateRunning {
 			writeJSON(w, http.StatusOK, body)
 			return

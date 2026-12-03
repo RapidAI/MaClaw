@@ -237,3 +237,40 @@ func TestClosedScreenDoesNotOpenItself(t *testing.T) {
 		t.Fatal("the bounded retry was an outage wait")
 	}
 }
+
+func TestBotScreenOpenBudgetOutlastsRedroidBoot(t *testing.T) {
+	if botScreenOpenBudget < desktop.RedroidFirstBootWait || botScreenOpenBudget != desktop.RedroidOpenBudget {
+		t.Fatalf("screen open budget %s, want %s over boot %s", botScreenOpenBudget, desktop.RedroidOpenBudget, desktop.RedroidFirstBootWait)
+	}
+	resetBotScreens()
+	t.Cleanup(resetBotScreens)
+	var deadline time.Time
+	var has bool
+	if err := doBotScreen(context.Background(), "budget-check", func(ctx context.Context) error {
+		deadline, has = ctx.Deadline()
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !has {
+		t.Fatal("shared open has no deadline")
+	}
+	if remain := time.Until(deadline); remain < desktop.RedroidFirstBootWait {
+		t.Fatalf("open deadline remaining %s is shorter than redroid boot %s", remain, desktop.RedroidFirstBootWait)
+	}
+	// The shared open calls Hub. A 2 minute client cancels Session while the
+	// work context above is still inside redroidBootWait.
+	t.Setenv("MACLAW_HUB_URL", "http://hub.example")
+	t.Setenv("MACLAW_DESKTOP_API_TOKEN", "test-token")
+	client := desktopHubClientFromEnv()
+	if client == nil || client.http == nil || client.http.Timeout < desktop.RedroidFirstBootWait || client.http.Timeout != desktop.RedroidOpenBudget {
+		t.Fatalf("hub client timeout %v, want %s", clientTimeout(client), desktop.RedroidOpenBudget)
+	}
+}
+
+func clientTimeout(client *desktopHubClient) time.Duration {
+	if client == nil || client.http == nil {
+		return 0
+	}
+	return client.http.Timeout
+}

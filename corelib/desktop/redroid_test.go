@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRedroidProfileByDeviceKind(t *testing.T) {
@@ -280,5 +281,14 @@ func TestRedroidVirtualCameraPushArgs(t *testing.T) {
 	got := RedroidScreencapArgs(22222)
 	if strings.Join(got, " ") != "adb -s 127.0.0.1:22222 exec-out screencap -p" {
 		t.Fatalf("screencap %v", got)
+	}
+}
+
+func TestRedroidOpenBudgetOutlastsFirstBoot(t *testing.T) {
+	if RedroidFirstBootWait < 3*time.Minute {
+		t.Fatalf("first boot wait %s is shorter than redroidBootWait", RedroidFirstBootWait)
+	}
+	if RedroidOpenBudget <= RedroidFirstBootWait {
+		t.Fatalf("open budget %s has no slack over %s", RedroidOpenBudget, RedroidFirstBootWait)
 	}
 }

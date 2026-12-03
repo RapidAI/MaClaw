@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib/desktop"
 	"github.com/RapidAI/CodeClaw/corelib/edgelink"
 	"github.com/hashicorp/yamux"
 )
@@ -80,6 +81,11 @@ func TestTunnelReachesOnlyTheNamedTarget(t *testing.T) {
 	}
 	if broker.Client("tenant-a", node.ID, edgelink.TargetDesktopd) != broker.Client("tenant-a", node.ID, edgelink.TargetDesktopd) {
 		t.Fatal("tunnel client was rebuilt on every call")
+	}
+	// The tunnel client is the OpenSession dialer. A 2 minute client cancels
+	// adb connect while the container is still coming up.
+	if got := broker.Client("tenant-a", node.ID, edgelink.TargetDesktopd).Timeout; got < desktop.RedroidFirstBootWait || got != desktop.RedroidOpenBudget {
+		t.Fatalf("tunnel client timeout %s, want %s over boot %s", got, desktop.RedroidOpenBudget, desktop.RedroidFirstBootWait)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

@@ -65,7 +65,10 @@ func desktopHubClientFromEnv() *desktopHubClient {
 	if base == "" || token == "" {
 		return nil
 	}
-	return &desktopHubClient{baseURL: base, token: token, http: &http.Client{Timeout: 2 * time.Minute}}
+	// Session is the bot screen open. A 2 minute client used to cancel that
+	// call while adb connect was still inside redroidBootWait. Screenshot,
+	// file, and app calls share this client; their own contexts stay shorter.
+	return &desktopHubClient{baseURL: base, token: token, http: &http.Client{Timeout: desktop.RedroidOpenBudget}}
 }
 
 func (c *desktopHubClient) Session(ctx context.Context, tenantID, userID string) (desktopEndpoint, error) {

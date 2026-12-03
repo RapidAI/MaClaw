@@ -3309,3 +3309,18 @@ func TestForceDeleteStopsTheWatcherFromWritingTheBotBack(t *testing.T) {
 		t.Fatalf("media after the id returns: %v", err)
 	}
 }
+
+func TestDesktopViewOpenTimeoutOutlastsRedroidBoot(t *testing.T) {
+	if desktopViewOpenTimeout < desktop.RedroidFirstBootWait || desktopViewOpenTimeout != desktop.RedroidOpenBudget {
+		t.Fatalf("view open timeout %s, want %s over boot %s", desktopViewOpenTimeout, desktop.RedroidOpenBudget, desktop.RedroidFirstBootWait)
+	}
+	ctx, cancel := desktopViewOpenContext(context.Background())
+	defer cancel()
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		t.Fatal("open context has no deadline")
+	}
+	if remain := time.Until(deadline); remain < desktop.RedroidFirstBootWait {
+		t.Fatalf("view open remaining %s is shorter than redroid boot %s", remain, desktop.RedroidFirstBootWait)
+	}
+}

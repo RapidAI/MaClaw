@@ -10,7 +10,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib/desktop"
 	"github.com/RapidAI/CodeClaw/hub/internal/security"
 )
 
@@ -413,5 +415,18 @@ func TestDeletingUserAssignmentStopsTheOldServerDesktop(t *testing.T) {
 	defer stopMu.Unlock()
 	if stops["alice"] != 1 {
 		t.Fatalf("old server desktop was not stopped on assignment removal: %v", stops)
+	}
+}
+
+func TestDesktopPoolClientWaitsOutRedroidBoot(t *testing.T) {
+	client := (&Pool{}).client()
+	if client == nil {
+		t.Fatal("nil client")
+	}
+	if client.Timeout < desktop.RedroidFirstBootWait || client.Timeout != desktop.RedroidOpenBudget {
+		t.Fatalf("desktopd client timeout %s, want %s over boot %s", client.Timeout, desktop.RedroidOpenBudget, desktop.RedroidFirstBootWait)
+	}
+	if client.Timeout < 3*time.Minute {
+		t.Fatalf("desktopd client timeout %s is shorter than redroidBootWait", client.Timeout)
 	}
 }

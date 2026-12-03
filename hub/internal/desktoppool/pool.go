@@ -1033,7 +1033,7 @@ func reportedViewState(state, novnc string) (string, string) {
 	switch state {
 	case "running":
 		return "running", novnc
-	case "asleep", "display_stopped", "unavailable":
+	case "asleep", "display_stopped", "unavailable", "adb_not_ready":
 		return state, ""
 	default:
 		if novnc == "" {
@@ -2078,7 +2078,10 @@ func (p *Pool) client() *http.Client {
 	if p != nil && p.HTTP != nil {
 		return p.HTTP
 	}
-	return &http.Client{Timeout: 2 * time.Minute}
+	// A redroid first boot may take RedroidFirstBootWait. The open budget is
+	// that wait plus slack. The default 2 minute client used to cancel
+	// OpenDesktop while adb connect was still running.
+	return &http.Client{Timeout: desktop.RedroidOpenBudget}
 }
 
 func (p *Pool) load(ctx context.Context, tenantID string) (record, error) {

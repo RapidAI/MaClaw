@@ -3,7 +3,14 @@ package desktopd
 import (
 	"context"
 	"sync"
+	"time"
 )
+
+// flightResultTTL is how long a finished wake stays reusable after every
+// caller has left. A first open often outlives the caller's deadline; the
+// retry must take the session that already came up instead of starting boot
+// again. A failure is not kept: the next open has to try again.
+const flightResultTTL = 2 * time.Minute
 
 // A wake flight is one in-progress Ensure or OpenSession. Another call for
 // the same key waits and takes that result. It does not start a second
@@ -31,6 +38,11 @@ type flightCall struct {
 
 	ctx    context.Context
 	cancel context.CancelFunc
+
+	// reusable is set when the wake succeeded and every caller had already
+	// left. The next open for this key takes session instead of starting again.
+	reusable bool
+	readyAt  time.Time
 }
 
 func ensureFlightKey(spec Spec) string {
@@ -63,13 +75,21 @@ func (s *Service) beginFlight(key string) (call *flightCall, leader, missed bool
 		s.flights = map[string]*flightCall{}
 	}
 	if existing := s.flights[key]; existing != nil {
-		if existing.doomed {
+		if existing.reusable {
+			if time.Since(existing.readyAt) > flightResultTTL {
+				delete(s.flights, key)
+			} else {
+				existing.missed++
+				return existing, false, true
+			}
+		} else if existing.doomed {
 			existing.missed++
 			return existing, false, true
+		} else {
+			existing.waiting++
+			existing.live++
+			return existing, false, false
 		}
-		existing.waiting++
-		existing.live++
-		return existing, false, false
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	call = &flightCall{done: make(chan struct{}), ctx: ctx, cancel: cancel, live: 1}
@@ -79,7 +99,11 @@ func (s *Service) beginFlight(key string) (call *flightCall, leader, missed bool
 
 func (s *Service) finishFlight(key string, call *flightCall) {
 	s.flightMu.Lock()
-	delete(s.flights, key)
+	// A remembered success is a different entry under the same key. Deleting
+	// by key would drop it and the next open would boot again.
+	if current := s.flights[key]; current == call {
+		delete(s.flights, key)
+	}
 	s.flightMu.Unlock()
 	close(call.done)
 	call.cancel()
@@ -150,6 +174,9 @@ func (s *Service) flightSession(key string, ctx context.Context, fn func(context
 	for {
 		call, leader, missed := s.beginFlight(key)
 		if missed {
+			if call.reusable {
+				return call.session, nil
+			}
 			select {
 			case <-call.done:
 			case <-ctx.Done():
@@ -190,12 +217,56 @@ func (s *Service) leadFlight(key string, call *flightCall, ctx context.Context, 
 	defer leave()
 	call.session, call.err = fn(call.ctx)
 	s.completeFlight(call)
-	// This caller's request is already done. The shared result stays what the
-	// wake returned, for a caller that is still waiting.
-	if err := ctx.Err(); err != nil {
-		return Session{}, err
+	// This caller's request is already done. A waiter still joined to this
+	// flight takes the result when done closes. Remembering replaces that
+	// entry and closes done early, so a success is kept only when nobody is
+	// left. The retry after a deadline then takes the session instead of
+	// booting again. A failure is not remembered.
+	if ctx.Err() != nil && call.err == nil && !s.flightHasWaiter(call) {
+		s.rememberFlightResult(key, call)
+		return Session{}, ctx.Err()
+	}
+	if ctx.Err() != nil {
+		return Session{}, ctx.Err()
 	}
 	return call.session, call.err
+}
+
+// flightHasWaiter reports whether another caller is still joined. The count
+// includes the leader until leave runs, so more than one means a waiter.
+func (s *Service) flightHasWaiter(call *flightCall) bool {
+	if s == nil || call == nil {
+		return false
+	}
+	s.flightMu.Lock()
+	defer s.flightMu.Unlock()
+	return call.live > 1
+}
+
+// rememberFlightResult keeps a successful wake after its caller has gone.
+// It replaces the in-progress entry before finishFlight runs. finishFlight
+// only deletes the entry it led, so this result stays until flightResultTTL.
+func (s *Service) rememberFlightResult(key string, call *flightCall) {
+	if s == nil || call == nil || call.err != nil {
+		return
+	}
+	kept := &flightCall{
+		done:     call.done,
+		session:  call.session,
+		reusable: true,
+		readyAt:  time.Now(),
+		ctx:      call.ctx,
+		cancel:   func() {},
+	}
+	s.flightMu.Lock()
+	defer s.flightMu.Unlock()
+	if s.flights == nil {
+		s.flights = map[string]*flightCall{}
+	}
+	if current := s.flights[key]; current != nil && current != call && !current.reusable {
+		return
+	}
+	s.flights[key] = kept
 }
 
 func (s *Service) flightErr(key string, ctx context.Context, fn func(context.Context) error) error {

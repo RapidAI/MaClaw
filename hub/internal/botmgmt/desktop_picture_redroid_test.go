@@ -125,6 +125,46 @@ func TestDesktopPictureAndroidWakeStartsAStoppedScreen(t *testing.T) {
 	}
 }
 
+// desktopd reports asleep when the container is up but connectRedroidADB
+// failed or was cancelled. Fast-wake must not treat that as a session.
+func TestDesktopPictureAndroidWakeRetriesWhenADBNotReady(t *testing.T) {
+	ctx := context.Background()
+	desk := &androidViewFake{
+		desktopCounter: desktopCounter{url: "127.0.0.1:34567"},
+		state:          DesktopStateAsleep,
+	}
+	svc := newAndroidPictureService(t, "tenant-a", "alice", "bot_phone", desktop.BotDesktopTypeAndroidPhone, desk)
+
+	url, control, state, err := svc.DesktopPicture(ctx, "tenant-a", "alice", "bot_phone", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if url != "" || control || state != DesktopStateRunning {
+		t.Fatalf("wake url=%q control=%v state=%q", url, control, state)
+	}
+	if desk.viewCount() == 0 || desk.open == 0 {
+		t.Fatalf("adb-not-ready wake views=%d opens=%d", desk.viewCount(), desk.open)
+	}
+}
+
+// The typed adb_not_ready state is also not a session. Fast-wake must open.
+func TestDesktopPictureAndroidWakeRetriesADBNotReadyState(t *testing.T) {
+	ctx := context.Background()
+	desk := &androidViewFake{
+		desktopCounter: desktopCounter{url: "127.0.0.1:34567"},
+		state:          DesktopStateADBNotReady,
+	}
+	svc := newAndroidPictureService(t, "tenant-a", "alice", "bot_phone", desktop.BotDesktopTypeAndroidPhone, desk)
+
+	_, _, state, err := svc.DesktopPicture(ctx, "tenant-a", "alice", "bot_phone", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state != DesktopStateRunning || desk.open == 0 {
+		t.Fatalf("adb_not_ready wake state=%q opens=%d", state, desk.open)
+	}
+}
+
 // A Linux screen with no page is a stopped display, as before. The android
 // contract must not loosen the Linux one.
 func TestDesktopPictureLinuxWithoutPageStaysAsleep(t *testing.T) {
@@ -185,4 +225,3 @@ func TestDesktopUserForScreenViewChecksOwnerAndKind(t *testing.T) {
 		t.Fatalf("another owner's bot desktop type %q", got)
 	}
 }
-

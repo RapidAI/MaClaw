@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib/desktop"
 	"github.com/RapidAI/CodeClaw/hub/internal/desktoppool"
 )
 
@@ -20,10 +21,12 @@ const UserDesktopViewHold = 2 * time.Minute
 const desktopRecoverGap = 20 * time.Second
 
 // desktopViewOpenTimeout is how long one watch may spend bringing the desktop
-// up. The GUI poll waits the same length, so a start that finishes inside
-// this budget answers that same call. The start keeps its own deadline: a
-// poll that gives up must not abort the container.
-const desktopViewOpenTimeout = 60 * time.Second
+// up. A redroid first boot may take redroidBootWait; the open budget is that
+// wait plus slack, so a 60s caller no longer cancels adb connect and leaves
+// the container up without a session. The GUI poll waits the same length, so
+// a start that finishes inside this budget answers that same call. The start
+// keeps its own deadline: a poll that gives up must not abort the container.
+const desktopViewOpenTimeout = desktop.RedroidOpenBudget
 
 type desktopWatchEpochKey struct{}
 
@@ -359,7 +362,7 @@ func (s *Service) desktopPictureState(ctx context.Context, tenantID, userID stri
 				return "", !android
 			}
 			return novnc, false
-		case DesktopStateAsleep, DesktopStateDisplayStopped:
+		case DesktopStateAsleep, DesktopStateDisplayStopped, DesktopStateADBNotReady:
 			return "", true
 		default:
 			novnc = strings.TrimSpace(novnc)

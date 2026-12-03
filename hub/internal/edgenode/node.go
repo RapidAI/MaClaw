@@ -22,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib/desktop"
 	"github.com/RapidAI/CodeClaw/corelib/edgelink"
 	"github.com/RapidAI/CodeClaw/corelib/localrelay"
 	"github.com/RapidAI/CodeClaw/hub/internal/store"
@@ -1343,7 +1344,11 @@ func (b *Broker) Client(tenantID, nodeID, target string) *http.Client {
 	}
 	b.mu.Unlock()
 	client := &http.Client{
-		Timeout: 2 * time.Minute,
+		// A redroid first boot may take RedroidFirstBootWait. The shared
+		// 2 minute client used to cancel OpenSession on a node tunnel while
+		// adb connect was still running. CDP and noVNC relays use Transport
+		// only, so this budget does not cap those streams.
+		Timeout: desktop.RedroidOpenBudget,
 		Transport: &http.Transport{
 			// DialContext ignores the address. A process HTTP proxy would
 			// still rewrite the request, so the tunnel must not use one.

@@ -36,6 +36,10 @@ func TestLiveDesktopPictureDropsAStoppedFrame(t *testing.T) {
 	if url != "" || state != DesktopStateUnavailable {
 		t.Fatalf("unavailable url=%q state=%q", url, state)
 	}
+	url, state = liveDesktopPicture("http://hub/stale/vnc.html", DesktopStateADBNotReady)
+	if url != "" || state != DesktopStateADBNotReady {
+		t.Fatalf("adb not ready url=%q state=%q", url, state)
+	}
 }
 
 type countingView struct {

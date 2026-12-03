@@ -6,6 +6,7 @@ describe('desktop picture state', () => {
         expect(pictureFromWatch({ novnc_url: 'http://hub/stale/vnc.html', desktop_state: 'display_stopped' })).toEqual({ state: 'display_stopped', url: '' });
         expect(pictureFromWatch({ novnc_url: 'http://hub/stale/vnc.html', desktop_state: 'asleep' })).toEqual({ state: 'asleep', url: '' });
         expect(pictureFromWatch({ novnc_url: 'http://hub/stale/vnc.html', desktop_state: 'unavailable' })).toEqual({ state: 'unavailable', url: '' });
+        expect(pictureFromWatch({ novnc_url: 'http://hub/stale/vnc.html', desktop_state: 'adb_not_ready', desktop_type: 'android_phone' })).toEqual({ state: 'adb_not_ready', url: '' });
         expect(pictureFromWatch({ novnc_url: 'http://hub/stale/vnc.html', desktop_state: '' })).toEqual({ state: '', url: '' });
         expect(showsLiveFrame('display_stopped', 'http://hub/stale/vnc.html')).toBe(false);
         expect(showsLiveFrame('', 'http://hub/stale/vnc.html')).toBe(false);
@@ -53,6 +54,8 @@ describe('desktop picture state', () => {
         expect(applyWatchResult(2, 2, 'display_stopped', 2)).toBe('starting');
         expect(applyWatchResult(2, 2, 'asleep', 2)).toBe('apply');
         expect(applyWatchResult(2, 2, 'running', undefined)).toBe('apply');
+        expect(applyWatchResult(2, 2, 'adb_not_ready', 2)).toBe('starting');
+        expect(applyWatchResult(3, 3, 'adb_not_ready', undefined)).toBe('starting');
     });
 
     it('accepts a disconnect only from the frame that shows that bot', () => {
