@@ -342,9 +342,14 @@ func (a *App) OpenGoPluginDir(name, scope, projectDir string) error {
 	return a.ShowItemInFolder(root)
 }
 
-// OpenGoPluginUserDir reveals the user plugin directory.
+// OpenGoPluginUserDir reveals the user plugin directory. The root is only
+// created by the first install, and Explorer's /select on a missing path
+// opens a default location instead — so create the empty directory first.
 func (a *App) OpenGoPluginUserDir() error {
 	userRoot, _ := goModuleInstallRoots("")
+	if err := os.MkdirAll(userRoot, 0o755); err != nil {
+		return err
+	}
 	return a.ShowItemInFolder(userRoot)
 }
 

@@ -46,9 +46,9 @@ const desktopSessionOwner = "maclawsrv-desktop"
 // The desktop tool's action vocabulary is one list. Plan and execute advertise
 // that same list. The plan allow-list is only the phase gate: a mutating call
 // stays in the schema and returns the next-step sentence.
-var desktopExecuteActions = []string{"batch", "rich_fill", "speculate", "navigate", "probe", "click", "type", "press", "task_run", "script", "upload", "publish", "skill_list", "skill_run", "cap_list", "cap_skill", "cap_mcp", "app_list", "app_run", "app_open", "install", "screenshot", "deliver", "file_read", "file_write", "file_edit", "file_list", "bash", "open_screen", "job_status", "job_list", "computer", "app_probe", "clipboard_get", "clipboard_set", "window_list", "window", "screen_info", "wait", "verify_state", "wait_until", "request_takeover", "request_scan", "notify_main", "report", "say", "check_inbox", "delegate", "list_assignments", "accept_result", "return_result", "shop_pick", "shop_buy", "shop_checkout", "shop_submit", "shop_readback", "shop_compare_offers", "proxy_mode", "recover", "goal_check", "finish"}
+var desktopExecuteActions = []string{"batch", "rich_fill", "speculate", "navigate", "probe", "click", "type", "press", "task_run", "script", "upload", "publish", "skill_list", "skill_run", "cap_list", "cap_skill", "cap_search", "cap_mcp", "cap_install", "cap_remove", "app_list", "app_run", "app_open", "install", "screenshot", "deliver", "file_read", "file_write", "file_edit", "file_list", "bash", "open_screen", "job_status", "job_list", "computer", "app_probe", "clipboard_get", "clipboard_set", "window_list", "window", "screen_info", "wait", "verify_state", "wait_until", "request_takeover", "request_scan", "notify_main", "report", "say", "check_inbox", "delegate", "list_assignments", "accept_result", "return_result", "shop_pick", "shop_buy", "shop_checkout", "shop_submit", "shop_readback", "shop_compare_offers", "proxy_mode", "recover", "goal_check", "finish"}
 
-var desktopPlanActions = []string{"probe", "screenshot", "speculate", "app_list", "file_read", "file_list", "skill_list", "cap_list", "cap_skill", "app_probe", "window_list", "screen_info", "clipboard_get", "wait", "verify_state", "wait_until", "notify_main", "report", "check_inbox", "list_assignments", "shop_readback", "shop_compare_offers", "proxy_mode", "job_status", "job_list", "recover", "goal_check", "finish"}
+var desktopPlanActions = []string{"probe", "screenshot", "speculate", "app_list", "file_read", "file_list", "skill_list", "cap_list", "cap_skill", "cap_search", "app_probe", "window_list", "screen_info", "clipboard_get", "wait", "verify_state", "wait_until", "notify_main", "report", "check_inbox", "list_assignments", "shop_readback", "shop_compare_offers", "proxy_mode", "job_status", "job_list", "recover", "goal_check", "finish"}
 
 func desktopActionAllowed(action string) bool {
 	for _, allowed := range desktopExecuteActions {
@@ -96,14 +96,15 @@ func (desktopRuntimeModule) Tools(_ context.Context, request agentruntime.TurnRe
 			"Do not paste the document into the chat, and do not tell the user to copy it into Word. " +
 			desktopReplyCard(request) +
 			"Do the work in this turn. Do not stop to ask for another confirmation. At the payment step do not stop and do not write your own payment message: first check on the page that the items, the quantity, the delivery address and the total are right, then click the submit-order or pay control itself — that click is intercepted and the person is asked to confirm with one structured question, so your own explanation only confuses. Never say the step cannot be done, that conditions are not ready, or that the person need not care; if something truly blocks payment (no payment method, a missing address) name that one fact in one short sentence. A cookie notice is accepted in the script. A password, verification code, or payment credential is never collected in this chat or typed by you. Stop and hand the desktop to the person for that step; after they finish, continue from the same page. A page that already says payment/order success or waiting for shipment is a finished purchase state, not a login or verification wall: never hand it back for login again. Before finishing a purchase, call shop_readback on the payment-success or order page and report a compact Markdown table with order id, payment/fulfillment status, delivery address exactly as shown, item title/quantity/price rows, and total. If the page does not show a field, write 未显示 instead of inventing it. After they hand it back, continue the same task on the page that is already open. Do not open another tab of that page. " +
-			"Bots of this user are different instances of the same MaClawSrv user and share this desktop. Other users cannot see it. " +
+			desktopTeamPrompt(request) +
+			"Other users cannot see this desktop. " +
 			"For web pages use the browser inside that desktop: action=probe once, then action=script. " +
 			"On a shopping search/list page, call action=shop_pick once with query set to the item phrase (for example 饮料 单瓶); it chooses the matching product card and opens it. Do not spend repeated script turns parsing cards. On the product page call action=shop_buy once: it reads the title/price and clicks the buy bar itself (mode=buy_now lands on the order page, add_cart only fills the cart); if it reports unchosen spec groups, click one option text on the page and call shop_buy again. Never write page scripts for 加入购物车 or 立即购买. When the cart is ready, call action=shop_checkout once; it clicks only 去结算/proceed-to-checkout and stops on the order-review page. Never use shop_buy again after the cart or order page is open, never use a script or batch for settlement, and never go back to the cart once the order-review page exists. On the order-review page verify item, quantity, address and total with one shop_readback, then call action=shop_submit once: it finds and clicks the final 提交订单/pay control itself and the person is asked to confirm — never hunt for that control with probe/click/screenshot refs and never write scripts for it. " +
 			"The script is statements that click, type, select, press, scroll, and waitFor every control that probe listed. Do not probe or click one control per turn. " +
 			"click(\"保存\") or click(\"button.primary\") clicks. type(\"#q\", \"weather\") types. select(\"状态\", \"完成\") chooses an option. press(\"Enter\"), scroll(600), and waitFor(\"下一步\", 3000) stay in that same script. " +
 			"The script must not read cookies, storage, or passwords, and it must not type into a password or card field. " +
 			"Pass name as kebab-case, such as save-draft, to keep a script that worked. action=skill_list shows saved scripts. action=skill_run with that name runs one again without another probe. " +
-			"action=cap_list shows the MCP servers and skills turned on for every bot of this user. action=cap_skill name= reads one skill; follow that text. action=cap_mcp calls one MCP tool (mcp_server, mcp_tool, mcp_arguments). Leave mcp_tool empty to list that server's tools. An http server is called from here. A stdio server runs in this cloud desktop from the command and env saved for this account, so the person's own computer can be off. " +
+			"action=cap_list shows the MCP servers and skills turned on for every bot of this user. action=cap_skill name= reads one skill; follow that text. action=cap_mcp calls one MCP tool (mcp_server, mcp_tool, mcp_arguments). Leave mcp_tool empty to list that server's tools. An http server is called from here. A stdio server runs in this cloud desktop from the command and env saved for this account, so the person's own computer can be off. Every MCP server is self-describing: a call that starts or changes work is followed through that server's own read or status tools, whose result names the state and the next operation — drive that loop yourself instead of handing the next step back to the person, and watch work that outlasts this turn with bot_schedule. The call that started the work also names that server's own tools. action=cap_search with query= finds MCP servers and skills the same way the main agent does. action=cap_install with cap_kind=mcp|skill and spec= adds one you define (spec is the stored object: for mcp {name, transport stdio|http, command, args, env, url, headers, auth_secret}; for skill {name, description, body}). action=cap_install with skill_id= or mcp_id=, source=, and install_ref= when the search row prints one, installs that result. Use the install line from the search result as the call. action=cap_remove with cap_kind and name removes one. When the person asks for a capability you do not have, search and install it instead of declining — the install shows in the person's MBot settings and can be used right away. " +
 			"action=task_run remains for a short ref sequence. Do not click the browser window with pixels. " +
 			"A probe with no filter that finds no element ref includes one desktop image so you can see the page. If a filter matches nothing, probe again without it. The next web step is still an element ref, not a pixel click. " +
 			"For other applications, action=app_open with program starts that program in a window on this desktop. xfce4-terminal is already installed. xterm is another terminal when it is installed. app_open is not a shell. The new window does not use the Chinese input method, so ASCII typed into it is literal. Then action=app_list, then action=app_run with steps focus, type, key, or click. One type step can contain several lines. The terminal is a shell, so write the source as a heredoc in that step and compile on the next line. app_run focus only activates a window that is already open. exit status 1 from focus means that window is not open; start it with app_open. " +
@@ -130,15 +131,16 @@ func (desktopRuntimeModule) Tools(_ context.Context, request agentruntime.TurnRe
 			desktopAXFirstPrompt() +
 			"Rich-text editors (Zhihu, WeChat, Xiaohongshu, Draft.js/ProseMirror boxes): script- or DOM-set text and synthetic paste are often ignored. Click inside the editor first, put the text on the clipboard with clipboard_set, then paste with a real key event (app_run steps [click{x,y}, key{key:\"ctrl+v\"}] or paste{text}), then check that the text shows and that the publish (发布) button is enabled. If the same method fails twice, switch to another method instead of retrying it. " +
 			"When a site needs a login, password, 2FA/SMS code, or a captcha, do not type it and do not try to get past it. Stop and tell the person what to do on this desktop; the keyboard is handed to them, and you resume when they are done. Do not tell them to press 交还. A control you cannot find is usually under a site popup or overlay, so press Escape or click its close/我知道了 and probe again. Typing # or @ (hashtags, topics, mentions) opens a dropdown that covers buttons: choose the entry from it or press Escape / click a blank area before locating the next button. After a hand back or a slow step, never navigate to or reload the page you were filling: probe the current page and continue from what is already there. " +
-			"action=notify_main with kind and message tells the account's main bot (or target, another bot) something mid-task: a milestone (progress), a question, being blocked, a file ready (artifact, with paths), or done. It does not end your turn and does not wait for an answer; keep working. Use it sparingly: at most a few per task, never to acknowledge. action=check_inbox reads new messages other bots left for you on Hub (answers to your question, new instructions); messages that arrived before this turn are already in the instructions. action=delegate with target (a teammate bot's name) and message hands a task to that bot (main bot only); Hub starts it and its result comes back to your mailbox. A delegate or notify_main message is an internal brief between bots, never shown raw to the person: make it detailed and self-contained (goal, context, the specifics it needs, what counts as done, what to report back). To have a teammate talk to the person, brief it on what to get across; it speaks to them in its own voice." + desktopAssignmentToolHint(),
+			"action=notify_main with kind and message tells the account's main bot (or target, another bot) something mid-task: a milestone (progress), a question, being blocked, a file ready (artifact, with paths), or done. It does not end your turn and does not wait for an answer; keep working. Use it sparingly: at most a few per task, never to acknowledge. action=check_inbox reads new messages other bots left for you on Hub (answers to your question, new instructions); messages that arrived before this turn are already in the instructions. action=delegate with target (a teammate bot's name) and message hands a task to that bot; any of the owner's bots can delegate to a teammate, not just the main bot — delegate directly instead of asking the main bot to relay. Hub starts it and its result comes back to your mailbox. For delegate, message is the complete execution order and brief is one short human-facing line (always include it); the person sees only that brief unless they open the collaboration details. When the task needs files from this desktop, list them in paths: they travel with the order and Hub copies them onto the teammate's own desktop; never tell a teammate to open a path on your desktop. A delegate or notify_main message is an internal brief between bots, never shown raw in the conversation: make message detailed and self-contained (goal, context, the specifics it needs, what counts as done, what to report back). To have a teammate talk to the person, brief it on what to get across; it speaks to them in its own voice." + desktopAssignmentToolHint(),
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"action":             map[string]any{"type": "string", "description": "probe, speculate (safe precheck only: check_login/check_posted/prepare_draft/snapshot_page; stays quiet when nothing useful; never publish/pay/delete), script, upload, skill_list, skill_run, cap_list, cap_skill, cap_mcp, task_run, app_list, app_run, app_open, install, screenshot, navigate, click, type, press, deliver, file_read, file_write, file_edit, file_list, bash, open_screen (start this bot's visible screen only when the task needs a browser, screenshot, window, or clicks; never for ssh, training, compile, or shell-only work), computer, app_probe, clipboard_get, clipboard_set, window_list, window, screen_info, wait, verify_state (assert a window exists, is gone, sits at a frame, or a named control is enabled/selected/holds a value; no model turn), wait_until (block until a window appears or disappears; no model turn while it waits), request_takeover, notify_main, check_inbox, delegate, shop_pick (choose a product card on a shopping search/list page and open it; query=item phrase, index=1-based alternative, prefer=first|sales|cheapest|single), shop_buy (click the product page buy bar once; mode=buy_now|add_cart, default buy_now; reports unchosen spec groups instead of guessing), shop_checkout (move from the cart to the order-review page once; never submits/pays), shop_submit (click the final submit-order/pay control on the order-review or cashier page once; the person is asked to confirm first), shop_readback (read-only cart/orders/tracking summary of the current shopping page), or shop_compare_offers (rank offers[] by price+shipping), or proxy_mode (read-only: this desktop's network mode). Posting to a site: prepare the title, body and pictures with bash in this run's own scratch folder ($TMPDIR when set, else /tmp), open the editor, then call action=publish (it uploads, fills, submits and reads back); a publish task follows a fixed plan and refuses steps outside its phase", "enum": desktopExecuteActions},
+				"action":             map[string]any{"type": "string", "description": "probe, speculate (safe precheck only: check_login/check_posted/prepare_draft/snapshot_page; stays quiet when nothing useful; never publish/pay/delete), script, upload, skill_list, skill_run, cap_list, cap_skill, cap_search, cap_mcp, cap_install, cap_remove, task_run, app_list, app_run, app_open, install, screenshot, navigate, click, type, press, deliver, file_read, file_write, file_edit, file_list, bash, open_screen (start this bot's visible screen only when the task needs a browser, screenshot, window, or clicks; never for ssh, training, compile, or shell-only work), computer, app_probe, clipboard_get, clipboard_set, window_list, window, screen_info, wait, verify_state (assert a window exists, is gone, sits at a frame, or a named control is enabled/selected/holds a value; no model turn), wait_until (block until a window appears or disappears; no model turn while it waits), request_takeover, notify_main, check_inbox, delegate, shop_pick (choose a product card on a shopping search/list page and open it; query=item phrase, index=1-based alternative, prefer=first|sales|cheapest|single), shop_buy (click the product page buy bar once; mode=buy_now|add_cart, default buy_now; reports unchosen spec groups instead of guessing), shop_checkout (move from the cart to the order-review page once; never submits/pays), shop_submit (click the final submit-order/pay control on the order-review or cashier page once; the person is asked to confirm first), shop_readback (read-only cart/orders/tracking summary of the current shopping page), or shop_compare_offers (rank offers[] by price+shipping), or proxy_mode (read-only: this desktop's network mode). Posting to a site: prepare the title, body and pictures with bash in this run's own scratch folder ($TMPDIR when set, else /tmp), open the editor, then call action=publish (it uploads, fills, submits and reads back); a publish task follows a fixed plan and refuses steps outside its phase", "enum": desktopExecuteActions},
 				"kind":               map[string]any{"type": "string", "description": "notify_main: done, blocked, progress, question, artifact, info, or reply.", "enum": []string{"done", "blocked", "progress", "question", "artifact", "info", "reply"}},
-				"message":            map[string]any{"type": "string", "description": "notify_main: one or two sentences for the main bot."},
+				"message":            map[string]any{"type": "string", "description": "notify_main: one or two sentences for the main bot. delegate: the complete self-contained execution order."},
+				"brief":              map[string]any{"type": "string", "description": "delegate: one short human-facing line summarizing the handoff; never machine details, paths, or a checklist."},
 				"target":             map[string]any{"type": "string", "description": "notify_main: empty (the main bot) or another bot's name or id. delegate: the teammate bot's name or id. A partial name or number works (\"5\" or \"5号\" finds \"Bot 5\", \"写作\" finds \"写作助手\"); if several bots fit, or none, the error lists the names: ask the person which one."},
-				"paths":              map[string]any{"type": "array", "description": "notify_main: desktop file paths you hand over.", "items": map[string]any{"type": "string"}},
+				"paths":              map[string]any{"type": "array", "description": "notify_main/delegate: desktop file paths you hand over. For delegate they are copied onto the teammate's own desktop.", "items": map[string]any{"type": "string"}},
 				"reply_to":           map[string]any{"type": "string", "description": "notify_main/report: id of the message (or assignment) you answer."},
 				"state":              map[string]any{"type": "string", "description": "report: progress, completed, blocked, failed, waiting_human, or needs_login (the site wants the person to sign in).", "enum": []string{"progress", "completed", "blocked", "failed", "waiting_human", "needs_login"}},
 				"room":               map[string]any{"type": "string", "description": "say: room id to speak in; empty speaks to the person directly."},
@@ -178,7 +180,7 @@ func (desktopRuntimeModule) Tools(_ context.Context, request agentruntime.TurnRe
 				"replace":            map[string]any{"type": "boolean", "description": "rich_fill: select all in the editor first so the text replaces it"},
 				"selector":           map[string]any{"type": "string", "description": "rich_fill: CSS selector of the field to fill when it is not the page's main editor, e.g. the title input (input/textarea/contenteditable)"},
 				"key":                map[string]any{"type": "string", "description": "Key for press"},
-				"query":              map[string]any{"type": "string", "description": "Optional probe filter; for shop_pick, the item phrase to match on a shopping list page. Leave it empty to list every control."},
+				"query":              map[string]any{"type": "string", "description": "Optional probe filter; for shop_pick, the item phrase to match on a shopping list page. Leave it empty to list every control. cap_search: words to find an MCP server or a skill."},
 				"index":              map[string]any{"type": "integer", "description": "shop_pick: optional 1-based alternative from the ranked product cards; default is the best match"},
 				"prefer":             map[string]any{"type": "string", "description": "shop_pick ranking preference", "enum": []string{"first", "sales", "cheapest", "single"}},
 				"mode":               map[string]any{"type": "string", "description": "shop_buy: buy_now (default, lands on the order page) or add_cart (only fills the cart)", "enum": []string{"buy_now", "add_cart"}},
@@ -203,6 +205,7 @@ func (desktopRuntimeModule) Tools(_ context.Context, request agentruntime.TurnRe
 				"trial_pictures":     map[string]any{"type": "integer", "description": "publish: a test: fill title and body and insert the first N (1-3) pictures, never submit"},
 				"reuse_draft":        map[string]any{"type": "boolean", "description": "publish: write on the draft the tab shows (only when the person asked to continue that draft); a retry of this run's failed publish resumes its own draft automatically instead of opening another editor"},
 				"check_posted":       map[string]any{"type": "boolean", "description": "publish: first look (read-only) in the post list at verify_url for this title; if it is already there nothing is filled or posted. Use it after the person was handed the editor to publish"},
+				"retry_unconfirmed":  map[string]any{"type": "boolean", "description": "publish: retry one submit only after check_posted read the account's post list and did not find this title; pass the same draft_url and every planned file. Without that negative check this flag is refused"},
 				"republish":          map[string]any{"type": "boolean", "description": "publish: only when the person explicitly asked to post the same article again; otherwise a post already on record is never repeated"},
 				"explore":            map[string]any{"type": "boolean", "description": "publish: read-only probe of the editor (fields, frames, file inputs, publish buttons, notices); types, uploads and clicks nothing. Use it on a new site before the real publish"},
 				"upload_trigger":     map[string]any{"type": "string", "description": "publish: visible text of the upload button when there is no file input yet"},
@@ -240,6 +243,12 @@ func (desktopRuntimeModule) Tools(_ context.Context, request agentruntime.TurnRe
 				"mcp_server":         map[string]any{"type": "string", "description": "action=cap_mcp: MCP id from cap_list."},
 				"mcp_tool":           map[string]any{"type": "string", "description": "action=cap_mcp: tool name on that server. Empty lists the tools."},
 				"mcp_arguments":      map[string]any{"type": "object", "description": "action=cap_mcp: arguments object for that tool."},
+				"cap_kind":           map[string]any{"type": "string", "description": "cap_install/cap_remove: mcp or skill.", "enum": []string{"mcp", "skill"}},
+				"spec":               map[string]any{"type": "object", "description": "cap_install: the capability definition. MCP: {name, transport stdio|http, command, args[], env{}, url, headers{}, auth_secret} — stdio runs the command in this cloud desktop, http is called from the cloud. Skill: {name, description, body} — body is the instruction text the bot follows. A spec is used as given when skill_id or mcp_id is also set."},
+				"skill_id":           map[string]any{"type": "string", "description": "cap_install: id from a cap_search skill row. When that row has no market id, this is the locator the row printed. Installs that skill into MBot settings."},
+				"mcp_id":             map[string]any{"type": "string", "description": "cap_install: id from a cap_search MCP row. Installs that server into MBot settings."},
+				"source":             map[string]any{"type": "string", "description": "cap_install: source named by the cap_search row for skill_id or mcp_id."},
+				"install_ref":        map[string]any{"type": "string", "description": "cap_install: the install_ref printed on a cap_search skill row. Pass it through unchanged together with skill_id and source."},
 			},
 			"required": []string{"action"},
 		},
@@ -249,6 +258,25 @@ func (desktopRuntimeModule) Tools(_ context.Context, request agentruntime.TurnRe
 	}
 	def.ChangesState = desktopCallChangesState
 	return []agentruntime.ToolDefinition{def}, nil
+}
+
+// desktopScreenAffectingActions are the actions that can change what is
+// on the display. After one of them the cached screen OCR describes the
+// past, so the next payment-boundary judgement must not read it.
+var desktopScreenAffectingActions = map[string]bool{
+	"navigate": true, "click": true, "type": true, "press": true,
+	"script": true, "batch": true, "rich_fill": true, "upload": true,
+	"publish": true, "shop_pick": true, "shop_buy": true,
+	"shop_checkout": true, "shop_submit": true, "app_open": true,
+	"app_run": true, "open_screen": true, "computer": true,
+	"wait": true, "wait_until": true,
+}
+
+// desktopScreenAffectingAction reports whether this action can change the
+// display, and therefore whether the cached screen OCR may still stand for
+// the screen as it is now.
+func desktopScreenAffectingAction(action string) bool {
+	return desktopScreenAffectingActions[strings.ToLower(strings.TrimSpace(action))]
 }
 
 func desktopCallChangesState(args map[string]any) bool {
@@ -337,10 +365,21 @@ func (desktopRuntimeModule) invokeDesktopTool(ctx context.Context, request agent
 	if cfg, ok := turnAppConfig(request); ok {
 		ctx = context.WithValue(ctx, desktopAppConfigKey{}, cfg)
 	}
+	if inst, ok := turnInstance(request); ok {
+		ctx = context.WithValue(ctx, desktopHubIdentityKey{}, desktopHubIdentity{
+			tenantID:   strings.TrimSpace(inst.Metadata["hub_tenant_id"]),
+			userID:     strings.TrimSpace(inst.Metadata["hub_user_id"]),
+			instanceID: strings.TrimSpace(inst.ID),
+		})
+	}
 	scope, cloud, err := desktopScopeForTurn(request)
 	if err != nil {
 		return "", err
 	}
+	// One overlay per run. A new context value on every call used to drop the
+	// document cap_install had just written, and the search rows the next
+	// cap_install needs. A nested call keeps the overlay already on ctx.
+	ctx = desktopBindCapabilityOverlay(ctx, scope)
 	noteDesktopRunStart(scope.RunID)
 	if strings.TrimSpace(desktopMessageMeta(request)["bot_origin"]) == "schedule" {
 		ctx = context.WithValue(ctx, desktopScheduleTurnKey{}, true)
@@ -671,7 +710,8 @@ func (desktopRuntimeModule) ContributePrompt(ctx context.Context, request agentr
 			desktopScreenVisionPrompt(desktopTurnSeesImages(request)) +
 			"app_list, probe, and screenshot also list every open browser page, including tabs behind that window. probe reads only the attached page. " +
 			"If the page needs a password, verification code, or payment credential, never collect it in chat. A cookie notice is accepted while carrying out the work. The person finishes that secret or payment step on this computer. Describe that and stop. Do not keep looking. " +
-			"This user's bots share this desktop. Other users have separate desktops. " +
+			desktopTeamPrompt(request) +
+			"Other users have separate desktops. " +
 			desktopCapabilityPrompt(request), nil
 	}
 	prompt := "The current user has one cloud desktop through the desktop tool. " +
@@ -724,7 +764,8 @@ func (desktopRuntimeModule) ContributePrompt(ctx context.Context, request agentr
 		"A machine outside this desktop uses the ssh tool: connect, then exec or exec_background. A command that should keep running uses exec_background, then check_task. action=bash stays inside this container. " +
 		"When the person asks you to develop, fix a bug, or ship, use the repo tool. Read the issue, clone, reproduce with desktop bash, then action=branch, edit, run the project's tests, commit, and action=pr (it pushes that branch and opens the pull or merge request; an open request for that branch is kept). Then action=runs with ref set to that branch. A failed run uses action=run_log, then fix, commit, and action=push onto the same branch. action=request reads that pull or merge request: whether it can merge, and the review comments. Address those comments, commit, and push. If it is behind or conflicting, action=sync fetches the base branch and merges it here without pushing; conflict markers stay in the files, so edit them, commit, and push. When it can merge and the person wants it on the default branch, action=merge. action=diff is the change. Package with the project's own command, then action=release with asset set to that file (up to 64MB). Do not browse github.com or gitlab.com yourself. If this bot is not authorized, action=connect and send the person that link. They approve the organizations and the listed scopes on that page. Then action=repos, they choose repositories, and action=grant saves the choice. Do not ask them to paste a token. A self-hosted GitLab still uses the saved GITLAB_HOST. push, pr, merge, dispatch, and release wait for 确认. To keep watching issues, call bot_schedule with an instruction that lists issues and continues the same loop. " +
 		"The screen stays off until action=open_screen. Call open_screen only when this task needs a visible desktop: a browser, a screenshot, a window, or clicking and typing on screen. Do not call it for ssh, training, compiling, files, or any command that only needs a shell. One open_screen is enough for the task. A screen step before that fails and tells you to call it. " +
-		"This user's bots are different instances of the same MaClawSrv user, and those instances share this desktop. Other users have separate desktops. " +
+		desktopTeamPrompt(request) +
+		"Other users have separate desktops. " +
 		"Web pages: probe once. When the controls are listed, one action=script clicks, types, selects, presses, and scrolls them, including a cookie accept button. Do not probe again between those steps. name on that script keeps it. skill_list then skill_run repeats a saved script without another probe. A password, verification code, or payment credential is never collected in this chat or typed by you. Hand the desktop to the person for that step and resume after they finish. Navigate only to another page of this site. Do not pixel-click the browser. " +
 		"A probe with no filter that finds no element ref includes one desktop image so you can see the page. If a filter matches nothing, probe again without it. The next web step is still an element ref, not a pixel click. " +
 		"Other apps: action=app_open with program starts a window. xfce4-terminal is already installed. app_open is not a shell. That window does not use the Chinese input method, so ASCII typed into it is literal. app_run focus only activates a window that is already open; exit status 1 means that window is not open. One type step can contain several lines. The terminal is a shell, so a line break runs that line. Write the source as a heredoc in that step, then compile on the next line. Then app_list and one app_run. After click, type, or key, that result includes one fresh desktop image. app_run click uses those pixels. " + desktopScreenVisionClickPrompt(desktopTurnSeesImages(request)) + desktopScreenCheckPrompt(desktopTurnSeesImages(request)) + "Use screenshot when app_list is not enough, or to check a result before any input. screenshot shows the desktop as it is and does not open or raise the browser. For one application window set window to its id or title; import -window and xwd are black for SDL and OpenGL. " +
@@ -812,7 +853,7 @@ func operateDesktop(ctx context.Context, scope agentruntime.Scope, args map[stri
 	// cap_mcp calls an arbitrary MCP tool and may carry a real side effect, so
 	// it shares the desktop step journal with send/install/push instead of a
 	// separate write path.
-	journaled := desktopbot.SideEffect(action, command) || action == "cap_mcp"
+	journaled := desktopbot.SideEffect(action, command) || action == "cap_mcp" || action == "cap_install" || action == "cap_remove"
 	if !journaled {
 		return operateDesktopBody(ctx, scope, args)
 	}
@@ -840,7 +881,7 @@ func operateDesktop(ctx context.Context, scope agentruntime.Scope, args map[stri
 		Tool:       action,
 		Key:        key,
 		CompatKeys: compatKeys,
-		Journaled:  action == "cap_mcp",
+		Journaled:  action == "cap_mcp" || action == "cap_install" || action == "cap_remove",
 	}
 	text, _, err := steps.RunDesktopStep(step, command, func() (string, error) {
 		return operateDesktopBody(ctx, scope, args)
@@ -900,7 +941,7 @@ func operateDesktopBody(ctx context.Context, scope agentruntime.Scope, args map[
 	if !desktopActionAllowed(action) {
 		return "", desktopUnknownActionError(action)
 	}
-	if action == "cap_list" || action == "cap_skill" || action == "cap_mcp" {
+	if action == "cap_list" || action == "cap_skill" || action == "cap_search" || action == "cap_mcp" || action == "cap_install" || action == "cap_remove" {
 		return desktopCapability(ctx, scope, action, args)
 	}
 	// Deliver attaches one file to this chat. A path reads that file from the
@@ -954,6 +995,15 @@ func operateDesktopBody(ctx context.Context, scope agentruntime.Scope, args map[
 	// it never attaches or raises Chromium for a shell round.
 	if ask, hold := desktopProactivePaymentHold(ctx, scope); hold {
 		return desktopCheckoutPause(scope, ask)
+	}
+	// An action that can change the display invalidates the cached screen
+	// OCR: the next round's boundary judgement must read the screen as it
+	// is then, not as it was before this action (JD 2026-12-03 04:08:54:
+	// the order page became a payment page while the cached OCR text still
+	// showed the product page, so the boundary was judged false three more
+	// times and the first handoff never fired).
+	if desktopScreenAffectingAction(action) {
+		defer desktopInvalidateScreenScan(scope)
 	}
 	if action == "navigate" && desktopArg(args, "url") == "" {
 		return "", fmt.Errorf("desktop navigate requires url")
@@ -1488,6 +1538,7 @@ func operateDesktopBody(ctx context.Context, scope agentruntime.Scope, args map[
 			break
 		}
 		result, buy, callErr := session.ShopBuy(desktopArg(args, "mode"))
+		desktopRememberBoughtProduct(scope.RunID, buy.Product)
 		if callErr != nil || result != nil {
 			// ShopBuy reports through ShopBuyResult and returns a nil action
 			// result on success — the empty-result guard does not apply.
@@ -1501,7 +1552,7 @@ func operateDesktopBody(ctx context.Context, scope agentruntime.Scope, args map[
 		if text = desktopPaymentBuyRefusal(scope); text != "" {
 			break
 		}
-		result, checkout, callErr := session.ShopCheckout()
+		result, checkout, callErr := session.ShopCheckout(desktopBoughtProduct(scope.RunID))
 		if callErr != nil || result != nil {
 			// ShopCheckout reports through ShopCheckoutResult and returns a nil
 			// action result on success, like shop_buy.
@@ -1598,6 +1649,11 @@ func finishDesktopActionPhase(scope agentruntime.Scope, text string, err error, 
 		desktopNoteRunBlocker(scope.RunID, reason)
 	}
 	if reason == "payment_confirm" {
+		// 刚刚才问过这一笔支付，就不要再问一次：主动路径早有这个宽限
+		// 窗口，page-flag 路径没有，每一回合看到支付页都会再问一遍。
+		if desktopPaymentAskOnCooldown(scope) {
+			return strings.TrimSpace(text + "\nPAYMENT_ASK_OPEN: 这一步的接管请求刚刚已经发出，正在等这个人处理；不要再重复交还同一笔支付。"), err
+		}
 		desktopBeginPaymentEpisode(scope)
 		if !desktopPaymentNeedsUser(scope) {
 			return strings.TrimSpace(text + "\nPAYMENT_EPISODE_CLOSED: 这个 payment_confirm 页面属于已经关闭或正在核验的支付 episode，不得再次交还。根据 episode 终态汇报支付成功/失败/未能核验；只有明确的新支付提交动作才允许创建新的支付确认 episode。"), err
@@ -1613,12 +1669,12 @@ func finishDesktopActionPhase(scope agentruntime.Scope, text string, err error, 
 	if desktopUnattended(scope.InstanceID) {
 		return strings.TrimSpace(text + "\n这次是自动任务，没有人在桌面旁完成登录或验证。"), fmt.Errorf("desktop needs a person")
 	}
-	noteDesktopHandoff(scope.TenantID, scope.UserID, scope.InstanceID)
-	noteDesktopAttention(scope.TenantID, scope.UserID, scope.InstanceID, reason)
+	noteDesktopHandoff(scope.TenantID, scope.UserID, scope.InstanceID, scope.RunID)
+	noteDesktopAttention(scope.TenantID, scope.UserID, scope.InstanceID, reason, scope.RunID)
 	noteDesktopResume(scope)
 	question := desktopLoginQuestion
 	if reason == "payment_confirm" {
-		question = "这一步是支付。请先点「接管电脑」，在当前桌面的浏览器里核对订单和金额并完成支付；支付后再点「完成，继续」，MBot 会接着核验结果。"
+		question = "这一步是支付。请先点「人类接管」，在当前桌面的浏览器里核对订单和金额并完成支付；支付后再点「交还给 MBot」，MBot 会接着核验结果。"
 	}
 	return agent.AskUserResultMarker(&agent.AskUserRequest{
 		Question:  question,
@@ -1822,21 +1878,23 @@ func desktopReplyNeedsComputer(text string) string {
 // noteDesktopReplyHandoff records a computer handoff from the finished reply
 // when the tool path did not already see a login wall. A scheduled run has
 // nobody at the desktop, so it does not hold the keyboard.
-func noteDesktopReplyHandoff(tenantID, userID, instanceID, text string) {
+func noteDesktopReplyHandoff(tenantID, userID, instanceID, text string, runID ...string) {
 	if desktopUnattended(instanceID) {
 		return
 	}
 	// The tool path already held the desktop for this turn. A second note
 	// would count the hold twice and could replace a more specific reason.
-	if _, held := desktopHandoff.Load(desktopHandoffKey(tenantID, userID, instanceID)); held {
+	// A flag left over from another run is not this turn's hold: it must not
+	// silence a handoff this turn is asking for.
+	if desktopHandoffBelongsTo(tenantID, userID, instanceID, runID...) {
 		return
 	}
 	reason := desktopReplyNeedsComputer(text)
 	if reason == "" {
 		return
 	}
-	noteDesktopHandoff(tenantID, userID, instanceID)
-	noteDesktopAttention(tenantID, userID, instanceID, reason)
+	noteDesktopHandoff(tenantID, userID, instanceID, desktopFlagRunID(runID))
+	noteDesktopAttention(tenantID, userID, instanceID, reason, desktopFlagRunID(runID))
 	noteDesktopResume(agentruntime.Scope{TenantID: tenantID, UserID: userID, InstanceID: instanceID})
 }
 

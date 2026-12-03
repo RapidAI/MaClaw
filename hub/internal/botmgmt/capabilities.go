@@ -16,7 +16,7 @@ func (s *Service) GetOwnerCapabilities(ctx context.Context, tenantID, hubUserID 
 	if err != nil {
 		return botcapability.View{}, err
 	}
-	return botcapability.ViewOf(doc), nil
+	return botcapability.WithBuiltinHost(botcapability.ViewOf(doc)), nil
 }
 
 // UpdateOwnerCapabilities stores one change for every bot of this owner and
@@ -59,7 +59,7 @@ func (s *Service) UpdateOwnerCapabilities(ctx context.Context, tenantID, hubUser
 	}
 	s.mu.Unlock()
 
-	view := botcapability.ViewOf(next)
+	view := botcapability.WithBuiltinHost(botcapability.ViewOf(next))
 	if pushErr := s.pushOwnerCapabilities(ctx, tenantID, hubUserID); pushErr != nil {
 		view.Warning = pushErr.Error()
 	}

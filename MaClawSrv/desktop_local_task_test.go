@@ -7,8 +7,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
 	"github.com/RapidAI/CodeClaw/corelib/agentservice"
+	"github.com/RapidAI/CodeClaw/corelib/botcapability"
 	"github.com/RapidAI/CodeClaw/corelib/localrelay"
 )
 
@@ -1317,17 +1319,17 @@ func TestLocalTaskTimeoutHintOnlyWhenTheCallWasInFlight(t *testing.T) {
 		}
 	}
 	timedOut := localRelayReply{Code: localrelay.CodeTimeout, Error: "the person's computer did not answer in time"}
-	check("create relay timeout", "create_task", plain, timedOut, nil, nil, "use list_tasks before starting another", localrelay.CodeTimeout)
-	check("retry relay timeout", "retry_steps", plain, timedOut, nil, nil, "use get_task before starting another", localrelay.CodeTimeout)
-	check("send deadline", "send_command", plain, localRelayReply{}, fmt.Errorf("Hub is unreachable: context deadline exceeded"), nil, "use get_task before starting another", localrelay.CodeFailed)
-	check("create with id", "create_task", `{"client_request_id":"c-9","prompt":"实现登录"}`, timedOut, nil, nil, "use get_request with client_request_id c-9 before starting another", localrelay.CodeTimeout)
+	check("create relay timeout", "create_task", plain, timedOut, nil, nil, "read or status tool before starting another", localrelay.CodeTimeout)
+	check("retry relay timeout", "retry_steps", plain, timedOut, nil, nil, "read or status tool before starting another", localrelay.CodeTimeout)
+	check("send deadline", "send_command", plain, localRelayReply{}, fmt.Errorf("Hub is unreachable: context deadline exceeded"), nil, "read or status tool before starting another", localrelay.CodeFailed)
+	check("create with id", "create_task", `{"client_request_id":"c-9","prompt":"实现登录"}`, timedOut, nil, nil, "client_request_id c-9 before starting another", localrelay.CodeTimeout)
 	leaky := localRelayReply{Code: localrelay.CodeTimeout, Error: "the person's computer did not answer in time s3cret-not-in-result"}
 	check("create timeout keeps code", "create_task", `{"client_request_id":"c-9"}`, leaky, nil, []string{"s3cret-not-in-result"}, "client_request_id c-9 before starting another", localrelay.CodeTimeout)
 	check("get relay timeout", "get_task", plain, timedOut, nil, nil, "", localrelay.CodeTimeout)
 	check("read relay timeout", "read_log", plain, timedOut, nil, nil, "", localrelay.CodeTimeout)
-	check("create client timeout", "create_task", plain, localRelayReply{}, fmt.Errorf("Hub is unreachable: Client.Timeout exceeded while awaiting headers"), nil, "use list_tasks before starting another", localrelay.CodeFailed)
+	check("create client timeout", "create_task", plain, localRelayReply{}, fmt.Errorf("Hub is unreachable: Client.Timeout exceeded while awaiting headers"), nil, "read or status tool before starting another", localrelay.CodeFailed)
 	check("create dial timeout", "create_task", plain, localRelayReply{}, fmt.Errorf("Hub is unreachable: dial tcp 10.0.0.8:443: i/o timeout"), nil, "", localrelay.CodeFailed)
-	check("stop relay timeout", "stop_task", plain, timedOut, nil, nil, "use get_task to see the task", localrelay.CodeTimeout)
+	check("stop relay timeout", "stop_task", plain, timedOut, nil, nil, "read or status tool to see the task", localrelay.CodeTimeout)
 	check("stop dial timeout", "stop_task", plain, localRelayReply{}, fmt.Errorf("Hub is unreachable: connect: connection refused"), nil, "", localrelay.CodeFailed)
 }
 
@@ -1360,5 +1362,114 @@ func TestLocalTaskHiddenFromDigitalEmployees(t *testing.T) {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("LAN guidance missing %q: %s", want, prompt)
 		}
+	}
+}
+
+// The bot must not hallucinate a missing MCP client: a denial text followed
+// by a successful local_task call in the same run is exactly the
+// surface-reply/capability mismatch this prompt exists to prevent.
+func TestLocalTaskPromptDeniesCapabilityDenial(t *testing.T) {
+	prev := localRelayTestEnabled
+	localRelayTestEnabled = true
+	t.Cleanup(func() { localRelayTestEnabled = prev })
+	prompt, err := localRelayModule{}.ContributePrompt(context.Background(), localTaskTurn("execute"))
+	if err != nil {
+		t.Fatalf("prompt: %v", err)
+	}
+	for _, want := range []string{"no MCP client", "no graphical environment", "use local_task instead of declining", "tools of this turn, not a text-only self-image"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("capability anti-denial missing %q: %s", want, prompt)
+		}
+	}
+	// The drive loop: a created task is followed, confirmed, and watched —
+	// never created and handed back to the person.
+	for _, want := range []string{"this same server's read or status tool", "Drive that loop yourself", "bot_schedule", "The same rule applies to every MCP server"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("drive-loop guidance missing %q: %s", want, prompt)
+		}
+	}
+	if strings.Contains(prompt, "without one get_task") || strings.Contains(prompt, "call get_task") {
+		t.Fatalf("drive-loop guidance names one server's tool: %s", prompt)
+	}
+}
+
+func TestLocalTaskHidesBuiltinHostWhenTurnedOff(t *testing.T) {
+	prevEnabled := localRelayTestEnabled
+	localRelayTestEnabled = true
+	t.Cleanup(func() { localRelayTestEnabled = prevEnabled })
+	raw, err := json.Marshal(botcapability.Document{BuiltinDisabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn := localTaskTurn("execute")
+	in := turn.Input.(agentservice.ExecuteRequest)
+	in.Config = corelib.AppConfig{DesktopBotCapabilities: raw}
+	turn.Input = in
+
+	prompt, err := localRelayModule{}.ContributePrompt(context.Background(), turn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(prompt, "local_task") {
+		t.Fatalf("turned-off host was still offered: %s", prompt)
+	}
+	if !strings.Contains(prompt, "turned off") || !strings.Contains(prompt, "local_knowledge_search") {
+		t.Fatalf("prompt: %s", prompt)
+	}
+	tools, err := localRelayModule{}.Tools(context.Background(), turn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sawKnowledge := false
+	for _, tool := range tools {
+		if tool.Name == localTaskToolName {
+			t.Fatal("local_task stayed in the tool list")
+		}
+		if tool.Name == localKnowledgeToolName {
+			sawKnowledge = true
+		}
+	}
+	if !sawKnowledge {
+		t.Fatalf("knowledge tool missing: %+v", tools)
+	}
+
+	prev := localRelayPost
+	called := false
+	localRelayPost = func(context.Context, map[string]any) (localRelayReply, error) {
+		called = true
+		return localRelayReply{OK: true, Text: "ok"}, nil
+	}
+	t.Cleanup(func() { localRelayPost = prev })
+	if _, err := (localRelayModule{}).InvokeTool(context.Background(), turn, localTaskToolName, map[string]any{
+		"tool": "create_task", "prompt": "build",
+	}); err == nil || !strings.Contains(err.Error(), "turned off") || called {
+		t.Fatalf("create: %v called=%v", err, called)
+	}
+	plan := localTaskTurn("plan")
+	planIn := plan.Input.(agentservice.ExecuteRequest)
+	planIn.Config = corelib.AppConfig{DesktopBotCapabilities: raw}
+	plan.Input = planIn
+	if _, err := (localRelayModule{}).InvokeTool(context.Background(), plan, localTaskToolName, map[string]any{
+		"tool": "create_task", "prompt": "build",
+	}); err == nil || !strings.Contains(err.Error(), "turned off") || strings.Contains(err.Error(), "execute step") {
+		t.Fatalf("plan create: %v", err)
+	}
+	called = false
+	if _, err := (localRelayModule{}).InvokeTool(context.Background(), turn, localTaskToolName, map[string]any{
+		"tool": "knowledge_search", "query": "address",
+	}); err != nil || !called {
+		t.Fatalf("knowledge: %v called=%v", err, called)
+	}
+}
+
+func TestLocalTaskToolDescriptionTeachesTheDriveLoop(t *testing.T) {
+	desc := localTaskTool().Description
+	for _, want := range []string{"this same server's read or status tool", "bot_schedule", "needs_confirmation is an approval you can give", "The same rule applies to every MCP server"} {
+		if !strings.Contains(desc, want) {
+			t.Fatalf("tool description missing %q", want)
+		}
+	}
+	if strings.Contains(desc, "without one get_task") {
+		t.Fatal("tool description names one server's next call")
 	}
 }

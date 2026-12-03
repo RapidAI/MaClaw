@@ -51,6 +51,10 @@ type SiteProfile struct {
 	// PostURL builds a post's public URL from an id the list reports ({id});
 	// {user} is the signed-in account name read from UserCookie.
 	PostURL string `json:"post_url"`
+	// PostIDPattern is the shape of this site's public post id. It is a
+	// hard evidence check: a draft id or another site's id must not be
+	// interpolated into PostURL and called a public post.
+	PostIDPattern string `json:"post_id_pattern,omitempty"`
 	// UserCookie: the cookie holding the account name PostURL's {user}
 	// needs. It is often set on another host of the same site (HttpOnly),
 	// so it is read from the browser's cookie jar, not only document.cookie

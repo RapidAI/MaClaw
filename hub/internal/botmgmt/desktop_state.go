@@ -61,6 +61,12 @@ type desktopStateRecord struct {
 	Queues map[string][]*desktopQueueItem `json:"queues,omitempty"`
 	// Ask is the sticky conversation window, keyed like desktopAskSession.
 	Ask map[string]*desktopAskPin `json:"ask,omitempty"`
+	// ServerRunClaims are the finished MaClawSrv runs this Hub claimed
+	// without admitting them, keyed like an admit key. The value is the
+	// claim time as a unix second. The claim outlives the ack: the admit
+	// state of a claimed run is deleted once it is shown, and without the
+	// claim the same run would be delivered again.
+	ServerRunClaims map[string]int64 `json:"server_run_claims,omitempty"`
 }
 
 type desktopAskPin struct {
@@ -173,6 +179,7 @@ func (s *Service) ensureDesktopHydrated(tenantID string) {
 	s.restoreDesktopTasks(tenantID, rec.Desktop.Tasks)
 	s.restoreDesktopQueues(tenantID, rec.Desktop.Queues)
 	s.restoreDesktopAsk(tenantID, rec.Desktop.Ask)
+	s.restoreDesktopServerRunClaims(tenantID, rec.Desktop.ServerRunClaims)
 }
 
 func (s *Service) restoreDesktopQueues(tenantID string, queues map[string][]*desktopQueueItem) {
@@ -353,6 +360,9 @@ func (s *Service) desktopStateSnapshot(tenantID string) *desktopStateRecord {
 	}
 	if ask := s.desktopAskPins(tenantID); len(ask) > 0 {
 		st.Ask = ask
+	}
+	if claims := s.desktopServerRunClaimPins(tenantID); len(claims) > 0 {
+		st.ServerRunClaims = claims
 	}
 	return st
 }

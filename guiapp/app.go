@@ -413,6 +413,8 @@ type App struct {
 	githubTokenCache        atomic.Value                // string: connected account OAuth token ("" = none)
 	kimiLogin               *kimiCodeLogin              // in-progress Kimi Code device login
 	kimiOwnedGen            uint64                      // oauth generation owned by the Kimi login above
+	minimaxLogin            *minimaxCodeLogin           // in-progress MiniMax Code device login
+	minimaxOwnedGen         uint64                      // oauth generation owned by the MiniMax Code login above
 	qoderLogin              *qoderLoginFlow             // in-progress Qoder device login
 	qoderOwnedGen           uint64                      // oauth generation owned by the Qoder login above
 	traeLogin               *traeLoginFlow              // in-progress Trae device login
@@ -3270,6 +3272,9 @@ func (a *App) startup(ctx context.Context) {
 		// idle (no Hub I/O) until a Kimi Code login and a matching cloud
 		// instance both exist.
 		a.startCloudKimiTokenSync()
+		// MiniMax Code refresh stays on this desktop. The loop pushes only
+		// the access token; the single-use refresh token never leaves.
+		a.startCloudMiniMaxTokenSync()
 		a.refreshPowerOptimizationStateFromConfig(config)
 		a.refreshWorkstationMode(config)
 		a.maybeStartSystemCleanup()

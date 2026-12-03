@@ -414,6 +414,16 @@ type Service struct {
 	// desktopAdmits is the reply of a run that was accepted and is still
 	// executing, or has finished, after the admitting call returned.
 	desktopAdmits map[string]*desktopAdmitState
+	// desktopServerRunClaims remembers the finished MaClawSrv runs this Hub
+	// claimed without admitting them. The admit state of such a run is
+	// deleted once it is acked, so this ledger is what keeps the same run
+	// from being delivered twice. Guarded by mu.
+	desktopServerRunClaims map[string]time.Time
+	// desktopReconcileMu guards desktopReconcileAt, the last time this Hub
+	// probed MaClawSrv for finished runs it never admitted. The delivery
+	// poll runs often; the probe must not follow every poll.
+	desktopReconcileMu sync.Mutex
+	desktopReconcileAt map[string]time.Time
 	// desktopContinues is the turn key of the last login/captcha continuation
 	// per tenant, user, bot. Guarded by mu (desktop_handoff_continue.go).
 	desktopContinues map[string]desktopContinueMark

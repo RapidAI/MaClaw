@@ -36,6 +36,11 @@ type desktopPublishRecord struct {
 	// Errors and NetLog: the last calls' errors and the page's writes,
 	// truncated, kept so a failed publish can be diagnosed afterwards.
 	// Drafts: editor pages this run's calls ended on (their own drafts).
+	// UnconfirmedListChecked: a read-only post-list check for this submit
+	// finished and did not find the post. The state stays submitted_unconfirmed
+	// (the truth is still not "published"), but a multi-site run may leave the
+	// site, and one explicit retry_unconfirmed attempt becomes permissible.
+	UnconfirmedListChecked bool `json:"unconfirmed_list_checked,omitempty"`
 	// Earlier: an earlier run of the same request published this site.
 	Earlier bool      `json:"earlier,omitempty"`
 	Drafts  []string  `json:"drafts,omitempty"`
@@ -57,10 +62,21 @@ func (r desktopPublishRecord) posted() bool {
 	return r.State == browser.PublishLive || r.State == browser.PublishLiveIncomplete || r.State == browser.PublishSubmitted
 }
 
-// settled: nothing more to do on this record's site — the submit went out,
-// or the page shows a blocking notice only the person can clear.
+// settled: nothing more to do on this record's site — the post is known to
+// be live (complete or incomplete), or the page shows a blocking notice only
+// the person can clear. submitted_unconfirmed is deliberately not settled:
+// it must not make a multi-site run advance as if the site were done; the
+// post list or the result page still has to prove it.
 func (r desktopPublishRecord) settled() bool {
-	return r.posted() || (r.State == browser.PublishNotSubmitted && r.Notice != "")
+	if r.State == browser.PublishLive || r.State == browser.PublishLiveIncomplete {
+		return true
+	}
+	if r.State == browser.PublishSubmitted {
+		// A negative post-list read does not make the post published; it does
+		// close the mechanical question "may the rest of the task proceed".
+		return r.UnconfirmedListChecked
+	}
+	return r.State == browser.PublishNotSubmitted && r.Notice != ""
 }
 
 var (
@@ -304,6 +320,24 @@ func desktopLedgerThisPost(rep *browser.PublishReport, rec desktopPublishRecord)
 	return true
 }
 
+// desktopRecordMarkUnconfirmedListChecked records a completed negative
+// read-only list check on the current site's own unconfirmed submit. It is
+// evidence used by the state machine, not proof that the post exists.
+func desktopRecordMarkUnconfirmedListChecked(scope agentruntime.Scope, title string) {
+	if _, ok := desktopPublishRecordOf(scope.RunID); !ok {
+		return
+	}
+	desktopPublishRecordUpdate(scope, func(r *desktopPublishRecord) {
+		if r.State != browser.PublishSubmitted {
+			return
+		}
+		if r.Title == "" || title == "" || !desktopSameTitle(r.Title, title) {
+			return
+		}
+		r.UnconfirmedListChecked = true
+	})
+}
+
 // desktopRecordConfirmedInList upgrades the current site's record when the
 // account's post list contains the article. An unconfirmed submit stays
 // "没能确认" in the reply until this proof arrives; the list is that proof.
@@ -455,6 +489,7 @@ func desktopPublishRecordFacts(r desktopPublishRecord) string {
 		// Not a success: the reply must say it is not confirmed and has
 		// no public link (run_6840f5a1 was reported as 已提交发布).
 		evidence = "submit_clicked_unconfirmed_not_published"
+		next = "check_posted,retry_unconfirmed_after_negative_check,final_answer"
 	case browser.PublishDraftOnly:
 		next = "publish"
 	default:
@@ -465,6 +500,17 @@ func desktopPublishRecordFacts(r desktopPublishRecord) string {
 		}
 	}
 	return promptparts.Fact("PUBLISH_RESULT", "state", state, "link", r.URL, "missing", r.Missing, "notice", r.Notice, "pending", r.Pending, "evidence", evidence, "next_allowed", next)
+}
+
+// desktopPublishUnconfirmedMultiText keeps an unconfirmed submit open in a
+// multi-site run without mechanically blocking the model forever: verify it
+// read-only when the site has a list, or make an explicit judgment to leave
+// it unconfirmed and continue another site by naming that site's editor_url.
+func desktopPublishUnconfirmedMultiText(r desktopPublishRecord) string {
+	if promptparts.Enabled() {
+		return promptparts.Fact("PUBLISH_RESULT", "site", r.Site, "state", string(r.State), "link", r.URL, "evidence", "submit_clicked_unconfirmed_not_published", "next_allowed", "check_posted,retry_unconfirmed_after_negative_check,publish_other_site_explicit,final_answer")
+	}
+	return "PUBLISH STATE: submitted_unconfirmed on " + r.Site + " — the submit was clicked but no success page, post id or listed post proves it is published; it may only be a draft. Do not publish this site again blindly. First verify it read-only (publish with check_posted=true and the site's verify_url when one exists). If that list read does not find it, you may either repair the same draft and retry once with retry_unconfirmed=true, or explicitly continue another requested site by passing that site's editor_url. Unless the post is later proven live, this site remains unconfirmed and must not be reported as published."
 }
 
 // desktopPublishNextSiteText follows a settled record when the request
@@ -479,7 +525,11 @@ func desktopPublishNextSiteText(r desktopPublishRecord, pend []*browser.SiteProf
 		return promptparts.Fact("PUBLISH_RESULT", "site", r.Site, "state", string(r.State), "link", r.URL, "missing", r.Missing, "notice", r.Notice,
 			"sites_left", strings.Join(names, ","), "next_allowed", "publish", "next_site", desktopSiteName(next), "next_editor_url", next.EditorURL)
 	}
-	return "PUBLISH STATE: " + string(r.State) + " on " + r.Site + " " + r.URL + " — this site is done. The task also asks for " + strings.Join(names, ", ") +
+	disposition := "this site is done"
+	if r.State == browser.PublishSubmitted {
+		disposition = "this site's confirmation check is closed, but it remains unconfirmed and must not be reported as published"
+	}
+	return "PUBLISH STATE: " + string(r.State) + " on " + r.Site + " " + r.URL + " — " + disposition + ". The task also asks for " + strings.Join(names, ", ") +
 		": do not touch the post above; now run action=publish for " + desktopSiteName(next) + " with editor_url=" + next.EditorURL + " and the same title, body and files (fit that site's limits)."
 }
 
@@ -500,7 +550,7 @@ func desktopPublishRecordLegacyText(r desktopPublishRecord) string {
 		if where == "" {
 			where = "the site"
 		}
-		return "PUBLISH STATE: submitted_unconfirmed — the submit was clicked on " + where + " but no success page, post id or listed post proves it is published; it may only be a draft. Do not publish again. Reply that it is NOT confirmed published and there is no public link; never say it was published or submitted successfully."
+		return "PUBLISH STATE: submitted_unconfirmed — the submit was clicked on " + where + " but no success page, post id or listed post proves it is published; it may only be a draft. Do not publish again blindly. First verify it read-only (publish with check_posted=true and the site's verify_url when one exists). If that list read does not find it, you may repair the same draft and retry once with retry_unconfirmed=true. Unless the post is later proven live, reply that it is NOT confirmed published and there is no public link; never say it was published or submitted successfully."
 	case browser.PublishDraftOnly:
 		return "PUBLISH STATE: draft_only — the click only saved a draft; nothing was posted. Look at what the page asks for (a settings panel, a required field, a notice) and run action=publish again with the full title, body and files."
 	}

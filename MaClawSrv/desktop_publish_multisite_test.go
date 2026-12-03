@@ -114,6 +114,120 @@ func TestMultiSitePublishGoesOn(t *testing.T) {
 	}
 }
 
+func TestMultiSiteSubmittedDoesNotAdvance(t *testing.T) {
+	run := "run_multisite_submitted"
+	scope := agentruntime.Scope{RunID: run}
+	desktopNoteTaskSpec(run, multiSiteReq)
+	defer desktopTaskSpecs.Delete(run)
+	defer desktopPublishRunTake(run)
+
+	desktopPublishUseSite(run, "csdn")
+	r := desktopPublishRecordUpdate(scope, func(r *desktopPublishRecord) {
+		r.Site, r.State, r.Title = "csdn", browser.PublishSubmitted, "WeGen2"
+	})
+	out := desktopPublishStepText(scope, r)
+	if strings.Contains(out, "next_site") || strings.Contains(out, "小红书") {
+		t.Fatalf("unconfirmed submit advanced the run: %s", out)
+	}
+	if _, ok := desktopPublishRecordOf(run); !ok {
+		t.Fatal("unconfirmed record was parked as settled")
+	}
+	var pending []string
+	for _, p := range desktopTaskSitesPending(run) {
+		pending = append(pending, p.ID)
+	}
+	if strings.Join(pending, ",") != "zhihu,csdn,xiaohongshu" {
+		t.Fatalf("pending after unconfirmed submit: %v", pending)
+	}
+}
+
+func TestUnconfirmedNegativeCheckSettlesAndAllowsOneRetry(t *testing.T) {
+	run := "run_multisite_unconfirmed_checked"
+	scope := agentruntime.Scope{RunID: run}
+	desktopNoteTaskSpec(run, multiSiteReq)
+	defer desktopTaskSpecs.Delete(run)
+	defer desktopPublishRunTake(run)
+
+	desktopPublishUseSite(run, "csdn")
+	r := desktopPublishRecordUpdate(scope, func(r *desktopPublishRecord) {
+		r.Site, r.State, r.Title = "csdn", browser.PublishSubmitted, "WeGen2"
+	})
+	if r.settled() {
+		t.Fatal("unconfirmed submit settled before any list check")
+	}
+	if desktopPublishListMayResolve(r, map[string]any{"retry_unconfirmed": true}) {
+		t.Fatal("retry allowed before a negative post-list check")
+	}
+	desktopRecordMarkUnconfirmedListChecked(scope, "another title")
+	r, _ = desktopPublishRecordOf(run)
+	if r.UnconfirmedListChecked {
+		t.Fatal("a check for another title marked this submit")
+	}
+	desktopRecordMarkUnconfirmedListChecked(scope, "WeGen2")
+	r, _ = desktopPublishRecordOf(run)
+	if !r.UnconfirmedListChecked || !r.settled() {
+		t.Fatalf("negative list check did not close the unconfirmed site: %+v", r)
+	}
+	if !desktopPublishListMayResolve(r, map[string]any{"retry_unconfirmed": true}) {
+		t.Fatal("retry refused after a negative post-list check")
+	}
+	desktopPublishRecordUpdate(scope, func(r *desktopPublishRecord) {
+		r.UnconfirmedListChecked = false
+	})
+	r, _ = desktopPublishRecordOf(run)
+	if desktopPublishListMayResolve(r, map[string]any{"retry_unconfirmed": true}) {
+		t.Fatal("retry flag was not one-shot")
+	}
+}
+
+func TestMultiSiteDraftURLSelectsParkedSite(t *testing.T) {
+	run := "run_multisite_draft_target"
+	scope := agentruntime.Scope{RunID: run}
+	desktopNoteTaskSpec(run, multiSiteReq)
+	defer desktopTaskSpecs.Delete(run)
+	defer desktopPublishRunTake(run)
+
+	desktopPublishUseSite(run, "csdn")
+	r := desktopPublishRecordUpdate(scope, func(r *desktopPublishRecord) {
+		r.Site, r.State, r.URL, r.Title = "csdn", browser.PublishLive, "https://blog.csdn.net/x/article/details/1", "WeGen2"
+	})
+	_ = desktopPublishStepText(scope, r)
+	base := desktopTaskSpecBase(run)
+	cur := desktopTaskSpecFor(run)
+	if cur.Site == "csdn" {
+		t.Fatalf("test setup did not park csdn: %+v", cur)
+	}
+	got := desktopPublishTarget(run, base, cur, "https://editor.csdn.net/md/?articleId=171831852", "https://creator.xiaohongshu.com/publish/publish")
+	if got.Site != "csdn" {
+		t.Fatalf("explicit csdn draft target = %q", got.Site)
+	}
+}
+
+func TestPublishRejectsCrossSiteDraftAndCorrectsPostTemplate(t *testing.T) {
+	csdn := browser.ProfileForURL("https://editor.csdn.net/md/")
+	if csdn == nil {
+		t.Fatal("csdn profile missing")
+	}
+	err := desktopPublishSiteConsistency(csdn, browser.PublishSpec{
+		EditorURL: "https://editor.csdn.net/md/",
+		DraftURL:  "https://creator.xiaohongshu.com/publish/publish?x=1",
+	})
+	if err == nil || !strings.Contains(err.Error(), "Nothing was filled or posted") {
+		t.Fatalf("cross-site draft accepted: %v", err)
+	}
+	spec := browser.PublishSpec{PostURL: "https://www.xiaohongshu.com/explore/{id}"}
+	desktopPublishEnforcePostURLSite(csdn, &spec)
+	if spec.PostURL != csdn.PostURL {
+		t.Fatalf("cross-site post template kept: %q", spec.PostURL)
+	}
+	xhs := browser.ProfileForURL("https://creator.xiaohongshu.com/publish/publish")
+	spec = browser.PublishSpec{PostURL: csdn.PostURL}
+	desktopPublishEnforcePostURLSite(xhs, &spec)
+	if spec.PostURL != xhs.PostURL {
+		t.Fatalf("public-host cross-site template kept: %q", spec.PostURL)
+	}
+}
+
 func TestMultiSiteReplyNamesMissingSite(t *testing.T) {
 	run := "run_multisite_missing"
 	scope := agentruntime.Scope{RunID: run}

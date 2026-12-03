@@ -41,6 +41,28 @@ const (
 	desktopPaymentCanceled     desktopPaymentEpisodeState = "canceled"
 )
 
+// desktopPaymentEpisodeAbandonAfter is how long an episode may wait for
+// the person before it stops owning the desktop. The episode file has no
+// expiry of its own and nothing sweeps it, so without an age rule an
+// abandoned episode keeps the proactive handoff off for good and keeps
+// telling every later run that a payment is still waiting.
+const desktopPaymentEpisodeAbandonAfter = 2 * time.Hour
+
+// desktopPaymentEpisodeAbandoned reports an episode that waited long enough
+// to count as abandoned. Only a waiting episode can be abandoned: a closed
+// one is history, not an open question.
+func desktopPaymentEpisodeAbandoned(episode desktopPaymentEpisode, now time.Time) bool {
+	switch episode.State {
+	case desktopPaymentAwaitingUser, desktopPaymentVerifying:
+	default:
+		return false
+	}
+	if episode.UpdatedAt.IsZero() {
+		return true
+	}
+	return !now.Before(episode.UpdatedAt.Add(desktopPaymentEpisodeAbandonAfter))
+}
+
 type desktopPaymentUserStep string
 
 const (
@@ -94,6 +116,13 @@ func desktopReadPaymentEpisode(key string) (desktopPaymentEpisode, bool) {
 		return desktopPaymentEpisode{}, false
 	}
 	if episode.UpdatedAt.IsZero() {
+		return desktopPaymentEpisode{}, false
+	}
+	// An episode nobody answered for long enough has stopped owning the
+	// desktop. It is read as absent: the proactive handoff may fire again,
+	// a later run is not told a payment is still waiting, and a fresh
+	// commit decision may open a new episode.
+	if desktopPaymentEpisodeAbandoned(episode, time.Now()) {
 		return desktopPaymentEpisode{}, false
 	}
 	return episode, true
@@ -182,14 +211,23 @@ func desktopBeginManualPaymentEpisode(scope agentruntime.Scope) {
 	defer desktopPaymentEpisodeMu.Unlock()
 	episode, ok := desktopPaymentEpisodeFor(scope)
 	runID := strings.TrimSpace(scope.RunID)
+	evidence := ""
 	if ok {
-		if episode.State != desktopPaymentAwaitingUser {
-			// A verifying or terminal episode is not rewritten here: the
-			// takeover question may still be asked for a fresh boundary,
-			// but clobbering verification would orphan its evidence.
-			return
-		}
-		if episode.UserStep != desktopPaymentStepAuthorization {
+		switch episode.State {
+		case desktopPaymentAwaitingUser:
+			if episode.UserStep != desktopPaymentStepAuthorization {
+				return
+			}
+		case desktopPaymentVerifying:
+			// The payment never completed: the page still asks for the
+			// money. Verification has no evidence to protect, and leaving
+			// the episode verifying would make the hand-back inference
+			// treat the person's SECOND return as a chat answer — the
+			// verification would never move forward and the person would
+			// be asked to pay again by a run that cannot see why.
+			evidence = episode.Evidence
+		default:
+			// A terminal episode is history. It is not rewritten here.
 			return
 		}
 	}
@@ -197,6 +235,7 @@ func desktopBeginManualPaymentEpisode(scope agentruntime.Scope) {
 		State:       desktopPaymentAwaitingUser,
 		UserStep:    desktopPaymentStepManual,
 		OriginRunID: runID,
+		Evidence:    evidence,
 	})
 }
 
@@ -461,12 +500,18 @@ func desktopClosePaymentEpisode(scope agentruntime.Scope, state desktopPaymentEp
 		// takeover-end reaching the display, the desktop no longer held) is
 		// fragile exactly when the person pays on a phone or hands back by
 		// typing chat text; the success page in the bot's own active tab is
-		// far stronger evidence than any of those control events. A stale
-		// success page from an older order cannot be in the bot's active tab
-		// while the episode's own order flow is the page being driven.
+		// far stronger evidence than any of those control events.
 		// (JD bot1 run_83dbd165, 2026-12-03: paid and handed back, but the
 		// takeover flag never cleared, verification never ran, and the bot
 		// re-asked for a takeover instead of reporting the result.)
+		// The success page has to belong to this episode: another run's
+		// 「支付成功」 may be an older order's page. That check is not made
+		// here on purpose: the honest path (the person paid, the hand-back
+		// chain did not close) needs exactly this evidence from whichever
+		// run noticed it, and the run that owns the episode is often not the
+		// one still looking at the page. An older order's success page closing
+		// a newer episode is still an open design problem; it is not fixed by
+		// narrowing this branch.
 	default:
 		return
 	}
@@ -550,7 +595,7 @@ func desktopPaymentEpisodePrompt(scope agentruntime.Scope) string {
 	switch episode.State {
 	case desktopPaymentVerifying:
 		if episode.ContinuationRun == runID {
-			return "PAYMENT STATE (kept outside the desktop): the person has already confirmed payment and handed the desktop back; this continuation is the verification phase of that payment episode. First verify the result on the already open page: wait or refresh if needed, read the order page or action=shop_readback, and mechanically核对订单号、商品明细、数量、收货地址、实付金额和支付/发货状态. Then finish with an explicit 购物成功/购物失败/支付结果未能核验 report. Do not search or buy again, do not hand the same payment step back again, and do not treat a residual payment_confirm flag as a new episode. Only a fresh submit-order/pay click opens a new confirmation episode. "
+			return "PAYMENT STATE (kept outside the desktop): the person has already confirmed payment and handed the desktop back; this continuation is the verification phase of that payment episode. First verify the result on the already open page: wait or refresh if needed, read the order page or action=shop_readback, and mechanically核对订单号、商品明细、数量、收货地址、实付金额和支付/发货状态. The desktop may have slept while waiting: the cashier page does not survive that, and even a restored one expires after about 30 minutes — neither means the order is gone. The order itself lives on the shop's server: if the payment page is missing, blank, expired, or the browser reopened to something else, navigate to the shop's order center (for JD: i.jd.com or order.jd.com, the 我的订单 list; never re-order) and read that order's status there. A 待付款 order there means the person did not finish paying: report 支付结果未能核验 with the unpaid state instead of claiming success, and do not pay it yourself. Then finish with an explicit 购物成功/购物失败/支付结果未能核验 report. Do not search or buy again, do not hand the same payment step back again, and do not treat a residual payment_confirm flag as a new episode. Only a fresh submit-order/pay click opens a new confirmation episode. "
 		}
 		return "PAYMENT STATE (kept outside the desktop): another continuation is verifying the latest payment episode; do not treat its stale payment page as a new payment request. "
 	case desktopPaymentAwaitingUser:

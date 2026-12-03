@@ -17,8 +17,9 @@ type ShopCheckoutResult struct {
 	Clicked     string   `json:"clicked,omitempty"`
 	LandedURL   string   `json:"landed_url,omitempty"`
 	LandedTitle string   `json:"landed_title,omitempty"`
-	Note        string   `json:"note,omitempty"`
-	Found       []string `json:"found,omitempty"`
+	Note        string         `json:"note,omitempty"`
+	Found       []string       `json:"found,omitempty"`
+	Cart        *ShopCartAudit `json:"cart,omitempty"`
 }
 
 // shopCheckoutScanJS finds the cart settlement control. It accepts only the
@@ -26,7 +27,70 @@ type ShopCheckoutResult struct {
 // labels are reported as state=order and are never activated by this action.
 const shopCheckoutScanJS = `(() => {
   const doClick = %s;
+  const expectPhrase = %s;
+  const doNormalize = %s;
   const norm = s => String(s || '').replace(/\s+/g, ' ').trim();
+  // Cart row audit: rows owning a checkbox, their check state, text, quantity.
+  // Zero rows means "not a readable cart" and callers fall back to pre-audit
+  // behavior rather than blocking checkout. Guards the money-loss bug where
+  // previously-checked rows ride into settlement (去结算 (2), JD 2026-12-03).
+  const rowsOf = () => {
+    const rows = [];
+    const seen = new Set();
+    const consider = (box) => {
+      let row = box.closest('.item-item, .goods-item, .cart-item, [class*="item-form"], li, tr') || box.parentElement;
+      for (let i = 0; row && i < 4 && !row.innerText; i++) row = row.parentElement;
+      if (!row || seen.has(row)) return;
+      seen.add(row);
+      const text = norm(row.innerText || '').slice(0, 300);
+      if (!text || text.length < 8) return;
+      const qty = row.querySelector('input[type="text"], input[type="number"], input.quantity, .quantity input, [class*="num"] input, input[data-num]');
+      rows.push({checked: !box.disabled && !!box.checked, disabled: !!box.disabled, text: text, qty: qty ? String(qty.value || '') : '', box: box});
+    };
+    document.querySelectorAll('input[type="checkbox"]').forEach(consider);
+    return rows;
+  };
+  const matchRow = (row, phrase) => {
+    if (!phrase) return false;
+    // Cart rows often render a shortened title, so the whole product title is
+    // too strict a needle. The first 12 chars of a CJK-ish title are specific
+    // enough in practice; latin phrases also match on any whitespace word.
+    const head = phrase.slice(0, 12);
+    if (head.length >= 4 && row.text.includes(head)) return true;
+    const words = phrase.split(/\s+/).filter(w => w.length >= 4);
+    return words.some(w => row.text.includes(w));
+  };
+  let cartAudit = null;
+  try {
+    const rows = rowsOf();
+    if (rows.length > 0) {
+      const checked = rows.filter(r => r.checked);
+      cartAudit = {
+        rows: rows.length,
+        checked: checked.length,
+        titles: checked.slice(0, 5).map(r => r.text.slice(0, 60))
+      };
+      if (doNormalize && expectPhrase) {
+        const matching = rows.filter(r => matchRow(r, expectPhrase));
+        const others = rows.filter(r => !matchRow(r, expectPhrase));
+        let changed = false;
+        others.filter(r => r.checked).forEach(r => { r.box.click(); changed = true; });
+        if (matching.length === 1 && !matching[0].checked) { matching[0].box.click(); changed = true; }
+        if (changed) {
+          const after = rowsOf();
+          const stillBad = after.some(r => r.checked && !matchRow(r, expectPhrase));
+          const goodOnes = after.filter(r => r.checked && matchRow(r, expectPhrase));
+          cartAudit.normalized = !stillBad && goodOnes.length === 1;
+          cartAudit.checked_after = after.filter(r => r.checked).length;
+        } else {
+          const goodOnes = rows.filter(r => r.checked && matchRow(r, expectPhrase));
+          const badOnes = rows.filter(r => r.checked && !matchRow(r, expectPhrase));
+          cartAudit.normalized = badOnes.length === 0 && goodOnes.length === 1;
+        }
+      }
+    }
+  } catch (e) {}
+
   const visible = el => {
     if (!el || !el.getBoundingClientRect) return false;
     const r = el.getBoundingClientRect();
@@ -80,7 +144,7 @@ const shopCheckoutScanJS = `(() => {
     best.click();
     state = 'clicked';
   }
-  return JSON.stringify({url: location.href, title: document.title, state: state, clicked: best && doClick ? bestLabel : '', found: found, final_found: finalFound, disabled: disabled});
+  return JSON.stringify({url: location.href, title: document.title, state: state, clicked: best && doClick ? bestLabel : '', found: found, final_found: finalFound, disabled: disabled, cart: cartAudit});
 })()`
 
 func shoppingPageKind(rawURL, title string) string {
@@ -185,12 +249,28 @@ func (s *BrowserAgentSession) adoptShoppingWorkspace() {
 	}
 }
 
-func (s *BrowserAgentSession) scanShopCheckout(doClick bool) (ShopCheckoutResult, error) {
+// ShopCartAudit is the deterministic read of the cart's checked rows, the
+// guard against pre-checked rows riding into checkout (去结算 (2) when one
+// item was ordered, JD 2026-12-03).
+type ShopCartAudit struct {
+	Rows         int      `json:"rows"`
+	Checked      int      `json:"checked"`
+	Titles       []string `json:"titles"`
+	Normalized   bool     `json:"normalized"`
+	CheckedAfter int      `json:"checked_after"`
+}
+
+func (s *BrowserAgentSession) scanShopCheckout(doClick bool, expect string, normalize bool) (ShopCheckoutResult, error) {
 	flag := "false"
 	if doClick {
 		flag = "true"
 	}
-	raw, err := s.session.EvalTimeout(fmt.Sprintf(shopCheckoutScanJS, flag), 5*time.Second)
+	expectJS, _ := json.Marshal(expect)
+	normalizeJS := "false"
+	if normalize {
+		normalizeJS = "true"
+	}
+	raw, err := s.session.EvalTimeout(fmt.Sprintf(shopCheckoutScanJS, flag, string(expectJS), normalizeJS), 5*time.Second)
 	if err != nil {
 		return ShopCheckoutResult{}, err
 	}
@@ -201,12 +281,13 @@ func (s *BrowserAgentSession) scanShopCheckout(doClick bool) (ShopCheckoutResult
 		Clicked    string   `json:"clicked"`
 		Found      []string `json:"found"`
 		FinalFound []string `json:"final_found"`
-		Disabled   bool     `json:"disabled"`
+		Disabled   bool           `json:"disabled"`
+		Cart       *ShopCartAudit `json:"cart"`
 	}
 	if err := json.Unmarshal([]byte(strings.TrimSpace(raw)), &scan); err != nil {
 		return ShopCheckoutResult{}, err
 	}
-	res := ShopCheckoutResult{PageURL: scan.URL, PageTitle: scan.Title, State: scan.State, Clicked: scan.Clicked, Found: scan.Found}
+	res := ShopCheckoutResult{PageURL: scan.URL, PageTitle: scan.Title, State: scan.State, Clicked: scan.Clicked, Found: scan.Found, Cart: scan.Cart}
 	if scan.Disabled && scan.Clicked == "" {
 		res.Note = "settlement control is disabled; select exactly the intended cart items first"
 	}
@@ -220,7 +301,13 @@ func (s *BrowserAgentSession) scanShopCheckout(doClick bool) (ShopCheckoutResult
 // deterministic because repeated model-written scripts/clicks were observed
 // oscillating between product, cart and order pages on JD. It never activates
 // the final submit-order/pay control.
-func (s *BrowserAgentSession) ShopCheckout() (*BrowserActionResult, ShopCheckoutResult, error) {
+// ShopCheckout moves from cart to the order-confirm page. expectProduct is
+// the title-ish phrase of the item this run actually bought (captured at
+// shop_buy time); when non-empty the cart audit unchecks every other checked
+// row before settling, and refuses outright when the cart cannot be reduced
+// to exactly that one item — the deterministic guard against paying for
+// pre-checked leftover rows (去结算 (2), JD 2026-12-03).
+func (s *BrowserAgentSession) ShopCheckout(expectProduct string) (*BrowserActionResult, ShopCheckoutResult, error) {
 	defer s.beginBrowserOperation()()
 	if s == nil || s.session == nil {
 		return nil, ShopCheckoutResult{}, fmt.Errorf("browser session not connected")
@@ -244,15 +331,39 @@ func (s *BrowserAgentSession) ShopCheckout() (*BrowserActionResult, ShopCheckout
 			s.adoptShoppingWorkspace()
 		}
 	}
-	scan, err := s.scanShopCheckout(true)
+	scan, err := s.scanShopCheckout(true, expectProduct, true)
 	if err != nil {
 		return nil, scan, fmt.Errorf("read cart checkout controls: %w", err)
 	}
 	res := scan
+	if scan.State == "cart" && scan.Cart != nil && scan.Cart.Rows > 0 && strings.TrimSpace(expectProduct) != "" {
+		audit := scan.Cart
+		warn := ""
+		refuse := false
+		switch {
+		case audit.Checked == 0:
+			warn = fmt.Sprintf("cart rows are readable but nothing is checked; check exactly the purchased item (%s) first", expectProduct)
+			refuse = true
+		case !audit.Normalized:
+			warn = fmt.Sprintf("cart has %d checked row(s) not reducing to the single purchased item (%s): [%s] — paying now would buy the wrong goods; uncheck everything else first", audit.Checked, expectProduct, strings.Join(audit.Titles, " | "))
+			refuse = true
+		}
+		if refuse {
+			if scan.Clicked != "" {
+				// The settlement control fired in the same scan. Too late to
+				// hold the transition — surface the mismatch loudly instead so
+				// the model (and the person verifying) sees it on the order
+				// page rather than inside a refused error.
+				res.Note = strings.TrimSpace(res.Note + " WARNING: " + warn)
+			} else {
+				return nil, res, fmt.Errorf("%s", warn)
+			}
+		}
+	}
 	if scan.Clicked != "" {
 		time.Sleep(1800 * time.Millisecond)
 		s.adoptShoppingWorkspace()
-		if after, readErr := s.scanShopCheckout(false); readErr == nil {
+		if after, readErr := s.scanShopCheckout(false, expectProduct, false); readErr == nil {
 			res.LandedURL = after.PageURL
 			res.LandedTitle = after.PageTitle
 			if after.State != "" {

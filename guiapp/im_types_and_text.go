@@ -136,6 +136,10 @@ type IMAgentResponse struct {
 	// DesktopAttentionReason is why the desktop is being handed to a person.
 	// A desktop address with an empty reason is not a handoff.
 	DesktopAttentionReason string `json:"attention_reason,omitempty"`
+	// DesktopAskUserTakeover says this turn needs a human to take over the
+	// desktop. The client trusts this bit; the free-text wording is a
+	// fallback for an older server.
+	DesktopAskUserTakeover bool   `json:"desktop_ask_user_takeover,omitempty"`
 	AskUserInputType       string `json:"ask_user_input_type,omitempty"`
 	AskUserSecretName      string `json:"ask_user_secret_name,omitempty"`
 	AskUserQuestion        string `json:"ask_user_question,omitempty"`

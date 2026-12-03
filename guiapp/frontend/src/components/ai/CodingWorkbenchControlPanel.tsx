@@ -1,7 +1,8 @@
-import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { localizeText } from "./aiAssistantI18n";
 import { resolvePrimaryFilledColors, type Theme } from "./aiAssistantPanelTheme";
 import { isFormFieldTarget, isVisibleCodingConflictPanelPresent } from "./codingUiGuards";
+import { windowNoDragRegionProps } from "../../utils/windowDrag";
 import {
     codingStepIsActive,
     codingStepIsBlocked,
@@ -361,9 +362,17 @@ export function CodingWorkbenchControlPanel({
         dragging: boolean;
     } | null>(null);
     // Swallow the click that follows a drag so the chip does not toggle open.
-    const suppressClickRef = useRef(false);
+    // Time-windowed (not a one-shot flag): if the pointer ends outside the
+    // float, no click fires and a one-shot flag would eat the NEXT real click.
+    const suppressClickUntilRef = useRef(0);
     const dragDeltaRef = useRef(dragDelta);
     dragDeltaRef.current = dragDelta;
+    // Removes the document-level drag listeners; nulled when the session ends.
+    const dragCleanupRef = useRef<(() => void) | null>(null);
+    useEffect(() => () => {
+        dragCleanupRef.current?.();
+        dragCleanupRef.current = null;
+    }, []);
 
     const reactId = useId();
     const popoverId = `coding-control-popover-${reactId.replace(/:/g, "")}`;
@@ -456,10 +465,7 @@ export function CodingWorkbenchControlPanel({
     }, [longTitle, showStatusText, status, pendingApproval, conflictCount, expanded, lang]);
 
     const toggle = () => {
-        if (suppressClickRef.current) {
-            suppressClickRef.current = false;
-            return;
-        }
+        if (Date.now() < suppressClickUntilRef.current) return;
         if (lockExpanded && expanded) return;
         onExpandedChange(!expanded);
     };
@@ -485,10 +491,14 @@ export function CodingWorkbenchControlPanel({
         };
     };
 
-    const onChipPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
-        // Drag only the collapsed chip; the expanded popover stays put.
-        if (e.button !== 0 || expanded) return;
-        suppressClickRef.current = false;
+    /** Shared drag session for the collapsed chip AND the expanded panel
+     *  header (GoalChecklistOverlay pattern): document-level listeners with
+     *  cleanup, multi-pointer retirement, time-windowed click suppression. */
+    const beginDrag = (e: ReactPointerEvent) => {
+        if (e.button !== 0) return;
+        // A second pointer can arrive mid-drag (multi-touch): retire the old
+        // session's document listeners so they cannot outlive their pointer.
+        dragCleanupRef.current?.();
         dragSessionRef.current = {
             pointerId: e.pointerId,
             startX: e.clientX,
@@ -509,8 +519,12 @@ export function CodingWorkbenchControlPanel({
         const onUp = (ev: PointerEvent) => {
             const session = dragSessionRef.current;
             if (!session || ev.pointerId !== session.pointerId) return;
-            if (session.dragging) suppressClickRef.current = true;
+            if (session.dragging) suppressClickUntilRef.current = Date.now() + 300;
             dragSessionRef.current = null;
+            cleanup();
+        };
+        const cleanup = () => {
+            dragCleanupRef.current = null;
             document.removeEventListener("pointermove", onMove, true);
             document.removeEventListener("pointerup", onUp, true);
             document.removeEventListener("pointercancel", onUp, true);
@@ -518,14 +532,30 @@ export function CodingWorkbenchControlPanel({
         document.addEventListener("pointermove", onMove, true);
         document.addEventListener("pointerup", onUp, true);
         document.addEventListener("pointercancel", onUp, true);
+        dragCleanupRef.current = cleanup;
+    };
+
+    const onChipPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+        // Drag the collapsed chip; the expanded panel drags from its header.
+        if (expanded) return;
+        beginDrag(e);
+    };
+
+    const onHeadPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+        // Controls inside the header (收起) must not start a drag.
+        if (e.target instanceof Element && e.target.closest("button")) return;
+        beginDrag(e);
     };
 
     const rootStyle = useMemo((): CSSProperties => ({
         position: "absolute",
         top: defaultTop,
         right: 10,
-        // Only pin bottom while expanded so the collapsed chip is not a full-height overlay.
-        ...(expanded ? { bottom: 8 } : null),
+        // No bottom pin in either state: the expanded panel must be free to
+        // drag vertically (GoalChecklistOverlay precedent). The column box
+        // bounds it instead (percentages on an absolute element resolve
+        // against the positioned ancestor) and the drag clamp keeps it inside.
+        maxHeight: `min(566px, calc(100% - ${defaultTop + 12}px))`,
         ...(dragDelta.x !== 0 || dragDelta.y !== 0
             ? { transform: `translate(${dragDelta.x}px, ${dragDelta.y}px)` }
             : null),
@@ -534,10 +564,10 @@ export function CodingWorkbenchControlPanel({
         flexDirection: "column",
         alignItems: "flex-end",
         gap: 6,
-        maxWidth: "min(360px, calc(100% - 16px))",
+        maxWidth: "min(404px, calc(100% - 16px))",
         // Let chat scroll/select under the empty area of this root.
         pointerEvents: "none",
-    }), [expanded, defaultTop, dragDelta]);
+    }), [defaultTop, dragDelta]);
 
     const chipStyle = useMemo((): CSSProperties => ({
         pointerEvents: "auto",
@@ -565,13 +595,27 @@ export function CodingWorkbenchControlPanel({
     }), [expanded, chrome.accent, chrome.border, chrome.surface, t.text, t.isDark, lockExpanded]);
 
     const popoverStyle = useMemo((): CSSProperties => ({
+        // Theme-derived chrome published as custom properties so the scoped
+        // control styles (110-mc-app-shell.css) own hover/active/disabled
+        // states — inline colors would lock them (the --capc-gate-* pattern).
+        ...({
+            "--cwcp-accent": chrome.accent,
+            "--cwcp-accent-strong": chrome.accentStrong,
+            "--cwcp-muted": chrome.muted,
+            "--cwcp-line": chrome.border,
+            "--cwcp-chip-active": chrome.chipActiveBg,
+            "--cwcp-btn-bg": chrome.btnPrimaryBg,
+            "--cwcp-btn-fg": chrome.btnPrimaryFg,
+        } as CSSProperties),
         pointerEvents: "auto",
-        width: "min(360px, calc(100vw - 32px))",
-        // 100% is the top/bottom-pinned root; reserve room for the chip + gap.
-        maxHeight: "min(520px, calc(100% - 40px))",
+        width: "min(404px, calc(100vw - 32px))",
+        maxWidth: "100%",
+        // Shrink inside the height-bounded flex root and scroll; no own
+        // max-height (percentages would resolve against this content-sized box).
         minHeight: 0,
         flex: "0 1 auto",
         overflow: "auto",
+        overflowX: "hidden",
         overscrollBehavior: "contain",
         padding: "10px 12px",
         borderRadius: 14,
@@ -580,10 +624,14 @@ export function CodingWorkbenchControlPanel({
         color: t.text,
         boxShadow: t.isDark
             ? "0 16px 40px rgba(0,0,0,0.45), 0 0 0 1px rgba(148,163,184,0.12)"
-            : "0 12px 30px rgba(27, 56, 93, 0.12)",
+            : "0 12px 30px rgba(27, 56, 93, 0.14)",
         fontSize: 12,
         lineHeight: 1.4,
-    }), [chrome.border, chrome.surface, t.text, t.isDark]);
+    }), [chrome.accent, chrome.accentStrong, chrome.muted, chrome.border, chrome.chipActiveBg, chrome.btnPrimaryBg, chrome.btnPrimaryFg, chrome.surface, t.text, t.isDark]);
+
+    // The header is an in-page drag handle, not a window-drag region: mark it
+    // no-drag so the frameless shell never arms a native move from it.
+    const headNoDrag = windowNoDragRegionProps();
 
     return (
         <div
@@ -695,31 +743,56 @@ export function CodingWorkbenchControlPanel({
                     style={popoverStyle}
                 >
                     <div
+                        data-testid="coding-control-popover-head"
+                        data-window-no-drag={headNoDrag["data-window-no-drag"]}
+                        onPointerDown={onHeadPointerDown}
                         style={{
+                            ...headNoDrag.style,
                             display: "flex",
                             alignItems: "center",
-                            justifyContent: "space-between",
                             gap: 8,
-                            marginBottom: 8,
-                            paddingBottom: 6,
-                            borderBottom: `1px solid ${chrome.border}`,
                             position: "sticky",
                             top: 0,
-                            marginTop: -10,
-                            marginLeft: -12,
-                            marginRight: -12,
-                            paddingTop: 10,
-                            paddingLeft: 12,
-                            paddingRight: 12,
-                            background: "var(--theme-surface)",
                             zIndex: 1,
+                            // Bleed over the popover padding so the handle bar
+                            // spans the full panel width (sticky at top: 0).
+                            margin: "-10px -12px 0",
+                            padding: "10px 12px 8px",
+                            borderBottom: `1px solid ${chrome.border}`,
+                            background: "var(--theme-surface)",
+                            borderTopLeftRadius: 13,
+                            borderTopRightRadius: 13,
+                            cursor: "grab",
+                            userSelect: "none",
+                            touchAction: "none",
                         }}
                     >
+                        <span
+                            aria-hidden="true"
+                            title={localizeText(lang, "Drag to move the panel", "拖动移动面板", "拖動移動面板")}
+                            style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                color: chrome.muted,
+                                opacity: 0.65,
+                                flexShrink: 0,
+                            }}
+                        >
+                            <svg width="8" height="12" viewBox="0 0 8 12" fill="currentColor">
+                                <circle cx="2" cy="2" r="1.1" />
+                                <circle cx="6" cy="2" r="1.1" />
+                                <circle cx="2" cy="6" r="1.1" />
+                                <circle cx="6" cy="6" r="1.1" />
+                                <circle cx="2" cy="10" r="1.1" />
+                                <circle cx="6" cy="10" r="1.1" />
+                            </svg>
+                        </span>
                         <strong
                             style={{
-                                fontWeight: 700,
+                                fontWeight: 600,
                                 color: chrome.accentStrong,
                                 fontSize: 12,
+                                flex: 1,
                                 minWidth: 0,
                                 overflow: "hidden",
                                 textOverflow: "ellipsis",
@@ -732,16 +805,8 @@ export function CodingWorkbenchControlPanel({
                             <button
                                 type="button"
                                 data-testid="coding-control-popover-close"
+                                className="cwcp-head-close"
                                 onClick={() => onExpandedChange(false)}
-                                style={{
-                                    border: "none",
-                                    background: "transparent",
-                                    color: chrome.muted,
-                                    cursor: "pointer",
-                                    fontSize: 11,
-                                    padding: "2px 4px",
-                                    flexShrink: 0,
-                                }}
                             >
                                 {localizeText(lang, "Close", "收起", "收起")}
                             </button>
@@ -770,11 +835,11 @@ export function CodingControlSection({
         <div data-testid={testId} className="cwcp-section">
             <div
                 style={{
-                    fontSize: 12,
-                    fontWeight: 600,
-                    letterSpacing: "normal",
+                    fontSize: 10,
+                    fontWeight: 700,
+                    letterSpacing: "0.05em",
                     color: chrome.muted,
-                    marginBottom: 6,
+                    marginBottom: 8,
                 }}
             >
                 {title}

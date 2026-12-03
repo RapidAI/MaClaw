@@ -8,6 +8,8 @@ export const QODER_GLOBAL_PROVIDER = "Qoder 国际版";
 export const TRAE_CN_PROVIDER = "Trae 国内版";
 export const TRAE_GLOBAL_PROVIDER = "Trae 国际版";
 export const LOBSTERAI_PROVIDER = "LobsterAI";
+export const MINIMAX_CODE_PROVIDER = "MiniMax Code";
+export const MINIMAX_CODE_GLOBAL_PROVIDER = "MiniMax Code 国际版";
 
 /** GUI and TUI display names for the Zhipu coding preset (one provider). */
 const ZHIPU_CODING_PROVIDER_NAMES = ["智谱编程", "智谱 GLM (Coding)", "Zhipu GLM Coding"];
@@ -18,6 +20,10 @@ export function isWorkBuddyProvider(name: string | null | undefined) {
 
 export function isKimiCodeProvider(name: string | null | undefined) {
     return name === KIMI_CODE_PROVIDER;
+}
+
+export function isMiniMaxCodeProvider(name: string | null | undefined) {
+    return name === MINIMAX_CODE_PROVIDER || name === MINIMAX_CODE_GLOBAL_PROVIDER;
 }
 
 export function isQoderProvider(name: string | null | undefined) {
@@ -36,6 +42,14 @@ export function isLobsterAIProvider(name: string | null | undefined) {
 export function isZhipuCodingProvider(name: string | null | undefined) {
     const trimmed = (name || "").trim();
     return ZHIPU_CODING_PROVIDER_NAMES.some(candidate => candidate.toLowerCase() === trimmed.toLowerCase());
+}
+
+function MiniMaxLogo() {
+    return (
+        <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M2 20V4l5 8 5-8 5 8 5-8v16" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" fill="none"/>
+        </svg>
+    );
 }
 
 function KimiCodeLogo() {
@@ -237,11 +251,9 @@ export const PROVIDER_LOGOS: Record<string, React.ReactNode> = {
             <path d="M4 16.7 11.9 20.9 20 16.7V20l-8.1 4.2L4 20v-3.3Z" fill="currentColor" opacity=".45" transform="translate(0 -2.2)"/>
         </svg>
     ),
-    MiniMax: (
-        <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none">
-            <path d="M2 20V4l5 8 5-8 5 8 5-8v16" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" fill="none"/>
-        </svg>
-    ),
+    MiniMax: <MiniMaxLogo />,
+    [MINIMAX_CODE_PROVIDER]: <MiniMaxLogo />,
+    [MINIMAX_CODE_GLOBAL_PROVIDER]: <MiniMaxLogo />,
     Kimi: (
         <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none">
             <circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="2" fill="none"/>

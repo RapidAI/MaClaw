@@ -500,7 +500,7 @@ func TestCheckoutGateHandsOffCashierPaymentToThePerson(t *testing.T) {
 	if err != nil {
 		t.Fatalf("pause: %v", err)
 	}
-	if !strings.Contains(marker, "接管电脑") || !strings.Contains(marker, "takeover") {
+	if !strings.Contains(marker, "人类接管") || !strings.Contains(marker, "takeover") {
 		t.Fatalf("cashier hold is not a takeover handoff: %q", marker)
 	}
 	if strings.Contains(marker, "确认支付") {
@@ -695,7 +695,7 @@ func TestCheckoutGateShopSubmitOnPayVerbPageIsTakeover(t *testing.T) {
 	if err != nil {
 		t.Fatalf("pause: %v", err)
 	}
-	if !strings.Contains(marker, "接管电脑") {
+	if !strings.Contains(marker, "人类接管") {
 		t.Fatalf("pay-verb order page hold is not a takeover handoff: %q", marker)
 	}
 	if strings.Contains(marker, "确认支付 ¥") || strings.Contains(marker, "应付总额") {

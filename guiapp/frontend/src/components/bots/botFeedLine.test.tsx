@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { fireEvent, render, waitFor } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import { BOT_FEED_FILE_MISSING, BotFeedLine, botFeedLineOf, botFeedSummary , botFeedLineInternal } from './botFeedLine';
+import { BOT_FEED_FILE_MISSING, BotFeedGroup, BotFeedLine, botFeedLineOf, botFeedSummary , botFeedLineInternal, groupBotFeedTranscript } from './botFeedLine';
 import { desktopBotCrossTargetText, desktopBotHubStartedText, desktopBotReportFeedText, desktopBotServerRunText } from './desktopBots';
 
 const bots = [{ id: 'b1', title: 'Bot 1' }, { id: 'b2', title: 'mybod' }];
@@ -16,6 +16,13 @@ describe('bot feed line', () => {
         expect(line).toMatchObject({ from: '主 MBot', to: 'mybod', kind: '交代任务', alert: false });
         expect(line.summary).not.toContain('Please');
         expect(line.full).toContain(prompt);
+    });
+    it('keeps the full execution order behind the short delegate line', () => {
+        const order = '安装 PDF 阅读器\n第二步：打开一个文件并确认能翻页';
+        const line = botFeedLineOf(desktopBotCrossTargetText('delegate', '安装 PDF 阅读器'), 'mybod', { detail: order })!;
+        expect(line.summary).toBe('安装 PDF 阅读器');
+        expect(line.full).toContain('详细任务：');
+        expect(line.full).toContain('第二步：打开一个文件并确认能翻页');
     });
     it('hides the run id of a Hub-started run', () => {
         const line = botFeedLineOf(desktopBotHubStartedText('run_abc123'), 'mybod')!;
@@ -123,5 +130,65 @@ describe('feed line markdown', () => {
     it('summary drops markdown marks and the full text renders markdown', () => {
         expect(botFeedSummary('**文件路径**：`/tmp/a.png`')).toBe('文件路径：/tmp/a.png');
         expect(botFeedSummary('- 第一项')).toBe('第一项');
+    });
+});
+
+
+describe('collaboration feed grouping', () => {
+    const feedMessage = (id: string, text: string, extra: Record<string, unknown> = {}) => ({
+        id, role: 'assistant' as const, content: text, chat: true, ...extra,
+    });
+    it('folds consecutive cross-bot rows but never user turns, and breaks at the next normal answer', () => {
+        const first = desktopBotReportFeedText({ from: 'b2', target: 'b1', topic: 'info', text: '第一段' }, bots);
+        const second = desktopBotReportFeedText({ from: 'b1', target: 'b2', topic: 'done', text: '第二段' }, bots);
+        const items = groupBotFeedTranscript([
+            feedMessage('u0', '人说的话', { role: 'user' }),
+            feedMessage('f1', first.received, { feed: first.feed }),
+            feedMessage('f2', second.sent, { feed: second.feed }),
+            feedMessage('a1', '给你看的正常答复'),
+            feedMessage('f3', second.received, { feed: second.feed }),
+        ], 'Bot 1');
+        expect(items.map(item => item.type)).toEqual(['message', 'feedGroup', 'message', 'feedGroup']);
+        const group = items[1];
+        if (group.type !== 'feedGroup') throw new Error('not a group');
+        expect(group.entries.map(entry => entry.message.id)).toEqual(['f1', 'f2']);
+        expect(items[0].type === 'message' && items[0].message.id).toBe('u0');
+        const tail = items[3];
+        if (tail.type !== 'feedGroup') throw new Error('tail is not a group');
+        expect(tail.entries).toHaveLength(1);
+    });
+    it('folds a delegate plan row through its cross note without hiding normal plans', () => {
+        const items = groupBotFeedTranscript([
+            feedMessage('plan-cross', '主 MBot 交代：装一下', { phase: 'plan', chat: false, crossNoteId: 'n1', workOrder: '安装 PDF 阅读器\n第二步详细检查' }),
+            feedMessage('plan-normal', '我打算先检查再安装', { phase: 'plan', chat: false }),
+        ], 'mybod');
+        expect(items.map(item => item.type)).toEqual(['feedGroup', 'message']);
+        if (items[0].type !== 'feedGroup') throw new Error('cross plan is not folded');
+        expect(items[0].entries[0].line.full).toContain('第二步详细检查');
+    });
+    it('keeps server status rows outside the collaboration fold', () => {
+        const cross = desktopBotReportFeedText({ from: 'b2', target: 'b1', topic: 'info', text: '协作' }, bots);
+        const items = groupBotFeedTranscript([
+            feedMessage('server', desktopBotServerRunText('wake', 'run_1', '服务器完成', '', 'succeeded')),
+            feedMessage('cross', cross.received, { feed: cross.feed }),
+        ], 'mybod');
+        expect(items.map(item => item.type)).toEqual(['message', 'feedGroup']);
+    });
+    it('renders one closed row whose expansion keeps individual briefs and file chips actionable', async () => {
+        const out = desktopBotReportFeedText({ from: 'b2', target: 'b1', topic: 'artifact', text: '简历好了', files: [{ name: '黄仁勋_简历.docx' }] }, bots);
+        const meta = { ...out.feed, noteId: 'note_group_test', stored: ['黄仁勋_简历.docx'] };
+        const first = botFeedLineOf(out.received, 'Bot 1', { feed: meta })!;
+        const second = botFeedLineOf(out.sent, 'mybod', { feed: meta })!;
+        const opened: string[] = [];
+        const view = render(<BotFeedGroup lines={[first, second]} onOpenFile={async (id, name) => { opened.push(`${id}/${name}`); }} />);
+        const details = view.getByTestId('desktop-bot-feed-group') as HTMLDetailsElement;
+        expect(details.open).toBe(false);
+        expect(view.getByTestId('desktop-bot-feed-group-label').textContent).toBe('协作动态（2 条）');
+        expect(view.getByTestId('desktop-bot-feed-group-summary').textContent).toBe('mybod → Bot 1 · 简历好了');
+        fireEvent.click(details.querySelector('summary')!);
+        expect(details.open).toBe(true);
+        expect(view.getAllByTestId('desktop-bot-feed')).toHaveLength(2);
+        fireEvent.click(view.getAllByTestId('desktop-bot-feed-file')[0]);
+        await waitFor(() => expect(opened).toEqual(['note_group_test/黄仁勋_简历.docx']));
     });
 });

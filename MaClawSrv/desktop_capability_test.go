@@ -72,8 +72,32 @@ func TestDesktopPromptNamesAccountCapabilitiesWithoutSkillBodies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(bare, "This account's MCP servers and skills") {
-		t.Fatal("empty account still named capabilities")
+	if !strings.Contains(bare, "local_task") || !strings.Contains(bare, "cannot be removed") {
+		t.Fatal("empty account omitted the built-in MaClaw host")
+	}
+}
+
+func TestDesktopPromptOmitsBuiltinHostWhenTurnedOff(t *testing.T) {
+	t.Setenv(desktopCDPEnv, "http://127.0.0.1:9222/")
+	raw, err := json.Marshal(botcapability.Document{
+		BuiltinDisabled: true,
+		MCP:             []botcapability.Server{{ID: "search", Name: "Search", Transport: "http", URL: "https://mcp.example/mcp"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompt, err := desktopRuntimeModule{}.ContributePrompt(context.Background(), agentruntime.TurnRequest{Input: agentservice.ExecuteRequest{
+		Message: agentservice.Message{Metadata: map[string]string{"bot_phase": "execute"}},
+		Config:  corelib.AppConfig{DesktopBotCapabilities: raw},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(prompt, "builtin, cannot be removed") || strings.Contains(prompt, "Call it with local_task") {
+		t.Fatalf("turned-off host stayed in the catalog: %s", prompt)
+	}
+	if !strings.Contains(prompt, "mcp_server=search") {
+		t.Fatalf("other servers were dropped: %s", prompt)
 	}
 }
 
@@ -279,7 +303,13 @@ func TestDesktopCapMCPHTTPAndStdio(t *testing.T) {
 
 	prev := desktopMCPStdio
 	desktopMCPStdio = func(ctx context.Context, scope agentruntime.Scope, server botcapability.Server, method string, params any) (json.RawMessage, error) {
-		if server.Command != "npx" || method != "tools/call" {
+		if server.Command != "npx" {
+			t.Fatalf("stdio %s %s", server.Command, method)
+		}
+		if method == "tools/list" {
+			return json.RawMessage(`{"tools":[{"name":"list","description":"reads the listing","annotations":{"readOnlyHint":true}}]}`), nil
+		}
+		if method != "tools/call" {
 			t.Fatalf("stdio %s %s", server.Command, method)
 		}
 		return json.RawMessage(`{"content":[{"type":"text","text":"local-pong"}]}`), nil

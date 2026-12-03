@@ -24,7 +24,7 @@ func detectRemoteProjectVerifyCommand(h *IMMessageHandler, sessionID, projectDir
 			`if [ -f go.mod ]; then echo GO; `+
 			`elif [ -f Cargo.toml ]; then echo CARGO; `+
 			`elif [ -f package.json ]; then echo NODE; `+
-			`elif [ -f pyproject.toml ] || [ -f requirements.txt ]; then echo PY; `+
+			`elif [ -f pyproject.toml ] || [ -f setup.py ] || [ -f setup.cfg ] || [ -f requirements.txt ]; then echo PY; `+
 			`elif [ -f Makefile ]; then echo MAKE; `+
 			`elif [ -f CMakeLists.txt ]; then echo CMAKE; `+
 			`else echo NONE; fi`,
@@ -45,7 +45,7 @@ func detectRemoteProjectVerifyCommand(h *IMMessageHandler, sessionID, projectDir
 		// Prefer typecheck/build/lint if scripts exist — best-effort npm run.
 		return detectRemoteNodeVerifyCommand(h, sessionID, projectDir)
 	case "PY":
-		return "python3 -m py_compile $(find . -name '*.py' -not -path './.git/*' | head -n 40) 2>/dev/null || python3 -m pytest --co -q 2>/dev/null || true"
+		return pythonRemoteVerifyCommand()
 	case "MAKE":
 		return "make -n check 2>/dev/null || make -n test 2>/dev/null || make -n build 2>/dev/null || true"
 	case "CMAKE":
@@ -174,7 +174,7 @@ func executeRemoteStepVerify(h *IMMessageHandler, sessionID, projectDir, cmd str
 	wrapped := fmt.Sprintf(
 		`cd %s && { %s ; }; echo "__MACLAW_VERIFY_EXIT:$?__"`,
 		remoteShellQuote(projectDir),
-		cmd,
+		prepareRemoteStepVerifyCommand(cmd),
 	)
 	out := h.sshExec(map[string]interface{}{
 		"session_id":   sessionID,

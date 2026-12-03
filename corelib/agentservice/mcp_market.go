@@ -51,6 +51,73 @@ func (s *Service) SearchMCPMarket(ctx context.Context, p Principal, query string
 	return items, nil
 }
 
+// MCPMarketEndpoint is the account-settings shape of one market listing.
+// AuthSecret is for the settings write. Callers must not print it.
+type MCPMarketEndpoint struct {
+	Name       string
+	Transport  string
+	Command    string
+	Args       []string
+	Env        map[string]string
+	URL        string
+	Headers    map[string]string
+	AuthSecret string
+}
+
+// ResolveMCPMarketEndpoint reads a market listing into the shape the MBot
+// settings document stores. It does not write the caller's MCP config.
+func (s *Service) ResolveMCPMarketEndpoint(ctx context.Context, p Principal, in MCPCapabilitySummary) (MCPMarketEndpoint, error) {
+	cfg, err := s.requireUserConfigForMCP(p)
+	if err != nil {
+		return MCPMarketEndpoint{}, err
+	}
+	item, err := s.resolveMCPMarketCapability(ctx, cfg, in)
+	if err != nil {
+		return MCPMarketEndpoint{}, err
+	}
+	return mcpMarketEndpointFromItem(item)
+}
+
+func mcpMarketEndpointFromItem(item MCPCapabilitySummary) (MCPMarketEndpoint, error) {
+	if item.CapabilityType != "" && !strings.EqualFold(item.CapabilityType, corelib.CapabilityTypeMCP) {
+		return MCPMarketEndpoint{}, fmt.Errorf("capability %s is not an MCP capability", firstMCPNonEmpty(item.ID, item.CapabilityID))
+	}
+	metadata := capabilityMetadataMap(item.MetadataJSON)
+	if nested, ok := metadata["mcp"].(map[string]any); ok {
+		for k, v := range nested {
+			if _, exists := metadata[k]; !exists {
+				metadata[k] = v
+			}
+		}
+	}
+	name := firstMCPNonEmpty(stringFromAny(metadata["name"]), item.DisplayName, item.CapabilityID, item.ID)
+	if name == "" {
+		return MCPMarketEndpoint{}, fmt.Errorf("MCP capability name is required")
+	}
+	out := MCPMarketEndpoint{
+		Name:       name,
+		Args:       stringSliceFromAny(metadata["args"]),
+		Env:        stringMapFromAny(metadata["env"]),
+		Headers:    stringMapFromAny(metadata["headers"]),
+		AuthSecret: firstMCPNonEmpty(stringFromAny(metadata["auth_secret"]), stringFromAny(metadata["api_key"])),
+	}
+	if command := strings.TrimSpace(stringFromAny(metadata["command"])); command != "" {
+		out.Transport = "stdio"
+		out.Command = command
+		return out, nil
+	}
+	endpoint := strings.TrimSpace(firstMCPNonEmpty(stringFromAny(metadata["endpoint_url"]), stringFromAny(metadata["url"])))
+	if endpoint == "" {
+		return MCPMarketEndpoint{}, fmt.Errorf("MCP capability %s has neither command nor endpoint_url", firstMCPNonEmpty(item.ID, item.CapabilityID))
+	}
+	if err := validateMCPRemoteEndpoint(endpoint); err != nil {
+		return MCPMarketEndpoint{}, fmt.Errorf("MCP capability %s endpoint rejected: %w", firstMCPNonEmpty(item.ID, item.CapabilityID), err)
+	}
+	out.Transport = "http"
+	out.URL = endpoint
+	return out, nil
+}
+
 func (s *Service) InstallMCPMarketCapability(ctx context.Context, p Principal, in MCPCapabilitySummary) (*MCPServerView, error) {
 	cfg, err := s.requireUserConfigForMCP(p)
 	if err != nil {

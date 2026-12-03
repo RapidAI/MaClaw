@@ -89,6 +89,9 @@
       desktopDefault: '\u9ed8\u8ba4\u7535\u8111\u6570',
       desktopDefaultHint: '\u5f00\u901a\u8303\u56f4\u5404\u5c42\u90fd\u6ca1\u586b\u9650\u989d\u65f6\u7528\u5b83\u515c\u5e95\uff1b\u7559\u7a7a\u8868\u793a\u4e0d\u9650',
       desktopDefaultOf: '\u9ed8\u8ba4 {n}',
+      keepaliveMinutes: '\u4ea4\u8fd8\u7b49\u5f85\u4fdd\u6d3b\uff08\u5206\u949f\uff09',
+      keepaliveHint: '\u63a5\u7ba1\u3001\u652f\u4ed8\u7b49\u4eba\u64cd\u4f5c\u7684\u7b49\u5f85\u671f\u95f4\u4fdd\u6301\u684c\u9762\u4e0d\u4f11\u7720\uff1b\u0030\u0020\u8868\u793a\u4e0d\u4fdd\u6d3b\uff0c\u7559\u7a7a\u7528\u9ed8\u8ba4\u0020\u0031\u0032\u0030\u0020\u5206\u949f',
+      keepaliveBad: '\u4fdd\u6d3b\u65f6\u957f\u5fc5\u987b\u662f\u0030\uff0c\u6216\u0020\u0031\u0030\u2013\u0031\u0030\u0030\u0038\u0030\u0020\u7684\u6574\u6570',
       forceDelete: '\u5f3a\u5236\u5220\u9664',
       forceDeleteConfirm: '\u5c06\u5f3a\u5236\u5220\u9664\u300c{name}\u300d\u53ca\u5176\u5173\u8054\u6570\u636e\uff0c\u5305\u62ec MaClawSrv \u5b9e\u4f8b\u3001\u5bf9\u8bdd\u8bb0\u5f55\u3001\u89d2\u8272\u8bbe\u5b9a\u3001\u7fa4\u804a\u6210\u5458\u3001\u5b9a\u65f6\u4efb\u52a1\u548c\u684c\u9762\u6570\u636e\u3002\u6b64\u64cd\u4f5c\u4e0d\u80fd\u6062\u590d\u3002',
       forceDeleteDone: '\u5df2\u5f3a\u5236\u5220\u9664\u8fd9\u4e2a MBot \u53ca\u5176\u5173\u8054\u6570\u636e\u3002',
@@ -250,6 +253,9 @@
       desktopDefault: 'Default desktops',
       desktopDefaultHint: 'The fallback when every grant level is blank; leave empty for no limit',
       desktopDefaultOf: 'Default {n}',
+      keepaliveMinutes: 'Handoff keepalive (minutes)',
+      keepaliveHint: 'While a takeover or payment waits for a person, the desktop stays awake; 0 disables, blank uses the 120-minute default',
+      keepaliveBad: 'Keepalive must be 0, or a whole number in 10..10080',
       forceDelete: 'Force delete',
       forceDeleteConfirm: 'Force delete "{name}" and its associated data, including the MaClawSrv instance, chat history, style, room membership, schedules, and desktop data. This cannot be undone.',
       forceDeleteDone: 'This MBot and its associated data were force-deleted.',
@@ -430,6 +436,8 @@
     setLabel('botGlobalOn', t.everyoneNote);
     setLabel('botDefaultLimitLabel', t.desktopDefault);
     setLabel('botDefaultLimitHint', t.desktopDefaultHint);
+    setLabel('botKeepaliveLabel', t.keepaliveMinutes);
+    setLabel('botKeepaliveHint', t.keepaliveHint);
     setLabel('botGrantsHint', t.desktopCascade);
     setLabel('botGrantsTitle', t.enableList);
     setLabel('botOrgTitle', t.orgTitle);
@@ -732,6 +740,10 @@
       + '<label id="botDefaultLimitLabel" for="botDefaultLimit"></label>'
       + '<input id="botDefaultLimit" type="number" min="0" step="1" inputmode="numeric">'
       + '<span class="bot-limit-hint" id="botDefaultLimitHint"></span></div>'
+      + '<div class="bot-global-limit" id="botKeepaliveRow">'
+      + '<label id="botKeepaliveLabel" for="botKeepaliveMinutes"></label>'
+      + '<input id="botKeepaliveMinutes" type="number" min="0" step="1" inputmode="numeric">'
+      + '<span class="bot-limit-hint" id="botKeepaliveHint"></span></div>'
       + '<p class="bot-hint" id="botGlobalOn" hidden></p>'
       + '<div class="bot-split" id="botAccessBody">'
       + '<div class="bot-pane" id="botOrgPane"><span class="bot-pane-title" id="botOrgTitle"></span>'
@@ -781,6 +793,7 @@
     byID('botGlobal').addEventListener('change', toggleGlobal);
     byID('botGlobalLimit').addEventListener('change', function () { saveGrantLimit(byID('botGlobalLimit')); });
     byID('botDefaultLimit').addEventListener('change', function () { saveDefaultLimit(byID('botDefaultLimit')); });
+    byID('botKeepaliveMinutes').addEventListener('change', function () { saveKeepaliveMinutes(byID('botKeepaliveMinutes')); });
     byID('botGrants').addEventListener('change', function (event) { saveGrantLimit(event && event.target); });
     byID('botOrgFilter').addEventListener('compositionstart', function () { orgState().composing = true; });
     byID('botOrgFilter').addEventListener('compositionend', function () {
@@ -992,6 +1005,50 @@
     }
   }
 
+  function renderKeepaliveMinutes(view) {
+    var input = byID('botKeepaliveMinutes');
+    if (!input) return;
+    input.placeholder = '120';
+    input.disabled = grantLocked();
+    if (document.activeElement !== input) {
+      var value = view && view.desktop_keepalive_minutes;
+      input.value = value == null || value === '' ? '' : String(value);
+    }
+  }
+
+  /* Blank inherits MaClawSrv's compiled-in 120 minutes; 0 disables. */
+  function saveKeepaliveMinutes(input) {
+    if (!input || grantLocked()) return;
+    var raw = String(input.value || '').trim();
+    var panel = byID('tab-bots');
+    var view = panel && panel._botView;
+    var prev = view && view.desktop_keepalive_minutes != null && view.desktop_keepalive_minutes !== '' ? String(view.desktop_keepalive_minutes) : '';
+    var body;
+    if (raw === '') body = { desktop_keepalive_minutes: null };
+    else if (!/^\d+$/.test(raw) || (Number(raw) !== 0 && (Number(raw) < 10 || Number(raw) > 10080))) {
+      input.value = prev;
+      showToast(text().keepaliveBad, 'error');
+      return;
+    } else body = { desktop_keepalive_minutes: Number(raw) };
+    if (raw === '' && prev === '') return;
+    if (raw !== '' && String(body.desktop_keepalive_minutes) === prev) {
+      if (raw !== prev) input.value = prev;
+      return;
+    }
+    var previousMinutes = view ? view.desktop_keepalive_minutes : null;
+    if (view) view.desktop_keepalive_minutes = body.desktop_keepalive_minutes;
+    setGrantBusy(true);
+    return api('/api/admin/bots/settings', {
+      method: 'PATCH',
+      body: JSON.stringify(body)
+    }).then(function () {
+      return load();
+    }, function (err) {
+      if (view) view.desktop_keepalive_minutes = previousMinutes;
+      showToast(messageOf(err), 'error');
+    }).then(function () { setGrantBusy(false); });
+  }
+
   /* Blank means inherit: the cascade ends at this default, then unlimited. */
   function saveDefaultLimit(input) {
     if (!input || grantLocked()) return;
@@ -1031,6 +1088,7 @@
     var globalBox = byID('botGlobal');
     renderGlobalLimit(view);
     renderDefaultLimit(view);
+    renderKeepaliveMinutes(view);
     /* While a grant request is in flight the switch shows the admin's intent,
        not the server's last known state, so leave it alone until the response lands. */
     if (globalBox && !grantLocked()) globalBox.checked = effectiveEveryone(view);

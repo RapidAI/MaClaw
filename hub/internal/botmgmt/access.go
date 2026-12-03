@@ -127,17 +127,21 @@ type ReplyImage struct {
 }
 
 type Reply struct {
-	Text               string       `json:"text"`
-	SendToUser         string       `json:"send_to_user,omitempty"`
-	NovncURL           string       `json:"novnc_url,omitempty"`
-	Handoff            bool         `json:"handoff,omitempty"`
-	AttentionReason    string       `json:"attention_reason,omitempty"`
-	AskUserInputType   string       `json:"ask_user_input_type,omitempty"`
-	AskUserSecretName  string       `json:"ask_user_secret_name,omitempty"`
-	AskUserQuestion    string       `json:"ask_user_question,omitempty"`
-	AskUserOptionsJSON string       `json:"ask_user_options_json,omitempty"`
-	Images             []ReplyImage `json:"images,omitempty"`
-	Files              []ReplyFile  `json:"files,omitempty"`
+	Text               string `json:"text"`
+	SendToUser         string `json:"send_to_user,omitempty"`
+	NovncURL           string `json:"novnc_url,omitempty"`
+	Handoff            bool   `json:"handoff,omitempty"`
+	AttentionReason    string `json:"attention_reason,omitempty"`
+	AskUserInputType   string `json:"ask_user_input_type,omitempty"`
+	AskUserSecretName  string `json:"ask_user_secret_name,omitempty"`
+	AskUserQuestion    string `json:"ask_user_question,omitempty"`
+	AskUserOptionsJSON string `json:"ask_user_options_json,omitempty"`
+	// AskUserTakeover is true when this turn needs a human to take over the
+	// desktop. It is MaClawSrv's own structured bit (message metadata
+	// ask_user_takeover), not a guess made from the reply text.
+	AskUserTakeover bool         `json:"ask_user_takeover,omitempty"`
+	Images          []ReplyImage `json:"images,omitempty"`
+	Files           []ReplyFile  `json:"files,omitempty"`
 	// TaskOutcome is MaClawSrv's measured task outcome for the run (empty
 	// from an older MaClawSrv): anything but "done" means not finished,
 	// whatever the reply text or run status says.
@@ -1190,7 +1194,7 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 		Error:       payload.Error,
 		Handoff:     payload.DesktopHandoff,
 		Attention:   payload.AttentionReason,
-		Metadata:    desktopRunOutcomeMeta(payload.Message.Metadata, payload.Run.Metadata),
+		Metadata:    desktopSettleMeta(payload.Message.Metadata, payload.Run.Metadata),
 		Attachments: payload.Message.Attachments,
 		Turn:        clientMessageID,
 		Waiting:     strings.TrimSpace(clientMessageID) != "",
@@ -1360,6 +1364,7 @@ func (s *Service) settleDesktopCommand(tenantID, userID, botID, instanceID, novn
 		reply.AskUserSecretName = strings.TrimSpace(meta["ask_user_secret_name"])
 		reply.AskUserQuestion = strings.TrimSpace(meta["ask_user_question"])
 		reply.AskUserOptionsJSON = strings.TrimSpace(meta["ask_user_options_json"])
+		reply.AskUserTakeover = desktopAskUserTakeover(meta)
 	}
 	reason := strings.TrimSpace(body.Attention)
 	if body.Handoff {
@@ -1432,6 +1437,7 @@ func noneDesktopSettle(body desktopCommandBody) (Reply, error) {
 		reply.AskUserSecretName = strings.TrimSpace(meta["ask_user_secret_name"])
 		reply.AskUserQuestion = strings.TrimSpace(meta["ask_user_question"])
 		reply.AskUserOptionsJSON = strings.TrimSpace(meta["ask_user_options_json"])
+		reply.AskUserTakeover = desktopAskUserTakeover(meta)
 	}
 	return reply, nil
 }
@@ -1458,6 +1464,7 @@ func desktopSentenceReply(body desktopCommandBody) Reply {
 		reply.AskUserSecretName = strings.TrimSpace(meta["ask_user_secret_name"])
 		reply.AskUserQuestion = strings.TrimSpace(meta["ask_user_question"])
 		reply.AskUserOptionsJSON = strings.TrimSpace(meta["ask_user_options_json"])
+		reply.AskUserTakeover = desktopAskUserTakeover(meta)
 	}
 	// A failed run with nothing on the sentence is not a quiet success: the
 	// chat would draw an empty assistant bubble (「已完成，无文字回复」) right

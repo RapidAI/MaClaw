@@ -110,6 +110,39 @@ func TestCloudAgentDefaultLLMKeepsForeignRefreshTokenLocal(t *testing.T) {
 	}
 }
 
+func TestCloudAgentDefaultLLMPushesMiniMaxAccessExpiryOnly(t *testing.T) {
+	app := &App{testHomeDir: t.TempDir()}
+	expires := time.Now().Add(time.Hour).Unix()
+	if err := app.SaveConfig(corelib.AppConfig{
+		PetEnabled: false,
+		MaclawLLMProviders: []corelib.MaclawLLMProvider{{
+			ID: "provider-minimax", Name: "MiniMax Code",
+			URL: "https://agent.minimax.cn/mavis/api/v1/llm",
+			Key: "mmoat_access", Model: "MiniMax-M2.7", Protocol: "anthropic", AuthType: "oauth",
+			RefreshToken: "mmort_local", TokenExpiresAt: expires,
+			ConnectionTestPassed: true,
+		}},
+		MaclawLLMProfiles: &corelib.MaclawLLMProfiles{
+			Version:   maclawLLMProfilesVersion,
+			Assistant: corelib.MaclawLLMProfile{ProviderID: "provider-minimax", Model: "MiniMax-M2.7"},
+			Coding:    corelib.MaclawLLMProfile{InheritAssistant: true},
+		},
+		MaclawLLMCurrentProvider: "MiniMax Code",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	def, ok := app.cloudAgentDefaultLLM()
+	if !ok {
+		t.Fatal("MiniMax Code must be pushable")
+	}
+	if def.Key != "mmoat_access" || def.AuthType != "oauth" || def.TokenExpiresAt != expires {
+		t.Fatalf("access deadline not pushed: %#v", def)
+	}
+	if def.RefreshToken != "" {
+		t.Fatalf("refresh token leaked to the srv: %#v", def)
+	}
+}
+
 func TestCloudAgentDefaultLLMFollowFallsBackToOfficialForHubAssistant(t *testing.T) {
 	app := &App{testHomeDir: t.TempDir()}
 	providers := cloudLLMTestProviders()

@@ -10,6 +10,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/kimicode"
 	"github.com/RapidAI/CodeClaw/corelib/lobsterai"
+	"github.com/RapidAI/CodeClaw/corelib/minimaxcode"
 	"github.com/RapidAI/CodeClaw/corelib/oauth"
 	"github.com/RapidAI/CodeClaw/corelib/qoder"
 	"github.com/RapidAI/CodeClaw/corelib/trae"
@@ -36,6 +37,11 @@ func credentialStoreProviderID(provider corelib.MaclawLLMProvider) string {
 		return "xai-grok"
 	case kimicode.IsProviderName(provider.Name) && kind.IsOAuth():
 		return kimicode.StoreID
+	case minimaxcode.IsProviderName(provider.Name) && kind.IsOAuth():
+		if profile, ok := minimaxcode.ProfileByName(provider.Name); ok {
+			return profile.StoreID
+		}
+		return ""
 	case provider.Name == workbuddy.NameChina && kind.IsOAuth():
 		return workbuddy.StoreChina
 	case provider.Name == workbuddy.NameGlobal && kind.IsOAuth():
@@ -198,6 +204,16 @@ func (a *App) ensureOAuthTokenViaStoreMaybeSyncForce(ctx context.Context, provid
 				return old, fmt.Errorf("token refresh failed: %w", refreshErr)
 			}
 			result = kimiCodeTokenResult(refreshed)
+		case minimaxcode.StoreIDCN, minimaxcode.StoreIDGlobal:
+			profile, found := minimaxcode.ProfileByStoreID(storeID)
+			if !found {
+				return old, fmt.Errorf("unknown MiniMax Code provider %s", storeID)
+			}
+			refreshed, refreshErr := minimaxcode.Refresh(ctx, profile, old.RefreshToken)
+			if refreshErr != nil {
+				return old, fmt.Errorf("token refresh failed: %w", refreshErr)
+			}
+			result = minimaxCodeTokenResult(refreshed)
 		case workbuddy.StoreChina, workbuddy.StoreGlobal:
 			profile, found := workbuddy.ProfileByStoreID(storeID)
 			if !found {
@@ -299,6 +315,9 @@ func (a *App) ensureOAuthTokenViaStoreMaybeSyncForce(ctx context.Context, provid
 		if result.RefreshToken != "" {
 			updated.RefreshToken = result.RefreshToken
 		}
+		if minimaxcode.IsStoreID(storeID) {
+			updated.IssuedAt = nextMiniMaxGrantIssuedAt()
+		}
 		syncCred = updated
 		log.Printf("[credential-store] refreshed %s token (expires_in=%d)", storeID, result.ExpiresIn)
 		return updated, nil
@@ -314,6 +333,9 @@ func (a *App) ensureOAuthTokenViaStoreMaybeSyncForce(ctx context.Context, provid
 	// token lapses; the delivery loop owns the push.
 	if err == nil && syncCred != nil && storeID == kimicode.StoreID {
 		a.kickCloudKimiTokenSync()
+	}
+	if err == nil && syncCred != nil && minimaxcode.IsStoreID(storeID) {
+		a.kickCloudMiniMaxTokenSync()
 	}
 	return err
 }
@@ -348,6 +370,18 @@ func completeStoredOAuthCredential(cred *oauth.StoredCredential, provider coreli
 			cred.Type = "oauth"
 		}
 	}
+	// A newer MiniMax Code login may already be in the provider record when
+	// the credential file still holds the previous refresh token. Copy the
+	// whole grant, including an empty refresh, so the next request does not
+	// spend the token this login replaced.
+	if existed && minimaxConfigGrantWins(provider, cred) {
+		cred.AccessToken = strings.TrimSpace(provider.Key)
+		cred.RawAccessToken = strings.TrimSpace(provider.OAuthAccessToken)
+		cred.RefreshToken = strings.TrimSpace(provider.RefreshToken)
+		cred.ExpiresAt = provider.TokenExpiresAt
+		cred.IssuedAt = provider.OAuthIssuedAt
+		return cred
+	}
 	if cred.AccessToken == "" {
 		cred.AccessToken = strings.TrimSpace(provider.Key)
 	}
@@ -376,6 +410,9 @@ func (a *App) applyStoredOAuthCredential(provider corelib.MaclawLLMProvider) cor
 	}
 	cred, err := a.credentialStore.Read(storeID)
 	if err != nil || cred == nil {
+		return provider
+	}
+	if minimaxConfigGrantWins(provider, cred) {
 		return provider
 	}
 	if cred.AccessToken != "" {
@@ -418,6 +455,9 @@ func (a *App) syncCredentialToConfig(providerName string, cred *oauth.StoredCred
 		p.RefreshToken = cred.RefreshToken
 	}
 	p.TokenExpiresAt = cred.ExpiresAt
+	if cred.IssuedAt != 0 {
+		p.OAuthIssuedAt = cred.IssuedAt
+	}
 	data.Providers[providerIdx] = p
 	if err := a.SaveMaclawLLMProviders(data.Providers, data.Current); err != nil {
 		log.Printf("[credential-store] sync to config.json failed: %v", err)
@@ -455,6 +495,9 @@ func (a *App) resolveProviderKeyFromStore(provider corelib.MaclawLLMProvider) st
 			return token
 		}
 		return provider.Key // fallback
+	}
+	if minimaxConfigGrantWins(provider, cred) {
+		return strings.TrimSpace(provider.Key)
 	}
 	if storeID == "openai" && provider.IsCodexSubscriptionOAuthProvider() && cred.RawAccessToken != "" {
 		// Older versions stored an exchanged sk- key in AccessToken. The ChatGPT

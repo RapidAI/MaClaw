@@ -16,11 +16,20 @@ func assignFixture(t *testing.T) *Service {
 	})
 }
 
-func TestSubBotMayNotDelegate(t *testing.T) {
+func TestSubBotMayDelegateToAPeer(t *testing.T) {
 	svc := assignFixture(t)
-	_, err := svc.PostBotDelegateFromInstance(context.Background(), "tenant-a", "alice", "inst_a", BotCrossNote{Target: "B", Text: "x"})
-	if !errors.Is(err, ErrNotPrimary) {
+	// Bots hand work to teammates directly; the main bot organizes and
+	// reviews but is no longer a relay.
+	note, err := svc.PostBotDelegateFromInstance(context.Background(), "tenant-a", "alice", "inst_a", BotCrossNote{Target: "B", Text: "x"})
+	if err != nil {
 		t.Fatalf("err = %v", err)
+	}
+	if note.Target == "" || note.Kind != "delegate" {
+		t.Fatalf("note = %+v", note)
+	}
+	// Foreign or unknown targets are still refused.
+	if _, err := svc.PostBotDelegateFromInstance(context.Background(), "tenant-a", "alice", "inst_a", BotCrossNote{Target: "no-such-bot", Text: "x"}); err == nil {
+		t.Fatal("an unknown target must be refused")
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 
@@ -311,6 +312,38 @@ func (c *desktopHubClient) Delegate(ctx context.Context, body map[string]any) (m
 	return out, nil
 }
 
+const desktopDelegateBriefMax = 120
+
+// desktopDelegateBrief is the short human-facing line for a handoff. The
+// model should supply brief; a first-line fallback keeps older callers from
+// filling the person's chat with the whole execution order.
+func desktopDelegateBrief(args map[string]any, order string) string {
+	brief := strings.TrimSpace(firstNonEmptyString(desktopArg(args, "brief"), desktopArg(args, "summary"), desktopArg(args, "display")))
+	if brief == "" {
+		lines := []string{}
+		for _, line := range strings.Split(order, "\n") {
+			line = strings.TrimSpace(line)
+			line = strings.TrimLeft(line, "#-*+> \t")
+			line = strings.ReplaceAll(line, "**", "")
+			line = strings.ReplaceAll(line, "`", "")
+			line = strings.Join(strings.Fields(line), " ")
+			if line != "" {
+				lines = append(lines, line)
+			}
+		}
+		if len(lines) > 0 {
+			brief = lines[0]
+			if len([]rune(brief)) < 12 && len(lines) > 1 {
+				brief = strings.TrimSpace(brief + " " + lines[1])
+			}
+		}
+	}
+	if r := []rune(brief); len(r) > desktopDelegateBriefMax {
+		brief = string(r[:desktopDelegateBriefMax-1]) + "…"
+	}
+	return brief
+}
+
 // desktopDelegate is action=delegate: the account's main bot, running
 // server-side, hands a task to a teammate bot. Hub stores the order and
 // starts the teammate itself; its result comes back as a message in this
@@ -340,13 +373,30 @@ func desktopDelegate(ctx context.Context, request agentruntime.TurnRequest, args
 	if !desktopNotifyTake(runKey, desktopNotifyPerRun) {
 		return "", fmt.Errorf("delegate: already sent %d messages in this run", desktopNotifyPerRun)
 	}
+	brief := desktopDelegateBrief(args, text)
+	artifacts := []string{}
+	if p := strings.TrimSpace(desktopArg(args, "path")); p != "" {
+		artifacts = append(artifacts, p)
+	}
+	if list, ok := args["paths"].([]any); ok {
+		for _, item := range list {
+			if s := strings.TrimSpace(fmt.Sprint(item)); s != "" && len(artifacts) < 10 {
+				artifacts = append(artifacts, s)
+			}
+		}
+	}
 	body := map[string]any{
 		"tenant_id":   strings.TrimSpace(inst.Metadata["hub_tenant_id"]),
 		"user_id":     user,
 		"instance_id": inst.ID,
 		"target":      target,
 		"text":        text,
-		"key":         desktopMessageKey(runKey, "delegate", target, text),
+		"brief":       brief,
+		"order":       text,
+		"key":         desktopMessageKey(runKey, "delegate", target, text+"|"+strings.Join(artifacts, ",")),
+	}
+	if len(artifacts) > 0 {
+		body["artifacts"] = artifacts
 	}
 	if v := strings.TrimSpace(desktopArg(args, "parent_id")); v != "" {
 		body["parent_id"] = v
@@ -354,7 +404,46 @@ func desktopDelegate(ctx context.Context, request agentruntime.TurnRequest, args
 	if v := strings.TrimSpace(desktopArg(args, "reviewer")); v != "" {
 		body["reviewer"] = v
 	}
-	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	// Delegate attachments are part of the task, not decorative names: the
+	// receiver may run in another Linux container or an Android redroid
+	// desktop, so it can never open a path from this desktop. Copy the bytes
+	// through Hub before the order is accepted; if one cannot be read, do
+	// not hand over a task whose inputs are missing.
+	if len(artifacts) > desktopNotifyFilesMax {
+		desktopNotifyGiveBack(runKey)
+		return "", fmt.Errorf("delegate can carry at most %d files; put the rest into one archive or hand them over in a follow-up", desktopNotifyFilesMax)
+	}
+	var skipped []string
+	if len(artifacts) > 0 {
+		fileScope := request.Scope
+		if s, _, err := desktopScopeForTurn(request); err == nil {
+			fileScope = s
+		}
+		var files []map[string]any
+		files, skipped = desktopNotifyFiles(ctx, fileScope, artifacts)
+		for i, file := range files {
+			size, _ := file["size"].(int64)
+			if size > int64(desktop.UploadMax) {
+				name := fmt.Sprint(file["name"])
+				if i < len(artifacts) {
+					name = artifacts[i]
+				}
+				skipped = append(skipped, fmt.Sprintf("%s (larger than the %d MB desktop transfer limit)", name, desktop.UploadMax>>20))
+			}
+		}
+		if len(files) > 0 {
+			body["files"] = files
+		}
+	}
+	if len(skipped) > 0 {
+		desktopNotifyGiveBack(runKey)
+		return "", fmt.Errorf("delegate was not sent because these files could not be attached: %s. Fix the path or make the file readable, then delegate again", strings.Join(skipped, "; "))
+	}
+	wait := 10 * time.Second
+	if _, ok := body["files"]; ok {
+		wait = 60 * time.Second
+	}
+	cctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	var out map[string]any
 	var err error
@@ -410,12 +499,47 @@ var desktopNotifyReadFile = func(ctx context.Context, scope agentruntime.Scope, 
 	return name, desktopDeliverMIME(name), raw, nil
 }
 
+// desktopNotifyFileSize stats one desktop file without downloading it. A
+// failure only means the cheap precheck is unavailable (for example on a
+// device whose shell differs); the ordinary read path still decides.
+var desktopNotifyFileSize = func(ctx context.Context, scope agentruntime.Scope, resolved string) (int64, error) {
+	out, err := localRelayBash(ctx, scope, "stat -c %s -- "+shellQuote(resolved))
+	if err != nil {
+		return 0, err
+	}
+	return strconv.ParseInt(strings.TrimSpace(lastLine(out)), 10, 64)
+}
+
+// desktopNotifyStoreFile streams one large desktop file into Hub's bot file
+// store and returns the message attachment entry. Tests replace it.
+var desktopNotifyStoreFile = func(ctx context.Context, scope agentruntime.Scope, resolved, name, mime string) (map[string]any, error) {
+	ref, size, err := botFileStoreFromDesktop(ctx, scope, resolved, name, 20*time.Minute)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"name": name, "mime": mime, "ref": ref, "size": size}, nil
+}
+
 func desktopNotifyFiles(ctx context.Context, scope agentruntime.Scope, paths []string) ([]map[string]any, []string) {
 	out := []map[string]any{}
 	var skipped []string
 	for _, p := range paths {
 		if len(out) >= desktopNotifyFilesMax {
 			break
+		}
+		resolved, resolveErr := desktop.ContainerPath(p)
+		if resolveErr == nil {
+			if size, statErr := desktopNotifyFileSize(ctx, scope, resolved); statErr == nil && size > desktopNotifyFileMaxSize {
+				name := path.Base(resolved)
+				entry, storeErr := desktopNotifyStoreFile(ctx, scope, resolved, name, desktopDeliverMIME(name))
+				if storeErr == nil {
+					out = append(out, entry)
+					continue
+				}
+				log.Printf("[notify_main] %s not attached: %v", p, storeErr)
+				skipped = append(skipped, fmt.Sprintf("%s (%v)", p, storeErr))
+				continue
+			}
 		}
 		rctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		name, mime, raw, err := desktopNotifyReadFile(rctx, scope, p)
@@ -424,7 +548,16 @@ func desktopNotifyFiles(ctx context.Context, scope agentruntime.Scope, paths []s
 			err = fmt.Errorf("file is empty")
 		}
 		if err == nil && len(raw) > desktopNotifyFileMaxSize {
-			err = fmt.Errorf("file is larger than 8 MB")
+			if resolveErr == nil {
+				var entry map[string]any
+				entry, err = desktopNotifyStoreFile(ctx, scope, resolved, path.Base(resolved), desktopDeliverMIME(path.Base(resolved)))
+				if err == nil {
+					out = append(out, entry)
+					continue
+				}
+			} else {
+				err = fmt.Errorf("file is larger than 8 MB")
+			}
 		}
 		if err != nil {
 			log.Printf("[notify_main] %s not attached: %v", p, err)

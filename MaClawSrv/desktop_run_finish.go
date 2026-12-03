@@ -566,7 +566,7 @@ func desktopRunFailureLead(f desktopRunFinish) string {
 	case "login":
 		return "这一步没能做成，卡在登录/验证这一关。你在这个桌面完成登录或验证，我就从这一页接着做。"
 	case "payment":
-		return "支付这一步还没有完成。请先点「接管电脑」，在这个桌面的浏览器里核对订单和金额并完成支付；支付后再点「完成，继续」。我会核对订单和支付结果，再继续后面的步骤。"
+		return "支付这一步还没有完成。请先点「人类接管」，在这个桌面的浏览器里核对订单和金额并完成支付；支付后再点「交还给 MBot」。我会核对订单和支付结果，再继续后面的步骤。"
 	case "permission":
 		return "这一步没能做成，就差你确认一下。你确认之后我马上继续。"
 	case "missing_info":

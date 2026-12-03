@@ -52,6 +52,10 @@ func desktopVisionKey(request agentruntime.TurnRequest) string {
 	if err != nil {
 		return ""
 	}
+	// The screen scan's vision classifier reuses this turn's model: whatever
+	// the bot runs with is the model that judges its screen, capability
+	// included — no scan-specific configuration to maintain.
+	desktopNoteScanVisionConfig(request.Scope, llmCfg)
 	return visionMemoKey(llmCfg.URL, llmCfg.Model)
 }
 

@@ -45,6 +45,10 @@ const (
 	// OpFetch: the computer downloads a file from Hub's file store (URL)
 	// into a folder, with resume. One answer after approval, one when done.
 	OpFetch = "fetch"
+	// OpLanCopy pulls one file from an SSH host the computer can reach,
+	// saving it locally without sending the bytes through Hub. It answers
+	// once after approval, then again when the file is saved.
+	OpLanCopy = "lan_copy"
 	// OpMCP runs one tool on a stdio MCP server configured on this computer.
 	// The result text comes back on Response.Text. Env stays on the computer.
 	OpMCP = "mcp"
@@ -91,6 +95,16 @@ type Request struct {
 	URL    string `json:"url,omitempty"`
 	Ref    string `json:"ref,omitempty"`
 	SHA256 string `json:"sha256,omitempty"`
+	// User, Password, PrivateKey and RemotePath are one constrained SSH pull
+	// (OpLanCopy). Credentials are transient relay input: they are never
+	// persisted on the computer or written to its logs. HostKeyFingerprint,
+	// when supplied, pins the SSH server key (SHA256 fingerprint).
+	User               string `json:"user,omitempty"`
+	Password           string `json:"password,omitempty"`
+	PrivateKey         string `json:"private_key,omitempty"`
+	KeyPassphrase      string `json:"key_passphrase,omitempty"`
+	RemotePath         string `json:"remote_path,omitempty"`
+	HostKeyFingerprint string `json:"host_key_fingerprint,omitempty"`
 	// Server, Tool and Args are one stdio MCP call (OpMCP). Args is a JSON object.
 	Server string `json:"server,omitempty"`
 	Tool   string `json:"tool,omitempty"`

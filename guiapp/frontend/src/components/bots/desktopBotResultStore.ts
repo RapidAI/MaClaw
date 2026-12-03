@@ -106,7 +106,21 @@ export function runWasInterrupted(raw: string): boolean {
     return /interrupted|service restarted|中断|中斷|被打断|重启/i.test(raw || '');
 }
 
-export type DesktopBotScreenEvent = { url: string; reported: boolean; userControl: boolean; reason: string; cleared: boolean };
+export type DesktopBotScreenEvent = { url: string; reported: boolean; userControl: boolean; reason: string; cleared: boolean; takeover: boolean };
+
+// takeoverBit reads the structured "a human has to take over the desktop"
+// flag. The server sends a boolean; an older peer may send the metadata
+// value it came from, "1" or "true".
+function takeoverBit(...values: unknown[]): boolean {
+    for (const value of values) {
+        if (value === true) return true;
+        if (typeof value === 'string') {
+            const text = value.trim().toLowerCase();
+            if (text === '1' || text === 'true') return true;
+        }
+    }
+    return false;
+}
 
 export function screenOf(data: Record<string, unknown>): DesktopBotScreenEvent {
     const url = String(data.novnc_url || data.NovncURL || data.desktop_handoff_url || data.DesktopHandoffURL || '');
@@ -114,7 +128,10 @@ export function screenOf(data: Record<string, unknown>): DesktopBotScreenEvent {
     const userControl = data.user_control === true || data.desktop_user_control === true || data.UserControl === true || data.DesktopUserControl === true || data.desktop_handoff === true || data.DesktopHandoff === true;
     const reason = String(data.attention_reason || data.desktop_attention_reason || data.AttentionReason || '').trim();
     const cleared = data.cleared === true || data.Cleared === true;
-    return { url, reported, userControl, reason, cleared };
+    // The takeover bit is the structured signal: this turn needs a person on
+    // the computer. The free-text wording stays a fallback.
+    const takeover = takeoverBit(data.desktop_ask_user_takeover, data.ask_user_takeover, data.DesktopAskUserTakeover, data.AskUserTakeover);
+    return { url, reported, userControl, reason, cleared, takeover };
 }
 
 export function askFrom(data: Record<string, unknown>): DesktopBotAsk | undefined {
@@ -134,8 +151,12 @@ export function askFrom(data: Record<string, unknown>): DesktopBotAsk | undefine
             options = undefined;
         }
     }
+    // The takeover bit is the structured "a human has to take over the
+    // desktop" mark. It rides with the ask, so a row that keeps the ask
+    // also keeps the bit.
+    const takeover = takeoverBit(data.ask_user_takeover, data.desktop_ask_user_takeover, data.AskUserTakeover, data.DesktopAskUserTakeover);
     if (!inputType && !secretName && !question && !(options && options.length)) return undefined;
-    return { inputType, secretName, question, options };
+    return { inputType, secretName, question, options, takeover: takeover || undefined };
 }
 
 
@@ -302,6 +323,7 @@ export function handleDesktopBotResult(payload: unknown) {
         failed: result.failed,
         handoffUrl: screen.userControl || screen.reason ? screen.url : '',
         userControl: screen.userControl,
+        takeover: screen.takeover,
         attentionReason: screen.reason,
         askUser: ask,
         requestId: correlationId,
@@ -326,6 +348,7 @@ export function handleDesktopBotResult(payload: unknown) {
             failed: result.failed,
             handoffUrl: screen.userControl || screen.reason ? screen.url : '',
             userControl: screen.userControl,
+            takeover: screen.takeover,
             attentionReason: screen.reason,
             askUser: ask,
             requestId: correlationId,
@@ -401,6 +424,7 @@ export function handleDesktopBotReport(payload: unknown) {
         failed: result.failed,
         handoffUrl: screen.userControl || screen.reason ? screen.url : '',
         userControl: screen.userControl,
+        takeover: screen.takeover,
         attentionReason: screen.reason,
         askUser: ask,
         requestId: resultRequestId,

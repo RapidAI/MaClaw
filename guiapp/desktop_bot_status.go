@@ -283,18 +283,21 @@ type desktopBotDelivery struct {
 	// or resume instruction), not the person's request.
 	Continuation bool `json:"continuation"`
 	Reply        struct {
-		Text               string            `json:"text"`
-		SendToUser         string            `json:"send_to_user"`
-		NovncURL           string            `json:"novnc_url"`
-		Handoff            bool              `json:"handoff"`
-		AttentionReason    string            `json:"attention_reason"`
-		AskUserInputType   string            `json:"ask_user_input_type"`
-		AskUserSecretName  string            `json:"ask_user_secret_name"`
-		AskUserQuestion    string            `json:"ask_user_question"`
-		AskUserOptionsJSON string            `json:"ask_user_options_json"`
-		Images             []DesktopBotImage `json:"images"`
-		Files              []DesktopBotFile  `json:"files"`
-		TaskOutcome        string            `json:"task_outcome"`
+		Text               string `json:"text"`
+		SendToUser         string `json:"send_to_user"`
+		NovncURL           string `json:"novnc_url"`
+		Handoff            bool   `json:"handoff"`
+		AttentionReason    string `json:"attention_reason"`
+		AskUserInputType   string `json:"ask_user_input_type"`
+		AskUserSecretName  string `json:"ask_user_secret_name"`
+		AskUserQuestion    string `json:"ask_user_question"`
+		AskUserOptionsJSON string `json:"ask_user_options_json"`
+		// AskUserTakeover is the structured mark that this turn needs a human
+		// on the desktop. The client trusts it; the reply text is a fallback.
+		AskUserTakeover bool              `json:"ask_user_takeover"`
+		Images          []DesktopBotImage `json:"images"`
+		Files           []DesktopBotFile  `json:"files"`
+		TaskOutcome     string            `json:"task_outcome"`
 	} `json:"reply"`
 	Error string `json:"error"`
 }
@@ -388,6 +391,12 @@ func (a *App) emitDesktopBotDelivery(owner string, item desktopBotDelivery) bool
 		payload["desktop_handoff_url"] = a.absoluteHubPath(item.Reply.NovncURL)
 		payload["desktop_user_control"] = item.Reply.Handoff
 		payload["attention_reason"] = strings.TrimSpace(item.Reply.AttentionReason)
+	}
+	// The takeover bit is MaClawSrv's structured "a human has to take over
+	// the desktop" mark. It travels on its own: the client trusts this bit,
+	// and the reply wording stays a fallback for an older server.
+	if item.Reply.AskUserTakeover {
+		payload["desktop_ask_user_takeover"] = true
 	}
 	question := strings.TrimSpace(item.Reply.AskUserQuestion)
 	options := strings.TrimSpace(item.Reply.AskUserOptionsJSON)

@@ -61,6 +61,33 @@ func main() {
 	}
 }
 
+// bindServicePort claims the service's HTTP port. Startup calls it before
+// anything durable happens: agentservice.NewService reconciles the runs a
+// previous process left behind, so a second maclawsrv that opened the
+// stores before it owned the port marked the live instance's in-flight runs
+// as orphans and took their one-shot restart-resume claim before dying on
+// "bind: address already in use" (2026-12-04: 430 restarts, every task lost
+// with "interrupted by restart"). A process that cannot serve must fail
+// here, before the store is opened.
+func bindServicePort(addr string) (net.Listener, error) {
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("listen on %s: %w", addr, err)
+	}
+	return listener, nil
+}
+
+// createServiceOnListener is the same ordering boundary when startup claimed
+// the socket earlier: the service store is opened only after the port is owned.
+func createServiceOnListener(cfg agentservice.Config, executor agentservice.Executor, listener net.Listener) (*agentservice.Service, error) {
+	svc, err := agentservice.NewService(cfg, nil, executor)
+	if err != nil {
+		_ = listener.Close()
+		return nil, fmt.Errorf("create service: %w", err)
+	}
+	return svc, nil
+}
+
 func runServer(ctx context.Context) error {
 	dataRoot := defaultDataRoot()
 	adminSecret := os.Getenv("MACLAW_ADMIN_SECRET")
@@ -68,6 +95,21 @@ func runServer(ctx context.Context) error {
 	if err := validateStartupSecrets(adminSecret, tokenSecret); err != nil {
 		return fmt.Errorf("invalid security configuration: %w", err)
 	}
+	// Claim the listen port before anything durable happens. A second
+	// maclawsrv on this host used to open the shared stores, reconcile the
+	// live instance's in-flight runs as orphans, take their one-shot
+	// restart-resume claim, and only then die on "bind: address already in
+	// use" (2026-12-04: 430 restarts, every task lost with "interrupted by
+	// restart"). Binding first means a process that cannot serve never
+	// touches another process's work.
+	addr := getenv("MACLAW_HTTP_ADDR", "127.0.0.1:18080")
+	listener, err := bindServicePort(addr)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = listener.Close()
+	}()
 	if err := configureServiceLogging(dataRoot); err != nil {
 		return fmt.Errorf("configure logging: %w", err)
 	}
@@ -111,7 +153,7 @@ func runServer(ctx context.Context) error {
 		}
 		distributedLimiter = limiter
 	}
-	svc, err := agentservice.NewService(agentservice.Config{
+	svc, err := createServiceOnListener(agentservice.Config{
 		DataRoot:         dataRoot,
 		TokenSecret:      tokenSecret,
 		TokenTTL:         12 * time.Hour,
@@ -126,12 +168,12 @@ func runServer(ctx context.Context) error {
 		RuntimeRateLimitTenantLimit: runtimeTenantLimit,
 		DistributedRateLimiter:      distributedLimiter,
 		RuntimeModules:              srvDesktopRuntimeModules(),
-	}, nil, executor)
+	}, executor, listener)
 	if err != nil {
 		if closer, ok := distributedLimiter.(interface{ Close() error }); ok {
 			_ = closer.Close()
 		}
-		return fmt.Errorf("create service: %w", err)
+		return err
 	}
 	// The executor needs the service host so the agent loop can reach per-run
 	// state (mid-run supplements) by run id, which only the ingress supplies.
@@ -184,6 +226,7 @@ func runServer(ctx context.Context) error {
 		return err
 	}
 	defer receiptWorker.Stop()
+	startDesktopHandoffKeepalive(ctx)
 
 	// Wire skill source control — three-level resolution (global/tenant/user).
 	// Uses the same SourceControlService as the hub, backed by a file-based KVStore.
@@ -234,7 +277,6 @@ func runServer(ctx context.Context) error {
 	wireSrvReviewedHostDesktopCapturer(executor)
 	wireSrvReviewedHostDocumentLauncher(executor)
 	wireSrvReviewedHostURLLauncher(executor)
-	addr := getenv("MACLAW_HTTP_ADDR", "127.0.0.1:18080")
 
 	// Wire WeChat proactive push + catalog peers for scheduled-task delivery.
 	if server != nil && server.weixinRuntime != nil {
@@ -325,10 +367,10 @@ func runServer(ctx context.Context) error {
 				errCh <- errors.New("both MACLAW_TLS_CERT_FILE and MACLAW_TLS_KEY_FILE are required when TLS is enabled")
 				return
 			}
-			errCh <- httpServer.ListenAndServeTLS(tlsCertFile, tlsKeyFile)
+			errCh <- httpServer.ServeTLS(listener, tlsCertFile, tlsKeyFile)
 			return
 		}
-		errCh <- httpServer.ListenAndServe()
+		errCh <- httpServer.Serve(listener)
 	}()
 
 	select {

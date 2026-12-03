@@ -87,6 +87,10 @@ export function shortTaskLaunchTitle(text: string): string {
 /** Builtin plugin-author expert. Matches guiapp builtinPluginAuthorExpertID. */
 export const PLUGIN_AUTHOR_EXPERT_ID = "builtin-plugin-author";
 
+/** Default first message of a new plugin-author task. It is a template the
+ * person completes in the composer, so it deliberately trails into spaces. */
+export const PLUGIN_AUTHOR_DEFAULT_COMMAND = "开发一个MaClaw插件，功能是   ";
+
 function pluginAuthorLocalCoding(opts: UnifiedTaskCreateOptions): boolean {
     return opts.expertId === PLUGIN_AUTHOR_EXPERT_ID && opts.mode !== "remote_coding_dev";
 }

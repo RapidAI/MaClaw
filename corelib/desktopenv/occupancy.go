@@ -450,38 +450,6 @@ func (l *Locker) Holds() []Hold {
 	return out
 }
 
-// Holds returns a copy of every exclusive occupancy.
-func (l *Locker) Holds() []Hold {
-	if l == nil {
-		return nil
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	out := make([]Hold, 0, len(l.holds))
-	for _, hold := range l.holds {
-		out = append(out, hold)
-	}
-	return out
-}
-
-// Waiting is how many bots are queued on this machine, across sessions and
-// the single-console account queue.
-func (l *Locker) Waiting() int {
-	if l == nil {
-		return 0
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	n := 0
-	for _, q := range l.queues {
-		n += len(q)
-	}
-	for _, q := range l.accountQ {
-		n += len(q)
-	}
-	return n
-}
-
 // Occupied is true when any bot holds a session on this machine.
 func (l *Locker) Occupied() bool {
 	if l == nil {

@@ -24,6 +24,8 @@ const StartXAIOAuthMock = vi.fn();
 const StartWorkBuddyOAuthMock = vi.fn();
 const StartKimiCodeOAuthMock = vi.fn();
 const WaitKimiCodeOAuthMock = vi.fn();
+const StartMiniMaxCodeOAuthMock = vi.fn();
+const WaitMiniMaxCodeOAuthMock = vi.fn();
 const CancelXAIOAuthMock = vi.fn();
 const FetchCodeGenModelsMock = vi.fn();
 const StartCodeGenProviderSSOEmbeddedMock = vi.fn();
@@ -62,6 +64,9 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     StartKimiCodeOAuth: (...args: unknown[]) => StartKimiCodeOAuthMock(...args),
     WaitKimiCodeOAuth: (...args: unknown[]) => WaitKimiCodeOAuthMock(...args),
     CancelKimiCodeOAuth: vi.fn(),
+    StartMiniMaxCodeOAuth: (...args: unknown[]) => StartMiniMaxCodeOAuthMock(...args),
+    WaitMiniMaxCodeOAuth: (...args: unknown[]) => WaitMiniMaxCodeOAuthMock(...args),
+    CancelMiniMaxCodeOAuth: vi.fn(),
     CancelXAIOAuth: (...args: unknown[]) => CancelXAIOAuthMock(...args),
     CancelWorkBuddyOAuth: vi.fn(),
     CancelOpenAIOAuth: vi.fn(),
@@ -1014,6 +1019,36 @@ describe('LLMConfigPanel test-and-save flow', () => {
         expect(StartOpenAIOAuthMock).not.toHaveBeenCalled();
         expect(StartWorkBuddyOAuthMock).not.toHaveBeenCalled();
         await act(async () => finishLogin('Kimi Code 登录成功'));
+    });
+
+    it('signs in to MiniMax Code through the device-code browser flow', async () => {
+        GetMaclawLLMProvidersMock.mockResolvedValue({
+            providers: [
+                { name: 'MiniMax Code', url: 'https://agent.minimax.cn/mavis/api/v1/llm', key: '', model: 'MiniMax-M2.7', protocol: 'anthropic', auth_type: 'oauth', supports_vision: false },
+            ],
+            current: 'MiniMax Code',
+        });
+        StartMiniMaxCodeOAuthMock.mockResolvedValue({
+            user_code: 'MM-CODE',
+            verification_uri: 'https://account.minimax.cn/oauth2/device',
+            verification_uri_complete: 'https://account.minimax.cn/oauth2/device?user_code=MM-CODE',
+            browser_opened: true,
+        });
+        let finishLogin: (message: string) => void = () => {};
+        WaitMiniMaxCodeOAuthMock.mockImplementation(() => new Promise<string>(resolve => {
+            finishLogin = resolve;
+        }));
+
+        render(<LLMConfigPanel lang="en" onStatusChange={vi.fn()} />);
+
+        fireEvent.click(await screen.findByRole('button', { name: 'Manage providers' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Sign in with MiniMax Code' }));
+
+        expect(await screen.findByText(/MM-CODE/)).toBeTruthy();
+        expect(StartMiniMaxCodeOAuthMock).toHaveBeenCalledWith('MiniMax Code');
+        expect(WaitMiniMaxCodeOAuthMock).toHaveBeenCalledTimes(1);
+        expect(StartKimiCodeOAuthMock).not.toHaveBeenCalled();
+        await act(async () => finishLogin('MiniMax Code 登录成功'));
     });
 
     it('never shows a stale device code after the login is cancelled and restarted', async () => {

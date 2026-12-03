@@ -127,6 +127,15 @@ type localRelayRequest struct {
 	ID         string `json:"id"`
 	// Ref is a file in the bot file store (op fetch_to_local).
 	Ref string `json:"ref"`
+	// User, Password, PrivateKey and RemotePath are one constrained LAN SSH
+	// pull (op lan_copy). Hub forwards them inside this request only; they are
+	// not logged or stored.
+	User               string `json:"user"`
+	Password           string `json:"password"`
+	PrivateKey         string `json:"private_key"`
+	KeyPassphrase      string `json:"key_passphrase"`
+	RemotePath         string `json:"remote_path"`
+	HostKeyFingerprint string `json:"host_key_fingerprint"`
 	// Server, Tool and Args are one stdio MCP call (op mcp_call).
 	Server string `json:"server"`
 	Tool   string `json:"tool"`
@@ -284,6 +293,21 @@ func PostLocalRelayHandler(bots *botmgmt.Service) http.HandlerFunc {
 			}
 			g = localRelay.Mint(g)
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": g.ID, "token": g.Token, "kind": g.Kind, "addr": addr, "idle_minutes": g.IdleMin, "expires": g.Expires.Format(time.RFC3339)})
+		case "lan_copy":
+			// The computer pulls bytes directly from the SSH host. This Hub
+			// process forwards only the small control request and result.
+			req := base
+			req.Path, req.Name = in.Path, in.Name
+			req.Host, req.Port = strings.TrimSpace(in.Host), in.Port
+			req.User, req.Password = strings.TrimSpace(in.User), in.Password
+			req.PrivateKey, req.KeyPassphrase = in.PrivateKey, in.KeyPassphrase
+			req.RemotePath, req.HostKeyFingerprint = strings.TrimSpace(in.RemotePath), strings.TrimSpace(in.HostKeyFingerprint)
+			resp, err := localRelay.LanCopy(ctx, key, req, 9*time.Minute)
+			if err != nil {
+				writeRelayFailure(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "state": firstNonBlank(resp.State, "done"), "path": resp.Path, "name": resp.Name, "size": resp.Size})
 		case "mcp_call":
 			req := base
 			req.Op = localrelay.OpMCP

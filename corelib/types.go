@@ -1130,9 +1130,13 @@ type MaclawLLMProvider struct {
 	VisionByModel []ModelVision `json:"vision_by_model,omitempty"`
 	AgentType     string        `json:"agent_type,omitempty"` // "openclaw" (default) or "claude" → controls User-Agent header
 	// ── 新增 OAuth 字段 ──
-	AuthType                     string  `json:"auth_type,omitempty"`
-	RefreshToken                 string  `json:"refresh_token,omitempty"`
-	TokenExpiresAt               int64   `json:"token_expires_at,omitempty"`
+	AuthType       string `json:"auth_type,omitempty"`
+	RefreshToken   string `json:"refresh_token,omitempty"`
+	TokenExpiresAt int64  `json:"token_expires_at,omitempty"`
+	// OAuthIssuedAt is the unix-millisecond issue time of this grant.
+	// MiniMax Code uses it so a login saved here still wins when the
+	// credential file kept the previous single-use refresh token.
+	OAuthIssuedAt                int64   `json:"oauth_issued_at,omitempty"`
 	OAuthAccessToken             string  `json:"oauth_access_token,omitempty"` // 原始 access_token（Responses API）；组织账单查询需要 Admin API Key，不能用该字段
 	WireAPI                      string  `json:"wire_api,omitempty"`           // "chat" or "responses"; empty defaults to "chat"
 	InputPricePerMTokensRMB      float64 `json:"input_price_per_m_tokens_rmb,omitempty"`

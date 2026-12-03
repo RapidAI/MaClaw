@@ -84,6 +84,82 @@ func TestApplyRejectsMetadataURLAndDuplicateSkill(t *testing.T) {
 	}
 }
 
+func TestBuiltinHostStaysOutOfTheStoredDocument(t *testing.T) {
+	view := WithBuiltinHost(ViewOf(Document{}))
+	if len(view.MCP) != 1 || !view.MCP[0].Builtin || view.MCP[0].ID != BuiltinHostID {
+		t.Fatalf("view: %#v", view.MCP)
+	}
+	again := WithBuiltinHost(view)
+	if len(again.MCP) != 1 {
+		t.Fatalf("duplicated: %#v", again.MCP)
+	}
+	_, err := Apply(Document{}, Update{RemoveMCP: []string{BuiltinHostID}})
+	if err == nil || !strings.Contains(err.Error(), "cannot be removed") {
+		t.Fatal(err)
+	}
+	_, err = Apply(Document{}, Update{UpsertMCP: []Server{{Name: "maclaw", Transport: "http", URL: "http://127.0.0.1:1/mcp"}}})
+	if err == nil || !strings.Contains(err.Error(), "cannot be changed") {
+		t.Fatal(err)
+	}
+	_, err = LookupMCP(Document{}, BuiltinHostID)
+	if err == nil || !strings.Contains(err.Error(), "local_task") {
+		t.Fatal(err)
+	}
+	text := Catalog(Document{})
+	if !strings.Contains(text, "local_task") || !strings.Contains(text, "cannot be removed") || strings.Contains(text, "MCP servers: none") {
+		t.Fatal(text)
+	}
+}
+
+func TestBuiltinHostTurnsOffWithoutBeingStored(t *testing.T) {
+	next, err := Apply(Document{}, Update{SetDisabled: map[string]bool{BuiltinHostID: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !next.BuiltinDisabled || len(next.MCP) != 0 || next.Empty() {
+		t.Fatalf("stored: %#v empty=%v", next, next.Empty())
+	}
+	view := WithBuiltinHost(ViewOf(next))
+	if len(view.MCP) != 1 || !view.MCP[0].Builtin || !view.MCP[0].Disabled {
+		t.Fatalf("view: %#v", view.MCP)
+	}
+	again := WithBuiltinHost(view)
+	if len(again.MCP) != 1 || !again.MCP[0].Disabled {
+		t.Fatalf("second wrap cleared the switch: %#v", again.MCP)
+	}
+	text := Catalog(next)
+	if strings.Contains(text, "local_task") || strings.Contains(text, "MaClaw") || !strings.Contains(text, "MCP servers: none") {
+		t.Fatal(text)
+	}
+	if _, err := LookupMCP(next, "MacLaw"); err == nil || strings.Contains(err.Error(), "local_task") || !strings.Contains(err.Error(), "turned off") {
+		t.Fatal(err)
+	}
+	back, err := Apply(next, Update{SetDisabled: map[string]bool{"MacLaw": false}})
+	if err != nil || back.BuiltinDisabled || !strings.Contains(Catalog(back), "local_task") {
+		t.Fatalf("enable: %#v %v", back, err)
+	}
+	legacy, err := Normalize(Document{MCP: []Server{{
+		ID: "maclaw", Name: "MaClaw", Transport: "http", URL: "https://mcp.example/mcp", Disabled: true,
+	}}})
+	if err != nil || !legacy.BuiltinDisabled || len(legacy.MCP) != 0 {
+		t.Fatalf("legacy: %#v %v", legacy, err)
+	}
+	if _, err := LookupMCP(Document{MCP: []Server{{
+		ID: "maclaw", Name: "MaClaw", Transport: "http", URL: "https://mcp.example/mcp", Disabled: true,
+	}}}, BuiltinHostID); err == nil || !strings.Contains(err.Error(), "turned off") {
+		t.Fatal(err)
+	}
+	kept, err := Normalize(Document{MCP: []Server{{
+		ID: "echo", Name: "MaClaw", Transport: "stdio", Command: "echo",
+	}}})
+	if err != nil || kept.BuiltinDisabled || len(kept.MCP) != 1 || kept.MCP[0].ID != "echo" {
+		t.Fatalf("display name was treated as the reserved id: %#v %v", kept, err)
+	}
+	if _, err := Apply(next, Update{RemoveMCP: []string{BuiltinHostID}}); err == nil || !strings.Contains(err.Error(), "cannot be removed") {
+		t.Fatal(err)
+	}
+}
+
 func TestCatalogSkipsDisabled(t *testing.T) {
 	doc := Document{
 		MCP:    []Server{{ID: "a", Name: "A", Transport: "http", Disabled: true}, {ID: "b", Name: "B", Transport: "stdio"}},

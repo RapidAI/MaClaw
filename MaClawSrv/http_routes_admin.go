@@ -135,6 +135,8 @@ func (s *HTTPServer) registerAdminRoutes() {
 	s.mux.HandleFunc("POST /api/v1/admin/tenants/{tenantId}/users/{userId}/pause", s.withAdmin(s.handlePauseUser))
 	s.mux.HandleFunc("POST /api/v1/admin/tenants/{tenantId}/users/{userId}/resume", s.withAdmin(s.handleResumeUser))
 	s.mux.HandleFunc("DELETE /api/v1/admin/tenants/{tenantId}/users/{userId}", s.withAdmin(s.handleDeleteUser))
+	s.mux.HandleFunc("GET /api/v1/admin/desktop/keepalive", s.withAdmin(s.handleAdminDesktopKeepalive))
+	s.mux.HandleFunc("PUT /api/v1/admin/desktop/keepalive", s.withAdmin(s.handleAdminDesktopKeepalive))
 	s.mux.HandleFunc("GET /api/v1/admin/tenants/{tenantId}/users/{userId}/credentials", s.withAdmin(s.handleListCredentials))
 	s.mux.HandleFunc("POST /api/v1/admin/tenants/{tenantId}/users/{userId}/credentials", s.withAdmin(s.handleCreateCredential))
 	s.mux.HandleFunc("GET /api/v1/admin/tenants/{tenantId}/users/{userId}/credentials/{credentialId}", s.withAdmin(s.handleGetCredential))

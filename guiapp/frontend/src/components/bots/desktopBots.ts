@@ -716,8 +716,12 @@ export function formatDesktopCredit(value: number): string {
 // messageNeedsComputerTakeover is a step only the person can finish on the
 // shared computer: a QR login, a captcha, a payment, or an explicit handoff.
 // A report that the account is already signed in is not one of those steps.
-export function messageNeedsComputerTakeover(message: Pick<DesktopBotMessage, 'content' | 'failed' | 'handoffUrl' | 'userControl' | 'attentionReason' | 'handoffResolved'>): boolean {
+export function messageNeedsComputerTakeover(message: Pick<DesktopBotMessage, 'content' | 'failed' | 'handoffUrl' | 'userControl' | 'attentionReason' | 'handoffResolved' | 'takeover' | 'askUser'>): boolean {
     if (message.failed || message.handoffResolved) return false;
+    // The structured bit comes first: the server said this turn needs a
+    // person on the computer. The reply text below is only a fallback for an
+    // older server that does not send the bit.
+    if (message.takeover === true || message.askUser?.takeover === true) return true;
     if (message.userControl) return true;
     const reason = (message.attentionReason || '').trim();
     if (COMPUTER_TAKEOVER_REASON.test(reason)) return true;
@@ -885,6 +889,11 @@ export interface DesktopBotAsk {
     secretName?: string;
     question?: string;
     options?: string[];
+    /**
+     * takeover is the server's structured bit: this turn needs a human on
+     * the computer. The free-text wording stays a fallback.
+     */
+    takeover?: boolean;
 }
 
 export interface DesktopBotMessage {
@@ -897,6 +906,12 @@ export interface DesktopBotMessage {
     userControl?: boolean;
     attentionReason?: string;
     handoffResolved?: boolean;
+    /**
+     * takeover is the server's structured bit: this turn needs a human on
+     * the computer. It is what the client trusts; the reply text is only
+     * a fallback for an older server.
+     */
+    takeover?: boolean;
     phase?: BotPhase;
     askUser?: DesktopBotAsk;
     askResolved?: boolean;
@@ -1593,7 +1608,7 @@ function withConversation<T extends { conversation?: string; conversationAt?: nu
     return { conversation: session, conversationAt: Number(patch.conversationAt || previous.conversationAt || 0) || now };
 }
 
-export function settlePendingBotReply(userId: string, botId: string, patch: { content: string; failed: boolean; handoffUrl?: string; userControl?: boolean; attentionReason?: string; askUser?: DesktopBotAsk; requestId?: string; images?: DesktopBotImage[]; shotPaths?: string[]; attachmentIds?: string[]; files?: DesktopBotFile[]; localPaths?: string[]; runId?: string; conversation?: string; conversationAt?: number }): string {
+export function settlePendingBotReply(userId: string, botId: string, patch: { content: string; failed: boolean; handoffUrl?: string; userControl?: boolean; takeover?: boolean; attentionReason?: string; askUser?: DesktopBotAsk; requestId?: string; images?: DesktopBotImage[]; shotPaths?: string[]; attachmentIds?: string[]; files?: DesktopBotFile[]; localPaths?: string[]; runId?: string; conversation?: string; conversationAt?: number }): string {
     const current = messagesForBot(userId, botId);
     const index = pendingBotIndex(current, patch.requestId || '');
     if (index < 0) return '';
@@ -1611,6 +1626,7 @@ export function settlePendingBotReply(userId: string, botId: string, patch: { co
         failed: patch.failed,
         handoffUrl: patch.handoffUrl || '',
         userControl: patch.userControl === true,
+        takeover: patch.takeover === true ? true : undefined,
         attentionReason: reason,
         handoffResolved: false,
         askUser: patch.askUser || previous.askUser,
@@ -1826,7 +1842,7 @@ export function takeDesktopBotCrossRun(userId: string, botId: string): DesktopBo
 // The same request id is written once, so the open page and the store can
 // both hear the event. A scheduled report passes no phase, so it does not
 // take the confirm control. A destructive delegate passes phase plan.
-export function appendDesktopBotReport(userId: string, botId: string, patch: { content: string; failed: boolean; handoffUrl?: string; userControl?: boolean; attentionReason?: string; askUser?: DesktopBotAsk; requestId?: string; images?: DesktopBotImage[]; shotPaths?: string[]; attachmentIds?: string[]; files?: DesktopBotFile[]; localPaths?: string[]; phase?: BotPhase; workOrder?: string; confirm?: DesktopBotConfirm; crossNoteId?: string; noticeBots?: DesktopBotNoticeBot[]; chat?: boolean; feed?: BotFeedMeta; runId?: string; conversation?: string; conversationAt?: number }) {
+export function appendDesktopBotReport(userId: string, botId: string, patch: { content: string; failed: boolean; handoffUrl?: string; userControl?: boolean; takeover?: boolean; attentionReason?: string; askUser?: DesktopBotAsk; requestId?: string; images?: DesktopBotImage[]; shotPaths?: string[]; attachmentIds?: string[]; files?: DesktopBotFile[]; localPaths?: string[]; phase?: BotPhase; workOrder?: string; confirm?: DesktopBotConfirm; crossNoteId?: string; noticeBots?: DesktopBotNoticeBot[]; chat?: boolean; feed?: BotFeedMeta; runId?: string; conversation?: string; conversationAt?: number }) {
     const requestId = (patch.requestId || '').trim();
     const runId = (patch.runId || '').trim();
     const current = messagesForBot(userId, botId);
@@ -1845,6 +1861,7 @@ export function appendDesktopBotReport(userId: string, botId: string, patch: { c
         requestId: requestId || undefined,
         handoffUrl: patch.handoffUrl || '',
         userControl: patch.userControl === true,
+        takeover: patch.takeover === true ? true : undefined,
         attentionReason: reason,
         askUser: patch.askUser,
         images: patch.failed || shotPaths || attachmentIds ? undefined : desktopBotImages(patch.images),

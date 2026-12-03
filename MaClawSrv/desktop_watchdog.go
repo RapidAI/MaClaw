@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/base64"
@@ -430,10 +431,22 @@ var desktopWatchdogWhy = map[string]string{
 
 // desktopWatchdogReplyFor is the stop reply with what the run concretely
 // left behind (steps, time, files) and that the rest is not done.
+//
+// A run that stopped on failures (errors) or refusals (refused) still
+// delivered something before it broke: Bot 5 built and started the C++
+// snake game and then lost the run on a malformed app_run call, and the
+// reply said only 「没做成」 (papers 2026-12-04). The person read that as
+// "nothing was produced" and had to look at the desktop to find the
+// running game. Every stop reason therefore carries what the run left
+// behind.
 func desktopWatchdogReplyFor(w *watchdogRun) string {
 	text := desktopWatchdogReply(w.stop)
 	if w.stop != "wall" && w.stop != "steps" && w.stop != "stalled" {
-		return text
+		// A run that broke on failures or refusals still delivered
+		// something before it broke. The short sentence alone reads
+		// as "nothing was made", so it carries the same leftovers
+		// the budget stops carry.
+		return text + desktopWatchdogDelivered(w)
 	}
 	mins := int(watchdogNow().Sub(w.started).Minutes())
 	if w.stop == "stalled" {
@@ -453,17 +466,40 @@ func desktopWatchdogReplyFor(w *watchdogRun) string {
 	if w.progressWhy != "" {
 		text += "最后一次可测的进展在 " + w.lastProgress.Format("15:04") + "：" + w.progressWhy + "。"
 	}
-	if len(w.wrote) > 0 {
-		files := w.wrote
+	return text + desktopWatchdogDelivered(w)
+}
+
+// desktopWatchdogDelivered names what the run produced before it stopped:
+// the files it wrote and the background job it left running. It is empty
+// when the run delivered nothing measurable, so a run that really did
+// nothing never claims leftovers.
+func desktopWatchdogDelivered(w *watchdogRun) string {
+	if w == nil {
+		return ""
+	}
+	text := desktopDeliveredArtifacts(w.scope.RunID, w.wrote)
+	if text == "" {
+		return ""
+	}
+	return text + "剩下的部分还没做，要继续的话跟我说一声，我从这里接着做。"
+}
+
+// desktopDeliveredArtifacts names what a run delivered: the files it wrote
+// and the background job it left running. A run that delivered nothing has
+// nothing to name, so it returns an empty string.
+func desktopDeliveredArtifacts(runID string, wrote []string) string {
+	var b strings.Builder
+	if len(wrote) > 0 {
+		files := wrote
 		if len(files) > 8 {
 			files = files[len(files)-8:]
 		}
-		text += "已写出的文件：" + strings.Join(files, "、") + "。"
+		b.WriteString("已写出的文件：" + strings.Join(files, "、") + "。")
 	}
-	if j := desktopLongJobForRun(w.scope.RunID); j != nil && (j.Status == "running" || j.Status == "stalled") {
-		text += "后台任务没有被停掉，还在跑：" + desktopLongJobLabel(j.Command) + "（任务 " + desktopLongJobShortID(j.ID) + "），有进展、结束或失败时我会告诉你。"
+	if j := desktopLongJobForRun(runID); j != nil && (j.Status == "running" || j.Status == "stalled") {
+		b.WriteString("后台任务没有被停掉，还在跑：" + desktopLongJobLabel(j.Command) + "（任务 " + desktopLongJobShortID(j.ID) + "），有进展、结束或失败时我会告诉你。")
 	}
-	return text + "剩下的部分还没做，要继续的话跟我说一声，我从这里接着做。"
+	return b.String()
 }
 
 // desktopWatchdogReply is the bot's own short result for a run it stops.
@@ -604,6 +640,11 @@ func desktopEnsureReceipt(scope agentruntime.Scope, run *agentservice.Run, msg *
 	if outcome != "" {
 		status += " outcome=" + outcome
 	}
+	// What the run confirmed comes first: a live publish answers the task
+	// even when the turn broke, so it must never be replaced by a failure
+	// sentence (the person would be told the task failed after it was out).
+	confirmed := desktopFailedRunConfirmed(run, key)
+	failed := runErr != nil && run.Status != agentservice.RunStatusCancelled
 	if msg != nil && strings.TrimSpace(msg.Content) != "" {
 		if msg.Metadata["publish_state"] == "submitted_unconfirmed" {
 			// The run finished; its post is not confirmed (not a success).
@@ -611,6 +652,15 @@ func desktopEnsureReceipt(scope agentruntime.Scope, run *agentservice.Run, msg *
 		}
 		before := outcome
 		outcome, why = desktopReconcileDelivery(run, msg, outcome, why, runErr, false)
+		if failed {
+			// One voice for a failed run: the receipt replaces the agent's own
+			// stop sentence in the row that already holds it. Two voices
+			// about one run are what made a finished task read as a failure
+			// and a failure read as two different failures (run_9c232bcd: the
+			// game was built and running, and the person was told it failed
+			// twice).
+			msg.Content = desktopFailedRunReceipt(run, msg.Content, runErr, confirmed)
+		}
 		if !applied || outcome != before {
 			desktopApplyOutcome(msg, outcome, why)
 			if fix := desktopPostCorrection(run.ID, msg.Content); fix != "" && !strings.Contains(msg.Content, fix) {
@@ -635,12 +685,18 @@ func desktopEnsureReceipt(scope agentruntime.Scope, run *agentservice.Run, msg *
 		return msg
 	}
 	text := ""
-	if base := desktopTaskSpecBase(run.ID); len(base.Sites) > 1 {
-		if recs := desktopPublishRunRecords(run.ID); len(recs) > 0 {
-			text = desktopReplyMulti(base, recs, desktopTaskSitesPending(run.ID), "")
+	if failed {
+		// One receipt for a failed run, like the reply above.
+		text = desktopFailedRunReceipt(run, "", runErr, confirmed)
+	}
+	if text == "" {
+		if base := desktopTaskSpecBase(run.ID); len(base.Sites) > 1 {
+			if recs := desktopPublishRunRecords(run.ID); len(recs) > 0 {
+				text = desktopReplyMulti(base, recs, desktopTaskSitesPending(run.ID), "")
+			}
+		} else if r, ok := desktopPublishRecordOf(run.ID); ok {
+			text = desktopReplyTemplate(r)
 		}
-	} else if r, ok := desktopPublishRecordOf(run.ID); ok {
-		text = desktopReplyTemplate(r)
 	}
 	if text == "" {
 		if e, ok := desktopLedgerRunPost(desktopLedgerEntries(key), run.ID); ok {
@@ -685,6 +741,15 @@ func desktopEnsureReceipt(scope agentruntime.Scope, run *agentservice.Run, msg *
 	}
 	if msg == nil {
 		msg = &agentservice.Message{SessionID: run.SessionID, InstanceID: run.InstanceID, Role: agentservice.MessageRoleAssistant, CreatedAt: time.Now()}
+		if failed && strings.TrimSpace(run.AssistantMessageID) != "" {
+			// The service already stored this run's assistant message (the
+			// agent's last words). Keep its identity, so the receipt revises
+			// that row instead of adding a second one beside it.
+			msg.ID = run.AssistantMessageID
+			msg.TenantID = run.TenantID
+			msg.UserID = run.UserID
+			msg.OutputType = "text/plain"
+		}
 	}
 	if strings.TrimSpace(msg.Content) == "" {
 		msg.Content = text
@@ -698,6 +763,139 @@ func desktopEnsureReceipt(scope agentruntime.Scope, run *agentservice.Run, msg *
 	desktopLedgerAdd(key, desktopLedgerEntry{Kind: "run_end", Run: run.ID, Detail: status + " receipt_by_srv"})
 	log.Printf("[watchdog] run=%s ended without a reply; srv receipt sent (status=%s)", run.ID, status)
 	return msg
+}
+
+// desktopFailedRunConfirmed is what a failed run had already confirmed: a
+// live publish, or a post the ledger recorded as sent. It answers the task
+// even when the turn broke, so it is never replaced by a failure sentence.
+func desktopFailedRunConfirmed(run *agentservice.Run, key string) string {
+	if run == nil {
+		return ""
+	}
+	if e, ok := desktopLedgerRunPost(desktopLedgerEntries(key), run.ID); ok {
+		text := "已经发出去了"
+		if e.Title != "" {
+			text += "《" + e.Title + "》"
+		}
+		if e.URL != "" {
+			text += "\n链接：" + e.URL
+		}
+		return text
+	}
+	if base := desktopTaskSpecBase(run.ID); len(base.Sites) > 1 {
+		if recs := desktopPublishRunRecords(run.ID); len(recs) > 0 && len(desktopTaskSitesPending(run.ID)) == 0 {
+			return desktopReplyMulti(base, recs, nil, "")
+		}
+		return ""
+	}
+	if r, ok := desktopPublishRecordOf(run.ID); ok && r.State == browser.PublishLive {
+		return desktopReplyTemplate(r)
+	}
+	return ""
+}
+
+// desktopFailedRunReceipt is the one result a failed run leaves. It says what
+// was not finished, what the run did leave behind, and that the rest can be
+// resumed from there. The agent's own stop sentence is dropped: two voices
+// about one run are what made a finished task read as a failure and a
+// failure read as two different failures (run_9c232bcd: the game was built
+// and running, and the person was told it failed twice).
+func desktopFailedRunReceipt(run *agentservice.Run, partial string, runErr error, confirmed string) string {
+	if confirmed != "" {
+		// The task's result is out. Only what the broken turn left undone is
+		// still open, and the receipt says that without denying the
+		// delivery.
+		return confirmed + "\n这一轮后面没能继续做完，剩下的部分还没完成，要继续的话跟我说一声，我从这里接着做。"
+	}
+	reason := ""
+	if stop, ok := desktopWatchdogStopped(run.ID); ok {
+		reason = desktopWatchdogWhy[stop]
+	}
+	if reason == "" && runErr != nil {
+		reason = desktopbot.FailReceiptWhy(runErr.Error())
+	}
+	if reason == "" {
+		reason = "中途出了问题"
+	}
+	text := "这件我没做完：" + reason + "。"
+	wrote := []string(nil)
+	steps, good := 0, 0
+	if snap, ok := desktopWatchdogSnapshot(run.ID); ok {
+		wrote = snap.wrote
+		steps, good = snap.steps, snap.ok
+		if snap.progressWhy != "" {
+			// The last thing the run measurably did. It names the file it
+			// wrote, the metric that moved or the step that changed
+			// something, so the person sees where the run really got to
+			// instead of only that it stopped.
+			text += "最后一次可测的进展在 " + snap.lastProgress.Format("15:04") + "：" + snap.progressWhy + "。"
+		}
+	}
+	if steps > 0 {
+		text += "已做 " + itoa(steps) + " 步（成功 " + itoa(good) + " 步）。"
+	}
+	text += desktopDeliveredArtifacts(run.ID, wrote)
+	if body := desktopFailureKeepText(partial); body != "" {
+		text += body + "\n"
+	}
+	return text + "剩下的部分还没做，要继续的话跟我说一声，我从这里接着做。"
+}
+
+// desktopFailureKeepText is the part of the agent's last words that is worth
+// keeping beside the receipt. The generic stop sentences only repeat what the
+// receipt already says, so they are dropped; anything else (the file it
+// wrote, the command it ran) stays.
+func desktopFailureKeepText(partial string) string {
+	text := strings.TrimSpace(partial)
+	if text == "" {
+		return ""
+	}
+	text = strings.ReplaceAll(text, agent.NoProgressStopText, "")
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return ""
+	}
+	for _, generic := range []string{"这件我没做成", "这件我没做完", "这件我卡住了", "这件还没做完", "这件我停住了", "剩下的部分还没做"} {
+		if strings.Contains(text, generic) {
+			return ""
+		}
+	}
+	return text
+}
+
+// desktopFailedRunMessage is the assistant message a failed run already
+// stored: the agent's last words before it stopped. The receipt needs that
+// row, so it revises it instead of landing beside it — one failed run, one
+// message. When the stored row cannot be read, the run's own identity keeps
+// the receipt on that same row.
+func desktopFailedRunMessage(svc *agentservice.Service, tenantID, userID string, run *agentservice.Run) *agentservice.Message {
+	if run == nil {
+		return nil
+	}
+	id := strings.TrimSpace(run.AssistantMessageID)
+	if id == "" {
+		return nil
+	}
+	if svc != nil {
+		p := agentservice.Principal{TenantID: tenantID, UserID: userID}
+		if stored, err := svc.GetMessage(context.Background(), p, run.InstanceID, run.SessionID, id); err == nil && stored != nil {
+			return stored
+		}
+	}
+	created := time.Now()
+	if run.CompletedAt != nil {
+		created = *run.CompletedAt
+	}
+	return &agentservice.Message{
+		ID:         id,
+		SessionID:  run.SessionID,
+		TenantID:   run.TenantID,
+		UserID:     run.UserID,
+		InstanceID: run.InstanceID,
+		Role:       agentservice.MessageRoleAssistant,
+		OutputType: "text/plain",
+		CreatedAt:  created,
+	}
 }
 
 // desktopUndeliveredSentence is the visible result when a run ends without
@@ -1576,7 +1774,7 @@ func desktopSyncVisible(msg *agentservice.Message) {
 	}
 	content := strings.TrimSpace(msg.Content)
 	outcome = strings.TrimSpace(msg.Metadata[agentservice.TaskOutcomeKey])
-	receipt := outcome != "" || content == desktopUndeliveredSentence || strings.HasPrefix(content, "结果文件已经附在这条回复上：") || strings.HasPrefix(content, "这件我没做成")
+	receipt := outcome != "" || content == desktopUndeliveredSentence || strings.HasPrefix(content, "结果文件已经附在这条回复上：") || strings.HasPrefix(content, "这件我没做成") || strings.HasPrefix(content, "这件我没做完")
 	if !receipt {
 		return
 	}

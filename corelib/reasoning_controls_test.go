@@ -1216,6 +1216,21 @@ func TestApplyReasoningControlsAutoDoesNotInventVendorEffort(t *testing.T) {
 	}
 }
 
+func TestMiniMaxCodeAnthropicWireSkipsClaudeBudget(t *testing.T) {
+	cfg := ApplyGlobalThinkingLevel(MaclawLLMConfig{
+		URL:   "https://agent.minimax.cn/mavis/api/v1/llm",
+		Model: "MiniMax-M2.7",
+	}, "high")
+	body := map[string]interface{}{}
+	ApplyReasoningControls(cfg, body, ReasoningAPIAnthropic)
+	if _, exists := body["thinking"]; exists {
+		t.Fatalf("minimax code m2 sent thinking: %#v", body)
+	}
+	if _, exists := body["budget_tokens"]; exists {
+		t.Fatalf("minimax code m2 sent budget_tokens: %#v", body)
+	}
+}
+
 func TestProbeNeedsReasoningRoom(t *testing.T) {
 	needs := []MaclawLLMConfig{
 		{URL: "https://open.bigmodel.cn/api/anthropic", Model: "glm-5.3-flash"},

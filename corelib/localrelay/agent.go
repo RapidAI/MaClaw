@@ -276,6 +276,14 @@ func (a *Agent) handle(ctx context.Context, stream net.Conn, req Request) error 
 			return errFilesOff
 		}
 		return a.fetch(ctx, stream, s, req)
+	case OpLanCopy:
+		if !s.FilesEnabled {
+			return errFilesOff
+		}
+		if !s.NetworkEnabled {
+			return errNetOff
+		}
+		return a.lanCopy(ctx, stream, s, req)
 	case OpCheckDial, OpDial:
 		if !s.NetworkEnabled {
 			return errNetOff

@@ -13260,6 +13260,9 @@ func commandContainsSubAgentVerificationSegment(command string) bool {
 }
 
 func isSubAgentVerificationCommand(command string) bool {
+	if pythonVerifyDriverIsCommand(command) {
+		return true
+	}
 	normalized := strings.ToLower(strings.Join(strings.Fields(command), " "))
 	if normalized == "" || suppressesVerificationFailure(normalized) {
 		return false
@@ -15034,6 +15037,9 @@ func isVerificationRunner(name string) bool {
 // subAgentVerificationAllowsSilentSuccess reports verifiers that intentionally
 // produce no stdout when they succeed (exit code is the signal).
 func subAgentVerificationAllowsSilentSuccess(command string) bool {
+	if pythonVerifyDriverIsCommand(command) {
+		return true
+	}
 	normalized := strings.ToLower(strings.Join(strings.Fields(command), " "))
 	if normalized == "" {
 		return false

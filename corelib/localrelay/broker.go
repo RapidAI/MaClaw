@@ -500,6 +500,17 @@ func (b *Broker) ServeConnect(w http.ResponseWriter, r *http.Request) {
 // State "running" with the folder, and the computer carries on.
 func (b *Broker) Fetch(ctx context.Context, key string, req Request, wait time.Duration) (Response, error) {
 	req.Op = OpFetch
+	return b.progressiveCall(ctx, key, req, wait, "the link to the person's computer broke during the download; it resumes when the bot asks again")
+}
+
+// LanCopy asks the person's computer to pull one file directly from an SSH
+// host on its own network. Only headers cross Hub; the bytes never do.
+func (b *Broker) LanCopy(ctx context.Context, key string, req Request, wait time.Duration) (Response, error) {
+	req.Op = OpLanCopy
+	return b.progressiveCall(ctx, key, req, wait, "the link to the person's computer broke during the LAN copy")
+}
+
+func (b *Broker) progressiveCall(ctx context.Context, key string, req Request, wait time.Duration, broken string) (Response, error) {
 	st, first, err := b.Open(ctx, key, req)
 	if err != nil {
 		return first, err
@@ -519,7 +530,7 @@ func (b *Broker) Fetch(ctx context.Context, key string, req Request, wait time.D
 			first.State = "running"
 			return first, nil
 		}
-		return Response{}, &Err{Code: CodeFailed, Message: "the link to the person's computer broke during the download; it resumes when the bot asks again"}
+		return Response{}, &Err{Code: CodeFailed, Message: broken}
 	}
 	if err := final.AsErr(); err != nil {
 		return final, err

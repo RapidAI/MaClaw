@@ -380,6 +380,9 @@ func desktopPublishLedgerGuard(scope agentruntime.Scope, session *browser.Browse
 				link = rep.ResultURL
 			}
 			desktopLedgerAdd(key, desktopLedgerEntry{Kind: "checked", Host: host, Title: spec.Title, URL: link, Run: scope.RunID, Found: found, Detail: "unconfirmed_recheck"})
+			if err == nil && !found {
+				desktopRecordMarkUnconfirmedListChecked(scope, spec.Title)
+			}
 			if pub, ok := desktopListProof(host, link); found && ok {
 				desktopLedgerAdd(key, desktopLedgerEntry{Kind: "posted", Host: host, Title: spec.Title, URL: pub, Run: scope.RunID, Detail: "found_in_list"})
 				desktopRecordConfirmedInList(scope, spec.Title, pub)
@@ -389,7 +392,7 @@ func desktopPublishLedgerGuard(scope agentruntime.Scope, session *browser.Browse
 				// The list was read and the post is not there. Falling
 				// through would fill and submit again; this call asked only
 				// to look.
-				return "publish check_posted: 「" + spec.Title + "」 is not in the account's post list (read-only check). Nothing was filled or posted. Do not submit it again in this run.", true, nil
+				return "publish check_posted: 「" + spec.Title + "」 is not in the account's post list (read-only check). Nothing was filled or posted. If you judge the earlier submit failed, repair the same draft and call publish once with retry_unconfirmed=true; otherwise leave this site unconfirmed. Never submit it again without that explicit retry path.", true, nil
 			}
 			return "", false, nil
 		}
@@ -424,6 +427,9 @@ func desktopPublishLedgerGuard(scope agentruntime.Scope, session *browser.Browse
 		link = rep.ResultURL
 	}
 	desktopLedgerAdd(key, desktopLedgerEntry{Kind: "checked", Host: host, Title: spec.Title, URL: link, Run: scope.RunID, Found: found})
+	if err == nil && !found {
+		desktopRecordMarkUnconfirmedListChecked(scope, spec.Title)
+	}
 	if pub, ok := desktopListProof(host, link); found && ok {
 		desktopLedgerAdd(key, desktopLedgerEntry{Kind: "posted", Host: host, Title: spec.Title, URL: pub, Run: scope.RunID, Detail: "found_in_list"})
 		desktopRecordConfirmedInList(scope, spec.Title, pub)
@@ -435,7 +441,7 @@ func desktopPublishLedgerGuard(scope agentruntime.Scope, session *browser.Browse
 	if checkOnly {
 		// Read-only, papers 11-11 run_50546ca1: a check_posted call with
 		// only a title went on to fill and submit the editor.
-		return "publish check_posted: 「" + spec.Title + "」 is not in the account's post list (read-only check). Nothing was filled or posted. To post it, call publish again without check_posted, with the full body and picture files.", true, nil
+		return "publish check_posted: 「" + spec.Title + "」 is not in the account's post list (read-only check). Nothing was filled or posted. To post it after judging the earlier submit failed, call publish once with retry_unconfirmed=true, the same draft_url, the full body and every planned picture file.", true, nil
 	}
 	return "", false, nil
 }

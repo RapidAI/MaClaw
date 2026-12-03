@@ -46,6 +46,9 @@ type receiptTurn struct {
 	// carrying this exact cause — used to pin that a private-looking error
 	// string must not reach the person-facing sentence.
 	extractFailCause string
+	// failErr, when set, ends the turn with an error after the text was
+	// produced: the service stores that text as the run's assistant message.
+	failErr string
 }
 
 type receiptExecutor struct {
@@ -128,7 +131,11 @@ func (e *receiptExecutor) Execute(ctx context.Context, req agentservice.ExecuteR
 		}
 		meta["task_outcome"] = agentservice.TaskOutcomePartial
 	}
-	return &agentservice.ExecuteResult{Content: e.turn.result, Metadata: meta}, nil
+	res := &agentservice.ExecuteResult{Content: e.turn.result, Metadata: meta}
+	if e.turn.failErr != "" {
+		return res, errors.New(e.turn.failErr)
+	}
+	return res, nil
 }
 
 type receiptView struct {
@@ -787,7 +794,7 @@ func runReceiptTurn(t *testing.T, root string, turn receiptTurn) receiptView {
 		}
 		// A run that stopped to wait for the person is terminal too: paused is a
 		// finished run, only not a successful one (BR-20261120-8A708E128485).
-		runsTerminal := body.Status == agentservice.RunStatusSucceeded || body.Status == agentservice.RunStatusPaused
+		runsTerminal := body.Status == agentservice.RunStatusSucceeded || body.Status == agentservice.RunStatusPaused || body.Status == agentservice.RunStatusFailed
 		if body.ReceiptError != "" || (body.DesktopReady && runsTerminal && body.Message != nil) {
 			break
 		}

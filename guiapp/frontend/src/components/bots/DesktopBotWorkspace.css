@@ -4388,6 +4388,29 @@ button.desktop-bot-feed__file {
     background: rgba(239, 68, 68, 0.08);
 }
 
+.desktop-bot-feed-group {
+    border-left-color: rgba(59, 130, 246, 0.35);
+    background: rgba(59, 130, 246, 0.045);
+}
+.desktop-bot-feed-group__label {
+    flex: none;
+    font-weight: 600;
+    color: var(--text-normal, #374151);
+}
+.desktop-bot-feed-group__files {
+    flex: none;
+    opacity: 0.82;
+}
+.desktop-bot-feed-group__items {
+    margin: 3px 0 2px 18px;
+    border-top: 1px solid rgba(107, 114, 128, 0.14);
+    padding-top: 2px;
+}
+.desktop-bot-feed-group__items .desktop-bot-feed {
+    margin-left: 0;
+    padding-left: 6px;
+}
+
 /* ── Bot 设置弹窗（模型 / 网络）────────────────────────────────────────
    两页共用一套骨架：标题栏 → 分段标签 → 选项卡片 → 底部按钮。每个选项是一张
    可点整张卡片的单选项，选中态用主题色描边和淡底标出来；子字段缩进到单选项
@@ -6069,9 +6092,20 @@ button.desktop-bot-feed__file {
     overflow-wrap: anywhere;
 }
 
-/* 行尾的「已给 MBot 安装 + 停用」一簇不参与收缩，否则长名称会把按钮挤扁。 */
+/* 行尾的「已安装 / 停用 / 删除」一簇不参与收缩，否则长名称会把按钮挤扁。 */
 .bot-cap__list .bot-cap__actions {
     flex: 0 0 auto;
+}
+
+/* 删除清配置，停用只是不选中。两种按钮不能长得一样。 */
+.bot-cap__list button.bot-cap__delete {
+    color: var(--theme-danger, #b42318);
+    border-color: color-mix(in srgb, var(--theme-danger, #b42318) 35%, var(--theme-border, #d5e0ef));
+}
+
+.bot-cap__list button.bot-cap__delete:hover:not(:disabled) {
+    color: var(--theme-danger, #b42318);
+    border-color: var(--theme-danger, #b42318);
 }
 
 .bot-cap__form {

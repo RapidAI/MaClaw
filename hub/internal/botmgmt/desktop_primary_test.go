@@ -137,15 +137,17 @@ func TestDeletePrimaryClearsTheSlotAndCreateDoesNotWriteIt(t *testing.T) {
 	}
 }
 
-func TestNonPrimaryCrossTalkIsRejectedAndAResultKeepsTheStoredSender(t *testing.T) {
+func TestNonPrimaryCrossTalkReachesTheMainBotAndAResultKeepsTheStoredSender(t *testing.T) {
 	svc := primaryFixture(t, []Bot{
 		{ID: "bot_main", Name: "主", OwnerUserID: "alice", InstanceID: "inst_main", CreatedAt: "2026-01-01T00:00:00Z"},
 		{ID: "bot_other", Name: "次", OwnerUserID: "alice", InstanceID: "inst_other", CreatedAt: "2026-02-01T00:00:00Z"},
 	})
+	// A non-primary bot messages the main bot directly now: peer traffic no
+	// longer has to ride the main bot's turn.
 	if _, err := svc.PostBotCrossTalk(context.Background(), "tenant-a", "alice", "bot_other", BotCrossNote{
 		Kind: "notify", Target: "bot_main", Text: "看一下",
-	}); !errors.Is(err, ErrNotPrimary) {
-		t.Fatalf("non-primary err = %v", err)
+	}); err != nil {
+		t.Fatalf("non-primary notify err = %v", err)
 	}
 	note, err := svc.PostBotCrossTalk(context.Background(), "tenant-a", "alice", "bot_main", BotCrossNote{
 		Kind: "delegate", Target: "bot_other", Text: "装这个", Order: "在这台云桌面里装这个软件",

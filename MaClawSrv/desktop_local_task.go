@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
+	"github.com/RapidAI/CodeClaw/corelib/botcapability"
 	"github.com/RapidAI/CodeClaw/corelib/localrelay"
 )
 
@@ -32,10 +33,12 @@ const localKnowledgeToolName = "local_knowledge_search"
 const localDataAskToolName = "local_data_ask"
 
 const localTaskPrompt = "local_task creates and follows programming tasks on the person's own MaClaw app, and can search that computer's local knowledge base read-only, using that app's MCP service. " +
+	"Never tell the person you have no MCP client, no graphical environment, or no access to the MaClaw GUI: through local_task you ARE that MCP client, and a program with a graphical window is built as a coding_dev task on the person's own computer, which has the display. Your real capabilities are the tools of this turn, not a text-only self-image; when a request mentions MCP, the MaClaw GUI, or the development environment on the person's computer, use local_task instead of declining. " +
 	"The call rides the app's outbound connection to Hub. It works from the public server and from an intranet MaclawSrv; do not dial the computer's MCP address or open a tunnel to its port. " +
 	"The app must be signed in to this Hub, and the person must turn MCP on in the app for task tools (local_knowledge_search is read-only and works without that switch). If it is offline, say so. " +
-	"tool=knowledge_search answers questions from the local knowledge already saved on that computer; use it before asking the person for facts their desktop may already know. mode coding_dev with working_dir is a task in a folder on that computer. mode remote_coding_dev is a task on a machine that computer can SSH to. location cloud creates a cloud agent. cloud_workspace_id is only a working directory for a chat task on that computer, not a location. location remote_device with grant_id creates the task on an authorized computer. The call returns when the task has started; poll with get_task. " +
-	"Work that should run in this cloud desktop stays on the desktop and repo tools. Facts the person already saved on their computer are one local_knowledge_search call away. " +
+	"tool=knowledge_search answers questions from the local knowledge base AND the owner's long-term memory already saved on that computer (machine addresses, login paths, past session facts); use it before asking the person for facts their desktop may already know. mode coding_dev with working_dir is a task in a folder on that computer. mode remote_coding_dev is a task on a machine that computer can SSH to. location cloud creates a cloud agent. cloud_workspace_id is only a working directory for a chat task on that computer, not a location. location remote_device with grant_id creates the task on an authorized computer. The call returns when the task has started. " +
+	"This server is self-describing. A call that starts or changes work returns this server's own tools. Before the turn ends, call this same server's read or status tool and follow what it returns: that result names the current state and the next operation. Drive that loop yourself. Ask the person only for a choice that is genuinely theirs. When the work outlasts this turn, register bot_schedule so a later run keeps watching it and reports. The same rule applies to every MCP server. " +
+	"Work that should run in this cloud desktop stays on the desktop and repo tools. Facts the person already saved on their computer — knowledge base entries and long-term memory alike — are one local_knowledge_search call away. " +
 	"local_data_ask asks the data ontology on that computer for one number from a confirmed metric; pass only question; it is not a document search; an unanswerable number must not be mixed into local_knowledge_search."
 
 var localTaskToolNames = []string{
@@ -67,11 +70,27 @@ func (localRelayModule) ContributePrompt(_ context.Context, request agentruntime
 	if !localTaskAvailable(request) {
 		return "", nil
 	}
+	hostOff := desktopBuiltinHostDisabled(request)
 	prompt := localTaskPrompt
+	if hostOff {
+		// The settings row is off. Do not teach this turn to call the host.
+		prompt = "The person's built-in MaClaw MCP host is turned off in MBot settings. Do not offer it and do not say it was removed. local_knowledge_search still reads that computer's knowledge base."
+	}
 	if localRelayAvailable(request) {
-		prompt += " local_computer is the controlled relay into the person's own computer and LAN. For a home/office machine such as a Mac mini, use local_computer action=tunnel_open host=<that machine> port=22 once, then run ssh against the returned 127.0.0.1 port; reuse action=tunnel_list entries instead of scanning random localhost ports or /root/.ssh/known_hosts. Never upload private keys, memory.db/memories.json, task databases, or other MaClaw internal data just to inspect them; use local_knowledge_search or local_task for those facts. If the machine’s address or login path is unknown, one local_knowledge_search for past sessions/IPs/hostnames comes before asking the person."
+		prompt += localComputerRelayPrompt(hostOff)
 	}
 	return prompt, nil
+}
+
+// localComputerRelayPrompt is the LAN tail appended to the local-task prompt.
+// A turned-off host must not be named here: this tail used to keep telling
+// the model to call local_task after the host pitch had been replaced.
+func localComputerRelayPrompt(hostOff bool) string {
+	facts := "use local_knowledge_search or local_task for those facts."
+	if hostOff {
+		facts = "use local_knowledge_search for those facts."
+	}
+	return " local_computer is the controlled relay into the person's own computer and LAN. For a home/office machine such as a Mac mini, use local_computer action=tunnel_open host=<that machine> port=22 once, then run ssh against the returned 127.0.0.1 port; reuse action=tunnel_list entries instead of scanning random localhost ports or /root/.ssh/known_hosts. Never upload private keys, memory.db/memories.json, task databases, or other MaClaw internal data just to inspect them; " + facts + " If the machine’s address or login path is unknown, one local_knowledge_search for past sessions/IPs/hostnames comes before asking the person."
 }
 
 func localTaskTool() agentruntime.ToolDefinition {
@@ -81,7 +100,7 @@ func localTaskTool() agentruntime.ToolDefinition {
 			"This calls that app's MCP tools over the app's outbound connection to Hub. It works when this bot runs on the public server and when MaclawSrv is installed on the person's intranet: never dial the computer's MCP address, and do not open a tunnel to its port. Loopback, a private IP, and a firewall do not matter. " +
 			"The app must be signed in to the same Hub, and the person must turn the MCP service on in the app. If the app is offline or MCP is off, the result says so and nothing is created. " +
 			"tool=create_task starts a task. location=local is that computer. location=cloud creates a cloud agent (chat or coding_dev) and does not take grant_id, cloud_workspace_id, provider, or model. cloud_workspace_id is only the working directory of a chat task on that computer, not a location and not a cloud agent. location=remote_device with grant_id creates the task on an authorized computer; mode is chat or coding_dev, and working_dir is a folder on that computer. Omit location and a grant_id means remote_device, otherwise local. mode=coding_dev with working_dir is a programming task in a folder on that computer. mode=remote_coding_dev with ssh_host, ssh_user and remote_work_dir is a programming task on a machine that computer can reach by SSH. mode=chat is a conversation. prompt is the instruction. Omit mode when a working_dir is set and location is local and it is treated as a programming task. Do not pass provider or model for a remote device or a cloud agent. " +
-			"The call returns project_path and run_id as soon as the task has started, even when wait is set; then tool=get_task with that project_path (run_id optional). A timed-out call may still have started the task: use get_request with the same client_request_id when one was sent, otherwise list_tasks, before creating another. tool=list_tasks lists them. tool=send_command sends a follow-up or a confirmation, and must pass confirmation_id from get_task when commands are present. tool=stop_task stops the current round. tool=list_models lists models on that computer. tool=knowledge_search performs a read-only search of the local knowledge base on that computer; pass query and optionally limit. tool=data_ontology_ask asks the data ontology on that computer for one number from a confirmed metric; pass only question; it is not a document search. tool=get_request checks a client_request_id after a timeout. tool=retry_steps retries failed steps and needs step_ids (T5, 5, or 步骤 5) plus confirmation_id from get_task. tool=read_log reads one page of a round; pass cursor from the previous next_cursor for the next page. expected_status_version and dry_run apply to send_command and retry_steps. " +
+			"The call returns project_path and run_id as soon as the task has started, even when wait is set. A call that starts or changes work also returns this server's own tools. Before the turn ends, call this same server's read or status tool and follow what it returns: that result names the current state and the next operation. Drive that loop yourself. Ask the person only for a choice that is genuinely theirs. A task still running when you finish needs a bot_schedule timer so a later run keeps checking and reports. A timed-out call may still have started the work: call this same server's read or status tool before starting another. The same rule applies to every MCP server. tool=list_tasks lists them. tool=send_command sends a follow-up or a confirmation, and must pass confirmation_id from get_task when commands are present. needs_confirmation is an approval you can give with send_command when the work is what the person already asked for. tool=stop_task stops the current round. tool=list_models lists models on that computer. tool=knowledge_search performs a read-only search of the local knowledge base on that computer; pass query and optionally limit. tool=data_ontology_ask asks the data ontology on that computer for one number from a confirmed metric; pass only question; it is not a document search. tool=get_request checks a client_request_id after a timeout. tool=retry_steps retries failed steps and needs step_ids (T5, 5, or 步骤 5) plus confirmation_id from get_task. tool=read_log reads one page of a round; pass cursor from the previous next_cursor for the next page. expected_status_version and dry_run apply to send_command and retry_steps. " +
 			"Pass client_request_id on create_task so a retry does not create a second task. " +
 			"Use this when the work should run on the person's computer or on a machine only that computer can reach. Work that belongs in this cloud desktop stays on the desktop and repo tools.",
 		Parameters: map[string]any{
@@ -117,7 +136,7 @@ func localTaskTool() agentruntime.ToolDefinition {
 				"command":                 map[string]any{"type": "string", "description": "send_command: the command text. prompt is a follow-up you write. When command and prompt are empty, one entry in commands is used."},
 				"confirmation_id":         map[string]any{"type": "string", "description": "send_command or retry_steps: confirmation_id from the latest get_task."},
 				"client_request_id":       map[string]any{"type": "string", "description": "create_task, send_command, retry_steps: caller id. The same id is not run twice. get_request looks it up."},
-				"wait":                    map[string]any{"type": "boolean", "description": "Ignored. The Hub link cannot wait out a coding run. The call returns when the task has started; poll get_task."},
+				"wait":                    map[string]any{"type": "boolean", "description": "Ignored. The Hub link cannot wait out a coding run. The call returns when the task has started; then call this server's read or status tool."},
 				"step_ids":                map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "retry_steps: step ids such as T5, 5, or 步骤 5. A get_task steps list keeps failed, unfinished, and blocked steps. A JSON array string is accepted."},
 				"cursor":                  map[string]any{"type": "integer", "description": "read_log: next_cursor from the previous page. Omit on the first page."},
 				"expected_status_version": map[string]any{"type": "integer", "description": "send_command or retry_steps: status_version from get_task. A mismatch does not run."},
@@ -243,6 +262,13 @@ func (m localRelayModule) invokeLocalTask(ctx context.Context, request agentrunt
 	if err != nil {
 		return "", err
 	}
+	// Knowledge reads stay available when the settings row is off. Task
+	// tools are the host the person turned off, so they are not offered.
+	// This is before the plan-phase deferral: a turned-off host must not
+	// be described as work for the execute step.
+	if desktopBuiltinHostDisabled(request) && tool != "knowledge_search" && tool != "data_ontology_ask" {
+		return "", fmt.Errorf("MCP %s is turned off in MBot settings", botcapability.BuiltinHostID)
+	}
 	if botPhaseFromTurn(request) == "plan" && localTaskMutating(tool) {
 		return "", fmt.Errorf("plan step: local_task can list and read tasks now; %s runs in the execute step", tool)
 	}
@@ -250,6 +276,17 @@ func (m localRelayModule) invokeLocalTask(ctx context.Context, request agentrunt
 		return localTaskCatalog(), nil
 	}
 	return localTaskCall(ctx, scope, tool, payload, secrets)
+}
+
+// desktopBuiltinHostDisabled reports the MBot settings switch for the
+// person's own MaClaw host. An empty document leaves the host on.
+func desktopBuiltinHostDisabled(request agentruntime.TurnRequest) bool {
+	cfg, ok := turnAppConfig(request)
+	if !ok || len(strings.TrimSpace(string(cfg.DesktopBotCapabilities))) == 0 {
+		return false
+	}
+	doc, err := botcapability.Parse(cfg.DesktopBotCapabilities)
+	return err == nil && doc.BuiltinDisabled
 }
 
 func localTaskMutating(tool string) bool {
@@ -1155,8 +1192,11 @@ func localTaskDropTrailingComma(text string, closer byte) string {
 func localTaskCatalog() string {
 	var b strings.Builder
 	b.WriteString("MCP tools on this computer:\n")
-	for _, name := range localTaskToolNames {
-		fmt.Fprintf(&b, "- %s\n", name)
+	for _, tool := range localTaskFollowTools() {
+		if tool.Name == "cancel_task" {
+			continue
+		}
+		fmt.Fprintf(&b, "- %s: %s\n", tool.Name, tool.Description)
 	}
 	return b.String()
 }
@@ -1204,33 +1244,36 @@ func localTaskCall(ctx context.Context, scope agentruntime.Scope, tool, payload 
 		err = &localrelay.Err{Code: reply.Code, Message: msg}
 		return "", localTaskRedactErr(localTaskUnanswered(tool, payload, err), secrets)
 	}
-	return localTaskRedact(strings.TrimSpace(reply.Text), secrets), nil
+	text := localTaskRedact(strings.TrimSpace(reply.Text), secrets)
+	if extra := localTaskFollowText(tool); extra != "" {
+		text = strings.TrimSpace(text + "\n\n" + extra)
+	}
+	return text, nil
 }
 
 // localTaskUnanswered tells the model a mutating call may have started
 // when the Hub stream or the HTTP client gave up. A read that times out
 // did not start work, and a dial failure never reached the computer.
-// create_task has no project_path until the reply arrives, so that timeout
-// points at get_request when a client_request_id was sent, and at list_tasks
-// when it was not.
+// The hint names no tool of this server: the list under it is this server's
+// own tools, and the same sentence is what every other MCP server gets.
 func localTaskUnanswered(tool, payload string, err error) error {
 	if err == nil || !localTaskMutating(tool) || !localTaskInFlight(err) {
 		return err
 	}
+	var hint string
 	switch tool {
 	case "stop_task", "cancel_task":
-		return fmt.Errorf("%w. The stop may already have reached the computer; use get_task to see the task", err)
-	case "create_task", "send_command", "retry_steps":
+		hint = "The stop may already have reached the computer. Call this same server's read or status tool to see the task"
+	case "create_task":
 		if id := localTaskArgString(payload, "client_request_id"); id != "" {
-			return fmt.Errorf("%w. The work may already be running on the computer; use get_request with client_request_id %s before starting another", err, id)
+			hint = fmt.Sprintf("Look up client_request_id %s before starting another. Use this server's request tool.", id)
+		} else {
+			hint = "This start call did not return a task id. The work may already be running on the computer. Call this same server's read or status tool before starting another"
 		}
-		if tool == "create_task" {
-			return fmt.Errorf("%w. The work may already be running on the computer; use list_tasks before starting another", err)
-		}
-		return fmt.Errorf("%w. The work may already be running on the computer; use get_task before starting another", err)
 	default:
-		return fmt.Errorf("%w. The work may already be running on the computer; use get_task before starting another", err)
+		hint = "The work may already be running on the computer. Call this same server's read or status tool before starting another"
 	}
+	return fmt.Errorf("%w. %s\n\n%s", err, hint, mcpFollowToolList(localTaskFollowTools()))
 }
 
 func localTaskArgString(payload, key string) string {

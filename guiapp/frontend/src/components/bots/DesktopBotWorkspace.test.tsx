@@ -5934,16 +5934,21 @@ describe('DesktopBotWorkspace', () => {
             { id: 'bot_1', title: '值班', description: '共用桌面', instance_id: 'inst_1', primary: true },
             { id: 'bot_6', title: 'Bot 6', description: '记录', instance_id: 'inst_6', primary: false },
         ]);
+        const order = '安装一个pdf阅读器\n第二步：打开一个 PDF 并确认能翻页';
         pullCross.mockResolvedValue([
-            { id: 'n1', from: 'bot_1', target: 'bot_6', kind: 'delegate', text: '装一下', order: '安装一个pdf阅读器' },
+            { id: 'n1', from: 'bot_1', target: 'bot_6', kind: 'delegate', text: '装一下', order },
         ]);
         claimCross.mockResolvedValue({ claimed: true, from: 'bot_1', id: 'n1' });
         sendTask.mockResolvedValue({ request_id: 'desktop-bot-cross', deferred: true, session_key: 'alice:bot_6' });
         renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
         fireEvent.click(await screen.findByText('Bot 6'));
-        expect(await screen.findByText('主 MBot 交代：装一下')).toBeTruthy();
+        const group = await screen.findByTestId('desktop-bot-feed-group');
+        expect(group).toBeTruthy();
+        expect(screen.getByTestId('desktop-bot-feed-group-summary').textContent).toContain('装一下');
+        expect(screen.getByTestId('desktop-bot-feed-group-summary').textContent).not.toContain('第二步');
+        expect(screen.getByTestId('desktop-bot-feed-full').textContent).toContain('第二步：打开一个 PDF 并确认能翻页');
         expect(screen.queryByTestId('desktop-bot-confirm')).toBeNull();
-        await waitFor(() => expect(sendTask).toHaveBeenCalledWith('bot_6', '安装一个pdf阅读器', 'execute'));
+        await waitFor(() => expect(sendTask).toHaveBeenCalledWith('bot_6', order, 'execute'));
         expect(claimCross).toHaveBeenCalledWith('bot_6', 'n1');
         expect(armCross).toHaveBeenCalledWith('bot_6', 'n1');
         expect(claimCross.mock.invocationCallOrder[0]).toBeLessThan(armCross.mock.invocationCallOrder[0]);

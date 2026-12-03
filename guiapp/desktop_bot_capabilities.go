@@ -159,6 +159,7 @@ const (
 )
 
 func (a *App) capabilityPage(view botcapability.View) *DesktopBotCapabilityPage {
+	view = botcapability.WithBuiltinHost(view)
 	page := &DesktopBotCapabilityPage{MCP: view.MCP, Skills: []DesktopBotSkillChoice{}, Warning: view.Warning}
 	if page.MCP == nil {
 		page.MCP = []botcapability.ServerView{}

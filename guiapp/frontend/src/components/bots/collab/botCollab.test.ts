@@ -88,6 +88,24 @@ describe('placeChatSays', () => {
         expect(placed.trailing).toEqual([]);
         expect(placed.after.size).toBe(0);
     });
+    it('drops a run-result say whose run already has a transcript row', () => {
+        // papers 2026-12-03: the progress line appeared as the transcript
+        // bubble and again as the safeguard say two minutes later.
+        const messages = [
+            { id: 'm-mx7a4rkq-dpi51e', role: 'assistant', content: '进展：已实测可连通', runId: 'run_3b2801d0' },
+        ];
+        const dup = [{ id: 'n1', kind: 'say', target: 'human', from: 'b', text: '进展：已实测可连通', created_at: '2026-12-03T08:24:55Z', key: 'run-result:run_3b2801d0' }] as SaidItem[];
+        const placed = placeChatSays(dup, 'b', false, messages);
+        expect(placed.trailing).toEqual([]);
+        expect(placed.after.size).toBe(0);
+        // A different run's say, or one without the key, still shows.
+        const other = [
+            { id: 'n2', kind: 'say', target: 'human', from: 'b', text: '别的结果', created_at: '2026-12-03T08:24:55Z', key: 'run-result:run_other' },
+            { id: 'n3', kind: 'say', target: 'human', from: 'b', text: '普通说话', created_at: '2026-12-03T08:25:55Z' },
+        ] as SaidItem[];
+        const kept = placeChatSays(other, 'b', false, messages);
+        expect(kept.trailing.map(item => item.id)).toEqual(['n2', 'n3']);
+    });
 });
 
 describe('live step in the header', () => {

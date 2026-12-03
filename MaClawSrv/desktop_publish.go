@@ -72,9 +72,18 @@ func desktopPublish(scope agentruntime.Scope, session *browser.BrowserAgentSessi
 	}
 	ts := desktopTaskSpecFor(scope.RunID)
 	// A request naming several sites: the call is for the requested site its
-	// editor_url or open page is on, else the next one not done yet.
+	// explicit editor/draft is on, else the next one not done yet. A draft URL
+	// is a deliberate continuation even when that site's record was parked;
+	// the open page alone is not, because it is often the previous site's tab.
 	if base := desktopTaskSpecBase(scope.RunID); len(base.Sites) > 1 {
-		ts = desktopPublishTarget(scope.RunID, base, ts, desktopArg(args, "editor_url"), session.CurrentURL())
+		targetURL := desktopArg(args, "editor_url")
+		if targetURL == "" {
+			targetURL = desktopArg(args, "draft_url")
+		}
+		if targetURL == "" && desktopArgBool(args, "reuse_draft") {
+			targetURL = session.CurrentURL()
+		}
+		ts = desktopPublishTarget(scope.RunID, base, ts, targetURL, session.CurrentURL())
 		desktopPublishUseSite(scope.RunID, ts.Site)
 	}
 	spec.EditorURL = desktopArg(args, "editor_url")
@@ -98,30 +107,39 @@ func desktopPublish(scope agentruntime.Scope, session *browser.BrowserAgentSessi
 		}
 	}
 	spec.ReuseDraft = desktopArgBool(args, "reuse_draft") || spec.DraftURL != ""
-	expURL := spec.EditorURL
-	if expURL == "" {
-		expURL = session.CurrentURL()
+	prof := ts.Profile
+	if prof == nil {
+		prof = desktopProfileForLink(spec.EditorURL)
 	}
-	site := siteExpKey(expURL)
-	if site == "" && ts.Profile != nil {
-		site = ts.Profile.ID
+	if prof == nil {
+		prof = desktopProfileForLink(session.CurrentURL())
+	}
+	if err := desktopPublishSiteConsistency(prof, spec); err != nil {
+		return "", err
+	}
+	// The task's target site chooses the experience. The open tab does not:
+	// after one site of a multi-site request finishes, that tab is often still
+	// open while the next site's publish is being composed.
+	site := ""
+	if prof != nil {
+		site = prof.ID
+	}
+	if site == "" {
+		site = siteExpKey(spec.EditorURL)
+	}
+	if site == "" {
+		site = siteExpKey(session.CurrentURL())
 	}
 	exp := siteExpLoad(site)
 	// The site's verified experience first; the profile fills what it lacks.
 	expUsed := siteExpApply(exp, &spec)
-	prof := ts.Profile
-	if prof == nil {
-		prof = browser.ProfileForURL(spec.EditorURL)
-	}
-	if prof == nil {
-		prof = browser.ProfileForURL(session.CurrentURL())
-	}
 	prof.Apply(&spec)
 	// Learned experience has dropped CSDN's post_url, user_cookie and the
 	// success_url capture, and a model verify_url of https://blog.csdn.net/
 	// replaced the account's article list. The embedded profile wins those
 	// back so the public link can be built.
 	browser.RestorePublishIdentity(prof, &spec)
+	desktopPublishEnforcePostURLSite(prof, &spec)
 	if desktopArgBool(args, "explore") {
 		probe, perr := browser.ExplorePublish(session.PublishDriver(), spec)
 		if exp != nil {
@@ -182,6 +200,11 @@ func desktopPublish(scope agentruntime.Scope, session *browser.BrowserAgentSessi
 			return "", fmt.Errorf("publish refused: %d picture file(s) do not exist on the desktop: %s — prepare them with bash/file_write in this run's scratch folder first (nothing was filled or posted)", len(missing), strings.Join(missing, ", "))
 		}
 		session.Policy.AllowUpload = true
+	}
+	if desktopArgBool(args, "retry_unconfirmed") {
+		desktopPublishRecordUpdate(scope, func(r *desktopPublishRecord) {
+			r.UnconfirmedListChecked = false
+		})
 	}
 	return desktopPublishExecute(scope, spec, site, expUsed, func(spec browser.PublishSpec) (*browser.PublishReport, error) {
 		return browser.RunPublish(session.PublishDriver(), spec)
@@ -282,6 +305,56 @@ func desktopPublishFinish(scope agentruntime.Scope, spec browser.PublishSpec, si
 	return "", fmt.Errorf("%s\n%s\n%s", err.Error(), out, desktopPublishStepText(scope, rec))
 }
 
+// desktopPublishSiteConsistency refuses the one input mix the pipeline can
+// never execute safely: URLs of one known site driven with another site's
+// selectors and success identity. Unknown sites stay generic; only a proven
+// cross-site mix is blocked, before anything is filled.
+func desktopPublishSiteConsistency(prof *browser.SiteProfile, spec browser.PublishSpec) error {
+	if prof == nil {
+		return nil
+	}
+	for _, part := range []struct {
+		name string
+		url  string
+	}{
+		{"editor_url", spec.EditorURL},
+		{"draft_url", spec.DraftURL},
+		{"verify_url", spec.VerifyURL},
+		{"edit_url", spec.EditURL},
+	} {
+		u := strings.TrimSpace(part.url)
+		if u == "" || strings.Contains(u, "{url}") {
+			continue
+		}
+		p := desktopProfileForLink(u)
+		if p == nil || p.ID == prof.ID {
+			continue
+		}
+		return fmt.Errorf("publish refused: %s belongs to %s but this publish is for %s; mixing sites can fill the wrong editor or invent a wrong public link. Continue that draft as a %s publish, or omit it and publish on %s. Nothing was filled or posted", part.name, desktopSiteName(p), desktopSiteName(prof), desktopSiteName(p), desktopSiteName(prof))
+	}
+	return nil
+}
+
+// desktopPublishEnforcePostURLSite keeps the public-link template on the
+// target site. A learned record or a stale multi-site spec must never turn
+// one site's numeric post id into another site's article URL.
+func desktopPublishEnforcePostURLSite(prof *browser.SiteProfile, spec *browser.PublishSpec) {
+	if prof == nil || spec == nil || spec.PostURL == "" || prof.PostURL == "" {
+		return
+	}
+	if p := desktopProfileForLink(spec.PostURL); p != nil && p.ID != prof.ID {
+		spec.PostURL = prof.PostURL
+		return
+	}
+	// A public article host is not always in the profile's editor host list
+	// (blog.csdn.net is not), so profile matching alone cannot recognize
+	// every foreign template. Two different {id} template hosts can never be
+	// the same public post shape.
+	if strings.Contains(spec.PostURL, "{id}") && strings.Contains(prof.PostURL, "{id}") && desktopRegistrableHost(spec.PostURL) != desktopRegistrableHost(prof.PostURL) {
+		spec.PostURL = prof.PostURL
+	}
+}
+
 // desktopPublishTarget picks the requested site a publish call is for.
 func desktopPublishTarget(runID string, base, cur desktopTaskSpec, editorURL, pageURL string) desktopTaskSpec {
 	if p := browser.ProfileForURL(editorURL); p != nil && base.site(p.ID) != nil {
@@ -302,6 +375,9 @@ func desktopPublishTarget(runID string, base, cur desktopTaskSpec, editorURL, pa
 // the record is set aside so the next site starts fresh.
 func desktopPublishStepText(scope agentruntime.Scope, r desktopPublishRecord) string {
 	if !r.settled() {
+		if r.State == browser.PublishSubmitted && len(desktopTaskSpecBase(scope.RunID).Sites) > 1 {
+			return desktopPublishUnconfirmedMultiText(r)
+		}
 		return desktopPublishRecordText(r)
 	}
 	pend := desktopTaskSitesPending(scope.RunID)
@@ -335,7 +411,16 @@ func desktopPostURLFor(spec browser.PublishSpec, id, user string) string {
 // looked up. check_posted is that lookup. Returning the stored
 // "没能确认" here skips the post list, which is the only proof.
 func desktopPublishListMayResolve(r desktopPublishRecord, args map[string]any) bool {
-	return r.State == browser.PublishSubmitted && desktopArgBool(args, "check_posted")
+	if r.State != browser.PublishSubmitted {
+		return false
+	}
+	if desktopArgBool(args, "check_posted") {
+		return true
+	}
+	// A retry is not the model's bare preference: the mechanical precondition
+	// is a completed negative post-list check. The flag is consumed before the
+	// attempt, so every further retry needs a fresh read-only check.
+	return desktopArgBool(args, "retry_unconfirmed") && r.UnconfirmedListChecked
 }
 
 func desktopArgBool(args map[string]any, key string) bool {

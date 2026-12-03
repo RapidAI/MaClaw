@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"log"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -237,43 +239,78 @@ func desktopPaymentPendingText(text string) bool {
 // rows carry 去支付 too, but it has no single payable total/address block and
 // paying there is not this run's pending boundary.
 func desktopOrderPaymentBoundary(page browser.CheckoutPage) bool {
-	text := page.Context
-	if strings.TrimSpace(text) == "" {
-		return false
-	}
 	if browser.IsCashierURL(page.URL) {
 		// Already the cashier path's job; the order-context facts of a
 		// cashier page are not what distinguishes it.
 		return false
 	}
-	if !desktopPaymentPendingText(text) {
-		return false
-	}
-	payVerb := false
+	return desktopPaymentBoundaryRule(page.Context)
+}
+
+// desktopPaymentVerbPresent reports a control on the page that moves money.
+func desktopPaymentVerbPresent(text string) bool {
 	lower := strings.ToLower(text)
 	for _, verb := range []string{"立即支付", "去支付", "去付款", "确认支付", "立即付款", "pay now", "paynow"} {
 		if strings.Contains(lower, strings.ToLower(verb)) {
-			payVerb = true
-			break
+			return true
 		}
 	}
-	if !payVerb {
+	return false
+}
+
+// desktopPaymentBoundaryRule is THE payment-boundary rule, and both probes
+// read it: a payment verb, a pending requirement, a money fact on the page,
+// and no order-list rows.
+//
+// Two rules for the same page made the verdict depend on which probe read
+// it. The DOM rule demanded a LABELLED total (应付总额 ¥34.50) while the
+// screen rule accepted a bare amount (¥3.50), so the same checkout could be
+// a boundary to one probe and not to the other — and the page probe's
+// stricter verdict then silently overruled the screen the person was
+// actually looking at (JD bot5 run_bce35ab2: the scan read 待付款 +
+// 立即支付 off the screen, yet the boundary was judged false and the first
+// handoff never fired). One rule, one verdict, for the same text.
+func desktopPaymentBoundaryRule(text string) bool {
+	text = strings.TrimSpace(text)
+	if text == "" || !desktopPaymentPendingText(text) {
 		return false
 	}
-	rb := browser.ParseShopPage(page.URL, text)
-	if rb.PayableTotal == "" && rb.Address == "" {
+	if !desktopPaymentVerbPresent(text) {
 		return false
 	}
-	if len(rb.OrderIDs) >= 2 {
+	// The money fact is any visible amount: a cashier panel may show a bare
+	// ¥3.50 with no label next to it, and a labelled total is a subset of
+	// the same fact.
+	if !desktopScreenAmountRe.MatchString(text) {
 		return false
 	}
-	return true
+	// An order-LIST page is excluded: its rows carry 去支付 too, but paying
+	// there is not this run's pending boundary (several order numbers, no
+	// single payable total or address block).
+	return len(browser.ParseShopPage("", text).OrderIDs) < 2
 }
 
 // desktopPaymentBoundaryAwaiting is the proactive handoff surface: a real
 // cashier page, or an order page whose only forward action is payment.
 func desktopPaymentBoundaryAwaiting(page browser.CheckoutPage) bool {
 	return desktopCashierAwaitingPayment(page) || desktopOrderPaymentBoundary(page)
+}
+
+// desktopScreenAmountRe is any currency amount on screen. Screen OCR cannot
+// rely on label adjacency: JD's embedded cashier panel renders a bare
+// ¥3.50 with no 应付总额 label next to it, so the readback's strict
+// label-plus-amount extraction misses the very boundary a human sees at a
+// glance (bot5 run_bce35ab2, 2026-12-03: scan read 待付款+立即支付 off the
+// screen yet boundary judged false, the first handoff never fired, the
+// person paid unguided, and the re-arm then asked the stale question).
+var desktopScreenAmountRe = regexp.MustCompile(`[¥￥]\s?\d+(?:\.\d{1,2})?`)
+
+// desktopScreenPaymentBoundary is the boundary rule for screen-OCR text.
+// It is the SAME rule the page probe reads (desktopPaymentBoundaryRule): the
+// screen is what the person is looking at, so one text must produce one
+// verdict, whichever probe read it.
+func desktopScreenPaymentBoundary(text string) bool {
+	return desktopPaymentBoundaryRule(text)
 }
 
 // desktopReviewDwellRounds is how many consecutive action rounds the model
@@ -372,6 +409,37 @@ func desktopProactivePaymentHold(ctx context.Context, scope agentruntime.Scope) 
 	if status := browser.ParseShopPage(page.URL, page.Context).PaymentStatus; status != "" {
 		desktopClosePaymentEpisode(scope, desktopPaymentReadbackEvidence(browser.ShopReadback{PaymentStatus: status}), "proactive page scan payment_status")
 	}
+	// Screen OCR is the ground-truth net under the CDP scan: the checkout
+	// can escape the attached tab into another window or an unmanaged
+	// browser instance (JD bot5 run_2ea3168e, 2026-12-03), and then every
+	// CDP guard is blind while the payment page fills the screen. OCR of
+	// the screen itself cannot diverge from what the person sees.
+	screenText, screenPNG := desktopScreenScanCapture(ctx, scope)
+	screenBoundary := false
+	scanStatus := ""
+	if strings.TrimSpace(screenText) != "" {
+		scanStatus = browser.ParseShopPage("", screenText).PaymentStatus
+		screenBoundary = desktopScreenPaymentBoundary(screenText)
+		log.Printf("[screen-scan] judged run=%s text_len=%d payment_status=%q boundary=%v", scope.RunID, len(screenText), scanStatus, screenBoundary)
+	}
+	// The vision tier runs only when the rules found nothing: its cost is
+	// paid solely in the ambiguous cases the regexes cannot cover. Either
+	// positive fires — rules or classifier, whichever sees it first.
+	if !screenBoundary && scanStatus == "" {
+		if verdict := desktopScreenVisionVerdict(ctx, scope, screenPNG); verdict.OK {
+			log.Printf("[screen-scan] vision run=%s waiting=%v success=%v", scope.RunID, verdict.Waiting, verdict.Success)
+			if verdict.Success {
+				scanStatus = "支付成功"
+			}
+			if verdict.Waiting {
+				screenBoundary = true
+			}
+		}
+	}
+	if scanStatus != "" {
+		desktopClosePaymentEpisode(scope, desktopPaymentReadbackEvidence(browser.ShopReadback{PaymentStatus: scanStatus}), "proactive screen scan payment_status")
+	}
+	boundary := desktopPaymentBoundaryAwaiting(page) || screenBoundary
 	if !desktopPaymentEpisodeQuiet(scope) {
 		// The awaiting-manual suppression covers a person MID-takeover. When
 		// they leave without paying — no success evidence above, the boundary
@@ -381,13 +449,13 @@ func desktopProactivePaymentHold(ctx context.Context, scope agentruntime.Scope) 
 		// resume → the 立即支付 ¥54.92 page never re-asked). Re-arm the
 		// handoff once the episode is past the verification grace and the
 		// person is demonstrably gone.
-		if desktopPaymentBoundaryAwaiting(page) && desktopAbandonedManualTakeover(scope) {
+		if boundary && desktopAbandonedManualTakeover(scope) {
 			desktopResetReviewDwell(scope.RunID)
 			return desktopCheckoutApproval{Takeover: true}, true
 		}
 		return desktopCheckoutApproval{}, false
 	}
-	if desktopPaymentBoundaryAwaiting(page) {
+	if boundary {
 		desktopResetReviewDwell(scope.RunID)
 		return desktopCheckoutApproval{Takeover: true}, true
 	}
@@ -435,6 +503,18 @@ func desktopAbandonedManualTakeover(scope agentruntime.Scope) bool {
 	return time.Since(episode.UpdatedAt) >= desktopTakeoverRearmGrace
 }
 
+// desktopPaymentAskOnCooldown reports that the person was asked for this
+// payment moments ago and that ask is still open. The proactive path has had
+// this grace window for a long time; the page-flag path had none, so every
+// run that saw the payment page asked again for one step.
+func desktopPaymentAskOnCooldown(scope agentruntime.Scope) bool {
+	episode, ok := desktopPaymentEpisodeFor(scope)
+	if !ok || episode.State != desktopPaymentAwaitingUser {
+		return false
+	}
+	return time.Since(episode.UpdatedAt) < desktopTakeoverRearmGrace
+}
+
 func desktopPaymentEpisodeQuiet(scope agentruntime.Scope) bool {
 	if desktopPaymentVerificationOpen(scope) || desktopPaymentCommitCanceled(scope) {
 		return false
@@ -472,12 +552,12 @@ func desktopCheckoutPause(scope agentruntime.Scope, approval desktopCheckoutAppr
 		// mere chat answer and never moves verification forward.
 		desktopBeginManualPaymentEpisode(scope)
 		noteDesktopPageNeed(scope, "page flags: payment_confirm")
-		noteDesktopHandoff(scope.TenantID, scope.UserID, scope.InstanceID)
-		noteDesktopAttention(scope.TenantID, scope.UserID, scope.InstanceID, "payment_confirm")
+		noteDesktopHandoff(scope.TenantID, scope.UserID, scope.InstanceID, scope.RunID)
+		noteDesktopAttention(scope.TenantID, scope.UserID, scope.InstanceID, "payment_confirm", scope.RunID)
 		noteDesktopResume(scope)
 		desktopNoteRunBlocker(scope.RunID, "payment_confirm")
 		return agent.AskUserResultMarker(&agent.AskUserRequest{
-			Question:  "这一步是支付。请先点「接管电脑」，在当前桌面的浏览器里核对订单和金额并完成支付；支付后再点「完成，继续」，MBot 会接着核验结果。",
+			Question:  "这一步是支付。请先点「人类接管」，在当前桌面的浏览器里核对订单和金额并完成支付；支付后再点「交还给 MBot」，MBot 会接着核验结果。",
 			InputType: "text",
 			Takeover:  true,
 		}), nil

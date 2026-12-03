@@ -14,6 +14,7 @@
   ],
   "verify_url": "https://mp.csdn.net/mp_blog/manage/article",
   "post_url": "https://blog.csdn.net/{user}/article/details/{id}",
+  "post_id_pattern": "^[0-9]+$",
   "user_cookie": "UserName",
   "title_selector": "input.article-bar__title, .article-bar__title input, input[placeholder*='文章标题']",
   "body_selector": "pre.editor__inner, .editor__inner[contenteditable]",

@@ -72,6 +72,47 @@ describe('PluginManagementPanel', () => {
         expect(screen.queryByText('还没有技能')).toBeNull();
     });
 
+    it('新建插件 hands off to the host callback that seeds the plugin-author task', async () => {
+        const onNewPluginTask = vi.fn();
+        render(<PluginsPage onNewPluginTask={onNewPluginTask} />);
+        fireEvent.click(screen.getByTestId('plugins-new-task'));
+        expect(onNewPluginTask).toHaveBeenCalledTimes(1);
+        // The panel's async list load resolves after the click; flush it inside act.
+        await act(async () => {});
+    });
+
+    it('opens 安装 as a modal dialog and closes it on cancel', async () => {
+        render(<PluginManagementPanel />);
+        fireEvent.click(await screen.findByTestId('plugins-install'));
+        const dialog = screen.getByTestId('plugins-install-dialog');
+        expect(dialog.getAttribute('role')).toBe('dialog');
+        expect(dialog.getAttribute('aria-modal')).toBe('true');
+        expect(dialog.closest('.plg-installer-backdrop')).toBeTruthy();
+        expect(screen.queryByTestId('plugins-empty')).toBeTruthy();
+        fireEvent.click(screen.getByRole('button', { name: '取消' }));
+        await waitFor(() => expect(screen.queryByTestId('plugins-install-dialog')).toBeNull());
+    });
+
+    it('closes the install dialog when the press starts and ends on the backdrop', async () => {
+        render(<PluginManagementPanel />);
+        fireEvent.click(await screen.findByTestId('plugins-install'));
+        const backdrop = screen.getByTestId('plugins-install-dialog').closest('.plg-installer-backdrop') as HTMLElement;
+        fireEvent.mouseDown(backdrop);
+        fireEvent.click(backdrop);
+        await waitFor(() => expect(screen.queryByTestId('plugins-install-dialog')).toBeNull());
+    });
+
+    it('reports an install failure inside the dialog and keeps it open', async () => {
+        installPlugin.mockResolvedValue({ error: '编译失败：找不到 go.mod' });
+        render(<PluginManagementPanel />);
+        fireEvent.click(await screen.findByTestId('plugins-install'));
+        fireEvent.change(screen.getByTestId('plugins-source-path'), { target: { value: 'D:\\plugins\\hello' } });
+        fireEvent.click(screen.getByTestId('plugins-install-submit'));
+        await waitFor(() => expect(installPlugin).toHaveBeenCalledTimes(1));
+        expect(screen.getByTestId('plugins-install-dialog')).toBeTruthy();
+        expect(screen.getByText('编译失败：找不到 go.mod')).toBeTruthy();
+    });
+
     it('asks the person to accept the source risk before trusting a local install', async () => {
         installPlugin.mockResolvedValue({
             name: 'hello',

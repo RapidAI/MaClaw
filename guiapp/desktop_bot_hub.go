@@ -72,8 +72,11 @@ type desktopBotRelayResult struct {
 	AskUserSecretName  string
 	AskUserQuestion    string
 	AskUserOptionsJSON string
-	Images             []DesktopBotImage
-	Files              []DesktopBotFile
+	// AskUserTakeover is Hub's structured bit: this turn needs a human on
+	// the desktop. The client trusts it instead of reading the reply text.
+	AskUserTakeover bool
+	Images          []DesktopBotImage
+	Files           []DesktopBotFile
 	// RunError is a finished run's own failure. It is not a transport error:
 	// the read succeeded, and the bubble is this text when the run never
 	// called send_to_user. A filler stays empty so the turn ends quietly.
@@ -1918,6 +1921,7 @@ func (a *App) finishDesktopBotTask(requestID, sessionKey, botID, text, phase str
 		resp.DesktopAttachmentIDs = ids
 		resp.DesktopUserControl = result.UserControl
 		resp.DesktopAttentionReason = strings.TrimSpace(result.AttentionReason)
+		resp.DesktopAskUserTakeover = result.AskUserTakeover
 		resp.AskUserInputType = strings.TrimSpace(result.AskUserInputType)
 		resp.AskUserSecretName = strings.TrimSpace(result.AskUserSecretName)
 		resp.AskUserQuestion = strings.TrimSpace(result.AskUserQuestion)
@@ -2211,7 +2215,7 @@ func (a *App) pollDesktopBotQueue(ctx context.Context, botID, clientMessageID st
 // be send_to_user, not prose: prose-only text is intentionally invisible and
 // would consume the person's message without telling them it did not run.
 func (a *App) desktopQueueOutcomeResult(outcome, requestID string) (desktopBotRelayResult, error) {
-	result, err := a.desktopRelayFromWire("", outcome, "", "", "", "", "", "", false, nil, nil, "", "awaiting_user")
+	result, err := a.desktopRelayFromWire("", outcome, "", "", "", "", "", "", false, nil, nil, "", false, "awaiting_user")
 	result.DeliveryID = strings.TrimSpace(requestID)
 	return result, err
 }
@@ -2232,6 +2236,7 @@ func (a *App) relayDesktopBot(ctx context.Context, botID, text, phase, requestID
 		AskUserSecretName  string            `json:"ask_user_secret_name"`
 		AskUserQuestion    string            `json:"ask_user_question"`
 		AskUserOptionsJSON string            `json:"ask_user_options_json"`
+		AskUserTakeover    bool              `json:"ask_user_takeover"`
 		Images             []DesktopBotImage `json:"images"`
 		Files              []DesktopBotFile  `json:"files"`
 		Error              string            `json:"error"`
@@ -2386,7 +2391,7 @@ func (a *App) relayDesktopBot(ctx context.Context, botID, text, phase, requestID
 			return result, wireErr
 		}
 		if runID == "" {
-			result, wireErr := a.desktopRelayFromWire(firstNonEmpty(out.Ack, out.Text), "", "", "", "", "", "", "", false, nil, nil, "", "")
+			result, wireErr := a.desktopRelayFromWire(firstNonEmpty(out.Ack, out.Text), "", "", "", "", "", "", "", false, nil, nil, "", false, "")
 			return result, wireErr
 		}
 		out.RunID = runID
@@ -2420,7 +2425,7 @@ func (a *App) relayDesktopBot(ctx context.Context, botID, text, phase, requestID
 		"phase", phase,
 		"text_len", strconv.Itoa(len(strings.TrimSpace(out.Text))),
 	)
-	result, wireErr := a.desktopRelayFromWire(out.Text, out.SendToUser, out.NovncURL, out.AttentionReason, out.AskUserInputType, out.AskUserSecretName, out.AskUserQuestion, out.AskUserOptionsJSON, out.Handoff, out.Images, out.Files, out.Error, out.TaskOutcome)
+	result, wireErr := a.desktopRelayFromWire(out.Text, out.SendToUser, out.NovncURL, out.AttentionReason, out.AskUserInputType, out.AskUserSecretName, out.AskUserQuestion, out.AskUserOptionsJSON, out.Handoff, out.Images, out.Files, out.Error, out.AskUserTakeover, out.TaskOutcome)
 	result.Session = strings.TrimSpace(out.Session)
 	return result, wireErr
 }
@@ -2634,7 +2639,7 @@ func desktopAskHasOptions(raw string) bool {
 	return false
 }
 
-func (a *App) desktopRelayFromWire(text, sendToUser, novnc, attention, askType, askName, askQuestion, askOptions string, handoff bool, images []DesktopBotImage, files []DesktopBotFile, runError string, taskOutcome ...string) (desktopBotRelayResult, error) {
+func (a *App) desktopRelayFromWire(text, sendToUser, novnc, attention, askType, askName, askQuestion, askOptions string, handoff bool, images []DesktopBotImage, files []DesktopBotFile, runError string, askUserTakeover bool, taskOutcome ...string) (desktopBotRelayResult, error) {
 	// An empty body is a quiet finish, not 「没有返回结果」. The person sees
 	// send_to_user when the run called it, and nothing when it did not.
 	// A filler error is the same silence. A real error is the failed bubble.
@@ -2652,6 +2657,7 @@ func (a *App) desktopRelayFromWire(text, sendToUser, novnc, attention, askType, 
 		AskUserSecretName:  strings.TrimSpace(askName),
 		AskUserQuestion:    strings.TrimSpace(askQuestion),
 		AskUserOptionsJSON: strings.TrimSpace(askOptions),
+		AskUserTakeover:    askUserTakeover,
 		Images:             cleanDesktopBotImages(images),
 		Files:              cleanDesktopBotFiles(files),
 		RunError:           runError,
@@ -2711,6 +2717,7 @@ func (a *App) waitDesktopBotRun(ctx context.Context, botID, runID string) (deskt
 			AskUserSecretName  string            `json:"ask_user_secret_name"`
 			AskUserQuestion    string            `json:"ask_user_question"`
 			AskUserOptionsJSON string            `json:"ask_user_options_json"`
+			AskUserTakeover    bool              `json:"ask_user_takeover"`
 			Images             []DesktopBotImage `json:"images"`
 			Files              []DesktopBotFile  `json:"files"`
 			Error              string            `json:"error"`
@@ -2796,7 +2803,7 @@ func (a *App) waitDesktopBotRun(ctx context.Context, botID, runID string) (deskt
 			"attention", strings.TrimSpace(out.AttentionReason),
 			"polls", strconv.Itoa(polls),
 		)
-		return a.desktopRelayFromWire(out.Text, out.SendToUser, out.NovncURL, out.AttentionReason, out.AskUserInputType, out.AskUserSecretName, out.AskUserQuestion, out.AskUserOptionsJSON, out.Handoff, out.Images, out.Files, out.Error, out.TaskOutcome)
+		return a.desktopRelayFromWire(out.Text, out.SendToUser, out.NovncURL, out.AttentionReason, out.AskUserInputType, out.AskUserSecretName, out.AskUserQuestion, out.AskUserOptionsJSON, out.Handoff, out.Images, out.Files, out.Error, out.AskUserTakeover, out.TaskOutcome)
 	}
 }
 

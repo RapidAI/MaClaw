@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -183,6 +184,10 @@ type dispatchJob struct {
 	noteIDs []string
 	content string
 	key     string
+	// Delegate file delivery: the target bot record and the note's stored
+	// attachments. Hub copies them onto the target's own desktop before admit.
+	targetBot Bot
+	note      BotCrossNote
 	// wakeAt is the hourly-cap slot this wake took. A refund removes this
 	// instant, not whichever slot was recorded last.
 	wakeAt time.Time
@@ -210,14 +215,40 @@ func dispatchDestructive(text string) bool {
 	return dispatchInstallWord.MatchString(lower)
 }
 
-// noteConfirm is the server's choice for a delegated order. The GUI renders
-// it. "install" and "confirm" wait for the person; "none" runs. An empty
-// value is an older note, which an older GUI still decides for itself.
-func noteConfirm(text string) string {
-	if dispatchInstall(text) {
-		return "install"
+// dispatchNonInstallDestructive is the person-gate subset of
+// dispatchDestructive. A bot-to-bot delegate always runs inside the target
+// bot's own cloud desktop — an isolated container or redroid the team exists
+// to use — so installing and uninstalling the app under test there is the
+// workflow itself, not a consequential act on the person's machine
+// (2026-12-04: an APK-testing team had every delegate held, since every
+// order says 安装, and a re-signed APK cannot install over the old
+// signature without uninstall). Payment, deletion and wipe stay gated:
+// money is real, and file deletion can reach synced material.
+func dispatchNonInstallDestructive(text string) bool {
+	text = dispatchNegated.ReplaceAllString(text, " ")
+	// Uninstalling the tested app is exempt for the same reason installing
+	// is: a re-signed APK cannot even install over the old signature without
+	// it (INSTALL_FAILED_UPDATE_INCOMPATIBLE), so adb uninstall + install is
+	// one workflow act inside the receiver's own cloud desktop. Payment,
+	// deletion and wipe stay gated — money is real wherever it is spent, and
+	// file deletion can reach synced material, unlike an app package the
+	// environment can simply reinstall.
+	for _, w := range []string{"刪除", "删除", "付款", "支付", "代发", "代發", "清空"} {
+		if strings.Contains(text, w) {
+			return true
+		}
 	}
-	if dispatchDestructive(text) {
+	lower := strings.ToLower(text)
+	return strings.Contains(lower, "wipe") || strings.Contains(lower, "delete")
+}
+
+// noteConfirm is the server's choice for a delegated order. The GUI renders
+// it. "confirm" waits for the person; "none" runs. An empty value is an
+// older note, which an older GUI still decides for itself. Install no
+// longer waits: the delegate executes inside the receiver bot's own cloud
+// desktop, never on the person's machine.
+func noteConfirm(text string) string {
+	if dispatchNonInstallDestructive(text) {
 		return "confirm"
 	}
 	return "none"
@@ -294,7 +325,21 @@ func (s *Service) runDispatchJob(tenantID, userID string, job dispatchJob) (bool
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), dispatchAdmitWait)
 	ctx = withDispatchNotes(ctx, job.noteIDs)
-	adm, err := admit(ctx, tenantID, userID, job.botID, job.content, "execute", job.key)
+	var adm BotAdmission
+	var err error
+	if job.kind == "delegate" {
+		job.content = delegateSharedDesktopCleanup(job.content)
+	}
+	if job.kind == "delegate" && len(job.note.Files) > 0 {
+		var files []preparedDelegateFile
+		files, err = s.prepareDelegateFiles(ctx, tenantID, userID, job.targetBot, job.note)
+		if err == nil {
+			job.content = delegateFilesBrief(job.content, files, job.note.Artifacts)
+		}
+	}
+	if err == nil {
+		adm, err = admit(ctx, tenantID, userID, job.botID, job.content, "execute", job.key)
+	}
 	cancel()
 	if turnBusy(err) {
 		// A busy target waits in Hub's queue. The dispatch retry still
@@ -411,10 +456,21 @@ func (s *Service) pickDispatchJob(tenantID, userID string, skip map[string]bool)
 	changed := false
 	var held []BotCrossNote
 	defer func() {
-		// Tell the main bot once that the order waits for the person.
+		// Tell the main bot once that the order waits for the person. The
+		// report is marked woken at birth: waking the sender with it only
+		// made the bot meta-work the blockage — rephrasing the same order
+		// into fresh delegates, each of which was held again (2026-12-04,
+		// TipCalc: three held delegates in three minutes, zero execution).
+		// Only the person can unblock a held order, and they see it in the
+		// GUI feed; the note stays in the mailbox for the bot to read the
+		// next time it is up for real work.
 		for _, n := range held {
 			body := strings.TrimSpace(firstNonEmptyString(n.Order, n.Text))
-			_, _, _ = s.reportLocked(&rec, userID, n.Target, BotCrossNote{Target: n.From, Topic: "blocked", Text: "这件需要人确认后才能做（安装、删除、付款等），请在 MaClaw 里确认：" + body, ReplyTo: n.ID, Key: "held-" + n.ID})
+			note, _, _ := s.reportLocked(&rec, userID, n.Target, BotCrossNote{Target: n.From, Topic: "blocked", Text: "这件需要人确认后才能做（安装、删除、付款等），请在 MaClaw 里确认：" + body, ReplyTo: n.ID, Key: "held-" + n.ID})
+			if stored := findCrossNote(rec.CrossNotes, note.ID); stored != nil && stored.WokenAt == "" {
+				stored.WokenAt = stamp
+				changed = true
+			}
 		}
 		if changed {
 			_ = s.save(ctx, tenantID, rec)
@@ -422,7 +478,7 @@ func (s *Service) pickDispatchJob(tenantID, userID string, skip map[string]bool)
 	}()
 	for i := range rec.CrossNotes {
 		n := &rec.CrossNotes[i]
-		if n.Owner != userID || n.Kind != "delegate" || n.RunID != "" || n.HeldAt != "" || resultFor(rec.CrossNotes, n.ID) != nil {
+		if n.Owner != userID || n.Kind != "delegate" || n.RunID != "" || resultFor(rec.CrossNotes, n.ID) != nil {
 			continue
 		}
 		// Any claim (Hub's or a GUI's) is left alone while its admit may
@@ -437,16 +493,34 @@ func (s *Service) pickDispatchJob(tenantID, userID string, skip map[string]bool)
 		if body == "" {
 			continue
 		}
-		if dispatchDestructive(body) {
+		if dispatchNonInstallDestructive(body) {
+			if n.HeldAt != "" {
+				continue
+			}
 			n.HeldAt = stamp
 			changed = true
 			held = append(held, *n)
 			continue
 		}
+		if n.HeldAt != "" {
+			// A hold is a policy decision, not a permanent state: when the
+			// policy stops gating the order (install inside the receiver's
+			// own cloud desktop ceased to be person-gated, 2026-12-04), the
+			// held backlog must release itself — the GUI claim path cannot
+			// cover a Hub-only team, and an outdated GUI never will.
+			n.HeldAt = ""
+		}
 		n.StartedAt, n.StartedBy = stamp, "hub"
 		changed = true
 		body = workerBrief(body, n.ID)
-		return dispatchJob{kind: "delegate", botID: n.Target, noteIDs: []string{n.ID}, content: body, key: "xdel-" + n.ID}, true
+		var target Bot
+		for _, bot := range rec.Bots {
+			if bot.ID == n.Target && bot.OwnerUserID == userID {
+				target = bot
+				break
+			}
+		}
+		return dispatchJob{kind: "delegate", botID: n.Target, noteIDs: []string{n.ID}, content: body, key: "xdel-" + n.ID, targetBot: target, note: *n}, true
 	}
 	// Wakes: one per bot with unread, not yet woken mail.
 	byBot := map[string][]int{}
@@ -599,7 +673,15 @@ func (s *Service) BotTeam(ctx context.Context, tenantID, userID string) ([]map[s
 	primary := primaryBotID(rec, userID)
 	out := []map[string]any{}
 	for _, b := range botsOwnedBy(rec.Bots, userID) {
-		out = append(out, map[string]any{"id": b.ID, "name": b.Name, "primary": b.ID == primary})
+		mode := strings.TrimSpace(b.DesktopMode)
+		if mode == "" {
+			mode = "shared"
+		}
+		kind := strings.TrimSpace(b.DesktopType)
+		if kind == "" {
+			kind = "linux"
+		}
+		out = append(out, map[string]any{"id": b.ID, "name": b.Name, "primary": b.ID == primary, "location": "cloud", "desktop_mode": mode, "desktop_type": kind})
 	}
 	for _, b := range rec.LocalBots {
 		if b.Owner == strings.TrimSpace(userID) {
@@ -607,6 +689,41 @@ func (s *Service) BotTeam(ctx context.Context, tenantID, userID string) ([]map[s
 		}
 	}
 	return out, nil
+}
+
+// botTeamMetadata is the compact roster MaClawSrv puts in the desktop tool
+// prompt. Each line is id, name, primary, location, desktop mode, desktop
+// type/device, separated by tabs. It is metadata, not a secret.
+func botTeamMetadata(rec *record, userID string) string {
+	if rec == nil {
+		return ""
+	}
+	userID = strings.TrimSpace(userID)
+	primary := primaryBotID(*rec, userID)
+	clean := func(s string) string {
+		s = strings.ReplaceAll(s, "\t", " ")
+		s = strings.ReplaceAll(s, "\r", " ")
+		s = strings.ReplaceAll(s, "\n", " ")
+		return strings.TrimSpace(s)
+	}
+	var lines []string
+	for _, b := range botsOwnedBy(rec.Bots, userID) {
+		mode := strings.TrimSpace(b.DesktopMode)
+		if mode == "" {
+			mode = "shared"
+		}
+		kind := strings.TrimSpace(b.DesktopType)
+		if kind == "" {
+			kind = "linux"
+		}
+		lines = append(lines, strings.Join([]string{clean(b.ID), clean(b.Name), strconv.FormatBool(b.ID == primary), "cloud", mode, kind}, "\t"))
+	}
+	for _, b := range rec.LocalBots {
+		if b.Owner == userID {
+			lines = append(lines, strings.Join([]string{clean(b.ID), clean(b.Name), "false", "local", "device", clean(b.Device)}, "\t"))
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 // dispatchClaimFresh: Hub's own claim lasts as long as one admit may wait.

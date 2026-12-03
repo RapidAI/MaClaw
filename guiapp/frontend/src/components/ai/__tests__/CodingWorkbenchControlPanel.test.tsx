@@ -448,7 +448,7 @@ describe("CodingWorkbenchControlPanel", () => {
         expect(text).not.toMatch(/Ready|就绪|就緒/);
     });
 
-    it("rests at defaultTop and drags the collapsed chip without toggling", () => {
+    it("rests at defaultTop and drags the collapsed chip without toggling", async () => {
         const onExpandedChange = vi.fn();
         const { getByTestId } = render(
             <CodingWorkbenchControlPanel
@@ -487,9 +487,70 @@ describe("CodingWorkbenchControlPanel", () => {
         fireEvent.click(chip);
         expect(onExpandedChange).not.toHaveBeenCalled();
 
-        // A plain click after the drag still toggles.
+        // A plain click after the drag's suppression window still toggles.
+        await new Promise((resolve) => setTimeout(resolve, 320));
         fireEvent.click(chip);
         expect(onExpandedChange).toHaveBeenCalledWith(true);
+    });
+
+    it("does not pin bottom when expanded either (free vertical drag)", () => {
+        const { getByTestId } = render(
+            <CodingWorkbenchControlPanel
+                lang="en"
+                theme={{ text: "#111", isDark: false } as any}
+                chrome={chrome}
+                remote={false}
+                stepStatuses={[]}
+                pendingApproval={false}
+                conflictCount={0}
+                expanded
+                onExpandedChange={() => {}}
+                defaultTop={80}
+            >
+                <div>body</div>
+            </CodingWorkbenchControlPanel>,
+        );
+        const root = getByTestId("coding-control-float-root") as HTMLElement;
+        expect(root.style.bottom).toBe("");
+        // Height-bounded root so the popover shrinks and scrolls inside it.
+        expect(root.style.maxHeight).toContain("calc(100% - 92px)");
+    });
+
+    it("drags the expanded panel from its header without collapsing", () => {
+        const onExpandedChange = vi.fn();
+        const { getByTestId } = render(
+            <CodingWorkbenchControlPanel
+                lang="en"
+                theme={{ text: "#111", isDark: false } as any}
+                chrome={chrome}
+                remote={false}
+                stepStatuses={[]}
+                pendingApproval={false}
+                conflictCount={0}
+                expanded
+                onExpandedChange={onExpandedChange}
+            >
+                <div>body</div>
+            </CodingWorkbenchControlPanel>,
+        );
+        const root = getByTestId("coding-control-float-root") as HTMLElement;
+        const head = getByTestId("coding-control-popover-head");
+        expect(head.getAttribute("data-window-no-drag")).toBe("true");
+
+        // Header drag moves the whole float (chip + panel ride along).
+        fireEvent.pointerDown(head, { button: 0, pointerId: 1, clientX: 200, clientY: 100 });
+        fireEvent.pointerMove(document, { pointerId: 1, clientX: 220, clientY: 160 });
+        expect(root.style.transform).toBe("translate(20px, 60px)");
+        fireEvent.pointerUp(document, { pointerId: 1, clientX: 220, clientY: 160 });
+
+        // A press on the header's close button never starts a drag; it closes.
+        onExpandedChange.mockClear();
+        const close = getByTestId("coding-control-popover-close");
+        fireEvent.pointerDown(close, { button: 0, pointerId: 2, clientX: 10, clientY: 10 });
+        fireEvent.pointerMove(document, { pointerId: 2, clientX: 210, clientY: 160 });
+        expect(root.style.transform).toBe("translate(20px, 60px)");
+        fireEvent.click(close);
+        expect(onExpandedChange).toHaveBeenCalledWith(false);
     });
 
     it("isFormFieldTarget detects inputs", () => {

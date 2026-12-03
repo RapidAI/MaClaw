@@ -333,6 +333,39 @@ func TestSaveLLMTokenUpdatesOnlyTheLogin(t *testing.T) {
 	}
 }
 
+func TestSaveLLMTokenUpdatesMiniMaxAccessOnly(t *testing.T) {
+	rt := openRuntime(t)
+	spec := putSession(t, rt, "http://127.0.0.1:9")
+	if err := rt.SaveLLM(spec.ID, CustomLLM{
+		URL: "https://agent.minimax.cn/mavis/api/v1/llm", Key: "old-token", Model: "MiniMax-M2.7",
+		Label: "MiniMax Code", Protocol: "anthropic", AuthType: "oauth",
+		RefreshToken: "mmort_should_clear", TokenExpiresAt: time.Now().Add(time.Minute).Unix(),
+		ContextLength: 200000,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	inst, err := rt.instance(spec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expires := time.Now().Add(time.Hour).Unix()
+	if err := rt.SaveLLMToken(spec.ID, CustomLLMToken{
+		Key: "mmoat_next", RefreshToken: "mmort_leaked", TokenExpiresAt: expires,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := readLLM(inst.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Key != "mmoat_next" || saved.RefreshToken != "" || saved.TokenExpiresAt != expires {
+		t.Fatalf("token = %q/%q/%d", saved.Key, saved.RefreshToken, saved.TokenExpiresAt)
+	}
+	if saved.Model != "MiniMax-M2.7" || saved.Protocol != "anthropic" || saved.Label != "MiniMax Code" || saved.ContextLength != 200000 {
+		t.Fatalf("provider settings changed: %#v", saved)
+	}
+}
+
 func TestPutPreservesThinkingLevel(t *testing.T) {
 	rt := openRuntime(t)
 	spec := putSession(t, rt, "http://127.0.0.1:9")

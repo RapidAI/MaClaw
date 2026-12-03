@@ -55,6 +55,17 @@ func desktopIntentClass(action string, args map[string]any) string {
 // (run_854d0758: "cdp timeout: Page.navigate", "could not open the editor").
 var desktopInfraErrRe = regexp.MustCompile(`cdp timeout|cdp dial|cdp websocket connection failed|discover targets:|bad handshake|i/o timeout|page\.navigate \(id=|could not open the editor|verify page did not load|websocket: |target closed|no such target|connection (refused|reset)|browser is not (running|reachable)`)
 
+// desktopBadArgsErrRe: the call was refused because its arguments did not
+// match the action's schema — a step without "action", an action that does
+// not exist, a field the action does not take. The tool's own message says
+// how to rewrite the call, but a model that keeps the same method and only
+// reshapes the arguments gets the same error again. The failure therefore
+// needs a class of its own: without one the run counts it as a method that
+// might still work and keeps going (run_9c232bcd sent seven malformed
+// app_run calls, each shaped a little differently, and never got told to
+// stop using that method).
+var desktopBadArgsErrRe = regexp.MustCompile(`each step needs "action"|action type ".*" is not allowed|desktop steps must be an array|desktop steps accept |desktop key ".*" is not allowed|requires (x and y|a coordinate|start_coordinate|key or text|text|keys|a window name|an element id|a path of)|direction must be up, down, left, or right|amount must be 1 to |duration must be above 0 and at most|repeat must be 0 to 50|text is too long or invalid`)
+
 // desktopIntentClassFor is desktopIntentClass with publish blocked per target
 // site: one site timing out says nothing about the others of a multi-site
 // task (run_854d0758 had publish blocked for 知乎, CSDN and 小红书 alike by two
@@ -81,6 +92,12 @@ func desktopErrorClass(out string, err error) string {
 		return "cross_origin_block"
 	case err == nil:
 		return ""
+	case desktopBadArgsErrRe.MatchString(msg):
+		// The arguments never matched the action's schema, so nothing ran.
+		// Reshaping them again fails the same way: the class blocks the
+		// intent after the second time instead of counting it as a method
+		// that might still work.
+		return "bad_args"
 	case strings.Contains(msg, "no docker service is assigned") || strings.Contains(msg, "desktop service was not recorded") ||
 		desktopSupervisorWarmRe.MatchString(msg):
 		return "desktop_unavailable"
@@ -239,6 +256,8 @@ func desktopFailClassAdvice(class string) string {
 		return "This bot has no usable computer. Do not retry desktop actions or request a takeover: finish as failed and say the bot must be moved to a node with desktop service or use the cloud computer."
 	case "timeout":
 		return "Switch interface: take a screenshot to see the real state and use a different action, or call request_takeover."
+	case "bad_args":
+		return "Switch interface: the arguments were rejected before anything ran, so sending this action again with reshaped arguments fails the same way. Do not send this action again with reshaped arguments. Use a different action instead (a single click or key step, a screenshot, or bash), or call request_takeover."
 	}
 	return "Use a different method or call request_takeover."
 }

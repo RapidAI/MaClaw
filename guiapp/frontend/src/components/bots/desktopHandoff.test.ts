@@ -13,8 +13,8 @@ describe('desktop handoff', () => {
 
     it('turns a payment reason into takeover-then-continue instructions', () => {
         expect(isMachineAttention('payment_confirm')).toBe(true);
-        expect(visibleDesktopText('payment_confirm', 'zh-Hans')).toContain('先点「接管电脑」');
-        expect(visibleDesktopText('payment_confirm', 'zh-Hans')).toContain('支付后再点「完成，继续」');
+        expect(visibleDesktopText('payment_confirm', 'zh-Hans')).toContain('先点「人类接管」');
+        expect(visibleDesktopText('payment_confirm', 'zh-Hans')).toContain('支付后再点「交还给 MBot」');
         expect(visibleDesktopText('payment_confirm', 'zh-Hant')).toContain('接管電腦');
         expect(visibleDesktopText('payment_confirm', 'en')).toContain('Take control first');
     });

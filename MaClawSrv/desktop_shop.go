@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
 	"github.com/RapidAI/CodeClaw/corelib/browser"
@@ -11,6 +12,30 @@ import (
 
 // Shopping helpers. shop_pick opens a product page; it never submits an order
 // or payment. shop_readback/shop_compare_offers stay read-only.
+
+// desktopBoughtProducts remembers the product title each run actually bought
+// (captured at shop_buy). shop_checkout uses it as the expectation for the
+// deterministic cart audit: only that row may stay checked into settlement.
+// In-memory is deliberate — a restarted run re-buys or re-navigates, and an
+// empty expectation degrades to the pre-audit behavior rather than refusing.
+var desktopBoughtProducts sync.Map // runID -> product title
+
+func desktopRememberBoughtProduct(runID, product string) {
+	runID, product = strings.TrimSpace(runID), strings.TrimSpace(product)
+	if runID == "" || product == "" {
+		return
+	}
+	desktopBoughtProducts.Store(runID, product)
+}
+
+func desktopBoughtProduct(runID string) string {
+	if v, ok := desktopBoughtProducts.Load(strings.TrimSpace(runID)); ok {
+		if title, ok := v.(string); ok {
+			return title
+		}
+	}
+	return ""
+}
 
 func desktopShopOffersSchema() map[string]any {
 	return map[string]any{

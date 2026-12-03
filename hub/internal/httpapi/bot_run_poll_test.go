@@ -90,6 +90,22 @@ func TestDesktopRunPollBodyEndsAFinishedRun(t *testing.T) {
 	})
 }
 
+// The takeover bit is the structured "a human has to take over the
+// desktop" mark. It travels in the poll body next to the other reply
+// fields, and a reply without it does not grow one.
+func TestDesktopRunPollBodyCarriesAskUserTakeover(t *testing.T) {
+	_, body, _ := desktopRunPollBody(botmgmt.Reply{Text: "x", AskUserTakeover: true}, true, nil)
+	raw, _ := json.Marshal(body)
+	if !strings.Contains(string(raw), `"ask_user_takeover":true`) {
+		t.Fatalf("body=%s", raw)
+	}
+	_, body, _ = desktopRunPollBody(botmgmt.Reply{Text: "x"}, true, nil)
+	raw, _ = json.Marshal(body)
+	if strings.Contains(string(raw), "ask_user_takeover") {
+		t.Fatalf("an older run grew a takeover bit: %s", raw)
+	}
+}
+
 func TestDesktopRunPollBodyCarriesTaskOutcome(t *testing.T) {
 	_, body, _ := desktopRunPollBody(botmgmt.Reply{Text: "x", TaskOutcome: "blocked"}, true, nil)
 	raw, _ := json.Marshal(body)

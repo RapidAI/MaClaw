@@ -22,8 +22,9 @@ import { DesktopBotAndroidInput, DesktopBotDesktopFrame } from '../../../wailsjs
 // the same window-filling layer the Linux stage uses for 放大 / 接管: the
 // frame keeps its own aspect (a 1080×2400 phone stays portrait, a tablet
 // stays whatever the frame reported) and letterboxes in the dark stage.
-// 恢复 and Escape return to the thumbnail. 仅观看 only drops touch input;
-// it leaves an enlarged picture enlarged.
+// 恢复 and Escape return to the thumbnail. 仅观看 drops touch input and
+// ends a press that is still down, so a frame waiting on that finger is
+// shown; it leaves an enlarged picture enlarged.
 export type AndroidScreenLabels = {
     fetching: string;
     stale: string;
@@ -171,9 +172,10 @@ export function DesktopBotAndroidScreen({ botId, labels }: Props) {
         setStale(false);
     }
 
-    // Paint a screencap that waited out a touch. shownRef stays on the
-    // bitmap actually on screen until then, so a missed lift retries on the
-    // next poll instead of sticking the old picture forever.
+    // Paint a screencap that waited out a touch. Polls keep holding while
+    // pressRef is set, so every way that press can end has to paint here.
+    // A lift the image never hears does not get another chance on the next
+    // poll.
     const paintHeld = () => {
         const held = heldRef.current;
         if (!held) return;
@@ -184,6 +186,33 @@ export function DesktopBotAndroidScreen({ botId, labels }: Props) {
         setStale(false);
         setFrame(held.url);
         setInfo(held.info);
+    };
+
+    // Clear the press and show what it was holding. Returns the sample so a
+    // lift can still inject the tap or swipe it measured.
+    const finishPress = (pointerId: number): PointerSample | null => {
+        const press = pressRef.current;
+        if (!press || press.pointerId !== pointerId) return null;
+        pressRef.current = null;
+        paintHeld();
+        return press;
+    };
+
+    // 仅观看 abandons the gesture: the phone never saw it (injection is on
+    // lift), and the picture has to move again. Capture is released after
+    // the press is cleared so the lost-capture event cannot inject it.
+    const releaseHeldPress = () => {
+        const press = pressRef.current;
+        if (!press) return;
+        pressRef.current = null;
+        paintHeld();
+        const img = imgRef.current;
+        if (!img || typeof img.hasPointerCapture !== 'function') return;
+        try {
+            if (img.hasPointerCapture(press.pointerId)) img.releasePointerCapture(press.pointerId);
+        } catch {
+            /* capture already gone */
+        }
     };
 
     const enlarge = () => {
@@ -240,11 +269,16 @@ export function DesktopBotAndroidScreen({ botId, labels }: Props) {
                 }
                 const b64 = String(out.image_base64);
                 const size = `${Number(out.width || 0)}x${Number(out.height || 0)}|${String(out.device_name || '')}`;
-                // A still screen comes back as the same bytes. Skipping the
-                // swap keeps the <img> from decoding and flashing again.
-                if (shownRef.current === b64 && shownSizeRef.current === size) {
-                    // A confirmed still screen is fresh. Leaving the clock at
-                    // the first frame would age a phone that has not moved.
+                const held = heldRef.current;
+                const sameAsHeld = held != null && held.b64 === b64 && held.size === size;
+                const sameAsShown = shownRef.current === b64 && shownSizeRef.current === size;
+                // Same bytes as the latest confirmed frame: do not decode
+                // again. A phone that has not moved stays fresh. If the new
+                // bytes match the bitmap already on screen, a frame held for
+                // the current touch is older — drop it so the lift cannot
+                // paint that older screencap back.
+                if (sameAsHeld || sameAsShown) {
+                    if (sameAsShown) heldRef.current = null;
                     shownAtRef.current = Date.now();
                     missRef.current = 0;
                     setStale(prev => prev ? false : prev);
@@ -261,6 +295,13 @@ export function DesktopBotAndroidScreen({ botId, labels }: Props) {
                 };
                 if (pressRef.current) {
                     heldRef.current = { url, b64, size, info: nextInfo };
+                    // The bitmap stays put until the finger lifts, but these
+                    // bytes were confirmed. The stale clock is the last frame
+                    // we actually got, same as a still screen that is not
+                    // redrawn, so a drag that keeps receiving frames is not
+                    // a failed refresh.
+                    shownAtRef.current = Date.now();
+                    setStale(false);
                     return;
                 }
                 heldRef.current = null;
@@ -393,10 +434,12 @@ export function DesktopBotAndroidScreen({ botId, labels }: Props) {
     };
 
     const onPointerUp = (ev: React.PointerEvent<HTMLImageElement>) => {
-        if (!controlling || ev.button !== 0) return;
-        const press = pressRef.current;
-        if (!press || press.pointerId !== ev.pointerId) return;
-        pressRef.current = null;
+        // Controlling is not checked again. The press was admitted while it
+        // was on; 仅观看 clears that press itself. A lift that still finds
+        // it has to finish, or the picture keeps holding.
+        if (ev.button !== 0) return;
+        const press = finishPress(ev.pointerId);
+        if (!press) return;
         const end = devicePoint(ev, true, press);
         if (end) {
             const dx = ev.clientX - press.clientX;
@@ -410,7 +453,6 @@ export function DesktopBotAndroidScreen({ botId, labels }: Props) {
                 void send({ action: 'swipe', x1: press.x, y1: press.y, x2: end.x, y2: end.y, duration_ms: duration });
             }
         }
-        paintHeld();
     };
 
     const fitButton = expanded ? (
@@ -453,9 +495,21 @@ export function DesktopBotAndroidScreen({ botId, labels }: Props) {
                             onPointerDown={onPointerDown}
                             onPointerUp={onPointerUp}
                             onPointerCancel={ev => {
-                                if (pressRef.current?.pointerId !== ev.pointerId) return;
-                                pressRef.current = null;
-                                paintHeld();
+                                finishPress(ev.pointerId);
+                            }}
+                            onPointerLeave={ev => {
+                                // A drag that captured the pointer keeps going
+                                // off the bitmap and clamps at the edge. Without
+                                // capture the lift lands on another element and
+                                // this press would hold the picture forever.
+                                const press = pressRef.current;
+                                if (!press || press.pointerId !== ev.pointerId) return;
+                                const target = ev.currentTarget;
+                                if (typeof target.hasPointerCapture === 'function' && target.hasPointerCapture(ev.pointerId)) return;
+                                finishPress(ev.pointerId);
+                            }}
+                            onLostPointerCapture={ev => {
+                                finishPress(ev.pointerId);
                             }}
                             onContextMenu={ev => {
                                 // Watch mode is a picture. While controlling, the
@@ -487,7 +541,10 @@ export function DesktopBotAndroidScreen({ botId, labels }: Props) {
                     className="desktop-bot-android__mode-btn"
                     data-testid="desktop-bot-android-watch-only"
                     aria-pressed={!controlling}
-                    onClick={() => setControlling(false)}
+                    onClick={() => {
+                        releaseHeldPress();
+                        setControlling(false);
+                    }}
                 >
                     {labels.viewOnly}
                 </button>

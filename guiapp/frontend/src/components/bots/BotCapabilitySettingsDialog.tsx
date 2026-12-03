@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboard
 import { useSafeBackdropDismiss } from '../../hooks/useSafeBackdropDismiss';
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import { localizeText } from '../../i18n';
-import { GetDesktopBotCapabilityPage, ImportDesktopBotMCP, InstallDesktopBotMCPServers, ListLocalMCPServers, ListMCPServers, UpdateDesktopBotCapabilities } from '../../../wailsjs/go/main/App';
+import { GetDesktopBotCapabilityPage, GetMCPHostStatus, ImportDesktopBotMCP, InstallDesktopBotMCPServers, ListLocalMCPServers, ListMCPServers, UpdateDesktopBotCapabilities } from '../../../wailsjs/go/main/App';
 import { openBotCapabilityManager } from '../../utils/botCapabilityNavigation';
 
 export type DesktopBotMCPRow = {
@@ -14,6 +14,7 @@ export type DesktopBotMCPRow = {
     args?: string[];
     disabled?: boolean;
     secret_set?: boolean;
+    builtin?: boolean;
 };
 
 export type DesktopBotSkillRow = {
@@ -48,12 +49,14 @@ type RemoteMCPServerView = {
 type MCPCatalogRow = {
     id: string;
     name: string;
-    transport: 'stdio' | 'http';
+    transport: 'stdio' | 'http' | 'builtin';
     detail: string;
     installed: boolean;
     disabled?: boolean;
     secretSet?: boolean;
     localDisabled?: boolean;
+    /** The person's MaClaw host. It can be turned off and has no delete button. */
+    builtin?: boolean;
 };
 
 /** The two sections of this dialog, picked on the left rail. Both panels stay
@@ -72,9 +75,9 @@ function words(lang: string) {
         ),
         mcp: L('MCP', 'MCP', 'MCP'),
         mcpPickHint: L(
-            'Pick from the MCP servers installed in this MaClaw. Checking one gives it to every MBot of this account; unchecking removes it.',
-            '从本机 MaClaw 已安装的 MCP 中勾选，勾选后这个账号的每个 MBot 都能用，取消勾选即移除。',
-            '從本機 MaClaw 已安裝的 MCP 中勾選，勾選後這個帳號的每個 MBot 都能用，取消勾選即移除。',
+            'Checking one gives it to every MBot of this account. Unchecking turns it off: the row stays, unchecked, and MBots do not see it. Delete clears the saved configuration.',
+            '勾选后这个账号的每个 MBot 都能用。取消勾选是停用：这一行还在，只是不选中，MBot 看不到。删除才会清除配置。',
+            '勾選後這個帳號的每個 MBot 都能用。取消勾選是停用：這一列還在，只是不選取，MBot 看不到。刪除才會清除設定。',
         ),
         add: L('Add JSON', '添加 JSON', '新增 JSON'),
         addHint: L('Paste an mcpServers JSON block.', '粘贴 mcpServers JSON。', '貼上 mcpServers JSON。'),
@@ -84,10 +87,23 @@ function words(lang: string) {
         secret: L('key stored', '已保存密钥', '已儲存金鑰'),
         stdio: L('cloud desktop', '云端桌面', '雲端桌面'),
         installed: L('Added for MBots', '已给 MBot 安装', '已給 MBot 安裝'),
+        builtin: L('Built in', '内置', '內建'),
+        builtinDetail: L(
+            'Built into this MaClaw. When checked, MBots call it with local_task. It can be turned off and cannot be deleted. This row is hidden while the Tools page MCP server is off.',
+            '本机内置。勾选后 MBot 通过 local_task 调用。可以停用，不能删除。工具页的 MCP 服务关掉时，这一行不显示。',
+            '本機內建。勾選後 MBot 透過 local_task 呼叫。可以停用，不能刪除。工具頁的 MCP 服務關掉時，這一列不顯示。',
+        ),
+        remove: L('Delete', '删除', '刪除'),
+        paused: L('Off for MBots', '已停用', '已停用'),
         localDisabled: L('Off in this MaClaw', '本机已停用', '本機已停用'),
         installMCP: L('Install MCP', '安装 MCP', '安裝 MCP'),
         installSkill: L('Install skill', '安装技能', '安裝技能'),
         emptyMCP: L('No MCP installed here yet.', '本机还没有已安装的 MCP。', '本機還沒有已安裝的 MCP。'),
+        emptyMCPServiceOff: L(
+            'The Tools page MCP server is off, so the built-in MaClaw host is hidden.',
+            '工具页的 MCP 服务关着，内置的 MaClaw 不显示。',
+            '工具頁的 MCP 服務關著，內建的 MaClaw 不顯示。',
+        ),
         skills: L('Skills', '技能', '技能'),
         skillPickHint: L(
             'Pick from the skills installed in this MaClaw. Checking one uploads its text for every MBot of this account.',
@@ -115,6 +131,9 @@ type Props = {
     onClose: () => void;
 };
 
+/** Reserved id of the person's own MaClaw MCP host. */
+const BUILTIN_MCP_ID = 'maclaw';
+
 /** Command line of a stdio server, for telling same-kind servers apart. */
 function stdioDetail(command?: string, args?: string[]): string {
     return [command, ...(args || [])].filter(part => !!part && String(part).trim() !== '').join(' ');
@@ -129,12 +148,13 @@ function buildMCPCatalog(
     mcp: DesktopBotMCPRow[],
     localServers: LocalMCPServerView[],
     remoteServers: RemoteMCPServerView[],
+    hostOn: boolean,
 ): MCPCatalogRow[] {
     const catalog: MCPCatalogRow[] = [];
     const seenIds = new Set<string>();
     const seenNames = new Set<string>();
     for (const row of mcp) {
-        const transport = row.transport === 'stdio' ? 'stdio' : 'http';
+        const transport = row.transport === 'stdio' ? 'stdio' : row.transport === 'builtin' ? 'builtin' : 'http';
         seenIds.add(row.id);
         const name = row.name.trim().toLowerCase();
         if (name) seenNames.add(name);
@@ -146,6 +166,7 @@ function buildMCPCatalog(
             installed: true,
             disabled: row.disabled,
             secretSet: row.secret_set,
+            builtin: row.builtin || row.id.trim().toLowerCase() === BUILTIN_MCP_ID,
         });
     }
     const known = (id?: string, name?: string) => {
@@ -176,7 +197,25 @@ function buildMCPCatalog(
             installed: false,
         });
     }
-    return catalog;
+    return pinBuiltinMCP(catalog, hostOn);
+}
+
+/** The built-in host stays first while the Tools-page MCP service is on.
+ * The service being off hides the row. Turning the row off keeps it, unchecked. */
+function pinBuiltinMCP(rows: MCPCatalogRow[], hostOn: boolean): MCPCatalogRow[] {
+    const rest = rows.filter(row => !row.builtin && row.id.trim().toLowerCase() !== BUILTIN_MCP_ID);
+    if (!hostOn) return rest;
+    const current = rows.find(row => row.builtin || row.id.trim().toLowerCase() === BUILTIN_MCP_ID);
+    const builtin: MCPCatalogRow = {
+        id: BUILTIN_MCP_ID,
+        name: current?.name || 'MaClaw',
+        transport: 'builtin',
+        detail: current?.detail || '',
+        installed: true,
+        disabled: !!current?.disabled,
+        builtin: true,
+    };
+    return [builtin, ...rest];
 }
 
 /** Vertical-rail icons, the same 16px stroke language as BotSettingsTabs. */
@@ -216,6 +255,7 @@ export function BotCapabilitySettingsDialog({ heading, tabs, lang, onClose }: Pr
     const [skillDesc, setSkillDesc] = useState('');
     const [skillBody, setSkillBody] = useState('');
     const [activeTab, setActiveTab] = useState<CapabilityTab>('mcp');
+    const [hostOn, setHostOn] = useState(true);
     const dialogRef = useRef<HTMLDivElement | null>(null);
     const railRef = useRef<HTMLDivElement | null>(null);
     const { backdropProps, dialogProps } = useSafeBackdropDismiss(onClose, { enabled: !busy });
@@ -239,6 +279,14 @@ export function BotCapabilitySettingsDialog({ heading, tabs, lang, onClose }: Pr
         ListMCPServers().then((rows: unknown) => {
             if (live) setRemoteServers(Array.isArray(rows) ? rows as RemoteMCPServerView[] : []);
         }).catch(() => { if (live) setRemoteServers([]); });
+        // The Tools-page listener. Off hides the built-in row. A failed read
+        // keeps the row: the call path still refuses a host that is off.
+        Promise.resolve()
+            .then(() => GetMCPHostStatus())
+            .then((status: { enabled?: boolean } | null) => {
+                if (live) setHostOn(status?.enabled === true);
+            })
+            .catch(() => { if (live) setHostOn(true); });
         return () => { live = false; };
     }, []);
 
@@ -272,14 +320,14 @@ export function BotCapabilitySettingsDialog({ heading, tabs, lang, onClose }: Pr
 
     const mcp = page?.mcp || [];
     const skills = page?.skills || [];
-    const catalog = buildMCPCatalog(mcp, localServers, remoteServers);
+    const catalog = buildMCPCatalog(mcp, localServers, remoteServers, hostOn);
 
     const toggleCatalogRow = (row: MCPCatalogRow) => {
-        if (row.installed) {
-            void run(() => UpdateDesktopBotCapabilities({ remove_mcp: [row.id] }));
-        } else {
-            void run(() => InstallDesktopBotMCPServers([row.id]));
+        if (row.builtin || row.installed) {
+            void run(() => UpdateDesktopBotCapabilities({ set_disabled: { [row.id]: !row.disabled } }));
+            return;
         }
+        void run(() => InstallDesktopBotMCPServers([row.id]));
     };
 
     /** 安装 button: leave for the management page; the workspace reopens this
@@ -376,29 +424,32 @@ export function BotCapabilitySettingsDialog({ heading, tabs, lang, onClose }: Pr
                                         <button type="button" data-testid="bot-capability-json-save" disabled={busy || !jsonText.trim()} onClick={() => { void run(() => ImportDesktopBotMCP(jsonText), 'json'); }}>{w.saveJSON}</button>
                                     </div>
                                 ) : null}
-                                {page && catalog.length === 0 ? <p className="bot-cap__empty" data-testid="bot-capability-empty-mcp">{w.emptyMCP}</p> : null}
+                                {page && catalog.length === 0 ? <p className="bot-cap__empty" data-testid="bot-capability-empty-mcp">{hostOn ? w.emptyMCP : w.emptyMCPServiceOff}</p> : null}
                                 <ul className="bot-cap__list">
                                     {catalog.map(row => (
-                                        <li key={row.id} data-testid={`bot-capability-mcp-${row.id}`} data-installed={row.installed ? '1' : undefined}>
+                                        <li key={row.id} data-testid={`bot-capability-mcp-${row.id}`} data-installed={row.installed ? '1' : undefined} data-builtin={row.builtin ? '1' : undefined}>
                                             <label>
                                                 <input
                                                     type="checkbox"
                                                     data-testid={`bot-capability-mcp-toggle-${row.id}`}
-                                                    checked={row.installed}
+                                                    checked={row.installed && !row.disabled}
                                                     disabled={busy}
                                                     onChange={() => toggleCatalogRow(row)}
                                                 />
                                                 <span>
                                                     <strong>{row.name}</strong>
-                                                    <span className="bot-cap__meta">{row.detail || (row.transport === 'stdio' ? w.stdio : row.transport)}{row.secretSet ? ` · ${w.secret}` : ''}{row.localDisabled ? ` · ${w.localDisabled}` : ''}</span>
+                                                    <span className="bot-cap__meta">{row.builtin ? w.builtinDetail : (row.detail || (row.transport === 'stdio' ? w.stdio : row.transport))}{row.secretSet ? ` · ${w.secret}` : ''}{row.localDisabled ? ` · ${w.localDisabled}` : ''}</span>
                                                 </span>
                                             </label>
                                             <div className="bot-cap__actions">
+                                                {row.builtin ? <span className="bot-cap__meta">{w.builtin}</span> : null}
+                                                {row.installed && row.disabled ? <span className="bot-cap__meta">{w.paused}</span> : null}
+                                                {row.installed && !row.disabled && !row.builtin ? <span className="bot-cap__meta">{w.installed}</span> : null}
                                                 {row.installed ? (
-                                                    <>
-                                                        <span className="bot-cap__meta">{w.installed}</span>
-                                                        <button type="button" data-testid={`bot-capability-mcp-disable-${row.id}`} disabled={busy} onClick={() => { void run(() => UpdateDesktopBotCapabilities({ set_disabled: { [row.id]: !row.disabled } })); }}>{row.disabled ? w.on : w.off}</button>
-                                                    </>
+                                                    <button type="button" data-testid={`bot-capability-mcp-disable-${row.id}`} disabled={busy} onClick={() => { void run(() => UpdateDesktopBotCapabilities({ set_disabled: { [row.id]: !row.disabled } })); }}>{row.disabled ? w.on : w.off}</button>
+                                                ) : null}
+                                                {row.installed && !row.builtin ? (
+                                                    <button type="button" className="bot-cap__delete" data-testid={`bot-capability-mcp-delete-${row.id}`} disabled={busy} onClick={() => { void run(() => UpdateDesktopBotCapabilities({ remove_mcp: [row.id] })); }}>{w.remove}</button>
                                                 ) : null}
                                             </div>
                                         </li>

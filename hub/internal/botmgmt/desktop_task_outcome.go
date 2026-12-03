@@ -79,6 +79,44 @@ func desktopRunOutcomeMeta(msgMeta, runMeta map[string]string) map[string]string
 	return out
 }
 
+// desktopAskUserTakeoverKey is the metadata key MaClawSrv writes when this
+// turn needs a human to take over the desktop. The value is "1" or "true".
+// It is the structured bit: the client trusts it instead of guessing from the
+// reply text.
+const desktopAskUserTakeoverKey = "ask_user_takeover"
+
+// desktopAskUserTakeover reads the takeover bit out of run or message
+// metadata. Anything else (an empty value, a word the client does not know)
+// is not a takeover.
+func desktopAskUserTakeover(meta map[string]string) bool {
+	if meta == nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(meta[desktopAskUserTakeoverKey])) {
+	case "1", "true", "yes":
+		return true
+	}
+	return false
+}
+
+// desktopSettleMeta is the metadata a settle reads: the message's own
+// metadata with the run's facts filled in where the message lacks them.
+// The takeover bit comes from either side, so a reply that already knows a
+// human has to take over keeps that knowledge even when the message that
+// reports it was rebuilt after a restart.
+func desktopSettleMeta(msgMeta, runMeta map[string]string) map[string]string {
+	out := desktopRunOutcomeMeta(msgMeta, runMeta)
+	if desktopAskUserTakeover(out) || !desktopAskUserTakeover(runMeta) {
+		return out
+	}
+	merged := make(map[string]string, len(out)+1)
+	for k, v := range out {
+		merged[k] = v
+	}
+	merged[desktopAskUserTakeoverKey] = "1"
+	return merged
+}
+
 // desktopOutcomeStatusLine is the status word for a finished run whose
 // task is not done ("" for done or unknown).
 func desktopOutcomeStatusLine(outcome string, hant, en bool) string {

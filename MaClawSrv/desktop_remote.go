@@ -894,12 +894,31 @@ func desktopHandoffKey(tenantID, userID, instanceID string) string {
 // the message reply returns, so another bot cannot stop the login browser.
 var desktopRemoteHold func(ctx context.Context, tenantID, userID, instanceID string) error
 
-func noteDesktopAttention(tenantID, userID, instanceID, reason string) {
+// desktopHandoffRun and desktopAttentionRun remember which run set the
+// takeover flag. The flag belongs to that run: the reply that carries it has
+// to be that run's reply, or a later turn answers for an ask it never made.
+// An empty run id is a wildcard for callers that cannot name the run.
+var desktopHandoffRun sync.Map
+var desktopAttentionRun sync.Map
+
+// desktopFlagRunID takes the first named run out of an optional argument.
+func desktopFlagRunID(runID []string) string {
+	for _, id := range runID {
+		if id = strings.TrimSpace(id); id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
+func noteDesktopAttention(tenantID, userID, instanceID, reason string, runID ...string) {
 	reason = strings.TrimSpace(reason)
 	if reason == "" {
 		return
 	}
-	desktopAttention.Store(desktopHandoffKey(tenantID, userID, instanceID), reason)
+	key := desktopHandoffKey(tenantID, userID, instanceID)
+	desktopAttention.Store(key, reason)
+	desktopAttentionRun.Store(key, desktopFlagRunID(runID))
 }
 
 // desktopScanNotice is a pending GUI scan popup. Direction is to_android or
@@ -952,14 +971,27 @@ func scanAcked(tenantID, userID, instanceID string) bool {
 	return ok
 }
 
-func takeDesktopTurn(tenantID, userID, instanceID string) (bool, string) {
-	return takeDesktopHandoff(tenantID, userID, instanceID), takeDesktopAttention(tenantID, userID, instanceID)
+func takeDesktopTurn(tenantID, userID, instanceID string, runID ...string) (bool, string) {
+	return takeDesktopHandoff(tenantID, userID, instanceID, runID...), takeDesktopAttention(tenantID, userID, instanceID, runID...)
 }
 
-func takeDesktopAttention(tenantID, userID, instanceID string) string {
-	value, ok := desktopAttention.LoadAndDelete(desktopHandoffKey(tenantID, userID, instanceID))
+// takeDesktopAttention hands the attention reason to the run that asked for
+// it. A flag owned by another run stays where it is: that run is still the
+// one whose reply has to carry it.
+func takeDesktopAttention(tenantID, userID, instanceID string, runID ...string) string {
+	key := desktopHandoffKey(tenantID, userID, instanceID)
+	value, ok := desktopAttention.LoadAndDelete(key)
+	owner, _ := desktopAttentionRun.LoadAndDelete(key)
 	reason, _ := value.(string)
 	if !ok {
+		return ""
+	}
+	ownerID, _ := owner.(string)
+	if want := desktopFlagRunID(runID); want != "" && ownerID != "" && ownerID != want {
+		// Another run owns this flag. It stays where it is: that run's
+		// reply is the one that has to carry it.
+		desktopAttention.Store(key, reason)
+		desktopAttentionRun.Store(key, ownerID)
 		return ""
 	}
 	return strings.TrimSpace(reason)
@@ -985,8 +1017,11 @@ func noteDesktopHold(tenantID, userID, instanceID string) {
 	desktopRunsMu.Unlock()
 }
 
-func noteDesktopHandoff(tenantID, userID, instanceID string) {
-	desktopHandoff.Store(desktopHandoffKey(tenantID, userID, instanceID), true)
+func noteDesktopHandoff(tenantID, userID, instanceID string, runID ...string) {
+	key := desktopHandoffKey(tenantID, userID, instanceID)
+	desktopHandoff.Store(key, true)
+	desktopHandoffRun.Store(key, desktopFlagRunID(runID))
+	desktopHandoffAt.Store(key, time.Now())
 	noteDesktopHold(tenantID, userID, instanceID)
 	notifyDesktopHeld(tenantID, userID, instanceID)
 }
@@ -1049,10 +1084,47 @@ func consumeDesktopResume(scope agentruntime.Scope) bool {
 	return ok
 }
 
-func takeDesktopHandoff(tenantID, userID, instanceID string) bool {
-	value, ok := desktopHandoff.LoadAndDelete(desktopHandoffKey(tenantID, userID, instanceID))
+// desktopHandoffBelongsTo reports whether the takeover flag now stored for
+// this desktop belongs to the named run. A flag left over from another run
+// must not silence this turn's own handoff.
+func desktopHandoffBelongsTo(tenantID, userID, instanceID string, runID ...string) bool {
+	key := desktopHandoffKey(tenantID, userID, instanceID)
+	if _, ok := desktopHandoff.Load(key); !ok {
+		return false
+	}
+	owner, ok := desktopHandoffRun.Load(key)
+	if !ok {
+		return true
+	}
+	ownerID, _ := owner.(string)
+	return ownerID == "" || ownerID == desktopFlagRunID(runID)
+}
+
+// takeDesktopHandoff hands the takeover flag to the run that asked for it.
+// A flag owned by another run stays where it is, so one run's handoff never
+// rides another run's reply.
+func takeDesktopHandoff(tenantID, userID, instanceID string, runID ...string) bool {
+	key := desktopHandoffKey(tenantID, userID, instanceID)
+	value, ok := desktopHandoff.LoadAndDelete(key)
+	owner, _ := desktopHandoffRun.LoadAndDelete(key)
+	at, _ := desktopHandoffAt.Load(key)
+	desktopHandoffAt.Delete(key)
 	flag, _ := value.(bool)
-	return ok && flag
+	if !ok || !flag {
+		return false
+	}
+	ownerID, _ := owner.(string)
+	if want := desktopFlagRunID(runID); want != "" && ownerID != "" && ownerID != want {
+		// Another run owns this flag. It stays where it is: that run's
+		// reply is the one that has to carry it.
+		desktopHandoff.Store(key, true)
+		desktopHandoffRun.Store(key, ownerID)
+		if at != nil {
+			desktopHandoffAt.Store(key, at)
+		}
+		return false
+	}
+	return true
 }
 
 // desktopPersonInstance is the bot whose user is logging in on the shared desktop.

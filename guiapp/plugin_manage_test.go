@@ -2,12 +2,62 @@ package guiapp
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/plugin"
 )
+
+// OpenGoPluginUserDir must not reveal a root that does not exist: Explorer's
+// /select on a missing path opens a default location instead of the plugin
+// tree. The empty directory is created first.
+func TestOpenGoPluginUserDirCreatesMissingUserRoot(t *testing.T) {
+	app, roots := newPluginPageTest(t)
+	user := filepath.Join(roots.user, "sub", "plugins")
+	prevRoots := goModuleInstallRoots
+	goModuleInstallRoots = func(projectDir string) (string, string) {
+		if projectDir == "" {
+			return user, ""
+		}
+		return user, roots.project
+	}
+	t.Cleanup(func() { goModuleInstallRoots = prevRoots })
+	if _, err := os.Stat(user); !os.IsNotExist(err) {
+		t.Fatalf("user root should start missing, stat err=%v", err)
+	}
+
+	var revealed *exec.Cmd
+	prevReveal := startShownItemCommand
+	startShownItemCommand = func(cmd *exec.Cmd) error {
+		revealed = cmd
+		return nil
+	}
+	t.Cleanup(func() { startShownItemCommand = prevReveal })
+
+	if err := app.OpenGoPluginUserDir(); err != nil {
+		t.Fatalf("OpenGoPluginUserDir: %v", err)
+	}
+	if revealed == nil {
+		t.Fatal("expected the reveal command to be captured")
+	}
+	if runtime.GOOS == "windows" {
+		line := ""
+		if revealed.SysProcAttr != nil {
+			line = revealed.SysProcAttr.CmdLine
+		}
+		if !strings.Contains(line, user) {
+			t.Fatalf("CmdLine %q does not reveal %q", line, user)
+		}
+	}
+	info, err := os.Stat(user)
+	if err != nil || !info.IsDir() {
+		t.Fatalf("user root after open: stat=%v err=%v", info, err)
+	}
+}
 
 func TestInstallGoPluginEnterprisePolicyBeforeCopy(t *testing.T) {
 	app, roots := newPluginPageTest(t)

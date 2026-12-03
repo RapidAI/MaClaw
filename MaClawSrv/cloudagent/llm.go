@@ -18,6 +18,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/kimicode"
+	"github.com/RapidAI/CodeClaw/corelib/minimaxcode"
 )
 
 const (
@@ -431,6 +432,16 @@ func persistCustomLLMToken(dir, oldRefresh string, rotated CustomLLM) {
 	}
 }
 
+// customLLMUsesMiniMaxOAuth reports a MiniMax Code OAuth login. The srv
+// copy has no refresh token; the desktop pushes a new access token.
+func customLLMUsesMiniMaxOAuth(secret CustomLLM) bool {
+	return minimaxcode.Matches(corelib.MaclawLLMConfig{
+		ProviderName: strings.TrimSpace(secret.Label),
+		URL:          strings.TrimSpace(secret.URL),
+		AuthType:     strings.TrimSpace(secret.AuthType),
+	})
+}
+
 // customLLMUsesKimiOAuth reports a managed Kimi Code login with a refresh
 // token. Other providers keep their saved key untouched.
 func customLLMUsesKimiOAuth(secret CustomLLM) bool {
@@ -525,9 +536,10 @@ func (rt *Runtime) SaveLLM(id string, in CustomLLM) error {
 	return writeMeta(inst.dir, inst.meta)
 }
 
-// SaveLLMToken delivers a refreshed managed-login pair to one instance. It
-// applies only while llm.json still names a Kimi Code OAuth login, so a
-// concurrent provider switch is not clobbered with a stale token.
+// SaveLLMToken delivers a refreshed managed login to one instance.
+// Kimi Code stores the rotated refresh pair. MiniMax Code stores only the
+// access token and clears any refresh token, so this process cannot spend
+// the single-use grant. A concurrent provider switch is left untouched.
 func (rt *Runtime) SaveLLMToken(id string, in CustomLLMToken) error {
 	inst, err := rt.instance(id)
 	if err != nil {
@@ -547,14 +559,20 @@ func (rt *Runtime) SaveLLMToken(id string, in CustomLLMToken) error {
 	if err != nil {
 		return err
 	}
-	if !customLLMUsesKimiOAuth(current) {
+	switch {
+	case customLLMUsesKimiOAuth(current):
+		current.Key = in.Key
+		if in.RefreshToken != "" {
+			current.RefreshToken = in.RefreshToken
+		}
+		current.TokenExpiresAt = in.TokenExpiresAt
+	case customLLMUsesMiniMaxOAuth(current):
+		current.Key = in.Key
+		current.RefreshToken = ""
+		current.TokenExpiresAt = in.TokenExpiresAt
+	default:
 		return errors.New("该实例没有使用 Kimi Code 托管登录")
 	}
-	current.Key = in.Key
-	if in.RefreshToken != "" {
-		current.RefreshToken = in.RefreshToken
-	}
-	current.TokenExpiresAt = in.TokenExpiresAt
 	raw, err := json.Marshal(current)
 	if err != nil {
 		return err

@@ -24,20 +24,20 @@ export function CodingConflictLogStrip({ conflictLog, activeProjectPath, lang, t
                     <button
                         type="button"
                         data-testid="coding-conflict-log-export"
+                        className="cwcp-link"
                         onClick={onExport}
                         title={localizeText(lang, "Export log into worktree notes", "导出日志到 worktree notes", "匯出日誌到 worktree notes")}
-                        style={{ border: "none", background: "transparent", color: t.headingColor || t.btnColor || t.textMuted, fontSize: 10, cursor: "pointer", padding: 0 }}
                     >
                         {localizeText(lang, "Export", "导出", "匯出")}
                     </button>
                     <button
                         type="button"
                         data-testid="coding-conflict-log-clear"
+                        className="cwcp-link"
                         onClick={() => {
                             if (!activeProjectPath) return;
                             void ClearCodingWorkbenchConflictLog(activeProjectPath).then(onCleared).catch(() => { /* ignore */ });
                         }}
-                        style={{ border: "none", background: "transparent", color: t.textMuted, fontSize: 10, cursor: "pointer", padding: 0 }}
                     >
                         {localizeText(lang, "Clear", "清空", "清空")}
                     </button>
@@ -63,11 +63,17 @@ export function CodingExecutionPlanCard({ executionPlan, pendingApproval, pendin
     t: Theme;
 }) {
     return (
-        <div data-testid="coding-execution-plan" style={{ marginTop: 4, padding: "6px 8px", borderRadius: 6, border: `1px solid ${pendingApproval ? "#dc262655" : (t.fieldBorder || "rgba(127,127,127,0.25)")}`, background: t.fieldBg || "transparent", fontSize: 11, color: t.textMuted || t.promptColor, lineHeight: 1.35 }}>
+        <div data-testid="coding-execution-plan" style={{ marginTop: 4, padding: "8px 10px", borderRadius: "var(--radius-md, 8px)", border: `1px solid ${t.fieldBorder || "rgba(127,127,127,0.25)"}`, background: t.fieldBg || "transparent", fontSize: 11, color: t.textMuted || t.promptColor, lineHeight: 1.45 }}>
             <div className="aap-plan-title-row">
                 <div style={{ fontWeight: 600, color: t.headingColor || t.btnColor || t.text }}>
                     {localizeText(lang, "Execution plan", "执行计划", "執行計畫")}
-                    {pendingApproval ? ` · ${localizeText(lang, "pending", "待批准", "待批准")}` : ""}
+                    {/* Pending is a needs-action mark on an otherwise quiet card:
+                        a loud red border painted the whole panel alarming. */}
+                    {pendingApproval && (
+                        <span style={{ color: "var(--theme-danger)", fontWeight: 600 }}>
+                            {" · "}{localizeText(lang, "pending", "待批准", "待批准")}
+                        </span>
+                    )}
                 </div>
                 {pendingApproval && pendingPlanEditing ? (
                     <button

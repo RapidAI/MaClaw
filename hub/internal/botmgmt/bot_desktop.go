@@ -20,6 +20,10 @@ const desktopBotMetadataKey = "hub_desktop_bot"
 // desktop (desktop.MaterialsFolder), for MaClawSrv's run trajectories.
 const desktopMaterialsMetadataKey = "hub_materials_folder"
 
+// desktopBotTeamMetadataKey is the account bot roster and desktop topology
+// MaClawSrv shows before one bot hands work to another.
+const desktopBotTeamMetadataKey = "hub_bot_team"
+
 func botIsolated(bot Bot) bool {
 	return strings.TrimSpace(bot.DesktopMode) == desktop.BotDesktopModeIsolated
 }

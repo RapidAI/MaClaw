@@ -27,6 +27,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/kimicode"
 	"github.com/RapidAI/CodeClaw/corelib/llm"
 	"github.com/RapidAI/CodeClaw/corelib/lobsterai"
+	"github.com/RapidAI/CodeClaw/corelib/minimaxcode"
 	"github.com/RapidAI/CodeClaw/corelib/oauth"
 	"github.com/RapidAI/CodeClaw/corelib/qoder"
 	"github.com/RapidAI/CodeClaw/corelib/trae"
@@ -289,6 +290,9 @@ func normalizeMaclawLLMProviders(providers []corelib.MaclawLLMProvider) []coreli
 		}
 		if kimicode.IsProviderName(provider.Name) {
 			provider = normalizeKimiCodeProvider(provider, kimiCodeProvider())
+		}
+		if profile, ok := minimaxcode.ProfileByName(provider.Name); ok {
+			provider = normalizeMiniMaxCodeProvider(provider, minimaxCodeProvider(profile))
 		}
 		if corelib.MaclawLLMProviderNameEqual(provider.Name, configfile.ExternalAgentProviderOpenCode) {
 			provider = normalizeOpenCodeProvider(provider, openCodeDefaults)
@@ -872,6 +876,43 @@ func normalizeKimiCodeProvider(provider, defaults corelib.MaclawLLMProvider) cor
 	return provider
 }
 
+// normalizeMiniMaxCodeProvider keeps both MiniMax Code editions on the
+// Anthropic device-login path. An explicit model and context window stay.
+func normalizeMiniMaxCodeProvider(provider, defaults corelib.MaclawLLMProvider) corelib.MaclawLLMProvider {
+	if profile, ok := minimaxcode.ProfileByName(provider.Name); ok {
+		provider.URL = profile.APIBase
+	} else {
+		provider.URL = defaults.URL
+	}
+	provider.AuthType = defaults.AuthType
+	provider.Protocol = defaults.Protocol
+	provider.WireAPI = ""
+	provider.AgentType = ""
+	if strings.TrimSpace(provider.Model) == "" {
+		provider.Model = defaults.Model
+	}
+	if provider.ContextLength <= 0 {
+		provider.ContextLength = defaults.ContextLength
+	}
+	if len(provider.Models) == 0 {
+		provider.Models = append([]string(nil), defaults.Models...)
+	}
+	return provider
+}
+
+func minimaxCodeProvider(profile minimaxcode.Profile) corelib.MaclawLLMProvider {
+	return corelib.MaclawLLMProvider{
+		Name:          profile.Name,
+		URL:           profile.APIBase,
+		Model:         minimaxcode.DefaultModel,
+		Models:        minimaxcode.Models(),
+		Protocol:      "anthropic",
+		AuthType:      "oauth",
+		ContextLength: minimaxcode.ContextLength,
+		TimeoutSec:    corelib.DefaultLLMTimeoutSec,
+	}
+}
+
 func kimiCodeProvider() corelib.MaclawLLMProvider {
 	return corelib.MaclawLLMProvider{
 		Name:          kimicode.Name,
@@ -1031,6 +1072,8 @@ func defaultMaclawLLMProviders() []corelib.MaclawLLMProvider {
 		devinProvider(),
 		{Name: zhipuCodingProviderName, URL: "https://open.bigmodel.cn/api/anthropic", Model: zhipuCodingDefaultModel, Protocol: "anthropic", AgentType: "claude code 2.0", ContextLength: 400000, TimeoutSec: corelib.DefaultLLMTimeoutSec},
 		{Name: "MiniMax", URL: "https://api.minimaxi.com/v1", Model: "MiniMax-M2.7", ContextLength: 110000, TimeoutSec: corelib.DefaultLLMTimeoutSec},
+		minimaxCodeProvider(minimaxcode.CN()),
+		minimaxCodeProvider(minimaxcode.Global()),
 		{Name: "Kimi", URL: "https://api.kimi.com/coding/v1", Model: "kimi-for-coding", ContextLength: 110000, TimeoutSec: corelib.DefaultLLMTimeoutSec, AgentType: "claude code 2.0"},
 		kimiCodeProvider(),
 		{Name: volcengineAgentPlanProviderName, URL: "https://ark.cn-beijing.volces.com/api/plan/v3", Model: "glm-5.2", Protocol: "openai", ContextLength: 110000, TimeoutSec: corelib.DefaultLLMTimeoutSec, WireAPI: "responses"},
@@ -4032,6 +4075,26 @@ func (a *App) ensureOAuthTokenForProviderMaybeForce(ctx context.Context, provide
 					return err
 				}
 				a.kickCloudKimiTokenSync()
+				return nil
+			}
+			if profile, ok := minimaxcode.ProfileFor(p.Name, p.URL); ok &&
+				minimaxcode.Matches(corelib.MaclawLLMConfig{ProviderName: p.Name, URL: p.URL, AuthType: p.AuthType}) &&
+				(force || oauth.NeedsRefresh(p)) {
+				if strings.TrimSpace(p.RefreshToken) == "" {
+					if force && !oauth.NeedsRefresh(p) {
+						return nil
+					}
+					return fmt.Errorf("refresh_token is empty, please re-login (MiniMax Code OAuth)")
+				}
+				token, err := minimaxcode.Refresh(ctx, profile, p.RefreshToken)
+				if err != nil {
+					return fmt.Errorf("token refresh failed: %w", err)
+				}
+				data.Providers[i] = oauth.ApplyTokenResult(p, minimaxCodeTokenResult(token))
+				if err := a.SaveMaclawLLMProviders(data.Providers, data.Current); err != nil {
+					return err
+				}
+				a.kickCloudMiniMaxTokenSync()
 				return nil
 			}
 			if isXAIGrokOAuthProvider(p) && (force || oauth.NeedsRefresh(p)) {
@@ -7270,6 +7333,9 @@ func preserveManagedAuthSecrets(incoming, existing []corelib.MaclawLLMProvider) 
 		newGrant := strings.TrimSpace(p.Key) != "" && strings.TrimSpace(p.Key) != strings.TrimSpace(old.Key)
 		if !newGrant && strings.TrimSpace(p.RefreshToken) == "" && strings.TrimSpace(old.RefreshToken) != "" {
 			incoming[i].RefreshToken = old.RefreshToken
+		}
+		if !newGrant && incoming[i].OAuthIssuedAt == 0 && old.OAuthIssuedAt != 0 {
+			incoming[i].OAuthIssuedAt = old.OAuthIssuedAt
 		}
 		if strings.TrimSpace(p.OAuthAccessToken) == "" && strings.TrimSpace(old.OAuthAccessToken) != "" {
 			incoming[i].OAuthAccessToken = old.OAuthAccessToken

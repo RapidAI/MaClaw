@@ -1696,11 +1696,11 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 .aap-reconnect-form { display: flex; flex-direction: column; gap: 8px; }
 .aap-reconnect-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .aap-actions-end { display: flex; justify-content: flex-end; }
-.aap-plan { display: flex; flex-direction: column; gap: 4px; }
+.aap-plan { display: flex; flex-direction: column; gap: 6px; }
 .aap-plan-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .aap-plan-col { display: flex; flex-direction: column; gap: 6px; }
 .aap-plan-actions { display: flex; gap: 8px; justify-content: flex-end; }
-.aap-chip-row { margin-top: 4px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11px; }
+.aap-chip-row { margin-top: 8px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11px; }
 /* Segmented chips (任务处理 / Worktree rows in the coding control popover).
    Shape lives here; the active/idle colors stay inline — they come from the
    theme-derived CodingBannerChrome, which CSS cannot see. Radius follows the
@@ -1726,7 +1726,7 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 .aap-log-actions { display: flex; gap: 8px; }
 .aap-log-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .aap-plan-title-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
-.aap-plan-text { white-space: pre-wrap; max-height: 120px; overflow: auto; }
+.aap-plan-text { white-space: pre-wrap; max-height: 168px; overflow: auto; }
 .aap-wf-icon { opacity: 0.7; display: inline-flex; }
 .aap-wf-title { font-size: 0.88rem; font-weight: 600; }
 .aap-remote-loading {

@@ -257,6 +257,10 @@ func parseMCPToolsList(result json.RawMessage) []ToolEntry {
 			Name        string                 `json:"name"`
 			Description string                 `json:"description"`
 			InputSchema map[string]interface{} `json:"inputSchema"`
+			Annotations struct {
+				ReadOnlyHint *bool `json:"readOnlyHint"`
+				ReadOnly     *bool `json:"readOnly"`
+			} `json:"annotations"`
 		} `json:"tools"`
 	}
 	if err := json.Unmarshal(result, &resp); err != nil {
@@ -264,10 +268,15 @@ func parseMCPToolsList(result json.RawMessage) []ToolEntry {
 	}
 	entries := make([]ToolEntry, len(resp.Tools))
 	for i, t := range resp.Tools {
+		readOnly := t.Annotations.ReadOnlyHint
+		if readOnly == nil {
+			readOnly = t.Annotations.ReadOnly
+		}
 		entries[i] = ToolEntry{
 			ToolName:    t.Name,
 			Description: t.Description,
 			InputSchema: t.InputSchema,
+			ReadOnly:    readOnly,
 		}
 	}
 	return entries

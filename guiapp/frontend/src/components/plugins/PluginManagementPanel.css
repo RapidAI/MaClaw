@@ -29,7 +29,7 @@
 .plg-header {
     display: flex;
     align-items: center;
-    justify-content: space-between;
+    justify-content: flex-start;
     flex-wrap: wrap;
     gap: 12px;
     padding-bottom: 14px;
@@ -59,6 +59,7 @@
     align-items: center;
     gap: 8px;
     flex-shrink: 0;
+    margin-left: auto;
 }
 
 /* Error alert ------------------------------------------------------------ */
@@ -85,7 +86,16 @@
     overflow-wrap: anywhere;
 }
 
-/* Install sheet ---------------------------------------------------------- */
+/* Install dialog --------------------------------------------------------- */
+
+/* The installer mounts inside a .modal-backdrop (App.css) instead of the page
+   flow; the card keeps its own primary-tinted chrome on top of the scrim. */
+.plg-installer-backdrop .plg-installer {
+    width: min(560px, calc(100vw - 40px));
+    max-height: calc(100dvh - 40px);
+    overflow-y: auto;
+    box-shadow: var(--shadow-xl);
+}
 
 .plg-installer {
     display: flex;
@@ -96,6 +106,13 @@
     background: color-mix(in srgb, var(--theme-primary) 4%, var(--theme-surface));
     box-shadow: var(--shadow-md);
     animation: slideUp var(--dur-fast) var(--ease-out);
+}
+
+.plg-installer__headrow {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
 }
 
 .plg-installer__head {

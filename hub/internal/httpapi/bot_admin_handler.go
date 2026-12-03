@@ -225,8 +225,10 @@ func writeBotSettings(w http.ResponseWriter, r *http.Request, svc *botmgmt.Servi
 
 // PatchBotSettingsAdminHandler PATCH /api/admin/bots/settings
 // {"default_desktop_bot_limit": n} sets the tenant-wide fallback cap used
-// when no covering grant sets a limit; null clears it. The field is
-// required so a partial patch cannot clear it.
+// when no covering grant sets a limit; null clears it.
+// {"desktop_keepalive_minutes": n} sets how long a pending handoff keeps the
+// cloud desktop awake (0 disables, null restores the compiled-in default).
+// At least one field is required so a partial patch cannot clear either.
 func PatchBotSettingsAdminHandler(svc *botmgmt.Service, audit store.AdminAuditRepository) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if svc == nil {
@@ -238,20 +240,44 @@ func PatchBotSettingsAdminHandler(svc *botmgmt.Service, audit store.AdminAuditRe
 			writeError(w, http.StatusBadRequest, "INVALID_BOT_SETTINGS", "invalid MBot settings")
 			return
 		}
-		limit, err := optionalLimitPatch(raw, "default_desktop_bot_limit")
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "INVALID_BOT_SETTINGS", err.Error())
+		var view botmgmt.SettingsView
+		auditFields := map[string]any{}
+		touched := false
+		if bytes.Contains(raw, []byte("desktop_keepalive_minutes")) {
+			minutes, kerr := optionalLimitPatch(raw, "desktop_keepalive_minutes")
+			if kerr != nil {
+				writeError(w, http.StatusBadRequest, "INVALID_BOT_SETTINGS", kerr.Error())
+				return
+			}
+			view, err = svc.SaveDesktopKeepaliveMinutes(r.Context(), botTenantID(r), minutes)
+			if err != nil {
+				writeBotError(w, err)
+				return
+			}
+			auditFields["desktop_keepalive_minutes"] = minutes
+			auditFields["desktop_keepalive_minutes_set"] = minutes != nil
+			touched = true
+		}
+		if bytes.Contains(raw, []byte("default_desktop_bot_limit")) {
+			limit, lerr := optionalLimitPatch(raw, "default_desktop_bot_limit")
+			if lerr != nil {
+				writeError(w, http.StatusBadRequest, "INVALID_BOT_SETTINGS", lerr.Error())
+				return
+			}
+			view, err = svc.SaveDefaultDesktopBotLimit(r.Context(), botTenantID(r), limit)
+			if err != nil {
+				writeBotError(w, err)
+				return
+			}
+			auditFields["default_desktop_bot_limit"] = limit
+			auditFields["default_desktop_bot_limit_set"] = limit != nil
+			touched = true
+		}
+		if !touched {
+			writeError(w, http.StatusBadRequest, "INVALID_BOT_SETTINGS", "default_desktop_bot_limit or desktop_keepalive_minutes is required")
 			return
 		}
-		view, err := svc.SaveDefaultDesktopBotLimit(r.Context(), botTenantID(r), limit)
-		if err != nil {
-			writeBotError(w, err)
-			return
-		}
-		writeAdminAuditLog(r.Context(), audit, adminAuditUserID(r), "bot.settings.update", map[string]any{
-			"default_desktop_bot_limit":     limit,
-			"default_desktop_bot_limit_set": limit != nil,
-		})
+		writeAdminAuditLog(r.Context(), audit, adminAuditUserID(r), "bot.settings.update", auditFields)
 		writeBotSettings(w, r, svc, view)
 	}
 }

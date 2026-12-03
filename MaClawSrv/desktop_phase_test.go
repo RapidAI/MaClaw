@@ -485,7 +485,7 @@ func TestPaymentConfirmHandsOffOnlyDuringExecution(t *testing.T) {
 		t.Fatal(err)
 	}
 	asked, ok := agent.ParseAskUserResult(paid)
-	if !ok || asked.Question != "这一步是支付。请先点「接管电脑」，在当前桌面的浏览器里核对订单和金额并完成支付；支付后再点「完成，继续」，MBot 会接着核验结果。" {
+	if !ok || asked.Question != "这一步是支付。请先点「人类接管」，在当前桌面的浏览器里核对订单和金额并完成支付；支付后再点「交还给 MBot」，MBot 会接着核验结果。" {
 		t.Fatalf("payment ask=%q", paid)
 	}
 	if !takeDesktopHandoff(scope.TenantID, scope.UserID, scope.InstanceID) {

@@ -2,6 +2,7 @@ import {
     CancelCodeGenSSOPolling,
     CancelGitHubCopilotOAuth,
     CancelKimiCodeOAuth,
+    CancelMiniMaxCodeOAuth,
     CancelLobsterAIOAuth,
     CancelOpenAIOAuth,
     CancelQoderOAuth,
@@ -16,6 +17,7 @@ import {
     StartCodeGenProviderSSOEmbedded,
     StartGitHubCopilotOAuth,
     StartKimiCodeOAuth,
+    StartMiniMaxCodeOAuth,
     StartLobsterAIOAuth,
     StartOpenAIOAuth,
     StartQoderOAuth,
@@ -28,6 +30,7 @@ import {
     WaitCodeGenSSOResult,
     WaitGitHubCopilotOAuth,
     WaitKimiCodeOAuth,
+    WaitMiniMaxCodeOAuth,
     WaitLobsterAIOAuth,
     WaitQoderOAuth,
     WaitTraeOAuth,
@@ -36,6 +39,7 @@ import {
 import { copyKimiCodeUserCode } from "./LLMConfigOAuthFields";
 import {
     isKimiCodeProvider,
+    isMiniMaxCodeProvider,
     isLobsterAIProvider,
     isQoderProvider,
     isTraeProvider,
@@ -102,6 +106,10 @@ export function cancelNamedProviderOAuth(providerName?: string) {
         void CancelKimiCodeOAuth();
         return;
     }
+    if (isMiniMaxCodeProvider(providerName)) {
+        void CancelMiniMaxCodeOAuth();
+        return;
+    }
     if (isQoderProvider(providerName)) {
         void CancelQoderOAuth();
         return;
@@ -127,6 +135,7 @@ export function cancelAllNativeOAuth() {
     void CancelDevinLogin();
     void CancelWorkBuddyOAuth();
     void CancelKimiCodeOAuth();
+    void CancelMiniMaxCodeOAuth();
     void CancelQoderOAuth();
     void CancelTraeOAuth();
     void CancelLobsterAIOAuth();
@@ -146,6 +155,9 @@ export function oauthBrowserHelp(name: string, t: Translate): string {
     if (isKimiCodeProvider(name)) {
         return t("Click below to authorize with your Kimi Code account in the browser.", "点击下方按钮，将在浏览器中完成 Kimi Code 账号授权。");
     }
+    if (isMiniMaxCodeProvider(name)) {
+        return t("Click below to authorize with your MiniMax Code account in the browser.", "点击下方按钮，将在浏览器中完成 MiniMax Code 账号授权。");
+    }
     if (isQoderProvider(name)) {
         return t("Click below to authorize with your Qoder account in the browser. After you approve, MaClaw finishes automatically.", "点击下方按钮，将在浏览器中打开 Qoder 授权页。登录并允许后这里会自动完成，无需复制验证码。");
     }
@@ -163,6 +175,7 @@ export function oauthSignInLabel(name: string, t: Translate): string {
     if (name === "Devin") return t("Sign in with Devin", "使用 Devin 账号登录");
     if (isWorkBuddyProvider(name)) return t("Sign in with WorkBuddy", "使用 WorkBuddy 账号登录");
     if (isKimiCodeProvider(name)) return t("Sign in with Kimi Code", "使用 Kimi Code 账号登录");
+    if (isMiniMaxCodeProvider(name)) return t("Sign in with MiniMax Code", "使用 MiniMax Code 账号登录");
     if (isQoderProvider(name)) return t("Sign in with Qoder", "使用 Qoder 账号登录");
     if (isTraeProvider(name)) return t("Sign in with Trae", "使用 Trae 账号登录");
     if (isLobsterAIProvider(name)) return t("Sign in with LobsterAI", "使用 LobsterAI 账号登录");
@@ -187,6 +200,22 @@ export async function promptKimiCodeDeviceLogin(t: Translate, onHint: (hint: str
         : t("The browser did not open. Open this page:", "浏览器未能自动打开，请打开此页面：");
     onHint(`${opened}\n${manualURL}\n${t("Code", "验证码")}: ${deviceInfo.user_code}${copied ? `\n${t("The code is on the clipboard.", "验证码已复制。")}` : ""}`);
     return WaitKimiCodeOAuth();
+}
+
+/**
+ * Starts the MiniMax Code device-code login for the mainland or global
+ * preset. The hint, including the code the user types in the browser, is
+ * shown before Wait so the approval can finish.
+ */
+export async function promptMiniMaxCodeDeviceLogin(providerName: string, t: Translate, onHint: (hint: string) => void): Promise<string> {
+    const deviceInfo = await StartMiniMaxCodeOAuth(providerName);
+    const copied = await copyKimiCodeUserCode(deviceInfo.user_code || "");
+    const manualURL = deviceInfo.verification_uri_complete || deviceInfo.verification_uri || "";
+    const opened = deviceInfo.browser_opened
+        ? t("The browser is open. Confirm the MiniMax Code login.", "已打开浏览器，请确认 MiniMax Code 登录。")
+        : t("The browser did not open. Open this page:", "浏览器未能自动打开，请打开此页面：");
+    onHint(`${opened}\n${manualURL}\n${t("Code", "验证码")}: ${deviceInfo.user_code}${copied ? `\n${t("The code is on the clipboard.", "验证码已复制。")}` : ""}`);
+    return WaitMiniMaxCodeOAuth();
 }
 
 /**
@@ -347,6 +376,9 @@ export async function runProviderOAuthLogin(options: {
     }
     if (isKimiCodeProvider(providerName)) {
         return promptKimiCodeDeviceLogin(t, onDeviceHint);
+    }
+    if (isMiniMaxCodeProvider(providerName)) {
+        return promptMiniMaxCodeDeviceLogin(providerName, t, onDeviceHint);
     }
     if (isQoderProvider(providerName)) {
         return promptQoderBrowserLogin(providerName, t, onDeviceHint);

@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
+import { useSafeBackdropDismiss } from '../../hooks/useSafeBackdropDismiss';
 import { ConfirmGoPluginCatalog, ConfirmGoPluginTrust, DisableGoPlugin, EnableGoPlugin, InstallGoPlugin, InstallGoPluginFromCatalog, ListGoPluginCatalog, ListGoPlugins, OpenGoPluginDir, OpenGoPluginUserDir, PurchaseGoPlugin, RebuildGoPlugin, RemoveGoPlugin, SelectGoPluginZip, SelectProjectDir, TailGoPluginLog } from '../../../wailsjs/go/main/App';
 import { EventsOn } from '../../../wailsjs/runtime';
 import { useDialog } from '../CustomDialog';
@@ -85,19 +87,19 @@ export function PluginManagementPanel({
     projectDir = '',
     catalogRows,
     onOpenPluginUI,
+    onNewPluginTask,
 }: {
     projectDir?: string;
     catalogRows?: PluginCatalogRow[];
     onOpenPluginUI?: (name: string) => void;
+    onNewPluginTask?: () => void;
 }) {
     const { showConfirm } = useDialog();
     const [rows, setRows] = useState<GoPluginRow[]>([]);
     const [catalog, setCatalog] = useState<PluginCatalogRow[]>(catalogRows || []);
     const [error, setError] = useState('');
     const [installOpen, setInstallOpen] = useState(false);
-    const [kind, setKind] = useState<'dir' | 'git' | 'zip'>('dir');
-    const [source, setSource] = useState('');
-    const [scope, setScope] = useState<'user' | 'project'>('user');
+    const [installError, setInstallError] = useState('');
     const [detail, setDetail] = useState('');
     const [logText, setLogText] = useState('');
 
@@ -186,11 +188,18 @@ export function PluginManagementPanel({
         await reload();
     };
 
-    const submitInstall = async () => {
+    const openInstall = () => {
+        setInstallError('');
+        setInstallOpen(true);
+    };
+
+    const submitInstall = async (req: { kind: 'dir' | 'git' | 'zip'; source: string; scope: 'user' | 'project' }) => {
         setError('');
-        const result = await InstallGoPlugin({ kind, source, scope, project_dir: scope === 'project' ? projectDir : '' });
+        const result = await InstallGoPlugin({ kind: req.kind, source: req.source, scope: req.scope, project_dir: req.scope === 'project' ? projectDir : '' });
         if (result?.error) {
-            setError(result.error);
+            // The modal covers the page alert, so an install failure is
+            // reported inside the dialog and keeps it open.
+            setInstallError(result.error);
             return;
         }
         setInstallOpen(false);
@@ -210,9 +219,12 @@ export function PluginManagementPanel({
                     <h1 className="plg-header__title">插件</h1>
                     <p className="plg-header__desc">安装本地 Go 插件，管理信任、运行状态与注册的工具。</p>
                 </div>
+                {onNewPluginTask ? (
+                    <button type="button" className="btn-secondary" data-testid="plugins-new-task" onClick={onNewPluginTask}>新建插件</button>
+                ) : null}
                 <div className="plg-header__actions">
                     <button type="button" className="btn-secondary" data-testid="plugins-open-user-dir" onClick={() => { void OpenGoPluginUserDir(); }}>打开用户插件目录</button>
-                    <button type="button" className="btn-primary" data-testid="plugins-install" onClick={() => setInstallOpen(true)}>安装</button>
+                    <button type="button" className="btn-primary" data-testid="plugins-install" onClick={openInstall}>安装</button>
                 </div>
             </header>
             {error ? (
@@ -220,83 +232,6 @@ export function PluginManagementPanel({
                     <span className="plg-alert__title">出错了</span>
                     <span className="plg-alert__text">{error}</span>
                 </div>
-            ) : null}
-            {installOpen ? (
-                <form data-testid="plugins-install-dialog" className="plg-installer" onSubmit={event => { event.preventDefault(); void submitInstall(); }}>
-                    <div className="plg-installer__head">
-                        <h2 className="plg-installer__title">安装插件</h2>
-                        <p className="plg-installer__desc">选择来源并指定安装范围，插件在编译成功后注册为可用工具。</p>
-                    </div>
-                    <div className="plg-installer__body">
-                        <div className="plg-field">
-                            <span className="plg-field__label">来源</span>
-                            <div className="plg-seg" role="radiogroup" aria-label="来源">
-                                <label className="plg-seg__item" data-active={kind === 'dir'}>
-                                    <input type="radio" name="plugin-kind" className="plg-seg__input" data-testid="plugins-source-dir" checked={kind === 'dir'} onChange={() => setKind('dir')} />
-                                    本地目录
-                                </label>
-                                <label className="plg-seg__item" data-active={kind === 'git'}>
-                                    <input type="radio" name="plugin-kind" className="plg-seg__input" data-testid="plugins-source-git" checked={kind === 'git'} onChange={() => setKind('git')} />
-                                    git URL
-                                </label>
-                                <label className="plg-seg__item" data-active={kind === 'zip'}>
-                                    <input type="radio" name="plugin-kind" className="plg-seg__input" data-testid="plugins-source-zip" checked={kind === 'zip'} onChange={() => setKind('zip')} />
-                                    zip 文件
-                                </label>
-                            </div>
-                        </div>
-                        <div className="plg-field">
-                            <label className="plg-field__label" htmlFor="plg-installer-source">路径 / 地址</label>
-                            <div className="plg-source-row">
-                                <input
-                                    id="plg-installer-source"
-                                    className="plg-source-row__input"
-                                    data-testid="plugins-source-path"
-                                    value={source}
-                                    placeholder={SOURCE_PLACEHOLDER[kind]}
-                                    spellCheck={false}
-                                    autoComplete="off"
-                                    autoFocus
-                                    onChange={event => setSource(event.target.value)}
-                                />
-                                {kind === 'dir' ? (
-                                    <button type="button" className="btn-secondary btn--sm" onClick={() => { void Promise.resolve(SelectProjectDir()).then(path => { if (path) setSource(path); }); }}>浏览</button>
-                                ) : null}
-                                {kind === 'zip' ? (
-                                    <button type="button" className="btn-secondary btn--sm" onClick={() => { void Promise.resolve(SelectGoPluginZip()).then(path => { if (path) setSource(path); }); }}>浏览</button>
-                                ) : null}
-                            </div>
-                            <p className="plg-field__hint">{SOURCE_HINT[kind]}</p>
-                        </div>
-                        <div className="plg-field">
-                            <span className="plg-field__label">范围</span>
-                            <div className="plg-seg" role="radiogroup" aria-label="范围">
-                                <label className="plg-seg__item" data-active={scope === 'user'}>
-                                    <input type="radio" name="plugin-scope" className="plg-seg__input" data-testid="plugins-scope-user" checked={scope === 'user'} onChange={() => setScope('user')} />
-                                    用户
-                                </label>
-                                <label className="plg-seg__item" data-active={scope === 'project'} data-disabled={!projectDir || busyName}>
-                                    <input type="radio" name="plugin-scope" className="plg-seg__input" data-testid="plugins-scope-project" checked={scope === 'project'} disabled={!projectDir || busyName} onChange={() => setScope('project')} />
-                                    当前项目
-                                </label>
-                            </div>
-                            <p className="plg-field__hint">
-                                {scope === 'project' && projectDir
-                                    ? `安装到当前项目：${projectDir}`
-                                    : projectDir
-                                        ? '所有项目都可以使用用户范围的插件。'
-                                        : '「当前项目」需要先打开一个项目；用户范围始终可用。'}
-                            </p>
-                        </div>
-                    </div>
-                    <footer className="plg-installer__foot">
-                        {busyName ? <span className="plg-installer__note">有插件正在编译，等待编译完成后再安装。</span> : null}
-                        <div className="plg-installer__actions">
-                            <button type="button" className="btn-secondary" onClick={() => setInstallOpen(false)}>取消</button>
-                            <button type="submit" className="btn-primary" data-testid="plugins-install-submit" disabled={busyName}>安装</button>
-                        </div>
-                    </footer>
-                </form>
             ) : null}
             {rows.length === 0 ? (
                 <div data-testid="plugins-empty" className="plg-empty">
@@ -309,7 +244,7 @@ export function PluginManagementPanel({
                     </div>
                     <p className="plg-empty__title">还没有插件。</p>
                     <p className="plg-empty__hint">从本地目录、git 仓库或 zip 包安装插件，编译成功后会注册为助手可用的工具。</p>
-                    <button type="button" className="btn-primary" onClick={() => setInstallOpen(true)}>安装</button>
+                    <button type="button" className="btn-primary" onClick={openInstall}>安装</button>
                 </div>
             ) : (
                 <ul className="plg-list">
@@ -386,6 +321,146 @@ export function PluginManagementPanel({
                     </ul>
                 </section>
             ) : null}
+            {installOpen ? (
+                <PluginInstallDialog
+                    projectDir={projectDir}
+                    busyName={busyName}
+                    error={installError}
+                    onClose={() => setInstallOpen(false)}
+                    onSubmit={submitInstall}
+                />
+            ) : null}
+        </div>
+    );
+}
+
+type PluginInstallRequest = { kind: 'dir' | 'git' | 'zip'; source: string; scope: 'user' | 'project' };
+
+/** Modal 安装插件 dialog. It mounts only while open, so the focus trap and the
+ * fresh form share one lifetime: closing cancels the half-typed draft and an
+ * install failure is reported inside the dialog instead of the page alert it
+ * covers. */
+function PluginInstallDialog({
+    projectDir,
+    busyName,
+    error,
+    onClose,
+    onSubmit,
+}: {
+    projectDir: string;
+    busyName: boolean;
+    error: string;
+    onClose: () => void;
+    onSubmit: (req: PluginInstallRequest) => void | Promise<void>;
+}) {
+    const dialogRef = useRef<HTMLFormElement | null>(null);
+    const sourceRef = useRef<HTMLInputElement | null>(null);
+    const [kind, setKind] = useState<'dir' | 'git' | 'zip'>('dir');
+    const [source, setSource] = useState('');
+    const [scope, setScope] = useState<'user' | 'project'>('user');
+    const titleId = useId();
+    const { backdropProps, dialogProps } = useSafeBackdropDismiss(onClose);
+    // The dialog is a <form> here while the hook types its handlers for a div.
+    // The mouse handlers are element-agnostic, so this only restates the type.
+    const formDialogProps = dialogProps as unknown as React.HTMLAttributes<HTMLFormElement>;
+    const { onKeyDown } = useModalFocusTrap(dialogRef, { onEscape: onClose, initialFocusRef: sourceRef });
+
+    return (
+        <div className="modal-backdrop custom-dialog-backdrop plg-installer-backdrop" {...backdropProps} onKeyDown={onKeyDown}>
+            <form
+                ref={dialogRef}
+                className="plg-installer"
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby={titleId}
+                data-testid="plugins-install-dialog"
+                tabIndex={-1}
+                {...formDialogProps}
+                onSubmit={event => { event.preventDefault(); void onSubmit({ kind, source, scope }); }}
+            >
+                <div className="plg-installer__head">
+                    <div className="plg-installer__headrow">
+                        <h2 id={titleId} className="plg-installer__title">安装插件</h2>
+                        <button type="button" className="modal-close" aria-label="关闭" onClick={onClose}>×</button>
+                    </div>
+                    <p className="plg-installer__desc">选择来源并指定安装范围，插件在编译成功后注册为可用工具。</p>
+                </div>
+                <div className="plg-installer__body">
+                    {error ? (
+                        <div className="plg-alert" role="alert">
+                            <span className="plg-alert__title">出错了</span>
+                            <span className="plg-alert__text">{error}</span>
+                        </div>
+                    ) : null}
+                    <div className="plg-field">
+                        <span className="plg-field__label">来源</span>
+                        <div className="plg-seg" role="radiogroup" aria-label="来源">
+                            <label className="plg-seg__item" data-active={kind === 'dir'}>
+                                <input type="radio" name="plugin-kind" className="plg-seg__input" data-testid="plugins-source-dir" checked={kind === 'dir'} onChange={() => setKind('dir')} />
+                                本地目录
+                            </label>
+                            <label className="plg-seg__item" data-active={kind === 'git'}>
+                                <input type="radio" name="plugin-kind" className="plg-seg__input" data-testid="plugins-source-git" checked={kind === 'git'} onChange={() => setKind('git')} />
+                                git URL
+                            </label>
+                            <label className="plg-seg__item" data-active={kind === 'zip'}>
+                                <input type="radio" name="plugin-kind" className="plg-seg__input" data-testid="plugins-source-zip" checked={kind === 'zip'} onChange={() => setKind('zip')} />
+                                zip 文件
+                            </label>
+                        </div>
+                    </div>
+                    <div className="plg-field">
+                        <label className="plg-field__label" htmlFor="plg-installer-source">路径 / 地址</label>
+                        <div className="plg-source-row">
+                            <input
+                                id="plg-installer-source"
+                                ref={sourceRef}
+                                className="plg-source-row__input"
+                                data-testid="plugins-source-path"
+                                value={source}
+                                placeholder={SOURCE_PLACEHOLDER[kind]}
+                                spellCheck={false}
+                                autoComplete="off"
+                                onChange={event => setSource(event.target.value)}
+                            />
+                            {kind === 'dir' ? (
+                                <button type="button" className="btn-secondary btn--sm" onClick={() => { void Promise.resolve(SelectProjectDir()).then(path => { if (path) setSource(path); }); }}>浏览</button>
+                            ) : null}
+                            {kind === 'zip' ? (
+                                <button type="button" className="btn-secondary btn--sm" onClick={() => { void Promise.resolve(SelectGoPluginZip()).then(path => { if (path) setSource(path); }); }}>浏览</button>
+                            ) : null}
+                        </div>
+                        <p className="plg-field__hint">{SOURCE_HINT[kind]}</p>
+                    </div>
+                    <div className="plg-field">
+                        <span className="plg-field__label">范围</span>
+                        <div className="plg-seg" role="radiogroup" aria-label="范围">
+                            <label className="plg-seg__item" data-active={scope === 'user'}>
+                                <input type="radio" name="plugin-scope" className="plg-seg__input" data-testid="plugins-scope-user" checked={scope === 'user'} onChange={() => setScope('user')} />
+                                用户
+                            </label>
+                            <label className="plg-seg__item" data-active={scope === 'project'} data-disabled={!projectDir || busyName}>
+                                <input type="radio" name="plugin-scope" className="plg-seg__input" data-testid="plugins-scope-project" checked={scope === 'project'} disabled={!projectDir || busyName} onChange={() => setScope('project')} />
+                                当前项目
+                            </label>
+                        </div>
+                        <p className="plg-field__hint">
+                            {scope === 'project' && projectDir
+                                ? `安装到当前项目：${projectDir}`
+                                : projectDir
+                                    ? '所有项目都可以使用用户范围的插件。'
+                                    : '「当前项目」需要先打开一个项目；用户范围始终可用。'}
+                        </p>
+                    </div>
+                </div>
+                <footer className="plg-installer__foot">
+                    {busyName ? <span className="plg-installer__note">有插件正在编译，等待编译完成后再安装。</span> : null}
+                    <div className="plg-installer__actions">
+                        <button type="button" className="btn-secondary" onClick={onClose}>取消</button>
+                        <button type="submit" className="btn-primary" data-testid="plugins-install-submit" disabled={busyName}>安装</button>
+                    </div>
+                </footer>
+            </form>
         </div>
     );
 }

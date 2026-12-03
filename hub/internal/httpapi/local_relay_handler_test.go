@@ -117,3 +117,60 @@ func TestWireLocalRelaySSHProjectsAndClosesPort22Forward(t *testing.T) {
 		t.Fatalf("relay still listed: %v", rows)
 	}
 }
+
+func TestLocalRelayHandlerRoutesLanCopy(t *testing.T) {
+	t.Setenv("MACLAW_DESKTOP_API_TOKEN", "relay-test-token")
+	old := localRelay
+	localRelay = &localrelay.Broker{}
+	defer func() { localRelay = old }()
+	h := PostLocalRelayHandler(nil)
+
+	home := t.TempDir()
+	dialed := make(chan string, 1)
+	agent := &localrelay.Agent{
+		Home: home,
+		Load: func() localrelay.Settings {
+			s := localrelay.DefaultSettings(home)
+			s.Permission = localrelay.PermissionFull
+			return s
+		},
+		Dial: func(ctx context.Context, addr string) (net.Conn, error) {
+			dialed <- addr
+			return nil, context.Canceled
+		},
+	}
+	hubSide, guiSide := net.Pipe()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go agent.ServeGUI(ctx, guiSide)
+	go localRelay.Attach(ctx, localRelayKey("t1", "u1"), "m1", hubSide)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if on, _, _ := localRelay.Online(localRelayKey("t1", "u1")); on {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("link did not come up")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	out := postRelay(t, h, map[string]any{
+		"tenant_id": "t1", "user_id": "u1", "instance_id": "bot-a", "op": "lan_copy",
+		"host": "192.0.2.9", "port": 2222, "user": "tester", "password": "secret-password",
+		"remote_path": "/home/tester/report.txt", "path": "", "name": "report.txt",
+	})
+	select {
+	case got := <-dialed:
+		if got != "192.0.2.9:2222" {
+			t.Fatalf("dialed %q", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("lan_copy never reached the GUI dialer")
+	}
+	if out["ok"] != false || out["code"] == localrelay.CodeInvalid {
+		t.Fatalf("lan_copy route: %v", out)
+	}
+	if text, _ := out["error"].(string); bytes.Contains([]byte(text), []byte("secret-password")) {
+		t.Fatalf("password leaked in relay error: %v", out)
+	}
+}

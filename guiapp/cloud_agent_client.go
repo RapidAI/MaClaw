@@ -12,6 +12,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/kimicode"
+	"github.com/RapidAI/CodeClaw/corelib/minimaxcode"
 	"github.com/RapidAI/CodeClaw/corelib/oauth"
 )
 
@@ -112,12 +113,16 @@ func (a *App) cloudAgentDefaultLLM() (CloudLLMSet, bool) {
 		return CloudLLMSet{}, false
 	}
 	authType := strings.TrimSpace(provider.AuthType)
-	// Only Kimi Code's srv-side rotation is implemented. Do not spread other
-	// providers' long-lived refresh tokens to the srv: they keep refreshing
-	// on this desktop.
+	// Kimi Code's srv can rotate its own refresh token. MiniMax Code's
+	// refresh token is single-use, so only the access deadline is pushed
+	// and this desktop keeps the refresh token. Every other provider's
+	// refresh token stays here too.
 	refreshToken, tokenExpiresAt := "", int64(0)
-	if kimicode.Matches(corelib.MaclawLLMConfig{ProviderName: provider.Name, URL: provider.URL, AuthType: authType}) {
+	login := corelib.MaclawLLMConfig{ProviderName: provider.Name, URL: provider.URL, AuthType: authType}
+	if kimicode.Matches(login) {
 		refreshToken, tokenExpiresAt = strings.TrimSpace(provider.RefreshToken), provider.TokenExpiresAt
+	} else if minimaxcode.Matches(login) {
+		tokenExpiresAt = provider.TokenExpiresAt
 	}
 	return CloudLLMSet{
 		URL:             provider.URL,

@@ -3,7 +3,7 @@ import { ImportCodexAuth } from '../../../wailsjs/go/main/App';
 import { ClipboardSetText } from '../../../wailsjs/runtime';
 import { colors } from './styles';
 import { labelStyle, type LLMProvider } from './LLMConfigPanelShared';
-import { isKimiCodeProvider, isLobsterAIProvider, isQoderProvider, isTraeProvider, isWorkBuddyProvider } from './providerLogos';
+import { isKimiCodeProvider, isLobsterAIProvider, isMiniMaxCodeProvider, isQoderProvider, isTraeProvider, isWorkBuddyProvider } from './providerLogos';
 
 type Translate = (en: string, zhHans: string, zhHant?: string) => string;
 
@@ -24,6 +24,7 @@ function oauthSignInLabel(name: string, t: Translate): string {
     if (name === 'Devin') return t('Sign in with Devin', '\u4f7f\u7528 Devin \u8d26\u53f7\u767b\u5f55');
     if (isWorkBuddyProvider(name)) return t('Sign in with WorkBuddy', '\u4f7f\u7528 WorkBuddy \u8d26\u53f7\u767b\u5f55');
     if (isKimiCodeProvider(name)) return t('Sign in with Kimi Code', '\u4f7f\u7528 Kimi Code \u8d26\u53f7\u767b\u5f55');
+    if (isMiniMaxCodeProvider(name)) return t('Sign in with MiniMax Code', '\u4f7f\u7528 MiniMax Code \u8d26\u53f7\u767b\u5f55');
     if (isQoderProvider(name)) return t('Sign in with Qoder', '\u4f7f\u7528 Qoder \u8d26\u53f7\u767b\u5f55');
     if (isTraeProvider(name)) return t('Sign in with Trae', '\u4f7f\u7528 Trae \u8d26\u53f7\u767b\u5f55');
     if (isLobsterAIProvider(name)) return t('Sign in with LobsterAI', '\u4f7f\u7528 LobsterAI \u8d26\u53f7\u767b\u5f55');

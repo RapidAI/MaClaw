@@ -140,7 +140,7 @@ func TestPublishRecordFactsOnly(t *testing.T) {
 	}{
 		{desktopPublishRecord{State: browser.PublishLive, URL: "https://a/p/1"}, "published", "final_answer"},
 		{desktopPublishRecord{State: browser.PublishLiveIncomplete, URL: "https://a/p/1", Missing: "picture 7"}, "live_incomplete", "final_answer"},
-		{desktopPublishRecord{State: browser.PublishSubmitted}, "submitted_unconfirmed", "final_answer"},
+		{desktopPublishRecord{State: browser.PublishSubmitted}, "submitted_unconfirmed", "check_posted,retry_unconfirmed_after_negative_check,final_answer"},
 		{desktopPublishRecord{State: browser.PublishDraftOnly}, "draft_only", "publish"},
 		{desktopPublishRecord{State: browser.PublishNotSubmitted}, "not_submitted", "publish"},
 		{desktopPublishRecord{State: browser.PublishNotSubmitted, Notice: "实名认证"}, "not_submitted", "final_answer"},

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { confirmDesktopBotDeliveryIfPersisted, handleDesktopBotReport, handleDesktopBotResult } from './desktopBotResultStore';
-import { saveBotMessages, messagesForBot, resetDesktopBotTranscriptMemoryForTest, type DesktopBotMessage } from './desktopBots';
+import { saveBotMessages, messagesForBot, messageNeedsComputerTakeover, resetDesktopBotTranscriptMemoryForTest, type DesktopBotMessage } from './desktopBots';
 
 const speak = vi.hoisted(() => ({ fn: vi.fn((..._args: unknown[]) => Promise.resolve()) }));
 const ack = vi.hoisted(() => ({ fn: vi.fn((..._args: unknown[]) => Promise.resolve()) }));
@@ -70,6 +70,96 @@ describe('desktop bot voice readback', () => {
     });
 });
 
+
+describe('structured takeover bit', () => {
+    it('keeps the server takeover bit on the settled row', () => {
+        // MaClawSrv marks the assistant message metadata ask_user_takeover.
+        // The reply wording carries no keyword here, so only the bit can tell
+        // the client that a person has to take over the desktop.
+        saveBotMessages('alice', 'bot_1', [pendingReply('desktop-bot-takeover-1')]);
+        handleDesktopBotResult({
+            request_id: 'desktop-bot-takeover-1',
+            session_key: 'alice:bot_1',
+            send_to_user: '流程已经走到最后一步了。',
+            text: '流程已经走到最后一步了。',
+            run_id: 'run_takeover_1',
+            ask_user_takeover: '1',
+        });
+        const row = messagesForBot('alice', 'bot_1')[0];
+        expect(row?.takeover).toBe(true);
+        expect(messageNeedsComputerTakeover(row as DesktopBotMessage)).toBe(true);
+    });
+
+    it('reads the bit from the desktop field and from the ask it rides on', () => {
+        saveBotMessages('alice', 'bot_1', [pendingReply('desktop-bot-takeover-2')]);
+        handleDesktopBotResult({
+            request_id: 'desktop-bot-takeover-2',
+            session_key: 'alice:bot_1',
+            send_to_user: '需要你选一个平台。',
+            text: '需要你选一个平台。',
+            run_id: 'run_takeover_2',
+            desktop_ask_user_takeover: true,
+            ask_user_question: '选哪个平台发布？',
+        });
+        const row = messagesForBot('alice', 'bot_1')[0];
+        expect(row?.takeover).toBe(true);
+        expect(row?.askUser?.takeover).toBe(true);
+        expect(messageNeedsComputerTakeover(row as DesktopBotMessage)).toBe(true);
+    });
+
+    it('leaves a reply without the bit alone', () => {
+        saveBotMessages('alice', 'bot_1', [pendingReply('desktop-bot-takeover-3')]);
+        handleDesktopBotResult({
+            request_id: 'desktop-bot-takeover-3',
+            session_key: 'alice:bot_1',
+            send_to_user: '已经处理完了。',
+            text: '已经处理完了。',
+            run_id: 'run_takeover_3',
+        });
+        const row = messagesForBot('alice', 'bot_1')[0];
+        expect(row?.takeover).toBeUndefined();
+        expect(messageNeedsComputerTakeover(row as DesktopBotMessage)).toBe(false);
+    });
+});
+
+describe('continuation results without a pending bubble', () => {
+    it('appends a payment handoff with its metadata instead of dropping it', () => {
+        // The continuation's admission settles when the run resumes, so its
+        // later pause arrives with no pending row. Before the fallback this
+        // result was dropped entirely: no takeover button, no summary
+        // (2026-12-04).
+        saveBotMessages('alice', 'bot_1', []);
+        handleDesktopBotResult({
+            request_id: 'desktop-bot-cont-1',
+            session_key: 'alice:bot_1',
+            send_to_user: '这一步是支付。请先点「人类接管」。',
+            text: '这一步是支付。请先点「人类接管」。',
+            run_id: 'run_cont_1',
+            attention_reason: 'payment_confirm',
+            novnc_url: 'http://hub.example/handoff/vnc.html',
+        });
+        const rows = messagesForBot('alice', 'bot_1');
+        expect(rows.length).toBe(1);
+        expect(rows[0]?.attentionReason).toBe('payment_confirm');
+        expect(rows[0]?.content).toContain('人类接管');
+    });
+
+    it('appends the final summary of a continuation too, once per run', () => {
+        saveBotMessages('alice', 'bot_1', []);
+        const payload = {
+            request_id: 'desktop-bot-cont-2',
+            session_key: 'alice:bot_1',
+            send_to_user: '买好了，金银花茶一瓶，¥4.40。',
+            text: '买好了，金银花茶一瓶，¥4.40。',
+            run_id: 'run_cont_2',
+        };
+        handleDesktopBotResult(payload);
+        handleDesktopBotResult(payload);
+        const rows = messagesForBot('alice', 'bot_1');
+        expect(rows.length).toBe(1);
+        expect(rows[0]?.content).toContain('买好了');
+    });
+});
 
 describe('desktop bot delivery correlation and acknowledgement', () => {
     it('settles the exact client message id and acks after the transcript write', () => {
@@ -147,10 +237,14 @@ describe('desktop bot delivery correlation and acknowledgement', () => {
             run_id: 'run_other',
         });
         const rows = messagesForBot('alice', 'bot_1');
-        expect(rows).toHaveLength(1);
+        // The unrelated pending bubble stays untouched; the orphan result is
+        // appended as its own row rather than dropped (a dropped continuation
+        // outcome lost payment handoffs and summaries, 2026-12-04).
+        expect(rows).toHaveLength(2);
         expect(rows[0]?.pending).toBe(true);
         expect(rows[0]?.content).toBe('');
-        expect(ack.fn).not.toHaveBeenCalled();
+        expect(rows[1]?.content).toBe('另一个任务好了。');
+        expect(rows[1]?.pending).toBeFalsy();
     });
 
     it('defers a failed direct result ack until the post-listener transcript check', async () => {

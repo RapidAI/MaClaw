@@ -23,6 +23,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/configfile"
 	"github.com/RapidAI/CodeClaw/corelib/llm"
 	"github.com/RapidAI/CodeClaw/corelib/lobsterai"
+	"github.com/RapidAI/CodeClaw/corelib/minimaxcode"
 	"github.com/RapidAI/CodeClaw/corelib/oauth"
 	"github.com/RapidAI/CodeClaw/corelib/qoder"
 	"github.com/RapidAI/CodeClaw/corelib/trae"
@@ -6151,6 +6152,64 @@ func TestDefaultMaclawLLMProviders(t *testing.T) {
 	}
 	if !providers[n-1].IsCustom {
 		t.Errorf("providers[%d] (%s) IsCustom = false, want true", n-1, providers[n-1].Name)
+	}
+}
+
+func TestDefaultProvidersIncludeMiniMaxCode(t *testing.T) {
+	providers := defaultMaclawLLMProviders()
+	api, ok := findProviderByName(providers, "MiniMax")
+	if !ok {
+		t.Fatal("providers missing the API-key MiniMax row")
+	}
+	if api.AuthType == "oauth" || api.URL != "https://api.minimaxi.com/v1" || api.ContextLength != 110000 {
+		t.Fatalf("API-key MiniMax = %#v", api)
+	}
+	cn, ok := findProviderByName(providers, minimaxcode.NameCN)
+	if !ok {
+		t.Fatal("providers missing MiniMax Code")
+	}
+	if cn.AuthType != "oauth" || cn.Protocol != "anthropic" || cn.URL != minimaxcode.APIBaseCN ||
+		cn.Model != minimaxcode.DefaultModel || cn.ContextLength != minimaxcode.ContextLength {
+		t.Fatalf("MiniMax Code = %#v", cn)
+	}
+	if len(cn.Models) == 0 || cn.Models[0] != minimaxcode.DefaultModel {
+		t.Fatalf("MiniMax Code models = %#v", cn.Models)
+	}
+	global, ok := findProviderByName(providers, minimaxcode.NameGlobal)
+	if !ok {
+		t.Fatal("providers missing MiniMax Code 国际版")
+	}
+	if global.AuthType != "oauth" || global.Protocol != "anthropic" || global.URL != minimaxcode.APIBaseGlobal {
+		t.Fatalf("MiniMax Code 国际版 = %#v", global)
+	}
+	if credentialStoreProviderID(api) != "" {
+		t.Fatalf("API-key MiniMax store id = %q", credentialStoreProviderID(api))
+	}
+	if credentialStoreProviderID(cn) != minimaxcode.StoreIDCN || credentialStoreProviderID(global) != minimaxcode.StoreIDGlobal {
+		t.Fatalf("store ids = %q %q", credentialStoreProviderID(cn), credentialStoreProviderID(global))
+	}
+}
+
+func TestNormalizeMiniMaxCodeProviderRestoresOAuthWithoutClobberingModel(t *testing.T) {
+	defaults := minimaxCodeProvider(minimaxcode.CN())
+	got := normalizeMiniMaxCodeProvider(corelib.MaclawLLMProvider{
+		Name:          minimaxcode.NameCN,
+		Model:         "MiniMax-M3",
+		WireAPI:       "responses",
+		Protocol:      "openai",
+		AgentType:     "claude code 2.0",
+		ContextLength: 128000,
+		Models:        []string{"MiniMax-M3"},
+	}, defaults)
+	if got.AuthType != "oauth" || got.Protocol != "anthropic" || got.WireAPI != "" || got.AgentType != "" || got.URL != minimaxcode.APIBaseCN {
+		t.Fatalf("normalized = %#v", got)
+	}
+	if got.Model != "MiniMax-M3" || got.ContextLength != 128000 || len(got.Models) != 1 {
+		t.Fatalf("explicit model/context changed: %#v", got)
+	}
+	empty := normalizeMiniMaxCodeProvider(corelib.MaclawLLMProvider{Name: minimaxcode.NameGlobal}, minimaxCodeProvider(minimaxcode.Global()))
+	if empty.Model != minimaxcode.DefaultModel || empty.ContextLength != minimaxcode.ContextLength || empty.URL != minimaxcode.APIBaseGlobal || len(empty.Models) != 3 {
+		t.Fatalf("empty provider = %#v", empty)
 	}
 }
 

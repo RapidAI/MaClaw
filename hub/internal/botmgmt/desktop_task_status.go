@@ -379,9 +379,16 @@ func (s *Service) PendingDesktopDeliveries(ctx context.Context, tenantID, userID
 	if s == nil {
 		return nil, ErrSettingsUnavailable
 	}
-	if _, err := s.loadForUser(ctx, tenantID, userID); err != nil {
+	rec, err := s.loadForUser(ctx, tenantID, userID)
+	if err != nil {
 		return nil, err
 	}
+	// A finished run this Hub never admitted still has a result nobody read:
+	// the turn ended by asking the person to take over the desktop, and no
+	// admit state ever carried it to a client. The probe fills that gap. It
+	// never fails this list: an unreachable MaClawSrv only means the known
+	// deliveries are returned without the new ones.
+	s.reconcileUnadmittedDesktopRuns(ctx, tenantID, userID, rec)
 	s.mu.Lock()
 	s.ensureDesktopHydrated(tenantID)
 	prefix := desktopTenantPrefix(tenantID) + strings.TrimSpace(userID) + "\x00"

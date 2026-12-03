@@ -299,7 +299,11 @@ func TestDelegateConfirmIsStampedForTheGUI(t *testing.T) {
 		{"安装 vscode", "none"},
 		{"please install evince", "none"},
 		{"删除旧订单", "confirm"},
-		{"卸载重装网盘客户端", "confirm"},
+		// Uninstalling the tested app is part of the install workflow inside
+		// the receiver's own cloud desktop: a re-signed APK cannot install
+		// over the old signature without it.
+		{"卸载重装网盘客户端", "none"},
+		{"please adb uninstall com.maclaw.tipcalc then install", "none"},
 		{"付款下单", "confirm"},
 		{"不要删除这些文件", "none"},
 		{"打开示例网站", "none"},

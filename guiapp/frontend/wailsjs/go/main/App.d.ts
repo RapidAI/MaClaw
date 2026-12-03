@@ -161,6 +161,8 @@ export function CancelGitHubOAuth():Promise<void>;
 
 export function CancelKimiCodeOAuth():Promise<void>;
 
+export function CancelMiniMaxCodeOAuth():Promise<void>;
+
 export function CancelQoderOAuth():Promise<void>;
 export function CancelTraeOAuth():Promise<void>;
 export function CancelLobsterAIOAuth():Promise<void>;
@@ -3052,6 +3054,8 @@ export function StartCodeGenProviderSSOEmbedded():Promise<main.CodeGenSSOEmbedde
 
 export function StartKimiCodeOAuth():Promise<{user_code:string; verification_uri:string; verification_uri_complete:string; browser_opened:boolean}>;
 
+export function StartMiniMaxCodeOAuth(arg1:string):Promise<{user_code:string; verification_uri:string; verification_uri_complete:string; browser_opened:boolean}>;
+
 export function StartQoderOAuth(arg1:string):Promise<{auth_url:string; browser_opened:boolean}>;
 export function StartTraeOAuth(arg1:string):Promise<{auth_url:string; browser_opened:boolean}>;
 export function StartLobsterAIOAuth():Promise<{auth_url:string; browser_opened:boolean}>;
@@ -3313,6 +3317,8 @@ export function WaitCodeGenSSOResult():Promise<main.CodeGenSSOInfo>;
 
 export function WaitKimiCodeOAuth():Promise<string>;
 
+export function WaitMiniMaxCodeOAuth():Promise<string>;
+
 export function WaitQoderOAuth():Promise<string>;
 export function WaitTraeOAuth():Promise<string>;
 export function WaitLobsterAIOAuth():Promise<string>;
@@ -3443,7 +3449,7 @@ export function RollbackDesktopBotStyle(arg1:string,arg2:number):Promise<{bot_id
 
 export function GetBotCollabFeatures():Promise<{assignments:boolean,peer_review:boolean,say:boolean,rooms:boolean}>;
 
-export function ListBotSaid(arg1:string):Promise<Array<{id:string,from:string,target:string,kind:string,message_kind?:string,text:string,created_at:string,files?:Array<{name:string,mime?:string,size:number,sha256:string}>}>>;
+export function ListBotSaid(arg1:string):Promise<Array<{id:string,from:string,target:string,kind:string,message_kind?:string,text:string,created_at:string,key?:string,files?:Array<{name:string,mime?:string,size:number,sha256:string}>}>>;
 
 export function ListBotAssignments():Promise<Array<{id:string,owner_bot:string,target_bot:string,task:string,state:string,parent_id?:string,created_at:string,last_report?:string,artifacts?:Array<string>,open_question?:string,review?:string,review_note?:string,reviewer?:string}>>;
 

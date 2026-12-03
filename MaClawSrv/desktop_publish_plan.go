@@ -44,7 +44,8 @@ var desktopPublishPlan = map[desktopPublishPhase]struct {
 		"call action=open_screen once, then read pages as text (probe/script/fetch with bash), prepare the title, the full body with [[img:N]] anchors and the picture files in this run's scratch folder ($TMPDIR in bash), then call action=publish"},
 	phaseCompose: {allow("bash", "job_status", "job_list", "file_read", "file_write", "file_edit", "file_list", "navigate", "probe", "request_takeover", "publish", "app_open", "open_screen"),
 		"if the screen is closed, call action=open_screen once. The editor is open: put everything in with action=publish (title=, body=, files=, verify_url=); it uploads, fills, submits and reads the post back"},
-	phaseSubmitted:  {allow(), "the submit was clicked but publish found no sign of the post, not even in the post list: the run is over; answer that it was submitted but not confirmed, do not publish again"},
+	phaseSubmitted: {allow("probe", "navigate", "open_screen", "wait", "publish"),
+		"the submit was clicked but not confirmed: first use action=publish with check_posted=true and verify_url for a read-only list check. Only after that negative check may one repair retry use retry_unconfirmed=true; to continue another requested site, pass that site's editor_url explicitly. Never report the post as published without proof"},
 	phaseLive:       {allow(), "the post is published and verified: give the final answer now with the link"},
 	phaseIncomplete: {allow(), "the post is live but incomplete: give the final answer now with the link and say exactly what is missing"},
 }
@@ -106,6 +107,9 @@ func desktopPublishPlanCheck(phase desktopPublishPhase, action string, args map[
 	}
 	if !pl.allowed[action] {
 		return desktopPlanRefusal(phase, action)
+	}
+	if phase == phaseSubmitted && action == "publish" && !desktopArgBool(args, "check_posted") && !desktopArgBool(args, "retry_unconfirmed") && desktopArg(args, "editor_url") == "" && desktopArg(args, "draft_url") == "" {
+		return desktopPlanRefusal(phase, "blind publish retry")
 	}
 	if action == "script" || action == "click" {
 		t := desktopArgsText(args)

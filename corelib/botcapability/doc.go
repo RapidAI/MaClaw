@@ -28,6 +28,13 @@ const (
 	maxEnvRunes   = 4000
 )
 
+// BuiltinHostID is the person's own MaClaw MCP host. It is not stored as an
+// MCP server. While it is on, bots reach it with local_task. MBot settings
+// can turn that row off; the row stays on screen and the configuration is
+// not deleted. The tools-page switch is the listener, and it is separate
+// from this row.
+const BuiltinHostID = "maclaw"
+
 // Server is one MCP server the bots may call.
 // Transport "http" is called from the cloud and may carry a secret.
 // Transport "stdio" is a command run in the account's cloud desktop. Env is
@@ -54,9 +61,13 @@ type Skill struct {
 }
 
 // Document is the account-wide set.
+// BuiltinDisabled turns the person's MaClaw host off for every bot. The
+// settings row stays, unchecked. Nothing is deleted, and the host is still
+// not stored as an http or stdio server.
 type Document struct {
-	MCP    []Server `json:"mcp,omitempty"`
-	Skills []Skill  `json:"skills,omitempty"`
+	MCP             []Server `json:"mcp,omitempty"`
+	Skills          []Skill  `json:"skills,omitempty"`
+	BuiltinDisabled bool     `json:"builtin_disabled,omitempty"`
 }
 
 // Update is one settings change. A blank auth secret or header value on an
@@ -80,6 +91,9 @@ type ServerView struct {
 	Args      []string `json:"args,omitempty"`
 	Disabled  bool     `json:"disabled,omitempty"`
 	SecretSet bool     `json:"secret_set,omitempty"`
+	// Builtin is the person's MaClaw host. The settings screen shows it, can
+	// turn it off, and does not offer delete. It is not a stored account server.
+	Builtin bool `json:"builtin,omitempty"`
 }
 
 // SkillView is one skill without its body.
@@ -90,14 +104,17 @@ type SkillView struct {
 
 // View is what the settings screen and a GET return.
 type View struct {
-	MCP     []ServerView `json:"mcp"`
-	Skills  []SkillView  `json:"skills"`
-	Warning string       `json:"warning,omitempty"`
+	MCP             []ServerView `json:"mcp"`
+	Skills          []SkillView  `json:"skills"`
+	Warning         string       `json:"warning,omitempty"`
+	BuiltinDisabled bool         `json:"builtin_disabled,omitempty"`
 }
 
-// Empty reports a document with nothing enabled or stored.
+// Empty reports a document with nothing stored. A turned-off built-in host
+// is stored state: the bots must be told it is off, so the push keeps the
+// document instead of deleting the account's capability config.
 func (d Document) Empty() bool {
-	return len(d.MCP) == 0 && len(d.Skills) == 0
+	return !d.BuiltinDisabled && len(d.MCP) == 0 && len(d.Skills) == 0
 }
 
 // Parse reads a stored document. Invalid JSON is an error. Nil is empty.
@@ -125,7 +142,7 @@ func Stamp(doc Document) string {
 
 // ViewOf is the redacted form.
 func ViewOf(doc Document) View {
-	out := View{MCP: []ServerView{}, Skills: []SkillView{}}
+	out := View{MCP: []ServerView{}, Skills: []SkillView{}, BuiltinDisabled: doc.builtinHostOff()}
 	for _, s := range doc.MCP {
 		out.MCP = append(out.MCP, ServerView{
 			ID: s.ID, Name: s.Name, Transport: s.Transport, URL: s.URL,
@@ -158,18 +175,28 @@ func secretSet(s Server) bool {
 
 // Normalize checks one document and returns a copy safe to store.
 func Normalize(doc Document) (Document, error) {
-	if len(doc.MCP) > maxServers {
-		return Document{}, fmt.Errorf("at most %d MCP servers", maxServers)
-	}
 	if len(doc.Skills) > maxSkills {
 		return Document{}, fmt.Errorf("at most %d skills", maxSkills)
 	}
-	out := Document{}
+	out := Document{BuiltinDisabled: doc.BuiltinDisabled}
+	kept, folded := withoutBuiltinServers(doc.MCP)
+	if folded {
+		out.BuiltinDisabled = true
+	}
+	if len(kept) > maxServers {
+		return Document{}, fmt.Errorf("at most %d MCP servers", maxServers)
+	}
 	seenMCP := map[string]bool{}
-	for _, s := range doc.MCP {
+	for _, s := range kept {
 		next, err := cleanServer(s)
 		if err != nil {
 			return Document{}, err
+		}
+		if reservedBuiltinServer(next) {
+			if next.Disabled {
+				out.BuiltinDisabled = true
+			}
+			continue
 		}
 		if seenMCP[next.ID] {
 			return Document{}, fmt.Errorf("duplicate MCP id %s", next.ID)
@@ -193,12 +220,110 @@ func Normalize(doc Document) (Document, error) {
 	return out, nil
 }
 
+// IsBuiltinHostID reports the reserved id of the person's MaClaw MCP host.
+func IsBuiltinHostID(id string) bool {
+	return strings.EqualFold(strings.TrimSpace(id), BuiltinHostID)
+}
+
+// BuiltinHostView is the settings row for that host. It is not written into
+// the stored document. Disabled is filled by WithBuiltinHost.
+func BuiltinHostView() ServerView {
+	return ServerView{ID: BuiltinHostID, Name: "MaClaw", Transport: "builtin", Builtin: true}
+}
+
+// WithBuiltinHost puts that row first. A stored server that reused the
+// reserved id is hidden behind it. Disabled follows the account switch, and
+// a second wrap keeps that switch instead of turning the row back on.
+func WithBuiltinHost(v View) View {
+	disabled := v.BuiltinDisabled
+	for _, s := range v.MCP {
+		if (s.Builtin || IsBuiltinHostID(s.ID)) && s.Disabled {
+			disabled = true
+		}
+	}
+	if v.Skills == nil {
+		v.Skills = []SkillView{}
+	}
+	row := BuiltinHostView()
+	row.Disabled = disabled
+	out := make([]ServerView, 0, len(v.MCP)+1)
+	out = append(out, row)
+	for _, s := range v.MCP {
+		if s.Builtin || IsBuiltinHostID(s.ID) {
+			continue
+		}
+		out = append(out, s)
+	}
+	v.MCP = out
+	v.BuiltinDisabled = disabled
+	return v
+}
+
+// builtinHostOff reports that bots should not see the person's MaClaw host.
+// A legacy stored row with this id and Disabled set counts too, so an old
+// document hides the host before the next save strips that row.
+func (d Document) builtinHostOff() bool {
+	if d.BuiltinDisabled {
+		return true
+	}
+	for _, s := range d.MCP {
+		if s.Disabled && (IsBuiltinHostID(s.ID) || reservedBuiltinServer(s)) {
+			return true
+		}
+	}
+	return false
+}
+
+// reservedBuiltinServer is a row that would be stored under the built-in id.
+// The display name "MaClaw" is not reserved; only the id maclaw is.
+func reservedBuiltinServer(s Server) bool {
+	if IsBuiltinHostID(s.ID) {
+		return true
+	}
+	return IsBuiltinHostID(idFor(s.ID, s.Name))
+}
+
+// withoutBuiltinServers drops rows that used the reserved id. folded is true
+// when one of those rows was turned off, so that choice is not lost.
+func withoutBuiltinServers(servers []Server) (kept []Server, folded bool) {
+	dropped := false
+	for _, s := range servers {
+		if !reservedBuiltinServer(s) {
+			continue
+		}
+		dropped = true
+		if s.Disabled {
+			folded = true
+		}
+	}
+	if !dropped {
+		return servers, false
+	}
+	kept = make([]Server, 0, len(servers))
+	for _, s := range servers {
+		if reservedBuiltinServer(s) {
+			continue
+		}
+		kept = append(kept, s)
+	}
+	return kept, folded
+}
+
 // Apply merges one settings change into doc. Blank secrets keep the previous
-// value for the same id.
+// value for the same id. Replacing or deleting the built-in MaClaw host is
+// refused. Turning it off sets BuiltinDisabled and does not store a server.
 func Apply(doc Document, up Update) (Document, error) {
+	if err := rejectBuiltinHostChange(up); err != nil {
+		return Document{}, err
+	}
 	next := doc
 	next.MCP = append([]Server(nil), doc.MCP...)
 	next.Skills = append([]Skill(nil), doc.Skills...)
+	kept, folded := withoutBuiltinServers(next.MCP)
+	next.MCP = kept
+	if folded {
+		next.BuiltinDisabled = true
+	}
 	byID := map[string]int{}
 	for i, s := range next.MCP {
 		byID[s.ID] = i
@@ -235,6 +360,10 @@ func Apply(doc Document, up Update) (Document, error) {
 	}
 	for id, disabled := range up.SetDisabled {
 		id = strings.TrimSpace(id)
+		if IsBuiltinHostID(id) {
+			next.BuiltinDisabled = disabled
+			continue
+		}
 		for i := range next.MCP {
 			if next.MCP[i].ID == id {
 				next.MCP[i].Disabled = disabled
@@ -278,6 +407,21 @@ func Apply(doc Document, up Update) (Document, error) {
 		next.Skills = kept
 	}
 	return Normalize(next)
+}
+
+func rejectBuiltinHostChange(up Update) error {
+	for _, s := range up.UpsertMCP {
+		id := idFor(s.ID, s.Name)
+		if IsBuiltinHostID(id) || IsBuiltinHostID(s.ID) {
+			return fmt.Errorf("MCP %s is built in and cannot be changed", BuiltinHostID)
+		}
+	}
+	for _, id := range up.RemoveMCP {
+		if IsBuiltinHostID(id) {
+			return fmt.Errorf("MCP %s is built in and cannot be removed", BuiltinHostID)
+		}
+	}
+	return nil
 }
 
 func mergeSecret(prev, next Server) Server {
@@ -475,19 +619,24 @@ func oneLine(s string) string {
 // Catalog is the text a bot reads with action=cap_list.
 func Catalog(doc Document) string {
 	var b strings.Builder
-	n := 0
+	var lines []string
+	if !doc.builtinHostOff() {
+		lines = append(lines, "- MaClaw (builtin, cannot be removed). This is the person's own MaClaw MCP host. Call it with local_task. Do not use action=cap_mcp for it, and do not say it is missing. The switch is 工具 → MCP 服务器 in the MaClaw app.")
+	}
 	for _, s := range doc.MCP {
-		if s.Disabled {
+		if s.Disabled || IsBuiltinHostID(s.ID) || reservedBuiltinServer(s) {
 			continue
 		}
-		if n == 0 {
-			b.WriteString("MCP servers:\n")
-		}
-		n++
-		fmt.Fprintf(&b, "- %s (%s). Call with action=cap_mcp mcp_server=%s\n", oneLine(s.Name), s.Transport, s.ID)
+		lines = append(lines, fmt.Sprintf("- %s (%s). Call with action=cap_mcp mcp_server=%s", oneLine(s.Name), s.Transport, s.ID))
 	}
-	if n == 0 {
+	if len(lines) == 0 {
 		b.WriteString("MCP servers: none.\n")
+	} else {
+		b.WriteString("MCP servers:\n")
+		for _, line := range lines {
+			b.WriteString(line)
+			b.WriteByte('\n')
+		}
 	}
 	if len(doc.Skills) == 0 {
 		b.WriteString("Skills: none.")
@@ -510,6 +659,12 @@ func LookupMCP(doc Document, ref string) (Server, error) {
 	ref = strings.TrimSpace(ref)
 	if ref == "" {
 		return Server{}, fmt.Errorf("mcp_server is required")
+	}
+	if IsBuiltinHostID(ref) {
+		if doc.builtinHostOff() {
+			return Server{}, fmt.Errorf("MCP %s is turned off", BuiltinHostID)
+		}
+		return Server{}, fmt.Errorf("MCP %s is the person's built-in MaClaw host. Call it with local_task, not action=cap_mcp", BuiltinHostID)
 	}
 	var found *Server
 	for i := range doc.MCP {

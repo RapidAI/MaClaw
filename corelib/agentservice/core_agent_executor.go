@@ -52,6 +52,11 @@ const (
 	metaAskUserInputType   = "ask_user_input_type"
 	metaAskUserOptionsJSON = "ask_user_options_json"
 	metaAskUserSecretName  = "ask_user_secret_name"
+	// metaAskUserTakeover marks an ask only a person can finish on the shared
+	// computer (a payment, a login, a captcha). It travels as a bit, not as
+	// a sentence: a client that matches the prose loses the handoff the
+	// moment the wording changes.
+	metaAskUserTakeover = "ask_user_takeover"
 	// metaPartialResult marks an assistant message assembled from a run that
 	// ended in an error. The text is real output from earlier rounds, not a
 	// summary of the failure, so the reader can see how far the run got.
@@ -1046,6 +1051,9 @@ func (e *CoreAgentExecutor) executeDirectWithRuntimeBinding(ctx context.Context,
 		if name := strings.TrimSpace(result.AskUser.SecretName); name != "" {
 			metadata[metaAskUserSecretName] = name
 		}
+	}
+	if result.AskUser != nil && result.AskUser.Takeover {
+		metadata[metaAskUserTakeover] = "1"
 	}
 	if handle, err := cb.issueTaskContinuationHandle(); err == nil && handle != "" {
 		metadata["task_continuation_handle"] = handle
@@ -2837,11 +2845,18 @@ func (c *coreAgentCallbacks) executeToolCallLegacy(name, argsJSON, callID string
 	// "[system rejected]" tool results is undiagnosable from the log alone
 	// (2026-12-03 online-help turn: four schema rejections were only visible
 	// in the semantic execution store). One failure line per call closes that
-	// gap. Result TEXT is never logged — it carries user content; outcome and
-	// length are the diagnostic signal, same convention as content_chars.
+	// gap. Failure text is logged bounded to 160 chars (owner decision
+	// 2026-12-04): failure outcomes are overwhelmingly system-generated
+	// rejection strings, and a bytes-only line cannot distinguish eight
+	// different rejections of identical length; successful results — which
+	// do carry user content — are still never logged.
 	defer func() {
 		if result.Outcome != "" && result.Outcome != agent.ToolExecutionOutcomeOK {
-			log.Printf("[tool-call] fail name=%q outcome=%s bytes=%d", name, result.Outcome, len(result.Result))
+			snippet := strings.Join(strings.Fields(result.Result), " ")
+			if len(snippet) > 160 {
+				snippet = snippet[:160]
+			}
+			log.Printf("[tool-call] fail name=%q outcome=%s bytes=%d text=%q", name, result.Outcome, len(result.Result), snippet)
 		}
 	}()
 	name, argsJSON, _ = agentruntime.CanonicalizeToolCallJSON(name, argsJSON)

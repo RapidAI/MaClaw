@@ -627,8 +627,24 @@ describe('desktop bots', () => {
         expect(messageNeedsComputerTakeover({ content: '笔记配图使用了二维码。' })).toBe(false);
         expect(messageNeedsComputerTakeover({ content: '我理解你要做今天的摘要并发到知乎。需要你确认知乎账号是否已登录吗？' })).toBe(false);
         expect(messageNeedsComputerTakeover({ content: '登录失败', failed: true, userControl: true })).toBe(false);
-        expect(messageNeedsComputerTakeover({ content: '这一步是支付。请先点「接管电脑」完成支付。', userControl: false, attentionReason: '', handoffResolved: true })).toBe(false);
-        expect(messageNeedsComputerTakeover({ content: '这一步是支付。请先点「接管电脑」完成支付。', handoffUrl: 'http://hub.example/handoff/vnc.html', userControl: false, attentionReason: '' })).toBe(false);
+        expect(messageNeedsComputerTakeover({ content: '这一步是支付。请在桌面面板点「人类接管」完成支付。', userControl: false, attentionReason: '', handoffResolved: true })).toBe(false);
+        expect(messageNeedsComputerTakeover({ content: '这一步是支付。请在桌面面板点「人类接管」完成支付。', handoffUrl: 'http://hub.example/handoff/vnc.html', userControl: false, attentionReason: '' })).toBe(false);
+    });
+
+    it('trusts the structured takeover bit instead of the reply wording', () => {
+        // The server says this turn needs a person on the computer. The reply
+        // text carries no keyword at all, and the client must still act on it.
+        expect(messageNeedsComputerTakeover({ content: '流程已经走到最后一步了。', takeover: true })).toBe(true);
+        expect(messageNeedsComputerTakeover({ content: '已经处理完了。', takeover: true })).toBe(true);
+        // The bit may also ride on the ask the row keeps.
+        expect(messageNeedsComputerTakeover({ content: '需要你选一个平台。', askUser: { takeover: true } })).toBe(true);
+        // Without the bit the wording still decides, and a quiet reply is quiet.
+        expect(messageNeedsComputerTakeover({ content: '流程已经走到最后一步了。', takeover: false })).toBe(false);
+        expect(messageNeedsComputerTakeover({ content: '已经处理完了。' })).toBe(false);
+        // A turn that failed, or a handoff that was already given back, is not
+        // a live takeover even when the bit is on the row.
+        expect(messageNeedsComputerTakeover({ content: '失败了。', failed: true, takeover: true })).toBe(false);
+        expect(messageNeedsComputerTakeover({ content: '已经处理完了。', handoffResolved: true, takeover: true })).toBe(false);
     });
 
     it('warns while official credits can still stop a desktop task', () => {

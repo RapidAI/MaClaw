@@ -148,6 +148,23 @@ func TestPostURLHasIDIsAPathSegment(t *testing.T) {
 	}
 }
 
+func TestPublishPostIDFitsSiteShape(t *testing.T) {
+	xhs := PublishSpec{EditorURL: "https://creator.xiaohongshu.com/publish/publish"}
+	if publishPostIDFits(xhs, "171831852") {
+		t.Fatal("numeric csdn draft id accepted as an xiaohongshu note id")
+	}
+	if !publishPostIDFits(xhs, "6af8cb58000000002b01b5e9") {
+		t.Fatal("24-hex xiaohongshu note id rejected")
+	}
+	csdn := PublishSpec{EditorURL: "https://editor.csdn.net/md/"}
+	if !publishPostIDFits(csdn, "171831852") {
+		t.Fatal("numeric csdn id rejected")
+	}
+	if publishPostIDFits(csdn, "6af8cb58000000002b01b5e9") {
+		t.Fatal("hex xiaohongshu id accepted as a csdn id")
+	}
+}
+
 func TestRestorePublishIdentityKeepsThePublicLink(t *testing.T) {
 	p := ProfileForURL("https://editor.csdn.net/md/")
 	if p == nil || !strings.Contains(p.PostURL, "{user}") || p.UserCookie != "UserName" {

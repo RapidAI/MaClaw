@@ -1514,6 +1514,7 @@ func (s *Service) executeQuestionAnsweredRecovery(ctx context.Context, db *SQLit
 // outlives the first run it created. A replayed run that is not running
 // executes nothing, so the recovery reposts once with a fresh key.
 func (s *Service) postCommitmentRecoveryTurn(ctx context.Context, p Principal, instanceID, sessionID string, in PostMessageInput, wakeupID string) (*Run, error) {
+	s.installRecoveryExecutionHooks(p, instanceID, &in)
 	run, err := s.PostMessageAsync(ctx, p, instanceID, sessionID, in)
 	if err != nil || run == nil || run.Status == RunStatusRunning || strings.TrimSpace(wakeupID) == "" {
 		return run, err
@@ -1525,6 +1526,28 @@ func (s *Service) postCommitmentRecoveryTurn(ctx context.Context, p Principal, i
 	}
 	in.Metadata["client_message_id"] = key
 	return s.PostMessageAsync(ctx, p, instanceID, sessionID, in)
+}
+
+// installRecoveryExecutionHooks gives a commitment recovery turn the host's
+// reply slot. A recovery turn is an ordinary turn: it drives the desktop, it
+// ends with a receipt, and it can hand the desktop back to the person.
+// Without the slot it had none of that, so a payment ask inside the recovery
+// produced a sentence nobody could act on: no receipt, no ledger entry, and
+// a takeover flag that stayed behind in the host until some later turn picked
+// it up and answered for an ask it never made.
+func (s *Service) installRecoveryExecutionHooks(p Principal, instanceID string, in *PostMessageInput) {
+	if s == nil || in == nil || s.ResumeExecutionHooks == nil || s.store == nil {
+		return
+	}
+	if in.PrepareExecution != nil || in.FinishExecution != nil {
+		return
+	}
+	inst, err := s.store.GetInstance(p.TenantID, p.UserID, instanceID)
+	if err != nil {
+		return
+	}
+	ask := strings.TrimSpace(in.Content)
+	in.PrepareExecution, in.FinishExecution = s.ResumeExecutionHooks(p, inst, ask)
 }
 
 func (s *Service) executeUserInputReminder(ctx context.Context, db *SQLiteStore, c Commitment, wakeup Wakeup) error {

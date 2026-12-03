@@ -328,7 +328,7 @@ func (s *HTTPServer) handleSendMessage(w http.ResponseWriter, r *http.Request, p
 		msg.Content = replaceLeakedMonologue(msg.Content)
 		msg.Content = correctNoDesktopAttachClaim(msg.Content, len(msg.Attachments))
 	}
-	handoff, attention := takeDesktopTurn(desktopTenantID, desktopUserID, shotID)
+	handoff, attention := takeDesktopTurn(desktopTenantID, desktopUserID, shotID, desktopRunID(run))
 	// A reply that hands the desktop to a person carries the wall itself:
 	// the phone renders the screenshot with a takeover button instead of an
 	// answer field, so the picture must be on this message.
@@ -568,7 +568,7 @@ func (s *HTTPServer) handlePostMessage(w http.ResponseWriter, r *http.Request, p
 	} else if msg != nil && !noDesktop {
 		msg.Content = correctDesktopPathClaim(msg.Content, desktopSavedPath(shot))
 	}
-	handoff, attention := takeDesktopTurn(desktopTenantID, desktopUserID, shotID)
+	handoff, attention := takeDesktopTurn(desktopTenantID, desktopUserID, shotID, desktopRunID(run))
 	// Same person-handoff picture as the SendMessage path above: the phone
 	// shows the wall with a takeover button, not an answer field.
 	if err == nil && msg != nil && run != nil && attention != "" && !noDesktop {
@@ -695,7 +695,7 @@ func desktopAsyncHooks(svc *agentservice.Service, tenantID, userID, instanceID, 
 			desktopDropAskAfterPost(msg.Content, msg.Metadata)
 		}
 		if err == nil && msg != nil && !noDesktop {
-			noteDesktopReplyHandoff(tenantID, userID, instanceID, msg.Content)
+			noteDesktopReplyHandoff(tenantID, userID, instanceID, msg.Content, desktopRunID(run))
 		}
 		if desktopReceiptHold != nil {
 			desktopReceiptHold()
@@ -703,12 +703,18 @@ func desktopAsyncHooks(svc *agentservice.Service, tenantID, userID, instanceID, 
 		if desktopReceiptSkipFinish {
 			return
 		}
-		handoff, attention := takeDesktopTurn(tenantID, userID, instanceID)
+		handoff, attention := takeDesktopTurn(tenantID, userID, instanceID, desktopRunID(run))
 		// A reply that hands the desktop to a person carries the wall itself:
 		// the phone renders the screenshot with a takeover button instead of
 		// an answer field, so the picture must be on the stored receipt.
 		if err == nil && msg != nil && run != nil && attention != "" && !noDesktop {
 			desktopAttachHandoffShot(msg, run.ID)
+		}
+		// A failed run keeps one result: the receipt revises the message
+		// the service already stored for it, so the person reads one message
+		// instead of the agent's stop sentence and the receipt side by side.
+		if err != nil && msg == nil && run != nil {
+			msg = desktopFailedRunMessage(svc, tenantID, userID, run)
 		}
 		// Exactly one result per task, on success and on failure.
 		msg = desktopEnsureReceipt(agentruntime.Scope{TenantID: tenantID, UserID: userID, InstanceID: instanceID}, run, msg, err, handoff, noDesktop)
@@ -746,6 +752,16 @@ func desktopAsyncHooks(svc *agentservice.Service, tenantID, userID, instanceID, 
 // process restart. The HTTP handler installs this slot for a normal turn.
 // A restart continuation does not come through HTTP, and without the slot
 // deliver reports that the turn has no reply that can carry files.
+// desktopRunID is the run's id, or empty when there is no run. A takeover
+// flag belongs to the run that set it, so the reply that carries the flag is
+// looked up by that id.
+func desktopRunID(run *agentservice.Run) string {
+	if run == nil {
+		return ""
+	}
+	return strings.TrimSpace(run.ID)
+}
+
 func desktopResumeExecutionHooks(svc *agentservice.Service, p agentservice.Principal, inst agentservice.Instance, ask string) (
 	func(context.Context) context.Context,
 	func(context.Context, *agentservice.Run, *agentservice.Message, error),

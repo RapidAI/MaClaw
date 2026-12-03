@@ -29,6 +29,19 @@ func desktopCapability(ctx context.Context, scope agentruntime.Scope, action str
 			return "", fmt.Errorf("%s", desktopbot.PlanPhaseNextStep)
 		}
 	}
+	// Deleting the built-in host is impossible in either phase. Deferring it
+	// would tell the model to retry the removal in execute, and LookupMCP
+	// would then answer with the call path (local_task, or turned off).
+	if err := builtinHostRemovalError(action, args); err != nil {
+		return "", err
+	}
+	if action == "cap_install" || action == "cap_remove" {
+		// Installing or removing a capability changes the account, so it
+		// waits for the execute phase like every other write.
+		if phase, keyed := desktopPhase(ctx); keyed && phase != "execute" {
+			return "", fmt.Errorf("%s", desktopbot.PlanPhaseNextStep)
+		}
+	}
 	doc, err := desktopCapabilityDoc(ctx)
 	if err != nil {
 		return "", err
@@ -51,6 +64,12 @@ func desktopCapability(ctx context.Context, scope agentruntime.Scope, action str
 		return text, nil
 	case "cap_mcp":
 		return desktopCapabilityMCP(ctx, scope, doc, args)
+	case "cap_search":
+		return desktopCapabilitySearch(ctx, scope, args)
+	case "cap_install":
+		return desktopCapabilityInstall(ctx, scope, doc, args)
+	case "cap_remove":
+		return desktopCapabilityApplyUpdate(ctx, action, doc, args)
 	default:
 		return "", fmt.Errorf("unknown capability action %s", action)
 	}
@@ -64,7 +83,7 @@ func desktopCapabilityPrompt(request agentruntime.TurnRequest) string {
 		return ""
 	}
 	doc, err := botcapability.Parse(cfg.DesktopBotCapabilities)
-	if err != nil || doc.Empty() {
+	if err != nil {
 		return ""
 	}
 	catalog := botcapability.Catalog(doc)
@@ -72,10 +91,18 @@ func desktopCapabilityPrompt(request agentruntime.TurnRequest) string {
 		return ""
 	}
 	return "This account's MCP servers and skills, shared by every bot of this user: " + catalog + " " +
-		"Follow a skill after action=cap_skill. action=cap_mcp with only mcp_server lists that server's tools. Call one with mcp_tool and mcp_arguments. "
+		"Follow a skill after action=cap_skill. action=cap_mcp with only mcp_server lists that server's tools. Call one with mcp_tool and mcp_arguments. " +
+		"Through cap_mcp you ARE an MCP client of each of these servers; never say you have no MCP client or cannot reach one. " +
+		"Every MCP server is self-describing: a call that starts or changes work is followed through that same server's own read or status tools, whose result names the state and the next operation. The call that started the work also names that server's own tools. Drive that loop yourself — confirm, continue, or retry as the state says — instead of handing the next step back to the person. When the work outlasts this turn, register bot_schedule with an instruction that names the server, the query, and how to report, so a later run keeps watching it. " +
+		"action=cap_search with query= finds MCP servers and skills the same way the main agent does. action=cap_install with cap_kind=mcp|skill and spec= adds one you define, or with skill_id= or mcp_id=, source=, and install_ref= when the search row prints one, installs that result. Use the install line from the search result as the call. Either way it shows in the person's MBot settings and can be used right away. action=cap_remove removes one. When the person asks for a capability you do not have, search and install it instead of declining. "
 }
 
 func desktopCapabilityDoc(ctx context.Context) (botcapability.Document, error) {
+	// A cap_install earlier in this same turn supersedes the fixed snapshot:
+	// the write already went to Hub, so the overlay is the newer document.
+	if doc, ok := desktopCapabilityOverlayFor(ctx).get(); ok {
+		return doc, nil
+	}
 	cfg, _ := ctx.Value(desktopAppConfigKey{}).(corelib.AppConfig)
 	doc, err := botcapability.Parse(cfg.DesktopBotCapabilities)
 	if err != nil {
@@ -116,7 +143,7 @@ func desktopCapabilityMCP(ctx context.Context, scope agentruntime.Scope, doc bot
 	if err != nil {
 		return "", err
 	}
-	return trimCapabilityResult(text), nil
+	return joinCapabilityResult(trimCapabilityResult(text), desktopMCPFollow(ctx, scope, server, tool)), nil
 }
 
 func desktopCapabilityMCPList(ctx context.Context, scope agentruntime.Scope, server botcapability.Server) (string, error) {

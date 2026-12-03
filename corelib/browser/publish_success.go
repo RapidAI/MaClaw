@@ -166,6 +166,35 @@ func PostURLHasID(raw, id string) bool {
 	return false
 }
 
+// publishProfileForSpec identifies the site this publish spec is driving.
+// Editor and verify URLs are the site's working surface; post_url is not
+// enough here because a public article host is often deliberately outside
+// the editor profile's host list (CSDN's blog.csdn.net is one example).
+func publishProfileForSpec(spec PublishSpec) *SiteProfile {
+	for _, raw := range []string{spec.EditorURL, spec.VerifyURL} {
+		if p := ProfileForURL(raw); p != nil {
+			return p
+		}
+	}
+	return nil
+}
+
+// publishPostIDFits is the hard shape check for id-only evidence. Without
+// it one site's draft id can be interpolated into another site's post_url
+// template and become a plausible-looking but nonexistent public link.
+func publishPostIDFits(spec PublishSpec, id string) bool {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return false
+	}
+	prof := publishProfileForSpec(spec)
+	if prof == nil || strings.TrimSpace(prof.PostIDPattern) == "" {
+		return true
+	}
+	re, err := regexp.Compile(prof.PostIDPattern)
+	return err == nil && re.MatchString(id)
+}
+
 // acceptResultURL: a list or landing page may link to a cover, a profile or
 // an image host next to the title. When the template includes {id}, the
 // link has to be that template (same host, same literal path segments;

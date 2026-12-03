@@ -3,13 +3,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { BotCapabilitySettingsDialog } from './BotCapabilitySettingsDialog';
 import { consumeBotCapabilityReturn } from '../../utils/botCapabilityNavigation';
 
-const { getPage, update, importMCP, installMCP, listLocal, listRemote } = vi.hoisted(() => ({
+const { getPage, update, importMCP, installMCP, listLocal, listRemote, hostStatus } = vi.hoisted(() => ({
     getPage: vi.fn(),
     update: vi.fn(),
     importMCP: vi.fn(),
     installMCP: vi.fn(),
     listLocal: vi.fn(),
     listRemote: vi.fn(),
+    hostStatus: vi.fn(),
 }));
 
 vi.mock('../../../wailsjs/go/main/App', () => ({
@@ -19,6 +20,7 @@ vi.mock('../../../wailsjs/go/main/App', () => ({
     InstallDesktopBotMCPServers: (ids: string[]) => installMCP(ids),
     ListLocalMCPServers: () => listLocal(),
     ListMCPServers: () => listRemote(),
+    GetMCPHostStatus: () => hostStatus(),
 }));
 
 const page = {
@@ -40,12 +42,14 @@ beforeEach(() => {
     installMCP.mockReset();
     listLocal.mockReset();
     listRemote.mockReset();
+    hostStatus.mockReset();
     getPage.mockResolvedValue(page);
     update.mockResolvedValue(page);
     importMCP.mockResolvedValue(page);
     installMCP.mockResolvedValue(page);
     listLocal.mockResolvedValue(localServers);
     listRemote.mockResolvedValue(remoteServers);
+    hostStatus.mockResolvedValue({ enabled: true });
     consumeBotCapabilityReturn();
 });
 
@@ -70,9 +74,66 @@ describe('BotCapabilitySettingsDialog', () => {
         expect(screen.queryByTestId('bot-capability-mcp-docs')).toBeNull();
         expect(screen.getByTestId('bot-capability-mcp-mcp-abcd')).toBeTruthy();
 
-        // Unchecking an installed row removes it from the account set.
+        // Unchecking an installed row turns it off. The row stays, and the
+        // saved configuration stays until Delete.
         fireEvent.click(screen.getByTestId('bot-capability-mcp-toggle-search'));
+        await waitFor(() => expect(update).toHaveBeenLastCalledWith({ set_disabled: { search: true } }));
+        fireEvent.click(screen.getByTestId('bot-capability-mcp-delete-search'));
         await waitFor(() => expect(update).toHaveBeenLastCalledWith({ remove_mcp: ['search'] }));
+    });
+
+    it('shows the built-in MaClaw host, lets it be turned off, and has no delete button', async () => {
+        render(<BotCapabilitySettingsDialog heading="设置" lang="zh" onClose={() => {}} />);
+        const row = await screen.findByTestId('bot-capability-mcp-maclaw');
+        expect(row.getAttribute('data-builtin')).toBe('1');
+        expect(row.getAttribute('data-installed')).toBe('1');
+        expect(row.textContent).toContain('内置');
+        expect(row.textContent).toContain('不能删除');
+        expect(screen.getByTestId('bot-capability-panel-mcp').textContent).toContain('删除才会清除配置');
+        const toggle = screen.getByTestId('bot-capability-mcp-toggle-maclaw') as HTMLInputElement;
+        expect(toggle.checked).toBe(true);
+        expect(toggle.disabled).toBe(false);
+        expect(screen.queryByTestId('bot-capability-mcp-delete-maclaw')).toBeNull();
+        fireEvent.click(toggle);
+        await waitFor(() => expect(update).toHaveBeenLastCalledWith({ set_disabled: { maclaw: true } }));
+        expect(installMCP).not.toHaveBeenCalled();
+    });
+
+    it('says the MCP service is off when that is why the list is empty', async () => {
+        hostStatus.mockResolvedValue({ enabled: false });
+        getPage.mockResolvedValue({ mcp: [], skills: [] });
+        listLocal.mockResolvedValue([]);
+        listRemote.mockResolvedValue([]);
+        render(<BotCapabilitySettingsDialog heading="设置" lang="zh" onClose={() => {}} />);
+        const empty = await screen.findByTestId('bot-capability-empty-mcp');
+        expect(empty.textContent).toContain('工具页');
+        expect(empty.textContent).not.toContain('还没有已安装');
+        expect(screen.queryByTestId('bot-capability-mcp-maclaw')).toBeNull();
+        expect(screen.queryByTestId('bot-capability-mcp-delete-maclaw')).toBeNull();
+    });
+
+    it('hides the built-in host when the MCP service is off', async () => {
+        hostStatus.mockResolvedValue({ enabled: false });
+        render(<BotCapabilitySettingsDialog heading="设置" lang="zh" onClose={() => {}} />);
+        await screen.findByTestId('bot-capability-mcp-search');
+        await waitFor(() => expect(screen.queryByTestId('bot-capability-mcp-maclaw')).toBeNull());
+        expect(screen.getByTestId('bot-capability-tab-mcp').textContent).toContain('3');
+        expect(screen.queryByTestId('bot-capability-mcp-delete-maclaw')).toBeNull();
+    });
+
+    it('keeps a turned-off built-in host visible and unchecked', async () => {
+        getPage.mockResolvedValue({
+            ...page,
+            mcp: [...page.mcp, { id: 'maclaw', name: 'MaClaw', transport: 'builtin', builtin: true, disabled: true }],
+        });
+        render(<BotCapabilitySettingsDialog heading="设置" lang="zh" onClose={() => {}} />);
+        const row = await screen.findByTestId('bot-capability-mcp-maclaw');
+        const toggle = screen.getByTestId('bot-capability-mcp-toggle-maclaw') as HTMLInputElement;
+        expect(toggle.checked).toBe(false);
+        expect(row.textContent).toContain('已停用');
+        expect(screen.queryByTestId('bot-capability-mcp-delete-maclaw')).toBeNull();
+        fireEvent.click(toggle);
+        await waitFor(() => expect(update).toHaveBeenLastCalledWith({ set_disabled: { maclaw: false } }));
     });
 
     it('keeps the enable toggle for installed rows and enables a local skill', async () => {
@@ -92,7 +153,7 @@ describe('BotCapabilitySettingsDialog', () => {
     it('switches the rail between MCP and skills, keeping mounted forms alive', async () => {
         render(<BotCapabilitySettingsDialog heading="设置" lang="zh" onClose={() => {}} />);
         await screen.findByTestId('bot-capability-panel-mcp');
-        expect(screen.getByTestId('bot-capability-tab-mcp').textContent).toContain('3');
+        expect(screen.getByTestId('bot-capability-tab-mcp').textContent).toContain('4');
         expect(screen.getByTestId('bot-capability-tab-skills').textContent).toContain('1');
         expect(screen.getByTestId('bot-capability-panel-mcp').hidden).toBe(false);
         expect(screen.getByTestId('bot-capability-panel-skills').hidden).toBe(true);

@@ -38,6 +38,10 @@ type StoredCredential struct {
 	RawAccessToken string `json:"raw_access_token,omitempty"` // 原始 access_token（Responses API）；组织账单需要 Admin API Key
 	RefreshToken   string `json:"refresh_token,omitempty"`
 	ExpiresAt      int64  `json:"expires_at,omitempty"` // Unix timestamp
+	// IssuedAt is the unix-millisecond time this grant was issued. MiniMax
+	// Code compares it with the provider record so a newer login replaces a
+	// store row the login itself could not overwrite.
+	IssuedAt int64 `json:"issued_at,omitempty"`
 	// SSO-specific fields
 	BaseURL string `json:"base_url,omitempty"`
 	Email   string `json:"email,omitempty"`

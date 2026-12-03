@@ -123,11 +123,44 @@ func TestDesktopDelegatePostsToHub(t *testing.T) {
 	if err != nil || strings.Contains(out, "note_d") || !strings.Contains(out, "发布员") {
 		t.Fatalf("out=%q err=%v", out, err)
 	}
-	if got["target"] != "发布员" || got["text"] != "导出本月订单" || got["instance_id"] != "inst_main" || got["key"] == "" {
+	if got["target"] != "发布员" || got["text"] != "导出本月订单" || got["order"] != "导出本月订单" || got["instance_id"] != "inst_main" || got["key"] == "" {
 		t.Fatalf("body = %#v", got)
 	}
 	if _, err := desktopDelegate(context.Background(), req, map[string]any{"message": "no target"}); err == nil {
 		t.Fatal("target required")
+	}
+}
+
+func TestDesktopDelegateSeparatesHumanBriefFromExecutionOrder(t *testing.T) {
+	useTempMultibotState(t)
+	var got map[string]any
+	desktopRemoteDelegate = func(_ context.Context, body map[string]any) (map[string]any, error) {
+		got = body
+		return map[string]any{"id": "note_brief"}, nil
+	}
+	defer func() { desktopRemoteDelegate = nil }()
+	inst := agentservice.Instance{ID: "inst_main", Metadata: map[string]string{"hub_user_id": "alice"}}
+	req := agentruntime.TurnRequest{Scope: agentruntime.Scope{RunID: "run_brief"}, Input: agentservice.ExecuteRequest{Instance: inst}}
+	order := "测试 TipCalc 小费计算器。\n1. 构建并安装 APK。\n2. 输入账单金额并核对小费。\n3. 截图回报。"
+	if _, err := desktopDelegate(context.Background(), req, map[string]any{"target": "测试员", "message": order, "brief": "测试 TipCalc 小费计算器"}); err != nil {
+		t.Fatal(err)
+	}
+	if got["brief"] != "测试 TipCalc 小费计算器" || got["text"] != order || got["order"] != order {
+		t.Fatalf("brief/order = %#v", got)
+	}
+	if key := got["key"].(string); key == desktopMessageKey(inst.ID+"|run_brief", "delegate", "测试员", got["brief"].(string)) {
+		t.Fatalf("idempotency key must use the full order, not the display brief")
+	}
+}
+
+func TestDesktopDelegateBriefFallsBackToFirstLine(t *testing.T) {
+	args := map[string]any{}
+	order := "**测试任务：TipCalc。**\n\n详细步骤很长，不能占满对话。"
+	if got := desktopDelegateBrief(args, order); got != "测试任务：TipCalc。" {
+		t.Fatalf("brief = %q", got)
+	}
+	if got := desktopDelegateBrief(map[string]any{"summary": "给人看的一句"}, order); got != "给人看的一句" {
+		t.Fatalf("explicit brief = %q", got)
 	}
 }
 
@@ -182,5 +215,103 @@ func TestNotifyMainReadsSharedFilesFromTheBotsOwnDesktop(t *testing.T) {
 	want, _, _ := desktopScopeForTurn(req)
 	if seen.UserID != want.UserID || seen.TenantID != "tenant-a" || seen.UserID == "raw-run-user" {
 		t.Fatalf("file read with scope %+v, want the bot desktop scope %+v", seen, want)
+	}
+}
+
+func TestDesktopDelegateSendsFilesWithTheOrder(t *testing.T) {
+	useTempMultibotState(t)
+	var got map[string]any
+	calls := 0
+	desktopRemoteDelegate = func(_ context.Context, body map[string]any) (map[string]any, error) {
+		calls++
+		got = body
+		return map[string]any{"id": "note_df"}, nil
+	}
+	oldRead := desktopNotifyReadFile
+	oldSize := desktopNotifyFileSize
+	desktopNotifyFileSize = func(context.Context, agentruntime.Scope, string) (int64, error) { return 3, nil }
+	desktopNotifyReadFile = func(_ context.Context, _ agentruntime.Scope, p string) (string, string, []byte, error) {
+		if strings.HasSuffix(p, "missing.csv") {
+			return "", "", nil, context.Canceled
+		}
+		return "orders.csv", "text/csv", []byte("a,b"), nil
+	}
+	defer func() {
+		desktopRemoteDelegate = nil
+		desktopNotifyReadFile = oldRead
+		desktopNotifyFileSize = oldSize
+	}()
+	inst := agentservice.Instance{ID: "inst_main", Metadata: map[string]string{"hub_user_id": "alice", "hub_tenant_id": "tenant-a"}}
+	req := agentruntime.TurnRequest{Scope: agentruntime.Scope{RunID: "run_delegate_file"}, Input: agentservice.ExecuteRequest{Instance: inst}}
+	if _, err := desktopDelegate(context.Background(), req, map[string]any{"target": "测试员", "message": "核对附件", "brief": "核对附件", "paths": []any{"/home/desktop/orders.csv"}}); err != nil {
+		t.Fatal(err)
+	}
+	files, _ := got["files"].([]map[string]any)
+	if len(files) != 1 || files[0]["name"] != "orders.csv" || files[0]["data"] != "YSxi" {
+		t.Fatalf("delegate files = %#v", got["files"])
+	}
+	wantKey := desktopMessageKey(inst.ID+"|run_delegate_file", "delegate", "测试员", "核对附件|/home/desktop/orders.csv")
+	if got["key"] != wantKey {
+		t.Fatalf("idempotency key does not include the attachment set: %q want %q", got["key"], wantKey)
+	}
+
+	req.Scope.RunID = "run_delegate_missing"
+	_, err := desktopDelegate(context.Background(), req, map[string]any{"target": "测试员", "message": "核对附件", "paths": []any{"/home/desktop/missing.csv"}})
+	if err == nil || !strings.Contains(err.Error(), "was not sent") {
+		t.Fatalf("missing attachment must stop the handoff: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("delegate posted despite a missing file: %d", calls)
+	}
+}
+
+func TestDesktopDelegateSendsALargeFileAsAStoreReference(t *testing.T) {
+	useTempMultibotState(t)
+	var got map[string]any
+	desktopRemoteDelegate = func(_ context.Context, body map[string]any) (map[string]any, error) {
+		got = body
+		return map[string]any{"id": "note_large"}, nil
+	}
+	oldRead := desktopNotifyReadFile
+	oldSize := desktopNotifyFileSize
+	oldStore := desktopNotifyStoreFile
+	desktopNotifyFileSize = func(context.Context, agentruntime.Scope, string) (int64, error) {
+		return desktopNotifyFileMaxSize + 1, nil
+	}
+	desktopNotifyReadFile = func(context.Context, agentruntime.Scope, string) (string, string, []byte, error) {
+		t.Fatal("a large file must not be read inline")
+		return "", "", nil, nil
+	}
+	desktopNotifyStoreFile = func(context.Context, agentruntime.Scope, string, string, string) (map[string]any, error) {
+		return map[string]any{"name": "video.mp4", "mime": "video/mp4", "ref": "bf_01234567890123456789012", "size": int64(desktopNotifyFileMaxSize + 1)}, nil
+	}
+	defer func() {
+		desktopRemoteDelegate = nil
+		desktopNotifyReadFile = oldRead
+		desktopNotifyFileSize = oldSize
+		desktopNotifyStoreFile = oldStore
+	}()
+	inst := agentservice.Instance{ID: "inst_main", Metadata: map[string]string{"hub_user_id": "alice", "hub_tenant_id": "tenant-a"}}
+	req := agentruntime.TurnRequest{Scope: agentruntime.Scope{RunID: "run_delegate_large"}, Input: agentservice.ExecuteRequest{Instance: inst}}
+	if _, err := desktopDelegate(context.Background(), req, map[string]any{"target": "测试员", "message": "检查视频", "paths": []any{"/home/desktop/video.mp4"}}); err != nil {
+		t.Fatal(err)
+	}
+	files, _ := got["files"].([]map[string]any)
+	if len(files) != 1 || files[0]["ref"] != "bf_01234567890123456789012" || files[0]["data"] != nil {
+		t.Fatalf("large delegate file = %#v", got["files"])
+	}
+}
+
+func TestDesktopTeamPromptWarnsThatBotsMayNotShareFiles(t *testing.T) {
+	inst := agentservice.Instance{ID: "inst_main", Metadata: map[string]string{
+		"hub_bot_id":   "bot_main",
+		"hub_bot_team": "bot_main\t主\ttrue\tcloud\tshared\tlinux\nbot_android\t安卓测试员\tfalse\tcloud\tisolated\tandroid_tablet",
+	}}
+	req := agentruntime.TurnRequest{Input: agentservice.ExecuteRequest{Instance: inst}}
+	prompt := desktopTeamPrompt(req)
+	for _, want := range []string{"主 (linux shared", "安卓测试员 (android_tablet isolated", "this bot", "Never assume a file path"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("team prompt missing %q: %s", want, prompt)
+		}
 	}
 }

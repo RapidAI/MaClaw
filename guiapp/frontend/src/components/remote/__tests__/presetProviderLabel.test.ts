@@ -14,6 +14,7 @@ const MN_NAMES: Record<string, string> = {
     "Qoder 国际版": "Qoder Global",
     "Trae 国内版": "Trae CN",
     "Trae 国际版": "Trae Global",
+    "MiniMax Code 国际版": "MiniMax Global",
 };
 
 describe("presetProviderDisplayName", () => {

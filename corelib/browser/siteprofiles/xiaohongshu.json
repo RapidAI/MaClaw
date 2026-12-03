@@ -11,6 +11,7 @@
   "editor_url": "https://creator.xiaohongshu.com/publish/publish?from=menu",
   "verify_url": "https://creator.xiaohongshu.com/new/note-manager",
   "post_url": "https://www.xiaohongshu.com/explore/{id}",
+  "post_id_pattern": "^[0-9a-fA-F]{24}$",
   "image_mode": "gallery",
   "image_tab_texts": [
     "上传图文",

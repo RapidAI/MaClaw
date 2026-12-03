@@ -2136,6 +2136,12 @@ func (p *publishRun) verify() (string, error) {
 	}
 	p.net.settleAnswers(p.clickedAt, 5*time.Second)
 	if id, link := p.net.evidenceSince(p.clickedAt); id != "" || link != "" {
+		if id != "" && !publishPostIDFits(p.spec, id) {
+			// A cross-site retry can answer inside this publish call's time
+			// window. A foreign or draft-shaped id is not evidence here; a
+			// direct public link in the same answer still is.
+			id = ""
+		}
 		// An article id alone is not the public post. CSDN's save answer is
 		// {"data":{"id":"170775764"}} with no URL; the success page and the
 		// account cookie still have to build https://blog.csdn.net/{user}/article/details/{id}.
@@ -2271,6 +2277,9 @@ func (p *publishRun) checkAPI(key string) (string, error) {
 				continue
 			}
 			hitID, hitLink = h.ID, h.Link
+			if hitID != "" && !publishPostIDFits(p.spec, hitID) {
+				hitID = ""
+			}
 			if hitID != "" || hitLink != "" {
 				break
 			}

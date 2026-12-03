@@ -9,4 +9,7 @@ type ToolEntry struct {
 	ToolName     string
 	Description  string
 	InputSchema  map[string]interface{}
+	// ReadOnly is set only when the server published annotations.readOnlyHint.
+	// Nil means the server did not say.
+	ReadOnly *bool
 }

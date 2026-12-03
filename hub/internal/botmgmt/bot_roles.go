@@ -102,6 +102,33 @@ func (s *Service) botDesktopNone(ctx context.Context, tenantID, botID string) bo
 	return i >= 0 && botNone(rec.Bots[i])
 }
 
+// attentionDetailHuman translates a machine attention class into the
+// router's own sentence. machine=false means the detail is not a class and
+// the caller uses it as-is.
+func attentionDetailHuman(detail string, noDesktop bool) (string, bool) {
+	desktopSuffix := "，我在桌面等你。"
+	if noDesktop {
+		desktopSuffix = "。"
+	}
+	switch strings.ToLower(strings.TrimSpace(detail)) {
+	case "payment_confirm", "payment_authorization":
+		return "这件到了支付一步，等你核对订单和金额并完成支付" + desktopSuffix, true
+	case "payment_canceled":
+		return "这笔支付已经取消。", true
+	case "login_wall", "login", "login_qr":
+		return "这件需要登录账号" + desktopSuffix, true
+	case "captcha_widget":
+		return "这件遇到人机验证，需要你动手完成" + desktopSuffix, true
+	case "mfa":
+		return "这件需要二次验证" + desktopSuffix, true
+	case "consent_dialog":
+		return "这件需要你确认一个弹窗" + desktopSuffix, true
+	case "computer_takeover":
+		return "这件需要你到桌面上操作一步" + desktopSuffix, true
+	}
+	return "", false
+}
+
 // routerWordFinding turns a watcher fact into the router's own line. A bot
 // with no computer gets the same facts worded off a surface it never had.
 func routerWordFinding(f watchFinding, noDesktop bool) string {
@@ -115,10 +142,19 @@ func routerWordFinding(f watchFinding, noDesktop bool) string {
 		// whether or not this bot has a computer.
 		return "这件没做完：结束时没有交回可核对的结果，我没有把它算作完成。"
 	case "attention":
-		if noDesktop {
-			return firstNonEmptyString(strings.TrimSpace(f.Detail), "这件需要你看一眼。")
+		detail := strings.TrimSpace(f.Detail)
+		// A machine attention class (payment_confirm, login_wall, …) is a
+		// contract for the GUI's desktop panel, never words for the person.
+		// Translate it here — the watcher carries it verbatim, and the raw
+		// code leaking into the feed read as nonsense ("求助 payment_confirm",
+		// 2026-12-03).
+		if human, machine := attentionDetailHuman(detail, noDesktop); machine {
+			return human
 		}
-		return firstNonEmptyString(strings.TrimSpace(f.Detail), "这件需要你看一眼，我在桌面等你。")
+		if noDesktop {
+			return firstNonEmptyString(detail, "这件需要你看一眼。")
+		}
+		return firstNonEmptyString(detail, "这件需要你看一眼，我在桌面等你。")
 	case "failed":
 		if why := desktopbot.FailReceiptWhy(f.Detail); why != "" {
 			if noDesktop {

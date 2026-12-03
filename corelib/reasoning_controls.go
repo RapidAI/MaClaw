@@ -685,7 +685,7 @@ func nativeVendorReasoningKind(cfg MaclawLLMConfig, api ReasoningAPIKind) string
 	switch {
 	case hostIs(host, "kimi.com", "kimi.ai", "moonshot.cn", "moonshot.ai"):
 		return "kimi"
-	case hostIs(host, "minimaxi.com", "minimax.io", "minimax.chat"):
+	case hostIs(host, "minimaxi.com", "minimax.io", "minimax.cn", "minimax.chat"):
 		return "minimax"
 	}
 	if api == ReasoningAPIAnthropic {

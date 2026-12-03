@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/hub/internal/botfiles"
 	"github.com/RapidAI/CodeClaw/hub/internal/botmgmt"
 	"github.com/RapidAI/CodeClaw/hub/internal/desktoppool"
 	"github.com/RapidAI/CodeClaw/hub/internal/security"
@@ -38,6 +40,75 @@ func (m *desktopSettingsMem) Get(_ context.Context, key string) (string, error) 
 func (m *desktopSettingsMem) Set(_ context.Context, key, valueJSON string) error {
 	m.values[key] = valueJSON
 	return nil
+}
+
+func TestDesktopDelegateHandlerStoresInlineAndReferencedFiles(t *testing.T) {
+	t.Setenv("MACLAW_DESKTOP_API_TOKEN", "desktop-token")
+	oldFiles := botFiles
+	botFiles = &botfiles.Store{Dir: t.TempDir()}
+	t.Cleanup(func() { botFiles = oldFiles })
+	large := []byte("large-video")
+	meta, token, err := botFiles.Create("tenant-a", "alice", "", "", "video.mp4", "video/mp4", int64(len(large)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta, err = botFiles.Append(meta.ID, token, 0, bytes.NewReader(large)); err != nil {
+		t.Fatal(err)
+	}
+	mem := &botSettingsMem{value: `{"bots":[
+		{"id":"bot_main","name":"主","owner_user_id":"alice","instance_id":"inst_main","created_at":"2026-01-01T00:00:00Z"},
+		{"id":"bot_test","name":"测试员","owner_user_id":"alice","instance_id":"inst_test","created_at":"2026-02-01T00:00:00Z"}
+	]}`}
+	svc := botmgmt.NewService(mem)
+	svc.MailFileDir = t.TempDir()
+	body := `{"tenant_id":"tenant-a","user_id":"alice","instance_id":"inst_main","target":"测试员","text":"核对附件","order":"核对两个附件","artifacts":["/home/desktop/orders.csv","/home/desktop/video.mp4"],"files":[{"name":"orders.csv","mime":"text/csv","data":"YSxi"},{"name":"video.mp4","ref":"` + meta.ID + `"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/desktop-services/delegate", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer desktop-token")
+	rec := httptest.NewRecorder()
+	PostDesktopDelegateHandler(svc).ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var out botmgmt.BotCrossNote
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Files) != 2 {
+		t.Fatalf("files = %#v", out.Files)
+	}
+	if len(out.Artifacts) != 2 || out.Artifacts[0] != "/home/desktop/orders.csv" {
+		t.Fatalf("sender artifact paths = %#v", out.Artifacts)
+	}
+	if out.Files[0].Name != "orders.csv" || len(out.Files[0].SHA) != 64 || out.Files[0].Ref != "" || out.Files[0].Size != 3 {
+		t.Fatalf("inline file = %#v", out.Files[0])
+	}
+	if out.Files[1].Name != "video.mp4" || out.Files[1].Ref != meta.ID || out.Files[1].SHA != meta.SHA256 || out.Files[1].Size != len(large) {
+		t.Fatalf("referenced file = %#v meta=%#v", out.Files[1], meta)
+	}
+}
+
+func TestDesktopDelegateHandlerKeepsHumanTextAndOrderApart(t *testing.T) {
+	t.Setenv("MACLAW_DESKTOP_API_TOKEN", "desktop-token")
+	mem := &botSettingsMem{value: `{"bots":[
+		{"id":"bot_main","name":"主","owner_user_id":"alice","instance_id":"inst_main","created_at":"2026-01-01T00:00:00Z"},
+		{"id":"bot_pub","name":"发布员","owner_user_id":"alice","instance_id":"inst_pub","created_at":"2026-02-01T00:00:00Z"}
+	]}`}
+	svc := botmgmt.NewService(mem)
+	body := `{"tenant_id":"tenant-a","user_id":"alice","instance_id":"inst_main","target":"发布员","text":"测试 TipCalc。\n第二步：安装 APK 并核对小费。","brief":"测试 TipCalc","order":"测试 TipCalc。\n第二步：安装 APK 并核对小费。"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/desktop-services/delegate", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer desktop-token")
+	rec := httptest.NewRecorder()
+	PostDesktopDelegateHandler(svc).ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var out botmgmt.BotCrossNote
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Text != "测试 TipCalc" || out.Order != "测试 TipCalc。\n第二步：安装 APK 并核对小费。" {
+		t.Fatalf("text/order = %#v", out)
+	}
 }
 
 // dockerDesktopFake is one Docker service that answers the desktop calls Hub

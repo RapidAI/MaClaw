@@ -46,10 +46,17 @@ func detectProjectVerifyCommand(projectPath string) string {
 	if projectPath == "" {
 		return ""
 	}
+	return detectProjectVerifyCommandFor(projectPath, strings.EqualFold(normalizedRemotePlatform(), "windows"))
+}
 
-	isWindows := strings.EqualFold(normalizedRemotePlatform(), "windows")
+func detectProjectVerifyCommandFor(projectPath string, isWindows bool) string {
+	if projectPath == "" {
+		return ""
+	}
 
-	// Check in priority order (most specific to least specific)
+	// Check in priority order (most specific to least specific).
+	// A Python manifest owns the decision even when the tree has no .py
+	// files yet: falling through to make would verify a different build.
 	checks := []struct {
 		file    string
 		command string
@@ -57,11 +64,27 @@ func detectProjectVerifyCommand(projectPath string) string {
 		{"go.mod", goVerifyCommand()},
 		{"Cargo.toml", "cargo check"},
 		{"package.json", detectNodeVerifyCommand(projectPath)},
-		{"pyproject.toml", pythonVerifyCommand(isWindows)},
+	}
+	if cmd := firstExistingVerifyCommand(projectPath, checks); cmd != "" {
+		return cmd
+	}
+	if pythonProjectMarkerExists(projectPath) {
+		return pythonVerifyCommand(projectPath)
+	}
+	checks = []struct {
+		file    string
+		command string
+	}{
 		{"CMakeLists.txt", detectCMakeVerifyCommand(projectPath)},
 		{"Makefile", makeVerifyCommand(isWindows)},
 	}
+	return firstExistingVerifyCommand(projectPath, checks)
+}
 
+func firstExistingVerifyCommand(projectPath string, checks []struct {
+	file    string
+	command string
+}) string {
 	for _, c := range checks {
 		if c.command == "" {
 			continue
@@ -1083,11 +1106,312 @@ func acceptTaskVerifyResult(ok bool, cmd, output, projectPath string, taskFiles 
 	return ok, cmd, output, false
 }
 
-func pythonVerifyCommand(isWindows bool) string {
-	if isWindows {
-		return "python -m py_compile *.py"
+// pythonVerifyCommandLineMax is how long a root list may grow before the
+// recorded command becomes the driver itself. Past this, a Windows
+// CreateProcess line (8191 characters) can fail before Python starts.
+const pythonVerifyCommandLineMax = 4000
+
+// pythonVerifyCommand is the step-gate check recorded for a Python project.
+// py_compile compiles only file names it is given, and a shell glob is not a
+// file name. The recorded command names the top-level source files and
+// directories so a person can read it. The gate does not run that command:
+// compileall cannot prune, so a virtualenv or node_modules nested inside one
+// of those directories is still listed in full, and the bytecode is written
+// beside the sources. prepareLocalStepVerifyCommand runs the driver instead.
+func pythonVerifyCommand(projectPath string) string {
+	roots := pythonVerifyRoots(projectPath)
+	if len(roots) == 0 {
+		return ""
 	}
-	return "python -m pytest --co -q 2>/dev/null || python -m py_compile *.py 2>/dev/null || true"
+	exe := pythonVerifyExecutable()
+	var b strings.Builder
+	b.WriteString(exe)
+	b.WriteString(" -m compileall -q")
+	for _, root := range roots {
+		b.WriteByte(' ')
+		b.WriteString(quotePythonVerifyArg(root))
+	}
+	if b.Len() > pythonVerifyCommandLineMax {
+		return pythonVerifyDriverCommand(exe)
+	}
+	return b.String()
+}
+
+// pythonRemoteVerifyCommand is the same check for a POSIX remote host.
+// The remote tree is not on this machine, so the command is the driver:
+// Python lists the project root and prunes dependency directories itself.
+func pythonRemoteVerifyCommand() string {
+	return pythonVerifyDriverCommand("python3")
+}
+
+func pythonVerifyExecutable() string {
+	if runtime.GOOS == "windows" {
+		if name := firstUsableWindowsPython(); name != "" {
+			return name
+		}
+		return "python"
+	}
+	if _, err := exec.LookPath("python3"); err == nil {
+		return "python3"
+	}
+	if _, err := exec.LookPath("python"); err == nil {
+		return "python"
+	}
+	return "python3"
+}
+
+func pythonProjectMarkerExists(projectPath string) bool {
+	for _, name := range []string{"pyproject.toml", "setup.cfg", "setup.py", "requirements.txt"} {
+		info, err := os.Stat(filepath.Join(projectPath, name))
+		if err == nil && !info.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
+// pythonVerifySkipNames are directory names that are dependencies or build
+// output at any depth. env.py is a file and is not in this list.
+func pythonVerifySkipNames() []string {
+	return []string{"venv", "env", "node_modules", "__pycache__", "site-packages", "dist", "build"}
+}
+
+// pythonVerifySkipDir reports a directory the project checker must not walk.
+// Dot names cover .venv, .git, .tox, and caches. The same rule is embedded in
+// pythonVerifyDriverSource from pythonVerifySkipNames.
+func pythonVerifySkipDir(name string) bool {
+	if name == "" || strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".egg-info") {
+		return true
+	}
+	for _, skip := range pythonVerifySkipNames() {
+		if name == skip {
+			return true
+		}
+	}
+	return false
+}
+
+func pythonVerifyRoots(projectPath string) []string {
+	entries, err := os.ReadDir(projectPath)
+	if err != nil {
+		return nil
+	}
+	roots := make([]string, 0, len(entries))
+	for _, ent := range entries {
+		name := ent.Name()
+		if pythonVerifySkipDir(name) || ent.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		if ent.IsDir() || strings.HasSuffix(strings.ToLower(name), ".py") {
+			roots = append(roots, "./"+name)
+		}
+	}
+	sort.Strings(roots)
+	return roots
+}
+
+func quotePythonVerifyArg(token string) string {
+	if pythonVerifyArgSafe(token) {
+		return token
+	}
+	if runtime.GOOS == "windows" {
+		return "'" + strings.ReplaceAll(token, "'", "''") + "'"
+	}
+	return "'" + strings.ReplaceAll(token, "'", `'\''`) + "'"
+}
+
+func pythonVerifyArgSafe(token string) bool {
+	if !strings.HasPrefix(token, "./") || len(token) < 3 {
+		return false
+	}
+	for _, r := range token[2:] {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case r == '.' || r == '_' || r == '-' || r == '@' || r == '+':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// pythonVerifyDriverCommand compiles the project without a shell glob.
+// Dependency directories are removed from os.walk before it descends, which
+// compileall cannot do. The script parses each file and does not write
+// bytecode: py_compile.compile writes a pyc, and a failure of that write
+// (OSError, or FileExistsError when the cache path is not a regular file)
+// is not a PyCompileError, so it would abort the walk and fail a valid tree.
+// The script imports only os and sys. Both are already loaded before -c
+// runs, so a project file of either name is not executed. Importing any
+// other module would run the project's copy, because the working directory
+// is on sys.path, and the checker would no longer be parse-only.
+// The script uses os.walk rather than os.listdir: a python -c command that
+// only lists a directory is rewritten by the Windows coding shell into
+// Get-ChildItem, and the gate would then pass without compiling.
+// stdout is forced to UTF-8 before any path is printed. The Windows coding
+// shell decodes a native program's output as UTF-8, so a syntax error in a
+// non-ASCII path would otherwise reach the fix prompt in the ANSI code page.
+// A SyntaxError prints path:line:column, a source window, and a caret.
+// str() of that exception leaves the line number out before Python 3.10,
+// and it never includes the caret py_compile used to show. The window is
+// around the reported column: the first 240 characters of a long line are
+// often valid and would hide the token the parser named. A non-positive
+// line or column is omitted: an unknown encoding cookie reports line 0 and
+// column -1, and printing those numbers points the repair at no real line.
+// A top-level name
+// that starts with a dot is not a recorded root, so those files are skipped.
+// A dot file inside a package directory stays, matching compileall of that
+// directory.
+func pythonVerifyDriverCommand(python string) string {
+	return python + ` -c "` + pythonVerifyDriverSource() + `"`
+}
+
+// pythonVerifyDriverIsCommand reports the host checker itself.
+// python -m compileall cannot prune dependency directories or keep bytecode
+// out of the tree, so every host execution of that check runs this driver.
+// The quality gate has to recognize it: a python -c script is otherwise not
+// a verifier, and a quiet pass would look like a run that never tested.
+// A wrapper that adds ||, &&, a pipe, or another statement is not this check.
+func pythonVerifyDriverIsCommand(command string) bool {
+	src := pythonVerifyDriverSource()
+	command = strings.TrimSpace(command)
+	idx := strings.Index(command, src)
+	if idx < 0 || !strings.HasSuffix(command, src+`"`) {
+		return false
+	}
+	head := strings.TrimSpace(command[:idx])
+	if !strings.HasSuffix(head, ` -c "`) {
+		return false
+	}
+	exe := strings.TrimSpace(strings.TrimSuffix(head, ` -c "`))
+	return exe != "" && !strings.ContainsAny(exe, " \t\"'`$|&;<>")
+}
+
+func pythonVerifyDriverSource() string {
+	quoted := make([]string, len(pythonVerifySkipNames()))
+	for i, name := range pythonVerifySkipNames() {
+		quoted[i] = "'" + name + "'"
+	}
+	return strings.ReplaceAll(pythonVerifyDriverTemplate, "SKIPSET", "{"+strings.Join(quoted, ",")+"}")
+}
+
+// pythonVerifyDriverTemplate is Python source. It is wrapped in shell double
+// quotes, so it must not contain ", $, \, or a backtick. A * is also banned:
+// the recorded command is rejected when it contains one, because that is how
+// a shell glob such as *.py previously reached py_compile. SKIPSET is the
+// quoted name set from pythonVerifySkipNames.
+const pythonVerifyDriverTemplate = `import os,sys
+try:
+    sys.stdout.reconfigure(encoding='utf-8',errors='replace')
+    sys.stderr.reconfigure(encoding='utf-8',errors='replace')
+except Exception:
+    pass
+S=SKIPSET
+ok=True
+for r,ds,fs in os.walk('.',followlinks=False):
+    ds[:]=[n for n in ds if n not in S and n[:1]!='.' and not n.endswith('.egg-info') and not os.path.islink(os.path.join(r,n))]
+    for n in fs:
+        if not n.lower().endswith('.py') or os.path.islink(os.path.join(r,n)): continue
+        if r=='.' and n[:1]=='.': continue
+        p=os.path.join(r,n)
+        try:
+            f=open(p,'rb')
+            try: s=f.read()
+            finally: f.close()
+            compile(s,p,'exec')
+        except SyntaxError as e:
+            ok=False
+            o=e.offset or 0
+            if o<0: o=0
+            loc=p
+            if e.lineno: loc=loc+':'+str(e.lineno)
+            if o: loc=loc+':'+str(o)
+            print(loc)
+            parts=(e.text or '').splitlines()
+            t=parts[0] if parts else ''
+            if len(t)>240:
+                a=0
+                if o>120: a=o-120
+                t=t[a:a+240]
+                o=o-a
+            if t:
+                print(t)
+                if 0<o<=len(t): print(''.join(' ' for _ in range(o-1))+'^')
+            print(e)
+        except Exception as e:
+            ok=False
+            print(p)
+            print(e)
+raise SystemExit(0 if ok else 1)`
+
+// prepareLocalStepVerifyCommand is the command the local gate executes.
+// The detected command stays a short compileall line for the step summary
+// and the PR test plan. Execution uses the driver.
+func prepareLocalStepVerifyCommand(cmd string) string {
+	return rewritePythonCompileallCommand(cmd)
+}
+
+// prepareRemoteStepVerifyCommand is the remote form. A remote Python check
+// is already the driver. A compileall command recorded elsewhere is rewritten
+// the same way, and the remote shell is POSIX either way.
+func prepareRemoteStepVerifyCommand(cmd string) string {
+	return rewritePythonCompileallCommand(cmd)
+}
+
+func rewritePythonCompileallCommand(cmd string) string {
+	exe, ok := pythonCompileallExecutable(cmd)
+	if !ok {
+		return cmd
+	}
+	return pythonVerifyDriverCommand(exe)
+}
+
+func pythonCompileallExecutable(cmd string) (string, bool) {
+	// A second command must stay intact: the driver replaces the whole line.
+	// Operators inside a quoted root are part of the file name. A directory
+	// named a&&b must not turn this check back into compileall.
+	if pythonVerifyHasUnquotedOperator(cmd) {
+		return "", false
+	}
+	fields := strings.Fields(cmd)
+	if len(fields) < 4 || fields[1] != "-m" || strings.Trim(fields[2], `'"`) != "compileall" {
+		return "", false
+	}
+	if strings.Trim(fields[3], `'"`) != "-q" {
+		return "", false
+	}
+	exe := strings.Trim(fields[0], `'"`)
+	if exe == "" || strings.ContainsAny(exe, `/\`) {
+		return "", false
+	}
+	return exe, true
+}
+
+// pythonVerifyHasUnquotedOperator reports a shell operator outside quotes.
+// Single and double quotes are tracked so a root such as './a&&b' stays one
+// argument.
+func pythonVerifyHasUnquotedOperator(cmd string) bool {
+	var quote byte
+	for i := 0; i < len(cmd); i++ {
+		ch := cmd[i]
+		if quote != 0 {
+			if ch == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch ch {
+		case '\'', '"':
+			quote = ch
+		case '&':
+			if i+1 < len(cmd) && cmd[i+1] == '&' {
+				return true
+			}
+		case '|', ';':
+			return true
+		}
+	}
+	return false
 }
 
 func makeVerifyCommand(isWindows bool) string {
@@ -1437,10 +1761,13 @@ func (s *CodingSubAgent) runPostLoopVerifyFixCycle(
 			s.onProgress(fmt.Sprintf("验证中 (round %d/%d): %s", round+1, subAgentMaxVerifyFixRounds, verifyCmd))
 		}
 
-		// Run verification command
-		verifyArgs := fmt.Sprintf(`{"command":%q,"working_dir":%q,"timeout":60,"stderr_limit":%d}`, verifyCmd, s.projectPath, verifyGateStderrBytes)
+		// Same execution as the step gate. The recorded command stays the
+		// short compileall line in the log and the fix prompt; compileall
+		// itself still walks nested dependency trees and writes __pycache__.
+		executed := prepareLocalStepVerifyCommand(verifyCmd)
+		verifyArgs := fmt.Sprintf(`{"command":%q,"working_dir":%q,"timeout":60,"stderr_limit":%d}`, executed, s.projectPath, verifyGateStderrBytes)
 		verifyResult := cb.ExecuteTool("bash", verifyArgs)
-		ledgerKnown, ledgerFailed := commandLedgerVerificationOutcome(cb, verifyCmd)
+		ledgerKnown, ledgerFailed := commandLedgerVerificationOutcome(cb, executed)
 		verifyFailed := postLoopVerificationFailed(verifyResult, ledgerKnown, ledgerFailed)
 		if verifyFailed && historicalGoVerifyOnly(verifyResult, s.projectPath, taskFiles) {
 			log.Printf("[coding-subagent-verify] round %d: ignored unrelated historical findings", round+1)

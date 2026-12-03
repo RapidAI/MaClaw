@@ -1090,6 +1090,31 @@
   filesystem collapses onto the MaClawSrv/ DIRECTORY — the binary lands inside
   it as MaClawSrv/maclawsrv; check there, not the repo root.
 
+## Bot 间委派确认门与唤醒纪律 (2026-12-04, user-decided)
+
+- Install is NOT person-gated for bot-to-bot delegates: the order executes
+  inside the receiver bot's own cloud desktop (isolated container/redroid),
+  never on the person's machine, and installing there is the team's workflow
+  itself (an APK-testing team had every delegate held since every order says
+  安装). `noteConfirm` no longer returns "install"; `pickDispatchJob` holds
+  only `dispatchNonInstallDestructive` (payment, deletion, uninstall, wipe).
+  The GUI keeps inferring "install" only for legacy notes with an empty
+  server confirm — that inference is the migration path that lets the stuck
+  backlog auto-continue. `desktopBotDestructive` on the user's OWN desktop
+  conversation is unchanged.
+- A held delegate wakes nobody. The "blocked" report to the sender is born
+  with WokenAt set: waking the sender with it made the bot meta-work the
+  blockage into fresh delegates, each held again (three held delegates in
+  three minutes, zero execution). The note stays in the mailbox as evidence
+  for the bot's next natural read; the person sees the held state in the GUI
+  feed, and only the person can unblock it.
+- GUI auto-continue (`runArrangedPlan`) scan: feed/chat noise rows no longer
+  bury a pending arrange-plan; a cross-bot delegate plan (crossNoteId) is
+  never buried by newer bot output, since only the person can unblock it;
+  rows already continued (continuedPlanRef) are skipped so a backlog of held
+  delegates surfaces one by one. The bot's own arranged plans still yield to
+  substantive newer assistant output.
+
 ## Bot 间直通与文件传输架构定案 (2026-12-03, user-decided)
 
 Decisions:
@@ -1181,6 +1206,17 @@ B. lan_copy 内网直拷 (corelib/localrelay + hub + MaClawSrv + guiapp):
   later sub-calls in one model tool call (stat output masqueraded as the
   helper result; helper never ran; every cloud->local download failed).
   Fix: localRelayBashCtx derives a unique tool call id per relay sub-exec.
+- Delegate file transfer final protocol (2026-12-03): `artifacts` are the
+  sender-side desktop paths, in the same positional order as `files`; small
+  files are content-addressed mailbox attachments, large files are `bf_…`
+  bot-file-store references. Before Hub admits the delegated run it streams
+  every attachment into the RECEIVER bot's own `~/素材/<receiver folder>/`,
+  using that bot's desktop mode/type/node labels (including android_tablet /
+  android_phone redroid identity). Hub rewrites exact sender paths in `order`
+  to those receiver-local `~/素材/...` paths and appends a Chinese note that
+  sender-desktop paths are unavailable. Never reintroduce the assumption that
+  two bots share one filesystem; a GUI/manual claim path must use the stored
+  order only after Hub has prepared the copies.
 
 ## Desktop bot capability picker: MCP/skill selection (guiapp)
 
@@ -1543,6 +1579,23 @@ B. lan_copy 内网直拷 (corelib/localrelay + hub + MaClawSrv + guiapp):
   `[file-companion]` = companion-side; `[exit-lifecycle]` = shutdown lifecycle;
   `[boot]` = early startup markers.
 - `~/.maclaw/logs/pet-companion.log`, `registration.log` for those subsystems.
+- Desktop-bot delivery pipeline (added 2026-12-04 after the duplicated
+  run-result incident): every hop of a run result lands in the per-bot file
+  `~/.maclaw/logs/bots/<bot-id>.log` (server side: the hub host's copy) with
+  content-free stages. Reading order for "did the user see it?":
+  `hub.post_end` (run settled) → `hub.result_watch` (fallback timer armed,
+  `wait_ms`) → exactly one of `hub.result_skip reason=fetched` (ack in time),
+  `hub.result_skip reason=already_in_transcript` (journal row is the delivery
+  proof), or `hub.result_said` (fallback say posted) about wait_ms later;
+  `hub.delivery_ack admit=live|gone` records the ack itself. GUI backend adds
+  `gui.delivery_emit`, `gui.delivery_ack`, `gui.delivery_ack_failed`; the
+  renderer mirrors its decisive steps through `LogFrontendDiagnostic`
+  (tag `bot-pipeline`) as `gui.fe_delivery_ack_send` and — the ack-loss
+  signature — `gui.fe_delivery_ack_skip reason=not_persisted` (result on
+  screen, persisted check blind, so Hub never learns). A `result_said` with
+  no preceding `gui.delivery_emit`+ack chain means the GUI never fetched; a
+  full chain ending in `result_said` means the ack died in transit. Never log
+  message text here — ids, reasons, lengths only.
 - maclawsrv governed-tool diagnostics (added 2026-12-03 after the online-help
   knowledge_search incident): every failed tool call logs
   `[tool-call] fail name=… outcome=… bytes=…` from the `executeToolCallLegacy`
@@ -2656,6 +2709,35 @@ shared 适配层（或确认由 corelib loop 钩子承载），每项配对照�
   with no "resume after" lines, plus desktop actions hitting the 90s hard
   step timeout — the timeout was the pause, not the page probe.
 
+## Handoff scene preservation (v12805/v12806, 2026-12-03)
+
+- Desktop sleep destroys the exact page a handoff asks the person to act on:
+  a paused run produces no activity, so after BOT_BUSY_SECONDS the display is
+  evictable and the desktopd reaper eventually stops the container (JD bot7:
+  the order-payment page was gone when the person returned).
+- `desktop_handoff_keepalive.go`: while a handoff is pending, maclawsrv takes
+  one screenshot per 90s per desktop user — a screenshot refreshes the
+  desktopd host idle stamp, so the reaper skips the container. TTL-bounded:
+  default 120min, after which the desktop sleeps normally. Timestamps live in
+  the parallel `desktopHandoffAt` map (the boolean value semantics of
+  `desktopHandoff` stay untouched).
+- The TTL is operator-configurable: hub admin MBot settings
+  `desktop_keepalive_minutes` (PATCH /api/admin/bots/settings, input in
+  hub/web/admin bot-tab.js next to 默认电脑数) → hub pushes to maclawsrv
+  `PUT /api/v1/admin/desktop/keepalive` → persisted in
+  `data/desktop_keepalive.json` (0 disables, 10..10080 minutes, per-tenant
+  overrides possible in the file). maclawsrv is the behavioral source of
+  truth; the hub record is the operator-visible copy re-pushed on each save.
+- Bot chromium deliberately starts WITHOUT --restore-last-session (owner
+  browser has it). The wake-reconstruction layer is therefore episode-aware
+  re-navigation, not session restore: the verification continuation prompt
+  now states the cashier page neither survives a desktop sleep nor lives
+  past ~30min, that the order itself persists on the shop's server, and
+  directs the bot to the order center (JD 我的订单) — a 待付款 there means
+  report unverified, never pay it.
+- Payment episodes were already file-backed (`desktop-ledger/*.payment.json`)
+  and survive restarts; no additional persistence was needed.
+
 ## Desktop shopping boundary additions (v12787, 2026-12-03)
 
 - Shell input injection (xdotool key/click/type, ydotool, wtype, xte, xdo)
@@ -2826,3 +2908,70 @@ shared 适配层（或确认由 corelib loop 钩子承载），每项配对照�
   case-insensitive host + port, requires the helper state listening and a
   matching local_port when one was requested; text follows the socks branch
   style (ssh/scp/curl examples + tunnel_close hint).
+
+## Desktop result delivery: transcript row is the delivery proof (v12809, 2026-12-04)
+
+- Duplication mechanism found in production: a result the GUI had already
+  shown (transcript row with `runId` written and synced at 16:22:54) was
+  said AGAIN two minutes later by Hub's `sayUnfetchedResultLater`
+  (`run-result:<run>` key), because the delivery ack never landed — every
+  bot's 进展/结果 line appeared twice in its chat (papers 2026-12-03, Bot 6
+  run_3b2801d0). The ack chain (frontend persist-check → Wails binding →
+  POST /ack) is single-shot and fragile: a lost event, a quota-failed
+  localStorage write (the row then lives only in the memory fallback, which
+  `persistedBotMessages` cannot see), or a closing window drops it forever.
+- Rule: **the synced transcript row is the delivery proof, the ack is only
+  a transport receipt**. Before saying, Hub scans the owner's conversation
+  journal (`desktopResultInJournal`); a message row carrying the run id
+  means some client already showed the result, so the safeguard skips the
+  say and settles the admit instead (`AckDesktopTask`). This also cleans up
+  admits whose ack was lost, so `/api/v1/bots/pending` stops re-offering
+  them within ~desktopResultFetchWait.
+- The journal row precedes the 2-minute check essentially always: the GUI's
+  own run poll wins the result slightly before Hub's post_end watcher
+  settles the admit (observed 0.6 s), and transcript sync follows within
+  seconds.
+
+## Restart resume: one line to the user, then continue (v12813, 2026-12-04)
+
+- The rule the person asked for: **a server restart interrupts a task →
+  say one line → continue by itself.** The line is
+  `restartNoticeContinue` ("服务刚重启，这项任务接着做。") in
+  `corelib/agentservice/restart.go`; the resume itself is
+  `ResumeInterruptedRuns` (MaClawSrv/main.go) after `svc.Drain`. Do not
+  rebuild this chain — it works. The 2026-12-04 production incident was a
+  second process stealing the runs, not a broken resume.
+- Production incident (2026-12-04): the host `start.sh` ran
+  `pkill -f "bin/maclawsrv"` + `nohup`, so a second maclawsrv held
+  `:18080` while the systemd unit restarted every 3 s and died on
+  `listen tcp :18080: bind: address already in use` (135 restarts that
+  day, NRestarts peak 430+). The dying instance had already run
+  `agentservice.NewService` → `reconcileOrphanRuns`, so every cycle
+  marked the LIVE instance's in-flight runs as orphans ("interrupted:
+  service restarted while the run was in progress") and took their
+  one-shot restart-resume claim. Every task died with
+  `interrupted by restart` and the person was asked to ask again.
+- Startup order is load-bearing: `bindServicePort` (MaClawSrv/main.go) claims
+  the HTTP port BEFORE `createServiceOnListener` opens the store through
+  `agentservice.NewService`. A process that cannot serve never opens the
+  store, so it never reconciles another instance's runs. `MACLAW_RECONCILE_ORPHAN_RUNS=off` stays the switch for
+  deployments where several processes legitimately share one store — set it
+  on diagnostic instances, never on the live one.
+- The host `start.sh` must prefer `systemctl restart maclawsrv.service`
+  (same branch shape as `hub/start.sh`); the nohup fallback is only for
+  hosts without systemd. Two instances on one port is the recurrence path:
+  the code fix only stops the damage, the script fix removes the cause.
+- The user-facing failure line goes through `desktopbot.FailReceiptWhy`
+  (hub/internal/botmgmt/access.go `desktopFailureLine`; the router path in
+  bot_roles.go already did). An internal error string is not a sentence for
+  a person: "interrupted by restart" now reads 「它中途被打断了（服务或电脑
+  刚重启过），不是任务本身的问题」. Tests:
+  `hub/internal/botmgmt/desktop_failure_line_test.go`,
+  `MaClawSrv/main_bind_test.go`.
+- Known limit: `restart_trajectory` is only stashed on a graceful drain. A
+  SIGKILL/OOM inside `TimeoutStopSec=45` loses the trajectory and that run
+  cannot be resumed — the resume chain needs the checkpoint.
+- Display-layer belt-and-braces (guiapp): `placeChatSays` drops a say whose
+  key is `run-result:<runId>` when the transcript already carries that
+  runId, so duplicate says written before v12809 also render once. The say
+  `key` rides the existing `/api/v1/bots/said` payload (`BotSaidItem.Key`).

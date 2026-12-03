@@ -78,10 +78,10 @@ func TestInstallDesktopBotMCPServersCopiesSelectedLocalServers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(page.MCP) != 1 || page.MCP[0].ID != "echo" {
-		t.Fatalf("page.MCP = %+v, want only echo", page.MCP)
+	if len(page.MCP) != 2 || !page.MCP[0].Builtin || page.MCP[0].ID != botcapability.BuiltinHostID || page.MCP[1].ID != "echo" {
+		t.Fatalf("page.MCP = %+v, want built-in MaClaw then echo", page.MCP)
 	}
-	if !page.MCP[0].SecretSet {
+	if !page.MCP[1].SecretSet {
 		t.Fatalf("echo secret_set = false, want true (env stored)")
 	}
 	if len(puts) != 1 || len(puts[0].UpsertMCP) != 1 {
@@ -110,6 +110,28 @@ func TestInstallDesktopBotMCPServersCopiesSelectedLocalServers(t *testing.T) {
 	}
 	if _, err := app.InstallDesktopBotMCPServers(nil); err == nil {
 		t.Fatalf("installing nothing must fail")
+	}
+}
+
+func TestUpdateDesktopBotCapabilitiesTurnsOffBuiltinHostWithoutStoringIt(t *testing.T) {
+	app := &App{testHomeDir: t.TempDir()}
+	defer app.closeSemanticInvocationStore()
+	doc := botcapability.Document{}
+	var puts []botcapability.Update
+	capabilityHubStub(t, &doc, &puts)
+
+	page, err := app.UpdateDesktopBotCapabilities(DesktopBotCapabilityUpdate{SetDisabled: map[string]bool{"maclaw": true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !doc.BuiltinDisabled || len(doc.MCP) != 0 {
+		t.Fatalf("document stored the host: %#v", doc)
+	}
+	if len(page.MCP) != 1 || !page.MCP[0].Builtin || !page.MCP[0].Disabled || page.MCP[0].ID != botcapability.BuiltinHostID {
+		t.Fatalf("page: %+v", page.MCP)
+	}
+	if _, err := app.UpdateDesktopBotCapabilities(DesktopBotCapabilityUpdate{RemoveMCP: []string{botcapability.BuiltinHostID}}); err == nil || !strings.Contains(err.Error(), "cannot be removed") {
+		t.Fatal(err)
 	}
 }
 

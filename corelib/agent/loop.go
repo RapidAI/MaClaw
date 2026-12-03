@@ -39,6 +39,12 @@ import (
 	regexpSyntax "regexp/syntax"
 )
 
+// NoProgressStopText is the sentence a turn that made no measurable progress
+// ends with. A receipt that already says what was not finished must not
+// repeat it, so the sentence lives in one place: the loop ends a stuck turn
+// with it, and the desktop receipt drops it when it writes its own result.
+const NoProgressStopText = "多次尝试均未取得进展，已停止执行。请换一种方式描述任务，或稍后再试。"
+
 // TurnRouter is an optional LoopCallbacks extension for per-turn model routing.
 // When implemented, RunLoop calls RouteTurn once at loop start and uses the
 // returned config for all LLM rounds in that loop.
@@ -3671,7 +3677,7 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 							}
 						}
 						if text == "" {
-							text = "多次尝试均未取得进展，已停止执行。请换一种方式描述任务，或稍后再试。"
+							text = NoProgressStopText
 						}
 					}
 					// A tool body adopted here is a successful answer. The same
@@ -4959,7 +4965,7 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 			disposeSurface(ToolSurfaceToolBatchSettled)
 			text := strings.TrimSpace(StripThinkingTags(lastNonEmptyContent))
 			if text == "" {
-				text = "多次尝试均未取得进展，已停止执行。请换一种方式描述任务，或稍后再试。"
+				text = NoProgressStopText
 			}
 			// Same report as an empty stop: the sentence beside the failed
 			// calls is not a checked finish.

@@ -139,7 +139,7 @@ func executeCodingWorkbenchStepVerify(ctx context.Context, projectPath, cmd stri
 	// when the GUI process inherits a stripped PATH, so cmake, cl, and g++
 	// are resolved from the injected toolchain directories.
 	res := executeCodingBashWithContext(ctx, map[string]interface{}{
-		"command":      cmd,
+		"command":      prepareLocalStepVerifyCommand(cmd),
 		"working_dir":  projectPath,
 		"timeout":      corelib.DefaultAgentTimeoutSec,
 		"stderr_limit": verifyGateStderrBytes,

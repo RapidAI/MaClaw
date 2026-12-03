@@ -310,6 +310,10 @@ export function CancelKimiCodeOAuth() {
   return window['go']['main']['App']['CancelKimiCodeOAuth']();
 }
 
+export function CancelMiniMaxCodeOAuth() {
+  return window['go']['main']['App']['CancelMiniMaxCodeOAuth']();
+}
+
 
 export function CancelQoderOAuth() {
   return window['go']['main']['App']['CancelQoderOAuth']();
@@ -6091,6 +6095,10 @@ export function StartKimiCodeOAuth() {
   return window['go']['main']['App']['StartKimiCodeOAuth']();
 }
 
+export function StartMiniMaxCodeOAuth(arg1) {
+  return window['go']['main']['App']['StartMiniMaxCodeOAuth'](arg1);
+}
+
 
 export function StartQoderOAuth(arg1) {
   return window['go']['main']['App']['StartQoderOAuth'](arg1);
@@ -6612,6 +6620,10 @@ export function WaitCodeGenSSOResult() {
 
 export function WaitKimiCodeOAuth() {
   return window['go']['main']['App']['WaitKimiCodeOAuth']();
+}
+
+export function WaitMiniMaxCodeOAuth() {
+  return window['go']['main']['App']['WaitMiniMaxCodeOAuth']();
 }
 
 

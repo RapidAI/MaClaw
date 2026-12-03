@@ -201,7 +201,7 @@ import { activeRunsOccupy, botBusyPhase, reattachStalePending } from './desktopB
 import { BotChipContext, BotMessageBody, botMessageIsStructured, splitBotBeats } from './botMessageBody';
 import { classifyBotPath, guiPathsFromMessages } from './desktopPathOrigin';
 import { DesktopPictureMissing } from './DesktopPictureMissing';
-import { BotFeedLine, botFeedLineInternal, botFeedLineOf } from './botFeedLine';
+import { BotFeedGroup, BotFeedLine, botFeedLineOf, botFeedSummary, groupBotFeedTranscript } from './botFeedLine';
 import { botChatIsNearBottom, botChatLogStamp, pinBotChatToBottom } from './botChatScroll';
 import { BOT_SYNCED_EVENT, noteDesktopBotCleared } from './desktopBotSync';
 import { DesktopBotComposer } from './DesktopBotComposer';
@@ -3301,6 +3301,16 @@ const NO_BOT_MESSAGES: DesktopBotMessage[] = [];
 
 function clearMessageHandoff(item: DesktopBotMessage): DesktopBotMessage {
     return { ...item, userControl: false, attentionReason: '', handoffResolved: true };
+}
+
+// A delegate has two layers: text is the short human-facing line, order the
+// complete instruction the receiving bot runs. Older notes often copied the
+// whole order into text, so the visible line is still reduced to a brief;
+// the full order stays in workOrder and behind the feed row's expansion.
+function desktopBotCrossVisibleText(kind: string, text: string, order: string): string {
+    const body = (order || text || '').trim();
+    const visible = (text || body).trim();
+    return desktopBotCrossTargetText(kind, botFeedSummary(visible) || visible);
 }
 
 export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: string }) {
@@ -7957,31 +7967,37 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
         if (nextSend.crossNoteId) {
             const noteId = nextSend.crossNoteId;
             void (async () => {
+                let send = nextSend;
                 try {
-                    if (!nextSend.claimed) {
+                    if (!send.claimed) {
                         const claim = await ClaimDesktopBotCrossStart(botId, noteId);
                         if (!claim?.claimed) {
                             // Hub's dispatcher already runs this order: show it as its
                             // own bubble and clear the queued one instead of a silent drop.
                             if (String((claim as { started_by?: string } | null)?.started_by || '') === 'hub') {
-                                showHubStartedDelegate(botId, noteId, nextSend.text, String((claim as { run_id?: string } | null)?.run_id || ''));
+                                showHubStartedDelegate(botId, noteId, send.text, String((claim as { run_id?: string } | null)?.run_id || ''));
                             }
                             return;
                         }
+                        // Claiming a file-carrying delegate makes Hub copy the
+                        // attachments onto this receiver's desktop first and return
+                        // the rewritten receiver-local order.
+                        const claimedOrder = String(claim.order || claim.text || '').trim();
+                        if (claimedOrder) send = { ...send, text: claimedOrder };
                         rememberDesktopBotCrossRun(userId, botId, noteId, String(claim.from || ''));
                     }
                     await ArmDesktopBotCrossRun(botId, noteId);
                 } catch {
                     const current = queueRef.current.get(botId) || [];
-                    queueRef.current.set(botId, [nextSend, ...current]);
+                    queueRef.current.set(botId, [send, ...current]);
                     return;
                 }
                 if (stopHoldRef.current.has(botId)) {
                     const current = queueRef.current.get(botId) || [];
-                    queueRef.current.set(botId, [nextSend, ...current]);
+                    queueRef.current.set(botId, [send, ...current]);
                     return;
                 }
-                dispatchQueued(nextSend);
+                dispatchQueued(send);
             })();
             return;
         }
@@ -8097,7 +8113,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                 const name = bots.find(bot => bot.id === target)?.title || target;
                 const fromChoice = kind === 'notify' ? 'none' : desktopBotNoteConfirm({ confirm: (note as { confirm?: unknown }).confirm, order, text });
                 const line = kind === 'notify'
-                    ? `跟 ${name} 说了一声：${text}`
+                    ? `跟 ${name} 说了一声：${botFeedSummary(text) || text}`
                     : fromChoice === 'install'
                         ? `交给 ${name} 了。装软件还是得你在他那边点一下。`
                         : fromChoice === 'confirm'
@@ -8112,7 +8128,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
             const choice = kind === 'delegate' ? desktopBotNoteConfirm({ confirm: (note as { confirm?: unknown }).confirm, order: body, text: body }) : 'none';
             if (choice === 'install' || choice === 'confirm') {
                 appendDesktopBotReport(userId, target, {
-                    content: desktopBotCrossTargetText(kind, text || order),
+                    content: desktopBotCrossVisibleText(kind, text, order),
                     failed: false,
                     requestId: `${id}:target`,
                     phase: 'plan',
@@ -8123,18 +8139,20 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
             } else if (kind === 'delegate' && (String((note as { started_by?: string }).started_by || '') === 'hub' || String((note as { run_id?: string }).run_id || '').trim() !== '')) {
                 // Started by Hub (no GUI needed): its own bubble, never queued here.
                 appendDesktopBotReport(userId, target, {
-                    content: desktopBotCrossTargetText(kind, text || order),
+                    content: desktopBotCrossVisibleText(kind, text, order),
                     failed: false,
                     requestId: `${id}:target`,
                     chat: true,
+                    workOrder: body,
                 });
                 showHubStartedDelegate(target, id, body, String((note as { run_id?: string }).run_id || ''));
             } else if (kind === 'delegate') {
                 appendDesktopBotReport(userId, target, {
-                    content: desktopBotCrossTargetText(kind, text || order),
+                    content: desktopBotCrossVisibleText(kind, text, order),
                     failed: false,
                     requestId: `${id}:target`,
                     chat: true,
+                    workOrder: body,
                 });
             } else {
                 appendDesktopBotReport(userId, target, {
@@ -8621,9 +8639,11 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
         })();
     }, [selectedId, messages]);
 
+    const continuedPlanRef = useRef<Set<string>>(new Set());
     const confirmMessage = (() => {
         if (!selected) return null;
         let blocked = false;
+        let crossedSubstantive = false;
         for (let i = messages.length - 1; i >= 0; i--) {
             const item = messages[i];
             if (item.role !== 'assistant' || sideNote(item)) continue;
@@ -8635,8 +8655,26 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
             // A later line still being read can change this plan, so the
             // button waits for that line. An older job that is already
             // running does not: confirming this plan starts beside it.
-            if (item.phase === 'plan' && !item.failed && desktopTaskStep(userRequestBefore(messages, i), item) === 'arrange') return { id: item.id, disabled: blocked };
-            return null;
+            if (item.phase === 'plan' && !item.failed && desktopTaskStep(userRequestBefore(messages, i), item) === 'arrange') {
+                // A row already continued stays continued — skipping it here
+                // is what lets an older held delegate surface next when a
+                // backlog of them piled up (2026-12-04: three held delegates
+                // in one conversation).
+                if (continuedPlanRef.current.has(`${selected.id}\0${item.id}`)) continue;
+                // A cross-bot delegate waits on the person alone — no newer
+                // bot output can unblock or revise it — so noise and even
+                // substantive newer lines must not bury it (2026-12-04: every
+                // held delegate wrote feed rows after itself, the scan hit
+                // them first, and the confirm never fired). The bot's own
+                // arranged plan still yields to substantive newer output.
+                if (!item.crossNoteId && crossedSubstantive) continue;
+                return { id: item.id, disabled: blocked };
+            }
+            // Feed notices and cross-chat lines are informational noise: they
+            // arrive after a held delegate by design, so letting them bury
+            // the plan is what deadlocked the confirmation flow.
+            if (item.chat) continue;
+            crossedSubstantive = true;
         }
         return null;
     })();
@@ -8655,13 +8693,13 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
             if (!order || order === CONFIRM_COMMAND) return;
             const noteId = (plan?.crossNoteId || '').trim();
             const botId = selected.id;
-            const queueOrder = (claimed: boolean) => {
+            const queueOrder = (claimed: boolean, text = order) => {
                 const queued = queueRef.current.get(botId) || [];
-                queueRef.current.set(botId, [...queued, { text: order, phase: 'execute', verbatim: true, crossNoteId: noteId || undefined, claimed }]);
+                queueRef.current.set(botId, [...queued, { text, phase: 'execute', verbatim: true, crossNoteId: noteId || undefined, claimed }]);
                 const current = transcriptForBot(userId, botId);
                 const qid = messageID();
                 const qline = desktopBotQueuedSentence(lang);
-                upgradeLine(userId, botId, qid, 'queued', qline, order);
+                upgradeLine(userId, botId, qid, 'queued', qline, text);
             };
             const atCap = () => Math.max(desktopRunByBotRef.current[botId] || 0, liveRunsOf(botId)) >= DESKTOP_BOT_PARALLEL_RUNS;
             if (!noteId) {
@@ -8673,22 +8711,25 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                 return;
             }
             void (async () => {
+                let claimedOrder = order;
                 try {
                     const claim = await ClaimDesktopBotCrossStart(botId, noteId);
                     if (!claim?.claimed) return;
+                    // Hub copies delegate attachments before answering the claim;
+                    // its order names the receiver-local copies, not the sender's paths.
+                    claimedOrder = String(claim.order || claim.text || '').trim() || order;
                     rememberDesktopBotCrossRun(userId, botId, noteId, String(claim.from || ''));
                 } catch {
                     return;
                 }
                 if (atCap()) {
-                    queueOrder(true);
+                    queueOrder(true, claimedOrder);
                     return;
                 }
                 try { await ArmDesktopBotCrossRun(botId, noteId); } catch { /* the run id note is best-effort */ }
-                void startTask(botId, order, 'execute', 'fromQueue', true);
+                void startTask(botId, claimedOrder, 'execute', 'fromQueue', true);
             })();
             };
-    const continuedPlanRef = useRef<Set<string>>(new Set());
     useEffect(() => {
         if (!confirmMessage || confirmMessage.disabled || !selected) return;
         const key = `${selected.id}\0${confirmMessage.id}`;
@@ -9175,7 +9216,16 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                             ) : messages.length === 0 ? (
                                 <p className="desktop-bot-chat__pick" data-testid="desktop-bot-pick">{text.pickEmpty}</p>
                             ) : null}
-                            {messages.filter(message => !message.pending).map(message => {
+                            {groupBotFeedTranscript(messages, selected.title).map(item => {
+                                if (item.type === 'feedGroup') {
+                                    const lines = item.entries.map(entry => entry.line);
+                                    return (
+                                        <div key={item.id} className="desktop-bot-chat__entry desktop-bot-chat__entry--feed" data-message-role="feed">
+                                            <BotFeedGroup lines={lines} onOpenFile={openFeedFile} />
+                                        </div>
+                                    );
+                                }
+                                const message = item.message;
                                 const sentMaterials = message.role === 'user' ? splitMaterials(message.content || '') : { text: message.content, paths: [] as string[] };
                                 const rawBody = desktopBotBubbleBody(sentMaterials.text, message.failed === true, message.askUser?.question || '', lang);
                                 const fullBody = message.role === 'assistant'
@@ -9186,10 +9236,9 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                                 const beats = message.role === 'assistant' && !message.failed && !message.askUser ? splitBotBeats(fullBody) : [fullBody];
                                 const body = beats[beats.length - 1];
                                 const structured = message.role === 'assistant' && !message.failed && botMessageIsStructured(body);
-                                const feedLine = message.role === 'assistant' && message.chat && !message.askUser && message.phase !== 'plan' && !message.localPaths?.length && !message.files?.length
-                                    ? botFeedLineOf(message.content || '', selected.title, { feed: message.feed, failed: message.failed, requestId: message.requestId })
+                                const feedLine = message.role === 'assistant' && (message.chat || message.crossNoteId) && !message.askUser && !message.localPaths?.length && !message.files?.length
+                                    ? botFeedLineOf(message.content || '', selected.title, { feed: message.feed, failed: message.failed, requestId: message.requestId, detail: message.workOrder })
                                     : null;
-                                if (feedLine && botFeedLineInternal(feedLine, selected.title)) return null;
                                 if (feedLine) return (
                                     <div key={message.id} className="desktop-bot-chat__entry desktop-bot-chat__entry--feed" data-message-role="feed">
                                         <BotFeedLine line={feedLine} onOpenFile={openFeedFile} />

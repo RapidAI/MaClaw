@@ -479,10 +479,20 @@ func CallTool(ctx context.Context, config MCPServerConfig, name string, argument
 // ListTools runs tools/list and returns one line per tool. Descriptions are
 // shortened so a bot can choose a tool without a second schema call.
 func ListTools(ctx context.Context, config MCPServerConfig) (string, error) {
+	tools, err := ListToolEntries(ctx, config)
+	if err != nil {
+		return "", err
+	}
+	return FormatListedTools(tools), nil
+}
+
+// ListToolEntries runs tools/list and keeps each tool's read-only annotation.
+// The formatted ListTools text drops that bit; a follow-up decision needs it.
+func ListToolEntries(ctx context.Context, config MCPServerConfig) ([]ToolEntry, error) {
 	key := mcpSessionKey(config)
 	sid, protocol, cached, err := mcpSession(ctx, config)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	var all []ToolEntry
 	cursor := ""
@@ -505,7 +515,7 @@ func ListTools(ctx context.Context, config MCPServerConfig) (string, error) {
 			var ok bool
 			sid, protocol, ok, callErr = mcpHandshake(ctx, config)
 			if callErr != nil {
-				return "", callErr
+				return nil, callErr
 			}
 			if ok {
 				rememberMCPSession(key, sid, protocol)
@@ -515,7 +525,7 @@ func ListTools(ctx context.Context, config MCPServerConfig) (string, error) {
 		}
 		if callErr != nil {
 			if page == 0 {
-				return "", callErr
+				return nil, callErr
 			}
 			break
 		}
@@ -537,7 +547,13 @@ func ListTools(ctx context.Context, config MCPServerConfig) (string, error) {
 		}
 		cursor = next
 	}
-	return FormatListedTools(all), nil
+	return all, nil
+}
+
+// ToolsFromListResult parses a tools/list result object, including
+// annotations.readOnlyHint when the server published it.
+func ToolsFromListResult(raw json.RawMessage) []ToolEntry {
+	return parseMCPToolsList(raw)
 }
 
 func mcpToolsCursor(raw json.RawMessage) string {

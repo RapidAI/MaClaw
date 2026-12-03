@@ -214,7 +214,8 @@ func (s *Service) UploadMaterialChunk(ctx context.Context, tenantID, userID, bot
 	if err != nil {
 		return nil, fmt.Errorf("%w: %s", ErrSrv, err.Error())
 	}
-	_, putErr := up.UploadFile(desktoppool.WithComputer(ctx, bot.NodeID), tenantID, owner, target, src, have)
+	uploadCtx := withBotDesktopKind(desktoppool.WithComputer(ctx, s.desktopComputerFor(ctx, tenantID, owner, bot)), bot)
+	_, putErr := up.UploadFile(uploadCtx, tenantID, desktopUserForBot(owner, bot), target, src, have)
 	_ = src.Close()
 	if putErr != nil {
 		return nil, explainDesktopErr(putErr)

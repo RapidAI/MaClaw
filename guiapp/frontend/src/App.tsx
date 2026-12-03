@@ -239,6 +239,7 @@ import {
     type LatexTemplate,
 } from './utils/latexTemplates';
 import { openNewTaskWizard } from './components/ai/task-config/openNewTaskWizard';
+import { PLUGIN_AUTHOR_DEFAULT_COMMAND, PLUGIN_AUTHOR_EXPERT_ID } from './components/ai/task-config/taskConfigSend';
 import { BotLocalAccessPrompt } from './components/bots/BotLocalAccessPrompt';
 import { AndroidQRScanDialog } from './components/bots/AndroidQRScanDialog';
 import type { PendingExpertOpen } from './components/ai/usePendingAssistantTabOpen';
@@ -3751,6 +3752,19 @@ function App() {
             } : {}),
         });
     }, [switchTool]);
+    /** 插件页「新建插件」：本机编程任务交给内置插件开发专家，命令是待补全的模板句。 */
+    const createPluginAuthorTask = useCallback(() => {
+        openTaskPane();
+        switchTool('ai');
+        openNewTaskWizard({
+            expertId: PLUGIN_AUTHOR_EXPERT_ID,
+            expertName: '插件开发专家',
+            taskType: 'coding',
+            place: 'local',
+            placeLocked: true,
+            launchCommand: PLUGIN_AUTHOR_DEFAULT_COMMAND,
+        });
+    }, [openTaskPane, switchTool]);
     /** Durable registration gateway for every secondary assistant tab. */
     const ensureAssistantTabTask = useCallback(async (tabType: string, tabIdentity: string, title: string, projectPath?: string) => {
         // Digital-employee chats stay on the VE tab. Registering them created a
@@ -6758,7 +6772,7 @@ ${instruction}`;
                         <PluginsPage projectDir={resolvedLaunchProject?.path || ''} onOpenPluginUI={(name) => {
                             switchTool('ai');
                             window.dispatchEvent(new CustomEvent('maclaw:open-plugin-preview', { detail: name }));
-                        }} />
+                        }} onNewPluginTask={createPluginAuthorTask} />
                     )}
 
                     {navTab === 'about' && (

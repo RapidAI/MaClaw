@@ -454,6 +454,11 @@ func TestLocalRelayProtectedLocalPathBlocksKeysAndMaClawInternalData(t *testing.
 		`/home/ma139/.ssh/id_rsa`,
 		`C:\Users\ma139\.maclaw\data\memory.db`,
 		`C:\Users\ma139\.maclaw\data\tasks\x\task.md`,
+		`C:\Users\ma139\.maclaw\memory\memories.json`,
+		`C:\Users\ma139\.maclaw\memory\memory.db`,
+		`C:\Users\ma139\.maclaw\memory\memory.db-wal`,
+		`C:\Users\ma139\.maclaw\config.db`,
+		`/home/ma139/.maclaw/logs/maclaw.log`,
 		`/home/ma139/.aws/credentials`,
 	}
 	for _, p := range blocked {
@@ -465,5 +470,87 @@ func TestLocalRelayProtectedLocalPathBlocksKeysAndMaClawInternalData(t *testing.
 		if got := localRelayProtectedLocalPath(p); got != "" {
 			t.Fatalf("%s wrongly protected as %s", p, got)
 		}
+	}
+	_, err := localRelayUpload(context.Background(), agentruntime.Scope{}, `C:\Users\ma139\.maclaw\memory\memory.db`, "")
+	if err == nil || strings.Contains(err.Error(), "local_task") || !strings.Contains(err.Error(), "local_knowledge_search") {
+		t.Fatalf("upload refusal: %v", err)
+	}
+}
+
+func TestLocalRelayBashCtxGivesEverySubCallItsOwnToolCallID(t *testing.T) {
+	base := agentruntime.WithToolCallID(context.Background(), "run_x|tool-1")
+	first := agentruntime.ToolCallID(localRelayBashCtx(base))
+	second := agentruntime.ToolCallID(localRelayBashCtx(base))
+	if first == "" || second == "" {
+		t.Fatal("relay sub-calls must keep a tool call id")
+	}
+	if first == second {
+		t.Fatalf("relay sub-calls inside one model tool call must not share the journal key, got %q twice", first)
+	}
+	if first == "run_x|tool-1" {
+		t.Fatal("the bare model tool call id must not be reused for relay sub-execs")
+	}
+	// A context without a model tool call id keeps the fallback path untouched.
+	if got := agentruntime.ToolCallID(localRelayBashCtx(context.Background())); got != "" {
+		t.Fatalf("expected no tool call id without a model call, got %q", got)
+	}
+}
+
+func TestLocalRelayLANCopySchemaAndPrompt(t *testing.T) {
+	tool := localComputerTool()
+	found := false
+	for _, action := range localRelayActions {
+		if action == "lan_copy" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("lan_copy missing from actions")
+	}
+	props, _ := tool.Parameters["properties"].(map[string]any)
+	for _, key := range []string{"host", "port", "user", "password", "private_key", "remote_path", "local_folder"} {
+		if props[key] == nil {
+			t.Fatalf("schema missing %s", key)
+		}
+	}
+	if !strings.Contains(tool.Description, "prefer lan_copy") || !strings.Contains(tool.Description, "bytes never enter") {
+		t.Fatalf("prompt does not teach the LAN-first rule:\n%s", tool.Description)
+	}
+}
+
+func TestLocalRelayLANCopyPostsConstrainedRequest(t *testing.T) {
+	prev := localRelayPost
+	t.Cleanup(func() { localRelayPost = prev })
+	var got map[string]any
+	localRelayPost = func(_ context.Context, body map[string]any) (localRelayReply, error) {
+		got = body
+		return localRelayReply{OK: true, State: "done", Path: `C:\Users\ma139\MaClaw\Bot 4\report.txt`, Name: "report.txt", Size: 123}, nil
+	}
+	scope := agentruntime.Scope{TenantID: "t1", UserID: "u1", InstanceID: "inst", RunID: "run-lan"}
+	out, err := localRelayRun(context.Background(), scope, "lan_copy", map[string]any{
+		"host": "192.168.1.20", "port": 2222, "user": "tester", "password": "secret-password",
+		"remote_path": "/home/tester/report.txt", "local_folder": `D:\Inbound`, "name": "report.txt",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["op"] != "lan_copy" || got["host"] != "192.168.1.20" || got["port"] != 2222 || got["remote_path"] != "/home/tester/report.txt" || got["path"] != `D:\Inbound` {
+		t.Fatalf("body=%v", got)
+	}
+	if got["password"] != "secret-password" {
+		t.Fatalf("password did not stay inside the relay request: %v", got)
+	}
+	if strings.Contains(out, "secret-password") || !strings.Contains(out, "not through the cloud") {
+		t.Fatalf("out=%q", out)
+	}
+}
+
+func TestLocalRelayLANCopyRefusesCredentialFiles(t *testing.T) {
+	scope := agentruntime.Scope{TenantID: "t1", UserID: "u1", InstanceID: "inst", RunID: "run-lan"}
+	_, err := localRelayRun(context.Background(), scope, "lan_copy", map[string]any{
+		"host": "192.168.1.20", "user": "tester", "password": "x", "remote_path": "/home/tester/.ssh/id_ed25519",
+	})
+	if err == nil || !strings.Contains(err.Error(), "credential") && !strings.Contains(err.Error(), "key material") {
+		t.Fatalf("err=%v", err)
 	}
 }

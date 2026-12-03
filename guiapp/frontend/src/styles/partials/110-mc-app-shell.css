@@ -102,6 +102,105 @@
 }
 [data-testid="coding-control-popover"] button { border-radius: var(--radius-md); }
 [data-testid="coding-control-popover"] strong { color: var(--theme-text-primary); font-weight: 600; }
+/* Coding workbench float controls: one ghost/primary/danger/link vocabulary.
+   The panel publishes theme-derived chrome as --cwcp-* custom properties
+   inline (the --capc-gate-* pattern); base colors and hover/active/disabled
+   states live HERE so inline styles never lock a state. No !important —
+   the panel buttons carry no inline colors anymore. */
+[data-testid="coding-control-popover"] .aap-seg-btn {
+  border: 1px solid var(--cwcp-line, var(--theme-border));
+  background: transparent;
+  color: var(--cwcp-muted, var(--theme-text-muted));
+  cursor: pointer;
+}
+[data-testid="coding-control-popover"] .aap-seg-btn:hover:not([disabled]) {
+  background: color-mix(in srgb, var(--cwcp-accent, var(--theme-primary)) 8%, transparent);
+  border-color: color-mix(in srgb, var(--cwcp-accent, var(--theme-primary)) 40%, var(--cwcp-line, var(--theme-border)));
+  color: var(--cwcp-accent-strong, var(--theme-text-primary));
+}
+[data-testid="coding-control-popover"] .aap-seg-btn:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--cwcp-accent, var(--theme-primary)) 45%, transparent);
+  outline-offset: 1px;
+}
+[data-testid="coding-control-popover"] .aap-seg-btn[disabled] { cursor: not-allowed; opacity: 0.45; }
+[data-testid="coding-control-popover"] .aap-seg-btn.is-active {
+  background: var(--cwcp-chip-active, color-mix(in srgb, var(--cwcp-accent, var(--theme-primary)) 14%, transparent));
+  border-color: var(--cwcp-accent, var(--theme-primary));
+  color: var(--cwcp-accent-strong, var(--theme-text-primary));
+  font-weight: 600;
+}
+[data-testid="coding-control-popover"] .aap-seg-btn--primary {
+  border-color: transparent;
+  background: var(--cwcp-btn-bg, var(--theme-primary));
+  color: var(--cwcp-btn-fg, var(--theme-on-primary, #ffffff));
+  font-weight: 600;
+}
+[data-testid="coding-control-popover"] .aap-seg-btn--primary:hover:not([disabled]) {
+  background: color-mix(in srgb, var(--cwcp-btn-bg, var(--theme-primary)) 88%, var(--theme-page-bg, #101010));
+}
+[data-testid="coding-control-popover"] .aap-seg-btn--primary[disabled] { cursor: not-allowed; opacity: 0.55; }
+[data-testid="coding-control-popover"] .aap-seg-btn--danger {
+  border-color: color-mix(in srgb, var(--theme-danger) 33%, transparent);
+  background: transparent;
+  color: var(--theme-danger);
+}
+[data-testid="coding-control-popover"] .aap-seg-btn--danger:hover:not([disabled]) {
+  background: color-mix(in srgb, var(--theme-danger) 10%, transparent);
+  border-color: color-mix(in srgb, var(--theme-danger) 55%, transparent);
+}
+/* Quiet text buttons inside the panel (编辑 / 从对话提取 / 导出 / 清空). */
+[data-testid="coding-control-popover"] .cwcp-link {
+  border: none;
+  background: transparent;
+  color: var(--cwcp-accent-strong, var(--theme-text-primary));
+  font-size: 11px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  padding: 0;
+}
+[data-testid="coding-control-popover"] .cwcp-link:hover {
+  color: var(--cwcp-accent, var(--theme-primary));
+}
+[data-testid="coding-control-popover"] .cwcp-link:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--cwcp-accent, var(--theme-primary)) 45%, transparent);
+  outline-offset: 1px;
+  border-radius: 2px;
+}
+/* Checkpoint-history select shares the ghost control look (closed state only;
+   the option popup is native). */
+[data-testid="coding-control-popover"] .cwcp-select {
+  height: 24px;
+  max-width: 200px;
+  font-size: 11px;
+  font-family: inherit;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--cwcp-line, var(--theme-border));
+  background: transparent;
+  color: var(--cwcp-muted, var(--theme-text-muted));
+  cursor: pointer;
+}
+[data-testid="coding-control-popover"] .cwcp-select:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--cwcp-accent, var(--theme-primary)) 45%, transparent);
+  outline-offset: 1px;
+}
+/* Header close pill on the drag-handle bar. */
+[data-testid="coding-control-popover"] .cwcp-head-close {
+  border: none;
+  background: transparent;
+  color: var(--theme-text-muted);
+  cursor: pointer;
+  font-size: 11px;
+  font-family: inherit;
+  line-height: 1.2;
+  padding: 3px 8px;
+  border-radius: var(--radius-md);
+  flex-shrink: 0;
+}
+[data-testid="coding-control-popover"] .cwcp-head-close:hover {
+  background: color-mix(in srgb, var(--theme-text-muted) 14%, transparent);
+  color: var(--theme-text-primary);
+}
 [data-testid="remote-coding-env-banner"],
 [data-testid="coding-env-banner"] {
   border-radius: var(--radius-md);

@@ -7630,11 +7630,11 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                                             <button
                                                 type="button"
                                                 data-testid="coding-session-plan-edit"
+                                                className="cwcp-link"
                                                 onClick={() => {
                                                     setCodingSessionPlanDraft(codingSessionPlan);
                                                     setCodingSessionPlanEditing(true);
                                                 }}
-                                                style={{ border: "none", background: "transparent", color: codingBannerChrome.accentStrong, fontSize: 11, cursor: "pointer", padding: 0, fontWeight: 600 }}
                                             >
                                                 {codingSessionPlan
                                                     ? localizeText(lang, "Edit", "编辑", "編輯")
@@ -7643,8 +7643,8 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                                             <button
                                                 type="button"
                                                 data-testid="coding-session-plan-extract"
+                                                className="cwcp-link"
                                                 onClick={handleExtractCodingSessionPlan}
-                                                style={{ border: "none", background: "transparent", color: codingBannerChrome.accentStrong, fontSize: 11, cursor: "pointer", padding: 0, fontWeight: 600 }}
                                                 title={localizeText(lang, "Fill from the earliest user message in this chat", "用本对话最早的用户消息填充目标", "用本對話最早的使用者訊息填入目標")}
                                             >
                                                 {localizeText(lang, "From chat", "从对话提取", "從對話擷取")}
@@ -7663,13 +7663,13 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                                             style={{ width: "100%", resize: "vertical", minHeight: 44, padding: "6px 8px", borderRadius: "var(--radius-md, 8px)", border: `1px solid ${t.fieldBorder}`, background: t.fieldBg, color: t.text, fontSize: 12, lineHeight: 1.4, boxSizing: "border-box" }}
                                         />
                                         <div className="aap-plan-actions">
-                                            <button type="button" data-testid="coding-session-plan-cancel" className="aap-seg-btn" onClick={() => { setCodingSessionPlanEditing(false); setCodingSessionPlanDraft(codingSessionPlan); }} style={{ border: `1px solid ${codingBannerChrome.chipIdleBorder}`, background: codingBannerChrome.chipIdleBg, color: codingBannerChrome.muted, cursor: "pointer" }}>
+                                            <button type="button" data-testid="coding-session-plan-cancel" className="aap-seg-btn" onClick={() => { setCodingSessionPlanEditing(false); setCodingSessionPlanDraft(codingSessionPlan); }}>
                                                 {localizeText(lang, "Cancel", "取消", "取消")}
                                             </button>
-                                            <button type="button" data-testid="coding-session-plan-extract-edit" className="aap-seg-btn" onClick={handleExtractCodingSessionPlan} style={{ border: `1px solid ${codingBannerChrome.chipIdleBorder}`, background: codingBannerChrome.chipIdleBg, color: t.text, cursor: "pointer" }}>
+                                            <button type="button" data-testid="coding-session-plan-extract-edit" className="aap-seg-btn" onClick={handleExtractCodingSessionPlan}>
                                                 {localizeText(lang, "From chat", "从对话提取", "從對話擷取")}
                                             </button>
-                                            <button type="button" data-testid="coding-session-plan-save" className="aap-seg-btn aap-seg-btn--primary" disabled={codingSessionPlanSaving} onClick={() => { void handleSaveCodingSessionPlan(); }} style={{ border: "none", background: codingBannerChrome.btnPrimaryBg, color: codingBannerChrome.btnPrimaryFg, cursor: codingSessionPlanSaving ? "wait" : "pointer", opacity: codingSessionPlanSaving ? 0.7 : 1 }}>
+                                            <button type="button" data-testid="coding-session-plan-save" className="aap-seg-btn aap-seg-btn--primary" disabled={codingSessionPlanSaving} onClick={() => { void handleSaveCodingSessionPlan(); }}>
                                                 {localizeText(lang, "Save", "保存", "儲存")}
                                             </button>
                                         </div>
@@ -7691,14 +7691,8 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                                                     type="button"
                                                     data-testid={`coding-plan-mode-${mode}`}
                                                     className={`aap-seg-btn${codingPlanMode === mode ? " is-active" : ""}`}
+                                                    aria-pressed={codingPlanMode === mode}
                                                     onClick={() => { void handleCodingPlanModeChange(mode); }}
-                                                    style={{
-                                                        border: `1px solid ${codingPlanMode === mode ? codingBannerChrome.accent : codingBannerChrome.chipIdleBorder}`,
-                                                        background: codingPlanMode === mode ? codingBannerChrome.chipActiveBg : codingBannerChrome.chipIdleBg,
-                                                        color: codingPlanMode === mode ? codingBannerChrome.accentStrong : codingBannerChrome.muted,
-                                                        fontWeight: codingPlanMode === mode ? 600 : 400,
-                                                        cursor: "pointer",
-                                                    }}
                                                 >
                                                     {mode === "auto"
                                                         ? localizeText(lang, "Adaptive", "自动决策", "自動決策")
@@ -7721,19 +7715,13 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                                                     type="button"
                                                     data-testid={`coding-worktree-mode-${mode}`}
                                                     className={`aap-seg-btn${codingWorktreeMode === mode ? " is-active" : ""}`}
+                                                    aria-pressed={codingWorktreeMode === mode}
                                                     onClick={() => { void handleCodingWorktreeModeChange(mode); }}
                                                     title={mode === "auto"
                                                         ? localizeText(lang, "Isolate write steps only when parallel", "仅在并行写改时隔离", "僅在並行寫改時隔離")
                                                         : mode === "always"
                                                             ? localizeText(lang, "Every write step in a git worktree", "每个写步骤使用 worktree", "每個寫步驟使用 worktree")
                                                             : localizeText(lang, "Never use worktrees", "不使用 worktree", "不使用 worktree")}
-                                                    style={{
-                                                        border: `1px solid ${codingWorktreeMode === mode ? codingBannerChrome.accent : codingBannerChrome.chipIdleBorder}`,
-                                                        background: codingWorktreeMode === mode ? codingBannerChrome.chipActiveBg : codingBannerChrome.chipIdleBg,
-                                                        color: codingWorktreeMode === mode ? codingBannerChrome.accentStrong : codingBannerChrome.muted,
-                                                        fontWeight: codingWorktreeMode === mode ? 600 : 400,
-                                                        cursor: "pointer",
-                                                    }}
                                                 >
                                                     {mode === "auto"
                                                         ? localizeText(lang, "Auto", "自动", "自動")
@@ -7759,13 +7747,13 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                                                     <button
                                                         type="button"
                                                         data-testid="coding-plan-edit"
-                                                        className="aap-seg-btn"
+                                                        className={`aap-seg-btn${codingPendingPlanEditing ? " is-active" : ""}`}
+                                                        aria-pressed={codingPendingPlanEditing}
                                                         onClick={() => {
                                                             setCodingPendingPlanDraft(codingExecutionPlan || codingPendingPlanDraft);
                                                             setCodingPendingPlanEditing((v) => !v);
                                                         }}
                                                         title={localizeText(lang, "Edit pending plan steps before approve", "批准前编辑待批步骤", "批准前編輯待批步驟")}
-                                                        style={{ border: `1px solid ${codingPendingPlanEditing ? codingBannerChrome.accent : codingBannerChrome.chipIdleBorder}`, background: codingPendingPlanEditing ? codingBannerChrome.chipActiveBg : codingBannerChrome.chipIdleBg, color: codingPendingPlanEditing ? codingBannerChrome.accentStrong : codingBannerChrome.muted, cursor: "pointer" }}
                                                     >
                                                         {codingPendingPlanEditing
                                                             ? localizeText(lang, "Hide editor", "收起编辑", "收起編輯")
@@ -7778,7 +7766,6 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                                                         onClick={() => { void handleCodingPlanGate("approve"); }}
                                                         disabled={!codingTaskReadyForIntents}
                                                         title={localizeText(lang, "Start the confirmed multi-step plan", "开始实施多步计划", "開始實施多步計畫")}
-                                                        style={{ border: "none", background: codingBannerChrome.btnPrimaryBg, color: codingBannerChrome.btnPrimaryFg, cursor: codingTaskReadyForIntents ? "pointer" : "not-allowed", opacity: codingTaskReadyForIntents ? 1 : 0.55 }}
                                                     >
                                                         {localizeText(lang, "Start", "开始实施", "開始實施")}
                                                     </button>
@@ -7789,18 +7776,16 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                                                         onClick={() => { void handleCodingPlanGate("skip"); }}
                                                         disabled={!codingTaskReadyForIntents}
                                                         title={localizeText(lang, "Skip multi-step plan; run original request as one step", "跳过多步规划，按原请求单步执行", "跳過多步規劃，按原請求單步執行")}
-                                                        style={{ border: `1px solid ${codingBannerChrome.chipIdleBorder}`, background: codingBannerChrome.chipIdleBg, color: codingBannerChrome.muted, cursor: codingTaskReadyForIntents ? "pointer" : "not-allowed", opacity: codingTaskReadyForIntents ? 1 : 0.55 }}
                                                     >
                                                         {localizeText(lang, "Skip plan", "跳过规划", "跳過規劃")}
                                                     </button>
                                                     <button
                                                         type="button"
                                                         data-testid="coding-plan-reject"
-                                                        className="aap-seg-btn"
+                                                        className="aap-seg-btn aap-seg-btn--danger"
                                                         onClick={() => { void handleCodingPlanGate("reject"); }}
                                                         disabled={!codingTaskReadyForIntents}
                                                         title={localizeText(lang, "Reject and clear pending plan", "拒绝并清除待批计划", "拒絕並清除待批計畫")}
-                                                        style={{ border: `1px solid color-mix(in srgb, var(--theme-danger) 33%, transparent)`, background: codingBannerChrome.chipIdleBg, color: "var(--theme-danger)", cursor: codingTaskReadyForIntents ? "pointer" : "not-allowed", opacity: codingTaskReadyForIntents ? 1 : 0.55 }}
                                                     >
                                                         {localizeText(lang, "Reject", "拒绝", "拒絕")}
                                                     </button>
@@ -7890,39 +7875,40 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                                             <button
                                                 type="button"
                                                 data-testid="coding-checkpoint-save"
+                                                className="aap-seg-btn"
                                                 disabled={codingCheckpointBusy}
                                                 onClick={() => { void handleSaveCodingCheckpoint(); }}
-                                                style={{ height: 22, padding: "0 8px", borderRadius: 4, border: `1px solid ${codingBannerChrome.chipIdleBorder}`, background: codingBannerChrome.chipIdleBg, color: codingBannerChrome.muted, fontSize: 11, cursor: codingCheckpointBusy ? "wait" : "pointer" }}
                                             >
                                                 {localizeText(lang, "Save checkpoint", "保存检查点", "儲存檢查點")}
                                             </button>
                                             <button
                                                 type="button"
                                                 data-testid="coding-checkpoint-restore"
+                                                className="aap-seg-btn"
                                                 disabled={codingCheckpointBusy || !codingCheckpointLabel}
                                                 onClick={() => { void handleRestoreCodingCheckpoint(false); }}
                                                 title={codingCheckpointLabel
                                                     ? localizeText(lang, `Restore plan: ${codingCheckpointLabel}`, `恢复计划: ${codingCheckpointLabel}`, `還原計畫: ${codingCheckpointLabel}`)
                                                     : localizeText(lang, "No checkpoint yet", "尚无检查点", "尚無檢查點")}
-                                                style={{ height: 22, padding: "0 8px", borderRadius: 4, border: `1px solid ${codingBannerChrome.chipIdleBorder}`, background: codingBannerChrome.chipIdleBg, color: codingBannerChrome.muted, fontSize: 11, cursor: (codingCheckpointBusy || !codingCheckpointLabel) ? "not-allowed" : "pointer", opacity: codingCheckpointLabel ? 1 : 0.5 }}
                                             >
                                                 {localizeText(lang, "Restore plan", "恢复计划", "還原計畫")}
                                             </button>
                                             <button
                                                 type="button"
                                                 data-testid="coding-checkpoint-restore-files"
+                                                className="aap-seg-btn"
                                                 disabled={codingCheckpointBusy || !codingCheckpointLabel || codingCheckpointSnapshots <= 0}
                                                 onClick={() => { void handleRestoreCodingCheckpoint(true); }}
                                                 title={codingCheckpointSnapshots > 0
                                                     ? localizeText(lang, `Restore plan + ${codingCheckpointSnapshots} file snapshots`, `恢复计划 + ${codingCheckpointSnapshots} 个文件快照`, `還原計畫 + ${codingCheckpointSnapshots} 個檔案快照`)
                                                     : localizeText(lang, "No file snapshots in checkpoint", "检查点无文件内容快照", "檢查點無檔案內容快照")}
-                                                style={{ height: 22, padding: "0 8px", borderRadius: 4, border: `1px solid ${codingBannerChrome.chipIdleBorder}`, background: codingBannerChrome.chipIdleBg, color: codingBannerChrome.muted, fontSize: 11, cursor: (codingCheckpointBusy || !codingCheckpointLabel || codingCheckpointSnapshots <= 0) ? "not-allowed" : "pointer", opacity: codingCheckpointSnapshots > 0 ? 1 : 0.5 }}
                                             >
                                                 {localizeText(lang, "Restore files", "恢复文件", "還原檔案")}
                                             </button>
                                             {codingCheckpointHistory.length > 1 ? (
                                                 <select
                                                     data-testid="coding-checkpoint-history"
+                                                    className="cwcp-select"
                                                     disabled={codingCheckpointBusy}
                                                     defaultValue=""
                                                     onChange={(e) => {
@@ -7937,16 +7923,6 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                                                         void handleRestoreCodingCheckpoint(mode === "files", lab);
                                                     }}
                                                     title={localizeText(lang, "Restore plan or files from a checkpoint", "从检查点恢复计划或文件", "從檢查點還原計畫或檔案")}
-                                                    style={{
-                                                        height: 22,
-                                                        maxWidth: 200,
-                                                        fontSize: 11,
-                                                        borderRadius: 4,
-                                                        border: `1px solid ${codingBannerChrome.chipIdleBorder}`,
-                                                        background: codingBannerChrome.chipIdleBg,
-                                                        color: codingBannerChrome.muted,
-                                                        cursor: codingCheckpointBusy ? "wait" : "pointer",
-                                                    }}
                                                 >
                                                     <option value="">
                                                         {localizeText(lang, `History (${codingCheckpointHistory.length})`, `历史 (${codingCheckpointHistory.length})`, `歷史 (${codingCheckpointHistory.length})`)}
@@ -7975,9 +7951,9 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                                             <button
                                                 type="button"
                                                 data-testid="coding-bg-verify-run"
+                                                className="aap-seg-btn"
                                                 disabled={codingBgVerifyBusy}
                                                 onClick={() => { void handleRunCodingBgVerify(); }}
-                                                style={{ height: 22, padding: "0 8px", borderRadius: 4, border: `1px solid ${codingBannerChrome.chipIdleBorder}`, background: codingBannerChrome.chipIdleBg, color: codingBannerChrome.muted, fontSize: 11, cursor: codingBgVerifyBusy ? "wait" : "pointer" }}
                                             >
                                                 {codingBgVerifyBusy
                                                     ? localizeText(lang, "Verifying…", "验证中…", "驗證中…")
@@ -7986,10 +7962,10 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                                             <button
                                                 type="button"
                                                 data-testid="coding-checkpoint-prune"
+                                                className="aap-seg-btn"
                                                 disabled={codingCheckpointBusy}
                                                 onClick={() => { void handlePruneCheckpoints(); }}
                                                 title={localizeText(lang, "Prune old checkpoint sidecar files", "清理非当前检查点侧车文件", "清理非目前檢查點側車檔案")}
-                                                style={{ height: 22, padding: "0 8px", borderRadius: 4, border: `1px solid ${codingBannerChrome.chipIdleBorder}`, background: codingBannerChrome.chipIdleBg, color: codingBannerChrome.muted, fontSize: 11, cursor: codingCheckpointBusy ? "wait" : "pointer" }}
                                             >
                                                 {localizeText(lang, "Prune snaps", "清理快照", "清理快照")}
                                             </button>
@@ -8050,20 +8026,11 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                                                     key={pref}
                                                     type="button"
                                                     data-testid={`coding-route-pref-${pref}`}
+                                                    className={`aap-seg-btn${codingRoutePref === pref ? " is-active" : ""}`}
+                                                    aria-pressed={codingRoutePref === pref}
                                                     title={title}
                                                     onClick={() => { void handleCodingRoutePrefChange(pref); }}
-                                                    style={{
-                                                        height: 22,
-                                                        padding: "0 8px",
-                                                        borderRadius: 4,
-                                                        border: `1px solid ${codingRoutePref === pref ? codingBannerChrome.accent : codingBannerChrome.chipIdleBorder}`,
-                                                        background: codingRoutePref === pref ? codingBannerChrome.chipActiveBg : codingBannerChrome.chipIdleBg,
-                                                        color: codingRoutePref === pref ? codingBannerChrome.accentStrong : codingBannerChrome.muted,
-                                                        fontSize: 11,
-                                                        fontWeight: codingRoutePref === pref ? 600 : 400,
-                                                        cursor: "pointer",
-                                                        opacity: isFallback && codingRoutePref !== pref ? 0.72 : 1,
-                                                    }}
+                                                    style={isFallback && codingRoutePref !== pref ? { opacity: 0.72 } : undefined}
                                                 >
                                                     {pref}{routeModel && pref !== "auto" ? ` · ${routeModel.length > 18 ? `${routeModel.slice(0, 16)}…` : routeModel}` : ""}
                                                 </button>
