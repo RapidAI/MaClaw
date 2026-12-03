@@ -529,7 +529,114 @@ func (a *App) DesktopBotAndroidInput(botID string, input map[string]any) (map[st
 	return out, nil
 }
 
-// DesktopBotDesktopFrame reads POST /api/v1/bots/{id}/desktop/frame.
+// DesktopBotIOSSimulatorFrame is one simctl screenshot of the booted iOS
+// Simulator on this Mac. The computer tab shows it the same way as an
+// Android tablet frame. It does not start a device and does not capture a
+// physical iPhone. A missing tool, runtime, or booted device is a reason.
+func (a *App) DesktopBotIOSSimulatorFrame(botID string) (*DesktopBotDesktopFrame, error) {
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
+		return nil, fmt.Errorf("bot id is required")
+	}
+	svc := a.desktopEnv()
+	if svc == nil {
+		return &DesktopBotDesktopFrame{State: "unavailable"}, fmt.Errorf("desktop environment is unavailable")
+	}
+	sim := svc.refreshSimCheck()
+	out := &DesktopBotDesktopFrame{
+		State:       "unavailable",
+		DesktopType: iosSimTarget,
+		DeviceName:  sim.Name,
+	}
+	if !sim.Ready {
+		out.State = "not_ready"
+		if sim.Reason != "" {
+			return out, fmt.Errorf("%s", sim.Reason)
+		}
+		return out, fmt.Errorf("iOS Simulator is not ready")
+	}
+	account := svc.account()
+	if _, granted, err := svc.holdSimulator(account, botID, sim.UDID); err != nil {
+		return out, err
+	} else if !granted {
+		holder, _ := svc.lock.Holder(account, "simulator", "ios-sim:"+sim.UDID)
+		out.State = "occupied"
+		return out, fmt.Errorf("iOS Simulator is already held by %s", holder.BotID)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	raw, w, h, err := captureIOSSimulator(ctx, svc.simRunner(), sim.UDID)
+	if err != nil {
+		out.State = "capture_failed"
+		return out, err
+	}
+	out.State = "running"
+	out.Width = w
+	out.Height = h
+	out.ImageBase64 = base64.StdEncoding.EncodeToString(raw)
+	out.MIME = "image/png"
+	if out.DeviceName == "" {
+		out.DeviceName = "iOS Simulator"
+	}
+	return out, nil
+}
+
+func (a *App) DesktopBotIOSSimulatorInput(botID string, input map[string]any) (map[string]any, error) {
+	botID = strings.TrimSpace(botID)
+	if botID == "" || input == nil {
+		return nil, fmt.Errorf("bot id and input are required")
+	}
+	svc := a.desktopEnv()
+	if svc == nil {
+		return nil, fmt.Errorf("desktop environment is unavailable")
+	}
+	sim := svc.refreshSimCheck()
+	if !sim.Ready {
+		if sim.Reason != "" {
+			return nil, fmt.Errorf("%s", sim.Reason)
+		}
+		return nil, fmt.Errorf("iOS Simulator is not ready")
+	}
+	account := svc.account()
+	holder, held, err := svc.holdSimulator(account, botID, sim.UDID)
+	if err != nil {
+		return nil, err
+	}
+	if !held {
+		return nil, fmt.Errorf("iOS Simulator is already held by %s", holder.BotID)
+	}
+	action, _ := input["action"].(string)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	switch strings.ToLower(strings.TrimSpace(action)) {
+	case "swipe":
+		err := swipeIOSSimulator(ctx, svc.simRunner(), sim.UDID, simNumber(input["x1"]), simNumber(input["y1"]), simNumber(input["x2"]), simNumber(input["y2"]))
+		if err != nil {
+			return nil, err
+		}
+	default:
+		err := tapIOSSimulator(ctx, svc.simRunner(), sim.UDID, simNumber(input["x"]), simNumber(input["y"]))
+		if err != nil {
+			return nil, err
+		}
+	}
+	return map[string]any{"ok": true, "udid": sim.UDID}, nil
+}
+
+func simNumber(v any) int {
+	switch n := v.(type) {
+	case float64:
+		return int(n)
+	case int:
+		return n
+	case string:
+		i, _ := strconv.Atoi(strings.TrimSpace(n))
+		return i
+	default:
+		return 0
+	}
+}
+
 func (a *App) DesktopBotDesktopFrame(botID string) (*DesktopBotDesktopFrame, error) {
 	botID = strings.TrimSpace(botID)
 	if botID == "" {

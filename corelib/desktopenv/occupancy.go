@@ -158,7 +158,20 @@ func (l *Locker) Policy() PlatformPolicy {
 // Acquire gives bot an exclusive hold, or queues it behind the current holder
 // of that interactive session. A second acquire by the same bot is idempotent.
 // A different bot never receives a hold that is already taken.
+// waitOnly records a waiter without taking a free seat. Session launch uses
+// it when the OS refused to start that user, so a failed launch cannot occupy
+// the console the next bot should attach.
 func (l *Locker) Acquire(account, user, session, botID string) (Hold, bool, error) {
+	return l.acquire(account, user, session, botID, false)
+}
+
+// Enqueue waits behind session without taking it when it is free.
+func (l *Locker) Enqueue(account, user, session, botID string) (Hold, error) {
+	hold, _, err := l.acquire(account, user, session, botID, true)
+	return hold, err
+}
+
+func (l *Locker) acquire(account, user, session, botID string, waitOnly bool) (Hold, bool, error) {
 	if l == nil {
 		return Hold{}, false, ErrQueueClosed
 	}
@@ -181,13 +194,26 @@ func (l *Locker) Acquire(account, user, session, botID string) (Hold, bool, erro
 	key := SessionKey{Account: account, User: user, Session: session}.id()
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if !l.policy.ParallelSessions() {
+	// A refused launch only waits on its own key. The account queue would
+	// promote that bot into a hold when the console frees, which blocks the
+	// user who can actually attach.
+	if !waitOnly && !l.policy.ParallelSessions() {
 		for _, hold := range l.holds {
 			if hold.Account == account && hold.BotID != botID {
 				l.enqueueAccountLocked(Waiter{BotID: botID, Account: account, User: user, Session: session, Since: l.now()})
 				return Hold{}, false, nil
 			}
 		}
+	}
+	if waitOnly {
+		if existing, ok := l.holds[key]; ok && existing.BotID == botID {
+			return existing, true, nil
+		}
+		l.enqueueLocked(key, Waiter{BotID: botID, Account: account, User: user, Session: session, Since: l.now()})
+		if existing, ok := l.holds[key]; ok {
+			return existing, false, nil
+		}
+		return Hold{}, false, nil
 	}
 	if existing, ok := l.holds[key]; ok {
 		if existing.BotID == botID {

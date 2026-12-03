@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { DesktopBotAndroidInput, DesktopBotDesktopFrame } from '../../../wailsjs/go/main/App';
+import { DesktopBotAndroidInput, DesktopBotDesktopFrame, DesktopBotIOSSimulatorFrame, DesktopBotIOSSimulatorInput } from '../../../wailsjs/go/main/App';
 
 // DesktopBotAndroidScreen is the 电脑-tab viewer of a phone or tablet bot.
 // A redroid container has no browser page to stream (no noVNC, no h264), so
@@ -92,9 +92,15 @@ function shownFrameSize(img: { naturalWidth: number; naturalHeight: number }, re
     return { w: reported.width, h: reported.height };
 }
 
+type FrameSource = (botId: string) => Promise<{ desktop_state?: string; image_base64?: string; mime?: string; device_name?: string; width?: number; height?: number }>;
+type InputSource = (botId: string, input: Record<string, unknown>) => Promise<unknown>;
+
 type Props = {
     botId: string;
     labels: AndroidScreenLabels;
+    loadFrame?: FrameSource;
+    sendInput?: InputSource;
+    reason?: string;
 };
 
 type FrameInfo = {
@@ -127,7 +133,9 @@ function AndroidRestoreIcon() {
     );
 }
 
-export function DesktopBotAndroidScreen({ botId, labels }: Props) {
+export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, reason }: Props) {
+    const readFrame = loadFrame || DesktopBotDesktopFrame;
+    const writeInput = sendInput || DesktopBotAndroidInput;
     const [frame, setFrame] = useState('');
     const [info, setInfo] = useState<FrameInfo>({ deviceName: '', width: 0, height: 0 });
     const [stale, setStale] = useState(false);
@@ -263,7 +271,7 @@ export function DesktopBotAndroidScreen({ botId, labels }: Props) {
                 }, ANDROID_FRAME_SLOW_MS);
             }
             try {
-                const out = await DesktopBotDesktopFrame(botId);
+                const out = await readFrame(botId);
                 if (!alive || gen !== genRef.current) return;
                 if (String(out?.desktop_state || '') !== 'running' || !out?.image_base64) {
                     // asleep keeps the workspace's sleep card; an empty body
@@ -347,7 +355,7 @@ export function DesktopBotAndroidScreen({ botId, labels }: Props) {
             window.clearInterval(timer);
             document.removeEventListener('visibilitychange', onVisible);
         };
-    }, [botId]);
+    }, [botId, readFrame]);
 
     // Same cover as the Linux stage: the picture fills the window, so the
     // chat and the rest of the panel leave the tab order until it returns.
@@ -422,7 +430,7 @@ export function DesktopBotAndroidScreen({ botId, labels }: Props) {
 
     const send = async (input: Record<string, unknown>) => {
         try {
-            await DesktopBotAndroidInput(botId, input);
+            await writeInput(botId, input);
         } catch {
             // One lost touch is not a state change; the next one retries.
         }
@@ -546,7 +554,7 @@ export function DesktopBotAndroidScreen({ botId, labels }: Props) {
                             role={stale ? 'status' : undefined}
                         >
                             {stale ? null : <span className="desktop-bot-stage__loading-dot" aria-hidden="true" />}
-                            {stale ? labels.stale : labels.fetching}
+                            {stale ? labels.stale : (reason || labels.fetching)}
                         </div>
                         {expanded ? fitButton : null}
                     </div>

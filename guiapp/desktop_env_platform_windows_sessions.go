@@ -111,7 +111,12 @@ func sessionUserName(sessionID uint32) string {
 	var bytes uint32
 	r1, _, _ := query.Call(0, uintptr(sessionID), 5, uintptr(unsafe.Pointer(&buf)), uintptr(unsafe.Pointer(&bytes)))
 	if r1 == 0 || buf == 0 {
-		return os.Getenv("USERNAME")
+		// Only the current seat may fall back to this process user.
+		// Another session with a failed lookup must not be labeled as us.
+		if sessionID == currentWindowsSessionID() {
+			return os.Getenv("USERNAME")
+		}
+		return ""
 	}
 	defer mod.NewProc("WTSFreeMemory").Call(buf)
 	return strings.TrimSpace(utf16PtrToString((*uint16)(unsafe.Pointer(buf))))

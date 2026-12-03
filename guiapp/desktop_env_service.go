@@ -36,9 +36,13 @@ type DesktopEnvStatus struct {
 	OS         string `json:"os"`
 	Edition    string `json:"edition,omitempty"`
 	Sessions   int    `json:"sessions"`
-	Error      string `json:"error,omitempty"`
-	FrameURL   string `json:"frame_url,omitempty"`
-	Gap        string `json:"gap,omitempty"`
+	Error       string `json:"error,omitempty"`
+	FrameURL    string `json:"frame_url,omitempty"`
+	Gap         string `json:"gap,omitempty"`
+	SessionUser string `json:"session_user,omitempty"`
+	SessionID   string `json:"session_id,omitempty"`
+	AttachMode  string `json:"attach_mode,omitempty"`
+	QueueReason string `json:"queue_reason,omitempty"`
 }
 
 type desktopEnvPrefs struct {
@@ -65,6 +69,10 @@ type desktopEnvService struct {
 	status   string
 	errText  string
 	since    time.Time
+	sim      iosSimRunner
+	simHost  iosSimRunner
+	simAt    time.Time
+	simCache iosSimCheck
 }
 
 func (a *App) desktopEnv() *desktopEnvService {
@@ -147,8 +155,12 @@ func (s *desktopEnvService) snapshot() DesktopEnvStatus {
 		OS:         s.policy.OS,
 		Edition:    s.policy.Edition,
 		Sessions:   s.policy.InteractiveSessions,
-		Error:      s.errText,
-		Gap:        desktopEnvGap(s.policy, seated && seat.ID != "", mode, reason),
+		Error:       s.errText,
+		Gap:         desktopEnvGap(s.policy, seated && seat.ID != "", mode, reason),
+		SessionUser: seat.User,
+		SessionID:   seat.ID,
+		AttachMode:  mode,
+		QueueReason: reason,
 	}
 	if s.link != nil && s.link.online() && s.lock.Occupied() {
 		out.Status = desktopenv.StatusOccupied

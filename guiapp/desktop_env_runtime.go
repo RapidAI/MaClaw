@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -21,7 +20,6 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/desktopenv"
 	"github.com/RapidAI/CodeClaw/corelib/edgelink"
 	"github.com/RapidAI/CodeClaw/corelib/guiautomation"
-	"github.com/RapidAI/CodeClaw/corelib/remote"
 )
 
 func detectDesktopEnvPolicy() desktopenv.PlatformPolicy {
@@ -436,14 +434,9 @@ func (s *desktopEnvService) handleScreenshot(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "interactive session is not held by this bot", http.StatusConflict)
 		return
 	}
-	png, err := remote.NativeScreenshot()
+	raw, err := s.captureHeldScreen()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
-		return
-	}
-	raw, err := base64.StdEncoding.DecodeString(png)
-	if err != nil {
-		http.Error(w, "screenshot decode failed", http.StatusBadGateway)
 		return
 	}
 	w.Header().Set("Content-Type", "image/png")
@@ -472,7 +465,7 @@ func (s *desktopEnvService) handleApp(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "interactive session is not held by this bot", http.StatusConflict)
 		return
 	}
-	if err := applyDesktopInput(s.input, in.Args); err != nil {
+	if err := s.applyHeldInput(in.Args); err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}

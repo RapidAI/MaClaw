@@ -89,7 +89,6 @@ func (s *desktopEnvService) prepare(ctx context.Context, account, user, botID st
 	if err != nil {
 		return attach, desktopenv.Hold{}, false, err
 	}
-	s.sessions.note(attach)
 	if attach.Queued {
 		account = strings.TrimSpace(account)
 		if account == "" {
@@ -102,13 +101,14 @@ func (s *desktopEnvService) prepare(ctx context.Context, account, user, botID st
 		if seat.ID == "" {
 			seat.ID = "foreground"
 		}
-		_, granted, acqErr := s.lock.Acquire(account, seat.User, seat.ID, botID)
+		// A refused launch must not take a free seat. Only an existing
+		// holder keeps this bot queued behind that session.
+		hold, acqErr := s.lock.Enqueue(account, seat.User, seat.ID, botID)
 		if acqErr != nil {
 			return attach, desktopenv.Hold{}, false, acqErr
 		}
-		_ = granted
-		hold, _ := s.lock.Holder(account, seat.User, seat.ID)
 		attach.Mode = attachModeQueued
+		s.sessions.note(attach)
 		return attach, hold, false, nil
 	}
 	hold, granted, acqErr := s.lock.Acquire(account, attach.Session.User, attach.Session.ID, botID)
@@ -116,13 +116,51 @@ func (s *desktopEnvService) prepare(ctx context.Context, account, user, botID st
 		return attach, desktopenv.Hold{}, false, acqErr
 	}
 	if !granted {
+		if current, held := s.lock.Holder(account, attach.Session.User, attach.Session.ID); held {
+			hold = current
+		}
 		attach.Mode = attachModeQueued
 		attach.Queued = true
 		attach.Reason = "interactive session is already held"
+		s.sessions.note(attach)
 		return attach, hold, false, nil
 	}
+	s.sessions.note(attach)
 	s.sessions.remember(attach.Session)
 	return attach, hold, true, nil
+}
+
+func (s *desktopEnvService) releaseBot(botID string) (desktopenv.Hold, bool) {
+	if s == nil || s.lock == nil {
+		return desktopenv.Hold{}, false
+	}
+	hold, released := s.lock.Release(botID)
+	if released && s.sessions != nil {
+		s.sessions.release(hold.Session)
+	}
+	return hold, released
+}
+
+func (s *desktopEnvService) releaseAll() []desktopenv.Hold {
+	if s == nil || s.lock == nil {
+		return nil
+	}
+	holds := s.lock.ReleaseAll()
+	if s.sessions != nil {
+		s.sessions.clear()
+	}
+	return holds
+}
+
+func desktopEnvGap(policy desktopenv.PlatformPolicy, seated bool, mode, reason string) string {
+	if strings.TrimSpace(reason) != "" && mode == attachModeQueued {
+		return reason
+	}
+	if !policy.ParallelSessions() {
+		return "this edition queues on one interactive session"
+	}
+	_ = seated
+	return ""
 }
 
 func (b *desktopSessionBook) remember(session osSession) {
@@ -136,18 +174,42 @@ func (b *desktopSessionBook) remember(session osSession) {
 	b.mu.Unlock()
 }
 
+func (b *desktopSessionBook) release(sessionID string) {
+	if b == nil {
+		return
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if sessionID != "" {
+		delete(b.attached, sessionID)
+	}
+	if sessionID != "" && b.last.ID == sessionID {
+		b.last = osSession{}
+		b.lastMode = ""
+		b.lastReason = ""
+	}
+}
+
 func (b *desktopSessionBook) note(attach sessionAttach) {
 	if b == nil {
 		return
 	}
 	b.mu.Lock()
+	defer b.mu.Unlock()
+	// A refused launch must not replace the seat a bot already holds.
+	// Status and frame routing read last; a queue note would point them
+	// at a user who never logged on.
+	if attach.Queued && len(b.attached) > 0 {
+		b.lastReason = attach.Reason
+		return
+	}
 	b.last = attach.Session
 	b.lastMode = attach.Mode
 	b.lastReason = attach.Reason
 	if attach.Session.ID != "" && !attach.Queued {
 		b.attached[attach.Session.ID] = attach.Session
 	}
-	b.mu.Unlock()
 }
 
 func (b *desktopSessionBook) clear() {
@@ -176,7 +238,7 @@ func (s *desktopEnvService) heldSession(account, botID string) interactiveSessio
 		}
 		return interactiveSession{User: hold.User, ID: hold.Session}
 	}
-	if seat, _, _, ok := s.sessions.status(); ok && seat.ID != "" {
+	if seat, mode, _, ok := s.sessions.status(); ok && seat.ID != "" && mode != attachModeQueued {
 		return interactiveSession{User: seat.User, ID: seat.ID}
 	}
 	return currentInteractiveSession()
@@ -211,7 +273,8 @@ func (b *desktopSessionBook) prepare(ctx context.Context, policy desktopenv.Plat
 		b.mu.Unlock()
 		if already {
 			// One interactive seat is already held. Do not attach a second bot.
-			if seat.ID == "" {
+			// A different user must not inherit that seat when the holder leaves.
+			if seat.ID == "" || (wantUser != "" && seat.User != "" && !strings.EqualFold(seat.User, wantUser)) {
 				seat = osSession{ID: "foreground", User: sessionFirstNonEmpty(wantUser, "console"), State: "queued"}
 			}
 			return sessionAttach{
@@ -222,13 +285,14 @@ func (b *desktopSessionBook) prepare(ctx context.Context, policy desktopenv.Plat
 			}, nil
 		}
 		if wantUser != "" && seat.User != "" && !strings.EqualFold(seat.User, wantUser) {
-			// Home and a single console cannot open that other user. Queue
-			// behind the one interactive seat instead of stealing it.
+			// Home and a single console cannot open that other user.
+			// Queue without naming the foreground as this bot's seat:
+			// a free console must stay attachable by its own user.
 			return sessionAttach{
 				Mode:    attachModeQueued,
 				Queued:  true,
 				Reason:  "this edition only queues; a second interactive session is not launched",
-				Session: seat,
+				Session: osSession{ID: "foreground", User: wantUser, State: "queued"},
 			}, nil
 		}
 		if seat.ID == "" {
@@ -350,6 +414,53 @@ func pickForeground(in []osSession, user string) osSession {
 		return in[0]
 	}
 	return osSession{}
+}
+
+func sessionIDToken(field string) bool {
+	field = strings.TrimPrefix(strings.TrimSpace(field), "c")
+	if field == "" {
+		return false
+	}
+	for _, r := range field {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// parseShowSession reads loginctl show-session output. list-sessions columns
+// are not stable, so the user name must come from Name=, not field 3.
+func parseShowSession(id, raw, currentID string) osSession {
+	props := map[string]string{}
+	for _, line := range strings.Split(raw, "\n") {
+		key, val, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		props[strings.TrimSpace(key)] = strings.TrimSpace(val)
+	}
+	seatID := props["Id"]
+	if seatID == "" {
+		seatID = strings.TrimSpace(id)
+	}
+	user := props["Name"]
+	if user == "" || seatID == "" {
+		return osSession{}
+	}
+	state := strings.ToLower(props["State"])
+	if state == "" {
+		state = "active"
+	}
+	kind := strings.ToLower(props["Type"])
+	graphical := props["Display"] != "" || kind == "wayland" || kind == "x11" || kind == "mir"
+	return osSession{
+		ID:        seatID,
+		User:      user,
+		State:     state,
+		Graphical: graphical,
+		Current:   currentID != "" && seatID == currentID,
+	}
 }
 
 func sessionFirstNonEmpty(values ...string) string {
