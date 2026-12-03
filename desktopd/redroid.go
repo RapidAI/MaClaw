@@ -3,8 +3,11 @@ package desktopd
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"log"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -301,7 +304,133 @@ func (s *Service) connectRedroidADB(ctx context.Context, resolved desktop.Redroi
 			return fmt.Errorf("%w: redroid orientation: %w", ErrDocker, err)
 		}
 	}
+	if err := s.applyRedroidProxy(bootCtx, resolved.ADBPort); err != nil {
+		return fmt.Errorf("%w: redroid proxy: %w", ErrDocker, err)
+	}
 	return nil
+}
+
+// redroidProxyHostPort strips the configured desktop proxy URL down to the
+// bare host:port Android's global http_proxy setting expects. It reuses the
+// Linux source wholesale — the panel's egress config first, the static
+// env-derived field otherwise — so one Hub/panel change drives both desktop
+// kinds. The URL may carry a scheme and userinfo; neither belongs in the
+// Android setting. An empty or unparseable configuration clears the proxy.
+func redroidProxyHostPort(rawurl string) string {
+	rawurl = strings.TrimSpace(rawurl)
+	if rawurl == "" {
+		return ""
+	}
+	parse := rawurl
+	if !strings.Contains(rawurl, "://") {
+		// A bare host:port carries no scheme; url.Parse rejects the colon in
+		// the first path segment. Linux desktops pass the raw value to
+		// HTTP_PROXY where curl accepts it, so accept it here too rather than
+		// silently clearing the proxy.
+		parse = "http://" + rawurl
+	}
+	u, err := url.Parse(parse)
+	if err != nil || u == nil {
+		return ""
+	}
+	host := u.Hostname()
+	port := u.Port()
+	if host == "" || port == "" {
+		return ""
+	}
+	return net.JoinHostPort(host, port)
+}
+
+// applyRedroidProxy writes the current egress proxy into a booted redroid
+// container over adb, or clears it when no proxy is configured. Every open
+// rewrites the value — boot_completed does not survive a container restart,
+// and neither does the settings row when the data volume predates the proxy
+// configuration, so an already-running container converges on the current
+// URL without being recreated. The container itself is never removed or
+// rebuilt for a proxy change.
+func (s *Service) applyRedroidProxy(ctx context.Context, adbPort int) error {
+	hostport := redroidProxyHostPort(s.desktopProxy())
+	// Run every row even when one fails: stopping at the first error can leave
+	// the proxy set but the exclusion list stale (or vice versa), a
+	// half-configured state worse than either consistent outcome.
+	var errs []error
+	for _, cmd := range desktop.RedroidSetProxyADBArgs(adbPort, hostport) {
+		if _, err := s.hostCommand(ctx, cmd...); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// refreshRedroidProxies pushes the current egress proxy into every redroid
+// container this desktopd remembers, without recreating any of them. It runs
+// after the panel writes or clears the egress config: containers that have
+// not been opened since the change still converge before their next user
+// interaction. The writes are the same idempotent settings rows applyRedroid
+// Proxy writes at boot, so a repeated refresh (panel save twice, or a refresh
+// racing a session open) is safe. A container that died since it was last
+// opened fails its adb write and is skipped — the error is logged, never
+// propagated: a dead desktop must not block the panel save.
+func (s *Service) refreshRedroidProxies() {
+	if s == nil {
+		return
+	}
+	// Coalesce concurrent panel saves: only one pass runs at a time. A save
+	// that arrives mid-pass flips the pending flag and the running pass loops
+	// once more, so the final state always reflects the newest config without
+	// stacking adb goroutines.
+	if !s.redroidRefreshMu.TryLock() {
+		s.redroidMu.Lock()
+		s.redroidRefreshPending = true
+		s.redroidMu.Unlock()
+		return
+	}
+	defer s.redroidRefreshMu.Unlock()
+	for {
+		s.refreshRedroidProxiesOnce()
+		s.redroidMu.Lock()
+		pending := s.redroidRefreshPending
+		s.redroidRefreshPending = false
+		s.redroidMu.Unlock()
+		if !pending {
+			return
+		}
+	}
+}
+
+func (s *Service) refreshRedroidProxiesOnce() {
+	s.redroidMu.Lock()
+	ports := make([]int, 0, len(s.redroidDisplays))
+	for _, view := range s.redroidDisplays {
+		if view.ADBPort > 0 {
+			ports = append(ports, view.ADBPort)
+		}
+	}
+	s.redroidMu.Unlock()
+	if len(ports) == 0 {
+		return
+	}
+	for _, port := range ports {
+		// Each container gets its own budget: one hung adb must not starve
+		// the rest of the fleet out of the shared timeout.
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		serial := desktop.RedroidADBSerial(port)
+		connect := desktop.RedroidADBConnectArgs(port)
+		out, err := s.hostCommand(ctx, connect...)
+		if err != nil || !redroidConnectOK(out) {
+			if err != nil {
+				log.Printf("[desktopd] redroid proxy refresh: adb connect %s failed (container likely gone): %v", serial, err)
+			} else {
+				log.Printf("[desktopd] redroid proxy refresh: adb connect %s refused: %s", serial, strings.TrimSpace(out))
+			}
+			cancel()
+			continue
+		}
+		if err := s.applyRedroidProxy(ctx, port); err != nil {
+			log.Printf("[desktopd] redroid proxy refresh: %s: %v", serial, err)
+		}
+		cancel()
+	}
 }
 
 func redroidConnectOK(out string) bool {

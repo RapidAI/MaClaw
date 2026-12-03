@@ -58,6 +58,11 @@ type Service struct {
 	// opened or rotated to. screen_info reads it; a rotation writes it.
 	redroidMu       sync.Mutex
 	redroidDisplays map[string]redroidDisplay
+	// redroidRefreshMu serializes panel-triggered proxy refreshes: concurrent
+	// saves coalesce into at most one extra pass instead of stacking adb
+	// goroutines. redroidRefreshPending marks a save that arrived mid-pass.
+	redroidRefreshMu      sync.Mutex
+	redroidRefreshPending bool
 	Run             Runner
 	// RunHost runs a host binary such as adb. Nil uses defaultRunBinary.
 	// It is not Run: redroid adb must not be recorded as a docker argv, and
