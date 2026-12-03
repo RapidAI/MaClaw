@@ -162,6 +162,26 @@ func (b *desktopSessionBook) clear() {
 	b.mu.Unlock()
 }
 
+func (s *desktopEnvService) heldSession(account, botID string) interactiveSession {
+	if s == nil || s.lock == nil {
+		return currentInteractiveSession()
+	}
+	botID = strings.TrimSpace(botID)
+	for _, hold := range s.lock.Holds() {
+		if hold.Account != account {
+			continue
+		}
+		if botID != "" && hold.BotID != botID {
+			continue
+		}
+		return interactiveSession{User: hold.User, ID: hold.Session}
+	}
+	if seat, _, _, ok := s.sessions.status(); ok && seat.ID != "" {
+		return interactiveSession{User: seat.User, ID: seat.ID}
+	}
+	return currentInteractiveSession()
+}
+
 func (b *desktopSessionBook) status() (osSession, string, string, bool) {
 	if b == nil {
 		return osSession{}, "", "", false

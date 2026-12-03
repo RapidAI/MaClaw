@@ -185,6 +185,19 @@ func TestDisableClearsSessionAttachment(t *testing.T) {
 	}
 }
 
+func TestHeldSessionFollowsOccupancyNotConsole(t *testing.T) {
+	app := &App{}
+	svc := app.desktopEnv()
+	svc.lock = desktopenv.NewLocker(desktopenv.PlatformPolicy{OS: "linux", InteractiveSessions: 2})
+	if _, granted, err := svc.lock.Acquire("acct", "bob", "seat-bob", "bot-2"); err != nil || !granted {
+		t.Fatal(err, granted)
+	}
+	got := svc.heldSession("acct", "bot-2")
+	if got.User != "bob" || got.ID != "seat-bob" {
+		t.Fatalf("view/input must follow the held seat, got %+v", got)
+	}
+}
+
 func TestLaunchFailureQueues(t *testing.T) {
 	host := &fakeSessionHost{can: true, launchErr: errors.New("user is not logged on")}
 	app := &App{}

@@ -422,7 +422,7 @@ func (s *desktopEnvService) handleView(w http.ResponseWriter, r *http.Request) {
 	if account == "" {
 		account = strings.TrimSpace(in.UserID)
 	}
-	session := currentInteractiveSession()
+	session := s.heldSession(account, strings.TrimSpace(in.BotID))
 	holder, held := s.lock.Holder(account, session.User, session.ID)
 	s.mu.Lock()
 	addr := ""
@@ -480,8 +480,8 @@ func (s *desktopEnvService) handleApp(w http.ResponseWriter, r *http.Request) {
 	if botID == "" {
 		botID = strings.TrimSpace(r.Header.Get("X-Bot-Id"))
 	}
-	session := currentInteractiveSession()
 	account := s.account()
+	session := s.heldSession(account, botID)
 	holder, held := s.lock.Holder(account, session.User, session.ID)
 	if !held || holder.BotID != botID {
 		http.Error(w, "interactive session is not held by this bot", http.StatusConflict)
