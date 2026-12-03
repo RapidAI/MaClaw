@@ -2932,7 +2932,7 @@ shared 适配层（或确认由 corelib loop 钩子承载），每项配对照�
   settles the admit (observed 0.6 s), and transcript sync follows within
   seconds.
 
-## Restart resume: one line to the user, then continue (v12815, 2026-12-04)
+## Restart resume: one line to the user, then continue (v12816, 2026-12-04)
 
 - The rule the person asked for: **a server restart interrupts a task →
   say one line → continue by itself.** The line is
