@@ -481,7 +481,12 @@ Section
         # Required by the bundled MaClaw VS Code ACP integration.  Do not let
         # NSIS quietly produce a broken installer when this build artifact is absent.
         File "/oname=${ACP_BRIDGE_EXECUTABLE}" "${ARG_ACPBRIDGE_ARM64_BINARY}"
-        File "/oname=${PLUGIN_TEST_EXECUTABLE}" "${ARG_PLUGINTEST_ARM64_BINARY}"
+        # plugintest: bundled only if the build produced it. CI does not yet build
+        # dist\plugintest_arm64.exe (no -DARG_PLUGINTEST_ARM64_BINARY passed), so
+        # guard against a missing source file aborting makensis at compile time.
+        ${If} FileExists "${ARG_PLUGINTEST_ARM64_BINARY}"
+            File "/oname=${PLUGIN_TEST_EXECUTABLE}" "${ARG_PLUGINTEST_ARM64_BINARY}"
+        ${EndIf}
     ${ElseIf} ${IsNativeAMD64}
         DetailPrint "Detected AMD64 Architecture"
         File "/oname=${PRODUCT_EXECUTABLE}" "${ARG_WAILS_AMD64_BINARY}"
@@ -489,7 +494,12 @@ Section
         # Required by the bundled MaClaw VS Code ACP integration.  Do not let
         # NSIS quietly produce a broken installer when this build artifact is absent.
         File "/oname=${ACP_BRIDGE_EXECUTABLE}" "${ARG_ACPBRIDGE_AMD64_BINARY}"
-        File "/oname=${PLUGIN_TEST_EXECUTABLE}" "${ARG_PLUGINTEST_AMD64_BINARY}"
+        # plugintest: bundled only if the build produced it (see ARM64 branch above);
+        # CI does not yet pass -DARG_PLUGINTEST_AMD64_BINARY, so a missing file is a
+        # skipped optional entry rather than a makensis abort.
+        ${If} FileExists "${ARG_PLUGINTEST_AMD64_BINARY}"
+            File "/oname=${PLUGIN_TEST_EXECUTABLE}" "${ARG_PLUGINTEST_AMD64_BINARY}"
+        ${EndIf}
     ${Else}
         MessageBox MB_OK|MB_ICONSTOP "Unsupported architecture." /SD IDOK
         Abort
