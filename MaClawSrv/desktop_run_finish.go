@@ -187,6 +187,93 @@ func desktopPlainResult(s string) string {
 	return s
 }
 
+// desktopUserReportMaxRunes bounds a chat result report. It is deliberately
+// far above the receipt-status length: when the requested deliverable is
+// itself text (a status report, a comparison, a summary), that text is the
+// deliverable rather than model prose to be hidden.
+const desktopUserReportMaxRunes = 4000
+
+// desktopUserReportText keeps user-facing report text intact while refusing
+// machine payloads that sometimes appear as the final assistant body. The
+// finish action's text is the person-facing deliverable, so a fixed short
+// length cap here is wrong: it silently turns a real report into the bare
+// status sentence 「做成了。」.
+func desktopUserReportText(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	// Raw JSON/array output is machine state, not a report. Markdown links may
+	// contain square brackets and are fine; a payload is identified by where
+	// it starts, not by punctuation anywhere in the body.
+	if strings.HasPrefix(s, "{") || strings.HasPrefix(s, "[") {
+		return ""
+	}
+	// Terminal/control bytes do not belong in a chat report. Keep ordinary
+	// newlines and tabs used by compact Markdown tables.
+	for _, r := range s {
+		if r < 32 && r != '\n' && r != '\t' && r != '\r' {
+			return ""
+		}
+	}
+	return desktopRuneHead(s, desktopUserReportMaxRunes)
+}
+
+var desktopCompletionNoise = strings.NewReplacer(
+	" ", "", "\t", "", "\n", "", "\r", "",
+	"。", "", "！", "", "？", "", ".", "", "!", "", "?", "",
+	"啦", "", "了啦", "了",
+)
+
+func desktopCompletionNoiseKey(s string) string {
+	return strings.ToLower(desktopCompletionNoise.Replace(strings.TrimSpace(s)))
+}
+
+// desktopGenericCompletionText is a bare status sentence with no result
+// content. It is valid as a receipt prefix, but it is not a text deliverable.
+func desktopGenericCompletionText(s string) bool {
+	switch desktopCompletionNoiseKey(s) {
+	case "做成了", "完成了", "做好了", "已做成", "已完成", "已做好", "办好了", "搞定了",
+		"done", "finished", "complete", "completed", "success", "successful", "ok":
+		return true
+	}
+	return false
+}
+
+// desktopStripLeadingCompletion removes a duplicated bare success line at
+// the top of a report. The receipt already carries the status line; keeping
+// both would show 「做成了。」 twice.
+func desktopStripLeadingCompletion(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	lines := strings.Split(s, "\n")
+	if len(lines) < 2 || !desktopGenericCompletionText(lines[0]) {
+		return s
+	}
+	rest := strings.TrimSpace(strings.Join(lines[1:], "\n"))
+	if rest == "" {
+		return strings.TrimSpace(lines[0])
+	}
+	return rest
+}
+
+// desktopSelectUserReport chooses the text deliverable carried by this run.
+// finish.text is authoritative because the desktop contract defines it as
+// person-facing. When the model wrote only a bare completion there but its
+// final answer carries the actual report, use that answer rather than letting
+// the receipt devolve to a contentless success claim.
+func desktopSelectUserReport(finishText, assistantText string) string {
+	if text := desktopUserReportText(finishText); text != "" && !desktopGenericCompletionText(text) {
+		return desktopStripLeadingCompletion(text)
+	}
+	if text := desktopUserReportText(assistantText); text != "" && !desktopGenericCompletionText(text) {
+		return desktopStripLeadingCompletion(text)
+	}
+	return ""
+}
+
 // desktopSettlePaymentEpisodeForOutcome closes a verification run only when
 // the verification itself has ended. awaiting_user is a pause inside that
 // verification (for example a login or missing input), not evidence that the
@@ -256,10 +343,9 @@ func desktopComposeRunFinish(runID string, msg agentservice.Message, outcome, wh
 	fin.Results = desktopRunMeasuredResults(runID)
 	plainSentence := ""
 	if sentence, ok := desktopFinishSentence(runID); ok {
-		plainSentence = desktopPlainResult(sentence)
-	}
-	if plainSentence == "" {
-		plainSentence = desktopPlainResult(msg.Content)
+		plainSentence = desktopSelectUserReport(sentence, msg.Content)
+	} else {
+		plainSentence = desktopSelectUserReport("", msg.Content)
 	}
 	if plainSentence != "" && fin.Status == "success" {
 		fin.Results = append(fin.Results, plainSentence)

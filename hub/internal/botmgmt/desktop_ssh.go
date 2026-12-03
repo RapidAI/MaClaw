@@ -101,6 +101,9 @@ func (s *Service) BotSSHState(ctx context.Context, tenantID, userID, botID strin
 	if out.BackgroundTasks == nil {
 		out.BackgroundTasks = []SSHBackgroundTaskView{}
 	}
+	if s.LocalRelaySSHState != nil {
+		out.Sessions = append(out.Sessions, s.LocalRelaySSHState(tenantID, userID, botID)...)
+	}
 	return out, nil
 }
 
@@ -114,6 +117,12 @@ func (s *Service) CloseBotSSHSession(ctx context.Context, tenantID, userID, botI
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" {
 		return ErrNotFound
+	}
+	if strings.HasPrefix(sessionID, "relay:") {
+		if s.CloseLocalRelaySSH == nil {
+			return ErrNotFound
+		}
+		return s.CloseLocalRelaySSH(tenantID, userID, botID, sessionID)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()

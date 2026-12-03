@@ -409,6 +409,18 @@ func operateDesktopCtl(ctx context.Context, scope agentruntime.Scope, display, a
 	if err != nil {
 		return "", err
 	}
+	if action == "window" && strings.EqualFold(strings.TrimSpace(computeruse.StringArg(request, "do")), "close") {
+		if desktopWindowCloseTargetsBrowser(ctx, scope, display, request) {
+			// Closing the browser window is never a legitimate automation
+			// step: the xdg-open dialog and every in-page popup live INSIDE
+			// the window, so closing windows cannot dismiss them. A closed
+			// managed browser leaves the desktop white-screened and blind.
+			// The bot that invented this step was usually fighting an
+			// in-page popup; the way out is a screenshot plus the page's own
+			// close control, or request_scan for a verification wall.
+			return "", fmt.Errorf("refused: that is the browser window. Closing it white-screens the desktop and loses the page. If you are fighting an in-page popup or overlay, take action=screenshot to read it and click the page's own close control; if a verification wall (slider/captcha) blocks the page, use action=request_scan. Never close the browser window itself")
+		}
+	}
 	if action == "screen_info" {
 		if kind := desktopTurnDeviceKind(scope); desktop.BotDesktopTypeIsAndroid(kind) {
 			request["desktop_type"] = kind
@@ -491,4 +503,58 @@ func desktopComputerEnv(ctx context.Context, scope agentruntime.Scope, display s
 		},
 		Settle: func() { desktopAppWait(ctx, desktopAppSettle) },
 	}
+}
+
+// desktopWindowCloseTargetsBrowser reports whether the window a close request
+// names is the browser. The lookup costs one window_list control call; close
+// is rare and a wrong close is catastrophic, so the roundtrip is worth it. A
+// window that cannot be identified is not blocked — the guard only refuses a
+// positive browser match.
+func desktopWindowCloseTargetsBrowser(ctx context.Context, scope agentruntime.Scope, display string, request map[string]any) bool {
+	wantID := strings.TrimSpace(strings.ToLower(computeruse.StringArg(request, "id")))
+	wantTitle := strings.TrimSpace(computeruse.StringArg(request, "title"))
+	if wantID == "" && wantTitle == "" {
+		return false
+	}
+	out, err := computeruse.CtlOK(desktopCtlCall(ctx, scope, display, map[string]any{"op": desktop.CtlWindows}))
+	if err != nil {
+		return false
+	}
+	windows, _ := out["windows"].([]any)
+	for _, raw := range windows {
+		w, _ := raw.(map[string]any)
+		id := strings.TrimSpace(strings.ToLower(fmt.Sprintf("%v", w["id"])))
+		title := fmt.Sprintf("%v", w["title"])
+		class := strings.ToLower(fmt.Sprintf("%v", w["class"]))
+		matched := false
+		if wantID != "" && id != "" && (id == wantID || strings.TrimPrefix(id, "0x") == strings.TrimPrefix(wantID, "0x")) {
+			matched = true
+		}
+		if !matched && wantTitle != "" && strings.Contains(title, wantTitle) {
+			matched = true
+		}
+		if !matched {
+			continue
+		}
+		if desktopWindowLooksLikeBrowser(title, class) {
+			return true
+		}
+	}
+	return false
+}
+
+// desktopWindowLooksLikeBrowser matches the managed Chromium and the common
+// desktop browsers by window class or title suffix.
+func desktopWindowLooksLikeBrowser(title, class string) bool {
+	for _, needle := range []string{"chromium", "chrome", "firefox", "microsoft-edge", "msedge", "brave"} {
+		if strings.Contains(class, needle) {
+			return true
+		}
+	}
+	for _, suffix := range []string{"- chromium", "- google chrome", "- mozilla firefox", "- microsoft edge"} {
+		if strings.HasSuffix(strings.ToLower(strings.TrimSpace(title)), suffix) {
+			return true
+		}
+	}
+	return false
 }

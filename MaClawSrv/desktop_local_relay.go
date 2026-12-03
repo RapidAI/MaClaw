@@ -301,6 +301,42 @@ func localRelayIntArg(args map[string]any, key string) int {
 	return 0
 }
 
+// localRelayProtectedLocalPath names local material that must never be
+// copied into a cloud desktop by the bot-facing relay tool. The relay is for
+// user documents, not for duplicating the app's operational database or
+// private keys onto a server. Knowledge and task facts have structured tools;
+// SSH private keys should remain on the person's computer.
+func localRelayProtectedLocalPath(p string) string {
+	lower := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(p), string(rune(92)), "/"))
+	if lower == "" {
+		return ""
+	}
+	parts := strings.FieldsFunc(lower, func(r rune) bool { return r == '/' || r == rune(92) })
+	if len(parts) == 0 {
+		return ""
+	}
+	base := parts[len(parts)-1]
+	switch base {
+	case "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", "identity":
+		return "an SSH private key"
+	}
+	for i, part := range parts {
+		if part == ".maclaw" && i+1 < len(parts) && parts[i+1] == "data" {
+			return "MaClaw's internal application data"
+		}
+		if part == ".ssh" {
+			switch {
+			case strings.HasSuffix(base, ".ppk"), strings.HasSuffix(base, ".pem"), strings.HasSuffix(base, ".key"):
+				return "SSH private-key material"
+			}
+		}
+		if part == ".aws" && base == "credentials" {
+			return "cloud credentials"
+		}
+	}
+	return ""
+}
+
 func localRelayRun(ctx context.Context, scope agentruntime.Scope, action string, args map[string]any) (string, error) {
 	switch action {
 	case "status":
@@ -518,6 +554,9 @@ func localRelayTail(out string) string {
 func localRelayUpload(ctx context.Context, scope agentruntime.Scope, local, remote string) (string, error) {
 	if strings.TrimSpace(local) == "" {
 		return "", fmt.Errorf("local_path is required: the file on the person's computer")
+	}
+	if what := localRelayProtectedLocalPath(local); what != "" {
+		return "", fmt.Errorf("refusing to copy %s into the cloud desktop; use local_knowledge_search/local_task for MaClaw data, or a managed SSH/session mechanism instead of copying private keys", what)
 	}
 	dest, err := localRelayRemotePath(scope, remote)
 	if err != nil {

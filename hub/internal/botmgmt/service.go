@@ -276,6 +276,13 @@ type Service struct {
 	// of this tenant carrying both MaClawSrv and a registered desktopd — i.e.
 	// a usable LAN computer. A nil hook reports no LAN desktop.
 	LanDesktopAvailable func(ctx context.Context, tenantID, nodeID string) bool
+	// LocalRelaySSHState projects live LAN relay grants into the owner-visible
+	// SSH panel. They are not sshtool sessions, but for a person the important
+	// fact is the same: this bot is reaching a host through a controlled path.
+	// Nil means the Hub build has no local relay.
+	LocalRelaySSHState func(tenantID, userID, botID string) []SSHSessionView
+	// CloseLocalRelaySSH closes one synthetic relay:… row. Nil refuses it.
+	CloseLocalRelaySSH func(tenantID, userID, botID, sessionID string) error
 
 	mu       sync.RWMutex
 	bearerMu sync.Mutex

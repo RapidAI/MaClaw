@@ -3027,8 +3027,7 @@ func (c *remoteCodingCallbacks) setStaticCompatibilitySurface(definitions []map[
 	// current control-plane revision so a report accepted this turn can
 	// authorize the following turn's ssh_edit_file.
 	revision := replaceCodingStaticCompatibilitySurface(&c.staticCompatibilitySurfaceMu, &c.staticCompatibilitySurface, &c.staticCompatibilityRevision, definitions)
-	// See the local callback: this is an in-process control-plane CAS fence,
-	// not an SSH/provider identity or durable task revision.
+	// See the local callback: checklist CAS does not follow a tool-name change.
 	c.todos.bindControlPlaneRevision(revision)
 	return revision
 }
@@ -3159,7 +3158,7 @@ func (c *remoteCodingCallbacks) quarantineStaticCompatibilitySurface() {
 		return
 	}
 	revision := quarantineCodingStaticCompatibilitySurface(&c.staticCompatibilitySurfaceMu, &c.staticCompatibilityQuarantined, &c.staticCompatibilityEpoch, &c.staticCompatibilityRevision, &c.staticCompatibilitySurface)
-	c.todos.bindControlPlaneRevision(revision)
+	c.todos.retireControlPlaneForQuarantine(revision)
 }
 
 func (c *remoteCodingCallbacks) ExecuteTool(name, argsJSON string) string {
@@ -3195,7 +3194,8 @@ func (c *remoteCodingCallbacks) BuildToolsForModelRequest(userText string, itera
 	}
 	tools = appendSpilledToolResultReader(tools, c.spilledToolResultReader.Load())
 	revision := c.setStaticCompatibilitySurface(tools)
-	tools = annotateCodingTodoDefinitionForControlPlane(tools, revision, c.todos.controlPlaneSnapshot().Version)
+	token := c.todos.controlPlaneSnapshot()
+	tools = annotateCodingTodoDefinitionForControlPlane(tools, token.Revision, token.Version)
 	c.recordStaticCompatibilitySurface(tools, revision)
 	return tools
 }
@@ -3881,13 +3881,13 @@ func (c *remoteCodingCallbacks) executeRemoteTodoWrite(argsJSON string) string {
 	if c.agent != nil {
 		handler = c.agent.handler
 	}
-	revision := c.currentControlPlaneRevision()
+	surfaceRevision := c.currentControlPlaneRevision()
 	restoreCodingAgentTodosFromSticky(&c.todos, handler, userID, argsJSON)
 	text, outcome := executeCodingAgentTodoWriteForControlPlane(&c.todos, argsJSON, wrapTodoProgressForOrchestratedPlan(handler, userID, onProgress), func(items []codingAgentTodoItem) {
 		if handler != nil && userID != "" {
 			publishCodingAgentTodosToUI(handler, userID, items)
 		}
-	}, revision, revision != 0)
+	}, surfaceRevision != 0)
 	if outcome == codingToolOutcomeSuccess {
 		text = annotateTodoChecklistForOrchestratedPlan(handler, userID, text)
 	}

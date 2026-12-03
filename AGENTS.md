@@ -2637,3 +2637,58 @@ shared 适配层（或确认由 corelib loop 钩子承载），每项配对照�
   directly (`TestCodegraphBackgroundInstall*`,
   `TestEnsureLocalCodegraphBinaryStartsInstallWithoutBlocking`,
   `TestLocalNavigationUsesInProcessCodeSearchWithoutRipgrep`).
+
+## Desktop shopping hardening additions (v12795, 2026-12-03)
+
+- xdg-open modal governance: shopping pages auto-fire `openapp.jdmobile://`/
+  `taobao://` etc.; Chromium's modal "Open xdg-open?" confirmation eats every
+  click and an unattended bot cannot answer it (bot5 run_da707b87 root cause).
+  `EnsureManagedProfilePrefs` (corelib/browser/profile_prefs.go) merges
+  `protocol_handler.excluded_schemes` into the managed profile's
+  `Default/Preferences` before every launch (launchDebugBrowserCtx, persistent
+  + isolated-debug profiles only); excluded=true suppresses the dialog
+  entirely. Only applies at browser LAUNCH — long-running browsers keep the
+  old behavior until the browser restarts.
+- Window-close guard: `action=window do=close` resolving (via window_list ctl
+  lookup) to a browser-class window (chromium/chrome/firefox/edge/brave class
+  or "- Chromium" style title suffix) is REFUSED with teaching text — closing
+  the managed browser white-screens the desktop and loses the page (bot5
+  closed its own browser at 12:10:37 and went blind). In-page popups are not
+  windows and can never be fixed by closing windows.
+- shop_pick data-sku fallback filter: `[data-sku]` also sits on non-product
+  widgets (collapse control 「收起」, recommendation chrome); candidates whose
+  best title is < 8 chars are skipped — real product cards carry real titles.
+  The firstLine fallback previously accepted any-length first line.
+
+## Review hardening additions (v12796, 2026-12-03)
+
+- bash window-close bypass closed: `desktopWindowCloseShellRe` refuses
+  `xdotool windowclose/windowkill`, `wmctrl -c/-ic` (incl. split flags like
+  `-i -c`) and `xkill` — all routed to the guarded `action=window do=close`.
+  Without it the v12795 browser-close guard was theater: bot5's exact white
+  -screen vector (`wmctrl`/`xdotool` in bash) walked around it. Listing and
+  activation (`wmctrl -l`, `wmctrl -a`, `xdotool search`) stay free.
+- Verified facts: Go `os.Rename` overwrites existing files on Windows (so
+  EnsureManagedProfilePrefs tmp+rename is portable; python must use
+  `Path.replace`, not `os.rename`). desktopd window ids are hex strings
+  (`"0x%08x"`), never JSON numbers. ctl_window destructive surface is close
+  only (activate/minimize/maximize/restore/move/resize are benign).
+- Container image gap: `desktopd/image/Dockerfile` COPYs the patched
+  desktop_supervisor.py at build time, so the source fix reaches new
+  containers only on the next image rebuild; running containers were
+  hot-patched with docker cp (the supervisor is re-read on every docker
+  exec). If desktops are reprovisioned before a rebuild, re-apply the
+  hot-patch: docker cp the repo's desktop_supervisor.py to
+  `/desktop_supervisor.py` and run the excluded-schemes merge over
+  `/desktops/**/Default/Preferences`.
+- HOT-PATCH DRIFT INCIDENT (2026-12-03, fixed): the repo's
+  desktopd/image/desktop_supervisor.py diverges significantly from the
+  supervisor actually baked into running container images (~800 lines both
+  directions — repo carries unreleased WIP; images carry VNC-gate/token-auth
+  work absent from the repo copy). Never hot-patch a running container with
+  the repo file blindly: diff against the container's own lower-layer/original
+  first (docker cp only shadows the upper layer — originals survive in
+  overlay2 lowerdirs), patch THAT base, verify the diff is exactly your patch
+  (added-only), then deploy. The first hot-patch used the repo file and had
+  to be corrected in place; the correct patched base is sha256 cba0ead6…
+  and runs in both maclaw-work-af24af109248707f and maclaw-gui.

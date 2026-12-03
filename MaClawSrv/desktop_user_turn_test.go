@@ -274,9 +274,23 @@ func TestDesktopBashInputInjectionIsRefused(t *testing.T) {
 		"xdotool search --name chrome",
 		"echo hello",
 		"xdotool mousemove 100 200",
+		"wmctrl -l",
+		"wmctrl -a chromium",
 	} {
 		if err := desktopRefuseInputInjection(cmd); err != nil {
 			t.Fatalf("%q refused: %v", cmd, err)
+		}
+	}
+	for _, cmd := range []string{
+		"wmctrl -c chromium",
+		"wmctrl -ic 0x03e00003",
+		"xdotool windowclose 54523459",
+		"xdotool windowkill 54523459",
+		"xkill -id 0x03e00003",
+		"echo ok; wmctrl -c 京东",
+	} {
+		if err := desktopRefuseInputInjection(cmd); err == nil {
+			t.Fatalf("window-close %q was not refused", cmd)
 		}
 	}
 }

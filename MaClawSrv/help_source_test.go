@@ -452,6 +452,77 @@ func TestHelpSourceNeverStartedKeepsArmed(t *testing.T) {
 	}
 }
 
+// TestHelpScheduleSyncAnswersPendingThenFetchCompletes pins the detached
+// sync POST: the handler answers while a first clone is still running
+// (sync_pending) instead of holding the Hub client past its timeout, and the
+// detached fetch still publishes the tree and settles the schedule file.
+func TestHelpScheduleSyncAnswersPendingThenFetchCompletes(t *testing.T) {
+	restoreHelpSeams(t)
+	remote := seedHelpOrigin(t)
+	server, _, inst := newHelpSourceServer(t)
+	prevWait := helpPutSyncWait
+	helpPutSyncWait = 10 * time.Millisecond
+	t.Cleanup(func() { helpPutSyncWait = prevWait })
+
+	rec := helpAdminDo(t, server, http.MethodPut, "/api/v1/admin/help-source/schedules/tenant-a", map[string]any{
+		"instance_id": inst.ID,
+		"git_url":     remote,
+		"git_branch":  "main",
+		"armed":       true,
+		"sync":        false,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("put status = %d body = %s", rec.Code, rec.Body.String())
+	}
+
+	post := helpAdminDo(t, server, http.MethodPost, "/api/v1/admin/help-source/schedules/tenant-a/sync", map[string]any{})
+	if post.Code != http.StatusOK {
+		t.Fatalf("sync status = %d body = %s", post.Code, post.Body.String())
+	}
+	var postState helpScheduleFile
+	if err := json.Unmarshal(post.Body.Bytes(), &postState); err != nil {
+		t.Fatalf("decode sync: %v body = %s", err, post.Body.String())
+	}
+	if !postState.SyncPending || postState.OK {
+		t.Fatalf("slow sync did not report pending: %+v", postState)
+	}
+
+	schedPath := filepath.Join(inst.RuntimeDir, helpScheduleFileName)
+	mirror := filepath.Join(inst.RuntimeDir, helpMirrorDirName)
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		st := readHelpScheduleAt(t, schedPath)
+		if !st.SyncPending {
+			if !st.OK || !st.MirrorReady || st.LastError != "" {
+				t.Fatalf("detached fetch settled wrong: %+v", st)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("detached fetch never settled: %+v", st)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if count := helpMirrorGit(t, mirror, "rev-list", "--count", "HEAD"); count != "1" {
+		t.Fatalf("detached clone published count = %q", count)
+	}
+	// A second POST on a settled mirror answers with the finished fast path
+	// (no pending flag): the fetch is incremental and completes inside the
+	// normal wait.
+	helpPutSyncWait = prevWait
+	again := helpAdminDo(t, server, http.MethodPost, "/api/v1/admin/help-source/schedules/tenant-a/sync", map[string]any{})
+	if again.Code != http.StatusOK {
+		t.Fatalf("second sync status = %d body = %s", again.Code, again.Body.String())
+	}
+	var againState helpScheduleFile
+	if err := json.Unmarshal(again.Body.Bytes(), &againState); err != nil {
+		t.Fatal(err)
+	}
+	if !againState.OK || !againState.MirrorReady || againState.SyncPending {
+		t.Fatalf("settled second sync = %+v", againState)
+	}
+}
+
 func TestHelpSourceDeleteDuringGitDropsPublish(t *testing.T) {
 	restoreHelpSeams(t)
 	server, svc, inst := newHelpSourceServer(t)

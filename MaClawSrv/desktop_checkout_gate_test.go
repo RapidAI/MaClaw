@@ -845,3 +845,23 @@ func TestProactiveScanClosesAwaitingEpisodeOnSuccessPage(t *testing.T) {
 		t.Fatalf("proactive scan did not close the awaiting episode: %#v", episode)
 	}
 }
+
+func TestDesktopWindowLooksLikeBrowser(t *testing.T) {
+	cases := []struct {
+		title, class string
+		want         bool
+	}{
+		{"猕猴桃汁 - 京东", "chromium", true},
+		{"可口可乐 - item.jd.com - Chromium", "chromium-browser", true},
+		{"京东收银台 - Google Chrome", "google-chrome", true},
+		{"Mozilla Firefox", "firefox", true},
+		{"终端", "gnome-terminal", false},
+		{"文件管理器", "nautilus", false},
+		{"京东JD.COM官网 - Microsoft Edge", "msedge", true},
+	}
+	for _, c := range cases {
+		if got := desktopWindowLooksLikeBrowser(c.title, c.class); got != c.want {
+			t.Errorf("title=%q class=%q: got %v want %v", c.title, c.class, got, c.want)
+		}
+	}
+}

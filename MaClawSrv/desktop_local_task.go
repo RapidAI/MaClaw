@@ -67,7 +67,11 @@ func (localRelayModule) ContributePrompt(_ context.Context, request agentruntime
 	if !localTaskAvailable(request) {
 		return "", nil
 	}
-	return localTaskPrompt, nil
+	prompt := localTaskPrompt
+	if localRelayAvailable(request) {
+		prompt += " local_computer is the controlled relay into the person's own computer and LAN. For a home/office machine such as a Mac mini, use local_computer action=tunnel_open host=<that machine> port=22 once, then run ssh against the returned 127.0.0.1 port; reuse action=tunnel_list entries instead of scanning random localhost ports or /root/.ssh/known_hosts. Never upload private keys, memory.db/memories.json, task databases, or other MaClaw internal data just to inspect them; use local_knowledge_search or local_task for those facts."
+	}
+	return prompt, nil
 }
 
 func localTaskTool() agentruntime.ToolDefinition {

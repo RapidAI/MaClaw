@@ -365,3 +365,16 @@ func TestDesktopRunEvidenceExpiresByTTL(t *testing.T) {
 		t.Fatalf("triggering run was swept: %d", got)
 	}
 }
+
+func TestDesktopTextContractRequiresVisibleContentNotBareCompletion(t *testing.T) {
+	items := []agent.DesktopDeliverable{{ID: "text-1", Kind: desktopContractText, Text: "汇报 Mac mini 的磁盘、内存和负载"}}
+	runID := "run-text-contract-bare"
+	msg := &agentservice.Message{Content: "做成了。"}
+	if outcome, why := desktopAttributedVerdict(runID, msg, items); outcome == agentservice.TaskOutcomeDone {
+		t.Fatalf("bare completion closed a text contract: outcome=%q why=%q", outcome, why)
+	}
+	msg.Content = "Mac mini 负载 1.77/1.56/1.53，swap 为 0，磁盘剩余 1.4 TB。"
+	if outcome, why := desktopAttributedVerdict(runID, msg, items); outcome != agentservice.TaskOutcomeDone || why != "outputs delivered" {
+		t.Fatalf("substantive report did not close text contract: outcome=%q why=%q", outcome, why)
+	}
+}

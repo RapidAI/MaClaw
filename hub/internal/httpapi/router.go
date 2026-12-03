@@ -579,6 +579,7 @@ func NewRouter(
 	mux.HandleFunc("POST /api/v1/desktop-services/screenshot", PostDesktopScreenshotHandler(desktopPool))
 	mux.HandleFunc("POST /api/v1/desktop-services/ctl", PostDesktopCtlHandler(desktopPool, botSvc))
 	mux.HandleFunc("POST /api/v1/desktop-services/tool", PostDesktopToolHandler(desktopPool, botSvc))
+	wireLocalRelaySSH(botSvc)
 	mux.HandleFunc("POST /api/v1/desktop-services/relay", PostLocalRelayHandler(botSvc))
 	mux.HandleFunc("GET "+localrelay.ConnectPath, LocalRelayConnectHandler())
 	mux.HandleFunc("POST /api/v1/desktop-services/proxy-mode", PostDesktopProxyModeHandler(desktopPool))

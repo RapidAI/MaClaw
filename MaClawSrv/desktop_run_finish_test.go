@@ -620,3 +620,58 @@ func TestRunFinishSuccessNamesAndStartsAnImprovement(t *testing.T) {
 		t.Fatalf("preconditions not met but it improved: %v", stopped)
 	}
 }
+
+func TestRunFinishLongTextReportIsNotDiscarded(t *testing.T) {
+	d100Env(t)
+	run := "run-finish-long-report"
+	finishRunSteps(t, run)
+	report := "Mac mini 在线且运行正常（znsoft@192.168.1.155）。\n\n" +
+		"**负载**\n- Load average 1.77 / 1.56 / 1.53，CPU 空闲约 88%。\n\n" +
+		"**内存**\n- 16 GB 中已用 15 GB，但 swap 为 0。\n\n" +
+		"**磁盘**\n- 1.8 TB 已用 407 GB（23%），剩余 1.4 TB。\n\n" +
+		"总体：机器状态良好，唯一要留意的是内存偏紧。"
+	if len([]rune(report)) <= 160 {
+		t.Fatalf("test report must exceed the old receipt cap, len=%d", len([]rune(report)))
+	}
+	if _, err := desktopFinishTurn(agentruntime.Scope{RunID: run}, map[string]any{"outcome": "done", "text": report}); err != nil {
+		t.Fatal(err)
+	}
+	md := desktopTaskOutcomeMetadata(run, agentservice.Message{Content: report})
+	got := md["send_to_user"]
+	for _, want := range []string{"Load average 1.77", "swap 为 0", "剩余 1.4 TB", "内存偏紧"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("visible report lost %q: %q", want, got)
+		}
+	}
+	if !strings.Contains(md["outcome_results"], "Load average 1.77") {
+		t.Fatalf("outcome results lost the report: %q", md["outcome_results"])
+	}
+}
+
+func TestRunFinishGenericCompletionFallsBackToDetailedAnswer(t *testing.T) {
+	d100Env(t)
+	run := "run-finish-generic-detailed"
+	finishRunSteps(t, run)
+	report := "Mac mini 状态良好：CPU 空闲约 88%，swap 为 0，磁盘剩余 1.4 TB；内存偏紧但没有换页压力。"
+	if _, err := desktopFinishTurn(agentruntime.Scope{RunID: run}, map[string]any{"outcome": "done", "text": "做成了。"}); err != nil {
+		t.Fatal(err)
+	}
+	md := desktopTaskOutcomeMetadata(run, agentservice.Message{Content: report})
+	got := md["send_to_user"]
+	if !strings.Contains(got, "CPU 空闲约 88%") || !strings.Contains(got, "磁盘剩余 1.4 TB") {
+		t.Fatalf("generic completion hid the detailed answer: %q", got)
+	}
+}
+
+func TestBareCompletionIsNotATextDeliverable(t *testing.T) {
+	d100Env(t)
+	run := "run-finish-bare-completion"
+	finishRunSteps(t, run)
+	if _, err := desktopFinishTurn(agentruntime.Scope{RunID: run}, map[string]any{"outcome": "done", "text": "做成了。"}); err != nil {
+		t.Fatal(err)
+	}
+	msg := agentservice.Message{Content: "做成了。"}
+	if desktopVisibleTextDeliverable(run, &msg) {
+		t.Fatal("a bare completion status must not satisfy a requested text report")
+	}
+}

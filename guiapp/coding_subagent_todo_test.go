@@ -201,7 +201,8 @@ func TestCodingAgentTodoWriteEmptyGuard(t *testing.T) {
 	}
 }
 
-func TestCodingAgentTodoWriteControlPlaneCASRejectsStaleReplacement(t *testing.T) {
+func TestCodingAgentTodoWriteControlPlaneCASKeepsTokenAcrossToolNameChange(t *testing.T) {
+	assertCodingTodoBaseDefinitionDoesNotTeachANewToken(t)
 	cb := &codingSubAgentCallbacks{
 		subagent: &CodingSubAgent{projectPath: t.TempDir()},
 		task:     &TaskItem{Title: "implement feature", Description: "change code"},
@@ -230,30 +231,58 @@ func TestCodingAgentTodoWriteControlPlaneCASRejectsStaleReplacement(t *testing.T
 		t.Fatalf("name-set replacement revision=%d", rev)
 	}
 	afterReplacement := cb.todos.controlPlaneSnapshot()
-	if afterReplacement.Revision != 2 || afterReplacement.Version != before.Version+1 {
-		t.Fatalf("replacement must advance CAS generation, before=%+v after=%+v", before, afterReplacement)
+	if afterReplacement.Revision != before.Revision || afterReplacement.Version != before.Version {
+		t.Fatalf("tool-name change must keep the checklist token, before=%+v after=%+v", before, afterReplacement)
 	}
-	stale := cb.executeTodoWrite(`{
+	// The next request's definition still shows the token the last result issued.
+	rebuilt := cb.BuildToolsForModelRequest("after the tool list changed", 2)
+	assertCodingTodoDefinitionTokenForTest(t, rebuilt, before.Revision, before.Version)
+	if cb.currentControlPlaneRevision() == before.Revision {
+		t.Fatal("surface revision must still advance when the tool names change")
+	}
+	kept := cb.executeTodoWrite(`{
 		"expected_revision":1,
 		"expected_version":1,
-		"merge":false,
-		"todos":[{"id":"1","content":"stale overwrite","status":"completed"}]
-	}`)
-	if stale.Outcome == codingToolOutcomeSuccess || !strings.Contains(stale.Text, "control_plane_stale") {
-		t.Fatalf("stale replacement must fail closed, got %#v", stale)
-	}
-	afterStale := cb.todos.controlPlaneSnapshot()
-	if afterStale.Revision != afterReplacement.Revision || afterStale.Version != afterReplacement.Version || len(afterStale.Items) != 1 || afterStale.Items[0].Content != "inspect" {
-		t.Fatalf("stale mutation changed checklist: before=%+v after=%+v", afterReplacement, afterStale)
-	}
-	current := cb.executeTodoWrite(`{
-		"expected_revision":2,
-		"expected_version":2,
 		"merge":true,
 		"todos":[{"id":"1","status":"completed"}]
 	}`)
-	if current.Outcome != codingToolOutcomeSuccess || !strings.Contains(current.Text, "control_plane_revision=2 control_plane_version=3") {
-		t.Fatalf("current CAS write=%#v", current)
+	if kept.Outcome != codingToolOutcomeSuccess || !strings.Contains(kept.Text, "control_plane_revision=1 control_plane_version=2") {
+		t.Fatalf("token issued before the tool-name change must apply, got %#v", kept)
+	}
+	// A surface generation is not a checklist token, and a consumed version is not reusable.
+	for _, payload := range []string{
+		`{"expected_revision":2,"expected_version":2,"merge":true,"todos":[{"id":"1","status":"completed"}]}`,
+		`{"expected_revision":1,"expected_version":1,"merge":true,"todos":[{"id":"1","content":"again","status":"pending"}]}`,
+	} {
+		stale := cb.executeTodoWrite(payload)
+		if stale.Outcome == codingToolOutcomeSuccess || !strings.Contains(stale.Text, "control_plane_stale") {
+			t.Fatalf("stale checklist token must fail closed, payload=%s got %#v", payload, stale)
+		}
+	}
+	afterStale := cb.todos.controlPlaneSnapshot()
+	if afterStale.Revision != 1 || afterStale.Version != 2 || len(afterStale.Items) != 1 || afterStale.Items[0].Content != "inspect" || afterStale.Items[0].Status != codingAgentTodoCompleted {
+		t.Fatalf("rejected token changed the checklist: %+v", afterStale)
+	}
+	cb.quarantineStaticCompatibilitySurface()
+	retired := cb.todos.controlPlaneSnapshot()
+	if retired.Version != afterStale.Version+1 || retired.Revision == afterStale.Revision {
+		t.Fatalf("quarantine must retire the issued token: before=%+v after=%+v", afterStale, retired)
+	}
+	rejected := cb.executeTodoWrite(`{
+		"expected_revision":1,
+		"expected_version":2,
+		"merge":true,
+		"todos":[{"id":"1","content":"after quarantine","status":"pending"}]
+	}`)
+	if rejected.Outcome == codingToolOutcomeSuccess || !strings.Contains(rejected.Text, "control_plane_stale") {
+		t.Fatalf("pre-quarantine token must fail, got %#v", rejected)
+	}
+	if got := cb.todos.controlPlaneSnapshot(); got.Version != retired.Version || len(got.Items) != 1 || got.Items[0].Content != "inspect" {
+		t.Fatalf("quarantine rejection changed the checklist: before=%+v after=%+v", retired, got)
+	}
+	cb.quarantineStaticCompatibilitySurface()
+	if again := cb.todos.controlPlaneSnapshot(); again.Revision != retired.Revision || again.Version != retired.Version {
+		t.Fatalf("a second quarantine must not burn another token: first=%+v second=%+v", retired, again)
 	}
 }
 
@@ -293,6 +322,25 @@ func TestCodingTodoCASFollowsResumedTranscript(t *testing.T) {
 	}
 }
 
+func assertCodingTodoBaseDefinitionDoesNotTeachANewToken(t *testing.T) {
+	t.Helper()
+	definition := buildCodingAgentTodoToolDefinition()
+	fn, _ := definition["function"].(map[string]interface{})
+	params, _ := fn["parameters"].(map[string]interface{})
+	properties, _ := params["properties"].(map[string]interface{})
+	for _, key := range []string{"expected_revision", "expected_version"} {
+		field, _ := properties[key].(map[string]interface{})
+		text := fmt.Sprint(field["description"])
+		if strings.Contains(text, "本次请求") || strings.Contains(text, "加一") || strings.Contains(text, "成功后") {
+			t.Fatalf("%s description teaches a new token: %s", key, text)
+		}
+	}
+	toolText := fmt.Sprint(fn["description"])
+	if strings.Contains(toolText, "加一") || strings.Contains(toolText, "成功后递增") {
+		t.Fatalf("todo_write description teaches a new token: %s", toolText)
+	}
+}
+
 func assertCodingTodoDefinitionTokenForTest(t *testing.T, definitions []map[string]interface{}, revision, version uint64) {
 	t.Helper()
 	for _, definition := range definitions {
@@ -304,7 +352,9 @@ func assertCodingTodoDefinitionTokenForTest(t *testing.T, definitions []map[stri
 		properties, _ := params["properties"].(map[string]interface{})
 		revisionDef, _ := properties["expected_revision"].(map[string]interface{})
 		versionDef, _ := properties["expected_version"].(map[string]interface{})
-		if !strings.Contains(fmt.Sprint(revisionDef["description"]), fmt.Sprint(revision)) || !strings.Contains(fmt.Sprint(versionDef["description"]), fmt.Sprint(version)) {
+		wantRevision := fmt.Sprintf("原样传回 revision=%d。其它工具变化不会改这个数", revision)
+		wantVersion := fmt.Sprintf("原样传回 version=%d。其它工具变化不会改这个数", version)
+		if fmt.Sprint(revisionDef["description"]) != wantRevision || fmt.Sprint(versionDef["description"]) != wantVersion {
 			t.Fatalf("todo definition has wrong control-plane tokens: revision=%#v version=%#v", revisionDef, versionDef)
 		}
 		return
@@ -312,9 +362,10 @@ func assertCodingTodoDefinitionTokenForTest(t *testing.T, definitions []map[stri
 	t.Fatal("todo definition missing from rendered surface")
 }
 
-func TestRemoteCodingTodoWriteControlPlaneCASRejectsStaleReplacement(t *testing.T) {
+func TestRemoteCodingTodoWriteControlPlaneCASKeepsTokenAcrossToolNameChange(t *testing.T) {
 	cb := &remoteCodingCallbacks{agent: &RemoteCodingSubAgent{}, task: "implement feature"}
-	_ = cb.BuildToolsForModelRequest("implement feature", 0)
+	first := cb.BuildToolsForModelRequest("implement feature", 0)
+	assertCodingTodoDefinitionTokenForTest(t, first, 1, 0)
 	if got := cb.executeRemoteTodoWrite(`{
 		"expected_revision":1,"expected_version":0,"merge":false,
 		"todos":[{"id":"1","content":"inspect","status":"in_progress"}]
@@ -330,18 +381,29 @@ func TestRemoteCodingTodoWriteControlPlaneCASRejectsStaleReplacement(t *testing.
 	}); rev != 2 {
 		t.Fatalf("remote name-set replacement revision=%d", rev)
 	}
+	if got := cb.todos.controlPlaneSnapshot(); got.Revision != 1 || got.Version != 1 {
+		t.Fatalf("remote tool-name change must keep the checklist token, got %+v", got)
+	}
+	rebuilt := cb.BuildToolsForModelRequest("after the tool list changed", 2)
+	assertCodingTodoDefinitionTokenForTest(t, rebuilt, 1, 1)
+	kept := cb.executeRemoteTodoWrite(`{
+		"expected_revision":1,"expected_version":1,"merge":true,
+		"todos":[{"id":"1","status":"completed"}]
+	}`)
+	if strings.Contains(kept, "control_plane_stale") || !strings.Contains(kept, "control_plane_revision=1 control_plane_version=2") {
+		t.Fatalf("remote token issued before the tool-name change must apply, got %q", kept)
+	}
 	stale := cb.executeRemoteTodoWrite(`{
-		"expected_revision":1,"expected_version":1,"merge":false,
-		"todos":[{"id":"1","content":"stale overwrite","status":"completed"}]
+		"expected_revision":1,"expected_version":1,"merge":true,
+		"todos":[{"id":"1","content":"again","status":"pending"}]
 	}`)
 	if !strings.Contains(stale, "control_plane_stale") {
-		t.Fatalf("stale remote replacement must fail closed, got %q", stale)
+		t.Fatalf("consumed remote token must fail closed, got %q", stale)
 	}
-	snapshot := cb.todos.controlPlaneSnapshot()
-	if snapshot.Revision != 2 || snapshot.Version != 2 || len(snapshot.Items) != 1 || snapshot.Items[0].Content != "inspect" {
-		t.Fatalf("remote stale mutation changed checklist: %+v", snapshot)
+	held := cb.todos.controlPlaneSnapshot()
+	if held.Revision != 1 || held.Version != 2 || len(held.Items) != 1 || held.Items[0].Content != "inspect" {
+		t.Fatalf("rejected remote token changed the checklist: %+v", held)
 	}
-	held := snapshot
 	cb.quarantineStaticCompatibilitySurface()
 	if got := cb.todos.controlPlaneSnapshot(); got.Version != held.Version+1 || got.Revision == held.Revision {
 		t.Fatalf("remote quarantine must advance CAS: before=%+v after=%+v", held, got)

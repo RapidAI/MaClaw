@@ -447,3 +447,23 @@ func (f *fakeFileStore) routes(mux *http.ServeMux) {
 		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(b))
 	})
 }
+
+func TestLocalRelayProtectedLocalPathBlocksKeysAndMaClawInternalData(t *testing.T) {
+	blocked := []string{
+		`C:\Users\ma139\.ssh\id_ed25519`,
+		`/home/ma139/.ssh/id_rsa`,
+		`C:\Users\ma139\.maclaw\data\memory.db`,
+		`C:\Users\ma139\.maclaw\data\tasks\x\task.md`,
+		`/home/ma139/.aws/credentials`,
+	}
+	for _, p := range blocked {
+		if localRelayProtectedLocalPath(p) == "" {
+			t.Fatalf("%s was not protected", p)
+		}
+	}
+	for _, p := range []string{`C:\Users\ma139\Documents\report.pdf`, `/home/ma139/Downloads/id_ed25519.pub`, `C:\Users\ma139\Documents\memory-notes.txt`} {
+		if got := localRelayProtectedLocalPath(p); got != "" {
+			t.Fatalf("%s wrongly protected as %s", p, got)
+		}
+	}
+}

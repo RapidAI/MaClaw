@@ -312,7 +312,11 @@ func (c *codingSubAgentCallbacks) BuildToolsForModelRequest(userText string, ite
 	}
 	base = appendSpilledToolResultReader(base, c.spilledToolResultReader.Load())
 	revision := c.setStaticCompatibilitySurface(base)
-	base = annotateCodingTodoDefinitionForControlPlane(base, revision, c.todos.controlPlaneSnapshot().Version)
+	// Publish the checklist token, not the surface revision. A name-set
+	// change advances the latter and must not make the definition disagree
+	// with the last todo_write result.
+	token := c.todos.controlPlaneSnapshot()
+	base = annotateCodingTodoDefinitionForControlPlane(base, token.Revision, token.Version)
 	c.recordStaticCompatibilitySurface(base, revision)
 	// Dynamic Skill/MCP aliases are deliberately unavailable until the durable
 	// plan, request/response binding, grant, and journal path exists. Do not
