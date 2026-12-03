@@ -101,6 +101,25 @@ systemd 单元、默认构建镜像，并把 supervisor 拷进每个 `maclaw-des
   `close_range` 返回 EPERM,GLib 2.74 因此无法启动子进程(XFCE 起不来);垫片把
   EPERM 改成 ENOSYS 让 GLib 走回退路径。升级 Docker/libseccomp 后可去掉。
 
+## 主机 adb 自动备装
+
+Android 平板/手机的画面采集与控制走主机上的 adb（`adb exec-out screencap` 等），
+所以安装/部署 desktopd 时 `remote_deploy.sh` 会自动把主机 adb 备好，无需手工干预：
+
+1. 主机上已有可用的 adb（`command -v adb` 且 `adb version` 能跑通）就直接跳过，
+   不重复安装；若这个 adb 不在 desktopd systemd 单元的 PATH 目录里
+   （典型：手工装在 `$HOME` 或 `/opt`），会在 `/usr/local/bin/adb` 建一个软链接——
+   不改单元的 `Environment=PATH`，以免触发 daemon-reload 无意重启正在运行的
+   desktopd。
+2. 否则优先用 `apt-get` 非交互安装发行版包 `android-tools-adb`
+   （跟随宿主的 openssl/libc）。
+3. apt 不可用或装完不可用时，回退到 Google 官方 platform-tools zip：
+   下载、解压后把 adb 落到 `/usr/local/bin`（不可写时落到
+   `$DESKTOPD_DEPLOY_DIR/bin` 并补链），装完用 `adb version` 复验。
+
+adb 备装失败只记一条 WARNING 日志、不中止部署：此时 Linux 桌面镜像已经装好，
+desktop 部署照常收尾，仅 Android 平板/手机画面功能不可用。
+
 ## Android 镜像 maclaw-redroid:12
 
 Android 桌面(redroid Android 12 容器)用的本地镜像是 `maclaw-redroid:12`,它的

@@ -207,6 +207,14 @@ docker build -f desktopd/image/Dockerfile.v2 \
 三步 tag;契约或构建任何一步失败都 `return 1`,现有镜像保持不变,缺 sh 的裸上游 id 永远不会被
 标为 `maclaw-redroid:12`。
 
+**主机 adb 自动备装**:Android 平板/手机的画面采集走主机 adb(`adb exec-out screencap`),
+因此 `remote_deploy.sh` 在安装 desktopd 时会自动备好主机 adb——已有可用 adb 直接跳过
+(不在 systemd 单元 PATH 目录里时补 `/usr/local/bin/adb` 软链,不改单元、不重启 desktopd);
+否则用 `apt-get` 非交互安装 `android-tools-adb`;apt 不可用或失败时回退 Google 官方
+platform-tools zip,落盘 `/usr/local/bin` 或 `$DESKTOPD_DEPLOY_DIR/bin` 并复验 `adb version`。
+备装失败只记 WARNING 日志,不中止部署:Linux 桌面部署照常收尾,仅 Android 画面功能不可用。
+详见 [desktopd/README.md](../desktopd/README.md#主机-adb自动备装)。
+
 ```sh
 # 海外/能访问 ghcr 的主机:直接用公开镜像,按 digest 固定
 DESKTOPD_IMAGE_FROM=pull \
