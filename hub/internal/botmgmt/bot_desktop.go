@@ -410,6 +410,24 @@ type DesktopCtl interface {
 	Ctl(ctx context.Context, tenantID, userID string, request map[string]any) (map[string]any, error)
 }
 
+// endDesktopTakeover releases the supervisor-side human takeover of an
+// isolated bot display. Hub's keyboard pin and desktopd's takeover are two
+// halves of the same handoff: releasing only the pin leaves an interactive
+// viewer holding the screen, so the bot pauses again within seconds.
+func (s *Service) endDesktopTakeover(ctx context.Context, tenantID, desktopUser string, bot Bot) error {
+	if !botIsolated(bot) {
+		return nil
+	}
+	ctl, ok := s.Desktop.(DesktopCtl)
+	if !ok || ctl == nil {
+		return nil
+	}
+	if _, err := ctl.Ctl(ctx, tenantID, desktopUser, map[string]any{"op": desktop.CtlTakeoverEnd}); err != nil {
+		return explainDesktopErr(err)
+	}
+	return nil
+}
+
 // HandBackDesktop ends a person's takeover of an isolated bot's display: the
 // bot may drive it again. The keyboard pin of a login handoff is released the
 // same way the next command releases it. Shared bots have no takeover state
@@ -425,12 +443,8 @@ func (s *Service) HandBackDesktop(ctx context.Context, tenantID, userID, botID s
 	}
 	bot := rec.Bots[index]
 	dUser := desktopUserForBot(userID, bot)
-	if botIsolated(bot) {
-		if ctl, ok := s.Desktop.(DesktopCtl); ok && ctl != nil {
-			if _, err := ctl.Ctl(ctx, tenantID, dUser, map[string]any{"op": desktop.CtlTakeoverEnd}); err != nil {
-				return explainDesktopErr(err)
-			}
-		}
+	if err := s.endDesktopTakeover(ctx, tenantID, dUser, bot); err != nil {
+		return err
 	}
 	s.releaseDesktopKeyboard(tenantID, dUser, bot.ID)
 	s.releaseDesktopControlScreen(tenantID, dUser)

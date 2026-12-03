@@ -241,18 +241,30 @@ func TestCheckoutScriptNeverConsumesAnExecutionPermit(t *testing.T) {
 	}
 }
 
-func TestCheckoutScriptAliasedClickOnOrderPageIsARisk(t *testing.T) {
+// Static analysis can no longer prove which element a script activates:
+// an aliased click is indistinguishable from a form helper. The runtime
+// commit guard in the page harness is the enforcement point now, so the
+// static layer only refuses direct naming, cashier pages and Enter
+// commits — ordinary form operations on the order page must pass.
+func TestCheckoutScriptAliasedClickIsRuntimeGuardedNotStaticallyBanned(t *testing.T) {
 	script := `const b=[...document.querySelectorAll('button')].find(x=>x.innerText.includes('提交订单')); b.click()`
 	if pageScriptNamesCheckout(script) {
-		t.Fatal("test script was directly named; aliasing case did not exercise the fallback")
+		t.Fatal("test script was directly named; aliasing case did not exercise the runtime guard path")
 	}
-	page := CheckoutPage{Context: "收货地址\n应付总额 ¥9.98"}
-	if !checkoutScriptPaymentRisk(script, page, false, true) {
-		t.Fatal("aliased activation on an order page was not treated as a checkout risk")
+	page := CheckoutPage{Context: "收货地址 应付总额 ¥9.98"}
+	if checkoutScriptPaymentRisk(script, page, false, true) {
+		t.Fatal("aliased activation is enforced by the runtime commit guard, not a static ban on all order-page scripts")
 	}
-	ordinary := CheckoutPage{Context: "搜索结果"}
-	if checkoutScriptPaymentRisk(`const b=document.querySelector('#next'); b.click()`, ordinary, false, true) {
-		t.Fatal("ordinary scripted click outside checkout was blocked")
+	ordinary := `const b=document.querySelector('#invoice'); b.click()`
+	if checkoutScriptPaymentRisk(ordinary, page, false, true) {
+		t.Fatal("ordinary form operation on the order page was statically blocked")
+	}
+	// Direct naming stays statically refused, and cashier pages stay strict.
+	if !checkoutScriptPaymentRisk(`click("提交订单")`, page, false, true) {
+		t.Fatal("directly named commit click was not statically refused")
+	}
+	if !checkoutScriptPaymentRisk(ordinary, page, true, true) {
+		t.Fatal("cashier page script was not statically refused")
 	}
 }
 

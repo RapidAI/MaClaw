@@ -320,6 +320,35 @@ func TestD102LongJobHeartbeatWhenUnchanged(t *testing.T) {
 	}
 }
 
+func TestScreenshotImageBytesAreNotScreenProgress(t *testing.T) {
+	base := time.Date(2026, 12, 2, 22, 0, 0, 0, time.Local)
+	now := watchdogTestClock(t, base)
+	scope := agentruntime.Scope{RunID: "run_shot_noise"}
+	t.Cleanup(func() { desktopWatchdogEnd(scope.RunID) })
+	step := func(action, out string, advance time.Duration) {
+		*now = now.Add(advance)
+		args := map[string]any{"action": action}
+		desktopWatchdogBefore(scope, action, args)
+		desktopWatchdogResult(scope, action, args, out, nil)
+	}
+	step("click", "clicked checkout", 0)
+	first, _ := desktopWatchdogSnapshot(scope.RunID)
+	plain := "Desktop screenshot of display :20.\nscreen_vision:\n  e0 [text] \\\"去结算(1)\\\" center=100,20"
+	step("screenshot", agentruntime.AttachModelImage(plain, "image/png", "aGVsbG8="), time.Minute)
+	afterFirst, _ := desktopWatchdogSnapshot(scope.RunID)
+	step("screenshot", agentruntime.AttachModelImage(plain, "image/png", "d29ybGQ="), time.Minute)
+	afterSecond, _ := desktopWatchdogSnapshot(scope.RunID)
+	if !afterSecond.lastProgress.Equal(afterFirst.lastProgress) {
+		t.Fatalf("same screen with different image bytes counted as progress: %v vs %v", afterSecond.lastProgress, afterFirst.lastProgress)
+	}
+	if afterFirst.lastProgress.Equal(first.lastProgress) {
+		t.Fatal("the first textual screen observation was not counted")
+	}
+	if strings.Contains(afterSecond.progressWhy, "操作后屏幕有新状态") && afterSecond.lastProgress != afterFirst.lastProgress {
+		t.Fatalf("noise advanced progress: %q", afterSecond.progressWhy)
+	}
+}
+
 func TestD102OnlyClicksAndScreensForAnHourIsAStall(t *testing.T) {
 	now := watchdogTestClock(t, time.Date(2026, 11, 11, 15, 0, 0, 0, time.Local))
 	scope := agentruntime.Scope{RunID: "run_d102_wander"}

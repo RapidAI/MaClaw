@@ -10,6 +10,7 @@ func TestShopSiteAndKind(t *testing.T) {
 		"https://cart.taobao.com/cart.htm":                                   {"taobao", "cart"},
 		"https://buyertrade.taobao.com/trade/itemlist/list_bought_items.htm": {"taobao", "orders"},
 		"https://order.jd.com/center/list.action":                            {"jd", "orders"},
+		"https://trade.jd.com/shopping/order/getOrderInfo.action?cartType=1": {"jd", "review"},
 		"https://www.amazon.com/progress-tracker/package":                    {"amazon", "tracking"},
 		"https://example.com/":                                               {"", "page"},
 	}
@@ -227,5 +228,40 @@ func TestMultiOrderListSuppressesRowLevelPaymentStatus(t *testing.T) {
 	successPage := "支付成功\n订单号: 2222222222222\n实付: ¥45.80\n推荐订单 订单号: 1111111111111"
 	if rb := ParseShopPage("https://trade.jd.com/shopping/orderSuccess?orderId=2222222222222", successPage); rb.PaymentStatus != "支付成功" {
 		t.Fatalf("success page -> %q, want 支付成功", rb.PaymentStatus)
+	}
+}
+
+// The review page readback must carry the facts the model needs to decide:
+// the final control exists, the payable amount, and how many items are about
+// to be settled. A bare kind label is what misled the JD run into treating
+// the review page as a finished orders list.
+func TestParseShopPageReviewFacts(t *testing.T) {
+	text := "填写并核对订单信息\n收货人: 马勇 北京海淀区\n可口可乐 300ml\n¥33.90 x1\n应付总额: ¥40.20\n提交订单\n"
+	rb := ParseShopPage("https://trade.jd.com/shopping/order/getOrderInfo.action?cartType=1", text)
+	if rb.Kind != "review" {
+		t.Fatalf("kind = %q", rb.Kind)
+	}
+	if !rb.SubmitControl {
+		t.Fatal("submit control fact missing")
+	}
+	if rb.PayableTotal != "¥40.20" {
+		t.Fatalf("payable = %q", rb.PayableTotal)
+	}
+	if rb.CheckoutControl {
+		t.Fatal("review page must not report a cart settlement control")
+	}
+}
+
+func TestParseShopPageCartSelectedCount(t *testing.T) {
+	text := "购物车\n可口可乐 300ml\n¥33.90\n已选 3 件\n合计: ¥101.70\n去结算(3)\n"
+	rb := ParseShopPage("https://cart.jd.com/cart_index", text)
+	if rb.Kind != "cart" || rb.SelectedCount != 3 {
+		t.Fatalf("kind=%q selected=%d", rb.Kind, rb.SelectedCount)
+	}
+	if !rb.CheckoutControl {
+		t.Fatal("cart page must report the settlement control fact")
+	}
+	if rb.SubmitControl {
+		t.Fatal("cart page must not report a final submit control")
 	}
 }

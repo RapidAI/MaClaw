@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -568,7 +569,12 @@ func parseOpenAI(kind string, m map[string]any) (Step, error) {
 		}
 	default:
 		if kind == "" {
-			return step, fmt.Errorf(`each step needs "action" (one of click, double_click, right_click, move, drag, scroll, type, key, wait, screenshot), e.g. {"action":"click","x":100,"y":200} or {"action":"key","key":"ctrl+s"}`)
+			keys := make([]string, 0, len(m))
+			for name := range m {
+				keys = append(keys, name)
+			}
+			sort.Strings(keys)
+			return step, fmt.Errorf(`each step needs "action" (one of click, double_click, right_click, move, drag, scroll, type, key, wait, screenshot), e.g. {"action":"click","x":100,"y":200} or {"action":"key","key":"ctrl+s"}; this step carried keys %v — rewrite it as a flat object with an "action" field, do not nest the step inside another key`, keys)
 		}
 		return step, fmt.Errorf("action type %q is not allowed", kind)
 	}

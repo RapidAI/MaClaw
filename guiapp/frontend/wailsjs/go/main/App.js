@@ -7131,6 +7131,10 @@ export function SetCloudAgentLLM(arg1, arg2) {
   return window['go']['main']['App']['SetCloudAgentLLM'](arg1, arg2);
 }
 
+export function SetCloudAgentLLMToken(arg1, arg2) {
+  return window['go']['main']['App']['SetCloudAgentLLMToken'](arg1, arg2);
+}
+
 export function ResetCloudAgentLLM(arg1) {
   return window['go']['main']['App']['ResetCloudAgentLLM'](arg1);
 }

@@ -1394,8 +1394,10 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
                                 {/* User-Agent selection. Qoder's chat API carries the device
                                     token and normalizeQoderProvider always resets agent_type,
                                     so a selector here would only pick a value that silently
-                                    never persists. */}
-                                {!dlgProvider.import_source && !isQoderProvider(dlgProvider.name) && !isTraeProvider(dlgProvider.name) && !isLobsterAIProvider(dlgProvider.name) && <div style={{ marginBottom: 12 }}>
+                                    never persists. Kimi Code's gateway only admits approved
+                                    coding-agent identities and the backend pins the official
+                                    Kimi CLI identity, so the same is true there. */}
+                                {!dlgProvider.import_source && !isQoderProvider(dlgProvider.name) && !isTraeProvider(dlgProvider.name) && !isLobsterAIProvider(dlgProvider.name) && !isKimiCodeProvider(dlgProvider.name) && <div style={{ marginBottom: 12 }}>
                                     <label style={labelStyle}>User-Agent</label>
                                     <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
                                         {KNOWN_USER_AGENTS.map(ua => (

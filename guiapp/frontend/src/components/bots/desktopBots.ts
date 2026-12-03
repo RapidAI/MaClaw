@@ -716,11 +716,16 @@ export function formatDesktopCredit(value: number): string {
 // messageNeedsComputerTakeover is a step only the person can finish on the
 // shared computer: a QR login, a captcha, a payment, or an explicit handoff.
 // A report that the account is already signed in is not one of those steps.
-export function messageNeedsComputerTakeover(message: Pick<DesktopBotMessage, 'content' | 'failed' | 'userControl' | 'attentionReason'>): boolean {
-    if (message.failed) return false;
+export function messageNeedsComputerTakeover(message: Pick<DesktopBotMessage, 'content' | 'failed' | 'handoffUrl' | 'userControl' | 'attentionReason' | 'handoffResolved'>): boolean {
+    if (message.failed || message.handoffResolved) return false;
     if (message.userControl) return true;
     const reason = (message.attentionReason || '').trim();
     if (COMPUTER_TAKEOVER_REASON.test(reason)) return true;
+    // A stored handoff address without its control flags is the residue of a
+    // handoff that was already given back. Older builds cleared the flags but
+    // had no handoffResolved marker; the instruction sentence must not switch
+    // that residue back into a live offer.
+    if ((message.handoffUrl || '').trim()) return false;
     // Only an explicit request in the reply counts. A sentence that merely
     // mentions 登录 or 需要你 (a question, a plan) is not a takeover.
     const text = message.content || '';
@@ -891,6 +896,7 @@ export interface DesktopBotMessage {
     handoffUrl?: string;
     userControl?: boolean;
     attentionReason?: string;
+    handoffResolved?: boolean;
     phase?: BotPhase;
     askUser?: DesktopBotAsk;
     askResolved?: boolean;
@@ -1573,6 +1579,7 @@ export function notePendingBotDesktop(userId: string, botId: string, patch: { ha
         handoffUrl: handoffUrl || next[index].handoffUrl,
         userControl: patch.reported ? control : (control || next[index].userControl),
         attentionReason: reason || next[index].attentionReason,
+        handoffResolved: false,
     };
     saveBotMessages(userId, botId, next);
 }
@@ -1605,6 +1612,7 @@ export function settlePendingBotReply(userId: string, botId: string, patch: { co
         handoffUrl: patch.handoffUrl || '',
         userControl: patch.userControl === true,
         attentionReason: reason,
+        handoffResolved: false,
         askUser: patch.askUser || previous.askUser,
         images: patch.failed || shotPaths || attachmentIds ? undefined : desktopBotImages(patch.images),
         shotPaths,

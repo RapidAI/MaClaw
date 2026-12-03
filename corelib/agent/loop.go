@@ -1968,12 +1968,21 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 	// Escalation: inject guidance at maxConsecutiveSameToolFailures (8), then
 	// force-stop the loop at hardStopSameToolFailures (12) if the LLM ignores
 	// the guidance and keeps failing.
+	//
+	// The two streaks need separate tool names. The hard stop resets on a
+	// recoverable business failure (the model is debugging), while the
+	// business streak keeps naming the tool its nudge refers to. One shared
+	// name blanked the guidance's tool and made failures of different tools
+	// accumulate into "工具  已连续失败 8 次" (observed 2026-12-03: a
+	// code_navigation miss, bash test failures, and a todo_write reject
+	// counted as one streak, and the model stopped trying tools).
 	var lastFailedTool string
+	var lastUnrecoverableTool string
 	consecutiveSameToolFailures := 0
-	// sameToolBusinessFailures counts every same-tool failure, recoverable
-	// or not. The stop guidance at the lower threshold uses it: a model
-	// stuck in a red test loop still deserves one "change approach" nudge,
-	// while only unrecoverable call-level failures may end the turn.
+	// sameToolBusinessFailures counts every failure of the same tool,
+	// recoverable or not. The stop guidance at the lower threshold uses it: a
+	// model stuck in a red test loop still deserves one "change approach"
+	// nudge, while only unrecoverable call-level failures may end the turn.
 	sameToolBusinessFailures := 0
 	sameToolFailureGuidanceInjected := false
 	const maxConsecutiveSameToolFailures = 8
@@ -2138,9 +2147,13 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 			ClearLiveAndOpen(workingState)
 			// This iteration is the replacement. The same-tool, no-progress,
 			// empty-response, and drift streaks belong to the attempt the
-			// guide discarded, so the successor starts them again.
+			// guide discarded, so the successor starts them again. Both
+			// same-tool streaks reset: the business nudge must not fire on
+			// the first failure of the replacement attempt.
 			consecutiveSameToolFailures = 0
+			sameToolBusinessFailures = 0
 			lastFailedTool = ""
+			lastUnrecoverableTool = ""
 			sameToolFailureGuidanceInjected = false
 			consecutiveNoProgressIterations = 0
 			consecutiveEmpty = 0
@@ -3442,7 +3455,9 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 						// Made progress — reset drift/failure counters.
 						consecutiveSame = 0
 						consecutiveSameToolFailures = 0
+						sameToolBusinessFailures = 0
 						lastFailedTool = ""
+						lastUnrecoverableTool = ""
 						sameToolFailureGuidanceInjected = false
 					}
 				}
@@ -4712,23 +4727,32 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 			// call was running must not take that return.
 			//
 			// Classification: only unrecoverable call-level failures count
-			// toward the consecutive streak (permission/guard denial, timeout,
+			// toward the hard-stop streak (permission/guard denial, timeout,
 			// structured admission failure, policy rejection). Recoverable
 			// business failures (go test assertion, compile error, lint) reset
-			// the counter because the model is actively debugging.
+			// that streak because the model is actively debugging.
 			if !replanSkip && !toolSuccess {
-				if tc.Function.Name == lastFailedTool || lastFailedTool == "" {
+				// A nameless failure (already dropped before execution in the
+				// normal path) must not enter either streak: the guidance would
+				// name no tool at all.
+				if tc.Function.Name != "" {
+					if tc.Function.Name != lastFailedTool {
+						// A different tool starts its own business streak. The
+						// shared-name version counted every unrelated failure
+						// into one total and nudged "工具  已连续失败".
+						sameToolBusinessFailures = 0
+						sameToolFailureGuidanceInjected = false
+					}
 					sameToolBusinessFailures++
-				} else {
-					sameToolBusinessFailures = 1
+					lastFailedTool = tc.Function.Name
 				}
 				unrecoverable := guardRejected ||
 					lastToolOutcome.kind == toolOutcomeTimeout ||
 					execResult.FailureKind != "" ||
 					policyRejected
 				if unrecoverable {
-					if tc.Function.Name == lastFailedTool || lastFailedTool == "" {
-						lastFailedTool = tc.Function.Name
+					if tc.Function.Name != "" && (lastUnrecoverableTool == "" || tc.Function.Name == lastUnrecoverableTool) {
+						lastUnrecoverableTool = tc.Function.Name
 						consecutiveSameToolFailures++
 					}
 					// Different tool failing: don't reset — it's likely noise
@@ -4737,7 +4761,7 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 
 					if consecutiveSameToolFailures >= hardStopSameToolFailures && !llmReplanAlreadyRequested(cb) {
 						// Hard stop: LLM ignored the guidance and keeps failing.
-						log.Printf("[agent-loop] hard stop: tool=%q unrecoverable failures %d consecutive times, force-exiting loop", lastFailedTool, consecutiveSameToolFailures)
+						log.Printf("[agent-loop] hard stop: tool=%q unrecoverable failures %d consecutive times, force-exiting loop", lastUnrecoverableTool, consecutiveSameToolFailures)
 						_ = wsBatch.apply(workingState)
 						if abandoner, ok := h.(ToolBatchAbandoner); ok {
 							abandoner.OnToolBatchAbandoned(batchMeta)
@@ -4749,7 +4773,7 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 						// this breaker already named the tool (BR-20261123-9BDD354BCE62).
 						// Include the last failure snippet so the GUI shows the real reason.
 						lastSnippet := truncateRunesSuffix(lastToolOutcome.snippet, 200)
-						cause := fmt.Sprintf("工具 %s 不可恢复调用级失败连续 %d 次，已停止执行。最后失败摘要：%s", lastFailedTool, consecutiveSameToolFailures, lastSnippet)
+						cause := fmt.Sprintf("工具 %s 不可恢复调用级失败连续 %d 次，已停止执行。最后失败摘要：%s", lastUnrecoverableTool, consecutiveSameToolFailures, lastSnippet)
 						return finish(LoopResult{
 							Text:       cause,
 							Error:      cause,
@@ -4761,17 +4785,16 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 				} else {
 					// Recoverable business failure (test assertion, compile error,
 					// lint): the model is actively debugging, not stuck. Reset
-					// the consecutive counter so a long debug loop does not trip
-					// the hard stop.
+					// the hard-stop streak so a long debug loop does not trip it.
 					consecutiveSameToolFailures = 0
-					lastFailedTool = ""
-					sameToolFailureGuidanceInjected = false
+					lastUnrecoverableTool = ""
 				}
 			} else if !replanSkip && toolSuccess && !commitSkipped && tc.Function.Name == lastFailedTool {
 				// Success of the previously-failing tool resets both counters.
 				consecutiveSameToolFailures = 0
 				sameToolBusinessFailures = 0
 				lastFailedTool = ""
+				lastUnrecoverableTool = ""
 				sameToolFailureGuidanceInjected = false
 			}
 
@@ -5054,7 +5077,7 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 		// Use >= threshold with a one-shot flag to handle cases where the
 		// counter jumps past the exact threshold within a single multi-tool-call
 		// iteration.
-		if sameToolBusinessFailures >= maxConsecutiveSameToolFailures && !sameToolFailureGuidanceInjected {
+		if lastFailedTool != "" && sameToolBusinessFailures >= maxConsecutiveSameToolFailures && !sameToolFailureGuidanceInjected {
 			sameToolFailureGuidanceInjected = true
 			log.Printf("[agent-loop] consecutive same-tool failures: tool=%q count=%d, injecting stop guidance", lastFailedTool, sameToolBusinessFailures)
 			guidance := fmt.Sprintf("[系统] 工具 %s 已连续失败 %d 次（每次方法不同但均未成功）。请停止继续尝试该工具，改用其他方式完成任务，或向用户说明当前遇到的具体问题和限制。", lastFailedTool, sameToolBusinessFailures)

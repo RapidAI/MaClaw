@@ -3,12 +3,15 @@ import { useRef } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { useModalFocusTrap } from './useModalFocusTrap';
 
-function Harness({ onEscape = () => {} }: { onEscape?: () => void }) {
+function Harness({ onEscape = () => {}, hiddenExtra = false }: { onEscape?: () => void; hiddenExtra?: boolean }) {
     const ref = useRef<HTMLDivElement | null>(null);
     const { onKeyDown } = useModalFocusTrap(ref, { onEscape });
     return (
         <div ref={ref} tabIndex={-1} data-testid="shell" onKeyDown={onKeyDown}>
             <button type="button" data-testid="first">first</button>
+            <section hidden={hiddenExtra} data-testid="buried-section">
+                <button type="button" data-testid="buried">buried</button>
+            </section>
             <button type="button" data-testid="last">last</button>
         </div>
     );
@@ -35,6 +38,19 @@ describe('useModalFocusTrap', () => {
         expect(document.activeElement).toBe(first);
         fireEvent.keyDown(first, { key: 'Tab', shiftKey: true });
         expect(document.activeElement).toBe(last);
+    });
+
+    // Panels that stay mounted behind the `hidden` attribute (tab switches)
+    // keep their controls in the DOM. querySelectorAll matches them anyway;
+    // if Tab landed there, focus() would be a no-op on a display:none element
+    // and the whole wrap would stop dead on the invisible control.
+    it('skips controls inside hidden subtrees so Tab cannot wedge on them', () => {
+        render(<Harness hiddenExtra />);
+        const first = screen.getByTestId('first');
+        first.focus();
+        fireEvent.keyDown(first, { key: 'Tab' });
+        expect(document.activeElement).toBe(screen.getByTestId('last'));
+        expect(document.activeElement).not.toBe(screen.getByTestId('buried'));
     });
 
     it('sends Tab from the container into the content', () => {

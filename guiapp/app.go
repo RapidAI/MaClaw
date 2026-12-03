@@ -3263,6 +3263,11 @@ func (a *App) startup(ctx context.Context) {
 			a.markAIAssistantReady()
 			a.emitEvent("ai-assistant-init-progress", "degraded")
 		}
+		// Desktop-side Kimi Code refresh-and-deliver loop: the desktop owns the
+		// rotating login and pushes fresh pairs to cloud instances. It stays
+		// idle (no Hub I/O) until a Kimi Code login and a matching cloud
+		// instance both exist.
+		a.startCloudKimiTokenSync()
 		a.refreshPowerOptimizationStateFromConfig(config)
 		a.refreshWorkstationMode(config)
 		a.maybeStartSystemCleanup()

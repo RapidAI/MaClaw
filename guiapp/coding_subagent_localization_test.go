@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -2911,6 +2912,175 @@ func TestNavigationFileSymbolOutlineWithoutIndex(t *testing.T) {
 	classDef := regexp.MustCompile(navigationFallbackPattern("definition", "Game"))
 	if !classDef.MatchString("class Game {") || !classDef.MatchString("Game() { reset(); }") {
 		t.Fatal("class and constructor should match")
+	}
+}
+
+func TestLocalNavigationUsesInProcessCodeSearchWithoutRipgrep(t *testing.T) {
+	prevLookup := navigationRipgrepPath
+	navigationRipgrepPath = func() (string, error) { return "", exec.ErrNotFound }
+	t.Cleanup(func() { navigationRipgrepPath = prevLookup })
+
+	dir := t.TempDir()
+	body := "#pragma once\n\nnamespace snake {\n\nclass Game {\n public:\n  // Advances the simulation one tick.\n  void step();\n};\n\n}  // namespace snake\n"
+	if err := os.WriteFile(filepath.Join(dir, "game.cpp"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A cold index build loads the tokenizer dictionary (seconds under -race),
+	// so the first call may answer "still building". Retry it bounded instead
+	// of pinning the build time; production warms the same index at turn start.
+	deadline := time.Now().Add(60 * time.Second)
+	var output string
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		backend, text, err := runLocalNavigationTextFallback(ctx, dir, "explore", "snake game step")
+		cancel()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if backend != "codesearch" {
+			t.Fatalf("backend = %q, want the in-process fallback", backend)
+		}
+		if !strings.Contains(text, "still building") {
+			output = text
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("in-process index did not finish building: %q", text)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if !strings.Contains(output, "ripgrep is not installed") || !strings.Contains(output, "game.cpp") || !strings.Contains(output, "Game") || !strings.Contains(output, "step") {
+		t.Fatalf("in-process fallback output = %q", output)
+	}
+}
+
+// saveCodegraphInstallStateForTest isolates the process-global install state
+// and its seams for one test, restoring all of them when it ends.
+func saveCodegraphInstallStateForTest(t *testing.T) {
+	t.Helper()
+	codegraphBootstrapMu.Lock()
+	prevFailed, prevBusy, prevRetry := codegraphInstallFailed, codegraphInstallBusy, codegraphInstallRetryAt
+	codegraphInstallFailed, codegraphInstallBusy, codegraphInstallRetryAt = false, false, time.Time{}
+	codegraphBootstrapMu.Unlock()
+	prevSpawn, prevLookup, prevNPM := codegraphInstallSpawnAllowed, codegraphBinaryOnDisk, codegraphNPMOnPath
+	t.Cleanup(func() {
+		codegraphBootstrapMu.Lock()
+		codegraphInstallFailed, codegraphInstallBusy, codegraphInstallRetryAt = prevFailed, prevBusy, prevRetry
+		codegraphBootstrapMu.Unlock()
+		codegraphInstallSpawnAllowed = prevSpawn
+		codegraphBinaryOnDisk = prevLookup
+		codegraphNPMOnPath = prevNPM
+	})
+}
+
+// TestEnsureLocalCodegraphBinaryStartsInstallWithoutBlocking pins the reason
+// the install is background work: the first navigation call must answer at
+// once and let the fallback run, never wait for the global npm install
+// (observed >100s on a registry that does not answer).
+func TestEnsureLocalCodegraphBinaryStartsInstallWithoutBlocking(t *testing.T) {
+	saveCodegraphInstallStateForTest(t)
+	codegraphInstallSpawnAllowed = func() bool { return true }
+	codegraphBinaryOnDisk = func() string { return "" }
+	codegraphNPMOnPath = func() string { return filepath.Join(t.TempDir(), "npm.cmd") }
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var startedOnce, releaseOnce sync.Once
+	markStarted := func() { startedOnce.Do(func() { close(started) }) }
+	releaseInstall := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseInstall)
+	prevCommand := codegraphInstallCommand
+	codegraphInstallCommand = func(context.Context, string) (string, error) {
+		markStarted()
+		<-release
+		return "", fmt.Errorf("exit status 1")
+	}
+	t.Cleanup(func() { codegraphInstallCommand = prevCommand })
+
+	begin := time.Now()
+	if bin := ensureLocalCodegraphBinary(); bin != "" {
+		t.Fatalf("expected no binary before the background install, got %q", bin)
+	}
+	if elapsed := time.Since(begin); elapsed > 2*time.Second {
+		t.Fatalf("ensureLocalCodegraphBinary blocked %s; the install must be background work", elapsed)
+	}
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the background install did not start")
+	}
+	releaseInstall()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		codegraphBootstrapMu.Lock()
+		busy := codegraphInstallBusy
+		failed := codegraphInstallFailed
+		codegraphBootstrapMu.Unlock()
+		if !busy {
+			if !failed {
+				t.Fatal("a finished npm error must be final")
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the background install did not settle")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if bin := ensureLocalCodegraphBinary(); bin != "" {
+		t.Fatalf("a failed install must not return a binary, got %q", bin)
+	}
+}
+
+func TestCodegraphBackgroundInstallCoolsDownAfterTimeout(t *testing.T) {
+	saveCodegraphInstallStateForTest(t)
+	codegraphInstallSpawnAllowed = func() bool { return true }
+
+	codegraphBootstrapMu.Lock()
+	started := codegraphScheduleInstallLocked("npm")
+	codegraphBootstrapMu.Unlock()
+	if !started {
+		t.Fatal("the first missing-binary call should start the background install")
+	}
+	codegraphBootstrapMu.Lock()
+	busyAgain := codegraphScheduleInstallLocked("npm")
+	codegraphBootstrapMu.Unlock()
+	if busyAgain {
+		t.Fatal("a running install must not start a second one")
+	}
+
+	codegraphFinishBackgroundInstall("", "", fmt.Errorf("signal: killed"), context.DeadlineExceeded)
+	codegraphBootstrapMu.Lock()
+	cooling := !codegraphInstallRetryAt.IsZero() && time.Now().Before(codegraphInstallRetryAt)
+	startedWhileCooling := codegraphScheduleInstallLocked("npm")
+	failedAfterTimeout := codegraphInstallFailed
+	codegraphBootstrapMu.Unlock()
+	if !cooling || startedWhileCooling || failedAfterTimeout {
+		t.Fatalf("timed-out install: cooling=%v started=%v failed=%v", cooling, startedWhileCooling, failedAfterTimeout)
+	}
+
+	codegraphFinishBackgroundInstall("", "npm ERR!", fmt.Errorf("exit status 1"), nil)
+	codegraphBootstrapMu.Lock()
+	failed := codegraphInstallFailed
+	startedAfterFailure := codegraphScheduleInstallLocked("npm")
+	codegraphBootstrapMu.Unlock()
+	if !failed || startedAfterFailure {
+		t.Fatalf("hard npm failure must be final: failed=%v started=%v", failed, startedAfterFailure)
+	}
+}
+
+func TestCodegraphBackgroundInstallSuccessClearsRetryWindow(t *testing.T) {
+	saveCodegraphInstallStateForTest(t)
+	codegraphBootstrapMu.Lock()
+	codegraphInstallRetryAt = time.Now().Add(time.Hour)
+	codegraphBootstrapMu.Unlock()
+
+	codegraphFinishBackgroundInstall(filepath.Join("C:", "npm", "codegraph.cmd"), "", nil, nil)
+	codegraphBootstrapMu.Lock()
+	retryAt := codegraphInstallRetryAt
+	codegraphBootstrapMu.Unlock()
+	if !retryAt.IsZero() {
+		t.Fatalf("a finished install must clear the retry window, got %v", retryAt)
 	}
 }
 

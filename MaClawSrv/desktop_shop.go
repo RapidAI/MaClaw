@@ -141,6 +141,65 @@ func desktopShopBuyText(buy browser.ShopBuyResult) string {
 	return strings.TrimSpace(b.String())
 }
 
+// desktopShopSubmitText reports the guarded final commit. Reaching the
+// cashier or payment page after the click is the success path; the readback
+// afterwards proves what the order actually became.
+func desktopShopSubmitText(su browser.ShopSubmitResult) string {
+	var b strings.Builder
+	if su.Clicked != "" {
+		b.WriteString("clicked: " + su.Clicked)
+	} else if len(su.Found) > 0 {
+		b.WriteString("submit controls on page: " + strings.Join(su.Found, ", "))
+	}
+	if su.LandedURL != "" {
+		b.WriteString("\nlanded: " + su.LandedURL)
+		if su.LandedTitle != "" {
+			b.WriteString(" — " + truncateDesktopRunes(su.LandedTitle, 100))
+		}
+	} else if su.PageURL != "" {
+		b.WriteString("\npage: " + su.PageURL)
+	}
+	if su.Clicked != "" {
+		b.WriteString("\nnext: call shop_readback once on the resulting page and report the order id, payment status, address, items and total. If the page is a cashier/payment page that still needs a pay click, verify the amount and call shop_submit once more — the person confirms each commit separately.")
+	}
+	if su.Note != "" {
+		b.WriteString("\n" + su.Note)
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// desktopShopCheckoutText makes the safe settlement transition explicit. The
+// important protocol fact is that reaching the order-review page is not
+// payment: the final submit/pay click remains a separate guarded step.
+func desktopShopCheckoutText(co browser.ShopCheckoutResult) string {
+	var b strings.Builder
+	if co.Clicked != "" {
+		b.WriteString("clicked: " + co.Clicked)
+	} else if co.State == "order" {
+		b.WriteString("already on the order/payment review page; no settlement click was needed")
+	} else if co.State != "" {
+		b.WriteString("page state: " + co.State)
+	}
+	if co.LandedURL != "" {
+		b.WriteString("\nlanded: " + co.LandedURL)
+		if co.LandedTitle != "" {
+			b.WriteString(" — " + truncateDesktopRunes(co.LandedTitle, 100))
+		}
+	} else if co.PageURL != "" {
+		b.WriteString("\npage: " + co.PageURL)
+	}
+	if co.State == "order" {
+		b.WriteString("\nnext: verify item, quantity, delivery address and total on this page; do not return to the cart or call shop_buy again. The final submit/pay control must be clicked once as a separate single step so the person can confirm it.")
+	}
+	if co.Note != "" {
+		b.WriteString("\n" + co.Note)
+	}
+	if len(co.Found) > 0 {
+		b.WriteString("\nsettlement controls on page: " + strings.Join(co.Found, ", "))
+	}
+	return strings.TrimSpace(b.String())
+}
+
 func truncateDesktopRunes(s string, n int) string {
 	r := []rune(strings.TrimSpace(s))
 	if len(r) <= n {

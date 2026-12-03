@@ -2010,6 +2010,16 @@ describe('Token Bank deposit badge', () => {
                     protocol: 'openai',
                     connection_test_passed: true,
                 },
+                {
+                    // A plain custom relay keeps the User-Agent selector.
+                    name: 'Relay',
+                    url: 'https://relay.example/v1',
+                    key: 'sk-test',
+                    model: 'relay-model',
+                    protocol: 'openai',
+                    connection_test_passed: true,
+                    is_custom: true,
+                },
             ],
             current: 'Kimi Code',
         });
@@ -2023,7 +2033,9 @@ describe('Token Bank deposit badge', () => {
         expect(badge.querySelector('[data-icon="token-bank-deposit"]')).toBeTruthy();
         expect(badge.textContent).toContain('Token 银行');
 
-        const corner = screen.getByRole('button', { name: '分享此服务商到 Token 银行' });
+        const corner = screen.getAllByRole('button', { name: '分享此服务商到 Token 银行' })
+            .find(el => el.parentElement?.classList.contains('llm-config-provider-chip-slot'));
+        if (!corner) throw new Error('missing provider chip share corner');
         expect(corner.classList.contains('llm-config-tokenbank-btn')).toBe(true);
         expect(corner.parentElement?.classList.contains('llm-config-provider-chip-slot')).toBe(true);
         expect(corner.parentElement?.querySelector('.llm-config-provider-chip')?.textContent).toContain('Kimi Code');
@@ -2035,6 +2047,12 @@ describe('Token Bank deposit badge', () => {
         expect(screen.getByText('OpenAI 配置')).toBeTruthy();
 
         fireEvent.click(screen.getByRole('button', { name: 'Kimi Code' }));
+        expect(screen.getByRole('button', { name: '将此服务商存入 Token 银行' })).toBeTruthy();
+        // Kimi Code pins the approved Kimi CLI identity, so the panel offers
+        // no User-Agent selector to change it.
+        expect(screen.queryByRole('button', { name: 'Cline' })).toBeNull();
+
+        fireEvent.click(screen.getByRole('button', { name: 'Relay' }));
         expect(screen.getByRole('button', { name: '将此服务商存入 Token 银行' })).toBeTruthy();
         fireEvent.click(screen.getByRole('button', { name: 'Cline' }));
         expect(screen.queryByRole('button', { name: '将此服务商存入 Token 银行' })).toBeNull();

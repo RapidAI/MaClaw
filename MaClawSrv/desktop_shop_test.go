@@ -77,3 +77,29 @@ func TestDesktopShopReadbackNilSession(t *testing.T) {
 		t.Fatal("nil session must fail")
 	}
 }
+
+func TestDesktopShopCheckoutIsExecuteOnlyAndClearsPage(t *testing.T) {
+	if !desktopActionAllowed("shop_checkout") {
+		t.Fatal("shop_checkout must be allowed in execute")
+	}
+	if desktopPlanActionAllowed("shop_checkout") {
+		t.Fatal("shop_checkout must not run in plan")
+	}
+	if !desktopNeedsClearPage("shop_checkout") {
+		t.Fatal("shop_checkout changes the page like a click")
+	}
+}
+
+func TestDesktopShopCheckoutTextStopsBeforeFinalPayment(t *testing.T) {
+	got := desktopShopCheckoutText(browser.ShopCheckoutResult{
+		State:       "order",
+		Clicked:     "去结算(1)",
+		LandedURL:   "https://trade.jd.com/shopping/order/getOrderInfo.action",
+		LandedTitle: "确认订单",
+	})
+	for _, want := range []string{"clicked: 去结算(1)", "do not return to the cart", "separate single step", "person can confirm"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("checkout text missing %q:\n%s", want, got)
+		}
+	}
+}

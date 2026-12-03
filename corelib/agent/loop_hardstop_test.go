@@ -113,9 +113,9 @@ func TestRunLoop_BusinessFailureDoesNotHardStop(t *testing.T) {
 				Model: "test",
 				Key:   "test-key",
 			},
-			maxIter:   20,
-			sysPrompt: "test",
-			tools:     []map[string]interface{}{tooldef.BuildToolDef("bash", "Run a command", map[string]interface{}{"type": "object"})},
+			maxIter:    20,
+			sysPrompt:  "test",
+			tools:      []map[string]interface{}{tooldef.BuildToolDef("bash", "Run a command", map[string]interface{}{"type": "object"})},
 			toolResult: "FAIL\ngithub.com/foo/bar  0.5s\n--- FAIL: TestAssert (0.01s)\n    assert_test.go:42: expected 1, got 2",
 			// Simulate a plain business failure: outcome is "error" but no
 			// guard rejection, no timeout, no FailureKind.
@@ -199,9 +199,9 @@ func TestRunLoop_TimeoutOutcomeTriggersHardStop(t *testing.T) {
 				Model: "test",
 				Key:   "test-key",
 			},
-			maxIter:   20,
-			sysPrompt: "test",
-			tools:     []map[string]interface{}{tooldef.BuildToolDef("bash", "Run a command", map[string]interface{}{"type": "object"})},
+			maxIter:     20,
+			sysPrompt:   "test",
+			tools:       []map[string]interface{}{tooldef.BuildToolDef("bash", "Run a command", map[string]interface{}{"type": "object"})},
 			toolResult:  "[错误] 命令超时（60 秒）",
 			toolOutcome: ToolExecutionOutcomeTimeout,
 		},
@@ -239,9 +239,9 @@ func TestRunLoop_SuccessResetsConsecutiveCounter(t *testing.T) {
 				Model: "test",
 				Key:   "test-key",
 			},
-			maxIter:   22,
-			sysPrompt: "test",
-			tools:     []map[string]interface{}{tooldef.BuildToolDef("bash", "Run a command", map[string]interface{}{"type": "object"})},
+			maxIter:     22,
+			sysPrompt:   "test",
+			tools:       []map[string]interface{}{tooldef.BuildToolDef("bash", "Run a command", map[string]interface{}{"type": "object"})},
 			toolResult:  "[错误] command timed out",
 			toolOutcome: ToolExecutionOutcomeTimeout,
 		},
@@ -269,6 +269,132 @@ func TestRunLoop_SuccessResetsConsecutiveCounter(t *testing.T) {
 	// The loop should not have hard-stopped from the consecutive breaker.
 	if result.HardExit {
 		t.Fatalf("should not hard-stop: the success at call 12 clears the streak. Iterations=%d Error=%q", result.Iterations, result.Error)
+	}
+}
+
+// makeNamedToolCallServer answers every request with one tool call whose name
+// comes from nameFor. Unique arguments keep the no-progress and drift
+// detectors out of these same-tool-streak tests. Every request body is
+// recorded so a test can see which guidance the model was given.
+func makeNamedToolCallServer(t *testing.T, nameFor func(n int32) string, bodies *[]string) *httptest.Server {
+	t.Helper()
+	var callCount int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request map[string]interface{}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		if raw, err := json.Marshal(request); err == nil {
+			*bodies = append(*bodies, string(raw))
+		}
+		n := atomic.AddInt32(&callCount, 1)
+		name := nameFor(n)
+		respData := map[string]interface{}{
+			"choices": []map[string]interface{}{
+				{
+					"message": map[string]interface{}{
+						"role": "assistant",
+						"tool_calls": []map[string]interface{}{
+							{
+								"id":   fmt.Sprintf("call_%d", n),
+								"type": "function",
+								"function": map[string]interface{}{
+									"name":      name,
+									"arguments": fmt.Sprintf(`{"command":"go test ./pkg%d -run Test%d"}`, n, n),
+								},
+							},
+						},
+					},
+					"finish_reason": "tool_calls",
+				},
+			},
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(respData); err != nil {
+			t.Errorf("encode response: %v", err)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func businessFailureCallbacks(server *httptest.Server, tools ...string) *outcomeVaryingCallbacks {
+	defs := make([]map[string]interface{}, 0, len(tools))
+	for _, name := range tools {
+		defs = append(defs, tooldef.BuildToolDef(name, name, map[string]interface{}{"type": "object"}))
+	}
+	return &outcomeVaryingCallbacks{
+		mockCallbacks: mockCallbacks{
+			config: corelib.MaclawLLMConfig{
+				URL:   server.URL,
+				Model: "test",
+				Key:   "test-key",
+			},
+			maxIter:     16,
+			sysPrompt:   "test",
+			tools:       defs,
+			toolResult:  "FAIL: expected 1, got 2",
+			toolOutcome: ToolExecutionOutcomeError,
+		},
+		outcomeFn: func(int32) ToolExecutionOutcome { return ToolExecutionOutcomeError },
+	}
+}
+
+// TestRunLoop_MixedToolFailuresDoNotShareOneStreak pins the 2026-12-03
+// production failure: recoverable failures of code_navigation, bash, and
+// todo_write accumulated into one "same-tool" total because the shared
+// lastFailedTool was blanked after every business failure. The eighth
+// unrelated failure injected 「工具  已连续失败 8 次」 (empty name), and the
+// model answered with nameless tool calls instead of continuing.
+func TestRunLoop_MixedToolFailuresDoNotShareOneStreak(t *testing.T) {
+	var bodies []string
+	server := makeNamedToolCallServer(t, func(n int32) string {
+		if n%2 == 1 {
+			return "bash"
+		}
+		return "read_file"
+	}, &bodies)
+	cb := businessFailureCallbacks(server, "bash", "read_file")
+
+	result := RunLoop(cb, "fix the failing tests", nil, nil)
+
+	// Business failures never hard-stop; the run should reach maxIter.
+	if result.HardExit {
+		t.Fatalf("business failures triggered a hard stop: %q", result.Error)
+	}
+	for _, body := range bodies {
+		if strings.Contains(body, "已连续失败") {
+			t.Fatalf("failures of different tools must not read as one same-tool streak: %s", body)
+		}
+	}
+}
+
+// TestRunLoop_SameToolFailuresNameTheToolOnce pins the guidance shape: eight
+// consecutive failures of ONE tool nudge with that tool's name exactly once
+// per streak. The old shared-name logic blanked the name and re-armed the
+// nudge on every following recoverable failure.
+func TestRunLoop_SameToolFailuresNameTheToolOnce(t *testing.T) {
+	var bodies []string
+	server := makeNamedToolCallServer(t, func(int32) string { return "bash" }, &bodies)
+	cb := businessFailureCallbacks(server, "bash")
+
+	result := RunLoop(cb, "fix the failing tests", nil, nil)
+
+	if result.HardExit {
+		t.Fatalf("business failures triggered a hard stop: %q", result.Error)
+	}
+	if len(bodies) == 0 {
+		t.Fatal("no LLM requests were recorded")
+	}
+	final := bodies[len(bodies)-1]
+	if !strings.Contains(final, "工具 bash 已连续失败 8 次") {
+		t.Fatalf("guidance must name the failing tool: %s", final)
+	}
+	if strings.Contains(final, "工具  已连续失败") {
+		t.Fatalf("guidance named an empty tool: %s", final)
+	}
+	if got := strings.Count(final, "已连续失败"); got != 1 {
+		t.Fatalf("the guidance must be injected once per streak, got %d copies", got)
 	}
 }
 

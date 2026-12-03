@@ -307,18 +307,29 @@ function SSHTerminalIcon() {
     );
 }
 
-// Line drawing of a sleeping computer. The screen stroke draws and fades;
-// the Z marks draw on and drift up. Clicking it wakes the desktop.
-// Z lengths are 52, 39, and 26 (3-4-5 strokes). The screen line is 68.
-// They sit to the right of the bezel so they do not cross it.
-function ComputerSleepScene() {
+// Line drawing of a sleeping device: a computer, a tablet, or a phone. The
+// screen stroke draws and fades; the Z marks draw on and drift up. Clicking
+// it wakes the device. Z lengths are 52, 39, and 26 (3-4-5 strokes). The
+// screen line is 68. The Z marks sit to the right of the bezel so they do
+// not cross it. The tablet and phone variants replace the laptop deck with
+// a portrait slab and a home button; their screen line carries
+// pathLength=68 so the breath draw keeps the same dash timing (dasharray 68
+// in the CSS) at any real length.
+const SLEEP_ART_VIEWBOX = '0 0 200 128';
+const SLEEP_ART_PROPS = {
+    fill: 'none',
+    stroke: 'currentColor',
+    strokeWidth: 1.6,
+    strokeLinecap: 'round' as const,
+    strokeLinejoin: 'round' as const,
+    'aria-hidden': true,
+    focusable: false,
+};
+
+// The drifting Z marks are shared by every device variant.
+function SleepZMarks() {
     return (
-        <svg className="desktop-bot-sleep__art" viewBox="0 0 200 128" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
-            <g className="desktop-bot-sleep__machine">
-                <rect x="36" y="48" width="104" height="52" rx="6" />
-                <path className="desktop-bot-sleep__breath" d="M54 74h68" />
-                <path className="desktop-bot-sleep__deck" d="M24 103H152L160 120H16z" />
-            </g>
+        <>
             <g className="desktop-bot-sleep__z desktop-bot-sleep__z--1">
                 <path d="M146 44h16l-16 12h16" />
             </g>
@@ -328,8 +339,58 @@ function ComputerSleepScene() {
             <g className="desktop-bot-sleep__z desktop-bot-sleep__z--3">
                 <path d="M178 14h8l-8 6h8" />
             </g>
+        </>
+    );
+}
+
+function SleepArtSvg({ variant, children }: { variant?: 'tablet' | 'phone'; children: ReactNode }) {
+    return (
+        <svg
+            className={'desktop-bot-sleep__art' + (variant ? ` desktop-bot-sleep__art--${variant}` : '')}
+            viewBox={SLEEP_ART_VIEWBOX}
+            {...SLEEP_ART_PROPS}
+        >
+            <g className="desktop-bot-sleep__machine">{children}</g>
+            <SleepZMarks />
         </svg>
     );
+}
+
+function ComputerSleepScene() {
+    return (
+        <SleepArtSvg>
+            <rect x="36" y="48" width="104" height="52" rx="6" />
+            <path className="desktop-bot-sleep__breath" d="M54 74h68" />
+            <path className="desktop-bot-sleep__deck" d="M24 103H152L160 120H16z" />
+        </SleepArtSvg>
+    );
+}
+
+function TabletSleepScene() {
+    return (
+        <SleepArtSvg variant="tablet">
+            <rect x="58" y="30" width="84" height="88" rx="8" />
+            <circle className="desktop-bot-sleep__home" cx="100" cy="110" r="3" />
+            <path className="desktop-bot-sleep__breath" pathLength={68} d="M66 64h68" />
+        </SleepArtSvg>
+    );
+}
+
+function PhoneSleepScene() {
+    return (
+        <SleepArtSvg variant="phone">
+            <rect x="70" y="24" width="60" height="100" rx="9" />
+            <circle className="desktop-bot-sleep__home" cx="100" cy="115" r="2.5" />
+            <path className="desktop-bot-sleep__breath" pathLength={68} d="M78 62h44" />
+        </SleepArtSvg>
+    );
+}
+
+// The sleeping line drawing follows the bot's device class.
+function SleepSceneFor(deviceTab: 'computer' | 'phone' | 'tablet') {
+    if (deviceTab === 'tablet') return <TabletSleepScene />;
+    if (deviceTab === 'phone') return <PhoneSleepScene />;
+    return <ComputerSleepScene />;
 }
 
 function CreditMark() {
@@ -436,6 +497,56 @@ function computerPlaceLabel(
     return where ? text.computerLocal(where) : text.computerLocalPlain;
 }
 
+// DeviceCopy is the device-word trio every device-flavoured template needs.
+type DeviceCopy = { computer: string; deviceTabPhone: string; deviceTabTablet: string };
+
+// deviceWordOf is the copy word for the bot's bound device class: 电脑,
+// 手机, or 平板. The device-flavoured copy templates take it.
+function deviceWordOf(
+    bot: { desktopType?: string } | null | undefined,
+    text: DeviceCopy,
+): string {
+    const kind = desktopDeviceTabOf(bot?.desktopType);
+    return kind === 'phone' ? text.deviceTabPhone : kind === 'tablet' ? text.deviceTabTablet : text.computer;
+}
+
+type DeviceModeCopy = DeviceCopy & {
+    modeNone: string;
+    modeShared: (device: string) => string;
+    modeIsolated: (device: string) => string;
+};
+
+// desktopModeLabelOf is the mode word for the bot's device: a Linux desktop
+// reads 电脑·独立, while a phone or tablet bot reads 手机·独立 / 平板·独立 so
+// no surface claims a computer the bot does not have.
+function desktopModeLabelOf(
+    bot: { desktopMode?: string; desktopType?: string } | null | undefined,
+    text: DeviceModeCopy,
+): string {
+    const mode = desktopModeOf(bot?.desktopMode);
+    if (mode === 'none') return text.modeNone;
+    const device = deviceWordOf(bot, text);
+    return mode === 'isolated' ? text.modeIsolated(device) : text.modeShared(device);
+}
+
+// botDescriptionOf is the description shown for a bot: the saved text, or
+// the device-flavoured default when it has none. A description that still
+// carries the pre-device computer default (the bot was created before it
+// could be a phone or tablet) reads the default for the device it runs on
+// now; a description the person actually wrote is left as written.
+function botDescriptionOf(
+    bot: { description?: string; desktopType?: string } | null | undefined,
+    text: DeviceCopy & { defaultDescription: (device: string) => string },
+): string {
+    const stored = bot?.description || '';
+    const device = deviceWordOf(bot, text);
+    if (!stored) return text.defaultDescription(device);
+    if (device !== text.computer && stored.trim() === text.defaultDescription(text.computer).trim()) {
+        return text.defaultDescription(device);
+    }
+    return stored;
+}
+
 function desktopdPortOf(node: DesktopNodeConn): number {
     if (node.desktopd_port && node.desktopd_port > 0) return node.desktopd_port;
     const raw = (node.desktopd_url || '').trim();
@@ -509,8 +620,8 @@ type DesktopdConnCopy = {
     linkUnknown: string;
     online: string;
     offline: string;
-    modeShared: string;
-    modeIsolated: string;
+    modeShared: (device: string) => string;
+    modeIsolated: (device: string) => string;
     modeNone: string;
     warnOffline: string;
     warnUnresolved: string;
@@ -532,10 +643,11 @@ function desktopdConnView(
     bot: { desktopMode?: string; nodeId?: string } | null | undefined,
     nodes: DesktopNodeConn[],
     text: DesktopdConnCopy,
+    device: string,
 ): DesktopdConnView | null {
     if (!bot) return null;
     const mode = bot.desktopMode || '';
-    const desktopMode = mode === 'none' ? text.modeNone : mode === 'isolated' ? text.modeIsolated : mode === 'shared' || mode === '' ? text.modeShared : mode;
+    const desktopMode = mode === 'none' ? text.modeNone : mode === 'isolated' ? text.modeIsolated(device) : mode === 'shared' || mode === '' ? text.modeShared(device) : mode;
     const nodeID = (bot.nodeId || '').trim();
     if (!nodeID) {
         return {
@@ -573,7 +685,7 @@ function desktopdConnView(
 }
 
 function DesktopdConnDetails({ bot, nodes, text }: {
-    bot: { desktopMode?: string; nodeId?: string };
+    bot: { desktopMode?: string; desktopType?: string; nodeId?: string };
     nodes: DesktopNodeConn[];
     text: {
         desktopdConn: string;
@@ -594,9 +706,12 @@ function DesktopdConnDetails({ bot, nodes, text }: {
         desktopdWarnUnresolved: string;
         desktopdTagOffline: string;
         desktopdTagUnresolved: string;
-        modeShared: string;
-        modeIsolated: string;
+        modeShared: (device: string) => string;
+        modeIsolated: (device: string) => string;
         modeNone: string;
+        computer: string;
+        deviceTabPhone: string;
+        deviceTabTablet: string;
     };
 }) {
     const view = desktopdConnView(bot, nodes, {
@@ -612,7 +727,7 @@ function DesktopdConnDetails({ bot, nodes, text }: {
         modeNone: text.modeNone,
         warnOffline: text.desktopdWarnOffline,
         warnUnresolved: text.desktopdWarnUnresolved,
-    });
+    }, deviceWordOf(bot, text));
     if (!view) return null;
     const tag = (label: string) => (
         <span className="desktop-bot-panel__badge is-danger">{label}</span>
@@ -1272,7 +1387,9 @@ function copy(lang: string) {
     if (!isChineseLang(lang)) {
         const english = {
             listTitle: 'MBots',
-            shared: 'An MBot is a digital assistant stationed on the remote computer around the clock.',
+            // Device-word templates: the remote device is a computer, phone,
+            // or tablet, and the copy follows the bot's own device.
+            shared: (device: string) => `An MBot is a digital assistant stationed on the remote ${device.toLowerCase()} around the clock.`,
             empty: 'No MBots yet.',
             create: 'New',
             rowActions: 'MBot actions',
@@ -1312,19 +1429,19 @@ function copy(lang: string) {
             androidPhone: 'Android phone',
             quotaUsed: (used: number, limit: number) => `Using ${used} / ${limit}`,
             quotaOpen: (used: number) => `Using ${used}`,
-            modeShared: 'Computer · shared',
-            modeIsolated: 'Computer · own',
+            modeShared: (device: string) => `${device} · shared`,
+            modeIsolated: (device: string) => `${device} · own`,
             modeNone: 'No computer',
             description: 'Description',
             persona: 'Persona',
             personaEmpty: 'No persona yet.',
-            defaultDescription: 'A 24/7 digital assistant on the remote computer.',
+            defaultDescription: (device: string) => `A 24/7 digital assistant on the remote ${device.toLowerCase()}.`,
             pick: 'Select an MBot to send a task.',
             pickEmpty: 'No conversation yet — send the first task below.',
             welcomeGreeting: (name: string) => `Hi, I'm ${name}. Tell me what you'd like done and we'll start with step one.`,
             onboardingQuestion: 'What would you like me to help with first?',
-            onboardingOptions: [
-                'Run a computer task for me (web, files, organizing documents)',
+            onboardingOptions: (device: string) => [
+                `Run a ${device.toLowerCase()} task for me (web, files, organizing documents)`,
                 'Set up a scheduled automatic task',
                 'Introduce what you can do',
                 'Just chat for now',
@@ -1372,8 +1489,8 @@ function copy(lang: string) {
             ops: 'Actions',
             hideDesktop: 'Hide desktop',
             takeover: 'Take over',
-            takeComputer: 'Take over the computer',
-            takeComputerHint: 'Take the keyboard and finish the login or check on this computer.',
+            takeComputer: (device: string) => `Take over the ${device.toLowerCase()}`,
+            takeComputerHint: (device: string) => `Take the keyboard and finish the login or check on this ${device.toLowerCase()}.`,
             exitTakeover: 'Exit keyboard control',
             demoSkill: 'Demo → skill',
             demoStart: 'Start recording',
@@ -1407,11 +1524,17 @@ function copy(lang: string) {
             isolatedDesktopHint: 'This MBot uses its own virtual desktop. Off means it shares yours.',
             desktopModeFailed: 'The desktop mode was not changed.',
             watching: 'Watching the desktop.',
-            asleepTitle: 'Desktop is asleep',
-            desktopAsleep: 'Desktop is asleep. It wakes when the MBot needs it, or when you click Wake.',
+            // The sleeping title follows the device class: a Linux desktop is
+            // 桌面/a desktop, a phone or tablet is its screen.
+            asleepTitle: { computer: 'Desktop is asleep', phone: 'Screen is asleep', tablet: 'Screen is asleep' },
+            desktopAsleep: {
+                computer: 'Desktop is asleep. It wakes when the MBot needs it, or when you click Wake.',
+                phone: 'The phone screen is asleep. It wakes when the MBot needs it, or when you click Wake.',
+                tablet: 'The tablet screen is asleep. It wakes when the MBot needs it, or when you click Wake.',
+            },
             wakeDesktop: 'Wake',
-            wakingDesktop: 'Waking the computer…',
-            wakeFailed: 'The computer did not wake: ',
+            wakingDesktop: (device: string) => `Waking the ${device.toLowerCase()}…`,
+            wakeFailed: (device: string) => `The ${device.toLowerCase()} did not wake: `,
             viewOnly: 'View only',
             takeControl: 'Take control',
             screenMode: 'Screen mode',
@@ -1606,7 +1729,7 @@ ${command}`,
     if (isTraditionalLang(lang)) {
         return {
             listTitle: 'MBot',
-            shared: 'MBot為24小時駐守遠端電腦上的數位助理。',
+            shared: (device: string) => `MBot為24小時駐守遠端${device}上的數位助理。`,
             empty: '還沒有 MBot。',
             create: '新建',
             rowActions: '更多操作',
@@ -1646,19 +1769,19 @@ ${command}`,
             androidPhone: 'Android 手機',
             quotaUsed: (used: number, limit: number) => `已用 ${used} / ${limit}`,
             quotaOpen: (used: number) => `已用 ${used}`,
-            modeShared: '電腦·共用',
-            modeIsolated: '電腦·獨立',
+            modeShared: (device: string) => `${device}·共用`,
+            modeIsolated: (device: string) => `${device}·獨立`,
             modeNone: '無電腦',
             description: '描述',
             persona: '人設',
             personaEmpty: '還沒有人設。',
-            defaultDescription: '遠端電腦上的7x24小時數位助理。',
+            defaultDescription: (device: string) => `遠端${device}上的7x24小時數位助理。`,
             pick: '選擇一個 MBot 後發送任務。',
             pickEmpty: '還沒有對話，在下面安排第一件事吧。',
             welcomeGreeting: (name: string) => `Hi，我是「${name}」。告訴我你想完成什麼，我們從第一步開始。`,
             onboardingQuestion: '你最想先讓我幫你做什麼？',
-            onboardingOptions: [
-                '幫我操作電腦完成任務（網頁、文件、資料整理都行）',
+            onboardingOptions: (device: string) => [
+                `幫我操作${device}完成任務（網頁、文件、資料整理都行）`,
                 '幫我設定一個定時自動任務',
                 '介紹一下你能幫我做什麼',
                 '先隨便聊聊',
@@ -1706,8 +1829,8 @@ ${command}`,
             ops: '操作',
             hideDesktop: '收起桌面',
             takeover: '人類接管',
-            takeComputer: '接管電腦',
-            takeComputerHint: '接管這台電腦，用鍵盤和滑鼠完成登入或驗證。',
+            takeComputer: (device: string) => `接管${device}`,
+            takeComputerHint: (device: string) => `接管這台${device}，用鍵盤和滑鼠完成登入或驗證。`,
             exitTakeover: '退出鍵盤控制',
             demoSkill: '演示錄成技能',
             demoStart: '開始錄製',
@@ -1741,11 +1864,15 @@ ${command}`,
             isolatedDesktopHint: '這個 MBot 使用自己的虛擬桌面。關閉後改回共用你的桌面。',
             desktopModeFailed: '桌面模式沒有改成。',
             watching: '正在觀看桌面。',
-            asleepTitle: '桌面在休眠',
-            desktopAsleep: '桌面在休眠。MBot 需要桌面步驟時會喚醒，或你點「喚醒」。',
+            asleepTitle: { computer: '桌面在休眠', phone: '螢幕在休眠', tablet: '螢幕在休眠' },
+            desktopAsleep: {
+                computer: '桌面在休眠。MBot 需要桌面步驟時會喚醒，或你點「喚醒」。',
+                phone: '手機螢幕在休眠。MBot 需要時會喚醒，或你點「喚醒」。',
+                tablet: '平板螢幕在休眠。MBot 需要時會喚醒，或你點「喚醒」。',
+            },
             wakeDesktop: '喚醒',
-            wakingDesktop: '正在喚醒電腦…',
-            wakeFailed: '電腦喚醒失敗：',
+            wakingDesktop: (device: string) => `正在喚醒${device}…`,
+            wakeFailed: (device: string) => `${device}喚醒失敗：`,
             viewOnly: '僅觀看',
             takeControl: '取得控制權',
             screenMode: '螢幕模式',
@@ -1938,7 +2065,7 @@ ${command}`,
     }
     return {
         listTitle: 'MBot',
-        shared: 'MBot为24小时驻守远程电脑上的数字助理。',
+        shared: (device: string) => `MBot为24小时驻守远程${device}上的数字助理。`,
         empty: '还没有 MBot。',
         create: '新建',
         rowActions: '更多操作',
@@ -1978,19 +2105,19 @@ ${command}`,
         androidPhone: 'Android 手机',
         quotaUsed: (used: number, limit: number) => `已用 ${used} / ${limit}`,
         quotaOpen: (used: number) => `已用 ${used}`,
-        modeShared: '电脑·共用',
-        modeIsolated: '电脑·独立',
+        modeShared: (device: string) => `${device}·共用`,
+        modeIsolated: (device: string) => `${device}·独立`,
         modeNone: '无电脑',
         description: '描述',
         persona: '人设',
         personaEmpty: '还没有人设。',
-        defaultDescription: '远程电脑上的7x24小时数字助理。',
+        defaultDescription: (device: string) => `远程${device}上的7x24小时数字助理。`,
         pick: '选择一个 MBot 后发送任务。',
         pickEmpty: '还没有对话，在下面安排第一件事吧。',
         welcomeGreeting: (name: string) => `Hi，我是「${name}」。告诉我你想完成什么，我们从第一步开始。`,
         onboardingQuestion: '你最想先让我帮你做什么？',
-        onboardingOptions: [
-            '帮我操作电脑完成任务（网页、文件、资料整理都行）',
+        onboardingOptions: (device: string) => [
+            `帮我操作${device}完成任务（网页、文件、资料整理都行）`,
             '帮我设置一个定时自动任务',
             '介绍一下你能帮我做什么',
             '先随便聊聊',
@@ -2045,8 +2172,8 @@ ${command}`,
         ops: '操作',
         hideDesktop: '收起桌面',
         takeover: '人类接管',
-        takeComputer: '接管电脑',
-        takeComputerHint: '接管这台电脑，用键盘和鼠标完成登录或验证。',
+        takeComputer: (device: string) => `接管${device}`,
+        takeComputerHint: (device: string) => `接管这台${device}，用键盘和鼠标完成登录或验证。`,
         exitTakeover: '退出键盘控制',
         demoSkill: '演示录成技能',
         demoStart: '开始录制',
@@ -2080,11 +2207,15 @@ ${command}`,
         isolatedDesktopHint: '这个 MBot 使用自己的虚拟桌面。关闭后改回共用你的桌面。',
         desktopModeFailed: '桌面模式没有改成。',
         watching: '正在观看桌面。',
-        asleepTitle: '桌面在休眠',
-        desktopAsleep: '桌面在休眠。MBot 需要桌面步骤时会唤醒，或你点「唤醒」。',
+        asleepTitle: { computer: '桌面在休眠', phone: '屏幕在休眠', tablet: '屏幕在休眠' },
+        desktopAsleep: {
+            computer: '桌面在休眠。MBot 需要桌面步骤时会唤醒，或你点「唤醒」。',
+            phone: '手机屏幕在休眠。MBot 需要时会唤醒，或你点「唤醒」。',
+            tablet: '平板屏幕在休眠。MBot 需要时会唤醒，或你点「唤醒」。',
+        },
         wakeDesktop: '唤醒',
-        wakingDesktop: '正在唤醒电脑…',
-        wakeFailed: '电脑唤醒失败：',
+        wakingDesktop: (device: string) => `正在唤醒${device}…`,
+        wakeFailed: (device: string) => `${device}唤醒失败：`,
         viewOnly: '仅观看',
         takeControl: '取得控制权',
         screenMode: '屏幕模式',
@@ -3036,6 +3167,10 @@ function deleteBotFailureMessage(error: unknown, busyText: string, unavailable: 
 
 const NO_BOT_MESSAGES: DesktopBotMessage[] = [];
 
+function clearMessageHandoff(item: DesktopBotMessage): DesktopBotMessage {
+    return { ...item, userControl: false, attentionReason: '', handoffResolved: true };
+}
+
 export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: string }) {
     const text = copy(lang);
     const { showConfirm, showAlert, showPrompt } = useDialog();
@@ -3724,21 +3859,24 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
     };
     const running = !!selected && botPending(selected.id);
     const handoffMessage = [...messages].reverse().find(message => message.userControl || !!message.attentionReason);
+    const live = selected ? liveDesktop[selected.id] : undefined;
+    const liveControl = live?.userControl === true;
+    const liveReason = live?.attentionReason || '';
     // Only the latest assistant reply can ask for the computer. An older
     // QR sentence stays in the transcript after the task has moved on.
     const takeoverMessage = (() => {
+        const liveQuiet = !!live && live.userControl === false && liveReason === '';
         for (let i = messages.length - 1; i >= 0; i--) {
             const message = messages[i];
             if (message.role !== 'assistant') continue;
             if (message.pending && !(message.content || '').trim()) return undefined;
-            return messageNeedsComputerTakeover(message) ? message : undefined;
+            if (!messageNeedsComputerTakeover(message)) return undefined;
+            if (liveQuiet && !message.userControl && !message.attentionReason) return undefined;
+            return message;
         }
         return undefined;
     })();
     const userHasControl = !!handoffMessage;
-    const live = selected ? liveDesktop[selected.id] : undefined;
-    const liveControl = live?.userControl === true;
-    const liveReason = live?.attentionReason || '';
     const handoff = handoffKind(liveReason || handoffMessage?.attentionReason || '');
     const handoffReturnLabel = handoff === 'publish' ? text.returnControlPublish : handoff === 'captcha' ? text.returnControlCaptcha : handoff === 'other' ? text.returnControlOther : text.returnControl;
     const handoffUserText = handoff === 'publish' ? text.userControlPublish : handoff === 'captcha' ? text.userControlCaptcha : handoff === 'other' ? text.userControlOther : text.userControl;
@@ -3924,7 +4062,15 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
     // and the picture is a polled screencap, not the noVNC stage.
     const selectedAndroid = isAndroidDesktopType(selected?.desktopType);
     const selectedDeviceTab = desktopDeviceTabOf(selected?.desktopType);
-    const deviceTabLabel = selectedDeviceTab === 'phone' ? text.deviceTabPhone : selectedDeviceTab === 'tablet' ? text.deviceTabTablet : text.computer;
+    const deviceTabLabel = deviceWordOf(selected, text);
+    // The workspace lede names the device the MBots live on. When every bot
+    // in the list is the same device class it reads 手机/平板 accordingly; a
+    // mixed list (or an empty one) stays with the generic 电脑.
+    const ledeDeviceWord = (() => {
+        const words = new Set(bots.map(bot => deviceWordOf(bot, text)));
+        if (words.size !== 1) return text.computer;
+        return words.values().next().value || text.computer;
+    })();
     // Asleep: hide the whole screen (no video, no viewer chrome). The wake
     // control is a line drawing of a sleeping computer.
     const selectedAsleep = !!selected && asleepByBot[selected.id] === true && !retryForSelected && (!screenPickNow || screenPickNow === selected.id || (screenPickNow === 'mine' && screensForMode[selected.id]?.mode !== 'isolated'));
@@ -4573,9 +4719,9 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
     };
     const clearStoredHandoff = (botId: string) => {
         const stored = transcriptForBot(userId, botId);
-        if (!stored.some(item => item.userControl || item.attentionReason)) return;
+        if (!stored.some(item => item.userControl || item.attentionReason || messageNeedsComputerTakeover(item))) return;
         commit(botId, stored.map(item => (
-            item.pending ? item : item.userControl || item.attentionReason ? { ...item, userControl: false, attentionReason: '' } : item
+            item.pending ? item : item.userControl || item.attentionReason || messageNeedsComputerTakeover(item) ? clearMessageHandoff(item) : item
         )));
         // The keyboard is back, so a message that was waiting out this handoff
         // can run. drainIfIdle no-ops while this bot is still in a turn.
@@ -4900,6 +5046,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                                 handoffUrl: url || item.handoffUrl,
                                 userControl,
                                 attentionReason: reason,
+                                handoffResolved: false,
                             } : item));
                         }
                         covered = true;
@@ -5548,6 +5695,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                         handoffUrl: attention ? (screen.url || item.handoffUrl || '') : '',
                         userControl: attention ? screen.userControl : false,
                         attentionReason: attention ? screen.reason : '',
+                        handoffResolved: false,
                         askUser: ask || item.askUser,
                         images,
                         shotPaths: shots,
@@ -5619,6 +5767,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                 handoffUrl: screen.url || item.handoffUrl,
                 userControl: screen.reported ? screen.userControl : item.userControl,
                 attentionReason: screen.reason || item.attentionReason,
+                handoffResolved: false,
             } : item);
             commit(pending.botId, next);
         };
@@ -6084,7 +6233,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
             const messageId = !joined && handed?.accepted && requestId ? messageID() : '';
             if (messageId) pendingRef.current.set(requestId, { botId, messageId, settled: false, admitted: true });
             const stored = transcriptForBot(userId, botId).map(item => (
-                item.pending ? item : item.userControl || item.attentionReason ? { ...item, userControl: false, attentionReason: '' } : item
+                item.pending ? item : item.userControl || item.attentionReason ? clearMessageHandoff(item) : item
             ));
             if (messageId) stored.push({ id: messageId, role: 'assistant', content: '', pending: true, phase: 'execute', requestId });
             const joinedLine = joined ? String(handed?.reply?.send_to_user || handed?.reply?.text || '').trim() : '';
@@ -6110,7 +6259,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
             const handedOnHub = !!rows && rows.some(row => row && row.status === 'running' && !row.stale);
             if (timedOut || handedOnHub) {
                 const stored = transcriptForBot(userId, botId).map(item => (
-                    item.pending ? item : item.userControl || item.attentionReason ? { ...item, userControl: false, attentionReason: '' } : item
+                    item.pending ? item : item.userControl || item.attentionReason ? clearMessageHandoff(item) : item
                 ));
                 commit(botId, stored);
                 setHandoffNotice(prev => prev?.botId === botId ? null : prev);
@@ -6224,7 +6373,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
         setListNotice('');
         setCreateNotice('');
         setCreateSaving(true);
-        const desc = description || text.defaultDescription;
+        const desc = description || text.defaultDescription(deviceWordOf({ desktopType }, text));
         let created: Awaited<ReturnType<typeof CreateDesktopBotWithComputer>> | null = null;
         try {
             // No server argument means the list has not offered a choice, so a
@@ -7123,9 +7272,9 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
             const live = ticket !== '' && pendingRef.current.get(ticket)?.settled === false;
             const listed = !!item.runId && hubRuns.some(row => row.run_id === item.runId && !row.stale);
             if (item.role === 'assistant' && item.pending && pendingReplyIsStale(item) && !live && !listed) {
-                return { ...item, pending: false, userControl: false, attentionReason: '', content: item.content || text.userControl };
+                return { ...clearMessageHandoff(item), pending: false, content: item.content || text.userControl };
             }
-            if (takingKeyboard && !item.pending && (item.userControl || item.attentionReason)) return { ...item, userControl: false, attentionReason: '' };
+            if (takingKeyboard && !item.pending && (item.userControl || item.attentionReason)) return clearMessageHandoff(item);
             return item;
         });
         const earlier = earlierUserAsks(prior, content, mode);
@@ -7509,6 +7658,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                         handoffUrl: attention ? screen.url : '',
                         userControl: attention ? screen.userControl : false,
                         attentionReason: attention ? screen.reason : '',
+                        handoffResolved: false,
                         askUser: ask || item.askUser,
                         runId: inlineRunId || item.runId,
                     } : item);
@@ -7659,7 +7809,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
             const next = stored.map(entry => {
                 let copy = entry;
                 if (resuming && !copy.pending && (copy.userControl || copy.attentionReason)) {
-                    copy = { ...copy, userControl: false, attentionReason: '' };
+                    copy = clearMessageHandoff(copy);
                 }
                 if (!cleared && copy.role === 'user' && copy.queued && (copy.content === item.text || (!!item.userText && copy.content === item.userText))) {
                     cleared = true;
@@ -8164,7 +8314,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
         clearLiveFlags(botId);
         latchRef.current[botId] = true;
         const stored = transcriptForBot(userId, botId).map(item => (
-            item.pending ? item : item.userControl || item.attentionReason ? { ...item, userControl: false, attentionReason: '' } : item
+            item.pending ? item : item.userControl || item.attentionReason ? clearMessageHandoff(item) : item
         ));
         commit(botId, stored);
         setHandoffNotice(prev => prev?.botId === botId ? null : prev);
@@ -8751,7 +8901,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                         </div>
                     </div>
                     <div className="desktop-bot-workspace__lede">
-                        <p>{text.shared}</p>
+                        <p>{text.shared(ledeDeviceWord)}</p>
                         <div className="desktop-bot-workspace__lede-credits">
                             {creditReadout ? (
                                 <span className="desktop-bot-workspace__credit-readout" data-testid="desktop-bot-list-credits" data-notice={creditReadout.notice || 'ok'}>
@@ -8772,10 +8922,9 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                 ) : (
                     <ul className="desktop-bot-workspace__list">
                         {bots.map(bot => {
-                            const description = bot.description || text.defaultDescription;
+                            const description = botDescriptionOf(bot, text);
                             const rowPhase = busyPhase(bot.id, messagesByBot[bot.id] || transcriptForBot(userId, bot.id));
-                            const modeKind = desktopModeOf(bot.desktopMode);
-                            const modeLabel = modeKind === 'none' ? text.modeNone : modeKind === 'isolated' ? text.modeIsolated : text.modeShared;
+                            const modeLabel = desktopModeLabelOf(bot, text);
                             return (
                                 <li key={bot.id} className={'desktop-bot-workspace__row' + (selectedId === bot.id ? ' is-selected' : '')} data-testid={`desktop-bot-${bot.id}`}>
                                     <button type="button" className="desktop-bot-workspace__open" aria-pressed={selectedId === bot.id} onClick={() => selectBot(bot)}>
@@ -8875,7 +9024,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                                     {welcomePhase !== 'skipped' ? (
                                         <DesktopBotOnboardingCard
                                             question={text.onboardingQuestion}
-                                            options={text.onboardingOptions}
+                                            options={text.onboardingOptions(deviceTabLabel)}
                                             otherPlaceholder={text.onboardingOther}
                                             skipLabel={text.onboardingSkip}
                                             onPick={option => answerDesktopBotOnboarding(selected.id, option)}
@@ -9040,9 +9189,9 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                                             type="button"
                                             className="desktop-bot-chat__action"
                                             data-testid="desktop-bot-take-computer"
-                                            title={botUsingDesktop(selected.id) ? text.takeoverBusyHint : text.takeComputerHint}
+                                            title={botUsingDesktop(selected.id) ? text.takeoverBusyHint : text.takeComputerHint(deviceTabLabel)}
                                             onClick={() => enterTakeover(selected.id)}
-                                        >{text.takeComputer}</button>
+                                        >{text.takeComputer(deviceTabLabel)}</button>
                                     ) : null}
                                     {secretForSelected && secretForSelected.messageId === message.id ? (
                                         <form className="desktop-bot-chat__secret" data-testid="desktop-bot-secret" onSubmit={event => { event.preventDefault(); void saveSecret(); }}>
@@ -9166,7 +9315,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                     <div className="desktop-bot-panel__who">
                         <BotAvatar className="desktop-bot-panel__avatar" color={lookOf(selected).color} shape={lookOf(selected).shape} />
                         <h2>{selected.title}</h2>
-                        <p className="desktop-bot-panel__description">{selected.description || text.defaultDescription}</p>
+                        <p className="desktop-bot-panel__description">{botDescriptionOf(selected, text)}</p>
                     </div>
                     <div className="desktop-bot-panel__tabs" role="tablist">
                         <button type="button" role="tab" id="desktop-bot-tab-details" aria-selected={panelSection === 'details'} aria-controls="desktop-bot-details" data-testid="desktop-bot-tab-details" onClick={() => setSectionByBot(prev => prev[selected.id] === 'details' ? prev : { ...prev, [selected.id]: 'details' })}>{text.details}</button>
@@ -9188,7 +9337,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                                     </dd>
                                 </div>
                                 <div className="desktop-bot-panel__field">
-                                    <dt>{text.computer}</dt>
+                                    <dt>{deviceTabLabel}</dt>
                                     <dd data-testid="desktop-bot-computer-place">{computerPlaceLabel(selected, desktopNodes, text)}</dd>
                                 </div>
                                 <DesktopdConnDetails bot={selected} nodes={desktopNodes} text={text} />
@@ -9210,7 +9359,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                                 ) : null}
                                 <div className="desktop-bot-panel__field desktop-bot-panel__field--stack">
                                     <dt>{text.description}</dt>
-                                    <dd>{selected.description || text.defaultDescription}</dd>
+                                    <dd>{botDescriptionOf(selected, text)}</dd>
                                 </div>
                                 <div className="desktop-bot-panel__field desktop-bot-panel__field--stack">
                                     <dt>{text.persona}</dt>
@@ -9239,7 +9388,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                                 disabled={selected.primary === true}
                                 onClick={() => { void makePrimary(selected.id); }}
                             >{selected.primary ? text.primaryNow : text.makePrimary}</button>
-                            <p className="desktop-bot-panel__note"><SharedDesktopIcon /><span>{text.shared}</span></p>
+                            <p className="desktop-bot-panel__note"><SharedDesktopIcon /><span>{text.shared(deviceTabLabel)}</span></p>
                         </div>
                     ) : panelSection === 'tasks' ? (
                         <div className="desktop-bot-panel__schedules" id="desktop-bot-tasks" data-testid="desktop-bot-tasks" role="tabpanel" aria-labelledby="desktop-bot-tab-tasks">
@@ -9451,15 +9600,15 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                             {handBackError ? <p className="desktop-screen-switch__error" data-testid="desktop-bot-handback-error" role="status">{handBackError}</p> : null}
                             {selectedAsleep ? (
                                 <div className="desktop-bot-sleep" data-testid="desktop-bot-sleep">
-                                    <p className="desktop-bot-sleep__label" data-testid="desktop-bot-asleep-label">{text.asleepTitle}</p>
-                                    <button type="button" className="desktop-bot-sleep__wake" data-testid="desktop-bot-wake" title={text.wakeDesktop} aria-label={text.desktopAsleep} onClick={() => void retryConnection(selected.id)}>
-                                        <ComputerSleepScene />
+                                    <p className="desktop-bot-sleep__label" data-testid="desktop-bot-asleep-label">{text.asleepTitle[selectedDeviceTab]}</p>
+                                    <button type="button" className="desktop-bot-sleep__wake" data-testid="desktop-bot-wake" title={text.wakeDesktop} aria-label={text.desktopAsleep[selectedDeviceTab]} onClick={() => void retryConnection(selected.id)}>
+                                        {SleepSceneFor(selectedDeviceTab)}
                                         <span>{text.wakeDesktop}</span>
                                     </button>
                                     {wakeByBot[selected.id]?.state === 'waking' ? (
-                                        <p className="desktop-bot-sleep__status" data-testid="desktop-bot-waking" role="status">{text.wakingDesktop}</p>
+                                        <p className="desktop-bot-sleep__status" data-testid="desktop-bot-waking" role="status">{text.wakingDesktop(deviceTabLabel)}</p>
                                     ) : wakeByBot[selected.id]?.state === 'failed' ? (
-                                        <p className="desktop-bot-sleep__error" data-testid="desktop-bot-wake-failed" role="alert">{text.wakeFailed}{wakeByBot[selected.id]?.reason}</p>
+                                        <p className="desktop-bot-sleep__error" data-testid="desktop-bot-wake-failed" role="alert">{text.wakeFailed(deviceTabLabel)}{wakeByBot[selected.id]?.reason}</p>
                                     ) : null}
                                 </div>
                             ) : selectedAndroid ? (
@@ -9611,9 +9760,9 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                                     <p>{text.desktopDown}</p>
                                     <button type="button" data-testid="desktop-bot-wake" onClick={() => void retryConnection(selected.id)}>{text.wakeDesktop}</button>
                                     {wakeByBot[selected.id]?.state === 'waking' ? (
-                                        <p className="desktop-bot-sleep__status" data-testid="desktop-bot-waking" role="status">{text.wakingDesktop}</p>
+                                        <p className="desktop-bot-sleep__status" data-testid="desktop-bot-waking" role="status">{text.wakingDesktop(deviceTabLabel)}</p>
                                     ) : wakeByBot[selected.id]?.state === 'failed' ? (
-                                        <p className="desktop-bot-sleep__error" data-testid="desktop-bot-wake-failed" role="alert">{text.wakeFailed}{wakeByBot[selected.id]?.reason}</p>
+                                        <p className="desktop-bot-sleep__error" data-testid="desktop-bot-wake-failed" role="alert">{text.wakeFailed(deviceTabLabel)}{wakeByBot[selected.id]?.reason}</p>
                                     ) : null}
                                 </div>
                             ) : (

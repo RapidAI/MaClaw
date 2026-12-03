@@ -5643,6 +5643,10 @@ button.desktop-bot-feed__file {
     gap: 6px;
     flex: 0 0 148px;
     min-width: 0;
+    /* sticky 是定位元素，盖在滚动的面板行上；轨道和页签之间的缝必须
+       不透明，否则长列表滚过时内容从缝里透出来。弹窗表面就是
+       --theme-surface（.modal-content），同色即无缝。 */
+    background: var(--theme-surface, #fff);
 }
 
 .bot-cap__tab {

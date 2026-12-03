@@ -10,6 +10,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
+	"github.com/RapidAI/CodeClaw/corelib/browser"
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
 	"github.com/RapidAI/CodeClaw/corelib/desktopbot"
 )
@@ -270,6 +271,22 @@ func desktopRefuseWindowPixmap(command string) error {
 	return nil
 }
 
+// Input injection from a shell command clicks and types with no target
+// inspection: nothing knows whether the pixel under the cursor is the pay
+// button, so the checkout gate, the permit and every other guarded action
+// are theater against it. The desktop's own click/type/keypress actions are
+// the same capability WITH the gates, so the shell path is pure bypass.
+var desktopInputInjectionRe = regexp.MustCompile(`(?i)(?:^|[;&|\n(])\s*(?:sudo\s+)?(?:xdotool\s+(?:key|click|mousedown|mouseup|type)\b|ydotool\s+(?:key|click|type)\b|wtype\b|xte\b|xdo\b)`)
+
+// desktopRefuseInputInjection rejects shell keystroke/mouse injection. The
+// error teaches the gated equivalent so the model loses no capability.
+func desktopRefuseInputInjection(command string) error {
+	if desktopInputInjectionRe.MatchString(stripShellHeredocs(command)) {
+		return fmt.Errorf("shell input injection bypasses every gate including the payment permit — use the desktop's own actions instead: action=click/keypress/type (or computer/app_run steps), which inspect their target first")
+	}
+	return nil
+}
+
 func desktopWindowPixmapCommand(command string) bool {
 	text := stripShellHeredocs(command)
 	for _, match := range desktopPixmapImportRe.FindAllStringSubmatch(text, -1) {
@@ -401,6 +418,53 @@ func stripShellHeredocs(s string) string {
 	return b.String()
 }
 
+// A perfective claim that the model already asked the person is not prose
+// decoration: it means an interactive prompt should exist. Direct ask_user
+// pauses the loop before finish, so a finish sentence carrying this claim is
+// almost always the model narrating an ask it never emitted. Keep the matcher
+// narrow; truthful references to an earlier confirmation (for example
+// “你已确认支付”) must not be rejected.
+var desktopPerfectiveUserAskClaim = regexp.MustCompile(`(?i)(?:我)?(?:已经|已|刚刚?)?(?:问|询问|问过)(?:了)?(?:用户|你|您)[^。！？\n]{0,4}(?:是否|要不要|能否|能不能|可不可以|想不想)`)
+
+func desktopFinishClaimsUnemittedUserAsk(text string) bool {
+	return desktopPerfectiveUserAskClaim.MatchString(strings.TrimSpace(text))
+}
+
+// A perfective payment-success claim is host-verifiable fact, not prose.
+// When the typed confirmation answer does not parse (wrong format), the
+// correct path is re-asking or cancellation — but the model instead narrates
+// "明白，我来确认" and then reports the payment as done. The confirmation
+// capability itself cannot be forged (it is host-issued and amount-bound),
+// so the remaining hole is the narrative: the person reads 支付成功 and
+// stops watching. Truthful reports are backed by mechanical evidence — a
+// terminal payment episode or this run's own order readback — so the
+// validation only rejects claims with none.
+var desktopPerfectivePaymentSuccessClaim = regexp.MustCompile(`(?:支付|付款|交易)(?:已经|已)?(?:成功|完成)|已(?:经)?(?:确认|完成)(?:了)?(?:支付|付款)|下单成功|订单提交成功`)
+
+func desktopFinishClaimsUnverifiedPayment(scope agentruntime.Scope, text string) bool {
+	if !desktopPerfectivePaymentSuccessClaim.MatchString(strings.TrimSpace(text)) {
+		return false
+	}
+	if episode, ok := desktopPaymentEpisodeFor(scope); ok {
+		switch episode.State {
+		case desktopPaymentSucceeded:
+			return false
+		case desktopPaymentVerifying:
+			// The verification continuation may report success only through
+			// evidence; verification being open is not evidence.
+		}
+	}
+	if rb, ok := desktopOrderSnapshots.Load(strings.TrimSpace(scope.RunID)); ok {
+		if shot, cast := rb.(browser.ShopReadback); cast {
+			switch strings.TrimSpace(shot.PaymentStatus) {
+			case "支付成功", "待发货", "下单成功":
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // A turn ends by declaring one outcome. The person sees Text. Note is the
 // model's own compliance remark and is never copied into the sentence.
 type desktopFinish struct {
@@ -422,9 +486,16 @@ func desktopFinishTurn(scope agentruntime.Scope, args map[string]any) (string, e
 	if runID == "" {
 		return "", fmt.Errorf("finish requires a run")
 	}
+	text := strings.TrimSpace(desktopArg(args, "text"))
+	if desktopFinishClaimsUnemittedUserAsk(text) {
+		return "", fmt.Errorf("finish text claims the user was already asked, but no ask_user prompt was emitted before finish; if the person still must choose, call ask_user now and wait, otherwise remove that claim and finish truthfully")
+	}
+	if desktopFinishClaimsUnverifiedPayment(scope, text) {
+		return "", fmt.Errorf("finish text claims the payment succeeded or was confirmed, but the host has no mechanical evidence of that (no verified payment episode, no order-page readback status). If the person's confirmation answer did not match the required format, the payment was NOT confirmed — re-ask with ask_user or report the cancellation. Otherwise verify first with action=shop_readback, or finish truthfully with 支付结果未能核验")
+	}
 	desktopFinishes.Store(runID, desktopFinish{
 		Outcome: outcome,
-		Text:    strings.TrimSpace(desktopArg(args, "text")),
+		Text:    text,
 		Note:    strings.TrimSpace(desktopArg(args, "note")),
 	})
 	ids := desktopStrList(args, "item_ids")

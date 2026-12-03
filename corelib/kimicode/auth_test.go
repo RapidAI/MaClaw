@@ -281,7 +281,7 @@ func TestApplyHeadersSkipsAPIKeyKimi(t *testing.T) {
 	if oauthHeader.Get("X-Msh-Platform") != Platform {
 		t.Fatalf("oauth platform = %q", oauthHeader.Get("X-Msh-Platform"))
 	}
-	if !strings.HasPrefix(oauthHeader.Get("User-Agent"), "MaClaw/") {
+	if !strings.HasPrefix(oauthHeader.Get("User-Agent"), "KimiCLI/") {
 		t.Fatalf("user agent = %q", oauthHeader.Get("User-Agent"))
 	}
 
@@ -289,5 +289,28 @@ func TestApplyHeadersSkipsAPIKeyKimi(t *testing.T) {
 	ApplyHeaders(apiKeyHeader, corelib.MaclawLLMConfig{ProviderName: "Kimi", AuthType: "apikey", URL: DefaultBaseURL})
 	if apiKeyHeader.Get("X-Msh-Platform") != "" {
 		t.Fatalf("api key provider got oauth headers: %v", apiKeyHeader)
+	}
+}
+
+// The coding gateway allowlists clients by User-Agent / X-Msh-Platform. An
+// unknown identity is rejected with 403 even for a valid subscription, so the
+// default headers must match the approved Kimi CLI client.
+func TestDeviceHeadersUseApprovedKimiClient(t *testing.T) {
+	t.Setenv("KIMI_CODE_DEVICE_ID_FILE", t.TempDir()+"/device-id")
+	t.Setenv("KIMI_CODE_OAUTH_PLATFORM", "")
+	t.Setenv("KIMI_CODE_PRODUCT_NAME", "")
+	t.Setenv("KIMI_CODE_PRODUCT_VERSION", "")
+	headers := deviceHeaders()
+	if got := headers.Get("X-Msh-Platform"); got != "kimi_cli" {
+		t.Fatalf("platform = %q, want kimi_cli", got)
+	}
+	if got := headers.Get("User-Agent"); !strings.HasPrefix(got, "KimiCLI/") {
+		t.Fatalf("user agent = %q, want KimiCLI/<version>", got)
+	}
+	if got := headers.Get("X-Msh-Version"); got == "" {
+		t.Fatal("X-Msh-Version is empty")
+	}
+	if got := headers.Get("X-Msh-Device-Id"); got == "" {
+		t.Fatal("X-Msh-Device-Id is empty")
 	}
 }

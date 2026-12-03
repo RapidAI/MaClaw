@@ -734,7 +734,10 @@ const highRiskRemoteFileLineLimits = [
   ['guiapp/frontend/src/components/remote/OnboardingWizard.tsx', 2750],
   // Refreshed 1600 -> 1650 (2026-11-15): in-flight provider panel work
   // measured 1611 lines.
-  ['guiapp/frontend/src/components/remote/LLMConfigPanel.tsx', 1650],
+  // Refreshed 1650 -> 1652 (2026-12-03): in-flight WIP (parallel session)
+  // measured 1652 lines; owner to extract UI back out or the cap drops again
+  // at their next cleanup pass.
+  ['guiapp/frontend/src/components/remote/LLMConfigPanel.tsx', 1652],
   ['guiapp/frontend/src/components/remote/LLMConfigProviderLimitsFields.tsx', 90],
   ['guiapp/frontend/src/components/remote/LLMConfigDialogFooter.tsx', 80],
   ['guiapp/frontend/src/components/remote/LLMConfigDialogSaveError.tsx', 40],

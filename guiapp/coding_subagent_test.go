@@ -2107,6 +2107,21 @@ func TestCodingSubAgentToolArgumentAliasesNormalizeCommonModelFields(t *testing.
 		t.Fatalf("Glob root alias should populate path, got %#v from %s", globArgs, normalized)
 	}
 
+	// The registry schema advertises glob_pattern as pattern's alias, so the
+	// executor must accept it too instead of rejecting the call as missing
+	// pattern (observed on 2026-12-03: Glob {"glob_pattern":"**/*"} failed).
+	normalized = normalizeCodingSubAgentToolArgumentsForTool("Glob", `{"glob_pattern":"**/*","path":"E:\\testprj\\plugin-test"}`)
+	globArgs = nil
+	if err := json.Unmarshal([]byte(normalized), &globArgs); err != nil {
+		t.Fatalf("normalized glob_pattern Glob args should be valid JSON: %v; %s", err, normalized)
+	}
+	if got, _ := globArgs["pattern"].(string); got != "**/*" {
+		t.Fatalf("Glob glob_pattern alias should populate pattern, got %#v from %s", globArgs, normalized)
+	}
+	if _, ok := globArgs["glob_pattern"]; ok {
+		t.Fatalf("Glob glob_pattern alias should be removed after normalization: %#v", globArgs)
+	}
+
 	normalized = normalizeCodingSubAgentToolArgumentsForTool("read_file", `{"directory":"src"}`)
 	readArgs = nil
 	if err := json.Unmarshal([]byte(normalized), &readArgs); err != nil {
@@ -2192,6 +2207,36 @@ func TestCodingSubAgentToolArgumentAliasesNormalizeCommonModelFields(t *testing.
 	}
 	if _, ok := projectKnowledgeArgs["keywords"]; ok {
 		t.Fatalf("knowledge_search keywords alias should be removed when canonical is present: %#v", projectKnowledgeArgs)
+	}
+}
+
+func TestCodingSubAgentGlobAcceptsAdvertisedGlobPatternAlias(t *testing.T) {
+	// The rendered schema advertises glob_pattern as pattern's alias, so the
+	// executor must keep accepting it. Pin both sides of that contract.
+	props, _, ok := agent.OverlayCoreToolSchema("Glob", nil)
+	if !ok {
+		t.Fatal("core Glob schema is not registered")
+	}
+	if _, advertised := props["glob_pattern"]; !advertised {
+		t.Fatal("Glob schema no longer advertises glob_pattern; keep the executor alias and this test in sync")
+	}
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cb := &codingSubAgentCallbacks{subagent: &CodingSubAgent{projectPath: dir}}
+
+	args := fmt.Sprintf(`{"glob_pattern":"**/*.go","path":%q}`, dir)
+	result := cb.executeToolWithOutcome("Glob", args)
+	if result.Outcome != codingToolOutcomeSuccess {
+		t.Fatalf("Glob with the schema-advertised glob_pattern alias outcome = %q, want success; result=%s", result.Outcome, result.Text)
+	}
+	if strings.Contains(result.Text, "missing required argument") {
+		t.Fatalf("glob_pattern alias must normalize to pattern before required-argument validation, got %q", result.Text)
+	}
+	if !strings.Contains(result.Text, "main.go") {
+		t.Fatalf("glob_pattern alias should still match files, got %q", result.Text)
 	}
 }
 
@@ -7444,11 +7489,37 @@ func TestHasUnquotedWindowsCmdSyntax(t *testing.T) {
 		{command: `Write-Output "a || b"`, want: false},
 		{command: `Write-Output "a >nul"`, want: false},
 		{command: `Write-Output ok`, want: false},
+		// cmd.exe's cd drive switch has no PowerShell equivalent: Set-Location
+		// reads /d as the path and rejects the directory as an extra positional
+		// argument. It must select cmd.exe, like || does.
+		{command: `cd /d E:\testprj\plugin-test && python --version`, want: true},
+		{command: `cd /D "E:\Some Dir"`, want: true},
+		{command: `cd/d E:\testprj && echo ok`, want: true},
+		{command: `cd/d..\..\Repo && echo ok`, want: true},
+		{command: `cd/d\Windows`, want: true},
+		{command: `chdir /d E:\testprj`, want: true},
+		{command: `echo prepare; cd /d E:\testprj`, want: true},
+		{command: `@cd /d E:\testprj`, want: true},
+		{command: `@ cd /d E:\testprj`, want: true},
+		{command: `Write-Output "cd /d E:\testprj"`, want: false},
+		{command: `Write-Output cd /d is cmd syntax`, want: false},
+		{command: `cd/dir/main.go`, want: false},
 	}
 	for _, tc := range cases {
 		if got := hasUnquotedWindowsCmdSyntax(tc.command); got != tc.want {
 			t.Fatalf("hasUnquotedWindowsCmdSyntax(%q) = %v, want %v", tc.command, got, tc.want)
 		}
+	}
+}
+
+func TestWindowsCodingCmdLineRoutesChangeDirectorySwitchToCmd(t *testing.T) {
+	command := `cd /d E:\testprj\plugin-test && echo "--- python ---" && python --version`
+	cmdLine, ok := windowsCodingCmdLine(command)
+	if !ok {
+		t.Fatalf("cd /d command should run on cmd.exe, got PowerShell routing for %q", command)
+	}
+	if cmdLine != command {
+		t.Fatalf("cmd.exe line was rewritten: got %q want %q", cmdLine, command)
 	}
 }
 
@@ -7501,6 +7572,28 @@ func TestExecuteCodingBashWindowsUsesCmdForNulAndOrSyntax(t *testing.T) {
 	}
 	if !strings.Contains(result.Text, "probe") {
 		t.Fatalf("cmd syntax probe output = %q, want probe", result.Text)
+	}
+}
+
+func TestExecuteCodingBashWindowsUsesCmdForChangeDirectorySwitch(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("cmd.exe syntax is Windows-specific")
+	}
+
+	dir := t.TempDir()
+	// The exact shape observed on 2026-12-03: a model's cmd.exe `cd /d` line
+	// ran under PowerShell and failed with 找不到接受实际参数…的位置形式参数.
+	result := executeCodingBash(map[string]interface{}{
+		"command": `cd /d "` + dir + `" && echo marker-from-cd-d`,
+	}, nil)
+	if result.Kind != codingCommandResultOK {
+		t.Fatalf("cd /d command should succeed on cmd.exe, got %#v", result)
+	}
+	if !strings.Contains(result.Text, "marker-from-cd-d") {
+		t.Fatalf("cd /d command output = %q, want marker-from-cd-d", result.Text)
+	}
+	if strings.Contains(result.Text, "PowerShell exception") || strings.Contains(result.Text, "位置形式参数") {
+		t.Fatalf("cd /d must not reach PowerShell, got %q", result.Text)
 	}
 }
 

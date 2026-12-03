@@ -310,6 +310,11 @@ func (a *App) ensureOAuthTokenViaStoreMaybeSyncForce(ctx context.Context, provid
 	if err == nil && syncCred != nil && syncConfig {
 		a.syncCredentialToConfig(provider.Name, syncCred, providerIdx)
 	}
+	// A rotated Kimi Code pair must reach cloud instances before their pushed
+	// token lapses; the delivery loop owns the push.
+	if err == nil && syncCred != nil && storeID == kimicode.StoreID {
+		a.kickCloudKimiTokenSync()
+	}
 	return err
 }
 

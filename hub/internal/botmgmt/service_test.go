@@ -161,11 +161,14 @@ func (d chainDir) ParentID(_ context.Context, groupID string) (string, error) {
 }
 
 type desktopCounter struct {
-	mu     sync.Mutex
-	open   int
-	stop   int
-	url    string
-	openFn func(context.Context) (string, error)
+	mu          sync.Mutex
+	open        int
+	stop        int
+	url         string
+	openFn      func(context.Context) (string, error)
+	ctlRequests []map[string]any
+	ctlUsers    []string
+	ctlErr      error
 }
 
 func writeInstanceSettings(w http.ResponseWriter, r *http.Request) {
@@ -189,6 +192,21 @@ func (d *desktopCounter) Stop(context.Context, string, string) error {
 	d.stop++
 	d.mu.Unlock()
 	return nil
+}
+func (d *desktopCounter) Ctl(_ context.Context, _, user string, request map[string]any) (map[string]any, error) {
+	d.mu.Lock()
+	d.ctlUsers = append(d.ctlUsers, user)
+	copied := map[string]any{}
+	for key, value := range request {
+		copied[key] = value
+	}
+	d.ctlRequests = append(d.ctlRequests, copied)
+	err := d.ctlErr
+	d.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"ok": true}, nil
 }
 
 type scriptedDesktop struct {

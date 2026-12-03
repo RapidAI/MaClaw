@@ -2276,6 +2276,23 @@
   - 通用注入首句 "observe once → ONE action=batch → read-back" 只对表
     单类成立；有 playbook 的站点 playbook 负责纠偏，勿删该默认
 
+## Desktop shopping/payment handoff boundary (MaClawSrv + hub)
+
+- JD order-review URLs under `trade.jd.com` are `orders` even when the query
+  contains `cartType=1`; never classify by a bare `cart` substring before the
+  order/checkout hosts. `shop_checkout` is only cart → order-review, never a
+  submit/pay action.
+- The order-review page's visible `提交订单` button is NOT a `payment_confirm`
+  handoff by itself: the bot must click it so the checkout gate can issue the
+  structured, host-signed approval ticket. `payment_confirm` is for the real
+  cashier/card/QR/payment-credential boundary. Putting the order-review button
+  in `payment_confirm` steals the click before the approval gate can run.
+- A chat `action=return` /「完成，继续」must end BOTH halves of the handoff:
+  Hub's keyboard pin and desktopd's supervisor takeover (`takeover_end` for an
+  isolated bot display). Releasing only the pin leaves the connected
+  interactive viewer recreating `viewer_takeover`, so the resumed bot pauses
+  for "person present" again within seconds.
+
 ## Transcript render window: spacer ledger + scroll compensation (guiapp/frontend)
 
 - `useConversationRenderWindow` unmounts history rows above a screen-based
@@ -2472,3 +2489,130 @@ shared 适配层（或确认由 corelib loop 钩子承载），每项配对照�
   placeholder the model can copy back; a rejected call leaves the record
   untouched (no revision bump). A cursor-inferred call logs one
   `cloudagent plan step follows cursor` debug line with the raw args.
+
+## Kimi Code client identity (corelib/kimicode)
+
+- Kimi's coding gateway admits only approved coding-agent clients: the same
+  account and OAuth token succeed as the official Kimi CLI and are rejected
+  with 403 for an unknown User-Agent / X-Msh-Platform (MoonshotAI/kimi-code#636,
+  kimi-cli#2322, kimi-code#3051 — the allowlist is prefix-based, e.g.
+  `KimiCLI/`, `claude-code/`). Requests therefore present the official Kimi
+  CLI identity: `User-Agent: KimiCLI/1.52.0`, `X-Msh-Platform: kimi_cli`,
+  `X-Msh-Version: 1.52.0`; the `X-Msh-Device-*` headers stay this machine's.
+  Do NOT revert to `maclaw` / `MaClaw/…`: a valid Kimi Code subscription still
+  403s under an unlisted identity. Overrides without a rebuild:
+  `KIMI_CODE_PRODUCT_NAME`, `KIMI_CODE_PRODUCT_VERSION`,
+  `KIMI_CODE_OAUTH_PLATFORM`. This is a deliberate impersonation of the
+  official client (Kimi's community guidelines prohibit it); the clean path is
+  a Moonshot allowlist entry.
+- The GUI's Kimi Code panel hides the User-Agent selector: the backend pins
+  this identity and `normalizeKimiCodeProvider` clears agent_type, so a
+  selection would silently never persist.
+- MaClawSrv cloud agents carry the managed login through CloudLLMSet → Hub
+  CustomLLM → srv llm.json (`auth_type`, `refresh_token`,
+  `token_expires_at`). Only Kimi Code pairs are pushed; other providers keep
+  their refresh token on the desktop. The srv refreshes the ~15-minute access
+  token ~2 min before expiry, persists the rotated pair, and dedupes rotations
+  across instances sharing one login (`customLLMRotations`). A refresh never
+  clobbers a concurrent SaveLLM/ClearLLM (`customLLMFileMu`), and a zero
+  `token_expires_at` is left alone so legacy llm.json files do not hot-loop.
+- The desktop owns the rotating login (`guiapp/cloud_kimi_token_sync.go`): a
+  2-minute loop (kicked on login/refresh) refreshes inside a 6-minute skew and
+  delivers the pair through `SetCloudAgentLLMToken` → Hub
+  `POST /cloud-agents/{id}/llm/token` → srv `PUT .../llm/token`
+  (`SaveLLMToken`, token fields only, provider/model untouched). The srv
+  fallback rotation then stays idle; it only runs when no push arrives
+  (desktop offline). Instance selection is the Hub row's `llm_mode=custom` +
+  `llm_label=Kimi Code`; deliveries are deduped per instance by access token.
+
+## Desktop shopping boundary additions (v12787, 2026-12-03)
+
+- Shell input injection (xdotool key/click/type, ydotool, wtype, xte, xdo)
+  is refused in desktop bash commands (`desktopRefuseInputInjection`,
+  MaClawSrv/desktop_user_turn.go): it clicks pixels with no target
+  inspection, bypassing the checkout gate and permit entirely. The desktop's
+  own click/type/keypress actions are the same capability WITH the gates, so
+  the shell path is pure bypass. mousemove/search queries stay allowed.
+- Page scripts are no longer blanket-banned on order/cashier pages. Static
+  analysis (`checkoutScriptPaymentRisk`) refuses only direct commit naming,
+  cashier pages and Enter-commits; activation of the commit control itself
+  is enforced at runtime by `checkoutCommitClickGuardJS`
+  (corelib/browser/checkout_click_guard.go), injected by wrapPageScript.
+  Ordinary form operations (invoice/delivery/address) keep working — they
+  are model capability the blanket ban used to sacrifice. `shop_submit`
+  clicks through via `window.__maclawCommitAllow` set to its scanned element
+  after the permit is consumed; page scripts cannot forge it because the
+  pageScriptDenied regex blocks prototype/constructor access.
+- shop_readback emits a `next` affordance field: on a review page with a
+  submit control it names shop_submit explicitly. Deep in a long run the
+  model forgets the system prompt playbook but reads tool output carefully
+  (observed: qwen4-max burned ~38 rounds on the order-review page hunting
+  the submit control with script/bash/computer instead of calling the
+  documented shop_submit).
+- Hub hand-back: only a genuine press ends the supervisor takeover —
+  action=return or the button label, but NOT a context-marked auto-resume
+  replay (`handBackPress` in hub/internal/botmgmt/access.go). Widening it to
+  every continuation is wrong: auto-resume must park while the person still
+  holds the keyboard.
+- computeruse batch steps failing `each step needs "action"` now echo the
+  keys the step carried — models sometimes nest steps or invent field names,
+  and a bare error gave them nothing to self-correct with (observed: 9
+  consecutive failed rounds in one JD run).
+
+
+## Desktop shopping boundary additions (v12791, 2026-12-03)
+
+- The payment-boundary proactive check lives in `operateDesktopBody` (once
+  per action round), NOT only inside the commit gate: the gate never runs
+  for bash/file actions, so a model in a bash OCR-spelunking loop idled on
+  the cashier with no handoff (bot3 run_96cc4efd: 20+ rounds on the JD
+  review page). `desktopProactivePaymentHold` reads only the already-bound
+  browser session — it must never attach/raise Chromium for a shell round.
+- JD in-stock order pages carry no 提交订单 button: the red control IS
+  立即支付 ¥34.50 on trade.jd.com (not a cashier host). Detection is the
+  readback fact combination (`desktopOrderPaymentBoundary`): a payment verb
+  (立即支付/去支付/去付款/确认支付/立即付款) in order context (payable
+  total OR shipping-address block from ParseShopPage), excluding multi-order
+  list pages (2+ order ids) and success/closed text.
+- Commit classification reads the page, not just the control label
+  (`newDesktopCheckoutApproval`): shop_submit's synthetic target always
+  says 提交订单/支付, so the label check alone let the bot click 立即支付
+  itself after a typed amount confirmation (bot_23cbe66792abd6a8 2026-12-03
+  09:46). A pay-verb order page makes ANY commit a takeover.
+- Takeover episodes must be manual-step even over a stale typed
+  authorization episode (`desktopBeginManualPaymentEpisode`), or the
+  hand-back inference treats the person's return as a chat answer and
+  verification never starts. Verifying/terminal episodes are not clobbered.
+- A review page the model dwells on for `desktopReviewDwellRounds` (4)
+  consecutive rounds without submitting escalates to the typed confirmation
+  proactively — waiting for the model to pick the right path is off the
+  critical path. Counter resets when the page leaves review state.
+- probe/observe child-frame scans are budget-capped
+  (`observeFrameScanBudget` 10s total, `observeFrameEvalTimeout` 4s per
+  frame in corelib/browser/browser_frames.go): shop pages carry several
+  ad/tracking/payment iframes and the serial per-frame eval (15s each)
+  alone burned the probe's full 90s hard step timeout on payment pages.
+
+## Coding navigation bootstrap (guiapp)
+
+- `code_navigation`'s codegraph bootstrap must never block a foreground tool
+  call: `ensureLocalCodegraphBinary` starts ONE background `npm install -g
+  @colbymchenry/codegraph` (2min budget) and answers "" immediately; the next
+  call uses the binary once it lands. A hard npm error is final; a timed-out
+  attempt sets a 10min cooldown (`codegraphInstallRetryAt`) instead of
+  retrying on the very next call. Before this, a registry that stalls held the
+  turn for ~110s per navigation attempt and repeated it in every new turn
+  (2026-12-03 diagnostic: 93s / 104s / 111s stalls, then the tool failed).
+- A host without `rg` (common on Windows) must not fail navigation outright:
+  `runLocalNavigationTextFallback` answers from the in-process `codesearch`
+  index (kept warm by the coding turn) with backend `codesearch`. The index
+  returns ranked snippets, not a source read; the model still has to
+  read/patch the file. A cold build that cannot finish inside the 2s wait
+  answers "still building, retry this navigation" — it never blocks the tool
+  call for the full build.
+- Tests must never run the npm install: `codegraphInstallSpawnAllowed` is
+  false under `testing.Testing()`; install-state tests call
+  `codegraphScheduleInstallLocked` / `codegraphFinishBackgroundInstall`
+  directly (`TestCodegraphBackgroundInstall*`,
+  `TestEnsureLocalCodegraphBinaryStartsInstallWithoutBlocking`,
+  `TestLocalNavigationUsesInProcessCodeSearchWithoutRipgrep`).

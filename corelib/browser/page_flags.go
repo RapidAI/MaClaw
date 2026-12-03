@@ -100,30 +100,6 @@ const browserPageFlagsCollectJS = cashierPageDetectJS + `
   // multi-order list: they may belong to another order. Page-level phrases
   // (支付成功/支付失败) never appear as row statuses and stay unconditional evidence.
   const paymentPendingText = /待付款|等待付款|去支付|去付款|立即付款|立即支付|扫码付款|扫码支付|微信支付|支付宝支付|请支付|剩余支付时间|收银台|awaiting payment|complete (your )?payment|pay now/i.test(orderText);
-  // The order-submit page is the start of the same payment step, even before
-  // a cashier host appears. Require both a visible final-commit control and
-  // order/address evidence, so an order list's row-level 去支付 button does
-  // not become a fresh payment handoff.
-  function __maclawCommitControlScan(d) {
-    let els = [];
-    try { els = queryAllDeep(d, 'button,a,input[type=submit],input[type=button],[role="button"]'); } catch (e) {}
-    for (const el of els) {
-      if (!__capVisible(el, 20, 10)) continue;
-      let label = '';
-      try {
-        label = String(el.innerText || el.textContent || el.value || (el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('title') || el.getAttribute('value'))) || '');
-      } catch (e) {}
-      label = label.replace(/\s+/g, ' ').trim();
-      if (!label || label.length > 120) continue;
-      if (/提交\s*订单|确认\s*订单\s*并\s*支付|提交\s*并\s*支付|确认\s*支付(?!方式)|确认\s*付款(?!方式)|立即\s*支付(?!方式)|立即\s*付款(?!方式)|去\s*支付(?!方式)|去\s*付款(?!方式)|马上\s*付款(?!方式)|place\s*(your\s*)?order|submit\s*order|confirm\s*and\s*pay|complete\s*(purchase|order)|pay\s*now|confirm\s*purchase|proceed\s*to\s*pay/i.test(label)) return true;
-    }
-    for (const f of queryIframes(d)) {
-      try { if (f.contentDocument && __maclawCommitControlScan(f.contentDocument)) return true; } catch (e) {}
-    }
-    return false;
-  }
-  const checkoutOrderContext = /收货地址|收货人|配送方式|shipping address|delivery address/i.test(orderText) || (!multiOrder && /应付|实付|订单金额|订单总额|order total|order summary/i.test(orderText));
-  const checkoutCommitControl = checkoutOrderContext && __maclawCommitControlScan(document);
   const orderSuccess = /支付成功|付款成功|payment successful|payment succeeded/i.test(orderText) || (!multiOrder && (/等待发货|待发货|order placed|order confirmed/i.test(orderText) || (/下单成功|订单提交成功/.test(orderText) && !paymentPendingText))) || /paySuccess|orderSuccess|order-success/i.test(String(location.href || ''));
   const paymentFailed = !orderSuccess && (/支付失败|付款失败|payment failed/i.test(orderText) || (!multiOrder && /订单已取消|交易已取消|交易关闭/i.test(orderText)));
   const qrLogin = /扫码登录|扫描二维码|扫一扫登录|请用.{0,8}扫码|scan (the )?qr code|qr code to (log in|sign in)/i.test(fullText);
@@ -149,7 +125,7 @@ const browserPageFlagsCollectJS = cashierPageDetectJS + `
     login_qr: !signedInChrome && qrLogin && !typeableLogin,
     mfa: !orderSuccess && /verification code|2fa|one-time|otp|authenticator|验证码/.test(lower),
     canvas: anySelector('canvas'),
-    payment_confirm: !orderSuccess && (anySelector('input[autocomplete="cc-number"], input[name*="cardnumber" i], input[id*="cardnumber" i], input[autocomplete="cc-exp"]') || anyIframeSrc('checkout', true) || anyIframeSrc('js.stripe.com', true) || anyIframeSrc('paypal.com', true) || checkoutCommitControl || (__maclawCashierPageURL() && paymentPendingText)),
+    payment_confirm: !orderSuccess && (anySelector('input[autocomplete="cc-number"], input[name*="cardnumber" i], input[id*="cardnumber" i], input[autocomplete="cc-exp"]') || anyIframeSrc('checkout', true) || anyIframeSrc('js.stripe.com', true) || anyIframeSrc('paypal.com', true) || (__maclawCashierPageURL() && paymentPendingText)),
     payment_failed: paymentFailed,
     order_success: orderSuccess,
     consent_dialog: anySelector('[role="dialog"], [aria-modal="true"]') && /consent|隐私政策|privacy policy|同意并继续/.test(fullText) && !(anySelector('[class*="cookie"], [id*="cookie"]') && /accept cookies|接受.*cookie|同意.*cookie/.test(lower))

@@ -198,12 +198,18 @@ type PatchInput struct {
 
 // CustomLLM is stored on maclawsrv. Hub keeps only the mode, label, and model.
 type CustomLLM struct {
-	URL             string `json:"url"`
-	Key             string `json:"key"`
-	Model           string `json:"model"`
-	Protocol        string `json:"protocol"`
-	WireAPI         string `json:"wire_api"`
-	AgentType       string `json:"agent_type,omitempty"`
+	URL       string `json:"url"`
+	Key       string `json:"key"`
+	Model     string `json:"model"`
+	Protocol  string `json:"protocol"`
+	WireAPI   string `json:"wire_api"`
+	AgentType string `json:"agent_type,omitempty"`
+	// AuthType, RefreshToken and TokenExpiresAt ride to the srv untouched
+	// (managed-login metadata for providers such as Kimi Code); Hub does not
+	// store them. A re-encode of this struct must keep the fields.
+	AuthType        string `json:"auth_type,omitempty"`
+	RefreshToken    string `json:"refresh_token,omitempty"`
+	TokenExpiresAt  int64  `json:"token_expires_at,omitempty"`
 	ContextLength   int    `json:"context_length,omitempty"`
 	TimeoutSec      int    `json:"timeout_sec,omitempty"`
 	MaxOutputTokens int    `json:"max_output_tokens,omitempty"`
@@ -214,6 +220,15 @@ type CustomLLM struct {
 	// SupportsVision rides to the srv with the rest of the secret. Hub does
 	// not store it. A re-encode of this struct must keep the field.
 	SupportsVision bool `json:"supports_vision,omitempty"`
+}
+
+// CustomLLMToken is a desktop-managed token delivery. Only the token fields
+// travel; maclawsrv keeps the instance's provider and model. Hub stores
+// nothing from it.
+type CustomLLMToken struct {
+	Key            string `json:"key"`
+	RefreshToken   string `json:"refresh_token,omitempty"`
+	TokenExpiresAt int64  `json:"token_expires_at,omitempty"`
 }
 
 // GitConnect is forwarded to maclawsrv. The token is not written to Hub.

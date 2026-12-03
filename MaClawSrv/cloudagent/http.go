@@ -107,6 +107,20 @@ func (rt *Runtime) ServeLLM(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+// ServeLLMToken applies a desktop-managed token refresh without touching the
+// instance's provider or model choice.
+func (rt *Runtime) ServeLLMToken(w http.ResponseWriter, r *http.Request) {
+	var in CustomLLMToken
+	if !decodeJSON(w, r, &in) {
+		return
+	}
+	if err := rt.SaveLLMToken(r.PathValue("id"), in); err != nil {
+		writeRuntimeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
 // ServeLLMDelete returns the instance to the official model.
 func (rt *Runtime) ServeLLMDelete(w http.ResponseWriter, r *http.Request) {
 	if err := rt.ClearLLM(r.PathValue("id")); err != nil {

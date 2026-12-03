@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib"
+	"github.com/RapidAI/CodeClaw/corelib/kimicode"
 	"github.com/RapidAI/CodeClaw/corelib/oauth"
 )
 
@@ -105,9 +106,18 @@ func (a *App) cloudAgentDefaultLLM() (CloudLLMSet, bool) {
 	if len(providers) == 0 {
 		providers = defaultMaclawLLMProviders()
 	}
+	providers = a.materializeCloudAgentProviderKeys(providers)
 	provider, model, ok := cloudAgentLLMDefaultSelection(cfg, providers, cfg.MaclawLLMCurrentProvider)
 	if !ok {
 		return CloudLLMSet{}, false
+	}
+	authType := strings.TrimSpace(provider.AuthType)
+	// Only Kimi Code's srv-side rotation is implemented. Do not spread other
+	// providers' long-lived refresh tokens to the srv: they keep refreshing
+	// on this desktop.
+	refreshToken, tokenExpiresAt := "", int64(0)
+	if kimicode.Matches(corelib.MaclawLLMConfig{ProviderName: provider.Name, URL: provider.URL, AuthType: authType}) {
+		refreshToken, tokenExpiresAt = strings.TrimSpace(provider.RefreshToken), provider.TokenExpiresAt
 	}
 	return CloudLLMSet{
 		URL:             provider.URL,
@@ -117,6 +127,9 @@ func (a *App) cloudAgentDefaultLLM() (CloudLLMSet, bool) {
 		Protocol:        provider.Protocol,
 		WireAPI:         provider.WireAPI,
 		AgentType:       provider.AgentType,
+		AuthType:        authType,
+		RefreshToken:    refreshToken,
+		TokenExpiresAt:  tokenExpiresAt,
 		ContextLength:   provider.ContextLength,
 		TimeoutSec:      provider.TimeoutSec,
 		MaxOutputTokens: provider.MaxOutputTokens,
@@ -127,6 +140,27 @@ func (a *App) cloudAgentDefaultLLM() (CloudLLMSet, bool) {
 		// false so a text model is not told it can see the page shot.
 		SupportsVision: cloudAgentProviderSeesImages(provider, model),
 	}, true
+}
+
+// materializeCloudAgentProviderKeys fills each managed-login row's runtime
+// access token so the cloud default can select an OAuth provider whose token
+// lives only in the credential store. Cloud push needs the token itself: the
+// srv has no access to this desktop's credential store.
+func (a *App) materializeCloudAgentProviderKeys(providers []corelib.MaclawLLMProvider) []corelib.MaclawLLMProvider {
+	if len(providers) == 0 {
+		return providers
+	}
+	out := make([]corelib.MaclawLLMProvider, len(providers))
+	copy(out, providers)
+	for i := range out {
+		if !normalizeMaclawLLMAuthTypeKind(out[i].AuthType).IsOAuth() {
+			continue
+		}
+		if key := strings.TrimSpace(a.oauthRuntimeKey(out[i])); key != "" {
+			out[i].Key = key
+		}
+	}
+	return out
 }
 
 func cloudAgentProviderSeesImages(provider corelib.MaclawLLMProvider, model string) bool {
@@ -350,18 +384,30 @@ func (a *App) OpenCloudAgentGrantContext(ctx context.Context, instanceID string)
 	return payload.GrantID, nil
 }
 
-// CloudLLMSet is one cloud instance's custom model choice. Key travels only
-// to the user's own maclawsrv (hub forwards it without storing). The wire
-// fields must ride along: a provider like 智谱编程 is anthropic-protocol and
-// fails every turn when the srv falls back to chat/completions.
+// CloudLLMSet is one cloud instance's custom model choice. Key (and the Kimi
+// Code managed-login pair) travels only to the user's own maclawsrv; hub
+// forwards it without storing. The wire fields must ride along: a provider
+// like 智谱编程 is anthropic-protocol and fails every turn when the srv falls
+// back to chat/completions.
 type CloudLLMSet struct {
-	URL             string `json:"url"`
-	Key             string `json:"key"`
-	Model           string `json:"model"`
-	Label           string `json:"label"`
-	Protocol        string `json:"protocol,omitempty"`
-	WireAPI         string `json:"wire_api,omitempty"`
-	AgentType       string `json:"agent_type,omitempty"`
+	URL       string `json:"url"`
+	Key       string `json:"key"`
+	Model     string `json:"model"`
+	Label     string `json:"label"`
+	Protocol  string `json:"protocol,omitempty"`
+	WireAPI   string `json:"wire_api,omitempty"`
+	AgentType string `json:"agent_type,omitempty"`
+	// AuthType mirrors the desktop provider's auth kind. "oauth" marks a
+	// managed login (Kimi Code and friends): the srv keeps the provider
+	// identity headers on the request and refreshes the access token instead
+	// of treating the pushed key as a static API key.
+	AuthType string `json:"auth_type,omitempty"`
+	// RefreshToken and TokenExpiresAt carry the managed-login pair. The
+	// desktop is the primary refresher and re-pushes fresh pairs through
+	// SetCloudAgentLLMToken; the srv keeps its own rotation only as a
+	// last-resort fallback when no push arrives.
+	RefreshToken    string `json:"refresh_token,omitempty"`
+	TokenExpiresAt  int64  `json:"token_expires_at,omitempty"`
 	ContextLength   int    `json:"context_length,omitempty"`
 	TimeoutSec      int    `json:"timeout_sec,omitempty"`
 	MaxOutputTokens int    `json:"max_output_tokens,omitempty"`
@@ -382,7 +428,37 @@ func (a *App) SetCloudAgentLLM(instanceID string, in CloudLLMSet) (CloudAgentRow
 	}
 	var row CloudAgentRow
 	err := a.remoteControlJSON(http.MethodPost, "/api/v1/cloud-agents/"+url.PathEscape(instanceID)+"/llm", in, &row)
+	if err == nil && strings.TrimSpace(in.Key) != "" &&
+		kimicode.Matches(corelib.MaclawLLMConfig{ProviderName: in.Label, URL: in.URL, AuthType: in.AuthType}) {
+		// The full-set push already carries the pair; record it so the token
+		// sync loop does not deliver the same pair again on its next tick.
+		noteCloudKimiTokenPushed(instanceID, strings.TrimSpace(in.Key))
+	}
 	return row, err
+}
+
+// CloudLLMTokenSet is a managed-login token delivery. Only the token fields
+// travel; the instance keeps its provider, model and wire settings. This is
+// the path the desktop uses to keep cloud Kimi Code turns alive after a local
+// refresh, so the srv never has to rotate the shared refresh token itself.
+type CloudLLMTokenSet struct {
+	Key            string `json:"key"`
+	RefreshToken   string `json:"refresh_token,omitempty"`
+	TokenExpiresAt int64  `json:"token_expires_at,omitempty"`
+}
+
+// SetCloudAgentLLMToken delivers a refreshed managed-login token to one cloud
+// instance. A no-op when the instance is not on that provider (the srv keeps
+// its current key).
+func (a *App) SetCloudAgentLLMToken(instanceID string, in CloudLLMTokenSet) error {
+	instanceID = strings.TrimSpace(instanceID)
+	if instanceID == "" {
+		return errors.New("缺少云端实例")
+	}
+	if strings.TrimSpace(in.Key) == "" {
+		return errors.New("缺少访问令牌")
+	}
+	return a.remoteControlJSON(http.MethodPost, "/api/v1/cloud-agents/"+url.PathEscape(instanceID)+"/llm/token", in, nil)
 }
 
 // ResetCloudAgentLLM returns a cloud instance to the Hub's official model.

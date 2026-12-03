@@ -46,7 +46,7 @@ const desktopSessionOwner = "maclawsrv-desktop"
 // The desktop tool's action vocabulary is one list. Plan and execute advertise
 // that same list. The plan allow-list is only the phase gate: a mutating call
 // stays in the schema and returns the next-step sentence.
-var desktopExecuteActions = []string{"batch", "rich_fill", "speculate", "navigate", "probe", "click", "type", "press", "task_run", "script", "upload", "publish", "skill_list", "skill_run", "cap_list", "cap_skill", "cap_mcp", "app_list", "app_run", "app_open", "install", "screenshot", "deliver", "file_read", "file_write", "file_edit", "file_list", "bash", "open_screen", "job_status", "job_list", "computer", "app_probe", "clipboard_get", "clipboard_set", "window_list", "window", "screen_info", "wait", "verify_state", "wait_until", "request_takeover", "request_scan", "notify_main", "report", "say", "check_inbox", "delegate", "list_assignments", "accept_result", "return_result", "shop_pick", "shop_buy", "shop_readback", "shop_compare_offers", "proxy_mode", "recover", "goal_check", "finish"}
+var desktopExecuteActions = []string{"batch", "rich_fill", "speculate", "navigate", "probe", "click", "type", "press", "task_run", "script", "upload", "publish", "skill_list", "skill_run", "cap_list", "cap_skill", "cap_mcp", "app_list", "app_run", "app_open", "install", "screenshot", "deliver", "file_read", "file_write", "file_edit", "file_list", "bash", "open_screen", "job_status", "job_list", "computer", "app_probe", "clipboard_get", "clipboard_set", "window_list", "window", "screen_info", "wait", "verify_state", "wait_until", "request_takeover", "request_scan", "notify_main", "report", "say", "check_inbox", "delegate", "list_assignments", "accept_result", "return_result", "shop_pick", "shop_buy", "shop_checkout", "shop_submit", "shop_readback", "shop_compare_offers", "proxy_mode", "recover", "goal_check", "finish"}
 
 var desktopPlanActions = []string{"probe", "screenshot", "speculate", "app_list", "file_read", "file_list", "skill_list", "cap_list", "cap_skill", "app_probe", "window_list", "screen_info", "clipboard_get", "wait", "verify_state", "wait_until", "notify_main", "report", "check_inbox", "list_assignments", "shop_readback", "shop_compare_offers", "proxy_mode", "job_status", "job_list", "recover", "goal_check", "finish"}
 
@@ -98,7 +98,7 @@ func (desktopRuntimeModule) Tools(_ context.Context, request agentruntime.TurnRe
 			"Do the work in this turn. Do not stop to ask for another confirmation. At the payment step do not stop and do not write your own payment message: first check on the page that the items, the quantity, the delivery address and the total are right, then click the submit-order or pay control itself — that click is intercepted and the person is asked to confirm with one structured question, so your own explanation only confuses. Never say the step cannot be done, that conditions are not ready, or that the person need not care; if something truly blocks payment (no payment method, a missing address) name that one fact in one short sentence. A cookie notice is accepted in the script. A password, verification code, or payment credential is never collected in this chat or typed by you. Stop and hand the desktop to the person for that step; after they finish, continue from the same page. A page that already says payment/order success or waiting for shipment is a finished purchase state, not a login or verification wall: never hand it back for login again. Before finishing a purchase, call shop_readback on the payment-success or order page and report a compact Markdown table with order id, payment/fulfillment status, delivery address exactly as shown, item title/quantity/price rows, and total. If the page does not show a field, write 未显示 instead of inventing it. After they hand it back, continue the same task on the page that is already open. Do not open another tab of that page. " +
 			"Bots of this user are different instances of the same MaClawSrv user and share this desktop. Other users cannot see it. " +
 			"For web pages use the browser inside that desktop: action=probe once, then action=script. " +
-			"On a shopping search/list page, call action=shop_pick once with query set to the item phrase (for example 饮料 单瓶); it chooses the matching product card and opens it. Do not spend repeated script turns parsing cards. On the product page call action=shop_buy once: it reads the title/price and clicks the buy bar itself (mode=buy_now lands on the order page, add_cart only fills the cart); if it reports unchosen spec groups, click one option text on the page and call shop_buy again. Never write page scripts for 加入购物车 or 立即购买. " +
+			"On a shopping search/list page, call action=shop_pick once with query set to the item phrase (for example 饮料 单瓶); it chooses the matching product card and opens it. Do not spend repeated script turns parsing cards. On the product page call action=shop_buy once: it reads the title/price and clicks the buy bar itself (mode=buy_now lands on the order page, add_cart only fills the cart); if it reports unchosen spec groups, click one option text on the page and call shop_buy again. Never write page scripts for 加入购物车 or 立即购买. When the cart is ready, call action=shop_checkout once; it clicks only 去结算/proceed-to-checkout and stops on the order-review page. Never use shop_buy again after the cart or order page is open, never use a script or batch for settlement, and never go back to the cart once the order-review page exists. On the order-review page verify item, quantity, address and total with one shop_readback, then call action=shop_submit once: it finds and clicks the final 提交订单/pay control itself and the person is asked to confirm — never hunt for that control with probe/click/screenshot refs and never write scripts for it. " +
 			"The script is statements that click, type, select, press, scroll, and waitFor every control that probe listed. Do not probe or click one control per turn. " +
 			"click(\"保存\") or click(\"button.primary\") clicks. type(\"#q\", \"weather\") types. select(\"状态\", \"完成\") chooses an option. press(\"Enter\"), scroll(600), and waitFor(\"下一步\", 3000) stay in that same script. " +
 			"The script must not read cookies, storage, or passwords, and it must not type into a password or card field. " +
@@ -134,7 +134,7 @@ func (desktopRuntimeModule) Tools(_ context.Context, request agentruntime.TurnRe
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"action":             map[string]any{"type": "string", "description": "probe, speculate (safe precheck only: check_login/check_posted/prepare_draft/snapshot_page; stays quiet when nothing useful; never publish/pay/delete), script, upload, skill_list, skill_run, cap_list, cap_skill, cap_mcp, task_run, app_list, app_run, app_open, install, screenshot, navigate, click, type, press, deliver, file_read, file_write, file_edit, file_list, bash, open_screen (start this bot's visible screen only when the task needs a browser, screenshot, window, or clicks; never for ssh, training, compile, or shell-only work), computer, app_probe, clipboard_get, clipboard_set, window_list, window, screen_info, wait, verify_state (assert a window exists, is gone, sits at a frame, or a named control is enabled/selected/holds a value; no model turn), wait_until (block until a window appears or disappears; no model turn while it waits), request_takeover, notify_main, check_inbox, delegate, shop_pick (choose a product card on a shopping search/list page and open it; query=item phrase, index=1-based alternative, prefer=first|sales|cheapest|single), shop_buy (click the product page buy bar once; mode=buy_now|add_cart, default buy_now; reports unchosen spec groups instead of guessing), shop_readback (read-only cart/orders/tracking summary of the current shopping page), or shop_compare_offers (rank offers[] by price+shipping), or proxy_mode (read-only: this desktop's network mode). Posting to a site: prepare the title, body and pictures with bash in this run's own scratch folder ($TMPDIR when set, else /tmp), open the editor, then call action=publish (it uploads, fills, submits and reads back); a publish task follows a fixed plan and refuses steps outside its phase", "enum": desktopExecuteActions},
+				"action":             map[string]any{"type": "string", "description": "probe, speculate (safe precheck only: check_login/check_posted/prepare_draft/snapshot_page; stays quiet when nothing useful; never publish/pay/delete), script, upload, skill_list, skill_run, cap_list, cap_skill, cap_mcp, task_run, app_list, app_run, app_open, install, screenshot, navigate, click, type, press, deliver, file_read, file_write, file_edit, file_list, bash, open_screen (start this bot's visible screen only when the task needs a browser, screenshot, window, or clicks; never for ssh, training, compile, or shell-only work), computer, app_probe, clipboard_get, clipboard_set, window_list, window, screen_info, wait, verify_state (assert a window exists, is gone, sits at a frame, or a named control is enabled/selected/holds a value; no model turn), wait_until (block until a window appears or disappears; no model turn while it waits), request_takeover, notify_main, check_inbox, delegate, shop_pick (choose a product card on a shopping search/list page and open it; query=item phrase, index=1-based alternative, prefer=first|sales|cheapest|single), shop_buy (click the product page buy bar once; mode=buy_now|add_cart, default buy_now; reports unchosen spec groups instead of guessing), shop_checkout (move from the cart to the order-review page once; never submits/pays), shop_submit (click the final submit-order/pay control on the order-review or cashier page once; the person is asked to confirm first), shop_readback (read-only cart/orders/tracking summary of the current shopping page), or shop_compare_offers (rank offers[] by price+shipping), or proxy_mode (read-only: this desktop's network mode). Posting to a site: prepare the title, body and pictures with bash in this run's own scratch folder ($TMPDIR when set, else /tmp), open the editor, then call action=publish (it uploads, fills, submits and reads back); a publish task follows a fixed plan and refuses steps outside its phase", "enum": desktopExecuteActions},
 				"kind":               map[string]any{"type": "string", "description": "notify_main: done, blocked, progress, question, artifact, info, or reply.", "enum": []string{"done", "blocked", "progress", "question", "artifact", "info", "reply"}},
 				"message":            map[string]any{"type": "string", "description": "notify_main: one or two sentences for the main bot."},
 				"target":             map[string]any{"type": "string", "description": "notify_main: empty (the main bot) or another bot's name or id. delegate: the teammate bot's name or id. A partial name or number works (\"5\" or \"5号\" finds \"Bot 5\", \"写作\" finds \"写作助手\"); if several bots fit, or none, the error lists the names: ask the person which one."},
@@ -930,12 +930,30 @@ func operateDesktopBody(ctx context.Context, scope agentruntime.Scope, args map[
 	if err := desktopBlockedByPerson(scope); err != nil {
 		return "", err
 	}
-	if demoskill.Enabled() && action != "screenshot" {
+	if desktopPlanActionAllowed(action) {
+		// Pure observation (probe, shop_readback, screenshot, window_list …)
+		// never disturbs the person on the display: it is CDP eval or a
+		// screen read, not input. It must not wait for them either —
+		// payment verification otherwise deadlocks behind a takeover flag
+		// that never cleared while the success page is already visible
+		// (JD bot1 run_83dbd165, 2026-12-03). The yield call still runs for
+		// its lease/auto-handback notes; its blocking error is dropped.
+		_ = desktopBotYield(ctx, scope)
+	} else if demoskill.Enabled() && action != "screenshot" {
 		if note, err := desktopWaitForPerson(ctx, scope); err != nil || note != "" {
 			return note, err
 		}
 	} else if err := desktopBotYield(ctx, scope); err != nil {
 		return "", err
+	}
+	// The payment boundary is evaluated once per round here, not inside the
+	// commit gate: the gate only runs for browser/app actions, and a model
+	// that falls into a bash OCR loop otherwise idles on the cashier page
+	// with money one click away and the person never told (JD bot3
+	// run_96cc4efd, 2026-12-03). Reads only the already-attached browser;
+	// it never attaches or raises Chromium for a shell round.
+	if ask, hold := desktopProactivePaymentHold(ctx, scope); hold {
+		return desktopCheckoutPause(scope, ask)
 	}
 	if action == "navigate" && desktopArg(args, "url") == "" {
 		return "", fmt.Errorf("desktop navigate requires url")
@@ -993,6 +1011,9 @@ func operateDesktopBody(ctx context.Context, scope agentruntime.Scope, args map[
 		// OpenGL (snake task: a 214-byte black PNG). The screenshot action
 		// raises that window and crops the composited root.
 		if err := desktopRefuseWindowPixmap(desktopArg(args, "command")); err != nil {
+			return "", err
+		}
+		if err := desktopRefuseInputInjection(desktopArg(args, "command")); err != nil {
 			return "", err
 		}
 	}
@@ -1340,7 +1361,7 @@ func operateDesktopBody(ctx context.Context, scope agentruntime.Scope, args map[
 	// Extra copies of the same URL hide the control the next click needs.
 	// Close them before this step reads or changes the page.
 	switch action {
-	case "navigate", "probe", "task_run", "script", "skill_run", "shop_pick":
+	case "navigate", "probe", "task_run", "script", "skill_run", "shop_pick", "shop_checkout", "shop_submit":
 		_ = session.PruneDuplicatePages()
 	}
 	// Same rule after attach. A type that names a ref is decided by that
@@ -1475,6 +1496,31 @@ func operateDesktopBody(ctx context.Context, scope agentruntime.Scope, args map[
 		if buy.Clicked != "" || buy.NeedSpec || len(buy.Found) > 0 {
 			text = strings.TrimSpace(desktopShopBuyText(buy) + "\n" + text)
 		}
+	case "shop_checkout":
+		defer beginDesktopActivity(scope.RunID, "正在进入结算")()
+		if text = desktopPaymentBuyRefusal(scope); text != "" {
+			break
+		}
+		result, checkout, callErr := session.ShopCheckout()
+		if callErr != nil || result != nil {
+			// ShopCheckout reports through ShopCheckoutResult and returns a nil
+			// action result on success, like shop_buy.
+			text, err = desktopActionText(scope, result, callErr)
+		}
+		if checkout.Clicked != "" || checkout.State != "" || len(checkout.Found) > 0 {
+			text = strings.TrimSpace(desktopShopCheckoutText(checkout) + "\n" + text)
+		}
+	case "shop_submit":
+		defer beginDesktopActivity(scope.RunID, "正在提交订单")()
+		result, submit, callErr := session.ShopSubmit()
+		if callErr != nil || result != nil {
+			// ShopSubmit reports through ShopSubmitResult and returns a nil
+			// action result on success, like shop_checkout.
+			text, err = desktopActionText(scope, result, callErr)
+		}
+		if submit.Clicked != "" || submit.State != "" || len(submit.Found) > 0 {
+			text = strings.TrimSpace(desktopShopSubmitText(submit) + "\n" + text)
+		}
 	case "shop_readback":
 		defer beginDesktopActivity(scope.RunID, "正在查看")()
 		text, err = desktopShopReadback(scope, session)
@@ -1594,7 +1640,7 @@ var desktopReadPageFlags = func(session *browser.BrowserAgentSession) (browser.B
 // site may be opened, this site may not.
 func desktopNeedsClearPage(action string) bool {
 	switch action {
-	case "click", "type", "press", "script", "skill_run", "task_run", "upload", "publish", "shop_pick", "shop_buy":
+	case "click", "type", "press", "script", "skill_run", "task_run", "upload", "publish", "shop_pick", "shop_buy", "shop_checkout", "shop_submit":
 		return true
 	default:
 		return false
@@ -1921,7 +1967,7 @@ func desktopReplyLead(request agentruntime.TurnRequest) string {
 const desktopReplyShape = "Start with the conclusion in one sentence; then, only if the person has something to do (approve, sign in, rebuild, check a result), say exactly that in one line. " +
 	"When the reply has separate things to say (a result, then a caveat, then a question), put each in its own short message by separating them with a line that contains only ---; never more than four. " +
 	"Write links, commit ids and file paths plainly (a bare URL, a short commit hash, an absolute path), not inside prose like 点这里; the chat turns them into clickable cards. " +
-	"When you need the person to choose, call ask_user with the question and two to four short options instead of writing a long question; their tap comes back as their reply. " +
+	"When you need the person to choose, call ask_user with the question and two to four short options instead of writing a long question; their tap comes back as their reply. Never say you already asked, notified, or confirmed with the person unless that real prompt or reply exists in the task; if the choice is still needed, ask now instead of narrating that you asked. " +
 	"End the turn with action=finish: outcome is done, ask_user, or failed. text is the only sentence the person sees. note is for you and is never shown. outcome=ask_user counts only when this turn called the ask_user tool. A turn that stops without finish outcome=done is not done. " +
 	"Say a file is attached only when action=deliver succeeded in this turn; otherwise give its path. "
 

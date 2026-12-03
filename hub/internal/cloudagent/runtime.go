@@ -640,6 +640,33 @@ func (s *Service) SetCustomLLM(ctx context.Context, tenantID, userID, id string,
 	return s.Get(ctx, inst.TenantID, inst.OwnerUserID, inst.ID)
 }
 
+// SetCustomLLMToken delivers a desktop-refreshed managed-login token to the
+// instance's srv. Hub stores nothing and updates no mode/label/model, so a
+// token refresh cannot change the instance's provider choice.
+func (s *Service) SetCustomLLMToken(ctx context.Context, tenantID, userID, id string, in CustomLLMToken) (Instance, error) {
+	inst, err := s.getOwned(ctx, tenantID, userID, id)
+	if err != nil {
+		return Instance{}, err
+	}
+	if strings.TrimSpace(in.Key) == "" {
+		return Instance{}, failInvalid("缺少访问令牌")
+	}
+	if inst.LLMMode != LLMCustom {
+		return Instance{}, failInvalid("实例没有使用自定义模型")
+	}
+	if in.TokenExpiresAt < 0 {
+		in.TokenExpiresAt = 0
+	}
+	conn, err := s.srvConnForNode(ctx, inst.TenantID, inst.SrvNodeID)
+	if err != nil {
+		return Instance{}, failOffline()
+	}
+	if _, err := s.disp.call(ctx, http.MethodPut, conn, "/api/v1/cloud-agents/"+url.PathEscape(inst.ID)+"/llm/token", in); err != nil {
+		return Instance{}, failOffline()
+	}
+	return s.Get(ctx, inst.TenantID, inst.OwnerUserID, inst.ID)
+}
+
 // IsHubLLMURL reports a URL whose host is this Hub and whose path is the official LLM API.
 func IsHubLLMURL(raw string, hosts []string) bool {
 	parsed, err := url.Parse(strings.TrimSpace(raw))

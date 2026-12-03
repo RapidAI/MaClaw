@@ -22,10 +22,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/RapidAI/CodeClaw/corelib/codesearch"
 	"github.com/RapidAI/CodeClaw/corelib/knowledge"
 	"github.com/RapidAI/CodeClaw/corelib/tool"
 )
@@ -7208,8 +7210,14 @@ func runLocalNavigationTextFallback(ctx context.Context, root, operation, query 
 		}
 	}
 	rg := "rg"
-	if _, err := exec.LookPath(rg); err != nil {
-		return "", "", fmt.Errorf("code navigation unavailable: codegraph produced no result and rg is not installed")
+	if _, err := navigationRipgrepPath(); err != nil {
+		// Windows installs commonly have neither codegraph nor ripgrep. The
+		// coding turn keeps the in-process code index warm, so answer the same
+		// query from it instead of failing every navigation of the turn.
+		if text, ok := runLocalCodeSearchFallback(ctx, root, query); ok {
+			return "codesearch", text, nil
+		}
+		return "", "", fmt.Errorf("code navigation unavailable: codegraph produced no result, rg is not installed, and the in-process search found nothing")
 	}
 	pattern := navigationFallbackPattern(operation, query)
 	cmd := exec.CommandContext(ctx, rg, "-n", "--no-heading", "--color", "never", "-m", "80", pattern, ".")
@@ -7220,6 +7228,57 @@ func runLocalNavigationTextFallback(ctx context.Context, root, operation, query 
 		return "ripgrep", "", fmt.Errorf("no navigation matches for %q", query)
 	}
 	return "ripgrep", string(data), nil
+}
+
+// navigationRipgrepPath is the ripgrep lookup with a seam, so the fallback
+// tests are deterministic on machines that do have ripgrep installed.
+var navigationRipgrepPath = func() (string, error) {
+	return exec.LookPath("rg")
+}
+
+// runLocalCodeSearchFallback ranks chunks from the in-process code index. It
+// is the ripgrep substitute when this host has no rg binary: same project
+// scope and query, no shell. The result names the backend so the model knows
+// these are snippets, not a source read.
+func runLocalCodeSearchFallback(ctx context.Context, root, query string) (string, bool) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return "", false
+		}
+	}
+	query = strings.TrimSpace(query)
+	root = strings.TrimSpace(root)
+	if query == "" || root == "" {
+		return "", false
+	}
+	res := codesearch.Search(codesearch.Request{
+		Root:  root,
+		Query: query,
+		TopK:  8,
+		// The index is warmed when the coding turn starts, so this window
+		// usually buys nothing. A cold build that cannot finish here must not
+		// block the tool call (a large repo can take minutes): answer with a
+		// retry hint and let the background build finish.
+		Wait: 2 * time.Second,
+	})
+	if res.Freshness == "warming" {
+		return "in-process code index is still building (ripgrep is not installed); retry this navigation in a few seconds, or use list_directory / read_file meanwhile", true
+	}
+	if len(res.Hits) == 0 {
+		return "", false
+	}
+	var b strings.Builder
+	b.WriteString("in-process code search (ripgrep is not installed); ranked snippets, not a full source read:\n")
+	for _, hit := range res.Hits {
+		fmt.Fprintf(&b, "\n%s:%d-%d", filepath.ToSlash(hit.Path), hit.StartLine, hit.EndLine)
+		if hit.Symbol != "" {
+			b.WriteString("  " + hit.Symbol)
+		}
+		b.WriteString("\n")
+		b.WriteString(strings.TrimRight(hit.Snippet, "\n"))
+		b.WriteString("\n")
+	}
+	return b.String(), true
 }
 
 func navigationFallbackPattern(operation, query string) string {
@@ -7750,6 +7809,8 @@ func remoteCodeNavigationCommand(operation, query, question, file string, line, 
 var (
 	codegraphBootstrapMu        sync.Mutex
 	codegraphInstallFailed      bool
+	codegraphInstallBusy        bool
+	codegraphInstallRetryAt     time.Time
 	codegraphIndexMu            sync.Mutex
 	codegraphIndexLocks         = map[string]*sync.Mutex{}
 	codegraphIndexBuilding      = map[string]bool{}
@@ -7757,7 +7818,36 @@ var (
 	remoteCodegraphBootstrapTry sync.Map
 )
 
-const remoteCodegraphBootstrapRunning = "running"
+const (
+	remoteCodegraphBootstrapRunning = "running"
+
+	// codegraphInstallBudget bounds one background npm install. A registry
+	// that never answers must not leave the install goroutine running forever.
+	codegraphInstallBudget = 2 * time.Minute
+	// codegraphInstallCooldown keeps a timed-out background install from
+	// starting again on the next navigation call. The binary is an
+	// optimization: the fallback answers while the install is not there.
+	codegraphInstallCooldown = 10 * time.Minute
+)
+
+// codegraphInstallCommand runs the one global npm install. A test seam: the
+// install-state tests never run npm on the developer's machine.
+var codegraphInstallCommand = func(ctx context.Context, npmBin string) (string, error) {
+	return runCodegraphCommand(ctx, npmBin, "", "install", "-g", codegraphNPMPackage)
+}
+
+// codegraphBinaryOnDisk is lookCodegraphBinary with a seam, so install-state
+// tests do not depend on the tools installed on this machine.
+var codegraphBinaryOnDisk = lookCodegraphBinary
+
+// codegraphNPMOnPath is the npm lookup with a seam, so install-state tests do
+// not depend on this machine's PATH.
+var codegraphNPMOnPath = func() string { return lookExecutable("npm", "npm.cmd") }
+
+// codegraphInstallSpawnAllowed keeps a test binary from installing a package
+// globally on the developer's machine. Tests replace it to exercise the
+// scheduling path.
+var codegraphInstallSpawnAllowed = func() bool { return !testing.Testing() }
 
 // claimRemoteCodegraphBootstrap lets the first writable call install and
 // init. release(false) drops the claim when the remote command never ran.
@@ -7819,53 +7909,101 @@ func lookExecutable(names ...string) string {
 	return ""
 }
 
-// ensureLocalCodegraphBinary installs @colbymchenry/codegraph when the command
-// is missing and npm is available. A hard failure is not repeated. A timeout
-// stops the npm process tree and can be retried; npm.cmd's node child would
-// otherwise keep the install lock.
+// ensureLocalCodegraphBinary returns the codegraph command, starting one
+// background npm install when it is missing. A global install is an
+// opportunistic optimization: it must never hold a foreground tool call for
+// its full timeout (npm has been observed stalling past 100s on a registry
+// that never answers), so this call answers "" and the navigation fallback
+// runs instead. The next call finds the binary once npm finishes. A hard npm
+// failure is final; a timed-out attempt cools down before another start.
 func ensureLocalCodegraphBinary() string {
-	if bin := lookCodegraphBinary(); bin != "" {
+	if bin := codegraphBinaryOnDisk(); bin != "" {
 		return bin
 	}
-	codegraphBootstrapMu.Lock()
-	defer codegraphBootstrapMu.Unlock()
-	if bin := lookCodegraphBinary(); bin != "" {
-		return bin
-	}
-	npmBin := lookExecutable("npm", "npm.cmd")
+	npmBin := codegraphNPMOnPath()
 	if npmBin != "" {
 		if bin := codegraphBinaryBesideNPM(npmBin); bin != "" {
 			return bin
 		}
 	}
-	if codegraphInstallFailed {
+	codegraphBootstrapMu.Lock()
+	started := codegraphScheduleInstallLocked(npmBin)
+	codegraphBootstrapMu.Unlock()
+	if started {
+		go codegraphRunBackgroundInstall(npmBin)
 		return ""
 	}
-	if npmBin == "" {
-		codegraphInstallFailed = true
-		log.Printf("[codegraph] install skipped: npm is not installed")
-		return ""
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-	defer cancel()
-	out, err := runCodegraphCommand(ctx, npmBin, "", "install", "-g", codegraphNPMPackage)
-	if bin := lookCodegraphBinary(); bin != "" {
+	// A concurrent install may have finished between the lookup and the lock.
+	if bin := codegraphBinaryOnDisk(); bin != "" {
 		return bin
 	}
-	if bin := codegraphBinaryBesideNPM(npmBin); bin != "" {
-		return bin
-	}
-	if codegraphInstallFailureIsFinal(ctx.Err()) {
-		codegraphInstallFailed = true
-		log.Printf("[codegraph] npm install -g %s failed: %v %s", codegraphNPMPackage, err, compactCodingSubAgentLogText(out, 400))
-	} else {
-		log.Printf("[codegraph] npm install -g %s timed out; process tree stopped so the next call can retry: %s", codegraphNPMPackage, compactCodingSubAgentLogText(out, 200))
+	if npmBin != "" {
+		if bin := codegraphBinaryBesideNPM(npmBin); bin != "" {
+			return bin
+		}
 	}
 	return ""
 }
 
+// codegraphScheduleInstallLocked decides whether this call starts the single
+// background install. The caller holds codegraphBootstrapMu. A missing npm is
+// a final failure; a timed-out attempt waits out the cooldown.
+func codegraphScheduleInstallLocked(npmBin string) bool {
+	if codegraphInstallFailed || codegraphInstallBusy {
+		return false
+	}
+	if npmBin == "" {
+		codegraphInstallFailed = true
+		log.Printf("[codegraph] install skipped: npm is not installed")
+		return false
+	}
+	if !codegraphInstallSpawnAllowed() {
+		return false
+	}
+	if !codegraphInstallRetryAt.IsZero() && time.Now().Before(codegraphInstallRetryAt) {
+		return false
+	}
+	codegraphInstallBusy = true
+	return true
+}
+
+// codegraphRunBackgroundInstall runs the one global npm install and records
+// the outcome. It is not tied to the turn that started it: a slow or failed
+// install only ever costs a later call a fallback answer.
+func codegraphRunBackgroundInstall(npmBin string) {
+	ctx, cancel := context.WithTimeout(context.Background(), codegraphInstallBudget)
+	defer cancel()
+	out, err := codegraphInstallCommand(ctx, npmBin)
+	bin := codegraphBinaryOnDisk()
+	if bin == "" {
+		bin = codegraphBinaryBesideNPM(npmBin)
+	}
+	codegraphFinishBackgroundInstall(bin, out, err, ctx.Err())
+}
+
+// codegraphFinishBackgroundInstall records one finished background attempt.
+func codegraphFinishBackgroundInstall(bin, out string, err, ctxErr error) {
+	codegraphBootstrapMu.Lock()
+	defer codegraphBootstrapMu.Unlock()
+	codegraphInstallBusy = false
+	if bin != "" {
+		codegraphInstallRetryAt = time.Time{}
+		log.Printf("[codegraph] npm install -g %s ready: %s", codegraphNPMPackage, bin)
+		return
+	}
+	if codegraphInstallFailureIsFinal(ctxErr) {
+		codegraphInstallFailed = true
+		log.Printf("[codegraph] npm install -g %s failed: %v %s", codegraphNPMPackage, err, compactCodingSubAgentLogText(out, 400))
+		return
+	}
+	codegraphInstallRetryAt = time.Now().Add(codegraphInstallCooldown)
+	log.Printf("[codegraph] npm install -g %s timed out after %s; process tree stopped, next background attempt after %s: %s",
+		codegraphNPMPackage, codegraphInstallBudget, codegraphInstallRetryAt.Format(time.RFC3339), compactCodingSubAgentLogText(out, 200))
+}
+
 // codegraphInstallFailureIsFinal reports a finished npm error. A deadline
-// means the install was interrupted and the next navigation call may try again.
+// means the install was interrupted; a later call may start it again after the
+// cooldown.
 func codegraphInstallFailureIsFinal(ctxErr error) bool {
 	return !errors.Is(ctxErr, context.DeadlineExceeded)
 }

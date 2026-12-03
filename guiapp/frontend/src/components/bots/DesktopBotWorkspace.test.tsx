@@ -900,6 +900,31 @@ describe('DesktopBotWorkspace', () => {
         expect(screen.queryByTestId('desktop-bot-take-computer')).toBeNull();
     });
 
+    it('does not offer the same computer handoff again after the person hands it back', async () => {
+        localStorage.setItem('maclaw.desktopBotMessages.v1', JSON.stringify({
+            alice: {
+                bot_1: [{
+                    id: 'm-pay',
+                    role: 'assistant',
+                    content: '这一步是支付。请先点「接管电脑」，在这个桌面的浏览器里核对订单和金额并完成支付。',
+                    handoffUrl: 'http://hub.example/api/v1/desktop-handoff/abc/vnc.html?autoconnect=1',
+                    userControl: true,
+                    attentionReason: 'payment_confirm',
+                }],
+            },
+        }));
+        listBots.mockResolvedValue([{ id: 'bot_1', title: '值班', description: '晚上', instance_id: 'inst_1' }]);
+        watchBot.mockResolvedValue({ novnc_url: 'http://hub.example/api/v1/desktop-handoff/abc/vnc.html?autoconnect=1', user_control: true, attention_reason: 'payment_confirm' });
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('值班'));
+        fireEvent.click(await screen.findByTestId('desktop-bot-take-computer'));
+        fireEvent.click(await screen.findByTestId('desktop-bot-handback'));
+        await waitFor(() => expect(handBack).toHaveBeenCalledWith('bot_1'));
+        await waitFor(() => expect(screen.queryByTestId('desktop-bot-take-computer')).toBeNull());
+        const stored = JSON.parse(localStorage.getItem('maclaw.desktopBotMessages.v1') || '{}') as Record<string, Record<string, Array<{ handoffResolved?: boolean }>>>;
+        expect(stored.alice.bot_1[0].handoffResolved).toBe(true);
+    });
+
     it('stays view-only when another device already holds this bot screen', async () => {
         localStorage.setItem('maclaw.desktopBotMessages.v1', JSON.stringify({
             alice: {
@@ -4476,6 +4501,9 @@ describe('DesktopBotWorkspace', () => {
         watchBot.mockResolvedValue({ novnc_url: '', user_control: false, desktop_mode: 'isolated', desktop_state: 'running', desktop_type: 'android_phone' });
         androidFrame.mockResolvedValue({ desktop_state: 'running', desktop_type: 'android_phone', device_name: '手机', orientation_name: '竖屏', width: 1080, height: 2400, image_base64: 'aGVsbG8=', mime: 'image/png' });
         renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        // The list row names the bot's own device, never a generic 电脑.
+        expect((await screen.findByTestId('desktop-bot-mode-bot_phone')).textContent).toBe('手机·独立');
+        expect(screen.getByTestId('desktop-bot-mode-bot_linux').textContent).toBe('电脑·共用');
         fireEvent.click(await screen.findByText('LinuxBot'));
         fireEvent.click(await screen.findByTestId('desktop-bot-open-desktop'));
         expect(screen.getByTestId('desktop-bot-tab-computer').textContent).toBe('电脑');
@@ -4493,6 +4521,91 @@ describe('DesktopBotWorkspace', () => {
         expect(androidFrame).toHaveBeenCalledWith('bot_phone');
         expect(screen.getByText('1080×2400')).toBeTruthy();
         expect(document.querySelector('.desktop-bot-android__chip')?.textContent).toBe('手机');
+    });
+
+    it('renders the device default, not the saved pre-device computer default', async () => {
+        // Bots created before a bot could be a phone or tablet carry the
+        // computer default description; the list says what the bot is now.
+        listBots.mockResolvedValue([
+            { id: 'bot_phone', title: '手机Bot', description: '远程电脑上的7x24小时数字助理。', instance_id: 'inst_p', desktop_mode: 'isolated', desktop_type: 'android_phone' },
+            { id: 'bot_custom', title: '自定义', description: '帮我盯着报价', instance_id: 'inst_c', desktop_mode: 'isolated', desktop_type: 'android_phone' },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        const row = await screen.findByTestId('desktop-bot-bot_phone');
+        expect(row.textContent).toContain('远程手机上的7x24小时数字助理。');
+        expect(row.textContent).not.toContain('远程电脑上的');
+        // A description the person wrote is left as written.
+        expect(screen.getByTestId('desktop-bot-bot_custom').textContent).toContain('帮我盯着报价');
+        fireEvent.click(await screen.findByText('手机Bot'));
+        fireEvent.click(await screen.findByTestId('desktop-bot-open-desktop'));
+        expect(screen.getByTestId('desktop-bot-panel').textContent).toContain('远程手机上的7x24小时数字助理。');
+    });
+
+    it('reads 平板 for a tablet bot and draws the tablet sleep scene with tablet copy', async () => {
+        // A wake that never answers keeps the 正在唤醒 status up for the assertions.
+        wakeBot.mockImplementation(() => new Promise(() => { /* pending */ }));
+        listBots.mockResolvedValue([
+            { id: 'bot_tab', title: '平板Bot', description: '', instance_id: 'inst_t', desktop_mode: 'isolated', desktop_type: 'android_tablet' },
+        ]);
+        getScreen.mockResolvedValue({ novnc_url: '', user_control: false, desktop_mode: 'isolated' });
+        watchBot.mockResolvedValue({ novnc_url: '', user_control: false, desktop_mode: 'isolated', desktop_state: 'asleep', desktop_type: 'android_tablet' });
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        expect((await screen.findByTestId('desktop-bot-mode-bot_tab')).textContent).toBe('平板·独立');
+        fireEvent.click(await screen.findByText('平板Bot'));
+        // The onboarding card speaks of the device, not the generic 电脑.
+        expect(await screen.findByText('帮我操作平板完成任务（网页、文件、资料整理都行）')).toBeTruthy();
+        fireEvent.click(await screen.findByTestId('desktop-bot-open-desktop'));
+        expect(screen.getByTestId('desktop-bot-tab-computer').textContent).toBe('平板');
+        // The panel copy follows the device, not the generic 电脑.
+        expect(screen.getByTestId('desktop-bot-panel').textContent).toContain('远程平板上的7x24小时数字助理。');
+        expect((await screen.findByTestId('desktop-bot-asleep-label')).textContent).toBe('屏幕在休眠');
+        expect(document.querySelector('.desktop-bot-sleep__art--tablet')).toBeTruthy();
+        expect(document.querySelector('.desktop-bot-sleep__art--phone')).toBeNull();
+        expect(document.querySelector('.desktop-bot-sleep__machine rect')).toBeTruthy();
+        expect(document.querySelector('.desktop-bot-sleep__deck')).toBeNull();
+        fireEvent.click(screen.getByTestId('desktop-bot-wake'));
+        expect((await screen.findByTestId('desktop-bot-waking')).textContent).toBe('正在唤醒平板…');
+        // The details tab notes follow the device word too.
+        fireEvent.click(screen.getByTestId('desktop-bot-tab-details'));
+        expect(screen.getByTestId('desktop-bot-details').textContent).toContain('MBot为24小时驻守远程平板上的数字助理。');
+        const placeField = screen.getByTestId('desktop-bot-computer-place').closest('.desktop-bot-panel__field');
+        expect(placeField?.querySelector('dt')?.textContent).toBe('平板');
+        // The desktopd connection sheet names the device, not a computer.
+        expect(screen.getByTestId('desktop-bot-desktopd-mode').textContent).toBe('平板·独立');
+    });
+
+    it('draws the phone sleep scene with phone copy when a phone bot is asleep', async () => {
+        wakeBot.mockImplementation(() => new Promise(() => { /* pending */ }));
+        listBots.mockResolvedValue([
+            { id: 'bot_p', title: '手机Bot', description: '', instance_id: 'inst_p', desktop_mode: 'isolated', desktop_type: 'android_phone' },
+        ]);
+        getScreen.mockResolvedValue({ novnc_url: '', user_control: false, desktop_mode: 'isolated' });
+        watchBot.mockResolvedValue({ novnc_url: '', user_control: false, desktop_mode: 'isolated', desktop_state: 'asleep', desktop_type: 'android_phone' });
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('手机Bot'));
+        fireEvent.click(await screen.findByTestId('desktop-bot-open-desktop'));
+        expect(screen.getByTestId('desktop-bot-tab-computer').textContent).toBe('手机');
+        expect((await screen.findByTestId('desktop-bot-asleep-label')).textContent).toBe('屏幕在休眠');
+        expect(document.querySelector('.desktop-bot-sleep__art--phone')).toBeTruthy();
+        expect(document.querySelector('.desktop-bot-sleep__art--tablet')).toBeNull();
+        fireEvent.click(screen.getByTestId('desktop-bot-wake'));
+        expect((await screen.findByTestId('desktop-bot-waking')).textContent).toBe('正在唤醒手机…');
+    });
+
+    it('keeps the computer sleep scene and 桌面在休眠 for a linux bot', async () => {
+        wakeBot.mockImplementation(() => new Promise(() => { /* pending */ }));
+        listBots.mockResolvedValue([{ id: 'bot_1', title: '值班', description: '', instance_id: 'inst_1', desktop_mode: 'shared' }]);
+        getScreen.mockResolvedValue({ novnc_url: 'http://hub.example/stale/vnc.html', user_control: false, desktop_mode: 'shared' });
+        watchBot.mockResolvedValue({ novnc_url: 'http://hub.example/stale/vnc.html', user_control: false, code: 'DESKTOP_ASLEEP', desktop_mode: 'shared' });
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('值班'));
+        fireEvent.click(await screen.findByTestId('desktop-bot-open-desktop'));
+        expect((await screen.findByTestId('desktop-bot-asleep-label')).textContent).toBe('桌面在休眠');
+        expect(document.querySelector('.desktop-bot-sleep__art--tablet')).toBeNull();
+        expect(document.querySelector('.desktop-bot-sleep__art--phone')).toBeNull();
+        expect(document.querySelector('.desktop-bot-sleep__deck')).toBeTruthy();
+        fireEvent.click(screen.getByTestId('desktop-bot-wake'));
+        expect((await screen.findByTestId('desktop-bot-waking')).textContent).toBe('正在唤醒电脑…');
     });
 
     it('does not offer to take over the computer of a bot that has none', async () => {

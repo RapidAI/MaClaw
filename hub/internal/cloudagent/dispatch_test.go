@@ -342,9 +342,36 @@ func TestDispatchUsesLoopbackAdminSecretOnly(t *testing.T) {
 	if llm.Code != http.StatusBadRequest {
 		t.Fatalf("hub llm url: %d %s", llm.Code, llm.Body.String())
 	}
-	custom := call(mux, http.MethodPost, "/api/v1/cloud-agents/"+id+"/llm", CustomLLM{URL: "https://llm.example/v1", Key: "sk-custom", Model: "demo"})
+	custom := call(mux, http.MethodPost, "/api/v1/cloud-agents/"+id+"/llm", CustomLLM{
+		URL: "https://llm.example/v1", Key: "sk-custom", Model: "demo",
+		AuthType: "oauth", RefreshToken: "refresh-custom", TokenExpiresAt: 4102444800,
+	})
 	if custom.Code != http.StatusOK || strings.Contains(custom.Body.String(), "sk-custom") {
 		t.Fatalf("custom llm: %d %s", custom.Code, custom.Body.String())
+	}
+	mu.Lock()
+	forwardedLLM := lastBody
+	mu.Unlock()
+	for _, want := range []string{`"auth_type":"oauth"`, `"refresh_token":"refresh-custom"`, `"token_expires_at":4102444800`} {
+		if !strings.Contains(forwardedLLM, want) {
+			t.Fatalf("managed login field %s dropped: %s", want, forwardedLLM)
+		}
+	}
+	// The desktop-delivered refresh keeps the provider choice: only the token
+	// fields travel, and the Hub reply never echoes the secret.
+	tokenPush := call(mux, http.MethodPost, "/api/v1/cloud-agents/"+id+"/llm/token", CustomLLMToken{
+		Key: "fresh-token", RefreshToken: "fresh-refresh", TokenExpiresAt: 4102444800,
+	})
+	if tokenPush.Code != http.StatusOK || strings.Contains(tokenPush.Body.String(), "fresh-token") {
+		t.Fatalf("llm token: %d %s", tokenPush.Code, tokenPush.Body.String())
+	}
+	mu.Lock()
+	forwardedToken := lastBody
+	mu.Unlock()
+	for _, want := range []string{`"key":"fresh-token"`, `"refresh_token":"fresh-refresh"`, `"token_expires_at":4102444800`} {
+		if !strings.Contains(forwardedToken, want) {
+			t.Fatalf("token delivery field %s dropped: %s", want, forwardedToken)
+		}
 	}
 	var mode string
 	if err := db.QueryRow(`SELECT llm_mode FROM cloud_agents WHERE id = ?`, id).Scan(&mode); err != nil || mode != LLMCustom {

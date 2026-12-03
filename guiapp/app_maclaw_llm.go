@@ -4013,8 +4013,10 @@ func (a *App) ensureOAuthTokenForProviderMaybeForce(ctx context.Context, provide
 				}
 				return a.ensureOAuthTokenViaStore(p, i)
 			}
-			// Fallback path: legacy config.json-based refresh
-			if kimicode.IsProviderName(p.Name) && (force || oauth.NeedsRefresh(p)) {
+			// Fallback path: legacy config.json-based refresh. Endpoint match
+			// covers a custom row pointed at the coding API, which the srv and
+			// the cloud token sync also treat as a managed Kimi Code login.
+			if kimicode.Matches(corelib.MaclawLLMConfig{ProviderName: p.Name, URL: p.URL, AuthType: p.AuthType}) && (force || oauth.NeedsRefresh(p)) {
 				if strings.TrimSpace(p.RefreshToken) == "" {
 					if force && !oauth.NeedsRefresh(p) {
 						return nil
@@ -4026,7 +4028,11 @@ func (a *App) ensureOAuthTokenForProviderMaybeForce(ctx context.Context, provide
 					return fmt.Errorf("token refresh failed: %w", err)
 				}
 				data.Providers[i] = oauth.ApplyTokenResult(p, kimiCodeTokenResult(token))
-				return a.SaveMaclawLLMProviders(data.Providers, data.Current)
+				if err := a.SaveMaclawLLMProviders(data.Providers, data.Current); err != nil {
+					return err
+				}
+				a.kickCloudKimiTokenSync()
+				return nil
 			}
 			if isXAIGrokOAuthProvider(p) && (force || oauth.NeedsRefresh(p)) {
 				if p.RefreshToken == "" {
@@ -8073,7 +8079,7 @@ func (a *App) isKimiCodeOAuthModelFetch(endpoint, apiKey string) bool {
 		return false
 	}
 	for _, provider := range a.GetMaclawLLMProviders().Providers {
-		if !kimicode.IsProviderName(provider.Name) || !normalizeMaclawLLMAuthTypeKind(provider.AuthType).IsOAuth() ||
+		if !kimicode.Matches(corelib.MaclawLLMConfig{ProviderName: provider.Name, URL: provider.URL, AuthType: provider.AuthType}) ||
 			!urlsMatchForModelFetch(provider.URL, endpoint) {
 			continue
 		}

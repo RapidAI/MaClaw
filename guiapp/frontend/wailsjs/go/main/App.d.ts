@@ -3535,8 +3535,9 @@ export function DeleteCloudAgent(arg1:string):Promise<void>;
 
 export function ListCloudAgents():Promise<{ instances: Array<{ id: string; name: string; kind: string; status: string; last_turn_status?: string; last_turn_request_id?: string; runtime_status?: string; llm_mode: string; llm_label?: string; llm_model?: string }>; enabled: boolean }>;
 
-export function SetCloudAgentLLM(arg1:string, arg2:{ url: string; key: string; model: string; label: string; protocol?: string; wire_api?: string; agent_type?: string; context_length?: number; timeout_sec?: number; max_output_tokens?: number }):Promise<{ id: string; name: string; kind: string; status: string; runtime_status?: string; llm_mode: string; llm_label?: string; llm_model?: string }>;
+export function SetCloudAgentLLM(arg1:string, arg2:{ url: string; key: string; model: string; label: string; protocol?: string; wire_api?: string; agent_type?: string; auth_type?: string; refresh_token?: string; token_expires_at?: number; context_length?: number; timeout_sec?: number; max_output_tokens?: number }):Promise<{ id: string; name: string; kind: string; status: string; runtime_status?: string; llm_mode: string; llm_label?: string; llm_model?: string }>;
 
+export function SetCloudAgentLLMToken(arg1:string, arg2:{ key: string; refresh_token?: string; token_expires_at?: number }):Promise<void>;
 export function ResetCloudAgentLLM(arg1:string):Promise<{ id: string; name: string; kind: string; status: string; runtime_status?: string; llm_mode: string; llm_label?: string; llm_model?: string }>;
 
 export function RenameCloudAgent(arg1:string, arg2:string):Promise<{ id: string; name: string; kind: string; status: string; runtime_status?: string; llm_mode: string; llm_label?: string; llm_model?: string }>;

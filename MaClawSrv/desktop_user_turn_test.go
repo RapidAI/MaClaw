@@ -255,3 +255,28 @@ func TestWindowPixmapBashIsRefused(t *testing.T) {
 		}
 	}
 }
+
+func TestDesktopBashInputInjectionIsRefused(t *testing.T) {
+	for _, cmd := range []string{
+		"xdotool click 1",
+		"xdotool key Return",
+		"sudo ydotool click 1",
+		"wtype hello",
+		"xte 'mouseclick 1'",
+		"echo ok; xdotool click 1",
+	} {
+		if err := desktopRefuseInputInjection(cmd); err == nil {
+			t.Fatalf("%q was not refused", cmd)
+		}
+	}
+	for _, cmd := range []string{
+		"xdotool getactivewindow",
+		"xdotool search --name chrome",
+		"echo hello",
+		"xdotool mousemove 100 200",
+	} {
+		if err := desktopRefuseInputInjection(cmd); err != nil {
+			t.Fatalf("%q refused: %v", cmd, err)
+		}
+	}
+}

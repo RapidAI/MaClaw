@@ -315,7 +315,7 @@ func base64EncodeTestString(s string) string {
 	return base64.StdEncoding.EncodeToString([]byte(s))
 }
 
-func TestVisibleOrderCommitControlRaisesPaymentConfirm(t *testing.T) {
+func TestVisibleOrderCommitControlDoesNotRaisePaymentConfirm(t *testing.T) {
 	checkoutBody := `<div>收货地址 张三 北京市海淀区</div><div>应付 ¥26.46</div><button>提交订单</button>`
 	hiddenBody := `<div>收货地址 张三 北京市海淀区</div><div>应付 ¥26.46</div><button style="display:none">提交订单</button>`
 	listBody := `<div>全部订单 待付款 待发货 待收货 待评价</div><div>小锅 ¥45.80 待付款 订单号: 2222222222222</div><button>去支付</button>`
@@ -324,7 +324,7 @@ func TestVisibleOrderCommitControlRaisesPaymentConfirm(t *testing.T) {
 		body string
 		want bool
 	}{
-		{"checkout", checkoutBody, true},
+		{"checkout", checkoutBody, false},
 		{"hidden control", hiddenBody, false},
 		{"order-list row", listBody, false},
 	} {
@@ -349,5 +349,46 @@ func TestVisibleOrderCommitControlRaisesPaymentConfirm(t *testing.T) {
 				t.Fatalf("script payment_confirm=%v want %v (%s)", report.Flags.PaymentConfirm, tc.want, raw)
 			}
 		})
+	}
+}
+
+// The runtime commit guard inside the script harness: ordinary form
+// controls on the order-review page (invoice, delivery, address) must
+// keep working — they are the model capability the static blanket ban
+// used to sacrifice — while the order-submit control is refused at the
+// activation point itself, however the script found it.
+func TestPageScriptRuntimeCommitGuard(t *testing.T) {
+	body := `<div>收货地址 张三</div><button id="inv">发票</button><button id="pay">提交订单</button>`
+	url := "https://trade.jd.com/shopping/order/getOrderInfo.action"
+	var report pageScriptReport
+
+	out := runPageExpressionInJSDOM(t, wrapPageScript(`await click("发票"); return "done"`, ""), body, url)
+	if err := json.Unmarshal([]byte(out), &report); err != nil || !report.OK || strings.Join(report.Clicked, ",") != "发票" {
+		t.Fatalf("ordinary form control on order page must work: %s err=%v", out, err)
+	}
+
+	out = runPageExpressionInJSDOM(t, wrapPageScript(`await click("提交订单"); return "done"`, ""), body, url)
+	if err := json.Unmarshal([]byte(out), &report); err != nil {
+		t.Fatalf("report %s: %v", out, err)
+	}
+	if report.OK || !strings.Contains(report.Error, "checkout commit blocked") || len(report.Clicked) != 0 {
+		t.Fatalf("commit control must be refused at activation: %s", out)
+	}
+
+	// Aliased raw-DOM activation hits the same runtime guard.
+	aliased := `const b=[...document.querySelectorAll('button')].find(x=>(x.textContent||'').includes('提交订单')); b.click(); return "done"`
+	out = runPageExpressionInJSDOM(t, wrapPageScript(aliased, ""), body, url)
+	if err := json.Unmarshal([]byte(out), &report); err != nil {
+		t.Fatalf("report %s: %v", out, err)
+	}
+	if report.OK || !strings.Contains(report.Error, "checkout commit blocked") {
+		t.Fatalf("aliased commit activation must be refused: %s", out)
+	}
+
+	// The one sanctioned exception: the element ShopSubmit marked after the
+	// permit was consumed clicks through the guard.
+	out = runPageExpressionInJSDOM(t, wrapPageScript(`window.__maclawCommitAllow=document.querySelector('#pay'); document.querySelector('#pay').click(); return "done"`, ""), body, url)
+	if err := json.Unmarshal([]byte(out), &report); err != nil || !report.OK {
+		t.Fatalf("sanctioned commit element must pass: %s err=%v", out, err)
 	}
 }

@@ -6,15 +6,18 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib"
+	"github.com/RapidAI/CodeClaw/corelib/kimicode"
 )
 
 const (
@@ -44,9 +47,19 @@ type CustomLLM struct {
 	Label string `json:"label"`
 	// Protocol selects the wire dialect ("openai", "anthropic", "google").
 	// The desktop provider carries it; an empty value defaults to openai.
-	Protocol        string `json:"protocol,omitempty"`
-	WireAPI         string `json:"wire_api,omitempty"`
-	AgentType       string `json:"agent_type,omitempty"`
+	Protocol  string `json:"protocol,omitempty"`
+	WireAPI   string `json:"wire_api,omitempty"`
+	AgentType string `json:"agent_type,omitempty"`
+	// AuthType mirrors the desktop provider's auth kind. "oauth" marks a
+	// managed login (Kimi Code and friends): provider identity headers stay
+	// on the request and an expired access token is refreshed instead of
+	// being treated as a static API key.
+	AuthType string `json:"auth_type,omitempty"`
+	// RefreshToken and TokenExpiresAt are the managed-login refresh pair.
+	// Kimi Code rotates the refresh token, so a successful refresh rewrites
+	// this file with the rotated value.
+	RefreshToken    string `json:"refresh_token,omitempty"`
+	TokenExpiresAt  int64  `json:"token_expires_at,omitempty"`
 	ContextLength   int    `json:"context_length,omitempty"`
 	TimeoutSec      int    `json:"timeout_sec,omitempty"`
 	MaxOutputTokens int    `json:"max_output_tokens,omitempty"`
@@ -57,6 +70,14 @@ type CustomLLM struct {
 	// SupportsVision is the desktop provider's image-input flag for this
 	// model. Official turns set it themselves and do not read this field.
 	SupportsVision bool `json:"supports_vision,omitempty"`
+}
+
+// CustomLLMToken is the desktop's managed-login delivery: only the token
+// fields travel, so the instance keeps its provider, model and wire settings.
+type CustomLLMToken struct {
+	Key            string `json:"key"`
+	RefreshToken   string `json:"refresh_token,omitempty"`
+	TokenExpiresAt int64  `json:"token_expires_at,omitempty"`
 }
 
 // normalizeThinkingLevel folds a desktop thinking level to the values
@@ -176,7 +197,7 @@ func LoopbackRemote(remote string) bool {
 
 func (rt *Runtime) llmConfig(inst *instance) (corelib.AppConfig, error) {
 	if inst.meta.LLMMode == llmCustom {
-		secret, err := readLLM(inst.dir)
+		secret, err := rt.freshCustomLLM(inst)
 		if err != nil {
 			return corelib.AppConfig{}, err
 		}
@@ -206,6 +227,7 @@ func (rt *Runtime) llmConfig(inst *instance) (corelib.AppConfig, error) {
 				Protocol:        customLLMProtocol(secret),
 				WireAPI:         strings.TrimSpace(secret.WireAPI),
 				AgentType:       strings.TrimSpace(secret.AgentType),
+				AuthType:        strings.TrimSpace(secret.AuthType),
 				ContextLength:   secret.ContextLength,
 				TimeoutSec:      secret.TimeoutSec,
 				MaxOutputTokens: secret.MaxOutputTokens,
@@ -284,6 +306,154 @@ func readLLM(dir string) (CustomLLM, error) {
 	return secret, nil
 }
 
+// customLLMRefreshSkew refreshes a managed token this long before it lapses:
+// one cloud turn can outlive the remaining access-token lifetime.
+// customLLMRefreshTimeout bounds one rotation; the shared OAuth client caps
+// each request at 15s but Refresh retries.
+const (
+	customLLMRefreshSkew    = 2 * time.Minute
+	customLLMRefreshTimeout = 30 * time.Second
+	customLLMRotationLimit  = 64
+)
+
+// customLLMRotation is one rotated Kimi Code pair, keyed by the refresh
+// token it replaced.
+type customLLMRotation struct {
+	accessToken  string
+	refreshToken string
+	expiresAt    int64
+}
+
+var (
+	// customLLMRefreshMu serializes rotations. Kimi Code rotates the refresh
+	// token, so two rotations of one pair would invalidate each other.
+	customLLMRefreshMu sync.Mutex
+	// customLLMRotations lets a sibling instance sharing the same login adopt
+	// a rotation instead of rotating (and invalidating) the pair again.
+	customLLMRotations = map[string]customLLMRotation{}
+	// customLLMFileMu guards llm.json between SaveLLM, ClearLLM and a token
+	// refresh: a refresh must never resurrect a cleared file or overwrite a
+	// newer provider config.
+	customLLMFileMu sync.Mutex
+)
+
+// freshCustomLLM reads llm.json and, for a managed OAuth login that is at or
+// near expiry, refreshes the access token and persists the rotated pair.
+// A refresh failure falls through with the saved credentials so the request
+// surfaces the provider's own error instead of a local one.
+func (rt *Runtime) freshCustomLLM(inst *instance) (CustomLLM, error) {
+	secret, err := readCustomLLM(inst.dir)
+	if err != nil {
+		return CustomLLM{}, err
+	}
+	if !customLLMUsesKimiOAuth(secret) || !customLLMTokenNearExpiry(secret.TokenExpiresAt) {
+		return secret, nil
+	}
+
+	customLLMRefreshMu.Lock()
+	defer customLLMRefreshMu.Unlock()
+
+	// Re-read: another turn may have refreshed, or a save may have replaced
+	// the provider, while this turn waited for the rotation lock.
+	secret, err = readCustomLLM(inst.dir)
+	if err != nil {
+		return CustomLLM{}, err
+	}
+	if !customLLMUsesKimiOAuth(secret) || !customLLMTokenNearExpiry(secret.TokenExpiresAt) {
+		return secret, nil
+	}
+
+	oldRefresh := secret.RefreshToken
+	if rotated, ok := customLLMRotations[oldRefresh]; ok && !customLLMTokenNearExpiry(rotated.expiresAt) {
+		secret.Key = rotated.accessToken
+		secret.RefreshToken = rotated.refreshToken
+		secret.TokenExpiresAt = rotated.expiresAt
+		persistCustomLLMToken(inst.dir, oldRefresh, secret)
+		return secret, nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), customLLMRefreshTimeout)
+	defer cancel()
+	token, refreshErr := kimicode.Refresh(ctx, oldRefresh, secret.URL)
+	if refreshErr != nil {
+		log.Printf("[cloud-agent] kimi-code token refresh failed: %v", refreshErr)
+		return secret, nil
+	}
+	secret.Key = token.AccessToken
+	if strings.TrimSpace(token.RefreshToken) != "" {
+		secret.RefreshToken = token.RefreshToken
+	}
+	if token.ExpiresIn > 0 {
+		secret.TokenExpiresAt = time.Now().Add(time.Duration(token.ExpiresIn) * time.Second).Unix()
+	}
+	if len(customLLMRotations) >= customLLMRotationLimit {
+		// Rotations only matter while a sibling instance still holds the
+		// replaced token; dropping the map wholesale stays bounded.
+		customLLMRotations = map[string]customLLMRotation{}
+	}
+	customLLMRotations[oldRefresh] = customLLMRotation{
+		accessToken:  secret.Key,
+		refreshToken: secret.RefreshToken,
+		expiresAt:    secret.TokenExpiresAt,
+	}
+	persistCustomLLMToken(inst.dir, oldRefresh, secret)
+	return secret, nil
+}
+
+// readCustomLLM reads llm.json under the file lock so a concurrent save or
+// clear is never observed half-applied.
+func readCustomLLM(dir string) (CustomLLM, error) {
+	customLLMFileMu.Lock()
+	defer customLLMFileMu.Unlock()
+	return readLLM(dir)
+}
+
+// persistCustomLLMToken copies the rotated token fields into the CURRENT
+// llm.json row. It only writes while that row still carries oldRefresh: a
+// save that replaced the login wins, and a cleared file stays cleared, so a
+// refresh can never clobber a concurrent provider edit.
+func persistCustomLLMToken(dir, oldRefresh string, rotated CustomLLM) {
+	customLLMFileMu.Lock()
+	defer customLLMFileMu.Unlock()
+	current, err := readLLM(dir)
+	if err != nil || strings.TrimSpace(current.RefreshToken) != oldRefresh || !customLLMUsesKimiOAuth(current) {
+		return
+	}
+	current.Key = rotated.Key
+	current.RefreshToken = rotated.RefreshToken
+	current.TokenExpiresAt = rotated.TokenExpiresAt
+	raw, err := json.Marshal(current)
+	if err != nil {
+		return
+	}
+	if err := writeFile(filepathJoinLLM(dir), raw, 0o600); err != nil {
+		log.Printf("[cloud-agent] persist refreshed kimi-code token: %v", err)
+	}
+}
+
+// customLLMUsesKimiOAuth reports a managed Kimi Code login with a refresh
+// token. Other providers keep their saved key untouched.
+func customLLMUsesKimiOAuth(secret CustomLLM) bool {
+	if strings.TrimSpace(secret.RefreshToken) == "" {
+		return false
+	}
+	return kimicode.Matches(corelib.MaclawLLMConfig{
+		ProviderName: strings.TrimSpace(secret.Label),
+		URL:          strings.TrimSpace(secret.URL),
+		AuthType:     strings.TrimSpace(secret.AuthType),
+	})
+}
+
+// customLLMTokenNearExpiry reports a saved deadline inside the refresh skew.
+// A zero deadline is left alone: llm.json written before the desktop pushed
+// expiry data would otherwise refresh on every call.
+func customLLMTokenNearExpiry(expiresAt int64) bool {
+	if expiresAt <= 0 {
+		return false
+	}
+	return time.Now().Add(customLLMRefreshSkew).Unix() >= expiresAt
+}
+
 func filepathJoinLLM(dir string) string {
 	return filepath.Join(dir, "llm.json")
 }
@@ -300,6 +470,11 @@ func (rt *Runtime) SaveLLM(id string, in CustomLLM) error {
 	in.Protocol = strings.ToLower(strings.TrimSpace(in.Protocol))
 	in.WireAPI = strings.ToLower(strings.TrimSpace(in.WireAPI))
 	in.AgentType = strings.TrimSpace(in.AgentType)
+	in.AuthType = strings.ToLower(strings.TrimSpace(in.AuthType))
+	in.RefreshToken = strings.TrimSpace(in.RefreshToken)
+	if in.TokenExpiresAt < 0 {
+		in.TokenExpiresAt = 0
+	}
 	in.Label = strings.TrimSpace(in.Label)
 	in.ThinkingMode = normalizeThinkingLevel(in.ThinkingMode)
 	if in.ContextLength < 0 {
@@ -330,7 +505,10 @@ func (rt *Runtime) SaveLLM(id string, in CustomLLM) error {
 	if err != nil {
 		return err
 	}
-	if err := writeFile(filepathJoinLLM(inst.dir), raw, 0o600); err != nil {
+	customLLMFileMu.Lock()
+	err = writeFile(filepathJoinLLM(inst.dir), raw, 0o600)
+	customLLMFileMu.Unlock()
+	if err != nil {
 		return err
 	}
 	rt.mu.Lock()
@@ -347,6 +525,43 @@ func (rt *Runtime) SaveLLM(id string, in CustomLLM) error {
 	return writeMeta(inst.dir, inst.meta)
 }
 
+// SaveLLMToken delivers a refreshed managed-login pair to one instance. It
+// applies only while llm.json still names a Kimi Code OAuth login, so a
+// concurrent provider switch is not clobbered with a stale token.
+func (rt *Runtime) SaveLLMToken(id string, in CustomLLMToken) error {
+	inst, err := rt.instance(id)
+	if err != nil {
+		return err
+	}
+	in.Key = strings.TrimSpace(in.Key)
+	in.RefreshToken = strings.TrimSpace(in.RefreshToken)
+	if in.Key == "" {
+		return errors.New("请填写模型密钥")
+	}
+	if in.TokenExpiresAt < 0 {
+		in.TokenExpiresAt = 0
+	}
+	customLLMFileMu.Lock()
+	defer customLLMFileMu.Unlock()
+	current, err := readLLM(inst.dir)
+	if err != nil {
+		return err
+	}
+	if !customLLMUsesKimiOAuth(current) {
+		return errors.New("该实例没有使用 Kimi Code 托管登录")
+	}
+	current.Key = in.Key
+	if in.RefreshToken != "" {
+		current.RefreshToken = in.RefreshToken
+	}
+	current.TokenExpiresAt = in.TokenExpiresAt
+	raw, err := json.Marshal(current)
+	if err != nil {
+		return err
+	}
+	return writeFile(filepathJoinLLM(inst.dir), raw, 0o600)
+}
+
 // ClearLLM returns the instance to the official model: llm.json is removed
 // and the saved custom model name is dropped so the official provider falls
 // back to its own default instead of a foreign model id.
@@ -355,7 +570,10 @@ func (rt *Runtime) ClearLLM(id string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.Remove(filepathJoinLLM(inst.dir)); err != nil && !errors.Is(err, os.ErrNotExist) {
+	customLLMFileMu.Lock()
+	err = os.Remove(filepathJoinLLM(inst.dir))
+	customLLMFileMu.Unlock()
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	rt.mu.Lock()

@@ -26,7 +26,7 @@ type ShopTracking struct {
 // ShopReadback is a read-only summary of what a shopping page shows.
 type ShopReadback struct {
 	Site          string         `json:"site"`
-	Kind          string         `json:"kind"` // cart | orders | tracking | page
+	Kind          string         `json:"kind"` // cart | review | orders | tracking | page
 	Lines         []ShopLine     `json:"lines,omitempty"`
 	Total         string         `json:"total,omitempty"`
 	Tracking      []ShopTracking `json:"tracking,omitempty"`
@@ -34,6 +34,21 @@ type ShopReadback struct {
 	OrderIDs      []string       `json:"order_ids,omitempty"`
 	ItemCount     int            `json:"item_count,omitempty"`
 	PaymentStatus string         `json:"payment_status,omitempty"`
+	// Structured facts, not conclusions: the model decides what they mean.
+	// These exist because a bare kind label ("orders") once sent the model
+	// bouncing between cart and review pages — the facts below are what it
+	// actually needs: is the final control here, what is payable, how many
+	// items are about to be settled.
+	SubmitControl   bool   `json:"submit_control,omitempty"`
+	CheckoutControl bool   `json:"checkout_control,omitempty"`
+	PayableTotal    string `json:"payable_total,omitempty"`
+	SelectedCount   int    `json:"selected_count,omitempty"`
+	// Next is the one deterministic affordance: deep in a long run the model
+	// forgets the system prompt's shopping playbook, but it reads tool output
+	// carefully. Naming the exact deterministic action here keeps it off the
+	// probe/click/script rabbit hole without removing its judgment — the
+	// model still decides whether the facts are right before acting.
+	Next string `json:"next,omitempty"`
 }
 
 // ShopSite maps a URL to taobao | jd | amazon | "" (unknown).
@@ -56,13 +71,20 @@ func ShopSite(raw string) string {
 
 func shopKind(raw string, text string) string {
 	l := strings.ToLower(raw)
+	reviewText := strings.Contains(text, "提交订单") || strings.Contains(text, "确认订单") || (strings.Contains(text, "应付总额") && strings.Contains(text, "收货"))
 	switch {
-	case strings.Contains(l, "cart") || strings.Contains(l, "/gp/cart"):
-		return "cart"
 	case strings.Contains(l, "logistics") || strings.Contains(l, "progress-tracker") || strings.Contains(l, "track"):
 		return "tracking"
+	// The order-review/confirm page must be checked before the orders list:
+	// JD's confirm URL trade.jd.com/shopping/order/getOrderInfo.action itself
+	// contains "order", and misreading the review page as the orders list sent
+	// the model bouncing back to the cart or believing the purchase was done.
+	case strings.Contains(l, "trade.jd.com/shopping/order/") || strings.Contains(l, "confirm_order") || strings.Contains(l, "confirmorder") || strings.Contains(l, "order-confirm") || strings.Contains(l, "order_confirm") || reviewText:
+		return "review"
 	case strings.Contains(l, "order") || strings.Contains(l, "bought") || strings.Contains(l, "your-orders") || strings.Contains(l, "paysuccess") || strings.Contains(l, "order-success"):
 		return "orders"
+	case strings.Contains(l, "cart") || strings.Contains(l, "/gp/cart"):
+		return "cart"
 	case strings.Contains(text, "购物车") || strings.Contains(text, "Shopping Cart"):
 		return "cart"
 	}
@@ -96,6 +118,13 @@ func noteShopOrderID(seen map[string]bool, ids *[]string, id string) {
 // chrome, never the status of one order — an unpaid order's list page still
 // carries "待发货" in the tab bar. Isolated occurrences survive: a single
 // "待付款" next to one order row is that order's real status.
+var (
+	shopSubmitControlRe   = regexp.MustCompile(`(?i)提交订单|确认订单并支付|立即支付|立即付款|去支付|去付款|确认支付|place (your )?order|pay now|submit order`)
+	shopCheckoutControlRe = regexp.MustCompile(`(?i)去结算|领券结算|proceed to checkout`)
+	shopPayableRe         = regexp.MustCompile(`(?:应付总额|应付|实付款|实付|需支付|支付金额)[^\d¥￥$]{0,10}((?:[¥￥]|US\$|\$)\s?\d[\d,]*(?:\.\d{1,2})?)`)
+	shopSelectedRe        = regexp.MustCompile(`(?:去结算\s*[（(]\s*(\d{1,3})|已选\s*(\d{1,3})\s*件|勾选\s*(\d{1,3})\s*件|(\d{1,3})\s*件商品)`)
+)
+
 var shopTabClusterRe = regexp.MustCompile(`(?:全部订单|待付款|待发货|待收货|待评价|退款/售后|售后|已取消)(?:[\s\d]{1,8}(?:全部订单|待付款|待发货|待收货|待评价|退款/售后|售后|已取消))+`)
 
 // shopStripFilterTabs blanks the tab-bar clusters so status detection reads
@@ -132,6 +161,31 @@ func ParseShopPage(rawURL, text string) ShopReadback {
 	rb := ShopReadback{Site: ShopSite(rawURL), Kind: shopKind(rawURL, text)}
 	text = shopStripFilterTabs(text)
 	rb.PaymentStatus = shopPaymentStatus(text)
+	// Facts are read from raw page text before row filtering so a control
+	// label on its own line is still seen. Amounts come first-match-wins:
+	// the payable figure on a review page sits above any per-item price.
+	rb.SubmitControl = shopSubmitControlRe.MatchString(text)
+	rb.CheckoutControl = shopCheckoutControlRe.MatchString(text)
+	if m := shopPayableRe.FindStringSubmatch(text); m != nil {
+		rb.PayableTotal = strings.ReplaceAll(m[1], " ", "")
+	}
+	// The affordance reflects raw page facts, not row-parse luck.
+	switch {
+	case rb.Kind == "review" && rb.SubmitControl:
+		rb.Next = "order-review page: verify item/quantity/address/total against the task, then call shop_submit once — never probe, click or script for the submit control"
+	case rb.Kind == "cart" && rb.CheckoutControl && rb.SelectedCount > 0:
+		rb.Next = "cart with selected rows: call shop_checkout once — do not click the checkout control yourself"
+	case rb.PaymentStatus == "支付成功" || rb.PaymentStatus == "待发货" || rb.PaymentStatus == "下单成功":
+		rb.Next = "payment evidence is on the page: report the order number, amount and status; do not click anything further"
+	}
+	if m := shopSelectedRe.FindStringSubmatch(text); m != nil {
+		for _, g := range m[1:] {
+			if g != "" {
+				_, _ = fmt.Sscanf(g, "%d", &rb.SelectedCount)
+				break
+			}
+		}
+	}
 	seenIDs := map[string]bool{}
 	for _, m := range shopOrderURLRe.FindAllStringSubmatch(rawURL, -1) {
 		noteShopOrderID(seenIDs, &rb.OrderIDs, m[1])

@@ -277,7 +277,11 @@ func desktopWatchdogResult(scope agentruntime.Scope, action string, args map[str
 	}
 	why, strong := "", false
 	if err == nil {
-		norm := watchdogTimeRe.ReplaceAllString(out, "#")
+		// A screenshot carries a fresh encoded image attachment even when the
+		// pixels on screen are unchanged. Judge state from the textual
+		// observation only; image bytes are transport noise, not progress.
+		plainOut, _ := agentruntime.ExtractModelImages(out)
+		norm := watchdogTimeRe.ReplaceAllString(plainOut, "#")
 		sum := sha1.Sum([]byte(action + "|" + norm))
 		h := hex.EncodeToString(sum[:8])
 		fresh := !w.seen[h]

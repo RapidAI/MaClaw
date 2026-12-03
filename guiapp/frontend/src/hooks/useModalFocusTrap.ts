@@ -2,6 +2,16 @@ import { useEffect, useRef, type KeyboardEvent as ReactKeyboardEvent, type RefOb
 
 const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [href]';
 
+/** Focusable candidates that are actually rendered. querySelectorAll matches by
+ * selector only, so a control inside a `hidden` subtree still lands in the
+ * list — and .focus() on a display:none element is a no-op, which would leave
+ * Tab wedged on it. Closest-hidden works without layout, unlike
+ * offsetParent/checkVisibility, so jsdom tests behave like the real browser. */
+function focusableIn(dialog: HTMLElement): HTMLElement[] {
+    return Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE))
+        .filter(item => !item.closest('[hidden]'));
+}
+
 /**
  * Keeps keyboard focus inside an open modal and hands it back on close.
  *
@@ -68,7 +78,7 @@ export function useModalFocusTrap(
                 onEscape();
                 return;
             }
-            const items = Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE));
+            const items = focusableIn(dialog);
             const target = event.shiftKey ? items[items.length - 1] : items[0];
             (target ?? dialog).focus({ preventScroll: true });
         };
@@ -86,7 +96,7 @@ export function useModalFocusTrap(
         if (event.key !== "Tab") return;
         const dialog = dialogRef.current;
         if (!dialog) return;
-        const items = Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE));
+        const items = focusableIn(dialog);
         if (items.length === 0) return;
         const currentIndex = items.indexOf(document.activeElement as HTMLElement);
         // A focused dialog container (index -1) sends Tab to the first item and

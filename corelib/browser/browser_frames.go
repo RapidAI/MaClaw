@@ -396,6 +396,17 @@ func (s *Session) observeAttachedFrames(startIdx int) []BrowserElementRef {
 	return s.observeAttachedFramesWith(startIdx, browserObserveScript)
 }
 
+// observeFrameScanBudget caps the whole child-frame scan of one probe or
+// observe. Each frame eval can cost up to its own timeout when the frame is
+// busy or navigated away, and shop pages carry several ad/tracking/payment
+// iframes — the serial scan alone once burned the probe's full 90s hard step
+// timeout on JD's payment pages (2026-12-03). Frame refs are best-effort
+// enrichment of the main-document snapshot; a frame that does not answer in
+// time is skipped, not waited for.
+const observeFrameScanBudget = 10 * time.Second
+
+const observeFrameEvalTimeout = 4 * time.Second
+
 func (s *Session) observeAttachedFramesWith(startIdx int, script string) []BrowserElementRef {
 	if s == nil {
 		return nil
@@ -410,14 +421,23 @@ func (s *Session) observeAttachedFramesWith(startIdx int, script string) []Brows
 	s.netMu.Unlock()
 	var out []BrowserElementRef
 	idx := startIdx
+	deadline := time.Now().Add(observeFrameScanBudget)
 	for _, frame := range attached {
 		if frame.SessionID == "" {
 			continue
 		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			break
+		}
 		if strings.TrimSpace(script) == "" {
 			script = browserObserveScript
 		}
-		raw, err := s.evalIsolatedOn(frame.SessionID, script, false, DefaultCmdTimeout)
+		timeout := observeFrameEvalTimeout
+		if remaining < timeout {
+			timeout = remaining
+		}
+		raw, err := s.evalIsolatedOn(frame.SessionID, script, false, timeout)
 		if err != nil || strings.TrimSpace(raw) == "" {
 			continue
 		}

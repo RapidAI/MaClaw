@@ -9,7 +9,34 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib/desktop"
 )
+
+// The chat's 完成，继续 button is a hand-back, not only a continuation
+// message. On an isolated display it must close the supervisor takeover too;
+// otherwise the still-open interactive viewer immediately pauses the resumed
+// bot as "person present" again.
+func TestDesktopReturnEndsIsolatedSupervisorTakeover(t *testing.T) {
+	srvSvc := &turnKeySrv{}
+	srv := httptest.NewServer(http.HandlerFunc(srvSvc.handler))
+	defer srv.Close()
+	svc := newTurnKeyService(t, srv, Bot{ID: "bot_alice", Name: "duty", InstanceID: "inst_alice", OwnerUserID: "alice", DesktopMode: desktop.BotDesktopModeIsolated})
+	ctl := svc.Desktop.(*desktopCounter)
+
+	if _, err := svc.AdmitDesktopMessageAct(context.Background(), "tenant-a", "alice", "bot_alice", "完成，继续", "execute", "turn-return-ctl", "", "return"); err != nil {
+		t.Fatal(err)
+	}
+	ctl.mu.Lock()
+	defer ctl.mu.Unlock()
+	if len(ctl.ctlRequests) != 1 || ctl.ctlRequests[0]["op"] != desktop.CtlTakeoverEnd {
+		t.Fatalf("desktop ctl requests = %#v", ctl.ctlRequests)
+	}
+	wantUser := desktop.BotDesktopUser("alice", "bot_alice")
+	if len(ctl.ctlUsers) != 1 || ctl.ctlUsers[0] != wantUser {
+		t.Fatalf("desktop ctl users = %#v, want %q", ctl.ctlUsers, wantUser)
+	}
+}
 
 // The chat's 验证完成，继续, the 交还 button and Hub's own resume after a
 // signed-in page are one continuation: the second joins the first while it

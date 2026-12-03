@@ -345,12 +345,22 @@ func windowsCodingCmdLine(command string) (string, bool) {
 	}
 	command = rewriteWindowsCompileThenRunSemicolon(command)
 	if hasUnquotedWindowsCmdSyntax(command) {
-		// Commands using cmd.exe control operators (for example `||` or
-		// `2>nul`) must not be parsed by Windows PowerShell 5.1.
+		// Commands using cmd.exe-only syntax (control operators such as `||`
+		// or `2>nul`, the drive switch in `cd /d`) must not be parsed by
+		// Windows PowerShell 5.1.
 		return command, true
 	}
 	return "", false
 }
+
+// windowsCmdChangeDirectoryPattern matches cmd.exe's `cd /d` / `chdir /d`
+// (and the @cd echo-suppressed spelling) at a command position, including the
+// glued `cd/d..\..\Repo` / `cd/d\Windows` spellings cmd also accepts.
+// PowerShell's cd is Set-Location: it takes /d as the path, then cannot bind
+// the directory as a second positional argument ("找不到接受实际参数…的位置形式参数"),
+// so the result is a guaranteed failure. cd /d is cmd.exe syntax exactly like
+// || and 2>nul; the line has to run there instead.
+var windowsCmdChangeDirectoryPattern = regexp.MustCompile(`(?:^|[\r\n;&|()])\s*@?\s*(?:cd|chdir)\s*/d(?:\s|$|[\\/.])`)
 
 func hasUnquotedWindowsCmdSyntax(command string) bool {
 	var b strings.Builder
@@ -371,7 +381,8 @@ func hasUnquotedWindowsCmdSyntax(command string) bool {
 		b.WriteRune(r)
 	}
 	plain := strings.ToLower(b.String())
-	return strings.Contains(plain, "||") || strings.Contains(plain, ">nul") || strings.Contains(plain, "> nul")
+	return strings.Contains(plain, "||") || strings.Contains(plain, ">nul") || strings.Contains(plain, "> nul") ||
+		windowsCmdChangeDirectoryPattern.MatchString(plain)
 }
 
 func codingCommandEnv() []string {

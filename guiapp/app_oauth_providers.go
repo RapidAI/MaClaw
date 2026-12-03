@@ -498,6 +498,9 @@ func (a *App) saveKimiCodeLogin(token kimicode.Token, baseURL string) error {
 				log.Printf("[kimi-code] credential store save failed: %v", err)
 			}
 		}
+		// A fresh login must reach cloud instances promptly, before their
+		// pushed token expires.
+		a.kickCloudKimiTokenSync()
 		return nil
 	}
 	return fmt.Errorf("未找到 Kimi Code provider")

@@ -1,6 +1,20 @@
 package cloudagent
 
-import "testing"
+import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib"
+	"github.com/RapidAI/CodeClaw/corelib/llm"
+)
 
 // The thinking level is owner preference state that rides the provision and
 // the custom-LLM save. Without it maclawCfg builds an auto (empty) config,
@@ -73,6 +87,249 @@ func TestSaveLLMMirrorsThinkingLevel(t *testing.T) {
 	}
 	if got := appCfg.MaclawLLMThinkingMode; got != "low" {
 		t.Fatalf("llmConfig thinking mode=%q, want low", got)
+	}
+}
+
+// A managed Kimi Code login is only admitted by the provider's coding
+// gateway when the request keeps the approved client identity. The custom
+// LLM path must carry auth_type through so corelib/llm stamps the Kimi CLI
+// headers a plain key would not get.
+func TestCustomLLMKimiCodeKeepsOAuthIdentity(t *testing.T) {
+	rt := openRuntime(t)
+	t.Setenv("KIMI_CODE_DEVICE_ID_FILE", t.TempDir()+"/device-id")
+	t.Setenv("KIMI_CODE_OAUTH_PLATFORM", "")
+	spec := putSession(t, rt, "http://127.0.0.1:9")
+	if err := rt.SaveLLM(spec.ID, CustomLLM{
+		URL: "https://api.kimi.com/coding/v1", Key: "token-1", Model: "kimi-for-coding",
+		Label: "Kimi Code", Protocol: "openai", AuthType: "oauth",
+		RefreshToken: "refresh-1", TokenExpiresAt: time.Now().Add(time.Hour).Unix(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	inst, err := rt.instance(spec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := rt.maclawCfg(inst)
+	if cfg.AuthType != "oauth" || cfg.ProviderName != "Kimi Code" {
+		t.Fatalf("cfg auth=%q provider=%q, want oauth/Kimi Code", cfg.AuthType, cfg.ProviderName)
+	}
+	req, _, _, err := llm.NewOpenAIChatRequest(context.Background(), cfg, []interface{}{
+		map[string]interface{}{"role": "user", "content": "hi"},
+	}, llm.OpenAIChatRequestOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := req.Header.Get("Authorization"); got != "Bearer token-1" {
+		t.Fatalf("authorization = %q", got)
+	}
+	if got := req.Header.Get("X-Msh-Platform"); got != "kimi_cli" {
+		t.Fatalf("platform = %q, want kimi_cli", got)
+	}
+	if got := req.Header.Get("User-Agent"); !strings.HasPrefix(got, "KimiCLI/") {
+		t.Fatalf("user agent = %q, want KimiCLI/<version>", got)
+	}
+	if got := req.Header.Get("X-Msh-Device-Id"); got == "" {
+		t.Fatal("device id header missing")
+	}
+}
+
+// The desktop pushes an access token that lapses after ~15 minutes; a cloud
+// turn can outlive it. The srv refreshes with the pushed refresh token and
+// persists the rotated pair so the next turn does not refresh again.
+// resetCustomLLMRotationsForTest clears the in-process rotation ledger so a
+// suite run cannot adopt another test's cached pair.
+func resetCustomLLMRotationsForTest() {
+	customLLMRefreshMu.Lock()
+	defer customLLMRefreshMu.Unlock()
+	customLLMRotations = map[string]customLLMRotation{}
+}
+
+func TestCustomLLMKimiCodeRefreshesExpiredToken(t *testing.T) {
+	rt := openRuntime(t)
+	resetCustomLLMRotationsForTest()
+	t.Setenv("KIMI_CODE_DEVICE_ID_FILE", t.TempDir()+"/device-id")
+	var mu sync.Mutex
+	var calls int
+	var lastForm url.Values
+	auth := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/oauth/token" {
+			t.Errorf("path = %s", r.URL.Path)
+		}
+		body, _ := io.ReadAll(r.Body)
+		form, _ := url.ParseQuery(string(body))
+		mu.Lock()
+		calls++
+		lastForm = form
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"fresh-token","refresh_token":"rotated-refresh","expires_in":900}`))
+	}))
+	defer auth.Close()
+	t.Setenv("KIMI_CODE_OAUTH_HOST", auth.URL)
+
+	spec := putSession(t, rt, "http://127.0.0.1:9")
+	if err := rt.SaveLLM(spec.ID, CustomLLM{
+		URL: "https://api.kimi.com/coding/v1", Key: "expired-token", Model: "kimi-for-coding",
+		Label: "Kimi Code", Protocol: "openai", AuthType: "oauth",
+		RefreshToken: "refresh-1", TokenExpiresAt: time.Now().Add(-time.Minute).Unix(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	inst, err := rt.instance(spec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appCfg, err := rt.llmConfig(inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := appCfg.MaclawLLMProviders[0]
+	if provider.Key != "fresh-token" || provider.AuthType != "oauth" {
+		t.Fatalf("provider key=%q auth=%q, want fresh-token/oauth", provider.Key, provider.AuthType)
+	}
+	mu.Lock()
+	gotCalls, gotForm := calls, lastForm
+	mu.Unlock()
+	if gotCalls != 1 {
+		t.Fatalf("refresh calls = %d, want 1", gotCalls)
+	}
+	if gotForm.Get("grant_type") != "refresh_token" || gotForm.Get("refresh_token") != "refresh-1" {
+		t.Fatalf("refresh form = %v", gotForm)
+	}
+	saved, err := readLLM(inst.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Key != "fresh-token" || saved.RefreshToken != "rotated-refresh" {
+		t.Fatalf("saved key=%q refresh=%q", saved.Key, saved.RefreshToken)
+	}
+	if saved.TokenExpiresAt <= time.Now().Unix() {
+		t.Fatalf("saved expiry = %d, want a future deadline", saved.TokenExpiresAt)
+	}
+	// The rotated token is fresh: a second turn must not refresh again.
+	if _, err := rt.llmConfig(inst); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	gotCalls = calls
+	mu.Unlock()
+	if gotCalls != 1 {
+		t.Fatalf("refresh calls after second read = %d, want 1", gotCalls)
+	}
+}
+
+// Two cloud instances pushed from the same desktop share one Kimi Code
+// login (and therefore one refresh token). Rotating it twice would invalidate
+// the pair, so the second instance must adopt the first rotation.
+func TestCustomLLMKimiCodeSharesRotationAcrossInstances(t *testing.T) {
+	rt := openRuntime(t)
+	resetCustomLLMRotationsForTest()
+	t.Setenv("KIMI_CODE_DEVICE_ID_FILE", t.TempDir()+"/device-id")
+	var mu sync.Mutex
+	calls := 0
+	auth := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		calls++
+		n := calls
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"fresh-token-` + strconv.Itoa(n) + `","refresh_token":"rotated-refresh-` + strconv.Itoa(n) + `","expires_in":900}`))
+	}))
+	defer auth.Close()
+	t.Setenv("KIMI_CODE_OAUTH_HOST", auth.URL)
+
+	expired := time.Now().Add(-time.Minute).Unix()
+	first := putSession(t, rt, "http://127.0.0.1:9")
+	second := putSession(t, rt, "http://127.0.0.1:9")
+	for _, id := range []string{first.ID, second.ID} {
+		if err := rt.SaveLLM(id, CustomLLM{
+			URL: "https://api.kimi.com/coding/v1", Key: "expired-token", Model: "kimi-for-coding",
+			Label: "Kimi Code", Protocol: "openai", AuthType: "oauth",
+			RefreshToken: "shared-refresh", TokenExpiresAt: expired,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	firstInst, err := rt.instance(first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondInst, err := rt.instance(second.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstCfg, err := rt.llmConfig(firstInst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondCfg, err := rt.llmConfig(secondInst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, cfg := range map[string]corelib.AppConfig{"first": firstCfg, "second": secondCfg} {
+		provider := cfg.MaclawLLMProviders[0]
+		if provider.Key != "fresh-token-1" || provider.AuthType != "oauth" {
+			t.Fatalf("%s key=%q auth=%q, want the shared rotation", name, provider.Key, provider.AuthType)
+		}
+	}
+	mu.Lock()
+	gotCalls := calls
+	mu.Unlock()
+	if gotCalls != 1 {
+		t.Fatalf("refresh calls = %d, want 1", gotCalls)
+	}
+	saved, err := readLLM(secondInst.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Key != "fresh-token-1" || saved.RefreshToken != "rotated-refresh-1" {
+		t.Fatalf("second instance pair = %q/%q, want the adopted rotation", saved.Key, saved.RefreshToken)
+	}
+}
+
+// The desktop owns the rotating login and delivers fresh pairs. The token
+// endpoint must touch only the token fields: the instance's provider/model
+// choice survives a refresh push.
+func TestSaveLLMTokenUpdatesOnlyTheLogin(t *testing.T) {
+	rt := openRuntime(t)
+	spec := putSession(t, rt, "http://127.0.0.1:9")
+	if err := rt.SaveLLM(spec.ID, CustomLLM{
+		URL: "https://api.kimi.com/coding/v1", Key: "old-token", Model: "kimi-for-coding",
+		Label: "Kimi Code", Protocol: "openai", AuthType: "oauth",
+		RefreshToken: "old-refresh", TokenExpiresAt: time.Now().Add(time.Minute).Unix(),
+		AgentType: "custom-identity", ContextLength: 110000,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	inst, err := rt.instance(spec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expires := time.Now().Add(time.Hour).Unix()
+	if err := rt.SaveLLMToken(spec.ID, CustomLLMToken{
+		Key: "new-token", RefreshToken: "new-refresh", TokenExpiresAt: expires,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := readLLM(inst.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Key != "new-token" || saved.RefreshToken != "new-refresh" || saved.TokenExpiresAt != expires {
+		t.Fatalf("token = %q/%q/%d", saved.Key, saved.RefreshToken, saved.TokenExpiresAt)
+	}
+	if saved.Model != "kimi-for-coding" || saved.Protocol != "openai" ||
+		saved.AgentType != "custom-identity" || saved.ContextLength != 110000 || saved.Label != "Kimi Code" {
+		t.Fatalf("provider settings changed: %#v", saved)
+	}
+	// A non-Kimi instance rejects the delivery instead of overwriting its key.
+	other := putSession(t, rt, "http://127.0.0.1:9")
+	if err := rt.SaveLLM(other.ID, CustomLLM{URL: "https://llm.example/v1", Key: "api-key", Model: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.SaveLLMToken(other.ID, CustomLLMToken{Key: "new-token"}); err == nil {
+		t.Fatal("token delivery must not overwrite a non-Kimi provider")
 	}
 }
 

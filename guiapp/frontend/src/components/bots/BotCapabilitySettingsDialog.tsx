@@ -453,7 +453,7 @@ export function BotCapabilitySettingsDialog({ heading, tabs, lang, onClose }: Pr
                                                     {!row.local && row.on_server ? <span className="bot-cap__meta">{w.serverOnly}</span> : null}
                                                 </span>
                                             </label>
-                                            <span className="bot-cap__meta">{row.enabled ? w.use : ''}</span>
+                                            {row.enabled ? <span className="bot-cap__meta">{w.use}</span> : null}
                                         </li>
                                     ))}
                                 </ul>

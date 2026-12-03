@@ -627,6 +627,8 @@ describe('desktop bots', () => {
         expect(messageNeedsComputerTakeover({ content: '笔记配图使用了二维码。' })).toBe(false);
         expect(messageNeedsComputerTakeover({ content: '我理解你要做今天的摘要并发到知乎。需要你确认知乎账号是否已登录吗？' })).toBe(false);
         expect(messageNeedsComputerTakeover({ content: '登录失败', failed: true, userControl: true })).toBe(false);
+        expect(messageNeedsComputerTakeover({ content: '这一步是支付。请先点「接管电脑」完成支付。', userControl: false, attentionReason: '', handoffResolved: true })).toBe(false);
+        expect(messageNeedsComputerTakeover({ content: '这一步是支付。请先点「接管电脑」完成支付。', handoffUrl: 'http://hub.example/handoff/vnc.html', userControl: false, attentionReason: '' })).toBe(false);
     });
 
     it('warns while official credits can still stop a desktop task', () => {

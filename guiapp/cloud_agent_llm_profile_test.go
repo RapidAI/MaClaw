@@ -44,6 +44,72 @@ func TestCloudAgentDefaultLLMFollowsAssistantByDefault(t *testing.T) {
 	}
 }
 
+// A managed-login provider (Kimi Code) must reach the srv with its auth kind
+// and refresh pair: the pushed access token lapses in ~15 minutes, and the
+// srv refreshes it with these fields instead of treating the token as a
+// static API key.
+func TestCloudAgentDefaultLLMPushesManagedLoginMetadata(t *testing.T) {
+	app := &App{testHomeDir: t.TempDir()}
+	expires := time.Now().Add(10 * time.Minute).Unix()
+	if err := app.SaveConfig(corelib.AppConfig{
+		MaclawLLMProviders: []corelib.MaclawLLMProvider{{
+			ID: "provider-kimi", Name: "Kimi Code", URL: "https://api.kimi.com/coding/v1",
+			Key: "jwt-token", Model: "kimi-for-coding", Protocol: "openai", AuthType: "oauth",
+			RefreshToken: "refresh-token", TokenExpiresAt: expires,
+			ConnectionTestPassed: true,
+		}},
+		MaclawLLMProfiles: &corelib.MaclawLLMProfiles{
+			Version:   maclawLLMProfilesVersion,
+			Assistant: corelib.MaclawLLMProfile{ProviderID: "provider-kimi", Model: "kimi-for-coding"},
+			Coding:    corelib.MaclawLLMProfile{InheritAssistant: true},
+		},
+		MaclawLLMCurrentProvider: "Kimi Code",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	def, ok := app.cloudAgentDefaultLLM()
+	if !ok {
+		t.Fatal("managed-login provider must be pushable")
+	}
+	if def.Key != "jwt-token" || def.AuthType != "oauth" ||
+		def.RefreshToken != "refresh-token" || def.TokenExpiresAt != expires {
+		t.Fatalf("managed login metadata not pushed: %#v", def)
+	}
+}
+
+// Only Kimi Code rotates on the srv. Another provider's long-lived refresh
+// token must stay on this desktop even though its auth kind still rides along
+// (the srv needs auth_type to stamp provider-specific identity markers).
+func TestCloudAgentDefaultLLMKeepsForeignRefreshTokenLocal(t *testing.T) {
+	app := &App{testHomeDir: t.TempDir()}
+	if err := app.SaveConfig(corelib.AppConfig{
+		MaclawLLMProviders: []corelib.MaclawLLMProvider{{
+			ID: "provider-grok", Name: "xAI-Grok", URL: "https://api.x.ai/v1",
+			Key: "grok-token", Model: "grok-4.7", Protocol: "openai", AuthType: "oauth",
+			RefreshToken: "grok-refresh", TokenExpiresAt: 4102444800,
+			ConnectionTestPassed: true,
+		}},
+		MaclawLLMProfiles: &corelib.MaclawLLMProfiles{
+			Version:   maclawLLMProfilesVersion,
+			Assistant: corelib.MaclawLLMProfile{ProviderID: "provider-grok", Model: "grok-4.7"},
+			Coding:    corelib.MaclawLLMProfile{InheritAssistant: true},
+		},
+		MaclawLLMCurrentProvider: "xAI-Grok",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	def, ok := app.cloudAgentDefaultLLM()
+	if !ok {
+		t.Fatal("OAuth provider must be pushable")
+	}
+	if def.AuthType != "oauth" {
+		t.Fatalf("auth type = %q, want oauth", def.AuthType)
+	}
+	if def.RefreshToken != "" || def.TokenExpiresAt != 0 {
+		t.Fatalf("foreign refresh pair leaked to the srv: %#v", def)
+	}
+}
+
 func TestCloudAgentDefaultLLMFollowFallsBackToOfficialForHubAssistant(t *testing.T) {
 	app := &App{testHomeDir: t.TempDir()}
 	providers := cloudLLMTestProviders()

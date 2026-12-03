@@ -3848,7 +3848,7 @@ func codingSubAgentToolArgumentExample(name string) string {
 func codingSubAgentToolArgumentAliasHint(name string) string {
 	switch canonicalCodingSubAgentToolName(name) {
 	case "Glob":
-		return `Accepted aliases: glob/query -> pattern; file/file_path/filepath/filename/target_path and dir/directory/root -> path.`
+		return `Accepted aliases: glob_pattern/glob/query -> pattern; file/file_path/filepath/filename/target_path and dir/directory/root -> path.`
 	case "ripgrep":
 		return `Accepted aliases: regex/query -> pattern; file/file_path/filepath/filename/target_path and dir/directory/root -> path.`
 	case "list_directory", "git_diff":
@@ -3909,6 +3909,7 @@ func applyCodingSubAgentToolArgumentAliases(name string, args map[string]interfa
 	changed := false
 	switch canonicalCodingSubAgentToolName(name) {
 	case "Glob":
+		changed = applyCodingSubAgentToolArgumentAlias(args, "glob_pattern", "pattern") || changed
 		changed = applyCodingSubAgentToolArgumentAlias(args, "glob", "pattern") || changed
 		changed = applyCodingSubAgentToolArgumentAlias(args, "query", "pattern") || changed
 		changed = applyCodingSubAgentPathArgumentAliases(args) || changed

@@ -729,10 +729,16 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 	desktopUser := desktopUserForBot(userID, rec.Bots[index])
 	isolated := botIsolated(rec.Bots[index])
 	continues, explicit := desktopContinuation(ctx, action, content)
+		// A hand-back press ends the takeover: the explicit return action or the
+		// button label typed by the client. A context-marked post is the automatic
+		// resume replaying that press — it must not yank the keyboard back when
+		// the person grabbed the screen again, so it parks instead.
+		_, autoResume := ctx.Value(desktopContinuationKey{}).(bool)
+		handBackPress := continues && !autoResume
 	if admit && !desktopReplay(ctx) && continues {
 		joined, ok, release := s.joinDesktopContinue(tenantID, userID, desktopUser, botID, clientMessageID, explicit)
 		if ok {
-			if strings.EqualFold(strings.TrimSpace(action), "return") {
+			if handBackPress {
 				// Joining returns before the post, so the deferred drain
 				// below never runs. The continuation this press joins may
 				// be parked only because the person still had the keyboard;
@@ -741,6 +747,9 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 				// this press has no settle of its own, and writing its key
 				// here would stop the real turn from clearing the pin or
 				// giving the keyboard back if it fails.
+				if err := s.endDesktopTakeover(ctx, tenantID, desktopUser, rec.Bots[index]); err != nil {
+					return BotAdmission{}, err
+				}
 				s.releaseDesktopKeyboard(tenantID, desktopUser, botID, s.desktopContinueOwnerTurn(tenantID, userID, botID))
 				s.drainDesktopQueue(tenantID, userID, botID)
 			}
@@ -815,7 +824,10 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 		}
 	}
 	action = strings.ToLower(strings.TrimSpace(action))
-	if action == "return" {
+	if handBackPress {
+		if err := s.endDesktopTakeover(ctx, tenantID, desktopUser, rec.Bots[index]); err != nil {
+			return BotAdmission{}, err
+		}
 		s.releaseDesktopKeyboard(tenantID, desktopUser, botID, clientMessageID)
 		defer s.drainDesktopQueue(tenantID, userID, botID)
 	}

@@ -139,6 +139,23 @@ func (h UserHandler) SetLLM(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, inst)
 }
 
+func (h UserHandler) SetLLMToken(w http.ResponseWriter, r *http.Request) {
+	principal, _, ok := h.open(w, r)
+	if !ok {
+		return
+	}
+	var in CustomLLMToken
+	if !decodeBody(w, r, &in) {
+		return
+	}
+	inst, err := h.Svc.SetCustomLLMToken(r.Context(), principal.TenantID, principal.UserID, r.PathValue("id"), in)
+	if err != nil {
+		writeServiceErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, inst)
+}
+
 func (h UserHandler) ConnectGit(w http.ResponseWriter, r *http.Request) {
 	principal, _, ok := h.open(w, r)
 	if !ok {

@@ -171,6 +171,14 @@ func desktopDeterministicWorkedNote(action, out string) (string, bool) {
 		if strings.Contains(out, "selected product") {
 			return "shop_pick chose the product card and opened the product page", true
 		}
+	case "shop_checkout":
+		if strings.Contains(out, "clicked:") || strings.Contains(out, "order/payment review page") {
+			return "shop_checkout reached the order review page", true
+		}
+	case "shop_submit":
+		if strings.Contains(out, "clicked:") {
+			return "shop_submit clicked the final order submit control after confirmation", true
+		}
 	case "shop_buy":
 		if strings.Contains(out, "clicked:") {
 			return "shop_buy clicked the product buy bar", true

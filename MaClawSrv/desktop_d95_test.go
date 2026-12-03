@@ -309,6 +309,25 @@ func TestDeclaredFailedIsBlocked(t *testing.T) {
 	}
 }
 
+func TestFinishRejectsClaimingAnAskThatWasNeverEmitted(t *testing.T) {
+	run := "run-finish-fake-ask"
+	desktopRecStateMu.Lock()
+	desktopRecRunSteps[run] = true
+	desktopRecStateMu.Unlock()
+	defer desktopRecoveryEndRun(run)
+	_, err := desktopFinishTurn(agentruntime.Scope{RunID: run}, map[string]any{"outcome": "done", "text": "京东订单已支付成功；数量是4瓶而非1瓶，已问用户是否取消重下。"})
+	if err == nil || !strings.Contains(err.Error(), "ask_user") {
+		t.Fatalf("fake ask finish err=%v", err)
+	}
+	if sentence, ok := desktopFinishSentence(run); ok || sentence != "" {
+		t.Fatalf("fake ask finish was stored: %q %v", sentence, ok)
+	}
+	truthful := "付款是你接管桌面时亲自完成的，我在支付前已把订单信息发你确认。"
+	if _, err := desktopFinishTurn(agentruntime.Scope{RunID: run}, map[string]any{"outcome": "done", "text": truthful}); err != nil {
+		t.Fatalf("truthful earlier confirmation rejected: %v", err)
+	}
+}
+
 func TestPlainChatIsNotForcedThroughFinish(t *testing.T) {
 	run := "run-plain-chat"
 	defer desktopRecoveryEndRun(run)

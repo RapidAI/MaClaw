@@ -171,6 +171,35 @@ func desktopRestartPaymentEpisode(scope agentruntime.Scope) {
 	desktopWritePaymentEpisode(scope, true)
 }
 
+// desktopBeginManualPaymentEpisode writes or rewrites the awaiting episode as
+// a manual desktop-payment step. Unlike the passive begin it also replaces a
+// stale awaiting episode: a payment boundary never asks for the typed
+// bot-click authorization, so an earlier authorization episode on the same
+// surface was the wrong mode, and leaving it would keep the hand-back
+// inference treating the person's return as a chat answer.
+func desktopBeginManualPaymentEpisode(scope agentruntime.Scope) {
+	desktopPaymentEpisodeMu.Lock()
+	defer desktopPaymentEpisodeMu.Unlock()
+	episode, ok := desktopPaymentEpisodeFor(scope)
+	runID := strings.TrimSpace(scope.RunID)
+	if ok {
+		if episode.State != desktopPaymentAwaitingUser {
+			// A verifying or terminal episode is not rewritten here: the
+			// takeover question may still be asked for a fresh boundary,
+			// but clobbering verification would orphan its evidence.
+			return
+		}
+		if episode.UserStep != desktopPaymentStepAuthorization {
+			return
+		}
+	}
+	desktopStorePaymentEpisode(scope, desktopPaymentEpisode{
+		State:       desktopPaymentAwaitingUser,
+		UserStep:    desktopPaymentStepManual,
+		OriginRunID: runID,
+	})
+}
+
 func desktopWritePaymentEpisode(scope agentruntime.Scope, restart bool) {
 	desktopPaymentEpisodeMu.Lock()
 	defer desktopPaymentEpisodeMu.Unlock()
@@ -423,7 +452,22 @@ func desktopClosePaymentEpisode(scope agentruntime.Scope, state desktopPaymentEp
 		return
 	}
 	runID := strings.TrimSpace(scope.RunID)
-	if episode.State != desktopPaymentVerifying || episode.ContinuationRun != runID {
+	switch {
+	case episode.State == desktopPaymentVerifying && episode.ContinuationRun == runID:
+		// The owning verification run closes its own episode.
+	case episode.State == desktopPaymentAwaitingUser:
+		// Mechanical terminal evidence while the episode still awaits the
+		// person closes it too. The hand-back protocol chain (button label,
+		// takeover-end reaching the display, the desktop no longer held) is
+		// fragile exactly when the person pays on a phone or hands back by
+		// typing chat text; the success page in the bot's own active tab is
+		// far stronger evidence than any of those control events. A stale
+		// success page from an older order cannot be in the bot's active tab
+		// while the episode's own order flow is the page being driven.
+		// (JD bot1 run_83dbd165, 2026-12-03: paid and handed back, but the
+		// takeover flag never cleared, verification never ran, and the bot
+		// re-asked for a takeover instead of reporting the result.)
+	default:
 		return
 	}
 	episode.State = state

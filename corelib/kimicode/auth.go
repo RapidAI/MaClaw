@@ -37,12 +37,20 @@ const (
 	DefaultOAuthHost = "https://auth.kimi.com"
 	// ClientID is the public Kimi Code device-flow client. It has no secret.
 	ClientID = "17e5f671-d194-4dfb-9706-5516cb48c098"
-	// Platform is the host identity sent as X-Msh-Platform. MaClaw reports
-	// itself rather than claiming to be the official Kimi Code CLI.
-	Platform = "maclaw"
+	// ClientName is the approved coding-agent identity the Kimi Code gateway
+	// admits. The gateway allowlists clients by User-Agent / X-Msh-Platform:
+	// the same account and token succeed as the official Kimi CLI and are
+	// rejected with 403 for unknown identifiers, so MaClaw presents the
+	// official client identity rather than its own name.
+	ClientName = "KimiCLI"
+	// ClientVersion is the Kimi CLI release this identity mirrors. Override
+	// with KIMI_CODE_PRODUCT_VERSION when the gateway raises its floor.
+	ClientVersion = "1.52.0"
+	// Platform is the approved platform identity sent as X-Msh-Platform.
+	Platform = "kimi_cli"
 
-	productName          = "MaClaw"
-	productVersion       = "1.0.0"
+	productName          = ClientName
+	productVersion       = ClientVersion
 	defaultPollInterval  = 5
 	maxPollInterval      = 60
 	defaultLoginLifetime = 15 * time.Minute

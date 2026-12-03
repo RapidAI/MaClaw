@@ -65,9 +65,42 @@ func (s *Session) refFallbackPoint(resolved *BrowserElementRef) (refPoint, strin
 	}
 	b := resolved.BoundingBox
 	if b.Width >= 1 && b.Height >= 1 {
-		return refPoint{X: b.X + b.Width/2, Y: b.Y + b.Height/2}, "bbox", nil
+		x, y := b.X+b.Width/2, b.Y+b.Height/2
+		inside, measured := refPointInsideViewport(s, x, y)
+		if !inside {
+			if measured {
+				return p, "", fmt.Errorf("ref %s probe box is outside the current viewport at %.0f,%.0f; run probe again instead of clicking a stale off-screen point", resolved.Ref, x, y)
+			}
+			return p, "", fmt.Errorf("ref %s probe box has a negative viewport coordinate at %.0f,%.0f; run probe again instead of clicking a stale off-screen point", resolved.Ref, x, y)
+		}
+		return refPoint{X: x, Y: y}, "bbox", nil
 	}
 	return p, "", fmt.Errorf("ref %s has no selector candidates and no name or box to find it again; run probe again", resolved.Ref)
+}
+
+// refPointInsideViewport keeps the bbox fallback from synthesizing real mouse
+// clicks outside the visible viewport. Probe boxes are viewport coordinates,
+// not document coordinates: after scrolling, a negative or huge center is a
+// stale point, not a valid click target.
+func refPointInsideViewport(s *Session, x, y float64) (inside, measured bool) {
+	if x < 0 || y < 0 {
+		return false, false
+	}
+	if s == nil {
+		return true, false
+	}
+	raw, err := s.eval(`JSON.stringify({w:innerWidth,h:innerHeight})`, false, 2*time.Second)
+	if err != nil {
+		return true, false
+	}
+	var vp struct {
+		W float64 `json:"w"`
+		H float64 `json:"h"`
+	}
+	if json.Unmarshal([]byte(raw), &vp) != nil || vp.W <= 0 || vp.H <= 0 {
+		return true, false
+	}
+	return x <= vp.W && y <= vp.H, true
 }
 
 // clickPoint sends a real left click at viewport coordinates.

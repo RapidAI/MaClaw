@@ -455,6 +455,7 @@ func (rt *Runtime) maclawCfgFromProviders(cfg corelib.AppConfig) corelib.MaclawL
 			Protocol:                 item.Protocol,
 			WireAPI:                  item.WireAPI,
 			AgentType:                item.AgentType,
+			AuthType:                 item.AuthType,
 			ContextLength:            item.ContextLength,
 			TimeoutSec:               item.TimeoutSec,
 			MaxOutputTokens:          item.MaxOutputTokens,

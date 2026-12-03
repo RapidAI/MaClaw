@@ -430,13 +430,33 @@ func firstMonetaryAmount(text string) (string, bool) {
 
 func checkoutConfirmationAmount(userText string) (string, bool) {
 	loc := checkoutApproveRe.FindStringIndex(userText)
-	if loc == nil {
+	if loc != nil {
+		if amount, ok := firstMonetaryAmount(userText[loc[1]:]); ok {
+			return amount, true
+		}
+		return firstMonetaryAmount(userText[:loc[0]])
+	}
+	// Loose path: this text is only ever evaluated as the answer to the
+	// already-bound approval question (exact informed question + one-time
+	// host ticket), so the approval keyword adds little safety there — the
+	// amount binding is the protection. Accept a bare amount with only
+	// affirmative filler ("40.2", "40.2 确认", "对，40.2"). Anything carrying
+	// real words — a question, hesitation, a complaint like 太贵了吧 — is not
+	// a confirmation.
+	amount, ok := firstMonetaryAmount(userText)
+	if !ok {
 		return "", false
 	}
-	if amount, ok := firstMonetaryAmount(userText[loc[1]:]); ok {
-		return amount, true
+	rest := userText
+	for _, filler := range []string{"确认支付", "确认", "支付", "付款", "对的", "是的", "好的", "可以", "就这个", "付吧", "嗯", "哦", "好", "对", "行", "ok", "OK", "Ok"} {
+		rest = strings.ReplaceAll(rest, filler, " ")
 	}
-	return firstMonetaryAmount(userText[:loc[0]])
+	rest = strings.TrimSpace(rest)
+	rest = strings.Trim(rest, "0123456789.,，。、¥￥$ 	")
+	if strings.TrimSpace(rest) != "" {
+		return "", false
+	}
+	return amount, true
 }
 
 // CheckoutConfirmationMessage reports whether userText is an explicit
@@ -736,13 +756,12 @@ func (s *BrowserAgentSession) guardCheckoutScript(script string) error {
 	if !checkoutScriptPaymentRisk(script, page, onCashier, s != nil && s.session != nil) {
 		return nil
 	}
-	// A page script is Turing-complete: even when its visible purpose is one
-	// pay click, the same evaluation can mutate the order before that click.
-	// Aliasing the button into a variable must not launder the click either;
-	// on an order page any activation hidden in a script is uninspectable.
-	// Payment must be executed as one inspectable click/key press action
-	// after the person confirms.
-	return policyDenied("%s", "已在下单/支付前停下：不能用页面脚本提交订单或付款。请先完成其他页面修改并重新核对，再用单独的 click 或 press 执行支付提交。")
+	// The commit control itself is already refused at the activation point
+	// by the runtime guard, so this message is the model's only signal for
+	// the correct path. It must name shop_submit: without it the model
+	// retries the same script or falls back to bash probing (observed: four
+	// refused scripts in a row, then minutes of shell flailing).
+	return policyDenied("%s", "不能用页面脚本提交订单或付款。正确的路径：先完成其他页面修改并用 shop_readback 核对商品、数量、地址、金额，然后直接调用 action=shop_submit——它会自己找到并点击最终提交控件，无需用脚本、probe 或 click 寻找。")
 }
 
 func checkoutScriptPaymentRisk(script string, page CheckoutPage, onCashier, pageReadable bool) bool {
@@ -752,11 +771,7 @@ func checkoutScriptPaymentRisk(script string, page CheckoutPage, onCashier, page
 	if !pageReadable {
 		return false
 	}
-	if scriptPressCommits(script, page) {
-		return true
-	}
-	checkoutContext := checkoutOrderContext(page.Context) || checkoutCommitURL(page.URL)
-	return checkoutContext && pageScriptActivatesControl(script)
+	return scriptPressCommits(script, page)
 }
 
 func pageScriptActivatesControl(script string) bool {

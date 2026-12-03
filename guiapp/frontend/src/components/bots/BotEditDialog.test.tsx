@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { BotEditDialog } from './BotEditDialog';
@@ -265,5 +267,26 @@ describe('sectioned card layout', () => {
         expect((preview as HTMLElement).dataset.color).toBe('#16a34a');
         fireEvent.click(screen.getByTestId('bot-edit-color-2563eb'));
         expect((preview as HTMLElement).dataset.color).toBe('#2563eb');
+    });
+});
+
+describe('shared iOS switch chrome', () => {
+    // 本弹窗是唯一不在 .model-config-panel 作用域内的开关使用方：专属规则若漏
+    // appearance:none，原生复选框会透过 36×20 轨道画出来（蓝方块 + 脱落的白滑块，
+    // 2026-12-03 新建 Bot 弹窗实况）。面板内的 :where() 兜底不算数，pin 在源头。
+    it('paints the pill track itself outside model-config panels', () => {
+        const css = readFileSync(join(process.cwd(), 'src/styles/partials/60-hub-updates-models.css'), 'utf8');
+        const rule = css.slice(
+            css.indexOf("input[type='checkbox'].model-config-switch__input {"),
+            css.indexOf("input[type='checkbox'].model-config-switch__input::before"),
+        );
+        expect(rule).toContain('appearance: none');
+        expect(rule).toContain('width: 36px');
+        expect(rule).toContain('height: 20px');
+        expect(rule).toContain('border-radius: var(--radius-pill)');
+        expect(rule).toContain('background: var(--theme-switch-track-off)');
+        expect(css).toMatch(
+            /input\[type='checkbox'\]\.model-config-switch__input:checked::after\s*\{[^}]*transform:\s*translateX\(16px\)/,
+        );
     });
 });

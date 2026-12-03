@@ -58,6 +58,7 @@ func userMux(svc *Service, rc *remotecontrol.Service) *http.ServeMux {
 	mux.HandleFunc("PATCH /api/v1/cloud-agents/{id}", h.Patch)
 	mux.HandleFunc("DELETE /api/v1/cloud-agents/{id}", h.Delete)
 	mux.HandleFunc("POST /api/v1/cloud-agents/{id}/llm", h.SetLLM)
+	mux.HandleFunc("POST /api/v1/cloud-agents/{id}/llm/token", h.SetLLMToken)
 	mux.HandleFunc("POST /api/v1/cloud-agents/{id}/git", h.ConnectGit)
 	mux.HandleFunc("DELETE /api/v1/cloud-agents/{id}/git", h.DisconnectGit)
 	mux.HandleFunc("POST /api/v1/cloud-agents/{id}/stop", h.Stop)
