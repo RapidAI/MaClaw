@@ -615,7 +615,7 @@ func desktopRunFailureLead(f desktopRunFinish) string {
 		return "这笔支付已按你的取消停止，没有继续提交订单或付款。"
 	case "login":
 		if f.Handoff {
-			return "这一步没能做成：" + desktopHandoffDetail(f) + "，我自己试过也过不去，需要你接手。你在这个桌面完成登录或验证，我就从这一页接着做。"
+			return "这一步没能做成：" + desktopHandoffDetail(f) + "，我自己试过也过不去，需要你接手。请点「人类接管」，在这个桌面的浏览器里完成登录或验证；做完点「交还给 MBot」，我从这一页接着做。"
 		}
 		return "这一步没能做成，卡在登录/验证这一关。你在这个桌面完成登录或验证，我就从这一页接着做。"
 	case "payment":
@@ -631,7 +631,7 @@ func desktopRunFailureLead(f desktopRunFinish) string {
 		return "这一步没能做成，是账号的问题。你告诉我用哪个账号，我再继续。"
 	case "computer":
 		if f.Handoff {
-			return "这一步没能做成：" + desktopHandoffDetail(f) + "，我换过做法还是不行，需要你接手。把它换到有桌面服务的节点，或改用云端电脑后再试。"
+			return "这一步没能做成：" + desktopHandoffDetail(f) + "，我换过做法还是不行，需要你接手。请点「人类接管」自己在这台电脑上把这一步做完；这台电脑实在起不来，就把它换到有桌面服务的节点，或改用云端电脑。"
 		}
 		if f.Detail != "" {
 			return "这一步没能做成，这台 Bot 的电脑没能打开：" + f.Detail + "。如果它刚才在重启，等一两分钟发「继续」我就接着做；一直这样就重启这台电脑，或把它换到有桌面服务的节点、改用云端电脑。"

@@ -505,6 +505,15 @@ describe('bot settings dialog stylesheet', () => {
         expect(css).toMatch(/\.bot-settings-tabs__tab\.is-active\s*\{[^}]*background:/);
     });
 
+    // 七个页签在 560px 弹窗里放不下时必须整枚折到第二行，而不是落进藏了
+    // 滚动条的横向滚动——之前末尾的「语音」就是这样被无声裁掉的，要点开
+    // 720px 的「MCP 与技能」弹窗才看得见。折行的永远是整枚页签；页签文字
+    // 本身保持单行，槽内断行只能发生在页签之间。
+    it('wraps overflowing tabs to a second row instead of clipping them', () => {
+        expect(bodyOf('.bot-settings-tabs')).toMatch(/flex-wrap:\s*wrap/);
+        expect(bodyOf('.bot-settings-tabs__tab')).toMatch(/white-space:\s*nowrap/);
+    });
+
     it('styles the option cards, their selected state and the field group', () => {
         expect(css).toMatch(/\.bot-llm-dialog__option\.is-selected\s*\{[^}]*border-color:/);
         expect(css).toMatch(/\.bot-llm-dialog__option\s*\{[^}]*cursor:\s*pointer/);

@@ -1,6 +1,8 @@
 package browser
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -24,24 +26,100 @@ func FindPosted(d PublishDriver, spec PublishSpec) (*PublishReport, error) {
 	if key == "" {
 		return p.rep, fmt.Errorf("find posted needs a title or body")
 	}
+	apiNegative := false
 	if spec.VerifyAPI != "" {
-		if _, err := p.checkAPI(key); err == nil {
+		_, apiRead, err := p.checkAPIState(key)
+		if err == nil {
 			p.rep.State, p.rep.Evidence = PublishLive, "list_api_precheck"
 			return p.rep, nil
 		}
+		apiNegative = apiRead
 	}
 	if spec.VerifyURL == "" {
+		if apiNegative {
+			p.rep.Evidence = "list_api_read_negative"
+			return p.rep, nil
+		}
 		return p.rep, fmt.Errorf("no post list (verify_url / verify_api) is known for this site")
 	}
 	if err := p.navigate(spec.VerifyURL); err != nil {
+		if apiNegative {
+			p.rep.Evidence = "list_api_read_negative"
+			return p.rep, nil
+		}
 		return p.rep, err
 	}
 	if _, err := p.checkResult(key, minDur(spec.StepBudget, 15*time.Second), true); err != nil {
 		p.rep.ResultURL = ""
-		return p.rep, nil
+		var checkErr *publishCheckError
+		if errors.As(err, &checkErr) && checkErr.matched {
+			// The title was seen but its public link was not. That is not
+			// negative evidence and must never authorize a retry.
+			return p.rep, err
+		}
+		if evidence, evidenceErr := p.listReadEvidence(); evidenceErr == nil && publishListReadPositive(spec, evidence) {
+			p.rep.Evidence = "list_read_negative"
+			return p.rep, nil
+		}
+		if apiNegative {
+			p.rep.Evidence = "list_api_read_negative"
+			return p.rep, nil
+		}
+		return p.rep, fmt.Errorf("post list was not proven readable, so its absence is not evidence: %v", err)
 	}
 	p.rep.State, p.rep.Evidence = PublishLive, "list_precheck"
 	return p.rep, nil
+}
+
+// publishListReadEvidence is the structural proof that the browser really
+// rendered an account post list. "The title did not appear" is meaningful
+// only after this proof exists; a login, risk-control or blank page must not
+// become a false negative.
+type publishListReadEvidence struct {
+	URL    string   `json:"url"`
+	Login  bool     `json:"login"`
+	Empty  bool     `json:"empty"`
+	Manage bool     `json:"manage"`
+	Links  []string `json:"links"`
+}
+
+const publishListReadJS = `(() => {
+  const text = document.body ? String(document.body.innerText || '') : '';
+  const links = [...document.querySelectorAll('a[href]')].map(a => a.href).slice(0, 500);
+  const login = /登录|登陆|扫码登录|密码登录|验证码|安全验证|sign in|log in|password/i.test(text) || /login|signin|passport/i.test(location.href);
+  const empty = /暂无|没有内容|还没有|无任何|empty|no posts?|no content|nothing here/i.test(text);
+  const manage = /创作|管理|文章|笔记|作品|内容|posts?|articles?|notes?|content/i.test(text);
+  return JSON.stringify({url: location.href, login, empty, manage, links});
+})()`
+
+func (p *publishRun) listReadEvidence() (publishListReadEvidence, error) {
+	var out publishListReadEvidence
+	raw, err := p.evalWithin(publishListReadJS, 3*time.Second)
+	if err != nil {
+		return out, err
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(raw)), &out); err != nil {
+		return out, err
+	}
+	return out, nil
+}
+
+// publishListReadPositive accepts only structural evidence of a rendered
+// list: at least one public post-shaped row link, or a visible empty-state
+// on a page that is otherwise a post-management surface. Login/verification
+// pages are never proof.
+func publishListReadPositive(spec PublishSpec, evidence publishListReadEvidence) bool {
+	if evidence.URL == "" || evidence.Login {
+		return false
+	}
+	if spec.PostURL != "" {
+		for _, link := range evidence.Links {
+			if postURLMatchesTemplate(spec.PostURL, link) {
+				return true
+			}
+		}
+	}
+	return evidence.Manage && evidence.Empty
 }
 
 // listTitleHit reports that a list row's visible text is this title. The

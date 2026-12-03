@@ -2248,7 +2248,15 @@ const publishAPIFindJS = `(async (url, key) => {
 
 // checkAPI reads the profile's post list API for the title.
 func (p *publishRun) checkAPI(key string) (string, error) {
+	out, _, err := p.checkAPIState(key)
+	return out, err
+}
+
+// checkAPIState also reports whether the API itself was successfully read.
+// A valid empty list is evidence; a fetch/eval failure is not.
+func (p *publishRun) checkAPIState(key string) (string, bool, error) {
 	deadline := time.Now().Add(minDur(p.spec.StepBudget, 25*time.Second))
+	apiRead := false
 	for {
 		out, err := p.evalWithin(publishAPIFindJS+"("+jsq(p.spec.VerifyAPI)+", "+jsq(normText(key))+")", 10*time.Second)
 		var o struct {
@@ -2259,7 +2267,9 @@ func (p *publishRun) checkAPI(key string) (string, error) {
 				Link  string   `json:"link"`
 			} `json:"hits"`
 		}
-		_ = json.Unmarshal([]byte(out), &o)
+		if json.Unmarshal([]byte(out), &o) == nil && err == nil && o.Err == "" {
+			apiRead = true
+		}
 		want := p.listWant()
 		if want == "" {
 			want = key
@@ -2300,19 +2310,19 @@ func (p *publishRun) checkAPI(key string) (string, error) {
 				// The row is already in the list. Polling will not grow the
 				// account cookie or the public URL, and it would burn the
 				// step budget before the account's own list page is opened.
-				return "", fmt.Errorf("post list API %s lists %q (id %s) but not its public link", p.spec.VerifyAPI, key, hitID)
+				return "", true, fmt.Errorf("post list API %s lists %q (id %s) but not its public link", p.spec.VerifyAPI, key, hitID)
 			}
 			if link != "" {
 				p.rep.ResultURL = strings.SplitN(link, "#", 2)[0]
 			}
-			return fmt.Sprintf("post list API lists %q (id %s)", key, hitID), nil
+			return fmt.Sprintf("post list API lists %q (id %s)", key, hitID), true, nil
 		}
 		if time.Now().After(deadline) {
 			why := o.Err
 			if err != nil {
 				why = err.Error()
 			}
-			return "", fmt.Errorf("post list API %s does not list %q %s", p.spec.VerifyAPI, key, why)
+			return "", apiRead, fmt.Errorf("post list API %s does not list %q %s", p.spec.VerifyAPI, key, why)
 		}
 		time.Sleep(2 * time.Second)
 	}
@@ -2370,6 +2380,16 @@ const publishListFindJS = `(key) => {
   }
   return JSON.stringify({url: location.href, has, rows});
 }`
+
+// publishCheckError preserves whether the title itself was seen. A missing
+// public link after a title match is not negative evidence; a missing title
+// can be negative evidence only when the list page itself is proven readable.
+type publishCheckError struct {
+	matched bool
+	msg     string
+}
+
+func (e *publishCheckError) Error() string { return e.msg }
 
 func (p *publishRun) checkResult(key string, budget time.Duration, listed bool) (string, error) {
 	deadline := time.Now().Add(budget)
@@ -2437,14 +2457,14 @@ func (p *publishRun) checkResult(key string, budget time.Duration, listed bool) 
 			// link. Leave it at once so the account list can be read. A list
 			// that has not rendered its public link yet keeps waiting below.
 			if !listed && publishConsoleLink.MatchString(o.URL) {
-				return "", fmt.Errorf("result page %s shows %q but not its public link", o.URL, want)
+				return "", &publishCheckError{matched: true, msg: fmt.Sprintf("result page %s shows %q but not its public link", o.URL, want)}
 			}
 		}
 		if time.Now().After(deadline) {
 			if matched {
-				return "", fmt.Errorf("result page %s shows %q but not its public link", o.URL, want)
+				return "", &publishCheckError{matched: true, msg: fmt.Sprintf("result page %s shows %q but not its public link", o.URL, want)}
 			}
-			return "", fmt.Errorf("result page %s does not show %q", o.URL, want)
+			return "", &publishCheckError{matched: false, msg: fmt.Sprintf("result page %s does not show %q", o.URL, want)}
 		}
 		// Lists load lazily; one reload halfway catches a stale first render.
 		if listed && !reloaded && time.Until(deadline) < budget/2 {

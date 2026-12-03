@@ -4449,14 +4449,17 @@ button.desktop-bot-feed__file {
 
 /* 标签页做成滑块：两枚按钮浮在浅槽上，选中的一枚抬成表面色。
    槽收缩到内容宽，不横贯整个弹窗 —— 它是一组开关，不是一条分隔带。
-   七个页签在 560px 弹窗里放不下：槽允许横向滚动、滚动条藏起，
-   页签文字不再折成两行（折行的中文标签是之前的破相）。 */
+   七个页签在 560px 弹窗里放不下：放不下的页签整枚折到第二行。之前
+   用「横向滚动 + 藏滚动条」兜底，结果末尾的「语音」被无声裁掉，要
+   点进更宽的「MCP 与技能」弹窗才出现——藏起的页签必须始终可见。
+   折行的是页签本身，页签文字仍不折行（折行的中文标签是之前的破相）。 */
 .bot-settings-tabs {
     display: flex;
+    flex-wrap: wrap;
     width: fit-content;
     max-width: calc(100% - 36px);
     flex-shrink: 0;
-    gap: 2px;
+    gap: 3px 2px;
     margin: 0 18px 12px;
     padding: 3px;
     border: 1px solid var(--theme-border-subtle, #dde9fa);

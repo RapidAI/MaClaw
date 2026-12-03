@@ -2,6 +2,39 @@ package browser
 
 import "testing"
 
+func TestPublishListReadPositiveRequiresStructuralEvidence(t *testing.T) {
+	spec := PublishSpec{PostURL: "https://www.xiaohongshu.com/explore/{id}"}
+	if !publishListReadPositive(spec, publishListReadEvidence{
+		URL:   "https://creator.xiaohongshu.com/new/note-manager",
+		Links: []string{"https://www.xiaohongshu.com/explore/0123456789abcdef01234567"},
+	}) {
+		t.Fatal("a post-shaped row link is list-read evidence")
+	}
+	if publishListReadPositive(spec, publishListReadEvidence{
+		URL:   "https://creator.xiaohongshu.com/login",
+		Login: true,
+		Links: []string{"https://www.xiaohongshu.com/explore/0123456789abcdef01234567"},
+	}) {
+		t.Fatal("a login page must never be negative-list evidence")
+	}
+	if !publishListReadPositive(spec, publishListReadEvidence{
+		URL:    "https://creator.xiaohongshu.com/new/note-manager",
+		Manage: true,
+		Empty:  true,
+	}) {
+		t.Fatal("a management empty state is list-read evidence")
+	}
+	if publishListReadPositive(spec, publishListReadEvidence{
+		URL:    "https://creator.xiaohongshu.com/new/note-manager",
+		Manage: true,
+	}) {
+		t.Fatal("management words alone do not prove the list rendered")
+	}
+	if publishListReadPositive(spec, publishListReadEvidence{URL: "about:blank"}) {
+		t.Fatal("a blank page is not list-read evidence")
+	}
+}
+
 func TestListTitleHitRejectsADifferentContinuation(t *testing.T) {
 	want := "每日论文综述：2026-11-15 Transformer"
 	other := "每日论文综述：2026-11-14 旧模型"
