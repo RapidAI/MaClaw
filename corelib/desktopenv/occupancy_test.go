@@ -67,6 +67,32 @@ func TestSameAccountQueuesOnOneUserAndParallelsOnTwo(t *testing.T) {
 	if _, granted, err := home.Acquire("alice", "console", "seat-2", "bot-2"); err != nil || granted {
 		t.Fatalf("home must queue a second bot, granted %v err %v", granted, err)
 	}
+	if depth := home.QueueDepth("alice", "console", "seat-2"); depth != 1 {
+		t.Fatalf("account queue hidden: %d", depth)
+	}
+}
+
+func TestPromoteSkipsWaiterWhoAlreadyHoldsAnotherSession(t *testing.T) {
+	lock := NewLocker(PlatformPolicy{OS: "linux", InteractiveSessions: 2})
+	if _, granted, err := lock.Acquire("alice", "user-a", "seat-1", "bot-1"); err != nil || !granted {
+		t.Fatal(err)
+	}
+	if _, granted, err := lock.Acquire("alice", "user-a", "seat-1", "bot-2"); err != nil || granted {
+		t.Fatalf("queue bot-2: granted %v err %v", granted, err)
+	}
+	if _, granted, err := lock.Acquire("alice", "user-a", "seat-1", "bot-3"); err != nil || granted {
+		t.Fatalf("queue bot-3: granted %v err %v", granted, err)
+	}
+	if _, granted, err := lock.Acquire("alice", "user-b", "seat-2", "bot-2"); err != nil || !granted {
+		t.Fatalf("bot-2 should hold the other session: granted %v err %v", granted, err)
+	}
+	if _, ok := lock.Release("bot-1"); !ok {
+		t.Fatal("release")
+	}
+	holder, ok := lock.Holder("alice", "user-a", "seat-1")
+	if !ok || holder.BotID != "bot-3" {
+		t.Fatalf("promoted %+v %v", holder, ok)
+	}
 }
 
 func TestReleaseAllClearsHoldsAndQueue(t *testing.T) {

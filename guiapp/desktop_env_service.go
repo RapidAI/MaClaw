@@ -22,27 +22,23 @@ const desktopEnvStateFile = "desktop-env.json"
 
 // DesktopEnvStatus is what the tools page shows. It never includes a secret.
 type DesktopEnvStatus struct {
-	Enabled     bool   `json:"enabled"`
-	Status      string `json:"status"`
-	HubURL      string `json:"hub_url,omitempty"`
-	DefaultHub  string `json:"default_hub,omitempty"`
-	Account     string `json:"account,omitempty"`
-	NodeID      string `json:"node_id,omitempty"`
-	Online      bool   `json:"online"`
-	Occupied    bool   `json:"occupied"`
-	Holder      string `json:"holder,omitempty"`
-	Queue       int    `json:"queue"`
-	Mode        string `json:"mode"`
-	OS          string `json:"os"`
-	Edition     string `json:"edition,omitempty"`
-	Sessions    int    `json:"sessions"`
-	Error       string `json:"error,omitempty"`
-	FrameURL    string `json:"frame_url,omitempty"`
-	Gap         string `json:"gap,omitempty"`
-	SessionUser string `json:"session_user,omitempty"`
-	SessionID   string `json:"session_id,omitempty"`
-	AttachMode  string `json:"attach_mode,omitempty"`
-	QueueReason string `json:"queue_reason,omitempty"`
+	Enabled    bool   `json:"enabled"`
+	Status     string `json:"status"`
+	HubURL     string `json:"hub_url,omitempty"`
+	DefaultHub string `json:"default_hub,omitempty"`
+	Account    string `json:"account,omitempty"`
+	NodeID     string `json:"node_id,omitempty"`
+	Online     bool   `json:"online"`
+	Occupied   bool   `json:"occupied"`
+	Holder     string `json:"holder,omitempty"`
+	Queue      int    `json:"queue"`
+	Mode       string `json:"mode"`
+	OS         string `json:"os"`
+	Edition    string `json:"edition,omitempty"`
+	Sessions   int    `json:"sessions"`
+	Error      string `json:"error,omitempty"`
+	FrameURL   string `json:"frame_url,omitempty"`
+	Gap        string `json:"gap,omitempty"`
 }
 
 type desktopEnvPrefs struct {
@@ -53,22 +49,22 @@ type desktopEnvPrefs struct {
 // desktopEnvService is the GUI-hosted desktopd. It serves only this machine,
 // reverse-registers to Hub, and reuses Computer Use capture and input.
 type desktopEnvService struct {
-	app    *App
-	mu     sync.Mutex
-	ln     net.Listener
-	server *http.Server
-	link   *edgelinkRunner
+	app      *App
+	mu       sync.Mutex
+	ln       net.Listener
+	server   *http.Server
+	link     *edgelinkRunner
 	lock     *desktopenv.Locker
-	policy   desktopenv.PlatformPolicy
 	sessions *desktopSessionBook
+	policy   desktopenv.PlatformPolicy
 	input    guiautomation.InputSimulator
-	token   string
-	tickets map[string]time.Time
-	creds   edgelink.Credentials
-	prefs  desktopEnvPrefs
-	status string
-	errText string
-	since  time.Time
+	token    string
+	tickets  map[string]frameTicket
+	creds    edgelink.Credentials
+	prefs    desktopEnvPrefs
+	status   string
+	errText  string
+	since    time.Time
 }
 
 func (a *App) desktopEnv() *desktopEnvService {
@@ -80,8 +76,8 @@ func (a *App) desktopEnv() *desktopEnvService {
 		svc := &desktopEnvService{
 			app:      a,
 			lock:     desktopenv.NewLocker(policy),
-			policy:   policy,
 			sessions: newDesktopSessionBook(platformSessionHost()),
+			policy:   policy,
 			input:    guiautomation.NewInputSimulator(),
 			status:   desktopenv.StatusOffline,
 		}
@@ -119,20 +115,16 @@ func (a *App) SetDesktopEnvEnabled(enabled bool, hubURL, code string) (DesktopEn
 	return svc.snapshot(), nil
 }
 
-func firstHoldBot(lock *desktopenv.Locker) string {
-	if lock == nil {
-		return ""
-	}
-	holds := lock.Holds()
-	if len(holds) == 0 {
-		return ""
-	}
-	return holds[0].BotID
-}
-
 func (s *desktopEnvService) snapshot() DesktopEnvStatus {
 	if s == nil {
 		return DesktopEnvStatus{Status: desktopenv.StatusOffline}
+	}
+	account := s.account()
+	session := s.heldSession(account, "")
+	holder, _ := s.lock.Holder(account, session.User, session.ID)
+	seat, mode, reason, seated := osSession{}, "", "", false
+	if s.sessions != nil {
+		seat, mode, reason, seated = s.sessions.status()
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -149,24 +141,14 @@ func (s *desktopEnvService) snapshot() DesktopEnvStatus {
 		NodeID:     s.creds.NodeID,
 		Online:     s.link != nil && s.link.online(),
 		Occupied:   s.lock.Occupied(),
-		Holder:     firstHoldBot(s.lock),
-		Queue:      s.lock.Waiting(),
+		Holder:     holder.BotID,
+		Queue:      s.lock.QueueDepth(account, session.User, session.ID),
 		Mode:       s.policy.Mode(),
 		OS:         s.policy.OS,
 		Edition:    s.policy.Edition,
 		Sessions:   s.policy.InteractiveSessions,
 		Error:      s.errText,
-	}
-	if s.sessions != nil {
-		if seat, mode, reason, ok := s.sessions.status(); ok {
-			out.SessionUser = seat.User
-			out.SessionID = seat.ID
-			out.AttachMode = mode
-			out.QueueReason = reason
-			if reason != "" && !s.policy.ParallelSessions() {
-				out.Gap = reason
-			}
-		}
+		Gap:        desktopEnvGap(s.policy, seated && seat.ID != "", mode, reason),
 	}
 	if s.link != nil && s.link.online() && s.lock.Occupied() {
 		out.Status = desktopenv.StatusOccupied

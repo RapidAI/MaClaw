@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/RapidAI/CodeClaw/corelib"
+	"github.com/RapidAI/CodeClaw/corelib/desktop"
 	"github.com/RapidAI/CodeClaw/corelib/desktopenv"
 )
 
@@ -97,8 +98,8 @@ func TestDesktopEnvEnrollPersistsAndReconnects(t *testing.T) {
 	}))
 	defer hub.Close()
 	app := &App{testHomeDir: t.TempDir(), configCacheValid: true, configCache: corelib.AppConfig{
-		RemoteHubURL: hub.URL,
-		RemoteUserID: "alice",
+		RemoteHubURL:   hub.URL,
+		RemoteUserID:   "alice",
 		RemoteTenantID: "tenant-a",
 	}}
 	status, err := app.SetDesktopEnvEnabled(true, hub.URL, "aabbccddeeff0011")
@@ -119,4 +120,130 @@ func TestDesktopEnvEnrollPersistsAndReconnects(t *testing.T) {
 	if err != nil || !again.Enabled {
 		t.Fatalf("reconnect %+v %v", again, err)
 	}
+}
+
+func TestDesktopEnvSessionSplitsBotAndReleases(t *testing.T) {
+	app := &App{testHomeDir: t.TempDir(), configCacheValid: true, configCache: corelib.AppConfig{
+		RemoteUserID: "alice",
+	}}
+	svc := app.desktopEnv()
+	svc.mu.Lock()
+	svc.token = "desk-token"
+	svc.mu.Unlock()
+	if err := svc.listen(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(svc.stopListen)
+	addr := svc.ln.Addr().String()
+	userA := desktop.BotDesktopUser("alice", "bot-a")
+	userB := desktop.BotDesktopUser("alice", "bot-b")
+
+	first := postDesktopJSON(t, addr, "/v1/desktops/session", map[string]string{"user_id": userA})
+	if first["holder"] != "bot-a" || first["desktop_state"] != "running" {
+		t.Fatalf("first session %+v", first)
+	}
+	queued := postDesktopJSON(t, addr, "/v1/desktops/session", map[string]string{"user_id": userB})
+	if queued["holder"] != "bot-a" || queued["desktop_state"] != "occupied" {
+		t.Fatalf("queued session %+v", queued)
+	}
+	snap := svc.snapshot()
+	if snap.Holder != "bot-a" || snap.Queue < 1 {
+		t.Fatalf("snapshot holder %q queue %d", snap.Holder, snap.Queue)
+	}
+	denied := desktopStatus(t, addr, http.MethodPost, "/v1/desktops/screenshot", map[string]string{"user_id": userB})
+	if denied != http.StatusConflict {
+		t.Fatalf("other bot screenshot %d", denied)
+	}
+	released := postDesktopJSON(t, addr, "/v1/desktops/bot-release", map[string]string{
+		"tenant_id": "tenant-a", "user_id": "alice", "bot_id": "bot-a",
+	})
+	if released["released"] != true {
+		t.Fatalf("release %+v", released)
+	}
+	next := postDesktopJSON(t, addr, "/v1/desktops/session", map[string]string{"user_id": userB})
+	if next["holder"] != "bot-b" || next["desktop_state"] != "running" {
+		t.Fatalf("promoted session %+v", next)
+	}
+}
+
+func TestDesktopEnvFrameTicketFollowsHolder(t *testing.T) {
+	app := &App{testHomeDir: t.TempDir(), configCacheValid: true, configCache: corelib.AppConfig{
+		RemoteUserID: "alice",
+	}}
+	svc := app.desktopEnv()
+	svc.mu.Lock()
+	svc.token = "desk-token"
+	svc.mu.Unlock()
+	if err := svc.listen(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(svc.stopListen)
+	addr := svc.ln.Addr().String()
+	opened := postDesktopJSON(t, addr, "/v1/desktops/session", map[string]string{"user_id": "alice"})
+	if opened["holder"] != "viewer" {
+		t.Fatalf("owner session %+v", opened)
+	}
+	page, _ := opened["novnc_url"].(string)
+	if !strings.Contains(page, "/v1/desktops/frame/") {
+		t.Fatalf("missing frame ticket %q", page)
+	}
+	req, err := http.NewRequest(http.MethodGet, page, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusConflict {
+		t.Fatalf("holder ticket status %d", resp.StatusCode)
+	}
+	stolen := desktopStatus(t, addr, http.MethodGet, "/v1/desktops/frame/not-a-ticket/vnc.html", map[string]string{})
+	if stolen != http.StatusUnauthorized {
+		t.Fatalf("stolen ticket %d", stolen)
+	}
+}
+
+func postDesktopJSON(t *testing.T, addr, path string, body any) map[string]any {
+	t.Helper()
+	status, raw := desktopCall(t, addr, http.MethodPost, path, body)
+	if status != http.StatusOK {
+		t.Fatalf("%s status %d %s", path, status, raw)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func desktopStatus(t *testing.T, addr, method, path string, body any) int {
+	t.Helper()
+	status, _ := desktopCall(t, addr, method, path, body)
+	return status
+}
+
+func desktopCall(t *testing.T, addr, method, path string, body any) (int, []byte) {
+	t.Helper()
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(method, "http://"+addr+path, strings.NewReader(string(raw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer desk-token")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	payload, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp.StatusCode, payload
 }

@@ -64,6 +64,7 @@ func (b *CodeBook) Issue(account string) (Code, error) {
 		return Code{}, err
 	}
 	plain := strings.ToUpper(hex.EncodeToString(buf[:]))
+	b.mu.Lock()
 	issued := Code{
 		Code:    plain,
 		Account: account,
@@ -71,7 +72,6 @@ func (b *CodeBook) Issue(account string) (Code, error) {
 	}
 	stored := issued
 	stored.Code = ""
-	b.mu.Lock()
 	b.sweepLocked()
 	b.codes[hashCode(plain)] = stored
 	b.mu.Unlock()

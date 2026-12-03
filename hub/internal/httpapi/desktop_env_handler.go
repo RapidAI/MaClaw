@@ -109,6 +109,8 @@ func PostDesktopEnvEnrollHandler(reg *edgenode.Registry, pool *desktoppool.Pool,
 		}
 		forward := map[string]any{
 			"code":           issued.Code,
+			"account":        account,
+			"tenant_id":      strings.TrimSpace(in.TenantID),
 			"desktopd_key":   in.DesktopdKey,
 			"version":        in.Version,
 			"has_desktopd":   true,
@@ -130,6 +132,19 @@ func PostDesktopEnvEnrollHandler(reg *edgenode.Registry, pool *desktoppool.Pool,
 	}
 }
 
+// desktopEnvOwnedBy is true only when this user bound or registered the node.
+// An empty user matches nothing, including a node with blank ownership fields.
+func desktopEnvOwnedBy(node edgenode.Node, userID string) bool {
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(node.BoundAccount), userID) {
+		return true
+	}
+	return strings.TrimSpace(node.OwnerUserID) == userID
+}
+
 // DeleteDesktopEnvHandler DELETE /api/v1/self-desktop-env/{node_id}
 // drops the GUI node and releases its occupancy. The caller must own it.
 func DeleteDesktopEnvHandler(reg *edgenode.Registry, broker *edgenode.Broker, pool *desktoppool.Pool, bots *botmgmt.Service, identity botAuthenticator) http.HandlerFunc {
@@ -144,7 +159,7 @@ func DeleteDesktopEnvHandler(reg *edgenode.Registry, broker *edgenode.Broker, po
 		}
 		nodeID := strings.TrimSpace(r.PathValue("node_id"))
 		node, err := reg.Lookup(r.Context(), nodeID)
-		if err != nil || !strings.EqualFold(node.BoundAccount, principal.UserID) && node.OwnerUserID != principal.UserID {
+		if err != nil || !desktopEnvOwnedBy(node, principal.UserID) {
 			writeError(w, http.StatusNotFound, "DESKTOP_ENV_GONE", "desktop environment is not registered")
 			return
 		}

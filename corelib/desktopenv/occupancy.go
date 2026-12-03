@@ -14,22 +14,22 @@ const (
 	// CodeTTL matches the private bot enroll code: three hours, one use.
 	CodeTTL = 3 * time.Hour
 
-	StatusOffline    = "offline"
+	StatusOffline     = "offline"
 	StatusRegistering = "registering"
-	StatusOnline     = "online"
-	StatusOccupied   = "occupied"
+	StatusOnline      = "online"
+	StatusOccupied    = "occupied"
 
-	ModeQueue   = "queue"
+	ModeQueue    = "queue"
 	ModeParallel = "parallel"
 )
 
 var (
-	ErrSessionBusy   = errors.New("interactive session is already occupied")
-	ErrNotHolder     = errors.New("bot does not hold this session")
-	ErrInvalidBot    = errors.New("bot id is required")
+	ErrSessionBusy    = errors.New("interactive session is already occupied")
+	ErrNotHolder      = errors.New("bot does not hold this session")
+	ErrInvalidBot     = errors.New("bot id is required")
 	ErrInvalidSession = errors.New("session id is required")
 	ErrInvalidAccount = errors.New("account is required")
-	ErrQueueClosed   = errors.New("session queue is closed")
+	ErrQueueClosed    = errors.New("session queue is closed")
 )
 
 // PlatformPolicy is the only platform-specific occupancy fact. Session
@@ -112,12 +112,12 @@ type Waiter struct {
 // Different system users may run together only when the platform allows it.
 // The same interactive session is never shared.
 type Locker struct {
-	mu       sync.Mutex
-	now      func() time.Time
-	policy   PlatformPolicy
-	holds    map[string]Hold
-	queues   map[string][]Waiter
-	byBot    map[string]string
+	mu     sync.Mutex
+	now    func() time.Time
+	policy PlatformPolicy
+	holds  map[string]Hold
+	queues map[string][]Waiter
+	byBot  map[string]string
 	// accountQ queues same-account bots when the platform cannot run two
 	// sessions at once. The waiter is promoted onto its own session key.
 	accountQ map[string][]Waiter
@@ -128,8 +128,8 @@ func NewLocker(policy PlatformPolicy) *Locker {
 		policy.InteractiveSessions = 1
 	}
 	return &Locker{
-		now:    time.Now,
-		policy: policy,
+		now:      time.Now,
+		policy:   policy,
 		holds:    map[string]Hold{},
 		queues:   map[string][]Waiter{},
 		byBot:    map[string]string{},
@@ -287,12 +287,27 @@ func (l *Locker) promoteLocked(key string) {
 		delete(l.queues, key)
 		return
 	}
-	next := q[0]
-	l.queues[key] = q[1:]
-	if len(l.queues[key]) == 0 {
-		delete(l.queues, key)
+	var next Waiter
+	found := false
+	rest := q[:0]
+	for _, item := range q {
+		if !found {
+			if _, busy := l.byBot[item.BotID]; busy {
+				rest = append(rest, item)
+				continue
+			}
+			next = item
+			found = true
+			continue
+		}
+		rest = append(rest, item)
 	}
-	if _, busy := l.byBot[next.BotID]; busy {
+	if len(rest) == 0 {
+		delete(l.queues, key)
+	} else {
+		l.queues[key] = rest
+	}
+	if !found {
 		return
 	}
 	if !l.policy.ParallelSessions() {
@@ -318,12 +333,27 @@ func (l *Locker) promoteAccountLocked(account string) {
 			return
 		}
 	}
-	next := q[0]
-	l.accountQ[account] = q[1:]
-	if len(l.accountQ[account]) == 0 {
-		delete(l.accountQ, account)
+	var next Waiter
+	found := false
+	rest := q[:0]
+	for _, item := range q {
+		if !found {
+			if _, busy := l.byBot[item.BotID]; busy {
+				rest = append(rest, item)
+				continue
+			}
+			next = item
+			found = true
+			continue
+		}
+		rest = append(rest, item)
 	}
-	if _, busy := l.byBot[next.BotID]; busy {
+	if len(rest) == 0 {
+		delete(l.accountQ, account)
+	} else {
+		l.accountQ[account] = rest
+	}
+	if !found {
 		return
 	}
 	key := SessionKey{Account: next.Account, User: next.User, Session: next.Session}.id()
@@ -373,7 +403,51 @@ func (l *Locker) QueueDepth(account, user, session string) int {
 	key := SessionKey{Account: account, User: user, Session: session}.id()
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return len(l.queues[key])
+	return len(l.queues[key]) + len(l.accountQ[account])
+}
+
+// HolderOf reports one current holder. The status page has a single field.
+func (l *Locker) HolderOf() (Hold, bool) {
+	if l == nil {
+		return Hold{}, false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, hold := range l.holds {
+		return hold, true
+	}
+	return Hold{}, false
+}
+
+// Waiting is how many bots are queued on this machine.
+func (l *Locker) Waiting() int {
+	if l == nil {
+		return 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := 0
+	for _, q := range l.queues {
+		n += len(q)
+	}
+	for _, q := range l.accountQ {
+		n += len(q)
+	}
+	return n
+}
+
+// Holds returns a copy of every exclusive occupancy.
+func (l *Locker) Holds() []Hold {
+	if l == nil {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := make([]Hold, 0, len(l.holds))
+	for _, hold := range l.holds {
+		out = append(out, hold)
+	}
+	return out
 }
 
 // Holds returns a copy of every exclusive occupancy.

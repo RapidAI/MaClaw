@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib/desktop"
 	"github.com/RapidAI/CodeClaw/corelib/desktopenv"
 	"github.com/RapidAI/CodeClaw/corelib/edgelink"
 	"github.com/RapidAI/CodeClaw/corelib/guiautomation"
@@ -153,6 +154,9 @@ func (s *desktopEnvService) listen() error {
 	mux.HandleFunc("/v1/desktops/frame.jpg", s.handleFrame)
 	mux.HandleFunc("/v1/desktops/app", s.handleApp)
 	mux.HandleFunc("/v1/desktops/ctl", s.handleCtl)
+	mux.HandleFunc("/v1/desktops/stop", s.handleStop)
+	mux.HandleFunc("/v1/desktops/bot-release", s.handleBotRelease)
+	mux.HandleFunc("/v1/desktops/bot-prune", s.handleBotPrune)
 	mux.HandleFunc("/v1/desktops/tunnel/", s.handleTunnel)
 	mux.HandleFunc("/v1/desktops/frame/", s.handleFrameTicket)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -357,30 +361,16 @@ func (s *desktopEnvService) handleSession(w http.ResponseWriter, r *http.Request
 		BotID    string `json:"bot_id"`
 	}
 	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&in)
-	botID := strings.TrimSpace(in.BotID)
-	if botID == "" {
-		botID = strings.TrimSpace(r.Header.Get("X-Bot-Id"))
-	}
+	account, botID := s.sessionIdentity(firstNonEmpty(in.UserID, r.URL.Query().Get("user_id")), firstNonEmpty(in.BotID, r.URL.Query().Get("bot_id")), r.Header.Get("X-Bot-Id"))
 	if botID == "" {
 		botID = "viewer"
 	}
-	account := s.account()
-	if account == "" {
-		account = strings.TrimSpace(in.UserID)
-	}
-	wantUser := strings.TrimSpace(in.UserID)
-	attach, hold, granted, err := s.prepare(r.Context(), account, wantUser, botID)
+	attach, hold, granted, err := s.prepare(r.Context(), account, "", botID)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusConflict)
 		return
 	}
 	session := interactiveSession{User: attach.Session.User, ID: attach.Session.ID}
-	if session.User == "" {
-		session.User = hold.User
-	}
-	if session.ID == "" {
-		session.ID = hold.Session
-	}
 	s.mu.Lock()
 	addr := ""
 	if s.ln != nil {
@@ -395,20 +385,17 @@ func (s *desktopEnvService) handleSession(w http.ResponseWriter, r *http.Request
 	}
 	_ = token
 	writeDesktopJSON(w, map[string]any{
-		"cdp_url":        "http://127.0.0.1:" + portOf(addr) + "/v1/desktops/cdp",
-		"display":        ":gui",
-		"novnc_url":      novnc,
-		"desktop_state":  stateOf(granted),
-		"desktop_type":   "host",
-		"occupied":       !granted,
-		"holder":         hold.BotID,
-		"queue":          s.lock.QueueDepth(account, session.User, session.ID),
-		"os_user":        session.User,
-		"os_session":     session.ID,
-		"attach_mode":    attach.Mode,
-		"queue_reason":   attach.Reason,
-		"browser_use":    "computer-use",
-		"computer_use":   true,
+		"cdp_url":       "http://127.0.0.1:" + portOf(addr) + "/v1/desktops/cdp",
+		"display":       ":gui",
+		"novnc_url":     novnc,
+		"desktop_state": stateOf(granted),
+		"desktop_type":  "host",
+		"occupied":      !granted,
+		"holder":        hold.BotID,
+		"queue":         s.lock.QueueDepth(account, session.User, session.ID),
+		"attach_mode":   attach.Mode,
+		"os_user":       attach.Session.User,
+		"os_session":    attach.Session.ID,
 	})
 }
 
@@ -418,11 +405,8 @@ func (s *desktopEnvService) handleView(w http.ResponseWriter, r *http.Request) {
 		BotID  string `json:"bot_id"`
 	}
 	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&in)
-	account := s.account()
-	if account == "" {
-		account = strings.TrimSpace(in.UserID)
-	}
-	session := s.heldSession(account, strings.TrimSpace(in.BotID))
+	account, botID := s.sessionIdentity(firstNonEmpty(in.UserID, r.URL.Query().Get("user_id")), firstNonEmpty(in.BotID, r.URL.Query().Get("bot_id")), r.Header.Get("X-Bot-Id"))
+	session := s.heldSession(account, botID)
 	holder, held := s.lock.Holder(account, session.User, session.ID)
 	s.mu.Lock()
 	addr := ""
@@ -448,6 +432,10 @@ func (s *desktopEnvService) handleView(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *desktopEnvService) handleScreenshot(w http.ResponseWriter, r *http.Request) {
+	if !s.screenshotAllowed(r) {
+		http.Error(w, "interactive session is not held by this bot", http.StatusConflict)
+		return
+	}
 	png, err := remote.NativeScreenshot()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
@@ -469,18 +457,15 @@ func (s *desktopEnvService) handleFrame(w http.ResponseWriter, r *http.Request) 
 
 func (s *desktopEnvService) handleApp(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Args  []string `json:"args"`
-		BotID string   `json:"bot_id"`
+		Args   []string `json:"args"`
+		UserID string   `json:"user_id"`
+		BotID  string   `json:"bot_id"`
 	}
 	if json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&in) != nil {
 		http.Error(w, "invalid app request", http.StatusBadRequest)
 		return
 	}
-	botID := strings.TrimSpace(in.BotID)
-	if botID == "" {
-		botID = strings.TrimSpace(r.Header.Get("X-Bot-Id"))
-	}
-	account := s.account()
+	account, botID := s.sessionIdentity(firstNonEmpty(in.UserID, r.URL.Query().Get("user_id")), firstNonEmpty(in.BotID, r.URL.Query().Get("bot_id")), r.Header.Get("X-Bot-Id"))
 	session := s.heldSession(account, botID)
 	holder, held := s.lock.Holder(account, session.User, session.ID)
 	if !held || holder.BotID != botID {
@@ -492,6 +477,120 @@ func (s *desktopEnvService) handleApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeDesktopJSON(w, map[string]string{"output": "ok"})
+}
+
+func (s *desktopEnvService) screenshotAllowed(r *http.Request) bool {
+	userID, botID := "", ""
+	if r.Body != nil && r.Method == http.MethodPost {
+		raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<16))
+		if err != nil {
+			return false
+		}
+		r.Body = io.NopCloser(bytes.NewReader(raw))
+		var in struct {
+			UserID string `json:"user_id"`
+			BotID  string `json:"bot_id"`
+		}
+		_ = json.Unmarshal(raw, &in)
+		userID, botID = in.UserID, in.BotID
+	}
+	if q := r.URL.Query(); userID == "" {
+		userID = q.Get("user_id")
+	}
+	if botID == "" {
+		botID = r.URL.Query().Get("bot_id")
+	}
+	account, bot := s.sessionIdentity(userID, botID, r.Header.Get("X-Bot-Id"))
+	if bot == "" {
+		return s.frameTicketHolds(r)
+	}
+	session := s.heldSession(account, bot)
+	holder, held := s.lock.Holder(account, session.User, session.ID)
+	return held && holder.BotID == bot
+}
+
+func (s *desktopEnvService) handleStop(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var in struct {
+		TenantID string `json:"tenant_id"`
+		UserID   string `json:"user_id"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&in)
+	_, botID := desktop.SplitDesktopUser(in.UserID)
+	released := false
+	if botID != "" {
+		_, released = s.releaseBot(botID)
+	} else {
+		holds := s.releaseAll()
+		released = len(holds) > 0
+	}
+	writeDesktopJSON(w, map[string]any{
+		"container": "",
+		"status":    "idle",
+		"released":  released,
+	})
+}
+
+func (s *desktopEnvService) handleBotRelease(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var in struct {
+		TenantID string `json:"tenant_id"`
+		UserID   string `json:"user_id"`
+		BotID    string `json:"bot_id"`
+	}
+	if json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&in) != nil {
+		http.Error(w, "invalid release", http.StatusBadRequest)
+		return
+	}
+	_, botID := desktop.SplitDesktopUser(in.UserID)
+	if botID == "" {
+		botID = strings.TrimSpace(in.BotID)
+	}
+	if botID == "" || !desktop.ValidBotID(botID) {
+		http.Error(w, "bot id is required", http.StatusBadRequest)
+		return
+	}
+	_, released := s.releaseBot(botID)
+	writeDesktopJSON(w, map[string]any{"released": released, "bot_id": botID})
+}
+
+func (s *desktopEnvService) handleBotPrune(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var in struct {
+		TenantID string   `json:"tenant_id"`
+		UserID   string   `json:"user_id"`
+		Keep     []string `json:"keep_bots"`
+	}
+	if json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&in) != nil {
+		http.Error(w, "invalid prune", http.StatusBadRequest)
+		return
+	}
+	keep := map[string]struct{}{}
+	for _, id := range in.Keep {
+		id = strings.TrimSpace(id)
+		if desktop.ValidBotID(id) {
+			keep[id] = struct{}{}
+		}
+	}
+	released := []string{}
+	for _, botID := range s.heldBotIDs() {
+		if _, ok := keep[botID]; ok {
+			continue
+		}
+		if _, ok := s.releaseBot(botID); ok {
+			released = append(released, botID)
+		}
+	}
+	writeDesktopJSON(w, map[string]any{"released": released})
 }
 
 func (s *desktopEnvService) handleCtl(w http.ResponseWriter, r *http.Request) {
@@ -510,6 +609,11 @@ func (s *desktopEnvService) handleCtl(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+type frameTicket struct {
+	Until time.Time
+	BotID string
+}
+
 func (s *desktopEnvService) mintFrameTicket() string {
 	var buf [16]byte
 	if _, err := rand.Read(buf[:]); err != nil {
@@ -518,17 +622,36 @@ func (s *desktopEnvService) mintFrameTicket() string {
 	ticket := hex.EncodeToString(buf[:])
 	s.mu.Lock()
 	if s.tickets == nil {
-		s.tickets = map[string]time.Time{}
+		s.tickets = map[string]frameTicket{}
 	}
 	now := time.Now()
-	for key, until := range s.tickets {
-		if !now.Before(until) {
+	for key, ticket := range s.tickets {
+		if !now.Before(ticket.Until) {
 			delete(s.tickets, key)
 		}
 	}
-	s.tickets[ticket] = now.Add(2 * time.Minute)
+	holder, _ := s.lock.HolderOf()
+	s.tickets[ticket] = frameTicket{Until: now.Add(2 * time.Minute), BotID: holder.BotID}
 	s.mu.Unlock()
 	return ticket
+}
+
+func (s *desktopEnvService) frameTicketHolds(r *http.Request) bool {
+	if r == nil || r.URL == nil || !strings.HasPrefix(r.URL.Path, "/v1/desktops/frame/") {
+		return false
+	}
+	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	if len(parts) < 4 {
+		return false
+	}
+	s.mu.Lock()
+	item, ok := s.tickets[parts[3]]
+	s.mu.Unlock()
+	if !ok || !time.Now().Before(item.Until) || item.BotID == "" {
+		return false
+	}
+	holder, held := s.lock.HolderOf()
+	return held && holder.BotID == item.BotID
 }
 
 func (s *desktopEnvService) frameTicketOK(r *http.Request) bool {
@@ -539,8 +662,8 @@ func (s *desktopEnvService) frameTicketOK(r *http.Request) bool {
 	ticket := parts[3]
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	until, ok := s.tickets[ticket]
-	return ok && time.Now().Before(until)
+	item, ok := s.tickets[ticket]
+	return ok && time.Now().Before(item.Until)
 }
 
 func (s *desktopEnvService) handleFrameTicket(w http.ResponseWriter, r *http.Request) {
@@ -587,6 +710,18 @@ func stateOf(granted bool) string {
 	return "occupied"
 }
 
+func (s *desktopEnvService) heldBotIDs() []string {
+	if s == nil || s.lock == nil {
+		return nil
+	}
+	holds := s.lock.Holds()
+	ids := make([]string, 0, len(holds))
+	for _, hold := range holds {
+		ids = append(ids, hold.BotID)
+	}
+	return ids
+}
+
 func portOf(addr string) string {
 	_, port, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -606,6 +741,28 @@ func currentInteractiveSession() interactiveSession {
 		user = "console"
 	}
 	return interactiveSession{User: user, ID: "console-" + user}
+}
+
+// sessionIdentity reads the bot the way desktopd does: user_id may be
+// owner::desk::bot. A separate bot_id or X-Bot-Id is only the fallback.
+// The account is this GUI's signed-in user, not the desktop owner string.
+func (s *desktopEnvService) sessionIdentity(userID, botID, headerBot string) (string, string) {
+	owner, splitBot := desktop.SplitDesktopUser(userID)
+	if splitBot != "" {
+		botID = splitBot
+	}
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
+		botID = strings.TrimSpace(headerBot)
+	}
+	account := s.account()
+	if account == "" {
+		account = strings.TrimSpace(owner)
+		if account == "" {
+			account = strings.TrimSpace(userID)
+		}
+	}
+	return account, botID
 }
 
 func applyDesktopInput(input guiautomation.InputSimulator, args []string) error {
