@@ -8,7 +8,7 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     TestAndSaveMaclawLLMProviders: vi.fn(),
 }));
 
-import { KNOWN_OPENAI_ENDPOINTS, nextProviderModelChoices, probeProviderModelForShare, providerModelChoices, quickFillModelCatalog } from '../LLMConfigPanelShared';
+import { KNOWN_OPENAI_ENDPOINTS, mergeFetchedProviderModels, nextProviderModelChoices, probeProviderModelForShare, providerModelChoices, quickFillModelCatalog } from '../LLMConfigPanelShared';
 import { PROVIDER_LOGOS } from '../providerLogos';
 
 describe('Maclaw provider quick-fill catalog', () => {
@@ -153,6 +153,43 @@ describe('Maclaw provider quick-fill catalog', () => {
             namedCatalog,
             { model: 'TeleChat3-438B-A24B', models: ['TeleChat3-438B-A24B', 'Xing4.0-29B-A4B'] },
         )).toBe(namedCatalog);
+    });
+});
+
+describe('mergeFetchedProviderModels', () => {
+    const preset = ['MiniMax-M2.7', 'MiniMax-M2.7-highspeed', 'MiniMax-M3'];
+
+    it('keeps an identical catalog from marking the row changed', () => {
+        const merged = mergeFetchedProviderModels(
+            { name: 'MiniMax Code', model: 'MiniMax-M2.7', models: preset },
+            preset,
+        );
+        expect(merged.changed).toBe(false);
+        expect(merged.models).toEqual(preset);
+    });
+
+    it('puts a live roster id in front of the saved preset', () => {
+        const merged = mergeFetchedProviderModels(
+            { name: 'MiniMax Code', model: 'MiniMax-M2.7', models: preset },
+            ['MiniMax-M3.1-Flash', 'MiniMax-M2.7'],
+        );
+        expect(merged.changed).toBe(true);
+        expect(merged.models.slice(0, 3)).toEqual(['MiniMax-M3.1-Flash', 'MiniMax-M2.7', 'MiniMax-M2.7-highspeed']);
+    });
+
+    it('replaces a Qoder list and ignores the saved model', () => {
+        const same = mergeFetchedProviderModels(
+            { name: 'Qoder 国内版', model: 'kept-out', models: ['Qwen3.8-Max'] },
+            ['Qwen3.8-Max'],
+        );
+        expect(same.changed).toBe(false);
+        expect(same.models).toEqual(['Qwen3.8-Max']);
+        const replaced = mergeFetchedProviderModels(
+            { name: 'Qoder 国内版', model: 'kept-out', models: ['Qwen3.8-Max'] },
+            ['Qwen3.6-Plus'],
+        );
+        expect(replaced.changed).toBe(true);
+        expect(replaced.models).toEqual(['Qwen3.6-Plus']);
     });
 });
 

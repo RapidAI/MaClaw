@@ -64,11 +64,35 @@ export function completedAssistantSummary(content: string, resultText?: string):
 }
 
 const ASSISTANT_TASK_CANCELED_LINE = "任务已经应用户要求取消";
+/** Host preview is truncateRunes(userText, 30). A longer first line is the model's own sentence. */
+const HOST_CANCEL_PREVIEW_RUNES = 40;
 
-/** A finished tool turn is incomplete when the loop failed or the user cancelled it. */
+/**
+ * The host cancel exit is the whole reply: "Task cancelled." or
+ * "Task cancelled: " plus the short preview the host itself truncated.
+ * A later paragraph that only quotes that sentence, or a long first line
+ * that merely starts with the prefix, is a finished answer.
+ */
+export function assistantHostCancelReply(text: string | undefined): boolean {
+    const trimmed = (text || "").trim();
+    if (!trimmed) return false;
+    const first = trimmed.split(/\n/, 1)[0].trim();
+    const exact = first === "Task cancelled.";
+    let previewOk = false;
+    if (first.startsWith("Task cancelled:")) {
+        const preview = first.slice("Task cancelled:".length).trim();
+        previewOk = preview.length > 0 && Array.from(preview).length <= HOST_CANCEL_PREVIEW_RUNES;
+    }
+    if (!exact && !previewOk) return false;
+    const rest = trimmed.slice(first.length).trim();
+    return rest === "" || rest === ASSISTANT_TASK_CANCELED_LINE;
+}
+
+/** A stored completed status is the terminal class. The host sentence fills in only when that status was never stored. */
 export function assistantTaskSettledIncomplete(resultStatus: string | undefined, summary: string): boolean {
     if (resultStatus === "incomplete") return true;
     if (resultStatus === "completed") return false;
+    if (assistantHostCancelReply(summary)) return true;
     return (summary || "").includes(ASSISTANT_TASK_CANCELED_LINE);
 }
 

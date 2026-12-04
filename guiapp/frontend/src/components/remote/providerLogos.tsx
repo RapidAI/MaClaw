@@ -26,6 +26,14 @@ export function isMiniMaxCodeProvider(name: string | null | undefined) {
     return name === MINIMAX_CODE_PROVIDER || name === MINIMAX_CODE_GLOBAL_PROVIDER;
 }
 
+// providerNameForModelFetch is the name the model-list call must pass through.
+// Qoder's two editions share one chat URL. MiniMax Code's bearer stays on the
+// agent host only when the backend can see which provider the row is.
+export function providerNameForModelFetch(name: string | null | undefined): string {
+    if (isQoderProvider(name) || isMiniMaxCodeProvider(name)) return (name || "").trim();
+    return "";
+}
+
 export function isQoderProvider(name: string | null | undefined) {
     return name === QODER_CN_PROVIDER || name === QODER_GLOBAL_PROVIDER;
 }

@@ -2856,7 +2856,7 @@ export function SendMessageForTab(arg1:string,arg2:string,arg3:string):Promise<m
 
 export function SendRemoteRegistrationContactCode(arg1:string,arg2:string):Promise<main.RemoteRegistrationContactResult>;
 
-export function SendRemoteRegistrationEmail(arg1:string,arg2:string,arg3:string):Promise<main.RemoteRegistrationContactResult>;
+export function SendRemoteRegistrationEmail(arg1:string,arg2:string,arg3:string,arg4:string):Promise<main.RemoteRegistrationContactResult>;
 
 export function SendRemoteRegistrationSMS(arg1:string,arg2:string,arg3:string):Promise<main.RemoteSMSSendResult>;
 
@@ -3414,7 +3414,7 @@ export function DesktopBotIOSSimulatorRelease(arg1:string):Promise<boolean>;
 
 export function GetDesktopBotScreen(arg1:string):Promise<{novnc_url:string,direct_url?:string,user_control:boolean,attention_reason?:string,desktop_mode:string}>;
 
-export function HandBackDesktopBot(arg1:string):Promise<{handed_back:boolean,accepted?:boolean,run_id?:string,status?:string,client_message_id?:string,joined?:boolean,reply?:{text:string,send_to_user?:string}}>;
+export function HandBackDesktopBot(arg1:string):Promise<{handed_back:boolean,accepted?:boolean,run_id?:string,status?:string,client_message_id?:string,handoff_client_message_id?:string,joined?:boolean,reply?:{text:string,send_to_user?:string}}>;
 
 export function SetDesktopBotDesktopMode(arg1:string,arg2:string):Promise<string>;
 

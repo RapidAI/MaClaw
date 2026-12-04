@@ -149,6 +149,10 @@ func (v *testInvitationCodeValidator) ValidateAndConsumeForTenant(_ context.Cont
 	return nil
 }
 
+func (v *testInvitationCodeValidator) AdmitsEmailForTenant(_ context.Context, _ string, code string, _ string) (bool, error) {
+	return code != "" && code == v.code, nil
+}
+
 func TestIdentityServiceBindVerifiedPhoneRejectsOverlongPhone(t *testing.T) {
 	deps := newTestStore(t)
 	svc := NewIdentityService(
@@ -2119,6 +2123,138 @@ func TestIdentityServiceRejectsNewEmailUserOutsideTenantDomains(t *testing.T) {
 	}
 	if _, err := svc.StartEnrollment(ctx, "phone:19900001111", "phone", "android", "", ""); err != nil {
 		t.Fatalf("StartEnrollment phone identity should skip email domain check: %v", err)
+	}
+}
+
+func newDomainRestrictedIdentity(t *testing.T, mode string) (*IdentityService, *testDeps, *invitation.Service, *testUserRouteSyncer, context.Context) {
+	t.Helper()
+	deps := newTestStore(t)
+	invitationSvc := invitation.NewService(deps.store.InvitationCodes, deps.store.System)
+	routes := &testUserRouteSyncer{allowed: false, targetHubID: "hub-official"}
+	svc := NewIdentityService(
+		deps.store.Users,
+		deps.store.Enrollments,
+		deps.store.EmailBlocks,
+		deps.store.Machines,
+		deps.store.ViewerTokens,
+		deps.store.LoginTokens,
+		deps.store.System,
+		invitationSvc,
+		mode,
+		true,
+		nil,
+		"http://127.0.0.1:9399",
+	)
+	svc.SetTenantRepository(deps.store.Tenants)
+	svc.SetUserRouteSyncer(routes)
+	now := time.Now().UTC()
+	const tenantID = "tenant_invite_domain"
+	if err := deps.store.Tenants.Create(context.Background(), &store.Tenant{
+		ID:               tenantID,
+		Slug:             "tenant-invite-domain",
+		Name:             "Invite Domain",
+		Status:           "active",
+		PrimaryDomain:    "qianxin.com",
+		SettingsJSON:     `{"email_domains":["qianxin.com"],"allow_user_registration":true,"restrict_email_domains":true}`,
+		CreatedByAdminID: "test",
+		CreatedAt:        now,
+		UpdatedAt:        now,
+	}); err != nil {
+		t.Fatalf("create tenant: %v", err)
+	}
+	return svc, deps, invitationSvc, routes, WithTenant(context.Background(), tenantID)
+}
+
+func TestInvitationCodeSkipsTenantEmailDomainAndForeignRoute(t *testing.T) {
+	const email = "qianxin2026@gmail.com"
+	svc, deps, invitationSvc, routes, ctx := newDomainRestrictedIdentity(t, "open")
+	codes, err := invitationSvc.GenerateCodesForTenant(ctx, "tenant_invite_domain", 2, 0, false)
+	if err != nil || len(codes) != 2 {
+		t.Fatalf("generate codes: %v", err)
+	}
+
+	if err := svc.ValidateEmailEnrollmentWithInvitation(ctx, email, codes[0].Code); err != nil {
+		t.Fatalf("peek should admit an unused code: %v", err)
+	}
+	peeked, err := deps.store.InvitationCodes.GetByTenantCode(ctx, "tenant_invite_domain", codes[0].Code)
+	if err != nil || peeked == nil || peeked.Status != "unused" {
+		t.Fatalf("sending a verification code must not consume the invitation: %+v err=%v", peeked, err)
+	}
+	if _, err := svc.StartEnrollment(ctx, "other@gmail.com", "office-pc", "windows", "", ""); !errors.Is(err, ErrEmailDomainNotAllowed) {
+		t.Fatalf("empty code error = %v, want ErrEmailDomainNotAllowed", err)
+	}
+	if _, err := svc.StartEnrollment(ctx, "other@gmail.com", "office-pc", "windows", "", "NOT-A-CODE"); !errors.Is(err, ErrInvalidInvitationCode) {
+		t.Fatalf("bad code error = %v, want ErrInvalidInvitationCode", err)
+	}
+	if err := deps.store.EmailBlocks.Create(ctx, &store.EmailBlockItem{
+		ID: "blk_invite", TenantID: "tenant_invite_domain", Email: "blocked@gmail.com", Reason: "test", CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("create block: %v", err)
+	}
+	if err := svc.ValidateEmailEnrollmentWithInvitation(ctx, "blocked@gmail.com", codes[1].Code); !errors.Is(err, ErrEmailBlocked) {
+		t.Fatalf("blocked email error = %v, want ErrEmailBlocked", err)
+	}
+
+	result, err := svc.StartEnrollment(ctx, email, "office-pc", "windows", "", codes[0].Code)
+	if err != nil {
+		t.Fatalf("StartEnrollment: %v", err)
+	}
+	if result == nil || result.Status != "approved" {
+		t.Fatalf("result = %+v", result)
+	}
+	user, err := deps.store.Users.GetByTenantEmail(ctx, "tenant_invite_domain", email)
+	if err != nil || user == nil {
+		t.Fatalf("user was not created: %+v err=%v", user, err)
+	}
+	used, err := deps.store.InvitationCodes.GetByTenantCode(ctx, "tenant_invite_domain", codes[0].Code)
+	if err != nil || used == nil || used.Status != "used" || used.UsedByEmail != email {
+		t.Fatalf("invitation was not consumed: %+v err=%v", used, err)
+	}
+	if routes.allowCalls != 0 {
+		t.Fatalf("invitation placement consulted the foreign route check %d times", routes.allowCalls)
+	}
+	if routes.replaceCalls != 1 {
+		t.Fatalf("replaceCalls = %d, want 1", routes.replaceCalls)
+	}
+	spare, err := deps.store.InvitationCodes.GetByTenantCode(ctx, "tenant_invite_domain", codes[1].Code)
+	if err != nil || spare == nil || spare.Status != "unused" {
+		t.Fatalf("unused spare code = %+v err=%v", spare, err)
+	}
+}
+
+func TestApproveEnrollmentInvitedAddressSkipsDomainAndForeignRoute(t *testing.T) {
+	const email = "approval-invite@gmail.com"
+	svc, deps, invitationSvc, routes, ctx := newDomainRestrictedIdentity(t, "approval")
+	codes, err := invitationSvc.GenerateCodesForTenant(ctx, "tenant_invite_domain", 1, 0, false)
+	if err != nil || len(codes) != 1 {
+		t.Fatalf("generate codes: %v", err)
+	}
+	result, err := svc.StartEnrollment(ctx, email, "office-pc", "windows", "", codes[0].Code)
+	if err != nil {
+		t.Fatalf("StartEnrollment: %v", err)
+	}
+	if result == nil || result.Status != "pending_approval" {
+		t.Fatalf("result = %+v", result)
+	}
+	if routes.allowCalls != 0 || routes.replaceCalls != 0 {
+		t.Fatalf("pending invite enrollment touched routes allow=%d replace=%d", routes.allowCalls, routes.replaceCalls)
+	}
+	pending, err := deps.store.Enrollments.GetPendingByTenantEmail(ctx, "tenant_invite_domain", email)
+	if err != nil || pending == nil {
+		t.Fatalf("pending enrollment = %+v err=%v", pending, err)
+	}
+	user, _, err := svc.ApproveEnrollment(ctx, pending.ID)
+	if err != nil {
+		t.Fatalf("ApproveEnrollment: %v", err)
+	}
+	if user == nil || user.Email != email {
+		t.Fatalf("approved user = %+v", user)
+	}
+	if routes.allowCalls != 0 {
+		t.Fatalf("approval consulted the foreign route check %d times", routes.allowCalls)
+	}
+	if routes.replaceCalls != 1 {
+		t.Fatalf("replaceCalls = %d, want 1", routes.replaceCalls)
 	}
 }
 

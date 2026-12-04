@@ -625,6 +625,15 @@ func (h *IMMessageHandler) executeSharedTurn(
 	// Cancel path: align with legacy cancelledExitResponse.
 	if loopResult.Error == "cancelled" || loopResult.Error == "cancelled during LLM retry" ||
 		(ctx != nil && ctx.IsCancelled() && strings.TrimSpace(loopResult.Text) == "") {
+		// The reply text says the task stopped, and Error stays empty so the
+		// UI does not treat the stop as a hard failure. Cancel only closes
+		// the signal, so mark Stopped here. Trace and experience read that
+		// state; a loop left Running is stored as a finished task.
+		// The class is what a reopened transcript uses.
+		agent.StampTurnTerminalClass(outHistory, len(history), "cancelled")
+		if ctx != nil {
+			ctx.SetLoopState(LoopStateStopped)
+		}
 		// Still stamp trajectory so cancel turns are not missing from session logs.
 		if startState.Recorder != nil {
 			startState.Recorder.SetKind("shared")

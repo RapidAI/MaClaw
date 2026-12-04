@@ -8,6 +8,10 @@ func focusWindow(titleSubstring string) error {
 	return fmt.Errorf("FocusWindow not supported on this platform")
 }
 
+func activateWindow(uint64) error {
+	return fmt.Errorf("ActivateWindow not supported on this platform")
+}
+
 func foregroundWindowTitle() string {
 	return ""
 }

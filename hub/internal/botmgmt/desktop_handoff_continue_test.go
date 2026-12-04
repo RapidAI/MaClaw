@@ -17,6 +17,85 @@ import (
 // message. On an isolated display it must close the supervisor takeover too;
 // otherwise the still-open interactive viewer immediately pauses the resumed
 // bot as "person present" again.
+func TestDesktopHandoffTurnNamesThePausedTurn(t *testing.T) {
+	srvSvc := &turnKeySrv{}
+	srv := httptest.NewServer(http.HandlerFunc(srvSvc.handler))
+	defer srv.Close()
+	svc := newTurnKeyService(t, srv, Bot{ID: "bot_alice", Name: "duty", InstanceID: "inst_alice", OwnerUserID: "alice", DesktopMode: desktop.BotDesktopModeIsolated})
+	svc.noteDesktopHeld("tenant-a", desktop.BotDesktopUser("alice", "bot_alice"), "bot_alice", "turn-payment")
+	if got := svc.DesktopHandoffTurn(context.Background(), "tenant-a", "alice", "bot_alice"); got != "turn-payment" {
+		t.Fatalf("handoff turn = %q, want turn-payment", got)
+	}
+}
+
+// The payment regression end to end: a handoff pinned by the paused turn
+// must be cleared when its continuation settles cleanly. The continuation
+// owns the episode it resumes — if the pin keeps the original turn, the
+// clean settle matches nothing, hold and payment attention outlive the
+// finished task, and every watch reopens the takeover the person already
+// handed back (2026-12-03).
+func TestDesktopContinuationSettleClearsPaymentAttention(t *testing.T) {
+	srvSvc := &turnKeySrv{}
+	srv := httptest.NewServer(http.HandlerFunc(srvSvc.handler))
+	defer srv.Close()
+	svc := newTurnKeyService(t, srv, Bot{ID: "bot_alice", Name: "duty", InstanceID: "inst_alice", OwnerUserID: "alice", DesktopMode: desktop.BotDesktopModeIsolated})
+	dUser := desktop.BotDesktopUser("alice", "bot_alice")
+
+	// The payment run paused for the person: hold and attention pinned by
+	// the paused turn.
+	svc.noteDesktopHeld("tenant-a", dUser, "bot_alice", "turn-payment")
+	svc.noteDesktopAttention("tenant-a", dUser, "bot_alice", "payment_confirm")
+
+	// The person hands the desktop back; the continuation is admitted with
+	// its own turn, the way PostBotDesktopHandBackHandler posts it.
+	if err := svc.HandBackDesktop(context.Background(), "tenant-a", "alice", "bot_alice"); err != nil {
+		t.Fatal(err)
+	}
+	admission, err := svc.AdmitDesktopMessage(WithDesktopContinuation(context.Background()), "tenant-a", "alice", "bot_alice", "我已经在桌面上完成了需要我做的操作（登录/验证），桌面交还给你，请继续刚才的任务。", "execute", "turn-cont")
+	if err != nil || !admission.Accepted {
+		t.Fatalf("continuation admission = %+v %v", admission, err)
+	}
+
+	// The continuation finishes cleanly — no handoff, no attention, exactly
+	// the successful payment verification of the incident.
+	if _, err := svc.settleDesktopCommand("tenant-a", "alice", "bot_alice", "inst_alice", "", false, desktopCommandBody{
+		Text:        "支付已成功，订单已提交。",
+		Turn:        "turn-cont",
+		Waiting:     true,
+		DesktopUser: dUser,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := svc.DesktopAttention("tenant-a", dUser, "bot_alice"); got != "" {
+		t.Fatalf("payment attention outlived the finished continuation: %q", got)
+	}
+	key := desktopViewKey("tenant-a", dUser)
+	svc.mu.Lock()
+	held := svc.desktopHeld[key]
+	svc.mu.Unlock()
+	if held != "" {
+		t.Fatalf("desktop hold outlived the finished continuation: %q", held)
+	}
+}
+
+// A Hub restart must not forget which client turn opened the handoff: the
+// machine here restarts often, and without the persisted turn the hand-back
+// answer degrades to a guess when several asks are parked.
+func TestDesktopHandoffTurnSurvivesRestart(t *testing.T) {
+	srvSvc := &turnKeySrv{}
+	srv := httptest.NewServer(http.HandlerFunc(srvSvc.handler))
+	defer srv.Close()
+	bot := Bot{ID: "bot_alice", Name: "duty", InstanceID: "inst_alice", OwnerUserID: "alice", DesktopMode: desktop.BotDesktopModeIsolated}
+	svc := newTurnKeyService(t, srv, bot)
+	svc.noteDesktopHeld("tenant-a", desktop.BotDesktopUser("alice", "bot_alice"), "bot_alice", "turn-payment")
+
+	restarted := NewService(svc.System)
+	restarted.HTTP = srv.Client()
+	if got := restarted.DesktopHandoffTurn(context.Background(), "tenant-a", "alice", "bot_alice"); got != "turn-payment" {
+		t.Fatalf("handoff turn after restart = %q, want turn-payment", got)
+	}
+}
+
 func TestDesktopReturnEndsIsolatedSupervisorTakeover(t *testing.T) {
 	srvSvc := &turnKeySrv{}
 	srv := httptest.NewServer(http.HandlerFunc(srvSvc.handler))

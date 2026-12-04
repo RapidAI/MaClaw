@@ -147,6 +147,10 @@ func (s *Service) joinDesktopContinue(tenantID, userID, desktopUser, botID, clie
 	now := s.now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// The pin re-key below reads the persisted hold: a continuation arriving
+	// before anything else hydrated this tenant (the first post after a Hub
+	// restart) must still name its turn, or the clean settle clears nothing.
+	s.ensureDesktopHydrated(tenantID)
 	seq := s.desktopHandoffSeq[desktopHandoffSeqKey(tenantID, desktopUser, botID)]
 	if mark, ok := s.desktopContinues[botKey]; ok && mark.key != clientMessageID && mark.seq == seq {
 		state, found := s.desktopContinueStateLocked(tenantID, userID, botID, mark.key)
@@ -193,6 +197,24 @@ func (s *Service) joinDesktopContinue(tenantID, userID, desktopUser, botID, clie
 		s.desktopContinues = map[string]desktopContinueMark{}
 	}
 	s.desktopContinues[botKey] = desktopContinueMark{key: clientMessageID, seq: seq, at: now}
+	// This post owns the handoff episode it resumes, so the hold and the
+	// keyboard pin now name its turn. They used to keep the paused turn that
+	// opened the ask: the continuation's clean settle then matched no owner
+	// and cleared nothing, so the hold — and with it the payment attention —
+	// outlived the finished task and every watch reopened the takeover the
+	// person had already handed back (2026-12-03). A joined press never
+	// reaches this: it owns no run and must not rewrite the owner's pin.
+	key := desktopViewKey(tenantID, desktopUser)
+	if s.desktopHeld[key] == botID {
+		rekeyed := s.desktopHoldTurn[key] != clientMessageID || s.desktopKeyboardTurn[key] != clientMessageID
+		s.setDesktopTurnLocked(&s.desktopHoldTurn, key, []string{clientMessageID})
+		if s.desktopKeyboardTaken[key] == botID {
+			s.setDesktopTurnLocked(&s.desktopKeyboardTurn, key, []string{clientMessageID})
+		}
+		if rekeyed {
+			s.persistDesktopState(tenantID)
+		}
+	}
 	return BotAdmission{}, false, func(adm BotAdmission, err error) {
 		s.mu.Lock()
 		defer s.mu.Unlock()

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"log"
 	"os"
 	"os/exec"
 	"strconv"
@@ -15,6 +16,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/RapidAI/CodeClaw/corelib/accessibility"
 	"github.com/RapidAI/CodeClaw/corelib/computeruse"
 	"github.com/RapidAI/CodeClaw/corelib/guiautomation"
 	"golang.org/x/sys/windows"
@@ -132,8 +134,16 @@ func (s *realDesktopSession) Observe(ctx context.Context, pid int) (desktopObser
 	if err := ctx.Err(); err != nil {
 		return desktopObservation{}, err
 	}
-	_ = pid
-	obs, ok := acceptanceForegroundObservation()
+	// The window of the process this session started. claimOwned activates
+	// it immediately before input.
+	if acceptanceObserveOwned != nil {
+		obs, ok := acceptanceObserveOwned(pid)
+		if !ok {
+			return desktopObservation{}, errors.New("没有可见窗口")
+		}
+		return obs, nil
+	}
+	_, obs, ok := acceptanceInspectProcessWindow(pid, true)
 	if !ok {
 		return desktopObservation{}, errors.New("没有可见窗口")
 	}
@@ -144,7 +154,9 @@ func (s *realDesktopSession) Click(ctx context.Context, pid, x, y int) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	_ = pid
+	if err := s.claimOwned(ctx, pid); err != nil {
+		return err
+	}
 	// One foreground read authorizes the point. A later read could be a
 	// different window whose rectangle still contains the coordinate.
 	obs, ok := s.foreground()
@@ -155,6 +167,41 @@ func (s *realDesktopSession) Click(ctx context.Context, pid, x, y int) error {
 		return &acceptanceDesktopDriveFault{detail: "click_outside", reason: why}
 	}
 	return acceptanceSendDesktopClick(x, y)
+}
+
+// claimOwned makes the started process's window the foreground. SendInput
+// is delivered to the foreground window, and the authorizing read runs
+// after this returns.
+func (s *realDesktopSession) claimOwned(ctx context.Context, pid int) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if acceptanceActivateOwned != nil {
+		return acceptanceActivateOwned(pid)
+	}
+	if testing.Testing() {
+		return nil
+	}
+	return acceptanceClaimProcessWindow(pid)
+}
+
+func acceptanceClaimProcessWindow(pid int) error {
+	hwnd, _, ok := acceptanceInspectProcessWindow(pid, false)
+	if !ok || hwnd == 0 {
+		log.Printf("[coding-acceptance] desktop pid=%d has no visible window", pid)
+		return &acceptanceDesktopDriveFault{
+			detail: "observe_failed",
+			reason: "观察窗口失败：没有可见窗口。没有发送键鼠。",
+		}
+	}
+	if err := accessibility.ActivateWindow(uint64(hwnd)); err != nil {
+		log.Printf("[coding-acceptance] desktop pid=%d focus: %v", pid, err)
+		return &acceptanceDesktopDriveFault{
+			detail: "focus_failed",
+			reason: acceptanceReasonNotForeground,
+		}
+	}
+	return nil
 }
 
 func (s *realDesktopSession) foreground() (desktopObservation, bool) {
@@ -192,7 +239,9 @@ func (s *realDesktopSession) allowInput(ctx context.Context, pid int, key string
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	_ = pid
+	if err := s.claimOwned(ctx, pid); err != nil {
+		return err
+	}
 	obs, ok := s.foreground()
 	return acceptanceDesktopAuthorize(obs, ok, s.exe, key)
 }
@@ -363,6 +412,9 @@ const acceptanceESPassword = 0x0020
 
 type acceptanceWinScan struct {
 	pid   int
+	hwnd  uintptr
+	tid   uintptr
+	area  int
 	obs   desktopObservation
 	found bool
 }
@@ -370,7 +422,7 @@ type acceptanceWinScan struct {
 func acceptanceEnumTopWindow(hwnd, lparam uintptr) uintptr {
 	target := (*acceptanceWinScan)(unsafe.Pointer(lparam))
 	var winPID uint32
-	acceptanceGetWindowThreadPID.Call(hwnd, uintptr(unsafe.Pointer(&winPID)))
+	tid, _, _ := acceptanceGetWindowThreadPID.Call(hwnd, uintptr(unsafe.Pointer(&winPID)))
 	if int(winPID) != target.pid {
 		return 1
 	}
@@ -378,33 +430,61 @@ func acceptanceEnumTopWindow(hwnd, lparam uintptr) uintptr {
 	if vis == 0 {
 		return 1
 	}
+	left, top, right, bottom, okRect := acceptanceWindowRect(hwnd)
+	area := 0
+	if okRect && right > left && bottom > top {
+		area = (right - left) * (bottom - top)
+	}
+	// Keep the largest frame. A later window of the same size stays behind
+	// the topmost one already recorded.
+	if target.found && area <= target.area {
+		return 1
+	}
 	title := acceptanceWindowText(acceptanceGetWindowText, hwnd, 512)
 	class := acceptanceWindowText(acceptanceGetClassName, hwnd, 256)
+	target.hwnd = hwnd
+	target.tid = tid
+	target.area = area
 	target.obs = desktopObservation{
 		Title:  title,
 		Class:  class,
 		Covers: acceptanceWindowCovers(hwnd),
 	}
-	if left, top, right, bottom, okRect := acceptanceWindowRect(hwnd); okRect {
+	if okRect {
 		target.obs.Left, target.obs.Top, target.obs.Right, target.obs.Bottom = left, top, right, bottom
-		target.obs.HasBounds = right > left && bottom > top
+		target.obs.HasBounds = area > 0
 	}
 	target.found = true
-	return 0
+	return 1
 }
 
 func acceptanceObservePID(pid int) (desktopObservation, bool) {
+	_, obs, ok := acceptanceInspectProcessWindow(pid, false)
+	return obs, ok
+}
+
+// acceptanceInspectProcessWindow finds the visible top-level window of pid.
+// controls also reads that window's child captions and keyboard focus, which
+// asks the window's thread and stays off the attach poll.
+func acceptanceInspectProcessWindow(pid int, controls bool) (uintptr, desktopObservation, bool) {
 	acceptanceWindowEnumMu.Lock()
 	defer acceptanceWindowEnumMu.Unlock()
 	scan := &acceptanceWinScan{pid: pid}
 	acceptanceEnumWindows.Call(acceptanceEnumWindowsCB, uintptr(unsafe.Pointer(scan)))
-	if !scan.found {
-		return desktopObservation{}, false
+	if !scan.found || scan.hwnd == 0 {
+		return 0, desktopObservation{}, false
 	}
 	if image, ok := acceptanceProcessImage(uint32(pid)); ok {
 		scan.obs.Image = image
 	}
-	return scan.obs, true
+	if controls {
+		labels, password := acceptanceChildLabels(scan.hwnd)
+		focused, focusPassword := acceptanceFocusedText(scan.tid)
+		scan.obs.Labels = labels
+		scan.obs.Focused = focused
+		scan.obs.PasswordEdit = password || focusPassword
+	}
+	return scan.hwnd, scan.obs, true
 }
 
 func acceptanceWindowText(proc *windows.LazyProc, hwnd uintptr, n int) string {

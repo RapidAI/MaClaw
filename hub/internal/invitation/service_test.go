@@ -54,7 +54,8 @@ func (m *memInvitationCodeRepo) GetByTenantCode(ctx context.Context, tenantID, c
 			return c, nil
 		}
 	}
-	return nil, errors.New("not found")
+	// Match the SQLite repository: a missing code is not an error.
+	return nil, nil
 }
 
 func (m *memInvitationCodeRepo) List(_ context.Context, status string, search string) ([]*store.InvitationCode, error) {
@@ -441,6 +442,46 @@ func TestValidateAndConsume_NonexistentCode(t *testing.T) {
 	err := svc.ValidateAndConsume(context.Background(), "XXXXXXXXXX", "user@example.com")
 	if !errors.Is(err, ErrInvalidInvitationCode) {
 		t.Errorf("expected ErrInvalidInvitationCode, got %v", err)
+	}
+}
+
+func TestAdmitsEmailForTenantDoesNotConsume(t *testing.T) {
+	repo := &memInvitationCodeRepo{}
+	svc := NewService(repo, newMemSettingsRepo())
+	ctx := context.Background()
+	codes, err := svc.GenerateCodes(ctx, 1, 0, false)
+	if err != nil || len(codes) != 1 {
+		t.Fatalf("generate: %v", err)
+	}
+	code := codes[0].Code
+
+	admits, err := svc.AdmitsEmailForTenant(ctx, store.DefaultTenantID, code, "person@gmail.com")
+	if err != nil || !admits {
+		t.Fatalf("unused code admits=%v err=%v", admits, err)
+	}
+	item, err := repo.GetByTenantCode(ctx, store.DefaultTenantID, code)
+	if err != nil || item == nil || item.Status != "unused" {
+		t.Fatalf("admit consumed the code: %+v err=%v", item, err)
+	}
+
+	if err := svc.ValidateAndConsume(ctx, code, "person@gmail.com"); err != nil {
+		t.Fatalf("consume: %v", err)
+	}
+	admits, err = svc.AdmitsEmailForTenant(ctx, store.DefaultTenantID, code, "Person@Gmail.com")
+	if err != nil || !admits {
+		t.Fatalf("same email re-admit=%v err=%v", admits, err)
+	}
+	admits, err = svc.AdmitsEmailForTenant(ctx, store.DefaultTenantID, code, "other@gmail.com")
+	if err != nil || admits {
+		t.Fatalf("other email admits=%v err=%v", admits, err)
+	}
+	admits, err = svc.AdmitsEmailForTenant(ctx, store.DefaultTenantID, "MISSINGCODE", "person@gmail.com")
+	if err != nil || admits {
+		t.Fatalf("missing code admits=%v err=%v", admits, err)
+	}
+	admits, err = svc.AdmitsEmailForTenant(ctx, store.DefaultTenantID, "  ", "person@gmail.com")
+	if err != nil || admits {
+		t.Fatalf("blank code admits=%v err=%v", admits, err)
 	}
 }
 

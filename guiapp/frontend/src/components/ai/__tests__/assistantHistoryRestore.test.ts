@@ -80,6 +80,7 @@ describe('restored project history outcome', () => {
 
     it('reads a terminal class as incomplete', () => {
         expect(restoredProjectHistoryResultStatus({ terminal_class: 'no_progress' })).toBe('incomplete');
+        expect(restoredProjectHistoryResultStatus({ terminal_class: 'cancelled' })).toBe('incomplete');
     });
 
     it('does not treat a failure sentence as an outcome', () => {

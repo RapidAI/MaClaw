@@ -167,6 +167,20 @@ func (h *IMMessageHandler) runTraceStatus(ctx *LoopContext, result *IMAgentRespo
 	if result != nil && result.Error != "" {
 		return TraceRunStatusFailed
 	}
+	// Cancel only closes the signal. Callers that also mark Stopped are
+	// cancelled here too. An empty Error with Running would stay a live
+	// trace, and a later Completed write would publish the stop as
+	// finished. A failure or timeout already named itself.
+	if ctx.IsCancelled() {
+		switch traceStatusFromLoopStateKind(ctx.LoopState()) {
+		case TraceRunStatusFailed:
+			return TraceRunStatusFailed
+		case TraceRunStatusTimeout:
+			return TraceRunStatusTimeout
+		default:
+			return TraceRunStatusCancelled
+		}
+	}
 	status := traceStatusFromLoopStateKind(ctx.LoopState())
 	switch status {
 	case TraceRunStatusCompleted:

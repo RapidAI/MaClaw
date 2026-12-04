@@ -307,6 +307,10 @@ type DesktopBotHandBack struct {
 	RunID           string `json:"run_id,omitempty"`
 	Status          string `json:"status,omitempty"`
 	ClientMessageID string `json:"client_message_id,omitempty"`
+	// HandoffClientMessageID names the paused turn whose desktop handoff this
+	// press ended, when Hub still had that pin. The page uses it to resolve
+	// exactly that transcript row even while the row is still pending.
+	HandoffClientMessageID string `json:"handoff_client_message_id,omitempty"`
 	// Joined: another post already continues this handoff and owns its
 	// reply; Reply is Hub's one line for this press.
 	Joined bool `json:"joined,omitempty"`

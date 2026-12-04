@@ -6438,6 +6438,21 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
     // Hand-back admits a continuation, so it belongs to a bot that asked for
     // the person. Looking at another screen must not start that task.
     const showHandBack = botAskedForDesktop(handBackTarget) && !handoffReturned(handBackTarget);
+    const clearReturnedHandoffRows = (items: DesktopBotMessage[], handoffTurn = '') => {
+        const flagged = items.filter(item => item.userControl || !!item.attentionReason);
+        const turn = String(handoffTurn || '').trim();
+        const hasTurnMatch = turn !== '' && flagged.some(item => String(item.requestId || '') === turn);
+        return items.map(item => {
+            if (!(item.userControl || item.attentionReason)) return item;
+            if (hasTurnMatch) return String(item.requestId || '') === turn ? clearMessageHandoff(item) : item;
+            // A paused payment/login ask can still be pending when the person
+            // presses 交还. When it is the only flagged row it is that episode,
+            // not a parked sibling ask, and leaving it set makes the finished
+            // continuation ask for another hand-back.
+            if (!item.pending || flagged.length === 1) return clearMessageHandoff(item);
+            return item;
+        });
+    };
     const handBackToBot = async (botId: string) => {
         if (!botId || handingBack === botId || !rememberReturnedHandoff(botId)) return;
         setHandingBack(botId);
@@ -6450,9 +6465,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
             const joined = !!handed?.joined;
             const messageId = !joined && handed?.accepted && requestId ? messageID() : '';
             if (messageId) pendingRef.current.set(requestId, { botId, messageId, settled: false, admitted: true });
-            const stored = transcriptForBot(userId, botId).map(item => (
-                item.pending ? item : item.userControl || item.attentionReason ? clearMessageHandoff(item) : item
-            ));
+            const stored = clearReturnedHandoffRows(transcriptForBot(userId, botId), String(handed?.handoff_client_message_id || ''));
             if (messageId) stored.push({ id: messageId, role: 'assistant', content: '', pending: true, phase: 'execute', requestId });
             const joinedLine = joined ? String(handed?.reply?.send_to_user || handed?.reply?.text || '').trim() : '';
             if (joinedLine) stored.push({ id: messageID(), role: 'assistant', content: joinedLine, phase: 'execute' });
@@ -6476,9 +6489,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
             const rows = timedOut ? null : await withinBudget(ListDesktopBotActiveRuns(botId) as Promise<DesktopBotActiveRunRow[] | null>, 2500);
             const handedOnHub = !!rows && rows.some(row => row && row.status === 'running' && !row.stale);
             if (timedOut || handedOnHub) {
-                const stored = transcriptForBot(userId, botId).map(item => (
-                    item.pending ? item : item.userControl || item.attentionReason ? clearMessageHandoff(item) : item
-                ));
+                const stored = clearReturnedHandoffRows(transcriptForBot(userId, botId));
                 commit(botId, stored);
                 setHandoffNotice(prev => prev?.botId === botId ? null : prev);
                 clearLiveFlags(botId);
@@ -8024,9 +8035,10 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
             // handoff. A late reply can have written the prompt back; leave it
             // set and the next ordinary message waits forever.
             const resuming = continuationQueued(item);
+            const flaggedCount = resuming ? stored.filter(entry => entry.userControl || entry.attentionReason).length : 0;
             const next = stored.map(entry => {
                 let copy = entry;
-                if (resuming && !copy.pending && (copy.userControl || copy.attentionReason)) {
+                if (resuming && (copy.userControl || copy.attentionReason) && (!copy.pending || flaggedCount === 1)) {
                     copy = clearMessageHandoff(copy);
                 }
                 if (!cleared && copy.role === 'user' && copy.queued && (copy.content === item.text || (!!item.userText && copy.content === item.userText))) {
@@ -8539,9 +8551,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
         closePanel(botId);
         clearLiveFlags(botId);
         latchRef.current[botId] = true;
-        const stored = transcriptForBot(userId, botId).map(item => (
-            item.pending ? item : item.userControl || item.attentionReason ? clearMessageHandoff(item) : item
-        ));
+        const stored = clearReturnedHandoffRows(transcriptForBot(userId, botId));
         commit(botId, stored);
         setHandoffNotice(prev => prev?.botId === botId ? null : prev);
         void send(text.returnCommand, 'execute');

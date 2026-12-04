@@ -960,6 +960,31 @@ func TestSemanticSessionResidueSettleCompletesReadOnlyAndKeepsOffice(t *testing.
 	}
 }
 
+func TestSettleSemanticSessionResidueSkipsCancelledTurn(t *testing.T) {
+	h := &IMMessageHandler{}
+	officeCtx := &LoopContext{semanticResidueCandidateNeeds: officeResidueNeeds(), semanticResidueCandidateText: "做一份项目周报"}
+	h.settleSemanticSessionResidue(IMUserMessage{UserID: "desktop-user", Platform: "desktop", Text: "做一份项目周报"}, officeCtx, &IMAgentResponse{})
+
+	cancelled := NewLoopContext("cancel", 1, nil)
+	cancelled.Cancel()
+	cancelled.semanticSessionCeilingSpent = true
+	cancelled.semanticResidueCandidateNeeds = []tool.CapabilityNeed{{
+		ID: "need:search", Capability: "information.search.web", Required: true,
+	}}
+	cancelled.semanticResidueCandidateText = "查一下航班"
+	h.settleSemanticSessionResidue(IMUserMessage{UserID: "desktop-user", Platform: "desktop", Text: "查一下航班"}, cancelled, &IMAgentResponse{})
+	loaded, ok := h.loadOpenSemanticSessionResidue("desktop-user")
+	if !ok || loaded.Summary != "做一份项目周报" {
+		t.Fatalf("cancelled turn rewrote the open task: %#v ok=%v", loaded, ok)
+	}
+
+	fresh := &IMMessageHandler{}
+	fresh.settleSemanticSessionResidue(IMUserMessage{UserID: "desktop-user", Platform: "desktop", Text: "查一下航班"}, cancelled, &IMAgentResponse{})
+	if _, ok := fresh.loadSemanticSessionResidue("desktop-user"); ok {
+		t.Fatal("cancelled turn stored a residue")
+	}
+}
+
 func TestGrantedArchetypeCompanionStaysACompanion(t *testing.T) {
 	plan := tool.ToolPlan{Selections: []tool.PlannedSelection{
 		{ID: "selection:need:office", NeedID: "need:document.write.office:aaa", FitProof: tool.FitProof{MatchedCapability: tool.CapabilityDocumentWriteOffice}},

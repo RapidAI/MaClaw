@@ -130,6 +130,7 @@ func desktopClearRunFinishFacts(runID string) {
 	desktopRunFactMu.Unlock()
 	desktopContinueTried.Delete(runID)
 	desktopPersonEscalated.Delete(runID)
+	desktopBoughtProducts.Delete(runID)
 }
 
 // desktopBlockerKind maps a recorded failure class to a blocker the person

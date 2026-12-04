@@ -68,7 +68,7 @@ func (s *desktopEnvService) enable(ctx context.Context, hubURL, code string) err
 		return s.reconnect(ctx)
 	}
 	if code == "" {
-		err := errors.New("enrollment code is required")
+		err := desktopenv.ErrCodeRequired
 		s.setError(err)
 		return err
 	}

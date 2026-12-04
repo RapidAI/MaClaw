@@ -98,7 +98,8 @@ func TestGetRemoteRegistrationAuthDefaultsMissingCodeLengthToSix(t *testing.T) {
 }
 
 func TestSendRemoteRegistrationEmailIncludesTenantAndAcceptsDefaultTenantResponse(t *testing.T) {
-	var gotEmail, gotTenant string
+	var gotEmail, gotTenant, gotInvite string
+	var sawInvite bool
 	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/enroll/email/send-code" {
 			t.Fatalf("unexpected hub path %s", r.URL.Path)
@@ -108,19 +109,31 @@ func TestSendRemoteRegistrationEmailIncludesTenantAndAcceptsDefaultTenantRespons
 			t.Fatalf("decode request: %v", err)
 		}
 		gotEmail, gotTenant = payload["email"], payload["tenant_id"]
+		gotInvite, sawInvite = payload["invitation_code"]
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"ok":true,"kind":"email","tenant_id":"tenant_default","code_length":6}`))
 	}))
 	defer hub.Close()
 
-	result, err := (&App{}).SendRemoteRegistrationEmail(hub.URL, " User@Example.com ", "tenant_default")
+	result, err := (&App{}).SendRemoteRegistrationEmail(hub.URL, " User@Example.com ", "tenant_default", "")
 	if err != nil {
 		t.Fatalf("SendRemoteRegistrationEmail() error = %v", err)
 	}
-	if gotEmail != "user@example.com" || gotTenant != "tenant_default" {
-		t.Fatalf("request email=%q tenant=%q", gotEmail, gotTenant)
+	if gotEmail != "user@example.com" || gotTenant != "tenant_default" || sawInvite {
+		t.Fatalf("request email=%q tenant=%q invite_present=%t", gotEmail, gotTenant, sawInvite)
 	}
 	if !result.OK || result.TenantID != "tenant_default" || result.CodeLength != 6 {
+		t.Fatalf("result = %#v", result)
+	}
+
+	result, err = (&App{}).SendRemoteRegistrationEmail(hub.URL, "invited@gmail.com", "tenant_default", "5074T25PAI")
+	if err != nil {
+		t.Fatalf("SendRemoteRegistrationEmail() with invitation error = %v", err)
+	}
+	if gotEmail != "invited@gmail.com" || gotTenant != "tenant_default" || !sawInvite || gotInvite != "5074T25PAI" {
+		t.Fatalf("request email=%q tenant=%q invite=%q present=%t", gotEmail, gotTenant, gotInvite, sawInvite)
+	}
+	if !result.OK {
 		t.Fatalf("result = %#v", result)
 	}
 }
@@ -133,7 +146,7 @@ func TestSendRemoteRegistrationEmailReturnsHubMailConfigurationError(t *testing.
 	}))
 	defer hub.Close()
 
-	_, err := (&App{}).SendRemoteRegistrationEmail(hub.URL, "user@example.com", "tenant_default")
+	_, err := (&App{}).SendRemoteRegistrationEmail(hub.URL, "user@example.com", "tenant_default", "")
 	if err == nil || !strings.Contains(err.Error(), "MAIL_NOT_CONFIGURED") {
 		t.Fatalf("error = %v, want MAIL_NOT_CONFIGURED", err)
 	}

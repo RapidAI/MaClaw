@@ -16,6 +16,12 @@ type desktopPin struct {
 	HeldByBot  string `json:"held_by_bot,omitempty"`
 	Awaiting   bool   `json:"awaiting,omitempty"`
 	KeyboardBy string `json:"keyboard_by,omitempty"`
+	// HoldTurn/KeyboardTurn are the client turns owning the hold and the
+	// keyboard pin. They ride along with the pin because a Hub restart
+	// otherwise forgets them, and the hand-back answer then cannot name the
+	// exact transcript row the person is returning.
+	HoldTurn     string `json:"hold_turn,omitempty"`
+	KeyboardTurn string `json:"keyboard_turn,omitempty"`
 	// AwaitingSince is when the keyboard was handed to the person, RFC3339.
 	// Pins written before this field existed have no timestamp; they are
 	// read as already-stale so a leftover login prompt cannot deadlock the
@@ -128,6 +134,18 @@ func (s *Service) ensureDesktopHydrated(tenantID string) {
 				s.desktopKeyboardTaken = map[string]string{}
 			}
 			s.desktopKeyboardTaken[key] = pin.KeyboardBy
+		}
+		if pin.HoldTurn != "" {
+			if s.desktopHoldTurn == nil {
+				s.desktopHoldTurn = map[string]string{}
+			}
+			s.desktopHoldTurn[key] = pin.HoldTurn
+		}
+		if pin.KeyboardTurn != "" {
+			if s.desktopKeyboardTurn == nil {
+				s.desktopKeyboardTurn = map[string]string{}
+			}
+			s.desktopKeyboardTurn[key] = pin.KeyboardTurn
 		}
 	}
 	for key, view := range rec.Desktop.Views {
@@ -301,6 +319,8 @@ func (s *Service) desktopStateSnapshot(tenantID string) *desktopStateRecord {
 		if s.desktopKeyboardTaken[key] != "" {
 			pin.KeyboardBy = s.desktopKeyboardTaken[key]
 		}
+		pin.HoldTurn = s.desktopHoldTurn[key]
+		pin.KeyboardTurn = s.desktopKeyboardTurn[key]
 		st.Pins[key] = pin
 	}
 	// Awaiting/keyboard state can exist without a holder (releaseDesktopKeyboard
@@ -311,6 +331,8 @@ func (s *Service) desktopStateSnapshot(tenantID string) *desktopStateRecord {
 			if s.desktopKeyboardTaken[key] != "" {
 				pin.KeyboardBy = s.desktopKeyboardTaken[key]
 			}
+			pin.HoldTurn = s.desktopHoldTurn[key]
+			pin.KeyboardTurn = s.desktopKeyboardTurn[key]
 			st.Pins[key] = pin
 		}
 	}

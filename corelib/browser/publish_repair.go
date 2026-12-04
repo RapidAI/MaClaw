@@ -36,6 +36,25 @@ func (p *publishRun) repair(missing []int) (string, error) {
 	if obj == "" {
 		return "", fmt.Errorf("edit page has no body editor")
 	}
+	// These pictures already failed to store once with their original
+	// bytes; pasting the same bytes again through the edit page invites
+	// the same stall. Swap each missing picture for a freshly encoded
+	// jpeg before the picker loads (gif and undecodable files keep their
+	// bytes — the paste outcome decides as before).
+	swapped := map[int]bool{}
+	for _, i := range missing {
+		if i >= len(p.doc.anchors) {
+			continue
+		}
+		k := p.doc.anchors[i]
+		if k < 0 || k >= len(p.spec.Files) || swapped[k] {
+			continue
+		}
+		if re, err := reencodePublishJPEG(p.spec.Files[k]); err == nil && re != "" {
+			p.spec.Files[k] = re
+			swapped[k] = true
+		}
+	}
 	if _, err := p.loadPicker(); err != nil {
 		return "", err
 	}

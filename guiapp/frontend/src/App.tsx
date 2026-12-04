@@ -170,7 +170,7 @@ import { inferProviderModelFetchProtocol } from './utils/providerModelFetchProto
 import { normalizeSidebarHubCredits } from './utils/sidebarHubCredits';
 import { getSidebarUsageForProvider, selectSidebarCurrentProvider, sidebarEditorUsageProfile, sidebarTurnUsageProfile, sumSidebarProfileUsage, sumSidebarProviderProfiles, workbenchTurnUsageProfiles } from './utils/sidebarProviderSelection';
 import { buildSidebarModelOptions, replaceCachedModelsWithLiveCatalog } from './utils/sidebarModelOptions';
-import { isQoderProvider } from './components/remote/providerLogos';
+import { isQoderProvider, providerNameForModelFetch } from './components/remote/providerLogos';
 import { capabilityBandName, hubOfficialModelAliases, multipliersFromModelItems } from './utils/capabilityModelLabel';
 
 const EMPTY_MODEL_MULTIPLIERS: Record<string, number> = {};
@@ -4802,7 +4802,8 @@ function App() {
                 try {
                     const items = await callBackend(() => {
                         const fetchArgs: [string, string, string, string, string?] = [url, key, protocol, agentType];
-                        if (isQoderProvider(currentName)) fetchArgs.push(currentName);
+                        const fetchProviderName = providerNameForModelFetch(currentName);
+                        if (fetchProviderName) fetchArgs.push(fetchProviderName);
                         return FetchProviderModels(...fetchArgs);
                     }) as Array<{ id?: string; name?: string }>;
                     if (seq !== sidebarModelsSeqRef.current) return;

@@ -150,6 +150,10 @@ type Response struct {
 	State string `json:"state,omitempty"`
 	// Text is the MCP tool result (OpMCP).
 	Text string `json:"text,omitempty"`
+	// Machine is the computer that answered. Hub fills it in, so that a
+	// grant and the bytes that follow it name the same computer. The GUI
+	// never sends it.
+	Machine string `json:"machine,omitempty"`
 }
 
 // Err is a Response failure carried as a Go error.

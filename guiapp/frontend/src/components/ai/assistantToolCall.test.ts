@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { appendToolCallMarker, assistantTaskSettledIncomplete, completedAssistantSummary, formatAssistantToolFlip, isTranscriptToolCallText, parseAssistantToolStatus, sessionToolIconKind, splitAssistantToolCallContent, stripAssistantToolCallMarkers, transcriptAlreadyShowsToolCall } from "./assistantToolCall";
+import { appendToolCallMarker, assistantHostCancelReply, assistantTaskSettledIncomplete, completedAssistantSummary, formatAssistantToolFlip, isTranscriptToolCallText, parseAssistantToolStatus, sessionToolIconKind, splitAssistantToolCallContent, stripAssistantToolCallMarkers, transcriptAlreadyShowsToolCall } from "./assistantToolCall";
 
 describe("assistant tool call transcript", () => {
     it("picks a status icon for session tools that match the coding trail", () => {
@@ -118,5 +118,13 @@ describe("assistant tool call transcript", () => {
         expect(assistantTaskSettledIncomplete("incomplete", "部署已经完成。")).toBe(true);
         expect(assistantTaskSettledIncomplete("completed", "正文里引用了任务已经应用户要求取消。")).toBe(false);
         expect(assistantTaskSettledIncomplete(undefined, "任务已经应用户要求取消")).toBe(true);
+        expect(assistantHostCancelReply("Task cancelled: 在 192.168.1.202 znsoft sunion12")).toBe(true);
+        expect(assistantTaskSettledIncomplete("completed", "Task cancelled: 在 192.168.1.202 znsoft sunion12")).toBe(false);
+        expect(assistantTaskSettledIncomplete(undefined, "Task cancelled: 在 192.168.1.202 znsoft sunion12")).toBe(true);
+        expect(assistantTaskSettledIncomplete(undefined, "Task cancelled.")).toBe(true);
+        expect(assistantHostCancelReply("Task cancelled:")).toBe(false);
+        expect(assistantHostCancelReply("Task cancelled: " + "x".repeat(41))).toBe(false);
+        expect(assistantTaskSettledIncomplete("completed", "Task cancelled: " + "x".repeat(41))).toBe(false);
+        expect(assistantTaskSettledIncomplete("completed", "部署已经完成。\nTask cancelled: 这只是引用")).toBe(false);
     });
 });

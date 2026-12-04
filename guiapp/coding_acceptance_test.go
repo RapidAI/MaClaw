@@ -36,6 +36,8 @@ func lockAcceptanceHooks(t *testing.T) {
 	prevContainer := acceptanceInContainerExec
 	prevForeground := acceptanceReadForeground
 	prevClick := acceptanceDesktopClickHook
+	prevOwned := acceptanceObserveOwned
+	prevActivate := acceptanceActivateOwned
 	prevCU := acceptanceComputerUseForTest
 	prevReconnect := acceptanceSSHReconnect
 	prevEnabled := acceptanceEnabledForTest
@@ -65,6 +67,8 @@ func lockAcceptanceHooks(t *testing.T) {
 		acceptanceInContainerExec = prevContainer
 		acceptanceReadForeground = prevForeground
 		acceptanceDesktopClickHook = prevClick
+		acceptanceObserveOwned = prevOwned
+		acceptanceActivateOwned = prevActivate
 		acceptanceComputerUseForTest = prevCU
 		acceptanceSSHReconnect = prevReconnect
 		acceptanceEnabledForTest = prevEnabled

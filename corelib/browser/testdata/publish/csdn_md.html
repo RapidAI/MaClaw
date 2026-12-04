@@ -24,6 +24,11 @@ ed.addEventListener('paste', async ev => {
   ev.preventDefault();
   const f = items[0];
   if (!/^image\/(png|jpe?g|gif|webp|bmp)$/.test(f.type)) { window.__rejected = (window.__rejected || 0) + 1; return; }
+  // A "stall" png models the site silently swallowing the picture: the
+  // paste is accepted, no upload error is ever reported, and no link is
+  // ever inserted (the 2026-12-04 corrupt-PNG incident); its re-encoded
+  // jpeg goes through.
+  if (/stall/.test(f.name) && /\.png$/i.test(f.name)) { window.__stalled = (window.__stalled || 0) + 1; return; }
   if (busy) { window.__lost = (window.__lost || 0) + 1; window.__double = true; return; }
   busy = true;
   const fd = new FormData(); fd.append('file', f);

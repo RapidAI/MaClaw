@@ -199,6 +199,9 @@ func PostLocalRelayHandler(bots *botmgmt.Service) http.HandlerFunc {
 		case "status":
 			online, machine, since := localRelay.Online(key)
 			out := map[string]any{"ok": true, "online": online, "bot_id": botID, "bot_name": botName}
+			if machines := localRelay.Machines(key); len(machines) > 0 {
+				out["machines"] = machines
+			}
 			if online {
 				out["machine"] = machine
 				out["since"] = since.Format(time.RFC3339)
@@ -228,7 +231,8 @@ func PostLocalRelayHandler(bots *botmgmt.Service) http.HandlerFunc {
 				writeRelayFailure(w, err)
 				return
 			}
-			g := localRelay.Mint(localrelay.Grant{Key: key, BotID: botID, BotName: botName, RunID: base.RunID, Kind: localrelay.KindToCloud, LocalPath: resp.Path, Name: resp.Name, Size: resp.Size, Remote: base.Remote})
+			g := localRelay.Mint(localrelay.Grant{Key: key, BotID: botID, BotName: botName, RunID: base.RunID, Kind: localrelay.KindToCloud, LocalPath: resp.Path, Name: resp.Name, Size: resp.Size, Remote: base.Remote, Machine: resp.Machine})
+			log.Printf("[local-relay] grant op=%s kind=%s machine=%s id=%s", in.Op, g.Kind, g.Machine, g.ID)
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": g.ID, "token": g.Token, "local_path": resp.Path, "name": resp.Name, "size": resp.Size})
 		case "grant_to_local":
 			sum, err := ping()
@@ -244,7 +248,8 @@ func PostLocalRelayHandler(bots *botmgmt.Service) http.HandlerFunc {
 				return
 			}
 			max := int64(sum.MaxTransferMB) << 20
-			g := localRelay.Mint(localrelay.Grant{Key: key, BotID: botID, BotName: botName, RunID: base.RunID, Kind: localrelay.KindToLocal, LocalPath: resp.Path, Name: resp.Name, MaxSize: max, Remote: base.Remote})
+			g := localRelay.Mint(localrelay.Grant{Key: key, BotID: botID, BotName: botName, RunID: base.RunID, Kind: localrelay.KindToLocal, LocalPath: resp.Path, Name: resp.Name, MaxSize: max, Remote: base.Remote, Machine: resp.Machine})
+			log.Printf("[local-relay] grant op=%s kind=%s machine=%s id=%s", in.Op, g.Kind, g.Machine, g.ID)
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": g.ID, "token": g.Token, "folder": resp.Path, "name": resp.Name, "max_bytes": max})
 		case "fetch_to_local":
 			// The cloud file is already in Hub's bot file store; the person's
@@ -290,6 +295,7 @@ func PostLocalRelayHandler(bots *botmgmt.Service) http.HandlerFunc {
 					return
 				}
 				g.Kind, g.Host, g.Port, addr = localrelay.KindForward, req.Host, req.Port, resp.Addr
+				g.Machine = resp.Machine
 			}
 			g = localRelay.Mint(g)
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": g.ID, "token": g.Token, "kind": g.Kind, "addr": addr, "idle_minutes": g.IdleMin, "expires": g.Expires.Format(time.RFC3339)})

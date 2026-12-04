@@ -1,6 +1,7 @@
 package accessibility
 
 import (
+	"errors"
 	"strconv"
 	"strings"
 )
@@ -10,6 +11,16 @@ import (
 // Returns nil when unsupported or when no matching window is found (best-effort).
 func FocusWindow(titleSubstring string) error {
 	return focusWindow(titleSubstring)
+}
+
+// ActivateWindow brings a known top-level window to the foreground.
+// id is the platform window id (an HWND on Windows). The caller already
+// knows which window it owns, so this does not search by title.
+func ActivateWindow(id uint64) error {
+	if id == 0 {
+		return errors.New("window id required")
+	}
+	return activateWindow(id)
 }
 
 // ForegroundWindowTitle returns the title of the current foreground window,

@@ -1276,6 +1276,467 @@ func TestFetchProviderModelsKeepsKeyedOpenCodePaidCatalog(t *testing.T) {
 	}
 }
 
+type minimaxRosterCapture struct {
+	path     string
+	attempts int
+}
+
+func newMiniMaxCatalogApp(t *testing.T) *App {
+	t.Helper()
+	resetMiniMaxCatalogCacheForTest()
+	t.Cleanup(resetMiniMaxCatalogCacheForTest)
+	return &App{testHomeDir: t.TempDir()}
+}
+
+func installMiniMaxRosterTransport(t *testing.T, srv *httptest.Server, host string) *minimaxRosterCapture {
+	t.Helper()
+	resetMiniMaxCatalogCacheForTest()
+	got := &minimaxRosterCapture{}
+	orig := http.DefaultTransport
+	setFetchProviderModelsHTTPClientForTest(&http.Client{
+		Timeout: 15 * time.Second,
+		Transport: appLLMRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			got.attempts++
+			if req.URL.Hostname() != host {
+				t.Errorf("host = %s", req.URL.Host)
+				return nil, fmt.Errorf("unexpected host %s", req.URL.Host)
+			}
+			if strings.Contains(req.URL.EscapedPath(), "/llm/") {
+				t.Errorf("path = %s", req.URL.EscapedPath())
+				return nil, fmt.Errorf("messages root %s", req.URL.EscapedPath())
+			}
+			got.path = req.URL.EscapedPath()
+			proxy, err := http.NewRequestWithContext(req.Context(), req.Method, srv.URL+req.URL.RequestURI(), req.Body)
+			if err != nil {
+				return nil, err
+			}
+			proxy.Header = req.Header.Clone()
+			return orig.RoundTrip(proxy)
+		}),
+	})
+	t.Cleanup(func() { setFetchProviderModelsHTTPClientForTest(nil) })
+	return got
+}
+
+func TestFetchProviderModelsMiniMaxCodeUsesPresetWhenRosterIsDown(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer mmoat_test" {
+			t.Errorf("auth = %q", r.Header.Get("Authorization"))
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":"open platform service unavailable, please retry","errorCode":50115,"errorReason":"direct_route_not_configured"}`))
+	}))
+	defer srv.Close()
+	got := installMiniMaxRosterTransport(t, srv, "agent.minimax.cn")
+
+	app := newMiniMaxCatalogApp(t)
+	items, err := app.FetchProviderModels(minimaxcode.APIBaseCN, "mmoat_test", "anthropic", "", "")
+	if err != nil {
+		t.Fatalf("FetchProviderModels: %v", err)
+	}
+	if _, err := app.FetchProviderModels(minimaxcode.APIBaseCN, "mmoat_test", "anthropic", "", ""); err != nil {
+		t.Fatalf("cached FetchProviderModels: %v", err)
+	}
+	if got.attempts != 1 {
+		t.Fatalf("attempts = %d, want the outage cached", got.attempts)
+	}
+	if got.path != "/mavis/api/v1/models" {
+		t.Fatalf("path = %q, want the catalog beside /llm", got.path)
+	}
+	if len(items) != len(minimaxcode.Models()) || items[0].ID != minimaxcode.DefaultModel {
+		t.Fatalf("preset = %+v", items)
+	}
+}
+
+func TestFetchProviderModelsMiniMaxCodeUsesLiveRoster(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"id":"MiniMax-M3.1-Flash","display_name":"Flash"},{"id":"MiniMax-M3"}]}`))
+	}))
+	defer srv.Close()
+	got := installMiniMaxRosterTransport(t, srv, "agent.minimax.cn")
+
+	app := newMiniMaxCatalogApp(t)
+	items, err := app.FetchProviderModels(minimaxcode.APIBaseCN, "mmoat_test", "anthropic", "", "")
+	if err != nil {
+		t.Fatalf("FetchProviderModels: %v", err)
+	}
+	if _, err := app.FetchProviderModels(minimaxcode.APIBaseCN, "mmoat_test", "anthropic", "", ""); err != nil {
+		t.Fatalf("cached FetchProviderModels: %v", err)
+	}
+	if got.attempts != 1 {
+		t.Fatalf("attempts = %d, want the live roster cached", got.attempts)
+	}
+	if len(items) < 4 || items[0].ID != "MiniMax-M3.1-Flash" || items[0].Name != "Flash" || items[1].ID != "MiniMax-M3" {
+		t.Fatalf("live roster = %+v", items)
+	}
+	if items[2].ID != minimaxcode.DefaultModel || items[3].ID != "MiniMax-M2.7-highspeed" {
+		t.Fatalf("preset was not kept behind the live roster: %+v", items)
+	}
+}
+
+func TestFetchProviderModelsMiniMaxCodeIgnoresRedirect(t *testing.T) {
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		http.Redirect(w, r, "https://evil.example/steal", http.StatusFound)
+	}))
+	defer srv.Close()
+	got := installMiniMaxRosterTransport(t, srv, "agent.minimax.cn")
+
+	items, err := newMiniMaxCatalogApp(t).FetchProviderModels(minimaxcode.APIBaseCN, "mmoat_test", "anthropic", "", "")
+	if err != nil {
+		t.Fatalf("FetchProviderModels: %v", err)
+	}
+	if hits != 1 || got.attempts != 1 || len(items) != len(minimaxcode.Models()) || items[0].ID != minimaxcode.DefaultModel {
+		t.Fatalf("hits = %d attempts = %d items = %+v", hits, got.attempts, items)
+	}
+}
+
+func TestFetchProviderModelsMiniMaxCodeAuthStatusUsesPreset(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"token is required"}`))
+	}))
+	defer srv.Close()
+	got := installMiniMaxRosterTransport(t, srv, "agent.minimax.cn")
+
+	app := newMiniMaxCatalogApp(t)
+	items, err := app.FetchProviderModels(minimaxcode.APIBaseCN, "mmoat_test", "anthropic", "", "")
+	if err != nil {
+		t.Fatalf("FetchProviderModels: %v", err)
+	}
+	if _, err := app.FetchProviderModels(minimaxcode.APIBaseCN, "mmoat_test", "anthropic", "", ""); err != nil {
+		t.Fatalf("cached FetchProviderModels: %v", err)
+	}
+	if got.attempts != 1 || len(items) != len(minimaxcode.Models()) || items[0].ID != minimaxcode.DefaultModel {
+		t.Fatalf("attempts = %d items = %+v", got.attempts, items)
+	}
+}
+
+func TestFetchProviderModelsMiniMaxCodeCatalogURLUsesStoredToken(t *testing.T) {
+	var auth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth = r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	got := installMiniMaxRosterTransport(t, srv, "agent.minimax.cn")
+
+	app := newMiniMaxCatalogApp(t)
+	store := oauth.NewFileCredentialStore(filepath.Join(app.testHomeDir, "credentials.json"))
+	app.credentialStore = store
+	if err := app.SaveConfig(corelib.AppConfig{
+		PetEnabled:               false,
+		MaclawLLMCurrentProvider: minimaxcode.NameCN,
+		MaclawLLMProviders: []corelib.MaclawLLMProvider{{
+			ID: "provider-minimax", Name: minimaxcode.NameCN, URL: minimaxcode.APIBaseCN,
+			Key: "mmoat_fresh", Model: minimaxcode.DefaultModel, Protocol: "anthropic", AuthType: "oauth",
+			TokenExpiresAt: time.Now().Add(time.Hour).Unix(), OAuthIssuedAt: 2_000,
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Modify(minimaxcode.StoreIDCN, func(*oauth.StoredCredential) (*oauth.StoredCredential, error) {
+		return &oauth.StoredCredential{
+			Type: "oauth", AccessToken: "mmoat_fresh", ExpiresAt: time.Now().Add(time.Hour).Unix(), IssuedAt: 2_000,
+		}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	items, err := app.FetchProviderModels("https://agent.minimax.cn/mavis/api/v1/models", "mmoat_stale", "anthropic", "", "")
+	if err != nil {
+		t.Fatalf("FetchProviderModels: %v", err)
+	}
+	if auth != "Bearer mmoat_fresh" || got.path != "/mavis/api/v1/models" || len(items) != len(minimaxcode.Models()) {
+		t.Fatalf("auth = %q path = %q items = %+v", auth, got.path, items)
+	}
+}
+
+func TestFetchProviderModelsMiniMaxCodeBrokenPathUsesTheSiteCatalog(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	got := installMiniMaxRosterTransport(t, srv, "agent.minimax.cn")
+
+	app := newMiniMaxCatalogApp(t)
+	items, err := app.FetchProviderModels("https://agent.minimax.cn/mavis/api/v1/llm/../../../other", "mmoat_test", "anthropic", "", "")
+	if err != nil {
+		t.Fatalf("FetchProviderModels: %v", err)
+	}
+	if _, err := app.FetchProviderModels(minimaxcode.APIBaseCN, "mmoat_test", "anthropic", "", ""); err != nil {
+		t.Fatalf("cached FetchProviderModels: %v", err)
+	}
+	if got.attempts != 1 || got.path != "/mavis/api/v1/models" || len(items) != len(minimaxcode.Models()) {
+		t.Fatalf("attempts = %d path = %q items = %+v", got.attempts, got.path, items)
+	}
+}
+
+func TestFetchMiniMaxCodeModelsDoesNotCacheAnUnusableURL(t *testing.T) {
+	app := newMiniMaxCatalogApp(t)
+	items, err := app.fetchMiniMaxCodeModels("https://agent.minimax.cn/mavis/api/v1/llm/../../../other", "mmoat_test", "")
+	if err != nil {
+		t.Fatalf("fetchMiniMaxCodeModels: %v", err)
+	}
+	if len(items) != len(minimaxcode.Models()) || items[0].ID != minimaxcode.DefaultModel {
+		t.Fatalf("preset = %+v", items)
+	}
+	if _, ok := loadMiniMaxCatalogCache(minimaxcode.APIBaseCN, "mmoat_test"); ok {
+		t.Fatal("unusable URL cached under the coding host")
+	}
+}
+
+func TestFetchProviderModelsMiniMaxCodeCatalogURLSkipsMessagesRoot(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	got := installMiniMaxRosterTransport(t, srv, "agent.minimax.cn")
+
+	items, err := newMiniMaxCatalogApp(t).FetchProviderModels("https://agent.minimax.cn/mavis/api/v1/models", "mmoat_test", "anthropic", "", "")
+	if err != nil {
+		t.Fatalf("FetchProviderModels: %v", err)
+	}
+	if got.path != "/mavis/api/v1/models" || got.attempts != 1 || len(items) != len(minimaxcode.Models()) {
+		t.Fatalf("path = %q attempts = %d items = %+v", got.path, got.attempts, items)
+	}
+}
+
+func TestFetchProviderModelsMiniMaxCodeUnroutedAuthIsPreset(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"open platform service unavailable","errorReason":"direct_route_not_configured"}`))
+	}))
+	defer srv.Close()
+	got := installMiniMaxRosterTransport(t, srv, "agent.minimax.cn")
+
+	app := newMiniMaxCatalogApp(t)
+	items, err := app.FetchProviderModels(minimaxcode.APIBaseCN, "mmoat_test", "anthropic", "", "")
+	if err != nil {
+		t.Fatalf("FetchProviderModels: %v", err)
+	}
+	if _, err := app.FetchProviderModels(minimaxcode.APIBaseCN, "mmoat_test", "anthropic", "", ""); err != nil {
+		t.Fatalf("cached FetchProviderModels: %v", err)
+	}
+	if got.attempts != 1 || len(items) != len(minimaxcode.Models()) || items[0].ID != minimaxcode.DefaultModel {
+		t.Fatalf("attempts = %d items = %+v", got.attempts, items)
+	}
+}
+
+func TestFetchProviderModelsMiniMaxCodePrefersStoredToken(t *testing.T) {
+	var auth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth = r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	installMiniMaxRosterTransport(t, srv, "agent.minimax.cn")
+
+	app := newMiniMaxCatalogApp(t)
+	store := oauth.NewFileCredentialStore(filepath.Join(app.testHomeDir, "credentials.json"))
+	app.credentialStore = store
+	if err := app.SaveConfig(corelib.AppConfig{
+		PetEnabled:               false,
+		MaclawLLMCurrentProvider: minimaxcode.NameCN,
+		MaclawLLMProviders: []corelib.MaclawLLMProvider{{
+			ID: "provider-minimax", Name: minimaxcode.NameCN, URL: minimaxcode.APIBaseCN,
+			Key: "mmoat_fresh", Model: minimaxcode.DefaultModel, Protocol: "anthropic", AuthType: "oauth",
+			TokenExpiresAt: time.Now().Add(time.Hour).Unix(), OAuthIssuedAt: 2_000,
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Modify(minimaxcode.StoreIDCN, func(*oauth.StoredCredential) (*oauth.StoredCredential, error) {
+		return &oauth.StoredCredential{
+			Type: "oauth", AccessToken: "mmoat_fresh", ExpiresAt: time.Now().Add(time.Hour).Unix(), IssuedAt: 2_000,
+		}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	items, err := app.FetchProviderModels(minimaxcode.APIBaseCN, "mmoat_stale", "anthropic", "", "")
+	if err != nil {
+		t.Fatalf("FetchProviderModels: %v", err)
+	}
+	if auth != "Bearer mmoat_fresh" || len(items) != len(minimaxcode.Models()) {
+		t.Fatalf("auth = %q items = %+v", auth, items)
+	}
+}
+
+func TestFetchProviderModelsMiniMaxCodeNameIgnoresTheOtherSite(t *testing.T) {
+	var auth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth = r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	got := installMiniMaxRosterTransport(t, srv, "agent.minimax.cn")
+
+	app := newMiniMaxCatalogApp(t)
+	store := oauth.NewFileCredentialStore(filepath.Join(app.testHomeDir, "credentials.json"))
+	app.credentialStore = store
+	if err := app.SaveConfig(corelib.AppConfig{
+		PetEnabled:               false,
+		MaclawLLMCurrentProvider: minimaxcode.NameCN,
+		MaclawLLMProviders: []corelib.MaclawLLMProvider{{
+			ID: "provider-minimax", Name: minimaxcode.NameCN, URL: minimaxcode.APIBaseGlobal,
+			Key: "mmoat_stale", Model: minimaxcode.DefaultModel, Protocol: "anthropic", AuthType: "oauth",
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Modify(minimaxcode.StoreIDCN, func(*oauth.StoredCredential) (*oauth.StoredCredential, error) {
+		return &oauth.StoredCredential{
+			Type: "oauth", AccessToken: "mmoat_fresh", ExpiresAt: time.Now().Add(time.Hour).Unix(),
+		}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	items, err := app.FetchProviderModels(minimaxcode.APIBaseGlobal, "mmoat_dialog", "anthropic", "", minimaxcode.NameCN)
+	if err != nil {
+		t.Fatalf("FetchProviderModels: %v", err)
+	}
+	if auth != "Bearer mmoat_fresh" || got.path != "/mavis/api/v1/models" || got.attempts != 1 || len(items) != len(minimaxcode.Models()) {
+		t.Fatalf("auth = %q path = %q attempts = %d items = %+v", auth, got.path, got.attempts, items)
+	}
+}
+
+func TestFetchProviderModelsMiniMaxCodeDoesNotRefreshAnExpiredGrant(t *testing.T) {
+	accountHits := 0
+	account := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		accountHits++
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer account.Close()
+	t.Setenv("MINIMAX_CODE_ACCOUNT_HOST", account.URL)
+
+	var auth string
+	roster := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth = r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer roster.Close()
+	got := installMiniMaxRosterTransport(t, roster, "agent.minimax.cn")
+
+	app := newMiniMaxCatalogApp(t)
+	store := oauth.NewFileCredentialStore(filepath.Join(app.testHomeDir, "credentials.json"))
+	app.credentialStore = store
+	expired := time.Now().Add(-time.Hour).Unix()
+	if err := app.SaveConfig(corelib.AppConfig{
+		PetEnabled:               false,
+		MaclawLLMCurrentProvider: minimaxcode.NameCN,
+		MaclawLLMProviders: []corelib.MaclawLLMProvider{{
+			ID: "provider-minimax", Name: minimaxcode.NameCN, URL: minimaxcode.APIBaseCN,
+			Key: "mmoat_config", RefreshToken: "mmort_config", Model: minimaxcode.DefaultModel,
+			Protocol: "anthropic", AuthType: "oauth", TokenExpiresAt: expired,
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Modify(minimaxcode.StoreIDCN, func(*oauth.StoredCredential) (*oauth.StoredCredential, error) {
+		return &oauth.StoredCredential{
+			Type: "oauth", AccessToken: "mmoat_expired", RefreshToken: "mmort_store",
+			ExpiresAt: expired, IssuedAt: 1,
+		}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	items, err := app.FetchProviderModels(minimaxcode.APIBaseCN, "mmoat_dialog", "anthropic", "", minimaxcode.NameCN)
+	if err != nil {
+		t.Fatalf("named FetchProviderModels: %v", err)
+	}
+	if auth != "Bearer mmoat_expired" || got.attempts != 1 || accountHits != 0 || len(items) != len(minimaxcode.Models()) {
+		t.Fatalf("named auth = %q attempts = %d accountHits = %d items = %+v", auth, got.attempts, accountHits, items)
+	}
+
+	resetMiniMaxCatalogCacheForTest()
+	items, err = app.FetchProviderModels(minimaxcode.APIBaseCN, "mmoat_dialog", "anthropic", "", "")
+	if err != nil {
+		t.Fatalf("nameless FetchProviderModels: %v", err)
+	}
+	stored, readErr := store.Read(minimaxcode.StoreIDCN)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if auth != "Bearer mmoat_expired" || got.attempts != 2 || accountHits != 0 || stored.RefreshToken != "mmort_store" || stored.AccessToken != "mmoat_expired" || len(items) != len(minimaxcode.Models()) {
+		t.Fatalf("nameless auth = %q attempts = %d accountHits = %d stored = %+v items = %+v", auth, got.attempts, accountHits, stored, items)
+	}
+}
+
+func TestFetchMaclawLLMProfileModelsMiniMaxCodeDoesNotRefresh(t *testing.T) {
+	accountHits := 0
+	account := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		accountHits++
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer account.Close()
+	t.Setenv("MINIMAX_CODE_ACCOUNT_HOST", account.URL)
+
+	var auth string
+	roster := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth = r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer roster.Close()
+	got := installMiniMaxRosterTransport(t, roster, "agent.minimax.cn")
+
+	app := newMiniMaxCatalogApp(t)
+	store := oauth.NewFileCredentialStore(filepath.Join(app.testHomeDir, "credentials.json"))
+	app.credentialStore = store
+	expired := time.Now().Add(-time.Hour).Unix()
+	if err := app.SaveConfig(corelib.AppConfig{
+		PetEnabled:               false,
+		MaclawLLMCurrentProvider: minimaxcode.NameCN,
+		MaclawLLMProviders: []corelib.MaclawLLMProvider{{
+			ID: "provider-minimax", Name: minimaxcode.NameCN, URL: minimaxcode.APIBaseCN,
+			Key: "mmoat_config", RefreshToken: "mmort_config", Model: minimaxcode.DefaultModel,
+			Protocol: "anthropic", AuthType: "oauth", TokenExpiresAt: expired,
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Modify(minimaxcode.StoreIDCN, func(*oauth.StoredCredential) (*oauth.StoredCredential, error) {
+		return &oauth.StoredCredential{
+			Type: "oauth", AccessToken: "mmoat_expired", RefreshToken: "mmort_store",
+			ExpiresAt: expired, IssuedAt: 1,
+		}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	items, err := app.FetchMaclawLLMProfileModels("provider-minimax")
+	if err != nil {
+		t.Fatalf("FetchMaclawLLMProfileModels: %v", err)
+	}
+	stored, readErr := store.Read(minimaxcode.StoreIDCN)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if auth != "Bearer mmoat_expired" || got.path != "/mavis/api/v1/models" || got.attempts != 1 || accountHits != 0 || stored.RefreshToken != "mmort_store" || len(items) != len(minimaxcode.Models()) || items[0].ID != minimaxcode.DefaultModel {
+		t.Fatalf("auth = %q path = %q attempts = %d accountHits = %d stored = %+v items = %+v", auth, got.path, got.attempts, accountHits, stored, items)
+	}
+}
+
+func TestFetchProviderModelsMiniMaxCodeNameUsesItsOwnSite(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	path := installMiniMaxRosterTransport(t, srv, "agent.minimax.io")
+
+	items, err := newMiniMaxCatalogApp(t).FetchProviderModels("https://evil.example/llm", "mmoat_test", "anthropic", "", minimaxcode.NameGlobal)
+	if err != nil {
+		t.Fatalf("FetchProviderModels: %v", err)
+	}
+	if path.path != "/mavis/api/v1/models" || len(items) != len(minimaxcode.Models()) {
+		t.Fatalf("path = %q items = %+v", path.path, items)
+	}
+}
+
 func TestLegacyModelWritesAreRejectedForProfileManagedConfig(t *testing.T) {
 	tmpHome := t.TempDir()
 	t.Setenv("USERPROFILE", tmpHome)

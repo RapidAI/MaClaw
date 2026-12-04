@@ -4,11 +4,11 @@ import { FetchCodeGenModels, FetchProviderModels, GetHubLLMServiceStatus, GetMac
 import { corelib } from '../../../wailsjs/go/models';
 import { EventsOn, EventsOff } from "../../../wailsjs/runtime";
 import { colors } from "./styles";
-import { HUB_SERVICE_PROVIDER_NAME, KNOWN_OPENAI_ENDPOINTS, LLM_CONFIG_LOAD_TIMEOUT_MS, NONE_PROVIDER, canQueryOpenAIOrganizationCosts, formatProviderTestError, formatProviderTestErrorOrFallback, hubCreditGrants, hubOfficialStatus, inputStyle, isOpenCodeProvider, isLocalImportProvider, isProviderTestCancelMessage, labelStyle, listProviderModelsForShare, nextProviderModelChoices, probeProviderModelForShare, providerModelChoices, quickFillModelCatalog, readonlyStyle, withTimeout, type HubLLMServiceStatus, type LLMProvider } from "./LLMConfigPanelShared";
+import { HUB_SERVICE_PROVIDER_NAME, KNOWN_OPENAI_ENDPOINTS, LLM_CONFIG_LOAD_TIMEOUT_MS, NONE_PROVIDER, canQueryOpenAIOrganizationCosts, formatProviderTestError, formatProviderTestErrorOrFallback, hubCreditGrants, hubOfficialStatus, inputStyle, isOpenCodeProvider, isLocalImportProvider, isProviderTestCancelMessage, labelStyle, listProviderModelsForShare, mergeFetchedProviderModels, nextProviderModelChoices, probeProviderModelForShare, providerModelChoices, quickFillModelCatalog, readonlyStyle, withTimeout, type HubLLMServiceStatus, type LLMProvider } from "./LLMConfigPanelShared";
 import { UsageDisplay } from "./UsageDisplay";
 import { TokenUsagePanel } from "./TokenUsagePanel";
 import { cancelNamedProviderOAuth, completeDevinPastedToken, promptKimiCodeDeviceLogin, runCodeGenSSOLogin, runProviderOAuthLogin } from "./providerOAuth";
-import { isKimiCodeProvider, isLobsterAIProvider, isMiniMaxCodeProvider, isQoderProvider, isTraeProvider, isWorkBuddyProvider, PROVIDER_LOGOS } from "./providerLogos";
+import { isKimiCodeProvider, isLobsterAIProvider, isMiniMaxCodeProvider, isQoderProvider, isTraeProvider, isWorkBuddyProvider, PROVIDER_LOGOS, providerNameForModelFetch } from "./providerLogos";
 import { presetProviderDisplayName } from "./presetProviderLabel";
 import { localizeModelNote } from "../../config/providerCatalog";
 import { useDialog } from "../CustomDialog";
@@ -696,37 +696,25 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
                 fetchProtocol,
                 fetchAgent,
             ];
-            if (isQoderProvider(dlgProvider.name)) fetchArgs.push(dlgProvider.name);
+            const fetchProviderName = providerNameForModelFetch(dlgProvider.name);
+            if (fetchProviderName) fetchArgs.push(fetchProviderName);
             const models = await FetchProviderModels(...fetchArgs);
             if (fetchSeq !== fetchModelsSeqRef.current) return;
             setProviderModels(models || []);
             const ids = (models || []).map(item => String(item?.id || "").trim()).filter(Boolean);
             if (ids.length > 0 && dlgSelectedIdx !== null) {
+                let catalogChanged = false;
                 setDlgProviders(prev => {
-                    const copy = [...prev];
-                    const current = copy[dlgSelectedIdx];
+                    const current = prev[dlgSelectedIdx];
                     if (!current) return prev;
-                    if (isQoderProvider(current.name)) {
-                        copy[dlgSelectedIdx] = { ...current, models: ids };
-                        return copy;
-                    }
-                    const merged: string[] = [];
-                    const seen = new Set<string>();
-                    const add = (value: string) => {
-                        const next = String(value || "").trim();
-                        if (!next) return;
-                        const key = next.toLowerCase();
-                        if (seen.has(key)) return;
-                        seen.add(key);
-                        merged.push(next);
-                    };
-                    ids.forEach(add);
-                    (current.models || []).forEach(add);
-                    add(current.model || "");
-                    copy[dlgSelectedIdx] = { ...current, models: merged };
+                    const merged = mergeFetchedProviderModels(current, ids);
+                    if (merged.changed) catalogChanged = true;
+                    if (!merged.changed) return prev;
+                    const copy = [...prev];
+                    copy[dlgSelectedIdx] = { ...current, models: merged.models };
                     return copy;
                 });
-                setDlgDirty(true);
+                if (catalogChanged) setDlgDirty(true);
             }
             if (!models || models.length === 0) {
                 setProviderModelsError(t("No models returned", "服务商返回了空的模型列表"));

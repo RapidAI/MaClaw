@@ -4,7 +4,7 @@ import { localizeHubServiceReason, mnApproxAfter, mnDurationUnit } from "../../u
 import { normalizeLang } from "../../i18n/langSelect";
 import { mergeHubCreditGrants } from "../../utils/hubCredits";
 import { FetchProviderModels } from "../../../wailsjs/go/main/App";
-import { isQoderProvider } from "./providerLogos";
+import { isQoderProvider, providerNameForModelFetch } from "./providerLogos";
 import { effectiveAgentType } from "./userAgent";
 import { xaiGrokChatModelIds } from "../../config/providerCatalog";
 
@@ -98,6 +98,41 @@ export function providerModelChoices(provider: { model?: string; models?: string
     for (const id of provider?.models || []) add(id);
     if (choices.length > 0) add(provider?.model || "");
     return choices;
+}
+
+function sameModelIDs(current: string[] | undefined, next: string[]): boolean {
+    const saved = current || [];
+    if (saved.length !== next.length) return false;
+    for (let i = 0; i < saved.length; i++) {
+        if (saved[i] !== next[i]) return false;
+    }
+    return true;
+}
+
+// mergeFetchedProviderModels folds a catalog response into the provider row.
+// Qoder replaces the list. Everyone else keeps saved ids the catalog omitted.
+// changed is false when that result is already the saved list, so a preset
+// that matches the row does not mark the dialog unsaved.
+export function mergeFetchedProviderModels(
+    current: { name?: string | null; model?: string; models?: string[] },
+    fetched: string[],
+): { models: string[]; changed: boolean } {
+    const models: string[] = [];
+    const seen = new Set<string>();
+    const add = (value: string) => {
+        const next = String(value || "").trim();
+        if (!next) return;
+        const key = next.toLowerCase();
+        if (seen.has(key)) return;
+        seen.add(key);
+        models.push(next);
+    };
+    fetched.forEach(add);
+    if (!isQoderProvider(current.name)) {
+        (current.models || []).forEach(add);
+        add(current.model || "");
+    }
+    return { models, changed: !sameModelIDs(current.models, models) };
 }
 
 /** Keep the visible list when its ids already match the saved catalog. */
@@ -420,7 +455,8 @@ export async function listProviderModelsForShare(provider: LLMProvider): Promise
         provider.protocol || "openai",
         effectiveAgentType(provider),
     ];
-    if (isQoderProvider(provider.name)) fetchArgs.push(provider.name);
+    const fetchProviderName = providerNameForModelFetch(provider.name);
+    if (fetchProviderName) fetchArgs.push(fetchProviderName);
     const models = await FetchProviderModels(...fetchArgs);
     const ids = (models || [])
         .map((item: { id?: string } | null) => String(item?.id || "").trim())

@@ -1,6 +1,8 @@
+import { useMemo } from "react";
 import type { Theme } from "./aiAssistantPanelTheme";
 import { primaryFilledButtonStyle } from "./aiAssistantPanelTheme";
 import { localizeText } from "./aiAssistantI18n";
+import { renderContentWithCodeBlocks } from "./aiAssistantMarkdown";
 import { ClearCodingWorkbenchConflictLog } from "../../../wailsjs/go/main/App";
 
 /**
@@ -62,6 +64,15 @@ export function CodingExecutionPlanCard({ executionPlan, pendingApproval, pendin
     lang?: string;
     t: Theme;
 }) {
+    // Plans are model-authored markdown (## 目标 / ### T1: …): render through
+    // the same painter as the transcript, at the card's 11px. Memoized — the
+    // panel re-renders on every streamed-token flush and the painter would
+    // otherwise re-parse the whole plan text per flush; the theme object is
+    // useMemo-stable in the panel, so this holds across the stream.
+    const planMarkdown = useMemo(
+        () => renderContentWithCodeBlocks(executionPlan, t, undefined, lang),
+        [executionPlan, t, lang],
+    );
     return (
         <div data-testid="coding-execution-plan" style={{ marginTop: 4, padding: "8px 10px", borderRadius: "var(--radius-md, 8px)", border: `1px solid ${t.fieldBorder || "rgba(127,127,127,0.25)"}`, background: t.fieldBg || "transparent", fontSize: 11, color: t.textMuted || t.promptColor, lineHeight: 1.45 }}>
             <div className="aap-plan-title-row">
@@ -115,7 +126,7 @@ export function CodingExecutionPlanCard({ executionPlan, pendingApproval, pendin
                     }}
                 />
             ) : (
-                <div className="aap-plan-text">{executionPlan}</div>
+                <div className="aap-plan-text">{planMarkdown}</div>
             )}
         </div>
     );

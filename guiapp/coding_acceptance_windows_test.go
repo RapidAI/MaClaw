@@ -234,6 +234,76 @@ func TestAcceptanceExtendedKeyFlag(t *testing.T) {
 	}
 }
 
+func TestAcceptanceDesktopDrivesTheOwnedWindowWhenForegroundIsEmpty(t *testing.T) {
+	lockAcceptanceHooks(t)
+	exe := `C:\build\snake.exe`
+	sess := &realDesktopSession{exe: exe}
+	acceptanceReadForeground = func() (desktopObservation, bool) {
+		t.Fatal("an empty foreground slot was read as the process window")
+		return desktopObservation{}, false
+	}
+	acceptanceObserveOwned = func(pid int) (desktopObservation, bool) {
+		if pid != 42 {
+			t.Fatalf("observe pid %d", pid)
+		}
+		return desktopObservation{
+			Image: exe, Title: "Snake", Class: "SnakeWindow",
+			HasBounds: true, Right: 400, Bottom: 436,
+		}, true
+	}
+	obs, err := sess.Observe(context.Background(), 42)
+	if err != nil || obs.Image != exe || obs.Title != "Snake" {
+		t.Fatalf("owned window %+v err=%v", obs, err)
+	}
+
+	acceptanceObserveOwned = func(int) (desktopObservation, bool) {
+		return desktopObservation{}, false
+	}
+	if _, err := sess.Observe(context.Background(), 42); err == nil || !strings.Contains(err.Error(), "没有可见窗口") {
+		t.Fatalf("missing owned window: %v", err)
+	}
+
+	acceptanceReadForeground = func() (desktopObservation, bool) {
+		t.Fatal("foreground was read before the owned window was activated")
+		return desktopObservation{}, false
+	}
+	clicks := 0
+	acceptanceDesktopClickHook = func(int, int) error {
+		clicks++
+		return nil
+	}
+	acceptanceActivateOwned = func(int) error {
+		return &acceptanceDesktopDriveFault{detail: "focus_failed", reason: acceptanceReasonNotForeground}
+	}
+	focusErr := sess.Key(context.Background(), 42, "left")
+	detail, reason, ok := acceptanceDesktopFaultDetail(focusErr)
+	if clicks != 0 || !ok || detail != "focus_failed" || reason != acceptanceReasonNotForeground {
+		t.Fatalf("focus clicks=%d detail=%s reason=%q err=%v", clicks, detail, reason, focusErr)
+	}
+	clickErr := sess.Click(context.Background(), 42, 10, 12)
+	clickDetail, clickReason, clickOK := acceptanceDesktopFaultDetail(clickErr)
+	if clicks != 0 || !clickOK || clickDetail != "focus_failed" || clickReason != acceptanceReasonNotForeground {
+		t.Fatalf("focus click clicks=%d detail=%s reason=%q err=%v", clicks, clickDetail, clickReason, clickErr)
+	}
+
+	acceptanceActivateOwned = func(pid int) error {
+		if pid != 42 {
+			t.Fatalf("activate pid %d", pid)
+		}
+		acceptanceReadForeground = func() (desktopObservation, bool) {
+			return desktopObservation{Image: exe, Title: "Snake", HasBounds: true, Right: 400, Bottom: 436}, true
+		}
+		return nil
+	}
+	keyErr := sess.Key(context.Background(), 42, "left")
+	if keyErr == nil || !strings.Contains(keyErr.Error(), "refusing to send input under test") {
+		t.Fatalf("authorized key: %v", keyErr)
+	}
+	if err := sess.Click(context.Background(), 42, 10, 12); err != nil || clicks != 1 {
+		t.Fatalf("authorized click clicks=%d err=%v", clicks, err)
+	}
+}
+
 func TestAcceptanceDesktopClickUsesOneObservation(t *testing.T) {
 	lockAcceptanceHooks(t)
 	exe := `C:\build\tetris.exe`

@@ -1372,6 +1372,8 @@ func desktopAttributedVerdict(runID string, msg *agentservice.Message, items []a
 	onlyText := ""
 	fileItems := 0
 	onlyFile := ""
+	postItems := 0
+	onlyPost := ""
 	for _, item := range items {
 		if item.ID == "" {
 			return agentservice.TaskOutcomeUnverified, "output contract open"
@@ -1384,6 +1386,10 @@ func desktopAttributedVerdict(runID string, msg *agentservice.Message, items []a
 		if item.Kind == desktopContractFile {
 			fileItems++
 			onlyFile = item.ID
+		}
+		if item.Kind == desktopContractPost {
+			postItems++
+			onlyPost = item.ID
 		}
 	}
 	satisfied := map[string]bool{}
@@ -1468,6 +1474,30 @@ func desktopAttributedVerdict(runID string, msg *agentservice.Message, items []a
 		if len(unique) == 1 && unique[0].id == "" {
 			usedFile[unique[0].key] = onlyFile
 			satisfied[onlyFile] = true
+		}
+	}
+	if postItems == 1 && !satisfied[onlyPost] {
+		// One post item, like one file item, needs no attribution: the run
+		// either posted that one thing or it did not (bot_a6fdb830497769d3
+		// 2026-12-04: CSDN verifiably published, the publish call carried no
+		// item_id, and a done run closed as unverified — the reply even
+		// denied the confirmed post).
+		seen := map[string]bool{}
+		var unique []desktopPostClaim
+		for _, claim := range desktopPostClaims(runID) {
+			if !claim.Complete {
+				continue
+			}
+			ident := strings.TrimSpace(claim.Identity)
+			if ident == "" || seen[ident] {
+				continue
+			}
+			seen[ident] = true
+			unique = append(unique, claim)
+		}
+		if len(unique) == 1 && strings.TrimSpace(unique[0].ItemID) == "" {
+			usedPost[strings.TrimSpace(unique[0].Identity)] = onlyPost
+			satisfied[onlyPost] = true
 		}
 	}
 	if textItems == 1 && desktopVisibleTextDeliverable(runID, msg) {

@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -24,6 +25,7 @@ type csdnFixture struct {
 	mu        sync.Mutex
 	published []map[string]any
 	uploads   int
+	names     []string
 	refuse    bool
 }
 
@@ -45,11 +47,14 @@ func csdnServerPage(t *testing.T, page string) (*httptest.Server, *csdnFixture) 
 		_, _ = w.Write(html)
 	})
 	mux.HandleFunc("/up", func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.ReadAll(r.Body)
+		b, _ := io.ReadAll(r.Body)
 		time.Sleep(1500 * time.Millisecond)
 		f.mu.Lock()
 		f.uploads++
 		n := f.uploads
+		if m := regexp.MustCompile(`filename="([^"]+)"`).FindSubmatch(b); len(m) > 1 {
+			f.names = append(f.names, string(m[1]))
+		}
 		f.mu.Unlock()
 		fmt.Fprintf(w, "%s/i/direct/pic%d.png", srv.URL, n)
 	})
@@ -162,5 +167,57 @@ func TestPublishCSDNRefusedIsNotPublishedAndNoStaleLink(t *testing.T) {
 	}
 	if strings.Contains(rep.ResultURL, "169744427") || strings.Contains(rep.ResultURL, "170300001") {
 		t.Fatalf("stale/unproven link %q", rep.ResultURL)
+	}
+}
+
+// A picture the site silently never stores (no link, no upload error) is
+// not retried with the same bytes: the retry goes in as a freshly encoded
+// jpeg (2026-12-04, bot_a6fdb830497769d3 — a truncated PNG stalled CSDN's
+// processing through two full publish calls before the model re-encoded
+// the pictures itself).
+func TestPublishCSDNStalledPictureRetriedAsFreshJPEG(t *testing.T) {
+	old := mdPictureWait
+	mdPictureWait = 4 * time.Second
+	defer func() { mdPictureWait = old }()
+	addr := startFixtureChrome(t)
+	srv, site := csdnServer(t)
+	d := fixtureTab(t, addr, "about:blank")
+	stall := filepath.Join(t.TempDir(), "stall.png")
+	writeTestPNG(t, stall, false)
+	files := []string{stall}
+	s := csdnSpec(srv, files)
+	s.Body = "## 一句话\n\n这篇有一个会卡住上传的图。\n\n[[img:1]]\n\n## 结尾\n\n重试应该用新编码的字节。"
+	rep, err := RunPublish(d, s)
+	if err != nil {
+		t.Fatalf("publish: %v\n%s", err, rep)
+	}
+	if rep.State != PublishLive {
+		t.Fatalf("state=%s\n%s", rep.State, rep)
+	}
+	var pasteDetail string
+	for _, st := range rep.Steps {
+		if st.Name == "paste_images" {
+			pasteDetail = st.Detail
+		}
+	}
+	if !strings.Contains(pasteDetail, "freshly encoded jpeg") {
+		t.Fatalf("retry did not re-encode: %q", pasteDetail)
+	}
+	site.mu.Lock()
+	defer site.mu.Unlock()
+	for _, n := range site.names {
+		if strings.HasSuffix(n, "stall.png") {
+			t.Fatalf("the stalled png itself was uploaded again: %v", site.names)
+		}
+	}
+	if len(site.names) == 0 || !strings.HasSuffix(site.names[0], ".reenc.jpg") {
+		t.Fatalf("no re-encoded jpeg upload: %v", site.names)
+	}
+	if len(site.published) != 1 {
+		t.Fatalf("published %d times", len(site.published))
+	}
+	body, _ := site.published[0]["markdowncontent"].(string)
+	if n := len(markdownImageURLs(body)); n != 1 {
+		t.Fatalf("published body has %d distinct picture links, want 1:\n%s", n, body)
 	}
 }

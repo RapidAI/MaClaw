@@ -40,6 +40,48 @@ func TestAgentLoopTerminalExperienceEventFailureWithTrace(t *testing.T) {
 	}
 }
 
+func TestAgentLoopTerminalExperienceEventSkipsCancelledLoop(t *testing.T) {
+	ctx := NewLoopContext("loop-cancel", 3, nil)
+	ctx.RunID = "trace-cancel"
+	ctx.SetLoopState(LoopStateRunning)
+	ctx.Cancel()
+
+	_, ok := agentLoopTerminalExperienceEvent(ctx, &IMAgentResponse{Text: "Task cancelled: deploy"})
+	if ok {
+		t.Fatal("cancelled loop must not record a finished task")
+	}
+}
+
+func TestRunTraceStatusTreatsCancelledLoopAsCancelled(t *testing.T) {
+	var h IMMessageHandler
+	running := NewLoopContext("loop-running", 3, nil)
+	running.SetLoopState(LoopStateRunning)
+	running.Cancel()
+	if got := h.runTraceStatus(running, &IMAgentResponse{Text: "Task cancelled: deploy"}); got != TraceRunStatusCancelled {
+		t.Fatalf("cancelled running = %s", got)
+	}
+
+	failed := NewLoopContext("loop-failed", 3, nil)
+	failed.SetLoopState(LoopStateFailed)
+	failed.Cancel()
+	if got := h.runTraceStatus(failed, &IMAgentResponse{}); got != TraceRunStatusFailed {
+		t.Fatalf("cancelled failed = %s", got)
+	}
+
+	timedOut := NewLoopContext("loop-timeout", 3, nil)
+	timedOut.SetLoopState(LoopStateTimeout)
+	timedOut.Cancel()
+	if got := h.runTraceStatus(timedOut, &IMAgentResponse{}); got != TraceRunStatusTimeout {
+		t.Fatalf("cancelled timeout = %s", got)
+	}
+
+	done := NewLoopContext("loop-done", 3, nil)
+	done.SetLoopState(LoopStateCompleted)
+	if got := h.runTraceStatus(done, &IMAgentResponse{Text: "done"}); got != TraceRunStatusCompleted {
+		t.Fatalf("completed = %s", got)
+	}
+}
+
 func TestRecordWorkflowPhaseCompletedExperienceUsesLoopTrace(t *testing.T) {
 	app := &App{}
 	h := &IMMessageHandler{app: app}

@@ -215,6 +215,36 @@ func focusWindow(titleSubstring string) error {
 	return fmt.Errorf("window stayed in the background")
 }
 
+// activateWindow is the same foreground transfer as focusWindow, aimed at
+// a window the caller already holds. A new process often paints a visible
+// window while the foreground slot is still empty; SendInput only reaches
+// a window after this transfer.
+func activateWindow(id uint64) error {
+	found := uintptr(id)
+	if found == 0 {
+		return errors.New("window id required")
+	}
+	if foregroundIs(found) {
+		return nil
+	}
+	iconic := windowIconic(found)
+	if cmd, ok := focusShowCommand(iconic, iconic && windowRestoreToMaximized(found)); ok {
+		procShowWindow.Call(found, cmd)
+		if foregroundIs(found) {
+			return nil
+		}
+	}
+	requestForeground(found, false)
+	if waitUntilForeground(found) {
+		return nil
+	}
+	requestForeground(found, true)
+	if waitUntilForeground(found) {
+		return nil
+	}
+	return errors.New("window stayed in the background")
+}
+
 func hiddenFrameNeedsAppActivation(hint string, visible, iconic bool) bool {
 	return !visible && !iconic && computeruse.DesktopAppSupportsSingleInstanceActivation(hint)
 }

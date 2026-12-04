@@ -325,6 +325,10 @@ func agentLoopTerminalExperienceEvent(loopCtx *LoopContext, resp *IMAgentRespons
 		event.ErrorClass = "agent_loop_" + state.String()
 	case state == LoopStateStopped || state == LoopStatePaused:
 		return lifecycle.Event{}, false
+	case loopCtx != nil && loopCtx.IsCancelled():
+		// Running plus an empty Error is the success arm. A cancelled loop
+		// is not a finished task, and it is not a hard failure either.
+		return lifecycle.Event{}, false
 	default:
 		event.EventType = lifecycle.EventTaskSucceeded
 		event.Outcome = "success"

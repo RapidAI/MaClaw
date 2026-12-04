@@ -15,7 +15,7 @@ import { codingRowStartedAt, codingTimelineSequenceIsTaken, insertCodingTimeline
 import { liveStatusProgress } from "./aiAssistantProgressUtils";
 import { reasoningHasCodingStatusMilestone, stripCodingWorkbenchStatusReasoning } from "./codingAgentUserFinish";
 import { ROUND_PROSE_PRESERVE_MIN_CHARS, clearAssistantRoundProse, isRejectedRoundContentToken, rejectStreamedAssistantContent, rejectedRoundContentToken } from "./assistantRoundProse";
-import { appendToolCallMarker, contentHasAssistantToolCall, isProgressOnlyToolAction, isTranscriptToolCallText, parseAssistantToolStatus, stripAssistantToolCallMarkers, type AssistantToolCall } from "./assistantToolCall";
+import { appendToolCallMarker, assistantHostCancelReply, contentHasAssistantToolCall, isProgressOnlyToolAction, isTranscriptToolCallText, parseAssistantToolStatus, stripAssistantToolCallMarkers, type AssistantToolCall } from "./assistantToolCall";
 import { goalStageCommandFromRound, goalStageHasReport } from "./goalStagePresentation";
 import { capReasoningForDisplay, cleanReasoningTrailForBody, parkReplacedStreamInReasoning } from "./assistantReasoningBody";
 import { answerDesktopChatTask, appendChatTaskResultMessage, cancelDesktopChatTask, chatTaskCardMessage, chatTaskEventName, chatTasksToRestore, dispatchDesktopChatTask, isChatTaskResultResponse, listDesktopChatTasks, parseChatTaskEvent, resumeDesktopChatTask, steerDesktopChatTask, upsertChatTaskCard, upsertChatTaskList, type ChatTaskView } from "./chatTaskModel";
@@ -3374,6 +3374,11 @@ function isFailedTerminalTraceStatus(status: unknown): boolean {
     return normalized === 'failed' || normalized === 'timeout' || normalized === 'cancelled' || normalized === 'stopped';
 }
 
+function isSuccessfulTerminalTraceStatus(status: unknown): boolean {
+    const normalized = typeof status === 'string' ? status.trim().toLowerCase() : '';
+    return normalized === 'completed' || normalized === 'ok' || normalized === 'success' || normalized === 'succeeded';
+}
+
 function hasVisibleTerminalPayload(response: any): boolean {
     const text = typeof response?.text === 'string' ? response.text.trim() : '';
     const { localFilePaths, thumbnailBase64, imageKey } = responseArtifactPayload(response);
@@ -3638,13 +3643,24 @@ export function terminalAssistantResult(message: ChatMessage, response: any): st
 }
 
 export function terminalAssistantResultStatus(message: ChatMessage, response: any): 'completed' | 'incomplete' | undefined {
-    if (!message.toolCalls?.length) return undefined;
+    const responseText = typeof response?.text === "string" ? response.text : (typeof response?.Text === "string" ? response.Text : "");
+    // A quiet continuation is not this turn's finish, even when its trace
+    // already says failed. The trace class applies to every other reply.
+    if (resolveResponseSource(response) === 'session_round_continuation') return undefined;
+    if (isFailedTerminalTraceStatus(response?.trace_status)) return "incomplete";
+    // The host sentence fills in only while the trace is still running or
+    // missing. An explicit success trace is the terminal class.
+    const hostCancel = assistantHostCancelReply(responseText) || assistantHostCancelReply(message.resultText);
+    const traceSettled = isSuccessfulTerminalTraceStatus(response?.trace_status);
+    if (!traceSettled && hostCancel) return "incomplete";
+    if (!message.toolCalls?.length) {
+        if (traceSettled && hostCancel) return "completed";
+        return undefined;
+    }
     if ((message.content || "").includes(CANCELED_BY_USER_LINE) || (message.resultText || "").includes(CANCELED_BY_USER_LINE)) {
         return "incomplete";
     }
     if (typeof response?.error === "string" && response.error.trim()) return "incomplete";
-    if (resolveResponseSource(response) === 'session_round_continuation') return undefined;
-    if (isFailedTerminalTraceStatus(response?.trace_status)) return "incomplete";
     return "completed";
 }
 

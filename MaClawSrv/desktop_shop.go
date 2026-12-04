@@ -3,8 +3,11 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"math"
+	"strconv"
 	"strings"
 	"sync"
+	"unicode"
 
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
 	"github.com/RapidAI/CodeClaw/corelib/browser"
@@ -13,28 +16,305 @@ import (
 // Shopping helpers. shop_pick opens a product page; it never submits an order
 // or payment. shop_readback/shop_compare_offers stay read-only.
 
-// desktopBoughtProducts remembers the product title each run actually bought
-// (captured at shop_buy). shop_checkout uses it as the expectation for the
-// deterministic cart audit: only that row may stay checked into settlement.
-// In-memory is deliberate — a restarted run re-buys or re-navigates, and an
-// empty expectation degrades to the pre-audit behavior rather than refusing.
-var desktopBoughtProducts sync.Map // runID -> product title
+// desktopPurchaseExpectation is what this run set out to buy: title first
+// seen at shop_pick, then the product-page title/price seen at shop_buy. The
+// order-review readback compares itself against this run-local memory. It is
+// advisory evidence for the model, never a mechanical refusal.
+type desktopPurchaseExpectation struct {
+	Title string `json:"title"`
+	Price string `json:"price,omitempty"`
+	// Bought marks the rows shop_buy actually committed to. A bare shop_pick
+	// is browsing: the model often opens several cards while comparing, and
+	// counting those as expectations makes the order-page check accuse a
+	// correct order of carrying goods that were never bought.
+	Bought bool `json:"bought,omitempty"`
+}
 
-func desktopRememberBoughtProduct(runID, product string) {
-	runID, product = strings.TrimSpace(runID), strings.TrimSpace(product)
+// In-memory is deliberate — a restarted run re-picks or re-buys, and an empty
+// expectation degrades to the pre-check behavior rather than blocking.
+var desktopBoughtProducts sync.Map // runID -> []desktopPurchaseExpectation
+
+func desktopCompactShoppingText(s string) string {
+	return strings.Join(strings.Fields(strings.TrimSpace(s)), " ")
+}
+
+func desktopSameShoppingTitle(a, b string) bool {
+	a, b = strings.ToLower(desktopCompactShoppingText(a)), strings.ToLower(desktopCompactShoppingText(b))
+	if a == "" || b == "" {
+		return false
+	}
+	if a == b || strings.Contains(a, b) || strings.Contains(b, a) {
+		return true
+	}
+	head := []rune(a)
+	if len(head) > 12 {
+		head = head[:12]
+	}
+	return len(head) >= 6 && strings.Contains(b, string(head))
+}
+
+func desktopPurchaseExpectationList(runID string) []desktopPurchaseExpectation {
+	var list []desktopPurchaseExpectation
+	if v, ok := desktopBoughtProducts.Load(strings.TrimSpace(runID)); ok {
+		if old, ok := v.([]desktopPurchaseExpectation); ok {
+			list = append(list, old...)
+		}
+	}
+	return list
+}
+
+func desktopStorePurchaseExpectations(runID string, list []desktopPurchaseExpectation) {
+	if len(list) > 20 {
+		list = list[len(list)-20:]
+	}
+	desktopBoughtProducts.Store(runID, list)
+}
+
+func desktopUpdatePurchaseExpectation(list []desktopPurchaseExpectation, index int, title, price string) []desktopPurchaseExpectation {
+	list[index].Title = title
+	if price != "" {
+		list[index].Price = price
+	}
+	return list
+}
+
+func desktopRememberPickedProduct(runID, title, price string) {
+	runID = strings.TrimSpace(runID)
+	title = desktopCompactShoppingText(title)
+	price = strings.TrimSpace(price)
+	if runID == "" || title == "" {
+		return
+	}
+	list := desktopPurchaseExpectationList(runID)
+	for i := range list {
+		if desktopSameShoppingTitle(list[i].Title, title) {
+			desktopStorePurchaseExpectations(runID, desktopUpdatePurchaseExpectation(list, i, title, price))
+			return
+		}
+	}
+	list = append(list, desktopPurchaseExpectation{Title: title, Price: price})
+	desktopStorePurchaseExpectations(runID, list)
+}
+
+// desktopRememberBoughtProduct keeps the product-page read as the freshest
+// expectation. A buy normally follows the latest pick, but when its title
+// recognizably matches an earlier pick it refines that row instead. Price is
+// variadic so older tests/callers using the title-only form still compile.
+func desktopRememberBoughtProduct(runID, product string, price ...string) {
+	runID = strings.TrimSpace(runID)
+	product = desktopCompactShoppingText(product)
+	p := ""
+	if len(price) > 0 {
+		p = strings.TrimSpace(price[0])
+	}
 	if runID == "" || product == "" {
 		return
 	}
-	desktopBoughtProducts.Store(runID, product)
+	list := desktopPurchaseExpectationList(runID)
+	for i := range list {
+		if desktopSameShoppingTitle(list[i].Title, product) {
+			list = desktopUpdatePurchaseExpectation(list, i, product, p)
+			list[i].Bought = true
+			desktopStorePurchaseExpectations(runID, list)
+			return
+		}
+	}
+	// Search-card and product-page titles often differ in suffixes, pack-size
+	// punctuation and promotion price. shop_buy follows the latest pick, so
+	// an unmatched product-page read refines that row — but only while it is
+	// still a bare pick. Refining a row an earlier shop_buy already committed
+	// would erase that purchase from a deliberate multi-item order.
+	if len(list) > 0 && !list[len(list)-1].Bought {
+		list = desktopUpdatePurchaseExpectation(list, len(list)-1, product, p)
+		list[len(list)-1].Bought = true
+		desktopStorePurchaseExpectations(runID, list)
+		return
+	}
+	list = append(list, desktopPurchaseExpectation{Title: product, Price: p, Bought: true})
+	desktopStorePurchaseExpectations(runID, list)
+}
+
+func desktopPurchaseExpectations(runID string) []desktopPurchaseExpectation {
+	if v, ok := desktopBoughtProducts.Load(strings.TrimSpace(runID)); ok {
+		if list, ok := v.([]desktopPurchaseExpectation); ok {
+			return append([]desktopPurchaseExpectation(nil), list...)
+		}
+	}
+	return nil
 }
 
 func desktopBoughtProduct(runID string) string {
-	if v, ok := desktopBoughtProducts.Load(strings.TrimSpace(runID)); ok {
-		if title, ok := v.(string); ok {
-			return title
+	list := desktopPurchaseExpectations(runID)
+	if len(list) == 0 {
+		return ""
+	}
+	return list[len(list)-1].Title
+}
+
+func desktopShoppingTitleKey(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
 		}
 	}
-	return ""
+	return b.String()
+}
+
+// desktopShopMoneyCents parses the shop's displayed money string. Currency
+// symbols and thousand separators are presentation; the comparison stays in
+// the displayed currency because shop pages never mix currencies in one order.
+func desktopShopMoneyCents(s string) (int64, bool) {
+	var b strings.Builder
+	for _, r := range strings.TrimSpace(s) {
+		if unicode.IsDigit(r) || r == '.' {
+			b.WriteRune(r)
+		}
+	}
+	raw := b.String()
+	if raw == "" || strings.Count(raw, ".") > 1 {
+		return 0, false
+	}
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil || v <= 0 {
+		return 0, false
+	}
+	return int64(math.Round(v * 100)), true
+}
+
+func desktopShopLineQty(line browser.ShopLine) int {
+	if line.Qty > 0 {
+		return line.Qty
+	}
+	return 1
+}
+
+func desktopShopPageTotal(rb browser.ShopReadback) string {
+	if strings.TrimSpace(rb.PayableTotal) != "" {
+		return rb.PayableTotal
+	}
+	return rb.Total
+}
+
+// desktopShopOrderVerification is the order-page comparison layer. It gives
+// the model the mismatch facts in plain language; it deliberately does not
+// refuse the action because only the model can tell a legitimate coupon,
+// shipping fee, gift or quantity choice from carried cart rows.
+func desktopShopOrderVerification(scope agentruntime.Scope, rb browser.ShopReadback) string {
+	if rb.Kind != "review" {
+		return ""
+	}
+	expectations := desktopPurchaseExpectations(scope.RunID)
+	if bought := desktopBoughtExpectations(expectations); len(bought) > 0 {
+		// Only committed purchases count when at least one exists: unpurchased
+		// picks are comparison browsing, not goods this order must carry.
+		expectations = bought
+	}
+	if len(expectations) == 0 {
+		return "ORDER_CHECK_INCOMPLETE: no shop_pick/shop_buy product and price was recorded in this run, so the order page cannot be mechanically compared. Read item count, titles, quantities and total carefully before shop_submit."
+	}
+	if len(rb.Lines) == 0 {
+		return "ORDER_CHECK_INCOMPLETE: this is the order-review page but no priced item rows could be read. Verify the item count, titles, quantities and total against the task before shop_submit; do not assume they are right."
+	}
+	lines := make([]browser.ShopLine, 0, len(rb.Lines))
+	seenLines := map[string]bool{}
+	for _, line := range rb.Lines {
+		key := desktopShoppingTitleKey(line.Title) + "|" + line.Price
+		if key == "|" || seenLines[key] {
+			continue
+		}
+		seenLines[key] = true
+		lines = append(lines, line)
+	}
+	if len(lines) == 0 {
+		return "ORDER_CHECK_INCOMPLETE: this is the order-review page but no usable item titles could be read. Verify the order manually before shop_submit."
+	}
+
+	var mismatches, facts []string
+	if len(lines) != len(expectations) {
+		mismatches = append(mismatches, fmt.Sprintf("page has %d priced item row(s), while this run recorded %d product(s)", len(lines), len(expectations)))
+	}
+	var expectedTotal int64
+	expectedPriced := 0
+	for _, exp := range expectations {
+		match := -1
+		for i, line := range lines {
+			if desktopSameShoppingTitle(line.Title, exp.Title) || desktopShoppingTitleKey(line.Title) == desktopShoppingTitleKey(exp.Title) {
+				match = i
+				break
+			}
+		}
+		if match < 0 {
+			mismatches = append(mismatches, "expected item is absent from the order page: "+truncateDesktopRunes(exp.Title, 80))
+			continue
+		}
+		line := lines[match]
+		qty := desktopShopLineQty(line)
+		fact := truncateDesktopRunes(line.Title, 70)
+		if line.Price != "" {
+			fact += " — " + line.Price
+		}
+		if qty != 1 {
+			fact += fmt.Sprintf(" x%d", qty)
+		}
+		facts = append(facts, fact)
+		expCents, expOK := desktopShopMoneyCents(exp.Price)
+		lineCents, lineOK := desktopShopMoneyCents(line.Price)
+		switch {
+		case expOK && lineOK:
+			if lineCents > expCents {
+				mismatches = append(mismatches, fmt.Sprintf("unit price for %q is %s on the order page, but the recorded product price was %s", truncateDesktopRunes(exp.Title, 50), line.Price, exp.Price))
+			} else if lineCents < expCents {
+				// A lower order-page price is a promotion or coupon in the
+				// buyer's favor, not carried goods. Accusing it would send the
+				// model back to "fix" a correct order and oscillate.
+				facts[len(facts)-1] += fmt.Sprintf(" (order price below the recorded %s — promotion/coupon in your favor)", exp.Price)
+			}
+			expectedTotal += expCents * int64(qty)
+			expectedPriced++
+		case expOK && !lineOK:
+			return "ORDER_CHECK_INCOMPLETE: the order page did not expose a readable unit price for " + truncateDesktopRunes(exp.Title, 70) + ". Verify price and total manually before shop_submit."
+		}
+	}
+	if expectedPriced > 0 && expectedTotal > 0 {
+		if total := desktopShopPageTotal(rb); total != "" {
+			if totalCents, ok := desktopShopMoneyCents(total); ok {
+				allowance := expectedTotal / 2
+				if allowance < 2000 { // shipping on a very cheap item is noise; carried cart rows are orders of magnitude larger
+					allowance = 2000
+				}
+				if totalCents > expectedTotal+allowance {
+					mismatches = append(mismatches, fmt.Sprintf("page total %s is far above the recorded merchandise total about ¥%.2f", total, float64(expectedTotal)/100))
+				}
+			}
+		}
+	}
+	if len(mismatches) > 0 {
+		return "ORDER_CHECK_MISMATCH: 这不是要买的商品（或订单金额不对）。回去修正购物车/订单页后再提交；不要直接提交。\n- " + strings.Join(mismatches, "\n- ") + "\nrecorded expectation: " + desktopFormatPurchaseExpectations(expectations)
+	}
+	return "ORDER_CHECK_OK: order-review rows match the recorded shop_pick/shop_buy expectation: " + strings.Join(facts, "; ")
+}
+
+func desktopBoughtExpectations(list []desktopPurchaseExpectation) []desktopPurchaseExpectation {
+	out := make([]desktopPurchaseExpectation, 0, len(list))
+	for _, exp := range list {
+		if exp.Bought {
+			out = append(out, exp)
+		}
+	}
+	return out
+}
+
+func desktopFormatPurchaseExpectations(expectations []desktopPurchaseExpectation) string {
+	parts := make([]string, 0, len(expectations))
+	for _, exp := range expectations {
+		part := truncateDesktopRunes(exp.Title, 70)
+		if exp.Price != "" {
+			part += " — " + exp.Price
+		}
+		parts = append(parts, part)
+	}
+	return strings.Join(parts, "; ")
 }
 
 func desktopShopOffersSchema() map[string]any {
@@ -54,6 +334,9 @@ func desktopShopReadback(scope agentruntime.Scope, session *browser.BrowserAgent
 	desktopNoteOrderReadback(scope, rb)
 	body, _ := json.Marshal(rb)
 	text := string(body)
+	if check := desktopShopOrderVerification(scope, rb); check != "" {
+		text += "\n" + check
+	}
 	// The run learns only from this text, and the ledger prompt was fixed at
 	// turn start: it never hears that its own readback just closed the
 	// episode. A verification run that cannot see that keeps hunting for
@@ -150,6 +433,11 @@ func desktopShopBuyText(buy browser.ShopBuyResult) string {
 	}
 	if buy.Clicked != "" {
 		b.WriteString("clicked: " + buy.Clicked)
+		if strings.Contains(buy.Clicked, "购物车") || strings.Contains(strings.ToLower(buy.Clicked), "cart") {
+			b.WriteString("\npath guidance: the cart is only for a deliberate multi-item merged order. For a single item, return to the product page and use shop_buy mode=buy_now (立即购买) instead — it skips the cart so pre-existing cart goods cannot ride into the order.")
+		} else {
+			b.WriteString("\npath guidance: buy_now/立即购买 is the preferred single-item path because it skips the cart; continue on the order-review page and do not open the cart.")
+		}
 	}
 	landed := buy.LandedURL != "" && buy.LandedURL != buy.PageURL
 	if landed {
@@ -222,6 +510,12 @@ func desktopShopCheckoutText(co browser.ShopCheckoutResult) string {
 		}
 	} else if co.PageURL != "" {
 		b.WriteString("\npage: " + co.PageURL)
+	}
+	if co.Cart != nil {
+		if audit, err := json.Marshal(co.Cart); err == nil {
+			b.WriteString("\ncart audit (read-only; use these checked/title/qty/price facts to correct the cart yourself when needed): ")
+			b.Write(audit)
+		}
 	}
 	if co.State == "order" {
 		b.WriteString("\nnext: verify item, quantity, delivery address and total on this page; do not return to the cart or call shop_buy again. The final submit/pay control must be clicked once as a separate single step so the person can confirm it.")

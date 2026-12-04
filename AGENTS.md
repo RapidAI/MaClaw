@@ -3047,3 +3047,31 @@ shared 适配层（或确认由 corelib loop 钩子承载），每项配对照�
 - 排查手段：hub pprof 在 127.0.0.1:6060、hubcenter 在 6061（均 loopback）。
   goroutine debug=2 dump 按等待分钟排序 + 嵌套栈找 ABBA；heap profile 的
   inuse 看不到 goroutine 栈（goroutine 泄漏时 RSS 涨但 inuse 不涨）。
+
+## 购物车携带问题三层修复设计（2026-12-04 定案，待实施）
+
+问题：购物车内原有商品在下单时被一起携带（实测：32 件存量商品、总价 ¥256k 的购物车，
+bot 即兴脚本操作勾选必然不可靠）。2026-12-04 实测证据：bot1 run_5f4cca0d 全程
+自由脚本（22 步 11 次 script、0 次 shop 动作）；v12807 的机械勾选整理从未触发且
+被用户否决（"太机械"）——模型点不动的敌意 DOM，机械代码同样点不动。
+
+三层修复（用户定案，"不机械堵、要会引导"）：
+
+1. **路径引导（治本）**：单件购买优先京东「立即购买」——跳过购物车直接进订单
+   确认页，存量商品物理上不可能跟上单；只有确需多品合并才进购物车。
+2. **订单页核验（兜底）**：提交前 readback 在订单确认页强制核对件数/金额与
+   shop_pick 记录的价格比对；不符时在结果里明确告知模型"这不是要买的商品，
+   回去修正"——给信息让模型判断，不是硬墙拒绝。
+3. **人的终审（已有）**：收银台接管，2 小时 idle 窗口（v12811+ 已修）。
+
+同时拆除 v12807 购物车机械整理（自动勾选/硬拒绝），保留只读审计：
+shop_checkout 扫描时把勾选清单（标题/数量/价格/勾选态）结构化返回给模型。
+
+### 关联教训（已上线勿回退）
+
+- 支付类接管 idle 上限 2h（desktopd/image/desktop_supervisor.py
+  PAYMENT_TAKEOVER_RE/PAYMENT_TAKEOVER_IDLE_SECONDS）——90 秒夺还曾在人
+  核对订单时把控制权抢回给 bot（2026-12-04 实锤）。镜像 maclaw-gui:2 已重建。
+- `[tool-call] fail` 日志带 160 字符封顶的失败文本（core_agent_executor.go）。
+- handoff 续跑结果无 pending 气泡时必须落笔（desktopBotResultStore.ts），
+  否则支付后汇总对用户不可见。

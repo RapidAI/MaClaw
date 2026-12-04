@@ -74,6 +74,7 @@ const (
 	acceptanceReasonTestNoDesktop  = "测试环境没有安装窗口驱动，没有发送键鼠。"
 	acceptanceReasonTestNoBrowser  = "测试环境没有安装浏览器驱动，没有启动 Chrome。"
 	acceptanceReasonComputerUseOff = "Computer Use 已关闭（computer_use_enabled=false）"
+	acceptanceReasonNotForeground  = "刚构建的窗口没有成为前台，没有发送键鼠。"
 	acceptanceReasonCancelled      = "交互验证已取消"
 	acceptanceReasonPriorPass      = "交互验证沿用上次通过的记录"
 	acceptanceReasonRemoteSentence = "交互验证未做，因为远端会话没有本机可驱动的显示；不会把本机的控制台输入或键鼠指向另一台机器。"
@@ -185,6 +186,11 @@ var (
 	// leaves both nil.
 	acceptanceReadForeground   func() (desktopObservation, bool)
 	acceptanceDesktopClickHook func(x, y int) error
+	// acceptanceObserveOwned reads the window of the process this acceptance
+	// started. acceptanceActivateOwned brings that window to the foreground
+	// before input. Production leaves both nil.
+	acceptanceObserveOwned  func(pid int) (desktopObservation, bool)
+	acceptanceActivateOwned func(pid int) error
 	// acceptanceSSHReconnect counts a reconnect. Remote acceptance never calls it.
 	acceptanceSSHReconnect   func()
 	acceptanceEnabledForTest *bool

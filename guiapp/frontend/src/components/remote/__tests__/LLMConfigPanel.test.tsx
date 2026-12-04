@@ -1051,6 +1051,66 @@ describe('LLMConfigPanel test-and-save flow', () => {
         await act(async () => finishLogin('MiniMax Code 登录成功'));
     });
 
+    it('passes the MiniMax Code provider name when fetching models', async () => {
+        FetchProviderModelsMock.mockResolvedValue([{ id: 'MiniMax-M2.7', name: 'MiniMax-M2.7' }]);
+        GetMaclawLLMProvidersMock.mockResolvedValue({
+            providers: [
+                {
+                    name: 'MiniMax Code',
+                    url: 'https://agent.minimax.cn/mavis/api/v1/llm',
+                    key: 'mmoat_test',
+                    model: 'MiniMax-M2.7',
+                    protocol: 'anthropic',
+                    auth_type: 'oauth',
+                    supports_vision: false,
+                },
+            ],
+            current: 'MiniMax Code',
+        });
+
+        render(<LLMConfigPanel lang="en" onStatusChange={vi.fn()} />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Manage providers' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Fetch' }));
+
+        await waitFor(() => {
+            expect(FetchProviderModelsMock).toHaveBeenCalledWith(
+                'https://agent.minimax.cn/mavis/api/v1/llm',
+                'mmoat_test',
+                'anthropic',
+                'openclaw',
+                'MiniMax Code',
+            );
+        });
+    });
+
+    it('does not mark MiniMax unsaved when the fetched catalog matches the row', async () => {
+        const models = ['MiniMax-M2.7', 'MiniMax-M2.7-highspeed', 'MiniMax-M3'];
+        FetchProviderModelsMock.mockResolvedValue(models.map(id => ({ id, name: id })));
+        GetMaclawLLMProvidersMock.mockResolvedValue({
+            providers: [
+                {
+                    name: 'MiniMax Code',
+                    url: 'https://agent.minimax.cn/mavis/api/v1/llm',
+                    key: 'mmoat_test',
+                    model: 'MiniMax-M2.7',
+                    models,
+                    protocol: 'anthropic',
+                    auth_type: 'oauth',
+                    supports_vision: false,
+                },
+            ],
+            current: 'MiniMax Code',
+        });
+
+        render(<LLMConfigPanel lang="en" onStatusChange={vi.fn()} />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Manage providers' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Fetch' }));
+
+        await waitFor(() => expect(document.getElementById('llm-provider-model-options-0')).toBeTruthy());
+        expect(screen.queryByText('unsaved')).toBeNull();
+        expect((screen.getByRole('button', { name: 'Test & Save' }) as HTMLButtonElement).disabled).toBe(true);
+    });
+
     it('never shows a stale device code after the login is cancelled and restarted', async () => {
         GetMaclawLLMProvidersMock.mockResolvedValue({
             providers: [

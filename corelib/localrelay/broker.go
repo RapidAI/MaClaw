@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -44,20 +45,23 @@ func UserKey(tenant, user string) string {
 
 // Grant is one token the cloud desktop may present to Hub.
 type Grant struct {
-	Token      string    `json:"-"`
-	ID         string    `json:"id"`
-	Key        string    `json:"-"`
-	BotID      string    `json:"bot_id"`
-	BotName    string    `json:"bot_name,omitempty"`
-	RunID      string    `json:"run_id,omitempty"`
-	Kind       string    `json:"kind"`
-	LocalPath  string    `json:"local_path,omitempty"`
-	Name       string    `json:"name,omitempty"`
-	Remote     string    `json:"remote,omitempty"`
-	Size       int64     `json:"size,omitempty"`
-	MaxSize    int64     `json:"max_size,omitempty"`
-	Host       string    `json:"host,omitempty"`
-	Port       int       `json:"port,omitempty"`
+	Token     string `json:"-"`
+	ID        string `json:"id"`
+	Key       string `json:"-"`
+	BotID     string `json:"bot_id"`
+	BotName   string `json:"bot_name,omitempty"`
+	RunID     string `json:"run_id,omitempty"`
+	Kind      string `json:"kind"`
+	LocalPath string `json:"local_path,omitempty"`
+	Name      string `json:"name,omitempty"`
+	Remote    string `json:"remote,omitempty"`
+	Size      int64  `json:"size,omitempty"`
+	MaxSize   int64  `json:"max_size,omitempty"`
+	Host      string `json:"host,omitempty"`
+	Port      int    `json:"port,omitempty"`
+	// Machine is the computer that approved this grant. The bytes follow
+	// to that same computer, not to whichever one answers next.
+	Machine    string    `json:"machine,omitempty"`
 	Created    time.Time `json:"created"`
 	Expires    time.Time `json:"expires"`
 	LastUsed   time.Time `json:"last_used"`
@@ -81,8 +85,10 @@ type hubLink struct {
 // bots. Everything is in memory; a Hub restart drops grants, and the bot is
 // told to open the tunnel again.
 type Broker struct {
-	mu     sync.Mutex
-	links  map[string]*hubLink
+	mu sync.Mutex
+	// links holds every live link of one person, oldest first. A person
+	// may have more than one computer online at the same time.
+	links  map[string][]*hubLink
 	grants map[string]*Grant
 	// Now is replaced by tests.
 	Now func() time.Time
@@ -98,8 +104,11 @@ func (b *Broker) now() time.Time {
 	return time.Now()
 }
 
-// Attach runs one GUI link until it ends. A newer link of the same person
-// replaces the older one (the person reopened the app or switched computer).
+// Attach runs one GUI link until it ends. One person may have several
+// computers online at the same time, so a new link does NOT close an older
+// one. Closing it made two computers of the same account fight over the
+// key: every new link dropped the other one, and every tunnel that was
+// running died with it about half a minute later.
 func (b *Broker) Attach(ctx context.Context, key, machine string, conn net.Conn) error {
 	sess, err := yamux.Client(conn, YamuxConfig())
 	if err != nil {
@@ -109,22 +118,26 @@ func (b *Broker) Attach(ctx context.Context, key, machine string, conn net.Conn)
 	link := &hubLink{sess: sess, machine: machine, since: b.now()}
 	b.mu.Lock()
 	if b.links == nil {
-		b.links = map[string]*hubLink{}
+		b.links = map[string][]*hubLink{}
 	}
-	old := b.links[key]
-	b.links[key] = link
+	b.links[key] = append(b.links[key], link)
 	b.mu.Unlock()
-	if old != nil {
-		old.sess.Close()
-	}
 	select {
 	case <-ctx.Done():
 	case <-sess.CloseChan():
 	}
 	sess.Close()
 	b.mu.Lock()
-	if b.links[key] == link {
-		delete(b.links, key)
+	if list := b.links[key]; list != nil {
+		for i, l := range list {
+			if l == link {
+				b.links[key] = append(list[:i:i], list[i+1:]...)
+				break
+			}
+		}
+		if len(b.links[key]) == 0 {
+			delete(b.links, key)
+		}
 	}
 	b.mu.Unlock()
 	return nil
@@ -143,9 +156,11 @@ func (b *Broker) CloseTenant(tenantID string) {
 func (b *Broker) closeKeyPrefix(prefix string, exact bool) {
 	b.mu.Lock()
 	var sessions []*yamux.Session
-	for key, link := range b.links {
+	for key, list := range b.links {
 		if (exact && key == prefix) || (!exact && strings.HasPrefix(key, prefix)) {
-			sessions = append(sessions, link.sess)
+			for _, link := range list {
+				sessions = append(sessions, link.sess)
+			}
 			delete(b.links, key)
 		}
 	}
@@ -160,15 +175,35 @@ func (b *Broker) closeKeyPrefix(prefix string, exact bool) {
 	}
 }
 
-// Online reports the person's link.
+// Online reports the person's link: the newest one that is still up.
 func (b *Broker) Online(key string) (bool, string, time.Time) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	l := b.links[key]
-	if l == nil || l.sess.IsClosed() {
-		return false, "", time.Time{}
+	list := b.links[key]
+	for i := len(list) - 1; i >= 0; i-- {
+		l := list[i]
+		if l.sess == nil || l.sess.IsClosed() {
+			continue
+		}
+		return true, l.machine, l.since
 	}
-	return true, l.machine, l.since
+	return false, "", time.Time{}
+}
+
+// Machines lists the computers of one person that are online right now,
+// newest first.
+func (b *Broker) Machines(key string) []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var out []string
+	list := b.links[key]
+	for i := len(list) - 1; i >= 0; i-- {
+		if list[i].sess == nil || list[i].sess.IsClosed() {
+			continue
+		}
+		out = append(out, list[i].machine)
+	}
+	return out
 }
 
 // ErrOffline is returned while the person's MaClaw app is not connected.
@@ -177,15 +212,48 @@ var ErrOffline = &Err{Code: CodeOffline, Message: "the MaClaw app on the person'
 // Open sends req on a new stream and waits for the GUI's answer. On success
 // the stream is returned for the bytes that follow.
 func (b *Broker) Open(ctx context.Context, key string, req Request) (net.Conn, Response, error) {
-	b.mu.Lock()
-	l := b.links[key]
-	b.mu.Unlock()
-	if l == nil || l.sess.IsClosed() {
+	return b.OpenOn(ctx, key, "", req)
+}
+
+// OpenOn is Open on a named computer. That computer's link is tried first,
+// so the bytes of one grant follow the approval that granted them. The
+// person's other computers are tried when this one cannot serve the
+// request.
+func (b *Broker) OpenOn(ctx context.Context, key, machine string, req Request) (net.Conn, Response, error) {
+	links := b.liveLinks(key)
+	if len(links) == 0 {
 		return nil, Response{}, ErrOffline
+	}
+	var last error
+	for _, l := range linkOrder(links, machine) {
+		st, resp, err := b.openOn(ctx, req, l)
+		if err == nil {
+			return st, resp, nil
+		}
+		if ctx.Err() != nil {
+			// The whole request ran out of time; another computer would
+			// not have had one either.
+			return nil, resp, err
+		}
+		if !tryAnotherLink(err) {
+			return nil, resp, err
+		}
+		last = err
+	}
+	if last == nil {
+		last = ErrOffline
+	}
+	return nil, Response{}, last
+}
+
+// openOn is one attempt on one link.
+func (b *Broker) openOn(ctx context.Context, req Request, l *hubLink) (net.Conn, Response, error) {
+	if l == nil || l.sess == nil || l.sess.IsClosed() {
+		return nil, Response{}, &linkError{err: ErrOffline}
 	}
 	st, err := l.sess.OpenStream()
 	if err != nil {
-		return nil, Response{}, ErrOffline
+		return nil, Response{}, &linkError{err: &Err{Code: CodeFailed, Message: "the link to the person's computer broke: " + err.Error()}}
 	}
 	if req.ID == "" {
 		req.ID = newID()
@@ -203,7 +271,7 @@ func (b *Broker) Open(ctx context.Context, key string, req Request) (net.Conn, R
 	defer stop()
 	if err := WriteLine(st, req); err != nil {
 		st.Close()
-		return nil, Response{}, &Err{Code: CodeFailed, Message: "the link to the person's computer broke: " + err.Error()}
+		return nil, Response{}, &linkError{err: &Err{Code: CodeFailed, Message: "the link to the person's computer broke: " + err.Error()}}
 	}
 	var resp Response
 	if err := ReadLine(st, &resp); err != nil {
@@ -211,14 +279,78 @@ func (b *Broker) Open(ctx context.Context, key string, req Request) (net.Conn, R
 		if ctx.Err() != nil || isTimeout(err) {
 			return nil, Response{}, &Err{Code: CodeTimeout, Message: "the person's computer did not answer in time"}
 		}
-		return nil, Response{}, &Err{Code: CodeFailed, Message: "the link to the person's computer broke before it answered"}
+		return nil, Response{}, &linkError{err: &Err{Code: CodeFailed, Message: "the link to the person's computer broke before it answered"}}
 	}
+	resp.Machine = l.machine
 	if err := resp.AsErr(); err != nil {
 		st.Close()
 		return nil, resp, err
 	}
 	_ = st.SetDeadline(time.Time{})
 	return st, resp, nil
+}
+
+// liveLinks returns the person's live links, newest first.
+func (b *Broker) liveLinks(key string) []*hubLink {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	list := b.links[key]
+	out := make([]*hubLink, 0, len(list))
+	for i := len(list) - 1; i >= 0; i-- {
+		if list[i].sess != nil && !list[i].sess.IsClosed() {
+			out = append(out, list[i])
+		}
+	}
+	return out
+}
+
+// linkOrder returns the links to try: the named computer first, then the
+// rest newest first.
+func linkOrder(links []*hubLink, machine string) []*hubLink {
+	if machine == "" || len(links) < 2 {
+		return links
+	}
+	out := make([]*hubLink, 0, len(links))
+	for _, l := range links {
+		if l.machine == machine {
+			out = append(out, l)
+		}
+	}
+	if len(out) == 0 {
+		return links
+	}
+	for _, l := range links {
+		if l.machine != machine {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// linkError marks a failure of the link itself instead of an answer of the
+// computer, so that another of the person's computers may be tried.
+type linkError struct{ err error }
+
+func (e *linkError) Error() string { return e.err.Error() }
+
+func (e *linkError) Unwrap() error { return e.err }
+
+// tryAnotherLink reports whether one of the person's other computers may
+// serve this request instead. A broken link is tried elsewhere, and so is a
+// refusal that belongs to one computer only: its own file cap, its own
+// switch, a host it cannot reach, or a question nobody answered on it. A
+// refusal by the person is never tried elsewhere, and neither is a request
+// that was not understood.
+func tryAnotherLink(err error) bool {
+	var le *linkError
+	if errors.As(err, &le) {
+		return true
+	}
+	switch CodeOf(err) {
+	case CodeFailed, CodeTooLarge, CodeDisabled, CodeTimeout:
+		return true
+	}
+	return false
 }
 
 func isTimeout(err error) bool {
@@ -459,7 +591,7 @@ func (b *Broker) ServeConnect(w http.ResponseWriter, r *http.Request) {
 		writeConnectErr(w, &Err{Code: CodeFailed, Message: "this server cannot upgrade the connection"})
 		return
 	}
-	st, resp, err := b.Open(r.Context(), g.Key, req)
+	st, resp, err := b.OpenOn(r.Context(), g.Key, g.Machine, req)
 	if err != nil {
 		writeConnectErr(w, err)
 		return

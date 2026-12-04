@@ -20,8 +20,9 @@ import (
 )
 
 type RegistrationEmailSendCodeRequest struct {
-	Email    string `json:"email"`
-	TenantID string `json:"tenant_id,omitempty"`
+	Email          string `json:"email"`
+	TenantID       string `json:"tenant_id,omitempty"`
+	InvitationCode string `json:"invitation_code,omitempty"`
 }
 
 type RegistrationEmailVerifyAndStartRequest struct {
@@ -88,7 +89,7 @@ func RegistrationEmailSendCodeHandler(identity *auth.IdentityService, mailer *ma
 			}
 		}
 		ctx := auth.WithTenant(r.Context(), tenantID)
-		if err := identity.ValidateEmailEnrollment(ctx, email); err != nil {
+		if err := identity.ValidateEmailEnrollmentWithInvitation(ctx, email, req.InvitationCode); err != nil {
 			status, code := registrationEmailEnrollmentValidationError(err)
 			log.Printf("[onboarding-email] send_code_rejected email=%s domain=%s tenant_id=%s tenant_source=%s method=%s code=%s err=%v elapsed=%s", emailLog, domainLog, tenantID, tenantSource, authMethod, code, err, time.Since(startedAt))
 			writeError(w, status, code, err.Error())
@@ -188,7 +189,7 @@ func RegistrationEmailVerifyAndStartHandler(identity *auth.IdentityService, invS
 		// same valid code once that recoverable server-side issue is corrected.
 		if identity != nil {
 			ctx := auth.WithTenant(r.Context(), tenantID)
-			if err := identity.ValidateEmailEnrollment(ctx, email); err != nil {
+			if err := identity.ValidateEmailEnrollmentWithInvitation(ctx, email, req.InvitationCode); err != nil {
 				status, code := registrationEmailEnrollmentValidationError(err)
 				log.Printf("[onboarding-email] verify_rejected email=%s domain=%s tenant_id=%s tenant_source=%s method=%s code=%s err=%v elapsed=%s", emailLog, domainLog, tenantID, tenantSource, authMethod, code, err, time.Since(startedAt))
 				writeError(w, status, code, err.Error())
@@ -272,7 +273,7 @@ func RegistrationEmailStartWithInvitationHandler(identity *auth.IdentityService,
 			writeError(w, http.StatusForbidden, "EMAIL_VERIFICATION_REQUIRED", "Email verification is required for this tenant")
 			return
 		}
-		if err := identity.ValidateEmailEnrollment(auth.WithTenant(r.Context(), tenantID), email); err != nil {
+		if err := identity.ValidateEmailEnrollmentWithInvitation(auth.WithTenant(r.Context(), tenantID), email, req.InvitationCode); err != nil {
 			status, code := registrationEmailEnrollmentValidationError(err)
 			writeError(w, status, code, err.Error())
 			return

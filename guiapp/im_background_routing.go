@@ -150,6 +150,15 @@ func (h *IMMessageHandler) handleBackgroundIMRoute(msg IMUserMessage, providedLo
 
 	if result != nil && result.Error != "" {
 		loopCtx.SetLoopState(LoopStateFailed)
+	} else if loopCtx.IsCancelled() {
+		// Empty Error is the cancel contract. Completed would record the
+		// stop as a finished task before the trace is written. A failure
+		// or timeout already named itself.
+		switch loopCtx.LoopState() {
+		case LoopStateFailed, LoopStateTimeout:
+		default:
+			loopCtx.SetLoopState(LoopStateStopped)
+		}
 	} else {
 		loopCtx.SetLoopState(LoopStateCompleted)
 	}

@@ -7,7 +7,7 @@ import { NONE_PROVIDER, HUB_SERVICE_PROVIDER_NAME } from "./LLMConfigPanelShared
 import { CreateMobileLLMDesktopQRSession, FetchProviderModels } from "../../../wailsjs/go/main/App";
 import { panelText } from "../../i18n/mnPanel";
 import { presetProviderDisplayName } from "./presetProviderLabel";
-import { isQoderProvider } from "./providerLogos";
+import { providerNameForModelFetch } from "./providerLogos";
 
 interface MobileQRCodeDialogProps {
     open: boolean;
@@ -90,7 +90,8 @@ export function MobileQRCodeDialog({ open, onClose, providers, currentName, lang
                 selectedProvider.protocol || "openai",
                 "",
             ];
-            if (isQoderProvider(selectedProvider.name)) fetchArgs.push(selectedProvider.name);
+            const fetchProviderName = providerNameForModelFetch(selectedProvider.name);
+            if (fetchProviderName) fetchArgs.push(fetchProviderName);
             const models = await FetchProviderModels(...fetchArgs);
             // Discard result if user switched provider during fetch
             if (fetchProviderRef.current !== providerName) return;

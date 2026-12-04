@@ -2,7 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as Reac
 import { useSafeBackdropDismiss } from '../../hooks/useSafeBackdropDismiss';
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import { buildSidebarModelOptions, replaceCachedModelsWithLiveCatalog } from '../../utils/sidebarModelOptions';
-import { isQoderProvider } from '../remote/providerLogos';
+import { isQoderProvider, providerNameForModelFetch } from '../remote/providerLogos';
 import { panelText } from '../../i18n/mnPanel';
 import { FetchProviderModels } from '../../../wailsjs/go/main/App';
 
@@ -571,7 +571,8 @@ function RoleModelSelect({
             provider.protocol || 'openai',
             provider.agentType || 'openclaw',
         ];
-        if (isQoderProvider(provider.name)) fetchArgs.push(provider.name);
+        const fetchProviderName = providerNameForModelFetch(provider.name);
+        if (fetchProviderName) fetchArgs.push(fetchProviderName);
         FetchProviderModels(...fetchArgs)
             .then(items => {
                 if (current !== seq.current) return;

@@ -5890,3 +5890,292 @@ fieldset.expert-editor__body {
     font-weight: 400;
     overflow-wrap: anywhere;
 }
+
+/* --- Desktop environment service panel (DesktopEnvPanel) -------------------- */
+
+/* Single merged error banner: a failed toggle used to stack the thrown error
+ * and the refreshed status.error as two identical bars. */
+.utilities-devenv-alert {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    max-width: 760px;
+    margin: 0 0 18px;
+    padding: 11px 14px;
+    border: 1px solid color-mix(in srgb, var(--theme-danger, #dc1f25) 36%, var(--theme-border, #d5e0ef));
+    border-radius: var(--radius-md, 8px);
+    background: var(--theme-danger-bg, #fbf1f0);
+    color: color-mix(in srgb, var(--theme-danger, #dc1f25) 76%, var(--theme-text-primary, #24364e));
+    animation: utilities-launch-feedback-in 0.18s ease-out;
+}
+
+.utilities-devenv-alert > svg {
+    flex: 0 0 auto;
+    width: 16px;
+    height: 16px;
+    margin-top: 2px;
+}
+
+.utilities-devenv-alert__body {
+    display: grid;
+    gap: 4px;
+    min-width: 0;
+}
+
+.utilities-devenv-alert__body p {
+    margin: 0;
+    font-size: 0.84rem;
+    line-height: 1.5;
+}
+
+/* Card head: tinted icon + title left, switch/chip pinned right. */
+.utilities-devenv-card__head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 14px;
+}
+
+.utilities-devenv-card__head > .utilities-deploy-card__head-icon {
+    flex: 0 0 auto;
+}
+
+.utilities-devenv-card__head .utilities-deploy-card__title {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.utilities-devenv-card__head .utilities-status-chip,
+.utilities-devenv-card__head .utilities-devenv-switch {
+    flex: 0 0 auto;
+}
+
+/* The shared chip carries margin: 12px 0 0 from its home page; the card head
+ * row needs it flush. */
+.utilities-devenv-card__head .utilities-status-chip {
+    margin: 0;
+}
+
+/* Pill toggle switch (role=switch button): track + sliding knob, label aside. */
+.utilities-devenv-switch {
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    padding: 3px 12px 3px 4px;
+    border: 1px solid var(--theme-border, #d5e0ef);
+    border-radius: var(--radius-pill, 999px);
+    background: var(--theme-surface, #ffffff);
+    color: var(--theme-text-secondary, #46586f);
+    font: inherit;
+    font-size: 0.78rem;
+    font-weight: 600;
+    line-height: 1.2;
+    cursor: pointer;
+    transition: background 150ms ease-out, border-color 150ms ease-out, color 150ms ease-out, opacity 0.15s ease;
+}
+
+.utilities-devenv-switch__track {
+    position: relative;
+    flex: 0 0 auto;
+    width: 32px;
+    height: 18px;
+    border-radius: var(--radius-pill, 999px);
+    background: color-mix(in srgb, var(--theme-text-muted, #5b6b80) 32%, transparent);
+    transition: background 160ms ease-out;
+}
+
+.utilities-devenv-switch__knob {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 14px;
+    height: 14px;
+    border-radius: var(--radius-pill, 999px);
+    background: var(--theme-surface, #ffffff);
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.25);
+    transition: transform 160ms ease-out;
+}
+
+.utilities-devenv-switch.is-on {
+    border-color: color-mix(in srgb, var(--theme-primary, #2e75cb) 45%, var(--theme-border, #d5e0ef));
+    color: var(--theme-primary-strong, #1e6bc5);
+}
+
+.utilities-devenv-switch.is-on .utilities-devenv-switch__track {
+    background: var(--theme-primary, #2e75cb);
+}
+
+.utilities-devenv-switch.is-on .utilities-devenv-switch__knob {
+    transform: translateX(14px);
+}
+
+.utilities-devenv-switch:not(:disabled):hover {
+    border-color: color-mix(in srgb, var(--theme-primary, #2e75cb) 45%, var(--theme-border, #d5e0ef));
+}
+
+.utilities-devenv-switch:focus-visible {
+    outline: 2px solid var(--theme-primary, #2e75cb);
+    outline-offset: 2px;
+}
+
+.utilities-devenv-switch:disabled {
+    opacity: 0.55;
+    cursor: wait;
+}
+
+/* Two-column form grid; collapses to one column when only Hub remains. */
+.utilities-devenv-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px 14px;
+    margin: 12px 0 0;
+}
+
+.utilities-devenv-grid .utilities-field {
+    margin-bottom: 0;
+}
+
+/* Field labels inside the grid keep the deploy-form label voice (the generic
+ * utilities-field leaves them at inherited size/weight). */
+.utilities-devenv-field > span {
+    color: var(--theme-text-secondary, #46586f);
+    font-size: 0.78rem;
+    font-weight: 600;
+}
+
+.utilities-devenv-grid .utilities-input::placeholder {
+    color: var(--theme-text-muted, #8a99ac);
+    opacity: 1;
+}
+
+.utilities-devenv-grid:has(.utilities-field:only-child) {
+    grid-template-columns: minmax(0, 1fr);
+}
+
+.utilities-devenv-code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    letter-spacing: 0.08em;
+}
+
+.utilities-devenv-grid .utilities-input:focus-visible {
+    outline: 2px solid var(--theme-primary, #2e75cb);
+    outline-offset: 1px;
+}
+
+/* Hint note with the three code facts. */
+.utilities-devenv-note {
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+    margin: 12px 0 0;
+    padding: 10px 12px;
+    border: 1px solid color-mix(in srgb, var(--theme-primary, #2e75cb) 18%, var(--theme-border, #d5e0ef));
+    border-radius: var(--radius-md, 8px);
+    background: color-mix(in srgb, var(--theme-primary, #2e75cb) 6%, var(--theme-page-bg, #ffffff));
+    color: var(--theme-text-secondary, #46586f);
+    font-size: 0.78rem;
+    line-height: 1.55;
+}
+
+.utilities-devenv-note > svg {
+    flex: 0 0 auto;
+    width: 14px;
+    height: 14px;
+    margin-top: 3px;
+    color: var(--theme-primary-strong, #1e6bc5);
+}
+
+.utilities-devenv-note p {
+    margin: 0;
+    min-width: 0;
+}
+
+/* Status chip tones per connection state. */
+.utilities-devenv-chip[data-state='online'] .utilities-status-chip__dot {
+    background: var(--theme-success, #4f7f6f);
+}
+
+.utilities-devenv-chip[data-state='occupied'] .utilities-status-chip__dot {
+    background: var(--theme-warning, #aa5d05);
+}
+
+.utilities-devenv-chip[data-state='registering'] .utilities-status-chip__dot {
+    background: var(--theme-primary, #2e75cb);
+    animation: devenv-dot-pulse 1.6s ease-out infinite;
+}
+
+@keyframes devenv-dot-pulse {
+    0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--theme-primary, #2e75cb) 40%, transparent); }
+    70% { box-shadow: 0 0 0 6px transparent; }
+    100% { box-shadow: 0 0 0 0 transparent; }
+}
+
+/* Key/value detail rows under the connection card. */
+.utilities-devenv-rows {
+    display: grid;
+    gap: 0;
+    margin: 12px 0 0;
+    padding: 4px 14px;
+    border: 1px solid var(--theme-border-subtle, var(--theme-border, #d5e0ef));
+    border-radius: var(--radius-md, 8px);
+    background: var(--theme-page-bg, #ffffff);
+}
+
+.utilities-devenv-row {
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+    min-width: 0;
+    padding: 8px 0;
+    font-size: 0.8rem;
+    line-height: 1.5;
+}
+
+.utilities-devenv-row + .utilities-devenv-row {
+    border-top: 1px solid color-mix(in srgb, var(--theme-border, #d5e0ef) 55%, transparent);
+}
+
+.utilities-devenv-row__label {
+    flex: 0 0 auto;
+    min-width: 5.5em;
+    color: var(--theme-text-secondary, #46586f);
+    font-weight: 600;
+}
+
+.utilities-devenv-row__value {
+    flex: 1 1 auto;
+    min-width: 0;
+    color: var(--theme-text-primary, #24364e);
+    overflow-wrap: anywhere;
+}
+
+@media (max-width: 640px) {
+    .utilities-devenv-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .utilities-devenv-row {
+        flex-direction: column;
+        gap: 2px;
+    }
+
+    .utilities-devenv-row__label {
+        min-width: 0;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .utilities-devenv-alert {
+        animation: none;
+    }
+
+    .utilities-devenv-switch,
+    .utilities-devenv-switch__knob,
+    .utilities-devenv-switch__track {
+        transition: none;
+    }
+
+    .utilities-devenv-chip[data-state='registering'] .utilities-status-chip__dot {
+        animation: none;
+    }
+}

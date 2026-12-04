@@ -76,6 +76,49 @@ function simulatorReasonText(lang: string, reason: string): string {
     }
 }
 
+/* desktopEnvGap (desktop_env_release.go) explains in one line why the
+ * environment is not fully available. Translate the fixed sentences. */
+function desktopEnvGapText(lang: string, raw: string): string {
+    switch ((raw || '').trim()) {
+        case '':
+            return '';
+        case 'this system keeps one interactive session, so bots take turns':
+            return tailText(lang, raw, '这台系统只保留一个交互会话，Bot 依次轮流使用。');
+        case 'waiting for an interactive session':
+            return tailText(lang, raw, '正在等待交互会话。');
+        case 'the interactive session is still starting':
+            return tailText(lang, raw, '交互会话仍在启动中。');
+        case 'no interactive session is attached':
+            return tailText(lang, raw, '尚未附加交互会话。');
+        default:
+            return raw;
+    }
+}
+
+/* The backend reports enroll/service failures as fixed English sentences
+ * (corelib/desktopenv/enroll.go, desktop_env_runtime.go). Translate the known
+ * ones for the panel; unknown text passes through untouched. */
+function desktopEnvErrorText(lang: string, raw: string): string {
+    switch ((raw || '').trim()) {
+        case '':
+            return '';
+        case 'desktop environment is unavailable':
+            return tailText(lang, 'The desktop environment service is unavailable.', '桌面环境服务还不可用。');
+        case 'enrollment code is required':
+            return tailText(lang, 'The enrollment code is required.', '请输入注册码。');
+        case 'enrollment code is invalid':
+            return tailText(lang, 'The enrollment code is invalid.', '注册码无效。');
+        case 'enrollment code has expired':
+            return tailText(lang, 'The enrollment code has expired.', '注册码已过期。');
+        case 'enrollment code has already been used':
+            return tailText(lang, 'The enrollment code has already been used.', '注册码已被使用。');
+        case 'enrollment code is bound to another account':
+            return tailText(lang, 'The enrollment code is bound to another account.', '注册码绑定在其他帐号上。');
+        default:
+            return raw;
+    }
+}
+
 type DesktopEnvApp = {
     GetDesktopEnvStatus?: () => Promise<DesktopEnvStatus>;
     SetDesktopEnvEnabled?: (enabled: boolean, hubURL: string, code: string) => Promise<DesktopEnvStatus>;
@@ -121,7 +164,7 @@ export function DesktopEnvPanel({ lang, onBack }: { lang: string; onBack: () => 
     const toggle = async (enabled: boolean) => {
         const app = desktopEnvApp();
         if (!app?.SetDesktopEnvEnabled) {
-            setError(tailText(lang, 'Desktop environment is unavailable', '桌面环境服务还不可用'));
+            setError(tailText(lang, 'The desktop environment service is unavailable.', '桌面环境服务还不可用。'));
             return;
         }
         setBusy(true);
@@ -143,6 +186,23 @@ export function DesktopEnvPanel({ lang, onBack }: { lang: string; onBack: () => 
         ? tailText(lang, 'Same account can run in parallel on different system users. One interactive session is never shared.', '同帐号可在不同系统用户上并行。同一交互会话不会被两个 Bot 同时占用。')
         : tailText(lang, 'Same account queues on this machine. Windows Home and a single foreground session only queue.', '同帐号在这台机器上排队。Windows 家庭版和只有一个前台会话时只排队。');
 
+    /* One failed toggle produces BOTH the thrown error (local state) and the
+     * refreshed status.error with the same sentence — de-duplicate into a
+     * single alert banner instead of stacking two identical bars. */
+    const alerts = Array.from(new Set(
+        [error, status.error || '']
+            .map((raw) => desktopEnvErrorText(lang, raw).trim())
+            .filter(Boolean),
+    ));
+
+    const hasSession = Boolean(status.occupied || status.queue || status.attach_mode);
+    const sessionText = [
+        status.session_user ? `${tailText(lang, 'System user', '系统用户')} ${status.session_user}` : '',
+        status.session_id ? `${tailText(lang, 'Session', '会话')} ${status.session_id}` : '',
+        status.attach_mode || '',
+        status.queue_reason || '',
+    ].filter(Boolean).join(' · ');
+
     return (
         <div className="utilities-page utilities-deploy" data-testid="desktop-env-panel" data-mode="tools">
             <div className="utilities-page__header utilities-deploy__header">
@@ -151,6 +211,12 @@ export function DesktopEnvPanel({ lang, onBack }: { lang: string; onBack: () => 
                     {tailText(lang, 'Back', '返回')}
                 </button>
                 <div className="utilities-deploy__hero">
+                    <div className="utilities-deploy__hero-icon" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round">
+                            <rect x="2.5" y="4" width="19" height="12.5" rx="2" />
+                            <path d="M8 20.5h8M12 16.5v4" />
+                        </svg>
+                    </div>
                     <div className="utilities-deploy__hero-text">
                         <h2 className="utilities-page__title">{tailText(lang, 'Desktop environment', '桌面环境服务')}</h2>
                         <p className="utilities-page__subtitle">
@@ -163,84 +229,137 @@ export function DesktopEnvPanel({ lang, onBack }: { lang: string; onBack: () => 
                     </div>
                 </div>
             </div>
-            {error ? <p className="utilities-error" role="alert">{error}</p> : null}
-            {status.error ? <p className="utilities-error" role="alert">{status.error}</p> : null}
-            <section className="utilities-deploy-card">
-                <div className="utilities-deploy-card__head">
+            {alerts.length ? (
+                <div className="utilities-devenv-alert" role="alert" data-testid="desktop-env-error">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="M12 9v4M12 17h.01" />
+                        <path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z" />
+                    </svg>
+                    <div className="utilities-devenv-alert__body">
+                        {alerts.map((text) => <p key={text}>{text}</p>)}
+                    </div>
+                </div>
+            ) : null}
+            <section className="utilities-deploy-card utilities-devenv-card">
+                <div className="utilities-devenv-card__head">
+                    <div className="utilities-deploy-card__head-icon" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+                            <path d="M18.4 2.6a2.1 2.1 0 0 1 3 3L8 19l-4 1 1-4Z" />
+                        </svg>
+                    </div>
                     <h3 className="utilities-deploy-card__title">{tailText(lang, 'Enable desktop environment', '启用桌面环境服务')}</h3>
                     <button
                         type="button"
                         role="switch"
-                        className="utilities-btn"
+                        className={`utilities-devenv-switch${enabled ? ' is-on' : ''}`}
                         aria-checked={enabled}
                         data-testid="desktop-env-enabled"
                         disabled={busy}
                         onClick={() => { void toggle(!enabled); }}
                     >
-                        {enabled ? tailText(lang, 'On', '已开启') : tailText(lang, 'Off', '已关闭')}
+                        <span className="utilities-devenv-switch__track" aria-hidden="true">
+                            <span className="utilities-devenv-switch__knob" />
+                        </span>
+                        <span className="utilities-devenv-switch__label">{enabled ? tailText(lang, 'On', '已开启') : tailText(lang, 'Off', '已关闭')}</span>
                     </button>
                 </div>
-                <p className="utilities-page__subtitle">
-                    {tailText(lang, 'Turning it off unregisters this computer and releases the session.', '关闭后取消注册并释放占用。')}
-                </p>
-                <label className="utilities-field">
-                    <span>{tailText(lang, 'Hub address', 'Hub 地址')}</span>
-                    <input
-                        className="utilities-input"
-                        data-testid="desktop-env-hub"
-                        value={hub}
-                        placeholder={status.default_hub || 'https://hub.example.com'}
-                        onChange={(event) => setHub(event.target.value)}
-                    />
-                </label>
-                {!enabled ? (
-                    <label className="utilities-field">
-                        <span>{tailText(lang, 'Enroll code', '注册码')}</span>
+                <p className="utilities-page__subtitle">{tailText(lang, 'Turning it off unregisters this computer and releases the session.', '关闭后取消注册并释放占用。')}</p>
+                <div className="utilities-devenv-grid">
+                    <label className="utilities-field utilities-devenv-field">
+                        <span>{tailText(lang, 'Hub address', 'Hub 地址')}</span>
                         <input
                             className="utilities-input"
-                            data-testid="desktop-env-code"
-                            aria-label={tailText(lang, 'Enroll code', '注册码')}
-                            value={code}
-                            autoComplete="off"
-                            spellCheck={false}
-                            placeholder="AABBCCDDEEFF0011"
-                            onChange={(event) => setCode(event.target.value)}
+                            data-testid="desktop-env-hub"
+                            value={hub}
+                            placeholder={status.default_hub || 'https://hub.example.com'}
+                            onChange={(event) => setHub(event.target.value)}
                         />
                     </label>
+                    {!enabled ? (
+                        <label className="utilities-field utilities-devenv-field">
+                            <span>{tailText(lang, 'Enroll code', '注册码')}</span>
+                            <input
+                                className="utilities-input utilities-devenv-code"
+                                data-testid="desktop-env-code"
+                                value={code}
+                                autoComplete="off"
+                                spellCheck={false}
+                                placeholder="AABBCCDDEEFF0011"
+                                onChange={(event) => setCode(event.target.value)}
+                                onKeyDown={(event) => {
+                                    if (event.key === 'Enter' && !busy) {
+                                        event.preventDefault();
+                                        void toggle(true);
+                                    }
+                                }}
+                            />
+                        </label>
+                    ) : null}
+                </div>
+                {!enabled ? (
+                    <div className="utilities-devenv-note" data-testid="desktop-env-code-hint">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <circle cx="12" cy="12" r="10" />
+                            <path d="M12 16v-4M12 8h.01" />
+                        </svg>
+                        <p>
+                            {tailText(
+                                lang,
+                                'Same one-time code as a private bot install: bound to this account, valid for 3 hours, spent on the first attempt.',
+                                '与私有 Bot 安装相同：绑定本帐号、3 小时有效、第一次使用即作废。',
+                            )}
+                        </p>
+                    </div>
                 ) : null}
-                <p className="utilities-page__subtitle" data-testid="desktop-env-code-hint">
-                    {tailText(
-                        lang,
-                        'Same one-time code as a private bot install: bound to this account, valid for 3 hours, spent on the first attempt.',
-                        '与私有 Bot 安装相同：绑定本帐号、3 小时有效、第一次使用即作废。',
-                    )}
-                </p>
             </section>
-            <section className="utilities-deploy-card" data-testid="desktop-env-status">
-                <div className="utilities-deploy-card__head">
+            <section className="utilities-deploy-card utilities-devenv-card" data-testid="desktop-env-status">
+                <div className="utilities-devenv-card__head">
+                    <div className="utilities-deploy-card__head-icon" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+                            <path d="M22 12h-4l-3 9L9 3l-3 9H2" />
+                        </svg>
+                    </div>
                     <h3 className="utilities-deploy-card__title">{tailText(lang, 'Connection', '连接状态')}</h3>
-                    <span className="utilities-status-chip" data-state={status.status || 'offline'}>
+                    <span className="utilities-status-chip utilities-devenv-chip" data-state={status.status || 'offline'}>
                         <span className="utilities-status-chip__dot" aria-hidden />
                         {statusLabel(lang, status)}
                     </span>
                 </div>
-                <p className="utilities-page__subtitle" data-testid="desktop-env-occupancy">
-                    {modeText}
-                    {status.occupied ? ` ${tailText(lang, 'Held by', '占用者')} ${status.holder || '—'}` : ''}
-                    {status.queue ? ` ${tailText(lang, 'Waiting', '排队')} ${status.queue}` : ''}
-                </p>
-                {status.occupied || status.queue || status.attach_mode ? (
-                    <p className="utilities-page__subtitle" data-testid="desktop-env-session">
-                        {status.session_user ? `${tailText(lang, 'System user', '系统用户')} ${status.session_user}` : ''}
-                        {status.session_id ? ` ${tailText(lang, 'Session', '会话')} ${status.session_id}` : ''}
-                        {status.attach_mode ? ` ${status.attach_mode}` : ''}
-                        {status.queue_reason ? ` ${status.queue_reason}` : ''}
-                    </p>
+                <p className="utilities-page__subtitle" data-testid="desktop-env-occupancy">{modeText}</p>
+                {hasSession ? (
+                    <div className="utilities-devenv-rows">
+                        {status.occupied ? (
+                            <div className="utilities-devenv-row">
+                                <span className="utilities-devenv-row__label">{tailText(lang, 'Held by', '占用者')}</span>
+                                <span className="utilities-devenv-row__value">{status.holder || '—'}</span>
+                            </div>
+                        ) : null}
+                        {status.queue ? (
+                            <div className="utilities-devenv-row">
+                                <span className="utilities-devenv-row__label">{tailText(lang, 'Waiting', '排队')}</span>
+                                <span className="utilities-devenv-row__value">{status.queue}</span>
+                            </div>
+                        ) : null}
+                        <div className="utilities-devenv-row" data-testid="desktop-env-session">
+                            <span className="utilities-devenv-row__label">{tailText(lang, 'Session', '会话')}</span>
+                            <span className="utilities-devenv-row__value">{sessionText}</span>
+                        </div>
+                    </div>
                 ) : null}
-                {status.gap ? <p className="utilities-page__subtitle" data-testid="desktop-env-gap">{status.gap}</p> : null}
-                <p className="utilities-page__subtitle" data-testid="desktop-env-simulator">
-{simulatorLine(lang, status)}
-                </p>
+                {status.gap ? (
+                    <div className="utilities-devenv-rows">
+                        <div className="utilities-devenv-row" data-testid="desktop-env-gap">
+                            <span className="utilities-devenv-row__label">{tailText(lang, 'Note', '说明')}</span>
+                            <span className="utilities-devenv-row__value">{desktopEnvGapText(lang, status.gap)}</span>
+                        </div>
+                    </div>
+                ) : null}
+                <div className="utilities-devenv-rows">
+                    <div className="utilities-devenv-row" data-testid="desktop-env-simulator">
+                        <span className="utilities-devenv-row__label">{tailText(lang, 'iOS Simulator', 'iOS 模拟器')}</span>
+                        <span className="utilities-devenv-row__value">{simulatorLine(lang, status)}</span>
+                    </div>
+                </div>
             </section>
         </div>
     );

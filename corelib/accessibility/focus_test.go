@@ -37,6 +37,12 @@ func TestKeyboardTextTarget(t *testing.T) {
 	}
 }
 
+func TestActivateWindowRejectsZero(t *testing.T) {
+	if err := ActivateWindow(0); err == nil {
+		t.Fatal("a zero window id was activated")
+	}
+}
+
 func TestFocusWindowEmptyTitle(t *testing.T) {
 	if err := FocusWindow(""); err == nil {
 		t.Fatal("expected error for empty title")

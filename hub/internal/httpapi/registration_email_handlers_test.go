@@ -231,6 +231,109 @@ func TestRegistrationEmailVerifyAndStartPreservesCodeWhenTenantPolicyRejectsEmai
 	}
 }
 
+func TestRegistrationEmailInvitationSkipsRestrictedDomain(t *testing.T) {
+	const tenantID = store.DefaultTenantID
+	const email = "qianxin2026@gmail.com"
+	_, st, _ := newPreservationTestIdentity(t)
+	if err := updatePreservationTenantSettings(t, st, tenantID, `{"email_domains":["qianxin.com"],"allow_user_registration":true,"restrict_email_domains":true}`); err != nil {
+		t.Fatal(err)
+	}
+	invites := invitation.NewService(st.InvitationCodes, st.System)
+	identity := auth.NewIdentityService(
+		st.Users, st.Enrollments, st.EmailBlocks, st.Machines,
+		st.ViewerTokens, st.LoginTokens, st.System,
+		invites, "open", true, nil, "http://127.0.0.1:9399",
+	)
+	identity.SetTenantRepository(st.Tenants)
+	codes, err := invites.GenerateCodesForTenant(context.Background(), tenantID, 1, 0, false)
+	if err != nil || len(codes) != 1 {
+		t.Fatalf("generate invitation code: codes=%v err=%v", codes, err)
+	}
+
+	sendBody := `{"email":"` + email + `","tenant_id":"` + tenantID + `","invitation_code":"` + codes[0].Code + `"}`
+	sendReq := httptest.NewRequest(http.MethodPost, "/api/enroll/email/send-code", bytes.NewBufferString(sendBody))
+	sendRec := httptest.NewRecorder()
+	RegistrationEmailSendCodeHandler(identity, nil).ServeHTTP(sendRec, sendReq)
+	if sendRec.Code != http.StatusServiceUnavailable || !bytes.Contains(sendRec.Body.Bytes(), []byte("MAIL_NOT_CONFIGURED")) {
+		t.Fatalf("send status=%d body=%s", sendRec.Code, sendRec.Body.String())
+	}
+	unused, err := st.InvitationCodes.GetByTenantCode(context.Background(), tenantID, codes[0].Code)
+	if err != nil || unused == nil || unused.Status != "unused" {
+		t.Fatalf("send consumed the invitation: %+v err=%v", unused, err)
+	}
+
+	key := "enroll:" + email
+	deleteVerifyCode(tenantID, key)
+	if !storeVerifyCode(tenantID, key, "123456") {
+		t.Fatal("store verification code")
+	}
+	t.Cleanup(func() { deleteVerifyCode(tenantID, key) })
+	verifyBody := `{"email":"` + email + `","tenant_id":"` + tenantID + `","verify_code":"123456","invitation_code":"` + codes[0].Code + `","machine_name":"office-pc","platform":"windows","client_id":"cid-invite-domain"}`
+	verifyReq := httptest.NewRequest(http.MethodPost, "/api/enroll/email/verify-and-start", bytes.NewBufferString(verifyBody))
+	verifyRec := httptest.NewRecorder()
+	RegistrationEmailVerifyAndStartHandler(identity, invites, nil).ServeHTTP(verifyRec, verifyReq)
+	if verifyRec.Code != http.StatusOK {
+		t.Fatalf("verify status=%d body=%s", verifyRec.Code, verifyRec.Body.String())
+	}
+	user, err := identity.UsersRepo().GetByTenantEmail(context.Background(), tenantID, email)
+	if err != nil || user == nil {
+		t.Fatalf("invited user was not enrolled: user=%+v err=%v", user, err)
+	}
+	used, err := st.InvitationCodes.GetByTenantCode(context.Background(), tenantID, codes[0].Code)
+	if err != nil || used == nil || used.Status != "used" || used.UsedByEmail != email {
+		t.Fatalf("invitation was not consumed by enrollment: %+v err=%v", used, err)
+	}
+}
+
+func TestRegistrationEmailStartWithInvitationSkipsRestrictedDomain(t *testing.T) {
+	const tenantID = store.DefaultTenantID
+	const email = "invite-restricted@gmail.com"
+	_, st, _ := newPreservationTestIdentity(t)
+	if err := updatePreservationTenantSettings(t, st, tenantID, `{"email_domains":["qianxin.com"],"allow_user_registration":true,"restrict_email_domains":true}`); err != nil {
+		t.Fatal(err)
+	}
+	invites := invitation.NewService(st.InvitationCodes, st.System)
+	identity := auth.NewIdentityService(
+		st.Users, st.Enrollments, st.EmailBlocks, st.Machines,
+		st.ViewerTokens, st.LoginTokens, st.System,
+		invites, "open", true, nil, "http://127.0.0.1:9399",
+	)
+	identity.SetTenantRepository(st.Tenants)
+	settings := &testSystemSettingsRepo{}
+	if err := settings.Set(context.Background(), registrationAuthConfigKey, `{"method":"email","email_verification_disabled":true}`); err != nil {
+		t.Fatal(err)
+	}
+	codes, err := invites.GenerateCodesForTenant(context.Background(), tenantID, 1, 0, false)
+	if err != nil || len(codes) != 1 {
+		t.Fatalf("generate invitation code: codes=%v err=%v", codes, err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/enroll/email/start-with-invitation", bytes.NewBufferString(`{"email":"`+email+`","tenant_id":"`+tenantID+`","invitation_code":"`+codes[0].Code+`","client_id":"invite-restricted"}`))
+	rec := httptest.NewRecorder()
+	RegistrationEmailStartWithInvitationHandler(identity, invites, nil, settings).ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	user, err := identity.UsersRepo().GetByTenantEmail(context.Background(), tenantID, email)
+	if err != nil || user == nil {
+		t.Fatalf("user was not enrolled: %+v err=%v", user, err)
+	}
+	used, err := st.InvitationCodes.GetByTenantCode(context.Background(), tenantID, codes[0].Code)
+	if err != nil || used == nil || used.Status != "used" || used.UsedByEmail != email {
+		t.Fatalf("invitation was not consumed: %+v err=%v", used, err)
+	}
+}
+
+func updatePreservationTenantSettings(t *testing.T, st *store.Store, tenantID, settingsJSON string) error {
+	t.Helper()
+	tenantSettings, ok := st.Tenants.(interface {
+		UpdateSettings(context.Context, string, string, string, string) error
+	})
+	if !ok {
+		t.Fatal("tenant repository does not support settings updates")
+	}
+	return tenantSettings.UpdateSettings(context.Background(), tenantID, "Default Tenant", "qianxin.com", settingsJSON)
+}
+
 func TestRegistrationEmailDeliveryErrorClassification(t *testing.T) {
 	status, code := registrationEmailDeliveryError(mail.ErrDeliveryNotConfigured)
 	if status != http.StatusServiceUnavailable || code != "MAIL_NOT_CONFIGURED" {

@@ -5552,6 +5552,17 @@ func (h *IMMessageHandler) publishSemanticChildRevision(requestCtx context.Conte
 	if err := semanticRoutingRequestErr(requestCtx); err != nil {
 		return nil, nil, err
 	}
+	// Schema drift must fail here, before PublishCurrentSurface. A petition
+	// re-plans the catalog, and a live SSH session flips connect→exec between
+	// the two builds. Parent selections are copied with the authorization they
+	// were sealed under. Publishing first, then failing RenderReady with
+	// parameter_authorization_stale, supersedes the live route forever: the
+	// next call is route_revision_superseded and the turn is cancelled.
+	// Keeping the sealed schema leaves the new tool (write_file) on the child
+	// and the already-authorized adapter on the contract the model is using.
+	if err := keepSealedChildSurfaceSchemas(surface, prepared); err != nil {
+		return nil, nil, err
+	}
 	prepared.plan.Trace.Events = append(prepared.plan.Trace.Events, tool.TraceEvent{
 		Stage: tool.TraceStageRecovery, Subject: traceSubject, Event: "child_published", ReasonCode: traceReason,
 	})
@@ -5611,6 +5622,120 @@ func (h *IMMessageHandler) publishSemanticChildRevision(requestCtx context.Conte
 		return nil, nil, err
 	}
 	return child, definitions, nil
+}
+
+// keepSealedChildSurfaceSchemas aligns a child preparation with authorizations
+// already sealed on copied parent selections. The rebuilt catalog is free to
+// describe a new adapter. An adapter the parent already authorized must keep
+// the schema that authorization was computed from. Re-signing the selection
+// onto the new schema would change parent authority. When neither schema
+// matches, the child is left unchanged and the error is returned so the
+// caller does not publish.
+func keepSealedChildSurfaceSchemas(parent *semanticCallSurface, prepared *semanticPlanPreparation) error {
+	if parent == nil || prepared == nil {
+		return nil
+	}
+	type sealedAdapter struct {
+		auth     tool.ParameterAuthorization
+		sampleID string
+		conflict bool
+	}
+	byAdapter := make(map[string]*sealedAdapter)
+	for _, selection := range prepared.plan.Selections {
+		if strings.TrimSpace(selection.ParameterAuthorization.Digest) == "" {
+			continue
+		}
+		adapter := strings.TrimSpace(selection.AdapterName)
+		if adapter == "" {
+			continue
+		}
+		slot := byAdapter[adapter]
+		if slot == nil {
+			byAdapter[adapter] = &sealedAdapter{auth: selection.ParameterAuthorization, sampleID: selection.ID}
+			continue
+		}
+		if sealedAuthorizationDrift(slot.auth, selection.ParameterAuthorization) {
+			slot.conflict = true
+			if slot.sampleID == "" {
+				slot.sampleID = selection.ID
+			}
+		}
+	}
+	type schemaSwap struct {
+		adapter    string
+		definition map[string]interface{}
+		schema     map[string]interface{}
+	}
+	var swaps []schemaSwap
+	for adapter, slot := range byAdapter {
+		if slot.conflict || !semanticSurfaceSchemasMatchAuthorization(prepared.definitions[adapter], prepared.schemas[adapter], slot.auth) {
+			if slot.conflict || !semanticSurfaceSchemasMatchAuthorization(parent.schemas[adapter], parent.parameterSchemas[adapter], slot.auth) {
+				id := slot.sampleID
+				if id == "" {
+					id = adapter
+				}
+				return fmt.Errorf("selection %q parameter authorization: parameter_authorization_stale", id)
+			}
+			swaps = append(swaps, schemaSwap{
+				adapter:    adapter,
+				definition: agent.CloneToolDefinitionMap(parent.schemas[adapter]),
+				schema:     agent.CloneToolDefinitionMap(parent.parameterSchemas[adapter]),
+			})
+		}
+	}
+	if len(swaps) == 0 {
+		return nil
+	}
+	if prepared.definitions == nil {
+		prepared.definitions = map[string]map[string]interface{}{}
+	}
+	if prepared.schemas == nil {
+		prepared.schemas = map[string]map[string]interface{}{}
+	}
+	kept := make([]string, 0, len(swaps))
+	for _, swap := range swaps {
+		prepared.definitions[swap.adapter] = swap.definition
+		prepared.schemas[swap.adapter] = swap.schema
+		kept = append(kept, swap.adapter)
+	}
+	sort.Strings(kept)
+	log.Printf("[semantic-routing] child schema kept sealed parent adapters=%s", strings.Join(kept, ","))
+	return nil
+}
+
+func semanticSurfaceSchemasMatchAuthorization(definition, parameterSchema map[string]interface{}, authorization tool.ParameterAuthorization) bool {
+	params := semanticDefinitionParameters(definition)
+	if params == nil || parameterSchema == nil {
+		return false
+	}
+	if err := tool.ValidateParameterAuthorization(params, authorization); err != nil {
+		return false
+	}
+	return tool.ValidateParameterAuthorization(parameterSchema, authorization) == nil
+}
+
+func semanticDefinitionParameters(definition map[string]interface{}) map[string]interface{} {
+	if definition == nil {
+		return nil
+	}
+	function, _ := definition["function"].(map[string]interface{})
+	if function == nil {
+		return nil
+	}
+	params, _ := function["parameters"].(map[string]interface{})
+	return params
+}
+
+func sealedAuthorizationDrift(left, right tool.ParameterAuthorization) bool {
+	if left.Digest != right.Digest || left.CanonicalizerVer != right.CanonicalizerVer || len(left.AllowedFields) != len(right.AllowedFields) {
+		return true
+	}
+	for i := range left.AllowedFields {
+		if left.AllowedFields[i] != right.AllowedFields[i] {
+			return true
+		}
+	}
+	return false
 }
 
 func semanticReplanTurnID(parentTurnID string, attempt uint8) string {

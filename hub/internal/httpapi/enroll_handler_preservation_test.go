@@ -129,6 +129,13 @@ func (s *stubInvitationValidator) ValidateAndConsumeForTenant(ctx context.Contex
 	return s.ValidateAndConsume(ctx, code, email)
 }
 
+func (s *stubInvitationValidator) AdmitsEmailForTenant(_ context.Context, _ string, code string, _ string) (bool, error) {
+	if strings.TrimSpace(code) == "" || s.consumeErr != nil {
+		return false, nil
+	}
+	return true, nil
+}
+
 func (s *stubInvitationValidator) CheckExpiry(_ context.Context, email string) (bool, *time.Time, error) {
 	return false, nil, nil
 }

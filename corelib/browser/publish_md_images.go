@@ -142,8 +142,10 @@ var (
 	mdDefaultSettle             = 1500 * time.Millisecond
 )
 
-// mdPictureWait: one picture's upload and link (CSDN takes 5-15 s).
-const mdPictureWait = 30 * time.Second
+// mdPictureWait: one picture's upload and link (CSDN takes 5-15 s). A var
+// so a fixture test can shrink the wait instead of sleeping the full
+// production budget behind a deliberately stalled upload.
+var mdPictureWait = 30 * time.Second
 
 func (p *publishRun) mdText(obj string) string {
 	v, _ := p.call(obj, readValueFn)
@@ -236,6 +238,10 @@ func (p *publishRun) pasteOneMarkdown(obj string, k int, known map[string]bool, 
 		// second picture in run_5ecb9d6d). No input or no link: paste.
 		if in, _ := p.element(mdImageInputJS); in != "" {
 			t0 := time.Now()
+			// Clearing first: setting the same file path twice fires no
+			// change event, so a same-bytes retry would go nowhere
+			// (the rich input path in inputImageHere already does this).
+			_, _ = p.call(in, `function() { try { this.value = ''; } catch (e) {} return 'ok'; }`)
 			if _, err := p.send("DOM.setFileInputFiles", map[string]interface{}{"objectId": in, "files": []string{p.spec.Files[k]}}); err == nil {
 				u, werr := p.waitMarkdownLink(obj, k, known, have, t0)
 				var lost errPictureLost
@@ -409,7 +415,29 @@ func (p *publishRun) pasteImagesMarkdown(obj string) (string, error) {
 		var lost errPictureLost
 		if err != nil && !errors.As(err, &lost) && !strings.Contains(err.Error(), "upload failed") {
 			// One more try; a late link from the first paste counts too.
-			notes = append(notes, fmt.Sprintf("picture %d retried (%v)", k+1, err))
+			// The same bytes again are hopeless when the file itself is why
+			// the site never answers (bot_a6fdb830497769d3 2026-12-04: a
+			// truncated PNG stalled CSDN's processing twice for the full
+			// wait), so the retry goes in as a freshly encoded JPEG. A file
+			// that does not even decode is corrupt — stop here and name it
+			// instead of burning the second wait.
+			if publishImageDecodableExt(p.spec.Files[k]) {
+				if _, derr := decodePublishImage(p.spec.Files[k]); derr != nil {
+					kept()
+					return strings.Join(notes, "; "), fmt.Errorf("picture %d of %d was not stored by the site (%v), and its file %s does not decode (%v) — it is corrupt or incomplete; re-download or fix it and publish again; %d of %d picture(s) are in the editor; nothing was submitted", k+1, files, err, p.spec.Files[k], derr, len(links), files)
+				}
+			}
+			re, rerr := reencodePublishJPEG(p.spec.Files[k])
+			if rerr == nil && re != "" {
+				p.spec.Files[k] = re
+				if _, lerr := p.loadPicker(); lerr == nil {
+					notes = append(notes, fmt.Sprintf("picture %d retried as a freshly encoded jpeg (%v)", k+1, err))
+				} else {
+					notes = append(notes, fmt.Sprintf("picture %d retried (%v)", k+1, err))
+				}
+			} else {
+				notes = append(notes, fmt.Sprintf("picture %d retried (%v)", k+1, err))
+			}
 			p.quietUploads(10 * time.Second)
 			u, err = p.pasteOneMarkdown(obj, k, known, links)
 		}

@@ -54,6 +54,13 @@ type invitationCodeGrantProvider interface {
 	GetCodeByTenantEmail(ctx context.Context, tenantID, email string) (*store.InvitationCode, error)
 }
 
+// invitationEmailAdmission is optional. A validator that implements it lets a
+// real invitation code skip the tenant email-domain allowlist. The check does
+// not consume the code.
+type invitationEmailAdmission interface {
+	AdmitsEmailForTenant(ctx context.Context, tenantID, code, email string) (bool, error)
+}
+
 // LoginNotifier sends login confirmation links to bound IM channels.
 type LoginNotifier interface {
 	BroadcastLoginLink(ctx context.Context, email, confirmURL string) []string
@@ -142,6 +149,14 @@ func WithEmailVerificationSkipped() EnrollOption {
 // ValidateEmailEnrollment applies the same routing and tenant policy checks used
 // by enrollment before an unauthenticated verification email is sent.
 func (s *IdentityService) ValidateEmailEnrollment(ctx context.Context, email string) error {
+	return s.ValidateEmailEnrollmentWithInvitation(ctx, email, "")
+}
+
+// ValidateEmailEnrollmentWithInvitation is ValidateEmailEnrollment for a client
+// that already holds an invitation code. A code this hub can honor skips the
+// tenant email-domain allowlist and any pre-existing email route: the code is
+// an explicit placement onto this hub. The code is not consumed here.
+func (s *IdentityService) ValidateEmailEnrollmentWithInvitation(ctx context.Context, email, invitationCode string) error {
 	email = normalizeEmail(email)
 	if email == "" {
 		return ErrInvalidEmail
@@ -157,13 +172,46 @@ func (s *IdentityService) ValidateEmailEnrollment(ctx context.Context, email str
 	if err != nil {
 		return err
 	}
-	if user == nil {
-		if err := s.ensureTenantEmailDomainAllowed(ctx, tenantID, email); err != nil {
-			return err
-		}
-		return s.ensureUserRouteAllowed(ctx, email)
+	if user != nil {
+		return nil
 	}
-	return nil
+	admitted, err := s.invitationAdmitsEmail(ctx, tenantID, invitationCode, email)
+	if err != nil {
+		return err
+	}
+	if admitted {
+		return nil
+	}
+	if err := s.ensureTenantEmailDomainAllowed(ctx, tenantID, email); err != nil {
+		return err
+	}
+	return s.ensureUserRouteAllowed(ctx, email)
+}
+
+func (s *IdentityService) invitationAdmitsEmail(ctx context.Context, tenantID, code, email string) (bool, error) {
+	if s == nil || s.invitationSvc == nil || strings.TrimSpace(code) == "" {
+		return false, nil
+	}
+	admitter, ok := s.invitationSvc.(invitationEmailAdmission)
+	if !ok {
+		return false, nil
+	}
+	return admitter.AdmitsEmailForTenant(ctx, tenantID, code, email)
+}
+
+func (s *IdentityService) emailBoundToInvitation(ctx context.Context, tenantID, email string) (bool, error) {
+	if s == nil || s.invitationSvc == nil {
+		return false, nil
+	}
+	provider, ok := s.invitationSvc.(invitationCodeGrantProvider)
+	if !ok {
+		return false, nil
+	}
+	code, err := provider.GetCodeByTenantEmail(ctx, tenantID, email)
+	if err != nil || code == nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // TenantAllowsNewUserRegistration exposes the tenant policy for public flows
@@ -446,6 +494,18 @@ func (s *IdentityService) syncUserRoute(ctx context.Context, email string) {
 	_ = s.userRouteSyncer.SyncUserRoute(ctx, email, tenantIDFromContext(ctx))
 }
 
+// replaceUserRouteForInvitation moves the account onto this hub. An accepted
+// invitation is an explicit placement, so it does not consult the ordinary
+// route allow-check, which would keep a public mailbox on the official hub.
+func (s *IdentityService) replaceUserRouteForInvitation(ctx context.Context, email string) {
+	if s == nil || s.userRouteSyncer == nil || strings.TrimSpace(email) == "" {
+		return
+	}
+	if err := s.userRouteSyncer.SyncUserRouteReplaceAll(ctx, email, tenantIDFromContext(ctx)); err != nil {
+		log.Printf("[enrollment] SyncUserRouteReplaceAll failed for %s: %v (route may still point to old hub)", email, err)
+	}
+}
+
 func (s *IdentityService) StartEnrollment(ctx context.Context, email, machineName, platform, clientID, invitationCode string, opts ...EnrollOption) (*EnrollmentResult, error) {
 	email = normalizeEmail(email)
 	tenantID := tenantIDFromContext(ctx)
@@ -502,13 +562,11 @@ func (s *IdentityService) StartEnrollment(ctx context.Context, email, machineNam
 		}
 	}
 
-	// Invitation code validation - only required for new users
+	// Invitation code validation - only required for new users. A code this hub
+	// can honor is an explicit placement onto the hub, so the tenant email
+	// domain allowlist and a pre-existing email route do not apply. The route
+	// is rewritten after the account is created.
 	invitationAccepted := false
-	if user == nil {
-		if err := s.ensureTenantEmailDomainAllowed(ctx, tenantID, email); err != nil {
-			return nil, err
-		}
-	}
 	if user == nil && s.invitationSvc != nil {
 		required, err := s.invitationSvc.IsRequiredForTenant(ctx, tenantID)
 		if err != nil {
@@ -516,6 +574,13 @@ func (s *IdentityService) StartEnrollment(ctx context.Context, email, machineNam
 		}
 		code := strings.TrimSpace(invitationCode)
 		if code != "" {
+			admitted, err := s.invitationAdmitsEmail(ctx, tenantID, code, email)
+			if err != nil {
+				return nil, err
+			}
+			if !admitted {
+				return nil, ErrInvalidInvitationCode
+			}
 			if err := s.invitationSvc.ValidateAndConsumeForTenant(ctx, tenantID, code, email); err != nil {
 				return nil, ErrInvalidInvitationCode
 			}
@@ -524,12 +589,17 @@ func (s *IdentityService) StartEnrollment(ctx context.Context, email, machineNam
 			return nil, ErrInvitationCodeRequired
 		}
 	}
-
-	if user == nil {
-		if err := s.ensureUserRouteAllowed(ctx, email); err != nil {
+	if user == nil && !invitationAccepted {
+		if err := s.ensureTenantEmailDomainAllowed(ctx, tenantID, email); err != nil {
 			return nil, err
 		}
+	}
+
+	if user == nil {
 		if !invitationAccepted {
+			if err := s.ensureUserRouteAllowed(ctx, email); err != nil {
+				return nil, err
+			}
 			allowed, err := s.tenantAllowsNewUserRegistration(ctx, tenantID)
 			if err != nil {
 				return nil, err
@@ -561,7 +631,7 @@ func (s *IdentityService) StartEnrollment(ctx context.Context, email, machineNam
 					Email:    email,
 				}, nil
 			}
-			user, err = s.createApprovedUserForTenant(ctx, tenantID, email)
+			user, err = s.createApprovedUserForTenantWithOptions(ctx, tenantID, email, true, invitationAccepted)
 			if err != nil {
 				return nil, err
 			}
@@ -590,10 +660,8 @@ func (s *IdentityService) StartEnrollment(ctx context.Context, email, machineNam
 	// When a user was enrolled via invitation code, replace all existing routes
 	// on HubCenter to point to this Hub. This ensures re-invitation to a new Hub
 	// correctly overrides stale routes from the old Hub.
-	if (invitationAccepted || invitationRebind) && s.userRouteSyncer != nil {
-		if err := s.userRouteSyncer.SyncUserRouteReplaceAll(ctx, email, tenantIDFromContext(ctx)); err != nil {
-			log.Printf("[enrollment] SyncUserRouteReplaceAll failed for %s: %v (route may still point to old hub)", email, err)
-		}
+	if invitationAccepted || invitationRebind {
+		s.replaceUserRouteForInvitation(ctx, email)
 	}
 
 	result, err := s.issueMachineForUser(ctx, user, machineName, platform, clientID)
@@ -2207,16 +2275,18 @@ func (s *IdentityService) createApprovedUser(ctx context.Context, email string) 
 }
 
 func (s *IdentityService) createApprovedUserForTenant(ctx context.Context, tenantID, email string) (*store.User, error) {
-	return s.createApprovedUserForTenantWithOptions(ctx, tenantID, email, true)
+	return s.createApprovedUserForTenantWithOptions(ctx, tenantID, email, true, false)
 }
 
 func (s *IdentityService) createApprovedReferralUserForTenant(ctx context.Context, tenantID, email string) (*store.User, error) {
-	return s.createApprovedUserForTenantWithOptions(ctx, tenantID, email, false)
+	return s.createApprovedUserForTenantWithOptions(ctx, tenantID, email, false, false)
 }
 
-func (s *IdentityService) createApprovedUserForTenantWithOptions(ctx context.Context, tenantID, email string, applyInvitationCodeGrant bool) (*store.User, error) {
-	if err := s.ensureTenantEmailDomainAllowed(ctx, tenantID, email); err != nil {
-		return nil, err
+func (s *IdentityService) createApprovedUserForTenantWithOptions(ctx context.Context, tenantID, email string, applyInvitationCodeGrant bool, skipEmailDomain bool) (*store.User, error) {
+	if !skipEmailDomain {
+		if err := s.ensureTenantEmailDomainAllowed(ctx, tenantID, email); err != nil {
+			return nil, err
+		}
 	}
 	now := time.Now()
 	user := &store.User{
@@ -2241,7 +2311,11 @@ func (s *IdentityService) createApprovedUserForTenantWithOptions(ctx context.Con
 			return nil, err
 		}
 	}
-	s.syncUserRoute(ctx, email)
+	// An invitation placement rewrites the route itself. Consulting the
+	// allow-check here would no-op the write for a public mailbox.
+	if !skipEmailDomain {
+		s.syncUserRoute(ctx, email)
+	}
 	return user, nil
 }
 
@@ -2490,8 +2564,14 @@ func (s *IdentityService) ApproveEnrollment(ctx context.Context, id string) (*st
 		tenantID = target.TenantID
 		ctx = WithTenant(ctx, tenantID)
 	}
-	if err := s.ensureUserRouteAllowed(ctx, target.Email); err != nil {
+	invited, err := s.emailBoundToInvitation(ctx, tenantID, target.Email)
+	if err != nil {
 		return nil, nil, err
+	}
+	if !invited {
+		if err := s.ensureUserRouteAllowed(ctx, target.Email); err != nil {
+			return nil, nil, err
+		}
 	}
 	if err := s.enrollments.Approve(ctx, id, time.Now()); err != nil {
 		return nil, nil, err
@@ -2512,19 +2592,29 @@ func (s *IdentityService) ApproveEnrollment(ctx context.Context, id string) (*st
 		}
 		// Consume any pending login token so the login poll returns "confirmed".
 		s.consumePendingLoginToken(ctx, target.Email)
-		s.syncUserRoute(ctx, target.Email)
+		if invited {
+			s.replaceUserRouteForInvitation(ctx, target.Email)
+		} else {
+			s.syncUserRoute(ctx, target.Email)
+		}
 		return existing, target, nil
 	}
-	if err := s.ensureTenantEmailDomainAllowed(ctx, tenantID, target.Email); err != nil {
-		return nil, nil, err
+	if !invited {
+		if err := s.ensureTenantEmailDomainAllowed(ctx, tenantID, target.Email); err != nil {
+			return nil, nil, err
+		}
 	}
-	user, err := s.createApprovedUserForTenant(ctx, tenantID, target.Email)
+	user, err := s.createApprovedUserForTenantWithOptions(ctx, tenantID, target.Email, true, invited)
 	if err != nil {
 		return nil, nil, err
 	}
 	// Consume any pending login token so the login poll returns "confirmed".
 	s.consumePendingLoginToken(ctx, target.Email)
-	s.syncUserRoute(ctx, target.Email)
+	if invited {
+		s.replaceUserRouteForInvitation(ctx, target.Email)
+	} else {
+		s.syncUserRoute(ctx, target.Email)
+	}
 	return user, target, nil
 }
 

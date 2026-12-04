@@ -1663,31 +1663,41 @@ func (a *App) FetchMaclawLLMProfileModels(providerID string) ([]ProviderModelIte
 	if providerID == "" {
 		return nil, fmt.Errorf("provider ID is required")
 	}
-	// Match profile health/request resolution: managed credentials may refresh
-	// between menu opens, and the catalog request must use the refreshed
-	// provider rather than a stale key projected from an earlier UI snapshot.
-	if err := a.ensureOAuthTokenForProvider(providerID); err != nil {
-		return nil, fmt.Errorf("refresh provider credentials: %w", err)
-	}
-	if err := a.ensureCodeGenTokenForProvider(providerID); err != nil {
-		return nil, fmt.Errorf("refresh provider credentials: %w", err)
-	}
 	data := a.GetMaclawLLMProviders()
-	for _, provider := range data.Providers {
-		if maclawLLMProviderIDForRead(provider) != providerID {
-			continue
-		}
-		resolved := a.materializeMaclawLLMProvider(provider)
-		if strings.TrimSpace(resolved.URL) == "" {
-			return nil, fmt.Errorf("provider %q has no endpoint", provider.Name)
-		}
-		items, err := a.fetchProviderModels(resolved.URL, resolved.Key, resolved.Protocol, resolved.UserAgent(), provider.Name, true)
-		if err != nil {
-			return nil, err
-		}
-		return items, nil
+	provider, found := maclawLLMProviderByReadID(data.Providers, providerID)
+	if !found {
+		return nil, fmt.Errorf("provider %q not found", providerID)
 	}
-	return nil, fmt.Errorf("provider %q not found", providerID)
+	// Other managed logins refresh so the menu is not built from a stale
+	// snapshot. MiniMax Code does not: its refresh token is single-use, and
+	// this menu is the catalog read, not the login check.
+	if !minimaxModelListSkipsRefresh(provider) {
+		if err := a.ensureOAuthTokenForProvider(providerID); err != nil {
+			return nil, fmt.Errorf("refresh provider credentials: %w", err)
+		}
+		if err := a.ensureCodeGenTokenForProvider(providerID); err != nil {
+			return nil, fmt.Errorf("refresh provider credentials: %w", err)
+		}
+		data = a.GetMaclawLLMProviders()
+		provider, found = maclawLLMProviderByReadID(data.Providers, providerID)
+		if !found {
+			return nil, fmt.Errorf("provider %q not found", providerID)
+		}
+	}
+	resolved := a.materializeMaclawLLMProvider(provider)
+	if strings.TrimSpace(resolved.URL) == "" {
+		return nil, fmt.Errorf("provider %q has no endpoint", provider.Name)
+	}
+	return a.fetchProviderModels(resolved.URL, resolved.Key, resolved.Protocol, resolved.UserAgent(), provider.Name, true)
+}
+
+func maclawLLMProviderByReadID(providers []corelib.MaclawLLMProvider, providerID string) (corelib.MaclawLLMProvider, bool) {
+	for _, provider := range providers {
+		if maclawLLMProviderIDForRead(provider) == providerID {
+			return provider, true
+		}
+	}
+	return corelib.MaclawLLMProvider{}, false
 }
 
 func (a *App) materializeMaclawLLMProvider(p corelib.MaclawLLMProvider) corelib.MaclawLLMConfig {
@@ -7393,6 +7403,16 @@ func urlsMatchForModelFetch(a, b string) bool {
 //
 // Within each tier, prefer OAuth/SSO providers over plain API-key entries.
 func (a *App) resolveAPIKeyForModelFetch(baseURL string) string {
+	return a.lookupAPIKeyForModelFetch(baseURL, true)
+}
+
+// lookupAPIKeyForModelFetch matches a saved grant to baseURL. refresh is
+// false for the MiniMax Code catalog. That login rotates a single-use
+// refresh token inside the credential-store lock, on a background context,
+// for up to three 15s attempts. Listing models is not the login check, so
+// spending the token there can sign the account out and still hide the
+// failure behind the preset. Chat and the token sync refresh on their own.
+func (a *App) lookupAPIKeyForModelFetch(baseURL string, refresh bool) string {
 	if a == nil {
 		return ""
 	}
@@ -7448,7 +7468,8 @@ func (a *App) resolveAPIKeyForModelFetch(baseURL string) string {
 		storeID := credentialStoreProviderID(p)
 		if storeID != "" {
 			// Best-effort refresh so model listing works after token expiry.
-			if a.credentialStore != nil {
+			// MiniMax Code passes refresh=false; see lookupAPIKeyForModelFetch.
+			if refresh && a.credentialStore != nil {
 				_ = a.ensureOAuthTokenViaStore(p, c.idx)
 			}
 			if key := a.resolveProviderKeyFromStore(p); key != "" {
@@ -7709,6 +7730,26 @@ func (a *App) fetchProviderModels(baseURL, apiKey, protocol, userAgent, provider
 		if len(items) > 0 {
 			return items, nil
 		}
+	}
+
+	// MiniMax Code's messages root is not a models root. The Anthropic SDK
+	// would GET .../llm/v1/models and the gateway answers 503
+	// direct_route_not_configured. The catalog sits beside /llm; the preset
+	// covers a route that is down. The provider name is the site: an edited
+	// URL, including the other region's real catalog, is not where this
+	// row's bearer goes. A nameless coding-host URL that does not normalize
+	// is rewritten to that host's messages root.
+	_, endpointErr := minimaxcode.ModelsEndpoint(baseURL)
+	named, namedOK := minimaxcode.ProfileByName(providerName)
+	if namedOK || endpointErr == nil || minimaxcode.IsCodingEndpoint(baseURL) {
+		if namedOK {
+			baseURL = named.APIBase
+		} else if endpointErr != nil {
+			if profile, ok := minimaxcode.ProfileFor("", baseURL); ok {
+				baseURL = profile.APIBase
+			}
+		}
+		return a.fetchMiniMaxCodeModels(baseURL, apiKey, providerName)
 	}
 
 	// ChatGPT / Codex subscription (chatgpt.com/backend-api) does not expose a

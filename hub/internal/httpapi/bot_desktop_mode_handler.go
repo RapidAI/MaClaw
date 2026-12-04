@@ -126,12 +126,13 @@ func PostBotDesktopHandBackHandler(svc *botmgmt.Service, identity botAuthenticat
 			}
 		}
 		botID := r.PathValue("id")
+		handoffTurn := svc.DesktopHandoffTurn(r.Context(), principal.TenantID, principal.UserID, botID)
 		if err := svc.HandBackDesktop(r.Context(), principal.TenantID, principal.UserID, botID); err != nil {
 			writeBotUserError(w, r, principal, err, "")
 			return
 		}
 		if in.Resume != nil && !*in.Resume {
-			writeJSON(w, http.StatusOK, map[string]any{"handed_back": true})
+			writeJSON(w, http.StatusOK, map[string]any{"handed_back": true, "handoff_client_message_id": handoffTurn})
 			return
 		}
 		message := strings.TrimSpace(in.Message)
@@ -157,20 +158,21 @@ func PostBotDesktopHandBackHandler(svc *botmgmt.Service, identity botAuthenticat
 				reply.Text = botmgmt.DesktopContinueJoinedLine
 				reply.SendToUser = reply.Text
 			}
-			writeJSON(w, http.StatusOK, map[string]any{"handed_back": true, "joined": true, "reply": reply})
+			writeJSON(w, http.StatusOK, map[string]any{"handed_back": true, "joined": true, "reply": reply, "handoff_client_message_id": handoffTurn})
 			return
 		}
 		if admission.Accepted && !admission.Settled {
 			writeJSON(w, http.StatusAccepted, map[string]any{
-				"handed_back":       true,
-				"accepted":          true,
-				"run_id":            admission.RunID,
-				"status":            "running",
-				"client_message_id": admission.ClientMessageID,
+				"handed_back":               true,
+				"accepted":                  true,
+				"run_id":                    admission.RunID,
+				"status":                    "running",
+				"client_message_id":         admission.ClientMessageID,
+				"handoff_client_message_id": handoffTurn,
 			})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"handed_back": true, "reply": admission.Reply})
+		writeJSON(w, http.StatusOK, map[string]any{"handed_back": true, "reply": admission.Reply, "handoff_client_message_id": handoffTurn})
 	}
 }
 

@@ -2,10 +2,14 @@ package guiapp
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
+	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -203,6 +207,213 @@ func (a *App) CancelMiniMaxCodeOAuth() {
 	}
 }
 
+const (
+	miniMaxCatalogOKTTL    = 2 * time.Minute
+	miniMaxCatalogMissTTL  = 30 * time.Second
+	miniMaxCatalogCacheCap = 8
+)
+
+type miniMaxCatalogHit struct {
+	at    time.Time
+	ttl   time.Duration
+	items []ProviderModelItem
+}
+
+var miniMaxCatalogCache = struct {
+	sync.Mutex
+	items map[string]miniMaxCatalogHit
+}{items: map[string]miniMaxCatalogHit{}}
+
+func resetMiniMaxCatalogCacheForTest() {
+	clearMiniMaxCatalogCache()
+}
+
+func clearMiniMaxCatalogCache() {
+	miniMaxCatalogCache.Lock()
+	miniMaxCatalogCache.items = map[string]miniMaxCatalogHit{}
+	miniMaxCatalogCache.Unlock()
+}
+
+func miniMaxCatalogCacheKey(baseURL, token string) string {
+	host := ""
+	if parsed, err := url.Parse(strings.TrimSpace(baseURL)); err == nil {
+		host = strings.ToLower(parsed.Hostname())
+	}
+	sum := sha256.Sum256([]byte(token))
+	return host + "\n" + hex.EncodeToString(sum[:])
+}
+
+func loadMiniMaxCatalogCache(baseURL, token string) ([]ProviderModelItem, bool) {
+	key := miniMaxCatalogCacheKey(baseURL, token)
+	miniMaxCatalogCache.Lock()
+	defer miniMaxCatalogCache.Unlock()
+	hit, ok := miniMaxCatalogCache.items[key]
+	if !ok || time.Since(hit.at) >= hit.ttl {
+		return nil, false
+	}
+	return cloneProviderModelItems(hit.items), true
+}
+
+func storeMiniMaxCatalogCache(baseURL, token string, items []ProviderModelItem, ttl time.Duration) {
+	key := miniMaxCatalogCacheKey(baseURL, token)
+	now := time.Now()
+	miniMaxCatalogCache.Lock()
+	defer miniMaxCatalogCache.Unlock()
+	if miniMaxCatalogCache.items == nil {
+		miniMaxCatalogCache.items = map[string]miniMaxCatalogHit{}
+	}
+	for cached, old := range miniMaxCatalogCache.items {
+		if now.Sub(old.at) >= old.ttl {
+			delete(miniMaxCatalogCache.items, cached)
+		}
+	}
+	if _, exists := miniMaxCatalogCache.items[key]; !exists && len(miniMaxCatalogCache.items) >= miniMaxCatalogCacheCap {
+		var oldest string
+		var oldestAt time.Time
+		for cached, old := range miniMaxCatalogCache.items {
+			if oldest == "" || old.at.Before(oldestAt) {
+				oldest = cached
+				oldestAt = old.at
+			}
+		}
+		delete(miniMaxCatalogCache.items, oldest)
+	}
+	miniMaxCatalogCache.items[key] = miniMaxCatalogHit{at: now, ttl: ttl, items: cloneProviderModelItems(items)}
+}
+
+func cloneProviderModelItems(items []ProviderModelItem) []ProviderModelItem {
+	out := make([]ProviderModelItem, len(items))
+	copy(out, items)
+	return out
+}
+
+// fetchMiniMaxCodeModels lists the coding roster. The messages host does not
+// serve /v1/models, so this never uses the Anthropic SDK against that base.
+// A named row's grant is that site's credential, even when the saved URL
+// was edited onto the other region. Otherwise the grant lives on the
+// messages root and wins over the dialog copy. The read does not refresh:
+// MiniMax rotates a single-use refresh token, and a lost refresh response
+// signs the account out. Chat and the token sync refresh; this list only
+// sends the access token it already has. A missing token or any catalog
+// failure keeps the preset. This route is not a login check; a 401 here is
+// the same miss as a 503. Outages and live rosters are cached briefly. A
+// URL that never reaches the catalog is not cached, so it cannot hide a
+// later list for the official host. A new device login clears the cache.
+func (a *App) fetchMiniMaxCodeModels(baseURL, apiKey, providerName string) ([]ProviderModelItem, error) {
+	if _, err := minimaxcode.ModelsEndpoint(baseURL); err != nil {
+		log.Printf("[FetchProviderModels] minimax catalog skipped: %v", err)
+		return miniMaxCodeStaticModelItems(), nil
+	}
+	apiKey = a.minimaxCatalogAccessToken(baseURL, providerName, apiKey)
+	apiKey = strings.TrimSpace(apiKey)
+	if apiKey == "" {
+		log.Printf("[FetchProviderModels] minimax catalog: no token, using preset")
+		return miniMaxCodeStaticModelItems(), nil
+	}
+	if items, ok := loadMiniMaxCatalogCache(baseURL, apiKey); ok {
+		return items, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	models, err := minimaxcode.ListModels(ctx, baseURL, apiKey, fetchProviderModelsHTTPClient())
+	if err != nil {
+		log.Printf("[FetchProviderModels] minimax catalog fallback: %v", err)
+		items := miniMaxCodeStaticModelItems()
+		storeMiniMaxCatalogCache(baseURL, apiKey, items, miniMaxCatalogMissTTL)
+		return items, nil
+	}
+	items := mergeMiniMaxCodeModelItems(models)
+	storeMiniMaxCatalogCache(baseURL, apiKey, items, miniMaxCatalogOKTTL)
+	return items, nil
+}
+
+// minimaxModelListSkipsRefresh reports that filling this provider's model
+// menu is the MiniMax Code catalog read. That read must not rotate the
+// single-use refresh token. Chat and the token sync refresh on their own.
+func minimaxModelListSkipsRefresh(provider corelib.MaclawLLMProvider) bool {
+	if minimaxcode.IsProviderName(provider.Name) {
+		return true
+	}
+	if _, err := minimaxcode.ModelsEndpoint(provider.URL); err == nil {
+		return true
+	}
+	return minimaxcode.IsCodingEndpoint(provider.URL)
+}
+
+// minimaxCatalogAccessToken prefers the named site's stored grant. URL
+// matching alone misses that grant once the row's saved URL no longer
+// equals the messages root, and would then send the dialog copy instead.
+// Neither lookup refreshes. An expired access token is sent as-is; the
+// catalog answer is the preset, and the refresh token stays for chat.
+func (a *App) minimaxCatalogAccessToken(baseURL, providerName, dialogKey string) string {
+	if profile, ok := minimaxcode.ProfileByName(providerName); ok {
+		if token := strings.TrimSpace(a.minimaxNamedGrantToken(profile)); token != "" {
+			return token
+		}
+	}
+	lookupURL := baseURL
+	if profile, ok := minimaxcode.ProfileFor("", baseURL); ok {
+		lookupURL = profile.APIBase
+	}
+	if stored := strings.TrimSpace(a.lookupAPIKeyForModelFetch(lookupURL, false)); stored != "" {
+		return stored
+	}
+	return strings.TrimSpace(dialogKey)
+}
+
+// minimaxNamedGrantToken reads one MiniMax Code site's access token from
+// the provider row of that name. The credential store is authoritative
+// unless a newer config grant replaced it. It does not refresh.
+func (a *App) minimaxNamedGrantToken(profile minimaxcode.Profile) string {
+	if a == nil {
+		return ""
+	}
+	data := a.GetMaclawLLMProviders()
+	for _, provider := range data.Providers {
+		provider = normalizeMaclawLLMProvider(provider)
+		if provider.Name != profile.Name || !normalizeMaclawLLMAuthTypeKind(provider.AuthType).IsOAuth() {
+			continue
+		}
+		if key := strings.TrimSpace(a.resolveProviderKeyFromStore(provider)); key != "" {
+			return key
+		}
+		return strings.TrimSpace(provider.Key)
+	}
+	return ""
+}
+
+func miniMaxCodeStaticModelItems() []ProviderModelItem {
+	return mergeMiniMaxCodeModelItems(nil)
+}
+
+func mergeMiniMaxCodeModelItems(live []minimaxcode.CatalogModel) []ProviderModelItem {
+	items := make([]ProviderModelItem, 0, len(live)+len(minimaxcode.Models()))
+	seen := make(map[string]struct{}, cap(items))
+	add := func(id, name string) {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return
+		}
+		key := strings.ToLower(id)
+		if _, exists := seen[key]; exists {
+			return
+		}
+		seen[key] = struct{}{}
+		name = strings.TrimSpace(name)
+		if name == "" {
+			name = id
+		}
+		items = append(items, ProviderModelItem{ID: id, Name: name})
+	}
+	for _, model := range live {
+		add(model.ID, model.Name)
+	}
+	for _, id := range minimaxcode.Models() {
+		add(id, id)
+	}
+	return items
+}
+
 func (a *App) saveMiniMaxCodeLogin(profile minimaxcode.Profile, token minimaxcode.Token) error {
 	if strings.TrimSpace(token.AccessToken) == "" {
 		return fmt.Errorf("MiniMax Code 登录未返回访问令牌")
@@ -252,6 +463,7 @@ func (a *App) saveMiniMaxCodeLogin(profile minimaxcode.Profile, token minimaxcod
 				log.Printf("[minimax-code] credential store save failed: %v", err)
 			}
 		}
+		clearMiniMaxCatalogCache()
 		a.kickCloudMiniMaxTokenSync()
 		return nil
 	}

@@ -157,19 +157,23 @@ type RemoteSMSSendResult struct {
 	Message           string `json:"message,omitempty"`
 }
 
-func (a *App) SendRemoteRegistrationEmail(hubURL string, email string, tenantID string) (RemoteRegistrationContactResult, error) {
+func (a *App) SendRemoteRegistrationEmail(hubURL string, email string, tenantID string, invitationCode string) (RemoteRegistrationContactResult, error) {
 	hubURL = strings.TrimRight(strings.TrimSpace(hubURL), "/")
 	email = strings.TrimSpace(strings.ToLower(email))
+	invitationCode = strings.TrimSpace(invitationCode)
 	if hubURL == "" {
 		return RemoteRegistrationContactResult{}, fmt.Errorf("hub URL is required")
 	}
 	if email == "" || !strings.Contains(email, "@") {
 		return RemoteRegistrationContactResult{}, fmt.Errorf("INVALID_EMAIL: valid email is required")
 	}
-	log.Printf("[registration-contact] email send begin endpoint=/api/enroll/email/send-code hub=%s tenant=%s email=%s", hubURL, strings.TrimSpace(tenantID), remoteRegistrationEmailLogIdentity(email))
+	log.Printf("[registration-contact] email send begin endpoint=/api/enroll/email/send-code hub=%s tenant=%s email=%s invite=%t", hubURL, strings.TrimSpace(tenantID), remoteRegistrationEmailLogIdentity(email), invitationCode != "")
 	payload := map[string]string{"email": email}
 	if strings.TrimSpace(tenantID) != "" {
 		payload["tenant_id"] = strings.TrimSpace(tenantID)
+	}
+	if invitationCode != "" {
+		payload["invitation_code"] = invitationCode
 	}
 	data, err := json.Marshal(payload)
 	if err != nil {

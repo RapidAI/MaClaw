@@ -1129,6 +1129,11 @@ func (h *IMMessageHandler) settleSemanticSessionResidue(msg IMUserMessage, loopC
 	if !ok || h == nil || loopCtx == nil || resp == nil {
 		return
 	}
+	if loopCtx.IsCancelled() {
+		// A cancelled turn did not finish the plan. An empty Error would
+		// otherwise store the residue and can mark a read-only plan closed.
+		return
+	}
 	if strings.TrimSpace(resp.Error) != "" || len(loopCtx.semanticResidueCandidateNeeds) == 0 {
 		if loopCtx.semanticSessionCeilingSpent {
 			h.markSemanticSessionPlanClosed(key)

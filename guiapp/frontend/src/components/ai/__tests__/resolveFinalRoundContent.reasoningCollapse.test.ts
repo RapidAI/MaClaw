@@ -53,6 +53,7 @@ describe('resolveFinalRoundContent — reasoning-trail collapse', () => {
             error: 'max iterations reached',
         })).toBeUndefined();
         expect(terminalAssistantResultStatus(message, response)).toBeUndefined();
+        expect(terminalAssistantResultStatus(message, { ...response, text: 'Task cancelled: 部署 qwen' })).toBeUndefined();
         expect(responseIsQuietContinuation(response)).toBe(true);
         expect(responseIsQuietContinuation({ ...response, text: '接着做。' })).toBe(true);
         expect(responseIsQuietContinuation({ ...response, text: '编译失败' })).toBe(false);
@@ -93,6 +94,15 @@ describe('resolveFinalRoundContent — reasoning-trail collapse', () => {
         };
         expect(terminalAssistantResultStatus(withCall, { text: finalText, trace_status: 'failed' })).toBe('incomplete');
         expect(terminalAssistantResultStatus(withCall, { text: finalText, trace_status: 'ok' })).toBe('completed');
+        expect(terminalAssistantResultStatus(withCall, { text: 'Task cancelled: 在 192.168.1.202 znsoft sunion12', trace_status: 'running' })).toBe('incomplete');
+        expect(terminalAssistantResultStatus(makeMessage('Task cancelled: 部署 qwen'), { text: 'Task cancelled: 部署 qwen' })).toBe('incomplete');
+        expect(terminalAssistantResultStatus(makeMessage('Task cancelled: 在 192.168.1.202 znsoft sunion12'), { text: 'Task cancelled: 在 192.168.1.202 znsoft sunion12', trace_status: 'completed' })).toBe('completed');
+        expect(terminalAssistantResultStatus(withCall, { text: 'Task cancelled: 在 192.168.1.202 znsoft sunion12', trace_status: 'ok' })).toBe('completed');
+        expect(terminalAssistantResultStatus(withCall, { text: 'Task cancelled: 部署 qwen', trace_status: 'succeeded' })).toBe('completed');
+        expect(terminalAssistantResultStatus(makeMessage('部署还在进行。'), { text: '部署还在进行。', trace_status: 'success' })).toBeUndefined();
+        expect(terminalAssistantResultStatus(withCall, { text: 'Task cancelled: 部署 qwen', trace_status: 'exited' })).toBe('incomplete');
+        expect(terminalAssistantResultStatus(makeMessage('部署还在进行。'), { text: '部署还在进行。', trace_status: 'cancelled' })).toBe('incomplete');
+        expect(terminalAssistantResultStatus(makeMessage('部署还在进行。'), { text: '部署还在进行。', trace_status: 'running' })).toBeUndefined();
         expect(terminalAssistantResult(withCall, { text: '', error: '写入日志失败' })).toBe('写入日志失败');
         expect(terminalAssistantResultStatus(withCall, { text: '日志已保存一半。', error: '写入日志失败' })).toBe('incomplete');
         expect(terminalAssistantResult(withCall, { text: '日志已保存一半。', error: '写入日志失败' })).toBe('日志已保存一半。\n\n写入日志失败');

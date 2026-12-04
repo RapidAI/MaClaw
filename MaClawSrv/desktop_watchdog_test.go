@@ -300,6 +300,70 @@ func TestDesktopFileClaimCountsOwnMessageAndInfersTheSingleFileItem(t *testing.T
 	}
 }
 
+// A single post item needs no item_id on the claim: a publish call that
+// carries none still closes the contract when exactly one complete post is
+// claimed (bot_a6fdb830497769d3 2026-12-04 — CSDN published and verified,
+// outcome stayed unverified because the typed verdict demanded attribution
+// a lone item does not need).
+func TestDesktopPostClaimInfersTheSinglePostItem(t *testing.T) {
+	runID := "run-post-claim-infer"
+	desktopPostClaimMu.Lock()
+	delete(desktopPostClaimsByRun, runID)
+	desktopPostClaimMu.Unlock()
+	desktopNotePostClaim(runID, desktopPostClaim{ItemID: "", Identity: "https://blog.csdn.net/znsoft/article/details/171863763", Complete: true})
+	items := []agent.DesktopDeliverable{{ID: "d1", Kind: desktopContractPost, Text: "图文综述发布到 CSDN"}}
+	outcome, why := desktopAttributedVerdict(runID, &agentservice.Message{}, items)
+	if outcome != agentservice.TaskOutcomeDone || why != "outputs delivered" {
+		t.Fatalf("outcome=%q why=%q", outcome, why)
+	}
+}
+
+// Two different posts are ambiguous for a lone post item: inference would
+// be a guess, so the contract stays open.
+func TestDesktopPostClaimDoesNotInferAcrossTwoPosts(t *testing.T) {
+	runID := "run-post-claim-two"
+	desktopPostClaimMu.Lock()
+	delete(desktopPostClaimsByRun, runID)
+	desktopPostClaimMu.Unlock()
+	desktopNotePostClaim(runID, desktopPostClaim{ItemID: "", Identity: "https://blog.csdn.net/u/a/1", Complete: true})
+	desktopNotePostClaim(runID, desktopPostClaim{ItemID: "", Identity: "https://blog.csdn.net/u/a/2", Complete: true})
+	items := []agent.DesktopDeliverable{{ID: "d1", Kind: desktopContractPost, Text: "post one article"}}
+	if outcome, why := desktopAttributedVerdict(runID, &agentservice.Message{}, items); outcome == agentservice.TaskOutcomeDone {
+		t.Fatalf("two posts guessed into one item: outcome=%q why=%q", outcome, why)
+	}
+}
+
+// The same post claimed twice (a retried publish) is one piece of evidence,
+// not two, and still closes the single post item.
+func TestDesktopPostClaimDuplicateIdentityStillInfers(t *testing.T) {
+	runID := "run-post-claim-dup"
+	desktopPostClaimMu.Lock()
+	delete(desktopPostClaimsByRun, runID)
+	desktopPostClaimMu.Unlock()
+	for i := 0; i < 2; i++ {
+		desktopNotePostClaim(runID, desktopPostClaim{ItemID: "", Identity: "https://blog.csdn.net/u/a/1", Complete: true})
+	}
+	items := []agent.DesktopDeliverable{{ID: "d1", Kind: desktopContractPost, Text: "post one article"}}
+	outcome, why := desktopAttributedVerdict(runID, &agentservice.Message{}, items)
+	if outcome != agentservice.TaskOutcomeDone || why != "outputs delivered" {
+		t.Fatalf("outcome=%q why=%q", outcome, why)
+	}
+}
+
+// An incomplete publish (a draft, an unconfirmed submit) never closes a
+// post item by inference.
+func TestDesktopPostClaimIncompleteNeverInfers(t *testing.T) {
+	runID := "run-post-claim-incomplete"
+	desktopPostClaimMu.Lock()
+	delete(desktopPostClaimsByRun, runID)
+	desktopPostClaimMu.Unlock()
+	desktopNotePostClaim(runID, desktopPostClaim{ItemID: "", Identity: "https://blog.csdn.net/u/a/1", Complete: false})
+	items := []agent.DesktopDeliverable{{ID: "d1", Kind: desktopContractPost, Text: "post one article"}}
+	if outcome, _ := desktopAttributedVerdict(runID, &agentservice.Message{}, items); outcome == agentservice.TaskOutcomeDone {
+		t.Fatalf("incomplete post closed the item: outcome=%q", outcome)
+	}
+}
+
 func TestDesktopFileRefClaimAttributesAStoreDelivery(t *testing.T) {
 	runID := "run-file-ref-claim"
 	desktopFileClaimMu.Lock()

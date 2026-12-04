@@ -27,7 +27,7 @@ const androidFrame = vi.hoisted(() => vi.fn(async (_botId?: string): Promise<{ d
 const setDesktopControl = vi.hoisted(() => vi.fn(async (_botId?: string, _hold?: boolean) => ({ input_granted: true })));
 const getScreen = vi.hoisted(() => vi.fn(async (_botId?: string): Promise<{ novnc_url: string; user_control: boolean; attention_reason?: string; desktop_mode: string }> => ({ novnc_url: '', user_control: false, desktop_mode: 'shared' })));
 const hubLink = vi.hoisted(() => vi.fn(async () => ({ state: 'connected' }) as Record<string, unknown> | null));
-const handBack = vi.hoisted(() => vi.fn(async (_botId?: string): Promise<{ handed_back: boolean; accepted?: boolean; run_id?: string; status?: string; client_message_id?: string; joined?: boolean; reply?: { text: string; send_to_user?: string } }> => ({ handed_back: true, accepted: true, run_id: 'run_1', status: 'running' })));
+const handBack = vi.hoisted(() => vi.fn(async (_botId?: string): Promise<{ handed_back: boolean; accepted?: boolean; run_id?: string; status?: string; client_message_id?: string; handoff_client_message_id?: string; joined?: boolean; reply?: { text: string; send_to_user?: string } }> => ({ handed_back: true, accepted: true, run_id: 'run_1', status: 'running' })));
 const setDesktopMode = vi.hoisted(() => vi.fn(async (_botId?: string, mode?: string) => mode || 'shared'));
 const desktopAdmin = vi.hoisted(() => vi.fn(async () => false));
 const collabFeatures = vi.hoisted(() => vi.fn(async () => ({ assignments: false, peer_review: false, say: false, rooms: false })));
@@ -2386,11 +2386,12 @@ describe('DesktopBotWorkspace', () => {
         localStorage.setItem('maclaw.desktopBotMessages.v1', JSON.stringify({
             alice: {
                 bot_1: [
-                    { id: `m-${now.toString(36)}-first`, role: 'assistant', content: '这一步是支付。', userControl: true, attentionReason: 'payment_confirm', handoffUrl: liveDesktop },
-                    { id: `m-${now.toString(36)}-parked`, role: 'assistant', content: '又一步支付，等你完成。', pending: true, phase: 'execute', userControl: true, attentionReason: 'payment_confirm', handoffUrl: liveDesktop },
+                    { id: `m-${now.toString(36)}-first`, role: 'assistant', content: '这一步是支付。', requestId: 'turn-first', userControl: true, attentionReason: 'payment_confirm', handoffUrl: liveDesktop },
+                    { id: `m-${now.toString(36)}-parked`, role: 'assistant', content: '又一步支付，等你完成。', pending: true, phase: 'execute', requestId: 'turn-parked', userControl: true, attentionReason: 'payment_confirm', handoffUrl: liveDesktop },
                 ],
             },
         }));
+        handBack.mockResolvedValue({ handed_back: true, accepted: true, run_id: 'run_first_cont', status: 'running', handoff_client_message_id: 'turn-first' });
         listBots.mockResolvedValue([{ id: 'bot_1', title: '值班', description: '共用桌面', instance_id: 'inst_1' }]);
         watchBot.mockResolvedValue({ novnc_url: liveDesktop, user_control: true, attention_reason: 'payment_confirm', input_granted: true });
         let sends = 0;
@@ -2411,6 +2412,35 @@ describe('DesktopBotWorkspace', () => {
         expect(parked?.attentionReason).toBe('payment_confirm');
         expect(first?.userControl).toBeFalsy();
         expect(first?.attentionReason).toBeFalsy();
+    });
+
+    it('clears the only pending handoff row when the person hands it back', async () => {
+        // A paused payment ask can remain pending: it is the episode being
+        // returned, not a sibling ask parked beside one. If its flags survive
+        // the continuation's success, the finished task asks for hand-back again.
+        const now = Date.now();
+        const liveDesktop = 'http://hub.example/api/v1/desktop-handoff/abc/vnc.html?autoconnect=1';
+        localStorage.setItem('maclaw.desktopBotMessages.v1', JSON.stringify({
+            alice: {
+                bot_1: [
+                    { id: `m-${now.toString(36)}-payment`, role: 'assistant', content: '这一步是支付。', pending: true, phase: 'execute', requestId: 'desktop-bot-payment', userControl: true, attentionReason: 'payment_confirm', handoffUrl: liveDesktop },
+                ],
+            },
+        }));
+        handBack.mockResolvedValue({ handed_back: true, accepted: true, run_id: 'run_pay_cont', status: 'running', handoff_client_message_id: 'desktop-bot-payment' });
+        listBots.mockResolvedValue([{ id: 'bot_1', title: '值班', description: '共用桌面', instance_id: 'inst_1' }]);
+        watchBot.mockResolvedValue({ novnc_url: liveDesktop, user_control: true, attention_reason: 'payment_confirm', input_granted: true });
+        sendTask.mockImplementation(async (botId: string) => ({ request_id: 'desktop-bot-payment-cont', deferred: true, session_key: `alice:${botId}` }));
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('值班'));
+        await takeOverComputerForHandoff();
+        fireEvent.click(await screen.findByTestId('desktop-bot-return-control'));
+        await waitFor(() => expect(sendTask).toHaveBeenCalledTimes(1));
+        const row = messagesForBot('alice', 'bot_1').find(item => item.id.endsWith('-payment'));
+        expect(row?.pending).toBe(true);
+        expect(row?.userControl).toBeFalsy();
+        expect(row?.attentionReason).toBeFalsy();
+        expect(row?.handoffResolved).toBe(true);
     });
 
     it('opens the button when the continuation ends on the captcha code, and keeps it shut for the leftover picture', async () => {

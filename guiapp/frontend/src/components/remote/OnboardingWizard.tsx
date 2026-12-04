@@ -1186,7 +1186,7 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
             attemptedHubURL = targetHubURL;
             const result = referralActive
                 ? await SendReferralRegistrationEmail(targetHubURL, target, targetTenantID, referralSession) as any
-                : await SendRemoteRegistrationEmail(targetHubURL, target, targetTenantID) as any;
+                : await SendRemoteRegistrationEmail(targetHubURL, target, targetTenantID, invitationCode) as any;
             if (emailCodeRequestRef.current !== requestID) return;
             // A successful send is authoritative. Older Hubs may omit `ok`,
             // while newer ones return it explicitly; neither shape should
@@ -1198,7 +1198,7 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
             const confirmedTenantID = String(result?.tenant_id || result?.TenantID || targetTenantID).trim();
             if (confirmedTenantID) setRegistrationTenantID(confirmedTenantID);
             setEmailCodeTarget(target);
-			setVerificationInvitationCode(invCode.trim().toUpperCase());
+			setVerificationInvitationCode(invitationCode);
 			setEmailCodeCountdown(emailVerificationCooldownSeconds(result?.resend_cooldown_seconds));
 			setEmailCodeError("");
         } catch (e) {

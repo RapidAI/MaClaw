@@ -53,6 +53,10 @@ func narrowDarwinWindowHint(hint string) (resolved string, miss bool) {
 	return best, false
 }
 
+func activateWindow(uint64) error {
+	return fmt.Errorf("ActivateWindow not supported on this platform")
+}
+
 func focusWindow(titleSubstring string) error {
 	titleSubstring = strings.TrimSpace(titleSubstring)
 	if titleSubstring == "" {

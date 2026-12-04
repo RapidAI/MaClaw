@@ -279,6 +279,15 @@ func RunPublish(d PublishDriver, spec PublishSpec) (*PublishReport, error) {
 		p.rep.Stuck = "spec"
 		return p.rep, fmt.Errorf("publish not started: %s", why)
 	}
+	if err := validatePublishImageFiles(spec.Files); err != nil {
+		p.rep.State = PublishNotSubmitted
+		p.rep.Stuck = "spec"
+		return p.rep, fmt.Errorf("publish not started: %v (nothing was filled or posted)", err)
+	}
+	// The files slice is the run's own: a stalled upload retries with a
+	// re-encoded file in the same slot, and that must not write back into
+	// the caller's slice.
+	p.spec.Files = append([]string(nil), spec.Files...)
 	p.net = startNetTracker(d, spec.SubmitBodyPatterns...)
 	defer p.net.stop()
 	p.done = make(chan struct{})

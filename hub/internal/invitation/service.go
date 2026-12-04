@@ -554,6 +554,28 @@ func (s *Service) pushInvitationUse(code, email string) {
 	}
 }
 
+// AdmitsEmailForTenant reports whether this code may place email on the tenant
+// without consuming it. An unused code admits any address. A code already
+// bound to the same address admits a repeat enrollment. Sending a verification
+// code must not burn the invitation.
+func (s *Service) AdmitsEmailForTenant(ctx context.Context, tenantID, code, email string) (bool, error) {
+	code = strings.TrimSpace(code)
+	if s == nil || s.repo == nil || code == "" {
+		return false, nil
+	}
+	item, err := s.repo.GetByTenantCode(ctx, tenantID, code)
+	if err != nil {
+		return false, err
+	}
+	if item == nil {
+		return false, nil
+	}
+	if item.Status == "unused" {
+		return true, nil
+	}
+	return strings.EqualFold(strings.TrimSpace(item.UsedByEmail), strings.TrimSpace(email)), nil
+}
+
 // ValidateAndConsume validates that the code exists and is unused, then marks it used.
 func (s *Service) ValidateAndConsume(ctx context.Context, code string, email string) error {
 	return s.ValidateAndConsumeForTenant(ctx, store.DefaultTenantID, code, email)

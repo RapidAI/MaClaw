@@ -1,6 +1,10 @@
 package browser
 
-import "testing"
+import (
+	"encoding/json"
+	"fmt"
+	"testing"
+)
 
 func TestShoppingWorkspacePrefersOrderOverCart(t *testing.T) {
 	pages := []TargetInfo{
@@ -44,5 +48,50 @@ func TestShoppingCartURLForPage(t *testing.T) {
 	}
 	if got := shoppingCartURLForPage("https://example.com/item"); got != "" {
 		t.Fatalf("unknown shop cart url = %q", got)
+	}
+}
+
+func TestShopCheckoutScanIsReadOnlyCartAuditInDOM(t *testing.T) {
+	body := `
+<div class="item-item">
+  <input type="checkbox" checked>
+  <div class="p-name">可口可乐 300ml</div>
+  <div class="p-promo">满¥199减100</div>
+  <input type="text" class="quantity" value="1">
+  <div class="p-price">¥33.90</div>
+</div>
+<div class="item-item">
+  <input type="checkbox">
+  <div class="p-name">购物车遗留商品</div>
+  <input type="text" class="quantity" value="3">
+  <span>¥256000.00</span>
+</div>
+<button>去结算(1)</button>`
+	raw := runPageExpressionInJSDOM(t, fmt.Sprintf(shopCheckoutScanJS, "true"), body, "https://cart.jd.com/cart.action")
+	var scan struct {
+		State   string `json:"state"`
+		Clicked string `json:"clicked"`
+		Cart    struct {
+			Rows    int `json:"rows"`
+			Checked int `json:"checked"`
+			Items   []struct {
+				Checked bool   `json:"checked"`
+				Title   string `json:"title"`
+				Qty     string `json:"qty"`
+				Price   string `json:"price"`
+			} `json:"items"`
+		} `json:"cart"`
+	}
+	if err := json.Unmarshal([]byte(raw), &scan); err != nil {
+		t.Fatalf("scan json %v: %s", err, raw)
+	}
+	if scan.Clicked != "去结算(1)" || scan.Cart.Rows != 2 || scan.Cart.Checked != 1 || len(scan.Cart.Items) != 2 {
+		t.Fatalf("scan=%s", raw)
+	}
+	if !scan.Cart.Items[0].Checked || scan.Cart.Items[1].Checked {
+		t.Fatalf("audit must preserve checkbox states rather than normalizing them: %s", raw)
+	}
+	if scan.Cart.Items[0].Title == "" || scan.Cart.Items[0].Qty != "1" || scan.Cart.Items[0].Price != "¥33.90" {
+		t.Fatalf("structured row facts missing or promo price shadowing the unit price: %s", raw)
 	}
 }

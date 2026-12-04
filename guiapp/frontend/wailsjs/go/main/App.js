@@ -5695,8 +5695,8 @@ export function SendRemoteRegistrationContactCode(arg1, arg2) {
   return window['go']['main']['App']['SendRemoteRegistrationContactCode'](arg1, arg2);
 }
 
-export function SendRemoteRegistrationEmail(arg1, arg2, arg3) {
-  return window['go']['main']['App']['SendRemoteRegistrationEmail'](arg1, arg2, arg3);
+export function SendRemoteRegistrationEmail(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['SendRemoteRegistrationEmail'](arg1, arg2, arg3, arg4);
 }
 
 export function SendRemoteRegistrationSMS(arg1, arg2, arg3) {

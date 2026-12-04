@@ -100,8 +100,9 @@ func Global() Profile {
 	return Profile{Name: NameGlobal, StoreID: StoreIDGlobal, Account: AccountGlobal, APIBase: APIBaseGlobal}
 }
 
-// Models is the static catalog. The live /mavis/api/v1/models route is often
-// unavailable, so the preset does not depend on it.
+// Models is the preset catalog. GET {messages-base}/v1/models is not routed
+// (503 direct_route_not_configured). ModelsEndpoint is the catalog beside
+// /llm; callers keep this list when that route does not answer.
 func Models() []string {
 	return []string{"MiniMax-M2.7", "MiniMax-M2.7-highspeed", "MiniMax-M3"}
 }

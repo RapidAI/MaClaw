@@ -10,6 +10,39 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/oauth"
 )
 
+func TestSaveMiniMaxCodeLoginClearsTheCatalogCache(t *testing.T) {
+	resetCloudMiniMaxTokenSyncForTest()
+	t.Cleanup(resetCloudMiniMaxTokenSyncForTest)
+	resetMiniMaxCatalogCacheForTest()
+	t.Cleanup(resetMiniMaxCatalogCacheForTest)
+
+	app := &App{testHomeDir: t.TempDir()}
+	store := oauth.NewFileCredentialStore(filepath.Join(app.testHomeDir, "credentials.json"))
+	app.credentialStore = store
+	if err := app.SaveConfig(corelib.AppConfig{
+		PetEnabled:               false,
+		MaclawLLMCurrentProvider: minimaxcode.NameCN,
+		MaclawLLMProviders: []corelib.MaclawLLMProvider{{
+			ID: "provider-minimax", Name: minimaxcode.NameCN, URL: minimaxcode.APIBaseCN,
+			Key: "mmoat_old", Model: minimaxcode.DefaultModel, Protocol: "anthropic", AuthType: "oauth",
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	storeMiniMaxCatalogCache(minimaxcode.APIBaseCN, "mmoat_old", miniMaxCodeStaticModelItems(), time.Minute)
+	if _, ok := loadMiniMaxCatalogCache(minimaxcode.APIBaseCN, "mmoat_old"); !ok {
+		t.Fatal("catalog cache was not stored")
+	}
+	if err := app.saveMiniMaxCodeLogin(minimaxcode.CN(), minimaxcode.Token{
+		AccessToken: "mmoat_new", ExpiresIn: 1800,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := loadMiniMaxCatalogCache(minimaxcode.APIBaseCN, "mmoat_old"); ok {
+		t.Fatal("login kept the previous catalog cache")
+	}
+}
+
 func TestSaveMiniMaxCodeLoginReplacesThePreviousGrant(t *testing.T) {
 	resetCloudMiniMaxTokenSyncForTest()
 	t.Cleanup(resetCloudMiniMaxTokenSyncForTest)

@@ -14,8 +14,10 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/computeruse"
 )
 
-// desktopObservation is one look at the foreground window of the process
-// this acceptance started. Image is the full executable path.
+// desktopObservation is one look at a top-level window. Image is the full
+// executable path. The desktop session reads the window of the process it
+// started. A click or a key is authorized by a later foreground read, after
+// that window has been activated.
 type desktopObservation struct {
 	Image     string
 	Title     string

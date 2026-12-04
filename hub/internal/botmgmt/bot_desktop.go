@@ -432,6 +432,33 @@ func (s *Service) endDesktopTakeover(ctx context.Context, tenantID, desktopUser 
 	return nil
 }
 
+// DesktopHandoffTurn is the client turn that opened this bot's current
+// desktop handoff. The chat uses it to resolve exactly that pending row when
+// the person hands the desktop back; an empty answer means an older pin did
+// not record its turn.
+func (s *Service) DesktopHandoffTurn(ctx context.Context, tenantID, userID, botID string) string {
+	if s == nil {
+		return ""
+	}
+	rec, err := s.load(ctx, tenantID)
+	if err != nil {
+		return ""
+	}
+	index := indexOf(rec.Bots, botID)
+	if index < 0 || rec.Bots[index].OwnerUserID != strings.TrimSpace(userID) {
+		return ""
+	}
+	dUser := desktopUserForBot(userID, rec.Bots[index])
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ensureDesktopHydrated(tenantID)
+	key := desktopViewKey(tenantID, dUser)
+	if turn := strings.TrimSpace(s.desktopHoldTurn[key]); turn != "" {
+		return turn
+	}
+	return strings.TrimSpace(s.desktopKeyboardTurn[key])
+}
+
 // HandBackDesktop ends a person's takeover of an isolated bot's display: the
 // bot may drive it again. The keyboard pin of a login handoff is released the
 // same way the next command releases it. Shared bots have no takeover state
