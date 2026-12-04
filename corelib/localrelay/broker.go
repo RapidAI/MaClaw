@@ -224,9 +224,22 @@ func (b *Broker) OpenOn(ctx context.Context, key, machine string, req Request) (
 	if len(links) == 0 {
 		return nil, Response{}, ErrOffline
 	}
+	candidates := b.candidates(links, machine, req)
+	if len(candidates) == 0 {
+		// The computer that approved this is gone.
+		return nil, Response{}, ErrOffline
+	}
+	if req.ID == "" {
+		// One logical request keeps one id, whichever computer answers it.
+		req.ID = newID()
+	}
+	deadline := b.requestDeadline(ctx)
 	var last error
-	for _, l := range linkOrder(links, machine) {
-		st, resp, err := b.openOn(ctx, req, l)
+	for _, l := range candidates {
+		if time.Now().After(deadline) {
+			break
+		}
+		st, resp, err := b.openOn(ctx, req, l, deadline)
 		if err == nil {
 			return st, resp, nil
 		}
@@ -235,29 +248,53 @@ func (b *Broker) OpenOn(ctx context.Context, key, machine string, req Request) (
 			// not have had one either.
 			return nil, resp, err
 		}
-		if !tryAnotherLink(err) {
+		if !tryAnotherLink(err, req) {
 			return nil, resp, err
 		}
 		last = err
 	}
 	if last == nil {
+		if time.Now().After(deadline) {
+			return nil, Response{}, &Err{Code: CodeTimeout, Message: "the person's computer did not answer in time"}
+		}
 		last = ErrOffline
 	}
 	return nil, Response{}, last
 }
 
-// openOn is one attempt on one link.
-func (b *Broker) openOn(ctx context.Context, req Request, l *hubLink) (net.Conn, Response, error) {
-	if l == nil || l.sess == nil || l.sess.IsClosed() {
-		return nil, Response{}, &linkError{err: ErrOffline}
+// candidates are the links that may serve this request, best first.
+func (b *Broker) candidates(links []*hubLink, machine string, req Request) []*hubLink {
+	if machine == "" {
+		return links
 	}
-	st, err := l.sess.OpenStream()
-	if err != nil {
-		return nil, Response{}, &linkError{err: &Err{Code: CodeFailed, Message: "the link to the person's computer broke: " + err.Error()}}
+	if opCarriesMachineFiles(req.Op) {
+		// The bytes belong to one computer of this person. Another one
+		// holds other files, so only the computer that owns them may
+		// answer.
+		for _, l := range links {
+			if l.machine == machine {
+				return []*hubLink{l}
+			}
+		}
+		return nil
 	}
-	if req.ID == "" {
-		req.ID = newID()
+	return linkOrder(links, machine)
+}
+
+// opCarriesMachineFiles reports whether the bytes of this op come from or go
+// to the files of one specific computer.
+func opCarriesMachineFiles(op string) bool {
+	switch op {
+	case OpRead, OpWrite:
+		return true
 	}
+	return false
+}
+
+// requestDeadline is the moment the whole request gives up. Every attempt
+// shares it, so a request that is tried on a second computer does not get a
+// second full wait.
+func (b *Broker) requestDeadline(ctx context.Context) time.Time {
 	wait := b.OpenTimeout
 	if wait <= 0 {
 		wait = 10 * time.Minute
@@ -265,6 +302,18 @@ func (b *Broker) openOn(ctx context.Context, req Request, l *hubLink) (net.Conn,
 	deadline := time.Now().Add(wait)
 	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
 		deadline = d
+	}
+	return deadline
+}
+
+// openOn is one attempt on one link.
+func (b *Broker) openOn(ctx context.Context, req Request, l *hubLink, deadline time.Time) (net.Conn, Response, error) {
+	if l == nil || l.sess == nil || l.sess.IsClosed() {
+		return nil, Response{}, &linkError{err: ErrOffline}
+	}
+	st, err := l.sess.OpenStream()
+	if err != nil {
+		return nil, Response{}, &linkError{err: &Err{Code: CodeFailed, Message: "the link to the person's computer broke: " + err.Error()}}
 	}
 	_ = st.SetDeadline(deadline)
 	stop := context.AfterFunc(ctx, func() { st.Close() })
@@ -340,8 +389,12 @@ func (e *linkError) Unwrap() error { return e.err }
 // refusal that belongs to one computer only: its own file cap, its own
 // switch, a host it cannot reach, or a question nobody answered on it. A
 // refusal by the person is never tried elsewhere, and neither is a request
-// that was not understood.
-func tryAnotherLink(err error) bool {
+// that was not understood. The bytes of a file are never taken from another
+// computer of the same person: it holds other files.
+func tryAnotherLink(err error, req Request) bool {
+	if opCarriesMachineFiles(req.Op) {
+		return false
+	}
 	var le *linkError
 	if errors.As(err, &le) {
 		return true
