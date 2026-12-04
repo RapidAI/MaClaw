@@ -927,9 +927,11 @@
   pane; the two resize start/stop cycles it produces leave no stuck state
   (the drag effect cleanup unconditionally resets cursor/userSelect).
 
-## Task-list ordering: newest RUN first, clicks never reorder (guiapp/frontend)
+## Task-list ordering: newest FINISH first, the only order (guiapp/frontend)
 
-- Both task lists sort by last RUN time, newest first, and the sort key never
+- Both task lists sort by the task's last finish time, newest first: the
+  `last_activity` of the last turn that completed, ended or was aborted, with
+  `created_at` standing in for a task that never ran. The sort key never
   moves on a click: opening a task writes nothing. Cloud recency is ONLY the
   Hub row's `updated_at` (`taskPlace.cloudAgentRecency`), which the hub
   advances when a turn really runs (start/finish/stop transitions in
@@ -942,11 +944,20 @@
   `useCloudOpenRevision` were REMOVED for exactly this: they made every
   clicked cloud row jump to the top of 最近任务, so the selection highlight
   always sat on the first row.
-- 本机 default order (`sortTaskManagementItems`): pinned → `last_activity`
-  desc → stable id, with `created_at` standing in for rows that never ran
-  (a fresh task starts on top until another task runs past it). The
-  persisted drag order (`TASK_LIST_ORDER_STORAGE_KEY`) still wins for placed
-  rows; never-dragged rows float above the arrangement in default order.
+- 本机 order (`sortTaskManagementItems`) is the WHOLE order: `last_activity`
+  desc → stable id (pins are lifted afterwards, per band, by
+  `layoutWorkdirEntries`). **There is no manual row order any more**
+  (2026-12-04, user decision): dragging a row no longer reorders the list,
+  the row drag handle is gone, and the old saved arrangement
+  (`LEGACY_TASK_LIST_ORDER_STORAGE_KEY` = `maclaw.sidebar-task-order.v1`, plus
+  `maclaw.sidebar-task-workdir-pin-restore.v1`) is cleared on mount by
+  `clearLegacyTaskListOrder`. Never reintroduce a saved order that outranks
+  recency — one drag USED to seed the full visible list and froze every
+  folder against new runs (why folders showed 16天前 above 6小时前). Pinning
+  still works: a pinned row (or directory folder) lifts into its band on the
+  next render; a pinned directory folder leads the band before pinned tasks.
+- Folder-HEADER drag (`TASK_FOLDER_ORDER_STORAGE_KEY`, 会话/编程 order) is a
+  separate manual arrangement and is untouched by the above.
 - 云端 kind folders sort WITHIN each 会话/编程 group by the same cloud
   recency (`cloudFolderGroups`); the Hub payload itself is
   `ORDER BY created_at ASC`, so the client-side sort is load-bearing — do
@@ -954,8 +965,9 @@
 - The mixed 最近任务 band on 本机 and the cloud-tab band share those
   recencies (`recentView`/`recentCloudItems`, cap `recent_task_count`,
   default 5); the cloud-tab band renders only when it is a strict subset of
-  the instances. UI-level regression pin: the "keeps 最近任务 and folder
-  order when a cloud row is opened" test in SidebarTaskManagement.test.tsx.
+  the instances. UI-level pins: "always sorts rows by the last finish time,
+  ignoring a saved manual order" and "keeps 最近任务 and folder order when a
+  cloud row is opened" in SidebarTaskManagement.test.tsx.
 
 ## Top header chrome: bot 群聊/故障报告 cluster (guiapp/frontend)
 

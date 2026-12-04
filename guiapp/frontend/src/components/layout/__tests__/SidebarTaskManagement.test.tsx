@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { __resetWorkspaceDirectoryCacheForTests } from '../../ai/CodePreviewWorkspace';
 import { __resetCloudAgentWorkspaceDownloadsForTests, downloadCloudAgentProjectWorkspace } from '../../ai/remoteWorkspaceDownload';
-import { abbreviateTaskFolderLabel, applyTaskListOrder, cloudWorkspaceNameMapFromEntitlement, countRunningTaskRows, groupTasksByWorkingDirectory, groupTasksIntoFolders, layoutWorkdirEntries, moveTaskKeysToFront, newTaskSeedForWorkdirFolder, placeTaskOrderKeyAmong, TASK_WORKDIR_PIN_RESTORE_STORAGE_KEY, TASK_WORKDIR_PIN_STORAGE_KEY, isActiveTaskRow, isProjectTabOpen, localWorkspaceFolderName, normalizeTaskFolderOrder, reorderTaskBlocks, reorderTaskListFolders, SidebarTaskManagement, sortTaskManagementItems, TASK_ARCHIVE_EXPANDED_STORAGE_KEY, TASK_ARCHIVE_STORAGE_KEY, TASK_FOLDER_COLLAPSE_STORAGE_KEY, TASK_FOLDER_ORDER_STORAGE_KEY, TASK_LIST_ORDER_STORAGE_KEY, TASK_WORKDIR_COLLAPSE_STORAGE_KEY, taskCreationLabel, taskRecentTimeLabel, taskHomeFolderKind, taskListFolderKind, taskListStatusKind, taskOrderKey, taskSecondaryLabelFor, taskStatusBucketFor, taskWorkdirCollapseKey, taskWorkingDirectoryIdentity, workflowStatusForTask, workflowStatusForTaskRow, workdirFolderTaskType } from '../SidebarTaskManagement';
+import { abbreviateTaskFolderLabel, cloudWorkspaceNameMapFromEntitlement, countRunningTaskRows, groupTasksByWorkingDirectory, groupTasksIntoFolders, layoutWorkdirEntries, newTaskSeedForWorkdirFolder, TASK_WORKDIR_PIN_STORAGE_KEY, isActiveTaskRow, isProjectTabOpen, localWorkspaceFolderName, normalizeTaskFolderOrder, reorderTaskListFolders, SidebarTaskManagement, sortTaskManagementItems, TASK_ARCHIVE_EXPANDED_STORAGE_KEY, TASK_ARCHIVE_STORAGE_KEY, TASK_FOLDER_COLLAPSE_STORAGE_KEY, TASK_FOLDER_ORDER_STORAGE_KEY, LEGACY_TASK_LIST_ORDER_STORAGE_KEY, TASK_WORKDIR_COLLAPSE_STORAGE_KEY, taskCreationLabel, taskRecentTimeLabel, taskHomeFolderKind, taskListFolderKind, taskListStatusKind, taskOrderKey, taskSecondaryLabelFor, taskStatusBucketFor, taskWorkdirCollapseKey, taskWorkingDirectoryIdentity, workflowStatusForTask, workflowStatusForTaskRow, workdirFolderTaskType } from '../SidebarTaskManagement';
 import { listedTaskTitle } from '../../ai/describeTaskTitle';
 import { draftFromWizardSeed } from '../../ai/task-config/taskDraft';
 import { useState, type ComponentProps, type ReactElement } from 'react';
@@ -396,8 +396,6 @@ describe('isActiveTaskRow', () => {
         const cloudCopy = { ...baseProject, project_path: 'D:/tasks/cloud-copy', tags: ['task_management', 'cloud_workspace:cws_a', 'task_copy'] };
         expect(taskOrderKey(cloud)).toBe('cloud:cws_a');
         expect(taskOrderKey(cloudCopy)).toBe('path:D:/tasks/cloud-copy');
-        const ordered = applyTaskListOrder([cloudCopy, cloud], [taskOrderKey(cloud)]);
-        expect(ordered.map(item => item.project_path)).toEqual(['D:/tasks/cloud-copy', 'D:/tasks/cloud']);
         expect(isActiveTaskRow(cloud, { projectPath: 'D:/tasks/cloud', cloudWorkspaceId: 'cws_a' })).toBe(true);
         expect(isActiveTaskRow(cloudCopy, { projectPath: 'D:/tasks/cloud', cloudWorkspaceId: 'cws_a' })).toBe(false);
         const cachePath = 'E:/cache/cloud-workspaces/tenant/cws_a';
@@ -1822,106 +1820,30 @@ describe('SidebarTaskManagement', () => {
         expect(rows[4]).toContain('Recent 2');
     });
 
-    it('reorders tasks by dragging a row and keeps that order when activity changes', () => {
-        localStorage.removeItem(TASK_LIST_ORDER_STORAGE_KEY);
+    it('always sorts rows by the last finish time, ignoring a saved manual order', () => {
+        const older = { ...baseProject, id: 'older', name: 'Older task', project_path: 'D:/work/tasks/older', created_at: '2026-01-01T00:00:00Z', last_activity: '2026-09-01T00:00:00Z' };
+        const newer = { ...baseProject, id: 'newer', name: 'Newer task', project_path: 'D:/work/tasks/newer', created_at: '2026-08-01T00:00:00Z', last_activity: '2026-01-01T00:00:00Z' };
+        // An older build saved a drag arrangement that puts the older row first.
+        localStorage.setItem(LEGACY_TASK_LIST_ORDER_STORAGE_KEY, JSON.stringify([taskOrderKey(newer), taskOrderKey(older)]));
         try {
-            const older = { ...baseProject, id: 'older', name: 'Older task', project_path: 'D:/work/tasks/older', created_at: '2026-01-01T00:00:00Z', last_activity: '2026-09-01T00:00:00Z' };
-            const newer = { ...baseProject, id: 'newer', name: 'Newer task', project_path: 'D:/work/tasks/newer', created_at: '2026-08-01T00:00:00Z', last_activity: '2026-01-01T00:00:00Z' };
             const view = renderTaskManagement({ tasks: [older, newer] });
-            // The 最近任务 band mirrors these rows; drag/drop and order
-            // assertions must target the real folder's copies.
+            // The 最近任务 band mirrors these rows; assert on the real folder.
             const realRows = () => screen.getAllByTestId('sidebar-task-row')
                 .filter(row => !row.closest('[data-testid="task-folder-recent"]'));
-            const rowOf = (name: string) => realRows().find(item => (item.textContent || '').includes(name)) as HTMLElement;
-            const handleOf = (name: string) => rowOf(name).querySelector('[data-testid="task-drag-handle"]') as HTMLElement;
-
-            fireEvent.dragStart(rowOf('Newer task').querySelector('.sidebar-task-row') as HTMLElement);
-            fireEvent.dragOver(rowOf('Older task').querySelector('.sidebar-task-row') as HTMLElement);
-            fireEvent.drop(rowOf('Older task').querySelector('.sidebar-task-row') as HTMLElement);
-
             const names = () => realRows().map(row => row.textContent || '');
-            // The dragged row takes the target's slot: newest-run first put
-            // Older on top, and the drag lifts Newer above it.
-            expect(names()[0]).toContain('Newer task');
-            expect(names()[1]).toContain('Older task');
-
-            view.rerenderWith({
-                tasks: [{ ...newer, last_activity: '2026-09-03T00:00:00Z' }, { ...older, last_activity: '2026-09-03T00:00:00Z' }],
-            });
-            expect(names()[0]).toContain('Newer task');
-            expect(names()[1]).toContain('Older task');
-
-            fireEvent.click(rowOf('Older task').querySelector('.sidebar-task-row') as HTMLElement);
-            expect(names()[0]).toContain('Newer task');
-        } finally {
-            localStorage.removeItem(TASK_LIST_ORDER_STORAGE_KEY);
-        }
-    });
-
-    it('keeps a newly created task at the top when a later drag is saved', () => {
-        localStorage.removeItem(TASK_LIST_ORDER_STORAGE_KEY);
-        try {
-            const older = { ...baseProject, id: 'older', name: 'Older task', project_path: 'D:/work/tasks/older', created_at: '2026-01-01T00:00:00Z' };
-            const newer = { ...baseProject, id: 'newer', name: 'Newer task', project_path: 'D:/work/tasks/newer', created_at: '2026-08-01T00:00:00Z' };
-            const view = renderTaskManagement({ tasks: [older, newer] });
-            const rowOf = (name: string) => screen.getAllByTestId('sidebar-task-row').find(item => (item.textContent || '').includes(name)) as HTMLElement;
-            const names = () => screen.getAllByTestId('sidebar-task-row').map(row => row.textContent || '');
-
-            fireEvent.dragStart(rowOf('Newer task').querySelector('[data-testid="task-drag-handle"]') as HTMLElement);
-            fireEvent.drop(rowOf('Older task').querySelector('.sidebar-task-row') as HTMLElement);
+            // The task that finished last leads even though the saved order
+            // listed it second, and the retired key is cleared on mount.
             expect(names()[0]).toContain('Older task');
+            expect(names()[1]).toContain('Newer task');
+            expect(localStorage.getItem(LEGACY_TASK_LIST_ORDER_STORAGE_KEY)).toBeNull();
 
-            const created = { ...baseProject, id: 'created', name: 'Created task', project_path: 'D:/work/tasks/created', created_at: '2026-09-01T00:00:00Z' };
-            view.rerenderWith({ tasks: [older, newer, created] });
-            expect(names()[0]).toContain('Created task');
-
-            fireEvent.dragStart(rowOf('Older task').querySelector('[data-testid="task-drag-handle"]') as HTMLElement);
-            fireEvent.drop(rowOf('Newer task').querySelector('.sidebar-task-row') as HTMLElement);
-            expect(names()[0]).toContain('Created task');
-            expect(names().map(text => text.includes('Older task') ? 'older' : text.includes('Newer task') ? 'newer' : 'created')).toEqual(['created', 'newer', 'older']);
-        } finally {
-            localStorage.removeItem(TASK_LIST_ORDER_STORAGE_KEY);
-        }
-    });
-
-    it('does not reorder when a drag starts on a row action button', () => {
-        localStorage.removeItem(TASK_LIST_ORDER_STORAGE_KEY);
-        try {
-            const older = { ...baseProject, id: 'older', name: 'Older task', project_path: 'D:/work/tasks/older', created_at: '2026-01-01T00:00:00Z' };
-            const newer = { ...baseProject, id: 'newer', name: 'Newer task', project_path: 'D:/work/tasks/newer', created_at: '2026-08-01T00:00:00Z', tags: ['task_management', 'cloud_workspace:cws_a'] };
-            renderTaskManagement({ tasks: [older, newer] });
-            const rowOf = (name: string) => screen.getAllByTestId('sidebar-task-row').find(item => (item.textContent || '').includes(name)) as HTMLElement;
-            const names = () => screen.getAllByTestId('sidebar-task-row').map(row => row.textContent || '');
-            const share = rowOf('Newer task').querySelector('[data-testid="task-cloud-share"]') as HTMLElement;
-
-            fireEvent.mouseDown(share);
-            fireEvent.dragStart(rowOf('Newer task').querySelector('.sidebar-task-row') as HTMLElement);
-            fireEvent.drop(rowOf('Older task').querySelector('.sidebar-task-row') as HTMLElement);
-
+            // A later finish lifts its row: there is no drag surface left.
+            view.rerenderWith({ tasks: [{ ...newer, last_activity: '2026-09-03T00:00:00Z' }, older] });
             expect(names()[0]).toContain('Newer task');
             expect(names()[1]).toContain('Older task');
+            expect(screen.queryByTestId('task-drag-handle')).toBeNull();
         } finally {
-            localStorage.removeItem(TASK_LIST_ORDER_STORAGE_KEY);
-        }
-    });
-
-    it('does not move a task across the pinned group when it is dropped there', () => {
-        localStorage.removeItem(TASK_LIST_ORDER_STORAGE_KEY);
-        try {
-            const pinned = { ...baseProject, id: 'pinned', name: 'Pinned task', project_path: 'D:/work/tasks/pinned', pinned: true, created_at: '2025-01-01T00:00:00Z' };
-            const plain = { ...baseProject, id: 'plain', name: 'Plain task', project_path: 'D:/work/tasks/plain', created_at: '2026-08-01T00:00:00Z' };
-            renderTaskManagement({ tasks: [plain, pinned] });
-            const rowOf = (name: string) => screen.getAllByTestId('sidebar-task-row').find(item => (item.textContent || '').includes(name)) as HTMLElement;
-            const names = () => screen.getAllByTestId('sidebar-task-row').map(row => row.textContent || '');
-            expect(names()[0]).toContain('Pinned task');
-
-            fireEvent.dragStart(rowOf('Plain task').querySelector('.sidebar-task-row') as HTMLElement);
-            fireEvent.drop(rowOf('Pinned task').querySelector('.sidebar-task-row') as HTMLElement);
-
-            expect(names()[0]).toContain('Pinned task');
-            expect(names()[1]).toContain('Plain task');
-        } finally {
-            localStorage.removeItem(TASK_LIST_ORDER_STORAGE_KEY);
+            localStorage.removeItem(LEGACY_TASK_LIST_ORDER_STORAGE_KEY);
         }
     });
 
@@ -7688,14 +7610,10 @@ describe('task list folders', () => {
         }
     });
 
-    it('does not highlight a task drop across folders', () => {
+    it('keeps rows in their type folder (rows are not draggable)', () => {
         renderTaskManagement({ tasks: [chat, coding] });
         const rowOf = (name: string) => screen.getAllByTestId('sidebar-task-row').find(item => (item.textContent || '').includes(name)) as HTMLElement;
-        const surfaceOf = (name: string) => rowOf(name).querySelector('.sidebar-task-row') as HTMLElement;
-        fireEvent.dragStart(surfaceOf('Coding feature'));
-        fireEvent.dragOver(surfaceOf('Design a site'));
-        expect(surfaceOf('Design a site').hasAttribute('data-task-drop-target')).toBe(false);
-        fireEvent.drop(surfaceOf('Design a site'));
+        expect(rowOf('Coding feature').querySelector('.sidebar-task-row')?.getAttribute('draggable')).toBeNull();
         expect(within(screen.getByTestId('task-folder-session')).getByText('Design a site')).toBeTruthy();
         expect(within(screen.getByTestId('task-folder-coding')).getByText('Coding feature')).toBeTruthy();
     });
@@ -7757,22 +7675,6 @@ describe('task list folders', () => {
             { ...source, id: 'solo', project_path: 'D:/work/tasks/solo', working_dir: 'D:/solo', pinned: true },
         ], 'coding', new Set([folderKey]));
         expect(lifted.map(entry => entry.kind)).toEqual(['folder', 'task']);
-        const split = layoutWorkdirEntries([
-            { ...source, id: 'pin', project_path: 'D:/work/tasks/pin', pinned: true },
-            { ...source, id: 'solo', project_path: 'D:/work/tasks/solo', working_dir: 'D:/solo', pinned: false },
-            { ...source, id: 'plain', project_path: 'D:/work/tasks/plain', pinned: false },
-        ], 'coding', new Set(), [
-            taskOrderKey({ ...source, project_path: 'D:/work/tasks/pin' }),
-            taskOrderKey({ ...source, project_path: 'D:/work/tasks/solo', working_dir: 'D:/solo' }),
-            taskOrderKey({ ...source, project_path: 'D:/work/tasks/plain' }),
-        ]);
-        expect(split.map(entry => entry.kind === 'folder' ? 'folder' : entry.task.id)).toEqual(['solo', 'folder']);
-        expect(split[1].kind === 'folder' && split[1].folder.tasks.map(task => task.id)).toEqual(['pin', 'plain']);
-        expect(placeTaskOrderKeyAmong(['solo', 'a', 'b', 'c'], 'c', true, new Set(['a', 'b', 'c']), new Set())).toEqual(['solo', 'c', 'a', 'b']);
-        expect(placeTaskOrderKeyAmong(['solo', 'a', 'b', 'c'], 'a', false, new Set(['a', 'b', 'c']), new Set(['b']))).toEqual(['solo', 'b', 'a', 'c']);
-        expect(moveTaskKeysToFront(['s', 'a', 't', 'b'], ['b', 'a'])).toEqual(['a', 'b', 's', 't']);
-        expect(reorderTaskBlocks(['a1', 'a2', 'c'], ['a1', 'a2', 'c'], ['c'], ['a1', 'a2'])).toEqual(['c', 'a1', 'a2']);
-        expect(reorderTaskBlocks(['a1', 'a2', 'c'], ['a1', 'a2', 'c'], ['a1', 'a2'], ['c'])).toEqual(['c', 'a1', 'a2']);
 
         renderTaskManagement({ lang: 'zh', tasks: [source, copy, other, alone, chatA, chatB] });
 
@@ -7804,9 +7706,7 @@ describe('task list folders', () => {
     });
 
     it('pins a directory folder from its menu without pulling a pinned task out of it', () => {
-        localStorage.removeItem(TASK_LIST_ORDER_STORAGE_KEY);
         localStorage.removeItem(TASK_WORKDIR_PIN_STORAGE_KEY);
-        localStorage.removeItem(TASK_WORKDIR_PIN_RESTORE_STORAGE_KEY);
         try {
             const source = { ...baseProject, tags: ['coding_dev'] as string[], working_dir: 'F:/test-prog' };
             const older = { ...source, id: 'a', name: '文件夹甲', project_path: 'D:/work/tasks/a', created_at: '2026-10-01T00:00:00Z' };
@@ -7842,11 +7742,8 @@ describe('task list folders', () => {
             expect(JSON.parse(localStorage.getItem(TASK_WORKDIR_PIN_STORAGE_KEY) || '[]')).toEqual([]);
             const restored = screen.getByTestId('task-folder-coding').textContent || '';
             expect(restored.indexOf('单独置顶')).toBeLessThan(restored.indexOf('文件夹乙'));
-            expect(localStorage.getItem(TASK_WORKDIR_PIN_RESTORE_STORAGE_KEY)).toBeNull();
         } finally {
-            localStorage.removeItem(TASK_LIST_ORDER_STORAGE_KEY);
             localStorage.removeItem(TASK_WORKDIR_PIN_STORAGE_KEY);
-            localStorage.removeItem(TASK_WORKDIR_PIN_RESTORE_STORAGE_KEY);
         }
     });
 
@@ -7965,15 +7862,13 @@ describe('task list folders', () => {
         });
     });
 
-    it('keeps a newer unpinned task above older ones when a folder is pinned', () => {
+    it('keeps newest-finish order when a folder is pinned and unpinned', () => {
         localStorage.removeItem(TASK_WORKDIR_PIN_STORAGE_KEY);
-        localStorage.removeItem(TASK_WORKDIR_PIN_RESTORE_STORAGE_KEY);
         const source = { ...baseProject, tags: ['coding_dev'] as string[], working_dir: 'F:/maclaw' };
         const older = { ...source, id: 'a', name: '目录甲', project_path: 'D:/work/tasks/a', created_at: '2026-10-01T00:00:00Z' };
         const newer = { ...source, id: 'b', name: '目录乙', project_path: 'D:/work/tasks/b', created_at: '2026-10-02T00:00:00Z' };
         const kept = { ...baseProject, id: 'kept', name: '较早单独', project_path: 'D:/work/tasks/kept', tags: ['coding_dev'], working_dir: 'D:/kept', created_at: '2026-09-01T00:00:00Z' };
         const fresh = { ...baseProject, id: 'fresh', name: '新的单独', project_path: 'D:/work/tasks/fresh', tags: ['coding_dev'], working_dir: 'D:/fresh', created_at: '2026-10-20T00:00:00Z' };
-        localStorage.setItem(TASK_LIST_ORDER_STORAGE_KEY, JSON.stringify([taskOrderKey(kept), taskOrderKey(older), taskOrderKey(newer)]));
         try {
             renderTaskManagement({ lang: 'zh', tasks: [older, newer, kept, fresh] });
             const before = screen.getByTestId('task-folder-coding').textContent || '';
@@ -7998,15 +7893,12 @@ describe('task list folders', () => {
             fireEvent.contextMenu(screen.getByTestId('task-workdir-toggle'));
             fireEvent.click(screen.getByTestId('task-workdir-context-pin'));
             const restored = screen.getByTestId('task-folder-coding').textContent || '';
-            expect(restored.indexOf('新的单独')).toBeLessThan(restored.indexOf('较早单独'));
-            expect(restored.indexOf('较早单独')).toBeLessThan(restored.indexOf('maclaw'));
-            expect(JSON.parse(localStorage.getItem(TASK_LIST_ORDER_STORAGE_KEY) || '[]')).toEqual([
-                taskOrderKey(kept), taskOrderKey(older), taskOrderKey(newer),
-            ]);
+            expect(restored.indexOf('新的单独')).toBeLessThan(restored.indexOf('maclaw'));
+            // Unpinned, the directory falls back to its newest-finish slot,
+            // which is above the much older standalone task.
+            expect(restored.indexOf('maclaw')).toBeLessThan(restored.indexOf('较早单独'));
         } finally {
-            localStorage.removeItem(TASK_LIST_ORDER_STORAGE_KEY);
             localStorage.removeItem(TASK_WORKDIR_PIN_STORAGE_KEY);
-            localStorage.removeItem(TASK_WORKDIR_PIN_RESTORE_STORAGE_KEY);
         }
     });
 

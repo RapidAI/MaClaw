@@ -366,7 +366,6 @@ export const mnTailPackF: Record<string, string> = {
     "Drag to reorder folders": "Хавтсын эрэмбийг чирж солих",
     "Removing task...": "Даалгавар хасаж байна...",
     "Restoring pure coding environment...": "Цэвэр код бичих орчныг сэргээж байна...",
-    "Click to open. Drag to reorder.": "Нээхийн тулд дарна уу. Эрэмбэ солихын тулд чирнэ үү.",
     "Removing task": "Даалгавар хасаж байна",
     "Restoring pure coding environment": "Цэвэр код бичих орчныг сэргээж байна",
     "Share cloud task": "Үүлэн даалгавар хуваалцах",

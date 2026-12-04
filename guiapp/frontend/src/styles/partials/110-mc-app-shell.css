@@ -3479,7 +3479,8 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
   padding: 2px 8px !important;
   border: 1px solid transparent;
   border-radius: var(--radius-md);
-  /* Selecting the title fights the row drag and the gesture never starts. */
+  /* Titles are labels, not text to select: a drag-select inside the card
+     fights the open gesture and paints a text cursor over the row. */
   user-select: none;
 }
 /* The direct-child span rule counts the element and the class inside
@@ -3603,52 +3604,7 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
   box-shadow: none;
   transform: none;
 }
-.mc-task-pane .stsm-drag-handle-wrap {
-  position: absolute;
-  left: 0;
-  top: 0;
-  bottom: 0;
-  width: 12px;
-  display: flex;
-  flex: 0 0 auto;
-  align-items: center;
-  justify-content: center;
-  align-self: stretch;
-  z-index: 1;
-  /* Invisible until hover. Leave clicks on the row until the handle is shown,
-     otherwise the empty left edge swallows the open gesture. */
-  pointer-events: none;
-}
-.mc-task-pane .sidebar-task-row:hover .stsm-drag-handle-wrap,
-.mc-task-pane .sidebar-task-row:focus-within .stsm-drag-handle-wrap {
-  pointer-events: auto;
-}
-.mc-task-pane .stsm-drag-handle {
-  appearance: none;
-  flex: 0 0 auto;
-  align-self: center;
-  width: 12px;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--theme-text-muted);
-  cursor: grab;
-  user-select: none;
-  font-size: 10px;
-  line-height: 1;
-  letter-spacing: -1px;
-  opacity: 0;
-}
-.mc-task-pane .sidebar-task-row:hover .stsm-drag-handle,
-.mc-task-pane .sidebar-task-row:focus-within .stsm-drag-handle,
-.mc-task-pane .stsm-drag-handle:focus-visible {
-  opacity: 0.72;
-}
-.mc-task-pane .stsm-drag-handle:active { cursor: grabbing; }
-.mc-task-pane .sidebar-task-row:hover,
-.mc-task-pane .sidebar-task-row[data-task-drop-target='true'],
-.mc-task-pane:has(.sidebar-task-row[data-task-drop-target='true']) .sidebar-task-row:hover {
+.mc-task-pane .sidebar-task-row:hover {
   /* A 1px sideways nudge collides with the next card once the gap is 2px. */
   transform: none;
 }
@@ -3670,9 +3626,9 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
      is under the name, and centering would drop the mark between them. */
   align-self: flex-start;
   margin-top: 1px;
-  /* The drag grip sits on the left 12px and only appears on hover.
-     Color stays on the [data-status] rules below; this selector is
-     more specific and would otherwise paint every glyph muted. */
+  /* Top-align the mark with the 13px name line. Color stays on the
+     [data-status] rules below; this selector is more specific and would
+     otherwise paint every glyph muted. */
   margin-left: 4px;
 }
 /* Same top inset as the status mark: a 16px glyph on the 13px name line. */
@@ -3747,9 +3703,6 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
   box-shadow:
     inset 3px 0 0 var(--mc-accent, #2e75cb),
     inset 0 0 0 1px color-mix(in srgb, var(--theme-primary) 32%, var(--theme-border)) !important;
-}
-.mc-task-pane .sidebar-task-row[data-task-drop-target='true'] {
-  box-shadow: inset 0 2px 0 var(--theme-primary) !important;
 }
 .mc-task-pane .sidebar-task-row.is-active strong { color: var(--mc-accent, #2e75cb) !important; }
 
