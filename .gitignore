@@ -212,8 +212,11 @@ hub/internal/httpapi/data/ve-files/
 /MaClawSrv.exe
 /MaClawSrv/maclawsrv_local.exe
 /MaClawSrv/maclaw_srv_linux*
-/maclawsrv
 /maclawsrv_linux
+# NOTE: a bare "/maclawsrv" used to sit here. On Windows (core.ignorecase=true)
+# it matched the MaClawSrv/ SOURCE directory and silently swallowed every new
+# srv source and test file (git add refused them). The root build artifacts are
+# already covered by /MaClawSrv.exe and /maclawsrv-linux* below.
 /datasrv/maclaw-data-srv.exe
 build/deploy-ha/debug-*
 build/deploy-ha/agentnet.patch
