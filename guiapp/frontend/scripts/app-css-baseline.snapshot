@@ -28174,8 +28174,17 @@ button.caps-process-chevron { padding: 0; border: none; background: none; color:
 .amd-preview-canvas.is-fitted { left: 50%; top: 50%; }
 .amd-preview-canvas .amd-diagram { width: 100%; height: 100%; min-width: 0; min-height: 0; max-width: none; overflow: visible; contain: none; display: flex; align-items: center; justify-content: center; }
 .amd-preview-canvas .amd-diagram > svg { width: 100%; height: 100%; min-width: 0; min-height: 0; max-width: 100%; max-height: 100%; margin: auto; }
+/* A diagram's width is a percentage of its bubble. A bubble that shrink-wraps
+   its content has no definite width for that percentage: the svg falls back
+   to the replaced element's 300px default and the chart renders at roughly
+   half the chat column. Assistant, companion, group, and VE bubbles pin the
+   column here; the bot chat entry does the same in DesktopBotWorkspace.css.
+   Each bubble's own max-width still caps the diagram. */
 .mc-conversation-body [data-testid^='assistant-chat-ai-bubble-']:has(.amd-figure),
-[data-testid='file-companion-message-assistant']:has(.amd-figure) { width: 100%; }
+[data-testid='file-companion-message-assistant']:has(.amd-figure),
+[data-testid^='group-msg-content-']:has(.amd-figure),
+[data-testid^='ve-msg-content-']:has(.amd-figure),
+[data-testid^='ve-local-msg-content-']:has(.amd-figure) { width: 100%; }
 /* Mermaid nests its stylesheet under the svg id. A matching copy is written
    into the svg after render; that id is what keeps these from losing. */
 .amd-diagram .statediagram .edgeLabel { color: var(--amd-ink); }
@@ -30555,11 +30564,11 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 .aap-reconnect-form { display: flex; flex-direction: column; gap: 8px; }
 .aap-reconnect-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .aap-actions-end { display: flex; justify-content: flex-end; }
-.aap-plan { display: flex; flex-direction: column; gap: 4px; }
+.aap-plan { display: flex; flex-direction: column; gap: 6px; }
 .aap-plan-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .aap-plan-col { display: flex; flex-direction: column; gap: 6px; }
 .aap-plan-actions { display: flex; gap: 8px; justify-content: flex-end; }
-.aap-chip-row { margin-top: 4px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11px; }
+.aap-chip-row { margin-top: 8px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11px; }
 /* Segmented chips (任务处理 / Worktree rows in the coding control popover).
    Shape lives here; the active/idle colors stay inline — they come from the
    theme-derived CodingBannerChrome, which CSS cannot see. Radius follows the
@@ -30585,7 +30594,7 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 .aap-log-actions { display: flex; gap: 8px; }
 .aap-log-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .aap-plan-title-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
-.aap-plan-text { white-space: pre-wrap; max-height: 120px; overflow: auto; }
+.aap-plan-text { white-space: pre-wrap; max-height: 168px; overflow: auto; }
 .aap-wf-icon { opacity: 0.7; display: inline-flex; }
 .aap-wf-title { font-size: 0.88rem; font-weight: 600; }
 .aap-remote-loading {
@@ -30715,6 +30724,105 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 }
 [data-testid="coding-control-popover"] button { border-radius: var(--radius-md); }
 [data-testid="coding-control-popover"] strong { color: var(--theme-text-primary); font-weight: 600; }
+/* Coding workbench float controls: one ghost/primary/danger/link vocabulary.
+   The panel publishes theme-derived chrome as --cwcp-* custom properties
+   inline (the --capc-gate-* pattern); base colors and hover/active/disabled
+   states live HERE so inline styles never lock a state. No !important —
+   the panel buttons carry no inline colors anymore. */
+[data-testid="coding-control-popover"] .aap-seg-btn {
+  border: 1px solid var(--cwcp-line, var(--theme-border));
+  background: transparent;
+  color: var(--cwcp-muted, var(--theme-text-muted));
+  cursor: pointer;
+}
+[data-testid="coding-control-popover"] .aap-seg-btn:hover:not([disabled]) {
+  background: color-mix(in srgb, var(--cwcp-accent, var(--theme-primary)) 8%, transparent);
+  border-color: color-mix(in srgb, var(--cwcp-accent, var(--theme-primary)) 40%, var(--cwcp-line, var(--theme-border)));
+  color: var(--cwcp-accent-strong, var(--theme-text-primary));
+}
+[data-testid="coding-control-popover"] .aap-seg-btn:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--cwcp-accent, var(--theme-primary)) 45%, transparent);
+  outline-offset: 1px;
+}
+[data-testid="coding-control-popover"] .aap-seg-btn[disabled] { cursor: not-allowed; opacity: 0.45; }
+[data-testid="coding-control-popover"] .aap-seg-btn.is-active {
+  background: var(--cwcp-chip-active, color-mix(in srgb, var(--cwcp-accent, var(--theme-primary)) 14%, transparent));
+  border-color: var(--cwcp-accent, var(--theme-primary));
+  color: var(--cwcp-accent-strong, var(--theme-text-primary));
+  font-weight: 600;
+}
+[data-testid="coding-control-popover"] .aap-seg-btn--primary {
+  border-color: transparent;
+  background: var(--cwcp-btn-bg, var(--theme-primary));
+  color: var(--cwcp-btn-fg, var(--theme-on-primary, #ffffff));
+  font-weight: 600;
+}
+[data-testid="coding-control-popover"] .aap-seg-btn--primary:hover:not([disabled]) {
+  background: color-mix(in srgb, var(--cwcp-btn-bg, var(--theme-primary)) 88%, var(--theme-page-bg, #101010));
+}
+[data-testid="coding-control-popover"] .aap-seg-btn--primary[disabled] { cursor: not-allowed; opacity: 0.55; }
+[data-testid="coding-control-popover"] .aap-seg-btn--danger {
+  border-color: color-mix(in srgb, var(--theme-danger) 33%, transparent);
+  background: transparent;
+  color: var(--theme-danger);
+}
+[data-testid="coding-control-popover"] .aap-seg-btn--danger:hover:not([disabled]) {
+  background: color-mix(in srgb, var(--theme-danger) 10%, transparent);
+  border-color: color-mix(in srgb, var(--theme-danger) 55%, transparent);
+}
+/* Quiet text buttons inside the panel (编辑 / 从对话提取 / 导出 / 清空). */
+[data-testid="coding-control-popover"] .cwcp-link {
+  border: none;
+  background: transparent;
+  color: var(--cwcp-accent-strong, var(--theme-text-primary));
+  font-size: 11px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  padding: 0;
+}
+[data-testid="coding-control-popover"] .cwcp-link:hover {
+  color: var(--cwcp-accent, var(--theme-primary));
+}
+[data-testid="coding-control-popover"] .cwcp-link:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--cwcp-accent, var(--theme-primary)) 45%, transparent);
+  outline-offset: 1px;
+  border-radius: 2px;
+}
+/* Checkpoint-history select shares the ghost control look (closed state only;
+   the option popup is native). */
+[data-testid="coding-control-popover"] .cwcp-select {
+  height: 24px;
+  max-width: 200px;
+  font-size: 11px;
+  font-family: inherit;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--cwcp-line, var(--theme-border));
+  background: transparent;
+  color: var(--cwcp-muted, var(--theme-text-muted));
+  cursor: pointer;
+}
+[data-testid="coding-control-popover"] .cwcp-select:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--cwcp-accent, var(--theme-primary)) 45%, transparent);
+  outline-offset: 1px;
+}
+/* Header close pill on the drag-handle bar. */
+[data-testid="coding-control-popover"] .cwcp-head-close {
+  border: none;
+  background: transparent;
+  color: var(--theme-text-muted);
+  cursor: pointer;
+  font-size: 11px;
+  font-family: inherit;
+  line-height: 1.2;
+  padding: 3px 8px;
+  border-radius: var(--radius-md);
+  flex-shrink: 0;
+}
+[data-testid="coding-control-popover"] .cwcp-head-close:hover {
+  background: color-mix(in srgb, var(--theme-text-muted) 14%, transparent);
+  color: var(--theme-text-primary);
+}
 [data-testid="remote-coding-env-banner"],
 [data-testid="coding-env-banner"] {
   border-radius: var(--radius-md);
@@ -33993,7 +34101,8 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
   padding: 2px 8px !important;
   border: 1px solid transparent;
   border-radius: var(--radius-md);
-  /* Selecting the title fights the row drag and the gesture never starts. */
+  /* Titles are labels, not text to select: a drag-select inside the card
+     fights the open gesture and paints a text cursor over the row. */
   user-select: none;
 }
 /* The direct-child span rule counts the element and the class inside
@@ -34117,52 +34226,7 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
   box-shadow: none;
   transform: none;
 }
-.mc-task-pane .stsm-drag-handle-wrap {
-  position: absolute;
-  left: 0;
-  top: 0;
-  bottom: 0;
-  width: 12px;
-  display: flex;
-  flex: 0 0 auto;
-  align-items: center;
-  justify-content: center;
-  align-self: stretch;
-  z-index: 1;
-  /* Invisible until hover. Leave clicks on the row until the handle is shown,
-     otherwise the empty left edge swallows the open gesture. */
-  pointer-events: none;
-}
-.mc-task-pane .sidebar-task-row:hover .stsm-drag-handle-wrap,
-.mc-task-pane .sidebar-task-row:focus-within .stsm-drag-handle-wrap {
-  pointer-events: auto;
-}
-.mc-task-pane .stsm-drag-handle {
-  appearance: none;
-  flex: 0 0 auto;
-  align-self: center;
-  width: 12px;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--theme-text-muted);
-  cursor: grab;
-  user-select: none;
-  font-size: 10px;
-  line-height: 1;
-  letter-spacing: -1px;
-  opacity: 0;
-}
-.mc-task-pane .sidebar-task-row:hover .stsm-drag-handle,
-.mc-task-pane .sidebar-task-row:focus-within .stsm-drag-handle,
-.mc-task-pane .stsm-drag-handle:focus-visible {
-  opacity: 0.72;
-}
-.mc-task-pane .stsm-drag-handle:active { cursor: grabbing; }
-.mc-task-pane .sidebar-task-row:hover,
-.mc-task-pane .sidebar-task-row[data-task-drop-target='true'],
-.mc-task-pane:has(.sidebar-task-row[data-task-drop-target='true']) .sidebar-task-row:hover {
+.mc-task-pane .sidebar-task-row:hover {
   /* A 1px sideways nudge collides with the next card once the gap is 2px. */
   transform: none;
 }
@@ -34184,9 +34248,9 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
      is under the name, and centering would drop the mark between them. */
   align-self: flex-start;
   margin-top: 1px;
-  /* The drag grip sits on the left 12px and only appears on hover.
-     Color stays on the [data-status] rules below; this selector is
-     more specific and would otherwise paint every glyph muted. */
+  /* Top-align the mark with the 13px name line. Color stays on the
+     [data-status] rules below; this selector is more specific and would
+     otherwise paint every glyph muted. */
   margin-left: 4px;
 }
 /* Same top inset as the status mark: a 16px glyph on the 13px name line. */
@@ -34261,9 +34325,6 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
   box-shadow:
     inset 3px 0 0 var(--mc-accent, #2e75cb),
     inset 0 0 0 1px color-mix(in srgb, var(--theme-primary) 32%, var(--theme-border)) !important;
-}
-.mc-task-pane .sidebar-task-row[data-task-drop-target='true'] {
-  box-shadow: inset 0 2px 0 var(--theme-primary) !important;
 }
 .mc-task-pane .sidebar-task-row.is-active strong { color: var(--mc-accent, #2e75cb) !important; }
 

@@ -4383,8 +4383,17 @@ button.caps-process-chevron { padding: 0; border: none; background: none; color:
 .amd-preview-canvas.is-fitted { left: 50%; top: 50%; }
 .amd-preview-canvas .amd-diagram { width: 100%; height: 100%; min-width: 0; min-height: 0; max-width: none; overflow: visible; contain: none; display: flex; align-items: center; justify-content: center; }
 .amd-preview-canvas .amd-diagram > svg { width: 100%; height: 100%; min-width: 0; min-height: 0; max-width: 100%; max-height: 100%; margin: auto; }
+/* A diagram's width is a percentage of its bubble. A bubble that shrink-wraps
+   its content has no definite width for that percentage: the svg falls back
+   to the replaced element's 300px default and the chart renders at roughly
+   half the chat column. Assistant, companion, group, and VE bubbles pin the
+   column here; the bot chat entry does the same in DesktopBotWorkspace.css.
+   Each bubble's own max-width still caps the diagram. */
 .mc-conversation-body [data-testid^='assistant-chat-ai-bubble-']:has(.amd-figure),
-[data-testid='file-companion-message-assistant']:has(.amd-figure) { width: 100%; }
+[data-testid='file-companion-message-assistant']:has(.amd-figure),
+[data-testid^='group-msg-content-']:has(.amd-figure),
+[data-testid^='ve-msg-content-']:has(.amd-figure),
+[data-testid^='ve-local-msg-content-']:has(.amd-figure) { width: 100%; }
 /* Mermaid nests its stylesheet under the svg id. A matching copy is written
    into the svg after render; that id is what keeps these from losing. */
 .amd-diagram .statediagram .edgeLabel { color: var(--amd-ink); }

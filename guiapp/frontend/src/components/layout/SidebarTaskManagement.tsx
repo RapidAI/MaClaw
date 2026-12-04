@@ -602,23 +602,35 @@ export function isProjectTabOpen(
     return false;
 }
 
-/** Stable ordering used by the task sidebar and its persisted-list tests:
- * newest run first. `pin: false` leaves rows in run order so a directory
- * folder can hoist its own pins afterwards. */
+/** The task sidebar's ONLY row order: newest finish first. A row's run stamp
+ * is `last_activity` — the last turn that finished, ended or was aborted — and
+ * a task that never ran borrows `created_at`. `pin: false` leaves rows in run
+ * order so a directory folder can hoist its own pins afterwards. */
 export function sortTaskManagementItems(items: TaskManagementItem[], options?: { pin?: boolean }): TaskManagementItem[] {
     const respectPin = options?.pin !== false;
-    return [...items].sort((a, b) => {
-        if (respectPin && !!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1;
+    // Decorate once: parsing each row's stamps inside the comparator would
+    // re-parse them O(n log n) times on every task-list change.
+    const ranked = items.map((task, index) => ({
+        task,
+        index,
+        pin: respectPin && task.pinned ? 1 : 0,
         // Newest RUN first. last_activity only advances when the task really
         // works (conversation/turn/output entries are indexed); opening a task
         // writes no entry, so a click never moves the row. A task that has
         // never run keeps its creation time and sits below the run ones.
-        const aTime = taskRunSortTime(a);
-        const bTime = taskRunSortTime(b);
-        if (Number.isFinite(aTime) && Number.isFinite(bTime) && aTime !== bTime) return bTime - aTime;
-        if (Number.isFinite(aTime) !== Number.isFinite(bTime)) return Number.isFinite(aTime) ? -1 : 1;
-        return String(a.id || a.project_path || a.name || '').localeCompare(String(b.id || b.project_path || b.name || ''));
+        time: taskRunSortTime(task),
+        id: String(task.id || task.project_path || task.name || ''),
+    }));
+    ranked.sort((a, b) => {
+        if (a.pin !== b.pin) return b.pin - a.pin;
+        const aFinite = Number.isFinite(a.time);
+        const bFinite = Number.isFinite(b.time);
+        if (aFinite && bFinite && a.time !== b.time) return b.time - a.time;
+        if (aFinite !== bFinite) return aFinite ? -1 : 1;
+        // Input order breaks a fully tied pair, keeping the sort stable.
+        return a.id.localeCompare(b.id) || a.index - b.index;
     });
+    return ranked.map(entry => entry.task);
 }
 
 /** The row's newest run stamp: last_activity, or creation when it never ran. */
@@ -628,7 +640,22 @@ function taskRunSortTime(task: Pick<TaskManagementItem, 'last_activity' | 'creat
     return Date.parse(task.created_at || '');
 }
 
-export const TASK_LIST_ORDER_STORAGE_KEY = 'maclaw.sidebar-task-order.v1';
+/** Retired drag-order store. Nothing reads it; it exists only so the mount
+ * cleanup can delete it (and tests can assert the deletion). */
+export const LEGACY_TASK_LIST_ORDER_STORAGE_KEY = 'maclaw.sidebar-task-order.v1';
+
+/** Delete the retired manual row order and its pin-restore snapshots.
+ * The list is always newest-finish first now, so a stale saved arrangement
+ * must not come back if an older build ever reads it again. */
+export function clearLegacyTaskListOrder() {
+    if (typeof localStorage === 'undefined') return;
+    try {
+        localStorage.removeItem(LEGACY_TASK_LIST_ORDER_STORAGE_KEY);
+        localStorage.removeItem(TASK_WORKDIR_PIN_RESTORE_STORAGE_KEY);
+    } catch {
+        // Private mode or a blocked store: the saved order is inert anyway.
+    }
+}
 
 /** Identity that stays put when opening a task rewrites its path or activity time. */
 export function taskOrderKey(task: {
@@ -640,7 +667,8 @@ export function taskOrderKey(task: {
     preview?: string;
 }): string {
     // Copies share a cloud workspace or expert with the source. Keying them
-    // the same way drops one row once the user has a saved list order.
+    // the same way would drop one row wherever the key is used as identity
+    // (row selection, archive, collapse).
     if (isExplicitTaskCopy(task.tags)) {
         const copyPath = normalizeProjectSessionPath(task.project_path || '');
         if (copyPath) return `path:${copyPath}`;
@@ -648,9 +676,8 @@ export function taskOrderKey(task: {
     const cloud = cloudWorkspaceIdFromTaskFields(task);
     if (cloud) return `cloud:${cloud}`;
     // An expert owns several tasks now, each with its own durable path. The
-    // path is the only identity that keeps their order, archive and drag
-    // positions from colliding; the expert id is only a fallback for legacy
-    // rows that lost their path.
+    // path is the only identity that keeps them from colliding; the expert id
+    // is only a fallback for legacy rows that lost their path.
     const path = normalizeProjectSessionPath(task.project_path || '');
     if (path) return `path:${path}`;
     const expert = expertIDFromTaskTags(task.tags);
@@ -667,171 +694,6 @@ export function taskListRenameAnchor(folderKind: string, orderKey: string): stri
 function renameFieldHasFocus(): boolean {
     const active = document.activeElement;
     return active instanceof Element && active.closest('[data-testid="task-rename-input"]') !== null;
-}
-
-export function readTaskListOrder(): string[] {
-    if (typeof localStorage === 'undefined') return [];
-    try {
-        const parsed = JSON.parse(localStorage.getItem(TASK_LIST_ORDER_STORAGE_KEY) || '[]');
-        return Array.isArray(parsed) ? parsed.filter((key): key is string => typeof key === 'string' && key.length > 0) : [];
-    } catch {
-        return [];
-    }
-}
-
-export function writeTaskListOrder(keys: string[]) {
-    try {
-        localStorage.setItem(TASK_LIST_ORDER_STORAGE_KEY, JSON.stringify(keys));
-    } catch {
-        // Private mode or a full quota should not block the in-memory order.
-    }
-}
-
-/** User drag order wins. Tasks the user has not placed yet keep the default sort.
- * The sidebar turns pin hoisting off and lifts pins after directory folders are formed. */
-export function applyTaskListOrder<T extends TaskManagementItem>(
-    items: T[],
-    order: string[],
-    options?: { hoistPinned?: boolean },
-): T[] {
-    if (!order.length) return items;
-    const byKey = new Map<string, T>();
-    for (const item of items) {
-        const key = taskOrderKey(item);
-        if (!byKey.has(key)) byKey.set(key, item);
-    }
-    const used = new Set<string>();
-    const placed: T[] = [];
-    for (const key of order) {
-        const item = byKey.get(key);
-        if (!item || used.has(key)) continue;
-        used.add(key);
-        placed.push(item);
-    }
-    // A task created after the user arranged the list has no saved slot.
-    // Keep it at the top, in the default sort, instead of shoving it into
-    // the middle of the arrangement.
-    const fresh = items.filter(item => !used.has(taskOrderKey(item)));
-    // Pin stays a "keep at top" action after the user has dragged. Relative
-    // order inside each group is the saved drag order. Callers that lay pins
-    // out per folder pass hoistPinned: false so a pinned row stays inside it.
-    const ordered = [...fresh, ...placed];
-    if (options?.hoistPinned === false) return ordered;
-    const pins = ordered.filter(item => item.pinned);
-    const rest = ordered.filter(item => !item.pinned);
-    return [...pins, ...rest];
-}
-
-/** Move `key` to the first of `siblings`, or, when unpinning, to just after the
- * siblings that stay pinned. Keys outside the sibling set are left where they are. */
-export function placeTaskOrderKeyAmong(
-    order: string[],
-    key: string,
-    pinned: boolean,
-    siblings: ReadonlySet<string>,
-    pinnedSiblings: ReadonlySet<string>,
-): string[] {
-    if (!siblings.has(key)) return order;
-    const without = order.filter(item => item !== key);
-    let insertAt = without.findIndex(item => siblings.has(item));
-    if (insertAt < 0) return order;
-    if (!pinned) {
-        let cursor = insertAt;
-        while (cursor < without.length && siblings.has(without[cursor]) && pinnedSiblings.has(without[cursor])) cursor += 1;
-        insertAt = cursor;
-    }
-    return [...without.slice(0, insertAt), key, ...without.slice(insertAt)];
-}
-
-/** Pull these keys to the front, keeping their relative order. */
-export function moveTaskKeysToFront(order: string[], keys: readonly string[]): string[] {
-    if (!keys.length) return order;
-    const moving = new Set(keys);
-    const seen = new Set<string>();
-    const block: string[] = [];
-    for (const key of order) {
-        if (!moving.has(key) || seen.has(key)) continue;
-        seen.add(key);
-        block.push(key);
-    }
-    for (const key of keys) {
-        if (seen.has(key)) continue;
-        seen.add(key);
-        block.push(key);
-    }
-    if (!block.length) return order;
-    return [...block, ...order.filter(key => !moving.has(key))];
-}
-
-/** Move a pinned row to the front of a saved order, or an unpinned row to just after the pins. */
-export function placeTaskOrderKey(order: string[], key: string, pinned: boolean, pinnedKeys: ReadonlySet<string>): string[] {
-    const without = order.filter(item => item !== key);
-    if (pinned) return [key, ...without];
-    let insertAt = 0;
-    while (insertAt < without.length && pinnedKeys.has(without[insertAt])) insertAt += 1;
-    return [...without.slice(0, insertAt), key, ...without.slice(insertAt)];
-}
-
-/** Move fromKey to toKey inside the visible sequence, leaving hidden rows where they are.
- * Dragging downward lands after the target; dragging upward lands before it. */
-export function reorderTaskList(order: string[], visibleKeys: string[], fromKey: string, toKey: string): string[] {
-    const base = order.length ? [...order] : [];
-    const known = new Set(base);
-    for (const key of visibleKeys) {
-        if (!known.has(key)) {
-            known.add(key);
-            base.push(key);
-        }
-    }
-    const visibleSet = new Set(visibleKeys);
-    const currentVisible = base.filter(key => visibleSet.has(key));
-    const fromVis = currentVisible.indexOf(fromKey);
-    const toVis = currentVisible.indexOf(toKey);
-    if (fromVis < 0 || toVis < 0 || fromVis === toVis) return base;
-    const nextVisible = currentVisible.slice();
-    const [moved] = nextVisible.splice(fromVis, 1);
-    nextVisible.splice(toVis, 0, moved);
-    const queue = [...nextVisible];
-    return base.map(key => (visibleSet.has(key) ? queue.shift() || key : key));
-}
-
-/** Move a whole working-directory block with the same before/after rule as one row.
- * `fromBlock` and `toBlock` are visible order keys. Hidden rows stay in place. */
-export function reorderTaskBlocks(
-    order: string[],
-    visibleKeys: string[],
-    fromBlock: readonly string[],
-    toBlock: readonly string[],
-): string[] {
-    if (!fromBlock.length || !toBlock.length) return order.length ? [...order] : [];
-    const base = order.length ? [...order] : [];
-    const known = new Set(base);
-    for (const key of visibleKeys) {
-        if (!known.has(key)) {
-            known.add(key);
-            base.push(key);
-        }
-    }
-    const visibleSet = new Set(visibleKeys);
-    const currentVisible = base.filter(key => visibleSet.has(key));
-    const fromIndex = currentVisible.indexOf(fromBlock[0]);
-    const toIndex = currentVisible.indexOf(toBlock[0]);
-    if (fromIndex < 0 || toIndex < 0 || fromIndex === toIndex) return base;
-    const present = new Set(currentVisible);
-    const moving = new Set(fromBlock);
-    const rest = currentVisible.filter(key => !moving.has(key));
-    const placeBefore = fromIndex > toIndex;
-    const anchor = placeBefore ? toBlock[0] : toBlock[toBlock.length - 1];
-    let index = rest.indexOf(anchor);
-    if (index < 0) return base;
-    if (!placeBefore) index += 1;
-    const nextVisible = [
-        ...rest.slice(0, index),
-        ...fromBlock.filter(key => present.has(key)),
-        ...rest.slice(index),
-    ];
-    const queue = [...nextVisible];
-    return base.map(key => (visibleSet.has(key) ? queue.shift() || key : key));
 }
 
 /** Status filters offered above the task list. 'shared' is tag-driven, the
@@ -1477,76 +1339,24 @@ const writeRecentTaskFolderCollapsed = (collapsed: boolean) => {
     }
 };
 
-function orderTasksInsideWorkdir<T extends WorkdirLayoutTask>(tasks: T[], saved: ReadonlySet<string> | null): T[] {
-    const fresh = (task: T) => !!saved && saved.size > 0 && !saved.has(taskOrderKey(task));
-    // Pinned rows lead. A task created after the saved order leads its own band.
-    const rank = (task: T) => (task.pinned ? 0 : 2) + (fresh(task) ? 0 : 1);
-    return tasks
-        .map((task, index) => ({ task, index, rank: rank(task) }))
-        .sort((a, b) => a.rank - b.rank || a.index - b.index)
-        .map(item => item.task);
-}
-
-/** Put each directory's tasks back into one block at the member that decides
- * the folder's place. A pinned member, or a task created after the saved
- * order, does not drag the folder up. */
-function coalesceWorkdirTasks<T extends WorkdirLayoutTask>(tasks: T[], saved: ReadonlySet<string>): T[] {
-    const identities = tasks.map(task => taskWorkingDirectoryIdentity(task));
-    const counts = new Map<string, number>();
-    for (const identity of identities) {
-        if (identity) counts.set(identity.key, (counts.get(identity.key) || 0) + 1);
-    }
-    const members = new Map<string, T[]>();
-    tasks.forEach((task, index) => {
-        const identity = identities[index];
-        if (!identity || (counts.get(identity.key) || 0) < 2) return;
-        const list = members.get(identity.key);
-        if (list) list.push(task);
-        else members.set(identity.key, [task]);
-    });
-    const anchorKey = new Map<string, string>();
-    for (const [dir, list] of members) {
-        const known = list.filter(task => saved.has(taskOrderKey(task)));
-        const pool = known.length ? known : list;
-        const anchor = pool.find(task => !task.pinned) || pool[0];
-        anchorKey.set(dir, taskOrderKey(anchor));
-    }
-    const emitted = new Set<string>();
-    const coalesced: T[] = [];
-    tasks.forEach((task, index) => {
-        const identity = identities[index];
-        if (!identity || (counts.get(identity.key) || 0) < 2) {
-            coalesced.push(task);
-            return;
-        }
-        if (emitted.has(identity.key)) return;
-        if (taskOrderKey(task) !== anchorKey.get(identity.key)) return;
-        emitted.add(identity.key);
-        coalesced.push(...(members.get(identity.key) || []));
-    });
-    for (const [dir, list] of members) {
-        if (!emitted.has(dir)) coalesced.push(...list);
-    }
-    return coalesced;
-}
-
 /** Group a category, then lift pins. A pinned task inside a directory folder
  * stays there. A pinned folder shares the top band with pinned tasks that are
- * not in a folder. When `savedOrder` is set, a new task does not drag its folder
- * up with it; the folder stays on the member the user already placed. */
+ * not in a folder. Rows otherwise keep the caller's newest-finish order, and a
+ * pinned task leads its own directory so the pin is visible inside the folder. */
 export function layoutWorkdirEntries<T extends WorkdirLayoutTask>(
     tasks: T[],
     kind: TaskListFolderKind,
     pinnedFolderKeys: ReadonlySet<string>,
-    savedOrder?: readonly string[],
 ): TaskWorkdirEntry<T>[] {
-    const saved = savedOrder && savedOrder.length ? new Set(savedOrder) : null;
-    const grouped = groupTasksByWorkingDirectory(saved ? coalesceWorkdirTasks(tasks, saved) : tasks);
+    const grouped = groupTasksByWorkingDirectory(tasks);
     const ordered = grouped.map(entry => {
         if (entry.kind !== 'folder') return entry;
+        // Stable partition: pinned rows lead, everything else keeps its order.
+        const pinned = entry.folder.tasks.filter(task => task.pinned);
+        const rest = entry.folder.tasks.filter(task => !task.pinned);
         return {
             ...entry,
-            folder: { ...entry.folder, tasks: orderTasksInsideWorkdir(entry.folder.tasks, saved) },
+            folder: { ...entry.folder, tasks: [...pinned, ...rest] },
         };
     });
     const topPinned = (entry: TaskWorkdirEntry<T>) => entry.kind === 'folder'
@@ -1554,22 +1364,13 @@ export function layoutWorkdirEntries<T extends WorkdirLayoutTask>(
         : !!entry.task.pinned;
     const pins = ordered.filter(topPinned);
     if (!pins.length) return ordered;
-    return [...pins, ...ordered.filter(entry => !topPinned(entry))];
-}
-
-/** Flat task keys in the order the sidebar actually shows. */
-export function flattenLayoutTaskKeys<T extends WorkdirLayoutTask>(
-    tasks: T[],
-    folderOrder: readonly TaskListFolderKind[],
-    archivedKeys: ReadonlySet<string> | undefined,
-    pinnedFolderKeys: ReadonlySet<string>,
-    savedOrder?: readonly string[],
-): string[] {
-    return groupTasksIntoFolders(tasks, folderOrder, archivedKeys).flatMap(folder => (
-        layoutWorkdirEntries(folder.tasks, folder.kind, pinnedFolderKeys, savedOrder).flatMap(entry => (
-            entry.kind === 'folder' ? entry.folder.tasks.map(task => taskOrderKey(task)) : [taskOrderKey(entry.task)]
-        ))
-    ));
+    // A pinned directory folder leads the top band (pinning it must move the
+    // whole directory up); pinned tasks follow in newest-finish order.
+    return [
+        ...pins.filter(entry => entry.kind === 'folder'),
+        ...pins.filter(entry => entry.kind === 'task'),
+        ...ordered.filter(entry => !topPinned(entry)),
+    ];
 }
 
 export function taskWorkdirFolderLabel(
@@ -1607,51 +1408,8 @@ export function writeCollapsedWorkdirFolders(keys: ReadonlySet<string>) {
 }
 
 export const TASK_WORKDIR_PIN_STORAGE_KEY = 'maclaw.sidebar-task-workdir-pins.v1';
-export const TASK_WORKDIR_PIN_RESTORE_STORAGE_KEY = 'maclaw.sidebar-task-workdir-pin-restore.v1';
-
-type WorkdirPinRestore = { before: string[]; after: string[] };
-
-function taskOrderKeysFrom(value: unknown): string[] | null {
-    if (!Array.isArray(value)) return null;
-    return value.filter((key): key is string => typeof key === 'string');
-}
-
-function sameTaskOrder(left: readonly string[], right: readonly string[]): boolean {
-    if (left.length !== right.length) return false;
-    for (let i = 0; i < left.length; i += 1) {
-        if (left[i] !== right[i]) return false;
-    }
-    return true;
-}
-
-function readWorkdirPinRestore(): Record<string, WorkdirPinRestore> {
-    if (typeof localStorage === 'undefined') return {};
-    try {
-        const parsed = JSON.parse(localStorage.getItem(TASK_WORKDIR_PIN_RESTORE_STORAGE_KEY) || '{}');
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-        const restore: Record<string, WorkdirPinRestore> = {};
-        for (const [scope, entry] of Object.entries(parsed as Record<string, unknown>)) {
-            if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
-            const record = entry as { before?: unknown; after?: unknown };
-            const before = taskOrderKeysFrom(record.before);
-            const after = taskOrderKeysFrom(record.after);
-            if (!before || !after) continue;
-            restore[scope] = { before, after };
-        }
-        return restore;
-    } catch {
-        return {};
-    }
-}
-
-function writeWorkdirPinRestore(value: Record<string, WorkdirPinRestore>) {
-    try {
-        if (!Object.keys(value).length) localStorage.removeItem(TASK_WORKDIR_PIN_RESTORE_STORAGE_KEY);
-        else localStorage.setItem(TASK_WORKDIR_PIN_RESTORE_STORAGE_KEY, JSON.stringify(value));
-    } catch {
-        // Private mode or a full quota should not block unpin.
-    }
-}
+/** Retired with the manual row order; kept only so the mount cleanup can drop it. */
+const TASK_WORKDIR_PIN_RESTORE_STORAGE_KEY = 'maclaw.sidebar-task-workdir-pin-restore.v1';
 
 export function readPinnedWorkdirFolders(): Set<string> {
     if (typeof localStorage === 'undefined') return new Set();
@@ -3160,7 +2918,9 @@ export const SidebarTaskManagement = ({
     // cloud-workspace task rows remain part of the shared task list. The cloud
     // marker and task identity must stay visible even when project-management
     // actions are disabled for this surface.
-    const [taskListOrder, setTaskListOrder] = useState<string[]>(readTaskListOrder);
+    // The list is always newest-finish first, so a manual row order saved by an
+    // older build is retired on mount instead of silently surviving.
+    useEffect(() => { clearLegacyTaskListOrder(); }, []);
     const [collapsedTaskFolders, setCollapsedTaskFolders] = useState<ReadonlySet<TaskListFolderKind>>(readCollapsedTaskFolders);
     const [collapsedWorkdirFolders, setCollapsedWorkdirFolders] = useState<ReadonlySet<string>>(readCollapsedWorkdirFolders);
     // A remote machine must not inherit folders this computer has collapsed.
@@ -3308,22 +3068,19 @@ export const SidebarTaskManagement = ({
         });
     }, [tasks, suppressedTaskKeys]);
     const visibleTasks = useMemo(
-        // The default sort is newest run first; the backend's recency order is
-        // not used. Opening a task writes no memory entry, so a click does not
-        // move the row — only a real run's writes do. Pin is applied after
-        // directory folders are formed, so a pinned task inside a folder does
-        // not pull that folder to the top.
-        () => applyTaskListOrder(
-            sortTaskManagementItems(
-                (remote.selected
-                    ? remote.tasks
-                    : visibleTaskRows(tasks).filter(task => !suppressedTaskKeys.has(taskOrderKey(task)))),
-                { pin: false },
-            ),
-            remote.selected ? [] : taskListOrder,
-            { hoistPinned: false },
+        // The only row order is newest finish first: `last_activity` is the
+        // last turn that finished, ended or was aborted (creation stands in for
+        // a task that never ran). The backend's recency order is not used, and
+        // opening a task writes no memory entry, so a click never moves a row.
+        // Pin is applied after directory folders are formed, so a pinned task
+        // inside a folder does not pull that folder to the top.
+        () => sortTaskManagementItems(
+            (remote.selected
+                ? remote.tasks
+                : visibleTaskRows(tasks).filter(task => !suppressedTaskKeys.has(taskOrderKey(task)))),
+            { pin: false },
         ),
-        [tasks, taskListOrder, suppressedTaskKeys, remote.selected, remote.tasks],
+        [tasks, suppressedTaskKeys, remote.selected, remote.tasks],
     );
     // A pure agent loop run leaves no running snapshot on the durable row
     // (has_output stays true from earlier runs), so while the assistant panel
@@ -3538,9 +3295,9 @@ export const SidebarTaskManagement = ({
     const taskFolders = useMemo(
         () => groupTasksIntoFolders(filteredTasks, taskFolderOrder, listArchiveKeys).map(folder => ({
             ...folder,
-            entries: layoutWorkdirEntries(folder.tasks, folder.kind, remote.selected ? new Set<string>() : pinnedWorkdirFolders, remote.selected ? [] : taskListOrder),
+            entries: layoutWorkdirEntries(folder.tasks, folder.kind, remote.selected ? new Set<string>() : pinnedWorkdirFolders),
         })),
-        [filteredTasks, listArchiveKeys, pinnedWorkdirFolders, remote.selected, taskFolderOrder, taskListOrder],
+        [filteredTasks, listArchiveKeys, pinnedWorkdirFolders, remote.selected, taskFolderOrder],
     );
     const workdirGroupIdByTaskKey = useMemo(() => {
         const map = new Map<string, string>();
@@ -3947,57 +3704,9 @@ export const SidebarTaskManagement = ({
             }}
         />
     );
-    const taskDragKeyRef = useRef<string | null>(null);
-    const taskDragFolderRef = useRef<TaskListFolderKind | null>(null);
-    const taskDragPinnedRef = useRef<boolean | null>(null);
-    const taskDragEntryPinnedRef = useRef<boolean | null>(null);
     const workdirContextClickRef = useRef(false);
-    const taskDropTargetRef = useRef<HTMLElement | null>(null);
     const folderDragKindRef = useRef<TaskListFolderKind | null>(null);
     const folderDidDragRef = useRef(false);
-    // Set once a row drag starts, so the click that follows a drop does not open a task.
-    const taskRowDidDragRef = useRef(false);
-    const taskDragFromControlRef = useRef(false);
-    const clearTaskDropMarks = () => {
-        taskDropTargetRef.current?.removeAttribute('data-task-drop-target');
-        taskDropTargetRef.current = null;
-    };
-    const markTaskDropTarget = (row: HTMLElement) => {
-        if (taskDropTargetRef.current === row && row.hasAttribute('data-task-drop-target')) return;
-        taskDropTargetRef.current?.removeAttribute('data-task-drop-target');
-        row.setAttribute('data-task-drop-target', 'true');
-        taskDropTargetRef.current = row;
-    };
-    const entryPinned = (proj: TaskManagementItem) => {
-        const group = workdirGroupIdByTaskKey.get(taskOrderKey(proj)) || '';
-        if (group) return pinnedWorkdirFolders.has(group);
-        return !!proj.pinned;
-    };
-    const rememberTaskDrag = (proj: TaskManagementItem) => {
-        taskDragKeyRef.current = taskOrderKey(proj);
-        taskDragFolderRef.current = taskListFolderKind(proj, archivedTaskKeys);
-        taskDragPinnedRef.current = !!proj.pinned;
-        taskDragEntryPinnedRef.current = entryPinned(proj);
-    };
-    const forgetTaskDrag = () => {
-        taskDragKeyRef.current = null;
-        taskDragFolderRef.current = null;
-        taskDragPinnedRef.current = null;
-        taskDragEntryPinnedRef.current = null;
-    };
-    // A highlighted row must be a drop that commitTaskDrag will keep.
-    // Cross-folder and pin-boundary drops are rejected there, so they must
-    // not advertise a target while the pointer is still moving.
-    const canDropTaskOn = (target: TaskManagementItem) => {
-        if (!taskDragKeyRef.current || taskDragKeyRef.current === taskOrderKey(target)) return false;
-        if (taskDragFolderRef.current !== taskListFolderKind(target, archivedTaskKeys)) return false;
-        const fromGroup = workdirGroupIdByTaskKey.get(taskDragKeyRef.current) || '';
-        const toGroup = workdirGroupIdByTaskKey.get(taskOrderKey(target)) || '';
-        // Inside one directory folder the task's own pin is the boundary.
-        // Outside it, the folder pin and a standalone task pin share one boundary.
-        if (fromGroup && fromGroup === toGroup) return taskDragPinnedRef.current === !!target.pinned;
-        return taskDragEntryPinnedRef.current === entryPinned(target);
-    };
     const folderDropTargetRef = useRef<HTMLElement | null>(null);
     const clearFolderDropMarks = () => {
         folderDropTargetRef.current?.removeAttribute('data-folder-drop-target');
@@ -4018,99 +3727,6 @@ export const SidebarTaskManagement = ({
             return next;
         });
     };
-    const commitTaskDrag = (fromKey: string, toKey: string) => {
-        if (remoteRef.current.selected) return;
-        if (!fromKey || fromKey === toKey) return;
-        const fromTask = filteredTasks.find(task => taskOrderKey(task) === fromKey);
-        const toTask = filteredTasks.find(task => taskOrderKey(task) === toKey);
-        // Pinned rows stay above the rest, so a drop across that boundary
-        // would snap back. Ignore it instead of saving an order that cannot stick.
-        if (!fromTask || !toTask) return;
-        const fromGroup = workdirGroupIdByTaskKey.get(fromKey) || '';
-        const toGroup = workdirGroupIdByTaskKey.get(toKey) || '';
-        const sameDirectory = !!fromGroup && fromGroup === toGroup;
-        if (sameDirectory) {
-            if (!!fromTask.pinned !== !!toTask.pinned) return;
-        } else if (entryPinned(fromTask) !== entryPinned(toTask)) return;
-        // A drop cannot change a task's folder. Session and coding rows stay
-        // in the folder their tags decide, so a cross-folder drop is ignored.
-        if (taskListFolderKind(fromTask, archivedTaskKeys) !== taskListFolderKind(toTask, archivedTaskKeys)) return;
-        const visibleKeys = filteredTasks.map(taskOrderKey);
-        // Seed from the order on screen, including pins inside a directory folder.
-        // A fresh task then stays in that folder instead of becoming its anchor.
-        const visualKeys = flattenLayoutTaskKeys(visibleTasks, taskFolderOrder, archivedTaskKeys, pinnedWorkdirFolders, taskListOrder);
-        const visibleKeySet = new Set(visibleKeys);
-        const blockFor = (key: string) => {
-            const groupId = workdirGroupIdByTaskKey.get(key) || '';
-            if (!groupId) return [key];
-            // Screen order, so the block starts on the row the user is dragging.
-            const block = visualKeys.filter(item => visibleKeySet.has(item) && (workdirGroupIdByTaskKey.get(item) || '') === groupId);
-            return block.length ? block : [key];
-        };
-        setTaskListOrder(prev => {
-            const seen = new Set(visualKeys);
-            const seeded = [...visualKeys, ...prev.filter(key => !seen.has(key))];
-            // A directory folder is one block. Moving any of its rows past
-            // another row moves the whole folder, so the drop does not snap back.
-            const next = fromGroup && fromGroup === toGroup
-                ? reorderTaskList(seeded, visibleKeys, fromKey, toKey)
-                : reorderTaskBlocks(seeded, visibleKeys, blockFor(fromKey), blockFor(toKey));
-            writeTaskListOrder(next);
-            return next;
-        });
-    };
-    const topLevelPinnedKeys = (except: string) => {
-        const counts = new Map<string, number>();
-        const metas = visibleTasks.map(task => {
-            const folderKind = taskListFolderKind(task, archivedTaskKeys);
-            const directoryKey = taskWorkingDirectoryIdentity(task)?.key || '';
-            const scope = directoryKey ? taskWorkdirCollapseKey(folderKind, directoryKey) : '';
-            return { task, scope };
-        });
-        for (const meta of metas) {
-            if (meta.scope) counts.set(meta.scope, (counts.get(meta.scope) || 0) + 1);
-        }
-        const keys = new Set<string>();
-        for (const meta of metas) {
-            const itemKey = taskOrderKey(meta.task);
-            if (itemKey === except) continue;
-            const inFolder = !!meta.scope && (counts.get(meta.scope) || 0) >= 2;
-            // A pin inside a folder is not a top-level pin. A pinned folder is.
-            if (inFolder) {
-                if (pinnedWorkdirFolders.has(meta.scope)) keys.add(itemKey);
-            } else if (meta.task.pinned) keys.add(itemKey);
-        }
-        return keys;
-    };
-    const placePinnedTaskOrder = (key: string, pinned: boolean) => {
-        if (!key) return;
-        setTaskListOrder(prev => {
-            if (!prev.length) return prev;
-            const next = placeTaskOrderKey(prev, key, pinned, topLevelPinnedKeys(key));
-            writeTaskListOrder(next);
-            return next;
-        });
-    };
-    const directoryTaskKeys = (kind: TaskListFolderKind, directoryKey: string) => visibleTasks
-        .filter(task => taskListFolderKind(task, archivedTaskKeys) === kind && taskWorkingDirectoryIdentity(task)?.key === directoryKey)
-        .map(taskOrderKey);
-    const placePinnedTaskInsideFolder = (key: string, pinned: boolean, siblingKeys: string[]) => {
-        if (!key) return;
-        setTaskListOrder(prev => {
-            if (!prev.length) return prev;
-            const siblings = new Set(siblingKeys);
-            const pinnedSiblings = new Set<string>();
-            for (const sibling of siblingKeys) {
-                if (sibling === key) continue;
-                const task = tasks.find(item => taskOrderKey(item) === sibling);
-                if (task?.pinned) pinnedSiblings.add(sibling);
-            }
-            const next = placeTaskOrderKeyAmong(prev, key, pinned, siblings, pinnedSiblings);
-            if (next === prev) return prev;
-            writeTaskListOrder(next);
-            return next;
-        });
-    };
     const pinWorkdirFolder = (kind: TaskListFolderKind, directoryKey: string) => {
         if (remoteRef.current.selected) {
             setWorkdirContextMenu(null);
@@ -4118,6 +3734,8 @@ export const SidebarTaskManagement = ({
         }
         const scope = taskWorkdirCollapseKey(kind, directoryKey);
         const willPin = !pinnedWorkdirFolders.has(scope);
+        // Pin only lifts the folder into the top band. Rows keep their
+        // newest-finish order, so pinning never freezes the list.
         setPinnedWorkdirFolders(prev => {
             const next = new Set(prev);
             if (willPin) next.add(scope);
@@ -4126,33 +3744,6 @@ export const SidebarTaskManagement = ({
             return next;
         });
         setWorkdirContextMenu(null);
-        const block = directoryTaskKeys(kind, directoryKey);
-        if (!willPin) {
-            const restores = readWorkdirPinRestore();
-            const snapshot = restores[scope];
-            delete restores[scope];
-            writeWorkdirPinRestore(restores);
-            // Pin moved this block to the front. Put that order back only when
-            // nothing has been dragged since, so a later drag is kept.
-            if (!snapshot || !sameTaskOrder(taskListOrder, snapshot.after)) return;
-            setTaskListOrder(snapshot.before);
-            writeTaskListOrder(snapshot.before);
-            return;
-        }
-        if (!block.length) return;
-        setTaskListOrder(prev => {
-            // Start from the list on screen. Appending tasks that are not in
-            // the saved order would drop a newly created row to the bottom.
-            const screen = flattenLayoutTaskKeys(visibleTasks, taskFolderOrder, archivedTaskKeys, pinnedWorkdirFolders, prev);
-            const known = new Set(screen);
-            const seeded = [...screen, ...prev.filter(key => !known.has(key))];
-            const next = moveTaskKeysToFront(seeded, block);
-            const restores = readWorkdirPinRestore();
-            restores[scope] = { before: prev, after: next };
-            writeWorkdirPinRestore(restores);
-            writeTaskListOrder(next);
-            return next;
-        });
     };
     // One bar for first ListTasks and Hub restore. Unfiltered emptiness so an
     // empty status chip is not a full-list load, and "No tasks" cannot flash
@@ -6735,7 +6326,7 @@ export const SidebarTaskManagement = ({
                 aria-controls={`task-folder-items-${folder.kind}`}
                 title={folderTitle}
                 onDragStart={e => {
-                    if (!folderCanDrag || taskDragKeyRef.current || folder.kind === 'recent') { e.preventDefault(); return; }
+                    if (!folderCanDrag || folder.kind === 'recent') { e.preventDefault(); return; }
                     e.stopPropagation();
                     folderDidDragRef.current = true;
                     folderDragKindRef.current = folder.kind;
@@ -6947,14 +6538,13 @@ export const SidebarTaskManagement = ({
             };
             const taskActionsLabel = textForLang(lang, 'Task actions', '任务操作', '任務操作');
             return <div key={proj.id || proj.project_path} data-task-kind={taskIconKind} data-pure-coding={pureCoding ? 'true' : 'false'} data-status={durableKind === 'idle' ? undefined : durableKind} data-testid="sidebar-task-row" data-active={isActive ? 'true' : 'false'} data-open={isOpen ? 'true' : 'false'} data-task-path={proj.project_path} data-task-order-key={orderKey} style={recentOrder == null ? undefined : { order: recentOrder }}>
-                <div className={`sidebar-task-row${isActive ? ' is-active' : ''}${isOpen ? ' is-open' : ''}${isBusy ? ' is-busy' : ''}`} role="button" tabIndex={isBusy ? -1 : 0} draggable={!isBusy && !remote.selected && folder.kind !== 'recent'} onMouseDown={e => { taskDragFromControlRef.current = !!(e.target as HTMLElement | null)?.closest('button, a, input, textarea'); }} onDragStart={e => { if (isBusy || taskDragFromControlRef.current || folder.kind === 'recent') { e.preventDefault(); return; } taskRowDidDragRef.current = true; rememberTaskDrag(proj); const key = taskDragKeyRef.current || ''; if (e.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', key); } }} onDragEnd={() => { forgetTaskDrag(); taskDragFromControlRef.current = false; clearTaskDropMarks(); window.setTimeout(() => { taskRowDidDragRef.current = false; }, 0); }} onDragOver={e => { if (folder.kind === 'recent' || !canDropTaskOn(proj)) return; e.preventDefault(); if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'; markTaskDropTarget(e.currentTarget); }} onDrop={e => { if (folder.kind === 'recent' || !canDropTaskOn(proj)) return; e.preventDefault(); const fromKey = taskDragKeyRef.current; forgetTaskDrag(); clearTaskDropMarks(); if (fromKey) commitTaskDrag(fromKey, taskOrderKey(proj)); }} onDragLeave={e => { if (e.currentTarget.contains(e.relatedTarget as Node | null)) return; if (taskDropTargetRef.current === e.currentTarget) taskDropTargetRef.current = null; e.currentTarget.removeAttribute('data-task-drop-target'); }} onClick={(e) => { if (e.detail > 1 || taskRowDidDragRef.current) return; handleTaskRowClick(proj); }} onDoubleClick={() => { void handleTaskDoubleClick(proj); }} onKeyDown={e => { if (isBusy || (e.key !== 'Enter' && e.key !== ' ')) return; if ((e.target as HTMLElement | null)?.closest('input, textarea, select, button')) return; e.preventDefault(); if (remote.selected) { void handleTaskDoubleClick(proj); return; } if (isTaskInstanceOpen(proj)) { activateTask?.(proj.project_path, proj); return; } void handleTaskDoubleClick(proj); }} onContextMenu={e => { e.preventDefault(); e.stopPropagation(); const rect = e.clientX === 0 && e.clientY === 0 ? e.currentTarget.getBoundingClientRect() : null; openTaskMenuAt(rect ? rect.left : e.clientX, rect ? rect.bottom : e.clientY); }} style={rowStyle} title={joinHoverLines(taskTitleText, rowPathHint, statusHover, codingBadge, createdAtLabel, identitySubtitle, remote.selected ? textForLang(lang, 'Click to open.', '单击打开', '單擊開啟') : textForLang(lang, 'Click to open. Drag to reorder.', '单击打开，拖动排序', '單擊開啟，拖動排序'))} aria-current={isActive ? 'true' : undefined}>
+                <div className={`sidebar-task-row${isActive ? ' is-active' : ''}${isOpen ? ' is-open' : ''}${isBusy ? ' is-busy' : ''}`} role="button" tabIndex={isBusy ? -1 : 0} onClick={(e) => { if (e.detail > 1) return; handleTaskRowClick(proj); }} onDoubleClick={() => { void handleTaskDoubleClick(proj); }} onKeyDown={e => { if (isBusy || (e.key !== 'Enter' && e.key !== ' ')) return; if ((e.target as HTMLElement | null)?.closest('input, textarea, select, button')) return; e.preventDefault(); if (remote.selected) { void handleTaskDoubleClick(proj); return; } if (isTaskInstanceOpen(proj)) { activateTask?.(proj.project_path, proj); return; } void handleTaskDoubleClick(proj); }} onContextMenu={e => { e.preventDefault(); e.stopPropagation(); const rect = e.clientX === 0 && e.clientY === 0 ? e.currentTarget.getBoundingClientRect() : null; openTaskMenuAt(rect ? rect.left : e.clientX, rect ? rect.bottom : e.clientY); }} style={rowStyle} title={joinHoverLines(taskTitleText, rowPathHint, statusHover, codingBadge, createdAtLabel, identitySubtitle, textForLang(lang, 'Click to open.', '单击打开', '單擊開啟'))} aria-current={isActive ? 'true' : undefined}>
                     <TaskStatusMark kind={statusKind} label={statusMarkLabel} />
                     {/* The band's place mark says WHERE the task runs. Every row on
                         this path is a local task — a cloud-workspace task still runs
                         on this machine (its 云端 storage badge lives under the title);
                         the cloud outline in the band belongs only to cloud-agent rows. */}
                     {folder.kind === 'recent' ? <TaskPlaceIcon place="local" lang={lang} /> : null}
-                    {remote.selected || folder.kind === 'recent' ? null : <span className="stsm-drag-handle-wrap"><span role="button" className="stsm-drag-handle" data-testid="task-drag-handle" aria-label={textForLang(lang, 'Drag to reorder', '拖动调整顺序', '拖動調整順序')} title={textForLang(lang, 'Drag to reorder', '拖动调整顺序', '拖動調整順序')} onClick={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()} onMouseDown={e => { taskDragFromControlRef.current = false; e.stopPropagation(); }} onDragStart={e => { e.stopPropagation(); taskRowDidDragRef.current = true; rememberTaskDrag(proj); const key = taskDragKeyRef.current || ''; if (e.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', key); } }} onDragEnd={() => { forgetTaskDrag(); clearTaskDropMarks(); window.setTimeout(() => { taskRowDidDragRef.current = false; }, 0); }}>⋮⋮</span></span>}
                     <span className="stsm-row-body">
                         {(workflowStatus || codingBadge || proj.pinned || shareFromLabel || shareReadOnlyLabel) && (
                             <span className="stsm-badge-row">
@@ -7937,20 +7527,9 @@ export const SidebarTaskManagement = ({
                         if (gate.operate) await gate.pinTask(projectPath, pinned);
                         return;
                     }
+                    // The row lifts into its band on the next render: the pin flag
+                    // is the only ordering input, the rest stays newest-finish first.
                     await pinTask(projectPath, pinned);
-                    const key = menu.orderKey || taskOrderKey({
-                        project_path: menu.projectPath,
-                        name: menu.name,
-                        tags: menu.tags,
-                        working_dir: menu.workingDir,
-                    });
-                    const scope = workdirGroupIdByTaskKey.get(key) || '';
-                    const parsed = /^(session|coding|archive):(.*)$/.exec(scope);
-                    if (parsed) {
-                        placePinnedTaskInsideFolder(key, pinned, directoryTaskKeys(parsed[1] as TaskListFolderKind, parsed[2]));
-                        return;
-                    }
-                    placePinnedTaskOrder(key, pinned);
                 },
                 confirmRemoveTask,
                 refreshTasks,
