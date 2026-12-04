@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
 	"github.com/RapidAI/CodeClaw/corelib/agentservice"
 )
 
@@ -57,6 +58,13 @@ func desktopLongJobDeliveredOutcome(runID string, msg agentservice.Message) stri
 	}
 	outcome, why := desktopRunOutcome(runID, &msg)
 	if fin, ok := desktopComposeRunFinish(runID, msg, outcome, why); ok {
+		// The composition can raise a takeover for this run. This path runs
+		// AFTER the receipt was written, so no receipt is left to carry it:
+		// take the flags for this run and drop them, rather than leaving
+		// them for an unrelated later turn — a stale flag would hand the
+		// desktop over there.
+		scope := desktopOwner(agentruntime.Scope{TenantID: msg.TenantID, UserID: msg.UserID, InstanceID: msg.InstanceID, RunID: runID})
+		takeDesktopTurn(scope.TenantID, scope.UserID, scope.InstanceID, runID)
 		if sentence := strings.TrimSpace(fin.Sentence()); sentence != "" {
 			return sentence
 		}

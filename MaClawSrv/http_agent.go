@@ -718,6 +718,18 @@ func desktopAsyncHooks(svc *agentservice.Service, tenantID, userID, instanceID, 
 		}
 		// Exactly one result per task, on success and on failure.
 		msg = desktopEnsureReceipt(agentruntime.Scope{TenantID: tenantID, UserID: userID, InstanceID: instanceID}, run, msg, err, handoff, noDesktop)
+		// A person-blocker escalation raises its takeover WHILE the receipt
+		// is being composed, so the drain above had already run. Take the
+		// flags this run raised now: they belong to this run and must not
+		// stay behind for the next one, and the reply that carries the
+		// takeover needs the wall's picture on it.
+		if escalated, escalatedAttention := takeDesktopTurn(tenantID, userID, instanceID, desktopRunID(run)); escalatedAttention != "" {
+			handoff = handoff || escalated
+			attention = escalatedAttention
+			if msg != nil && run != nil && !noDesktop {
+				desktopAttachHandoffShot(msg, run.ID)
+			}
+		}
 		if perr := persistDesktopReceipt(svc, run, msg); perr != nil {
 			log.Printf("[desktop-receipt] run persist failed: %v", perr)
 			storeDesktopTurnFailure(run, perr)

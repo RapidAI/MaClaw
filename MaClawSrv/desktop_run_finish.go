@@ -40,6 +40,12 @@ type desktopRunFinish struct {
 	// clear it by itself. The receipt says so, and the run carries the
 	// takeover flags.
 	Handoff bool
+	// AskQuestion and AskTakeover carry the escalation's question out of
+	// this function. The composer holds a COPY of the message, so metadata
+	// written on that copy never reaches the row the client reads; the
+	// finish record is the only channel that leaves here.
+	AskQuestion string
+	AskTakeover bool
 }
 
 type desktopRunFact struct {
@@ -433,6 +439,12 @@ func desktopComposeRunFinish(runID string, msg agentservice.Message, outcome, wh
 				fin.Handoff = true
 				fin.Next = "ask_user"
 				fin.Detail = pb.Detail
+				// The question leaves on the finish record: msg here is a
+				// copy, so the ask written on it would stop in this
+				// function and the client would never learn that this
+				// turn needs a person.
+				fin.AskQuestion = pb.Question
+				fin.AskTakeover = true
 				desktopPersonBlockerApplyAsk(&msg, pb)
 			}
 		}

@@ -2052,6 +2052,13 @@ func desktopTaskOutcomeMetadata(runID string, msg agentservice.Message) map[stri
 				out["send_to_user_kind"] = "ask"
 			}
 		}
+		// A person-blocker escalation raised its question while this
+		// finish was being composed. It reaches the client as the same
+		// structured ask the ask_user tool produces, so the takeover
+		// button is rendered from the bit instead of guessed from text.
+		for key, value := range desktopEscalationAskMetadata(fin) {
+			out[key] = value
+		}
 		if out["send_to_user_kind"] == "" {
 			out["send_to_user_kind"] = "report"
 		}
