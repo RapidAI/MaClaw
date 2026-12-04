@@ -9871,6 +9871,8 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                                         controlling: text.androidControlling,
                                         back: text.androidBack,
                                         home: text.androidHome,
+                                        expand: text.expandScreen,
+                                        restore: text.restoreScreen,
                                     }}
                                 />
                             ) : selectedAndroid ? (

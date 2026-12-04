@@ -3398,6 +3398,9 @@ export function WatchDesktopBot(arg1:string,arg2:number):Promise<{novnc_url:stri
 export function WakeDesktopBot(arg1:string,arg2:number):Promise<{novnc_url:string,direct_url?:string,user_control:boolean,input_granted?:boolean,attention_reason?:string,scan_reason?:string,scan_direction?:string,desktop_mode?:string,desktop_state?:string,desktop_type?:string,code?:string}>;
 export function DesktopBotDesktopFrame(arg1:string):Promise<{desktop_state?:string,desktop_type?:string,device_name?:string,orientation_name?:string,width?:number,height?:number,image_base64?:string,mime?:string}>;
 export function DesktopBotAndroidInput(arg1:string,arg2:{[key:string]:any}):Promise<{[key:string]:any}>;
+export function DesktopBotIOSSimulatorFrame(arg1:string):Promise<{desktop_state?:string,desktop_type?:string,device_name?:string,orientation_name?:string,width?:number,height?:number,image_base64?:string,mime?:string}>;
+export function DesktopBotIOSSimulatorInput(arg1:string,arg2:{[key:string]:any}):Promise<{[key:string]:any}>;
+export function GetDesktopEnvStatus():Promise<{enabled:boolean,status:string,hub_url?:string,default_hub?:string,account?:string,node_id?:string,online:boolean,occupied:boolean,holder?:string,queue:number,mode:string,os:string,edition?:string,sessions:number,error?:string,frame_url?:string,gap?:string,session_user?:string,session_id?:string,attach_mode?:string,queue_reason?:string,sim_ready:boolean,sim_reason?:string}>;
 
 export function GetDesktopBotScreen(arg1:string):Promise<{novnc_url:string,direct_url?:string,user_control:boolean,attention_reason?:string,desktop_mode:string}>;
 

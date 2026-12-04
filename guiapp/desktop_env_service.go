@@ -43,6 +43,11 @@ type DesktopEnvStatus struct {
 	SessionID   string `json:"session_id,omitempty"`
 	AttachMode  string `json:"attach_mode,omitempty"`
 	QueueReason string `json:"queue_reason,omitempty"`
+	// SimReady and SimReason carry the iOS-Simulator readiness hint the GUI
+	// shows before it opens a simulator screen. The detection is not wired up
+	// yet, so they stay false/empty and the GUI falls back to its own wording.
+	SimReady   bool   `json:"sim_ready"`
+	SimReason  string `json:"sim_reason,omitempty"`
 }
 
 type desktopEnvPrefs struct {
