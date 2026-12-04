@@ -4,8 +4,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
-	"strings"
 	"testing"
 
 	"github.com/RapidAI/CodeClaw/corelib"
@@ -44,15 +42,7 @@ func TestOpenGoPluginUserDirCreatesMissingUserRoot(t *testing.T) {
 	if revealed == nil {
 		t.Fatal("expected the reveal command to be captured")
 	}
-	if runtime.GOOS == "windows" {
-		line := ""
-		if revealed.SysProcAttr != nil {
-			line = revealed.SysProcAttr.CmdLine
-		}
-		if !strings.Contains(line, user) {
-			t.Fatalf("CmdLine %q does not reveal %q", line, user)
-		}
-	}
+	assertRevealCommandLine(t, revealed, user)
 	info, err := os.Stat(user)
 	if err != nil || !info.IsDir() {
 		t.Fatalf("user root after open: stat=%v err=%v", info, err)
