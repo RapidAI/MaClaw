@@ -48,32 +48,31 @@ function simulatorLine(lang: string, status: DesktopEnvStatus): string {
             : ` ${tailText(lang, 'Screenshot only; this simctl cannot inject gestures.', '只能截屏；当前 simctl 不能注入手势。')}`;
         return `${tailText(lang, 'iOS Simulator', 'iOS 模拟器')} ${name}${gesture}`.trim();
     }
-    return simulatorReasonText(lang, status.simulator_reason);
+    return simulatorReasonText(lang, status.simulator_reason || '');
 }
 
-function simulatorReasonText(lang: string, reason: string | undefined): string {
-    const r = (reason || '').trim();
-    switch (r) {
+function simulatorReasonText(lang: string, reason: string): string {
+    switch ((reason || '').trim()) {
         case '':
             return tailText(lang, 'iOS Simulator status is unavailable', '还没有 iOS 模拟器状态');
         case 'iOS Simulator is only available on macOS':
-            return tailText(lang, r, 'iOS 模拟器只在 macOS 上可用');
+            return tailText(lang, reason, 'iOS 模拟器只在 macOS 上可用');
         case 'Xcode command line tools are missing (xcrun simctl)':
-            return tailText(lang, r, '缺少 Xcode 命令行工具（xcrun simctl）');
+            return tailText(lang, reason, '缺少 Xcode 命令行工具（xcrun simctl）');
         case 'cannot list booted iOS Simulators':
-            return tailText(lang, r, '无法列出已启动的 iOS 模拟器');
+            return tailText(lang, reason, '无法列出已启动的 iOS 模拟器');
         case 'no booted iOS Simulator; start one in Simulator.app':
-            return tailText(lang, r, '没有已启动的 iOS 模拟器；请先在 Simulator.app 中启动');
+            return tailText(lang, reason, '没有已启动的 iOS 模拟器；请先在 Simulator.app 中启动');
         case 'choose a booted iOS Simulator':
-            return tailText(lang, r, '请选择一台已启动的 iOS 模拟器');
+            return tailText(lang, reason, '请选择一台已启动的 iOS 模拟器');
         case 'Screenshot only; this simctl cannot inject gestures.':
-            return tailText(lang, r, '只能截屏；当前 simctl 不能注入手势。');
+            return tailText(lang, reason, '只能截屏；当前 simctl 不能注入手势。');
         default:
-            if (r.startsWith('no booted iOS Simulator; start one in Simulator.app:')) {
-                const names = r.slice('no booted iOS Simulator; start one in Simulator.app:'.length).trim();
+            if ((reason || '').startsWith('no booted iOS Simulator; start one in Simulator.app:')) {
+                const names = reason.slice('no booted iOS Simulator; start one in Simulator.app:'.length).trim();
                 return `${tailText(lang, 'no booted iOS Simulator; start one in Simulator.app', '没有已启动的 iOS 模拟器；请先在 Simulator.app 中启动')}: ${names}`;
             }
-            return r;
+            return reason || '';
     }
 }
 

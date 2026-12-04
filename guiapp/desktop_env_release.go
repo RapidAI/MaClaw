@@ -1,9 +1,11 @@
-// Desktop-environment gap helper.
+// Reconstructed helpers for the desktop-environment service.
 //
-// releaseBot/releaseAll were reconstructed here after the wails3 merge lost
-// them; the original implementation has since returned to
-// desktop_env_runtime.go (with stronger nil-lock guards), so those two
-// duplicates were removed. Only desktopEnvGap remains unique to this file.
+// The file that originally defined desktopEnvGap was an untracked working-tree
+// file on wails3-migration and was lost when that branch was merged into main
+// (git stash does not keep untracked files), so the guiapp package stopped
+// compiling. This function restores the call site in desktop_env_service.go.
+// releaseBot and releaseAll now live in desktop_env_runtime.go.
+// If the original implementation returns, delete this file.
 package guiapp
 
 import (

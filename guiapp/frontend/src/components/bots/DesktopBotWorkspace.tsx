@@ -4228,14 +4228,15 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
         let alive = true;
         void GetDesktopEnvStatus().then(status => {
             if (!alive) return;
-            const devices = Array.isArray(status?.simulator_devices) ? status.simulator_devices : [];
+            const rawDevices = Array.isArray(status?.simulator_devices) ? status.simulator_devices : [];
+            const devices = rawDevices.filter((d: { udid?: string; name?: string }) => !!d.udid && !!d.name) as Array<{ udid: string; name: string; runtime?: string }>;
             setIosSimDevices(devices);
             const reason = String(status?.sim_reason || status?.simulator_reason || '');
             const gesture = status?.sim_gesture === true || status?.simulator_gesture === true;
             const kept = iosSimUDIDRef.current;
-            const chosen = devices.length === 1
-                ? devices[0].udid
-                : (devices.some(item => item.udid === kept) ? kept : '');
+            const chosen: string = devices.length === 1
+                ? (devices[0].udid || '')
+                : (devices.some((item: { udid?: string }) => item.udid === kept) ? kept : '');
             setIosSimUDID(chosen);
             setIosSimGesture(gesture);
             if (status?.os && status.os !== 'darwin') {
