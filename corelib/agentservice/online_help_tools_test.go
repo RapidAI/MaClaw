@@ -276,6 +276,80 @@ func TestOnlineHelpReadsOnlyTheSourceMirror(t *testing.T) {
 	})
 }
 
+func TestOnlineHelpReadsTheDocsMirrorWithoutAWorkspace(t *testing.T) {
+	root := t.TempDir()
+	workspace := filepath.Join(root, "workspace")
+	source := filepath.Join(root, OnlineHelpMirrorDirName)
+	docs := filepath.Join(root, OnlineHelpDocsDirName)
+	for _, dir := range []string{workspace, filepath.Join(source, ".git"), filepath.Join(docs, ".git"), filepath.Join(docs, "guide")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(source, "main.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(docs, "faq.md"), []byte("DOCS_TOKEN faq\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(docs, "guide", "usage.md"), []byte("USAGE_TOKEN\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// The deployed symptom: the run carries the instance runtime directory
+	// but no workspace. The read-only tools must still be exposed and must
+	// resolve against the mirrors, not the (missing) workspace.
+	help := onlineHelpTestCallbacks("")
+	help.instance.RuntimeDir = root
+
+	names := onlineHelpToolNameSet(help.BuildTools("文档里怎么配置模型？"))
+	for _, name := range []string{"knowledge_search", "read_file", "list_directory", "ripgrep", "Glob"} {
+		if !names[name] {
+			t.Fatalf("empty workspace dropped %s: %v", name, names)
+		}
+	}
+	if names["bash"] || names["write_file"] || names["edit_file"] || names["ssh"] {
+		t.Fatalf("read-only profile leaked a write tool: %v", names)
+	}
+
+	docsRead := help.ExecuteToolStructured("read_file", onlineHelpToolArgs(t, map[string]any{"path": "help-docs/faq.md"}))
+	if docsRead.Outcome != agent.ToolExecutionOutcomeOK || !strings.Contains(docsRead.Result, "DOCS_TOKEN") {
+		t.Fatalf("docs read = %+v", docsRead)
+	}
+	nested := help.ExecuteToolStructured("read_file", onlineHelpToolArgs(t, map[string]any{"path": "help-docs/guide/usage.md"}))
+	if nested.Outcome != agent.ToolExecutionOutcomeOK || !strings.Contains(nested.Result, "USAGE_TOKEN") {
+		t.Fatalf("nested docs read = %+v", nested)
+	}
+	absolute := help.ExecuteToolStructured("read_file", onlineHelpToolArgs(t, map[string]any{"path": filepath.Join(docs, "faq.md")}))
+	if absolute.Outcome != agent.ToolExecutionOutcomeOK || !strings.Contains(absolute.Result, "DOCS_TOKEN") {
+		t.Fatalf("absolute docs read = %+v", absolute)
+	}
+	sourceRead := help.ExecuteToolStructured("read_file", onlineHelpToolArgs(t, map[string]any{"path": "main.go"}))
+	if sourceRead.Outcome != agent.ToolExecutionOutcomeOK || !strings.Contains(sourceRead.Result, "package main") {
+		t.Fatalf("source read = %+v", sourceRead)
+	}
+	listed := help.ExecuteToolStructured("list_directory", onlineHelpToolArgs(t, map[string]any{"path": "help-docs"}))
+	if listed.Outcome != agent.ToolExecutionOutcomeOK || !strings.Contains(listed.Result, "faq.md") || !strings.Contains(listed.Result, "guide") {
+		t.Fatalf("docs list = %+v", listed)
+	}
+
+	leaked := help.ExecuteToolStructured("read_file", onlineHelpToolArgs(t, map[string]any{"path": filepath.Join(workspace, "secret.txt")}))
+	if leaked.Outcome != agent.ToolExecutionOutcomeError {
+		t.Fatalf("workspace read = %+v", leaked)
+	}
+	escaped := help.ExecuteToolStructured("read_file", onlineHelpToolArgs(t, map[string]any{"path": "help-docs/../workspace/secret.txt"}))
+	if escaped.Outcome != agent.ToolExecutionOutcomeError {
+		t.Fatalf("docs escape read = %+v", escaped)
+	}
+	outside := filepath.Join(root, "outside.txt")
+	if err := os.WriteFile(outside, []byte("OUTSIDE_TOKEN\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	free := help.ExecuteToolStructured("read_file", onlineHelpToolArgs(t, map[string]any{"path": outside}))
+	if free.Outcome != agent.ToolExecutionOutcomeError || strings.Contains(free.Result, "OUTSIDE_TOKEN") {
+		t.Fatalf("outside read = %+v", free)
+	}
+}
+
 func TestOnlineHelpPromptStatesTheCustomerBoundary(t *testing.T) {
 	t.Setenv(agent.PromptProfileEnvKey, "full")
 	root := t.TempDir()
@@ -305,8 +379,17 @@ func TestOnlineHelpPromptStatesTheCustomerBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 	ready := help.BuildSystemPrompt("继续", true)
-	if !strings.Contains(ready, "你是 MaClaw 客服 MaClaw Help") || strings.Contains(ready, "当前源码镜像还没有发布") {
-		t.Fatal("published mirror still says the source has not been read")
+	if !strings.Contains(ready, "你是 MaClaw 客服 MaClaw Help") ||
+		strings.Contains(ready, "当前源码镜像还没有发布") ||
+		!strings.Contains(ready, "当前文档镜像还没有发布") {
+		t.Fatal("a published source mirror must not hide the unpublished docs mirror")
+	}
+	if err := os.MkdirAll(filepath.Join(root, OnlineHelpDocsDirName, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	both := help.BuildSystemPrompt("继续", true)
+	if strings.Contains(both, "当前源码镜像还没有发布") || strings.Contains(both, "当前文档镜像还没有发布") {
+		t.Fatal("published mirrors still report an unread tree")
 	}
 	plain := onlineHelpTestCallbacks(workspace)
 	plain.instance.Metadata = map[string]string{"ve_employee_id": "emp-001"}

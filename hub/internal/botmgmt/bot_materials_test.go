@@ -290,6 +290,19 @@ func TestMaterialUploadLimitIsTeamWide(t *testing.T) {
 	}); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("low limit accepted: %v", err)
 	}
+	// The person may confirm an oversize file: it goes past the team limit
+	// but never past the transport ceiling.
+	up, err = svc.UploadMaterialChunk(ctx, "t1", "alice", "bot_a", MaterialChunk{
+		UploadID: "up-limit2", Name: "c.txt", Offset: 0, Total: 201 << 20, Data: []byte("a"), AllowOversize: true,
+	})
+	if err != nil || up.Received != 1 {
+		t.Fatalf("confirmed oversize %+v %v", up, err)
+	}
+	if _, err := svc.UploadMaterialChunk(ctx, "t1", "alice", "bot_a", MaterialChunk{
+		UploadID: "up-limit3", Name: "d.txt", Offset: 0, Total: desktop.UploadHardMax + 1, Data: []byte("a"), AllowOversize: true,
+	}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("confirmed past the ceiling: %v", err)
+	}
 	// The setting is per owner.
 	if mb, err := svc.MaterialUploadMaxMB(ctx, "t1", "bob"); err != nil || mb != desktop.UploadDefaultMB {
 		t.Fatalf("other owner limit %d %v", mb, err)

@@ -12,17 +12,20 @@ export const MATERIAL_MAX_BYTES = 200 * 1024 * 1024;
 // The team setting is expressed in MB and bounded on the Hub; these mirror
 // desktop.UploadMinMB / desktop.UploadDefaultMB.
 export const MATERIAL_MIN_MB = 200;
-export const MATERIAL_HARD_MAX_MB = 1024;
+export const MATERIAL_SETTING_MAX_MB = 1024;
+// A person may confirm sending a file above the team setting; the transport
+// still refuses anything above this ceiling (desktop.UploadHardMax).
+export const MATERIAL_HARD_MAX_MB = 2048;
 export const MATERIAL_HARD_MAX_BYTES = MATERIAL_HARD_MAX_MB * 1024 * 1024;
 export const MATERIAL_CHUNK_BYTES = 4 * 1024 * 1024;
 const BLOCK_HEAD = '[素材]';
 
 // materialLimitBytes turns the Hub's MB value into the byte cap this client
-// enforces, clamped to the supported range.
+// enforces, clamped to the supported setting range.
 export function materialLimitBytes(maxMB: number): number {
     const mb = Math.round(Number(maxMB));
     if (!Number.isFinite(mb) || mb < MATERIAL_MIN_MB) return MATERIAL_MAX_BYTES;
-    return Math.min(mb, MATERIAL_HARD_MAX_MB) * 1024 * 1024;
+    return Math.min(mb, MATERIAL_SETTING_MAX_MB) * 1024 * 1024;
 }
 
 export type MaterialStatus = 'uploading' | 'done' | 'error';
@@ -43,7 +46,7 @@ export interface MaterialChunkReply {
     path?: string;
 }
 
-export type MaterialChunkUploader = (botId: string, uploadId: string, name: string, offset: number, total: number, dataBase64: string) => Promise<MaterialChunkReply | null>;
+export type MaterialChunkUploader = (botId: string, uploadId: string, name: string, offset: number, total: number, dataBase64: string, allowOversize?: boolean) => Promise<MaterialChunkReply | null>;
 
 export function materialUploadId(): string {
     const random = Math.random().toString(36).slice(2, 10);
@@ -81,6 +84,7 @@ export async function uploadMaterial(
     chunkBytes = MATERIAL_CHUNK_BYTES,
     alive?: () => boolean,
     maxBytes = MATERIAL_MAX_BYTES,
+    allowOversize = false,
 ): Promise<string> {
     const total = file.size;
     if (total <= 0) throw new Error('empty');
@@ -96,7 +100,7 @@ export async function uploadMaterial(
         for (;;) {
             if (alive && !alive()) throw new Error('cancelled');
             try {
-                reply = await upload(botId, uploadId, file.name, offset, total, data);
+                reply = await upload(botId, uploadId, file.name, offset, total, data, allowOversize);
                 break;
             } catch (error) {
                 const message = String((error as Error)?.message || error);
@@ -161,11 +165,9 @@ export function materialFileName(path: string): string {
 }
 
 export function formatMaterialSize(bytes: number): string {
-    if (bytes >= 1024 * 1024 * 1024) {
-        const gb = bytes / (1024 * 1024 * 1024);
-        return `${Number.isInteger(gb) ? gb : gb.toFixed(1)} GB`;
-    }
-    if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+    const scaled = (value: number, unit: string) => `${Number.isInteger(value) ? value : value.toFixed(1)} ${unit}`;
+    if (bytes >= 1024 * 1024 * 1024) return scaled(bytes / (1024 * 1024 * 1024), 'GB');
+    if (bytes >= 1024 * 1024) return scaled(bytes / (1024 * 1024), 'MB');
     if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
     return `${bytes} B`;
 }

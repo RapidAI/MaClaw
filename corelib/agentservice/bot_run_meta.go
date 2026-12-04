@@ -18,7 +18,7 @@ func stampBotRunIdentity(run *Run, meta map[string]string, content string) {
 	if run.Metadata == nil {
 		run.Metadata = map[string]string{}
 	}
-	for _, key := range []string{"bot_id", "bot_phase", "bot_origin", "bot_desktop", "schedule_task", "long_job_id", "long_job_outcome", "long_job_watch", "source_run_id", "commitment_id"} {
+	for _, key := range []string{"bot_id", "bot_phase", "bot_origin", "bot_desktop", "schedule_task", "long_job_id", "long_job_outcome", "long_job_watch", "source_run_id", "commitment_id", "control_input"} {
 		if strings.TrimSpace(run.Metadata[key]) != "" {
 			continue
 		}
@@ -33,7 +33,12 @@ func stampBotRunIdentity(run *Run, meta map[string]string, content string) {
 	if meta != nil {
 		task = clipBotTask(meta[botTaskMetaKey])
 	}
-	if task == "" {
+	if task == "" && !controlInputMeta(meta) {
+		// A machine-injected control instruction (the long-job outcome brief,
+		// the watch sweep, the self-continuation) is not the person's words:
+		// deriving the title from it leaked the instruction itself into task
+		// lists and result quotes (2026-12-05, the 完成汇报 brief showing as a
+		// 「…」 quote above the bot's reply).
 		task = clipBotTask(content)
 	}
 	if task != "" {
@@ -61,4 +66,17 @@ func clipBotTask(content string) string {
 		return content
 	}
 	return string(runes[:botTaskRunes]) + "…"
+}
+
+// controlInputMeta reports whether the input was machine-injected control
+// text rather than something the person (or a teammate bot) actually said.
+func controlInputMeta(meta map[string]string) bool {
+	if meta == nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(meta["control_input"])) {
+	case "1", "true", "yes":
+		return true
+	}
+	return false
 }

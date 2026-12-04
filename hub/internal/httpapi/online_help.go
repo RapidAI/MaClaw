@@ -558,6 +558,7 @@ func mergeOnlineHelpLiveState(ctx context.Context, svc *botmgmt.Service, tenantI
 		return
 	}
 	view["sync_pending"] = live.SyncPending
+	mergeOnlineHelpDocState(live, view)
 	if live.OK {
 		view["mirror_ready"] = true
 		// A background sync that finished after the last admin action also
@@ -578,6 +579,28 @@ func mergeOnlineHelpLiveState(ctx context.Context, svc *botmgmt.Service, tenantI
 	}
 	if !live.SyncPending && strings.TrimSpace(live.LastError) != "" {
 		view["last_error"] = live.LastError
+	}
+}
+
+// mergeOnlineHelpDocState overlays the documentation mirror. It publishes
+// independently from the source tree, so its failure must not be reported as
+// a source failure (and vice versa).
+func mergeOnlineHelpDocState(live botmgmt.HelpSyncState, view map[string]any) {
+	view["doc_mirror_ready"] = live.DocMirrorReady
+	view["doc_kept_previous_tree"] = live.DocKeptPreviousTree
+	if live.DocOK {
+		view["doc_last_error"] = ""
+		view["doc_kept_previous_tree"] = false
+		if syncedAt := strings.TrimSpace(live.DocLastSyncAt); syncedAt != "" {
+			view["doc_last_sync_at"] = syncedAt
+		}
+		if revision := strings.TrimSpace(live.DocLastSuccessRevision); revision != "" {
+			view["doc_last_success_revision"] = revision
+		}
+		return
+	}
+	if !live.SyncPending && strings.TrimSpace(live.DocLastError) != "" {
+		view["doc_last_error"] = live.DocLastError
 	}
 }
 
@@ -728,7 +751,8 @@ func PutOnlineHelpAdminHandler(system store.SystemSettingsRepository, sender veM
 				message = botmgmt.SrvRejectionMessage(err)
 			}
 		}
-		writeJSON(w, http.StatusOK, onlineHelpView(r.Context(), scoped, settings, ready, message, onlineHelpToolsReady(r.Context(), system, botTenantID(r), ready)))
+		view := onlineHelpView(r.Context(), scoped, settings, ready, message, onlineHelpToolsReady(r.Context(), system, botTenantID(r), ready))
+		writeJSON(w, http.StatusOK, view)
 	}
 }
 

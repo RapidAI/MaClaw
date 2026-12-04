@@ -148,7 +148,7 @@ func localTaskTool() agentruntime.ToolDefinition {
 				"step_ids":                map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "retry_steps: step ids such as T5, 5, or 步骤 5. A get_task steps list keeps failed, unfinished, and blocked steps. A JSON array string is accepted."},
 				"cursor":                  map[string]any{"type": "integer", "description": "read_log: next_cursor from the previous page. Omit on the first page."},
 				"expected_status_version": map[string]any{"type": "integer", "description": "send_command or retry_steps: status_version from get_task. A mismatch does not run."},
-				"dry_run":                 map[string]any{"type": "boolean", "description": "send_command or retry_steps: preview only, and do not start the round. send_command confirms the task; a missing task is task_not_found. retry_steps also confirms the named steps; a missing step, or an empty step list, is step_not_found."},
+				"dry_run":                 map[string]any{"type": "boolean", "description": "send_command, retry_steps, or stop_task: preview only, and do not start or stop. send_command confirms the task; a missing task is task_not_found. retry_steps also confirms the named steps; a missing step, or an empty step list, is step_not_found. stop_task confirms the task and does not stop it. create_task rejects dry_run. 1, \"1\", and yes count as true; any other value that is not a clear false still previews."},
 			},
 		},
 	}

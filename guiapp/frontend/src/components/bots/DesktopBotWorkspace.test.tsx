@@ -94,6 +94,7 @@ const claimCross = vi.hoisted(() => vi.fn(async (_botId?: string, _noteId?: stri
 const armCross = vi.hoisted(() => vi.fn(async (_botId?: string, _noteId?: string) => undefined));
 const approveCross = vi.hoisted(() => vi.fn(async (_botId?: string, _noteId?: string) => undefined));
 const rejectCross = vi.hoisted(() => vi.fn(async (_botId?: string, _noteId?: string) => undefined));
+const uploadMaterialChunk = vi.hoisted(() => vi.fn(async (_botId?: string, _uploadId?: string, _name?: string, _offset?: number, total?: number, _data?: string, _allowOversize?: boolean) => ({ received: Number(total || 0), done: true, path: '~/素材/bot_1/demo.png' })));
 // 跟进路由（1b132e0d 起）：默认没有接管者，走正常发送链；测试可覆写。
 const routeFollowUp = vi.hoisted(() => vi.fn(async (_botId?: string, _content?: string): Promise<{ routed: boolean; to_bot?: string; ask?: string } | null> => null));
 const writeAck = vi.hoisted(() => vi.fn(async (_ctx?: { kind?: string }): Promise<string> => ''));
@@ -225,8 +226,9 @@ vi.mock('../../../wailsjs/go/main/App', () => ({
     // The workspace reads the upload limit on mount and the permission
     // dialog writes it back. A mock without them fails the whole file:
     // the first missing export throws on every test.
-    GetBotUploadLimit: async () => 200,
+    GetBotUploadLimit: async () => 1024,
     SetBotUploadLimit: async (mb: number) => mb,
+    UploadDesktopBotMaterialChunk: (...args: unknown[]) => uploadMaterialChunk(...args as [string, string, string, number, number, string, boolean]),
     RouteDesktopBotFollowUp: (botId: string, content: string) => routeFollowUp(botId, content),
     GetDesktopProxyMode: async () => ({ mode: 'smart', locked: false }),
     SaveDesktopProxyMode: async (mode: string) => ({ mode: mode || 'smart', locked: false }),
@@ -234,7 +236,6 @@ vi.mock('../../../wailsjs/go/main/App', () => ({
     ResetDesktopComputer: (force: boolean, kind?: string) => resetDesktopComputer(force, kind),
     RestartDesktopComputer: async () => ({ busy: false }),
     LogFrontendDiagnostic: async () => undefined,
-    UploadDesktopBotMaterialChunk: async (_botId: string, _uploadId: string, _name: string, _offset: number, total: number) => ({ received: total, done: true, path: '~/素材/bot_1/demo.png' }),
     // Voice input (composer mic) and the voice settings tab. ASR reports not
     // ready so the mic button stays inert; readback is a no-op.
     DiarizeAndTranscribeAudioBase64: async () => [],
@@ -431,6 +432,8 @@ beforeEach(() => {
     approveCross.mockResolvedValue(undefined);
     rejectCross.mockReset();
     rejectCross.mockResolvedValue(undefined);
+    uploadMaterialChunk.mockReset();
+    uploadMaterialChunk.mockImplementation(async (_botId?: string, _uploadId?: string, _name?: string, _offset?: number, total?: number) => ({ received: Number(total || 0), done: true, path: '~/素材/bot_1/demo.png' }));
     routeFollowUp.mockReset();
     routeFollowUp.mockResolvedValue(null);
     writeAck.mockReset();
@@ -1300,6 +1303,26 @@ describe('DesktopBotWorkspace', () => {
         openRow('bot_2');
         await waitFor(() => expect((screen.getByTestId('desktop-bot-command') as HTMLTextAreaElement).value).toBe('日报自己的'));
         expect(screen.queryByText('录屏2026.mov')).toBeNull();
+    });
+
+    it('asks before sending a file over the upload limit and sends it after confirm', async () => {
+        listBots.mockResolvedValue([{ id: 'bot_1', title: '值班', description: '', instance_id: 'inst_1' }]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        await screen.findByTestId('desktop-bot-bot_1');
+        const row = screen.getByTestId('desktop-bot-bot_1');
+        const open = row.querySelector('button.desktop-bot-workspace__open');
+        if (!open) throw new Error('missing row button');
+        fireEvent.click(open);
+        await screen.findByTestId('desktop-bot-attach-input');
+        // 1.5 GB: above the 1 GB team limit, below the 2 GB transport ceiling.
+        const file = new File(['x'], 'big.mp4', { type: 'video/mp4' });
+        Object.defineProperty(file, 'size', { value: 1500 * 1024 * 1024 });
+        fireEvent.change(screen.getByTestId('desktop-bot-attach-input'), { target: { files: [file] } });
+        expect(await screen.findByText(/超过当前的上传上限/)).toBeTruthy();
+        expect(uploadMaterialChunk).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByText('仍然发送'));
+        await waitFor(() => expect(uploadMaterialChunk).toHaveBeenCalled());
+        expect(uploadMaterialChunk.mock.calls[0][6]).toBe(true);
     });
 
     it('lets a person take over an idle bot while another bot is using its own desktop', async () => {

@@ -3,7 +3,7 @@ import { DesktopBotOptionChips } from './DesktopBotOptionChips';
 import { DesktopBotInquiryCard, askUserAllowsMultiple } from './DesktopBotInquiryCard';
 import { DesktopBotOnboardingCard } from './DesktopBotOnboardingCard';
 import { DesktopBotMaterialChips, DesktopBotMaterialStrip } from './DesktopBotMaterialStrip';
-import { MATERIAL_MAX_BYTES, materialLimitBytes, materialTooLarge, materialUploadId, splitMaterials, uploadMaterial, withMaterials, type MaterialItem } from './desktopBotMaterials';
+import { MATERIAL_HARD_MAX_BYTES, MATERIAL_MAX_BYTES, formatMaterialSize, materialLimitBytes, materialUploadId, splitMaterials, uploadMaterial, withMaterials, type MaterialItem } from './desktopBotMaterials';
 import { createPortal } from 'react-dom';
 import { Z } from '../ui/zIndex';
 import { useDialog } from '../CustomDialog';
@@ -1688,6 +1688,10 @@ function copy(lang: string) {
             restoreScreen: 'Restore',
             connectingDesktop: 'Starting the desktop…',
             composerHint: 'Enter to send, Shift+Enter for a new line, ↑↓ for history.',
+            materialOversizeTitle: 'Send over the upload limit?',
+            materialOversizeAsk: (limit: string, files: string) => `These files are larger than the ${limit} upload limit:\n\n${files}\n\nSend anyway?`,
+            materialOversizeSend: 'Send anyway',
+            materialOversizeCancel: 'Cancel',
             resizeList: 'Resize MBot list',
             resizeListHint: 'Drag to resize. Double-click to reset.',
             moveIdentity: 'Drag to move. Click to open the desktop.',
@@ -1791,6 +1795,8 @@ ${command}`,
             androidControlling: 'Controlling',
             androidBack: 'Back',
             androidHome: 'Home',
+            androidKeyboard: 'Keyboard input',
+            androidKeyboardError: 'Input did not reach the device',
             settingsTabDesktop: 'Desktops',
             settingsTabLocal: 'This computer',
             settingsTabTools: 'MCP & skills',
@@ -2027,6 +2033,10 @@ ${command}`,
             restoreScreen: '恢復',
             connectingDesktop: '正在連接桌面…',
             composerHint: 'Enter 傳送，Shift+Enter 換行，↑↓ 翻看歷史。',
+            materialOversizeTitle: '超過上傳上限，仍要傳送？',
+            materialOversizeAsk: (limit: string, files: string) => `這些檔案超過目前的上傳上限（${limit}）：\n\n${files}\n\n仍要傳送嗎？`,
+            materialOversizeSend: '仍然傳送',
+            materialOversizeCancel: '取消',
             resizeList: '調整 MBot 列表寬度',
             resizeListHint: '拖動調整寬度，雙擊恢復預設。',
             moveIdentity: '拖動可移動。點擊打開桌面。',
@@ -2130,6 +2140,8 @@ ${command}`,
             androidControlling: '控制中',
             androidBack: '返回',
             androidHome: '主頁',
+            androidKeyboard: '鍵盤輸入',
+            androidKeyboardError: '輸入沒有送到裝置',
             settingsTabDesktop: '桌面',
             settingsTabLocal: '本地訪問',
             settingsTabTools: 'MCP 與技能',
@@ -2281,6 +2293,8 @@ ${command}`,
         androidControlling: '控制中',
         androidBack: '返回',
         androidHome: '主页',
+        androidKeyboard: '键盘输入',
+        androidKeyboardError: '输入没有送达设备',
         status: '状态',
         created: '创建时间',
         credits: '可用 Credits',
@@ -2371,6 +2385,10 @@ ${command}`,
         restoreScreen: '恢复',
         connectingDesktop: '正在连接桌面…',
         composerHint: 'Enter 发送，Shift+Enter 换行，↑↓ 翻看历史。',
+        materialOversizeTitle: '超过上传上限，仍要发送？',
+        materialOversizeAsk: (limit: string, files: string) => `这些文件超过当前的上传上限（${limit}）：\n\n${files}\n\n仍要发送吗？`,
+        materialOversizeSend: '仍然发送',
+        materialOversizeCancel: '取消',
         resizeList: '调整 MBot 列表宽度',
         resizeListHint: '拖动调整宽度，双击恢复默认。',
         moveIdentity: '拖动可移动。点击打开桌面。',
@@ -3715,10 +3733,18 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
     const [materialMaxBytes, setMaterialMaxBytes] = useState(MATERIAL_MAX_BYTES);
     const materialMaxBytesRef = useRef(MATERIAL_MAX_BYTES);
     materialMaxBytesRef.current = materialMaxBytes;
+    // Only a Hub that answered the limit can accept a confirmed oversize
+    // send; with the fallback the old Hub would refuse it after the upload.
+    const materialLimitKnownRef = useRef(false);
     useEffect(() => {
         let live = true;
+        materialLimitKnownRef.current = false;
         GetBotUploadLimit()
-            .then(mb => { if (live) setMaterialMaxBytes(materialLimitBytes(mb)); })
+            .then(mb => {
+                if (!live) return;
+                materialLimitKnownRef.current = true;
+                setMaterialMaxBytes(materialLimitBytes(mb));
+            })
             .catch(() => { /* older hub: keep the 200 MB fallback */ });
         return () => { live = false; };
     }, [userId]);
@@ -3732,18 +3758,27 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
             return { ...current, [botId]: next };
         });
     }, []);
-    const attachMaterials = useCallback((botId: string, files: File[]) => {
-        if (desktopModeOf(botsRef.current.find(item => item.id === botId)?.desktopMode) === 'none') return;
+    const addMaterialError = useCallback((botId: string, file: File, error: string) => {
+        const item: MaterialItem = { id: materialUploadId(), name: file.name || 'file', size: file.size, sent: 0, status: 'error', error };
+        setMaterialsByBot(current => ({ ...current, [botId]: [...(current[botId] || []), item] }));
+    }, []);
+    const beginMaterialUploads = useCallback((botId: string, files: File[], allowOversize: boolean) => {
+        const maxBytes = allowOversize ? MATERIAL_HARD_MAX_BYTES : materialMaxBytesRef.current;
         for (const file of files) {
             const id = materialUploadId();
             const item: MaterialItem = { id, name: file.name || 'file', size: file.size, sent: 0, status: 'uploading' };
-            if (materialTooLarge(file.size, materialMaxBytesRef.current) || file.size <= 0) {
-                item.status = 'error';
-                item.error = file.size <= 0 ? 'empty' : 'too_large';
-            }
             setMaterialsByBot(current => ({ ...current, [botId]: [...(current[botId] || []), item] }));
-            if (item.status === 'error') continue;
-            void uploadMaterial(file, botId, async (bot, uploadId, name, offset, total, data) => await UploadDesktopBotMaterialChunk(bot, uploadId, name, offset, total, data), sent => patchMaterial(botId, id, { sent }), id, undefined, () => !materialStop.current.has(id), materialMaxBytesRef.current)
+            void uploadMaterial(
+                file,
+                botId,
+                async (bot, uploadId, name, offset, total, data, oversize) => await UploadDesktopBotMaterialChunk(bot, uploadId, name, offset, total, data, !!oversize),
+                sent => patchMaterial(botId, id, { sent }),
+                id,
+                undefined,
+                () => !materialStop.current.has(id),
+                maxBytes,
+                allowOversize,
+            )
                 .then(path => {
                     if (materialStop.current.has(id)) return;
                     patchMaterial(botId, id, { status: 'done', path, sent: file.size });
@@ -3756,6 +3791,39 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                 });
         }
     }, [patchMaterial]);
+    const attachMaterials = useCallback((botId: string, files: File[]) => {
+        if (desktopModeOf(botsRef.current.find(item => item.id === botId)?.desktopMode) === 'none') return;
+        const limit = materialMaxBytesRef.current;
+        const accepted: File[] = [];
+        const oversize: File[] = [];
+        for (const file of files) {
+            if (file.size <= 0) {
+                addMaterialError(botId, file, 'empty');
+                continue;
+            }
+            if (file.size > MATERIAL_HARD_MAX_BYTES) {
+                // Past the transport ceiling: confirmation cannot help, so
+                // the chip names that absolute number.
+                addMaterialError(botId, file, 'too_large_max');
+                continue;
+            }
+            if (file.size > limit) {
+                if (materialLimitKnownRef.current) oversize.push(file);
+                else addMaterialError(botId, file, 'too_large'); // old hub really refuses it
+                continue;
+            }
+            accepted.push(file);
+        }
+        if (accepted.length > 0) beginMaterialUploads(botId, accepted, false);
+        if (oversize.length === 0) return;
+        const t = copy(langRef.current);
+        const limitLabel = formatMaterialSize(limit);
+        const list = oversize.map(file => `${file.name || 'file'} (${formatMaterialSize(file.size)})`).join('\n');
+        void showConfirm(t.materialOversizeAsk(limitLabel, list), t.materialOversizeTitle, {
+            confirmText: t.materialOversizeSend,
+            cancelText: t.materialOversizeCancel,
+        }).then(ok => { if (ok) beginMaterialUploads(botId, oversize, true); });
+    }, [addMaterialError, beginMaterialUploads, showConfirm]);
     // Seq is the process-wide hold generation. A snapshot older than the last
     // applied event must not put a finished schedule back on the keyboard.
     const busySeqRef = useRef(0);
@@ -7797,14 +7865,14 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                 running_task: job, status: step ? { current_step: step } : undefined,
                 recent: recentChat(ownerId, botId),
             });
-            // A message sent while another run of this bot is live is first
-            // decided (fold into it, change it, stop it, or a separate job);
-            // its one first line then says which (rule 3), so the ordinary
-            // accept line is held back until that decision.
             // Hub's list is asked while the local probe is still in flight:
             // both answers are needed before the line can be written, and the
             // order must not wait for two round trips one after the other.
             const hubSoleJob = isBareContinue(content) ? soleHubRunningJob(botId).catch(() => null) : null;
+            // A message sent while another run of this bot is live is first
+            // decided (fold into it, change it, stop it, or a separate job);
+            // its one first line then says which (rule 3), so the ordinary
+            // accept line is held back until that decision.
             let liveRuns: Array<{ run_id?: string; task_text?: string; waiting_for_user?: boolean }> = [];
             try {
                 sendDiag('probe_begin');
@@ -10134,6 +10202,8 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                                         home: text.androidHome,
                                         expand: text.expandScreen,
                                         restore: text.restoreScreen,
+                                        keyboard: text.androidKeyboard,
+                                        keyboardError: text.androidKeyboardError,
                                     }}
                                 />
                                 </>
@@ -10151,6 +10221,8 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                                         home: text.androidHome,
                                         expand: text.expandScreen,
                                         restore: text.restoreScreen,
+                                        keyboard: text.androidKeyboard,
+                                        keyboardError: text.androidKeyboardError,
                                     }}
                                 />
                             ) : !ownPictureDown && shownDesktopUrl ? (

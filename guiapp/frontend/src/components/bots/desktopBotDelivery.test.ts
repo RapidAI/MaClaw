@@ -43,6 +43,23 @@ describe('deliveryAnswering', () => {
             { role: 'user', content: '发小红书' },
         ])).toBe('发好了。');
     });
+    it('never quotes a machine-injected instruction brief', () => {
+        // The long-job outcome brief leaked into the chat as a 「…」 quote
+        // above the bot's answer (2026-12-05, 小模型训练). It is control
+        // text no person ever typed.
+        const brief = '这一轮是后台任务的完成汇报，不是新任务。不要把日志原文贴给这个人。 用一条消息说明：成没成、关键结果';
+        expect(deliveryAnswering('要不要把 COLD 的训练集也混进训练数据？', brief, [
+            { role: 'user', content: '任务还在跑吗？' },
+        ])).toBe('要不要把 COLD 的训练集也混进训练数据？');
+        const sweep = '这一轮是后台长任务的定时巡查，没有人在等一句套话。';
+        expect(deliveryAnswering('还在传，进度 45%。', sweep, [
+            { role: 'user', content: '怎么样了' },
+        ])).toBe('还在传，进度 45%。');
+        const cont = '这不是新任务。上一步已经做成。继续做下一步改进：补测试。';
+        expect(deliveryAnswering('补完了。', cont, [
+            { role: 'user', content: '写个游戏' },
+        ])).toBe('补完了。');
+    });
     it('still quotes a real request', () => {
         expect(deliveryAnswering('做完了。', '帮我整理桌面上的文件', [
             { role: 'user', content: '今天天气怎样？' },

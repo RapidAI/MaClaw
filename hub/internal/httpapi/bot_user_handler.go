@@ -337,9 +337,9 @@ func PutBotUploadLimitHandler(svc *botmgmt.Service, identity botAuthenticator) h
 
 func writeBotUploadLimit(w http.ResponseWriter, mb int64) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"max_mb":       mb,
-		"min_mb":       desktop.UploadMinMB,
-		"hard_max_mb":  desktop.UploadDefaultMB,
+		"max_mb":      mb,
+		"min_mb":      desktop.UploadMinMB,
+		"hard_max_mb": desktop.UploadDefaultMB,
 	})
 }
 

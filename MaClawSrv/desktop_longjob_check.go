@@ -73,7 +73,7 @@ func desktopLongJobDeadlineRisk(j *desktopLongJob) bool {
 // desktopLongJobPastDeadline: the job's estimated end is after its own
 // time limit, not yet surfaced for a check.
 func desktopLongJobPastDeadline(j *desktopLongJob) bool {
-	if j == nil || j.DeadlineSaid {
+	if j == nil || j.DeadlineChecked {
 		return false
 	}
 	return desktopLongJobDeadlineRisk(j)
@@ -170,7 +170,7 @@ func desktopLongJobKilledUserNote(j *desktopLongJob) string {
 		return ""
 	}
 	if desktopLongJobLooksRemote(j.Command) {
-		return "远程机器上的任务可能还在运行，需要核实"
+		return "远程机器上的任务可能还在运行"
 	}
 	return "不是任务本身失败"
 }

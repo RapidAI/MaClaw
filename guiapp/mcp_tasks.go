@@ -283,6 +283,10 @@ func (a *App) mcpCreateTask(ctx context.Context, args mcpCreateArgs) (view mcpTa
 	if a == nil {
 		return mcpTaskView{}, errors.New("MCP 任务服务还没有准备好")
 	}
+	// dry_run never creates. The flag is a preview of an existing task.
+	if mcpCallOptsFrom(ctx).DryRun {
+		return mcpTaskView{}, mcpErr(mcpCodeRequestFailed, "dry_run 不能创建任务，只预检 send_command、retry_steps 和 stop_task", "", "")
+	}
 	prompt := strings.TrimSpace(args.Prompt)
 	req, claimed, err := a.mcpClaimRequest(args.ClientRequestID, mcpRequestKindCreate, mcpCreateClaimKey(args), prompt)
 	if err != nil {
@@ -1810,6 +1814,20 @@ func (a *App) mcpStopTask(ctx context.Context, projectPath string) (mcpTaskView,
 	// Same as send: the delegated task is not visible until the registry is loaded.
 	a.mcpLoadDurable()
 	opts := mcpCallOptsFrom(ctx)
+	if opts.DryRun {
+		// Same existence-then-version order as send. A preview must not
+		// cancel a cloud agent, a remote device, or a local round.
+		current, known := a.mcpViewFromRegistry(registryPath)
+		var resolveErr error
+		current, known, resolveErr = a.mcpDryRunTask(registryPath, current, known)
+		if resolveErr != nil {
+			return mcpTaskView{}, resolveErr
+		}
+		if err := mcpRejectStaleVersion(registryPath, current, known, opts); err != nil {
+			return mcpTaskView{}, err
+		}
+		return a.mcpDryRunView(registryPath, current, known)
+	}
 	if saved, ok := a.mcpViewFromRegistry(registryPath); ok && (mcpIsCloudAgent(saved) || mcpIsRemoteDevice(saved)) {
 		if opts.HasExpected {
 			a.mcpLoadDurable()

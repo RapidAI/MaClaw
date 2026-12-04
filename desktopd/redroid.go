@@ -322,6 +322,10 @@ func (s *Service) connectRedroidADB(ctx context.Context, resolved desktop.Redroi
 	// budget before redroid ready is logged. The install starts after the
 	// caller is released; digest mismatch still never installs.
 	s.scheduleRedroidFDroid(resolved.ADBPort)
+	// The IME that carries CJK is best-effort for the same reason: the
+	// download must not sit on this return. It also replaces the device's
+	// own on-screen keyboard, which would otherwise cover the picture.
+	s.scheduleRedroidADBKeyboard(resolved.ADBPort)
 	return nil
 }
 
@@ -712,12 +716,42 @@ func (s *Service) redroidScreenAnswer(ctx context.Context, spec Spec, view redro
 // would run a second command inside the bot's container, and a lone quote
 // breaks the line. What survives is letters, digits and inert punctuation:
 // enough for passwords, usernames and plain text. A space travels as %s,
-// the one escape `input text` itself defines. CJK and other non-ASCII text
-// cannot ride this channel — the ADBKeyboard IME route is a different
-// feature.
+// the one escape `input text` itself defines.
+//
+// This is the fast path only. Text that does not fit it — CJK, and every
+// character the device shell would refuse — rides the ADBKeyBoard IME
+// instead, where the text is base64 and the device shell only ever sees
+// the base64 alphabet.
 const androidInputTextPattern = `^[A-Za-z0-9.,:_@%+=-]+$`
 
 var androidInputTextRE = regexp.MustCompile(androidInputTextPattern)
+
+const (
+	// androidInputTextMaxRunes is the longest text one request may carry.
+	// The IME channel can carry a paragraph; the Hub route reads at most
+	// 8 KiB of request body, so this leaves room for the JSON around it.
+	androidInputTextMaxRunes = 2000
+	// androidInputTextMaxBytes is the longest text one request may carry
+	// in bytes.
+	androidInputTextMaxBytes = 4000
+	// androidInputTextFastMaxBytes is the longest escaped text the
+	// `input text` channel takes. The device shell re-parses that line.
+	androidInputTextFastMaxBytes = 200
+)
+
+// validateAndroidInputText rejects a text no channel can carry.
+func validateAndroidInputText(text string) error {
+	if text == "" {
+		return fmt.Errorf("%w: text must not be empty", ErrInvalid)
+	}
+	if strings.ContainsRune(text, 0) {
+		return fmt.Errorf("%w: text must not contain NUL", ErrInvalid)
+	}
+	if len([]rune(text)) > androidInputTextMaxRunes || len(text) > androidInputTextMaxBytes {
+		return fmt.Errorf("%w: text must be at most %d characters", ErrInvalid, androidInputTextMaxRunes)
+	}
+	return nil
+}
 
 // androidInputKeyMax bounds a keyevent code. The public framework range
 // starts at 0 (KEYCODE_UNKNOWN) and tops out well below this.
@@ -760,13 +794,31 @@ func (s *Service) redroidInputCtl(ctx context.Context, spec Spec, request map[st
 			strconv.Itoa(x1), strconv.Itoa(y1), strconv.Itoa(x2), strconv.Itoa(y2), strconv.Itoa(duration))
 	case "text":
 		text, _ := request["text"].(string)
+		if err := validateAndroidInputText(text); err != nil {
+			return nil, true, err
+		}
 		// A space travels as %s, the one escape `input text` defines; the
 		// pattern then validates the escaped form.
-		text = strings.ReplaceAll(text, " ", "%s")
-		if text == "" || len(text) > 200 || !androidInputTextRE.MatchString(text) {
-			return nil, true, fmt.Errorf("%w: text must be ASCII input-text safe, at most 200 characters", ErrInvalid)
+		escaped := strings.ReplaceAll(text, " ", "%s")
+		if len(escaped) <= androidInputTextFastMaxBytes && androidInputTextRE.MatchString(escaped) {
+			adbArgs = desktop.RedroidADBArgs(view.ADBPort, "shell", "input", "text", escaped)
+			break
 		}
-		adbArgs = desktop.RedroidADBArgs(view.ADBPort, "shell", "input", "text", text)
+		// Everything else rides the ADBKeyBoard IME: CJK, and any character
+		// the device shell would refuse to parse. The text is base64, so
+		// not one byte of it reaches the device shell.
+		ready, err := s.adbKeyboardTextReady(ctx, view.ADBPort)
+		if err != nil {
+			return nil, true, err
+		}
+		if !ready {
+			return nil, true, fmt.Errorf("%w: android text input needs the ADBKeyBoard IME, which is not ready yet", ErrInvalid)
+		}
+		broadcast, err := desktop.ADBKeyboardTextBroadcastADBArgs(view.ADBPort, text)
+		if err != nil {
+			return nil, true, fmt.Errorf("%w: %v", ErrInvalid, err)
+		}
+		adbArgs = broadcast
 	case "key":
 		code, err := androidInputCoord(request["code"])
 		if err != nil || code > androidInputKeyMax {

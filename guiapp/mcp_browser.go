@@ -104,7 +104,7 @@ func (a *App) mcpBrowserTest(ctx context.Context, projectPath, action, pageURL, 
 	}
 	if (action == "screenshot" || action == "assert") && len(view.Steps) > 0 {
 		if _, found := mcpStepByID(view.Steps, canonicalStep); !found {
-			return mcpBrowserResult{}, errors.New("没有步骤 " + canonicalStep)
+			return mcpBrowserResult{}, mcpStepRejection(view.ProjectPath, errors.New("没有步骤 "+canonicalStep))
 		}
 	}
 	if action == "open" {
@@ -189,7 +189,7 @@ func mcpBrowserArgsOK(action, pageURL, selector, text, key, expect, stepID strin
 func (a *App) mcpBrowserTask(projectPath string) (mcpTaskView, error) {
 	path := normalizeProjectSessionPath(projectPath)
 	if a == nil || path == "" {
-		return mcpTaskView{}, errors.New("没有找到这个任务")
+		return mcpTaskView{}, mcpErr(mcpCodeTaskNotFound, "没有找到这个任务", path, "")
 	}
 	a.mcpLoadDurable()
 	if view, ok := a.mcpViewFromRegistry(path); ok {
@@ -200,7 +200,7 @@ func (a *App) mcpBrowserTask(projectPath string) (mcpTaskView, error) {
 	}
 	known, err := a.remoteControlKnownTask(projectPath)
 	if err != nil {
-		return mcpTaskView{}, err
+		return mcpTaskView{}, mcpAsNotFound(err, path, "")
 	}
 	return mcpTaskView{ProjectPath: known}, nil
 }

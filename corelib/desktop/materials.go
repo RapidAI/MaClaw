@@ -22,13 +22,15 @@ const (
 	// may raise the person-to-bot material limit above it, up to UploadHardMax.
 	UploadMax = 200 << 20
 	// UploadHardMax is the protocol ceiling of one desktop upload. The team's
-	// material limit is clamped to [UploadMinMB, UploadDefaultMB] and this is
-	// what the transport layers (desktoppool, desktopd) accept.
-	UploadHardMax = 1 << 30
+	// material limit is clamped to [UploadMinMB, UploadDefaultMB]; a person may
+	// confirm sending a file over that limit, and the transport layers
+	// (desktoppool, desktopd) then accept up to this ceiling.
+	UploadHardMax = 2 << 30
 	// UploadMinMB and UploadDefaultMB bound the team-wide material upload
-	// setting. A team with no stored value gets UploadDefaultMB (1 GB).
+	// setting. A team with no stored value gets UploadDefaultMB (1 GB); a
+	// confirmed oversize send may go up to UploadHardMax.
 	UploadMinMB     = UploadMax >> 20
-	UploadDefaultMB = UploadHardMax >> 20
+	UploadDefaultMB = 1 << 10
 	// UploadChunkMax is the largest decoded chunk one upload call carries.
 	UploadChunkMax  = 4 << 20
 	materialNameMax = 120
@@ -37,7 +39,7 @@ const (
 // UploadBudget is how long one material put may take: ten minutes of slack
 // plus one second per megabyte (a 1 MB/s floor), capped at an hour. It is
 // shared by the GUI's last chunk, the Hub's desktop put, and desktopd's HTTP
-// deadlines so a 1 GB upload is never cut by a fixed ten-minute window.
+// deadlines so a multi-GB upload is never cut by a fixed ten-minute window.
 func UploadBudget(size int64) time.Duration {
 	budget := 10*time.Minute + time.Duration(size>>20)*time.Second
 	if budget > time.Hour {

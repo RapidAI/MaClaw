@@ -768,6 +768,47 @@ func TestMCPRetryMissingCheckpointStepKeepsThePath(t *testing.T) {
 	}
 }
 
+func TestMCPBrowserMissingStepKeepsThePath(t *testing.T) {
+	path := normalizeProjectSessionPath(t.TempDir())
+	if path == "" {
+		t.Fatal("path collapsed")
+	}
+	app := &App{}
+	app.mcpStoreRun(&mcpRunRecord{
+		ProjectPath: path,
+		Status:      mcpStatusFailed,
+		Workspace:   path,
+		Mode:        taskCodingDevTag,
+		Steps:       []mcpStepView{{ID: "T1", Status: mcpStepFailed, Retryable: true}},
+	})
+	prev := mcpBrowserDriveFunc
+	t.Cleanup(func() { mcpBrowserDriveFunc = prev })
+	mcpBrowserDriveFunc = func(mcpBrowserDriveRequest) (mcpBrowserDriveResult, error) {
+		t.Fatal("missing step drove the browser")
+		return mcpBrowserDriveResult{}, nil
+	}
+	_, err := app.mcpBrowserTest(context.Background(), path, "screenshot", "", "", "", "", "", "T9", nil)
+	if !mcpCodeIs(err, mcpCodeStepNotFound) {
+		t.Fatalf("step code %v", err)
+	}
+	var coded *mcpCallError
+	if !errors.As(err, &coded) || coded == nil || coded.TaskID != path {
+		t.Fatalf("step task id %#v want %s", coded, path)
+	}
+
+	// An empty store answers "not found" without opening the desktop's files.
+	missing := &App{memoryStore: &memory.Store{}}
+	want := normalizeProjectSessionPath(`D:\no\such`)
+	_, err = missing.mcpBrowserTest(context.Background(), `D:\no\such`, "observe", "", "", "", "", "", "", nil)
+	if !mcpCodeIs(err, mcpCodeTaskNotFound) {
+		t.Fatalf("task code %v", err)
+	}
+	coded = nil
+	if !errors.As(err, &coded) || coded == nil || coded.TaskID != want {
+		t.Fatalf("task id %#v want %s", coded, want)
+	}
+}
+
 func TestMCPPlainNotFoundKeepsTheCode(t *testing.T) {
 	missing := mcpToolResultText(mcpToolFail(errors.New("没有找到这个任务")))
 	if !strings.Contains(missing, `"ok":false`) || !strings.Contains(missing, `"code":"task_not_found"`) {
@@ -2341,6 +2382,85 @@ func TestInboundMCPCallerModelSurvivesCodingRoute(t *testing.T) {
 	half := handler.codingLLMConfigForSession(owner)
 	if half.Model != "pin-model" || half.RouteSource != mcpCallerModelRoute {
 		t.Fatalf("half pair mixed %+v", half)
+	}
+}
+
+func TestMCPDryRunFlagDoesNotMutate(t *testing.T) {
+	cases := []struct {
+		name string
+		args map[string]any
+		want bool
+	}{
+		{name: "absent", args: map[string]any{}, want: false},
+		{name: "null", args: map[string]any{"dry_run": nil}, want: false},
+		{name: "bool false", args: map[string]any{"dry_run": false}, want: false},
+		{name: "string false", args: map[string]any{"dry_run": "false"}, want: false},
+		{name: "zero", args: map[string]any{"dry_run": float64(0)}, want: false},
+		{name: "string zero", args: map[string]any{"dry_run": "0"}, want: false},
+		{name: "no", args: map[string]any{"dry_run": "no"}, want: false},
+		{name: "bool true", args: map[string]any{"dry_run": true}, want: true},
+		{name: "one", args: map[string]any{"dry_run": float64(1)}, want: true},
+		{name: "string one", args: map[string]any{"dry_run": "1"}, want: true},
+		{name: "yes", args: map[string]any{"dry_run": "yes"}, want: true},
+		{name: "garbage", args: map[string]any{"dry_run": "preview"}, want: true},
+		{name: "alias", args: map[string]any{"dryRun": "on"}, want: true},
+		{name: "false plus alias", args: map[string]any{"dry_run": false, "dryRun": true}, want: true},
+	}
+	for _, tc := range cases {
+		for _, tool := range []string{"send_command", "retry_steps", "stop_task", "create_task"} {
+			if got := mcpCallOptsFromArgs(tool, tc.args).DryRun; got != tc.want {
+				t.Fatalf("%s %s dry_run=%v", tc.name, tool, got)
+			}
+		}
+	}
+
+	app := &App{memoryStore: &memory.Store{}}
+	app.mcpStoreRun(&mcpRunRecord{
+		ProjectPath: "p", Status: mcpStatusRunning, RequestID: "mcp-1",
+		RunID: "run-1", StatusVersion: 4, ConfirmationID: "mcf_keep",
+		Commands: []string{"/plan approve"},
+	})
+	handler := &mcpHTTP{api: app}
+	result, rpcErr := handler.callTool(context.Background(), json.RawMessage(`{"name":"stop_task","arguments":{"project_path":"p","dry_run":1}}`))
+	if rpcErr != nil {
+		t.Fatal(rpcErr.Message)
+	}
+	text, isError := mcpResultText(t, result)
+	if isError || !strings.Contains(text, `"dry_run":true`) || strings.Contains(text, `"status":"cancelled"`) {
+		t.Fatalf("stop preview isError=%v %s", isError, text)
+	}
+	kept, ok := app.mcpViewFromRegistry("p")
+	if !ok || kept.Status != mcpStatusRunning || kept.StatusVersion != 4 || kept.ConfirmationID != "mcf_keep" {
+		t.Fatalf("dry stop mutated %+v", kept)
+	}
+
+	missing, rpcErr := handler.callTool(context.Background(), json.RawMessage(`{"name":"stop_task","arguments":{"project_path":"D:\\no\\such","dry_run":"yes","expected_status_version":0}}`))
+	if rpcErr != nil {
+		t.Fatal(rpcErr.Message)
+	}
+	text, isError = mcpResultText(t, missing)
+	var missingDoc struct {
+		OK    bool `json:"ok"`
+		Error struct {
+			Code   string `json:"code"`
+			TaskID string `json:"task_id"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(text), &missingDoc); err != nil {
+		t.Fatal(err)
+	}
+	wantPath := normalizeProjectSessionPath(`D:\no\such`)
+	if !isError || missingDoc.OK || missingDoc.Error.Code != mcpCodeTaskNotFound || missingDoc.Error.TaskID != wantPath {
+		t.Fatalf("missing stop preview isError=%v doc=%+v text=%s", isError, missingDoc, text)
+	}
+
+	created, rpcErr := handler.callTool(context.Background(), json.RawMessage(`{"name":"create_task","arguments":{"name":"dry","prompt":"do not create","mode":"chat","dry_run":true}}`))
+	if rpcErr != nil {
+		t.Fatal(rpcErr.Message)
+	}
+	text, isError = mcpResultText(t, created)
+	if !isError || !strings.Contains(text, `"code":"request_failed"`) || !strings.Contains(text, "不能创建任务") {
+		t.Fatalf("create dry_run isError=%v %s", isError, text)
 	}
 }
 

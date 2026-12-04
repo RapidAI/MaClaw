@@ -373,14 +373,17 @@ func desktopServerRunSession(botID, sessionID string) string {
 	return botID
 }
 
-// desktopServerRunContinuation reports whether the run was a hand-back or a
-// resume turn, so its task is control text rather than the person's request.
+// desktopServerRunContinuation reports whether the run's input is control
+// text rather than the person's words: a hand-back or resume turn, or a
+// machine-injected instruction (the long-job outcome brief, the watch sweep,
+// the self-continuation). Its result must never quote that input back at the
+// person.
 func desktopServerRunContinuation(meta ...map[string]string) bool {
 	for _, m := range meta {
 		if m == nil {
 			continue
 		}
-		for _, key := range []string{"continuation", "desktop_continuation"} {
+		for _, key := range []string{"continuation", "desktop_continuation", "control_input"} {
 			switch strings.ToLower(strings.TrimSpace(m[key])) {
 			case "1", "true", "yes":
 				return true

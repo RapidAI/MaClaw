@@ -115,9 +115,16 @@ const HANDBACK_RESUME = /交还给你/;
 // so protocolControl's exact match is not enough on its own.
 const CONTINUE_LABEL = /^(?:登录或验证已在当前桌面浏览器完成，请沿用这个登录状态继续|登录完成，继续|登入完成，繼續|验证完成，继续|驗證完成，繼續|已发布，继续|已發布，繼續|完成，继续|完成，繼續|login done, continue|verified, continue|published, continue|done, continue)[。.!！]?$/i;
 
+// Machine-injected instruction templates (MaClawSrv long-job outcome brief,
+// watch sweep, self-continuation). No person types these; when an older server
+// without the control_input mark delivers their result, the quote would leak
+// the instruction itself into the chat (2026-12-05).
+const MACHINE_INPUT_PREFIX = /^(?:这一轮是后台任务的完成汇报|这一轮是后台长任务的定时巡查|这不是新任务。)/;
+
 export function desktopBotControlText(text: string): boolean {
     const trimmed = (text || '').replace(/\s+/g, ' ').trim();
     if (!trimmed) return false;
+    if (MACHINE_INPUT_PREFIX.test(trimmed)) return true;
     if (protocolControl(trimmed)) return true;
     if (HANDBACK_RESUME.test(trimmed)) return true;
     return CONTINUE_LABEL.test(trimmed);

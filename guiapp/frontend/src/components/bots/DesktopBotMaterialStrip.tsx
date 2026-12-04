@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { localizeText } from '../../i18n';
 import { attachmentKindLabel, fileTypeIconCacheKey, loadFileTypeIcon, resolvedFileTypeIcons } from '../ai/attachmentFileTypeIcon';
-import { formatMaterialSize, materialFileName, MATERIAL_MAX_BYTES, type MaterialItem } from './desktopBotMaterials';
+import { formatMaterialSize, materialFileName, MATERIAL_HARD_MAX_BYTES, MATERIAL_MAX_BYTES, type MaterialItem } from './desktopBotMaterials';
 
 function words(lang: string, maxBytes: number) {
     const size = formatMaterialSize(maxBytes);
@@ -58,6 +58,9 @@ function MaterialTypeIcon({ filePath }: { filePath: string }) {
 }
 
 export function materialErrorText(code: string | undefined, lang: string, maxBytes = MATERIAL_MAX_BYTES): string {
+    // too_large_max is the transport ceiling: the person cannot confirm past
+    // it, so the chip names that absolute number instead of the team setting.
+    if (code === 'too_large_max') return words(lang, MATERIAL_HARD_MAX_BYTES).tooLarge;
     const w = words(lang, maxBytes);
     return code === 'too_large' ? w.tooLarge : w.failed;
 }

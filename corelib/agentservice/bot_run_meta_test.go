@@ -121,3 +121,31 @@ func TestListRunsFillsTheTaskFromTheUserMessage(t *testing.T) {
 		t.Fatalf("list rewrote the row: %#v", stored.Metadata)
 	}
 }
+
+func TestStampControlInputNeverLeaksTheInstruction(t *testing.T) {
+	// A machine-injected instruction carries its own short label; the prompt
+	// itself must never become the run title — it is control text, and every
+	// visible surface (task list, result quote) would otherwise leak it.
+	brief := "这一轮是后台任务的完成汇报，不是新任务。不要把日志原文贴给这个人。\n用一条消息说明：成没成……"
+	run := Run{}
+	stampBotRunIdentity(&run, map[string]string{"control_input": "true", "bot_task": "后台任务完成汇报", "long_job_outcome": "goal"}, brief)
+	if run.Metadata["bot_task"] != "后台任务完成汇报" {
+		t.Fatalf("label lost: %#v", run.Metadata)
+	}
+	if run.Metadata["control_input"] != "true" {
+		t.Fatalf("control_input not copied: %#v", run.Metadata)
+	}
+	// Without a label the content fallback must stay empty rather than quote
+	// the instruction.
+	bare := Run{}
+	stampBotRunIdentity(&bare, map[string]string{"control_input": "true"}, brief)
+	if bare.Metadata["bot_task"] != "" {
+		t.Fatalf("instruction became the task: %#v", bare.Metadata)
+	}
+	// A real user message still derives its title from the content.
+	human := Run{}
+	stampBotRunIdentity(&human, map[string]string{"bot_id": "bot_1"}, "帮我看看天气")
+	if human.Metadata["bot_task"] != "帮我看看天气" {
+		t.Fatalf("human task = %#v", human.Metadata)
+	}
+}

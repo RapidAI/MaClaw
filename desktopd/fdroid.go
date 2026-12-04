@@ -2,8 +2,6 @@ package desktopd
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -35,7 +33,7 @@ var fdroidCacheMu sync.Mutex
 
 // fdroidHTTP is the GET used to fetch the pinned APK. Tests replace it.
 // Production uses http.DefaultClient with a per-call timeout.
-var fdroidHTTPClient = &http.Client{CheckRedirect: fdroidCheckRedirect}
+var fdroidHTTPClient = &http.Client{CheckRedirect: officialHostCheckRedirect}
 
 var fdroidHTTP = func(ctx context.Context, rawURL string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
@@ -48,6 +46,13 @@ var fdroidHTTP = func(ctx context.Context, rawURL string) (*http.Response, error
 // fdroidCheckRedirect keeps a compromised redirect from leaving the official
 // host. The SHA256 gate still refuses a bad body; this only stops the GET.
 func fdroidCheckRedirect(req *http.Request, via []*http.Request) error {
+	return officialHostCheckRedirect(req, via)
+}
+
+// officialHostCheckRedirect keeps a compromised redirect from leaving the
+// official host. Both pinned APKs — the F-Droid client and the ADBKeyBoard
+// IME — are served by f-droid.org, so they share this one policy.
+func officialHostCheckRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) >= 5 {
 		return errors.New("too many redirects")
 	}
@@ -114,9 +119,9 @@ func (s *Service) ensureRedroidFDroid(ctx context.Context, adbPort int) error {
 		return err
 	}
 	out, err := s.hostCommand(workCtx, install...)
-	if err != nil || !fdroidInstallOK(out) {
+	if err != nil || !apkInstallOK(out) {
 		if err == nil {
-			err = fmt.Errorf("adb install: %s", fdroidClip(out))
+			err = fmt.Errorf("adb install: %s", clipHostOutput(out))
 		}
 		return fmt.Errorf("install official F-Droid on %s: %w", serial, err)
 	}
@@ -150,13 +155,29 @@ func (s *Service) fdroidVerifiedAPK(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if ok, _ := fdroidFileMatches(cache); ok {
-		return cache, nil
+	return fdroidPin().verified(ctx, cache, s.fdroidGet)
+}
+
+// fdroidGet is the GET of the pinned APK. Tests replace it through the
+// FDroidHTTP field.
+func (s *Service) fdroidGet(ctx context.Context, rawURL string) (*http.Response, error) {
+	get := fdroidHTTP
+	if s != nil && s.FDroidHTTP != nil {
+		get = s.FDroidHTTP
 	}
-	if err := os.Remove(cache); err != nil && !errors.Is(err, os.ErrNotExist) {
-		log.Printf("[desktopd] redroid fdroid: drop stale cache: %v", err)
+	return get(ctx, rawURL)
+}
+
+// fdroidPin is the pinned official F-Droid client.
+func fdroidPin() pinnedAPK {
+	return pinnedAPK{
+		url:       desktop.FDroidAPKURL,
+		digestOK:  fdroidDigestOK,
+		maxBytes:  fdroidMaxAPKBytes,
+		cacheName: fdroidCacheName,
+		label:     "official F-Droid",
+		timeout:   fdroidDownloadTimeout,
 	}
-	return s.fdroidDownload(ctx, cache)
 }
 
 func (s *Service) fdroidCachePath() (string, error) {
@@ -179,84 +200,11 @@ func (s *Service) fdroidCachePath() (string, error) {
 }
 
 func (s *Service) fdroidDownload(ctx context.Context, dest string) (string, error) {
-	dlCtx, cancel := context.WithTimeout(ctx, fdroidDownloadTimeout)
-	defer cancel()
-	get := fdroidHTTP
-	if s != nil && s.FDroidHTTP != nil {
-		get = s.FDroidHTTP
-	}
-	resp, err := get(dlCtx, desktop.FDroidAPKURL)
-	if err != nil {
-		return "", fmt.Errorf("download official F-Droid: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("download official F-Droid: HTTP %d", resp.StatusCode)
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(dest), ".fdroid-*.apk")
-	if err != nil {
-		return "", err
-	}
-	tmpName := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpName)
-		}
-	}()
-	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(resp.Body, fdroidMaxAPKBytes+1))
-	closeErr := tmp.Close()
-	if err != nil {
-		return "", fmt.Errorf("download official F-Droid: %w", err)
-	}
-	if closeErr != nil {
-		return "", closeErr
-	}
-	if n > fdroidMaxAPKBytes {
-		return "", fmt.Errorf("download official F-Droid: larger than %d bytes", fdroidMaxAPKBytes)
-	}
-	sum := hex.EncodeToString(h.Sum(nil))
-	if !fdroidDigestOK(sum) {
-		return "", fmt.Errorf("official F-Droid SHA256 mismatch: got %s", sum)
-	}
-	if err := os.Rename(tmpName, dest); err != nil {
-		// Cross-device rename is unlikely inside one cache dir, but copy if it fails.
-		if copyErr := copyFile(tmpName, dest); copyErr != nil {
-			return "", copyErr
-		}
-		_ = os.Remove(tmpName)
-	}
-	cleanup = false
-	if ok, err := fdroidFileMatches(dest); err != nil || !ok {
-		_ = os.Remove(dest)
-		if err == nil {
-			err = fmt.Errorf("cache digest mismatch after write")
-		}
-		return "", err
-	}
-	return dest, nil
+	return fdroidPin().download(ctx, dest, s.fdroidGet)
 }
 
 func fdroidFileMatches(path string) (bool, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return false, nil
-		}
-		return false, err
-	}
-	defer f.Close()
-	h := sha256.New()
-	n, err := io.Copy(h, io.LimitReader(f, fdroidMaxAPKBytes+1))
-	if err != nil {
-		return false, err
-	}
-	if n == 0 || n > fdroidMaxAPKBytes {
-		return false, nil
-	}
-	sum := hex.EncodeToString(h.Sum(nil))
-	return fdroidDigestOK(sum), nil
+	return fdroidPin().fileMatches(path)
 }
 
 // fdroidDigestOK is the install gate. Production compares against the pinned
@@ -268,22 +216,6 @@ var fdroidDigestOK = func(sum string) bool {
 
 func fdroidPackagePresent(pmPathOut string) bool {
 	return desktop.ParseFDroidPackagePresent(pmPathOut)
-}
-
-func fdroidClip(out string) string {
-	s := strings.TrimSpace(out)
-	if len(s) > 180 {
-		s = s[:180]
-	}
-	return s
-}
-
-func fdroidInstallOK(out string) bool {
-	s := strings.ToLower(out)
-	if strings.Contains(s, "failure") || strings.Contains(s, "error:") {
-		return false
-	}
-	return strings.Contains(s, "success")
 }
 
 func copyFile(src, dst string) error {
@@ -302,5 +234,8 @@ func copyFile(src, dst string) error {
 		_ = os.Remove(dst)
 		return copyErr
 	}
-	return closeErr
+	if closeErr != nil {
+		return closeErr
+	}
+	return nil
 }

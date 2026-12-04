@@ -202,10 +202,19 @@ func TestIntakeTimeoutAndGarbageBecomeANewTask(t *testing.T) {
 	svc, p, inst := setupCaptureAgentService(t, &captureExecutor{})
 	defer svc.Close()
 	prev := BotIntakeBudget
+	prevLate := BotIntakeFallbackBudget
 	BotIntakeBudget = 80 * time.Millisecond
-	defer func() { BotIntakeBudget = prev }()
+	BotIntakeFallbackBudget = 80 * time.Millisecond
+	defer func() { BotIntakeBudget, BotIntakeFallbackBudget = prev, prevLate }()
 	start := time.Now()
-	got, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: "bot_p", Content: "打开报表"}, func(ctx context.Context, _, _ string) (string, error) {
+	got, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: "bot_p", Content: "打开报表"}, func(ctx context.Context, system, _ string) (string, error) {
+		if system == botIntakeFallbackSystem {
+			// The late pass misses too, so the words start their own task.
+			<-ctx.Done()
+			return "", ctx.Err()
+		}
+		// The first pass answers after its deadline. That answer must not
+		// decide anything: the decision was already missed.
 		<-ctx.Done()
 		time.Sleep(50 * time.Millisecond)
 		return `{"kind":"stop","run":1,"ack":"停","pace":"direct"}`, nil
@@ -255,14 +264,37 @@ func TestIntakePhaseComesFromTheModelAndTimeoutStaysExecute(t *testing.T) {
 		t.Fatalf("confirm follow-up = %+v %v", got, err)
 	}
 	prev := BotIntakeBudget
+	prevLate := BotIntakeFallbackBudget
 	BotIntakeBudget = 40 * time.Millisecond
-	defer func() { BotIntakeBudget = prev }()
-	got, err = svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: "bot_p", Content: "删除 /data 下所有文件"}, func(ctx context.Context, _, _ string) (string, error) {
+	BotIntakeFallbackBudget = 40 * time.Millisecond
+	defer func() { BotIntakeBudget, BotIntakeFallbackBudget = prev, prevLate }()
+	got, err = svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: "bot_p", Content: "删除 /data 下所有文件"}, func(ctx context.Context, system, _ string) (string, error) {
+		if system == botIntakeFallbackSystem {
+			// The late pass misses too.
+			<-ctx.Done()
+			return "", ctx.Err()
+		}
+		// The first pass answers after its deadline. That answer must not
+		// decide anything: the decision was already missed.
 		<-ctx.Done()
+		time.Sleep(50 * time.Millisecond)
 		return `{"kind":"new","run":0,"phase":"plan","ack":"安排","pace":"direct"}`, nil
 	})
 	if err != nil || got.Reason != "timeout" || got.Phase != "execute" {
 		t.Fatalf("timeout must not fall back to keywords: %+v %v", got, err)
+	}
+	// The late pass is a second chance, and its answer decides: a plan
+	// phase named there is the model's own decision, not a timeout
+	// artifact.
+	got, err = svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: "bot_p", Content: "删除 /data 下所有文件"}, func(ctx context.Context, system, _ string) (string, error) {
+		if system == botIntakeFallbackSystem {
+			return `{"kind":"new","run":0,"phase":"plan","ack":"先确认一下再动手。","pace":"direct"}`, nil
+		}
+		<-ctx.Done()
+		return "", ctx.Err()
+	})
+	if err != nil || got.Kind != "new" || got.Phase != "plan" {
+		t.Fatalf("the late decision did not decide: %+v %v", got, err)
 	}
 }
 

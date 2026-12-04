@@ -24,7 +24,15 @@ can open it (type or paste the full path).
   arrive as `image.png` stay two files. The chip still shows the original
   name. The message uses the path Hub returns. desktopd refuses any upload
   path outside `~/素材/`.
-* One file is at most 200 MB (`desktop.UploadMax`).
+* One file is at most the team's upload limit: `desktop.UploadDefaultMB`
+  (1024 MB) unless the person saved a smaller value in the MBot settings
+  (200–1024 MB, `desktop.UploadMinMB`..`desktop.UploadDefaultMB`), enforced
+  by Hub per owner (`OwnerMaterialUploadMaxMB` on the settings record) and
+  mirrored by the GUI before the first chunk. A file above that limit is not
+  refused outright: the GUI asks, and a confirmed send carries
+  `allow_oversize` so Hub accepts it up to `desktop.UploadHardMax` (2 GB),
+  the protocol ceiling. Other desktop transfers — bot-to-bot delegate files
+  and remote task attachments — keep the older `desktop.UploadMax` (200 MB).
 
 **Not a security boundary.** Every bot of one person, isolated or shared, runs
 in that person's one container as the same Linux user `desktop`, and has a
@@ -72,7 +80,7 @@ desktop put fails, so the same last chunk retries the put. After the file is
 on the desktop, the same upload id answers with that path again, including a
 retry of offset 0, so a lost success response does not look like a different
 upload. A new attachment uses a new upload id. One mutex per
-upload id: a 200 MB put does not block every other upload. Staged parts
+upload id: a large put does not block every other upload. Staged parts
 nobody finishes are swept after an hour.
 
 ## In the chat
@@ -81,8 +89,8 @@ nobody finishes are swept after an hour.
   or pasted into the composer. Paste and drop read clipboard or drag items
   of kind `file` first, then the file list, so a Windows screenshot that
   never appears in `clipboardData.files` is still attached. Each file uploads
-  at once and shows a percentage, its size when done, or an error ("超过 200
-  MB" / "上传失败"). × removes it and cancels that upload. Send waits while
+  at once and shows a percentage, its size when done, or an error ("超过
+  <团队上限>" / "上传失败"). × removes it and cancels that upload. Send waits while
   any chip is still uploading or has failed; a failed chip stays until it is
   dismissed. Files can be sent without text. A secret prompt blocks this
   send the same way it blocks a typed send.
@@ -159,6 +167,11 @@ template sets.
   actually continues. With several jobs running and the words not saying
   which one, the intake asks instead of picking, and a bare 继续 never
   starts a new job.
+- **When the decision itself is slow.** The intake decision runs on the
+  server under its own budget. When it does not come back in time, the
+  server makes one shorter pass over the same words and the same context,
+  so a slow model still gets a route and a first line it wrote; only when
+  that pass misses too do the words start their own task.
 - **Files added to a running job.** The supplement is delivered first (Hub
   receipt `收到。`/`Got it.` is a placeholder), then `WriteDesktopBotAck`
   (kind `supplement`, with the running task text and file names) replaces it.

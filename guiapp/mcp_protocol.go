@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"github.com/RapidAI/CodeClaw/corelib/agent/toolargs"
 )
 
 const (
@@ -391,7 +393,7 @@ func mcpToolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "create_task",
-			"description": "创建会话、本机编程、SSH 远程编程、云端 agent 或远程设备上的任务，并可选地立刻开始。location 为 local（本机，默认）、cloud（云端 agent）或 remote_device（已授权的远程设备）。省略 location 时，带 grant_id 视为远程设备，否则是本机。云端 agent 会新建云端实例并在上面创建任务，mode 为 chat 或 coding_dev，使用实例自己的工作目录，不接受 grant_id、cloud_workspace_id、provider 或 model。cloud_workspace_id 只是本机会话的工作目录，不是位置，也不是云端 agent。远程设备需要 grant_id，mode 为 chat 或 coding_dev，working_dir 是对方电脑上的目录。本机任务的创建、停止和查看都在这台电脑上。这条接口不提供 ACP，也不提供远控桌面操作。mode 省略且带了本机工作目录时按编程任务处理；显式 chat 保持会话。mode 省略但带了 ssh_host、ssh_user、ssh_password、ssh_port 或 remote_work_dir 时按远程编程处理。显式 chat 或 coding_dev 不能再带这些 SSH 字段。mode 为 remote_coding_dev 时创建远程编程任务，连接成功后这一轮交给远程编程 agent。provider 和 model 可选，指定 model 时必须同时指定 provider。远程设备和云端 agent 不接受这两个参数，模型由对方电脑或云端实例决定。wait 默认 false，true 会等到这轮结束。编程计划或其它确认会以 needs_confirmation 结束，并用 commands 告诉调用方怎么继续。",
+			"description": "创建会话、本机编程、SSH 远程编程、云端 agent 或远程设备上的任务，并可选地立刻开始。location 为 local（本机，默认）、cloud（云端 agent）或 remote_device（已授权的远程设备）。省略 location 时，带 grant_id 视为远程设备，否则是本机。云端 agent 会新建云端实例并在上面创建任务，mode 为 chat 或 coding_dev，使用实例自己的工作目录，不接受 grant_id、cloud_workspace_id、provider 或 model。cloud_workspace_id 只是本机会话的工作目录，不是位置，也不是云端 agent。远程设备需要 grant_id，mode 为 chat 或 coding_dev，working_dir 是对方电脑上的目录。本机任务的创建、停止和查看都在这台电脑上。这条接口不提供 ACP，也不提供远控桌面操作。mode 省略且带了本机工作目录时按编程任务处理；显式 chat 保持会话。mode 省略但带了 ssh_host、ssh_user、ssh_password、ssh_port 或 remote_work_dir 时按远程编程处理。显式 chat 或 coding_dev 不能再带这些 SSH 字段。mode 为 remote_coding_dev 时创建远程编程任务，连接成功后这一轮交给远程编程 agent。provider 和 model 可选，指定 model 时必须同时指定 provider。远程设备和云端 agent 不接受这两个参数，模型由对方电脑或云端实例决定。wait 默认 false，true 会等到这轮结束。编程计划或其它确认会以 needs_confirmation 结束，并用 commands 告诉调用方怎么继续。传了 dry_run 会拒绝，并且不会创建任务。",
 			"inputSchema": object(map[string]any{
 				"name":               str("任务名称。为空时从 prompt 取第一行。"),
 				"prompt":             str("要执行的内容。为空则只创建任务，不开始。"),
@@ -422,10 +424,11 @@ func mcpToolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "stop_task",
-			"description": "停止当前这一轮。结果是 cancelled，stop.class 为 user_stop。待确认卡被撤下，批准命令不再出现。空闲任务视为已经停止。不按归档的 run_id 停历史轮。cancel_task 是同一操作的别名，不在工具列表里单独出现。可选 expected_status_version：与当前 status_version 不一致时 code 是 status_version_conflict，消息是「状态版本已经变化，这次没有执行」，不停止，也不取消确认。省略时不比较。",
+			"description": "停止当前这一轮。结果是 cancelled，stop.class 为 user_stop。待确认卡被撤下，批准命令不再出现。空闲任务视为已经停止。不按归档的 run_id 停历史轮。cancel_task 是同一操作的别名，不在工具列表里单独出现。可选 expected_status_version：与当前 status_version 不一致时 code 是 status_version_conflict，消息是「状态版本已经变化，这次没有执行」，不停止，也不取消确认。省略时不比较。可选 dry_run：先确认任务存在再预检，不停止。没有这个任务时 code 是 task_not_found。1、「1」和 yes 也算打开；写了但不是明确的 false 时也不停止。",
 			"inputSchema": object(map[string]any{
 				"project_path":            str("要停止的任务。"),
 				"expected_status_version": map[string]any{"type": "integer", "description": "调用方看到的 status_version。省略时不比较。0 也是一个版本，只要字段出现就会比较。别名 expectedStatusVersion。"},
+				"dry_run":                 map[string]any{"type": "boolean", "description": "为 true 时先确认任务存在再预检，不停止。1、「1」和 yes 也算 true。写了但不是明确的 false 时也不停止。任务不存在时 code 是 task_not_found。别名 dryRun。"},
 			}, []string{"project_path"}),
 		},
 		{
@@ -438,7 +441,7 @@ func mcpToolDefinitions() []map[string]any {
 				"client_request_id":       str("调用方自己的唯一请求编号。超时后用 get_request 查询。"),
 				"wait":                    map[string]any{"type": "boolean", "description": "为 true 时阻塞到本轮结束。默认 false。"},
 				"expected_status_version": map[string]any{"type": "integer", "description": "调用方看到的 status_version。省略时不比较。0 也是一个版本，只要字段出现就会比较。别名 expectedStatusVersion。"},
-				"dry_run":                 map[string]any{"type": "boolean", "description": "为 true 时先确认任务存在再预检，不启动。任务不存在时 code 是 task_not_found，不会返回成功预演。别名 dryRun。"},
+				"dry_run":                 map[string]any{"type": "boolean", "description": "为 true 时先确认任务存在再预检，不启动。1、「1」和 yes 也算 true。写了但不是明确的 false 时也不启动。任务不存在时 code 是 task_not_found，不会返回成功预演。别名 dryRun。"},
 				"provider":                str("下一轮使用的服务商 id 或名称。省略时沿用这一轮已经记下的服务商。指定 model 时必填。"),
 				"model":                   str("该服务商下的模型 id。省略时沿用这一轮已经记下的模型。"),
 			}, []string{"project_path", "command"}),
@@ -500,12 +503,12 @@ func mcpToolDefinitions() []map[string]any {
 				"client_request_id":       str("调用方自己的唯一请求编号。超时后用 get_request 查询。"),
 				"wait":                    map[string]any{"type": "boolean", "description": "为 true 时阻塞到本轮结束。默认 false。"},
 				"expected_status_version": map[string]any{"type": "integer", "description": "调用方看到的 status_version。省略时不比较。别名 expectedStatusVersion。"},
-				"dry_run":                 map[string]any{"type": "boolean", "description": "为 true 时先确认对象存在再预检，不启动。任务不存在时 code 是 task_not_found，步骤不存在时 code 是 step_not_found。别名 dryRun。"},
+				"dry_run":                 map[string]any{"type": "boolean", "description": "为 true 时先确认对象存在再预检，不启动。1、「1」和 yes 也算 true。写了但不是明确的 false 时也不启动。任务不存在时 code 是 task_not_found，步骤不存在时 code 是 step_not_found。别名 dryRun。"},
 			}, []string{"project_path", "step_ids"}),
 		},
 		{
 			"name":        "browser_test",
-			"description": "对任务页面做浏览器测试。action 是 open、observe、click、key、screenshot、assert。电脑使用关闭时不可用。screenshot 和 assert 必须带 step_id。截图和断言记下当时的步骤和文件哈希，文件改过之后 get_task 里对应记录的 stale 为 true。断言不符合时 ok 为 false，这次调用仍然成功。没有任意 Shell。",
+			"description": "对任务页面做浏览器测试。action 是 open、observe、click、key、screenshot、assert。电脑使用关闭时不可用。没有找到任务时 code 是 task_not_found。screenshot 或 assert 的步骤不在任务里时 code 是 step_not_found。screenshot 和 assert 必须带 step_id。截图和断言记下当时的步骤和文件哈希，文件改过之后 get_task 里对应记录的 stale 为 true。断言不符合时 ok 为 false，这次调用仍然成功。没有任意 Shell。",
 			"inputSchema": object(map[string]any{
 				"project_path": str("任务的 project_path。"),
 				"action":       str("open、observe、click、key、screenshot 或 assert。"),
@@ -832,13 +835,57 @@ func mcpLookupBoolKeys(args map[string]any, keys ...string) bool {
 	return false
 }
 
+// mcpDryRunRequested is fail-closed. A present value that is not an explicit
+// false previews and does not start or stop. Models emit 1 and yes for true,
+// and an unrecognized token must not fall through into a live call.
+func mcpDryRunRequested(args map[string]any) bool {
+	if args == nil {
+		return false
+	}
+	for _, key := range []string{"dry_run", "dryRun"} {
+		value, ok := args[key]
+		if !ok || value == nil {
+			continue
+		}
+		if !mcpBoolIsExplicitFalse(value) {
+			return true
+		}
+	}
+	return false
+}
+
+func mcpBoolIsExplicitFalse(value any) bool {
+	switch typed := value.(type) {
+	case bool:
+		return !typed
+	case string:
+		parsed, ok := toolargs.BoolToken(typed)
+		return ok && !parsed
+	case float64:
+		return typed == 0
+	case float32:
+		return typed == 0
+	case int:
+		return typed == 0
+	case int32:
+		return typed == 0
+	case int64:
+		return typed == 0
+	case json.Number:
+		n, err := typed.Float64()
+		return err == nil && n == 0
+	default:
+		return false
+	}
+}
+
 func mcpCallOptsFromArgs(name string, args map[string]any) mcpCallOpts {
 	opts := mcpCallOpts{}
 	if n, ok := mcpLookupOptionalInt(args, "expected_status_version", "expectedStatusVersion"); ok {
 		opts.HasExpected = true
 		opts.ExpectedVersion = n
 	}
-	opts.DryRun = mcpLookupBoolKeys(args, "dry_run", "dryRun")
+	opts.DryRun = mcpDryRunRequested(args)
 	switch name {
 	case "list_artifacts":
 		opts.ArtifactCursor = mcpLookupArtifactCursor(args)

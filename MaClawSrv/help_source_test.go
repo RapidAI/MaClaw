@@ -27,6 +27,11 @@ const (
 	helpGitBlockTreeEnv    = "MACLAW_HELP_GIT_TREE"
 	helpGitBlockLogEnv     = "MACLAW_HELP_GIT_LOG"
 	helpGitBlockHEAD       = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	helpGitFakeHelperEnv   = "MACLAW_HELP_GIT_FAKE"
+	helpGitFakeModeEnv     = "MACLAW_HELP_GIT_FAKE_MODE"
+	helpGitFakeFileEnv     = "MACLAW_HELP_GIT_FAKE_FILE"
+	helpGitFakeLogEnv      = "MACLAW_HELP_GIT_FAKE_LOG"
+	helpGitFakeSHAEnv      = "MACLAW_HELP_GIT_FAKE_SHA"
 )
 
 func restoreHelpSeams(t *testing.T) {
@@ -35,13 +40,18 @@ func restoreHelpSeams(t *testing.T) {
 	disk := helpDiskAvailable
 	observe := helpGitObserveArgs
 	delay := helpGitRetryDelay
+	docsURL := helpDocsGitURL
 	helpGitRetryDelay = func(int) time.Duration { return 0 }
+	// A test that does not stage a local documentation origin must never
+	// reach the internet; the dedicated docs tests set their own fixture URL.
+	helpDocsGitURL = ""
 	StopHelpSchedules()
 	t.Cleanup(func() {
 		helpGitLookPath = look
 		helpDiskAvailable = disk
 		helpGitObserveArgs = observe
 		helpGitRetryDelay = delay
+		helpDocsGitURL = docsURL
 		StopHelpSchedules()
 	})
 }
@@ -87,15 +97,35 @@ func TestHelpGitRetryClassification(t *testing.T) {
 	if helpGitTransferTruncated(errors.New("fatal: Authentication failed for 'https://github.com/x/y.git/'")) {
 		t.Fatal("an authentication failure was treated as a truncated pack")
 	}
-	if !helpMirrorPathExcluded("build") || !helpMirrorPathExcluded("build/app.bin") || helpMirrorPathExcluded("src") || helpMirrorPathExcluded("src/build") {
+	if !helpMirrorPathExcluded("build", helpMirrorSparseExclude) || !helpMirrorPathExcluded("build/app.bin", helpMirrorSparseExclude) || helpMirrorPathExcluded("src", helpMirrorSparseExclude) || helpMirrorPathExcluded("src/build", helpMirrorSparseExclude) {
 		t.Fatal("build exclusion matched the wrong paths")
+	}
+	if helpMirrorPathExcluded("build/", "") {
+		t.Fatal("an empty sparse exclude must keep the whole tree")
+	}
+	if !helpGitBlobNotReady(errors.New("error: unable to read sha1 file of src/main.go (06ab7d)")) {
+		t.Fatal("a promisor checkout that already fetched the blob would not be retried")
+	}
+	if !helpGitRetryable(errors.New("error: unable to read sha1 file of src/main.go (06ab7d)")) {
+		t.Fatal("unreadable fetched blob was classified as permanent")
+	}
+	long := strings.Repeat("x", 600)
+	if got := scrubHelpSecret("secret"+long, "secret"); len(got) != 500 || strings.Contains(got, "secret") || !strings.HasPrefix(got, "[redacted]") {
+		t.Fatalf("error scrub = %q", got)
+	}
+	if got := redactHelpSecret(long+"secret", "secret"); len(got) != len(long)+len("[redacted]") || strings.Contains(got, "secret") {
+		t.Fatalf("success redact len = %d", len(got))
+	}
+	tops := helpTopLevelNames([]string{"src/a.go", "src/b.go", "build/app.bin", "hello.txt", "docs/n.txt", ""}, helpMirrorSparseExclude)
+	if strings.Join(tops, ",") != "src,hello.txt,docs" {
+		t.Fatalf("top-level names = %v", tops)
 	}
 }
 
 func TestHelpMaterializePathsSkipsBuildAndSplits(t *testing.T) {
 	restoreHelpSeams(t)
 	var got []string
-	err := materializeHelpPaths(context.Background(), "HEAD",
+	err := materializeHelpPaths(context.Background(), "HEAD", helpMirrorSparseExclude,
 		func(spec string) ([]string, error) {
 			switch spec {
 			case "HEAD":
@@ -125,7 +155,7 @@ func TestHelpMaterializePathsSkipsBuildAndSplits(t *testing.T) {
 func TestHelpMaterializeFileRetriesTruncation(t *testing.T) {
 	restoreHelpSeams(t)
 	n := 0
-	err := materializeHelpPaths(context.Background(), "HEAD",
+	err := materializeHelpPaths(context.Background(), "HEAD", helpMirrorSparseExclude,
 		func(spec string) ([]string, error) {
 			if spec == "HEAD" {
 				return []string{"hello.txt"}, nil
@@ -151,7 +181,7 @@ func TestHelpMaterializeFileRetriesTruncation(t *testing.T) {
 func TestHelpMaterializePermanentErrorDoesNotSplit(t *testing.T) {
 	restoreHelpSeams(t)
 	n := 0
-	err := materializeHelpPaths(context.Background(), "HEAD",
+	err := materializeHelpPaths(context.Background(), "HEAD", helpMirrorSparseExclude,
 		func(spec string) ([]string, error) {
 			if spec == "HEAD" {
 				return []string{"src"}, nil
@@ -171,7 +201,7 @@ func TestHelpMaterializePermanentErrorDoesNotSplit(t *testing.T) {
 func TestHelpMaterializeSplitStopsAtDepth(t *testing.T) {
 	restoreHelpSeams(t)
 	calls := 0
-	err := materializeHelpPaths(context.Background(), "HEAD",
+	err := materializeHelpPaths(context.Background(), "HEAD", helpMirrorSparseExclude,
 		func(spec string) ([]string, error) {
 			return []string{"a", "b"}, nil
 		},
@@ -188,6 +218,166 @@ func TestHelpMaterializeSplitStopsAtDepth(t *testing.T) {
 	}
 	if calls > 5000 {
 		t.Fatalf("too many fetches: %d", calls)
+	}
+}
+
+func TestHelpMaterializeBlobNotReadyDoesNotWait(t *testing.T) {
+	restoreHelpSeams(t)
+	helpGitRetryDelay = func(int) time.Duration { return time.Hour }
+	n := 0
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	err := materializeHelpPaths(ctx, "HEAD", helpMirrorSparseExclude,
+		func(spec string) ([]string, error) {
+			if spec == "HEAD" {
+				return []string{"hello.txt"}, nil
+			}
+			return nil, errors.New("not a tree")
+		},
+		func(rev, path string) error {
+			n++
+			if n == 1 {
+				return errors.New("error: unable to read sha1 file of hello.txt (abc)")
+			}
+			return nil
+		},
+	)
+	if err != nil || n != 2 {
+		t.Fatalf("err=%v tries=%d", err, n)
+	}
+}
+
+func TestHelpMaterializeKeepsLongListing(t *testing.T) {
+	restoreHelpSeams(t)
+	dir := t.TempDir()
+	namesPath := filepath.Join(dir, "names.txt")
+	logPath := filepath.Join(dir, "checkout.log")
+	var b strings.Builder
+	var want []string
+	for i := 0; i < 80; i++ {
+		name := "entry-" + pad3(i)
+		want = append(want, name)
+		b.WriteString(name)
+		b.WriteByte('\n')
+	}
+	b.WriteString("build\nsrc\n")
+	want = append(want, "src")
+	if b.Len() <= 500 {
+		t.Fatal("listing is too short to catch the output cap")
+	}
+	if err := os.WriteFile(namesPath, []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	helpGitLookPath = func(string) (string, error) { return os.Args[0], nil }
+	t.Setenv(helpGitFakeHelperEnv, "1")
+	t.Setenv(helpGitFakeModeEnv, "listing")
+	t.Setenv(helpGitFakeFileEnv, namesPath)
+	t.Setenv(helpGitFakeLogEnv, logPath)
+	if err := materializeHelpWorktree(context.Background(), dir, "", "", "HEAD", "", "secret-token", "", helpMirrorSparseExclude); err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Split(strings.TrimSpace(string(mustRead(t, logPath))), "\n")
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("checkouts = %v", got)
+	}
+}
+
+func TestHelpPrefetchSkipsUnchangedRevision(t *testing.T) {
+	restoreHelpSeams(t)
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "git.log")
+	const sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	helpGitLookPath = func(string) (string, error) { return os.Args[0], nil }
+	t.Setenv(helpGitFakeHelperEnv, "1")
+	t.Setenv(helpGitFakeModeEnv, "same")
+	t.Setenv(helpGitFakeSHAEnv, sha)
+	t.Setenv(helpGitFakeLogEnv, logPath)
+	if err := prefetchHelpMirrorChanges(context.Background(), dir, "origin/main", sha, "", "", "", helpMirrorSparseExclude); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(logPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unchanged revision still ran git work: %s", mustRead(t, logPath))
+	}
+}
+
+func TestHelpPrefetchChecksOutChangedTopLevelOnly(t *testing.T) {
+	restoreHelpSeams(t)
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(dir, "git.log")
+	helpGitLookPath = func(string) (string, error) { return os.Args[0], nil }
+	t.Setenv(helpGitFakeHelperEnv, "1")
+	t.Setenv(helpGitFakeModeEnv, "diff")
+	t.Setenv(helpGitFakeSHAEnv, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+	t.Setenv(helpGitFakeLogEnv, logPath)
+	err := prefetchHelpMirrorChanges(context.Background(), dir, "origin/main", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "", "", "", helpMirrorSparseExclude)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(string(mustRead(t, logPath))); got != "src\nhello.txt\ndocs" {
+		t.Fatalf("prefetch checkouts = %q", got)
+	}
+}
+
+func TestHelpPrefetchFallsBackWhenDiffFails(t *testing.T) {
+	restoreHelpSeams(t)
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(dir, "git.log")
+	helpGitLookPath = func(string) (string, error) { return os.Args[0], nil }
+	t.Setenv(helpGitFakeHelperEnv, "1")
+	t.Setenv(helpGitFakeModeEnv, "difffail")
+	t.Setenv(helpGitFakeSHAEnv, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+	t.Setenv(helpGitFakeLogEnv, logPath)
+	err := prefetchHelpMirrorChanges(context.Background(), dir, "origin/main", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "", "", "", helpMirrorSparseExclude)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(string(mustRead(t, logPath))); got != "hello.txt" {
+		t.Fatalf("fallback checkouts = %q", got)
+	}
+}
+
+func pad3(n int) string {
+	s := itoaSmall(n)
+	for len(s) < 3 {
+		s = "0" + s
+	}
+	return s
+}
+
+func itoaSmall(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var digits [8]byte
+	i := len(digits)
+	for n > 0 {
+		i--
+		digits[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(digits[i:])
+}
+
+func TestHelpPersistScrubsBothErrors(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, helpScheduleFileName)
+	st := &helpScheduleFile{
+		LastError:    "secret blew up",
+		DocLastError: "docs secret blew up " + strings.Repeat("y", 600),
+	}
+	persistHelpSync(path, st, "secret")
+	raw := string(mustRead(t, path))
+	if strings.Contains(raw, "secret") {
+		t.Fatalf("schedule file kept the token: %s", raw)
+	}
+	if !strings.Contains(raw, "[redacted]") || len(st.DocLastError) != 500 {
+		t.Fatalf("doc error = %q", st.DocLastError)
 	}
 }
 
@@ -390,7 +580,7 @@ func TestHelpScheduleApplySkipsFetch(t *testing.T) {
 
 func TestHelpSourceFetchKeepsLastTree(t *testing.T) {
 	restoreHelpSeams(t)
-	remote := seedHelpOrigin(t)
+	remote, _ := seedHelpOrigin(t)
 	server, svc, inst := newHelpSourceServer(t)
 	var observed [][]string
 	helpGitObserveArgs = func(args []string) {
@@ -449,6 +639,13 @@ func TestHelpSourceFetchKeepsLastTree(t *testing.T) {
 	if strings.TrimSpace(string(filterOut)) == "blob:none" {
 		if _, err := os.Stat(filepath.Join(mirror, helpMirrorSparseExclude, "app.bin")); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("mirror kept the excluded build output: %v", err)
+		}
+		// The fixture advertises uploadpack.allowFilter. A server that
+		// honors it must not have the build blob in the object database;
+		// sparse checkout hiding the file is not enough, because read-tree
+		// would still have downloaded the ~1.7GB pack.
+		if !helpBlobMissing(t, mirror, "HEAD:"+helpMirrorSparseExclude+"/app.bin") {
+			t.Fatal("partial clone downloaded the excluded build blob")
 		}
 	}
 	assertHelpGitObserved(t, observed, helpSourceTestToken)
@@ -520,6 +717,160 @@ func TestHelpSourceFetchKeepsLastTree(t *testing.T) {
 	}
 	if string(final) != "two\n" {
 		t.Fatalf("post sync changed the tree to %q", final)
+	}
+}
+
+// TestHelpDocsMirrorSyncsBesideSource pins the second read-only clone: the
+// documentation repository lands in <runtime>/help-docs on every sync, its
+// state travels beside the source mirror, and a docs failure keeps the
+// previously published docs tree.
+func TestHelpDocsMirrorSyncsBesideSource(t *testing.T) {
+	restoreHelpSeams(t)
+	remote, _ := seedHelpOrigin(t)
+	docsRemote, docsWork := seedHelpDocsOrigin(t)
+	helpDocsGitURL = docsRemote
+	helpDocsGitBranch = "main"
+	server, svc, inst := newHelpSourceServer(t)
+
+	rec := helpAdminDo(t, server, http.MethodPut, "/api/v1/admin/help-source/schedules/tenant-a", map[string]any{
+		"instance_id": inst.ID,
+		"git_url":     remote,
+		"git_branch":  "main",
+		"armed":       true,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("put status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	var state helpScheduleFile
+	if err := json.Unmarshal(rec.Body.Bytes(), &state); err != nil {
+		t.Fatalf("decode put: %v body = %s", err, rec.Body.String())
+	}
+	if !state.OK || !state.MirrorReady || !state.DocOK || !state.DocMirrorReady || state.DocLastError != "" || state.SyncPending {
+		t.Fatalf("put state = %+v", state)
+	}
+	docsMirror := filepath.Join(inst.RuntimeDir, helpDocsMirrorName)
+	docsFile := filepath.Join(docsMirror, "faq.md")
+	got, err := os.ReadFile(docsFile)
+	if err != nil {
+		t.Fatalf("read published docs tree: %v", err)
+	}
+	if string(got) != "faq one\n" {
+		t.Fatalf("published faq.md = %q", got)
+	}
+	publishedDocs := helpMirrorGit(t, docsMirror, "rev-parse", "HEAD")
+	if publishedDocs != state.DocLastSuccessRevision || publishedDocs == "" {
+		t.Fatalf("docs revision file %s != response %s", publishedDocs, state.DocLastSuccessRevision)
+	}
+	// The docs mirror keeps its whole tree; only the source repo drops build/.
+	if _, err := os.Stat(filepath.Join(docsMirror, "guide", "usage.md")); err != nil {
+		t.Fatalf("docs mirror lost a nested directory: %v", err)
+	}
+	if count := helpMirrorGit(t, docsMirror, "rev-list", "--count", "HEAD"); count != "1" {
+		t.Fatalf("docs shallow commit count = %q", count)
+	}
+
+	// A docs update reaches the second mirror without touching the source.
+	writeHelpDocsFixture(t, docsWork, "faq.md", "faq two\n")
+	syncRec := helpAdminDo(t, server, http.MethodPost, "/api/v1/admin/help-source/schedules/tenant-a/sync", map[string]any{})
+	if syncRec.Code != http.StatusOK {
+		t.Fatalf("sync status = %d body = %s", syncRec.Code, syncRec.Body.String())
+	}
+	var synced helpScheduleFile
+	if err := json.Unmarshal(syncRec.Body.Bytes(), &synced); err != nil {
+		t.Fatal(err)
+	}
+	if !synced.DocOK || !synced.DocMirrorReady || synced.DocLastError != "" {
+		t.Fatalf("synced state = %+v", synced)
+	}
+	got, err = os.ReadFile(docsFile)
+	if err != nil || string(got) != "faq two\n" {
+		t.Fatalf("updated faq.md = %q err = %v", got, err)
+	}
+
+	// A broken docs remote must not unpublish the docs tree or fail the
+	// source mirror. The next successful sync clears the docs error.
+	helpDocsGitURL = filepath.Join(t.TempDir(), "missing.git")
+	failed, err := RunHelpSync(context.Background(), svc.DataRoot(), "tenant-a")
+	if err != nil {
+		t.Fatalf("failed docs sync returned %v", err)
+	}
+	if failed == nil || !failed.OK || !failed.MirrorReady || !failed.DocKeptPreviousTree || !failed.DocMirrorReady || failed.DocLastError == "" {
+		t.Fatalf("failed docs state = %+v", failed)
+	}
+	kept, err := os.ReadFile(docsFile)
+	if err != nil || string(kept) != "faq two\n" {
+		t.Fatalf("failed docs sync changed the tree: %q err = %v", kept, err)
+	}
+	helpDocsGitURL = docsRemote
+	recovered, err := RunHelpSync(context.Background(), svc.DataRoot(), "tenant-a")
+	if err != nil {
+		t.Fatalf("recovered docs sync returned %v", err)
+	}
+	if recovered == nil || !recovered.DocOK || !recovered.DocMirrorReady || recovered.DocLastError != "" {
+		t.Fatalf("recovered docs state = %+v", recovered)
+	}
+}
+
+func TestHelpSourceIncrementalFetch(t *testing.T) {
+	restoreHelpSeams(t)
+	remote, work := seedHelpOrigin(t)
+	server, svc, inst := newHelpSourceServer(t)
+	var observed [][]string
+	helpGitObserveArgs = func(args []string) {
+		observed = append(observed, append([]string(nil), args...))
+	}
+	rec := helpAdminDo(t, server, http.MethodPut, "/api/v1/admin/help-source/schedules/tenant-a", map[string]any{
+		"instance_id": inst.ID,
+		"git_url":     remote,
+		"git_branch":  "main",
+		"armed":       true,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("put status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	mirror := filepath.Join(inst.RuntimeDir, helpMirrorDirName)
+	if !helpBlobMissing(t, mirror, "HEAD:"+helpMirrorSparseExclude+"/app.bin") {
+		t.Fatal("first publish downloaded the excluded build blob")
+	}
+	mark := len(observed)
+	same, err := RunHelpSync(context.Background(), svc.DataRoot(), "tenant-a")
+	if err != nil || same == nil || !same.OK || same.LastError != "" {
+		t.Fatalf("unchanged sync = %+v err=%v", same, err)
+	}
+	if paths := helpObservedCheckouts(observed[mark:]); len(paths) != 0 {
+		t.Fatalf("unchanged sync checked out %v", paths)
+	}
+	advanceHelpOrigin(t, work)
+	mark = len(observed)
+	updated, err := RunHelpSync(context.Background(), svc.DataRoot(), "tenant-a")
+	if err != nil || updated == nil || !updated.OK || updated.LastError != "" {
+		t.Fatalf("incremental sync = %+v err=%v", updated, err)
+	}
+	hello, err := os.ReadFile(filepath.Join(mirror, "hello.txt"))
+	if err != nil || string(hello) != "three\n" {
+		t.Fatalf("hello.txt = %q err=%v", hello, err)
+	}
+	if _, err := os.Stat(filepath.Join(mirror, "src", "main.go")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(mirror, helpMirrorSparseExclude, "app.bin")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("incremental sync published build: %v", err)
+	}
+	if !helpBlobMissing(t, mirror, "HEAD:"+helpMirrorSparseExclude+"/app.bin") {
+		t.Fatal("incremental sync downloaded the new build blob")
+	}
+	paths := helpObservedCheckouts(observed[mark:])
+	sawHello := false
+	for _, path := range paths {
+		if path == "hello.txt" {
+			sawHello = true
+		}
+		if path == "src" || path == "src/main.go" || path == "build" || path == "build/app.bin" {
+			t.Fatalf("incremental sync checked out %s in %v", path, paths)
+		}
+	}
+	if !sawHello {
+		t.Fatalf("incremental sync did not fetch the changed file: %v", paths)
 	}
 }
 
@@ -619,7 +970,7 @@ func TestHelpSourceNeverStartedKeepsArmed(t *testing.T) {
 // detached fetch still publishes the tree and settles the schedule file.
 func TestHelpScheduleSyncAnswersPendingThenFetchCompletes(t *testing.T) {
 	restoreHelpSeams(t)
-	remote := seedHelpOrigin(t)
+	remote, _ := seedHelpOrigin(t)
 	server, _, inst := newHelpSourceServer(t)
 	prevWait := helpPutSyncWait
 	helpPutSyncWait = 10 * time.Millisecond
@@ -902,7 +1253,7 @@ func helpAdminDo(t *testing.T, server *HTTPServer, method, path string, body any
 	return rec
 }
 
-func seedHelpOrigin(t *testing.T) string {
+func seedHelpOrigin(t *testing.T) (string, string) {
 	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Fatal("git is not installed")
@@ -956,15 +1307,140 @@ func seedHelpOrigin(t *testing.T) string {
 	run(work, "remote", "add", "origin", bare)
 	run(work, "push", "-u", "origin", "main")
 	run("", "--git-dir", bare, "symbolic-ref", "HEAD", "refs/heads/main")
-	const remote = "https://help-mirror.invalid/maclaw.git"
+	// Without these, file:// upload-pack ignores --filter and the test
+	// never exercises a real partial clone.
+	run("", "--git-dir", bare, "config", "uploadpack.allowFilter", "true")
+	run("", "--git-dir", bare, "config", "uploadpack.allowAnySHA1InWant", "true")
+	remoteURL := "https://help-mirror.invalid/maclaw.git"
 	slash := filepath.ToSlash(bare)
 	if !strings.HasPrefix(slash, "/") {
 		slash = "/" + slash
 	}
 	t.Setenv("GIT_CONFIG_COUNT", "1")
 	t.Setenv("GIT_CONFIG_KEY_0", "url.file://"+slash+".insteadof")
-	t.Setenv("GIT_CONFIG_VALUE_0", remote)
-	return remote
+	t.Setenv("GIT_CONFIG_VALUE_0", remoteURL)
+	return remoteURL, work
+}
+
+func seedHelpDocsOrigin(t *testing.T) (string, string) {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Fatal("git is not installed")
+	}
+	bare := filepath.Join(t.TempDir(), "docs-origin.git")
+	work := filepath.Join(t.TempDir(), "docs")
+	run := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		if dir != "" {
+			cmd.Dir = dir
+		}
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Seed",
+			"GIT_AUTHOR_EMAIL=seed@example.com",
+			"GIT_COMMITTER_NAME=Seed",
+			"GIT_COMMITTER_EMAIL=seed@example.com",
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %s: %v %s", strings.Join(args, " "), err, out)
+		}
+	}
+	run("", "init", "--bare", bare)
+	run("", "init", "-b", "main", work)
+	if err := os.MkdirAll(filepath.Join(work, "guide"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"faq.md":           "faq one\n",
+		"UserManual_CN.md": "manual one\n",
+		"guide/usage.md":   "usage one\n",
+	} {
+		if err := os.WriteFile(filepath.Join(work, filepath.FromSlash(name)), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(work, "add", "-A")
+	run(work, "commit", "-m", "docs one")
+	run(work, "remote", "add", "origin", bare)
+	run(work, "push", "-u", "origin", "main")
+	run("", "--git-dir", bare, "symbolic-ref", "HEAD", "refs/heads/main")
+	run("", "--git-dir", bare, "config", "uploadpack.allowFilter", "true")
+	run("", "--git-dir", bare, "config", "uploadpack.allowAnySHA1InWant", "true")
+	return bare, work
+}
+
+func writeHelpDocsFixture(t *testing.T, work, name, body string) {
+	t.Helper()
+	path := filepath.Join(work, filepath.FromSlash(name))
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", work}, args...)...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Seed",
+			"GIT_AUTHOR_EMAIL=seed@example.com",
+			"GIT_COMMITTER_NAME=Seed",
+			"GIT_COMMITTER_EMAIL=seed@example.com",
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %s: %v %s", strings.Join(args, " "), err, out)
+		}
+	}
+	run("add", name)
+	run("commit", "-m", "update "+name)
+	run("push", "origin", "main")
+}
+
+func advanceHelpOrigin(t *testing.T, work string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(work, "hello.txt"), []byte("three\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(work, "build", "app.bin"), []byte("changed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", work, "-c", "core.autocrlf=false"}, args...)...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Seed",
+			"GIT_AUTHOR_EMAIL=seed@example.com",
+			"GIT_COMMITTER_NAME=Seed",
+			"GIT_COMMITTER_EMAIL=seed@example.com",
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %s: %v %s", strings.Join(args, " "), err, out)
+		}
+	}
+	run("add", "hello.txt", "build/app.bin")
+	run("commit", "-m", "three")
+	run("push", "origin", "main")
+}
+
+func helpObservedCheckouts(observed [][]string) []string {
+	var paths []string
+	for _, args := range observed {
+		if helpGitSubcommand(args) != "checkout" || len(args) == 0 {
+			continue
+		}
+		paths = append(paths, args[len(args)-1])
+	}
+	return paths
+}
+
+func helpBlobMissing(t *testing.T, mirror, spec string) bool {
+	t.Helper()
+	oid := helpMirrorGit(t, mirror, "rev-parse", spec)
+	out := helpMirrorGit(t, mirror, "rev-list", "--objects", "--missing=print", "HEAD")
+	return strings.Contains(out, "?"+oid)
 }
 
 func helpMirrorGit(t *testing.T, mirror string, args ...string) string {
@@ -1121,6 +1597,109 @@ func readHelpScheduleAt(t *testing.T, path string) *helpScheduleFile {
 		t.Fatal(err)
 	}
 	return st
+}
+
+func runHelpGitFake() int {
+	switch os.Getenv(helpGitFakeModeEnv) {
+	case "listing":
+		return helpGitFakeListing()
+	case "same":
+		return helpGitFakeSame()
+	case "diff":
+		return helpGitFakeDiff()
+	case "difffail":
+		return helpGitFakeDiffFail()
+	default:
+		_, _ = os.Stderr.WriteString("unknown help git fake mode\n")
+		return 2
+	}
+}
+
+func helpGitFakeListing() int {
+	if helpGitSubcommand(os.Args[1:]) != "ls-tree" {
+		if helpGitSubcommand(os.Args[1:]) == "checkout" {
+			helpGitFakeLog(os.Args[len(os.Args)-1])
+			return 0
+		}
+		return 0
+	}
+	spec := os.Args[len(os.Args)-1]
+	if strings.Contains(spec, ":") {
+		_, _ = os.Stderr.WriteString("not a tree\n")
+		return 1
+	}
+	raw, err := os.ReadFile(os.Getenv(helpGitFakeFileEnv))
+	if err != nil {
+		_, _ = os.Stderr.WriteString(err.Error() + "\n")
+		return 1
+	}
+	for _, name := range strings.Split(strings.TrimRight(string(raw), "\n"), "\n") {
+		if name == "" {
+			continue
+		}
+		_, _ = os.Stdout.WriteString(name)
+		_, _ = os.Stdout.Write([]byte{0})
+	}
+	_, _ = os.Stderr.WriteString("warning: not a filename\n")
+	return 0
+}
+
+func helpGitFakeSame() int {
+	if helpGitSubcommand(os.Args[1:]) == "rev-parse" {
+		_, _ = os.Stdout.WriteString(os.Getenv(helpGitFakeSHAEnv) + "\n")
+		return 0
+	}
+	helpGitFakeLog("bad " + helpGitSubcommand(os.Args[1:]))
+	return 2
+}
+
+func helpGitFakeDiff() int {
+	switch helpGitSubcommand(os.Args[1:]) {
+	case "rev-parse":
+		_, _ = os.Stdout.WriteString(os.Getenv(helpGitFakeSHAEnv) + "\n")
+		return 0
+	case "diff-tree":
+		_, _ = os.Stdout.Write([]byte("src/a.go\x00build/app.bin\x00hello.txt\x00docs/n.txt\x00"))
+		return 0
+	case "checkout":
+		helpGitFakeLog(os.Args[len(os.Args)-1])
+		return 0
+	default:
+		helpGitFakeLog("bad " + helpGitSubcommand(os.Args[1:]))
+		return 2
+	}
+}
+
+func helpGitFakeDiffFail() int {
+	switch helpGitSubcommand(os.Args[1:]) {
+	case "rev-parse":
+		_, _ = os.Stdout.WriteString(os.Getenv(helpGitFakeSHAEnv) + "\n")
+		return 0
+	case "diff-tree":
+		_, _ = os.Stderr.WriteString("fatal: bad object\n")
+		return 1
+	case "ls-tree":
+		_, _ = os.Stdout.Write([]byte("hello.txt\x00build\x00"))
+		return 0
+	case "checkout":
+		helpGitFakeLog(os.Args[len(os.Args)-1])
+		return 0
+	default:
+		return 0
+	}
+}
+
+func helpGitFakeLog(line string) {
+	path := os.Getenv(helpGitFakeLogEnv)
+	if path == "" || line == "" {
+		return
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return
+	}
+	_, _ = f.WriteString(line + "\n")
+	_ = f.Close()
 }
 
 func runHelpGitBlockHelper() int {

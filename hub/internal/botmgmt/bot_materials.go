@@ -38,13 +38,16 @@ type DesktopCommandRunner interface {
 }
 
 // MaterialChunk is one piece of a material upload from the bot's owner.
-// Offset is where Data starts; Total is the whole file size.
+// Offset is where Data starts; Total is the whole file size. AllowOversize is
+// the person's confirmation to send a file above the team limit (up to
+// desktop.UploadHardMax); the GUI asks before setting it.
 type MaterialChunk struct {
-	UploadID string
-	Name     string
-	Offset   int64
-	Total    int64
-	Data     []byte
+	UploadID      string
+	Name          string
+	Offset        int64
+	Total         int64
+	Data          []byte
+	AllowOversize bool
 }
 
 // MaterialUpload is the state after one chunk. Path is set (as ~/素材/…)
@@ -125,7 +128,12 @@ func (s *Service) UploadMaterialChunk(ctx context.Context, tenantID, userID, bot
 		return nil, ErrNoDesktop
 	}
 	maxMB := materialUploadMaxMBFor(rec, userID)
-	if chunk.Total > maxMB<<20 {
+	if chunk.Total > desktop.UploadHardMax {
+		return nil, fmt.Errorf("%w: file must be at most %d MB", ErrInvalidInput, desktop.UploadHardMax>>20)
+	}
+	// The team limit is a warning the person can override per file; the
+	// transport ceiling above still applies.
+	if chunk.Total > maxMB<<20 && !chunk.AllowOversize {
 		return nil, fmt.Errorf("%w: file must be 1 byte to %d MB", ErrInvalidInput, maxMB)
 	}
 	var peers []desktop.MaterialPeer

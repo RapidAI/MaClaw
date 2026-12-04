@@ -98,8 +98,24 @@ type Service struct {
 	// A second open of the same port does not start another download.
 	fdroidMu         sync.Mutex
 	fdroidInstalling map[int]struct{}
-	RunCommand       CommandRunner
-	AdvertiseHost    string
+	// ADBKeyboardCacheDir holds the verified ADBKeyBoard APK. Empty uses
+	// "data". The APK is never committed; a cache hit is hashed again.
+	ADBKeyboardCacheDir string
+	// ADBKeyboardHTTP replaces the pinned APK GET in tests. Nil uses the
+	// package client, which refuses redirects off f-droid.org.
+	ADBKeyboardHTTP func(ctx context.Context, url string) (*http.Response, error)
+	// adbKeyboardHook replaces the background install in tests. Nil starts
+	// connectRedroidADBKeyboard after OpenSession returns. Production must
+	// leave it nil: the SHA256 gate and official URL stay in that path.
+	adbKeyboardHook func(adbPort int)
+	// adbKeyboardInstalling is the set of adb ports with an IME install in
+	// flight. adbKeyboardReady marks the ports whose IME is known to be the
+	// current input method, which is what a text broadcast needs.
+	adbKeyboardMu         sync.Mutex
+	adbKeyboardInstalling map[int]struct{}
+	adbKeyboardReady      map[int]bool
+	RunCommand            CommandRunner
+	AdvertiseHost         string
 	// PublishBind is the host address docker uses for the CDP and noVNC
 	// ports. Empty means 127.0.0.1. Production sets it from
 	// DESKTOPD_PUBLISH_BIND. It is not a recreate reason: a container that

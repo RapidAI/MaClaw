@@ -3145,3 +3145,36 @@ shop_checkout 扫描时把勾选清单（标题/数量/价格/勾选态）结构
 - `[tool-call] fail` 日志带 160 字符封顶的失败文本（core_agent_executor.go）。
 - handoff 续跑结果无 pending 气泡时必须落笔（desktopBotResultStore.ts），
   否则支付后汇总对用户不可见。
+
+## MBot 素材上传上限（2026-12-05）
+
+- 人物给 Bot 发消息时附加的素材上限从固定 200 MB 改为**团队级可配置**，默认
+  1024 MB、范围 200–1024 MB，入口在 MBot 设置对话框「权限」页（与「完全控制」
+  同一类团队设置，不是每个 Bot 单独配置）。
+- 超限不是硬拒绝：GUI 弹确认框列出超限文件，确认后每片带
+  `allow_oversize=true` 发送，Hub 放行到 **2 GB** 的传输硬上限
+  （`desktop.UploadHardMax`）；超过硬上限的文件无法确认发送，chip 直接显示
+  「超过 2 GB」。旧 Hub（`GetBotUploadLimit` 失败）不做确认（旧 Hub 会拒），
+  GUI 直接按 200 MB 拒绝。
+- 常量分工（`corelib/desktop/materials.go`）：`UploadMax` 仍是 200 MB，供
+  Bot→Bot 委派附件（`MaClawSrv/desktop_notify.go`、`bot_delegate_files.go`）和
+  远端任务附件（`AttachmentChunk`）使用；`UploadHardMax = 2 GB` 是传输层
+  （`desktoppool.UploadFile`、desktopd `/v1/desktops/upload`）接受的协议上限；
+  `UploadMinMB/UploadDefaultMB`（200/1024）是团队设置与确认弹框的边界。
+  不要把其它路径一起改成 `UploadHardMax`。
+- 存储：Hub record 的 `OwnerMaterialUploadMaxMB`（per hub user id，缺省
+  1024）；`botmgmt.MaterialUploadMaxMB` / `SetMaterialUploadMaxMB` 读写，
+  `UploadMaterialChunk` 在找到 bot 后用该值 + `AllowOversize` 校验
+  `chunk.Total`。HTTP 端点是 `GET/PUT /api/v1/bots/upload-limit`
+  （`{"max_mb":n}`），GUI 绑定 `GetBotUploadLimit` / `SetBotUploadLimit`。
+- 旧 Hub 没有该路由：GUI 读失败时回退 200 MB（旧 Hub 的真实上限），设置页
+  显示「当前 Hub 版本不支持上传上限设置」；新 Hub + 旧 GUI 仍是旧 GUI 的
+  200 MB 客户端限制，不会出错。
+- 大文件超时：`desktop.UploadBudget(size)` = 10 分钟 + 1 秒/MB（1 MB/s 下限，
+  封顶 60 分钟），gui 最后一包（`UploadDesktopBotMaterialChunk`）、Hub→desktop
+  的 `UploadFile`、desktopd 上传路由的 read/write deadline 共用；中间 4 MB
+  分片仍用 10 分钟。改上限/超时时三处一起看。
+- 前端：`desktopBotMaterials.ts` 的 `materialLimitBytes` 把 MB clamp 到
+  200–1024；`DesktopBotWorkspace` 按 userId 挂载时读一次，附着前用 ref 里的
+  最新值校验；超限文案是模板 `Over ${size}` / `超过 ${size}`（mn 走
+  `mnInline.ts` 的 `${}` 模板），不要再写死 200 MB。

@@ -124,8 +124,18 @@ func (s *HTTPServer) botIntakeClassifier(p agentservice.Principal) agentservice.
 			map[string]string{"role": "system", "content": system},
 			map[string]string{"role": "user", "content": user},
 		}
-		client := &http.Client{Timeout: agentservice.BotIntakeBudget + time.Second}
-		resp, err := agent.DoSimpleLLMRequestContext(ctx, cfg, messages, client, agentservice.BotIntakeBudget)
+		// The pass answers on the deadline it is handed: the first pass
+		// gets the full intake budget, the late pass its own shorter one.
+		// The client's own timeout has to cover both, or the late pass
+		// never leaves this machine.
+		budget := agentservice.BotIntakeBudget
+		if deadline, ok := ctx.Deadline(); ok {
+			if left := time.Until(deadline); left > 0 && left < budget {
+				budget = left
+			}
+		}
+		client := &http.Client{Timeout: agentservice.BotIntakeBudget + agentservice.BotIntakeFallbackBudget + time.Second}
+		resp, err := agent.DoSimpleLLMRequestContext(ctx, cfg, messages, client, budget)
 		if err != nil {
 			// The ack the person reads depends on this call. A timeout or a
 			// provider error both surface in the chat as the same canned

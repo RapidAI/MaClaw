@@ -65,7 +65,7 @@
     setText('navOnlineHelp', zh('Online help', '\u8054\u673a\u5e2e\u52a9'));
     setText('navOnlineHelpDesc', zh('Customer help and knowledge', '\u5ba2\u670d\u4e0e\u77e5\u8bc6\u5e93'));
     setText('onlineHelpTitle', zh('Online help', '\u8054\u673a\u5e2e\u52a9'));
-    setText('onlineHelpSubtitle', zh('MaClaw Help answers from its own knowledge and the read-only source mirror.', '\u7531 MaClaw Help \u6839\u636e\u672c\u5458\u5de5\u77e5\u8bc6\u5e93\u548c\u53ea\u8bfb\u6e90\u7801\u955c\u50cf\u56de\u7b54\u3002'));
+    setText('onlineHelpSubtitle', zh('MaClaw Help answers from its own knowledge plus the read-only source and documentation mirrors.', '\u7531 MaClaw Help \u6839\u636e\u672c\u5458\u5de5\u77e5\u8bc6\u5e93\u3001\u53ea\u8bfb\u6e90\u7801\u955c\u50cf\u548c\u53ea\u8bfb\u6587\u6863\u955c\u50cf\u56de\u7b54\u3002'));
     setText('onlineHelpEnabledLabel', zh('Enable online help', '\u5f00\u542f\u8054\u673a\u5e2e\u52a9'));
     setText('onlineHelpOpenSystem', zh('Open system settings', '\u6253\u5f00\u7cfb\u7edf\u8bbe\u7f6e'));
     setText('onlineHelpServiceGroupLabel', zh('Service group', '\u670d\u52a1\u7ec4'));
@@ -198,9 +198,16 @@
       parts.push(view.tools_ready ? zh('Help tools are ready.', '\u5e2e\u52a9\u5de5\u5177\u5df2\u5c31\u7eea\u3002') : zh('Help tools are not ready.', '\u5e2e\u52a9\u5de5\u5177\u8fd8\u6ca1\u5c31\u7eea\u3002'));
       if (view.sync_pending) parts.push(zh('Mirror fetch is running.', '\u6e90\u7801\u955c\u50cf\u6293\u53d6\u8fdb\u884c\u4e2d\u2026'));
       parts.push(view.mirror_ready ? zh('Mirror is published.', '\u6e90\u7801\u955c\u50cf\u5df2\u53d1\u5e03\u3002') : zh('Mirror is not published.', '\u6e90\u7801\u955c\u50cf\u8fd8\u6ca1\u6709\u53d1\u5e03\u3002'));
+      // The documentation mirror is a second, independent tree. Paint it only
+      // when the server reports the field, so an older MaClawSrv does not
+      // read as a broken docs mirror.
+      if (typeof view.doc_mirror_ready === 'boolean') {
+        parts.push(view.doc_mirror_ready ? zh('Docs mirror is published.', '\u6587\u6863\u955c\u50cf\u5df2\u53d1\u5e03\u3002') : zh('Docs mirror is not published.', '\u6587\u6863\u955c\u50cf\u8fd8\u6ca1\u6709\u53d1\u5e03\u3002'));
+      }
       if (view.last_sync_at) parts.push(String(view.last_sync_at));
       if (view.last_success_revision) parts.push(shortRevision(view.last_success_revision));
       if (view.last_error) parts.push(String(view.last_error));
+      if (view.doc_last_error) parts.push(String(view.doc_last_error));
       status.textContent = parts.join(' ');
       // The dot tone mirrors the run state: an in-flight fetch wins (the old
       // error text below it belongs to the previous run), then error, then a

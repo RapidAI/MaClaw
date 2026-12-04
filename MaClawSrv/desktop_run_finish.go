@@ -906,7 +906,7 @@ func desktopRunContinueSendDefault(ctx context.Context, svc *agentservice.Servic
 	_, run, err := svc.SendMessageAsync(ctx, p, instanceID, agentservice.SendMessageInput{
 		Content:   prompt,
 		SessionID: sessionID,
-		Metadata:  map[string]string{"outcome_parent": runID, "outcome_tried": blocker},
+		Metadata:  map[string]string{"outcome_parent": runID, "outcome_tried": blocker, "control_input": "true", "bot_task": "自动继续上一步"},
 	})
 	if err != nil {
 		return err

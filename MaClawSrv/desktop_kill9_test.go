@@ -180,6 +180,9 @@ func TestMain(m *testing.M) {
 	if os.Getenv(helpGitBlockHelperEnv) == "1" {
 		os.Exit(runHelpGitBlockHelper())
 	}
+	if os.Getenv(helpGitFakeHelperEnv) == "1" {
+		os.Exit(runHelpGitFake())
+	}
 	os.Exit(m.Run())
 }
 

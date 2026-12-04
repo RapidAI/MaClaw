@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { ANDROID_FRAME_MISS_BEFORE_STALE, ANDROID_FRAME_POLL_MS, ANDROID_FRAME_SLOW_MS, DesktopBotAndroidScreen, IOS_SIM_FRAME_POLL_MS, IOS_SIM_FRAME_SLOW_MS } from './DesktopBotAndroidScreen';
+import { ANDROID_FRAME_MISS_BEFORE_STALE, ANDROID_FRAME_POLL_MS, ANDROID_FRAME_SLOW_MS, ANDROID_TEXT_FLUSH_MS, DesktopBotAndroidScreen, IOS_SIM_FRAME_POLL_MS, IOS_SIM_FRAME_SLOW_MS } from './DesktopBotAndroidScreen';
 import { DesktopBotAndroidInput, DesktopBotDesktopFrame } from '../../../wailsjs/go/main/App';
 
 vi.mock('../../../wailsjs/go/main/App', () => ({
@@ -19,6 +19,8 @@ const labels = {
     home: '主页',
     expand: '放大',
     restore: '恢复',
+    keyboard: '键盘输入',
+    keyboardError: '输入没有送达设备',
 };
 
 const frame = (over: Partial<Awaited<ReturnType<typeof DesktopBotDesktopFrame>>> = {}) => ({
@@ -589,6 +591,69 @@ describe('DesktopBotAndroidScreen', () => {
             rectSpy.mockRestore();
             vi.useRealTimers();
         }
+    });
+
+    it('the desktop keyboard types into the device', async () => {
+        vi.useFakeTimers();
+        vi.mocked(DesktopBotDesktopFrame).mockResolvedValue(frame());
+        render(<DesktopBotAndroidScreen botId="bot_1" labels={labels} />);
+        await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+        // Watch-only has no keyboard: the picture is only a picture.
+        expect(screen.queryByTestId('desktop-bot-android-keyboard')).toBeNull();
+        fireEvent.click(screen.getByTestId('desktop-bot-android-take-control'));
+        const keyboard = screen.getByTestId('desktop-bot-android-keyboard') as HTMLInputElement;
+        fireEvent.change(keyboard, { target: { value: 'hello' } });
+        // Nothing goes out while the typist is still typing.
+        expect(vi.mocked(DesktopBotAndroidInput)).not.toHaveBeenCalled();
+        await act(async () => { await vi.advanceTimersByTimeAsync(ANDROID_TEXT_FLUSH_MS); });
+        expect(vi.mocked(DesktopBotAndroidInput)).toHaveBeenCalledWith('bot_1', { action: 'text', text: 'hello' });
+    });
+
+    it('carries a composed Chinese word as one text', async () => {
+        vi.useFakeTimers();
+        vi.mocked(DesktopBotDesktopFrame).mockResolvedValue(frame());
+        render(<DesktopBotAndroidScreen botId="bot_1" labels={labels} />);
+        await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+        fireEvent.click(screen.getByTestId('desktop-bot-android-take-control'));
+        const keyboard = screen.getByTestId('desktop-bot-android-keyboard') as HTMLInputElement;
+        // The desktop IME composed a word: it sits in the input until the
+        // composition ends.
+        keyboard.value = '你好';
+        fireEvent.compositionEnd(keyboard, { data: '你好' });
+        await act(async () => { await vi.advanceTimersByTimeAsync(ANDROID_TEXT_FLUSH_MS + 1); });
+        expect(vi.mocked(DesktopBotAndroidInput)).toHaveBeenCalledWith('bot_1', { action: 'text', text: '你好' });
+    });
+
+    it('maps a control key to an Android keyevent and keeps the order', async () => {
+        vi.useFakeTimers();
+        vi.mocked(DesktopBotDesktopFrame).mockResolvedValue(frame());
+        render(<DesktopBotAndroidScreen botId="bot_1" labels={labels} />);
+        await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+        fireEvent.click(screen.getByTestId('desktop-bot-android-take-control'));
+        const keyboard = screen.getByTestId('desktop-bot-android-keyboard');
+        fireEvent.change(keyboard, { target: { value: 'ab' } });
+        fireEvent.keyDown(keyboard, { key: 'Enter' });
+        await act(async () => { await vi.advanceTimersByTimeAsync(ANDROID_TEXT_FLUSH_MS); });
+        // The characters typed so far go first: the device must see them
+        // before the key that follows them.
+        expect(vi.mocked(DesktopBotAndroidInput)).toHaveBeenNthCalledWith(1, 'bot_1', { action: 'text', text: 'ab' });
+        expect(vi.mocked(DesktopBotAndroidInput)).toHaveBeenNthCalledWith(2, 'bot_1', { action: 'key', code: 66 });
+    });
+
+    it('shows the chip when a keystroke did not reach the device', async () => {
+        vi.useFakeTimers();
+        vi.mocked(DesktopBotDesktopFrame).mockResolvedValue(frame());
+        vi.mocked(DesktopBotAndroidInput).mockRejectedValueOnce(new Error('android text input needs the ADBKeyBoard IME'));
+        render(<DesktopBotAndroidScreen botId="bot_1" labels={labels} />);
+        await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+        fireEvent.click(screen.getByTestId('desktop-bot-android-take-control'));
+        const keyboard = screen.getByTestId('desktop-bot-android-keyboard');
+        fireEvent.change(keyboard, { target: { value: '你好' } });
+        await act(async () => { await vi.advanceTimersByTimeAsync(ANDROID_TEXT_FLUSH_MS); });
+        await act(async () => { await Promise.resolve(); });
+        const chip = screen.getByTestId('desktop-bot-android-keyboard-error');
+        expect(chip.textContent).toContain('输入没有送达设备');
+        expect(chip.getAttribute('title')).toContain('ADBKeyBoard');
     });
 
     it('back and home send their keyevents while controlling', async () => {

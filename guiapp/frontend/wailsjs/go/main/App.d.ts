@@ -2706,7 +2706,7 @@ export function SendDesktopBotTask(arg1:string,arg2:string,arg3:string):Promise<
 export function SendDesktopBotTaskTo(arg1:string,arg2:string,arg3:string,arg4:string,arg5:string,arg6:string):Promise<main.IMAgentResponse>;
 
 
-export function UploadDesktopBotMaterialChunk(arg1:string,arg2:string,arg3:string,arg4:number,arg5:number,arg6:string):Promise<{upload_id:string,name:string,received:number,total:number,done:boolean,path?:string}>;
+export function UploadDesktopBotMaterialChunk(arg1:string,arg2:string,arg3:string,arg4:number,arg5:number,arg6:string,arg7:boolean):Promise<{upload_id:string,name:string,received:number,total:number,done:boolean,path?:string}>;
 
 export function AppendDesktopBotSupplement(arg1:string,arg2:string,arg3:string):Promise<{accepted:boolean,run_id?:string,stage:string,message:string,supplement_id?:string,candidates?:Array<string>}>;
 

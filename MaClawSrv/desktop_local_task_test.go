@@ -1480,7 +1480,7 @@ func TestLocalTaskToolDescriptionTeachesTheDriveLoop(t *testing.T) {
 	props, _ := localTaskTool().Parameters["properties"].(map[string]any)
 	dry, _ := props["dry_run"].(map[string]any)
 	dryText, _ := dry["description"].(string)
-	if !strings.Contains(dryText, "send_command confirms the task") || !strings.Contains(dryText, "retry_steps also confirms the named steps") || strings.Contains(dryText, "any named steps") {
+	if !strings.Contains(dryText, "send_command confirms the task") || !strings.Contains(dryText, "retry_steps also confirms the named steps") || !strings.Contains(dryText, "stop_task confirms the task and does not stop it") || !strings.Contains(dryText, "create_task rejects dry_run") || strings.Contains(dryText, "any named steps") {
 		t.Fatalf("dry_run schema %s", dryText)
 	}
 }

@@ -49,18 +49,34 @@ func TestRoomWakeLeadRequiresSayInTheRoom(t *testing.T) {
 	if !strings.Contains(desktopRoomSpeechHint(wake), "never say") {
 		t.Fatal("teammate wake lost the assignment silence rule")
 	}
+	t.Setenv(desktopCDPEnv, "http://127.0.0.1:9/")
 	tools, err := desktopRuntimeModule{}.Tools(context.Background(), room)
 	if err != nil || len(tools) != 1 {
 		t.Fatalf("tools %d %v", len(tools), err)
 	}
-	if strings.Contains(strings.ToLower(tools[0].Description), "never say") {
-		t.Fatal("room tool description still tells the model never to say")
+	if i := strings.Index(strings.ToLower(tools[0].Description), "never say"); i >= 0 {
+		t.Fatalf("room tool description still tells the model never to say: %q", snippetAround(tools[0].Description, i))
 	}
 	prompt, err := desktopRuntimeModule{}.ContributePrompt(context.Background(), room)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(strings.ToLower(prompt), "never say") || !strings.Contains(prompt, "action=say") {
-		t.Fatal("room system prompt still tells the model never to say")
+	if !strings.Contains(prompt, "action=say") {
+		t.Fatal("room system prompt lost action=say")
 	}
+	if i := strings.Index(strings.ToLower(prompt), "never say"); i >= 0 {
+		t.Fatalf("room system prompt still tells the model never to say: %q", snippetAround(prompt, i))
+	}
+}
+
+func snippetAround(text string, at int) string {
+	start := at - 90
+	if start < 0 {
+		start = 0
+	}
+	end := at + 90
+	if end > len(text) {
+		end = len(text)
+	}
+	return text[start:end]
 }

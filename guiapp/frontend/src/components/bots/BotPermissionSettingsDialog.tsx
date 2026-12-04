@@ -3,7 +3,7 @@ import { useSafeBackdropDismiss } from '../../hooks/useSafeBackdropDismiss';
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import { localizeText } from '../../i18n';
 import { GetBotControlMode, GetBotUploadLimit, SetBotControlMode, SetBotUploadLimit } from '../../../wailsjs/go/main/App';
-import { MATERIAL_HARD_MAX_MB, MATERIAL_MIN_MB } from './desktopBotMaterials';
+import { MATERIAL_SETTING_MAX_MB, MATERIAL_MIN_MB } from './desktopBotMaterials';
 
 function words(lang: string) {
     const L = (en: string, zh: string, hant?: string) => localizeText(lang, en, zh, hant);
@@ -128,7 +128,7 @@ export function BotPermissionSettingsDialog({ heading, tabs, lang, onClose, onUp
 
     const saveUpload = async () => {
         const value = Number(uploadDraft.trim());
-        if (!Number.isInteger(value) || value < MATERIAL_MIN_MB || value > MATERIAL_HARD_MAX_MB) {
+        if (!Number.isInteger(value) || value < MATERIAL_MIN_MB || value > MATERIAL_SETTING_MAX_MB) {
             setUploadNotice(w.uploadInvalid);
             return;
         }
@@ -206,7 +206,7 @@ export function BotPermissionSettingsDialog({ heading, tabs, lang, onClose, onUp
                                         className="bot-upload-limit__input"
                                         type="number"
                                         min={MATERIAL_MIN_MB}
-                                        max={MATERIAL_HARD_MAX_MB}
+                                        max={MATERIAL_SETTING_MAX_MB}
                                         step={1}
                                         value={uploadDraft}
                                         disabled={uploadBusy}

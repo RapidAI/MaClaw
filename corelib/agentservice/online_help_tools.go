@@ -13,15 +13,22 @@ import (
 
 const (
 	// OnlineHelpEmployeeID is the digital employee whose turns may only
-	// search that help user's knowledge and read the source mirror.
+	// search that help user's knowledge and read the read-only mirrors.
 	OnlineHelpEmployeeID = "maclaw-help"
-	// OnlineHelpMirrorDirName is the read-only clone beside the writable workspace.
+	// OnlineHelpMirrorDirName is the read-only source clone beside the
+	// writable workspace.
 	OnlineHelpMirrorDirName = "help-source"
+	// OnlineHelpDocsDirName is the read-only documentation clone beside the
+	// source mirror. Usage and FAQ questions answer from it; code questions
+	// answer from OnlineHelpMirrorDirName.
+	OnlineHelpDocsDirName = "help-docs"
 )
 
-const onlineHelpCustomerPrompt = "你是 MaClaw 客服 MaClaw Help。只根据本员工知识库和只读源码镜像回答使用问题。两边都没有的功能不要编造。回答里能指向知识条目或源码路径时就指向。镜像不可用时明确说自己还没读到源码。不改代码，不提 PR，不代用户下单、付款、改账号，不索要密码或密钥。"
+const onlineHelpCustomerPrompt = "你是 MaClaw 客服 MaClaw Help。只根据本员工知识库、只读源码镜像和只读文档镜像回答使用问题。你有 knowledge_search、read_file、list_directory、ripgrep、Glob 五个工具：源码问题看源码镜像 help-source/，文档、教程、FAQ 问题看文档镜像 help-docs/；文件工具的相对路径默认在源码镜像里，读文档镜像要写 help-docs/ 开头（例如 help-docs/faq.md）。两边都没有的功能不要编造。回答里能指向知识条目、文档或源码路径时就指向。镜像不可用时明确说明哪一边还没读到。不改代码，不提 PR，不代用户下单、付款、改账号，不索要密码或密钥。"
 
-const onlineHelpMirrorUnreadPrompt = "当前源码镜像还没有发布，你还没读到源码。这一轮只能根据本员工知识库回答。"
+const onlineHelpSourceUnreadPrompt = "当前源码镜像还没有发布，你还没读到源码。源码问题只能根据本员工知识库回答。"
+
+const onlineHelpDocsUnreadPrompt = "当前文档镜像还没有发布，你还没读到文档。文档类问题只能根据本员工知识库回答。"
 
 const onlineHelpToolDenied = " is not available to MaClaw Help"
 
@@ -66,11 +73,36 @@ func filterOnlineHelpToolDefinitions(tools []map[string]interface{}) []map[strin
 	return kept
 }
 
+// onlineHelpMirrorTool reports a file tool that reads the read-only mirrors.
+// These tools are exposed by the help profile itself: they are jailed to the
+// mirror directories, so they must not inherit the workspace enablement that
+// an ordinary instance needs for read_file/list_directory.
+func onlineHelpMirrorTool(name string) bool {
+	switch strings.TrimSpace(name) {
+	case "read_file", "list_directory", "ripgrep", "Glob":
+		return true
+	default:
+		return false
+	}
+}
+
 func (c *coreAgentCallbacks) onlineHelpToolDefinitions() []map[string]interface{} {
 	specs := c.coreToolSpecs()
+	mirrorReady := c.onlineHelpMirrorAvailable()
 	tools := make([]map[string]interface{}, 0, 5)
 	for _, spec := range specs {
-		if !onlineHelpToolAllowed(spec.Name) || !spec.Enabled {
+		if !onlineHelpToolAllowed(spec.Name) {
+			continue
+		}
+		enabled := spec.Enabled
+		if onlineHelpMirrorTool(spec.Name) {
+			// A help instance always has a runtime directory; the mirror tools
+			// answer from the read-only clones there, not from the workspace.
+			// Gating them on workspaceOK left the employee with only
+			// knowledge_search whenever the workspace was unavailable.
+			enabled = mirrorReady
+		}
+		if !enabled {
 			continue
 		}
 		tools = append(tools, functionToolDefinition(spec.Name, spec.Description, spec.Parameters))
@@ -82,29 +114,96 @@ func (c *coreAgentCallbacks) onlineHelpPromptSection() string {
 	if !c.onlineHelpEmployee() {
 		return ""
 	}
-	if c.onlineHelpMirrorPublished() {
-		return onlineHelpCustomerPrompt
+	sections := []string{onlineHelpCustomerPrompt}
+	if !c.onlineHelpMirrorPublished(OnlineHelpMirrorDirName) {
+		sections = append(sections, onlineHelpSourceUnreadPrompt)
 	}
-	return onlineHelpCustomerPrompt + "\n" + onlineHelpMirrorUnreadPrompt
+	if !c.onlineHelpMirrorPublished(OnlineHelpDocsDirName) {
+		sections = append(sections, onlineHelpDocsUnreadPrompt)
+	}
+	return strings.Join(sections, "\n")
 }
 
-func (c *coreAgentCallbacks) onlineHelpMirrorRoot() (string, error) {
-	if c == nil || strings.TrimSpace(c.workspace) == "" {
+// onlineHelpRuntimeRoot is the instance directory holding the read-only
+// mirrors. The workspace sits inside it, but a run whose workspace field is
+// empty (an older instance record, a partial runtime request) still has a
+// usable mirror there. Reading the mirror must not depend on the writable
+// workspace.
+func (c *coreAgentCallbacks) onlineHelpRuntimeRoot() (string, error) {
+	if c == nil {
 		return "", fmt.Errorf("no workspace configured for this instance")
 	}
-	return filepath.Join(filepath.Dir(c.workspace), OnlineHelpMirrorDirName), nil
+	if dir := strings.TrimSpace(c.instance.RuntimeDir); dir != "" {
+		return filepath.Clean(dir), nil
+	}
+	if dir := strings.TrimSpace(c.workspace); dir != "" {
+		return filepath.Dir(dir), nil
+	}
+	return "", fmt.Errorf("no workspace configured for this instance")
 }
 
-func (c *coreAgentCallbacks) onlineHelpMirrorPublished() bool {
-	root, err := c.onlineHelpMirrorRoot()
+// onlineHelpMirrorRoot is the source mirror (help-source).
+func (c *coreAgentCallbacks) onlineHelpMirrorRoot() (string, error) {
+	base, err := c.onlineHelpRuntimeRoot()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(base, OnlineHelpMirrorDirName), nil
+}
+
+// onlineHelpDocsRoot is the documentation mirror (help-docs).
+func (c *coreAgentCallbacks) onlineHelpDocsRoot() (string, error) {
+	base, err := c.onlineHelpRuntimeRoot()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(base, OnlineHelpDocsDirName), nil
+}
+
+// onlineHelpMirrorAvailable reports that the mirror paths can be resolved.
+// It deliberately does not require a published clone: an unpublished mirror
+// answers with a read error, which is better than hiding the tool and leaving
+// the model to claim it has no file access at all.
+func (c *coreAgentCallbacks) onlineHelpMirrorAvailable() bool {
+	_, err := c.onlineHelpMirrorRoot()
+	return err == nil
+}
+
+func (c *coreAgentCallbacks) onlineHelpMirrorPublished(dirName string) bool {
+	root, err := c.onlineHelpRuntimeRoot()
 	if err != nil {
 		return false
 	}
-	info, err := os.Lstat(filepath.Join(root, ".git"))
+	info, err := os.Lstat(filepath.Join(root, dirName, ".git"))
 	if err != nil {
 		return false
 	}
 	return info.IsDir() || info.Mode().IsRegular()
+}
+
+// onlineHelpRelativeRootPrefix peels the leading directory of a relative path
+// so a model can name one mirror explicitly (help-docs/faq.md). A plain path
+// keeps the historical meaning: relative to the source mirror.
+func onlineHelpRelativeRootPrefix(p string) (string, string) {
+	clean := filepath.ToSlash(filepath.Clean(p))
+	if clean == "." || clean == "" {
+		return "", ""
+	}
+	first, rest, found := strings.Cut(clean, "/")
+	if !found {
+		return first, ""
+	}
+	return first, filepath.FromSlash(rest)
+}
+
+// onlineHelpRootForPath picks the mirror that contains an absolute path.
+func onlineHelpRootForPath(target string, roots []string) (string, bool) {
+	for _, root := range roots {
+		if ensurePathWithinBase(target, root) == nil {
+			return root, true
+		}
+	}
+	return "", false
 }
 
 func (c *coreAgentCallbacks) resolveOnlineHelpMirrorPath(p string) (string, error) {
@@ -112,17 +211,44 @@ func (c *coreAgentCallbacks) resolveOnlineHelpMirrorPath(p string) (string, erro
 	if p == "" {
 		return "", fmt.Errorf("empty path")
 	}
-	base, err := c.onlineHelpMirrorRoot()
+	sourceRoot, err := c.onlineHelpMirrorRoot()
 	if err != nil {
 		return "", err
 	}
-	base, err = onlineHelpFixedRoot(base)
+	docsRoot, err := c.onlineHelpDocsRoot()
 	if err != nil {
 		return "", err
 	}
-	resolved := p
-	if !filepath.IsAbs(p) {
-		resolved = filepath.Join(base, p)
+	sourceRoot, err = onlineHelpFixedRoot(sourceRoot)
+	if err != nil {
+		return "", err
+	}
+	docsRoot, err = onlineHelpFixedRoot(docsRoot)
+	if err != nil {
+		return "", err
+	}
+	roots := []string{sourceRoot, docsRoot}
+	var base string
+	var resolved string
+	if filepath.IsAbs(p) {
+		resolved = filepath.Clean(p)
+		base, _ = onlineHelpRootForPath(resolved, roots)
+		if base == "" {
+			return "", fmt.Errorf("path is outside the read-only mirrors")
+		}
+	} else {
+		first, rest := onlineHelpRelativeRootPrefix(p)
+		switch first {
+		case OnlineHelpDocsDirName:
+			base = docsRoot
+			resolved = filepath.Join(docsRoot, rest)
+		case OnlineHelpMirrorDirName:
+			base = sourceRoot
+			resolved = filepath.Join(sourceRoot, rest)
+		default:
+			base = sourceRoot
+			resolved = filepath.Join(sourceRoot, p)
+		}
 	}
 	resolved = filepath.Clean(resolved)
 	if err := ensurePathWithinBase(resolved, base); err != nil {
@@ -144,8 +270,8 @@ func (c *coreAgentCallbacks) resolveOnlineHelpMirrorPath(p string) (string, erro
 	return filepath.Clean(evaluated), nil
 }
 
-// onlineHelpFixedRoot rejects a help-source path whose real location is
-// outside the directory beside the workspace. A missing mirror is not created.
+// onlineHelpFixedRoot rejects a mirror path whose real location is outside
+// the directory beside the workspace. A missing mirror is not created.
 func onlineHelpFixedRoot(base string) (string, error) {
 	abs, err := filepath.Abs(base)
 	if err != nil {
@@ -166,7 +292,7 @@ func onlineHelpFixedRoot(base string) (string, error) {
 	evaluated = filepath.Clean(evaluated)
 	if info.Mode()&os.ModeSymlink != 0 {
 		if err := ensurePathWithinBase(evaluated, abs); err != nil {
-			return "", fmt.Errorf("help source mirror escapes its directory")
+			return "", fmt.Errorf("help mirror escapes its directory")
 		}
 	}
 	return evaluated, nil

@@ -28,8 +28,10 @@ const desktopBotMaterialChunkMax = 4 << 20
 
 // UploadDesktopBotMaterialChunk sends one base64 chunk of a material file to
 // POST /api/v1/bots/{id}/desktop/files with the person's login. The frontend
-// slices the file and reports progress between chunks.
-func (a *App) UploadDesktopBotMaterialChunk(botID, uploadID, name string, offset, total int64, dataBase64 string) (*DesktopBotMaterialUpload, error) {
+// slices the file and reports progress between chunks. allowOversize is the
+// person's confirmation to send a file above the team limit (up to
+// desktop.UploadHardMax); Hub still enforces that ceiling.
+func (a *App) UploadDesktopBotMaterialChunk(botID, uploadID, name string, offset, total int64, dataBase64 string, allowOversize bool) (*DesktopBotMaterialUpload, error) {
 	botID = strings.TrimSpace(botID)
 	if botID == "" || strings.TrimSpace(uploadID) == "" || strings.TrimSpace(name) == "" {
 		return nil, fmt.Errorf("bot id, upload id and name are required")
@@ -41,7 +43,7 @@ func (a *App) UploadDesktopBotMaterialChunk(botID, uploadID, name string, offset
 	if len(data) > desktopBotMaterialChunkMax {
 		return nil, fmt.Errorf("chunk is too large")
 	}
-	body := map[string]any{"upload_id": uploadID, "name": name, "offset": offset, "total": total, "data": data}
+	body := map[string]any{"upload_id": uploadID, "name": name, "offset": offset, "total": total, "data": data, "allow_oversize": allowOversize}
 	var out DesktopBotMaterialUpload
 	// The last chunk waits for the whole file to reach the desktop. Size that
 	// wait by the file so a 1 GB video is not cut by the fixed ten minutes;

@@ -299,8 +299,14 @@ func TestRoomSpeechWakesThePrimaryWhileTheGUIIsReading(t *testing.T) {
 	}
 	waitFor(t, func() bool { return len(f.list()) == 1 })
 	got := f.list()[0]
-	if !strings.HasPrefix(got, "bot_main|xroom-") || !strings.Contains(got, "你好呀") || !strings.Contains(got, "action=say") || strings.Contains(got, "其他 MBot 发来的新消息") {
+	if !strings.HasPrefix(got, "bot_main|xroom-") || !strings.Contains(got, "你好呀") || !strings.Contains(got, "对下面每一条调用一次 action=say") || strings.Contains(got, "其他 MBot 发来的新消息") {
 		t.Fatalf("admit = %q", got)
+	}
+	// The only listener of a greeting used to be told "没有要补充的就不要调用
+	// say". That wake is one-shot, and the room shows nothing else, so the
+	// admit must not authorize silence.
+	if strings.Contains(got, "不要调用 say") || strings.Contains(got, "保持沉默") {
+		t.Fatalf("sole listener was told it may stay silent: %q", got)
 	}
 	if _, err := svc.PostBotReportFromInstance(ctx, "tenant-a", "alice", "inst_pub", BotCrossNote{Topic: "done", Text: "好了"}); err != nil {
 		t.Fatal(err)

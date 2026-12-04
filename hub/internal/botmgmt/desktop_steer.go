@@ -19,7 +19,12 @@ import (
 // the first sentence every time. The mobile and desktop clients already
 // allow a long POST (the mobile caps at 60s), so the extra wait is invisible
 // to them.
-var desktopIntakeBudget = 10 * time.Second
+//
+// The window has to cover srv's two passes: its own intake budget and the
+// late one it makes when the first did not come back. A late answer that
+// arrives after this deadline is a decision nobody reads, so the wait is
+// wider than the sum of both passes.
+var desktopIntakeBudget = 15 * time.Second
 
 // DesktopSchedule is a timer MaClawSrv decided and armed on its own clock
 // during bot-intake. Hub returns it so the GUI can show the ack. Hub does

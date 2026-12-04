@@ -691,9 +691,10 @@ const extractedFileLineLimits = [
   ['guiapp/frontend/src/components/ai/assistantOutputScrollLogic.ts', 135],
   ['guiapp/frontend/src/components/ai/assistantOutputScrollFollow.ts', 60],
   ['guiapp/frontend/src/components/ai/useResizableAssistantInput.ts', 80],
-  // Refreshed 100 -> 170 (2026-10-15): input-history recall now restores the
-  // composer's attachment snapshot too (guard counts 165).
-  ['guiapp/frontend/src/components/ai/useAssistantInputHistory.ts', 170],
+  // Refreshed 170 -> 190 (2026-12-05): the arrow-key history walk now
+  // releases the draft instead of writing the recalled line into the field
+  // (guard counts 185).
+  ['guiapp/frontend/src/components/ai/useAssistantInputHistory.ts', 190],
   // Refreshed 340 -> 375 (2026-10-23): in-flight paste-attachment work
   // measured 359 lines.
   ['guiapp/frontend/src/components/ai/usePastedImageAttachments.ts', 375],

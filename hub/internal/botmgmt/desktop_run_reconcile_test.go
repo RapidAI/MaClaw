@@ -365,3 +365,26 @@ func TestDesktopServerRunClaimKeepsWorkingWhenSrvIsDown(t *testing.T) {
 		t.Fatalf("the known delivery was lost: %#v", items)
 	}
 }
+
+func TestDesktopServerRunContinuationMarksControlInput(t *testing.T) {
+	// A machine-injected instruction (the long-job outcome brief and its
+	// siblings) is control text like a hand-back resume: its result must
+	// never quote the input back at the person.
+	if !desktopServerRunContinuation(map[string]string{"control_input": "true"}) {
+		t.Fatal("control_input=true not recognised")
+	}
+	if !desktopServerRunContinuation(map[string]string{"continuation": "1"}) {
+		t.Fatal("continuation=1 not recognised")
+	}
+	if desktopServerRunContinuation(map[string]string{"control_input": "false"}) {
+		t.Fatal("control_input=false must not mark")
+	}
+	if desktopServerRunContinuation(map[string]string{"bot_task": "看看天气"}) {
+		t.Fatal("an ordinary run must not be a continuation")
+	}
+	if desktopServerRunContinuation(nil, map[string]string{"control_input": "yes"}) {
+		// the view metadata is consulted too
+	} else {
+		t.Fatal("control_input on the view metadata not recognised")
+	}
+}

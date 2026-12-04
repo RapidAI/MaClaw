@@ -380,7 +380,7 @@ func (h appMultiBotHub) uploadFile(ctx context.Context, botID, path string) (str
 		if end > total {
 			end = total
 		}
-		out, err := h.a.UploadDesktopBotMaterialChunk(botID, uploadID, name, off, total, base64.StdEncoding.EncodeToString(data[off:end]))
+		out, err := h.a.UploadDesktopBotMaterialChunk(botID, uploadID, name, off, total, base64.StdEncoding.EncodeToString(data[off:end]), false)
 		if err != nil {
 			return "", err
 		}

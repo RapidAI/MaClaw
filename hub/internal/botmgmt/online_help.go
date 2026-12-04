@@ -171,15 +171,23 @@ type HelpScheduleInput struct {
 }
 
 // HelpSyncState is the mirror status MaClawSrv reports. SyncPending means
-// the fetch is still running.
+// the fetch is still running. The doc_* fields describe the second read-only
+// documentation clone (help-docs); it publishes independently from the
+// source mirror.
 type HelpSyncState struct {
-	OK                  bool   `json:"ok"`
-	MirrorReady         bool   `json:"mirror_ready"`
-	SyncPending         bool   `json:"sync_pending"`
-	LastError           string `json:"last_error"`
-	LastSuccessRevision string `json:"last_success_revision"`
-	LastSyncAt          string `json:"last_sync_at"`
-	KeptPreviousTree    bool   `json:"kept_previous_tree"`
+	OK                     bool   `json:"ok"`
+	MirrorReady            bool   `json:"mirror_ready"`
+	SyncPending            bool   `json:"sync_pending"`
+	LastError              string `json:"last_error"`
+	LastSuccessRevision    string `json:"last_success_revision"`
+	LastSyncAt             string `json:"last_sync_at"`
+	KeptPreviousTree       bool   `json:"kept_previous_tree"`
+	DocOK                  bool   `json:"doc_ok"`
+	DocMirrorReady         bool   `json:"doc_mirror_ready"`
+	DocKeptPreviousTree    bool   `json:"doc_kept_previous_tree"`
+	DocLastError           string `json:"doc_last_error"`
+	DocLastSuccessRevision string `json:"doc_last_success_revision"`
+	DocLastSyncAt          string `json:"doc_last_sync_at"`
 }
 
 // EnsureHelpUser creates or reuses the synthetic user for hubTenantID.

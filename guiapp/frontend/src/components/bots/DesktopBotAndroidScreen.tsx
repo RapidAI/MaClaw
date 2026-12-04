@@ -36,6 +36,10 @@ export type AndroidScreenLabels = {
     home: string;
     expand: string;
     restore: string;
+    // keyboard names the surface that carries the desktop keyboard to the
+    // device. keyboardError is shown when an injection did not arrive.
+    keyboard: string;
+    keyboardError: string;
 };
 
 // Faster than the old 1500ms PNG poll. 250ms is the DES-11 live-view pace:
@@ -82,6 +86,47 @@ function preloadFrame(url: string): Promise<void> {
         const timer = window.setTimeout(finish, 500);
         pre.decode().then(finish, finish);
     });
+}
+
+// ANDROID_TEXT_FLUSH_MS is how long the viewer waits for the next character
+// before it sends what was typed as one text. A fast typist then produces
+// one request per burst instead of one request per key.
+export const ANDROID_TEXT_FLUSH_MS = 80;
+
+// ANDROID_TEXT_CHUNK_RUNES is the longest text one request carries. The
+// device's own `input text` line is bounded, so a long paste is split into
+// pieces that each fit.
+export const ANDROID_TEXT_CHUNK_RUNES = 100;
+
+// ANDROID_KEY_CODES are the Android keyevent codes for the keys a desktop
+// keyboard has and a phone does not. They are the public framework codes
+// (KEYCODE_*), all below the 500 the device route accepts.
+export const ANDROID_KEY_CODES: Record<string, number> = {
+    Enter: 66,
+    Backspace: 67,
+    Tab: 61,
+    Delete: 112,
+    ArrowUp: 19,
+    ArrowDown: 20,
+    ArrowLeft: 21,
+    ArrowRight: 22,
+    MoveHome: 122,
+    MoveEnd: 123,
+    PageUp: 92,
+    PageDown: 93,
+};
+
+// chunkAndroidText splits text into the pieces one request may carry. A
+// piece never breaks a character in half: the split is by rune.
+export function chunkAndroidText(text: string, limit = ANDROID_TEXT_CHUNK_RUNES): string[] {
+    if (!text) return [];
+    const runes = Array.from(text);
+    if (runes.length <= limit) return [text];
+    const chunks: string[] = [];
+    for (let i = 0; i < runes.length; i += limit) {
+        chunks.push(runes.slice(i, i + limit).join(''));
+    }
+    return chunks;
 }
 
 // A press that moved less than this on the glass is a tap. The threshold is
@@ -177,7 +222,19 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
     const expandRef = useRef<HTMLButtonElement | null>(null);
     const restoreRef = useRef<HTMLButtonElement | null>(null);
     const pressRef = useRef<PointerSample | null>(null);
-    const pendingFocus = useRef<'expand' | 'restore' | null>(null);
+    const pendingFocus = useRef<'expand' | 'restore' | 'keyboard' | null>(null);
+    // The keyboard surface: one focused input over the frame. It carries
+    // what the desktop keyboard types to the device.
+    const keyboardRef = useRef<HTMLInputElement | null>(null);
+    // The text typed since the last flush, and the timer that sends it.
+    const textBufferRef = useRef('');
+    const textTimerRef = useRef(0);
+    // One injection at a time, in the order it was made. The queue holds
+    // what still has to go out; the runner takes the next one when the
+    // previous one has landed.
+    const queueRef = useRef<Array<() => Promise<void>>>([]);
+    const runningRef = useRef(false);
+    const [keyboardError, setKeyboardError] = useState('');
     const shownRef = useRef('');
     const shownSizeRef = useRef('');
     // When those bytes were last confirmed. Polling does not run while the
@@ -214,6 +271,13 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
         heldRef.current = null;
         pressRef.current = null;
         pendingFocus.current = null;
+        // A queued injection belongs to the phone that was selected. The
+        // new one starts with a clean keyboard.
+        queueRef.current = [];
+        textBufferRef.current = '';
+        window.clearTimeout(textTimerRef.current);
+        textTimerRef.current = 0;
+        setKeyboardError('');
         setExpanded(false);
         setControlling(false);
         setFrame('');
@@ -478,9 +542,20 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
         const which = pendingFocus.current;
         if (!which) return;
         pendingFocus.current = null;
+        if (which === 'keyboard') {
+            keyboardRef.current?.focus({ preventScroll: true });
+            return;
+        }
         const node = which === 'restore' ? restoreRef.current : expandRef.current;
         node?.focus({ preventScroll: true });
     }, [expanded]);
+
+    // Taking control hands the keyboard to the device: the picture is the
+    // surface now, and the keys a person types must land on the phone.
+    useEffect(() => {
+        if (!controlling || !canControl) return;
+        keyboardRef.current?.focus({ preventScroll: true });
+    }, [controlling, canControl]);
 
     // Client point → device pixel. The frame is drawn object-fit:contain, so
     // the letterbox offsets count in. A press on the black bars starts
@@ -508,18 +583,127 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
         return { x: Math.floor(x), y: Math.floor(y), at: Date.now() };
     };
 
-    const send = async (input: Record<string, unknown>) => {
-        try {
-            await writeInput(botId, input);
-        } catch {
-            // One lost touch is not a state change; the next one retries.
+    // One injection at a time, in the order it was made. A tap that opens
+    // a field and the text typed after it must arrive in that order. A lost
+    // touch is not a state change; the next one retries. A lost keystroke
+    // is reported, because the person is looking at a phone that did not
+    // receive the word.
+    const send = (input: Record<string, unknown>, reportError = false) => {
+        const run = async () => {
+            try {
+                await writeInput(botId, input);
+                if (reportError) setKeyboardError('');
+            } catch (err) {
+                if (!reportError) return;
+                const message = err instanceof Error ? err.message : String(err ?? '');
+                setKeyboardError(message || 'input failed');
+            }
+        };
+        queueRef.current.push(run);
+        if (runningRef.current) return;
+        runningRef.current = true;
+        // The first injection leaves at once: a tap must not wait for a
+        // microtask it does not need.
+        const pump = () => {
+            const next = queueRef.current.shift();
+            if (!next) {
+                runningRef.current = false;
+                return;
+            }
+            next().then(pump, pump);
+        };
+        pump();
+    };
+
+    // The text typed since the last flush travels as one request. The flush
+    // happens when the typist pauses.
+    const flushText = () => {
+        window.clearTimeout(textTimerRef.current);
+        textTimerRef.current = 0;
+        const text = textBufferRef.current;
+        textBufferRef.current = '';
+        if (!text) return;
+        for (const chunk of chunkAndroidText(text)) {
+            send({ action: 'text', text: chunk }, true);
         }
+    };
+    // The timer must reach the latest flush.
+    const flushTextRef = useRef(flushText);
+    flushTextRef.current = flushText;
+
+    const pushText = (value: string) => {
+        if (!value) return;
+        textBufferRef.current += value;
+        window.clearTimeout(textTimerRef.current);
+        textTimerRef.current = window.setTimeout(() => flushTextRef.current(), ANDROID_TEXT_FLUSH_MS);
+    };
+
+    const focusKeyboard = () => {
+        if (!canControl || !controlling) return;
+        keyboardRef.current?.focus({ preventScroll: true });
+    };
+
+    // The desktop keyboard types into the device, not into the app. Plain
+    // characters arrive as a change event; what an IME composed (a Chinese
+    // word, say) arrives when the composition ends.
+    const onKeyboardChange = (ev: React.ChangeEvent<HTMLInputElement>) => {
+        const el = ev.currentTarget;
+        const value = el.value;
+        // The IME is still composing: the value is the raw pinyin, not the
+        // character the typist meant.
+        if ((ev.nativeEvent as { isComposing?: boolean }).isComposing) return;
+        el.value = '';
+        pushText(value);
+    };
+
+    const onKeyboardCompositionEnd = () => {
+        // The composed text is delivered as a change event right after
+        // this. A runtime that does not deliver it leaves the text in the
+        // input, and the fallback below sends it.
+        window.setTimeout(() => {
+            const el = keyboardRef.current;
+            if (!el || !el.value) return;
+            const value = el.value;
+            el.value = '';
+            pushText(value);
+        }, 0);
+    };
+
+    const onKeyboardKeyDown = (ev: React.KeyboardEvent<HTMLInputElement>) => {
+        if (!canControl || !controlling) return;
+        // A composition in flight belongs to the desktop IME. Its text
+        // arrives as a change event when the composition ends.
+        if (ev.nativeEvent.isComposing || ev.key === 'Process') return;
+        if (ev.key === 'Escape') {
+            // The enlarged layer owns Escape, the same way the window
+            // handler does. The phone's back key has its own button.
+            if (expanded) {
+                ev.preventDefault();
+                pendingFocus.current = 'expand';
+                setExpanded(false);
+            }
+            return;
+        }
+        const code = ANDROID_KEY_CODES[ev.key];
+        if (code === undefined) return;
+        // Ctrl and Alt combinations belong to the desktop app, not to the
+        // phone.
+        if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+        ev.preventDefault();
+        // The characters typed so far go first: the device must see them
+        // before the key that follows them.
+        flushTextRef.current();
+        send({ action: 'key', code }, true);
     };
 
     const onPointerDown = (ev: React.PointerEvent<HTMLImageElement>) => {
         // button 0 is the primary button and every touch. A right-click is
         // not a tap on the phone.
         if (!controlling || !ev.isPrimary || ev.button !== 0) return;
+        // The keyboard follows the picture: a press here takes the
+        // keyboard with it, so the next key the person types goes to the
+        // device.
+        focusKeyboard();
         const img = imgRef.current;
         const size = img ? shownFrameSize(img, info) : { w: 0, h: 0 };
         const point = devicePoint(ev, false, size);
@@ -625,6 +809,21 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
                             draggable={false}
                         />
                         {fitButton}
+                        {canControl && controlling ? (
+                            <input
+                                ref={keyboardRef}
+                                className="desktop-bot-android__keyboard"
+                                data-testid="desktop-bot-android-keyboard"
+                                aria-label={labels.keyboard}
+                                autoComplete="off"
+                                autoCorrect="off"
+                                autoCapitalize="off"
+                                spellCheck={false}
+                                onChange={onKeyboardChange}
+                                onKeyDown={onKeyboardKeyDown}
+                                onCompositionEnd={onKeyboardCompositionEnd}
+                            />
+                        ) : null}
                     </div>
                 ) : (
                     <div className={'desktop-bot-android__picture is-empty' + (stale ? ' is-stale' : '')}>
@@ -663,7 +862,12 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
                     title={controlling ? labels.controlling : labels.takeControl}
                     onClick={() => {
                         setControlling(true);
-                        if (!expanded) enlarge();
+                        if (!expanded) {
+                            enlarge();
+                            // The keyboard is the surface now: it takes the
+                            // focus the restore button would have taken.
+                            pendingFocus.current = 'keyboard';
+                        }
                     }}
                 >
                     {controlling ? labels.controlling : labels.takeControl}
@@ -683,6 +887,16 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
                 ) : null}
                 {stale && frame ? (
                     <span className="desktop-bot-android__chip is-stale" data-testid="desktop-bot-android-stale" role="status">{labels.stale}</span>
+                ) : null}
+                {keyboardError ? (
+                    <span
+                        className="desktop-bot-android__chip is-error"
+                        data-testid="desktop-bot-android-keyboard-error"
+                        role="status"
+                        title={keyboardError}
+                    >
+                        {labels.keyboardError}
+                    </span>
                 ) : null}
             </div>
         </div>

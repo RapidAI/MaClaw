@@ -219,11 +219,12 @@ func PostBotDesktopMaterialHandler(svc *botmgmt.Service, identity botAuthenticat
 			return
 		}
 		var in struct {
-			UploadID string `json:"upload_id"`
-			Name     string `json:"name"`
-			Offset   int64  `json:"offset"`
-			Total    int64  `json:"total"`
-			Data     []byte `json:"data"`
+			UploadID      string `json:"upload_id"`
+			Name          string `json:"name"`
+			Offset        int64  `json:"offset"`
+			Total         int64  `json:"total"`
+			Data          []byte `json:"data"`
+			AllowOversize bool   `json:"allow_oversize"`
 		}
 		limit := int64(desktop.UploadChunkMax)*4/3 + 64<<10
 		if err := json.NewDecoder(io.LimitReader(r.Body, limit)).Decode(&in); err != nil {
@@ -231,7 +232,7 @@ func PostBotDesktopMaterialHandler(svc *botmgmt.Service, identity botAuthenticat
 			return
 		}
 		up, err := svc.UploadMaterialChunk(r.Context(), principal.TenantID, principal.UserID, r.PathValue("id"), botmgmt.MaterialChunk{
-			UploadID: in.UploadID, Name: in.Name, Offset: in.Offset, Total: in.Total, Data: in.Data,
+			UploadID: in.UploadID, Name: in.Name, Offset: in.Offset, Total: in.Total, Data: in.Data, AllowOversize: in.AllowOversize,
 		})
 		if err != nil {
 			if up != nil && errors.Is(err, botmgmt.ErrInvalidInput) {

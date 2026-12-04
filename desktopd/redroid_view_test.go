@@ -332,22 +332,17 @@ func TestRedroidInputCtlInjectsTouches(t *testing.T) {
 		t.Fatalf("key adb args %v", hostCalls)
 	}
 
-	// Refusals: CJK cannot ride input text, and every device-shell
-	// metacharacter is rejected — adb joins the argv and the Android shell
-	// re-parses the line, so `;` would run a second command inside the bot's
-	// container and a lone quote breaks it.
+	// Text the device shell would mis-parse does not ride `input text`
+	// any more: it rides the ADBKeyBoard IME as base64, so not one byte of
+	// it reaches the shell. Without that IME the text is refused, and a
+	// refused text must not inject anything.
 	hostCalls = nil
-	for _, bad := range []string{"a;b", "it's", "a(b", "#foo", "~x", "a|b", "a&b", "$x", "`x", "a*b"} {
+	for _, bad := range []string{"a;b", "it's", "a(b", "#foo", "~x", "a|b", "a&b", "$x", "`x", "a*b", "你好"} {
 		if _, err := svc.Ctl(context.Background(), "tenant-a", perBotUser, "", map[string]any{
 			"op": desktop.CtlAndroidInput, "action": "text", "text": bad,
 		}); err == nil {
-			t.Fatalf("shell-hostile text %q accepted", bad)
+			t.Fatalf("text %q accepted without the IME", bad)
 		}
-	}
-	if _, err := svc.Ctl(context.Background(), "tenant-a", perBotUser, "", map[string]any{
-		"op": desktop.CtlAndroidInput, "action": "text", "text": "你好",
-	}); err == nil {
-		t.Fatalf("cjk text accepted")
 	}
 	if _, err := svc.Ctl(context.Background(), "tenant-a", perBotUser, "", map[string]any{
 		"op": desktop.CtlAndroidInput, "action": "drag",
@@ -359,8 +354,11 @@ func TestRedroidInputCtlInjectsTouches(t *testing.T) {
 	}); err == nil {
 		t.Fatalf("fractional coordinate accepted")
 	}
-	if len(hostCalls) != 0 {
-		t.Fatalf("refused inputs still ran adb %v", hostCalls)
+	// A refused input may probe the device, but it must never inject.
+	for _, call := range hostCalls {
+		if strings.Contains(call, "shell input") || strings.Contains(call, "am broadcast") {
+			t.Fatalf("refused input still injected: %v", hostCalls)
+		}
 	}
 
 	// The inert set rides through unchanged, spaces already %s-escaped.
@@ -417,5 +415,60 @@ func TestNudgeSessionSkipsRedroid(t *testing.T) {
 	err := svc.NudgeSession(context.Background(), Spec{TenantID: "tenant-a", UserID: perBotUser})
 	if err != errScreenNotUp {
 		t.Fatalf("nudge err=%v", err)
+	}
+}
+
+// CJK, and every character the device shell would mis-parse, ride the
+// ADBKeyBoard IME as base64. The text itself must never reach the shell:
+// the device decodes it inside the app.
+func TestRedroidInputCtlCarriesUnicodeOverTheIME(t *testing.T) {
+	var hostCalls []string
+	svc := newRedroidViewService()
+	svc.RunHost = func(_ context.Context, args ...string) (string, error) {
+		line := strings.Join(args, " ")
+		hostCalls = append(hostCalls, line)
+		switch {
+		case strings.Contains(line, "pm path com.android.adbkeyboard"):
+			return "package:/data/app/com.android.adbkeyboard-1/base.apk", nil
+		case strings.Contains(line, "settings get secure default_input_method"):
+			return "com.android.adbkeyboard/.AdbIME", nil
+		}
+		return "", nil
+	}
+	rememberPhoneDisplay(t, svc)
+	perBotUser := desktop.BotDesktopUser("alice", "bot_1")
+	if _, err := svc.Ctl(context.Background(), "tenant-a", perBotUser, "", map[string]any{
+		"op": desktop.CtlAndroidInput, "action": "text", "text": "你好",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(hostCalls, "\n")
+	if !strings.Contains(joined, "am broadcast -a ADB_INPUT_B64 --es msg ") {
+		t.Fatalf("ime broadcast missing: %v", hostCalls)
+	}
+	if !strings.Contains(joined, "5L2g5aW9") {
+		t.Fatalf("payload is not the base64 of the text: %v", hostCalls)
+	}
+	if strings.Contains(joined, "你好") {
+		t.Fatalf("raw text reached the device shell: %v", hostCalls)
+	}
+	if strings.Contains(joined, "shell input") {
+		t.Fatalf("unicode text used the input channel: %v", hostCalls)
+	}
+
+	// A shell-hostile character is text, not a command: it travels the same
+	// base64 payload and the shell still only sees the base64 alphabet.
+	hostCalls = nil
+	if _, err := svc.Ctl(context.Background(), "tenant-a", perBotUser, "", map[string]any{
+		"op": desktop.CtlAndroidInput, "action": "text", "text": "a;b|c&d",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	joined = strings.Join(hostCalls, "\n")
+	if strings.Contains(joined, "a;b|c&d") {
+		t.Fatalf("raw text reached the device shell: %v", hostCalls)
+	}
+	if !strings.Contains(joined, "am broadcast -a ADB_INPUT_B64") {
+		t.Fatalf("ime broadcast missing: %v", hostCalls)
 	}
 }

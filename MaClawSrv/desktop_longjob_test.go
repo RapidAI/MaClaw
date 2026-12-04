@@ -656,7 +656,7 @@ func TestLongJobNoticeSummarizesNoisyLog(t *testing.T) {
 			t.Fatalf("noisy %q in %q", bad, got)
 		}
 	}
-	for _, want := range []string{"已结束", "27 分钟", "15:18 查看", "验证准确率 0.9335", "验证 F1 0.9461", "验证精确率 0.9408", "验证召回率 0.9515", "验证损失 0.1824", "第 1 轮", "脚本已跑完", "能改进就继续"} {
+	for _, want := range []string{"已结束", "已运行 27 分钟", "15:18 查看", "验证准确率 0.9335", "验证 F1 0.9461", "验证精确率 0.9408", "验证召回率 0.9515", "验证损失 0.1824", "第 1 轮", "脚本已跑完", "能改进就继续"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("missing %q in %q", want, got)
 		}
@@ -672,7 +672,7 @@ func TestLongJobNoticeSummarizesNoisyLog(t *testing.T) {
 	if strings.Contains(got, "Illegal") || strings.Contains(got, "\n0\n") || strings.Contains(got, "it/s") {
 		t.Fatalf("running noisy %q", got)
 	}
-	for _, want := range []string{"还在跑", "25 分钟", "进度约 20%", "16:56 结束", "损失 0.91"} {
+	for _, want := range []string{"还在跑", "已运行 25 分钟", "进度约 20%", "16:56 结束", "损失 0.91"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("running missing %q in %q", want, got)
 		}
@@ -735,6 +735,9 @@ func TestD111CommandTimeLimit(t *testing.T) {
 		t.Fatalf("view: %s", desktopLongJobView(j))
 	}
 	notice := desktopLongJobNoticeText(j, longJobNotice)
+	if !strings.Contains(notice, "后台任务还在跑，已运行 1 小时") {
+		t.Fatalf("user notice lost the plain running state: %q", notice)
+	}
 	for _, bad := range []string{"会超过时限", "会被强制结束", "命令自带时限", "2h0m0s"} {
 		if strings.Contains(notice, bad) {
 			t.Fatalf("deadline implementation detail %q in user notice %q", bad, notice)
@@ -746,7 +749,7 @@ func TestD111CommandTimeLimit(t *testing.T) {
 	if p := desktopLongJobWatchPrompt(j, longJobCheck); !strings.Contains(p, "分清它只是本地包装或 ssh 连接的超时") {
 		t.Fatalf("deadline check prompt lacks the internal investigation: %s", p)
 	}
-	j.DeadlineSaid = true
+	j.DeadlineChecked = true
 	if d := desktopLongJobDecide(j, "running", "", time.Time{}); d != longJobSilent {
 		t.Fatalf("limit said twice: %s", d)
 	}

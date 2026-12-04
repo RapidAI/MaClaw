@@ -54,38 +54,47 @@ func FDroidInstallADBArgs(hostPort int, apkPath string) ([]string, error) {
 // ValidFDroidAPKPath rejects paths that could change the adb argv. A space is
 // allowed (Windows cache dirs) because the runner passes argv, not a shell.
 func ValidFDroidAPKPath(apkPath string) error {
+	if reason := apkPathProblem(apkPath); reason != "" {
+		return fmt.Errorf("%w: fdroid %s", ErrInvalid, reason)
+	}
+	return nil
+}
+
+// ValidAPKPath rejects a host path that could change the adb argv or read a
+// file outside the cache directory that was hashed. A space is allowed
+// (Windows cache dirs) because the runner passes argv, not a shell.
+func ValidAPKPath(apkPath string) error {
+	if reason := apkPathProblem(apkPath); reason != "" {
+		return fmt.Errorf("%w: %s", ErrInvalid, reason)
+	}
+	return nil
+}
+
+// apkPathProblem is the one rule both path checks share. It returns the
+// reason the path is refused, or an empty string when the path is fine.
+func apkPathProblem(apkPath string) string {
 	if apkPath == "" || strings.ContainsAny(apkPath, "\r\n\x00") || strings.HasPrefix(apkPath, "-") {
-		return fmt.Errorf("%w: fdroid apk path is invalid", ErrInvalid)
+		return "apk path is invalid"
 	}
 	if !filepath.IsAbs(apkPath) {
-		return fmt.Errorf("%w: fdroid apk path must be absolute", ErrInvalid)
+		return "apk path must be absolute"
 	}
 	// "C:foo" is not absolute on Windows and would be read relative to adb's
 	// cwd. A cleaned ".." must not escape the cache directory we hashed.
 	if vol := filepath.VolumeName(apkPath); vol != "" && !strings.HasPrefix(apkPath, vol+string(filepath.Separator)) {
-		return fmt.Errorf("%w: fdroid apk path must be absolute", ErrInvalid)
+		return "apk path must be absolute"
 	}
 	if apkPath != filepath.Clean(apkPath) {
-		return fmt.Errorf("%w: fdroid apk path is not clean", ErrInvalid)
+		return "apk path is not clean"
 	}
-	return nil
+	return ""
 }
 
 // ParseFDroidPackagePresent reports whether `pm path` printed a package path.
 // "package:/data/app/.../base.apk" is present. Empty, "Error", or an
 // unrelated line is not.
 func ParseFDroidPackagePresent(out string) bool {
-	for _, line := range strings.Split(out, "\n") {
-		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, "package:") {
-			continue
-		}
-		// pm path prints "package:<apk>". An empty path is not installed.
-		if strings.TrimSpace(strings.TrimPrefix(line, "package:")) != "" {
-			return true
-		}
-	}
-	return false
+	return ParseAPKPackagePresent(out)
 }
 
 // ParseFDroidVersionCode reads the installed versionCode from dumpsys package

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -32,8 +33,18 @@ const (
 	helpScheduleFileName = "help-sync.json"
 	helpTokenFileName    = "help-git-token"
 	helpMirrorDirName    = agentservice.OnlineHelpMirrorDirName
+	helpDocsMirrorName   = agentservice.OnlineHelpDocsDirName
 	helpAskpassName      = "help-askpass"
 	helpMinFreeBytes     = 2 << 30
+)
+
+// helpDocsGitURL is the documentation repository cloned beside the source
+// mirror on every sync. The help employee answers usage questions from this
+// tree and code questions from the source mirror. An empty URL disables the
+// second mirror (tests use that so a suite never clones from the internet).
+var (
+	helpDocsGitURL    = "https://github.com/rapidai/maclaw-doc"
+	helpDocsGitBranch = "main"
 )
 
 // helpGitLookPath, helpDiskAvailable, and helpGitObserveArgs are test seams.
@@ -64,13 +75,14 @@ var (
 	// a help mirror answers from source and never reads them, while one pack
 	// that size is what dies mid-transfer with "curl 18 ... early EOF".
 	helpMirrorSparseExclude = "build"
-	// helpHTTPPostBuffer is large on purpose. Git's default 1MiB post buffer
-	// switches the smart-HTTP request to chunked encoding, and a proxy (or
-	// GitHub) then closes the pack response: "RPC failed; curl 18 transfer
-	// closed ... early EOF ... index-pack failed". Raising the buffer keeps
-	// the small request unchunked. It does not by itself bound the response,
-	// which is why blobs are fetched per directory.
-	helpHTTPPostBuffer    = "524288000"
+	// helpHTTPPostBuffer is the largest smart-HTTP *request* git will send
+	// without Transfer-Encoding: chunked. Git's default is 1MiB. Clone and
+	// fetch requests are a few kilobytes, so 8MiB keeps them unchunked
+	// without the 500MiB buffer some git versions allocate for the whole
+	// process. This does not bound the pack in the response. "curl 18 /
+	// early EOF" is that response being closed, which is why blobs are
+	// fetched one directory at a time.
+	helpHTTPPostBuffer    = "8388608"
 	helpHTTPLowSpeedLimit = "1000"
 	helpHTTPLowSpeedTime  = "180"
 )
@@ -98,8 +110,8 @@ var helpGitRetryDelay = func(attempt int) time.Duration {
 // over unstable links. HTTP/1.1 sidesteps the HTTP/2 stream resets some
 // proxies inject into GitHub transfers, and the low-speed abort turns a
 // silently hung connection into a retryable failure instead of burning the
-// whole sync ceiling. The post buffer is the chunked-encoding workaround
-// described on helpHTTPPostBuffer. Non-HTTP transports ignore these keys.
+// whole sync ceiling. The post buffer only decides whether the request is
+// chunked; see helpHTTPPostBuffer. Non-HTTP transports ignore these keys.
 // The returned slice is always fresh, so callers may append to it.
 //
 // These -c flags apply only to the git process we spawn. A later promisor
@@ -144,6 +156,15 @@ type helpScheduleFile struct {
 	LastSuccessRevision string `json:"last_success_revision"`
 	LastSyncAt          string `json:"last_sync_at"`
 	KeptPreviousTree    bool   `json:"kept_previous_tree"`
+	// The documentation mirror (help-docs) is a second read-only clone. Its
+	// state is reported beside the source mirror so one bad repo cannot hide
+	// the other: a finished source sync still publishes while docs retries.
+	DocOK                  bool   `json:"doc_ok,omitempty"`
+	DocMirrorReady         bool   `json:"doc_mirror_ready,omitempty"`
+	DocKeptPreviousTree    bool   `json:"doc_kept_previous_tree,omitempty"`
+	DocLastError           string `json:"doc_last_error,omitempty"`
+	DocLastSuccessRevision string `json:"doc_last_success_revision,omitempty"`
+	DocLastSyncAt          string `json:"doc_last_sync_at,omitempty"`
 }
 
 type helpScheduleRequest struct {
@@ -339,6 +360,23 @@ func RunHelpSync(ctx context.Context, dataRoot, hubTenantID string) (st *helpSch
 	defer func() {
 		helpLogSync(hubTenantID, st, err, time.Since(started))
 	}()
+	st, err = runHelpSourceSync(ctx, dataRoot, hubTenantID)
+	if err != nil || st == nil || !st.Armed || strings.TrimSpace(helpDocsGitURL) == "" {
+		return st, err
+	}
+	// The documentation mirror is a second read-only tree beside the source.
+	// Its failure never unpublishes the source tree: each repo keeps its own
+	// published state, and the Hub reports both.
+	if docSt := runHelpDocsSync(ctx, dataRoot, hubTenantID); docSt != nil {
+		st = docSt
+	}
+	return st, nil
+}
+
+// runHelpSourceSync is the product repository fetch. The tenant lock covers
+// the schedule file and the publish decision only; clone and fetch run
+// outside it so DELETE can disarm and stop the timer while git still runs.
+func runHelpSourceSync(ctx context.Context, dataRoot, hubTenantID string) (*helpScheduleFile, error) {
 	mu := helpTenantLock(hubTenantID)
 	mu.Lock()
 	work, st, done, err := beginHelpSync(ctx, dataRoot, hubTenantID)
@@ -353,6 +391,197 @@ func RunHelpSync(ctx context.Context, dataRoot, hubTenantID string) (st *helpSch
 	mu.Lock()
 	defer mu.Unlock()
 	return work.conclude(ctx, gitResult)
+}
+
+// helpDocsSyncWork captures the documentation mirror inputs under the tenant
+// lock. The schedule struct is re-read before publish, exactly like the
+// source mirror, so a concurrent DELETE drops the staged clone.
+type helpDocsSyncWork struct {
+	path      string
+	mirror    string
+	tokenPath string
+	token     string
+	askpass   string
+	gitURL    string
+	branch    string
+	hasHead   bool
+	head      string
+}
+
+// sameHelpGitHost reports two remotes on one host. The docs mirror reuses
+// the source token only there: sending a GitHub token to another host would
+// leak it to a server that never needed it.
+func sameHelpGitHost(a, b string) bool {
+	ua, err := url.Parse(strings.TrimSpace(a))
+	if err != nil {
+		return false
+	}
+	ub, err := url.Parse(strings.TrimSpace(b))
+	if err != nil {
+		return false
+	}
+	return ua.Host != "" && strings.EqualFold(ua.Host, ub.Host)
+}
+
+func beginHelpDocsSync(ctx context.Context, dataRoot, hubTenantID string) (*helpDocsSyncWork, *helpScheduleFile, bool) {
+	path, st, err := findHelpSchedule(dataRoot, hubTenantID)
+	if err != nil || st == nil || !st.Armed {
+		return nil, st, true
+	}
+	gitURL := strings.TrimSpace(helpDocsGitURL)
+	if gitURL == "" {
+		return nil, st, true
+	}
+	branch := strings.TrimSpace(helpDocsGitBranch)
+	if branch == "" {
+		branch = "main"
+	}
+	runtimeDir := filepath.Dir(path)
+	tokenPath := filepath.Join(runtimeDir, helpTokenFileName)
+	finishEarly := func(retErr string) (*helpDocsSyncWork, *helpScheduleFile, bool) {
+		if retErr != "" {
+			st.DocLastError = retErr
+			st.DocOK = false
+			if st.DocMirrorReady {
+				st.DocKeptPreviousTree = true
+			}
+		}
+		st.SyncPending = false
+		_ = saveHelpSchedule(path, st)
+		return nil, st, true
+	}
+	token := ""
+	if sameHelpGitHost(st.GitURL, gitURL) {
+		token = helpToken(tokenPath, st.GitTokenSet)
+		if st.GitTokenSet && token == "" {
+			return finishEarly("git token file is missing")
+		}
+	}
+	askpass := ""
+	if token != "" {
+		var askErr error
+		askpass, askErr = prepareHelpAskpass(runtimeDir)
+		if askErr != nil {
+			return finishEarly("git askpass could not be written")
+		}
+	}
+	mirror := filepath.Join(runtimeDir, helpDocsMirrorName)
+	head, hasHead := helpPublishedHEAD(ctx, mirror, tokenPath, token)
+	st.SyncPending = true
+	_ = saveHelpSchedule(path, st)
+	return &helpDocsSyncWork{
+		path:      path,
+		mirror:    mirror,
+		tokenPath: tokenPath,
+		token:     token,
+		askpass:   askpass,
+		gitURL:    gitURL,
+		branch:    branch,
+		hasHead:   hasHead,
+		head:      head,
+	}, st, false
+}
+
+func (w *helpDocsSyncWork) fetchOrStage(ctx context.Context) helpSyncGit {
+	if w.hasHead {
+		return helpSyncGit{err: helpFetch(ctx, w.mirror, w.tokenPath, w.gitURL, w.branch, w.token, w.askpass)}
+	}
+	// Documentation has no build outputs to exclude, so it keeps a plain
+	// partial clone with an empty sparse list.
+	stage, err := stageHelpClone(ctx, w.mirror, w.tokenPath, w.gitURL, w.branch, w.token, w.askpass, "")
+	if err != nil {
+		return helpSyncGit{err: err}
+	}
+	return helpSyncGit{stage: stage}
+}
+
+func (w *helpDocsSyncWork) conclude(ctx context.Context, git helpSyncGit) *helpScheduleFile {
+	fresh, readErr := readHelpSchedule(w.path)
+	if readErr != nil || fresh == nil || !fresh.Armed {
+		git.drop()
+		return fresh
+	}
+	if git.err != nil {
+		return w.finishError(fresh, git.err)
+	}
+	var sha string
+	var pubErr error
+	if w.hasHead {
+		sha, pubErr = helpResetPublish(ctx, w.mirror, w.tokenPath, w.branch, w.head, w.token, w.askpass, "")
+	} else if git.stage != nil {
+		sha, pubErr = git.stage.publish(ctx, w.tokenPath, w.token, w.askpass)
+	} else {
+		pubErr = errors.New("help docs clone produced no tree")
+	}
+	if pubErr != nil {
+		return w.finishError(fresh, pubErr)
+	}
+	fresh.DocOK = true
+	fresh.DocMirrorReady = true
+	fresh.DocKeptPreviousTree = false
+	fresh.DocLastError = ""
+	fresh.DocLastSuccessRevision = sha
+	fresh.DocLastSyncAt = time.Now().UTC().Format(time.RFC3339)
+	persistHelpSync(w.path, fresh, w.token)
+	return fresh
+}
+
+func (w *helpDocsSyncWork) finishError(st *helpScheduleFile, cause error) *helpScheduleFile {
+	st.DocLastError = cause.Error()
+	st.DocOK = false
+	if w.hasHead {
+		st.DocKeptPreviousTree = true
+		st.DocMirrorReady = true
+	} else {
+		st.DocKeptPreviousTree = false
+		st.DocMirrorReady = false
+	}
+	persistHelpSync(w.path, st, w.token)
+	return st
+}
+
+// runHelpDocsSync fetches the documentation mirror. The caller has already
+// completed the source sync, so git exists and the disk has room.
+func runHelpDocsSync(ctx context.Context, dataRoot, hubTenantID string) *helpScheduleFile {
+	mu := helpTenantLock(hubTenantID)
+	mu.Lock()
+	work, st, done := beginHelpDocsSync(ctx, dataRoot, hubTenantID)
+	mu.Unlock()
+	if done || work == nil {
+		return st
+	}
+	started := time.Now()
+	gitResult := work.fetchOrStage(ctx)
+	mu.Lock()
+	final := work.conclude(ctx, gitResult)
+	mu.Unlock()
+	helpLogDocsSync(hubTenantID, final, time.Since(started))
+	return final
+}
+
+func helpLogDocsSync(hubTenantID string, st *helpScheduleFile, elapsed time.Duration) {
+	if st == nil {
+		return
+	}
+	action := "docs_sync_fail"
+	srvTenantID := strings.TrimSpace(st.SrvTenantID)
+	if st.DocOK {
+		action = "docs_sync_ok"
+	}
+	revision := strings.TrimSpace(st.DocLastSuccessRevision)
+	if len(revision) > 12 {
+		revision = revision[:12]
+	}
+	srvLog().Info("[online-help] docs sync",
+		slog.String("action", action),
+		slog.String("hub_tenant_id", strings.TrimSpace(hubTenantID)),
+		slog.String("srv_tenant_id", srvTenantID),
+		slog.String("employee_id", "maclaw-help"),
+		slog.String("class", helpSyncClass(st.DocLastError)),
+		slog.String("revision", revision),
+		slog.Duration("elapsed", elapsed),
+		slog.Bool("mirror_ready", st.DocMirrorReady),
+		slog.Bool("armed", st.Armed))
 }
 
 // helpSyncWork is the git input captured under the tenant lock. The schedule
@@ -459,7 +688,7 @@ func (w *helpSyncWork) fetchOrStage(ctx context.Context) helpSyncGit {
 		err := helpFetch(ctx, w.mirror, w.tokenPath, w.gitURL, w.branch, w.token, w.askpass)
 		return helpSyncGit{err: err}
 	}
-	stage, err := stageHelpClone(ctx, w.mirror, w.tokenPath, w.gitURL, w.branch, w.token, w.askpass)
+	stage, err := stageHelpClone(ctx, w.mirror, w.tokenPath, w.gitURL, w.branch, w.token, w.askpass, helpMirrorSparseExclude)
 	if err != nil {
 		return helpSyncGit{err: err}
 	}
@@ -481,7 +710,7 @@ func (w *helpSyncWork) conclude(ctx context.Context, git helpSyncGit) (*helpSche
 	var sha string
 	var pubErr error
 	if w.hasHead {
-		sha, pubErr = helpResetPublish(ctx, w.mirror, w.tokenPath, w.branch, w.head, w.token, w.askpass)
+		sha, pubErr = helpResetPublish(ctx, w.mirror, w.tokenPath, w.branch, w.head, w.token, w.askpass, helpMirrorSparseExclude)
 	} else if git.stage != nil {
 		sha, pubErr = git.stage.publish(ctx, w.tokenPath, w.token, w.askpass)
 	} else {
@@ -514,7 +743,11 @@ func persistHelpSync(path string, st *helpScheduleFile, token string) {
 		return
 	}
 	st.SyncPending = false
+	// Both error strings are what the admin UI shows and what the schedule
+	// file stores. A git failure can echo the credential, and the docs mirror
+	// reuses the source token when the two remotes share a host.
 	st.LastError = scrubHelpSecret(st.LastError, token)
+	st.DocLastError = scrubHelpSecret(st.DocLastError, token)
 	_ = saveHelpSchedule(path, st)
 }
 
@@ -612,7 +845,7 @@ type helpCloneStage struct {
 	mirror   string
 }
 
-func stageHelpClone(ctx context.Context, mirror, tokenPath, gitURL, branch, token, askpass string) (*helpCloneStage, error) {
+func stageHelpClone(ctx context.Context, mirror, tokenPath, gitURL, branch, token, askpass, sparseExclude string) (*helpCloneStage, error) {
 	// A partial clone keeps the ~1.7GB build/ binaries out of the transfer.
 	// An old git (or a remote without filter support) rejects the flag:
 	// fall back to a plain shallow clone. A later blob-fetch failure is an
@@ -638,7 +871,7 @@ func stageHelpClone(ctx context.Context, mirror, tokenPath, gitURL, branch, toke
 		}
 		// The metadata clone is the small transfer. Blob downloads retry and
 		// split inside finish; repeating the clone would throw that away.
-		if err := finishHelpCloneTree(ctx, stage.incoming, tokenPath, token, askpass, partial); err != nil {
+		if err := finishHelpCloneTree(ctx, stage.incoming, tokenPath, token, askpass, partial, sparseExclude); err != nil {
 			stage.drop()
 			return nil, err
 		}
@@ -685,11 +918,11 @@ func stageHelpCloneOnce(ctx context.Context, mirror, tokenPath, gitURL, branch, 
 	return stage, nil
 }
 
-// finishHelpCloneTree turns a metadata-only clone into the source work tree.
+// finishHelpCloneTree turns a metadata-only clone into the work tree.
 // Partials fetch blobs one top-level directory at a time and never request
-// helpMirrorSparseExclude. A full fallback (no filter support) checks out
-// everything the clone already downloaded.
-func finishHelpCloneTree(ctx context.Context, dir, tokenPath, token, askpass string, partial bool) error {
+// sparseExclude. A full fallback (no filter support) checks out everything
+// the clone already downloaded.
+func finishHelpCloneTree(ctx context.Context, dir, tokenPath, token, askpass string, partial bool, sparseExclude string) error {
 	if err := persistHelpGitTransport(ctx, dir, tokenPath, token, askpass); err != nil {
 		return err
 	}
@@ -697,22 +930,28 @@ func finishHelpCloneTree(ctx context.Context, dir, tokenPath, token, askpass str
 		_, err := helpGit(ctx, dir, tokenPath, token, askpass, "checkout", "-f", "HEAD")
 		return err
 	}
-	if err := materializeHelpWorktree(ctx, dir, "", "", "HEAD", tokenPath, token, askpass); err != nil {
+	if err := materializeHelpWorktree(ctx, dir, "", "", "HEAD", tokenPath, token, askpass, sparseExclude); err != nil {
 		return err
 	}
-	if err := configureHelpMirrorSparse(ctx, dir, tokenPath, token, askpass); err != nil {
-		return err
+	if sparseExclude != "" {
+		if err := configureHelpMirrorSparse(ctx, dir, tokenPath, token, askpass, sparseExclude); err != nil {
+			return err
+		}
 	}
 	_, err := helpGit(ctx, dir, tokenPath, token, askpass, "read-tree", "-mu", "HEAD")
 	return err
 }
 
-// configureHelpMirrorSparse keeps helpMirrorSparseExclude out of the work
-// tree. Cone mode is turned off before the patterns file is written: a
-// previous --sparse leaves cone=true behind, and cone mode owns (rewrites)
-// that file. Patterns are written before any command that would otherwise
-// materialize the excluded tree.
-func configureHelpMirrorSparse(ctx context.Context, dir, tokenPath, token, askpass string) error {
+// configureHelpMirrorSparse keeps sparseExclude out of the work tree. Cone
+// mode is turned off before the patterns file is written: a previous
+// --sparse leaves cone=true behind, and cone mode owns (rewrites) that file.
+// Patterns are written before any command that would otherwise materialize
+// the excluded tree.
+func configureHelpMirrorSparse(ctx context.Context, dir, tokenPath, token, askpass, sparseExclude string) error {
+	sparseExclude = strings.Trim(strings.ReplaceAll(sparseExclude, "\\", "/"), "/")
+	if sparseExclude == "" {
+		return nil
+	}
 	gitDir, err := helpGitDir(dir)
 	if err != nil {
 		return err
@@ -727,7 +966,7 @@ func configureHelpMirrorSparse(ctx context.Context, dir, tokenPath, token, askpa
 	if err := os.MkdirAll(info, 0o755); err != nil {
 		return err
 	}
-	patterns := "/*\n!/" + helpMirrorSparseExclude + "/\n"
+	patterns := "/*\n!/" + sparseExclude + "/\n"
 	return os.WriteFile(filepath.Join(info, "sparse-checkout"), []byte(patterns), 0o644)
 }
 
@@ -757,7 +996,19 @@ func persistHelpGitTransport(ctx context.Context, dir, tokenPath, token, askpass
 // into dir itself (the unpublished stage). A non-empty workTree is a
 // throwaway directory so an update can fill the object database without
 // touching the tree the help employee is already reading.
-func materializeHelpWorktree(ctx context.Context, dir, workTree, indexFile, rev, tokenPath, token, askpass string) error {
+func materializeHelpWorktree(ctx context.Context, dir, workTree, indexFile, rev, tokenPath, token, askpass, sparseExclude string) error {
+	list, fetch := helpMaterializers(ctx, dir, workTree, indexFile, tokenPath, token, askpass)
+	return materializeHelpPaths(ctx, rev, sparseExclude, list, fetch)
+}
+
+// helpMaterializers lists trees and checks out one path. list reads git's
+// stdout in full: a root listing is parsed, and trimming it the way an
+// error string is trimmed drops every name past the first few hundred
+// bytes, after which one read-tree would request the rest in a single pack.
+// An empty workTree checks out into dir. A non-empty workTree is throwaway,
+// so the published files stay untouched while the blobs land in dir's
+// object database.
+func helpMaterializers(ctx context.Context, dir, workTree, indexFile, tokenPath, token, askpass string) (func(string) ([]string, error), func(string, string) error) {
 	list := func(spec string) ([]string, error) {
 		out, err := helpGit(ctx, dir, tokenPath, token, askpass, "ls-tree", "--name-only", "-z", spec)
 		if err != nil {
@@ -781,13 +1032,88 @@ func materializeHelpWorktree(ctx context.Context, dir, workTree, indexFile, rev,
 		_, err := helpGitWithEnv(ctx, dir, extra, tokenPath, token, askpass, "checkout", rev, "--", path)
 		return err
 	}
-	return materializeHelpPaths(ctx, rev, list, fetch)
+	return list, fetch
 }
 
 // prefetchHelpMirrorBlobs downloads the blobs an upcoming reset will need
 // without writing the published work tree. The temporary checkout is deleted
 // with the blobs left in the object database, so reset --hard stays local.
-func prefetchHelpMirrorBlobs(ctx context.Context, mirror, rev, tokenPath, token, askpass string) error {
+func prefetchHelpMirrorBlobs(ctx context.Context, mirror, rev, tokenPath, token, askpass, sparseExclude string) error {
+	return prefetchHelpMirrorNames(ctx, mirror, rev, nil, tokenPath, token, askpass, sparseExclude)
+}
+
+// prefetchHelpMirrorChanges downloads only the blobs a promisor update is
+// missing. An unchanged revision needs nothing: those blobs are already in
+// the object database from the publish of that commit. A changed revision
+// checks out the dirty top-level directories (deletions and sparseExclude
+// have no blob to fetch). Anything else falls back to the full source tree.
+func prefetchHelpMirrorChanges(ctx context.Context, mirror, rev, prev, tokenPath, token, askpass, sparseExclude string) error {
+	if prev != "" {
+		remote, err := helpRevParseSpec(ctx, mirror, rev, tokenPath, token, askpass)
+		if err != nil {
+			return err
+		}
+		if remote == prev {
+			return nil
+		}
+		names, diffErr := helpChangedTopLevel(ctx, mirror, prev, remote, tokenPath, token, askpass, sparseExclude)
+		if diffErr == nil {
+			srvLog().Info("[online-help] mirror prefetch",
+				slog.String("mode", "paths"),
+				slog.Int("paths", len(names)))
+			return prefetchHelpMirrorNames(ctx, mirror, remote, names, tokenPath, token, askpass, sparseExclude)
+		}
+	}
+	srvLog().Info("[online-help] mirror prefetch", slog.String("mode", "full"))
+	return prefetchHelpMirrorBlobs(ctx, mirror, rev, tokenPath, token, askpass, sparseExclude)
+}
+
+// helpChangedTopLevel lists the top-level paths whose blobs differ between
+// two commits. diff-tree reads trees, which a blob:none clone already has,
+// so this itself does not download anything. Deletions are omitted: reset
+// removes those paths locally.
+func helpChangedTopLevel(ctx context.Context, dir, from, to, tokenPath, token, askpass, sparseExclude string) ([]string, error) {
+	if from == "" || to == "" {
+		return nil, errors.New("help mirror diff is missing a revision")
+	}
+	out, err := helpGit(ctx, dir, tokenPath, token, askpass,
+		"diff-tree", "--name-only", "-r", "-z", "--diff-filter=d", from, to)
+	if err != nil {
+		return nil, err
+	}
+	return helpTopLevelNames(splitHelpNUL(out), sparseExclude), nil
+}
+
+// helpTopLevelNames keeps the first path component of each changed file,
+// once, skipping the excluded tree. Order follows the diff.
+func helpTopLevelNames(paths []string, sparseExclude string) []string {
+	seen := make(map[string]struct{}, len(paths))
+	out := make([]string, 0, len(paths))
+	for _, path := range paths {
+		path = strings.Trim(strings.ReplaceAll(path, "\\", "/"), "/")
+		if path == "" || helpMirrorPathExcluded(path, sparseExclude) {
+			continue
+		}
+		top, _, _ := strings.Cut(path, "/")
+		if top == "" || helpMirrorPathExcluded(top, sparseExclude) {
+			continue
+		}
+		if _, ok := seen[top]; ok {
+			continue
+		}
+		seen[top] = struct{}{}
+		out = append(out, top)
+	}
+	return out
+}
+
+// prefetchHelpMirrorNames checks names out into a throwaway work tree.
+// A nil names slice checks out the whole source tree (still excluding
+// sparseExclude). An empty slice checks out nothing.
+func prefetchHelpMirrorNames(ctx context.Context, mirror, rev string, names []string, tokenPath, token, askpass, sparseExclude string) error {
+	if names != nil && len(names) == 0 {
+		return nil
+	}
 	tmp, err := os.MkdirTemp(os.TempDir(), "hpf")
 	if err != nil {
 		return err
@@ -797,13 +1123,26 @@ func prefetchHelpMirrorBlobs(ctx context.Context, mirror, rev, tokenPath, token,
 	if err := os.Mkdir(work, 0o755); err != nil {
 		return err
 	}
-	return materializeHelpWorktree(ctx, mirror, work, filepath.Join(tmp, "index"), rev, tokenPath, token, askpass)
+	index := filepath.Join(tmp, "index")
+	if names == nil {
+		return materializeHelpWorktree(ctx, mirror, work, index, rev, tokenPath, token, askpass, sparseExclude)
+	}
+	list, fetch := helpMaterializers(ctx, mirror, work, index, tokenPath, token, askpass)
+	for _, name := range names {
+		if helpMirrorPathExcluded(name, sparseExclude) {
+			continue
+		}
+		if err := materializeHelpOne(ctx, rev, name, 0, sparseExclude, list, fetch); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // materializeHelpPaths checks out rev one top-level entry at a time and
-// never requests helpMirrorSparseExclude. fetch is invoked for a path;
-// list returns the base names inside a tree-ish (rev, or rev:path).
-func materializeHelpPaths(ctx context.Context, rev string, list func(spec string) ([]string, error), fetch func(rev, path string) error) error {
+// never requests sparseExclude. fetch is invoked for a path; list returns the
+// base names inside a tree-ish (rev, or rev:path).
+func materializeHelpPaths(ctx context.Context, rev, sparseExclude string, list func(spec string) ([]string, error), fetch func(rev, path string) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -812,22 +1151,24 @@ func materializeHelpPaths(ctx context.Context, rev string, list func(spec string
 		return err
 	}
 	for _, name := range children {
-		if helpMirrorPathExcluded(name) {
+		if helpMirrorPathExcluded(name, sparseExclude) {
 			continue
 		}
-		if err := materializeHelpOne(ctx, rev, name, 0, list, fetch); err != nil {
+		if err := materializeHelpOne(ctx, rev, name, 0, sparseExclude, list, fetch); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func materializeHelpOne(ctx context.Context, rev, path string, depth int, list func(spec string) ([]string, error), fetch func(rev, path string) error) error {
+func materializeHelpOne(ctx context.Context, rev, path string, depth int, sparseExclude string, list func(spec string) ([]string, error), fetch func(rev, path string) error) error {
 	var lastErr error
+	immediate := false
 	for attempt := 0; attempt < helpGitAttempts; attempt++ {
-		if attempt > 0 && !helpWaitGitRetry(ctx, attempt) {
+		if attempt > 0 && !immediate && !helpWaitGitRetry(ctx, attempt) {
 			return lastErr
 		}
+		immediate = false
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -838,6 +1179,14 @@ func materializeHelpOne(ctx context.Context, rev, path string, depth int, list f
 		lastErr = err
 		if !helpGitRetryable(err) {
 			return err
+		}
+		// The checkout's own lazy fetch has already stored the blob, then
+		// this same process fails to read the pack it just wrote. The retry
+		// is local. Waiting out the network backoff would stall once per
+		// top-level directory on every first clone.
+		if helpGitBlobNotReady(err) {
+			immediate = true
+			continue
 		}
 		if !helpGitTransferTruncated(err) || depth >= helpMirrorSplitDepth {
 			continue
@@ -851,10 +1200,10 @@ func materializeHelpOne(ctx context.Context, rev, path string, depth int, list f
 			slog.Int("parts", len(children)))
 		for _, child := range children {
 			full := path + "/" + child
-			if helpMirrorPathExcluded(full) {
+			if helpMirrorPathExcluded(full, sparseExclude) {
 				continue
 			}
-			if err := materializeHelpOne(ctx, rev, full, depth+1, list, fetch); err != nil {
+			if err := materializeHelpOne(ctx, rev, full, depth+1, sparseExclude, list, fetch); err != nil {
 				return err
 			}
 		}
@@ -863,12 +1212,13 @@ func materializeHelpOne(ctx context.Context, rev, path string, depth int, list f
 	return lastErr
 }
 
-func helpMirrorPathExcluded(path string) bool {
+func helpMirrorPathExcluded(path, sparseExclude string) bool {
 	path = strings.Trim(strings.ReplaceAll(path, "\\", "/"), "/")
-	if path == "" {
+	sparseExclude = strings.Trim(strings.ReplaceAll(sparseExclude, "\\", "/"), "/")
+	if path == "" || sparseExclude == "" {
 		return false
 	}
-	return path == helpMirrorSparseExclude || strings.HasPrefix(path, helpMirrorSparseExclude+"/")
+	return path == sparseExclude || strings.HasPrefix(path, sparseExclude+"/")
 }
 
 func splitHelpNUL(s string) []string {
@@ -888,6 +1238,16 @@ func splitHelpNUL(s string) []string {
 // helpGitTransferTruncated reports a pack the remote closed before index-pack
 // finished. Retrying that same request just dies again; a directory can be
 // fetched as smaller pieces instead.
+// helpGitBlobNotReady reports the partial-clone checkout failure where git
+// fetched the blob and still returned "unable to read sha1 file". The
+// object is in the database; the next checkout of the same path writes it.
+func helpGitBlobNotReady(err error) bool {
+	if err == nil {
+		return false
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "unable to read sha1 file")
+}
+
 func helpGitTransferTruncated(err error) bool {
 	if err == nil {
 		return false
@@ -1078,16 +1438,16 @@ func helpRemotePromisor(ctx context.Context, dir, tokenPath, token, askpass stri
 	return err == nil && strings.EqualFold(strings.TrimSpace(out), "true")
 }
 
-func helpResetPublish(ctx context.Context, mirror, tokenPath, branch, prev, token, askpass string) (string, error) {
+func helpResetPublish(ctx context.Context, mirror, tokenPath, branch, prev, token, askpass, sparseExclude string) (string, error) {
 	if helpRemotePromisor(ctx, mirror, tokenPath, token, askpass) {
 		// Download new blobs before reset touches the published files. One
 		// reset --hard would otherwise request every missing blob in a
 		// single pack.
 		rev := "origin/" + branch
-		if err := prefetchHelpMirrorBlobs(ctx, mirror, rev, tokenPath, token, askpass); err != nil {
+		if err := prefetchHelpMirrorChanges(ctx, mirror, rev, prev, tokenPath, token, askpass, sparseExclude); err != nil {
 			return prev, err
 		}
-		if err := configureHelpMirrorSparse(ctx, mirror, tokenPath, token, askpass); err != nil {
+		if err := configureHelpMirrorSparse(ctx, mirror, tokenPath, token, askpass, sparseExclude); err != nil {
 			return prev, err
 		}
 	}
@@ -1104,13 +1464,17 @@ func helpResetPublish(ctx context.Context, mirror, tokenPath, branch, prev, toke
 }
 
 func helpRevParse(ctx context.Context, dir, tokenPath, token, askpass string) (string, error) {
-	out, err := helpGit(ctx, dir, tokenPath, token, askpass, "rev-parse", "HEAD")
+	return helpRevParseSpec(ctx, dir, "HEAD", tokenPath, token, askpass)
+}
+
+func helpRevParseSpec(ctx context.Context, dir, spec, tokenPath, token, askpass string) (string, error) {
+	out, err := helpGit(ctx, dir, tokenPath, token, askpass, "rev-parse", "--verify", spec)
 	if err != nil {
 		return "", err
 	}
 	sha := strings.TrimSpace(out)
 	if sha == "" {
-		return "", errors.New("git rev-parse returned an empty HEAD")
+		return "", errors.New("git rev-parse returned an empty revision")
 	}
 	return sha, nil
 }
@@ -1143,15 +1507,22 @@ func helpGitWithEnv(ctx context.Context, dir string, extraEnv []string, tokenPat
 	cmd.Dir = dir
 	cmd.Env = append(helpGitEnviron(askpass, tokenPath), extraEnv...)
 	hideHelpGitWindow(cmd)
-	out, err := cmd.CombinedOutput()
-	text := scrubHelpSecret(strings.TrimSpace(string(out)), token)
-	if err != nil {
+	// Stdout is parsed (ls-tree, diff-tree, rev-parse). It is redacted and
+	// returned whole. Stderr is only for failures: mixing it into a
+	// successful listing turns a warning into a path name, and the 500-byte
+	// cap on LastError used to cut a real repository's root listing in half.
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	runErr := cmd.Run()
+	if runErr != nil {
+		text := scrubHelpSecret(stderr.String()+"\n"+stdout.String(), token)
 		if text == "" {
-			text = err.Error()
+			text = runErr.Error()
 		}
 		return text, errors.New(text)
 	}
-	return text, nil
+	return redactHelpSecret(stdout.String(), token), nil
 }
 
 func helpGitEnviron(askpass, tokenPath string) []string {
@@ -1198,11 +1569,15 @@ func helpToken(tokenPath string, want bool) string {
 	return strings.TrimSpace(string(raw))
 }
 
-func scrubHelpSecret(text, token string) string {
-	text = strings.TrimSpace(text)
-	if token != "" {
-		text = strings.ReplaceAll(text, token, "[redacted]")
+func redactHelpSecret(text, token string) string {
+	if token == "" || text == "" {
+		return text
 	}
+	return strings.ReplaceAll(text, token, "[redacted]")
+}
+
+func scrubHelpSecret(text, token string) string {
+	text = strings.TrimSpace(redactHelpSecret(text, token))
 	if len(text) > 500 {
 		text = text[:500]
 	}

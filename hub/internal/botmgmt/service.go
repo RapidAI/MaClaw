@@ -164,15 +164,15 @@ type record struct {
 	// DefaultDesktopBotLimit is the tenant-wide fallback cap on desktop
 	// bots per user, applied when no covering grant sets a limit. Nil is
 	// unlimited, matching records saved before the field existed.
-	DefaultDesktopBotLimit *int                `json:"default_desktop_bot_limit,omitempty"`
+	DefaultDesktopBotLimit *int `json:"default_desktop_bot_limit,omitempty"`
 	// DesktopKeepaliveMinutes is how long a pending handoff (takeover,
 	// payment, captcha) keeps the cloud desktop awake before the reaper may
 	// sleep it. Nil means MaClawSrv's compiled-in default; zero disables the
 	// keepalive. Written to MaClawSrv on save — the runtime consumer is the
 	// keepalive loop there, this record is the operator-visible truth.
-	DesktopKeepaliveMinutes *int               `json:"desktop_keepalive_minutes,omitempty"`
-	Desktop                *desktopStateRecord `json:"desktop,omitempty"`
-	LLM                    llmSettings         `json:"llm,omitempty"`
+	DesktopKeepaliveMinutes *int                `json:"desktop_keepalive_minutes,omitempty"`
+	Desktop                 *desktopStateRecord `json:"desktop,omitempty"`
+	LLM                     llmSettings         `json:"llm,omitempty"`
 	// SystemFreeCreditsUsed is the credits each bot owner has spent on
 	// system-free, keyed by hub user id. It is independent of new-user benefits.
 	SystemFreeCreditsUsed map[string]float64 `json:"system_free_credits_used,omitempty"`
@@ -244,14 +244,14 @@ type record struct {
 
 // SettingsView is the admin payload. The access token is never returned.
 type SettingsView struct {
-	BaseURL                string          `json:"base_url"`
-	TokenSet               bool            `json:"token_set"`
-	AdminSecretSet         bool            `json:"admin_secret_set"`
-	Bots                   []Bot           `json:"bots"`
-	Grants                 []Grant         `json:"grants"`
-	DefaultDesktopBotLimit *int            `json:"default_desktop_bot_limit,omitempty"`
-	DesktopKeepaliveMinutes *int           `json:"desktop_keepalive_minutes,omitempty"`
-	LLM                    LLMSettingsView `json:"llm"`
+	BaseURL                 string          `json:"base_url"`
+	TokenSet                bool            `json:"token_set"`
+	AdminSecretSet          bool            `json:"admin_secret_set"`
+	Bots                    []Bot           `json:"bots"`
+	Grants                  []Grant         `json:"grants"`
+	DefaultDesktopBotLimit  *int            `json:"default_desktop_bot_limit,omitempty"`
+	DesktopKeepaliveMinutes *int            `json:"desktop_keepalive_minutes,omitempty"`
+	LLM                     LLMSettingsView `json:"llm"`
 	// SrvLinks is the registered extra maclawsrv list for the settings
 	// page. Secrets stay in the store; the view only reports they are set.
 	SrvLinks []SrvLinkView `json:"srv_links"`
@@ -280,7 +280,7 @@ type Service struct {
 	// reference from here when it copies a file onto the receiver's desktop.
 	BotFiles *botfiles.Store
 	HTTP     *http.Client
-	Now         func() time.Time
+	Now      func() time.Time
 	// messageTimeout overrides the wait for one bot command. Tests use it.
 	// A timed-out command must not stop the desktop: the instance may already
 	// have handed that browser to the person.
@@ -1382,15 +1382,15 @@ func viewOf(rec record) SettingsView {
 		grants = []Grant{}
 	}
 	return SettingsView{
-		BaseURL:                rec.BaseURL,
-		TokenSet:               strings.TrimSpace(rec.AccessToken) != "",
-		AdminSecretSet:         strings.TrimSpace(rec.AdminSecret) != "",
-		Bots:                   bots,
-		Grants:                 grants,
-		DefaultDesktopBotLimit: rec.DefaultDesktopBotLimit,
+		BaseURL:                 rec.BaseURL,
+		TokenSet:                strings.TrimSpace(rec.AccessToken) != "",
+		AdminSecretSet:          strings.TrimSpace(rec.AdminSecret) != "",
+		Bots:                    bots,
+		Grants:                  grants,
+		DefaultDesktopBotLimit:  rec.DefaultDesktopBotLimit,
 		DesktopKeepaliveMinutes: rec.DesktopKeepaliveMinutes,
-		LLM:                    llmView(rec.LLM),
-		SrvLinks:               srvLinkViews(rec.SrvLinks),
+		LLM:                     llmView(rec.LLM),
+		SrvLinks:                srvLinkViews(rec.SrvLinks),
 	}
 }
 

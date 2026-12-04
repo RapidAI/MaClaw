@@ -321,7 +321,7 @@ func desktopLongJobOutcomeSendDefault(ctx context.Context, j *desktopLongJob, pr
 		return "", fmt.Errorf("no service principal for this job")
 	}
 	principal := agentservice.Principal{TenantID: j.PrincipalTenant, UserID: j.PrincipalUser}
-	metadata := map[string]string{"long_job_id": j.ID, "long_job_outcome": desktopLongJobGoalKey(j)}
+	metadata := map[string]string{"long_job_id": j.ID, "long_job_outcome": desktopLongJobGoalKey(j), "control_input": "true", "bot_task": "后台任务完成汇报"}
 	if sourceRun := strings.TrimSpace(j.SourceRun); sourceRun != "" {
 		metadata["source_run_id"] = sourceRun
 		if c, err := svc.GetCommitmentForRun(ctx, sourceRun); err == nil && strings.TrimSpace(c.ID) != "" {

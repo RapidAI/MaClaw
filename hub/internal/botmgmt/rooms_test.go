@@ -75,6 +75,34 @@ func TestSingleRoomIDKeepsOneRoomAndDropsTwo(t *testing.T) {
 	}
 }
 
+// Several listeners still get the note-level "stay quiet when you have
+// nothing new" line. The dispatch lead does not: the only listener of a
+// greeting has no other place the room can see a reply.
+func TestSeveralListenersMayStayQuietButTheOnlyListenerMayNot(t *testing.T) {
+	svc := assignFixture(t)
+	ctx := context.Background()
+	name := "项目群"
+	room, err := svc.SaveRoom(ctx, "tenant-a", "alice", "", RoomInput{
+		Name:      &name,
+		Members:   []string{"主", "A"},
+		Attention: map[string]string{"主": "all", "A": "all"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, woken, err := svc.PostRoomMessage(ctx, "tenant-a", "alice", room.ID, "你好呀"); err != nil || len(woken) != 2 {
+		t.Fatalf("woken = %v %v", woken, err)
+	}
+	box, err := svc.BotMailbox(ctx, "tenant-a", "alice", "bot_main", nil, false)
+	if err != nil || len(box) != 1 || !strings.Contains(box[0].Text, "没有新内容就保持沉默") {
+		t.Fatalf("shared hearing = %+v %v", box, err)
+	}
+	only := roomWakeContent([]BotCrossNote{{Text: "[群聊 / room " + room.ID + " 「项目群」] 用户说 / the person said: 你好呀\n回复用 action=say room=" + room.ID + "。"}})
+	if strings.Contains(only, "不要调用 say") || strings.Contains(only, "保持沉默") || !strings.Contains(only, "对下面每一条调用一次 action=say") {
+		t.Fatalf("only listener = %q", only)
+	}
+}
+
 func TestRoomsKillSwitchAndValidation(t *testing.T) {
 	svc := assignFixture(t)
 	ctx := context.Background()

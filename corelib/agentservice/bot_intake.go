@@ -102,6 +102,14 @@ type BotIntakeClassifier func(ctx context.Context, system, user string) (string,
 // production — every admit fell back to the canned line.
 var BotIntakeBudget = 8000 * time.Millisecond
 
+// BotIntakeFallbackBudget bounds the late decision. The first pass over a
+// message did not come back; this one answers the same contract on a
+// shorter budget, so a slow model still yields a route and a first line the
+// model wrote instead of a task named after the person's own words. Hub
+// waits long enough for both passes: its intake budget covers this one plus
+// the first.
+var BotIntakeFallbackBudget = 4000 * time.Millisecond
+
 const botIntakeChangeMark = "【改变做法】"
 
 const botIntakeSystem = `You decide what one new message does for a desktop assistant. You do not touch the desktop and you have no tools. Return one JSON object and nothing else.
@@ -149,6 +157,41 @@ An answer that leaves a point to you — 你自己决定, 你看着办, 随便, 
 
 phase is execute or plan. execute is the default. Use plan when spec is true and not yet settled, and when this message itself orders something destructive or irreversible that has no later confirmation step: deleting the person's own data, wiping a machine, or sending a message to many other people. Buying, ordering, and paying are execute, never plan: the payment click itself is confirmed with the person at the checkout gate, so a purchase order is already the approval for every step up to that click. Destructive work stays spec false and kind new. Fetching, writing, publishing, and continuing work already arranged are execute when spec is false. A follow-up that continues a running task, or answers a question that is not about an armed timer, is kind continue or reply and phase execute. A follow-up that only fills in an armed timer stays kind schedule. If you are unsure and spec is false, phase is execute.`
 
+// botIntakeFallbackSystem is the late decision. The first pass over a
+// message did not come back, so this one answers the same contract on a
+// shorter budget. It is the same contract, not a smaller one: the route and
+// the first line are still the model's own words.
+const botIntakeFallbackSystem = `You decide what one new message does for a desktop assistant. You do not touch the desktop and you have no tools. Return one JSON object and nothing else.
+
+The first pass over this message did not come back in time. Answer now, and briefly.
+
+The object has these fields:
+- kind: one of new, supplement, change, stop, pause, continue, reply, ask, schedule, status.
+- run: the number of the running task this message acts on, as numbered under "running tasks", or 0 when it acts on none.
+- commitment: the exact commitment id of an open commitment this message acts on, as listed under "open commitments", or an empty string when it acts on none. Copy it exactly; never invent one.
+- instruction: the work order for the desktop helper when there is desktop work, otherwise an empty string.
+- ack: one short sentence the person sees at once, in the language named below, in your own words. It must not claim the work is already done. When the language below is unspecified, use the language the person is writing in.
+- pace: direct, reply, ask, schedule, or status.
+- phase: execute or plan. execute is the default.
+- spec: true or false. Leave it false unless the message is a class of work that still has to be specified with this person before it can be done faithfully.
+
+The ack is the only proof the person has that you understood them, so it must carry the thing itself: the job, the file, the place, the step you are on. A line that only announces that the message arrived ("我明白了", "收到", "好的，我来") says nothing and reads like a form letter. Do not point at a position in a list ("那项", "这个任务", "之前那个"), do not summarize the request back ("你要的东西我明白了"), and do not open with 好的/收到/明白了 or close with 有问题随时找我.
+
+When kind is continue, the person said only that you should go on ("继续", "接着做", "go on"). The ack must name that work: take it from the running task or the open commitment you matched, or from what the person asked for earlier. When the context says where that work stands, say that too. One plain sentence, the way you would tell a colleague which job you are picking back up and how far it got.
+
+With several running tasks and a message that only says to keep going, use the earlier messages to pick the one they mean. When they do not make it clear, kind is ask, phase is execute, run is 0 and commitment is empty, and the ack asks which one they mean in one short question, naming the jobs so the question is about something they recognise. A bare 继续 with nothing running is kind reply: say plainly that nothing is going right now and ask what they want to do. Neither one is kind new: 继续 is not a work order.
+
+When no task is running, do not use supplement, change, stop, pause, or continue. A complete new work order is new even when it resembles a running task. If you are unsure which running task or open commitment a message belongs to, kind is new, run is 0, and commitment is empty.`
+
+// botIntakeFallbackSystemFor returns the late decision prompt for this
+// bot's surface.
+func botIntakeFallbackSystemFor(noDesktop bool) string {
+	if !noDesktop {
+		return botIntakeFallbackSystem
+	}
+	return botIntakeFallbackSystem + botIntakeNoDesktopClause
+}
+
 // botIntakeNoDesktopClause tells the decision what a computerless bot can
 // run. In the shared prompt "the desktop helper" and "desktop work" name
 // this bot and the work its own tools can do — a rewritten instruction or
@@ -165,9 +208,28 @@ func botIntakeSystemFor(noDesktop bool) string {
 	return botIntakeSystem + botIntakeNoDesktopClause
 }
 
-// IntakeBotMessage decides what a message does. A classifier that fails,
-// times out, or answers something unusable yields a new task whose
-// instruction is the person's own words.
+// lateIntakeDecision makes one more, shorter pass over a message the first
+// pass did not decide. It answers on the same contract with the same
+// context, on a budget of its own, so a slow model still produces a route
+// and a first line the model wrote. It reports false when that pass misses
+// too, and the caller then starts the person's own words as their own task,
+// as it did before.
+func lateIntakeDecision(ctx context.Context, classify BotIntakeClassifier, system, user string) (string, bool) {
+	if classify == nil || ctx == nil {
+		return "", false
+	}
+	cctx, cancel := context.WithTimeout(ctx, BotIntakeFallbackBudget)
+	defer cancel()
+	raw, err := classify(cctx, system, user)
+	if err != nil || strings.TrimSpace(raw) == "" {
+		return "", false
+	}
+	return raw, true
+}
+
+// IntakeBotMessage decides what a message does. A classifier that misses
+// twice, times out twice, or answers something unusable yields a new task
+// whose instruction is the person's own words.
 func (s *Service) IntakeBotMessage(ctx context.Context, p Principal, instanceID string, in BotIntakeInput, classify BotIntakeClassifier) (BotIntake, error) {
 	bot := strings.TrimSpace(in.BotID)
 	content := strings.TrimSpace(in.Content)
@@ -215,29 +277,45 @@ func (s *Service) IntakeBotMessage(ctx context.Context, p Principal, instanceID 
 		done <- answer{raw, err}
 	}()
 	var got answer
+	timedOut := false
 	select {
 	case got = <-done:
 	case <-cctx.Done():
-		if draft != "" {
-			return retireOpenSpec(p.TenantID, p.UserID, bot, draft, content, "timeout"), nil
-		}
-		fallback.Reason = "timeout"
-		return fallback, nil
+		timedOut = true
 	}
-	if got.err != nil {
-		if draft != "" {
-			return retireOpenSpec(p.TenantID, p.UserID, bot, draft, content, "classifier unavailable"), nil
+	// The first pass decided the message, or it did not. A miss is a
+	// timeout, a provider error, or an answer that cannot be read.
+	parsed, decided := BotIntake{}, false
+	miss := ""
+	switch {
+	case timedOut:
+		miss = "timeout"
+	case got.err != nil:
+		miss = "classifier unavailable"
+	default:
+		parsed, decided = parseBotIntake(got.raw)
+		if !decided {
+			miss = "unreadable"
 		}
-		fallback.Reason = "classifier unavailable"
-		return fallback, nil
 	}
-	parsed, ok := parseBotIntake(got.raw)
-	if !ok {
+	if !decided {
 		if draft != "" {
-			return retireOpenSpec(p.TenantID, p.UserID, bot, draft, content, "unreadable"), nil
+			return retireOpenSpec(p.TenantID, p.UserID, bot, draft, content, miss), nil
 		}
-		fallback.Reason = "unreadable"
-		return fallback, nil
+		// The first pass did not decide this message. One shorter pass
+		// does, over the same words and the same context, so the route and
+		// the first line stay the model's own. The person's own words start
+		// their own task only when that pass misses too.
+		late, ok := lateIntakeDecision(ctx, classify, botIntakeFallbackSystemFor(noDesktop), user)
+		if !ok {
+			fallback.Reason = miss
+			return fallback, nil
+		}
+		parsed, decided = parseBotIntake(late)
+		if !decided {
+			fallback.Reason = "unreadable"
+			return fallback, nil
+		}
 	}
 	parsed = completeIntakeSchedule(parsed, in.Timers)
 	out := normalizeBotIntake(parsed, content, running, commitments, commitmentRuns)

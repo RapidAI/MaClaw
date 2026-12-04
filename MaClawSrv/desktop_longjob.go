@@ -165,9 +165,9 @@ type desktopLongJob struct {
 	HubMisses   int       `json:"hub_misses,omitempty"`
 	EstimateEnd time.Time `json:"estimate_end,omitempty"`
 	OverdueSaid bool      `json:"overdue_said,omitempty"`
-	// DeadlineSaid: the estimate running past the command's own time
+	// DeadlineChecked: the estimate running past the command's own time
 	// limit was surfaced once for a check.
-	DeadlineSaid bool `json:"deadline_said,omitempty"`
+	DeadlineChecked bool `json:"deadline_checked,omitempty"`
 	// Experiment rounds (desktop_longjob_iterate.go): Lineage is the first
 	// round's job id, Round counts from 1; the bot records each round's
 	// main metric and its decision.
@@ -1161,7 +1161,7 @@ func desktopLongJobWatchTick(ctx context.Context, jobID string) (string, error) 
 			j.OverdueSaid = true
 		}
 		if pastDeadline && (dec == longJobNotice || dec == longJobCheck) {
-			j.DeadlineSaid = true
+			j.DeadlineChecked = true
 		}
 		_ = desktopLongJobSave(j)
 	} else if j.Status == "running" && j.NextCheck.IsZero() {
@@ -1451,7 +1451,7 @@ func desktopLongJobResumeAs(ctx context.Context, j *desktopLongJob, dec desktopL
 		// the only place those words exist; carry it into the continuation.
 		prompt = desktopLongJobPromptWithCommitmentSpec(prompt, c)
 	}
-	in := agentservice.SendMessageInput{Content: prompt, SessionID: j.SessionID, Metadata: map[string]string{"long_job_id": j.ID, "long_job_watch": string(dec), "source_run_id": j.SourceRun}}
+	in := agentservice.SendMessageInput{Content: prompt, SessionID: j.SessionID, Metadata: map[string]string{"long_job_id": j.ID, "long_job_watch": string(dec), "source_run_id": j.SourceRun, "control_input": "true", "bot_task": "后台长任务巡查"}}
 	// The turn gets its own file slot, so action=deliver works here too; the
 	// follower says the files with the turn's reply (desktop_longjob_files.go).
 	files := &desktopWatchFiles{}
@@ -1516,12 +1516,16 @@ func desktopLongJobWatchPrompt(j *desktopLongJob, dec desktopLongJobDecision) st
 		goal += "先记录这一轮：action=job_status，job_id=" + j.ID + "，round_metric、round_metric_name、decision（continue/stop/ask_user）、reason，再决定下一步；最后回复里写明评估：能否使用、验证集与测试集的差距、与基线或前几轮的对比、继续还是停止及理由。"
 	}
 	if dec == longJobCheck {
-		goal = "这不是新任务，不要重新启动该命令，也不要动它的进程。这是按预计时间安排的查看：这个任务的日志里看不到可测的进度，进度写在它自己的文件里（只有你知道在哪）。用一两条只读命令（如 tail 它的训练/运行日志、看进程）查实际进度。只有出现新的阶段结果（指标）、明显变慢、确定会影响结果、或出错时，才告诉这个人：先用 action=job_status（job_id、next_check_minutes、check_reason）按实测速度设定下次查看，然后你的最后回复就是发给这个人的消息（系统会转给他），简短写结果和证据（指标、速度、预计结束时间），不要写“已告知”之类的话。没有新情况时，同样设定下次查看，最后回复只写 NO_UPDATE。不要报步数。"
+		progressWhere := "这个任务的日志里看不到可测的进度，进度写在它自己的文件里（只有你知道在哪）。"
+		if desktopLongJobDeadlineRisk(j) && desktopLongJobTailMeasurable(j.LastTail) {
+			progressWhere = "日志里已有可测进度；必要时仍可以查它自己的进度文件。"
+		}
+		goal = "这不是新任务，不要重新启动该命令，也不要动它的进程。这是按预计时间安排的查看：" + progressWhere + "用一两条只读命令（如 tail 它的训练/运行日志、看进程）查实际进度。只有出现新的阶段结果（指标）、明显变慢、确定会影响结果、或出错时，才告诉这个人：先用 action=job_status（job_id、next_check_minutes、check_reason）按实测速度设定下次查看，然后你的最后回复就是发给这个人的消息（系统会转给他），简短写结果和证据（指标、速度、预计结束时间），不要写“已告知”之类的话。没有新情况时，同样设定下次查看，最后回复只写 NO_UPDATE。不要报步数。"
 		if desktopLongJobDeadlineRisk(j) {
 			goal += "这次还要先核查命令里的 timeout 是否真的会中断任务：分清它只是本地包装或 ssh 连接的超时，还是控制远端的训练本身；不要重启或杀进程，按实际风险设定下次查看。"
 		}
 	}
-	limitPrompt := "命令里的 timeout/时限只是你判断风险的内部线索，不要把“timeout”“命令自带时限”“会被强制结束”或“会超过时限”原样写进给这个人的消息。先核查它是否真的会影响任务并尽量自己处理；必须告知时，只用普通话说影响（例如“训练可能被提前中断”）和下一步。"
+	limitPrompt := "命令里的 timeout/时限只是你判断风险的内部线索，不要把“timeout”“命令自带时限”“会被强制结束”或“会超过时限”原样写进给这个人的消息。先核查它是否真的会影响任务；能在不中断当前任务的前提下处理就自己处理，必须告知时只用普通话说影响（例如“训练可能被提前中断”）和下一步。"
 	return "这一轮是后台长任务的定时巡查，没有人在等一句套话。\n" + goal + "\n\n" + desktopLongJobView(j) + "\n" + limitPrompt
 }
 

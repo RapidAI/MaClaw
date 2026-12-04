@@ -84,7 +84,7 @@ func TestMaterialPath(t *testing.T) {
 }
 
 func TestUploadBoundsAndBudget(t *testing.T) {
-	if UploadMinMB != 200 || UploadDefaultMB != 1024 || UploadHardMax != 1<<30 {
+	if UploadMinMB != 200 || UploadDefaultMB != 1024 || UploadHardMax != 2<<30 {
 		t.Fatalf("bounds min=%d default=%d hard=%d", UploadMinMB, UploadDefaultMB, UploadHardMax)
 	}
 	if UploadMinMB<<20 != UploadMax {

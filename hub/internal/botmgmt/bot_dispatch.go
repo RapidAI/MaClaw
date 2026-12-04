@@ -284,7 +284,11 @@ const dispatchWakePrompt = "你的 Hub 信箱里有其他 MBot 发来的新消�
 // roomWakeLead is the turn text for a group-room message. The words are the
 // person's, and the room shows only action=say. It must not reuse the
 // teammate-mailbox prompt: that one tells the bot the person did not speak.
-const roomWakeLead = "主人在群聊里说了话。这是主人自己说的，不是队友的报告，主人正在等你在群里回答。群里只能看到 action=say 写进去的话，你在本轮结尾写的文字不会出现在群里。对下面每一条调用一次 action=say：room 用消息里的房间 id，message 是你自己的回复（第一人称，简短，像同事说话）。不要用 notify_main 代替，不要复述这条说明。没有要补充的就不要调用 say。\n"
+// The wake is one-shot: WokenAt is set before the turn and is not cleared
+// when the bot stays silent, so this lead must not authorize skipping say.
+// A note heard by several bots still carries its own "stay quiet when you
+// have nothing new" line; that line is not for the only listener.
+const roomWakeLead = "主人在群聊里说了话。这是主人自己说的，不是队友的报告，主人正在等你在群里回答。群里只能看到 action=say 写进去的话，你在本轮结尾写的文字不会出现在群里。对下面每一条调用一次 action=say：room 用消息里的房间 id，message 是你自己的回复（第一人称，简短，像同事说话）。不要用 notify_main 代替，不要复述这条说明。\n"
 
 func roomWakeContent(notes []BotCrossNote) string {
 	var sb strings.Builder

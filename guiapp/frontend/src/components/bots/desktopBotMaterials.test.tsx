@@ -60,18 +60,25 @@ describe('uploadMaterial', () => {
     });
 
     it('uses the team limit when one is configured', async () => {
-        // The same 1 GB file is refused at the 200 MB fallback but accepted
-        // once the team raises the cap.
-        const upload = vi.fn(async () => ({ done: true, path: '~/素材/助手/v.mp4' }));
+        // The same 2 GB file is refused at the 200 MB fallback but accepted
+        // once the person confirms an oversize send.
+        const oversizeArgs: Array<boolean | undefined> = [];
+        const upload = vi.fn(async (_bot: string, _id: string, _name: string, _offset: number, _total: number, _data: string, oversize?: boolean) => {
+            oversizeArgs.push(oversize);
+            return { done: true, path: '~/素材/助手/v.mp4' };
+        });
         const big = { name: 'v.mp4', size: MATERIAL_HARD_MAX_BYTES, slice: () => fakeFile([1], 'x') } as unknown as Blob & { name: string };
         await expect(uploadMaterial(big, 'bot', upload, () => undefined)).rejects.toThrow('too_large');
-        await expect(uploadMaterial(big, 'bot', upload, () => undefined, undefined, MATERIAL_HARD_MAX_BYTES, undefined, MATERIAL_HARD_MAX_BYTES)).resolves.toBe('~/素材/助手/v.mp4');
+        await expect(uploadMaterial(big, 'bot', upload, () => undefined, undefined, MATERIAL_HARD_MAX_BYTES, undefined, MATERIAL_HARD_MAX_BYTES, true)).resolves.toBe('~/素材/助手/v.mp4');
         expect(upload).toHaveBeenCalledTimes(1);
-        expect(materialLimitBytes(1024)).toBe(MATERIAL_HARD_MAX_BYTES);
+        expect(oversizeArgs).toEqual([true]);
+        // The team setting stops at 1 GB; a confirmed send may go to the 2 GB
+        // transport ceiling.
+        expect(materialLimitBytes(1024)).toBe(1024 * 1024 * 1024);
         expect(materialLimitBytes(512)).toBe(512 * 1024 * 1024);
         // A missing or out-of-range value falls back to the 200 MB Hub default.
         expect(materialLimitBytes(0)).toBe(MATERIAL_MAX_BYTES);
-        expect(materialLimitBytes(5000)).toBe(MATERIAL_HARD_MAX_BYTES);
+        expect(materialLimitBytes(5000)).toBe(1024 * 1024 * 1024);
     });
 
     it('resumes from the server offset and stops when the chip is gone', async () => {
