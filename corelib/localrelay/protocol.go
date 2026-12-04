@@ -80,6 +80,10 @@ type Request struct {
 	BotID   string `json:"bot_id,omitempty"`
 	BotName string `json:"bot_name,omitempty"`
 	RunID   string `json:"run_id,omitempty"`
+	// Machine names one computer of this person. When set, that computer
+	// answers the request and the bytes follow it; another computer of the
+	// same person is used only when this one cannot serve the request.
+	Machine string `json:"machine,omitempty"`
 	// Path is the local file (read, check_read), folder (list, write,
 	// check_write; empty means the bot's own MaClaw folder).
 	Path string `json:"path,omitempty"`

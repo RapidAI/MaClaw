@@ -140,6 +140,10 @@ type localRelayRequest struct {
 	Server string `json:"server"`
 	Tool   string `json:"tool"`
 	Args   string `json:"args"`
+
+	// Machine names one computer of this person to serve the request.
+	// Empty means the newest live computer of this person.
+	Machine string `json:"machine"`
 }
 
 func writeRelayFailure(w http.ResponseWriter, err error) {
@@ -178,7 +182,7 @@ func PostLocalRelayHandler(bots *botmgmt.Service) http.HandlerFunc {
 		if botID == "" {
 			botID = firstNonBlank(isolatedBot, "bot")
 		}
-		base := localrelay.Request{BotID: botID, BotName: botName, RunID: strings.TrimSpace(in.RunID), Remote: strings.TrimSpace(in.Remote)}
+		base := localrelay.Request{BotID: botID, BotName: botName, RunID: strings.TrimSpace(in.RunID), Remote: strings.TrimSpace(in.Remote), Machine: strings.TrimSpace(in.Machine)}
 		ctx, cancel := context.WithTimeout(r.Context(), 11*time.Minute)
 		defer cancel()
 		ping := func() (*localrelay.Summary, error) {

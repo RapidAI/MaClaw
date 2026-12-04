@@ -220,6 +220,10 @@ func (b *Broker) Open(ctx context.Context, key string, req Request) (net.Conn, R
 // person's other computers are tried when this one cannot serve the
 // request.
 func (b *Broker) OpenOn(ctx context.Context, key, machine string, req Request) (net.Conn, Response, error) {
+	if machine == "" {
+		// The caller may name the computer in the request itself.
+		machine = strings.TrimSpace(req.Machine)
+	}
 	links := b.liveLinks(key)
 	if len(links) == 0 {
 		return nil, Response{}, ErrOffline
