@@ -45,7 +45,7 @@ describe('desktop environment panel', () => {
             simulator_reason: 'iOS Simulator is only available on macOS',
         });
         render(<DesktopEnvPanel lang="zh" onBack={() => undefined} />);
-        expect((await screen.findByTestId('desktop-env-simulator')).textContent).toContain('iOS Simulator is only available on macOS');
+        expect((await screen.findByTestId('desktop-env-simulator')).textContent || '').toContain('iOS 模拟器只在 macOS 上可用');
     });
 
     it('shows the missing tools hint without calling simctl', async () => {
