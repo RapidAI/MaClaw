@@ -39,6 +39,19 @@ const desktopBotDisabledMessage = "服务器没有开通MBot功能"
 // for polls and releases.
 var desktopBotHTTP = &http.Client{Timeout: desktop.RedroidOpenBudget}
 
+// desktopBotUploadHTTP carries a material upload. Its last chunk waits for the
+// whole file to reach the bot's desktop, which legitimately outlives the
+// four-minute desktop-open timeout above (desktop.UploadBudget scales with the
+// file). The per-call request context is the only deadline that fits it; the
+// shared client keeps its open budget for every ordinary bot call.
+var desktopBotUploadHTTP = &http.Client{}
+
+// desktopMaterialUploadRequest reports whether req is the one Hub call whose
+// lifetime is sized by a material file rather than by a desktop open.
+func desktopMaterialUploadRequest(req *http.Request) bool {
+	return req != nil && req.URL != nil && strings.HasSuffix(req.URL.Path, "/desktop/files")
+}
+
 // desktopBotRelayResult is one Hub reply for a bot message.
 // A desktop address is not a handoff unless the person has the keyboard
 // or Hub named an attention reason.
@@ -4402,7 +4415,11 @@ func desktopBotDo(ctx context.Context, req *http.Request) (*http.Response, error
 		// DefaultClient is 2 minutes. A first redroid boot may take
 		// RedroidFirstBootWait, and the request context already carries
 		// RedroidOpenBudget. The client timeout must not fire first.
-		resp, err = desktopBotHTTP.Do(req)
+		client := desktopBotHTTP
+		if desktopMaterialUploadRequest(req) {
+			client = desktopBotUploadHTTP
+		}
+		resp, err = client.Do(req)
 		close(done)
 	}()
 	select {

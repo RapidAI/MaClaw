@@ -44,6 +44,10 @@ type desktopAdmitState struct {
 	// continuation is the admitted follow's mark: this run is a hand-back or
 	// resume turn, so its task is control text rather than a request.
 	continuation bool
+	// controlInput is the machine-injected mark: the run's input is an
+	// engine instruction, so its result never quotes that input back at the
+	// person. Unlike a continuation it keeps its own label in status answers.
+	controlInput bool
 	// posting is how many message posts are still in flight for an empty-run
 	// reserve. The reserve stays while this is above zero. The last post to
 	// leave deletes it.

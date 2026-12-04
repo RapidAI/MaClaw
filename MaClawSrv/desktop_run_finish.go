@@ -225,6 +225,43 @@ func desktopPlainResult(s string) string {
 // deliverable rather than model prose to be hidden.
 const desktopUserReportMaxRunes = 4000
 
+// desktopUserReportProcessLog recognizes a process/log tail pasted as the
+// final assistant body. A prose report may mention epochs or metrics; this
+// only fires when the body is predominantly log-shaped, or when it carries
+// the explicit raw-tail label plus machine output.
+func desktopUserReportProcessLog(s string) bool {
+	total, machine := 0, 0
+	marker := false
+	for _, l := range strings.Split(desktopLongJobNormalizeTail(s), "\n") {
+		l = strings.TrimSpace(l)
+		if l == "" {
+			continue
+		}
+		total++
+		lower := strings.ToLower(l)
+		lineMachine := false
+		switch {
+		case strings.HasPrefix(l, "下面是最后的输出"):
+			marker = true
+			lineMachine = true
+		case desktopLongJobNoiseRe.MatchString(l) || desktopLongJobBareNumRe.MatchString(l) || desktopLongJobBarRe.MatchString(l) || desktopLongJobRcLineRe.MatchString(l) || desktopLongJobMetricBlob(l):
+			lineMachine = true
+		case strings.Contains(lower, "epoch") || strings.Contains(lower, "it/s") || strings.Contains(lower, "samples/s") || strings.Contains(lower, "loss=") || strings.Contains(lower, "loss:"):
+			lineMachine = true
+		}
+		if lineMachine {
+			machine++
+		}
+	}
+	if total == 0 {
+		return false
+	}
+	if marker && machine >= 2 {
+		return true
+	}
+	return machine >= 3 && machine*2 >= total
+}
+
 // desktopUserReportText keeps user-facing report text intact while refusing
 // machine payloads that sometimes appear as the final assistant body. The
 // finish action's text is the person-facing deliverable, so a fixed short
@@ -247,6 +284,9 @@ func desktopUserReportText(s string) string {
 		if r < 32 && r != '\n' && r != '\t' && r != '\r' {
 			return ""
 		}
+	}
+	if desktopUserReportProcessLog(s) {
+		return ""
 	}
 	return desktopRuneHead(s, desktopUserReportMaxRunes)
 }
@@ -906,7 +946,7 @@ func desktopRunContinueSendDefault(ctx context.Context, svc *agentservice.Servic
 	_, run, err := svc.SendMessageAsync(ctx, p, instanceID, agentservice.SendMessageInput{
 		Content:   prompt,
 		SessionID: sessionID,
-		Metadata:  map[string]string{"outcome_parent": runID, "outcome_tried": blocker, "control_input": "true", "bot_task": "自动继续上一步"},
+		Metadata:  map[string]string{"outcome_parent": runID, "outcome_tried": blocker, "control_input": "true", "bot_task": desktopControlTaskLabel("continue", plan)},
 	})
 	if err != nil {
 		return err

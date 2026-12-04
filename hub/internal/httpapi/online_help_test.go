@@ -38,6 +38,33 @@ func TestOnlineHelpSyncClassPrefersConnectionReset(t *testing.T) {
 	}
 }
 
+// TestOnlineHelpDocStateOnlyFromAServerThatReportsIt pins the compatibility
+// rule: an older MaClawSrv never mentions doc_*, so its zero value must not
+// paint "docs mirror is not published"; a server that reports the mirror
+// surfaces readiness, revision, and the error.
+func TestOnlineHelpDocStateOnlyFromAServerThatReportsIt(t *testing.T) {
+	oldView := map[string]any{}
+	mergeOnlineHelpDocState(botmgmt.HelpSyncState{OK: true, MirrorReady: true}, oldView)
+	if _, ok := oldView["doc_mirror_ready"]; ok {
+		t.Fatalf("old server painted doc state: %+v", oldView)
+	}
+	view := map[string]any{}
+	mergeOnlineHelpDocState(botmgmt.HelpSyncState{
+		DocOK:                  true,
+		DocMirrorReady:         true,
+		DocLastSuccessRevision: "docs-rev",
+		DocLastSyncAt:          "2026-12-05T00:00:00Z",
+	}, view)
+	if view["doc_mirror_ready"] != true || view["doc_last_success_revision"] != "docs-rev" || view["doc_last_error"] != "" {
+		t.Fatalf("published docs state = %+v", view)
+	}
+	failed := map[string]any{}
+	mergeOnlineHelpDocState(botmgmt.HelpSyncState{DocKeptPreviousTree: true, DocMirrorReady: true, DocLastError: "docs clone failed"}, failed)
+	if failed["doc_mirror_ready"] != true || failed["doc_kept_previous_tree"] != true || failed["doc_last_error"] != "docs clone failed" {
+		t.Fatalf("failed docs state = %+v", failed)
+	}
+}
+
 // TestOnlineHelpSaveRejectsOversizedBody pins the PUT body budget: the
 // avatar data URL is bounded, and a runaway client cannot stream an
 // unbounded JSON document into the decoder.

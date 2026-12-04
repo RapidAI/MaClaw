@@ -30,9 +30,14 @@ const SettingsKey = "bot_management"
 var (
 	ErrInvalidInput        = errors.New("invalid MBot settings")
 	ErrSettingsUnavailable = errors.New("MBot settings store is unavailable")
-	ErrNotConfigured       = errors.New("maclawsrv connection is not configured")
-	ErrNotFound            = errors.New("MBot not found")
-	ErrSrv                 = errors.New("maclawsrv request failed")
+	// ErrMaterialTooLarge is a material file beyond the team limit without the
+	// person's confirmation, or beyond the transport ceiling even with it.
+	// It is separate from ErrInvalidInput so clients can show the real reason
+	// (the GUI asks before sending; a phone gets this message).
+	ErrMaterialTooLarge = errors.New("material file is too large")
+	ErrNotConfigured    = errors.New("maclawsrv connection is not configured")
+	ErrNotFound         = errors.New("MBot not found")
+	ErrSrv              = errors.New("maclawsrv request failed")
 	// ErrSrvNotFound is a 404 from MaClawSrv: the instance, or the endpoint
 	// itself, is not there. It is not wrapped in ErrSrv, because callers such
 	// as bot deletion treat a missing instance as success.
@@ -215,6 +220,18 @@ type record struct {
 	// means desktop.UploadDefaultMB (1 GB); a stored value is clamped to
 	// [desktop.UploadMinMB, desktop.UploadDefaultMB] on read.
 	OwnerMaterialUploadMaxMB map[string]int64 `json:"owner_material_upload_max_mb,omitempty"`
+	// OwnerWebSearchStrategy is the team-wide web search strategy of that
+	// owner's MBot team, keyed by hub user id: the paid search-engine API
+	// keys (Brave / Serper / TinyFish / Tavily / 元宝搜索) and the engine
+	// order every bot of the team uses. It is one setting in the MBot
+	// settings, not per bot (2026-12-05, user-decided). The API keys live
+	// here; the API surface only reports whether a key is present.
+	OwnerWebSearchStrategy map[string]corelib.WebSearchStrategy `json:"owner_web_search_strategy,omitempty"`
+	// OwnerWebSearchPushed is the fingerprint of the strategy last pushed
+	// into the bot runtime, keyed by hub user id. A mismatch means the
+	// runtime still runs an older strategy, so the next bot turn pushes it
+	// again.
+	OwnerWebSearchPushed map[string]string `json:"owner_web_search_pushed,omitempty"`
 	// PrimaryBot maps a hub user id to that account's one primary bot id.
 	// Empty means the client-visible primary is the earliest CreatedAt.
 	PrimaryBot map[string]string `json:"primary_bot,omitempty"`

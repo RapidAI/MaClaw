@@ -755,6 +755,54 @@ func TestD111CommandTimeLimit(t *testing.T) {
 	}
 }
 
+func TestD111DeadlineCheckRetriesUntilScheduled(t *testing.T) {
+	d100Env(t)
+	now := time.Date(2026, 11, 11, 23, 50, 0, 0, time.Local)
+	desktopLongJobNow = func() time.Time { return now }
+	t.Cleanup(func() { desktopLongJobNow = time.Now })
+	tail := "step 250/1206 loss=0.33"
+	j := &desktopLongJob{
+		ID: "job_deadline_retry", Command: "timeout 7200 python train.py", Status: "running", Alive: true,
+		SessionID: "s1", InstanceID: "inst_x", Started: now.Add(-time.Hour), EstimateEnd: now.Add(3 * time.Hour),
+		NextCheck: now.Add(-time.Second), LastTail: tail, ReportedMetrics: desktopRunProgressLines(tail),
+	}
+	if err := desktopLongJobSave(j); err != nil {
+		t.Fatal(err)
+	}
+	originalCheck := j.NextCheck
+	desktopLongJobExec = func(context.Context, agentruntime.Scope, string) (string, error) {
+		return "LONGJOB_ALIVE pid=1\nLONGJOB_LOG_BYTES=23\nLONGJOB_LOG_TAIL\n" + tail + "\n", nil
+	}
+	calls := 0
+	desktopLongJobTalk = func(context.Context, *desktopLongJob, desktopLongJobDecision) error {
+		calls++
+		if calls == 1 {
+			return errors.New("hub down")
+		}
+		return nil
+	}
+	if _, err := desktopLongJobWatchTick(context.Background(), j.ID); err == nil {
+		t.Fatal("first scheduling failure was hidden")
+	}
+	got := desktopLongJobGet(j.ID)
+	if got.DeadlineChecked {
+		t.Fatalf("deadline marked checked before the check was scheduled: %+v", got)
+	}
+	if !got.NextCheck.Equal(originalCheck) {
+		t.Fatalf("failed check was rescheduled instead of retried: %v want %v", got.NextCheck, originalCheck)
+	}
+	if _, err := desktopLongJobWatchTick(context.Background(), j.ID); err != nil {
+		t.Fatal(err)
+	}
+	got = desktopLongJobGet(j.ID)
+	if calls != 2 || !got.DeadlineChecked {
+		t.Fatalf("calls=%d deadline_checked=%v", calls, got.DeadlineChecked)
+	}
+	if !got.NextCheck.After(now) {
+		t.Fatalf("successful check did not plan the next check: %+v", got)
+	}
+}
+
 // papers 11-12 00:18: a watcher turn's final reply reached nobody.
 func TestD111WatchTurnReplyIsDelivered(t *testing.T) {
 	d100Env(t)
@@ -801,7 +849,7 @@ func TestD112TimeoutKillIsNotATaskFailure(t *testing.T) {
 		t.Fatalf("note %q", n)
 	}
 	got := desktopLongJobNoticeText(j, longJobResume)
-	if !strings.Contains(got, "被外部结束") {
+	if !strings.Contains(got, "提前停了") {
 		t.Fatalf("notice %q", got)
 	}
 	for _, bad := range []string{"timeout", "退出码 124", "命令自带"} {

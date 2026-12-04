@@ -41,6 +41,13 @@ func main() {
 		AdvertiseHost: strings.TrimSpace(os.Getenv("DESKTOPD_ADVERTISE_HOST")),
 		ComputerDir:   desktopd.ComputerDirFromEnv(os.Getenv("DESKTOPD_COMPUTER_DIR")),
 	}
+	// DESKTOPD_FRAME_GAP_MS: the rest between two captures of a screen
+	// that is changing. Empty is the fastest cadence; a positive value
+	// keeps a rest, which trades the frame rate for the device's CPU.
+	svc.RedroidFrameGap = desktopd.RedroidFrameGapFromEnv(os.Getenv("DESKTOPD_FRAME_GAP_MS"))
+	if svc.RedroidFrameGap > 0 {
+		log.Printf("[desktopd] redroid frame gap %s between captures of a changing screen", svc.RedroidFrameGap)
+	}
 	// Installed from the desktop bot settings: this machine is an intranet
 	// desktop. A leftover advertise host must not make it look public.
 	if desktopd.IntranetEnv(os.Getenv("DESKTOPD_INTRANET")) {

@@ -294,6 +294,7 @@ func (s *Service) claimUnadmittedDesktopRun(tenantID, userID, botID, instanceID 
 		reply:        reply,
 		session:      desktopServerRunSession(botID, row.SessionID),
 		continuation: desktopServerRunContinuation(row.Metadata, view.Metadata),
+		controlInput: desktopServerRunControlInput(row.Metadata, view.Metadata),
 		// The view carried the attachments already; there is nothing left
 		// to read back from MaClawSrv for this run.
 		mediaFetched: true,
@@ -373,21 +374,39 @@ func desktopServerRunSession(botID, sessionID string) string {
 	return botID
 }
 
-// desktopServerRunContinuation reports whether the run's input is control
-// text rather than the person's words: a hand-back or resume turn, or a
-// machine-injected instruction (the long-job outcome brief, the watch sweep,
-// the self-continuation). Its result must never quote that input back at the
-// person.
+// desktopServerRunContinuation reports whether the run was a hand-back or a
+// resume turn, so its task is control text rather than the person's request.
+// Machine-injected instructions are NOT folded in here: a continuation is
+// named "刚才交还的那件" in status answers, which nothing machine-driven is.
+// They carry their own mark (desktopServerRunControlInput) instead.
 func desktopServerRunContinuation(meta ...map[string]string) bool {
 	for _, m := range meta {
 		if m == nil {
 			continue
 		}
-		for _, key := range []string{"continuation", "desktop_continuation", "control_input"} {
+		for _, key := range []string{"continuation", "desktop_continuation"} {
 			switch strings.ToLower(strings.TrimSpace(m[key])) {
 			case "1", "true", "yes":
 				return true
 			}
+		}
+	}
+	return false
+}
+
+// desktopServerRunControlInput reports whether the run's input was a
+// machine-injected instruction (the long-job outcome brief, the watch sweep,
+// the self-continuation) rather than something a person or a teammate bot
+// said. The delivery still carries the run's short label as its task, but the
+// client must not quote the input as if the person had asked it.
+func desktopServerRunControlInput(meta ...map[string]string) bool {
+	for _, m := range meta {
+		if m == nil {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(m["control_input"])) {
+		case "1", "true", "yes":
+			return true
 		}
 	}
 	return false

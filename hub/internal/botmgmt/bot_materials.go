@@ -129,12 +129,12 @@ func (s *Service) UploadMaterialChunk(ctx context.Context, tenantID, userID, bot
 	}
 	maxMB := materialUploadMaxMBFor(rec, userID)
 	if chunk.Total > desktop.UploadHardMax {
-		return nil, fmt.Errorf("%w: file must be at most %d MB", ErrInvalidInput, desktop.UploadHardMax>>20)
+		return nil, fmt.Errorf("%w: %d MB is over the %d MB upload ceiling", ErrMaterialTooLarge, chunk.Total>>20, desktop.UploadHardMax>>20)
 	}
 	// The team limit is a warning the person can override per file; the
 	// transport ceiling above still applies.
 	if chunk.Total > maxMB<<20 && !chunk.AllowOversize {
-		return nil, fmt.Errorf("%w: file must be 1 byte to %d MB", ErrInvalidInput, maxMB)
+		return nil, fmt.Errorf("%w: %d MB is over the %d MB limit", ErrMaterialTooLarge, chunk.Total>>20, maxMB)
 	}
 	var peers []desktop.MaterialPeer
 	for i, other := range rec.Bots {

@@ -16,9 +16,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/RapidAI/CodeClaw/corelib/agentservice"
 	"github.com/RapidAI/CodeClaw/corelib/archiveutil"
@@ -30,29 +33,55 @@ import (
 const helpSourceEmployeeID = agentservice.OnlineHelpEmployeeID
 
 const (
-	helpScheduleFileName = "help-sync.json"
-	helpTokenFileName    = "help-git-token"
-	helpMirrorDirName    = agentservice.OnlineHelpMirrorDirName
-	helpDocsMirrorName   = agentservice.OnlineHelpDocsDirName
-	helpAskpassName      = "help-askpass"
-	helpMinFreeBytes     = 2 << 30
+	helpScheduleFileName  = "help-sync.json"
+	helpTokenFileName     = "help-git-token"
+	helpDocTokenFileName  = "help-doc-git-token"
+	helpMirrorDirName     = agentservice.OnlineHelpMirrorDirName
+	helpDocsMirrorName    = agentservice.OnlineHelpDocsDirName
+	helpAskpassName       = "help-askpass"
+	helpMinFreeBytes      = 2 << 30
 )
 
-// helpDocsGitURL is the documentation repository cloned beside the source
-// mirror on every sync. The help employee answers usage questions from this
-// tree and code questions from the source mirror. An empty URL disables the
-// second mirror (tests use that so a suite never clones from the internet).
+// helpDocsDefaultGitURL is the documentation repository cloned beside the
+// source mirror when the schedule names no other remote. The Hub admin page
+// stores a per-tenant remote; this default only covers a schedule that has
+// none. An empty default disables the second mirror (tests use that so a
+// suite never clones from the internet).
 var (
-	helpDocsGitURL    = "https://github.com/rapidai/maclaw-doc"
-	helpDocsGitBranch = "main"
+	helpDocsDefaultGitURL    = "https://github.com/rapidai/maclaw-doc"
+	helpDocsDefaultGitBranch = "main"
 )
+
+// helpDocsEffectiveGit resolves the documentation remote for one schedule.
+// A per-tenant remote wins; an empty one uses the deployment default. An
+// empty URL disables the documentation mirror.
+func helpDocsEffectiveGit(st *helpScheduleFile) (string, string) {
+	if st == nil {
+		return "", ""
+	}
+	gitURL := strings.TrimSpace(st.DocGitURL)
+	if gitURL == "" {
+		gitURL = strings.TrimSpace(helpDocsDefaultGitURL)
+	}
+	branch := strings.TrimSpace(st.DocGitBranch)
+	if branch == "" {
+		branch = strings.TrimSpace(helpDocsDefaultGitBranch)
+	}
+	if branch == "" {
+		branch = "main"
+	}
+	return gitURL, branch
+}
 
 // helpGitLookPath, helpDiskAvailable, and helpGitObserveArgs are test seams.
-// Production leaves the observer nil.
+// Production leaves the observer nil. helpSyncPendingAfterRead runs after an
+// explicit sync has the schedule in hand and before that sync writes it, so
+// a test can prove the tenant lock covers both.
 var (
-	helpGitLookPath    = exec.LookPath
-	helpDiskAvailable  = archiveutil.AvailableBytes
-	helpGitObserveArgs func([]string)
+	helpGitLookPath          = exec.LookPath
+	helpDiskAvailable        = archiveutil.AvailableBytes
+	helpGitObserveArgs       func([]string)
+	helpSyncPendingAfterRead func()
 
 	errHelpScheduleNotFound = errors.New("schedule not found")
 	errHelpScheduleNotArmed = errors.New("schedule is not armed")
@@ -159,10 +188,13 @@ type helpScheduleFile struct {
 	// The documentation mirror (help-docs) is a second read-only clone. Its
 	// state is reported beside the source mirror so one bad repo cannot hide
 	// the other: a finished source sync still publishes while docs retries.
-	DocOK                  bool   `json:"doc_ok,omitempty"`
-	DocMirrorReady         bool   `json:"doc_mirror_ready,omitempty"`
-	DocKeptPreviousTree    bool   `json:"doc_kept_previous_tree,omitempty"`
-	DocLastError           string `json:"doc_last_error,omitempty"`
+	DocGitURL             string `json:"doc_git_url,omitempty"`
+	DocGitBranch          string `json:"doc_git_branch,omitempty"`
+	DocGitTokenSet        bool   `json:"doc_git_token_set,omitempty"`
+	DocOK                 bool   `json:"doc_ok,omitempty"`
+	DocMirrorReady        bool   `json:"doc_mirror_ready,omitempty"`
+	DocKeptPreviousTree   bool   `json:"doc_kept_previous_tree,omitempty"`
+	DocLastError          string `json:"doc_last_error,omitempty"`
 	DocLastSuccessRevision string `json:"doc_last_success_revision,omitempty"`
 	DocLastSyncAt          string `json:"doc_last_sync_at,omitempty"`
 }
@@ -173,6 +205,11 @@ type helpScheduleRequest struct {
 	GitBranch  string  `json:"git_branch"`
 	Armed      *bool   `json:"armed"`
 	GitToken   *string `json:"git_token"`
+	// The documentation mirror's own remote and token. An empty remote uses
+	// the deployment default; an empty branch uses the default branch.
+	DocGitURL    string  `json:"doc_git_url"`
+	DocGitBranch string  `json:"doc_git_branch"`
+	DocGitToken  *string `json:"doc_git_token"`
 	// Sync false writes the remote and the token file and leaves the timer
 	// alone. Omitted or true is the enable path: fetch now.
 	Sync *bool `json:"sync"`
@@ -192,6 +229,16 @@ var helpTenantMus sync.Map
 
 func helpTenantLock(id string) *sync.Mutex {
 	v, _ := helpTenantMus.LoadOrStore(id, &sync.Mutex{})
+	return v.(*sync.Mutex)
+}
+
+// helpTenantRunMus serializes whole sync runs per tenant. It is separate from
+// helpTenantLock on purpose: the run lock spans git, while the schedule lock
+// must stay free so DELETE can disarm a sync that is still cloning.
+var helpTenantRunMus sync.Map
+
+func helpTenantRunLock(id string) *sync.Mutex {
+	v, _ := helpTenantRunMus.LoadOrStore(id, &sync.Mutex{})
 	return v.(*sync.Mutex)
 }
 
@@ -360,8 +407,25 @@ func RunHelpSync(ctx context.Context, dataRoot, hubTenantID string) (st *helpSch
 	defer func() {
 		helpLogSync(hubTenantID, st, err, time.Since(started))
 	}()
+	// Serialize whole syncs per tenant, not just the schedule-file writes.
+	// The schedule file is one JSON blob rewritten by both mirror phases; two
+	// overlapping syncs (timer + explicit sync) would each re-read it and
+	// write back their own copy, losing the other side's doc_* or source
+	// fields, and would clone the same repos twice. DELETE still takes the
+	// tenant lock below, so disarming is never blocked by a running git.
+	runMu := helpTenantRunLock(hubTenantID)
+	runMu.Lock()
+	defer runMu.Unlock()
+	// A sync queued behind another one may belong to a shutdown or a request
+	// that already gave up; do not start a fresh clone for a dead context.
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
 	st, err = runHelpSourceSync(ctx, dataRoot, hubTenantID)
-	if err != nil || st == nil || !st.Armed || strings.TrimSpace(helpDocsGitURL) == "" {
+	if err != nil || st == nil || !st.Armed {
+		return st, err
+	}
+	if gitURL, _ := helpDocsEffectiveGit(st); gitURL == "" {
 		return st, err
 	}
 	// The documentation mirror is a second read-only tree beside the source.
@@ -428,16 +492,13 @@ func beginHelpDocsSync(ctx context.Context, dataRoot, hubTenantID string) (*help
 	if err != nil || st == nil || !st.Armed {
 		return nil, st, true
 	}
-	gitURL := strings.TrimSpace(helpDocsGitURL)
+	gitURL, branch := helpDocsEffectiveGit(st)
 	if gitURL == "" {
 		return nil, st, true
 	}
-	branch := strings.TrimSpace(helpDocsGitBranch)
-	if branch == "" {
-		branch = "main"
-	}
 	runtimeDir := filepath.Dir(path)
 	tokenPath := filepath.Join(runtimeDir, helpTokenFileName)
+	docTokenPath := filepath.Join(runtimeDir, helpDocTokenFileName)
 	finishEarly := func(retErr string) (*helpDocsSyncWork, *helpScheduleFile, bool) {
 		if retErr != "" {
 			st.DocLastError = retErr
@@ -450,8 +511,18 @@ func beginHelpDocsSync(ctx context.Context, dataRoot, hubTenantID string) (*help
 		_ = saveHelpSchedule(path, st)
 		return nil, st, true
 	}
+	// A configured docs token wins. Otherwise a docs remote on the source
+	// repository's host reuses the source token; a different host never sees
+	// it.
 	token := ""
-	if sameHelpGitHost(st.GitURL, gitURL) {
+	switch {
+	case st.DocGitTokenSet:
+		token = helpToken(docTokenPath, true)
+		if token == "" {
+			return finishEarly("doc git token file is missing")
+		}
+		tokenPath = docTokenPath
+	case sameHelpGitHost(st.GitURL, gitURL):
 		token = helpToken(tokenPath, st.GitTokenSet)
 		if st.GitTokenSet && token == "" {
 			return finishEarly("git token file is missing")
@@ -1180,34 +1251,36 @@ func materializeHelpOne(ctx context.Context, rev, path string, depth int, sparse
 		if !helpGitRetryable(err) {
 			return err
 		}
+		// A truncated pack did not finish. That wins over the local
+		// "unable to read sha1 file" retry: a large directory prints one
+		// of those lines per file, and curl 18 / early EOF sits after them.
+		// Checking the same directory out again asks for the same pack.
+		if helpGitTransferTruncated(err) && depth < helpMirrorSplitDepth {
+			children, listErr := list(rev + ":" + path)
+			if listErr == nil && len(children) >= 2 {
+				srvLog().Info("[online-help] mirror transfer split",
+					slog.String("path", path),
+					slog.Int("parts", len(children)))
+				for _, child := range children {
+					full := path + "/" + child
+					if helpMirrorPathExcluded(full, sparseExclude) {
+						continue
+					}
+					if err := materializeHelpOne(ctx, rev, full, depth+1, sparseExclude, list, fetch); err != nil {
+						return err
+					}
+				}
+				return nil
+			}
+		}
 		// The checkout's own lazy fetch has already stored the blob, then
 		// this same process fails to read the pack it just wrote. The retry
-		// is local. Waiting out the network backoff would stall once per
-		// top-level directory on every first clone.
-		if helpGitBlobNotReady(err) {
+		// is local, and only when the transfer itself completed. Waiting out
+		// the network backoff would stall once per top-level directory.
+		if helpGitBlobNotReady(err) && !helpGitTransferTruncated(err) {
 			immediate = true
 			continue
 		}
-		if !helpGitTransferTruncated(err) || depth >= helpMirrorSplitDepth {
-			continue
-		}
-		children, listErr := list(rev + ":" + path)
-		if listErr != nil || len(children) < 2 {
-			continue
-		}
-		srvLog().Info("[online-help] mirror transfer split",
-			slog.String("path", path),
-			slog.Int("parts", len(children)))
-		for _, child := range children {
-			full := path + "/" + child
-			if helpMirrorPathExcluded(full, sparseExclude) {
-				continue
-			}
-			if err := materializeHelpOne(ctx, rev, full, depth+1, sparseExclude, list, fetch); err != nil {
-				return err
-			}
-		}
-		return nil
 	}
 	return lastErr
 }
@@ -1508,15 +1581,17 @@ func helpGitWithEnv(ctx context.Context, dir string, extraEnv []string, tokenPat
 	cmd.Env = append(helpGitEnviron(askpass, tokenPath), extraEnv...)
 	hideHelpGitWindow(cmd)
 	// Stdout is parsed (ls-tree, diff-tree, rev-parse). It is redacted and
-	// returned whole. Stderr is only for failures: mixing it into a
-	// successful listing turns a warning into a path name, and the 500-byte
-	// cap on LastError used to cut a real repository's root listing in half.
+	// returned whole. Stderr stays out of a successful listing: a warning
+	// would otherwise become a path name. A failure keeps the full redacted
+	// text. The 500-byte cap belongs only on the stored LastError: a page of
+	// "unable to read sha1 file" lines hides the curl 18 that follows, and
+	// cutting there also leaves a token that sits past the cut.
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	runErr := cmd.Run()
 	if runErr != nil {
-		text := scrubHelpSecret(stderr.String()+"\n"+stdout.String(), token)
+		text := strings.TrimSpace(redactHelpSecret(stderr.String()+"\n"+stdout.String(), token))
 		if text == "" {
 			text = runErr.Error()
 		}
@@ -1578,10 +1653,15 @@ func redactHelpSecret(text, token string) string {
 
 func scrubHelpSecret(text, token string) string {
 	text = strings.TrimSpace(redactHelpSecret(text, token))
-	if len(text) > 500 {
-		text = text[:500]
+	const limit = 500
+	if len(text) <= limit {
+		return text
 	}
-	return text
+	cut := limit
+	for cut > 0 && !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	return text[:cut]
 }
 
 func replaceHelpDir(src, dst string) error {
@@ -1656,6 +1736,36 @@ func helpSchedulePaths(dataRoot string) []string {
 	return matches
 }
 
+// markHelpScheduleSyncPending sets sync_pending on an armed schedule.
+// The find and the save are one critical section of helpTenantLock, the
+// same lock DELETE holds while it clears Armed. An explicit sync that
+// wrote a copy read before taking that lock put Armed back, so a clone
+// already in flight published after the operator had disarmed it.
+func markHelpScheduleSyncPending(dataRoot, hubTenantID string) (*helpScheduleFile, error) {
+	mu := helpTenantLock(hubTenantID)
+	mu.Lock()
+	defer mu.Unlock()
+	path, st, err := findHelpSchedule(dataRoot, hubTenantID)
+	if err != nil || st == nil {
+		if err == nil {
+			err = errHelpScheduleNotFound
+		}
+		return nil, err
+	}
+	if !st.Armed {
+		return st, errHelpScheduleNotArmed
+	}
+	if helpSyncPendingAfterRead != nil {
+		helpSyncPendingAfterRead()
+	}
+	st.SyncPending = true
+	st.OK = false
+	if err := saveHelpSchedule(path, st); err != nil {
+		return st, err
+	}
+	return st, nil
+}
+
 func findHelpSchedule(dataRoot, hubTenantID string) (string, *helpScheduleFile, error) {
 	hubTenantID = strings.TrimSpace(hubTenantID)
 	if hubTenantID == "" {
@@ -1708,12 +1818,41 @@ func writeHelpBytes(path string, data []byte, mode os.FileMode) error {
 	if err := os.WriteFile(tmp, data, mode); err != nil {
 		return err
 	}
-	_ = os.Remove(path)
-	if err := os.Rename(tmp, path); err != nil {
+	// Replace in place. Deleting the published name first opens a window
+	// where a status poll sees the schedule as missing. On Windows a reader
+	// that still has the file open makes that replace return access denied;
+	// the name stays, and the replace is retried once the reader lets go.
+	if err := helpReplaceFile(tmp, path); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}
 	return nil
+}
+
+func helpReplaceFile(tmp, path string) error {
+	var last error
+	for attempt := 0; attempt < 40; attempt++ {
+		err := os.Rename(tmp, path)
+		if err == nil {
+			return nil
+		}
+		last = err
+		if !helpReplaceBusy(err) {
+			return err
+		}
+		time.Sleep(time.Millisecond)
+	}
+	return last
+}
+
+func helpReplaceBusy(err error) bool {
+	if runtime.GOOS != "windows" {
+		return false
+	}
+	// syscall.EACCES is an invented value on Windows, not ERROR_ACCESS_DENIED.
+	// 5 is access denied, 32 is sharing violation: a status poll still has
+	// the published file open, so the replace waits for that handle to close.
+	return errors.Is(err, syscall.Errno(5)) || errors.Is(err, syscall.Errno(32))
 }
 
 func validateHelpGitRemote(raw string) error {
@@ -1852,6 +1991,18 @@ func (s *HTTPServer) handleHelpSchedulePut(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	if docURL := strings.TrimSpace(body.DocGitURL); docURL != "" {
+		if err := validateHelpGitRemote(docURL); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+	}
+	if docBranch := strings.TrimSpace(body.DocGitBranch); docBranch != "" {
+		if err := validateHelpGitBranch(docBranch); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+	}
 	if strings.TrimSpace(body.InstanceID) == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "instance_id is required"})
 		return
@@ -1884,6 +2035,8 @@ func (s *HTTPServer) handleHelpSchedulePut(w http.ResponseWriter, r *http.Reques
 	st.InstanceID = strings.TrimSpace(body.InstanceID)
 	st.GitURL = strings.TrimSpace(body.GitURL)
 	st.GitBranch = strings.TrimSpace(body.GitBranch)
+	st.DocGitURL = strings.TrimSpace(body.DocGitURL)
+	st.DocGitBranch = strings.TrimSpace(body.DocGitBranch)
 	st.Armed = arm
 	tokenPath := filepath.Join(runtimeDir, helpTokenFileName)
 	if body.GitToken != nil {
@@ -1897,6 +2050,20 @@ func (s *HTTPServer) handleHelpSchedulePut(w http.ResponseWriter, r *http.Reques
 			return
 		} else {
 			st.GitTokenSet = true
+		}
+	}
+	docTokenPath := filepath.Join(runtimeDir, helpDocTokenFileName)
+	if body.DocGitToken != nil {
+		token := strings.TrimSpace(*body.DocGitToken)
+		if token == "" {
+			_ = os.Remove(docTokenPath)
+			st.DocGitTokenSet = false
+		} else if err := writeHelpBytes(docTokenPath, []byte(token+"\n"), 0o600); err != nil {
+			mu.Unlock()
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "doc git token could not be saved"})
+			return
+		} else {
+			st.DocGitTokenSet = true
 		}
 	}
 	if !arm {
@@ -2024,14 +2191,21 @@ func (s *HTTPServer) handleHelpScheduleSync(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	dataRoot := s.svc.DataRoot()
-	// A missing or disarmed schedule answers now: Hub rearms on the 404.
-	path, snapshot, snapErr := findHelpSchedule(dataRoot, id)
-	if snapErr != nil || snapshot == nil {
+	// Read and mark pending under the tenant lock. A snapshot taken before
+	// that lock can outlive DELETE: the write would turn Armed back on, and
+	// a publish that re-reads the file would then keep the tree DELETE asked
+	// to drop. A missing schedule is 404 (Hub rearms); a disarmed one is 409.
+	snapshot, markErr := markHelpScheduleSyncPending(dataRoot, id)
+	if errors.Is(markErr, errHelpScheduleNotFound) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "schedule not found"})
 		return
 	}
-	if !snapshot.Armed {
+	if errors.Is(markErr, errHelpScheduleNotArmed) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "schedule is not armed"})
+		return
+	}
+	if markErr != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "schedule could not be saved"})
 		return
 	}
 	// The fetch runs detached from this request: a first clone takes minutes,
@@ -2039,9 +2213,6 @@ func (s *HTTPServer) handleHelpScheduleSync(w http.ResponseWriter, r *http.Reque
 	// r.Context() — the clone itself. helpPutSyncWait still answers fast syncs
 	// with their final state; a slower one reports sync_pending and the Hub
 	// polls the schedule GET (same shape as the PUT handler).
-	snapshot.SyncPending = true
-	snapshot.OK = false
-	_ = saveHelpSchedule(path, snapshot)
 	done := make(chan helpSyncOutcome, 1)
 	go func() {
 		syncCtx, cancel := helpSyncContext()

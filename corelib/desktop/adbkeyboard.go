@@ -17,9 +17,16 @@ import (
 //
 // The pinned build is ADBKeyBoard 2.0 as F-Droid serves it. F-Droid signs
 // its own builds and lists the same digest in its signed index, so the
-// pinned hash below can be checked against a second source. The helpers here
-// only build argv and payloads; they never run adb and they never fetch the
-// APK.
+// pinned hash below can be checked against a second source.
+//
+// Two properties of this build matter on the device. It registers the
+// broadcast receiver when its input view is created, so the first text
+// lands after a field on the device has been focused once. And it targets
+// SDK 29, which is what the redroid images this service boots run
+// (Android 12): an app that targets an older SDK keeps the platform's
+// legacy receiver behavior on newer releases, but upstream's own newer
+// build is the one that registers the receiver as exported everywhere.
+// A device on Android 13 or newer needs that newer build, not this one.
 const (
 	// ADBKeyboardPackage is the ADBKeyBoard package name.
 	ADBKeyboardPackage = "com.android.adbkeyboard"

@@ -146,6 +146,77 @@ func TestIntakeLatePassKeepsTheQuestionWhenSeveralJobsRun(t *testing.T) {
 	}
 }
 
+// A late answer may not open a spec. The rules that decide what may be
+// defaulted are the most intricate part of the contract and they are not
+// in the late prompt, so a degraded decision would open cards the full
+// pass would have started. A spec card outlives the turn that made it.
+func TestIntakeLatePassNeverOpensASpec(t *testing.T) {
+	desktopbot.ResetSpecMemory()
+	t.Cleanup(desktopbot.ResetSpecMemory)
+	prevBudget, prevLate := BotIntakeBudget, BotIntakeFallbackBudget
+	BotIntakeBudget = 60 * time.Millisecond
+	BotIntakeFallbackBudget = 60 * time.Millisecond
+	t.Cleanup(func() { BotIntakeBudget, BotIntakeFallbackBudget = prevBudget, prevLate })
+
+	svc, p, inst := setupCaptureAgentService(t, &captureExecutor{})
+	defer svc.Close()
+	in := BotIntakeInput{BotID: "bot_p", Content: "做一份周报", Lang: "zh-Hans"}
+	var calls atomic.Int32
+	got, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, in, func(_ context.Context, system, _ string) (string, error) {
+		if calls.Add(1) == 1 {
+			return "", errors.New("provider is down")
+		}
+		return `{"kind":"new","run":0,"spec":true,"phase":"plan","instruction":"周报，收件人未定","ack":"发给谁？","pace":"direct"}`, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Spec {
+		t.Fatalf("the late answer opened a spec: %+v", got)
+	}
+	if desktopbot.SpecOf(p.TenantID, p.UserID, "bot_p") != "" {
+		t.Fatal("the late answer left a spec card behind")
+	}
+	if got.Kind == "ask" && got.Phase == "plan" {
+		t.Fatalf("the late answer stopped for a spec question: %+v", got)
+	}
+}
+
+// A timer request that misses the first pass can still arm its timer on
+// the late answer. The schedule rules are complete in the late prompt, so
+// the timer does not fall back to a plain task that runs once.
+func TestIntakeLatePassArmsATimer(t *testing.T) {
+	desktopbot.ResetSpecMemory()
+	t.Cleanup(desktopbot.ResetSpecMemory)
+	prevBudget, prevLate := BotIntakeBudget, BotIntakeFallbackBudget
+	BotIntakeBudget = 60 * time.Millisecond
+	BotIntakeFallbackBudget = 60 * time.Millisecond
+	t.Cleanup(func() { BotIntakeBudget, BotIntakeFallbackBudget = prevBudget, prevLate })
+
+	svc, p, inst := setupCaptureAgentService(t, &captureExecutor{})
+	defer svc.Close()
+	in := BotIntakeInput{BotID: "bot_p", Content: "每天早上八点给我做简报", Lang: "zh-Hans"}
+	var calls atomic.Int32
+	got, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, in, func(_ context.Context, system, _ string) (string, error) {
+		if calls.Add(1) == 1 {
+			return "", errors.New("provider is down")
+		}
+		return `{"kind":"schedule","run":0,"instruction":"每天早上八点做一份简报","ack":"每天早上八点的简报记下了。","pace":"schedule","schedule":{"mode":"create","name":"brief","hour":8,"minute":0}}`, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Kind != "schedule" || got.Schedule == nil {
+		t.Fatalf("the late answer lost the timer: %+v", got)
+	}
+	if got.Schedule.Hour == nil || *got.Schedule.Hour != 8 || got.Schedule.Minute == nil || *got.Schedule.Minute != 0 {
+		t.Fatalf("the late answer lost the clock: %+v", got.Schedule)
+	}
+	if !strings.Contains(got.Ack, "八点") {
+		t.Fatalf("the late ack did not name the time: %q", got.Ack)
+	}
+}
+
 // The late pass answers the same contract. A shorter prompt is not a
 // smaller one: the route and the first line are still the model's own.
 func TestIntakeFallbackPromptKeepsTheContract(t *testing.T) {
@@ -154,6 +225,9 @@ func TestIntakeFallbackPromptKeepsTheContract(t *testing.T) {
 		"- kind: one of new, supplement, change, stop, pause, continue, reply, ask, schedule, status.",
 		"- run: the number of the running task",
 		"never invent one",
+		"- spec: false.",
+		"- schedule: an object only when kind is schedule.",
+		"For supplement or change it is the whole updated order",
 		"ack must name that work",
 		"the ack asks which one they mean",
 		"A bare 继续 with nothing running is kind reply",

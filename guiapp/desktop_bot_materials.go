@@ -23,8 +23,9 @@ type DesktopBotMaterialUpload struct {
 	Path     string `json:"path,omitempty"`
 }
 
-// desktopBotMaterialChunkMax matches corelib/desktop.UploadChunkMax.
-const desktopBotMaterialChunkMax = 4 << 20
+// desktopBotMaterialChunkMax is corelib/desktop.UploadChunkMax: one call may
+// carry at most one decoded chunk.
+const desktopBotMaterialChunkMax = desktop.UploadChunkMax
 
 // UploadDesktopBotMaterialChunk sends one base64 chunk of a material file to
 // POST /api/v1/bots/{id}/desktop/files with the person's login. The frontend

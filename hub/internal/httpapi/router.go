@@ -618,6 +618,8 @@ func NewRouter(
 	mux.HandleFunc("PUT /api/v1/bots/control-mode", PutBotControlModeHandler(botSvc, identity))
 	mux.HandleFunc("GET /api/v1/bots/upload-limit", GetBotUploadLimitHandler(botSvc, identity))
 	mux.HandleFunc("PUT /api/v1/bots/upload-limit", PutBotUploadLimitHandler(botSvc, identity))
+	mux.HandleFunc("GET /api/v1/bots/search-engines", GetBotSearchEnginesHandler(botSvc, identity))
+	mux.HandleFunc("PUT /api/v1/bots/search-engines", PutBotSearchEnginesHandler(botSvc, identity))
 	mux.HandleFunc("POST /api/v1/bots/{id}/cross", PostBotCrossHandler(botSvc, identity))
 	mux.HandleFunc("POST /api/v1/bots/{id}/cross-notes/{noteID}/start", PostBotCrossStartHandler(botSvc, identity))
 	mux.HandleFunc("POST /api/v1/bots/{id}/cross-notes/{noteID}/approve", PostBotCrossApproveHandler(botSvc, identity))

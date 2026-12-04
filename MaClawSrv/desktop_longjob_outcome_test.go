@@ -740,3 +740,34 @@ func TestLongJobTerminalReconcileAdoptsFinishedOutcomeRun(t *testing.T) {
 		t.Fatalf("commitment=%#v", got)
 	}
 }
+
+func TestDesktopControlTaskLabelFollowsTheWorksLanguage(t *testing.T) {
+	// The label sits next to the person's own task in the list, so it speaks
+	// the language that task is written in. An empty reference — the lookup
+	// failed — defaults to Chinese, the product's first language.
+	if got := desktopControlTaskLabel("outcome", "帮我盯着训练跑完"); got != "后台任务完成汇报" {
+		t.Fatalf("zh outcome = %q", got)
+	}
+	if got := desktopControlTaskLabel("watch", "帮我盯着训练跑完"); got != "后台长任务巡查" {
+		t.Fatalf("zh watch = %q", got)
+	}
+	if got := desktopControlTaskLabel("continue", "把模型再练一轮"); got != "自动继续上一步" {
+		t.Fatalf("zh continue = %q", got)
+	}
+	if got := desktopControlTaskLabel("outcome", "watch the training run"); got != "Background task report" {
+		t.Fatalf("en outcome = %q", got)
+	}
+	if got := desktopControlTaskLabel("watch", "watch the training run"); got != "Background job check" {
+		t.Fatalf("en watch = %q", got)
+	}
+	if got := desktopControlTaskLabel("continue", "train one more epoch"); got != "Resuming the previous step" {
+		t.Fatalf("en continue = %q", got)
+	}
+	if got := desktopControlTaskLabel("outcome", ""); got != "后台任务完成汇报" {
+		t.Fatalf("empty reference must default to Chinese, got %q", got)
+	}
+	// A mixed request with any Han at all is a Chinese speaker's request.
+	if got := desktopControlTaskLabel("outcome", "train 模型 then report"); got != "后台任务完成汇报" {
+		t.Fatalf("mixed reference = %q", got)
+	}
+}

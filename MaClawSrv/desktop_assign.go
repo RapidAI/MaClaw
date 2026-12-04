@@ -146,6 +146,15 @@ func desktopSayProgressOnly(text string) bool {
 	return true
 }
 
+// canonicalSayRoom drops the decorations models copy off the wake line
+// ("room=room_xxx。", "room:room_xxx", brackets). It does not invent an id.
+func canonicalSayRoom(room string) string {
+	room = strings.TrimSpace(room)
+	room = strings.TrimPrefix(room, "room:")
+	room = strings.TrimPrefix(room, "room=")
+	return strings.Trim(strings.TrimSpace(room), "。．.，,；;、\"'「」[]")
+}
+
 func desktopSay(ctx context.Context, request agentruntime.TurnRequest, args map[string]any) (string, error) {
 	if !desktopSayOn() {
 		return "", fmt.Errorf("say is turned off on this server")
@@ -168,9 +177,15 @@ func desktopSay(ctx context.Context, request agentruntime.TurnRequest, args map[
 		return "", fmt.Errorf("say: this bot is not a Hub bot")
 	}
 	runKey := inst.ID + "|" + firstNonEmptyString(strings.TrimSpace(request.Scope.RunID), strings.TrimSpace(request.Scope.SessionID))
-	room := strings.TrimSpace(desktopArg(args, "room"))
-	if room == "" && desktopRoomWake(request) {
-		room = strings.TrimSpace(desktopMessageMeta(request)["bot_room_id"])
+	room := canonicalSayRoom(desktopArg(args, "room"))
+	// This turn already names one room. A copied argument (a display name,
+	// a trailing period, a different id) must not send the reply elsewhere
+	// or make Hub reject it. An empty pinned id still uses the argument:
+	// that wake named more than one room, and this call has to choose.
+	if desktopRoomWake(request) {
+		if pinned := strings.TrimSpace(desktopMessageMeta(request)["bot_room_id"]); pinned != "" {
+			room = pinned
+		}
 	}
 	if desktopRoomWake(request) && room == "" {
 		return "NOT SENT room_required: the person is waiting in the group room. Call action=say again with room set to the room id and message set to your reply. An empty room is not shown in the group.", nil

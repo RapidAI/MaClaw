@@ -174,12 +174,19 @@ describe('DesktopBotMaterialStrip', () => {
         expect(onAttach).toHaveBeenCalledWith([file]);
     });
     it('names the configured limit on a too-large chip', () => {
-        render(<DesktopBotMaterialStrip lang="zh" maxBytes={MATERIAL_HARD_MAX_BYTES} onAttach={vi.fn()} onRemove={vi.fn()} items={[
-            { id: '1', name: 'v.mp4', size: 2 * MATERIAL_HARD_MAX_BYTES, sent: 0, status: 'error', error: 'too_large' },
+        render(<DesktopBotMaterialStrip lang="zh" maxBytes={1024 * 1024 * 1024} onAttach={vi.fn()} onRemove={vi.fn()} items={[
+            { id: '1', name: 'v.mp4', size: 1500 * 1024 * 1024, sent: 0, status: 'error', error: 'too_large' },
         ]} />);
         expect(screen.getByTestId('desktop-bot-material').textContent).toContain('超过 1 GB');
     });
-    it('renders sent file chips by name', () => {        render(<DesktopBotMaterialChips paths={['~/素材/x/封面.png']} />);
+    it('names the transport ceiling when confirmation cannot help', () => {
+        render(<DesktopBotMaterialStrip lang="zh" maxBytes={1024 * 1024 * 1024} onAttach={vi.fn()} onRemove={vi.fn()} items={[
+            { id: '1', name: 'v.mp4', size: 3 * 1024 * 1024 * 1024, sent: 0, status: 'error', error: 'too_large_max' },
+        ]} />);
+        expect(screen.getByTestId('desktop-bot-material').textContent).toContain('超过 2 GB');
+    });
+    it('renders sent file chips by name', () => {
+        render(<DesktopBotMaterialChips paths={['~/素材/x/封面.png']} />);
         expect(screen.getByTestId('desktop-bot-message-materials').textContent).toContain('封面.png');
     });
     it('keeps the paperclip as a wash icon and parks chips on their own row', () => {

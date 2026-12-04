@@ -11,10 +11,11 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
 )
 
-// The team-wide 完全控制/询问 switch and the person's approve/reject answer
-// to a held cross-bot delegate. Both live on the Hub: the switch gates
-// server-side dispatch, and an approved delegate is dispatched by Hub
-// itself, so neither depends on this GUI staying open.
+// The team-wide MBot settings (the 完全控制/询问 switch and the material
+// upload limit) and the person's approve/reject answer to a held cross-bot
+// delegate. All live on the Hub: the switch gates server-side dispatch, Hub
+// enforces the upload limit, and an approved delegate is dispatched by Hub
+// itself, so none of these depends on this GUI staying open.
 
 // GetBotControlMode reads the team's control mode: "ask" or "full".
 func (a *App) GetBotControlMode() (string, error) {

@@ -2,6 +2,7 @@ package desktopd
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"strings"
 	"sync/atomic"
@@ -34,6 +35,36 @@ func newFrameTestService(captures *atomic.Int32, offline *atomic.Bool) *Service 
 	return svc
 }
 
+// newGatedFrameTestService is a service whose device answers the first
+// screencap at once and every later one only after the test opens the
+// gate. A poll that waited for the device would be stuck behind the gate,
+// and the gate says so instead of letting a slow poll pass unnoticed.
+func newGatedFrameTestService(captures *atomic.Int32, gate <-chan struct{}) *Service {
+	svc := &Service{
+		AdvertiseHost: "docker.example",
+		Run: func(_ context.Context, args ...string) (string, error) {
+			if args[0] == "inspect" && strings.Contains(args[len(args)-1], "redroid") {
+				return "true", nil
+			}
+			return "", nil
+		},
+	}
+	svc.RunHostBytes = func(_ context.Context, args ...string) ([]byte, string, error) {
+		if captures.Load() > 0 {
+			// Not the first capture: the device is slow until the
+			// test opens the gate.
+			select {
+			case <-gate:
+			case <-time.After(2 * time.Second):
+				return nil, "", fmt.Errorf("the device did not answer")
+			}
+		}
+		captures.Add(1)
+		return []byte(redroidTestPNG()), "", nil
+	}
+	return svc
+}
+
 func framePoll(t *testing.T, svc *Service, token string) map[string]any {
 	t.Helper()
 	request := map[string]any{
@@ -57,19 +88,40 @@ func framePoll(t *testing.T, svc *Service, token string) map[string]any {
 // already gave. The viewer waits for the device once, not on every poll.
 func TestRedroidViewerFrameServesTheCachedPicture(t *testing.T) {
 	var captures atomic.Int32
-	var offline atomic.Bool
-	svc := newFrameTestService(&captures, &offline)
+	gate := make(chan struct{})
+	svc := newGatedFrameTestService(&captures, gate)
 	resolved := rememberPhoneDisplay(t, svc)
 	// The background refresh is off in a test binary. Turn it on for this
 	// test and wait for the capture, so no goroutine outlives the test.
 	restore := redroidFrameRefreshAllowed
 	redroidFrameRefreshAllowed = true
-	t.Cleanup(func() { redroidFrameRefreshAllowed = restore })
+t.Cleanup(func() { redroidFrameRefreshAllowed = restore })
+	// The gate is opened once the poll has proved that it does not wait
+	// for the device. A test that fails before that opens it anyway, so
+	// no capture is left waiting.
+	release := func() {
+		select {
+		case <-gate:
+		default:
+			close(gate)
+		}
+	}
+	t.Cleanup(release)
 
 	first := framePoll(t, svc, "")
 	picture, _ := first["image_base64"].(string)
 	if picture == "" {
 		t.Fatalf("the first poll has no picture: %v", first)
+	}
+	// The picture is the screencap as the device made it. The re-encode
+	// this route used to do cost the host a third of a second per
+	// picture and made the frame bigger than the PNG it came from.
+	if first["mime"] != "image/png" {
+		t.Fatalf("mime %#v", first["mime"])
+	}
+	raw, err := base64.StdEncoding.DecodeString(picture)
+	if err != nil || desktop.SniffImageMIME(raw) != "image/png" {
+		t.Fatalf("the viewer frame is not the device png")
 	}
 	if first["frame_state"] != "live" {
 		t.Fatalf("frame_state %v", first["frame_state"])
@@ -81,6 +133,11 @@ func TestRedroidViewerFrameServesTheCachedPicture(t *testing.T) {
 		t.Fatalf("captures %d, want 1", got)
 	}
 
+	store := svc.redroidFrameStoreFor(redroidDisplayKey("tenant-a", desktop.BotDesktopUser("alice", "bot_1")), resolved.ADBPort)
+
+	// The second poll is answered from the picture in hand. The device is
+	// slow behind the gate, so a poll that waited for it would fail
+	// instead of passing unnoticed.
 	second := framePoll(t, svc, "")
 	if got, _ := second["image_base64"].(string); got != picture {
 		t.Fatal("the cached picture changed")
@@ -90,18 +147,21 @@ func TestRedroidViewerFrameServesTheCachedPicture(t *testing.T) {
 	}
 
 	// The refresh behind the poll does run: the device is photographed
-	// again without the viewer waiting for it. The wait is for the
-	// published picture, so the goroutine is done before the test ends.
-	store := svc.redroidFrameStoreFor(redroidDisplayKey("tenant-a", desktop.BotDesktopUser("alice", "bot_1")), resolved.ADBPort)
-	store.mu.Lock()
-	before := store.frame.at
-	store.mu.Unlock()
+	// again without the viewer waiting for it. The gate is opened, the
+	// capture finishes, and the picture is published.
+	//
+	// The wait is on the store's count of equal screens, not on the
+	// picture's clock: two captures can land in the same tick of a
+	// coarse system clock (this machine's clock ticks about every half a
+	// millisecond), and a picture whose timestamp did not move would
+	// otherwise look like a refresh that never happened.
+	release()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		store.mu.Lock()
-		published := store.frame.at.After(before)
+		published := store.frame.stable > 0
 		store.mu.Unlock()
-		if published {
+		if published && !store.isRefreshing() {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -226,7 +286,7 @@ func TestRedroidViewerFrameHurryCoversAnOldPicture(t *testing.T) {
 	svc.refreshRedroidViewerFrame(store, redroidDisplay{
 		DesktopType: desktop.BotDesktopTypeAndroidPhone,
 		Serial:      "127.0.0.1:1", ADBPort: resolved.ADBPort,
-	}, 75)
+	})
 	elapsed := time.Since(started)
 	if elapsed >= redroidFrameMaxRefreshGap {
 		t.Fatalf("the old picture waited for the rest: %s", elapsed)
@@ -246,11 +306,11 @@ func TestRedroidFrameStoreResetsForANotherDevice(t *testing.T) {
 
 	framePoll(t, svc, "")
 	store := svc.redroidFrameStoreFor(redroidDisplayKey("tenant-a", desktop.BotDesktopUser("alice", "bot_1")), resolved.ADBPort)
-	if len(store.frame.jpeg) == 0 {
+	if len(store.frame.png) == 0 {
 		t.Fatal("the store has no picture")
 	}
 	svc.redroidFrameStoreFor(redroidDisplayKey("tenant-a", desktop.BotDesktopUser("alice", "bot_1")), resolved.ADBPort+1)
-	if len(store.frame.jpeg) != 0 {
+	if len(store.frame.png) != 0 {
 		t.Fatal("the picture of another device was kept")
 	}
 }
@@ -327,16 +387,44 @@ func TestADBSerialGateLetsAnInteractiveCaptureGoFirst(t *testing.T) {
 }
 
 // A still screen is photographed less often. The picture does not change,
-// so the extra captures only cost the device and the host.
+// so the extra captures only cost the device and the host. A screen that
+// is changing is photographed as fast as the device allows.
 func TestRedroidFrameRefreshGapBacksOffForAStillScreen(t *testing.T) {
-	if got := redroidFrameRefreshGapFor(0); got != redroidFrameRefreshGap {
+	if got := redroidFrameRefreshGapFor(redroidFrameActiveGap, 0); got != redroidFrameActiveGap {
 		t.Fatalf("a changing screen gap %s", got)
 	}
-	if got := redroidFrameRefreshGapFor(1); got <= redroidFrameRefreshGap {
+	if got := redroidFrameRefreshGapFor(redroidFrameActiveGap, 1); got != redroidFrameRefreshGap {
 		t.Fatalf("a still screen gap %s", got)
 	}
-	if got := redroidFrameRefreshGapFor(9); got != redroidFrameMaxRefreshGap {
+	if got := redroidFrameRefreshGapFor(redroidFrameActiveGap, 2); got <= redroidFrameRefreshGap {
+		t.Fatalf("a still screen backs off: %s", got)
+	}
+	if got := redroidFrameRefreshGapFor(redroidFrameActiveGap, 9); got != redroidFrameMaxRefreshGap {
 		t.Fatalf("the gap did not stop at %s: %s", redroidFrameMaxRefreshGap, got)
+	}
+	// The operator's rest replaces the active gap, not the ladder.
+	if got := redroidFrameRefreshGapFor(120*time.Millisecond, 0); got != 120*time.Millisecond {
+		t.Fatalf("the operator gap %s", got)
+	}
+	if got := redroidFrameRefreshGapFor(120*time.Millisecond, 1); got != redroidFrameRefreshGap {
+		t.Fatalf("the operator gap replaced the ladder: %s", got)
+	}
+}
+
+// The operator's rest is read from the environment. Empty is the fastest
+// cadence; a broken value is not a reason to refuse the service.
+func TestRedroidFrameGapFromEnv(t *testing.T) {
+	if got := RedroidFrameGapFromEnv(""); got != 0 {
+		t.Fatalf("an empty setting is a gap %s", got)
+	}
+	if got := RedroidFrameGapFromEnv("150"); got != 150*time.Millisecond {
+		t.Fatalf("the gap %s", got)
+	}
+	if got := RedroidFrameGapFromEnv("-5"); got != 0 {
+		t.Fatalf("a negative gap %s", got)
+	}
+	if got := RedroidFrameGapFromEnv("soon"); got != 0 {
+		t.Fatalf("a broken gap %s", got)
 	}
 }
 
@@ -392,7 +480,7 @@ func TestRedroidViewerFrameKeepsTheTokenOfAStillScreen(t *testing.T) {
 	svc.refreshRedroidViewerFrame(store, redroidDisplay{
 		DesktopType: desktop.BotDesktopTypeAndroidPhone,
 		Serial:      "127.0.0.1:1", ADBPort: resolved.ADBPort,
-	}, 75)
+	})
 	store.mu.Lock()
 	after := store.frame
 	stable := store.frame.stable

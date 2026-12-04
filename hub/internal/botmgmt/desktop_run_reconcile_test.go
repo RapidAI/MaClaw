@@ -366,25 +366,30 @@ func TestDesktopServerRunClaimKeepsWorkingWhenSrvIsDown(t *testing.T) {
 	}
 }
 
-func TestDesktopServerRunContinuationMarksControlInput(t *testing.T) {
-	// A machine-injected instruction (the long-job outcome brief and its
-	// siblings) is control text like a hand-back resume: its result must
-	// never quote the input back at the person.
-	if !desktopServerRunContinuation(map[string]string{"control_input": "true"}) {
-		t.Fatal("control_input=true not recognised")
+func TestDesktopServerRunControlInputIsNotAContinuation(t *testing.T) {
+	// A machine-injected instruction carries its own mark. It is NOT a
+	// continuation: a status answer names a continuation "刚才交还的那件",
+	// which nothing machine-driven is — the watch sweep was never handed
+	// back by anyone. The two marks must stay independent.
+	if desktopServerRunContinuation(map[string]string{"control_input": "true"}) {
+		t.Fatal("control_input must not fold into continuation")
 	}
 	if !desktopServerRunContinuation(map[string]string{"continuation": "1"}) {
 		t.Fatal("continuation=1 not recognised")
 	}
-	if desktopServerRunContinuation(map[string]string{"control_input": "false"}) {
+	if !desktopServerRunControlInput(map[string]string{"control_input": "true"}) {
+		t.Fatal("control_input=true not recognised")
+	}
+	if !desktopServerRunControlInput(map[string]string{"control_input": "yes"}) {
+		t.Fatal("control_input=yes not recognised")
+	}
+	if desktopServerRunControlInput(map[string]string{"control_input": "false"}) {
 		t.Fatal("control_input=false must not mark")
 	}
-	if desktopServerRunContinuation(map[string]string{"bot_task": "看看天气"}) {
-		t.Fatal("an ordinary run must not be a continuation")
+	if desktopServerRunControlInput(map[string]string{"bot_task": "看看天气"}) {
+		t.Fatal("an ordinary run must not be control input")
 	}
-	if desktopServerRunContinuation(nil, map[string]string{"control_input": "yes"}) {
-		// the view metadata is consulted too
-	} else {
+	if !desktopServerRunControlInput(nil, map[string]string{"control_input": "1"}) {
 		t.Fatal("control_input on the view metadata not recognised")
 	}
 }

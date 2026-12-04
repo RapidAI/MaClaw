@@ -1325,6 +1325,43 @@ describe('DesktopBotWorkspace', () => {
         expect(uploadMaterialChunk.mock.calls[0][6]).toBe(true);
     });
 
+    it('does not upload an oversize file when the person cancels', async () => {
+        listBots.mockResolvedValue([{ id: 'bot_1', title: '值班', description: '', instance_id: 'inst_1' }]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        await screen.findByTestId('desktop-bot-bot_1');
+        const row = screen.getByTestId('desktop-bot-bot_1');
+        const open = row.querySelector('button.desktop-bot-workspace__open');
+        if (!open) throw new Error('missing row button');
+        fireEvent.click(open);
+        await screen.findByTestId('desktop-bot-attach-input');
+        const file = new File(['x'], 'big.mp4', { type: 'video/mp4' });
+        Object.defineProperty(file, 'size', { value: 1500 * 1024 * 1024 });
+        fireEvent.change(screen.getByTestId('desktop-bot-attach-input'), { target: { files: [file] } });
+        expect(await screen.findByText(/超过当前的上传上限/)).toBeTruthy();
+        fireEvent.click(screen.getByText('取消'));
+        await waitFor(() => expect(screen.queryByText(/超过当前的上传上限/)).toBeNull());
+        expect(uploadMaterialChunk).not.toHaveBeenCalled();
+        expect(screen.queryByTestId('desktop-bot-material')).toBeNull();
+    });
+
+    it('refuses a file past the transport ceiling without asking', async () => {
+        listBots.mockResolvedValue([{ id: 'bot_1', title: '值班', description: '', instance_id: 'inst_1' }]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        await screen.findByTestId('desktop-bot-bot_1');
+        const row = screen.getByTestId('desktop-bot-bot_1');
+        const open = row.querySelector('button.desktop-bot-workspace__open');
+        if (!open) throw new Error('missing row button');
+        fireEvent.click(open);
+        await screen.findByTestId('desktop-bot-attach-input');
+        const file = new File(['x'], 'huge.mp4', { type: 'video/mp4' });
+        Object.defineProperty(file, 'size', { value: 3 * 1024 * 1024 * 1024 });
+        fireEvent.change(screen.getByTestId('desktop-bot-attach-input'), { target: { files: [file] } });
+        const chip = await screen.findByTestId('desktop-bot-material');
+        expect(chip.textContent).toContain('超过 2 GB');
+        expect(screen.queryByText('仍然发送')).toBeNull();
+        expect(uploadMaterialChunk).not.toHaveBeenCalled();
+    });
+
     it('lets a person take over an idle bot while another bot is using its own desktop', async () => {
         listBots.mockResolvedValue([
             { id: 'bot_1', title: '值班', description: '共用桌面', instance_id: 'inst_1' },

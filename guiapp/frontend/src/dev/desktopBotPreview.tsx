@@ -142,6 +142,23 @@ function shimApp(): any {
         SaveBotRoom: async (id: string, name: string, members: string[], attention: Record<string, string>) => ({ id: id || 'room_new', name, members, attention, created_at: '' }),
         DeleteBotRoom: async () => undefined,
         PostBotRoomMessage: async (roomId: string, text: string) => ({ message: { id: `m${Date.now()}`, from: 'human', target: roomId, kind: 'room', text, created_at: new Date().toISOString() }, woken: ['bot_ops'] }),
+        // The 搜索引擎 tab: the free defaults plus the paid engines, one of
+        // them with a saved key so the key row renders in its saved state.
+        GetBotSearchEngines: async () => ({
+            preset: 'mainland',
+            mode: 'priority',
+            default_engine_ids: ['bing_cn', 'baidu'],
+            engines: [
+                { id: 'bing_cn', name: 'Bing', enabled: true, priority: 1, transport: 'http_html', needs_api_key: false, has_api_key: false },
+                { id: 'baidu', name: '百度', enabled: true, priority: 2, transport: 'http_html', needs_api_key: false, has_api_key: false },
+                { id: 'duckduckgo', name: 'DuckDuckGo', enabled: false, priority: 3, transport: 'http_html', needs_api_key: false, has_api_key: false },
+                { id: 'yuanbao', name: '元宝搜索', enabled: false, priority: 4, transport: 'api', needs_api_key: true, has_api_key: false },
+                { id: 'brave', name: 'Brave Search API', enabled: true, priority: 5, transport: 'api', needs_api_key: true, has_api_key: true },
+                { id: 'serper', name: 'Serper（Google API）', enabled: false, priority: 6, transport: 'api', needs_api_key: true, has_api_key: false },
+                { id: 'tinyfish', name: 'TinyFish', enabled: false, priority: 7, transport: 'api', needs_api_key: true, has_api_key: false },
+                { id: 'tavily', name: 'Tavily', enabled: false, priority: 8, transport: 'api', needs_api_key: true, has_api_key: false },
+            ],
+        }),
     }
     const handler: ProxyHandler<Record<string, any>> = {
         get(target, prop: string) {
@@ -194,7 +211,7 @@ createRoot(host).render(
 // ?settings=model|network|computer opens the Settings dialog on that tab, for
 // looking at the dialog itself rather than the workspace behind it.
 const settingsTab = params.get('settings')
-if (settingsTab === 'model' || settingsTab === 'network' || settingsTab === 'computer') {
+if (settingsTab === 'model' || settingsTab === 'network' || settingsTab === 'computer' || settingsTab === 'search') {
     const deadline = Date.now() + 15000
     const tick = window.setInterval(() => {
         const trigger = document.querySelector<HTMLButtonElement>('[data-testid="desktop-bot-llm"]')

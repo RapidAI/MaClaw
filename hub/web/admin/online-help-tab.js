@@ -89,7 +89,7 @@
     setText('onlineHelpStatusLabel', zh('Runtime status', '\u8fd0\u884c\u72b6\u6001'));
     setText('onlineHelpEnabledHint', zh('MaClaw Help answers customer questions from the knowledge base while enabled.', '\u5f00\u542f\u540e\uff0cMaClaw Help \u4f9d\u636e\u77e5\u8bc6\u5e93\u56de\u7b54\u5ba2\u6237\u54a8\u8be2\u3002'));
     setText('onlineHelpConfigTitle', zh('Configuration', '\u670d\u52a1\u914d\u7f6e'));
-    setText('onlineHelpConfigDesc', zh('Identity shown to customers, the model service group, and the read-only source mirror.', '\u5ba2\u6237\u53ef\u89c1\u7684\u8eab\u4efd\u4fe1\u606f\u3001\u6a21\u578b\u670d\u52a1\u7ec4\u4e0e\u53ea\u8bfb\u6e90\u7801\u955c\u50cf\u3002'));
+    setText('onlineHelpConfigDesc', zh('Identity shown to customers, the model service group, and the read-only source and documentation mirrors.', '\u5ba2\u6237\u53ef\u89c1\u7684\u8eab\u4efd\u4fe1\u606f\u3001\u6a21\u578b\u670d\u52a1\u7ec4\u4e0e\u53ea\u8bfb\u6e90\u7801/\u6587\u6863\u955c\u50cf\u3002'));
     setText('onlineHelpKnowledgeDesc', zh('Text notes and documents MaClaw Help answers from.', 'MaClaw Help \u56de\u7b54\u65f6\u4f9d\u636e\u7684\u6587\u672c\u4e0e\u6587\u6863\u3002'));
     setText('onlineHelpUploadHint', zh('Formats from the knowledge ingest whitelist, up to 50 MB per file.', '\u652f\u6301\u77e5\u8bc6\u5165\u5e93\u767d\u540d\u5355\u7684\u6587\u6863\u683c\u5f0f\uff0c\u5355\u4e2a\u6587\u4ef6\u6700\u5927 50 MB\u3002'));
     renderView();
@@ -196,7 +196,7 @@
     if (status) {
       var parts = [];
       parts.push(view.tools_ready ? zh('Help tools are ready.', '\u5e2e\u52a9\u5de5\u5177\u5df2\u5c31\u7eea\u3002') : zh('Help tools are not ready.', '\u5e2e\u52a9\u5de5\u5177\u8fd8\u6ca1\u5c31\u7eea\u3002'));
-      if (view.sync_pending) parts.push(zh('Mirror fetch is running.', '\u6e90\u7801\u955c\u50cf\u6293\u53d6\u8fdb\u884c\u4e2d\u2026'));
+      if (view.sync_pending) parts.push(zh('Mirror fetch is running.', '\u955c\u50cf\u540c\u6b65\u8fdb\u884c\u4e2d\u2026'));
       parts.push(view.mirror_ready ? zh('Mirror is published.', '\u6e90\u7801\u955c\u50cf\u5df2\u53d1\u5e03\u3002') : zh('Mirror is not published.', '\u6e90\u7801\u955c\u50cf\u8fd8\u6ca1\u6709\u53d1\u5e03\u3002'));
       // The documentation mirror is a second, independent tree. Paint it only
       // when the server reports the field, so an older MaClawSrv does not
@@ -347,7 +347,18 @@
   }
 
   function applyView(data, force) {
+    // A save response carries no live mirror state (MaClawSrv is not polled
+    // for it). Keep the last known documentation-mirror line instead of
+    // dropping it from the status bar until the next full load.
+    var previous = state.view || {};
     state.view = data || {};
+    if (typeof state.view.doc_mirror_ready !== 'boolean' && typeof previous.doc_mirror_ready === 'boolean') {
+      state.view.doc_mirror_ready = previous.doc_mirror_ready;
+      state.view.doc_kept_previous_tree = previous.doc_kept_previous_tree;
+      state.view.doc_last_error = previous.doc_last_error;
+      state.view.doc_last_success_revision = previous.doc_last_success_revision;
+      state.view.doc_last_sync_at = previous.doc_last_sync_at;
+    }
     if (!state.view.service_group_id) state.view.service_group_id = 'system-free';
     renderView(force);
   }

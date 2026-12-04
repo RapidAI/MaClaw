@@ -96,6 +96,10 @@ type DesktopTaskDelivery struct {
 	// Continuation marks a hand-back or resume turn: Task holds the control
 	// instruction, not the person's request, so it is not worth quoting.
 	Continuation bool `json:"continuation,omitempty"`
+	// ControlInput marks a machine-injected instruction turn (the long-job
+	// outcome brief and its siblings): the input is engine text, so the
+	// client must not quote it as the person's request either.
+	ControlInput bool `json:"control_input,omitempty"`
 }
 
 func newRunningDesktopTask(job admittedDesktopFollow) *desktopAdmitState {
@@ -754,6 +758,7 @@ func deliveryFromState(state *desktopAdmitState) DesktopTaskDelivery {
 		ClientMessageID: strings.TrimSpace(state.clientMessageID),
 		Session:         strings.TrimSpace(state.session),
 		Continuation:    state.continuation,
+		ControlInput:    state.controlInput,
 	}
 }
 

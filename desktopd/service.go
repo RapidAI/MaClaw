@@ -84,6 +84,11 @@ type Service struct {
 	// screencap that costs more than the poll interval.
 	redroidFrameMu sync.Mutex
 	redroidFrames  map[string]*redroidFrameStore
+	// RedroidFrameGap is the rest between two captures of a screen that is
+	// changing. Zero (the default) photographs the device as fast as a
+	// screencap allows; a positive value keeps a rest, which trades the
+	// frame rate for the device's CPU.
+	RedroidFrameGap time.Duration
 	// FDroidCacheDir holds the verified official F-Droid APK. Empty uses
 	// "data". The APK is never committed; a cache hit is hashed again.
 	FDroidCacheDir string
@@ -113,7 +118,7 @@ type Service struct {
 	// current input method, which is what a text broadcast needs.
 	adbKeyboardMu         sync.Mutex
 	adbKeyboardInstalling map[int]struct{}
-	adbKeyboardReady      map[int]bool
+	adbKeyboardReady      map[int]time.Time
 	RunCommand            CommandRunner
 	AdvertiseHost         string
 	// PublishBind is the host address docker uses for the CDP and noVNC

@@ -57,3 +57,35 @@ func TestOwnerSwitchesOwnBotDesktopMode(t *testing.T) {
 		t.Fatalf("switch back status=%d body=%s", rec.Code, rec.Body.String())
 	}
 }
+
+// The input whitelist is the contract between the viewer and the device. A
+// text injection must keep its text — a Chinese word rides it — and
+// nothing else may ride along.
+func TestDesktopInputRequestKeepsOnlyTheActionFields(t *testing.T) {
+	text := desktopInputRequest(map[string]any{
+		"action": "text", "text": "你好", "x": 1.0, "capture": true,
+	})
+	if text["action"] != "text" || text["text"] != "你好" {
+		t.Fatalf("text request %v", text)
+	}
+	if _, ok := text["x"]; ok {
+		t.Fatalf("a stray field rode along: %v", text)
+	}
+	if _, ok := text["capture"]; ok {
+		t.Fatalf("a stray field rode along: %v", text)
+	}
+	key := desktopInputRequest(map[string]any{"action": "key", "code": 66.0, "text": "x"})
+	if key["code"] != 66.0 || len(key) != 2 {
+		t.Fatalf("key request %v", key)
+	}
+	tap := desktopInputRequest(map[string]any{"action": "tap", "x": 1.0, "y": 2.0, "text": "x"})
+	if len(tap) != 3 || tap["x"] != 1.0 || tap["y"] != 2.0 {
+		t.Fatalf("tap request %v", tap)
+	}
+	// An unknown action is forwarded untouched, so the device answers its
+	// own typed refusal.
+	unknown := desktopInputRequest(map[string]any{"action": "drag", "text": "x"})
+	if len(unknown) != 2 || unknown["action"] != "drag" {
+		t.Fatalf("unknown request %v", unknown)
+	}
+}

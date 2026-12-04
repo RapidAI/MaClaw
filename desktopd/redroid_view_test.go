@@ -83,10 +83,10 @@ func TestRedroidScreenCtlCaptureReturnsTheFrame(t *testing.T) {
 	}
 	raw, _ := out["image_base64"].(string)
 	got, decErr := base64.StdEncoding.DecodeString(raw)
-	if decErr != nil || desktop.SniffImageMIME(got) != "image/jpeg" {
+	if decErr != nil || desktop.SniffImageMIME(got) != "image/png" {
 		t.Fatalf("viewer frame %q", raw)
 	}
-	if out["mime"] != "image/jpeg" {
+	if out["mime"] != "image/png" {
 		t.Fatalf("mime %#v", out["mime"])
 	}
 	if redroidViewerJPEGQuality < 70 || redroidViewerJPEGQuality > 80 {
@@ -98,16 +98,25 @@ func TestRedroidScreenCtlCaptureReturnsTheFrame(t *testing.T) {
 	if _, err := redroidViewerJPEG([]byte("\xff\xd8\xffnot-a-png"), redroidViewerJPEGQuality); err == nil {
 		t.Fatal("jpeg bytes skipped the png signature check")
 	}
+	// The requested format no longer decides the bytes: the picture is
+	// the device's own PNG. A Hub that still asks for jpeg gets the PNG
+	// and the mime says so.
 	out, err = svc.Ctl(context.Background(), "tenant-a", perBotUser, "", map[string]any{
 		"op": desktop.CtlScreen, "capture": true, "format": "jpeg", "quality": 75.0,
 	})
-	if err != nil || out["mime"] != "image/jpeg" {
+	if err != nil || out["mime"] != "image/png" {
 		t.Fatalf("hub jpeg request err=%v mime=%#v", err, out["mime"])
 	}
-	if _, err := svc.Ctl(context.Background(), "tenant-a", perBotUser, "", map[string]any{
+	out, err = svc.Ctl(context.Background(), "tenant-a", perBotUser, "", map[string]any{
 		"op": desktop.CtlScreen, "capture": true, "format": "png",
+	})
+	if err != nil || out["mime"] != "image/png" {
+		t.Fatalf("png request err=%v mime=%#v", err, out["mime"])
+	}
+	if _, err := svc.Ctl(context.Background(), "tenant-a", perBotUser, "", map[string]any{
+		"op": desktop.CtlScreen, "capture": true, "format": "gif",
 	}); err == nil {
-		t.Fatal("viewer accepted a png frame")
+		t.Fatal("viewer accepted a format it cannot answer")
 	}
 
 	// The plain screen read stays an info read.
@@ -257,7 +266,7 @@ func TestRedroidScreenCtlCaptureRetriesADBWhenNotReady(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out["mime"] != "image/jpeg" {
+	if out["mime"] != "image/png" {
 		t.Fatalf("frame %#v", out["mime"])
 	}
 	joined := strings.Join(hostCalls, "\n")

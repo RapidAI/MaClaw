@@ -23,6 +23,9 @@ type adbKeyboardHost struct {
 	installed bool
 	current   string
 	install   string
+	// sticky is a device that keeps its own input method: the ime set
+	// command reports success and nothing changes.
+	sticky bool
 }
 
 func (h *adbKeyboardHost) run(_ context.Context, args ...string) (string, error) {
@@ -43,6 +46,11 @@ func (h *adbKeyboardHost) run(_ context.Context, args ...string) (string, error)
 		return h.current, nil
 	case strings.Contains(line, "install -r"):
 		return h.install, nil
+	case strings.Contains(line, "ime set com.android.adbkeyboard"):
+		if !h.sticky {
+			h.current = "com.android.adbkeyboard/.AdbIME"
+		}
+		return "com.android.adbkeyboard/.AdbIME", nil
 	}
 	return "", nil
 }
@@ -149,7 +157,7 @@ func TestADBKeyboardSHA256MismatchRefusesInstall(t *testing.T) {
 func TestADBKeyboardMakeCurrentRefusesWhenTheDeviceDidNotSwitch(t *testing.T) {
 	// The device accepts the commands but keeps another input method. The
 	// bridge must not report a ready IME on that.
-	h := &adbKeyboardHost{installed: true, current: "com.android.inputmethod.latin/.LatinIME"}
+	h := &adbKeyboardHost{installed: true, current: "com.android.inputmethod.latin/.LatinIME", sticky: true}
 	svc := &Service{RunHost: h.run}
 	if err := svc.ensureRedroidADBKeyboard(context.Background(), 23456); err == nil {
 		t.Fatal("a device that did not switch reported a ready IME")
@@ -234,6 +242,34 @@ func TestADBKeyboardTextReadyMakesAnInstalledIMEUsable(t *testing.T) {
 	}
 	if !svc.adbKeyboardIsReady(23456) {
 		t.Fatal("the port was not marked ready")
+	}
+}
+
+func TestADBKeyboardTextReadyReReadsAStaleAnswer(t *testing.T) {
+	// A bot's adb port comes from its key, so a recreated container comes
+	// up under the same port with a fresh system and no IME. The answer
+	// from the last container must not be trusted.
+	h := &adbKeyboardHost{installed: true, current: "com.android.inputmethod.latin/.LatinIME"}
+	svc := &Service{RunHost: h.run}
+	svc.markADBKeyboardReady(23456)
+	if !svc.adbKeyboardIsReady(23456) {
+		t.Fatal("a fresh answer was not trusted")
+	}
+	svc.adbKeyboardMu.Lock()
+	svc.adbKeyboardReady[23456] = time.Now().Add(-2 * adbKeyboardReadyTTL)
+	svc.adbKeyboardMu.Unlock()
+	if svc.adbKeyboardIsReady(23456) {
+		t.Fatal("an old answer was trusted")
+	}
+	ready, err := svc.adbKeyboardTextReady(context.Background(), 23456)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ready {
+		t.Fatal("the IME was not made current again")
+	}
+	if !strings.Contains(h.joined(), "settings get secure default_input_method") {
+		t.Fatalf("the device was not read again: %s", h.joined())
 	}
 }
 

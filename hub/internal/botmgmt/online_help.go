@@ -156,15 +156,22 @@ type HelpInstanceResult struct {
 }
 
 // HelpScheduleInput arms the MaClawSrv mirror timer. GitToken is sent once
-// and must not be written into logs or the Hub settings JSON.
+// and must not be written into logs or the Hub settings JSON. The DocGit*
+// fields configure the second read-only documentation mirror; an empty
+// DocGitURL keeps the MaClawSrv deployment default.
 type HelpScheduleInput struct {
-	InstanceID string
-	GitURL     string
-	GitBranch  string
-	GitToken   string
+	InstanceID   string
+	GitURL       string
+	GitBranch    string
+	GitToken     string
+	DocGitURL    string
+	DocGitBranch string
+	DocGitToken  string
 	// WriteToken sends git_token even when it is empty, which deletes the
 	// file on MaClawSrv. A false value still sends a non-empty token.
 	WriteToken bool
+	// WriteDocToken is WriteToken for the documentation remote.
+	WriteDocToken bool
 	// SkipSync writes the remote and token and does not fetch. Enable and
 	// a missing schedule still fetch.
 	SkipSync bool
@@ -453,15 +460,22 @@ func (s *Service) PutHelpSchedule(ctx context.Context, hubTenantID string, in He
 		return HelpSyncState{}, err
 	}
 	body := map[string]any{
-		"instance_id": strings.TrimSpace(in.InstanceID),
-		"git_url":     strings.TrimSpace(in.GitURL),
-		"git_branch":  strings.TrimSpace(in.GitBranch),
-		"armed":       true,
+		"instance_id":    strings.TrimSpace(in.InstanceID),
+		"git_url":        strings.TrimSpace(in.GitURL),
+		"git_branch":     strings.TrimSpace(in.GitBranch),
+		"doc_git_url":    strings.TrimSpace(in.DocGitURL),
+		"doc_git_branch": strings.TrimSpace(in.DocGitBranch),
+		"armed":          true,
 	}
 	if in.WriteToken {
 		body["git_token"] = strings.TrimSpace(in.GitToken)
 	} else if token := strings.TrimSpace(in.GitToken); token != "" {
 		body["git_token"] = token
+	}
+	if in.WriteDocToken {
+		body["doc_git_token"] = strings.TrimSpace(in.DocGitToken)
+	} else if token := strings.TrimSpace(in.DocGitToken); token != "" {
+		body["doc_git_token"] = token
 	}
 	if in.SkipSync {
 		body["sync"] = false

@@ -59,25 +59,11 @@ func desktopBotWeb(ctx context.Context, tenantID, userID, kind, query, rawURL st
 	}
 }
 
+// desktopBotSearch searches with the owner's configured engines. The
+// engine list and the paid API keys live in the account configuration the
+// Hub writes; see desktop_search.go.
 func desktopBotSearch(ctx context.Context, tenantID, userID, query string) (string, error) {
-	link, err := desktop.DuckDuckGoURL(query)
-	if err != nil {
-		return "", err
-	}
-	body, status, _, err := desktopContainerHTTP(ctx, tenantID, userID, link)
-	if err != nil {
-		return "", err
-	}
-	hits := desktop.ParseDuckDuckGo(body)
-	if len(hits) == 0 {
-		return fmt.Sprintf("Search %q returned no results from this desktop's network (HTTP %d).", query, status), nil
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "Search %q — %d results from this desktop's network:\n\n", query, len(hits))
-	for i, hit := range hits {
-		fmt.Fprintf(&b, "%d. %s\n   %s\n\n", i+1, hit.Title, hit.URL)
-	}
-	return b.String(), nil
+	return desktopSearch(ctx, tenantID, userID, query)
 }
 
 func desktopBotFetch(ctx context.Context, tenantID, userID, rawURL string, maxChars int) (string, error) {

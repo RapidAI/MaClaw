@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { ANDROID_FRAME_MISS_BEFORE_STALE, ANDROID_FRAME_POLL_MS, ANDROID_FRAME_SLOW_MS, ANDROID_TEXT_FLUSH_MS, DesktopBotAndroidScreen, IOS_SIM_FRAME_POLL_MS, IOS_SIM_FRAME_SLOW_MS } from './DesktopBotAndroidScreen';
+import { ANDROID_FRAME_MISS_BEFORE_STALE, ANDROID_FRAME_POLL_MS, ANDROID_FRAME_SLOW_MS, ANDROID_KEY_CODES, ANDROID_TEXT_FLUSH_MS, DesktopBotAndroidScreen, IOS_SIM_FRAME_POLL_MS, IOS_SIM_FRAME_SLOW_MS } from './DesktopBotAndroidScreen';
 import { DesktopBotAndroidInput, DesktopBotDesktopFrame } from '../../../wailsjs/go/main/App';
 
 vi.mock('../../../wailsjs/go/main/App', () => ({
@@ -621,6 +621,35 @@ describe('DesktopBotAndroidScreen', () => {
         keyboard.value = '你好';
         fireEvent.compositionEnd(keyboard, { data: '你好' });
         await act(async () => { await vi.advanceTimersByTimeAsync(ANDROID_TEXT_FLUSH_MS + 1); });
+        expect(vi.mocked(DesktopBotAndroidInput)).toHaveBeenCalledWith('bot_1', { action: 'text', text: '你好' });
+    });
+
+    it('names the control keys the way the browser reports them', () => {
+        // The map is keyed by KeyboardEvent.key. A key the browser spells
+        // differently never reaches the device.
+        expect(ANDROID_KEY_CODES.Home).toBe(122);
+        expect(ANDROID_KEY_CODES.End).toBe(123);
+        expect(ANDROID_KEY_CODES.Enter).toBe(66);
+        expect(ANDROID_KEY_CODES.Backspace).toBe(67);
+        expect(ANDROID_KEY_CODES.ArrowUp).toBe(19);
+        // The device route refuses a code above 500.
+        for (const code of Object.values(ANDROID_KEY_CODES)) {
+            expect(code).toBeLessThanOrEqual(500);
+        }
+    });
+
+    it('sends a composed Chinese word without waiting for the typing pause', async () => {
+        vi.useFakeTimers();
+        vi.mocked(DesktopBotDesktopFrame).mockResolvedValue(frame());
+        render(<DesktopBotAndroidScreen botId="bot_1" labels={labels} />);
+        await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+        fireEvent.click(screen.getByTestId('desktop-bot-android-take-control'));
+        const keyboard = screen.getByTestId('desktop-bot-android-keyboard') as HTMLInputElement;
+        keyboard.value = '你好';
+        fireEvent.compositionEnd(keyboard, { data: '你好' });
+        // The word is complete: it goes out on the composition, not after
+        // the pause that ends a typing burst.
+        await act(async () => { await vi.advanceTimersByTimeAsync(1); });
         expect(vi.mocked(DesktopBotAndroidInput)).toHaveBeenCalledWith('bot_1', { action: 'text', text: '你好' });
     });
 

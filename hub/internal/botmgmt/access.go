@@ -1039,6 +1039,13 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 		"group", botLLMServiceGroupID,
 		"dur_ms", traceMS(time.Since(step)),
 	)
+	// The team search strategy rides the same route. A runtime that was
+	// offline when the owner saved it in the MBot settings catches up here,
+	// and a missed push is not fatal: the turn searches with the engines the
+	// runtime already has.
+	step = time.Now()
+	searchErr := s.EnsureOwnerWebSearchStrategyForNode(ctx, tenantID, userID, botNode)
+	traceBot(botID, "owner_search", searchErr, "dur_ms", traceMS(time.Since(step)))
 	if admission, stopErr, stop := s.failAdmit(ctx, admit, tenantID, userID, botID, botNode, clientMessageID, content, phase, continueSession, desktopUser, instanceID, opened, continues, llmErr); stop {
 		return admission, stopErr
 	}

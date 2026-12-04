@@ -24,15 +24,18 @@ can open it (type or paste the full path).
   arrive as `image.png` stay two files. The chip still shows the original
   name. The message uses the path Hub returns. desktopd refuses any upload
   path outside `~/素材/`.
-* One file is at most the team's upload limit: `desktop.UploadDefaultMB`
+* One file is measured against the team's upload limit, used as a warning
+  threshold: `desktop.UploadDefaultMB`
   (1024 MB) unless the person saved a smaller value in the MBot settings
   (200–1024 MB, `desktop.UploadMinMB`..`desktop.UploadDefaultMB`), enforced
   by Hub per owner (`OwnerMaterialUploadMaxMB` on the settings record) and
   mirrored by the GUI before the first chunk. A file above that limit is not
   refused outright: the GUI asks, and a confirmed send carries
   `allow_oversize` so Hub accepts it up to `desktop.UploadHardMax` (2 GB),
-  the protocol ceiling. Other desktop transfers — bot-to-bot delegate files
-  and remote task attachments — keep the older `desktop.UploadMax` (200 MB).
+  the protocol ceiling. A client that cannot ask (the phone today) gets a
+  413 `MATERIAL_TOO_LARGE` naming the size. Other desktop transfers —
+  bot-to-bot delegate files and remote task attachments — keep the older
+  `desktop.UploadMax` (200 MB).
 
 **Not a security boundary.** Every bot of one person, isolated or shared, runs
 in that person's one container as the same Linux user `desktop`, and has a
@@ -171,7 +174,9 @@ template sets.
   server under its own budget. When it does not come back in time, the
   server makes one shorter pass over the same words and the same context,
   so a slow model still gets a route and a first line it wrote; only when
-  that pass misses too do the words start their own task.
+  that pass misses too do the words start their own task. That late answer
+  never opens a spec card: the rules that decide what may be defaulted are
+  not in the late prompt, and a spec card outlives the turn that made it.
 - **Files added to a running job.** The supplement is delivered first (Hub
   receipt `收到。`/`Got it.` is a placeholder), then `WriteDesktopBotAck`
   (kind `supplement`, with the running task text and file names) replaces it.

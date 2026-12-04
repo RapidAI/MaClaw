@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/agentservice"
@@ -19,6 +20,52 @@ import (
 
 func desktopLongJobTerminal(j *desktopLongJob) bool {
 	return j != nil && (j.Status == "done" || j.Status == "failed")
+}
+
+// desktopControlTaskLabel is the short title a machine-injected turn carries
+// in the person's task list. MaClawSrv keeps no per-user language setting, so
+// the words follow the language of the work itself: the reference is the
+// person's own text (the source run's task line, or the plan being
+// continued). An empty reference defaults to Chinese — that is the product's
+// first language, and the lookup only fails when nothing better is known.
+func desktopControlTaskLabel(kind, reference string) string {
+	zh := strings.TrimSpace(reference) == ""
+	for _, r := range reference {
+		if unicode.Is(unicode.Han, r) {
+			zh = true
+			break
+		}
+	}
+	if zh {
+		switch kind {
+		case "outcome":
+			return "后台任务完成汇报"
+		case "watch":
+			return "后台长任务巡查"
+		}
+		return "自动继续上一步"
+	}
+	switch kind {
+	case "outcome":
+		return "Background task report"
+	case "watch":
+		return "Background job check"
+	}
+	return "Resuming the previous step"
+}
+
+// desktopControlSourceTask reads the task line of the run that started this
+// job — the person's own words, in their own language. Any failure is quiet:
+// the label helper treats an empty reference as Chinese.
+func desktopControlSourceTask(ctx context.Context, svc *agentservice.Service, principal agentservice.Principal, j *desktopLongJob) string {
+	if svc == nil || j == nil || strings.TrimSpace(j.SourceRun) == "" {
+		return ""
+	}
+	run, err := svc.GetRun(ctx, principal, j.InstanceID, j.SourceRun)
+	if err != nil || run == nil {
+		return ""
+	}
+	return strings.TrimSpace(run.Metadata["bot_task"])
 }
 
 // desktopLongJobGoalKey is the conversation goal, not a phrase in the command.
@@ -321,7 +368,7 @@ func desktopLongJobOutcomeSendDefault(ctx context.Context, j *desktopLongJob, pr
 		return "", fmt.Errorf("no service principal for this job")
 	}
 	principal := agentservice.Principal{TenantID: j.PrincipalTenant, UserID: j.PrincipalUser}
-	metadata := map[string]string{"long_job_id": j.ID, "long_job_outcome": desktopLongJobGoalKey(j), "control_input": "true", "bot_task": "后台任务完成汇报"}
+	metadata := map[string]string{"long_job_id": j.ID, "long_job_outcome": desktopLongJobGoalKey(j), "control_input": "true", "bot_task": desktopControlTaskLabel("outcome", desktopControlSourceTask(ctx, svc, principal, j))}
 	if sourceRun := strings.TrimSpace(j.SourceRun); sourceRun != "" {
 		metadata["source_run_id"] = sourceRun
 		if c, err := svc.GetCommitmentForRun(ctx, sourceRun); err == nil && strings.TrimSpace(c.ID) != "" {

@@ -106,6 +106,8 @@ func writeBotUserError(w http.ResponseWriter, r *http.Request, principal *auth.M
 		// 502: the turn may or may not have reached MaClawSrv.
 	case errors.Is(err, botmgmt.ErrNotFound):
 		status, code, message = http.StatusNotFound, "BOT_NOT_FOUND", "MBot not found"
+	case errors.Is(err, botmgmt.ErrMaterialTooLarge):
+		status, code, message = http.StatusRequestEntityTooLarge, "MATERIAL_TOO_LARGE", err.Error()
 	case errors.Is(err, botmgmt.ErrInvalidInput):
 		status, code, message = http.StatusBadRequest, "INVALID_BOT_SETTINGS", "invalid MBot settings"
 	case errors.Is(err, botmgmt.ErrDisabled):

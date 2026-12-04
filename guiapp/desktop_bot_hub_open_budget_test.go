@@ -38,3 +38,23 @@ func TestWatchDesktopBotWaitsOutRedroidBoot(t *testing.T) {
 		t.Fatalf("hub client timeout %s, want %s", desktopBotHTTP.Timeout, desktop.RedroidOpenBudget)
 	}
 }
+
+// A material upload's last chunk waits for the whole file, which legitimately
+// outlives the desktop-open budget. It must not ride the shared client, or a
+// large video dies at four minutes while the request context still has time.
+func TestDesktopMaterialUploadUsesItsOwnClient(t *testing.T) {
+	if desktopBotUploadHTTP == nil || desktopBotUploadHTTP.Timeout != 0 {
+		t.Fatalf("upload client timeout %v", desktopBotUploadHTTP)
+	}
+	material, _ := http.NewRequest(http.MethodPost, "https://hub.example/api/v1/bots/bot_1/desktop/files", nil)
+	if !desktopMaterialUploadRequest(material) {
+		t.Fatal("material upload request not recognized")
+	}
+	other, _ := http.NewRequest(http.MethodGet, "https://hub.example/api/v1/bots", nil)
+	if desktopMaterialUploadRequest(other) {
+		t.Fatal("an ordinary bot call was treated as a material upload")
+	}
+	if desktopMaterialUploadRequest(nil) {
+		t.Fatal("nil request treated as a material upload")
+	}
+}

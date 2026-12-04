@@ -692,6 +692,22 @@ func TestRunFinishLongTextReportIsNotDiscarded(t *testing.T) {
 	}
 }
 
+func TestRunFinishProcessLogIsNotATextReport(t *testing.T) {
+	raw := "下面是最后的输出
+BEST_VAL_METRICS {\"f1\": 0.1}
+" + strings.Repeat("epoch log
+", 5)
+	if got := desktopUserReportText(raw); got != "" {
+		t.Fatalf("process log accepted as a user report: %q", got)
+	}
+	report := "训练报告：第 3 轮验证 F1 0.91，比基线高 0.04；建议再用测试集复核。
+
+整体判断：结果可用，但仍要留意类别不平衡。"
+	if got := desktopUserReportText(report); !strings.Contains(got, "验证 F1 0.91") {
+		t.Fatalf("prose training report rejected: %q", got)
+	}
+}
+
 func TestRunFinishGenericCompletionFallsBackToDetailedAnswer(t *testing.T) {
 	d100Env(t)
 	run := "run-finish-generic-detailed"

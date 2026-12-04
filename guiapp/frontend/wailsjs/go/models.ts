@@ -20248,7 +20248,118 @@ export class VEApprovalCapabilityStatus {
 	        this.semanticOnly = source["semanticOnly"];
 	    }
 	}
-
+	// MANUAL SYNC (wails generate module unavailable on this machine): mirrors
+	// guiapp/desktop_bot_search.go.
+	export class BotSearchEngineView {
+	    id: string;
+	    name: string;
+	    enabled: boolean;
+	    priority: number;
+	    transport: string;
+	    needs_api_key: boolean;
+	    has_api_key: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new BotSearchEngineView(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.enabled = source["enabled"];
+	        this.priority = source["priority"];
+	        this.transport = source["transport"];
+	        this.needs_api_key = source["needs_api_key"];
+	        this.has_api_key = source["has_api_key"];
+	    }
+	}
+	export class BotSearchEnginesView {
+	    preset: string;
+	    mode: string;
+	    engines: BotSearchEngineView[];
+	    default_engine_ids: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new BotSearchEnginesView(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.preset = source["preset"];
+	        this.mode = source["mode"];
+	        this.engines = this.convertValues(source["engines"], BotSearchEngineView);
+	        this.default_engine_ids = source["default_engine_ids"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class BotSearchEngineSave {
+	    id: string;
+	    enabled: boolean;
+	    priority: number;
+	    api_key: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new BotSearchEngineSave(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.enabled = source["enabled"];
+	        this.priority = source["priority"];
+	        this.api_key = source["api_key"];
+	    }
+	}
+	export class SaveBotSearchEnginesRequest {
+	    engines: BotSearchEngineSave[];
+	    clear_api_key_engine_ids: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new SaveBotSearchEnginesRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.engines = this.convertValues(source["engines"], BotSearchEngineSave);
+	        this.clear_api_key_engine_ids = source["clear_api_key_engine_ids"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 }
 
 export namespace memory {

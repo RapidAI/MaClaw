@@ -367,10 +367,11 @@ func PostBotDesktopFrameHandler(pool *desktoppool.Pool, bots *botmgmt.Service, i
 		ctlRequest := map[string]any{
 			"op":      desktop.CtlScreen,
 			"capture": true,
-			// desktopd encodes the viewer frame as JPEG quality 70–80.
-			// The mime field on the ctl answer is what this route returns.
-			"format":  "jpeg",
-			"quality": 75,
+			// The picture is the device's own screencap. This route used
+			// to ask for a JPEG, which cost the device host about a
+			// third of a second per picture and produced a bigger frame
+			// than the PNG it came from, so no format is asked for. The
+			// mime field on the ctl answer is what this route returns.
 		}
 		// The viewer sends the token of the picture it holds. A screen that
 		// did not change is answered without the picture, so a still phone

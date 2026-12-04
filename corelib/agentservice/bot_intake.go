@@ -92,7 +92,7 @@ type BotIntake struct {
 type BotIntakeClassifier func(ctx context.Context, system, user string) (string, error)
 
 // BotIntakeBudget bounds the whole decision, including the first sentence.
-// Hub cancels this call at 10s. The decision finishes well inside that so an
+// Hub cancels this call at 15s. The decision finishes well inside that so an
 // open spec is held and that answer reaches Hub, instead of Hub starting the
 // raw words. A slow model is better than dropping the first sentence. The
 // official pool is thinking-by-default now (glm-5.3-flash rejects
@@ -108,7 +108,12 @@ var BotIntakeBudget = 8000 * time.Millisecond
 // model wrote instead of a task named after the person's own words. Hub
 // waits long enough for both passes: its intake budget covers this one plus
 // the first.
-var BotIntakeFallbackBudget = 4000 * time.Millisecond
+//
+// The late prompt is shorter than the full one but not short, and a
+// thinking-by-default model spends most of that budget thinking rather than
+// writing. Five seconds is what that needs; the window it has to fit in is
+// Hub's 15s, and the first pass takes 8s of it.
+var BotIntakeFallbackBudget = 5000 * time.Millisecond
 
 const botIntakeChangeMark = "【改变做法】"
 
@@ -169,11 +174,12 @@ The object has these fields:
 - kind: one of new, supplement, change, stop, pause, continue, reply, ask, schedule, status.
 - run: the number of the running task this message acts on, as numbered under "running tasks", or 0 when it acts on none.
 - commitment: the exact commitment id of an open commitment this message acts on, as listed under "open commitments", or an empty string when it acts on none. Copy it exactly; never invent one.
-- instruction: the work order for the desktop helper when there is desktop work, otherwise an empty string.
+- instruction: the work order for the desktop helper when there is desktop work, otherwise an empty string. For supplement or change it is the whole updated order, not only the new sentence.
 - ack: one short sentence the person sees at once, in the language named below, in your own words. It must not claim the work is already done. When the language below is unspecified, use the language the person is writing in.
 - pace: direct, reply, ask, schedule, or status.
+- schedule: an object only when kind is schedule. mode is create or cancel. name is a short stable name. For create, either interval_minutes is a positive number of minutes, or hour (0-23) and minute (0-59) name a clock time. day_of_week is 0 for Sunday through 6 for Saturday; omit it to run every day. For cancel, name is the timer to stop, or empty to stop every timer of this bot.
 - phase: execute or plan. execute is the default.
-- spec: true or false. Leave it false unless the message is a class of work that still has to be specified with this person before it can be done faithfully.
+- spec: false. A late answer never opens a spec: the rules that decide what may be defaulted are not in this prompt, and a spec card outlives this turn.
 
 The ack is the only proof the person has that you understood them, so it must carry the thing itself: the job, the file, the place, the step you are on. A line that only announces that the message arrived ("我明白了", "收到", "好的，我来") says nothing and reads like a form letter. Do not point at a position in a list ("那项", "这个任务", "之前那个"), do not summarize the request back ("你要的东西我明白了"), and do not open with 好的/收到/明白了 or close with 有问题随时找我.
 
@@ -181,7 +187,9 @@ When kind is continue, the person said only that you should go on ("继续", "�
 
 With several running tasks and a message that only says to keep going, use the earlier messages to pick the one they mean. When they do not make it clear, kind is ask, phase is execute, run is 0 and commitment is empty, and the ack asks which one they mean in one short question, naming the jobs so the question is about something they recognise. A bare 继续 with nothing running is kind reply: say plainly that nothing is going right now and ask what they want to do. Neither one is kind new: 继续 is not a work order.
 
-When no task is running, do not use supplement, change, stop, pause, or continue. A complete new work order is new even when it resembles a running task. If you are unsure which running task or open commitment a message belongs to, kind is new, run is 0, and commitment is empty.`
+When no task is running, do not use supplement, change, stop, pause, or continue. A complete new work order is new even when it resembles a running task. If you are unsure which running task or open commitment a message belongs to, kind is new, run is 0, and commitment is empty.
+
+A line under "timers already armed" is a timer that already runs. A message that only adds a fact or a delivery form to that timer keeps kind schedule and mode create. Do not make the file on this turn.`
 
 // botIntakeFallbackSystemFor returns the late decision prompt for this
 // bot's surface.
@@ -316,6 +324,12 @@ func (s *Service) IntakeBotMessage(ctx context.Context, p Principal, instanceID 
 			fallback.Reason = "unreadable"
 			return fallback, nil
 		}
+		// A late answer never opens a spec. The rules that decide what may
+		// be defaulted are the most intricate part of the contract and they
+		// are not in the late prompt, so a degraded decision would open
+		// specs the full pass would have started. A spec card outlives this
+		// turn and changes the ones after it; the late answer may not.
+		parsed.Spec = false
 	}
 	parsed = completeIntakeSchedule(parsed, in.Timers)
 	out := normalizeBotIntake(parsed, content, running, commitments, commitmentRuns)

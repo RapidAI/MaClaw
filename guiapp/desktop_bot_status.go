@@ -282,6 +282,10 @@ type desktopBotDelivery struct {
 	// Continuation is Hub's mark that Task holds control text (a hand-back
 	// or resume instruction), not the person's request.
 	Continuation bool `json:"continuation"`
+	// ControlInput is Hub's mark that Task holds a machine-injected engine
+	// instruction (the long-job outcome brief and its siblings): it must
+	// never be quoted as the person's request either.
+	ControlInput bool `json:"control_input"`
 	Reply        struct {
 		Text               string `json:"text"`
 		SendToUser         string `json:"send_to_user"`
@@ -357,7 +361,7 @@ func (a *App) emitDesktopBotDelivery(owner string, item desktopBotDelivery) bool
 	// band — a run started elsewhere, or one this window missed — so without
 	// it the result would read as the answer to whatever was said last. A
 	// continuation's task is the control instruction, not that request.
-	if task := strings.TrimSpace(item.Task); task != "" && !item.Continuation {
+	if task := strings.TrimSpace(item.Task); task != "" && !item.Continuation && !item.ControlInput {
 		payload["task"] = task
 	}
 	// send_to_user is the only sentence. Assistant prose stays off the event.

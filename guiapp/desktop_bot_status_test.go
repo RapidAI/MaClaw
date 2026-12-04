@@ -355,6 +355,15 @@ func TestDesktopBotDeliveryDropsContinuationTask(t *testing.T) {
 		t.Fatalf("continuation payload = %s", payloads)
 	}
 	payloads = nil
+	machine := desktopBotDelivery{BotID: "bot_1", RunID: "run_outcome", Task: "后台任务完成汇报", Status: "succeeded", ControlInput: true}
+	machine.Reply.SendToUser = "做成了。"
+	if !app.emitDesktopBotDelivery("local", machine) {
+		t.Fatal("emit control input")
+	}
+	if len(payloads) != 1 || strings.Contains(payloads[0], `"task"`) {
+		t.Fatalf("control-input payload must not quote the input either: %s", payloads)
+	}
+	payloads = nil
 	plain := desktopBotDelivery{BotID: "bot_1", RunID: "run_plain", Task: "发小红书", Status: "succeeded"}
 	plain.Reply.SendToUser = "发好了。"
 	if !app.emitDesktopBotDelivery("local", plain) {

@@ -2784,6 +2784,10 @@ export function GetBotUploadLimit():Promise<number>;
 
 export function SetBotUploadLimit(arg1:number):Promise<number>;
 
+export function GetBotSearchEngines():Promise<main.BotSearchEnginesView>;
+
+export function SetBotSearchEngines(arg1:main.SaveBotSearchEnginesRequest):Promise<main.BotSearchEnginesView>;
+
 export function ApproveDesktopBotCrossNote(arg1:string,arg2:string):Promise<void>;
 
 export function RejectDesktopBotCrossNote(arg1:string,arg2:string):Promise<void>;

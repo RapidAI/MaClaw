@@ -228,6 +228,7 @@ import { DesktopBotLocalTransfers } from './DesktopBotLocalTransfers';
 import { BotNetworkSettingsDialog, BotSettingsTabs, type BotSettingsTab, type DesktopProxyModeState, type DesktopProxyModeValue } from './BotNetworkSettingsDialog';
 import { BotVoiceSettingsDialog } from './BotVoiceSettingsDialog';
 import { BotPermissionSettingsDialog } from './BotPermissionSettingsDialog';
+import { BotSearchEngineSettingsDialog } from './BotSearchEngineSettingsDialog';
 import { TaskResultArtifacts } from '../ai/assistantTaskArtifacts';
 import { BotArtifactTable, BotFileArtifactCard } from './BotFileArtifactCard';
 import { artifactFileSizes, collectBotArtifacts, ensureSaidFilePath, saveDesktopDeliveredFile, type BotArtifactRow } from './botFileArtifacts';
@@ -1690,6 +1691,7 @@ function copy(lang: string) {
             composerHint: 'Enter to send, Shift+Enter for a new line, ↑↓ for history.',
             materialOversizeTitle: 'Send over the upload limit?',
             materialOversizeAsk: (limit: string, files: string) => `These files are larger than the ${limit} upload limit:\n\n${files}\n\nSend anyway?`,
+            materialOversizeMore: (n: number) => `…and ${n} more`,
             materialOversizeSend: 'Send anyway',
             materialOversizeCancel: 'Cancel',
             resizeList: 'Resize MBot list',
@@ -1802,6 +1804,7 @@ ${command}`,
             settingsTabTools: 'MCP & skills',
             settingsTabVoice: 'Voice',
             settingsTabPermission: 'Permissions',
+            settingsTabSearch: 'Search',
             pcTitle: 'Cloud computer',
             pcIntranetTitle: 'Intranet desktop',
             pcIntranetShared: 'This is the intranet desktopd you installed under Desktops. MBots created on this machine use it. Cloud MBots stay on the cloud computer. Restarting or resetting affects only the MBots on this machine.',
@@ -2035,6 +2038,7 @@ ${command}`,
             composerHint: 'Enter 傳送，Shift+Enter 換行，↑↓ 翻看歷史。',
             materialOversizeTitle: '超過上傳上限，仍要傳送？',
             materialOversizeAsk: (limit: string, files: string) => `這些檔案超過目前的上傳上限（${limit}）：\n\n${files}\n\n仍要傳送嗎？`,
+            materialOversizeMore: (n: number) => `…另有 ${n} 個`,
             materialOversizeSend: '仍然傳送',
             materialOversizeCancel: '取消',
             resizeList: '調整 MBot 列表寬度',
@@ -2147,6 +2151,7 @@ ${command}`,
             settingsTabTools: 'MCP 與技能',
             settingsTabVoice: '語音',
             settingsTabPermission: '權限',
+            settingsTabSearch: '搜尋引擎',
             pcTitle: '雲端電腦',
             pcIntranetTitle: '內網桌面',
             pcIntranetShared: '這是你在「桌面」裡安裝的內網桌面。在這台機器上建立的 MBot 使用它，雲端 MBot 仍在雲端電腦。重新啟動或重設只影響這台機器上的 MBot。',
@@ -2387,6 +2392,7 @@ ${command}`,
         composerHint: 'Enter 发送，Shift+Enter 换行，↑↓ 翻看历史。',
         materialOversizeTitle: '超过上传上限，仍要发送？',
         materialOversizeAsk: (limit: string, files: string) => `这些文件超过当前的上传上限（${limit}）：\n\n${files}\n\n仍要发送吗？`,
+        materialOversizeMore: (n: number) => `…另有 ${n} 个`,
         materialOversizeSend: '仍然发送',
         materialOversizeCancel: '取消',
         resizeList: '调整 MBot 列表宽度',
@@ -2490,6 +2496,7 @@ ${command}`,
         settingsTabTools: 'MCP 与技能',
         settingsTabVoice: '语音',
         settingsTabPermission: '权限',
+        settingsTabSearch: '搜索引擎',
         pcTitle: '云电脑',
         pcIntranetTitle: '内网桌面',
         pcIntranetShared: '这是你在「桌面」里安装的内网桌面。在这台机器上创建的 MBot 使用它，云端 MBot 仍在云电脑。重启或重置只影响这台机器上的 MBot。',
@@ -3556,6 +3563,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
     }, []);
     const [voiceOpen, setVoiceOpen] = useState(false);
     const [permissionOpen, setPermissionOpen] = useState(false);
+    const [searchOpen, setSearchOpen] = useState(false);
     const [desktopOpen, setDesktopOpen] = useState(false);
     const [netState, setNetState] = useState<DesktopProxyModeState | null>(null);
     const [netSaving, setNetSaving] = useState(false);
@@ -3738,7 +3746,11 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
     const materialLimitKnownRef = useRef(false);
     useEffect(() => {
         let live = true;
+        // A different account starts from the fallback again: its Hub has its
+        // own limit, and the previous account's value must not leak into it.
         materialLimitKnownRef.current = false;
+        materialMaxBytesRef.current = MATERIAL_MAX_BYTES;
+        setMaterialMaxBytes(MATERIAL_MAX_BYTES);
         GetBotUploadLimit()
             .then(mb => {
                 if (!live) return;
@@ -3818,7 +3830,12 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
         if (oversize.length === 0) return;
         const t = copy(langRef.current);
         const limitLabel = formatMaterialSize(limit);
-        const list = oversize.map(file => `${file.name || 'file'} (${formatMaterialSize(file.size)})`).join('\n');
+        // Keep the dialog readable when a multi-select drops many files; the
+        // count still names the whole batch.
+        const shown = oversize.slice(0, 5);
+        const hidden = oversize.length - shown.length;
+        const list = shown.map(file => `${file.name || 'file'} (${formatMaterialSize(file.size)})`).join('\n')
+            + (hidden > 0 ? `\n${t.materialOversizeMore(hidden)}` : '');
         void showConfirm(t.materialOversizeAsk(limitLabel, list), t.materialOversizeTitle, {
             confirmText: t.materialOversizeSend,
             cancelText: t.materialOversizeCancel,
@@ -6972,6 +6989,19 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
     };
 
     const switchSettingsTab = (tab: BotSettingsTab) => {
+        if (tab === 'search') {
+            setLlmOpen(false);
+            setNetOpen(false);
+            setPcOpen(false);
+            setDesktopOpen(false);
+            setLocalOpen(false);
+            setToolsOpen(false);
+            setVoiceOpen(false);
+            setPermissionOpen(false);
+            setSearchOpen(true);
+            return;
+        }
+        setSearchOpen(false);
         if (tab === 'permission') {
             setLlmOpen(false);
             setNetOpen(false);
@@ -7034,7 +7064,7 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
         setNetOpen(false);
         void openLLMSettings();
     };
-    const settingsTabLabels = { model: text.settingsTabModel, network: text.settingsTabNetwork, computer: text.settingsTabComputer, desktop: text.settingsTabDesktop, local: text.settingsTabLocal, tools: text.settingsTabTools, voice: text.settingsTabVoice, permission: text.settingsTabPermission };
+    const settingsTabLabels = { model: text.settingsTabModel, network: text.settingsTabNetwork, computer: text.settingsTabComputer, desktop: text.settingsTabDesktop, local: text.settingsTabLocal, tools: text.settingsTabTools, voice: text.settingsTabVoice, permission: text.settingsTabPermission, search: text.settingsTabSearch };
 
     const submitNetwork = async (mode: DesktopProxyModeValue) => {
         if (netSaving) return;
@@ -10603,7 +10633,25 @@ export function DesktopBotWorkspace({ lang, userId }: { lang: string; userId: st
                     lang={lang}
                     tabs={<BotSettingsTabs active="permission" labels={settingsTabLabels} onSelect={switchSettingsTab} />}
                     onClose={() => setPermissionOpen(false)}
-                    onUploadLimitSaved={mb => setMaterialMaxBytes(materialLimitBytes(mb))}
+                    onUploadLimitSaved={mb => {
+                        // A successful save proves this Hub understands the
+                        // setting and allow_oversize, so an earlier failed
+                        // read must not keep the composer on the 200 MB path.
+                        // The ref is updated now as well: a re-render is not
+                        // guaranteed before the next attach reads it.
+                        materialLimitKnownRef.current = true;
+                        const bytes = materialLimitBytes(mb);
+                        materialMaxBytesRef.current = bytes;
+                        setMaterialMaxBytes(bytes);
+                    }}
+                />
+            ) : null}
+            {searchOpen ? (
+                <BotSearchEngineSettingsDialog
+                    heading={text.settingsTitle}
+                    lang={lang}
+                    tabs={<BotSettingsTabs active="search" labels={settingsTabLabels} onSelect={switchSettingsTab} />}
+                    onClose={() => setSearchOpen(false)}
                 />
             ) : null}
             {pcOpen && pcState ? (

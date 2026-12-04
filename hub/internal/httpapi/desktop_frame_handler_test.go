@@ -273,8 +273,11 @@ func TestDesktopFrameRetriesOpenWhenADBNotReady(t *testing.T) {
 		t.Fatalf("frame body %#v", out)
 	}
 	ctl, _ := fake.lastCtl()["request"].(map[string]any)
-	if ctl["format"] != "jpeg" || ctl["quality"] != float64(75) {
-		t.Fatalf("viewer frame request %#v", ctl)
+	if _, has := ctl["format"]; has {
+		t.Fatalf("the viewer frame request still asks for a format: %#v", ctl)
+	}
+	if _, has := ctl["quality"]; has {
+		t.Fatalf("the viewer frame request still asks for a quality: %#v", ctl)
 	}
 	joined := strings.Join(fake.hits, " ")
 	if !strings.Contains(joined, "/v1/desktops/session") || !strings.Contains(joined, "/v1/desktops/ctl") {

@@ -1146,10 +1146,10 @@ func desktopLongJobWatchTick(ctx context.Context, jobID string) (string, error) 
 		}
 	}
 	dec := desktopLongJobDecide(j, prevStatus, prevFP, prevNotice)
-	if (j.Status == "running" || dec == longJobCheck) && !j.NextCheck.IsZero() && !now.Before(j.NextCheck) {
-		// The check happened: plan the next one silently.
+	pastDeadline := desktopLongJobPastDeadline(j)
+	dueCheck := (j.Status == "running" || dec == longJobCheck) && !j.NextCheck.IsZero() && !now.Before(j.NextCheck)
+	planDueCheck := func() {
 		overdue := desktopLongJobOverdue(j, now)
-		pastDeadline := desktopLongJobPastDeadline(j)
 		if dec == longJobSilent || dec == longJobCheck {
 			j.CheckMisses++
 		} else {
@@ -1160,10 +1160,13 @@ func desktopLongJobWatchTick(ctx context.Context, jobID string) (string, error) 
 		if overdue && dec == longJobNotice {
 			j.OverdueSaid = true
 		}
-		if pastDeadline && (dec == longJobNotice || dec == longJobCheck) {
+		if pastDeadline && dec == longJobCheck {
 			j.DeadlineChecked = true
 		}
 		_ = desktopLongJobSave(j)
+	}
+	if dueCheck && dec == longJobSilent {
+		planDueCheck()
 	} else if j.Status == "running" && j.NextCheck.IsZero() {
 		desktopLongJobPlanCheck(j, now)
 		_ = desktopLongJobSave(j)
@@ -1207,6 +1210,9 @@ func desktopLongJobWatchTick(ctx context.Context, jobID string) (string, error) 
 		return desktopLongJobView(j), err
 	}
 	j.HubMisses = 0
+	if dueCheck {
+		planDueCheck()
+	}
 	if dec == longJobCheck {
 		// A bot turn reads the job; it speaks for itself if anything is new.
 		log.Printf("[desktop-longjob] job=%s check turn started (log has no measurable progress)", j.ID)
@@ -1328,7 +1334,7 @@ func desktopLongJobNoticeText(j *desktopLongJob, dec desktopLongJobDecision) str
 		}
 		head = "后台任务失败了（退出码 " + code + "）"
 		if n := desktopLongJobKilledUserNote(j); n != "" {
-			head = "后台任务被外部结束了（" + n + "）"
+			head = "后台任务提前停了（" + n + "）"
 		}
 	case "stalled":
 		stall := desktopLongJobAgeText(j.stallBound())
@@ -1451,7 +1457,7 @@ func desktopLongJobResumeAs(ctx context.Context, j *desktopLongJob, dec desktopL
 		// the only place those words exist; carry it into the continuation.
 		prompt = desktopLongJobPromptWithCommitmentSpec(prompt, c)
 	}
-	in := agentservice.SendMessageInput{Content: prompt, SessionID: j.SessionID, Metadata: map[string]string{"long_job_id": j.ID, "long_job_watch": string(dec), "source_run_id": j.SourceRun, "control_input": "true", "bot_task": "后台长任务巡查"}}
+	in := agentservice.SendMessageInput{Content: prompt, SessionID: j.SessionID, Metadata: map[string]string{"long_job_id": j.ID, "long_job_watch": string(dec), "source_run_id": j.SourceRun, "control_input": "true", "bot_task": desktopControlTaskLabel("watch", desktopControlSourceTask(ctx, svc, principal, j))}}
 	// The turn gets its own file slot, so action=deliver works here too; the
 	// follower says the files with the turn's reply (desktop_longjob_files.go).
 	files := &desktopWatchFiles{}
@@ -1508,6 +1514,9 @@ func desktopLongJobWatchPrompt(j *desktopLongJob, dec desktopLongJobDecision) st
 		goal = "这不是新任务，不要重新启动同一个命令。这个人已经收到一条整理过的状态，没有原始日志。用这些证据判断：结束了就核对结果（指标、产物）并告诉这个人；结果是训练、评估、基准或其它实验的数字时，报告里必须有结果评估：与基线或目标对比，检查结果是否可信（验证集与测试集的差距、类别不平衡、过拟合迹象、抽几条样本实际推理），明确说能否使用，并给出建议（继续训练、调整数据或超参、或停止）和理由；" + desktopIterPolicy + "失败或停滞就查明原因并换一种做法继续，并说明。最后回复要短：结论、关键指标、能否使用、下一步。不要粘贴原始日志、进度条、tr 报错或成片数字。能改进就继续做；需要这个人确认或讨论时再问。你的最后回复会转给这个人（已用 action=say 说过就不再转）；没有要说的新内容时最后回复只写 NO_UPDATE。不要把已经说过的再说一遍。"
 	case longJobNotice:
 		goal = "这不是新任务，不要重新启动该命令。这是按预计时间安排的查看，出现了新的阶段结果，或已经远超预计时间。调用 send_to_user，用两三句话告诉这个人：进度或这一阶段的指标、是否还在跑、预计何时结束。不要报步数，不要粘贴原始日志、进度条或 tr 报错。对剩余时间有更好的估计时，用 action=job_status，next_check_minutes 和 check_reason 设定下次查看。"
+	}
+	if dec == longJobResume && desktopLongJobKilledNote(j) != "" {
+		goal += "这次的退出码可能只是本地包装或 ssh 连接被结束，不等于远端任务失败。先用只读命令核查远端进程、日志和结果文件，再决定继续监控、接管结果或从 checkpoint 续训；不要仅凭退出码宣布失败。"
 	}
 	if dec == longJobResume && j.RoundMetric == nil && strings.TrimSpace(j.Decision) == "" && j.Status != "running" {
 		if m := desktopRoundMetrics(j.LastTail); m != "" {

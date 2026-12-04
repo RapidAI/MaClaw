@@ -133,12 +133,16 @@ func TestUploadMaterialOwnerOnlyAndFolderFallback(t *testing.T) {
 	for _, bad := range []MaterialChunk{
 		{UploadID: "short", Name: "a", Total: 1, Data: []byte("a")},
 		{UploadID: "up-12345678", Name: "..", Total: 1, Data: []byte("a")},
-		{UploadID: "up-12345678", Name: "a", Total: desktop.UploadHardMax + 1, Data: []byte("a")},
 		{UploadID: "up-12345678", Name: "a", Total: 1, Data: []byte("ab")},
 	} {
 		if _, err := svc.UploadMaterialChunk(ctx, "t1", "alice", "bot_a", bad); !errors.Is(err, ErrInvalidInput) {
 			t.Fatalf("bad chunk %+v accepted: %v", bad.UploadID, err)
 		}
+	}
+	if _, err := svc.UploadMaterialChunk(ctx, "t1", "alice", "bot_a", MaterialChunk{
+		UploadID: "up-12345678", Name: "a", Total: desktop.UploadHardMax + 1, Data: []byte("a"),
+	}); !errors.Is(err, ErrMaterialTooLarge) {
+		t.Fatalf("file past the ceiling: %v", err)
 	}
 }
 
@@ -287,7 +291,7 @@ func TestMaterialUploadLimitIsTeamWide(t *testing.T) {
 	}
 	if _, err := svc.UploadMaterialChunk(ctx, "t1", "alice", "bot_a", MaterialChunk{
 		UploadID: "up-limit1", Name: "b.txt", Offset: 0, Total: 201 << 20, Data: []byte("a"),
-	}); !errors.Is(err, ErrInvalidInput) {
+	}); !errors.Is(err, ErrMaterialTooLarge) {
 		t.Fatalf("low limit accepted: %v", err)
 	}
 	// The person may confirm an oversize file: it goes past the team limit
@@ -300,7 +304,7 @@ func TestMaterialUploadLimitIsTeamWide(t *testing.T) {
 	}
 	if _, err := svc.UploadMaterialChunk(ctx, "t1", "alice", "bot_a", MaterialChunk{
 		UploadID: "up-limit3", Name: "d.txt", Offset: 0, Total: desktop.UploadHardMax + 1, Data: []byte("a"), AllowOversize: true,
-	}); !errors.Is(err, ErrInvalidInput) {
+	}); !errors.Is(err, ErrMaterialTooLarge) {
 		t.Fatalf("confirmed past the ceiling: %v", err)
 	}
 	// The setting is per owner.

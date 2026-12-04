@@ -115,8 +115,12 @@ func TestDesktopSayFillsTheSingleRoomAndRefusesAMissingOne(t *testing.T) {
 		t.Fatalf("fill = %q %v %#v", out, err, got)
 	}
 	out, err = desktopSay(context.Background(), roomWakeReq("room-explicit", "room_a"), map[string]any{"message": "在的", "room": "room_b"})
-	if err != nil || len(got) != 2 || got[1]["room"] != "room_b" {
-		t.Fatalf("explicit = %q %v %#v", out, err, got)
+	if err != nil || len(got) != 2 || got[1]["room"] != "room_a" {
+		t.Fatalf("pinned room wins over a copied id: %q %v %#v", out, err, got)
+	}
+	out, err = desktopSay(context.Background(), roomWakeReq("room-decorated", ""), map[string]any{"message": "在", "room": "room=room_b。"})
+	if err != nil || len(got) != 3 || got[2]["room"] != "room_b" {
+		t.Fatalf("decorated = %q %v %#v", out, err, got)
 	}
 }
 

@@ -304,6 +304,9 @@ func TestResumeHoldLastsUntilTheContinuationFinishes(t *testing.T) {
 		if run.Metadata["bot_origin"] != "schedule" || run.Metadata["schedule_task"] != "task-1" {
 			t.Errorf("held run meta=%v", run.Metadata)
 		}
+		if run.Metadata["control_input"] != "true" {
+			t.Errorf("control_input must survive the restart copy, meta=%v", run.Metadata)
+		}
 		return func() { once.Do(func() { close(released) }) }
 	}
 	run := Run{
@@ -314,6 +317,7 @@ func TestResumeHoldLastsUntilTheContinuationFinishes(t *testing.T) {
 			metaRestartTrajectory: `{"entries":[{"role":"user","content":"keep going"}]}`,
 			"bot_origin":          "schedule",
 			"schedule_task":       "task-1",
+			"control_input":       "true",
 		},
 	}
 	if err := svc.store.SaveRun(run); err != nil {

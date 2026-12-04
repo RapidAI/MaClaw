@@ -681,18 +681,17 @@ func (s *Service) redroidScreenAnswer(ctx context.Context, spec Spec, view redro
 	if !capture {
 		return result, true, nil
 	}
-	quality, err := redroidViewerJPEGQualityOf(request)
-	if err != nil {
+	if err := redroidViewerFrameFormatOf(request); err != nil {
 		return nil, true, err
 	}
 	// The picture comes from the device cache: the first poll of an
 	// unwatched screen waits for one capture, every later poll is
 	// answered at once and the next capture runs behind it.
-	frame, err := s.redroidViewerFrame(ctx, spec, view, quality)
+	frame, err := s.redroidViewerFrame(ctx, spec, view)
 	if err != nil {
 		return nil, true, err
 	}
-	result["mime"] = "image/jpeg"
+	result["mime"] = "image/png"
 	result["frame_state"] = redroidFrameState(frame)
 	result["frame_token"] = frame.token
 	result["captured_at_ms"] = frame.at.UnixMilli()
@@ -705,7 +704,7 @@ func (s *Service) redroidScreenAnswer(ctx context.Context, spec Spec, view redro
 		result["unchanged"] = true
 		return result, true, nil
 	}
-	result["image_base64"] = base64.StdEncoding.EncodeToString(frame.jpeg)
+	result["image_base64"] = base64.StdEncoding.EncodeToString(frame.png)
 	return result, true, nil
 }
 
@@ -812,7 +811,7 @@ func (s *Service) redroidInputCtl(ctx context.Context, spec Spec, request map[st
 			return nil, true, err
 		}
 		if !ready {
-			return nil, true, fmt.Errorf("%w: android text input needs the ADBKeyBoard IME, which is not ready yet", ErrInvalid)
+			return nil, true, fmt.Errorf("%w: android text input needs the ADBKeyBoard IME, which is still being installed on this device", ErrInvalid)
 		}
 		broadcast, err := desktop.ADBKeyboardTextBroadcastADBArgs(view.ADBPort, text)
 		if err != nil {
@@ -1061,40 +1060,23 @@ func (s *Service) captureRedroidScreenAs(ctx context.Context, hostPort int, back
 // tablet, sharp enough to tap.
 const redroidViewerJPEGQuality = 75
 
-// redroidViewerJPEGQualityOf reads the Hub frame request. An omitted
-// format is jpeg; an omitted quality is redroidViewerJPEGQuality. A
-// quality outside 70–80, or a format other than jpeg, is refused so the
-// viewer cannot fall back to a 1920×1200 PNG.
-func redroidViewerJPEGQualityOf(request map[string]any) (int, error) {
+// redroidViewerFrameFormatOf reads the Hub frame request. The picture is
+// the screencap as the device made it: a PNG. The re-encode to JPEG this
+// route used to do cost the host about a third of a second per picture and
+// produced a bigger frame than the PNG it came from (measured on the
+// production phone: a 113 KB PNG against a 166 KB JPEG), so the requested
+// format no longer decides the bytes. The answer's mime says what the
+// viewer got.
+func redroidViewerFrameFormatOf(request map[string]any) error {
 	format := ""
 	if request != nil {
 		format, _ = request["format"].(string)
 	}
-	format = strings.ToLower(strings.TrimSpace(format))
-	if format == "jpg" {
-		format = "jpeg"
+	switch strings.ToLower(strings.TrimSpace(format)) {
+	case "", "png", "jpeg", "jpg":
+		return nil
 	}
-	if format != "" && format != "jpeg" {
-		return 0, fmt.Errorf("%w: viewer frame format must be jpeg", ErrInvalid)
-	}
-	if request == nil || request["quality"] == nil {
-		return redroidViewerJPEGQuality, nil
-	}
-	var quality int
-	switch q := request["quality"].(type) {
-	case float64:
-		quality = int(q)
-	case int:
-		quality = q
-	case int64:
-		quality = int(q)
-	default:
-		return 0, fmt.Errorf("%w: viewer jpeg quality must be 70-80", ErrInvalid)
-	}
-	if quality < 70 || quality > 80 {
-		return 0, fmt.Errorf("%w: viewer jpeg quality must be 70-80", ErrInvalid)
-	}
-	return quality, nil
+	return fmt.Errorf("%w: viewer frame format must be png or jpeg", ErrInvalid)
 }
 
 // redroidViewerJPEG turns a verified screencap PNG into the frame the

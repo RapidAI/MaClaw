@@ -18,13 +18,16 @@ import (
 )
 
 const (
-	onlineHelpSettingsKey      = "online_help"
-	onlineHelpGitTokenKey      = "online_help_git_token"
-	onlineHelpCredentialKey    = "online_help_help_credential"
-	onlineHelpDefaultGitURL    = "https://github.com/RapidAI/MaClaw.git"
-	onlineHelpDefaultGitBranch = "main"
-	onlineHelpDisabledMessage  = "联机帮助已关闭"
-	onlineHelpEmployeeID       = botmgmt.OnlineHelpEmployeeID
+	onlineHelpSettingsKey         = "online_help"
+	onlineHelpGitTokenKey         = "online_help_git_token"
+	onlineHelpDocGitTokenKey      = "online_help_doc_git_token"
+	onlineHelpCredentialKey       = "online_help_help_credential"
+	onlineHelpDefaultGitURL       = "https://github.com/RapidAI/MaClaw.git"
+	onlineHelpDefaultGitBranch    = "main"
+	onlineHelpDefaultDocGitURL    = "https://github.com/rapidai/maclaw-doc"
+	onlineHelpDefaultDocGitBranch = "main"
+	onlineHelpDisabledMessage     = "联机帮助已关闭"
+	onlineHelpEmployeeID          = botmgmt.OnlineHelpEmployeeID
 )
 
 // onlineHelpSyncWait is how long enable waits for a fetch that MaClawSrv
@@ -40,6 +43,9 @@ type onlineHelpSettings struct {
 	GitURL              string `json:"git_url"`
 	GitBranch           string `json:"git_branch"`
 	GitTokenSet         bool   `json:"git_token_set"`
+	DocGitURL           string `json:"doc_git_url"`
+	DocGitBranch        string `json:"doc_git_branch"`
+	DocGitTokenSet      bool   `json:"doc_git_token_set"`
 	LastSyncAt          string `json:"last_sync_at"`
 	LastSuccessRevision string `json:"last_success_revision"`
 	LastError           string `json:"last_error"`
@@ -68,6 +74,9 @@ const (
 	onlineHelpTouchGitURL
 	onlineHelpTouchGitBranch
 	onlineHelpTouchGitTokenSet
+	onlineHelpTouchDocGitURL
+	onlineHelpTouchDocGitBranch
+	onlineHelpTouchDocGitTokenSet
 	onlineHelpTouchLastSyncAt
 	onlineHelpTouchLastRevision
 	onlineHelpTouchLastError
@@ -107,6 +116,15 @@ func (dst *onlineHelpSettings) applyTouched(src *onlineHelpSettings) {
 	}
 	if src.dirty&onlineHelpTouchGitTokenSet != 0 {
 		dst.GitTokenSet = src.GitTokenSet
+	}
+	if src.dirty&onlineHelpTouchDocGitURL != 0 {
+		dst.DocGitURL = src.DocGitURL
+	}
+	if src.dirty&onlineHelpTouchDocGitBranch != 0 {
+		dst.DocGitBranch = src.DocGitBranch
+	}
+	if src.dirty&onlineHelpTouchDocGitTokenSet != 0 {
+		dst.DocGitTokenSet = src.DocGitTokenSet
 	}
 	if src.dirty&onlineHelpTouchLastSyncAt != 0 {
 		dst.LastSyncAt = src.LastSyncAt
@@ -148,6 +166,9 @@ type onlineHelpPutRequest struct {
 	GitURL         string  `json:"git_url"`
 	GitBranch      string  `json:"git_branch"`
 	GitToken       *string `json:"git_token"`
+	DocGitURL      string  `json:"doc_git_url"`
+	DocGitBranch   string  `json:"doc_git_branch"`
+	DocGitToken    *string `json:"doc_git_token"`
 	ServiceGroupID *string `json:"service_group_id"`
 }
 
@@ -227,6 +248,17 @@ func loadOnlineHelpGitToken(ctx context.Context, system store.SystemSettingsRepo
 		return ""
 	}
 	raw, err := system.Get(ctx, onlineHelpGitTokenKey)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(raw)
+}
+
+func loadOnlineHelpDocGitToken(ctx context.Context, system store.SystemSettingsRepository) string {
+	if system == nil {
+		return ""
+	}
+	raw, err := system.Get(ctx, onlineHelpDocGitTokenKey)
 	if err != nil {
 		return ""
 	}
@@ -584,8 +616,13 @@ func mergeOnlineHelpLiveState(ctx context.Context, svc *botmgmt.Service, tenantI
 
 // mergeOnlineHelpDocState overlays the documentation mirror. It publishes
 // independently from the source tree, so its failure must not be reported as
-// a source failure (and vice versa).
+// a source failure (and vice versa). A server that predates the docs mirror
+// reports none of these fields; that is "no information", not "docs missing",
+// so the keys stay absent and the admin page hides the line.
 func mergeOnlineHelpDocState(live botmgmt.HelpSyncState, view map[string]any) {
+	if !onlineHelpStateReportsDocs(live) {
+		return
+	}
 	view["doc_mirror_ready"] = live.DocMirrorReady
 	view["doc_kept_previous_tree"] = live.DocKeptPreviousTree
 	if live.DocOK {
@@ -602,6 +639,13 @@ func mergeOnlineHelpDocState(live botmgmt.HelpSyncState, view map[string]any) {
 	if !live.SyncPending && strings.TrimSpace(live.DocLastError) != "" {
 		view["doc_last_error"] = live.DocLastError
 	}
+}
+
+func onlineHelpStateReportsDocs(live botmgmt.HelpSyncState) bool {
+	return live.DocOK || live.DocMirrorReady || live.DocKeptPreviousTree ||
+		strings.TrimSpace(live.DocLastError) != "" ||
+		strings.TrimSpace(live.DocLastSuccessRevision) != "" ||
+		strings.TrimSpace(live.DocLastSyncAt) != ""
 }
 
 // writeOnlineHelpGateErrorWouldHide is true when GET should still return the
@@ -1228,26 +1272,30 @@ func PostOnlineHelpSyncHandler(system store.SystemSettingsRepository, issuer onl
 			// brand a healthy clone as broken. The stored last_error belongs
 			// to the previous run, so the class is just "pending".
 			logOnlineHelpAction(tenantID, srvTenantID, "sync_pending", "pending", settings.LastSuccessRevision, syncElapsed)
-			writeJSON(w, http.StatusOK, map[string]any{
+			payload := map[string]any{
 				"ok":                    true,
 				"sync_pending":          true,
 				"mirror_ready":          settings.MirrorReady,
 				"kept_previous_tree":    state.KeptPreviousTree,
 				"last_success_revision": settings.LastSuccessRevision,
 				"last_sync_at":          settings.LastSyncAt,
-			})
+			}
+			mergeOnlineHelpDocState(state, payload)
+			writeJSON(w, http.StatusOK, payload)
 			return
 		}
 		if !state.OK {
 			logOnlineHelpAction(tenantID, srvTenantID, "sync_fail", onlineHelpSyncClass(settings.LastError), settings.LastSuccessRevision, syncElapsed)
-			writeJSON(w, http.StatusOK, map[string]any{
+			payload := map[string]any{
 				"ok":                    false,
 				"code":                  "mirror_sync_failed",
 				"mirror_ready":          settings.MirrorReady,
 				"kept_previous_tree":    state.KeptPreviousTree,
 				"last_success_revision": settings.LastSuccessRevision,
 				"last_error":            settings.LastError,
-			})
+			}
+			mergeOnlineHelpDocState(state, payload)
+			writeJSON(w, http.StatusOK, payload)
 			return
 		}
 		syncClass := "ok"
@@ -1255,13 +1303,15 @@ func PostOnlineHelpSyncHandler(system store.SystemSettingsRepository, issuer onl
 			syncClass = "llm_bind"
 		}
 		logOnlineHelpAction(tenantID, srvTenantID, "sync_ok", syncClass, settings.LastSuccessRevision, syncElapsed)
-		writeJSON(w, http.StatusOK, map[string]any{
+		payload := map[string]any{
 			"ok":                    true,
 			"mirror_ready":          true,
 			"last_error":            settings.LastError,
 			"last_success_revision": settings.LastSuccessRevision,
 			"last_sync_at":          settings.LastSyncAt,
-		})
+		}
+		mergeOnlineHelpDocState(state, payload)
+		writeJSON(w, http.StatusOK, payload)
 	}
 }
 

@@ -100,7 +100,9 @@ export const ANDROID_TEXT_CHUNK_RUNES = 100;
 
 // ANDROID_KEY_CODES are the Android keyevent codes for the keys a desktop
 // keyboard has and a phone does not. They are the public framework codes
-// (KEYCODE_*), all below the 500 the device route accepts.
+// (KEYCODE_*), all below the 500 the device route accepts. The keys are
+// the DOM `KeyboardEvent.key` values, so the map and the browser agree
+// on the spelling.
 export const ANDROID_KEY_CODES: Record<string, number> = {
     Enter: 66,
     Backspace: 67,
@@ -110,8 +112,8 @@ export const ANDROID_KEY_CODES: Record<string, number> = {
     ArrowDown: 20,
     ArrowLeft: 21,
     ArrowRight: 22,
-    MoveHome: 122,
-    MoveEnd: 123,
+    Home: 122,
+    End: 123,
     PageUp: 92,
     PageDown: 93,
 };
@@ -228,6 +230,10 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
     const keyboardRef = useRef<HTMLInputElement | null>(null);
     // The text typed since the last flush, and the timer that sends it.
     const textBufferRef = useRef('');
+    // Whether the desktop IME just finished a composition. A composed word
+    // is one unit: it goes out at once instead of waiting for the pause
+    // that ends a typing burst.
+    const composedRef = useRef(false);
     const textTimerRef = useRef(0);
     // One injection at a time, in the order it was made. The queue holds
     // what still has to go out; the runner takes the next one when the
@@ -557,6 +563,14 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
         keyboardRef.current?.focus({ preventScroll: true });
     }, [controlling, canControl]);
 
+    // A pending flush and a queued injection belong to this picture. When
+    // the picture goes away they go with it.
+    useEffect(() => () => {
+        window.clearTimeout(textTimerRef.current);
+        textTimerRef.current = 0;
+        queueRef.current = [];
+    }, []);
+
     // Client point → device pixel. The frame is drawn object-fit:contain, so
     // the letterbox offsets count in. A press on the black bars starts
     // nothing. A drag that runs off the bitmap clamps to the edge: the
@@ -653,10 +667,16 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
         // character the typist meant.
         if ((ev.nativeEvent as { isComposing?: boolean }).isComposing) return;
         el.value = '';
+        const composed = composedRef.current;
+        composedRef.current = false;
         pushText(value);
+        // A composed word is complete: it does not wait for the pause
+        // that ends a typing burst.
+        if (composed) flushTextRef.current();
     };
 
     const onKeyboardCompositionEnd = () => {
+        composedRef.current = true;
         // The composed text is delivered as a change event right after
         // this. A runtime that does not deliver it leaves the text in the
         // input, and the fallback below sends it.
@@ -666,6 +686,7 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
             const value = el.value;
             el.value = '';
             pushText(value);
+            flushTextRef.current();
         }, 0);
     };
 

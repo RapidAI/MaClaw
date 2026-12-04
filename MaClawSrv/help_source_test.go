@@ -12,8 +12,11 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/RapidAI/CodeClaw/corelib/agentservice"
 )
@@ -39,19 +42,22 @@ func restoreHelpSeams(t *testing.T) {
 	look := helpGitLookPath
 	disk := helpDiskAvailable
 	observe := helpGitObserveArgs
+	afterRead := helpSyncPendingAfterRead
 	delay := helpGitRetryDelay
-	docsURL := helpDocsGitURL
+	docsDefault := helpDocsDefaultGitURL
 	helpGitRetryDelay = func(int) time.Duration { return 0 }
 	// A test that does not stage a local documentation origin must never
-	// reach the internet; the dedicated docs tests set their own fixture URL.
-	helpDocsGitURL = ""
+	// reach the internet; the dedicated docs tests configure their own remote
+	// on the schedule instead.
+	helpDocsDefaultGitURL = ""
 	StopHelpSchedules()
 	t.Cleanup(func() {
 		helpGitLookPath = look
 		helpDiskAvailable = disk
 		helpGitObserveArgs = observe
+		helpSyncPendingAfterRead = afterRead
 		helpGitRetryDelay = delay
-		helpDocsGitURL = docsURL
+		helpDocsDefaultGitURL = docsDefault
 		StopHelpSchedules()
 	})
 }
@@ -112,6 +118,12 @@ func TestHelpGitRetryClassification(t *testing.T) {
 	long := strings.Repeat("x", 600)
 	if got := scrubHelpSecret("secret"+long, "secret"); len(got) != 500 || strings.Contains(got, "secret") || !strings.HasPrefix(got, "[redacted]") {
 		t.Fatalf("error scrub = %q", got)
+	}
+	// A stored error is still capped, but the cut must not split a rune.
+	// Classification uses the uncapped git error, not this stored form.
+	mid := strings.Repeat("a", 499) + "中"
+	if got := scrubHelpSecret(mid, ""); !utf8.ValidString(got) || strings.Contains(got, "中") || len(got) != 499 {
+		t.Fatalf("scrub split a rune: %q", got)
 	}
 	if got := redactHelpSecret(long+"secret", "secret"); len(got) != len(long)+len("[redacted]") || strings.Contains(got, "secret") {
 		t.Fatalf("success redact len = %d", len(got))
@@ -244,6 +256,62 @@ func TestHelpMaterializeBlobNotReadyDoesNotWait(t *testing.T) {
 	)
 	if err != nil || n != 2 {
 		t.Fatalf("err=%v tries=%d", err, n)
+	}
+}
+
+func TestHelpMaterializeTruncationSplitsBeforeBlobRetry(t *testing.T) {
+	restoreHelpSeams(t)
+	helpGitRetryDelay = func(int) time.Duration { return time.Hour }
+	var got []string
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	err := materializeHelpPaths(ctx, "HEAD", helpMirrorSparseExclude,
+		func(spec string) ([]string, error) {
+			switch spec {
+			case "HEAD":
+				return []string{"hello.txt", "big"}, nil
+			case "HEAD:big":
+				return []string{"a", "b"}, nil
+			default:
+				return nil, errors.New("not a tree")
+			}
+		},
+		func(rev, path string) error {
+			got = append(got, path)
+			if path == "big" {
+				return errors.New("error: unable to read sha1 file of big/a (abc)\nerror: unable to read sha1 file of big/b (def)\nfatal: early EOF\nerror: RPC failed; curl 18 transfer closed with outstanding read data remaining\nfatal: index-pack failed")
+			}
+			return nil
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(got, ",") != "hello.txt,big,big/a,big/b" {
+		t.Fatalf("fetches = %v", got)
+	}
+}
+
+func TestHelpGitErrorKeepsTruncationMarker(t *testing.T) {
+	restoreHelpSeams(t)
+	helpGitLookPath = func(string) (string, error) { return os.Args[0], nil }
+	t.Setenv(helpGitFakeHelperEnv, "1")
+	t.Setenv(helpGitFakeModeEnv, "longerr")
+	_, err := helpGit(context.Background(), t.TempDir(), "", "secret-token", "", "status")
+	if err == nil {
+		t.Fatal("expected git to fail")
+	}
+	if !helpGitTransferTruncated(err) {
+		t.Fatalf("truncation marker was cut off: %s", err.Error())
+	}
+	if strings.Contains(err.Error(), "secret-token") {
+		t.Fatal("git error kept the token")
+	}
+	if !strings.Contains(err.Error(), "[redacted]") {
+		t.Fatalf("git error did not redact the token: %s", err.Error())
+	}
+	if len(err.Error()) <= 500 {
+		t.Fatalf("classification error was capped: len=%d", len(err.Error()))
 	}
 }
 
@@ -381,6 +449,55 @@ func TestHelpPersistScrubsBothErrors(t *testing.T) {
 	}
 }
 
+func TestHelpScheduleSaveKeepsTheFileVisible(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, helpScheduleFileName)
+	st := &helpScheduleFile{
+		HubTenantID: "tenant-a",
+		GitURL:      "https://help-mirror.invalid/maclaw.git",
+		GitBranch:   "main",
+		Armed:       true,
+		IntervalSec: 60,
+	}
+	if err := saveHelpSchedule(path, st); err != nil {
+		t.Fatal(err)
+	}
+	stop := make(chan struct{})
+	var missing atomic.Int32
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if _, err := os.Stat(path); err != nil {
+				missing.Add(1)
+			}
+		}
+	}()
+	for i := 0; i < 200; i++ {
+		st.LastError = strings.Repeat("e", i%40)
+		if err := saveHelpSchedule(path, st); err != nil {
+			close(stop)
+			wg.Wait()
+			t.Fatal(err)
+		}
+	}
+	close(stop)
+	wg.Wait()
+	if n := missing.Load(); n != 0 {
+		t.Fatalf("schedule file disappeared during save %d times", n)
+	}
+	got := readHelpScheduleAt(t, path)
+	if got.HubTenantID != "tenant-a" || got.LastError != strings.Repeat("e", 199%40) {
+		t.Fatalf("schedule after save = %+v", got)
+	}
+}
+
 func TestHelpSyncClassPrefersConnectionReset(t *testing.T) {
 	if got := helpSyncClass("read tcp: connection reset by peer"); got != "srv_unreachable" {
 		t.Fatalf("connection reset class = %s", got)
@@ -390,6 +507,20 @@ func TestHelpSyncClassPrefersConnectionReset(t *testing.T) {
 	}
 	if got := helpSyncClass("同步未能开始: free disk is below 2GB"); got != "disk" {
 		t.Fatalf("disk class = %s", got)
+	}
+}
+
+func TestHelpDocsTokenFollowsTheHost(t *testing.T) {
+	// The docs mirror reuses the source token only on the same host; a token
+	// must never travel to a different server.
+	if !sameHelpGitHost("https://GitHub.com/RapidAI/MaClaw.git", "https://github.com/rapidai/maclaw-doc") {
+		t.Fatal("the same host with different case was not matched")
+	}
+	if sameHelpGitHost("https://github.com/RapidAI/MaClaw.git", "https://gitee.com/rapidai/maclaw-doc") {
+		t.Fatal("a different host would receive the source token")
+	}
+	if sameHelpGitHost("/srv/git/maclaw.git", "/srv/git/maclaw-doc.git") {
+		t.Fatal("local paths have no host to share")
 	}
 }
 
@@ -728,18 +859,22 @@ func TestHelpDocsMirrorSyncsBesideSource(t *testing.T) {
 	restoreHelpSeams(t)
 	remote, _ := seedHelpOrigin(t)
 	docsRemote, docsWork := seedHelpDocsOrigin(t)
-	helpDocsGitURL = docsRemote
-	helpDocsGitBranch = "main"
 	server, svc, inst := newHelpSourceServer(t)
 
 	rec := helpAdminDo(t, server, http.MethodPut, "/api/v1/admin/help-source/schedules/tenant-a", map[string]any{
-		"instance_id": inst.ID,
-		"git_url":     remote,
-		"git_branch":  "main",
-		"armed":       true,
+		"instance_id":    inst.ID,
+		"git_url":        remote,
+		"git_branch":     "main",
+		"armed":          true,
+		"doc_git_url":    docsRemote,
+		"doc_git_branch": "main",
+		"doc_git_token":  helpSourceTestToken,
 	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("put status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), helpSourceTestToken) {
+		t.Fatal("put response contained the docs token")
 	}
 	var state helpScheduleFile
 	if err := json.Unmarshal(rec.Body.Bytes(), &state); err != nil {
@@ -747,6 +882,16 @@ func TestHelpDocsMirrorSyncsBesideSource(t *testing.T) {
 	}
 	if !state.OK || !state.MirrorReady || !state.DocOK || !state.DocMirrorReady || state.DocLastError != "" || state.SyncPending {
 		t.Fatalf("put state = %+v", state)
+	}
+	if state.DocGitURL != docsRemote || state.DocGitBranch != "main" || !state.DocGitTokenSet {
+		t.Fatalf("stored docs remote = %+v", state)
+	}
+	schedRaw, err := os.ReadFile(filepath.Join(inst.RuntimeDir, helpScheduleFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(schedRaw), helpSourceTestToken) {
+		t.Fatal("schedule file contained the docs token")
 	}
 	docsMirror := filepath.Join(inst.RuntimeDir, helpDocsMirrorName)
 	docsFile := filepath.Join(docsMirror, "faq.md")
@@ -789,7 +934,12 @@ func TestHelpDocsMirrorSyncsBesideSource(t *testing.T) {
 
 	// A broken docs remote must not unpublish the docs tree or fail the
 	// source mirror. The next successful sync clears the docs error.
-	helpDocsGitURL = filepath.Join(t.TempDir(), "missing.git")
+	schedPath := filepath.Join(inst.RuntimeDir, helpScheduleFileName)
+	broken := readHelpScheduleAt(t, schedPath)
+	broken.DocGitURL = filepath.Join(t.TempDir(), "missing.git")
+	if err := saveHelpSchedule(schedPath, broken); err != nil {
+		t.Fatal(err)
+	}
 	failed, err := RunHelpSync(context.Background(), svc.DataRoot(), "tenant-a")
 	if err != nil {
 		t.Fatalf("failed docs sync returned %v", err)
@@ -801,13 +951,17 @@ func TestHelpDocsMirrorSyncsBesideSource(t *testing.T) {
 	if err != nil || string(kept) != "faq two\n" {
 		t.Fatalf("failed docs sync changed the tree: %q err = %v", kept, err)
 	}
-	helpDocsGitURL = docsRemote
-	recovered, err := RunHelpSync(context.Background(), svc.DataRoot(), "tenant-a")
+	recovered := readHelpScheduleAt(t, schedPath)
+	recovered.DocGitURL = docsRemote
+	if err := saveHelpSchedule(schedPath, recovered); err != nil {
+		t.Fatal(err)
+	}
+	back, err := RunHelpSync(context.Background(), svc.DataRoot(), "tenant-a")
 	if err != nil {
 		t.Fatalf("recovered docs sync returned %v", err)
 	}
-	if recovered == nil || !recovered.DocOK || !recovered.DocMirrorReady || recovered.DocLastError != "" {
-		t.Fatalf("recovered docs state = %+v", recovered)
+	if back == nil || !back.DocOK || !back.DocMirrorReady || back.DocLastError != "" {
+		t.Fatalf("recovered docs state = %+v", back)
 	}
 }
 
@@ -938,6 +1092,20 @@ func TestHelpSourceNeverStartedKeepsArmed(t *testing.T) {
 	if st := readHelpScheduleAt(t, schedPath); st.GitURL != "https://help-mirror.invalid/maclaw.git" {
 		t.Fatalf("invalid remote was stored: %+v", st)
 	}
+	badDocs := helpAdminDo(t, server, http.MethodPut, "/api/v1/admin/help-source/schedules/tenant-a", map[string]any{
+		"instance_id":    inst.ID,
+		"git_url":        "https://help-mirror.invalid/maclaw.git",
+		"git_branch":     "main",
+		"armed":          true,
+		"doc_git_url":    "https://user:secret@help-mirror.invalid/docs.git",
+		"doc_git_branch": "main",
+	})
+	if badDocs.Code != http.StatusBadRequest {
+		t.Fatalf("docs userinfo remote status = %d body = %s", badDocs.Code, badDocs.Body.String())
+	}
+	if st := readHelpScheduleAt(t, schedPath); st.DocGitURL != "" {
+		t.Fatalf("invalid docs remote was stored: %+v", st)
+	}
 
 	put = helpAdminDo(t, server, http.MethodPut, "/api/v1/admin/help-source/schedules/tenant-a", map[string]any{
 		"instance_id": inst.ID,
@@ -1032,6 +1200,79 @@ func TestHelpScheduleSyncAnswersPendingThenFetchCompletes(t *testing.T) {
 	}
 	if !againState.OK || !againState.MirrorReady || againState.SyncPending {
 		t.Fatalf("settled second sync = %+v", againState)
+	}
+}
+
+func TestHelpSyncPendingMarkDoesNotRearmAfterDisarm(t *testing.T) {
+	restoreHelpSeams(t)
+	_, svc, inst := newHelpSourceServer(t)
+	const id = "tenant-rearm"
+	schedPath := filepath.Join(inst.RuntimeDir, helpScheduleFileName)
+	if err := saveHelpSchedule(schedPath, &helpScheduleFile{
+		HubTenantID:         id,
+		InstanceID:          inst.ID,
+		GitURL:              "https://help-mirror.invalid/maclaw.git",
+		GitBranch:           "main",
+		Armed:               true,
+		OK:                  true,
+		MirrorReady:         true,
+		LastSuccessRevision: "abc123",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// DELETE takes helpTenantLock and clears Armed. If the pending mark
+	// reads the file and only then takes the lock, this hook lands in
+	// that gap and the following save writes the armed copy back.
+	disarmedInWindow := false
+	helpSyncPendingAfterRead = func() {
+		mu := helpTenantLock(id)
+		if !mu.TryLock() {
+			return
+		}
+		defer mu.Unlock()
+		st := readHelpScheduleAt(t, schedPath)
+		st.Armed = false
+		st.SyncPending = false
+		if err := saveHelpSchedule(schedPath, st); err != nil {
+			t.Fatal(err)
+		}
+		disarmedInWindow = true
+	}
+
+	st, err := markHelpScheduleSyncPending(svc.DataRoot(), id)
+	saved := readHelpScheduleAt(t, schedPath)
+	if disarmedInWindow {
+		if err == nil || saved.Armed || saved.SyncPending {
+			t.Fatalf("pending mark re-armed a disarmed schedule: err=%v saved=%+v", err, saved)
+		}
+		return
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st == nil || !st.Armed || !st.SyncPending || st.OK || !st.MirrorReady {
+		t.Fatalf("pending mark = %+v", st)
+	}
+	if !saved.Armed || !saved.SyncPending || saved.OK || !saved.MirrorReady || saved.LastSuccessRevision != "abc123" {
+		t.Fatalf("schedule after pending mark = %+v", saved)
+	}
+
+	mu := helpTenantLock(id)
+	mu.Lock()
+	saved.Armed = false
+	saved.SyncPending = false
+	if err := saveHelpSchedule(schedPath, saved); err != nil {
+		mu.Unlock()
+		t.Fatal(err)
+	}
+	mu.Unlock()
+	if _, err := markHelpScheduleSyncPending(svc.DataRoot(), id); !errors.Is(err, errHelpScheduleNotArmed) {
+		t.Fatalf("mark after disarm = %v", err)
+	}
+	final := readHelpScheduleAt(t, schedPath)
+	if final.Armed || final.SyncPending || !final.MirrorReady || final.LastSuccessRevision != "abc123" {
+		t.Fatalf("disarm did not stick: %+v", final)
 	}
 }
 
@@ -1609,6 +1850,8 @@ func runHelpGitFake() int {
 		return helpGitFakeDiff()
 	case "difffail":
 		return helpGitFakeDiffFail()
+	case "longerr":
+		return helpGitFakeLongErr()
 	default:
 		_, _ = os.Stderr.WriteString("unknown help git fake mode\n")
 		return 2
@@ -1687,6 +1930,14 @@ func helpGitFakeDiffFail() int {
 	default:
 		return 0
 	}
+}
+
+func helpGitFakeLongErr() int {
+	var buf bytes.Buffer
+	buf.WriteString(strings.Repeat("x", 600))
+	buf.WriteString("\nfatal: early EOF\nsecret-token\n")
+	_, _ = os.Stderr.Write(buf.Bytes())
+	return 1
 }
 
 func helpGitFakeLog(line string) {

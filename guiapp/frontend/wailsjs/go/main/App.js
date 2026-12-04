@@ -5551,6 +5551,14 @@ export function SetBotUploadLimit(arg1) {
   return window['go']['main']['App']['SetBotUploadLimit'](arg1);
 }
 
+export function GetBotSearchEngines() {
+  return window['go']['main']['App']['GetBotSearchEngines']();
+}
+
+export function SetBotSearchEngines(arg1) {
+  return window['go']['main']['App']['SetBotSearchEngines'](arg1);
+}
+
 export function ApproveDesktopBotCrossNote(arg1, arg2) {
   return window['go']['main']['App']['ApproveDesktopBotCrossNote'](arg1, arg2);
 }

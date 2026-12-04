@@ -25,9 +25,9 @@ export function normalizeDesktopProxyMode(raw: string | undefined | null): Deskt
     return 'smart';
 }
 
-export type BotSettingsTab = 'model' | 'network' | 'computer' | 'desktop' | 'local' | 'tools' | 'voice' | 'permission';
+export type BotSettingsTab = 'model' | 'network' | 'computer' | 'desktop' | 'local' | 'tools' | 'voice' | 'permission' | 'search';
 
-export type BotSettingsTabsLabels = { model: string; network: string; computer: string; desktop?: string; local?: string; tools?: string; voice?: string; permission?: string };
+export type BotSettingsTabsLabels = { model: string; network: string; computer: string; desktop?: string; local?: string; tools?: string; voice?: string; permission?: string; search?: string };
 
 function ModelTabIcon() {
     return (
@@ -106,6 +106,15 @@ function PermissionTabIcon() {
     );
 }
 
+function SearchTabIcon() {
+    return (
+        <svg className="bot-settings-tabs__icon" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+            <circle cx="7" cy="7" r="4.6" />
+            <path d="M10.4 10.4 14 14" />
+        </svg>
+    );
+}
+
 /** The tab strip shared by the tabs of the Settings dialog. Each tab saves on its own. */
 export function BotSettingsTabs({ active, labels, disabled, onSelect }: {
     active: BotSettingsTab;
@@ -116,6 +125,7 @@ export function BotSettingsTabs({ active, labels, disabled, onSelect }: {
     const tabs: { id: BotSettingsTab; icon: ReactNode }[] = [
         { id: 'model', icon: <ModelTabIcon /> },
         { id: 'network', icon: <NetworkTabIcon /> },
+        ...(labels.search ? [{ id: 'search' as BotSettingsTab, icon: <SearchTabIcon /> }] : []),
         { id: 'computer', icon: <ComputerTabIcon /> },
         ...(labels.desktop ? [{ id: 'desktop' as BotSettingsTab, icon: <DesktopTabIcon /> }] : []),
         ...(labels.local ? [{ id: 'local' as BotSettingsTab, icon: <LocalTabIcon /> }] : []),

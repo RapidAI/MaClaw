@@ -3173,8 +3173,88 @@ shop_checkout 扫描时把勾选清单（标题/数量/价格/勾选态）结构
 - 大文件超时：`desktop.UploadBudget(size)` = 10 分钟 + 1 秒/MB（1 MB/s 下限，
   封顶 60 分钟），gui 最后一包（`UploadDesktopBotMaterialChunk`）、Hub→desktop
   的 `UploadFile`、desktopd 上传路由的 read/write deadline 共用；中间 4 MB
-  分片仍用 10 分钟。改上限/超时时三处一起看。
+  分片仍用 10 分钟。GUI 的素材上传必须走 `desktopBotUploadHTTP`（无 client
+  timeout，靠请求 ctx），**不能**用共享 `desktopBotHTTP`（4 分钟
+  RedroidOpenBudget，会让大视频的最后一包在 4 分钟整被砍）；改上限/超时时
+  三处一起看。
+- 超限服务端返回 `ErrMaterialTooLarge` → 413 `MATERIAL_TOO_LARGE`（带实际 MB
+  数），GUI 自己先在弹框里问，手机/旧客户端直接看到明确原因。
 - 前端：`desktopBotMaterials.ts` 的 `materialLimitBytes` 把 MB clamp 到
   200–1024；`DesktopBotWorkspace` 按 userId 挂载时读一次，附着前用 ref 里的
   最新值校验；超限文案是模板 `Over ${size}` / `超过 ${size}`（mn 走
   `mnInline.ts` 的 `${}` 模板），不要再写死 200 MB。
+
+## MBot 搜索引擎设置（2026-12-05）
+
+- MBot 设置对话框新增「搜索引擎」页：团队级设置（与「完全控制」「上传上限」同类，
+  不是每个 Bot 单独配），填**收费搜索引擎的 API Key**：Brave、Serper、TinyFish、
+  Tavily、元宝搜索。Key 存在 Hub，本团队所有 Bot 共用。
+- 免费引擎默认 Bing + 百度（`websearch.DefaultMBotSearchStrategy`），可选 DuckDuckGo。
+  **浏览器类引擎不进 MBot 列表**（`websearch.MBotSearchEngineIDs` 过滤 browser
+  transport 与 opt-in 引擎）：Bot 运行时没有浏览器可驱动，`maclaw_hub` 也走登录态
+  而非 Key。目录是唯一事实源：`corelib/websearch/catalog.go` 的
+  `EngineCatalog/EngineInfoFor/EngineNeedsAPIKey`。
+- Key 不回前端：Hub 只回 `has_api_key`（`botmgmt.WebSearchEngineView`）。空
+  `api_key` 表示「保留原 Key」，`clear_api_key_engine_ids` 才删除；请求里省略的
+  引擎保留 Key 但被停用。transport / base_url 由目录决定，请求里的值一律忽略——
+  否则一个伪造请求能把付费 Key 指向别的地址。
+- 存储：Hub record `OwnerWebSearchStrategy`（per hub user id）+
+  `OwnerWebSearchPushed`（已推送指纹）；`botmgmt.OwnerWebSearchStrategy` /
+  `SetOwnerWebSearchStrategy` 读写，落库前过
+  `websearch.NormalizeWebSearchStrategy`。HTTP 端点
+  `GET/PUT /api/v1/bots/search-engines`，GUI 绑定 `GetBotSearchEngines` /
+  `SetBotSearchEngines`。
+- 下发：Hub 把策略写进运行时账号配置的 `web_search_strategy`（走 owner_llm 同一
+  条 `PUT /api/v1/admin/tenants/{t}/users/{u}/config` 通道），保存时立即推一次；
+  运行时离线时靠 `EnsureOwnerWebSearchStrategyForNode`（`access.go` 准入路径）
+  补推，指纹相同则跳过。
+- 运行时（`MaClawSrv/desktop_search.go`）：Bot 的 `web_search` 走**桌面容器网络**
+  取免费引擎页面（Bing/百度/DuckDuckGo，`corelib/desktop` 的 `BingSearchURL` /
+  `ParseBing` / `BaiduSearchURL` / `ParseBaidu`），付费引擎带 Key **直接从运行时
+  调用**（provider 请求要带 Key，不需要页面）。第一个有结果的引擎获胜，所以付费
+  引擎必须排在免费引擎前面才有用——设置页的列表顺序就是尝试顺序。浏览器引擎与
+  没 Key 的 API 引擎在运行时跳过。
+- 兜底：账号没存过策略时默认依次尝试 Bing → 百度 → DuckDuckGo（以前只有
+  DuckDuckGo）；配置里的引擎全部落空时仍回落到 DuckDuckGo，搜索不会比原来更差。
+- 与桌面 GUI 自己的搜索设置是两套：GUI 用本机 `AppConfig.WebSearchStrategy`
+  （`guiapp/app_websearch.go`，含 maclaw_hub 和浏览器兜底），MBot 用 Hub 上团队级
+  那份。不要把两者混成同一个配置项。
+
+## 联机帮助镜像：源码仓 + 文档仓（MaClawSrv + agentservice）
+
+- MaClaw Help（`ve_employee_id = maclaw-help`）有两个只读镜像，都在实例
+  runtime 目录下、workspace 之外：`help-source/`（产品源码，默认
+  `https://github.com/RapidAI/MaClaw.git`，同步时排除 `build/`）和
+  `help-docs/`（文档，默认 `https://github.com/rapidai/maclaw-doc`，不排除
+  任何目录）。`RunHelpSync` 先同步源码仓，再同步文档仓；两个仓库各自维护
+  `MirrorReady/LastSuccessRevision/LastSyncAt` 与 `DocMirrorReady/Doc*` 状态，
+  文档同步失败不会撤销已发布的源码树（反之亦然）。
+- 源码仓沿用 schedule 里的 git remote/branch；文档仓用
+  `helpDocsGitURL`/`helpDocsGitBranch`（测试把它们清空以避免联网）。只有
+  文档仓与源码仓同主机时才复用源码仓的 askpass token，避免把 token 发给
+  别的 host。文档仓 clone 用同样的 partial clone，但 sparseExclude 为空。
+- 帮助员工的工具面固定为 `knowledge_search/read_file/list_directory/ripgrep/
+  Glob`。四个文件工具的启用条件**不再是 workspace 是否为空**：它们只在镜像
+  路径可解析时启用（`onlineHelpMirrorAvailable`），镜像根从
+  `instance.RuntimeDir` 推导，workspace 为空时回退到 `filepath.Dir(workspace)`。
+  不要把这类镜像工具重新 gate 在 `workspaceOK` 上——workspace 缺失的部署
+  曾让员工只剩 `knowledge_search`，模型因此声称自己没有读源码的通道。
+- 路径解析：相对路径默认落 `help-source/`；`help-docs/...` 前缀（或绝对
+  路径落在文档镜像内）落 `help-docs/`；绝对路径只允许落在两个镜像内，软链
+  逃逸和 `..` 越界都会被拒绝。ripgrep/Glob 不带 path 时默认搜源码镜像，
+  prompt 明确要求文档问题传 `help-docs/...`。
+- 客服 prompt 会列出这五个工具和两个镜像的用途；某一镜像未发布时分别追加
+  `当前源码镜像还没有发布…` / `当前文档镜像还没有发布…`（两句话独立，不要
+  合并成一个开关）。Hub 的 `onlineHelpView`/`mergeOnlineHelpLiveState` 只在
+  能读到 MaClawSrv 实时状态时透出 `doc_mirror_ready` 等字段，管理页按字段
+  是否存在决定是否显示文档镜像状态；`mergeOnlineHelpDocState` 遇到旧
+  MaClawSrv（doc_* 全空）时**不写这些键**，否则旧服务会被误报成“文档镜像
+  没发布”。保存表单的响应没有实时镜像状态，`applyView` 保留上一次读到的
+  文档状态，避免状态行在保存后短暂消失。
+- 同一租户的整次同步由 `helpTenantRunLock` 串行（timer 与显式 sync 不会同时
+  clone，也不会互相覆盖 schedule 里的 doc_*/源码字段）；它和
+  `helpTenantLock` 分开是故意的：run lock 跨 git 全程持有，schedule lock
+  必须空着让 DELETE 能在 clone 途中 disarm。拿锁后先检查 ctx，已取消的排队
+  同步不再开始新的 clone。
+- 管理页脚本改了要同步 bump `index.html` 里 `online-help-tab.js?v=…` 的
+  版本号（静态缓存按 URL 走）。

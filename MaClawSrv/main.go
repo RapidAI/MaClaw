@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
 	"github.com/RapidAI/CodeClaw/corelib/agentservice"
 	"github.com/RapidAI/CodeClaw/corelib/desktopbot"
@@ -255,6 +256,21 @@ func runServer(ctx context.Context) error {
 	// Wire Skill tool provider — enables agent to list, search, and run Skills
 	// installed via the REST API.
 	executor.SetSkillToolProvider(agentservice.NewSkillToolBridge(svc))
+
+	// The Hub writes the owner's search strategy into the account config, so
+	// a bot searches with the engines the person chose in the MBot settings.
+	desktopUserSearchStrategy = func(tenantID, userID string) (corelib.WebSearchStrategy, bool) {
+		tenantID = strings.TrimSpace(tenantID)
+		userID = strings.TrimSpace(userID)
+		if tenantID == "" || userID == "" {
+			return corelib.WebSearchStrategy{}, false
+		}
+		cfg, err := svc.GetRawUserConfig(ctx, agentservice.Principal{TenantID: tenantID, UserID: userID})
+		if err != nil || cfg == nil {
+			return corelib.WebSearchStrategy{}, false
+		}
+		return desktopStoredSearchStrategy(cfg.AppConfig)
+	}
 
 	server, err = NewHTTPServerWithError(svc, adminSecret, knowledgeMgr, skillSourceSvc)
 	if err != nil {

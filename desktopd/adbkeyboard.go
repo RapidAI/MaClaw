@@ -35,6 +35,12 @@ const (
 // half-written file or delete each other's verified cache.
 var adbKeyboardCacheMu sync.Mutex
 
+// adbKeyboardReadyTTL is how long the "the IME is the current input method"
+// answer is trusted. A bot's adb port is derived from its key, so a
+// recreated container comes up under the same port with a fresh system and
+// no IME. The answer cannot be kept forever.
+const adbKeyboardReadyTTL = time.Minute
+
 // adbKeyboardHTTPClient fetches the pinned APK. It refuses a redirect off
 // the official host: ADBKeyBoard is served by F-Droid, like the client.
 var adbKeyboardHTTPClient = &http.Client{CheckRedirect: officialHostCheckRedirect}
@@ -236,12 +242,21 @@ func adbKeyboardIMEOutputOK(out string) bool {
 }
 
 // adbKeyboardTextReady reports whether the IME channel can carry text right
-// now. A port whose IME is already current is ready without another probe.
-// Otherwise the package is checked: a missing package starts the background
-// install and reports not ready, so a download never sits on the keystroke
-// path. An installed package is enabled and made current right away.
+// now. A port whose IME was confirmed current a moment ago is ready without
+// another probe. An older answer is re-read with one cheap command, because
+// a container can be recreated under the same adb port and the IME goes
+// with it.
+//
+// A package that is not installed starts the background install and reports
+// not ready, so a download never sits on the keystroke path. An installed
+// package is enabled and made current right away.
 func (s *Service) adbKeyboardTextReady(ctx context.Context, adbPort int) (bool, error) {
 	if s.adbKeyboardIsReady(adbPort) {
+		return true, nil
+	}
+	// One cheap read says whether the device still runs the IME.
+	if current, err := s.adbKeyboardIMECurrent(ctx, adbPort); err == nil && current {
+		s.markADBKeyboardReady(adbPort)
 		return true, nil
 	}
 	installed, err := s.adbKeyboardInstalled(ctx, adbPort)
@@ -258,16 +273,16 @@ func (s *Service) adbKeyboardTextReady(ctx context.Context, adbPort int) (bool, 
 	return true, nil
 }
 
-// adbKeyboardIsReady reports whether the IME is known to be current on this
-// port. The device does not switch input methods on its own, so one probe
-// per bot is enough.
+// adbKeyboardIsReady reports whether the IME was confirmed to be the current
+// input method on this port recently enough to trust.
 func (s *Service) adbKeyboardIsReady(adbPort int) bool {
 	if s == nil {
 		return false
 	}
 	s.adbKeyboardMu.Lock()
 	defer s.adbKeyboardMu.Unlock()
-	return s.adbKeyboardReady[adbPort]
+	seen, ok := s.adbKeyboardReady[adbPort]
+	return ok && time.Since(seen) < adbKeyboardReadyTTL
 }
 
 func (s *Service) markADBKeyboardReady(adbPort int) {
@@ -276,8 +291,8 @@ func (s *Service) markADBKeyboardReady(adbPort int) {
 	}
 	s.adbKeyboardMu.Lock()
 	if s.adbKeyboardReady == nil {
-		s.adbKeyboardReady = map[int]bool{}
+		s.adbKeyboardReady = map[int]time.Time{}
 	}
-	s.adbKeyboardReady[adbPort] = true
+	s.adbKeyboardReady[adbPort] = time.Now()
 	s.adbKeyboardMu.Unlock()
 }

@@ -199,10 +199,6 @@ func (s *Service) fdroidCachePath() (string, error) {
 	return path, nil
 }
 
-func (s *Service) fdroidDownload(ctx context.Context, dest string) (string, error) {
-	return fdroidPin().download(ctx, dest, s.fdroidGet)
-}
-
 func fdroidFileMatches(path string) (bool, error) {
 	return fdroidPin().fileMatches(path)
 }

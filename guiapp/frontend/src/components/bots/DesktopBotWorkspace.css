@@ -4719,6 +4719,76 @@ button.desktop-bot-feed__file {
     color: var(--theme-text-muted, #667085);
 }
 
+/* 搜索引擎：序号 + 开关 + 说明 + API Key 输入，一行一个引擎。 */
+.bot-search-engine__list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 8px 0 0;
+    padding: 0;
+    list-style: none;
+}
+
+.bot-search-engine__row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px;
+    border: 1px solid var(--theme-border, #d0d5dd);
+    border-radius: 10px;
+    background: var(--theme-surface, #fff);
+}
+
+.bot-search-engine__row[data-enabled="false"] {
+    opacity: 0.72;
+}
+
+.bot-search-engine__rank {
+    flex: 0 0 auto;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: color-mix(in srgb, var(--theme-text-primary, #101828) 10%, transparent);
+    color: var(--theme-text-muted, #667085);
+    font-size: 12px;
+    line-height: 20px;
+    text-align: center;
+}
+
+.bot-search-engine__text {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.bot-search-engine__text p {
+    margin: 2px 0 0;
+    font-size: 12px;
+    color: var(--theme-text-muted, #667085);
+}
+
+.bot-search-engine__link {
+    display: inline-block;
+    margin-top: 4px;
+    font-size: 12px;
+}
+
+.bot-search-engine__key {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 8px;
+}
+
+.bot-search-engine__key input {
+    width: 200px;
+}
+
+.bot-search-engine__footer-status {
+    margin-right: auto;
+    font-size: 12px;
+    color: var(--theme-text-muted, #667085);
+}
+
 .bot-switch {
     position: relative;
     display: inline-flex;
@@ -7012,6 +7082,12 @@ button.desktop-bot-feed__file {
     border-color: var(--mc-danger, #c0392b);
 }
 
+/* The keystroke did not reach the device. */
+.desktop-bot-android__chip.is-error {
+    color: var(--mc-danger, #c0392b);
+    border-color: var(--mc-danger, #c0392b);
+}
+
 /* Android touch control dock: the 仅观看/取得控制权 pair mirrors the Linux
    stage's mode buttons, at the viewer's own smaller scale. */
 .desktop-bot-android__dock {
@@ -7157,11 +7233,6 @@ button.desktop-bot-feed__file {
     font-size: 16px;
 }
 
-/* The keystroke did not reach the device. */
-.desktop-bot-android__chip.is-error {
-    color: var(--mc-danger, #c0392b);
-    border-color: var(--mc-danger, #c0392b);
-}
 
 /* Window-filling layer, same shell as the Linux stage's is-fullscreen.
    The image is contained, so 1080×2400 stays portrait and a tablet keeps
@@ -7243,6 +7314,11 @@ button.desktop-bot-feed__file {
 }
 
 .desktop-bot-android.is-expanded .desktop-bot-android__chip.is-stale {
+    color: #ffb4a8;
+    border-color: #ffb4a8;
+}
+
+.desktop-bot-android.is-expanded .desktop-bot-android__chip.is-error {
     color: #ffb4a8;
     border-color: #ffb4a8;
 }
