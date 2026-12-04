@@ -45,7 +45,7 @@ describe('desktop environment panel', () => {
             simulator_reason: 'iOS Simulator is only available on macOS',
         });
         render(<DesktopEnvPanel lang="zh" onBack={() => undefined} />);
-        expect(await screen.findByTestId('desktop-env-simulator')).toHaveTextContent('iOS Simulator is only available on macOS');
+        expect((await screen.findByTestId('desktop-env-simulator')).textContent || '').toContain('iOS 模拟器只在 macOS 上可用');
     });
 
     it('shows the missing tools hint without calling simctl', async () => {
@@ -58,7 +58,7 @@ describe('desktop environment panel', () => {
             simulator_reason: 'Xcode command line tools are missing (xcrun simctl)',
         });
         render(<DesktopEnvPanel lang="en" onBack={() => undefined} />);
-        expect(await screen.findByTestId('desktop-env-simulator')).toHaveTextContent('xcrun simctl');
+        expect((await screen.findByTestId('desktop-env-simulator')).textContent || '').toContain('xcrun simctl');
     });
 
     it('translates a missing booted simulator for Chinese', async () => {
@@ -70,6 +70,6 @@ describe('desktop environment panel', () => {
             simulator_reason: 'no booted iOS Simulator; start one in Simulator.app',
         });
         render(<DesktopEnvPanel lang="zh" onBack={() => undefined} />);
-        expect(await screen.findByTestId('desktop-env-simulator')).toHaveTextContent('没有已启动的 iOS 模拟器');
+        expect((await screen.findByTestId('desktop-env-simulator')).textContent || '').toContain('没有已启动的 iOS 模拟器');
     });
 });

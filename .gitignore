@@ -5,7 +5,13 @@ guiapp/frontend/dist
 hub/web/dist/
 build/windows/installer/tmp
 .kode/
-dev/
+# Root-only scratch dir. A bare "dev/" matched EVERY directory named dev in
+# the tree, silently dropping real sources: guiapp/frontend/src/dev/*.tsx
+# (mounted by tracked *-preview.html pages) and the vendored
+# third_party/wails3/internal/dev Go package (imported by tracked
+# internal/commands code). Those are committed; only a root-level dev/
+# scratch dir stays ignored.
+/dev/
 nul
 .codex_tmp/
 .venv*/
