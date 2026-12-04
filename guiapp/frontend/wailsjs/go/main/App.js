@@ -6831,6 +6831,22 @@ export function DesktopBotAndroidInput(arg1, arg2) {
   return window['go']['main']['App']['DesktopBotAndroidInput'](arg1, arg2);
 }
 
+export function DesktopBotIOSSimulatorFrame(arg1) {
+  return window['go']['main']['App']['DesktopBotIOSSimulatorFrame'](arg1);
+}
+
+export function DesktopBotIOSSimulatorFrameFor(arg1, arg2) {
+  return window['go']['main']['App']['DesktopBotIOSSimulatorFrameFor'](arg1, arg2);
+}
+
+export function DesktopBotIOSSimulatorInput(arg1, arg2) {
+  return window['go']['main']['App']['DesktopBotIOSSimulatorInput'](arg1, arg2);
+}
+
+export function DesktopBotIOSSimulatorRelease(arg1) {
+  return window['go']['main']['App']['DesktopBotIOSSimulatorRelease'](arg1);
+}
+
 export function WatchDesktopBot(arg1, arg2) {
   return window['go']['main']['App']['WatchDesktopBot'](arg1, arg2);
 }

@@ -54,6 +54,12 @@ export const ANDROID_FRAME_MISS_BEFORE_STALE = 2;
 // is still fresh, and a short alt-tab is too.
 export const ANDROID_FRAME_SLOW_MS = ANDROID_FRAME_POLL_MS * 3;
 
+// simctl screenshot times out at 12s and commonly takes longer than three
+// Android polls. The iOS lane keeps the same 250ms cadence (never faster)
+// and only marks the picture stale after a full capture budget.
+export const IOS_SIM_FRAME_POLL_MS = ANDROID_FRAME_POLL_MS;
+export const IOS_SIM_FRAME_SLOW_MS = 12000;
+
 // Decode the next screencap before pointing the visible <img> at it, so a
 // new frame replaces the old one instead of flashing blank. A runtime that
 // does not decode (or an image that already has) must not wait. A stuck
@@ -101,6 +107,11 @@ type Props = {
     loadFrame?: FrameSource;
     sendInput?: InputSource;
     reason?: string;
+    // inputEnabled is false for a screenshot-only iOS Simulator. The picture
+    // still polls, but takeover and the Android back/home keys stay hidden.
+    inputEnabled?: boolean;
+    pollMs?: number;
+    staleMs?: number;
 };
 
 type FrameInfo = {
@@ -133,13 +144,15 @@ function AndroidRestoreIcon() {
     );
 }
 
-export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, reason }: Props) {
+export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, reason, inputEnabled = true, pollMs = ANDROID_FRAME_POLL_MS, staleMs = ANDROID_FRAME_SLOW_MS }: Props) {
     const readFrame = loadFrame || DesktopBotDesktopFrame;
     const writeInput = sendInput || DesktopBotAndroidInput;
+    const canControl = inputEnabled && !!writeInput;
     const [frame, setFrame] = useState('');
     const [info, setInfo] = useState<FrameInfo>({ deviceName: '', width: 0, height: 0 });
     const [stale, setStale] = useState(false);
     const [controlling, setControlling] = useState(false);
+    if (!canControl && controlling) setControlling(false);
     const [expanded, setExpanded] = useState(false);
     const imgRef = useRef<HTMLImageElement | null>(null);
     const rootRef = useRef<HTMLDivElement | null>(null);
@@ -263,12 +276,12 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
                 // Hidden ticks return above, so this runs on the first look
                 // after polling stopped. A picture already older than a
                 // healthy capture is stale before the next PNG arrives.
-                if (Date.now() - shownAtRef.current >= ANDROID_FRAME_SLOW_MS) {
+                if (Date.now() - shownAtRef.current >= staleMs) {
                     setStale(true);
                 }
                 slow = window.setTimeout(() => {
                     if (alive && gen === genRef.current) setStale(true);
-                }, ANDROID_FRAME_SLOW_MS);
+                }, staleMs);
             }
             try {
                 const out = await readFrame(botId);
@@ -335,7 +348,7 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
             }
         };
         void tick();
-        const timer = window.setInterval(() => { void tick(); }, ANDROID_FRAME_POLL_MS);
+        const timer = window.setInterval(() => { void tick(); }, pollMs);
         const onVisible = () => {
             if (document.hidden) {
                 // Polling is stopped, and the browser does not deliver the
@@ -355,7 +368,7 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
             window.clearInterval(timer);
             document.removeEventListener('visibilitychange', onVisible);
         };
-    }, [botId, readFrame]);
+    }, [botId, readFrame, pollMs, staleMs]);
 
     // Same cover as the Linux stage: the picture fills the window, so the
     // chat and the rest of the panel leave the tab order until it returns.
@@ -573,6 +586,7 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
                 >
                     {labels.viewOnly}
                 </button>
+                {canControl ? (
                 <button
                     type="button"
                     className="desktop-bot-android__mode-btn"
@@ -587,7 +601,8 @@ export function DesktopBotAndroidScreen({ botId, labels, loadFrame, sendInput, r
                 >
                     {controlling ? labels.controlling : labels.takeControl}
                 </button>
-                {controlling ? (
+                ) : null}
+                {canControl && controlling ? (
                     <span className="desktop-bot-android__keys">
                         <button type="button" className="desktop-bot-android__mode-btn" data-testid="desktop-bot-android-key-back" onClick={() => void send({ action: 'key', code: 4 })}>{labels.back}</button>
                         <button type="button" className="desktop-bot-android__mode-btn" data-testid="desktop-bot-android-key-home" onClick={() => void send({ action: 'key', code: 3 })}>{labels.home}</button>

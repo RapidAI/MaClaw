@@ -31,9 +31,16 @@ type DesktopEnvStatus = {
     simulator_runtime?: string;
     simulator_reason?: string;
     simulator_gesture?: boolean;
+    simulator_devices?: Array<{ udid?: string; name?: string; runtime?: string }>;
+    simulator_shutdown?: string[];
 };
 
 function simulatorLine(lang: string, status: DesktopEnvStatus): string {
+    const devices = status.simulator_devices || [];
+    if (devices.length > 1 && !status.sim_udid) {
+        const names = devices.map(item => [item.name, item.runtime].filter(Boolean).join(' ')).filter(Boolean).join(', ');
+        return `${tailText(lang, 'choose a booted iOS Simulator', '请选择一台已启动的 iOS 模拟器')}: ${names}`;
+    }
     if (status.simulator_ok) {
         const name = [status.simulator_name, status.simulator_runtime].filter(Boolean).join(' ');
         const gesture = status.simulator_gesture
@@ -56,9 +63,15 @@ function simulatorReasonText(lang: string, reason: string | undefined): string {
             return tailText(lang, reason, '无法列出已启动的 iOS 模拟器');
         case 'no booted iOS Simulator; start one in Simulator.app':
             return tailText(lang, reason, '没有已启动的 iOS 模拟器；请先在 Simulator.app 中启动');
+        case 'choose a booted iOS Simulator':
+            return tailText(lang, reason, '请选择一台已启动的 iOS 模拟器');
         case 'Screenshot only; this simctl cannot inject gestures.':
             return tailText(lang, reason, '只能截屏；当前 simctl 不能注入手势。');
         default:
+            if ((reason || '').startsWith('no booted iOS Simulator; start one in Simulator.app:')) {
+                const names = reason.slice('no booted iOS Simulator; start one in Simulator.app:'.length).trim();
+                return `${tailText(lang, 'no booted iOS Simulator; start one in Simulator.app', '没有已启动的 iOS 模拟器；请先在 Simulator.app 中启动')}: ${names}`;
+            }
             return reason || '';
     }
 }

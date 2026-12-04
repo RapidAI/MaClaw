@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,6 +32,10 @@ const (
 
 // iosSimCheck is the tools-page fact for a booted iOS Simulator. It never
 // starts a device, captures a physical iPhone, or installs an app.
+// Devices are every Booted iOS simulator. A single one is selected
+// automatically; more than one stays unselected until the person picks a UDID.
+// Shutdown is the name list of devices that are not running, for the hint
+// only. Inspect never boots them.
 type iosSimCheck struct {
 	Available bool
 	UDID      string
@@ -38,6 +43,8 @@ type iosSimCheck struct {
 	Runtime   string
 	Reason    string
 	Gesture   bool
+	Devices   []iosSimDevice
+	Shutdown  []string
 }
 
 type iosSimDevice struct {
@@ -84,19 +91,21 @@ func inspectIOSSimulator(ctx context.Context, goos string, run iosSimRunner) ios
 	if _, err := run(ctx, "xcrun", "simctl", "help"); err != nil {
 		return iosSimCheck{Reason: "Xcode command line tools are missing (xcrun simctl)"}
 	}
-	raw, err := run(ctx, "xcrun", "simctl", "list", "devices", "booted", "-j")
+	raw, err := run(ctx, "xcrun", "simctl", "list", "devices", "available", "-j")
 	if err != nil {
 		return iosSimCheck{Reason: "cannot list booted iOS Simulators"}
 	}
-	device, ok := firstBootedIOSSim(raw)
-	if !ok {
-		return iosSimCheck{Reason: "no booted iOS Simulator; start one in Simulator.app"}
+	booted, shutdown := splitIOSSims(raw)
+	if len(booted) == 0 {
+		return iosSimCheck{Reason: shutdownSimReason(shutdown), Shutdown: shutdown}
 	}
-	check := iosSimCheck{
-		Available: true,
-		UDID:      device.UDID,
-		Name:      device.Name,
-		Runtime:   device.Runtime,
+	check := iosSimCheck{Available: true, Devices: booted, Shutdown: shutdown}
+	if len(booted) == 1 {
+		check.UDID = booted[0].UDID
+		check.Name = booted[0].Name
+		check.Runtime = booted[0].Runtime
+	} else {
+		check.Reason = "choose a booted iOS Simulator"
 	}
 	if _, err := run(ctx, "xcrun", "simctl", "help", "sendEvent"); err != nil {
 		check.Gesture = false
@@ -107,36 +116,68 @@ func inspectIOSSimulator(ctx context.Context, goos string, run iosSimRunner) ios
 }
 
 func firstBootedIOSSim(raw []byte) (iosSimDevice, bool) {
-	var parsed iosSimDevicesJSON
-	if json.Unmarshal(raw, &parsed) != nil {
+	booted, _ := splitIOSSims(raw)
+	if len(booted) == 0 {
 		return iosSimDevice{}, false
 	}
-	found := make([]iosSimDevice, 0, 2)
+	return booted[0], true
+}
+
+func splitIOSSims(raw []byte) (booted []iosSimDevice, shutdown []string) {
+	var parsed iosSimDevicesJSON
+	if json.Unmarshal(raw, &parsed) != nil {
+		return nil, nil
+	}
+	booted = make([]iosSimDevice, 0, 2)
+	shutdown = make([]string, 0)
 	for runtimeName, devices := range parsed.Devices {
 		if !iosSimRuntime(runtimeName) {
 			continue
 		}
+		label := iosSimRuntimeLabel(runtimeName)
 		for _, device := range devices {
-			if !strings.EqualFold(strings.TrimSpace(device.State), "Booted") {
-				continue
-			}
 			udid := strings.TrimSpace(device.UDID)
-			if !iosSimUDID(udid) {
+			name := strings.TrimSpace(device.Name)
+			if !iosSimUDID(udid) || name == "" {
 				continue
 			}
-			found = append(found, iosSimDevice{
-				UDID:    udid,
-				Name:    strings.TrimSpace(device.Name),
-				Runtime: iosSimRuntimeLabel(runtimeName),
-				State:   "Booted",
-			})
+			if strings.EqualFold(strings.TrimSpace(device.State), "Booted") {
+				booted = append(booted, iosSimDevice{
+					UDID:    udid,
+					Name:    name,
+					Runtime: label,
+					State:   "Booted",
+				})
+				continue
+			}
+			shutdown = append(shutdown, name+" ("+label+")")
 		}
 	}
-	if len(found) == 0 {
-		return iosSimDevice{}, false
+	sort.Slice(booted, func(i, j int) bool { return booted[i].UDID < booted[j].UDID })
+	sort.Strings(shutdown)
+	return booted, shutdown
+}
+
+func simDevicesJSON(devices []iosSimDevice) []DesktopEnvSimDevice {
+	if len(devices) == 0 {
+		return nil
 	}
-	sort.Slice(found, func(i, j int) bool { return found[i].UDID < found[j].UDID })
-	return found[0], true
+	out := make([]DesktopEnvSimDevice, 0, len(devices))
+	for _, device := range devices {
+		out = append(out, DesktopEnvSimDevice{UDID: device.UDID, Name: device.Name, Runtime: device.Runtime})
+	}
+	return out
+}
+
+func shutdownSimReason(names []string) string {
+	if len(names) == 0 {
+		return "no booted iOS Simulator; start one in Simulator.app"
+	}
+	shown := names
+	if len(shown) > 8 {
+		shown = shown[:8]
+	}
+	return "no booted iOS Simulator; start one in Simulator.app: " + strings.Join(shown, ", ")
 }
 
 func iosSimRuntime(name string) bool {
@@ -298,6 +339,13 @@ func iosSimGestureArgs(udid string, args []string) ([]string, error) {
 		}
 		x, y, dy := atoiArg(args, 1), atoiArg(args, 2), atoiArg(args, 3)
 		return append(base, "swipe", strconv.Itoa(x), strconv.Itoa(y), strconv.Itoa(x), strconv.Itoa(y-dy)), nil
+	case "swipe":
+		if len(args) < 5 {
+			return nil, errors.New("swipe requires x1 y1 x2 y2")
+		}
+		return append(base, "swipe",
+			strconv.Itoa(atoiArg(args, 1)), strconv.Itoa(atoiArg(args, 2)),
+			strconv.Itoa(atoiArg(args, 3)), strconv.Itoa(atoiArg(args, 4))), nil
 	default:
 		return nil, fmt.Errorf("unsupported ios simulator input %q", args[0])
 	}
@@ -381,6 +429,9 @@ func (s *desktopEnvService) frameTicketItem(r *http.Request) (frameTicket, bool)
 // simulatorNote is the tools-page line. A usable simulator stays quiet unless
 // the current simctl cannot inject gestures.
 func simulatorNote(check iosSimCheck) string {
+	if len(check.Devices) > 1 && strings.TrimSpace(check.UDID) == "" {
+		return "choose a booted iOS Simulator"
+	}
 	if check.Available && check.Gesture {
 		return ""
 	}
@@ -598,12 +649,50 @@ tick();setInterval(tick,500);
 // and gesture calls, and share the independent ios-simulator occupancy so a
 // simulator hold does not block or get blocked by the OS console.
 func (s *desktopEnvService) refreshSimCheck() iosSimCheck {
+	return s.simCheckFor("")
+}
+
+// simCheckFor inspects without booting. udid selects one Booted device when
+// several are up. An empty udid keeps the automatic single-device choice and
+// refuses to invent one when more than one is Booted.
+func (s *desktopEnvService) simCheckFor(udid string) iosSimCheck {
 	if s == nil {
 		return iosSimCheck{Reason: "iOS Simulator is unavailable"}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), iosSimCheckTimeout)
 	defer cancel()
-	return inspectIOSSimulator(ctx, s.simGOOSOrHost(), s.simRunner())
+	check := inspectIOSSimulator(ctx, s.simGOOSOrHost(), s.simRunner())
+	return selectIOSSim(check, udid)
+}
+
+func selectIOSSim(check iosSimCheck, udid string) iosSimCheck {
+	udid = strings.TrimSpace(udid)
+	if udid == "" || len(check.Devices) == 0 {
+		return check
+	}
+	if !iosSimUDID(udid) {
+		check.Available = false
+		check.UDID = ""
+		check.Reason = "ios simulator udid is invalid"
+		return check
+	}
+	for _, device := range check.Devices {
+		if device.UDID != udid {
+			continue
+		}
+		check.Available = true
+		check.UDID = device.UDID
+		check.Name = device.Name
+		check.Runtime = device.Runtime
+		if check.Reason == "choose a booted iOS Simulator" {
+			check.Reason = ""
+		}
+		return check
+	}
+	check.Available = false
+	check.UDID = ""
+	check.Reason = "selected iOS Simulator is not booted"
+	return check
 }
 
 func (s *desktopEnvService) simGOOSOrHost() string {
@@ -634,7 +723,29 @@ func (s *desktopEnvService) holdSimulator(account, botID, udid string) (desktope
 	if botID == "" {
 		return desktopenv.Hold{}, false, errors.New("bot id is required")
 	}
-	return s.lock.Acquire(account, iosSimSessionUser, iosSimSessionID(udid), botID)
+	want := iosSimSessionID(udid)
+	if other, ok := s.lock.BotHold(botID); ok && (other.User != iosSimSessionUser || other.Session != want) {
+		// One bot holds one target. Drop the previous seat, then take this
+		// simulator. The two are never held together.
+		if _, released := s.lock.Release(botID); !released {
+			return desktopenv.Hold{}, false, desktopenv.ErrSessionBusy
+		}
+	}
+	return s.lock.Acquire(account, iosSimSessionUser, want, botID)
+}
+
+// releaseSimulator drops this bot's iOS Simulator hold. A host-desktop hold
+// is left alone. Called when the computer tab leaves the simulator target.
+func (s *desktopEnvService) releaseSimulator(botID string) (desktopenv.Hold, bool) {
+	if s == nil || s.lock == nil {
+		return desktopenv.Hold{}, false
+	}
+	botID = strings.TrimSpace(botID)
+	hold, ok := s.lock.BotHold(botID)
+	if !ok || hold.User != iosSimSessionUser {
+		return desktopenv.Hold{}, false
+	}
+	return s.lock.Release(botID)
 }
 
 func captureIOSSimulator(ctx context.Context, run iosSimRunner, udid string) ([]byte, int, int, error) {
@@ -642,7 +753,16 @@ func captureIOSSimulator(ctx context.Context, run iosSimRunner, udid string) ([]
 	if err != nil {
 		return nil, 0, 0, err
 	}
-	return raw, 0, 0, nil
+	w, h := pngSize(raw)
+	return raw, w, h, nil
+}
+
+func pngSize(raw []byte) (int, int) {
+	cfg, err := png.DecodeConfig(bytes.NewReader(raw))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+		return 0, 0
+	}
+	return cfg.Width, cfg.Height
 }
 
 func captureIOSSimWith(ctx context.Context, run iosSimRunner, udid string) ([]byte, error) {
@@ -678,11 +798,11 @@ func tapIOSSimulator(ctx context.Context, run iosSimRunner, udid string, x, y in
 }
 
 func swipeIOSSimulator(ctx context.Context, run iosSimRunner, udid string, x1, y1, x2, y2 int) error {
-	dy := y1 - y2
-	if dy == 0 && x1 != x2 {
-		dy = x1 - x2
-	}
-	return gestureIOSSimWith(ctx, run, udid, []string{"scroll", strconv.Itoa(x1), strconv.Itoa(y1), strconv.Itoa(dy)})
+	return gestureIOSSimWith(ctx, run, udid, []string{
+		"swipe",
+		strconv.Itoa(x1), strconv.Itoa(y1),
+		strconv.Itoa(x2), strconv.Itoa(y2),
+	})
 }
 
 func gestureIOSSimWith(ctx context.Context, run iosSimRunner, udid string, args []string) error {

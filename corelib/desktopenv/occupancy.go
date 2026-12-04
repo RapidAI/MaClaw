@@ -427,6 +427,25 @@ func (l *Locker) Holder(account, user, session string) (Hold, bool) {
 	return hold, ok
 }
 
+// BotHold is the interactive session this bot currently holds, if any.
+func (l *Locker) BotHold(botID string) (Hold, bool) {
+	if l == nil {
+		return Hold{}, false
+	}
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
+		return Hold{}, false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	key, ok := l.byBot[botID]
+	if !ok {
+		return Hold{}, false
+	}
+	hold, ok := l.holds[key]
+	return hold, ok
+}
+
 // QueueDepth is how many bots wait on that interactive session.
 func (l *Locker) QueueDepth(account, user, session string) int {
 	if l == nil {

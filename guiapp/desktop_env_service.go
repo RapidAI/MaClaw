@@ -55,7 +55,20 @@ type DesktopEnvStatus struct {
 	SimulatorName    string `json:"simulator_name,omitempty"`
 	SimulatorRuntime string `json:"simulator_runtime,omitempty"`
 	SimulatorReason  string `json:"simulator_reason,omitempty"`
-	SimulatorGesture bool   `json:"simulator_gesture"`
+	// SimulatorDevices lists every booted iOS Simulator. A single entry is
+	// also copied into SimulatorUDID. SimulatorShutdown names devices that
+	// exist but are not running; inspect never boots them.
+	SimulatorDevices  []DesktopEnvSimDevice `json:"simulator_devices,omitempty"`
+	SimulatorShutdown []string              `json:"simulator_shutdown,omitempty"`
+	SimGesture       bool                  `json:"sim_gesture"`
+	SimulatorGesture bool                  `json:"simulator_gesture"`
+}
+
+// DesktopEnvSimDevice is one booted iOS Simulator the computer tab can pick.
+type DesktopEnvSimDevice struct {
+	UDID    string `json:"udid"`
+	Name    string `json:"name"`
+	Runtime string `json:"runtime,omitempty"`
 }
 
 type desktopEnvPrefs struct {
@@ -187,8 +200,11 @@ func (s *desktopEnvService) snapshot() DesktopEnvStatus {
 		SimulatorUDID:    sim.UDID,
 		SimulatorName:    sim.Name,
 		SimulatorRuntime: sim.Runtime,
-		SimulatorReason:  simulatorNote(sim),
-		SimulatorGesture: sim.Gesture,
+		SimulatorReason:   simulatorNote(sim),
+		SimulatorGesture:  sim.Gesture,
+		SimulatorDevices:  simDevicesJSON(sim.Devices),
+		SimulatorShutdown: sim.Shutdown,
+		SimGesture:        sim.Gesture,
 	}
 	if s.link != nil && s.link.online() && s.lock.Occupied() {
 		out.Status = desktopenv.StatusOccupied
