@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestBotNodeAdminAccount(t *testing.T) {
@@ -230,6 +231,71 @@ func TestBotNodeAdminApplyReportsConflictsAndAMissingService(t *testing.T) {
 	err = botNodeAdminApply(ctx, &http.Client{Transport: stopped}, botNodeDesktopAdminBase, botNodeSrvAdminBase, "admin", password, "", true, false)
 	if err == nil || !strings.Contains(err.Error(), "没有在限时内") || strings.Contains(err.Error(), "正在") || stopped.hitCount("/admin/api/setup") != 0 {
 		t.Fatalf("hits=%d err=%v", stopped.hitCount("/admin/api/setup"), err)
+	}
+}
+
+type botNodeAdminRoundTrip func(*http.Request) (*http.Response, error)
+
+func (f botNodeAdminRoundTrip) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+type botNodeAdminClientTimeout struct{}
+
+func (botNodeAdminClientTimeout) Error() string   { return "timeout awaiting headers" }
+func (botNodeAdminClientTimeout) Timeout() bool   { return true }
+func (botNodeAdminClientTimeout) Temporary() bool { return true }
+
+func TestBotNodeAdminPostKeepsTheCallerDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	want, ok := ctx.Deadline()
+	if !ok {
+		t.Fatal("caller deadline missing")
+	}
+	var got time.Time
+	var has bool
+	client := &http.Client{Timeout: 20 * time.Second, Transport: botNodeAdminRoundTrip(func(req *http.Request) (*http.Response, error) {
+		got, has = req.Context().Deadline()
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(`{}`)),
+			Header:     make(http.Header),
+			Request:    req,
+		}, nil
+	})}
+	code, err := botNodeAdminPost(ctx, client, botNodeDesktopAdminBase+"/admin/api/setup", botNodeAdminCreds{Username: "admin", Password: "desktop-pass"})
+	if err != nil || code != http.StatusOK {
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+	if client.Timeout != 20*time.Second {
+		t.Fatalf("caller timeout changed: %s", client.Timeout)
+	}
+	if !has {
+		t.Fatal("request had no deadline")
+	}
+	if skew := got.Sub(want); skew < -time.Second || skew > time.Second {
+		t.Fatalf("request deadline skew %s", skew)
+	}
+}
+
+func TestBotNodeAdminPostDoesNotRepeatATimedOutRequest(t *testing.T) {
+	prev := botNodeAdminRetryGap
+	botNodeAdminRetryGap = 0
+	t.Cleanup(func() { botNodeAdminRetryGap = prev })
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	hits := 0
+	_, err := botNodeAdminPost(ctx, &http.Client{Timeout: 60 * time.Second, Transport: botNodeAdminRoundTrip(func(req *http.Request) (*http.Response, error) {
+		hits++
+		return nil, botNodeAdminClientTimeout{}
+	})}, botNodeDesktopAdminBase+"/admin/api/setup", botNodeAdminCreds{Username: "admin", Password: "desktop-pass"})
+	if hits != 1 || botNodeAdminCode(0, err) != "timeout" {
+		t.Fatalf("hits=%d err=%v", hits, err)
+	}
+	msg := botNodeAdminCodeError("desktopd", map[string]string{"desktopd": "timeout"}, "desktopd 管理面板")
+	if msg == nil || !strings.Contains(msg.Error(), "没有在限时内") || strings.Contains(msg.Error(), "正在") || strings.Contains(msg.Error(), "desktop-pass") {
+		t.Fatal(msg)
 	}
 }
 

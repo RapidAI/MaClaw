@@ -103,14 +103,15 @@ const (
 	botNodeSrvAdminBase     = "http://127.0.0.1:18080"
 )
 
-// botNodeAdminRetryGap is the first pause between setup attempts when the
-// local admin port is not accepting yet. Later pauses double, up to
-// botNodeAdminRetryGapMax. Tests set the first pause to zero.
+// botNodeAdminRetryGap is the first pause between attempts when nothing is
+// listening yet. A refused connect returns immediately. Later pauses double,
+// up to botNodeAdminRetryGapMax. Tests set the first pause to zero.
 //
 // systemctl reports maclaw-srv active as soon as the process is forked
-// (Type=simple). The HTTP port can still be closed for a few seconds, and a
-// connection refused returns immediately, so a handful of back-to-back
-// attempts would give up while the process is still opening its listener.
+// (Type=simple). bindServicePort runs near the start of main, and Serve runs
+// only after knowledge and semantic startup. A connect in that window is
+// already in the accept queue; that attempt stays open instead of being
+// retried. See botNodeAdminClient.
 var (
 	botNodeAdminRetryGap    = 400 * time.Millisecond
 	botNodeAdminRetryGapMax = 5 * time.Second
@@ -164,13 +165,45 @@ func botNodeAdminApply(ctx context.Context, client *http.Client, desktopBase, sr
 }
 
 func botNodeAdminCode(code int, err error) string {
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+	if botNodeAdminSendFinished(err) {
 		return "timeout"
 	}
 	if err != nil || code == 0 {
 		return "000"
 	}
 	return strconv.Itoa(code)
+}
+
+// botNodeAdminSendFinished reports that this POST must not be repeated.
+// A timeout means the body may already be buffered in the peer's accept
+// queue, so Serve can still create the admin account after this attempt
+// has failed. A refused connection never reached the process.
+func botNodeAdminSendFinished(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return true
+	}
+	var timedOut interface{ Timeout() bool }
+	return errors.As(err, &timedOut) && timedOut.Timeout()
+}
+
+// botNodeAdminClient drops Client.Timeout. The SSH loopback client is created
+// with a 60 second timeout. MaClawSrv binds its port at the start of main and
+// calls Serve only after knowledge and semantic startup, so a connected POST
+// sits in the accept backlog until then. The server's read deadlines start at
+// Accept, and the buffered bytes stay readable. Closing the socket on a 20
+// second client timeout lets Serve create the account after the installer has
+// counted the attempt as a failure; a later try with another password then
+// does not match. The request context is the only deadline.
+func botNodeAdminClient(client *http.Client) *http.Client {
+	if client == nil || client.Timeout == 0 {
+		return client
+	}
+	detached := *client
+	detached.Timeout = 0
+	return &detached
 }
 
 func botNodeAdminGrowGap(gap time.Duration) time.Duration {
@@ -203,6 +236,7 @@ func botNodeAdminPost(ctx context.Context, client *http.Client, url string, payl
 	if err != nil {
 		return 0, err
 	}
+	client = botNodeAdminClient(client)
 	gap := botNodeAdminRetryGap
 	var last error
 	for attempt := 0; attempt < botNodeAdminMaxAttempts; attempt++ {
@@ -225,6 +259,9 @@ func botNodeAdminPost(ctx context.Context, client *http.Client, url string, payl
 			last = err
 			if ctx.Err() != nil {
 				return 0, ctx.Err()
+			}
+			if botNodeAdminSendFinished(err) {
+				return 0, err
 			}
 			continue
 		}
@@ -288,7 +325,6 @@ func (a *App) initBotNodeAdmin(rec BotNodeRecord, sshPassword string, privilege 
 		token, tokenRead = botNodeAdminReadSetupToken(conn, privilege, sshPassword)
 	}
 	client := conn.httpClient()
-	client.Timeout = 20 * time.Second
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
