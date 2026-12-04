@@ -780,6 +780,24 @@ func stateOf(granted bool) string {
 	return "occupied"
 }
 
+func (s *desktopEnvService) releaseBot(botID string) (desktopenv.Hold, bool) {
+	if s == nil || s.lock == nil {
+		return desktopenv.Hold{}, false
+	}
+	return s.lock.Release(strings.TrimSpace(botID))
+}
+
+func (s *desktopEnvService) releaseAll() []desktopenv.Hold {
+	if s == nil || s.lock == nil {
+		return nil
+	}
+	holds := s.lock.ReleaseAll()
+	if s.sessions != nil {
+		s.sessions.clear()
+	}
+	return holds
+}
+
 func (s *desktopEnvService) heldBotIDs() []string {
 	if s == nil || s.lock == nil {
 		return nil
