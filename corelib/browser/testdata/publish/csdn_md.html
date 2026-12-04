@@ -5,10 +5,13 @@
 <div class="article-bar"><input class="article-bar__title" placeholder="请输入文章标题（5～100个字）"><button id="pub" class="btn-publish">发布文章</button></div>
 <div class="editor"><pre class="editor__inner markdown-highlighting" contenteditable="true"></pre></div>
 <div class="modal modal__publish-article" id="modal">
-  <div class="row"><span class="label">*文章标签</span> <span id="chips"></span> <button id="addtag" class="tag__btn-tag">添加文章标签</button> <input id="taginput" placeholder="请输入文字搜索，Enter键入可添加自定义标签" style="display:none"></div>
+ <div class="modal-body">
+  <div class="row"><span class="label">文章标签</span> <span id="chips"></span> <button id="addtag" class="tag__btn-tag">添加文章标签</button> <input id="taginput" placeholder="请输入文字搜索，Enter键入可添加自定义标签" style="display:none"></div>
+  <div class="row"><span class="label">文章摘要</span> <textarea id="summary" placeholder="文章摘要，0/256"></textarea></div>
   <div class="row"><span class="label">文章类型</span> <label><input type="radio" name="t" checked>原创</label><label><input type="radio" name="t">转载</label></div>
   <div class="footer"><button id="cancel">取消</button><button id="save">保存为草稿</button><button id="confirm" class="button btn-b-red">发布文章</button></div>
   <div id="err"></div>
+ </div>
 </div>
 <script>
 const ed = document.querySelector('pre.editor__inner');
@@ -36,10 +39,11 @@ ed.addEventListener('input', autosave);
 const modal = document.getElementById('modal');
 document.getElementById('pub').onclick = () => modal.classList.add('show');
 document.getElementById('addtag').onclick = () => { const i = document.getElementById('taginput'); i.style.display = 'inline-block'; i.focus(); };
-document.getElementById('taginput').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.value) { const c = document.createElement('span'); c.className = 'tag-chip'; c.textContent = e.target.value; document.getElementById('chips').appendChild(c); e.target.value = ''; } });
+document.getElementById('taginput').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.value) { const c = document.createElement('span'); c.className = 'chosen-item'; c.textContent = e.target.value; document.getElementById('chips').appendChild(c); e.target.value = ''; } });
 document.getElementById('confirm').onclick = async () => {
-  if (!document.querySelector('#chips .tag-chip')) { document.getElementById('err').textContent = '请添加文章标签'; return; }
-  const r = await fetch('/saveArticle', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({title: document.querySelector('.article-bar__title').value, markdowncontent: ed.textContent, status: 0, tags: [...document.querySelectorAll('#chips .tag-chip')].map(c => c.textContent).join(',')})});
+  if (!document.querySelector('#chips .chosen-item')) { document.getElementById('err').textContent = '请添加文章标签'; return; }
+  if (!document.getElementById('summary').value.trim()) { document.getElementById('err').textContent = '请填写文章摘要'; return; }
+  const r = await fetch('/saveArticle', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({title: document.querySelector('.article-bar__title').value, markdowncontent: ed.textContent, status: 0, tags: [...document.querySelectorAll('#chips .chosen-item')].map(c => c.textContent).join(','), description: document.getElementById('summary').value})});
   const j = await r.json();
   if (j.code !== 200) { document.getElementById('err').textContent = j.msg || 'failed'; return; }
   location.href = '/mp_blog/creation/success/' + j.data.id;

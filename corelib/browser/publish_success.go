@@ -275,6 +275,27 @@ func pathSegments(raw string) int {
 	return len(pathSegs(u.Path))
 }
 
+// absolutePageURL resolves the root-relative article links publish APIs
+// often return ("/p/123") against the page that made the request.
+func absolutePageURL(raw, base string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if strings.HasPrefix(raw, "//") {
+		if u, err := url.Parse(base); err == nil && u.Scheme != "" {
+			return u.Scheme + ":" + raw
+		}
+		return "https:" + raw
+	}
+	if strings.HasPrefix(raw, "/") {
+		if u, err := url.Parse(base); err == nil && u.Scheme != "" && u.Host != "" {
+			return u.Scheme + "://" + u.Host + raw
+		}
+	}
+	return raw
+}
+
 // resolvePostLink keeps a response or list link that is this article, and
 // otherwise builds one from the template. A submit answer often carries the
 // account homepage in a url field next to the new id; that homepage is not

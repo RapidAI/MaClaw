@@ -511,20 +511,26 @@ func (s *Service) refillDesktopRunMedia(ctx context.Context, tenantID, userID st
 		state.mu.Unlock()
 		return false
 	}
+	// keepDesktopRunMedia reaches s.mu through botRuntimeClosed, and the
+	// ledger order is s.mu before state.mu, so the keep runs before state.mu
+	// is taken. Refill only runs when the reply carries no media yet, so the
+	// kept bytes are exactly what the run view returned.
+	keepImages := replyImages(view.Message.Attachments)
+	keepFiles := replyFiles(view.Message.Attachments)
+	if len(keepImages) > 0 || len(keepFiles) > 0 {
+		if err := s.keepDesktopRunMedia(tenantID, userID, state.botID, runID, keepImages, keepFiles); err != nil {
+			log.Printf("[desktop-run-media] keep run=%s: %v", runID, err)
+		}
+	}
 	state.mu.Lock()
 	defer state.mu.Unlock()
 	state.mediaFetched = true
 	persist := false
-	if images := replyImages(view.Message.Attachments); len(images) > 0 && len(state.reply.Images) == 0 {
-		state.reply.Images = images
+	if len(keepImages) > 0 && len(state.reply.Images) == 0 {
+		state.reply.Images = keepImages
 	}
-	if files := replyFiles(view.Message.Attachments); len(files) > 0 && len(state.reply.Files) == 0 {
-		state.reply.Files = files
-	}
-	if len(state.reply.Images) > 0 || len(state.reply.Files) > 0 {
-		if err := s.keepDesktopRunMedia(tenantID, userID, state.botID, runID, state.reply.Images, state.reply.Files); err != nil {
-			log.Printf("[desktop-run-media] keep run=%s: %v", runID, err)
-		}
+	if len(keepFiles) > 0 && len(state.reply.Files) == 0 {
+		state.reply.Files = keepFiles
 	}
 	if strings.TrimSpace(state.reply.Text) == "" {
 		if text := strings.TrimSpace(view.Message.Content); text != "" {

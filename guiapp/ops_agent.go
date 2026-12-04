@@ -305,7 +305,7 @@ func opsAgentVerdict(resp *IMAgentResponse, marker string) string {
 }
 
 var (
-	opsScrubSecret   = regexp.MustCompile(`(?i)(password|DESKTOPD_TOKEN|MACLAW_ADMIN_SECRET|MACLAW_TOKEN_SECRET|MACLAW_DESKTOP_API_TOKEN|hub_token|hub_secret|node_secret|srv_admin_secret|desktopd_key|BOTNODE_ENROLL_CODE|ENROLL_CODE|authorization|密码|注册码)\s*[:=：]\s*(?:"[^"]*"|'[^']*'|Bearer\s+\S+|\S+)`)
+	opsScrubSecret   = regexp.MustCompile(`(?i)(password|DESKTOPD_TOKEN|MACLAW_ADMIN_SECRET|MACLAW_ADMIN_SETUP_TOKEN|MACLAW_TOKEN_SECRET|MACLAW_DESKTOP_API_TOKEN|hub_token|hub_secret|node_secret|srv_admin_secret|desktopd_key|BOTNODE_ENROLL_CODE|ENROLL_CODE|authorization|密码|注册码)\s*[:=：]\s*(?:"[^"]*"|'[^']*'|Bearer\s+\S+|\S+)`)
 	opsScrubBearer   = regexp.MustCompile(`(?i)Bearer\s+\S+`)
 	opsScrubUserinfo = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)[^\s/@:]+:[^\s/@]+@`)
 	opsScrubBlob     = regexp.MustCompile(`[A-Za-z0-9+/]{40,}={0,2}`)

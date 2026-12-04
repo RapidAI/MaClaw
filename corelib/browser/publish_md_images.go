@@ -17,8 +17,10 @@ import (
 )
 
 var (
-	mdImageLinkRe = regexp.MustCompile(`!\[[^\]\n]*\]\((https?://[^)\s]+)`)
-	mdImageTagRe  = regexp.MustCompile(`(?i)<img[^>]+src=["'](https?://[^"']+)`)
+	mdImageLinkRe     = regexp.MustCompile(`!\[[^\]\n]*\]\((https?://[^)\s]+)`)
+	mdImageTagRe      = regexp.MustCompile(`(?i)<img[^>]+src=["'](https?://[^"']+)`)
+	mdImageLinkFullRe = regexp.MustCompile(`!\[[^\]\n]*\]\((https?://[^)\s]+)[^)\n]*\)`)
+	mdImageTagFullRe  = regexp.MustCompile(`(?i)<img[^>]+src=["'](https?://[^"']+)["'][^>]*>`)
 )
 
 // markdownImageURLs: the remote picture URLs a markdown text links, in
@@ -35,6 +37,72 @@ func markdownImageURLs(text string) []string {
 		}
 	}
 	return out
+}
+
+func markdownImageRefCount(text string) int {
+	return len(mdImageLinkFullRe.FindAllString(text, -1)) + len(mdImageTagFullRe.FindAllString(text, -1))
+}
+
+// markdownNormalizeImageLinks keeps the first want distinct picture links
+// (each once) and removes later duplicates/extras. A retry may leave the
+// upload on the site, but the markdown source must not carry the same
+// picture twice into readback or submit.
+func markdownNormalizeImageLinks(text string, want int) string {
+	if want < 0 {
+		want = 0
+	}
+	keep := map[string]bool{}
+	for _, u := range markdownImageURLs(text) {
+		if len(keep) >= want {
+			break
+		}
+		keep[u] = true
+	}
+	used := map[string]bool{}
+	replace := func(re *regexp.Regexp, s string) string {
+		return re.ReplaceAllStringFunc(s, func(token string) string {
+			m := re.FindStringSubmatch(token)
+			if len(m) < 2 {
+				return ""
+			}
+			u := m[1]
+			if keep[u] && !used[u] {
+				used[u] = true
+				return token
+			}
+			return ""
+		})
+	}
+	text = replace(mdImageLinkFullRe, text)
+	text = replace(mdImageTagFullRe, text)
+	blankRun := regexp.MustCompile(`\n[ \t]*\n[ \t]*\n+`)
+	return strings.TrimSpace(blankRun.ReplaceAllString(text, "\n\n"))
+}
+
+// markdownReusePlan treats picture links already in this draft as the first
+// pictures of the plan. Only the missing tail is uploaded again.
+func markdownReusePlan(existing []string, files int) (links []string, startAt int, done bool) {
+	if len(existing) > files {
+		existing = existing[:files]
+	}
+	links = append([]string(nil), existing...)
+	return links, len(links), len(links) == files
+}
+
+func markdownAppendLinks(text string, links []string) string {
+	text = strings.TrimRight(text, " \t\r\n")
+	for _, u := range links {
+		text += "\n\n![](" + u + ")"
+	}
+	return text + "\n"
+}
+
+func (p *publishRun) markdownPicturePlanCount() int {
+	files := len(p.spec.Files)
+	if p.spec.TrialPictures > 0 && p.spec.TrialPictures < files {
+		files = p.spec.TrialPictures
+	}
+	return files
 }
 
 // publishPasteImageFn pastes picker file k; an SVG is drawn to a PNG first
@@ -80,6 +148,35 @@ const mdPictureWait = 30 * time.Second
 func (p *publishRun) mdText(obj string) string {
 	v, _ := p.call(obj, readValueFn)
 	return v
+}
+
+// setMarkdownTextAPI replaces the markdown document through the editor's
+// own API. It is used only to reconcile duplicate picture links after a
+// retry; when the editor has no such API the publish stops instead of
+// submitting a duplicated draft.
+func (p *publishRun) setMarkdownTextAPI(obj, text string) error {
+	v, err := p.send("Runtime.callFunctionOn", map[string]interface{}{"objectId": obj, "functionDeclaration": publishMarkdownAPIFn, "arguments": []map[string]interface{}{{"value": text}}, "returnByValue": true})
+	if err != nil {
+		return err
+	}
+	if !strings.Contains(string(v), "set") {
+		return fmt.Errorf("the markdown editor exposes no document API")
+	}
+	time.Sleep(300 * time.Millisecond)
+	return nil
+}
+
+// insertMarkdownLink appends an uploaded picture's URL when the site stored
+// the bytes but the editor failed to insert its own markdown link.
+func (p *publishRun) insertMarkdownLink(obj, url string) error {
+	text := strings.TrimRight(p.mdText(obj), " \t\r\n") + "\n\n![](" + url + ")\n"
+	if err := p.setMarkdownTextAPI(obj, text); err != nil {
+		return err
+	}
+	if got := p.mdText(obj); !strings.Contains(got, url) {
+		return fmt.Errorf("the uploaded picture link did not stay in the editor")
+	}
+	return nil
 }
 
 // quietUploads waits for the page's writes (uploads, autosave) to settle.
@@ -191,6 +288,22 @@ func (p *publishRun) waitMarkdownLink(obj string, k int, known map[string]bool, 
 			}
 		}
 		if len(fresh) == 0 {
+			// The upload can be stored while the editor fails to insert its
+			// link. After a short grace period, use the URL from the site's
+			// upload answer and insert that link deterministically instead of
+			// pasting the same picture again.
+			if ok > 0 && time.Since(t0) > 5*time.Second {
+				for _, u := range p.net.uploadImageURLsSince(t0) {
+					if known[u] {
+						continue
+					}
+					if err := p.insertMarkdownLink(obj, u); err != nil {
+						return "", fmt.Errorf("the site stored picture %d but the editor did not insert its link, and the link could not be added (%v)", k+1, err)
+					}
+					known[u] = true
+					return u, nil
+				}
+			}
 			continue
 		}
 		// The link is in; let the upload and the editor's save finish
@@ -214,10 +327,7 @@ func (p *publishRun) pasteImagesMarkdown(obj string) (string, error) {
 	if _, err := p.loadPicker(); err != nil {
 		return "", err
 	}
-	files := len(p.spec.Files)
-	if p.spec.TrialPictures > 0 && p.spec.TrialPictures < files {
-		files = p.spec.TrialPictures
-	}
+	files := p.markdownPicturePlanCount()
 	p.rep.fact("pictures_wanted", float64(files))
 	p.rep.fact("regression", 0)
 	// The editor's own picture input inserts at the editor's caret, which
@@ -231,12 +341,52 @@ func (p *publishRun) pasteImagesMarkdown(obj string) (string, error) {
 			p.spec.InsertSettle = mdDefaultSettle
 		}
 	}
+	// A retry can reopen a draft that already holds some or all of the
+	// article's picture links. Reuse those links as the head of the plan and
+	// upload only the missing tail; never paste the whole plan into the draft
+	// again. First collapse duplicate/extra references left by an earlier
+	// interrupted attempt, otherwise readback would rightly reject n > want.
+	text := p.mdText(obj)
+	if len(p.mdCarryLinks) > 0 {
+		// fillMarkdown necessarily rewrites the markdown source without
+		// picture links. Restore the remote links the same draft already
+		// owned (they append at the end in this pipeline), then only the
+		// missing tail is uploaded.
+		current := map[string]bool{}
+		for _, u := range markdownImageURLs(text) {
+			current[u] = true
+		}
+		var restore []string
+		for _, u := range p.mdCarryLinks {
+			if len(markdownImageURLs(text))+len(restore) >= files {
+				break
+			}
+			if !current[u] {
+				restore = append(restore, u)
+			}
+		}
+		if len(restore) > 0 {
+			// Without a document API the fallback is to upload the plan
+			// again after the rewrite; that wastes uploads but never
+			// duplicates a visible picture in the rewritten draft.
+			if err := p.setMarkdownTextAPI(obj, markdownAppendLinks(text, restore)); err == nil {
+				text = p.mdText(obj)
+			}
+		}
+	}
+	if markdownImageRefCount(text) > len(markdownImageURLs(text)) || len(markdownImageURLs(text)) > files {
+		cleaned := markdownNormalizeImageLinks(text, files)
+		if err := p.setMarkdownTextAPI(obj, cleaned); err != nil {
+			return "", fmt.Errorf("the draft carries duplicate/extra picture links from an earlier attempt and they could not be reconciled (%v); nothing was submitted", err)
+		}
+		text = p.mdText(obj)
+	}
+	existing := markdownImageURLs(text)
 	known := map[string]bool{}
-	for _, u := range markdownImageURLs(p.mdText(obj)) {
+	for _, u := range existing {
 		known[u] = true
 	}
-	start := len(known)
-	var links []string
+	links, startAt, alreadyComplete := markdownReusePlan(existing, files)
 	var notes []string
 	kept := func() {
 		text := p.mdText(obj)
@@ -248,7 +398,12 @@ func (p *publishRun) pasteImagesMarkdown(obj string) (string, error) {
 		}
 		p.rep.fact("pictures_kept", float64(n))
 	}
-	for k := 0; k < files; k++ {
+	if alreadyComplete {
+		p.mdLinks = links
+		p.rep.fact("pictures_kept", float64(files))
+		return fmt.Sprintf("the draft already holds all %d planned picture link(s); none were pasted again", files), nil
+	}
+	for k := startAt; k < files; k++ {
 		p.quietUploads(15 * time.Second)
 		u, err := p.pasteOneMarkdown(obj, k, known, links)
 		var lost errPictureLost
@@ -270,7 +425,14 @@ func (p *publishRun) pasteImagesMarkdown(obj string) (string, error) {
 		}
 		links = append(links, u)
 	}
-	text := p.mdText(obj)
+	text = p.mdText(obj)
+	if markdownImageRefCount(text) > files || len(markdownImageURLs(text)) > files {
+		cleaned := markdownNormalizeImageLinks(text, files)
+		if err := p.setMarkdownTextAPI(obj, cleaned); err != nil {
+			return "", fmt.Errorf("the editor holds duplicate/extra picture links after upload and they could not be reconciled (%v); nothing was submitted", err)
+		}
+		text = p.mdText(obj)
+	}
 	have := 0
 	for _, u := range links {
 		if strings.Contains(text, u) {
@@ -283,7 +445,7 @@ func (p *publishRun) pasteImagesMarkdown(obj string) (string, error) {
 		return "", fmt.Errorf("after pasting, the editor keeps %d of the %d picture link(s); nothing was submitted", have, files)
 	}
 	p.mdLinks = links
-	out := fmt.Sprintf("pasted %d picture(s) one at a time; each has its own stored link (links %d->%d)", len(links), start, len(markdownImageURLs(text)))
+	out := fmt.Sprintf("pasted %d new picture(s) one at a time; reused %d already in the draft; each has its own stored link (links %d->%d)", files-startAt, startAt, startAt, len(markdownImageURLs(text)))
 	if p.mdViaInput > 0 {
 		out += fmt.Sprintf("; %d through the editor's picture input", p.mdViaInput)
 	}

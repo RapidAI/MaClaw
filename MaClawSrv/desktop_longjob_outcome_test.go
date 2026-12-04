@@ -400,3 +400,343 @@ func TestWatchFollowUsesTheLauncherFinishAfterReceiptCleanup(t *testing.T) {
 		}
 	}
 }
+
+func longJobSQLiteService(t *testing.T) (*agentservice.Service, *agentservice.SQLiteStore, agentservice.Principal, *agentservice.Instance, *agentservice.Session) {
+	t.Helper()
+	store, err := agentservice.NewSQLiteStore(filepath.Join(t.TempDir(), "service.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := agentservice.NewService(agentservice.Config{DataRoot: t.TempDir(), TokenSecret: "test-token-secret-0123456789012345"}, store, agentservice.EchoExecutor{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = svc.Close() })
+	ctx := context.Background()
+	tenant, err := svc.CreateTenant(ctx, agentservice.CreateTenantInput{Name: "tenant"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	user, err := svc.CreateUser(ctx, agentservice.CreateUserInput{TenantID: tenant.ID, Name: "user"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := agentservice.Principal{TenantID: tenant.ID, UserID: user.ID}
+	if _, err := svc.UpdateUserConfig(ctx, p, corelib.AppConfig{MaclawLLMUrl: "https://llm.example/v1", MaclawLLMKey: "key", MaclawLLMModel: "model"}); err != nil {
+		t.Fatal(err)
+	}
+	inst, err := svc.CreateInstance(ctx, p, agentservice.CreateInstanceInput{Name: "bot"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, err := svc.CreateSession(ctx, p, inst.ID, agentservice.CreateSessionInput{Title: "s"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return svc, store, p, inst, sess
+}
+
+func longJobWaitingExternalCommitment(t *testing.T, store *agentservice.SQLiteStore, p agentservice.Principal, sessionID, sourceRun string) agentservice.Commitment {
+	t.Helper()
+	ctx := context.Background()
+	c, ok, err := store.CreateCommitmentIdempotent(ctx, agentservice.CreateCommitmentInput{
+		MessageID: "msg-" + sourceRun, TenantID: p.TenantID, UserID: p.UserID, BotID: "bot", SessionID: sessionID,
+		Request: "运行后台任务并在结束后汇报",
+	})
+	if err != nil || !ok {
+		t.Fatalf("create commitment ok=%v err=%v", ok, err)
+	}
+	epoch, err := store.BeginExecution(ctx, c.ID, sourceRun, "maclawsrv", "worker", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err := store.ActiveLeaseForRun(ctx, sourceRun)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.FinishExecutionLeaseWithVerificationInput(ctx, lease.LeaseID, epoch, string(agentservice.RunStatusSucceeded), agentservice.TaskOutcomeRunning, "", agentservice.CommitmentVerificationInput{}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.GetCommitment(ctx, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+func TestLongJobOutcomeRunAttachesToSourceCommitment(t *testing.T) {
+	d100Env(t)
+	svc, store, p, inst, sess := longJobSQLiteService(t)
+	prevSvc := desktopLongJobService
+	t.Cleanup(func() { desktopLongJobService = prevSvc })
+	desktopLongJobService = svc
+	sourceRun := "run_source_longjob"
+	c := longJobWaitingExternalCommitment(t, store, p, sess.ID, sourceRun)
+	j := &desktopLongJob{
+		ID: "job_outcome_attach", InstanceID: inst.ID, SessionID: sess.ID, BotID: "bot", SourceRun: sourceRun,
+		PrincipalTenant: p.TenantID, PrincipalUser: p.UserID, Status: "done", Started: time.Now().Add(-time.Hour),
+	}
+	runID, err := desktopLongJobOutcomeSendDefault(context.Background(), j, "summarize the finished job")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err := store.LatestLeaseForRun(context.Background(), runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lease.CommitmentID != c.ID {
+		t.Fatalf("outcome lease commitment=%s want %s", lease.CommitmentID, c.ID)
+	}
+	run, err := store.GetRun(p.TenantID, p.UserID, inst.ID, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Metadata["long_job_id"] != j.ID || run.Metadata["long_job_outcome"] == "" || run.Metadata["source_run_id"] != sourceRun || run.Metadata["commitment_id"] != c.ID {
+		t.Fatalf("outcome run metadata=%#v", run.Metadata)
+	}
+}
+
+func TestLongJobRecordOutcomeStillRunsWhenCommitmentWaits(t *testing.T) {
+	d100Env(t)
+	svc, store, p, inst, sess := longJobSQLiteService(t)
+	prevSvc := desktopLongJobService
+	t.Cleanup(func() { desktopLongJobService = prevSvc })
+	desktopLongJobService = svc
+	sourceRun := "run_source_record"
+	longJobWaitingExternalCommitment(t, store, p, sess.ID, sourceRun)
+	var sends int
+	prevSend := desktopLongJobOutcomeSend
+	t.Cleanup(func() { desktopLongJobOutcomeSend = prevSend })
+	desktopLongJobOutcomeSend = func(_ context.Context, _ *desktopLongJob, prompt string) (string, error) {
+		sends++
+		return "run_record_outcome", nil
+	}
+	j := &desktopLongJob{
+		ID: "job_record_waiting", InstanceID: inst.ID, SessionID: sess.ID, BotID: "bot", SourceRun: sourceRun,
+		PrincipalTenant: p.TenantID, PrincipalUser: p.UserID, Status: "done", OutcomeState: "record", Started: time.Now().Add(-time.Hour),
+	}
+	if err := desktopLongJobSave(j); err != nil {
+		t.Fatal(err)
+	}
+	if err := desktopLongJobScheduleOutcome(context.Background(), j); err != nil {
+		t.Fatal(err)
+	}
+	if sends != 1 {
+		t.Fatalf("record outcome sends=%d", sends)
+	}
+}
+
+func TestLongJobOutcomeStaleSentMarkReopensSummaryEdge(t *testing.T) {
+	d100Env(t)
+	var sends int
+	prevSend := desktopLongJobOutcomeSend
+	t.Cleanup(func() { desktopLongJobOutcomeSend = prevSend })
+	desktopLongJobOutcomeSend = func(_ context.Context, _ *desktopLongJob, _ string) (string, error) {
+		sends++
+		return "run_revived_outcome", nil
+	}
+	stale := &desktopLongJob{
+		ID: "job_stale_sent", InstanceID: "inst", SessionID: "sess-stale", Status: "done",
+		OutcomeState: "sent", LastPoll: time.Now().Add(-11 * time.Minute), Started: time.Now().Add(-time.Hour),
+	}
+	if err := desktopLongJobSave(stale); err != nil {
+		t.Fatal(err)
+	}
+	if err := desktopLongJobScheduleOutcome(context.Background(), stale); err != nil {
+		t.Fatal(err)
+	}
+	if sends != 1 {
+		t.Fatalf("stale sends=%d", sends)
+	}
+	if got := desktopLongJobGet(stale.ID); got.OutcomeRun != "run_revived_outcome" {
+		t.Fatalf("stale outcome %+v", got)
+	}
+
+	fresh := &desktopLongJob{
+		ID: "job_fresh_sent", InstanceID: "inst", SessionID: "sess-fresh", Status: "done",
+		OutcomeState: "sent", LastPoll: time.Now(), Started: time.Now().Add(-time.Hour),
+	}
+	if err := desktopLongJobSave(fresh); err != nil {
+		t.Fatal(err)
+	}
+	if err := desktopLongJobScheduleOutcome(context.Background(), fresh); err != nil {
+		t.Fatal(err)
+	}
+	if sends != 1 {
+		t.Fatalf("fresh send was duplicated: %d", sends)
+	}
+}
+
+func TestLongJobOutcomeAdoptsRunWhenOutcomeIDWasLost(t *testing.T) {
+	d100Env(t)
+	svc, store, p, inst, sess := longJobSQLiteService(t)
+	prevSvc := desktopLongJobService
+	t.Cleanup(func() { desktopLongJobService = prevSvc })
+	desktopLongJobService = svc
+	j := &desktopLongJob{
+		ID: "job_lost_outcome_id", InstanceID: inst.ID, SessionID: sess.ID, Status: "done",
+		PrincipalTenant: p.TenantID, PrincipalUser: p.UserID,
+		OutcomeState: "sent", LastPoll: time.Now(), Started: time.Now().Add(-time.Hour),
+	}
+	if err := store.SaveRun(agentservice.Run{
+		ID: "run_already_admitted_outcome", TenantID: p.TenantID, UserID: p.UserID, InstanceID: inst.ID, SessionID: sess.ID,
+		Status: agentservice.RunStatusRunning, StartedAt: time.Now().Add(-time.Minute),
+		Metadata: map[string]string{"long_job_id": j.ID, "long_job_outcome": desktopLongJobGoalKey(j)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := desktopLongJobSave(j); err != nil {
+		t.Fatal(err)
+	}
+	var sends int
+	prevSend := desktopLongJobOutcomeSend
+	t.Cleanup(func() { desktopLongJobOutcomeSend = prevSend })
+	desktopLongJobOutcomeSend = func(_ context.Context, _ *desktopLongJob, _ string) (string, error) {
+		sends++
+		return "run_duplicate", nil
+	}
+	if err := desktopLongJobScheduleOutcome(context.Background(), j); err != nil {
+		t.Fatal(err)
+	}
+	if sends != 0 {
+		t.Fatalf("duplicate outcome sends=%d", sends)
+	}
+	if got := desktopLongJobGet(j.ID); got.OutcomeRun != "run_already_admitted_outcome" {
+		t.Fatalf("outcome %+v", got)
+	}
+}
+
+func TestLongJobTerminalReconcileReopensStaleSentOutcome(t *testing.T) {
+	d100Env(t)
+	svc, store, p, inst, sess := longJobSQLiteService(t)
+	prevSvc := desktopLongJobService
+	t.Cleanup(func() { desktopLongJobService = prevSvc })
+	desktopLongJobService = svc
+	sourceRun := "run_source_stale_sent"
+	c := longJobWaitingExternalCommitment(t, store, p, sess.ID, sourceRun)
+	var sends int
+	prevSend := desktopLongJobOutcomeSend
+	t.Cleanup(func() { desktopLongJobOutcomeSend = prevSend })
+	desktopLongJobOutcomeSend = func(_ context.Context, _ *desktopLongJob, _ string) (string, error) {
+		sends++
+		return "run_reconciled_outcome", nil
+	}
+	j := &desktopLongJob{
+		ID: "job_reconcile_stale_sent", InstanceID: inst.ID, SessionID: sess.ID, SourceRun: sourceRun,
+		PrincipalTenant: p.TenantID, PrincipalUser: p.UserID, Status: "done", OutcomeState: "sent",
+		LastPoll: time.Now().Add(-11 * time.Minute), Started: time.Now().Add(-time.Hour),
+	}
+	if err := desktopLongJobSave(j); err != nil {
+		t.Fatal(err)
+	}
+	if err := desktopLongJobReconcileWaitingCommitment(context.Background(), svc, c, j, sourceRun); err != nil {
+		t.Fatal(err)
+	}
+	if sends != 1 {
+		t.Fatalf("sends=%d", sends)
+	}
+	if got := desktopLongJobGet(j.ID); got.OutcomeRun != "run_reconciled_outcome" {
+		t.Fatalf("outcome %+v", got)
+	}
+}
+
+func TestLongJobWakeupFallsBackToDurableExternalJobEvent(t *testing.T) {
+	d100Env(t)
+	svc, store, p, inst, sess := longJobSQLiteService(t)
+	prevSvc := desktopLongJobService
+	t.Cleanup(func() { desktopLongJobService = prevSvc })
+	bindDesktopLongJobService(svc)
+	sourceRun := "run_source_legacy_wakeup"
+	c := longJobWaitingExternalCommitment(t, store, p, sess.ID, sourceRun)
+	finished := time.Now().UTC()
+	outcomeRun := agentservice.Run{
+		ID: "run_legacy_payload_outcome", TenantID: p.TenantID, UserID: p.UserID, InstanceID: inst.ID, SessionID: sess.ID,
+		Status: agentservice.RunStatusSucceeded, StartedAt: finished.Add(-time.Minute), CompletedAt: &finished,
+		Metadata: map[string]string{agentservice.TaskOutcomeKey: agentservice.TaskOutcomeDone},
+	}
+	if err := store.SaveRun(outcomeRun); err != nil {
+		t.Fatal(err)
+	}
+	j := &desktopLongJob{
+		ID: "job_legacy_payload", InstanceID: inst.ID, SessionID: sess.ID, SourceRun: sourceRun,
+		PrincipalTenant: p.TenantID, PrincipalUser: p.UserID, Status: "done", ReportedStatus: "done",
+		OutcomeState: "sent", OutcomeRun: outcomeRun.ID,
+	}
+	if err := desktopLongJobSave(j); err != nil {
+		t.Fatal(err)
+	}
+	payload := `{"job_id":"` + j.ID + `","run_id":"` + sourceRun + `","command_kind":"longjob"}`
+	if err := store.AppendCommitmentEvent(context.Background(), c.ID, "external_job_started", "maclawsrv", payload); err != nil {
+		t.Fatal(err)
+	}
+	handler := svc.CommitmentWakeupHandler
+	if handler == nil {
+		t.Fatal("commitment wakeup handler is not bound")
+	}
+	// A pre-repair wakeup may lack the job identity. The durable event still has
+	// it, so this must reconcile the job rather than closing the duty as dead.
+	if err := handler(context.Background(), c, agentservice.Wakeup{ID: "wake-legacy", CommitmentID: c.ID, Reason: "external_job", Payload: `{}`}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.GetCommitment(context.Background(), c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != agentservice.CommitmentStatusCompleted {
+		t.Fatalf("commitment=%#v", got)
+	}
+}
+
+func TestLongJobTerminalReconcileClosesWhenOutcomeEnvironmentGone(t *testing.T) {
+	d100Env(t)
+	svc, store, p, _, sess := longJobSQLiteService(t)
+	prevSvc := desktopLongJobService
+	t.Cleanup(func() { desktopLongJobService = prevSvc })
+	desktopLongJobService = svc
+	sourceRun := "run_source_owner_gone"
+	c := longJobWaitingExternalCommitment(t, store, p, sess.ID, sourceRun)
+	j := &desktopLongJob{
+		ID: "job_owner_gone", InstanceID: "inst_deleted", SessionID: sess.ID, SourceRun: sourceRun,
+		PrincipalTenant: p.TenantID, PrincipalUser: p.UserID, Status: "done", Started: time.Now().Add(-time.Hour),
+	}
+	if err := desktopLongJobReconcileWaitingCommitment(context.Background(), svc, c, j, sourceRun); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.GetCommitment(context.Background(), c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != agentservice.CommitmentStatusClosed || got.CloseReason != "failed_unrecoverable" {
+		t.Fatalf("commitment=%#v", got)
+	}
+	if !strings.Contains(got.Blocker, "执行环境已经删除") {
+		t.Fatalf("blocker=%q", got.Blocker)
+	}
+}
+
+func TestLongJobTerminalReconcileAdoptsFinishedOutcomeRun(t *testing.T) {
+	d100Env(t)
+	svc, store, p, inst, sess := longJobSQLiteService(t)
+	sourceRun := "run_source_adopt"
+	c := longJobWaitingExternalCommitment(t, store, p, sess.ID, sourceRun)
+	finished := time.Now().UTC()
+	outcomeRun := agentservice.Run{
+		ID: "run_finished_outcome", TenantID: p.TenantID, UserID: p.UserID, InstanceID: inst.ID, SessionID: sess.ID,
+		Status: agentservice.RunStatusSucceeded, StartedAt: finished.Add(-time.Minute), CompletedAt: &finished,
+		Metadata: map[string]string{agentservice.TaskOutcomeKey: agentservice.TaskOutcomeDone},
+	}
+	if err := store.SaveRun(outcomeRun); err != nil {
+		t.Fatal(err)
+	}
+	j := &desktopLongJob{ID: "job_adopt", InstanceID: inst.ID, SessionID: sess.ID, SourceRun: sourceRun, Status: "done", OutcomeState: "sent", OutcomeRun: outcomeRun.ID}
+	if err := desktopLongJobReconcileWaitingCommitment(context.Background(), svc, c, j, sourceRun); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.GetCommitment(context.Background(), c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != agentservice.CommitmentStatusCompleted {
+		t.Fatalf("commitment=%#v", got)
+	}
+}

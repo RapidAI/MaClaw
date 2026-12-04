@@ -959,10 +959,13 @@ button{white-space:nowrap}
 /* In-flight controls (enable/sync can wait on the mirror fetch for tens of seconds). */
 #tab-onlinehelp .is-busy{opacity:.62;cursor:progress}
 /* The sync button spins while its POST runs or the poll waits out the fetch.
-   overview-spin is defined with the other motion-safe keyframes above. */
+   oh-sync-spin is defined unconditionally (not inside the no-preference
+   block) because this spinner is essential progress feedback: with
+   "Animation effects" off, the old reduce rule hid it and the button looked
+   idle while a multi-minute clone was still running. */
+@keyframes oh-sync-spin{to{transform:rotate(360deg)}}
 #tab-onlinehelp #onlineHelpSync.is-busy{position:relative;padding-right:36px}
-#tab-onlinehelp #onlineHelpSync.is-busy::after{content:"";position:absolute;right:13px;top:50%;margin-top:-8px;width:16px;height:16px;border:2px solid rgba(37,99,235,.3);border-top-color:#2563eb;border-radius:50%;animation:overview-spin .7s linear infinite}
-@media (prefers-reduced-motion:reduce){#tab-onlinehelp #onlineHelpSync.is-busy::after{display:none}}
+#tab-onlinehelp #onlineHelpSync.is-busy::after{content:"";position:absolute;right:13px;top:50%;margin-top:-8px;width:16px;height:16px;border:2px solid rgba(37,99,235,.3);border-top-color:#2563eb;border-radius:50%;animation:oh-sync-spin .7s linear infinite}
 #tab-onlinehelp input,#tab-onlinehelp select{height:36px;font-size:13px}
 #tab-onlinehelp textarea{font-size:12.5px;line-height:1.6;resize:vertical}
 

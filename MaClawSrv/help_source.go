@@ -47,8 +47,44 @@ var (
 	errHelpScheduleNotArmed = errors.New("schedule is not armed")
 	errHelpSyncNeverStarted = errors.New("sync never started")
 	helpPutSyncWait         = 10 * time.Second
-	helpSyncDetachTimeout   = 30 * time.Minute
+	// 60min has to fit a slow first clone plus its retries (300MB can take
+	// tens of minutes on a thin link). The tenant lock is released while git
+	// runs, so a long ceiling blocks nothing but the sync itself.
+	helpSyncDetachTimeout = 60 * time.Minute
+	// helpGitAttempts bounds a clone/fetch retried after a transient network
+	// failure (the mirror of the product repository is a ~300MB download, and
+	// "RPC failed; curl 18 ... early EOF" is a mid-transfer drop, not a bad
+	// command).
+	helpGitAttempts = 3
+	// helpMirrorSparseExclude is left out of the mirror work tree. The product
+	// repository commits every build output under build/ (~1.7GB of binaries);
+	// a help mirror answers from source and never reads them, while a full
+	// clone that size is what keeps dying mid-transfer on flaky links.
+	helpMirrorSparseExclude = "build"
 )
+
+// helpGitRetryDelay is the pause before attempt N (1-based). A var so tests
+// do not sleep through the backoff.
+var helpGitRetryDelay = func(attempt int) time.Duration {
+	if attempt <= 1 {
+		return 2 * time.Second
+	}
+	return 5 * time.Second
+}
+
+// helpGitNetworkConfigs tunes the HTTP transport for large mirror transfers
+// over unstable links. HTTP/1.1 sidesteps the HTTP/2 stream resets some
+// proxies inject into GitHub transfers, and the low-speed abort turns a
+// silently hung connection into a retryable failure instead of burning the
+// whole sync ceiling. Non-HTTP transports ignore these keys. The returned
+// slice is always fresh, so callers may append to it.
+func helpGitNetworkConfigs() []string {
+	return []string{
+		"-c", "http.version=HTTP/1.1",
+		"-c", "http.lowSpeedLimit=1024",
+		"-c", "http.lowSpeedTime=60",
+	}
+}
 
 type helpNeverStartedError struct{ msg string }
 
@@ -547,6 +583,38 @@ type helpCloneStage struct {
 }
 
 func stageHelpClone(ctx context.Context, mirror, tokenPath, gitURL, branch, token, askpass string) (*helpCloneStage, error) {
+	// A partial, sparse clone keeps the ~1.7GB build/ binaries out of the
+	// transfer. An old git (or a remote without filter support) rejects the
+	// flags: fall back to a plain shallow clone and keep the old behaviour.
+	// A failure later in the pipeline (e.g. the sparse expansion fetching
+	// blobs) is an ordinary error and must retry the partial clone, not
+	// trigger a multi-GB full one.
+	partial := true
+	var lastErr error
+	for attempt := 0; attempt < helpGitAttempts; attempt++ {
+		if attempt > 0 {
+			if !helpWaitGitRetry(ctx, attempt) {
+				return nil, lastErr
+			}
+		}
+		stage, err := stageHelpCloneOnce(ctx, mirror, tokenPath, gitURL, branch, token, askpass, partial)
+		if err == nil {
+			return stage, nil
+		}
+		lastErr = err
+		if partial && helpCloneNeedsFullFallback(err) {
+			partial = false
+			attempt--
+			continue
+		}
+		if ctx.Err() != nil || !helpGitRetryable(err) {
+			break
+		}
+	}
+	return nil, lastErr
+}
+
+func stageHelpCloneOnce(ctx context.Context, mirror, tokenPath, gitURL, branch, token, askpass string, partial bool) (*helpCloneStage, error) {
 	// Stage the clone in a short directory, then swap the work tree onto
 	// help-source. Git for Windows rejects a GIT_DIR longer than PATH_MAX-40
 	// (~220 bytes). A normal "<runtime>/help-source/.git" crosses that, so
@@ -558,7 +626,11 @@ func stageHelpClone(ctx context.Context, mirror, tokenPath, gitURL, branch, toke
 		return nil, err
 	}
 	stage := &helpCloneStage{incoming: incoming, mirror: mirror}
-	args := []string{"clone", "--depth", "1", "--single-branch", "--branch", branch}
+	// --no-tags keeps the shallow clone to the one branch.
+	args := append(helpGitNetworkConfigs(), "clone", "--depth", "1", "--single-branch", "--branch", branch, "--no-tags")
+	if partial {
+		args = append(args, "--filter=blob:none", "--sparse")
+	}
 	if helpMirrorGitDirTooLong(mirror) {
 		external, extErr := helpExternalGitDir(mirror)
 		if extErr != nil {
@@ -574,7 +646,91 @@ func stageHelpClone(ctx context.Context, mirror, tokenPath, gitURL, branch, toke
 		stage.drop()
 		return nil, err
 	}
+	if partial {
+		if err := applyHelpMirrorSparse(ctx, incoming, tokenPath, token, askpass); err != nil {
+			stage.drop()
+			return nil, err
+		}
+	}
 	return stage, nil
+}
+
+// applyHelpMirrorSparse expands the sparse checkout beyond the root-only
+// default while keeping helpMirrorSparseExclude out of the work tree. The
+// partial clone then fetches only the blobs those paths need. Config is
+// flipped off cone mode before the patterns file is written: --sparse leaves
+// cone=true behind, and cone mode owns (rewrites) that file.
+func applyHelpMirrorSparse(ctx context.Context, dir, tokenPath, token, askpass string) error {
+	gitDir, err := helpGitDir(dir)
+	if err != nil {
+		return err
+	}
+	if _, err := helpGit(ctx, dir, tokenPath, token, askpass, "config", "core.sparseCheckout", "true"); err != nil {
+		return err
+	}
+	if _, err := helpGit(ctx, dir, tokenPath, token, askpass, "config", "core.sparseCheckoutCone", "false"); err != nil {
+		return err
+	}
+	info := filepath.Join(gitDir, "info")
+	if err := os.MkdirAll(info, 0o755); err != nil {
+		return err
+	}
+	patterns := "/*\n!/" + helpMirrorSparseExclude + "/\n"
+	if err := os.WriteFile(filepath.Join(info, "sparse-checkout"), []byte(patterns), 0o644); err != nil {
+		return err
+	}
+	_, err = helpGit(ctx, dir, tokenPath, token, askpass, "read-tree", "-mu", "HEAD")
+	return err
+}
+
+// helpCloneNeedsFullFallback reports a clone that failed only because the
+// remote or the local git cannot do partial clones. Capability rejections
+// always name the offending flag; a network error never does.
+func helpCloneNeedsFullFallback(err error) bool {
+	text := strings.ToLower(err.Error())
+	if !strings.Contains(text, "filter") && !strings.Contains(text, "sparse") {
+		return false
+	}
+	for _, marker := range []string{"not supported", "unsupported", "unknown option", "not recognized", "invalid filter"} {
+		if strings.Contains(text, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// helpGitRetryable rejects failures a retry cannot heal: missing repository,
+// rejected credentials, or a branch that does not exist. HTTP status markers
+// are anchored ("returned error: 403") so a port number like 4031 in a
+// connect error never reads as a permanent rejection.
+func helpGitRetryable(err error) bool {
+	text := strings.ToLower(err.Error())
+	for _, marker := range []string{
+		"repository not found", "not found", "could not read username", "authentication failed",
+		"invalid username or password", "permission denied", "couldn't find remote ref",
+		"terminal prompts disabled", "returned error: 401", "returned error: 403",
+		"401 unauthorized", "403 forbidden", "does not appear to be a git repository",
+	} {
+		if strings.Contains(text, marker) {
+			return false
+		}
+	}
+	return true
+}
+
+func helpWaitGitRetry(ctx context.Context, attempt int) bool {
+	delay := helpGitRetryDelay(attempt)
+	if delay <= 0 {
+		return ctx.Err() == nil
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
 }
 
 func (s *helpCloneStage) drop() {
@@ -667,8 +823,22 @@ func helpFetch(ctx context.Context, mirror, tokenPath, gitURL, branch, token, as
 	if _, err := helpGit(ctx, mirror, tokenPath, token, askpass, "remote", "set-url", "origin", gitURL); err != nil {
 		return err
 	}
-	_, err := helpGit(ctx, mirror, tokenPath, token, askpass, "fetch", "--depth", "1", "origin", branch)
-	return err
+	var lastErr error
+	for attempt := 0; attempt < helpGitAttempts; attempt++ {
+		if attempt > 0 && !helpWaitGitRetry(ctx, attempt) {
+			return lastErr
+		}
+		fetchArgs := append(helpGitNetworkConfigs(), "fetch", "--depth", "1", "--no-tags", "origin", branch)
+		_, err := helpGit(ctx, mirror, tokenPath, token, askpass, fetchArgs...)
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+		if ctx.Err() != nil || !helpGitRetryable(err) {
+			break
+		}
+	}
+	return lastErr
 }
 
 func helpResetPublish(ctx context.Context, mirror, tokenPath, branch, prev, token, askpass string) (string, error) {

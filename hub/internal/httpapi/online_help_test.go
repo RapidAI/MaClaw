@@ -605,7 +605,7 @@ func TestOnlineHelpServiceGroup(t *testing.T) {
 	if view.ServiceGroupID != "system-free" || view.ToolsReady || !view.MaclawsrvReady {
 		t.Fatalf("default view: %+v", view)
 	}
-	if view.GitURL != "https://github.com/nicedoc/maclaw" || view.GitBranch != "main" {
+	if view.GitURL != "https://github.com/RapidAI/MaClaw.git" || view.GitBranch != "main" {
 		t.Fatalf("default git: %+v", view)
 	}
 	assertNoOnlineHelpSecrets(t, get.Body.String())

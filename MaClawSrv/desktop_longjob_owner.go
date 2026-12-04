@@ -34,6 +34,14 @@ func desktopLongJobOwnerConclusion(j *desktopLongJob) (string, bool) {
 	return s, s == "success" || s == "failure"
 }
 
+func desktopLongJobCommitmentStillWaitingExternal(j *desktopLongJob) bool {
+	if j == nil || desktopLongJobService == nil || strings.TrimSpace(j.SourceRun) == "" {
+		return false
+	}
+	c, err := desktopLongJobService.GetCommitmentForRun(context.Background(), j.SourceRun)
+	return err == nil && c.Status == "waiting" && c.WaitReason == "external_job"
+}
+
 // desktopLongJobMaterialChange is a finished job disagreeing with the
 // conclusion the owner already gave the person. Same outcome is not news.
 func desktopLongJobMaterialChange(j *desktopLongJob, conclusion string) bool {
@@ -58,13 +66,18 @@ func desktopLongJobFinishOwned(ctx context.Context, j *desktopLongJob) error {
 	if conclusion, ok := desktopLongJobOwnerConclusion(j); ok {
 		desktopLongJobWriteCompletion(j)
 		desktopLongJobStopWatch(j)
-		if !desktopLongJobMaterialChange(j, conclusion) {
+		waitingCommitment := desktopLongJobCommitmentStillWaitingExternal(j)
+		if !desktopLongJobMaterialChange(j, conclusion) && !waitingCommitment {
 			j.OutcomeState = "record"
 			_ = desktopLongJobSave(j)
 			log.Printf("[desktop-longjob] job=%s owner %s already concluded %s; record only", j.ID, j.SourceRun, conclusion)
 			return nil
 		}
-		log.Printf("[desktop-longjob] job=%s changes the conclusion %s; one follow-up", j.ID, conclusion)
+		if waitingCommitment {
+			log.Printf("[desktop-longjob] job=%s commitment is still waiting; terminal outcome must settle it", j.ID)
+		} else {
+			log.Printf("[desktop-longjob] job=%s changes the conclusion %s; one follow-up", j.ID, conclusion)
+		}
 		j.OutcomeState = ""
 		_ = desktopLongJobSave(j)
 		return desktopLongJobScheduleOutcome(ctx, j)

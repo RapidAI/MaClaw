@@ -18,6 +18,11 @@ func TestStampBotRunIdentityKeepsAGivenLine(t *testing.T) {
 	if marked.Metadata["bot_desktop"] != "none" || marked.Metadata["bot_id"] != "bot_none" {
 		t.Fatalf("desktop mark = %#v", marked.Metadata)
 	}
+	linked := Run{}
+	stampBotRunIdentity(&linked, map[string]string{"long_job_id": "job_1", "long_job_outcome": "goal", "source_run_id": "run_source", "commitment_id": "commitment_1"}, "总结后台任务")
+	if linked.Metadata["long_job_id"] != "job_1" || linked.Metadata["long_job_outcome"] != "goal" || linked.Metadata["source_run_id"] != "run_source" || linked.Metadata["commitment_id"] != "commitment_1" {
+		t.Fatalf("longjob link metadata = %#v", linked.Metadata)
+	}
 	again := run
 	stampBotRunIdentity(&again, map[string]string{"bot_id": "bot_other", "bot_task": "别的任务"}, "别的正文")
 	if again.Metadata["bot_id"] != "bot_4" || again.Metadata["bot_task"] != "北京天气" {

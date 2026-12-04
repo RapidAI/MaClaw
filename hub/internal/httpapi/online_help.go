@@ -21,7 +21,7 @@ const (
 	onlineHelpSettingsKey      = "online_help"
 	onlineHelpGitTokenKey      = "online_help_git_token"
 	onlineHelpCredentialKey    = "online_help_help_credential"
-	onlineHelpDefaultGitURL    = "https://github.com/nicedoc/maclaw"
+	onlineHelpDefaultGitURL    = "https://github.com/RapidAI/MaClaw.git"
 	onlineHelpDefaultGitBranch = "main"
 	onlineHelpDisabledMessage  = "联机帮助已关闭"
 	onlineHelpEmployeeID       = botmgmt.OnlineHelpEmployeeID

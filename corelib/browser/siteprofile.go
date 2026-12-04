@@ -46,6 +46,13 @@ type SiteProfile struct {
 	// when the request names none.
 	Tags     []string `json:"tags,omitempty"`
 	Category string   `json:"category,omitempty"`
+	// PanelRequired names semantic settings fields (tags, summary, ...)
+	// the site's publish front-end requires even when the DOM does not
+	// mark them required.
+	PanelRequired []string `json:"panel_required,omitempty"`
+	// SubmitBodyPatterns mark a publish write when draft and publish share
+	// one endpoint (regexps matched against the request body).
+	SubmitBodyPatterns []string `json:"submit_body_patterns,omitempty"`
 	// EditURL opens a published post for editing; {url} is the post URL.
 	EditURL string `json:"edit_url"`
 	// PostURL builds a post's public URL from an id the list reports ({id});
@@ -188,6 +195,11 @@ func ParseSiteProfile(b []byte) (*SiteProfile, error) {
 	for _, r := range p.EditorRedirects {
 		if _, err := regexp.Compile(r); err != nil {
 			return nil, fmt.Errorf("profile %s editor_redirects: %v", p.ID, err)
+		}
+	}
+	for _, r := range p.SubmitBodyPatterns {
+		if _, err := regexp.Compile(r); err != nil {
+			return nil, fmt.Errorf("profile %s submit_body_patterns: %v", p.ID, err)
 		}
 	}
 	switch p.BodyKind {
@@ -487,6 +499,8 @@ func (p *SiteProfile) Apply(s *PublishSpec) {
 	}
 	str(&s.Category, p.Category)
 	list(&s.Tags, p.Tags)
+	list(&s.PanelRequired, p.PanelRequired)
+	list(&s.SubmitBodyPatterns, p.SubmitBodyPatterns)
 	str(&s.EditURL, p.EditURL)
 	str(&s.TitleSelector, p.TitleSelector)
 	str(&s.BodySelector, p.BodySelector)

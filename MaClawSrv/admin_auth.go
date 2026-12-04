@@ -24,10 +24,12 @@ import (
 )
 
 const (
-	adminBootstrapVersion       = 1
-	adminSessionTokenPrefix     = "mca_"
-	adminSessionDuration        = 12 * time.Hour
-	adminPasswordMinLength      = 10
+	adminBootstrapVersion   = 1
+	adminSessionTokenPrefix = "mca_"
+	adminSessionDuration    = 12 * time.Hour
+	adminPasswordMinLength  = 10
+	// bcrypt.GenerateFromPassword rejects anything longer than 72 bytes.
+	adminPasswordMaxLength      = 72
 	maxAdminSessionsPerUser     = 20
 	adminBootstrapSetupTokenEnv = "MACLAW_ADMIN_SETUP_TOKEN"
 )
@@ -143,6 +145,7 @@ func (s *HTTPServer) handleAdminBootstrapStatus(w http.ResponseWriter, r *http.R
 		"locales":              adminLocaleMetadata(),
 		"password_policy": map[string]any{
 			"min_length":            adminPasswordMinLength,
+			"max_length":            adminPasswordMaxLength,
 			"require_mixed_classes": false,
 		},
 	})
@@ -606,6 +609,9 @@ func validateAdminUsername(username string) error {
 func validateAdminPassword(password string) error {
 	if len(password) < adminPasswordMinLength {
 		return errors.New("password is too short")
+	}
+	if len(password) > adminPasswordMaxLength {
+		return errors.New("password is too long")
 	}
 	return nil
 }

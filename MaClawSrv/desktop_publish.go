@@ -54,6 +54,7 @@ func desktopPublish(scope agentruntime.Scope, session *browser.BrowserAgentSessi
 		TitleSelector:  desktopArg(args, "title_selector"),
 		Body:           desktopArg(args, "body"),
 		BodySelector:   desktopArg(args, "body_selector"),
+		Summary:        desktopArg(args, "summary"),
 		SubmitTexts:    desktopStrList(args, "submit_texts"),
 		ConfirmTexts:   desktopStrList(args, "confirm_texts"),
 		VerifyURL:      desktopArg(args, "verify_url"),

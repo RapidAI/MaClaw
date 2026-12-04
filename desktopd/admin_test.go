@@ -130,6 +130,12 @@ func TestAdminSetupLoginAndTokenLifecycle(t *testing.T) {
 	if code != http.StatusBadRequest {
 		t.Fatalf("short password accepted: %d", code)
 	}
+	// bcrypt refuses more than 72 bytes. That used to pass this check and
+	// come back as 500 from the hash.
+	code, _ = adminJSON(t, srv, client, http.MethodPost, "/admin/api/setup", `{"username":"ops","password":"`+strings.Repeat("a", 73)+`"}`, nil)
+	if code != http.StatusBadRequest {
+		t.Fatalf("password above 72 bytes: %d", code)
+	}
 
 	// Setup creates the account and logs in.
 	code, _ = adminJSON(t, srv, client, http.MethodPost, "/admin/api/setup", `{"username":"ops","password":"correct horse battery"}`, nil)

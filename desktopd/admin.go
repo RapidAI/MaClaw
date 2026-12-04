@@ -664,8 +664,10 @@ func (a *adminServer) handleSetup(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, "admin account already exists")
 		return
 	}
-	if len(in.Password) < 8 || len(in.Password) > 128 {
-		writeErr(w, http.StatusBadRequest, "password must be 8-128 characters")
+	// bcrypt refuses a password longer than 72 bytes. A wider check used to
+	// accept it here and then fail inside the hash with 500.
+	if len(in.Password) < 8 || len(in.Password) > 72 {
+		writeErr(w, http.StatusBadRequest, "password must be 8-72 bytes")
 		return
 	}
 	hash, err := hashAdminPassword(in.Password)
@@ -1457,7 +1459,7 @@ func hashAdminPassword(password string) (string, error) {
 	if len(password) < 8 {
 		return "", errors.New("password is too short")
 	}
-	if len(password) > 128 {
+	if len(password) > 72 {
 		return "", errors.New("password is too long")
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)

@@ -141,6 +141,9 @@ func TestPublishCSDNMarkdownPicturesOneByOneAndSuccessPage(t *testing.T) {
 	if tags, _ := site.published[0]["tags"].(string); tags == "" {
 		t.Fatal("publish panel tag not filled")
 	}
+	if desc, _ := site.published[0]["description"].(string); !strings.Contains(desc, "VFlash 把一次视觉规划") {
+		t.Fatalf("publish panel summary not filled: %q", desc)
+	}
 	if !strings.Contains(body, "去掉 AR 兜底") || !strings.Contains(body, "VFlash 把一次视觉规划") {
 		t.Fatalf("body incomplete: %q", body)
 	}

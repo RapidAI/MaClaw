@@ -98,7 +98,7 @@ func TestCSDNProfileRedirectsRichEditorAndBuildsPublicLink(t *testing.T) {
 	}
 	s := PublishSpec{EditorURL: "https://mp.csdn.net/mp_blog/creation/editor"}
 	p.Apply(&s)
-	if s.EditorURL != "https://editor.csdn.net/md/" || s.BodyKind != "markdown" || s.UserCookie != "UserName" || len(s.PendingTexts) == 0 {
+	if s.EditorURL != "https://editor.csdn.net/md/" || s.BodyKind != "markdown" || s.UserCookie != "UserName" || len(s.PendingTexts) == 0 || len(s.PanelRequired) != 2 {
 		t.Fatalf("rich editor not redirected to the markdown one: %+v", s)
 	}
 	s = PublishSpec{EditorURL: "https://editor.csdn.net/md?articleId=170286347"}

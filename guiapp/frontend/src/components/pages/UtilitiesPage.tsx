@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import './UtilitiesPage.css';
 import { EventsOn, BrowserOpenURL, ClipboardSetText } from '../../../wailsjs/runtime';
-import { ClearBotNodeResult, ClearHubDeployResult, DeployBotNode, DeployHub, ListBotNodes, ListHubDeploys, LoadConfig, RegisterBotNode } from '../../../wailsjs/go/main/App';
+import { ClearBotNodeResult, ClearHubDeployResult, DeployBotNode, DeployHub, InitBotNodeAdmin, ListBotNodes, ListHubDeploys, LoadConfig, RegisterBotNode } from '../../../wailsjs/go/main/App';
 import { EVENT_EXPERTS_CHANGED, EVENT_SURVEY_UPDATED } from '../../constants/events';
 import { ConfirmDialog } from '../modals/ConfirmDialog';
 import { useDialog } from '../CustomDialog';
@@ -103,14 +103,27 @@ type BotNodeRow = {
     public?: boolean;
     public_url?: string;
     node_id?: string;
+    admin_user?: string;
+    admin_ready?: boolean;
     status: string;
     message?: string;
 };
+
+function botNodeAdminClientError(password: string, confirm: string, withSrv: boolean, text: { required: string; again: string; mismatch: string; short: string; long: string }): string {
+    if (!password) return text.required;
+    if (!confirm) return text.again;
+    if (password !== confirm) return text.mismatch;
+    const min = withSrv ? 10 : 8;
+    if (password.length < min) return text.short.replace('{n}', String(min));
+    if (new TextEncoder().encode(password).length > 72) return text.long;
+    return '';
+}
 
 function botNodeStatusText(row: BotNodeRow): string {
     switch (row.status) {
         case 'deploying': return '正在安装';
         case 'registering': return '正在向 Hub 注册';
+        case 'initializing': return '正在初始化管理员';
         case 'ready': return '已注册';
         case 'failed': return '失败';
         default: return row.status;
@@ -572,6 +585,9 @@ export const UtilitiesPage = ({
     const [botPort, setBotPort] = useState('22');
     const [botUser, setBotUser] = useState('');
     const [botPassword, setBotPassword] = useState('');
+    const [botAdminUser, setBotAdminUser] = useState('admin');
+    const [botAdminPassword, setBotAdminPassword] = useState('');
+    const [botAdminPasswordConfirm, setBotAdminPasswordConfirm] = useState('');
     const [botSudo, setBotSudo] = useState(false);
     const [botWithSrv, setBotWithSrv] = useState(false);
     const [botHub, setBotHub] = useState('');
@@ -582,7 +598,7 @@ export const UtilitiesPage = ({
     const [botBusy, setBotBusy] = useState(false);
     const [botError, setBotError] = useState('');
     const [botRows, setBotRows] = useState<BotNodeRow[]>([]);
-    const [botRetry, setBotRetry] = useState<Record<string, { password: string; code: string; hub?: string; access?: 'private' | 'public'; publicUrl?: string }>>({});
+    const [botRetry, setBotRetry] = useState<Record<string, { password: string; code: string; hub?: string; access?: 'private' | 'public'; publicUrl?: string; adminUser?: string; adminPassword?: string; adminPasswordConfirm?: string }>>({});
     // The tools and AI expert entries share the same lazy page instance. A
     // sub-page (for example, the survey editor) must never leak into the
     // other entry when the user switches the left rail button.
@@ -1467,6 +1483,19 @@ export const UtilitiesPage = ({
         botNodeEmpty: tailText(lang ?? "", 'No installs yet', '还没有安装记录'),
         botNodeRegister: tailText(lang ?? "", 'Register with a new code', '用新码注册'),
         botNodeRegisterHint: tailText(lang ?? "", 'The previous code was not reused. Ask the admin for a new one after desktopd is healthy.', '不会重试旧码。desktopd 已经健康时，向管理员要一张新码再注册。'),
+        botNodeAdminUser: tailText(lang ?? "", 'Admin username', '管理员用户名'),
+        botNodeAdminPassword: tailText(lang ?? "", 'Admin password', '管理员密码'),
+        botNodeAdminAgain: tailText(lang ?? "", 'Admin password again', '再输入一次管理员密码'),
+        botNodeAdminRequired: tailText(lang ?? "", 'Enter the admin password, then enter it again', '请填写管理员密码，并再输入一次'),
+        botNodeAdminOnceMore: tailText(lang ?? "", 'Enter the admin password again', '请再输入一次管理员密码'),
+        botNodeAdminMismatch: tailText(lang ?? "", 'The two admin passwords do not match', '两次输入的管理员密码不一致'),
+        botNodeAdminShort: tailText(lang ?? "", 'Admin password needs at least {n} characters', '管理员密码至少 {n} 位'),
+        botNodeAdminLong: tailText(lang ?? "", 'Admin password cannot be longer than 72 bytes', '管理员密码不能超过 72 个字节'),
+        botNodeAdminHint: tailText(lang ?? "", 'After installation this account is created on the desktopd admin panel. At least 8 characters, at most 72 bytes.', '安装完成后用这个账号初始化 desktopd 管理面板。密码至少 8 位，最多 72 个字节。'),
+        botNodeAdminHintSrv: tailText(lang ?? "", 'After installation this same account is created on desktopd and MaClawSrv. At least 10 characters, at most 72 bytes.', '安装完成后，desktopd 和 MaClawSrv 都用这个账号初始化。密码至少 10 位，最多 72 个字节。'),
+        botNodeAdminReady: tailText(lang ?? "", 'Initialized', '已初始化'),
+        botNodeAdminInit: tailText(lang ?? "", 'Initialize admin account', '初始化管理员'),
+        botNodeAdminInitHint: tailText(lang ?? "", 'This node is already registered. Create the admin account with this username and password.', '节点已经注册。再用这个账号初始化管理面板。'),
         deploySectionHub: tailText(lang ?? "", 'Deploy a new Hub', '部署新 Hub'),
         deploySectionBot: tailText(lang ?? "", 'Deploy a new node', '部署新节点'),
         deployRecords: tailText(lang ?? "", 'Deployment records', '部署记录'),
@@ -2560,7 +2589,19 @@ export const UtilitiesPage = ({
         }).catch(() => { /* a new Hub is typed by hand */ });
         return () => { cancelled = true; };
     }, [view, botHubTouched]);
+    const adminText = {
+        required: t.botNodeAdminRequired,
+        again: t.botNodeAdminOnceMore,
+        mismatch: t.botNodeAdminMismatch,
+        short: t.botNodeAdminShort,
+        long: t.botNodeAdminLong,
+    };
     const submitBotNode = async () => {
+        const adminError = botNodeAdminClientError(botAdminPassword, botAdminPasswordConfirm, botWithSrv, adminText);
+        if (adminError) {
+            setBotError(adminError);
+            return;
+        }
         setBotError('');
         setBotBusy(true);
         try {
@@ -2576,8 +2617,13 @@ export const UtilitiesPage = ({
                 access: botAccess,
                 public_url: botAccess === 'public' ? botPublicURL.trim() : '',
                 enroll_code: botCode.trim(),
+                admin_user: botAdminUser.trim() || 'admin',
+                admin_password: botAdminPassword,
+                admin_password_confirm: botAdminPasswordConfirm,
             });
             setBotPassword('');
+            setBotAdminPassword('');
+            setBotAdminPasswordConfirm('');
             setBotCode('');
             await refreshBotNodes();
         } catch (err) {
@@ -2586,7 +2632,7 @@ export const UtilitiesPage = ({
             if (mountedRef.current) setBotBusy(false);
         }
     };
-    const patchBotRetry = (id: string, patch: Partial<{ password: string; code: string; hub?: string; access?: 'private' | 'public'; publicUrl?: string }>) => {
+    const patchBotRetry = (id: string, patch: Partial<{ password: string; code: string; hub?: string; access?: 'private' | 'public'; publicUrl?: string; adminUser?: string; adminPassword?: string; adminPasswordConfirm?: string }>) => {
         setBotRetry((prev) => ({
             ...prev,
             [id]: { ...({ password: '', code: '' }), ...prev[id], ...patch },
@@ -2594,6 +2640,11 @@ export const UtilitiesPage = ({
     };
     const submitBotNodeEnroll = async (id: string, row: BotNodeRow) => {
         const draft = botRetry[id] ?? { password: '', code: '' };
+        const adminError = botNodeAdminClientError(draft.adminPassword ?? '', draft.adminPasswordConfirm ?? '', !!row.with_srv, adminText);
+        if (adminError) {
+            setBotError(adminError);
+            return;
+        }
         const access = draft.access ?? (row.public ? 'public' : 'private');
         setBotError('');
         setBotBusy(true);
@@ -2605,6 +2656,34 @@ export const UtilitiesPage = ({
                 hub_url: (draft.hub ?? row.hub_url ?? '').trim(),
                 access,
                 public_url: access === 'public' ? (draft.publicUrl ?? row.public_url ?? '').trim() : '',
+                admin_user: (draft.adminUser ?? row.admin_user ?? 'admin').trim() || 'admin',
+                admin_password: draft.adminPassword ?? '',
+                admin_password_confirm: draft.adminPasswordConfirm ?? '',
+            });
+            setBotRetry((prev) => ({ ...prev, [id]: { password: '', code: '' } }));
+            await refreshBotNodes();
+        } catch (err) {
+            if (mountedRef.current) setBotError(err instanceof Error ? err.message : String(err));
+        } finally {
+            if (mountedRef.current) setBotBusy(false);
+        }
+    };
+    const submitBotNodeAdmin = async (id: string, row: BotNodeRow) => {
+        const draft = botRetry[id] ?? { password: '', code: '' };
+        const adminError = botNodeAdminClientError(draft.adminPassword ?? '', draft.adminPasswordConfirm ?? '', !!row.with_srv, adminText);
+        if (adminError) {
+            setBotError(adminError);
+            return;
+        }
+        setBotError('');
+        setBotBusy(true);
+        try {
+            await InitBotNodeAdmin({
+                id,
+                password: draft.password,
+                admin_user: (draft.adminUser ?? row.admin_user ?? 'admin').trim() || 'admin',
+                admin_password: draft.adminPassword ?? '',
+                admin_password_confirm: draft.adminPasswordConfirm ?? '',
             });
             setBotRetry((prev) => ({ ...prev, [id]: { password: '', code: '' } }));
             await refreshBotNodes();
@@ -2685,6 +2764,19 @@ export const UtilitiesPage = ({
                             <input className="utilities-input" type="password" value={botPassword} onChange={(event) => setBotPassword(event.target.value)} autoComplete="off" required />
                         </label>
                         <label className="utilities-deploy-field">
+                            <span>{t.botNodeAdminUser}</span>
+                            <input className="utilities-input" value={botAdminUser} onChange={(event) => setBotAdminUser(event.target.value)} autoComplete="off" spellCheck={false} />
+                        </label>
+                        <label className="utilities-deploy-field">
+                            <span>{t.botNodeAdminPassword}</span>
+                            <input className="utilities-input" type="password" value={botAdminPassword} onChange={(event) => setBotAdminPassword(event.target.value)} autoComplete="new-password" required />
+                        </label>
+                        <label className="utilities-deploy-field utilities-deploy-field--full">
+                            <span>{t.botNodeAdminAgain}</span>
+                            <input className="utilities-input" type="password" value={botAdminPasswordConfirm} onChange={(event) => setBotAdminPasswordConfirm(event.target.value)} autoComplete="new-password" required />
+                        </label>
+                        <p className="utilities-deploy-note utilities-deploy-field--full">{botWithSrv ? t.botNodeAdminHintSrv : t.botNodeAdminHint}</p>
+                        <label className="utilities-deploy-field">
                             <span>{t.botNodeName}</span>
                             <input className="utilities-input" value={botName} onChange={(event) => setBotName(event.target.value)} autoComplete="off" />
                         </label>
@@ -2743,7 +2835,8 @@ export const UtilitiesPage = ({
                             {botRows.map((row) => {
                                 const retry = botRetry[row.id] ?? { password: '', code: '' };
                                 const canRetry = row.status === 'failed' && !row.node_id;
-                                const busyRow = row.status === 'deploying' || row.status === 'registering';
+                                const canInitAdmin = row.status === 'failed' && !!row.node_id && !row.admin_ready;
+                                const busyRow = row.status === 'deploying' || row.status === 'registering' || row.status === 'initializing';
                                 return (
                                     <li key={row.id} className="utilities-deploy-record" data-status={row.status}>
                                         <div className="utilities-deploy-record__head">
@@ -2764,7 +2857,7 @@ export const UtilitiesPage = ({
                                                 {botNodeStatusText(row)}
                                             </span>
                                         </div>
-                                        {row.hub_url || row.node_id ? (
+                                        {row.hub_url || row.node_id || row.admin_user ? (
                                             <dl className="utilities-deploy-record__fields">
                                                 {row.hub_url ? (
                                                     <div className="utilities-deploy-record__field">
@@ -2782,6 +2875,12 @@ export const UtilitiesPage = ({
                                                     <div className="utilities-deploy-record__field">
                                                         <dt>{t.deployBotNodeId}</dt>
                                                         <dd><code>{row.node_id}</code>{deployCopyButton(`bot-id-${row.id}`, row.node_id)}</dd>
+                                                    </div>
+                                                ) : null}
+                                                {row.admin_user ? (
+                                                    <div className="utilities-deploy-record__field">
+                                                        <dt>{t.deployAdminAccount}</dt>
+                                                        <dd><code>{row.admin_user}</code>{row.admin_ready ? <span className="utilities-deploy-record__chip">{t.botNodeAdminReady}</span> : null}</dd>
                                                     </div>
                                                 ) : null}
                                             </dl>
@@ -2810,6 +2909,18 @@ export const UtilitiesPage = ({
                                                         <input className="utilities-input" type="password" value={retry.password} autoComplete="off" onChange={(event) => patchBotRetry(row.id, { password: event.target.value })} required />
                                                     </label>
                                                     <label className="utilities-deploy-field">
+                                                        <span>{t.botNodeAdminUser}</span>
+                                                        <input className="utilities-input" value={retry.adminUser ?? row.admin_user ?? 'admin'} autoComplete="off" spellCheck={false} onChange={(event) => patchBotRetry(row.id, { adminUser: event.target.value })} />
+                                                    </label>
+                                                    <label className="utilities-deploy-field">
+                                                        <span>{t.botNodeAdminPassword}</span>
+                                                        <input className="utilities-input" type="password" value={retry.adminPassword ?? ''} autoComplete="new-password" onChange={(event) => patchBotRetry(row.id, { adminPassword: event.target.value })} required />
+                                                    </label>
+                                                    <label className="utilities-deploy-field">
+                                                        <span>{t.botNodeAdminAgain}</span>
+                                                        <input className="utilities-input" type="password" value={retry.adminPasswordConfirm ?? ''} autoComplete="new-password" onChange={(event) => patchBotRetry(row.id, { adminPasswordConfirm: event.target.value })} required />
+                                                    </label>
+                                                    <label className="utilities-deploy-field">
                                                         <span>{t.botNodeCode}</span>
                                                         <input className="utilities-input" value={retry.code} autoComplete="off" spellCheck={false} onChange={(event) => patchBotRetry(row.id, { code: event.target.value })} required />
                                                     </label>
@@ -2822,6 +2933,32 @@ export const UtilitiesPage = ({
                                                 </div>
                                                 <div className="utilities-deploy-record__retry-actions">
                                                     <button type="submit" aria-busy={botBusy || undefined} className="utilities-btn utilities-btn--primary utilities-deploy-card__submit" disabled={botBusy}>{t.botNodeRegister}</button>
+                                                </div>
+                                            </form>
+                                        ) : null}
+                                        {canInitAdmin ? (
+                                            <form className="utilities-deploy-record__retry" onSubmit={(event) => { event.preventDefault(); void submitBotNodeAdmin(row.id, row); }}>
+                                                <p className="utilities-deploy-record__retry-note">{t.botNodeAdminInitHint}</p>
+                                                <div className="utilities-deploy-record__retry-grid">
+                                                    <label className="utilities-deploy-field">
+                                                        <span>{tailText(lang ?? '', 'SSH password', 'SSH 密码')}</span>
+                                                        <input className="utilities-input" type="password" value={retry.password} autoComplete="off" onChange={(event) => patchBotRetry(row.id, { password: event.target.value })} required />
+                                                    </label>
+                                                    <label className="utilities-deploy-field">
+                                                        <span>{t.botNodeAdminUser}</span>
+                                                        <input className="utilities-input" value={retry.adminUser ?? row.admin_user ?? 'admin'} autoComplete="off" spellCheck={false} onChange={(event) => patchBotRetry(row.id, { adminUser: event.target.value })} />
+                                                    </label>
+                                                    <label className="utilities-deploy-field">
+                                                        <span>{t.botNodeAdminPassword}</span>
+                                                        <input className="utilities-input" type="password" value={retry.adminPassword ?? ''} autoComplete="new-password" onChange={(event) => patchBotRetry(row.id, { adminPassword: event.target.value })} required />
+                                                    </label>
+                                                    <label className="utilities-deploy-field">
+                                                        <span>{t.botNodeAdminAgain}</span>
+                                                        <input className="utilities-input" type="password" value={retry.adminPasswordConfirm ?? ''} autoComplete="new-password" onChange={(event) => patchBotRetry(row.id, { adminPasswordConfirm: event.target.value })} required />
+                                                    </label>
+                                                </div>
+                                                <div className="utilities-deploy-record__retry-actions">
+                                                    <button type="submit" aria-busy={botBusy || undefined} className="utilities-btn utilities-btn--primary utilities-deploy-card__submit" disabled={botBusy}>{t.botNodeAdminInit}</button>
                                                 </div>
                                             </form>
                                         ) : null}

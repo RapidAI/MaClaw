@@ -170,7 +170,7 @@
       box.disabled = !view.maclawsrv_ready;
     }
     // A disabled feature cannot sync: the server would answer 409. An
-    // in-flight fetch cannot sync again either — every repaint during the
+    // in-flight fetch cannot sync again either -- every repaint during the
     // poll would otherwise re-enable the button mid-clone.
     var syncBtn = $id('onlineHelpSync');
     if (syncBtn) syncBtn.disabled = !view.enabled || !!view.sync_pending;
@@ -430,9 +430,12 @@
   // The mirror fetch runs on MaClawSrv after the sync POST returns, so a
   // sync_pending answer starts a poll of the settings view (the backend
   // merges the live schedule status) until the fetch settles. The sync
-  // button keeps its busy mark — spinner included — the whole time.
+  // button keeps its busy mark -- spinner included -- the whole time.
+  // The cap has to cover a legitimate slow first clone (MaClawSrv allows 60
+  // minutes including retries); giving up earlier left the button looking
+  // idle while the fetch was still running.
   var ONLINE_HELP_SYNC_POLL_MS = 4000;
-  var ONLINE_HELP_SYNC_POLL_CAP = 15 * 60 * 1000;
+  var ONLINE_HELP_SYNC_POLL_CAP = 45 * 60 * 1000;
   var onlineHelpSyncPollTimer = null;
   var onlineHelpSyncPollDeadline = 0;
 

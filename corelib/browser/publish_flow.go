@@ -43,9 +43,12 @@ type PublishSpec struct {
 	TitleSelector string
 	Body          string
 	BodySelector  string
-	SubmitTexts   []string // exact button texts; default 发布/Publish/Post/提交
-	ConfirmTexts  []string // a second confirm button, if the site asks
-	VerifyURL     string   // page to open after submit where the post must be listed
+	// Summary fills a required article-summary panel field. Empty: derive it
+	// from the body's first prose lines.
+	Summary      string
+	SubmitTexts  []string // exact button texts; default 发布/Publish/Post/提交
+	ConfirmTexts []string // a second confirm button, if the site asks
+	VerifyURL    string   // page to open after submit where the post must be listed
 	// Deadline bounds the whole run (the caller's own hard limit minus a
 	// margin); every step's budget is clipped to it so the run always ends
 	// with its own report instead of being cut off from outside.
@@ -80,6 +83,14 @@ type PublishSpec struct {
 	// (empty: tags come from the body's #hashtags, then the title).
 	Tags     []string
 	Category string
+	// PanelRequired names semantic settings fields that must not stay empty
+	// before the panel is confirmed (tags, summary, category, ...). Sites
+	// declare them in their profile because many panels carry no DOM
+	// required marker even though the front-end refuses the publish write.
+	PanelRequired []string
+	// SubmitBodyPatterns are regexps the site profile uses to distinguish a
+	// real publish write from a draft save on the same endpoint.
+	SubmitBodyPatterns []string
 	// VerifyAPI: a JSON endpoint (read with the page's own session) that
 	// lists the account's posts; a post whose title is in it is published.
 	VerifyAPI string
@@ -268,7 +279,7 @@ func RunPublish(d PublishDriver, spec PublishSpec) (*PublishReport, error) {
 		p.rep.Stuck = "spec"
 		return p.rep, fmt.Errorf("publish not started: %s", why)
 	}
-	p.net = startNetTracker(d)
+	p.net = startNetTracker(d, spec.SubmitBodyPatterns...)
 	defer p.net.stop()
 	p.done = make(chan struct{})
 	defer close(p.done)
@@ -443,6 +454,11 @@ func (p *publishRun) failedState() PublishState {
 		return PublishNotSubmitted
 	}
 	if p.net.draftWritesSince(p.clickedAt) > 0 {
+		if len(p.spec.SubmitBodyPatterns) > 0 {
+			// The profile can tell a draft body from a publish body on this
+			// shared endpoint; mere draft writes after the click are not a submit.
+			return PublishNotSubmitted
+		}
 		if p.panelConfirmed || p.toastSeen != "" {
 			// The site publishes through its draft endpoint and said or
 			// was told to publish: it may be out.
@@ -461,6 +477,10 @@ type publishRun struct {
 	// mdInputFailed: that input gave no link once, the rest are pasted.
 	mdViaInput    int
 	mdInputFailed bool
+	// mdCarryLinks are remote picture links a resumed markdown draft held
+	// before fillMarkdown rewrote its text. pasteImagesMarkdown restores and
+	// reuses them instead of uploading the same pictures again.
+	mdCarryLinks  []string
 	coverSet      bool // the panel's cover input got the first picture
 	submitClicked atomic.Bool
 	clickedAt     time.Time
@@ -1325,6 +1345,13 @@ func (p *publishRun) fillMarkdown() (string, error) {
 	if err != nil || obj == "" {
 		return "", fmt.Errorf("no body field found; pass body_selector")
 	}
+	if before, _ := p.call(obj, readValueFn); strings.TrimSpace(before) != "" {
+		p.mdCarryLinks = markdownImageURLs(before)
+		files := p.markdownPicturePlanCount()
+		if holdsClean(before, text) && bodyComplete(before, text) == nil && markdownDrift(text, before) == "" && markdownImageRefCount(before) == files && len(markdownImageURLs(before)) == files {
+			return fmt.Sprintf("markdown draft already holds %d chars with %d picture link(s); nothing re-written", len([]rune(before)), files), nil
+		}
+	}
 	var got, why string
 	for _, how := range []string{"api", "insert", "paste"} {
 		switch how {
@@ -2146,7 +2173,7 @@ func (p *publishRun) verify() (string, error) {
 		// {"data":{"id":"170775764"}} with no URL; the success page and the
 		// account cookie still have to build https://blog.csdn.net/{user}/article/details/{id}.
 		// Stopping on the id left the reply with no link.
-		resolved := resolvePostLink(p.spec.PostURL, id, link, "")
+		resolved := resolvePostLink(p.spec.PostURL, id, absolutePageURL(link, p.pageURL()), "")
 		if resolved == "" && id != "" && strings.Contains(p.spec.PostURL, "{user}") {
 			resolved = resolvePostLink(p.spec.PostURL, id, "", p.accountName())
 		}
@@ -2221,12 +2248,19 @@ func (p *publishRun) verify() (string, error) {
 // opening.
 const publishAPIFindJS = `(async (url, key) => {
   const n = s => String(s || '').replace(/\s+/g, '');
-  let j;
-  try { const r = await fetch(url, {credentials: 'include'}); j = await r.json(); } catch (e) { return JSON.stringify({err: String(e).slice(0, 120)}); }
+  let j, status = 0;
+  try { const r = await fetch(url, {credentials: 'include'}); status = r.status; j = await r.json(); } catch (e) { return JSON.stringify({err: String(e).slice(0, 120)}); }
   const idKeys = ['article_id','articleId','post_id','postId','note_id','noteId','aid','cvid','id'];
   const urlKeys = ['url','link','article_url','share_url','post_url'];
   const hits = [];
-  const walk = (x, d) => {
+  let arrays = 0;
+  const listKey = /^(data|list|items|records?|rows|articles?|notes?|posts?|results?|entries)$/i;
+  const walk = (x, d, key) => {
+    if (Array.isArray(x)) {
+      let objectRows = 0;
+      for (const v of x.slice(0, 5)) if (v && typeof v === 'object' && !Array.isArray(v)) objectRows++;
+      if (!/error/i.test(key || '') && (!key || listKey.test(key) || objectRows > 0)) arrays++;
+    }
     if (hits.length >= 24 || !x || typeof x !== 'object' || d > 8) return;
     if (!Array.isArray(x)) {
       const texts = [];
@@ -2239,11 +2273,11 @@ const publishAPIFindJS = `(async (url, key) => {
         return;
       }
     }
-    for (const v of Object.values(x)) walk(v, d + 1);
+    for (const [k, v] of Object.entries(x)) walk(v, d + 1, k);
   };
-  walk(j, 0);
-  if (!hits.length) return JSON.stringify({found: false});
-  return JSON.stringify({found: true, hits});
+  walk(j, 0, '');
+  if (!hits.length) return JSON.stringify({found: false, status, arrays});
+  return JSON.stringify({found: true, status, arrays, hits});
 })`
 
 // checkAPI reads the profile's post list API for the title.
@@ -2260,14 +2294,16 @@ func (p *publishRun) checkAPIState(key string) (string, bool, error) {
 	for {
 		out, err := p.evalWithin(publishAPIFindJS+"("+jsq(p.spec.VerifyAPI)+", "+jsq(normText(key))+")", 10*time.Second)
 		var o struct {
-			Err  string `json:"err"`
-			Hits []struct {
+			Err    string `json:"err"`
+			Status int    `json:"status"`
+			Arrays int    `json:"arrays"`
+			Hits   []struct {
 				Texts []string `json:"texts"`
 				ID    string   `json:"id"`
 				Link  string   `json:"link"`
 			} `json:"hits"`
 		}
-		if json.Unmarshal([]byte(out), &o) == nil && err == nil && o.Err == "" {
+		if json.Unmarshal([]byte(out), &o) == nil && err == nil && o.Err == "" && o.Status >= 200 && o.Status < 300 && o.Arrays > 0 {
 			apiRead = true
 		}
 		want := p.listWant()
@@ -2324,7 +2360,11 @@ func (p *publishRun) checkAPIState(key string) (string, bool, error) {
 			}
 			return "", apiRead, fmt.Errorf("post list API %s does not list %q %s", p.spec.VerifyAPI, key, why)
 		}
-		time.Sleep(2 * time.Second)
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			continue
+		}
+		time.Sleep(minDur(2*time.Second, remaining))
 	}
 }
 
@@ -2529,11 +2569,18 @@ func (p *publishRun) pasteImages() (string, error) {
 	before, _ := p.call(obj, count)
 	var already int
 	_, _ = fmt.Sscan(before, &already)
-	if already >= len(p.spec.Files) {
-		if got, _ := p.call(obj, readValueFn); holdsClean(got, p.bodyWant()) {
-			return fmt.Sprintf("draft already shows %d/%d picture(s); none re-pasted", already, len(p.spec.Files)), nil
+	files := len(p.spec.Files)
+	if already >= files {
+		if got, _ := p.call(obj, readValueFn); holdsClean(got, p.bodyWant()) && already == files {
+			return fmt.Sprintf("draft already shows %d/%d picture(s); none re-pasted", already, files), nil
 		}
+		return "", fmt.Errorf("draft already shows %d picture(s) for a %d-picture plan but they do not form the expected draft; not pasting the plan again and nothing was submitted", already, files)
 	}
+	// A resumed draft with some pictures already in place owns the head of
+	// the plan (these editors append pictures in upload order). Paste only
+	// the missing tail; pasting every file again is what turned a 7-picture
+	// retry into an 8+ picture draft.
+	startAt := already
 	// The browser reads the files itself (server and desktop disks differ;
 	// ZN-7 could not paste because the server read the desktop path).
 	if _, err := p.loadPicker(); err != nil {
@@ -2544,7 +2591,7 @@ func (p *publishRun) pasteImages() (string, error) {
 	t0 := time.Now()
 	pasted := 0
 	var fails []string
-	for k := range p.spec.Files {
+	for k := startAt; k < files; k++ {
 		// One retry per picture: an editor busy with the previous upload
 		// can drop a paste.
 		err := p.pasteFile(obj, k)
@@ -2559,8 +2606,8 @@ func (p *publishRun) pasteImages() (string, error) {
 		pasted++
 	}
 	a := p.imgCount(obj)
-	if a-b < len(p.spec.Files) {
-		return "", fmt.Errorf("pasted %d picture(s) but the editor shows %d new of %d (%s); nothing was submitted", pasted, a-b, len(p.spec.Files), strings.Join(fails, "; "))
+	if a-b < files-startAt {
+		return "", fmt.Errorf("pasted %d picture(s) but the editor shows %d new of %d missing (%s); nothing was submitted", pasted, a-b, files-startAt, strings.Join(fails, "; "))
 	}
 	if p.net != nil {
 		started, ok, failed, _ := p.net.uploadStats(t0)

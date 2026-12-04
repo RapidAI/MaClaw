@@ -18,7 +18,7 @@ func stampBotRunIdentity(run *Run, meta map[string]string, content string) {
 	if run.Metadata == nil {
 		run.Metadata = map[string]string{}
 	}
-	for _, key := range []string{"bot_id", "bot_phase", "bot_origin", "bot_desktop", "schedule_task"} {
+	for _, key := range []string{"bot_id", "bot_phase", "bot_origin", "bot_desktop", "schedule_task", "long_job_id", "long_job_outcome", "long_job_watch", "source_run_id", "commitment_id"} {
 		if strings.TrimSpace(run.Metadata[key]) != "" {
 			continue
 		}

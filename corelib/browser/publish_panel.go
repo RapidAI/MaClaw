@@ -51,29 +51,59 @@ const publishPanelScanJS = `((verbs, not) => {` + publishHelpersJS + `
   btnOf(best).setAttribute('data-mc-confirm', '1');
   const rows = [];
   const seen = new Set();
-  const rowOf = el => { let r = el; for (let i = 0; i < 5 && r.parentElement && r.parentElement !== best; i++) { r = r.parentElement; if (z(r.innerText).length > 2 && r.querySelector('label,[class*=label i],[class*=title i],span,div')) { const t = z(r.innerText); if (t.length < 200) break; } } return r; };
+  const ctlSel = 'input,textarea,select,button,[role=button],[contenteditable=true]';
+  const settingLabel = t => /^(文章)?(标签|话题|关键词|摘要|简介|封面|分类专栏|分类|栏目|类型|可见范围)|^((article|post)\s*)?(tags?|topics?|keywords?|summary|description|cover|category|type|visibility)(\b|:)/i.test(t);
+  const labelCount = r => [...r.querySelectorAll('label,[class*=label i],[class*=title i],span,div')].filter(e => !e.querySelector(ctlSel) && settingLabel(z(e.innerText))).length;
+  // Choose the smallest row that owns one labelled control. A modal body
+  // wraps several rows on real sites; climbing only by text length can merge
+  // tags, summary and type into one unserviceable mega-row.
+  const rowOf = el => {
+    let r = el;
+    for (let i = 0; i < 6 && r && r !== best; i++) {
+      const t = z(r.innerText);
+      if (t.length > 2 && t.length < 240 && r.querySelector(ctlSel) && labelCount(r) <= 1) return r;
+      if (!r.parentElement || r.parentElement === best) break;
+      r = r.parentElement;
+    }
+    return el;
+  };
   const labelOf = r => z(r.innerText).slice(0, 40);
   const fields = [...best.querySelectorAll('input:not([type=hidden]):not([type=file]),textarea,select,[contenteditable=true]')];
   // Rows marked required with a star whose input appears only after an
   // "add" button: list the button.
   for (const lab of best.querySelectorAll('label,[class*=label i],[class*=title i],[class*=required i],span,div')) {
     const t = z(lab.innerText);
-    if (!t || t.length > 20 || !/[*＊]/.test(t + (getComputedStyle(lab, '::before').content || '') + (getComputedStyle(lab, '::after').content || '')) && !/required/i.test(lab.className || '')) continue;
+    // Publishing panels often show semantic settings labels without any
+    // DOM required marker. CSDN's tag row is only "文章标签 / 添加文章标签"
+    // until the add control is pressed, so requiring a visible input or a
+    // star makes the row invisible exactly when it must be filled.
+    const semantic = settingLabel(t);
+    const req = /[*＊]/.test(t + (getComputedStyle(lab, '::before').content || '') + (getComputedStyle(lab, '::after').content || '')) || /required/i.test(lab.className || '');
+    if (!t || t.length > 20 || (!req && !semantic)) continue;
     const r = rowOf(lab);
     if (seen.has(r)) continue;
     seen.add(r);
-    rows.push({row: r, required: true});
+    rows.push({row: r, required: req});
   }
   for (const f of fields) { if (!__vis(f)) continue; const r = rowOf(f); if (seen.has(r)) continue; seen.add(r); rows.push({row: r, required: !!(f.required || f.getAttribute('aria-required') === 'true' || /required/i.test(r.className || ''))}); }
   const out = [];
   rows.forEach((x, i) => {
     const r = x.row;
     const label = labelOf(r);
-    const kind = /标签|话题|关键词|tag|topic|keyword/i.test(label) ? 'tags' : /分类|栏目|类型|类别|category|column|type/i.test(label) ? 'category' : 'other';
+    const kind = /标签|话题|关键词|tag|topic|keyword/i.test(label) ? 'tags' : /摘要|简介|summary|description/i.test(label) ? 'summary' : /分类|栏目|类型|类别|category|column|type/i.test(label) ? 'category' : 'other';
     const input = [...r.querySelectorAll('input:not([type=hidden]):not([type=file]):not([type=radio]):not([type=checkbox]),textarea,[contenteditable=true]')].find(__vis);
     const radios = [...r.querySelectorAll('input[type=radio],[role=radio]')];
     const select = r.querySelector('select');
-    const chips = [...r.querySelectorAll('[class*=tag i],[class*=chip i],[class*=selected i]')].filter(e => __vis(e) && z(e.innerText) && !/添加|add|\+/i.test(z(e.innerText))).length;
+    let chips = [...r.querySelectorAll('[class*=tag i],[class*=chip i],[class*=selected i]')].filter(e => __vis(e) && z(e.innerText) && !/添加|add|\+/i.test(z(e.innerText))).length;
+    if (kind === 'tags' && chips === 0) {
+      // Sites rename their chip classes. In a tag row, a small visible leaf
+      // that is neither the label nor the add control is an existing tag;
+      // do not rely on class names when deciding whether to add duplicates.
+      chips = [...r.querySelectorAll('span,div')].filter(e => {
+        const t = z(e.innerText);
+        return __vis(e) && t.length > 0 && t.length <= 24 && !e.querySelector(ctlSel) && !settingLabel(t) && !/^(\+|＋)?(添加|新增|add)/i.test(t);
+      }).length;
+    }
     let empty = true;
     if (input && (input.value || (input.isContentEditable && z(input.innerText)))) empty = false;
     if (chips > 0) empty = false;
@@ -116,7 +146,48 @@ func (p *publishRun) scanPanel() (panelScan, error) {
 		return sc, err
 	}
 	err = json.Unmarshal([]byte(out), &sc)
+	for i := range sc.Fields {
+		if panelFieldRequired(p.spec.PanelRequired, sc.Fields[i]) {
+			sc.Fields[i].Required = true
+		}
+	}
 	return sc, err
+}
+
+// panelFieldRequired applies the site's declared semantic requirements.
+// The panel itself often does not mark those fields required even though
+// its front-end validation refuses to send the publish write while they
+// are empty.
+func panelFieldRequired(reqs []string, f panelField) bool {
+	if len(reqs) == 0 {
+		return false
+	}
+	label := strings.ToLower(normText(f.Label))
+	for _, req := range reqs {
+		switch strings.ToLower(normText(req)) {
+		case "tag", "tags", "topic", "topics", "标签", "文章标签", "话题", "关键词":
+			if f.Kind == "tags" || strings.Contains(label, "标签") || strings.Contains(label, "tag") || strings.Contains(label, "话题") {
+				return true
+			}
+		case "summary", "description", "abstract", "摘要", "文章摘要", "简介":
+			if f.Kind == "summary" || strings.Contains(label, "摘要") || strings.Contains(label, "summary") || strings.Contains(label, "description") {
+				return true
+			}
+		case "category", "column", "分类", "分类专栏", "栏目", "类别":
+			if f.Kind == "category" || strings.Contains(label, "分类") || strings.Contains(label, "栏目") || strings.Contains(label, "category") {
+				return true
+			}
+		case "cover", "封面":
+			if strings.Contains(label, "封面") || strings.Contains(label, "cover") {
+				return true
+			}
+		default:
+			if strings.Contains(label, strings.ToLower(normText(req))) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // hashtagRe: #tags written in the body ("#AI #论文").
@@ -129,6 +200,52 @@ func (p *publishRun) panelTags() []string {
 		return p.spec.Tags
 	}
 	return contentTags(p.spec.Title, p.spec.Body)
+}
+
+var (
+	panelImageAnchorRe  = regexp.MustCompile(`\[\[img:[^\]]+\]\]`)
+	panelMarkdownImgRe  = regexp.MustCompile(`!\[[^\]]*\]\([^)]*\)`)
+	panelMarkdownLinkRe = regexp.MustCompile(`\[([^\]]+)\]\([^)]*\)`)
+	panelHTMLTagRe      = regexp.MustCompile(`<[^>]+>`)
+	panelListMarkerRe   = regexp.MustCompile(`^[-*+]\s+`)
+	panelURLRe          = regexp.MustCompile(`^https?://\S+$`)
+)
+
+// contentSummary is the short article summary a publish panel can accept:
+// the first meaningful prose lines, without image anchors or markdown
+// punctuation. It is derived from the post, not invented outside it.
+func contentSummary(title, body string) string {
+	body = panelImageAnchorRe.ReplaceAllString(body, " ")
+	body = panelMarkdownImgRe.ReplaceAllString(body, " ")
+	body = panelMarkdownLinkRe.ReplaceAllString(body, "$1")
+	body = panelHTMLTagRe.ReplaceAllString(body, " ")
+	var parts []string
+	for _, line := range strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
+		line = strings.TrimSpace(line)
+		line = strings.TrimLeft(line, "#> ")
+		line = panelListMarkerRe.ReplaceAllString(line, "")
+		line = strings.NewReplacer("**", "", "__", "", "`", "").Replace(line)
+		line = strings.Join(strings.Fields(line), " ")
+		if len([]rune(line)) < 8 || panelURLRe.MatchString(line) {
+			continue
+		}
+		parts = append(parts, line)
+		if len(parts) == 2 {
+			break
+		}
+	}
+	out := strings.Join(parts, "；")
+	if out == "" {
+		out = strings.TrimSpace(title)
+	}
+	return clipRunes(out, 120)
+}
+
+func (p *publishRun) panelSummary() string {
+	if strings.TrimSpace(p.spec.Summary) != "" {
+		return clipRunes(strings.TrimSpace(p.spec.Summary), 120)
+	}
+	return contentSummary(p.spec.Title, p.spec.Body)
 }
 
 func contentTags(title, body string) []string {
@@ -229,6 +346,20 @@ func (p *publishRun) fillPanel(sc panelScan) ([]string, []string) {
 					did = append(did, f.Label+"="+tag)
 				}
 				time.Sleep(500 * time.Millisecond)
+			}
+		case f.Kind == "summary":
+			val := p.panelSummary()
+			if val == "" {
+				left = append(left, f.Label+" (no summary could be derived)")
+				continue
+			}
+			obj, _ := p.element(`document.querySelector('[data-mc-input="` + fmt.Sprint(f.I) + `"]')`)
+			if obj == "" {
+				left = append(left, f.Label+" (no input appeared)")
+				continue
+			}
+			if err := p.typeInto(obj, val, false); err == nil {
+				did = append(did, f.Label+"="+clipRunes(val, 20))
 			}
 		case f.Radios > 0 || f.Select:
 			i := pickOption(f.Options, p.spec.Category)

@@ -6464,6 +6464,14 @@ def touch_viewer_takeover(key):
 # yet. Six hours still ends a handoff nobody comes back to.
 TAKEOVER_IDLE_SECONDS = 90
 LOGIN_TAKEOVER_IDLE_SECONDS = 6 * 60 * 60
+# A payment or checkout takeover is the login class, not the 90 s class:
+# paying means reading the order, reaching for a phone, scanning a QR —
+# minutes without mouse or keyboard input while fully engaged. 90 idle
+# seconds snatched control back mid-payment (2026-12-04: the continuation
+# resumed one minute after a payment handoff, the bot grinding scripts on
+# the cashier page while the human was still reading it). Two hours matches
+# the maclawsrv keepalive TTL default; a walk-away still ends bounded.
+PAYMENT_TAKEOVER_IDLE_SECONDS = 2 * 60 * 60
 
 
 def takeover_state(key):
@@ -7628,8 +7636,8 @@ def takeover_expire_if_idle(key, now=None):
         limit = int(data.get("idle_seconds") if data.get("idle_seconds") is not None else takeover_idle_limit())
     except (TypeError, ValueError):
         limit = takeover_idle_limit()
-    if login:
-        limit = LOGIN_TAKEOVER_IDLE_SECONDS
+    if login or payment_takeover(str(data.get("reason") or "")):
+        limit = LOGIN_TAKEOVER_IDLE_SECONDS if login else PAYMENT_TAKEOVER_IDLE_SECONDS
     if limit <= 0:
         return False
     try:
@@ -7668,6 +7676,11 @@ def takeover_expire_if_idle(key, now=None):
 # A takeover asked for to sign in or pass a captcha ends by itself once the
 # page shows the person is through: the bot need not wait for 交还.
 LOGIN_TAKEOVER_RE = re.compile(r"登录|登陆|扫码|二维码|验证码|人机验证|滑块|captcha|log ?in|sign ?in|verif", re.I)
+PAYMENT_TAKEOVER_RE = re.compile(r"payment|支付|付款|收银|结算|checkout|cashier", re.I)
+
+
+def payment_takeover(reason):
+    return bool(PAYMENT_TAKEOVER_RE.search(str(reason or "")))
 PUBLISH_TAKEOVER_RE = re.compile(r"发布|发表|提交|publish|post\b|submit", re.I)
 LOGIN_URL_RE = re.compile(r"login|signin|sign_in|sign-in|passport|/auth|account/|sso\.|captcha|verify|challenge", re.I)
 LOGIN_PROBE_SECONDS = 5

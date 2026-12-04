@@ -1,6 +1,10 @@
 package browser
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+	"time"
+)
 
 func TestPublishListReadPositiveRequiresStructuralEvidence(t *testing.T) {
 	spec := PublishSpec{PostURL: "https://www.xiaohongshu.com/explore/{id}"}
@@ -61,5 +65,40 @@ func TestListTitleHitRejectsADifferentContinuation(t *testing.T) {
 	}
 	if !listTitleHit("综述", "综述") {
 		t.Fatal("short exact title")
+	}
+}
+
+type publishAPIFakeDriver struct{ answer string }
+
+func (d publishAPIFakeDriver) Send(method string, params interface{}) (json.RawMessage, error) {
+	if method != "Runtime.evaluate" {
+		return json.RawMessage(`{}`), nil
+	}
+	v, _ := json.Marshal(d.answer)
+	return json.RawMessage(`{"result":{"value":` + string(v) + `}}`), nil
+}
+func (d publishAPIFakeDriver) ArmChooser([]string) error               { return nil }
+func (d publishAPIFakeDriver) WaitChooser(time.Duration) (bool, error) { return false, nil }
+func (d publishAPIFakeDriver) DisarmChooser()                          {}
+
+func TestPublishAPIReadRequiresARealListAnswer(t *testing.T) {
+	for name, tc := range map[string]struct {
+		answer string
+		read   bool
+	}{
+		"valid empty list": {`{"found":false,"status":200,"arrays":1}`, true},
+		"login status":     {`{"found":false,"status":401,"arrays":1}`, false},
+		"error object":     {`{"found":false,"status":200,"arrays":0}`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := &publishRun{d: publishAPIFakeDriver{answer: tc.answer}, spec: PublishSpec{VerifyAPI: "https://example.com/list", StepBudget: time.Millisecond}, rep: &PublishReport{}}
+			_, read, err := p.checkAPIState("标题")
+			if err == nil {
+				t.Fatal("the fixture must not find the post")
+			}
+			if read != tc.read {
+				t.Fatalf("apiRead=%v want %v", read, tc.read)
+			}
+		})
 	}
 }

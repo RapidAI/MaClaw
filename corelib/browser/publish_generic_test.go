@@ -1,6 +1,7 @@
 package browser
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -123,5 +124,44 @@ func TestMarkdownDrift(t *testing.T) {
 	}
 	if markdownDrift("> q\na", "> q\na") != "" {
 		t.Fatal("false drift")
+	}
+}
+
+func TestContentSummaryDropsImagesAndMarkdown(t *testing.T) {
+	body := "## 标题\n\nVFlash 把一次视觉规划拆成整块并行解码，速度快 25 倍。\n\n[[img:1]]\n\n![图](https://img/x.png)\n\n块长度在解码前确定，由基元类型决定，**不再逐坐标解码**。\n"
+	got := contentSummary("标题", body)
+	if !strings.Contains(got, "VFlash 把一次视觉规划") || !strings.Contains(got, "不再逐坐标解码") {
+		t.Fatalf("summary missing prose: %q", got)
+	}
+	if strings.Contains(got, "img:") || strings.Contains(got, "![") || strings.Contains(got, "**") {
+		t.Fatalf("summary kept markdown/image syntax: %q", got)
+	}
+	if len([]rune(got)) > 120 {
+		t.Fatalf("summary too long: %d", len([]rune(got)))
+	}
+}
+
+func TestPanelFieldRequiredMatchesSemanticNames(t *testing.T) {
+	if !panelFieldRequired([]string{"tags", "summary"}, panelField{Kind: "tags", Label: "文章标签添加文章标签"}) {
+		t.Fatal("tag row not required")
+	}
+	if !panelFieldRequired([]string{"tags", "summary"}, panelField{Kind: "summary", Label: "文章摘要"}) {
+		t.Fatal("summary row not required")
+	}
+	if panelFieldRequired(nil, panelField{Kind: "tags", Label: "文章标签"}) {
+		t.Fatal("undeclared field must stay optional")
+	}
+}
+
+func TestPanelSummaryPrefersTheSpecSummary(t *testing.T) {
+	p := &publishRun{spec: PublishSpec{Title: "标题", Body: "正文第一行内容足够长。", Summary: "模型写好的摘要。"}}
+	if got := p.panelSummary(); got != "模型写好的摘要。" {
+		t.Fatalf("summary %q", got)
+	}
+}
+
+func TestAbsolutePageURLResolvesRootRelativePostLinks(t *testing.T) {
+	if got := absolutePageURL("/p/123", "https://write.example.org/edit?x=1"); got != "https://write.example.org/p/123" {
+		t.Fatalf("url %q", got)
 	}
 }

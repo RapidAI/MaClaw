@@ -1,6 +1,7 @@
 package browser
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -37,8 +38,9 @@ type netTracker struct {
 	done     chan struct{}
 	stopOnce sync.Once
 	// d reads a write's answer body; json marks writes answered with JSON.
-	d    PublishDriver
-	json map[string]bool
+	d            PublishDriver
+	json         map[string]bool
+	submitBodyRe []*regexp.Regexp
 	// refusals: writes answered 2xx whose JSON body says they failed
 	// (GraphQL errors, success:false); only the submit consults them.
 	refusals []netFailure
@@ -58,8 +60,11 @@ type netWrite struct {
 	// postID/postURL: an id or link the JSON answer carries (evidence of a
 	// created post when the write is a publish, see evidenceSince).
 	postID, postURL string
+	// submitMarked: the request body matched the site's publish marker.
+	submitMarked bool
 	// images: remote picture URLs the answer names.
-	images int
+	images    int
+	imageURLs []string
 }
 
 // Write kinds. upload: a file/picture going to the site; draft: a draft or
@@ -113,7 +118,7 @@ var netWriteMethods = map[string]bool{"POST": true, "PUT": true, "PATCH": true, 
 // The page session does not leave Network enabled: that subscription
 // delivers a same-origin frame's message before the frame's load event.
 // stop turns the domain off again.
-func startNetTracker(d PublishDriver) *netTracker {
+func startNetTracker(d PublishDriver, submitBodyPatterns ...string) *netTracker {
 	src, ok := d.(PublishEventSource)
 	if !ok {
 		return nil
@@ -123,6 +128,11 @@ func startNetTracker(d PublishDriver) *netTracker {
 	}
 	ch, cancel := src.Subscribe()
 	t := &netTracker{open: map[string]string{}, last: time.Now(), cancel: cancel, done: make(chan struct{}), d: d, json: map[string]bool{}}
+	for _, pattern := range submitBodyPatterns {
+		if re, err := regexp.Compile(pattern); err == nil {
+			t.submitBodyRe = append(t.submitBodyRe, re)
+		}
+	}
 	go func() {
 		defer close(t.done)
 		for ev := range ch {
@@ -182,9 +192,13 @@ func (t *netTracker) on(ev CDPEvent) {
 	var p struct {
 		RequestID string `json:"requestId"`
 		Request   struct {
-			Method  string         `json:"method"`
-			URL     string         `json:"url"`
-			Headers map[string]any `json:"headers"`
+			Method          string         `json:"method"`
+			URL             string         `json:"url"`
+			Headers         map[string]any `json:"headers"`
+			PostData        string         `json:"postData"`
+			PostDataEntries []struct {
+				Bytes string `json:"bytes"`
+			} `json:"postDataEntries"`
 		} `json:"request"`
 		Response struct {
 			Status   int    `json:"status"`
@@ -212,7 +226,17 @@ func (t *netTracker) on(ev CDPEvent) {
 			if i := strings.IndexAny(path, "?#"); i >= 0 {
 				path = path[:i]
 			}
-			t.log = append(t.log, netWrite{at: time.Now(), id: p.RequestID, what: t.open[p.RequestID], answer: "no answer yet", path: path, kind: netWriteKind(p.Request.URL, p.Request.Headers)})
+			postData := p.Request.PostData
+			if postData == "" {
+				for _, e := range p.Request.PostDataEntries {
+					if b, err := base64.StdEncoding.DecodeString(e.Bytes); err == nil {
+						postData += string(b)
+					} else {
+						postData += e.Bytes
+					}
+				}
+			}
+			t.log = append(t.log, netWrite{at: time.Now(), id: p.RequestID, what: t.open[p.RequestID], answer: "no answer yet", path: path, kind: netWriteKind(p.Request.URL, p.Request.Headers), submitMarked: t.submitBodyMatch(postData)})
 			t.last = time.Now()
 		}
 	case "Network.responseReceived":
@@ -443,12 +467,14 @@ func (t *netTracker) readAnswer(id, what string) {
 		return
 	}
 	pid, purl := jsonPostRef(r.Body)
-	imgs := len(remoteImageRe.FindAllString(r.Body, -1))
+	imgURLs := remoteImageURLs(r.Body)
+	imgs := len(imgURLs)
 	if pid == "" && purl == "" {
 		if imgs > 0 {
 			t.mu.Lock()
 			if w := t.find(id); w != nil {
 				w.images = imgs
+				w.imageURLs = imgURLs
 			}
 			t.mu.Unlock()
 		}
@@ -457,6 +483,7 @@ func (t *netTracker) readAnswer(id, what string) {
 	t.mu.Lock()
 	if w := t.find(id); w != nil {
 		w.images = imgs
+		w.imageURLs = imgURLs
 		w.postID, w.postURL = pid, purl
 		w.answer += " (id " + pid + " " + purl + ")"
 	}
@@ -501,7 +528,7 @@ func jsonPostRef(body string) (string, string) {
 			}
 		}
 		for _, k := range jsonPostURLKeys {
-			if s, ok := m[k].(string); ok && link == "" && (strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://") || strings.HasPrefix(s, "//")) {
+			if s, ok := m[k].(string); ok && link == "" && (strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://") || strings.HasPrefix(s, "//") || strings.HasPrefix(s, "/")) {
 				link = s
 			}
 		}
@@ -542,6 +569,30 @@ func (t *netTracker) uploadStats(since time.Time) (started, ok, failed, open int
 	return
 }
 
+// uploadImageURLsSince lists distinct remote picture URLs carried by
+// successful upload answers after since, in upload order.
+func (t *netTracker) uploadImageURLsSince(since time.Time) []string {
+	if t == nil {
+		return nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	seen := map[string]bool{}
+	var out []string
+	for _, w := range t.log {
+		if w.kind != netKindUpload || !w.at.After(since) || !w.done || !w.ok {
+			continue
+		}
+		for _, u := range w.imageURLs {
+			if !seen[u] {
+				seen[u] = true
+				out = append(out, u)
+			}
+		}
+	}
+	return out
+}
+
 // pathsBefore: URL paths of writes sent before t (the editor's own saves).
 func (t *netTracker) pathsBefore(at time.Time) map[string]bool {
 	out := map[string]bool{}
@@ -558,6 +609,20 @@ func (t *netTracker) pathsBefore(at time.Time) map[string]bool {
 	return out
 }
 
+// submitBodyMatch reports whether a request body is the site's declared
+// publish write, used when draft saves and publishes share one endpoint.
+func (t *netTracker) submitBodyMatch(body string) bool {
+	if t == nil || body == "" {
+		return false
+	}
+	for _, re := range t.submitBodyRe {
+		if re.MatchString(body) {
+			return true
+		}
+	}
+	return false
+}
+
 // submitWritesSince lists the writes after since that can be a submission:
 // not an upload, not a draft/autosave, and not to an endpoint the editor
 // was already writing to before since (its periodic draft save).
@@ -570,7 +635,7 @@ func (t *netTracker) submitWritesSince(since time.Time) []netWrite {
 	defer t.mu.Unlock()
 	var out []netWrite
 	for _, w := range t.log {
-		if w.at.After(since) && w.kind == netKindWrite && !before[w.path] {
+		if w.at.After(since) && w.kind == netKindWrite && (!before[w.path] || w.submitMarked) {
 			out = append(out, w)
 		}
 	}
@@ -587,7 +652,7 @@ func (t *netTracker) draftWritesSince(since time.Time) int {
 	defer t.mu.Unlock()
 	n := 0
 	for _, w := range t.log {
-		if w.at.After(since) && (w.kind == netKindDraft || (w.kind == netKindWrite && before[w.path])) {
+		if w.at.After(since) && !w.submitMarked && (w.kind == netKindDraft || (w.kind == netKindWrite && before[w.path])) {
 			n++
 		}
 	}
@@ -621,7 +686,50 @@ func (t *netTracker) settleAnswers(since time.Time, max time.Duration) {
 	}
 }
 
-var remoteImageRe = regexp.MustCompile(`(?i)https?:(?:\\?/){2}[^"'\s<>]+?\.(?:png|jpe?g|webp|gif|avif)`)
+var remoteImageRe = regexp.MustCompile(`(?i)https?:(?:\\?/){2}[^"'\s<>\)\]]+?\.(?:png|jpe?g|webp|gif|avif)(?:\?[^"'\s<>\)\]]*)?`)
+
+// remoteImageURLs reads picture URLs after JSON decoding when possible, so
+// escaped slashes and \u0026 query separators survive intact. The raw-body
+// fallback only counts/uses plainly written URLs.
+func remoteImageURLs(body string) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(s string) {
+		for _, u := range remoteImageRe.FindAllString(s, -1) {
+			u = strings.ReplaceAll(u, "\\/", "/")
+			u = strings.TrimRight(u, ".,;")
+			if !seen[u] {
+				seen[u] = true
+				out = append(out, u)
+			}
+		}
+	}
+	var v any
+	if json.Unmarshal([]byte(body), &v) == nil {
+		var walk func(x any, depth int)
+		walk = func(x any, depth int) {
+			if depth > 12 {
+				return
+			}
+			switch t := x.(type) {
+			case string:
+				add(t)
+			case []any:
+				for _, y := range t {
+					walk(y, depth+1)
+				}
+			case map[string]any:
+				for _, y := range t {
+					walk(y, depth+1)
+				}
+			}
+		}
+		walk(v, 0)
+		return out
+	}
+	add(body)
+	return out
+}
 
 // answerImagesSince: remote picture URLs named by submission answers.
 func (t *netTracker) answerImagesSince(since time.Time) int {

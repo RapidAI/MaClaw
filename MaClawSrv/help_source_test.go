@@ -34,13 +34,52 @@ func restoreHelpSeams(t *testing.T) {
 	look := helpGitLookPath
 	disk := helpDiskAvailable
 	observe := helpGitObserveArgs
+	delay := helpGitRetryDelay
+	helpGitRetryDelay = func(int) time.Duration { return 0 }
 	StopHelpSchedules()
 	t.Cleanup(func() {
 		helpGitLookPath = look
 		helpDiskAvailable = disk
 		helpGitObserveArgs = observe
+		helpGitRetryDelay = delay
 		StopHelpSchedules()
 	})
+}
+
+func TestHelpGitRetryClassification(t *testing.T) {
+	transient := []string{
+		"error: RPC failed; curl 18 transfer closed with outstanding read data remaining\nfatal: early EOF\nfatal: index-pack failed",
+		"fatal: the remote end hung up unexpectedly",
+		"fatal: unable to access 'https://github.com/x/y.git/': Could not resolve host: github.com",
+		// A port number must not read as an HTTP status rejection.
+		"fatal: unable to access 'https://gitea.internal:4031/x/y.git/': Failed to connect to 10.0.0.1 port 4031: Connection refused",
+	}
+	for _, text := range transient {
+		if !helpGitRetryable(errors.New(text)) {
+			t.Fatalf("transient failure would not be retried: %q", text)
+		}
+	}
+	for _, text := range []string{
+		"remote: Repository not found.\nfatal: repository 'https://github.com/x/y.git/' not found",
+		"fatal: Authentication failed for 'https://github.com/x/y.git/'",
+		"fatal: couldn't find remote ref main",
+	} {
+		if helpGitRetryable(errors.New(text)) {
+			t.Fatalf("permanent failure would be retried: %q", text)
+		}
+	}
+	if !helpCloneNeedsFullFallback(errors.New("error: unknown option `filter=blob:none'")) {
+		t.Fatal("unsupported filter flag did not ask for a full clone")
+	}
+	if helpCloneNeedsFullFallback(errors.New("fatal: early EOF")) {
+		t.Fatal("a network drop was mistaken for an unsupported filter")
+	}
+	// The sparse expansion fetches blobs over the network; its failures are
+	// transient and must retry the partial clone instead of paying for a
+	// multi-GB full one.
+	if helpCloneNeedsFullFallback(errors.New("fatal: invalid sparse-checkout settings\nerror: could not fetch blob 0123abcd")) {
+		t.Fatal("a sparse-expansion network drop asked for a full clone")
+	}
 }
 
 func TestHelpSyncClassPrefersConnectionReset(t *testing.T) {
@@ -289,6 +328,19 @@ func TestHelpSourceFetchKeepsLastTree(t *testing.T) {
 	}
 	if count := helpMirrorGit(t, mirror, "rev-list", "--count", "HEAD"); count != "1" {
 		t.Fatalf("shallow commit count = %q", count)
+	}
+	// The partial+sparse clone keeps source directories and drops the committed
+	// build outputs. A git without partial-clone support falls back to a full
+	// clone, so the exclusion assertion only applies when the filter stuck.
+	if _, err := os.Stat(filepath.Join(mirror, "src", "main.go")); err != nil {
+		t.Fatalf("sparse mirror lost a source directory: %v", err)
+	}
+	filterCmd := exec.Command("git", "-c", "core.longpaths=true", "-C", mirror, "config", "--get", "remote.origin.partialclonefilter")
+	filterOut, _ := filterCmd.Output()
+	if strings.TrimSpace(string(filterOut)) == "blob:none" {
+		if _, err := os.Stat(filepath.Join(mirror, helpMirrorSparseExclude, "app.bin")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("mirror kept the excluded build output: %v", err)
+		}
 	}
 	assertHelpGitObserved(t, observed, helpSourceTestToken)
 	assertHelpTokenHidden(t, inst.RuntimeDir, mirror)
@@ -767,10 +819,25 @@ func seedHelpOrigin(t *testing.T) string {
 	}
 	run("", "init", "--bare", bare)
 	run("", "init", "-b", "main", work)
+	// A nested source directory must survive the sparse checkout, while the
+	// committed build output (the product repository keeps ~1.7GB of binaries
+	// there) must stay out of the mirror.
+	if err := os.MkdirAll(filepath.Join(work, "src"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(work, "build"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(work, "src", "main.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(work, "build", "app.bin"), []byte("binary\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(work, "hello.txt"), []byte("one\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	run(work, "add", "hello.txt")
+	run(work, "add", "-A")
 	run(work, "commit", "-m", "one")
 	if err := os.WriteFile(filepath.Join(work, "hello.txt"), []byte("two\n"), 0o644); err != nil {
 		t.Fatal(err)

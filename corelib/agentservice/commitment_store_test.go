@@ -2432,3 +2432,448 @@ func TestScheduleOccurrencesAttachToOneSeriesCommitment(t *testing.T) {
 		t.Fatalf("occurrences diverged first=%s second=%s", first.ID, second.ID)
 	}
 }
+
+func TestProjectTerminalRunOutcomeForWaitingCommitment(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewSQLiteStore(filepath.Join(t.TempDir(), "service.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := NewService(Config{DataRoot: t.TempDir(), TokenSecret: "01234567890123456789012345678901", TokenTTL: time.Hour}, store, EchoExecutor{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	tenant, err := svc.CreateTenant(ctx, CreateTenantInput{Name: "Tenant"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	user, err := svc.CreateUser(ctx, CreateUserInput{TenantID: tenant.ID, Name: "User"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := Principal{TenantID: tenant.ID, UserID: user.ID}
+	if _, err := svc.UpdateUserConfig(ctx, p, corelib.AppConfig{MaclawLLMUrl: "https://llm.example/v1", MaclawLLMKey: "test-key", MaclawLLMModel: "test-model"}); err != nil {
+		t.Fatal(err)
+	}
+	inst, err := svc.CreateInstance(ctx, p, CreateInstanceInput{Name: "Instance"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, err := svc.CreateSession(ctx, p, inst.ID, CreateSessionInput{Title: "s"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, ok, err := store.CreateCommitmentIdempotent(ctx, CreateCommitmentInput{MessageID: "msg-external-adopt", TenantID: p.TenantID, UserID: p.UserID, BotID: "bot", SessionID: sess.ID, Request: "安装并验证工具"})
+	if err != nil || !ok {
+		t.Fatalf("create ok=%v err=%v", ok, err)
+	}
+	epoch, err := store.BeginExecution(ctx, c.ID, "run-source", "maclawsrv", "worker", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err := store.ActiveLeaseForRun(ctx, "run-source")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.FinishExecutionLeaseWithVerificationInput(ctx, lease.LeaseID, epoch, string(RunStatusSucceeded), TaskOutcomeRunning, "", CommitmentVerificationInput{}); err != nil {
+		t.Fatal(err)
+	}
+	finished := time.Now().UTC()
+	outcomeRun := Run{ID: "run-outcome", TenantID: p.TenantID, UserID: p.UserID, InstanceID: inst.ID, SessionID: sess.ID, Status: RunStatusSucceeded, StartedAt: finished.Add(-time.Minute), CompletedAt: &finished, Metadata: map[string]string{TaskOutcomeKey: TaskOutcomeDone}}
+	if err := store.SaveRun(outcomeRun); err != nil {
+		t.Fatal(err)
+	}
+	projected, err := svc.ProjectTerminalRunOutcomeForWaitingCommitment(ctx, c.ID, outcomeRun.ID)
+	if err != nil || !projected {
+		t.Fatalf("projected=%v err=%v", projected, err)
+	}
+	got, err := store.GetCommitment(ctx, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != CommitmentStatusCompleted || got.WaitReason != CommitmentWaitNone {
+		t.Fatalf("commitment=%#v", got)
+	}
+}
+
+func TestOpenRecoveryClosesWhenInstanceIsGone(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewSQLiteStore(filepath.Join(t.TempDir(), "service.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	svc, err := NewService(Config{DataRoot: t.TempDir(), TokenSecret: "01234567890123456789012345678901", TokenTTL: time.Hour}, store, EchoExecutor{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	tenant, err := svc.CreateTenant(ctx, CreateTenantInput{Name: "Tenant"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	user, err := svc.CreateUser(ctx, CreateUserInput{TenantID: tenant.ID, Name: "User"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := Principal{TenantID: tenant.ID, UserID: user.ID}
+	if _, err := svc.UpdateUserConfig(ctx, p, corelib.AppConfig{MaclawLLMUrl: "https://llm.example/v1", MaclawLLMKey: "test-key", MaclawLLMModel: "test-model"}); err != nil {
+		t.Fatal(err)
+	}
+	inst, err := svc.CreateInstance(ctx, p, CreateInstanceInput{Name: "Instance"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, err := svc.CreateSession(ctx, p, inst.ID, CreateSessionInput{Title: "s"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, ok, err := store.CreateCommitmentIdempotent(ctx, CreateCommitmentInput{MessageID: "msg-open-instance-gone", TenantID: p.TenantID, UserID: p.UserID, BotID: "bot", SessionID: sess.ID, Request: "继续任务"})
+	if err != nil || !ok {
+		t.Fatalf("create ok=%v err=%v", ok, err)
+	}
+	if _, err := store.db.Exec(`DELETE FROM as_instances WHERE k=?`, inst.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.executeOpenCommitmentRecovery(ctx, store, c, Wakeup{ID: "wake-open-gone", CommitmentID: c.ID}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.GetCommitment(ctx, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != CommitmentStatusClosed || got.CloseReason != "failed_unrecoverable" {
+		t.Fatalf("commitment=%#v", got)
+	}
+}
+
+func TestQuestionAnswerRecoveryClosesWhenSessionIsGone(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewSQLiteStore(filepath.Join(t.TempDir(), "service.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	svc, err := NewService(Config{DataRoot: t.TempDir(), TokenSecret: "01234567890123456789012345678901", TokenTTL: time.Hour}, store, EchoExecutor{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	c, ok, err := store.CreateCommitmentIdempotent(ctx, commitmentTestInput("msg-answer-session-gone"))
+	if err != nil || !ok {
+		t.Fatalf("create ok=%v err=%v", ok, err)
+	}
+	if _, err := store.db.Exec(`UPDATE commitments SET status=?,wait_reason=? WHERE id=?`, CommitmentStatusInProgress, CommitmentWaitNone, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	c.Status = CommitmentStatusInProgress
+	if err := svc.executeQuestionAnsweredRecovery(ctx, store, c, Wakeup{ID: "wake-answer-gone", CommitmentID: c.ID, Payload: `{"answer":"继续"}`}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.GetCommitment(ctx, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != CommitmentStatusClosed || got.CloseReason != "failed_unrecoverable" {
+		t.Fatalf("commitment=%#v", got)
+	}
+}
+
+func TestForwardPathRecoverySchedulesWaitingAndExternalEdges(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewSQLiteStore(filepath.Join(t.TempDir(), "service.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	svc, err := NewService(Config{DataRoot: t.TempDir(), TokenSecret: "01234567890123456789012345678901", TokenTTL: time.Hour}, store, EchoExecutor{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	mk := func(id, wait string) Commitment {
+		c, ok, err := store.CreateCommitmentIdempotent(ctx, CreateCommitmentInput{MessageID: "msg-" + id, TenantID: "tenant", UserID: "user", BotID: "bot", SessionID: "session", Request: "task " + id})
+		if err != nil || !ok {
+			t.Fatalf("create %s ok=%v err=%v", id, ok, err)
+		}
+		if _, err := store.db.Exec(`UPDATE commitments SET status=?,wait_reason=? WHERE id=?`, CommitmentStatusWaiting, wait, c.ID); err != nil {
+			t.Fatal(err)
+		}
+		c.Status, c.WaitReason = CommitmentStatusWaiting, wait
+		return c
+	}
+	mk("user", CommitmentWaitUserInput)
+	mk("manual", CommitmentWaitManualReview)
+	mk("external", CommitmentWaitExternalJob)
+	if actions := svc.recoverCommitmentsMissingForwardPath(ctx, store, time.Now().UTC(), 20); actions != 3 {
+		t.Fatalf("actions=%d", actions)
+	}
+	var reminders, external, recovery int
+	if err := store.db.QueryRow(`SELECT COUNT(1) FROM wakeups WHERE reason='user_input_reminder' AND status='pending'`).Scan(&reminders); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.db.QueryRow(`SELECT COUNT(1) FROM wakeups WHERE reason='external_job' AND status='pending'`).Scan(&external); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.db.QueryRow(`SELECT COUNT(1) FROM wakeups WHERE reason='open_recovery' AND status='pending'`).Scan(&recovery); err != nil {
+		t.Fatal(err)
+	}
+	if reminders != 1 || external != 1 || recovery != 1 {
+		t.Fatalf("reminders=%d external=%d recovery=%d", reminders, external, recovery)
+	}
+}
+
+func TestForwardPathRecoveryClosesExpiredWaitingDespiteFutureReminder(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewSQLiteStore(filepath.Join(t.TempDir(), "service.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	svc, err := NewService(Config{DataRoot: t.TempDir(), TokenSecret: "01234567890123456789012345678901", TokenTTL: time.Hour}, store, EchoExecutor{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	c, ok, err := store.CreateCommitmentIdempotent(ctx, commitmentTestInput("msg-expired-with-future-reminder"))
+	if err != nil || !ok {
+		t.Fatalf("create ok=%v err=%v", ok, err)
+	}
+	old := time.Now().UTC().Add(-commitmentWaitingCloseAfter - time.Hour).Unix()
+	if _, err := store.db.Exec(`UPDATE commitments SET status=?,wait_reason=?,updated_at=? WHERE id=?`, CommitmentStatusWaiting, CommitmentWaitUserInput, old, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ScheduleWakeup(ctx, c.ID, c.ID+":future-reminder", "user_input_reminder", `{}`, time.Now().UTC().Add(24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	// A contradictory waiting row that still has a live execution lease is not
+	// person-only waiting yet; expiry must not cancel work underneath the owner.
+	leased, ok, err := store.CreateCommitmentIdempotent(ctx, commitmentTestInput("msg-expired-with-live-lease"))
+	if err != nil || !ok {
+		t.Fatalf("create leased ok=%v err=%v", ok, err)
+	}
+	if _, err := store.BeginExecution(ctx, leased.ID, "run-expired-live-lease", "maclawsrv", "worker", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.Exec(`UPDATE commitments SET status=?,wait_reason=?,updated_at=? WHERE id=?`, CommitmentStatusWaiting, CommitmentWaitUserInput, old, leased.ID); err != nil {
+		t.Fatal(err)
+	}
+	if actions := svc.recoverCommitmentsMissingForwardPath(ctx, store, time.Now().UTC(), 20); actions != 1 {
+		t.Fatalf("actions=%d", actions)
+	}
+	leasedGot, err := store.GetCommitment(ctx, leased.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if leasedGot.Status != CommitmentStatusWaiting {
+		t.Fatalf("leased commitment=%#v", leasedGot)
+	}
+	notice := NotificationOutbox{ID: "notice:lease-veto-test", CommitmentID: leased.ID, TenantID: leased.TenantID, UserID: leased.UserID, BotID: leased.BotID, Kind: "closed", Body: "should not be queued"}
+	if err := store.CloseCommitmentExpiredWaiting(ctx, leased.ID, "maclawsrv", "test close", notice); !errors.Is(err, ErrCommitmentLeaseHeld) {
+		t.Fatalf("close with live lease err=%v", err)
+	}
+	var vetoNotices int
+	if err := store.db.QueryRow(`SELECT COUNT(1) FROM notification_outbox WHERE id='notice:lease-veto-test'`).Scan(&vetoNotices); err != nil {
+		t.Fatal(err)
+	}
+	if vetoNotices != 0 {
+		t.Fatalf("lease-vetoed close queued notice")
+	}
+	got, err := store.GetCommitment(ctx, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != CommitmentStatusClosed || got.CloseReason != "expired_waiting" {
+		t.Fatalf("commitment=%#v", got)
+	}
+	var pending int
+	if err := store.db.QueryRow(`SELECT COUNT(1) FROM wakeups WHERE commitment_id=? AND status IN ('pending','claimed')`, c.ID).Scan(&pending); err != nil {
+		t.Fatal(err)
+	}
+	if pending != 0 {
+		t.Fatalf("future reminder still pending: %d", pending)
+	}
+}
+
+func TestExpiredManualReviewWaitingClosesInsteadOfRemindingForever(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewSQLiteStore(filepath.Join(t.TempDir(), "service.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	svc, err := NewService(Config{DataRoot: t.TempDir(), TokenSecret: "01234567890123456789012345678901", TokenTTL: time.Hour}, store, EchoExecutor{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	c, ok, err := store.CreateCommitmentIdempotent(ctx, commitmentTestInput("msg-expired-manual"))
+	if err != nil || !ok {
+		t.Fatalf("create ok=%v err=%v", ok, err)
+	}
+	old := time.Now().UTC().Add(-commitmentWaitingCloseAfter - time.Hour).Unix()
+	if _, err := store.db.Exec(`UPDATE commitments SET status=?,wait_reason=?,blocker=?,updated_at=? WHERE id=?`, CommitmentStatusWaiting, CommitmentWaitManualReview, "相同参数已经执行成功，停止重复", old, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	c, err = store.GetCommitment(ctx, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.executeUserInputReminder(ctx, store, c, Wakeup{ID: "wake-expired", CommitmentID: c.ID}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.GetCommitment(ctx, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != CommitmentStatusClosed || got.CloseReason != "expired_waiting" {
+		t.Fatalf("commitment=%#v", got)
+	}
+	var notices int
+	if err := store.db.QueryRow(`SELECT COUNT(1) FROM notification_outbox WHERE commitment_id=? AND kind='closed'`, c.ID).Scan(&notices); err != nil {
+		t.Fatal(err)
+	}
+	if notices != 1 {
+		t.Fatalf("notices=%d", notices)
+	}
+}
+
+func TestContinuationRunAttachesThroughSourceRunLease(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewSQLiteStore(filepath.Join(t.TempDir(), "service.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	c, _, err := store.CreateCommitmentIdempotent(ctx, commitmentTestInput("msg-source-continuation"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	epoch, err := store.BeginExecution(ctx, c.ID, "run-source-original", "maclawsrv", "worker", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err := store.ActiveLeaseForRun(ctx, "run-source-original")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.FinishExecutionLeaseWithVerificationInput(ctx, lease.LeaseID, epoch, string(RunStatusSucceeded), TaskOutcomeRunning, "", CommitmentVerificationInput{}); err != nil {
+		t.Fatal(err)
+	}
+	run := Run{ID: "run-outcome-continuation", TenantID: "tenant", UserID: "user", InstanceID: "inst", SessionID: "session", Metadata: map[string]string{"bot_id": "bot"}}
+	svc := &Service{store: store}
+	if !svc.shadowAttachCommitmentForContinuationRun(ctx, map[string]string{"source_run_id": "run-source-original", "bot_id": "bot"}, run) {
+		t.Fatal("source-run continuation was not accepted")
+	}
+	got, err := store.GetCommitment(ctx, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ExecutionEpoch != 2 || got.ActiveRunID != run.ID {
+		t.Fatalf("attached commitment=%#v", got)
+	}
+}
+
+func TestManualReviewAutoRecoveryIsOneShotThenFallsBackToReminder(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewSQLiteStore(filepath.Join(t.TempDir(), "service.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	svc := &Service{store: store}
+	c, ok, err := store.CreateCommitmentIdempotent(ctx, commitmentTestInput("msg-manual-one-shot"))
+	if err != nil || !ok {
+		t.Fatalf("create ok=%v err=%v", ok, err)
+	}
+	if _, err := store.db.Exec(`UPDATE commitments SET status=?,wait_reason=?,open_question='' WHERE id=?`, CommitmentStatusWaiting, CommitmentWaitManualReview, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	c, err = store.GetCommitment(ctx, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !svc.ensureManualReviewRecovery(ctx, store, c, 0) {
+		t.Fatal("first manual-review recovery was not scheduled")
+	}
+	if _, err := store.db.Exec(`UPDATE wakeups SET status='fired' WHERE commitment_id=?`, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AppendCommitmentEvent(ctx, c.ID, "recovery_started", "maclawsrv", `{}`); err != nil {
+		t.Fatal(err)
+	}
+	if svc.ensureManualReviewRecovery(ctx, store, c, 0) {
+		t.Fatal("manual-review recovery was scheduled a second time")
+	}
+	if !svc.ensureWaitingCommitmentReminder(ctx, store, c, 0) {
+		t.Fatal("manual review did not fall back to a bounded user reminder")
+	}
+}
+
+func TestManualReviewRecoveryStartsContinuation(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewSQLiteStore(filepath.Join(t.TempDir(), "service.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := NewService(Config{DataRoot: t.TempDir(), TokenSecret: "01234567890123456789012345678901", TokenTTL: time.Hour}, store, EchoExecutor{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	tenant, err := svc.CreateTenant(ctx, CreateTenantInput{Name: "Tenant"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	user, err := svc.CreateUser(ctx, CreateUserInput{TenantID: tenant.ID, Name: "User"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := Principal{TenantID: tenant.ID, UserID: user.ID}
+	if _, err := svc.UpdateUserConfig(ctx, p, corelib.AppConfig{MaclawLLMUrl: "https://llm.example/v1", MaclawLLMKey: "test-key", MaclawLLMModel: "test-model"}); err != nil {
+		t.Fatal(err)
+	}
+	inst, err := svc.CreateInstance(ctx, p, CreateInstanceInput{Name: "Instance"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, err := svc.CreateSession(ctx, p, inst.ID, CreateSessionInput{Title: "s"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, ok, err := store.CreateCommitmentIdempotent(ctx, CreateCommitmentInput{MessageID: "msg-manual-recovery-run", TenantID: p.TenantID, UserID: p.UserID, BotID: inst.ID, SessionID: sess.ID, Request: "继续被中断的任务"})
+	if err != nil || !ok {
+		t.Fatalf("create ok=%v err=%v", ok, err)
+	}
+	if _, err := store.db.Exec(`UPDATE commitments SET status=?,wait_reason=?,open_question='' WHERE id=?`, CommitmentStatusWaiting, CommitmentWaitManualReview, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	c, err = store.GetCommitment(ctx, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.executeOpenCommitmentRecovery(ctx, store, c, Wakeup{ID: "wake-manual", CommitmentID: c.ID}); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := store.ListMessages(sess.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, msg := range msgs {
+		if strings.Contains(msg.Content, "系统正在复核这项中断的任务") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("manual-review recovery continuation message missing")
+	}
+	var events int
+	if err := store.db.QueryRow(`SELECT COUNT(1) FROM commitment_events WHERE commitment_id=? AND type='recovery_started'`, c.ID).Scan(&events); err != nil {
+		t.Fatal(err)
+	}
+	if events != 1 {
+		t.Fatalf("recovery events=%d", events)
+	}
+}

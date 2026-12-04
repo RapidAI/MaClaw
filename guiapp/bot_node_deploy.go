@@ -30,10 +30,11 @@ const (
 	botNodeFile  = "bot_nodes.json"
 	botNodeEvent = "bot-nodes-changed"
 
-	botNodeStatusDeploying   = "deploying"
-	botNodeStatusRegistering = "registering"
-	botNodeStatusReady       = "ready"
-	botNodeStatusFailed      = "failed"
+	botNodeStatusDeploying    = "deploying"
+	botNodeStatusRegistering  = "registering"
+	botNodeStatusInitializing = "initializing"
+	botNodeStatusReady        = "ready"
+	botNodeStatusFailed       = "failed"
 )
 
 // BotNodeDeployRequest is the tools-page form. EnrollCode is the 16-hex
@@ -41,17 +42,20 @@ const (
 // desktopd is healthy, to register this machine into that Hub's tenant.
 // Access is "private" or "public". Public also needs PublicURL.
 type BotNodeDeployRequest struct {
-	Name       string `json:"name"`
-	Host       string `json:"host"`
-	Port       int    `json:"port"`
-	User       string `json:"user"`
-	Password   string `json:"password"`
-	CanSudo    bool   `json:"can_sudo"`
-	WithSrv    bool   `json:"with_srv"`
-	HubURL     string `json:"hub_url"`
-	Access     string `json:"access"`
-	PublicURL  string `json:"public_url"`
-	EnrollCode string `json:"enroll_code"`
+	Name                 string `json:"name"`
+	Host                 string `json:"host"`
+	Port                 int    `json:"port"`
+	User                 string `json:"user"`
+	Password             string `json:"password"`
+	CanSudo              bool   `json:"can_sudo"`
+	WithSrv              bool   `json:"with_srv"`
+	HubURL               string `json:"hub_url"`
+	Access               string `json:"access"`
+	PublicURL            string `json:"public_url"`
+	EnrollCode           string `json:"enroll_code"`
+	AdminUser            string `json:"admin_user"`
+	AdminPassword        string `json:"admin_password"`
+	AdminPasswordConfirm string `json:"admin_password_confirm"`
 }
 
 // BotNodeEnrollRequest retries registration with a new code. A code lasts
@@ -59,12 +63,15 @@ type BotNodeDeployRequest struct {
 // code must not be retried. HubURL, when set, replaces the Hub stored on
 // the record. Access, when set, is "private" or "public".
 type BotNodeEnrollRequest struct {
-	ID         string `json:"id"`
-	Password   string `json:"password"`
-	EnrollCode string `json:"enroll_code"`
-	HubURL     string `json:"hub_url"`
-	Access     string `json:"access"`
-	PublicURL  string `json:"public_url"`
+	ID                   string `json:"id"`
+	Password             string `json:"password"`
+	EnrollCode           string `json:"enroll_code"`
+	HubURL               string `json:"hub_url"`
+	Access               string `json:"access"`
+	PublicURL            string `json:"public_url"`
+	AdminUser            string `json:"admin_user"`
+	AdminPassword        string `json:"admin_password"`
+	AdminPasswordConfirm string `json:"admin_password_confirm"`
 }
 
 // BotNodeRecord is one private node this GUI asked an agent to install.
@@ -81,6 +88,8 @@ type BotNodeRecord struct {
 	Public       bool   `json:"public,omitempty"`
 	PublicURL    string `json:"public_url,omitempty"`
 	NodeID       string `json:"node_id,omitempty"`
+	AdminUser    string `json:"admin_user,omitempty"`
+	AdminReady   bool   `json:"admin_ready,omitempty"`
 	Status       string `json:"status"`
 	Message      string `json:"message,omitempty"`
 	TaskPath     string `json:"task_path,omitempty"`
@@ -202,7 +211,7 @@ func (a *App) ClearBotNodeResult(id string) error {
 }
 
 func botNodeBusy(status string) bool {
-	return status == botNodeStatusDeploying || status == botNodeStatusRegistering
+	return status == botNodeStatusDeploying || status == botNodeStatusRegistering || status == botNodeStatusInitializing
 }
 
 func botNodeHostBusy(records []BotNodeRecord, exceptID, host string, port int) bool {
@@ -219,8 +228,12 @@ func settleBotNodeJobs(records []BotNodeRecord) ([]BotNodeRecord, bool) {
 	now := time.Now().UTC().Format(time.RFC3339)
 	for i := range records {
 		if botNodeBusy(records[i].Status) && !botNodeJobLive(records[i].ID) {
+			if records[i].Status == botNodeStatusInitializing {
+				records[i].Message = "上次的管理员初始化已中断，请再初始化一次"
+			} else {
+				records[i].Message = "上次部署已中断，请重新开始"
+			}
 			records[i].Status = botNodeStatusFailed
-			records[i].Message = "上次部署已中断，请重新开始"
 			records[i].JobStartedAt = ""
 			records[i].UpdatedAt = now
 			changed = true
@@ -298,6 +311,10 @@ func (a *App) DeployBotNode(req BotNodeDeployRequest) (*BotNodeRecord, error) {
 	if err != nil {
 		return nil, err
 	}
+	adminUser, err := botNodeAdminAccount(req.AdminUser, req.AdminPassword, req.AdminPasswordConfirm, req.WithSrv)
+	if err != nil {
+		return nil, err
+	}
 	conn, err := dialDesktopNodeSSH(req.Host, req.Port, req.User, req.Password, "")
 	if err != nil {
 		return nil, fmt.Errorf("SSH 连接失败: %v", err)
@@ -325,6 +342,7 @@ func (a *App) DeployBotNode(req BotNodeDeployRequest) (*BotNodeRecord, error) {
 		HubURL:       docHub,
 		Public:       public,
 		PublicURL:    publicURL,
+		AdminUser:    adminUser,
 		Status:       botNodeStatusDeploying,
 		Message:      "agent 正在安装，desktopd 健康后再向 Hub 注册",
 		JobStartedAt: now,
@@ -334,7 +352,7 @@ func (a *App) DeployBotNode(req BotNodeDeployRequest) (*BotNodeRecord, error) {
 	if err := a.insertBotNode(rec); err != nil {
 		return nil, err
 	}
-	go a.runBotNode(rec, req.Password, privilege, code, false)
+	go a.runBotNode(rec, req.Password, privilege, code, false, adminUser, req.AdminPassword)
 	out := rec
 	return &out, nil
 }
@@ -378,6 +396,10 @@ func (a *App) RegisterBotNode(req BotNodeEnrollRequest) (*BotNodeRecord, error) 
 		return nil, fmt.Errorf("找不到这台 Bot 节点")
 	}
 	docHub, err := a.resolveBotNodeHub(req.HubURL, rec.HubURL)
+	if err != nil {
+		return nil, err
+	}
+	adminUser, adminPassword, err := botNodeOptionalAdmin(req.AdminUser, req.AdminPassword, req.AdminPasswordConfirm, rec.WithSrv)
 	if err != nil {
 		return nil, err
 	}
@@ -442,6 +464,9 @@ func (a *App) RegisterBotNode(req BotNodeEnrollRequest) (*BotNodeRecord, error) 
 			records[i].Public = public
 			records[i].PublicURL = publicURL
 		}
+		if adminUser != "" {
+			records[i].AdminUser = adminUser
+		}
 		records[i].JobStartedAt = now
 		records[i].UpdatedAt = now
 		rec = records[i]
@@ -460,7 +485,7 @@ func (a *App) RegisterBotNode(req BotNodeEnrollRequest) (*BotNodeRecord, error) 
 		return nil, err
 	}
 	a.emitEvent(botNodeEvent, "")
-	go a.runBotNode(rec, req.Password, privilege, code, true)
+	go a.runBotNode(rec, req.Password, privilege, code, true, adminUser, adminPassword)
 	out := rec
 	return &out, nil
 }
@@ -645,7 +670,7 @@ func chooseBotNodePrivilege(conn *desktopNodeSSH, canSudo bool) (desktopNodePriv
 	return desktopNodePrivilege{}, fmt.Errorf("这个密码不能 sudo 到 root")
 }
 
-func (a *App) runBotNode(rec BotNodeRecord, password string, privilege desktopNodePrivilege, code string, enrollOnly bool) {
+func (a *App) runBotNode(rec BotNodeRecord, password string, privilege desktopNodePrivilege, code string, enrollOnly bool, adminUser, adminPassword string) {
 	defer releaseBotNodeJob(rec.ID)
 	label := "maclaw-botnode-" + strings.TrimPrefix(rec.ID, "bn_")
 	registerEphemeralSSHHost(corelib.SSHHostEntry{
@@ -694,12 +719,45 @@ func (a *App) runBotNode(rec BotNodeRecord, password string, privilege desktopNo
 		})
 		return
 	}
+	if adminPassword != "" {
+		a.updateBotNode(rec.ID, func(r *BotNodeRecord) {
+			if registeredID != "" {
+				r.NodeID = registeredID
+			}
+			if adminUser != "" {
+				r.AdminUser = adminUser
+			}
+			r.Status = botNodeStatusInitializing
+			r.Message = "正在初始化管理员账号"
+		})
+		if initErr := a.initBotNodeAdmin(rec, password, privilege, adminUser, adminPassword); initErr != nil {
+			a.updateBotNode(rec.ID, func(r *BotNodeRecord) {
+				r.Status = botNodeStatusFailed
+				if registeredID != "" {
+					r.NodeID = registeredID
+				}
+				r.AdminUser = adminUser
+				r.AdminReady = false
+				r.Message = "已注册到 Hub。" + OpsScrub(initErr.Error())
+				r.JobStartedAt = ""
+			})
+			return
+		}
+	}
 	a.updateBotNode(rec.ID, func(r *BotNodeRecord) {
 		r.Status = botNodeStatusReady
 		if registeredID != "" {
 			r.NodeID = registeredID
 		}
-		r.Message = "已安装并注册到 Hub"
+		if adminUser != "" {
+			r.AdminUser = adminUser
+		}
+		r.AdminReady = adminPassword != ""
+		if adminPassword != "" {
+			r.Message = "已安装并注册到 Hub，管理员账号已初始化"
+		} else {
+			r.Message = "已安装并注册到 Hub"
+		}
 		r.JobStartedAt = ""
 	})
 }
@@ -910,6 +968,7 @@ func botNodePrompt(rec BotNodeRecord, password string, privilege desktopNodePriv
 		b.WriteString("私有节点不要设置 DESKTOPD_ADVERTISE_HOST 或 DESKTOPD_PUBLIC_URL。\n")
 	}
 	b.WriteString("不要用 /data/soft。不要打印注册码、node_secret 或 hub_token。\n")
+	b.WriteString("管理账号由安装程序在结束后初始化。不要调用 /admin/api/setup，也不要调用 MaClawSrv 的 bootstrap/initialize，不要生成或打印管理员密码。\n")
 	b.WriteString("完成后最后一行输出 `BOTNODE_INSTALL: OK`；失败则输出 `BOTNODE_INSTALL: FAILED <原因>`。\n")
 	return b.String()
 }

@@ -136,6 +136,15 @@ func TestAdminBootstrapRejectsBadSetupTokenAndShortPassword(t *testing.T) {
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("short password status = %d body = %s", w.Code, w.Body.String())
 	}
+
+	body = `{"setup_token":"setup-token-expected","username":"admin","password":"` + strings.Repeat("a", 73) + `"}`
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/admin/bootstrap/initialize", bytes.NewBufferString(body))
+	req.Header.Set("Content-Type", "application/json")
+	w = httptest.NewRecorder()
+	server.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("long password status = %d body = %s", w.Code, w.Body.String())
+	}
 }
 
 func TestAdminChangePasswordRequiresSessionAndRevokesOtherSessions(t *testing.T) {

@@ -269,8 +269,8 @@ func TestOpsAgentCancelDuringTheCheckWins(t *testing.T) {
 }
 
 func TestOpsScrubHidesAPasswordAndKeepsAShortNodeID(t *testing.T) {
-	text := OpsScrub("password=secret 密码：zh-pass node=143017c567847d66 blob=0123456789abcdef0123456789abcdef0123456789abcdef")
-	if strings.Contains(text, "secret") || strings.Contains(text, "zh-pass") || strings.Contains(text, "0123456789abcdef0123456789abcdef0123456789abcdef") {
+	text := OpsScrub("password=secret 密码：zh-pass MACLAW_ADMIN_SETUP_TOKEN=setup-token node=143017c567847d66 blob=0123456789abcdef0123456789abcdef0123456789abcdef")
+	if strings.Contains(text, "secret") || strings.Contains(text, "zh-pass") || strings.Contains(text, "setup-token") || strings.Contains(text, "0123456789abcdef0123456789abcdef0123456789abcdef") {
 		t.Fatalf("scrubbed %s", text)
 	}
 	if !strings.Contains(text, "143017c567847d66") || !strings.Contains(text, "password=<redacted>") {

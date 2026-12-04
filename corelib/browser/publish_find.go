@@ -40,6 +40,9 @@ func FindPosted(d PublishDriver, spec PublishSpec) (*PublishReport, error) {
 			p.rep.Evidence = "list_api_read_negative"
 			return p.rep, nil
 		}
+		if spec.VerifyAPI != "" {
+			return p.rep, fmt.Errorf("post list API %s was not proven readable, so the missing title is not evidence", spec.VerifyAPI)
+		}
 		return p.rep, fmt.Errorf("no post list (verify_url / verify_api) is known for this site")
 	}
 	if err := p.navigate(spec.VerifyURL); err != nil {

@@ -1,8 +1,10 @@
 package main
 
 import (
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime/promptparts"
@@ -177,5 +179,41 @@ func TestDesktopPublishLatestDraft(t *testing.T) {
 	}
 	if got := desktopPublishLatestDraft([]string{"", " "}); got != "" {
 		t.Fatalf("blank drafts %q", got)
+	}
+}
+
+func TestDesktopArticleFingerprintSurvivesTitleRenameAndOneSectionEdit(t *testing.T) {
+	section := func(prefix string, seed int) string {
+		var b strings.Builder
+		for i := 0; i < 180; i++ {
+			fmt.Fprintf(&b, "%s%d evidence%d method%d result%d ", prefix, seed, i, i+seed, i*3+seed)
+		}
+		return b.String()
+	}
+	body := section("alpha", 1) + section("beta", 2) + section("gamma", 3)
+	key := desktopArticleKey(body)
+	if key == "" || len(strings.Split(key, ".")) < 2 {
+		t.Fatalf("key=%q", key)
+	}
+	editedEnd := section("alpha", 1) + "platform specific insertion " + section("beta", 2) + section("gamma", 3)
+	editedKey := desktopArticleKey(editedEnd)
+	t.Logf("edited distance %d", desktopArticleDistance(key, editedKey))
+	if !desktopArticleSame(key, editedKey) {
+		t.Fatalf("one edited section must still be the same article (distance %d, keys %s / %s)", desktopArticleDistance(key, editedKey), key, editedKey)
+	}
+	different := section("xylophone", 7) + section("yellow", 8) + section("zebra", 9)
+	differentKey := desktopArticleKey(different)
+	t.Logf("edited distance %d; different distance %d", desktopArticleDistance(key, editedKey), desktopArticleDistance(key, differentKey))
+	if desktopArticleSame(key, differentKey) {
+		t.Fatalf("different articles matched (distance %d)", desktopArticleDistance(key, differentKey))
+	}
+
+	now := time.Now()
+	entries := []desktopLedgerEntry{{Kind: "posted", Host: "example.com", Title: "旧标题", ArticleKey: key, At: now}}
+	if _, ok := desktopLedgerRecentArticle(entries, "example.com", "新标题", key, now); !ok {
+		t.Fatal("renamed same article bypassed the ledger")
+	}
+	if _, ok := desktopLedgerRecentArticle(entries, "example.com", "新标题", desktopArticleKey(different), now); ok {
+		t.Fatal("different article matched the ledger")
 	}
 }

@@ -3,6 +3,7 @@ package agentservice
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,12 @@ import (
 	"sync/atomic"
 	"time"
 )
+
+// commitmentWaitingCloseAfter bounds how long the system may keep a duty
+// open solely while waiting for a person. Reminders continue inside that
+// window; after it the duty must end explicitly instead of occupying the
+// task list forever. It is a var so tests can shorten it.
+var commitmentWaitingCloseAfter = 72 * time.Hour
 
 // shadowCreateCommitmentForRun is the Phase-0/1 control-plane write. It does
 // not change execution semantics yet: every freshly admitted run gains a
@@ -239,6 +246,10 @@ func (s *Service) finishCommitmentForRun(run *Run) {
 		s.saveCommitmentTerminalCheckpoint(db, lease, run)
 	}
 	s.queueCommitmentRunNotification(db, lease, run)
+	if c, err := db.GetCommitment(context.Background(), lease.CommitmentID); err == nil {
+		s.ensureManualReviewRecovery(context.Background(), db, c, time.Minute)
+		s.ensureWaitingCommitmentReminder(context.Background(), db, c, 30*time.Minute)
+	}
 	// A missed supplement may have reopened the commitment and installed a due
 	// recovery wakeup inside the finish transaction. Scan promptly instead of
 	// making the user wait for the once-a-minute reconciler. Keep this keyed to
@@ -311,13 +322,21 @@ func (s *Service) commitmentLeaseReconciler(db *SQLiteStore, stop <-chan struct{
 	// responsiveness.
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
+	lastForwardPathScan := time.Time{}
 	for {
 		select {
 		case <-ticker.C:
-			if n, err := db.ReconcileCommitmentLeasesPeriodic(context.Background(), time.Now().UTC()); err != nil {
+			now := time.Now().UTC()
+			if n, err := db.ReconcileCommitmentLeasesPeriodic(context.Background(), now); err != nil {
 				log.Printf("[commitment] lease reconciliation failed: %v", err)
 			} else if n > 0 {
 				log.Printf("[commitment] marked %d in-progress commitment(s) unknown after lease expiry", n)
+			}
+			if now.Sub(lastForwardPathScan) >= time.Minute {
+				lastForwardPathScan = now
+				if n := s.recoverCommitmentsMissingForwardPath(context.Background(), db, now, 200); n > 0 {
+					log.Printf("[commitment] forward-path recovery applied %d action(s)", n)
+				}
 			}
 			s.processDueCommitmentWakeups(db)
 			s.processDueCommitmentNotifications(db)
@@ -640,17 +659,28 @@ func (s *Service) ScheduleCommitmentExternalJobWakeup(ctx context.Context, runID
 	if err != nil || c.ID == "" {
 		return
 	}
+	s.ScheduleCommitmentExternalJobWakeupForCommitment(ctx, c.ID, jobID, wakeAt, payload, sourceWakeupID...)
+}
+
+// ScheduleCommitmentExternalJobWakeupForCommitment is the same durable edge
+// keyed by the commitment the wakeup handler already owns. Long-job recovery
+// must not depend on a legacy payload or job row still carrying source_run.
+func (s *Service) ScheduleCommitmentExternalJobWakeupForCommitment(ctx context.Context, commitmentID, jobID string, wakeAt time.Time, payload string, sourceWakeupID ...string) {
+	db, ok := s.store.(*SQLiteStore)
+	if !ok || db == nil || strings.TrimSpace(commitmentID) == "" || strings.TrimSpace(jobID) == "" {
+		return
+	}
 	if wakeAt.IsZero() {
 		wakeAt = time.Now().UTC().Add(time.Minute)
 	}
-	fireKey := c.ID + ":longjob:" + jobID + ":" + strconv.FormatInt(wakeAt.Unix(), 10)
+	fireKey := commitmentID + ":longjob:" + jobID + ":" + strconv.FormatInt(wakeAt.Unix(), 10)
 	if len(sourceWakeupID) > 0 && strings.TrimSpace(sourceWakeupID[0]) != "" {
 		// A recurring external job needs a new row after the current wakeup is
 		// marked fired. The source wakeup id makes the retry of the same handler
 		// idempotent without re-opening the row that is currently being fired.
 		fireKey += ":from:" + strings.TrimSpace(sourceWakeupID[0])
 	}
-	_, _ = db.ScheduleWakeup(ctx, c.ID, fireKey, "external_job", payload, wakeAt)
+	_, _ = db.ScheduleWakeup(ctx, commitmentID, fireKey, "external_job", payload, wakeAt)
 }
 
 // EnsureCommitmentWakeup inserts a one-shot wakeup row unless a row with the
@@ -1433,11 +1463,16 @@ func addCommitmentCheckpointBrief(ctx context.Context, db *SQLiteStore, commitme
 // user message is already in the session; the recovery turn is a host
 // continuation, not a duplicate user request.
 func (s *Service) executeOpenCommitmentRecovery(ctx context.Context, db *SQLiteStore, c Commitment, wakeup Wakeup) error {
-	if c.Status != CommitmentStatusOpen {
+	manualReview := c.Status == CommitmentStatusWaiting && c.WaitReason == CommitmentWaitManualReview
+	interruptedWait := c.Status == CommitmentStatusWaiting && (c.WaitReason == CommitmentWaitWorkerOffline || c.WaitReason == CommitmentWaitResource)
+	if c.Status != CommitmentStatusOpen && !manualReview && !interruptedWait && !(c.Status == CommitmentStatusInProgress && c.ExecutionHealth == CommitmentHealthUnknown) {
 		return nil
 	}
 	instanceID, err := db.InstanceIDForSession(ctx, c.TenantID, c.UserID, c.SessionID)
 	if err != nil || strings.TrimSpace(instanceID) == "" {
+		if errors.Is(err, ErrSessionNotFound) {
+			return s.CloseCommitmentUnrecoverable(ctx, c.ID, "执行会话或机器人已经删除，无法恢复任务")
+		}
 		return fmt.Errorf("recover commitment %s: instance for session %s unavailable: %w", c.ID, c.SessionID, err)
 	}
 	recoveryMessageID := "commitment-open-recovery:" + c.ID
@@ -1456,9 +1491,16 @@ func (s *Service) executeOpenCommitmentRecovery(ctx context.Context, db *SQLiteS
 		meta["commitment_current_spec"] = spec
 	}
 	addCommitmentCheckpointBrief(ctx, db, c.ID, meta)
-	in := PostMessageInput{Content: restartNoticeContinue, ClientMessageID: recoveryMessageID, Metadata: meta}
+	content := restartNoticeContinue
+	if manualReview {
+		content = "系统正在复核这项中断的任务。先核实已经发生的副作用和当前真实状态，能安全继续就继续；不能安全继续就明确说明还需要什么。"
+	}
+	in := PostMessageInput{Content: content, ClientMessageID: recoveryMessageID, Metadata: meta}
 	_, err = s.postCommitmentRecoveryTurn(context.WithoutCancel(ctx), Principal{TenantID: c.TenantID, UserID: c.UserID}, instanceID, c.SessionID, in, wakeup.ID)
 	if err != nil {
+		if errors.Is(err, ErrInstanceNotFound) || errors.Is(err, ErrSessionNotFound) {
+			return s.CloseCommitmentUnrecoverable(ctx, c.ID, "执行机器人或会话已经删除，无法恢复任务")
+		}
 		return err
 	}
 	_ = db.AppendCommitmentEvent(context.Background(), c.ID, "recovery_started", "maclawsrv", `{"kind":"open_recovery"}`)
@@ -1480,6 +1522,9 @@ func (s *Service) executeQuestionAnsweredRecovery(ctx context.Context, db *SQLit
 	}
 	instanceID, err := db.InstanceIDForSession(ctx, c.TenantID, c.UserID, c.SessionID)
 	if err != nil || strings.TrimSpace(instanceID) == "" {
+		if errors.Is(err, ErrSessionNotFound) {
+			return s.CloseCommitmentUnrecoverable(ctx, c.ID, "执行会话或机器人已经删除，无法继续任务")
+		}
 		return fmt.Errorf("answer recovery commitment %s: instance for session %s unavailable: %w", c.ID, c.SessionID, err)
 	}
 	messageID := strings.TrimSpace(payload.MessageID)
@@ -1501,6 +1546,9 @@ func (s *Service) executeQuestionAnsweredRecovery(ctx context.Context, db *SQLit
 	addCommitmentCheckpointBrief(ctx, db, c.ID, meta)
 	_, err = s.postCommitmentRecoveryTurn(context.WithoutCancel(ctx), Principal{TenantID: c.TenantID, UserID: c.UserID}, instanceID, c.SessionID, PostMessageInput{Content: answer, ClientMessageID: recoveryMessageID, Metadata: meta}, wakeup.ID)
 	if err != nil {
+		if errors.Is(err, ErrInstanceNotFound) || errors.Is(err, ErrSessionNotFound) {
+			return s.CloseCommitmentUnrecoverable(ctx, c.ID, "执行机器人或会话已经删除，无法继续任务")
+		}
 		return err
 	}
 	_ = db.AppendCommitmentEvent(context.Background(), c.ID, "recovery_started", "maclawsrv", `{"kind":"question_answered"}`)
@@ -1550,11 +1598,97 @@ func (s *Service) installRecoveryExecutionHooks(p Principal, instanceID string, 
 	in.PrepareExecution, in.FinishExecution = s.ResumeExecutionHooks(p, inst, ask)
 }
 
+func (s *Service) ensureManualReviewRecovery(ctx context.Context, db *SQLiteStore, c Commitment, delay time.Duration) bool {
+	if db == nil || c.Status != CommitmentStatusWaiting || c.WaitReason != CommitmentWaitManualReview || strings.TrimSpace(c.OpenQuestion) != "" {
+		return false
+	}
+	var recoveryStarts int
+	if err := db.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM commitment_events WHERE commitment_id=? AND type='recovery_started'`, c.ID).Scan(&recoveryStarts); err != nil || recoveryStarts > 0 {
+		return false
+	}
+	open, err := db.HasOpenWakeup(ctx, c.ID, "open_recovery")
+	if err != nil || open {
+		return false
+	}
+	if delay < 0 {
+		delay = 0
+	}
+	wakeAt := time.Now().UTC().Add(delay)
+	fireKey := c.ID + ":manual-review-recovery"
+	payload := `{"kind":"manual_review_reconcile"}`
+	if _, err := db.ScheduleWakeup(ctx, c.ID, fireKey, "open_recovery", payload, wakeAt); err != nil {
+		log.Printf("[commitment] schedule manual-review recovery commitment=%s failed: %v", c.ID, err)
+		return false
+	}
+	return true
+}
+
+func (s *Service) ensureWaitingCommitmentReminder(ctx context.Context, db *SQLiteStore, c Commitment, delay time.Duration) bool {
+	if db == nil || c.Status != CommitmentStatusWaiting || (c.WaitReason != CommitmentWaitUserInput && c.WaitReason != CommitmentWaitManualReview) {
+		return false
+	}
+	open, err := db.HasOpenWakeup(ctx, c.ID, "user_input_reminder")
+	if err != nil || open {
+		return false
+	}
+	if delay < 0 {
+		delay = 0
+	}
+	wakeAt := time.Now().UTC().Add(delay)
+	fireKey := c.ID + ":user-input-reminder"
+	if _, err := db.ScheduleWakeup(ctx, c.ID, fireKey, "user_input_reminder", `{}`, wakeAt); err != nil {
+		log.Printf("[commitment] schedule waiting reminder commitment=%s failed: %v", c.ID, err)
+		return false
+	}
+	return true
+}
+
 func (s *Service) executeUserInputReminder(ctx context.Context, db *SQLiteStore, c Commitment, wakeup Wakeup) error {
-	if c.Status != CommitmentStatusWaiting || c.WaitReason != CommitmentWaitUserInput {
+	if c.Status != CommitmentStatusWaiting || (c.WaitReason != CommitmentWaitUserInput && c.WaitReason != CommitmentWaitManualReview) {
+		return nil
+	}
+	now := time.Now().UTC()
+	waitingSince := c.UpdatedAt
+	if waitingSince.IsZero() {
+		waitingSince = c.CreatedAt
+	}
+	if !waitingSince.IsZero() && now.Sub(waitingSince) >= commitmentWaitingCloseAfter {
+		what := "你的回复"
+		if c.WaitReason == CommitmentWaitManualReview {
+			what = "人工确认"
+		}
+		body := "这项任务等待" + what + "已超过 " + strconv.FormatInt(int64(commitmentWaitingCloseAfter/time.Hour), 10) + " 小时，我先按未继续关闭，避免它一直占着任务列表。若还需要继续，直接重新告诉我一声即可。"
+		if question := strings.TrimSpace(c.OpenQuestion); question != "" {
+			body += "\n\n当时等待确认的问题：" + question
+		} else if blocker := strings.TrimSpace(c.Blocker); blocker != "" && c.WaitReason == CommitmentWaitManualReview {
+			body += "\n\n关闭前的原因：" + blocker
+		}
+		instanceID, _ := db.InstanceIDForSession(ctx, c.TenantID, c.UserID, c.SessionID)
+		payload := `{"instance_id":` + quoteJSON(instanceID) + `,"expired_waiting":true,"wakeup_id":` + quoteJSON(wakeup.ID) + `}`
+		n := NotificationOutbox{
+			ID:           "notice:expired-waiting:" + c.ID,
+			CommitmentID: c.ID,
+			TenantID:     c.TenantID,
+			UserID:       c.UserID,
+			BotID:        c.BotID,
+			Kind:         "closed",
+			Body:         body,
+			Payload:      payload,
+		}
+		if err := db.CloseCommitmentExpiredWaiting(ctx, c.ID, "maclawsrv", "waiting input expired without user response", n); err != nil {
+			return err
+		}
+		s.processDueCommitmentNotifications(db)
 		return nil
 	}
 	body := strings.TrimSpace(c.OpenQuestion)
+	if body == "" && c.WaitReason == CommitmentWaitManualReview {
+		if blocker := strings.TrimSpace(c.Blocker); blocker != "" {
+			body = "这项任务需要人工确认后才能安全继续。原因：" + blocker + "\n如果确认可以继续，请直接回复；如果不需要继续，也可以明确说取消。"
+		} else {
+			body = "这项任务需要人工确认后才能安全继续。请回复是否继续，或明确说取消。"
+		}
+	}
 	if body == "" && strings.TrimSpace(c.SessionID) != "" {
 		if msgs, err := s.store.ListMessages(c.SessionID); err == nil {
 			for i := len(msgs) - 1; i >= 0; i-- {
@@ -1588,12 +1722,123 @@ func (s *Service) executeUserInputReminder(ctx context.Context, db *SQLiteStore,
 		return err
 	}
 	s.processDueCommitmentNotifications(db)
-	// Waiting remains durable responsibility. Schedule the next gentle reminder;
-	// if the user answers, the commitment leaves user_input and this wakeup
-	// becomes a no-op when it fires.
+	// Waiting remains durable responsibility inside the bounded window. Schedule
+	// the next gentle reminder; if the user answers, the commitment leaves its
+	// waiting state and this wakeup becomes a no-op when it fires.
 	next := time.Now().UTC().Add(24 * time.Hour)
 	fireKey := c.ID + ":user-input-reminder:" + strconv.FormatInt(next.Unix(), 10)
 	_, _ = db.ScheduleWakeup(ctx, c.ID, fireKey, "user_input_reminder", `{}`, next)
+	return nil
+}
+
+// LatestCommitmentExternalJob returns the newest durable external-job edge
+// recorded for a commitment. Recovery-scan wakeups deliberately do not carry
+// host-private job state; the commitment event log is the durable handoff.
+func (s *Service) LatestCommitmentExternalJob(ctx context.Context, commitmentID string) (runID, jobID string, ok bool) {
+	db, okStore := s.store.(*SQLiteStore)
+	if !okStore || db == nil || strings.TrimSpace(commitmentID) == "" {
+		return "", "", false
+	}
+	var payload string
+	if err := db.db.QueryRowContext(ctx, `SELECT payload_json FROM commitment_events WHERE commitment_id=? AND type='external_job_started' ORDER BY created_at DESC,rowid DESC LIMIT 1`, commitmentID).Scan(&payload); err != nil {
+		return "", "", false
+	}
+	var decoded struct {
+		RunID string `json:"run_id"`
+		JobID string `json:"job_id"`
+	}
+	if err := json.Unmarshal([]byte(payload), &decoded); err != nil {
+		return "", "", false
+	}
+	runID = strings.TrimSpace(decoded.RunID)
+	jobID = strings.TrimSpace(decoded.JobID)
+	return runID, jobID, jobID != ""
+}
+
+// ProjectTerminalRunOutcomeForWaitingCommitment adopts the already terminal
+// outcome run of an external job into the commitment that is still waiting
+// for that job. This is a recovery projection, not a second execution lease:
+// pre-fix outcome turns could finish under a different commitment, but their
+// terminal receipt is still the best durable evidence for the original duty.
+func (s *Service) ProjectTerminalRunOutcomeForWaitingCommitment(ctx context.Context, commitmentID, runID string) (bool, error) {
+	db, ok := s.store.(*SQLiteStore)
+	if !ok || db == nil || strings.TrimSpace(commitmentID) == "" || strings.TrimSpace(runID) == "" {
+		return false, nil
+	}
+	c, err := db.GetCommitment(ctx, commitmentID)
+	if err != nil || c.Status != CommitmentStatusWaiting || c.WaitReason != CommitmentWaitExternalJob {
+		return false, err
+	}
+	var payload []byte
+	if err := db.db.QueryRowContext(ctx, `SELECT v FROM as_runs WHERE k=?`, strings.TrimSpace(runID)).Scan(&payload); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, ErrRunNotFound
+		}
+		return false, err
+	}
+	var run Run
+	if err := json.Unmarshal(payload, &run); err != nil || strings.TrimSpace(run.ID) == "" {
+		return false, ErrRunNotFound
+	}
+	if run.TenantID != c.TenantID || run.UserID != c.UserID {
+		return false, ErrRunNotFound
+	}
+	if strings.TrimSpace(c.SessionID) != "" && strings.TrimSpace(run.SessionID) != "" && run.SessionID != c.SessionID {
+		return false, nil
+	}
+	switch run.Status {
+	case RunStatusSucceeded, RunStatusPaused, RunStatusFailed, RunStatusCancelled, RunStatusInterrupted:
+	default:
+		return false, nil
+	}
+	verification := CommitmentVerificationInput{}
+	if run.Status == RunStatusSucceeded {
+		verification = s.assessRunVerificationEvidence(&run, c, commitmentRequiresExternalEvidence(c))
+	}
+	err = db.ProjectRecoveredRunOutcomeWithVerification(ctx, c.ID, c.ExecutionEpoch, string(run.Status), strings.TrimSpace(run.Metadata[TaskOutcomeKey]), run.Error, verification)
+	if errors.Is(err, ErrStaleCommitmentEpoch) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// CloseCommitmentUnrecoverable closes a duty whose external owner or machine
+// is gone. It also tells the user once; a silent close would make the task
+// disappear while the person still expects a result.
+func (s *Service) CloseCommitmentUnrecoverable(ctx context.Context, commitmentID, detail string) error {
+	db, ok := s.store.(*SQLiteStore)
+	if !ok || db == nil {
+		return ErrCommitmentNotFound
+	}
+	c, err := db.GetCommitment(ctx, commitmentID)
+	if err != nil {
+		return err
+	}
+	if c.Status == CommitmentStatusCompleted || c.Status == CommitmentStatusClosed {
+		return nil
+	}
+	if strings.TrimSpace(detail) == "" {
+		detail = "外部执行状态已无法恢复"
+	}
+	instanceID, _ := db.InstanceIDForSession(ctx, c.TenantID, c.UserID, c.SessionID)
+	body := "这项任务的外部执行状态已经丢失或无法恢复，我只能先把它关闭，避免一直卡住。原因：" + detail + "\n如果还需要这个结果，请重新告诉我一声，我会重新执行。"
+	notice := NotificationOutbox{
+		ID:           "notice:unrecoverable:" + c.ID,
+		CommitmentID: c.ID,
+		TenantID:     c.TenantID,
+		UserID:       c.UserID,
+		BotID:        c.BotID,
+		Kind:         "closed",
+		Body:         body,
+		Payload:      `{"instance_id":` + quoteJSON(instanceID) + `,"unrecoverable":true}`,
+	}
+	if err := db.CloseCommitmentUnrecoverable(ctx, commitmentID, "maclawsrv", detail, notice); err != nil {
+		return err
+	}
+	s.processDueCommitmentNotifications(db)
 	return nil
 }
 
@@ -1641,6 +1886,66 @@ func (s *Service) recoverVerifiedWaitingCommitment(ctx context.Context, db *SQLi
 	return true
 }
 
+// recoverCommitmentsMissingForwardPath is the periodic complement to startup
+// recovery. Startup repair is not enough: a wakeup can be consumed as a no-op
+// after its external owner disappeared, and a run can end after the process
+// crashed between terminal projection and follow-up scheduling. Any open duty
+// without both a live lease and a wakeup must regain exactly one forward edge.
+func (s *Service) recoverCommitmentsMissingForwardPath(ctx context.Context, db *SQLiteStore, now time.Time, limit int) int {
+	actions := 0
+	expired, expiredErr := db.ListExpiredWaitingCommitments(ctx, now.Add(-commitmentWaitingCloseAfter), now, limit)
+	if expiredErr != nil {
+		log.Printf("[commitment] expired-waiting scan failed: %v", expiredErr)
+	}
+	for _, c := range expired {
+		if s.recoverVerifiedWaitingCommitment(ctx, db, c) {
+			actions++
+			continue
+		}
+		if err := s.executeUserInputReminder(ctx, db, c, Wakeup{CommitmentID: c.ID}); err != nil {
+			log.Printf("[commitment] expired-waiting close commitment=%s failed: %v", c.ID, err)
+			continue
+		}
+		actions++
+	}
+	items, err := db.ListCommitmentsMissingForwardPath(ctx, now, limit)
+	if err != nil {
+		log.Printf("[commitment] forward-path scan failed: %v", err)
+		return actions
+	}
+	for _, c := range items {
+		if s.recoverVerifiedWaitingCommitment(ctx, db, c) {
+			actions++
+			continue
+		}
+		switch {
+		case c.Status == CommitmentStatusOpen || (c.Status == CommitmentStatusInProgress && c.ExecutionHealth == CommitmentHealthUnknown) || (c.Status == CommitmentStatusWaiting && (c.WaitReason == CommitmentWaitWorkerOffline || c.WaitReason == CommitmentWaitResource)):
+			fireKey := c.ID + ":open-recovery"
+			if _, err := db.ScheduleWakeup(ctx, c.ID, fireKey, "open_recovery", `{"kind":"missing_forward_path"}`, now); err == nil {
+				actions++
+			}
+		case c.Status == CommitmentStatusWaiting && c.WaitReason == CommitmentWaitManualReview:
+			if s.ensureManualReviewRecovery(ctx, db, c, 0) || s.ensureWaitingCommitmentReminder(ctx, db, c, 0) {
+				actions++
+			}
+		case c.Status == CommitmentStatusWaiting && c.WaitReason == CommitmentWaitUserInput:
+			if s.ensureWaitingCommitmentReminder(ctx, db, c, 0) {
+				actions++
+			}
+		case c.Status == CommitmentStatusWaiting && c.WaitReason == CommitmentWaitExternalJob:
+			fireKey := c.ID + ":external-job-scan"
+			if _, err := db.ScheduleWakeup(ctx, c.ID, fireKey, "external_job", `{"recovery_scan":true}`, now); err == nil {
+				actions++
+			}
+		case c.Status == CommitmentStatusWaiting && c.WaitReason == CommitmentWaitUserPause:
+			// Deliberate operator pause has no automatic edge.
+		default:
+			_ = db.AppendCommitmentEvent(ctx, c.ID, "recovery_scan", "maclawsrv", `{"reason":"missing_forward_path"}`)
+		}
+	}
+	return actions
+}
+
 // RecoverCommitmentsAtStartup rebuilds durable wakeups and re-dispatches only
 // work that provably never started. Interrupted in-progress runs are handled by
 // ResumeInterruptedRuns because their trajectory checkpoint is the safer
@@ -1668,13 +1973,13 @@ func (s *Service) RecoverCommitmentsAtStartup(ctx context.Context) int {
 			if _, err := db.ScheduleWakeup(ctx, c.ID, fireKey, "open_recovery", `{"kind":"never_started"}`, now); err == nil {
 				actions++
 			}
+		case c.Status == CommitmentStatusWaiting && c.WaitReason == CommitmentWaitManualReview:
+			if s.ensureManualReviewRecovery(ctx, db, c, 0) || s.ensureWaitingCommitmentReminder(ctx, db, c, 30*time.Minute) {
+				actions++
+			}
 		case c.Status == CommitmentStatusWaiting && c.WaitReason == CommitmentWaitUserInput:
-			open, err := db.HasOpenWakeup(ctx, c.ID, "user_input_reminder")
-			if err == nil && !open {
-				fireKey := c.ID + ":user-input-reminder"
-				if _, err := db.ScheduleWakeup(ctx, c.ID, fireKey, "user_input_reminder", `{}`, now.Add(30*time.Minute)); err == nil {
-					actions++
-				}
+			if s.ensureWaitingCommitmentReminder(ctx, db, c, 30*time.Minute) {
+				actions++
 			}
 		case c.Status == CommitmentStatusWaiting && c.WaitReason == CommitmentWaitExternalJob:
 			open, err := db.HasOpenWakeup(ctx, c.ID, "external_job")

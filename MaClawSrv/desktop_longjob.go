@@ -1919,6 +1919,87 @@ func desktopLongJobIDFromTask(task *scheduler.ScheduledTask) string {
 	return ""
 }
 
+func desktopLongJobScheduleCommitmentRescan(svc *agentservice.Service, commitmentID, jobID, runID string, wakeAt time.Time) {
+	if svc == nil || strings.TrimSpace(commitmentID) == "" || strings.TrimSpace(jobID) == "" {
+		return
+	}
+	if wakeAt.IsZero() {
+		wakeAt = time.Now().UTC().Add(2 * time.Minute)
+	}
+	payload := `{"job_id":` + strconv.Quote(jobID) + `,"run_id":` + strconv.Quote(runID) + `,"recovery_scan":true}`
+	fireKey := commitmentID + ":external-job-scan:" + jobID + ":" + strconv.FormatInt(wakeAt.Unix(), 10)
+	_ = svc.EnsureCommitmentWakeup(context.Background(), commitmentID, fireKey, "external_job", payload, wakeAt)
+}
+
+// desktopLongJobReconcileWaitingCommitment is the terminal half of the
+// commitment/external-job contract. The ordinary watch only reports the job;
+// this reconciliation makes sure the original duty either adopts the terminal
+// outcome turn, starts a missing outcome turn, waits for a live outcome turn,
+// or closes explicitly when the external boundary is gone.
+func desktopLongJobReconcileWaitingCommitment(ctx context.Context, svc *agentservice.Service, c agentservice.Commitment, j *desktopLongJob, runID string) error {
+	if svc == nil {
+		return nil
+	}
+	if fresh, err := svc.GetCommitment(ctx, c.ID); err == nil {
+		// The watch tick just above may have admitted the outcome continuation and
+		// moved the duty from waiting/external_job to in_progress. Re-read before
+		// projecting or scheduling another scan; the wakeup's copy is deliberately
+		// only a hint.
+		c = fresh
+	}
+	if c.Status != agentservice.CommitmentStatusWaiting || c.WaitReason != agentservice.CommitmentWaitExternalJob {
+		return nil
+	}
+	if j == nil {
+		return svc.CloseCommitmentUnrecoverable(ctx, c.ID, "后台任务记录已经丢失，无法核实最终状态")
+	}
+	if j.Status == "cancelled" || j.Status == "unwatched" {
+		detail := "后台任务已取消或停止托管"
+		if strings.TrimSpace(j.EndReason) != "" {
+			detail += "：" + strings.TrimSpace(j.EndReason)
+		}
+		return svc.CloseCommitmentUnrecoverable(ctx, c.ID, detail)
+	}
+	if !desktopLongJobTerminal(j) {
+		return nil
+	}
+	if outcomeRun := strings.TrimSpace(j.OutcomeRun); outcomeRun != "" {
+		projected, err := svc.ProjectTerminalRunOutcomeForWaitingCommitment(ctx, c.ID, outcomeRun)
+		if err != nil {
+			if errors.Is(err, agentservice.ErrSessionNotFound) || errors.Is(err, agentservice.ErrRunNotFound) {
+				return svc.CloseCommitmentUnrecoverable(ctx, c.ID, "后台任务的结果记录已随执行环境删除，无法核实")
+			}
+			return err
+		}
+		if projected {
+			return nil
+		}
+		// The outcome turn is still running. Keep a sparse scan edge until its
+		// terminal receipt can be projected; normal new runs finish the original
+		// commitment directly and make this scan a no-op.
+		desktopLongJobScheduleCommitmentRescan(svc, c.ID, j.ID, runID, time.Now().UTC().Add(2*time.Minute))
+		return nil
+	}
+	if j.OutcomeState == "" || j.OutcomeState == "pending" || j.OutcomeState == "record" || (j.OutcomeState == "sent" && strings.TrimSpace(j.OutcomeRun) == "") {
+		if err := desktopLongJobScheduleOutcome(ctx, j); err != nil {
+			if errors.Is(err, ErrLongJobOwnerGone) || errors.Is(err, agentservice.ErrInstanceNotFound) || errors.Is(err, agentservice.ErrSessionNotFound) {
+				return svc.CloseCommitmentUnrecoverable(ctx, c.ID, "后台任务的执行环境已经删除，无法生成或核实最终结果")
+			}
+			return err
+		}
+		if fresh := desktopLongJobGet(j.ID); fresh != nil && fresh.OutcomeState == "sent" {
+			// A fresh pre-send mark may still be the admission window, and even an
+			// admitted outcome run may have missed its commitment lease in a crash
+			// race. Keep one sparse edge; when the continuation lease owns the duty
+			// this scan is merely consumed as a no-op.
+			desktopLongJobScheduleCommitmentRescan(svc, c.ID, j.ID, runID, time.Now().UTC().Add(2*time.Minute))
+		}
+		return nil
+	}
+	desktopLongJobScheduleCommitmentRescan(svc, c.ID, j.ID, runID, time.Now().UTC().Add(2*time.Minute))
+	return nil
+}
+
 var (
 	desktopLongJobTickOnce sync.Once
 	desktopLongJobService  *agentservice.Service
@@ -1927,8 +2008,14 @@ var (
 func bindDesktopLongJobService(svc *agentservice.Service) {
 	desktopLongJobService = svc
 	if svc != nil {
-		svc.CommitmentWakeupHandler = func(ctx context.Context, _ agentservice.Commitment, wakeup agentservice.Wakeup) error {
+		svc.CommitmentWakeupHandler = func(ctx context.Context, commitment agentservice.Commitment, wakeup agentservice.Wakeup) error {
 			if strings.TrimSpace(wakeup.Reason) != "external_job" {
+				return nil
+			}
+			if commitment.Status != agentservice.CommitmentStatusWaiting || commitment.WaitReason != agentservice.CommitmentWaitExternalJob {
+				// Once the outcome continuation owns the duty (or the duty is already
+				// terminal), stale watch wakeups are consumed as no-ops. The run lease
+				// and its own terminal receipt are the forward path from then on.
 				return nil
 			}
 			var payload struct {
@@ -1936,28 +2023,56 @@ func bindDesktopLongJobService(svc *agentservice.Service) {
 				RunID        string `json:"run_id"`
 				RecoveryScan bool   `json:"recovery_scan"`
 			}
-			if err := json.Unmarshal([]byte(wakeup.Payload), &payload); err != nil || strings.TrimSpace(payload.JobID) == "" {
+			_ = json.Unmarshal([]byte(wakeup.Payload), &payload)
+			jobID := strings.TrimSpace(payload.JobID)
+			runID := strings.TrimSpace(payload.RunID)
+			if jobID == "" {
 				if payload.RecoveryScan {
 					desktopLongJobReconcileOwners()
 				}
-				// Malformed or foreign wakeups are consumed rather than retried
-				// forever; the commitment event log remains the audit trail.
-				return nil
-			}
-			if desktopLongJobGet(payload.JobID) == nil {
-				return nil
-			}
-			_, err := desktopLongJobWatchTick(ctx, payload.JobID)
-			if err == nil {
-				if j := desktopLongJobGet(payload.JobID); j != nil && (j.Status == "running" || j.Status == "stalled") {
-					next := j.NextCheck
-					if next.IsZero() {
-						next = j.NextPoll
-					}
-					svc.ScheduleCommitmentExternalJobWakeup(context.Background(), payload.RunID, payload.JobID, next, wakeup.Payload, wakeup.ID)
+				// Legacy/foreign wakeup payloads are not the authority. The durable
+				// external_job_started event is, so use it before deciding the duty is
+				// unrecoverable.
+				if recoveredRun, recoveredJob, ok := svc.LatestCommitmentExternalJob(ctx, commitment.ID); ok {
+					jobID, runID = recoveredJob, recoveredRun
 				}
 			}
-			return err
+			if jobID == "" {
+				// A waiting external-job commitment without any durable job identity
+				// has no observation path at all. Close it explicitly rather than
+				// letting each recovery scan rediscover the same dead end forever.
+				return svc.CloseCommitmentUnrecoverable(ctx, commitment.ID, "没有可用于对账的后台任务标识")
+			}
+			j := desktopLongJobGet(jobID)
+			if j == nil {
+				return desktopLongJobReconcileWaitingCommitment(ctx, svc, commitment, nil, runID)
+			}
+			_, err := desktopLongJobWatchTick(ctx, jobID)
+			if err != nil {
+				return err
+			}
+			if fresh := desktopLongJobGet(jobID); fresh != nil {
+				j = fresh
+			}
+			if runID == "" && j != nil {
+				runID = strings.TrimSpace(j.SourceRun)
+			}
+			if err := desktopLongJobReconcileWaitingCommitment(ctx, svc, commitment, j, runID); err != nil {
+				return err
+			}
+			if j != nil && (j.Status == "running" || j.Status == "stalled") {
+				next := j.NextCheck
+				if next.IsZero() {
+					next = j.NextPoll
+				}
+				nextPayload := map[string]any{}
+				_ = json.Unmarshal([]byte(wakeup.Payload), &nextPayload)
+				nextPayload["job_id"] = jobID
+				nextPayload["run_id"] = runID
+				rawPayload, _ := json.Marshal(nextPayload)
+				svc.ScheduleCommitmentExternalJobWakeupForCommitment(context.Background(), commitment.ID, jobID, next, string(rawPayload), wakeup.ID)
+			}
+			return nil
 		}
 	}
 	desktopLongJobReconcileOwners()

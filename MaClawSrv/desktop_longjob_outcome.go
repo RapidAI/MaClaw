@@ -131,6 +131,31 @@ func desktopLongJobScheduleOutcome(ctx context.Context, j *desktopLongJob) error
 	goal := desktopLongJobGoalKey(j)
 	j.OutcomeGoal = goal
 	desktopLongJobWriteCompletion(j)
+	if j.OutcomeState == "sent" && strings.TrimSpace(j.OutcomeRun) == "" {
+		if outcomeRun := desktopLongJobFindOutcomeRun(ctx, j); outcomeRun != "" {
+			// The process may have died in the small window after admitting the
+			// outcome turn but before writing its id onto the job. The durable run
+			// metadata is the same edge, so adopt it instead of duplicating the turn.
+			j.OutcomeRun = outcomeRun
+			_ = desktopLongJobSave(j)
+		} else if desktopLongJobOutcomeSendStale(j, time.Now()) {
+			// The pre-send mark is only a crash guard, not a terminal fact. If the
+			// process died after persisting "sent" but before recording the outcome
+			// run, keeping that mark forever would recreate the exact orphan this
+			// reconciliation exists to remove. A slow in-flight admission gets a wide
+			// grace period; after it the next scan may retry the summary.
+			log.Printf("[desktop-longjob] job=%s outcome send mark is stale; reopening summary edge", j.ID)
+			j.OutcomeState = "pending"
+			j.OutcomeWait = ""
+			_ = desktopLongJobSave(j)
+		}
+	}
+	if j.OutcomeState == "record" && desktopLongJobCommitmentStillWaitingExternal(j) {
+		// The generic owner-conclusion optimization may suppress a user-facing
+		// duplicate, but it must not suppress the terminal turn that settles the
+		// commitment. Reopen the outcome edge for that narrow case.
+		j.OutcomeState = ""
+	}
 	if j.OutcomeState == "sent" || j.OutcomeState == "folded" || j.OutcomeState == "queued" || j.OutcomeState == "record" {
 		_ = desktopLongJobSave(j)
 		return nil
@@ -218,6 +243,66 @@ func desktopLongJobStartOutcome(ctx context.Context, jobs []*desktopLongJob) err
 	return nil
 }
 
+func desktopLongJobFindOutcomeRun(ctx context.Context, j *desktopLongJob) string {
+	svc := desktopLongJobService
+	if svc == nil || j == nil || strings.TrimSpace(j.InstanceID) == "" || strings.TrimSpace(j.SessionID) == "" {
+		return ""
+	}
+	if j.PrincipalUser == "" {
+		if a, ok := desktopInstancePrincipal(j.InstanceID); ok {
+			j.PrincipalTenant, j.PrincipalUser = a.TenantID, a.UserID
+		} else if p, err := svc.InstanceOwner(j.InstanceID); err == nil {
+			j.PrincipalTenant, j.PrincipalUser = p.TenantID, p.UserID
+		}
+	}
+	if strings.TrimSpace(j.PrincipalUser) == "" {
+		return ""
+	}
+	principal := agentservice.Principal{TenantID: j.PrincipalTenant, UserID: j.PrincipalUser}
+	runs, err := svc.ListRuns(ctx, principal, j.InstanceID, agentservice.ListRunsInput{SessionID: j.SessionID})
+	if err != nil {
+		return ""
+	}
+	best := ""
+	goal := desktopLongJobGoalKey(j)
+	var bestStarted time.Time
+	for _, run := range runs {
+		if run.Metadata == nil {
+			continue
+		}
+		// Siblings deliberately share one goal-scoped outcome turn. The admitted
+		// run is labelled with the anchor job id, so after a crash a sibling must
+		// also recognize the shared goal edge.
+		if strings.TrimSpace(run.Metadata["long_job_id"]) != j.ID && strings.TrimSpace(run.Metadata["long_job_outcome"]) != goal {
+			continue
+		}
+		if strings.TrimSpace(run.Metadata["long_job_outcome"]) == "" {
+			continue
+		}
+		if best == "" || run.StartedAt.After(bestStarted) {
+			best, bestStarted = run.ID, run.StartedAt
+		}
+	}
+	return best
+}
+
+func desktopLongJobOutcomeSendStale(j *desktopLongJob, now time.Time) bool {
+	if j == nil || j.OutcomeState != "sent" || strings.TrimSpace(j.OutcomeRun) != "" {
+		return false
+	}
+	basis := j.LastPoll
+	if basis.IsZero() {
+		basis = j.LastChange
+	}
+	if basis.IsZero() {
+		basis = j.Started
+	}
+	if basis.IsZero() {
+		return true
+	}
+	return now.Sub(basis) >= 10*time.Minute
+}
+
 // desktopLongJobOutcomeSend starts the summary turn. Tests replace it.
 var desktopLongJobOutcomeSend = desktopLongJobOutcomeSendDefault
 
@@ -236,10 +321,19 @@ func desktopLongJobOutcomeSendDefault(ctx context.Context, j *desktopLongJob, pr
 		return "", fmt.Errorf("no service principal for this job")
 	}
 	principal := agentservice.Principal{TenantID: j.PrincipalTenant, UserID: j.PrincipalUser}
+	metadata := map[string]string{"long_job_id": j.ID, "long_job_outcome": desktopLongJobGoalKey(j)}
+	if sourceRun := strings.TrimSpace(j.SourceRun); sourceRun != "" {
+		metadata["source_run_id"] = sourceRun
+		if c, err := svc.GetCommitmentForRun(ctx, sourceRun); err == nil && strings.TrimSpace(c.ID) != "" {
+			metadata["commitment_id"] = c.ID
+			metadata["bot_id"] = c.BotID
+			prompt = desktopLongJobPromptWithCommitmentSpec(prompt, c)
+		}
+	}
 	in := agentservice.SendMessageInput{
 		Content:   prompt,
 		SessionID: j.SessionID,
-		Metadata:  map[string]string{"long_job_id": j.ID, "long_job_outcome": desktopLongJobGoalKey(j)},
+		Metadata:  metadata,
 	}
 	files := &desktopWatchFiles{}
 	in.PrepareExecution = files.prepare

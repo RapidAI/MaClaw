@@ -5615,6 +5615,10 @@ export function RegisterBotNode(arg1) {
   return window['go']['main']['App']['RegisterBotNode'](arg1);
 }
 
+export function InitBotNodeAdmin(arg1) {
+  return window['go']['main']['App']['InitBotNodeAdmin'](arg1);
+}
+
 export function ListBotNodes() {
   return window['go']['main']['App']['ListBotNodes']();
 }

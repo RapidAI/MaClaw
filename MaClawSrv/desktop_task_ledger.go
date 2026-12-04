@@ -2,14 +2,19 @@ package main
 
 import (
 	"crypto/sha1"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math/bits"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
 	"github.com/RapidAI/CodeClaw/corelib/browser"
@@ -27,16 +32,17 @@ import (
 // refilled a post the person had already published and asked to publish
 // again). Every publish path reads this ledger first.
 type desktopLedgerEntry struct {
-	Kind   string    `json:"kind"` // posted | publish_takeover | handback | checked | run_end | page_state | draft | login_state
-	Host   string    `json:"host,omitempty"`
-	Title  string    `json:"title,omitempty"`
-	URL    string    `json:"url,omitempty"`
-	Run    string    `json:"run,omitempty"`
-	Detail string    `json:"detail,omitempty"`
-	Body   string    `json:"body,omitempty"`  // draft / form text kept outside the container
-	Field  string    `json:"field,omitempty"` // stable locator of the form field a draft was typed into
-	Found  bool      `json:"found,omitempty"`
-	At     time.Time `json:"at"`
+	Kind       string    `json:"kind"` // posted | publish_takeover | handback | checked | run_end | page_state | draft | login_state
+	Host       string    `json:"host,omitempty"`
+	Title      string    `json:"title,omitempty"`
+	ArticleKey string    `json:"article_key,omitempty"`
+	URL        string    `json:"url,omitempty"`
+	Run        string    `json:"run,omitempty"`
+	Detail     string    `json:"detail,omitempty"`
+	Body       string    `json:"body,omitempty"`  // draft / form text kept outside the container
+	Field      string    `json:"field,omitempty"` // stable locator of the form field a draft was typed into
+	Found      bool      `json:"found,omitempty"`
+	At         time.Time `json:"at"`
 }
 
 type desktopLedgerFile struct {
@@ -144,6 +150,120 @@ func desktopSameTitle(a, b string) bool {
 	n := func(s string) string { return strings.Join(strings.Fields(s), "") }
 	a, b = n(a), n(b)
 	return a != "" && a == b
+}
+
+var desktopArticleURLRe = regexp.MustCompile(`(?i)https?://\S+|www\.\S+`)
+
+// desktopArticleKey is a simhash fingerprint of the article body,
+// independent of the title. It stores no article text: the first part is a
+// 64-bit character-shingle simhash, the second an exact normalized-body
+// hash. The exact hash catches short bodies; the simhash keeps the same
+// article matched after a platform-specific edit inserts or deletes text in
+// one section, which fixed-position chunk hashes cannot do.
+func desktopArticleKey(body string) string {
+	rs := desktopArticleRunes(body)
+	if len(rs) == 0 {
+		return ""
+	}
+	exact := sha1.Sum([]byte(string(rs)))
+	return fmt.Sprintf("%016x.%s", desktopArticleSimhash(rs), hex.EncodeToString(exact[:5]))
+}
+
+func desktopArticleRunes(body string) []rune {
+	body = desktopArticleURLRe.ReplaceAllString(body, " ")
+	var b strings.Builder
+	for _, r := range strings.ToLower(body) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+		}
+	}
+	return []rune(b.String())
+}
+
+func desktopArticleSimhash(rs []rune) uint64 {
+	width := 8
+	if len(rs) < width {
+		width = len(rs)
+	}
+	var weight [64]int
+	// Every character position is a shingle start. Subsampling by position
+	// would make one inserted character flip the sampling phase for the whole
+	// suffix, which is exactly the retry/edit case this fingerprint must survive.
+	for i := 0; i+width <= len(rs); i++ {
+		sum := sha1.Sum([]byte(string(rs[i : i+width])))
+		h := binary.BigEndian.Uint64(sum[:8])
+		for bit := 0; bit < 64; bit++ {
+			if h&(uint64(1)<<uint(bit)) != 0 {
+				weight[bit]++
+			} else {
+				weight[bit]--
+			}
+		}
+	}
+	var out uint64
+	for bit := 0; bit < 64; bit++ {
+		if weight[bit] >= 0 {
+			out |= uint64(1) << uint(bit)
+		}
+	}
+	return out
+}
+
+func desktopArticleSame(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	if a == b {
+		return true
+	}
+	pa, pb := strings.Split(a, "."), strings.Split(b, ".")
+	if len(pa) != 2 || len(pb) != 2 {
+		return false
+	}
+	if pa[1] == pb[1] {
+		return true
+	}
+	distance := desktopArticleDistance(a, b)
+	if distance < 0 {
+		return false
+	}
+	// 6/64 bits is deliberately strict: daily series share a template, and
+	// a false positive would block a legitimately new article. A title-only
+	// rename is distance zero; small platform-specific insertions or deletions
+	// stay close because most 8-rune shingles are unchanged.
+	return distance <= 6
+}
+
+func desktopArticleDistance(a, b string) int {
+	pa, pb := strings.Split(a, "."), strings.Split(b, ".")
+	if len(pa) != 2 || len(pb) != 2 {
+		return -1
+	}
+	aa, errA := strconv.ParseUint(pa[0], 16, 64)
+	bb, errB := strconv.ParseUint(pb[0], 16, 64)
+	if errA != nil || errB != nil {
+		return -1
+	}
+	return bits.OnesCount64(aa ^ bb)
+}
+
+// desktopLedgerRecentArticle is the title guard plus the article-body
+// fingerprint. The title path stays exact; the fingerprint path catches the
+// same article after a rename.
+func desktopLedgerRecentArticle(entries []desktopLedgerEntry, host, title, articleKey string, now time.Time) (desktopLedgerEntry, bool) {
+	for i := len(entries) - 1; i >= 0; i-- {
+		e := entries[i]
+		if e.Kind != "posted" || now.Sub(e.At) > desktopRepostWindow {
+			continue
+		}
+		if host != "" && e.Host != "" && e.Host != host {
+			continue
+		}
+		if desktopSameTitle(e.Title, title) || desktopArticleSame(e.ArticleKey, articleKey) {
+			return e, true
+		}
+	}
+	return desktopLedgerEntry{}, false
 }
 
 // desktopLedgerRecentPost is a post this desktop made on host with this
@@ -356,6 +476,7 @@ func desktopPublishLedgerGuard(scope agentruntime.Scope, session *browser.Browse
 	entries := desktopLedgerEntries(key)
 	host := desktopLedgerHost(firstNonEmptyStr(spec.EditorURL, session.CurrentURL()))
 	now := desktopLedgerNow()
+	articleKey := desktopArticleKey(spec.Body)
 	if att, th, ok := desktopRecPendingRecheck(scope); ok {
 		return desktopPublishStoppedRecheck(scope, session, spec, args, entries, host, now, att, th)
 	}
@@ -369,34 +490,44 @@ func desktopPublishLedgerGuard(scope agentruntime.Scope, session *browser.Browse
 		// (run_6fa834e0: CSDN refused the near-empty post, the ledger said
 		// submitted_unconfirmed and would have blocked the real one): the
 		// account's post list decides.
-		if e, ok := desktopLedgerRecentPost(entries, host, spec.Title, now); ok && e.Detail == string(browser.PublishSubmitted) && (spec.VerifyURL != "" || spec.VerifyAPI != "") {
-			rep, err := browser.FindPosted(session.PublishDriver(), spec)
+		if e, ok := desktopLedgerRecentArticle(entries, host, spec.Title, articleKey, now); ok && e.Detail == string(browser.PublishSubmitted) && (spec.VerifyURL != "" || spec.VerifyAPI != "") {
+			// When the fingerprint says this is the earlier article under a
+			// new title, the list has to be checked for the title that was
+			// actually submitted. Checking only the new title would be a
+			// designed false negative.
+			checkTitle := spec.Title
+			if e.Title != "" && !desktopSameTitle(e.Title, spec.Title) && desktopArticleSame(e.ArticleKey, articleKey) {
+				checkTitle = e.Title
+			}
+			look := spec
+			look.Title = checkTitle
+			rep, err := browser.FindPosted(session.PublishDriver(), look)
 			if err != nil {
-				return "", true, fmt.Errorf("publish refused: an earlier submit of 「%s」 was not confirmed and the post list could not be read to rule out a duplicate (%v); nothing was filled or posted", spec.Title, err)
+				return "", true, fmt.Errorf("publish refused: an earlier submit of 「%s」 was not confirmed and the post list could not be read to rule out a duplicate (%v); nothing was filled or posted", checkTitle, err)
 			}
 			found := rep != nil && rep.State == browser.PublishLive
 			link := ""
 			if rep != nil {
 				link = rep.ResultURL
 			}
-			desktopLedgerAdd(key, desktopLedgerEntry{Kind: "checked", Host: host, Title: spec.Title, URL: link, Run: scope.RunID, Found: found, Detail: "unconfirmed_recheck"})
+			desktopLedgerAdd(key, desktopLedgerEntry{Kind: "checked", Host: host, Title: checkTitle, URL: link, Run: scope.RunID, Found: found, Detail: "unconfirmed_recheck"})
 			if err == nil && !found {
-				desktopRecordMarkUnconfirmedListChecked(scope, spec.Title)
+				desktopRecordMarkUnconfirmedListChecked(scope, checkTitle)
 			}
 			if pub, ok := desktopListProof(host, link); found && ok {
-				desktopLedgerAdd(key, desktopLedgerEntry{Kind: "posted", Host: host, Title: spec.Title, URL: pub, Run: scope.RunID, Detail: "found_in_list"})
-				desktopRecordConfirmedInList(scope, spec.Title, pub)
-				return "publish skipped: 「" + spec.Title + "」 is already in the account's post list, link " + pub + ". Nothing was filled or posted. Report that it is live.", true, nil
+				desktopLedgerAdd(key, desktopLedgerEntry{Kind: "posted", Host: host, Title: checkTitle, ArticleKey: articleKey, URL: pub, Run: scope.RunID, Detail: "found_in_list"})
+				desktopRecordConfirmedInList(scope, checkTitle, pub)
+				return "publish skipped: 「" + checkTitle + "」 is already in the account's post list, link " + pub + ". Nothing was filled or posted. Report that it is live.", true, nil
 			}
 			if desktopArgBool(args, "check_posted") {
 				// The list was read and the post is not there. Falling
 				// through would fill and submit again; this call asked only
 				// to look.
-				return "publish check_posted: 「" + spec.Title + "」 is not in the account's post list (read-only check). Nothing was filled or posted. If you judge the earlier submit failed, repair the same draft and call publish once with retry_unconfirmed=true; otherwise leave this site unconfirmed. Never submit it again without that explicit retry path.", true, nil
+				return "publish check_posted: 「" + checkTitle + "」 is not in the account's post list (read-only check). Nothing was filled or posted. If you judge the earlier submit failed, repair the same draft and call publish once with retry_unconfirmed=true; otherwise leave this site unconfirmed. Never submit it again without that explicit retry path.", true, nil
 			}
 			return "", false, nil
 		}
-		if e, ok := desktopLedgerRecentPost(entries, host, spec.Title, now); ok {
+		if e, ok := desktopLedgerRecentArticle(entries, host, spec.Title, articleKey, now); ok {
 			out := "publish skipped: this desktop already posted 「" + e.Title + "」 on " + e.Host + " at " + e.At.Format("01-02 15:04") + " (task ledger)"
 			if e.URL != "" {
 				out += ", link " + e.URL
@@ -431,7 +562,7 @@ func desktopPublishLedgerGuard(scope agentruntime.Scope, session *browser.Browse
 		desktopRecordMarkUnconfirmedListChecked(scope, spec.Title)
 	}
 	if pub, ok := desktopListProof(host, link); found && ok {
-		desktopLedgerAdd(key, desktopLedgerEntry{Kind: "posted", Host: host, Title: spec.Title, URL: pub, Run: scope.RunID, Detail: "found_in_list"})
+		desktopLedgerAdd(key, desktopLedgerEntry{Kind: "posted", Host: host, Title: spec.Title, ArticleKey: articleKey, URL: pub, Run: scope.RunID, Detail: "found_in_list"})
 		desktopRecordConfirmedInList(scope, spec.Title, pub)
 		return "publish skipped: 「" + spec.Title + "」 is already in the account's post list (it went out earlier), link " + pub + ". Nothing was filled or posted. Report that it is live.", true, nil
 	}
@@ -513,7 +644,7 @@ func desktopPublishStoppedRecheck(scope agentruntime.Scope, session *browser.Bro
 		}
 		desktopLedgerAdd(desktopLedgerKey(scope), desktopLedgerEntry{Kind: "checked", Host: host, Title: t, URL: link, Run: scope.RunID, Found: found, Detail: "stopped_recheck"})
 		if pub, ok := desktopListProof(host, link); found && ok {
-			desktopLedgerAdd(desktopLedgerKey(scope), desktopLedgerEntry{Kind: "posted", Host: host, Title: t, URL: pub, Run: scope.RunID, Detail: "found_in_list"})
+			desktopLedgerAdd(desktopLedgerKey(scope), desktopLedgerEntry{Kind: "posted", Host: host, Title: t, ArticleKey: desktopArticleKey(spec.Body), URL: pub, Run: scope.RunID, Detail: "found_in_list"})
 			desktopRecordConfirmedInList(scope, t, pub)
 			return "publish skipped: the earlier submit 「" + t + "」 did go out — it is in the account's post list, link " + pub + ". Nothing was filled or posted. Report that it is live.", true, nil
 		}

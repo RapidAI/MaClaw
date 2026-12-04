@@ -31,6 +31,7 @@ func TestBotNodePromptRegistersToTheConnectedHub(t *testing.T) {
 		"MACLAW_DESKTOP_API_TOKEN",
 		"BOTNODE_INSTALL: OK",
 		"ssh-secret",
+		"不要调用 /admin/api/setup",
 	} {
 		if !strings.Contains(prompt, phrase) {
 			t.Fatalf("prompt missing %q", phrase)

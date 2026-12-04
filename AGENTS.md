@@ -2975,3 +2975,75 @@ shared 适配层（或确认由 corelib loop 钩子承载），每项配对照�
   key is `run-result:<runId>` when the transcript already carries that
   runId, so duplicate says written before v12809 also render once. The say
   `key` rides the existing `/api/v1/bots/said` payload (`BotSaidItem.Key`).
+
+## Commitment forward-path recovery (v12817, 2026-12-04)
+
+- A commitment is not finished merely because its run row ended: it must keep
+  exactly one forward edge — an active execution lease or a durable wakeup —
+  until it reaches completed/closed. `ListCommitmentsMissingForwardPath` is
+  the periodic store query for open/in-progress/waiting rows missing both;
+  it deliberately excludes `user_pause` and `timer` waits because those are
+  intentional or separately clock-driven. The 15-second commitment
+  reconciler runs this scan once per minute, so recovery is not startup-only.
+- `waiting/external_job` wakeups must reconcile the job, not just watch it.
+  Terminal longjobs attach their outcome turn to the source commitment via
+  `source_run_id`/`commitment_id`; if the outcome run already finished,
+  `ProjectTerminalRunOutcomeForWaitingCommitment` adopts that terminal
+  receipt. `stampBotRunIdentity` must copy the narrow correlation keys
+  (`long_job_id`, `long_job_outcome`, `source_run_id`, `commitment_id`, and
+  the watch key) onto the durable run; input-message metadata alone is not
+  enough once the run is terminal. If the job, session, instance, or outcome
+  environment is gone, close the commitment with
+  `CloseCommitmentUnrecoverable` and notify the user — do not retry `long job
+  owner is gone` forever. The same permanent-close rule applies to
+  open/question-answer recovery when its session or instance has been deleted.
+- `waiting/manual_review` gets one automatic recovery continuation. After
+  that one shot it falls back to user-facing reminders; repeated silent
+  retries would be unsafe for side-effecting desktop tasks.
+- `user_input`/`manual_review` waits are bounded by
+  `commitmentWaitingCloseAfter` (currently 72h). The periodic scan itself
+  closes expired waits through `ListExpiredWaitingCommitments`; do not rely
+  only on the next reminder wakeup, because a legacy reminder may already be
+  scheduled a day in the future. Expiry closes as `expired_waiting` and sends
+  one user notification instead of leaving the row in bot details forever.
+  The scan must not expiry-close a row with a live lease, and verified host
+  completion evidence wins over the expiry fallback. Terminal close methods
+  also re-check live leases inside the close transaction; `ErrCommitmentLeaseHeld`
+  means retry after the owner finishes/expires, not force-close. Any close
+  notification passed to those methods is inserted in the same transaction as
+  the close, so a lease veto cannot announce a close that did not happen and a
+  crash cannot produce a silent close.
+- A terminal longjob persisted as `outcome_state=sent` with an empty
+  `outcome_run` is only a crash guard, never a terminal fact. Reconciliation
+  first adopts an already admitted run by `long_job_id`+`long_job_outcome`
+  metadata; after a wide grace period it reopens the summary edge. Treating
+  that mark as final recreates the orphan; blindly retrying immediately can
+  duplicate the outcome turn.
+- Focused regression tests live in `corelib/agentservice/commitment_store_test.go`
+  (`TestForwardPathRecovery*`, `TestExpiredManualReviewWaiting*`,
+  `TestManualReview*`) and `MaClawSrv/desktop_longjob_outcome_test.go`
+  (`TestLongJobTerminalReconcile*`). A full `go test ./corelib/agentservice`
+  has unrelated pre-existing failures noted in the 2026-12-04 investigation;
+  do not treat those alone as a commitment regression without checking the
+  dirty worktree baseline.
+
+## Hub botmgmt 锁序死锁（v12821, 2026-12-04 修复）
+
+- botmgmt 锁序规则：**s.mu 先于 state.mu**，绝不反向。`desktopServerRunKnown`/
+  `peekDesktopRouteState` 持 s.mu 遍历 admits 再取 state.mu（正向）；
+  `refillDesktopRunMedia` 曾持 state.mu 调 `keepDesktopRunMedia` →
+  `botRuntimeClosed` → s.mu（反向）。两条路径在运行中的 hub 上形成 ABBA
+  死锁：互相持锁等待，之后所有 s.mu 获取者（DesktopRunResult/ListSaid/
+  ActiveDesktopRuns 等全部 bot API）无限排队——13.3k goroutine、12.5k+
+  socket fd、RSS 两分钟涨 150MB。死锁 goroutine 双方都显示为 mutex
+  等待，profile 里没有"持锁运行者"——用等待时长（98min，启动即锁）+
+  嵌套栈（A→B→两把锁）定位。
+- 修复：`refillDesktopRunMedia` 先在不持任何锁时完成 keep（refill 只在
+  reply 无媒体时触发，keep 的 bytes 就是 run view 返回的附件），再取
+  state.mu 合并字段。回归测试
+  `TestRefillDesktopRunMediaKeepsServiceLockOrder`
+  （hub/internal/botmgmt/desktop_run_media_deadlock_test.go）用
+  "持 s.mu 再取 state.mu"的扫描协程钉死这个顺序，旧代码 10s 超时判负。
+- 排查手段：hub pprof 在 127.0.0.1:6060、hubcenter 在 6061（均 loopback）。
+  goroutine debug=2 dump 按等待分钟排序 + 嵌套栈找 ABBA；heap profile 的
+  inuse 看不到 goroutine 栈（goroutine 泄漏时 RSS 涨但 inuse 不涨）。

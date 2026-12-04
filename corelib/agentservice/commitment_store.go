@@ -1329,6 +1329,160 @@ func (s *SQLiteStore) HasOpenWakeup(ctx context.Context, commitmentID, reason st
 	return n > 0, err
 }
 
+// ListCommitmentsMissingForwardPath finds non-terminal duties that have no
+// live execution owner and no durable wakeup. Those rows are the exact shape
+// of a forgotten task: nothing in the system will ever look at them again.
+// User-paused work is deliberate operator state. Calendar timers are
+// excluded here because the host scheduler owns their occurrence payload.
+func (s *SQLiteStore) ListCommitmentsMissingForwardPath(ctx context.Context, now time.Time, limit int) ([]Commitment, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	rows, err := s.db.QueryContext(ctx, selectCommitmentSQL+` WHERE status IN ('open','in_progress','waiting') AND wait_reason NOT IN (?,?) AND NOT EXISTS (SELECT 1 FROM worker_leases wl WHERE wl.commitment_id=commitments.id AND wl.status='active' AND wl.expires_at>?) AND NOT EXISTS (SELECT 1 FROM wakeups w WHERE w.commitment_id=commitments.id AND w.status IN ('pending','claimed')) ORDER BY updated_at ASC LIMIT ?`, CommitmentWaitUserPause, CommitmentWaitTimer, now.UTC().Unix(), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Commitment{}
+	for rows.Next() {
+		c, err := scanCommitment(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// ListExpiredWaitingCommitments finds duties whose person-facing wait has
+// already exceeded the bounded window, even when a legacy reminder wakeup is
+// not due yet. The periodic scan must enforce the bound itself; otherwise an
+// already-expired duty can sit for one more whole reminder interval after an
+// upgrade.
+func (s *SQLiteStore) ListExpiredWaitingCommitments(ctx context.Context, cutoff, now time.Time, limit int) ([]Commitment, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	rows, err := s.db.QueryContext(ctx, selectCommitmentSQL+` WHERE status='waiting' AND wait_reason IN (?,?) AND (CASE WHEN updated_at>0 THEN updated_at ELSE created_at END)<=? AND NOT EXISTS (SELECT 1 FROM worker_leases wl WHERE wl.commitment_id=commitments.id AND wl.status='active' AND wl.expires_at>?) ORDER BY (CASE WHEN updated_at>0 THEN updated_at ELSE created_at END) ASC LIMIT ?`, CommitmentWaitUserInput, CommitmentWaitManualReview, cutoff.UTC().Unix(), now.UTC().Unix(), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Commitment{}
+	for rows.Next() {
+		c, err := scanCommitment(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// CloseCommitmentUnrecoverable closes a duty when its external execution
+// boundary is gone and there is no safe automatic continuation. Unlike user
+// cancellation this records failed_unrecoverable so the task list explains
+// that the system lost the ability to finish it.
+func (s *SQLiteStore) CloseCommitmentUnrecoverable(ctx context.Context, commitmentID, actor, detail string, notices ...NotificationOutbox) error {
+	return withSQLiteBusyRetry(ctx, func() error {
+		return s.closeCommitmentTerminalOnce(ctx, commitmentID, actor, "failed_unrecoverable", "closed_unrecoverable", detail, firstCommitmentCloseNotice(notices))
+	})
+}
+
+// CloseCommitmentExpiredWaiting ends a duty that waited for a person beyond
+// the bounded wait window. It is not an execution crash and must not be
+// labelled as one in the task list.
+func (s *SQLiteStore) CloseCommitmentExpiredWaiting(ctx context.Context, commitmentID, actor, detail string, notices ...NotificationOutbox) error {
+	return withSQLiteBusyRetry(ctx, func() error {
+		return s.closeCommitmentTerminalOnce(ctx, commitmentID, actor, "expired_waiting", "closed_expired_waiting", detail, firstCommitmentCloseNotice(notices))
+	})
+}
+
+func firstCommitmentCloseNotice(notices []NotificationOutbox) *NotificationOutbox {
+	if len(notices) == 0 {
+		return nil
+	}
+	n := notices[0]
+	return &n
+}
+
+func (s *SQLiteStore) closeCommitmentTerminalOnce(ctx context.Context, commitmentID, actor, closeReason, eventType, detail string, notice *NotificationOutbox) error {
+	now := time.Now().UTC()
+	detail = strings.TrimSpace(detail)
+	if detail == "" {
+		detail = "external execution state is no longer recoverable"
+	}
+	actor = strings.TrimSpace(actor)
+	if actor == "" {
+		actor = "maclawsrv"
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var status, existingCloseReason string
+	var epoch int
+	err = tx.QueryRowContext(ctx, `SELECT status,close_reason,execution_epoch FROM commitments WHERE id=?`, commitmentID).Scan(&status, &existingCloseReason, &epoch)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrCommitmentNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if status == CommitmentStatusCompleted || status == CommitmentStatusClosed {
+		return nil
+	}
+	var activeLeases int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM worker_leases WHERE commitment_id=? AND status='active' AND expires_at>?`, commitmentID, now.Unix()).Scan(&activeLeases); err != nil {
+		return err
+	}
+	if activeLeases > 0 {
+		// A live owner is stronger evidence than the dead-end signal that asked
+		// for this close. Let the owner finish (or the lease expire) instead of
+		// cancelling real work underneath a stale wakeup/reconciliation row.
+		return ErrCommitmentLeaseHeld
+	}
+	if notice != nil {
+		// The user-facing close notice and the terminal projection are one
+		// transaction. Queueing first can falsely announce a close that a live
+		// lease vetoes; queueing after commit can lose the notice in a crash.
+		if strings.TrimSpace(notice.ID) == "" {
+			notice.ID = NewID("notice")
+		}
+		status := notice.Status
+		if status == "" {
+			status = "pending"
+		}
+		createdAt := notice.CreatedAt
+		if createdAt.IsZero() {
+			createdAt = now
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO notification_outbox(id,commitment_id,tenant_id,user_id,bot_id,kind,body,payload_json,status,attempts,next_retry_at,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, notice.ID, notice.CommitmentID, notice.TenantID, notice.UserID, notice.BotID, notice.Kind, notice.Body, jsonOr(notice.Payload, "{}"), status, notice.Attempts, unixOrZero(notice.NextRetryAt), createdAt.Unix())
+		if err != nil && !sqliteUniqueViolation(err) {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE worker_leases SET status='cancelled',expires_at=? WHERE commitment_id=? AND status='active'`, now.Unix(), commitmentID); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=?,execution_health=?,close_reason=?,blocker=?,active_run_id='',closed_at=?,updated_at=? WHERE id=?`, CommitmentStatusClosed, CommitmentWaitNone, CommitmentHealthLost, closeReason, detail, now.Unix(), now.Unix(), commitmentID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return ErrCommitmentNotFound
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE wakeups SET status='cancelled',fired_at=? WHERE commitment_id=? AND status IN ('pending','claimed')`, now.Unix(), commitmentID); err != nil {
+		return err
+	}
+	payload := `{"detail":` + quoteJSON(detail) + `}`
+	if err := insertCommitmentEvent(ctx, tx, commitmentID, epoch, eventType, actor, payload, now); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // InstanceIDForSession resolves the machine instance that owns a commitment
 // session. Commitment bot_id is the logical bot identity, while execution APIs
 // still require the instance that hosts that bot.
